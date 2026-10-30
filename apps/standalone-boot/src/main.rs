@@ -15,6 +15,7 @@ mod drive;
 mod flash;
 mod glass;
 mod haptic;
+mod imu;
 mod journal;
 #[cfg(feature = "emmc-write")]
 mod keep;
@@ -446,9 +447,8 @@ fn main() -> ! {
     };
     let gnss_en = Output::new(p.PG5, Level::Low, Speed::Low);
     let gnss_wake = Output::new(p.PD1, Level::Low, Speed::Low);
-    let sensors = modules::allowed(modules::Slot::Link2).then_some(&mut sensor_bus);
-    park::park(parked, sensors, uart);
-    drop(sensor_bus);
+    let mut sensor_bus = modules::allowed(modules::Slot::Link2).then_some(sensor_bus);
+    park::park(parked, sensor_bus.as_mut(), uart);
     disk::init(disk::Pins {
         sdmmc: p.SDMMC1, ck: p.PC12, cmd: p.PD2, d0: p.PC8, d1: p.PC9, d2: p.PC10, d3: p.PC11, en: p.PD10,
     });
@@ -481,6 +481,9 @@ fn main() -> ! {
         tasks.nonce.spawn(nonce::draws(p.RNG).unwrap());
         tasks.settings.spawn(settings::saves().unwrap());
         tasks.disk.spawn(disk::idle().unwrap());
+        if let Some(bus) = sensor_bus {
+            tasks.imu.spawn(imu::run(bus).unwrap());
+        }
         #[cfg(feature = "emmc-write")]
         {
             tasks.archive.spawn(keep::run().unwrap());

@@ -2314,6 +2314,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrist-imu"
+version = "0.0.0"
+dependencies = [
+ "wrist-flash",
+]
+
+[[package]]
 name = "wrist-l10n-gen"
 version = "0.0.0"
 dependencies = [

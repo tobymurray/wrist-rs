@@ -940,6 +940,7 @@ dependencies = [
  "wrist-disk",
  "wrist-display",
  "wrist-flash",
+ "wrist-imu",
  "wrist-logic",
  "wrist-nmea",
  "wrist-settings",
@@ -1200,6 +1201,10 @@ version = "0.0.0"
 dependencies = [
  "embedded-storage",
 ]
+
+[[package]]
+name = "wrist-imu"
+version = "0.0.0"
 
 [[package]]
 name = "wrist-logic"
