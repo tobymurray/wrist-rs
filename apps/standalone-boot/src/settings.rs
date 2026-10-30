@@ -1,6 +1,6 @@
 //! Durable preferences.
 use core::cell::{Cell, RefCell};
-use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use embassy_sync::mutex::Mutex;
@@ -41,6 +41,7 @@ pub fn mount(uart: Uart) {
     crate::rtc::note_radio(store.value().radio);
     apply(store.value().wear);
     TABLE.store(store.value().table, Ordering::Relaxed);
+    RAISE.store(store.value().raise, Ordering::Relaxed);
     hold(store.value().tuning);
     STORE.lock(|s| s.replace(Maybe::Full(store)));
 }
@@ -49,7 +50,7 @@ pub fn mount(uart: Uart) {
 #[must_use]
 pub fn preferences() -> Preferences {
     let saved = STORE.lock(|s| s.borrow().as_ref().map(Store::value)).unwrap_or_default();
-    Preferences { radio: crate::rtc::radio_noted(), wear: worn(), table: table(), tuning: tuning(), ..saved }
+    Preferences { radio: crate::rtc::radio_noted(), wear: worn(), raise: raise_wanted(), table: table(), tuning: tuning(), ..saved }
 }
 
 /// Writes what recovery did not read, once the image is kept: a new format's first record erases
@@ -129,6 +130,20 @@ fn apply(w: WearOrientation) {
 /// last change is the one kept.
 pub fn wear(w: WearOrientation) {
     apply(w);
+    UNSAVED.signal(());
+}
+
+static RAISE: AtomicBool = AtomicBool::new(false);
+
+/// Whether a raise of the wrist lights the face.
+#[must_use]
+pub fn raise_wanted() -> bool {
+    RAISE.load(Ordering::Relaxed)
+}
+
+/// Saved as [`wear`] is.
+pub fn want_raise(on: bool) {
+    RAISE.store(on, Ordering::Relaxed);
     UNSAVED.signal(());
 }
 

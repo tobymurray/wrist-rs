@@ -33,6 +33,8 @@ pub struct Preferences {
     pub radio: bool,
     pub strap: Option<Strap>,
     pub wear: WearOrientation,
+    /// A raise of the wrist lights the face.
+    pub raise: bool,
     /// The GATT table every bond was last told of, as `wrist_bluenrg2::gatt::fingerprint` gives it.
     pub table: u32,
     pub tuning: Tuning,
@@ -46,6 +48,7 @@ fn payload(p: Preferences) -> [u8; PAYLOAD] {
         b[2..8].copy_from_slice(&s.addr);
     }
     b[8] = p.wear.to_u8();
+    b[9] = u8::from(p.raise);
     b[10..14].copy_from_slice(&p.table.to_le_bytes());
     b[TUNING].copy_from_slice(&p.tuning.encode());
     b
@@ -60,6 +63,7 @@ fn decode_payload(b: &[u8; PAYLOAD]) -> Option<Preferences> {
         radio: b[0] == 1,
         strap,
         wear: WearOrientation::from_u8(b[8]),
+        raise: b[9] == 1,
         table: u32::from_le_bytes(b[10..14].try_into().ok()?),
         tuning: Tuning::decode(b[TUNING].try_into().ok()?)?,
     };

@@ -592,7 +592,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
     match cmd.strip_suffix(b" ").unwrap_or(cmd) {
         b"help" | b"?" => {
             uart.write_line(
-                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM [once|daily|weekdays|weekends]|on HH:MM|off [HH:MM]|del HH:MM|test|wake-test <s>] power [mark|profile [minutes|stop]|gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select>|pin <tl|bl|tr|br> [long] set [<sport>] [<setting> [<choice>|default]|default]|<sport> screens [<screen>...|default] wear [left|mirrored|inverted] imu modules [force view|link1] disk archive drive haptic [tap|restart|notice|lap|alarm|stop] flash survey|ecc-test|log-test gps workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
+                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM [once|daily|weekdays|weekends]|on HH:MM|off [HH:MM]|del HH:MM|test|wake-test <s>] power [mark|profile [minutes|stop]|gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select>|pin <tl|bl|tr|br> [long] set [<sport>] [<setting> [<choice>|default]|default]|<sport> screens [<screen>...|default] wear [left|mirrored|inverted] imu [raise on|off] modules [force view|link1] disk archive drive haptic [tap|restart|notice|lap|alarm|stop] flash survey|ecc-test|log-test gps workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
             );
             uart.pace().await;
             uart.write_line("[usb]   boot: the loader's state word; update: stream a new application (tools/wrist-update.py)");
@@ -610,7 +610,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             uart.write_line("[usb]   page restarting [s]: the screen and buzz a 10 s hold gives before its reset, or its countdown's screen at s seconds left, without the reset, until the next press");
             uart.write_line("[usb]   page stress: glyphs|churn|edge|full|pages in place of the page, held at a step or run every MS; off");
             uart.write_line("[usb]   press: a debounced press, as if from the button, or Up or Down held for some steps; never the hold to the reset");
-            uart.write_line("[usb]   imu: the step counter's count and activity, read now");
+            uart.write_line("[usb]   imu [raise on|off]: the step counter's count and activity, read now; raise on lights the face on a raise of the wrist, and persists");
             uart.write_line("[usb]   modules: what the display, link1 and GNSS slots' EEPROMs say");
             uart.pace().await;
             uart.write_line("[usb]   flash survey: which pages hold anything or raise ECC errors, a CRC per region, and the flash controller's status; never writes flash");
