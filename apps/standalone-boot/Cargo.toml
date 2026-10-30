@@ -28,6 +28,7 @@ wrist-ble = { path = "../../crates/wrist-ble", optional = true }
 wrist-bluenrg2 = { path = "../../crates/wrist-bluenrg2", optional = true }
 wrist-board = { path = "../../crates/wrist-board" }
 wrist-display = { path = "../../crates/wrist-display" }
+wrist-imu = { path = "../../crates/wrist-imu" }
 wrist-logic = { path = "../../crates/wrist-logic" }
 
 [features]
