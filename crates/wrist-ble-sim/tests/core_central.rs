@@ -514,9 +514,10 @@ fn on_battery_a_connection_waits_for_the_pace_and_the_core_wakes_for_it() {
     assert_eq!(b.count(|op| matches!(op, Op::Connect(..))), usize::from(CONNECT_BUDGET));
     // Only the core's own wakes from here.
     while let Some(n) = b.next.filter(|n| n.0 <= spent + u64::from(CONNECT_REFILL.0)) {
-        assert!(n > b.now || b.ops.last().is_some_and(|&(at, _)| at == b.now.0), "the core asks to wake now, again: {n:?}");
+        assert!(n >= b.now, "the core asks to wake in the past: {n:?} at {:?}", b.now);
         b.now = n;
         b.feed(Input::Tick);
+        assert!(b.next != Some(n), "the core asks to wake at {n:?} again");
     }
     assert_eq!(b.when(|op| matches!(op, Op::Connect(..))).last(), Some(&(spent + u64::from(CONNECT_REFILL.0))), "{:?}", b.ops);
 }
