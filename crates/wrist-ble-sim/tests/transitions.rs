@@ -365,3 +365,60 @@ fn every_plan_reaches_every_other_a_step_at_a_time() {
     assert!(waiting > 0);
     println!("{pairs} transitions, {second} through a less preferred plan, {waiting} waiting for the phone to settle");
 }
+
+/// Advertising beside a 50 ms initiation, which the model admits.
+fn initiating_for(peer: Option<usize>) -> Placed {
+    let mut from = Placed::unlinked(Activities { advertising: Some(adv(BESIDE)), initiating: Some(connecting()), ..Activities::IDLE });
+    from.initiating = peer;
+    from
+}
+
+fn linking(k: usize) -> Plan {
+    let mut links = [None; MAX_PERIPHERALS];
+    links[k] = Some(connecting());
+    Plan { advertising: Some(adv(BESIDE)), scanning: None, links }
+}
+
+#[test]
+fn an_initiation_running_for_the_peripheral_that_wants_the_link_is_left_to_connect() {
+    let (path, end) = transition(&initiating_for(Some(0)), &linking(0), &rules(&Refused::EMPTY, true)).unwrap();
+    assert_eq!(steps(&path), [Change::Connected]);
+    assert_eq!(path.first_for(), Some(0));
+    assert_eq!((end.initiating, end.links[0].map(|l| l.params)), (None, Some(connecting())));
+}
+
+#[test]
+fn an_initiation_no_one_wants_is_cancelled_and_one_for_another_peripheral_replaced() {
+    let r = rules(&Refused::EMPTY, true);
+    let (path, end) = transition(&initiating_for(Some(0)), &Plan { links: [None; MAX_PERIPHERALS], ..linking(0) }, &r).unwrap();
+    assert_eq!((steps(&path), end.initiating, end.activities.initiating), (vec![Change::Initiate(None)], None, None));
+    for from in [initiating_for(None), initiating_for(Some(1))] {
+        let (path, _) = transition(&from, &linking(0), &r).unwrap();
+        assert_eq!(steps(&path), [Change::Initiate(None), Change::Initiate(Some(connecting())), Change::Connected], "{:?}", from.initiating);
+    }
+    // The record of an initiation the activities no longer hold is no initiation.
+    let mut gone = initiating_for(Some(0));
+    gone.activities.initiating = None;
+    let (path, _) = transition(&gone, &linking(0), &r).unwrap();
+    assert_eq!(steps(&path), [Change::Initiate(Some(connecting())), Change::Connected]);
+}
+
+#[test]
+fn a_step_names_the_peripheral_it_is_for() {
+    let (path, _) = transition(&Placed::unlinked(Activities { advertising: Some(adv(BESIDE)), ..Activities::IDLE }), &linking(1), &rules(&Refused::EMPTY, true)).unwrap();
+    assert_eq!((path.first(), path.first_for()), (Some(Change::Initiate(Some(connecting()))), Some(1)));
+}
+
+#[test]
+fn a_link_no_peripheral_holds_is_closed() {
+    let mut from = advertising(Some(BESIDE));
+    let a = from.activities.walk(&Scheduler, &[Change::Initiate(Some(connecting())), Change::Connected]).unwrap();
+    from.activities = a;
+    let (path, end) = transition(&from, &to(Some(BESIDE)), &rules(&Refused::EMPTY, true)).unwrap();
+    assert_eq!(steps(&path), [Change::Close { slot: 0 }]);
+    assert_eq!(end.activities.centrals(), 0);
+    // A link a peripheral holds is not.
+    from.links[0] = Some(Link { slot: 0, params: connecting() });
+    let keep = Plan { links: from.plan().links, ..to(Some(BESIDE)) };
+    assert!(transition(&from, &keep, &rules(&Refused::EMPTY, true)).unwrap().0.is_empty());
+}

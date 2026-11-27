@@ -283,10 +283,10 @@ impl Search<'_, '_> {
                 _ => links[i],
             };
         }
-        match change {
-            Change::Initiate(Some(_)) => initiating = step.link,
-            Change::Initiate(None) | Change::Connected => initiating = None,
-            _ => {}
+        // An initiation a path opens connects within it, so only the one running beforehand can
+        // be left, and the path's own cancel or connection ends it.
+        if matches!(change, Change::Initiate(None) | Change::Connected) {
+            initiating = None;
         }
         Some((Placed { activities, links, initiating }, gap))
     }

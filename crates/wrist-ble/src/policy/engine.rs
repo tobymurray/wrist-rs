@@ -832,7 +832,7 @@ impl<'a> Core<'a> {
                     return;
                 }
                 self.advertising_unknown |= f.kind == FailureKind::Timeout && op.kind() == OpKind::Advertise;
-                let change = self.change_of(&op);
+                let change = change_of(&op).or_else(|| self.retime_of(&op));
                 if let (FailureKind::Schedule(_) | FailureKind::ModeExclusion, Some(change)) = (f.kind, change) {
                     self.tally.failure(f);
                     self.counters.divergences += 1;
@@ -1189,7 +1189,6 @@ impl<'a> Core<'a> {
     fn op_of(&self, now: Instant, c: &Change, whose: Option<usize>) -> Option<Op> {
         match *c {
             Change::Advertise(p) => Some(Op::Advertise(p)),
-            Change::Scan(p) => Some(Op::Scan(p)),
             Change::Initiate(Some(p)) => {
                 let k = whose?;
                 let peer = self.state.peers.get(k).copied().flatten().filter(|p| matches!(p.machine.stage, Stage::Seeking { .. }))?;
@@ -1198,19 +1197,15 @@ impl<'a> Core<'a> {
             Change::Initiate(None) => Some(Op::CancelConnect),
             Change::Retime { slot, params } => Some(Op::UpdateParams(self.state.centrals.in_slot(slot)?.link, params)),
             Change::Close { slot } => Some(Op::Disconnect(self.state.centrals.in_slot(slot)?.link, DisconnectReason::RemoteUserTerminatedConn)),
-            Change::Connected | Change::PeripheralUp | Change::PeripheralDown => None,
+            // The planner keeps a scan as it runs; the core does not plan one yet.
+            Change::Scan(_) | Change::Connected | Change::PeripheralUp | Change::PeripheralDown => None,
         }
     }
 
-    /// The scheduler's view of an operation, for those its model admits.
-    fn change_of(&self, op: &Op) -> Option<Change> {
-        match *op {
-            Op::Advertise(p) => Some(Change::Advertise(p)),
-            Op::Scan(p) => Some(Change::Scan(p)),
-            Op::Connect(_, p) => Some(Change::Initiate(Some(p))),
-            Op::UpdateParams(l, params) => self.state.centrals.link(l).map(|c| Change::Retime { slot: c.slot, params }),
-            _ => None,
-        }
+    /// A central link's update as the scheduler sees it, a re-time of its slot.
+    fn retime_of(&self, op: &Op) -> Option<Change> {
+        let Op::UpdateParams(l, params) = *op else { return None };
+        self.state.centrals.link(l).map(|c| Change::Retime { slot: c.slot, params })
     }
 
     /// The peripheral holding `link`, if one does.
@@ -1532,6 +1527,16 @@ impl Bucket {
             _ => Some(now),
         };
         Self { tokens: tokens.saturating_sub(1), since }
+    }
+}
+
+/// The scheduler's view of an operation, for those its model admits.
+fn change_of(op: &Op) -> Option<Change> {
+    match *op {
+        Op::Advertise(p) => Some(Change::Advertise(p)),
+        Op::Scan(p) => Some(Change::Scan(p)),
+        Op::Connect(_, p) => Some(Change::Initiate(Some(p))),
+        _ => None,
     }
 }
 

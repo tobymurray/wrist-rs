@@ -141,7 +141,8 @@ impl Planner for TransitionPlanner {
         let mut cancelled = false;
         let mut kept = false;
         let mut hidden = false;
-        loop {
+        // Each round gives up one thing; there are this many to give up at most.
+        for _ in 0..GIVE_WAY_ROUNDS {
             if let Some((found, phone)) = attempt(i, &from, &links, chosen, &rules, hidden) {
                 target.path = found.0;
                 target.activities = found.1.activities;
@@ -167,7 +168,7 @@ impl Planner for TransitionPlanner {
                 continue;
             }
             hidden = false;
-            match least_wanted(g, &links, chosen) {
+            match least_wanted(g, &links, chosen).filter(|&k| links[k].is_some() || chosen[k]) {
                 Some(k) => {
                     links[k] = None;
                     chosen[k] = false;
@@ -188,6 +189,10 @@ impl Planner for TransitionPlanner {
         target
     }
 }
+
+/// The planner's rounds of giving way: the cancel, the kept intervals, and the phone and each
+/// peripheral twice over, once with advertising and once without.
+const GIVE_WAY_ROUNDS: usize = 3 + 2 * MAX_PERIPHERALS;
 
 /// What runs, with each peripheral's link and initiation placed, and whether the peer refused to
 /// have each link re-timed.
