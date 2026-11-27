@@ -207,7 +207,7 @@ fn a_search_with_no_ordering_ends_within_its_budget() {
     let plan = Plan { advertising: Some(adv(SLOW)), scanning: Some(ScanParams { window: Duration::from_u16(40), ..scan }), links: [Some(live()); MAX_PERIPHERALS] };
     let schedule = NoScans(AtomicU32::new(0));
     let r = Rules { schedule: &schedule, ..rules(&Refused::EMPTY, false) };
-    assert_eq!(MAX_STEPS, 10);
+    assert_eq!(MAX_STEPS, 19);
     assert!(transition(&from, &plan, &r).is_none());
     assert_eq!(schedule.0.load(Ordering::Relaxed), SEARCH_BUDGET);
 }

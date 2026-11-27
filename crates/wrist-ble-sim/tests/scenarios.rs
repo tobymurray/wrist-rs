@@ -1,35 +1,19 @@
 //! The known failures of the Bluetooth subsystem, each replayed with the timings and peers that
 //! showed it.
 
-use wrist_ble::{BluetoothUuid, Change, Instant, Millis, Op, ParamRange, ResetCause, SchedKind, Duration};
+use wrist_ble::{Change, Instant, Millis, Op, ParamRange, ResetCause, SchedKind, Duration};
 use wrist_ble::policy::engine::Tell;
 use wrist_ble::policy::goals::{Goals, Power, Want};
-use wrist_ble::policy::profile::{Cadence, Contact, Kind, Profile, Reading, SecurityNeed, Silence};
+use wrist_ble::policy::profile::{Profile, SecurityNeed, HEART_RATE};
 use wrist_ble::policy::status::{PeerState, PhoneStatus};
 use wrist_ble_sim::fake::Note;
 use wrist_ble_sim::peers::{Keys, Os, Phone, Sensor};
 use wrist_ble_sim::sim::{on, Sim};
 use wrist_bluenrg2::shadow::menu::MENU;
 
-fn hr(data: &[u8]) -> Option<Reading> {
-    let contact = if data.first().is_some_and(|f| f & 0x06 == 0x04) { Contact::Lost } else { Contact::Detected };
-    data.get(1).map(|&v| Reading { value: u16::from(v), contact })
-}
+static HR: &Profile = &HEART_RATE;
 
-static HR: Profile = Profile {
-    kind: Kind::HeartRate,
-    service: BluetoothUuid::from_u16(0x180D),
-    subscribe: &[BluetoothUuid::from_u16(0x2A37)],
-    security: SecurityNeed::None,
-    cadence: Cadence::Every(Millis::secs(1)),
-    silence: Silence::Fault,
-    unit: "bpm",
-    quiet: Millis::secs(5),
-    stale: Millis::secs(30),
-    parse: hr,
-};
-
-static HR_ENCRYPTED: Profile = Profile { security: SecurityNeed::Encrypted, ..HR };
+static HR_ENCRYPTED: Profile = Profile { security: SecurityNeed::Encrypted, ..HEART_RATE };
 
 fn with_strap(power: Power, profile: &'static Profile) -> Goals {
     Goals { peripherals: [Some(Want { profile, peer: Sensor::strap(1).addr, priority: 0 }), None, None], ..on(power) }
@@ -202,12 +186,11 @@ fn ready_lost_after_a_reset() {
 // --- With a strap: the central role ---
 
 #[test]
-#[ignore = "needs the central role on the planner"]
 fn l2cap_answer_rejected_on_air() {
     let range = ParamRange { interval_min: Duration::from_u16(144), interval_max: Duration::from_u16(176), latency: 0, timeout: Duration::from_u16(600) };
     let mut s = Sim::new(11);
     s.fake.sensor_on(Sensor { asks: Some((Millis::secs(2), range)), ..Sensor::strap(1) });
-    s.goals(with_strap(Power::Battery, &HR));
+    s.goals(with_strap(Power::Battery, HR));
     s.run_for(Millis::secs(30));
     assert!(live(&s), "{}", s.line());
     assert_eq!(s.core.counters.refused_peer_requests, 1);
@@ -215,12 +198,11 @@ fn l2cap_answer_rejected_on_air() {
 }
 
 #[test]
-#[ignore = "needs the central role on the planner"]
 fn phone_leaves_beside_live_strap() {
     for power in [Power::Cable, Power::Battery] {
         let mut s = Sim::new(12);
         s.fake.sensor_on(Sensor::strap(1));
-        s.goals(with_strap(power, &HR));
+        s.goals(with_strap(power, HR));
         s.fake.phone_arrives(Phone::new(Os::Linux, 1));
         s.run_for(Millis::secs(30));
         assert!(live(&s), "{}", s.line());
@@ -232,12 +214,11 @@ fn phone_leaves_beside_live_strap() {
 }
 
 #[test]
-#[ignore = "needs the central role on the planner"]
 fn strap_on_battery_discovery() {
     for seed in 0..10 {
         let mut s = Sim::new(seed);
         s.fake.sensor_on(Sensor::strap(1));
-        s.goals(with_strap(Power::Battery, &HR));
+        s.goals(with_strap(Power::Battery, HR));
         s.run_for(Millis::secs(5));
         assert!(live(&s), "seed {seed}: {}", s.line());
         assert_eq!(s.core.counters.timed_out, 0);
@@ -245,11 +226,10 @@ fn strap_on_battery_discovery() {
 }
 
 #[test]
-#[ignore = "needs the central role on the planner"]
 fn hangup_loop_gives_up() {
     let mut s = Sim::new(14);
     s.fake.sensor_on(Sensor { hangs_up_after: Some(Millis(500)), ..Sensor::strap(1) });
-    s.goals(with_strap(Power::Battery, &HR));
+    s.goals(with_strap(Power::Battery, HR));
     s.run_for(Millis::mins(4));
     assert!(!matches!(strap_state(&s), PeerState::Stopped(_)), "{}", s.line());
     s.run_for(Millis::mins(2));
@@ -257,11 +237,10 @@ fn hangup_loop_gives_up() {
 }
 
 #[test]
-#[ignore = "needs the central role on the planner"]
 fn service_appears_late() {
     let mut s = Sim::new(15);
     s.fake.sensor_on(Sensor { service_after: Millis::secs(25), ..Sensor::strap(1) });
-    s.goals(with_strap(Power::Cable, &HR));
+    s.goals(with_strap(Power::Cable, HR));
     s.run_for(Millis::secs(5));
     assert!(matches!(strap_state(&s), PeerState::Rechecking { .. }), "{}", s.line());
     s.run_for(Millis::secs(40));
@@ -269,11 +248,10 @@ fn service_appears_late() {
 }
 
 #[test]
-#[ignore = "needs the central role on the planner"]
 fn power_flip_with_live_strap() {
     let mut s = Sim::new(17);
     s.fake.sensor_on(Sensor::strap(1));
-    s.goals(with_strap(Power::Battery, &HR));
+    s.goals(with_strap(Power::Battery, HR));
     s.run_for(Millis::secs(30));
     for i in 0..10 {
         s.power(if i % 2 == 0 { Power::Cable } else { Power::Battery });
@@ -284,21 +262,19 @@ fn power_flip_with_live_strap() {
 }
 
 #[test]
-#[ignore = "needs the central role on the planner"]
 fn advertise_while_initiating() {
     let mut s = Sim::new(18);
-    s.goals(with_strap(Power::Battery, &HR));
+    s.goals(with_strap(Power::Battery, HR));
     s.run_for(Millis::mins(3));
     assert_ne!(submitted(&s, |op| matches!(op, Op::Connect(..))).len(), 0);
     assert_eq!(s.core.counters.refused, 0);
 }
 
 #[test]
-#[ignore = "needs the central role on the planner"]
 fn flapping_strap_75pct() {
     let mut s = Sim::new(19);
     s.fake.sensor_on(Sensor { delivers_percent: 75, hangs_up_after: Some(Millis::secs(40)), ..Sensor::strap(1) });
-    s.goals(with_strap(Power::Battery, &HR));
+    s.goals(with_strap(Power::Battery, HR));
     let mut unstable = false;
     for _ in 0..60 {
         s.run_for(Millis::secs(10));
@@ -309,12 +285,11 @@ fn flapping_strap_75pct() {
 }
 
 #[test]
-#[ignore = "needs the central role on the planner"]
 fn first_connect_3e() {
     for seed in 0..20 {
         let mut s = Sim::new(seed);
         s.fake.sensor_on(Sensor { not_established_permille: 500, ..Sensor::strap(1) });
-        s.goals(with_strap(Power::Battery, &HR));
+        s.goals(with_strap(Power::Battery, HR));
         s.run_for(Millis::secs(8));
         assert!(live(&s), "seed {seed}: {}", s.line());
     }
@@ -325,7 +300,7 @@ fn first_connect_3e() {
 fn reset_with_strap_chosen() {
     let mut s = Sim::new(21);
     s.fake.sensor_on(Sensor::strap(1));
-    s.goals(with_strap(Power::Battery, &HR));
+    s.goals(with_strap(Power::Battery, HR));
     s.run_for(Millis::secs(30));
     s.fake.reset(ResetCause::Crash);
     s.run_for(Millis(500));
@@ -335,13 +310,12 @@ fn reset_with_strap_chosen() {
 }
 
 #[test]
-#[ignore = "needs the central role on the planner"]
 fn central_start_in_phone_settle() {
     for seed in 0..20 {
         let mut s = Sim::new(seed);
         s.fake.sensor_on(Sensor::strap(1));
         s.fake.phone_arrives(Phone::new(Os::Android, 1));
-        s.goals(with_strap(Power::Cable, &HR));
+        s.goals(with_strap(Power::Cable, HR));
         s.run_for(Millis::secs(30));
         assert_eq!(s.core.counters.instant_passed, 0);
         assert!(live(&s), "seed {seed}: {}", s.line());
@@ -349,7 +323,6 @@ fn central_start_in_phone_settle() {
 }
 
 #[test]
-#[ignore = "needs the central role on the planner"]
 fn mic_on_sensor_encrypt() {
     let range = ParamRange { interval_min: Duration::from_u16(400), interval_max: Duration::from_u16(400), latency: 0, timeout: Duration::from_u16(600) };
     let mut s = Sim::new(23);
@@ -361,27 +334,27 @@ fn mic_on_sensor_encrypt() {
 }
 
 #[test]
-#[ignore = "needs the central role on the planner"]
 fn fresh_link_length_failed() {
     let mut s = Sim::new(24);
     s.fake.diverge(Box::new(|a, c| (a.centrals() > 0 && matches!(c, Change::Advertise(Some(_)))).then_some(SchedKind::LengthFailed)));
     s.fake.sensor_on(Sensor::strap(1));
     s.fake.phone_arrives(Phone::new(Os::Linux, 1));
-    s.goals(with_strap(Power::Cable, &HR));
+    s.goals(with_strap(Power::Cable, HR));
     s.run_for(Millis::secs(30));
     assert!(live(&s), "{}", s.line());
     s.fake.phone_leaves(0);
     s.run_for(Millis::mins(5));
-    assert!(s.core.counters.divergences <= 2, "{:?}", s.core.counters);
+    // Each option beside a central link is refused once, then the strap gives way (DESIGN §2.4).
+    let beside = MENU.advertising.iter().filter(|c| c.when.matches(Power::Cable, true, false)).count();
+    assert!(s.core.counters.divergences <= u32::try_from(beside).unwrap(), "{:?}", s.core.counters);
     assert!(s.fake.advertising().is_some() || matches!(strap_state(&s), PeerState::Stopped(_)), "{}", s.line());
 }
 
 #[test]
-#[ignore = "needs the central role on the planner"]
 fn update_complete_with_error() {
     let mut s = Sim::new(25);
     s.fake.sensor_on(Sensor { refuses_updates: true, ..Sensor::strap(1) });
-    s.goals(with_strap(Power::Battery, &HR));
+    s.goals(with_strap(Power::Battery, HR));
     s.run_for(Millis::mins(2));
     assert!(s.core.counters.update_failures >= 1);
     assert!(s.fake.advertising().is_some(), "{}", s.line());

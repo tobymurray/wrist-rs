@@ -13,7 +13,7 @@ pub mod status;
 pub mod tally;
 pub mod transition;
 
-use crate::{Activities, Instant};
+use crate::{Activities, ConnHandle, ConnParams, Instant, PeerAddr, MAX_LINKS};
 
 use crate::policy::chip::ChipMachine;
 use crate::policy::goals::{Want, MAX_PERIPHERALS};
@@ -35,6 +35,45 @@ pub struct State {
     pub plan: PlanHealth,
     /// Since when the radio has differed from the plan.
     pub drift_since: Option<Instant>,
+    pub centrals: Centrals,
+}
+
+/// The links this device holds as the central, and the initiation in flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Centrals {
+    /// Every central link, wanted or not, with the slot its time base gave it.
+    pub links: [Option<CentralLink>; MAX_LINKS],
+    /// The peripheral an initiation in flight is for, by its slot in [`State::peers`] and its
+    /// address, so a slot given to another peripheral meanwhile does not take it over.
+    pub initiating: Option<(usize, PeerAddr)>,
+    /// No central link starts while the phone's link settles (I6): within [`phone::SETTLE`] of
+    /// its connecting or its last new parameters, or while an update of it is under way.
+    pub settling: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CentralLink {
+    pub link: ConnHandle,
+    pub peer: PeerAddr,
+    pub slot: u8,
+    /// What the link was last asked for: at its connection, or by its last update.
+    pub params: ConnParams,
+    /// The peer refused an update: the link is kept as it is until it goes.
+    pub held: bool,
+}
+
+impl Centrals {
+    pub const NONE: Self = Self { links: [None; MAX_LINKS], initiating: None, settling: false };
+
+    #[must_use]
+    pub fn link(&self, link: ConnHandle) -> Option<&CentralLink> {
+        self.links.iter().flatten().find(|l| l.link == link)
+    }
+
+    #[must_use]
+    pub fn in_slot(&self, slot: u8) -> Option<&CentralLink> {
+        self.links.iter().flatten().find(|l| l.slot == slot)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -53,5 +92,6 @@ impl State {
         peers: [None; MAX_PERIPHERALS],
         plan: PlanHealth::Ok,
         drift_since: None,
+        centrals: Centrals::NONE,
     };
 }

@@ -254,6 +254,15 @@ impl Peripheral {
         self
     }
 
+    /// The link the peripheral holds, set up, delivering or being dropped.
+    #[must_use]
+    pub const fn link(&self) -> Option<ConnHandle> {
+        match self.stage {
+            Stage::Linked { link, .. } | Stage::Live { link, .. } | Stage::Dropping { link, .. } => Some(link),
+            _ => None,
+        }
+    }
+
     /// When the machine's stage or its status next changes by time alone.
     #[must_use]
     pub fn deadline(&self, ctx: &Ctx<'_>, now: Instant) -> Option<Instant> {

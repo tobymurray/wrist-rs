@@ -1077,10 +1077,30 @@ fn plan(state: &wrist_ble::policy::State, goals: &wrist_ble::policy::goals::Goal
 #[test]
 fn the_planner_advertises_beside_a_central_with_the_options_for_it() {
     let goals = wrist_ble::policy::goals::Goals { radio_on: true, ..wrist_ble::policy::goals::Goals::OFF };
-    let mut state = ready(t(0));
+    let state = ready(t(0));
     assert_eq!(plan(&state, &goals).activities.advertising, Some(ADV_995));
+    // A live strap's link: its slot is the strap's, not one to close.
+    let link = ConnHandle::new(0x0801);
+    let mut live = Peripheral::default();
+    live.stage = Stage::Live { link, since: t(0) };
+    let mut state = with_peer(state, &wrist_ble::policy::profile::HEART_RATE, live);
+    let params = ConnParams { interval_min: SLOT.interval, interval_max: SLOT.interval, latency: SLOT.latency, timeout: Duration::from_u16(400), ce_len: SLOT.ce_len };
     state.radio.central[0] = Some(SLOT);
+    state.centrals.links[0] = Some(wrist_ble::policy::CentralLink { link, peer: peer(), slot: 0, params, held: false });
+    let goals = wrist_ble::policy::goals::Goals { peripherals: [state.peers[0].map(|p| p.want), None, None], ..goals };
     assert_eq!(plan(&state, &goals).activities.advertising, Some(BESIDE[1].params));
+}
+
+/// A central link no peripheral holds is closed before advertising starts, so advertising need
+/// not fit beside it.
+#[test]
+fn the_planner_closes_a_link_no_peripheral_holds() {
+    let goals = wrist_ble::policy::goals::Goals { radio_on: true, ..wrist_ble::policy::goals::Goals::OFF };
+    let mut state = ready(t(0));
+    state.radio.central[0] = Some(SLOT);
+    let target = plan(&state, &goals);
+    assert!(target.path.iter().any(|c| c == Change::Close { slot: 0 }), "{:?}", target.path);
+    assert_eq!((target.activities.centrals(), target.activities.advertising), (0, Some(ADV_995)));
 }
 
 /// An option whose start would leave the watch unreachable longer than I1 allows is not planned.
