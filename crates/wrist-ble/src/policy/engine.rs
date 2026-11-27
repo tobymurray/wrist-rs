@@ -1333,9 +1333,8 @@ impl<'a> Core<'a> {
                 (usize::from(gatt.subscribed) >= wanted).then_some(peripheral::Event::Subscribed(true))
             }
             (Op::Subscribe(..), Err(f)) if f.kind != FailureKind::Timeout => Some(peripheral::Event::Subscribed(false)),
-            (Op::Discover(..) | Op::Subscribe(..) | Op::Read(..) | Op::Write(..), Err(_)) => Some(peripheral::Event::ProcedureFailed),
             (Op::RequestSecurity(_), Err(f)) if f.kind == FailureKind::Security => Some(peripheral::Event::Secured(false)),
-            (Op::RequestSecurity(_), Err(_)) => Some(peripheral::Event::ProcedureFailed),
+            (Op::Discover(..) | Op::Subscribe(..) | Op::Read(..) | Op::Write(..) | Op::RequestSecurity(_), Err(_)) => Some(peripheral::Event::ProcedureFailed),
             _ => None,
         };
         if let Some(event) = event {
