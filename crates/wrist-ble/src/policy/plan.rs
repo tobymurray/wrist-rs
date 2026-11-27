@@ -109,8 +109,9 @@ pub trait Planner {
 /// When no transition reaches that, the plan gives way, in this order:
 /// 1. an initiation still waiting for its peer is cancelled, so that advertising can start, and
 ///    started again beside it on the next plan;
-/// 2. in a workout, the phone gives way: advertising stops, shown as busy with a peripheral;
-/// 3. peripherals give way, the least important first, each told it is busy; outside a workout
+/// 2. links are kept at the interval they have rather than re-timed;
+/// 3. in a workout, the phone gives way: advertising stops, shown as busy with a peripheral;
+/// 4. peripherals give way, the least important first, each told it is busy; outside a workout
 ///    the watch stays reachable before any peripheral is kept (DESIGN §9.2, question 5).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TransitionPlanner;
@@ -138,6 +139,7 @@ impl Planner for TransitionPlanner {
         let advertises = !matches!(s.phone, Phone::Up(_)) && g.phone.discoverable;
         let conflict = if advertises { Conflict::Phone } else { Conflict::Refused };
         let mut cancelled = false;
+        let mut kept = false;
         let mut hidden = false;
         loop {
             if let Some((found, phone)) = attempt(i, &from, &links, chosen, &rules, hidden) {
@@ -149,6 +151,15 @@ impl Planner for TransitionPlanner {
             if let Some(k) = from.initiating.filter(|&k| !cancelled && links[k].is_some()) {
                 cancelled = true;
                 links[k] = None;
+                continue;
+            }
+            if !kept && retimes(&from, &links) {
+                kept = true;
+                for (want, have) in links.iter_mut().zip(&from.links) {
+                    if let (Some(w), Some(h)) = (want.as_mut(), have) {
+                        *w = h.params;
+                    }
+                }
                 continue;
             }
             if g.workout && advertises && !hidden && links.iter().any(Option::is_some) {
@@ -249,6 +260,11 @@ fn attempt(
     // Links no peripheral holds are closed on the way, so advertising need not fit beside them.
     let beside_central = links.iter().any(Option::is_some) || chosen.iter().any(|&c| c);
     i.menu.advertising.iter().filter(|c| c.when.matches(g.power, beside_central, false)).find_map(|c| transition(from, &to(Some(c.params)), rules)).map(|f| (f, Verdict::Fits))
+}
+
+/// Whether `links` re-times a link that runs.
+fn retimes(from: &Placed, links: &[Option<ConnParams>; MAX_PERIPHERALS]) -> bool {
+    from.links.iter().zip(links).any(|(have, want)| matches!((have, want), (Some(h), Some(w)) if h.params != *w))
 }
 
 /// The peripheral to give up first: the least important, the last of equals.

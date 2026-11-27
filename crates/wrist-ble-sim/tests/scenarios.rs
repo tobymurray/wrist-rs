@@ -380,3 +380,19 @@ fn bonded_reconnects_back_to_back() {
     assert!(asks.len() > 60 && asks[asks.len() - 1].since(asks[0]) < Millis::mins(1), "{asks:?}");
     assert!(!s.tells.iter().any(|(_, t)| matches!(t, Tell::Alarm(_))), "{:?}", s.tells);
 }
+
+/// A re-time the chip refuses, though the model admits it, leaves the strap live at the interval
+/// it connected at, rather than given up as busy.
+#[test]
+fn retime_refused_keeps_the_strap() {
+    let mut s = Sim::new(26);
+    s.fake.diverge(Box::new(|_, c| matches!(c, Change::Retime { .. }).then_some(SchedKind::NewIntervalFailed)));
+    s.fake.sensor_on(Sensor::strap(1));
+    s.goals(with_strap(Power::Battery, HR));
+    s.run_for(Millis::mins(2));
+    assert!(live(&s), "{}", s.line());
+    // Refused beside advertising, then tried once more with advertising stopped (a different
+    // configuration, DESIGN §2.4), then kept as it is.
+    assert_eq!(s.core.counters.divergences, 2, "{:?}\n{}", s.core.counters, s.report());
+    assert!(s.fake.advertising().is_some(), "{}", s.line());
+}

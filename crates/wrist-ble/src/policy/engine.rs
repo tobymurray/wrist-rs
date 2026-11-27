@@ -615,10 +615,6 @@ impl<'a> Core<'a> {
                 if let Some(i) = self.state.peers.iter().position(|p| p.is_some_and(|p| p.want.peer == peer)) {
                     self.peer_step(now, i, peripheral::Event::LinkUp(link));
                 }
-                // A link no peripheral took, as one that connected after it was let go, is closed.
-                if !self.state.peers.iter().flatten().any(|p| p.machine.link() == Some(link)) {
-                    self.enqueue(Op::Disconnect(link, DisconnectReason::RemoteUserTerminatedConn));
-                }
             }
             RadioEvent::LinkDown { link, reason } => {
                 self.went(link);
@@ -1131,7 +1127,7 @@ impl<'a> Core<'a> {
         if self.advertising_unknown && self.ready_for(now, OpKind::Advertise) {
             return Some(Op::Advertise(None));
         }
-        // A central link no peripheral holds is closed.
+        // A central link no peripheral holds, as one that connected after it was let go, is closed.
         let orphan = self.state.centrals.links.iter().flatten().map(|c| c.link).find(|&l| self.peer_of(l).is_none());
         if let Some(link) = orphan.filter(|_| self.ready_for(now, OpKind::Disconnect)) {
             return Some(Op::Disconnect(link, DisconnectReason::RemoteUserTerminatedConn));
