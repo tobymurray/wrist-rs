@@ -104,11 +104,10 @@ impl Bench {
     /// Every step the core asks for until `ms`, then a step at `ms`.
     fn run_to(&mut self, ms: u64) {
         while let Some(n) = self.next.filter(|n| n.0 <= ms) {
-            self.now = Instant(self.now.0.max(n.0));
+            assert!(n >= self.now, "the core asks to wake in the past: {n:?} at {:?}", self.now);
+            self.now = n;
             self.feed(Input::Tick);
-            if self.now == n && self.next == Some(n) {
-                break;
-            }
+            assert!(self.next != Some(n), "the core asks to wake at {n:?} again");
         }
         self.now = Instant(self.now.0.max(ms));
         self.feed(Input::Tick);
@@ -586,6 +585,7 @@ fn a_central_links_refused_update_leaves_the_phones_asks_alone() {
         }
         b.refuse = Some(failure(kind));
         b.run_to(b.now.0 + 30_000);
+        assert!(b.refuse.is_none() && b.ops.iter().rev().any(|(_, op)| matches!(op, Op::UpdateParams(l, _) if *l == link())), "the strap's update refused: {:?}", b.ops);
         assert_eq!(b.core.counters.reasks, 0, "{kind:?}: {:?}", b.ops);
     }
 }

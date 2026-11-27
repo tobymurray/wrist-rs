@@ -838,7 +838,7 @@ impl<'a> Core<'a> {
                     }
                     // An ask refused before it reached the air is asked again after the backoff,
                     // within the want's budget.
-                    if op.kind() == OpKind::UpdateParams && op.link() == self.state.phone.link() {
+                    if self.asks_phone(&op) {
                         self.refuse_ask();
                     }
                     self.security_refused(now, &op, f, out);
@@ -863,7 +863,7 @@ impl<'a> Core<'a> {
 
     /// Whether `op` is a parameter ask the chip refused busy, now held for the central's answer.
     fn hold_busy_ask(&mut self, now: Instant, op: &Op, f: Failure) -> bool {
-        let held = op.kind() == OpKind::UpdateParams && f.kind == FailureKind::Busy && op.link().is_some() && op.link() == self.state.phone.link();
+        let held = f.kind == FailureKind::Busy && self.asks_phone(op);
         if held {
             self.refuse_ask();
             self.phone_busy_until = Some(now + (self.caps.op_deadline)(OpKind::UpdateParams));
@@ -1346,11 +1346,14 @@ impl<'a> Core<'a> {
         }
     }
 
+    /// Whether `op` asks the phone's link for new parameters.
+    fn asks_phone(&self, op: &Op) -> bool {
+        matches!(*op, Op::UpdateParams(l, _) if self.state.phone.link() == Some(l))
+    }
+
     /// An ask of the phone's link is in flight, or answered and not yet applied.
     fn phone_updating(&self) -> bool {
-        let phone = self.state.phone.link();
-        let asking = self.pending.iter().chain(self.passed()).any(|p| p.op.kind() == OpKind::UpdateParams && p.op.link() == phone);
-        phone.is_some() && (asking || self.phone_update_open)
+        self.phone_update_open || self.pending.iter().chain(self.passed()).any(|p| self.asks_phone(&p.op))
     }
 
     /// Ask the phone for the menu's parameters once a link, if its own do not already fit.
