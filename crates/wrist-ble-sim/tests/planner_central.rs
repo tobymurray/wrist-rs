@@ -27,7 +27,11 @@ static ADVERTISING: [Choice<AdvParams>; 2] = [
     Choice { params: BESIDE, when: any(), cost_ua: 5 },
 ];
 static CONNECTING_MENU: [Choice<ConnParams>; 1] = [Choice { params: CONNECTING, when: any(), cost_ua: 60 }];
-static LIVE_MENU: [Choice<ConnParams>; 1] = [Choice { params: LIVE, when: any(), cost_ua: 7 }];
+const LIVE_CABLE: ConnParams = ConnParams { interval_min: Duration::from_u16(200), interval_max: Duration::from_u16(200), ..LIVE };
+static LIVE_MENU: [Choice<ConnParams>; 2] = [
+    Choice { params: LIVE_CABLE, when: When { power: Some(wrist_ble::policy::goals::Power::Cable), beside_central: None, idle: None }, cost_ua: 14 },
+    Choice { params: LIVE, when: any(), cost_ua: 7 },
+];
 static MENU: Menu = Menu { advertising: &ADVERTISING, connecting: &CONNECTING_MENU, live: &LIVE_MENU, phone: &[] };
 
 /// Admits everything the chip's exclusions allow, giving each link the slot it asks for, but for
@@ -260,6 +264,50 @@ fn with_nothing_admitted_the_phone_is_refused_and_the_plan_gives_up_in_bounded_r
     assert_eq!(t.phone, Verdict::Busy(Conflict::Refused));
     assert_eq!(t.peripherals, [Verdict::Busy(Conflict::Phone), Verdict::Busy(Conflict::Phone), Verdict::NotWanted]);
     assert_eq!(t.activities.advertising, None);
+}
+
+#[test]
+fn the_live_interval_is_the_menus_for_the_power_source() {
+    let mut s = linked(with_strap(Stage::Live { link: ConnHandle::new(0x0802), since: t(0) }), CONNECTING);
+    s.radio.advertising = Some(BESIDE);
+    let battery = plan(&s, &Slots::default());
+    assert_eq!(steps(&battery), [Change::Retime { slot: 0, params: LIVE }]);
+    let cable = plan_with(&s, &Goals { power: wrist_ble::policy::goals::Power::Cable, ..goals_for(&s) }, &Slots::default(), &Refused::EMPTY);
+    assert!(steps(&cable).contains(&Change::Retime { slot: 0, params: LIVE_CABLE }), "{:?}", steps(&cable));
+}
+
+/// A strap between attempts holds no link, but is chosen: advertising that cannot fit beside a
+/// central link has it give way.
+#[test]
+fn a_chosen_strap_with_no_link_gives_way_too() {
+    struct NotBeside;
+    impl Schedule for NotBeside {
+        fn admit(&self, _: &Activities, c: &Change) -> Result<Admitted, SchedKind> {
+            match c {
+                Change::Advertise(Some(a)) if *a == BESIDE => Err(SchedKind::NoSlot),
+                _ => Ok(Admitted::AS_ASKED),
+            }
+        }
+    }
+    let s = with_strap(Stage::Backoff { until: t(5_000) });
+    let t = TransitionPlanner.plan(&PlanInput { goals: &goals_for(&s), state: &s, caps: CAPS, schedule: &NotBeside, menu: &MENU, refused: &Refused::EMPTY, now: t(0) });
+    assert_eq!((t.phone, t.peripherals[0], t.activities.advertising), (Verdict::Fits, Verdict::Busy(Conflict::Phone), Some(ALONE)));
+}
+
+#[test]
+fn an_initiation_cancelled_to_no_avail_still_gives_way() {
+    struct NoAdvertising;
+    impl Schedule for NoAdvertising {
+        fn admit(&self, _: &Activities, c: &Change) -> Result<Admitted, SchedKind> {
+            match c {
+                Change::Advertise(Some(_)) => Err(SchedKind::NoSlot),
+                _ => Ok(Admitted::AS_ASKED),
+            }
+        }
+    }
+    let s = initiating(with_strap(seeking()), peer());
+    let t = TransitionPlanner.plan(&PlanInput { goals: &goals_for(&s), state: &s, caps: CAPS, schedule: &NoAdvertising, menu: &MENU, refused: &Refused::EMPTY, now: t(0) });
+    assert_eq!((t.phone, t.peripherals[0]), (Verdict::Busy(Conflict::Refused), Verdict::Busy(Conflict::Phone)));
 }
 
 fn t(ms: u64) -> Instant {

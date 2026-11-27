@@ -138,43 +138,42 @@ impl Planner for TransitionPlanner {
         }));
         let advertises = !matches!(s.phone, Phone::Up(_)) && g.phone.discoverable;
         let conflict = if advertises { Conflict::Phone } else { Conflict::Refused };
-        let mut cancelled = false;
-        let mut kept = false;
-        let mut hidden = false;
-        // Each round gives up one thing; there are this many to give up at most.
-        for _ in 0..GIVE_WAY_ROUNDS {
-            if let Some((found, phone)) = attempt(i, &from, &links, chosen, &rules, hidden) {
-                target.path = found.0;
-                target.activities = found.1.activities;
-                target.phone = phone;
+        let found = |target: &mut Target, links: &[Option<ConnParams>; MAX_PERIPHERALS], chosen: [bool; MAX_PERIPHERALS], hidden: bool| {
+            let Some(((path, end), phone)) = attempt(i, &from, links, chosen, &rules, hidden) else { return false };
+            target.path = path;
+            target.activities = end.activities;
+            target.phone = phone;
+            true
+        };
+        if found(&mut target, &links, chosen, false) {
+            return target;
+        }
+        // 1. An initiation still waiting for its peer.
+        if let Some(k) = from.initiating.filter(|&k| links[k].is_some()) {
+            links[k] = None;
+            if found(&mut target, &links, chosen, false) {
                 return target;
             }
-            if let Some(k) = from.initiating.filter(|&k| !cancelled && links[k].is_some()) {
-                cancelled = true;
-                links[k] = None;
-                continue;
+        }
+        // 2. Links kept at the interval they have.
+        let kept = keep(&from, links);
+        if kept != links {
+            links = kept;
+            if found(&mut target, &links, chosen, false) {
+                return target;
             }
-            if !kept && retimes(&from, &links) {
-                kept = true;
-                for (want, have) in links.iter_mut().zip(&from.links) {
-                    if let (Some(w), Some(h)) = (want.as_mut(), have) {
-                        *w = h.params;
-                    }
-                }
-                continue;
+        }
+        // 3 and 4. In a workout the phone, then each peripheral, the least important first.
+        for _ in 0..MAX_PERIPHERALS {
+            if g.workout && advertises && links.iter().any(Option::is_some) && found(&mut target, &links, chosen, true) {
+                return target;
             }
-            if g.workout && advertises && !hidden && links.iter().any(Option::is_some) {
-                hidden = true;
-                continue;
-            }
-            hidden = false;
-            match least_wanted(g, &links, chosen).filter(|&k| links[k].is_some() || chosen[k]) {
-                Some(k) => {
-                    links[k] = None;
-                    chosen[k] = false;
-                    target.peripherals[k] = Verdict::Busy(conflict);
-                }
-                None => break,
+            let Some(k) = least_wanted(g, &links, chosen) else { break };
+            links[k] = None;
+            chosen[k] = false;
+            target.peripherals[k] = Verdict::Busy(conflict);
+            if found(&mut target, &links, chosen, false) {
+                return target;
             }
         }
         // Not even reachability alone.
@@ -189,10 +188,6 @@ impl Planner for TransitionPlanner {
         target
     }
 }
-
-/// The planner's rounds of giving way: the cancel, the kept intervals, and the phone and each
-/// peripheral twice over, once with advertising and once without.
-const GIVE_WAY_ROUNDS: usize = 3 + 2 * MAX_PERIPHERALS;
 
 /// What runs, with each peripheral's link and initiation placed, and whether the peer refused to
 /// have each link re-timed.
@@ -267,9 +262,14 @@ fn attempt(
     i.menu.advertising.iter().filter(|c| c.when.matches(g.power, beside_central, false)).find_map(|c| transition(from, &to(Some(c.params)), rules)).map(|f| (f, Verdict::Fits))
 }
 
-/// Whether `links` re-times a link that runs.
-fn retimes(from: &Placed, links: &[Option<ConnParams>; MAX_PERIPHERALS]) -> bool {
-    from.links.iter().zip(links).any(|(have, want)| matches!((have, want), (Some(h), Some(w)) if h.params != *w))
+/// `links` with each link that runs kept at the interval it has.
+fn keep(from: &Placed, mut links: [Option<ConnParams>; MAX_PERIPHERALS]) -> [Option<ConnParams>; MAX_PERIPHERALS] {
+    for (want, have) in links.iter_mut().zip(&from.links) {
+        if let (Some(w), Some(h)) = (want.as_mut(), have) {
+            *w = h.params;
+        }
+    }
+    links
 }
 
 /// The peripheral to give up first: the least important, the last of equals.

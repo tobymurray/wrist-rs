@@ -198,8 +198,7 @@ pub struct Core<'a> {
     gatt: [Gatt; MAX_PERIPHERALS],
     /// Connections each peripheral may still be tried with (I2).
     connects: [Pace; MAX_PERIPHERALS],
-    /// An ask of the phone's link is under way: from the chip taking it until the link's new
-    /// parameters, a refusal or the link's end.
+    /// The phone accepted an ask of its link, whose new parameters have yet to come.
     phone_update_open: bool,
 }
 
@@ -694,10 +693,10 @@ impl<'a> Core<'a> {
             self.backoff[kind_index(OpKind::UpdateParams)] = Backoff::default();
         }
         self.end_pending(ask);
+        if phone {
+            self.phone_update_open = accepted;
+        }
         if !accepted {
-            if phone {
-                self.phone_update_open = false;
-            }
             self.counters.update_failures += 1;
             if phone && self.phone_params.is_none() {
                 self.refuse_ask();
@@ -759,9 +758,6 @@ impl<'a> Core<'a> {
         if p.op.kind() == OpKind::Connect && r.is_err() && !self.initiation_ended(now, r.err().map(|f| f.kind)) {
             return;
         }
-        if r.is_err() {
-            self.phone_ask_ended(&p.op);
-        }
         if !link_went {
             self.procedure_done(now, &p.op, r);
         }
@@ -804,26 +800,20 @@ impl<'a> Core<'a> {
             Ok(id) => {
                 self.last_refused = None;
                 let p = Pending { id, op, deadline: now + (self.caps.op_deadline)(op.kind()) };
-                let free = self.passed.iter().position(Option::is_none);
-                match free {
-                    Some(i) if self.pending.is_some() || beside(op.kind()) => self.passed[i] = Some((p, self.asked_link_went)),
-                    _ if self.pending.is_none() => {
-                        self.pending = Some(p);
-                        self.pending_link_went = self.asked_link_went;
+                if self.pending.is_some() || beside(op.kind()) {
+                    if let Some(slot) = self.passed.iter_mut().find(|s| s.is_none()) {
+                        *slot = Some((p, self.asked_link_went));
                     }
-                    _ => {}
+                } else {
+                    self.pending = Some(p);
+                    self.pending_link_went = self.asked_link_went;
                 }
                 self.accepted(now, &op, asked_for);
             }
             Err(f) => {
                 self.counters.refused += 1;
-                self.phone_ask_ended(&op);
                 if !self.asked_link_went && !matches!(f.kind, FailureKind::Busy | FailureKind::NotTaken) {
                     self.procedure_done(now, &op, Err(f));
-                }
-                if let Some(g) = op.link().and_then(|l| self.peer_of(l)).map(|i| &mut self.gatt[i]) {
-                    g.busy = false;
-                    g.secure_asked &= op.kind() != OpKind::RequestSecurity;
                 }
                 // The chip refuses a stop with nothing advertising (HARDWARE.md): there was none.
                 if (self.advertising_unknown || (self.asked_unknown && self.state.radio.advertising.is_none())) && op == Op::Advertise(None) && f.kind == FailureKind::ModeExclusion {
@@ -873,7 +863,7 @@ impl<'a> Core<'a> {
 
     /// Whether `op` is a parameter ask the chip refused busy, now held for the central's answer.
     fn hold_busy_ask(&mut self, now: Instant, op: &Op, f: Failure) -> bool {
-        let held = op.kind() == OpKind::UpdateParams && f.kind == FailureKind::Busy;
+        let held = op.kind() == OpKind::UpdateParams && f.kind == FailureKind::Busy && op.link().is_some() && op.link() == self.state.phone.link();
         if held {
             self.refuse_ask();
             self.phone_busy_until = Some(now + (self.caps.op_deadline)(OpKind::UpdateParams));
@@ -994,7 +984,6 @@ impl<'a> Core<'a> {
         if p.op.kind() == OpKind::Connect {
             self.initiation_ended(now, Some(FailureKind::Timeout));
         }
-        self.phone_ask_ended(&p.op);
         if !link_went {
             self.procedure_done(now, &p.op, Err(Failure { kind: FailureKind::Timeout, native: 0 }));
         }
@@ -1030,7 +1019,7 @@ impl<'a> Core<'a> {
 
     fn plan(&mut self, now: Instant) {
         self.state.centrals.settling = match self.state.phone {
-            Phone::Up(l) => self.phone_update_open || now < settled_at(&l),
+            Phone::Up(l) => self.phone_updating() || now < settled_at(&l),
             _ => false,
         };
         let input = PlanInput { goals: &self.goals, state: &self.state, caps: self.caps, schedule: self.schedule, menu: self.menu, refused: &self.refused, now };
@@ -1168,9 +1157,9 @@ impl<'a> Core<'a> {
             let op = match phase {
                 peripheral::Phase::Securing if !g.secure_asked => Op::RequestSecurity(link),
                 peripheral::Phase::Securing => continue,
-                peripheral::Phase::Discovering => match (g.service, g.chars.iter().position(Option::is_none).filter(|&j| j < chars.len())) {
+                peripheral::Phase::Discovering => match (g.service, g.chars.iter().position(Option::is_none).and_then(|j| chars.get(j))) {
                     (None, _) => Op::Discover(link, DiscoverWhat::Service(profile.service)),
-                    (Some(s), Some(j)) => Op::Discover(link, DiscoverWhat::Characteristic(s, chars[j])),
+                    (Some(s), Some(&uuid)) => Op::Discover(link, DiscoverWhat::Characteristic(s, uuid)),
                     (Some(_), None) => continue,
                 },
                 peripheral::Phase::Subscribing => match g.chars.get(usize::from(g.subscribed)).copied().flatten() {
@@ -1224,7 +1213,6 @@ impl<'a> Core<'a> {
                 self.apply(Change::Initiate(None));
                 self.state.centrals.initiating = None;
             }
-            Op::UpdateParams(l, _) if self.state.phone.link() == Some(l) => self.phone_update_open = true,
             Op::UpdateParams(l, params) => {
                 if let Some(c) = self.state.centrals.link(l).copied() {
                     // The chip holds the new slot from the moment it takes the update.
@@ -1305,7 +1293,8 @@ impl<'a> Core<'a> {
         let Some((k, addr)) = self.state.centrals.initiating.take() else { return false };
         self.state.radio.initiating = None;
         if let (Some(kind), Some(p)) = (kind, self.state.peers.get(k).copied().flatten()) {
-            if p.want.peer == addr && matches!(p.machine.stage, Stage::Seeking { .. }) {
+            // The machine takes a failure only while it seeks.
+            if p.want.peer == addr {
                 self.peer_step(now, k, peripheral::Event::ConnectFailed(kind));
             }
         }
@@ -1346,6 +1335,7 @@ impl<'a> Core<'a> {
             (Op::Subscribe(..), Err(f)) if f.kind != FailureKind::Timeout => Some(peripheral::Event::Subscribed(false)),
             (Op::Discover(..) | Op::Subscribe(..) | Op::Read(..) | Op::Write(..), Err(_)) => Some(peripheral::Event::ProcedureFailed),
             (Op::RequestSecurity(_), Err(f)) if f.kind == FailureKind::Security => Some(peripheral::Event::Secured(false)),
+            (Op::RequestSecurity(_), Err(_)) => Some(peripheral::Event::ProcedureFailed),
             _ => None,
         };
         if let Some(event) = event {
@@ -1357,11 +1347,11 @@ impl<'a> Core<'a> {
         }
     }
 
-    /// An ask of the phone's link ended without new parameters.
-    fn phone_ask_ended(&mut self, op: &Op) {
-        if op.kind() == OpKind::UpdateParams && op.link().is_some_and(|l| self.state.phone.link() == Some(l)) {
-            self.phone_update_open = false;
-        }
+    /// An ask of the phone's link is in flight, or answered and not yet applied.
+    fn phone_updating(&self) -> bool {
+        let phone = self.state.phone.link();
+        let asking = self.pending.iter().chain(self.passed()).any(|p| p.op.kind() == OpKind::UpdateParams && p.op.link() == phone);
+        phone.is_some() && (asking || self.phone_update_open)
     }
 
     /// Ask the phone for the menu's parameters once a link, if its own do not already fit.
@@ -1461,10 +1451,10 @@ impl<'a> Core<'a> {
         let busy = self.phone_busy_until.filter(|&t| t > now);
         let seeking = |p: &Peer| matches!(p.machine.stage, Stage::Seeking { .. } | Stage::Stopped(StopReason::RadioBusy(_)));
         let settle = match self.state.phone {
-            Phone::Up(l) if !self.phone_update_open && self.state.peers.iter().flatten().any(seeking) => Some(settled_at(&l)).filter(|&t| t > now),
+            Phone::Up(l) if self.state.peers.iter().flatten().any(seeking) => Some(settled_at(&l)).filter(|&t| t > now),
             _ => None,
         };
-        let paced = self.state.peers.iter().zip(&self.connects).filter(|(p, _)| p.is_some_and(|p| seeking(&p))).filter_map(|(_, c)| c.next(now));
+        let paced = self.state.peers.iter().zip(&self.connects).filter(|(p, _)| p.is_some_and(|p| seeking(&p))).filter_map(|(_, c)| c.next(now)).filter(|&t| t > now);
         let marks = [self.state.chip.deadline(self.caps), self.state.phone.deadline(), pending, self.phone_mark(now), reask, busy, self.snapshot_retry, settle];
         marks.into_iter().flatten().chain(peers).chain(backoff).chain(paced).min()
     }

@@ -500,3 +500,89 @@ fn the_cores_wake_follows_the_settle_and_the_pace() {
     b.want(&HEART_RATE);
     assert!(b.next.is_some_and(|n| n <= Instant(1_000) + SETTLE), "{:?}", b.next);
 }
+
+#[test]
+fn on_battery_a_connection_waits_for_the_pace_and_the_core_wakes_for_it() {
+    let mut b = Bench::new(Power::Battery, &HEART_RATE);
+    // Spend the burst with links that end at once; the attempt window (20 s) is longer than a refill.
+    for _ in 1..CONNECT_BUDGET {
+        b.connected();
+        b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Status::REMOTE_USER_TERMINATED_CONN });
+    }
+    b.connected();
+    let spent = b.now.0;
+    b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Status::REMOTE_USER_TERMINATED_CONN });
+    assert_eq!(b.count(|op| matches!(op, Op::Connect(..))), usize::from(CONNECT_BUDGET));
+    // Only the core's own wakes from here.
+    while let Some(n) = b.next.filter(|n| n.0 <= spent + u64::from(CONNECT_REFILL.0)) {
+        b.now = n;
+        b.feed(Input::Tick);
+    }
+    assert_eq!(b.when(|op| matches!(op, Op::Connect(..))).last(), Some(&(spent + u64::from(CONNECT_REFILL.0))), "{:?}", b.ops);
+}
+
+#[test]
+fn a_security_request_that_never_ends_drops_the_link() {
+    let mut b = Bench::linked(Power::Battery, &HR_ENCRYPTED);
+    assert_eq!(b.last(), Some(Op::RequestSecurity(link())));
+    b.run_to(u64::from((CAPABILITIES.op_deadline)(OpKind::RequestSecurity).0) + 2_000);
+    assert_eq!(b.stage(), Stage::Dropping { link: link(), then: Then::Reconnect });
+}
+
+#[test]
+fn a_pairing_that_completes_is_not_asked_for_again_before_its_encryption() {
+    let mut b = Bench::linked(Power::Battery, &HR_ENCRYPTED);
+    b.event(RadioEvent::Pairing(PairingEvent { link: link(), step: PairingStep::Complete }));
+    b.run_to(5_000);
+    assert_eq!(b.count(|op| matches!(op, Op::RequestSecurity(_))), 1, "{:?}", b.ops);
+}
+
+#[test]
+fn a_discovery_that_never_ends_drops_the_link() {
+    let mut b = Bench::linked(Power::Battery, &HEART_RATE);
+    b.run_to(u64::from((CAPABILITIES.op_deadline)(OpKind::Discover).0) + 2_000);
+    assert_eq!(b.stage(), Stage::Dropping { link: link(), then: Then::Reconnect });
+}
+
+static SERVICE_ONLY: Profile = Profile { subscribe: &[], ..HEART_RATE };
+
+#[test]
+fn a_profile_with_nothing_to_subscribe_to_is_live_once_its_service_is_found() {
+    let mut b = Bench::linked(Power::Battery, &SERVICE_ONLY);
+    b.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Service(Some(SERVICE))));
+    assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
+    assert_eq!(b.count(|op| matches!(op, Op::Subscribe(..))), 0);
+}
+
+#[test]
+fn an_initiation_a_snapshot_ends_is_no_longer_in_flight() {
+    let mut b = Bench::new(Power::Battery, &HEART_RATE);
+    b.snapshot(&[], false);
+    let connects = b.core.pending().into_iter().chain(b.core.passed()).filter(|p| p.op.kind() == OpKind::Connect).count();
+    assert_eq!(connects, 1, "the new one only: {:?}", b.core.passed().collect::<Vec<_>>());
+}
+
+#[test]
+fn a_central_links_refused_update_leaves_the_phones_asks_alone() {
+    for kind in [FailureKind::PeerRejected, FailureKind::Busy] {
+        let mut b = Bench::live(Power::Battery);
+        b.end(|op| matches!(op, Op::UpdateParams(..)), Err(failure(FailureKind::Timeout)));
+        phone_up(&mut b);
+        b.event(RadioEvent::Encryption { link: phone_link(), on: true });
+        b.run_to(b.now.0 + 2_000);
+        let phone_asks = |b: &Bench| b.count(|op| matches!(op, Op::UpdateParams(l, _) if *l == phone_link()));
+        assert_eq!(phone_asks(&b), 1, "{:?}", b.ops);
+        // The phone answers with parameters of its own, outside the ask: held, not asked again.
+        b.event(RadioEvent::ParamsAnswered { link: phone_link(), accepted: true });
+        b.open.retain(|(_, op)| !matches!(op, Op::UpdateParams(l, _) if *l == phone_link()));
+        let p = LinkParams { interval: Duration::from_u16(36), latency: 0, timeout: Duration::from_u16(500) };
+        b.event(RadioEvent::Params { link: phone_link(), result: Ok(p) });
+        // The strap's link re-timed again, refused.
+        if let Some(c) = b.core.state.centrals.links.iter_mut().flatten().next() {
+            c.params = connecting();
+        }
+        b.refuse = Some(failure(kind));
+        b.run_to(b.now.0 + 30_000);
+        assert_eq!(b.core.counters.reasks, 0, "{kind:?}: {:?}", b.ops);
+    }
+}
