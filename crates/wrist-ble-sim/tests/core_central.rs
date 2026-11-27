@@ -515,6 +515,7 @@ fn on_battery_a_connection_waits_for_the_pace_and_the_core_wakes_for_it() {
     assert_eq!(b.count(|op| matches!(op, Op::Connect(..))), usize::from(CONNECT_BUDGET));
     // Only the core's own wakes from here.
     while let Some(n) = b.next.filter(|n| n.0 <= spent + u64::from(CONNECT_REFILL.0)) {
+        assert!(n > b.now || b.ops.last().is_some_and(|&(at, _)| at == b.now.0), "the core asks to wake now, again: {n:?}");
         b.now = n;
         b.feed(Input::Tick);
     }
@@ -575,7 +576,9 @@ fn a_central_links_refused_update_leaves_the_phones_asks_alone() {
         // The phone answers with parameters of its own, outside the ask: held, not asked again.
         b.event(RadioEvent::ParamsAnswered { link: phone_link(), accepted: true });
         b.open.retain(|(_, op)| !matches!(op, Op::UpdateParams(l, _) if *l == phone_link()));
-        let p = LinkParams { interval: Duration::from_u16(36), latency: 0, timeout: Duration::from_u16(500) };
+        // 7.5 ms, outside every ask of the phone.
+        let p = LinkParams { interval: Duration::from_u16(6), latency: 0, timeout: Duration::from_u16(500) };
+        assert!(b.core.phone_want().is_some_and(|w| w.interval_min.as_u16() > 6));
         b.event(RadioEvent::Params { link: phone_link(), result: Ok(p) });
         // The strap's link re-timed again, refused.
         if let Some(c) = b.core.state.centrals.links.iter_mut().flatten().next() {
@@ -585,4 +588,42 @@ fn a_central_links_refused_update_leaves_the_phones_asks_alone() {
         b.run_to(b.now.0 + 30_000);
         assert_eq!(b.core.counters.reasks, 0, "{kind:?}: {:?}", b.ops);
     }
+}
+
+/// A phone encrypted, its link as wanted: nothing else wakes the core when the link settles.
+#[test]
+fn the_core_wakes_when_the_phone_has_settled() {
+    let mut b = Bench { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
+    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Battery, ..Goals::OFF }));
+    b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
+    let want = b.core.phone_want().expect("an ask of the phone");
+    let peer = PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([7, 7, 7, 7, 7, 0xC0]) };
+    let params = LinkParams { interval: want.interval_max, latency: want.latency, timeout: want.timeout };
+    b.event(RadioEvent::LinkUp { link: phone_link(), role: LeConnRole::Peripheral, peer, params: Some(params) });
+    b.event(RadioEvent::Encryption { link: phone_link(), on: true });
+    b.event(RadioEvent::Pairing(PairingEvent { link: phone_link(), step: PairingStep::Complete }));
+    b.want(&HEART_RATE);
+    let settled = b.core.state.phone.settled_at().expect("linked");
+    while let Some(n) = b.next.filter(|&n| n <= settled) {
+        assert!(n > b.now, "the core asks to wake now, again: {n:?}");
+        b.now = n;
+        b.feed(Input::Tick);
+    }
+    assert_eq!(b.when(|op| matches!(op, Op::Connect(..))), [settled.0], "{:?}", b.ops);
+}
+
+/// What else is in flight on the phone's link is no ask of its parameters, so the phone's link
+/// is not settling.
+#[test]
+fn a_security_request_on_the_phones_link_holds_no_attempt_back() {
+    let mut b = Bench { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
+    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Cable, ..Goals::OFF }));
+    b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
+    phone_up(&mut b);
+    b.run_to(6_000);
+    assert!(b.core.pending().is_some_and(|p| p.op == Op::RequestSecurity(phone_link())), "{:?}", b.ops);
+    b.want(&HEART_RATE);
+    // The request holds the radio, but the plan opens the strap's link once it ends.
+    assert!(b.core.target().path.iter().any(|c| matches!(c, wrist_ble::Change::Initiate(Some(_)))), "{:?}", b.core.target().path);
+    assert!(!b.core.state.centrals.settling);
 }

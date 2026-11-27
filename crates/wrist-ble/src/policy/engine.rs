@@ -1019,7 +1019,7 @@ impl<'a> Core<'a> {
 
     fn plan(&mut self, now: Instant) {
         self.state.centrals.settling = match self.state.phone {
-            Phone::Up(l) => self.phone_updating() || now < settled_at(&l),
+            Phone::Up(_) => self.phone_updating() || self.state.phone.settled_at().is_some_and(|t| now < t),
             _ => false,
         };
         let input = PlanInput { goals: &self.goals, state: &self.state, caps: self.caps, schedule: self.schedule, menu: self.menu, refused: &self.refused, now };
@@ -1450,10 +1450,10 @@ impl<'a> Core<'a> {
         let busy = self.phone_busy_until.filter(|&t| t > now);
         let seeking = |p: &Peer| matches!(p.machine.stage, Stage::Seeking { .. } | Stage::Stopped(StopReason::RadioBusy(_)));
         let settle = match self.state.phone {
-            Phone::Up(l) if self.state.peers.iter().flatten().any(seeking) => Some(settled_at(&l)).filter(|&t| t > now),
+            Phone::Up(_) if self.state.peers.iter().flatten().any(seeking) => self.state.phone.settled_at().filter(|&t| t > now),
             _ => None,
         };
-        let paced = self.state.peers.iter().zip(&self.connects).filter(|(p, _)| p.is_some_and(|p| seeking(&p))).filter_map(|(_, c)| c.next(now)).filter(|&t| t > now);
+        let paced = self.state.peers.iter().zip(&self.connects).filter(|(p, _)| p.is_some_and(|p| seeking(&p))).filter_map(|(_, c)| c.next(now));
         let marks = [self.state.chip.deadline(self.caps), self.state.phone.deadline(), pending, self.phone_mark(now), reask, busy, self.snapshot_retry, settle];
         marks.into_iter().flatten().chain(peers).chain(backoff).chain(paced).min()
     }
@@ -1527,11 +1527,6 @@ fn change_of(op: &Op) -> Option<Change> {
         Op::Connect(_, p) => Some(Change::Initiate(Some(p))),
         _ => None,
     }
-}
-
-/// When the phone's link has settled (I6): [`phone::SETTLE`] after it connected or last changed.
-fn settled_at(l: &phone::PhoneLink) -> Instant {
-    l.since.max(l.params_at) + phone::SETTLE
 }
 
 /// Operations that run beside the one holding the radio: an initiation waits on its peer, and a
