@@ -344,7 +344,7 @@ fn fresh_link_length_failed() {
     assert!(live(&s), "{}", s.line());
     s.fake.phone_leaves(0);
     s.run_for(Millis::mins(5));
-    // Each option beside a central link is refused once, then the strap gives way (DESIGN §2.4).
+    // Each option beside a central link is refused once, then the strap gives way.
     let beside = MENU.advertising.iter().filter(|c| c.when.matches(Power::Cable, true, false)).count();
     assert!(s.core.counters.divergences <= u32::try_from(beside).unwrap(), "{:?}", s.core.counters);
     assert!(s.fake.advertising().is_some() || matches!(strap_state(&s), PeerState::Stopped(_)), "{}", s.line());
@@ -391,8 +391,7 @@ fn retime_refused_keeps_the_strap() {
     s.goals(with_strap(Power::Battery, HR));
     s.run_for(Millis::mins(2));
     assert!(live(&s), "{}", s.line());
-    // Refused beside advertising, then tried once more with advertising stopped (a different
-    // configuration, DESIGN §2.4), then kept as it is.
+    // Refused beside advertising, then once more with advertising stopped, then kept as it is.
     assert_eq!(s.core.counters.divergences, 2, "{:?}\n{}", s.core.counters, s.report());
     assert!(s.fake.advertising().is_some(), "{}", s.line());
 }

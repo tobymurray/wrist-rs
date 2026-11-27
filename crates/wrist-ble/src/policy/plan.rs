@@ -112,7 +112,7 @@ pub trait Planner {
 /// 2. links are kept at the interval they have rather than re-timed;
 /// 3. in a workout, the phone gives way: advertising stops, shown as busy with a peripheral;
 /// 4. peripherals give way, the least important first, each told it is busy; outside a workout
-///    the watch stays reachable before any peripheral is kept (DESIGN §9.2, question 5).
+///    the watch stays reachable before any peripheral is kept.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TransitionPlanner;
 
@@ -206,10 +206,9 @@ fn placed(s: &State) -> (Placed, [bool; MAX_PERIPHERALS]) {
     (from, held)
 }
 
-/// Each peripheral's link as its stage needs it: one opened at the connecting interval while it
-/// is sought (or busy, to judge whether it would now fit), kept as it is while it is set up,
-/// re-timed to the live interval once it delivers, and none otherwise. While the phone's link
-/// settles no link is opened but the one already being.
+/// Each peripheral's link as its stage needs it: opened at the connecting interval while sought
+/// or busy, kept while set up, the live interval once it delivers; none opens while the phone's
+/// link settles.
 fn wanted(input: &PlanInput<'_>, from: &Placed, held: [bool; MAX_PERIPHERALS]) -> [Option<ConnParams>; MAX_PERIPHERALS] {
     let state = input.state;
     let power = input.goals.power;
@@ -233,9 +232,8 @@ fn wanted(input: &PlanInput<'_>, from: &Placed, held: [bool; MAX_PERIPHERALS]) -
 }
 
 /// The transition to `links` with the phone's advertising beside them, and the phone's verdict;
-/// `hidden` plans no advertising, the phone giving way to a workout's peripherals. Advertising
-/// is chosen to fit beside a central link while any peripheral is `chosen`, linked or not, so
-/// that it is not re-timed each time one is sought (DESIGN §9.2, question 7).
+/// `hidden` plans no advertising, and advertising fits beside a central link while any
+/// peripheral is `chosen`, linked or not, so that it is not re-timed at each attempt.
 #[allow(clippy::too_many_arguments, reason = "the plan's parts, each its own")]
 fn attempt(
     i: &PlanInput<'_>,

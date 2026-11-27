@@ -158,7 +158,7 @@ fn steps(from: &Placed, to: &Plan) -> ([Option<Step>; MAX_STEPS], usize) {
     let running = from.activities.initiating.is_some();
     let kept = from.initiating.filter(|&i| running && from.links[i].is_none() && to.links.get(i).copied().flatten().is_some());
     let cancel = (running && kept.is_none()).then(|| add(Change::Initiate(None), None, from.initiating));
-    // A central link no peripheral holds is closed: the safe baseline has none (DESIGN §2.4).
+    // A central link no peripheral holds is closed: the safe baseline has none.
     for (slot, c) in from.activities.central.iter().enumerate() {
         let held = from.links.iter().flatten().any(|l| usize::from(l.slot) == slot);
         if let (Some(_), false, Ok(slot)) = (c, held, u8::try_from(slot)) {
@@ -204,9 +204,8 @@ const fn stops(c: &Change) -> bool {
     matches!(c, Change::Advertise(None) | Change::Scan(None) | Change::Initiate(None) | Change::Close { .. })
 }
 
-/// The operation whose deadline a step can last, for the gap it leaves; `None` for what the
-/// chip does by itself at once. Taking `Connected` is waiting for the peer, which can last as
-/// long as the connection's attempt.
+/// The operation whose deadline a step can last, for the gap it leaves: `Connected` waits as long
+/// as the attempt.
 const fn kind(c: &Change) -> Option<OpKind> {
     match c {
         Change::Advertise(_) => Some(OpKind::Advertise),
@@ -283,8 +282,7 @@ impl Search<'_, '_> {
                 _ => links[i],
             };
         }
-        // An initiation a path opens connects within it, so only the one running beforehand can
-        // be left, and the path's own cancel or connection ends it.
+        // An initiation a path opens connects within it.
         if matches!(change, Change::Initiate(None) | Change::Connected) {
             initiating = None;
         }

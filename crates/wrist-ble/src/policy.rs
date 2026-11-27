@@ -46,8 +46,7 @@ pub struct Centrals {
     /// The peripheral an initiation in flight is for, by its slot in [`State::peers`] and its
     /// address, so a slot given to another peripheral meanwhile does not take it over.
     pub initiating: Option<(usize, PeerAddr)>,
-    /// No central link starts while the phone's link settles (I6): within [`phone::SETTLE`] of
-    /// its connecting or its last new parameters, or while an update of it is under way.
+    /// The phone's link is settling, so no central link starts (I6).
     pub settling: bool,
 }
 

@@ -217,8 +217,7 @@ struct Gatt {
     secure_asked: bool,
 }
 
-/// Connections to one peripheral: a burst of this many, then one each [`CONNECT_REFILL`], so a
-/// peer that hangs up as soon as it connects costs a bounded number of commands (I2).
+/// Connections to one peripheral: a burst of this many, then one each [`CONNECT_REFILL`] (I2).
 pub const CONNECT_BUDGET: u8 = 6;
 pub const CONNECT_REFILL: Millis = Millis::secs(10);
 
@@ -726,7 +725,7 @@ impl<'a> Core<'a> {
             Ok(_) => {}
             Err(_) => {
                 self.counters.update_failures += 1;
-                // The peer refused the central's update: the link stays as it is (B17's cousin).
+                // The peer refused the central's update: the link stays as it is.
                 if let Some(c) = self.state.centrals.links.iter_mut().flatten().find(|c| c.link == link) {
                     c.held = true;
                 }
@@ -1138,9 +1137,7 @@ impl<'a> Core<'a> {
         self.phone_ask(now)
     }
 
-    /// The next step in setting up a peripheral's link: securing it if its profile needs, then
-    /// finding the service and each characteristic, then subscribing to each; one at a time on
-    /// each link, beside whatever holds the radio.
+    /// The next step in setting up a peripheral's link, one ATT procedure at a time on each link.
     fn procedure(&self, now: Instant) -> Option<Op> {
         if !self.passed.contains(&None) {
             return None;
@@ -1186,7 +1183,7 @@ impl<'a> Core<'a> {
             Change::Initiate(None) => Some(Op::CancelConnect),
             Change::Retime { slot, params } => Some(Op::UpdateParams(self.state.centrals.in_slot(slot)?.link, params)),
             Change::Close { slot } => Some(Op::Disconnect(self.state.centrals.in_slot(slot)?.link, DisconnectReason::RemoteUserTerminatedConn)),
-            // The planner keeps a scan as it runs; the core does not plan one yet.
+            // The planner keeps a scan as it runs.
             Change::Scan(_) | Change::Connected | Change::PeripheralUp | Change::PeripheralDown => None,
         }
     }
@@ -1215,7 +1212,6 @@ impl<'a> Core<'a> {
             }
             Op::UpdateParams(l, params) => {
                 if let Some(c) = self.state.centrals.link(l).copied() {
-                    // The chip holds the new slot from the moment it takes the update.
                     self.apply(Change::Retime { slot: c.slot, params });
                     if let Some(c) = self.state.centrals.links.iter_mut().flatten().find(|c| c.link == l) {
                         c.params = params;
@@ -1287,8 +1283,7 @@ impl<'a> Core<'a> {
         }
     }
 
-    /// The initiation in flight ended without a link; whether it was the peer's to fail, rather
-    /// than one cancelled here.
+    /// The initiation in flight ended without a link: false if the core had cancelled it.
     fn initiation_ended(&mut self, now: Instant, kind: Option<FailureKind>) -> bool {
         let Some((k, addr)) = self.state.centrals.initiating.take() else { return false };
         self.state.radio.initiating = None;
@@ -1532,8 +1527,7 @@ fn change_of(op: &Op) -> Option<Change> {
     }
 }
 
-/// Operations that run beside the one holding the radio: an initiation waits on its peer, and a
-/// GATT procedure on its link's peer, and neither keeps the chip from taking the next command.
+/// Operations that wait on a peer rather than the chip, so they run beside the one holding the radio.
 const fn beside(kind: OpKind) -> bool {
     matches!(kind, OpKind::Connect | OpKind::Discover | OpKind::Read | OpKind::Write | OpKind::Subscribe)
 }
