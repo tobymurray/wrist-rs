@@ -44,6 +44,8 @@ static REC_REQUEST: AtomicU8 = AtomicU8::new(0);
 /// The FIFO holds 6.8 s at 50 Hz.
 const DRAIN_EVERY: Duration = Duration::from_secs(4);
 const DRAIN_AGAIN: Duration = Duration::from_millis(500);
+/// Failed drains in a row before the recording stops: 1.5 s more, still inside the FIFO.
+const DRAIN_TRIES: u8 = 4;
 const SAMPLE_HZ: u32 = 50;
 
 /// Reads the count now, and with `report` prints it.
@@ -74,7 +76,10 @@ pub fn command(args: &[u8], uart: Uart) {
             return;
         }
     };
-    REC_REQUEST.store(rec, Ordering::Relaxed);
+    if REC_REQUEST.compare_exchange(0, rec, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        uart.write_line("[rec] busy with the last request; try again");
+        return;
+    }
     READ.signal(());
 }
 
@@ -111,11 +116,17 @@ pub async fn run(mut bus: Bus) -> ! {
     }
     let mut rec: Option<Recording<'static>> = None;
     let mut next_drain: Option<Instant> = None;
+    let mut failed_drains = 0;
     loop {
         match REC_REQUEST.swap(0, Ordering::Relaxed) {
             0 => {}
             _ if state == FAILED => uart.write_line("[rec] the IMU is not counting"),
-            req => rec_command(&mut bus, req, &mut rec, &mut next_drain, uart).await,
+            req => {
+                if req == REC_START {
+                    failed_drains = 0;
+                }
+                rec_command(&mut bus, req, &mut rec, &mut next_drain, uart).await;
+            }
         }
         if state != FAILED {
             match outputs(&mut bus).await {
@@ -139,7 +150,7 @@ pub async fn run(mut bus: Bus) -> ! {
             if let Either::First(()) = select(READ.wait(), tick).await {
                 break;
             }
-            next_drain = drain_due(&mut bus, rec.as_mut(), uart).await;
+            next_drain = drain_due(&mut bus, rec.as_mut(), &mut failed_drains, uart).await;
         }
     }
 }
@@ -194,12 +205,14 @@ async fn rec_command(bus: &mut Bus, req: u8, rec: &mut Option<Recording<'static>
 /// `FIFO_CONFIG_0` and `FIFO_CONFIG_1` set to `config`, and with `flush` the FIFO emptied.
 async fn fifo(bus: &mut Bus, config: [u8; 2], flush: bool) -> Result<(), ()> {
     put(bus, reg::PWR_CONF, 0).await?;
-    put(bus, reg::FIFO_CONFIG_0, config[0]).await?;
-    put(bus, reg::FIFO_CONFIG_1, config[1]).await?;
-    if flush {
-        put(bus, reg::CMD, wrist_imu::FIFO_FLUSH).await?;
+    let mut set = put(bus, reg::FIFO_CONFIG_0, config[0]).await;
+    if set.is_ok() {
+        set = put(bus, reg::FIFO_CONFIG_1, config[1]).await;
     }
-    put(bus, reg::PWR_CONF, wrist_imu::PWR_CONF).await
+    if set.is_ok() && flush {
+        set = put(bus, reg::CMD, wrist_imu::FIFO_FLUSH).await;
+    }
+    put(bus, reg::PWR_CONF, wrist_imu::PWR_CONF).await.and(set)
 }
 
 /// The chip's count and activity, after the samples recorded so far.
@@ -209,9 +222,14 @@ async fn mark(bus: &mut Bus, r: &mut Recording<'static>) -> Result<(), ()> {
 }
 
 /// A drain on time, and when the next is due.
-async fn drain_due(bus: &mut Bus, rec: Option<&mut Recording<'static>>, uart: Uart) -> Option<Instant> {
+async fn drain_due(bus: &mut Bus, rec: Option<&mut Recording<'static>>, failed: &mut u8, uart: Uart) -> Option<Instant> {
     let now = Instant::now();
-    match drain(bus, rec?).await {
+    let result = match drain(bus, rec?).await {
+        Err(None) if *failed + 1 >= DRAIN_TRIES => Err(Some("the IMU did not answer")),
+        other => other,
+    };
+    *failed = if result == Err(None) { *failed + 1 } else { 0 };
+    match result {
         Ok(()) => Some(now + DRAIN_EVERY),
         Err(None) => Some(Instant::now() + DRAIN_AGAIN),
         Err(Some(why)) => {
