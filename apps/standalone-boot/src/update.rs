@@ -71,6 +71,22 @@ pub fn mark_booted(flash: &'static FlashMutex) -> Result<&'static str, ()> {
 const STAGING: usize = 0x200D_0000;
 const STAGING_SIZE: usize = 512 * 1024;
 static STAGING_BUSY: AtomicBool = AtomicBool::new(false);
+/// The staging pages hold an IMU recording rather than a transfer.
+static RECORDING: AtomicBool = AtomicBool::new(false);
+
+/// The staging pages for an IMU recording, kept through Stop until [`release_recording`].
+pub fn claim_for_recording() -> Option<&'static mut [u8]> {
+    claim_staging().ok()?;
+    RECORDING.store(true, Ordering::Relaxed);
+    Some(unsafe { core::slice::from_raw_parts_mut(STAGING as *mut u8, STAGING_SIZE) })
+}
+
+/// Takes the buffer [`claim_for_recording`] gave, so nothing can write it afterwards.
+#[allow(clippy::needless_pass_by_value)]
+pub fn release_recording(_buf: &'static mut [u8]) {
+    RECORDING.store(false, Ordering::Relaxed);
+    release();
+}
 
 fn staging() -> &'static [u8] {
     unsafe { core::slice::from_raw_parts(STAGING as *const u8, STAGING_SIZE) }
@@ -236,7 +252,11 @@ async fn verify(s: &Session) -> Result<&'static [u8], &'static str> {
 /// The staging buffer, kept through Stop until [`release`].
 fn claim_staging() -> Result<(), &'static str> {
     if STAGING_BUSY.swap(true, Ordering::Acquire) {
-        return Err("a transfer is already in progress");
+        return Err(if RECORDING.load(Ordering::Relaxed) {
+            "an IMU recording holds the staging RAM; `imu record clear` frees it"
+        } else {
+            "a transfer is already in progress"
+        });
     }
     unsafe { modify32(PWR_CR2, PWR_CR2_SRAM3_1_TO_8, 0) };
     Ok(())
