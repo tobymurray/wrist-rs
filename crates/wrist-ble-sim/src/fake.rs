@@ -586,7 +586,7 @@ impl Fake {
                 let outcome = self.discover(l, what);
                 let trips = match what {
                     DiscoverWhat::Service(_) => 6,
-                    DiscoverWhat::Characteristic(..) => 10,
+                    DiscoverWhat::Characteristic(..) | DiscoverWhat::Cccd(..) => 10,
                 };
                 self.gatt_after(id, l, trips, Ok(outcome));
                 Ok(id)
@@ -772,6 +772,7 @@ impl Fake {
             DiscoverWhat::Characteristic(_, uuid) => {
                 Outcome::Characteristic(has.filter(|s| s.sensor.characteristic == uuid).map(|_| CharRef { value: AttRef(0x12), cccd: Some(AttRef(0x13)) }))
             }
+            DiscoverWhat::Cccd(_, c) => Outcome::Characteristic(has.filter(|_| c.value == AttRef(0x12)).map(|_| CharRef { value: c.value, cccd: Some(AttRef(0x13)) })),
         }
     }
 

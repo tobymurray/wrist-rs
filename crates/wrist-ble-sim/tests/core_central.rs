@@ -183,11 +183,23 @@ fn a_strap_is_set_up_one_procedure_at_a_time_then_retimed() {
     assert_eq!(b.core.state.radio.central[usize::from(c.slot)].map(|s| s.interval), Some(live().interval_max));
 }
 
+/// A chip that finds the characteristic in one procedure and its descriptor in another: the
+/// descriptor is asked for next, and one not found is missing.
 #[test]
-fn a_characteristic_with_no_cccd_is_missing() {
+fn a_characteristic_found_without_its_cccd_has_it_looked_for() {
     let mut b = Bench::linked(Power::Battery, &HEART_RATE);
     b.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Service(Some(SERVICE))));
-    b.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Characteristic(Some(CharRef { cccd: None, ..MEASUREMENT }))));
+    let bare = CharRef { cccd: None, ..MEASUREMENT };
+    b.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Characteristic(Some(bare))));
+    assert_eq!(b.last(), Some(Op::Discover(link(), DiscoverWhat::Cccd(SERVICE, bare))));
+    assert!(matches!(b.stage(), Stage::Linked { phase: Phase::Discovering, .. }), "{:?}", b.stage());
+    b.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Characteristic(Some(MEASUREMENT))));
+    assert_eq!(b.last(), Some(Op::Subscribe(link(), MEASUREMENT, Cccd::Notify)));
+
+    let mut b = Bench::linked(Power::Battery, &HEART_RATE);
+    b.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Service(Some(SERVICE))));
+    b.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Characteristic(Some(bare))));
+    b.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Characteristic(None)));
     assert_eq!(b.stage(), Stage::Dropping { link: link(), then: Then::Rediscover });
     assert_eq!(b.last(), Some(Op::Disconnect(link(), wrist_ble::DisconnectReason::RemoteUserTerminatedConn)));
 }
