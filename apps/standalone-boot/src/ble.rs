@@ -72,7 +72,7 @@ use bluenrg2::{
 };
 use wrist_ble::policy::chip::Action;
 use wrist_ble::{
-    Cccd, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
+    Cccd, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
     ServiceDecl, ATT_MAX_MTU,
 };
 use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
@@ -1768,7 +1768,7 @@ impl Link<'_> {
 
     /// [`Link::submit`], with what the driver made of the answer.
     async fn settled(&mut self, op: Op) -> (Result<Reply, &'static str>, Result<wrist_ble::OpId, Failure>) {
-        let Some(c) = commands::command(&op, DEVICE_NAME, |_| Some(LeConnRole::Peripheral), self.chip.server()) else {
+        let Some(c) = commands::command_for(&op, DEVICE_NAME, self.chip.translator()) else {
             return (Err("not sent: no command carries it out"), Err(Failure { kind: FailureKind::Unknown, native: 0 }));
         };
         let reply = self.exchange(c.opcode, c.params()).await;
@@ -1811,7 +1811,7 @@ impl Link<'_> {
     async fn drive(&mut self) {
         for _ in 0..ISSUED_PER_PASS {
             let Some(op) = self.shadow.issue() else { return };
-            let Some(c) = commands::command(&op, DEVICE_NAME, |_| Some(LeConnRole::Peripheral), self.chip.server()) else {
+            let Some(c) = commands::command_for(&op, DEVICE_NAME, self.chip.translator()) else {
                 self.shadow.submitted(now_ms(), Err(Failure { kind: FailureKind::Unknown, native: 0 }));
                 continue;
             };

@@ -2,6 +2,7 @@
 
 use wrist_ble::{ConnHandle, Failure, FailureKind, LeConnRole, LinkStatus, Op, OpId, OpKind, Outcome, PairingEvent, RadioEvent, SchedKind, MAX_LINKS};
 
+use crate::client::{Gathered, Piece};
 use crate::driver::Unanswered;
 
 /// The most operations waiting for their end at once.
@@ -15,6 +16,8 @@ struct Pending {
     kind: OpKind,
     link: Option<ConnHandle>,
     deadline: u64,
+    /// A GATT procedure's findings, until the chip ends it.
+    gathered: Option<Gathered>,
 }
 
 /// The operations taken and not yet ended, and the endings to report, oldest first.
@@ -22,7 +25,7 @@ struct Pending {
 pub struct Ops {
     pending: [Option<Pending>; MAX_PENDING],
     next: u16,
-    ended: [Option<(OpId, Result<(), Failure>)>; MAX_ENDED],
+    ended: [Option<(OpId, Result<Outcome, Failure>)>; MAX_ENDED],
     /// An ending found no room: the next report says events were lost.
     lost: bool,
     /// Links seen going down and not up since, oldest first; let go when events are lost.
@@ -102,13 +105,15 @@ impl Ops {
         }
         let kind = op.kind();
         let id = OpId(self.next);
-        if kind.ends_with_event() && down {
-            self.end(id, if kind == OpKind::Disconnect { Ok(()) } else { Err(Failure { kind: FailureKind::NotConnected, native: 0 }) });
-        } else if kind.ends_with_event() {
+        let gathered = Gathered::of(op);
+        let waits = kind.ends_with_event() || gathered.is_some();
+        if waits && down {
+            self.end(id, if kind == OpKind::Disconnect { Ok(Outcome::Done) } else { Err(Failure { kind: FailureKind::NotConnected, native: 0 }) });
+        } else if waits {
             let slot = self.pending.iter_mut().find(|p| p.is_none()).ok_or(Failure { kind: FailureKind::NoResources, native: 0 })?;
-            *slot = Some(Pending { id, kind, link: op.link(), deadline });
+            *slot = Some(Pending { id, kind, link: op.link(), deadline, gathered });
         } else {
-            self.end(id, Ok(()));
+            self.end(id, Ok(Outcome::Done));
         }
         self.next = self.next.wrapping_add(1);
         Ok(id)
@@ -168,7 +173,7 @@ impl Ops {
         let asks = self.pending.iter_mut().filter(|p| p.is_some_and(|p| p.kind == OpKind::UpdateParams && p.link == Some(link)));
         if let Some(p) = asks.max_by_key(|p| p.map_or(0, |p| next.wrapping_sub(p.id.0))).and_then(Option::take) {
             if accepted {
-                self.end(p.id, Ok(()));
+                self.end(p.id, Ok(Outcome::Done));
             }
         }
     }
@@ -185,6 +190,31 @@ impl Ops {
     fn went_down(&mut self, link: ConnHandle) {
         self.settle(|p| p.kind == OpKind::Disconnect && p.link == Some(link), None);
         self.settle(|p| p.link == Some(link), Some(Failure { kind: FailureKind::NotConnected, native: 0 }));
+    }
+
+    /// What a response on `link` tells the GATT procedure under way there: ATT runs one at a time.
+    pub fn piece(&mut self, link: ConnHandle, p: Piece) {
+        let Some(slot) = self.pending.iter_mut().find(|q| q.is_some_and(|q| q.link == Some(link) && q.gathered.is_some())) else { return };
+        let Some(q) = slot.as_mut() else { return };
+        let Some(ended) = q.gathered.as_mut().and_then(|g| g.take(p)) else { return };
+        let id = q.id;
+        *slot = None;
+        self.end(id, ended);
+    }
+
+    /// A read's value on `link`, for the read under way there.
+    pub fn read(&mut self, link: ConnHandle, v: wrist_ble::Payload) {
+        if let Some(g) = self.pending.iter_mut().flatten().find(|q| q.link == Some(link)).and_then(|q| q.gathered.as_mut()) {
+            g.read(v);
+        }
+    }
+
+    /// The direct connection procedure ended with `status`: the attempt failed. Its success
+    /// ends nothing, since the connection completes after it (HARDWARE.md).
+    pub fn connect_ended(&mut self, status: u8) {
+        if status != 0 {
+            self.settle(|p| p.kind == OpKind::Connect, Some(refusal(status)));
+        }
     }
 
     /// A snapshot found only `links`: an operation on any other link ends as its going down ends it.
@@ -208,7 +238,7 @@ impl Ops {
         }
         let (id, r) = self.ended[0].take()?;
         self.ended.rotate_left(1);
-        Some(RadioEvent::Done(id, r.map(|()| Outcome::Done)))
+        Some(RadioEvent::Done(id, r))
     }
 
     /// The earliest deadline of those waiting.
@@ -230,7 +260,7 @@ impl Ops {
         self.pending.iter_mut().find(|p| p.as_ref().is_some_and(&which))?.take()
     }
 
-    fn end(&mut self, id: OpId, r: Result<(), Failure>) {
+    fn end(&mut self, id: OpId, r: Result<Outcome, Failure>) {
         match self.ended.iter_mut().find(|e| e.is_none()) {
             Some(slot) => *slot = Some((id, r)),
             None => self.lost = true,

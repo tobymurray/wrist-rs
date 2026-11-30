@@ -244,7 +244,8 @@ fn replies_reports_and_events_the_core_has_no_use_for_are_none() {
 
 #[test]
 fn anything_else_is_unknown_by_its_code() {
-    assert_eq!(one(&vendor(0x0C0F, &[0x01, 0x08, 0x12, 0x00, 0x00])), Some(RadioEvent::Unknown { raw_code: 0x0C0F }));
+    // An indication waits for a confirmation no operation sends.
+    assert_eq!(one(&vendor(0x0C0E, &[0x01, 0x08, 0x12, 0x00, 0x00])), Some(RadioEvent::Unknown { raw_code: 0x0C0E }));
     assert_eq!(one(&vendor(0x0C13, &[0x01, 0x08])), Some(RadioEvent::Unknown { raw_code: 0x0C13 }));
     assert_eq!(one(&vendor(0x0C0F, &[0x01, 0x08])), Some(RadioEvent::EventsLost), "malformed");
     assert_eq!(one(&le(0x14, &[0x01, 0x08, 0x01])), Some(RadioEvent::Unknown { raw_code: 0x3E14 }));
@@ -261,4 +262,11 @@ fn a_handle_above_0x0eff_is_no_link() {
     ] {
         assert!(matches!(one(packet), None | Some(RadioEvent::Unknown { .. } | RadioEvent::EventsLost)), "{packet:02x?}");
     }
+}
+
+#[test]
+fn a_notification_is_the_peers_value() {
+    let e = one(&vendor(0x0C0F, &[0x01, 0x08, 0x12, 0x00, 0x02, 0x06, 0x48]));
+    let RadioEvent::Notification { link, att, data } = e.expect("an event") else { panic!("{e:?}") };
+    assert_eq!((link.raw(), att, data.as_slice()), (0x0801, wrist_ble::AttRef(0x12), &[0x06, 0x48][..]));
 }

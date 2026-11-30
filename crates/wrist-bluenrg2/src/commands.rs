@@ -1,9 +1,17 @@
 //! The core's operations as BlueNRG-2 commands.
 
-use bluenrg2::{ad, adv_filter_policy, adv_type, opcode, AddrKind};
-use wrist_ble::{ConnHandle, DisconnectReason, LeConnRole, Op};
+use bluenrg2::{ad, adv_filter_policy, adv_type, gap_proc, opcode, uuid_type, AddrKind};
+use wrist_ble::{BluetoothUuid, Cccd, ConnHandle, DisconnectReason, DiscoverWhat, LeConnRole, Op};
 
+use crate::events::Translator;
 use crate::gatt::{self, Handles};
+
+/// The scan an initiation runs while it looks for its peer, in 0.625 ms: 50 ms, half of it
+/// listening, the connecting interval's own period.
+pub const CONNECT_SCAN: (u16, u16) = (80, 40);
+
+/// From the central: handle, force rebond (ST's `bluenrg1_gap_aci.h`). UNVERIFIED on the chip.
+const ACI_GAP_SEND_PAIRING_REQ: u16 = 0xFC9F;
 
 /// The longest complete local name the chip's advertisement holds beside its flags and TX power (PM0257 Table 43).
 pub const MAX_NAME: usize = 31 - 3 - 3 - 2;
@@ -105,5 +113,95 @@ pub fn command(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnR
             gatt::set_value(service, declaration, value.as_slice())
         }
         _ => None,
+    }
+}
+
+/// The command that carries `op` out, with the roles and the peers' requests `t` has seen: a
+/// central's operation by [`central`], any other by [`command`], a link of a role unseen, as one
+/// a resync found, held as the peripheral.
+#[must_use]
+pub fn command_for(op: &Op, name: &[u8], t: &Translator) -> Option<Command> {
+    central(op, t).or_else(|| command(op, name, |l| t.role(l).or(Some(LeConnRole::Peripheral)), t.server()))
+}
+
+/// The command for an operation only a central sends: connecting, its cancel, pairing, the
+/// answer to a peripheral's request, and GATT as a client. `None` for any other, for one on a
+/// link not held as central, and for an answer to no request.
+#[must_use]
+pub fn central(op: &Op, t: &Translator) -> Option<Command> {
+    let handle = |l: &ConnHandle| l.raw().to_le_bytes();
+    let central = |l: &ConnHandle| t.role(*l) == Some(LeConnRole::Central);
+    match op {
+        Op::Connect(peer, p) => Command::new(
+            opcode::ACI_GAP_CREATE_CONNECTION,
+            &[
+                &CONNECT_SCAN.0.to_le_bytes(),
+                &CONNECT_SCAN.1.to_le_bytes(),
+                &[peer.kind.as_raw()],
+                peer.addr.raw(),
+                // Own address: the static random one the watch advertises with.
+                &[AddrKind::RANDOM.as_raw()],
+                &p.interval_min.as_u16().to_le_bytes(),
+                &p.interval_max.as_u16().to_le_bytes(),
+                &p.latency.to_le_bytes(),
+                &p.timeout.as_u16().to_le_bytes(),
+                &p.ce_len.as_u16().to_le_bytes(),
+                &p.ce_len.as_u16().to_le_bytes(),
+            ],
+        ),
+        Op::CancelConnect => Command::new(opcode::ACI_GAP_TERMINATE_GAP_PROC, &[&[gap_proc::DIRECT_CONNECTION]]),
+        Op::RequestSecurity(l) if central(l) => Command::new(ACI_GAP_SEND_PAIRING_REQ, &[&handle(l), &[0]]),
+        Op::AnswerParamRequest(l, accept) => {
+            let r = t.request(*l)?;
+            Command::new(
+                opcode::ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_RESP,
+                &[
+                    &handle(l),
+                    &r.range.interval_min.as_u16().to_le_bytes(),
+                    &r.range.interval_max.as_u16().to_le_bytes(),
+                    &r.range.latency.to_le_bytes(),
+                    &r.range.timeout.as_u16().to_le_bytes(),
+                    // CE length, least and most.
+                    &[0, 0, 0, 0],
+                    &[r.identifier, u8::from(*accept)],
+                ],
+            )
+        }
+        Op::Discover(l, DiscoverWhat::Service(uuid)) if central(l) => {
+            let (kind, bytes, n) = uuid_bytes(uuid);
+            Command::new(opcode::ACI_GATT_DISC_PRIMARY_SERVICE_BY_UUID, &[&handle(l), &[kind], &bytes[..n]])
+        }
+        Op::Discover(l, DiscoverWhat::Characteristic(s, _)) if central(l) => {
+            Command::new(opcode::ACI_GATT_DISC_ALL_CHAR_OF_SERVICE, &[&handle(l), &s.start.0.to_le_bytes(), &s.end.0.to_le_bytes()])
+        }
+        Op::Discover(l, DiscoverWhat::Cccd(s, c)) if central(l) => {
+            Command::new(opcode::ACI_GATT_DISC_ALL_CHAR_DESC, &[&handle(l), &c.value.0.to_le_bytes(), &s.end.0.to_le_bytes()])
+        }
+        Op::Subscribe(l, c, cccd) if central(l) => {
+            let value: u16 = match cccd {
+                Cccd::Off => 0,
+                Cccd::Notify => 1,
+                Cccd::Indicate => 2,
+            };
+            Command::new(opcode::ACI_GATT_WRITE_CHAR_DESC, &[&handle(l), &c.cccd?.0.to_le_bytes(), &[2], &value.to_le_bytes()])
+        }
+        Op::Read(l, a) if central(l) => Command::new(opcode::ACI_GATT_READ_CHAR_VALUE, &[&handle(l), &a.0.to_le_bytes()]),
+        Op::Write(l, a, value) if central(l) => {
+            let len = u8::try_from(value.as_slice().len()).ok()?;
+            Command::new(opcode::ACI_GATT_WRITE_CHAR_VALUE, &[&handle(l), &a.0.to_le_bytes(), &[len], value.as_slice()])
+        }
+        _ => None,
+    }
+}
+
+/// The chip's UUID type and the bytes, little-endian; a 32-bit UUID goes as its 128 bits.
+fn uuid_bytes(u: &BluetoothUuid) -> (u8, [u8; 16], usize) {
+    match u {
+        BluetoothUuid::Uuid16(_) => {
+            let mut b = [0; 16];
+            b[..2].copy_from_slice(u.as_le_slice());
+            (uuid_type::U16, b, 2)
+        }
+        _ => (uuid_type::U128, u.to_u128().to_le_bytes(), 16),
     }
 }

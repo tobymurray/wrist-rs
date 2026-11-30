@@ -5,6 +5,7 @@
 //! travel by, the BLE task's decisions ([`wake`]), and the core run beside the driver ([`shadow`]).
 
 pub mod bonds;
+pub mod client;
 pub mod commands;
 pub mod console;
 pub mod driver;
