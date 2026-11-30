@@ -25,11 +25,18 @@ def check(header, chunks, marks, crc):
     return data, None
 
 
+# What the watch says instead of a dump.
+REFUSALS = ('[imu] no IMU', '[imu] usage', '[rec] the IMU is not counting', '[rec] busy')
+
+
 def decode(lines):
     """The header, samples' bytes and marks of the last dump in the console's `[rec]` lines that
     passes its checks."""
     header, chunks, marks, best, problem = None, {}, [], None, None
     for line in lines:
+        if any(refusal in line for refusal in REFUSALS):
+            problem = 'the watch refused: ' + line.strip()
+            continue
         at = line.find('[rec] ')
         if at < 0:
             continue
@@ -67,7 +74,8 @@ def read_console(port, seconds):
     buf, deadline = b'', time.time() + seconds
     while time.time() < deadline:
         buf += s.read(65536)
-        at = max(buf.find(b'[rec] end'), buf.find(b'[rec] abandoned'), buf.find(b'[rec] nothing'), buf.find(b'[rec] still'))
+        ends = [b'[rec] end', b'[rec] abandoned', b'[rec] nothing', b'[rec] still'] + [r.encode() for r in REFUSALS]
+        at = max(buf.find(end) for end in ends)
         if at >= 0 and b'\n' in buf[at:]:
             break
     return buf.decode('utf-8', 'replace')
