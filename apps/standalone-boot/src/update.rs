@@ -100,7 +100,7 @@ struct Claim {
 impl Claim {
     fn take() -> Result<Self, Refused> {
         if STAGING_BUSY.swap(true, Ordering::Acquire) {
-            return Err(Refused::Busy);
+            return Err(if RECORDING.load(Ordering::Relaxed) { Refused::Recording } else { Refused::Busy });
         }
         let off = Self::stop_bits();
         let staging = unsafe {
@@ -122,15 +122,41 @@ impl Claim {
 /// Also when the link is rebuilt under a transfer and the session goes with it.
 impl Drop for Claim {
     fn drop(&mut self) {
-        if crate::park::on_smps() {
-            let off = Self::stop_bits();
-            unsafe {
-                modify32(PWR_CR2, 0, off.cr2);
-                modify32(PWR_CR4, 0, off.cr4);
-            }
-        }
-        STAGING_BUSY.store(false, Ordering::Release);
+        release();
     }
+}
+
+fn release() {
+    if crate::park::on_smps() {
+        let off = Claim::stop_bits();
+        unsafe {
+            modify32(PWR_CR2, 0, off.cr2);
+            modify32(PWR_CR4, 0, off.cr4);
+        }
+    }
+    STAGING_BUSY.store(false, Ordering::Release);
+}
+
+/// The staging buffer holds an IMU recording rather than a transfer.
+static RECORDING: AtomicBool = AtomicBool::new(false);
+/// 28 minutes of samples and marks.
+const RECORDING_SIZE: usize = 512 * 1024;
+const _: () = assert!(RECORDING_SIZE <= staging::HEAD);
+
+/// The start of the staging buffer for an IMU recording, kept through Stop until [`release_recording`].
+pub fn claim_for_recording() -> Option<&'static mut [u8]> {
+    let claim = Claim::take().ok()?;
+    RECORDING.store(true, Ordering::Relaxed);
+    // Held until `release_recording`.
+    core::mem::forget(claim);
+    Some(unsafe { core::slice::from_raw_parts_mut(SRAM3.start as *mut u8, RECORDING_SIZE) })
+}
+
+/// Takes the buffer [`claim_for_recording`] gave, so nothing can write it afterwards.
+#[allow(clippy::needless_pass_by_value)]
+pub fn release_recording(_buf: &'static mut [u8]) {
+    RECORDING.store(false, Ordering::Relaxed);
+    release();
 }
 
 /// The loader's region, from bank 1's base.

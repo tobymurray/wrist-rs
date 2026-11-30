@@ -63,6 +63,7 @@ refused! {
     LongerThanStaging = "longer than the staging buffer",
     TransferUnderWay = "a transfer is already in progress",
     Busy = "the staging buffer is in use",
+    Recording = "an IMU recording holds the staging RAM; `imu record clear` frees it",
     NotBooted = "this image is not marked booted yet; wait for [boot] marked, then retry",
     StateUnreadable = "state partition unreadable",
     OtherLayout = "the loader is of another flash layout; install the .ota",

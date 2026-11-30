@@ -49,6 +49,7 @@ fn a_refusal_reads_back_as_written() {
         "longer than the staging buffer",
         "a transfer is already in progress",
         "the staging buffer is in use",
+        "an IMU recording holds the staging RAM; `imu record clear` frees it",
         "this image is not marked booted yet; wait for [boot] marked, then retry",
         "state partition unreadable",
         "the loader is of another flash layout; install the .ota",
