@@ -97,13 +97,14 @@ pub struct Found {
 
 impl Found {
     /// Counting as this image sets it up, so the count it holds carries on: the chip keeps its
-    /// state across the MCU's resets and updates.
+    /// state across the MCU's resets and updates. Power save may be off, as a reset in the middle
+    /// of an access leaves it; the next read puts it back.
     #[must_use]
     pub const fn adoptable(&self) -> bool {
         engine_ok(self.internal_status)
             && self.pwr_ctrl == PWR_CTRL
             && self.acc_conf == ACC_CONF
-            && self.pwr_conf == PWR_CONF
+            && (self.pwr_conf == PWR_CONF || self.pwr_conf == 0)
             && steps_enabled(&self.step_page)
     }
 }
