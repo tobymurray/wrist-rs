@@ -395,3 +395,23 @@ fn retime_refused_keeps_the_strap() {
     assert_eq!(s.core.counters.divergences, 2, "{:?}\n{}", s.core.counters, s.report());
     assert!(s.fake.advertising().is_some(), "{}", s.line());
 }
+
+/// Two straps that hang up as soon as they link spend their connections; a third, healthy one is
+/// still tried and goes live, never stopped as not found.
+#[test]
+fn straps_that_keep_hanging_up_leave_a_healthy_one_its_turn() {
+    for power in [Power::Cable, Power::Battery] {
+        for seed in 0..6 {
+            let mut s = Sim::new(seed);
+            let strap = |n: u8| Sensor::strap(n);
+            s.fake.sensor_on(Sensor { hangs_up_after: Some(Millis(1)), ..strap(1) });
+            s.fake.sensor_on(Sensor { hangs_up_after: Some(Millis(1)), ..strap(2) });
+            s.fake.sensor_on(strap(3));
+            let want = |n: u8, priority: u8| Some(Want { profile: HR, peer: strap(n).addr, priority });
+            s.goals(Goals { peripherals: [want(1, 1), want(2, 2), want(3, 3)], ..on(power) });
+            s.run_for(Millis::mins(2));
+            let third = s.status().peers[2].expect("wanted").state;
+            assert!(matches!(third, PeerState::Live { .. } | PeerState::Unstable { .. }), "{power:?} seed {seed}: {}", s.line());
+        }
+    }
+}

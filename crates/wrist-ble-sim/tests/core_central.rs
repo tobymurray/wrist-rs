@@ -419,17 +419,34 @@ fn no_attempt_starts_while_an_ask_of_the_phone_is_open() {
     phone_up(&mut b);
     b.event(RadioEvent::Encryption { link: phone_link(), on: true });
     b.want(&HEART_RATE);
-    b.run_to(2_000);
+    // In flight past the link's own settle: no attempt.
+    b.run_to(4_000);
     assert!(b.ops.iter().any(|(_, op)| matches!(op, Op::UpdateParams(l, _) if *l == phone_link())), "{:?}", b.ops);
-    // Answered, not yet applied: still open.
-    b.event(RadioEvent::ParamsAnswered { link: phone_link(), accepted: true });
-    b.run_to(8_000);
     assert_eq!(b.count(|op| matches!(op, Op::Connect(..))), 0, "{:?}", b.ops);
+    // Answered, its update yet to come, which it may never: a settle from the answer at most.
+    b.event(RadioEvent::ParamsAnswered { link: phone_link(), accepted: true });
     b.open.retain(|(_, op)| !matches!(op, Op::UpdateParams(..)));
+    b.run_to(20_000);
+    assert_eq!(b.when(|op| matches!(op, Op::Connect(..))).first(), Some(&(4_000 + u64::from(SETTLE.0))), "{:?}", b.ops);
+}
+
+/// The update after an accepted ask settles the link from its own time.
+#[test]
+fn an_accepted_asks_update_settles_the_link_from_then() {
+    let mut b = Bench { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
+    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Battery, ..Goals::OFF }));
+    b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
+    phone_up(&mut b);
+    b.event(RadioEvent::Encryption { link: phone_link(), on: true });
+    b.want(&HEART_RATE);
+    b.run_to(4_000);
+    b.event(RadioEvent::ParamsAnswered { link: phone_link(), accepted: true });
+    b.open.retain(|(_, op)| !matches!(op, Op::UpdateParams(..)));
+    b.now = Instant(6_000);
     let p = LinkParams { interval: Duration::from_u16(800), latency: 0, timeout: Duration::from_u16(600) };
     b.event(RadioEvent::Params { link: phone_link(), result: Ok(p) });
     b.run_to(20_000);
-    assert_eq!(b.when(|op| matches!(op, Op::Connect(..))).first(), Some(&(8_000 + u64::from(SETTLE.0))), "{:?}", b.ops);
+    assert_eq!(b.when(|op| matches!(op, Op::Connect(..))).first(), Some(&(6_000 + u64::from(SETTLE.0))), "{:?}", b.ops);
 }
 
 #[test]
@@ -627,4 +644,157 @@ fn a_security_request_on_the_phones_link_holds_no_attempt_back() {
     // The request holds the radio, but the plan opens the strap's link once it ends.
     assert!(b.core.target().path.iter().any(|c| matches!(c, wrist_ble::Change::Initiate(Some(_)))), "{:?}", b.core.target().path);
     assert!(!b.core.state.centrals.settling);
+}
+
+// --- Found in review ---
+
+/// F1: an accepted ask whose update never comes (a phone whose link already fits sends none).
+#[test]
+fn an_accepted_ask_with_no_update_holds_attempts_for_a_settle_at_most() {
+    let mut b = Bench { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
+    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Battery, ..Goals::OFF }));
+    b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
+    let peer = PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([7, 7, 7, 7, 7, 0xC0]) };
+    b.event(RadioEvent::LinkUp { link: phone_link(), role: LeConnRole::Peripheral, peer, params: None });
+    b.event(RadioEvent::Encryption { link: phone_link(), on: true });
+    b.want(&HEART_RATE);
+    b.run_to(2_000);
+    b.event(RadioEvent::ParamsAnswered { link: phone_link(), accepted: true });
+    b.open.retain(|(_, op)| !matches!(op, Op::UpdateParams(..)));
+    b.run_to(30_000);
+    assert_eq!(b.when(|op| matches!(op, Op::Connect(..))).first(), Some(&(2_000 + u64::from(SETTLE.0))), "{:?}", b.ops);
+}
+
+/// F2: a cancelled attempt's late end is not the end of the one after it.
+#[test]
+fn a_cancelled_attempts_late_end_leaves_the_next_attempt_alone() {
+    let mut b = Bench::new(Power::Cable, &HEART_RATE);
+    let window = u64::from(attempt_window(Power::Cable).0);
+    b.run_to(window);
+    assert_eq!(b.last(), Some(Op::CancelConnect));
+    b.run_to(window + 5_000);
+    assert_eq!(b.count(|op| matches!(op, Op::Connect(..))), 2, "{:?}", b.ops);
+    let live = b.core.state.centrals.initiating;
+    b.end(|op| matches!(op, Op::Connect(..)), Err(failure(FailureKind::NotConnected)));
+    assert!(matches!(b.stage(), Stage::Seeking { .. }), "{:?}", b.stage());
+    assert_eq!((b.core.state.centrals.initiating, b.core.state.radio.initiating.is_some()), (live, true));
+}
+
+/// F2: a cancelled attempt the driver never ends times nothing else out.
+#[test]
+fn a_cancelled_attempt_the_driver_never_ends_times_nothing_else_out() {
+    let mut b = Bench::new(Power::Cable, &HEART_RATE);
+    let window = u64::from(attempt_window(Power::Cable).0);
+    b.run_to(window);
+    assert_eq!(b.last(), Some(Op::CancelConnect));
+    assert!(b.core.passed().all(|p| p.op.kind() != OpKind::Connect), "{:?}", b.core.passed().collect::<Vec<_>>());
+    for t in (window..=60_000).step_by(250) {
+        let seeking = matches!(b.stage(), Stage::Seeking { .. });
+        let before = b.core.counters.timed_out;
+        b.run_to(t);
+        // A timeout here is only ever an attempt's own, after its window.
+        assert!(b.core.counters.timed_out == before || !seeking, "at {t}: {:?}", b.stage());
+    }
+}
+
+/// F3: a link whose `LinkUp` was lost, found by a resync, is held and closed; the driver knows
+/// no peer for it.
+#[test]
+fn a_central_link_a_resync_finds_is_held_and_closed() {
+    use wrist_bluenrg2::snapshot::UNSEEN;
+    for initiating in [false, true] {
+        let mut b = Bench::new(Power::Battery, &HEART_RATE);
+        b.feed(Input::Radio(RadioEvent::EventsLost));
+        let mismatches = b.core.counters.audit_mismatches;
+        let timed_out = b.core.counters.timed_out;
+        b.snapshot(&[LinkStatus { link: link(), role: LeConnRole::Central, peer: UNSEEN, encrypted: None }], initiating);
+        assert_eq!(b.core.counters.audit_mismatches, mismatches + 1, "{initiating}");
+        assert!(b.core.state.centrals.link(link()).is_some(), "{initiating}");
+        assert_eq!(b.core.state.radio.centrals(), 1, "{initiating}");
+        // Still initiating: that attempt goes on, its end its own.
+        let connects = b.core.passed().filter(|p| p.op.kind() == OpKind::Connect).count();
+        // Still initiating, that attempt goes on, its end its own; over, nothing of it is left.
+        let still = (b.core.state.radio.initiating.is_some(), b.core.state.centrals.initiating.is_some(), connects);
+        assert_eq!(still, if initiating { (true, true, 1) } else { (false, false, 0) }, "{initiating}");
+        assert_eq!(b.core.counters.timed_out, timed_out);
+        b.run_to(2_000);
+        assert!(b.ops.iter().any(|&(_, op)| op == Op::Disconnect(link(), wrist_ble::DisconnectReason::RemoteUserTerminatedConn)), "{initiating}: {:?}", b.ops);
+    }
+}
+
+/// F3: a link a resync finds for the address a peripheral seeks is that peripheral's.
+#[test]
+fn a_central_link_a_resync_finds_for_a_sought_address_is_its() {
+    let mut b = Bench::new(Power::Battery, &HEART_RATE);
+    b.feed(Input::Radio(RadioEvent::EventsLost));
+    b.snapshot(&[LinkStatus { link: link(), role: LeConnRole::Central, peer: strap(), encrypted: None }], false);
+    assert!(matches!(b.stage(), Stage::Linked { link: l, .. } if l == link()), "{:?}", b.stage());
+    assert!(matches!(b.last(), Some(Op::Discover(l, _)) if l == link()), "{:?}", b.ops);
+}
+
+/// F4: an attempt's window runs from when the chip takes it: a peripheral waiting its turn is
+/// never charged a failure it was not given the chance to have.
+#[test]
+fn a_peripheral_waiting_its_turn_fails_only_attempts_it_made() {
+    let addr = |n: u8| PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([n, 0x61, 0x62, 0x63, 0x64, 0x65]) };
+    let mut b = Bench::new(Power::Cable, &HEART_RATE);
+    let want = |n: u8, priority: u8| Some(Want { profile: &HEART_RATE, peer: addr(n), priority });
+    let g = Goals { peripherals: [Some(Want { profile: &HEART_RATE, peer: strap(), priority: 0 }), want(2, 1), want(3, 2)], ..*b.core.goals() };
+    b.feed(Input::Goals(g));
+    let window = u64::from(attempt_window(Power::Cable).0);
+    let mut failures = [0usize; 3];
+    let mut was = [Stage::Off; 3];
+    let mut at = 0;
+    while at < 240_000 {
+        at += 100;
+        b.run_to(at);
+        for k in 0..3 {
+            let p = b.core.state.peers[k].expect("wanted");
+            if matches!(p.machine.stage, Stage::Backoff { .. }) && matches!(was[k], Stage::Seeking { .. }) {
+                failures[k] += 1;
+                let made = b.when(|op| matches!(op, Op::Connect(peer, _) if *peer == p.want.peer));
+                // The attempt that failed went out a whole window before.
+                assert!(made.last().is_some_and(|&t| t + window <= at), "{k} failed at {at} with its attempts at {made:?}");
+            }
+            was[k] = p.machine.stage;
+        }
+    }
+    for (k, f) in failures.iter().enumerate() {
+        let peer = b.core.state.peers[k].expect("wanted").want.peer;
+        let made = b.count(|op| matches!(op, Op::Connect(p, _) if *p == peer));
+        assert!(*f <= made, "{k}: {f} failures for {made} attempts");
+        assert!(made > 0, "{k} never tried");
+    }
+}
+
+/// N1: a link that comes up ends its attempt as well as a `Done` would, so the attempts refused
+/// before it do not hold the next one back.
+#[test]
+fn a_link_that_comes_up_clears_the_failures_before_it() {
+    let mut b = Bench::new(Power::Cable, &HEART_RATE);
+    b.end(|op| matches!(op, Op::Connect(..)), Err(failure(FailureKind::Timeout)));
+    // Refused at submit, five times over: the chip's refusals, not the peer's failures.
+    let mut at = b.now.0;
+    for _ in 0..5 {
+        let before = b.count(|op| matches!(op, Op::Connect(..)));
+        while b.count(|op| matches!(op, Op::Connect(..))) == before {
+            b.refuse = Some(failure(FailureKind::Busy));
+            at += 100;
+            b.run_to(at);
+        }
+    }
+    b.refuse = None;
+    while b.open.iter().all(|(_, op)| op.kind() != OpKind::Connect) {
+        at += 100;
+        b.run_to(at);
+    }
+    b.connected();
+    // Refused once more as the link drops, the first since the link: waited for as a first.
+    b.refuse = Some(failure(FailureKind::Busy));
+    b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Status::REMOTE_USER_TERMINATED_CONN });
+    let failed = b.now.0;
+    assert!(b.refuse.is_none(), "the reconnect was asked and refused");
+    b.run_to(failed + 30_000);
+    let again: Vec<_> = b.when(|op| matches!(op, Op::Connect(..))).into_iter().filter(|&t| t > failed).collect();
+    assert!(again.first().is_some_and(|&t| t < failed + 5_000), "{again:?} after {failed}");
 }

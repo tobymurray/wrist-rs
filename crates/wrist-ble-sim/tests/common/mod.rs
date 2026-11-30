@@ -85,18 +85,29 @@ pub fn live(ctx: &Ctx<'_>, at: Instant) -> Peripheral {
 }
 
 /// Ticks at every deadline up to `to`, failing if the machine stops making progress.
+/// `p` stepped at each of its deadlines until `to`, each attempt taken by the chip as soon as it
+/// is sought.
 pub fn run(mut p: Peripheral, ctx: &Ctx<'_>, from: Instant, to: Instant) -> Peripheral {
     let mut now = from;
+    p = attempt(p, ctx, now);
     while let Some(due) = p.deadline(ctx, now) {
         if due > to {
             break;
         }
-        let next = p.step(ctx, due.max(now), Event::Tick);
+        let next = attempt(p.step(ctx, due.max(now), Event::Tick), ctx, due.max(now));
         assert!(due > now || next != p, "stuck at {now:?} with {p:?}");
         now = due.max(now);
         p = next;
     }
     p
+}
+
+/// `p`'s attempt taken by the chip, if it has just been sought.
+pub fn attempt(p: Peripheral, ctx: &Ctx<'_>, now: Instant) -> Peripheral {
+    match p.stage {
+        wrist_ble::policy::peripheral::Stage::Seeking { since, .. } if since == now => p.step(ctx, now, Event::Attempting),
+        _ => p,
+    }
 }
 
 pub const CAPS: &Capabilities = &wrist_bluenrg2::CAPABILITIES;

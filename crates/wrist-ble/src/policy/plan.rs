@@ -199,16 +199,16 @@ fn placed(s: &State) -> (Placed, [bool; MAX_PERIPHERALS]) {
         from.links[k] = Some(Link { slot: c.slot, params: c.params });
         held[k] = c.held;
     }
-    from.initiating = s.centrals.initiating.and_then(|(k, addr)| {
-        let p = s.peers.get(k).copied().flatten()?;
-        (p.want.peer == addr && matches!(p.machine.stage, Stage::Seeking { .. }) && s.radio.initiating.is_some()).then_some(k)
+    from.initiating = s.centrals.initiating.and_then(|i| {
+        let p = s.peers.get(i.slot).copied().flatten()?;
+        (p.want.peer == i.peer && matches!(p.machine.stage, Stage::Seeking { .. }) && s.radio.initiating.is_some()).then_some(i.slot)
     });
     (from, held)
 }
 
 /// Each peripheral's link as its stage needs it: opened at the connecting interval while sought
 /// or busy, kept while set up, the live interval once it delivers; none opens while the phone's
-/// link settles.
+/// link settles, nor one whose connections are spent.
 fn wanted(input: &PlanInput<'_>, from: &Placed, held: [bool; MAX_PERIPHERALS]) -> [Option<ConnParams>; MAX_PERIPHERALS] {
     let state = input.state;
     let power = input.goals.power;
@@ -220,7 +220,7 @@ fn wanted(input: &PlanInput<'_>, from: &Placed, held: [bool; MAX_PERIPHERALS]) -
         out[slot] = match peer.machine.stage {
             Stage::Seeking { .. } | Stage::Stopped(StopReason::RadioBusy(_)) => match have {
                 Some(link) => Some(link.params),
-                None if state.centrals.settling && from.initiating != Some(slot) => None,
+                None if (state.centrals.settling || state.centrals.paced[slot]) && from.initiating != Some(slot) => None,
                 None => pick(input.menu.connecting),
             },
             Stage::Linked { .. } => have.map(|link| link.params),

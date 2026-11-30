@@ -14,7 +14,7 @@ use crate::policy::phone::{self, Phone, Security, ASK_TO_PAIR_AFTER};
 use crate::policy::plan::{fingerprint, Fingerprint, Menu, Pending, PlanHealth, PlanInput, Planner, Refused, Target, TransitionPlanner, Verdict};
 use crate::policy::transition::Path;
 use crate::policy::tally::{Restart, Tally};
-use crate::policy::{CentralLink, Centrals, Peer, State};
+use crate::policy::{CentralLink, Centrals, Initiation, Peer, State};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Input {
@@ -198,8 +198,9 @@ pub struct Core<'a> {
     gatt: [Gatt; MAX_PERIPHERALS],
     /// Connections each peripheral may still be tried with (I2).
     connects: [Pace; MAX_PERIPHERALS],
-    /// The phone accepted an ask of its link, whose new parameters have yet to come.
-    phone_update_open: bool,
+    /// The phone accepted an ask of its link, whose new parameters have yet to come: central
+    /// starts wait until then.
+    phone_update_until: Option<Instant>,
 }
 
 /// The characteristics of one profile set up on a link, at most.
@@ -294,7 +295,7 @@ impl core::fmt::Debug for Core<'_> {
             .field("asked_for", &self.asked_for)
             .field("gatt", &self.gatt)
             .field("connects", &self.connects)
-            .field("phone_update_open", &self.phone_update_open)
+            .field("phone_update_until", &self.phone_update_until)
             .finish_non_exhaustive()
     }
 }
@@ -340,7 +341,7 @@ impl<'a> Core<'a> {
             asked_for: None,
             gatt: [Gatt::default(); MAX_PERIPHERALS],
             connects: [Pace::FULL; MAX_PERIPHERALS],
-            phone_update_open: false,
+            phone_update_until: None,
         }
     }
 
@@ -608,6 +609,8 @@ impl<'a> Core<'a> {
                 self.advertising_unknown = false;
             }
             RadioEvent::LinkUp { link, peer, params, .. } => {
+                // A connection ends with its link, never a `Done`: the chip took it.
+                self.backoff[kind_index(OpKind::Connect)] = Backoff::default();
                 self.end_pending(|op| op.kind() == OpKind::Connect);
                 self.connected(link, peer, params);
                 if let Some(i) = self.state.peers.iter().position(|p| p.is_some_and(|p| p.want.peer == peer)) {
@@ -693,7 +696,9 @@ impl<'a> Core<'a> {
         }
         self.end_pending(ask);
         if phone {
-            self.phone_update_open = accepted;
+            // An accepted ask's update may not follow, so it holds central starts for a settle at
+            // most.
+            self.phone_update_until = accepted.then_some(now + phone::SETTLE);
         }
         if !accepted {
             self.counters.update_failures += 1;
@@ -709,9 +714,6 @@ impl<'a> Core<'a> {
     fn params(&mut self, now: Instant, link: ConnHandle, result: Result<LinkParams, Failure>, out: &mut Outputs) {
         let phone = self.state.phone.link() == Some(link);
         self.end_pending(|op| op.kind() == OpKind::UpdateParams && op.link() == Some(link) && !phone);
-        if phone {
-            self.phone_update_open = false;
-        }
         match result {
             Ok(p) if phone => {
                 self.phone_params = Some(p);
@@ -893,7 +895,6 @@ impl<'a> Core<'a> {
     }
 
     fn forget_phone_params(&mut self) {
-        self.phone_update_open = false;
         self.phone_params = None;
         self.phone_asked = None;
         self.phone_asked_at = None;
@@ -944,6 +945,23 @@ impl<'a> Core<'a> {
         self.advertising_unknown = s.advertising && self.state.radio.advertising.is_none();
         if !s.scanning {
             self.state.radio.scanning = None;
+        }
+        // A central link the core never heard of came up among the lost events: the initiation's,
+        // unless the chip is initiating still.
+        for l in s.links.into_iter().flatten().filter(|l| l.role == LeConnRole::Central) {
+            if self.state.centrals.link(l.link).is_some() {
+                continue;
+            }
+            mismatch = true;
+            if s.initiating {
+                self.adopt(l.link, l.peer);
+            } else {
+                self.end_pending(|op| op.kind() == OpKind::Connect);
+                self.connected(l.link, l.peer, None);
+            }
+            if let Some(i) = self.state.peers.iter().position(|p| p.is_some_and(|p| p.want.peer == l.peer)) {
+                self.peer_step(now, i, peripheral::Event::LinkUp(l.link));
+            }
         }
         // Central links the chip no longer has went with the lost events.
         let lost: [Option<ConnHandle>; crate::MAX_LINKS] = self.state.centrals.links.map(|c| c.map(|c| c.link).filter(|&l| gone(l)));
@@ -1018,9 +1036,10 @@ impl<'a> Core<'a> {
 
     fn plan(&mut self, now: Instant) {
         self.state.centrals.settling = match self.state.phone {
-            Phone::Up(_) => self.phone_updating() || self.state.phone.settled_at().is_some_and(|t| now < t),
+            Phone::Up(_) => self.phone_updating(now) || self.state.phone.settled_at().is_some_and(|t| now < t),
             _ => false,
         };
+        self.state.centrals.paced = self.connects.map(|c| !c.ready(now));
         let input = PlanInput { goals: &self.goals, state: &self.state, caps: self.caps, schedule: self.schedule, menu: self.menu, refused: &self.refused, now };
         self.target = TransitionPlanner.plan(&input);
         self.state.phone_verdict = self.target.phone;
@@ -1122,7 +1141,7 @@ impl<'a> Core<'a> {
         }
         // One step of the plan at a time, the plan made again from what each leaves running.
         let whose = self.target.path.first_for();
-        if let Some(op) = self.target.path.first().and_then(|c| self.op_of(now, &c, whose)).filter(|op| self.ready_for(now, op.kind())) {
+        if let Some(op) = self.target.path.first().and_then(|c| self.op_of(&c, whose)).filter(|op| self.ready_for(now, op.kind())) {
             if let Op::Connect(..) = op {
                 self.asked_for = whose;
                 if let Some(k) = whose {
@@ -1172,13 +1191,13 @@ impl<'a> Core<'a> {
     }
 
     /// The operation that takes a step of the plan, if the step is one the core takes now.
-    fn op_of(&self, now: Instant, c: &Change, whose: Option<usize>) -> Option<Op> {
+    fn op_of(&self, c: &Change, whose: Option<usize>) -> Option<Op> {
         match *c {
             Change::Advertise(p) => Some(Op::Advertise(p)),
             Change::Initiate(Some(p)) => {
                 let k = whose?;
                 let peer = self.state.peers.get(k).copied().flatten().filter(|p| matches!(p.machine.stage, Stage::Seeking { .. }))?;
-                (self.connects[k].ready(now) && self.passed.contains(&None)).then_some(Op::Connect(peer.want.peer, p))
+                self.passed.contains(&None).then_some(Op::Connect(peer.want.peer, p))
             }
             Change::Initiate(None) => Some(Op::CancelConnect),
             Change::Retime { slot, params } => Some(Op::UpdateParams(self.state.centrals.in_slot(slot)?.link, params)),
@@ -1200,15 +1219,20 @@ impl<'a> Core<'a> {
     }
 
     /// The chip took `op`: what it now runs, as the scheduler sees it.
-    fn accepted(&mut self, _now: Instant, op: &Op, asked_for: Option<usize>) {
+    fn accepted(&mut self, now: Instant, op: &Op, asked_for: Option<usize>) {
         match *op {
             Op::Connect(peer, p) => {
                 self.apply(Change::Initiate(Some(p)));
-                self.state.centrals.initiating = asked_for.map(|k| (k, peer));
+                self.state.centrals.initiating = asked_for.map(|slot| Initiation { slot, peer });
+                if let Some(slot) = asked_for {
+                    self.peer_step(now, slot, peripheral::Event::Attempting);
+                }
             }
             Op::CancelConnect => {
                 self.apply(Change::Initiate(None));
+                // The cancelled attempt's own end, whenever it comes, is nothing more.
                 self.state.centrals.initiating = None;
+                self.end_pending(|op| op.kind() == OpKind::Connect);
             }
             Op::UpdateParams(l, params) => {
                 if let Some(c) = self.state.centrals.link(l).copied() {
@@ -1273,6 +1297,18 @@ impl<'a> Core<'a> {
         }
     }
 
+    /// A central link the chip holds that no initiation of the core's is known to have made, as
+    /// it runs at the menu's connecting interval, beside whatever initiation is still under way.
+    fn adopt(&mut self, link: ConnHandle, peer: PeerAddr) {
+        let Some(params) = self.menu.connecting.first().map(|c| c.params) else { return };
+        let Some(free) = self.state.radio.central.iter().position(Option::is_none) else { return };
+        let Ok(slot) = u8::try_from(free) else { return };
+        self.state.radio.central[free] = Some(CentralSlot { interval: params.interval_max, latency: params.latency, ce_len: params.ce_len, offset: Micros(0) });
+        if let Some(entry) = self.state.centrals.links.iter_mut().find(|c| c.is_none()) {
+            *entry = Some(CentralLink { link, peer, slot, params, held: false });
+        }
+    }
+
     /// A central link went: its slot is free.
     fn central_down(&mut self, link: ConnHandle) {
         let Some(entry) = self.state.centrals.links.iter_mut().find(|c| c.is_some_and(|c| c.link == link)) else { return };
@@ -1285,12 +1321,12 @@ impl<'a> Core<'a> {
 
     /// The initiation in flight ended without a link: false if the core had cancelled it.
     fn initiation_ended(&mut self, now: Instant, kind: Option<FailureKind>) -> bool {
-        let Some((k, addr)) = self.state.centrals.initiating.take() else { return false };
+        let Some(i) = self.state.centrals.initiating.take() else { return false };
         self.state.radio.initiating = None;
-        if let (Some(kind), Some(p)) = (kind, self.state.peers.get(k).copied().flatten()) {
+        if let (Some(kind), Some(p)) = (kind, self.state.peers.get(i.slot).copied().flatten()) {
             // The machine takes a failure only while it seeks.
-            if p.want.peer == addr {
-                self.peer_step(now, k, peripheral::Event::ConnectFailed(kind));
+            if p.want.peer == i.peer {
+                self.peer_step(now, i.slot, peripheral::Event::ConnectFailed(kind));
             }
         }
         true
@@ -1347,8 +1383,8 @@ impl<'a> Core<'a> {
     }
 
     /// An ask of the phone's link is in flight, or answered and not yet applied.
-    fn phone_updating(&self) -> bool {
-        self.phone_update_open || self.pending.iter().chain(self.passed()).any(|p| self.asks_phone(&p.op))
+    fn phone_updating(&self, now: Instant) -> bool {
+        self.phone_update_until.is_some_and(|t| now < t) || self.pending.iter().chain(self.passed()).any(|p| self.asks_phone(&p.op))
     }
 
     /// Ask the phone for the menu's parameters once a link, if its own do not already fit.
@@ -1448,7 +1484,9 @@ impl<'a> Core<'a> {
         let busy = self.phone_busy_until.filter(|&t| t > now);
         let seeking = |p: &Peer| matches!(p.machine.stage, Stage::Seeking { .. } | Stage::Stopped(StopReason::RadioBusy(_)));
         let settle = match self.state.phone {
-            Phone::Up(_) if self.state.peers.iter().flatten().any(seeking) => self.state.phone.settled_at().filter(|&t| t > now),
+            Phone::Up(_) if self.state.peers.iter().flatten().any(seeking) => {
+                [self.state.phone.settled_at(), self.phone_update_until].into_iter().flatten().filter(|&t| t > now).min()
+            }
             _ => None,
         };
         let paced = self.state.peers.iter().zip(&self.connects).filter(|(p, _)| p.is_some_and(|p| seeking(&p))).filter_map(|(_, c)| c.next(now));

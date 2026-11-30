@@ -43,11 +43,19 @@ pub struct State {
 pub struct Centrals {
     /// Every central link, wanted or not, with the slot its time base gave it.
     pub links: [Option<CentralLink>; MAX_LINKS],
-    /// The peripheral an initiation in flight is for, by its slot in [`State::peers`] and its
-    /// address, so a slot given to another peripheral meanwhile does not take it over.
-    pub initiating: Option<(usize, PeerAddr)>,
+    pub initiating: Option<Initiation>,
     /// The phone's link is settling, so no central link starts (I6).
     pub settling: bool,
+    /// Each peripheral's connections spent for now (I2): none of its links starts.
+    pub paced: [bool; MAX_PERIPHERALS],
+}
+
+/// An initiation in flight: the peripheral it is for, by its slot in [`State::peers`] and its
+/// address so that a slot given to another meanwhile does not take it over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Initiation {
+    pub slot: usize,
+    pub peer: PeerAddr,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +70,7 @@ pub struct CentralLink {
 }
 
 impl Centrals {
-    pub const NONE: Self = Self { links: [None; MAX_LINKS], initiating: None, settling: false };
+    pub const NONE: Self = Self { links: [None; MAX_LINKS], initiating: None, settling: false, paced: [false; MAX_PERIPHERALS] };
 
     #[must_use]
     pub fn link(&self, link: ConnHandle) -> Option<&CentralLink> {

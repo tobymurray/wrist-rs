@@ -112,7 +112,7 @@ fn linked(mut state: State, params: ConnParams) -> State {
 /// The strap's initiation running, for it or for `addr`.
 fn initiating(mut state: State, addr: PeerAddr) -> State {
     state.radio.initiating = Some(CONNECTING);
-    state.centrals.initiating = Some((0, addr));
+    state.centrals.initiating = Some(wrist_ble::policy::Initiation { slot: 0, peer: addr });
     state
 }
 
