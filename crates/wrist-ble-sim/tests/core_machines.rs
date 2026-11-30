@@ -846,7 +846,10 @@ fn the_deadline_of_an_attempt_is_the_end_of_its_window() {
     for power in [Power::Battery, Power::Cable] {
         let c = per::Ctx { power, ..ctx(&HR) };
         let p = Peripheral::default().step(&c, t(1_000), Event::Want);
-        assert_eq!(p.deadline(&c, t(1_000)), Some(t(1_000) + per::attempt_window(power)));
+        // Only the give-up until the chip takes the attempt.
+        assert_eq!(p.deadline(&c, t(1_000)), Some(t(1_000) + GIVE_UP));
+        let p = p.step(&c, t(1_500), Event::Attempting);
+        assert_eq!(p.deadline(&c, t(1_500)), Some(t(1_500) + per::attempt_window(power)));
     }
 }
 
@@ -854,7 +857,7 @@ fn the_deadline_of_an_attempt_is_the_end_of_its_window() {
 #[test]
 fn an_early_tick_leaves_an_attempt_or_a_wait_alone() {
     let c = ctx(&HR);
-    let seeking = Peripheral::default().step(&c, t(10_000), Event::Want);
+    let seeking = Peripheral::default().step(&c, t(10_000), Event::Want).step(&c, t(10_000), Event::Attempting);
     let end = t(10_000) + per::attempt_window(Power::Battery);
     assert_eq!(seeking.step(&c, end - Millis(1), Event::Tick), seeking);
     let backoff = seeking.step(&c, end, Event::Tick);
@@ -934,7 +937,7 @@ fn the_slow_search_looks_once_a_minute() {
             break;
         }
         let due = p.deadline(&c, now).unwrap();
-        p = p.step(&c, due, Event::Tick);
+        p = attempt(p.step(&c, due, Event::Tick), &c, due);
         now = due;
         if let Stage::Seeking { since, .. } = p.stage {
             if since == now {
@@ -1077,10 +1080,30 @@ fn plan(state: &wrist_ble::policy::State, goals: &wrist_ble::policy::goals::Goal
 #[test]
 fn the_planner_advertises_beside_a_central_with_the_options_for_it() {
     let goals = wrist_ble::policy::goals::Goals { radio_on: true, ..wrist_ble::policy::goals::Goals::OFF };
-    let mut state = ready(t(0));
+    let state = ready(t(0));
     assert_eq!(plan(&state, &goals).activities.advertising, Some(ADV_995));
+    // A live strap's link: its slot is the strap's, not one to close.
+    let link = ConnHandle::new(0x0801);
+    let mut live = Peripheral::default();
+    live.stage = Stage::Live { link, since: t(0) };
+    let mut state = with_peer(state, &wrist_ble::policy::profile::HEART_RATE, live);
+    let params = ConnParams { interval_min: SLOT.interval, interval_max: SLOT.interval, latency: SLOT.latency, timeout: Duration::from_u16(400), ce_len: SLOT.ce_len };
     state.radio.central[0] = Some(SLOT);
+    state.centrals.links[0] = Some(wrist_ble::policy::CentralLink { link, peer: peer(), slot: 0, params, held: false });
+    let goals = wrist_ble::policy::goals::Goals { peripherals: [state.peers[0].map(|p| p.want), None, None], ..goals };
     assert_eq!(plan(&state, &goals).activities.advertising, Some(BESIDE[1].params));
+}
+
+/// A central link no peripheral holds is closed before advertising starts, so advertising need
+/// not fit beside it.
+#[test]
+fn the_planner_closes_a_link_no_peripheral_holds() {
+    let goals = wrist_ble::policy::goals::Goals { radio_on: true, ..wrist_ble::policy::goals::Goals::OFF };
+    let mut state = ready(t(0));
+    state.radio.central[0] = Some(SLOT);
+    let target = plan(&state, &goals);
+    assert!(target.path.iter().any(|c| c == Change::Close { slot: 0 }), "{:?}", target.path);
+    assert_eq!((target.activities.centrals(), target.activities.advertising), (0, Some(ADV_995)));
 }
 
 /// An option whose start would leave the watch unreachable longer than I1 allows is not planned.

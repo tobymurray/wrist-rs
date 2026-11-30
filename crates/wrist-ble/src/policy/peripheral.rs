@@ -121,6 +121,8 @@ pub enum Event {
     Unwant,
     /// A tap, a workout starting, or the goal asserted again.
     Retry,
+    /// The chip took the attempt to connect: its window starts now, and not before.
+    Attempting,
     LinkUp(ConnHandle),
     ConnectFailed(FailureKind),
     LinkDown(ConnHandle, Status),
@@ -150,6 +152,8 @@ pub struct Peripheral {
     /// Searching slowly until then.
     pub slow_until: Option<Instant>,
     linked_since_heard: bool,
+    /// The chip has taken this seek's attempt, so its window runs.
+    tried: bool,
     rediscoveries: u8,
     backoff: u8,
     trouble: [Option<Instant>; 4],
@@ -185,6 +189,10 @@ impl Peripheral {
                 self.seek(now, quick + 1);
             }
             (Stage::Seeking { .. }, Event::ConnectFailed(_)) => self.failed(ctx, now),
+            (Stage::Seeking { quick, .. }, Event::Attempting) => {
+                self.stage = Stage::Seeking { since: now, quick };
+                self.tried = true;
+            }
             (Stage::Linked { link, quick, linked_before, .. }, Event::LinkDown(id, reason)) if id == link => {
                 if reason == Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT {
                     self.linked_since_heard = linked_before;
@@ -254,13 +262,22 @@ impl Peripheral {
         self
     }
 
+    /// The link the peripheral holds, set up, delivering or being dropped.
+    #[must_use]
+    pub const fn link(&self) -> Option<ConnHandle> {
+        match self.stage {
+            Stage::Linked { link, .. } | Stage::Live { link, .. } | Stage::Dropping { link, .. } => Some(link),
+            _ => None,
+        }
+    }
+
     /// When the machine's stage or its status next changes by time alone.
     #[must_use]
     pub fn deadline(&self, ctx: &Ctx<'_>, now: Instant) -> Option<Instant> {
         let p = ctx.profile;
         let give_up = self.give_up_applies(p).then(|| self.slow_until.filter(|_| ctx.workout).unwrap_or(self.heard_at + GIVE_UP));
         let stage = match self.stage {
-            Stage::Seeking { since, .. } => Some(since + self.window(ctx)),
+            Stage::Seeking { since, .. } => self.tried.then(|| since + self.window(ctx)),
             Stage::Backoff { until } | Stage::SlowWait { until } | Stage::Waiting { until } => Some(until),
             Stage::Live { since, .. } => {
                 let heard = self.last.map_or(since, |(at, _)| at.max(since));
@@ -296,6 +313,7 @@ impl Peripheral {
     }
 
     fn seek(&mut self, now: Instant, quick: u8) {
+        self.tried = false;
         self.attempts = self.attempts.saturating_add(1);
         self.stage = Stage::Seeking { since: now, quick };
     }
@@ -377,7 +395,7 @@ impl Peripheral {
             }
         }
         match self.stage {
-            Stage::Seeking { since, .. } if now >= since + self.window(ctx) => self.failed(ctx, now),
+            Stage::Seeking { since, .. } if self.tried && now >= since + self.window(ctx) => self.failed(ctx, now),
             Stage::Backoff { until } | Stage::SlowWait { until } | Stage::Waiting { until } if now >= until => self.seek(now, 0),
             Stage::Live { link, since } if p.silence == Silence::Fault => {
                 let heard = self.last.map_or(since, |(at, _)| at.max(since));

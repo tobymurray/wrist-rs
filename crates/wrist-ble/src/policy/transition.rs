@@ -1,15 +1,15 @@
 //! A change of plan as single operations, in an order the driver's [`Schedule`] admits at every
 //! step and that keeps the watch reachable.
 
-use crate::{Activities, AdvParams, Change, ConnParams, Millis, OpKind, ScanParams, Schedule};
+use crate::{Activities, AdvParams, Change, ConnParams, Millis, OpKind, ScanParams, Schedule, MAX_LINKS};
 
 use crate::policy::goals::MAX_PERIPHERALS;
 use crate::policy::invariants::REACHABLE_GAP;
 use crate::policy::plan::{fingerprint, Refused};
 
-/// The most steps one transition takes: advertising and a scan stopped and started, and each
-/// peripheral's link opened in two.
-pub const MAX_STEPS: usize = 4 + 2 * MAX_PERIPHERALS;
+/// The most steps one transition takes: an initiation cancelled, advertising and a scan stopped
+/// and started, each peripheral's link opened in two, and every link no peripheral holds closed.
+pub const MAX_STEPS: usize = 5 + 2 * MAX_PERIPHERALS + MAX_LINKS;
 
 /// Orderings tried before a transition is given up as having none.
 pub const SEARCH_BUDGET: u32 = 4_096;
@@ -35,13 +35,16 @@ pub struct Link {
 pub struct Placed {
     pub activities: Activities,
     pub links: [Option<Link>; MAX_PERIPHERALS],
+    /// The peripheral the initiation in [`Activities::initiating`] is for; `None` with one
+    /// running is an initiation no peripheral wants, which a transition cancels first.
+    pub initiating: Option<usize>,
 }
 
 impl Placed {
     /// `activities` with no link of a peripheral's among them.
     #[must_use]
     pub const fn unlinked(activities: Activities) -> Self {
-        Self { activities, links: [None; MAX_PERIPHERALS] }
+        Self { activities, links: [None; MAX_PERIPHERALS], initiating: None }
     }
 
     /// The plan this already is.
@@ -51,18 +54,26 @@ impl Placed {
     }
 }
 
-/// The steps, in the order to take them.
+/// The steps, in the order to take them, each with the peripheral whose link it opens, closes or
+/// re-times.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Path {
     steps: [Option<Change>; MAX_STEPS],
+    whose: [Option<u8>; MAX_STEPS],
 }
 
 impl Path {
-    pub const EMPTY: Self = Self { steps: [None; MAX_STEPS] };
+    pub const EMPTY: Self = Self { steps: [None; MAX_STEPS], whose: [None; MAX_STEPS] };
 
     #[must_use]
     pub fn first(&self) -> Option<Change> {
         self.steps[0]
+    }
+
+    /// The peripheral the first step is for, if it is for one.
+    #[must_use]
+    pub fn first_for(&self) -> Option<usize> {
+        self.whose[0].map(usize::from)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = Change> + '_ {
@@ -79,15 +90,17 @@ impl Path {
         self.steps[0].is_none()
     }
 
-    fn push(&mut self, c: Change) {
-        if let Some(s) = self.steps.iter_mut().find(|s| s.is_none()) {
-            *s = Some(c);
+    fn push(&mut self, c: Change, whose: Option<usize>) {
+        if let Some(i) = self.steps.iter().position(Option::is_none) {
+            self.steps[i] = Some(c);
+            self.whose[i] = whose.and_then(|w| u8::try_from(w).ok());
         }
     }
 
     fn pop(&mut self) {
-        if let Some(s) = self.steps.iter_mut().rev().find(|s| s.is_some()) {
-            *s = None;
+        if let Some(i) = self.steps.iter().rposition(Option::is_some) {
+            self.steps[i] = None;
+            self.whose[i] = None;
         }
     }
 }
@@ -132,6 +145,8 @@ struct Step {
 }
 
 /// The steps a transition is made of, in the order tried first: stops, re-times, opens, starts.
+/// An initiation already running for a peripheral that wants its link is left to connect; one
+/// for a peripheral that no longer does, or for none, is cancelled.
 fn steps(from: &Placed, to: &Plan) -> ([Option<Step>; MAX_STEPS], usize) {
     let mut out = [None; MAX_STEPS];
     let mut n = 0;
@@ -140,6 +155,16 @@ fn steps(from: &Placed, to: &Plan) -> ([Option<Step>; MAX_STEPS], usize) {
         n += 1;
         n - 1
     };
+    let running = from.activities.initiating.is_some();
+    let kept = from.initiating.filter(|&i| running && from.links[i].is_none() && to.links.get(i).copied().flatten().is_some());
+    let cancel = (running && kept.is_none()).then(|| add(Change::Initiate(None), None, from.initiating));
+    // A central link no peripheral holds is closed: the safe baseline has none.
+    for (slot, c) in from.activities.central.iter().enumerate() {
+        let held = from.links.iter().flatten().any(|l| usize::from(l.slot) == slot);
+        if let (Some(_), false, Ok(slot)) = (c, held, u8::try_from(slot)) {
+            add(Change::Close { slot }, None, None);
+        }
+    }
     for (i, (had, want)) in from.links.iter().zip(&to.links).enumerate() {
         if let (Some(l), None) = (had, want) {
             add(Change::Close { slot: l.slot }, None, Some(i));
@@ -154,8 +179,11 @@ fn steps(from: &Placed, to: &Plan) -> ([Option<Step>; MAX_STEPS], usize) {
             (Some(l), Some(p)) if l.params != *p => {
                 add(Change::Retime { slot: l.slot, params: *p }, None, Some(i));
             }
+            (None, Some(_)) if kept == Some(i) => {
+                add(Change::Connected, None, Some(i));
+            }
             (None, Some(p)) => {
-                let open = add(Change::Initiate(Some(*p)), None, Some(i));
+                let open = add(Change::Initiate(Some(*p)), cancel, Some(i));
                 add(Change::Connected, Some(open), Some(i));
             }
             _ => {}
@@ -176,16 +204,17 @@ const fn stops(c: &Change) -> bool {
     matches!(c, Change::Advertise(None) | Change::Scan(None) | Change::Initiate(None) | Change::Close { .. })
 }
 
-/// The operation a step is, for its deadline; `None` for what the chip does by itself.
+/// The operation whose deadline a step can last, for the gap it leaves: `Connected` waits as long
+/// as the attempt.
 const fn kind(c: &Change) -> Option<OpKind> {
     match c {
         Change::Advertise(_) => Some(OpKind::Advertise),
         Change::Scan(_) => Some(OpKind::Scan),
-        Change::Initiate(Some(_)) => Some(OpKind::Connect),
+        Change::Initiate(Some(_)) | Change::Connected => Some(OpKind::Connect),
         Change::Initiate(None) => Some(OpKind::CancelConnect),
         Change::Retime { .. } => Some(OpKind::UpdateParams),
         Change::Close { .. } => Some(OpKind::Disconnect),
-        Change::Connected | Change::PeripheralUp | Change::PeripheralDown => None,
+        Change::PeripheralUp | Change::PeripheralDown => None,
     }
 }
 
@@ -216,7 +245,7 @@ impl Search<'_, '_> {
             }
             self.budget -= 1;
             let Some((next, gap)) = self.take(at, step, gap) else { continue };
-            self.path.push(step.change);
+            self.path.push(step.change, step.link);
             let mut then = done;
             then[k] = true;
             if let Some(end) = self.from(then, &next, gap) {
@@ -241,6 +270,7 @@ impl Search<'_, '_> {
             return None;
         }
         let mut links = at.links;
+        let mut initiating = at.initiating;
         if let Some(i) = step.link {
             links[i] = match change {
                 Change::Connected => {
@@ -252,6 +282,10 @@ impl Search<'_, '_> {
                 _ => links[i],
             };
         }
-        Some((Placed { activities, links }, gap))
+        // An initiation a path opens connects within it.
+        if matches!(change, Change::Initiate(None) | Change::Connected) {
+            initiating = None;
+        }
+        Some((Placed { activities, links, initiating }, gap))
     }
 }

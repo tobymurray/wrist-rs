@@ -1,8 +1,9 @@
 //! The core in one step: inputs in, at most one operation out, with the time it must next run.
 
 use crate::{
-    Activities, Capabilities, Change, ChipInfo, ConnHandle, ConnParams, DisconnectReason, Failure, FailureKind, Fault, Instant, LeConnRole,
-    LinkParams, Millis, Op, OpId, OpKind, RadioEvent, ResetCause, Schedule, Snapshot, Status,
+    Activities, Admitted, Capabilities, Cccd, CentralSlot, Change, CharRef, ChipInfo, ConnHandle, ConnParams, DisconnectReason, DiscoverWhat, Failure,
+    FailureKind, Fault, Instant, LeConnRole, LinkParams, Micros, Millis, Op, OpId, OpKind, Outcome, PairingStep, PeerAddr, RadioEvent, ResetCause,
+    Schedule, ServiceRef, Snapshot, Status,
 };
 
 use crate::policy::chip::{self, Chip, StartId};
@@ -13,7 +14,7 @@ use crate::policy::phone::{self, Phone, Security, ASK_TO_PAIR_AFTER};
 use crate::policy::plan::{fingerprint, Fingerprint, Menu, Pending, PlanHealth, PlanInput, Planner, Refused, Target, TransitionPlanner, Verdict};
 use crate::policy::transition::Path;
 use crate::policy::tally::{Restart, Tally};
-use crate::policy::{Peer, State};
+use crate::policy::{CentralLink, Centrals, Initiation, Peer, State};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Input {
@@ -191,6 +192,69 @@ pub struct Core<'a> {
     pub settled_since: Instant,
     /// Which of [`invariants::WATCHED`] have their alarm told and still broken.
     alarms: [bool; invariants::WATCHED.len()],
+    /// The peripheral the operation asked is for, when it opens a link.
+    asked_for: Option<usize>,
+    /// Each peripheral's link as far as it has been set up.
+    gatt: [Gatt; MAX_PERIPHERALS],
+    /// Connections each peripheral may still be tried with (I2).
+    connects: [Pace; MAX_PERIPHERALS],
+    /// The phone accepted an ask of its link, whose new parameters have yet to come: central
+    /// starts wait until then.
+    phone_update_until: Option<Instant>,
+}
+
+/// The characteristics of one profile set up on a link, at most.
+pub const MAX_SUBSCRIBE: usize = 4;
+
+/// How far one peripheral's link has been set up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Gatt {
+    link: Option<ConnHandle>,
+    service: Option<ServiceRef>,
+    chars: [Option<CharRef>; MAX_SUBSCRIBE],
+    subscribed: u8,
+    /// A procedure on the link is in flight: ATT runs one at a time.
+    busy: bool,
+    secure_asked: bool,
+}
+
+/// Connections to one peripheral: a burst of this many, then one each [`CONNECT_REFILL`] (I2).
+pub const CONNECT_BUDGET: u8 = 6;
+pub const CONNECT_REFILL: Millis = Millis::secs(10);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pace {
+    tokens: u8,
+    since: Instant,
+}
+
+impl Pace {
+    const FULL: Self = Self { tokens: CONNECT_BUDGET, since: Instant(0) };
+
+    fn refilled(self, now: Instant) -> Self {
+        if self.tokens >= CONNECT_BUDGET {
+            return Self { tokens: CONNECT_BUDGET, since: now };
+        }
+        let back = now.since(self.since).0 / CONNECT_REFILL.0;
+        let tokens = u8::try_from((u32::from(self.tokens) + back).min(u32::from(CONNECT_BUDGET))).unwrap_or(CONNECT_BUDGET);
+        let since = if tokens >= CONNECT_BUDGET { now } else { self.since + Millis(back * CONNECT_REFILL.0) };
+        Self { tokens, since }
+    }
+
+    fn ready(self, now: Instant) -> bool {
+        self.refilled(now).tokens > 0
+    }
+
+    fn take(self, now: Instant) -> Self {
+        let r = self.refilled(now);
+        Self { tokens: r.tokens.saturating_sub(1), since: r.since }
+    }
+
+    /// When the next connection may be tried, if none may now.
+    fn next(self, now: Instant) -> Option<Instant> {
+        let r = self.refilled(now);
+        (r.tokens == 0).then_some(r.since + CONNECT_REFILL)
+    }
 }
 
 /// Everything the core keeps between steps, without what it was made with.
@@ -228,6 +292,10 @@ impl core::fmt::Debug for Core<'_> {
             .field("asked_unknown", &self.asked_unknown)
             .field("settled_since", &self.settled_since)
             .field("alarms", &self.alarms)
+            .field("asked_for", &self.asked_for)
+            .field("gatt", &self.gatt)
+            .field("connects", &self.connects)
+            .field("phone_update_until", &self.phone_update_until)
             .finish_non_exhaustive()
     }
 }
@@ -270,6 +338,10 @@ impl<'a> Core<'a> {
             alarms: [false; invariants::WATCHED.len()],
             asked_link_went: false,
             pending_link_went: false,
+            asked_for: None,
+            gatt: [Gatt::default(); MAX_PERIPHERALS],
+            connects: [Pace::FULL; MAX_PERIPHERALS],
+            phone_update_until: None,
         }
     }
 
@@ -462,11 +534,13 @@ impl<'a> Core<'a> {
             self.state.phone = self.state.phone.step(now, phone::Event::LinkDown(link)).0;
         }
         for i in 0..MAX_PERIPHERALS {
-            if let Some(link) = self.state.peers[i].and_then(|p| linked(&p.machine)) {
+            if let Some(link) = self.state.peers[i].and_then(|p| p.machine.link()) {
                 self.peer_step(now, i, peripheral::Event::LinkDown(link, Status::HARDWARE_FAILURE));
             }
         }
         self.state.radio = Activities::IDLE;
+        self.state.centrals = Centrals::NONE;
+        self.gatt = [Gatt::default(); MAX_PERIPHERALS];
         self.snapshot_retry = None;
         self.snapshot_failures = 0;
         self.advertising_unknown = false;
@@ -534,8 +608,11 @@ impl<'a> Core<'a> {
                 self.state.radio.advertising = None;
                 self.advertising_unknown = false;
             }
-            RadioEvent::LinkUp { link, peer, .. } => {
+            RadioEvent::LinkUp { link, peer, params, .. } => {
+                // A connection ends with its link, never a `Done`: the chip took it.
+                self.backoff[kind_index(OpKind::Connect)] = Backoff::default();
                 self.end_pending(|op| op.kind() == OpKind::Connect);
+                self.connected(link, peer, params);
                 if let Some(i) = self.state.peers.iter().position(|p| p.is_some_and(|p| p.want.peer == peer)) {
                     self.peer_step(now, i, peripheral::Event::LinkUp(link));
                 }
@@ -555,8 +632,9 @@ impl<'a> Core<'a> {
                     self.state.silent_since = now;
                     self.forget_phone_params();
                 }
+                self.central_down(link);
                 for i in 0..MAX_PERIPHERALS {
-                    if self.state.peers[i].and_then(|p| linked(&p.machine)) == Some(link) {
+                    if self.state.peers[i].and_then(|p| p.machine.link()) == Some(link) {
                         self.peer_step(now, i, peripheral::Event::LinkDown(link, reason));
                     }
                 }
@@ -565,11 +643,18 @@ impl<'a> Core<'a> {
             RadioEvent::Params { link, result } => self.params(now, link, result, out),
             RadioEvent::Encryption { link, on } => {
                 self.end_pending(|op| op.kind() == OpKind::RequestSecurity && op.link() == Some(link));
-                self.phone(now, phone::Event::Encryption(link, on), out);
+                match self.peer_of(link) {
+                    Some(i) => self.peer_step(now, i, peripheral::Event::Secured(on)),
+                    None => self.phone(now, phone::Event::Encryption(link, on), out),
+                }
             }
             RadioEvent::Pairing(p) => {
                 self.end_pending(|op| op.kind() == OpKind::RequestSecurity && op.link() == Some(p.link));
-                self.phone(now, phone::Event::Pairing(p.link, p.step), out);
+                match self.peer_of(p.link) {
+                    Some(i) if p.step == PairingStep::Failed => self.peer_step(now, i, peripheral::Event::Secured(false)),
+                    Some(_) => {}
+                    None => self.phone(now, phone::Event::Pairing(p.link, p.step), out),
+                }
             }
             RadioEvent::BondLost(link) => self.phone(now, phone::Event::BondLost(link), out),
             RadioEvent::PeerParamRequest { link, .. } => {
@@ -610,6 +695,11 @@ impl<'a> Core<'a> {
             self.backoff[kind_index(OpKind::UpdateParams)] = Backoff::default();
         }
         self.end_pending(ask);
+        if phone {
+            // An accepted ask's update may not follow, so it holds central starts for a settle at
+            // most.
+            self.phone_update_until = accepted.then_some(now + phone::SETTLE);
+        }
         if !accepted {
             self.counters.update_failures += 1;
             if phone && self.phone_params.is_none() {
@@ -635,7 +725,13 @@ impl<'a> Core<'a> {
                 self.phone(now, phone::Event::ParamsChanged(link), out);
             }
             Ok(_) => {}
-            Err(_) => self.counters.update_failures += 1,
+            Err(_) => {
+                self.counters.update_failures += 1;
+                // The peer refused the central's update: the link stays as it is.
+                if let Some(c) = self.state.centrals.links.iter_mut().flatten().find(|c| c.link == link) {
+                    c.held = true;
+                }
+            }
         }
     }
 
@@ -659,6 +755,13 @@ impl<'a> Core<'a> {
             let Some(found) = self.passed.iter_mut().find(|s| s.is_some_and(|(p, _)| p.id == id)).and_then(Option::take) else { return };
             found
         };
+        // A connection cancelled here fails as it ends: not a failure of the peer's.
+        if p.op.kind() == OpKind::Connect && r.is_err() && !self.initiation_ended(now, r.err().map(|f| f.kind)) {
+            return;
+        }
+        if !link_went {
+            self.procedure_done(now, &p.op, r);
+        }
         match r {
             Ok(_) => {
                 self.backoff[kind_index(p.op.kind())] = Backoff::default();
@@ -693,19 +796,26 @@ impl<'a> Core<'a> {
 
     fn submitted(&mut self, now: Instant, r: Result<OpId, Failure>, out: &mut Outputs) {
         let Some(op) = self.asked.take() else { return };
+        let asked_for = self.asked_for.take();
         match r {
             Ok(id) => {
                 self.last_refused = None;
                 let p = Pending { id, op, deadline: now + (self.caps.op_deadline)(op.kind()) };
-                if self.pending.is_none() {
+                if self.pending.is_some() || beside(op.kind()) {
+                    if let Some(slot) = self.passed.iter_mut().find(|s| s.is_none()) {
+                        *slot = Some((p, self.asked_link_went));
+                    }
+                } else {
                     self.pending = Some(p);
                     self.pending_link_went = self.asked_link_went;
-                } else if let Some(slot) = self.passed.iter_mut().find(|s| s.is_none()) {
-                    *slot = Some((p, self.asked_link_went));
                 }
+                self.accepted(now, &op, asked_for);
             }
             Err(f) => {
                 self.counters.refused += 1;
+                if !self.asked_link_went && !matches!(f.kind, FailureKind::Busy | FailureKind::NotTaken) {
+                    self.procedure_done(now, &op, Err(f));
+                }
                 // The chip refuses a stop with nothing advertising (HARDWARE.md): there was none.
                 if (self.advertising_unknown || (self.asked_unknown && self.state.radio.advertising.is_none())) && op == Op::Advertise(None) && f.kind == FailureKind::ModeExclusion {
                     self.advertising_unknown = false;
@@ -713,7 +823,7 @@ impl<'a> Core<'a> {
                     return;
                 }
                 self.advertising_unknown |= f.kind == FailureKind::Timeout && op.kind() == OpKind::Advertise;
-                let change = change_of(&op);
+                let change = change_of(&op).or_else(|| self.retime_of(&op));
                 if let (FailureKind::Schedule(_) | FailureKind::ModeExclusion, Some(change)) = (f.kind, change) {
                     self.tally.failure(f);
                     self.counters.divergences += 1;
@@ -729,7 +839,7 @@ impl<'a> Core<'a> {
                     }
                     // An ask refused before it reached the air is asked again after the backoff,
                     // within the want's budget.
-                    if op.kind() == OpKind::UpdateParams {
+                    if self.asks_phone(&op) {
                         self.refuse_ask();
                     }
                     self.security_refused(now, &op, f, out);
@@ -754,7 +864,7 @@ impl<'a> Core<'a> {
 
     /// Whether `op` is a parameter ask the chip refused busy, now held for the central's answer.
     fn hold_busy_ask(&mut self, now: Instant, op: &Op, f: Failure) -> bool {
-        let held = op.kind() == OpKind::UpdateParams && f.kind == FailureKind::Busy;
+        let held = f.kind == FailureKind::Busy && self.asks_phone(op);
         if held {
             self.refuse_ask();
             self.phone_busy_until = Some(now + (self.caps.op_deadline)(OpKind::UpdateParams));
@@ -836,6 +946,39 @@ impl<'a> Core<'a> {
         if !s.scanning {
             self.state.radio.scanning = None;
         }
+        // A central link the core never heard of came up among the lost events: the initiation's,
+        // unless the chip is initiating still.
+        for l in s.links.into_iter().flatten().filter(|l| l.role == LeConnRole::Central) {
+            if self.state.centrals.link(l.link).is_some() {
+                continue;
+            }
+            mismatch = true;
+            if s.initiating {
+                self.adopt(l.link, l.peer);
+            } else {
+                self.end_pending(|op| op.kind() == OpKind::Connect);
+                self.connected(l.link, l.peer, None);
+            }
+            if let Some(i) = self.state.peers.iter().position(|p| p.is_some_and(|p| p.want.peer == l.peer)) {
+                self.peer_step(now, i, peripheral::Event::LinkUp(l.link));
+            }
+        }
+        // Central links the chip no longer has went with the lost events.
+        let lost: [Option<ConnHandle>; crate::MAX_LINKS] = self.state.centrals.links.map(|c| c.map(|c| c.link).filter(|&l| gone(l)));
+        for link in lost.into_iter().flatten() {
+            mismatch = true;
+            self.went(link);
+            self.central_down(link);
+            if let Some(i) = self.peer_of(link) {
+                self.peer_step(now, i, peripheral::Event::LinkDown(link, Status::HARDWARE_FAILURE));
+            }
+        }
+        if !s.initiating && self.state.radio.initiating.is_some() {
+            mismatch = true;
+            self.end_pending(|op| op.kind() == OpKind::Connect);
+            self.state.radio.initiating = None;
+            self.state.centrals.initiating = None;
+        }
         self.counters.audit_mismatches += u32::from(mismatch);
     }
 
@@ -855,6 +998,12 @@ impl<'a> Core<'a> {
     }
 
     fn timed_out(&mut self, now: Instant, p: &Pending, link_went: bool) {
+        if p.op.kind() == OpKind::Connect {
+            self.initiation_ended(now, Some(FailureKind::Timeout));
+        }
+        if !link_went {
+            self.procedure_done(now, &p.op, Err(Failure { kind: FailureKind::Timeout, native: 0 }));
+        }
         self.counters.timed_out += 1;
         if !link_went {
             self.tally.failure(Failure { kind: FailureKind::Timeout, native: 0 });
@@ -875,6 +1024,9 @@ impl<'a> Core<'a> {
         let Some(p) = self.state.peers[i].as_mut() else { return };
         let ctx = Ctx { profile: p.want.profile, peer: p.want.peer, power: goals.power, workout: goals.workout };
         p.machine = p.machine.step(&ctx, now, e);
+        if self.gatt[i].link != p.machine.link() {
+            self.gatt[i] = Gatt { link: p.machine.link(), ..Gatt::default() };
+        }
         // Off once let go, with its link down: the slot is the goals' again.
         if p.machine.stage == Stage::Off {
             self.state.peers[i] = None;
@@ -883,6 +1035,11 @@ impl<'a> Core<'a> {
     }
 
     fn plan(&mut self, now: Instant) {
+        self.state.centrals.settling = match self.state.phone {
+            Phone::Up(_) => self.phone_updating(now) || self.state.phone.settled_at().is_some_and(|t| now < t),
+            _ => false,
+        };
+        self.state.centrals.paced = self.connects.map(|c| !c.ready(now));
         let input = PlanInput { goals: &self.goals, state: &self.state, caps: self.caps, schedule: self.schedule, menu: self.menu, refused: &self.refused, now };
         self.target = TransitionPlanner.plan(&input);
         self.state.phone_verdict = self.target.phone;
@@ -977,11 +1134,257 @@ impl<'a> Core<'a> {
         if self.advertising_unknown && self.ready_for(now, OpKind::Advertise) {
             return Some(Op::Advertise(None));
         }
+        // A central link no peripheral holds, as one that connected after it was let go, is closed.
+        let orphan = self.state.centrals.links.iter().flatten().map(|c| c.link).find(|&l| self.peer_of(l).is_none());
+        if let Some(link) = orphan.filter(|_| self.ready_for(now, OpKind::Disconnect)) {
+            return Some(Op::Disconnect(link, DisconnectReason::RemoteUserTerminatedConn));
+        }
         // One step of the plan at a time, the plan made again from what each leaves running.
-        if let Some(op) = self.target.path.first().and_then(|c| op_of(&c)).filter(|op| self.ready_for(now, op.kind())) {
+        let whose = self.target.path.first_for();
+        if let Some(op) = self.target.path.first().and_then(|c| self.op_of(&c, whose)).filter(|op| self.ready_for(now, op.kind())) {
+            if let Op::Connect(..) = op {
+                self.asked_for = whose;
+                if let Some(k) = whose {
+                    self.connects[k] = self.connects[k].take(now);
+                }
+            }
+            return Some(op);
+        }
+        if let Some(op) = self.procedure(now) {
             return Some(op);
         }
         self.phone_ask(now)
+    }
+
+    /// The next step in setting up a peripheral's link, one ATT procedure at a time on each link.
+    fn procedure(&self, now: Instant) -> Option<Op> {
+        if !self.passed.contains(&None) {
+            return None;
+        }
+        for (i, p) in self.state.peers.iter().enumerate() {
+            let Some(p) = p else { continue };
+            let Stage::Linked { link, phase, .. } = p.machine.stage else { continue };
+            let g = &self.gatt[i];
+            if g.link != Some(link) || g.busy {
+                continue;
+            }
+            let profile = p.want.profile;
+            let chars = &profile.subscribe[..profile.subscribe.len().min(MAX_SUBSCRIBE)];
+            let op = match phase {
+                peripheral::Phase::Securing if !g.secure_asked => Op::RequestSecurity(link),
+                peripheral::Phase::Securing => continue,
+                peripheral::Phase::Discovering => match (g.service, g.chars.iter().position(Option::is_none).and_then(|j| chars.get(j))) {
+                    (None, _) => Op::Discover(link, DiscoverWhat::Service(profile.service)),
+                    (Some(s), Some(&uuid)) => Op::Discover(link, DiscoverWhat::Characteristic(s, uuid)),
+                    (Some(_), None) => continue,
+                },
+                peripheral::Phase::Subscribing => match g.chars.get(usize::from(g.subscribed)).copied().flatten() {
+                    Some(c) => Op::Subscribe(link, c, Cccd::Notify),
+                    None => continue,
+                },
+            };
+            if self.ready_for(now, op.kind()) {
+                return Some(op);
+            }
+        }
+        None
+    }
+
+    /// The operation that takes a step of the plan, if the step is one the core takes now.
+    fn op_of(&self, c: &Change, whose: Option<usize>) -> Option<Op> {
+        match *c {
+            Change::Advertise(p) => Some(Op::Advertise(p)),
+            Change::Initiate(Some(p)) => {
+                let k = whose?;
+                let peer = self.state.peers.get(k).copied().flatten().filter(|p| matches!(p.machine.stage, Stage::Seeking { .. }))?;
+                self.passed.contains(&None).then_some(Op::Connect(peer.want.peer, p))
+            }
+            Change::Initiate(None) => Some(Op::CancelConnect),
+            Change::Retime { slot, params } => Some(Op::UpdateParams(self.state.centrals.in_slot(slot)?.link, params)),
+            Change::Close { slot } => Some(Op::Disconnect(self.state.centrals.in_slot(slot)?.link, DisconnectReason::RemoteUserTerminatedConn)),
+            // The planner keeps a scan as it runs.
+            Change::Scan(_) | Change::Connected | Change::PeripheralUp | Change::PeripheralDown => None,
+        }
+    }
+
+    /// A central link's update as the scheduler sees it, a re-time of its slot.
+    fn retime_of(&self, op: &Op) -> Option<Change> {
+        let Op::UpdateParams(l, params) = *op else { return None };
+        self.state.centrals.link(l).map(|c| Change::Retime { slot: c.slot, params })
+    }
+
+    /// The peripheral holding `link`, if one does.
+    fn peer_of(&self, link: ConnHandle) -> Option<usize> {
+        self.state.peers.iter().position(|p| p.is_some_and(|p| p.machine.link() == Some(link)))
+    }
+
+    /// The chip took `op`: what it now runs, as the scheduler sees it.
+    fn accepted(&mut self, now: Instant, op: &Op, asked_for: Option<usize>) {
+        match *op {
+            Op::Connect(peer, p) => {
+                self.apply(Change::Initiate(Some(p)));
+                self.state.centrals.initiating = asked_for.map(|slot| Initiation { slot, peer });
+                if let Some(slot) = asked_for {
+                    self.peer_step(now, slot, peripheral::Event::Attempting);
+                }
+            }
+            Op::CancelConnect => {
+                self.apply(Change::Initiate(None));
+                // The cancelled attempt's own end, whenever it comes, is nothing more.
+                self.state.centrals.initiating = None;
+                self.end_pending(|op| op.kind() == OpKind::Connect);
+            }
+            Op::UpdateParams(l, params) => {
+                if let Some(c) = self.state.centrals.link(l).copied() {
+                    self.apply(Change::Retime { slot: c.slot, params });
+                    if let Some(c) = self.state.centrals.links.iter_mut().flatten().find(|c| c.link == l) {
+                        c.params = params;
+                    }
+                }
+            }
+            Op::Discover(l, _) | Op::Subscribe(l, ..) | Op::Read(l, _) | Op::Write(l, ..) => {
+                if let Some(i) = self.peer_of(l) {
+                    self.gatt[i].busy = true;
+                }
+            }
+            Op::RequestSecurity(l) => {
+                if let Some(i) = self.peer_of(l) {
+                    self.gatt[i].secure_asked = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `change` made to the record of what runs, as the model admits it.
+    fn apply(&mut self, change: Change) {
+        let admitted = self.schedule.admit(&self.state.radio, &change).unwrap_or(Admitted::AS_ASKED);
+        if let Ok(next) = self.state.radio.with(&change, &admitted) {
+            self.state.radio = next;
+        } else if let Change::Initiate(p) = change {
+            self.state.radio.initiating = p;
+        }
+    }
+
+    /// The initiation in flight became `link` to `peer`.
+    fn connected(&mut self, link: ConnHandle, peer: PeerAddr, granted: Option<LinkParams>) {
+        let asked = self.state.radio.initiating;
+        self.state.centrals.initiating = None;
+        let Some(slot) = self.state.radio.central.iter().position(Option::is_none) else {
+            self.state.radio.initiating = None;
+            return;
+        };
+        let params = asked.unwrap_or_else(|| {
+            let g = granted.unwrap_or(LinkParams { interval: crate::Interval::from_u16(40), latency: 0, timeout: crate::Timeout::from_u16(400) });
+            ConnParams { interval_min: g.interval, interval_max: g.interval, latency: g.latency, timeout: g.timeout, ce_len: crate::Slots::from_u16(4) }
+        });
+        if self.state.radio.initiating.is_none() {
+            self.state.radio.initiating = Some(params);
+        }
+        let admitted = self.schedule.admit(&self.state.radio, &Change::Connected).ok().filter(|a| a.slot.is_some()).unwrap_or_else(|| {
+            // The model gave it no slot; the chip did: kept as it was granted.
+            let interval = granted.map_or(params.interval_max, |g| g.interval);
+            Admitted { slot: Some(CentralSlot { interval, latency: params.latency, ce_len: params.ce_len, offset: Micros(0) }), latency_scale: 1 }
+        });
+        let Ok(next) = self.state.radio.with(&Change::Connected, &admitted) else {
+            self.state.radio.initiating = None;
+            return;
+        };
+        self.state.radio = next;
+        let Ok(slot) = u8::try_from(slot) else { return };
+        if let Some(free) = self.state.centrals.links.iter_mut().find(|c| c.is_none()) {
+            *free = Some(CentralLink { link, peer, slot, params, held: false });
+        }
+    }
+
+    /// A central link the chip holds that no initiation of the core's is known to have made, as
+    /// it runs at the menu's connecting interval, beside whatever initiation is still under way.
+    fn adopt(&mut self, link: ConnHandle, peer: PeerAddr) {
+        let Some(params) = self.menu.connecting.first().map(|c| c.params) else { return };
+        let Some(free) = self.state.radio.central.iter().position(Option::is_none) else { return };
+        let Ok(slot) = u8::try_from(free) else { return };
+        self.state.radio.central[free] = Some(CentralSlot { interval: params.interval_max, latency: params.latency, ce_len: params.ce_len, offset: Micros(0) });
+        if let Some(entry) = self.state.centrals.links.iter_mut().find(|c| c.is_none()) {
+            *entry = Some(CentralLink { link, peer, slot, params, held: false });
+        }
+    }
+
+    /// A central link went: its slot is free.
+    fn central_down(&mut self, link: ConnHandle) {
+        let Some(entry) = self.state.centrals.links.iter_mut().find(|c| c.is_some_and(|c| c.link == link)) else { return };
+        if let Some(c) = entry.take() {
+            if let Ok(next) = self.state.radio.with(&Change::Close { slot: c.slot }, &Admitted::AS_ASKED) {
+                self.state.radio = next;
+            }
+        }
+    }
+
+    /// The initiation in flight ended without a link: false if the core had cancelled it.
+    fn initiation_ended(&mut self, now: Instant, kind: Option<FailureKind>) -> bool {
+        let Some(i) = self.state.centrals.initiating.take() else { return false };
+        self.state.radio.initiating = None;
+        if let (Some(kind), Some(p)) = (kind, self.state.peers.get(i.slot).copied().flatten()) {
+            // The machine takes a failure only while it seeks.
+            if p.want.peer == i.peer {
+                self.peer_step(now, i.slot, peripheral::Event::ConnectFailed(kind));
+            }
+        }
+        true
+    }
+
+    /// A procedure setting up a peripheral's link ended: the machine told how.
+    fn procedure_done(&mut self, now: Instant, op: &Op, result: Result<Outcome, Failure>) {
+        let Some(link) = op.link() else { return };
+        let Some(slot) = self.peer_of(link) else { return };
+        let Some(peer) = self.state.peers[slot] else { return };
+        let gatt = &mut self.gatt[slot];
+        if gatt.link != Some(link) {
+            return;
+        }
+        gatt.busy = false;
+        let profile = peer.want.profile;
+        let wanted = profile.subscribe.len().min(MAX_SUBSCRIBE);
+        let event = match (*op, result) {
+            (Op::Discover(_, DiscoverWhat::Service(_)), Ok(Outcome::Service(Some(service)))) => {
+                gatt.service = Some(service);
+                (wanted == 0).then_some(peripheral::Event::Discovered(true))
+            }
+            (Op::Discover(_, DiscoverWhat::Characteristic(..)), Ok(Outcome::Characteristic(Some(found)))) if found.cccd.is_some() => {
+                match gatt.chars.iter().position(Option::is_none) {
+                    Some(next) => {
+                        gatt.chars[next] = Some(found);
+                        (next + 1 >= wanted).then_some(peripheral::Event::Discovered(true))
+                    }
+                    None => None,
+                }
+            }
+            (Op::Discover(..), Ok(_)) => Some(peripheral::Event::Discovered(false)),
+            (Op::Subscribe(..), Ok(_)) => {
+                gatt.subscribed = gatt.subscribed.saturating_add(1);
+                (usize::from(gatt.subscribed) >= wanted).then_some(peripheral::Event::Subscribed(true))
+            }
+            (Op::Subscribe(..), Err(f)) if f.kind != FailureKind::Timeout => Some(peripheral::Event::Subscribed(false)),
+            (Op::RequestSecurity(_), Err(f)) if f.kind == FailureKind::Security => Some(peripheral::Event::Secured(false)),
+            (Op::Discover(..) | Op::Subscribe(..) | Op::Read(..) | Op::Write(..) | Op::RequestSecurity(_), Err(_)) => Some(peripheral::Event::ProcedureFailed),
+            _ => None,
+        };
+        if let Some(event) = event {
+            self.peer_step(now, slot, event);
+            // A profile with nothing to subscribe to is live once discovered.
+            if wanted == 0 && event == peripheral::Event::Discovered(true) {
+                self.peer_step(now, slot, peripheral::Event::Subscribed(true));
+            }
+        }
+    }
+
+    /// Whether `op` asks the phone's link for new parameters.
+    fn asks_phone(&self, op: &Op) -> bool {
+        matches!(*op, Op::UpdateParams(l, _) if self.state.phone.link() == Some(l))
+    }
+
+    /// An ask of the phone's link is in flight, or answered and not yet applied.
+    fn phone_updating(&self, now: Instant) -> bool {
+        self.phone_update_until.is_some_and(|t| now < t) || self.pending.iter().chain(self.passed()).any(|p| self.asks_phone(&p.op))
     }
 
     /// Ask the phone for the menu's parameters once a link, if its own do not already fit.
@@ -1079,8 +1482,16 @@ impl<'a> Core<'a> {
         let pending = self.pending.iter().chain(self.passed()).map(|p| p.deadline + GRACE).min();
         let reask = self.reask_at().filter(|&t| t > now);
         let busy = self.phone_busy_until.filter(|&t| t > now);
-        let marks = [self.state.chip.deadline(self.caps), self.state.phone.deadline(), pending, self.phone_mark(now), reask, busy, self.snapshot_retry];
-        marks.into_iter().flatten().chain(peers).chain(backoff).min()
+        let seeking = |p: &Peer| matches!(p.machine.stage, Stage::Seeking { .. } | Stage::Stopped(StopReason::RadioBusy(_)));
+        let settle = match self.state.phone {
+            Phone::Up(_) if self.state.peers.iter().flatten().any(seeking) => {
+                [self.state.phone.settled_at(), self.phone_update_until].into_iter().flatten().filter(|&t| t > now).min()
+            }
+            _ => None,
+        };
+        let paced = self.state.peers.iter().zip(&self.connects).filter(|(p, _)| p.is_some_and(|p| seeking(&p))).filter_map(|(_, c)| c.next(now));
+        let marks = [self.state.chip.deadline(self.caps), self.state.phone.deadline(), pending, self.phone_mark(now), reask, busy, self.snapshot_retry, settle];
+        marks.into_iter().flatten().chain(peers).chain(backoff).chain(paced).min()
     }
 
     /// When the phone's status next changes by time alone.
@@ -1144,13 +1555,6 @@ impl Bucket {
     }
 }
 
-fn linked(p: &Peripheral) -> Option<ConnHandle> {
-    match p.stage {
-        Stage::Linked { link, .. } | Stage::Live { link, .. } | Stage::Dropping { link, .. } => Some(link),
-        _ => None,
-    }
-}
-
 /// The scheduler's view of an operation, for those its model admits.
 fn change_of(op: &Op) -> Option<Change> {
     match *op {
@@ -1161,12 +1565,9 @@ fn change_of(op: &Op) -> Option<Change> {
     }
 }
 
-/// The operation that takes a step of the plan; the core plans only advertising.
-fn op_of(c: &Change) -> Option<Op> {
-    match *c {
-        Change::Advertise(p) => Some(Op::Advertise(p)),
-        _ => None,
-    }
+/// Operations that wait on a peer rather than the chip, so they run beside the one holding the radio.
+const fn beside(kind: OpKind) -> bool {
+    matches!(kind, OpKind::Connect | OpKind::Discover | OpKind::Read | OpKind::Write | OpKind::Subscribe)
 }
 
 /// Whether `op` may go out while `pending` is on air: an answer always; a security request only

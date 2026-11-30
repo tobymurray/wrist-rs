@@ -85,3 +85,30 @@ pub enum Contact {
     Lost,
     Detected,
 }
+
+/// A heart-rate sensor (HRS 1.0): the Heart Rate Measurement notified about once a second,
+/// silence a fault, no encryption needed.
+pub static HEART_RATE: Profile = Profile {
+    kind: Kind::HeartRate,
+    service: BluetoothUuid::from_u16(crate::profiles::heart_rate::SERVICE),
+    subscribe: &[BluetoothUuid::from_u16(crate::profiles::heart_rate::MEASUREMENT)],
+    security: SecurityNeed::None,
+    cadence: Cadence::Every(Millis::secs(1)),
+    silence: Silence::Fault,
+    unit: "bpm",
+    quiet: Millis::secs(5),
+    stale: Millis::secs(30),
+    parse: heart_rate,
+};
+
+/// The rate and skin contact of one measurement; the energy and RR intervals are not readings.
+fn heart_rate(data: &[u8]) -> Option<Reading> {
+    use crate::profiles::heart_rate::{Contact as Hrs, Measurement};
+    let m = Measurement::decode(data)?;
+    let contact = match m.contact {
+        Hrs::Unsupported => Contact::Unsupported,
+        Hrs::Lost => Contact::Lost,
+        Hrs::Detected => Contact::Detected,
+    };
+    Some(Reading { value: m.bpm, contact })
+}

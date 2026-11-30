@@ -426,7 +426,9 @@ fn a_central_links_ask_ends_with_its_update() {
     h.at(2_100, Input::Radio(RadioEvent::Params { link: other, result: Ok(PHONE) }));
     assert!(asked(&h));
     h.at(2_200, Input::Radio(RadioEvent::Params { link, result: Ok(PHONE) }));
-    assert!(h.core.pending().is_none(), "{:?}", h.core.pending());
+    assert!(!asked(&h), "{:?}", h.core.pending());
+    // Neither link is a peripheral's, so both are closed.
+    assert!(h.ops.iter().any(|op| matches!(op, Op::Disconnect(..))), "{:?}", h.ops);
 }
 
 /// A phone link secured and fitting its ask, then found again by a resync as `found`.

@@ -5,9 +5,10 @@ use core::hash::{Hash, Hasher};
 
 use crate::{Activities, AdvParams, Capabilities, Change, ConnParams, Instant, Op, OpId, Schedule};
 
-use crate::policy::transition::{transition, Path, Placed, Plan, Rules};
+use crate::policy::transition::{transition, Link, Path, Placed, Plan, Rules};
 
 use crate::policy::chip::Chip;
+use crate::policy::peripheral::{Stage, StopReason};
 use crate::policy::phone::Phone;
 
 use crate::policy::goals::{Goals, Power, MAX_PERIPHERALS};
@@ -102,50 +103,176 @@ pub trait Planner {
     fn plan(&self, input: &PlanInput<'_>) -> Target;
 }
 
-/// Plans the phone's advertising as the first menu option a [`transition`] reaches, and tells
-/// every wanted peripheral it fits without planning a link to it.
+/// Plans each wanted peripheral's central link from its machine's stage, and the phone's
+/// advertising as the first menu option a [`transition`] reaches beside them.
+///
+/// When no transition reaches that, the plan gives way, in this order:
+/// 1. an initiation still waiting for its peer is cancelled, so that advertising can start, and
+///    started again beside it on the next plan;
+/// 2. links are kept at the interval they have rather than re-timed;
+/// 3. in a workout, the phone gives way: advertising stops, shown as busy with a peripheral;
+/// 4. peripherals give way, the least important first, each told it is busy; outside a workout
+///    the watch stays reachable before any peripheral is kept.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TransitionPlanner;
 
 impl Planner for TransitionPlanner {
     fn plan(&self, i: &PlanInput<'_>) -> Target {
         let (g, s) = (i.goals, i.state);
-        let mut t = Target { activities: s.radio, path: Path::EMPTY, phone: Verdict::NotWanted, peripherals: [Verdict::NotWanted; MAX_PERIPHERALS] };
-        for (v, w) in t.peripherals.iter_mut().zip(&g.peripherals) {
+        let mut target = Target { activities: s.radio, path: Path::EMPTY, phone: Verdict::NotWanted, peripherals: [Verdict::NotWanted; MAX_PERIPHERALS] };
+        for (v, w) in target.peripherals.iter_mut().zip(&g.peripherals) {
             if w.is_some() {
                 *v = Verdict::Fits;
             }
         }
         if !g.radio_on || !matches!(s.chip.state, Chip::Ready(_)) {
-            return t;
+            return target;
         }
-        let from = Placed::unlinked(s.radio);
-        let phone = matches!(s.phone, Phone::Up(_));
-        // Advertising is planned only with no phone link.
-        let rules = Rules { schedule: i.schedule, refused: i.refused, deadline: i.caps.op_deadline, reachable: true, settling: false };
-        let to = |advertising| Plan { advertising, ..from.plan() };
-        let set = |t: &mut Target, (path, end): (Path, Placed)| {
-            t.path = path;
-            t.activities = end.activities;
+        let (from, held) = placed(s);
+        let rules = Rules { schedule: i.schedule, refused: i.refused, deadline: i.caps.op_deadline, reachable: true, settling: s.centrals.settling };
+        let mut links = wanted(i, &from, held);
+        let mut chosen = s.peers.map(|p| p.is_some_and(|p| match p.machine.stage {
+            Stage::Off => false,
+            Stage::Stopped(r) => matches!(r, StopReason::RadioBusy(_)),
+            _ => true,
+        }));
+        let advertises = !matches!(s.phone, Phone::Up(_)) && g.phone.discoverable;
+        let conflict = if advertises { Conflict::Phone } else { Conflict::Refused };
+        let found = |target: &mut Target, links: &[Option<ConnParams>; MAX_PERIPHERALS], chosen: [bool; MAX_PERIPHERALS], hidden: bool| {
+            let Some(((path, end), phone)) = attempt(i, &from, links, chosen, &rules, hidden) else { return false };
+            target.path = path;
+            target.activities = end.activities;
+            target.phone = phone;
+            true
         };
-        if phone || !g.phone.discoverable {
-            // Stopping is the safe baseline, which is never quarantined.
-            match transition(&from, &to(None), &Rules { reachable: false, ..rules }) {
-                Some(found) => set(&mut t, found),
-                None => t.activities.advertising = None,
+        if found(&mut target, &links, chosen, false) {
+            return target;
+        }
+        // 1. An initiation still waiting for its peer.
+        if let Some(k) = from.initiating.filter(|&k| links[k].is_some()) {
+            links[k] = None;
+            if found(&mut target, &links, chosen, false) {
+                return target;
             }
-            t.phone = if phone { Verdict::Fits } else { Verdict::NotWanted };
-            return t;
         }
-        let beside_central = s.radio.centrals() > 0;
-        let found = i.menu.advertising.iter().filter(|c| c.when.matches(g.power, beside_central, false)).find_map(|c| transition(&from, &to(Some(c.params)), &rules));
-        t.phone = if found.is_some() { Verdict::Fits } else { Verdict::Busy(Conflict::Refused) };
-        match found {
-            Some(found) => set(&mut t, found),
-            None => t.activities.advertising = None,
+        // 2. Links kept at the interval they have.
+        let kept = keep(&from, links);
+        if kept != links {
+            links = kept;
+            if found(&mut target, &links, chosen, false) {
+                return target;
+            }
         }
-        t
+        // 3 and 4. In a workout the phone, then each peripheral, the least important first.
+        for _ in 0..MAX_PERIPHERALS {
+            if g.workout && advertises && links.iter().any(Option::is_some) && found(&mut target, &links, chosen, true) {
+                return target;
+            }
+            let Some(k) = least_wanted(g, &links, chosen) else { break };
+            links[k] = None;
+            chosen[k] = false;
+            target.peripherals[k] = Verdict::Busy(conflict);
+            if found(&mut target, &links, chosen, false) {
+                return target;
+            }
+        }
+        // Not even reachability alone.
+        target.activities.advertising = None;
+        target.phone = if matches!(s.phone, Phone::Up(_)) {
+            Verdict::Fits
+        } else if g.phone.discoverable {
+            Verdict::Busy(Conflict::Refused)
+        } else {
+            Verdict::NotWanted
+        };
+        target
     }
+}
+
+/// What runs, with each peripheral's link and initiation placed, and whether the peer refused to
+/// have each link re-timed.
+fn placed(s: &State) -> (Placed, [bool; MAX_PERIPHERALS]) {
+    let mut from = Placed::unlinked(s.radio);
+    let mut held = [false; MAX_PERIPHERALS];
+    for (k, p) in s.peers.iter().enumerate() {
+        let Some(c) = p.and_then(|p| p.machine.link()).and_then(|l| s.centrals.link(l)) else { continue };
+        from.links[k] = Some(Link { slot: c.slot, params: c.params });
+        held[k] = c.held;
+    }
+    from.initiating = s.centrals.initiating.and_then(|i| {
+        let p = s.peers.get(i.slot).copied().flatten()?;
+        (p.want.peer == i.peer && matches!(p.machine.stage, Stage::Seeking { .. }) && s.radio.initiating.is_some()).then_some(i.slot)
+    });
+    (from, held)
+}
+
+/// Each peripheral's link as its stage needs it: opened at the connecting interval while sought
+/// or busy, kept while set up, the live interval once it delivers; none opens while the phone's
+/// link settles, nor one whose connections are spent.
+fn wanted(input: &PlanInput<'_>, from: &Placed, held: [bool; MAX_PERIPHERALS]) -> [Option<ConnParams>; MAX_PERIPHERALS] {
+    let state = input.state;
+    let power = input.goals.power;
+    let pick = |menu: &[Choice<ConnParams>]| menu.iter().find(|c| c.when.power.is_none_or(|p| p == power)).map(|c| c.params);
+    let mut out = [None; MAX_PERIPHERALS];
+    for (slot, peer) in state.peers.iter().enumerate() {
+        let Some(peer) = peer else { continue };
+        let have = from.links[slot];
+        out[slot] = match peer.machine.stage {
+            Stage::Seeking { .. } | Stage::Stopped(StopReason::RadioBusy(_)) => match have {
+                Some(link) => Some(link.params),
+                None if (state.centrals.settling || state.centrals.paced[slot]) && from.initiating != Some(slot) => None,
+                None => pick(input.menu.connecting),
+            },
+            Stage::Linked { .. } => have.map(|link| link.params),
+            Stage::Live { .. } => have.map(|link| if held[slot] { link.params } else { pick(input.menu.live).unwrap_or(link.params) }),
+            _ => None,
+        };
+    }
+    out
+}
+
+/// The transition to `links` with the phone's advertising beside them, and the phone's verdict;
+/// `hidden` plans no advertising, and advertising fits beside a central link while any
+/// peripheral is `chosen`, linked or not, so that it is not re-timed at each attempt.
+#[allow(clippy::too_many_arguments, reason = "the plan's parts, each its own")]
+fn attempt(
+    i: &PlanInput<'_>,
+    from: &Placed,
+    links: &[Option<ConnParams>; MAX_PERIPHERALS],
+    chosen: [bool; MAX_PERIPHERALS],
+    rules: &Rules<'_>,
+    hidden: bool,
+) -> Option<((Path, Placed), Verdict)> {
+    let (g, s) = (i.goals, i.state);
+    let to = |advertising| Plan { advertising, scanning: from.activities.scanning, links: *links };
+    let phone = matches!(s.phone, Phone::Up(_));
+    if phone || !g.phone.discoverable || hidden {
+        // Stopping is the safe baseline, which is never quarantined.
+        let verdict = match (phone, hidden) {
+            (true, _) => Verdict::Fits,
+            (false, true) => Verdict::Busy(Conflict::Peripheral),
+            (false, false) => Verdict::NotWanted,
+        };
+        return transition(from, &to(None), &Rules { reachable: false, ..*rules }).map(|f| (f, verdict));
+    }
+    // Links no peripheral holds are closed on the way, so advertising need not fit beside them.
+    let beside_central = links.iter().any(Option::is_some) || chosen.iter().any(|&c| c);
+    i.menu.advertising.iter().filter(|c| c.when.matches(g.power, beside_central, false)).find_map(|c| transition(from, &to(Some(c.params)), rules)).map(|f| (f, Verdict::Fits))
+}
+
+/// `links` with each link that runs kept at the interval it has.
+fn keep(from: &Placed, mut links: [Option<ConnParams>; MAX_PERIPHERALS]) -> [Option<ConnParams>; MAX_PERIPHERALS] {
+    for (want, have) in links.iter_mut().zip(&from.links) {
+        if let (Some(w), Some(h)) = (want.as_mut(), have) {
+            *w = h.params;
+        }
+    }
+    links
+}
+
+/// The peripheral to give up first: the least important, the last of equals.
+fn least_wanted(g: &Goals, links: &[Option<ConnParams>; MAX_PERIPHERALS], chosen: [bool; MAX_PERIPHERALS]) -> Option<usize> {
+    (0..MAX_PERIPHERALS).filter(|&k| links[k].is_some() || chosen[k]).max_by_key(|&k| (g.peripherals[k].map_or(u8::MAX, |w| w.priority), k))
 }
 
 /// An operation in flight, until its terminal event or its deadline.
