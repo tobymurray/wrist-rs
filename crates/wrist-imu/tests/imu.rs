@@ -72,7 +72,6 @@ fn any_difference_means_loading_again() {
         Found { pwr_ctrl: 0x00, ..base },
         Found { pwr_ctrl: 0x0C, ..base },
         Found { acc_conf: 0xA8, ..base },
-        Found { pwr_conf: 0x00, ..base },
         Found { step_page: [0; PAGE_LEN], ..base },
     ];
     // The power-on state.
@@ -89,4 +88,13 @@ fn outputs_decode_the_count_and_activity() {
     let names: Vec<_> = (0..4).map(|a| Outputs::parse(&[0, 0, 0, 0, a]).activity.name()).collect();
     assert_eq!(names, ["still", "walking", "running", "unknown"]);
     assert_eq!(Outputs::parse(&[0, 0, 0, 0, 0xFC]).activity, Activity::Still);
+}
+
+#[test]
+fn a_chip_left_out_of_power_save_by_a_reset_is_adopted() {
+    // Advanced power save is off around every feature-page and FIFO access; a reset of the MCU
+    // inside one leaves it off, and the chip counting.
+    assert!(Found { pwr_conf: 0x00, ..counting() }.adoptable());
+    assert!(!Found { pwr_conf: 0x01, ..counting() }.adoptable());
+    assert!(!Found { pwr_conf: 0x02, ..counting() }.adoptable());
 }
