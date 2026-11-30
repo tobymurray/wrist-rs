@@ -296,6 +296,7 @@ fn an_attempt_that_fails_backs_off() {
     b.end(|op| matches!(op, Op::Connect(..)), Err(failure(FailureKind::Timeout)));
     assert!(matches!(b.stage(), Stage::Backoff { .. }), "{:?}", b.stage());
     assert_eq!((b.core.state.radio.initiating, b.core.state.centrals.initiating), (None, None));
+    assert_eq!((b.core.counters.failed, b.core.counters.timed_out), (1, 1));
 }
 
 #[test]
@@ -520,23 +521,24 @@ fn the_cores_wake_follows_the_settle_and_the_pace() {
 #[test]
 fn on_battery_a_connection_waits_for_the_pace_and_the_core_wakes_for_it() {
     let mut b = Bench::new(Power::Battery, &HEART_RATE);
-    // Spend the burst with links that end at once; the attempt window (20 s) is longer than a refill.
-    for _ in 1..CONNECT_BUDGET {
+    // Spend the burst a second apart with links that end at once; the attempt window (20 s) is
+    // longer than a refill, which counts from the burst's first connection.
+    let first = b.now.0;
+    for _ in 0..CONNECT_BUDGET {
         b.connected();
+        b.now = Instant(b.now.0 + 1_000);
         b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Status::REMOTE_USER_TERMINATED_CONN });
     }
-    b.connected();
-    let spent = b.now.0;
-    b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Status::REMOTE_USER_TERMINATED_CONN });
     assert_eq!(b.count(|op| matches!(op, Op::Connect(..))), usize::from(CONNECT_BUDGET));
+    let refilled = first + u64::from(CONNECT_REFILL.0);
     // Only the core's own wakes from here.
-    while let Some(n) = b.next.filter(|n| n.0 <= spent + u64::from(CONNECT_REFILL.0)) {
+    while let Some(n) = b.next.filter(|n| n.0 <= refilled) {
         assert!(n >= b.now, "the core asks to wake in the past: {n:?} at {:?}", b.now);
         b.now = n;
         b.feed(Input::Tick);
         assert!(b.next != Some(n), "the core asks to wake at {n:?} again");
     }
-    assert_eq!(b.when(|op| matches!(op, Op::Connect(..))).last(), Some(&(spent + u64::from(CONNECT_REFILL.0))), "{:?}", b.ops);
+    assert_eq!(b.when(|op| matches!(op, Op::Connect(..))).last(), Some(&refilled), "{:?}", b.ops);
 }
 
 #[test]
@@ -778,6 +780,7 @@ fn a_link_that_comes_up_clears_the_failures_before_it() {
     for _ in 0..5 {
         let before = b.count(|op| matches!(op, Op::Connect(..)));
         while b.count(|op| matches!(op, Op::Connect(..))) == before {
+            assert!(at < 600_000, "no connection asked again: {:?}", b.ops);
             b.refuse = Some(failure(FailureKind::Busy));
             at += 100;
             b.run_to(at);
@@ -785,6 +788,7 @@ fn a_link_that_comes_up_clears_the_failures_before_it() {
     }
     b.refuse = None;
     while b.open.iter().all(|(_, op)| op.kind() != OpKind::Connect) {
+        assert!(at < 600_000, "no connection asked again: {:?}", b.ops);
         at += 100;
         b.run_to(at);
     }
