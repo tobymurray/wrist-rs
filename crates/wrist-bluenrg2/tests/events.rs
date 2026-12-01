@@ -67,9 +67,10 @@ fn a_connection_without_its_timing_is_still_a_link() {
     assert_eq!(one(&short), Some(RadioEvent::LinkUp { link: link(), role: LeConnRole::Peripheral, peer, params: None }));
 }
 
+/// It ends the watch's own attempt, the driver's to report (`tests/central.rs`).
 #[test]
-fn a_connection_that_never_formed_is_unknown() {
-    assert_eq!(one(&le(0x01, &[0x3E; 19])), Some(RadioEvent::Unknown { raw_code: 0x3E }));
+fn a_connection_that_never_formed_is_no_event() {
+    assert_eq!(one(&le(0x01, &[0x3E; 19])), None);
 }
 
 #[test]

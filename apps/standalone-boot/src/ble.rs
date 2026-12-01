@@ -2121,6 +2121,11 @@ impl Link<'_> {
                 self.uart.write_hex8(reason.into_inner());
                 self.uart.write_line(" (13 = the central hung up)");
             }
+            Event::EncryptionChange { handle, status, .. } | Event::EncryptionKeyRefresh { handle, status, .. } if self.straps.contains(&Some(handle)) => {
+                self.uart.write_str("[ble] strap link encryption, status ");
+                self.uart.write_hex8(status.into_inner());
+                self.uart.write_line("");
+            }
             e @ Event::EncryptionChange { status, .. } => {
                 if status != BleStatus::SUCCESS {
                     ENCRYPTION_FAILURES.fetch_add(1, Ordering::Relaxed);
@@ -2320,6 +2325,12 @@ impl Link<'_> {
                 self.uart.write_str("[ble] pairing: the central shows a number; if it is ");
                 write_six_digits(self.uart, value);
                 self.uart.write_line(", `ble yes` on the USB console (`ble no` rejects)");
+            }
+            VendorEvent::PairingComplete { handle, status, .. } if self.straps.contains(&Some(handle)) => {
+                self.uart.write_str("[ble] strap pairing, status ");
+                self.uart.write_hex8(status.into_inner());
+                self.uart.write_line("");
+                self.recount_bonds = true;
             }
             VendorEvent::PairingComplete { status, reason, .. } => {
                 let reason = reason.map_or(0, PairingReason::into_inner);

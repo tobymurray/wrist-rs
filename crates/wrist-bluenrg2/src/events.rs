@@ -109,6 +109,11 @@ impl Translator {
                 let params = timing.map(|t| LinkParams { interval: t.conn_interval, latency: t.peripheral_latency, timeout: t.supervision_timeout });
                 RadioEvent::LinkUp { link, role, peer: PeerAddr { kind: peer.kind, addr: peer.addr }, params }
             }
+            // No connection formed: the attempt under way ends with the chip's status.
+            Event::LeConnectionFailed { status, .. } => {
+                self.aside.connect_ended = Some(status.into_inner());
+                return None;
+            }
             Event::LeConnectionUpdateComplete { handle, conn_interval, peripheral_latency, supervision_timeout, .. } => {
                 RadioEvent::Params { link: handle, result: Ok(LinkParams { interval: conn_interval, latency: peripheral_latency, timeout: supervision_timeout }) }
             }

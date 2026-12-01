@@ -247,3 +247,11 @@ fn a_direct_connection_that_fails_ends_its_attempt_and_one_that_succeeds_does_no
     assert_eq!(outcome(ended(&mut ops)), Err(FailureKind::NotEstablished));
     assert!(OpKind::Connect.ends_with_event());
 }
+
+#[test]
+fn a_connection_complete_that_failed_ends_the_attempt_and_is_no_event() {
+    let mut t = linked();
+    assert_eq!(t.event(&hci(0x3E, &[0x01, 0x3E, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), None);
+    assert_eq!(t.aside().connect_ended, Some(0x3E));
+    assert_eq!(t.role(strap()), Some(wrist_ble::LeConnRole::Central), "the links up stay up");
+}
