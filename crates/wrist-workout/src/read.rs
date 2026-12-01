@@ -46,15 +46,20 @@ pub(crate) struct Ring {
     pub head: Option<(u16, u32)>,
     /// Pages at this sequence number or before are retired, whatever they still hold.
     pub retired: Option<u32>,
+    /// The highest activity a page header continues: a number in use even when its header
+    /// has gone.
+    pub continued: Option<u32>,
 }
 
 impl Ring {
     pub(crate) fn read<F: Flash>(f: &mut F) -> Self {
         let n = f.pages();
         let mut newest: Option<(u32, u16)> = None;
+        let mut continued: Option<u32> = None;
         for page in 0..n {
-            if let PageState::Valid { seq, .. } = page_state(f, page) {
+            if let PageState::Valid { seq, continuing } = page_state(f, page) {
                 newest = newest.max(Some((seq, page)));
+                continued = continued.max(continuing);
             }
         }
         let retired = newest.and_then(|(_, page)| match read_quad(f, page, RETIRE_QUAD) {
@@ -62,7 +67,7 @@ impl Ring {
             _ => None,
         });
         let head = newest.map(|(seq, page)| (page, seq));
-        Self { n, head, retired }
+        Self { n, head, retired, continued }
     }
 
     /// The page `k` places after the head: 1 is the oldest, `n` the head.
@@ -548,7 +553,7 @@ pub fn recover<F: Flash>(f: &mut F) -> Recovery {
         max_id = Some(max_id.map_or(s.header.id, |m| m.max(s.header.id)));
         last = Some(*s);
     });
-    let next_id = next_id(max_id);
+    let next_id = next_id(max_id.max(ring.continued));
     let next = ring.head.map(|(page, _)| {
         let used = (FIRST_ENTRY..=LAST_ENTRY)
             .rev()

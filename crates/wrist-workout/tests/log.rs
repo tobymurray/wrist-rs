@@ -698,3 +698,24 @@ fn a_torn_erase_brings_nothing_back() {
         }
     }
 }
+
+/// A reset after the page holding the newest header is erased, before the next header is
+/// programmed: the next activity still takes a new number.
+#[test]
+fn numbers_are_not_reused_after_a_reset_mid_start() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    log.start(START).unwrap();
+    let mut t = 0;
+    while log.heart_rate(t, Some(77)).is_ok() {
+        t += 1;
+        assert!(t < 20_000, "never full");
+    }
+    log.stop(t).unwrap();
+    // The retire mark, the erase, the page header; the activity's header tears.
+    log.flash().tear_after(4, Tear::Clean);
+    assert_eq!(log.start(START), Err(Error::Flash(FakeError::Reset)));
+    let mut f = log.into_inner();
+    f.power_cycle();
+    let mut log = mount(f);
+    assert_eq!(log.start(START), Ok(2));
+}
