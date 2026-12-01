@@ -72,7 +72,7 @@ use bluenrg2::{
 };
 use wrist_ble::policy::chip::Action;
 use wrist_ble::{
-    Cccd, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
+    Cccd, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
     ServiceDecl, ATT_MAX_MTU,
 };
 use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
@@ -207,6 +207,9 @@ enum Request {
     /// `ble probe security`: `ACI_GAP_SLAVE_SECURITY_REQ` again on an unencrypted link.
     #[cfg(feature = "ble-probe")]
     ProbeSecurity,
+    /// `ble probe strap <address>|off`: a heart-rate strap at this address as the core's goal, or none.
+    #[cfg(feature = "ble-probe")]
+    ProbeStrap(Option<bluenrg2::Address>),
 }
 
 static REQUESTS: Channel<CriticalSectionRawMutex, Request, 4> = Channel::new();
@@ -436,6 +439,15 @@ pub fn command(args: &[u8], uart: Uart) {
         b"probe snapshot" => Request::ProbeSnapshot,
         #[cfg(feature = "ble-probe")]
         b"probe security" => Request::ProbeSecurity,
+        #[cfg(feature = "ble-probe")]
+        b"probe strap off" => Request::ProbeStrap(None),
+        #[cfg(feature = "ble-probe")]
+        rest if rest.starts_with(b"probe strap ") => {
+            match core::str::from_utf8(&rest[12..]).ok().and_then(wrist_bluenrg2::console::parse_address) {
+                Some(addr) => Request::ProbeStrap(Some(addr)),
+                None => return uart.write_line("[ble] usage: ble probe strap <address>[ (random)]|off"),
+            }
+        }
         #[cfg(feature = "ble-probe")]
         rest if rest.starts_with(b"probe drop ") => {
             match core::str::from_utf8(&rest[11..]).ok().and_then(|t| u8::from_str_radix(t.trim(), 16).ok()) {
@@ -760,6 +772,7 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
                 | Request::ProbeRefuse(_)
                 | Request::ProbeRefuseScan(_)
                 | Request::ProbeLoseLink
+                | Request::ProbeStrap(_)
                 | Request::ProbeAlarm => {
                     uart.write_line("[ble] off; `ble on` starts it");
                 }
@@ -918,6 +931,8 @@ struct Link<'d> {
     /// `ble probe matrix`: the link it re-times, as its run began.
     #[cfg(feature = "ble-probe")]
     matrix_handle: u16,
+    /// The links the watch holds as central: a strap's, not the phone's.
+    straps: [Option<ConnHandle>; wrist_ble::MAX_LINKS],
 }
 
 impl<'d> Link<'d> {
@@ -962,6 +977,7 @@ impl<'d> Link<'d> {
             update_seen: wrist_bluenrg2::probe::Update::default(),
             #[cfg(feature = "ble-probe")]
             matrix_handle: 0,
+            straps: [None; wrist_ble::MAX_LINKS],
         }
     }
 }
@@ -1137,6 +1153,8 @@ impl Link<'_> {
             #[cfg(feature = "ble-probe")]
             Request::ProbeSecurity => self.ask_to_pair().await,
             #[cfg(feature = "ble-probe")]
+            Request::ProbeStrap(addr) => self.probe_strap(addr),
+            #[cfg(feature = "ble-probe")]
             Request::ProbeRefuse(status) => {
                 self.refuse_next = Some(status);
                 self.uart.write_str("[ble] the core's next command goes unsent, answered with status ");
@@ -1254,8 +1272,10 @@ impl Link<'_> {
 
     /// Bring the chip up, and again if it restarts meanwhile; whether it is up.
     async fn start(&mut self) -> bool {
-        trace::goals(&shadow_goals());
-        self.shadow.set_goals(now_ms(), shadow_goals());
+        // The straps chosen stay chosen across a start.
+        let goals = Goals { peripherals: self.shadow.goals().peripherals, ..shadow_goals() };
+        trace::goals(&goals);
+        self.shadow.set_goals(now_ms(), goals);
         // The start this bring-up answers.
         let _ = self.shadow.chip_action();
         self.bring_up().await;
@@ -2055,6 +2075,7 @@ impl Link<'_> {
                 self.subscribed = cccd == Cccd::Notify;
                 return self.set_mirror();
             }
+            Some(RadioEvent::LinkUp { link, role: LeConnRole::Central, .. }) => return self.strap_connected(link),
             Some(RadioEvent::LinkUp { link, peer, .. }) => return self.connected(link, peer),
             Some(RadioEvent::Pairing(PairingEvent { step: PairingStep::LocalKeyMissing, .. })) => {
                 if let Some(peer) = self.peer {
@@ -2087,9 +2108,12 @@ impl Link<'_> {
                 UPDATE_FAILURES.fetch_add(1, Ordering::Relaxed);
                 LAST_UPDATE_FAILURE.store(status.into_inner(), Ordering::Relaxed);
             }
-            Event::DisconnectionComplete { status, reason, .. } => {
+            Event::DisconnectionComplete { handle, status, reason, .. } => {
                 if status != BleStatus::SUCCESS {
                     DISCONNECT_FAILURES.fetch_add(1, Ordering::Relaxed);
+                }
+                if self.straps.contains(&Some(handle)) {
+                    return self.strap_gone(handle, reason.into_inner());
                 }
                 self.link_gone();
                 self.check_bonds = true;
@@ -2134,6 +2158,49 @@ impl Link<'_> {
         // bonded macOS central's link (HARDWARE.md).
         self.mtu = DEFAULT_MTU;
         self.uart.write_line("[ble] connected");
+    }
+
+    /// A link the watch holds as central: a strap's, kept apart from the phone's.
+    fn strap_connected(&mut self, link: ConnHandle) {
+        if !self.straps.contains(&Some(link)) {
+            if let Some(free) = self.straps.iter_mut().find(|s| s.is_none()) {
+                *free = Some(link);
+            }
+        }
+        self.uart.write_str("[ble] strap connected, link 0x");
+        self.uart.write_hex8(link.raw().to_be_bytes()[0]);
+        self.uart.write_hex8(link.raw().to_be_bytes()[1]);
+        self.uart.write_line("");
+    }
+
+    /// A strap's link is gone; the phone's is untouched.
+    fn strap_gone(&mut self, link: ConnHandle, reason: u8) {
+        for s in &mut self.straps {
+            if *s == Some(link) {
+                *s = None;
+            }
+        }
+        self.uart.write_str("[ble] strap disconnected, reason ");
+        self.uart.write_hex8(reason);
+        self.uart.write_line("");
+    }
+
+    /// `ble probe strap`: a heart-rate strap at `addr` as the core's only peripheral, or none.
+    #[cfg(feature = "ble-probe")]
+    fn probe_strap(&mut self, addr: Option<bluenrg2::Address>) {
+        let g = self.shadow.goals();
+        let mut peripherals = [None; goals::MAX_PERIPHERALS];
+        if let Some(a) = addr {
+            peripherals[0] = Some(goals::Want {
+                profile: &wrist_ble::policy::profile::HEART_RATE,
+                peer: wrist_ble::PeerAddr { kind: a.kind, addr: a.addr },
+                priority: 0,
+            });
+        }
+        let goals = Goals { peripherals, ..g };
+        trace::goals(&goals);
+        self.shadow.set_goals(now_ms(), goals);
+        self.uart.write_line(if addr.is_some() { "[ble] probe: a heart-rate strap at that address is the core's goal; `ble status` shows it" } else { "[ble] probe: no strap wanted" });
     }
 
     /// The link's encryption, from either event that reports it, so a refresh after a lost
@@ -2185,6 +2252,7 @@ impl Link<'_> {
     /// The chip is starting again: nothing of its link or the work it left survives.
     fn chip_gone(&mut self) {
         self.link_gone();
+        self.straps = [None; wrist_ble::MAX_LINKS];
         clear_out();
         self.outbox = Outbox::default();
         self.mtu = DEFAULT_MTU;
@@ -2281,7 +2349,19 @@ impl Link<'_> {
                 self.outbox.pool_available();
                 self.console_at = Instant::now();
             }
-            VendorEvent::TxPoolAvailable { .. } | VendorEvent::AttributeModified { .. } | VendorEvent::BondLost => {}
+            // The last nine a strap's: the driver's, for the core.
+            VendorEvent::TxPoolAvailable { .. }
+            | VendorEvent::AttributeModified { .. }
+            | VendorEvent::BondLost
+            | VendorEvent::FindByTypeValueResponse { .. }
+            | VendorEvent::ReadByTypeResponse { .. }
+            | VendorEvent::FindInfoResponse { .. }
+            | VendorEvent::ReadResponse { .. }
+            | VendorEvent::GattErrorResponse { .. }
+            | VendorEvent::GattProcComplete { .. }
+            | VendorEvent::GattProcTimeout { .. }
+            | VendorEvent::Notification { .. }
+            | VendorEvent::L2capUpdateRequest { .. } => {}
             VendorEvent::L2capUpdateResponse { accepted, .. } => {
                 if !accepted {
                     UPDATES_REFUSED.fetch_add(1, Ordering::Relaxed);
