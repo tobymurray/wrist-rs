@@ -35,6 +35,40 @@ impl Crc {
     pub const fn value(self) -> u16 {
         self.0
     }
+
+    /// The CRC of what this one covers followed by `len` bytes whose CRC is `next`.
+    ///
+    /// The CRC starts at zero and has no final step, so it is linear: this is `self` carried
+    /// through `len` zero bytes, exclusive-ored with `next`.
+    pub(crate) fn then(self, next: Self, len: u32) -> Self {
+        let mut step = zero_byte();
+        let mut crc = self.0;
+        for bit in 0..u32::BITS {
+            if len.wrapping_shr(bit) & 1 == 1 {
+                crc = apply(&step, crc);
+            }
+            step = step.map(|column| apply(&step, column));
+        }
+        Self(crc ^ next.0)
+    }
+}
+
+/// A linear map of CRC states: column `i` is where bit `i` goes.
+type Matrix = [u16; 16];
+
+fn apply(m: &Matrix, v: u16) -> u16 {
+    (0..16u32)
+        .zip(m)
+        .filter(|&(i, _)| v.wrapping_shr(i) & 1 == 1)
+        .fold(0, |acc, (_, column)| acc ^ column)
+}
+
+/// The map that one zero byte makes of the state.
+fn zero_byte() -> Matrix {
+    core::array::from_fn(|i| {
+        let bit = 1u16.wrapping_shl(u32::try_from(i).unwrap_or(0));
+        nibble(nibble(bit, 0), 0)
+    })
 }
 
 fn nibble(crc: u16, nibble: u8) -> u16 {
@@ -52,6 +86,19 @@ mod tests {
         let mut c = Crc::new();
         c.update(bytes);
         c.value()
+    }
+
+    #[test]
+    fn then_joins_two_crcs() {
+        let bytes: std::vec::Vec<u8> = (0..=255u8).cycle().take(1000).collect();
+        for split in [0, 1, 2, 13, 14, 500, 999, 1000] {
+            let (a, b) = bytes.split_at(split);
+            let (mut ca, mut cb) = (Crc::new(), Crc::new());
+            ca.update(a);
+            cb.update(b);
+            let len = u32::try_from(b.len()).unwrap();
+            assert_eq!(ca.then(cb, len).value(), crc(&bytes), "split at {split}");
+        }
     }
 
     #[test]

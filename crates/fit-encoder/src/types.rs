@@ -38,6 +38,15 @@ impl Timestamp {
         Some(Self(fit as u32))
     }
 
+    /// A system time, to the second below it, or `None` outside [`Timestamp::from_unix`]'s
+    /// range.
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn from_system_time(t: std::time::SystemTime) -> Option<Self> {
+        let unix = t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        Self::from_unix(i64::try_from(unix).ok()?)
+    }
+
     /// The time as FIT seconds.
     #[must_use]
     pub const fn fit(self) -> u32 {
@@ -221,6 +230,15 @@ mod tests {
         assert_eq!(Timestamp::from_unix(last + 1), None);
         assert_eq!(Timestamp::from_fit(u32::MAX).unix(), last + 1);
         assert_eq!(Timestamp::from_fit(7).fit(), 7);
+    }
+
+    #[test]
+    fn system_times() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let t = UNIX_EPOCH + Duration::from_millis(1_764_547_200_999);
+        assert_eq!(Timestamp::from_system_time(t), Timestamp::from_unix(1_764_547_200));
+        assert_eq!(Timestamp::from_system_time(UNIX_EPOCH), None);
+        assert_eq!(Timestamp::from_system_time(UNIX_EPOCH - Duration::from_secs(1)), None);
     }
 
     #[test]

@@ -7,7 +7,12 @@
 //!
 //! [`write()`] writes forward only: the header first, then each message, then the CRC. The header
 //! holds the length of what follows, so the source describing the file runs twice, once to size
-//! it and once to write it.
+//! it and once to write it. A sink that can go back, such as a file or memory, takes a file in
+//! one pass through [`OnePass`] instead.
+//!
+//! Without features the crate is `no_std` and allocates nothing. `alloc` adds `to_vec` and
+//! `Vec<u8>` as a sink; `std` adds `IoSink` for `std::io::Write` and
+//! `Timestamp::from_system_time`.
 //!
 //! This is an independent implementation from Garmin's public FIT protocol documentation and
 //! the message and field numbers that FIT decoders share; it contains nothing from the FIT SDK.
@@ -25,7 +30,9 @@
     )
 )]
 
-#[cfg(test)]
+#[cfg(feature = "alloc")]
+extern crate alloc;
+#[cfg(any(test, feature = "std"))]
 extern crate std;
 
 #[cfg(doctest)]
@@ -38,6 +45,13 @@ mod messages;
 mod types;
 
 pub use crc::Crc;
-pub use encoder::{size, write, Error, FnSink, Full, Options, Sink, SliceSink, WriteError, Writer};
+#[cfg(feature = "alloc")]
+pub use encoder::to_vec;
+#[cfg(feature = "std")]
+pub use encoder::IoSink;
+pub use encoder::{
+    size, write, Error, FnSink, Full, OnePass, Options, PatchSink, Sink, SliceSink, WriteError,
+    Writer,
+};
 pub use messages::{Activity, DeviceInfo, Event, FileId, Lap, Record, Session, PRODUCT_NAME_MAX};
 pub use types::{FileType, Manufacturer, Sport, SubSport, Timestamp, FIT_EPOCH_UNIX};

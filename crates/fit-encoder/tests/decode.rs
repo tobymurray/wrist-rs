@@ -51,11 +51,12 @@ fn emit(enc: &mut Writer<'_>, msgs: &[Msg]) -> Result<(), fit_encoder::Error> {
     Ok(())
 }
 
-/// Writes the messages, and checks the size held.
+/// Writes the messages, checks the size held, and that one pass writes the same bytes.
 fn encode(options: Options, msgs: &[Msg]) -> Vec<u8> {
     let size = fit_encoder::size(options, |w| emit(w, msgs)).unwrap();
     let out = fit_encoder::write(VecSink::default(), options, |w| emit(w, msgs)).unwrap().0;
     assert_eq!(out.len(), size as usize, "the sized length is the file's");
+    assert_eq!(fit_encoder::to_vec(options, |w| emit(w, msgs)).unwrap(), out, "one pass");
     out
 }
 

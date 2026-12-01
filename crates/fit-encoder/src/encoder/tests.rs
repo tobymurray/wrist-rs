@@ -1,6 +1,7 @@
 use super::*;
 use crate::types::{FileType, Manufacturer};
 use std::cell::Cell;
+use std::vec;
 use std::vec::Vec;
 
 #[derive(Default)]
@@ -265,10 +266,10 @@ fn message_indexes_count_up() {
 
 #[test]
 fn message_indexes_run_out_before_the_invalid_value() {
-    let mut counter = Counter;
-    let mut w = Writer::new(&mut counter, Options::new(), None);
-    w.laps = u16::MAX - 1;
-    w.sessions = u16::MAX;
+    let mut st = State::new(Options::new(), None);
+    let mut w = Writer { out: &mut Counter, st: &mut st };
+    w.st.laps = u16::MAX - 1;
+    w.st.sessions = u16::MAX;
     w.lap(&Lap::new(T, T, 0, 0)).unwrap();
     assert_eq!(w.lap(&Lap::new(T, T, 0, 0)), Err(Error::IndexFull));
     assert_eq!(w.session(&Session::new(T, T, 0, 0)), Err(Error::IndexFull));
@@ -402,13 +403,13 @@ fn bytes_reach_the_sink_in_stages() {
 
 #[test]
 fn too_large() {
-    let mut counter = Counter;
-    let mut w = Writer::new(&mut counter, Options::new(), None);
-    w.written = u32::MAX - FRAMING - 34;
+    let mut st = State::new(Options::new(), None);
+    let mut w = Writer { out: &mut Counter, st: &mut st };
+    w.st.written = u32::MAX - FRAMING - 34;
     assert_eq!(w.file_id(&file_id()), Err(Error::TooLarge));
-    w.written = u32::MAX - FRAMING - 35;
+    w.st.written = u32::MAX - FRAMING - 35;
     assert_eq!(w.file_id(&file_id()), Ok(()));
-    assert_eq!(w.written, u32::MAX - FRAMING);
+    assert_eq!(w.st.written, u32::MAX - FRAMING);
 }
 
 #[test]
@@ -422,8 +423,8 @@ fn a_borrowed_sink_is_told_the_size() {
 
 #[test]
 fn writers_debug() {
-    let mut counter = Counter;
-    let mut w = Writer::new(&mut counter, Options::new(), None);
+    let mut st = State::new(Options::new(), None);
+    let mut w = Writer { out: &mut Counter, st: &mut st };
     w.file_id(&file_id()).unwrap();
     assert_eq!(std::format!("{w:?}"), "Writer { written: 35, .. }");
 }
@@ -458,4 +459,113 @@ fn errors_display() {
             "string longer than its field",
         ]
     );
+}
+
+/// Writes the messages both ways, checking one pass gives the same bytes as two.
+fn one_pass(mut f: impl FnMut(&mut Writer<'_>) -> Result<(), Error>) -> Vec<u8> {
+    let two = file(Options::new(), &mut f);
+    let mut buf = [0u8; 512];
+    let mut one = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
+    f(&mut one.writer()).unwrap();
+    assert_eq!(one.finish().unwrap().written(), two);
+    two
+}
+
+#[test]
+fn one_pass_writes_what_two_do() {
+    one_pass(|_| Ok(()));
+    one_pass(|w| w.file_id(&file_id()));
+    let out = one_pass(|w| {
+        w.file_id(&file_id())?;
+        w.device_info(&DeviceInfo::new(T).product_name("Watch"))?;
+        for s in 0..40 {
+            w.record(&Record::new(at(s)).heart_rate(60))?;
+        }
+        w.lap(&Lap::new(T, T, 0, 0))?;
+        w.activity(&Activity::new(T, 0))
+    });
+    assert!(out.len() > 40 * 6);
+}
+
+#[test]
+fn one_pass_sink_errors() {
+    // The header.
+    let mut tiny = [0u8; 13];
+    assert_eq!(OnePass::new(SliceSink::new(&mut tiny), Options::new()).map(|_| ()), Err(Full));
+    // A message: refused then and after, and finish reports the sink's error.
+    let mut small = [0u8; 40];
+    let mut one = OnePass::new(SliceSink::new(&mut small), Options::new()).unwrap();
+    assert_eq!(one.writer().file_id(&file_id()), Err(Error::Sink));
+    assert_eq!(one.writer().file_id(&file_id()), Err(Error::Sink));
+    assert_eq!(one.finish().map(|_| ()), Err(WriteError::Sink(Full)));
+    // The CRC.
+    let mut exact = [0u8; 14 + 35 + 1];
+    let mut one = OnePass::new(SliceSink::new(&mut exact), Options::new()).unwrap();
+    one.writer().file_id(&file_id()).unwrap();
+    assert_eq!(one.finish().map(|_| ()), Err(WriteError::Sink(Full)));
+}
+
+#[test]
+fn one_pass_debug() {
+    let mut buf = [0u8; 64];
+    let one = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
+    assert_eq!(std::format!("{one:?}"), "OnePass { written: 0, .. }");
+}
+
+fn patch_through<P: PatchSink>(mut sink: P) -> Result<(), P::Error> {
+    sink.patch(2, &[5])
+}
+
+#[test]
+fn slice_sink_patches_only_what_it_wrote() {
+    let mut buf = [0u8; 6];
+    let mut s = SliceSink::new(&mut buf);
+    s.write(&[1, 2, 3, 4]).unwrap();
+    s.patch(3, &[9, 8]).unwrap();
+    assert_eq!(s.written(), [1, 9, 8, 4]);
+    s.patch(4, &[7]).unwrap();
+    s.patch(1, &[6]).unwrap();
+    assert_eq!(s.written(), [7, 9, 8, 6]);
+    assert_eq!(s.patch(5, &[0]), Err(Full));
+    assert_eq!(s.patch(1, &[0, 0]), Err(Full));
+    assert_eq!(s.written(), [7, 9, 8, 6]);
+    patch_through(&mut s).unwrap();
+    assert_eq!(s.written(), [7, 9, 5, 6]);
+}
+
+#[test]
+fn vec_and_io_sinks() {
+    let source = |w: &mut Writer<'_>| {
+        w.file_id(&file_id())?;
+        w.record(&Record::new(T).heart_rate(80))
+    };
+    let two = file(Options::new(), source);
+    assert_eq!(crate::to_vec(Options::new(), source).unwrap(), two);
+    assert_eq!(write(Vec::new(), Options::new(), source).unwrap(), two);
+
+    let mut cursor = std::io::Cursor::new(vec![0xEE; 3]);
+    cursor.set_position(3);
+    let mut one = OnePass::new(IoSink(&mut cursor), Options::new()).unwrap();
+    source(&mut one.writer()).unwrap();
+    one.finish().unwrap();
+    assert_eq!(cursor.get_ref()[..3], [0xEE; 3], "what came before the file is kept");
+    assert_eq!(cursor.get_ref()[3..], two);
+    assert_eq!(cursor.position(), 3 + two.len() as u64);
+
+    let mut io = IoSink(std::io::Cursor::new(vec![0; 4]));
+    io.0.set_position(4);
+    assert_eq!(io.patch(2, &[1, 2, 3]).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+    io.patch(4, &[1, 2]).unwrap();
+    assert_eq!((io.0.get_ref().as_slice(), io.0.position()), (&[1, 2, 0, 0][..], 4));
+
+    let mut v = vec![1, 2, 3];
+    v.patch(2, &[9]).unwrap();
+    v.patch(9, &[9]).unwrap();
+    assert_eq!(v, [1, 9, 3], "a patch out of range changes nothing");
+}
+
+#[test]
+fn to_vec_passes_errors_on() {
+    let long = DeviceInfo::new(T).product_name("0123456789abcdefghij");
+    assert_eq!(crate::to_vec(Options::new(), |w| w.device_info(&long)), Err(Error::StringTooLong));
 }

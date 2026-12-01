@@ -36,6 +36,29 @@ let file = write(SliceSink::new(&mut buf), options, |w| activity(w, start, &hr))
 assert_eq!(&file.written()[8..12], b".FIT");
 ```
 
+A sink that can go back over what it wrote, such as a file or memory, takes a file in one pass
+instead, as its messages arrive: a live recording, or a conversion read once. The bytes are the
+same.
+
+```rust
+use fit_encoder::*;
+
+let start = Timestamp::from_unix(1_764_590_400).unwrap();
+let mut buf = [0u8; 256];
+let mut file = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
+let id = FileId::new(FileType::Activity, Manufacturer::DEVELOPMENT, 1, start);
+file.writer().file_id(&id).unwrap();
+for (s, bpm) in (0..).zip([118, 120, 121]) {
+    file.writer().record(&Record::new(start.checked_add(s).unwrap()).heart_rate(bpm)).unwrap();
+}
+let sink = file.finish().unwrap();
+assert_eq!(&sink.written()[8..12], b".FIT");
+```
+
+Without features it is `no_std` and allocates nothing. `alloc` adds `to_vec` and `Vec<u8>` as a
+sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, and
+`Timestamp::from_system_time`.
+
 ## What it writes
 
 - Messages: `file_id`, `device_info`, `event` (timer start, stop and stop-all), `record`
@@ -48,16 +71,16 @@ assert_eq!(&file.written()[8..12], b".FIT");
 - Each layout's definition before its first message, and again when another layout has taken
   its local message type: a record's layout is the fields it has values for.
 
-The sink is a one-method trait, `Sink`, so a UART, a flash writer, a `std::io::Write` or an
-`embedded_io::Write` takes a few lines; it can also be told the file's length before the first
-byte. `SliceSink` and `FnSink` come with the crate, and `size` gives a file's length without
-writing it.
+The sink is a one-method trait, `Sink`, so a UART, a flash writer or an `embedded_io::Write`
+takes a few lines; it can also be told the file's length before the first byte. `PatchSink`
+adds the one method one pass needs. `SliceSink` and `FnSink` come with the crate, and `size`
+gives a file's length without writing it.
 
 It does not read FIT files: [`fitparser`](https://crates.io/crates/fitparser) and
 [`rustyfit`](https://crates.io/crates/rustyfit) do, and this crate's tests read every file they
 write with both.
 
-`examples/hr_activity.rs` writes an hour of made-up indoor cardio to a file.
+`examples/hr_activity.rs` writes an hour of made-up indoor cardio to a file in one pass.
 
 ## FIT and Garmin
 

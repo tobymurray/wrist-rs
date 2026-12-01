@@ -10,12 +10,24 @@ readme = "README.md"
 keywords = ["fit", "activity", "fitness", "encoder", "embedded"]
 categories = ["embedded", "encoding", "no-std", "no-std::no-alloc"]
 
+[features]
+alloc = []
+std = ["alloc"]
+
+[package.metadata.docs.rs]
+all-features = true
+
 [dependencies]
 
 [dev-dependencies]
+fit-encoder = { path = ".", features = ["std"] }
 fitparser = "0.12.0"
 proptest = { version = "1.11.0", default-features = false, features = ["std"] }
 rustyfit = "0.11.2"
+
+[[example]]
+name = "hr_activity"
+required-features = ["std"]
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

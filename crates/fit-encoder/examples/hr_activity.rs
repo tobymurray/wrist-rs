@@ -7,22 +7,13 @@
 //! The heart rate is made up.
 
 use std::fs::File;
-use std::io::{self, BufWriter, Write};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::io::{BufWriter, Seek, Write};
+use std::time::SystemTime;
 
 use fit_encoder::{
-    Activity, DeviceInfo, Error, Event, FileId, FileType, Lap, Manufacturer, Options, Record,
-    Session, Sink, Sport, SubSport, Timestamp, Writer,
+    Activity, DeviceInfo, Error, Event, FileId, FileType, IoSink, Lap, Manufacturer, OnePass,
+    Options, Record, Session, Sport, SubSport, Timestamp, Writer,
 };
-
-struct Io<W>(W);
-
-impl<W: Write> Sink for Io<W> {
-    type Error = io::Error;
-    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.0.write_all(bytes)
-    }
-}
 
 const SECONDS: u32 = 3600;
 
@@ -69,13 +60,13 @@ fn activity(enc: &mut Writer<'_>, start: Timestamp) -> Result<(), Error> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args().nth(1).unwrap_or_else(|| "hr-activity.fit".into());
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let start = Timestamp::from_unix(i64::try_from(now)? - i64::from(SECONDS)).ok_or("time")?;
-    let options = Options::new();
+    let now = Timestamp::from_system_time(SystemTime::now()).ok_or("time")?;
+    let start = Timestamp::from_fit(now.fit().checked_sub(SECONDS).ok_or("time")?);
 
-    let file = Io(BufWriter::new(File::create(&path)?));
-    let mut file = fit_encoder::write(file, options, |w| activity(w, start))?;
-    file.0.flush()?;
-    println!("{path}: {} bytes", fit_encoder::size(options, |w| activity(w, start))?);
+    let mut file = OnePass::new(IoSink(BufWriter::new(File::create(&path)?)), Options::new())?;
+    activity(&mut file.writer(), start)?;
+    let IoSink(mut out) = file.finish()?;
+    out.flush()?;
+    println!("{path}: {} bytes", out.stream_position()?);
     Ok(())
 }

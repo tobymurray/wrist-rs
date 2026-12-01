@@ -59,6 +59,23 @@ impl<S: Sink + ?Sized> Sink for &mut S {
     }
 }
 
+/// A [`Sink`] that can overwrite bytes it already took, for [`OnePass`]: a file, or memory.
+pub trait PatchSink: Sink {
+    /// Overwrites the bytes starting `back` bytes before the end of what was written; `bytes`
+    /// is no longer than `back`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever stops the sink rewriting them.
+    fn patch(&mut self, back: u32, bytes: &[u8]) -> Result<(), Self::Error>;
+}
+
+impl<S: PatchSink + ?Sized> PatchSink for &mut S {
+    fn patch(&mut self, back: u32, bytes: &[u8]) -> Result<(), S::Error> {
+        (**self).patch(back, bytes)
+    }
+}
+
 /// A closure as a [`Sink`].
 ///
 /// ```
@@ -123,6 +140,66 @@ impl Sink for SliceSink<'_> {
         let dst = self.buf.get_mut(self.len..end).ok_or(Full)?;
         dst.copy_from_slice(bytes);
         self.len = end;
+        Ok(())
+    }
+}
+
+impl PatchSink for SliceSink<'_> {
+    fn patch(&mut self, back: u32, bytes: &[u8]) -> Result<(), Full> {
+        let start = usize::try_from(back).ok().and_then(|b| self.len.checked_sub(b)).ok_or(Full)?;
+        let end = start.checked_add(bytes.len()).filter(|&e| e <= self.len).ok_or(Full)?;
+        self.buf.get_mut(start..end).ok_or(Full)?.copy_from_slice(bytes);
+        Ok(())
+    }
+}
+
+/// A `std::io::Write` as a [`Sink`], and with `Seek` a [`PatchSink`].
+#[cfg(feature = "std")]
+#[derive(Debug)]
+pub struct IoSink<W>(pub W);
+
+#[cfg(feature = "std")]
+impl<W: std::io::Write> Sink for IoSink<W> {
+    type Error = std::io::Error;
+
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.0.write_all(bytes)
+    }
+}
+
+#[cfg(feature = "std")]
+impl<W: std::io::Write + std::io::Seek> PatchSink for IoSink<W> {
+    fn patch(&mut self, back: u32, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind, SeekFrom};
+        let len = u32::try_from(bytes.len())
+            .ok()
+            .filter(|&n| n <= back)
+            .ok_or_else(|| Error::from(ErrorKind::InvalidInput))?;
+        self.0.seek(SeekFrom::Current(0i64.saturating_sub(i64::from(back))))?;
+        self.0.write_all(bytes)?;
+        self.0.seek(SeekFrom::Current(i64::from(back.saturating_sub(len))))?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl Sink for alloc::vec::Vec<u8> {
+    type Error = core::convert::Infallible;
+
+    fn write(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
+        self.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl PatchSink for alloc::vec::Vec<u8> {
+    fn patch(&mut self, back: u32, bytes: &[u8]) -> Result<(), Self::Error> {
+        let start = usize::try_from(back).ok().and_then(|b| self.len().checked_sub(b));
+        let end = start.and_then(|s| s.checked_add(bytes.len())).filter(|&e| e <= self.len());
+        if let Some(dst) = start.zip(end).and_then(|(s, e)| self.get_mut(s..e)) {
+            dst.copy_from_slice(bytes);
+        }
         Ok(())
     }
 }
@@ -274,17 +351,101 @@ where
     let header = header(options, plan.data_size);
     out.sink.write(&header).map_err(WriteError::Sink)?;
 
-    let mut writer = Writer::new(&mut out, options, Some(plan));
-    writer.file_crc.update(&header);
-    let result = source(&mut writer);
-    let end = writer.end();
+    let mut st = State::new(options, Some(plan));
+    let result = source(&mut Writer { out: &mut out, st: &mut st });
+    let end = Writer { out: &mut out, st: &mut st }.end();
     if let Some(e) = out.error.take() {
         return Err(WriteError::Sink(e));
     }
     result.map_err(WriteError::Source)?;
-    let crc = end.map_err(|e| WriteError::Source(E::from(e)))?;
-    out.sink.write(&crc.to_le_bytes()).map_err(WriteError::Sink)?;
+    end.map_err(|e| WriteError::Source(E::from(e)))?;
+    out.sink.write(&file_crc(&header, &st)).map_err(WriteError::Sink)?;
     Ok(out.sink)
+}
+
+/// Writes a file as its messages arrive, in one pass: the header goes first with no length,
+/// and [`OnePass::finish`] patches the length in. For sources that cannot run twice, such as a
+/// live recording or a conversion read once; the bytes are those [`write()`] would write.
+///
+/// ```
+/// use fit_encoder::*;
+///
+/// let start = Timestamp::from_unix(1_764_547_200).unwrap();
+/// let mut buf = [0u8; 256];
+/// let mut file = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
+/// file.writer().file_id(&FileId::new(FileType::Activity, Manufacturer::DEVELOPMENT, 1, start)).unwrap();
+/// for s in 0..10 {
+///     file.writer().record(&Record::new(start.checked_add(s).unwrap()).heart_rate(100)).unwrap();
+/// }
+/// let sink = file.finish().unwrap();
+/// assert_eq!(&sink.written()[8..12], b".FIT");
+/// ```
+pub struct OnePass<S: PatchSink> {
+    out: SinkOut<S>,
+    st: State,
+}
+
+impl<S: PatchSink> fmt::Debug for OnePass<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OnePass").field("written", &self.st.written).finish_non_exhaustive()
+    }
+}
+
+impl<S: PatchSink> OnePass<S> {
+    /// Writes the header, its length to come.
+    ///
+    /// # Errors
+    ///
+    /// The sink's.
+    pub fn new(mut sink: S, options: Options) -> Result<Self, S::Error> {
+        sink.write(&header(options, 0))?;
+        Ok(Self { out: SinkOut { sink, error: None }, st: State::new(options, None) })
+    }
+
+    /// The writer for the next messages.
+    pub fn writer(&mut self) -> Writer<'_> {
+        Writer { out: &mut self.out, st: &mut self.st }
+    }
+
+    /// Patches the header's length in and writes the file CRC.
+    ///
+    /// # Errors
+    ///
+    /// [`WriteError::Sink`] with the sink's error, including one a message met, or
+    /// [`WriteError::Source`] with [`Error::TooLarge`] if the patch cannot reach the header.
+    pub fn finish(mut self) -> Result<S, WriteError<S::Error, Error>> {
+        let ended = Writer { out: &mut self.out, st: &mut self.st }.end();
+        if let Some(e) = self.out.error.take() {
+            return Err(WriteError::Sink(e));
+        }
+        ended.map_err(WriteError::Source)?;
+        let header = header(self.st.options, self.st.written);
+        let back =
+            self.st.written.checked_add(FRAMING - 2).ok_or(WriteError::Source(Error::TooLarge))?;
+        self.out.sink.patch(back, &header).map_err(WriteError::Sink)?;
+        self.out.sink.write(&file_crc(&header, &self.st)).map_err(WriteError::Sink)?;
+        Ok(self.out.sink)
+    }
+}
+
+/// The file `source` describes, in memory, in one pass.
+///
+/// # Errors
+///
+/// The source's error, or an encoder [`Error`] it passed on.
+#[cfg(feature = "alloc")]
+pub fn to_vec<E, F>(options: Options, source: F) -> Result<alloc::vec::Vec<u8>, E>
+where
+    E: From<Error>,
+    F: FnOnce(&mut Writer<'_>) -> Result<(), E>,
+{
+    let Ok(mut file) = OnePass::new(alloc::vec::Vec::new(), options);
+    source(&mut file.writer())?;
+    match file.finish() {
+        Ok(bytes) => Ok(bytes),
+        Err(WriteError::Source(e)) => Err(E::from(e)),
+        Err(WriteError::Sink(never)) => match never {},
+    }
 }
 
 /// What the first pass learned.
@@ -300,13 +461,18 @@ where
     E: From<Error>,
     F: FnMut(&mut Writer<'_>) -> Result<(), E>,
 {
-    let mut counter = Counter;
-    let mut writer = Writer::new(&mut counter, options, None);
-    source(&mut writer)?;
-    let data_size = writer.written;
-    let data_crc = writer.data_crc.value();
+    let mut st = State::new(options, None);
+    source(&mut Writer { out: &mut Counter, st: &mut st })?;
+    let data_size = st.written;
+    let data_crc = st.data_crc.value();
     let file_size = data_size.checked_add(FRAMING).ok_or(Error::TooLarge)?;
     Ok(Plan { data_size, file_size, data_crc })
+}
+
+fn file_crc(header: &[u8], st: &State) -> [u8; 2] {
+    let mut crc = Crc::new();
+    crc.update(header);
+    crc.then(st.data_crc, st.written).value().to_le_bytes()
 }
 
 fn header(options: Options, data_size: u32) -> [u8; HEADER_LEN as usize] {
@@ -413,15 +579,13 @@ enum Header {
 
 const STAGE: usize = 32;
 
-/// Writes the messages of one file, in order. [`write()`] and [`size()`] hand one to the source.
-pub struct Writer<'a> {
-    out: &'a mut dyn Out,
+/// What a file's writing has come to: its bytes, layouts and counts so far.
+struct State {
     options: Options,
     plan: Option<Plan>,
     stage: [u8; STAGE],
     staged: usize,
     data_crc: Crc,
-    file_crc: Crc,
     written: u32,
     locals: Locals,
     last_timestamp: Option<Timestamp>,
@@ -430,22 +594,14 @@ pub struct Writer<'a> {
     failed: bool,
 }
 
-impl fmt::Debug for Writer<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Writer").field("written", &self.written).finish_non_exhaustive()
-    }
-}
-
-impl<'a> Writer<'a> {
-    fn new(out: &'a mut dyn Out, options: Options, plan: Option<Plan>) -> Self {
+impl State {
+    const fn new(options: Options, plan: Option<Plan>) -> Self {
         Self {
-            out,
             options,
             plan,
             stage: [0; STAGE],
             staged: 0,
             data_crc: Crc::new(),
-            file_crc: Crc::new(),
             written: 0,
             locals: Locals::new(),
             last_timestamp: None,
@@ -454,7 +610,22 @@ impl<'a> Writer<'a> {
             failed: false,
         }
     }
+}
 
+/// Writes the messages of one file, in order. [`write()`] and [`size()`] hand one to the
+/// source; [`OnePass::writer`] gives one too, so a function taking a `&mut Writer` serves both.
+pub struct Writer<'a> {
+    out: &'a mut dyn Out,
+    st: &'a mut State,
+}
+
+impl fmt::Debug for Writer<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Writer").field("written", &self.st.written).finish_non_exhaustive()
+    }
+}
+
+impl Writer<'_> {
     /// Writes a `file_id`, which belongs first.
     ///
     /// # Errors
@@ -490,8 +661,9 @@ impl<'a> Writer<'a> {
     /// See [`Error`].
     pub fn record(&mut self, msg: &Record) -> Result<(), Error> {
         let t = msg.timestamp;
-        let compressed = self.options.compressed_timestamps
+        let compressed = self.st.options.compressed_timestamps
             && self
+                .st
                 .last_timestamp
                 .and_then(|last| t.fit().checked_sub(last.fit()))
                 .is_some_and(|gap| gap < 32);
@@ -519,8 +691,8 @@ impl<'a> Writer<'a> {
     ///
     /// See [`Error`].
     pub fn lap(&mut self, msg: &Lap) -> Result<(), Error> {
-        self.fixed(msg, next_index(self.laps)?)?;
-        self.laps = self.laps.wrapping_add(1);
+        self.fixed(msg, next_index(self.st.laps)?)?;
+        self.st.laps = self.st.laps.wrapping_add(1);
         Ok(())
     }
 
@@ -530,8 +702,8 @@ impl<'a> Writer<'a> {
     ///
     /// See [`Error`].
     pub fn session(&mut self, msg: &Session) -> Result<(), Error> {
-        self.fixed(msg, next_index(self.sessions)?)?;
-        self.sessions = self.sessions.wrapping_add(1);
+        self.fixed(msg, next_index(self.st.sessions)?)?;
+        self.st.sessions = self.st.sessions.wrapping_add(1);
         Ok(())
     }
 
@@ -565,7 +737,7 @@ impl<'a> Writer<'a> {
     where
         I: Iterator<Item = FieldDef> + Clone,
     {
-        if self.failed {
+        if self.st.failed {
             return Err(Error::Sink);
         }
         let mut check = Fields::new(defs.clone(), None);
@@ -574,12 +746,12 @@ impl<'a> Writer<'a> {
             return Err(Error::StringTooLong);
         }
 
-        let (local, define) = self.locals.find(layout);
+        let (local, define) = self.st.locals.find(layout);
         let count = u8::try_from(defs.clone().count()).map_err(|_| Error::TooLarge)?;
         let definition =
             if define { u32::from(count).saturating_mul(3).saturating_add(6) } else { 0 };
         self.reserve(definition.saturating_add(1).saturating_add(data_len(defs.clone())))?;
-        self.locals.hold(local, layout);
+        self.st.locals.hold(local, layout);
 
         if define {
             let [g0, g1] = global.to_le_bytes();
@@ -596,63 +768,63 @@ impl<'a> Writer<'a> {
         encode(&mut fields);
         fields.finish();
         self.flush();
-        if self.failed {
+        if self.st.failed {
             return Err(Error::Sink);
         }
         if let Some(t) = timestamp {
-            self.last_timestamp = Some(t);
+            self.st.last_timestamp = Some(t);
         }
         Ok(())
     }
 
     fn reserve(&mut self, size: u32) -> Result<(), Error> {
-        let end = self.written.checked_add(size).ok_or(Error::TooLarge)?;
-        match self.plan {
+        let end = self.st.written.checked_add(size).ok_or(Error::TooLarge)?;
+        match self.st.plan {
             Some(plan) if end > plan.data_size => Err(Error::SourceChanged),
             None if end > u32::MAX.saturating_sub(FRAMING) => Err(Error::TooLarge),
             _ => {
-                self.written = end;
+                self.st.written = end;
                 Ok(())
             }
         }
     }
 
     fn flush(&mut self) {
-        if let Some(bytes) = self.stage.get(..self.staged) {
-            if !self.failed && !bytes.is_empty() && !self.out.write(bytes) {
-                self.failed = true;
+        if let Some(bytes) = self.st.stage.get(..self.st.staged) {
+            if !self.st.failed && !bytes.is_empty() && !self.out.write(bytes) {
+                self.st.failed = true;
             }
         }
-        self.staged = 0;
+        self.st.staged = 0;
     }
 
-    /// Ends the second pass: the file CRC, if the source wrote what the first pass sized.
-    fn end(mut self) -> Result<u16, Error> {
+    /// Ends the messages; on a second pass, checks they are what the first pass sized.
+    fn end(&mut self) -> Result<(), Error> {
         self.flush();
-        if self.failed {
+        if self.st.failed {
             return Err(Error::Sink);
         }
-        match self.plan {
+        match self.st.plan {
             Some(plan)
-                if plan.data_size == self.written && plan.data_crc == self.data_crc.value() =>
+                if plan.data_size != self.st.written
+                    || plan.data_crc != self.st.data_crc.value() =>
             {
-                Ok(self.file_crc.value())
+                Err(Error::SourceChanged)
             }
-            _ => Err(Error::SourceChanged),
+            _ => Ok(()),
         }
     }
 }
 
 impl Put for Writer<'_> {
     fn put(&mut self, bytes: &[u8]) {
-        self.data_crc.update(bytes);
-        self.file_crc.update(bytes);
+        self.st.data_crc.update(bytes);
         for &byte in bytes {
-            if let Some(slot) = self.stage.get_mut(self.staged) {
+            if let Some(slot) = self.st.stage.get_mut(self.st.staged) {
                 *slot = byte;
-                self.staged = self.staged.saturating_add(1);
+                self.st.staged = self.st.staged.saturating_add(1);
             }
-            if self.staged == STAGE {
+            if self.st.staged == STAGE {
                 self.flush();
             }
         }
