@@ -265,12 +265,17 @@ impl<I: Iterator<Item = FieldDef>> FieldOut for Fields<'_, I> {
         self.number(&v.to_le_bytes());
     }
 
-    /// An empty string is the string's none.
+    /// An empty string is the string's none; a NUL inside one would end it early, so is
+    /// refused.
     fn str(&mut self, v: &str) {
         let Some(def) = self.field() else { return };
         let bytes = v.as_bytes();
         if bytes.is_empty() {
             self.fill(def);
+            return;
+        }
+        if bytes.contains(&0) {
+            self.refuse(FieldError::OutOfRange);
             return;
         }
         if bytes.len() >= usize::from(def.size) {
@@ -412,7 +417,7 @@ impl<'a> Device<'a> {
         self
     }
 
-    /// Its name for display, up to [`PRODUCT_NAME_MAX`] bytes.
+    /// Its name for display, up to [`PRODUCT_NAME_MAX`] bytes, with no NUL.
     #[must_use]
     pub const fn product_name(mut self, name: &'a str) -> Self {
         self.product_name = name;
@@ -1686,5 +1691,15 @@ mod tests {
         let mut fields = Fields::new(defs.into_iter(), None);
         fields.str("ab");
         assert_eq!(fields.refused(), None);
+    }
+
+    #[test]
+    fn strings_hold_no_nul() {
+        let defs = [field(0, 8, base::STRING)];
+        for s in ["a\0b", "\0", "ab\0"] {
+            let mut fields = Fields::new(defs.into_iter(), None);
+            fields.str(s);
+            assert_eq!(fields.refused(), Some(FieldError::OutOfRange), "{s:?}");
+        }
     }
 }

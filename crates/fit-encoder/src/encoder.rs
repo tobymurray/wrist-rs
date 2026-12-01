@@ -11,6 +11,8 @@ use crate::types::Timestamp;
 const HEADER_LEN: u8 = 14;
 /// The header and the file CRC: what a file holds besides its messages.
 const FRAMING: u32 = HEADER_LEN as u32 + 2;
+/// The most bytes of messages a file can hold: its length must fit the header's u32.
+const LIMIT: u32 = u32::MAX - FRAMING;
 const PROTOCOL_VERSION: u8 = 0x20;
 
 /// Where a file's bytes go.
@@ -220,12 +222,13 @@ pub enum Error {
     /// The source wrote different messages the second time from those the first pass sized
     /// the file for. Nothing of the message was written.
     SourceChanged,
-    /// The file would be 4 GiB or more.
+    /// The file would be 4 GiB or more, counting the bytes kept for the activity's end.
+    /// Nothing was written.
     TooLarge,
     /// A string is too long for its field. Nothing of the message was written.
     StringTooLong,
     /// A value does not fit its field, or is the value FIT reserves for "none", such as a
-    /// heart rate of 255. Nothing of the message was written.
+    /// heart rate of 255, or a string holds a NUL. Nothing of the message was written.
     OutOfRange,
     /// A lap or session past the 4,095th: `message_index` has no value left for it.
     IndexFull,
@@ -869,14 +872,20 @@ impl Writer<'_> {
     }
 
     fn reserve(&mut self, size: u32) -> Result<(), Error> {
+        let end = self.room(size)?;
+        if self.st.plan.is_some_and(|plan| end > plan.data_size) {
+            return Err(Error::SourceChanged);
+        }
+        self.st.written = end;
+        Ok(())
+    }
+
+    /// Where `size` more bytes would end, if they leave the activity room to end.
+    fn room(&self, size: u32) -> Result<u32, Error> {
         let end = self.st.written.checked_add(size).ok_or(Error::TooLarge)?;
-        match self.st.plan {
-            Some(plan) if end > plan.data_size => Err(Error::SourceChanged),
-            None if end > u32::MAX.saturating_sub(FRAMING) => Err(Error::TooLarge),
-            _ => {
-                self.st.written = end;
-                Ok(())
-            }
+        match end.checked_add(self.st.act.kept_for_end()) {
+            Some(n) if n <= LIMIT => Ok(end),
+            _ => Err(Error::TooLarge),
         }
     }
 

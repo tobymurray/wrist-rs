@@ -2,9 +2,25 @@
 
 use super::{check, next_index, Error, Writer};
 use crate::messages::{
-    Activity, Altitude, Device, Distance, Event, FileId, Lap, Record, Session, Totals,
+    Activity, Altitude, Device, Distance, Event, FieldDef, FileId, Lap, Message, Record, Session,
+    Totals,
 };
 use crate::types::{FileType, Position, Sport, SubSport, Timestamp};
+
+/// The most bytes the end writes: a stop event, a lap, a session and the activity.
+const END: u32 = most(Event::FIELDS).saturating_add(SWITCH).saturating_add(most(Activity::FIELDS));
+
+/// The most bytes a session ending another writes: a lap and a session.
+const SWITCH: u32 = most(Lap::FIELDS).saturating_add(most(Session::FIELDS));
+
+/// The most bytes a message of `fields` takes: its definition, its header and every field.
+#[allow(clippy::cast_lossless, reason = "u32::from is not const")]
+const fn most(fields: &[FieldDef]) -> u32 {
+    match fields {
+        [] => 7,
+        [f, rest @ ..] => most(rest).saturating_add(3).saturating_add(f.size as u32),
+    }
+}
 
 /// Samples of one unsigned field.
 #[derive(Clone, Copy, Debug, Default)]
@@ -267,6 +283,8 @@ struct OpenSession {
 enum Phase {
     NotStarted,
     Started,
+    /// Writing the end into the bytes kept for it.
+    Ending,
     Ended,
 }
 
@@ -307,6 +325,15 @@ impl Act {
 
     pub(super) fn ended(&self) -> bool {
         self.phase == Phase::Ended
+    }
+
+    /// The bytes every write must leave free so the activity can still end.
+    pub(super) fn kept_for_end(&self) -> u32 {
+        if self.phase == Phase::Started {
+            END
+        } else {
+            0
+        }
     }
 
     /// The timer's seconds at `t`, which is no earlier than `since`.
@@ -441,8 +468,10 @@ impl Writer<'_> {
             self.raw_event(Event::timer_start(t))?;
             let act = &mut self.st.act;
             (act.since, act.running) = (t, true);
+        } else {
+            self.room(SWITCH)?;
+            self.close_session(t)?;
         }
-        self.close_session(t)?;
         let (timer, distance) = (self.st.act.timer_at(t), self.st.act.distance);
         self.st.act.session = Some(OpenSession {
             span: Open::new(t, timer, distance),
@@ -564,6 +593,7 @@ impl Writer<'_> {
         self.endable(t, self.st.laps, self.st.sessions)?;
         let timer = self.st.act.timer_at(t);
         let activity = self.activity(t);
+        self.st.act.phase = Phase::Ending;
         self.raw_event(Event::timer_stop_all(t))?;
         self.close_session(t)?;
         self.raw_activity(&activity)?;

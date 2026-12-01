@@ -9,8 +9,9 @@ An activity is written as it happened, as timed calls: it starts, a session star
 sport (a triathlon has five, with its transitions), records arrive, laps end, the timer pauses
 and resumes, and it ends. The encoder writes the rest: timer events, each lap, session and
 activity message with its times, timer totals and what its records add up to, and their
-numbering and counts. A call out of order, or a time before one already written, is refused
-and writes nothing.
+numbering and counts. A call out of order, or a time before one already written, is refused,
+and a refused call writes nothing. An activity that has started can always be ended, even at
+FIT's 4 GiB limit.
 
 ```rust
 use fit_encoder::*;
@@ -89,7 +90,7 @@ sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, 
 - Only the fields a message has values for: its layout is those fields, and each layout's
   definition is written before its first message, and again when another layout has taken its
   local message type. A value that means "none", such as a heart rate of 255, is refused
-  rather than written.
+  rather than written, as is a string holding a NUL, which readers would cut short there.
 
 The sink is a one-method trait, `Sink`, so a UART, a flash writer or an `embedded_io::Write`
 takes a few lines; it can also be told the file's length before the first byte. `PatchSink`
@@ -140,6 +141,10 @@ Each is below with the alternative and the reason, so you can tell whether yours
 - **A wall-clock time is a date.** `Timestamp::from_unix` and `from_system_time` refuse times
   before `Timestamp::FIRST_DATE`, which FIT readers take as seconds since the device started;
   `Timestamp::from_fit` writes such a time on purpose.
+- **The end's bytes are kept from the start.** Every call before the end leaves room for the
+  largest end, and a new session also for the largest lap and session it ends, so near FIT's
+  4 GiB limit records are refused (`Error::TooLarge`) a few hundred bytes early rather than
+  leaving a file that can never be finished.
 - **Finishing hands the file back on failure.** `OnePass::finish` returns the file inside its
   error, as `BufWriter::into_inner` does, so an activity not yet ended can be ended and
   finished again. Dropping an unfinished file leaves its header claiming no messages, so

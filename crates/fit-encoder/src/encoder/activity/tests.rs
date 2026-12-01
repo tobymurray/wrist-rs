@@ -1,8 +1,9 @@
-use super::super::{plan, write, Counter, OnePass, Options, State, WriteError};
+use super::super::{plan, write, Counter, Locals, OnePass, Options, State, WriteError, LIMIT};
 use super::*;
 use crate::messages::Altitude;
 use crate::types::Manufacturer;
 use crate::SliceSink;
+use std::vec::Vec;
 
 const T: Timestamp = Timestamp::from_fit(0x1122_3344);
 
@@ -192,6 +193,7 @@ fn a_start_refused_writes_nothing() {
         let long = watch().product_name("0123456789abcdefghij");
         assert_eq!(w.start(T, &long), Err(Error::StringTooLong));
         assert_eq!(w.start(T, &watch().serial_number(0)), Err(Error::OutOfRange));
+        assert_eq!(w.start(T, &watch().product_name("Open\0Water")), Err(Error::OutOfRange));
         assert_eq!(w.st.written, 0, "not even the file_id");
         w.start(T, &watch()).unwrap();
     });
@@ -256,6 +258,168 @@ fn laps_and_sessions_leave_an_index_for_the_end() {
         assert_eq!(w.session(at(1), Sport::CYCLING, SubSport::GENERIC), Err(Error::IndexFull));
         w.end(at(1)).unwrap();
     });
+}
+
+/// A record with every field.
+fn full(t: Timestamp, metres: f64) -> Record {
+    Record::new(t)
+        .position(crate::Position::from_degrees(45.0 + metres / 1e4, -75.0).unwrap())
+        .altitude(Altitude::barometric_meters(100.0 + metres))
+        .heart_rate(140)
+        .cadence_rpm(80)
+        .distance_advanced_meters(3.0)
+        .speed_meters_per_second(3.0 + metres)
+        .power_watts(200)
+        .temperature_celsius(20)
+}
+
+#[test]
+fn an_activity_filled_to_the_size_limit_still_ends() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
+        w.st.written = LIMIT - 2_000;
+        let mut refused = None;
+        for s in 0..1_000 {
+            if let Err(e) = w.record(&full(at(s), 0.0)) {
+                refused = Some(e);
+                break;
+            }
+        }
+        assert_eq!(refused, Some(Error::TooLarge));
+        let written = w.st.written;
+        assert_eq!(w.session(at(1_000), Sport::CYCLING, SubSport::GENERIC), Err(Error::TooLarge));
+        assert_eq!(w.st.written, written, "not even the lap");
+        w.end(at(1_000)).unwrap();
+        assert!(w.st.written <= LIMIT);
+    });
+}
+
+#[test]
+fn every_call_leaves_room_for_the_end() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
+        w.record(&full(T, 0.0)).unwrap();
+        let size = w.st.written;
+        w.record(&full(at(1), 0.0)).unwrap();
+        let size = w.st.written - size;
+
+        w.st.written = LIMIT - 423 - size + 1;
+        assert_eq!(w.record(&full(at(2), 0.0)), Err(Error::TooLarge), "one byte short");
+        assert_eq!(w.st.written, LIMIT - 423 - size + 1);
+        w.st.written = LIMIT - 423 - size;
+        w.record(&full(at(2), 0.0)).unwrap();
+        assert_eq!(w.st.written, LIMIT - 423, "only the end's bytes left");
+
+        assert_eq!(w.record(&Record::new(at(2))), Err(Error::TooLarge));
+        assert_eq!(w.lap(at(2)), Err(Error::TooLarge));
+        assert_eq!(w.pause(at(2)), Err(Error::TooLarge));
+        assert_eq!(w.device(&watch()), Err(Error::TooLarge));
+        assert_eq!(w.session(at(2), Sport::CYCLING, SubSport::GENERIC), Err(Error::TooLarge));
+        assert_eq!(w.st.written, LIMIT - 423, "nothing written");
+        w.end(at(2)).unwrap();
+    });
+}
+
+#[test]
+fn a_new_session_leaves_room_for_the_end() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
+        w.st.written = LIMIT - 423 - 356 + 1;
+        let written = w.st.written;
+        assert_eq!(w.session(at(1), Sport::CYCLING, SubSport::GENERIC), Err(Error::TooLarge));
+        assert_eq!(w.st.written, written);
+        w.st.written = LIMIT - 423 - 356;
+        w.session(at(1), Sport::CYCLING, SubSport::GENERIC).unwrap();
+        w.end(at(2)).unwrap();
+    });
+}
+
+#[test]
+fn the_largest_end_takes_exactly_the_bytes_kept_for_it() {
+    let mut st = State::new(Options::new().utc_offset(3600), None);
+    let mut w = Writer { out: &mut Counter, st: &mut st };
+    w.start(T, &watch()).unwrap();
+    w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
+    for s in 0..4 {
+        w.record(&full(at(s), f64::from(s) * 3.0)).unwrap();
+    }
+    assert_eq!(w.st.act.kept_for_end(), 423);
+    w.st.locals = Locals::new();
+    w.st.written = LIMIT - 423;
+    w.end(at(4)).unwrap();
+    assert_eq!(w.st.written, LIMIT);
+    assert_eq!(w.st.act.kept_for_end(), 0);
+}
+
+/// Where each data message in a file's messages starts, and its global number.
+fn data_messages(data: &[u8]) -> Vec<(u32, u16)> {
+    let mut layouts = [(0, 0); 16];
+    let mut found = Vec::new();
+    let mut i = 0;
+    while let Some(&h) = data.get(i) {
+        if h & 0xC0 == 0x40 {
+            let n = usize::from(data[i + 5]);
+            let fields = &data[i + 6..i + 6 + 3 * n];
+            let size = fields.chunks(3).map(|f| usize::from(f[1])).sum();
+            let global = u16::from_le_bytes([data[i + 3], data[i + 4]]);
+            layouts[usize::from(h & 0x0F)] = (global, size);
+            i += 6 + 3 * n;
+        } else {
+            let local = if h & 0x80 == 0 { h & 0x0F } else { (h >> 5) & 0x03 };
+            let (global, size) = layouts[usize::from(local)];
+            found.push((u32::try_from(i).unwrap(), global));
+            i += 1 + size;
+        }
+    }
+    found
+}
+
+/// What the end and a session ending another write, as [`END`] and [`SWITCH`] count it: a
+/// message written here that they do not list fails this.
+#[test]
+fn the_end_and_a_switch_write_only_what_is_kept_for_them() {
+    let mut buf = [0u8; 4096];
+    let mut one = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
+    let mut w = one.writer();
+    w.start(T, &watch()).unwrap();
+    w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
+    w.record(&full(at(1), 3.0)).unwrap();
+    let switch = w.st.written;
+    w.session(at(2), Sport::CYCLING, SubSport::GENERIC).unwrap();
+    let end = w.st.written;
+    w.end(at(3)).unwrap();
+    let len = w.st.written;
+    one.finish().unwrap();
+    let messages = data_messages(&buf[14..14 + len as usize]);
+    let written = |from, to| {
+        let range = from..to;
+        messages.iter().filter(|(at, _)| range.contains(at)).map(|&(_, g)| g).collect::<Vec<_>>()
+    };
+    assert_eq!(written(switch, end), [Lap::GLOBAL, Session::GLOBAL]);
+    let ended = [Event::GLOBAL, Lap::GLOBAL, Session::GLOBAL, Activity::GLOBAL];
+    assert_eq!(written(end, len), ended);
+}
+
+#[test]
+fn an_end_that_failed_leaves_the_activity_unfinished() {
+    let mut pass = 0;
+    let source = |w: &mut Writer<'_>| {
+        pass += 1;
+        w.start(T, &watch())?;
+        w.session(T, Sport::RUNNING, SubSport::GENERIC)?;
+        w.record(&Record::new(at(1)).heart_rate(100))?;
+        if pass == 2 {
+            w.record(&Record::new(at(2)).heart_rate(100))?;
+        }
+        assert_eq!(w.end(at(3)).is_err(), pass == 2);
+        Ok(())
+    };
+    let mut buf = [0u8; 1024];
+    let r = write(SliceSink::new(&mut buf), Options::new(), source);
+    assert_eq!(r.map(|_| ()), Err(WriteError::Source(Error::Unfinished)));
 }
 
 #[test]
