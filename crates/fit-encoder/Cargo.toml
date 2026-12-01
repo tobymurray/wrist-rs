@@ -1,0 +1,21 @@
+[package]
+name = "fit-encoder"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+description = "Write FIT activity files (the Flexible and Interoperable Data Transfer format) as a stream: file header first, CRC last, sizes known in advance. no_std, no allocation. Independent; not affiliated with Garmin"
+repository = "https://github.com/tobymurray/wrist-rs"
+readme = "README.md"
+keywords = ["fit", "activity", "fitness", "encoder", "embedded"]
+categories = ["embedded", "encoding", "no-std", "no-std::no-alloc"]
+
+[dependencies]
+
+[dev-dependencies]
+fitparser = "0.12.0"
+proptest = { version = "1.11.0", default-features = false, features = ["std"] }
+rustyfit = "0.11.2"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

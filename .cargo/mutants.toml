@@ -1,6 +1,6 @@
-test_package = ["bluenrg2", "wrist-ble", "wrist-bluenrg2", "wrist-ble-sim", "wrist-logic"]
+test_package = ["bluenrg2", "fit-encoder", "wrist-ble", "wrist-bluenrg2", "wrist-ble-sim", "wrist-logic"]
 # Of wrist-logic, only the console is held to it.
-examine_globs = ["crates/bluenrg2/**", "crates/wrist-ble/**", "crates/wrist-bluenrg2/**", "crates/wrist-ble-sim/**", "crates/wrist-logic/src/console.rs"]
+examine_globs = ["crates/bluenrg2/**", "crates/fit-encoder/**", "crates/wrist-ble/**", "crates/wrist-bluenrg2/**", "crates/wrist-ble-sim/**", "crates/wrist-logic/src/console.rs"]
 # The slow stateright models are left out; the core's other tests and the simulator's judge
 # its mutants.
 additional_cargo_test_args = ["--", "--skip", "every_peripheral", "--skip", "the_phone_machine", "--skip", "the_chip_is_reset", "--skip", "the_reconciler_keeps"]
