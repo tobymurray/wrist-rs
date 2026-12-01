@@ -220,7 +220,7 @@ impl<F: Flash> Log<F> {
         }
         self.place(Entry::Activity(header), true)?;
         let first_page = self.head.map_or(0, |(p, _)| p);
-        self.next_id = id.saturating_add(1).min(u32::MAX - 1);
+        self.next_id = read::next_id(Some(id));
         self.rec = Some(Recording {
             id,
             first_page,
@@ -473,9 +473,11 @@ impl<F: Flash> Log<F> {
         }
         let next = self.head.map_or(0, |(p, _)| next_page(p, self.n));
         let seq = self.head.map_or(1, |(_, s)| s.saturating_add(1));
-        if matches!(page_state(&mut self.f, next), PageState::Valid { .. }) {
-            // Failing leaves it to the erase.
-            let _ = self.f.program(next, RETIRE_QUAD, &Entry::Retire.encode());
+        if let (Some((head, _)), PageState::Valid { seq: old, .. }) =
+            (self.head, page_state(&mut self.f, next))
+        {
+            // Programmed already by an erase a reset cut short, of this same page.
+            let _ = self.f.program(head, RETIRE_QUAD, &Entry::Retire { seq: old }.encode());
         }
         // Even a page that reads blank: a program a reset cut short can read as erased and
         // still refuse another.

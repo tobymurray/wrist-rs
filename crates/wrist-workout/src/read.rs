@@ -32,10 +32,8 @@ pub(crate) fn read_quad<F: Flash>(f: &mut F, page: u16, quad: u16) -> Quad {
 }
 
 pub(crate) fn page_state<F: Flash>(f: &mut F, page: u16) -> PageState {
-    match (read_quad(f, page, HEADER_QUAD), read_quad(f, page, RETIRE_QUAD)) {
-        (Quad::Entry(Entry::Page { seq, continuing }), Quad::Erased) => {
-            PageState::Valid { seq, continuing }
-        }
+    match read_quad(f, page, HEADER_QUAD) {
+        Quad::Entry(Entry::Page { seq, continuing }) => PageState::Valid { seq, continuing },
         _ => PageState::Other,
     }
 }
@@ -46,20 +44,25 @@ pub(crate) fn page_state<F: Flash>(f: &mut F, page: u16) -> PageState {
 pub(crate) struct Ring {
     pub n: u16,
     pub head: Option<(u16, u32)>,
+    /// Pages at this sequence number or before are retired, whatever they still hold.
+    pub retired: Option<u32>,
 }
 
 impl Ring {
     pub(crate) fn read<F: Flash>(f: &mut F) -> Self {
         let n = f.pages();
-        let mut head: Option<(u16, u32)> = None;
+        let mut newest: Option<(u32, u16)> = None;
         for page in 0..n {
             if let PageState::Valid { seq, .. } = page_state(f, page) {
-                if head.is_none_or(|(_, s)| seq > s) {
-                    head = Some((page, seq));
-                }
+                newest = newest.max(Some((seq, page)));
             }
         }
-        Self { n, head }
+        let retired = newest.and_then(|(_, page)| match read_quad(f, page, RETIRE_QUAD) {
+            Quad::Entry(Entry::Retire { seq }) => Some(seq),
+            _ => None,
+        });
+        let head = newest.map(|(seq, page)| (page, seq));
+        Self { n, head, retired }
     }
 
     /// The page `k` places after the head: 1 is the oldest, `n` the head.
@@ -116,7 +119,9 @@ pub(crate) fn walk_ring<F: Flash>(
             _ => {
                 let expected = head_seq.checked_sub(u32::from(ring.n.saturating_sub(k)));
                 let item = match page_state(f, page) {
-                    PageState::Valid { seq, continuing } if Some(seq) == expected => {
+                    PageState::Valid { seq, continuing }
+                        if Some(seq) == expected && ring.retired < Some(seq) =>
+                    {
                         Item::Page { continuing }
                     }
                     _ => Item::Gap,
@@ -133,7 +138,7 @@ pub(crate) fn walk_ring<F: Flash>(
         while quad <= LAST_ENTRY {
             let item = match read_quad(f, page, quad) {
                 Quad::Erased => None,
-                Quad::Entry(Entry::Page { .. } | Entry::Retire)
+                Quad::Entry(Entry::Page { .. } | Entry::Retire { .. })
                 | Quad::Invalid
                 | Quad::Foreign { .. } => Some(Item::Bad),
                 Quad::Entry(e) => Some(Item::Entry(Loc { page, quad }, e)),
@@ -322,7 +327,7 @@ impl Decoder {
                 self.clock = self.clock.saturating_add(i64::from(delta));
                 emit(Event::ClockStep { elapsed: t, delta })?;
             }
-            Entry::Activity(_) | Entry::Page { .. } | Entry::Retire => {
+            Entry::Activity(_) | Entry::Page { .. } | Entry::Retire { .. } => {
                 self.damaged = self.damaged.saturating_add(1);
             }
         }
@@ -528,6 +533,12 @@ pub struct Recovery {
     pub(crate) head_seq: Option<u32>,
 }
 
+/// The number after `last`, or 1 for none. `u32::MAX` is never one: a page header uses it for
+/// none.
+pub(crate) fn next_id(last: Option<u32>) -> u32 {
+    last.map_or(1, |m| m.saturating_add(1).min(u32::MAX - 1))
+}
+
 /// What recovery would do to `f`, which it only reads.
 pub fn recover<F: Flash>(f: &mut F) -> Recovery {
     let ring = Ring::read(f);
@@ -537,7 +548,7 @@ pub fn recover<F: Flash>(f: &mut F) -> Recovery {
         max_id = Some(max_id.map_or(s.header.id, |m| m.max(s.header.id)));
         last = Some(*s);
     });
-    let next_id = max_id.map_or(1, |m| m.saturating_add(1).min(u32::MAX - 1));
+    let next_id = next_id(max_id);
     let next = ring.head.map(|(page, _)| {
         let used = (FIRST_ENTRY..=LAST_ENTRY)
             .rev()

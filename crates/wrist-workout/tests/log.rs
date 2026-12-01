@@ -652,3 +652,49 @@ proptest! {
 fn an_erased_quad_word_is_never_an_entry() {
     assert_eq!(Quad::decode(&[0xFF; QUAD]), Quad::Erased);
 }
+
+/// Fills two pages: two short activities and a long one starting on page 0, the last stopped
+/// when it fills the ring.
+fn two_pages_full(seed: u64) -> Log<FakeFlash> {
+    let mut log = mount(FakeFlash::new(2, seed));
+    for bpm in [120, 150] {
+        log.start(START).unwrap();
+        for t in 0..20 {
+            log.heart_rate(t, Some(bpm)).unwrap();
+        }
+        log.stop(25).unwrap();
+    }
+    log.start(START).unwrap();
+    let mut t = 0;
+    while log.heart_rate(t, Some(77)).is_ok() {
+        t += 1;
+        assert!(t < 20_000, "never full");
+    }
+    log.stop(t).unwrap();
+    log
+}
+
+/// The erase that reuses page 0 is cut short wherever it got to: what page 0 held stays gone,
+/// rather than coming back with holes and running one activity into the next.
+#[test]
+fn a_torn_erase_brings_nothing_back() {
+    for seed in 0..300 {
+        for at in 1..=3 {
+            for tear in [Tear::Clean, Tear::Partial] {
+                let mut log = two_pages_full(seed);
+                assert_eq!(list(&mut log).len(), 3);
+                log.flash().tear_after(at, tear);
+                assert_eq!(log.start(START), Err(Error::Flash(FakeError::Reset)));
+                let mut f = log.into_inner();
+                f.power_cycle();
+                let mut log = mount(f);
+                let left: Vec<u32> = list(&mut log).iter().map(|s| s.header.id).collect();
+                // All of it, before the erase began, or none of it.
+                assert!(
+                    left == [1, 2, 3] || left.is_empty(),
+                    "seed {seed}, {tear:?} at {at}: {left:?}"
+                );
+            }
+        }
+    }
+}
