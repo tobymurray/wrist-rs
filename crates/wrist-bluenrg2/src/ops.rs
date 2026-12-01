@@ -192,7 +192,7 @@ impl Ops {
         self.settle(|p| p.link == Some(link), Some(Failure { kind: FailureKind::NotConnected, native: 0 }));
     }
 
-    /// What a response on `link` tells the GATT procedure under way there: ATT runs one at a time.
+    /// What a response on `link` tells the GATT procedure under way there, the only one (Core Vol 3 Part F 3.3.2).
     pub fn piece(&mut self, link: ConnHandle, p: Piece) {
         let Some(slot) = self.pending.iter_mut().find(|q| q.is_some_and(|q| q.link == Some(link) && q.gathered.is_some())) else { return };
         let Some(q) = slot.as_mut() else { return };
@@ -209,8 +209,7 @@ impl Ops {
         }
     }
 
-    /// The direct connection procedure ended with `status`: the attempt failed. Its success
-    /// ends nothing, since the connection completes after it (HARDWARE.md).
+    /// The connection attempt ended with `status`; a success ends nothing, the link's coming up does.
     pub fn connect_ended(&mut self, status: u8) {
         if status != 0 {
             self.settle(|p| p.kind == OpKind::Connect, Some(refusal(status)));

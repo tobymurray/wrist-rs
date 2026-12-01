@@ -9,8 +9,7 @@ use wrist_ble::{
 use crate::client::{self, Piece, MAX_PIECES};
 use crate::gatt::Handles;
 
-/// A peripheral's request for new parameters, kept to answer it: the answer echoes the
-/// identifier and the range.
+/// A peripheral's request for new parameters, kept until it is answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Request {
     pub link: ConnHandle,
@@ -18,8 +17,7 @@ pub struct Request {
     pub range: ParamRange,
 }
 
-/// What a packet tells the driver beyond the core's event: the GATT procedure's pieces on a
-/// link, and a direct connection procedure's end.
+/// What a packet tells the driver beyond the core's event.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Aside {
     pub gatt: Option<(ConnHandle, [Option<Piece>; MAX_PIECES])>,
@@ -142,7 +140,7 @@ impl Translator {
             Event::LeUnknown { subevent_code, .. } => RadioEvent::Unknown { raw_code: u16::from_be_bytes([0x3E, subevent_code]) },
             // A packet no decoder can read is one the driver drops.
             Event::Malformed(_) => RadioEvent::EventsLost,
-            // Another event, or a connection or disconnection that failed.
+            // Another event, or a disconnection that failed.
             _ => RadioEvent::Unknown { raw_code: packet.get(1).map_or(0, |&c| u16::from(c)) },
         };
         Some(e)

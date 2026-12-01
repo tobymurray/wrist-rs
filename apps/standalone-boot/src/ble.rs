@@ -2360,7 +2360,7 @@ impl Link<'_> {
                 self.outbox.pool_available();
                 self.console_at = Instant::now();
             }
-            // The last nine a strap's: the driver's, for the core.
+            // Nothing to do here: the driver reads these, a strap's for the core.
             VendorEvent::TxPoolAvailable { .. }
             | VendorEvent::AttributeModified { .. }
             | VendorEvent::BondLost

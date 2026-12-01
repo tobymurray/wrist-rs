@@ -6,11 +6,10 @@ use wrist_ble::{BluetoothUuid, Cccd, ConnHandle, DisconnectReason, DiscoverWhat,
 use crate::events::Translator;
 use crate::gatt::{self, Handles};
 
-/// The scan an initiation runs while it looks for its peer, in 0.625 ms: 50 ms, half of it
-/// listening, the connecting interval's own period.
+/// The scan an initiation runs while it looks for its peer: interval and window, in 0.625 ms.
 pub const CONNECT_SCAN: (u16, u16) = (80, 40);
 
-/// From the central: handle, force rebond (ST's `bluenrg1_gap_aci.h`). UNVERIFIED on the chip.
+/// The central's pairing request: handle, force rebond (ST's `bluenrg1_gap_aci.h`).
 const ACI_GAP_SEND_PAIRING_REQ: u16 = 0xFC9F;
 
 /// The longest complete local name the chip's advertisement holds beside its flags and TX power (PM0257 Table 43).
@@ -124,8 +123,7 @@ pub fn command_for(op: &Op, name: &[u8], t: &Translator) -> Option<Command> {
     central(op, t).or_else(|| command(op, name, |l| t.role(l).or(Some(LeConnRole::Peripheral)), t.server()))
 }
 
-/// The command for an operation only a central sends: connecting, its cancel, pairing, the
-/// answer to a peripheral's request, and GATT as a client. `None` for any other, for one on a
+/// The command for an operation only a central sends; `None` for any other, for one on a
 /// link not held as central, and for an answer to no request.
 #[must_use]
 pub fn central(op: &Op, t: &Translator) -> Option<Command> {
@@ -139,7 +137,7 @@ pub fn central(op: &Op, t: &Translator) -> Option<Command> {
                 &CONNECT_SCAN.1.to_le_bytes(),
                 &[peer.kind.as_raw()],
                 peer.addr.raw(),
-                // Own address: the static random one the watch advertises with.
+                // Own address type (`bonds::static_random_address`).
                 &[AddrKind::RANDOM.as_raw()],
                 &p.interval_min.as_u16().to_le_bytes(),
                 &p.interval_max.as_u16().to_le_bytes(),

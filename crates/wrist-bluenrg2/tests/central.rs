@@ -45,7 +45,7 @@ fn connection(link: ConnHandle, role: u8) -> Vec<u8> {
     hci(0x3E, &[&[0x01, 0x00, h[0], h[1], role, 0x00][..], &[1, 2, 3, 4, 5, 6], &[40, 0, 0, 0, 0x90, 0x01, 0x00]].concat())
 }
 
-/// The phone linked on 0x0801 and the strap on 0x0802.
+/// The phone and the strap linked.
 fn linked() -> Translator {
     let mut t = Translator::new(INFO);
     t.event(&connection(phone(), 1));
