@@ -587,9 +587,9 @@ impl Writer<'_> {
             id = id.serial_number(serial);
         }
         let info = creator.info(t, 0);
-        check(&id)?;
-        check(&info)?;
+        let first = self.cost(&id)?;
         self.endable(t, 0, 0)?;
+        self.room(first.size().saturating_add(self.cost(&info)?.after(&first)))?;
         self.raw_file_id(&id)?;
         self.raw_device_info(&info)?;
         let act = &mut self.st.act;
@@ -924,10 +924,7 @@ impl Writer<'_> {
     /// [`Error::OutOfOrder`] outside the activity, [`Error::OutOfRange`] for 65,535; see
     /// [`Error`].
     pub fn beat_intervals_ms(&mut self, intervals: &[u16]) -> Result<(), Error> {
-        self.st.act.started(self.st.act.now)?;
-        if intervals.contains(&u16::MAX) {
-            return Err(Error::OutOfRange);
-        }
+        self.beats_fit(intervals, true)?;
         self.beats(intervals.iter().copied())
     }
 
@@ -938,22 +935,31 @@ impl Writer<'_> {
     ///
     /// [`Error::OutOfOrder`] outside the activity; see [`Error`].
     pub fn beat_intervals_1024ths(&mut self, intervals: &[u16]) -> Result<(), Error> {
-        self.st.act.started(self.st.act.now)?;
+        self.beats_fit(intervals, false)?;
         self.beats(intervals.iter().map(|&n| {
             let ms = per(u32::from(n).saturating_mul(1000), 1024);
             ms.and_then(|ms| u16::try_from(ms).ok()).unwrap_or(u16::MAX)
         }))
     }
 
-    /// Keeps `intervals`, writing each five as they fill; nothing is kept unless every message
-    /// they fill can be written.
-    fn beats(&mut self, intervals: impl Iterator<Item = u16> + Clone) -> Result<(), Error> {
-        let count = self.st.act.beat_count.saturating_add(intervals.clone().count());
+    /// Refuses `intervals`, in milliseconds or else 1/1024 s, unless every message they fill
+    /// can be written.
+    pub(super) fn beats_fit(&mut self, intervals: &[u16], ms: bool) -> Result<(), Error> {
+        self.st.act.started(self.st.act.now)?;
+        if ms && intervals.contains(&u16::MAX) {
+            return Err(Error::OutOfRange);
+        }
+        let count = self.st.act.beat_count.saturating_add(intervals.len());
         if let Some(more) = (count / HRV_BEATS).checked_sub(1) {
             let first = self.cost(&Hrv(&[0; HRV_BEATS]))?;
             let more = u32::try_from(more).unwrap_or(u32::MAX).saturating_mul(first.body);
             self.room(first.size().saturating_add(more))?;
         }
+        Ok(())
+    }
+
+    /// Keeps `intervals`, which [`Writer::beats_fit`] allowed, writing each five as they fill.
+    fn beats(&mut self, intervals: impl Iterator<Item = u16>) -> Result<(), Error> {
         for ms in intervals {
             let act = &mut self.st.act;
             if let Some(slot) = act.beats.get_mut(act.beat_count) {
@@ -1100,6 +1106,7 @@ impl Writer<'_> {
         let rest = self.rest_piece(t)?;
         let timer = self.st.act.timer_at(t);
         let activity = self.activity(t);
+        self.ahead(END)?;
         self.st.act.phase = Phase::Ending;
         if let Some(piece) = rest {
             self.put_piece(t, piece)?;

@@ -37,6 +37,12 @@ pub use encoder::{
     size, write, Error, FinishError, FnSink, Full, OnePass, Options, PatchSink, Sink, SliceSink,
     WriteError, Writer,
 };
+#[cfg(feature = "async")]
+pub use encoder::{
+    write_async, AsyncOnePass, AsyncPatchSink, AsyncSink, AsyncWriter, ASYNC_WRITE_LEN,
+};
+#[cfg(any(feature = "embedded-io", feature = "embedded-io-async"))]
+pub use encoder::{EmbeddedIo, EmbeddedIoError};
 pub use messages::{Altitude, Device, Exercise, Length, Pool, Record, Set, PRODUCT_NAME_MAX};
 pub use raw::{RawField, RAW_FIELDS_MAX};
 pub use types::{

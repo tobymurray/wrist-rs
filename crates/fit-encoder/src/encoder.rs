@@ -17,19 +17,8 @@ const FRAMING: u32 = HEADER_LEN as u32 + 2;
 const LIMIT: u32 = u32::MAX - FRAMING;
 const PROTOCOL_VERSION: u8 = 0x20;
 
-/// Where a file's bytes go.
-///
-/// An `embedded_io::Write` adapts like this:
-///
-/// ```ignore
-/// struct Io<W>(W);
-/// impl<W: embedded_io::Write> fit_encoder::Sink for Io<W> {
-///     type Error = W::Error;
-///     fn write(&mut self, bytes: &[u8]) -> Result<(), W::Error> {
-///         self.0.write_all(bytes)
-///     }
-/// }
-/// ```
+/// Where a file's bytes go. With the `embedded-io` feature, `EmbeddedIo` makes one of an
+/// `embedded_io::Write`.
 pub trait Sink {
     /// Why a write failed.
     type Error;
@@ -624,6 +613,12 @@ fn header(options: Options, data_size: u32) -> [u8; HEADER_LEN as usize] {
 trait Out {
     /// Whether the bytes were written.
     fn write(&mut self, bytes: &[u8]) -> bool;
+
+    /// Whether a call may go on to write `size` more bytes. Every call asks before it writes
+    /// or changes anything, so one refused can be made again elsewhere.
+    fn fits(&mut self, _size: u32) -> bool {
+        true
+    }
 }
 
 struct Counter;
@@ -1049,12 +1044,25 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Where `size` more bytes would end, if they leave the activity room to end.
-    fn room(&self, size: u32) -> Result<u32, Error> {
+    /// Where `size` more bytes would end, if they leave the activity room to end and the
+    /// output takes them.
+    fn room(&mut self, size: u32) -> Result<u32, Error> {
         let end = self.st.written.checked_add(size).ok_or(Error::TooLarge)?;
         match end.checked_add(self.st.act.kept_for_end()) {
-            Some(n) if n <= LIMIT => Ok(end),
+            Some(n) if n <= LIMIT => {
+                self.ahead(size)?;
+                Ok(end)
+            }
             _ => Err(Error::TooLarge),
+        }
+    }
+
+    /// Refuses a call of `size` more bytes than the output takes.
+    fn ahead(&mut self, size: u32) -> Result<(), Error> {
+        if self.out.fits(size) {
+            Ok(())
+        } else {
+            Err(Error::Sink)
         }
     }
 
@@ -1129,6 +1137,17 @@ fn next_index(count: u16) -> Result<u16, Error> {
 }
 
 mod activity;
+#[cfg(feature = "async")]
+mod asynch;
+#[cfg(any(feature = "embedded-io", feature = "embedded-io-async"))]
+mod embedded_io;
 mod extra;
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "async")]
+pub use asynch::{
+    write_async, AsyncOnePass, AsyncPatchSink, AsyncSink, AsyncWriter, ASYNC_WRITE_LEN,
+};
+#[cfg(any(feature = "embedded-io", feature = "embedded-io-async"))]
+pub use embedded_io::{EmbeddedIo, EmbeddedIoError};

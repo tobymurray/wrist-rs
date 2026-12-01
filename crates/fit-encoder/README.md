@@ -132,9 +132,32 @@ type and bytes: `Writer::raw_message` writes a whole message, such as a gear cha
 `RawField`s in `Writer::record_with` add to a record. They go through the same layouts and
 checks as the rest, but their meaning is the caller's.
 
+An async sink, such as flash or a radio link under an async executor, is awaited between
+calls, never during one, so writing a file never blocks the executor for longer than a call
+takes to encode. `write_async` and `AsyncOnePass` write the same bytes as `write` and `OnePass`.
+
+```rust,ignore
+use fit_encoder::*;
+
+async fn log(sink: impl AsyncPatchSink, start: Timestamp, hr: &[u8]) -> Result<(), Error> {
+    let mut file = AsyncOnePass::new(sink, Options::new());
+    let mut w = file.writer();
+    w.start(start, &Device::new(Manufacturer::DEVELOPMENT, 1)).await?;
+    w.session(start, Sport::WALKING, SubSport::GENERIC).await?;
+    for (s, &bpm) in (0..).zip(hr) {
+        w.record(&Record::new(start.checked_add(s).unwrap()).heart_rate(bpm)).await?;
+    }
+    w.end(start.checked_add(60).unwrap()).await?;
+    file.finish().await.map_err(|_| Error::Sink)?;
+    Ok(())
+}
+```
+
 Without features it is `no_std` and allocates nothing. `alloc` adds `to_vec` and `Vec<u8>` as a
 sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, and
-`Timestamp::from_system_time`.
+`Timestamp::from_system_time`. `async` adds the async sinks and drivers, and `embedded-io` and
+`embedded-io-async` add `EmbeddedIo`, which makes a sink of either crate's `Write` and, with
+`Seek`, a patch sink; its errors are `EmbeddedIoError`, the writer's or a patch past the end.
 
 ## What it writes
 
@@ -170,10 +193,10 @@ sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, 
   rather than written, as is a string holding a NUL, which readers would cut short there.
   Developer fields are part of a layout too.
 
-The sink is a one-method trait, `Sink`, so a UART, a flash writer or an `embedded_io::Write`
-takes a few lines; it can also be told the file's length before the first byte. `PatchSink`
-adds the one method one pass needs. `SliceSink` and `FnSink` come with the crate, and `size`
-gives a file's length without writing it.
+The sink is a one-method trait, `Sink`, so a UART or a flash writer takes a few lines; it can
+also be told the file's length before the first byte. `PatchSink` adds the one method one pass
+needs, and `AsyncSink` and `AsyncPatchSink` are the same, awaited. `SliceSink` and `FnSink`
+come with the crate, and `size` gives a file's length without writing it.
 
 It does not read FIT files: [`fitparser`](https://crates.io/crates/fitparser) and
 [`rustyfit`](https://crates.io/crates/rustyfit) do, and this crate's tests read every file they
@@ -310,6 +333,19 @@ Each is below with the alternative and the reason, so you can tell whether yours
   error, as `BufWriter::into_inner` does, so an activity not yet ended can be ended and
   finished again. Dropping an unfinished file leaves its header claiming no messages, so
   readers refuse it rather than trust it.
+- **Async sinks take whole stages, and a call that spills runs again to fill them.** A call on
+  the writer is synchronous: its bytes go to a stage of `ASYNC_WRITE_LEN` bytes, which is
+  awaited to the sink each time it fills, so every write but a file's last is that long. Each
+  call works out how many bytes it will write before it writes or changes anything; one that
+  fits what is left of the stage writes straight into it. One that would spill writes
+  nothing, and runs instead on a copy of the file's state for each stage its bytes fall in,
+  keeping only those, the last copy becoming the file's state. A call's bytes depend only on
+  that state, so each run writes the same. The stage need not hold the largest call, and no
+  call is refused for its size; the cost is copying the state and running such a call a few
+  times. No copy is held across an await, so a call's future stays small rather than holding
+  the state. The alternatives each had a flaw: an async copy of the encoder doubles its logic,
+  a stage that must hold a whole call needs a bound that grows with every message added, and a
+  synchronous call cannot await a sink partway through.
 
 ## FIT and Garmin
 

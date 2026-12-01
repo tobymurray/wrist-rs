@@ -48,6 +48,32 @@ enum Step {
     EndRest(Timestamp),
     Set(Timestamp, Set),
     Beats(&'static [u16]),
+    /// Declares a developer with a record, a lap and a session field.
+    Developer,
+    DevRecord(Record, u16),
+    DevLap(u8),
+    DevSession(&'static str),
+    /// A record with a raw `enhanced_respiration_rate`.
+    RawRecord(Record, u16),
+    /// A raw gear change at a time.
+    Raw(Timestamp),
+}
+
+/// The fields [`Step::Developer`] declares.
+type DevFields = (RecordField<u16>, LapField<u8>, SessionField<str>);
+
+fn developer() -> Developer {
+    Developer::new(*b"fit-encoder-test").application_version(110)
+}
+
+fn gear(t: Timestamp) -> [RawField<'static>; 5] {
+    [
+        RawField::number(253, t.fit()),
+        RawField::enumeration(0, 43),
+        RawField::enumeration(1, 3),
+        RawField::number(11, 7u8),
+        RawField::number(12, 28u8),
+    ]
 }
 
 fn creator() -> Device<'static> {
@@ -58,6 +84,8 @@ fn creator() -> Device<'static> {
 }
 
 fn emit(w: &mut Writer<'_>, steps: &[Step]) -> Result<(), fit_encoder::Error> {
+    let mut dev: Option<DevFields> = None;
+    let undeclared = fit_encoder::Error::Undeclared;
     for &step in steps {
         match step {
             Step::Start(t) => w.start(t, &creator()),
@@ -73,6 +101,22 @@ fn emit(w: &mut Writer<'_>, steps: &[Step]) -> Result<(), fit_encoder::Error> {
             Step::EndRest(t) => w.end_rest(t),
             Step::Set(t, set) => w.set(t, &set),
             Step::Beats(ms) => w.beat_intervals_ms(ms),
+            Step::Developer => {
+                let app = w.developer(&developer())?;
+                let r = w.declare(&app.field(0, "SmO2").units("%"))?;
+                let l = w.declare(&app.field(1, "RPE"))?;
+                let s = w.declare(&app.string(2, "Note", 15))?;
+                dev = Some((r, l, s));
+                Ok(())
+            }
+            Step::DevRecord(r, v) => {
+                let f = dev.ok_or(undeclared)?.0;
+                w.record_with(&r, &[f.value(v)])
+            }
+            Step::DevLap(v) => w.developer_value(&dev.ok_or(undeclared)?.1, v),
+            Step::DevSession(v) => w.developer_value(&dev.ok_or(undeclared)?.2, v),
+            Step::RawRecord(r, v) => w.record_with(&r, &[RawField::number(108, v).into()]),
+            Step::Raw(t) => w.raw_message(21, &gear(t)),
         }?;
     }
     Ok(())
@@ -85,7 +129,87 @@ fn encode(options: Options, steps: &[Step]) -> Vec<u8> {
     let out = fit_encoder::write(VecSink::default(), options, |w| emit(w, steps)).unwrap().0;
     assert_eq!(out.len(), size as usize, "the sized length is the file's");
     assert_eq!(fit_encoder::to_vec(options, |w| emit(w, steps)).unwrap(), out, "one pass");
+    #[cfg(feature = "async")]
+    asynch::same(options, steps, &out);
     out
+}
+
+#[cfg(feature = "async")]
+mod asynch {
+    use super::{creator, developer, gear, DevFields, Step};
+    use embassy_futures::{block_on, yield_now};
+    use fit_encoder::RawField;
+    use fit_encoder::{AsyncOnePass, AsyncPatchSink, AsyncSink, AsyncWriter, Error, Options};
+
+    /// Memory that yields before each write.
+    struct Mem(Vec<u8>);
+
+    impl AsyncSink for Mem {
+        type Error = ();
+        async fn write(&mut self, bytes: &[u8]) -> Result<(), ()> {
+            yield_now().await;
+            self.0.extend_from_slice(bytes);
+            Ok(())
+        }
+    }
+
+    impl AsyncPatchSink for Mem {
+        async fn patch(&mut self, back: u32, bytes: &[u8]) -> Result<(), ()> {
+            yield_now().await;
+            let start = self.0.len() - back as usize;
+            self.0[start..start + bytes.len()].copy_from_slice(bytes);
+            Ok(())
+        }
+    }
+
+    async fn emit<S: AsyncSink>(w: &mut AsyncWriter<'_, S>, steps: &[Step]) -> Result<(), Error> {
+        let mut dev: Option<DevFields> = None;
+        for &step in steps {
+            match step {
+                Step::Start(t) => w.start(t, &creator()).await,
+                Step::Session(t, sport, sub) => w.session(t, sport, sub).await,
+                Step::Record(r) => w.record(&r).await,
+                Step::Lap(t) => w.lap(t).await,
+                Step::Pause(t) => w.pause(t).await,
+                Step::Resume(t) => w.resume(t).await,
+                Step::End(t) => w.end(t).await,
+                Step::PoolSwim(t, pool) => w.pool_swim(t, pool).await,
+                Step::Length(t, l) => w.length(t, &l).await,
+                Step::Rest(t) => w.rest(t).await,
+                Step::EndRest(t) => w.end_rest(t).await,
+                Step::Set(t, set) => w.set(t, &set).await,
+                Step::Beats(ms) => w.beat_intervals_ms(ms).await,
+                Step::Developer => {
+                    let app = w.developer(&developer()).await?;
+                    let r = w.declare(&app.field(0, "SmO2").units("%")).await?;
+                    let l = w.declare(&app.field(1, "RPE")).await?;
+                    let s = w.declare(&app.string(2, "Note", 15)).await?;
+                    dev = Some((r, l, s));
+                    Ok(())
+                }
+                Step::DevRecord(r, v) => {
+                    let f = dev.ok_or(Error::Undeclared)?.0;
+                    w.record_with(&r, &[f.value(v)]).await
+                }
+                Step::DevLap(v) => w.developer_value(&dev.ok_or(Error::Undeclared)?.1, v).await,
+                Step::DevSession(v) => w.developer_value(&dev.ok_or(Error::Undeclared)?.2, v).await,
+                Step::RawRecord(r, v) => {
+                    w.record_with(&r, &[RawField::number(108, v).into()]).await
+                }
+                Step::Raw(t) => w.raw_message(21, &gear(t)).await,
+            }?;
+        }
+        Ok(())
+    }
+
+    /// Checks both async drivers write `file`.
+    pub(super) fn same(options: Options, steps: &[Step], file: &[u8]) {
+        let two = fit_encoder::write_async(Mem(vec![]), options, async |w| emit(w, steps).await);
+        assert_eq!(block_on(two).unwrap().0, file, "async");
+        let mut one = AsyncOnePass::new(Mem(vec![]), options);
+        block_on(emit(&mut one.writer(), steps)).unwrap();
+        assert_eq!(block_on(one.finish()).unwrap().0, file, "async, one pass");
+    }
 }
 
 /// 2025-12-01T12:00:00Z.
@@ -1613,4 +1737,149 @@ fn exercise_and_stroke_numbers() {
         of_kind(&recs, "length").iter().map(|l| text(&l["swim_stroke"])).collect();
     let names: Vec<String> = strokes.iter().map(ToString::to_string).collect();
     assert_eq!(lengths, names);
+}
+
+const BEATS: [u16; 7] = [812, 790, 805, 1010, 640, 777, 901];
+
+/// One random call of a mixed activity, after a gap of whole seconds.
+#[derive(Clone, Copy, Debug)]
+enum Mixed {
+    /// A record, plain, with a developer field, or with a raw field.
+    Record(u8, u8),
+    Raw,
+    Lap,
+    Beats(usize),
+    Length(u8),
+    /// A rest, ended at once.
+    Rest,
+    Set(u16),
+    Values,
+    /// A run, a pool swim or a strength session.
+    Session(u8),
+}
+
+fn mixed() -> impl Strategy<Value = (u32, Mixed)> {
+    let act = prop_oneof![
+        4 => (60u8..200, 0u8..3).prop_map(|(hr, kind)| Mixed::Record(hr, kind)),
+        1 => Just(Mixed::Raw),
+        1 => Just(Mixed::Lap),
+        2 => (0usize..=BEATS.len()).prop_map(Mixed::Beats),
+        3 => (0u8..5).prop_map(Mixed::Length),
+        1 => Just(Mixed::Rest),
+        2 => (1u16..20).prop_map(Mixed::Set),
+        1 => Just(Mixed::Values),
+        1 => (0u8..3).prop_map(Mixed::Session),
+    ];
+    (1u32..5, act)
+}
+
+/// What a mixed activity should hold, counted apart from the encoder.
+#[derive(Debug, Default, PartialEq)]
+struct Counts {
+    records: usize,
+    with_developer: usize,
+    with_raw: usize,
+    gears: usize,
+    lengths: usize,
+    sets: usize,
+    beats: Vec<u16>,
+}
+
+/// Steps for `acts`, skipping any the activity is not in a state for, and what they hold.
+fn mixed_activity(acts: &[(u32, Mixed)]) -> (Vec<Step>, Counts) {
+    let mut steps =
+        vec![Step::Start(at(0)), Step::Session(at(0), Sport::RUNNING, SubSport::GENERIC)];
+    steps.push(Step::Developer);
+    let (mut t, mut kind, mut c) = (0, 0, Counts::default());
+    for &(gap, act) in acts {
+        t += gap;
+        match act {
+            Mixed::Record(hr, how) => {
+                let r = Record::new(at(t)).heart_rate(hr);
+                steps.push(match how {
+                    0 => Step::Record(r),
+                    1 => Step::RawRecord(r, 1800 + u16::from(hr)),
+                    _ => Step::DevRecord(r, u16::from(hr)),
+                });
+                c.records += 1;
+                c.with_raw += usize::from(how == 1);
+                c.with_developer += usize::from(how == 2);
+            }
+            Mixed::Raw => {
+                steps.push(Step::Raw(at(t)));
+                c.gears += 1;
+            }
+            Mixed::Lap if kind != 1 => steps.push(Step::Lap(at(t))),
+            Mixed::Beats(n) => {
+                steps.push(Step::Beats(&BEATS[..n]));
+                c.beats.extend_from_slice(&BEATS[..n]);
+            }
+            Mixed::Length(stroke) if kind == 1 => {
+                let l = if stroke == 4 {
+                    Length::drill()
+                } else {
+                    Length::swum(SwimStroke::new(stroke), 15)
+                };
+                steps.push(Step::Length(at(t), l));
+                c.lengths += 1;
+            }
+            Mixed::Rest if kind != 0 => {
+                steps.extend([Step::Rest(at(t)), Step::EndRest(at(t + 1))]);
+                t += 1;
+                if kind == 1 {
+                    c.lengths += 1;
+                } else {
+                    c.sets += 1;
+                }
+            }
+            Mixed::Set(reps) if kind == 2 => {
+                let squat = Exercise::new(ExerciseCategory::SQUAT);
+                steps.push(Step::Set(at(t), Set::new().exercise(squat).repetitions(reps)));
+                c.sets += 1;
+            }
+            Mixed::Values => steps
+                .extend([Step::DevLap(u8::try_from(t % 10).unwrap()), Step::DevSession("warm")]),
+            Mixed::Session(k) => {
+                kind = k;
+                steps.push(match k {
+                    0 => Step::Session(at(t), Sport::RUNNING, SubSport::GENERIC),
+                    1 => Step::PoolSwim(at(t), Pool::meters(25.0)),
+                    _ => Step::Session(at(t), Sport::TRAINING, SubSport::STRENGTH_TRAINING),
+                });
+            }
+            _ => {}
+        }
+    }
+    steps.push(Step::End(at(t + 1)));
+    (steps, c)
+}
+
+proptest! {
+    /// Any mix of pool lengths, strength sets, rests, beat intervals, developer values and raw
+    /// fields and messages writes the same bytes in every driver, sync and async, and both
+    /// decoders read back what was given.
+    #[test]
+    fn any_mixed_activity_decodes_as_given(acts in prop::collection::vec(mixed(), 0..120)) {
+        let (steps, want) = mixed_activity(&acts);
+        let bytes = encode(Options::new().compressed_timestamps(true), &steps);
+        prop_assert!(fitparser::from_bytes(&bytes).is_ok());
+        let records = messages(&bytes, 20);
+        let beats: Vec<u16> = messages(&bytes, 78)
+            .iter()
+            .flat_map(|m| {
+                let time = mesgdef::Hrv::from(m).time;
+                time.iter().copied().filter(|&v| v != 0xFFFF).collect::<Vec<_>>()
+            })
+            .collect();
+        let got = Counts {
+            records: records.len(),
+            with_developer: records.iter().filter(|m| !m.developer_fields.is_empty()).count(),
+            with_raw: records.iter().filter(|m| m.fields.iter().any(|f| f.num == 108)).count(),
+            gears: messages(&bytes, 21).iter().filter(|m| mesgdef::Event::from(*m).event.0 == 43).count(),
+            lengths: messages(&bytes, 101).len(),
+            sets: messages(&bytes, 225).len(),
+            beats,
+        };
+        prop_assert_eq!(got, want);
+    }
 }
