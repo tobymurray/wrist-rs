@@ -36,86 +36,108 @@ const fn field(num: u8, size: u8, base: u8) -> FieldDef {
     FieldDef { num, size, base }
 }
 
-/// Local message types, one per message; the record types are under 4, which compressed
-/// timestamp headers can name.
-pub(crate) mod local {
-    pub const RECORD: u8 = 0;
-    pub const RECORD_COMPRESSED: u8 = 1;
-    pub const EVENT: u8 = 2;
-    pub const FILE_ID: u8 = 3;
-    pub const DEVICE_INFO: u8 = 4;
-    pub const LAP: u8 = 5;
-    pub const SESSION: u8 = 6;
-    pub const ACTIVITY: u8 = 7;
+/// Where a message's field values go, in table order.
+pub(crate) trait FieldOut {
+    fn u8(&mut self, v: u8);
+    fn u16(&mut self, v: u16);
+    fn u32(&mut self, v: u32);
+    /// A NUL-terminated string; one that does not fit its field is an error.
+    fn str(&mut self, v: &str);
 }
 
-/// Room for the largest message, definition or data, with its record header.
-pub(crate) const MAX_DATA: usize = 64;
-
-/// A data message being assembled; writes beyond its room are dropped.
-pub(crate) struct Buf {
-    bytes: [u8; MAX_DATA],
-    len: usize,
+/// Bytes on their way to the sink.
+pub(crate) trait Put {
+    fn put(&mut self, bytes: &[u8]);
 }
 
-impl Buf {
-    pub(crate) const fn new() -> Self {
-        Self { bytes: [0; MAX_DATA], len: 0 }
+/// Lays field values out against a table.
+pub(crate) struct Fields<'a, I> {
+    defs: I,
+    out: Option<&'a mut dyn Put>,
+    too_long: bool,
+}
+
+impl<'a, I: Iterator<Item = FieldDef>> Fields<'a, I> {
+    /// With no `out`, it only checks the values.
+    pub(crate) fn new(defs: I, out: Option<&'a mut dyn Put>) -> Self {
+        Self { defs, out, too_long: false }
     }
 
-    pub(crate) fn put(&mut self, bytes: &[u8]) {
-        let Some(end) = self.len.checked_add(bytes.len()) else { return };
-        if let Some(dst) = self.bytes.get_mut(self.len..end) {
-            dst.copy_from_slice(bytes);
-            self.len = end;
+    pub(crate) const fn too_long(&self) -> bool {
+        self.too_long
+    }
+
+    fn put(&mut self, bytes: &[u8]) {
+        if let Some(out) = self.out.as_deref_mut() {
+            out.put(bytes);
         }
     }
 
-    pub(crate) fn u8(&mut self, v: u8) {
-        self.put(&[v]);
+    fn number(&mut self, le: &[u8]) {
+        let Some(def) = self.defs.next() else { return };
+        let size = usize::from(def.size);
+        let (value, _) = le.split_at(size.min(le.len()));
+        self.put(value);
+        for _ in value.len()..size {
+            self.put(&[INVALID_U8]);
+        }
     }
 
-    pub(crate) fn u16(&mut self, v: u16) {
-        self.put(&v.to_le_bytes());
+    /// Writes every field not yet written as invalid.
+    pub(crate) fn finish(mut self) {
+        while let Some(def) = self.defs.next() {
+            let fill = match def.base {
+                base::STRING | base::UINT32Z => 0,
+                _ => INVALID_U8,
+            };
+            for _ in 0..def.size {
+                self.put(&[fill]);
+            }
+        }
+    }
+}
+
+impl<I: Iterator<Item = FieldDef>> FieldOut for Fields<'_, I> {
+    fn u8(&mut self, v: u8) {
+        self.number(&[v]);
     }
 
-    pub(crate) fn u32(&mut self, v: u32) {
-        self.put(&v.to_le_bytes());
+    fn u16(&mut self, v: u16) {
+        self.number(&v.to_le_bytes());
     }
 
-    pub(crate) fn as_slice(&self) -> &[u8] {
-        self.bytes.get(..self.len).unwrap_or(&[])
+    fn u32(&mut self, v: u32) {
+        self.number(&v.to_le_bytes());
+    }
+
+    fn str(&mut self, v: &str) {
+        let Some(def) = self.defs.next() else { return };
+        let bytes = v.as_bytes();
+        if bytes.len() >= usize::from(def.size) {
+            self.too_long = true;
+            return;
+        }
+        self.put(bytes);
+        for _ in bytes.len()..usize::from(def.size) {
+            self.put(&[0]);
+        }
     }
 }
 
 /// The sum of a table's sizes: a data message's length, without its header.
-#[cfg(test)]
-pub(crate) const fn data_len(fields: &[FieldDef]) -> usize {
-    let mut i = 0;
-    let mut n = 0;
-    while i < fields.len() {
-        n += fields[i].size as usize;
-        i += 1;
-    }
-    n
+pub(crate) fn data_len(fields: impl Iterator<Item = FieldDef>) -> u32 {
+    fields.map(|f| u32::from(f.size)).fold(0, u32::wrapping_add)
 }
 
 /// A message with one fixed table.
-pub(crate) trait Fixed {
+pub(crate) trait Message {
     const GLOBAL: u16;
-    const LOCAL: u8;
     const FIELDS: &'static [FieldDef];
     /// The message's `timestamp` field, which compressed timestamps count from.
     fn timestamp(&self) -> Option<Timestamp>;
     /// Writes the fields in table order. `index` is the message's `message_index`, for those
     /// that have one.
-    fn encode(&self, buf: &mut Buf, index: u16) -> Result<(), FieldError>;
-}
-
-/// A value that does not fit its field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FieldError {
-    StringTooLong,
+    fn encode(&self, out: &mut dyn FieldOut, index: u16);
 }
 
 /// Identifies the file; the first message of every FIT file.
@@ -156,9 +178,8 @@ impl FileId {
     }
 }
 
-impl Fixed for FileId {
+impl Message for FileId {
     const GLOBAL: u16 = 0;
-    const LOCAL: u8 = local::FILE_ID;
     const FIELDS: &'static [FieldDef] = &[
         field(0, 1, base::ENUM),    // type
         field(1, 2, base::UINT16),  // manufacturer
@@ -171,13 +192,12 @@ impl Fixed for FileId {
         None
     }
 
-    fn encode(&self, buf: &mut Buf, _: u16) -> Result<(), FieldError> {
-        buf.u8(self.file_type.value());
-        buf.u16(self.manufacturer.get());
-        buf.u16(self.product);
-        buf.u32(self.serial_number);
-        buf.u32(self.time_created.fit());
-        Ok(())
+    fn encode(&self, out: &mut dyn FieldOut, _: u16) {
+        out.u8(self.file_type.value());
+        out.u16(self.manufacturer.get());
+        out.u16(self.product);
+        out.u32(self.serial_number);
+        out.u32(self.time_created.fit());
     }
 }
 
@@ -263,9 +283,8 @@ impl<'a> DeviceInfo<'a> {
     }
 }
 
-impl Fixed for DeviceInfo<'_> {
+impl Message for DeviceInfo<'_> {
     const GLOBAL: u16 = 23;
-    const LOCAL: u8 = local::DEVICE_INFO;
     #[allow(clippy::cast_possible_truncation)]
     const FIELDS: &'static [FieldDef] = &[
         field(TIMESTAMP, 4, base::UINT32),
@@ -281,23 +300,15 @@ impl Fixed for DeviceInfo<'_> {
         Some(self.timestamp)
     }
 
-    fn encode(&self, buf: &mut Buf, _: u16) -> Result<(), FieldError> {
-        let name = self.product_name.as_bytes();
-        if name.len() > PRODUCT_NAME_MAX {
-            return Err(FieldError::StringTooLong);
-        }
-        buf.u32(self.timestamp.fit());
-        buf.u8(self.device_index);
-        buf.u16(self.manufacturer.map_or(INVALID_U16, Manufacturer::get));
-        buf.u32(self.serial_number);
-        buf.u16(self.product.unwrap_or(INVALID_U16));
-        buf.u16(self.software_version.unwrap_or(INVALID_U16));
+    fn encode(&self, out: &mut dyn FieldOut, _: u16) {
+        out.u32(self.timestamp.fit());
+        out.u8(self.device_index);
+        out.u16(self.manufacturer.map_or(INVALID_U16, Manufacturer::get));
+        out.u32(self.serial_number);
+        out.u16(self.product.unwrap_or(INVALID_U16));
+        out.u16(self.software_version.unwrap_or(INVALID_U16));
         // An empty name is all NULs, the string's invalid value.
-        buf.put(name);
-        for _ in name.len()..=PRODUCT_NAME_MAX {
-            buf.u8(0);
-        }
-        Ok(())
+        out.str(self.product_name);
     }
 }
 
@@ -341,9 +352,8 @@ impl Event {
     }
 }
 
-impl Fixed for Event {
+impl Message for Event {
     const GLOBAL: u16 = 21;
-    const LOCAL: u8 = local::EVENT;
     const FIELDS: &'static [FieldDef] = &[
         field(TIMESTAMP, 4, base::UINT32),
         field(0, 1, base::ENUM), // event
@@ -354,47 +364,25 @@ impl Fixed for Event {
         Some(self.timestamp)
     }
 
-    fn encode(&self, buf: &mut Buf, _: u16) -> Result<(), FieldError> {
-        buf.u32(self.timestamp.fit());
-        buf.u8(self.event);
-        buf.u8(self.event_type);
-        Ok(())
+    fn encode(&self, out: &mut dyn FieldOut, _: u16) {
+        out.u32(self.timestamp.fit());
+        out.u8(self.event);
+        out.u8(self.event_type);
     }
 }
 
-/// Which fields every `record` carries besides its timestamp, combined with `|`.
-///
-/// ```
-/// use fit_encoder::RecordFields;
-///
-/// let layout = RecordFields::HEART_RATE;
-/// assert!(layout.contains(RecordFields::HEART_RATE));
-/// assert!(!RecordFields::NONE.contains(RecordFields::HEART_RATE));
-/// ```
+/// The fields a record has values for besides its timestamp, one bit each: its layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct RecordFields(u32);
+pub(crate) struct RecordFields(pub(crate) u32);
 
 impl RecordFields {
-    /// No field but the timestamp.
-    pub const NONE: Self = Self(0);
-    /// `heart_rate`, in beats per minute.
-    pub const HEART_RATE: Self = Self(1);
+    pub(crate) const NONE: Self = Self(0);
+    pub(crate) const HEART_RATE: Self = Self(1);
 
-    /// Whether every field of `other` is in `self`.
-    #[must_use]
-    pub const fn contains(self, other: Self) -> bool {
+    pub(crate) const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
 }
-
-impl core::ops::BitOr for RecordFields {
-    type Output = Self;
-
-    fn bitor(self, rhs: Self) -> Self {
-        Self(self.0 | rhs.0)
-    }
-}
-
 /// The record fields after the timestamp, in table order, with their bits.
 const RECORD_FIELDS: [(RecordFields, FieldDef); 1] =
     [(RecordFields::HEART_RATE, field(3, 1, base::UINT8))];
@@ -437,7 +425,7 @@ impl Record {
         self
     }
 
-    /// The fields this record has values for.
+    /// The fields this record has values for, which are its layout.
     pub(crate) fn fields(self) -> RecordFields {
         if self.heart_rate.is_some() {
             RecordFields::HEART_RATE
@@ -446,10 +434,10 @@ impl Record {
         }
     }
 
-    /// Writes `layout`'s fields after the timestamp; fields without a value are invalid.
-    pub(crate) fn encode(self, buf: &mut Buf, layout: RecordFields) {
-        if layout.contains(RecordFields::HEART_RATE) {
-            buf.u8(self.heart_rate.unwrap_or(INVALID_U8));
+    /// Writes the fields after the timestamp, in table order.
+    pub(crate) fn encode(self, out: &mut dyn FieldOut) {
+        if let Some(bpm) = self.heart_rate {
+            out.u8(bpm);
         }
     }
 }
@@ -526,9 +514,8 @@ impl Lap {
     }
 }
 
-impl Fixed for Lap {
+impl Message for Lap {
     const GLOBAL: u16 = 19;
-    const LOCAL: u8 = local::LAP;
     const FIELDS: &'static [FieldDef] = &[
         field(MESSAGE_INDEX, 2, base::UINT16),
         field(TIMESTAMP, 4, base::UINT32),
@@ -547,20 +534,19 @@ impl Fixed for Lap {
         Some(self.span.timestamp)
     }
 
-    fn encode(&self, buf: &mut Buf, index: u16) -> Result<(), FieldError> {
+    fn encode(&self, out: &mut dyn FieldOut, index: u16) {
         let (span, summary) = (&self.span, &self.summary);
-        buf.u16(index);
-        buf.u32(span.timestamp.fit());
-        buf.u8(event::LAP);
-        buf.u8(event::STOP);
-        buf.u32(span.start_time.fit());
-        buf.u32(span.total_elapsed_ms);
-        buf.u32(span.total_timer_ms);
-        buf.u8(summary.avg_heart_rate.unwrap_or(INVALID_U8));
-        buf.u8(summary.max_heart_rate.unwrap_or(INVALID_U8));
-        buf.u8(summary.sport.map_or(INVALID_U8, Sport::value));
-        buf.u8(summary.sub_sport.map_or(INVALID_U8, SubSport::value));
-        Ok(())
+        out.u16(index);
+        out.u32(span.timestamp.fit());
+        out.u8(event::LAP);
+        out.u8(event::STOP);
+        out.u32(span.start_time.fit());
+        out.u32(span.total_elapsed_ms);
+        out.u32(span.total_timer_ms);
+        out.u8(summary.avg_heart_rate.unwrap_or(INVALID_U8));
+        out.u8(summary.max_heart_rate.unwrap_or(INVALID_U8));
+        out.u8(summary.sport.map_or(INVALID_U8, Sport::value));
+        out.u8(summary.sub_sport.map_or(INVALID_U8, SubSport::value));
     }
 }
 
@@ -629,9 +615,8 @@ impl Session {
     }
 }
 
-impl Fixed for Session {
+impl Message for Session {
     const GLOBAL: u16 = 18;
-    const LOCAL: u8 = local::SESSION;
     const FIELDS: &'static [FieldDef] = &[
         field(MESSAGE_INDEX, 2, base::UINT16),
         field(TIMESTAMP, 4, base::UINT32),
@@ -652,22 +637,21 @@ impl Fixed for Session {
         Some(self.span.timestamp)
     }
 
-    fn encode(&self, buf: &mut Buf, index: u16) -> Result<(), FieldError> {
+    fn encode(&self, out: &mut dyn FieldOut, index: u16) {
         let (span, summary) = (&self.span, &self.summary);
-        buf.u16(index);
-        buf.u32(span.timestamp.fit());
-        buf.u8(event::SESSION);
-        buf.u8(event::STOP);
-        buf.u32(span.start_time.fit());
-        buf.u8(summary.sport.map_or(INVALID_U8, Sport::value));
-        buf.u8(summary.sub_sport.map_or(INVALID_U8, SubSport::value));
-        buf.u32(span.total_elapsed_ms);
-        buf.u32(span.total_timer_ms);
-        buf.u8(summary.avg_heart_rate.unwrap_or(INVALID_U8));
-        buf.u8(summary.max_heart_rate.unwrap_or(INVALID_U8));
-        buf.u16(self.first_lap_index);
-        buf.u16(self.num_laps);
-        Ok(())
+        out.u16(index);
+        out.u32(span.timestamp.fit());
+        out.u8(event::SESSION);
+        out.u8(event::STOP);
+        out.u32(span.start_time.fit());
+        out.u8(summary.sport.map_or(INVALID_U8, Sport::value));
+        out.u8(summary.sub_sport.map_or(INVALID_U8, SubSport::value));
+        out.u32(span.total_elapsed_ms);
+        out.u32(span.total_timer_ms);
+        out.u8(summary.avg_heart_rate.unwrap_or(INVALID_U8));
+        out.u8(summary.max_heart_rate.unwrap_or(INVALID_U8));
+        out.u16(self.first_lap_index);
+        out.u16(self.num_laps);
     }
 }
 
@@ -717,9 +701,8 @@ impl Activity {
     }
 }
 
-impl Fixed for Activity {
+impl Message for Activity {
     const GLOBAL: u16 = 34;
-    const LOCAL: u8 = local::ACTIVITY;
     const FIELDS: &'static [FieldDef] = &[
         field(TIMESTAMP, 4, base::UINT32),
         field(0, 4, base::UINT32), // total_timer_time, scale 1000
@@ -734,16 +717,15 @@ impl Fixed for Activity {
         Some(self.timestamp)
     }
 
-    fn encode(&self, buf: &mut Buf, _: u16) -> Result<(), FieldError> {
+    fn encode(&self, out: &mut dyn FieldOut, _: u16) {
         const MANUAL: u8 = 0;
-        buf.u32(self.timestamp.fit());
-        buf.u32(self.total_timer_ms);
-        buf.u16(self.num_sessions);
-        buf.u8(MANUAL);
-        buf.u8(event::ACTIVITY);
-        buf.u8(event::STOP);
-        buf.u32(self.local_timestamp());
-        Ok(())
+        out.u32(self.timestamp.fit());
+        out.u32(self.total_timer_ms);
+        out.u16(self.num_sessions);
+        out.u8(MANUAL);
+        out.u8(event::ACTIVITY);
+        out.u8(event::STOP);
+        out.u32(self.local_timestamp());
     }
 }
 
@@ -753,12 +735,43 @@ mod tests {
     use crate::types::{FileType, Manufacturer, Sport, SubSport, Timestamp};
     use std::vec;
 
-    fn bytes<M: Fixed>(msg: &M, index: u16) -> std::vec::Vec<u8> {
-        let mut buf = Buf::new();
-        msg.encode(&mut buf, index).unwrap();
-        let out = buf.as_slice().to_vec();
-        assert_eq!(out.len(), data_len(M::FIELDS), "{} bytes against its table", M::GLOBAL);
-        out
+    struct VecPut(std::vec::Vec<u8>);
+
+    impl Put for VecPut {
+        fn put(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
+        }
+    }
+
+    /// Counts the values a message gives, so a table and its `encode` cannot drift apart.
+    struct Count(usize);
+
+    impl FieldOut for Count {
+        fn u8(&mut self, _: u8) {
+            self.0 += 1;
+        }
+        fn u16(&mut self, _: u16) {
+            self.0 += 1;
+        }
+        fn u32(&mut self, _: u32) {
+            self.0 += 1;
+        }
+        fn str(&mut self, _: &str) {
+            self.0 += 1;
+        }
+    }
+
+    fn bytes<M: Message>(msg: &M, index: u16) -> std::vec::Vec<u8> {
+        let mut count = Count(0);
+        msg.encode(&mut count, index);
+        assert_eq!(count.0, M::FIELDS.len(), "{}: a value per field", M::GLOBAL);
+        let mut out = VecPut(vec![]);
+        let mut fields = Fields::new(M::FIELDS.iter().copied(), Some(&mut out));
+        msg.encode(&mut fields, index);
+        assert!(!fields.too_long());
+        fields.finish();
+        assert_eq!(u32::try_from(out.0.len()).unwrap(), data_len(M::FIELDS.iter().copied()));
+        out.0
     }
 
     const T: Timestamp = Timestamp::from_fit(0x1122_3344);
@@ -804,10 +817,10 @@ mod tests {
         assert_eq!(longest.len(), PRODUCT_NAME_MAX);
         let out = bytes(&DeviceInfo::new(T).product_name(longest), 0);
         assert_eq!(out.last(), Some(&0));
-        let mut buf = Buf::new();
         let long = DeviceInfo::new(T).product_name("0123456789abcdefghij");
-        assert_eq!(long.encode(&mut buf, 0), Err(FieldError::StringTooLong));
-        assert_eq!(buf.as_slice(), [0u8; 0]);
+        let mut fields = Fields::new(DeviceInfo::FIELDS.iter().copied(), None);
+        long.encode(&mut fields, 0);
+        assert!(fields.too_long());
     }
 
     #[test]
@@ -883,45 +896,52 @@ mod tests {
 
     #[test]
     fn record_layouts() {
-        let r = Record::new(T).heart_rate(99);
-        assert_eq!(r.fields(), RecordFields::HEART_RATE);
+        assert_eq!(Record::new(T).heart_rate(99).fields(), RecordFields::HEART_RATE);
         assert_eq!(Record::new(T).fields(), RecordFields::NONE);
-        let mut buf = Buf::new();
-        r.encode(&mut buf, RecordFields::HEART_RATE);
-        Record::new(T).encode(&mut buf, RecordFields::HEART_RATE);
-        r.encode(&mut buf, RecordFields::NONE);
-        assert_eq!(buf.as_slice(), [99, 0xFF]);
         assert_eq!(record_fields(RecordFields::NONE).count(), 0);
         assert_eq!(
-            record_fields(RecordFields::HEART_RATE | RecordFields::NONE)
-                .collect::<std::vec::Vec<_>>(),
+            record_fields(RecordFields::HEART_RATE).collect::<std::vec::Vec<_>>(),
             [field(3, 1, base::UINT8)]
         );
-        assert_eq!(RecordFields::HEART_RATE | RecordFields::HEART_RATE, RecordFields::HEART_RATE);
         assert!(!RecordFields::NONE.contains(RecordFields::HEART_RATE));
         assert!(RecordFields::HEART_RATE.contains(RecordFields::NONE));
     }
 
     #[test]
-    fn buf_drops_what_does_not_fit() {
-        let mut buf = Buf::new();
-        buf.put(&[1; MAX_DATA]);
-        buf.u8(2);
-        assert_eq!(buf.as_slice(), [1; MAX_DATA]);
+    fn values_fill_their_fields_exactly() {
+        let defs = [
+            field(0, 2, base::UINT16),
+            field(1, 1, base::UINT8),
+            field(2, 3, base::STRING),
+            field(3, 4, base::UINT32Z),
+            field(4, 2, base::UINT16),
+        ];
+        let mut out = VecPut(vec![]);
+        let mut fields = Fields::new(defs.into_iter(), Some(&mut out));
+        // Too short, too long, a string, then two left unwritten.
+        fields.u8(7);
+        fields.u32(0x0403_0201);
+        fields.str("ab");
+        fields.finish();
+        assert_eq!(out.0, [7, 0xFF, 0x01, b'a', b'b', 0, 0, 0, 0, 0, 0xFF, 0xFF]);
+
+        let mut out = VecPut(vec![]);
+        let mut fields = Fields::new([field(0, 1, base::UINT8)].into_iter(), Some(&mut out));
+        fields.u8(1);
+        fields.u8(2);
+        fields.str("x");
+        fields.finish();
+        assert_eq!(out.0, [1], "values past the table are dropped");
     }
 
     #[test]
-    fn messages_fit_the_buffer() {
-        for table in [
-            FileId::FIELDS,
-            DeviceInfo::FIELDS,
-            Event::FIELDS,
-            Lap::FIELDS,
-            Session::FIELDS,
-            Activity::FIELDS,
-        ] {
-            assert!(data_len(table) < MAX_DATA);
-            assert!(6 + 3 * table.len() <= MAX_DATA);
-        }
+    fn strings_need_room_for_their_nul() {
+        let defs = [field(0, 3, base::STRING)];
+        let mut fields = Fields::new(defs.into_iter(), None);
+        fields.str("abc");
+        assert!(fields.too_long());
+        let mut fields = Fields::new(defs.into_iter(), None);
+        fields.str("ab");
+        assert!(!fields.too_long());
     }
 }

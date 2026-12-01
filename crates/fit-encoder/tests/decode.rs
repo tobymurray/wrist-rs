@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use fit_encoder::{
-    file_size, Activity, DeviceInfo, Encoder, Event, FileId, FileType, Lap, Manufacturer, Options,
-    Record, Session, Sink, Sport, SubSport, Timestamp,
+    Activity, DeviceInfo, Event, FileId, FileType, Lap, Manufacturer, Options, Record, Session,
+    Sink, Sport, SubSport, Timestamp, Writer,
 };
 use fitparser::{FitDataRecord, Value};
 use proptest::prelude::*;
@@ -36,7 +36,7 @@ enum Msg {
     Activity(Activity),
 }
 
-fn emit<S: Sink>(enc: &mut Encoder<S>, msgs: &[Msg]) -> Result<(), fit_encoder::Error<S::Error>> {
+fn emit(enc: &mut Writer<'_>, msgs: &[Msg]) -> Result<(), fit_encoder::Error> {
     for m in msgs {
         match m {
             Msg::FileId(m) => enc.file_id(m),
@@ -51,16 +51,11 @@ fn emit<S: Sink>(enc: &mut Encoder<S>, msgs: &[Msg]) -> Result<(), fit_encoder::
     Ok(())
 }
 
-/// Sizes the messages, writes them, and checks the size held.
+/// Writes the messages, and checks the size held.
 fn encode(options: Options, msgs: &[Msg]) -> Vec<u8> {
-    let mut sizer = Encoder::sizer(options);
-    emit(&mut sizer, msgs).unwrap();
-    let size = sizer.data_size();
-    let mut enc = Encoder::new(VecSink::default(), options, size).unwrap();
-    emit(&mut enc, msgs).unwrap();
-    assert_eq!(enc.data_size(), size);
-    let out = enc.finish().unwrap().0;
-    assert_eq!(out.len(), file_size(size).unwrap() as usize, "the sizer's size is the file's");
+    let size = fit_encoder::size(options, |w| emit(w, msgs)).unwrap();
+    let out = fit_encoder::write(VecSink::default(), options, |w| emit(w, msgs)).unwrap().0;
+    assert_eq!(out.len(), size as usize, "the sized length is the file's");
     out
 }
 
@@ -542,9 +537,13 @@ fn sport_numbers() {
     assert_eq!((rs[n + 1].sport.0, rs[n + 1].avg_heart_rate), (0xFF, 0xFF));
 }
 
-/// A random sequence of records and events, with any gaps, compressed or not.
-fn timeline() -> impl Strategy<Value = (bool, Vec<(u32, bool, u8)>)> {
-    (any::<bool>(), prop::collection::vec((0u32..100, any::<bool>(), 30u8..230), 1..200))
+/// A random sequence of records, with or without heart rate, and events, with any gaps,
+/// compressed or not.
+fn timeline() -> impl Strategy<Value = (bool, Vec<(u32, bool, Option<u8>)>)> {
+    (
+        any::<bool>(),
+        prop::collection::vec((0u32..100, any::<bool>(), prop::option::of(30u8..230)), 1..200),
+    )
 }
 
 proptest! {
@@ -559,21 +558,25 @@ proptest! {
             if is_event {
                 msgs.push(Msg::Event(Event::timer_start(at(t))));
             } else {
-                msgs.push(Msg::Record(Record::new(at(t)).heart_rate(bpm)));
+                let r = Record::new(at(t));
+                msgs.push(Msg::Record(bpm.map_or(r, |b| r.heart_rate(b))));
                 records.push((START_UNIX + i64::from(t), bpm));
             }
         }
         let bytes = encode(Options::new().compressed_timestamps(compressed), &msgs);
         let recs = fitparser::from_bytes(&bytes).unwrap();
-        let got: Vec<(i64, u8)> = of_kind(&recs, "record")
+        let got: Vec<(i64, Option<u8>)> = of_kind(&recs, "record")
             .iter()
-            .map(|r| (time(&r["timestamp"]), u8::try_from(uint(&r["heart_rate"])).unwrap()))
+            .map(|r| (time(&r["timestamp"]), r.get("heart_rate").map(|v| u8::try_from(uint(v)).unwrap())))
             .collect();
         prop_assert_eq!(&got, &records);
         let fit = rustyfit::Decoder::new().decode(&bytes[..]).unwrap().unwrap();
-        let got: Vec<(i64, u8)> = fit.messages.iter().filter(|m| m.num.0 == 20)
+        let got: Vec<(i64, Option<u8>)> = fit.messages.iter().filter(|m| m.num.0 == 20)
             .map(mesgdef::Record::from)
-            .map(|r| (i64::from(r.timestamp.0) + fit_encoder::FIT_EPOCH_UNIX, r.heart_rate))
+            .map(|r| {
+                let hr = (r.heart_rate != u8::MAX).then_some(r.heart_rate);
+                (i64::from(r.timestamp.0) + fit_encoder::FIT_EPOCH_UNIX, hr)
+            })
             .collect();
         prop_assert_eq!(&got, &records);
     }

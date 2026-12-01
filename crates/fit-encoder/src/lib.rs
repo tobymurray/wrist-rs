@@ -5,11 +5,9 @@
 //! the messages of an activity file: [`FileId`], [`DeviceInfo`], [`Event`], [`Record`],
 //! [`Lap`], [`Session`] and [`Activity`]. It does not read FIT files.
 //!
-//! The [`Encoder`] writes forward only: the header first, then each message, then the CRC. The
-//! header holds the length of what follows, so a file is written twice: once to
-//! [`Encoder::sizer`] for its length, then to the real [`Sink`]. Every message has a fixed
-//! layout, so the first pass needs the same messages, and with compressed timestamps the same
-//! timestamps.
+//! [`write()`] writes forward only: the header first, then each message, then the CRC. The header
+//! holds the length of what follows, so the source describing the file runs twice, once to size
+//! it and once to write it.
 //!
 //! This is an independent implementation from Garmin's public FIT protocol documentation and
 //! the message and field numbers that FIT decoders share; it contains nothing from the FIT SDK.
@@ -40,10 +38,6 @@ mod messages;
 mod types;
 
 pub use crc::Crc;
-pub use encoder::{
-    file_size, Encoder, Error, FnSink, Full, Options, Sink, Sizer, SliceSink, CRC_SIZE, HEADER_SIZE,
-};
-pub use messages::{
-    Activity, DeviceInfo, Event, FileId, Lap, Record, RecordFields, Session, PRODUCT_NAME_MAX,
-};
+pub use encoder::{size, write, Error, FnSink, Full, Options, Sink, SliceSink, WriteError, Writer};
+pub use messages::{Activity, DeviceInfo, Event, FileId, Lap, Record, Session, PRODUCT_NAME_MAX};
 pub use types::{FileType, Manufacturer, Sport, SubSport, Timestamp, FIT_EPOCH_UNIX};

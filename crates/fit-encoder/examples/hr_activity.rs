@@ -11,8 +11,8 @@ use std::io::{self, BufWriter, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fit_encoder::{
-    Activity, DeviceInfo, Encoder, Error, Event, FileId, FileType, Lap, Manufacturer, Options,
-    Record, Session, Sink, Sport, SubSport, Timestamp,
+    Activity, DeviceInfo, Error, Event, FileId, FileType, Lap, Manufacturer, Options, Record,
+    Session, Sink, Sport, SubSport, Timestamp, Writer,
 };
 
 struct Io<W>(W);
@@ -36,7 +36,7 @@ fn heart_rate(t: u32) -> u8 {
     u8::try_from(bpm + t % 3).unwrap_or(u8::MAX - 1)
 }
 
-fn activity<S: Sink>(enc: &mut Encoder<S>, start: Timestamp) -> Result<(), Error<S::Error>> {
+fn activity(enc: &mut Writer<'_>, start: Timestamp) -> Result<(), Error> {
     let at = |s: u32| start.checked_add(s).expect("in range");
     let end = at(SECONDS);
     enc.file_id(
@@ -73,12 +73,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let start = Timestamp::from_unix(i64::try_from(now)? - i64::from(SECONDS)).ok_or("time")?;
     let options = Options::new();
 
-    let mut sizer = Encoder::sizer(options);
-    activity(&mut sizer, start)?;
-    let mut enc =
-        Encoder::new(Io(BufWriter::new(File::create(&path)?)), options, sizer.data_size())?;
-    activity(&mut enc, start)?;
-    enc.finish()?.0.flush()?;
-    println!("{path}: {} bytes", fit_encoder::file_size(sizer.data_size()).ok_or("size")?);
+    let file = Io(BufWriter::new(File::create(&path)?));
+    let mut file = fit_encoder::write(file, options, |w| activity(w, start))?;
+    file.0.flush()?;
+    println!("{path}: {} bytes", fit_encoder::size(options, |w| activity(w, start))?);
     Ok(())
 }
