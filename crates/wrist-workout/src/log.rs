@@ -8,7 +8,7 @@ use crate::format::{
     Channels, Entry, Header, Marker, FIRST_ENTRY, HEADER_QUAD, LAST_ENTRY, NO_READING, PAYLOAD,
     RETIRE_QUAD, TAG_PERIOD,
 };
-use crate::read::{self, page_state, Ending, PageState, Recovery, Summary};
+use crate::read::{self, page_state, Ending, Loc, PageState, Recovery, Summary};
 
 /// Programs that may fail in a row before the log gives up on a call; each failure moves past
 /// its quad-word.
@@ -110,7 +110,8 @@ pub struct Log<F: Flash> {
 impl<F: Flash> Log<F> {
     /// Opens the log at boot: reads the ring and closes an activity a reset left open, at its
     /// last sample, taking the next page for it if the head is full and that page does not
-    /// hold the activity's start. Returns what recovery found.
+    /// hold the activity's start. Returns what recovery found, with the close where it was
+    /// programmed, if it was.
     ///
     /// # Errors
     ///
@@ -121,7 +122,7 @@ impl<F: Flash> Log<F> {
         if n == 0 {
             return Err(Error::NoPages);
         }
-        let recovery = read::recover(&mut f);
+        let mut recovery = read::recover(&mut f);
         let head = recovery.next.zip(recovery.head_seq).map(|(at, seq)| (at.page, seq));
         let pos = recovery.next.map_or(FIRST_ENTRY, |at| at.quad);
         let mut log = Self { f, n, head, pos, next_id: recovery.next_id, rec: None };
@@ -131,7 +132,12 @@ impl<F: Flash> Log<F> {
             log.rec = Some(Recording::guard(open.header.id, open.at.page));
             let closed = Entry::Marker { marker: Marker::Closed, elapsed: open.duration };
             // Failing leaves it reading as ending at its last sample all the same.
-            let _ = log.place(closed, false);
+            recovery.close = match (log.place(closed, false), log.head) {
+                (Ok(()), Some((page, _))) => {
+                    Some((Loc { page, quad: log.pos.saturating_sub(1) }, closed.encode()))
+                }
+                _ => None,
+            };
             log.rec = None;
         }
         Ok((log, recovery))

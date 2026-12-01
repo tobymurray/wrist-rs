@@ -526,8 +526,10 @@ pub struct Recovery {
     /// The newest activity, as it reads before recovery.
     pub last: Option<Summary>,
     /// The quad-word to program, and where, to close the newest activity at its last sample:
-    /// only for one left [`Ending::Open`] by a reset, with room left in the head page. Without
-    /// room it reads as ending there anyway, and the next activity's header cuts it off.
+    /// only for one left [`Ending::Open`] by a reset. From [`recover`], its place in the head
+    /// page, or `None` if the head is full; from [`crate::Log::mount`], where it was
+    /// programmed, which may be a new page, or `None` if it was not. Unclosed, the activity
+    /// reads as ending at its last sample all the same.
     pub close: Option<(Loc, [u8; QUAD])>,
     /// The number the next activity takes.
     pub next_id: u32,

@@ -719,3 +719,24 @@ fn numbers_are_not_reused_after_a_reset_mid_start() {
     let mut log = mount(f);
     assert_eq!(log.start(START), Ok(2));
 }
+
+/// Recovery with the head page full: the close goes on the next page, and mount says where.
+#[test]
+fn mount_reports_where_it_closed() {
+    let mut log = mount(FakeFlash::new(3, 1));
+    log.start(START).unwrap();
+    // The header and 509 full quad-words fill page 0.
+    for t in 0..509 * 13 {
+        log.heart_rate(t, Some(90)).unwrap();
+    }
+    let f = log.into_inner();
+    let (_, before) = Log::mount(f.clone()).unwrap();
+    let mut pure = f.clone();
+    assert_eq!(read::recover(&mut pure).close, None, "no room in the head");
+    assert_eq!(before.close.map(|(at, _)| (at.page, at.quad)), Some((1, 1)));
+    let (mut log, again) = Log::mount(f).unwrap();
+    assert_eq!(again.close.map(|(at, _)| at.page), Some(1));
+    assert_eq!(list(&mut log)[0].ending, Ending::ClosedAfterReset);
+    let (_, third) = Log::mount(log.into_inner()).unwrap();
+    assert_eq!(third.close, None, "closed already");
+}

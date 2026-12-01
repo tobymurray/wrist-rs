@@ -150,7 +150,8 @@ fn emit<F: Flash>(
     found.map(|_| ()).ok_or(RenderError::NotFound)
 }
 
-/// The FIT file's length for activity `id`, to announce before sending it.
+/// The FIT file's length for activity `id`, to announce before sending it. An activity being
+/// recorded grows between this and [`write_fit`]; [`Sink::begin`] has the length written.
 ///
 /// # Errors
 ///
