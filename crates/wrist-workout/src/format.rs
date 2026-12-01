@@ -25,8 +25,8 @@ pub(crate) const HEADER_QUAD: u16 = 0;
 /// Entries fill the quad-words from here to [`LAST_ENTRY`].
 pub(crate) const FIRST_ENTRY: u16 = 1;
 pub(crate) const LAST_ENTRY: u16 = 510;
-/// Quad-word 511 of the head: before the page after it is erased, the sequence number it is
-/// losing, so a reset during the erase cannot bring any of that page back.
+/// In the head, programmed (in whole or part) before the page after it is erased, so a reset
+/// during the erase cannot bring any of that page back.
 pub(crate) const RETIRE_QUAD: u16 = 511;
 /// Entries a page holds.
 pub const ENTRIES_PER_PAGE: u16 = LAST_ENTRY - FIRST_ENTRY + 1;
@@ -143,9 +143,8 @@ pub enum Marker {
 pub enum Entry {
     /// A page's header: where it falls in the ring, and the activity it continues.
     Page { seq: u32, continuing: Option<u32> },
-    /// In the head: the page after it, at `seq`, is being erased; no page at `seq` or before
-    /// is read.
-    Retire { seq: u32 },
+    /// In the head: the page after it is being erased, and is not read.
+    Retire,
     /// An activity starts.
     Activity(Header),
     /// `count` seconds of samples, one frame after another, fewer than fill a quad-word: written
@@ -219,10 +218,7 @@ impl Entry {
                 put_u32(&mut p, 9, continuing.unwrap_or(NONE_U32));
                 KIND_PAGE
             }
-            Self::Retire { seq } => {
-                put_u32(&mut p, 0, seq);
-                KIND_RETIRE
-            }
+            Self::Retire => KIND_RETIRE,
             Self::Activity(h) => {
                 put_u32(&mut p, 0, h.id);
                 put_u32(&mut p, 4, h.start_utc);
@@ -286,7 +282,7 @@ impl Quad {
                 let continuing = Some(u32_at(&p, 9)).filter(|&c| c != NONE_U32);
                 Self::Entry(Entry::Page { seq: u32_at(&p, 5), continuing })
             }
-            KIND_RETIRE => Self::Entry(Entry::Retire { seq: u32_at(&p, 0) }),
+            KIND_RETIRE => Self::Entry(Entry::Retire),
             KIND_ACTIVITY => Self::Entry(Entry::Activity(Header {
                 id: u32_at(&p, 0),
                 start_utc: u32_at(&p, 4),
@@ -330,7 +326,7 @@ mod tests {
         [
             Entry::Page { seq: 3, continuing: Some(7) },
             Entry::Page { seq: u32::MAX - 1, continuing: None },
-            Entry::Retire { seq: 41 },
+            Entry::Retire,
             Entry::Activity(header),
             Entry::Activity(Header { zone_quarters: None, ..header }),
             Entry::Samples { count: 13, bytes: [0xFF; PAYLOAD] },

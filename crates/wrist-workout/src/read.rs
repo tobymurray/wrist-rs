@@ -44,8 +44,9 @@ pub(crate) fn page_state<F: Flash>(f: &mut F, page: u16) -> PageState {
 pub(crate) struct Ring {
     pub n: u16,
     pub head: Option<(u16, u32)>,
-    /// Pages at this sequence number or before are retired, whatever they still hold.
-    pub retired: Option<u32>,
+    /// The head's retire mark is not erased: the page after the head, the oldest, was being
+    /// erased and is not read, whatever it still holds.
+    pub retired: bool,
     /// The highest activity a page header continues: a number in use even when its header
     /// has gone.
     pub continued: Option<u32>,
@@ -62,11 +63,8 @@ impl Ring {
                 continued = continued.max(continuing);
             }
         }
-        let retired = newest.and_then(|(_, page)| match read_quad(f, page, RETIRE_QUAD) {
-            Quad::Entry(Entry::Retire { seq }) => Some(seq),
-            _ => None,
-        });
         let head = newest.map(|(seq, page)| (page, seq));
+        let retired = head.is_some_and(|(page, _)| f.read(page, RETIRE_QUAD) != Ok([0xFF; QUAD]));
         Self { n, head, retired, continued }
     }
 
@@ -125,7 +123,7 @@ pub(crate) fn walk_ring<F: Flash>(
                 let expected = head_seq.checked_sub(u32::from(ring.n.saturating_sub(k)));
                 let item = match page_state(f, page) {
                     PageState::Valid { seq, continuing }
-                        if Some(seq) == expected && ring.retired < Some(seq) =>
+                        if Some(seq) == expected && !(k == 1 && ring.retired) =>
                     {
                         Item::Page { continuing }
                     }
@@ -143,7 +141,7 @@ pub(crate) fn walk_ring<F: Flash>(
         while quad <= LAST_ENTRY {
             let item = match read_quad(f, page, quad) {
                 Quad::Erased => None,
-                Quad::Entry(Entry::Page { .. } | Entry::Retire { .. })
+                Quad::Entry(Entry::Page { .. } | Entry::Retire)
                 | Quad::Invalid
                 | Quad::Foreign { .. } => Some(Item::Bad),
                 Quad::Entry(e) => Some(Item::Entry(Loc { page, quad }, e)),
@@ -332,7 +330,7 @@ impl Decoder {
                 self.clock = self.clock.saturating_add(i64::from(delta));
                 emit(Event::ClockStep { elapsed: t, delta })?;
             }
-            Entry::Activity(_) | Entry::Page { .. } | Entry::Retire { .. } => {
+            Entry::Activity(_) | Entry::Page { .. } | Entry::Retire => {
                 self.damaged = self.damaged.saturating_add(1);
             }
         }
@@ -542,7 +540,8 @@ pub struct Recovery {
 
 /// The number after `last`, or 1 for none. `u32::MAX` is never one: a page header uses it for
 /// none.
-pub(crate) fn next_id(last: Option<u32>) -> u32 {
+#[must_use]
+pub fn next_id(last: Option<u32>) -> u32 {
     last.map_or(1, |m| m.saturating_add(1).min(u32::MAX - 1))
 }
 

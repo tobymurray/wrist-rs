@@ -16,8 +16,9 @@
 //! - **Page header** (quad-word 0): magic `WKLG`, [`format::FORMAT_VERSION`], the page's
 //!   sequence number in the ring, and the activity it continues. A page of another version is
 //!   not read and is erased when the ring next needs it.
-//! - **Retire mark** (quad-word 511 of the head): before the page after the head is erased,
-//!   its sequence number, so a reset mid-erase brings back nothing of what that page held.
+//! - **Retire mark** (the head's last quad-word): programmed before the page after the head is
+//!   erased, so a reset mid-erase brings back nothing of what that page held. The log therefore
+//!   needs two pages or more.
 //! - **Entries** (every quad-word between), each kind one of:
 //!   - an activity's header: its number, start (Unix seconds), FIT sport and sub-sport, its
 //!     [`Channels`], and the zone offset in quarter hours if known. Its kind is its format:

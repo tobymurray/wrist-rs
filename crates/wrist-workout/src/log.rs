@@ -6,7 +6,7 @@ use fit_encoder::SubSport;
 use crate::flash::Flash;
 use crate::format::{
     Channels, Entry, Header, Marker, FIRST_ENTRY, HEADER_QUAD, LAST_ENTRY, NO_READING, PAYLOAD,
-    RETIRE_QUAD, TAG_PERIOD,
+    QUAD, RETIRE_QUAD, TAG_PERIOD,
 };
 use crate::read::{self, page_state, Ending, Loc, PageState, Recovery, Summary};
 
@@ -19,8 +19,9 @@ const TRIES: u8 = 3;
 pub enum Error<E> {
     /// The flash failed, [`TRIES`] times in a row for a program.
     Flash(E),
-    /// The region has no pages.
-    NoPages,
+    /// The region has fewer than two pages: the page being erased needs another to hold its
+    /// retire mark.
+    TooFewPages,
     /// No room: the activity fills every page. Stop it; the stop always fits.
     Full,
     /// No activity is being recorded.
@@ -115,12 +116,12 @@ impl<F: Flash> Log<F> {
     ///
     /// # Errors
     ///
-    /// [`Error::NoPages`] for an empty region. A failed close is not an error: the activity
+    /// [`Error::TooFewPages`] for a region of fewer than two pages. A failed close is not an error: the activity
     /// still reads as ending at its last sample.
     pub fn mount(mut f: F) -> Result<(Self, Recovery), Error<F::Error>> {
         let n = f.pages();
-        if n == 0 {
-            return Err(Error::NoPages);
+        if n < 2 {
+            return Err(Error::TooFewPages);
         }
         let mut recovery = read::recover(&mut f);
         let head = recovery.next.zip(recovery.head_seq).map(|(at, seq)| (at.page, seq));
@@ -220,10 +221,6 @@ impl<F: Flash> Log<F> {
             channels: start.channels,
             zone_quarters: start.zone_quarters,
         };
-        if self.n == 1 && self.head.is_some() && self.pos.saturating_add(2) > LAST_ENTRY {
-            // A header this near the end of the only page would leave its stop no room.
-            self.advance()?;
-        }
         self.place(Entry::Activity(header), true)?;
         let first_page = self.head.map_or(0, |(p, _)| p);
         self.next_id = read::next_id(Some(id));
@@ -329,7 +326,7 @@ impl<F: Flash> Log<F> {
 
     /// Flushes, then programs `marker` at `elapsed`.
     fn marker(&mut self, marker: Marker, elapsed: u32) -> Result<(), Error<F::Error>> {
-        self.timed(Entry::Marker { marker, elapsed }, elapsed, marker != Marker::Stop)
+        self.timed(Entry::Marker { marker, elapsed }, elapsed, true)
     }
 
     fn timed(&mut self, entry: Entry, elapsed: u32, reserve: bool) -> Result<(), Error<F::Error>> {
@@ -479,11 +476,13 @@ impl<F: Flash> Log<F> {
         }
         let next = self.head.map_or(0, |(p, _)| next_page(p, self.n));
         let seq = self.head.map_or(1, |(_, s)| s.saturating_add(1));
-        if let (Some((head, _)), PageState::Valid { seq: old, .. }) =
+        if let (Some((head, _)), PageState::Valid { .. }) =
             (self.head, page_state(&mut self.f, next))
         {
-            // Programmed already by an erase a reset cut short, of this same page.
-            let _ = self.f.program(head, RETIRE_QUAD, &Entry::Retire { seq: old }.encode());
+            // Programmed already by an erase a reset cut short, unless it reads erased.
+            if self.f.read(head, RETIRE_QUAD) == Ok([0xFF; QUAD]) {
+                let _ = self.f.program(head, RETIRE_QUAD, &Entry::Retire.encode());
+            }
         }
         // Even a page that reads blank: a program a reset cut short can read as erased and
         // still refuse another.

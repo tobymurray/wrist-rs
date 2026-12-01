@@ -322,3 +322,25 @@ proptest! {
         rustyfit::Decoder::new().decode(&bytes[..]).unwrap().unwrap();
     }
 }
+
+#[test]
+fn unknown_channels_are_not_rendered() {
+    use wrist_workout::format::Entry;
+    let mut f = FakeFlash::new(2, 1);
+    let header = wrist_workout::Header {
+        id: 1,
+        start_utc: START_UTC,
+        sport: 4,
+        sub_sport: 26,
+        channels: Channels::from_bits(2),
+        zone_quarters: None,
+    };
+    *f.raw(0, 0).unwrap() = Entry::Page { seq: 1, continuing: None }.encode();
+    *f.raw(0, 1).unwrap() = Entry::Activity(header).encode();
+    *f.raw(0, 2).unwrap() = Entry::Samples { count: 4, bytes: [1; 13] }.encode();
+    let mut log = Log::mount(f).unwrap().0;
+    let s = log.find(1).unwrap();
+    assert!(!s.readable());
+    assert_eq!(s.duration, 4, "its seconds still count");
+    assert_eq!(fit_size(log.flash(), 1, &FitOptions::new(CREATOR)), Err(RenderError::Unreadable));
+}

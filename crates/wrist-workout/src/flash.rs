@@ -15,7 +15,7 @@ pub trait Flash {
     /// Why a program or erase failed.
     type Error;
 
-    /// How many pages the log owns. The log works with one, and rotates with two or more.
+    /// How many pages the log owns: two or more.
     fn pages(&self) -> u16;
 
     /// Reads quad-word `quad` of `page`.

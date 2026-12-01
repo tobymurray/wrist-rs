@@ -102,6 +102,17 @@ impl FakeFlash {
         self.pages.get_mut(usize::from(page))?.data.get_mut(usize::from(quad))
     }
 
+    /// Counts the quad-word as programmed, so programming it fails.
+    pub fn mark_programmed(&mut self, page: u16, quad: u16) {
+        if let Some(p) = self
+            .pages
+            .get_mut(usize::from(page))
+            .and_then(|p| p.programmed.get_mut(usize::from(quad)))
+        {
+            *p = true;
+        }
+    }
+
     /// Makes the quad-word's reads fail, as an ECC error.
     pub fn make_unreadable(&mut self, page: u16, quad: u16) {
         if let Some(u) = self

@@ -7,7 +7,7 @@ use std::convert::Infallible;
 
 use proptest::prelude::*;
 use wrist_workout::fake::{FakeError, FakeFlash, Tear};
-use wrist_workout::format::{Quad, ENTRIES_PER_PAGE, QUAD};
+use wrist_workout::format::{Entry, Marker, Quad, ENTRIES_PER_PAGE, QUAD};
 use wrist_workout::read::{self, Event};
 use wrist_workout::{Channels, Ending, Error, Header, Log, Start, Summary, NO_READING};
 
@@ -299,6 +299,7 @@ fn the_ring_drops_the_oldest_activities_and_never_the_one_recording() {
             Ok(()) => t += 1,
             Err(e) => break e,
         }
+        assert!(t < 30_000, "never full");
     };
     assert_eq!(err, Error::Full);
     assert_eq!(log.heart_rate(t + 1, Some(140)), Err(Error::Full));
@@ -316,19 +317,9 @@ fn the_ring_drops_the_oldest_activities_and_never_the_one_recording() {
 }
 
 #[test]
-fn one_page_records_and_stops_when_full() {
-    let mut log = mount(FakeFlash::new(1, 1));
-    workout(&mut log, 100);
-    log.start(START).unwrap();
-    let mut t = 0;
-    while log.heart_rate(t, Some(1)).is_ok() {
-        t += 1;
-    }
-    log.stop(t).unwrap();
-    let all = list(&mut log);
-    assert_eq!(all.len(), 2, "the page was never left, so the first stays");
-    assert_eq!(all[1].ending, Ending::Stopped);
-    assert_eq!(all[1].duration, t);
+fn one_page_is_refused() {
+    assert_eq!(Log::mount(FakeFlash::new(1, 1)).err(), Some(Error::TooFewPages));
+    assert_eq!(Log::mount(FakeFlash::new(0, 1)).err(), Some(Error::TooFewPages));
 }
 
 #[test]
@@ -641,7 +632,7 @@ proptest! {
     #[test]
     fn any_workout_reset_anywhere_recovers(
         acts in prop::collection::vec(act(), 1..60),
-        pages in 1u16..5,
+        pages in 2u16..5,
         seed in any::<u64>(),
     ) {
         run(&acts, pages, seed);
@@ -699,6 +690,41 @@ fn a_torn_erase_brings_nothing_back() {
     }
 }
 
+/// The retire mark torn too, then the erase on the next try: still all or nothing.
+#[test]
+fn a_torn_retire_mark_and_a_torn_erase_bring_nothing_back() {
+    for seed in 0..300 {
+        for at in 1..=3 {
+            let mut log = two_pages_full(seed);
+            log.flash().tear_after(1, Tear::Partial);
+            assert_eq!(log.start(START), Err(Error::Flash(FakeError::Reset)));
+            let mut f = log.into_inner();
+            f.power_cycle();
+            let mut log = mount(f);
+            log.flash().tear_after(at, Tear::Partial);
+            let _ = log.start(START);
+            let mut f = log.into_inner();
+            f.power_cycle();
+            let mut log = mount(f);
+            let left: Vec<u32> = list(&mut log).iter().map(|s| s.header.id).collect();
+            assert!(left == [1, 2, 3] || left.is_empty(), "seed {seed} at {at}: {left:?}");
+        }
+    }
+}
+
+/// The erase cut short before it began: the retire mark already there is not programmed again.
+#[test]
+fn a_retire_mark_is_programmed_once() {
+    let mut log = two_pages_full(1);
+    log.flash().tear_after(2, Tear::Clean);
+    assert_eq!(log.start(START), Err(Error::Flash(FakeError::Reset)));
+    let mut f = log.into_inner();
+    f.power_cycle();
+    let mut log = mount(f);
+    log.start(START).unwrap();
+    assert_eq!(log.into_inner().reprograms(), 0);
+}
+
 /// A reset after the page holding the newest header is erased, before the next header is
 /// programmed: the next activity still takes a new number.
 #[test]
@@ -730,6 +756,12 @@ fn mount_reports_where_it_closed() {
         log.heart_rate(t, Some(90)).unwrap();
     }
     let f = log.into_inner();
+    let mut roomy = f.clone();
+    *roomy.raw(0, 510).unwrap() = [0xFF; QUAD];
+    *roomy.raw(0, 509).unwrap() = [0xFF; QUAD];
+    let close = read::recover(&mut roomy).close.unwrap();
+    assert_eq!((close.0.page, close.0.quad), (0, 510), "past the last programmed, and one more");
+    assert_eq!(Quad::decode(&close.1), Quad::Entry(marker(Marker::Closed, 507 * 13)));
     let (_, before) = Log::mount(f.clone()).unwrap();
     let mut pure = f.clone();
     assert_eq!(read::recover(&mut pure).close, None, "no room in the head");
@@ -739,4 +771,151 @@ fn mount_reports_where_it_closed() {
     assert_eq!(list(&mut log)[0].ending, Ending::ClosedAfterReset);
     let (_, third) = Log::mount(log.into_inner()).unwrap();
     assert_eq!(third.close, None, "closed already");
+}
+
+#[test]
+fn a_page_holds_510_entries() {
+    assert_eq!(ENTRIES_PER_PAGE, 510);
+}
+
+#[test]
+fn it_works_through_a_reference() {
+    let mut f = FakeFlash::new(2, 1);
+    f.fill(1, 0);
+    let (mut log, _) = Log::mount(&mut f).unwrap();
+    let id = log.start(START).unwrap();
+    assert_eq!(log.recording(), Some(id));
+    for t in 0..13 * 600 {
+        log.heart_rate(t, Some(100)).unwrap();
+    }
+    log.stop(7800).unwrap();
+    assert_eq!(log.recording(), None);
+    let mut seen = Vec::new();
+    log.activities(|s| seen.push((s.header.id, s.samples)));
+    assert_eq!(seen, [(id, 7800)]);
+    let mut log = mount(f);
+    let s = log.find(id).unwrap();
+    assert_eq!((s.samples, s.ending, s.recording), (7800, Ending::Stopped, false));
+    assert_eq!(log.find(id + 1), None);
+}
+
+#[test]
+fn the_activity_being_recorded_is_marked() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    workout(&mut log, 30);
+    let id = log.start(START).unwrap();
+    log.heart_rate(0, Some(100)).unwrap();
+    log.flush().unwrap();
+    assert!(log.find(id).unwrap().recording);
+    assert!(!log.find(id - 1).unwrap().recording);
+    let marked: Vec<bool> = list(&mut log).iter().map(|s| s.recording).collect();
+    assert_eq!(marked, [false, true]);
+}
+
+/// Quad-words programmed by hand: a header, an activity's header and `entries`.
+fn handmade(f: &mut FakeFlash, page: u16, seq: u32, continuing: Option<u32>, entries: &[Entry]) {
+    *f.raw(page, 0).unwrap() = Entry::Page { seq, continuing }.encode();
+    for (i, e) in entries.iter().enumerate() {
+        *f.raw(page, 1 + i as u16).unwrap() = e.encode();
+    }
+}
+
+fn marker(marker: Marker, elapsed: u32) -> Entry {
+    Entry::Marker { marker, elapsed }
+}
+
+fn samples(n: u8) -> Entry {
+    Entry::Samples { count: n, bytes: [100; 13] }
+}
+
+#[test]
+fn a_pause_while_paused_and_a_resume_while_running_are_skipped() {
+    let mut f = FakeFlash::new(2, 1);
+    let entries = [
+        Entry::Activity(header(1)),
+        samples(5),
+        marker(Marker::Resume, 5),
+        marker(Marker::Pause, 5),
+        marker(Marker::Pause, 6),
+        samples(2),
+        marker(Marker::Resume, 7),
+        samples(1),
+        marker(Marker::Stop, 9),
+    ];
+    handmade(&mut f, 0, 1, None, &entries);
+    let mut log = mount(f);
+    let s = list(&mut log)[0];
+    let got = events(log.flash(), &s);
+    let want: Vec<Ev> = [Ev::Start(header(1))]
+        .into_iter()
+        .chain((0..5).map(|t| Ev::Sample(t, 100)))
+        .chain([Ev::Pause(5), Ev::Resume(7), Ev::Sample(7, 100), Ev::End(9, Ending::Stopped)])
+        .collect();
+    assert_eq!(got, want);
+    assert_eq!((s.damaged, s.timer, s.samples), (3, 7, 6));
+}
+
+/// A page that does not continue the activity, or is not in the ring at all, ends it there.
+#[test]
+fn an_activity_ends_where_its_pages_do() {
+    // Page 1 continues something else; page 2 is torn; page 3 continues activity 1 again.
+    let mut f = FakeFlash::new(4, 1);
+    handmade(&mut f, 0, 1, None, &[Entry::Activity(header(1)), samples(13)]);
+    handmade(&mut f, 1, 2, Some(9), &[samples(13)]);
+    handmade(&mut f, 2, 3, Some(1), &[samples(13)]);
+    handmade(&mut f, 3, 4, Some(1), &[samples(13)]);
+    f.raw(2, 0).unwrap()[3] ^= 1;
+    let mut log = mount(f.clone());
+    let s = list(&mut log)[0];
+    assert_eq!((s.samples, s.ending), (13, Ending::Cut));
+    assert_eq!(events(log.flash(), &s).last(), Some(&Ev::End(13, Ending::Cut)));
+    // With page 1 continuing it, the torn page 2 still ends it.
+    *f.raw(1, 0).unwrap() = Entry::Page { seq: 2, continuing: Some(1) }.encode();
+    let mut log = mount(f);
+    let s = list(&mut log)[0];
+    assert_eq!((s.samples, s.ending), (26, Ending::Cut));
+    assert_eq!(events(log.flash(), &s).last(), Some(&Ev::End(26, Ending::Cut)));
+}
+
+/// Entries keep a partial quad-word of samples and a stop's room: with every page the
+/// activity's, the last entry it may add before stopping goes in quad-word 508.
+#[test]
+fn the_stop_s_room_is_two_quad_words() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    let id = log.start(START).unwrap();
+    let mut t = 0;
+    while log.heart_rate(t, Some(100)).and_then(|()| log.flush()).is_ok() {
+        t += 1;
+        assert!(t < 2000, "never full");
+    }
+    log.stop(t + 1).unwrap();
+    let s = log.find(id).unwrap();
+    // Page 0: the header, then 509 quad-words of one sample. Page 1: 508 more, the last
+    // sample in 509 and the stop.
+    assert_eq!((t, s.samples, s.bytes), (1017, 1018, 1020 * 16));
+    assert_eq!(s.ending, Ending::Stopped);
+}
+
+/// A program that fails moves on to the next quad-word, three times at most.
+#[test]
+fn failed_programs_are_retried_twice() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    log.start(START).unwrap();
+    log.heart_rate(0, Some(100)).unwrap();
+    log.flash().mark_programmed(0, 2);
+    log.flash().mark_programmed(0, 3);
+    log.flush().unwrap();
+    log.heart_rate(1, Some(100)).unwrap();
+    for q in 5..8 {
+        log.flash().mark_programmed(0, q);
+    }
+    assert_eq!(log.flush(), Err(Error::Flash(FakeError::Reprogrammed)));
+}
+
+#[test]
+fn ids_never_reach_the_none_value() {
+    assert_eq!(wrist_workout::read::next_id(None), 1);
+    assert_eq!(wrist_workout::read::next_id(Some(6)), 7);
+    assert_eq!(wrist_workout::read::next_id(Some(u32::MAX - 2)), u32::MAX - 1);
+    assert_eq!(wrist_workout::read::next_id(Some(u32::MAX - 1)), u32::MAX - 1);
 }
