@@ -1,0 +1,334 @@
+//! Values that FIT messages carry: times, sports and identities.
+
+/// Seconds from the Unix epoch to the FIT epoch, 1989-12-31T00:00:00Z
+/// (<https://developer.garmin.com/fit/cookbook/datetime/>).
+pub const FIT_EPOCH_UNIX: i64 = 631_065_600;
+
+/// A FIT `date_time`: whole seconds since 1989-12-31T00:00:00Z.
+///
+/// ```
+/// use fit_encoder::Timestamp;
+///
+/// let t = Timestamp::from_unix(1_764_547_200).unwrap(); // 2025-12-01T00:00:00Z
+/// assert_eq!(t.fit(), 1_133_481_600);
+/// assert_eq!(t.unix(), 1_764_547_200);
+/// assert_eq!(Timestamp::from_unix(0), None);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Timestamp(u32);
+
+impl Timestamp {
+    /// A time as FIT seconds. `u32::MAX` is FIT's "none", not a time, which writing refuses.
+    #[must_use]
+    pub const fn from_fit(seconds: u32) -> Self {
+        Self(seconds)
+    }
+
+    /// A Unix time in seconds, or `None` before the FIT epoch or from 2126-02-06T06:28:15Z, when
+    /// FIT seconds reach `u32::MAX`, the invalid value.
+    #[must_use]
+    pub const fn from_unix(seconds: i64) -> Option<Self> {
+        let Some(fit) = seconds.checked_sub(FIT_EPOCH_UNIX) else {
+            return None;
+        };
+        if fit < 0 || fit >= u32::MAX as i64 {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        Some(Self(fit as u32))
+    }
+
+    /// A system time, to the second below it, or `None` outside [`Timestamp::from_unix`]'s
+    /// range.
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn from_system_time(t: std::time::SystemTime) -> Option<Self> {
+        let unix = t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        Self::from_unix(i64::try_from(unix).ok()?)
+    }
+
+    /// The time as FIT seconds.
+    #[must_use]
+    pub const fn fit(self) -> u32 {
+        self.0
+    }
+
+    /// The time as Unix seconds.
+    #[must_use]
+    pub const fn unix(self) -> i64 {
+        (self.0 as i64).wrapping_add(FIT_EPOCH_UNIX)
+    }
+
+    /// The time `seconds` later, or `None` if that reaches `u32::MAX`, the invalid value.
+    #[must_use]
+    pub const fn checked_add(self, seconds: u32) -> Option<Self> {
+        match self.0.checked_add(seconds) {
+            Some(t) if t != u32::MAX => Some(Self(t)),
+            _ => None,
+        }
+    }
+}
+
+/// A place on Earth as FIT holds it: latitude and longitude in semicircles, 2³¹ to 180°.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Position {
+    lat: i32,
+    long: i32,
+}
+
+const SEMICIRCLES_PER_DEGREE: f64 = 2_147_483_648.0 / 180.0;
+
+impl Position {
+    /// Latitude and longitude in degrees, north and east positive, or `None` beyond ±90° and
+    /// ±180°. 180° east is 180° west.
+    #[must_use]
+    pub fn from_degrees(lat: f64, long: f64) -> Option<Self> {
+        if !((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&long)) {
+            return None;
+        }
+        Self::from_semicircles(
+            round(lat * SEMICIRCLES_PER_DEGREE)?,
+            // 180° and just short of it round to i32::MAX, FIT's none, or past it; all are 180°.
+            round(long * SEMICIRCLES_PER_DEGREE).filter(|&l| l != i32::MAX).unwrap_or(i32::MIN),
+        )
+    }
+
+    /// Latitude and longitude in semicircles, or `None` for `i32::MAX`, FIT's "none", or a
+    /// latitude beyond ±90°.
+    #[must_use]
+    pub const fn from_semicircles(lat: i32, long: i32) -> Option<Self> {
+        const QUARTER: i32 = 1 << 30;
+        if lat == i32::MAX || long == i32::MAX || lat > QUARTER || lat < -QUARTER {
+            return None;
+        }
+        Some(Self { lat, long })
+    }
+
+    /// Latitude and longitude in semicircles.
+    #[must_use]
+    pub const fn semicircles(self) -> (i32, i32) {
+        (self.lat, self.long)
+    }
+
+    /// Latitude and longitude in degrees.
+    #[must_use]
+    pub fn degrees(self) -> (f64, f64) {
+        (
+            f64::from(self.lat) / SEMICIRCLES_PER_DEGREE,
+            f64::from(self.long) / SEMICIRCLES_PER_DEGREE,
+        )
+    }
+}
+
+/// `x` to the nearest whole number, halves away from zero, if it is an `i32`.
+fn round(x: f64) -> Option<i32> {
+    let r = if x.is_sign_negative() { x - 0.5 } else { x + 0.5 };
+    if !(r > -2_147_483_649.0 && r < 2_147_483_648.0) {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    Some(r as i32)
+}
+
+/// A manufacturer ID, the FIT profile's `manufacturer` type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Manufacturer(u16);
+
+impl Manufacturer {
+    /// `development` (255), for devices without an assigned ID.
+    pub const DEVELOPMENT: Self = Self(255);
+
+    /// Any manufacturer ID.
+    #[must_use]
+    pub const fn new(id: u16) -> Self {
+        Self(id)
+    }
+
+    /// The ID.
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
+
+/// Defines a FIT enum type as its value, with names for the values this crate knows.
+macro_rules! profile_enum {
+    ($(#[$doc:meta])* $ty:ident { $($name:ident = $value:literal, $profile:literal;)* }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $ty(u8);
+
+        #[allow(dead_code, reason = "FileType is not exported")]
+        impl $ty {
+            $(
+                #[doc = concat!("`", $profile, "` (", stringify!($value), ").")]
+                pub const $name: Self = Self($value);
+            )*
+
+            /// Any value. 255 is FIT's "none", which the encoder refuses to write.
+            #[must_use]
+            pub const fn new(value: u8) -> Self {
+                Self(value)
+            }
+
+            /// The value.
+            #[must_use]
+            pub const fn get(self) -> u8 {
+                self.0
+            }
+
+            /// The profile's name for a value this crate names.
+            #[must_use]
+            pub const fn name(self) -> Option<&'static str> {
+                match self.0 {
+                    $($value => Some($profile),)*
+                    _ => None,
+                }
+            }
+        }
+
+        impl core::fmt::Display for $ty {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                match self.name() {
+                    Some(name) => f.write_str(name),
+                    None => write!(f, "{}", self.0),
+                }
+            }
+        }
+    };
+}
+
+profile_enum! {
+    /// What a file holds, the FIT profile's `file` type.
+    FileType {
+        ACTIVITY = 4, "activity";
+    }
+}
+
+profile_enum! {
+    /// A sport, the FIT profile's `sport` type.
+    Sport {
+        GENERIC = 0, "generic";
+        RUNNING = 1, "running";
+        CYCLING = 2, "cycling";
+        TRANSITION = 3, "transition";
+        FITNESS_EQUIPMENT = 4, "fitness_equipment";
+        SWIMMING = 5, "swimming";
+        TRAINING = 10, "training";
+        WALKING = 11, "walking";
+        ROWING = 15, "rowing";
+        HIKING = 17, "hiking";
+    }
+}
+
+profile_enum! {
+    /// A sport's variant, the FIT profile's `sub_sport` type.
+    SubSport {
+        GENERIC = 0, "generic";
+        TREADMILL = 1, "treadmill";
+        STREET = 2, "street";
+        TRAIL = 3, "trail";
+        TRACK = 4, "track";
+        SPIN = 5, "spin";
+        INDOOR_CYCLING = 6, "indoor_cycling";
+        ROAD = 7, "road";
+        MOUNTAIN = 8, "mountain";
+        INDOOR_ROWING = 14, "indoor_rowing";
+        ELLIPTICAL = 15, "elliptical";
+        STAIR_CLIMBING = 16, "stair_climbing";
+        LAP_SWIMMING = 17, "lap_swimming";
+        OPEN_WATER = 18, "open_water";
+        STRENGTH_TRAINING = 20, "strength_training";
+        CARDIO_TRAINING = 26, "cardio_training";
+        INDOOR_WALKING = 27, "indoor_walking";
+        BIKE_TO_RUN_TRANSITION = 32, "bike_to_run_transition";
+        RUN_TO_BIKE_TRANSITION = 33, "run_to_bike_transition";
+        SWIM_TO_BIKE_TRANSITION = 34, "swim_to_bike_transition";
+        INDOOR_RUNNING = 45, "indoor_running";
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::string::ToString;
+
+    #[test]
+    fn unix_and_fit_epochs() {
+        assert_eq!(Timestamp::from_unix(FIT_EPOCH_UNIX), Some(Timestamp::from_fit(0)));
+        assert_eq!(Timestamp::from_unix(FIT_EPOCH_UNIX - 1), None);
+        assert_eq!(Timestamp::from_unix(i64::MIN), None);
+        let last = FIT_EPOCH_UNIX + i64::from(u32::MAX - 1);
+        assert_eq!(Timestamp::from_unix(last), Some(Timestamp::from_fit(u32::MAX - 1)));
+        assert_eq!(Timestamp::from_unix(last + 1), None);
+        assert_eq!(Timestamp::from_fit(u32::MAX).unix(), last + 1);
+        assert_eq!(Timestamp::from_fit(7).fit(), 7);
+    }
+
+    #[test]
+    fn system_times() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let t = UNIX_EPOCH + Duration::from_millis(1_764_547_200_999);
+        assert_eq!(Timestamp::from_system_time(t), Timestamp::from_unix(1_764_547_200));
+        assert_eq!(Timestamp::from_system_time(UNIX_EPOCH), None);
+        assert_eq!(Timestamp::from_system_time(UNIX_EPOCH - Duration::from_secs(1)), None);
+    }
+
+    #[test]
+    fn checked_add_stops_at_the_end() {
+        assert_eq!(Timestamp::from_fit(1).checked_add(2), Some(Timestamp::from_fit(3)));
+        assert_eq!(Timestamp::from_fit(u32::MAX).checked_add(1), None);
+        assert_eq!(Timestamp::from_fit(u32::MAX - 1).checked_add(1), None);
+        assert_eq!(
+            Timestamp::from_fit(u32::MAX - 2).checked_add(1),
+            Some(Timestamp::from_fit(u32::MAX - 1))
+        );
+    }
+
+    #[test]
+    fn positions() {
+        let p = Position::from_degrees(45.0, -75.5).unwrap();
+        assert_eq!(p.semicircles(), (536_870_912, -900_750_086));
+        let (lat, long) = p.degrees();
+        assert!((lat - 45.0).abs() < 1e-7 && (long + 75.5).abs() < 1e-7);
+        assert_eq!(Position::from_degrees(90.0, 0.0).unwrap().semicircles(), (1 << 30, 0));
+        assert_eq!(
+            Position::from_degrees(-90.0, 180.0).unwrap().semicircles(),
+            (-(1 << 30), i32::MIN)
+        );
+        let east = |long| Position::from_degrees(0.0, long).map(|p| p.semicircles().1);
+        assert_eq!(east(179.999_999_85), Some(i32::MAX - 1));
+        assert_eq!(east(179.999_999_9), Some(i32::MIN));
+        assert_eq!(east(179.999_999_99), Some(i32::MIN));
+        assert_eq!(Position::from_degrees(90.1, 0.0), None);
+        assert_eq!(Position::from_degrees(0.0, -180.1), None);
+        assert_eq!(Position::from_degrees(0.0, 200.0), None);
+        assert_eq!(Position::from_degrees(-91.0, 0.0), None);
+        assert_eq!(Position::from_degrees(f64::NAN, 0.0), None);
+        assert_eq!(Position::from_degrees(0.0, f64::INFINITY), None);
+        assert_eq!(Position::from_semicircles(i32::MAX, 0), None);
+        assert_eq!(Position::from_semicircles(0, i32::MAX), None);
+        assert_eq!(Position::from_semicircles((1 << 30) + 1, 0), None);
+        assert_eq!(Position::from_semicircles(-(1 << 30) - 1, 0), None);
+        assert!(Position::from_semicircles(-(1 << 30), i32::MAX - 1).is_some());
+        assert_eq!(round(-0.5), Some(-1));
+        assert_eq!(round(0.49), Some(0));
+        assert_eq!(round(2_147_483_647.4), Some(i32::MAX));
+        assert_eq!(round(2_147_483_647.5), None);
+        assert_eq!(round(-2_147_483_648.4), Some(i32::MIN));
+        assert_eq!(round(-2_147_483_648.5), None);
+        assert_eq!(round(f64::NAN), None);
+    }
+
+    #[test]
+    fn identities() {
+        assert_eq!(Manufacturer::DEVELOPMENT.get(), 255);
+        assert_eq!(Manufacturer::new(1).get(), 1);
+        assert_eq!(FileType::ACTIVITY.get(), 4);
+        assert_eq!(FileType::new(9).get(), 9);
+        assert_eq!(Sport::new(1), Sport::RUNNING);
+        assert_eq!(SubSport::new(58).get(), 58);
+        assert_eq!((Sport::RUNNING.name(), Sport::new(30).name()), (Some("running"), None));
+        assert_eq!([Sport::CYCLING.to_string(), SubSport::new(58).to_string()], ["cycling", "58"]);
+    }
+}
