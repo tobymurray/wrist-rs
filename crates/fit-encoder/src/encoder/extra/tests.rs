@@ -2,6 +2,8 @@ use super::super::{OnePass, Options};
 use super::*;
 use crate::developer::{InLap, InRecord, InSession, LapField, RecordField, SessionField};
 use crate::messages::Record;
+use crate::raw::{RawField, RAW_FIELDS_MAX};
+use crate::types::BaseType;
 use crate::types::{Manufacturer, Sport, SubSport, Timestamp};
 use crate::Device;
 use std::cell::Cell;
@@ -306,11 +308,161 @@ fn lap_and_session_values_belong_to_theirs() {
 fn errors_display() {
     use std::string::ToString;
     assert_eq!(
-        [Error::Undeclared, Error::Duplicate, Error::TooMany].map(|e| e.to_string()),
+        [Error::Undeclared, Error::Duplicate, Error::Reserved, Error::TooMany]
+            .map(|e| e.to_string()),
         [
             "a developer or field this file did not declare",
             "given twice",
+            "a message or field the encoder writes itself",
             "more developers or fields than the encoder holds",
         ]
     );
+}
+
+fn raw_ok(w: &mut Writer<'_>, global: u16, fields: &[RawField<'_>]) {
+    w.raw_message(global, fields).unwrap();
+}
+
+#[test]
+fn raw_messages_are_laid_out_like_any_other() {
+    let (bytes, ()) = after_start(|w, _| {
+        let name = RawField::string(3, "Hill reps", 16);
+        let sport = [RawField::enumeration(0, 1), name];
+        raw_ok(w, 12, &sport);
+        raw_ok(w, 12, &[RawField::enumeration(0, 2), name]);
+        raw_ok(w, 0xFF00, &[RawField::bytes(1, BaseType::UINT16, &[1, 0, 2, 0])]);
+    });
+    #[rustfmt::skip]
+    let want = [
+        0x48, 0, 0, 12, 0, 2, 0, 1, 0x00, 3, 16, 0x07,
+        0x08, 1, b'H', b'i', b'l', b'l', b' ', b'r', b'e', b'p', b's', 0, 0, 0, 0, 0, 0, 0,
+        0x08, 2, b'H', b'i', b'l', b'l', b' ', b'r', b'e', b'p', b's', 0, 0, 0, 0, 0, 0, 0,
+        0x49, 0, 0, 0x00, 0xFF, 1, 1, 4, 0x84,
+        0x09, 1, 0, 2, 0,
+    ];
+    assert_eq!(bytes, want);
+}
+
+#[test]
+fn raw_messages_the_encoder_writes_are_refused() {
+    after_start(|w, _| {
+        let written = w.st.written;
+        let any = [RawField::number(1, 1u8)];
+        for global in [0, 18, 19, 20, 23, 34, 78, 101, 206, 207, 225, u16::MAX] {
+            assert_eq!(w.raw_message(global, &any), Err(Error::Reserved), "{global}");
+        }
+        for event in [0, 8, 9, 26] {
+            let e = [RawField::enumeration(0, event), RawField::enumeration(1, 0)];
+            assert_eq!(w.raw_message(21, &e), Err(Error::Reserved), "event {event}");
+        }
+        assert_eq!(w.raw_message(21, &any), Err(Error::Reserved), "an event with no event");
+        assert_eq!(w.st.written, written);
+        raw_ok(w, 21, &[RawField::enumeration(0, 43), RawField::enumeration(1, 3)]);
+        raw_ok(w, 1, &any);
+        raw_ok(w, 0xFFFE, &[]);
+    });
+}
+
+#[test]
+fn raw_messages_need_an_activity() {
+    let mut one = OnePass::new(Vec::new(), Options::new()).unwrap();
+    let mut w = one.writer();
+    let f = [RawField::number(1, 1u8)];
+    assert_eq!(w.raw_message(12, &f), Err(Error::OutOfOrder));
+    started(&mut w).unwrap();
+    raw_ok(&mut w, 12, &f);
+    w.session(at(0), Sport::RUNNING, SubSport::GENERIC).unwrap();
+    w.end(at(1)).unwrap();
+    assert_eq!(w.raw_message(12, &f), Err(Error::OutOfOrder));
+}
+
+#[test]
+fn a_raw_timestamp_keeps_time() {
+    let mut one = OnePass::new(Vec::new(), Options::new().compressed_timestamps(true)).unwrap();
+    let mut w = one.writer();
+    started(&mut w).unwrap();
+    w.session(at(0), Sport::RUNNING, SubSport::GENERIC).unwrap();
+    let t = |s: u32| RawField::number(253, at(s).fit());
+    assert_eq!(
+        w.raw_message(12, &[RawField::number(253, at(0).fit().cast_signed())]),
+        Err(Error::OutOfRange)
+    );
+    let wide = RawField::bytes(253, BaseType::UINT32, &[1, 0, 0, 0x11, 2, 0, 0, 0x11]);
+    assert_eq!(w.raw_message(12, &[wide]), Err(Error::OutOfRange));
+    raw_ok(&mut w, 12, &[t(40)]);
+    assert_eq!(w.st.last_timestamp, Some(at(40)));
+    assert_eq!(w.raw_message(12, &[t(39)]), Err(Error::TimeWentBack));
+    // The same, given as bytes.
+    let early = at(39).fit().to_le_bytes();
+    let early = RawField::bytes(253, BaseType::UINT32, &early);
+    assert_eq!(w.raw_message(12, &[early]), Err(Error::TimeWentBack));
+    assert_eq!(w.record(&Record::new(at(39)).heart_rate(1)), Err(Error::TimeWentBack));
+    // A record a second later counts from it.
+    let before = w.st.written;
+    w.record(&Record::new(at(41)).heart_rate(1)).unwrap();
+    assert_eq!(w.st.written - before, 6 + 3 + 2, "a definition, then a compressed record");
+    w.raw_message(12, &[t(41)]).unwrap();
+    // A time the activity could not end at, its lap too long for milliseconds.
+    let late = RawField::number(253, at(41).fit() + 50 * 86_400);
+    assert_eq!(w.raw_message(12, &[late]), Err(Error::OutOfRange));
+    w.end(at(41)).unwrap();
+}
+
+#[test]
+fn raw_values_out_of_range_are_refused() {
+    after_start(|w, _| {
+        let written = w.st.written;
+        let mut refuse = |f: RawField<'_>, e: Error| assert_eq!(w.raw_message(12, &[f]), Err(e));
+        refuse(RawField::number(0, u8::MAX), Error::OutOfRange);
+        refuse(RawField::number(0, i32::MAX), Error::OutOfRange);
+        refuse(RawField::number(0, f64::NAN), Error::OutOfRange);
+        refuse(RawField::enumeration(0, 0xFF), Error::OutOfRange);
+        refuse(RawField::bytes(0, BaseType::UINT8Z, &[0, 0]), Error::OutOfRange);
+        refuse(RawField::bytes(0, BaseType::UINT16, &[1, 0, 2]), Error::OutOfRange);
+        refuse(RawField::bytes(0, BaseType::BYTE, &[]), Error::OutOfRange);
+        refuse(RawField::bytes(0, BaseType::BYTE, &[1; 256]), Error::OutOfRange);
+        refuse(RawField::string(0, "", 4), Error::OutOfRange);
+        refuse(RawField::string(0, "abcd", 4), Error::StringTooLong);
+        refuse(RawField::string(0, "a\0b", 4), Error::OutOfRange);
+        refuse(RawField::string(0, "ab\0", 4), Error::OutOfRange);
+        refuse(RawField::bytes(0, BaseType::STRING, b"a\0b\0"), Error::OutOfRange);
+        refuse(RawField::string(0, "a", 0), Error::OutOfRange);
+        let two = [RawField::number(0, 1u8), RawField::number(0, 2u16)];
+        assert_eq!(w.raw_message(12, &two), Err(Error::Duplicate));
+        let many: Vec<RawField<'_>> =
+            (0..=RAW_FIELDS_MAX).map(|n| RawField::number(u8::try_from(n).unwrap(), 1u8)).collect();
+        assert_eq!(w.raw_message(12, &many), Err(Error::TooMany));
+        assert_eq!(w.st.written, written);
+        raw_ok(w, 12, &many[..RAW_FIELDS_MAX]);
+        raw_ok(w, 12, &[RawField::bytes(0, BaseType::UINT8, &[0xFF, 3, 0xFF])]);
+        raw_ok(w, 12, &[RawField::bytes(0, BaseType::BYTE, &[1; 255])]);
+        raw_ok(w, 12, &[RawField::string(0, "abc", 4)]);
+        raw_ok(w, 12, &[RawField::bytes(0, BaseType::STRING, b"ab\0\0")]);
+    });
+}
+
+#[test]
+fn records_take_raw_fields_the_encoder_does_not_write() {
+    let (bytes, ()) = after_start(|w, dev| {
+        let r = Record::new(at(1)).heart_rate(60);
+        let written = w.st.written;
+        for num in [0, 1, 2, 3, 4, 5, 6, 7, 8, 13, 73, 78, 253] {
+            let f = RawField::number(num, 1u8).into();
+            assert_eq!(w.record_with(&r, &[f]), Err(Error::Reserved), "{num}");
+        }
+        let twice = [RawField::number(99, 1u8).into(), RawField::number(99, 2u8).into()];
+        assert_eq!(w.record_with(&r, &twice), Err(Error::Duplicate));
+        assert_eq!(w.st.written, written);
+        let smo2: RecordField<u8> = w.declare(&dev.field(0, "SmO2")).unwrap();
+        let start = w.st.written;
+        let extras = [smo2.value(55), RawField::number(108, 1850u16).into()];
+        w.record_with(&r, &extras).unwrap();
+        assert_eq!(w.st.written - start, 6 + 9 + 1 + 3 + 1 + 4 + 1 + 2 + 1);
+    });
+    #[rustfmt::skip]
+    let want = [
+        0x60, 0, 0, 20, 0, 3, 253, 4, 0x86, 3, 1, 0x02, 108, 2, 0x84, 1, 0, 1, 0,
+        0x00, 0x41, 0x33, 0x22, 0x11, 60, 0x3A, 0x07, 55,
+    ];
+    assert_eq!(bytes[bytes.len() - want.len()..], want);
 }

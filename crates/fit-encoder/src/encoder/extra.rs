@@ -1,18 +1,22 @@
-//! Fields beyond those the crate models: developer fields.
+//! Fields beyond those the crate models: developer fields, and raw fields and messages.
 
-use super::{Error, Put, Writer};
+use super::{Error, Header, Layout, Mask, Put, Shape, Writer};
 use crate::developer::{
     Description, Dev, DevField, DevType, Developer, Extra, ExtraRepr, FieldDescription, Handle,
     Kind, KindId, Repr, Summary, DEVELOPERS_MAX, DEVELOPER_FIELDS_MAX, SUMMARY_BYTES_MAX,
 };
-use crate::messages::{base, is_none};
+use crate::messages::{base, is_none, record_owns, FieldDef};
+use crate::raw::{RawField, RawValue, RAW_FIELDS_MAX};
+use crate::types::Timestamp;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 /// Where a message's fields beyond its table come from.
 #[derive(Clone, Copy)]
 pub(super) enum Extras<'v> {
-    /// Given with the message.
+    /// Given with a record.
     Values(&'v [Extra<'v>]),
+    /// A raw message's fields.
+    Raw(&'v [RawField<'v>]),
     /// Set on the open lap or session.
     Staged(KindId),
 }
@@ -99,6 +103,127 @@ impl DevTable {
             }
         }
     }
+}
+
+/// The raw fields of a layout, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RawDefs {
+    defs: [FieldDef; RAW_FIELDS_MAX],
+    len: usize,
+}
+
+impl RawDefs {
+    pub(super) const NONE: Self =
+        Self { defs: [FieldDef { num: 0, size: 0, base: 0 }; RAW_FIELDS_MAX], len: 0 };
+
+    pub(super) fn defs(&self) -> impl Iterator<Item = FieldDef> + Clone + '_ {
+        self.defs.iter().take(self.len).copied()
+    }
+}
+
+/// The raw fields `extras` holds.
+fn raw_fields(extras: Extras<'_>) -> impl Iterator<Item = &RawField<'_>> {
+    let (values, raw): (&[Extra<'_>], &[RawField<'_>]) = match extras {
+        Extras::Values(values) => (values, &[]),
+        Extras::Raw(raw) => (&[], raw),
+        Extras::Staged(_) => (&[], &[]),
+    };
+    let given = values.iter().filter_map(|v| match &v.0 {
+        ExtraRepr::Raw(f) => Some(f),
+        ExtraRepr::Dev(..) => None,
+    });
+    given.chain(raw)
+}
+
+/// The raw fields a message carries, refusing any it cannot write.
+pub(super) fn raw_defs(extras: Extras<'_>) -> Result<RawDefs, Error> {
+    let mut out = RawDefs::NONE;
+    for f in raw_fields(extras) {
+        let owned = matches!(extras, Extras::Values(_)) && record_owns(f.num);
+        if owned {
+            return Err(Error::Reserved);
+        }
+        if out.defs().any(|d| d.num == f.num) {
+            return Err(Error::Duplicate);
+        }
+        render_raw(f, &mut [0; MAX_FIELD])?;
+        let def = FieldDef { num: f.num, size: f.size(), base: f.base.get() };
+        *out.defs.get_mut(out.len).ok_or(Error::TooMany)? = def;
+        out.len = out.len.saturating_add(1);
+    }
+    Ok(out)
+}
+
+/// A raw field's bytes, in `buf`.
+fn render_raw<'b>(f: &RawField<'_>, buf: &'b mut [u8; MAX_FIELD]) -> Result<&'b [u8], Error> {
+    let size = usize::from(f.size());
+    let element = usize::from(f.base.size());
+    let timestamp = f.num == TIMESTAMP && (f.base.get() != base::UINT32 || size != 4);
+    if size == 0 || size.checked_rem(element) != Some(0) || timestamp {
+        return Err(Error::OutOfRange);
+    }
+    let out = buf.get_mut(..size).unwrap_or_default();
+    match f.value {
+        RawValue::Number(le, _) => {
+            for (o, b) in out.iter_mut().zip(le) {
+                *o = b;
+            }
+        }
+        RawValue::Str(s, _) => {
+            let s = s.as_bytes();
+            if s.contains(&0) {
+                return Err(Error::OutOfRange);
+            }
+            if s.len() >= size {
+                return Err(Error::StringTooLong);
+            }
+            for (o, &b) in out.iter_mut().zip(s.iter().chain(core::iter::repeat(&0))) {
+                *o = b;
+            }
+        }
+        RawValue::Bytes(b) => {
+            // A string's first NUL ends it for readers.
+            let cut_short = b.iter().skip_while(|&&b| b != 0).any(|&b| b != 0);
+            if f.base.get() == base::STRING && cut_short {
+                return Err(Error::OutOfRange);
+            }
+            out.copy_from_slice(b);
+        }
+    }
+    if out.chunks(element).all(|value| is_none(f.base.get(), value)) {
+        return Err(Error::OutOfRange);
+    }
+    Ok(out)
+}
+
+/// The `timestamp` field number.
+const TIMESTAMP: u8 = 253;
+
+/// Global messages the encoder writes itself: `file_id`, `session`, `lap`, `record`,
+/// `device_info`, `activity`, `hrv`, `length`, `field_description`, `developer_data_id` and
+/// `set`; and 0xFFFF, which is no message.
+const RESERVED: [u16; 12] = [0, 18, 19, 20, 23, 34, 78, 101, 206, 207, 225, u16::MAX];
+/// `event` messages for the timer, sessions, laps and the activity, which the encoder writes.
+const EVENT: u16 = 21;
+const RESERVED_EVENTS: [u8; 4] = [0, 8, 9, 26];
+
+/// The time a raw message's fields give it, refusing one the encoder writes itself.
+fn raw_message_time(global: u16, fields: &[RawField<'_>]) -> Result<Option<Timestamp>, Error> {
+    let value = |num: u8| {
+        fields.iter().find(|f| f.num == num).and_then(|f| match f.value {
+            RawValue::Number(le, _) => Some(le),
+            RawValue::Str(..) | RawValue::Bytes(_) => None,
+        })
+    };
+    let event = value(0).map(|[e, ..]| e);
+    let reserved_event = global == EVENT && event.is_none_or(|e| RESERVED_EVENTS.contains(&e));
+    if RESERVED.contains(&global) || reserved_event {
+        return Err(Error::Reserved);
+    }
+    let Some(field) = fields.iter().find(|f| f.num == TIMESTAMP) else { return Ok(None) };
+    let mut buf = [0; MAX_FIELD];
+    let le = <[u8; 4]>::try_from(render_raw(field, &mut buf)?).map_err(|_| Error::OutOfRange)?;
+    Ok(Some(Timestamp::from_fit(u32::from_le_bytes(le))))
 }
 
 /// `value` as `h`'s bytes, in `buf`.
@@ -265,10 +390,11 @@ impl Writer<'_> {
                 .filter(|(h, _)| h.kind == kind)
                 .map(|(h, _)| bit(h.slot))
                 .sum()),
+            Extras::Raw(_) => Ok(0),
             Extras::Values(values) => {
                 let mut mask = 0;
                 for v in values {
-                    let ExtraRepr::Dev(h, value) = v.0;
+                    let ExtraRepr::Dev(h, value) = v.0 else { continue };
                     table.find(h)?;
                     if mask & bit(h.slot) != 0 {
                         return Err(Error::Duplicate);
@@ -278,6 +404,61 @@ impl Writer<'_> {
                 }
                 Ok(mask)
             }
+        }
+    }
+
+    /// Writes a message the crate does not model, global message `global` with `fields`, as
+    /// its layout: the explicit way to add what the encoder does not write.
+    ///
+    /// It may not be one the encoder writes itself or derives from what it writes: `file_id`,
+    /// `device_info`, `record`, `length`, `set`, `hrv`, `lap`, `session`, `activity`,
+    /// `developer_data_id`, `field_description`, or an `event` for the timer, a session, a lap
+    /// or the activity, or one with no `event`. Extra record fields go with
+    /// [`Writer::record_with`]. A `timestamp` (253) must be a `uint32` no earlier than the last
+    /// time written, and moves the activity on to it.
+    ///
+    /// ```
+    /// use fit_encoder::*;
+    ///
+    /// # let start = Timestamp::from_unix(1_764_590_400).unwrap();
+    /// # let mut buf = [0u8; 1024];
+    /// # let mut file = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
+    /// # let mut w = file.writer();
+    /// # w.start(start, &Device::new(Manufacturer::DEVELOPMENT, 1)).unwrap();
+    /// # w.session(start, Sport::CYCLING, SubSport::ROAD).unwrap();
+    /// // An event (21): rear_gear_change (43), a marker (3), rear gear 7 with 28 teeth.
+    /// let t = RawField::number(253, start.checked_add(5).unwrap().fit());
+    /// w.raw_message(21, &[t, RawField::enumeration(0, 43), RawField::enumeration(1, 3),
+    ///     RawField::number(11, 7u8), RawField::number(12, 28u8)]).unwrap();
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Reserved`] for a message the encoder writes; [`Error::OutOfOrder`] outside
+    /// the activity; [`Error::TimeWentBack`] for a time before one already written;
+    /// [`Error::Duplicate`] for a field given twice; [`Error::TooMany`] past
+    /// [`RAW_FIELDS_MAX`] fields; [`Error::OutOfRange`] or [`Error::StringTooLong`] for a
+    /// value its field cannot hold.
+    pub fn raw_message(&mut self, global: u16, fields: &[RawField<'_>]) -> Result<(), Error> {
+        let t = raw_message_time(global, fields)?;
+        let now = self.st.act.now();
+        self.st.act.started(t.unwrap_or(now))?;
+        self.endable(t.unwrap_or(now), self.st.laps, self.st.sessions)?;
+        let shape = Shape::Message { fields: &[], keep: Mask::ALL };
+        let layout = Layout { global, shape, raw: RawDefs::NONE, dev: 0 };
+        let none = core::iter::empty();
+        self.message(layout, none, Header::Normal, t, Extras::Raw(fields), |_| {})?;
+        if let Some(t) = t {
+            self.st.act.move_to(t);
+        }
+        Ok(())
+    }
+
+    /// The raw values of a data message, checked already by [`raw_defs`].
+    pub(super) fn put_raw_fields(&mut self, extras: Extras<'_>) {
+        for f in raw_fields(extras) {
+            let mut buf = [0; MAX_FIELD];
+            self.put(render_raw(f, &mut buf).unwrap_or_default());
         }
     }
 
@@ -309,11 +490,12 @@ impl Writer<'_> {
                     out.copy_from_slice(kept);
                     &*out
                 }
+                Extras::Raw(_) => &[],
                 Extras::Values(values) => values
                     .iter()
                     .find_map(|v| match v.0 {
                         ExtraRepr::Dev(vh, value) if vh == h => Some(value),
-                        ExtraRepr::Dev(..) => None,
+                        ExtraRepr::Dev(..) | ExtraRepr::Raw(_) => None,
                     })
                     .and_then(|value| render(h, value.0, &mut buf).ok())
                     .unwrap_or_default(),

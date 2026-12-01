@@ -14,8 +14,8 @@ use std::convert::Infallible;
 
 use fit_encoder::{
     Altitude, Developer, Device, Exercise, ExerciseCategory, LapField, Length, Manufacturer,
-    Options, Pool, Record, RecordField, SessionField, Set, Sink, Sport, SubSport, SwimStroke,
-    Timestamp, Writer,
+    Options, Pool, RawField, Record, RecordField, SessionField, Set, Sink, Sport, SubSport,
+    SwimStroke, Timestamp, Writer,
 };
 use fitparser::{FitDataRecord, Value};
 use proptest::prelude::*;
@@ -734,6 +734,59 @@ fn developer_fields_by_name() {
     assert_eq!(values[1], "[]");
     assert_eq!(values[3], "[(0, Uint16(3703))]");
     assert_eq!(values[4], "[(0, Uint16(3704)), (1, Float32(60.5))]");
+}
+
+/// A ride with messages and record fields the crate does not model, given raw.
+fn with_raw_fields(w: &mut Writer<'_>) -> Result<(), fit_encoder::Error> {
+    w.start(at(0), &creator())?;
+    w.raw_message(12, &[RawField::enumeration(0, 2), RawField::string(3, "Gravel", 16)])?;
+    w.session(at(0), Sport::CYCLING, SubSport::ROAD)?;
+    for s in 0..4 {
+        let breaths = RawField::number(108, 1850u16 + u16::try_from(s).unwrap());
+        w.record_with(&Record::new(at(s)).heart_rate(hr(s)), &[breaths.into()])?;
+    }
+    let gear = [
+        RawField::number(253, at(4).fit()),
+        RawField::enumeration(0, 43),
+        RawField::enumeration(1, 3),
+        RawField::number(11, 7u8),
+        RawField::number(12, 28u8),
+    ];
+    w.raw_message(21, &gear)?;
+    w.record(&Record::new(at(5)).heart_rate(hr(5)))?;
+    w.end(at(5))
+}
+
+#[test]
+fn raw_fields_by_name() {
+    let options = Options::new().compressed_timestamps(true);
+    let bytes = fit_encoder::write(VecSink::default(), options, with_raw_fields).unwrap().0;
+    assert_eq!(fit_encoder::to_vec(options, with_raw_fields).unwrap(), bytes);
+
+    let recs = fitparser::from_bytes(&bytes).expect("fitparser decodes it");
+    let sport = &of_kind(&recs, "sport")[0];
+    assert_eq!(
+        (text(&sport["sport"]), text(&sport["name"])),
+        ("cycling".to_owned(), "Gravel".to_owned())
+    );
+    let records = of_kind(&recs, "record");
+    assert!((secs(&records[3]["enhanced_respiration_rate"]) - 18.53).abs() < 1e-9);
+    assert!(!records[4].contains_key("enhanced_respiration_rate"));
+    assert_eq!(time(&records[4]["timestamp"]), START_UNIX + 5, "counted from the gear change");
+    let gear =
+        of_kind(&recs, "event").into_iter().find(|e| text(&e["event"]) == "rear_gear_change");
+    let gear = gear.unwrap_or_else(|| panic!("{:?}", of_kind(&recs, "event")));
+    assert_eq!(time(&gear["timestamp"]), START_UNIX + 4);
+    assert_eq!((uint(&gear["rear_gear_num"]), uint(&gear["rear_gear"])), (7, 28));
+
+    let fit = rustyfit::Decoder::new().decode(&bytes[..]).unwrap().unwrap();
+    let rs = |n: u16| fit.messages.iter().filter(move |m| m.num.0 == n);
+    let records: Vec<_> = rs(20).map(mesgdef::Record::from).collect();
+    assert_eq!(records[0].enhanced_respiration_rate, 1850);
+    let events: Vec<_> = rs(21).map(mesgdef::Event::from).collect();
+    let gear = events.iter().find(|e| e.event == typedef::Event::REAR_GEAR_CHANGE).unwrap();
+    assert_eq!((gear.rear_gear_num, gear.rear_gear), (7, 28));
+    assert_eq!(&*mesgdef::Sport::from(rs(12).next().unwrap()).name, "Gravel");
 }
 
 /// One record's random samples, in FIT's units.

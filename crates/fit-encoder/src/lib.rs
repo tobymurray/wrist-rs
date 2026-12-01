@@ -20,6 +20,7 @@ mod crc;
 mod developer;
 mod encoder;
 mod messages;
+mod raw;
 mod types;
 
 pub use crc::Crc;
@@ -37,7 +38,8 @@ pub use encoder::{
     WriteError, Writer,
 };
 pub use messages::{Altitude, Device, Exercise, Length, Pool, Record, Set, PRODUCT_NAME_MAX};
+pub use raw::{RawField, RAW_FIELDS_MAX};
 pub use types::{
-    ExerciseCategory, Manufacturer, Position, Sport, SubSport, SwimStroke, Timestamp,
+    BaseType, ExerciseCategory, Manufacturer, Position, Sport, SubSport, SwimStroke, Timestamp,
     FIT_EPOCH_UNIX,
 };

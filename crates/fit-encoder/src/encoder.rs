@@ -260,6 +260,9 @@ pub enum Error {
     Undeclared,
     /// A developer, field or value given twice where it may appear once. Nothing was written.
     Duplicate,
+    /// A raw message or field the encoder writes itself, or another form of one; see
+    /// [`Writer::raw_message`] and [`Writer::record_with`]. Nothing was written.
+    Reserved,
     /// More developers or fields than the encoder holds; see
     /// [`DEVELOPERS_MAX`](crate::DEVELOPERS_MAX) and its neighbours. Nothing was written.
     TooMany,
@@ -282,6 +285,7 @@ impl fmt::Display for Error {
             Self::GivenByLengths => "a distance, speed or cadence that a pool swim's lengths give",
             Self::Undeclared => "a developer or field this file did not declare",
             Self::Duplicate => "given twice",
+            Self::Reserved => "a message or field the encoder writes itself",
             Self::TooMany => "more developers or fields than the encoder holds",
         })
     }
@@ -664,6 +668,8 @@ impl<S: Sink> Out for SinkOut<S> {
 struct Layout {
     global: u16,
     shape: Shape,
+    /// Raw fields, after the modelled ones.
+    raw: extra::RawDefs,
     /// The developer fields, by their places among the file's.
     dev: u32,
 }
@@ -721,7 +727,7 @@ impl Locals {
 /// The layout of a message with a fixed table, all its fields kept.
 const fn fixed_layout<M: Message>() -> Layout {
     let shape = Shape::Message { fields: M::FIELDS, keep: Mask::ALL };
-    Layout { global: M::GLOBAL, shape, dev: 0 }
+    Layout { global: M::GLOBAL, shape, raw: extra::RawDefs::NONE, dev: 0 }
 }
 
 /// How a data message's header names its time.
@@ -882,7 +888,7 @@ impl Writer<'_> {
                 .and_then(|last| t.fit().checked_sub(last.fit()))
                 .is_some_and(|gap| gap < 32);
         let shape = Shape::Record { fields: msg.fields(), compressed };
-        let layout = Layout { global: RECORD_GLOBAL, shape, dev: 0 };
+        let layout = Layout { global: RECORD_GLOBAL, shape, raw: extra::RawDefs::NONE, dev: 0 };
         let defs = core::iter::once(RECORD_TIMESTAMP)
             .filter(move |_| !compressed)
             .chain(record_fields(msg.fields()));
@@ -964,12 +970,17 @@ impl Writer<'_> {
             *k = keep;
         }
         let defs = kept(table, keep);
+        layout.raw = extra::raw_defs(extras)?;
         layout.dev = self.dev_fields(extras)?;
         let (local, define) = self.st.locals.find(layout);
-        let count = u8::try_from(defs.clone().count()).map_err(|_| Error::TooLarge)?;
+        let count = defs.clone().count().saturating_add(layout.raw.defs().count());
+        let count = u8::try_from(count).map_err(|_| Error::TooLarge)?;
         let planned = Planned { layout, keep, local, count, definition: 0, body: 0 };
         let definition = if define { planned.definition_len() } else { 0 };
-        let body = data_len(defs).saturating_add(self.st.dev.size(layout.dev)).saturating_add(1);
+        let body = data_len(defs)
+            .saturating_add(data_len(layout.raw.defs()))
+            .saturating_add(self.st.dev.size(layout.dev))
+            .saturating_add(1);
         Ok(Planned { definition, body, ..planned })
     }
 
@@ -998,7 +1009,7 @@ impl Writer<'_> {
             let [g0, g1] = layout.global.to_le_bytes();
             let flag = if layout.dev == 0 { 0 } else { 0x20 };
             self.put(&[0x40 | flag | local, 0, 0, g0, g1, count]);
-            for f in kept(table.clone(), keep) {
+            for f in kept(table.clone(), keep).chain(layout.raw.defs()) {
                 self.put(&[f.num, f.size, f.base]);
             }
             if layout.dev != 0 {
@@ -1012,6 +1023,7 @@ impl Writer<'_> {
         let mut fields = Fields::new(table, Some(self)).keep(keep);
         encode(&mut fields);
         fields.finish();
+        self.put_raw_fields(extras);
         self.put_dev_fields(extras, layout.dev);
         self.flush();
         if self.st.failed {

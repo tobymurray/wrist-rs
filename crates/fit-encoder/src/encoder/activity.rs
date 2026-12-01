@@ -9,6 +9,8 @@ use crate::messages::{
     Message, Pool, Record, Session, Set, SetMsg, Span, Totals, HRV_BEATS,
 };
 use crate::types::{FileType, Position, Sport, SubSport, SwimStroke, Timestamp};
+#[allow(unused_imports, reason = "for the docs")]
+use crate::{raw::RawField, raw::RAW_FIELDS_MAX};
 
 /// The most bytes the end writes: what ending a session writes, any beat intervals waiting, a
 /// stop event and the activity.
@@ -522,7 +524,17 @@ impl Act {
         }
     }
 
-    fn started(&self, t: Timestamp) -> Result<(), Error> {
+    /// The latest time written.
+    pub(super) const fn now(&self) -> Timestamp {
+        self.now
+    }
+
+    /// Moves the activity on to `t`, no earlier than its time.
+    pub(super) fn move_to(&mut self, t: Timestamp) {
+        self.now = t;
+    }
+
+    pub(super) fn started(&self, t: Timestamp) -> Result<(), Error> {
         if self.phase != Phase::Started {
             return Err(Error::OutOfOrder);
         }
@@ -687,12 +699,15 @@ impl Writer<'_> {
     }
 
     /// Writes a record with fields besides those [`Record`] models: developer fields, from
-    /// [`RecordField::value`].
+    /// [`RecordField::value`], and raw fields, from [`RawField`]. A raw field may not be one
+    /// the encoder writes: those [`Record`] sets, the `timestamp`, or another form of one,
+    /// `compressed_speed_distance` (8), `enhanced_speed` (73) and `enhanced_altitude` (78).
     ///
     /// # Errors
     ///
     /// Those of [`Writer::record`]; [`Error::Undeclared`] for a field this file did not
-    /// declare, [`Error::Duplicate`] for one given twice.
+    /// declare, [`Error::Duplicate`] for one given twice, [`Error::Reserved`] for a raw field
+    /// the encoder writes, [`Error::TooMany`] past [`RAW_FIELDS_MAX`] raw fields.
     pub fn record_with(&mut self, record: &Record, extras: &[Extra<'_>]) -> Result<(), Error> {
         let t = record.timestamp;
         self.st.act.started(t)?;
@@ -1136,7 +1151,7 @@ impl Writer<'_> {
 
     /// Refuses a call after which, with `laps` laps and `sessions` sessions written, the
     /// activity could not end at `t`.
-    fn endable(&self, t: Timestamp, laps: u16, sessions: u16) -> Result<(), Error> {
+    pub(super) fn endable(&self, t: Timestamp, laps: u16, sessions: u16) -> Result<(), Error> {
         next_index(laps)?;
         next_index(sessions)?;
         check(&self.activity(t))?;

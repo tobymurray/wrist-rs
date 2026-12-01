@@ -127,6 +127,11 @@ let file = write(SliceSink::new(&mut buf), Options::new(), |w| -> Result<(), Err
 assert_eq!(&file.written()[8..12], b".FIT");
 ```
 
+A message or field of the profile the crate does not model goes in raw, by its number, base
+type and bytes: `Writer::raw_message` writes a whole message, such as a gear change, and
+`RawField`s in `Writer::record_with` add to a record. They go through the same layouts and
+checks as the rest, but their meaning is the caller's.
+
 Without features it is `no_std` and allocates nothing. `alloc` adds `to_vec` and `Vec<u8>` as a
 sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, and
 `Timestamp::from_system_time`.
@@ -134,8 +139,9 @@ sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, 
 ## What it writes
 
 - Messages: `file_id`, `device_info` (the creator and any sensors), `event` (timer start, stop
-  and stop-all), `record`, `length`, `set`, `hrv`, `lap`, `session` and `activity`; and
-  `developer_data_id` and `field_description` for developer fields.
+  and stop-all), `record`, `length`, `set`, `hrv`, `lap`, `session` and `activity`;
+  `developer_data_id` and `field_description` for developer fields; and any other message,
+  given raw.
 - Records with any of position, altitude, heart rate, cadence, distance, speed, power and
   temperature, each set in its unit (`distance_advanced_meters`, `speed_meters_per_second`,
   `Altitude::barometric_meters`, ...).
@@ -154,6 +160,7 @@ sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, 
   names, units, scale and offset, and the profile field each stands in for, if any. A record
   takes its values as it is written; a lap or session takes the last value given while it was
   open.
+- Raw fields the crate does not model, on records or in raw messages.
 - The header with its CRC, protocol 2.0, and the file CRC.
 - Normal record headers, or compressed timestamp headers for records within 31 s of the
   previous timestamp.
@@ -282,12 +289,23 @@ Each is below with the alternative and the reason, so you can tell whether yours
   itself, reads the same everywhere. Where the profile has a field, such as
   `core_temperature` or `power`, write that field rather than a developer field standing in
   for it; `native_field` only hints, and Garmin Connect ignores it.
+- **Raw messages may not touch what the encoder derives.** `Writer::raw_message` refuses
+  (`Error::Reserved`) `file_id`, `device_info`, `record`, `length`, `set`, `hrv`, `lap`,
+  `session`, `activity`, `developer_data_id` and `field_description`, which the encoder writes
+  and counts, and an `event` for the timer, a session, a lap or the activity, or with no
+  `event` at all, since those set the timer that every summary counts. A raw record field may
+  not be one `Record` sets, the `timestamp`, or another form of one
+  (`compressed_speed_distance`, `enhanced_speed`, `enhanced_altitude`). Anything else goes,
+  unchecked against the profile: a raw field's meaning is the caller's.
+- **A raw message's time is the activity's.** A raw `timestamp` must be a `uint32` no earlier
+  than the last time written, as a call's would; it moves the activity on, and compressed
+  timestamps count from it.
 - **Fixed capacities.** A file holds up to `DEVELOPERS_MAX` developers and
   `DEVELOPER_FIELDS_MAX` developer fields, whose lap and session values take up to
   `SUMMARY_BYTES_MAX` bytes together; names take up to `FIELD_NAME_MAX` bytes and units
-  `UNITS_MAX`, the sizes Connect IQ guarantees. Past them a declaration is refused
-  (`Error::TooMany`); FIT allows far more, but the encoder holds its state without
-  allocating.
+  `UNITS_MAX`, the sizes Connect IQ guarantees. A message carries up to `RAW_FIELDS_MAX` raw
+  fields. Past them a call is refused (`Error::TooMany`); FIT allows far more, but the encoder
+  holds its state without allocating.
 - **Finishing hands the file back on failure.** `OnePass::finish` returns the file inside its
   error, as `BufWriter::into_inner` does, so an activity not yet ended can be ended and
   finished again. Dropping an unfinished file leaves its header claiming no messages, so

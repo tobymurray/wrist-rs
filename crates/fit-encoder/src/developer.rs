@@ -5,6 +5,7 @@ use core::fmt;
 use core::marker::PhantomData;
 
 use crate::messages::{base, field, FieldDef, FieldOut, Message};
+use crate::raw::RawField;
 use crate::types::{Manufacturer, Timestamp};
 
 /// The most developers one file declares.
@@ -197,6 +198,9 @@ pub trait DevType: sealed::Sealed {
 pub trait Scalar: DevType {
     #[doc(hidden)]
     const SIZE: u8;
+    /// Little-endian; NaN as all `0xFF`, the floats' "none", so that it is refused.
+    #[doc(hidden)]
+    fn le(self) -> [u8; 8];
 }
 
 /// A value's bytes, before they meet their field.
@@ -220,20 +224,24 @@ macro_rules! scalar {
             const BASE: u8 = base::$base;
 
             fn encode(v: Self::Value<'_>) -> Encoded<'_> {
-                let mut le = [0xFF; 8];
-                let is_nan: fn($ty) -> bool = $nan;
-                if !is_nan(v) {
-                    for (slot, byte) in le.iter_mut().zip(v.to_le_bytes()) {
-                        *slot = byte;
-                    }
-                }
-                Encoded(Repr::Number(le))
+                Encoded(Repr::Number(v.le()))
             }
         }
 
         impl Scalar for $ty {
             #[allow(clippy::cast_possible_truncation, reason = "a number type is at most 8 bytes")]
             const SIZE: u8 = core::mem::size_of::<$ty>() as u8;
+
+            fn le(self) -> [u8; 8] {
+                let mut le = [0xFF; 8];
+                let is_nan: fn($ty) -> bool = $nan;
+                if !is_nan(self) {
+                    for (slot, byte) in le.iter_mut().zip(self.to_le_bytes()) {
+                        *slot = byte;
+                    }
+                }
+                le
+            }
         }
     )*};
 }
@@ -392,6 +400,7 @@ pub struct Extra<'a>(pub(crate) ExtraRepr<'a>);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ExtraRepr<'a> {
     Dev(Handle, Encoded<'a>),
+    Raw(RawField<'a>),
 }
 
 /// The `developer_data_id` message.

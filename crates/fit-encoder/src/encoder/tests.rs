@@ -198,7 +198,7 @@ fn each_record_layout_is_its_own() {
 #[test]
 fn a_message_after_one_that_takes_its_local_type_is_defined_again() {
     let shape = Shape::Record { fields: RecordFields(0), compressed: false };
-    let layout = Layout { global: RECORD_GLOBAL, shape, dev: 0 };
+    let layout = Layout { global: RECORD_GLOBAL, shape, raw: extra::RawDefs::NONE, dev: 0 };
     let planned = |local, definition| Planned {
         layout,
         keep: Mask::ALL,
@@ -223,6 +223,7 @@ fn a_layout_evicted_is_defined_again() {
             fields: if hr { RecordFields::HEART_RATE } else { RecordFields(0) },
             compressed,
         },
+        raw: extra::RawDefs::NONE,
         dev: 0,
     };
     let layouts =
@@ -237,6 +238,7 @@ fn a_layout_evicted_is_defined_again() {
     let fifth = Layout {
         global: RECORD_GLOBAL,
         shape: Shape::Record { fields: RecordFields(2), compressed: false },
+        raw: extra::RawDefs::NONE,
         dev: 0,
     };
     assert_eq!(locals.find(fifth), (1, true));
@@ -247,6 +249,7 @@ fn a_layout_evicted_is_defined_again() {
     let msg = |global| Layout {
         global,
         shape: Shape::Message { fields: FileId::FIELDS, keep: Mask::ALL },
+        raw: extra::RawDefs::NONE,
         dev: 0,
     };
     for (local, g) in (4..).zip(0..12) {

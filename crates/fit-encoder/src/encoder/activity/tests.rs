@@ -410,6 +410,26 @@ fn developer_fields_leave_room_for_the_end() {
 }
 
 #[test]
+fn raw_fields_and_messages_leave_room_for_the_end() {
+    use crate::RawField;
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::CYCLING, SubSport::ROAD).unwrap();
+        w.beat_intervals_ms(&[800; 2]).unwrap();
+        let breaths = [RawField::number(108, 1850u16).into()];
+        // The beats waiting, then the record, both with their definitions.
+        at_the_limit(w, 20 + 12 + 7, |w| w.record_with(&Record::new(at(1)), &breaths));
+        let gear = [
+            RawField::number(253, at(2).fit()),
+            RawField::enumeration(0, 43),
+            RawField::enumeration(1, 3),
+        ];
+        at_the_limit(w, 15 + 7, |w| w.raw_message(21, &gear));
+        w.end(at(2)).unwrap();
+    });
+}
+
+#[test]
 fn a_new_session_leaves_room_for_the_end() {
     run(|w| {
         w.start(T, &watch()).unwrap();

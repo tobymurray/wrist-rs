@@ -668,6 +668,14 @@ const RECORD_FIELDS: [(RecordFields, FieldDef); 9] = [
 pub(crate) const RECORD_GLOBAL: u16 = 20;
 pub(crate) const RECORD_TIMESTAMP: FieldDef = field(TIMESTAMP, 4, base::UINT32);
 
+/// Whether a record's field `num` is one the encoder writes, or an alternative form of one:
+/// `compressed_speed_distance` (8), `enhanced_speed` (73) and `enhanced_altitude` (78).
+pub(crate) fn record_owns(num: u8) -> bool {
+    num == TIMESTAMP
+        || [8, 73, 78].contains(&num)
+        || RECORD_FIELDS.iter().any(|(_, f)| f.num == num)
+}
+
 /// The record definition's fields for `layout`, in order, without the timestamp.
 pub(crate) fn record_fields(layout: RecordFields) -> impl Iterator<Item = FieldDef> + Clone {
     RECORD_FIELDS.into_iter().filter(move |(bit, _)| layout.contains(*bit)).map(|(_, f)| f)

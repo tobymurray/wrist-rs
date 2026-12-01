@@ -156,6 +156,69 @@ impl Manufacturer {
     }
 }
 
+/// A FIT base type, from Table 7 of the FIT Protocol page: how a field's bytes are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BaseType(u8);
+
+impl BaseType {
+    /// `enum`, one byte.
+    pub const ENUM: Self = Self(0x00);
+    /// `sint8`.
+    pub const SINT8: Self = Self(0x01);
+    /// `uint8`.
+    pub const UINT8: Self = Self(0x02);
+    /// `string`, UTF-8 ending in a NUL unless it fills its field.
+    pub const STRING: Self = Self(0x07);
+    /// `uint8z`, whose "none" is 0.
+    pub const UINT8Z: Self = Self(0x0A);
+    /// `byte`, a byte array whose "none" is all `0xFF`.
+    pub const BYTE: Self = Self(0x0D);
+    /// `sint16`.
+    pub const SINT16: Self = Self(0x83);
+    /// `uint16`.
+    pub const UINT16: Self = Self(0x84);
+    /// `sint32`.
+    pub const SINT32: Self = Self(0x85);
+    /// `uint32`.
+    pub const UINT32: Self = Self(0x86);
+    /// `float32`.
+    pub const FLOAT32: Self = Self(0x88);
+    /// `float64`.
+    pub const FLOAT64: Self = Self(0x89);
+    /// `uint16z`.
+    pub const UINT16Z: Self = Self(0x8B);
+    /// `uint32z`.
+    pub const UINT32Z: Self = Self(0x8C);
+    /// `sint64`.
+    pub const SINT64: Self = Self(0x8E);
+    /// `uint64`.
+    pub const UINT64: Self = Self(0x8F);
+    /// `uint64z`.
+    pub const UINT64Z: Self = Self(0x90);
+
+    pub(crate) const fn from_byte(base: u8) -> Self {
+        Self(base)
+    }
+
+    /// The base type field byte.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+
+    /// The bytes one value takes; a field holds one, or an array of them.
+    #[must_use]
+    pub const fn size(self) -> u8 {
+        // The low five bits number the type; the high bit marks those wider than a byte.
+        match self.0 & 0x1F {
+            0x03 | 0x04 | 0x0B => 2,
+            0x05 | 0x06 | 0x08 | 0x0C => 4,
+            0x09 | 0x0E | 0x0F | 0x10 => 8,
+            _ => 1,
+        }
+    }
+}
+
 /// Defines a FIT enum type as its value, with names for the values this crate knows.
 macro_rules! profile_enum {
     ($(#[$doc:meta])* $ty:ident { $($name:ident = $value:literal, $profile:literal;)* }) => {
@@ -407,6 +470,33 @@ mod tests {
         assert_eq!(round(-2_147_483_648.4), Some(i32::MIN));
         assert_eq!(round(-2_147_483_648.5), None);
         assert_eq!(round(f64::NAN), None);
+    }
+
+    #[test]
+    fn base_type_sizes() {
+        let sizes = [
+            (BaseType::ENUM, 1),
+            (BaseType::SINT8, 1),
+            (BaseType::UINT8, 1),
+            (BaseType::STRING, 1),
+            (BaseType::UINT8Z, 1),
+            (BaseType::BYTE, 1),
+            (BaseType::SINT16, 2),
+            (BaseType::UINT16, 2),
+            (BaseType::SINT32, 4),
+            (BaseType::UINT32, 4),
+            (BaseType::FLOAT32, 4),
+            (BaseType::FLOAT64, 8),
+            (BaseType::UINT16Z, 2),
+            (BaseType::UINT32Z, 4),
+            (BaseType::SINT64, 8),
+            (BaseType::UINT64, 8),
+            (BaseType::UINT64Z, 8),
+        ];
+        for (base, size) in sizes {
+            assert_eq!(base.size(), size, "{:#x}", base.get());
+            assert_eq!(BaseType::from_byte(base.get()), base);
+        }
     }
 
     #[test]
