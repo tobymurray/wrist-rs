@@ -648,8 +648,15 @@ impl<S: Sink> Out for SinkOut<S> {
 
 /// A local message type's layout: which global message, with which fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Layout {
-    Message { global: u16, fields: &'static [FieldDef], keep: Mask },
+struct Layout {
+    global: u16,
+    shape: Shape,
+}
+
+/// The fields of a layout that the crate models.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shape {
+    Message { fields: &'static [FieldDef], keep: Mask },
     Record { fields: RecordFields, compressed: bool },
 }
 
@@ -668,9 +675,9 @@ impl Locals {
 
     /// The local type for `layout`, and whether it needs a definition first.
     fn find(&self, layout: Layout) -> (u8, bool) {
-        let (first, group) = match layout {
-            Layout::Record { .. } => (0u8, self.held.get(..4)),
-            Layout::Message { .. } => (4u8, self.held.get(4..)),
+        let (first, group) = match layout.shape {
+            Shape::Record { .. } => (0u8, self.held.get(..4)),
+            Shape::Message { .. } => (4u8, self.held.get(4..)),
         };
         let group = group.unwrap_or(&[]);
         let local = |i: usize| first.saturating_add(u8::try_from(i).unwrap_or(u8::MAX));
@@ -694,6 +701,11 @@ impl Locals {
             *h = Some((layout, self.clock));
         }
     }
+}
+
+/// The layout of a message with a fixed table, all its fields kept.
+const fn fixed_layout<M: Message>() -> Layout {
+    Layout { global: M::GLOBAL, shape: Shape::Message { fields: M::FIELDS, keep: Mask::ALL } }
 }
 
 /// How a data message's header names its time.
@@ -804,7 +816,7 @@ impl Writer<'_> {
     pub(crate) fn raw_record(&mut self, msg: Record) -> Result<(), Error> {
         let (layout, defs, header, compressed) = self.record_parts(&msg);
         let t = msg.timestamp;
-        self.message(RECORD_GLOBAL, layout, defs, header, Some(t), |out| {
+        self.message(layout, defs, header, Some(t), |out| {
             if !compressed {
                 out.u32(t.fit());
             }
@@ -837,7 +849,8 @@ impl Writer<'_> {
                 .last_timestamp
                 .and_then(|last| t.fit().checked_sub(last.fit()))
                 .is_some_and(|gap| gap < 32);
-        let layout = Layout::Record { fields: msg.fields(), compressed };
+        let shape = Shape::Record { fields: msg.fields(), compressed };
+        let layout = Layout { global: RECORD_GLOBAL, shape };
         let defs = core::iter::once(RECORD_TIMESTAMP)
             .filter(move |_| !compressed)
             .chain(record_fields(msg.fields()));
@@ -870,24 +883,23 @@ impl Writer<'_> {
     }
 
     fn fixed<M: Message>(&mut self, msg: &M, index: u16) -> Result<(), Error> {
-        let layout = Layout::Message { global: M::GLOBAL, fields: M::FIELDS, keep: Mask::ALL };
         let defs = M::FIELDS.iter().copied();
-        self.message(M::GLOBAL, layout, defs, Header::Normal, msg.timestamp(), |out| {
+        self.message(fixed_layout::<M>(), defs, Header::Normal, msg.timestamp(), |out| {
             msg.encode(out, index);
         })
     }
 
     /// What `msg` would take as the next message, as the first of its layout and as one after.
     pub(crate) fn cost<M: Message>(&self, msg: &M) -> Result<Planned, Error> {
-        let layout = Layout::Message { global: M::GLOBAL, fields: M::FIELDS, keep: Mask::ALL };
-        self.plan(layout, M::FIELDS.iter().copied(), &|out: &mut dyn FieldOut| msg.encode(out, 0))
+        let defs = M::FIELDS.iter().copied();
+        self.plan(fixed_layout::<M>(), defs, &|out: &mut dyn FieldOut| msg.encode(out, 0))
     }
 
     /// How one data message would be written, refusing values it cannot hold; nothing is
     /// written.
     fn plan<I>(
         &self,
-        layout: Layout,
+        mut layout: Layout,
         table: I,
         encode: &dyn Fn(&mut dyn FieldOut),
     ) -> Result<Planned, Error>
@@ -899,10 +911,9 @@ impl Writer<'_> {
         refusal(check.refused())?;
         // A message leaves out the fields it has no value for, so its layout says which.
         let keep = check.present();
-        let layout = match layout {
-            Layout::Message { global, fields, .. } => Layout::Message { global, fields, keep },
-            record @ Layout::Record { .. } => record,
-        };
+        if let Shape::Message { keep: k, .. } = &mut layout.shape {
+            *k = keep;
+        }
         let defs = kept(table, keep);
         let (local, define) = self.st.locals.find(layout);
         let count = u8::try_from(defs.clone().count()).map_err(|_| Error::TooLarge)?;
@@ -915,7 +926,6 @@ impl Writer<'_> {
     /// Writes one data message; nothing is written unless all of it can be.
     fn message<I>(
         &mut self,
-        global: u16,
         layout: Layout,
         table: I,
         header: Header,
@@ -934,7 +944,7 @@ impl Writer<'_> {
         self.st.locals.hold(local, layout);
 
         if definition > 0 {
-            let [g0, g1] = global.to_le_bytes();
+            let [g0, g1] = layout.global.to_le_bytes();
             self.put(&[0x40 | local, 0, 0, g0, g1, count]);
             for f in kept(table.clone(), keep) {
                 self.put(&[f.num, f.size, f.base]);

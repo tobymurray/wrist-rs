@@ -197,7 +197,8 @@ fn each_record_layout_is_its_own() {
 
 #[test]
 fn a_message_after_one_that_takes_its_local_type_is_defined_again() {
-    let layout = Layout::Record { fields: RecordFields(0), compressed: false };
+    let shape = Shape::Record { fields: RecordFields(0), compressed: false };
+    let layout = Layout { global: RECORD_GLOBAL, shape };
     let planned = |local, definition| Planned {
         layout,
         keep: Mask::ALL,
@@ -216,9 +217,12 @@ fn a_message_after_one_that_takes_its_local_type_is_defined_again() {
 #[test]
 fn a_layout_evicted_is_defined_again() {
     let mut locals = Locals::new();
-    let record = |hr: bool, compressed: bool| Layout::Record {
-        fields: if hr { RecordFields::HEART_RATE } else { RecordFields(0) },
-        compressed,
+    let record = |hr: bool, compressed: bool| Layout {
+        global: RECORD_GLOBAL,
+        shape: Shape::Record {
+            fields: if hr { RecordFields::HEART_RATE } else { RecordFields(0) },
+            compressed,
+        },
     };
     let layouts =
         [record(true, true), record(false, true), record(true, false), record(false, false)];
@@ -229,13 +233,19 @@ fn a_layout_evicted_is_defined_again() {
     // Using 0 again makes 1 the oldest.
     assert_eq!(locals.find(layouts[0]), (0, false));
     locals.hold(0, layouts[0]);
-    let fifth = Layout::Record { fields: RecordFields(2), compressed: false };
+    let fifth = Layout {
+        global: RECORD_GLOBAL,
+        shape: Shape::Record { fields: RecordFields(2), compressed: false },
+    };
     assert_eq!(locals.find(fifth), (1, true));
     locals.hold(1, fifth);
     assert_eq!(locals.find(layouts[1]), (2, true));
 
     // Other messages never take a record's types.
-    let msg = |global| Layout::Message { global, fields: FileId::FIELDS, keep: Mask::ALL };
+    let msg = |global| Layout {
+        global,
+        shape: Shape::Message { fields: FileId::FIELDS, keep: Mask::ALL },
+    };
     for (local, g) in (4..).zip(0..12) {
         assert_eq!(locals.find(msg(g)), (local, true));
         locals.hold(local, msg(g));
