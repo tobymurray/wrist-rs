@@ -545,12 +545,12 @@ fn one_pass_sink_errors() {
     let mut one = one_pass_raw(SliceSink::new(&mut small)).unwrap();
     assert_eq!(one.writer().raw_file_id(&file_id()), Err(Error::Sink));
     assert_eq!(one.writer().raw_file_id(&file_id()), Err(Error::Sink));
-    assert_eq!(one.finish().map(|_| ()), Err(WriteError::Sink(Full)));
+    assert_eq!(one.finish().map(|_| ()).map_err(|e| e.into_parts().0), Err(WriteError::Sink(Full)));
     // The CRC.
     let mut exact = [0u8; 14 + 35 + 1];
     let mut one = one_pass_raw(SliceSink::new(&mut exact)).unwrap();
     one.writer().raw_file_id(&file_id()).unwrap();
-    assert_eq!(one.finish().map(|_| ()), Err(WriteError::Sink(Full)));
+    assert_eq!(one.finish().map(|_| ()).map_err(|e| e.into_parts().0), Err(WriteError::Sink(Full)));
 }
 
 #[test]
@@ -616,7 +616,7 @@ fn a_file_opened_to_append_is_not_patched() {
     let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
     let mut one = OnePass::new(IoSink(file), Options::new()).unwrap();
     tiny(&mut one.writer()).unwrap();
-    let result = one.finish();
+    let result = one.finish().map_err(|e| e.into_parts().0);
     std::fs::remove_file(&path).unwrap();
     let Err(WriteError::Sink(e)) = result else { panic!("patched") };
     assert_eq!(e.kind(), std::io::ErrorKind::Unsupported);

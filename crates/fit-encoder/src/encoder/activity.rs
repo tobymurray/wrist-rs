@@ -1,7 +1,9 @@
 //! An activity as timed calls: the encoder writes the summaries, numbers and counts.
 
 use super::{check, next_index, Error, Writer};
-use crate::messages::{Activity, Device, Event, FileId, Lap, Record, Session, Totals};
+use crate::messages::{
+    Activity, Altitude, Device, Distance, Event, FileId, Lap, Record, Session, Totals,
+};
 use crate::types::{FileType, Position, Sport, SubSport, Timestamp};
 
 /// Samples of one unsigned field.
@@ -64,6 +66,75 @@ impl Temperatures {
     }
 }
 
+/// Which way altitude was last going, for the ascent filter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Heading {
+    Level,
+    Up,
+    Down,
+}
+
+/// The ascent filter: a change counts once it passes the source's threshold from the last
+/// turning point, and then counts in full.
+#[derive(Clone, Copy, Debug)]
+struct Climb {
+    reference: u32,
+    threshold: u32,
+    heading: Heading,
+}
+
+impl Climb {
+    /// The fifths of a metre `fifths` climbs and descends from where the filter was.
+    fn step(&mut self, fifths: u32) -> (u32, u32) {
+        let (r, th) = (self.reference, self.threshold);
+        let rising = fifths >= r.saturating_add(th);
+        let falling = fifths.saturating_add(th) <= r;
+        let (heading, up, down) = match self.heading {
+            Heading::Up if fifths > r => (Heading::Up, fifths.abs_diff(r), 0),
+            Heading::Down if fifths < r => (Heading::Down, 0, fifths.abs_diff(r)),
+            Heading::Level | Heading::Down if rising => (Heading::Up, fifths.abs_diff(r), 0),
+            Heading::Level | Heading::Up if falling => (Heading::Down, 0, fifths.abs_diff(r)),
+            _ => return (0, 0),
+        };
+        (self.heading, self.reference) = (heading, fifths);
+        (up, down)
+    }
+}
+
+/// Longitudes seen, both as signed semicircles and as unsigned ones, which run from 0° east
+/// round to 360°, so a track across ±180° has a narrow box in one of the two.
+#[derive(Clone, Copy, Debug)]
+struct Longitudes {
+    signed: (i32, i32),
+    unsigned: (u32, u32),
+}
+
+impl Longitudes {
+    #[allow(clippy::cast_sign_loss)]
+    const fn new(long: i32) -> Self {
+        Self { signed: (long, long), unsigned: (long as u32, long as u32) }
+    }
+
+    #[allow(clippy::cast_sign_loss)]
+    fn add(&mut self, long: i32) {
+        self.signed = (self.signed.0.min(long), self.signed.1.max(long));
+        let u = long as u32;
+        self.unsigned = (self.unsigned.0.min(u), self.unsigned.1.max(u));
+    }
+
+    /// West and east: east is less than west when the box crosses ±180°.
+    #[allow(clippy::cast_possible_wrap)]
+    fn west_east(self) -> (i32, i32) {
+        let signed = self.signed.1.abs_diff(self.signed.0);
+        let unsigned = self.unsigned.1.abs_diff(self.unsigned.0);
+        if unsigned < signed {
+            (self.unsigned.0 as i32, self.unsigned.1 as i32)
+        } else {
+            self.signed
+        }
+    }
+}
+
 /// What a lap or session has seen of its records.
 #[derive(Clone, Copy, Debug, Default)]
 struct Seen {
@@ -72,47 +143,40 @@ struct Seen {
     power: Stat,
     max_speed: Option<u16>,
     temperature: Temperatures,
-    /// The last distance before the start, which distances in it count from.
-    distance_before: Option<u32>,
-    /// The distance at the start, the last before it or else the first in it, and the last;
-    /// none until a record in it has a distance.
-    distance: Option<(u32, u32)>,
-    /// Climbed and descended, in fifths of a metre, and whether there was a change to count.
+    /// The activity's distance at the start, and the last a record in it gave.
+    distance_base: u32,
+    distance: Option<u32>,
+    /// Climbed and descended, in fifths of a metre, and whether a record gave an altitude.
     ascent: u32,
     descent: u32,
     climbed: bool,
     start: Option<Position>,
     end: Option<Position>,
-    north_east: Option<(i32, i32)>,
-    south_west: Option<(i32, i32)>,
+    latitudes: Option<(i32, i32)>,
+    longitudes: Option<Longitudes>,
 }
 
 impl Seen {
-    fn new(distance_before: Option<u32>) -> Self {
-        Self { distance_before, ..Self::default() }
+    fn new(distance_base: u32) -> Self {
+        Self { distance_base, ..Self::default() }
     }
 
-    fn add(&mut self, r: &Record, running: bool, last_altitude: Option<u16>) {
+    fn add(&mut self, r: &Record, climb: Option<(u32, u32)>) {
         if let Some(p) = r.position {
             let (lat, long) = p.semicircles();
             self.start.get_or_insert(p);
             self.end = Some(p);
-            let (north, east) = self.north_east.unwrap_or((lat, long));
-            let (south, west) = self.south_west.unwrap_or((lat, long));
-            self.north_east = Some((north.max(lat), east.max(long)));
-            self.south_west = Some((south.min(lat), west.min(long)));
+            let (south, north) = self.latitudes.unwrap_or((lat, lat));
+            self.latitudes = Some((south.min(lat), north.max(lat)));
+            self.longitudes.get_or_insert(Longitudes::new(long)).add(long);
         }
-        if let Some(d) = r.distance {
-            let base = self.distance.map_or(self.distance_before.unwrap_or(d), |(base, _)| base);
-            self.distance = Some((base, d));
+        if r.distance.is_some() {
+            self.distance = r.distance;
         }
-        if let (Some(a), Some(last)) = (r.altitude, last_altitude) {
-            self.ascent = self.ascent.saturating_add(u32::from(a.saturating_sub(last)));
-            self.descent = self.descent.saturating_add(u32::from(last.saturating_sub(a)));
+        if let Some((up, down)) = climb {
+            self.ascent = self.ascent.saturating_add(up);
+            self.descent = self.descent.saturating_add(down);
             self.climbed = true;
-        }
-        if !running {
-            return;
         }
         if let Some(v) = r.heart_rate {
             self.heart_rate.add(u32::from(v));
@@ -131,30 +195,33 @@ impl Seen {
         }
     }
 
-    /// The totals over `timer` seconds of running, with a value its field cannot hold left as
-    /// none.
+    /// The totals over `timer` seconds, with a value its field cannot hold left as none.
     fn totals(&self, timer: u32) -> Totals {
-        let distance = self.distance.map(|(base, last)| last.saturating_sub(base));
+        let distance = self.distance.map(|last| last.saturating_sub(self.distance_base));
         let avg_speed = distance.and_then(|d| {
             let t = u64::from(timer);
             let mm_per_s = (u64::from(d) * 10).saturating_add(t / 2).checked_div(t)?;
             u16::try_from(mm_per_s).ok().filter(|&v| v != u16::MAX)
         });
+        // A maximum below the average is a sampling gap, not a speed: leave it out.
+        let max_speed = self.max_speed.filter(|&m| avg_speed.is_none_or(|avg| m >= avg));
         let metres = |fifths: u32| {
             u16::try_from(fifths.saturating_add(2) / 5).ok().filter(|&v| v != u16::MAX)
         };
-        let corner =
-            |c: Option<(i32, i32)>| c.and_then(|(lat, long)| Position::from_semicircles(lat, long));
         let (avg_cadence, max_cadence) = self.cadence.summary_u8();
         let (avg_power, max_power) = self.power.summary_u16();
+        let corners = self.latitudes.zip(self.longitudes).map(|((south, north), longs)| {
+            let (west, east) = longs.west_east();
+            (Position::from_semicircles(north, east), Position::from_semicircles(south, west))
+        });
         Totals {
             start: self.start,
             end: self.end,
-            north_east: corner(self.north_east),
-            south_west: corner(self.south_west),
+            north_east: corners.and_then(|c| c.0),
+            south_west: corners.and_then(|c| c.1),
             distance,
             avg_speed,
-            max_speed: self.max_speed,
+            max_speed,
             avg_cadence,
             max_cadence,
             avg_power,
@@ -177,7 +244,7 @@ struct Open {
 }
 
 impl Open {
-    fn new(start: Timestamp, timer: u32, distance: Option<u32>) -> Self {
+    fn new(start: Timestamp, timer: u32, distance: u32) -> Self {
         Self { start, timer, seen: Seen::new(distance) }
     }
 }
@@ -210,9 +277,9 @@ pub(super) struct Act {
     running: bool,
     session: Option<OpenSession>,
     devices: u8,
-    /// The last distance and altitude any record gave.
-    distance: Option<u32>,
-    altitude: Option<u16>,
+    /// The distance covered, in centimetres, and the ascent filter, reset by a pause.
+    distance: u32,
+    climb: Option<Climb>,
 }
 
 impl Act {
@@ -226,8 +293,8 @@ impl Act {
             running: false,
             session: None,
             devices: 0,
-            distance: None,
-            altitude: None,
+            distance: 0,
+            climb: None,
         }
     }
 
@@ -239,6 +306,29 @@ impl Act {
     fn timer_at(&self, t: Timestamp) -> u32 {
         let running = if self.running { t.fit().saturating_sub(self.since.fit()) } else { 0 };
         self.timer.saturating_add(running)
+    }
+
+    /// The activity's distance after `input`, which may not take it back.
+    fn distance_after(&self, input: Distance) -> Result<u32, Error> {
+        let next = match input {
+            Distance::Advanced(cm) => self.distance.checked_add(cm),
+            Distance::Total(cm) if cm < self.distance => return Err(Error::DistanceWentBack),
+            Distance::Total(cm) => Some(cm),
+        };
+        next.filter(|&d| d != u32::MAX).ok_or(Error::OutOfRange)
+    }
+
+    /// Moves the ascent filter to `altitude`, returning what it climbed and descended; a
+    /// different threshold starts the filter afresh.
+    fn climb_to(&mut self, altitude: Altitude) -> (u32, u32) {
+        let (fifths, threshold) = (u32::from(altitude.fifths), u32::from(altitude.threshold));
+        match self.climb.as_mut() {
+            Some(c) if c.threshold == threshold => c.step(fifths),
+            _ => {
+                self.climb = Some(Climb { reference: fifths, threshold, heading: Heading::Level });
+                (0, 0)
+            }
+        }
     }
 
     fn started(&self, t: Timestamp) -> Result<(), Error> {
@@ -350,28 +440,37 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Writes a record in the current session. Records while the timer is paused are written
-    /// but left out of the summaries.
+    /// Writes a record in the current session.
     ///
     /// # Errors
     ///
-    /// [`Error::OutOfOrder`] outside a session; see [`Error`].
+    /// [`Error::OutOfOrder`] outside a session, [`Error::Paused`] while the timer is paused,
+    /// [`Error::DistanceWentBack`] for a total distance below one already written; see
+    /// [`Error`].
     pub fn record(&mut self, record: &Record) -> Result<(), Error> {
         let t = record.timestamp;
         self.st.act.started(t)?;
         if self.st.act.session.is_none() {
             return Err(Error::OutOfOrder);
         }
+        if !self.st.act.running {
+            return Err(Error::Paused);
+        }
+        let mut record = *record;
+        record.distance = match record.distance_input {
+            None => None,
+            Some(input) => Some(self.st.act.distance_after(input)?),
+        };
         self.endable(t, self.st.laps, self.st.sessions)?;
-        self.raw_record(*record)?;
+        self.raw_record(record)?;
         let act = &mut self.st.act;
         act.now = t;
+        act.distance = record.distance.unwrap_or(act.distance);
+        let climb = record.altitude.map(|a| act.climb_to(a));
         if let Some(s) = act.session.as_mut() {
-            s.span.seen.add(record, act.running, act.altitude);
-            s.lap.seen.add(record, act.running, act.altitude);
+            s.span.seen.add(&record, climb);
+            s.lap.seen.add(&record, climb);
         }
-        act.distance = record.distance.or(act.distance);
-        act.altitude = record.altitude.or(act.altitude);
         Ok(())
     }
 
@@ -411,6 +510,7 @@ impl Writer<'_> {
         self.raw_event(Event::timer_stop(t))?;
         let act = &mut self.st.act;
         (act.timer, act.since, act.running, act.now) = (act.timer_at(t), t, false, t);
+        act.climb = None;
         Ok(())
     }
 

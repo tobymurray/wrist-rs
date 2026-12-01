@@ -1,5 +1,6 @@
 use super::super::{plan, write, Counter, OnePass, Options, State, WriteError};
 use super::*;
+use crate::messages::Altitude;
 use crate::types::Manufacturer;
 use crate::SliceSink;
 
@@ -181,7 +182,8 @@ fn an_unended_activity_is_refused() {
     assert_eq!(buf, [0; 256], "nothing written");
     let mut one = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
     unended(&mut one.writer()).unwrap();
-    assert_eq!(one.finish().map(|_| ()), Err(WriteError::Source(Error::Unfinished)));
+    let error = one.finish().map(|_| ()).map_err(|e| e.into_parts().0);
+    assert_eq!(error, Err(WriteError::Source(Error::Unfinished)));
 }
 
 #[test]
@@ -268,9 +270,9 @@ fn record_values_out_of_range_are_refused() {
             r.distance_meters(42_949_672.96),
             r.speed_meters_per_second(65.535),
             r.speed_meters_per_second(-1.0),
-            r.altitude_meters(-500.2),
-            r.altitude_meters(12_606.9),
-            r.altitude_meters(f64::INFINITY),
+            r.altitude(Altitude::smoothed_meters(-500.2)),
+            r.altitude(Altitude::smoothed_meters(12_606.9)),
+            r.altitude(Altitude::smoothed_meters(f64::INFINITY)),
             r.power_watts(u16::MAX),
             r.cadence_rpm(u8::MAX),
             r.temperature_celsius(i8::MAX),
@@ -278,11 +280,11 @@ fn record_values_out_of_range_are_refused() {
             assert_eq!(w.record(&bad), Err(Error::OutOfRange), "{bad:?}");
         }
         for good in [
-            r.distance_meters(42_949_672.94),
             r.distance_meters(0.0),
+            r.distance_meters(42_949_672.94),
             r.speed_meters_per_second(65.534),
-            r.altitude_meters(-500.0),
-            r.altitude_meters(12_606.8),
+            r.altitude(Altitude::smoothed_meters(-500.0)),
+            r.altitude(Altitude::smoothed_meters(12_606.8)),
             r.power_watts(u16::MAX - 1),
             r.cadence_rpm(u8::MAX - 1),
             r.temperature_celsius(i8::MIN),
@@ -290,4 +292,138 @@ fn record_values_out_of_range_are_refused() {
             assert_eq!(w.record(&good), Ok(()), "{good:?}");
         }
     });
+}
+
+#[test]
+fn nothing_is_recorded_while_paused() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
+        w.pause(at(1)).unwrap();
+        let written = w.st.written;
+        assert_eq!(w.record(&Record::new(at(2)).heart_rate(90)), Err(Error::Paused));
+        assert_eq!(w.st.written, written);
+        w.resume(at(3)).unwrap();
+        w.record(&Record::new(at(3)).heart_rate(90)).unwrap();
+    });
+}
+
+#[test]
+fn the_encoder_keeps_the_distance() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::ROWING, SubSport::GENERIC).unwrap();
+        let r = |s| Record::new(at(s));
+        w.record(&r(1).distance_advanced_meters(1000.0)).unwrap();
+        assert_eq!(w.st.act.distance, 100_000);
+        // A counter that resets gives increments; a total may not go back.
+        w.record(&r(2).distance_advanced_meters(400.0)).unwrap();
+        assert_eq!(w.st.act.distance, 140_000);
+        assert_eq!(w.record(&r(3).distance_meters(1399.99)), Err(Error::DistanceWentBack));
+        w.record(&r(3).distance_meters(1400.0)).unwrap();
+        w.record(&r(4).distance_meters(1500.0)).unwrap();
+        assert_eq!(w.st.act.distance, 150_000);
+        assert_eq!(w.record(&r(5).distance_advanced_meters(-1.0)), Err(Error::OutOfRange));
+        let huge = r(5).distance_advanced_meters(42_949_672.0);
+        assert_eq!(w.record(&huge), Err(Error::OutOfRange), "past the field");
+        assert_eq!(w.st.act.distance, 150_000);
+        let s = w.st.act.session.unwrap();
+        assert_eq!(s.span.seen.totals(5).distance, Some(150_000), "from zero");
+    });
+}
+
+#[test]
+fn ascent_counts_sustained_climbs() {
+    let climb = |threshold: f64, metres: &[f64]| {
+        let mut act = Act::new();
+        let mut total = (0, 0);
+        for &m in metres {
+            let (up, down) = act.climb_to(Altitude::meters_with_threshold(m, threshold));
+            total = (total.0 + up, total.1 + down);
+        }
+        total
+    };
+    let dither: std::vec::Vec<f64> = (0..3600).map(|i| 100.0 + f64::from(i % 2) * 0.2).collect();
+    assert_eq!(climb(2.0, &dither), (0, 0), "noise is not a climb");
+    assert_eq!(climb(0.0, &dither), (1800, 1799), "unless every change counts");
+    // A steady climb counts in full once it passes the threshold, and so does the descent.
+    assert_eq!(climb(2.0, &[100.0, 101.0, 102.0, 103.0, 101.4, 100.6]), (15, 12));
+    // A dip smaller than the threshold does not end the climb.
+    assert_eq!(climb(2.0, &[100.0, 103.0, 101.4, 104.0]), (20, 0));
+    // Below the threshold either way, nothing; past it, all of it.
+    assert_eq!(climb(10.0, &[100.0, 109.0, 92.0, 100.0]), (0, 0));
+    assert_eq!(climb(10.0, &[100.0, 109.0, 89.0, 100.0]), (55, 55));
+    // A new source starts the filter afresh.
+    let mut act = Act::new();
+    assert_eq!(act.climb_to(Altitude::barometric_meters(100.0)), (0, 0));
+    assert_eq!(act.climb_to(Altitude::gnss_meters(150.0)), (0, 0));
+    assert_eq!(act.climb_to(Altitude::gnss_meters(161.0)), (55, 0));
+}
+
+#[test]
+fn a_pause_starts_the_ascent_filter_again() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::HIKING, SubSport::GENERIC).unwrap();
+        let alt = |s, m| Record::new(at(s)).altitude(Altitude::barometric_meters(m));
+        w.record(&alt(1, 100.0)).unwrap();
+        w.pause(at(2)).unwrap();
+        w.resume(at(3)).unwrap();
+        w.record(&alt(3, 150.0)).unwrap();
+        w.record(&alt(4, 153.0)).unwrap();
+        let s = w.st.act.session.unwrap();
+        assert_eq!(s.span.seen.totals(3).ascent, Some(3), "not the 50 m across the pause");
+    });
+}
+
+#[test]
+fn a_maximum_speed_below_the_average_is_left_out() {
+    let mut seen = Seen::new(0);
+    let fast = Record::new(T).speed_meters_per_second(5.0);
+    let mut moved = Record::new(T);
+    moved.distance = Some(10_000);
+    seen.add(&fast, None);
+    seen.add(&moved, None);
+    // 100 m in 10 s is 10 m/s on average, above the 5 m/s sampled.
+    assert_eq!((seen.totals(10).avg_speed, seen.totals(10).max_speed), (Some(10_000), None));
+    // 100 m in 20 s is 5 m/s: the maximum stands.
+    assert_eq!(seen.totals(20).max_speed, Some(5000));
+    assert_eq!(Seen::new(0).totals(10).max_speed, None);
+}
+
+#[test]
+fn a_box_across_the_antimeridian_wraps() {
+    let deg = |d: f64| Position::from_degrees(0.0, d).unwrap().semicircles().1;
+    let mut longs = Longitudes::new(deg(179.0));
+    longs.add(deg(-179.0));
+    assert_eq!(longs.west_east(), (deg(179.0), deg(-179.0)), "east of west, across 180");
+    let mut longs = Longitudes::new(deg(-10.0));
+    longs.add(deg(10.0));
+    assert_eq!(longs.west_east(), (deg(-10.0), deg(10.0)));
+    let mut longs = Longitudes::new(deg(-170.0));
+    longs.add(deg(10.0));
+    assert_eq!(longs.west_east(), (deg(-170.0), deg(10.0)), "the narrower is 180 wide");
+}
+
+#[test]
+fn an_unfinished_file_can_be_ended_and_finished_again() {
+    let mut buf = [0u8; 512];
+    let mut one = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
+    let mut w = one.writer();
+    w.start(T, &watch()).unwrap();
+    w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
+    let e = one.finish().map(|_| ()).unwrap_err();
+    assert_eq!(e.error(), &WriteError::Source(Error::Unfinished));
+    assert_eq!(std::format!("{e}"), "the activity was not ended");
+    assert_eq!(std::format!("{e:?}"), "FinishError { error: Source(Unfinished), .. }");
+    let mut one = e.into_inner();
+    one.writer().end(at(1)).unwrap();
+    let sink = one.finish().unwrap();
+    let mut crc = crate::Crc::new();
+    crc.update(sink.written());
+    assert_eq!(crc.value(), 0, "a whole file");
+
+    let mut buf = [0u8; 512];
+    let one = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
+    assert_eq!(one.into_sink().written().len(), 14);
 }

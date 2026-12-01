@@ -18,20 +18,25 @@ pub const FIT_EPOCH_UNIX: i64 = 631_065_600;
 pub struct Timestamp(u32);
 
 impl Timestamp {
-    /// A time as FIT seconds. `u32::MAX` is FIT's "none", not a time, which writing refuses.
+    /// The first FIT second read as a date; readers take any earlier one as seconds since the
+    /// device started (Garmin, "Working with Date Time Values").
+    pub const FIRST_DATE: Self = Self(0x1000_0000);
+
+    /// A time as FIT seconds: a date from [`Timestamp::FIRST_DATE`], or seconds since the
+    /// device started before it. `u32::MAX` is FIT's "none", which writing refuses.
     #[must_use]
     pub const fn from_fit(seconds: u32) -> Self {
         Self(seconds)
     }
 
-    /// A Unix time in seconds, or `None` before the FIT epoch or from 2126-02-06T06:28:15Z, when
-    /// FIT seconds reach `u32::MAX`, the invalid value.
+    /// A Unix time in seconds, or `None` before [`Timestamp::FIRST_DATE`]
+    /// (1998-07-03T21:24:16Z) or from 2126-02-06T06:28:15Z, when FIT seconds reach `u32::MAX`.
     #[must_use]
     pub const fn from_unix(seconds: i64) -> Option<Self> {
         let Some(fit) = seconds.checked_sub(FIT_EPOCH_UNIX) else {
             return None;
         };
-        if fit < 0 || fit >= u32::MAX as i64 {
+        if fit < Self::FIRST_DATE.0 as i64 || fit >= u32::MAX as i64 {
             return None;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -255,7 +260,11 @@ mod tests {
 
     #[test]
     fn unix_and_fit_epochs() {
-        assert_eq!(Timestamp::from_unix(FIT_EPOCH_UNIX), Some(Timestamp::from_fit(0)));
+        let first = FIT_EPOCH_UNIX + 0x1000_0000;
+        assert_eq!(first, 899_501_056, "1998-07-03T21:24:16Z");
+        assert_eq!(Timestamp::from_unix(first), Some(Timestamp::FIRST_DATE));
+        assert_eq!(Timestamp::from_unix(first - 1), None, "a time since the device started");
+        assert_eq!(Timestamp::from_unix(FIT_EPOCH_UNIX), None);
         assert_eq!(Timestamp::from_unix(FIT_EPOCH_UNIX - 1), None);
         assert_eq!(Timestamp::from_unix(i64::MIN), None);
         let last = FIT_EPOCH_UNIX + i64::from(u32::MAX - 1);
@@ -271,6 +280,9 @@ mod tests {
         let t = UNIX_EPOCH + Duration::from_millis(1_764_547_200_999);
         assert_eq!(Timestamp::from_system_time(t), Timestamp::from_unix(1_764_547_200));
         assert_eq!(Timestamp::from_system_time(UNIX_EPOCH), None);
+        let first = UNIX_EPOCH + Duration::from_secs(899_501_056);
+        assert_eq!(Timestamp::from_system_time(first), Some(Timestamp::FIRST_DATE));
+        assert_eq!(Timestamp::from_system_time(first - Duration::from_millis(1)), None);
         assert_eq!(Timestamp::from_system_time(UNIX_EPOCH - Duration::from_secs(1)), None);
     }
 

@@ -8,8 +8,9 @@ serial port, a radio link or append-only flash.
 An activity is written as it happened, as timed calls: it starts, a session starts for each
 sport (a triathlon has five, with its transitions), records arrive, laps end, the timer pauses
 and resumes, and it ends. The encoder writes the rest: timer events, each lap, session and
-activity message with its times, timer totals and heart rate summary, and their numbering and
-counts. A call out of order, or a time before one already written, is refused.
+activity message with its times, timer totals and what its records add up to, and their
+numbering and counts. A call out of order, or a time before one already written, is refused,
+and a refused call writes nothing.
 
 ```rust
 use fit_encoder::*;
@@ -76,7 +77,8 @@ sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, 
 - Messages: `file_id`, `device_info` (the creator and any sensors), `event` (timer start, stop
   and stop-all), `record`, `lap`, `session` and `activity`.
 - Records with any of position, altitude, heart rate, cadence, distance, speed, power and
-  temperature, each set in its unit (`distance_meters`, `speed_meters_per_second`, ...).
+  temperature, each set in its unit (`distance_advanced_meters`, `speed_meters_per_second`,
+  `Altitude::barometric_meters`, ...).
 - Laps and sessions with their times, timer totals, sport, and what their records add up to:
   distance, average speed, average and maximum heart rate, cadence and power, maximum speed,
   ascent and descent, average and maximum temperature, start and end positions and bounding
@@ -99,6 +101,48 @@ It does not read FIT files: [`fitparser`](https://crates.io/crates/fitparser) an
 write with both.
 
 `examples/hr_activity.rs` writes an hour of made-up indoor cardio to a file in one pass.
+
+## Design choices
+
+Where FIT or the services that import it leave a question open, the encoder picks an answer.
+Each is below with the alternative and the reason, so you can tell whether yours differs.
+
+- **The encoder keeps the distance.** A record gives how far it moved since the last
+  (`distance_advanced_meters`); the encoder keeps the total, writes it in each record, and
+  takes every lap and session distance as the difference of those totals. Records written
+  this way never go backwards, so a sensor whose count resets or wraps, or a leg that starts
+  again from zero, cannot corrupt the file. A total from an odometer (`distance_meters`) is
+  accepted too, and one below the last is refused (`Error::DistanceWentBack`) rather than
+  guessed at as a reset. If your sensor's count resets, turn it into increments with your own
+  reset rule.
+- **Distance counts from the start.** The first lap counts from zero, not from the first
+  record with a distance, so a late GPS fix or sensor still adds up to the last record's
+  total.
+- **Nothing is recorded while the timer is paused.** A record then is refused
+  (`Error::Paused`), as FIT's timer stop and start leave a gap with no records. Every summary
+  therefore covers running time: the average speed is the distance over the timer time, as
+  the profile defines it. To keep data from a pause, don't pause.
+- **Ascent counts sustained climbs.** Altitude carries its source, which sets how far it must
+  climb or fall from the last turning point before ascent or descent counts it: 2 m for a
+  barometric altimeter and 10 m for satellite altitude, as Strava publishes; every change for
+  `Altitude::smoothed_meters`, if you filter it yourself; or your own threshold. Counting every
+  0.2 m step would turn a flat hour of sensor noise into hundreds of metres of climbing. A
+  change of threshold, or a pause, starts the filter again, so a jump across either isn't a
+  climb.
+- **A maximum speed below the average is left out.** Speed samples can miss the fastest part
+  of a lap, so the lap has no maximum rather than a false one.
+- **A bounding box across ±180° wraps.** The narrower of the two possible boxes is taken, so
+  east is less than west for a box that crosses the antimeridian, as in RFC 7946, rather than
+  one round the whole globe.
+- **Summaries are derived, never given**, so they cannot disagree with the records or each
+  other. A summary its field can't hold is left out rather than making the file unwritable.
+- **A wall-clock time is a date.** `Timestamp::from_unix` and `from_system_time` refuse times
+  before `Timestamp::FIRST_DATE`, which FIT readers take as seconds since the device started;
+  `Timestamp::from_fit` writes such a time on purpose.
+- **Finishing hands the file back on failure.** `OnePass::finish` returns the file inside its
+  error, as `BufWriter::into_inner` does, so an activity not yet ended can be ended and
+  finished again. Dropping an unfinished file leaves its header claiming no messages, so
+  readers refuse it rather than trust it.
 
 ## FIT and Garmin
 
