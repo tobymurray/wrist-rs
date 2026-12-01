@@ -8,7 +8,7 @@
 //! sessions start (one per sport, so a triathlon has five with its transitions), records
 //! arrive, laps end, the timer pauses and resumes, and it ends. The encoder writes the rest:
 //! timer events, every lap, session and activity message with their times, timer totals and
-//! heart rate summaries, and their numbering and counts.
+//! what their records add up to, and their numbering and counts.
 //!
 //! [`write()`] writes forward only: the header first, then each message, then the CRC. The header
 //! holds the length of what follows, so the source describing the file runs twice, once to size
@@ -59,4 +59,4 @@ pub use encoder::{
     Writer,
 };
 pub use messages::{Device, Record, PRODUCT_NAME_MAX};
-pub use types::{Manufacturer, Sport, SubSport, Timestamp, FIT_EPOCH_UNIX};
+pub use types::{Manufacturer, Position, Sport, SubSport, Timestamp, FIT_EPOCH_UNIX};

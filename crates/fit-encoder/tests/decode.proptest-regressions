@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 0a40d64ee670be8d0e4fab68a392eb92cb640dbc092071f183f2c48043be7cca # shrinks to compressed = false, lead = 0, acts = [(0, Record(Sample { position: None, altitude: None, heart_rate: None, cadence: None, distance_step: Some(0), speed: None, power: None, temperature: None })), (0, Record(Sample { position: None, altitude: None, heart_rate: None, cadence: None, distance_step: None, speed: None, power: None, temperature: None })), (0, Session(0))]

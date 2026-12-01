@@ -37,7 +37,7 @@ let legs: [(Sport, SubSport, &[u8]); 3] = [
 ];
 let options = Options::new().compressed_timestamps(true).utc_offset(-5 * 3600);
 
-let mut buf = [0u8; 1024];
+let mut buf = [0u8; 2048];
 let file = write(SliceSink::new(&mut buf), options, |w| triathlon(w, start, &legs)).unwrap();
 assert_eq!(&file.written()[8..12], b".FIT");
 ```
@@ -54,7 +54,7 @@ same.
 use fit_encoder::*;
 
 let start = Timestamp::from_unix(1_764_590_400).unwrap();
-let mut buf = [0u8; 512];
+let mut buf = [0u8; 2048];
 let mut file = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
 let mut w = file.writer();
 w.start(start, &Device::new(Manufacturer::DEVELOPMENT, 1)).unwrap();
@@ -74,16 +74,20 @@ sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, 
 ## What it writes
 
 - Messages: `file_id`, `device_info` (the creator and any sensors), `event` (timer start, stop
-  and stop-all), `record` (timestamp and heart rate), `lap`, `session` and `activity`, with the
-  fields a single- or multisport, single- or multi-lap activity needs: times, timer totals,
-  average and maximum heart rate, sport and sub-sport, and the lap and session counts.
+  and stop-all), `record`, `lap`, `session` and `activity`.
+- Records with any of position, altitude, heart rate, cadence, distance, speed, power and
+  temperature, each set in its unit (`distance_meters`, `speed_meters_per_second`, ...).
+- Laps and sessions with their times, timer totals, sport, and what their records add up to:
+  distance, average speed, average and maximum heart rate, cadence and power, maximum speed,
+  ascent and descent, average and maximum temperature, start and end positions and bounding
+  box; and the lap and session counts.
 - The header with its CRC, protocol 2.0, and the file CRC.
 - Normal record headers, or compressed timestamp headers for records within 31 s of the
   previous timestamp.
-- FIT's "none" for anything left unset; a value that means "none", such as a heart rate of
-  255, is refused rather than written.
-- Each layout's definition before its first message, and again when another layout has taken
-  its local message type: a record's layout is the fields it has values for.
+- Only the fields a message has values for: its layout is those fields, and each layout's
+  definition is written before its first message, and again when another layout has taken its
+  local message type. A value that means "none", such as a heart rate of 255, is refused
+  rather than written.
 
 The sink is a one-method trait, `Sink`, so a UART, a flash writer or an `embedded_io::Write`
 takes a few lines; it can also be told the file's length before the first byte. `PatchSink`

@@ -134,15 +134,28 @@ fn sensors_take_the_next_device_index() {
 }
 
 #[test]
-fn heart_rate_summaries() {
-    let mut hr = HeartRate::default();
-    assert_eq!(hr.summary(), None);
-    for b in [100, 101] {
-        hr.add(b);
+fn summaries() {
+    let mut stat = Stat::default();
+    assert_eq!(stat.summary(), None);
+    assert_eq!(stat.summary_u8(), (None, None));
+    for v in [100, 101] {
+        stat.add(v);
     }
-    assert_eq!(hr.summary(), Some((101, 101)), "100.5 rounds up");
-    hr.add(90);
-    assert_eq!(hr.summary(), Some((97, 101)));
+    assert_eq!(stat.summary(), Some((101, 101)), "100.5 rounds up");
+    stat.add(90);
+    assert_eq!(stat.summary_u8(), (Some(97), Some(101)));
+    stat.add(300);
+    assert_eq!(stat.summary_u8(), (Some(148), None), "a maximum too large for its field");
+    assert_eq!(stat.summary_u16(), (Some(148), Some(300)));
+
+    let mut t = Temperatures::default();
+    assert_eq!((t.average(), t.max), (None, None));
+    for v in [-3, -4] {
+        t.add(v);
+    }
+    assert_eq!((t.average(), t.max), (Some(-4), Some(-3)), "-3.5 rounds away from zero");
+    t.add(10);
+    assert_eq!((t.average(), t.max), (Some(1), Some(10)));
 }
 
 #[test]
@@ -196,5 +209,41 @@ fn a_span_too_long_for_milliseconds_is_refused_whole() {
         assert_eq!(w.session(too_long, Sport::CYCLING, SubSport::GENERIC), Err(Error::OutOfRange));
         assert_eq!(w.st.written, written, "not even the timer's stop");
         w.end(at(4_294_967)).unwrap();
+    });
+}
+
+#[test]
+fn record_values_out_of_range_are_refused() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
+        let r = Record::new(at(1));
+        for bad in [
+            r.distance_meters(-0.01),
+            r.distance_meters(f64::NAN),
+            r.distance_meters(42_949_672.96),
+            r.speed_meters_per_second(65.535),
+            r.speed_meters_per_second(-1.0),
+            r.altitude_meters(-500.2),
+            r.altitude_meters(12_606.9),
+            r.altitude_meters(f64::INFINITY),
+            r.power_watts(u16::MAX),
+            r.cadence_rpm(u8::MAX),
+            r.temperature_celsius(i8::MAX),
+        ] {
+            assert_eq!(w.record(&bad), Err(Error::OutOfRange), "{bad:?}");
+        }
+        for good in [
+            r.distance_meters(42_949_672.94),
+            r.distance_meters(0.0),
+            r.speed_meters_per_second(65.534),
+            r.altitude_meters(-500.0),
+            r.altitude_meters(12_606.8),
+            r.power_watts(u16::MAX - 1),
+            r.cadence_rpm(u8::MAX - 1),
+            r.temperature_celsius(i8::MIN),
+        ] {
+            assert_eq!(w.record(&good), Ok(()), "{good:?}");
+        }
     });
 }

@@ -68,8 +68,9 @@ fn crc(bytes: &[u8]) -> u16 {
     c.value()
 }
 
+/// A `file_id` with every field, 13 bytes of data.
 fn file_id() -> FileId {
-    FileId::new(FileType::ACTIVITY, Manufacturer::DEVELOPMENT, 1, T)
+    FileId::new(FileType::ACTIVITY, Manufacturer::DEVELOPMENT, 1, T).serial_number(7)
 }
 
 /// The file a source writes, checked against its size.
@@ -154,12 +155,12 @@ fn global_numbers_and_local_types() {
         definitions(&out),
         [
             (0x44, 0, 5),
-            (0x45, 23, 7),
+            (0x45, 23, 2),
             (0x46, 21, 3),
             (0x40, 20, 2),
-            (0x47, 19, 11),
-            (0x48, 18, 13),
-            (0x49, 34, 7)
+            (0x47, 19, 7),
+            (0x48, 18, 9),
+            (0x49, 34, 6)
         ]
     );
 }
@@ -198,7 +199,7 @@ fn each_record_layout_is_its_own() {
 fn a_layout_evicted_is_defined_again() {
     let mut locals = Locals::new();
     let record = |hr: bool, compressed: bool| Layout::Record {
-        fields: if hr { RecordFields::HEART_RATE } else { RecordFields::NONE },
+        fields: if hr { RecordFields::HEART_RATE } else { RecordFields(0) },
         compressed,
     };
     let layouts =
@@ -216,7 +217,7 @@ fn a_layout_evicted_is_defined_again() {
     assert_eq!(locals.find(layouts[1]), (2, true));
 
     // Other messages never take a record's types.
-    let msg = |global| Layout::Message { global, fields: FileId::FIELDS };
+    let msg = |global| Layout::Message { global, fields: FileId::FIELDS, keep: Mask::ALL };
     for (local, g) in (4..).zip(0..12) {
         assert_eq!(locals.find(msg(g)), (local, true));
         locals.hold(local, msg(g));
@@ -280,18 +281,19 @@ fn message_indexes_count_up() {
         w.raw_session(&Session::new(T, T, 0, 0))
     });
     let data = data(&out);
-    let (lap_def, session_def) = (6 + 3 * 11, 6 + 3 * 13);
+    // With no sport, heart rate or totals, a lap has 7 fields and a session 9.
+    let (lap_def, session_def) = (6 + 3 * 7, 6 + 3 * 9);
     let index = |at: usize| u16::from_le_bytes([data[at + 1], data[at + 2]]);
     let lap1 = lap_def;
-    let lap2 = lap1 + 25;
-    let session1 = lap2 + 25 + session_def;
-    let lap3 = session1 + 29;
-    let session2 = lap3 + 25;
+    let lap2 = lap1 + 21;
+    let session1 = lap2 + 21 + session_def;
+    let lap3 = session1 + 25;
+    let session2 = lap3 + 21;
     assert_eq!(
         [index(lap1), index(lap2), index(session1), index(lap3), index(session2)],
         [0, 1, 0, 2, 1]
     );
-    assert_eq!(session2 + 29, data.len());
+    assert_eq!(session2 + 25, data.len());
 }
 
 #[test]
@@ -386,8 +388,8 @@ fn values_that_mean_none_write_nothing() {
         assert_eq!(w.raw_lap(&lap), Err(Error::OutOfRange));
         w.raw_lap(&Lap::new(T, T, 0, 0))
     });
-    assert_eq!(definitions(&out), [(0x44, 19, 11)]);
-    let index = u16::from_le_bytes([out[14 + 39 + 1], out[14 + 39 + 2]]);
+    assert_eq!(definitions(&out), [(0x44, 19, 7)]);
+    let index = u16::from_le_bytes([out[14 + 27 + 1], out[14 + 27 + 2]]);
     assert_eq!(index, 0, "a refused lap takes no index");
 }
 
@@ -440,8 +442,9 @@ fn bytes_reach_the_sink_in_stages() {
         w.raw_file_id(&file_id())
     })
     .unwrap();
-    // Header, then the device_info's 63 bytes in stages, then the file_id's 35, then the CRC.
-    assert_eq!(out.writes, [14, 32, 31, 32, 3, 2]);
+    // Header, then the device_info's 41 bytes (timestamp, index and name) in stages, then
+    // the file_id's 35, then the CRC.
+    assert_eq!(out.writes, [14, 32, 9, 32, 3, 2]);
 }
 
 #[test]
@@ -509,7 +512,7 @@ fn errors_display() {
 /// Writes the messages both ways, checking one pass gives the same bytes as two.
 fn one_pass(mut f: impl FnMut(&mut Writer<'_>) -> Result<(), Error>) -> Vec<u8> {
     let two = file(Options::new(), &mut f);
-    let mut buf = [0u8; 512];
+    let mut buf = [0u8; 2048];
     let mut one = one_pass_raw(SliceSink::new(&mut buf)).unwrap();
     f(&mut one.writer()).unwrap();
     assert_eq!(one.finish().unwrap().written(), two);

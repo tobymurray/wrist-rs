@@ -2,8 +2,9 @@ use core::fmt;
 
 use crate::crc::Crc;
 use crate::messages::{
-    data_len, record_fields, Activity, DeviceInfo, Event, FieldDef, FieldError, FieldOut, Fields,
-    FileId, Lap, Message, Put, Record, RecordFields, Session, RECORD_GLOBAL, RECORD_TIMESTAMP,
+    data_len, kept, record_fields, Activity, DeviceInfo, Event, FieldDef, FieldError, FieldOut,
+    Fields, FileId, Lap, Mask, Message, Put, Record, RecordFields, Session, RECORD_GLOBAL,
+    RECORD_TIMESTAMP,
 };
 use crate::types::Timestamp;
 
@@ -339,7 +340,7 @@ where
 ///
 /// let start = Timestamp::from_unix(1_764_547_200).unwrap();
 /// let watch = Device::new(Manufacturer::DEVELOPMENT, 1).product_name("My watch");
-/// let mut buf = [0u8; 1024];
+/// let mut buf = [0u8; 2048];
 /// let sink = write(SliceSink::new(&mut buf), Options::new(), |w| -> Result<(), Error> {
 ///     w.start(start, &watch)?;
 ///     w.session(start, Sport::RUNNING, SubSport::TREADMILL)?;
@@ -404,7 +405,7 @@ where
 /// use fit_encoder::*;
 ///
 /// let start = Timestamp::from_unix(1_764_547_200).unwrap();
-/// let mut buf = [0u8; 512];
+/// let mut buf = [0u8; 2048];
 /// let mut file = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
 /// let mut w = file.writer();
 /// w.start(start, &Device::new(Manufacturer::DEVELOPMENT, 1)).unwrap();
@@ -560,7 +561,7 @@ impl<S: Sink> Out for SinkOut<S> {
 /// A local message type's layout: which global message, with which fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Layout {
-    Message { global: u16, fields: &'static [FieldDef] },
+    Message { global: u16, fields: &'static [FieldDef], keep: Mask },
     Record { fields: RecordFields, compressed: bool },
 }
 
@@ -727,7 +728,7 @@ impl Writer<'_> {
     }
 
     fn fixed<M: Message>(&mut self, msg: &M, index: u16) -> Result<(), Error> {
-        let layout = Layout::Message { global: M::GLOBAL, fields: M::FIELDS };
+        let layout = Layout::Message { global: M::GLOBAL, fields: M::FIELDS, keep: Mask::ALL };
         let defs = M::FIELDS.iter().copied();
         self.message(M::GLOBAL, layout, defs, Header::Normal, msg.timestamp(), |out| {
             msg.encode(out, index);
@@ -739,7 +740,7 @@ impl Writer<'_> {
         &mut self,
         global: u16,
         layout: Layout,
-        defs: I,
+        table: I,
         header: Header,
         timestamp: Option<Timestamp>,
         encode: impl Fn(&mut dyn FieldOut),
@@ -750,9 +751,16 @@ impl Writer<'_> {
         if self.st.failed {
             return Err(Error::Sink);
         }
-        let mut check = Fields::new(defs.clone(), None);
+        let mut check = Fields::new(table.clone(), None);
         encode(&mut check);
         refusal(check.refused())?;
+        // A message leaves out the fields it has no value for, so its layout says which.
+        let keep = check.present();
+        let layout = match layout {
+            Layout::Message { global, fields, .. } => Layout::Message { global, fields, keep },
+            record @ Layout::Record { .. } => record,
+        };
+        let defs = kept(table.clone(), keep);
 
         let (local, define) = self.st.locals.find(layout);
         let count = u8::try_from(defs.clone().count()).map_err(|_| Error::TooLarge)?;
@@ -772,7 +780,7 @@ impl Writer<'_> {
             Header::Normal => self.put(&[local]),
             Header::Compressed(low) => self.put(&[0x80 | local << 5 | low]),
         }
-        let mut fields = Fields::new(defs, Some(self));
+        let mut fields = Fields::new(table, Some(self)).keep(keep);
         encode(&mut fields);
         fields.finish();
         self.flush();

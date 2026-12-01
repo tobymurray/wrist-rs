@@ -1,13 +1,15 @@
 //! The messages this crate writes, each a fixed table of fields.
 
-use crate::types::{FileType, Manufacturer, Sport, SubSport, Timestamp};
+use crate::types::{FileType, Manufacturer, Position, Sport, SubSport, Timestamp};
 
 /// Base types, from Table 7 of the FIT Protocol page: the base type field byte.
 pub(crate) mod base {
     pub const ENUM: u8 = 0x00;
+    pub const SINT8: u8 = 0x01;
     pub const UINT8: u8 = 0x02;
     pub const STRING: u8 = 0x07;
     pub const UINT16: u8 = 0x84;
+    pub const SINT32: u8 = 0x85;
     pub const UINT32: u8 = 0x86;
     pub const UINT32Z: u8 = 0x8C;
 }
@@ -39,6 +41,8 @@ pub(crate) trait FieldOut {
     fn u8(&mut self, v: u8);
     fn u16(&mut self, v: u16);
     fn u32(&mut self, v: u32);
+    fn i8(&mut self, v: i8);
+    fn i32(&mut self, v: i32);
     fn str(&mut self, v: &str);
     /// The field's "none": its base type's invalid value.
     fn none(&mut self);
@@ -54,6 +58,24 @@ pub(crate) trait FieldOut {
         match v {
             Some(v) => self.u16(v),
             None => self.none(),
+        }
+    }
+
+    fn opt_i8(&mut self, v: Option<i8>) {
+        match v {
+            Some(v) => self.i8(v),
+            None => self.none(),
+        }
+    }
+
+    /// Two fields, latitude then longitude.
+    fn position(&mut self, v: Option<Position>) {
+        if let Some((lat, long)) = v.map(Position::semicircles) {
+            self.i32(lat);
+            self.i32(long);
+        } else {
+            self.none();
+            self.none();
         }
     }
 
@@ -77,17 +99,65 @@ pub(crate) trait Put {
     fn put(&mut self, bytes: &[u8]);
 }
 
-/// Lays field values out against a table.
+/// A set of a table's fields by position; a definition holds at most 255.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Mask([u64; 4]);
+
+impl Mask {
+    pub(crate) const ALL: Self = Self([u64::MAX; 4]);
+    const EMPTY: Self = Self([0; 4]);
+
+    fn word_bit(i: usize) -> (usize, u64) {
+        let shift = u32::try_from(i % 64).unwrap_or(u32::MAX);
+        (i / 64, 1u64.checked_shl(shift).unwrap_or(0))
+    }
+
+    pub(crate) fn contains(self, i: usize) -> bool {
+        let (word, bit) = Self::word_bit(i);
+        self.0.get(word).is_some_and(|w| w & bit != 0)
+    }
+
+    fn insert(&mut self, i: usize) {
+        let (word, bit) = Self::word_bit(i);
+        if let Some(w) = self.0.get_mut(word) {
+            *w |= bit;
+        }
+    }
+
+    fn without(self, other: Self) -> Self {
+        let mut words = self.0;
+        for (word, out) in words.iter_mut().zip(other.0) {
+            *word &= !out;
+        }
+        Self(words)
+    }
+}
+
+/// `table`'s fields that `keep` holds.
+pub(crate) fn kept<I: Iterator<Item = FieldDef> + Clone>(
+    table: I,
+    keep: Mask,
+) -> impl Iterator<Item = FieldDef> + Clone {
+    table.enumerate().filter(move |(i, _)| keep.contains(*i)).map(|(_, f)| f)
+}
+
+/// Lays field values out against a table, writing the fields `keep` holds.
 pub(crate) struct Fields<'a, I> {
     defs: I,
     out: Option<&'a mut dyn Put>,
     refused: Option<FieldError>,
+    keep: Mask,
+    /// The position of the next field, and whether the current one is written.
+    next: usize,
+    writing: bool,
+    nones: Mask,
 }
 
-/// The byte a base type's "none" is made of.
-const fn none_byte(base: u8) -> u8 {
+/// Byte `i` of a `size`-byte field's "none", little-endian.
+const fn none_byte(base: u8, i: usize, size: usize) -> u8 {
     match base {
         base::STRING | base::UINT32Z => 0,
+        base::SINT8 | base::SINT32 if i.saturating_add(1) == size => 0x7F,
         _ => INVALID_U8,
     }
 }
@@ -95,7 +165,21 @@ const fn none_byte(base: u8) -> u8 {
 impl<'a, I: Iterator<Item = FieldDef>> Fields<'a, I> {
     /// With no `out`, it only checks the values.
     pub(crate) fn new(defs: I, out: Option<&'a mut dyn Put>) -> Self {
-        Self { defs, out, refused: None }
+        Self {
+            defs,
+            out,
+            refused: None,
+            keep: Mask::ALL,
+            next: 0,
+            writing: false,
+            nones: Mask::EMPTY,
+        }
+    }
+
+    /// Writes only the fields `keep` holds.
+    pub(crate) const fn keep(mut self, keep: Mask) -> Self {
+        self.keep = keep;
+        self
     }
 
     /// The first value refused, if any.
@@ -103,8 +187,24 @@ impl<'a, I: Iterator<Item = FieldDef>> Fields<'a, I> {
         self.refused
     }
 
+    /// The fields given a value other than none, after [`Fields::finish`] would have run.
+    pub(crate) fn present(mut self) -> Mask {
+        while self.field().is_some() {
+            self.nones.insert(self.next.saturating_sub(1));
+        }
+        Mask::ALL.without(self.nones)
+    }
+
+    /// The next field's definition, which the bytes that follow are written for.
+    fn field(&mut self) -> Option<FieldDef> {
+        let def = self.defs.next()?;
+        self.writing = self.keep.contains(self.next);
+        self.next = self.next.saturating_add(1);
+        Some(def)
+    }
+
     fn put(&mut self, bytes: &[u8]) {
-        if let Some(out) = self.out.as_deref_mut() {
+        if let (true, Some(out)) = (self.writing, self.out.as_deref_mut()) {
             out.put(bytes);
         }
     }
@@ -114,16 +214,19 @@ impl<'a, I: Iterator<Item = FieldDef>> Fields<'a, I> {
     }
 
     fn fill(&mut self, def: FieldDef) {
-        for _ in 0..def.size {
-            self.put(&[none_byte(def.base)]);
+        self.nones.insert(self.next.saturating_sub(1));
+        let size = usize::from(def.size);
+        for i in 0..size {
+            self.put(&[none_byte(def.base, i, size)]);
         }
     }
 
     fn number(&mut self, le: &[u8]) {
-        let Some(def) = self.defs.next() else { return };
+        let Some(def) = self.field() else { return };
         let size = usize::from(def.size);
         let (value, rest) = le.split_at(size.min(le.len()));
-        let is_none = value.len() == size && value.iter().all(|&b| b == none_byte(def.base));
+        let is_none = value.len() == size
+            && value.iter().enumerate().all(|(i, &b)| b == none_byte(def.base, i, size));
         if rest.iter().any(|&b| b != 0) || is_none {
             self.refuse(FieldError::OutOfRange);
         }
@@ -135,7 +238,7 @@ impl<'a, I: Iterator<Item = FieldDef>> Fields<'a, I> {
 
     /// Writes every field not yet written as none.
     pub(crate) fn finish(mut self) {
-        while let Some(def) = self.defs.next() {
+        while let Some(def) = self.field() {
             self.fill(def);
         }
     }
@@ -154,9 +257,22 @@ impl<I: Iterator<Item = FieldDef>> FieldOut for Fields<'_, I> {
         self.number(&v.to_le_bytes());
     }
 
+    fn i8(&mut self, v: i8) {
+        self.number(&v.to_le_bytes());
+    }
+
+    fn i32(&mut self, v: i32) {
+        self.number(&v.to_le_bytes());
+    }
+
+    /// An empty string is the string's none.
     fn str(&mut self, v: &str) {
-        let Some(def) = self.defs.next() else { return };
+        let Some(def) = self.field() else { return };
         let bytes = v.as_bytes();
+        if bytes.is_empty() {
+            self.fill(def);
+            return;
+        }
         if bytes.len() >= usize::from(def.size) {
             self.refuse(FieldError::StringTooLong);
             return;
@@ -168,7 +284,7 @@ impl<I: Iterator<Item = FieldDef>> FieldOut for Fields<'_, I> {
     }
 
     fn none(&mut self) {
-        if let Some(def) = self.defs.next() {
+        if let Some(def) = self.field() {
             self.fill(def);
         }
     }
@@ -400,7 +516,6 @@ impl Message for DeviceInfo<'_> {
         out.opt_u32(self.serial_number);
         out.opt_u16(self.product);
         out.opt_u16(self.software_version);
-        // An empty name is all NULs, the string's invalid value.
         out.str(self.product_name);
     }
 }
@@ -469,16 +584,31 @@ impl Message for Event {
 pub(crate) struct RecordFields(pub(crate) u32);
 
 impl RecordFields {
-    pub(crate) const NONE: Self = Self(0);
-    pub(crate) const HEART_RATE: Self = Self(1);
+    pub(crate) const POSITION: Self = Self(1);
+    pub(crate) const ALTITUDE: Self = Self(1 << 1);
+    pub(crate) const HEART_RATE: Self = Self(1 << 2);
+    pub(crate) const CADENCE: Self = Self(1 << 3);
+    pub(crate) const DISTANCE: Self = Self(1 << 4);
+    pub(crate) const SPEED: Self = Self(1 << 5);
+    pub(crate) const POWER: Self = Self(1 << 6);
+    pub(crate) const TEMPERATURE: Self = Self(1 << 7);
 
     pub(crate) const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
 }
 /// The record fields after the timestamp, in table order, with their bits.
-const RECORD_FIELDS: [(RecordFields, FieldDef); 1] =
-    [(RecordFields::HEART_RATE, field(3, 1, base::UINT8))];
+const RECORD_FIELDS: [(RecordFields, FieldDef); 9] = [
+    (RecordFields::POSITION, field(0, 4, base::SINT32)), // position_lat
+    (RecordFields::POSITION, field(1, 4, base::SINT32)), // position_long
+    (RecordFields::ALTITUDE, field(2, 2, base::UINT16)), // altitude, scale 5, offset 500
+    (RecordFields::HEART_RATE, field(3, 1, base::UINT8)),
+    (RecordFields::CADENCE, field(4, 1, base::UINT8)),
+    (RecordFields::DISTANCE, field(5, 4, base::UINT32)), // distance, scale 100
+    (RecordFields::SPEED, field(6, 2, base::UINT16)),    // speed, scale 1000
+    (RecordFields::POWER, field(7, 2, base::UINT16)),
+    (RecordFields::TEMPERATURE, field(13, 1, base::SINT8)),
+];
 
 pub(crate) const RECORD_GLOBAL: u16 = 20;
 pub(crate) const RECORD_TIMESTAMP: FieldDef = field(TIMESTAMP, 4, base::UINT32);
@@ -501,40 +631,144 @@ pub(crate) fn record_fields(layout: RecordFields) -> impl Iterator<Item = FieldD
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
     pub(crate) timestamp: Timestamp,
-    heart_rate: Option<u8>,
+    pub(crate) position: Option<Position>,
+    pub(crate) altitude: Option<u16>,
+    pub(crate) heart_rate: Option<u8>,
+    pub(crate) cadence: Option<u8>,
+    pub(crate) distance: Option<u32>,
+    pub(crate) speed: Option<u16>,
+    pub(crate) power: Option<u16>,
+    pub(crate) temperature: Option<i8>,
+}
+
+/// `x` scaled and rounded to the nearest whole number, if it is below `none`, the field's
+/// "none"; otherwise `none`, which writing refuses.
+fn scaled(x: f64, scale: f64, none: u32) -> u32 {
+    let v = x * scale + 0.5;
+    if v.is_nan() || v.is_sign_negative() {
+        return none;
+    }
+    // Saturates at u32::MAX.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    (v as u32).min(none)
 }
 
 impl Record {
     /// A record at `timestamp` with no samples yet.
     #[must_use]
     pub const fn new(timestamp: Timestamp) -> Self {
-        Self { timestamp, heart_rate: None }
+        Self {
+            timestamp,
+            position: None,
+            altitude: None,
+            heart_rate: None,
+            cadence: None,
+            distance: None,
+            speed: None,
+            power: None,
+            temperature: None,
+        }
     }
 
-    /// The heart rate in beats per minute. 255 is FIT's "none", which writing refuses.
+    /// Where it was.
+    #[must_use]
+    pub const fn position(mut self, position: Position) -> Self {
+        self.position = Some(position);
+        self
+    }
+
+    /// The altitude, from 500 m below sea level to 12,606.8 m above it, to a fifth of a metre.
+    #[must_use]
+    pub fn altitude_meters(mut self, meters: f64) -> Self {
+        let raw = scaled(meters + 500.0, 5.0, u32::from(u16::MAX));
+        self.altitude = Some(u16::try_from(raw).unwrap_or(u16::MAX));
+        self
+    }
+
+    /// The heart rate in beats per minute, up to 254.
     #[must_use]
     pub const fn heart_rate(mut self, bpm: u8) -> Self {
         self.heart_rate = Some(bpm);
         self
     }
 
-    pub(crate) const fn bpm(self) -> Option<u8> {
-        self.heart_rate
+    /// The cadence in revolutions, or strides, a minute, up to 254.
+    #[must_use]
+    pub const fn cadence_rpm(mut self, rpm: u8) -> Self {
+        self.cadence = Some(rpm);
+        self
+    }
+
+    /// The distance covered since the activity started, up to 42,949,672.94 m, to the
+    /// centimetre.
+    #[must_use]
+    pub fn distance_meters(mut self, meters: f64) -> Self {
+        self.distance = Some(scaled(meters, 100.0, u32::MAX));
+        self
+    }
+
+    /// The speed, up to 65.534 m/s, to the millimetre a second.
+    #[must_use]
+    pub fn speed_meters_per_second(mut self, speed: f64) -> Self {
+        let raw = scaled(speed, 1000.0, u32::from(u16::MAX));
+        self.speed = Some(u16::try_from(raw).unwrap_or(u16::MAX));
+        self
+    }
+
+    /// The power in watts, up to 65,534.
+    #[must_use]
+    pub const fn power_watts(mut self, watts: u16) -> Self {
+        self.power = Some(watts);
+        self
+    }
+
+    /// The temperature in degrees Celsius, from -128 to 126.
+    #[must_use]
+    pub const fn temperature_celsius(mut self, celsius: i8) -> Self {
+        self.temperature = Some(celsius);
+        self
     }
 
     /// The fields this record has values for, which are its layout.
     pub(crate) fn fields(self) -> RecordFields {
-        if self.heart_rate.is_some() {
-            RecordFields::HEART_RATE
-        } else {
-            RecordFields::NONE
-        }
+        let bits = [
+            (self.position.is_some(), RecordFields::POSITION),
+            (self.altitude.is_some(), RecordFields::ALTITUDE),
+            (self.heart_rate.is_some(), RecordFields::HEART_RATE),
+            (self.cadence.is_some(), RecordFields::CADENCE),
+            (self.distance.is_some(), RecordFields::DISTANCE),
+            (self.speed.is_some(), RecordFields::SPEED),
+            (self.power.is_some(), RecordFields::POWER),
+            (self.temperature.is_some(), RecordFields::TEMPERATURE),
+        ];
+        RecordFields(bits.iter().filter(|(set, _)| *set).map(|(_, bit)| bit.0).sum())
     }
 
-    /// Writes the fields after the timestamp, in table order.
+    /// Writes the fields it has values for, in table order.
     pub(crate) fn encode(self, out: &mut dyn FieldOut) {
-        if let Some(bpm) = self.heart_rate {
-            out.u8(bpm);
+        if self.position.is_some() {
+            out.position(self.position);
+        }
+        if let Some(v) = self.altitude {
+            out.u16(v);
+        }
+        if let Some(v) = self.heart_rate {
+            out.u8(v);
+        }
+        if let Some(v) = self.cadence {
+            out.u8(v);
+        }
+        if let Some(v) = self.distance {
+            out.u32(v);
+        }
+        if let Some(v) = self.speed {
+            out.u16(v);
+        }
+        if let Some(v) = self.power {
+            out.u16(v);
+        }
+        if let Some(v) = self.temperature {
+            out.i8(v);
         }
     }
 }
@@ -562,11 +796,108 @@ impl Summary {
         Self { avg_heart_rate: None, max_heart_rate: None, sport: None, sub_sport: None };
 }
 
+/// What a lap or session covered, from its records; in FIT's units, as [`Record`] holds them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Totals {
+    pub start: Option<Position>,
+    pub end: Option<Position>,
+    pub north_east: Option<Position>,
+    pub south_west: Option<Position>,
+    pub distance: Option<u32>,
+    pub avg_speed: Option<u16>,
+    pub max_speed: Option<u16>,
+    pub avg_cadence: Option<u8>,
+    pub max_cadence: Option<u8>,
+    pub avg_power: Option<u16>,
+    pub max_power: Option<u16>,
+    /// In metres.
+    pub ascent: Option<u16>,
+    pub descent: Option<u16>,
+    pub avg_temperature: Option<i8>,
+    pub max_temperature: Option<i8>,
+}
+
+impl Totals {
+    pub(crate) const NONE: Self = Self {
+        start: None,
+        end: None,
+        north_east: None,
+        south_west: None,
+        distance: None,
+        avg_speed: None,
+        max_speed: None,
+        avg_cadence: None,
+        max_cadence: None,
+        avg_power: None,
+        max_power: None,
+        ascent: None,
+        descent: None,
+        avg_temperature: None,
+        max_temperature: None,
+    };
+
+    /// Writes the totals, in the order of [`with_totals`].
+    fn encode(&self, out: &mut dyn FieldOut) {
+        out.position(self.start);
+        out.position(self.end);
+        out.opt_u32(self.distance);
+        out.opt_u16(self.avg_speed);
+        out.opt_u16(self.max_speed);
+        out.opt_u8(self.avg_cadence);
+        out.opt_u8(self.max_cadence);
+        out.opt_u16(self.avg_power);
+        out.opt_u16(self.max_power);
+        out.opt_u16(self.ascent);
+        out.opt_u16(self.descent);
+        out.position(self.north_east);
+        out.position(self.south_west);
+        out.opt_i8(self.avg_temperature);
+        out.opt_i8(self.max_temperature);
+    }
+}
+
+/// A lap or session table: its own fields, then the totals', given their field numbers, which
+/// differ between the two.
+macro_rules! with_totals {
+    (
+        [$($head:expr),* $(,)?],
+        $start_lat:literal, $start_long:literal, $end_lat:literal, $end_long:literal,
+        $distance:literal, $avg_speed:literal, $max_speed:literal, $avg_cadence:literal,
+        $max_cadence:literal, $avg_power:literal, $max_power:literal, $ascent:literal,
+        $descent:literal, $nec_lat:literal, $nec_long:literal, $swc_lat:literal,
+        $swc_long:literal, $avg_temperature:literal, $max_temperature:literal
+    ) => {
+        &[
+            $($head,)*
+            field($start_lat, 4, base::SINT32),
+            field($start_long, 4, base::SINT32),
+            field($end_lat, 4, base::SINT32),
+            field($end_long, 4, base::SINT32),
+            field($distance, 4, base::UINT32), // scale 100
+            field($avg_speed, 2, base::UINT16), // scale 1000
+            field($max_speed, 2, base::UINT16), // scale 1000
+            field($avg_cadence, 1, base::UINT8),
+            field($max_cadence, 1, base::UINT8),
+            field($avg_power, 2, base::UINT16),
+            field($max_power, 2, base::UINT16),
+            field($ascent, 2, base::UINT16),
+            field($descent, 2, base::UINT16),
+            field($nec_lat, 4, base::SINT32),
+            field($nec_long, 4, base::SINT32),
+            field($swc_lat, 4, base::SINT32),
+            field($swc_long, 4, base::SINT32),
+            field($avg_temperature, 1, base::SINT8),
+            field($max_temperature, 1, base::SINT8),
+        ]
+    };
+}
+
 /// One lap of a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Lap {
     span: Span,
     summary: Summary,
+    totals: Totals,
 }
 
 impl Lap {
@@ -582,7 +913,14 @@ impl Lap {
         Self {
             span: Span { start_time, timestamp, total_elapsed_ms, total_timer_ms },
             summary: Summary::NONE,
+            totals: Totals::NONE,
         }
+    }
+
+    #[must_use]
+    pub const fn totals(mut self, totals: Totals) -> Self {
+        self.totals = totals;
+        self
     }
 
     /// Average and maximum heart rate, in beats per minute.
@@ -604,19 +942,40 @@ impl Lap {
 
 impl Message for Lap {
     const GLOBAL: u16 = 19;
-    const FIELDS: &'static [FieldDef] = &[
-        field(MESSAGE_INDEX, 2, base::UINT16),
-        field(TIMESTAMP, 4, base::UINT32),
-        field(0, 1, base::ENUM),   // event
-        field(1, 1, base::ENUM),   // event_type
-        field(2, 4, base::UINT32), // start_time
-        field(7, 4, base::UINT32), // total_elapsed_time, scale 1000
-        field(8, 4, base::UINT32), // total_timer_time, scale 1000
-        field(15, 1, base::UINT8), // avg_heart_rate
-        field(16, 1, base::UINT8), // max_heart_rate
-        field(25, 1, base::ENUM),  // sport
-        field(39, 1, base::ENUM),  // sub_sport
-    ];
+    const FIELDS: &'static [FieldDef] = with_totals!(
+        [
+            field(MESSAGE_INDEX, 2, base::UINT16),
+            field(TIMESTAMP, 4, base::UINT32),
+            field(0, 1, base::ENUM),   // event
+            field(1, 1, base::ENUM),   // event_type
+            field(2, 4, base::UINT32), // start_time
+            field(7, 4, base::UINT32), // total_elapsed_time, scale 1000
+            field(8, 4, base::UINT32), // total_timer_time, scale 1000
+            field(15, 1, base::UINT8), // avg_heart_rate
+            field(16, 1, base::UINT8), // max_heart_rate
+            field(25, 1, base::ENUM),  // sport
+            field(39, 1, base::ENUM),  // sub_sport
+        ],
+        3,
+        4,
+        5,
+        6,
+        9,
+        13,
+        14,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        27,
+        28,
+        29,
+        30,
+        50,
+        51
+    );
 
     fn timestamp(&self) -> Option<Timestamp> {
         Some(self.span.timestamp)
@@ -635,6 +994,7 @@ impl Message for Lap {
         out.opt_u8(summary.max_heart_rate);
         out.opt_u8(summary.sport.map(Sport::get));
         out.opt_u8(summary.sub_sport.map(SubSport::get));
+        self.totals.encode(out);
     }
 }
 
@@ -643,6 +1003,7 @@ impl Message for Lap {
 pub(crate) struct Session {
     span: Span,
     summary: Summary,
+    totals: Totals,
     first_lap_index: u16,
     num_laps: u16,
 }
@@ -661,9 +1022,16 @@ impl Session {
         Self {
             span: Span { start_time, timestamp, total_elapsed_ms, total_timer_ms },
             summary: Summary::NONE,
+            totals: Totals::NONE,
             first_lap_index: 0,
             num_laps: 1,
         }
+    }
+
+    #[must_use]
+    pub const fn totals(mut self, totals: Totals) -> Self {
+        self.totals = totals;
+        self
     }
 
     /// Average and maximum heart rate, in beats per minute.
@@ -693,21 +1061,42 @@ impl Session {
 
 impl Message for Session {
     const GLOBAL: u16 = 18;
-    const FIELDS: &'static [FieldDef] = &[
-        field(MESSAGE_INDEX, 2, base::UINT16),
-        field(TIMESTAMP, 4, base::UINT32),
-        field(0, 1, base::ENUM),    // event
-        field(1, 1, base::ENUM),    // event_type
-        field(2, 4, base::UINT32),  // start_time
-        field(5, 1, base::ENUM),    // sport
-        field(6, 1, base::ENUM),    // sub_sport
-        field(7, 4, base::UINT32),  // total_elapsed_time, scale 1000
-        field(8, 4, base::UINT32),  // total_timer_time, scale 1000
-        field(16, 1, base::UINT8),  // avg_heart_rate
-        field(17, 1, base::UINT8),  // max_heart_rate
-        field(25, 2, base::UINT16), // first_lap_index
-        field(26, 2, base::UINT16), // num_laps
-    ];
+    const FIELDS: &'static [FieldDef] = with_totals!(
+        [
+            field(MESSAGE_INDEX, 2, base::UINT16),
+            field(TIMESTAMP, 4, base::UINT32),
+            field(0, 1, base::ENUM),    // event
+            field(1, 1, base::ENUM),    // event_type
+            field(2, 4, base::UINT32),  // start_time
+            field(5, 1, base::ENUM),    // sport
+            field(6, 1, base::ENUM),    // sub_sport
+            field(7, 4, base::UINT32),  // total_elapsed_time, scale 1000
+            field(8, 4, base::UINT32),  // total_timer_time, scale 1000
+            field(16, 1, base::UINT8),  // avg_heart_rate
+            field(17, 1, base::UINT8),  // max_heart_rate
+            field(25, 2, base::UINT16), // first_lap_index
+            field(26, 2, base::UINT16), // num_laps
+        ],
+        3,
+        4,
+        38,
+        39,
+        9,
+        14,
+        15,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        29,
+        30,
+        31,
+        32,
+        57,
+        58
+    );
 
     fn timestamp(&self) -> Option<Timestamp> {
         Some(self.span.timestamp)
@@ -728,6 +1117,7 @@ impl Message for Session {
         out.opt_u8(summary.max_heart_rate);
         out.u16(self.first_lap_index);
         out.u16(self.num_laps);
+        self.totals.encode(out);
     }
 }
 
@@ -824,6 +1214,12 @@ mod tests {
         fn u32(&mut self, _: u32) {
             self.0 += 1;
         }
+        fn i8(&mut self, _: i8) {
+            self.0 += 1;
+        }
+        fn i32(&mut self, _: i32) {
+            self.0 += 1;
+        }
         fn str(&mut self, _: &str) {
             self.0 += 1;
         }
@@ -853,6 +1249,56 @@ mod tests {
 
     const T: Timestamp = Timestamp::from_fit(0x1122_3344);
     const T2: Timestamp = Timestamp::from_fit(0x1122_3380);
+
+    /// Totals left unset: "none" for each, signed ones with a clear top bit.
+    #[rustfmt::skip]
+    const NO_TOTALS: [u8; 52] = [
+        0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F, // start
+        0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F, // end
+        0xFF, 0xFF, 0xFF, 0xFF, // distance
+        0xFF, 0xFF, 0xFF, 0xFF, // speeds
+        0xFF, 0xFF, // cadences
+        0xFF, 0xFF, 0xFF, 0xFF, // powers
+        0xFF, 0xFF, 0xFF, 0xFF, // ascent, descent
+        0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F, // north-east
+        0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F, // south-west
+        0x7F, 0x7F, // temperatures
+    ];
+
+    fn totals() -> Totals {
+        let p = |lat, long| Position::from_semicircles(lat, long);
+        Totals {
+            start: p(1, -2),
+            end: p(3, -4),
+            north_east: p(5, -6),
+            south_west: p(7, -8),
+            distance: Some(0x0102_0304),
+            avg_speed: Some(0x0506),
+            max_speed: Some(0x0708),
+            avg_cadence: Some(9),
+            max_cadence: Some(10),
+            avg_power: Some(0x0B0C),
+            max_power: Some(0x0D0E),
+            ascent: Some(0x0F10),
+            descent: Some(0x1112),
+            avg_temperature: Some(-13),
+            max_temperature: Some(14),
+        }
+    }
+
+    #[rustfmt::skip]
+    const TOTALS: [u8; 52] = [
+        1, 0, 0, 0, 0xFE, 0xFF, 0xFF, 0xFF,
+        3, 0, 0, 0, 0xFC, 0xFF, 0xFF, 0xFF,
+        0x04, 0x03, 0x02, 0x01,
+        0x06, 0x05, 0x08, 0x07,
+        9, 10,
+        0x0C, 0x0B, 0x0E, 0x0D,
+        0x10, 0x0F, 0x12, 0x11,
+        5, 0, 0, 0, 0xFA, 0xFF, 0xFF, 0xFF,
+        7, 0, 0, 0, 0xF8, 0xFF, 0xFF, 0xFF,
+        0xF3, 14,
+    ];
 
     #[test]
     fn file_id() {
@@ -912,15 +1358,18 @@ mod tests {
         let lap = Lap::new(T, T2, 0x0001_0203, 0x0004_0506)
             .heart_rate(120, 150)
             .sport(Sport::RUNNING, SubSport::TREADMILL);
+        let out = bytes(&lap, 0x0102);
         assert_eq!(
-            bytes(&lap, 0x0102),
+            out[..24],
             [
                 0x02, 0x01, 0x80, 0x33, 0x22, 0x11, 9, 1, 0x44, 0x33, 0x22, 0x11, 0x03, 0x02, 0x01,
                 0x00, 0x06, 0x05, 0x04, 0x00, 120, 150, 1, 1
             ]
         );
+        assert_eq!(out[24..], NO_TOTALS);
         let bare = bytes(&Lap::new(T, T2, 0, 0), 0);
-        assert_eq!(bare.get(20..), Some(&[0xFF; 4][..]));
+        assert_eq!(bare.get(20..24), Some(&[0xFF; 4][..]));
+        assert_eq!(bytes(&lap.totals(totals()), 0x0102)[24..], TOTALS);
         assert_eq!(lap.timestamp(), Some(T2));
     }
 
@@ -930,16 +1379,19 @@ mod tests {
             .heart_rate(121, 151)
             .sport(Sport::TRAINING, SubSport::CARDIO_TRAINING)
             .laps(3, 4);
+        let out = bytes(&session, 5);
         assert_eq!(
-            bytes(&session, 5),
+            out[..28],
             [
                 5, 0, 0x80, 0x33, 0x22, 0x11, 8, 1, 0x44, 0x33, 0x22, 0x11, 10, 26, 0x03, 0x02,
                 0x01, 0x00, 0x06, 0x05, 0x04, 0x00, 121, 151, 3, 0, 4, 0
             ]
         );
+        assert_eq!(out[28..], NO_TOTALS);
         let bare = bytes(&Session::new(T, T2, 0, 0), 0);
         assert_eq!(bare.get(12..14), Some(&[0xFF; 2][..]));
-        assert_eq!(bare.get(22..), Some(&[0xFF, 0xFF, 0, 0, 1, 0][..]));
+        assert_eq!(bare.get(22..28), Some(&[0xFF, 0xFF, 0, 0, 1, 0][..]));
+        assert_eq!(bytes(&session.totals(totals()), 5)[28..], TOTALS);
         assert_eq!(session.timestamp(), Some(T2));
     }
 
@@ -974,14 +1426,41 @@ mod tests {
     #[test]
     fn record_layouts() {
         assert_eq!(Record::new(T).heart_rate(99).fields(), RecordFields::HEART_RATE);
-        assert_eq!(Record::new(T).fields(), RecordFields::NONE);
-        assert_eq!(record_fields(RecordFields::NONE).count(), 0);
+        assert_eq!(Record::new(T).fields(), RecordFields(0));
+        assert_eq!(record_fields(RecordFields(0)).count(), 0);
+        let all = Record::new(T)
+            .position(Position::from_semicircles(1, 2).unwrap())
+            .altitude_meters(0.0)
+            .heart_rate(3)
+            .cadence_rpm(4)
+            .distance_meters(5.0)
+            .speed_meters_per_second(6.0)
+            .power_watts(7)
+            .temperature_celsius(-8);
+        let defs: std::vec::Vec<FieldDef> = record_fields(all.fields()).collect();
+        assert_eq!(defs.len(), 9);
+        let mut out = VecPut(vec![]);
+        let mut fields = Fields::new(defs.into_iter(), Some(&mut out));
+        all.encode(&mut fields);
+        assert_eq!(fields.refused(), None);
+        fields.finish();
+        #[rustfmt::skip]
+        let want = [
+            1, 0, 0, 0, 2, 0, 0, 0, // position
+            0xC4, 0x09, // altitude: (0 + 500) * 5
+            3, 4,
+            0xF4, 0x01, 0, 0, // distance: 500 cm
+            0x70, 0x17, // speed: 6000 mm/s
+            7, 0,
+            0xF8, // -8 °C
+        ];
+        assert_eq!(out.0, want);
         assert_eq!(
             record_fields(RecordFields::HEART_RATE).collect::<std::vec::Vec<_>>(),
             [field(3, 1, base::UINT8)]
         );
-        assert!(!RecordFields::NONE.contains(RecordFields::HEART_RATE));
-        assert!(RecordFields::HEART_RATE.contains(RecordFields::NONE));
+        assert!(!RecordFields(0).contains(RecordFields::HEART_RATE));
+        assert!(RecordFields::HEART_RATE.contains(RecordFields(0)));
     }
 
     #[test]
@@ -1032,6 +1511,12 @@ mod tests {
 
     #[test]
     fn a_value_that_is_none_or_too_wide_is_refused() {
+        let s8 = [field(0, 1, base::SINT8)];
+        let s32 = [field(0, 4, base::SINT32)];
+        assert_eq!(fields_refused(&s8, |f| f.i8(i8::MAX)), Some(FieldError::OutOfRange));
+        assert_eq!(fields_refused(&s8, |f| f.i8(-1)), None);
+        assert_eq!(fields_refused(&s32, |f| f.i32(i32::MAX)), Some(FieldError::OutOfRange));
+        assert_eq!(fields_refused(&s32, |f| f.i32(-1)), None);
         let u8_ = [field(0, 1, base::UINT8)];
         let u16_ = [field(0, 2, base::UINT16)];
         let z = [field(0, 4, base::UINT32Z)];
@@ -1080,6 +1565,45 @@ mod tests {
             refused(&lap.heart_rate(254, 254).sport(Sport::new(254), SubSport::new(254)), 0),
             None
         );
+    }
+
+    #[test]
+    fn masks_hold_any_field_of_a_definition() {
+        let mut m = Mask::EMPTY;
+        for i in [0, 63, 64, 200, 255] {
+            assert!(!m.contains(i));
+            m.insert(i);
+            assert!(m.contains(i));
+        }
+        assert!(!m.contains(1) && !m.contains(65) && !m.contains(256));
+        m.insert(256);
+        assert!(!m.contains(256), "past a definition's last field");
+        let rest = Mask::ALL.without(m);
+        assert!(!rest.contains(64) && rest.contains(65) && rest.contains(254));
+        let defs = [field(1, 1, base::UINT8), field(2, 2, base::UINT16), field(3, 1, base::UINT8)];
+        let mut keep = Mask::EMPTY;
+        keep.insert(0);
+        keep.insert(2);
+        assert_eq!(
+            kept(defs.into_iter(), keep).map(|f| f.num).collect::<std::vec::Vec<_>>(),
+            [1, 3]
+        );
+    }
+
+    #[test]
+    fn a_message_keeps_the_fields_it_has_values_for() {
+        let mut fields = Fields::new(DeviceInfo::FIELDS.iter().copied(), None);
+        DeviceInfo::new(T).product_name("Watch").encode(&mut fields, 0);
+        let present = fields.present();
+        let kept: std::vec::Vec<u8> =
+            kept(DeviceInfo::FIELDS.iter().copied(), present).map(|f| f.num).collect();
+        assert_eq!(kept, [TIMESTAMP, 0, 27], "timestamp, device_index and product_name");
+        let mut out = VecPut(vec![]);
+        let mut fields =
+            Fields::new(DeviceInfo::FIELDS.iter().copied(), Some(&mut out)).keep(present);
+        DeviceInfo::new(T).product_name("Watch").encode(&mut fields, 0);
+        fields.finish();
+        assert_eq!(out.0.len(), 4 + 1 + 20);
     }
 
     #[test]
