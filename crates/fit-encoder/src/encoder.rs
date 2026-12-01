@@ -486,9 +486,10 @@ impl<S: PatchSink> OnePass<S> {
         ended.map_err(WriteError::Source)?;
         let header = header(self.st.options, self.st.written);
         let back =
-            self.st.written.checked_add(FRAMING - 2).ok_or(WriteError::Source(Error::TooLarge))?;
+            self.st.written.checked_add(FRAMING).ok_or(WriteError::Source(Error::TooLarge))?;
         let crc = file_crc(&header, &self.st);
-        let written = self.out.sink.patch(back, &header).and_then(|()| self.out.sink.write(&crc));
+        // The CRC goes first, so a file it fails on keeps a header claiming no messages.
+        let written = self.out.sink.write(&crc).and_then(|()| self.out.sink.patch(back, &header));
         written.map_err(|e| {
             self.st.failed = true;
             WriteError::Sink(e)

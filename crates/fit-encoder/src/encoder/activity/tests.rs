@@ -333,6 +333,22 @@ fn the_encoder_keeps_the_distance() {
 }
 
 #[test]
+fn increments_keep_their_fractions() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::CYCLING, SubSport::GENERIC).unwrap();
+        for s in 0..1000 {
+            w.record(&Record::new(at(s)).distance_advanced_meters(1.004)).unwrap();
+        }
+        assert_eq!(w.st.act.distance, 100_400);
+        for s in 1000..1999 {
+            w.record(&Record::new(at(s)).distance_advanced_meters(0.004)).unwrap();
+        }
+        assert_eq!(w.st.act.distance, 100_799, "a total is never rounded up");
+    });
+}
+
+#[test]
 fn ascent_counts_sustained_climbs() {
     let climb = |threshold: f64, metres: &[f64]| {
         let mut act = Act::new();
@@ -358,6 +374,26 @@ fn ascent_counts_sustained_climbs() {
     assert_eq!(act.climb_to(Altitude::barometric_meters(100.0)), (0, 0));
     assert_eq!(act.climb_to(Altitude::gnss_meters(150.0)), (0, 0));
     assert_eq!(act.climb_to(Altitude::gnss_meters(161.0)), (55, 0));
+}
+
+#[test]
+fn lap_ascents_add_up_to_the_session() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::HIKING, SubSport::GENERIC).unwrap();
+        let mut laps = 0;
+        for s in 0..100 {
+            let m = 100.0 + 0.2 * f64::from(s);
+            w.record(&Record::new(at(s)).altitude(Altitude::barometric_meters(m))).unwrap();
+            if s % 7 == 6 {
+                laps += w.st.act.session.unwrap().lap.seen.totals(1).ascent.unwrap();
+                w.lap(at(s)).unwrap();
+            }
+        }
+        let s = w.st.act.session.unwrap();
+        laps += s.lap.seen.totals(1).ascent.unwrap();
+        assert_eq!(laps, s.span.seen.totals(1).ascent.unwrap());
+    });
 }
 
 #[test]

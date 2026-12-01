@@ -643,10 +643,11 @@ pub struct Record {
     pub(crate) temperature: Option<i8>,
 }
 
-/// How a record gives its distance, in centimetres; `u32::MAX` is out of range.
+/// How a record gives its distance: an increment in micrometres, or a total in centimetres;
+/// the type's maximum is out of range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Distance {
-    Advanced(u32),
+    Advanced(u64),
     Total(u32),
 }
 
@@ -757,11 +758,15 @@ impl Record {
         self
     }
 
-    /// The distance covered since the last record that gave one, to the centimetre; the writer
-    /// keeps the activity's total.
+    /// The distance covered since the last record that gave one, to the micrometre; the
+    /// writer keeps the activity's total.
     #[must_use]
     pub fn distance_advanced_meters(mut self, meters: f64) -> Self {
-        self.distance_input = Some(Distance::Advanced(scaled(meters, 100.0, u32::MAX)));
+        let v = meters * 1e6 + 0.5;
+        // Saturates at u64::MAX, which writing refuses.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let um = if v.is_nan() || v.is_sign_negative() { u64::MAX } else { v as u64 };
+        self.distance_input = Some(Distance::Advanced(um));
         self
     }
 

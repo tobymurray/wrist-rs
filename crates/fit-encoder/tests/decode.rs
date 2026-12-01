@@ -774,6 +774,7 @@ struct Span {
     up: u32,
     down: u32,
     climbed: bool,
+    base: (u32, u32),
 }
 
 impl Span {
@@ -787,6 +788,7 @@ impl Span {
             up: 0,
             down: 0,
             climbed: false,
+            base: (0, 0),
         }
     }
 
@@ -839,9 +841,10 @@ impl Span {
             max_speed,
             cadence: avg_max(&cad).map(|(a, m)| (a as u8, m as u8)),
             power: avg_max(&pow).map(|(a, m)| (a as u16, m as u16)),
-            ascent: self
-                .climbed
-                .then(|| (((self.up + 2) / 5) as u16, ((self.down + 2) / 5) as u16)),
+            ascent: self.climbed.then(|| {
+                let m = |base: u32, f: u32| ((base + f + 2) / 5 - (base + 2) / 5) as u16;
+                (m(self.base.0, self.up), m(self.base.1, self.down))
+            }),
             temperature: (!temps.is_empty()).then(|| {
                 let n = temps.len() as i64;
                 let sum: i64 = temps.iter().sum();
@@ -945,6 +948,7 @@ fn random_activity(lead: u32, acts: &[(u32, Act)]) -> (Vec<Step>, Expected) {
                 steps.push(Step::Lap(at(t)));
                 e.laps.push(lap.close(t, timer));
                 lap = Span::new(t, timer, distance);
+                lap.base = (session.up, session.down);
             }
             Act::Timer => {
                 steps.push(if running { Step::Pause(at(t)) } else { Step::Resume(at(t)) });

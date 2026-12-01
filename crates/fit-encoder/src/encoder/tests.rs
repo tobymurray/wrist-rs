@@ -550,7 +550,9 @@ fn one_pass_sink_errors() {
     let mut exact = [0u8; 14 + 35 + 1];
     let mut one = one_pass_raw(SliceSink::new(&mut exact)).unwrap();
     one.writer().raw_file_id(&file_id()).unwrap();
-    assert_eq!(one.finish().map(|_| ()).map_err(|e| e.into_parts().0), Err(WriteError::Sink(Full)));
+    let (error, one) = one.finish().map(|_| ()).unwrap_err().into_parts();
+    assert_eq!(error, WriteError::Sink(Full));
+    assert_eq!(one.into_sink().written()[4..8], [0; 4], "a header claiming no messages");
 }
 
 #[test]

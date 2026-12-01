@@ -150,6 +150,8 @@ struct Seen {
     ascent: u32,
     descent: u32,
     climbed: bool,
+    /// The session's climb and descent before a lap, which its metres count from.
+    climb_base: (u32, u32),
     start: Option<Position>,
     end: Option<Position>,
     latitudes: Option<(i32, i32)>,
@@ -208,6 +210,9 @@ impl Seen {
         let metres = |fifths: u32| {
             u16::try_from(fifths.saturating_add(2) / 5).ok().filter(|&v| v != u16::MAX)
         };
+        let since = |base: u32, fifths: u32| {
+            metres(base.saturating_add(fifths))?.checked_sub(metres(base)?)
+        };
         let (avg_cadence, max_cadence) = self.cadence.summary_u8();
         let (avg_power, max_power) = self.power.summary_u16();
         let corners = self.latitudes.zip(self.longitudes).map(|((south, north), longs)| {
@@ -226,8 +231,8 @@ impl Seen {
             max_cadence,
             avg_power,
             max_power,
-            ascent: self.climbed.then(|| metres(self.ascent)).flatten(),
-            descent: self.climbed.then(|| metres(self.descent)).flatten(),
+            ascent: self.climbed.then(|| since(self.climb_base.0, self.ascent)).flatten(),
+            descent: self.climbed.then(|| since(self.climb_base.1, self.descent)).flatten(),
             avg_temperature: self.temperature.average(),
             max_temperature: self.temperature.max,
         }
@@ -279,6 +284,7 @@ pub(super) struct Act {
     devices: u8,
     /// The distance covered, in centimetres, and the ascent filter, reset by a pause.
     distance: u32,
+    micrometres: u64,
     climb: Option<Climb>,
 }
 
@@ -294,6 +300,7 @@ impl Act {
             session: None,
             devices: 0,
             distance: 0,
+            micrometres: 0,
             climb: None,
         }
     }
@@ -308,14 +315,22 @@ impl Act {
         self.timer.saturating_add(running)
     }
 
-    /// The activity's distance after `input`, which may not take it back.
-    fn distance_after(&self, input: Distance) -> Result<u32, Error> {
+    /// The activity's distance after `input`, which may not take it back, in centimetres and
+    /// the micrometres past them.
+    fn distance_after(&self, input: Distance) -> Result<(u32, u64), Error> {
         let next = match input {
-            Distance::Advanced(cm) => self.distance.checked_add(cm),
+            Distance::Advanced(um) => {
+                let total = u64::from(self.distance)
+                    .saturating_mul(10_000)
+                    .saturating_add(self.micrometres);
+                total
+                    .checked_add(um)
+                    .and_then(|t| Some((u32::try_from(t / 10_000).ok()?, t % 10_000)))
+            }
             Distance::Total(cm) if cm < self.distance => return Err(Error::DistanceWentBack),
-            Distance::Total(cm) => Some(cm),
+            Distance::Total(cm) => Some((cm, 0)),
         };
-        next.filter(|&d| d != u32::MAX).ok_or(Error::OutOfRange)
+        next.filter(|&(d, _)| d != u32::MAX).ok_or(Error::OutOfRange)
     }
 
     /// Moves the ascent filter to `altitude`, returning what it climbed and descended; a
@@ -457,15 +472,18 @@ impl Writer<'_> {
             return Err(Error::Paused);
         }
         let mut record = *record;
-        record.distance = match record.distance_input {
+        let distance = match record.distance_input {
             None => None,
             Some(input) => Some(self.st.act.distance_after(input)?),
         };
+        record.distance = distance.map(|(cm, _)| cm);
         self.endable(t, self.st.laps, self.st.sessions)?;
         self.raw_record(record)?;
         let act = &mut self.st.act;
         act.now = t;
-        act.distance = record.distance.unwrap_or(act.distance);
+        if let Some((cm, um)) = distance {
+            (act.distance, act.micrometres) = (cm, um);
+        }
         let climb = record.altitude.map(|a| act.climb_to(a));
         if let Some(s) = act.session.as_mut() {
             s.span.seen.add(&record, climb);
@@ -491,6 +509,7 @@ impl Writer<'_> {
         act.now = t;
         if let Some(s) = act.session.as_mut() {
             s.lap = Open::new(t, timer, act.distance);
+            s.lap.seen.climb_base = (s.span.seen.ascent, s.span.seen.descent);
         }
         Ok(())
     }

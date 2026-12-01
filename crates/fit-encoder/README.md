@@ -9,8 +9,8 @@ An activity is written as it happened, as timed calls: it starts, a session star
 sport (a triathlon has five, with its transitions), records arrive, laps end, the timer pauses
 and resumes, and it ends. The encoder writes the rest: timer events, each lap, session and
 activity message with its times, timer totals and what its records add up to, and their
-numbering and counts. A call out of order, or a time before one already written, is refused,
-and a refused call writes nothing.
+numbering and counts. A call out of order, or a time before one already written, is refused
+and writes nothing.
 
 ```rust
 use fit_encoder::*;
@@ -121,7 +121,8 @@ Each is below with the alternative and the reason, so you can tell whether yours
 - **Nothing is recorded while the timer is paused.** A record then is refused
   (`Error::Paused`), as FIT's timer stop and start leave a gap with no records. Every summary
   therefore covers running time: the average speed is the distance over the timer time, as
-  the profile defines it. To keep data from a pause, don't pause.
+  the profile defines it, so a distance given after a pause should leave out what was covered
+  during it. To keep data from a pause, don't pause.
 - **Ascent counts sustained climbs.** Altitude carries its source, which sets how far it must
   climb or fall from the last turning point before ascent or descent counts it: 2 m for a
   barometric altimeter and 10 m for satellite altitude, as Strava publishes; every change for
@@ -168,5 +169,7 @@ assigned ID.
 
 ## License
 
-Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your
+Licensed under either of
+[Apache License 2.0](https://github.com/tobymurray/wrist-rs/blob/main/crates/fit-encoder/LICENSE-APACHE)
+or [MIT](https://github.com/tobymurray/wrist-rs/blob/main/crates/fit-encoder/LICENSE-MIT), at your
 option.
