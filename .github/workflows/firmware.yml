@@ -62,7 +62,10 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: |
           cargo fmt -p bluenrg2 --check
+          cargo fmt -p fit-encoder --check
           cargo fmt --manifest-path crates/bluenrg2/fuzz/Cargo.toml --check
+      # Published for no_std targets; the watch's is one.
+      - run: cargo build --locked -p fit-encoder --target thumbv8m.main-none-eabihf
       - run: cargo clippy --locked --release -- -D warnings
         working-directory: apps/wrist-loader
       # As tools/release-build.py runs them.

@@ -1,0 +1,1619 @@
+//! The messages this crate writes, each a fixed table of fields.
+
+use crate::types::{FileType, Manufacturer, Position, Sport, SubSport, Timestamp};
+
+/// Base types, from Table 7 of the FIT Protocol page: the base type field byte.
+pub(crate) mod base {
+    pub const ENUM: u8 = 0x00;
+    pub const SINT8: u8 = 0x01;
+    pub const UINT8: u8 = 0x02;
+    pub const STRING: u8 = 0x07;
+    pub const UINT16: u8 = 0x84;
+    pub const SINT32: u8 = 0x85;
+    pub const UINT32: u8 = 0x86;
+    pub const UINT32Z: u8 = 0x8C;
+}
+
+/// Invalid values, from the same table.
+const INVALID_U8: u8 = 0xFF;
+const INVALID_U32: u32 = 0xFFFF_FFFF;
+
+/// The `timestamp` field number, which every message with a timestamp shares
+/// (<https://developer.garmin.com/fit/cookbook/decoding-activity-files/>).
+const TIMESTAMP: u8 = 253;
+/// The `message_index` field number, shared by the summary messages.
+const MESSAGE_INDEX: u8 = 254;
+
+/// One field definition: field number, size in bytes, base type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FieldDef {
+    pub num: u8,
+    pub size: u8,
+    pub base: u8,
+}
+
+const fn field(num: u8, size: u8, base: u8) -> FieldDef {
+    FieldDef { num, size, base }
+}
+
+/// Where a message's field values go, in table order.
+pub(crate) trait FieldOut {
+    fn u8(&mut self, v: u8);
+    fn u16(&mut self, v: u16);
+    fn u32(&mut self, v: u32);
+    fn i8(&mut self, v: i8);
+    fn i32(&mut self, v: i32);
+    fn str(&mut self, v: &str);
+    /// The field's "none": its base type's invalid value.
+    fn none(&mut self);
+
+    fn opt_u8(&mut self, v: Option<u8>) {
+        match v {
+            Some(v) => self.u8(v),
+            None => self.none(),
+        }
+    }
+
+    fn opt_u16(&mut self, v: Option<u16>) {
+        match v {
+            Some(v) => self.u16(v),
+            None => self.none(),
+        }
+    }
+
+    fn opt_i8(&mut self, v: Option<i8>) {
+        match v {
+            Some(v) => self.i8(v),
+            None => self.none(),
+        }
+    }
+
+    /// Two fields, latitude then longitude.
+    fn position(&mut self, v: Option<Position>) {
+        if let Some((lat, long)) = v.map(Position::semicircles) {
+            self.i32(lat);
+            self.i32(long);
+        } else {
+            self.none();
+            self.none();
+        }
+    }
+
+    fn opt_u32(&mut self, v: Option<u32>) {
+        match v {
+            Some(v) => self.u32(v),
+            None => self.none(),
+        }
+    }
+}
+
+/// A value a field cannot hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FieldError {
+    StringTooLong,
+    OutOfRange,
+}
+
+/// Bytes on their way to the sink.
+pub(crate) trait Put {
+    fn put(&mut self, bytes: &[u8]);
+}
+
+/// A set of a table's fields by position; a definition holds at most 255.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Mask([u64; 4]);
+
+impl Mask {
+    pub(crate) const ALL: Self = Self([u64::MAX; 4]);
+    const EMPTY: Self = Self([0; 4]);
+
+    fn word_bit(i: usize) -> (usize, u64) {
+        let shift = u32::try_from(i % 64).unwrap_or(u32::MAX);
+        (i / 64, 1u64.checked_shl(shift).unwrap_or(0))
+    }
+
+    pub(crate) fn contains(self, i: usize) -> bool {
+        let (word, bit) = Self::word_bit(i);
+        self.0.get(word).is_some_and(|w| w & bit != 0)
+    }
+
+    fn insert(&mut self, i: usize) {
+        let (word, bit) = Self::word_bit(i);
+        if let Some(w) = self.0.get_mut(word) {
+            *w |= bit;
+        }
+    }
+
+    fn without(self, other: Self) -> Self {
+        let mut words = self.0;
+        for (word, out) in words.iter_mut().zip(other.0) {
+            *word &= !out;
+        }
+        Self(words)
+    }
+}
+
+/// `table`'s fields that `keep` holds.
+pub(crate) fn kept<I: Iterator<Item = FieldDef> + Clone>(
+    table: I,
+    keep: Mask,
+) -> impl Iterator<Item = FieldDef> + Clone {
+    table.enumerate().filter(move |(i, _)| keep.contains(*i)).map(|(_, f)| f)
+}
+
+/// Lays field values out against a table, writing the fields `keep` holds.
+pub(crate) struct Fields<'a, I> {
+    defs: I,
+    out: Option<&'a mut dyn Put>,
+    refused: Option<FieldError>,
+    keep: Mask,
+    /// The position of the next field, and whether the current one is written.
+    next: usize,
+    writing: bool,
+    nones: Mask,
+}
+
+/// Byte `i` of a `size`-byte field's "none", little-endian.
+const fn none_byte(base: u8, i: usize, size: usize) -> u8 {
+    match base {
+        base::STRING | base::UINT32Z => 0,
+        base::SINT8 | base::SINT32 if i.saturating_add(1) == size => 0x7F,
+        _ => INVALID_U8,
+    }
+}
+
+impl<'a, I: Iterator<Item = FieldDef>> Fields<'a, I> {
+    /// With no `out`, it only checks the values.
+    pub(crate) fn new(defs: I, out: Option<&'a mut dyn Put>) -> Self {
+        Self {
+            defs,
+            out,
+            refused: None,
+            keep: Mask::ALL,
+            next: 0,
+            writing: false,
+            nones: Mask::EMPTY,
+        }
+    }
+
+    /// Writes only the fields `keep` holds.
+    pub(crate) const fn keep(mut self, keep: Mask) -> Self {
+        self.keep = keep;
+        self
+    }
+
+    /// The first value refused, if any.
+    pub(crate) const fn refused(&self) -> Option<FieldError> {
+        self.refused
+    }
+
+    /// The fields given a value other than none, after [`Fields::finish`] would have run.
+    pub(crate) fn present(mut self) -> Mask {
+        while self.field().is_some() {
+            self.nones.insert(self.next.saturating_sub(1));
+        }
+        Mask::ALL.without(self.nones)
+    }
+
+    /// The next field's definition, which the bytes that follow are written for.
+    fn field(&mut self) -> Option<FieldDef> {
+        let def = self.defs.next()?;
+        self.writing = self.keep.contains(self.next);
+        self.next = self.next.saturating_add(1);
+        Some(def)
+    }
+
+    fn put(&mut self, bytes: &[u8]) {
+        if let (true, Some(out)) = (self.writing, self.out.as_deref_mut()) {
+            out.put(bytes);
+        }
+    }
+
+    fn refuse(&mut self, e: FieldError) {
+        self.refused.get_or_insert(e);
+    }
+
+    fn fill(&mut self, def: FieldDef) {
+        self.nones.insert(self.next.saturating_sub(1));
+        let size = usize::from(def.size);
+        for i in 0..size {
+            self.put(&[none_byte(def.base, i, size)]);
+        }
+    }
+
+    fn number(&mut self, le: &[u8]) {
+        let Some(def) = self.field() else { return };
+        let size = usize::from(def.size);
+        let (value, rest) = le.split_at(size.min(le.len()));
+        let is_none = value.len() == size
+            && value.iter().enumerate().all(|(i, &b)| b == none_byte(def.base, i, size));
+        if rest.iter().any(|&b| b != 0) || is_none {
+            self.refuse(FieldError::OutOfRange);
+        }
+        self.put(value);
+        for _ in value.len()..size {
+            self.put(&[0]);
+        }
+    }
+
+    /// Writes every field not yet written as none.
+    pub(crate) fn finish(mut self) {
+        while let Some(def) = self.field() {
+            self.fill(def);
+        }
+    }
+}
+
+impl<I: Iterator<Item = FieldDef>> FieldOut for Fields<'_, I> {
+    fn u8(&mut self, v: u8) {
+        self.number(&[v]);
+    }
+
+    fn u16(&mut self, v: u16) {
+        self.number(&v.to_le_bytes());
+    }
+
+    fn u32(&mut self, v: u32) {
+        self.number(&v.to_le_bytes());
+    }
+
+    fn i8(&mut self, v: i8) {
+        self.number(&v.to_le_bytes());
+    }
+
+    fn i32(&mut self, v: i32) {
+        self.number(&v.to_le_bytes());
+    }
+
+    /// An empty string is the string's none.
+    fn str(&mut self, v: &str) {
+        let Some(def) = self.field() else { return };
+        let bytes = v.as_bytes();
+        if bytes.is_empty() {
+            self.fill(def);
+            return;
+        }
+        if bytes.len() >= usize::from(def.size) {
+            self.refuse(FieldError::StringTooLong);
+            return;
+        }
+        self.put(bytes);
+        for _ in bytes.len()..usize::from(def.size) {
+            self.put(&[0]);
+        }
+    }
+
+    fn none(&mut self) {
+        if let Some(def) = self.field() {
+            self.fill(def);
+        }
+    }
+}
+
+/// The sum of a table's sizes: a data message's length, without its header.
+pub(crate) fn data_len(fields: impl Iterator<Item = FieldDef>) -> u32 {
+    fields.map(|f| u32::from(f.size)).fold(0, u32::wrapping_add)
+}
+
+/// A message with one fixed table.
+pub(crate) trait Message {
+    const GLOBAL: u16;
+    const FIELDS: &'static [FieldDef];
+    /// The message's `timestamp` field, which compressed timestamps count from.
+    fn timestamp(&self) -> Option<Timestamp>;
+    /// Writes the fields in table order. `index` is the message's `message_index`, for those
+    /// that have one.
+    fn encode(&self, out: &mut dyn FieldOut, index: u16);
+}
+
+/// Identifies the file; the first message of every FIT file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FileId {
+    file_type: FileType,
+    manufacturer: Manufacturer,
+    product: u16,
+    serial_number: Option<u32>,
+    time_created: Timestamp,
+}
+
+impl FileId {
+    /// A file of `file_type`, made by `manufacturer`'s `product` at `time_created`.
+    #[must_use]
+    pub const fn new(
+        file_type: FileType,
+        manufacturer: Manufacturer,
+        product: u16,
+        time_created: Timestamp,
+    ) -> Self {
+        Self { file_type, manufacturer, product, serial_number: None, time_created }
+    }
+
+    /// The device's serial number, not 0, which is "none".
+    #[must_use]
+    pub const fn serial_number(mut self, serial_number: u32) -> Self {
+        self.serial_number = Some(serial_number);
+        self
+    }
+}
+
+impl Message for FileId {
+    const GLOBAL: u16 = 0;
+    const FIELDS: &'static [FieldDef] = &[
+        field(0, 1, base::ENUM),    // type
+        field(1, 2, base::UINT16),  // manufacturer
+        field(2, 2, base::UINT16),  // product
+        field(3, 4, base::UINT32Z), // serial_number
+        field(4, 4, base::UINT32),  // time_created
+    ];
+
+    fn timestamp(&self) -> Option<Timestamp> {
+        None
+    }
+
+    fn encode(&self, out: &mut dyn FieldOut, _: u16) {
+        out.u8(self.file_type.get());
+        out.u16(self.manufacturer.get());
+        out.u16(self.product);
+        out.opt_u32(self.serial_number);
+        out.u32(self.time_created.fit());
+    }
+}
+
+/// The longest `product_name`, in UTF-8 bytes; one more byte holds its terminating NUL.
+pub const PRODUCT_NAME_MAX: usize = 19;
+
+/// A device: the one that recorded the file, or a sensor it used.
+///
+/// The creator, given to [`Writer::start`](crate::Writer::start), is the file's `file_id` and
+/// its first `device_info`.
+///
+/// ```
+/// use fit_encoder::{Device, Manufacturer};
+///
+/// let watch = Device::new(Manufacturer::DEVELOPMENT, 1)
+///     .serial_number(42)
+///     .software_version(123) // 1.23
+///     .product_name("My watch");
+/// # let _ = watch;
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Device<'a> {
+    pub(crate) manufacturer: Manufacturer,
+    pub(crate) product: u16,
+    pub(crate) serial_number: Option<u32>,
+    pub(crate) software_version: Option<u16>,
+    pub(crate) product_name: &'a str,
+}
+
+impl<'a> Device<'a> {
+    /// A device by its manufacturer and the manufacturer's product number.
+    #[must_use]
+    pub const fn new(manufacturer: Manufacturer, product: u16) -> Self {
+        Self {
+            manufacturer,
+            product,
+            serial_number: None,
+            software_version: None,
+            product_name: "",
+        }
+    }
+
+    /// Its serial number, not 0, which is "none".
+    #[must_use]
+    pub const fn serial_number(mut self, serial_number: u32) -> Self {
+        self.serial_number = Some(serial_number);
+        self
+    }
+
+    /// Its software version in hundredths: 123 is 1.23.
+    #[must_use]
+    pub const fn software_version(mut self, hundredths: u16) -> Self {
+        self.software_version = Some(hundredths);
+        self
+    }
+
+    /// Its name for display, up to [`PRODUCT_NAME_MAX`] bytes.
+    #[must_use]
+    pub const fn product_name(mut self, name: &'a str) -> Self {
+        self.product_name = name;
+        self
+    }
+
+    /// Its `device_info` at `timestamp` as device `index`.
+    pub(crate) const fn info(&self, timestamp: Timestamp, index: u8) -> DeviceInfo<'a> {
+        DeviceInfo {
+            timestamp,
+            device_index: index,
+            manufacturer: Some(self.manufacturer),
+            serial_number: self.serial_number,
+            product: Some(self.product),
+            software_version: self.software_version,
+            product_name: self.product_name,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DeviceInfo<'a> {
+    timestamp: Timestamp,
+    device_index: u8,
+    manufacturer: Option<Manufacturer>,
+    serial_number: Option<u32>,
+    product: Option<u16>,
+    software_version: Option<u16>,
+    product_name: &'a str,
+}
+
+#[cfg(test)]
+impl<'a> DeviceInfo<'a> {
+    pub(crate) const fn new(timestamp: Timestamp) -> Self {
+        Self {
+            timestamp,
+            device_index: 0,
+            manufacturer: None,
+            serial_number: None,
+            product: None,
+            software_version: None,
+            product_name: "",
+        }
+    }
+
+    pub(crate) const fn device_index(mut self, device_index: u8) -> Self {
+        self.device_index = device_index;
+        self
+    }
+
+    pub(crate) const fn manufacturer(mut self, manufacturer: Manufacturer) -> Self {
+        self.manufacturer = Some(manufacturer);
+        self
+    }
+
+    /// Its serial number; 0, the default, is "none".
+    pub(crate) const fn serial_number(mut self, serial_number: u32) -> Self {
+        self.serial_number = Some(serial_number);
+        self
+    }
+
+    pub(crate) const fn product(mut self, product: u16) -> Self {
+        self.product = Some(product);
+        self
+    }
+
+    /// Its software version in hundredths: 123 is 1.23.
+    pub(crate) const fn software_version(mut self, hundredths: u16) -> Self {
+        self.software_version = Some(hundredths);
+        self
+    }
+
+    /// A display name of up to [`PRODUCT_NAME_MAX`] UTF-8 bytes; a longer one fails the write.
+    pub(crate) const fn product_name(mut self, name: &'a str) -> Self {
+        self.product_name = name;
+        self
+    }
+}
+
+impl Message for DeviceInfo<'_> {
+    const GLOBAL: u16 = 23;
+    #[allow(clippy::cast_possible_truncation)]
+    const FIELDS: &'static [FieldDef] = &[
+        field(TIMESTAMP, 4, base::UINT32),
+        field(0, 1, base::UINT8),                            // device_index
+        field(2, 2, base::UINT16),                           // manufacturer
+        field(3, 4, base::UINT32Z),                          // serial_number
+        field(4, 2, base::UINT16),                           // product
+        field(5, 2, base::UINT16),                           // software_version, scale 100
+        field(27, PRODUCT_NAME_MAX as u8 + 1, base::STRING), // product_name
+    ];
+
+    fn timestamp(&self) -> Option<Timestamp> {
+        Some(self.timestamp)
+    }
+
+    fn encode(&self, out: &mut dyn FieldOut, _: u16) {
+        out.u32(self.timestamp.fit());
+        out.u8(self.device_index);
+        out.opt_u16(self.manufacturer.map(Manufacturer::get));
+        out.opt_u32(self.serial_number);
+        out.opt_u16(self.product);
+        out.opt_u16(self.software_version);
+        out.str(self.product_name);
+    }
+}
+
+/// `event` values (the profile's `event` type) and `event_type` values used here.
+mod event {
+    pub const TIMER: u8 = 0;
+    pub const SESSION: u8 = 8;
+    pub const LAP: u8 = 9;
+    pub const ACTIVITY: u8 = 26;
+    pub const START: u8 = 0;
+    pub const STOP: u8 = 1;
+    pub const STOP_ALL: u8 = 4;
+}
+
+/// Something that happened at a moment: here, the timer starting or stopping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_field_names)]
+pub(crate) struct Event {
+    timestamp: Timestamp,
+    event: u8,
+    event_type: u8,
+}
+
+impl Event {
+    /// The timer starts, or resumes after a pause.
+    #[must_use]
+    pub const fn timer_start(timestamp: Timestamp) -> Self {
+        Self { timestamp, event: event::TIMER, event_type: event::START }
+    }
+
+    /// The timer stops: a pause.
+    #[must_use]
+    pub const fn timer_stop(timestamp: Timestamp) -> Self {
+        Self { timestamp, event: event::TIMER, event_type: event::STOP }
+    }
+
+    /// Every timer stops: the end of the recording.
+    #[must_use]
+    pub const fn timer_stop_all(timestamp: Timestamp) -> Self {
+        Self { timestamp, event: event::TIMER, event_type: event::STOP_ALL }
+    }
+}
+
+impl Message for Event {
+    const GLOBAL: u16 = 21;
+    const FIELDS: &'static [FieldDef] = &[
+        field(TIMESTAMP, 4, base::UINT32),
+        field(0, 1, base::ENUM), // event
+        field(1, 1, base::ENUM), // event_type
+    ];
+
+    fn timestamp(&self) -> Option<Timestamp> {
+        Some(self.timestamp)
+    }
+
+    fn encode(&self, out: &mut dyn FieldOut, _: u16) {
+        out.u32(self.timestamp.fit());
+        out.u8(self.event);
+        out.u8(self.event_type);
+    }
+}
+
+/// The fields a record has values for besides its timestamp, one bit each: its layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct RecordFields(pub(crate) u32);
+
+impl RecordFields {
+    pub(crate) const POSITION: Self = Self(1);
+    pub(crate) const ALTITUDE: Self = Self(1 << 1);
+    pub(crate) const HEART_RATE: Self = Self(1 << 2);
+    pub(crate) const CADENCE: Self = Self(1 << 3);
+    pub(crate) const DISTANCE: Self = Self(1 << 4);
+    pub(crate) const SPEED: Self = Self(1 << 5);
+    pub(crate) const POWER: Self = Self(1 << 6);
+    pub(crate) const TEMPERATURE: Self = Self(1 << 7);
+
+    pub(crate) const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+/// The record fields after the timestamp, in table order, with their bits.
+const RECORD_FIELDS: [(RecordFields, FieldDef); 9] = [
+    (RecordFields::POSITION, field(0, 4, base::SINT32)), // position_lat
+    (RecordFields::POSITION, field(1, 4, base::SINT32)), // position_long
+    (RecordFields::ALTITUDE, field(2, 2, base::UINT16)), // altitude, scale 5, offset 500
+    (RecordFields::HEART_RATE, field(3, 1, base::UINT8)),
+    (RecordFields::CADENCE, field(4, 1, base::UINT8)),
+    (RecordFields::DISTANCE, field(5, 4, base::UINT32)), // distance, scale 100
+    (RecordFields::SPEED, field(6, 2, base::UINT16)),    // speed, scale 1000
+    (RecordFields::POWER, field(7, 2, base::UINT16)),
+    (RecordFields::TEMPERATURE, field(13, 1, base::SINT8)),
+];
+
+pub(crate) const RECORD_GLOBAL: u16 = 20;
+pub(crate) const RECORD_TIMESTAMP: FieldDef = field(TIMESTAMP, 4, base::UINT32);
+
+/// The record definition's fields for `layout`, in order, without the timestamp.
+pub(crate) fn record_fields(layout: RecordFields) -> impl Iterator<Item = FieldDef> + Clone {
+    RECORD_FIELDS.into_iter().filter(move |(bit, _)| layout.contains(*bit)).map(|(_, f)| f)
+}
+
+/// One moment's samples.
+///
+/// A record needs a value besides its timestamp; the encoder does not check that one is set.
+///
+/// ```
+/// use fit_encoder::{Record, Timestamp};
+///
+/// let r = Record::new(Timestamp::from_fit(1_133_481_600)).heart_rate(128);
+/// # let _ = r;
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Record {
+    pub(crate) timestamp: Timestamp,
+    pub(crate) position: Option<Position>,
+    pub(crate) altitude: Option<u16>,
+    pub(crate) heart_rate: Option<u8>,
+    pub(crate) cadence: Option<u8>,
+    pub(crate) distance: Option<u32>,
+    pub(crate) speed: Option<u16>,
+    pub(crate) power: Option<u16>,
+    pub(crate) temperature: Option<i8>,
+}
+
+/// `x` scaled and rounded to the nearest whole number, if it is below `none`, the field's
+/// "none"; otherwise `none`, which writing refuses.
+fn scaled(x: f64, scale: f64, none: u32) -> u32 {
+    let v = x * scale + 0.5;
+    if v.is_nan() || v.is_sign_negative() {
+        return none;
+    }
+    // Saturates at u32::MAX.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    (v as u32).min(none)
+}
+
+impl Record {
+    /// A record at `timestamp` with no samples yet.
+    #[must_use]
+    pub const fn new(timestamp: Timestamp) -> Self {
+        Self {
+            timestamp,
+            position: None,
+            altitude: None,
+            heart_rate: None,
+            cadence: None,
+            distance: None,
+            speed: None,
+            power: None,
+            temperature: None,
+        }
+    }
+
+    /// Where it was.
+    #[must_use]
+    pub const fn position(mut self, position: Position) -> Self {
+        self.position = Some(position);
+        self
+    }
+
+    /// The altitude, from 500 m below sea level to 12,606.8 m above it, to a fifth of a metre.
+    #[must_use]
+    pub fn altitude_meters(mut self, meters: f64) -> Self {
+        let raw = scaled(meters + 500.0, 5.0, u32::from(u16::MAX));
+        self.altitude = Some(u16::try_from(raw).unwrap_or(u16::MAX));
+        self
+    }
+
+    /// The heart rate in beats per minute, up to 254.
+    #[must_use]
+    pub const fn heart_rate(mut self, bpm: u8) -> Self {
+        self.heart_rate = Some(bpm);
+        self
+    }
+
+    /// The cadence in revolutions, or strides, a minute, up to 254.
+    #[must_use]
+    pub const fn cadence_rpm(mut self, rpm: u8) -> Self {
+        self.cadence = Some(rpm);
+        self
+    }
+
+    /// The distance covered since the activity started, up to 42,949,672.94 m, to the
+    /// centimetre.
+    #[must_use]
+    pub fn distance_meters(mut self, meters: f64) -> Self {
+        self.distance = Some(scaled(meters, 100.0, u32::MAX));
+        self
+    }
+
+    /// The speed, up to 65.534 m/s, to the millimetre a second.
+    #[must_use]
+    pub fn speed_meters_per_second(mut self, speed: f64) -> Self {
+        let raw = scaled(speed, 1000.0, u32::from(u16::MAX));
+        self.speed = Some(u16::try_from(raw).unwrap_or(u16::MAX));
+        self
+    }
+
+    /// The power in watts, up to 65,534.
+    #[must_use]
+    pub const fn power_watts(mut self, watts: u16) -> Self {
+        self.power = Some(watts);
+        self
+    }
+
+    /// The temperature in degrees Celsius, from -128 to 126.
+    #[must_use]
+    pub const fn temperature_celsius(mut self, celsius: i8) -> Self {
+        self.temperature = Some(celsius);
+        self
+    }
+
+    /// The fields this record has values for, which are its layout.
+    pub(crate) fn fields(self) -> RecordFields {
+        let bits = [
+            (self.position.is_some(), RecordFields::POSITION),
+            (self.altitude.is_some(), RecordFields::ALTITUDE),
+            (self.heart_rate.is_some(), RecordFields::HEART_RATE),
+            (self.cadence.is_some(), RecordFields::CADENCE),
+            (self.distance.is_some(), RecordFields::DISTANCE),
+            (self.speed.is_some(), RecordFields::SPEED),
+            (self.power.is_some(), RecordFields::POWER),
+            (self.temperature.is_some(), RecordFields::TEMPERATURE),
+        ];
+        RecordFields(bits.iter().filter(|(set, _)| *set).map(|(_, bit)| bit.0).sum())
+    }
+
+    /// Writes the fields it has values for, in table order.
+    pub(crate) fn encode(self, out: &mut dyn FieldOut) {
+        if self.position.is_some() {
+            out.position(self.position);
+        }
+        if let Some(v) = self.altitude {
+            out.u16(v);
+        }
+        if let Some(v) = self.heart_rate {
+            out.u8(v);
+        }
+        if let Some(v) = self.cadence {
+            out.u8(v);
+        }
+        if let Some(v) = self.distance {
+            out.u32(v);
+        }
+        if let Some(v) = self.speed {
+            out.u16(v);
+        }
+        if let Some(v) = self.power {
+            out.u16(v);
+        }
+        if let Some(v) = self.temperature {
+            out.i8(v);
+        }
+    }
+}
+
+/// The times every summary message (lap, session) requires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Span {
+    start_time: Timestamp,
+    timestamp: Timestamp,
+    total_elapsed_ms: u32,
+    total_timer_ms: u32,
+}
+
+/// Heart rate and sport, which lap and session both summarise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Summary {
+    avg_heart_rate: Option<u8>,
+    max_heart_rate: Option<u8>,
+    sport: Option<Sport>,
+    sub_sport: Option<SubSport>,
+}
+
+impl Summary {
+    const NONE: Self =
+        Self { avg_heart_rate: None, max_heart_rate: None, sport: None, sub_sport: None };
+}
+
+/// What a lap or session covered, from its records; in FIT's units, as [`Record`] holds them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Totals {
+    pub start: Option<Position>,
+    pub end: Option<Position>,
+    pub north_east: Option<Position>,
+    pub south_west: Option<Position>,
+    pub distance: Option<u32>,
+    pub avg_speed: Option<u16>,
+    pub max_speed: Option<u16>,
+    pub avg_cadence: Option<u8>,
+    pub max_cadence: Option<u8>,
+    pub avg_power: Option<u16>,
+    pub max_power: Option<u16>,
+    /// In metres.
+    pub ascent: Option<u16>,
+    pub descent: Option<u16>,
+    pub avg_temperature: Option<i8>,
+    pub max_temperature: Option<i8>,
+}
+
+impl Totals {
+    pub(crate) const NONE: Self = Self {
+        start: None,
+        end: None,
+        north_east: None,
+        south_west: None,
+        distance: None,
+        avg_speed: None,
+        max_speed: None,
+        avg_cadence: None,
+        max_cadence: None,
+        avg_power: None,
+        max_power: None,
+        ascent: None,
+        descent: None,
+        avg_temperature: None,
+        max_temperature: None,
+    };
+
+    /// Writes the totals, in the order of [`with_totals`].
+    fn encode(&self, out: &mut dyn FieldOut) {
+        out.position(self.start);
+        out.position(self.end);
+        out.opt_u32(self.distance);
+        out.opt_u16(self.avg_speed);
+        out.opt_u16(self.max_speed);
+        out.opt_u8(self.avg_cadence);
+        out.opt_u8(self.max_cadence);
+        out.opt_u16(self.avg_power);
+        out.opt_u16(self.max_power);
+        out.opt_u16(self.ascent);
+        out.opt_u16(self.descent);
+        out.position(self.north_east);
+        out.position(self.south_west);
+        out.opt_i8(self.avg_temperature);
+        out.opt_i8(self.max_temperature);
+    }
+}
+
+/// A lap or session table: its own fields, then the totals', given their field numbers, which
+/// differ between the two.
+macro_rules! with_totals {
+    (
+        [$($head:expr),* $(,)?],
+        $start_lat:literal, $start_long:literal, $end_lat:literal, $end_long:literal,
+        $distance:literal, $avg_speed:literal, $max_speed:literal, $avg_cadence:literal,
+        $max_cadence:literal, $avg_power:literal, $max_power:literal, $ascent:literal,
+        $descent:literal, $nec_lat:literal, $nec_long:literal, $swc_lat:literal,
+        $swc_long:literal, $avg_temperature:literal, $max_temperature:literal
+    ) => {
+        &[
+            $($head,)*
+            field($start_lat, 4, base::SINT32),
+            field($start_long, 4, base::SINT32),
+            field($end_lat, 4, base::SINT32),
+            field($end_long, 4, base::SINT32),
+            field($distance, 4, base::UINT32), // scale 100
+            field($avg_speed, 2, base::UINT16), // scale 1000
+            field($max_speed, 2, base::UINT16), // scale 1000
+            field($avg_cadence, 1, base::UINT8),
+            field($max_cadence, 1, base::UINT8),
+            field($avg_power, 2, base::UINT16),
+            field($max_power, 2, base::UINT16),
+            field($ascent, 2, base::UINT16),
+            field($descent, 2, base::UINT16),
+            field($nec_lat, 4, base::SINT32),
+            field($nec_long, 4, base::SINT32),
+            field($swc_lat, 4, base::SINT32),
+            field($swc_long, 4, base::SINT32),
+            field($avg_temperature, 1, base::SINT8),
+            field($max_temperature, 1, base::SINT8),
+        ]
+    };
+}
+
+/// One lap of a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Lap {
+    span: Span,
+    summary: Summary,
+    totals: Totals,
+}
+
+impl Lap {
+    /// A lap from `start_time` to `timestamp`, lasting `total_elapsed_ms` of which the timer ran
+    /// `total_timer_ms` (the elapsed time less pauses).
+    #[must_use]
+    pub const fn new(
+        start_time: Timestamp,
+        timestamp: Timestamp,
+        total_elapsed_ms: u32,
+        total_timer_ms: u32,
+    ) -> Self {
+        Self {
+            span: Span { start_time, timestamp, total_elapsed_ms, total_timer_ms },
+            summary: Summary::NONE,
+            totals: Totals::NONE,
+        }
+    }
+
+    #[must_use]
+    pub const fn totals(mut self, totals: Totals) -> Self {
+        self.totals = totals;
+        self
+    }
+
+    /// Average and maximum heart rate, in beats per minute.
+    #[must_use]
+    pub const fn heart_rate(mut self, avg: u8, max: u8) -> Self {
+        self.summary.avg_heart_rate = Some(avg);
+        self.summary.max_heart_rate = Some(max);
+        self
+    }
+
+    /// The sport and its variant.
+    #[must_use]
+    pub const fn sport(mut self, sport: Sport, sub_sport: SubSport) -> Self {
+        self.summary.sport = Some(sport);
+        self.summary.sub_sport = Some(sub_sport);
+        self
+    }
+}
+
+impl Message for Lap {
+    const GLOBAL: u16 = 19;
+    const FIELDS: &'static [FieldDef] = with_totals!(
+        [
+            field(MESSAGE_INDEX, 2, base::UINT16),
+            field(TIMESTAMP, 4, base::UINT32),
+            field(0, 1, base::ENUM),   // event
+            field(1, 1, base::ENUM),   // event_type
+            field(2, 4, base::UINT32), // start_time
+            field(7, 4, base::UINT32), // total_elapsed_time, scale 1000
+            field(8, 4, base::UINT32), // total_timer_time, scale 1000
+            field(15, 1, base::UINT8), // avg_heart_rate
+            field(16, 1, base::UINT8), // max_heart_rate
+            field(25, 1, base::ENUM),  // sport
+            field(39, 1, base::ENUM),  // sub_sport
+        ],
+        3,
+        4,
+        5,
+        6,
+        9,
+        13,
+        14,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        27,
+        28,
+        29,
+        30,
+        50,
+        51
+    );
+
+    fn timestamp(&self) -> Option<Timestamp> {
+        Some(self.span.timestamp)
+    }
+
+    fn encode(&self, out: &mut dyn FieldOut, index: u16) {
+        let (span, summary) = (&self.span, &self.summary);
+        out.u16(index);
+        out.u32(span.timestamp.fit());
+        out.u8(event::LAP);
+        out.u8(event::STOP);
+        out.u32(span.start_time.fit());
+        out.u32(span.total_elapsed_ms);
+        out.u32(span.total_timer_ms);
+        out.opt_u8(summary.avg_heart_rate);
+        out.opt_u8(summary.max_heart_rate);
+        out.opt_u8(summary.sport.map(Sport::get));
+        out.opt_u8(summary.sub_sport.map(SubSport::get));
+        self.totals.encode(out);
+    }
+}
+
+/// One sport's part of the activity; one, for a single-sport activity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Session {
+    span: Span,
+    summary: Summary,
+    totals: Totals,
+    first_lap_index: u16,
+    num_laps: u16,
+}
+
+impl Session {
+    /// A session from `start_time` to `timestamp`, lasting `total_elapsed_ms` of which the
+    /// timer ran `total_timer_ms`. It covers one lap, the first, until [`Session::laps`] says
+    /// otherwise.
+    #[must_use]
+    pub const fn new(
+        start_time: Timestamp,
+        timestamp: Timestamp,
+        total_elapsed_ms: u32,
+        total_timer_ms: u32,
+    ) -> Self {
+        Self {
+            span: Span { start_time, timestamp, total_elapsed_ms, total_timer_ms },
+            summary: Summary::NONE,
+            totals: Totals::NONE,
+            first_lap_index: 0,
+            num_laps: 1,
+        }
+    }
+
+    #[must_use]
+    pub const fn totals(mut self, totals: Totals) -> Self {
+        self.totals = totals;
+        self
+    }
+
+    /// Average and maximum heart rate, in beats per minute.
+    #[must_use]
+    pub const fn heart_rate(mut self, avg: u8, max: u8) -> Self {
+        self.summary.avg_heart_rate = Some(avg);
+        self.summary.max_heart_rate = Some(max);
+        self
+    }
+
+    /// The sport and its variant.
+    #[must_use]
+    pub const fn sport(mut self, sport: Sport, sub_sport: SubSport) -> Self {
+        self.summary.sport = Some(sport);
+        self.summary.sub_sport = Some(sub_sport);
+        self
+    }
+
+    /// The laps it covers: `count` laps from the lap with `message_index` `first`.
+    #[must_use]
+    pub const fn laps(mut self, first: u16, count: u16) -> Self {
+        self.first_lap_index = first;
+        self.num_laps = count;
+        self
+    }
+}
+
+impl Message for Session {
+    const GLOBAL: u16 = 18;
+    const FIELDS: &'static [FieldDef] = with_totals!(
+        [
+            field(MESSAGE_INDEX, 2, base::UINT16),
+            field(TIMESTAMP, 4, base::UINT32),
+            field(0, 1, base::ENUM),    // event
+            field(1, 1, base::ENUM),    // event_type
+            field(2, 4, base::UINT32),  // start_time
+            field(5, 1, base::ENUM),    // sport
+            field(6, 1, base::ENUM),    // sub_sport
+            field(7, 4, base::UINT32),  // total_elapsed_time, scale 1000
+            field(8, 4, base::UINT32),  // total_timer_time, scale 1000
+            field(16, 1, base::UINT8),  // avg_heart_rate
+            field(17, 1, base::UINT8),  // max_heart_rate
+            field(25, 2, base::UINT16), // first_lap_index
+            field(26, 2, base::UINT16), // num_laps
+        ],
+        3,
+        4,
+        38,
+        39,
+        9,
+        14,
+        15,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        29,
+        30,
+        31,
+        32,
+        57,
+        58
+    );
+
+    fn timestamp(&self) -> Option<Timestamp> {
+        Some(self.span.timestamp)
+    }
+
+    fn encode(&self, out: &mut dyn FieldOut, index: u16) {
+        let (span, summary) = (&self.span, &self.summary);
+        out.u16(index);
+        out.u32(span.timestamp.fit());
+        out.u8(event::SESSION);
+        out.u8(event::STOP);
+        out.u32(span.start_time.fit());
+        out.opt_u8(summary.sport.map(Sport::get));
+        out.opt_u8(summary.sub_sport.map(SubSport::get));
+        out.u32(span.total_elapsed_ms);
+        out.u32(span.total_timer_ms);
+        out.opt_u8(summary.avg_heart_rate);
+        out.opt_u8(summary.max_heart_rate);
+        out.u16(self.first_lap_index);
+        out.u16(self.num_laps);
+        self.totals.encode(out);
+    }
+}
+
+/// The whole activity; exactly one per activity file, usually last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Activity {
+    timestamp: Timestamp,
+    total_timer_ms: u32,
+    num_sessions: u16,
+    utc_offset: Option<i32>,
+}
+
+impl Activity {
+    /// An activity ending at `timestamp` whose timer ran `total_timer_ms`, of one session.
+    #[must_use]
+    pub const fn new(timestamp: Timestamp, total_timer_ms: u32) -> Self {
+        Self { timestamp, total_timer_ms, num_sessions: 1, utc_offset: None }
+    }
+
+    /// How many sessions it has.
+    #[must_use]
+    pub const fn sessions(mut self, num_sessions: u16) -> Self {
+        self.num_sessions = num_sessions;
+        self
+    }
+
+    /// The local time zone's offset from UTC in seconds, written as `local_timestamp`. One that
+    /// takes the local time out of range is refused.
+    #[must_use]
+    pub const fn utc_offset(mut self, seconds: i32) -> Self {
+        self.utc_offset = Some(seconds);
+        self
+    }
+
+    /// Out of range is "none", which writing refuses.
+    fn local_timestamp(&self) -> Option<u32> {
+        let offset = self.utc_offset?;
+        Some(self.timestamp.fit().checked_add_signed(offset).unwrap_or(INVALID_U32))
+    }
+}
+
+impl Message for Activity {
+    const GLOBAL: u16 = 34;
+    const FIELDS: &'static [FieldDef] = &[
+        field(TIMESTAMP, 4, base::UINT32),
+        field(0, 4, base::UINT32), // total_timer_time, scale 1000
+        field(1, 2, base::UINT16), // num_sessions
+        field(2, 1, base::ENUM),   // type
+        field(3, 1, base::ENUM),   // event
+        field(4, 1, base::ENUM),   // event_type
+        field(5, 4, base::UINT32), // local_timestamp
+    ];
+
+    fn timestamp(&self) -> Option<Timestamp> {
+        Some(self.timestamp)
+    }
+
+    fn encode(&self, out: &mut dyn FieldOut, _: u16) {
+        const MANUAL: u8 = 0;
+        out.u32(self.timestamp.fit());
+        out.u32(self.total_timer_ms);
+        out.u16(self.num_sessions);
+        out.u8(MANUAL);
+        out.u8(event::ACTIVITY);
+        out.u8(event::STOP);
+        out.opt_u32(self.local_timestamp());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{FileType, Manufacturer, Sport, SubSport, Timestamp};
+    use std::vec;
+
+    struct VecPut(std::vec::Vec<u8>);
+
+    impl Put for VecPut {
+        fn put(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
+        }
+    }
+
+    /// Counts the values a message gives, so a table and its `encode` cannot drift apart.
+    struct Count(usize);
+
+    impl FieldOut for Count {
+        fn u8(&mut self, _: u8) {
+            self.0 += 1;
+        }
+        fn u16(&mut self, _: u16) {
+            self.0 += 1;
+        }
+        fn u32(&mut self, _: u32) {
+            self.0 += 1;
+        }
+        fn i8(&mut self, _: i8) {
+            self.0 += 1;
+        }
+        fn i32(&mut self, _: i32) {
+            self.0 += 1;
+        }
+        fn str(&mut self, _: &str) {
+            self.0 += 1;
+        }
+        fn none(&mut self) {
+            self.0 += 1;
+        }
+    }
+
+    fn refused<M: Message>(msg: &M, index: u16) -> Option<FieldError> {
+        let mut fields = Fields::new(M::FIELDS.iter().copied(), None);
+        msg.encode(&mut fields, index);
+        fields.refused()
+    }
+
+    fn bytes<M: Message>(msg: &M, index: u16) -> std::vec::Vec<u8> {
+        let mut count = Count(0);
+        msg.encode(&mut count, index);
+        assert_eq!(count.0, M::FIELDS.len(), "{}: a value per field", M::GLOBAL);
+        let mut out = VecPut(vec![]);
+        let mut fields = Fields::new(M::FIELDS.iter().copied(), Some(&mut out));
+        msg.encode(&mut fields, index);
+        assert_eq!(fields.refused(), None);
+        fields.finish();
+        assert_eq!(u32::try_from(out.0.len()).unwrap(), data_len(M::FIELDS.iter().copied()));
+        out.0
+    }
+
+    const T: Timestamp = Timestamp::from_fit(0x1122_3344);
+    const T2: Timestamp = Timestamp::from_fit(0x1122_3380);
+
+    /// Totals left unset: "none" for each, signed ones with a clear top bit.
+    #[rustfmt::skip]
+    const NO_TOTALS: [u8; 52] = [
+        0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F, // start
+        0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F, // end
+        0xFF, 0xFF, 0xFF, 0xFF, // distance
+        0xFF, 0xFF, 0xFF, 0xFF, // speeds
+        0xFF, 0xFF, // cadences
+        0xFF, 0xFF, 0xFF, 0xFF, // powers
+        0xFF, 0xFF, 0xFF, 0xFF, // ascent, descent
+        0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F, // north-east
+        0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F, // south-west
+        0x7F, 0x7F, // temperatures
+    ];
+
+    fn totals() -> Totals {
+        let p = |lat, long| Position::from_semicircles(lat, long);
+        Totals {
+            start: p(1, -2),
+            end: p(3, -4),
+            north_east: p(5, -6),
+            south_west: p(7, -8),
+            distance: Some(0x0102_0304),
+            avg_speed: Some(0x0506),
+            max_speed: Some(0x0708),
+            avg_cadence: Some(9),
+            max_cadence: Some(10),
+            avg_power: Some(0x0B0C),
+            max_power: Some(0x0D0E),
+            ascent: Some(0x0F10),
+            descent: Some(0x1112),
+            avg_temperature: Some(-13),
+            max_temperature: Some(14),
+        }
+    }
+
+    #[rustfmt::skip]
+    const TOTALS: [u8; 52] = [
+        1, 0, 0, 0, 0xFE, 0xFF, 0xFF, 0xFF,
+        3, 0, 0, 0, 0xFC, 0xFF, 0xFF, 0xFF,
+        0x04, 0x03, 0x02, 0x01,
+        0x06, 0x05, 0x08, 0x07,
+        9, 10,
+        0x0C, 0x0B, 0x0E, 0x0D,
+        0x10, 0x0F, 0x12, 0x11,
+        5, 0, 0, 0, 0xFA, 0xFF, 0xFF, 0xFF,
+        7, 0, 0, 0, 0xF8, 0xFF, 0xFF, 0xFF,
+        0xF3, 14,
+    ];
+
+    #[test]
+    fn file_id() {
+        let id = FileId::new(FileType::ACTIVITY, Manufacturer::DEVELOPMENT, 0x0102, T)
+            .serial_number(0xAABB_CCDD);
+        assert_eq!(
+            bytes(&id, 0),
+            [4, 0xFF, 0x00, 0x02, 0x01, 0xDD, 0xCC, 0xBB, 0xAA, 0x44, 0x33, 0x22, 0x11]
+        );
+        let no_serial = FileId::new(FileType::new(9), Manufacturer::new(1), 2, T);
+        assert_eq!(bytes(&no_serial, 0), [9, 1, 0, 2, 0, 0, 0, 0, 0, 0x44, 0x33, 0x22, 0x11]);
+        assert_eq!(id.timestamp(), None);
+    }
+
+    #[test]
+    fn device_info() {
+        let info = DeviceInfo::new(T)
+            .device_index(2)
+            .manufacturer(Manufacturer::new(0x0304))
+            .serial_number(7)
+            .product(0x0506)
+            .software_version(123)
+            .product_name("Watch");
+        let mut want = vec![0x44, 0x33, 0x22, 0x11, 2, 0x04, 0x03, 7, 0, 0, 0, 0x06, 0x05, 123, 0];
+        want.extend_from_slice(b"Watch");
+        want.resize(want.len() + 15, 0);
+        assert_eq!(bytes(&info, 0), want);
+        assert_eq!(info.timestamp(), Some(T));
+
+        let mut empty =
+            vec![0x44, 0x33, 0x22, 0x11, 0, 0xFF, 0xFF, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF];
+        empty.resize(empty.len() + 20, 0);
+        assert_eq!(bytes(&DeviceInfo::new(T), 0), empty);
+    }
+
+    #[test]
+    fn product_name_limit() {
+        let longest = "0123456789abcdefghi";
+        assert_eq!(longest.len(), PRODUCT_NAME_MAX);
+        let out = bytes(&DeviceInfo::new(T).product_name(longest), 0);
+        assert_eq!(out.last(), Some(&0));
+        let long = DeviceInfo::new(T).product_name("0123456789abcdefghij");
+        assert_eq!(refused(&long, 0), Some(FieldError::StringTooLong));
+    }
+
+    #[test]
+    fn events() {
+        let t = [0x44, 0x33, 0x22, 0x11];
+        assert_eq!(bytes(&Event::timer_start(T), 0), [&t[..], &[0, 0]].concat());
+        assert_eq!(bytes(&Event::timer_stop(T), 0), [&t[..], &[0, 1]].concat());
+        assert_eq!(bytes(&Event::timer_stop_all(T), 0), [&t[..], &[0, 4]].concat());
+        assert_eq!(Event::timer_start(T).timestamp(), Some(T));
+    }
+
+    #[test]
+    fn lap() {
+        let lap = Lap::new(T, T2, 0x0001_0203, 0x0004_0506)
+            .heart_rate(120, 150)
+            .sport(Sport::RUNNING, SubSport::TREADMILL);
+        let out = bytes(&lap, 0x0102);
+        assert_eq!(
+            out[..24],
+            [
+                0x02, 0x01, 0x80, 0x33, 0x22, 0x11, 9, 1, 0x44, 0x33, 0x22, 0x11, 0x03, 0x02, 0x01,
+                0x00, 0x06, 0x05, 0x04, 0x00, 120, 150, 1, 1
+            ]
+        );
+        assert_eq!(out[24..], NO_TOTALS);
+        let bare = bytes(&Lap::new(T, T2, 0, 0), 0);
+        assert_eq!(bare.get(20..24), Some(&[0xFF; 4][..]));
+        assert_eq!(bytes(&lap.totals(totals()), 0x0102)[24..], TOTALS);
+        assert_eq!(lap.timestamp(), Some(T2));
+    }
+
+    #[test]
+    fn session() {
+        let session = Session::new(T, T2, 0x0001_0203, 0x0004_0506)
+            .heart_rate(121, 151)
+            .sport(Sport::TRAINING, SubSport::CARDIO_TRAINING)
+            .laps(3, 4);
+        let out = bytes(&session, 5);
+        assert_eq!(
+            out[..28],
+            [
+                5, 0, 0x80, 0x33, 0x22, 0x11, 8, 1, 0x44, 0x33, 0x22, 0x11, 10, 26, 0x03, 0x02,
+                0x01, 0x00, 0x06, 0x05, 0x04, 0x00, 121, 151, 3, 0, 4, 0
+            ]
+        );
+        assert_eq!(out[28..], NO_TOTALS);
+        let bare = bytes(&Session::new(T, T2, 0, 0), 0);
+        assert_eq!(bare.get(12..14), Some(&[0xFF; 2][..]));
+        assert_eq!(bare.get(22..28), Some(&[0xFF, 0xFF, 0, 0, 1, 0][..]));
+        assert_eq!(bytes(&session.totals(totals()), 5)[28..], TOTALS);
+        assert_eq!(session.timestamp(), Some(T2));
+    }
+
+    #[test]
+    fn activity() {
+        let a = Activity::new(T2, 0x0004_0506).sessions(2).utc_offset(-0x80);
+        assert_eq!(
+            bytes(&a, 0),
+            [
+                0x80, 0x33, 0x22, 0x11, 0x06, 0x05, 0x04, 0x00, 2, 0, 0, 26, 1, 0x00, 0x33, 0x22,
+                0x11
+            ]
+        );
+        let none = bytes(&Activity::new(T2, 0), 0);
+        assert_eq!(none.get(8..10), Some(&[1, 0][..]));
+        assert_eq!(none.get(13..), Some(&[0xFF; 4][..]));
+        assert_eq!(a.timestamp(), Some(T2));
+    }
+
+    #[test]
+    fn local_timestamp_out_of_range_is_refused() {
+        let at = |t: u32, offset: i32| Activity::new(Timestamp::from_fit(t), 0).utc_offset(offset);
+        assert_eq!(at(10, -11).local_timestamp(), Some(INVALID_U32));
+        assert_eq!(at(10, -10).local_timestamp(), Some(0));
+        assert_eq!(at(u32::MAX - 1, 1).local_timestamp(), Some(INVALID_U32));
+        assert_eq!(at(u32::MAX - 2, 1).local_timestamp(), Some(u32::MAX - 1));
+        assert_eq!(at(100, 3600).local_timestamp(), Some(3700));
+        assert_eq!(Activity::new(T, 0).local_timestamp(), None);
+        assert_eq!(refused(&at(10, -11), 0), Some(FieldError::OutOfRange));
+    }
+
+    #[test]
+    fn record_layouts() {
+        assert_eq!(Record::new(T).heart_rate(99).fields(), RecordFields::HEART_RATE);
+        assert_eq!(Record::new(T).fields(), RecordFields(0));
+        assert_eq!(record_fields(RecordFields(0)).count(), 0);
+        let all = Record::new(T)
+            .position(Position::from_semicircles(1, 2).unwrap())
+            .altitude_meters(0.0)
+            .heart_rate(3)
+            .cadence_rpm(4)
+            .distance_meters(5.0)
+            .speed_meters_per_second(6.0)
+            .power_watts(7)
+            .temperature_celsius(-8);
+        let defs: std::vec::Vec<FieldDef> = record_fields(all.fields()).collect();
+        assert_eq!(defs.len(), 9);
+        let mut out = VecPut(vec![]);
+        let mut fields = Fields::new(defs.into_iter(), Some(&mut out));
+        all.encode(&mut fields);
+        assert_eq!(fields.refused(), None);
+        fields.finish();
+        #[rustfmt::skip]
+        let want = [
+            1, 0, 0, 0, 2, 0, 0, 0, // position
+            0xC4, 0x09, // altitude: (0 + 500) * 5
+            3, 4,
+            0xF4, 0x01, 0, 0, // distance: 500 cm
+            0x70, 0x17, // speed: 6000 mm/s
+            7, 0,
+            0xF8, // -8 °C
+        ];
+        assert_eq!(out.0, want);
+        assert_eq!(
+            record_fields(RecordFields::HEART_RATE).collect::<std::vec::Vec<_>>(),
+            [field(3, 1, base::UINT8)]
+        );
+        assert!(!RecordFields(0).contains(RecordFields::HEART_RATE));
+        assert!(RecordFields::HEART_RATE.contains(RecordFields(0)));
+    }
+
+    #[test]
+    fn values_fill_their_fields_exactly() {
+        let defs = [
+            field(0, 2, base::UINT16),
+            field(1, 1, base::UINT8),
+            field(2, 3, base::STRING),
+            field(3, 4, base::UINT32Z),
+            field(4, 2, base::UINT16),
+            field(5, 1, base::ENUM),
+        ];
+        let mut out = VecPut(vec![]);
+        let mut fields = Fields::new(defs.into_iter(), Some(&mut out));
+        // Short and widened, a string, a none, then two left unwritten.
+        fields.u8(7);
+        fields.u32(9);
+        fields.str("ab");
+        fields.none();
+        fields.finish();
+        assert_eq!(
+            fields_refused(&defs, |f| {
+                f.u8(7);
+                f.u32(9);
+            }),
+            None
+        );
+        assert_eq!(out.0, [7, 0, 9, b'a', b'b', 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF]);
+
+        let mut out = VecPut(vec![]);
+        let mut fields = Fields::new([field(0, 1, base::UINT8)].into_iter(), Some(&mut out));
+        fields.u8(1);
+        fields.u8(2);
+        fields.str("x");
+        fields.none();
+        fields.finish();
+        assert_eq!(out.0, [1], "values past the table are dropped");
+    }
+
+    fn fields_refused(
+        defs: &[FieldDef],
+        f: impl Fn(&mut Fields<'_, core::iter::Copied<core::slice::Iter<'_, FieldDef>>>),
+    ) -> Option<FieldError> {
+        let mut fields = Fields::new(defs.iter().copied(), None);
+        f(&mut fields);
+        fields.refused()
+    }
+
+    #[test]
+    fn a_value_that_is_none_or_too_wide_is_refused() {
+        let s8 = [field(0, 1, base::SINT8)];
+        let s32 = [field(0, 4, base::SINT32)];
+        assert_eq!(fields_refused(&s8, |f| f.i8(i8::MAX)), Some(FieldError::OutOfRange));
+        assert_eq!(fields_refused(&s8, |f| f.i8(-1)), None);
+        assert_eq!(fields_refused(&s32, |f| f.i32(i32::MAX)), Some(FieldError::OutOfRange));
+        assert_eq!(fields_refused(&s32, |f| f.i32(-1)), None);
+        let u8_ = [field(0, 1, base::UINT8)];
+        let u16_ = [field(0, 2, base::UINT16)];
+        let z = [field(0, 4, base::UINT32Z)];
+        let e = Some(FieldError::OutOfRange);
+        assert_eq!(fields_refused(&u8_, |f| f.u8(0xFF)), e);
+        assert_eq!(fields_refused(&u8_, |f| f.u8(0xFE)), None);
+        assert_eq!(fields_refused(&u8_, |f| f.u16(0x0100)), e);
+        assert_eq!(fields_refused(&u8_, |f| f.u16(0x00FE)), None);
+        assert_eq!(fields_refused(&u16_, |f| f.u16(0xFFFF)), e);
+        assert_eq!(fields_refused(&u16_, |f| f.u8(0xFF)), None, "widened, it is 0x00FF");
+        assert_eq!(fields_refused(&z, |f| f.u32(0)), e);
+        assert_eq!(fields_refused(&z, |f| f.u32(u32::MAX)), None);
+        assert_eq!(fields_refused(&z, |f| f.none()), None);
+        // The first refusal is the one kept.
+        let two = [field(0, 1, base::STRING), field(1, 1, base::UINT8)];
+        assert_eq!(
+            fields_refused(&two, |f| {
+                f.str("x");
+                f.u8(0xFF);
+            }),
+            Some(FieldError::StringTooLong)
+        );
+    }
+
+    #[test]
+    fn messages_refuse_none_as_a_value() {
+        let e = Some(FieldError::OutOfRange);
+        let id = |t| FileId::new(t, Manufacturer::DEVELOPMENT, 1, T);
+        assert_eq!(refused(&id(FileType::new(255)), 0), e);
+        assert_eq!(refused(&id(FileType::ACTIVITY).serial_number(0), 0), e);
+        assert_eq!(
+            refused(&FileId::new(FileType::ACTIVITY, Manufacturer::new(0xFFFF), 1, T), 0),
+            e
+        );
+        assert_eq!(refused(&DeviceInfo::new(T).product(0xFFFF), 0), e);
+        assert_eq!(refused(&Event::timer_start(Timestamp::from_fit(u32::MAX)), 0), e);
+        let lap = Lap::new(T, T2, 0, 0);
+        assert_eq!(refused(&lap.heart_rate(255, 255), 0), e);
+        assert_eq!(refused(&lap.sport(Sport::new(255), SubSport::GENERIC), 0), e);
+        assert_eq!(refused(&Lap::new(T, T2, u32::MAX, 0), 0), e);
+        assert_eq!(
+            refused(&Session::new(T, T2, 0, 0).sport(Sport::RUNNING, SubSport::new(255)), 0),
+            e
+        );
+        assert_eq!(
+            refused(&lap.heart_rate(254, 254).sport(Sport::new(254), SubSport::new(254)), 0),
+            None
+        );
+    }
+
+    #[test]
+    fn masks_hold_any_field_of_a_definition() {
+        let mut m = Mask::EMPTY;
+        for i in [0, 63, 64, 200, 255] {
+            assert!(!m.contains(i));
+            m.insert(i);
+            assert!(m.contains(i));
+        }
+        assert!(!m.contains(1) && !m.contains(65) && !m.contains(256));
+        m.insert(256);
+        assert!(!m.contains(256), "past a definition's last field");
+        let rest = Mask::ALL.without(m);
+        assert!(!rest.contains(64) && rest.contains(65) && rest.contains(254));
+        let defs = [field(1, 1, base::UINT8), field(2, 2, base::UINT16), field(3, 1, base::UINT8)];
+        let mut keep = Mask::EMPTY;
+        keep.insert(0);
+        keep.insert(2);
+        assert_eq!(
+            kept(defs.into_iter(), keep).map(|f| f.num).collect::<std::vec::Vec<_>>(),
+            [1, 3]
+        );
+    }
+
+    #[test]
+    fn a_message_keeps_the_fields_it_has_values_for() {
+        let mut fields = Fields::new(DeviceInfo::FIELDS.iter().copied(), None);
+        DeviceInfo::new(T).product_name("Watch").encode(&mut fields, 0);
+        let present = fields.present();
+        let kept: std::vec::Vec<u8> =
+            kept(DeviceInfo::FIELDS.iter().copied(), present).map(|f| f.num).collect();
+        assert_eq!(kept, [TIMESTAMP, 0, 27], "timestamp, device_index and product_name");
+        let mut out = VecPut(vec![]);
+        let mut fields =
+            Fields::new(DeviceInfo::FIELDS.iter().copied(), Some(&mut out)).keep(present);
+        DeviceInfo::new(T).product_name("Watch").encode(&mut fields, 0);
+        fields.finish();
+        assert_eq!(out.0.len(), 4 + 1 + 20);
+    }
+
+    #[test]
+    fn strings_need_room_for_their_nul() {
+        let defs = [field(0, 3, base::STRING)];
+        let mut fields = Fields::new(defs.into_iter(), None);
+        fields.str("abc");
+        assert_eq!(fields.refused(), Some(FieldError::StringTooLong));
+        let mut fields = Fields::new(defs.into_iter(), None);
+        fields.str("ab");
+        assert_eq!(fields.refused(), None);
+    }
+}
