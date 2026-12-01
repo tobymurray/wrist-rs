@@ -297,11 +297,11 @@ fn message_indexes_count_up() {
 }
 
 #[test]
-fn message_indexes_run_out_before_the_invalid_value() {
+fn message_indexes_run_out_before_the_mask() {
     let mut st = State::new(Options::new(), None);
     let mut w = Writer { out: &mut Counter, st: &mut st };
-    w.st.laps = u16::MAX - 1;
-    w.st.sessions = u16::MAX;
+    w.st.laps = 0x0FFE;
+    w.st.sessions = 0x0FFF;
     w.raw_lap(&Lap::new(T, T, 0, 0)).unwrap();
     assert_eq!(w.raw_lap(&Lap::new(T, T, 0, 0)), Err(Error::IndexFull));
     assert_eq!(w.raw_session(&Session::new(T, T, 0, 0)), Err(Error::IndexFull));
@@ -607,6 +607,19 @@ fn vec_and_io_sinks() {
     v.patch(2, &[9]).unwrap();
     v.patch(9, &[9]).unwrap();
     assert_eq!(v, [1, 9, 3], "a patch out of range changes nothing");
+}
+
+#[test]
+fn a_file_opened_to_append_is_not_patched() {
+    let path = std::env::temp_dir().join(std::format!("fit-encoder-{}.fit", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
+    let mut one = OnePass::new(IoSink(file), Options::new()).unwrap();
+    tiny(&mut one.writer()).unwrap();
+    let result = one.finish();
+    std::fs::remove_file(&path).unwrap();
+    let Err(WriteError::Sink(e)) = result else { panic!("patched") };
+    assert_eq!(e.kind(), std::io::ErrorKind::Unsupported);
 }
 
 #[test]

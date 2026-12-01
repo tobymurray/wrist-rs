@@ -213,6 +213,50 @@ fn a_span_too_long_for_milliseconds_is_refused_whole() {
 }
 
 #[test]
+fn a_call_after_which_the_activity_could_not_end_is_refused() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
+        w.session(at(3_000_000), Sport::CYCLING, SubSport::GENERIC).unwrap();
+        let too_long = at(4_294_968);
+        let written = w.st.written;
+        assert_eq!(w.record(&Record::new(too_long).heart_rate(90)), Err(Error::OutOfRange));
+        assert_eq!(w.pause(too_long), Err(Error::OutOfRange));
+        assert_eq!(w.session(too_long, Sport::RUNNING, SubSport::GENERIC), Err(Error::OutOfRange));
+        assert_eq!(w.st.written, written);
+        w.pause(at(4_000_000)).unwrap();
+        assert_eq!(w.resume(at(7_400_000)), Err(Error::OutOfRange));
+        w.end(at(4_294_967)).unwrap();
+    });
+    let mut st = State::new(Options::new().utc_offset(-0x1122_3345), None);
+    let mut w = Writer { out: &mut Counter, st: &mut st };
+    assert_eq!(w.start(T, &watch()), Err(Error::OutOfRange));
+    assert_eq!(w.st.written, 0);
+}
+
+#[test]
+fn laps_and_sessions_leave_an_index_for_the_end() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
+        w.st.laps = 0x0FFD;
+        w.lap(at(1)).unwrap();
+        let written = w.st.written;
+        assert_eq!(w.lap(at(2)), Err(Error::IndexFull));
+        assert_eq!(w.session(at(2), Sport::CYCLING, SubSport::GENERIC), Err(Error::IndexFull));
+        assert_eq!(w.st.written, written);
+        w.end(at(2)).unwrap();
+    });
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
+        w.st.sessions = 0x0FFE;
+        assert_eq!(w.session(at(1), Sport::CYCLING, SubSport::GENERIC), Err(Error::IndexFull));
+        w.end(at(1)).unwrap();
+    });
+}
+
+#[test]
 fn record_values_out_of_range_are_refused() {
     run(|w| {
         w.start(T, &watch()).unwrap();

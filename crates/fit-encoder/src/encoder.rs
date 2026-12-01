@@ -176,8 +176,12 @@ impl<W: std::io::Write + std::io::Seek> PatchSink for IoSink<W> {
             .ok()
             .filter(|&n| n <= back)
             .ok_or_else(|| Error::from(ErrorKind::InvalidInput))?;
-        self.0.seek(SeekFrom::Current(0i64.saturating_sub(i64::from(back))))?;
+        let start = self.0.seek(SeekFrom::Current(0i64.saturating_sub(i64::from(back))))?;
         self.0.write_all(bytes)?;
+        // A file opened to append writes at its end whatever the position.
+        if self.0.stream_position()? != start.saturating_add(u64::from(len)) {
+            return Err(Error::from(ErrorKind::Unsupported));
+        }
         self.0.seek(SeekFrom::Current(i64::from(back.saturating_sub(len))))?;
         Ok(())
     }
@@ -221,7 +225,7 @@ pub enum Error {
     /// A value does not fit its field, or is the value FIT reserves for "none", such as a
     /// heart rate of 255. Nothing of the message was written.
     OutOfRange,
-    /// A 65,536th lap or session: `message_index` has no value left for it.
+    /// A lap or session past the 4,095th: `message_index` has no value left for it.
     IndexFull,
     /// A call the activity is not ready for: anything before [`Writer::start`] or after
     /// [`Writer::end`], a record, lap, pause or resume before the first session, a pause while
@@ -866,8 +870,9 @@ fn refusal(refused: Option<FieldError>) -> Result<(), Error> {
     }
 }
 
+/// The index is the low 12 bits; all 12 set is the profile's mask.
 fn next_index(count: u16) -> Result<u16, Error> {
-    if count == u16::MAX {
+    if count >= 0x0FFF {
         Err(Error::IndexFull)
     } else {
         Ok(count)

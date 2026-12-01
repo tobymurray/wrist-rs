@@ -1,6 +1,6 @@
 //! An activity as timed calls: the encoder writes the summaries, numbers and counts.
 
-use super::{check, Error, Writer};
+use super::{check, next_index, Error, Writer};
 use crate::messages::{Activity, Device, Event, FileId, Lap, Record, Session, Totals};
 use crate::types::{FileType, Position, Sport, SubSport, Timestamp};
 
@@ -287,6 +287,7 @@ impl Writer<'_> {
         let info = creator.info(t, 0);
         check(&id)?;
         check(&info)?;
+        self.endable(t, 0, 0)?;
         self.raw_file_id(&id)?;
         self.raw_device_info(&info)?;
         let act = &mut self.st.act;
@@ -328,6 +329,9 @@ impl Writer<'_> {
             return Err(Error::OutOfRange);
         }
         let first = self.st.act.session.is_none();
+        let closed = u16::from(!first);
+        let (laps, sessions) = (self.st.laps, self.st.sessions);
+        self.endable(t, laps.saturating_add(closed), sessions.saturating_add(closed))?;
         if first {
             self.raw_event(Event::timer_start(t))?;
             let act = &mut self.st.act;
@@ -358,6 +362,7 @@ impl Writer<'_> {
         if self.st.act.session.is_none() {
             return Err(Error::OutOfOrder);
         }
+        self.endable(t, self.st.laps, self.st.sessions)?;
         self.raw_record(*record)?;
         let act = &mut self.st.act;
         act.now = t;
@@ -381,6 +386,7 @@ impl Writer<'_> {
         let timer = self.st.act.timer_at(t);
         let lap = lap_message(&session.lap, t, timer, &session);
         check(&lap)?;
+        self.endable(t, self.st.laps.saturating_add(1), self.st.sessions)?;
         self.raw_lap(&lap)?;
         let act = &mut self.st.act;
         act.now = t;
@@ -401,6 +407,7 @@ impl Writer<'_> {
         if !self.st.act.running {
             return Err(Error::OutOfOrder);
         }
+        self.endable(t, self.st.laps, self.st.sessions)?;
         self.raw_event(Event::timer_stop(t))?;
         let act = &mut self.st.act;
         (act.timer, act.since, act.running, act.now) = (act.timer_at(t), t, false, t);
@@ -417,6 +424,7 @@ impl Writer<'_> {
         if self.st.act.running || self.st.act.session.is_none() {
             return Err(Error::OutOfOrder);
         }
+        self.endable(t, self.st.laps, self.st.sessions)?;
         self.raw_event(Event::timer_start(t))?;
         let act = &mut self.st.act;
         (act.since, act.running, act.now) = (t, true, t);
@@ -434,14 +442,9 @@ impl Writer<'_> {
         if self.st.act.session.is_none() {
             return Err(Error::OutOfOrder);
         }
+        self.endable(t, self.st.laps, self.st.sessions)?;
         let timer = self.st.act.timer_at(t);
-        let sessions = self.st.sessions.saturating_add(1);
-        let mut activity = Activity::new(t, ms(timer)).sessions(sessions);
-        if let Some(offset) = self.st.options.utc_offset {
-            activity = activity.utc_offset(offset);
-        }
-        check(&activity)?;
-        self.check_session(t)?;
+        let activity = self.activity(t);
         self.raw_event(Event::timer_stop_all(t))?;
         self.close_session(t)?;
         self.raw_activity(&activity)?;
@@ -469,7 +472,22 @@ impl Writer<'_> {
         Some((lap, session))
     }
 
-    fn check_session(&self, t: Timestamp) -> Result<(), Error> {
+    /// The activity message as it would end at `t`.
+    fn activity(&self, t: Timestamp) -> Activity {
+        let timer = ms(self.st.act.timer_at(t));
+        let activity = Activity::new(t, timer).sessions(self.st.sessions.saturating_add(1));
+        match self.st.options.utc_offset {
+            Some(offset) => activity.utc_offset(offset),
+            None => activity,
+        }
+    }
+
+    /// Refuses a call after which, with `laps` laps and `sessions` sessions written, the
+    /// activity could not end at `t`.
+    fn endable(&self, t: Timestamp, laps: u16, sessions: u16) -> Result<(), Error> {
+        next_index(laps)?;
+        next_index(sessions)?;
+        check(&self.activity(t))?;
         if let Some((lap, session)) = self.closing(t) {
             check(&lap)?;
             check(&session)?;

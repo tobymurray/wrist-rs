@@ -86,10 +86,10 @@ impl Position {
         if !((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&long)) {
             return None;
         }
-        let long = if long >= 180.0 { long - 360.0 } else { long };
         Self::from_semicircles(
             round(lat * SEMICIRCLES_PER_DEGREE)?,
-            round(long * SEMICIRCLES_PER_DEGREE)?,
+            // 180° and just short of it round to i32::MAX, FIT's none, or past it; all are 180°.
+            round(long * SEMICIRCLES_PER_DEGREE).filter(|&l| l != i32::MAX).unwrap_or(i32::MIN),
         )
     }
 
@@ -296,6 +296,10 @@ mod tests {
             Position::from_degrees(-90.0, 180.0).unwrap().semicircles(),
             (-(1 << 30), i32::MIN)
         );
+        let east = |long| Position::from_degrees(0.0, long).map(|p| p.semicircles().1);
+        assert_eq!(east(179.999_999_85), Some(i32::MAX - 1));
+        assert_eq!(east(179.999_999_9), Some(i32::MIN));
+        assert_eq!(east(179.999_999_99), Some(i32::MIN));
         assert_eq!(Position::from_degrees(90.1, 0.0), None);
         assert_eq!(Position::from_degrees(0.0, -180.1), None);
         assert_eq!(Position::from_degrees(0.0, 200.0), None);
