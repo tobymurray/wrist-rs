@@ -7,8 +7,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use fit_encoder::{
-    Activity, DeviceInfo, Event, FileId, FileType, Lap, Manufacturer, Options, Record, Session,
-    Sink, Sport, SubSport, Timestamp, Writer,
+    Device, Manufacturer, Options, Record, Sink, Sport, SubSport, Timestamp, Writer,
 };
 use fitparser::{FitDataRecord, Value};
 use proptest::prelude::*;
@@ -25,38 +24,47 @@ impl Sink for VecSink {
     }
 }
 
-#[derive(Clone, Debug)]
-enum Msg {
-    FileId(FileId),
-    DeviceInfo(DeviceInfo<'static>),
-    Event(Event),
+/// One call on the writer.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Start(Timestamp),
+    Session(Timestamp, Sport, SubSport),
     Record(Record),
-    Lap(Lap),
-    Session(Session),
-    Activity(Activity),
+    Lap(Timestamp),
+    Pause(Timestamp),
+    Resume(Timestamp),
+    End(Timestamp),
 }
 
-fn emit(enc: &mut Writer<'_>, msgs: &[Msg]) -> Result<(), fit_encoder::Error> {
-    for m in msgs {
-        match m {
-            Msg::FileId(m) => enc.file_id(m),
-            Msg::DeviceInfo(m) => enc.device_info(m),
-            Msg::Event(m) => enc.event(m),
-            Msg::Record(m) => enc.record(m),
-            Msg::Lap(m) => enc.lap(m),
-            Msg::Session(m) => enc.session(m),
-            Msg::Activity(m) => enc.activity(m),
+fn creator() -> Device<'static> {
+    Device::new(Manufacturer::DEVELOPMENT, PRODUCT)
+        .serial_number(SERIAL)
+        .software_version(123)
+        .product_name("fit-encoder test")
+}
+
+fn emit(w: &mut Writer<'_>, steps: &[Step]) -> Result<(), fit_encoder::Error> {
+    for &step in steps {
+        match step {
+            Step::Start(t) => w.start(t, &creator()),
+            Step::Session(t, sport, sub) => w.session(t, sport, sub),
+            Step::Record(r) => w.record(&r),
+            Step::Lap(t) => w.lap(t),
+            Step::Pause(t) => w.pause(t),
+            Step::Resume(t) => w.resume(t),
+            Step::End(t) => w.end(t),
         }?;
     }
     Ok(())
 }
 
 /// Writes the messages, checks the size held, and that one pass writes the same bytes.
-fn encode(options: Options, msgs: &[Msg]) -> Vec<u8> {
-    let size = fit_encoder::size(options, |w| emit(w, msgs)).unwrap();
-    let out = fit_encoder::write(VecSink::default(), options, |w| emit(w, msgs)).unwrap().0;
+fn encode(options: Options, steps: &[Step]) -> Vec<u8> {
+    let options = options.utc_offset(UTC_OFFSET);
+    let size = fit_encoder::size(options, |w| emit(w, steps)).unwrap();
+    let out = fit_encoder::write(VecSink::default(), options, |w| emit(w, steps)).unwrap().0;
     assert_eq!(out.len(), size as usize, "the sized length is the file's");
-    assert_eq!(fit_encoder::to_vec(options, |w| emit(w, msgs)).unwrap(), out, "one pass");
+    assert_eq!(fit_encoder::to_vec(options, |w| emit(w, steps)).unwrap(), out, "one pass");
     out
 }
 
@@ -87,7 +95,7 @@ struct Summary {
 
 #[derive(Debug)]
 struct Workout {
-    msgs: Vec<Msg>,
+    steps: Vec<Step>,
     records: Vec<(i64, u8)>,
     events: Vec<(i64, u8, u8)>,
     laps: Vec<Summary>,
@@ -111,64 +119,47 @@ fn summarise(records: &[(i64, u8)], start: u32, end: u32, segments: &[(u32, u32)
     }
 }
 
-/// A summary-last activity: records at 1 Hz while the timer runs in `segments` (offsets in
-/// seconds, end exclusive), laps ending at `lap_ends`, the last at the end of the last segment.
+/// An activity of one session: records at 1 Hz while the timer runs in `segments` (offsets in
+/// seconds, end exclusive), paused between them, and laps ending at `lap_ends`, the last at the
+/// end of the last segment.
 fn workout(segments: &[(u32, u32)], lap_ends: &[u32], sport: (Sport, SubSport)) -> Workout {
     let end = segments.last().unwrap().1;
     assert_eq!(*lap_ends.last().unwrap(), end);
     let mut records = Vec::new();
-    let mut events = Vec::new();
-    // (time, order, message): at one time, start events, stops, laps, then records.
-    let mut timeline: Vec<(u32, u8, Msg)> = Vec::new();
+    let mut events = vec![(START_UNIX, 0, 0)];
+    // (time, order, step): at one time, pauses, laps, resumes, then records.
+    let mut timeline: Vec<(u32, u8, Step)> = Vec::new();
     for (i, &(a, b)) in segments.iter().enumerate() {
-        timeline.push((a, 0, Msg::Event(Event::timer_start(at(a)))));
-        events.push((START_UNIX + i64::from(a), 0, 0));
+        if i > 0 {
+            timeline.push((a, 2, Step::Resume(at(a))));
+            events.push((START_UNIX + i64::from(a), 0, 0));
+        }
         for t in a..b {
-            timeline.push((t, 3, Msg::Record(Record::new(at(t)).heart_rate(hr(t)))));
+            timeline.push((t, 3, Step::Record(Record::new(at(t)).heart_rate(hr(t)))));
             records.push((START_UNIX + i64::from(t), hr(t)));
         }
         let last = i == segments.len() - 1;
-        let stop = if last { Event::timer_stop_all(at(b)) } else { Event::timer_stop(at(b)) };
-        timeline.push((b, 1, Msg::Event(stop)));
+        if !last {
+            timeline.push((b, 0, Step::Pause(at(b))));
+        }
         events.push((START_UNIX + i64::from(b), 0, if last { 4 } else { 1 }));
     }
     let mut laps = Vec::new();
     let mut lap_start = 0;
     for &e in lap_ends {
-        let s = summarise(&records, lap_start, e, segments);
-        let lap = Lap::new(at(lap_start), at(e), s.elapsed_ms, s.timer_ms)
-            .heart_rate(s.avg, s.max)
-            .sport(sport.0, sport.1);
-        timeline.push((e, 2, Msg::Lap(lap)));
-        laps.push(s);
+        laps.push(summarise(&records, lap_start, e, segments));
+        if e != end {
+            timeline.push((e, 1, Step::Lap(at(e))));
+        }
         lap_start = e;
     }
     timeline.sort_by_key(|(t, order, _)| (*t, *order));
 
     let session = summarise(&records, 0, end, segments);
-    let mut msgs = vec![
-        Msg::FileId(
-            FileId::new(FileType::ACTIVITY, Manufacturer::DEVELOPMENT, PRODUCT, at(0))
-                .serial_number(SERIAL),
-        ),
-        Msg::DeviceInfo(
-            DeviceInfo::new(at(0))
-                .manufacturer(Manufacturer::DEVELOPMENT)
-                .product(PRODUCT)
-                .serial_number(SERIAL)
-                .software_version(123)
-                .product_name("fit-encoder test"),
-        ),
-    ];
-    msgs.extend(timeline.into_iter().map(|(_, _, m)| m));
-    msgs.push(Msg::Session(
-        Session::new(at(0), at(end), session.elapsed_ms, session.timer_ms)
-            .heart_rate(session.avg, session.max)
-            .sport(sport.0, sport.1)
-            .laps(0, u16::try_from(lap_ends.len()).unwrap()),
-    ));
-    msgs.push(Msg::Activity(Activity::new(at(end), session.timer_ms).utc_offset(UTC_OFFSET)));
-    Workout { msgs, records, events, laps, session, sport }
+    let mut steps = vec![Step::Start(at(0)), Step::Session(at(0), sport.0, sport.1)];
+    steps.extend(timeline.into_iter().map(|(_, _, s)| s));
+    steps.push(Step::End(at(end)));
+    Workout { steps, records, events, laps, session, sport }
 }
 
 // fitparser
@@ -415,7 +406,7 @@ fn check(bytes: &[u8], w: &Workout) {
 #[test]
 fn an_hour_of_indoor_cardio_heart_rate() {
     let w = workout(&[(0, 3600)], &[3600], (Sport::TRAINING, SubSport::CARDIO_TRAINING));
-    let bytes = encode(Options::new(), &w.msgs);
+    let bytes = encode(Options::new(), &w.steps);
     check(&bytes, &w);
     assert_eq!(w.records.len(), 3600);
     // 6 bytes a record with normal headers.
@@ -427,7 +418,7 @@ fn laps_and_a_pause() {
     // A lap ends mid-segment, one spans the two-minute pause.
     let w =
         workout(&[(0, 600), (720, 1500)], &[400, 900, 1500], (Sport::RUNNING, SubSport::TREADMILL));
-    let bytes = encode(Options::new(), &w.msgs);
+    let bytes = encode(Options::new(), &w.steps);
     check(&bytes, &w);
     assert_eq!(w.session.elapsed_ms, 1_500_000);
     assert_eq!(w.session.timer_ms, 1_380_000);
@@ -438,14 +429,14 @@ fn laps_and_a_pause() {
 fn compressed_timestamps() {
     let sport = (Sport::ROWING, SubSport::INDOOR_ROWING);
     let w = workout(&[(0, 600), (720, 1500)], &[400, 900, 1500], sport);
-    let normal = encode(Options::new(), &w.msgs);
-    let bytes = encode(Options::new().compressed_timestamps(true), &w.msgs);
+    let normal = encode(Options::new(), &w.steps);
+    let bytes = encode(Options::new().compressed_timestamps(true), &w.steps);
     check(&bytes, &w);
     // 2 bytes a record instead of 6.
     assert!(bytes.len() * 2 < normal.len(), "{} against {}", bytes.len(), normal.len());
 
     let hour = workout(&[(0, 3600)], &[3600], sport);
-    let bytes = encode(Options::new().compressed_timestamps(true), &hour.msgs);
+    let bytes = encode(Options::new().compressed_timestamps(true), &hour.steps);
     check(&bytes, &hour);
     assert!(bytes.len() < 3600 * 2 + 500, "{} bytes", bytes.len());
 }
@@ -453,7 +444,7 @@ fn compressed_timestamps() {
 #[test]
 fn a_damaged_file_is_refused() {
     let w = workout(&[(0, 60)], &[60], (Sport::TRAINING, SubSport::CARDIO_TRAINING));
-    let bytes = encode(Options::new(), &w.msgs);
+    let bytes = encode(Options::new(), &w.steps);
     // One record's heart rate changed: only the CRC can tell.
     let mut bad = bytes.clone();
     let at = bad.len() - 40;
@@ -523,23 +514,14 @@ fn sport_numbers() {
     }
     let n = sports.len().max(subs.len());
     let t = at(0);
-    let msgs: Vec<Msg> = std::iter::once(Msg::FileId(FileId::new(
-        FileType::ACTIVITY,
-        Manufacturer::DEVELOPMENT,
-        1,
-        t,
-    )))
-    .chain((0..n).map(|i| {
+    let mut steps = vec![Step::Start(t)];
+    steps.extend((0..n).map(|i| {
         let (sport, _, _) = sports[i % sports.len()];
         let (sub, _, _) = subs[i % subs.len()];
-        Msg::Session(Session::new(t, t, 0, 0).sport(sport, sub))
-    }))
-    .chain([
-        Msg::Session(Session::new(t, t, 0, 0).sport(Sport::new(30), SubSport::new(58))),
-        Msg::Session(Session::new(t, t, 0, 0)),
-    ])
-    .collect();
-    let bytes = encode(Options::new(), &msgs);
+        Step::Session(t, sport, sub)
+    }));
+    steps.extend([Step::Session(t, Sport::new(30), SubSport::new(58)), Step::End(t)]);
+    let bytes = encode(Options::new(), &steps);
 
     let recs = fitparser::from_bytes(&bytes).unwrap();
     let sessions = of_kind(&recs, "session");
@@ -556,53 +538,181 @@ fn sport_numbers() {
         assert_eq!((rs[i].sport, rs[i].sub_sport), (rs_sport, rs_sub));
     }
     assert_eq!((rs[n].sport.0, rs[n].sub_sport.0), (30, 58));
-    // Unset, they are invalid: absent to fitparser.
-    assert!(!sessions[n + 1].contains_key("sport"));
-    assert!(!sessions[n + 1].contains_key("avg_heart_rate"));
-    assert_eq!((rs[n + 1].sport.0, rs[n + 1].avg_heart_rate), (0xFF, 0xFF));
+    assert_eq!(rs.len(), n + 1);
+    // With no heart rate, its summary is "none": absent to fitparser.
+    assert!(!sessions[n].contains_key("avg_heart_rate"));
+    assert_eq!(rs[n].avg_heart_rate, 0xFF);
 }
 
-/// A random sequence of records, with or without heart rate, and events, with any gaps,
-/// compressed or not.
-fn timeline() -> impl Strategy<Value = (bool, Vec<(u32, bool, Option<u8>)>)> {
-    (
-        any::<bool>(),
-        prop::collection::vec((0u32..100, any::<bool>(), prop::option::of(30u8..230)), 1..200),
-    )
+/// One random call, after a gap of whole seconds.
+#[derive(Clone, Debug)]
+enum Act {
+    Record(Option<u8>),
+    Lap,
+    /// Pauses if running, resumes if paused.
+    Timer,
+    Session(u8),
+}
+
+fn act() -> impl Strategy<Value = (u32, Act)> {
+    let act = prop_oneof![
+        8 => prop::option::of(30u8..230).prop_map(Act::Record),
+        1 => Just(Act::Lap),
+        1 => Just(Act::Timer),
+        1 => (0u8..20).prop_map(Act::Session),
+    ];
+    (prop_oneof![4 => 0u32..3, 1 => 0u32..100], act)
+}
+
+/// A lap's elapsed and timer seconds, and its heart rate (avg, max).
+type LapSummary = (u32, u32, Option<(u8, u8)>);
+/// A session's, with its sport, first lap and lap count.
+type SessionSummary = (u32, u32, Option<(u8, u8)>, u8, usize, usize);
+
+/// What a random activity should decode to, worked out apart from the encoder.
+#[derive(Debug, Default, PartialEq)]
+struct Expected {
+    records: Vec<(i64, Option<u8>)>,
+    laps: Vec<LapSummary>,
+    sessions: Vec<SessionSummary>,
+    timer: u32,
+}
+
+/// The steps for random acts, and what they should decode to.
+fn random_activity(lead: u32, acts: &[(u32, Act)]) -> (Vec<Step>, Expected) {
+    struct Span {
+        start: u32,
+        timer: u32,
+        hr: Vec<u8>,
+    }
+    fn close(span: &Span, t: u32, timer: u32) -> LapSummary {
+        let n = span.hr.len() as u32;
+        let hr = (n > 0).then(|| {
+            let sum: u32 = span.hr.iter().map(|&h| u32::from(h)).sum();
+            (u8::try_from((sum + n / 2) / n).unwrap(), *span.hr.iter().max().unwrap())
+        });
+        (t - span.start, timer - span.timer, hr)
+    }
+    // The timer starts with the first session, `lead` seconds after the activity.
+    let mut steps =
+        vec![Step::Start(at(0)), Step::Session(at(lead), Sport::new(0), SubSport::GENERIC)];
+    let mut e = Expected::default();
+    let (mut t, mut timer, mut running) = (lead, 0u32, true);
+    let mut sport = 0u8;
+    let span = || Span { start: lead, timer: 0, hr: vec![] };
+    let (mut lap, mut session) = (span(), span());
+    let mut first_lap = 0;
+    for (gap, a) in acts {
+        if running {
+            timer += gap;
+        }
+        t += gap;
+        match *a {
+            Act::Record(hr) => {
+                let r = Record::new(at(t));
+                steps.push(Step::Record(hr.map_or(r, |b| r.heart_rate(b))));
+                e.records.push((START_UNIX + i64::from(t), hr));
+                if let (true, Some(h)) = (running, hr) {
+                    lap.hr.push(h);
+                    session.hr.push(h);
+                }
+            }
+            Act::Lap => {
+                steps.push(Step::Lap(at(t)));
+                e.laps.push(close(&lap, t, timer));
+                lap = Span { start: t, timer, hr: vec![] };
+            }
+            Act::Timer => {
+                steps.push(if running { Step::Pause(at(t)) } else { Step::Resume(at(t)) });
+                running = !running;
+            }
+            Act::Session(next) => {
+                steps.push(Step::Session(at(t), Sport::new(next), SubSport::GENERIC));
+                e.laps.push(close(&lap, t, timer));
+                let (el, ti, hr) = close(&session, t, timer);
+                e.sessions.push((el, ti, hr, sport, first_lap, e.laps.len() - first_lap));
+                first_lap = e.laps.len();
+                (lap, session, sport) = (
+                    Span { start: t, timer, hr: vec![] },
+                    Span { start: t, timer, hr: vec![] },
+                    next,
+                );
+            }
+        }
+    }
+    steps.push(Step::End(at(t)));
+    e.laps.push(close(&lap, t, timer));
+    let (el, ti, hr) = close(&session, t, timer);
+    e.sessions.push((el, ti, hr, sport, first_lap, e.laps.len() - first_lap));
+    e.timer = timer;
+    (steps, e)
+}
+
+fn decoded(bytes: &[u8]) -> Expected {
+    let fit = rustyfit::Decoder::new().decode(bytes).unwrap().unwrap();
+    let hr = |avg: u8, max: u8| (avg != u8::MAX).then_some((avg, max));
+    let mut e = Expected::default();
+    for m in &fit.messages {
+        match m.num.0 {
+            20 => {
+                let r = mesgdef::Record::from(m);
+                let bpm = (r.heart_rate != u8::MAX).then_some(r.heart_rate);
+                e.records.push((i64::from(r.timestamp.0) + fit_encoder::FIT_EPOCH_UNIX, bpm));
+            }
+            19 => {
+                let l = mesgdef::Lap::from(m);
+                assert_eq!(usize::from(l.message_index.0), e.laps.len());
+                let el = l.timestamp.0 - l.start_time.0;
+                assert_eq!(l.total_elapsed_time, el * 1000);
+                e.laps.push((
+                    el,
+                    l.total_timer_time / 1000,
+                    hr(l.avg_heart_rate, l.max_heart_rate),
+                ));
+            }
+            18 => {
+                let s = mesgdef::Session::from(m);
+                assert_eq!(usize::from(s.message_index.0), e.sessions.len());
+                let el = s.timestamp.0 - s.start_time.0;
+                assert_eq!(s.total_elapsed_time, el * 1000);
+                e.sessions.push((
+                    el,
+                    s.total_timer_time / 1000,
+                    hr(s.avg_heart_rate, s.max_heart_rate),
+                    s.sport.0,
+                    usize::from(s.first_lap_index),
+                    usize::from(s.num_laps),
+                ));
+            }
+            34 => {
+                let a = mesgdef::Activity::from(m);
+                assert_eq!(usize::from(a.num_sessions), e.sessions.len());
+                e.timer = a.total_timer_time / 1000;
+            }
+            _ => {}
+        }
+    }
+    e
 }
 
 proptest! {
+    /// Any activity: its records, and every lap and session summary, numbered and counted,
+    /// read back by rustyfit as worked out apart from the encoder; fitparser reads the same
+    /// records.
     #[test]
-    fn any_timeline_sizes_exactly_and_decodes((compressed, steps) in timeline()) {
-        let mut t = 0u32;
-        let mut msgs = vec![Msg::FileId(FileId::new(FileType::ACTIVITY, Manufacturer::DEVELOPMENT, 1, at(0)))];
-        let mut records = Vec::new();
-        for (gap, is_event, bpm) in steps {
-            // Gaps of 0 to 99 s, sometimes backwards.
-            t = if gap > 90 { t.saturating_sub(gap - 90) } else { t + gap };
-            if is_event {
-                msgs.push(Msg::Event(Event::timer_start(at(t))));
-            } else {
-                let r = Record::new(at(t));
-                msgs.push(Msg::Record(bpm.map_or(r, |b| r.heart_rate(b))));
-                records.push((START_UNIX + i64::from(t), bpm));
-            }
-        }
-        let bytes = encode(Options::new().compressed_timestamps(compressed), &msgs);
+    fn any_activity_decodes_to_its_summaries(
+        compressed in any::<bool>(),
+        lead in prop_oneof![3 => Just(0u32), 1 => 1u32..100],
+        acts in prop::collection::vec(act(), 0..200),
+    ) {
+        let (steps, want) = random_activity(lead, &acts);
+        let bytes = encode(Options::new().compressed_timestamps(compressed), &steps);
+        prop_assert_eq!(&decoded(&bytes), &want);
         let recs = fitparser::from_bytes(&bytes).unwrap();
         let got: Vec<(i64, Option<u8>)> = of_kind(&recs, "record")
             .iter()
             .map(|r| (time(&r["timestamp"]), r.get("heart_rate").map(|v| u8::try_from(uint(v)).unwrap())))
             .collect();
-        prop_assert_eq!(&got, &records);
-        let fit = rustyfit::Decoder::new().decode(&bytes[..]).unwrap().unwrap();
-        let got: Vec<(i64, Option<u8>)> = fit.messages.iter().filter(|m| m.num.0 == 20)
-            .map(mesgdef::Record::from)
-            .map(|r| {
-                let hr = (r.heart_rate != u8::MAX).then_some(r.heart_rate);
-                (i64::from(r.timestamp.0) + fit_encoder::FIT_EPOCH_UNIX, hr)
-            })
-            .collect();
-        prop_assert_eq!(&got, &records);
+        prop_assert_eq!(&got, &want.records);
     }
 }

@@ -2,8 +2,13 @@
 //!
 //! FIT (Flexible and Interoperable Data Transfer) is the binary format that sports watches and
 //! bike computers record activities in, and that training services import. This crate writes
-//! the messages of an activity file: [`FileId`], [`DeviceInfo`], [`Event`], [`Record`],
-//! [`Lap`], [`Session`] and [`Activity`]. It does not read FIT files.
+//! activity files. It does not read FIT files.
+//!
+//! An activity is written as it happened, as timed calls on a [`Writer`]: it starts, its
+//! sessions start (one per sport, so a triathlon has five with its transitions), records
+//! arrive, laps end, the timer pauses and resumes, and it ends. The encoder writes the rest:
+//! timer events, every lap, session and activity message with their times, timer totals and
+//! heart rate summaries, and their numbering and counts.
 //!
 //! [`write()`] writes forward only: the header first, then each message, then the CRC. The header
 //! holds the length of what follows, so the source describing the file runs twice, once to size
@@ -53,5 +58,5 @@ pub use encoder::{
     size, write, Error, FnSink, Full, OnePass, Options, PatchSink, Sink, SliceSink, WriteError,
     Writer,
 };
-pub use messages::{Activity, DeviceInfo, Event, FileId, Lap, Record, Session, PRODUCT_NAME_MAX};
-pub use types::{FileType, Manufacturer, Sport, SubSport, Timestamp, FIT_EPOCH_UNIX};
+pub use messages::{Device, Record, PRODUCT_NAME_MAX};
+pub use types::{Manufacturer, Sport, SubSport, Timestamp, FIT_EPOCH_UNIX};

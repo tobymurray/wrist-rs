@@ -97,6 +97,7 @@ macro_rules! profile_enum {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $ty(u8);
 
+        #[allow(dead_code, reason = "FileType is not exported")]
         impl $ty {
             $(
                 #[doc = concat!("`", $profile, "` (", stringify!($value), ").")]

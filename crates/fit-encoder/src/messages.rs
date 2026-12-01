@@ -191,16 +191,8 @@ pub(crate) trait Message {
 }
 
 /// Identifies the file; the first message of every FIT file.
-///
-/// ```
-/// use fit_encoder::{FileId, FileType, Manufacturer, Timestamp};
-///
-/// let start = Timestamp::from_fit(1_133_481_600);
-/// let id = FileId::new(FileType::ACTIVITY, Manufacturer::DEVELOPMENT, 1, start).serial_number(0x1234_5678);
-/// # let _ = id;
-/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FileId {
+pub(crate) struct FileId {
     file_type: FileType,
     manufacturer: Manufacturer,
     product: u16,
@@ -254,20 +246,79 @@ impl Message for FileId {
 /// The longest `product_name`, in UTF-8 bytes; one more byte holds its terminating NUL.
 pub const PRODUCT_NAME_MAX: usize = 19;
 
-/// The device, or a sensor, that recorded the file.
+/// A device: the one that recorded the file, or a sensor it used.
+///
+/// The creator, given to [`Writer::start`](crate::Writer::start), is the file's `file_id` and
+/// its first `device_info`.
 ///
 /// ```
-/// use fit_encoder::{DeviceInfo, Manufacturer, Timestamp};
+/// use fit_encoder::{Device, Manufacturer};
 ///
-/// let info = DeviceInfo::new(Timestamp::from_fit(1_133_481_600))
-///     .manufacturer(Manufacturer::DEVELOPMENT)
-///     .product(1)
+/// let watch = Device::new(Manufacturer::DEVELOPMENT, 1)
+///     .serial_number(42)
 ///     .software_version(123) // 1.23
 ///     .product_name("My watch");
-/// # let _ = info;
+/// # let _ = watch;
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DeviceInfo<'a> {
+pub struct Device<'a> {
+    pub(crate) manufacturer: Manufacturer,
+    pub(crate) product: u16,
+    pub(crate) serial_number: Option<u32>,
+    pub(crate) software_version: Option<u16>,
+    pub(crate) product_name: &'a str,
+}
+
+impl<'a> Device<'a> {
+    /// A device by its manufacturer and the manufacturer's product number.
+    #[must_use]
+    pub const fn new(manufacturer: Manufacturer, product: u16) -> Self {
+        Self {
+            manufacturer,
+            product,
+            serial_number: None,
+            software_version: None,
+            product_name: "",
+        }
+    }
+
+    /// Its serial number, not 0, which is "none".
+    #[must_use]
+    pub const fn serial_number(mut self, serial_number: u32) -> Self {
+        self.serial_number = Some(serial_number);
+        self
+    }
+
+    /// Its software version in hundredths: 123 is 1.23.
+    #[must_use]
+    pub const fn software_version(mut self, hundredths: u16) -> Self {
+        self.software_version = Some(hundredths);
+        self
+    }
+
+    /// Its name for display, up to [`PRODUCT_NAME_MAX`] bytes.
+    #[must_use]
+    pub const fn product_name(mut self, name: &'a str) -> Self {
+        self.product_name = name;
+        self
+    }
+
+    /// Its `device_info` at `timestamp` as device `index`.
+    pub(crate) const fn info(&self, timestamp: Timestamp, index: u8) -> DeviceInfo<'a> {
+        DeviceInfo {
+            timestamp,
+            device_index: index,
+            manufacturer: Some(self.manufacturer),
+            serial_number: self.serial_number,
+            product: Some(self.product),
+            software_version: self.software_version,
+            product_name: self.product_name,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DeviceInfo<'a> {
     timestamp: Timestamp,
     device_index: u8,
     manufacturer: Option<Manufacturer>,
@@ -277,10 +328,9 @@ pub struct DeviceInfo<'a> {
     product_name: &'a str,
 }
 
+#[cfg(test)]
 impl<'a> DeviceInfo<'a> {
-    /// The creator (`device_index` 0) at `timestamp`; every other field is invalid until set.
-    #[must_use]
-    pub const fn new(timestamp: Timestamp) -> Self {
+    pub(crate) const fn new(timestamp: Timestamp) -> Self {
         Self {
             timestamp,
             device_index: 0,
@@ -292,42 +342,35 @@ impl<'a> DeviceInfo<'a> {
         }
     }
 
-    /// Which device this is: 0, the default, is the file's creator.
-    #[must_use]
-    pub const fn device_index(mut self, device_index: u8) -> Self {
+    pub(crate) const fn device_index(mut self, device_index: u8) -> Self {
         self.device_index = device_index;
         self
     }
 
-    #[must_use]
-    pub const fn manufacturer(mut self, manufacturer: Manufacturer) -> Self {
+    pub(crate) const fn manufacturer(mut self, manufacturer: Manufacturer) -> Self {
         self.manufacturer = Some(manufacturer);
         self
     }
 
     /// Its serial number; 0, the default, is "none".
-    #[must_use]
-    pub const fn serial_number(mut self, serial_number: u32) -> Self {
+    pub(crate) const fn serial_number(mut self, serial_number: u32) -> Self {
         self.serial_number = Some(serial_number);
         self
     }
 
-    #[must_use]
-    pub const fn product(mut self, product: u16) -> Self {
+    pub(crate) const fn product(mut self, product: u16) -> Self {
         self.product = Some(product);
         self
     }
 
     /// Its software version in hundredths: 123 is 1.23.
-    #[must_use]
-    pub const fn software_version(mut self, hundredths: u16) -> Self {
+    pub(crate) const fn software_version(mut self, hundredths: u16) -> Self {
         self.software_version = Some(hundredths);
         self
     }
 
     /// A display name of up to [`PRODUCT_NAME_MAX`] UTF-8 bytes; a longer one fails the write.
-    #[must_use]
-    pub const fn product_name(mut self, name: &'a str) -> Self {
+    pub(crate) const fn product_name(mut self, name: &'a str) -> Self {
         self.product_name = name;
         self
     }
@@ -376,7 +419,7 @@ mod event {
 /// Something that happened at a moment: here, the timer starting or stopping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(clippy::struct_field_names)]
-pub struct Event {
+pub(crate) struct Event {
     timestamp: Timestamp,
     event: u8,
     event_type: u8,
@@ -475,6 +518,10 @@ impl Record {
         self
     }
 
+    pub(crate) const fn bpm(self) -> Option<u8> {
+        self.heart_rate
+    }
+
     /// The fields this record has values for, which are its layout.
     pub(crate) fn fields(self) -> RecordFields {
         if self.heart_rate.is_some() {
@@ -516,17 +563,8 @@ impl Summary {
 }
 
 /// One lap of a session.
-///
-/// ```
-/// use fit_encoder::{Lap, Timestamp};
-///
-/// let start = Timestamp::from_fit(1_133_481_600);
-/// let end = start.checked_add(600).unwrap();
-/// let lap = Lap::new(start, end, 600_000, 540_000).heart_rate(131, 162);
-/// # let _ = lap;
-/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Lap {
+pub(crate) struct Lap {
     span: Span,
     summary: Summary,
 }
@@ -601,20 +639,8 @@ impl Message for Lap {
 }
 
 /// One sport's part of the activity; one, for a single-sport activity.
-///
-/// ```
-/// use fit_encoder::{Session, Sport, SubSport, Timestamp};
-///
-/// let start = Timestamp::from_fit(1_133_481_600);
-/// let end = start.checked_add(3600).unwrap();
-/// let session = Session::new(start, end, 3_600_000, 3_600_000)
-///     .sport(Sport::TRAINING, SubSport::CARDIO_TRAINING)
-///     .heart_rate(128, 171)
-///     .laps(0, 1);
-/// # let _ = session;
-/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Session {
+pub(crate) struct Session {
     span: Span,
     summary: Summary,
     first_lap_index: u16,
@@ -706,16 +732,8 @@ impl Message for Session {
 }
 
 /// The whole activity; exactly one per activity file, usually last.
-///
-/// ```
-/// use fit_encoder::{Activity, Timestamp};
-///
-/// let end = Timestamp::from_fit(1_133_485_200);
-/// let activity = Activity::new(end, 3_600_000).utc_offset(-5 * 3600);
-/// # let _ = activity;
-/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Activity {
+pub(crate) struct Activity {
     timestamp: Timestamp,
     total_timer_ms: u32,
     num_sessions: u16,

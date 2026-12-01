@@ -1,4 +1,34 @@
 use super::*;
+
+fn write<S: Sink, E: From<Error>>(
+    sink: S,
+    options: Options,
+    source: impl FnMut(&mut Writer<'_>) -> Result<(), E>,
+) -> Result<S, WriteError<S::Error, E>> {
+    write_with(sink, options, source, false)
+}
+
+fn size<E: From<Error>>(
+    options: Options,
+    mut source: impl FnMut(&mut Writer<'_>) -> Result<(), E>,
+) -> Result<u32, E> {
+    Ok(plan(options, &mut source, false)?.file_size)
+}
+
+/// A short activity.
+fn tiny(w: &mut Writer<'_>) -> Result<(), Error> {
+    w.start(T, &crate::Device::new(Manufacturer::DEVELOPMENT, 1))?;
+    w.session(T, Sport::RUNNING, SubSport::GENERIC)?;
+    w.record(&Record::new(T).heart_rate(80))?;
+    w.end(T)
+}
+
+/// A one-pass file that needs no activity.
+fn one_pass_raw<S: PatchSink>(sink: S) -> Result<OnePass<S>, S::Error> {
+    let mut one = OnePass::new(sink, Options::new())?;
+    one.st.require_end = false;
+    Ok(one)
+}
 use crate::types::{FileType, Manufacturer, Sport, SubSport};
 use std::cell::Cell;
 use std::vec;
@@ -58,7 +88,7 @@ fn data(file: &[u8]) -> &[u8] {
 
 #[test]
 fn header() {
-    let out = file(Options::new().profile_version(0x0809), |w| w.file_id(&file_id()));
+    let out = file(Options::new().profile_version(0x0809), |w| w.raw_file_id(&file_id()));
     assert_eq!(out[..12], [14, 0x20, 0x09, 0x08, 35, 0, 0, 0, b'.', b'F', b'I', b'T']);
     assert_eq!(u16::from_le_bytes([out[12], out[13]]), crc(&out[..12]));
     assert_eq!(Options::default(), Options::new());
@@ -74,8 +104,8 @@ fn empty_file() {
 #[test]
 fn definition_then_data_then_only_data() {
     let out = file(Options::new(), |w| {
-        w.file_id(&file_id())?;
-        w.file_id(&file_id())
+        w.raw_file_id(&file_id())?;
+        w.raw_file_id(&file_id())
     });
     let data = data(&out);
     assert_eq!(data.len(), 21 + 14 + 14);
@@ -112,13 +142,13 @@ fn definitions(out: &[u8]) -> Vec<(u8, u16, u8)> {
 #[test]
 fn global_numbers_and_local_types() {
     let out = file(Options::new(), |w| {
-        w.file_id(&file_id())?;
-        w.device_info(&DeviceInfo::new(T))?;
-        w.event(&Event::timer_start(T))?;
-        w.record(&Record::new(T).heart_rate(1))?;
-        w.lap(&Lap::new(T, T, 0, 0))?;
-        w.session(&Session::new(T, T, 0, 0))?;
-        w.activity(&Activity::new(T, 0))
+        w.raw_file_id(&file_id())?;
+        w.raw_device_info(&DeviceInfo::new(T))?;
+        w.raw_event(Event::timer_start(T))?;
+        w.raw_record(Record::new(T).heart_rate(1))?;
+        w.raw_lap(&Lap::new(T, T, 0, 0))?;
+        w.raw_session(&Session::new(T, T, 0, 0))?;
+        w.raw_activity(&Activity::new(T, 0))
     });
     assert_eq!(
         definitions(&out),
@@ -137,8 +167,8 @@ fn global_numbers_and_local_types() {
 #[test]
 fn record_definitions() {
     let out = file(Options::new().compressed_timestamps(true), |w| {
-        w.record(&Record::new(at(0)).heart_rate(60))?;
-        w.record(&Record::new(at(1)).heart_rate(61))
+        w.raw_record(Record::new(at(0)).heart_rate(60))?;
+        w.raw_record(Record::new(at(1)).heart_rate(61))
     });
     #[rustfmt::skip]
     let want = [
@@ -153,10 +183,10 @@ fn record_definitions() {
 #[test]
 fn each_record_layout_is_its_own() {
     let out = file(Options::new(), |w| {
-        w.record(&Record::new(at(0)).heart_rate(60))?;
-        w.record(&Record::new(at(1)))?;
-        w.record(&Record::new(at(2)).heart_rate(62))?;
-        w.record(&Record::new(at(3)))
+        w.raw_record(Record::new(at(0)).heart_rate(60))?;
+        w.raw_record(Record::new(at(1)))?;
+        w.raw_record(Record::new(at(2)).heart_rate(62))?;
+        w.raw_record(Record::new(at(3)))
     });
     assert_eq!(definitions(&out), [(0x40, 20, 2), (0x41, 20, 1)]);
     // Records with heart rate use type 0, records without use type 1.
@@ -201,9 +231,9 @@ fn compressed_timestamps() {
         let out = file(options, |w| {
             for &(s, is_event) in steps {
                 if is_event {
-                    w.event(&Event::timer_start(at(s)))?;
+                    w.raw_event(Event::timer_start(at(s)))?;
                 } else {
-                    w.record(&Record::new(at(s)).heart_rate(70))?;
+                    w.raw_record(Record::new(at(s)).heart_rate(70))?;
                 }
             }
             Ok(())
@@ -243,11 +273,11 @@ fn compressed_timestamps() {
 #[test]
 fn message_indexes_count_up() {
     let out = file(Options::new(), |w| {
-        w.lap(&Lap::new(T, T, 0, 0))?;
-        w.lap(&Lap::new(T, T, 0, 0))?;
-        w.session(&Session::new(T, T, 0, 0))?;
-        w.lap(&Lap::new(T, T, 0, 0))?;
-        w.session(&Session::new(T, T, 0, 0))
+        w.raw_lap(&Lap::new(T, T, 0, 0))?;
+        w.raw_lap(&Lap::new(T, T, 0, 0))?;
+        w.raw_session(&Session::new(T, T, 0, 0))?;
+        w.raw_lap(&Lap::new(T, T, 0, 0))?;
+        w.raw_session(&Session::new(T, T, 0, 0))
     });
     let data = data(&out);
     let (lap_def, session_def) = (6 + 3 * 11, 6 + 3 * 13);
@@ -270,9 +300,9 @@ fn message_indexes_run_out_before_the_invalid_value() {
     let mut w = Writer { out: &mut Counter, st: &mut st };
     w.st.laps = u16::MAX - 1;
     w.st.sessions = u16::MAX;
-    w.lap(&Lap::new(T, T, 0, 0)).unwrap();
-    assert_eq!(w.lap(&Lap::new(T, T, 0, 0)), Err(Error::IndexFull));
-    assert_eq!(w.session(&Session::new(T, T, 0, 0)), Err(Error::IndexFull));
+    w.raw_lap(&Lap::new(T, T, 0, 0)).unwrap();
+    assert_eq!(w.raw_lap(&Lap::new(T, T, 0, 0)), Err(Error::IndexFull));
+    assert_eq!(w.raw_session(&Session::new(T, T, 0, 0)), Err(Error::IndexFull));
 }
 
 type Change = fn(&mut Writer<'_>) -> Result<(), Error>;
@@ -283,24 +313,24 @@ fn a_source_that_changes_is_caught() {
     let pass = Cell::new(0);
     let r = write(VecSink::default(), Options::new(), |w| {
         pass.set(pass.get() + 1);
-        w.file_id(&file_id())?;
+        w.raw_file_id(&file_id())?;
         if pass.get() == 2 {
-            assert_eq!(w.record(&Record::new(T)), Err(Error::SourceChanged));
+            assert_eq!(w.raw_record(Record::new(T)), Err(Error::SourceChanged));
         }
         Ok::<_, Error>(())
     });
     assert!(r.is_ok(), "the source chose to go on, and wrote what was sized");
 
     // Less, or the same length with other values: refused at the end, with no CRC.
-    let changes: [Change; 2] = [|_| Ok(()), |w| w.event(&Event::timer_stop(T))];
+    let changes: [Change; 2] = [|_| Ok(()), |w| w.raw_event(Event::timer_stop(T))];
     for change in changes {
         let pass = Cell::new(0);
         let mut sink = VecSink::default();
         let r = write(&mut sink, Options::new(), |w| {
             pass.set(pass.get() + 1);
-            w.file_id(&file_id())?;
+            w.raw_file_id(&file_id())?;
             if pass.get() == 1 {
-                w.event(&Event::timer_stop_all(T))
+                w.raw_event(Event::timer_stop_all(T))
             } else {
                 change(w)
             }
@@ -325,14 +355,14 @@ fn a_source_error_on_the_first_pass_writes_nothing() {
     }
     let mut sink = VecSink::default();
     let r = write(&mut sink, Options::new(), |w| {
-        w.file_id(&file_id())?;
+        w.raw_file_id(&file_id())?;
         Err(Mine::Flash)
     });
     assert_eq!(r.map(|_| ()), Err(WriteError::Source(Mine::Flash)));
     assert_eq!((sink.begun, sink.bytes.len()), (None, 0));
 
     let r = write(&mut sink, Options::new(), |w| -> Result<(), Mine> {
-        w.device_info(&DeviceInfo::new(T).product_name("01234567890123456789"))?;
+        w.raw_device_info(&DeviceInfo::new(T).product_name("01234567890123456789"))?;
         Ok(())
     });
     assert_eq!(r.map(|_| ()), Err(WriteError::Source(Mine::Fit(Error::StringTooLong))));
@@ -342,8 +372,8 @@ fn a_source_error_on_the_first_pass_writes_nothing() {
 fn strings_too_long_write_nothing() {
     let out = file(Options::new(), |w| {
         let long = DeviceInfo::new(T).product_name("0123456789abcdefghij");
-        assert_eq!(w.device_info(&long), Err(Error::StringTooLong));
-        w.file_id(&file_id())
+        assert_eq!(w.raw_device_info(&long), Err(Error::StringTooLong));
+        w.raw_file_id(&file_id())
     });
     assert_eq!(definitions(&out), [(0x44, 0, 5)]);
 }
@@ -351,10 +381,10 @@ fn strings_too_long_write_nothing() {
 #[test]
 fn values_that_mean_none_write_nothing() {
     let out = file(Options::new(), |w| {
-        assert_eq!(w.record(&Record::new(T).heart_rate(255)), Err(Error::OutOfRange));
+        assert_eq!(w.raw_record(Record::new(T).heart_rate(255)), Err(Error::OutOfRange));
         let lap = Lap::new(T, T, 0, 0).sport(Sport::new(255), SubSport::GENERIC);
-        assert_eq!(w.lap(&lap), Err(Error::OutOfRange));
-        w.lap(&Lap::new(T, T, 0, 0))
+        assert_eq!(w.raw_lap(&lap), Err(Error::OutOfRange));
+        w.raw_lap(&Lap::new(T, T, 0, 0))
     });
     assert_eq!(definitions(&out), [(0x44, 19, 11)]);
     let index = u16::from_le_bytes([out[14 + 39 + 1], out[14 + 39 + 2]]);
@@ -377,8 +407,8 @@ fn sink_errors() {
     let seen = Cell::new(Vec::new());
     let source = |w: &mut Writer<'_>| {
         let mut got = seen.take();
-        got.push(w.file_id(&file_id()));
-        got.push(w.event(&Event::timer_start(T)));
+        got.push(w.raw_file_id(&file_id()));
+        got.push(w.raw_event(Event::timer_start(T)));
         seen.set(got);
         Ok::<_, Error>(())
     };
@@ -406,8 +436,8 @@ fn sink_errors() {
 #[test]
 fn bytes_reach_the_sink_in_stages() {
     let out = write(VecSink::default(), Options::new(), |w| {
-        w.device_info(&DeviceInfo::new(T).product_name("Watch"))?;
-        w.file_id(&file_id())
+        w.raw_device_info(&DeviceInfo::new(T).product_name("Watch"))?;
+        w.raw_file_id(&file_id())
     })
     .unwrap();
     // Header, then the device_info's 63 bytes in stages, then the file_id's 35, then the CRC.
@@ -419,16 +449,16 @@ fn too_large() {
     let mut st = State::new(Options::new(), None);
     let mut w = Writer { out: &mut Counter, st: &mut st };
     w.st.written = u32::MAX - FRAMING - 34;
-    assert_eq!(w.file_id(&file_id()), Err(Error::TooLarge));
+    assert_eq!(w.raw_file_id(&file_id()), Err(Error::TooLarge));
     w.st.written = u32::MAX - FRAMING - 35;
-    assert_eq!(w.file_id(&file_id()), Ok(()));
+    assert_eq!(w.raw_file_id(&file_id()), Ok(()));
     assert_eq!(w.st.written, u32::MAX - FRAMING);
 }
 
 #[test]
 fn a_borrowed_sink_is_told_the_size() {
     let mut sink = VecSink::default();
-    write(&mut sink, Options::new(), |w| w.file_id(&file_id())).unwrap();
+    write(&mut sink, Options::new(), |w| w.raw_file_id(&file_id())).unwrap();
     assert_eq!(sink.begun, Some(14 + 35 + 2));
     let mut fns = FnSink(|_: &[u8]| Ok::<_, ()>(()));
     assert_eq!(fns.begin(7), Ok(()));
@@ -438,7 +468,7 @@ fn a_borrowed_sink_is_told_the_size() {
 fn writers_debug() {
     let mut st = State::new(Options::new(), None);
     let mut w = Writer { out: &mut Counter, st: &mut st };
-    w.file_id(&file_id()).unwrap();
+    w.raw_file_id(&file_id()).unwrap();
     assert_eq!(std::format!("{w:?}"), "Writer { written: 35, .. }");
 }
 
@@ -480,7 +510,7 @@ fn errors_display() {
 fn one_pass(mut f: impl FnMut(&mut Writer<'_>) -> Result<(), Error>) -> Vec<u8> {
     let two = file(Options::new(), &mut f);
     let mut buf = [0u8; 512];
-    let mut one = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
+    let mut one = one_pass_raw(SliceSink::new(&mut buf)).unwrap();
     f(&mut one.writer()).unwrap();
     assert_eq!(one.finish().unwrap().written(), two);
     two
@@ -489,15 +519,15 @@ fn one_pass(mut f: impl FnMut(&mut Writer<'_>) -> Result<(), Error>) -> Vec<u8> 
 #[test]
 fn one_pass_writes_what_two_do() {
     one_pass(|_| Ok(()));
-    one_pass(|w| w.file_id(&file_id()));
+    one_pass(|w| w.raw_file_id(&file_id()));
     let out = one_pass(|w| {
-        w.file_id(&file_id())?;
-        w.device_info(&DeviceInfo::new(T).product_name("Watch"))?;
+        w.raw_file_id(&file_id())?;
+        w.raw_device_info(&DeviceInfo::new(T).product_name("Watch"))?;
         for s in 0..40 {
-            w.record(&Record::new(at(s)).heart_rate(60))?;
+            w.raw_record(Record::new(at(s)).heart_rate(60))?;
         }
-        w.lap(&Lap::new(T, T, 0, 0))?;
-        w.activity(&Activity::new(T, 0))
+        w.raw_lap(&Lap::new(T, T, 0, 0))?;
+        w.raw_activity(&Activity::new(T, 0))
     });
     assert!(out.len() > 40 * 6);
 }
@@ -509,21 +539,21 @@ fn one_pass_sink_errors() {
     assert_eq!(OnePass::new(SliceSink::new(&mut tiny), Options::new()).map(|_| ()), Err(Full));
     // A message: refused then and after, and finish reports the sink's error.
     let mut small = [0u8; 40];
-    let mut one = OnePass::new(SliceSink::new(&mut small), Options::new()).unwrap();
-    assert_eq!(one.writer().file_id(&file_id()), Err(Error::Sink));
-    assert_eq!(one.writer().file_id(&file_id()), Err(Error::Sink));
+    let mut one = one_pass_raw(SliceSink::new(&mut small)).unwrap();
+    assert_eq!(one.writer().raw_file_id(&file_id()), Err(Error::Sink));
+    assert_eq!(one.writer().raw_file_id(&file_id()), Err(Error::Sink));
     assert_eq!(one.finish().map(|_| ()), Err(WriteError::Sink(Full)));
     // The CRC.
     let mut exact = [0u8; 14 + 35 + 1];
-    let mut one = OnePass::new(SliceSink::new(&mut exact), Options::new()).unwrap();
-    one.writer().file_id(&file_id()).unwrap();
+    let mut one = one_pass_raw(SliceSink::new(&mut exact)).unwrap();
+    one.writer().raw_file_id(&file_id()).unwrap();
     assert_eq!(one.finish().map(|_| ()), Err(WriteError::Sink(Full)));
 }
 
 #[test]
 fn one_pass_debug() {
     let mut buf = [0u8; 64];
-    let one = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
+    let one = one_pass_raw(SliceSink::new(&mut buf)).unwrap();
     assert_eq!(std::format!("{one:?}"), "OnePass { written: 0, .. }");
 }
 
@@ -550,13 +580,10 @@ fn slice_sink_patches_only_what_it_wrote() {
 
 #[test]
 fn vec_and_io_sinks() {
-    let source = |w: &mut Writer<'_>| {
-        w.file_id(&file_id())?;
-        w.record(&Record::new(T).heart_rate(80))
-    };
-    let two = file(Options::new(), source);
+    let source = tiny;
+    let two = super::write(Vec::new(), Options::new(), source).unwrap();
     assert_eq!(crate::to_vec(Options::new(), source).unwrap(), two);
-    assert_eq!(write(Vec::new(), Options::new(), source).unwrap(), two);
+    assert_eq!(super::size(Options::new(), source).unwrap() as usize, two.len());
 
     let mut cursor = std::io::Cursor::new(vec![0xEE; 3]);
     cursor.set_position(3);
@@ -582,5 +609,8 @@ fn vec_and_io_sinks() {
 #[test]
 fn to_vec_passes_errors_on() {
     let long = DeviceInfo::new(T).product_name("0123456789abcdefghij");
-    assert_eq!(crate::to_vec(Options::new(), |w| w.device_info(&long)), Err(Error::StringTooLong));
+    assert_eq!(
+        crate::to_vec(Options::new(), |w| w.raw_device_info(&long)),
+        Err(Error::StringTooLong)
+    );
 }
