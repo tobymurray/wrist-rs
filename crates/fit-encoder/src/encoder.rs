@@ -30,8 +30,9 @@ pub trait Sink {
     /// Why a write failed.
     type Error;
 
-    /// Called once before the first byte with the whole file's length, for a sink that
-    /// announces it, such as a transfer over a radio link.
+    /// The whole file's length, for a sink that announces it, such as a transfer over a radio
+    /// link. Only [`write()`] knows it in advance and calls this, once, before the first byte;
+    /// [`OnePass`] never does.
     ///
     /// # Errors
     ///
@@ -62,8 +63,9 @@ impl<S: Sink + ?Sized> Sink for &mut S {
 
 /// A [`Sink`] that can overwrite bytes it already took, for [`OnePass`]: a file, or memory.
 pub trait PatchSink: Sink {
-    /// Overwrites the bytes starting `back` bytes before the end of what was written; `bytes`
-    /// is no longer than `back`.
+    /// Overwrites the bytes starting `back` bytes before the end of what was written. A call
+    /// that would reach before the start or past the end must change nothing, and fails if
+    /// the sink's error can say so; [`OnePass`] never makes one.
     ///
     /// # Errors
     ///
@@ -108,7 +110,7 @@ pub struct SliceSink<'a> {
     len: usize,
 }
 
-/// A [`SliceSink`] had no room for the file.
+/// A [`SliceSink`] had no room for the file, or was asked to patch outside what it holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Full;
 
@@ -233,6 +235,10 @@ pub enum Error {
     OutOfOrder,
     /// A time before one already written. Nothing was written.
     TimeWentBack,
+    /// A record while the timer is paused. Nothing was written.
+    Paused,
+    /// A total distance less than one already written. Nothing was written.
+    DistanceWentBack,
     /// The source returned without [`Writer::end`], so the file has no activity.
     Unfinished,
 }
@@ -248,6 +254,8 @@ impl fmt::Display for Error {
             Self::IndexFull => "no message_index left for another lap or session",
             Self::OutOfOrder => "the activity is not ready for that call",
             Self::TimeWentBack => "a time before one already written",
+            Self::Paused => "a record while the timer is paused",
+            Self::DistanceWentBack => "a total distance less than one already written",
             Self::Unfinished => "the activity was not ended",
         })
     }
@@ -448,13 +456,29 @@ impl<S: PatchSink> OnePass<S> {
         Writer { out: &mut self.out, st: &mut self.st }
     }
 
-    /// Patches the header's length in and writes the file CRC.
+    /// Patches the header's length in and writes the file CRC. On failure the file comes back
+    /// with the error, so an activity not yet ended can be ended and finished again; after a
+    /// sink error, finishing fails again.
     ///
     /// # Errors
     ///
     /// [`WriteError::Sink`] with the sink's error, including one a message met, or
     /// [`WriteError::Source`] with [`Error::Unfinished`] if the activity was not ended.
-    pub fn finish(mut self) -> Result<S, WriteError<S::Error, Error>> {
+    #[allow(clippy::result_large_err, reason = "the error holds the file, to finish again")]
+    pub fn finish(mut self) -> Result<S, FinishError<S>> {
+        match self.try_finish() {
+            Ok(()) => Ok(self.out.sink),
+            Err(error) => Err(FinishError { error, file: self }),
+        }
+    }
+
+    /// The sink, giving up on the file: its header still claims no messages, so readers
+    /// refuse it.
+    pub fn into_sink(self) -> S {
+        self.out.sink
+    }
+
+    fn try_finish(&mut self) -> Result<(), WriteError<S::Error, Error>> {
         let ended = Writer { out: &mut self.out, st: &mut self.st }.close();
         if let Some(e) = self.out.error.take() {
             return Err(WriteError::Sink(e));
@@ -462,12 +486,59 @@ impl<S: PatchSink> OnePass<S> {
         ended.map_err(WriteError::Source)?;
         let header = header(self.st.options, self.st.written);
         let back =
-            self.st.written.checked_add(FRAMING - 2).ok_or(WriteError::Source(Error::TooLarge))?;
-        self.out.sink.patch(back, &header).map_err(WriteError::Sink)?;
-        self.out.sink.write(&file_crc(&header, &self.st)).map_err(WriteError::Sink)?;
-        Ok(self.out.sink)
+            self.st.written.checked_add(FRAMING).ok_or(WriteError::Source(Error::TooLarge))?;
+        let crc = file_crc(&header, &self.st);
+        // The CRC goes first, so a file it fails on keeps a header claiming no messages.
+        let written = self.out.sink.write(&crc).and_then(|()| self.out.sink.patch(back, &header));
+        written.map_err(|e| {
+            self.st.failed = true;
+            WriteError::Sink(e)
+        })
     }
 }
+
+/// [`OnePass::finish`] failed; the file is here to end and finish again, or to give up on.
+pub struct FinishError<S: PatchSink> {
+    error: WriteError<S::Error, Error>,
+    file: OnePass<S>,
+}
+
+impl<S: PatchSink> FinishError<S> {
+    /// Why it failed.
+    pub const fn error(&self) -> &WriteError<S::Error, Error> {
+        &self.error
+    }
+
+    /// The file, as it was.
+    pub fn into_inner(self) -> OnePass<S> {
+        self.file
+    }
+
+    /// Why it failed, and the file.
+    pub fn into_parts(self) -> (WriteError<S::Error, Error>, OnePass<S>) {
+        (self.error, self.file)
+    }
+}
+
+impl<S: PatchSink> fmt::Debug for FinishError<S>
+where
+    S::Error: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FinishError").field("error", &self.error).finish_non_exhaustive()
+    }
+}
+
+impl<S: PatchSink> fmt::Display for FinishError<S>
+where
+    S::Error: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl<S: PatchSink> core::error::Error for FinishError<S> where S::Error: fmt::Debug {}
 
 /// The file `source` describes, in memory, in one pass.
 ///
@@ -482,10 +553,10 @@ where
 {
     let Ok(mut file) = OnePass::new(alloc::vec::Vec::new(), options);
     source(&mut file.writer())?;
-    match file.finish() {
+    match file.finish().map_err(FinishError::into_parts) {
         Ok(bytes) => Ok(bytes),
-        Err(WriteError::Source(e)) => Err(E::from(e)),
-        Err(WriteError::Sink(never)) => match never {},
+        Err((WriteError::Source(e), _)) => Err(E::from(e)),
+        Err((WriteError::Sink(never), _)) => match never {},
     }
 }
 

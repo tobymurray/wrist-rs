@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use fit_encoder::{
-    Device, Manufacturer, Options, Record, Sink, Sport, SubSport, Timestamp, Writer,
+    Altitude, Device, Manufacturer, Options, Record, Sink, Sport, SubSport, Timestamp, Writer,
 };
 use fitparser::{FitDataRecord, Value};
 use proptest::prelude::*;
@@ -560,7 +560,7 @@ fn every_field_by_name() {
     let record = |s: u32, lat, alt, d, speed| {
         Record::new(at(s))
             .position(p(lat, -75.5))
-            .altitude_meters(alt)
+            .altitude(Altitude::smoothed_meters(alt))
             .heart_rate(140)
             .cadence_rpm(88)
             .distance_meters(d)
@@ -640,9 +640,14 @@ struct Sample {
     temperature: Option<i8>,
 }
 
+/// A longitude near the prime meridian or near ±180°, so boxes sometimes cross it.
+fn longitude() -> impl Strategy<Value = i32> {
+    prop_oneof![-1000i32..1000, (i32::MAX - 1000)..i32::MAX, i32::MIN..(i32::MIN + 1000)]
+}
+
 fn sample() -> impl Strategy<Value = Sample> {
     (
-        prop::option::of((-1000i32..1000, -1000i32..1000)),
+        prop::option::of((-1000i32..1000, longitude())),
         prop::option::of(2400u16..2600),
         prop::option::of(30u8..230),
         prop::option::of(0u8..200),
@@ -679,7 +684,9 @@ fn sample() -> impl Strategy<Value = Sample> {
 /// One random call, after a gap of whole seconds.
 #[derive(Clone, Debug)]
 enum Act {
-    Record(Sample),
+    /// With the altitude's source (smoothed, barometric, satellite) and whether the distance
+    /// is given as a total rather than an increment.
+    Record(Sample, u8, bool),
     Lap,
     /// Pauses if running, resumes if paused.
     Timer,
@@ -688,7 +695,7 @@ enum Act {
 
 fn act() -> impl Strategy<Value = (u32, Act)> {
     let act = prop_oneof![
-        8 => sample().prop_map(Act::Record),
+        8 => (sample(), 0u8..3, any::<bool>()).prop_map(|(s, src, total)| Act::Record(s, src, total)),
         1 => Just(Act::Lap),
         1 => Just(Act::Timer),
         1 => (0u8..20).prop_map(Act::Session),
@@ -725,21 +732,64 @@ struct Expected {
     timer: u32,
 }
 
-/// A lap or session as it goes.
+/// The ascent filter, written again here from its rule: a change counts once it passes the
+/// threshold from the last turning point, and then in full.
+#[derive(Clone, Copy)]
+struct Filter {
+    reference: i64,
+    threshold: i64,
+    /// 1 rising, -1 falling, 0 neither yet.
+    heading: i64,
+}
+
+impl Filter {
+    fn step(&mut self, a: i64) -> (u32, u32) {
+        let d = a - self.reference;
+        let turn = (self.heading <= 0 && d >= self.threshold)
+            || (self.heading >= 0 && -d >= self.threshold);
+        let onward = (self.heading == 1 && d > 0) || (self.heading == -1 && d < 0);
+        if !(turn || onward) {
+            return (0, 0);
+        }
+        self.heading = d.signum();
+        self.reference = a;
+        if d > 0 {
+            (d as u32, 0)
+        } else {
+            (0, (-d) as u32)
+        }
+    }
+}
+
+const THRESHOLDS: [i64; 3] = [1, 10, 50];
+
+/// A lap or session as it goes; every record in it came while the timer ran.
 struct Span {
     start: u32,
     timer: u32,
     samples: Vec<Sample>,
-    /// Whether each sample came while the timer ran.
-    running: Vec<bool>,
-    /// The distance and altitude before it started.
+    /// The activity's distance at the start and the last a record in it gave.
+    distance_base: u32,
     distance: Option<u32>,
-    altitude: Option<u16>,
+    up: u32,
+    down: u32,
+    climbed: bool,
+    base: (u32, u32),
 }
 
 impl Span {
-    fn new(start: u32, timer: u32, distance: Option<u32>, altitude: Option<u16>) -> Self {
-        Span { start, timer, samples: vec![], running: vec![], distance, altitude }
+    fn new(start: u32, timer: u32, distance_base: u32) -> Self {
+        Span {
+            start,
+            timer,
+            samples: vec![],
+            distance_base,
+            distance: None,
+            up: 0,
+            down: 0,
+            climbed: false,
+            base: (0, 0),
+        }
     }
 
     fn close(&self, t: u32, timer: u32) -> Summary2 {
@@ -748,64 +798,53 @@ impl Span {
             let sum: u64 = v.iter().map(|&x| u64::from(x)).sum();
             (n > 0).then(|| (u32::try_from((sum + n / 2) / n).unwrap(), *v.iter().max().unwrap()))
         }
-        let running =
-            || self.samples.iter().zip(&self.running).filter(|(_, r)| **r).map(|(s, _)| s);
-        let hr: Vec<u32> = running().filter_map(|s| s.heart_rate.map(u32::from)).collect();
-        let cad: Vec<u32> = running().filter_map(|s| s.cadence.map(u32::from)).collect();
-        let pow: Vec<u32> = running().filter_map(|s| s.power.map(u32::from)).collect();
-        let temps: Vec<i64> = running().filter_map(|s| s.temperature.map(i64::from)).collect();
-        let max_speed = running().filter_map(|s| s.speed).max();
-        let positions: Vec<(i32, i32)> = self.samples.iter().filter_map(|s| s.position).collect();
-        // Distances as running sums: each sample's absolute distance.
-        let mut d = self.distance;
-        let mut first = None;
-        for s in &self.samples {
-            if let Some(step) = s.distance_step {
-                let now = d.unwrap_or(0) + step;
-                first.get_or_insert(d.unwrap_or(now));
-                d = Some(now);
-            }
-        }
-        let distance = first.map(|f| d.unwrap() - f);
-        let (mut up, mut down, mut climbed, mut last) = (0u32, 0u32, false, self.altitude);
-        for a in self.samples.iter().filter_map(|s| s.altitude) {
-            if let Some(l) = last {
-                up += u32::from(a.saturating_sub(l));
-                down += u32::from(l.saturating_sub(a));
-                climbed = true;
-            }
-            last = Some(a);
-        }
-        let el = t - self.start;
+        let all = || self.samples.iter();
+        let hr: Vec<u32> = all().filter_map(|s| s.heart_rate.map(u32::from)).collect();
+        let cad: Vec<u32> = all().filter_map(|s| s.cadence.map(u32::from)).collect();
+        let pow: Vec<u32> = all().filter_map(|s| s.power.map(u32::from)).collect();
+        let temps: Vec<i64> = all().filter_map(|s| s.temperature.map(i64::from)).collect();
+        let positions: Vec<(i32, i32)> = all().filter_map(|s| s.position).collect();
+        let distance = self.distance.map(|d| d - self.distance_base);
         let ti = timer - self.timer;
+        let avg_speed = distance
+            .filter(|_| ti > 0)
+            .map(|d| (u64::from(d) * 10 + u64::from(ti) / 2) / u64::from(ti))
+            .and_then(|v| u16::try_from(v).ok())
+            .filter(|&v| v != u16::MAX);
+        let max_speed =
+            all().filter_map(|s| s.speed).max().filter(|&m| avg_speed.is_none_or(|a| m >= a));
+        // Both longitude frames; the narrower box wins, east below west across ±180°.
+        let corners = (!positions.is_empty()).then(|| {
+            let lats = positions.iter().map(|p| p.0);
+            let (south, north) = (lats.clone().min().unwrap(), lats.max().unwrap());
+            let signed = positions.iter().map(|p| i64::from(p.1));
+            let unsigned = positions.iter().map(|p| i64::from(p.1 as u32));
+            let (sw, se) = (signed.clone().min().unwrap(), signed.max().unwrap());
+            let (uw, ue) = (unsigned.clone().min().unwrap(), unsigned.max().unwrap());
+            let (west, east) = if ue - uw < se - sw {
+                (uw as u32 as i32, ue as u32 as i32)
+            } else {
+                (sw as i32, se as i32)
+            };
+            ((north, east), (south, west))
+        });
         Summary2 {
-            elapsed: el,
+            elapsed: t - self.start,
             timer: ti,
             heart_rate: avg_max(&hr).map(|(a, m)| (a as u8, m as u8)),
             start: positions.first().copied(),
             end: positions.last().copied(),
-            north_east: (!positions.is_empty()).then(|| {
-                (
-                    positions.iter().map(|p| p.0).max().unwrap(),
-                    positions.iter().map(|p| p.1).max().unwrap(),
-                )
-            }),
-            south_west: (!positions.is_empty()).then(|| {
-                (
-                    positions.iter().map(|p| p.0).min().unwrap(),
-                    positions.iter().map(|p| p.1).min().unwrap(),
-                )
-            }),
+            north_east: corners.map(|c| c.0),
+            south_west: corners.map(|c| c.1),
             distance,
-            avg_speed: distance
-                .filter(|_| ti > 0)
-                .map(|d| (u64::from(d) * 10 + u64::from(ti) / 2) / u64::from(ti))
-                .and_then(|v| u16::try_from(v).ok())
-                .filter(|&v| v != u16::MAX),
+            avg_speed,
             max_speed,
             cadence: avg_max(&cad).map(|(a, m)| (a as u8, m as u8)),
             power: avg_max(&pow).map(|(a, m)| (a as u16, m as u16)),
-            ascent: climbed.then(|| (((up + 2) / 5) as u16, ((down + 2) / 5) as u16)),
+            ascent: self.climbed.then(|| {
+                let m = |base: u32, f: u32| ((base + f + 2) / 5 - (base + 2) / 5) as u16;
+                (m(self.base.0, self.up), m(self.base.1, self.down))
+            }),
             temperature: (!temps.is_empty()).then(|| {
                 let n = temps.len() as i64;
                 let sum: i64 = temps.iter().sum();
@@ -816,16 +855,57 @@ impl Span {
     }
 }
 
-/// The steps for random acts, and what they should decode to.
+/// The record for a sample at `t`, its altitude from `source` and its distance an increment,
+/// or `total` when given.
+fn record_for(t: u32, s: &Sample, source: u8, total: Option<u32>) -> Record {
+    let mut r = Record::new(at(t));
+    if let Some((lat, long)) = s.position {
+        r = r.position(fit_encoder::Position::from_semicircles(lat, long).unwrap());
+    }
+    if let Some(a) = s.altitude {
+        let m = f64::from(a) / 5.0 - 500.0;
+        r = r.altitude(match source {
+            0 => Altitude::smoothed_meters(m),
+            1 => Altitude::barometric_meters(m),
+            _ => Altitude::gnss_meters(m),
+        });
+    }
+    if let Some(v) = s.heart_rate {
+        r = r.heart_rate(v);
+    }
+    if let Some(v) = s.cadence {
+        r = r.cadence_rpm(v);
+    }
+    if let Some(step) = s.distance_step {
+        r = match total {
+            Some(d) => r.distance_meters(f64::from(d) / 100.0),
+            None => r.distance_advanced_meters(f64::from(step) / 100.0),
+        };
+    }
+    if let Some(v) = s.speed {
+        r = r.speed_meters_per_second(f64::from(v) / 1000.0);
+    }
+    if let Some(v) = s.power {
+        r = r.power_watts(v);
+    }
+    if let Some(v) = s.temperature {
+        r = r.temperature_celsius(v);
+    }
+    r
+}
+
+/// The steps for random acts, and what they should decode to; a record while paused is left
+/// out, as the encoder refuses it.
 fn random_activity(lead: u32, acts: &[(u32, Act)]) -> (Vec<Step>, Expected) {
     // The timer starts with the first session, `lead` seconds after the activity.
     let mut steps =
         vec![Step::Start(at(0)), Step::Session(at(lead), Sport::new(0), SubSport::GENERIC)];
     let mut e = Expected::default();
     let (mut t, mut timer, mut running) = (lead, 0u32, true);
-    let (mut distance, mut altitude) = (None::<u32>, None::<u16>);
+    let mut distance = 0u32;
+    let mut filter: Option<Filter> = None;
     let mut sport = 0u8;
-    let (mut lap, mut session) = (Span::new(lead, 0, None, None), Span::new(lead, 0, None, None));
+    let (mut lap, mut session) = (Span::new(lead, 0, 0), Span::new(lead, 0, 0));
     let mut first_lap = 0;
     for (gap, a) in acts {
         if running {
@@ -833,52 +913,48 @@ fn random_activity(lead: u32, acts: &[(u32, Act)]) -> (Vec<Step>, Expected) {
         }
         t += gap;
         match *a {
-            Act::Record(s) => {
-                let mut r = Record::new(at(t));
-                if let Some((lat, long)) = s.position {
-                    r = r.position(fit_encoder::Position::from_semicircles(lat, long).unwrap());
-                }
-                if let Some(a) = s.altitude {
-                    r = r.altitude_meters(f64::from(a) / 5.0 - 500.0);
-                }
-                if let Some(v) = s.heart_rate {
-                    r = r.heart_rate(v);
-                }
-                if let Some(v) = s.cadence {
-                    r = r.cadence_rpm(v);
-                }
+            Act::Record(_, _, _) if !running => {}
+            Act::Record(s, source, as_total) => {
+                let threshold = THRESHOLDS[usize::from(source)];
                 let mut s = s;
                 if let Some(step) = s.distance_step {
-                    let d = distance.unwrap_or(0) + step;
-                    r = r.distance_meters(f64::from(d) / 100.0);
-                    distance = Some(d);
+                    distance += step;
                 }
-                if let Some(v) = s.speed {
-                    r = r.speed_meters_per_second(f64::from(v) / 1000.0);
-                }
-                if let Some(v) = s.power {
-                    r = r.power_watts(v);
-                }
-                if let Some(v) = s.temperature {
-                    r = r.temperature_celsius(v);
-                }
+                let r = record_for(t, &s, source, as_total.then_some(distance));
                 steps.push(Step::Record(r));
+                let climb = s.altitude.map(|a| match filter.as_mut() {
+                    Some(f) if f.threshold == threshold => f.step(i64::from(a)),
+                    _ => {
+                        filter = Some(Filter { reference: i64::from(a), threshold, heading: 0 });
+                        (0, 0)
+                    }
+                });
                 for span in [&mut lap, &mut session] {
                     span.samples.push(s);
-                    span.running.push(running);
+                    if s.distance_step.is_some() {
+                        span.distance = Some(distance);
+                    }
+                    if let Some((up, down)) = climb {
+                        span.up += up;
+                        span.down += down;
+                        span.climbed = true;
+                    }
                 }
-                altitude = s.altitude.or(altitude);
-                // Records decode with the running sum, not the step.
-                s.distance_step = s.distance_step.map(|_| distance.unwrap());
+                // Records decode with the running total, not the step.
+                s.distance_step = s.distance_step.map(|_| distance);
                 e.records.push((START_UNIX + i64::from(t), s));
             }
             Act::Lap => {
                 steps.push(Step::Lap(at(t)));
                 e.laps.push(lap.close(t, timer));
-                lap = Span::new(t, timer, distance, altitude);
+                lap = Span::new(t, timer, distance);
+                lap.base = (session.up, session.down);
             }
             Act::Timer => {
                 steps.push(if running { Step::Pause(at(t)) } else { Step::Resume(at(t)) });
+                if running {
+                    filter = None;
+                }
                 running = !running;
             }
             Act::Session(next) => {
@@ -891,8 +967,8 @@ fn random_activity(lead: u32, acts: &[(u32, Act)]) -> (Vec<Step>, Expected) {
                     e.laps.len() - first_lap,
                 ));
                 first_lap = e.laps.len();
-                lap = Span::new(t, timer, distance, altitude);
-                session = Span::new(t, timer, distance, altitude);
+                lap = Span::new(t, timer, distance);
+                session = Span::new(t, timer, distance);
                 sport = next;
             }
         }

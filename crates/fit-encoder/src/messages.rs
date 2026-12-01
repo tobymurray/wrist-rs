@@ -632,13 +632,72 @@ pub(crate) fn record_fields(layout: RecordFields) -> impl Iterator<Item = FieldD
 pub struct Record {
     pub(crate) timestamp: Timestamp,
     pub(crate) position: Option<Position>,
-    pub(crate) altitude: Option<u16>,
+    pub(crate) altitude: Option<Altitude>,
     pub(crate) heart_rate: Option<u8>,
     pub(crate) cadence: Option<u8>,
+    pub(crate) distance_input: Option<Distance>,
+    /// The activity's distance after this record, in centimetres, which the writer works out.
     pub(crate) distance: Option<u32>,
     pub(crate) speed: Option<u16>,
     pub(crate) power: Option<u16>,
     pub(crate) temperature: Option<i8>,
+}
+
+/// How a record gives its distance: an increment in micrometres, or a total in centimetres;
+/// the type's maximum is out of range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Distance {
+    Advanced(u64),
+    Total(u32),
+}
+
+/// An altitude, with where it came from, which sets how far it must climb or fall before
+/// ascent and descent count it.
+///
+/// ```
+/// use fit_encoder::Altitude;
+///
+/// let summit = Altitude::barometric_meters(312.4);
+/// # let _ = summit;
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Altitude {
+    /// Fifths of a metre above 500 m below sea level; `u16::MAX` is out of range.
+    pub(crate) fifths: u16,
+    /// Fifths of a metre, at least one.
+    pub(crate) threshold: u16,
+}
+
+impl Altitude {
+    /// From a barometric altimeter: a change counts once it passes 2 m.
+    #[must_use]
+    pub fn barometric_meters(meters: f64) -> Self {
+        Self::meters_with_threshold(meters, 2.0)
+    }
+
+    /// From satellite positioning: a change counts once it passes 10 m.
+    #[must_use]
+    pub fn gnss_meters(meters: f64) -> Self {
+        Self::meters_with_threshold(meters, 10.0)
+    }
+
+    /// Already smoothed by the caller: every change counts.
+    #[must_use]
+    pub fn smoothed_meters(meters: f64) -> Self {
+        Self::meters_with_threshold(meters, 0.0)
+    }
+
+    /// From 500 m below sea level to 12,606.8 m above it, to a fifth of a metre; a change
+    /// counts once it passes `threshold` metres, at least a fifth of one.
+    #[must_use]
+    pub fn meters_with_threshold(meters: f64, threshold: f64) -> Self {
+        let none = u32::from(u16::MAX);
+        let fifths = u16::try_from(scaled(meters + 500.0, 5.0, none)).unwrap_or(u16::MAX);
+        let threshold = u16::try_from(scaled(threshold, 5.0, none)).unwrap_or(u16::MAX);
+        // A threshold out of range makes the altitude out of range, so it is refused.
+        let fifths = if threshold == u16::MAX { u16::MAX } else { fifths };
+        Self { fifths, threshold: threshold.max(1) }
+    }
 }
 
 /// `x` scaled and rounded to the nearest whole number, if it is below `none`, the field's
@@ -663,6 +722,7 @@ impl Record {
             altitude: None,
             heart_rate: None,
             cadence: None,
+            distance_input: None,
             distance: None,
             speed: None,
             power: None,
@@ -677,11 +737,10 @@ impl Record {
         self
     }
 
-    /// The altitude, from 500 m below sea level to 12,606.8 m above it, to a fifth of a metre.
+    /// The altitude, which with its source sets what ascent and descent count.
     #[must_use]
-    pub fn altitude_meters(mut self, meters: f64) -> Self {
-        let raw = scaled(meters + 500.0, 5.0, u32::from(u16::MAX));
-        self.altitude = Some(u16::try_from(raw).unwrap_or(u16::MAX));
+    pub const fn altitude(mut self, altitude: Altitude) -> Self {
+        self.altitude = Some(altitude);
         self
     }
 
@@ -699,11 +758,23 @@ impl Record {
         self
     }
 
+    /// The distance covered since the last record that gave one, to the micrometre; the
+    /// writer keeps the activity's total.
+    #[must_use]
+    pub fn distance_advanced_meters(mut self, meters: f64) -> Self {
+        let v = meters * 1e6 + 0.5;
+        // Saturates at u64::MAX, which writing refuses.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let um = if v.is_nan() || v.is_sign_negative() { u64::MAX } else { v as u64 };
+        self.distance_input = Some(Distance::Advanced(um));
+        self
+    }
+
     /// The distance covered since the activity started, up to 42,949,672.94 m, to the
-    /// centimetre.
+    /// centimetre; less than a total already written is refused.
     #[must_use]
     pub fn distance_meters(mut self, meters: f64) -> Self {
-        self.distance = Some(scaled(meters, 100.0, u32::MAX));
+        self.distance_input = Some(Distance::Total(scaled(meters, 100.0, u32::MAX)));
         self
     }
 
@@ -749,7 +820,7 @@ impl Record {
         if self.position.is_some() {
             out.position(self.position);
         }
-        if let Some(v) = self.altitude {
+        if let Some(v) = self.altitude.map(|a| a.fifths) {
             out.u16(v);
         }
         if let Some(v) = self.heart_rate {
@@ -1428,15 +1499,15 @@ mod tests {
         assert_eq!(Record::new(T).heart_rate(99).fields(), RecordFields::HEART_RATE);
         assert_eq!(Record::new(T).fields(), RecordFields(0));
         assert_eq!(record_fields(RecordFields(0)).count(), 0);
-        let all = Record::new(T)
+        let mut all = Record::new(T)
             .position(Position::from_semicircles(1, 2).unwrap())
-            .altitude_meters(0.0)
+            .altitude(Altitude::smoothed_meters(0.0))
             .heart_rate(3)
             .cadence_rpm(4)
-            .distance_meters(5.0)
             .speed_meters_per_second(6.0)
             .power_watts(7)
             .temperature_celsius(-8);
+        all.distance = Some(500);
         let defs: std::vec::Vec<FieldDef> = record_fields(all.fields()).collect();
         assert_eq!(defs.len(), 9);
         let mut out = VecPut(vec![]);
