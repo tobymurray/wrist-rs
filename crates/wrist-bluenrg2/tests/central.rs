@@ -312,6 +312,21 @@ fn a_direct_connection_that_fails_ends_its_attempt_and_one_that_succeeds_does_no
 }
 
 #[test]
+fn the_phone_connecting_leaves_the_attempt_under_way() {
+    let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
+    let mut ops = Ops::default();
+    let id = ops.answered(&Op::Connect(peer, params()), 0, u64::MAX).unwrap();
+    let up = |link, role| RadioEvent::LinkUp { link, role, peer, params: None };
+    ops.saw(&up(phone(), wrist_ble::LeConnRole::Peripheral));
+    ops.connect_ended(0x3E);
+    assert_eq!(ended(&mut ops), Some(RadioEvent::Done(id, Err(wrist_ble::Failure { kind: FailureKind::NotEstablished, native: 0x3E }))));
+    ops.answered(&Op::Connect(peer, params()), 0, u64::MAX).unwrap();
+    ops.saw(&up(strap(), wrist_ble::LeConnRole::Central));
+    ops.connect_ended(0x3E);
+    assert_eq!(ended(&mut ops), None, "the strap's link ended it");
+}
+
+#[test]
 fn a_connection_complete_that_failed_ends_the_attempt_and_is_no_event() {
     let mut t = linked();
     assert_eq!(t.event(&hci(0x3E, &[0x01, 0x3E, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), None);

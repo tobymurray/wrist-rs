@@ -129,7 +129,9 @@ impl Ops {
             }
             RadioEvent::EventsLost => self.down = [None; MAX_LINKS],
             RadioEvent::LinkUp { link, role, .. } => {
-                self.settle(|p| p.kind == OpKind::Connect, None);
+                if role == LeConnRole::Central {
+                    self.settle(|p| p.kind == OpKind::Connect, None);
+                }
                 self.forget_role(link);
                 if role == LeConnRole::Peripheral {
                     if let Some(free) = self.peripheral.iter_mut().find(|p| p.is_none()) {
