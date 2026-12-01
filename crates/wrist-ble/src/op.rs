@@ -114,9 +114,12 @@ impl OpKind {
 pub enum DiscoverWhat {
     /// A primary service by UUID: [`Outcome::Service`].
     Service(BluetoothUuid),
-    /// A characteristic within a service, with its configuration descriptor:
-    /// [`Outcome::Characteristic`].
+    /// A characteristic within a service, with its configuration descriptor if the chip finds
+    /// that in the same procedure: [`Outcome::Characteristic`].
     Characteristic(ServiceRef, BluetoothUuid),
+    /// A characteristic's configuration descriptor, between its value and the next declaration
+    /// in its service: [`Outcome::Characteristic`] with it.
+    Cccd(ServiceRef, CharRef),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

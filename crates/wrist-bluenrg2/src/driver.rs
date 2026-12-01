@@ -182,6 +182,12 @@ where
         self.translator.server()
     }
 
+    /// The roles and requests the chip's events have shown.
+    #[must_use]
+    pub fn translator(&self) -> &Translator {
+        &self.translator
+    }
+
     /// The chip reset through its pin, CS high first; what was read before is dropped, and the
     /// boot this reset gives is its own (see [`Driver::boot`]).
     pub async fn reset(&mut self) {
@@ -381,6 +387,18 @@ where
         let event = self.translator.event(packet);
         if let Some(e) = &event {
             self.saw(e);
+        }
+        let aside = self.translator.aside();
+        if let Some((link, pieces)) = aside.gatt {
+            if let Some(v) = aside.read {
+                self.ops.read(link, v);
+            }
+            for p in pieces.into_iter().flatten() {
+                self.ops.piece(link, p);
+            }
+        }
+        if let Some(status) = aside.connect_ended {
+            self.ops.connect_ended(status);
         }
         Some(Got::Packet { len, event })
     }

@@ -60,6 +60,7 @@ fn driver_op(opcode: u16) -> Option<(OpKind, &'static str)> {
         opcode::ACI_GAP_SET_DISCOVERABLE => (OpKind::Advertise, "advertise"),
         opcode::ACI_GAP_SET_NON_DISCOVERABLE => (OpKind::Advertise, "stop advertising"),
         opcode::ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_REQ => (OpKind::UpdateParams, "ask the central for parameters"),
+        opcode::ACI_GAP_START_CONNECTION_UPDATE => (OpKind::UpdateParams, "set a peripheral's parameters"),
         opcode::ACI_GAP_SLAVE_SECURITY_REQ => (OpKind::RequestSecurity, "ask the central to pair"),
         opcode::ACI_GAP_ALLOW_REBOND => (OpKind::AllowRebond, "allow a rebond"),
         opcode::ACI_GAP_NUMERIC_COMPARISON_CONFIRM => (OpKind::ConfirmNumeric, "answer the comparison"),
@@ -538,7 +539,7 @@ impl<O: Observer> Shadow<O> {
         }
         // An ask the menu never makes is taken as the console's `ble interval now`, over USB or
         // over the air.
-        if let DriverOp::AskParams(min, max, latency) = op {
+        if let (DriverOp::AskParams(min, max, latency), "ask the central for parameters") = (op, name) {
             let menu = MENU.phone.iter().any(|c| (c.params.interval_min.as_u16(), c.params.interval_max.as_u16(), c.params.latency) == (min, max, latency));
             if !menu {
                 self.feed(Input::IntervalNow(interval_now_ask(min, max)));

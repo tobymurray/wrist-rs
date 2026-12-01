@@ -1,12 +1,29 @@
 //! What each packet from the BlueNRG-2 tells the core.
 
-use bluenrg2::{BleStatus, BootReason, Event, PairingStatus, VendorEvent};
+use bluenrg2::{gap_proc, BleStatus, BootReason, Event, PairingStatus, VendorEvent};
 use wrist_ble::{
-    ChipInfo, ConnHandle, Failure, FailureKind, LeConnRole, LinkParams, Micros, PairingEvent, PairingStep, PeerAddr, RadioEvent,
-    ResetCause, Status,
+    AttRef, ChipInfo, ConnHandle, Failure, FailureKind, LeConnRole, LinkParams, Micros, PairingEvent, PairingStep, ParamRange, Payload, PeerAddr,
+    RadioEvent, ResetCause, Status, MAX_LINKS,
 };
 
+use crate::client::{self, Piece, MAX_PIECES};
 use crate::gatt::Handles;
+
+/// A peripheral's request for new parameters, kept until it is answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub link: ConnHandle,
+    pub identifier: u8,
+    pub range: ParamRange,
+}
+
+/// What a packet tells the driver beyond the core's event.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Aside {
+    pub gatt: Option<(ConnHandle, [Option<Piece>; MAX_PIECES])>,
+    pub read: Option<Payload>,
+    pub connect_ended: Option<u8>,
+}
 
 /// The chip's packets as the core's events, keeping what ST's events leave out: the link a
 /// central holds, for the bond-lost event, and the local server's handles, for a write.
@@ -16,12 +33,53 @@ pub struct Translator {
     pub info: Option<ChipInfo>,
     phone: Option<ConnHandle>,
     server: Option<Handles>,
+    /// The links this device holds as the central.
+    centrals: [Option<ConnHandle>; MAX_LINKS],
+    /// The last request of each peripheral, until it is answered or its link goes.
+    requests: [Option<Request>; MAX_LINKS],
+    aside: Aside,
 }
 
 impl Translator {
     #[must_use]
     pub const fn new(info: ChipInfo) -> Self {
-        Self { info: Some(info), phone: None, server: None }
+        Self { info: Some(info), phone: None, server: None, centrals: [None; MAX_LINKS], requests: [None; MAX_LINKS], aside: Aside { gatt: None, read: None, connect_ended: None } }
+    }
+
+    /// The role this device holds `link` in, of the links it has seen come up.
+    #[must_use]
+    pub fn role(&self, link: ConnHandle) -> Option<LeConnRole> {
+        if self.phone == Some(link) {
+            Some(LeConnRole::Peripheral)
+        } else if self.centrals.contains(&Some(link)) {
+            Some(LeConnRole::Central)
+        } else {
+            None
+        }
+    }
+
+    /// The peripheral's request on `link` waiting for its answer.
+    #[must_use]
+    pub fn request(&self, link: ConnHandle) -> Option<Request> {
+        self.requests.iter().flatten().find(|r| r.link == link).copied()
+    }
+
+    /// What the last packet told the driver beyond its event.
+    pub fn aside(&mut self) -> Aside {
+        core::mem::take(&mut self.aside)
+    }
+
+    fn forget(&mut self, link: ConnHandle) {
+        for c in &mut self.centrals {
+            if *c == Some(link) {
+                *c = None;
+            }
+        }
+        for r in &mut self.requests {
+            if r.is_some_and(|r| r.link == link) {
+                *r = None;
+            }
+        }
     }
 
     /// The local server as the chip built it, until the chip next boots.
@@ -40,11 +98,19 @@ impl Translator {
         let e = match bluenrg2::parse(packet) {
             Event::CommandComplete { .. } | Event::CommandStatus { .. } | Event::LeAdvertisingReport { .. } => return None,
             Event::LeConnectionComplete { handle: link, role, peer, timing, .. } => {
+                self.forget(link);
                 if role == LeConnRole::Peripheral {
                     self.phone = Some(link);
+                } else if let Some(free) = self.centrals.iter_mut().find(|c| c.is_none()) {
+                    *free = Some(link);
                 }
                 let params = timing.map(|t| LinkParams { interval: t.conn_interval, latency: t.peripheral_latency, timeout: t.supervision_timeout });
                 RadioEvent::LinkUp { link, role, peer: PeerAddr { kind: peer.kind, addr: peer.addr }, params }
+            }
+            // No connection formed: the attempt under way ends with the chip's status.
+            Event::LeConnectionFailed { status, .. } => {
+                self.aside.connect_ended = Some(status.into_inner());
+                return None;
             }
             Event::LeConnectionUpdateComplete { handle, conn_interval, peripheral_latency, supervision_timeout, .. } => {
                 RadioEvent::Params { link: handle, result: Ok(LinkParams { interval: conn_interval, latency: peripheral_latency, timeout: supervision_timeout }) }
@@ -56,6 +122,7 @@ impl Translator {
                 if self.phone == Some(link) {
                     self.phone = None;
                 }
+                self.forget(link);
                 RadioEvent::LinkDown { link, reason: Status::new(reason.into_inner()) }
             }
             e @ (Event::EncryptionChange { .. } | Event::EncryptionKeyRefresh { .. }) => {
@@ -73,7 +140,7 @@ impl Translator {
             Event::LeUnknown { subevent_code, .. } => RadioEvent::Unknown { raw_code: u16::from_be_bytes([0x3E, subevent_code]) },
             // A packet no decoder can read is one the driver drops.
             Event::Malformed(_) => RadioEvent::EventsLost,
-            // Another event, or a connection or disconnection that failed.
+            // Another event, or a disconnection that failed.
             _ => RadioEvent::Unknown { raw_code: packet.get(1).map_or(0, |&c| u16::from(c)) },
         };
         Some(e)
@@ -85,6 +152,8 @@ impl Translator {
             VendorEvent::BlueInitialized { reason, .. } => {
                 self.phone = None;
                 self.server = None;
+                self.centrals = [None; MAX_LINKS];
+                self.requests = [None; MAX_LINKS];
                 RadioEvent::ChipReset(match reason {
                     Some(BootReason::STARTED) => return Some(self.info.map_or(RadioEvent::ChipReset(ResetCause::PowerOn), RadioEvent::Ready)),
                     Some(BootReason::WATCHDOG) => ResetCause::Watchdog,
@@ -111,10 +180,37 @@ impl Translator {
             VendorEvent::ExchangeMtuResponse { handle, server_mtu, .. } => RadioEvent::Mtu(handle, server_mtu),
             VendorEvent::AttributeModified { handle, attr, offset, more, data, .. } => self.server.as_ref()?.written(handle, attr, offset, more, data)?,
             VendorEvent::L2capUpdateResponse { handle, accepted, .. } => RadioEvent::ParamsAnswered { link: handle, accepted },
-            VendorEvent::SlaveSecurityInitiated
-            | VendorEvent::GapProcComplete { .. }
-            | VendorEvent::TxPoolAvailable { .. }
-            | VendorEvent::ServerConfirmation { .. } => return None,
+            VendorEvent::L2capUpdateRequest { handle, identifier, interval_min, interval_max, latency, timeout, .. } => {
+                let range = ParamRange { interval_min, interval_max, latency, timeout };
+                self.requests.iter_mut().for_each(|r| *r = r.filter(|r| r.link != handle));
+                if let Some(free) = self.requests.iter_mut().find(|r| r.is_none()) {
+                    *free = Some(Request { link: handle, identifier, range });
+                }
+                RadioEvent::PeerParamRequest { link: handle, range }
+            }
+            VendorEvent::Notification { handle, attr, value, .. } => {
+                RadioEvent::Notification { link: handle, att: AttRef(attr), data: Payload::new(value).unwrap_or(Payload::EMPTY) }
+            }
+            VendorEvent::GapProcComplete { procedure, status, .. } => {
+                if procedure == gap_proc::DIRECT_CONNECTION {
+                    self.aside.connect_ended = Some(status.into_inner());
+                }
+                return None;
+            }
+            e @ (VendorEvent::FindByTypeValueResponse { .. }
+            | VendorEvent::ReadByTypeResponse { .. }
+            | VendorEvent::FindInfoResponse { .. }
+            | VendorEvent::ReadResponse { .. }
+            | VendorEvent::GattErrorResponse { .. }
+            | VendorEvent::GattProcComplete { .. }
+            | VendorEvent::GattProcTimeout { .. }) => {
+                if let (Some(link), pieces) = client::pieces(&e) {
+                    self.aside.gatt = Some((link, pieces));
+                    self.aside.read = client::value(&e);
+                }
+                return None;
+            }
+            VendorEvent::SlaveSecurityInitiated | VendorEvent::TxPoolAvailable { .. } | VendorEvent::ServerConfirmation { .. } => return None,
             e => RadioEvent::Unknown { raw_code: e.code() },
         })
     }

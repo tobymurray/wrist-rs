@@ -584,6 +584,8 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             uart.write_line("[usb]   ble dump [since <n>]: the radio's recorded packets and inputs from position n, as [trace] lines a host replays through the core; ends with the next n");
             #[cfg(feature = "ble-probe")]
             uart.write_line("[usb]   ble probe: the chip's firmware and updater versions, and its anchor period idle, advertising, or beside a link");
+            #[cfg(feature = "ble-probe")]
+            uart.write_line("[usb]   ble probe strap <address>[ (random)]|off: a heart-rate strap at that address as the core's goal; `ble status` shows its reading");
         }
         #[cfg(feature = "ble")]
         rest if rest.trim_ascii_end() == b"ble" => crate::ble::write_status(uart).await,

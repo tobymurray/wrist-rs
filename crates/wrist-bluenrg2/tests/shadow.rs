@@ -84,7 +84,7 @@ fn asks(log: &Log) -> Vec<u64> {
 #[test]
 fn each_command_that_is_an_operation_is_read_as_one() {
     let mut s = Shadow::new(CHIP, Goals::OFF, Log::default());
-    for code in [0xFC81, 0xFC83, 0xFC88, 0xFC8D, 0xFC93, 0xFC95, 0xFC97, 0xFC9D, 0xFCA5, 0xFD81, 0xFC17] {
+    for code in [0xFC81, 0xFC83, 0xFC88, 0xFC8D, 0xFC93, 0xFC95, 0xFC97, 0xFC9D, 0xFCA5, 0xFD81, 0xFC9E, 0xFC17] {
         s.command(Instant(0), code, &[0x01, 0x08, 0x01, 0x00, 0x18, 0x00, 0x04, 0x00, 0x58, 0x02]);
     }
     let read: Vec<(DriverOp, &str)> = s.observer.drivers.iter().map(|&(_, d, n)| (d, n)).collect();
@@ -101,8 +101,19 @@ fn each_command_that_is_an_operation_is_read_as_one() {
             (DriverOp::Other(OpKind::Scan), "end the scan"),
             (DriverOp::Confirm(true), "answer the comparison"),
             (DriverOp::AskParams(0x0001, 0x0018, 0x0004), "ask the central for parameters"),
+            (DriverOp::AskParams(0x0001, 0x0018, 0x0004), "set a peripheral's parameters"),
         ]
     );
+}
+
+#[test]
+fn a_peripherals_parameters_set_are_not_the_consoles_ask() {
+    let mut s = up();
+    s.event(Instant(200), PHONE);
+    s.event(Instant(300), ENCRYPTED);
+    s.event(Instant(400), SENSOR);
+    s.command(Instant(500), 0xFC9E, &[0x00, 0x08, 6, 0, 6, 0, 0, 0, 0xF4, 0x01, 0, 0, 0, 0]);
+    assert_ne!(s.phone_want(), Some(interval_now_ask(6, 6)));
 }
 
 #[test]

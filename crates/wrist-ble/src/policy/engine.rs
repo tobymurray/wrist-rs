@@ -1173,11 +1173,15 @@ impl<'a> Core<'a> {
             let op = match phase {
                 peripheral::Phase::Securing if !g.secure_asked => Op::RequestSecurity(link),
                 peripheral::Phase::Securing => continue,
-                peripheral::Phase::Discovering => match (g.service, g.chars.iter().position(Option::is_none).and_then(|j| chars.get(j))) {
-                    (None, _) => Op::Discover(link, DiscoverWhat::Service(profile.service)),
-                    (Some(s), Some(&uuid)) => Op::Discover(link, DiscoverWhat::Characteristic(s, uuid)),
-                    (Some(_), None) => continue,
-                },
+                peripheral::Phase::Discovering => {
+                    let next = g.chars.iter().position(|c| c.is_none_or(|c| c.cccd.is_none())).filter(|&j| j < chars.len());
+                    match (g.service, next.map(|j| (g.chars[j], chars[j]))) {
+                        (None, _) => Op::Discover(link, DiscoverWhat::Service(profile.service)),
+                        (Some(s), Some((None, uuid))) => Op::Discover(link, DiscoverWhat::Characteristic(s, uuid)),
+                        (Some(s), Some((Some(c), _))) => Op::Discover(link, DiscoverWhat::Cccd(s, c)),
+                        (Some(_), None) => continue,
+                    }
+                }
                 peripheral::Phase::Subscribing => match g.chars.get(usize::from(g.subscribed)).copied().flatten() {
                     Some(c) => Op::Subscribe(link, c, Cccd::Notify),
                     None => continue,
@@ -1349,14 +1353,11 @@ impl<'a> Core<'a> {
                 gatt.service = Some(service);
                 (wanted == 0).then_some(peripheral::Event::Discovered(true))
             }
-            (Op::Discover(_, DiscoverWhat::Characteristic(..)), Ok(Outcome::Characteristic(Some(found)))) if found.cccd.is_some() => {
-                match gatt.chars.iter().position(Option::is_none) {
-                    Some(next) => {
-                        gatt.chars[next] = Some(found);
-                        (next + 1 >= wanted).then_some(peripheral::Event::Discovered(true))
-                    }
-                    None => None,
-                }
+            // A characteristic, then its descriptor if the chip did not find both at once.
+            (Op::Discover(_, DiscoverWhat::Characteristic(..) | DiscoverWhat::Cccd(..)), Ok(Outcome::Characteristic(Some(found)))) => {
+                let Some(next) = gatt.chars.iter().position(|c| c.is_none_or(|c| c.cccd.is_none())) else { return };
+                gatt.chars[next] = Some(found);
+                (found.cccd.is_some() && next + 1 >= wanted).then_some(peripheral::Event::Discovered(true))
             }
             (Op::Discover(..), Ok(_)) => Some(peripheral::Event::Discovered(false)),
             (Op::Subscribe(..), Ok(_)) => {
