@@ -1,0 +1,654 @@
+//! The log against a NOR flash that tears writes: what it records reads back, a reset at any
+//! program or erase leaves a closed activity holding what was durable, and the ring rotates.
+
+#![allow(clippy::cast_possible_truncation)]
+
+use std::convert::Infallible;
+
+use proptest::prelude::*;
+use wrist_workout::fake::{FakeError, FakeFlash, Tear};
+use wrist_workout::format::{Quad, ENTRIES_PER_PAGE, QUAD};
+use wrist_workout::read::{self, Event};
+use wrist_workout::{Channels, Ending, Error, Header, Log, Start, Summary, NO_READING};
+
+const START: Start = Start {
+    utc: 1_764_590_400,
+    sport: 4,
+    sub_sport: 26,
+    channels: Channels::HEART_RATE,
+    zone_quarters: Some(-20),
+};
+
+/// An event as the tests compare them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ev {
+    Start(Header),
+    Sample(u32, u8),
+    Pause(u32),
+    Resume(u32),
+    Lap(u32),
+    Clock(u32, i32),
+    End(u32, Ending),
+}
+
+fn events(f: &mut FakeFlash, s: &Summary) -> Vec<Ev> {
+    let mut out = Vec::new();
+    let r = read::events(f, s.at, |e| -> Result<(), Infallible> {
+        out.push(match e {
+            Event::Start(h) => Ev::Start(h),
+            Event::Sample { elapsed, frame } => Ev::Sample(elapsed, frame[0]),
+            Event::Pause(t) => Ev::Pause(t),
+            Event::Resume(t) => Ev::Resume(t),
+            Event::Lap(t) => Ev::Lap(t),
+            Event::ClockStep { elapsed, delta } => Ev::Clock(elapsed, delta),
+            Event::End { elapsed, ending } => Ev::End(elapsed, ending),
+        });
+        Ok(())
+    });
+    let walked = r.unwrap().expect("its header is where the list says");
+    assert_eq!(&walked, s, "walking it sums up as listing it does");
+    out
+}
+
+fn list(log: &mut Log<FakeFlash>) -> Vec<Summary> {
+    let mut all = Vec::new();
+    log.activities(|s| all.push(*s));
+    all
+}
+
+fn hr(t: u32) -> Option<u8> {
+    match t % 17 {
+        0 => None,
+        5 => Some(0),
+        _ => Some(90 + (t * 7 % 90) as u8),
+    }
+}
+
+fn mount(f: FakeFlash) -> Log<FakeFlash> {
+    Log::mount(f).unwrap().0
+}
+
+/// Starts, runs, laps, pauses, resumes, steps the clock and stops; returns what it issued.
+fn workout(log: &mut Log<FakeFlash>, seconds: u32) -> Vec<Ev> {
+    try_workout(log, seconds).unwrap()
+}
+
+fn try_workout(log: &mut Log<FakeFlash>, seconds: u32) -> Result<Vec<Ev>, Error<FakeError>> {
+    let id = log.start(START)?;
+    let mut issued = vec![Ev::Start(header(id))];
+    let mut t = 0;
+    let run = |log: &mut Log<FakeFlash>, t: &mut u32, n: u32, issued: &mut Vec<Ev>| {
+        for _ in 0..n {
+            log.heart_rate(*t, hr(*t))?;
+            issued.push(Ev::Sample(*t, hr(*t).unwrap_or(NO_READING)));
+            *t += 1;
+        }
+        Ok(())
+    };
+    run(log, &mut t, seconds / 3, &mut issued)?;
+    log.lap(t)?;
+    issued.push(Ev::Lap(t));
+    run(log, &mut t, seconds / 3, &mut issued)?;
+    log.pause(t)?;
+    issued.push(Ev::Pause(t));
+    t += 40;
+    log.clock_step(t, 3600)?;
+    issued.push(Ev::Clock(t, 3600));
+    log.resume(t + 5)?;
+    t += 5;
+    issued.push(Ev::Resume(t));
+    run(log, &mut t, seconds - 2 * (seconds / 3), &mut issued)?;
+    t += 9; // a gap: nine seconds the watch missed
+    run(log, &mut t, 3, &mut issued)?;
+    log.stop(t)?;
+    issued.push(Ev::End(t, Ending::Stopped));
+    Ok(issued)
+}
+
+#[test]
+fn a_workout_reads_back_as_recorded() {
+    let mut log = mount(FakeFlash::new(4, 1));
+    let issued = workout(&mut log, 600);
+    let mut log = mount(log.into_inner());
+    let all = list(&mut log);
+    assert_eq!(all.len(), 1);
+    let s = all[0];
+    assert_eq!(events(log.flash(), &s), issued);
+    assert_eq!(s.ending, Ending::Stopped);
+    assert_eq!(s.samples, 603);
+    assert_eq!(s.duration, 600 + 45 + 9 + 3);
+    assert_eq!(s.timer, 600 + 9 + 3);
+    assert_eq!(s.laps, 1);
+    assert_eq!(s.clock_steps, 3600);
+    assert_eq!(s.damaged, 0);
+    let readings: Vec<u32> = (0..603)
+        .map(|i| if i < 600 { i + if i >= 400 { 45 } else { 0 } } else { i + 54 })
+        .filter_map(|t| hr(t).filter(|&b| b != 0).map(u32::from))
+        .collect();
+    let avg = (readings.iter().sum::<u32>() + readings.len() as u32 / 2) / readings.len() as u32;
+    assert_eq!(s.heart_rate, Some((avg as u8, *readings.iter().max().unwrap() as u8)));
+    assert_eq!(log.into_inner().reprograms(), 0);
+}
+
+#[test]
+fn samples_wait_for_a_quad_word() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    log.start(START).unwrap();
+    for t in 0..12 {
+        log.heart_rate(t, Some(100)).unwrap();
+        assert_eq!(log.buffered(), (t + 1) as u8);
+        assert_eq!(log.durable().unwrap().samples, 0);
+    }
+    log.heart_rate(12, Some(100)).unwrap();
+    assert_eq!(log.buffered(), 0, "the thirteenth programs the quad-word");
+    assert_eq!(log.durable().unwrap().samples, 13);
+    assert_eq!(log.durable().unwrap().end, 13);
+    log.heart_rate(13, Some(100)).unwrap();
+    log.flush().unwrap();
+    assert_eq!((log.buffered(), log.durable().unwrap().samples), (0, 14));
+}
+
+#[test]
+fn calls_out_of_turn_are_refused() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    assert_eq!(log.heart_rate(0, Some(1)), Err(Error::NotRecording));
+    assert_eq!(log.stop(0), Err(Error::NotRecording));
+    let bad = Start { channels: Channels::from_bits(2), ..START };
+    assert_eq!(log.start(bad), Err(Error::Unsupported));
+    assert_eq!(log.start(Start { zone_quarters: Some(i8::MIN), ..START }), Err(Error::Unsupported));
+    assert_eq!(log.start(Start { sport: 255, ..START }), Err(Error::Unsupported));
+    assert_eq!(log.start(Start { sport: 5, sub_sport: 17, ..START }), Err(Error::Unsupported));
+    log.start(START).unwrap();
+    assert_eq!(log.start(START), Err(Error::Recording));
+    assert_eq!(log.sample(0, &[1, 2]), Err(Error::Frame));
+    log.heart_rate(5, Some(1)).unwrap();
+    assert_eq!(log.heart_rate(5, Some(1)), Err(Error::TimeWentBack));
+    assert_eq!(log.lap(3), Err(Error::TimeWentBack));
+    assert_eq!(log.resume(6), Err(Error::Running));
+    log.pause(6).unwrap();
+    assert_eq!(log.pause(7), Err(Error::Paused));
+    assert_eq!(log.heart_rate(7, Some(1)), Err(Error::Paused));
+    assert_eq!(log.stop(2), Err(Error::TimeWentBack));
+    log.stop(8).unwrap();
+    assert_eq!(log.recording(), None);
+}
+
+#[test]
+fn a_reset_mid_program_is_closed_at_the_last_durable_sample() {
+    for tear in [Tear::Clean, Tear::Partial] {
+        for seed in 0..40 {
+            let mut log = mount(FakeFlash::new(3, seed));
+            log.start(START).unwrap();
+            for t in 0..100 {
+                log.heart_rate(t, Some(120)).unwrap();
+            }
+            let durable = log.durable().unwrap();
+            log.flash().tear_after(1, tear);
+            let mut t = 100;
+            let failed = loop {
+                match log.heart_rate(t, Some(130)) {
+                    Ok(()) => t += 1,
+                    Err(e) => break e,
+                }
+            };
+            assert_eq!(failed, Error::Flash(FakeError::Reset));
+            let mut f = log.into_inner();
+            f.power_cycle();
+            let (mut log, recovery) = Log::mount(f).unwrap();
+            assert_eq!(recovery.last.unwrap().ending, Ending::Open);
+            assert!(recovery.close.is_some());
+            let s = list(&mut log)[0];
+            assert_eq!(s.ending, Ending::ClosedAfterReset);
+            let got = events(log.flash(), &s);
+            let samples = got.iter().filter(|e| matches!(e, Ev::Sample(..))).count() as u32;
+            match tear {
+                Tear::Clean => assert_eq!(samples, durable.samples),
+                // The torn quad-word may have been programmed in full.
+                Tear::Partial => {
+                    assert!(samples == durable.samples || samples == durable.samples + 13);
+                }
+            }
+            assert_eq!(*got.last().unwrap(), Ev::End(samples, Ending::ClosedAfterReset));
+            // Mounting again finds nothing more to do.
+            let (_, again) = Log::mount(log.into_inner()).unwrap();
+            assert_eq!(again.close, None);
+            assert_eq!(again.last.unwrap().ending, Ending::ClosedAfterReset);
+        }
+    }
+}
+
+#[test]
+fn a_damaged_quad_word_is_skipped_and_counted() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    log.start(START).unwrap();
+    for t in 0..13 * 5 {
+        log.heart_rate(t, Some(100)).unwrap();
+    }
+    log.stop(65).unwrap();
+    let mut f = log.into_inner();
+    // Header at 1, samples at 2..=6, stop at 7.
+    f.make_unreadable(0, 3);
+    f.raw(0, 4).unwrap()[5] ^= 0x10;
+    let mut log = mount(f);
+    let s = list(&mut log)[0];
+    assert_eq!((s.samples, s.damaged, s.ending, s.duration), (39, 2, Ending::Stopped, 65));
+    let got = events(log.flash(), &s);
+    assert_eq!(got[1], Ev::Sample(0, 100));
+    assert_eq!(got[13], Ev::Sample(12, 100));
+    assert_eq!(got[14], Ev::Sample(39, 100), "a lost quad-word shifts nothing after it");
+}
+
+#[test]
+fn foreign_and_stale_pages_are_never_read_and_are_erased_before_use() {
+    let mut f = FakeFlash::new(3, 1);
+    f.fill(0, 0x00);
+    f.fill(1, 0x5A);
+    // A page header of another version, then what looks like entries.
+    let mut other = wrist_workout::format::Entry::Page { seq: 9, continuing: None }.encode();
+    other[5] = 2;
+    let crc = {
+        let mut c = fit_encoder::Crc::new();
+        c.update(b"wk");
+        c.update(&other[..14]);
+        c.value()
+    };
+    other[14..].copy_from_slice(&crc.to_le_bytes());
+    assert_eq!(Quad::decode(&other), Quad::Foreign { version: 2 });
+    *f.raw(2, 0).unwrap() = other;
+    let header = wrist_workout::format::Entry::Activity(Header {
+        id: 1,
+        start_utc: 1,
+        sport: 0,
+        sub_sport: 0,
+        channels: Channels::HEART_RATE,
+        zone_quarters: None,
+    });
+    *f.raw(2, 1).unwrap() = header.encode();
+    let (mut log, recovery) = Log::mount(f).unwrap();
+    assert_eq!(recovery.last, None);
+    assert_eq!(list(&mut log), []);
+    let issued = workout(&mut log, 13 * u32::from(ENTRIES_PER_PAGE) * 2);
+    let mut log = mount(log.into_inner());
+    let all = list(&mut log);
+    assert_eq!(all.len(), 1);
+    assert_eq!(events(log.flash(), &all[0]), issued);
+    let f = log.into_inner();
+    assert_eq!((f.erases(0), f.erases(1), f.erases(2)), (1, 1, 1));
+}
+
+#[test]
+fn the_ring_drops_the_oldest_activities_and_never_the_one_recording() {
+    let mut log = mount(FakeFlash::new(3, 1));
+    let page = 13 * u32::from(ENTRIES_PER_PAGE);
+    let mut ids = Vec::new();
+    for seconds in [page, page, page / 2, page / 2] {
+        workout(&mut log, seconds);
+        ids.push(list(&mut log).last().unwrap().header.id);
+    }
+    let kept: Vec<u32> = list(&mut log).iter().map(|s| s.header.id).collect();
+    assert_eq!(kept, ids[1..], "the first, on the page reused, is gone");
+    for s in list(&mut log) {
+        assert_eq!(s.ending, Ending::Stopped);
+        assert_eq!(s.damaged, 0);
+    }
+    // One activity longer than the ring: it stops at its end, keeping everything to there.
+    let id = log.start(START).unwrap();
+    let mut t = 0;
+    let err = loop {
+        match log.heart_rate(t, Some(140)) {
+            Ok(()) => t += 1,
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(err, Error::Full);
+    assert_eq!(log.heart_rate(t + 1, Some(140)), Err(Error::Full));
+    log.stop(t + 2).unwrap();
+    let all = list(&mut log);
+    assert_eq!(all.len(), 1, "it took every page");
+    let s = all[0];
+    assert_eq!((s.header.id, s.ending, s.duration), (id, Ending::Stopped, t + 2));
+    // It started part way through a page.
+    assert!(s.samples >= 2 * page && s.samples == t, "{} of {t}", s.samples);
+    // The next one starts on the oldest page.
+    workout(&mut log, 30);
+    let ids: Vec<u32> = list(&mut log).iter().map(|s| s.header.id).collect();
+    assert_eq!(ids, [id + 1]);
+}
+
+#[test]
+fn one_page_records_and_stops_when_full() {
+    let mut log = mount(FakeFlash::new(1, 1));
+    workout(&mut log, 100);
+    log.start(START).unwrap();
+    let mut t = 0;
+    while log.heart_rate(t, Some(1)).is_ok() {
+        t += 1;
+    }
+    log.stop(t).unwrap();
+    let all = list(&mut log);
+    assert_eq!(all.len(), 2, "the page was never left, so the first stays");
+    assert_eq!(all[1].ending, Ending::Stopped);
+    assert_eq!(all[1].duration, t);
+}
+
+#[test]
+fn a_reset_at_every_operation_of_a_long_recording() {
+    // Two workouts across three pages, torn at each program and erase in turn.
+    let page = 13 * u32::from(ENTRIES_PER_PAGE);
+    let total = {
+        let mut log = mount(FakeFlash::new(3, 1));
+        workout(&mut log, page);
+        workout(&mut log, page * 3 / 2);
+        log.into_inner().ops()
+    };
+    for at in (1..=total).step_by(7).chain([total - 1, total]) {
+        for tear in [Tear::Clean, Tear::Partial] {
+            let mut f = FakeFlash::new(3, at);
+            f.tear_after(at, tear);
+            let mut log = mount(f);
+            let _ = try_workout(&mut log, page).and_then(|_| try_workout(&mut log, page * 3 / 2));
+            let mut f = log.into_inner();
+            f.power_cycle();
+            let mut log = mount(f);
+            let all = list(&mut log);
+            for s in &all {
+                assert!(s.ending != Ending::Open || fills_the_ring(s, 3), "recovery closed it");
+                let got = events(log.flash(), s);
+                assert!(got.windows(2).all(|w| time(w[0]) <= time(w[1])), "times never go back");
+            }
+            // It records on.
+            workout(&mut log, 50);
+            let last = *list(&mut log).last().unwrap();
+            assert_eq!((last.ending, last.samples), (Ending::Stopped, 53));
+        }
+    }
+}
+
+/// Whether an activity takes every page, leaving recovery no page for its close: it then
+/// reads as ending at its last sample, and the next activity's header cuts it off.
+fn fills_the_ring(s: &Summary, pages: u16) -> bool {
+    let entries = s.bytes / QUAD as u32;
+    entries + 2 > (u32::from(pages) - 1) * u32::from(ENTRIES_PER_PAGE)
+}
+
+fn time(e: Ev) -> u32 {
+    match e {
+        Ev::Start(_) => 0,
+        Ev::Sample(t, _)
+        | Ev::Pause(t)
+        | Ev::Resume(t)
+        | Ev::Lap(t)
+        | Ev::Clock(t, _)
+        | Ev::End(t, _) => t,
+    }
+}
+
+/// Erases per page per hour of recording, an hour at a time with one boot between.
+#[test]
+fn wear() {
+    let pages = 4;
+    let hours = 200;
+    let mut f = FakeFlash::new(pages, 1);
+    for _ in 0..hours {
+        let mut log = mount(f);
+        log.start(START).unwrap();
+        for t in 0..3600 {
+            log.heart_rate(t, Some(120)).unwrap();
+        }
+        log.stop(3600).unwrap();
+        f = log.into_inner();
+    }
+    let erases: Vec<u32> = (0..pages).map(|p| f.erases(p)).collect();
+    // 3600 s is 277 sample quad-words and a header and a stop, 280 of a page's 510 with the
+    // quad-word each boot skips: 200 hours fill about 110 pages, so each of four is erased
+    // about 27 times, about 0.14 times an hour.
+    let total: u32 = erases.iter().sum();
+    assert!((109..=111).contains(&total), "{erases:?}");
+    assert!(erases.iter().all(|&e| e.abs_diff(total / 4) <= 1), "{erases:?}");
+    println!("wear: {erases:?} erases over {hours} h on {pages} pages");
+}
+
+/// A random workout, as calls on the log.
+#[derive(Clone, Copy, Debug)]
+enum Act {
+    Start,
+    Samples(u16),
+    Gap(u8),
+    Pause(u8),
+    Resume(u8),
+    Lap(u8),
+    Clock(i32),
+    Stop(u8),
+    /// A reset at the `n`th program or erase from here.
+    Reset(u16, bool),
+}
+
+fn act() -> impl Strategy<Value = Act> {
+    prop_oneof![
+        2 => Just(Act::Start),
+        6 => (1u16..3000).prop_map(Act::Samples),
+        1 => (1u8..60).prop_map(Act::Gap),
+        2 => any::<u8>().prop_map(Act::Pause),
+        2 => any::<u8>().prop_map(Act::Resume),
+        2 => any::<u8>().prop_map(Act::Lap),
+        1 => (-7200i32..7200).prop_map(Act::Clock),
+        2 => any::<u8>().prop_map(Act::Stop),
+        2 => (1u16..400, any::<bool>()).prop_map(|(n, p)| Act::Reset(n, p)),
+    ]
+}
+
+/// The test's own account of the activity being recorded.
+struct Model {
+    issued: Vec<Ev>,
+    t: u32,
+    running: bool,
+    id: u32,
+}
+
+fn header(id: u32) -> Header {
+    Header {
+        id,
+        start_utc: START.utc,
+        sport: START.sport,
+        sub_sport: START.sub_sport,
+        channels: START.channels,
+        zone_quarters: START.zone_quarters,
+    }
+}
+
+/// After a reset: the activity recovery closed holds a prefix of what was issued, at least
+/// what was durable, and ends where its last entry put it.
+fn check_recovered(
+    log: &mut Log<FakeFlash>,
+    pages: u16,
+    model: &Model,
+    durable: Option<wrist_workout::Durable>,
+    exact: bool,
+) {
+    let all = list(log);
+    let Some(s) = all.iter().find(|s| s.header.id == model.id) else {
+        assert!(
+            durable.is_none_or(|d| d.samples == 0 && d.end == 0),
+            "a durable activity was lost"
+        );
+        return;
+    };
+    assert!(s.ending != Ending::Open || fills_the_ring(s, pages), "recovery closed it");
+    let got = events(log.flash(), s);
+    let (body, end) = got.split_at(got.len() - 1);
+    assert!(model.issued.starts_with(body), "{body:?}\nis not a prefix of\n{:?}", model.issued);
+    let samples = body.iter().filter(|e| matches!(e, Ev::Sample(..))).count() as u32;
+    if let Some(d) = durable {
+        assert!(samples >= d.samples, "{samples} < durable {}", d.samples);
+        let Ev::End(t, _) = end[0] else { panic!() };
+        assert!(t >= d.end, "ends at {t}, before durable {}", d.end);
+        if exact {
+            assert_eq!((samples, t), (d.samples, d.end));
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines, reason = "one model's step per act")]
+fn run(acts: &[Act], pages: u16, seed: u64) {
+    let mut log = mount(FakeFlash::new(pages, seed));
+    let mut model: Option<Model> = None;
+    let mut exact = true;
+    for &a in acts {
+        // An event goes in the model once the log took it, or once a flash error left it
+        // possibly recorded.
+        let maybe = |r: &Result<(), Error<FakeError>>| matches!(r, Ok(()) | Err(Error::Flash(_)));
+        let result = match (a, model.as_mut()) {
+            (Act::Start, None) => match log.start(START) {
+                Ok(id) => {
+                    model = Some(Model {
+                        issued: vec![Ev::Start(header(id))],
+                        t: 0,
+                        running: true,
+                        id,
+                    });
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            },
+            (Act::Samples(n), Some(m)) if m.running => {
+                let mut r = Ok(());
+                for _ in 0..n {
+                    let bpm = hr(m.t);
+                    r = log.heart_rate(m.t, bpm);
+                    if maybe(&r) {
+                        m.issued.push(Ev::Sample(m.t, bpm.unwrap_or(NO_READING)));
+                        m.t += 1;
+                    }
+                    if r.is_err() {
+                        break;
+                    }
+                }
+                r
+            }
+            (Act::Gap(s), Some(m)) => {
+                m.t += u32::from(s);
+                Ok(())
+            }
+            (Act::Pause(dt), Some(m)) if m.running => {
+                m.t += u32::from(dt);
+                let r = log.pause(m.t);
+                if maybe(&r) {
+                    m.issued.push(Ev::Pause(m.t));
+                    m.running = false;
+                }
+                r
+            }
+            (Act::Resume(dt), Some(m)) if !m.running => {
+                m.t += u32::from(dt);
+                let r = log.resume(m.t);
+                if maybe(&r) {
+                    m.issued.push(Ev::Resume(m.t));
+                    m.running = true;
+                }
+                r
+            }
+            (Act::Lap(dt), Some(m)) => {
+                m.t += u32::from(dt);
+                let r = log.lap(m.t);
+                if maybe(&r) {
+                    m.issued.push(Ev::Lap(m.t));
+                }
+                r
+            }
+            (Act::Clock(d), Some(m)) => {
+                let r = log.clock_step(m.t, d);
+                if maybe(&r) {
+                    m.issued.push(Ev::Clock(m.t, d));
+                }
+                r
+            }
+            (Act::Stop(dt), Some(m)) => {
+                m.t += u32::from(dt);
+                let r = log.stop(m.t);
+                if r.is_ok() {
+                    m.issued.push(Ev::End(m.t, Ending::Stopped));
+                    let s = list(&mut log).into_iter().find(|s| s.header.id == m.id).unwrap();
+                    assert_eq!(events(log.flash(), &s), m.issued);
+                    model = None;
+                }
+                r
+            }
+            (Act::Reset(n, partial), _) => {
+                exact &= !partial;
+                log.flash()
+                    .tear_after(u64::from(n), if partial { Tear::Partial } else { Tear::Clean });
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+        match result {
+            Ok(()) | Err(Error::Flash(FakeError::Reset)) => {}
+            Err(Error::Full) => {
+                // Stop: it always fits, with the samples held in RAM, unless a tear is waiting.
+                let m = model.as_mut().unwrap();
+                let r = log.stop(m.t);
+                if r.is_ok() {
+                    m.issued.push(Ev::End(m.t, Ending::Stopped));
+                    let s = list(&mut log).into_iter().find(|s| s.header.id == m.id).unwrap();
+                    assert_eq!(events(log.flash(), &s), m.issued);
+                    model = None;
+                } else {
+                    assert_eq!(r, Err(Error::Flash(FakeError::Reset)));
+                }
+            }
+            Err(e) => panic!("{a:?}: {e:?}"),
+        }
+        if log.flash().is_reset() {
+            let durable = log.durable();
+            let mut f = log.into_inner();
+            loop {
+                f.power_cycle();
+                // A tear armed further on can land in recovery's own program.
+                log = Log::mount(f).unwrap().0;
+                if !log.flash().is_reset() {
+                    break;
+                }
+                f = log.into_inner();
+            }
+            if let Some(m) = model.take() {
+                check_recovered(&mut log, pages, &m, durable, exact);
+            }
+        }
+    }
+    // A reset at the end, cleanly, of whatever is being recorded.
+    let durable = log.durable();
+    let mut f = log.into_inner();
+    f.power_cycle();
+    let mut log = mount(f);
+    if let Some(m) = model.take() {
+        check_recovered(&mut log, pages, &m, durable, exact);
+    }
+    let all = list(&mut log);
+    assert!(all.windows(2).all(|w| w[0].header.id < w[1].header.id));
+    for s in &all {
+        assert!(s.ending != Ending::Open || fills_the_ring(s, pages));
+        let got = events(log.flash(), s);
+        assert!(got.windows(2).all(|w| time(w[0]) <= time(w[1])));
+    }
+    if exact {
+        assert_eq!(log.into_inner().reprograms(), 0, "a quad-word programmed twice");
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn any_workout_reset_anywhere_recovers(
+        acts in prop::collection::vec(act(), 1..60),
+        pages in 1u16..5,
+        seed in any::<u64>(),
+    ) {
+        run(&acts, pages, seed);
+    }
+}
+
+#[test]
+fn an_erased_quad_word_is_never_an_entry() {
+    assert_eq!(Quad::decode(&[0xFF; QUAD]), Quad::Erased);
+}

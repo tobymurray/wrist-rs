@@ -1,0 +1,556 @@
+//! Reading the log back: the ring's order, each activity's events, and what recovery at boot
+//! appends.
+
+use core::ops::ControlFlow;
+
+use crate::flash::Flash;
+use crate::format::{
+    Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_QUAD, LAST_ENTRY, NO_READING, PAYLOAD, QUAD,
+    RETIRE_QUAD, TAG_PERIOD,
+};
+
+/// Where a quad-word is: its page in the log's region and its index in the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Loc {
+    /// The page, from 0.
+    pub page: u16,
+    /// The quad-word in the page.
+    pub quad: u16,
+}
+
+/// What a page's first and last quad-words say about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PageState {
+    /// One of ours, in the ring at `seq`, starting with the rest of `continuing`.
+    Valid { seq: u32, continuing: Option<u32> },
+    /// Retired, erased, torn, another format's or someone else's: not in the ring.
+    Other,
+}
+
+pub(crate) fn read_quad<F: Flash>(f: &mut F, page: u16, quad: u16) -> Quad {
+    f.read(page, quad).map_or(Quad::Invalid, |q| Quad::decode(&q))
+}
+
+pub(crate) fn page_state<F: Flash>(f: &mut F, page: u16) -> PageState {
+    match (read_quad(f, page, HEADER_QUAD), read_quad(f, page, RETIRE_QUAD)) {
+        (Quad::Entry(Entry::Page { seq, continuing }), Quad::Erased) => {
+            PageState::Valid { seq, continuing }
+        }
+        _ => PageState::Other,
+    }
+}
+
+/// The ring: its pages and the newest one, the head, with its sequence number. Pages are
+/// written in turn, so the page after the head is the oldest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Ring {
+    pub n: u16,
+    pub head: Option<(u16, u32)>,
+}
+
+impl Ring {
+    pub(crate) fn read<F: Flash>(f: &mut F) -> Self {
+        let n = f.pages();
+        let mut head: Option<(u16, u32)> = None;
+        for page in 0..n {
+            if let PageState::Valid { seq, .. } = page_state(f, page) {
+                if head.is_none_or(|(_, s)| seq > s) {
+                    head = Some((page, seq));
+                }
+            }
+        }
+        Self { n, head }
+    }
+
+    /// The page `k` places after the head: 1 is the oldest, `n` the head.
+    pub(crate) fn after_head(&self, k: u16) -> Option<u16> {
+        let (head, _) = self.head?;
+        let n = u32::from(self.n);
+        let p = u32::from(head).checked_add(u32::from(k))?.checked_rem(n)?;
+        u16::try_from(p).ok()
+    }
+
+    /// How many places after the head `page` is, 1 to `n`.
+    fn places_after_head(&self, page: u16) -> Option<u16> {
+        let (head, _) = self.head?;
+        let n = u32::from(self.n);
+        let k = u32::from(page).checked_add(n)?.checked_sub(u32::from(head))?.checked_rem(n)?;
+        u16::try_from(if k == 0 { n } else { k }).ok()
+    }
+}
+
+/// One step through the ring, oldest first.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Item {
+    /// A page of the ring begins, continuing `continuing`.
+    Page { continuing: Option<u32> },
+    /// A page that is not in the ring where one should be: what came before it is cut off.
+    Gap,
+    /// A quad-word that is not an entry and not erased.
+    Bad,
+    /// An entry.
+    Entry(Loc, Entry),
+}
+
+/// Visits the ring's items from `from` (an entry's place, or the oldest page's start) to the
+/// head's last entry, until `visit` breaks.
+pub(crate) fn walk_ring<F: Flash>(
+    f: &mut F,
+    ring: &Ring,
+    from: Option<Loc>,
+    mut visit: impl FnMut(Item) -> ControlFlow<()>,
+) {
+    let Some((_, head_seq)) = ring.head else { return };
+    let first_k = match from {
+        Some(loc) => match ring.places_after_head(loc.page) {
+            Some(k) => k,
+            None => return,
+        },
+        None => 1,
+    };
+    for k in first_k..=ring.n {
+        let Some(page) = ring.after_head(k) else { return };
+        let mut quad = FIRST_ENTRY;
+        match from {
+            Some(loc) if k == first_k => quad = loc.quad,
+            _ => {
+                let expected = head_seq.checked_sub(u32::from(ring.n.saturating_sub(k)));
+                let item = match page_state(f, page) {
+                    PageState::Valid { seq, continuing } if Some(seq) == expected => {
+                        Item::Page { continuing }
+                    }
+                    _ => Item::Gap,
+                };
+                let gap = matches!(item, Item::Gap);
+                if visit(item).is_break() {
+                    return;
+                }
+                if gap {
+                    continue;
+                }
+            }
+        }
+        while quad <= LAST_ENTRY {
+            let item = match read_quad(f, page, quad) {
+                Quad::Erased => None,
+                Quad::Entry(Entry::Page { .. } | Entry::Retire)
+                | Quad::Invalid
+                | Quad::Foreign { .. } => Some(Item::Bad),
+                Quad::Entry(e) => Some(Item::Entry(Loc { page, quad }, e)),
+            };
+            if let Some(item) = item {
+                if visit(item).is_break() {
+                    return;
+                }
+            }
+            quad = quad.saturating_add(1);
+        }
+    }
+}
+
+/// How an activity ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// Stopped.
+    Stopped,
+    /// A reset ended it, and recovery closed it at its last sample.
+    ClosedAfterReset,
+    /// Nothing closed it and nothing follows it: being recorded, or awaiting recovery. It
+    /// reads as ending at its last sample.
+    Open,
+    /// Nothing closed it, but another activity or a damaged page follows it: it ends at its
+    /// last sample.
+    Cut,
+}
+
+/// What a stored activity amounts to, for a list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Summary {
+    /// Its header.
+    pub header: Header,
+    /// Where its header is.
+    pub at: Loc,
+    /// Seconds from the start to the end.
+    pub duration: u32,
+    /// Seconds the timer ran.
+    pub timer: u32,
+    /// Seconds with a sample, with a reading or not.
+    pub samples: u32,
+    /// Average (rounded half up) and maximum heart rate over the readings, leaving out a
+    /// strap's 0 (no contact) as the FIT file does.
+    pub heart_rate: Option<(u8, u8)>,
+    /// Laps marked; the activity has one more.
+    pub laps: u32,
+    /// The wall clock's steps during it, added up, in seconds.
+    pub clock_steps: i64,
+    /// Flash its entries take, in bytes.
+    pub bytes: u32,
+    /// Quad-words among its entries that could not be read, and entries that made no sense
+    /// where they were (a sample while paused, say), skipped.
+    pub damaged: u32,
+    /// How it ended.
+    pub ending: Ending,
+    /// Whether it is being recorded now.
+    pub recording: bool,
+}
+
+impl Summary {
+    /// Whether its samples can be read: its channels are ones this crate knows.
+    #[must_use]
+    pub const fn readable(&self) -> bool {
+        self.header.channels.frame_len().is_some()
+    }
+}
+
+/// One thing that happened in an activity, with its time in seconds since the start. Times
+/// never go back, and the start is at 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event<'a> {
+    /// It started.
+    Start(Header),
+    /// One second's sample: a frame of the header's channels.
+    Sample { elapsed: u32, frame: &'a [u8] },
+    /// The timer paused.
+    Pause(u32),
+    /// The timer resumed.
+    Resume(u32),
+    /// A lap ended.
+    Lap(u32),
+    /// The wall clock stepped by `delta` seconds; elapsed time did not.
+    ClockStep { elapsed: u32, delta: i32 },
+    /// It ended.
+    End { elapsed: u32, ending: Ending },
+}
+
+/// Follows one activity's entries.
+struct Decoder {
+    header: Header,
+    at: Loc,
+    frame: Option<usize>,
+    cursor: u32,
+    running: bool,
+    since: u32,
+    timer: u32,
+    samples: u32,
+    readings: u32,
+    hr_sum: u64,
+    hr_max: u8,
+    laps: u32,
+    clock: i64,
+    quads: u32,
+    damaged: u32,
+}
+
+impl Decoder {
+    fn new(header: Header, at: Loc) -> Self {
+        Self {
+            header,
+            at,
+            frame: header.channels.frame_len().filter(|&l| l > 0).map(usize::from),
+            cursor: 0,
+            running: true,
+            since: 0,
+            timer: 0,
+            samples: 0,
+            readings: 0,
+            hr_sum: 0,
+            hr_max: 0,
+            laps: 0,
+            clock: 0,
+            quads: 1,
+            damaged: 0,
+        }
+    }
+
+    /// A marker's time, never before what came before it.
+    fn at_least(&mut self, t: u32) -> u32 {
+        if t < self.cursor {
+            self.damaged = self.damaged.saturating_add(1);
+        }
+        let t = t.max(self.cursor);
+        self.cursor = t;
+        t
+    }
+
+    fn run_to(&mut self, t: u32) {
+        if self.running {
+            self.timer = self.timer.saturating_add(t.saturating_sub(self.since));
+        }
+        self.since = t;
+    }
+
+    /// Takes an entry; `Some` once it ends the activity.
+    fn feed<E>(
+        &mut self,
+        entry: &Entry,
+        emit: &mut impl FnMut(Event<'_>) -> Result<(), E>,
+    ) -> Result<Option<Ending>, E> {
+        self.quads = self.quads.saturating_add(1);
+        match *entry {
+            Entry::Samples { count, bytes } => self.samples(count, None, &bytes, emit)?,
+            Entry::FullSamples { tag, bytes } => {
+                let count = self.header.channels.frames_per_quad().unwrap_or(0);
+                self.samples(count, Some(tag), &bytes, emit)?;
+            }
+            Entry::Marker { marker, elapsed } => {
+                let t = self.at_least(elapsed);
+                match marker {
+                    Marker::Pause if self.running => {
+                        self.run_to(t);
+                        self.running = false;
+                        emit(Event::Pause(t))?;
+                    }
+                    Marker::Resume if !self.running => {
+                        self.run_to(t);
+                        self.running = true;
+                        emit(Event::Resume(t))?;
+                    }
+                    Marker::Pause | Marker::Resume => {
+                        self.damaged = self.damaged.saturating_add(1);
+                    }
+                    Marker::Lap => {
+                        self.laps = self.laps.saturating_add(1);
+                        emit(Event::Lap(t))?;
+                    }
+                    Marker::Sync => {}
+                    Marker::Stop => return Ok(Some(Ending::Stopped)),
+                    Marker::Closed => return Ok(Some(Ending::ClosedAfterReset)),
+                }
+            }
+            Entry::Clock { elapsed, delta } => {
+                let t = self.at_least(elapsed);
+                self.clock = self.clock.saturating_add(i64::from(delta));
+                emit(Event::ClockStep { elapsed: t, delta })?;
+            }
+            Entry::Activity(_) | Entry::Page { .. } | Entry::Retire => {
+                self.damaged = self.damaged.saturating_add(1);
+            }
+        }
+        Ok(None)
+    }
+
+    /// `count` frames from `bytes`; a `tag` that is not the next second's says how many
+    /// seconds a damaged quad-word before it held.
+    fn samples<E>(
+        &mut self,
+        count: u8,
+        tag: Option<u8>,
+        bytes: &[u8; PAYLOAD],
+        emit: &mut impl FnMut(Event<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if !self.running {
+            self.damaged = self.damaged.saturating_add(1);
+            return Ok(());
+        }
+        if let Some(tag) = tag {
+            let period = u32::from(TAG_PERIOD);
+            let now = self.cursor.checked_rem(period).unwrap_or(0);
+            let lost =
+                u32::from(tag).saturating_add(period).saturating_sub(now).checked_rem(period);
+            self.cursor = self.cursor.saturating_add(lost.unwrap_or(0));
+        }
+        let Some(len) = self.frame else {
+            // Unknown channels: their seconds still count.
+            self.cursor = self.cursor.saturating_add(u32::from(count));
+            return Ok(());
+        };
+        let frames = usize::from(count);
+        if frames.checked_mul(len).is_none_or(|n| n > PAYLOAD) {
+            self.damaged = self.damaged.saturating_add(1);
+            return Ok(());
+        }
+        for frame in bytes.chunks_exact(len).take(frames) {
+            let elapsed = self.cursor;
+            self.cursor = self.cursor.saturating_add(1);
+            self.samples = self.samples.saturating_add(1);
+            if let Some(&hr) = frame.first().filter(|&&b| b != NO_READING && b != 0) {
+                self.readings = self.readings.saturating_add(1);
+                self.hr_sum = self.hr_sum.saturating_add(u64::from(hr));
+                self.hr_max = self.hr_max.max(hr);
+            }
+            emit(Event::Sample { elapsed, frame })?;
+        }
+        Ok(())
+    }
+
+    fn bad(&mut self) {
+        self.quads = self.quads.saturating_add(1);
+        self.damaged = self.damaged.saturating_add(1);
+    }
+
+    fn end<E>(
+        mut self,
+        ending: Ending,
+        emit: &mut impl FnMut(Event<'_>) -> Result<(), E>,
+    ) -> Result<Summary, E> {
+        let t = self.cursor;
+        self.run_to(t);
+        emit(Event::End { elapsed: t, ending })?;
+        let n = u64::from(self.readings);
+        let heart_rate = self
+            .hr_sum
+            .saturating_add(n / 2)
+            .checked_div(n)
+            .map(|avg| (u8::try_from(avg).unwrap_or(u8::MAX), self.hr_max));
+        Ok(Summary {
+            header: self.header,
+            at: self.at,
+            duration: t,
+            timer: self.timer,
+            samples: self.samples,
+            heart_rate,
+            laps: self.laps,
+            clock_steps: self.clock,
+            bytes: self.quads.saturating_mul(16),
+            damaged: self.damaged,
+            ending,
+            recording: false,
+        })
+    }
+}
+
+/// Every activity in the log, oldest first, as `found` is handed each.
+pub fn list<F: Flash>(f: &mut F, mut found: impl FnMut(&Summary)) {
+    let ring = Ring::read(f);
+    let mut open: Option<Decoder> = None;
+    let mut none = |_: Event<'_>| -> Result<(), core::convert::Infallible> { Ok(()) };
+    walk_ring(f, &ring, None, |item| {
+        let ended = match (&mut open, item) {
+            (_, Item::Entry(at, Entry::Activity(h))) => {
+                let cut = open.take().map(|d| (d, Ending::Cut));
+                open = Some(Decoder::new(h, at));
+                cut
+            }
+            (Some(d), Item::Page { continuing }) if continuing != Some(d.header.id) => {
+                open.take().map(|d| (d, Ending::Cut))
+            }
+            (Some(_), Item::Gap) => open.take().map(|d| (d, Ending::Cut)),
+            (Some(d), Item::Bad) => {
+                d.bad();
+                None
+            }
+            (Some(d), Item::Entry(_, e)) => match d.feed(&e, &mut none) {
+                Ok(Some(ending)) => open.take().map(|d| (d, ending)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((d, ending)) = ended {
+            let Ok(s) = d.end(ending, &mut none);
+            found(&s);
+        }
+        ControlFlow::Continue(())
+    });
+    if let Some(d) = open {
+        let Ok(s) = d.end(Ending::Open, &mut none);
+        found(&s);
+    }
+}
+
+/// The activity numbered `id`, if the log holds it.
+pub fn find<F: Flash>(f: &mut F, id: u32) -> Option<Summary> {
+    let mut hit = None;
+    list(f, |s| {
+        if s.header.id == id {
+            hit = Some(*s);
+        }
+    });
+    hit
+}
+
+/// Hands `emit` every event of the activity whose header is at `at` ([`Summary::at`]),
+/// ending with [`Event::End`], and returns its summary; `None` if no header is there.
+///
+/// # Errors
+///
+/// The first error `emit` returns, which stops the walk.
+pub fn events<F: Flash, E>(
+    f: &mut F,
+    at: Loc,
+    mut emit: impl FnMut(Event<'_>) -> Result<(), E>,
+) -> Result<Option<Summary>, E> {
+    let ring = Ring::read(f);
+    let mut decoder: Option<Decoder> = None;
+    let mut ending = Ending::Open;
+    let mut failed = Ok(());
+    walk_ring(f, &ring, Some(at), |item| {
+        let step = match (&mut decoder, item) {
+            (None, Item::Entry(_, Entry::Activity(h))) => {
+                decoder = Some(Decoder::new(h, at));
+                emit(Event::Start(h)).map(|()| None)
+            }
+            (None, _) => Ok(Some(Ending::Open)),
+            (Some(_), Item::Entry(_, Entry::Activity(_)) | Item::Gap) => Ok(Some(Ending::Cut)),
+            (Some(d), Item::Page { continuing }) if continuing != Some(d.header.id) => {
+                Ok(Some(Ending::Cut))
+            }
+            (Some(_), Item::Page { .. }) => Ok(None),
+            (Some(d), Item::Bad) => {
+                d.bad();
+                Ok(None)
+            }
+            (Some(d), Item::Entry(_, e)) => d.feed(&e, &mut emit),
+        };
+        match step {
+            Ok(None) => ControlFlow::Continue(()),
+            Ok(Some(e)) => {
+                ending = e;
+                ControlFlow::Break(())
+            }
+            Err(e) => {
+                failed = Err(e);
+                ControlFlow::Break(())
+            }
+        }
+    });
+    failed?;
+    match decoder {
+        Some(d) => d.end(ending, &mut emit).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// What recovery at boot finds, and the entry it appends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Recovery {
+    /// The newest activity, as it reads before recovery.
+    pub last: Option<Summary>,
+    /// The quad-word to program, and where, to close the newest activity at its last sample:
+    /// only for one left [`Ending::Open`] by a reset, with room left in the head page. Without
+    /// room it reads as ending there anyway, and the next activity's header cuts it off.
+    pub close: Option<(Loc, [u8; QUAD])>,
+    /// The number the next activity takes.
+    pub next_id: u32,
+    /// Where the next entry goes in the head page: one quad-word past the last that is not
+    /// erased, since a program a reset interrupted may read as erased and still refuse a
+    /// second program. Past [`LAST_ENTRY`] means the next entry needs a new page.
+    pub(crate) next: Option<Loc>,
+    pub(crate) head_seq: Option<u32>,
+}
+
+/// What recovery would do to `f`, which it only reads.
+pub fn recover<F: Flash>(f: &mut F) -> Recovery {
+    let ring = Ring::read(f);
+    let mut last: Option<Summary> = None;
+    let mut max_id: Option<u32> = None;
+    list(f, |s| {
+        max_id = Some(max_id.map_or(s.header.id, |m| m.max(s.header.id)));
+        last = Some(*s);
+    });
+    let next_id = max_id.map_or(1, |m| m.saturating_add(1).min(u32::MAX - 1));
+    let next = ring.head.map(|(page, _)| {
+        let used = (FIRST_ENTRY..=LAST_ENTRY)
+            .rev()
+            .find(|&q| f.read(page, q) != Ok([0xFF; QUAD]))
+            .unwrap_or(HEADER_QUAD);
+        Loc { page, quad: used.saturating_add(2) }
+    });
+    let close = match (last, next) {
+        (Some(s), Some(at)) if s.ending == Ending::Open && at.quad <= LAST_ENTRY => {
+            let marker = Entry::Marker { marker: Marker::Closed, elapsed: s.duration };
+            Some((at, marker.encode()))
+        }
+        _ => None,
+    };
+    Recovery { last, close, next_id, next, head_seq: ring.head.map(|(_, s)| s) }
+}

@@ -1,0 +1,25 @@
+[package]
+name = "wrist-workout"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A workout's log in internal flash: quad-word entries that survive a reset mid-write, the ring of pages they rotate through, recovery at boot, and the FIT file rendered from a stored log. no_std, no allocation"
+
+[features]
+# A NOR flash in memory that tears writes and erases on demand, for tests here and elsewhere.
+fake = ["std"]
+std = []
+
+[dependencies]
+fit-encoder = "0.1.0"
+
+[dev-dependencies]
+fit-encoder = { version = "0.1.0", features = ["std"] }
+fitparser = "0.12.0"
+proptest.workspace = true
+rustyfit = "0.11.2"
+wrist-workout = { path = ".", features = ["fake"] }
+
+[lints]
+workspace = true

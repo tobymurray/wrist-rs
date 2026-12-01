@@ -12,6 +12,7 @@ members = [
     "crates/wrist-installer-ui",
     "crates/wrist-l10n-gen",
     "crates/wrist-logic",
+    "crates/wrist-workout",
 ]
 
 [workspace.package]

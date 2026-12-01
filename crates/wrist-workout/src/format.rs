@@ -1,0 +1,417 @@
+//! The log as flash holds it: 16-byte quad-words, the unit the STM32U5 programs (RM0456 7.3.7),
+//! each checked on its own so that a reset mid-program leaves one bad quad-word and nothing
+//! else.
+//!
+//! Every quad-word is `kind, payload, CRC-16` (the CRC little-endian, over the kind and the
+//! payload, seeded so that a zeroed quad-word fails too). A kind of `0xFF` is never written, so
+//! an erased quad-word is never an entry; the payload may hold `0xFF`, as a heart rate's "no
+//! reading" does, since the kind and the CRC tell data from erased flash.
+
+use fit_encoder::Crc;
+
+/// The bytes the flash programs at once.
+pub const QUAD: usize = 16;
+/// An 8 KiB page: the bytes one erase clears.
+pub const PAGE_BYTES: usize = 8192;
+/// Quad-words in a page.
+pub const QUADS_PER_PAGE: u16 = 512;
+/// The bytes an entry carries.
+pub const PAYLOAD: usize = 13;
+/// The format this crate writes, in every page header.
+pub const FORMAT_VERSION: u8 = 1;
+
+/// Quad-word 0 of a page: its header.
+pub(crate) const HEADER_QUAD: u16 = 0;
+/// Entries fill the quad-words from here to [`LAST_ENTRY`].
+pub(crate) const FIRST_ENTRY: u16 = 1;
+pub(crate) const LAST_ENTRY: u16 = 510;
+/// Quad-word 511: programmed before a page holding entries is erased, so a reset during the
+/// erase leaves a page that reads as retired rather than as the oldest data with holes.
+pub(crate) const RETIRE_QUAD: u16 = 511;
+/// Entries a page holds.
+pub const ENTRIES_PER_PAGE: u16 = LAST_ENTRY - FIRST_ENTRY + 1;
+
+const MAGIC: [u8; 4] = *b"WKLG";
+const CRC_SEED: [u8; 2] = *b"wk";
+const ERASED: u8 = 0xFF;
+
+const KIND_PAGE: u8 = 0x50;
+const KIND_RETIRE: u8 = 0x5F;
+/// An activity's header in format 1. A later format's header takes another kind.
+const KIND_ACTIVITY: u8 = 0x40;
+const KIND_PAUSE: u8 = 0x20;
+const KIND_RESUME: u8 = 0x21;
+const KIND_LAP: u8 = 0x22;
+const KIND_STOP: u8 = 0x23;
+const KIND_CLOSED: u8 = 0x24;
+const KIND_CLOCK: u8 = 0x25;
+const KIND_SYNC: u8 = 0x26;
+// Samples short of a full quad-word: the kind is the count of frames.
+const KIND_FULL: u8 = 0x80;
+/// A full quad-word of samples carries its first second's time modulo this, in its kind
+/// (`0x80` to `0xFE`), so a damaged quad-word before it shifts nothing after it.
+pub const TAG_PERIOD: u8 = 127;
+
+/// No page continues an activity: the value `continuing` holds then.
+const NONE_U32: u32 = u32::MAX;
+/// The zone byte when the offset is unknown.
+const NO_ZONE: i8 = i8::MIN;
+
+/// What the samples of an activity hold each second, as a set of channels. Each channel has a
+/// fixed width, so a frame (one second) is their sum and its layout is the channels in bit
+/// order. A channel this crate does not know makes the activity undecodable rather than
+/// misread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Channels(u16);
+
+impl Channels {
+    /// Heart rate: one byte, beats a minute, [`NO_READING`] when none arrived that second.
+    pub const HEART_RATE: Self = Self(1);
+
+    /// Channels from their bits, including any this crate does not know.
+    #[must_use]
+    pub const fn from_bits(bits: u16) -> Self {
+        Self(bits)
+    }
+
+    /// The bits.
+    #[must_use]
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    /// The bytes of one second, or `None` with a channel this crate does not know or none.
+    #[must_use]
+    pub const fn frame_len(self) -> Option<u8> {
+        match self.0 {
+            1 => Some(1),
+            _ => None,
+        }
+    }
+
+    /// Seconds one quad-word of samples holds.
+    #[must_use]
+    pub const fn frames_per_quad(self) -> Option<u8> {
+        match self.frame_len() {
+            #[allow(clippy::cast_possible_truncation, reason = "PAYLOAD fits a u8")]
+            Some(len) => (PAYLOAD as u8).checked_div(len),
+            None => None,
+        }
+    }
+}
+
+/// A heart rate byte for a second with no reading: no strap, no contact or nothing received.
+/// Distinct from 0, which is what the strap sent.
+pub const NO_READING: u8 = 0xFF;
+
+/// What an activity's header holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Header {
+    /// The activity's number, one more than the last the log held.
+    pub id: u32,
+    /// The wall clock at the start, Unix seconds.
+    pub start_utc: u32,
+    /// FIT's `sport`.
+    pub sport: u8,
+    /// FIT's `sub_sport`.
+    pub sub_sport: u8,
+    /// What each second's sample holds.
+    pub channels: Channels,
+    /// The local zone's offset from UTC in quarter hours, if known.
+    pub zone_quarters: Option<i8>,
+}
+
+/// A marker: something that happened at a time, in seconds since the start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marker {
+    /// The timer paused.
+    Pause,
+    /// The timer resumed.
+    Resume,
+    /// A lap ended and the next began.
+    Lap,
+    /// The activity ended.
+    Stop,
+    /// Recovery closed the activity at boot, at its last sample: a reset ended it.
+    Closed,
+    /// The next sample is at this time: seconds were skipped, not paused.
+    Sync,
+}
+
+/// One quad-word's meaning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// A page's header: where it falls in the ring, and the activity it continues.
+    Page { seq: u32, continuing: Option<u32> },
+    /// The page is being erased.
+    Retire,
+    /// An activity starts.
+    Activity(Header),
+    /// `count` seconds of samples, one frame after another, fewer than fill a quad-word: written
+    /// before a marker, whose time follows.
+    Samples { count: u8, bytes: [u8; PAYLOAD] },
+    /// A quad-word's worth of samples, the first second's time modulo [`TAG_PERIOD`] in `tag`.
+    FullSamples { tag: u8, bytes: [u8; PAYLOAD] },
+    /// A marker at `elapsed` seconds.
+    Marker { marker: Marker, elapsed: u32 },
+    /// The wall clock was stepped by `delta` seconds at `elapsed`; the activity's own seconds
+    /// are not.
+    Clock { elapsed: u32, delta: i32 },
+}
+
+/// What a quad-word read as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quad {
+    /// All `0xFF`.
+    Erased,
+    /// Anything else that is not a whole entry: a torn write, a flipped bit, another format's
+    /// data, or a read that failed.
+    Invalid,
+    /// A page header of a format this crate does not read.
+    Foreign { version: u8 },
+    /// An entry.
+    Entry(Entry),
+}
+
+fn crc(q: &[u8; QUAD]) -> u16 {
+    let mut c = Crc::new();
+    c.update(&CRC_SEED);
+    c.update(q.get(..QUAD - 2).unwrap_or(&[]));
+    c.value()
+}
+
+fn seal(kind: u8, payload: [u8; PAYLOAD]) -> [u8; QUAD] {
+    let mut q = [0u8; QUAD];
+    q[0] = kind;
+    if let Some(p) = q.get_mut(1..=PAYLOAD) {
+        p.copy_from_slice(&payload);
+    }
+    let [lo, hi] = crc(&q).to_le_bytes();
+    (q[14], q[15]) = (lo, hi);
+    q
+}
+
+fn u32_at(p: &[u8; PAYLOAD], at: usize) -> u32 {
+    let mut b = [0u8; 4];
+    if let Some(s) = at.checked_add(4).and_then(|end| p.get(at..end)) {
+        b.copy_from_slice(s);
+    }
+    u32::from_le_bytes(b)
+}
+
+fn put_u32(p: &mut [u8; PAYLOAD], at: usize, v: u32) {
+    if let Some(s) = at.checked_add(4).and_then(|end| p.get_mut(at..end)) {
+        s.copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+impl Entry {
+    /// The quad-word that holds this entry.
+    #[must_use]
+    pub fn encode(&self) -> [u8; QUAD] {
+        let mut p = [0u8; PAYLOAD];
+        let kind = match *self {
+            Self::Page { seq, continuing } => {
+                p[..4].copy_from_slice(&MAGIC);
+                p[4] = FORMAT_VERSION;
+                put_u32(&mut p, 5, seq);
+                put_u32(&mut p, 9, continuing.unwrap_or(NONE_U32));
+                KIND_PAGE
+            }
+            Self::Retire => KIND_RETIRE,
+            Self::Activity(h) => {
+                put_u32(&mut p, 0, h.id);
+                put_u32(&mut p, 4, h.start_utc);
+                p[8] = h.sport;
+                p[9] = h.sub_sport;
+                let [a, b] = h.channels.0.to_le_bytes();
+                (p[10], p[11]) = (a, b);
+                p[12] = h.zone_quarters.unwrap_or(NO_ZONE).to_le_bytes()[0];
+                KIND_ACTIVITY
+            }
+            Self::Samples { count, bytes } => {
+                p = bytes;
+                count
+            }
+            Self::FullSamples { tag, bytes } => {
+                p = bytes;
+                KIND_FULL.saturating_add(tag.min(TAG_PERIOD.saturating_sub(1)))
+            }
+            Self::Marker { marker, elapsed } => {
+                put_u32(&mut p, 0, elapsed);
+                match marker {
+                    Marker::Pause => KIND_PAUSE,
+                    Marker::Resume => KIND_RESUME,
+                    Marker::Lap => KIND_LAP,
+                    Marker::Stop => KIND_STOP,
+                    Marker::Closed => KIND_CLOSED,
+                    Marker::Sync => KIND_SYNC,
+                }
+            }
+            Self::Clock { elapsed, delta } => {
+                put_u32(&mut p, 0, elapsed);
+                put_u32(&mut p, 4, u32::from_le_bytes(delta.to_le_bytes()));
+                KIND_CLOCK
+            }
+        };
+        seal(kind, p)
+    }
+}
+
+impl Quad {
+    /// What `q` holds.
+    #[must_use]
+    pub fn decode(q: &[u8; QUAD]) -> Self {
+        if q.iter().all(|&b| b == ERASED) {
+            return Self::Erased;
+        }
+        let [lo, hi] = crc(q).to_le_bytes();
+        if (q[14], q[15]) != (lo, hi) {
+            return Self::Invalid;
+        }
+        let mut p = [0u8; PAYLOAD];
+        if let Some(s) = q.get(1..=PAYLOAD) {
+            p.copy_from_slice(s);
+        }
+        let marker = |marker| Self::Entry(Entry::Marker { marker, elapsed: u32_at(&p, 0) });
+        match q[0] {
+            KIND_PAGE if p[..4] == MAGIC => {
+                if p[4] != FORMAT_VERSION {
+                    return Self::Foreign { version: p[4] };
+                }
+                let continuing = Some(u32_at(&p, 9)).filter(|&c| c != NONE_U32);
+                Self::Entry(Entry::Page { seq: u32_at(&p, 5), continuing })
+            }
+            KIND_RETIRE => Self::Entry(Entry::Retire),
+            KIND_ACTIVITY => Self::Entry(Entry::Activity(Header {
+                id: u32_at(&p, 0),
+                start_utc: u32_at(&p, 4),
+                sport: p[8],
+                sub_sport: p[9],
+                channels: Channels(u16::from_le_bytes([p[10], p[11]])),
+                zone_quarters: Some(i8::from_le_bytes([p[12]])).filter(|&z| z != NO_ZONE),
+            })),
+            count @ 1..=13 => Self::Entry(Entry::Samples { count, bytes: p }),
+            kind @ KIND_FULL..=0xFE => {
+                Self::Entry(Entry::FullSamples { tag: kind.saturating_sub(KIND_FULL), bytes: p })
+            }
+            KIND_PAUSE => marker(Marker::Pause),
+            KIND_RESUME => marker(Marker::Resume),
+            KIND_LAP => marker(Marker::Lap),
+            KIND_STOP => marker(Marker::Stop),
+            KIND_CLOSED => marker(Marker::Closed),
+            KIND_SYNC => marker(Marker::Sync),
+            KIND_CLOCK => Self::Entry(Entry::Clock {
+                elapsed: u32_at(&p, 0),
+                delta: i32::from_le_bytes(u32_at(&p, 4).to_le_bytes()),
+            }),
+            _ => Self::Invalid,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn every_kind() -> [Entry; 13] {
+        let header = Header {
+            id: 7,
+            start_utc: 1_764_590_400,
+            sport: 1,
+            sub_sport: 45,
+            channels: Channels::HEART_RATE,
+            zone_quarters: Some(-20),
+        };
+        [
+            Entry::Page { seq: 3, continuing: Some(7) },
+            Entry::Page { seq: u32::MAX - 1, continuing: None },
+            Entry::Retire,
+            Entry::Activity(header),
+            Entry::Activity(Header { zone_quarters: None, ..header }),
+            Entry::Samples { count: 13, bytes: [0xFF; PAYLOAD] },
+            Entry::Samples { count: 1, bytes: [0; PAYLOAD] },
+            Entry::FullSamples { tag: 0, bytes: [7; PAYLOAD] },
+            Entry::FullSamples { tag: 126, bytes: [0xFF; PAYLOAD] },
+            Entry::Marker { marker: Marker::Pause, elapsed: 0xFFFF_FFFE },
+            Entry::Marker { marker: Marker::Closed, elapsed: 3 },
+            Entry::Clock { elapsed: 9, delta: -3600 },
+            Entry::Clock { elapsed: 9, delta: i32::MIN },
+        ]
+    }
+
+    #[test]
+    fn every_entry_reads_back() {
+        for e in every_kind() {
+            assert_eq!(Quad::decode(&e.encode()), Quad::Entry(e), "{e:?}");
+        }
+        for m in [Marker::Pause, Marker::Resume, Marker::Lap, Marker::Stop, Marker::Sync] {
+            let e = Entry::Marker { marker: m, elapsed: 42 };
+            assert_eq!(Quad::decode(&e.encode()), Quad::Entry(e));
+        }
+    }
+
+    #[test]
+    fn erased_and_zeroed_flash_are_not_entries() {
+        assert_eq!(Quad::decode(&[0xFF; QUAD]), Quad::Erased);
+        assert_eq!(Quad::decode(&[0; QUAD]), Quad::Invalid);
+    }
+
+    #[test]
+    fn a_single_bit_anywhere_is_caught() {
+        for e in every_kind() {
+            let q = e.encode();
+            for byte in 0..QUAD {
+                for bit in 0..8 {
+                    let mut bad = q;
+                    bad[byte] ^= 1 << bit;
+                    assert_eq!(Quad::decode(&bad), Quad::Invalid, "{e:?} byte {byte} bit {bit}");
+                }
+            }
+        }
+    }
+
+    /// A torn program leaves some of the bits it was clearing still set: never an entry.
+    #[test]
+    fn a_partly_programmed_quad_word_is_caught() {
+        for e in every_kind() {
+            let q = e.encode();
+            for keep in 1..QUAD {
+                let mut torn = [0xFF; QUAD];
+                torn[..keep].copy_from_slice(&q[..keep]);
+                if torn != q {
+                    assert!(matches!(Quad::decode(&torn), Quad::Invalid | Quad::Erased), "{e:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_kind_out_of_range_is_invalid() {
+        for kind in [0u8, 14, 0x1F, 0x27, 0x41, 0x51, 0x7F] {
+            assert_eq!(Quad::decode(&seal(kind, [0; PAYLOAD])), Quad::Invalid, "{kind:#x}");
+        }
+        let mut p = [0; PAYLOAD];
+        p[..4].copy_from_slice(b"WKLX");
+        assert_eq!(Quad::decode(&seal(KIND_PAGE, p)), Quad::Invalid);
+    }
+
+    #[test]
+    fn another_version_s_page_is_foreign() {
+        let mut p = [0; PAYLOAD];
+        p[..4].copy_from_slice(&MAGIC);
+        p[4] = 0;
+        assert_eq!(Quad::decode(&seal(KIND_PAGE, p)), Quad::Foreign { version: 0 });
+        p[4] = 2;
+        assert_eq!(Quad::decode(&seal(KIND_PAGE, p)), Quad::Foreign { version: 2 });
+    }
+
+    #[test]
+    fn channels() {
+        assert_eq!(Channels::HEART_RATE.frame_len(), Some(1));
+        assert_eq!(Channels::HEART_RATE.frames_per_quad(), Some(13));
+        assert_eq!(Channels::from_bits(0).frame_len(), None);
+        assert_eq!(Channels::from_bits(3).frames_per_quad(), None);
+        assert_eq!(Channels::from_bits(2).bits(), 2);
+    }
+}
