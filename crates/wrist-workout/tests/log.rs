@@ -912,10 +912,17 @@ fn failed_programs_are_retried_twice() {
     assert_eq!(log.flush(), Err(Error::Flash(FakeError::Reprogrammed)));
 }
 
+/// A place held from before a reset, on the page the reset was erasing, reads as nothing.
 #[test]
-fn ids_never_reach_the_none_value() {
-    assert_eq!(wrist_workout::read::next_id(None), 1);
-    assert_eq!(wrist_workout::read::next_id(Some(6)), 7);
-    assert_eq!(wrist_workout::read::next_id(Some(u32::MAX - 2)), u32::MAX - 1);
-    assert_eq!(wrist_workout::read::next_id(Some(u32::MAX - 1)), u32::MAX - 1);
+fn a_place_held_across_a_reset_reads_nothing_retired() {
+    let mut log = two_pages_full(1);
+    let held = log.find(1).unwrap();
+    log.flash().tear_after(2, Tear::Clean);
+    assert_eq!(log.start(START), Err(Error::Flash(FakeError::Reset)));
+    let mut f = log.into_inner();
+    f.power_cycle();
+    let mut log = mount(f);
+    assert_eq!(log.find(1), None);
+    let walked = read::events(log.flash(), held.at, |_| -> Result<(), Infallible> { Ok(()) });
+    assert_eq!(walked, Ok(None));
 }

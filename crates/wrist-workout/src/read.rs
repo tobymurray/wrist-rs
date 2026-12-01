@@ -116,20 +116,22 @@ pub(crate) fn walk_ring<F: Flash>(
     };
     for k in first_k..=ring.n {
         let Some(page) = ring.after_head(k) else { return };
+        let expected = head_seq.checked_sub(u32::from(ring.n.saturating_sub(k)));
+        let item = match page_state(f, page) {
+            PageState::Valid { seq, continuing }
+                if Some(seq) == expected && !(k == 1 && ring.retired) =>
+            {
+                Item::Page { continuing }
+            }
+            _ => Item::Gap,
+        };
+        let gap = matches!(item, Item::Gap);
         let mut quad = FIRST_ENTRY;
         match from {
+            // A place from before a reset, on a page no longer in the ring: nothing there.
+            Some(_) if k == first_k && gap => return,
             Some(loc) if k == first_k => quad = loc.quad,
             _ => {
-                let expected = head_seq.checked_sub(u32::from(ring.n.saturating_sub(k)));
-                let item = match page_state(f, page) {
-                    PageState::Valid { seq, continuing }
-                        if Some(seq) == expected && !(k == 1 && ring.retired) =>
-                    {
-                        Item::Page { continuing }
-                    }
-                    _ => Item::Gap,
-                };
-                let gap = matches!(item, Item::Gap);
                 if visit(item).is_break() {
                     return;
                 }
@@ -540,8 +542,7 @@ pub struct Recovery {
 
 /// The number after `last`, or 1 for none. `u32::MAX` is never one: a page header uses it for
 /// none.
-#[must_use]
-pub fn next_id(last: Option<u32>) -> u32 {
+pub(crate) fn next_id(last: Option<u32>) -> u32 {
     last.map_or(1, |m| m.saturating_add(1).min(u32::MAX - 1))
 }
 
@@ -570,4 +571,17 @@ pub fn recover<F: Flash>(f: &mut F) -> Recovery {
         _ => None,
     };
     Recovery { last, close, next_id, next, head_seq: ring.head.map(|(_, s)| s) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_id;
+
+    #[test]
+    fn ids_never_reach_the_none_value() {
+        assert_eq!(next_id(None), 1);
+        assert_eq!(next_id(Some(6)), 7);
+        assert_eq!(next_id(Some(u32::MAX - 2)), u32::MAX - 1);
+        assert_eq!(next_id(Some(u32::MAX - 1)), u32::MAX - 1);
+    }
 }
