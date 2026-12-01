@@ -23,7 +23,7 @@ pub(super) enum Extras<'v> {
 
 /// The developers and fields a file has declared, and the values set on its open lap and
 /// session.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct DevTable {
     /// This file's identity, which its handles carry.
     pub(super) file: u32,

@@ -495,7 +495,7 @@ impl<S: PatchSink> OnePass<S> {
     /// [`WriteError::Sink`] with the sink's error, including one a message met, or
     /// [`WriteError::Source`] with [`Error::Unfinished`] if the activity was not ended.
     #[allow(clippy::result_large_err, reason = "the error holds the file, to finish again")]
-    pub fn finish(mut self) -> Result<S, FinishError<S>> {
+    pub fn finish(mut self) -> Result<S, FinishError<Self, S::Error>> {
         match self.try_finish() {
             Ok(()) => Ok(self.out.sink),
             Err(error) => Err(FinishError { error, file: self }),
@@ -514,10 +514,7 @@ impl<S: PatchSink> OnePass<S> {
             return Err(WriteError::Sink(e));
         }
         ended.map_err(WriteError::Source)?;
-        let header = header(self.st.options, self.st.written);
-        let back =
-            self.st.written.checked_add(FRAMING).ok_or(WriteError::Source(Error::TooLarge))?;
-        let crc = file_crc(&header, &self.st);
+        let (header, back, crc) = self.st.trailer().map_err(WriteError::Source)?;
         // The CRC goes first, so a file it fails on keeps a header claiming no messages.
         let written = self.out.sink.write(&crc).and_then(|()| self.out.sink.patch(back, &header));
         written.map_err(|e| {
@@ -527,48 +524,43 @@ impl<S: PatchSink> OnePass<S> {
     }
 }
 
-/// [`OnePass::finish`] failed; the file is here to end and finish again, or to give up on.
-pub struct FinishError<S: PatchSink> {
-    error: WriteError<S::Error, Error>,
-    file: OnePass<S>,
+/// Finishing failed, with the sink's error type `E`; the file `F` is here to end and finish
+/// again, or to give up on.
+pub struct FinishError<F, E> {
+    error: WriteError<E, Error>,
+    file: F,
 }
 
-impl<S: PatchSink> FinishError<S> {
+impl<F, E> FinishError<F, E> {
     /// Why it failed.
-    pub const fn error(&self) -> &WriteError<S::Error, Error> {
+    pub const fn error(&self) -> &WriteError<E, Error> {
         &self.error
     }
 
     /// The file, as it was.
-    pub fn into_inner(self) -> OnePass<S> {
+    pub fn into_inner(self) -> F {
         self.file
     }
 
     /// Why it failed, and the file.
-    pub fn into_parts(self) -> (WriteError<S::Error, Error>, OnePass<S>) {
+    pub fn into_parts(self) -> (WriteError<E, Error>, F) {
         (self.error, self.file)
     }
 }
 
-impl<S: PatchSink> fmt::Debug for FinishError<S>
-where
-    S::Error: fmt::Debug,
-{
+impl<F, E: fmt::Debug> fmt::Debug for FinishError<F, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FinishError").field("error", &self.error).finish_non_exhaustive()
     }
 }
 
-impl<S: PatchSink> fmt::Display for FinishError<S>
-where
-    S::Error: fmt::Debug,
-{
+impl<F, E: fmt::Debug> fmt::Display for FinishError<F, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.error.fmt(f)
     }
 }
 
-impl<S: PatchSink> core::error::Error for FinishError<S> where S::Error: fmt::Debug {}
+impl<F, E: fmt::Debug> core::error::Error for FinishError<F, E> {}
 
 /// The file `source` describes, in memory, in one pass.
 ///
@@ -606,11 +598,7 @@ where
     let mut st = State::new(options, None);
     st.require_end = require_end;
     source(&mut Writer { out: &mut Counter, st: &mut st })?;
-    Writer { out: &mut Counter, st: &mut st }.close()?;
-    let data_size = st.written;
-    let data_crc = st.data_crc.value();
-    let file_size = data_size.checked_add(FRAMING).ok_or(Error::TooLarge)?;
-    Ok(Plan { data_size, file_size, data_crc })
+    Ok(st.plan()?)
 }
 
 fn file_crc(header: &[u8], st: &State) -> [u8; 2] {
@@ -683,7 +671,7 @@ enum Shape {
 
 /// The local message types and the layout each holds; records take 0 to 3, which compressed
 /// timestamp headers can name.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Locals {
     held: [Option<(Layout, u32)>; 16],
     clock: u32,
@@ -780,6 +768,7 @@ impl Planned {
 const STAGE: usize = 32;
 
 /// What a file's writing has come to: its bytes, layouts and counts so far.
+#[derive(Clone)]
 struct State {
     options: Options,
     plan: Option<Plan>,
@@ -815,6 +804,22 @@ impl State {
             require_end: true,
             dev: extra::DevTable::new(),
         }
+    }
+
+    /// What a sizing pass that has run its source learned.
+    fn plan(mut self) -> Result<Plan, Error> {
+        Writer { out: &mut Counter, st: &mut self }.close()?;
+        let file_size = self.written.checked_add(FRAMING).ok_or(Error::TooLarge)?;
+        Ok(Plan { data_size: self.written, file_size, data_crc: self.data_crc.value() })
+    }
+
+    /// A one-pass file's ending: its header, how far back from the end of the file that
+    /// starts once the CRC is written, and the CRC.
+    fn trailer(&self) -> Result<([u8; HEADER_LEN as usize], u32, [u8; 2]), Error> {
+        let header = header(self.options, self.written);
+        let back = self.written.checked_add(FRAMING).ok_or(Error::TooLarge)?;
+        let crc = file_crc(&header, self);
+        Ok((header, back, crc))
     }
 }
 
