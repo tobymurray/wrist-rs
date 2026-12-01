@@ -7,11 +7,12 @@ serial port, a radio link or append-only flash.
 
 An activity is written as it happened, as timed calls: it starts, a session starts for each
 sport (a triathlon has five, with its transitions), records arrive, laps end, the timer pauses
-and resumes, and it ends. The encoder writes the rest: timer events, each lap, session and
-activity message with its times, timer totals and what its records add up to, and their
-numbering and counts. A call out of order, or a time before one already written, is refused,
-and a refused call writes nothing. An activity that has started can always be ended, even at
-FIT's 4 GiB limit.
+and resumes, and it ends; in a pool swim lengths end, in a strength session sets end, rests
+start and end, and heartbeats arrive. The encoder writes the rest: timer events, each lap,
+session and activity message with its times, timer totals and what its records, lengths and
+sets add up to, and their numbering and counts. A call out of order, or a time before one
+already written, is refused, and a refused call writes nothing. An activity that has started
+can always be ended, even at FIT's 4 GiB limit.
 
 ```rust
 use fit_encoder::*;
@@ -42,6 +43,35 @@ let options = Options::new().compressed_timestamps(true).utc_offset(-5 * 3600);
 let mut buf = [0u8; 2048];
 let file = write(SliceSink::new(&mut buf), options, |w| triathlon(w, start, &legs)).unwrap();
 assert_eq!(&file.written()[8..12], b".FIT");
+```
+
+A pool swim is its lengths, and a strength session its sets; a rest is bracketed by two calls.
+
+```rust
+use fit_encoder::*;
+
+let start = Timestamp::from_unix(1_764_590_400).unwrap();
+let at = |s: u32| start.checked_add(s).unwrap();
+let mut buf = [0u8; 2048];
+let mut file = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
+let mut w = file.writer();
+w.start(start, &Device::new(Manufacturer::DEVELOPMENT, 1)).unwrap();
+w.pool_swim(start, Pool::meters(25.0)).unwrap();
+w.length(at(24), &Length::swum(SwimStroke::FREESTYLE, 17)).unwrap();
+w.length(at(49), &Length::swum(SwimStroke::FREESTYLE, 18)).unwrap();
+w.rest(at(49)).unwrap(); // the lap of two lengths, 50 m, ends here
+w.end_rest(at(79)).unwrap(); // the rest, an idle length in a lap of its own
+w.length(at(110), &Length::drill()).unwrap();
+
+w.session(at(200), Sport::TRAINING, SubSport::STRENGTH_TRAINING).unwrap();
+w.beat_intervals_ms(&[812, 790, 805]).unwrap(); // from a chest strap, as they arrive
+let squat = Exercise::new(ExerciseCategory::SQUAT);
+w.set(at(240), &Set::new().exercise(squat).repetitions(10).weight_kilograms(60.0)).unwrap();
+w.rest(at(240)).unwrap();
+w.end_rest(at(330)).unwrap();
+w.set(at(370), &Set::new().exercise(squat).repetitions(8).weight_pounds(135.0)).unwrap();
+w.end(at(370)).unwrap();
+assert_eq!(&file.finish().unwrap().written()[8..12], b".FIT");
 ```
 
 The header holds the length of the messages after it, so `write` runs the source twice: once
@@ -76,7 +106,7 @@ sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, 
 ## What it writes
 
 - Messages: `file_id`, `device_info` (the creator and any sensors), `event` (timer start, stop
-  and stop-all), `record`, `lap`, `session` and `activity`.
+  and stop-all), `record`, `length`, `set`, `hrv`, `lap`, `session` and `activity`.
 - Records with any of position, altitude, heart rate, cadence, distance, speed, power and
   temperature, each set in its unit (`distance_advanced_meters`, `speed_meters_per_second`,
   `Altitude::barometric_meters`, ...).
@@ -84,6 +114,13 @@ sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, 
   distance, average speed, average and maximum heart rate, cadence and power, maximum speed,
   ascent and descent, average and maximum temperature, start and end positions and bounding
   box; and the lap and session counts.
+- Pool swims: the pool's length and unit on the session, and each length with its times,
+  stroke, stroke count, speed and stroke rate, or as idle for a rest; and, from the lengths,
+  each lap's and session's distance, length counts, first length, strokes, distance per stroke,
+  stroke (mixed if it changed), stroke rate and fastest length.
+- Strength sets, active and rest, with their times, exercise category and name, repetitions
+  and weight with the unit to show it in; the session's total repetitions.
+- Heartbeat intervals for heart rate variability, in `hrv` messages.
 - The header with its CRC, protocol 2.0, and the file CRC.
 - Normal record headers, or compressed timestamp headers for records within 31 s of the
   previous timestamp.
@@ -119,7 +156,7 @@ Each is below with the alternative and the reason, so you can tell whether yours
 - **Distance counts from the start.** The first lap counts from zero, not from the first
   record with a distance, so a late GPS fix or sensor still adds up to the last record's
   total.
-- **Nothing is recorded while the timer is paused.** A record then is refused
+- **Nothing is recorded while the timer is paused.** A record, length or set then is refused
   (`Error::Paused`), as FIT's timer stop and start leave a gap with no records. Every summary
   therefore covers running time: the average speed is the distance over the timer time, as
   the profile defines it, so a distance given after a pause should leave out what was covered
@@ -141,10 +178,46 @@ Each is below with the alternative and the reason, so you can tell whether yours
 - **A wall-clock time is a date.** `Timestamp::from_unix` and `from_system_time` refuse times
   before `Timestamp::FIRST_DATE`, which FIT readers take as seconds since the device started;
   `Timestamp::from_fit` writes such a time on purpose.
+- **A pool swim's distance is its lengths.** Each lap and session covers the pool's length for
+  each length swum, drills included, as Garmin's watches count it, so its distance cannot
+  disagree with its lengths. Its speed and stroke rate come from the lengths too, so a record
+  that gives distance, speed or cadence in a pool swim is refused (`Error::GivenByLengths`)
+  rather than letting two sources disagree.
+- **A pool swim's average speed is over its timer time**, rests included, as the profile
+  defines it. Garmin's watches give the session the speed over its stroked lengths alone,
+  without rests and drills.
+- **A rest in a pool swim is a lap of its own**: `rest` ends the lap of lengths before it, and
+  `end_rest` writes one idle length and ends its lap, as Garmin's watches and cookbook do.
+- **Length counts include idle lengths.** A lap's and a session's `num_lengths` count every
+  length in them, rests too, as the SDK's example and older watches do, and
+  `num_active_lengths` the swum ones; newer watches count none in a rest lap and leave them
+  out of the session's count.
+- **A drill length is timed but its strokes are not counted.** It carries its distance and
+  speed and no stroke count, where watches write zeros; distance per stroke leaves it out.
+- **A length or set is stamped with its end.** Its `timestamp` is when it ended; watches
+  stamp it when they wrote it, which can be minutes later.
+- **Strength sets and rests don't end laps.** Garmin's watches end a lap, or a split, with each
+  set and rest; here laps stay the caller's. Each set gives one exercise category, where
+  watches list up to three guesses.
+- **Sets belong to training and HIIT sessions.** Elsewhere a set, or a rest outside a pool
+  swim, is refused (`Error::OutOfOrder`) rather than written as a strength `set` message in a
+  run; every device file with sets we found is strength training. A session's repetitions
+  are its total cycles, which the profile reads as total reps for strength training and HIIT.
+- **A pool swim needs its pool.** `session` refuses `lap_swimming` (`Error::OutOfRange`), as
+  without the pool's length it could take no lengths; `pool_swim` starts one.
+- **Heartbeat intervals are padded, and follow the record they came after.** Each `hrv` message
+  holds five intervals, as every device file we could find does, with unused ones FIT's
+  "none"; readers that drop "none" read the same intervals as from a shorter message, and
+  one definition serves the whole file. Intervals given between two records are written before
+  the second, so a reader adding them to the time of the record before has them right, as
+  Garmin describes. They are kept while the timer is paused, as watches keep them, because
+  their running sum is their only clock.
 - **The end's bytes are kept from the start.** Every call before the end leaves room for the
-  largest end, and a new session also for the largest lap and session it ends, so near FIT's
-  4 GiB limit records are refused (`Error::TooLarge`) a few hundred bytes early rather than
-  leaving a file that can never be finished.
+  largest end: the rest it closes, the beat intervals waiting, the stop event, the largest lap
+  and session, and the activity. A new session also leaves room for the rest, lap and session
+  it ends, and a call that writes several messages is refused whole unless all of them fit.
+  Near FIT's 4 GiB limit records are refused (`Error::TooLarge`) a few hundred bytes early
+  rather than leaving a file that can never be finished.
 - **Finishing hands the file back on failure.** `OnePass::finish` returns the file inside its
   error, as `BufWriter::into_inner` does, so an activity not yet ended can be ended and
   finished again. Dropping an unfinished file leaves its header claiming no messages, so

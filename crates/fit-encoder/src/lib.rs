@@ -30,5 +30,8 @@ pub use encoder::{
     size, write, Error, FinishError, FnSink, Full, OnePass, Options, PatchSink, Sink, SliceSink,
     WriteError, Writer,
 };
-pub use messages::{Altitude, Device, Record, PRODUCT_NAME_MAX};
-pub use types::{Manufacturer, Position, Sport, SubSport, Timestamp, FIT_EPOCH_UNIX};
+pub use messages::{Altitude, Device, Exercise, Length, Pool, Record, Set, PRODUCT_NAME_MAX};
+pub use types::{
+    ExerciseCategory, Manufacturer, Position, Sport, SubSport, SwimStroke, Timestamp,
+    FIT_EPOCH_UNIX,
+};

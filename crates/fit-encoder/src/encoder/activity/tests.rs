@@ -1,6 +1,7 @@
 use super::super::{plan, write, Counter, Locals, OnePass, Options, State, WriteError, LIMIT};
 use super::*;
-use crate::messages::Altitude;
+use crate::messages::{Altitude, Exercise};
+use crate::types::ExerciseCategory;
 use crate::types::Manufacturer;
 use crate::SliceSink;
 use std::vec::Vec;
@@ -305,19 +306,78 @@ fn every_call_leaves_room_for_the_end() {
         w.record(&full(at(1), 0.0)).unwrap();
         let size = w.st.written - size;
 
-        w.st.written = LIMIT - 423 - size + 1;
+        w.st.written = LIMIT - END - size + 1;
         assert_eq!(w.record(&full(at(2), 0.0)), Err(Error::TooLarge), "one byte short");
-        assert_eq!(w.st.written, LIMIT - 423 - size + 1);
-        w.st.written = LIMIT - 423 - size;
+        assert_eq!(w.st.written, LIMIT - END - size + 1);
+        w.st.written = LIMIT - END - size;
         w.record(&full(at(2), 0.0)).unwrap();
-        assert_eq!(w.st.written, LIMIT - 423, "only the end's bytes left");
+        assert_eq!(w.st.written, LIMIT - END, "only the end's bytes left");
 
         assert_eq!(w.record(&Record::new(at(2))), Err(Error::TooLarge));
         assert_eq!(w.lap(at(2)), Err(Error::TooLarge));
         assert_eq!(w.pause(at(2)), Err(Error::TooLarge));
         assert_eq!(w.device(&watch()), Err(Error::TooLarge));
         assert_eq!(w.session(at(2), Sport::CYCLING, SubSport::GENERIC), Err(Error::TooLarge));
-        assert_eq!(w.st.written, LIMIT - 423, "nothing written");
+        assert_eq!(w.st.written, LIMIT - END, "nothing written");
+        w.end(at(2)).unwrap();
+    });
+}
+
+/// Runs `call` with one byte too few left before the end's, then with just enough, and checks
+/// it wrote nothing the first time, and `size` bytes the second.
+fn at_the_limit(
+    w: &mut Writer<'_>,
+    size: u32,
+    mut call: impl FnMut(&mut Writer<'_>) -> Result<(), Error>,
+) {
+    let act = w.st.act;
+    w.st.written = LIMIT - END - size + 1;
+    assert_eq!(call(w), Err(Error::TooLarge), "one byte short");
+    assert_eq!(w.st.written, LIMIT - END - size + 1, "nothing written");
+    assert_eq!(std::format!("{:?}", w.st.act), std::format!("{act:?}"), "nothing changed");
+    w.st.written = LIMIT - END - size;
+    call(w).unwrap();
+    assert_eq!(w.st.written, LIMIT - END);
+}
+
+#[test]
+fn lengths_rests_and_sets_leave_room_for_the_end() {
+    let free = Length::swum(SwimStroke::FREESTYLE, 15);
+    run(|w| {
+        pool_swim(w);
+        w.length(at(30), &free).unwrap();
+        // Its layout defined already.
+        at_the_limit(w, 28, |w| w.length(at(60), &free));
+        // The lap of lengths before it, with its definition.
+        at_the_limit(w, 112, |w| w.rest(at(60)));
+        // An idle length with its definition, and its lap.
+        at_the_limit(w, 52 + 90, |w| w.end_rest(at(90)));
+        w.end(at(90)).unwrap();
+    });
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::TRAINING, SubSport::STRENGTH_TRAINING).unwrap();
+        at_the_limit(w, 42, |w| w.set(at(30), &Set::new().repetitions(8)));
+        w.rest(at(30)).unwrap();
+        at_the_limit(w, 37, |w| w.end_rest(at(60)));
+        w.end(at(60)).unwrap();
+    });
+}
+
+#[test]
+fn beat_intervals_leave_room_for_the_end() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
+        w.beat_intervals_ms(&[800; 4]).unwrap();
+        // Two messages: the first with its definition.
+        at_the_limit(w, 9 + 11 + 11, |w| w.beat_intervals_ms(&[800; 7]));
+        assert_eq!(w.st.act.beat_count, 1);
+        w.beat_intervals_ms(&[800; 3]).unwrap();
+        // The beats waiting, then the record after them.
+        let record = Record::new(at(1)).heart_rate(75);
+        at_the_limit(w, 11 + 6 + 2 * 3 + 1 + 5, |w| w.record(&record));
+        assert_eq!(w.st.act.beat_count, 0);
         w.end(at(2)).unwrap();
     });
 }
@@ -327,29 +387,67 @@ fn a_new_session_leaves_room_for_the_end() {
     run(|w| {
         w.start(T, &watch()).unwrap();
         w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
-        w.st.written = LIMIT - 423 - 356 + 1;
+        w.st.written = LIMIT - END - SWITCH + 1;
         let written = w.st.written;
         assert_eq!(w.session(at(1), Sport::CYCLING, SubSport::GENERIC), Err(Error::TooLarge));
         assert_eq!(w.st.written, written);
-        w.st.written = LIMIT - 423 - 356;
+        w.st.written = LIMIT - END - SWITCH;
         w.session(at(1), Sport::CYCLING, SubSport::GENERIC).unwrap();
+        w.end(at(2)).unwrap();
+    });
+    run(|w| {
+        pool_swim(w);
+        w.rest(T).unwrap();
+        w.st.written = LIMIT - END - SWITCH + 1;
+        let written = w.st.written;
+        assert_eq!(w.session(at(1), Sport::RUNNING, SubSport::GENERIC), Err(Error::TooLarge));
+        assert_eq!((w.st.written, w.st.act.lengths), (written, 0), "not even the idle length");
+        w.st.written = LIMIT - END - SWITCH;
+        w.session(at(1), Sport::RUNNING, SubSport::GENERIC).unwrap();
         w.end(at(2)).unwrap();
     });
 }
 
+/// A record with every field a pool swim's records take.
+fn swim(t: Timestamp, metres: f64) -> Record {
+    Record::new(t)
+        .position(crate::Position::from_degrees(45.0 + metres / 1e4, -75.0).unwrap())
+        .altitude(Altitude::barometric_meters(100.0 + metres))
+        .heart_rate(140)
+        .power_watts(200)
+        .temperature_celsius(20)
+}
+
+/// The largest end: a pool swim whose last lap and session have every field, ended during a
+/// rest with beat intervals waiting, every layout to be defined again.
+fn the_largest_end(w: &mut Writer<'_>) {
+    w.start(T, &watch()).unwrap();
+    w.pool_swim(T, Pool::meters(25.0)).unwrap();
+    for s in 0..4 {
+        w.record(&swim(at(s * 30), f64::from(s) * 3.0)).unwrap();
+        let stroke = if s == 0 { SwimStroke::BACKSTROKE } else { SwimStroke::FREESTYLE };
+        w.length(at(s * 30 + 20 + s), &Length::swum(stroke, 15)).unwrap();
+    }
+    w.rest(at(120)).unwrap();
+    w.record(&swim(at(121), 0.0)).unwrap();
+    w.beat_intervals_ms(&[800, 810, 790]).unwrap();
+    // A rest's lap has no strokes; the reserve counts a lap with every field.
+    if let Some(s) = w.st.act.session.as_mut() {
+        s.lap = s.span;
+    }
+    w.st.locals = Locals::new();
+}
+
 #[test]
 fn the_largest_end_takes_exactly_the_bytes_kept_for_it() {
+    assert_eq!(END, 561);
+    assert_eq!(SWITCH, 474);
     let mut st = State::new(Options::new().utc_offset(3600), None);
     let mut w = Writer { out: &mut Counter, st: &mut st };
-    w.start(T, &watch()).unwrap();
-    w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
-    for s in 0..4 {
-        w.record(&full(at(s), f64::from(s) * 3.0)).unwrap();
-    }
-    assert_eq!(w.st.act.kept_for_end(), 423);
-    w.st.locals = Locals::new();
-    w.st.written = LIMIT - 423;
-    w.end(at(4)).unwrap();
+    the_largest_end(&mut w);
+    assert_eq!(w.st.act.kept_for_end(), END);
+    w.st.written = LIMIT - END;
+    w.end(at(130)).unwrap();
     assert_eq!(w.st.written, LIMIT);
     assert_eq!(w.st.act.kept_for_end(), 0);
 }
@@ -384,13 +482,19 @@ fn the_end_and_a_switch_write_only_what_is_kept_for_them() {
     let mut buf = [0u8; 4096];
     let mut one = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
     let mut w = one.writer();
+    // Each ends a rest, and the end has beat intervals waiting.
     w.start(T, &watch()).unwrap();
-    w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
-    w.record(&full(at(1), 3.0)).unwrap();
+    w.pool_swim(T, Pool::meters(25.0)).unwrap();
+    w.length(at(1), &Length::swum(SwimStroke::FREESTYLE, 15)).unwrap();
+    w.rest(at(1)).unwrap();
     let switch = w.st.written;
-    w.session(at(2), Sport::CYCLING, SubSport::GENERIC).unwrap();
+    w.session(at(2), Sport::TRAINING, SubSport::STRENGTH_TRAINING).unwrap();
+    let set = w.st.written;
+    w.set(at(3), &Set::new().repetitions(5)).unwrap();
+    w.rest(at(3)).unwrap();
+    w.beat_intervals_ms(&[800; 3]).unwrap();
     let end = w.st.written;
-    w.end(at(3)).unwrap();
+    w.end(at(4)).unwrap();
     let len = w.st.written;
     one.finish().unwrap();
     let messages = data_messages(&buf[14..14 + len as usize]);
@@ -398,9 +502,10 @@ fn the_end_and_a_switch_write_only_what_is_kept_for_them() {
         let range = from..to;
         messages.iter().filter(|(at, _)| range.contains(at)).map(|&(_, g)| g).collect::<Vec<_>>()
     };
-    assert_eq!(written(switch, end), [Lap::GLOBAL, Session::GLOBAL]);
-    let ended = [Event::GLOBAL, Lap::GLOBAL, Session::GLOBAL, Activity::GLOBAL];
-    assert_eq!(written(end, len), ended);
+    assert_eq!(written(switch, set), [LengthMsg::GLOBAL, Lap::GLOBAL, Session::GLOBAL]);
+    assert_eq!(written(set, end), [SetMsg::GLOBAL]);
+    let ended = [SetMsg::GLOBAL, Hrv::GLOBAL, Event::GLOBAL, Lap::GLOBAL, Session::GLOBAL];
+    assert_eq!(written(end, len), [&ended[..], &[Activity::GLOBAL]].concat());
 }
 
 #[test]
@@ -420,6 +525,17 @@ fn an_end_that_failed_leaves_the_activity_unfinished() {
     let mut buf = [0u8; 1024];
     let r = write(SliceSink::new(&mut buf), Options::new(), source);
     assert_eq!(r.map(|_| ()), Err(WriteError::Source(Error::Unfinished)));
+}
+
+#[test]
+fn the_end_needs_room_for_a_rest_and_waiting_beats() {
+    for (part, size) in [("an idle length", REST), ("beat intervals", most(Hrv::FIELDS))] {
+        let mut st = State::new(Options::new().utc_offset(3600), None);
+        let mut w = Writer { out: &mut Counter, st: &mut st };
+        the_largest_end(&mut w);
+        w.st.written = LIMIT - (END - size);
+        assert_eq!(w.end(at(130)), Err(Error::TooLarge), "kept without {part}");
+    }
 }
 
 #[test]
@@ -626,4 +742,319 @@ fn an_unfinished_file_can_be_ended_and_finished_again() {
     let mut buf = [0u8; 512];
     let one = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
     assert_eq!(one.into_sink().written().len(), 14);
+}
+
+fn pool_swim(w: &mut Writer<'_>) {
+    w.start(T, &watch()).unwrap();
+    w.pool_swim(T, Pool::meters(25.0)).unwrap();
+}
+
+#[test]
+fn lengths_belong_to_pool_swims() {
+    run(|w| {
+        let free = Length::swum(SwimStroke::FREESTYLE, 15);
+        w.start(T, &watch()).unwrap();
+        assert_eq!(w.length(at(1), &free), Err(Error::OutOfOrder));
+        assert_eq!(w.pool_swim(T, Pool::meters(0.0)), Err(Error::OutOfRange));
+        assert_eq!(w.pool_swim(T, Pool::meters(655.35)), Err(Error::OutOfRange));
+        w.session(T, Sport::SWIMMING, SubSport::OPEN_WATER).unwrap();
+        assert_eq!(w.length(at(1), &free), Err(Error::OutOfOrder), "no pool");
+        let written = w.st.written;
+        let lap_swimming = w.session(at(1), Sport::SWIMMING, SubSport::LAP_SWIMMING);
+        assert_eq!(lap_swimming, Err(Error::OutOfRange), "a pool swim needs its pool");
+        let lap_swimming = w.session(at(1), Sport::GENERIC, SubSport::LAP_SWIMMING);
+        assert_eq!(lap_swimming, Err(Error::OutOfRange));
+        assert_eq!(w.st.written, written);
+        w.pool_swim(at(1), Pool::meters(655.34)).unwrap();
+        let written = w.st.written;
+        let r = Record::new(at(2)).heart_rate(120);
+        assert_eq!(w.record(&r.distance_meters(1.0)), Err(Error::GivenByLengths));
+        assert_eq!(w.record(&r.distance_advanced_meters(1.0)), Err(Error::GivenByLengths));
+        assert_eq!(w.record(&r.speed_meters_per_second(1.0)), Err(Error::GivenByLengths));
+        assert_eq!(w.record(&r.cadence_rpm(30)), Err(Error::GivenByLengths));
+        assert_eq!(w.set(at(2), &Set::new()), Err(Error::OutOfOrder));
+        w.pause(at(2)).unwrap();
+        assert_eq!(w.length(at(3), &free), Err(Error::Paused));
+        w.resume(at(3)).unwrap();
+        w.rest(at(4)).unwrap();
+        assert_eq!(w.length(at(5), &free), Err(Error::OutOfOrder), "resting");
+        assert_eq!(w.lap(at(5)), Err(Error::OutOfOrder), "a rest is a lap of its own");
+        assert_eq!(w.rest(at(5)), Err(Error::OutOfOrder));
+        w.record(&Record::new(at(5)).heart_rate(120)).unwrap();
+        w.end_rest(at(6)).unwrap();
+        assert_eq!(w.end_rest(at(6)), Err(Error::OutOfOrder));
+        assert!(w.st.written > written);
+        w.record(&Record::new(at(7)).heart_rate(121)).unwrap();
+        w.length(at(9), &free).unwrap();
+        assert_eq!(w.st.act.distance, 65_534);
+        w.lap(at(10)).unwrap();
+        assert_eq!(w.st.act.session.unwrap().mark.0, at(10), "the next length starts here");
+    });
+}
+
+#[test]
+fn a_pool_swims_lengths_give_its_laps_and_session() {
+    run(|w| {
+        pool_swim(w);
+        w.length(at(30), &Length::swum(SwimStroke::FREESTYLE, 15)).unwrap();
+        w.length(at(58), &Length::swum(SwimStroke::FREESTYLE, 13)).unwrap();
+        let lap = w.st.act.session.unwrap().lap.seen.totals(58);
+        assert_eq!(lap.distance, Some(5000));
+        assert_eq!((lap.lengths, lap.active_lengths, lap.cycles), (Some(2), Some(2), Some(28)));
+        assert_eq!(lap.stroke_distance, Some(179), "5000 cm over 28 strokes");
+        assert_eq!(lap.swim_stroke, Some(SwimStroke::FREESTYLE));
+        // 30 and 27.86 strokes a minute; 0.833 and 0.893 m/s.
+        assert_eq!((lap.avg_cadence, lap.max_cadence), (Some(29), Some(30)));
+        assert_eq!((lap.avg_speed, lap.max_speed), (Some(862), Some(893)));
+        assert_eq!(w.st.act.session.unwrap().lap.seen.first_length, Some(0));
+
+        w.rest(at(60)).unwrap();
+        assert_eq!(w.st.laps, 1, "the lap of lengths ends where the rest starts");
+        w.end_rest(at(90)).unwrap();
+        assert_eq!((w.st.laps, w.st.act.lengths), (2, 3));
+        w.rest(at(90)).unwrap();
+        assert_eq!(w.st.laps, 2, "a lap with no lengths stays open");
+        w.end_rest(at(95)).unwrap();
+        w.length(at(125), &Length::swum(SwimStroke::BACKSTROKE, 20)).unwrap();
+        w.length(at(155), &Length::swum(SwimStroke::DRILL, 0)).unwrap();
+        let s = w.st.act.session.unwrap();
+        let lap = s.lap.seen.totals(60);
+        assert_eq!(s.lap.seen.first_length, Some(4));
+        assert_eq!((lap.lengths, lap.active_lengths, lap.cycles), (Some(2), Some(2), Some(20)));
+        assert_eq!(lap.stroke_distance, Some(125), "a drill's distance has no strokes");
+        assert_eq!(lap.swim_stroke, Some(SwimStroke::MIXED));
+        assert_eq!((lap.avg_cadence, lap.max_cadence), (Some(40), Some(40)));
+        let session = s.span.seen.totals(155);
+        assert_eq!(session.distance, Some(10_000));
+        assert_eq!((session.lengths, session.active_lengths), (Some(6), Some(4)));
+        assert_eq!((session.cycles, session.stroke_distance), (Some(48), Some(156)));
+        assert_eq!(session.swim_stroke, Some(SwimStroke::MIXED));
+    });
+}
+
+#[test]
+fn a_rest_lap_covers_no_distance() {
+    let mut seen = Seen::new(700);
+    let msg = |swum| LengthMsg {
+        span: Span { start_time: T, timestamp: T, total_elapsed_ms: 0, total_timer_ms: 0 },
+        swum,
+        avg_speed: None,
+        cadence: None,
+    };
+    seen.add_length(3, None, 700, &msg(None));
+    let t = seen.totals(10);
+    assert_eq!((t.distance, t.avg_speed, t.cycles), (Some(0), Some(0), Some(0)));
+    assert_eq!((t.lengths, t.active_lengths, t.stroke_distance), (Some(1), Some(0), None));
+    assert_eq!((t.swim_stroke, seen.first_length), (None, Some(3)));
+    let none = Seen::new(0).totals(10);
+    assert_eq!((none.cycles, none.lengths, none.active_lengths), (None, None, None));
+    let drill = Some(Length::drill());
+    seen.add_length(4, drill.map(|l| (l, 2500)), 3200, &msg(drill));
+    let t = seen.totals(10);
+    assert_eq!(
+        (t.cycles, t.stroke_distance, t.swim_stroke),
+        (Some(0), None, Some(SwimStroke::DRILL))
+    );
+}
+
+#[test]
+fn a_length_too_quick_to_time_has_no_speed_or_cadence() {
+    run(|w| {
+        pool_swim(w);
+        w.length(T, &Length::swum(SwimStroke::FREESTYLE, 4)).unwrap();
+        let lap = w.st.act.session.unwrap().lap.seen.totals(0);
+        assert_eq!((lap.max_speed, lap.avg_cadence, lap.cycles), (None, None, Some(4)));
+        // 2.5 m/s and 254 strokes a minute are the most their fields hold.
+        w.length(at(10), &Length::swum(SwimStroke::FREESTYLE, 42)).unwrap();
+        w.length(at(20), &Length::swum(SwimStroke::FREESTYLE, 43)).unwrap();
+        let lap = w.st.act.session.unwrap().lap.seen.totals(30);
+        assert_eq!((lap.max_speed, lap.avg_cadence), (Some(2500), Some(252)));
+        assert_eq!(lap.max_cadence, Some(252), "258 is past the field");
+        assert_eq!(
+            w.length(at(20), &Length::swum(SwimStroke::FREESTYLE, u16::MAX)),
+            Err(Error::OutOfRange)
+        );
+    });
+}
+
+#[test]
+fn a_rest_ends_with_the_session_or_the_activity() {
+    run(|w| {
+        pool_swim(w);
+        w.length(at(30), &Length::swum(SwimStroke::FREESTYLE, 15)).unwrap();
+        w.rest(at(30)).unwrap();
+        w.session(at(40), Sport::TRAINING, SubSport::GENERIC).unwrap();
+        assert_eq!((w.st.laps, w.st.act.lengths), (2, 2), "an idle length and its lap");
+        w.set(at(50), &Set::new()).unwrap();
+        w.rest(at(50)).unwrap();
+        w.end(at(60)).unwrap();
+        assert_eq!(w.st.act.sets, 2, "a set and a rest");
+    });
+}
+
+#[test]
+fn a_rest_needs_an_index_for_what_ends_it() {
+    run(|w| {
+        pool_swim(w);
+        w.st.act.lengths = 0x0FFE;
+        w.length(at(1), &Length::drill()).unwrap();
+        let written = w.st.written;
+        assert_eq!(w.rest(at(1)), Err(Error::IndexFull), "its idle length would have none");
+        assert_eq!(w.st.written, written);
+        w.end(at(2)).unwrap();
+    });
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::TRAINING, SubSport::STRENGTH_TRAINING).unwrap();
+        w.st.act.sets = 0x0FFF;
+        let written = w.st.written;
+        assert_eq!(w.set(at(1), &Set::new()), Err(Error::IndexFull));
+        assert_eq!(w.rest(at(1)), Err(Error::IndexFull));
+        assert_eq!(w.st.written, written);
+        w.end(at(2)).unwrap();
+    });
+}
+
+#[test]
+fn sets_count_their_repetitions() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        assert_eq!(w.set(T, &Set::new()), Err(Error::OutOfOrder));
+        w.session(T, Sport::TRAINING, SubSport::STRENGTH_TRAINING).unwrap();
+        let squat = Set::new().exercise(Exercise::new(ExerciseCategory::SQUAT).name(37));
+        w.set(at(40), &squat.repetitions(10).weight_kilograms(60.0)).unwrap();
+        w.rest(at(40)).unwrap();
+        assert_eq!(w.set(at(50), &squat), Err(Error::OutOfOrder), "resting");
+        w.lap(at(50)).unwrap();
+        assert_eq!(w.st.act.session.unwrap().mark.0, at(40), "the rest goes on");
+        w.end_rest(at(100)).unwrap();
+        assert_eq!(w.st.act.session.unwrap().mark.0, at(100));
+        w.set(at(140), &squat.repetitions(8)).unwrap();
+        w.set(at(150), &Set::new()).unwrap();
+        let written = w.st.written;
+        assert_eq!(w.set(at(150), &squat.repetitions(u16::MAX)), Err(Error::OutOfRange));
+        assert_eq!(w.set(at(150), &squat.weight_kilograms(4096.0)), Err(Error::OutOfRange));
+        let unnamed = Set::new().exercise(Exercise::new(ExerciseCategory::SQUAT).name(u16::MAX));
+        assert_eq!(w.set(at(150), &unnamed), Err(Error::OutOfRange));
+        assert_eq!(w.st.written, written);
+        w.pause(at(150)).unwrap();
+        assert_eq!(w.set(at(160), &squat), Err(Error::Paused));
+        let s = w.st.act.session.unwrap();
+        assert_eq!((s.span.seen.repetitions, s.lap.seen.repetitions), (Some(18), Some(8)));
+        assert_eq!(w.closing(at(150)).unwrap().0, lap_message(&s.lap, at(150), 150, &s));
+        assert_eq!(s.span.seen.totals(150).cycles, None, "not on a lap");
+        assert_eq!(w.st.act.sets, 4);
+    });
+}
+
+#[test]
+fn sets_and_rests_belong_to_sessions_that_take_them() {
+    let sessions = [
+        (Sport::RUNNING, SubSport::GENERIC),
+        (Sport::CYCLING, SubSport::ROAD),
+        (Sport::SWIMMING, SubSport::OPEN_WATER),
+        (Sport::GENERIC, SubSport::STRENGTH_TRAINING),
+    ];
+    for (sport, sub_sport) in sessions {
+        run(|w| {
+            w.start(T, &watch()).unwrap();
+            w.session(T, sport, sub_sport).unwrap();
+            let written = w.st.written;
+            assert_eq!(w.set(at(1), &Set::new().repetitions(5)), Err(Error::OutOfOrder));
+            assert_eq!(w.rest(at(1)), Err(Error::OutOfOrder), "{sport} {sub_sport}");
+            assert_eq!(w.end_rest(at(2)), Err(Error::OutOfOrder));
+            assert_eq!(w.st.written, written);
+            assert_eq!(w.st.act.sets, 0);
+            w.end(at(2)).unwrap();
+        });
+    }
+}
+
+#[test]
+fn repetitions_are_the_cycles_of_sessions_that_take_sets() {
+    let sessions = [
+        (Sport::TRAINING, SubSport::STRENGTH_TRAINING),
+        (Sport::TRAINING, SubSport::CARDIO_TRAINING),
+        (Sport::HIIT, SubSport::GENERIC),
+    ];
+    for (sport, sub_sport) in sessions {
+        let mut st = run(|w| {
+            w.start(T, &watch()).unwrap();
+            w.session(T, sport, sub_sport).unwrap();
+            w.set(at(1), &Set::new().repetitions(5)).unwrap();
+            w.rest(at(1)).unwrap();
+            w.end_rest(at(2)).unwrap();
+            w.set(at(3), &Set::new().repetitions(4)).unwrap();
+        });
+        let session = Writer { out: &mut Counter, st: &mut st }.closing(at(4)).map(|(_, s)| s);
+        let mut want = Totals::NONE;
+        want.cycles = Some(9);
+        let want = crate::messages::Session::new(T, at(4), 4000, 4000)
+            .sport(sport, sub_sport)
+            .laps(0, 1)
+            .totals(want);
+        assert_eq!(session, Some(want));
+    }
+}
+
+/// Bytes of a `hrv` definition and of its message.
+const HRV_DEFINITION: u32 = 9;
+const HRV_MESSAGE: u32 = 11;
+
+#[test]
+fn beats_go_five_to_a_message() {
+    run(|w| {
+        assert_eq!(w.beat_intervals_ms(&[800]), Err(Error::OutOfOrder));
+        w.start(T, &watch()).unwrap();
+        let written = w.st.written;
+        w.beat_intervals_ms(&[800, 810, 820]).unwrap();
+        assert_eq!((w.st.written, w.st.act.beat_count), (written, 3), "kept");
+        w.beat_intervals_ms(&[830, 840, 850, 860]).unwrap();
+        assert_eq!(w.st.written, written + HRV_DEFINITION + HRV_MESSAGE);
+        assert_eq!((w.st.act.beat_count, &w.st.act.beats[..2]), (2, &[850, 860][..]));
+        assert_eq!(w.beat_intervals_ms(&[700, u16::MAX]), Err(Error::OutOfRange));
+        assert_eq!(w.st.act.beat_count, 2, "none of them");
+        w.beat_intervals_ms(&[]).unwrap();
+        assert_eq!(w.st.act.beat_count, 2);
+    });
+}
+
+#[test]
+fn beats_are_written_before_the_next_record_and_at_the_end() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
+        w.beat_intervals_ms(&[800]).unwrap();
+        let written = w.st.written;
+        assert_eq!(w.record(&Record::new(at(1)).heart_rate(255)), Err(Error::OutOfRange));
+        assert_eq!((w.st.written, w.st.act.beat_count), (written, 1), "a refused record");
+        w.record(&Record::new(at(1)).heart_rate(75)).unwrap();
+        assert_eq!(w.st.act.beat_count, 0);
+        w.pause(at(2)).unwrap();
+        w.beat_intervals_ms(&[790]).unwrap();
+        assert_eq!(w.st.act.beat_count, 1, "kept while paused");
+        let written = w.st.written;
+        w.end(at(3)).unwrap();
+        assert_eq!(w.st.act.beat_count, 0);
+        assert!(w.st.written >= written + HRV_MESSAGE);
+        assert_eq!(w.beat_intervals_ms(&[800]), Err(Error::OutOfOrder));
+    });
+}
+
+#[test]
+fn beats_in_1024ths_of_a_second() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.beat_intervals_1024ths(&[1024, 512, 1, u16::MAX]).unwrap();
+        assert_eq!(&w.st.act.beats[..4], [1000, 500, 1, 63_999]);
+    });
+    let mut st = State::new(Options::new(), None);
+    let mut w = Writer { out: &mut Counter, st: &mut st };
+    assert_eq!(w.beat_intervals_1024ths(&[1024]), Err(Error::OutOfOrder));
+}
+
+#[test]
+fn quotients_round_half_up() {
+    assert_eq!((per(5, 2), per(4, 3), per(7, 0)), (Some(3), Some(1), None));
+    assert_eq!(per(u32::MAX, 1), Some(u32::MAX));
 }

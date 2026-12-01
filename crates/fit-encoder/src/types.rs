@@ -159,9 +159,12 @@ impl Manufacturer {
 /// Defines a FIT enum type as its value, with names for the values this crate knows.
 macro_rules! profile_enum {
     ($(#[$doc:meta])* $ty:ident { $($name:ident = $value:literal, $profile:literal;)* }) => {
+        profile_enum! { $(#[$doc])* $ty(u8) { $($name = $value, $profile;)* } }
+    };
+    ($(#[$doc:meta])* $ty:ident($repr:ty) { $($name:ident = $value:literal, $profile:literal;)* }) => {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub struct $ty(u8);
+        pub struct $ty($repr);
 
         #[allow(dead_code, reason = "FileType is not exported")]
         impl $ty {
@@ -170,15 +173,15 @@ macro_rules! profile_enum {
                 pub const $name: Self = Self($value);
             )*
 
-            /// Any value. 255 is FIT's "none", which the encoder refuses to write.
+            #[doc = concat!("Any value. ", stringify!($repr), "::MAX is FIT's \"none\", which the encoder refuses to write.")]
             #[must_use]
-            pub const fn new(value: u8) -> Self {
+            pub const fn new(value: $repr) -> Self {
                 Self(value)
             }
 
             /// The value.
             #[must_use]
-            pub const fn get(self) -> u8 {
+            pub const fn get(self) -> $repr {
                 self.0
             }
 
@@ -223,6 +226,7 @@ profile_enum! {
         WALKING = 11, "walking";
         ROWING = 15, "rowing";
         HIKING = 17, "hiking";
+        HIIT = 62, "hiit";
     }
 }
 
@@ -250,6 +254,79 @@ profile_enum! {
         RUN_TO_BIKE_TRANSITION = 33, "run_to_bike_transition";
         SWIM_TO_BIKE_TRANSITION = 34, "swim_to_bike_transition";
         INDOOR_RUNNING = 45, "indoor_running";
+    }
+}
+
+profile_enum! {
+    /// A swimming stroke, the FIT profile's `swim_stroke` type.
+    SwimStroke {
+        FREESTYLE = 0, "freestyle";
+        BACKSTROKE = 1, "backstroke";
+        BREASTSTROKE = 2, "breaststroke";
+        BUTTERFLY = 3, "butterfly";
+        DRILL = 4, "drill";
+        MIXED = 5, "mixed";
+        IM = 6, "im";
+    }
+}
+
+profile_enum! {
+    /// A strength exercise's category, the FIT profile's `exercise_category` type. Each has
+    /// its own list of exercise names, `bench_press_exercise_name` and so on.
+    ExerciseCategory(u16) {
+        BENCH_PRESS = 0, "bench_press";
+        CALF_RAISE = 1, "calf_raise";
+        CARDIO = 2, "cardio";
+        CARRY = 3, "carry";
+        CHOP = 4, "chop";
+        CORE = 5, "core";
+        CRUNCH = 6, "crunch";
+        CURL = 7, "curl";
+        DEADLIFT = 8, "deadlift";
+        FLYE = 9, "flye";
+        HIP_RAISE = 10, "hip_raise";
+        HIP_STABILITY = 11, "hip_stability";
+        HIP_SWING = 12, "hip_swing";
+        HYPEREXTENSION = 13, "hyperextension";
+        LATERAL_RAISE = 14, "lateral_raise";
+        LEG_CURL = 15, "leg_curl";
+        LEG_RAISE = 16, "leg_raise";
+        LUNGE = 17, "lunge";
+        OLYMPIC_LIFT = 18, "olympic_lift";
+        PLANK = 19, "plank";
+        PLYO = 20, "plyo";
+        PULL_UP = 21, "pull_up";
+        PUSH_UP = 22, "push_up";
+        ROW = 23, "row";
+        SHOULDER_PRESS = 24, "shoulder_press";
+        SHOULDER_STABILITY = 25, "shoulder_stability";
+        SHRUG = 26, "shrug";
+        SIT_UP = 27, "sit_up";
+        SQUAT = 28, "squat";
+        TOTAL_BODY = 29, "total_body";
+        TRICEPS_EXTENSION = 30, "triceps_extension";
+        WARM_UP = 31, "warm_up";
+        RUN = 32, "run";
+        BIKE = 33, "bike";
+        CARDIO_SENSORS = 34, "cardio_sensors";
+        MOVE = 35, "move";
+        POSE = 36, "pose";
+        BANDED_EXERCISES = 37, "banded_exercises";
+        BATTLE_ROPE = 38, "battle_rope";
+        ELLIPTICAL = 39, "elliptical";
+        FLOOR_CLIMB = 40, "floor_climb";
+        INDOOR_BIKE = 41, "indoor_bike";
+        INDOOR_ROW = 42, "indoor_row";
+        LADDER = 43, "ladder";
+        SANDBAG = 44, "sandbag";
+        SLED = 45, "sled";
+        SLEDGE_HAMMER = 46, "sledge_hammer";
+        STAIR_STEPPER = 47, "stair_stepper";
+        SUSPENSION = 49, "suspension";
+        TIRE = 50, "tire";
+        RUN_INDOOR = 52, "run_indoor";
+        BIKE_OUTDOOR = 53, "bike_outdoor";
+        UNKNOWN = 65534, "unknown";
     }
 }
 

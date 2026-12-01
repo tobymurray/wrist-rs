@@ -228,22 +228,31 @@ pub enum Error {
     /// A string is too long for its field. Nothing of the message was written.
     StringTooLong,
     /// A value does not fit its field, or is the value FIT reserves for "none", such as a
-    /// heart rate of 255, or a string holds a NUL. Nothing of the message was written.
+    /// heart rate of 255, or a string holds a NUL; or `lap_swimming` given to
+    /// [`Writer::session`], as [`Writer::pool_swim`] starts one. Nothing of the message was
+    /// written.
     OutOfRange,
-    /// A lap or session past the 4,095th: `message_index` has no value left for it.
+    /// A lap, session, length or set past the 4,095th, or a sensor past the 254th: its index
+    /// has no value left for it.
     IndexFull,
     /// A call the activity is not ready for: anything before [`Writer::start`] or after
-    /// [`Writer::end`], a record, lap, pause or resume before the first session, a pause while
-    /// paused, a resume while running, or an end with no session. Nothing was written.
+    /// [`Writer::end`], a record, lap, set, rest, pause or resume before the first session, a
+    /// pause while paused, a resume while running, an end with no session, a length outside a
+    /// pool swim, a set outside a training or HIIT session, a rest outside those and pool swims,
+    /// a length or set during a rest, a lap during a rest in a pool swim, a rest during a rest,
+    /// or an end of a rest outside one. Nothing was written.
     OutOfOrder,
     /// A time before one already written. Nothing was written.
     TimeWentBack,
-    /// A record while the timer is paused. Nothing was written.
+    /// A record, length or set while the timer is paused. Nothing was written.
     Paused,
     /// A total distance less than one already written. Nothing was written.
     DistanceWentBack,
     /// The source returned without [`Writer::end`], so the file has no activity.
     Unfinished,
+    /// A record's distance, speed or cadence in a pool swim, whose lengths give them. Nothing
+    /// was written.
+    GivenByLengths,
 }
 
 impl fmt::Display for Error {
@@ -257,9 +266,10 @@ impl fmt::Display for Error {
             Self::IndexFull => "no message_index left for another lap or session",
             Self::OutOfOrder => "the activity is not ready for that call",
             Self::TimeWentBack => "a time before one already written",
-            Self::Paused => "a record while the timer is paused",
+            Self::Paused => "a record, length or set while the timer is paused",
             Self::DistanceWentBack => "a total distance less than one already written",
             Self::Unfinished => "the activity was not ended",
+            Self::GivenByLengths => "a distance, speed or cadence that a pool swim's lengths give",
         })
     }
 }
@@ -694,6 +704,37 @@ enum Header {
     Compressed(u8),
 }
 
+/// How a data message would be written.
+#[derive(Clone, Copy)]
+pub(crate) struct Planned {
+    layout: Layout,
+    keep: Mask,
+    local: u8,
+    count: u8,
+    /// The definition's bytes, 0 when its layout is held already.
+    definition: u32,
+    /// The data message's bytes, with its header.
+    body: u32,
+}
+
+impl Planned {
+    /// Its bytes, with the definition it needs.
+    pub(crate) const fn size(&self) -> u32 {
+        self.definition.saturating_add(self.body)
+    }
+
+    /// Its bytes when written straight after `before`, whose definition may take its local
+    /// type.
+    pub(crate) fn after(&self, before: &Self) -> u32 {
+        if before.definition > 0 && before.local == self.local && self.definition == 0 {
+            let definition = u32::from(self.count).saturating_mul(3).saturating_add(6);
+            definition.saturating_add(self.body)
+        } else {
+            self.size()
+        }
+    }
+}
+
 const STAGE: usize = 32;
 
 /// What a file's writing has come to: its bytes, layouts and counts so far.
@@ -761,6 +802,34 @@ impl Writer<'_> {
     }
 
     pub(crate) fn raw_record(&mut self, msg: Record) -> Result<(), Error> {
+        let (layout, defs, header, compressed) = self.record_parts(&msg);
+        let t = msg.timestamp;
+        self.message(RECORD_GLOBAL, layout, defs, header, Some(t), |out| {
+            if !compressed {
+                out.u32(t.fit());
+            }
+            msg.encode(out);
+        })
+    }
+
+    /// The bytes `msg` would take as the next record.
+    pub(crate) fn record_cost(&self, msg: &Record) -> Result<u32, Error> {
+        let (layout, defs, _, compressed) = self.record_parts(msg);
+        let t = msg.timestamp;
+        let planned = self.plan(layout, defs, &|out: &mut dyn FieldOut| {
+            if !compressed {
+                out.u32(t.fit());
+            }
+            msg.encode(out);
+        })?;
+        Ok(planned.size())
+    }
+
+    /// A record's layout, fields and header, and whether its time is in the header.
+    fn record_parts(
+        &self,
+        msg: &Record,
+    ) -> (Layout, impl Iterator<Item = FieldDef> + Clone, Header, bool) {
         let t = msg.timestamp;
         let compressed = self.st.options.compressed_timestamps
             && self
@@ -778,12 +847,7 @@ impl Writer<'_> {
         } else {
             Header::Normal
         };
-        self.message(RECORD_GLOBAL, layout, defs, header, Some(t), |out| {
-            if !compressed {
-                out.u32(t.fit());
-            }
-            msg.encode(out);
-        })
+        (layout, defs, header, compressed)
     }
 
     /// Writes a `lap`, numbered after the laps before it.
@@ -813,6 +877,41 @@ impl Writer<'_> {
         })
     }
 
+    /// What `msg` would take as the next message, as the first of its layout and as one after.
+    pub(crate) fn cost<M: Message>(&self, msg: &M) -> Result<Planned, Error> {
+        let layout = Layout::Message { global: M::GLOBAL, fields: M::FIELDS, keep: Mask::ALL };
+        self.plan(layout, M::FIELDS.iter().copied(), &|out: &mut dyn FieldOut| msg.encode(out, 0))
+    }
+
+    /// How one data message would be written, refusing values it cannot hold; nothing is
+    /// written.
+    fn plan<I>(
+        &self,
+        layout: Layout,
+        table: I,
+        encode: &dyn Fn(&mut dyn FieldOut),
+    ) -> Result<Planned, Error>
+    where
+        I: Iterator<Item = FieldDef> + Clone,
+    {
+        let mut check = Fields::new(table.clone(), None);
+        encode(&mut check);
+        refusal(check.refused())?;
+        // A message leaves out the fields it has no value for, so its layout says which.
+        let keep = check.present();
+        let layout = match layout {
+            Layout::Message { global, fields, .. } => Layout::Message { global, fields, keep },
+            record @ Layout::Record { .. } => record,
+        };
+        let defs = kept(table, keep);
+        let (local, define) = self.st.locals.find(layout);
+        let count = u8::try_from(defs.clone().count()).map_err(|_| Error::TooLarge)?;
+        let definition =
+            if define { u32::from(count).saturating_mul(3).saturating_add(6) } else { 0 };
+        let body = data_len(defs).saturating_add(1);
+        Ok(Planned { layout, keep, local, count, definition, body })
+    }
+
     /// Writes one data message; nothing is written unless all of it can be.
     fn message<I>(
         &mut self,
@@ -829,28 +928,15 @@ impl Writer<'_> {
         if self.st.failed {
             return Err(Error::Sink);
         }
-        let mut check = Fields::new(table.clone(), None);
-        encode(&mut check);
-        refusal(check.refused())?;
-        // A message leaves out the fields it has no value for, so its layout says which.
-        let keep = check.present();
-        let layout = match layout {
-            Layout::Message { global, fields, .. } => Layout::Message { global, fields, keep },
-            record @ Layout::Record { .. } => record,
-        };
-        let defs = kept(table.clone(), keep);
-
-        let (local, define) = self.st.locals.find(layout);
-        let count = u8::try_from(defs.clone().count()).map_err(|_| Error::TooLarge)?;
-        let definition =
-            if define { u32::from(count).saturating_mul(3).saturating_add(6) } else { 0 };
-        self.reserve(definition.saturating_add(1).saturating_add(data_len(defs.clone())))?;
+        let planned = self.plan(layout, table.clone(), &encode)?;
+        self.reserve(planned.size())?;
+        let Planned { layout, keep, local, count, definition, .. } = planned;
         self.st.locals.hold(local, layout);
 
-        if define {
+        if definition > 0 {
             let [g0, g1] = global.to_le_bytes();
             self.put(&[0x40 | local, 0, 0, g0, g1, count]);
-            for f in defs.clone() {
+            for f in kept(table.clone(), keep) {
                 self.put(&[f.num, f.size, f.base]);
             }
         }

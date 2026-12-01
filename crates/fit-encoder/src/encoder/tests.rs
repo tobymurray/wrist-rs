@@ -196,6 +196,24 @@ fn each_record_layout_is_its_own() {
 }
 
 #[test]
+fn a_message_after_one_that_takes_its_local_type_is_defined_again() {
+    let layout = Layout::Record { fields: RecordFields(0), compressed: false };
+    let planned = |local, definition| Planned {
+        layout,
+        keep: Mask::ALL,
+        local,
+        count: 2,
+        definition,
+        body: 9,
+    };
+    let held = planned(5, 0);
+    assert_eq!(held.after(&planned(5, 15)), 12 + 9, "its type taken");
+    assert_eq!(held.after(&planned(6, 15)), 9, "another type");
+    assert_eq!(held.after(&planned(5, 0)), 9, "nothing defined");
+    assert_eq!(planned(5, 12).after(&planned(5, 15)), 12 + 9, "defined anyway");
+}
+
+#[test]
 fn a_layout_evicted_is_defined_again() {
     let mut locals = Locals::new();
     let record = |hr: bool, compressed: bool| Layout::Record {

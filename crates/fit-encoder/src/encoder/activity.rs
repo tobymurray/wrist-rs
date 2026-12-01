@@ -1,24 +1,72 @@
 //! An activity as timed calls: the encoder writes the summaries, numbers and counts.
 
-use super::{check, next_index, Error, Writer};
+use super::{check, next_index, Error, Planned, Writer};
 use crate::messages::{
-    Activity, Altitude, Device, Distance, Event, FieldDef, FileId, Lap, Message, Record, Session,
-    Totals,
+    Activity, Altitude, Device, Distance, Event, FieldDef, FileId, Hrv, Lap, Length, LengthMsg,
+    Message, Pool, Record, Session, Set, SetMsg, Span, Totals, HRV_BEATS,
 };
-use crate::types::{FileType, Position, Sport, SubSport, Timestamp};
+use crate::types::{FileType, Position, Sport, SubSport, SwimStroke, Timestamp};
 
-/// The most bytes the end writes: a stop event, a lap, a session and the activity.
-const END: u32 = most(Event::FIELDS).saturating_add(SWITCH).saturating_add(most(Activity::FIELDS));
+/// The most bytes the end writes: what ending a session writes, any beat intervals waiting, a
+/// stop event and the activity.
+const END: u32 = SWITCH
+    .saturating_add(most(Hrv::FIELDS))
+    .saturating_add(most(Event::FIELDS))
+    .saturating_add(most(Activity::FIELDS));
 
-/// The most bytes a session ending another writes: a lap and a session.
-const SWITCH: u32 = most(Lap::FIELDS).saturating_add(most(Session::FIELDS));
+/// The most bytes ending a session writes: what ends its rest, its last lap and itself.
+const SWITCH: u32 = REST.saturating_add(most(Lap::FIELDS)).saturating_add(most(Session::FIELDS));
+
+/// The most bytes ending a rest writes: an idle length, no shorter than a rest set.
+const REST: u32 = most_without(LengthMsg::FIELDS, LengthMsg::SWUM);
+const _: () = assert!(most_without(SetMsg::FIELDS, SetMsg::ACTIVE) <= REST);
 
 /// The most bytes a message of `fields` takes: its definition, its header and every field.
-#[allow(clippy::cast_lossless, reason = "u32::from is not const")]
 const fn most(fields: &[FieldDef]) -> u32 {
+    most_without(fields, &[])
+}
+
+/// [`most`], leaving out the fields numbered in `without`.
+#[allow(clippy::cast_lossless, reason = "u32::from is not const")]
+const fn most_without(fields: &[FieldDef], without: &[u8]) -> u32 {
     match fields {
         [] => 7,
-        [f, rest @ ..] => most(rest).saturating_add(3).saturating_add(f.size as u32),
+        [f, rest @ ..] if listed(f.num, without) => most_without(rest, without),
+        [f, rest @ ..] => {
+            most_without(rest, without).saturating_add(3).saturating_add(f.size as u32)
+        }
+    }
+}
+
+const fn listed(num: u8, list: &[u8]) -> bool {
+    match list {
+        [] => false,
+        [n, rest @ ..] => *n == num || listed(num, rest),
+    }
+}
+
+/// A length or set, ready to write.
+#[derive(Clone, Copy, Debug)]
+enum Piece {
+    Length { msg: LengthMsg, index: u16, distance: u32, pool: Pool },
+    Set { msg: SetMsg, index: u16 },
+}
+
+impl Piece {
+    fn cost(&self, w: &Writer<'_>) -> Result<Planned, Error> {
+        match self {
+            Self::Length { msg, .. } => w.cost(msg),
+            Self::Set { msg, .. } => w.cost(msg),
+        }
+    }
+
+    /// Adds a length to what `session` and its lap have seen.
+    fn add_to(&self, session: &mut OpenSession) {
+        if let Self::Length { msg, index, distance, pool } = *self {
+            let swum = msg.swum.map(|l| (l, pool.centimetres));
+            session.span.seen.add_length(index, swum, distance, &msg);
+            session.lap.seen.add_length(index, swum, distance, &msg);
+        }
     }
 }
 
@@ -172,6 +220,16 @@ struct Seen {
     end: Option<Position>,
     latitudes: Option<(i32, i32)>,
     longitudes: Option<Longitudes>,
+    /// Pool lengths, idle and active, the first one's index, and the strokes of those swum
+    /// with a stroke count, with the distance they covered in centimetres.
+    lengths: u16,
+    active_lengths: u16,
+    first_length: Option<u16>,
+    strokes: u32,
+    stroked_cm: u32,
+    swim_stroke: Option<SwimStroke>,
+    /// Repetitions of strength sets.
+    repetitions: Option<u32>,
 }
 
 impl Seen {
@@ -213,6 +271,43 @@ impl Seen {
         }
     }
 
+    /// A pool length with its index, the activity's distance after it, and for one swum, the
+    /// pool, its speed and cadence.
+    fn add_length(
+        &mut self,
+        index: u16,
+        swum: Option<(Length, u16)>,
+        distance: u32,
+        msg: &LengthMsg,
+    ) {
+        self.lengths = self.lengths.saturating_add(1);
+        self.first_length.get_or_insert(index);
+        self.distance = Some(distance);
+        let Some((length, pool_cm)) = swum else { return };
+        self.active_lengths = self.active_lengths.saturating_add(1);
+        let stroke = length.stroke;
+        self.swim_stroke = Some(match self.swim_stroke {
+            Some(s) if s != stroke => SwimStroke::MIXED,
+            _ => stroke,
+        });
+        if let Some(n) = length.strokes {
+            self.strokes = self.strokes.saturating_add(u32::from(n));
+            self.stroked_cm = self.stroked_cm.saturating_add(u32::from(pool_cm));
+        }
+        if let Some(v) = msg.cadence {
+            self.cadence.add(u32::from(v));
+        }
+        if let Some(v) = msg.avg_speed {
+            self.max_speed = Some(self.max_speed.map_or(v, |m| m.max(v)));
+        }
+    }
+
+    fn add_repetitions(&mut self, set: &Set) {
+        if let Some(n) = set.repetitions {
+            self.repetitions = Some(self.repetitions.unwrap_or(0).saturating_add(u32::from(n)));
+        }
+    }
+
     /// The totals over `timer` seconds, with a value its field cannot hold left as none.
     fn totals(&self, timer: u32) -> Totals {
         let distance = self.distance.map(|last| last.saturating_sub(self.distance_base));
@@ -229,6 +324,7 @@ impl Seen {
         let since = |base: u32, fifths: u32| {
             metres(base.saturating_add(fifths))?.checked_sub(metres(base)?)
         };
+        let swam = self.lengths > 0;
         let (avg_cadence, max_cadence) = self.cadence.summary_u8();
         let (avg_power, max_power) = self.power.summary_u16();
         let corners = self.latitudes.zip(self.longitudes).map(|((south, north), longs)| {
@@ -251,6 +347,13 @@ impl Seen {
             descent: self.climbed.then(|| since(self.climb_base.1, self.descent)).flatten(),
             avg_temperature: self.temperature.average(),
             max_temperature: self.temperature.max,
+            cycles: swam.then_some(self.strokes),
+            lengths: swam.then_some(self.lengths),
+            active_lengths: swam.then_some(self.active_lengths),
+            stroke_distance: per(self.stroked_cm, self.strokes)
+                .and_then(|cm| u16::try_from(cm).ok())
+                .filter(|&cm| cm != u16::MAX),
+            swim_stroke: self.swim_stroke,
         }
     }
 }
@@ -275,8 +378,21 @@ struct OpenSession {
     span: Open,
     sport: Sport,
     sub_sport: SubSport,
+    pool: Option<Pool>,
     first_lap: u16,
     lap: Open,
+    /// Where the next length or set starts, with the timer's seconds there, and whether a
+    /// rest started there.
+    mark: (Timestamp, u32),
+    resting: bool,
+}
+
+impl OpenSession {
+    /// Whether it takes strength sets and rests between them: training, of any sub-sport, and
+    /// HIIT.
+    fn takes_sets(&self) -> bool {
+        self.sport == Sport::TRAINING || self.sport == Sport::HIIT
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,6 +420,11 @@ pub(super) struct Act {
     distance: u32,
     micrometres: u64,
     climb: Option<Climb>,
+    lengths: u16,
+    sets: u16,
+    /// Beat intervals not yet written, in milliseconds.
+    beats: [u16; HRV_BEATS],
+    beat_count: usize,
 }
 
 impl Act {
@@ -320,6 +441,10 @@ impl Act {
             distance: 0,
             micrometres: 0,
             climb: None,
+            lengths: 0,
+            sets: 0,
+            beats: [0; HRV_BEATS],
+            beat_count: 0,
         }
     }
 
@@ -384,6 +509,12 @@ impl Act {
     }
 }
 
+/// `n` over `d`, rounded half up; `None` over nothing.
+fn per(n: u32, d: u32) -> Option<u32> {
+    let q = u64::from(n).saturating_add(u64::from(d / 2)).checked_div(u64::from(d))?;
+    u32::try_from(q).ok()
+}
+
 /// Seconds as FIT's milliseconds; too many is out of range.
 fn ms(seconds: u32) -> u32 {
     seconds.saturating_mul(1000)
@@ -395,6 +526,9 @@ fn lap_message(lap: &Open, end: Timestamp, timer: u32, session: &OpenSession) ->
     let mut msg = Lap::new(lap.start, end, ms(elapsed), ms(timer))
         .sport(session.sport, session.sub_sport)
         .totals(lap.seen.totals(timer));
+    if let Some(i) = lap.seen.first_length {
+        msg = msg.first_length(i);
+    }
     if let (Some(avg), Some(max)) = lap.seen.heart_rate.summary_u8() {
         msg = msg.heart_rate(avg, max);
     }
@@ -445,19 +579,46 @@ impl Writer<'_> {
     }
 
     /// Starts a session of `sport` at `t`, ending the one before it there: the next leg of a
-    /// multisport activity, or a transition between legs.
+    /// multisport activity, or a transition between legs. A pool swim starts with
+    /// [`Writer::pool_swim`], which knows the pool's length.
     ///
     /// # Errors
     ///
-    /// See [`Error`].
+    /// [`Error::OutOfRange`] for `lap_swimming`; see [`Error`].
     pub fn session(
         &mut self,
         t: Timestamp,
         sport: Sport,
         sub_sport: SubSport,
     ) -> Result<(), Error> {
+        self.open_session(t, sport, sub_sport, None)
+    }
+
+    /// Starts a pool swim at `t` in `pool`, as [`Writer::session`] starts any other: its
+    /// distance is the pool's length for each length swum, from [`Writer::length`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfRange`] for a pool of no length; see [`Error`].
+    pub fn pool_swim(&mut self, t: Timestamp, pool: Pool) -> Result<(), Error> {
+        if pool.centimetres == 0 || pool.centimetres == u16::MAX {
+            return Err(Error::OutOfRange);
+        }
+        self.open_session(t, Sport::SWIMMING, SubSport::LAP_SWIMMING, Some(pool))
+    }
+
+    fn open_session(
+        &mut self,
+        t: Timestamp,
+        sport: Sport,
+        sub_sport: SubSport,
+        pool: Option<Pool>,
+    ) -> Result<(), Error> {
         self.st.act.started(t)?;
         if sport.get() == u8::MAX || sub_sport.get() == u8::MAX {
+            return Err(Error::OutOfRange);
+        }
+        if pool.is_none() && sub_sport == SubSport::LAP_SWIMMING {
             return Err(Error::OutOfRange);
         }
         let first = self.st.act.session.is_none();
@@ -470,6 +631,9 @@ impl Writer<'_> {
             (act.since, act.running) = (t, true);
         } else {
             self.room(SWITCH)?;
+            if let Some(piece) = self.rest_piece(t)? {
+                self.put_piece(t, piece)?;
+            }
             self.close_session(t)?;
         }
         let (timer, distance) = (self.st.act.timer_at(t), self.st.act.distance);
@@ -477,8 +641,11 @@ impl Writer<'_> {
             span: Open::new(t, timer, distance),
             sport,
             sub_sport,
+            pool,
             first_lap: self.st.laps,
             lap: Open::new(t, timer, distance),
+            mark: (t, timer),
+            resting: false,
         });
         self.st.act.now = t;
         Ok(())
@@ -494,11 +661,14 @@ impl Writer<'_> {
     pub fn record(&mut self, record: &Record) -> Result<(), Error> {
         let t = record.timestamp;
         self.st.act.started(t)?;
-        if self.st.act.session.is_none() {
-            return Err(Error::OutOfOrder);
-        }
+        let Some(session) = self.st.act.session else { return Err(Error::OutOfOrder) };
         if !self.st.act.running {
             return Err(Error::Paused);
+        }
+        let from_lengths =
+            record.distance_input.is_some() || record.speed.is_some() || record.cadence.is_some();
+        if session.pool.is_some() && from_lengths {
+            return Err(Error::GivenByLengths);
         }
         let mut record = *record;
         let distance = match record.distance_input {
@@ -507,6 +677,10 @@ impl Writer<'_> {
         };
         record.distance = distance.map(|(cm, _)| cm);
         self.endable(t, self.st.laps, self.st.sessions)?;
+        let size = self.record_cost(&record)?;
+        self.room(self.beats_cost()?.saturating_add(size))?;
+        // Beats follow the record before them, which readers count their times from.
+        self.write_beats()?;
         self.raw_record(record)?;
         let act = &mut self.st.act;
         act.now = t;
@@ -525,12 +699,20 @@ impl Writer<'_> {
     ///
     /// # Errors
     ///
-    /// [`Error::OutOfOrder`] outside a session; see [`Error`].
+    /// [`Error::OutOfOrder`] outside a session or during a rest in a pool swim; see [`Error`].
     pub fn lap(&mut self, t: Timestamp) -> Result<(), Error> {
         self.st.act.started(t)?;
         let Some(session) = self.st.act.session else { return Err(Error::OutOfOrder) };
+        if session.resting && session.pool.is_some() {
+            return Err(Error::OutOfOrder);
+        }
+        self.end_lap(t, &session)
+    }
+
+    /// Ends the open session's current lap at `t` and starts the next there.
+    fn end_lap(&mut self, t: Timestamp, session: &OpenSession) -> Result<(), Error> {
         let timer = self.st.act.timer_at(t);
-        let lap = lap_message(&session.lap, t, timer, &session);
+        let lap = lap_message(&session.lap, t, timer, session);
         check(&lap)?;
         self.endable(t, self.st.laps.saturating_add(1), self.st.sessions)?;
         self.raw_lap(&lap)?;
@@ -539,6 +721,9 @@ impl Writer<'_> {
         if let Some(s) = act.session.as_mut() {
             s.lap = Open::new(t, timer, act.distance);
             s.lap.seen.climb_base = (s.span.seen.ascent, s.span.seen.descent);
+            if !s.resting {
+                s.mark = (t, timer);
+            }
         }
         Ok(())
     }
@@ -579,6 +764,276 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Ends a length of the pool at `t`, swum since the last length, rest or lap ended, or the
+    /// pool swim started.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfOrder`] outside a pool swim or during a rest, [`Error::Paused`] while the
+    /// timer is paused, [`Error::IndexFull`] after 4,095 lengths; see [`Error`].
+    pub fn length(&mut self, t: Timestamp, length: &Length) -> Result<(), Error> {
+        self.st.act.started(t)?;
+        let Some(session) = self.st.act.session else { return Err(Error::OutOfOrder) };
+        if session.pool.is_none() || session.resting {
+            return Err(Error::OutOfOrder);
+        }
+        if !self.st.act.running {
+            return Err(Error::Paused);
+        }
+        let piece = self.length_at(t, &session, Some(*length))?;
+        self.put_piece(t, piece)
+    }
+
+    /// Writes a strength set that ends at `t`, done since the last set, rest or lap ended, or
+    /// the session started.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfOrder`] outside a training or HIIT session or during a rest,
+    /// [`Error::Paused`] while the timer is paused, [`Error::IndexFull`] after 4,095 sets; see
+    /// [`Error`].
+    pub fn set(&mut self, t: Timestamp, set: &Set) -> Result<(), Error> {
+        self.st.act.started(t)?;
+        let Some(session) = self.st.act.session else { return Err(Error::OutOfOrder) };
+        if !session.takes_sets() || session.resting {
+            return Err(Error::OutOfOrder);
+        }
+        if !self.st.act.running {
+            return Err(Error::Paused);
+        }
+        let piece = self.set_at(t, &session, Some(*set))?;
+        self.put_piece(t, piece)
+    }
+
+    /// Starts a rest at `t`, which [`Writer::end_rest`] ends. In a pool swim the lap of lengths
+    /// before it ends here, and the rest is an idle length in a lap of its own; in a training
+    /// or HIIT session it is a rest between strength sets.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfOrder`] outside a pool swim or a training or HIIT session, or during a
+    /// rest; see [`Error`].
+    pub fn rest(&mut self, t: Timestamp) -> Result<(), Error> {
+        self.st.act.started(t)?;
+        let Some(session) = self.st.act.session else { return Err(Error::OutOfOrder) };
+        if session.resting || (session.pool.is_none() && !session.takes_sets()) {
+            return Err(Error::OutOfOrder);
+        }
+        // Whatever ends the rest writes a length or set, which must have an index left.
+        next_index(if session.pool.is_some() { self.st.act.lengths } else { self.st.act.sets })?;
+        if session.pool.is_some() && session.lap.seen.lengths > 0 {
+            self.end_lap(t, &session)?;
+        } else {
+            self.endable(t, self.st.laps, self.st.sessions)?;
+        }
+        let act = &mut self.st.act;
+        let timer = act.timer_at(t);
+        act.now = t;
+        if let Some(s) = act.session.as_mut() {
+            (s.mark, s.resting) = ((t, timer), true);
+        }
+        Ok(())
+    }
+
+    /// Ends the rest at `t`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfOrder`] outside a rest, [`Error::IndexFull`] after 4,095 lengths or sets;
+    /// see [`Error`].
+    pub fn end_rest(&mut self, t: Timestamp) -> Result<(), Error> {
+        self.st.act.started(t)?;
+        let Some(session) = self.st.act.session.filter(|s| s.resting) else {
+            return Err(Error::OutOfOrder);
+        };
+        if session.pool.is_none() {
+            let piece = self.set_at(t, &session, None)?;
+            return self.put_piece(t, piece);
+        }
+        let piece = self.length_at(t, &session, None)?;
+        self.endable(t, self.st.laps.saturating_add(1), self.st.sessions)?;
+        let mut after = session;
+        piece.add_to(&mut after);
+        let lap = lap_message(&after.lap, t, self.st.act.timer_at(t), &after);
+        check(&lap)?;
+        let (length, lap) = (piece.cost(self)?, self.cost(&lap)?);
+        self.room(length.size().saturating_add(lap.after(&length)))?;
+        self.put_piece(t, piece)?;
+        let session = self.st.act.session.ok_or(Error::OutOfOrder)?;
+        self.end_lap(t, &session)
+    }
+
+    /// Adds the intervals between heartbeats, in milliseconds, as they arrive; a beat's
+    /// interval ends it. They are written five to a `hrv` message, and before the next record,
+    /// so each follows the record it came after; they are kept while the timer is paused, as
+    /// their sum is their only clock.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfOrder`] outside the activity, [`Error::OutOfRange`] for 65,535; see
+    /// [`Error`].
+    pub fn beat_intervals_ms(&mut self, intervals: &[u16]) -> Result<(), Error> {
+        self.st.act.started(self.st.act.now)?;
+        if intervals.contains(&u16::MAX) {
+            return Err(Error::OutOfRange);
+        }
+        self.beats(intervals.iter().copied())
+    }
+
+    /// [`Writer::beat_intervals_ms`], from intervals in 1/1024 s, as a Bluetooth heart rate
+    /// sensor gives them; each is rounded to the millisecond.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfOrder`] outside the activity; see [`Error`].
+    pub fn beat_intervals_1024ths(&mut self, intervals: &[u16]) -> Result<(), Error> {
+        self.st.act.started(self.st.act.now)?;
+        self.beats(intervals.iter().map(|&n| {
+            let ms = per(u32::from(n).saturating_mul(1000), 1024);
+            ms.and_then(|ms| u16::try_from(ms).ok()).unwrap_or(u16::MAX)
+        }))
+    }
+
+    /// Keeps `intervals`, writing each five as they fill; nothing is kept unless every message
+    /// they fill can be written.
+    fn beats(&mut self, intervals: impl Iterator<Item = u16> + Clone) -> Result<(), Error> {
+        let count = self.st.act.beat_count.saturating_add(intervals.clone().count());
+        if let Some(more) = (count / HRV_BEATS).checked_sub(1) {
+            let first = self.cost(&Hrv(&[0; HRV_BEATS]))?;
+            let more = u32::try_from(more).unwrap_or(u32::MAX).saturating_mul(first.body);
+            self.room(first.size().saturating_add(more))?;
+        }
+        for ms in intervals {
+            let act = &mut self.st.act;
+            if let Some(slot) = act.beats.get_mut(act.beat_count) {
+                *slot = ms;
+                act.beat_count = act.beat_count.saturating_add(1);
+            }
+            if act.beat_count == HRV_BEATS {
+                self.write_beats()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The bytes the beat intervals not yet written take.
+    fn beats_cost(&self) -> Result<u32, Error> {
+        let act = &self.st.act;
+        match act.beats.get(..act.beat_count).filter(|b| !b.is_empty()) {
+            Some(beats) => Ok(self.cost(&Hrv(beats))?.size()),
+            None => Ok(0),
+        }
+    }
+
+    /// Writes the beat intervals not yet written.
+    fn write_beats(&mut self) -> Result<(), Error> {
+        let act = self.st.act;
+        let Some(beats) = act.beats.get(..act.beat_count).filter(|b| !b.is_empty()) else {
+            return Ok(());
+        };
+        self.fixed(&Hrv(beats), 0)?;
+        self.st.act.beat_count = 0;
+        Ok(())
+    }
+
+    /// What ends the open session's rest at `t`, if it has one: an idle length or a rest set.
+    fn rest_piece(&self, t: Timestamp) -> Result<Option<Piece>, Error> {
+        let Some(session) = self.st.act.session.filter(|s| s.resting) else { return Ok(None) };
+        let piece = if session.pool.is_some() {
+            self.length_at(t, &session, None)?
+        } else {
+            self.set_at(t, &session, None)?
+        };
+        Ok(Some(piece))
+    }
+
+    /// A length ending at `t`, swum or, without one, idle.
+    fn length_at(
+        &self,
+        t: Timestamp,
+        session: &OpenSession,
+        swum: Option<Length>,
+    ) -> Result<Piece, Error> {
+        let pool = session.pool.ok_or(Error::OutOfOrder)?;
+        let index = next_index(self.st.act.lengths)?;
+        let (start, since) = session.mark;
+        let seconds = self.st.act.timer_at(t).saturating_sub(since);
+        let cm = u32::from(pool.centimetres);
+        let msg = LengthMsg {
+            span: Span {
+                start_time: start,
+                timestamp: t,
+                total_elapsed_ms: ms(t.fit().saturating_sub(start.fit())),
+                total_timer_ms: ms(seconds),
+            },
+            swum,
+            avg_speed: swum
+                .and_then(|_| per(cm.saturating_mul(10), seconds))
+                .and_then(|v| u16::try_from(v).ok())
+                .filter(|&v| v != u16::MAX),
+            cadence: swum
+                .and_then(|l| per(u32::from(l.strokes?).saturating_mul(60), seconds))
+                .and_then(|v| u8::try_from(v).ok())
+                .filter(|&v| v != u8::MAX),
+        };
+        check(&msg)?;
+        let distance = match swum {
+            Some(_) => self.st.act.distance.checked_add(cm).filter(|&d| d != u32::MAX),
+            None => Some(self.st.act.distance),
+        };
+        let distance = distance.ok_or(Error::OutOfRange)?;
+        self.endable(t, self.st.laps, self.st.sessions)?;
+        Ok(Piece::Length { msg, index, distance, pool })
+    }
+
+    /// A set ending at `t`, or without one, a rest.
+    fn set_at(
+        &self,
+        t: Timestamp,
+        session: &OpenSession,
+        set: Option<Set>,
+    ) -> Result<Piece, Error> {
+        let index = next_index(self.st.act.sets)?;
+        let (start, since) = session.mark;
+        let msg = SetMsg {
+            start_time: start,
+            timestamp: t,
+            duration_ms: ms(self.st.act.timer_at(t).saturating_sub(since)),
+            set,
+        };
+        check(&msg)?;
+        self.endable(t, self.st.laps, self.st.sessions)?;
+        Ok(Piece::Set { msg, index })
+    }
+
+    /// Writes a length or set ending at `t`, which ends any rest.
+    fn put_piece(&mut self, t: Timestamp, piece: Piece) -> Result<(), Error> {
+        let timer = self.st.act.timer_at(t);
+        match piece {
+            Piece::Length { msg, index, distance, .. } => {
+                self.fixed(&msg, index)?;
+                let act = &mut self.st.act;
+                (act.lengths, act.now, act.distance) = (index.saturating_add(1), t, distance);
+                if let Some(s) = act.session.as_mut() {
+                    piece.add_to(s);
+                }
+            }
+            Piece::Set { msg, index } => {
+                self.fixed(&msg, index)?;
+                let act = &mut self.st.act;
+                (act.sets, act.now) = (index.saturating_add(1), t);
+                if let (Some(s), Some(set)) = (act.session.as_mut(), &msg.set) {
+                    s.span.seen.add_repetitions(set);
+                    s.lap.seen.add_repetitions(set);
+                }
+            }
+        }
+        if let Some(s) = self.st.act.session.as_mut() {
+            (s.mark, s.resting) = ((t, timer), false);
+        }
+        Ok(())
+    }
+
     /// Ends the activity at `t`: the timer stops, and the last lap, the last session and the
     /// activity are written.
     ///
@@ -591,9 +1046,14 @@ impl Writer<'_> {
             return Err(Error::OutOfOrder);
         }
         self.endable(t, self.st.laps, self.st.sessions)?;
+        let rest = self.rest_piece(t)?;
         let timer = self.st.act.timer_at(t);
         let activity = self.activity(t);
         self.st.act.phase = Phase::Ending;
+        if let Some(piece) = rest {
+            self.put_piece(t, piece)?;
+        }
+        self.write_beats()?;
         self.raw_event(Event::timer_stop_all(t))?;
         self.close_session(t)?;
         self.raw_activity(&activity)?;
@@ -611,10 +1071,17 @@ impl Writer<'_> {
         let elapsed = t.fit().saturating_sub(s.span.start.fit());
         let laps = self.st.laps.saturating_add(1).saturating_sub(s.first_lap);
         let running = timer.saturating_sub(s.span.timer);
+        let mut totals = s.span.seen.totals(running);
+        if s.takes_sets() {
+            totals.cycles = s.span.seen.repetitions;
+        }
         let mut session = Session::new(s.span.start, t, ms(elapsed), ms(running))
             .sport(s.sport, s.sub_sport)
             .laps(s.first_lap, laps)
-            .totals(s.span.seen.totals(running));
+            .totals(totals);
+        if let Some(pool) = s.pool {
+            session = session.pool(pool);
+        }
         if let (Some(avg), Some(max)) = s.span.seen.heart_rate.summary_u8() {
             session = session.heart_rate(avg, max);
         }
