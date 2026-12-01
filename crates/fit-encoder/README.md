@@ -6,8 +6,9 @@ path, and no seeking: the header goes out first, the CRC last, so a file can be 
 serial port, a radio link or append-only flash.
 
 The header holds the length of the messages after it, so a file is written twice: once to a
-sizer, which only counts, then to the real sink. Every message has a fixed layout, so the
-counting pass needs the same messages, not the same values.
+sizer, which only counts, then to the real sink. Every message has a fixed layout, so with
+normal headers the counting pass needs the same messages, not the same values; with compressed
+timestamps it needs the same timestamps too, since a record's size depends on the gap before it.
 
 ```rust
 use fit_encoder::*;
@@ -74,9 +75,12 @@ independent implementation, written from Garmin's public documentation:
 - [Working with Date Time Values](https://developer.garmin.com/fit/cookbook/datetime/): the
   FIT epoch.
 
-The few message and field numbers it needs are written by hand. It contains no part of the FIT
-SDK: no code, no profile spreadsheet, nothing generated from either, and no example files. It is
-not affiliated with or endorsed by Garmin. Files it writes carry the manufacturer ID you give;
+Those pages give the file layout but only a few message and field numbers; the protocol page
+leaves the rest to the SDK's profile. The few dozen numbers this crate needs are written by hand,
+as interoperability facts that every FIT decoder shares, and its tests check each one by name
+against two independent open-source decoders. It contains no part of the FIT SDK: no code, no
+profile spreadsheet, nothing generated from either, and no example files. It is not affiliated
+with or endorsed by Garmin. Files it writes carry the manufacturer ID you give;
 `Manufacturer::DEVELOPMENT` (255) is the one Garmin's documentation uses for devices without an
 assigned ID.
 

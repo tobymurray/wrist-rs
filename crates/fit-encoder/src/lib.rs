@@ -8,10 +8,12 @@
 //! The [`Encoder`] writes forward only: the header first, then each message, then the CRC. The
 //! header holds the length of what follows, so a file is written twice: once to
 //! [`Encoder::sizer`] for its length, then to the real [`Sink`]. Every message has a fixed
-//! layout, so the first pass needs only the same messages.
+//! layout, so the first pass needs the same messages, and with compressed timestamps the same
+//! timestamps.
 //!
-//! This is an independent implementation from Garmin's public FIT protocol documentation. It is
-//! not affiliated with or endorsed by Garmin; FIT and the FIT protocol are Garmin's.
+//! This is an independent implementation from Garmin's public FIT protocol documentation and
+//! the message and field numbers that FIT decoders share; it contains nothing from the FIT SDK.
+//! It is not affiliated with or endorsed by Garmin; FIT and the FIT protocol are Garmin's.
 
 #![no_std]
 #![cfg_attr(

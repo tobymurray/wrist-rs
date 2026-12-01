@@ -409,6 +409,8 @@ pub(crate) fn record_fields(layout: RecordFields) -> impl Iterator<Item = FieldD
 
 /// One moment's samples.
 ///
+/// A record needs a value besides its timestamp; the encoder does not check that one is set.
+///
 /// ```
 /// use fit_encoder::{Record, Timestamp};
 ///
@@ -710,10 +712,8 @@ impl Activity {
 
     fn local_timestamp(&self) -> u32 {
         let Some(offset) = self.utc_offset else { return INVALID_U32 };
-        match self.timestamp.fit().checked_add_signed(offset) {
-            Some(t) if t != INVALID_U32 => t,
-            _ => INVALID_U32,
-        }
+        // Out of range is invalid; so is u32::MAX itself.
+        self.timestamp.fit().checked_add_signed(offset).unwrap_or(INVALID_U32)
     }
 }
 
@@ -897,6 +897,7 @@ mod tests {
                 .collect::<std::vec::Vec<_>>(),
             [field(3, 1, base::UINT8)]
         );
+        assert_eq!(RecordFields::HEART_RATE | RecordFields::HEART_RATE, RecordFields::HEART_RATE);
         assert!(!RecordFields::NONE.contains(RecordFields::HEART_RATE));
         assert!(RecordFields::HEART_RATE.contains(RecordFields::NONE));
     }
@@ -919,7 +920,7 @@ mod tests {
             Session::FIELDS,
             Activity::FIELDS,
         ] {
-            assert!(1 + data_len(table) <= MAX_DATA);
+            assert!(data_len(table) < MAX_DATA);
             assert!(6 + 3 * table.len() <= MAX_DATA);
         }
     }

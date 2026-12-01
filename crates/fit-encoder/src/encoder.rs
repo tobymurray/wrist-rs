@@ -129,7 +129,11 @@ impl Sink for Sizer {
     }
 }
 
-/// Why an encoder failed. After any error the file is incomplete: start again.
+/// Why an encoder failed.
+///
+/// After [`Error::Sink`] the file is incomplete, and every later write that passes its other
+/// checks returns [`Error::Poisoned`]: start again. After the other errors the encoder can go
+/// on; [`Error::Overflow`] may have written the message's definition, which is harmless.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error<E> {
@@ -152,6 +156,10 @@ pub enum Error<E> {
     FieldNotInLayout,
     /// A string is longer than its field.
     StringTooLong,
+    /// A 65,536th lap or session: `message_index` has no value left for it.
+    IndexFull,
+    /// The sink failed earlier, perhaps partway through a message.
+    Poisoned,
 }
 
 impl<E: fmt::Debug> fmt::Display for Error<E> {
@@ -166,6 +174,8 @@ impl<E: fmt::Debug> fmt::Display for Error<E> {
             }
             Self::FieldNotInLayout => f.write_str("record field not in the encoder's layout"),
             Self::StringTooLong => f.write_str("string longer than its field"),
+            Self::IndexFull => f.write_str("no message_index left for another lap or session"),
+            Self::Poisoned => f.write_str("the sink failed earlier; the file is incomplete"),
         }
     }
 }
@@ -232,8 +242,8 @@ impl Default for Options {
 /// The header comes first and holds the length of the messages, so that length must be known
 /// before the first byte: write the same messages to [`Encoder::sizer`] first, then to
 /// [`Encoder::new`] with its [`Encoder::data_size`]. Messages are fixed-size, so the sizer
-/// needs only the same messages, not the same values (compressed records excepted: their size
-/// depends on the gaps between timestamps).
+/// needs the same messages, not the same values; with compressed timestamps it needs the same
+/// timestamps too, since a record's size depends on the gap before it.
 ///
 /// ```
 /// use fit_encoder::*;
@@ -277,6 +287,7 @@ pub struct Encoder<S> {
     last_timestamp: Option<Timestamp>,
     laps: u16,
     sessions: u16,
+    poisoned: bool,
 }
 
 impl Encoder<Sizer> {
@@ -323,6 +334,7 @@ impl<S: Sink> Encoder<S> {
             last_timestamp: None,
             laps: 0,
             sessions: 0,
+            poisoned: false,
         }
     }
 
@@ -337,7 +349,7 @@ impl<S: Sink> Encoder<S> {
     /// # Errors
     ///
     /// [`Error::SizeMismatch`] if fewer bytes of messages were written than the header
-    /// declared (no CRC is written), or [`Error::Sink`].
+    /// declared (no CRC is written; always so after a sink error), or [`Error::Sink`].
     pub fn finish(mut self) -> Result<S, Error<S::Error>> {
         if let Some(declared) = self.declared {
             if self.written != declared {
@@ -353,7 +365,7 @@ impl<S: Sink> Encoder<S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Sink`] or [`Error::Overflow`].
+    /// [`Error::Sink`], [`Error::Overflow`] or [`Error::Poisoned`].
     pub fn file_id(&mut self, msg: &FileId) -> Result<(), Error<S::Error>> {
         self.fixed(msg, 0)
     }
@@ -362,8 +374,8 @@ impl<S: Sink> Encoder<S> {
     ///
     /// # Errors
     ///
-    /// [`Error::StringTooLong`] for a long product name, [`Error::Sink`] or
-    /// [`Error::Overflow`].
+    /// [`Error::StringTooLong`] for a long product name, [`Error::Sink`], [`Error::Overflow`] or
+    /// [`Error::Poisoned`].
     pub fn device_info(&mut self, msg: &DeviceInfo<'_>) -> Result<(), Error<S::Error>> {
         self.fixed(msg, 0)
     }
@@ -372,7 +384,7 @@ impl<S: Sink> Encoder<S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Sink`] or [`Error::Overflow`].
+    /// [`Error::Sink`], [`Error::Overflow`] or [`Error::Poisoned`].
     pub fn event(&mut self, msg: &Event) -> Result<(), Error<S::Error>> {
         self.fixed(msg, 0)
     }
@@ -381,9 +393,9 @@ impl<S: Sink> Encoder<S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Sink`] or [`Error::Overflow`].
+    /// [`Error::IndexFull`] after 65,535 laps, [`Error::Sink`], [`Error::Overflow`] or [`Error::Poisoned`].
     pub fn lap(&mut self, msg: &Lap) -> Result<(), Error<S::Error>> {
-        self.fixed(msg, self.laps)?;
+        self.fixed(msg, Self::index(self.laps)?)?;
         self.laps = self.laps.wrapping_add(1);
         Ok(())
     }
@@ -392,18 +404,27 @@ impl<S: Sink> Encoder<S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Sink`] or [`Error::Overflow`].
+    /// [`Error::IndexFull`] after 65,535 sessions, [`Error::Sink`], [`Error::Overflow`] or [`Error::Poisoned`].
     pub fn session(&mut self, msg: &Session) -> Result<(), Error<S::Error>> {
-        self.fixed(msg, self.sessions)?;
+        self.fixed(msg, Self::index(self.sessions)?)?;
         self.sessions = self.sessions.wrapping_add(1);
         Ok(())
+    }
+
+    /// The `message_index` after `count` messages, unless it would be 0xFFFF, the invalid value.
+    fn index(count: u16) -> Result<u16, Error<S::Error>> {
+        if count == u16::MAX {
+            Err(Error::IndexFull)
+        } else {
+            Ok(count)
+        }
     }
 
     /// Writes the `activity`.
     ///
     /// # Errors
     ///
-    /// [`Error::Sink`] or [`Error::Overflow`].
+    /// [`Error::Sink`], [`Error::Overflow`] or [`Error::Poisoned`].
     pub fn activity(&mut self, msg: &Activity) -> Result<(), Error<S::Error>> {
         self.fixed(msg, 0)
     }
@@ -413,7 +434,7 @@ impl<S: Sink> Encoder<S> {
     /// # Errors
     ///
     /// [`Error::FieldNotInLayout`] if the record has a value the layout has no field for;
-    /// [`Error::Sink`] or [`Error::Overflow`].
+    /// [`Error::Sink`], [`Error::Overflow`] or [`Error::Poisoned`].
     pub fn record(&mut self, msg: &Record) -> Result<(), Error<S::Error>> {
         let layout = self.options.record_fields;
         if !layout.contains(msg.fields()) {
@@ -430,7 +451,7 @@ impl<S: Sink> Encoder<S> {
             self.define(local::RECORD_COMPRESSED, RECORD_GLOBAL, record_fields(layout))?;
             #[allow(clippy::cast_possible_truncation)]
             let low = (t.fit() & 0x1F) as u8;
-            buf.u8(0x80 | (local::RECORD_COMPRESSED << 5) | low);
+            buf.u8(0x80u8.wrapping_add(local::RECORD_COMPRESSED << 5).wrapping_add(low));
         } else {
             let fields = core::iter::once(RECORD_TIMESTAMP).chain(record_fields(layout));
             self.define(local::RECORD, RECORD_GLOBAL, fields)?;
@@ -473,7 +494,7 @@ impl<S: Sink> Encoder<S> {
         let [g0, g1] = global.to_le_bytes();
         #[allow(clippy::cast_possible_truncation)]
         let n = fields.clone().count() as u8;
-        buf.put(&[0x40 | local, 0, 0, g0, g1, n]);
+        buf.put(&[0x40u8.wrapping_add(local), 0, 0, g0, g1, n]);
         for f in fields {
             buf.put(&[f.num, f.size, f.base]);
         }
@@ -484,6 +505,9 @@ impl<S: Sink> Encoder<S> {
 
     /// Writes one whole message, if it fits in the declared size.
     fn emit(&mut self, bytes: &[u8]) -> Result<(), Error<S::Error>> {
+        if self.poisoned {
+            return Err(Error::Poisoned);
+        }
         let end = u32::try_from(bytes.len()).ok().and_then(|n| self.written.checked_add(n));
         let end = match (end, self.declared) {
             (Some(end), Some(declared)) if end <= declared => end,
@@ -492,7 +516,10 @@ impl<S: Sink> Encoder<S> {
                 return Err(Error::Overflow { declared: declared.unwrap_or(u32::MAX) })
             }
         };
-        self.sink.write(bytes).map_err(Error::Sink)?;
+        if let Err(e) = self.sink.write(bytes) {
+            self.poisoned = true;
+            return Err(Error::Sink(e));
+        }
         self.crc.update(bytes);
         self.written = end;
         Ok(())
@@ -850,6 +877,31 @@ mod tests {
         });
         let mut enc = Encoder::new(&mut fails, Options::new(), 100).unwrap();
         assert_eq!(enc.event(&Event::timer_start(T)), Err(Error::Sink("no")));
+        // A retry cannot make a file of what the sink may have half written.
+        assert_eq!(enc.event(&Event::timer_start(T)), Err(Error::Poisoned));
+        assert_eq!(enc.data_size(), 0);
+        assert_eq!(
+            enc.finish().map(|_| ()),
+            Err(Error::SizeMismatch { declared: 100, written: 0 })
+        );
+    }
+
+    #[test]
+    fn message_indexes_run_out_before_the_invalid_value() {
+        let mut enc = Encoder::sizer(Options::new());
+        enc.laps = u16::MAX - 1;
+        enc.sessions = u16::MAX - 1;
+        enc.lap(&Lap::new(T, T, 0, 0)).unwrap();
+        enc.session(&Session::new(T, T, 0, 0)).unwrap();
+        let size = enc.data_size();
+        assert_eq!(enc.lap(&Lap::new(T, T, 0, 0)), Err(Error::IndexFull));
+        assert_eq!(enc.session(&Session::new(T, T, 0, 0)), Err(Error::IndexFull));
+        assert_eq!((enc.data_size(), enc.laps, enc.sessions), (size, u16::MAX, u16::MAX));
+        // A failed write does not use up an index.
+        let mut enc = Encoder::new(VecSink::default(), Options::new(), 0).unwrap();
+        assert!(enc.lap(&Lap::new(T, T, 0, 0)).is_err());
+        assert!(enc.session(&Session::new(T, T, 0, 0)).is_err());
+        assert_eq!((enc.laps, enc.sessions), (0, 0));
     }
 
     #[test]
@@ -872,6 +924,8 @@ mod tests {
             Error::<i32>::SizeMismatch { declared: 5, written: 4 }.to_string(),
             Error::<i32>::FieldNotInLayout.to_string(),
             Error::<i32>::StringTooLong.to_string(),
+            Error::<i32>::IndexFull.to_string(),
+            Error::<i32>::Poisoned.to_string(),
         ];
         assert_eq!(
             shown,
@@ -881,6 +935,8 @@ mod tests {
                 "declared 5 bytes of messages, wrote 4",
                 "record field not in the encoder's layout",
                 "string longer than its field",
+                "no message_index left for another lap or session",
+                "the sink failed earlier; the file is incomplete",
             ]
         );
     }

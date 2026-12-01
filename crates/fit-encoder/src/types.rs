@@ -18,20 +18,20 @@ pub const FIT_EPOCH_UNIX: i64 = 631_065_600;
 pub struct Timestamp(u32);
 
 impl Timestamp {
-    /// A time as FIT seconds.
+    /// A time as FIT seconds. `u32::MAX` is the field's invalid value, not a time.
     #[must_use]
     pub const fn from_fit(seconds: u32) -> Self {
         Self(seconds)
     }
 
-    /// A Unix time in seconds, or `None` before the FIT epoch or after `u32` FIT seconds run out
-    /// (in 2126).
+    /// A Unix time in seconds, or `None` before the FIT epoch or from 2126-02-06T06:28:15Z, when
+    /// FIT seconds reach `u32::MAX`, the invalid value.
     #[must_use]
     pub const fn from_unix(seconds: i64) -> Option<Self> {
         let Some(fit) = seconds.checked_sub(FIT_EPOCH_UNIX) else {
             return None;
         };
-        if fit < 0 || fit > u32::MAX as i64 {
+        if fit < 0 || fit >= u32::MAX as i64 {
             return None;
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -50,12 +50,12 @@ impl Timestamp {
         (self.0 as i64).wrapping_add(FIT_EPOCH_UNIX)
     }
 
-    /// The time `seconds` later, or `None` past the end of the range.
+    /// The time `seconds` later, or `None` if that reaches `u32::MAX`, the invalid value.
     #[must_use]
     pub const fn checked_add(self, seconds: u32) -> Option<Self> {
         match self.0.checked_add(seconds) {
-            Some(t) => Some(Self(t)),
-            None => None,
+            Some(t) if t != u32::MAX => Some(Self(t)),
+            _ => None,
         }
     }
 }
@@ -216,10 +216,10 @@ mod tests {
         assert_eq!(Timestamp::from_unix(FIT_EPOCH_UNIX), Some(Timestamp::from_fit(0)));
         assert_eq!(Timestamp::from_unix(FIT_EPOCH_UNIX - 1), None);
         assert_eq!(Timestamp::from_unix(i64::MIN), None);
-        let last = FIT_EPOCH_UNIX + i64::from(u32::MAX);
-        assert_eq!(Timestamp::from_unix(last), Some(Timestamp::from_fit(u32::MAX)));
+        let last = FIT_EPOCH_UNIX + i64::from(u32::MAX - 1);
+        assert_eq!(Timestamp::from_unix(last), Some(Timestamp::from_fit(u32::MAX - 1)));
         assert_eq!(Timestamp::from_unix(last + 1), None);
-        assert_eq!(Timestamp::from_fit(u32::MAX).unix(), last);
+        assert_eq!(Timestamp::from_fit(u32::MAX).unix(), last + 1);
         assert_eq!(Timestamp::from_fit(7).fit(), 7);
     }
 
@@ -227,6 +227,11 @@ mod tests {
     fn checked_add_stops_at_the_end() {
         assert_eq!(Timestamp::from_fit(1).checked_add(2), Some(Timestamp::from_fit(3)));
         assert_eq!(Timestamp::from_fit(u32::MAX).checked_add(1), None);
+        assert_eq!(Timestamp::from_fit(u32::MAX - 1).checked_add(1), None);
+        assert_eq!(
+            Timestamp::from_fit(u32::MAX - 2).checked_add(1),
+            Some(Timestamp::from_fit(u32::MAX - 1))
+        );
     }
 
     #[test]
