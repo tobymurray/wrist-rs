@@ -10,10 +10,19 @@ pub(crate) mod base {
     pub const SINT8: u8 = 0x01;
     pub const UINT8: u8 = 0x02;
     pub const STRING: u8 = 0x07;
+    pub const UINT8Z: u8 = 0x0A;
+    pub const BYTE: u8 = 0x0D;
+    pub const SINT16: u8 = 0x83;
     pub const UINT16: u8 = 0x84;
     pub const SINT32: u8 = 0x85;
     pub const UINT32: u8 = 0x86;
+    pub const FLOAT32: u8 = 0x88;
+    pub const FLOAT64: u8 = 0x89;
+    pub const UINT16Z: u8 = 0x8B;
     pub const UINT32Z: u8 = 0x8C;
+    pub const SINT64: u8 = 0x8E;
+    pub const UINT64: u8 = 0x8F;
+    pub const UINT64Z: u8 = 0x90;
 }
 
 /// Invalid values, from the same table.
@@ -34,7 +43,7 @@ pub(crate) struct FieldDef {
     pub base: u8,
 }
 
-const fn field(num: u8, size: u8, base: u8) -> FieldDef {
+pub(crate) const fn field(num: u8, size: u8, base: u8) -> FieldDef {
     FieldDef { num, size, base }
 }
 
@@ -48,6 +57,8 @@ pub(crate) trait FieldOut {
     fn str(&mut self, v: &str);
     /// An array field's values, the rest of it none; an empty one is none.
     fn u16s(&mut self, v: &[u16]);
+    /// Bytes exactly as wide as the field.
+    fn bytes(&mut self, v: &[u8]);
     /// The field's "none": its base type's invalid value.
     fn none(&mut self);
 
@@ -158,12 +169,19 @@ pub(crate) struct Fields<'a, I> {
 }
 
 /// Byte `i` of a `size`-byte field's "none", little-endian.
-const fn none_byte(base: u8, i: usize, size: usize) -> u8 {
+pub(crate) const fn none_byte(base: u8, i: usize, size: usize) -> u8 {
     match base {
-        base::STRING | base::UINT32Z => 0,
-        base::SINT8 | base::SINT32 if i.saturating_add(1) == size => 0x7F,
+        base::STRING | base::UINT8Z | base::UINT16Z | base::UINT32Z | base::UINT64Z => 0,
+        base::SINT8 | base::SINT16 | base::SINT32 | base::SINT64 if i.saturating_add(1) == size => {
+            0x7F
+        }
         _ => INVALID_U8,
     }
+}
+
+/// Whether `value` is its field's "none".
+pub(crate) fn is_none(base: u8, value: &[u8]) -> bool {
+    value.iter().enumerate().all(|(i, &b)| b == none_byte(base, i, value.len()))
 }
 
 impl<'a, I: Iterator<Item = FieldDef>> Fields<'a, I> {
@@ -229,8 +247,7 @@ impl<'a, I: Iterator<Item = FieldDef>> Fields<'a, I> {
         let Some(def) = self.field() else { return };
         let size = usize::from(def.size);
         let (value, rest) = le.split_at(size.min(le.len()));
-        let is_none = value.len() == size
-            && value.iter().enumerate().all(|(i, &b)| b == none_byte(def.base, i, size));
+        let is_none = value.len() == size && is_none(def.base, value);
         if rest.iter().any(|&b| b != 0) || is_none {
             self.refuse(FieldError::OutOfRange);
         }
@@ -309,6 +326,15 @@ impl<I: Iterator<Item = FieldDef>> FieldOut for Fields<'_, I> {
         for _ in len..size {
             self.put(&[INVALID_U8]);
         }
+    }
+
+    fn bytes(&mut self, v: &[u8]) {
+        let Some(def) = self.field() else { return };
+        if v.len() != usize::from(def.size) || is_none(def.base, v) {
+            self.refuse(FieldError::OutOfRange);
+            return;
+        }
+        self.put(v);
     }
 
     fn none(&mut self) {
@@ -1682,6 +1708,9 @@ mod tests {
         fn u16s(&mut self, _: &[u16]) {
             self.0 += 1;
         }
+        fn bytes(&mut self, _: &[u8]) {
+            self.0 += 1;
+        }
         fn none(&mut self) {
             self.0 += 1;
         }
@@ -2155,6 +2184,16 @@ mod tests {
         assert_eq!(refused(&Hrv(&[1, u16::MAX]), 0), Some(FieldError::OutOfRange));
         assert_eq!(bytes(&Hrv(&[]), 0), [0xFF; 10], "none");
         assert_eq!(Hrv(&[]).timestamp(), None);
+    }
+
+    #[test]
+    fn bytes_fill_their_field_exactly() {
+        let defs = [field(0, 2, base::BYTE)];
+        let e = Some(FieldError::OutOfRange);
+        assert_eq!(fields_refused(&defs, |f| f.bytes(&[1, 2, 3])), e);
+        assert_eq!(fields_refused(&defs, |f| f.bytes(&[1])), e);
+        assert_eq!(fields_refused(&defs, |f| f.bytes(&[0xFF, 0xFF])), e);
+        assert_eq!(fields_refused(&defs, |f| f.bytes(&[0xFF, 0])), None);
     }
 
     #[test]

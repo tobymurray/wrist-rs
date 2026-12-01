@@ -13,8 +13,9 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use fit_encoder::{
-    Altitude, Device, Exercise, ExerciseCategory, Length, Manufacturer, Options, Pool, Record, Set,
-    Sink, Sport, SubSport, SwimStroke, Timestamp, Writer,
+    Altitude, Developer, Device, Exercise, ExerciseCategory, LapField, Length, Manufacturer,
+    Options, Pool, Record, RecordField, SessionField, Set, Sink, Sport, SubSport, SwimStroke,
+    Timestamp, Writer,
 };
 use fitparser::{FitDataRecord, Value};
 use proptest::prelude::*;
@@ -639,6 +640,100 @@ fn every_field_by_name() {
             assert!(m.contains_key(name), "{kind} {name}");
         }
     }
+}
+
+/// A source writing an activity with developer fields on records, a lap and the session.
+fn with_developer_fields(w: &mut Writer<'_>) -> Result<(), fit_encoder::Error> {
+    w.start(at(0), &creator())?;
+    let app = w.developer(&Developer::new(APP).application_version(110))?;
+    let core: RecordField<u16> =
+        w.declare(&app.field(0, "core_temperature").units("°C").scale(100))?;
+    let smo2: RecordField<f32> = w.declare(&app.field(1, "SmO2").units("%"))?;
+    let rpe: LapField<u8> = w.declare(&app.field(2, "lap_rpe"))?;
+    let note: SessionField<str> = w.declare(&app.string(3, "note", 23))?;
+    w.session(at(0), Sport::RUNNING, SubSport::STREET)?;
+    for s in 0..6 {
+        if s == 3 {
+            w.developer_value(&rpe, 7)?;
+            w.lap(at(3))?;
+        }
+        let r = Record::new(at(s)).heart_rate(hr(s));
+        let temp = core.value(3700 + u16::try_from(s).unwrap());
+        match s {
+            0 | 1 => w.record(&r)?,
+            2 | 3 => w.record_with(&r, &[temp])?,
+            _ => w.record_with(&r, &[smo2.value(60.5), temp])?,
+        }
+    }
+    w.developer_value(&note, "felt warm")?;
+    w.end(at(6))
+}
+
+const APP: [u8; 16] = *b"fit-encoder test";
+
+#[test]
+fn developer_fields_by_name() {
+    let size = fit_encoder::size(Options::new(), with_developer_fields).unwrap();
+    let bytes =
+        fit_encoder::write(VecSink::default(), Options::new(), with_developer_fields).unwrap().0;
+    assert_eq!(bytes.len(), size as usize);
+    assert_eq!(fit_encoder::to_vec(Options::new(), with_developer_fields).unwrap(), bytes);
+
+    let recs = fitparser::from_bytes(&bytes).expect("fitparser decodes it");
+    let kinds: Vec<String> = recs.iter().map(|r| r.kind().to_string()).collect();
+    let first = |k: &str| kinds.iter().position(|x| x == k).unwrap();
+    assert!(first("developer_data_id") < first("field_description"));
+    assert_eq!(kinds.iter().filter(|k| *k == "field_description").count(), 4);
+    let dev = |r: &FitDataRecord| -> BTreeMap<String, (String, Value)> {
+        r.fields()
+            .iter()
+            .filter(|f| ["core_temperature", "SmO2", "lap_rpe", "note"].contains(&f.name()))
+            .map(|f| (f.name().to_owned(), (f.units().to_owned(), f.value().clone())))
+            .collect()
+    };
+    let records: Vec<_> = recs.iter().filter(|r| r.kind().to_string() == "record").collect();
+    assert_eq!(records.len(), 6);
+    assert!(dev(records[1]).is_empty());
+    let core = &dev(records[2])["core_temperature"];
+    assert_eq!(core.0, "°C");
+    assert!((secs(&core.1) - 37.02).abs() < 1e-9, "{core:?}");
+    let r5 = dev(records[5]);
+    assert_eq!(r5["SmO2"], ("%".to_owned(), Value::Float32(60.5)));
+    assert!((secs(&r5["core_temperature"].1) - 37.05).abs() < 1e-9);
+
+    let laps: Vec<_> = recs.iter().filter(|r| r.kind().to_string() == "lap").collect();
+    assert_eq!(uint(&dev(laps[0])["lap_rpe"].1), 7);
+    assert!(dev(laps[1]).is_empty(), "a lap value belongs to its lap");
+    let session = recs.iter().find(|r| r.kind().to_string() == "session").unwrap();
+    assert_eq!(text(&dev(session)["note"].1), "felt warm");
+
+    let fit = rustyfit::Decoder::new().decode(&bytes[..]).unwrap().unwrap();
+    let id = fit.messages.iter().find(|m| m.num.0 == 207).map(mesgdef::DeveloperDataId::from);
+    let id = id.unwrap();
+    assert_eq!(
+        (&*id.application_id, id.developer_data_index, id.application_version),
+        (&APP[..], 0, 110)
+    );
+    let descriptions: Vec<_> = fit
+        .messages
+        .iter()
+        .filter(|m| m.num.0 == 206)
+        .map(mesgdef::FieldDescription::from)
+        .map(|d| (d.field_definition_number, d.fit_base_type_id.0, d.native_mesg_num.0))
+        .collect();
+    assert_eq!(descriptions, [(0, 0x84, 20), (1, 0x88, 20), (2, 0x02, 19), (3, 0x07, 18)]);
+    let values: Vec<String> = fit
+        .messages
+        .iter()
+        .filter(|m| m.num.0 == 20)
+        .map(|m| {
+            let dev: Vec<_> = m.developer_fields.iter().map(|f| (f.num, &f.value)).collect();
+            format!("{dev:?}")
+        })
+        .collect();
+    assert_eq!(values[1], "[]");
+    assert_eq!(values[3], "[(0, Uint16(3703))]");
+    assert_eq!(values[4], "[(0, Uint16(3704)), (1, Float32(60.5))]");
 }
 
 /// One record's random samples, in FIT's units.

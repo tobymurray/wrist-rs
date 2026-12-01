@@ -17,11 +17,17 @@ extern crate alloc;
 extern crate std;
 
 mod crc;
+mod developer;
 mod encoder;
 mod messages;
 mod types;
 
 pub use crc::Crc;
+pub use developer::{
+    Dev, DevField, DevType, Developer, Extra, FieldDescription, InLap, InRecord, InSession, Kind,
+    LapField, RecordField, Scalar, SessionField, Summary, DEVELOPERS_MAX, DEVELOPER_FIELDS_MAX,
+    FIELD_NAME_MAX, SUMMARY_BYTES_MAX, UNITS_MAX,
+};
 #[cfg(feature = "alloc")]
 pub use encoder::to_vec;
 #[cfg(feature = "std")]

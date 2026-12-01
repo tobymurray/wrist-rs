@@ -99,6 +99,34 @@ let sink = file.finish().unwrap();
 assert_eq!(&sink.written()[8..12], b".FIT");
 ```
 
+A field the FIT profile does not define is a developer field: the application that adds it
+declares itself and the field, and the file carries both, so readers show it by its name and
+units. Each field belongs to records, laps or sessions, and its handle takes values of its type.
+
+```rust
+use fit_encoder::*;
+
+const APP: [u8; 16] = *b"my-app-uuid-0001";
+
+let start = Timestamp::from_unix(1_764_590_400).unwrap();
+let at = |s| start.checked_add(s).unwrap();
+let mut buf = [0u8; 2048];
+let file = write(SliceSink::new(&mut buf), Options::new(), |w| -> Result<(), Error> {
+    w.start(start, &Device::new(Manufacturer::DEVELOPMENT, 1))?;
+    let app = w.developer(&Developer::new(APP).application_version(100))?;
+    let smo2: RecordField<u8> = w.declare(&app.field(0, "SmO2").units("%"))?;
+    let feel: LapField<u8> = w.declare(&app.field(1, "Feel").units("1-10"))?;
+    w.session(start, Sport::RUNNING, SubSport::TRAIL)?;
+    for (s, (bpm, oxygen)) in (0..).zip([(140, 64), (144, 61), (149, 58)]) {
+        w.record_with(&Record::new(at(s)).heart_rate(bpm), &[smo2.value(oxygen)])?;
+    }
+    w.developer_value(&feel, 7)?;
+    w.end(at(3))
+})
+.unwrap();
+assert_eq!(&file.written()[8..12], b".FIT");
+```
+
 Without features it is `no_std` and allocates nothing. `alloc` adds `to_vec` and `Vec<u8>` as a
 sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, and
 `Timestamp::from_system_time`.
@@ -106,7 +134,8 @@ sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, 
 ## What it writes
 
 - Messages: `file_id`, `device_info` (the creator and any sensors), `event` (timer start, stop
-  and stop-all), `record`, `length`, `set`, `hrv`, `lap`, `session` and `activity`.
+  and stop-all), `record`, `length`, `set`, `hrv`, `lap`, `session` and `activity`; and
+  `developer_data_id` and `field_description` for developer fields.
 - Records with any of position, altitude, heart rate, cadence, distance, speed, power and
   temperature, each set in its unit (`distance_advanced_meters`, `speed_meters_per_second`,
   `Altitude::barometric_meters`, ...).
@@ -121,6 +150,10 @@ sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, 
 - Strength sets, active and rest, with their times, exercise category and name, repetitions
   and weight with the unit to show it in; the session's total repetitions.
 - Heartbeat intervals for heart rate variability, in `hrv` messages.
+- Developer fields of any number type or a string on records, laps and sessions, with their
+  names, units, scale and offset, and the profile field each stands in for, if any. A record
+  takes its values as it is written; a lap or session takes the last value given while it was
+  open.
 - The header with its CRC, protocol 2.0, and the file CRC.
 - Normal record headers, or compressed timestamp headers for records within 31 s of the
   previous timestamp.
@@ -128,6 +161,7 @@ sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, 
   definition is written before its first message, and again when another layout has taken its
   local message type. A value that means "none", such as a heart rate of 255, is refused
   rather than written, as is a string holding a NUL, which readers would cut short there.
+  Developer fields are part of a layout too.
 
 The sink is a one-method trait, `Sink`, so a UART, a flash writer or an `embedded_io::Write`
 takes a few lines; it can also be told the file's length before the first byte. `PatchSink`
@@ -214,10 +248,46 @@ Each is below with the alternative and the reason, so you can tell whether yours
   their running sum is their only clock.
 - **The end's bytes are kept from the start.** Every call before the end leaves room for the
   largest end: the rest it closes, the beat intervals waiting, the stop event, the largest lap
-  and session, and the activity. A new session also leaves room for the rest, lap and session
-  it ends, and a call that writes several messages is refused whole unless all of them fit.
-  Near FIT's 4 GiB limit records are refused (`Error::TooLarge`) a few hundred bytes early
-  rather than leaving a file that can never be finished.
+  and session with every developer field the file may hold, and the activity. A new session
+  also leaves room for the rest, lap and session it ends, and a call that writes several
+  messages is refused whole unless all of them fit. Near FIT's 4 GiB limit records are refused
+  (`Error::TooLarge`) a few hundred bytes early rather than leaving a file that can never be
+  finished.
+- **Developer fields are declared before they are used, and written as they are declared.**
+  `Writer::developer` writes the `developer_data_id` and `Writer::declare` the
+  `field_description` there and then, so both come before any value, as the protocol requires
+  and as Garmin's own decoder needs. Writing a description when it is declared, rather than at
+  its first value, means the encoder never holds a name.
+- **A developer field's handle is checked, not branded.** A handle carries the identity of the
+  file that declared it, and any other file refuses it (`Error::Undeclared`): one that
+  declared the same fields the same way, and the second pass of `write`, which must declare
+  them again and use its own handles. A handle with no lifetime can live beside a `OnePass` in
+  a long-running recorder, which a handle borrowing its writer could not.
+- **A file's identity comes from a global counter.** Each file takes the next value of a
+  `static` 32-bit counter, so handles are told apart without a lifetime or an allocation. Two
+  files share an identity only after 2^32 more have been made, or, on a target without
+  atomic compare-and-swap (`thumbv6m`, `riscv32i`), when an interrupt makes files while a
+  thread is making one: the counter can go back, and that file and later ones may repeat
+  identities still in use. Two that share one take each other's handles of the same slot and type. The crate
+  needs 32-bit atomic loads and stores.
+- **Each developer field belongs to one kind of message**, records, laps or sessions, as in
+  Connect IQ, and says so in its `native_mesg_num`. A field wanted on both laps and sessions
+  is two fields.
+- **Lap and session developer values are set, not derived.** The encoder does not summarise a
+  record field into its lap; `Writer::developer_value` gives the open lap or session a value,
+  the last given is written when it ends, and a lap's value does not carry over to the next lap.
+- **Developer values are written as given.** `scale` and `offset` are only descriptions:
+  `fitparser` applies them, while Garmin's SDKs and `rustyfit` do not, so a value scaled to
+  fit an integer reads differently in different tools. A float, or an integer of the unit
+  itself, reads the same everywhere. Where the profile has a field, such as
+  `core_temperature` or `power`, write that field rather than a developer field standing in
+  for it; `native_field` only hints, and Garmin Connect ignores it.
+- **Fixed capacities.** A file holds up to `DEVELOPERS_MAX` developers and
+  `DEVELOPER_FIELDS_MAX` developer fields, whose lap and session values take up to
+  `SUMMARY_BYTES_MAX` bytes together; names take up to `FIELD_NAME_MAX` bytes and units
+  `UNITS_MAX`, the sizes Connect IQ guarantees. Past them a declaration is refused
+  (`Error::TooMany`); FIT allows far more, but the encoder holds its state without
+  allocating.
 - **Finishing hands the file back on failure.** `OnePass::finish` returns the file inside its
   error, as `BufWriter::into_inner` does, so an activity not yet ended can be ended and
   finished again. Dropping an unfinished file leaves its header claiming no messages, so

@@ -1,5 +1,6 @@
 use super::super::{plan, write, Counter, Locals, OnePass, Options, State, WriteError, LIMIT};
 use super::*;
+use crate::developer::{InLap, InRecord, InSession, LapField};
 use crate::messages::{Altitude, Exercise};
 use crate::types::ExerciseCategory;
 use crate::types::Manufacturer;
@@ -331,10 +332,12 @@ fn at_the_limit(
     mut call: impl FnMut(&mut Writer<'_>) -> Result<(), Error>,
 ) {
     let act = w.st.act;
+    let dev = std::format!("{:?}", w.st.dev);
     w.st.written = LIMIT - END - size + 1;
     assert_eq!(call(w), Err(Error::TooLarge), "one byte short");
     assert_eq!(w.st.written, LIMIT - END - size + 1, "nothing written");
     assert_eq!(std::format!("{:?}", w.st.act), std::format!("{act:?}"), "nothing changed");
+    assert_eq!(std::format!("{:?}", w.st.dev), dev, "nothing declared");
     w.st.written = LIMIT - END - size;
     call(w).unwrap();
     assert_eq!(w.st.written, LIMIT - END);
@@ -383,6 +386,30 @@ fn beat_intervals_leave_room_for_the_end() {
 }
 
 #[test]
+fn developer_fields_leave_room_for_the_end() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        let mut dev = None;
+        let app = crate::Developer::new([7; 16]);
+        // Its definition, then its ID and index.
+        at_the_limit(w, 12 + 18, |w| w.developer(&app).map(|d| dev = Some(d)));
+        let dev = dev.unwrap();
+        let mut field = None;
+        let description = dev.field::<u16, InRecord>(0, "f").units("u");
+        at_the_limit(w, 110, |w| w.declare(&description).map(|f| field = Some(f)));
+        let field = field.unwrap();
+        w.st.written = 0;
+        w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
+        w.beat_intervals_ms(&[800; 2]).unwrap();
+        let record = Record::new(at(1)).heart_rate(75);
+        // The beats waiting, then the record, both with their definitions.
+        at_the_limit(w, 20 + 16 + 8, |w| w.record_with(&record, &[field.value(3)]));
+        assert_eq!(w.st.act.beat_count, 0);
+        w.end(at(2)).unwrap();
+    });
+}
+
+#[test]
 fn a_new_session_leaves_room_for_the_end() {
     run(|w| {
         w.start(T, &watch()).unwrap();
@@ -418,10 +445,24 @@ fn swim(t: Timestamp, metres: f64) -> Record {
         .temperature_celsius(20)
 }
 
-/// The largest end: a pool swim whose last lap and session have every field, ended during a
-/// rest with beat intervals waiting, every layout to be defined again.
+/// The largest end: a pool swim whose last lap and session have every field, every developer
+/// field the file may hold among them, ended during a rest with beat intervals waiting, every
+/// layout to be defined again.
 fn the_largest_end(w: &mut Writer<'_>) {
     w.start(T, &watch()).unwrap();
+    let dev = w.developer(&crate::Developer::new([7; 16])).unwrap();
+    let long = SUMMARY_BYTES_MAX - (DEVELOPER_FIELDS_MAX - 1);
+    let long: LapField<str> =
+        w.declare(&dev.string(0, "notes", u8::try_from(long - 1).unwrap())).unwrap();
+    let mut laps = std::vec::Vec::new();
+    let mut sessions = std::vec::Vec::new();
+    for n in 1..u8::try_from(DEVELOPER_FIELDS_MAX).unwrap() {
+        if n % 2 == 0 {
+            laps.push(w.declare::<u8, InLap>(&dev.field(n, "l")).unwrap());
+        } else {
+            sessions.push(w.declare::<u8, InSession>(&dev.field(n, "s")).unwrap());
+        }
+    }
     w.pool_swim(T, Pool::meters(25.0)).unwrap();
     for s in 0..4 {
         w.record(&swim(at(s * 30), f64::from(s) * 3.0)).unwrap();
@@ -431,6 +472,13 @@ fn the_largest_end(w: &mut Writer<'_>) {
     w.rest(at(120)).unwrap();
     w.record(&swim(at(121), 0.0)).unwrap();
     w.beat_intervals_ms(&[800, 810, 790]).unwrap();
+    w.developer_value(&long, "the longest note a file can hold, the rest of its bytes").unwrap();
+    for f in &laps {
+        w.developer_value(f, 1).unwrap();
+    }
+    for f in &sessions {
+        w.developer_value(f, 2).unwrap();
+    }
     // A rest's lap has no strokes; the reserve counts a lap with every field.
     if let Some(s) = w.st.act.session.as_mut() {
         s.lap = s.span;
@@ -440,8 +488,8 @@ fn the_largest_end(w: &mut Writer<'_>) {
 
 #[test]
 fn the_largest_end_takes_exactly_the_bytes_kept_for_it() {
-    assert_eq!(END, 561);
-    assert_eq!(SWITCH, 474);
+    assert_eq!(END, 787);
+    assert_eq!(SWITCH, 700);
     let mut st = State::new(Options::new().utc_offset(3600), None);
     let mut w = Writer { out: &mut Counter, st: &mut st };
     the_largest_end(&mut w);
@@ -459,12 +507,18 @@ fn data_messages(data: &[u8]) -> Vec<(u32, u16)> {
     let mut i = 0;
     while let Some(&h) = data.get(i) {
         if h & 0xC0 == 0x40 {
-            let n = usize::from(data[i + 5]);
-            let fields = &data[i + 6..i + 6 + 3 * n];
-            let size = fields.chunks(3).map(|f| usize::from(f[1])).sum();
             let global = u16::from_le_bytes([data[i + 3], data[i + 4]]);
-            layouts[usize::from(h & 0x0F)] = (global, size);
+            let n = usize::from(data[i + 5]);
+            let mut fields = data[i + 6..i + 6 + 3 * n].to_vec();
             i += 6 + 3 * n;
+            // Developer fields follow, with their count.
+            if h & 0x20 != 0 {
+                let n = usize::from(data[i]);
+                fields.extend_from_slice(&data[i + 1..i + 1 + 3 * n]);
+                i += 1 + 3 * n;
+            }
+            let size = fields.chunks(3).map(|f| usize::from(f[1])).sum();
+            layouts[usize::from(h & 0x0F)] = (global, size);
         } else {
             let local = if h & 0x80 == 0 { h & 0x0F } else { (h >> 5) & 0x03 };
             let (global, size) = layouts[usize::from(local)];
@@ -482,17 +536,24 @@ fn the_end_and_a_switch_write_only_what_is_kept_for_them() {
     let mut buf = [0u8; 4096];
     let mut one = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
     let mut w = one.writer();
-    // Each ends a rest, and the end has beat intervals waiting.
+    // Each ends a rest with developer values staged, and the end has beat intervals waiting.
     w.start(T, &watch()).unwrap();
+    let dev = w.developer(&crate::Developer::new([7; 16])).unwrap();
+    let lap = w.declare::<u8, InLap>(&dev.field(0, "l")).unwrap();
+    let session = w.declare::<u8, InSession>(&dev.field(1, "s")).unwrap();
     w.pool_swim(T, Pool::meters(25.0)).unwrap();
     w.length(at(1), &Length::swum(SwimStroke::FREESTYLE, 15)).unwrap();
     w.rest(at(1)).unwrap();
+    w.developer_value(&lap, 1).unwrap();
+    w.developer_value(&session, 2).unwrap();
     let switch = w.st.written;
     w.session(at(2), Sport::TRAINING, SubSport::STRENGTH_TRAINING).unwrap();
     let set = w.st.written;
     w.set(at(3), &Set::new().repetitions(5)).unwrap();
     w.rest(at(3)).unwrap();
     w.beat_intervals_ms(&[800; 3]).unwrap();
+    w.developer_value(&lap, 3).unwrap();
+    w.developer_value(&session, 4).unwrap();
     let end = w.st.written;
     w.end(at(4)).unwrap();
     let len = w.st.written;
@@ -528,8 +589,13 @@ fn an_end_that_failed_leaves_the_activity_unfinished() {
 }
 
 #[test]
-fn the_end_needs_room_for_a_rest_and_waiting_beats() {
-    for (part, size) in [("an idle length", REST), ("beat intervals", most(Hrv::FIELDS))] {
+fn the_end_needs_room_for_each_part_of_its_largest() {
+    let parts = [
+        ("an idle length", REST),
+        ("beat intervals", most(Hrv::FIELDS)),
+        ("developer fields", DEV),
+    ];
+    for (part, size) in parts {
         let mut st = State::new(Options::new().utc_offset(3600), None);
         let mut w = Writer { out: &mut Counter, st: &mut st };
         the_largest_end(&mut w);

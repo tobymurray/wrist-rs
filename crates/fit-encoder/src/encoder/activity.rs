@@ -1,6 +1,9 @@
 //! An activity as timed calls: the encoder writes the summaries, numbers and counts.
 
-use super::{check, next_index, Error, Planned, Writer};
+use super::{check, next_index, Error, Extras, Planned, Writer};
+#[allow(unused_imports, reason = "for the docs")]
+use crate::developer::RecordField;
+use crate::developer::{Extra, KindId, DEVELOPER_FIELDS_MAX, SUMMARY_BYTES_MAX};
 use crate::messages::{
     Activity, Altitude, Device, Distance, Event, FieldDef, FileId, Hrv, Lap, Length, LengthMsg,
     Message, Pool, Record, Session, Set, SetMsg, Span, Totals, HRV_BEATS,
@@ -14,8 +17,18 @@ const END: u32 = SWITCH
     .saturating_add(most(Event::FIELDS))
     .saturating_add(most(Activity::FIELDS));
 
-/// The most bytes ending a session writes: what ends its rest, its last lap and itself.
-const SWITCH: u32 = REST.saturating_add(most(Lap::FIELDS)).saturating_add(most(Session::FIELDS));
+/// The most bytes ending a session writes: what ends its rest, its last lap and itself, and
+/// their developer fields.
+const SWITCH: u32 = REST
+    .saturating_add(most(Lap::FIELDS))
+    .saturating_add(most(Session::FIELDS))
+    .saturating_add(DEV);
+
+/// The most bytes developer fields add to a lap and a session: every field, its definition and
+/// value, holding every byte lap and session values may take, and each message's count of them.
+#[allow(clippy::cast_possible_truncation, reason = "both are small")]
+const DEV: u32 =
+    (DEVELOPER_FIELDS_MAX as u32 * 3).saturating_add(SUMMARY_BYTES_MAX as u32).saturating_add(2);
 
 /// The most bytes ending a rest writes: an idle length, no shorter than a rest set.
 const REST: u32 = most_without(LengthMsg::FIELDS, LengthMsg::SWUM);
@@ -461,6 +474,17 @@ impl Act {
         }
     }
 
+    /// Refuses a call outside the activity.
+    pub(super) fn open(&self) -> Result<(), Error> {
+        self.started(self.now)
+    }
+
+    /// Refuses a call outside a session.
+    pub(super) fn in_session(&self) -> Result<(), Error> {
+        self.open()?;
+        self.session.map(|_| ()).ok_or(Error::OutOfOrder)
+    }
+
     /// The timer's seconds at `t`, which is no earlier than `since`.
     fn timer_at(&self, t: Timestamp) -> u32 {
         let running = if self.running { t.fit().saturating_sub(self.since.fit()) } else { 0 };
@@ -659,6 +683,17 @@ impl Writer<'_> {
     /// [`Error::DistanceWentBack`] for a total distance below one already written; see
     /// [`Error`].
     pub fn record(&mut self, record: &Record) -> Result<(), Error> {
+        self.record_with(record, &[])
+    }
+
+    /// Writes a record with fields besides those [`Record`] models: developer fields, from
+    /// [`RecordField::value`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Writer::record`]; [`Error::Undeclared`] for a field this file did not
+    /// declare, [`Error::Duplicate`] for one given twice.
+    pub fn record_with(&mut self, record: &Record, extras: &[Extra<'_>]) -> Result<(), Error> {
         let t = record.timestamp;
         self.st.act.started(t)?;
         let Some(session) = self.st.act.session else { return Err(Error::OutOfOrder) };
@@ -677,11 +712,11 @@ impl Writer<'_> {
         };
         record.distance = distance.map(|(cm, _)| cm);
         self.endable(t, self.st.laps, self.st.sessions)?;
-        let size = self.record_cost(&record)?;
+        let size = self.record_cost(&record, extras)?;
         self.room(self.beats_cost()?.saturating_add(size))?;
         // Beats follow the record before them, which readers count their times from.
         self.write_beats()?;
-        self.raw_record(record)?;
+        self.raw_record_with(record, extras)?;
         let act = &mut self.st.act;
         act.now = t;
         if let Some((cm, um)) = distance {
@@ -856,7 +891,8 @@ impl Writer<'_> {
         piece.add_to(&mut after);
         let lap = lap_message(&after.lap, t, self.st.act.timer_at(t), &after);
         check(&lap)?;
-        let (length, lap) = (piece.cost(self)?, self.cost(&lap)?);
+        let lap = self.cost_with(&lap, Extras::Staged(KindId::Lap))?;
+        let length = piece.cost(self)?;
         self.room(length.size().saturating_add(lap.after(&length)))?;
         self.put_piece(t, piece)?;
         let session = self.st.act.session.ok_or(Error::OutOfOrder)?;

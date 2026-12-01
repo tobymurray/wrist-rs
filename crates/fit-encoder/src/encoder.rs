@@ -1,12 +1,14 @@
 use core::fmt;
 
 use crate::crc::Crc;
+use crate::developer::{Extra, KindId};
 use crate::messages::{
     data_len, kept, record_fields, Activity, DeviceInfo, Event, FieldDef, FieldError, FieldOut,
     Fields, FileId, Lap, Mask, Message, Put, Record, RecordFields, Session, RECORD_GLOBAL,
     RECORD_TIMESTAMP,
 };
 use crate::types::Timestamp;
+use extra::Extras;
 
 const HEADER_LEN: u8 = 14;
 /// The header and the file CRC: what a file holds besides its messages.
@@ -253,6 +255,14 @@ pub enum Error {
     /// A record's distance, speed or cadence in a pool swim, whose lengths give them. Nothing
     /// was written.
     GivenByLengths,
+    /// A developer or field this file did not declare: one from another file, or one the
+    /// second pass did not declare again. Nothing was written.
+    Undeclared,
+    /// A developer, field or value given twice where it may appear once. Nothing was written.
+    Duplicate,
+    /// More developers or fields than the encoder holds; see
+    /// [`DEVELOPERS_MAX`](crate::DEVELOPERS_MAX) and its neighbours. Nothing was written.
+    TooMany,
 }
 
 impl fmt::Display for Error {
@@ -270,6 +280,9 @@ impl fmt::Display for Error {
             Self::DistanceWentBack => "a total distance less than one already written",
             Self::Unfinished => "the activity was not ended",
             Self::GivenByLengths => "a distance, speed or cadence that a pool swim's lengths give",
+            Self::Undeclared => "a developer or field this file did not declare",
+            Self::Duplicate => "given twice",
+            Self::TooMany => "more developers or fields than the encoder holds",
         })
     }
 }
@@ -651,6 +664,8 @@ impl<S: Sink> Out for SinkOut<S> {
 struct Layout {
     global: u16,
     shape: Shape,
+    /// The developer fields, by their places among the file's.
+    dev: u32,
 }
 
 /// The fields of a layout that the crate models.
@@ -705,7 +720,8 @@ impl Locals {
 
 /// The layout of a message with a fixed table, all its fields kept.
 const fn fixed_layout<M: Message>() -> Layout {
-    Layout { global: M::GLOBAL, shape: Shape::Message { fields: M::FIELDS, keep: Mask::ALL } }
+    let shape = Shape::Message { fields: M::FIELDS, keep: Mask::ALL };
+    Layout { global: M::GLOBAL, shape, dev: 0 }
 }
 
 /// How a data message's header names its time.
@@ -739,11 +755,19 @@ impl Planned {
     /// type.
     pub(crate) fn after(&self, before: &Self) -> u32 {
         if before.definition > 0 && before.local == self.local && self.definition == 0 {
-            let definition = u32::from(self.count).saturating_mul(3).saturating_add(6);
-            definition.saturating_add(self.body)
+            self.definition_len().saturating_add(self.body)
         } else {
             self.size()
         }
+    }
+
+    /// Its definition's bytes: the header, each field, and the developer fields if any.
+    fn definition_len(&self) -> u32 {
+        let dev = match self.layout.dev.count_ones() {
+            0 => 0,
+            n => n.saturating_mul(3).saturating_add(1),
+        };
+        u32::from(self.count).saturating_mul(3).saturating_add(6).saturating_add(dev)
     }
 }
 
@@ -764,10 +788,11 @@ struct State {
     failed: bool,
     act: activity::Act,
     require_end: bool,
+    dev: extra::DevTable,
 }
 
 impl State {
-    const fn new(options: Options, plan: Option<Plan>) -> Self {
+    fn new(options: Options, plan: Option<Plan>) -> Self {
         Self {
             options,
             plan,
@@ -782,6 +807,7 @@ impl State {
             failed: false,
             act: activity::Act::new(),
             require_end: true,
+            dev: extra::DevTable::new(),
         }
     }
 }
@@ -813,10 +839,15 @@ impl Writer<'_> {
         self.fixed(&msg, 0)
     }
 
+    #[cfg(test)]
     pub(crate) fn raw_record(&mut self, msg: Record) -> Result<(), Error> {
+        self.raw_record_with(msg, &[])
+    }
+
+    fn raw_record_with(&mut self, msg: Record, extras: &[Extra<'_>]) -> Result<(), Error> {
         let (layout, defs, header, compressed) = self.record_parts(&msg);
         let t = msg.timestamp;
-        self.message(layout, defs, header, Some(t), |out| {
+        self.message(layout, defs, header, Some(t), Extras::Values(extras), |out| {
             if !compressed {
                 out.u32(t.fit());
             }
@@ -825,15 +856,16 @@ impl Writer<'_> {
     }
 
     /// The bytes `msg` would take as the next record.
-    pub(crate) fn record_cost(&self, msg: &Record) -> Result<u32, Error> {
+    pub(crate) fn record_cost(&self, msg: &Record, extras: &[Extra<'_>]) -> Result<u32, Error> {
         let (layout, defs, _, compressed) = self.record_parts(msg);
         let t = msg.timestamp;
-        let planned = self.plan(layout, defs, &|out: &mut dyn FieldOut| {
-            if !compressed {
-                out.u32(t.fit());
-            }
-            msg.encode(out);
-        })?;
+        let planned =
+            self.plan(layout, defs, Extras::Values(extras), &|out: &mut dyn FieldOut| {
+                if !compressed {
+                    out.u32(t.fit());
+                }
+                msg.encode(out);
+            })?;
         Ok(planned.size())
     }
 
@@ -850,7 +882,7 @@ impl Writer<'_> {
                 .and_then(|last| t.fit().checked_sub(last.fit()))
                 .is_some_and(|gap| gap < 32);
         let shape = Shape::Record { fields: msg.fields(), compressed };
-        let layout = Layout { global: RECORD_GLOBAL, shape };
+        let layout = Layout { global: RECORD_GLOBAL, shape, dev: 0 };
         let defs = core::iter::once(RECORD_TIMESTAMP)
             .filter(move |_| !compressed)
             .chain(record_fields(msg.fields()));
@@ -865,15 +897,17 @@ impl Writer<'_> {
 
     /// Writes a `lap`, numbered after the laps before it.
     pub(crate) fn raw_lap(&mut self, msg: &Lap) -> Result<(), Error> {
-        self.fixed(msg, next_index(self.st.laps)?)?;
+        self.fixed_with(msg, next_index(self.st.laps)?, Extras::Staged(KindId::Lap))?;
         self.st.laps = self.st.laps.wrapping_add(1);
+        self.st.dev.unstage(KindId::Lap);
         Ok(())
     }
 
     /// Writes a `session`, numbered after the sessions before it.
     pub(crate) fn raw_session(&mut self, msg: &Session) -> Result<(), Error> {
-        self.fixed(msg, next_index(self.st.sessions)?)?;
+        self.fixed_with(msg, next_index(self.st.sessions)?, Extras::Staged(KindId::Session))?;
         self.st.sessions = self.st.sessions.wrapping_add(1);
+        self.st.dev.unstage(KindId::Session);
         Ok(())
     }
 
@@ -883,16 +917,30 @@ impl Writer<'_> {
     }
 
     fn fixed<M: Message>(&mut self, msg: &M, index: u16) -> Result<(), Error> {
-        let defs = M::FIELDS.iter().copied();
-        self.message(fixed_layout::<M>(), defs, Header::Normal, msg.timestamp(), |out| {
+        self.fixed_with(msg, index, Extras::Values(&[]))
+    }
+
+    fn fixed_with<M: Message>(
+        &mut self,
+        msg: &M,
+        index: u16,
+        extras: Extras<'_>,
+    ) -> Result<(), Error> {
+        let (layout, defs) = (fixed_layout::<M>(), M::FIELDS.iter().copied());
+        self.message(layout, defs, Header::Normal, msg.timestamp(), extras, |out| {
             msg.encode(out, index);
         })
     }
 
     /// What `msg` would take as the next message, as the first of its layout and as one after.
     pub(crate) fn cost<M: Message>(&self, msg: &M) -> Result<Planned, Error> {
-        let defs = M::FIELDS.iter().copied();
-        self.plan(fixed_layout::<M>(), defs, &|out: &mut dyn FieldOut| msg.encode(out, 0))
+        self.cost_with(msg, Extras::Values(&[]))
+    }
+
+    /// [`Writer::cost`], with the fields beyond its table that `extras` adds.
+    fn cost_with<M: Message>(&self, msg: &M, extras: Extras<'_>) -> Result<Planned, Error> {
+        let (layout, defs) = (fixed_layout::<M>(), M::FIELDS.iter().copied());
+        self.plan(layout, defs, extras, &|out: &mut dyn FieldOut| msg.encode(out, 0))
     }
 
     /// How one data message would be written, refusing values it cannot hold; nothing is
@@ -901,6 +949,7 @@ impl Writer<'_> {
         &self,
         mut layout: Layout,
         table: I,
+        extras: Extras<'_>,
         encode: &dyn Fn(&mut dyn FieldOut),
     ) -> Result<Planned, Error>
     where
@@ -915,12 +964,13 @@ impl Writer<'_> {
             *k = keep;
         }
         let defs = kept(table, keep);
+        layout.dev = self.dev_fields(extras)?;
         let (local, define) = self.st.locals.find(layout);
         let count = u8::try_from(defs.clone().count()).map_err(|_| Error::TooLarge)?;
-        let definition =
-            if define { u32::from(count).saturating_mul(3).saturating_add(6) } else { 0 };
-        let body = data_len(defs).saturating_add(1);
-        Ok(Planned { layout, keep, local, count, definition, body })
+        let planned = Planned { layout, keep, local, count, definition: 0, body: 0 };
+        let definition = if define { planned.definition_len() } else { 0 };
+        let body = data_len(defs).saturating_add(self.st.dev.size(layout.dev)).saturating_add(1);
+        Ok(Planned { definition, body, ..planned })
     }
 
     /// Writes one data message; nothing is written unless all of it can be.
@@ -930,6 +980,7 @@ impl Writer<'_> {
         table: I,
         header: Header,
         timestamp: Option<Timestamp>,
+        extras: Extras<'_>,
         encode: impl Fn(&mut dyn FieldOut),
     ) -> Result<(), Error>
     where
@@ -938,16 +989,20 @@ impl Writer<'_> {
         if self.st.failed {
             return Err(Error::Sink);
         }
-        let planned = self.plan(layout, table.clone(), &encode)?;
+        let planned = self.plan(layout, table.clone(), extras, &encode)?;
         self.reserve(planned.size())?;
         let Planned { layout, keep, local, count, definition, .. } = planned;
         self.st.locals.hold(local, layout);
 
         if definition > 0 {
             let [g0, g1] = layout.global.to_le_bytes();
-            self.put(&[0x40 | local, 0, 0, g0, g1, count]);
+            let flag = if layout.dev == 0 { 0 } else { 0x20 };
+            self.put(&[0x40 | flag | local, 0, 0, g0, g1, count]);
             for f in kept(table.clone(), keep) {
                 self.put(&[f.num, f.size, f.base]);
+            }
+            if layout.dev != 0 {
+                self.put_dev_definitions(layout.dev);
             }
         }
         match header {
@@ -957,6 +1012,7 @@ impl Writer<'_> {
         let mut fields = Fields::new(table, Some(self)).keep(keep);
         encode(&mut fields);
         fields.finish();
+        self.put_dev_fields(extras, layout.dev);
         self.flush();
         if self.st.failed {
             return Err(Error::Sink);
@@ -1056,5 +1112,6 @@ fn next_index(count: u16) -> Result<u16, Error> {
 }
 
 mod activity;
+mod extra;
 #[cfg(test)]
 mod tests;

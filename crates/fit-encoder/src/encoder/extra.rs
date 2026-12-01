@@ -1,0 +1,327 @@
+//! Fields beyond those the crate models: developer fields.
+
+use super::{Error, Put, Writer};
+use crate::developer::{
+    Description, Dev, DevField, DevType, Developer, Extra, ExtraRepr, FieldDescription, Handle,
+    Kind, KindId, Repr, Summary, DEVELOPERS_MAX, DEVELOPER_FIELDS_MAX, SUMMARY_BYTES_MAX,
+};
+use crate::messages::{base, is_none};
+use core::sync::atomic::{AtomicU32, Ordering};
+
+/// Where a message's fields beyond its table come from.
+#[derive(Clone, Copy)]
+pub(super) enum Extras<'v> {
+    /// Given with the message.
+    Values(&'v [Extra<'v>]),
+    /// Set on the open lap or session.
+    Staged(KindId),
+}
+
+/// The developers and fields a file has declared, and the values set on its open lap and
+/// session.
+#[derive(Debug)]
+pub(super) struct DevTable {
+    /// This file's identity, which its handles carry.
+    pub(super) file: u32,
+    /// Each developer's application ID, by `developer_data_index`.
+    developers: [Option<[u8; 16]>; DEVELOPERS_MAX],
+    /// Each field, with where its lap or session value is kept.
+    fields: [Option<(Handle, usize)>; DEVELOPER_FIELDS_MAX],
+    summary: [u8; SUMMARY_BYTES_MAX],
+    summary_used: usize,
+    /// The fields with a value set.
+    staged: u32,
+}
+
+const MAX_FIELD: usize = u8::MAX as usize;
+
+/// The identity of the next file, which no other live one shares unless 2^32 files have been
+/// made since, or, without compare-and-swap, files were made at once.
+static NEXT_FILE: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(target_has_atomic = "32")]
+fn next_file() -> u32 {
+    NEXT_FILE.fetch_add(1, Ordering::Relaxed)
+}
+
+#[cfg(not(target_has_atomic = "32"))]
+use self::next_file_by_load_and_store as next_file;
+
+/// Without compare-and-swap, a file made while an interrupt or another thread makes files
+/// can put the counter back, so it and those made after may repeat identities still in use.
+#[cfg(not(target_has_atomic = "32"))]
+fn next_file_by_load_and_store() -> u32 {
+    let file = NEXT_FILE.load(Ordering::Relaxed);
+    NEXT_FILE.store(file.wrapping_add(1), Ordering::Relaxed);
+    file
+}
+
+fn bit(slot: u8) -> u32 {
+    1u32.checked_shl(u32::from(slot)).unwrap_or(0)
+}
+
+impl DevTable {
+    /// A table for a file of its own identity.
+    pub(super) fn new() -> Self {
+        Self {
+            file: next_file(),
+            developers: [None; DEVELOPERS_MAX],
+            fields: [None; DEVELOPER_FIELDS_MAX],
+            summary: [0; SUMMARY_BYTES_MAX],
+            summary_used: 0,
+            staged: 0,
+        }
+    }
+
+    /// Where `h`'s lap or session value is kept, if this file declared it.
+    fn find(&self, h: Handle) -> Result<usize, Error> {
+        match self.fields.get(usize::from(h.slot)) {
+            Some(Some((held, at))) if *held == h => Ok(*at),
+            _ => Err(Error::Undeclared),
+        }
+    }
+
+    /// The declared fields `mask` holds, in order.
+    fn each(&self, mask: u32) -> impl Iterator<Item = (Handle, usize)> + '_ {
+        self.fields.iter().flatten().copied().filter(move |(h, _)| mask & bit(h.slot) != 0)
+    }
+
+    /// The bytes the fields `mask` holds take in a data message.
+    pub(super) fn size(&self, mask: u32) -> u32 {
+        self.each(mask).map(|(h, _)| u32::from(h.size)).sum()
+    }
+
+    /// Forgets the values set on the message of `kind` just written.
+    pub(super) fn unstage(&mut self, kind: KindId) {
+        for (h, _) in self.fields.iter().flatten() {
+            if h.kind == kind {
+                self.staged &= !bit(h.slot);
+            }
+        }
+    }
+}
+
+/// `value` as `h`'s bytes, in `buf`.
+fn render<'b>(h: Handle, value: Repr<'_>, buf: &'b mut [u8; MAX_FIELD]) -> Result<&'b [u8], Error> {
+    let out = buf.get_mut(..usize::from(h.size)).unwrap_or_default();
+    match value {
+        Repr::Number(le) => {
+            for (o, b) in out.iter_mut().zip(le) {
+                *o = b;
+            }
+        }
+        Repr::Str(s) => {
+            let s = s.as_bytes();
+            if s.contains(&0) {
+                return Err(Error::OutOfRange);
+            }
+            if s.len() >= out.len() {
+                return Err(Error::StringTooLong);
+            }
+            out.fill(0);
+            for (o, &b) in out.iter_mut().zip(s) {
+                *o = b;
+            }
+        }
+    }
+    if is_none(h.base, out) {
+        return Err(Error::OutOfRange);
+    }
+    Ok(out)
+}
+
+impl Writer<'_> {
+    /// Declares a developer, writing its `developer_data_id`; its fields are then described
+    /// with [`Writer::declare`]. The first is `developer_data_index` 0, the next 1, and so on.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfOrder`] outside the activity, [`Error::Duplicate`] for an application
+    /// declared already, [`Error::TooMany`] past [`DEVELOPERS_MAX`]; see [`Error`].
+    pub fn developer(&mut self, developer: &Developer) -> Result<Dev, Error> {
+        self.st.act.open()?;
+        let app = developer.application_id();
+        let held = &self.st.dev.developers;
+        if held.iter().flatten().any(|a| *a == app) {
+            return Err(Error::Duplicate);
+        }
+        let index = held.iter().position(Option::is_none).ok_or(Error::TooMany)?;
+        let index = u8::try_from(index).map_err(|_| Error::TooMany)?;
+        self.fixed(&developer.message(index), 0)?;
+        if let Some(d) = self.st.dev.developers.get_mut(usize::from(index)) {
+            *d = Some(app);
+        }
+        Ok(Dev { index, file: self.st.dev.file })
+    }
+
+    /// Declares a developer field, writing its `field_description`; the handle then gives it
+    /// values.
+    ///
+    /// ```
+    /// use fit_encoder::*;
+    ///
+    /// # let start = Timestamp::from_unix(1_764_590_400).unwrap();
+    /// # let mut buf = [0u8; 1024];
+    /// # let mut file = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
+    /// # let mut w = file.writer();
+    /// # w.start(start, &Device::new(Manufacturer::DEVELOPMENT, 1)).unwrap();
+    /// let app = w.developer(&Developer::new([7; 16])).unwrap();
+    /// let smo2: RecordField<u8> = w.declare(&app.field(0, "SmO2").units("%")).unwrap();
+    /// let note: SessionField<str> = w.declare(&app.string(1, "Note", 31)).unwrap();
+    /// # let _ = (smo2, note);
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfOrder`] outside the activity; [`Error::Undeclared`] for a developer this
+    /// file did not declare; [`Error::Duplicate`] for a number the developer used already;
+    /// [`Error::TooMany`] past [`DEVELOPER_FIELDS_MAX`] fields, or past
+    /// [`SUMMARY_BYTES_MAX`] for lap and session fields; [`Error::OutOfRange`] for an empty
+    /// name, a scale of 0, or a string of no length; [`Error::StringTooLong`] for a name or
+    /// units too long.
+    pub fn declare<T: DevType + ?Sized, K: Kind>(
+        &mut self,
+        d: &FieldDescription<'_, T, K>,
+    ) -> Result<DevField<T, K>, Error> {
+        self.st.act.open()?;
+        let table = &self.st.dev;
+        let declared = table.developers.get(usize::from(d.dev.index)).is_some_and(Option::is_some);
+        if !declared || d.dev.file != table.file {
+            return Err(Error::Undeclared);
+        }
+        let shortest = if T::BASE == base::STRING { 2 } else { 1 };
+        if d.name.is_empty() || d.scale == Some(0) || d.size < shortest {
+            return Err(Error::OutOfRange);
+        }
+        if table.fields.iter().flatten().any(|(h, _)| h.dev == d.dev.index && h.num == d.num) {
+            return Err(Error::Duplicate);
+        }
+        let slot = table.fields.iter().position(Option::is_none).ok_or(Error::TooMany)?;
+        let at = table.summary_used;
+        let used = match K::KIND {
+            KindId::Record => at,
+            KindId::Lap | KindId::Session => at.saturating_add(usize::from(d.size)),
+        };
+        if used > SUMMARY_BYTES_MAX {
+            return Err(Error::TooMany);
+        }
+        let handle = Handle {
+            slot: u8::try_from(slot).map_err(|_| Error::TooMany)?,
+            dev: d.dev.index,
+            num: d.num,
+            base: T::BASE,
+            size: d.size,
+            kind: K::KIND,
+            file: table.file,
+        };
+        let msg = Description {
+            handle,
+            name: d.name,
+            units: d.units,
+            scale: d.scale,
+            offset: d.offset,
+            native: d.native,
+        };
+        self.fixed(&msg, 0)?;
+        if let Some(f) = self.st.dev.fields.get_mut(slot) {
+            *f = Some((msg.handle, at));
+        }
+        self.st.dev.summary_used = used;
+        Ok(DevField::new(msg.handle))
+    }
+
+    /// Gives the open lap or session the value of one of its developer fields, written when it
+    /// ends. A field given again keeps the last value; one not given is left out.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfOrder`] outside a session; [`Error::Undeclared`] for a field this file
+    /// did not declare; [`Error::OutOfRange`] or [`Error::StringTooLong`] for a value its
+    /// field cannot hold.
+    pub fn developer_value<T: DevType + ?Sized, K: Summary>(
+        &mut self,
+        field: &DevField<T, K>,
+        value: T::Value<'_>,
+    ) -> Result<(), Error> {
+        self.st.act.in_session()?;
+        let h = field.handle;
+        let at = self.st.dev.find(h)?;
+        let mut buf = [0; MAX_FIELD];
+        let bytes = render(h, T::encode(value).0, &mut buf)?;
+        let end = at.saturating_add(bytes.len());
+        if let Some(kept) = self.st.dev.summary.get_mut(at..end) {
+            kept.copy_from_slice(bytes);
+        }
+        self.st.dev.staged |= bit(h.slot);
+        Ok(())
+    }
+
+    /// The developer fields a message carries, refusing any value it cannot write.
+    pub(super) fn dev_fields(&self, extras: Extras<'_>) -> Result<u32, Error> {
+        let table = &self.st.dev;
+        match extras {
+            Extras::Staged(kind) => Ok(table
+                .each(table.staged)
+                .filter(|(h, _)| h.kind == kind)
+                .map(|(h, _)| bit(h.slot))
+                .sum()),
+            Extras::Values(values) => {
+                let mut mask = 0;
+                for v in values {
+                    let ExtraRepr::Dev(h, value) = v.0;
+                    table.find(h)?;
+                    if mask & bit(h.slot) != 0 {
+                        return Err(Error::Duplicate);
+                    }
+                    render(h, value.0, &mut [0; MAX_FIELD])?;
+                    mask |= bit(h.slot);
+                }
+                Ok(mask)
+            }
+        }
+    }
+
+    /// The developer part of a definition.
+    pub(super) fn put_dev_definitions(&mut self, mask: u32) {
+        #[allow(clippy::cast_possible_truncation, reason = "at most 32 fields")]
+        self.put(&[mask.count_ones() as u8]);
+        for slot in 0..DEVELOPER_FIELDS_MAX {
+            let Some(Some((h, _))) = self.st.dev.fields.get(slot).copied() else { continue };
+            if mask & bit(h.slot) != 0 {
+                self.put(&[h.num, h.size, h.dev]);
+            }
+        }
+    }
+
+    /// The developer values of a data message, checked already by [`Writer::dev_fields`].
+    pub(super) fn put_dev_fields(&mut self, extras: Extras<'_>, mask: u32) {
+        for slot in 0..DEVELOPER_FIELDS_MAX {
+            let Some(Some((h, at))) = self.st.dev.fields.get(slot).copied() else { continue };
+            if mask & bit(h.slot) == 0 {
+                continue;
+            }
+            let mut buf = [0; MAX_FIELD];
+            let bytes = match extras {
+                Extras::Staged(_) => {
+                    let end = at.saturating_add(usize::from(h.size));
+                    let kept = self.st.dev.summary.get(at..end).unwrap_or_default();
+                    let out = buf.get_mut(..kept.len()).unwrap_or_default();
+                    out.copy_from_slice(kept);
+                    &*out
+                }
+                Extras::Values(values) => values
+                    .iter()
+                    .find_map(|v| match v.0 {
+                        ExtraRepr::Dev(vh, value) if vh == h => Some(value),
+                        ExtraRepr::Dev(..) => None,
+                    })
+                    .and_then(|value| render(h, value.0, &mut buf).ok())
+                    .unwrap_or_default(),
+            };
+            self.put(bytes);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
