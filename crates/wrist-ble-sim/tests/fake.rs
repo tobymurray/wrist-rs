@@ -620,6 +620,23 @@ fn discovery_takes_longer_on_a_slower_link() {
     assert!(took(400) > Millis::secs(8), "{:?}", took(400));
 }
 
+/// The descriptor is the one after the characteristic the fake serves, and no other's.
+#[test]
+fn a_cccd_is_found_after_the_characteristic_and_only_its() {
+    let mut f = ready(12);
+    let s = Sensor::strap(1);
+    f.sensor_on(s);
+    f.submit(Op::Connect(s.addr, conn(40))).unwrap();
+    let (_, link) = link_up(&run(&mut f, 2_000));
+    let service = wrist_ble::ServiceRef { start: wrist_ble::AttRef(0x10), end: wrist_ble::AttRef(0x1F) };
+    let look = |f: &mut Fake, value: u16| {
+        let id = f.submit(Op::Discover(link, DiscoverWhat::Cccd(service, wrist_ble::CharRef { value: wrist_ble::AttRef(value), cccd: None }))).unwrap();
+        until(f, |e| if let RadioEvent::Done(i, Ok(Outcome::Characteristic(c))) = e { (*i == id).then_some(*c) } else { None }).1
+    };
+    assert_eq!(look(&mut f, 0x12), Some(wrist_ble::CharRef { value: wrist_ble::AttRef(0x12), cccd: Some(wrist_ble::AttRef(0x13)) }));
+    assert_eq!(look(&mut f, 0x15), None);
+}
+
 #[test]
 fn a_service_that_appears_late_is_absent_until_it_does() {
     let mut f = ready(10);
