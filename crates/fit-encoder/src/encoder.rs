@@ -2,8 +2,8 @@ use core::fmt;
 
 use crate::crc::Crc;
 use crate::messages::{
-    data_len, record_fields, Activity, DeviceInfo, Event, FieldDef, FieldOut, Fields, FileId, Lap,
-    Message, Put, Record, RecordFields, Session, RECORD_GLOBAL, RECORD_TIMESTAMP,
+    data_len, record_fields, Activity, DeviceInfo, Event, FieldDef, FieldError, FieldOut, Fields,
+    FileId, Lap, Message, Put, Record, RecordFields, Session, RECORD_GLOBAL, RECORD_TIMESTAMP,
 };
 use crate::types::Timestamp;
 
@@ -217,6 +217,9 @@ pub enum Error {
     TooLarge,
     /// A string is too long for its field. Nothing of the message was written.
     StringTooLong,
+    /// A value does not fit its field, or is the value FIT reserves for "none", such as a
+    /// heart rate of 255. Nothing of the message was written.
+    OutOfRange,
     /// A 65,536th lap or session: `message_index` has no value left for it.
     IndexFull,
 }
@@ -228,6 +231,7 @@ impl fmt::Display for Error {
             Self::SourceChanged => "the source wrote different messages on the second pass",
             Self::TooLarge => "the file would be 4 GiB or more",
             Self::StringTooLong => "string longer than its field",
+            Self::OutOfRange => "value out of its field's range",
             Self::IndexFull => "no message_index left for another lap or session",
         })
     }
@@ -317,7 +321,7 @@ where
 /// let end = start.checked_add(60).unwrap();
 /// let mut buf = [0u8; 1024];
 /// let sink = write(SliceSink::new(&mut buf), Options::new(), |w| -> Result<(), Error> {
-///     w.file_id(&FileId::new(FileType::Activity, Manufacturer::DEVELOPMENT, 1, start))?;
+///     w.file_id(&FileId::new(FileType::ACTIVITY, Manufacturer::DEVELOPMENT, 1, start))?;
 ///     w.event(&Event::timer_start(start))?;
 ///     for s in 0..60 {
 ///         w.record(&Record::new(start.checked_add(s).unwrap()).heart_rate(100))?;
@@ -373,7 +377,7 @@ where
 /// let start = Timestamp::from_unix(1_764_547_200).unwrap();
 /// let mut buf = [0u8; 256];
 /// let mut file = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
-/// file.writer().file_id(&FileId::new(FileType::Activity, Manufacturer::DEVELOPMENT, 1, start)).unwrap();
+/// file.writer().file_id(&FileId::new(FileType::ACTIVITY, Manufacturer::DEVELOPMENT, 1, start)).unwrap();
 /// for s in 0..10 {
 ///     file.writer().record(&Record::new(start.checked_add(s).unwrap()).heart_rate(100)).unwrap();
 /// }
@@ -742,8 +746,10 @@ impl Writer<'_> {
         }
         let mut check = Fields::new(defs.clone(), None);
         encode(&mut check);
-        if check.too_long() {
-            return Err(Error::StringTooLong);
+        match check.refused() {
+            Some(FieldError::StringTooLong) => return Err(Error::StringTooLong),
+            Some(FieldError::OutOfRange) => return Err(Error::OutOfRange),
+            None => {}
         }
 
         let (local, define) = self.st.locals.find(layout);

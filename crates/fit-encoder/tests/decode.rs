@@ -148,7 +148,7 @@ fn workout(segments: &[(u32, u32)], lap_ends: &[u32], sport: (Sport, SubSport)) 
     let session = summarise(&records, 0, end, segments);
     let mut msgs = vec![
         Msg::FileId(
-            FileId::new(FileType::Activity, Manufacturer::DEVELOPMENT, PRODUCT, at(0))
+            FileId::new(FileType::ACTIVITY, Manufacturer::DEVELOPMENT, PRODUCT, at(0))
                 .serial_number(SERIAL),
         ),
         Msg::DeviceInfo(
@@ -211,9 +211,9 @@ fn uint(v: &Value) -> u64 {
 
 fn sport_names(sport: (Sport, SubSport)) -> (&'static str, &'static str) {
     match sport {
-        (Sport::Training, SubSport::CardioTraining) => ("training", "cardio_training"),
-        (Sport::Running, SubSport::Treadmill) => ("running", "treadmill"),
-        (Sport::Rowing, SubSport::IndoorRowing) => ("rowing", "indoor_rowing"),
+        (Sport::TRAINING, SubSport::CARDIO_TRAINING) => ("training", "cardio_training"),
+        (Sport::RUNNING, SubSport::TREADMILL) => ("running", "treadmill"),
+        (Sport::ROWING, SubSport::INDOOR_ROWING) => ("rowing", "indoor_rowing"),
         s => panic!("{s:?}"),
     }
 }
@@ -360,13 +360,13 @@ fn check_rustyfit(bytes: &[u8], w: &Workout) {
     assert_eq!(records, want);
 
     let (sport, sub_sport) = match w.sport {
-        (Sport::Training, SubSport::CardioTraining) => {
+        (Sport::TRAINING, SubSport::CARDIO_TRAINING) => {
             (typedef::Sport::TRAINING, typedef::SubSport::CARDIO_TRAINING)
         }
-        (Sport::Running, SubSport::Treadmill) => {
+        (Sport::RUNNING, SubSport::TREADMILL) => {
             (typedef::Sport::RUNNING, typedef::SubSport::TREADMILL)
         }
-        (Sport::Rowing, SubSport::IndoorRowing) => {
+        (Sport::ROWING, SubSport::INDOOR_ROWING) => {
             (typedef::Sport::ROWING, typedef::SubSport::INDOOR_ROWING)
         }
         s => panic!("{s:?}"),
@@ -414,7 +414,7 @@ fn check(bytes: &[u8], w: &Workout) {
 
 #[test]
 fn an_hour_of_indoor_cardio_heart_rate() {
-    let w = workout(&[(0, 3600)], &[3600], (Sport::Training, SubSport::CardioTraining));
+    let w = workout(&[(0, 3600)], &[3600], (Sport::TRAINING, SubSport::CARDIO_TRAINING));
     let bytes = encode(Options::new(), &w.msgs);
     check(&bytes, &w);
     assert_eq!(w.records.len(), 3600);
@@ -426,7 +426,7 @@ fn an_hour_of_indoor_cardio_heart_rate() {
 fn laps_and_a_pause() {
     // A lap ends mid-segment, one spans the two-minute pause.
     let w =
-        workout(&[(0, 600), (720, 1500)], &[400, 900, 1500], (Sport::Running, SubSport::Treadmill));
+        workout(&[(0, 600), (720, 1500)], &[400, 900, 1500], (Sport::RUNNING, SubSport::TREADMILL));
     let bytes = encode(Options::new(), &w.msgs);
     check(&bytes, &w);
     assert_eq!(w.session.elapsed_ms, 1_500_000);
@@ -436,7 +436,7 @@ fn laps_and_a_pause() {
 
 #[test]
 fn compressed_timestamps() {
-    let sport = (Sport::Rowing, SubSport::IndoorRowing);
+    let sport = (Sport::ROWING, SubSport::INDOOR_ROWING);
     let w = workout(&[(0, 600), (720, 1500)], &[400, 900, 1500], sport);
     let normal = encode(Options::new(), &w.msgs);
     let bytes = encode(Options::new().compressed_timestamps(true), &w.msgs);
@@ -452,7 +452,7 @@ fn compressed_timestamps() {
 
 #[test]
 fn a_damaged_file_is_refused() {
-    let w = workout(&[(0, 60)], &[60], (Sport::Training, SubSport::CardioTraining));
+    let w = workout(&[(0, 60)], &[60], (Sport::TRAINING, SubSport::CARDIO_TRAINING));
     let bytes = encode(Options::new(), &w.msgs);
     // One record's heart rate changed: only the CRC can tell.
     let mut bad = bytes.clone();
@@ -469,38 +469,62 @@ fn a_damaged_file_is_refused() {
 #[test]
 fn sport_numbers() {
     let sports = [
-        (Sport::Generic, "generic", typedef::Sport::GENERIC),
-        (Sport::Running, "running", typedef::Sport::RUNNING),
-        (Sport::Cycling, "cycling", typedef::Sport::CYCLING),
-        (Sport::FitnessEquipment, "fitness_equipment", typedef::Sport::FITNESS_EQUIPMENT),
-        (Sport::Swimming, "swimming", typedef::Sport::SWIMMING),
-        (Sport::Training, "training", typedef::Sport::TRAINING),
-        (Sport::Walking, "walking", typedef::Sport::WALKING),
-        (Sport::Rowing, "rowing", typedef::Sport::ROWING),
-        (Sport::Hiking, "hiking", typedef::Sport::HIKING),
+        (Sport::GENERIC, "generic", typedef::Sport::GENERIC),
+        (Sport::RUNNING, "running", typedef::Sport::RUNNING),
+        (Sport::CYCLING, "cycling", typedef::Sport::CYCLING),
+        (Sport::TRANSITION, "transition", typedef::Sport::TRANSITION),
+        (Sport::FITNESS_EQUIPMENT, "fitness_equipment", typedef::Sport::FITNESS_EQUIPMENT),
+        (Sport::SWIMMING, "swimming", typedef::Sport::SWIMMING),
+        (Sport::TRAINING, "training", typedef::Sport::TRAINING),
+        (Sport::WALKING, "walking", typedef::Sport::WALKING),
+        (Sport::ROWING, "rowing", typedef::Sport::ROWING),
+        (Sport::HIKING, "hiking", typedef::Sport::HIKING),
     ];
     let subs = [
-        (SubSport::Generic, "generic", typedef::SubSport::GENERIC),
-        (SubSport::Treadmill, "treadmill", typedef::SubSport::TREADMILL),
-        (SubSport::Street, "street", typedef::SubSport::STREET),
-        (SubSport::Trail, "trail", typedef::SubSport::TRAIL),
-        (SubSport::Track, "track", typedef::SubSport::TRACK),
-        (SubSport::Spin, "spin", typedef::SubSport::SPIN),
-        (SubSport::IndoorCycling, "indoor_cycling", typedef::SubSport::INDOOR_CYCLING),
-        (SubSport::Road, "road", typedef::SubSport::ROAD),
-        (SubSport::Mountain, "mountain", typedef::SubSport::MOUNTAIN),
-        (SubSport::IndoorRowing, "indoor_rowing", typedef::SubSport::INDOOR_ROWING),
-        (SubSport::Elliptical, "elliptical", typedef::SubSport::ELLIPTICAL),
-        (SubSport::StairClimbing, "stair_climbing", typedef::SubSport::STAIR_CLIMBING),
-        (SubSport::StrengthTraining, "strength_training", typedef::SubSport::STRENGTH_TRAINING),
-        (SubSport::CardioTraining, "cardio_training", typedef::SubSport::CARDIO_TRAINING),
-        (SubSport::IndoorWalking, "indoor_walking", typedef::SubSport::INDOOR_WALKING),
-        (SubSport::IndoorRunning, "indoor_running", typedef::SubSport::INDOOR_RUNNING),
+        (SubSport::GENERIC, "generic", typedef::SubSport::GENERIC),
+        (SubSport::TREADMILL, "treadmill", typedef::SubSport::TREADMILL),
+        (SubSport::STREET, "street", typedef::SubSport::STREET),
+        (SubSport::TRAIL, "trail", typedef::SubSport::TRAIL),
+        (SubSport::TRACK, "track", typedef::SubSport::TRACK),
+        (SubSport::SPIN, "spin", typedef::SubSport::SPIN),
+        (SubSport::INDOOR_CYCLING, "indoor_cycling", typedef::SubSport::INDOOR_CYCLING),
+        (SubSport::ROAD, "road", typedef::SubSport::ROAD),
+        (SubSport::MOUNTAIN, "mountain", typedef::SubSport::MOUNTAIN),
+        (SubSport::INDOOR_ROWING, "indoor_rowing", typedef::SubSport::INDOOR_ROWING),
+        (SubSport::ELLIPTICAL, "elliptical", typedef::SubSport::ELLIPTICAL),
+        (SubSport::STAIR_CLIMBING, "stair_climbing", typedef::SubSport::STAIR_CLIMBING),
+        (SubSport::LAP_SWIMMING, "lap_swimming", typedef::SubSport::LAP_SWIMMING),
+        (SubSport::OPEN_WATER, "open_water", typedef::SubSport::OPEN_WATER),
+        (SubSport::STRENGTH_TRAINING, "strength_training", typedef::SubSport::STRENGTH_TRAINING),
+        (SubSport::CARDIO_TRAINING, "cardio_training", typedef::SubSport::CARDIO_TRAINING),
+        (SubSport::INDOOR_WALKING, "indoor_walking", typedef::SubSport::INDOOR_WALKING),
+        (
+            SubSport::BIKE_TO_RUN_TRANSITION,
+            "bike_to_run_transition",
+            typedef::SubSport::BIKE_TO_RUN_TRANSITION,
+        ),
+        (
+            SubSport::RUN_TO_BIKE_TRANSITION,
+            "run_to_bike_transition",
+            typedef::SubSport::RUN_TO_BIKE_TRANSITION,
+        ),
+        (
+            SubSport::SWIM_TO_BIKE_TRANSITION,
+            "swim_to_bike_transition",
+            typedef::SubSport::SWIM_TO_BIKE_TRANSITION,
+        ),
+        (SubSport::INDOOR_RUNNING, "indoor_running", typedef::SubSport::INDOOR_RUNNING),
     ];
+    for (sport, name, _) in sports {
+        assert_eq!(sport.name(), Some(name));
+    }
+    for (sub, name, _) in subs {
+        assert_eq!(sub.name(), Some(name));
+    }
     let n = sports.len().max(subs.len());
     let t = at(0);
     let msgs: Vec<Msg> = std::iter::once(Msg::FileId(FileId::new(
-        FileType::Activity,
+        FileType::ACTIVITY,
         Manufacturer::DEVELOPMENT,
         1,
         t,
@@ -511,7 +535,7 @@ fn sport_numbers() {
         Msg::Session(Session::new(t, t, 0, 0).sport(sport, sub))
     }))
     .chain([
-        Msg::Session(Session::new(t, t, 0, 0).sport(Sport::Other(30), SubSport::Other(58))),
+        Msg::Session(Session::new(t, t, 0, 0).sport(Sport::new(30), SubSport::new(58))),
         Msg::Session(Session::new(t, t, 0, 0)),
     ])
     .collect();
@@ -551,7 +575,7 @@ proptest! {
     #[test]
     fn any_timeline_sizes_exactly_and_decodes((compressed, steps) in timeline()) {
         let mut t = 0u32;
-        let mut msgs = vec![Msg::FileId(FileId::new(FileType::Activity, Manufacturer::DEVELOPMENT, 1, at(0)))];
+        let mut msgs = vec![Msg::FileId(FileId::new(FileType::ACTIVITY, Manufacturer::DEVELOPMENT, 1, at(0)))];
         let mut records = Vec::new();
         for (gap, is_event, bpm) in steps {
             // Gaps of 0 to 99 s, sometimes backwards.

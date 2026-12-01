@@ -31,7 +31,7 @@ fn activity(enc: &mut Writer<'_>, start: Timestamp) -> Result<(), Error> {
     let at = |s: u32| start.checked_add(s).expect("in range");
     let end = at(SECONDS);
     enc.file_id(
-        &FileId::new(FileType::Activity, Manufacturer::DEVELOPMENT, 1, start).serial_number(1),
+        &FileId::new(FileType::ACTIVITY, Manufacturer::DEVELOPMENT, 1, start).serial_number(1),
     )?;
     enc.device_info(
         &DeviceInfo::new(start)
@@ -51,7 +51,7 @@ fn activity(enc: &mut Writer<'_>, start: Timestamp) -> Result<(), Error> {
     }
     let avg = u8::try_from(sum / SECONDS).expect("an average of u8s");
     let ms = SECONDS * 1000;
-    let sport = (Sport::Training, SubSport::CardioTraining);
+    let sport = (Sport::TRAINING, SubSport::CARDIO_TRAINING);
     enc.event(&Event::timer_stop_all(end))?;
     enc.lap(&Lap::new(start, end, ms, ms).heart_rate(avg, max).sport(sport.0, sport.1))?;
     enc.session(&Session::new(start, end, ms, ms).heart_rate(avg, max).sport(sport.0, sport.1))?;

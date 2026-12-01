@@ -18,7 +18,7 @@ pub const FIT_EPOCH_UNIX: i64 = 631_065_600;
 pub struct Timestamp(u32);
 
 impl Timestamp {
-    /// A time as FIT seconds. `u32::MAX` is the field's invalid value, not a time.
+    /// A time as FIT seconds. `u32::MAX` is FIT's "none", not a time, which writing refuses.
     #[must_use]
     pub const fn from_fit(seconds: u32) -> Self {
         Self(seconds)
@@ -90,135 +90,106 @@ impl Manufacturer {
     }
 }
 
-/// What a file holds, the FIT profile's `file` type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum FileType {
-    /// An activity file (4).
-    Activity,
-    /// Any other `file` value.
-    Other(u8),
+/// Defines a FIT enum type as its value, with names for the values this crate knows.
+macro_rules! profile_enum {
+    ($(#[$doc:meta])* $ty:ident { $($name:ident = $value:literal, $profile:literal;)* }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $ty(u8);
+
+        impl $ty {
+            $(
+                #[doc = concat!("`", $profile, "` (", stringify!($value), ").")]
+                pub const $name: Self = Self($value);
+            )*
+
+            /// Any value. 255 is FIT's "none", which the encoder refuses to write.
+            #[must_use]
+            pub const fn new(value: u8) -> Self {
+                Self(value)
+            }
+
+            /// The value.
+            #[must_use]
+            pub const fn get(self) -> u8 {
+                self.0
+            }
+
+            /// The profile's name for a value this crate names.
+            #[must_use]
+            pub const fn name(self) -> Option<&'static str> {
+                match self.0 {
+                    $($value => Some($profile),)*
+                    _ => None,
+                }
+            }
+        }
+
+        impl core::fmt::Display for $ty {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                match self.name() {
+                    Some(name) => f.write_str(name),
+                    None => write!(f, "{}", self.0),
+                }
+            }
+        }
+    };
 }
 
-impl FileType {
-    pub(crate) const fn value(self) -> u8 {
-        match self {
-            Self::Activity => 4,
-            Self::Other(v) => v,
-        }
+profile_enum! {
+    /// What a file holds, the FIT profile's `file` type.
+    FileType {
+        ACTIVITY = 4, "activity";
     }
 }
 
-/// A sport, the FIT profile's `sport` type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Sport {
-    /// `generic` (0).
-    Generic,
-    /// `running` (1).
-    Running,
-    /// `cycling` (2).
-    Cycling,
-    /// `fitness_equipment` (4): treadmills, ellipticals, indoor rowers and the like.
-    FitnessEquipment,
-    /// `swimming` (5).
-    Swimming,
-    /// `training` (10).
-    Training,
-    /// `walking` (11).
-    Walking,
-    /// `rowing` (15).
-    Rowing,
-    /// `hiking` (17).
-    Hiking,
-    /// Any other `sport` value.
-    Other(u8),
-}
-
-impl Sport {
-    pub(crate) const fn value(self) -> u8 {
-        match self {
-            Self::Generic => 0,
-            Self::Running => 1,
-            Self::Cycling => 2,
-            Self::FitnessEquipment => 4,
-            Self::Swimming => 5,
-            Self::Training => 10,
-            Self::Walking => 11,
-            Self::Rowing => 15,
-            Self::Hiking => 17,
-            Self::Other(v) => v,
-        }
+profile_enum! {
+    /// A sport, the FIT profile's `sport` type.
+    Sport {
+        GENERIC = 0, "generic";
+        RUNNING = 1, "running";
+        CYCLING = 2, "cycling";
+        TRANSITION = 3, "transition";
+        FITNESS_EQUIPMENT = 4, "fitness_equipment";
+        SWIMMING = 5, "swimming";
+        TRAINING = 10, "training";
+        WALKING = 11, "walking";
+        ROWING = 15, "rowing";
+        HIKING = 17, "hiking";
     }
 }
 
-/// A sport's variant, the FIT profile's `sub_sport` type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum SubSport {
-    /// `generic` (0).
-    Generic,
-    /// `treadmill` (1).
-    Treadmill,
-    /// `street` (2).
-    Street,
-    /// `trail` (3).
-    Trail,
-    /// `track` (4).
-    Track,
-    /// `spin` (5).
-    Spin,
-    /// `indoor_cycling` (6).
-    IndoorCycling,
-    /// `road` (7).
-    Road,
-    /// `mountain` (8).
-    Mountain,
-    /// `indoor_rowing` (14).
-    IndoorRowing,
-    /// `elliptical` (15).
-    Elliptical,
-    /// `stair_climbing` (16).
-    StairClimbing,
-    /// `strength_training` (20).
-    StrengthTraining,
-    /// `cardio_training` (26).
-    CardioTraining,
-    /// `indoor_walking` (27).
-    IndoorWalking,
-    /// `indoor_running` (45).
-    IndoorRunning,
-    /// Any other `sub_sport` value.
-    Other(u8),
-}
-
-impl SubSport {
-    pub(crate) const fn value(self) -> u8 {
-        match self {
-            Self::Generic => 0,
-            Self::Treadmill => 1,
-            Self::Street => 2,
-            Self::Trail => 3,
-            Self::Track => 4,
-            Self::Spin => 5,
-            Self::IndoorCycling => 6,
-            Self::Road => 7,
-            Self::Mountain => 8,
-            Self::IndoorRowing => 14,
-            Self::Elliptical => 15,
-            Self::StairClimbing => 16,
-            Self::StrengthTraining => 20,
-            Self::CardioTraining => 26,
-            Self::IndoorWalking => 27,
-            Self::IndoorRunning => 45,
-            Self::Other(v) => v,
-        }
+profile_enum! {
+    /// A sport's variant, the FIT profile's `sub_sport` type.
+    SubSport {
+        GENERIC = 0, "generic";
+        TREADMILL = 1, "treadmill";
+        STREET = 2, "street";
+        TRAIL = 3, "trail";
+        TRACK = 4, "track";
+        SPIN = 5, "spin";
+        INDOOR_CYCLING = 6, "indoor_cycling";
+        ROAD = 7, "road";
+        MOUNTAIN = 8, "mountain";
+        INDOOR_ROWING = 14, "indoor_rowing";
+        ELLIPTICAL = 15, "elliptical";
+        STAIR_CLIMBING = 16, "stair_climbing";
+        LAP_SWIMMING = 17, "lap_swimming";
+        OPEN_WATER = 18, "open_water";
+        STRENGTH_TRAINING = 20, "strength_training";
+        CARDIO_TRAINING = 26, "cardio_training";
+        INDOOR_WALKING = 27, "indoor_walking";
+        BIKE_TO_RUN_TRANSITION = 32, "bike_to_run_transition";
+        RUN_TO_BIKE_TRANSITION = 33, "run_to_bike_transition";
+        SWIM_TO_BIKE_TRANSITION = 34, "swim_to_bike_transition";
+        INDOOR_RUNNING = 45, "indoor_running";
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::string::ToString;
 
     #[test]
     fn unix_and_fit_epochs() {
@@ -256,9 +227,11 @@ mod tests {
     fn identities() {
         assert_eq!(Manufacturer::DEVELOPMENT.get(), 255);
         assert_eq!(Manufacturer::new(1).get(), 1);
-        assert_eq!(FileType::Activity.value(), 4);
-        assert_eq!(FileType::Other(9).value(), 9);
-        assert_eq!(Sport::Other(30).value(), 30);
-        assert_eq!(SubSport::Other(58).value(), 58);
+        assert_eq!(FileType::ACTIVITY.get(), 4);
+        assert_eq!(FileType::new(9).get(), 9);
+        assert_eq!(Sport::new(1), Sport::RUNNING);
+        assert_eq!(SubSport::new(58).get(), 58);
+        assert_eq!((Sport::RUNNING.name(), Sport::new(30).name()), (Some("running"), None));
+        assert_eq!([Sport::CYCLING.to_string(), SubSport::new(58).to_string()], ["cycling", "58"]);
     }
 }

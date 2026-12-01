@@ -1,5 +1,5 @@
 use super::*;
-use crate::types::{FileType, Manufacturer};
+use crate::types::{FileType, Manufacturer, Sport, SubSport};
 use std::cell::Cell;
 use std::vec;
 use std::vec::Vec;
@@ -39,7 +39,7 @@ fn crc(bytes: &[u8]) -> u16 {
 }
 
 fn file_id() -> FileId {
-    FileId::new(FileType::Activity, Manufacturer::DEVELOPMENT, 1, T)
+    FileId::new(FileType::ACTIVITY, Manufacturer::DEVELOPMENT, 1, T)
 }
 
 /// The file a source writes, checked against its size.
@@ -349,6 +349,19 @@ fn strings_too_long_write_nothing() {
 }
 
 #[test]
+fn values_that_mean_none_write_nothing() {
+    let out = file(Options::new(), |w| {
+        assert_eq!(w.record(&Record::new(T).heart_rate(255)), Err(Error::OutOfRange));
+        let lap = Lap::new(T, T, 0, 0).sport(Sport::new(255), SubSport::GENERIC);
+        assert_eq!(w.lap(&lap), Err(Error::OutOfRange));
+        w.lap(&Lap::new(T, T, 0, 0))
+    });
+    assert_eq!(definitions(&out), [(0x44, 19, 11)]);
+    let index = u16::from_le_bytes([out[14 + 39 + 1], out[14 + 39 + 2]]);
+    assert_eq!(index, 0, "a refused lap takes no index");
+}
+
+#[test]
 fn sink_errors() {
     struct Fails(usize);
     impl Sink for Fails {
@@ -452,11 +465,13 @@ fn errors_display() {
     );
     assert_eq!(WriteError::<u8, Error>::Sink(7).to_string(), "sink failed: 7");
     assert_eq!(
-        [Error::SourceChanged, Error::TooLarge, Error::StringTooLong].map(|e| e.to_string()),
+        [Error::SourceChanged, Error::TooLarge, Error::StringTooLong, Error::OutOfRange]
+            .map(|e| e.to_string()),
         [
             "the source wrote different messages on the second pass",
             "the file would be 4 GiB or more",
             "string longer than its field",
+            "value out of its field's range",
         ]
     );
 }

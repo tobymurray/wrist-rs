@@ -15,8 +15,8 @@ use fit_encoder::*;
 fn activity(w: &mut Writer, start: Timestamp, hr: &[u8]) -> Result<(), Error> {
     let n = hr.len() as u32;
     let end = start.checked_add(n).unwrap();
-    let (ms, sport) = (n * 1000, (Sport::Training, SubSport::CardioTraining));
-    w.file_id(&FileId::new(FileType::Activity, Manufacturer::DEVELOPMENT, 1, start))?;
+    let (ms, sport) = (n * 1000, (Sport::TRAINING, SubSport::CARDIO_TRAINING));
+    w.file_id(&FileId::new(FileType::ACTIVITY, Manufacturer::DEVELOPMENT, 1, start))?;
     w.event(&Event::timer_start(start))?;
     for (s, &bpm) in (0..).zip(hr) {
         w.record(&Record::new(start.checked_add(s).unwrap()).heart_rate(bpm))?;
@@ -46,7 +46,7 @@ use fit_encoder::*;
 let start = Timestamp::from_unix(1_764_590_400).unwrap();
 let mut buf = [0u8; 256];
 let mut file = OnePass::new(SliceSink::new(&mut buf), Options::new()).unwrap();
-let id = FileId::new(FileType::Activity, Manufacturer::DEVELOPMENT, 1, start);
+let id = FileId::new(FileType::ACTIVITY, Manufacturer::DEVELOPMENT, 1, start);
 file.writer().file_id(&id).unwrap();
 for (s, bpm) in (0..).zip([118, 120, 121]) {
     file.writer().record(&Record::new(start.checked_add(s).unwrap()).heart_rate(bpm)).unwrap();
@@ -67,7 +67,8 @@ sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, 
 - The header with its CRC, protocol 2.0, and the file CRC.
 - Normal record headers, or compressed timestamp headers for records within 31 s of the
   previous timestamp.
-- Invalid values for anything left unset.
+- FIT's "none" for anything left unset; a value that means "none", such as a heart rate of
+  255, is refused rather than written.
 - Each layout's definition before its first message, and again when another layout has taken
   its local message type: a record's layout is the fields it has values for.
 

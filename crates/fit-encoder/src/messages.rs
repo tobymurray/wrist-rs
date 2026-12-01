@@ -14,9 +14,7 @@ pub(crate) mod base {
 
 /// Invalid values, from the same table.
 const INVALID_U8: u8 = 0xFF;
-const INVALID_U16: u16 = 0xFFFF;
 const INVALID_U32: u32 = 0xFFFF_FFFF;
-const INVALID_U32Z: u32 = 0;
 
 /// The `timestamp` field number, which every message with a timestamp shares
 /// (<https://developer.garmin.com/fit/cookbook/decoding-activity-files/>).
@@ -41,8 +39,37 @@ pub(crate) trait FieldOut {
     fn u8(&mut self, v: u8);
     fn u16(&mut self, v: u16);
     fn u32(&mut self, v: u32);
-    /// A NUL-terminated string; one that does not fit its field is an error.
     fn str(&mut self, v: &str);
+    /// The field's "none": its base type's invalid value.
+    fn none(&mut self);
+
+    fn opt_u8(&mut self, v: Option<u8>) {
+        match v {
+            Some(v) => self.u8(v),
+            None => self.none(),
+        }
+    }
+
+    fn opt_u16(&mut self, v: Option<u16>) {
+        match v {
+            Some(v) => self.u16(v),
+            None => self.none(),
+        }
+    }
+
+    fn opt_u32(&mut self, v: Option<u32>) {
+        match v {
+            Some(v) => self.u32(v),
+            None => self.none(),
+        }
+    }
+}
+
+/// A value a field cannot hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FieldError {
+    StringTooLong,
+    OutOfRange,
 }
 
 /// Bytes on their way to the sink.
@@ -54,17 +81,26 @@ pub(crate) trait Put {
 pub(crate) struct Fields<'a, I> {
     defs: I,
     out: Option<&'a mut dyn Put>,
-    too_long: bool,
+    refused: Option<FieldError>,
+}
+
+/// The byte a base type's "none" is made of.
+const fn none_byte(base: u8) -> u8 {
+    match base {
+        base::STRING | base::UINT32Z => 0,
+        _ => INVALID_U8,
+    }
 }
 
 impl<'a, I: Iterator<Item = FieldDef>> Fields<'a, I> {
     /// With no `out`, it only checks the values.
     pub(crate) fn new(defs: I, out: Option<&'a mut dyn Put>) -> Self {
-        Self { defs, out, too_long: false }
+        Self { defs, out, refused: None }
     }
 
-    pub(crate) const fn too_long(&self) -> bool {
-        self.too_long
+    /// The first value refused, if any.
+    pub(crate) const fn refused(&self) -> Option<FieldError> {
+        self.refused
     }
 
     fn put(&mut self, bytes: &[u8]) {
@@ -73,26 +109,34 @@ impl<'a, I: Iterator<Item = FieldDef>> Fields<'a, I> {
         }
     }
 
-    fn number(&mut self, le: &[u8]) {
-        let Some(def) = self.defs.next() else { return };
-        let size = usize::from(def.size);
-        let (value, _) = le.split_at(size.min(le.len()));
-        self.put(value);
-        for _ in value.len()..size {
-            self.put(&[INVALID_U8]);
+    fn refuse(&mut self, e: FieldError) {
+        self.refused.get_or_insert(e);
+    }
+
+    fn fill(&mut self, def: FieldDef) {
+        for _ in 0..def.size {
+            self.put(&[none_byte(def.base)]);
         }
     }
 
-    /// Writes every field not yet written as invalid.
+    fn number(&mut self, le: &[u8]) {
+        let Some(def) = self.defs.next() else { return };
+        let size = usize::from(def.size);
+        let (value, rest) = le.split_at(size.min(le.len()));
+        let is_none = value.len() == size && value.iter().all(|&b| b == none_byte(def.base));
+        if rest.iter().any(|&b| b != 0) || is_none {
+            self.refuse(FieldError::OutOfRange);
+        }
+        self.put(value);
+        for _ in value.len()..size {
+            self.put(&[0]);
+        }
+    }
+
+    /// Writes every field not yet written as none.
     pub(crate) fn finish(mut self) {
         while let Some(def) = self.defs.next() {
-            let fill = match def.base {
-                base::STRING | base::UINT32Z => 0,
-                _ => INVALID_U8,
-            };
-            for _ in 0..def.size {
-                self.put(&[fill]);
-            }
+            self.fill(def);
         }
     }
 }
@@ -114,12 +158,18 @@ impl<I: Iterator<Item = FieldDef>> FieldOut for Fields<'_, I> {
         let Some(def) = self.defs.next() else { return };
         let bytes = v.as_bytes();
         if bytes.len() >= usize::from(def.size) {
-            self.too_long = true;
+            self.refuse(FieldError::StringTooLong);
             return;
         }
         self.put(bytes);
         for _ in bytes.len()..usize::from(def.size) {
             self.put(&[0]);
+        }
+    }
+
+    fn none(&mut self) {
+        if let Some(def) = self.defs.next() {
+            self.fill(def);
         }
     }
 }
@@ -146,7 +196,7 @@ pub(crate) trait Message {
 /// use fit_encoder::{FileId, FileType, Manufacturer, Timestamp};
 ///
 /// let start = Timestamp::from_fit(1_133_481_600);
-/// let id = FileId::new(FileType::Activity, Manufacturer::DEVELOPMENT, 1, start).serial_number(0x1234_5678);
+/// let id = FileId::new(FileType::ACTIVITY, Manufacturer::DEVELOPMENT, 1, start).serial_number(0x1234_5678);
 /// # let _ = id;
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,7 +204,7 @@ pub struct FileId {
     file_type: FileType,
     manufacturer: Manufacturer,
     product: u16,
-    serial_number: u32,
+    serial_number: Option<u32>,
     time_created: Timestamp,
 }
 
@@ -167,13 +217,13 @@ impl FileId {
         product: u16,
         time_created: Timestamp,
     ) -> Self {
-        Self { file_type, manufacturer, product, serial_number: INVALID_U32Z, time_created }
+        Self { file_type, manufacturer, product, serial_number: None, time_created }
     }
 
-    /// The device's serial number; 0, the default, is "none".
+    /// The device's serial number, not 0, which is "none".
     #[must_use]
     pub const fn serial_number(mut self, serial_number: u32) -> Self {
-        self.serial_number = serial_number;
+        self.serial_number = Some(serial_number);
         self
     }
 }
@@ -193,10 +243,10 @@ impl Message for FileId {
     }
 
     fn encode(&self, out: &mut dyn FieldOut, _: u16) {
-        out.u8(self.file_type.value());
+        out.u8(self.file_type.get());
         out.u16(self.manufacturer.get());
         out.u16(self.product);
-        out.u32(self.serial_number);
+        out.opt_u32(self.serial_number);
         out.u32(self.time_created.fit());
     }
 }
@@ -221,7 +271,7 @@ pub struct DeviceInfo<'a> {
     timestamp: Timestamp,
     device_index: u8,
     manufacturer: Option<Manufacturer>,
-    serial_number: u32,
+    serial_number: Option<u32>,
     product: Option<u16>,
     software_version: Option<u16>,
     product_name: &'a str,
@@ -235,7 +285,7 @@ impl<'a> DeviceInfo<'a> {
             timestamp,
             device_index: 0,
             manufacturer: None,
-            serial_number: INVALID_U32Z,
+            serial_number: None,
             product: None,
             software_version: None,
             product_name: "",
@@ -258,7 +308,7 @@ impl<'a> DeviceInfo<'a> {
     /// Its serial number; 0, the default, is "none".
     #[must_use]
     pub const fn serial_number(mut self, serial_number: u32) -> Self {
-        self.serial_number = serial_number;
+        self.serial_number = Some(serial_number);
         self
     }
 
@@ -303,10 +353,10 @@ impl Message for DeviceInfo<'_> {
     fn encode(&self, out: &mut dyn FieldOut, _: u16) {
         out.u32(self.timestamp.fit());
         out.u8(self.device_index);
-        out.u16(self.manufacturer.map_or(INVALID_U16, Manufacturer::get));
-        out.u32(self.serial_number);
-        out.u16(self.product.unwrap_or(INVALID_U16));
-        out.u16(self.software_version.unwrap_or(INVALID_U16));
+        out.opt_u16(self.manufacturer.map(Manufacturer::get));
+        out.opt_u32(self.serial_number);
+        out.opt_u16(self.product);
+        out.opt_u16(self.software_version);
         // An empty name is all NULs, the string's invalid value.
         out.str(self.product_name);
     }
@@ -418,7 +468,7 @@ impl Record {
         Self { timestamp, heart_rate: None }
     }
 
-    /// The heart rate in beats per minute. 255 is the field's invalid value.
+    /// The heart rate in beats per minute. 255 is FIT's "none", which writing refuses.
     #[must_use]
     pub const fn heart_rate(mut self, bpm: u8) -> Self {
         self.heart_rate = Some(bpm);
@@ -543,10 +593,10 @@ impl Message for Lap {
         out.u32(span.start_time.fit());
         out.u32(span.total_elapsed_ms);
         out.u32(span.total_timer_ms);
-        out.u8(summary.avg_heart_rate.unwrap_or(INVALID_U8));
-        out.u8(summary.max_heart_rate.unwrap_or(INVALID_U8));
-        out.u8(summary.sport.map_or(INVALID_U8, Sport::value));
-        out.u8(summary.sub_sport.map_or(INVALID_U8, SubSport::value));
+        out.opt_u8(summary.avg_heart_rate);
+        out.opt_u8(summary.max_heart_rate);
+        out.opt_u8(summary.sport.map(Sport::get));
+        out.opt_u8(summary.sub_sport.map(SubSport::get));
     }
 }
 
@@ -558,7 +608,7 @@ impl Message for Lap {
 /// let start = Timestamp::from_fit(1_133_481_600);
 /// let end = start.checked_add(3600).unwrap();
 /// let session = Session::new(start, end, 3_600_000, 3_600_000)
-///     .sport(Sport::Training, SubSport::CardioTraining)
+///     .sport(Sport::TRAINING, SubSport::CARDIO_TRAINING)
 ///     .heart_rate(128, 171)
 ///     .laps(0, 1);
 /// # let _ = session;
@@ -644,12 +694,12 @@ impl Message for Session {
         out.u8(event::SESSION);
         out.u8(event::STOP);
         out.u32(span.start_time.fit());
-        out.u8(summary.sport.map_or(INVALID_U8, Sport::value));
-        out.u8(summary.sub_sport.map_or(INVALID_U8, SubSport::value));
+        out.opt_u8(summary.sport.map(Sport::get));
+        out.opt_u8(summary.sub_sport.map(SubSport::get));
         out.u32(span.total_elapsed_ms);
         out.u32(span.total_timer_ms);
-        out.u8(summary.avg_heart_rate.unwrap_or(INVALID_U8));
-        out.u8(summary.max_heart_rate.unwrap_or(INVALID_U8));
+        out.opt_u8(summary.avg_heart_rate);
+        out.opt_u8(summary.max_heart_rate);
         out.u16(self.first_lap_index);
         out.u16(self.num_laps);
     }
@@ -687,17 +737,17 @@ impl Activity {
     }
 
     /// The local time zone's offset from UTC in seconds, written as `local_timestamp`. One that
-    /// takes the local time out of range is left invalid.
+    /// takes the local time out of range is refused.
     #[must_use]
     pub const fn utc_offset(mut self, seconds: i32) -> Self {
         self.utc_offset = Some(seconds);
         self
     }
 
-    fn local_timestamp(&self) -> u32 {
-        let Some(offset) = self.utc_offset else { return INVALID_U32 };
-        // Out of range is invalid; so is u32::MAX itself.
-        self.timestamp.fit().checked_add_signed(offset).unwrap_or(INVALID_U32)
+    /// Out of range is "none", which writing refuses.
+    fn local_timestamp(&self) -> Option<u32> {
+        let offset = self.utc_offset?;
+        Some(self.timestamp.fit().checked_add_signed(offset).unwrap_or(INVALID_U32))
     }
 }
 
@@ -725,7 +775,7 @@ impl Message for Activity {
         out.u8(MANUAL);
         out.u8(event::ACTIVITY);
         out.u8(event::STOP);
-        out.u32(self.local_timestamp());
+        out.opt_u32(self.local_timestamp());
     }
 }
 
@@ -759,6 +809,15 @@ mod tests {
         fn str(&mut self, _: &str) {
             self.0 += 1;
         }
+        fn none(&mut self) {
+            self.0 += 1;
+        }
+    }
+
+    fn refused<M: Message>(msg: &M, index: u16) -> Option<FieldError> {
+        let mut fields = Fields::new(M::FIELDS.iter().copied(), None);
+        msg.encode(&mut fields, index);
+        fields.refused()
     }
 
     fn bytes<M: Message>(msg: &M, index: u16) -> std::vec::Vec<u8> {
@@ -768,7 +827,7 @@ mod tests {
         let mut out = VecPut(vec![]);
         let mut fields = Fields::new(M::FIELDS.iter().copied(), Some(&mut out));
         msg.encode(&mut fields, index);
-        assert!(!fields.too_long());
+        assert_eq!(fields.refused(), None);
         fields.finish();
         assert_eq!(u32::try_from(out.0.len()).unwrap(), data_len(M::FIELDS.iter().copied()));
         out.0
@@ -779,13 +838,13 @@ mod tests {
 
     #[test]
     fn file_id() {
-        let id = FileId::new(FileType::Activity, Manufacturer::DEVELOPMENT, 0x0102, T)
+        let id = FileId::new(FileType::ACTIVITY, Manufacturer::DEVELOPMENT, 0x0102, T)
             .serial_number(0xAABB_CCDD);
         assert_eq!(
             bytes(&id, 0),
             [4, 0xFF, 0x00, 0x02, 0x01, 0xDD, 0xCC, 0xBB, 0xAA, 0x44, 0x33, 0x22, 0x11]
         );
-        let no_serial = FileId::new(FileType::Other(9), Manufacturer::new(1), 2, T);
+        let no_serial = FileId::new(FileType::new(9), Manufacturer::new(1), 2, T);
         assert_eq!(bytes(&no_serial, 0), [9, 1, 0, 2, 0, 0, 0, 0, 0, 0x44, 0x33, 0x22, 0x11]);
         assert_eq!(id.timestamp(), None);
     }
@@ -818,9 +877,7 @@ mod tests {
         let out = bytes(&DeviceInfo::new(T).product_name(longest), 0);
         assert_eq!(out.last(), Some(&0));
         let long = DeviceInfo::new(T).product_name("0123456789abcdefghij");
-        let mut fields = Fields::new(DeviceInfo::FIELDS.iter().copied(), None);
-        long.encode(&mut fields, 0);
-        assert!(fields.too_long());
+        assert_eq!(refused(&long, 0), Some(FieldError::StringTooLong));
     }
 
     #[test]
@@ -836,7 +893,7 @@ mod tests {
     fn lap() {
         let lap = Lap::new(T, T2, 0x0001_0203, 0x0004_0506)
             .heart_rate(120, 150)
-            .sport(Sport::Running, SubSport::Treadmill);
+            .sport(Sport::RUNNING, SubSport::TREADMILL);
         assert_eq!(
             bytes(&lap, 0x0102),
             [
@@ -853,7 +910,7 @@ mod tests {
     fn session() {
         let session = Session::new(T, T2, 0x0001_0203, 0x0004_0506)
             .heart_rate(121, 151)
-            .sport(Sport::Training, SubSport::CardioTraining)
+            .sport(Sport::TRAINING, SubSport::CARDIO_TRAINING)
             .laps(3, 4);
         assert_eq!(
             bytes(&session, 5),
@@ -885,13 +942,15 @@ mod tests {
     }
 
     #[test]
-    fn local_timestamp_out_of_range_is_invalid() {
+    fn local_timestamp_out_of_range_is_refused() {
         let at = |t: u32, offset: i32| Activity::new(Timestamp::from_fit(t), 0).utc_offset(offset);
-        assert_eq!(at(10, -11).local_timestamp(), INVALID_U32);
-        assert_eq!(at(10, -10).local_timestamp(), 0);
-        assert_eq!(at(u32::MAX - 1, 1).local_timestamp(), INVALID_U32);
-        assert_eq!(at(u32::MAX - 2, 1).local_timestamp(), u32::MAX - 1);
-        assert_eq!(at(100, 3600).local_timestamp(), 3700);
+        assert_eq!(at(10, -11).local_timestamp(), Some(INVALID_U32));
+        assert_eq!(at(10, -10).local_timestamp(), Some(0));
+        assert_eq!(at(u32::MAX - 1, 1).local_timestamp(), Some(INVALID_U32));
+        assert_eq!(at(u32::MAX - 2, 1).local_timestamp(), Some(u32::MAX - 1));
+        assert_eq!(at(100, 3600).local_timestamp(), Some(3700));
+        assert_eq!(Activity::new(T, 0).local_timestamp(), None);
+        assert_eq!(refused(&at(10, -11), 0), Some(FieldError::OutOfRange));
     }
 
     #[test]
@@ -915,23 +974,94 @@ mod tests {
             field(2, 3, base::STRING),
             field(3, 4, base::UINT32Z),
             field(4, 2, base::UINT16),
+            field(5, 1, base::ENUM),
         ];
         let mut out = VecPut(vec![]);
         let mut fields = Fields::new(defs.into_iter(), Some(&mut out));
-        // Too short, too long, a string, then two left unwritten.
+        // Short and widened, a string, a none, then two left unwritten.
         fields.u8(7);
-        fields.u32(0x0403_0201);
+        fields.u32(9);
         fields.str("ab");
+        fields.none();
         fields.finish();
-        assert_eq!(out.0, [7, 0xFF, 0x01, b'a', b'b', 0, 0, 0, 0, 0, 0xFF, 0xFF]);
+        assert_eq!(
+            fields_refused(&defs, |f| {
+                f.u8(7);
+                f.u32(9);
+            }),
+            None
+        );
+        assert_eq!(out.0, [7, 0, 9, b'a', b'b', 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF]);
 
         let mut out = VecPut(vec![]);
         let mut fields = Fields::new([field(0, 1, base::UINT8)].into_iter(), Some(&mut out));
         fields.u8(1);
         fields.u8(2);
         fields.str("x");
+        fields.none();
         fields.finish();
         assert_eq!(out.0, [1], "values past the table are dropped");
+    }
+
+    fn fields_refused(
+        defs: &[FieldDef],
+        f: impl Fn(&mut Fields<'_, core::iter::Copied<core::slice::Iter<'_, FieldDef>>>),
+    ) -> Option<FieldError> {
+        let mut fields = Fields::new(defs.iter().copied(), None);
+        f(&mut fields);
+        fields.refused()
+    }
+
+    #[test]
+    fn a_value_that_is_none_or_too_wide_is_refused() {
+        let u8_ = [field(0, 1, base::UINT8)];
+        let u16_ = [field(0, 2, base::UINT16)];
+        let z = [field(0, 4, base::UINT32Z)];
+        let e = Some(FieldError::OutOfRange);
+        assert_eq!(fields_refused(&u8_, |f| f.u8(0xFF)), e);
+        assert_eq!(fields_refused(&u8_, |f| f.u8(0xFE)), None);
+        assert_eq!(fields_refused(&u8_, |f| f.u16(0x0100)), e);
+        assert_eq!(fields_refused(&u8_, |f| f.u16(0x00FE)), None);
+        assert_eq!(fields_refused(&u16_, |f| f.u16(0xFFFF)), e);
+        assert_eq!(fields_refused(&u16_, |f| f.u8(0xFF)), None, "widened, it is 0x00FF");
+        assert_eq!(fields_refused(&z, |f| f.u32(0)), e);
+        assert_eq!(fields_refused(&z, |f| f.u32(u32::MAX)), None);
+        assert_eq!(fields_refused(&z, |f| f.none()), None);
+        // The first refusal is the one kept.
+        let two = [field(0, 1, base::STRING), field(1, 1, base::UINT8)];
+        assert_eq!(
+            fields_refused(&two, |f| {
+                f.str("x");
+                f.u8(0xFF);
+            }),
+            Some(FieldError::StringTooLong)
+        );
+    }
+
+    #[test]
+    fn messages_refuse_none_as_a_value() {
+        let e = Some(FieldError::OutOfRange);
+        let id = |t| FileId::new(t, Manufacturer::DEVELOPMENT, 1, T);
+        assert_eq!(refused(&id(FileType::new(255)), 0), e);
+        assert_eq!(refused(&id(FileType::ACTIVITY).serial_number(0), 0), e);
+        assert_eq!(
+            refused(&FileId::new(FileType::ACTIVITY, Manufacturer::new(0xFFFF), 1, T), 0),
+            e
+        );
+        assert_eq!(refused(&DeviceInfo::new(T).product(0xFFFF), 0), e);
+        assert_eq!(refused(&Event::timer_start(Timestamp::from_fit(u32::MAX)), 0), e);
+        let lap = Lap::new(T, T2, 0, 0);
+        assert_eq!(refused(&lap.heart_rate(255, 255), 0), e);
+        assert_eq!(refused(&lap.sport(Sport::new(255), SubSport::GENERIC), 0), e);
+        assert_eq!(refused(&Lap::new(T, T2, u32::MAX, 0), 0), e);
+        assert_eq!(
+            refused(&Session::new(T, T2, 0, 0).sport(Sport::RUNNING, SubSport::new(255)), 0),
+            e
+        );
+        assert_eq!(
+            refused(&lap.heart_rate(254, 254).sport(Sport::new(254), SubSport::new(254)), 0),
+            None
+        );
     }
 
     #[test]
@@ -939,9 +1069,9 @@ mod tests {
         let defs = [field(0, 3, base::STRING)];
         let mut fields = Fields::new(defs.into_iter(), None);
         fields.str("abc");
-        assert!(fields.too_long());
+        assert_eq!(fields.refused(), Some(FieldError::StringTooLong));
         let mut fields = Fields::new(defs.into_iter(), None);
         fields.str("ab");
-        assert!(!fields.too_long());
+        assert_eq!(fields.refused(), None);
     }
 }
