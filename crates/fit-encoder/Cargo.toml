@@ -19,6 +19,7 @@ embedded-io-async = ["async", "dep:embedded-io-async"]
 
 [package.metadata.docs.rs]
 all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 embedded-io = { version = "0.7.1", optional = true }

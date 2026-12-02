@@ -140,7 +140,8 @@ fn round(x: f64) -> Option<i32> {
 pub struct Manufacturer(u16);
 
 impl Manufacturer {
-    /// `development` (255), for devices without an assigned ID.
+    /// `development` (255), for devices without an assigned ID; any other must be one assigned
+    /// to you.
     pub const DEVELOPMENT: Self = Self(255);
 
     /// Any manufacturer ID.

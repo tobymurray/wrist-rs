@@ -38,11 +38,9 @@ let legs: [(Sport, SubSport, &[u8]); 3] = [
     (Sport::TRANSITION, SubSport::SWIM_TO_BIKE_TRANSITION, &[142]),
     (Sport::RUNNING, SubSport::STREET, &[150, 155]),
 ];
-let options =
-    Options::new().compressed_timestamps(true).utc_offset(-5 * 3600).auto_multisport(true);
 
 let mut buf = [0u8; 2048];
-let file = write(SliceSink::new(&mut buf), options, |w| triathlon(w, start, &legs)).unwrap();
+let file = write(SliceSink::new(&mut buf), Options::new(), |w| triathlon(w, start, &legs)).unwrap();
 assert_eq!(&file.written()[8..12], b".FIT");
 ```
 
@@ -158,7 +156,8 @@ Without features it is `no_std` and allocates nothing. `alloc` adds `to_vec` and
 sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, and
 `Timestamp::from_system_time`. `async` adds the async sinks and drivers, and `embedded-io` and
 `embedded-io-async` add `EmbeddedIo`, which makes a sink of either crate's `Write` and, with
-`Seek`, a patch sink; its errors are `EmbeddedIoError`, the writer's or a patch past the end.
+`Seek`, a patch sink; its errors are `EmbeddedIoError`, the writer's or a patch past the end,
+and are `embedded_io` errors themselves.
 
 On a target without atomic compare-and-swap, such as `thumbv6m-none-eabi` or
 `riscv32i-unknown-none-elf`, the crate depends on
@@ -192,7 +191,9 @@ provide its implementation.
 - Raw fields the crate does not model, on records or in raw messages.
 - The header with its CRC, protocol 2.0, and the file CRC.
 - Normal record headers, or compressed timestamp headers for records within 31 s of the
-  previous timestamp.
+  previous timestamp. The protocol allows them, and `fitdecode`, `fitparse` and `muktihari/fit`
+  read them, but Garmin's Python and JavaScript SDKs (21.223) refuse them, so they are off
+  unless asked for.
 - Only the fields a message has values for: its layout is those fields, and each layout's
   definition is written before its first message, and again when another layout has taken its
   local message type. A value that means "none", such as a heart rate of 255, is refused
@@ -394,7 +395,8 @@ against two independent open-source decoders. It contains no part of the FIT SDK
 profile spreadsheet, nothing generated from either, and no example files. It is not affiliated
 with or endorsed by Garmin. Files it writes carry the manufacturer ID you give;
 `Manufacturer::DEVELOPMENT` (255) is the one Garmin's documentation uses for devices without an
-assigned ID.
+assigned ID. With it Strava shows no device name; another ID must be one assigned to you,
+never someone else's.
 
 ## License
 

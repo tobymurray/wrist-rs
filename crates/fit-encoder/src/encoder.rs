@@ -107,6 +107,14 @@ pub struct SliceSink<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Full;
 
+impl fmt::Display for Full {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("no room in the slice, or a patch outside what it holds")
+    }
+}
+
+impl core::error::Error for Full {}
+
 impl<'a> SliceSink<'a> {
     /// Writes into `buf` from its start.
     pub fn new(buf: &'a mut [u8]) -> Self {
@@ -290,16 +298,27 @@ pub enum WriteError<S, E> {
     Source(E),
 }
 
-impl<S: fmt::Debug, E: fmt::Display> fmt::Display for WriteError<S, E> {
+impl<S: fmt::Display, E: fmt::Display> fmt::Display for WriteError<S, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Sink(e) => write!(f, "sink failed: {e:?}"),
+            Self::Sink(e) => write!(f, "sink failed: {e}"),
             Self::Source(e) => e.fmt(f),
         }
     }
 }
 
-impl<S: fmt::Debug, E: fmt::Debug + fmt::Display> core::error::Error for WriteError<S, E> {}
+impl<S, E> core::error::Error for WriteError<S, E>
+where
+    S: core::error::Error + 'static,
+    E: core::error::Error + 'static,
+{
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Sink(e) => Some(e),
+            Self::Source(e) => Some(e),
+        }
+    }
+}
 
 /// How a file is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -332,7 +351,8 @@ impl Options {
     }
 
     /// Whether records less than 32 s after the previous timestamp put their time in the
-    /// record header (FIT Protocol page, "Compressed Timestamp Header").
+    /// record header (FIT Protocol page, "Compressed Timestamp Header"). Off by default, as
+    /// some readers refuse such headers.
     #[must_use]
     pub const fn compressed_timestamps(mut self, on: bool) -> Self {
         self.compressed_timestamps = on;
@@ -557,13 +577,17 @@ impl<F, E: fmt::Debug> fmt::Debug for FinishError<F, E> {
     }
 }
 
-impl<F, E: fmt::Debug> fmt::Display for FinishError<F, E> {
+impl<F, E: fmt::Display> fmt::Display for FinishError<F, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.error.fmt(f)
     }
 }
 
-impl<F, E: fmt::Debug> core::error::Error for FinishError<F, E> {}
+impl<F, E: core::error::Error + 'static> core::error::Error for FinishError<F, E> {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        self.error.source()
+    }
+}
 
 /// The file `source` describes, in memory, in one pass.
 ///

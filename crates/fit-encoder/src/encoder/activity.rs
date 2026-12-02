@@ -42,9 +42,13 @@ const DEV: u32 = {
     split.saturating_add(SUMMARY_BYTES_MAX as u32)
 };
 
-/// The most bytes ending a rest writes: an idle length, no shorter than a rest set.
-const REST: u32 = most_without(LengthMsg::FIELDS, LengthMsg::SWUM);
-const _: () = assert!(most_without(SetMsg::FIELDS, SetMsg::ACTIVE) <= REST);
+/// The most bytes ending a rest writes: an idle length or a rest set.
+const REST: u32 = {
+    let length = most_without(LengthMsg::FIELDS, LengthMsg::SWUM);
+    let set = most_without(SetMsg::FIELDS, SetMsg::ACTIVE);
+    // The larger of the two; `Ord::max` is not const.
+    length.saturating_add(set.saturating_sub(length))
+};
 
 /// The most bytes a message of `fields` takes: its definition, its header and every field.
 const fn most(fields: &[FieldDef]) -> u32 {

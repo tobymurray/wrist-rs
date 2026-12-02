@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to this crate are documented here. The format is based on
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this crate adheres to
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] – Unreleased
+
+### Added
+
+- Writing FIT activity files as a stream, header first and CRC last, with no seeking: `write`
+  runs a source twice to size the file, and `OnePass` writes one as its calls arrive and
+  patches the length in at the end. `no_std`, with no allocation and no panics.
+- An activity as timed calls on `Writer`: start, sensors, sessions and multisport legs with
+  their transitions (`session`, `pool_swim`, `leg`), records, laps, pauses and resumes, pool
+  lengths, strength sets and rests, heartbeat intervals, and the end. Calls out of order or
+  back in time are refused and write nothing, and an activity that has started can always
+  end.
+- Derived timer events and lap, session and activity messages: times, timer totals, distance,
+  speed, heart rate, cadence, power, ascent and descent, temperature, positions and bounding
+  box, pool swim lengths and strokes, strength repetitions, and their indexes and counts.
+- Developer fields of any number type or a string on records, laps and sessions, declared
+  with their developer and checked against the file that declared them.
+- Raw messages and raw record fields for what the crate does not model, refused where they
+  would touch what it derives.
+- Options for compressed timestamp headers, the UTC offset, automatic multisport and the
+  profile version.
+- Sinks: `Sink` and `PatchSink`, with `SliceSink` and `FnSink`, and `size` for a file's
+  length; `alloc` adds `to_vec` and `Vec<u8>` as a sink, `std` adds `IoSink`.
+- `Timestamp::from_system_time`, with `std`.
+- `async`: `AsyncSink`, `AsyncPatchSink`, `write_async` and `AsyncOnePass`, which write the
+  same bytes and await the sink only between calls.
+- `embedded-io` and `embedded-io-async`: `EmbeddedIo`, a sink of either crate's `Write`, and
+  with `Seek` a patch sink. Its `EmbeddedIoError` is an `embedded_io::Error`.
+
+[0.1.0]: https://github.com/tobymurray/wrist-rs/tree/main/crates/fit-encoder
