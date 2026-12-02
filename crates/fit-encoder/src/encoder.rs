@@ -290,6 +290,10 @@ impl fmt::Display for Error {
 impl core::error::Error for Error {}
 
 /// Why [`write()`] failed. The sink may hold part of a file.
+///
+/// As an error, `Sink` says the sink failed and gives the sink's error as its source, and
+/// `Source` stands for the source's error itself, so a report of the chain names each cause
+/// once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteError<S, E> {
     /// The sink's own error.
@@ -298,10 +302,10 @@ pub enum WriteError<S, E> {
     Source(E),
 }
 
-impl<S: fmt::Display, E: fmt::Display> fmt::Display for WriteError<S, E> {
+impl<S, E: fmt::Display> fmt::Display for WriteError<S, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Sink(e) => write!(f, "sink failed: {e}"),
+            Self::Sink(_) => f.write_str("the sink failed"),
             Self::Source(e) => e.fmt(f),
         }
     }
@@ -315,7 +319,7 @@ where
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Sink(e) => Some(e),
-            Self::Source(e) => Some(e),
+            Self::Source(e) => e.source(),
         }
     }
 }

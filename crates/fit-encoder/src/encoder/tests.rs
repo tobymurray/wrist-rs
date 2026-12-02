@@ -530,10 +530,7 @@ fn errors_display() {
         WriteError::<u8, Error>::Source(Error::IndexFull).to_string(),
         "no message_index left for another lap or session"
     );
-    assert_eq!(
-        WriteError::<Full, Error>::Sink(Full).to_string(),
-        "sink failed: no room in the slice, or a patch outside what it holds"
-    );
+    assert_eq!(WriteError::<Full, Error>::Sink(Full).to_string(), "the sink failed");
     assert_eq!(
         [Error::SourceChanged, Error::TooLarge, Error::StringTooLong, Error::OutOfRange]
             .map(|e| e.to_string()),

@@ -15,6 +15,7 @@ pub struct EmbeddedIo<W>(pub W);
 
 /// Why an [`EmbeddedIo`] failed; an `embedded_io::Error` itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EmbeddedIoError<E> {
     /// The writer's error.
     Io(E),

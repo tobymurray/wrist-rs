@@ -38,5 +38,7 @@ All notable changes to this crate are documented here. The format is based on
   same bytes and await the sink only between calls.
 - `embedded-io` and `embedded-io-async`: `EmbeddedIo`, a sink of either crate's `Write`, and
   with `Seek` a patch sink. Its `EmbeddedIoError` is an `embedded_io::Error`.
+- `Error` and `EmbeddedIoError` are non-exhaustive, and a `WriteError`'s chain names each
+  cause once.
 
 [0.1.0]: https://github.com/tobymurray/wrist-rs/tree/main/crates/fit-encoder

@@ -385,6 +385,9 @@ Each is below with the alternative and the reason, so you can tell whether yours
   encoder must know how each is laid out; what it needs of them is out of reach, so
   `use fit_encoder::*` adds no methods to the number types. Profile values go the other way:
   each takes any number with `new`, so a value the profile gains later can be written now.
+- **Refusals can grow; who failed cannot.** `Error` and `EmbeddedIoError` are
+  `#[non_exhaustive]`, so a new refusal is not a breaking change. `WriteError` is the sink's
+  error or the source's and will stay so, and its chain names each cause once.
 
 ## FIT and Garmin
 
