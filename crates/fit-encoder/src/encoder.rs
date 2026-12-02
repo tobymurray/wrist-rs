@@ -1,31 +1,24 @@
 use core::fmt;
 
 use crate::crc::Crc;
+use crate::developer::{Extra, KindId};
 use crate::messages::{
     data_len, kept, record_fields, Activity, DeviceInfo, Event, FieldDef, FieldError, FieldOut,
     Fields, FileId, Lap, Mask, Message, Put, Record, RecordFields, Session, RECORD_GLOBAL,
     RECORD_TIMESTAMP,
 };
 use crate::types::Timestamp;
+use extra::Extras;
 
 const HEADER_LEN: u8 = 14;
 /// The header and the file CRC: what a file holds besides its messages.
 const FRAMING: u32 = HEADER_LEN as u32 + 2;
+/// The most bytes of messages a file can hold: its length must fit the header's u32.
+const LIMIT: u32 = u32::MAX - FRAMING;
 const PROTOCOL_VERSION: u8 = 0x20;
 
-/// Where a file's bytes go.
-///
-/// An `embedded_io::Write` adapts like this:
-///
-/// ```ignore
-/// struct Io<W>(W);
-/// impl<W: embedded_io::Write> fit_encoder::Sink for Io<W> {
-///     type Error = W::Error;
-///     fn write(&mut self, bytes: &[u8]) -> Result<(), W::Error> {
-///         self.0.write_all(bytes)
-///     }
-/// }
-/// ```
+/// Where a file's bytes go. With the `embedded-io` feature, `EmbeddedIo` makes one of an
+/// `embedded_io::Write`.
 pub trait Sink {
     /// Why a write failed.
     type Error;
@@ -220,27 +213,48 @@ pub enum Error {
     /// The source wrote different messages the second time from those the first pass sized
     /// the file for. Nothing of the message was written.
     SourceChanged,
-    /// The file would be 4 GiB or more.
+    /// The file would be 4 GiB or more, counting the bytes kept for the activity's end.
+    /// Nothing was written.
     TooLarge,
     /// A string is too long for its field. Nothing of the message was written.
     StringTooLong,
     /// A value does not fit its field, or is the value FIT reserves for "none", such as a
-    /// heart rate of 255. Nothing of the message was written.
+    /// heart rate of 255, or a string holds a NUL; or `lap_swimming` given to
+    /// [`Writer::session`] or [`Writer::session_named`], as [`Writer::pool_swim`] starts one. Nothing of the message was
+    /// written.
     OutOfRange,
-    /// A lap or session past the 4,095th: `message_index` has no value left for it.
+    /// A lap, session, length or set past the 4,095th, or a sensor past the 254th: its index
+    /// has no value left for it.
     IndexFull,
     /// A call the activity is not ready for: anything before [`Writer::start`] or after
-    /// [`Writer::end`], a record, lap, pause or resume before the first session, a pause while
-    /// paused, a resume while running, or an end with no session. Nothing was written.
+    /// [`Writer::end`], a record, lap, set, rest, pause or resume before the first session, a
+    /// pause while paused, a resume while running, an end with no session, a length outside a
+    /// pool swim, a set outside a training or HIIT session, a rest outside those and pool swims,
+    /// a length or set during a rest, a lap during a rest in a pool swim, a rest during a rest,
+    /// or an end of a rest outside one. Nothing was written.
     OutOfOrder,
     /// A time before one already written. Nothing was written.
     TimeWentBack,
-    /// A record while the timer is paused. Nothing was written.
+    /// A record, length or set while the timer is paused. Nothing was written.
     Paused,
     /// A total distance less than one already written. Nothing was written.
     DistanceWentBack,
     /// The source returned without [`Writer::end`], so the file has no activity.
     Unfinished,
+    /// A record's distance, speed or cadence in a pool swim, whose lengths give them. Nothing
+    /// was written.
+    GivenByLengths,
+    /// A developer or field this file did not declare: one from another file, or one the
+    /// second pass did not declare again. Nothing was written.
+    Undeclared,
+    /// A developer, field or value given twice where it may appear once. Nothing was written.
+    Duplicate,
+    /// A raw message or field the encoder writes itself, or another form of one; see
+    /// [`Writer::raw_message`] and [`Writer::record_with`]. Nothing was written.
+    Reserved,
+    /// More developers or fields than the encoder holds; see
+    /// [`DEVELOPERS_MAX`](crate::DEVELOPERS_MAX) and its neighbours. Nothing was written.
+    TooMany,
 }
 
 impl fmt::Display for Error {
@@ -254,9 +268,14 @@ impl fmt::Display for Error {
             Self::IndexFull => "no message_index left for another lap or session",
             Self::OutOfOrder => "the activity is not ready for that call",
             Self::TimeWentBack => "a time before one already written",
-            Self::Paused => "a record while the timer is paused",
+            Self::Paused => "a record, length or set while the timer is paused",
             Self::DistanceWentBack => "a total distance less than one already written",
             Self::Unfinished => "the activity was not ended",
+            Self::GivenByLengths => "a distance, speed or cadence that a pool swim's lengths give",
+            Self::Undeclared => "a developer or field this file did not declare",
+            Self::Duplicate => "given twice",
+            Self::Reserved => "a message or field the encoder writes itself",
+            Self::TooMany => "more developers or fields than the encoder holds",
         })
     }
 }
@@ -289,13 +308,28 @@ pub struct Options {
     compressed_timestamps: bool,
     profile_version: u16,
     utc_offset: Option<i32>,
+    auto_multisport: bool,
 }
 
 impl Options {
-    /// Normal record headers, profile version 21.00, no time zone.
+    /// Normal record headers, profile version 21.00, no time zone, sessions started by hand.
     #[must_use]
     pub const fn new() -> Self {
-        Self { compressed_timestamps: false, profile_version: 2100, utc_offset: None }
+        Self {
+            compressed_timestamps: false,
+            profile_version: 2100,
+            utc_offset: None,
+            auto_multisport: false,
+        }
+    }
+
+    /// Whether a multisport profile moved the activity from each session to the next, as a
+    /// watch's triathlon mode does, rather than its user. The activity's `type` and each
+    /// session's `trigger` say which; the last session's trigger is the activity's end.
+    #[must_use]
+    pub const fn auto_multisport(mut self, on: bool) -> Self {
+        self.auto_multisport = on;
+        self
     }
 
     /// Whether records less than 32 s after the previous timestamp put their time in the
@@ -465,7 +499,7 @@ impl<S: PatchSink> OnePass<S> {
     /// [`WriteError::Sink`] with the sink's error, including one a message met, or
     /// [`WriteError::Source`] with [`Error::Unfinished`] if the activity was not ended.
     #[allow(clippy::result_large_err, reason = "the error holds the file, to finish again")]
-    pub fn finish(mut self) -> Result<S, FinishError<S>> {
+    pub fn finish(mut self) -> Result<S, FinishError<Self, S::Error>> {
         match self.try_finish() {
             Ok(()) => Ok(self.out.sink),
             Err(error) => Err(FinishError { error, file: self }),
@@ -484,10 +518,7 @@ impl<S: PatchSink> OnePass<S> {
             return Err(WriteError::Sink(e));
         }
         ended.map_err(WriteError::Source)?;
-        let header = header(self.st.options, self.st.written);
-        let back =
-            self.st.written.checked_add(FRAMING).ok_or(WriteError::Source(Error::TooLarge))?;
-        let crc = file_crc(&header, &self.st);
+        let (header, back, crc) = self.st.trailer().map_err(WriteError::Source)?;
         // The CRC goes first, so a file it fails on keeps a header claiming no messages.
         let written = self.out.sink.write(&crc).and_then(|()| self.out.sink.patch(back, &header));
         written.map_err(|e| {
@@ -497,48 +528,43 @@ impl<S: PatchSink> OnePass<S> {
     }
 }
 
-/// [`OnePass::finish`] failed; the file is here to end and finish again, or to give up on.
-pub struct FinishError<S: PatchSink> {
-    error: WriteError<S::Error, Error>,
-    file: OnePass<S>,
+/// Finishing failed, with the sink's error type `E`; the file `F` is here to end and finish
+/// again, or to give up on.
+pub struct FinishError<F, E> {
+    error: WriteError<E, Error>,
+    file: F,
 }
 
-impl<S: PatchSink> FinishError<S> {
+impl<F, E> FinishError<F, E> {
     /// Why it failed.
-    pub const fn error(&self) -> &WriteError<S::Error, Error> {
+    pub const fn error(&self) -> &WriteError<E, Error> {
         &self.error
     }
 
     /// The file, as it was.
-    pub fn into_inner(self) -> OnePass<S> {
+    pub fn into_inner(self) -> F {
         self.file
     }
 
     /// Why it failed, and the file.
-    pub fn into_parts(self) -> (WriteError<S::Error, Error>, OnePass<S>) {
+    pub fn into_parts(self) -> (WriteError<E, Error>, F) {
         (self.error, self.file)
     }
 }
 
-impl<S: PatchSink> fmt::Debug for FinishError<S>
-where
-    S::Error: fmt::Debug,
-{
+impl<F, E: fmt::Debug> fmt::Debug for FinishError<F, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FinishError").field("error", &self.error).finish_non_exhaustive()
     }
 }
 
-impl<S: PatchSink> fmt::Display for FinishError<S>
-where
-    S::Error: fmt::Debug,
-{
+impl<F, E: fmt::Debug> fmt::Display for FinishError<F, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.error.fmt(f)
     }
 }
 
-impl<S: PatchSink> core::error::Error for FinishError<S> where S::Error: fmt::Debug {}
+impl<F, E: fmt::Debug> core::error::Error for FinishError<F, E> {}
 
 /// The file `source` describes, in memory, in one pass.
 ///
@@ -576,11 +602,7 @@ where
     let mut st = State::new(options, None);
     st.require_end = require_end;
     source(&mut Writer { out: &mut Counter, st: &mut st })?;
-    Writer { out: &mut Counter, st: &mut st }.close()?;
-    let data_size = st.written;
-    let data_crc = st.data_crc.value();
-    let file_size = data_size.checked_add(FRAMING).ok_or(Error::TooLarge)?;
-    Ok(Plan { data_size, file_size, data_crc })
+    Ok(st.plan()?)
 }
 
 fn file_crc(header: &[u8], st: &State) -> [u8; 2] {
@@ -606,6 +628,12 @@ fn header(options: Options, data_size: u32) -> [u8; HEADER_LEN as usize] {
 trait Out {
     /// Whether the bytes were written.
     fn write(&mut self, bytes: &[u8]) -> bool;
+
+    /// Whether a call may go on to write `size` more bytes. Every call asks before it writes
+    /// or changes anything, so one refused can be made again elsewhere.
+    fn fits(&mut self, _size: u32) -> bool {
+        true
+    }
 }
 
 struct Counter;
@@ -635,14 +663,25 @@ impl<S: Sink> Out for SinkOut<S> {
 
 /// A local message type's layout: which global message, with which fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Layout {
-    Message { global: u16, fields: &'static [FieldDef], keep: Mask },
+struct Layout {
+    global: u16,
+    shape: Shape,
+    /// Raw fields, after the modelled ones.
+    raw: extra::RawDefs,
+    /// The developer fields, by their places among the file's.
+    dev: u32,
+}
+
+/// The fields of a layout that the crate models.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shape {
+    Message { fields: &'static [FieldDef], keep: Mask },
     Record { fields: RecordFields, compressed: bool },
 }
 
 /// The local message types and the layout each holds; records take 0 to 3, which compressed
 /// timestamp headers can name.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Locals {
     held: [Option<(Layout, u32)>; 16],
     clock: u32,
@@ -655,9 +694,9 @@ impl Locals {
 
     /// The local type for `layout`, and whether it needs a definition first.
     fn find(&self, layout: Layout) -> (u8, bool) {
-        let (first, group) = match layout {
-            Layout::Record { .. } => (0u8, self.held.get(..4)),
-            Layout::Message { .. } => (4u8, self.held.get(4..)),
+        let (first, group) = match layout.shape {
+            Shape::Record { .. } => (0u8, self.held.get(..4)),
+            Shape::Message { .. } => (4u8, self.held.get(4..)),
         };
         let group = group.unwrap_or(&[]);
         let local = |i: usize| first.saturating_add(u8::try_from(i).unwrap_or(u8::MAX));
@@ -683,6 +722,12 @@ impl Locals {
     }
 }
 
+/// The layout of a message with a fixed table, all its fields kept.
+const fn fixed_layout<M: Message>() -> Layout {
+    let shape = Shape::Message { fields: M::FIELDS, keep: Mask::ALL };
+    Layout { global: M::GLOBAL, shape, raw: extra::RawDefs::NONE, dev: 0 }
+}
+
 /// How a data message's header names its time.
 #[derive(Clone, Copy)]
 enum Header {
@@ -691,9 +736,49 @@ enum Header {
     Compressed(u8),
 }
 
+/// How a data message would be written.
+#[derive(Clone, Copy)]
+pub(crate) struct Planned {
+    layout: Layout,
+    keep: Mask,
+    local: u8,
+    count: u8,
+    /// The definition's bytes, 0 when its layout is held already.
+    definition: u32,
+    /// The data message's bytes, with its header.
+    body: u32,
+}
+
+impl Planned {
+    /// Its bytes, with the definition it needs.
+    pub(crate) const fn size(&self) -> u32 {
+        self.definition.saturating_add(self.body)
+    }
+
+    /// Its bytes when written straight after `before`, whose definition may take its local
+    /// type.
+    pub(crate) fn after(&self, before: &Self) -> u32 {
+        if before.definition > 0 && before.local == self.local && self.definition == 0 {
+            self.definition_len().saturating_add(self.body)
+        } else {
+            self.size()
+        }
+    }
+
+    /// Its definition's bytes: the header, each field, and the developer fields if any.
+    fn definition_len(&self) -> u32 {
+        let dev = match self.layout.dev.count_ones() {
+            0 => 0,
+            n => n.saturating_mul(3).saturating_add(1),
+        };
+        u32::from(self.count).saturating_mul(3).saturating_add(6).saturating_add(dev)
+    }
+}
+
 const STAGE: usize = 32;
 
 /// What a file's writing has come to: its bytes, layouts and counts so far.
+#[derive(Clone)]
 struct State {
     options: Options,
     plan: Option<Plan>,
@@ -708,10 +793,11 @@ struct State {
     failed: bool,
     act: activity::Act,
     require_end: bool,
+    dev: extra::DevTable,
 }
 
 impl State {
-    const fn new(options: Options, plan: Option<Plan>) -> Self {
+    fn new(options: Options, plan: Option<Plan>) -> Self {
         Self {
             options,
             plan,
@@ -726,7 +812,24 @@ impl State {
             failed: false,
             act: activity::Act::new(),
             require_end: true,
+            dev: extra::DevTable::new(),
         }
+    }
+
+    /// What a sizing pass that has run its source learned.
+    fn plan(mut self) -> Result<Plan, Error> {
+        Writer { out: &mut Counter, st: &mut self }.close()?;
+        let file_size = self.written.checked_add(FRAMING).ok_or(Error::TooLarge)?;
+        Ok(Plan { data_size: self.written, file_size, data_crc: self.data_crc.value() })
+    }
+
+    /// A one-pass file's ending: its header, how far back from the end of the file that
+    /// starts once the CRC is written, and the CRC.
+    fn trailer(&self) -> Result<([u8; HEADER_LEN as usize], u32, [u8; 2]), Error> {
+        let header = header(self.options, self.written);
+        let back = self.written.checked_add(FRAMING).ok_or(Error::TooLarge)?;
+        let crc = file_crc(&header, self);
+        Ok((header, back, crc))
     }
 }
 
@@ -757,7 +860,41 @@ impl Writer<'_> {
         self.fixed(&msg, 0)
     }
 
+    #[cfg(test)]
     pub(crate) fn raw_record(&mut self, msg: Record) -> Result<(), Error> {
+        self.raw_record_with(msg, &[])
+    }
+
+    fn raw_record_with(&mut self, msg: Record, extras: &[Extra<'_>]) -> Result<(), Error> {
+        let (layout, defs, header, compressed) = self.record_parts(&msg);
+        let t = msg.timestamp;
+        self.message(layout, defs, header, Some(t), Extras::Values(extras), |out| {
+            if !compressed {
+                out.u32(t.fit());
+            }
+            msg.encode(out);
+        })
+    }
+
+    /// The bytes `msg` would take as the next record.
+    pub(crate) fn record_cost(&self, msg: &Record, extras: &[Extra<'_>]) -> Result<u32, Error> {
+        let (layout, defs, _, compressed) = self.record_parts(msg);
+        let t = msg.timestamp;
+        let planned =
+            self.plan(layout, defs, Extras::Values(extras), &|out: &mut dyn FieldOut| {
+                if !compressed {
+                    out.u32(t.fit());
+                }
+                msg.encode(out);
+            })?;
+        Ok(planned.size())
+    }
+
+    /// A record's layout, fields and header, and whether its time is in the header.
+    fn record_parts(
+        &self,
+        msg: &Record,
+    ) -> (Layout, impl Iterator<Item = FieldDef> + Clone, Header, bool) {
         let t = msg.timestamp;
         let compressed = self.st.options.compressed_timestamps
             && self
@@ -765,7 +902,8 @@ impl Writer<'_> {
                 .last_timestamp
                 .and_then(|last| t.fit().checked_sub(last.fit()))
                 .is_some_and(|gap| gap < 32);
-        let layout = Layout::Record { fields: msg.fields(), compressed };
+        let shape = Shape::Record { fields: msg.fields(), compressed };
+        let layout = Layout { global: RECORD_GLOBAL, shape, raw: extra::RawDefs::NONE, dev: 0 };
         let defs = core::iter::once(RECORD_TIMESTAMP)
             .filter(move |_| !compressed)
             .chain(record_fields(msg.fields()));
@@ -775,25 +913,22 @@ impl Writer<'_> {
         } else {
             Header::Normal
         };
-        self.message(RECORD_GLOBAL, layout, defs, header, Some(t), |out| {
-            if !compressed {
-                out.u32(t.fit());
-            }
-            msg.encode(out);
-        })
+        (layout, defs, header, compressed)
     }
 
     /// Writes a `lap`, numbered after the laps before it.
     pub(crate) fn raw_lap(&mut self, msg: &Lap) -> Result<(), Error> {
-        self.fixed(msg, next_index(self.st.laps)?)?;
+        self.fixed_with(msg, next_index(self.st.laps)?, Extras::Staged(KindId::Lap))?;
         self.st.laps = self.st.laps.wrapping_add(1);
+        self.st.dev.unstage(KindId::Lap);
         Ok(())
     }
 
     /// Writes a `session`, numbered after the sessions before it.
     pub(crate) fn raw_session(&mut self, msg: &Session) -> Result<(), Error> {
-        self.fixed(msg, next_index(self.st.sessions)?)?;
+        self.fixed_with(msg, next_index(self.st.sessions)?, Extras::Staged(KindId::Session))?;
         self.st.sessions = self.st.sessions.wrapping_add(1);
+        self.st.dev.unstage(KindId::Session);
         Ok(())
     }
 
@@ -803,21 +938,75 @@ impl Writer<'_> {
     }
 
     fn fixed<M: Message>(&mut self, msg: &M, index: u16) -> Result<(), Error> {
-        let layout = Layout::Message { global: M::GLOBAL, fields: M::FIELDS, keep: Mask::ALL };
-        let defs = M::FIELDS.iter().copied();
-        self.message(M::GLOBAL, layout, defs, Header::Normal, msg.timestamp(), |out| {
+        self.fixed_with(msg, index, Extras::Values(&[]))
+    }
+
+    fn fixed_with<M: Message>(
+        &mut self,
+        msg: &M,
+        index: u16,
+        extras: Extras<'_>,
+    ) -> Result<(), Error> {
+        let (layout, defs) = (fixed_layout::<M>(), M::FIELDS.iter().copied());
+        self.message(layout, defs, Header::Normal, msg.timestamp(), extras, |out| {
             msg.encode(out, index);
         })
+    }
+
+    /// What `msg` would take as the next message, as the first of its layout and as one after.
+    pub(crate) fn cost<M: Message>(&self, msg: &M) -> Result<Planned, Error> {
+        self.cost_with(msg, Extras::Values(&[]))
+    }
+
+    /// [`Writer::cost`], with the fields beyond its table that `extras` adds.
+    fn cost_with<M: Message>(&self, msg: &M, extras: Extras<'_>) -> Result<Planned, Error> {
+        let (layout, defs) = (fixed_layout::<M>(), M::FIELDS.iter().copied());
+        self.plan(layout, defs, extras, &|out: &mut dyn FieldOut| msg.encode(out, 0))
+    }
+
+    /// How one data message would be written, refusing values it cannot hold; nothing is
+    /// written.
+    fn plan<I>(
+        &self,
+        mut layout: Layout,
+        table: I,
+        extras: Extras<'_>,
+        encode: &dyn Fn(&mut dyn FieldOut),
+    ) -> Result<Planned, Error>
+    where
+        I: Iterator<Item = FieldDef> + Clone,
+    {
+        let mut check = Fields::new(table.clone(), None);
+        encode(&mut check);
+        refusal(check.refused())?;
+        // A message leaves out the fields it has no value for, so its layout says which.
+        let keep = check.present();
+        if let Shape::Message { keep: k, .. } = &mut layout.shape {
+            *k = keep;
+        }
+        let defs = kept(table, keep);
+        layout.raw = extra::raw_defs(extras)?;
+        layout.dev = self.dev_fields(extras)?;
+        let (local, define) = self.st.locals.find(layout);
+        let count = defs.clone().count().saturating_add(layout.raw.defs().count());
+        let count = u8::try_from(count).map_err(|_| Error::TooLarge)?;
+        let planned = Planned { layout, keep, local, count, definition: 0, body: 0 };
+        let definition = if define { planned.definition_len() } else { 0 };
+        let body = data_len(defs)
+            .saturating_add(data_len(layout.raw.defs()))
+            .saturating_add(self.st.dev.size(layout.dev))
+            .saturating_add(1);
+        Ok(Planned { definition, body, ..planned })
     }
 
     /// Writes one data message; nothing is written unless all of it can be.
     fn message<I>(
         &mut self,
-        global: u16,
         layout: Layout,
         table: I,
         header: Header,
         timestamp: Option<Timestamp>,
+        extras: Extras<'_>,
         encode: impl Fn(&mut dyn FieldOut),
     ) -> Result<(), Error>
     where
@@ -826,29 +1015,20 @@ impl Writer<'_> {
         if self.st.failed {
             return Err(Error::Sink);
         }
-        let mut check = Fields::new(table.clone(), None);
-        encode(&mut check);
-        refusal(check.refused())?;
-        // A message leaves out the fields it has no value for, so its layout says which.
-        let keep = check.present();
-        let layout = match layout {
-            Layout::Message { global, fields, .. } => Layout::Message { global, fields, keep },
-            record @ Layout::Record { .. } => record,
-        };
-        let defs = kept(table.clone(), keep);
-
-        let (local, define) = self.st.locals.find(layout);
-        let count = u8::try_from(defs.clone().count()).map_err(|_| Error::TooLarge)?;
-        let definition =
-            if define { u32::from(count).saturating_mul(3).saturating_add(6) } else { 0 };
-        self.reserve(definition.saturating_add(1).saturating_add(data_len(defs.clone())))?;
+        let planned = self.plan(layout, table.clone(), extras, &encode)?;
+        self.reserve(planned.size())?;
+        let Planned { layout, keep, local, count, definition, .. } = planned;
         self.st.locals.hold(local, layout);
 
-        if define {
-            let [g0, g1] = global.to_le_bytes();
-            self.put(&[0x40 | local, 0, 0, g0, g1, count]);
-            for f in defs.clone() {
+        if definition > 0 {
+            let [g0, g1] = layout.global.to_le_bytes();
+            let flag = if layout.dev == 0 { 0 } else { 0x20 };
+            self.put(&[0x40 | flag | local, 0, 0, g0, g1, count]);
+            for f in kept(table.clone(), keep).chain(layout.raw.defs()) {
                 self.put(&[f.num, f.size, f.base]);
+            }
+            if layout.dev != 0 {
+                self.put_dev_definitions(layout.dev);
             }
         }
         match header {
@@ -858,6 +1038,8 @@ impl Writer<'_> {
         let mut fields = Fields::new(table, Some(self)).keep(keep);
         encode(&mut fields);
         fields.finish();
+        self.put_raw_fields(extras);
+        self.put_dev_fields(extras, layout.dev);
         self.flush();
         if self.st.failed {
             return Err(Error::Sink);
@@ -869,14 +1051,33 @@ impl Writer<'_> {
     }
 
     fn reserve(&mut self, size: u32) -> Result<(), Error> {
+        let end = self.room(size)?;
+        if self.st.plan.is_some_and(|plan| end > plan.data_size) {
+            return Err(Error::SourceChanged);
+        }
+        self.st.written = end;
+        Ok(())
+    }
+
+    /// Where `size` more bytes would end, if they leave the activity room to end and the
+    /// output takes them.
+    fn room(&mut self, size: u32) -> Result<u32, Error> {
         let end = self.st.written.checked_add(size).ok_or(Error::TooLarge)?;
-        match self.st.plan {
-            Some(plan) if end > plan.data_size => Err(Error::SourceChanged),
-            None if end > u32::MAX.saturating_sub(FRAMING) => Err(Error::TooLarge),
-            _ => {
-                self.st.written = end;
-                Ok(())
+        match end.checked_add(self.st.act.kept_for_end()) {
+            Some(n) if n <= LIMIT => {
+                self.ahead(size)?;
+                Ok(end)
             }
+            _ => Err(Error::TooLarge),
+        }
+    }
+
+    /// Refuses a call of `size` more bytes than the output takes.
+    fn ahead(&mut self, size: u32) -> Result<(), Error> {
+        if self.out.fits(size) {
+            Ok(())
+        } else {
+            Err(Error::Sink)
         }
     }
 
@@ -951,5 +1152,17 @@ fn next_index(count: u16) -> Result<u16, Error> {
 }
 
 mod activity;
+#[cfg(feature = "async")]
+mod asynch;
+#[cfg(any(feature = "embedded-io", feature = "embedded-io-async"))]
+mod embedded_io;
+mod extra;
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "async")]
+pub use asynch::{
+    write_async, AsyncOnePass, AsyncPatchSink, AsyncSink, AsyncWriter, ASYNC_WRITE_LEN,
+};
+#[cfg(any(feature = "embedded-io", feature = "embedded-io-async"))]
+pub use embedded_io::{EmbeddedIo, EmbeddedIoError};

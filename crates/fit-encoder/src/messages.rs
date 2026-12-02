@@ -1,6 +1,8 @@
 //! The messages this crate writes, each a fixed table of fields.
 
-use crate::types::{FileType, Manufacturer, Position, Sport, SubSport, Timestamp};
+use crate::types::{
+    ExerciseCategory, FileType, Manufacturer, Position, Sport, SubSport, SwimStroke, Timestamp,
+};
 
 /// Base types, from Table 7 of the FIT Protocol page: the base type field byte.
 pub(crate) mod base {
@@ -8,10 +10,19 @@ pub(crate) mod base {
     pub const SINT8: u8 = 0x01;
     pub const UINT8: u8 = 0x02;
     pub const STRING: u8 = 0x07;
+    pub const UINT8Z: u8 = 0x0A;
+    pub const BYTE: u8 = 0x0D;
+    pub const SINT16: u8 = 0x83;
     pub const UINT16: u8 = 0x84;
     pub const SINT32: u8 = 0x85;
     pub const UINT32: u8 = 0x86;
+    pub const FLOAT32: u8 = 0x88;
+    pub const FLOAT64: u8 = 0x89;
+    pub const UINT16Z: u8 = 0x8B;
     pub const UINT32Z: u8 = 0x8C;
+    pub const SINT64: u8 = 0x8E;
+    pub const UINT64: u8 = 0x8F;
+    pub const UINT64Z: u8 = 0x90;
 }
 
 /// Invalid values, from the same table.
@@ -32,7 +43,7 @@ pub(crate) struct FieldDef {
     pub base: u8,
 }
 
-const fn field(num: u8, size: u8, base: u8) -> FieldDef {
+pub(crate) const fn field(num: u8, size: u8, base: u8) -> FieldDef {
     FieldDef { num, size, base }
 }
 
@@ -44,6 +55,10 @@ pub(crate) trait FieldOut {
     fn i8(&mut self, v: i8);
     fn i32(&mut self, v: i32);
     fn str(&mut self, v: &str);
+    /// An array field's values, the rest of it none; an empty one is none.
+    fn u16s(&mut self, v: &[u16]);
+    /// Bytes exactly as wide as the field.
+    fn bytes(&mut self, v: &[u8]);
     /// The field's "none": its base type's invalid value.
     fn none(&mut self);
 
@@ -154,12 +169,19 @@ pub(crate) struct Fields<'a, I> {
 }
 
 /// Byte `i` of a `size`-byte field's "none", little-endian.
-const fn none_byte(base: u8, i: usize, size: usize) -> u8 {
+pub(crate) const fn none_byte(base: u8, i: usize, size: usize) -> u8 {
     match base {
-        base::STRING | base::UINT32Z => 0,
-        base::SINT8 | base::SINT32 if i.saturating_add(1) == size => 0x7F,
+        base::STRING | base::UINT8Z | base::UINT16Z | base::UINT32Z | base::UINT64Z => 0,
+        base::SINT8 | base::SINT16 | base::SINT32 | base::SINT64 if i.saturating_add(1) == size => {
+            0x7F
+        }
         _ => INVALID_U8,
     }
+}
+
+/// Whether `value` is its field's "none".
+pub(crate) fn is_none(base: u8, value: &[u8]) -> bool {
+    value.iter().enumerate().all(|(i, &b)| b == none_byte(base, i, value.len()))
 }
 
 impl<'a, I: Iterator<Item = FieldDef>> Fields<'a, I> {
@@ -225,8 +247,7 @@ impl<'a, I: Iterator<Item = FieldDef>> Fields<'a, I> {
         let Some(def) = self.field() else { return };
         let size = usize::from(def.size);
         let (value, rest) = le.split_at(size.min(le.len()));
-        let is_none = value.len() == size
-            && value.iter().enumerate().all(|(i, &b)| b == none_byte(def.base, i, size));
+        let is_none = value.len() == size && is_none(def.base, value);
         if rest.iter().any(|&b| b != 0) || is_none {
             self.refuse(FieldError::OutOfRange);
         }
@@ -265,12 +286,17 @@ impl<I: Iterator<Item = FieldDef>> FieldOut for Fields<'_, I> {
         self.number(&v.to_le_bytes());
     }
 
-    /// An empty string is the string's none.
+    /// An empty string is the string's none; a NUL inside one would end it early, so is
+    /// refused.
     fn str(&mut self, v: &str) {
         let Some(def) = self.field() else { return };
         let bytes = v.as_bytes();
         if bytes.is_empty() {
             self.fill(def);
+            return;
+        }
+        if bytes.contains(&0) {
+            self.refuse(FieldError::OutOfRange);
             return;
         }
         if bytes.len() >= usize::from(def.size) {
@@ -281,6 +307,34 @@ impl<I: Iterator<Item = FieldDef>> FieldOut for Fields<'_, I> {
         for _ in bytes.len()..usize::from(def.size) {
             self.put(&[0]);
         }
+    }
+
+    fn u16s(&mut self, v: &[u16]) {
+        let Some(def) = self.field() else { return };
+        let size = usize::from(def.size);
+        let len = v.len().saturating_mul(2);
+        if len > size || v.contains(&u16::MAX) {
+            self.refuse(FieldError::OutOfRange);
+        }
+        if v.is_empty() {
+            self.fill(def);
+            return;
+        }
+        for x in v {
+            self.put(&x.to_le_bytes());
+        }
+        for _ in len..size {
+            self.put(&[INVALID_U8]);
+        }
+    }
+
+    fn bytes(&mut self, v: &[u8]) {
+        let Some(def) = self.field() else { return };
+        if v.len() != usize::from(def.size) || is_none(def.base, v) {
+            self.refuse(FieldError::OutOfRange);
+            return;
+        }
+        self.put(v);
     }
 
     fn none(&mut self) {
@@ -299,7 +353,7 @@ pub(crate) fn data_len(fields: impl Iterator<Item = FieldDef>) -> u32 {
 pub(crate) trait Message {
     const GLOBAL: u16;
     const FIELDS: &'static [FieldDef];
-    /// The message's `timestamp` field, which compressed timestamps count from.
+    /// The message's time in field 253, which compressed timestamps count from.
     fn timestamp(&self) -> Option<Timestamp>;
     /// Writes the fields in table order. `index` is the message's `message_index`, for those
     /// that have one.
@@ -412,7 +466,7 @@ impl<'a> Device<'a> {
         self
     }
 
-    /// Its name for display, up to [`PRODUCT_NAME_MAX`] bytes.
+    /// Its name for display, up to [`PRODUCT_NAME_MAX`] bytes, with no NUL.
     #[must_use]
     pub const fn product_name(mut self, name: &'a str) -> Self {
         self.product_name = name;
@@ -525,6 +579,7 @@ mod event {
     pub const TIMER: u8 = 0;
     pub const SESSION: u8 = 8;
     pub const LAP: u8 = 9;
+    pub const LENGTH: u8 = 28;
     pub const ACTIVITY: u8 = 26;
     pub const START: u8 = 0;
     pub const STOP: u8 = 1;
@@ -612,6 +667,14 @@ const RECORD_FIELDS: [(RecordFields, FieldDef); 9] = [
 
 pub(crate) const RECORD_GLOBAL: u16 = 20;
 pub(crate) const RECORD_TIMESTAMP: FieldDef = field(TIMESTAMP, 4, base::UINT32);
+
+/// Whether a record's field `num` is one the encoder writes, or an alternative form of one:
+/// `compressed_speed_distance` (8), `enhanced_speed` (73) and `enhanced_altitude` (78).
+pub(crate) fn record_owns(num: u8) -> bool {
+    num == TIMESTAMP
+        || [8, 73, 78].contains(&num)
+        || RECORD_FIELDS.iter().any(|(_, f)| f.num == num)
+}
 
 /// The record definition's fields for `layout`, in order, without the timestamp.
 pub(crate) fn record_fields(layout: RecordFields) -> impl Iterator<Item = FieldDef> + Clone {
@@ -846,11 +909,11 @@ impl Record {
 
 /// The times every summary message (lap, session) requires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Span {
-    start_time: Timestamp,
-    timestamp: Timestamp,
-    total_elapsed_ms: u32,
-    total_timer_ms: u32,
+pub(crate) struct Span {
+    pub start_time: Timestamp,
+    pub timestamp: Timestamp,
+    pub total_elapsed_ms: u32,
+    pub total_timer_ms: u32,
 }
 
 /// Heart rate and sport, which lap and session both summarise.
@@ -886,6 +949,13 @@ pub(crate) struct Totals {
     pub descent: Option<u16>,
     pub avg_temperature: Option<i8>,
     pub max_temperature: Option<i8>,
+    /// Strokes in a pool swim, repetitions in a strength session.
+    pub cycles: Option<u32>,
+    pub lengths: Option<u16>,
+    pub active_lengths: Option<u16>,
+    /// In centimetres.
+    pub stroke_distance: Option<u16>,
+    pub swim_stroke: Option<SwimStroke>,
 }
 
 impl Totals {
@@ -905,6 +975,11 @@ impl Totals {
         descent: None,
         avg_temperature: None,
         max_temperature: None,
+        cycles: None,
+        lengths: None,
+        active_lengths: None,
+        stroke_distance: None,
+        swim_stroke: None,
     };
 
     /// Writes the totals, in the order of [`with_totals`].
@@ -924,6 +999,11 @@ impl Totals {
         out.position(self.south_west);
         out.opt_i8(self.avg_temperature);
         out.opt_i8(self.max_temperature);
+        out.opt_u32(self.cycles);
+        out.opt_u16(self.lengths);
+        out.opt_u16(self.active_lengths);
+        out.opt_u16(self.stroke_distance);
+        out.opt_u8(self.swim_stroke.map(SwimStroke::get));
     }
 }
 
@@ -936,7 +1016,9 @@ macro_rules! with_totals {
         $distance:literal, $avg_speed:literal, $max_speed:literal, $avg_cadence:literal,
         $max_cadence:literal, $avg_power:literal, $max_power:literal, $ascent:literal,
         $descent:literal, $nec_lat:literal, $nec_long:literal, $swc_lat:literal,
-        $swc_long:literal, $avg_temperature:literal, $max_temperature:literal
+        $swc_long:literal, $avg_temperature:literal, $max_temperature:literal,
+        $cycles:literal, $lengths:literal, $active_lengths:literal, $stroke_distance:literal,
+        $swim_stroke:literal, [$($tail:expr),* $(,)?]
     ) => {
         &[
             $($head,)*
@@ -959,6 +1041,12 @@ macro_rules! with_totals {
             field($swc_long, 4, base::SINT32),
             field($avg_temperature, 1, base::SINT8),
             field($max_temperature, 1, base::SINT8),
+            field($cycles, 4, base::UINT32),
+            field($lengths, 2, base::UINT16),
+            field($active_lengths, 2, base::UINT16),
+            field($stroke_distance, 2, base::UINT16), // scale 100
+            field($swim_stroke, 1, base::ENUM),
+            $($tail,)*
         ]
     };
 }
@@ -969,6 +1057,8 @@ pub(crate) struct Lap {
     span: Span,
     summary: Summary,
     totals: Totals,
+    first_length_index: Option<u16>,
+    trigger: u8,
 }
 
 impl Lap {
@@ -985,7 +1075,23 @@ impl Lap {
             span: Span { start_time, timestamp, total_elapsed_ms, total_timer_ms },
             summary: Summary::NONE,
             totals: Totals::NONE,
+            first_length_index: None,
+            trigger: lap_trigger::MANUAL,
         }
+    }
+
+    /// What ended it, a [`lap_trigger`] value; [`lap_trigger::MANUAL`] unless given.
+    #[must_use]
+    pub const fn trigger(mut self, trigger: u8) -> Self {
+        self.trigger = trigger;
+        self
+    }
+
+    /// The index of its first length, in a pool swim.
+    #[must_use]
+    pub const fn first_length(mut self, index: u16) -> Self {
+        self.first_length_index = Some(index);
+        self
     }
 
     #[must_use]
@@ -1026,6 +1132,7 @@ impl Message for Lap {
             field(16, 1, base::UINT8), // max_heart_rate
             field(25, 1, base::ENUM),  // sport
             field(39, 1, base::ENUM),  // sub_sport
+            field(24, 1, base::ENUM),  // lap_trigger
         ],
         3,
         4,
@@ -1045,7 +1152,13 @@ impl Message for Lap {
         29,
         30,
         50,
-        51
+        51,
+        10,
+        32,
+        40,
+        37,
+        38,
+        [field(35, 2, base::UINT16)] // first_length_index
     );
 
     fn timestamp(&self) -> Option<Timestamp> {
@@ -1065,7 +1178,9 @@ impl Message for Lap {
         out.opt_u8(summary.max_heart_rate);
         out.opt_u8(summary.sport.map(Sport::get));
         out.opt_u8(summary.sub_sport.map(SubSport::get));
+        out.u8(self.trigger);
         self.totals.encode(out);
+        out.opt_u16(self.first_length_index);
     }
 }
 
@@ -1077,6 +1192,8 @@ pub(crate) struct Session {
     totals: Totals,
     first_lap_index: u16,
     num_laps: u16,
+    pool: Option<Pool>,
+    trigger: u8,
 }
 
 impl Session {
@@ -1096,7 +1213,23 @@ impl Session {
             totals: Totals::NONE,
             first_lap_index: 0,
             num_laps: 1,
+            pool: None,
+            trigger: trigger::ACTIVITY_END,
         }
+    }
+
+    /// What ended it, one of [`trigger`]'s; the activity's end until said otherwise.
+    #[must_use]
+    pub const fn trigger(mut self, trigger: u8) -> Self {
+        self.trigger = trigger;
+        self
+    }
+
+    /// The pool it swam in.
+    #[must_use]
+    pub const fn pool(mut self, pool: Pool) -> Self {
+        self.pool = Some(pool);
+        self
     }
 
     #[must_use]
@@ -1166,7 +1299,17 @@ impl Message for Session {
         31,
         32,
         57,
-        58
+        58,
+        10,
+        33,
+        47,
+        42,
+        43,
+        [
+            field(44, 2, base::UINT16), // pool_length, scale 100
+            field(46, 1, base::ENUM),   // pool_length_unit
+            field(28, 1, base::ENUM),   // trigger
+        ]
     );
 
     fn timestamp(&self) -> Option<Timestamp> {
@@ -1189,6 +1332,346 @@ impl Message for Session {
         out.u16(self.first_lap_index);
         out.u16(self.num_laps);
         self.totals.encode(out);
+        out.opt_u16(self.pool.map(|p| p.centimetres));
+        out.opt_u8(self.pool.map(|p| p.unit));
+        out.u8(self.trigger);
+    }
+}
+
+/// `lap_trigger` values: what ended a lap.
+pub(crate) mod lap_trigger {
+    pub const MANUAL: u8 = 0;
+    pub const SESSION_END: u8 = 7;
+}
+
+/// `session_trigger` values: what ended a session.
+pub(crate) mod trigger {
+    pub const ACTIVITY_END: u8 = 0;
+    pub const MANUAL: u8 = 1;
+    pub const AUTO_MULTI_SPORT: u8 = 2;
+}
+
+/// The longest sport name, in UTF-8 bytes; one more byte holds its terminating NUL.
+pub const SPORT_NAME_MAX: usize = 23;
+
+/// A `sport` message: the sport of the session it starts, and the name of its profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SportMsg<'a> {
+    pub sport: Sport,
+    pub sub_sport: SubSport,
+    pub name: &'a str,
+}
+
+impl Message for SportMsg<'_> {
+    const GLOBAL: u16 = 12;
+    #[allow(clippy::cast_possible_truncation, reason = "a short name")]
+    const FIELDS: &'static [FieldDef] = &[
+        field(0, 1, base::ENUM),                          // sport
+        field(1, 1, base::ENUM),                          // sub_sport
+        field(3, SPORT_NAME_MAX as u8 + 1, base::STRING), // name
+    ];
+
+    fn timestamp(&self) -> Option<Timestamp> {
+        None
+    }
+
+    fn encode(&self, out: &mut dyn FieldOut, _: u16) {
+        out.u8(self.sport.get());
+        out.u8(self.sub_sport.get());
+        out.str(self.name);
+    }
+}
+
+/// A swimming pool's length, which every length of a pool swim covers.
+///
+/// ```
+/// use fit_encoder::Pool;
+///
+/// let pool = Pool::yards(25.0);
+/// # let _ = pool;
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pool {
+    /// `u16::MAX` and 0 are out of range.
+    pub(crate) centimetres: u16,
+    /// The profile's `display_measure`: metric or statute.
+    pub(crate) unit: u8,
+}
+
+impl Pool {
+    /// A pool measured in metres, up to 655.34, to the centimetre.
+    #[must_use]
+    pub fn meters(meters: f64) -> Self {
+        Self::of(meters, 0)
+    }
+
+    /// A pool measured in yards, up to 716.68, kept to the centimetre; 25 yd is 22.86 m.
+    #[must_use]
+    pub fn yards(yards: f64) -> Self {
+        Self::of(yards * 0.9144, 1)
+    }
+
+    fn of(meters: f64, unit: u8) -> Self {
+        let cm = scaled(meters, 100.0, u32::from(u16::MAX));
+        Self { centimetres: u16::try_from(cm).unwrap_or(u16::MAX), unit }
+    }
+}
+
+/// One length of a pool swum: its stroke and stroke count, or a drill.
+///
+/// ```
+/// use fit_encoder::{Length, SwimStroke};
+///
+/// let length = Length::swum(SwimStroke::FREESTYLE, 18);
+/// # let _ = length;
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Length {
+    pub(crate) stroke: SwimStroke,
+    pub(crate) strokes: Option<u16>,
+}
+
+impl Length {
+    /// A length swum in `stroke`, taking `strokes` strokes, up to 65,534; a drill's strokes
+    /// are not counted, as [`Length::drill`].
+    #[must_use]
+    pub const fn swum(stroke: SwimStroke, strokes: u16) -> Self {
+        if stroke.get() == SwimStroke::DRILL.get() {
+            return Self::drill();
+        }
+        Self { stroke, strokes: Some(strokes) }
+    }
+
+    /// A length of drill, whose strokes are not counted.
+    #[must_use]
+    pub const fn drill() -> Self {
+        Self { stroke: SwimStroke::DRILL, strokes: None }
+    }
+}
+
+/// A strength exercise: its category and, optionally, its name within the category, the
+/// number from that category's list of names (`bench_press_exercise_name` and so on).
+///
+/// ```
+/// use fit_encoder::{Exercise, ExerciseCategory};
+///
+/// let squat = Exercise::new(ExerciseCategory::SQUAT);
+/// let goblet_squat = squat.name(37);
+/// # let _ = goblet_squat;
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Exercise {
+    pub(crate) category: ExerciseCategory,
+    pub(crate) name: Option<u16>,
+}
+
+impl Exercise {
+    /// An exercise of `category`, not named further.
+    #[must_use]
+    pub const fn new(category: ExerciseCategory) -> Self {
+        Self { category, name: None }
+    }
+
+    /// Its name's number in its category's list, up to 65,534.
+    #[must_use]
+    pub const fn name(mut self, name: u16) -> Self {
+        self.name = Some(name);
+        self
+    }
+}
+
+/// A strength set as it ended: what was lifted, how many times.
+///
+/// ```
+/// use fit_encoder::{Exercise, ExerciseCategory, Set};
+///
+/// let set = Set::new()
+///     .exercise(Exercise::new(ExerciseCategory::BENCH_PRESS))
+///     .repetitions(8)
+///     .weight_kilograms(60.0);
+/// # let _ = set;
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Set {
+    pub(crate) exercise: Option<Exercise>,
+    pub(crate) repetitions: Option<u16>,
+    /// Sixteenths of a kilogram; `u16::MAX` is out of range.
+    pub(crate) weight: Option<u16>,
+    /// The profile's `fit_base_unit`: kilogram or pound.
+    pub(crate) weight_unit: Option<u16>,
+}
+
+impl Set {
+    /// A set with nothing known of it but its time.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { exercise: None, repetitions: None, weight: None, weight_unit: None }
+    }
+
+    /// The exercise.
+    #[must_use]
+    pub const fn exercise(mut self, exercise: Exercise) -> Self {
+        self.exercise = Some(exercise);
+        self
+    }
+
+    /// The repetitions, up to 65,534.
+    #[must_use]
+    pub const fn repetitions(mut self, repetitions: u16) -> Self {
+        self.repetitions = Some(repetitions);
+        self
+    }
+
+    /// The weight lifted in kilograms, up to 4,095.875, to a sixteenth; shown in kilograms.
+    #[must_use]
+    pub fn weight_kilograms(self, kilograms: f64) -> Self {
+        self.weight(kilograms, KILOGRAM)
+    }
+
+    /// The weight lifted in pounds, up to 9,029.8, kept to a sixteenth of a kilogram; shown in
+    /// pounds.
+    #[must_use]
+    pub fn weight_pounds(self, pounds: f64) -> Self {
+        self.weight(pounds * 0.453_592_37, POUND)
+    }
+
+    fn weight(mut self, kilograms: f64, unit: u16) -> Self {
+        let raw = scaled(kilograms, 16.0, u32::from(u16::MAX));
+        self.weight = Some(u16::try_from(raw).unwrap_or(u16::MAX));
+        self.weight_unit = Some(unit);
+        self
+    }
+}
+
+/// `fit_base_unit` values.
+const KILOGRAM: u16 = 1;
+const POUND: u16 = 2;
+
+/// A `length` message: one length of a pool, swum or rested.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LengthMsg {
+    pub span: Span,
+    /// None for a rest, an idle length.
+    pub swum: Option<Length>,
+    pub avg_speed: Option<u16>,
+    pub cadence: Option<u8>,
+}
+
+impl LengthMsg {
+    /// The fields only a swum length has: strokes, speed, stroke and stroke rate.
+    pub const SWUM: &'static [u8] = &[5, 6, 7, 9];
+}
+
+impl Message for LengthMsg {
+    const GLOBAL: u16 = 101;
+    const FIELDS: &'static [FieldDef] = &[
+        field(MESSAGE_INDEX, 2, base::UINT16),
+        field(TIMESTAMP, 4, base::UINT32),
+        field(0, 1, base::ENUM),   // event
+        field(1, 1, base::ENUM),   // event_type
+        field(2, 4, base::UINT32), // start_time
+        field(3, 4, base::UINT32), // total_elapsed_time, scale 1000
+        field(4, 4, base::UINT32), // total_timer_time, scale 1000
+        field(5, 2, base::UINT16), // total_strokes
+        field(6, 2, base::UINT16), // avg_speed, scale 1000
+        field(7, 1, base::ENUM),   // swim_stroke
+        field(9, 1, base::UINT8),  // avg_swimming_cadence
+        field(12, 1, base::ENUM),  // length_type
+    ];
+
+    fn timestamp(&self) -> Option<Timestamp> {
+        Some(self.span.timestamp)
+    }
+
+    fn encode(&self, out: &mut dyn FieldOut, index: u16) {
+        const IDLE: u8 = 0;
+        const ACTIVE: u8 = 1;
+        let span = &self.span;
+        out.u16(index);
+        out.u32(span.timestamp.fit());
+        out.u8(event::LENGTH);
+        out.u8(event::STOP);
+        out.u32(span.start_time.fit());
+        out.u32(span.total_elapsed_ms);
+        out.u32(span.total_timer_ms);
+        out.opt_u16(self.swum.and_then(|l| l.strokes));
+        out.opt_u16(self.avg_speed);
+        out.opt_u8(self.swum.map(|l| l.stroke.get()));
+        out.opt_u8(self.cadence);
+        out.u8(if self.swum.is_some() { ACTIVE } else { IDLE });
+    }
+}
+
+/// A `set` message: one strength set, or a rest between sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SetMsg {
+    pub start_time: Timestamp,
+    pub timestamp: Timestamp,
+    pub duration_ms: u32,
+    /// None for a rest.
+    pub set: Option<Set>,
+}
+
+impl SetMsg {
+    /// The fields only an active set has: repetitions, weight, exercise and weight unit.
+    pub const ACTIVE: &'static [u8] = &[3, 4, 7, 8, 9];
+}
+
+impl Message for SetMsg {
+    const GLOBAL: u16 = 225;
+    const FIELDS: &'static [FieldDef] = &[
+        field(254, 4, base::UINT32), // timestamp, at 254 in this message
+        field(0, 4, base::UINT32),   // duration, scale 1000
+        field(3, 2, base::UINT16),   // repetitions
+        field(4, 2, base::UINT16),   // weight, scale 16
+        field(5, 1, base::UINT8),    // set_type
+        field(6, 4, base::UINT32),   // start_time
+        field(7, 2, base::UINT16),   // category, an array
+        field(8, 2, base::UINT16),   // category_subtype, an array
+        field(9, 2, base::UINT16),   // weight_display_unit
+        field(10, 2, base::UINT16),  // message_index, at 10 in this message
+    ];
+
+    fn timestamp(&self) -> Option<Timestamp> {
+        None
+    }
+
+    fn encode(&self, out: &mut dyn FieldOut, index: u16) {
+        const REST: u8 = 0;
+        const ACTIVE: u8 = 1;
+        let set = self.set.unwrap_or_default();
+        let exercise = set.exercise;
+        out.u32(self.timestamp.fit());
+        out.u32(self.duration_ms);
+        out.opt_u16(set.repetitions);
+        out.opt_u16(set.weight);
+        out.u8(if self.set.is_some() { ACTIVE } else { REST });
+        out.u32(self.start_time.fit());
+        out.u16s(exercise.as_ref().map(|e| e.category.get()).as_slice());
+        out.u16s(exercise.and_then(|e| e.name).as_slice());
+        out.opt_u16(set.weight_unit);
+        out.u16(index);
+    }
+}
+
+/// Beat intervals a `hrv` message holds.
+pub(crate) const HRV_BEATS: usize = 5;
+
+/// A `hrv` message: up to five beat intervals, in milliseconds, the rest "none".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Hrv<'a>(pub &'a [u16]);
+
+impl Message for Hrv<'_> {
+    const GLOBAL: u16 = 78;
+    #[allow(clippy::cast_possible_truncation, reason = "five two-byte values")]
+    const FIELDS: &'static [FieldDef] = &[field(0, HRV_BEATS as u8 * 2, base::UINT16)]; // time, scale 1000
+
+    fn timestamp(&self) -> Option<Timestamp> {
+        None
+    }
+
+    fn encode(&self, out: &mut dyn FieldOut, _: u16) {
+        out.u16s(self.0);
     }
 }
 
@@ -1199,13 +1682,28 @@ pub(crate) struct Activity {
     total_timer_ms: u32,
     num_sessions: u16,
     utc_offset: Option<i32>,
+    auto_multisport: bool,
 }
 
 impl Activity {
     /// An activity ending at `timestamp` whose timer ran `total_timer_ms`, of one session.
     #[must_use]
     pub const fn new(timestamp: Timestamp, total_timer_ms: u32) -> Self {
-        Self { timestamp, total_timer_ms, num_sessions: 1, utc_offset: None }
+        Self {
+            timestamp,
+            total_timer_ms,
+            num_sessions: 1,
+            utc_offset: None,
+            auto_multisport: false,
+        }
+    }
+
+    /// Whether a multisport profile moved it from one session to the next, rather than its
+    /// user.
+    #[must_use]
+    pub const fn auto_multisport(mut self, auto: bool) -> Self {
+        self.auto_multisport = auto;
+        self
     }
 
     /// How many sessions it has.
@@ -1248,10 +1746,11 @@ impl Message for Activity {
 
     fn encode(&self, out: &mut dyn FieldOut, _: u16) {
         const MANUAL: u8 = 0;
+        const AUTO_MULTI_SPORT: u8 = 1;
         out.u32(self.timestamp.fit());
         out.u32(self.total_timer_ms);
         out.u16(self.num_sessions);
-        out.u8(MANUAL);
+        out.u8(if self.auto_multisport { AUTO_MULTI_SPORT } else { MANUAL });
         out.u8(event::ACTIVITY);
         out.u8(event::STOP);
         out.opt_u32(self.local_timestamp());
@@ -1261,7 +1760,9 @@ impl Message for Activity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{FileType, Manufacturer, Sport, SubSport, Timestamp};
+    use crate::types::{
+        ExerciseCategory, FileType, Manufacturer, Sport, SubSport, SwimStroke, Timestamp,
+    };
     use std::vec;
 
     struct VecPut(std::vec::Vec<u8>);
@@ -1294,6 +1795,12 @@ mod tests {
         fn str(&mut self, _: &str) {
             self.0 += 1;
         }
+        fn u16s(&mut self, _: &[u16]) {
+            self.0 += 1;
+        }
+        fn bytes(&mut self, _: &[u8]) {
+            self.0 += 1;
+        }
         fn none(&mut self) {
             self.0 += 1;
         }
@@ -1323,7 +1830,7 @@ mod tests {
 
     /// Totals left unset: "none" for each, signed ones with a clear top bit.
     #[rustfmt::skip]
-    const NO_TOTALS: [u8; 52] = [
+    const NO_TOTALS: [u8; 63] = [
         0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F, // start
         0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F, // end
         0xFF, 0xFF, 0xFF, 0xFF, // distance
@@ -1334,6 +1841,9 @@ mod tests {
         0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F, // north-east
         0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F, // south-west
         0x7F, 0x7F, // temperatures
+        0xFF, 0xFF, 0xFF, 0xFF, // cycles
+        0xFF, 0xFF, 0xFF, 0xFF, // lengths
+        0xFF, 0xFF, 0xFF, // stroke distance, swim stroke
     ];
 
     fn totals() -> Totals {
@@ -1354,11 +1864,16 @@ mod tests {
             descent: Some(0x1112),
             avg_temperature: Some(-13),
             max_temperature: Some(14),
+            cycles: Some(0x1314_1516),
+            lengths: Some(0x1718),
+            active_lengths: Some(0x191A),
+            stroke_distance: Some(0x1B1C),
+            swim_stroke: Some(SwimStroke::new(0x1D)),
         }
     }
 
     #[rustfmt::skip]
-    const TOTALS: [u8; 52] = [
+    const TOTALS: [u8; 63] = [
         1, 0, 0, 0, 0xFE, 0xFF, 0xFF, 0xFF,
         3, 0, 0, 0, 0xFC, 0xFF, 0xFF, 0xFF,
         0x04, 0x03, 0x02, 0x01,
@@ -1369,6 +1884,9 @@ mod tests {
         5, 0, 0, 0, 0xFA, 0xFF, 0xFF, 0xFF,
         7, 0, 0, 0, 0xF8, 0xFF, 0xFF, 0xFF,
         0xF3, 14,
+        0x16, 0x15, 0x14, 0x13,
+        0x18, 0x17, 0x1A, 0x19,
+        0x1C, 0x1B, 0x1D,
     ];
 
     #[test]
@@ -1437,10 +1955,15 @@ mod tests {
                 0x00, 0x06, 0x05, 0x04, 0x00, 120, 150, 1, 1
             ]
         );
-        assert_eq!(out[24..], NO_TOTALS);
+        assert_eq!(out[24], lap_trigger::MANUAL);
+        assert_eq!(out[25..88], NO_TOTALS);
+        assert_eq!(out[88..], [0xFF, 0xFF]);
+        let ended = bytes(&lap.trigger(lap_trigger::SESSION_END), 0x0102);
+        assert_eq!(ended[24], 7);
         let bare = bytes(&Lap::new(T, T2, 0, 0), 0);
         assert_eq!(bare.get(20..24), Some(&[0xFF; 4][..]));
-        assert_eq!(bytes(&lap.totals(totals()), 0x0102)[24..], TOTALS);
+        let full = bytes(&lap.totals(totals()).first_length(0x1E1F), 0x0102);
+        assert_eq!((&full[25..88], &full[88..]), (&TOTALS[..], &[0x1F, 0x1E][..]));
         assert_eq!(lap.timestamp(), Some(T2));
     }
 
@@ -1458,11 +1981,14 @@ mod tests {
                 0x01, 0x00, 0x06, 0x05, 0x04, 0x00, 121, 151, 3, 0, 4, 0
             ]
         );
-        assert_eq!(out[28..], NO_TOTALS);
+        assert_eq!(out[28..91], NO_TOTALS);
+        assert_eq!(out[91..], [0xFF, 0xFF, 0xFF, trigger::ACTIVITY_END]);
         let bare = bytes(&Session::new(T, T2, 0, 0), 0);
         assert_eq!(bare.get(12..14), Some(&[0xFF; 2][..]));
         assert_eq!(bare.get(22..28), Some(&[0xFF, 0xFF, 0, 0, 1, 0][..]));
-        assert_eq!(bytes(&session.totals(totals()), 5)[28..], TOTALS);
+        let full = session.totals(totals()).pool(Pool::yards(25.0)).trigger(trigger::MANUAL);
+        let full = bytes(&full, 5);
+        assert_eq!((&full[28..91], &full[91..]), (&TOTALS[..], &[0xEE, 0x08, 1, 1][..]));
         assert_eq!(session.timestamp(), Some(T2));
     }
 
@@ -1477,9 +2003,25 @@ mod tests {
             ]
         );
         let none = bytes(&Activity::new(T2, 0), 0);
-        assert_eq!(none.get(8..10), Some(&[1, 0][..]));
+        assert_eq!(none.get(8..11), Some(&[1, 0, 0][..]), "one session, manual");
+        let auto = bytes(&Activity::new(T2, 0).auto_multisport(true), 0);
+        assert_eq!(auto.get(10), Some(&1), "auto_multi_sport");
         assert_eq!(none.get(13..), Some(&[0xFF; 4][..]));
         assert_eq!(a.timestamp(), Some(T2));
+    }
+
+    #[test]
+    fn sports() {
+        let named = SportMsg { sport: Sport::new(5), sub_sport: SubSport::new(18), name: "Swim" };
+        let mut want = [0u8; 26];
+        want[..6].copy_from_slice(&[5, 18, b'S', b'w', b'i', b'm']);
+        assert_eq!(bytes(&named, 0), want);
+        let unnamed = bytes(&SportMsg { name: "", ..named }, 0);
+        assert_eq!(unnamed, [&[5, 18][..], &[0; 24]].concat(), "a string's none");
+        let long = "a name of twenty-four by";
+        assert_eq!(long.len(), SPORT_NAME_MAX + 1);
+        assert_eq!(refused(&SportMsg { name: long, ..named }, 0), Some(FieldError::StringTooLong));
+        assert_eq!(named.timestamp(), None);
     }
 
     #[test]
@@ -1678,6 +2220,93 @@ mod tests {
     }
 
     #[test]
+    fn lengths() {
+        let span = Span {
+            start_time: T,
+            timestamp: T2,
+            total_elapsed_ms: 0x0001_0203,
+            total_timer_ms: 0x0004_0506,
+        };
+        let swum = LengthMsg {
+            span,
+            swum: Some(Length::swum(SwimStroke::BACKSTROKE, 0x0708)),
+            avg_speed: Some(0x090A),
+            cadence: Some(11),
+        };
+        #[rustfmt::skip]
+        let want = [
+            3, 0, 0x80, 0x33, 0x22, 0x11, 28, 1, 0x44, 0x33, 0x22, 0x11,
+            0x03, 0x02, 0x01, 0x00, 0x06, 0x05, 0x04, 0x00,
+            0x08, 0x07, 0x0A, 0x09, 1, 11, 1,
+        ];
+        assert_eq!(bytes(&swum, 3), want);
+        let idle = LengthMsg { span, swum: None, avg_speed: None, cadence: None };
+        let out = bytes(&idle, 3);
+        assert_eq!((&out[20..26], out[26]), (&[0xFF; 6][..], 0));
+        let drill = LengthMsg { swum: Some(Length::drill()), ..idle };
+        assert_eq!(&bytes(&drill, 3)[20..], [0xFF, 0xFF, 0xFF, 0xFF, 4, 0xFF, 1]);
+        assert_eq!(idle.timestamp(), Some(T2));
+    }
+
+    #[test]
+    fn sets() {
+        let set = Set::new()
+            .exercise(Exercise::new(ExerciseCategory::SQUAT).name(0x0102))
+            .repetitions(10)
+            .weight_pounds(100.0);
+        let msg = SetMsg { start_time: T, timestamp: T2, duration_ms: 0x0004_0506, set: Some(set) };
+        #[rustfmt::skip]
+        let want = [
+            0x80, 0x33, 0x22, 0x11, 0x06, 0x05, 0x04, 0x00,
+            10, 0, 0xD6, 0x02, // 45.359 kg in sixteenths: 726
+            1, 0x44, 0x33, 0x22, 0x11, 28, 0, 0x02, 0x01, 2, 0, 7, 0,
+        ];
+        assert_eq!(bytes(&msg, 7), want);
+        let rest = SetMsg { set: None, ..msg };
+        let out = bytes(&rest, 7);
+        assert_eq!((&out[8..12], out[12]), (&[0xFF; 4][..], 0));
+        assert_eq!(&out[17..23], &[0xFF; 6][..]);
+        let unnamed = SetMsg {
+            set: Some(Set::new().exercise(Exercise::new(ExerciseCategory::new(1)))),
+            ..msg
+        };
+        assert_eq!(&bytes(&unnamed, 7)[17..21], [1, 0, 0xFF, 0xFF]);
+        assert_eq!(Set::new().weight_kilograms(60.0).weight, Some(960));
+        assert_eq!(Set::new().weight_kilograms(60.0).weight_unit, Some(1));
+        assert_eq!(Set::new().weight_kilograms(4095.875).weight, Some(65_534));
+        assert_eq!(Set::new().weight_kilograms(-1.0).weight, Some(u16::MAX));
+    }
+
+    #[test]
+    fn pools() {
+        assert_eq!(Pool::meters(25.0), Pool { centimetres: 2500, unit: 0 });
+        assert_eq!(Pool::yards(25.0), Pool { centimetres: 2286, unit: 1 });
+        assert_eq!(Pool::meters(33.333), Pool { centimetres: 3333, unit: 0 });
+        assert_eq!(Pool::meters(1000.0).centimetres, u16::MAX);
+    }
+
+    #[test]
+    fn beat_intervals_fill_five_slots() {
+        let out = bytes(&Hrv(&[0x0102, 0x0304]), 0);
+        assert_eq!(out, [0x02, 0x01, 0x04, 0x03, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(bytes(&Hrv(&[1, 2, 3, 4, 5]), 0), [1, 0, 2, 0, 3, 0, 4, 0, 5, 0]);
+        assert_eq!(refused(&Hrv(&[1, 2, 3, 4, 5, 6]), 0), Some(FieldError::OutOfRange));
+        assert_eq!(refused(&Hrv(&[1, u16::MAX]), 0), Some(FieldError::OutOfRange));
+        assert_eq!(bytes(&Hrv(&[]), 0), [0xFF; 10], "none");
+        assert_eq!(Hrv(&[]).timestamp(), None);
+    }
+
+    #[test]
+    fn bytes_fill_their_field_exactly() {
+        let defs = [field(0, 2, base::BYTE)];
+        let e = Some(FieldError::OutOfRange);
+        assert_eq!(fields_refused(&defs, |f| f.bytes(&[1, 2, 3])), e);
+        assert_eq!(fields_refused(&defs, |f| f.bytes(&[1])), e);
+        assert_eq!(fields_refused(&defs, |f| f.bytes(&[0xFF, 0xFF])), e);
+        assert_eq!(fields_refused(&defs, |f| f.bytes(&[0xFF, 0])), None);
+    }
+
+    #[test]
     fn strings_need_room_for_their_nul() {
         let defs = [field(0, 3, base::STRING)];
         let mut fields = Fields::new(defs.into_iter(), None);
@@ -1686,5 +2315,15 @@ mod tests {
         let mut fields = Fields::new(defs.into_iter(), None);
         fields.str("ab");
         assert_eq!(fields.refused(), None);
+    }
+
+    #[test]
+    fn strings_hold_no_nul() {
+        let defs = [field(0, 8, base::STRING)];
+        for s in ["a\0b", "\0", "ab\0"] {
+            let mut fields = Fields::new(defs.into_iter(), None);
+            fields.str(s);
+            assert_eq!(fields.refused(), Some(FieldError::OutOfRange), "{s:?}");
+        }
     }
 }

@@ -17,11 +17,18 @@ extern crate alloc;
 extern crate std;
 
 mod crc;
+mod developer;
 mod encoder;
 mod messages;
+mod raw;
 mod types;
 
 pub use crc::Crc;
+pub use developer::{
+    Dev, DevField, DevType, Developer, Extra, FieldDescription, InLap, InRecord, InSession, Kind,
+    LapField, RecordField, Scalar, SessionField, Summary, DEVELOPERS_MAX, DEVELOPER_FIELDS_MAX,
+    FIELD_NAME_MAX, SUMMARY_BYTES_MAX, UNITS_MAX,
+};
 #[cfg(feature = "alloc")]
 pub use encoder::to_vec;
 #[cfg(feature = "std")]
@@ -30,5 +37,17 @@ pub use encoder::{
     size, write, Error, FinishError, FnSink, Full, OnePass, Options, PatchSink, Sink, SliceSink,
     WriteError, Writer,
 };
-pub use messages::{Altitude, Device, Record, PRODUCT_NAME_MAX};
-pub use types::{Manufacturer, Position, Sport, SubSport, Timestamp, FIT_EPOCH_UNIX};
+#[cfg(feature = "async")]
+pub use encoder::{
+    write_async, AsyncOnePass, AsyncPatchSink, AsyncSink, AsyncWriter, ASYNC_WRITE_LEN,
+};
+#[cfg(any(feature = "embedded-io", feature = "embedded-io-async"))]
+pub use encoder::{EmbeddedIo, EmbeddedIoError};
+pub use messages::{
+    Altitude, Device, Exercise, Length, Pool, Record, Set, PRODUCT_NAME_MAX, SPORT_NAME_MAX,
+};
+pub use raw::{RawField, RAW_FIELDS_MAX};
+pub use types::{
+    BaseType, ExerciseCategory, Manufacturer, Position, Sport, SubSport, SwimStroke, Timestamp,
+    FIT_EPOCH_UNIX,
+};
