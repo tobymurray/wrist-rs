@@ -25,6 +25,8 @@ All notable changes to this crate are documented here. The format is based on
   it starts.
 - Developer fields of any number type or a string on records, laps and sessions, declared
   with their developer and checked against the file that declared them.
+- `DevType`, `Scalar`, `Kind` and `Summary` are sealed: only the crate implements them, and
+  they add no methods to the number types.
 - Raw messages and raw record fields for what the crate does not model, refused where they
   would touch what it derives.
 - Options for compressed timestamp headers, the UTC offset, automatic multisport and the

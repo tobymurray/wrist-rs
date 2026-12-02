@@ -180,31 +180,39 @@ impl<T: ?Sized, K> fmt::Debug for FieldDescription<'_, T, K> {
 /// Ties a handle or description to its value type and kind, owning neither.
 type Marker<T, K> = PhantomData<(fn() -> *const T, fn() -> K)>;
 
+/// What the encoder needs of a value type or a kind, out of other crates' reach so that a glob
+/// import adds no methods to the number types.
 mod sealed {
-    pub trait Sealed {}
+    use super::{Encoded, KindId};
+
+    pub trait Encode {
+        const BASE: u8;
+        fn encode(v: <Self as super::DevType>::Value<'_>) -> Encoded<'_>
+        where
+            Self: super::DevType;
+    }
+
+    pub trait Number: Encode {
+        const SIZE: u8;
+        /// Little-endian; NaN as all `0xFF`, the floats' "none", so that it is refused.
+        fn le(self) -> [u8; 8];
+    }
+
+    pub trait Belongs {
+        const KIND: KindId;
+    }
 }
 
 /// The type of a developer field's values: one of the number types, or `str`.
-pub trait DevType: sealed::Sealed {
+pub trait DevType: sealed::Encode {
     /// A value as the caller gives it.
     type Value<'a>: Copy;
-    #[doc(hidden)]
-    const BASE: u8;
-    #[doc(hidden)]
-    fn encode(v: Self::Value<'_>) -> Encoded<'_>;
 }
 
 /// A number type a developer field can hold.
-pub trait Scalar: DevType {
-    #[doc(hidden)]
-    const SIZE: u8;
-    /// Little-endian; NaN as all `0xFF`, the floats' "none", so that it is refused.
-    #[doc(hidden)]
-    fn le(self) -> [u8; 8];
-}
+pub trait Scalar: DevType + sealed::Number {}
 
 /// A value's bytes, before they meet their field.
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Encoded<'a>(pub(crate) Repr<'a>);
 
@@ -217,18 +225,21 @@ pub(crate) enum Repr<'a> {
 
 macro_rules! scalar {
     ($($ty:ty => $base:ident, $nan:expr;)*) => {$(
-        impl sealed::Sealed for $ty {}
-
         impl DevType for $ty {
             type Value<'a> = $ty;
+        }
+
+        impl sealed::Encode for $ty {
             const BASE: u8 = base::$base;
 
-            fn encode(v: Self::Value<'_>) -> Encoded<'_> {
-                Encoded(Repr::Number(v.le()))
+            fn encode(v: <Self as DevType>::Value<'_>) -> Encoded<'_> {
+                Encoded(Repr::Number(sealed::Number::le(v)))
             }
         }
 
-        impl Scalar for $ty {
+        impl Scalar for $ty {}
+
+        impl sealed::Number for $ty {
             #[allow(clippy::cast_possible_truncation, reason = "a number type is at most 8 bytes")]
             const SIZE: u8 = core::mem::size_of::<$ty>() as u8;
 
@@ -259,22 +270,20 @@ scalar! {
     f64 => FLOAT64, f64::is_nan;
 }
 
-impl sealed::Sealed for str {}
-
 impl DevType for str {
     type Value<'a> = &'a str;
+}
+
+impl sealed::Encode for str {
     const BASE: u8 = base::STRING;
 
-    fn encode(v: Self::Value<'_>) -> Encoded<'_> {
+    fn encode(v: <Self as DevType>::Value<'_>) -> Encoded<'_> {
         Encoded(Repr::Str(v))
     }
 }
 
 /// The messages a developer field belongs to: [`InRecord`], [`InLap`] or [`InSession`].
-pub trait Kind: sealed::Sealed {
-    #[doc(hidden)]
-    const KIND: KindId;
-}
+pub trait Kind: sealed::Belongs {}
 
 /// A [`Kind`] whose message closes over time: its fields are set while it is open, with
 /// [`Writer::developer_value`](crate::Writer::developer_value).
@@ -290,23 +299,22 @@ pub enum InLap {}
 #[derive(Debug)]
 pub enum InSession {}
 
-impl sealed::Sealed for InRecord {}
-impl sealed::Sealed for InLap {}
-impl sealed::Sealed for InSession {}
+impl Kind for InRecord {}
+impl Kind for InLap {}
+impl Kind for InSession {}
 
-impl Kind for InRecord {
+impl sealed::Belongs for InRecord {
     const KIND: KindId = KindId::Record;
 }
-impl Kind for InLap {
+impl sealed::Belongs for InLap {
     const KIND: KindId = KindId::Lap;
 }
-impl Kind for InSession {
+impl sealed::Belongs for InSession {
     const KIND: KindId = KindId::Session;
 }
 impl Summary for InLap {}
 impl Summary for InSession {}
 
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KindId {
     Record,

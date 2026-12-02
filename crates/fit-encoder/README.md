@@ -380,6 +380,11 @@ Each is below with the alternative and the reason, so you can tell whether yours
   the state. The alternatives each had a flaw: an async copy of the encoder doubles its logic,
   a stage that must hold a whole call needs a bound that grows with every message added, and a
   synchronous call cannot await a sink partway through.
+- **Sinks are open; what the encoder lays out is closed.** The sink traits are for any writer
+  to implement. `DevType`, `Scalar`, `Kind` and `Summary` are the crate's alone, since the
+  encoder must know how each is laid out; what it needs of them is out of reach, so
+  `use fit_encoder::*` adds no methods to the number types. Profile values go the other way:
+  each takes any number with `new`, so a value the profile gains later can be written now.
 
 ## FIT and Garmin
 
