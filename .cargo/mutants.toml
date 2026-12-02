@@ -1,5 +1,6 @@
-test_package = ["bluenrg2", "fit-encoder", "wrist-ble", "wrist-bluenrg2", "wrist-ble-sim", "wrist-logic", "wrist-workout"]
-# Of wrist-logic, only the console is held to it.
+test_package = ["bluenrg2", "fit-encoder", "wrist-ble", "wrist-bluenrg2", "wrist-ble-sim", "wrist-logic"]
+# Of wrist-logic, only the console is held to it. wrist-workout's own tests judge it
+# (mutants.yml).
 examine_globs = ["crates/bluenrg2/**", "crates/fit-encoder/**", "crates/wrist-ble/**", "crates/wrist-bluenrg2/**", "crates/wrist-ble-sim/**", "crates/wrist-logic/src/console.rs", "crates/wrist-workout/src/**"]
 # The slow stateright models are left out; the core's other tests and the simulator's judge
 # its mutants.
