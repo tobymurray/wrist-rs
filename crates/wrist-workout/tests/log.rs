@@ -1261,3 +1261,20 @@ fn recovery_keeps_the_policy() {
     let all = list(&mut log);
     assert_eq!((all.len(), all[0].ending), (1, Ending::ClosedAfterReset));
 }
+
+/// The first entry after a header torn so that it reads as erased: recovery passes it and the
+/// header's mark place, rather than programming it again.
+#[test]
+fn recovery_passes_a_torn_first_entry_after_the_mark_place() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    log.start(START).unwrap();
+    let mut f = log.into_inner();
+    // The header in 1, its mark's place 2, the first samples' program in 3 cut short.
+    f.mark_programmed(0, 3);
+    let close = read::recover(&mut f.clone()).close.unwrap();
+    assert_eq!((close.0.page, close.0.quad), (0, 4));
+    let (mut log, rec) = Log::mount(f, ALLOW).unwrap();
+    assert_eq!(rec.close.map(|(at, _)| at.quad), Some(4));
+    assert_eq!(log.flash().reprograms(), 0);
+    assert_eq!(list(&mut log)[0].ending, Ending::ClosedAfterReset);
+}

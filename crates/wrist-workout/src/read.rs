@@ -589,8 +589,9 @@ pub struct Recovery {
     /// The number the next activity takes.
     pub next_id: u32,
     /// Where the next entry goes in the head page: one quad-word past the last that is not
-    /// erased, since a program a reset interrupted may read as erased and still refuse a
-    /// second program. Past [`LAST_ENTRY`] means the next entry needs a new page.
+    /// erased (two past a header, whose mark's place follows it), since a program a reset
+    /// interrupted may read as erased and still refuse a second program. Past [`LAST_ENTRY`]
+    /// means the next entry needs a new page.
     pub(crate) next: Option<Loc>,
     pub(crate) head_seq: Option<u32>,
 }
@@ -616,7 +617,9 @@ pub fn recover<F: Flash>(f: &mut F) -> Recovery {
             .rev()
             .find(|&q| f.read(page, q) != Ok([0xFF; QUAD]))
             .unwrap_or(HEADER_QUAD);
-        Loc { page, quad: used.saturating_add(2) }
+        // After a header, past its mark's place too.
+        let header = matches!(read_quad(f, page, used), Quad::Entry(Entry::Activity(_)));
+        Loc { page, quad: used.saturating_add(if header { 3 } else { 2 }) }
     });
     let close = match (last, next) {
         (Some(s), Some(at)) if s.ending == Ending::Open && at.quad <= LAST_ENTRY => {
