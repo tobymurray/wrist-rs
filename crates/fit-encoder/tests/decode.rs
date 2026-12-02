@@ -1020,10 +1020,11 @@ struct Expected {
     timer: u32,
 }
 
-/// The ascent filter, written again here from its rule: a change counts once it passes the
-/// threshold from the extreme it left, and then in full; a pause keeps it, less the jump
-/// across the pause, and a new session starts it afresh.
-#[derive(Clone, Copy)]
+/// The ascent filter, written again here from its rule: unless smoothed already, altitude is
+/// averaged over the last five records, the first standing in for those before it, and a
+/// change counts once it passes the threshold from the extreme it left, and then in full; a
+/// pause keeps it, less the jump across the pause, and a new session starts it afresh.
+#[derive(Clone)]
 struct Filter {
     /// The lowest and highest since the last turn.
     low: i64,
@@ -1034,11 +1035,15 @@ struct Filter {
     last: i64,
     shift: i64,
     paused: bool,
+    /// The altitudes averaged, oldest first.
+    recent: Vec<i64>,
 }
 
 impl Filter {
     fn new(a: i64, threshold: i64) -> Self {
-        Filter { low: a, high: a, threshold, heading: 0, last: a, shift: 0, paused: false }
+        let window = if threshold == THRESHOLDS[0] { 1 } else { 5 };
+        let recent = vec![a; window];
+        Filter { low: a, high: a, threshold, heading: 0, last: a, shift: 0, paused: false, recent }
     }
 
     fn step(&mut self, a: i64) -> (u32, u32) {
@@ -1049,6 +1054,10 @@ impl Filter {
             self.paused = false;
         }
         self.last = a;
+        self.recent.remove(0);
+        self.recent.push(a);
+        let n = self.recent.len() as i64;
+        let a = (self.recent.iter().sum::<i64>() + n / 2).div_euclid(n);
         // Onward from the extreme it is heading from, or a turn from the other.
         let (rise, fall) = (a - self.low, self.high - a);
         let (up, down) = if self.heading == 1 && a > self.high {

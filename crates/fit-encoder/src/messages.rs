@@ -714,8 +714,11 @@ pub(crate) enum Distance {
     Total(u32),
 }
 
-/// An altitude, with where it came from, which sets how far it must climb or fall before
-/// ascent and descent count it.
+/// Records averaged before the ascent filter, unless the caller smoothed them.
+pub(crate) const SMOOTHING: u8 = 5;
+
+/// An altitude, with where it came from, which sets how it is smoothed and how far it must
+/// climb or fall before ascent and descent count it.
 ///
 /// ```
 /// use fit_encoder::Altitude;
@@ -729,29 +732,34 @@ pub struct Altitude {
     pub(crate) fifths: u16,
     /// Fifths of a metre, at least one.
     pub(crate) threshold: u16,
+    /// The records averaged before the threshold applies.
+    pub(crate) window: u8,
 }
 
 impl Altitude {
-    /// From a barometric altimeter: a change counts once it passes 2 m.
+    /// From a barometric altimeter: averaged over five records, a change counts once it
+    /// passes 2 m.
     #[must_use]
     pub fn barometric_meters(meters: f64) -> Self {
         Self::meters_with_threshold(meters, 2.0)
     }
 
-    /// From satellite positioning: a change counts once it passes 10 m.
+    /// From satellite positioning: averaged over five records, a change counts once it passes
+    /// 10 m.
     #[must_use]
     pub fn gnss_meters(meters: f64) -> Self {
         Self::meters_with_threshold(meters, 10.0)
     }
 
-    /// Already smoothed by the caller: every change counts.
+    /// Already smoothed by the caller: taken as it is, every change counts.
     #[must_use]
     pub fn smoothed_meters(meters: f64) -> Self {
-        Self::meters_with_threshold(meters, 0.0)
+        Self { window: 1, ..Self::meters_with_threshold(meters, 0.0) }
     }
 
-    /// From 500 m below sea level to 12,606.8 m above it, to a fifth of a metre; a change
-    /// counts once it passes `threshold` metres, at least a fifth of one.
+    /// From 500 m below sea level to 12,606.8 m above it, to a fifth of a metre: averaged
+    /// over five records, a change counts once it passes `threshold` metres, at least a fifth
+    /// of one.
     #[must_use]
     pub fn meters_with_threshold(meters: f64, threshold: f64) -> Self {
         let none = u32::from(u16::MAX);
@@ -759,7 +767,7 @@ impl Altitude {
         let threshold = u16::try_from(scaled(threshold, 5.0, none)).unwrap_or(u16::MAX);
         // A threshold out of range makes the altitude out of range, so it is refused.
         let fifths = if threshold == u16::MAX { u16::MAX } else { fifths };
-        Self { fifths, threshold: threshold.max(1) }
+        Self { fifths, threshold: threshold.max(1), window: SMOOTHING }
     }
 }
 

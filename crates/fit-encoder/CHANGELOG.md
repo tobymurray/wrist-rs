@@ -21,7 +21,8 @@ All notable changes to this crate are documented here. The format is based on
 - Derived timer events and lap, session and activity messages: times, timer totals, distance,
   speed, heart rate, cadence, power, ascent and descent, temperature, positions and bounding
   box, pool swim lengths and strokes, strength repetitions, and their indexes and counts.
-  Ascent and descent count sustained climbs, each session's from where it starts.
+  Ascent and descent count sustained climbs of averaged altitude, each session's from where
+  it starts.
 - Developer fields of any number type or a string on records, laps and sessions, declared
   with their developer and checked against the file that declared them.
 - Raw messages and raw record fields for what the crate does not model, refused where they
