@@ -382,9 +382,11 @@ Each is below with the alternative and the reason, so you can tell whether yours
   synchronous call cannot await a sink partway through.
 - **Sinks are open; what the encoder lays out is closed.** The sink traits are for any writer
   to implement. `DevType`, `Scalar`, `Kind` and `Summary` are the crate's alone, since the
-  encoder must know how each is laid out; what it needs of them is out of reach, so
-  `use fit_encoder::*` adds no methods to the number types. Profile values go the other way:
-  each takes any number with `new`, so a value the profile gains later can be written now.
+  encoder must know how each is laid out; what it needs of them is on traits other crates
+  cannot name, and none of it is a method, so neither `use fit_encoder::*` nor a `T: Scalar`
+  bound adds methods to the number types. Profile values such as `Sport` go the other
+  way: each takes any number with `new`, so a value the profile gains later can be written now.
+  `LapTrigger` is the exception, closed because the encoder writes `session_end` itself.
 - **Refusals can grow; who failed cannot.** `Error` and `EmbeddedIoError` are
   `#[non_exhaustive]`, so a new refusal is not a breaking change. `WriteError` is the sink's
   error or the source's and will stay so, and its chain names each cause once.

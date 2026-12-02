@@ -88,6 +88,12 @@ impl<S: PatchSink + ?Sized> PatchSink for &mut S {
 /// ```
 pub struct FnSink<F>(pub F);
 
+impl<F> fmt::Debug for FnSink<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("FnSink").finish_non_exhaustive()
+    }
+}
+
 impl<F: FnMut(&[u8]) -> Result<(), E>, E> Sink for FnSink<F> {
     type Error = E;
 
@@ -293,7 +299,7 @@ impl core::error::Error for Error {}
 ///
 /// As an error, `Sink` says the sink failed and gives the sink's error as its source, and
 /// `Source` stands for the source's error itself, so a report of the chain names each cause
-/// once.
+/// once. A sink error that is not an `Error` is only in the variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteError<S, E> {
     /// The sink's own error.
@@ -581,7 +587,7 @@ impl<F, E: fmt::Debug> fmt::Debug for FinishError<F, E> {
     }
 }
 
-impl<F, E: fmt::Display> fmt::Display for FinishError<F, E> {
+impl<F, E> fmt::Display for FinishError<F, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.error.fmt(f)
     }

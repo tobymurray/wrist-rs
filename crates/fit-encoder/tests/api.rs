@@ -2,8 +2,8 @@
 
 use fit_encoder::{
     write_async, AsyncOnePass, AsyncPatchSink, AsyncSink, AsyncWriter, Dev, Device, Error, Extra,
-    FinishError, Full, LapField, Manufacturer, OnePass, Options, PatchSink, Record, RecordField,
-    Sink, SliceSink, Timestamp,
+    FinishError, FnSink, Full, LapField, Manufacturer, OnePass, Options, PatchSink, Record,
+    RecordField, Sink, SliceSink, Timestamp,
 };
 
 #[test]
@@ -63,4 +63,42 @@ fn async_writes_are_send() {
         let _ = log(&mut file.writer()).await;
         file.finish().await.is_ok()
     });
+}
+
+#[test]
+fn a_bound_adds_no_methods_to_numbers() {
+    fn at_most<T: fit_encoder::Scalar + PartialOrd + Copy>(a: T, b: T) -> bool {
+        a.le(&b)
+    }
+    assert!(at_most(3u8, 4));
+}
+
+/// A sink whose error says nothing.
+#[derive(Debug)]
+struct Mute;
+
+impl Sink for Mute {
+    type Error = ();
+
+    fn write(&mut self, _: &[u8]) -> Result<(), ()> {
+        Ok(())
+    }
+}
+
+impl PatchSink for Mute {
+    fn patch(&mut self, _: u32, _: &[u8]) -> Result<(), ()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_failed_finish_displays_whatever_its_sink() {
+    let file = OnePass::new(Mute, Options::new()).unwrap();
+    assert_eq!(file.finish().unwrap_err().to_string(), Error::Unfinished.to_string());
+}
+
+#[test]
+fn a_function_sink_debugs() {
+    let sink = FnSink(|_: &[u8]| Ok::<(), ()>(()));
+    assert_eq!(format!("{sink:?}"), "FnSink(..)");
 }

@@ -180,8 +180,8 @@ impl<T: ?Sized, K> fmt::Debug for FieldDescription<'_, T, K> {
 /// Ties a handle or description to its value type and kind, owning neither.
 type Marker<T, K> = PhantomData<(fn() -> *const T, fn() -> K)>;
 
-/// What the encoder needs of a value type or a kind, out of other crates' reach so that a glob
-/// import adds no methods to the number types.
+/// What the encoder needs of a value type or a kind, on traits other crates cannot name and with
+/// no methods, so that neither a glob import nor a bound adds any to the number types.
 mod sealed {
     use super::{Encoded, KindId};
 
@@ -195,7 +195,7 @@ mod sealed {
     pub trait Number: Encode {
         const SIZE: u8;
         /// Little-endian; NaN as all `0xFF`, the floats' "none", so that it is refused.
-        fn le(self) -> [u8; 8];
+        fn le(v: Self) -> [u8; 8];
     }
 
     pub trait Belongs {
@@ -243,11 +243,11 @@ macro_rules! scalar {
             #[allow(clippy::cast_possible_truncation, reason = "a number type is at most 8 bytes")]
             const SIZE: u8 = core::mem::size_of::<$ty>() as u8;
 
-            fn le(self) -> [u8; 8] {
+            fn le(v: Self) -> [u8; 8] {
                 let mut le = [0xFF; 8];
                 let is_nan: fn($ty) -> bool = $nan;
-                if !is_nan(self) {
-                    for (slot, byte) in le.iter_mut().zip(self.to_le_bytes()) {
+                if !is_nan(v) {
+                    for (slot, byte) in le.iter_mut().zip(v.to_le_bytes()) {
                         *slot = byte;
                     }
                 }
