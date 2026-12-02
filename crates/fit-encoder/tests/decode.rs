@@ -13,9 +13,9 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use fit_encoder::{
-    Altitude, Developer, Device, Exercise, ExerciseCategory, LapField, Length, Manufacturer,
-    Options, Pool, RawField, Record, RecordField, SessionField, Set, Sink, Sport, SubSport,
-    SwimStroke, Timestamp, Writer,
+    Altitude, Developer, Device, Exercise, ExerciseCategory, LapField, LapTrigger, Leg, Length,
+    Manufacturer, Options, Pool, RawField, Record, RecordField, SessionField, Set, Sink, Sport,
+    SubSport, SwimStroke, Timestamp, Writer,
 };
 use fitparser::{FitDataRecord, Value};
 use proptest::prelude::*;
@@ -863,7 +863,7 @@ fn developer_fields_by_name() {
 /// A ride with messages and record fields the crate does not model, given raw.
 fn with_raw_fields(w: &mut Writer<'_>) -> Result<(), fit_encoder::Error> {
     w.start(at(0), &creator())?;
-    w.session_named(at(0), Sport::CYCLING, SubSport::ROAD, "Gravel")?;
+    w.leg(at(0), &Leg::new(Sport::CYCLING, SubSport::ROAD).named("Gravel"))?;
     for s in 0..4 {
         let breaths = RawField::number(108, 1850u16 + u16::try_from(s).unwrap());
         w.record_with(&Record::new(at(s)).heart_rate(hr(s)), &[breaths.into()])?;
@@ -1021,31 +1021,54 @@ struct Expected {
 }
 
 /// The ascent filter, written again here from its rule: a change counts once it passes the
-/// threshold from the last turning point, and then in full.
+/// threshold from the extreme it left, and then in full; a pause keeps it, less the jump
+/// across the pause.
 #[derive(Clone, Copy)]
 struct Filter {
-    reference: i64,
+    /// The lowest and highest since the last turn.
+    low: i64,
+    high: i64,
     threshold: i64,
     /// 1 rising, -1 falling, 0 neither yet.
     heading: i64,
+    last: i64,
+    shift: i64,
+    paused: bool,
 }
 
 impl Filter {
+    fn new(a: i64, threshold: i64) -> Self {
+        Filter { low: a, high: a, threshold, heading: 0, last: a, shift: 0, paused: false }
+    }
+
     fn step(&mut self, a: i64) -> (u32, u32) {
-        let d = a - self.reference;
-        let turn = (self.heading <= 0 && d >= self.threshold)
-            || (self.heading >= 0 && -d >= self.threshold);
-        let onward = (self.heading == 1 && d > 0) || (self.heading == -1 && d < 0);
-        if !(turn || onward) {
-            return (0, 0);
+        let mut a = a + self.shift;
+        if self.paused {
+            self.shift += self.last - a;
+            a = self.last;
+            self.paused = false;
         }
-        self.heading = d.signum();
-        self.reference = a;
-        if d > 0 {
-            (d as u32, 0)
+        self.last = a;
+        // Onward from the extreme it is heading from, or a turn from the other.
+        let (rise, fall) = (a - self.low, self.high - a);
+        let (up, down) = if self.heading == 1 && a > self.high {
+            (a - self.high, 0)
+        } else if self.heading == -1 && a < self.low {
+            (0, self.low - a)
+        } else if self.heading <= 0 && rise >= self.threshold {
+            self.heading = 1;
+            self.high = a;
+            (rise, 0)
+        } else if self.heading >= 0 && fall >= self.threshold {
+            self.heading = -1;
+            self.low = a;
+            (0, fall)
         } else {
-            (0, (-d) as u32)
-        }
+            (0, 0)
+        };
+        self.low = self.low.min(a);
+        self.high = self.high.max(a);
+        (up as u32, down as u32)
     }
 }
 
@@ -1213,7 +1236,7 @@ fn random_activity(lead: u32, acts: &[(u32, Act)]) -> (Vec<Step>, Expected) {
                 let climb = s.altitude.map(|a| match filter.as_mut() {
                     Some(f) if f.threshold == threshold => f.step(i64::from(a)),
                     _ => {
-                        filter = Some(Filter { reference: i64::from(a), threshold, heading: 0 });
+                        filter = Some(Filter::new(i64::from(a), threshold));
                         (0, 0)
                     }
                 });
@@ -1240,8 +1263,8 @@ fn random_activity(lead: u32, acts: &[(u32, Act)]) -> (Vec<Step>, Expected) {
             }
             Act::Timer => {
                 steps.push(if running { Step::Pause(at(t)) } else { Step::Resume(at(t)) });
-                if running {
-                    filter = None;
+                if let Some(f) = filter.as_mut().filter(|_| running) {
+                    f.paused = true;
                 }
                 running = !running;
             }
@@ -1898,7 +1921,7 @@ fn triathlon(w: &mut Writer<'_>) -> Result<(), fit_encoder::Error> {
     ];
     w.start(at(0), &creator())?;
     for (t, (sport, sub_sport, name)) in (0..).step_by(10).zip(legs) {
-        w.session_named(at(t), sport, sub_sport, name)?;
+        w.leg(at(t), &Leg::new(sport, sub_sport).named(name))?;
         w.record(&Record::new(at(t + 1)).heart_rate(hr(t)))?;
     }
     w.end(at(50))
@@ -1952,11 +1975,56 @@ fn a_multisport_activity_names_its_legs_and_how_they_began() {
     }
 }
 
+/// A swimrun whose wearer moves on by hand from the first swim, as a Forerunner 965 does, and
+/// again to the last.
+fn swimrun(w: &mut Writer<'_>) -> Result<(), fit_encoder::Error> {
+    let legs = [
+        Leg::new(Sport::SWIMMING, SubSport::OPEN_WATER),
+        Leg::new(Sport::TRANSITION, SubSport::GENERIC).by_hand(),
+        Leg::new(Sport::RUNNING, SubSport::TRAIL),
+        Leg::new(Sport::TRANSITION, SubSport::GENERIC),
+        Leg::new(Sport::SWIMMING, SubSport::OPEN_WATER).by_hand().named("Swim"),
+    ];
+    w.start(at(0), &creator())?;
+    for (t, leg) in (0..).step_by(10).zip(legs) {
+        w.leg(at(t), &leg)?;
+        w.record(&Record::new(at(t + 1)).heart_rate(hr(t)))?;
+    }
+    w.end(at(50))
+}
+
+#[test]
+fn a_leg_moved_to_by_hand_ends_the_one_before_by_hand() {
+    for auto in [true, false] {
+        let options = Options::new().auto_multisport(auto);
+        let bytes = fit_encoder::write(VecSink::default(), options, swimrun).unwrap().0;
+        assert_eq!(fit_encoder::to_vec(options, swimrun).unwrap(), bytes);
+
+        let fit = rustyfit::Decoder::new().decode(&bytes[..]).unwrap().unwrap();
+        let rs = |n: u16| fit.messages.iter().filter(move |m| m.num.0 == n);
+        let triggers: Vec<u8> = rs(18).map(|m| mesgdef::Session::from(m).trigger.0).collect();
+        let want = if auto { [1, 2, 2, 1, 0] } else { [1, 1, 1, 1, 0] };
+        assert_eq!(triggers, want, "auto: {auto}");
+        let laps: Vec<u8> = rs(19).map(|m| mesgdef::Lap::from(m).lap_trigger.0).collect();
+        assert_eq!(laps, [7; 5], "the session ends each leg's last lap, as a watch writes it");
+        let activity = mesgdef::Activity::from(rs(34).next().unwrap());
+        assert_eq!(activity.r#type.0, u8::from(auto));
+
+        let recs = fitparser::from_bytes(&bytes).unwrap();
+        let triggers: Vec<String> =
+            of_kind(&recs, "session").iter().map(|s| text(&s["trigger"])).collect();
+        let (hand, auto_) = ("manual", if auto { "auto_multi_sport" } else { "manual" });
+        assert_eq!(triggers, [hand, auto_, auto_, hand, "activity_end"]);
+        let name = of_kind(&recs, "sport")[4].get("name").map(text);
+        assert_eq!(name.as_deref(), Some("Swim"));
+    }
+}
+
 #[test]
 fn a_pool_swim_names_its_profile() {
     let swim = |w: &mut Writer<'_>| -> Result<(), fit_encoder::Error> {
         w.start(at(0), &creator())?;
-        w.pool_swim_named(at(0), Pool::meters(25.0), "Pool Swim")?;
+        w.leg(at(0), &Leg::pool_swim(Pool::meters(25.0)).named("Pool Swim"))?;
         for n in 1..=4 {
             w.length(at(n * 30), &Length::swum(SwimStroke::FREESTYLE, 20))?;
         }
@@ -1991,4 +2059,72 @@ fn laps_say_what_ended_them() {
     let laps = messages(&bytes, 19);
     let triggers: Vec<u8> = laps.iter().map(|m| mesgdef::Lap::from(m).lap_trigger.0).collect();
     assert_eq!(triggers, [0, 7, 7]);
+}
+
+#[test]
+fn automatic_laps_say_what_ended_them() {
+    let source = |w: &mut Writer<'_>| -> Result<(), fit_encoder::Error> {
+        w.start(at(0), &creator())?;
+        w.session(at(0), Sport::RUNNING, SubSport::STREET)?;
+        w.record(&Record::new(at(1)).heart_rate(100))?;
+        w.lap_by(at(10), LapTrigger::Distance)?;
+        w.lap_by(at(20), LapTrigger::Time)?;
+        w.lap_by(at(30), LapTrigger::PositionMarked)?;
+        w.lap(at(40))?;
+        w.end(at(50))
+    };
+    let bytes = fit_encoder::to_vec(Options::new(), source).unwrap();
+    let recs = fitparser::from_bytes(&bytes).unwrap();
+    let triggers: Vec<String> =
+        of_kind(&recs, "lap").iter().map(|l| text(&l["lap_trigger"])).collect();
+    assert_eq!(triggers, ["distance", "time", "position_marked", "manual", "session_end"]);
+    let fit = rustyfit::Decoder::new().decode(&bytes[..]).unwrap().unwrap();
+    let triggers: Vec<u8> = fit
+        .messages
+        .iter()
+        .filter(|m| m.num.0 == 19)
+        .map(|m| mesgdef::Lap::from(m).lap_trigger.0)
+        .collect();
+    assert_eq!(triggers, [2, 1, 6, 0, 7]);
+    let every = [
+        LapTrigger::Manual,
+        LapTrigger::Time,
+        LapTrigger::Distance,
+        LapTrigger::PositionStart,
+        LapTrigger::PositionLap,
+        LapTrigger::PositionWaypoint,
+        LapTrigger::PositionMarked,
+        LapTrigger::FitnessEquipment,
+    ];
+    assert_eq!(every.map(LapTrigger::get), [0, 1, 2, 3, 4, 5, 6, 8]);
+}
+
+#[test]
+fn lap_triggers_go_by_the_profile_names() {
+    let every = [
+        LapTrigger::Manual,
+        LapTrigger::Time,
+        LapTrigger::Distance,
+        LapTrigger::PositionStart,
+        LapTrigger::PositionLap,
+        LapTrigger::PositionWaypoint,
+        LapTrigger::PositionMarked,
+        LapTrigger::FitnessEquipment,
+    ];
+    let source = |w: &mut Writer<'_>| -> Result<(), fit_encoder::Error> {
+        w.start(at(0), &creator())?;
+        w.session(at(0), Sport::RUNNING, SubSport::STREET)?;
+        for (s, trigger) in (1..).zip(every) {
+            w.lap_by(at(s), trigger)?;
+        }
+        w.end(at(10))
+    };
+    let bytes = fit_encoder::to_vec(Options::new(), source).unwrap();
+    let recs = fitparser::from_bytes(&bytes).unwrap();
+    let decoded: Vec<String> =
+        of_kind(&recs, "lap").iter().map(|l| text(&l["lap_trigger"])).collect();
+    let mut named: Vec<String> = every.iter().map(ToString::to_string).collect();
+    named.push("session_end".into());
+    assert_eq!(decoded, named);
+    assert_eq!(every.map(LapTrigger::name), named[..every.len()]);
 }

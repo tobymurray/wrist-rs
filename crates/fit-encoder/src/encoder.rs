@@ -107,6 +107,14 @@ pub struct SliceSink<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Full;
 
+impl fmt::Display for Full {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("no room in the slice, or a patch outside what it holds")
+    }
+}
+
+impl core::error::Error for Full {}
+
 impl<'a> SliceSink<'a> {
     /// Writes into `buf` from its start.
     pub fn new(buf: &'a mut [u8]) -> Self {
@@ -219,9 +227,8 @@ pub enum Error {
     /// A string is too long for its field. Nothing of the message was written.
     StringTooLong,
     /// A value does not fit its field, or is the value FIT reserves for "none", such as a
-    /// heart rate of 255, or a string holds a NUL; or `lap_swimming` given to
-    /// [`Writer::session`] or [`Writer::session_named`], as [`Writer::pool_swim`] starts one. Nothing of the message was
-    /// written.
+    /// heart rate of 255, or a string holds a NUL; or `lap_swimming` without a pool. Nothing of
+    /// the message was written.
     OutOfRange,
     /// A lap, session, length or set past the 4,095th, or a sensor past the 254th: its index
     /// has no value left for it.
@@ -231,7 +238,7 @@ pub enum Error {
     /// pause while paused, a resume while running, an end with no session, a length outside a
     /// pool swim, a set outside a training or HIIT session, a rest outside those and pool swims,
     /// a length or set during a rest, a lap during a rest in a pool swim, a rest during a rest,
-    /// or an end of a rest outside one. Nothing was written.
+    /// an end of a rest outside one, or a first leg moved to by hand. Nothing was written.
     OutOfOrder,
     /// A time before one already written. Nothing was written.
     TimeWentBack,
@@ -291,16 +298,27 @@ pub enum WriteError<S, E> {
     Source(E),
 }
 
-impl<S: fmt::Debug, E: fmt::Display> fmt::Display for WriteError<S, E> {
+impl<S: fmt::Display, E: fmt::Display> fmt::Display for WriteError<S, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Sink(e) => write!(f, "sink failed: {e:?}"),
+            Self::Sink(e) => write!(f, "sink failed: {e}"),
             Self::Source(e) => e.fmt(f),
         }
     }
 }
 
-impl<S: fmt::Debug, E: fmt::Debug + fmt::Display> core::error::Error for WriteError<S, E> {}
+impl<S, E> core::error::Error for WriteError<S, E>
+where
+    S: core::error::Error + 'static,
+    E: core::error::Error + 'static,
+{
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Sink(e) => Some(e),
+            Self::Source(e) => Some(e),
+        }
+    }
+}
 
 /// How a file is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -333,7 +351,8 @@ impl Options {
     }
 
     /// Whether records less than 32 s after the previous timestamp put their time in the
-    /// record header (FIT Protocol page, "Compressed Timestamp Header").
+    /// record header (FIT Protocol page, "Compressed Timestamp Header"). Off by default, as
+    /// some readers refuse such headers.
     #[must_use]
     pub const fn compressed_timestamps(mut self, on: bool) -> Self {
         self.compressed_timestamps = on;
@@ -558,13 +577,17 @@ impl<F, E: fmt::Debug> fmt::Debug for FinishError<F, E> {
     }
 }
 
-impl<F, E: fmt::Debug> fmt::Display for FinishError<F, E> {
+impl<F, E: fmt::Display> fmt::Display for FinishError<F, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.error.fmt(f)
     }
 }
 
-impl<F, E: fmt::Debug> core::error::Error for FinishError<F, E> {}
+impl<F, E: core::error::Error + 'static> core::error::Error for FinishError<F, E> {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        self.error.source()
+    }
+}
 
 /// The file `source` describes, in memory, in one pass.
 ///
@@ -765,14 +788,19 @@ impl Planned {
         }
     }
 
-    /// Its definition's bytes: the header, each field, and the developer fields if any.
     fn definition_len(&self) -> u32 {
-        let dev = match self.layout.dev.count_ones() {
-            0 => 0,
-            n => n.saturating_mul(3).saturating_add(1),
-        };
-        u32::from(self.count).saturating_mul(3).saturating_add(6).saturating_add(dev)
+        definition_len(u32::from(self.count), self.layout.dev.count_ones())
     }
+}
+
+/// A definition's bytes: its header, three for each field, and with developer fields, their
+/// count and three for each.
+const fn definition_len(fields: u32, dev_fields: u32) -> u32 {
+    let dev = match dev_fields {
+        0 => 0,
+        n => n.saturating_mul(3).saturating_add(1),
+    };
+    fields.saturating_mul(3).saturating_add(6).saturating_add(dev)
 }
 
 const STAGE: usize = 32;

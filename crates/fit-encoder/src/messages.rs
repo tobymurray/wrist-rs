@@ -31,7 +31,7 @@ const INVALID_U32: u32 = 0xFFFF_FFFF;
 
 /// The `timestamp` field number, which every message with a timestamp shares
 /// (<https://developer.garmin.com/fit/cookbook/decoding-activity-files/>).
-const TIMESTAMP: u8 = 253;
+pub(crate) const TIMESTAMP: u8 = 253;
 /// The `message_index` field number, shared by the summary messages.
 const MESSAGE_INDEX: u8 = 254;
 
@@ -575,7 +575,7 @@ impl Message for DeviceInfo<'_> {
 }
 
 /// `event` values (the profile's `event` type) and `event_type` values used here.
-mod event {
+pub(crate) mod event {
     pub const TIMER: u8 = 0;
     pub const SESSION: u8 = 8;
     pub const LAP: u8 = 9;
@@ -1344,6 +1344,67 @@ pub(crate) mod lap_trigger {
     pub const SESSION_END: u8 = 7;
 }
 
+/// What ended a lap, for [`Writer::lap_by`](crate::Writer::lap_by): the profile's
+/// `lap_trigger`, less `session_end`, which the encoder writes on each session's last lap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum LapTrigger {
+    /// The wearer.
+    Manual,
+    /// A lap time.
+    Time,
+    /// A lap distance.
+    Distance,
+    /// Reaching the start position.
+    PositionStart,
+    /// Reaching a lap position.
+    PositionLap,
+    /// Reaching a waypoint.
+    PositionWaypoint,
+    /// Reaching a marked position.
+    PositionMarked,
+    /// Fitness equipment.
+    FitnessEquipment,
+}
+
+impl LapTrigger {
+    /// Its value in the profile.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        match self {
+            Self::Manual => lap_trigger::MANUAL,
+            Self::Time => 1,
+            Self::Distance => 2,
+            Self::PositionStart => 3,
+            Self::PositionLap => 4,
+            Self::PositionWaypoint => 5,
+            Self::PositionMarked => 6,
+            Self::FitnessEquipment => 8,
+        }
+    }
+
+    /// The profile's name for it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Time => "time",
+            Self::Distance => "distance",
+            Self::PositionStart => "position_start",
+            Self::PositionLap => "position_lap",
+            Self::PositionWaypoint => "position_waypoint",
+            Self::PositionMarked => "position_marked",
+            Self::FitnessEquipment => "fitness_equipment",
+        }
+    }
+}
+
+impl core::fmt::Display for LapTrigger {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 /// `session_trigger` values: what ended a session.
 pub(crate) mod trigger {
     pub const ACTIVITY_END: u8 = 0;
@@ -1379,6 +1440,56 @@ impl Message for SportMsg<'_> {
         out.u8(self.sport.get());
         out.u8(self.sub_sport.get());
         out.str(self.name);
+    }
+}
+
+/// A session for [`Writer::leg`](crate::Writer::leg) to start: its sport, the pool of a pool
+/// swim, the name of its profile, and whether the wearer moved to it by hand.
+///
+/// ```
+/// use fit_encoder::{Leg, Pool, Sport, SubSport};
+///
+/// let run = Leg::new(Sport::RUNNING, SubSport::TRAIL).named("Trail Run");
+/// let swim = Leg::pool_swim(Pool::meters(25.0)).by_hand();
+/// # let _ = (run, swim);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Leg<'a> {
+    pub(crate) sport: SportMsg<'a>,
+    pub(crate) pool: Option<Pool>,
+    pub(crate) by_hand: bool,
+}
+
+impl<'a> Leg<'a> {
+    /// A session of `sport`; not `lap_swimming`, which [`Leg::pool_swim`] starts.
+    #[must_use]
+    pub const fn new(sport: Sport, sub_sport: SubSport) -> Self {
+        Self { sport: SportMsg { sport, sub_sport, name: "" }, pool: None, by_hand: false }
+    }
+
+    /// A pool swim in `pool`, whose lengths give its distance.
+    #[must_use]
+    pub const fn pool_swim(pool: Pool) -> Self {
+        let sport =
+            SportMsg { sport: Sport::SWIMMING, sub_sport: SubSport::LAP_SWIMMING, name: "" };
+        Self { sport, pool: Some(pool), by_hand: false }
+    }
+
+    /// The name of the sport's profile on the device, such as "Open Water", up to
+    /// [`SPORT_NAME_MAX`] bytes.
+    #[must_use]
+    pub const fn named(mut self, name: &'a str) -> Self {
+        self.sport.name = name;
+        self
+    }
+
+    /// The wearer moved to it by hand, in an activity whose profile otherwise moves on by
+    /// itself ([`Options::auto_multisport`](crate::Options::auto_multisport)): the session
+    /// before it was ended `manual`. Without that option every session is. Not a first leg.
+    #[must_use]
+    pub const fn by_hand(mut self) -> Self {
+        self.by_hand = true;
+        self
     }
 }
 

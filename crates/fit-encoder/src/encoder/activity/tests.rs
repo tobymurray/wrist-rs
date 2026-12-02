@@ -620,7 +620,7 @@ fn the_largest_switch_takes_exactly_the_bytes_kept_for_it() {
         let mut w = Writer { out: &mut Counter, st: &mut st };
         the_largest_end(&mut w);
         w.st.written = LIMIT - END - kept;
-        let switched = w.session_named(at(130), Sport::CYCLING, SubSport::ROAD, name);
+        let switched = w.leg(at(130), &Leg::new(Sport::CYCLING, SubSport::ROAD).named(name));
         assert_eq!(switched, written, "kept {kept}");
         if switched.is_ok() {
             assert_eq!(w.st.written, LIMIT - END, "its sport, defined, the last of it");
@@ -762,9 +762,13 @@ fn ascent_counts_sustained_climbs() {
     assert_eq!(climb(2.0, &[100.0, 101.0, 102.0, 103.0, 101.4, 100.6]), (15, 12));
     // A dip smaller than the threshold does not end the climb.
     assert_eq!(climb(2.0, &[100.0, 103.0, 101.4, 104.0]), (20, 0));
-    // Below the threshold either way, nothing; past it, all of it.
-    assert_eq!(climb(10.0, &[100.0, 109.0, 92.0, 100.0]), (0, 0));
-    assert_eq!(climb(10.0, &[100.0, 109.0, 89.0, 100.0]), (55, 55));
+    // Below the threshold, nothing; past it from the extreme it left, all of it.
+    assert_eq!(climb(10.0, &[100.0, 109.0, 101.0, 100.0]), (0, 0));
+    assert_eq!(climb(10.0, &[100.0, 109.0, 92.0, 100.0]), (0, 85));
+    assert_eq!(climb(10.0, &[100.0, 91.0, 108.0, 100.0]), (85, 0));
+    assert_eq!(climb(10.0, &[100.0, 109.0, 89.0, 100.0]), (55, 100));
+    assert_eq!(climb(10.0, &[100.0, 110.0]), (50, 0), "the threshold itself counts");
+    assert_eq!(climb(10.0, &[100.0, 90.0]), (0, 50));
     // A new source starts the filter afresh.
     let mut act = Act::new();
     assert_eq!(act.climb_to(Altitude::barometric_meters(100.0)), (0, 0));
@@ -792,19 +796,41 @@ fn lap_ascents_add_up_to_the_session() {
     });
 }
 
+/// A run's satellite altitude rising 8.6 m and falling 18 m from there, then on after a pause.
 #[test]
-fn a_pause_starts_the_ascent_filter_again() {
+fn a_fall_from_the_peak_counts_across_a_pause() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::RUNNING, SubSport::STREET).unwrap();
+        let alt = |s, m| Record::new(at(s)).altitude(Altitude::gnss_meters(m));
+        for (s, m) in [(1, 33.0), (2, 41.6), (3, 23.6)] {
+            w.record(&alt(s, m)).unwrap();
+        }
+        w.pause(at(4)).unwrap();
+        w.resume(at(5)).unwrap();
+        w.record(&alt(5, 23.6)).unwrap();
+        w.record(&alt(6, 18.6)).unwrap();
+        let t = w.st.act.session.unwrap().span.seen.totals(4);
+        assert_eq!((t.ascent, t.descent), (Some(0), Some(23)), "41.6 m down to 18.6 m");
+    });
+}
+
+#[test]
+fn a_pause_keeps_the_ascent_filter_but_not_its_jump() {
     run(|w| {
         w.start(T, &watch()).unwrap();
         w.session(T, Sport::HIKING, SubSport::GENERIC).unwrap();
         let alt = |s, m| Record::new(at(s)).altitude(Altitude::barometric_meters(m));
         w.record(&alt(1, 100.0)).unwrap();
+        w.record(&alt(2, 101.4)).unwrap();
         w.pause(at(2)).unwrap();
         w.resume(at(3)).unwrap();
         w.record(&alt(3, 150.0)).unwrap();
-        w.record(&alt(4, 153.0)).unwrap();
         let s = w.st.act.session.unwrap();
-        assert_eq!(s.span.seen.totals(3).ascent, Some(3), "not the 50 m across the pause");
+        assert_eq!(s.span.seen.totals(3).ascent, Some(0), "not the 48.6 m across the pause");
+        w.record(&alt(4, 150.6)).unwrap();
+        let s = w.st.act.session.unwrap();
+        assert_eq!(s.span.seen.totals(3).ascent, Some(2), "the 1.4 m before it and 0.6 m after");
     });
 }
 
@@ -880,11 +906,13 @@ fn lengths_belong_to_pool_swims() {
         assert_eq!(lap_swimming, Err(Error::OutOfRange), "a pool swim needs its pool");
         let lap_swimming = w.session(at(1), Sport::GENERIC, SubSport::LAP_SWIMMING);
         assert_eq!(lap_swimming, Err(Error::OutOfRange));
-        let lap_swimming = w.session_named(at(1), Sport::SWIMMING, SubSport::LAP_SWIMMING, "Pool");
+        let lap_swimming =
+            w.leg(at(1), &Leg::new(Sport::SWIMMING, SubSport::LAP_SWIMMING).named("Pool"));
         assert_eq!(lap_swimming, Err(Error::OutOfRange));
-        let named = w.session_named(at(1), Sport::SWIMMING, SubSport::OPEN_WATER, "Open\0Water");
+        let named =
+            w.leg(at(1), &Leg::new(Sport::SWIMMING, SubSport::OPEN_WATER).named("Open\0Water"));
         assert_eq!(named, Err(Error::OutOfRange), "a name holding a NUL");
-        let named = w.pool_swim_named(at(1), Pool::meters(25.0), "Pool\0Swim");
+        let named = w.leg(at(1), &Leg::pool_swim(Pool::meters(25.0)).named("Pool\0Swim"));
         assert_eq!(named, Err(Error::OutOfRange));
         assert_eq!(w.st.written, written);
         w.pool_swim(at(1), Pool::meters(655.34)).unwrap();
@@ -1062,7 +1090,7 @@ fn sets_count_their_repetitions() {
         w.pause(at(150)).unwrap();
         assert_eq!(w.set(at(160), &squat), Err(Error::Paused));
         let s = w.st.act.session.unwrap();
-        assert_eq!((s.span.seen.repetitions, s.lap.seen.repetitions), (Some(18), Some(8)));
+        assert_eq!((s.span.seen.repetitions, s.lap.seen.repetitions), (Some(18), None));
         let last = lap_message(&s.lap, at(150), 150, &s).trigger(lap_trigger::SESSION_END);
         assert_eq!(w.closing(at(150), 0).unwrap().0, last);
         assert_eq!(s.span.seen.totals(150).cycles, None, "not on a lap");
@@ -1178,6 +1206,27 @@ fn beats_in_1024ths_of_a_second() {
 
 #[test]
 fn quotients_round_half_up() {
-    assert_eq!((per(5, 2), per(4, 3), per(7, 0)), (Some(3), Some(1), None));
-    assert_eq!(per(u32::MAX, 1), Some(u32::MAX));
+    assert_eq!((per(5u32, 2u32), per(4u32, 3u32), per(7u32, 0u32)), (Some(3), Some(1), None));
+    assert_eq!(per(u64::MAX, 1u32), Some(u64::MAX));
+}
+
+#[test]
+fn a_leg_by_hand_changes_only_an_automatic_change() {
+    let bytes = |auto: bool, second: Leg<'_>| {
+        let mut st = State::new(Options::new().auto_multisport(auto), None);
+        let w = &mut Writer { out: &mut Counter, st: &mut st };
+        w.start(T, &watch()).unwrap();
+        let swim = Leg::new(Sport::SWIMMING, SubSport::OPEN_WATER);
+        let written = w.st.written;
+        assert_eq!(w.leg(T, &swim.by_hand()), Err(Error::OutOfOrder), "nothing before the first");
+        assert_eq!(w.st.written, written);
+        w.leg(T, &swim).unwrap();
+        w.leg(at(1), &second).unwrap();
+        w.end(at(2)).unwrap();
+        (st.written, st.data_crc.value())
+    };
+    let run = Leg::new(Sport::RUNNING, SubSport::TRAIL);
+    for auto in [true, false] {
+        assert_eq!(bytes(auto, run.by_hand()) == bytes(auto, run), !auto);
+    }
 }

@@ -7,7 +7,7 @@ use super::{
     header, Counter, Error, FinishError, Options, Out, State, WriteError, Writer, HEADER_LEN,
 };
 use crate::developer::{Dev, DevField, DevType, Developer, Extra, FieldDescription, Kind, Summary};
-use crate::messages::{Device, Length, Pool, Record, Set};
+use crate::messages::{Device, LapTrigger, Leg, Length, Pool, Record, Set};
 use crate::raw::RawField;
 use crate::types::{Sport, SubSport, Timestamp};
 
@@ -279,12 +279,12 @@ impl<S: AsyncSink> AsyncWriter<'_, S> {
         start(t: Timestamp, creator: &Device<'_>);
         device(device: &Device<'_>);
         session(t: Timestamp, sport: Sport, sub_sport: SubSport);
-        session_named(t: Timestamp, sport: Sport, sub_sport: SubSport, name: &str);
         pool_swim(t: Timestamp, pool: Pool);
-        pool_swim_named(t: Timestamp, pool: Pool, name: &str);
+        leg(t: Timestamp, leg: &Leg<'_>);
         record(record: &Record);
         record_with(record: &Record, extras: &[Extra<'_>]);
         lap(t: Timestamp);
+        lap_by(t: Timestamp, trigger: LapTrigger);
         pause(t: Timestamp);
         resume(t: Timestamp);
         length(t: Timestamp, length: &Length);

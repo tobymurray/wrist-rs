@@ -1,12 +1,19 @@
 //! `embedded-io` and `embedded-io-async` writers as sinks.
 
+use core::fmt;
+
+#[cfg(feature = "embedded-io")]
+use embedded_io as io;
+#[cfg(not(feature = "embedded-io"))]
+use embedded_io_async as io;
+
 /// An `embedded-io` writer as a sink: a [`Sink`](crate::Sink) for `embedded_io::Write`, and
 /// with `Seek` a [`PatchSink`](crate::PatchSink); with `embedded-io-async`, likewise an
 /// `AsyncSink` and `AsyncPatchSink`.
 #[derive(Debug)]
 pub struct EmbeddedIo<W>(pub W);
 
-/// Why an [`EmbeddedIo`] failed.
+/// Why an [`EmbeddedIo`] failed; an `embedded_io::Error` itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EmbeddedIoError<E> {
     /// The writer's error.
@@ -18,6 +25,33 @@ pub enum EmbeddedIoError<E> {
 impl<E> From<E> for EmbeddedIoError<E> {
     fn from(e: E) -> Self {
         Self::Io(e)
+    }
+}
+
+impl<E: fmt::Display> fmt::Display for EmbeddedIoError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(e) => e.fmt(f),
+            Self::PastTheEnd => f.write_str("a patch past the end of what was written"),
+        }
+    }
+}
+
+impl<E: core::error::Error> core::error::Error for EmbeddedIoError<E> {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Io(e) => e.source(),
+            Self::PastTheEnd => None,
+        }
+    }
+}
+
+impl<E: io::Error> io::Error for EmbeddedIoError<E> {
+    fn kind(&self) -> io::ErrorKind {
+        match self {
+            Self::Io(e) => e.kind(),
+            Self::PastTheEnd => io::ErrorKind::InvalidInput,
+        }
     }
 }
 

@@ -19,12 +19,17 @@ embedded-io-async = ["async", "dep:embedded-io-async"]
 
 [package.metadata.docs.rs]
 all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 embedded-io = { version = "0.7.1", optional = true }
 embedded-io-async = { version = "0.7.0", optional = true }
 
+[target.'cfg(not(target_has_atomic = "32"))'.dependencies]
+critical-section = "1.2.0"
+
 [dev-dependencies]
+critical-section = { version = "1.2.0", features = ["std"] }
 embassy-futures = "0.1.2"
 fit-encoder = { path = ".", features = ["std", "embedded-io", "embedded-io-async"] }
 fitparser = "0.12.0"

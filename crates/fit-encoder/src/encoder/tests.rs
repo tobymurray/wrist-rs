@@ -530,7 +530,10 @@ fn errors_display() {
         WriteError::<u8, Error>::Source(Error::IndexFull).to_string(),
         "no message_index left for another lap or session"
     );
-    assert_eq!(WriteError::<u8, Error>::Sink(7).to_string(), "sink failed: 7");
+    assert_eq!(
+        WriteError::<Full, Error>::Sink(Full).to_string(),
+        "sink failed: no room in the slice, or a patch outside what it holds"
+    );
     assert_eq!(
         [Error::SourceChanged, Error::TooLarge, Error::StringTooLong, Error::OutOfRange]
             .map(|e| e.to_string()),
@@ -579,7 +582,10 @@ fn one_pass_sink_errors() {
     let mut one = one_pass_raw(SliceSink::new(&mut small)).unwrap();
     assert_eq!(one.writer().raw_file_id(&file_id()), Err(Error::Sink));
     assert_eq!(one.writer().raw_file_id(&file_id()), Err(Error::Sink));
-    assert_eq!(one.finish().map(|_| ()).map_err(|e| e.into_parts().0), Err(WriteError::Sink(Full)));
+    let failed = one.finish().map(|_| ()).unwrap_err();
+    let source = core::error::Error::source(&failed).map(std::string::ToString::to_string);
+    assert_eq!(source, Some(std::string::ToString::to_string(&Full)));
+    assert_eq!(failed.into_parts().0, WriteError::Sink(Full));
     // The CRC.
     let mut exact = [0u8; 14 + 35 + 1];
     let mut one = one_pass_raw(SliceSink::new(&mut exact)).unwrap();

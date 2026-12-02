@@ -469,3 +469,19 @@ fn records_take_raw_fields_the_encoder_does_not_write() {
     ];
     assert_eq!(bytes[bytes.len() - want.len()..], want);
 }
+
+#[test]
+fn files_made_at_once_without_compare_and_swap_take_their_own_identities() {
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            std::thread::spawn(|| {
+                (0..1000).map(|_| next_file_in_critical_section()).collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    let mut files: Vec<u32> = threads.into_iter().flat_map(|t| t.join().unwrap()).collect();
+    files.sort_unstable();
+    files.dedup();
+    assert_eq!(files.len(), 4000);
+    assert_eq!(files.last().unwrap() - files[0], 3999, "in turn");
+}

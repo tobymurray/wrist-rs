@@ -69,8 +69,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let now = Timestamp::from_system_time(SystemTime::now()).ok_or("time")?;
     let start = Timestamp::from_fit(now.fit().checked_sub(SECONDS).ok_or("time")?);
 
-    let options = Options::new().compressed_timestamps(true);
-    let mut file = OnePass::new(IoSink(BufWriter::new(File::create(&path)?)), options)?;
+    let out = IoSink(BufWriter::new(File::create(&path)?));
+    let mut file = OnePass::new(out, Options::new())?;
     activity(&mut file.writer(), start)?;
     let IoSink(mut out) = file.finish()?;
     out.flush()?;

@@ -142,13 +142,15 @@ fn emit(w: &mut Writer<'_>, steps: &[Step]) -> Result<(), Error> {
         match step {
             Step::Start(t) => w.start(t, &creator()),
             Step::Device => w.device(&Device::new(Manufacturer::DEVELOPMENT, 2)),
-            Step::Session(t, sport) => w.session_named(t, sport, sub_sport(sport), name(sport)),
+            Step::Session(t, sport) => {
+                w.leg(t, &Leg::new(sport, sub_sport(sport)).named(name(sport)))
+            }
             Step::Record(r) => w.record(&r),
             Step::Lap(t) => w.lap(t),
             Step::Pause(t) => w.pause(t),
             Step::Resume(t) => w.resume(t),
             Step::End(t) => w.end(t),
-            Step::PoolSwim(t) => w.pool_swim_named(t, Pool::meters(25.0), "Pool Swim"),
+            Step::PoolSwim(t) => w.leg(t, &Leg::pool_swim(Pool::meters(25.0)).named("Pool Swim")),
             Step::Length(t, n) => w.length(t, &length(n)),
             Step::Rest(t) => w.rest(t),
             Step::EndRest(t) => w.end_rest(t),
@@ -178,14 +180,16 @@ async fn emit_async<S: AsyncSink>(w: &mut AsyncWriter<'_, S>, steps: &[Step]) ->
             Step::Start(t) => w.start(t, &creator()).await,
             Step::Device => w.device(&Device::new(Manufacturer::DEVELOPMENT, 2)).await,
             Step::Session(t, sport) => {
-                w.session_named(t, sport, sub_sport(sport), name(sport)).await
+                w.leg(t, &Leg::new(sport, sub_sport(sport)).named(name(sport))).await
             }
             Step::Record(r) => w.record(&r).await,
             Step::Lap(t) => w.lap(t).await,
             Step::Pause(t) => w.pause(t).await,
             Step::Resume(t) => w.resume(t).await,
             Step::End(t) => w.end(t).await,
-            Step::PoolSwim(t) => w.pool_swim_named(t, Pool::meters(25.0), "Pool Swim").await,
+            Step::PoolSwim(t) => {
+                w.leg(t, &Leg::pool_swim(Pool::meters(25.0)).named("Pool Swim")).await
+            }
             Step::Length(t, n) => w.length(t, &length(n)).await,
             Step::Rest(t) => w.rest(t).await,
             Step::EndRest(t) => w.end_rest(t).await,

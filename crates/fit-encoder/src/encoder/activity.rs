@@ -1,13 +1,13 @@
 //! An activity as timed calls: the encoder writes the summaries, numbers and counts.
 
-use super::{check, next_index, Error, Extras, Planned, Writer};
+use super::{check, definition_len, next_index, Error, Extras, Planned, Writer};
 #[allow(unused_imports, reason = "for the docs")]
 use crate::developer::RecordField;
 use crate::developer::{Extra, KindId, DEVELOPER_FIELDS_MAX, SUMMARY_BYTES_MAX};
 use crate::messages::{
     lap_trigger, trigger, Activity, Altitude, Device, Distance, Event, FieldDef, FileId, Hrv, Lap,
-    Length, LengthMsg, Message, Pool, Record, Session, Set, SetMsg, Span, SportMsg, Totals,
-    HRV_BEATS,
+    LapTrigger, Leg, Length, LengthMsg, Message, Pool, Record, Session, Set, SetMsg, Span,
+    SportMsg, Totals, HRV_BEATS,
 };
 use crate::types::{FileType, Position, Sport, SubSport, SwimStroke, Timestamp};
 #[allow(unused_imports, reason = "for the docs")]
@@ -30,15 +30,25 @@ const CLOSE: u32 = REST
     .saturating_add(most(Session::FIELDS))
     .saturating_add(DEV);
 
-/// The most bytes developer fields add to a lap and a session: every field, its definition and
-/// value, holding every byte lap and session values may take, and each message's count of them.
+/// The most bytes developer fields add to a lap and a session: the file's fields split between
+/// their definitions, each with its count of them, and every byte their values may take.
 #[allow(clippy::cast_possible_truncation, reason = "both are small")]
-const DEV: u32 =
-    (DEVELOPER_FIELDS_MAX as u32 * 3).saturating_add(SUMMARY_BYTES_MAX as u32).saturating_add(2);
+const DEV: u32 = {
+    let none = definition_len(0, 0);
+    let split = definition_len(0, (DEVELOPER_FIELDS_MAX as u32).saturating_sub(1))
+        .saturating_add(definition_len(0, 1))
+        .saturating_sub(none)
+        .saturating_sub(none);
+    split.saturating_add(SUMMARY_BYTES_MAX as u32)
+};
 
-/// The most bytes ending a rest writes: an idle length, no shorter than a rest set.
-const REST: u32 = most_without(LengthMsg::FIELDS, LengthMsg::SWUM);
-const _: () = assert!(most_without(SetMsg::FIELDS, SetMsg::ACTIVE) <= REST);
+/// The most bytes ending a rest writes: an idle length or a rest set.
+const REST: u32 = {
+    let length = most_without(LengthMsg::FIELDS, LengthMsg::SWUM);
+    let set = most_without(SetMsg::FIELDS, SetMsg::ACTIVE);
+    // The larger of the two; `Ord::max` is not const.
+    length.saturating_add(set.saturating_sub(length))
+};
 
 /// The most bytes a message of `fields` takes: its definition, its header and every field.
 const fn most(fields: &[FieldDef]) -> u32 {
@@ -46,13 +56,23 @@ const fn most(fields: &[FieldDef]) -> u32 {
 }
 
 /// [`most`], leaving out the fields numbered in `without`.
-#[allow(clippy::cast_lossless, reason = "u32::from is not const")]
 const fn most_without(fields: &[FieldDef], without: &[u8]) -> u32 {
+    let (count, data) = kept_sizes(fields, without);
+    definition_len(count, 0).saturating_add(1).saturating_add(data)
+}
+
+/// How many of `fields` are not numbered in `without`, and their bytes.
+#[allow(clippy::cast_lossless, reason = "u32::from is not const")]
+const fn kept_sizes(fields: &[FieldDef], without: &[u8]) -> (u32, u32) {
     match fields {
-        [] => 7,
-        [f, rest @ ..] if listed(f.num, without) => most_without(rest, without),
+        [] => (0, 0),
         [f, rest @ ..] => {
-            most_without(rest, without).saturating_add(3).saturating_add(f.size as u32)
+            let (count, data) = kept_sizes(rest, without);
+            if listed(f.num, without) {
+                (count, data)
+            } else {
+                (count.saturating_add(1), data.saturating_add(f.size as u32))
+            }
         }
     }
 }
@@ -106,8 +126,7 @@ impl Stat {
 
     /// The average, rounded half up, and the maximum; `None` without a sample.
     fn summary(self) -> Option<(u32, u32)> {
-        let count = u64::from(self.count);
-        let avg = self.sum.saturating_add(count / 2).checked_div(count)?;
+        let avg = per(self.sum, self.count)?;
         Some((u32::try_from(avg).unwrap_or(u32::MAX), self.max))
     }
 
@@ -157,30 +176,63 @@ enum Heading {
     Down,
 }
 
-/// The ascent filter: a change counts once it passes the source's threshold from the last
-/// turning point, and then counts in full.
+/// The ascent filter: a change counts once it passes the source's threshold from the extreme
+/// it left, the highest since climbing or the lowest since descending, or before either, the
+/// lowest or highest so far; and then counts in full.
 #[derive(Clone, Copy, Debug)]
 struct Climb {
-    reference: u32,
-    threshold: u32,
+    threshold: i64,
     heading: Heading,
+    low: i64,
+    high: i64,
+    /// The last altitude, and what is added to each after it, so a jump across a pause counts
+    /// nothing; and whether the next comes after a pause.
+    last: i64,
+    shift: i64,
+    paused: bool,
 }
 
 impl Climb {
+    fn new(fifths: u32, threshold: u32) -> Self {
+        let at = i64::from(fifths);
+        let (low, high, last) = (at, at, at);
+        let threshold = i64::from(threshold);
+        Self { threshold, heading: Heading::Level, low, high, last, shift: 0, paused: false }
+    }
+
     /// The fifths of a metre `fifths` climbs and descends from where the filter was.
     fn step(&mut self, fifths: u32) -> (u32, u32) {
-        let (r, th) = (self.reference, self.threshold);
-        let rising = fifths >= r.saturating_add(th);
-        let falling = fifths.saturating_add(th) <= r;
-        let (heading, up, down) = match self.heading {
-            Heading::Up if fifths > r => (Heading::Up, fifths.abs_diff(r), 0),
-            Heading::Down if fifths < r => (Heading::Down, 0, fifths.abs_diff(r)),
-            Heading::Level | Heading::Down if rising => (Heading::Up, fifths.abs_diff(r), 0),
-            Heading::Level | Heading::Up if falling => (Heading::Down, 0, fifths.abs_diff(r)),
-            _ => return (0, 0),
-        };
-        (self.heading, self.reference) = (heading, fifths);
-        (up, down)
+        let mut at = i64::from(fifths).saturating_add(self.shift);
+        if self.paused {
+            self.shift = self.shift.saturating_add(self.last.saturating_sub(at));
+            (at, self.paused) = (self.last, false);
+        }
+        self.last = at;
+        let (low, high, th) = (self.low, self.high, self.threshold);
+        let fifths = |d: i64| u32::try_from(d).unwrap_or(u32::MAX);
+        match self.heading {
+            Heading::Up if at > high => {
+                self.high = at;
+                (fifths(at.saturating_sub(high)), 0)
+            }
+            Heading::Down if at < low => {
+                self.low = at;
+                (0, fifths(low.saturating_sub(at)))
+            }
+            Heading::Level | Heading::Down if at >= low.saturating_add(th) => {
+                (self.heading, self.high) = (Heading::Up, at);
+                (fifths(at.saturating_sub(low)), 0)
+            }
+            Heading::Level | Heading::Up if at.saturating_add(th) <= high => {
+                (self.heading, self.low) = (Heading::Down, at);
+                (0, fifths(high.saturating_sub(at)))
+            }
+            Heading::Level => {
+                (self.low, self.high) = (low.min(at), high.max(at));
+                (0, 0)
+            }
+            Heading::Up | Heading::Down => (0, 0),
+        }
     }
 }
 
@@ -247,7 +299,7 @@ struct Seen {
     strokes: u32,
     stroked_cm: u32,
     swim_stroke: Option<SwimStroke>,
-    /// Repetitions of strength sets.
+    /// Repetitions of strength sets, kept for the session alone.
     repetitions: Option<u32>,
 }
 
@@ -331,15 +383,13 @@ impl Seen {
     fn totals(&self, timer: u32) -> Totals {
         let distance = self.distance.map(|last| last.saturating_sub(self.distance_base));
         let avg_speed = distance.and_then(|d| {
-            let t = u64::from(timer);
-            let mm_per_s = (u64::from(d) * 10).saturating_add(t / 2).checked_div(t)?;
+            let mm_per_s = per(u64::from(d) * 10, timer)?;
             u16::try_from(mm_per_s).ok().filter(|&v| v != u16::MAX)
         });
         // A maximum below the average is a sampling gap, not a speed: leave it out.
         let max_speed = self.max_speed.filter(|&m| avg_speed.is_none_or(|avg| m >= avg));
-        let metres = |fifths: u32| {
-            u16::try_from(fifths.saturating_add(2) / 5).ok().filter(|&v| v != u16::MAX)
-        };
+        let metres =
+            |fifths: u32| u16::try_from(per(fifths, 5u32)?).ok().filter(|&v| v != u16::MAX);
         let since = |base: u32, fifths: u32| {
             metres(base.saturating_add(fifths))?.checked_sub(metres(base)?)
         };
@@ -435,7 +485,7 @@ pub(super) struct Act {
     running: bool,
     session: Option<OpenSession>,
     devices: u8,
-    /// The distance covered, in centimetres, and the ascent filter, reset by a pause.
+    /// The distance covered, in centimetres, and the ascent filter.
     distance: u32,
     micrometres: u64,
     climb: Option<Climb>,
@@ -520,9 +570,9 @@ impl Act {
     fn climb_to(&mut self, altitude: Altitude) -> (u32, u32) {
         let (fifths, threshold) = (u32::from(altitude.fifths), u32::from(altitude.threshold));
         match self.climb.as_mut() {
-            Some(c) if c.threshold == threshold => c.step(fifths),
+            Some(c) if c.threshold == i64::from(threshold) => c.step(fifths),
             _ => {
-                self.climb = Some(Climb { reference: fifths, threshold, heading: Heading::Level });
+                self.climb = Some(Climb::new(fifths, threshold));
                 (0, 0)
             }
         }
@@ -550,9 +600,9 @@ impl Act {
 }
 
 /// `n` over `d`, rounded half up; `None` over nothing.
-fn per(n: u32, d: u32) -> Option<u32> {
-    let q = u64::from(n).saturating_add(u64::from(d / 2)).checked_div(u64::from(d))?;
-    u32::try_from(q).ok()
+fn per(n: impl Into<u64>, d: impl Into<u64>) -> Option<u64> {
+    let (n, d) = (n.into(), d.into());
+    n.saturating_add(d / 2).checked_div(d)
 }
 
 /// Seconds as FIT's milliseconds; too many is out of range.
@@ -619,36 +669,20 @@ impl Writer<'_> {
     }
 
     /// Starts a session of `sport` at `t`, ending the one before it there: the next leg of a
-    /// multisport activity, or a transition between legs. A pool swim starts with
-    /// [`Writer::pool_swim`], which knows the pool's length.
+    /// multisport activity, or a transition between legs. [`Writer::leg`] starts one with a
+    /// name, or moved to by hand.
     ///
     /// # Errors
     ///
-    /// [`Error::OutOfRange`] for `lap_swimming`; see [`Error`].
+    /// [`Error::OutOfRange`] for `lap_swimming`, as a pool swim starts with
+    /// [`Writer::pool_swim`]; see [`Error`].
     pub fn session(
         &mut self,
         t: Timestamp,
         sport: Sport,
         sub_sport: SubSport,
     ) -> Result<(), Error> {
-        self.open_session(t, SportMsg { sport, sub_sport, name: "" }, None)
-    }
-
-    /// [`Writer::session`], with the name of the sport's profile on the device, such as "Open
-    /// Water", up to [`SPORT_NAME_MAX`](crate::SPORT_NAME_MAX) bytes.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::OutOfRange`] for `lap_swimming` or a name holding a NUL,
-    /// [`Error::StringTooLong`] for a name too long; see [`Error`].
-    pub fn session_named(
-        &mut self,
-        t: Timestamp,
-        sport: Sport,
-        sub_sport: SubSport,
-        name: &str,
-    ) -> Result<(), Error> {
-        self.open_session(t, SportMsg { sport, sub_sport, name }, None)
+        self.leg(t, &Leg::new(sport, sub_sport))
     }
 
     /// Starts a pool swim at `t` in `pool`, as [`Writer::session`] starts any other: its
@@ -658,36 +692,28 @@ impl Writer<'_> {
     ///
     /// [`Error::OutOfRange`] for a pool of no length; see [`Error`].
     pub fn pool_swim(&mut self, t: Timestamp, pool: Pool) -> Result<(), Error> {
-        self.pool_swim_named(t, pool, "")
+        self.leg(t, &Leg::pool_swim(pool))
     }
 
-    /// [`Writer::pool_swim`], with the name of the swim's profile on the device, such as
-    /// "Pool Swim", up to [`SPORT_NAME_MAX`](crate::SPORT_NAME_MAX) bytes.
+    /// Starts the session `leg` describes at `t`, ending the one before it there, as
+    /// [`Writer::session`] and [`Writer::pool_swim`] do.
     ///
     /// # Errors
     ///
-    /// [`Error::OutOfRange`] for a pool of no length or a name holding a NUL,
-    /// [`Error::StringTooLong`] for a name too long; see [`Error`].
-    pub fn pool_swim_named(&mut self, t: Timestamp, pool: Pool, name: &str) -> Result<(), Error> {
-        if pool.centimetres == 0 || pool.centimetres == u16::MAX {
-            return Err(Error::OutOfRange);
-        }
-        let swim = SportMsg { sport: Sport::SWIMMING, sub_sport: SubSport::LAP_SWIMMING, name };
-        self.open_session(t, swim, Some(pool))
-    }
-
-    /// Starts a session at `t`, with its `sport` message, ending the one before it.
-    fn open_session(
-        &mut self,
-        t: Timestamp,
-        sport: SportMsg<'_>,
-        pool: Option<Pool>,
-    ) -> Result<(), Error> {
+    /// [`Error::OutOfRange`] for `lap_swimming` without a pool, a pool of no length or a name
+    /// holding a NUL, [`Error::StringTooLong`] for a name too long, [`Error::OutOfOrder`] for
+    /// a first leg moved to by hand; see [`Error`].
+    pub fn leg(&mut self, t: Timestamp, leg: &Leg<'_>) -> Result<(), Error> {
+        let Leg { sport, pool, by_hand } = *leg;
         self.st.act.started(t)?;
-        if pool.is_none() && sport.sub_sport == SubSport::LAP_SWIMMING {
+        let no_pool = pool.is_none() && sport.sub_sport == SubSport::LAP_SWIMMING;
+        if no_pool || pool.is_some_and(|p| p.centimetres == 0 || p.centimetres == u16::MAX) {
             return Err(Error::OutOfRange);
         }
         let first = self.st.act.session.is_none();
+        if first && by_hand {
+            return Err(Error::OutOfOrder);
+        }
         let closed = u16::from(!first);
         let (laps, sessions) = (self.st.laps, self.st.sessions);
         self.endable(t, laps.saturating_add(closed), sessions.saturating_add(closed))?;
@@ -704,7 +730,7 @@ impl Writer<'_> {
             if let Some(piece) = self.rest_piece(t)? {
                 self.put_piece(t, piece)?;
             }
-            let trigger = if self.st.options.auto_multisport {
+            let trigger = if self.st.options.auto_multisport && !by_hand {
                 trigger::AUTO_MULTI_SPORT
             } else {
                 trigger::MANUAL
@@ -786,24 +812,39 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Ends the current lap at `t` and starts the next.
+    /// Ends the current lap at `t`, by hand, and starts the next.
     ///
     /// # Errors
     ///
     /// [`Error::OutOfOrder`] outside a session or during a rest in a pool swim; see [`Error`].
     pub fn lap(&mut self, t: Timestamp) -> Result<(), Error> {
+        self.lap_by(t, LapTrigger::Manual)
+    }
+
+    /// [`Writer::lap`], for a lap that `trigger` ended, such as the device's automatic lap
+    /// every kilometre.
+    ///
+    /// # Errors
+    ///
+    /// As [`Writer::lap`].
+    pub fn lap_by(&mut self, t: Timestamp, trigger: LapTrigger) -> Result<(), Error> {
         self.st.act.started(t)?;
         let Some(session) = self.st.act.session else { return Err(Error::OutOfOrder) };
         if session.resting && session.pool.is_some() {
             return Err(Error::OutOfOrder);
         }
-        self.end_lap(t, &session)
+        self.end_lap(t, &session, trigger)
     }
 
     /// Ends the open session's current lap at `t` and starts the next there.
-    fn end_lap(&mut self, t: Timestamp, session: &OpenSession) -> Result<(), Error> {
+    fn end_lap(
+        &mut self,
+        t: Timestamp,
+        session: &OpenSession,
+        trigger: LapTrigger,
+    ) -> Result<(), Error> {
         let timer = self.st.act.timer_at(t);
-        let lap = lap_message(&session.lap, t, timer, session);
+        let lap = lap_message(&session.lap, t, timer, session).trigger(trigger.get());
         check(&lap)?;
         self.endable(t, self.st.laps.saturating_add(1), self.st.sessions)?;
         self.raw_lap(&lap)?;
@@ -834,7 +875,9 @@ impl Writer<'_> {
         self.raw_event(Event::timer_stop(t))?;
         let act = &mut self.st.act;
         (act.timer, act.since, act.running, act.now) = (act.timer_at(t), t, false, t);
-        act.climb = None;
+        if let Some(c) = act.climb.as_mut() {
+            c.paused = true;
+        }
         Ok(())
     }
 
@@ -913,7 +956,7 @@ impl Writer<'_> {
         // Whatever ends the rest writes a length or set, which must have an index left.
         next_index(if session.pool.is_some() { self.st.act.lengths } else { self.st.act.sets })?;
         if session.pool.is_some() && session.lap.seen.lengths > 0 {
-            self.end_lap(t, &session)?;
+            self.end_lap(t, &session, LapTrigger::Manual)?;
         } else {
             self.endable(t, self.st.laps, self.st.sessions)?;
         }
@@ -952,7 +995,7 @@ impl Writer<'_> {
         self.room(length.size().saturating_add(lap.after(&length)))?;
         self.put_piece(t, piece)?;
         let session = self.st.act.session.ok_or(Error::OutOfOrder)?;
-        self.end_lap(t, &session)
+        self.end_lap(t, &session, LapTrigger::Manual)
     }
 
     /// Adds the intervals between heartbeats, in milliseconds, as they arrive; a beat's
@@ -978,7 +1021,7 @@ impl Writer<'_> {
     pub fn beat_intervals_1024ths(&mut self, intervals: &[u16]) -> Result<(), Error> {
         self.beats_fit(intervals, false)?;
         self.beats(intervals.iter().map(|&n| {
-            let ms = per(u32::from(n).saturating_mul(1000), 1024);
+            let ms = per(u32::from(n).saturating_mul(1000), 1024u32);
             ms.and_then(|ms| u16::try_from(ms).ok()).unwrap_or(u16::MAX)
         }))
     }
@@ -1122,7 +1165,6 @@ impl Writer<'_> {
                 (act.sets, act.now) = (index.saturating_add(1), t);
                 if let (Some(s), Some(set)) = (act.session.as_mut(), &msg.set) {
                     s.span.seen.add_repetitions(set);
-                    s.lap.seen.add_repetitions(set);
                 }
             }
         }

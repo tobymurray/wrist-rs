@@ -38,11 +38,9 @@ let legs: [(Sport, SubSport, &[u8]); 3] = [
     (Sport::TRANSITION, SubSport::SWIM_TO_BIKE_TRANSITION, &[142]),
     (Sport::RUNNING, SubSport::STREET, &[150, 155]),
 ];
-let options =
-    Options::new().compressed_timestamps(true).utc_offset(-5 * 3600).auto_multisport(true);
 
 let mut buf = [0u8; 2048];
-let file = write(SliceSink::new(&mut buf), options, |w| triathlon(w, start, &legs)).unwrap();
+let file = write(SliceSink::new(&mut buf), Options::new(), |w| triathlon(w, start, &legs)).unwrap();
 assert_eq!(&file.written()[8..12], b".FIT");
 ```
 
@@ -158,7 +156,13 @@ Without features it is `no_std` and allocates nothing. `alloc` adds `to_vec` and
 sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, and
 `Timestamp::from_system_time`. `async` adds the async sinks and drivers, and `embedded-io` and
 `embedded-io-async` add `EmbeddedIo`, which makes a sink of either crate's `Write` and, with
-`Seek`, a patch sink; its errors are `EmbeddedIoError`, the writer's or a patch past the end.
+`Seek`, a patch sink; its errors are `EmbeddedIoError`, the writer's or a patch past the end,
+and are `embedded_io` errors themselves.
+
+On a target without atomic compare-and-swap, such as `thumbv6m-none-eabi` or
+`riscv32i-unknown-none-elf`, the crate depends on
+[`critical-section`](https://crates.io/crates/critical-section), and the application must
+provide its implementation.
 
 ## What it writes
 
@@ -187,7 +191,9 @@ sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, 
 - Raw fields the crate does not model, on records or in raw messages.
 - The header with its CRC, protocol 2.0, and the file CRC.
 - Normal record headers, or compressed timestamp headers for records within 31 s of the
-  previous timestamp.
+  previous timestamp. The protocol allows them, and `fitdecode`, `fitparse` and `muktihari/fit`
+  read them, but Garmin's Python and JavaScript SDKs (21.223) refuse them, so they are off
+  unless asked for.
 - Only the fields a message has values for: its layout is those fields, and each layout's
   definition is written before its first message, and again when another layout has taken its
   local message type. A value that means "none", such as a heart rate of 255, is refused
@@ -227,12 +233,14 @@ Each is below with the alternative and the reason, so you can tell whether yours
   the profile defines it, so a distance given after a pause should leave out what was covered
   during it. To keep data from a pause, don't pause.
 - **Ascent counts sustained climbs.** Altitude carries its source, which sets how far it must
-  climb or fall from the last turning point before ascent or descent counts it: 2 m for a
-  barometric altimeter and 10 m for satellite altitude, as Strava publishes; every change for
-  `Altitude::smoothed_meters`, if you filter it yourself; or your own threshold. Counting every
-  0.2 m step would turn a flat hour of sensor noise into hundreds of metres of climbing. A
-  change of threshold, or a pause, starts the filter again, so a jump across either isn't a
-  climb.
+  climb or fall from the extreme it left before ascent or descent counts it, all of it: 2 m
+  for a barometric altimeter and 10 m for satellite altitude, as Strava publishes; every change
+  for `Altitude::smoothed_meters`, if you filter it yourself; or your own threshold. Counting
+  every 0.2 m step would turn a flat hour of sensor noise into hundreds of metres of climbing.
+  Until the first climb or fall, the extremes are the lowest and highest so far, so a rise
+  short of the threshold followed by a long fall counts the fall from the top. A pause keeps
+  the filter but not the jump across it, which isn't a climb; a change of threshold starts it
+  again.
 - **A maximum speed below the average is left out.** Speed samples can miss the fastest part
   of a lap, so the lap has no maximum rather than a false one.
 - **A bounding box across ±180° wraps.** The narrower of the two possible boxes is taken, so
@@ -267,9 +275,11 @@ Each is below with the alternative and the reason, so you can tell whether yours
 - **Sets belong to training and HIIT sessions.** Elsewhere a set, or a rest outside a pool
   swim, is refused (`Error::OutOfOrder`) rather than written as a strength `set` message in a
   run; every device file with sets we found is strength training. A session's repetitions
-  are its total cycles, which the profile reads as total reps for strength training and HIIT.
+  are its total cycles, which the profile reads as total reps for strength training and HIIT;
+  it gives a lap's total cycles no such reading, so a lap has none.
 - **A pool swim needs its pool.** `session` refuses `lap_swimming` (`Error::OutOfRange`), as
-  without the pool's length it could take no lengths; `pool_swim` starts one.
+  without the pool's length it could take no lengths; `pool_swim` or `Leg::pool_swim` starts
+  one.
 - **Heartbeat intervals are padded, and follow the record they came after.** Each `hrv` message
   holds five intervals, as every device file we could find does, with unused ones FIT's
   "none"; readers that drop "none" read the same intervals as from a shorter message, and
@@ -296,11 +306,9 @@ Each is below with the alternative and the reason, so you can tell whether yours
   a long-running recorder, which a handle borrowing its writer could not.
 - **A file's identity comes from a global counter.** Each file takes the next value of a
   `static` 32-bit counter, so handles are told apart without a lifetime or an allocation. Two
-  files share an identity only after 2^32 more have been made, or, on a target without
-  atomic compare-and-swap (`thumbv6m`, `riscv32i`), when an interrupt makes files while a
-  thread is making one: the counter can go back, and that file and later ones may repeat
-  identities still in use. Two that share one take each other's handles of the same slot and type. The crate
-  needs 32-bit atomic loads and stores.
+  files share an identity only after 2^32 more have been made, and two that share one take
+  each other's handles of the same slot and type. On a target without atomic
+  compare-and-swap the counter is taken in a critical section, so the same holds there.
 - **Each developer field belongs to one kind of message**, records, laps or sessions, as in
   Connect IQ, and says so in its `native_mesg_num`. A field wanted on both laps and sessions
   is two fields.
@@ -331,7 +339,7 @@ Each is below with the alternative and the reason, so you can tell whether yours
   fields. Past them a call is refused (`Error::TooMany`); FIT allows far more, but the encoder
   holds its state without allocating.
 - **Each session starts with a `sport` message**, its sport and sub-sport and, from
-  a `_named` call, its profile's name, as Garmin's watches since the fenix 3 write it.
+  `Leg::named`, its profile's name, as Garmin's watches since the fenix 3 write it.
   A reader going through the file in order then knows a leg's sport before its records rather
   than at its session, which comes at its end. It is always written; there is no option to
   leave it out.
@@ -339,11 +347,16 @@ Each is below with the alternative and the reason, so you can tell whether yours
   activity's `type` to `auto_multi_sport` and each session that a later one ended to the
   `trigger` `auto_multi_sport`, as a watch's triathlon mode writes them; without it both are
   `manual`, as when the user starts each leg. The last session's trigger is the activity's
-  end either way. The option is the file's, not each session's: a watch ending one leg of an
-  automatic activity by hand is too rare to need a call of its own.
+  end either way. A leg the wearer moved to by hand within an automatic activity is
+  `Leg::by_hand`, started with `Writer::leg`, which ends the session before it `manual`, as a
+  Forerunner 965's swimrun does. It is said of the leg that begins, when the change is known,
+  rather than of the session it ends, so it cannot be left set for a later change; without
+  the option it changes nothing.
 - **A session's last lap says the session ended it.** Its `lap_trigger` is `session_end`, as
-  multisport watches write each leg's last lap; a lap from `lap` or a rest is `manual`. Garmin's
-  pool swims often call their last lap `manual` too; here it follows the rule.
+  multisport watches write each leg's last lap, and the SDK's example does for legs changed by
+  hand; a lap from `lap` or a rest is `manual`, and `lap_by` gives what else ended one, such
+  as a distance or a time. Garmin's pool swims often call their last lap `manual` too,
+  whatever ended them; here it follows the rule.
 - **Finishing hands the file back on failure.** `OnePass::finish` returns the file inside its
   error, as `BufWriter::into_inner` does, so an activity not yet ended can be ended and
   finished again. Dropping an unfinished file leaves its header claiming no messages, so
@@ -382,7 +395,8 @@ against two independent open-source decoders. It contains no part of the FIT SDK
 profile spreadsheet, nothing generated from either, and no example files. It is not affiliated
 with or endorsed by Garmin. Files it writes carry the manufacturer ID you give;
 `Manufacturer::DEVELOPMENT` (255) is the one Garmin's documentation uses for devices without an
-assigned ID.
+assigned ID. With it Strava shows no device name; another ID must be one assigned to you,
+never someone else's.
 
 ## License
 

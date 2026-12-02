@@ -27,7 +27,7 @@ impl core::error::Error for Bad {}
 
 impl embedded_io::Error for Bad {
     fn kind(&self) -> embedded_io::ErrorKind {
-        embedded_io::ErrorKind::InvalidInput
+        embedded_io::ErrorKind::Other
     }
 }
 
@@ -146,4 +146,73 @@ fn asynch() {
     block_on(AsyncPatchSink::patch(&mut io, 4, &[1, 2])).unwrap();
     assert_eq!((io.0.bytes.as_slice(), io.0.at), (&[1, 2, 0, 0][..], 4));
     assert_eq!(block_on(AsyncPatchSink::patch(&mut io, 5, &[1])), Err(EmbeddedIoError::Io(Bad)));
+}
+
+#[test]
+fn errors_say_what_failed_as_embedded_io_errors() {
+    use embedded_io::{Error as _, ErrorKind};
+    use std::string::ToString;
+    let (io, past) = (EmbeddedIoError::Io(Bad), EmbeddedIoError::<Bad>::PastTheEnd);
+    assert_eq!((io.to_string(), io.kind()), ("bad".to_string(), ErrorKind::Other));
+    let said = "a patch past the end of what was written".to_string();
+    assert_eq!((past.to_string(), past.kind()), (said, ErrorKind::InvalidInput));
+    let _: &dyn core::error::Error = &io;
+}
+
+#[derive(Debug)]
+struct Caused;
+
+impl core::fmt::Display for Caused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("caused")
+    }
+}
+
+impl core::error::Error for Caused {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        Some(&Bad)
+    }
+}
+
+impl embedded_io::Error for Caused {
+    fn kind(&self) -> embedded_io::ErrorKind {
+        embedded_io::ErrorKind::Other
+    }
+}
+
+/// A writer that fails at once.
+#[derive(Debug)]
+struct Failing;
+
+impl embedded_io::ErrorType for Failing {
+    type Error = Caused;
+}
+
+impl embedded_io::Write for Failing {
+    fn write(&mut self, _: &[u8]) -> Result<usize, Caused> {
+        Err(Caused)
+    }
+
+    fn flush(&mut self) -> Result<(), Caused> {
+        Ok(())
+    }
+}
+
+#[test]
+fn an_io_error_keeps_what_caused_it() {
+    use core::error::Error as _;
+    use std::string::ToString;
+    let source = EmbeddedIoError::Io(Caused).source().map(ToString::to_string);
+    assert_eq!(source.as_deref(), Some("bad"));
+}
+
+#[test]
+fn a_write_error_keeps_what_caused_it() {
+    use std::string::{String, ToString};
+    let failed = crate::write(EmbeddedIo(Failing), Options::new(), source).unwrap_err();
+    let chain: Vec<String> =
+        core::iter::successors(Some(&failed as &dyn core::error::Error), |e| e.source())
+            .map(ToString::to_string)
+            .collect();
+    assert_eq!(chain, ["sink failed: caused", "caused", "bad"]);
 }
