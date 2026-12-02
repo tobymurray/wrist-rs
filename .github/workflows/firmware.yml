@@ -74,6 +74,13 @@ jobs:
           cargo build --locked -p fit-encoder --target thumbv6m-none-eabi
           cargo build --locked -p fit-encoder --target thumbv6m-none-eabi --features async
           cargo build --locked -p fit-encoder --target riscv32i-unknown-none-elf
+      # And for the oldest Rust its rust-version claims.
+      - run: |
+          set -euo pipefail
+          msrv=$(cargo metadata --locked --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "fit-encoder") | .rust_version')
+          rustup toolchain install "$msrv" --profile minimal
+          cargo "+$msrv" check --locked -p fit-encoder --all-features
       - run: cargo clippy --locked --release -- -D warnings
         working-directory: apps/wrist-loader
       # As tools/release-build.py runs them.
