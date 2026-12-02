@@ -1344,6 +1344,67 @@ pub(crate) mod lap_trigger {
     pub const SESSION_END: u8 = 7;
 }
 
+/// What ended a lap, for [`Writer::lap_by`](crate::Writer::lap_by): the profile's
+/// `lap_trigger`, less `session_end`, which the encoder writes on each session's last lap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum LapTrigger {
+    /// The wearer.
+    Manual,
+    /// A lap time.
+    Time,
+    /// A lap distance.
+    Distance,
+    /// Reaching the start position.
+    PositionStart,
+    /// Reaching a lap position.
+    PositionLap,
+    /// Reaching a waypoint.
+    PositionWaypoint,
+    /// Reaching a marked position.
+    PositionMarked,
+    /// Fitness equipment.
+    FitnessEquipment,
+}
+
+impl LapTrigger {
+    /// Its value in the profile.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        match self {
+            Self::Manual => lap_trigger::MANUAL,
+            Self::Time => 1,
+            Self::Distance => 2,
+            Self::PositionStart => 3,
+            Self::PositionLap => 4,
+            Self::PositionWaypoint => 5,
+            Self::PositionMarked => 6,
+            Self::FitnessEquipment => 8,
+        }
+    }
+
+    /// The profile's name for it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Time => "time",
+            Self::Distance => "distance",
+            Self::PositionStart => "position_start",
+            Self::PositionLap => "position_lap",
+            Self::PositionWaypoint => "position_waypoint",
+            Self::PositionMarked => "position_marked",
+            Self::FitnessEquipment => "fitness_equipment",
+        }
+    }
+}
+
+impl core::fmt::Display for LapTrigger {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 /// `session_trigger` values: what ended a session.
 pub(crate) mod trigger {
     pub const ACTIVITY_END: u8 = 0;

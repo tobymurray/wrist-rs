@@ -13,9 +13,9 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use fit_encoder::{
-    Altitude, Developer, Device, Exercise, ExerciseCategory, LapField, Leg, Length, Manufacturer,
-    Options, Pool, RawField, Record, RecordField, SessionField, Set, Sink, Sport, SubSport,
-    SwimStroke, Timestamp, Writer,
+    Altitude, Developer, Device, Exercise, ExerciseCategory, LapField, LapTrigger, Leg, Length,
+    Manufacturer, Options, Pool, RawField, Record, RecordField, SessionField, Set, Sink, Sport,
+    SubSport, SwimStroke, Timestamp, Writer,
 };
 use fitparser::{FitDataRecord, Value};
 use proptest::prelude::*;
@@ -2036,4 +2036,72 @@ fn laps_say_what_ended_them() {
     let laps = messages(&bytes, 19);
     let triggers: Vec<u8> = laps.iter().map(|m| mesgdef::Lap::from(m).lap_trigger.0).collect();
     assert_eq!(triggers, [0, 7, 7]);
+}
+
+#[test]
+fn automatic_laps_say_what_ended_them() {
+    let source = |w: &mut Writer<'_>| -> Result<(), fit_encoder::Error> {
+        w.start(at(0), &creator())?;
+        w.session(at(0), Sport::RUNNING, SubSport::STREET)?;
+        w.record(&Record::new(at(1)).heart_rate(100))?;
+        w.lap_by(at(10), LapTrigger::Distance)?;
+        w.lap_by(at(20), LapTrigger::Time)?;
+        w.lap_by(at(30), LapTrigger::PositionMarked)?;
+        w.lap(at(40))?;
+        w.end(at(50))
+    };
+    let bytes = fit_encoder::to_vec(Options::new(), source).unwrap();
+    let recs = fitparser::from_bytes(&bytes).unwrap();
+    let triggers: Vec<String> =
+        of_kind(&recs, "lap").iter().map(|l| text(&l["lap_trigger"])).collect();
+    assert_eq!(triggers, ["distance", "time", "position_marked", "manual", "session_end"]);
+    let fit = rustyfit::Decoder::new().decode(&bytes[..]).unwrap().unwrap();
+    let triggers: Vec<u8> = fit
+        .messages
+        .iter()
+        .filter(|m| m.num.0 == 19)
+        .map(|m| mesgdef::Lap::from(m).lap_trigger.0)
+        .collect();
+    assert_eq!(triggers, [2, 1, 6, 0, 7]);
+    let every = [
+        LapTrigger::Manual,
+        LapTrigger::Time,
+        LapTrigger::Distance,
+        LapTrigger::PositionStart,
+        LapTrigger::PositionLap,
+        LapTrigger::PositionWaypoint,
+        LapTrigger::PositionMarked,
+        LapTrigger::FitnessEquipment,
+    ];
+    assert_eq!(every.map(LapTrigger::get), [0, 1, 2, 3, 4, 5, 6, 8]);
+}
+
+#[test]
+fn lap_triggers_go_by_the_profile_names() {
+    let every = [
+        LapTrigger::Manual,
+        LapTrigger::Time,
+        LapTrigger::Distance,
+        LapTrigger::PositionStart,
+        LapTrigger::PositionLap,
+        LapTrigger::PositionWaypoint,
+        LapTrigger::PositionMarked,
+        LapTrigger::FitnessEquipment,
+    ];
+    let source = |w: &mut Writer<'_>| -> Result<(), fit_encoder::Error> {
+        w.start(at(0), &creator())?;
+        w.session(at(0), Sport::RUNNING, SubSport::STREET)?;
+        for (s, trigger) in (1..).zip(every) {
+            w.lap_by(at(s), trigger)?;
+        }
+        w.end(at(10))
+    };
+    let bytes = fit_encoder::to_vec(Options::new(), source).unwrap();
+    let recs = fitparser::from_bytes(&bytes).unwrap();
+    let decoded: Vec<String> =
+        of_kind(&recs, "lap").iter().map(|l| text(&l["lap_trigger"])).collect();
+    let mut named: Vec<String> = every.iter().map(ToString::to_string).collect();
+    named.push("session_end".into());
+    assert_eq!(decoded, named);
+    assert_eq!(every.map(LapTrigger::name), named[..every.len()]);
 }

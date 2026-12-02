@@ -6,8 +6,8 @@ use crate::developer::RecordField;
 use crate::developer::{Extra, KindId, DEVELOPER_FIELDS_MAX, SUMMARY_BYTES_MAX};
 use crate::messages::{
     lap_trigger, trigger, Activity, Altitude, Device, Distance, Event, FieldDef, FileId, Hrv, Lap,
-    Leg, Length, LengthMsg, Message, Pool, Record, Session, Set, SetMsg, Span, SportMsg, Totals,
-    HRV_BEATS,
+    LapTrigger, Leg, Length, LengthMsg, Message, Pool, Record, Session, Set, SetMsg, Span,
+    SportMsg, Totals, HRV_BEATS,
 };
 use crate::types::{FileType, Position, Sport, SubSport, SwimStroke, Timestamp};
 #[allow(unused_imports, reason = "for the docs")]
@@ -775,24 +775,39 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Ends the current lap at `t` and starts the next.
+    /// Ends the current lap at `t`, by hand, and starts the next.
     ///
     /// # Errors
     ///
     /// [`Error::OutOfOrder`] outside a session or during a rest in a pool swim; see [`Error`].
     pub fn lap(&mut self, t: Timestamp) -> Result<(), Error> {
+        self.lap_by(t, LapTrigger::Manual)
+    }
+
+    /// [`Writer::lap`], for a lap that `trigger` ended, such as the device's automatic lap
+    /// every kilometre.
+    ///
+    /// # Errors
+    ///
+    /// As [`Writer::lap`].
+    pub fn lap_by(&mut self, t: Timestamp, trigger: LapTrigger) -> Result<(), Error> {
         self.st.act.started(t)?;
         let Some(session) = self.st.act.session else { return Err(Error::OutOfOrder) };
         if session.resting && session.pool.is_some() {
             return Err(Error::OutOfOrder);
         }
-        self.end_lap(t, &session)
+        self.end_lap(t, &session, trigger)
     }
 
     /// Ends the open session's current lap at `t` and starts the next there.
-    fn end_lap(&mut self, t: Timestamp, session: &OpenSession) -> Result<(), Error> {
+    fn end_lap(
+        &mut self,
+        t: Timestamp,
+        session: &OpenSession,
+        trigger: LapTrigger,
+    ) -> Result<(), Error> {
         let timer = self.st.act.timer_at(t);
-        let lap = lap_message(&session.lap, t, timer, session);
+        let lap = lap_message(&session.lap, t, timer, session).trigger(trigger.get());
         check(&lap)?;
         self.endable(t, self.st.laps.saturating_add(1), self.st.sessions)?;
         self.raw_lap(&lap)?;
@@ -902,7 +917,7 @@ impl Writer<'_> {
         // Whatever ends the rest writes a length or set, which must have an index left.
         next_index(if session.pool.is_some() { self.st.act.lengths } else { self.st.act.sets })?;
         if session.pool.is_some() && session.lap.seen.lengths > 0 {
-            self.end_lap(t, &session)?;
+            self.end_lap(t, &session, LapTrigger::Manual)?;
         } else {
             self.endable(t, self.st.laps, self.st.sessions)?;
         }
@@ -941,7 +956,7 @@ impl Writer<'_> {
         self.room(length.size().saturating_add(lap.after(&length)))?;
         self.put_piece(t, piece)?;
         let session = self.st.act.session.ok_or(Error::OutOfOrder)?;
-        self.end_lap(t, &session)
+        self.end_lap(t, &session, LapTrigger::Manual)
     }
 
     /// Adds the intervals between heartbeats, in milliseconds, as they arrive; a beat's

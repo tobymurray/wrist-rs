@@ -348,8 +348,9 @@ Each is below with the alternative and the reason, so you can tell whether yours
   the option it changes nothing.
 - **A session's last lap says the session ended it.** Its `lap_trigger` is `session_end`, as
   multisport watches write each leg's last lap, and the SDK's example does for legs changed by
-  hand; a lap from `lap` or a rest is `manual`. Garmin's pool swims often call their last lap
-  `manual` too, whatever ended them; here it follows the rule.
+  hand; a lap from `lap` or a rest is `manual`, and `lap_by` gives what else ended one, such
+  as a distance or a time. Garmin's pool swims often call their last lap `manual` too,
+  whatever ended them; here it follows the rule.
 - **Finishing hands the file back on failure.** `OnePass::finish` returns the file inside its
   error, as `BufWriter::into_inner` does, so an activity not yet ended can be ended and
   finished again. Dropping an unfinished file leaves its header claiming no messages, so

@@ -44,7 +44,8 @@ pub use encoder::{
 #[cfg(any(feature = "embedded-io", feature = "embedded-io-async"))]
 pub use encoder::{EmbeddedIo, EmbeddedIoError};
 pub use messages::{
-    Altitude, Device, Exercise, Leg, Length, Pool, Record, Set, PRODUCT_NAME_MAX, SPORT_NAME_MAX,
+    Altitude, Device, Exercise, LapTrigger, Leg, Length, Pool, Record, Set, PRODUCT_NAME_MAX,
+    SPORT_NAME_MAX,
 };
 pub use raw::{RawField, RAW_FIELDS_MAX};
 pub use types::{
