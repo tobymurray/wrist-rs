@@ -9,11 +9,24 @@ use crate::flash::Flash;
 use crate::format::NO_READING;
 use crate::read::{self, Event, Summary};
 
-/// The device that recorded the activity, as the file names it. The manufacturer is FIT's
-/// `development` (255).
+// UNA's identity for activity files: UNA's SDK, `Libs/Header/SDK/Fit/FitProfile.hpp`.
+
+/// UNA's manufacturer number, the FIT profile's `una_watch`.
+pub const UNA_WATCH_MANUFACTURER: Manufacturer = Manufacturer::new(351);
+/// The product number of the UNA Watch under [`UNA_WATCH_MANUFACTURER`], as UNA's SDK
+/// assigns it.
+pub const UNA_WATCH_PRODUCT: u16 = 1;
+/// The UNA Watch's product name, as UNA's SDK writes it.
+pub const UNA_WATCH_NAME: &str = "UNA Watch";
+
+/// The device that recorded the activity, as the file names it. [`Creator::una_watch`] is
+/// this watch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Creator<'a> {
-    /// The product number under manufacturer 255.
+    /// The manufacturer: [`UNA_WATCH_MANUFACTURER`] for this watch, or
+    /// [`Manufacturer::DEVELOPMENT`] for a device with no ID of its own.
+    pub manufacturer: Manufacturer,
+    /// The product number under the manufacturer.
     pub product: u16,
     /// A serial number, not 0.
     pub serial_number: Option<u32>,
@@ -21,6 +34,21 @@ pub struct Creator<'a> {
     pub software_version: Option<u16>,
     /// A name for display.
     pub product_name: &'a str,
+}
+
+impl Creator<'static> {
+    /// The UNA Watch running wrist-rs `software_version` (in hundredths: 123 is 1.23), with
+    /// no serial number, named as UNA's own SDK names it.
+    #[must_use]
+    pub const fn una_watch(software_version: u16) -> Self {
+        Self {
+            manufacturer: UNA_WATCH_MANUFACTURER,
+            product: UNA_WATCH_PRODUCT,
+            serial_number: None,
+            software_version: Some(software_version),
+            product_name: UNA_WATCH_NAME,
+        }
+    }
 }
 
 /// Which wall clock places the activity when the clock was stepped during it.
@@ -107,7 +135,7 @@ fn plan<F: Flash>(f: &mut F, id: u32, o: &FitOptions<'_>) -> Result<Plan, Render
 }
 
 fn device<'a>(c: &Creator<'a>) -> Device<'a> {
-    let mut d = Device::new(Manufacturer::DEVELOPMENT, c.product).product_name(c.product_name);
+    let mut d = Device::new(c.manufacturer, c.product).product_name(c.product_name);
     if let Some(s) = c.serial_number {
         d = d.serial_number(s);
     }

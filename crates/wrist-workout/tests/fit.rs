@@ -16,14 +16,10 @@ use wrist_workout::{Channels, DropUnarchived, Log, Start, Summary};
 const ALLOW: DropUnarchived = DropUnarchived::Allow;
 
 const START_UTC: u32 = 1_764_590_400;
-const PRODUCT: u16 = 0x0A11;
+const PRODUCT: u16 = 1;
 
-const CREATOR: Creator<'static> = Creator {
-    product: PRODUCT,
-    serial_number: Some(0x5EED_0001),
-    software_version: Some(12),
-    product_name: "wrist-rs",
-};
+const CREATOR: Creator<'static> =
+    Creator { serial_number: Some(0x5EED_0001), ..Creator::una_watch(12) };
 
 fn start(zone: Option<i8>) -> Start {
     Start {
@@ -159,8 +155,13 @@ fn secs(v: &Value) -> f64 {
 fn check(bytes: &[u8], w: &Want, s: &Summary, anchor: i64) {
     let recs = fitparser::from_bytes(bytes).expect("fitparser decodes it");
     let id = &of_kind(&recs, "file_id")[0];
-    assert_eq!(text(id["manufacturer"]), "development");
+    assert_eq!(text(id["manufacturer"]), "una_watch");
     assert_eq!(uint(id["product"]), u64::from(PRODUCT));
+    let info = &of_kind(&recs, "device_info")[0];
+    assert_eq!(text(info["manufacturer"]), "una_watch");
+    assert_eq!(text(info["product_name"]), "UNA Watch");
+    assert_eq!(uint(info["serial_number"]), 0x5EED_0001);
+    assert!((secs(info["software_version"]) - 0.12).abs() < 1e-6);
     assert_eq!(time(id["time_created"]), anchor);
     let records: Vec<(i64, u64)> = of_kind(&recs, "record")
         .iter()
@@ -207,7 +208,7 @@ fn check(bytes: &[u8], w: &Want, s: &Summary, anchor: i64) {
             }
             0 => {
                 let id = mesgdef::FileId::from(m);
-                assert_eq!(id.manufacturer, typedef::Manufacturer::DEVELOPMENT);
+                assert_eq!(id.manufacturer, typedef::Manufacturer::UNA_WATCH);
                 assert_eq!(id.product, PRODUCT);
             }
             _ => {}
