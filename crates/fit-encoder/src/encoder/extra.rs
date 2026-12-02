@@ -12,7 +12,6 @@ use crate::messages::{
 };
 use crate::raw::{RawField, RawValue, RAW_FIELDS_MAX};
 use crate::types::Timestamp;
-use core::sync::atomic::{AtomicU32, Ordering};
 
 /// Where a message's fields beyond its table come from.
 #[derive(Clone, Copy)]
@@ -44,24 +43,30 @@ pub(super) struct DevTable {
 const MAX_FIELD: usize = u8::MAX as usize;
 
 /// The identity of the next file, which no other live one shares unless 2^32 files have been
-/// made since, or, without compare-and-swap, files were made at once.
-static NEXT_FILE: AtomicU32 = AtomicU32::new(0);
-
+/// made since.
 #[cfg(target_has_atomic = "32")]
 fn next_file() -> u32 {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    static NEXT_FILE: AtomicU32 = AtomicU32::new(0);
     NEXT_FILE.fetch_add(1, Ordering::Relaxed)
 }
 
 #[cfg(not(target_has_atomic = "32"))]
-use self::next_file_by_load_and_store as next_file;
+use self::next_file_in_critical_section as next_file;
 
-/// Without compare-and-swap, a file made while an interrupt or another thread makes files
-/// can put the counter back, so it and those made after may repeat identities still in use.
-#[cfg(not(target_has_atomic = "32"))]
-fn next_file_by_load_and_store() -> u32 {
-    let file = NEXT_FILE.load(Ordering::Relaxed);
-    NEXT_FILE.store(file.wrapping_add(1), Ordering::Relaxed);
-    file
+/// The identity of the next file without compare-and-swap, taken in a critical section the
+/// application provides.
+#[cfg(any(test, not(target_has_atomic = "32")))]
+fn next_file_in_critical_section() -> u32 {
+    use core::cell::Cell;
+    use critical_section::Mutex;
+    static NEXT_FILE: Mutex<Cell<u32>> = Mutex::new(Cell::new(0));
+    critical_section::with(|cs| {
+        let next = NEXT_FILE.borrow(cs);
+        let file = next.get();
+        next.set(file.wrapping_add(1));
+        file
+    })
 }
 
 fn bit(slot: u8) -> u32 {

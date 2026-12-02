@@ -160,6 +160,11 @@ sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, 
 `embedded-io-async` add `EmbeddedIo`, which makes a sink of either crate's `Write` and, with
 `Seek`, a patch sink; its errors are `EmbeddedIoError`, the writer's or a patch past the end.
 
+On a target without atomic compare-and-swap, such as `thumbv6m-none-eabi` or
+`riscv32i-unknown-none-elf`, the crate depends on
+[`critical-section`](https://crates.io/crates/critical-section), and the application must
+provide its implementation.
+
 ## What it writes
 
 - Messages: `file_id`, `device_info` (the creator and any sensors), `event` (timer start, stop
@@ -300,11 +305,9 @@ Each is below with the alternative and the reason, so you can tell whether yours
   a long-running recorder, which a handle borrowing its writer could not.
 - **A file's identity comes from a global counter.** Each file takes the next value of a
   `static` 32-bit counter, so handles are told apart without a lifetime or an allocation. Two
-  files share an identity only after 2^32 more have been made, or, on a target without
-  atomic compare-and-swap (`thumbv6m`, `riscv32i`), when an interrupt makes files while a
-  thread is making one: the counter can go back, and that file and later ones may repeat
-  identities still in use. Two that share one take each other's handles of the same slot and type. The crate
-  needs 32-bit atomic loads and stores.
+  files share an identity only after 2^32 more have been made, and two that share one take
+  each other's handles of the same slot and type. On a target without atomic
+  compare-and-swap the counter is taken in a critical section, so the same holds there.
 - **Each developer field belongs to one kind of message**, records, laps or sessions, as in
   Connect IQ, and says so in its `native_mesg_num`. A field wanted on both laps and sessions
   is two fields.

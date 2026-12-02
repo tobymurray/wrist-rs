@@ -9,5 +9,5 @@ exclude_globs = ["crates/wrist-ble-sim/src/replay.rs", "crates/wrist-ble-sim/src
 # A put that claims to have gone without emptying the line leaves `feed` no room: it spins.
 # A FIT record or definition header's bits do not overlap, so `|` and `^` build the same
 # byte. An altitude equal to the ascent filter's extreme counts nothing whichever way it is
-# compared. A file's identity without compare-and-swap is built only for targets without it.
-exclude_re = ["next_file_by_load_and_store", "replace ble::Lines<N>::put -> bool with true", "replace \\| with \\^ in Writer<'_>::message", "replace [<>] with [<>]= in Climb::step"]
+# compared.
+exclude_re = ["replace ble::Lines<N>::put -> bool with true", "replace \\| with \\^ in Writer<'_>::message", "replace [<>] with [<>]= in Climb::step"]
