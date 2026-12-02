@@ -178,8 +178,9 @@ fn emit<F: Flash>(
     found.map(|_| ()).ok_or(RenderError::NotFound)
 }
 
-/// The FIT file's length for activity `id`, to announce before sending it. An activity being
-/// recorded grows between this and [`write_fit`]; [`Sink::begin`] has the length written.
+/// The FIT file's length for activity `id`, to announce before sending it. Only for an
+/// activity not being recorded ([`Summary::recording`]): one that is grows between this and
+/// [`write_fit`], and only the length [`Sink::begin`] is given is the file's.
 ///
 /// # Errors
 ///
@@ -192,6 +193,11 @@ pub fn fit_size<F: Flash>(f: &mut F, id: u32, o: &FitOptions<'_>) -> Result<u32,
 
 /// Writes activity `id` to `sink` as a FIT file, header first and CRC last, reading the log
 /// twice and never seeking. The sink is told the length first ([`Sink::begin`]).
+///
+/// Render a stopped activity, one not [`Summary::recording`]: its file is then the same
+/// every time, so it can be sized with [`fit_size`] beforehand and marked archived
+/// ([`crate::Log::mark_archived`]) once it has been sent whole. Both passes run in this call,
+/// which holds the flash.
 ///
 /// # Errors
 ///
