@@ -620,7 +620,7 @@ fn the_largest_switch_takes_exactly_the_bytes_kept_for_it() {
         let mut w = Writer { out: &mut Counter, st: &mut st };
         the_largest_end(&mut w);
         w.st.written = LIMIT - END - kept;
-        let switched = w.session_named(at(130), Sport::CYCLING, SubSport::ROAD, name);
+        let switched = w.leg(at(130), &Leg::new(Sport::CYCLING, SubSport::ROAD).named(name));
         assert_eq!(switched, written, "kept {kept}");
         if switched.is_ok() {
             assert_eq!(w.st.written, LIMIT - END, "its sport, defined, the last of it");
@@ -880,11 +880,13 @@ fn lengths_belong_to_pool_swims() {
         assert_eq!(lap_swimming, Err(Error::OutOfRange), "a pool swim needs its pool");
         let lap_swimming = w.session(at(1), Sport::GENERIC, SubSport::LAP_SWIMMING);
         assert_eq!(lap_swimming, Err(Error::OutOfRange));
-        let lap_swimming = w.session_named(at(1), Sport::SWIMMING, SubSport::LAP_SWIMMING, "Pool");
+        let lap_swimming =
+            w.leg(at(1), &Leg::new(Sport::SWIMMING, SubSport::LAP_SWIMMING).named("Pool"));
         assert_eq!(lap_swimming, Err(Error::OutOfRange));
-        let named = w.session_named(at(1), Sport::SWIMMING, SubSport::OPEN_WATER, "Open\0Water");
+        let named =
+            w.leg(at(1), &Leg::new(Sport::SWIMMING, SubSport::OPEN_WATER).named("Open\0Water"));
         assert_eq!(named, Err(Error::OutOfRange), "a name holding a NUL");
-        let named = w.pool_swim_named(at(1), Pool::meters(25.0), "Pool\0Swim");
+        let named = w.leg(at(1), &Leg::pool_swim(Pool::meters(25.0)).named("Pool\0Swim"));
         assert_eq!(named, Err(Error::OutOfRange));
         assert_eq!(w.st.written, written);
         w.pool_swim(at(1), Pool::meters(655.34)).unwrap();
@@ -1180,4 +1182,25 @@ fn beats_in_1024ths_of_a_second() {
 fn quotients_round_half_up() {
     assert_eq!((per(5u32, 2u32), per(4u32, 3u32), per(7u32, 0u32)), (Some(3), Some(1), None));
     assert_eq!(per(u64::MAX, 1u32), Some(u64::MAX));
+}
+
+#[test]
+fn a_leg_by_hand_changes_only_an_automatic_change() {
+    let bytes = |auto: bool, second: Leg<'_>| {
+        let mut st = State::new(Options::new().auto_multisport(auto), None);
+        let w = &mut Writer { out: &mut Counter, st: &mut st };
+        w.start(T, &watch()).unwrap();
+        let swim = Leg::new(Sport::SWIMMING, SubSport::OPEN_WATER);
+        let written = w.st.written;
+        assert_eq!(w.leg(T, &swim.by_hand()), Err(Error::OutOfOrder), "nothing before the first");
+        assert_eq!(w.st.written, written);
+        w.leg(T, &swim).unwrap();
+        w.leg(at(1), &second).unwrap();
+        w.end(at(2)).unwrap();
+        (st.written, st.data_crc.value())
+    };
+    let run = Leg::new(Sport::RUNNING, SubSport::TRAIL);
+    for auto in [true, false] {
+        assert_eq!(bytes(auto, run.by_hand()) == bytes(auto, run), !auto);
+    }
 }

@@ -270,7 +270,8 @@ Each is below with the alternative and the reason, so you can tell whether yours
   are its total cycles, which the profile reads as total reps for strength training and HIIT;
   it gives a lap's total cycles no such reading, so a lap has none.
 - **A pool swim needs its pool.** `session` refuses `lap_swimming` (`Error::OutOfRange`), as
-  without the pool's length it could take no lengths; `pool_swim` starts one.
+  without the pool's length it could take no lengths; `pool_swim` or `Leg::pool_swim` starts
+  one.
 - **Heartbeat intervals are padded, and follow the record they came after.** Each `hrv` message
   holds five intervals, as every device file we could find does, with unused ones FIT's
   "none"; readers that drop "none" read the same intervals as from a shorter message, and
@@ -332,7 +333,7 @@ Each is below with the alternative and the reason, so you can tell whether yours
   fields. Past them a call is refused (`Error::TooMany`); FIT allows far more, but the encoder
   holds its state without allocating.
 - **Each session starts with a `sport` message**, its sport and sub-sport and, from
-  a `_named` call, its profile's name, as Garmin's watches since the fenix 3 write it.
+  `Leg::named`, its profile's name, as Garmin's watches since the fenix 3 write it.
   A reader going through the file in order then knows a leg's sport before its records rather
   than at its session, which comes at its end. It is always written; there is no option to
   leave it out.
@@ -340,11 +341,15 @@ Each is below with the alternative and the reason, so you can tell whether yours
   activity's `type` to `auto_multi_sport` and each session that a later one ended to the
   `trigger` `auto_multi_sport`, as a watch's triathlon mode writes them; without it both are
   `manual`, as when the user starts each leg. The last session's trigger is the activity's
-  end either way. The option is the file's, not each session's: a watch ending one leg of an
-  automatic activity by hand is too rare to need a call of its own.
+  end either way. A leg the wearer moved to by hand within an automatic activity is
+  `Leg::by_hand`, started with `Writer::leg`, which ends the session before it `manual`, as a
+  Forerunner 965's swimrun does. It is said of the leg that begins, when the change is known,
+  rather than of the session it ends, so it cannot be left set for a later change; without
+  the option it changes nothing.
 - **A session's last lap says the session ended it.** Its `lap_trigger` is `session_end`, as
-  multisport watches write each leg's last lap; a lap from `lap` or a rest is `manual`. Garmin's
-  pool swims often call their last lap `manual` too; here it follows the rule.
+  multisport watches write each leg's last lap, and the SDK's example does for legs changed by
+  hand; a lap from `lap` or a rest is `manual`. Garmin's pool swims often call their last lap
+  `manual` too, whatever ended them; here it follows the rule.
 - **Finishing hands the file back on failure.** `OnePass::finish` returns the file inside its
   error, as `BufWriter::into_inner` does, so an activity not yet ended can be ended and
   finished again. Dropping an unfinished file leaves its header claiming no messages, so

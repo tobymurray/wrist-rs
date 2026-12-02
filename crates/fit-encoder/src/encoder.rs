@@ -219,9 +219,8 @@ pub enum Error {
     /// A string is too long for its field. Nothing of the message was written.
     StringTooLong,
     /// A value does not fit its field, or is the value FIT reserves for "none", such as a
-    /// heart rate of 255, or a string holds a NUL; or `lap_swimming` given to
-    /// [`Writer::session`] or [`Writer::session_named`], as [`Writer::pool_swim`] starts one. Nothing of the message was
-    /// written.
+    /// heart rate of 255, or a string holds a NUL; or `lap_swimming` without a pool. Nothing of
+    /// the message was written.
     OutOfRange,
     /// A lap, session, length or set past the 4,095th, or a sensor past the 254th: its index
     /// has no value left for it.
@@ -231,7 +230,7 @@ pub enum Error {
     /// pause while paused, a resume while running, an end with no session, a length outside a
     /// pool swim, a set outside a training or HIIT session, a rest outside those and pool swims,
     /// a length or set during a rest, a lap during a rest in a pool swim, a rest during a rest,
-    /// or an end of a rest outside one. Nothing was written.
+    /// an end of a rest outside one, or a first leg moved to by hand. Nothing was written.
     OutOfOrder,
     /// A time before one already written. Nothing was written.
     TimeWentBack,

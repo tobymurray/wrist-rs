@@ -6,7 +6,7 @@ use crate::developer::RecordField;
 use crate::developer::{Extra, KindId, DEVELOPER_FIELDS_MAX, SUMMARY_BYTES_MAX};
 use crate::messages::{
     lap_trigger, trigger, Activity, Altitude, Device, Distance, Event, FieldDef, FileId, Hrv, Lap,
-    Length, LengthMsg, Message, Pool, Record, Session, Set, SetMsg, Span, SportMsg, Totals,
+    Leg, Length, LengthMsg, Message, Pool, Record, Session, Set, SetMsg, Span, SportMsg, Totals,
     HRV_BEATS,
 };
 use crate::types::{FileType, Position, Sport, SubSport, SwimStroke, Timestamp};
@@ -632,36 +632,20 @@ impl Writer<'_> {
     }
 
     /// Starts a session of `sport` at `t`, ending the one before it there: the next leg of a
-    /// multisport activity, or a transition between legs. A pool swim starts with
-    /// [`Writer::pool_swim`], which knows the pool's length.
+    /// multisport activity, or a transition between legs. [`Writer::leg`] starts one with a
+    /// name, or moved to by hand.
     ///
     /// # Errors
     ///
-    /// [`Error::OutOfRange`] for `lap_swimming`; see [`Error`].
+    /// [`Error::OutOfRange`] for `lap_swimming`, as a pool swim starts with
+    /// [`Writer::pool_swim`]; see [`Error`].
     pub fn session(
         &mut self,
         t: Timestamp,
         sport: Sport,
         sub_sport: SubSport,
     ) -> Result<(), Error> {
-        self.open_session(t, SportMsg { sport, sub_sport, name: "" }, None)
-    }
-
-    /// [`Writer::session`], with the name of the sport's profile on the device, such as "Open
-    /// Water", up to [`SPORT_NAME_MAX`](crate::SPORT_NAME_MAX) bytes.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::OutOfRange`] for `lap_swimming` or a name holding a NUL,
-    /// [`Error::StringTooLong`] for a name too long; see [`Error`].
-    pub fn session_named(
-        &mut self,
-        t: Timestamp,
-        sport: Sport,
-        sub_sport: SubSport,
-        name: &str,
-    ) -> Result<(), Error> {
-        self.open_session(t, SportMsg { sport, sub_sport, name }, None)
+        self.leg(t, &Leg::new(sport, sub_sport))
     }
 
     /// Starts a pool swim at `t` in `pool`, as [`Writer::session`] starts any other: its
@@ -671,36 +655,28 @@ impl Writer<'_> {
     ///
     /// [`Error::OutOfRange`] for a pool of no length; see [`Error`].
     pub fn pool_swim(&mut self, t: Timestamp, pool: Pool) -> Result<(), Error> {
-        self.pool_swim_named(t, pool, "")
+        self.leg(t, &Leg::pool_swim(pool))
     }
 
-    /// [`Writer::pool_swim`], with the name of the swim's profile on the device, such as
-    /// "Pool Swim", up to [`SPORT_NAME_MAX`](crate::SPORT_NAME_MAX) bytes.
+    /// Starts the session `leg` describes at `t`, ending the one before it there, as
+    /// [`Writer::session`] and [`Writer::pool_swim`] do.
     ///
     /// # Errors
     ///
-    /// [`Error::OutOfRange`] for a pool of no length or a name holding a NUL,
-    /// [`Error::StringTooLong`] for a name too long; see [`Error`].
-    pub fn pool_swim_named(&mut self, t: Timestamp, pool: Pool, name: &str) -> Result<(), Error> {
-        if pool.centimetres == 0 || pool.centimetres == u16::MAX {
-            return Err(Error::OutOfRange);
-        }
-        let swim = SportMsg { sport: Sport::SWIMMING, sub_sport: SubSport::LAP_SWIMMING, name };
-        self.open_session(t, swim, Some(pool))
-    }
-
-    /// Starts a session at `t`, with its `sport` message, ending the one before it.
-    fn open_session(
-        &mut self,
-        t: Timestamp,
-        sport: SportMsg<'_>,
-        pool: Option<Pool>,
-    ) -> Result<(), Error> {
+    /// [`Error::OutOfRange`] for `lap_swimming` without a pool, a pool of no length or a name
+    /// holding a NUL, [`Error::StringTooLong`] for a name too long, [`Error::OutOfOrder`] for
+    /// a first leg moved to by hand; see [`Error`].
+    pub fn leg(&mut self, t: Timestamp, leg: &Leg<'_>) -> Result<(), Error> {
+        let Leg { sport, pool, by_hand } = *leg;
         self.st.act.started(t)?;
-        if pool.is_none() && sport.sub_sport == SubSport::LAP_SWIMMING {
+        let no_pool = pool.is_none() && sport.sub_sport == SubSport::LAP_SWIMMING;
+        if no_pool || pool.is_some_and(|p| p.centimetres == 0 || p.centimetres == u16::MAX) {
             return Err(Error::OutOfRange);
         }
         let first = self.st.act.session.is_none();
+        if first && by_hand {
+            return Err(Error::OutOfOrder);
+        }
         let closed = u16::from(!first);
         let (laps, sessions) = (self.st.laps, self.st.sessions);
         self.endable(t, laps.saturating_add(closed), sessions.saturating_add(closed))?;
@@ -717,7 +693,7 @@ impl Writer<'_> {
             if let Some(piece) = self.rest_piece(t)? {
                 self.put_piece(t, piece)?;
             }
-            let trigger = if self.st.options.auto_multisport {
+            let trigger = if self.st.options.auto_multisport && !by_hand {
                 trigger::AUTO_MULTI_SPORT
             } else {
                 trigger::MANUAL

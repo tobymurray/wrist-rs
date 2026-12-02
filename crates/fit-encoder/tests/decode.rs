@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use fit_encoder::{
-    Altitude, Developer, Device, Exercise, ExerciseCategory, LapField, Length, Manufacturer,
+    Altitude, Developer, Device, Exercise, ExerciseCategory, LapField, Leg, Length, Manufacturer,
     Options, Pool, RawField, Record, RecordField, SessionField, Set, Sink, Sport, SubSport,
     SwimStroke, Timestamp, Writer,
 };
@@ -863,7 +863,7 @@ fn developer_fields_by_name() {
 /// A ride with messages and record fields the crate does not model, given raw.
 fn with_raw_fields(w: &mut Writer<'_>) -> Result<(), fit_encoder::Error> {
     w.start(at(0), &creator())?;
-    w.session_named(at(0), Sport::CYCLING, SubSport::ROAD, "Gravel")?;
+    w.leg(at(0), &Leg::new(Sport::CYCLING, SubSport::ROAD).named("Gravel"))?;
     for s in 0..4 {
         let breaths = RawField::number(108, 1850u16 + u16::try_from(s).unwrap());
         w.record_with(&Record::new(at(s)).heart_rate(hr(s)), &[breaths.into()])?;
@@ -1898,7 +1898,7 @@ fn triathlon(w: &mut Writer<'_>) -> Result<(), fit_encoder::Error> {
     ];
     w.start(at(0), &creator())?;
     for (t, (sport, sub_sport, name)) in (0..).step_by(10).zip(legs) {
-        w.session_named(at(t), sport, sub_sport, name)?;
+        w.leg(at(t), &Leg::new(sport, sub_sport).named(name))?;
         w.record(&Record::new(at(t + 1)).heart_rate(hr(t)))?;
     }
     w.end(at(50))
@@ -1952,11 +1952,56 @@ fn a_multisport_activity_names_its_legs_and_how_they_began() {
     }
 }
 
+/// A swimrun whose wearer moves on by hand from the first swim, as a Forerunner 965 does, and
+/// again to the last.
+fn swimrun(w: &mut Writer<'_>) -> Result<(), fit_encoder::Error> {
+    let legs = [
+        Leg::new(Sport::SWIMMING, SubSport::OPEN_WATER),
+        Leg::new(Sport::TRANSITION, SubSport::GENERIC).by_hand(),
+        Leg::new(Sport::RUNNING, SubSport::TRAIL),
+        Leg::new(Sport::TRANSITION, SubSport::GENERIC),
+        Leg::new(Sport::SWIMMING, SubSport::OPEN_WATER).by_hand().named("Swim"),
+    ];
+    w.start(at(0), &creator())?;
+    for (t, leg) in (0..).step_by(10).zip(legs) {
+        w.leg(at(t), &leg)?;
+        w.record(&Record::new(at(t + 1)).heart_rate(hr(t)))?;
+    }
+    w.end(at(50))
+}
+
+#[test]
+fn a_leg_moved_to_by_hand_ends_the_one_before_by_hand() {
+    for auto in [true, false] {
+        let options = Options::new().auto_multisport(auto);
+        let bytes = fit_encoder::write(VecSink::default(), options, swimrun).unwrap().0;
+        assert_eq!(fit_encoder::to_vec(options, swimrun).unwrap(), bytes);
+
+        let fit = rustyfit::Decoder::new().decode(&bytes[..]).unwrap().unwrap();
+        let rs = |n: u16| fit.messages.iter().filter(move |m| m.num.0 == n);
+        let triggers: Vec<u8> = rs(18).map(|m| mesgdef::Session::from(m).trigger.0).collect();
+        let want = if auto { [1, 2, 2, 1, 0] } else { [1, 1, 1, 1, 0] };
+        assert_eq!(triggers, want, "auto: {auto}");
+        let laps: Vec<u8> = rs(19).map(|m| mesgdef::Lap::from(m).lap_trigger.0).collect();
+        assert_eq!(laps, [7; 5], "the session ends each leg's last lap, as a watch writes it");
+        let activity = mesgdef::Activity::from(rs(34).next().unwrap());
+        assert_eq!(activity.r#type.0, u8::from(auto));
+
+        let recs = fitparser::from_bytes(&bytes).unwrap();
+        let triggers: Vec<String> =
+            of_kind(&recs, "session").iter().map(|s| text(&s["trigger"])).collect();
+        let (hand, auto_) = ("manual", if auto { "auto_multi_sport" } else { "manual" });
+        assert_eq!(triggers, [hand, auto_, auto_, hand, "activity_end"]);
+        let name = of_kind(&recs, "sport")[4].get("name").map(text);
+        assert_eq!(name.as_deref(), Some("Swim"));
+    }
+}
+
 #[test]
 fn a_pool_swim_names_its_profile() {
     let swim = |w: &mut Writer<'_>| -> Result<(), fit_encoder::Error> {
         w.start(at(0), &creator())?;
-        w.pool_swim_named(at(0), Pool::meters(25.0), "Pool Swim")?;
+        w.leg(at(0), &Leg::pool_swim(Pool::meters(25.0)).named("Pool Swim"))?;
         for n in 1..=4 {
             w.length(at(n * 30), &Length::swum(SwimStroke::FREESTYLE, 20))?;
         }

@@ -1382,6 +1382,56 @@ impl Message for SportMsg<'_> {
     }
 }
 
+/// A session for [`Writer::leg`](crate::Writer::leg) to start: its sport, the pool of a pool
+/// swim, the name of its profile, and whether the wearer moved to it by hand.
+///
+/// ```
+/// use fit_encoder::{Leg, Pool, Sport, SubSport};
+///
+/// let run = Leg::new(Sport::RUNNING, SubSport::TRAIL).named("Trail Run");
+/// let swim = Leg::pool_swim(Pool::meters(25.0)).by_hand();
+/// # let _ = (run, swim);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Leg<'a> {
+    pub(crate) sport: SportMsg<'a>,
+    pub(crate) pool: Option<Pool>,
+    pub(crate) by_hand: bool,
+}
+
+impl<'a> Leg<'a> {
+    /// A session of `sport`; not `lap_swimming`, which [`Leg::pool_swim`] starts.
+    #[must_use]
+    pub const fn new(sport: Sport, sub_sport: SubSport) -> Self {
+        Self { sport: SportMsg { sport, sub_sport, name: "" }, pool: None, by_hand: false }
+    }
+
+    /// A pool swim in `pool`, whose lengths give its distance.
+    #[must_use]
+    pub const fn pool_swim(pool: Pool) -> Self {
+        let sport =
+            SportMsg { sport: Sport::SWIMMING, sub_sport: SubSport::LAP_SWIMMING, name: "" };
+        Self { sport, pool: Some(pool), by_hand: false }
+    }
+
+    /// The name of the sport's profile on the device, such as "Open Water", up to
+    /// [`SPORT_NAME_MAX`] bytes.
+    #[must_use]
+    pub const fn named(mut self, name: &'a str) -> Self {
+        self.sport.name = name;
+        self
+    }
+
+    /// The wearer moved to it by hand, in an activity whose profile otherwise moves on by
+    /// itself ([`Options::auto_multisport`](crate::Options::auto_multisport)): the session
+    /// before it was ended `manual`. Without that option every session is. Not a first leg.
+    #[must_use]
+    pub const fn by_hand(mut self) -> Self {
+        self.by_hand = true;
+        self
+    }
+}
+
 /// A swimming pool's length, which every length of a pool swim covers.
 ///
 /// ```
