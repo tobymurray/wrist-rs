@@ -110,6 +110,8 @@ impl core::fmt::Display for RenderError {
     }
 }
 
+impl core::error::Error for RenderError {}
+
 struct Plan {
     summary: Summary,
     anchor: Timestamp,

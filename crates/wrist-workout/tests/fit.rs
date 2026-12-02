@@ -273,6 +273,9 @@ fn refusals() {
     log.stop(0).unwrap();
     assert_eq!(fit_size(log.flash(), id, &o), Err(RenderError::NoDate), "the clock was unset");
     assert_eq!(RenderError::NoDate.to_string(), "the activity's times are not dates");
+    let fit = RenderError::Fit(fit_encoder::Error::TooLarge);
+    assert_eq!(fit.to_string(), fit_encoder::Error::TooLarge.to_string());
+    assert!(std::error::Error::source(&fit).is_none(), "the encoder's error is named once");
 }
 
 proptest! {
