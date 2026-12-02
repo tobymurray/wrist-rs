@@ -198,9 +198,9 @@ impl<F: Flash> Log<F> {
 
     /// Entries the log can take before the ring reaches the start of the activity being
     /// recorded or a page holding an activity not archived: before [`Error::Full`], or
-    /// [`Error::Unarchived`] (under [`DropUnarchived::Allow`], before one is dropped). With
-    /// heart rate alone an entry is 13 s, so before a start this is the time to warn about. It
-    /// reads up to every page.
+    /// [`Error::Unarchived`] (under [`DropUnarchived::Allow`], before one is dropped). A start
+    /// takes two (the header and its mark's place) and the stop's room two more; each of the
+    /// rest is a quad-word of samples. It reads up to every page.
     pub fn headroom(&mut self) -> u32 {
         let entries = u32::from(ENTRIES_PER_PAGE);
         let Some((head, _)) = self.head else {
@@ -241,7 +241,8 @@ impl<F: Flash> Log<F> {
     /// [`Error::Recording`] for the activity being recorded, [`Error::NoSuchActivity`],
     /// [`Error::Unsupported`] for a header with no room for the mark (never one this crate
     /// wrote), or the flash's: the activity is then likely still unmarked, and a second try
-    /// fails the same way.
+    /// fails the same way, as does one after a reset that cut the mark short before it
+    /// changed a bit. Such an activity is dropped only under [`DropUnarchived::Allow`].
     pub fn mark_archived(&mut self, id: u32) -> Result<(), Error<F::Error>> {
         if self.recording() == Some(id) {
             return Err(Error::Recording);
