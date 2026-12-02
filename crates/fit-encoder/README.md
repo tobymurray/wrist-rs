@@ -227,12 +227,14 @@ Each is below with the alternative and the reason, so you can tell whether yours
   the profile defines it, so a distance given after a pause should leave out what was covered
   during it. To keep data from a pause, don't pause.
 - **Ascent counts sustained climbs.** Altitude carries its source, which sets how far it must
-  climb or fall from the last turning point before ascent or descent counts it: 2 m for a
-  barometric altimeter and 10 m for satellite altitude, as Strava publishes; every change for
-  `Altitude::smoothed_meters`, if you filter it yourself; or your own threshold. Counting every
-  0.2 m step would turn a flat hour of sensor noise into hundreds of metres of climbing. A
-  change of threshold, or a pause, starts the filter again, so a jump across either isn't a
-  climb.
+  climb or fall from the extreme it left before ascent or descent counts it, all of it: 2 m
+  for a barometric altimeter and 10 m for satellite altitude, as Strava publishes; every change
+  for `Altitude::smoothed_meters`, if you filter it yourself; or your own threshold. Counting
+  every 0.2 m step would turn a flat hour of sensor noise into hundreds of metres of climbing.
+  Until the first climb or fall, the extremes are the lowest and highest so far, so a rise
+  short of the threshold followed by a long fall counts the fall from the top. A pause keeps
+  the filter but not the jump across it, which isn't a climb; a change of threshold starts it
+  again.
 - **A maximum speed below the average is left out.** Speed samples can miss the fastest part
   of a lap, so the lap has no maximum rather than a false one.
 - **A bounding box across ±180° wraps.** The narrower of the two possible boxes is taken, so

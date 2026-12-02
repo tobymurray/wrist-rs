@@ -1021,31 +1021,54 @@ struct Expected {
 }
 
 /// The ascent filter, written again here from its rule: a change counts once it passes the
-/// threshold from the last turning point, and then in full.
+/// threshold from the extreme it left, and then in full; a pause keeps it, less the jump
+/// across the pause.
 #[derive(Clone, Copy)]
 struct Filter {
-    reference: i64,
+    /// The lowest and highest since the last turn.
+    low: i64,
+    high: i64,
     threshold: i64,
     /// 1 rising, -1 falling, 0 neither yet.
     heading: i64,
+    last: i64,
+    shift: i64,
+    paused: bool,
 }
 
 impl Filter {
+    fn new(a: i64, threshold: i64) -> Self {
+        Filter { low: a, high: a, threshold, heading: 0, last: a, shift: 0, paused: false }
+    }
+
     fn step(&mut self, a: i64) -> (u32, u32) {
-        let d = a - self.reference;
-        let turn = (self.heading <= 0 && d >= self.threshold)
-            || (self.heading >= 0 && -d >= self.threshold);
-        let onward = (self.heading == 1 && d > 0) || (self.heading == -1 && d < 0);
-        if !(turn || onward) {
-            return (0, 0);
+        let mut a = a + self.shift;
+        if self.paused {
+            self.shift += self.last - a;
+            a = self.last;
+            self.paused = false;
         }
-        self.heading = d.signum();
-        self.reference = a;
-        if d > 0 {
-            (d as u32, 0)
+        self.last = a;
+        // Onward from the extreme it is heading from, or a turn from the other.
+        let (rise, fall) = (a - self.low, self.high - a);
+        let (up, down) = if self.heading == 1 && a > self.high {
+            (a - self.high, 0)
+        } else if self.heading == -1 && a < self.low {
+            (0, self.low - a)
+        } else if self.heading <= 0 && rise >= self.threshold {
+            self.heading = 1;
+            self.high = a;
+            (rise, 0)
+        } else if self.heading >= 0 && fall >= self.threshold {
+            self.heading = -1;
+            self.low = a;
+            (0, fall)
         } else {
-            (0, (-d) as u32)
-        }
+            (0, 0)
+        };
+        self.low = self.low.min(a);
+        self.high = self.high.max(a);
+        (up as u32, down as u32)
     }
 }
 
@@ -1213,7 +1236,7 @@ fn random_activity(lead: u32, acts: &[(u32, Act)]) -> (Vec<Step>, Expected) {
                 let climb = s.altitude.map(|a| match filter.as_mut() {
                     Some(f) if f.threshold == threshold => f.step(i64::from(a)),
                     _ => {
-                        filter = Some(Filter { reference: i64::from(a), threshold, heading: 0 });
+                        filter = Some(Filter::new(i64::from(a), threshold));
                         (0, 0)
                     }
                 });
@@ -1240,8 +1263,8 @@ fn random_activity(lead: u32, acts: &[(u32, Act)]) -> (Vec<Step>, Expected) {
             }
             Act::Timer => {
                 steps.push(if running { Step::Pause(at(t)) } else { Step::Resume(at(t)) });
-                if running {
-                    filter = None;
+                if let Some(f) = filter.as_mut().filter(|_| running) {
+                    f.paused = true;
                 }
                 running = !running;
             }

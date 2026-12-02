@@ -172,30 +172,63 @@ enum Heading {
     Down,
 }
 
-/// The ascent filter: a change counts once it passes the source's threshold from the last
-/// turning point, and then counts in full.
+/// The ascent filter: a change counts once it passes the source's threshold from the extreme
+/// it left, the highest since climbing or the lowest since descending, or before either, the
+/// lowest or highest so far; and then counts in full.
 #[derive(Clone, Copy, Debug)]
 struct Climb {
-    reference: u32,
-    threshold: u32,
+    threshold: i64,
     heading: Heading,
+    low: i64,
+    high: i64,
+    /// The last altitude, and what is added to each after it, so a jump across a pause counts
+    /// nothing; and whether the next comes after a pause.
+    last: i64,
+    shift: i64,
+    paused: bool,
 }
 
 impl Climb {
+    fn new(fifths: u32, threshold: u32) -> Self {
+        let at = i64::from(fifths);
+        let (low, high, last) = (at, at, at);
+        let threshold = i64::from(threshold);
+        Self { threshold, heading: Heading::Level, low, high, last, shift: 0, paused: false }
+    }
+
     /// The fifths of a metre `fifths` climbs and descends from where the filter was.
     fn step(&mut self, fifths: u32) -> (u32, u32) {
-        let (r, th) = (self.reference, self.threshold);
-        let rising = fifths >= r.saturating_add(th);
-        let falling = fifths.saturating_add(th) <= r;
-        let (heading, up, down) = match self.heading {
-            Heading::Up if fifths > r => (Heading::Up, fifths.abs_diff(r), 0),
-            Heading::Down if fifths < r => (Heading::Down, 0, fifths.abs_diff(r)),
-            Heading::Level | Heading::Down if rising => (Heading::Up, fifths.abs_diff(r), 0),
-            Heading::Level | Heading::Up if falling => (Heading::Down, 0, fifths.abs_diff(r)),
-            _ => return (0, 0),
-        };
-        (self.heading, self.reference) = (heading, fifths);
-        (up, down)
+        let mut at = i64::from(fifths).saturating_add(self.shift);
+        if self.paused {
+            self.shift = self.shift.saturating_add(self.last.saturating_sub(at));
+            (at, self.paused) = (self.last, false);
+        }
+        self.last = at;
+        let (low, high, th) = (self.low, self.high, self.threshold);
+        let fifths = |d: i64| u32::try_from(d).unwrap_or(u32::MAX);
+        match self.heading {
+            Heading::Up if at > high => {
+                self.high = at;
+                (fifths(at.saturating_sub(high)), 0)
+            }
+            Heading::Down if at < low => {
+                self.low = at;
+                (0, fifths(low.saturating_sub(at)))
+            }
+            Heading::Level | Heading::Down if at >= low.saturating_add(th) => {
+                (self.heading, self.high) = (Heading::Up, at);
+                (fifths(at.saturating_sub(low)), 0)
+            }
+            Heading::Level | Heading::Up if at.saturating_add(th) <= high => {
+                (self.heading, self.low) = (Heading::Down, at);
+                (0, fifths(high.saturating_sub(at)))
+            }
+            Heading::Level => {
+                (self.low, self.high) = (low.min(at), high.max(at));
+                (0, 0)
+            }
+            Heading::Up | Heading::Down => (0, 0),
+        }
     }
 }
 
@@ -448,7 +481,7 @@ pub(super) struct Act {
     running: bool,
     session: Option<OpenSession>,
     devices: u8,
-    /// The distance covered, in centimetres, and the ascent filter, reset by a pause.
+    /// The distance covered, in centimetres, and the ascent filter.
     distance: u32,
     micrometres: u64,
     climb: Option<Climb>,
@@ -533,9 +566,9 @@ impl Act {
     fn climb_to(&mut self, altitude: Altitude) -> (u32, u32) {
         let (fifths, threshold) = (u32::from(altitude.fifths), u32::from(altitude.threshold));
         match self.climb.as_mut() {
-            Some(c) if c.threshold == threshold => c.step(fifths),
+            Some(c) if c.threshold == i64::from(threshold) => c.step(fifths),
             _ => {
-                self.climb = Some(Climb { reference: fifths, threshold, heading: Heading::Level });
+                self.climb = Some(Climb::new(fifths, threshold));
                 (0, 0)
             }
         }
@@ -838,7 +871,9 @@ impl Writer<'_> {
         self.raw_event(Event::timer_stop(t))?;
         let act = &mut self.st.act;
         (act.timer, act.since, act.running, act.now) = (act.timer_at(t), t, false, t);
-        act.climb = None;
+        if let Some(c) = act.climb.as_mut() {
+            c.paused = true;
+        }
         Ok(())
     }
 

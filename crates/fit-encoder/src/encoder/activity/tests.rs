@@ -762,9 +762,13 @@ fn ascent_counts_sustained_climbs() {
     assert_eq!(climb(2.0, &[100.0, 101.0, 102.0, 103.0, 101.4, 100.6]), (15, 12));
     // A dip smaller than the threshold does not end the climb.
     assert_eq!(climb(2.0, &[100.0, 103.0, 101.4, 104.0]), (20, 0));
-    // Below the threshold either way, nothing; past it, all of it.
-    assert_eq!(climb(10.0, &[100.0, 109.0, 92.0, 100.0]), (0, 0));
-    assert_eq!(climb(10.0, &[100.0, 109.0, 89.0, 100.0]), (55, 55));
+    // Below the threshold, nothing; past it from the extreme it left, all of it.
+    assert_eq!(climb(10.0, &[100.0, 109.0, 101.0, 100.0]), (0, 0));
+    assert_eq!(climb(10.0, &[100.0, 109.0, 92.0, 100.0]), (0, 85));
+    assert_eq!(climb(10.0, &[100.0, 91.0, 108.0, 100.0]), (85, 0));
+    assert_eq!(climb(10.0, &[100.0, 109.0, 89.0, 100.0]), (55, 100));
+    assert_eq!(climb(10.0, &[100.0, 110.0]), (50, 0), "the threshold itself counts");
+    assert_eq!(climb(10.0, &[100.0, 90.0]), (0, 50));
     // A new source starts the filter afresh.
     let mut act = Act::new();
     assert_eq!(act.climb_to(Altitude::barometric_meters(100.0)), (0, 0));
@@ -792,19 +796,41 @@ fn lap_ascents_add_up_to_the_session() {
     });
 }
 
+/// A run's satellite altitude rising 8.6 m and falling 18 m from there, then on after a pause.
 #[test]
-fn a_pause_starts_the_ascent_filter_again() {
+fn a_fall_from_the_peak_counts_across_a_pause() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::RUNNING, SubSport::STREET).unwrap();
+        let alt = |s, m| Record::new(at(s)).altitude(Altitude::gnss_meters(m));
+        for (s, m) in [(1, 33.0), (2, 41.6), (3, 23.6)] {
+            w.record(&alt(s, m)).unwrap();
+        }
+        w.pause(at(4)).unwrap();
+        w.resume(at(5)).unwrap();
+        w.record(&alt(5, 23.6)).unwrap();
+        w.record(&alt(6, 18.6)).unwrap();
+        let t = w.st.act.session.unwrap().span.seen.totals(4);
+        assert_eq!((t.ascent, t.descent), (Some(0), Some(23)), "41.6 m down to 18.6 m");
+    });
+}
+
+#[test]
+fn a_pause_keeps_the_ascent_filter_but_not_its_jump() {
     run(|w| {
         w.start(T, &watch()).unwrap();
         w.session(T, Sport::HIKING, SubSport::GENERIC).unwrap();
         let alt = |s, m| Record::new(at(s)).altitude(Altitude::barometric_meters(m));
         w.record(&alt(1, 100.0)).unwrap();
+        w.record(&alt(2, 101.4)).unwrap();
         w.pause(at(2)).unwrap();
         w.resume(at(3)).unwrap();
         w.record(&alt(3, 150.0)).unwrap();
-        w.record(&alt(4, 153.0)).unwrap();
         let s = w.st.act.session.unwrap();
-        assert_eq!(s.span.seen.totals(3).ascent, Some(3), "not the 50 m across the pause");
+        assert_eq!(s.span.seen.totals(3).ascent, Some(0), "not the 48.6 m across the pause");
+        w.record(&alt(4, 150.6)).unwrap();
+        let s = w.st.act.session.unwrap();
+        assert_eq!(s.span.seen.totals(3).ascent, Some(2), "the 1.4 m before it and 0.6 m after");
     });
 }
 
