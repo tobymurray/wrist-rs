@@ -796,6 +796,34 @@ fn lap_ascents_add_up_to_the_session() {
     });
 }
 
+#[test]
+fn each_leg_climbs_from_where_it_starts() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        let alt = |s, m| Record::new(at(s)).altitude(Altitude::barometric_meters(m));
+        let ascent = |w: &Writer<'_>| w.st.act.session.unwrap().span.seen.totals(1).ascent;
+        w.session(T, Sport::TRANSITION, SubSport::SWIM_TO_BIKE_TRANSITION).unwrap();
+        for (s, m) in [(0, 100.0), (1, 101.0), (2, 101.6)] {
+            w.record(&alt(s, m)).unwrap();
+        }
+        assert_eq!(ascent(w), Some(0), "1.6 m is short of a climb");
+        w.session(at(3), Sport::CYCLING, SubSport::ROAD).unwrap();
+        for (s, m) in [(3, 102.4), (4, 103.4)] {
+            w.record(&alt(s, m)).unwrap();
+        }
+        assert_eq!(ascent(w), Some(0), "the transition's rise is not the ride's");
+        w.record(&alt(5, 104.4)).unwrap();
+        assert_eq!(ascent(w), Some(2), "the ride's own 2 m");
+        w.session(at(6), Sport::TRANSITION, SubSport::BIKE_TO_RUN_TRANSITION).unwrap();
+        w.record(&alt(6, 104.4)).unwrap();
+        w.record(&alt(7, 102.8)).unwrap();
+        w.session(at(8), Sport::RUNNING, SubSport::STREET).unwrap();
+        w.record(&alt(8, 102.4)).unwrap();
+        let t = w.st.act.session.unwrap().span.seen.totals(1);
+        assert_eq!((t.ascent, t.descent), (Some(0), Some(0)), "nor its fall the run's");
+    });
+}
+
 /// A run's satellite altitude rising 8.6 m and falling 18 m from there, then on after a pause.
 #[test]
 fn a_fall_from_the_peak_counts_across_a_pause() {

@@ -240,7 +240,9 @@ Each is below with the alternative and the reason, so you can tell whether yours
   Until the first climb or fall, the extremes are the lowest and highest so far, so a rise
   short of the threshold followed by a long fall counts the fall from the top. A pause keeps
   the filter but not the jump across it, which isn't a climb; a change of threshold starts it
-  again.
+  again, and so does each session, so a leg's ascent is its own: a rise short of the threshold
+  when a leg ends counts in neither leg. A lap's ascent is what its session's gained during it,
+  so laps add up to their session; a climb counts in the lap where it passes the threshold.
 - **A maximum speed below the average is left out.** Speed samples can miss the fastest part
   of a lap, so the lap has no maximum rather than a false one.
 - **A bounding box across ±180° wraps.** The narrower of the two possible boxes is taken, so

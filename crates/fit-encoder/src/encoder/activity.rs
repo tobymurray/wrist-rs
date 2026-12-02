@@ -750,6 +750,8 @@ impl Writer<'_> {
             mark: (t, timer),
             resting: false,
         });
+        // Each leg climbs from where it starts.
+        self.st.act.climb = None;
         self.st.act.now = t;
         Ok(())
     }

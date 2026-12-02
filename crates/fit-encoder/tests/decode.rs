@@ -1022,7 +1022,7 @@ struct Expected {
 
 /// The ascent filter, written again here from its rule: a change counts once it passes the
 /// threshold from the extreme it left, and then in full; a pause keeps it, less the jump
-/// across the pause.
+/// across the pause, and a new session starts it afresh.
 #[derive(Clone, Copy)]
 struct Filter {
     /// The lowest and highest since the last turn.
@@ -1280,6 +1280,7 @@ fn random_activity(lead: u32, acts: &[(u32, Act)]) -> (Vec<Step>, Expected) {
                 first_lap = e.laps.len();
                 lap = Span::new(t, timer, distance);
                 session = Span::new(t, timer, distance);
+                filter = None;
                 sport = next;
             }
         }
