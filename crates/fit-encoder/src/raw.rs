@@ -39,7 +39,7 @@ impl<'a> RawField<'a> {
     /// Field `num` holding a number, of the base type `T`'s.
     #[must_use]
     pub fn number<T: Scalar>(num: u8, value: T) -> Self {
-        let le = value.le();
+        let le = T::le(value);
         Self { num, base: BaseType::from_byte(T::BASE), value: RawValue::Number(le, T::SIZE) }
     }
 

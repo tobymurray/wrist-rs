@@ -16,11 +16,17 @@ All notable changes to this crate are documented here. The format is based on
   lengths, strength sets and rests, heartbeat intervals, and the end. Calls out of order or
   back in time are refused and write nothing, and an activity that has started can always
   end.
+- `LapTrigger`, a closed set of what ends a lap, for `Writer::lap_by`, with its profile name
+  (`name`, `Display`); its number is the encoder's to write.
 - Derived timer events and lap, session and activity messages: times, timer totals, distance,
   speed, heart rate, cadence, power, ascent and descent, temperature, positions and bounding
   box, pool swim lengths and strokes, strength repetitions, and their indexes and counts.
+  Ascent and descent count sustained climbs of averaged altitude, each session's from where
+  it starts.
 - Developer fields of any number type or a string on records, laps and sessions, declared
   with their developer and checked against the file that declared them.
+- `DevType`, `Scalar`, `Kind` and `Summary` are sealed: only the crate implements them, and
+  they add no methods to the number types.
 - Raw messages and raw record fields for what the crate does not model, refused where they
   would touch what it derives.
 - Options for compressed timestamp headers, the UTC offset, automatic multisport and the
@@ -32,5 +38,7 @@ All notable changes to this crate are documented here. The format is based on
   same bytes and await the sink only between calls.
 - `embedded-io` and `embedded-io-async`: `EmbeddedIo`, a sink of either crate's `Write`, and
   with `Seek` a patch sink. Its `EmbeddedIoError` is an `embedded_io::Error`.
+- `Error` and `EmbeddedIoError` are non-exhaustive, and a `WriteError`'s chain names each
+  cause once.
 
 [0.1.0]: https://github.com/tobymurray/wrist-rs/tree/main/crates/fit-encoder

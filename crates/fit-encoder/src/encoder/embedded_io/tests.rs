@@ -206,13 +206,15 @@ fn an_io_error_keeps_what_caused_it() {
     assert_eq!(source.as_deref(), Some("bad"));
 }
 
+fn chain(e: &dyn core::error::Error) -> Vec<std::string::String> {
+    use std::string::ToString;
+    core::iter::successors(Some(e), |e| e.source()).map(ToString::to_string).collect()
+}
+
 #[test]
-fn a_write_error_keeps_what_caused_it() {
-    use std::string::{String, ToString};
+fn a_write_error_names_each_cause_once() {
     let failed = crate::write(EmbeddedIo(Failing), Options::new(), source).unwrap_err();
-    let chain: Vec<String> =
-        core::iter::successors(Some(&failed as &dyn core::error::Error), |e| e.source())
-            .map(ToString::to_string)
-            .collect();
-    assert_eq!(chain, ["sink failed: caused", "caused", "bad"]);
+    assert_eq!(chain(&failed), ["the sink failed", "caused", "bad"]);
+    let refused = crate::WriteError::<Caused, Caused>::Source(Caused);
+    assert_eq!(chain(&refused), ["caused", "bad"]);
 }

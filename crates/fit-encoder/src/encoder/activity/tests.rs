@@ -744,13 +744,19 @@ fn increments_keep_their_fractions() {
     });
 }
 
+/// `altitude`, taken as it is but for its threshold.
+fn unaveraged(altitude: Altitude) -> Altitude {
+    Altitude { window: 1, ..altitude }
+}
+
 #[test]
 fn ascent_counts_sustained_climbs() {
     let climb = |threshold: f64, metres: &[f64]| {
         let mut act = Act::new();
         let mut total = (0, 0);
         for &m in metres {
-            let (up, down) = act.climb_to(Altitude::meters_with_threshold(m, threshold));
+            let (up, down) =
+                act.climb_to(unaveraged(Altitude::meters_with_threshold(m, threshold)));
             total = (total.0 + up, total.1 + down);
         }
         total
@@ -772,8 +778,110 @@ fn ascent_counts_sustained_climbs() {
     // A new source starts the filter afresh.
     let mut act = Act::new();
     assert_eq!(act.climb_to(Altitude::barometric_meters(100.0)), (0, 0));
+    assert_eq!(act.climb_to(Altitude::smoothed_meters(150.0)), (0, 0));
     assert_eq!(act.climb_to(Altitude::gnss_meters(150.0)), (0, 0));
-    assert_eq!(act.climb_to(Altitude::gnss_meters(161.0)), (55, 0));
+    assert_eq!(act.climb_to(Altitude::smoothed_meters(161.0)), (0, 0));
+    assert_eq!(act.climb_to(Altitude::smoothed_meters(161.2)), (1, 0));
+    // So does a different window at the same threshold.
+    assert_eq!(act.climb_to(Altitude::meters_with_threshold(200.0, 0.0)), (0, 0));
+}
+
+#[test]
+fn ascent_averages_five_records() {
+    let mut act = Act::new();
+    let mut climbed = |m| act.climb_to(Altitude::barometric_meters(m));
+    assert_eq!(climbed(100.0), (0, 0));
+    // A spike of 4 m moves the average 0.8 m, short of a climb.
+    assert_eq!(climbed(104.0), (0, 0));
+    assert_eq!(climbed(100.0), (0, 0));
+    // A step of 3 m counts once the average is 2 m above the lowest, and the rest as it
+    // catches up, a little late while the spike leaves it.
+    assert_eq!(climbed(103.0), (0, 0));
+    assert_eq!(climbed(103.0), (10, 0));
+    assert_eq!(climbed(103.0), (3, 0));
+    assert_eq!(climbed(103.0), (0, 0));
+    assert_eq!(climbed(103.0), (2, 0));
+    assert_eq!(climbed(103.0), (0, 0), "the average has caught up");
+}
+
+/// Altitudes along `profile` every second for an hour, with the noise `noise` gives, and the
+/// metres a filter of `altitude` counts up, beside those the profile truly climbs.
+fn climbed_along(
+    profile: impl Fn(f64) -> f64,
+    mut noise: impl FnMut() -> f64,
+    altitude: fn(f64) -> Altitude,
+) -> (f64, f64) {
+    let mut act = Act::new();
+    let (mut counted, mut truly, mut last) = (0, 0.0, profile(0.0));
+    for s in 0..3600 {
+        let m = profile(f64::from(s));
+        truly += (m - last).max(0.0);
+        last = m;
+        counted += act.climb_to(altitude(m + noise())).0;
+    }
+    (f64::from(counted) / 5.0, truly)
+}
+
+/// Noise of standard deviation `sd`, roughly normal, the same each run.
+fn noise(seed: u64, sd: f64) -> impl FnMut() -> f64 {
+    let mut x = seed;
+    move || {
+        let mut uniform = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            f64::from(u32::try_from(x >> 32).unwrap()) / 4_294_967_296.0
+        };
+        // Twelve uniforms less six have a standard deviation of one.
+        ((0..12).map(|_| uniform()).sum::<f64>() - 6.0) * sd
+    }
+}
+
+#[test]
+fn ascent_follows_realistic_profiles() {
+    use std::f64::consts::TAU;
+    let close = |(counted, truly): (f64, f64), within: f64, what: &str| {
+        assert!((counted - truly).abs() <= truly * within, "{what}: {counted} m for {truly} m");
+    };
+    let baro = Altitude::barometric_meters;
+    // A barometer's half a metre of noise on the flat.
+    let (counted, _) = climbed_along(|_| 100.0, noise(1, 0.5), baro);
+    assert!(counted <= 1.0, "{counted} m on the flat");
+    // Rolling hills 4 m and 10 m high, every five minutes, and one of 80 m every half hour.
+    for (seed, height, period) in [(2, 4.0, 300.0), (3, 10.0, 300.0), (4, 80.0, 1800.0)] {
+        let hills = move |s: f64| 100.0 + height / 2.0 * (TAU * s / period).sin();
+        close(climbed_along(hills, noise(seed, 0.25), baro), 0.08, "hills");
+    }
+    // A 200 m climb and back, from satellites wandering a few metres.
+    let mut wander = (noise(5, 3.0), 0.0);
+    let gnss = move || {
+        wander.1 = 0.97 * wander.1 + 0.24 * wander.0();
+        wander.1
+    };
+    let pass = |s: f64| 100.0 + s.min(1800.0) / 9.0 - (s - 1800.0).max(0.0) / 9.0;
+    close(climbed_along(pass, gnss, Altitude::gnss_meters), 0.05, "pass");
+}
+
+#[test]
+fn a_pause_mid_climb_keeps_the_climb() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::CYCLING, SubSport::ROAD).unwrap();
+        let mut noise = noise(6, 0.25);
+        let mut ride = |w: &mut Writer<'_>, start: u32, from: f64| {
+            for s in start..start + 300 {
+                let m = from + f64::from(s - start) / 12.0 + noise();
+                w.record(&Record::new(at(s)).altitude(Altitude::barometric_meters(m))).unwrap();
+            }
+        };
+        // 25 m up, a pause, and 25 m on from 30 m higher than it stopped.
+        ride(w, 0, 100.0);
+        w.pause(at(300)).unwrap();
+        w.resume(at(400)).unwrap();
+        ride(w, 400, 155.0);
+        let ascent = w.st.act.session.unwrap().span.seen.totals(1).ascent.unwrap();
+        assert!((48..=50).contains(&ascent), "{ascent} m");
+    });
 }
 
 #[test]
@@ -796,13 +904,41 @@ fn lap_ascents_add_up_to_the_session() {
     });
 }
 
+#[test]
+fn each_leg_climbs_from_where_it_starts() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        let alt = |s, m| Record::new(at(s)).altitude(unaveraged(Altitude::barometric_meters(m)));
+        let ascent = |w: &Writer<'_>| w.st.act.session.unwrap().span.seen.totals(1).ascent;
+        w.session(T, Sport::TRANSITION, SubSport::SWIM_TO_BIKE_TRANSITION).unwrap();
+        for (s, m) in [(0, 100.0), (1, 101.0), (2, 101.6)] {
+            w.record(&alt(s, m)).unwrap();
+        }
+        assert_eq!(ascent(w), Some(0), "1.6 m is short of a climb");
+        w.session(at(3), Sport::CYCLING, SubSport::ROAD).unwrap();
+        for (s, m) in [(3, 102.4), (4, 103.4)] {
+            w.record(&alt(s, m)).unwrap();
+        }
+        assert_eq!(ascent(w), Some(0), "the transition's rise is not the ride's");
+        w.record(&alt(5, 104.4)).unwrap();
+        assert_eq!(ascent(w), Some(2), "the ride's own 2 m");
+        w.session(at(6), Sport::TRANSITION, SubSport::BIKE_TO_RUN_TRANSITION).unwrap();
+        w.record(&alt(6, 104.4)).unwrap();
+        w.record(&alt(7, 102.8)).unwrap();
+        w.session(at(8), Sport::RUNNING, SubSport::STREET).unwrap();
+        w.record(&alt(8, 102.4)).unwrap();
+        let t = w.st.act.session.unwrap().span.seen.totals(1);
+        assert_eq!((t.ascent, t.descent), (Some(0), Some(0)), "nor its fall the run's");
+    });
+}
+
 /// A run's satellite altitude rising 8.6 m and falling 18 m from there, then on after a pause.
 #[test]
 fn a_fall_from_the_peak_counts_across_a_pause() {
     run(|w| {
         w.start(T, &watch()).unwrap();
         w.session(T, Sport::RUNNING, SubSport::STREET).unwrap();
-        let alt = |s, m| Record::new(at(s)).altitude(Altitude::gnss_meters(m));
+        let alt = |s, m| Record::new(at(s)).altitude(unaveraged(Altitude::gnss_meters(m)));
         for (s, m) in [(1, 33.0), (2, 41.6), (3, 23.6)] {
             w.record(&alt(s, m)).unwrap();
         }
@@ -820,7 +956,7 @@ fn a_pause_keeps_the_ascent_filter_but_not_its_jump() {
     run(|w| {
         w.start(T, &watch()).unwrap();
         w.session(T, Sport::HIKING, SubSport::GENERIC).unwrap();
-        let alt = |s, m| Record::new(at(s)).altitude(Altitude::barometric_meters(m));
+        let alt = |s, m| Record::new(at(s)).altitude(unaveraged(Altitude::barometric_meters(m)));
         w.record(&alt(1, 100.0)).unwrap();
         w.record(&alt(2, 101.4)).unwrap();
         w.pause(at(2)).unwrap();

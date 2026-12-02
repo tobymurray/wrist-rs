@@ -239,8 +239,14 @@ Each is below with the alternative and the reason, so you can tell whether yours
   every 0.2 m step would turn a flat hour of sensor noise into hundreds of metres of climbing.
   Until the first climb or fall, the extremes are the lowest and highest so far, so a rise
   short of the threshold followed by a long fall counts the fall from the top. A pause keeps
-  the filter but not the jump across it, which isn't a climb; a change of threshold starts it
-  again.
+  the filter but not the jump across it, which isn't a climb; a change of source starts it
+  again, and so does each session, so a leg's ascent is its own: a rise short of the threshold
+  when a leg ends counts in neither leg. A lap's ascent is what its session's gained during it,
+  so laps add up to their session; a climb counts in the lap where it passes the threshold.
+- **Altitude is averaged over the last few records before the threshold**, unless the caller
+  smoothed it, since otherwise each turn counts from a noise spike. The average trails the
+  altitude, so a session that ends mid-climb leaves out the last of it, and satellite altitude
+  that wanders for minutes still counts some of its wandering.
 - **A maximum speed below the average is left out.** Speed samples can miss the fastest part
   of a lap, so the lap has no maximum rather than a false one.
 - **A bounding box across ±180° wraps.** The narrower of the two possible boxes is taken, so
@@ -374,6 +380,16 @@ Each is below with the alternative and the reason, so you can tell whether yours
   the state. The alternatives each had a flaw: an async copy of the encoder doubles its logic,
   a stage that must hold a whole call needs a bound that grows with every message added, and a
   synchronous call cannot await a sink partway through.
+- **Sinks are open; what the encoder lays out is closed.** The sink traits are for any writer
+  to implement. `DevType`, `Scalar`, `Kind` and `Summary` are the crate's alone, since the
+  encoder must know how each is laid out; what it needs of them is on traits other crates
+  cannot name, and none of it is a method, so neither `use fit_encoder::*` nor a `T: Scalar`
+  bound adds methods to the number types. Profile values such as `Sport` go the other
+  way: each takes any number with `new`, so a value the profile gains later can be written now.
+  `LapTrigger` is the exception, closed because the encoder writes `session_end` itself.
+- **Refusals can grow; who failed cannot.** `Error` and `EmbeddedIoError` are
+  `#[non_exhaustive]`, so a new refusal is not a breaking change. `WriteError` is the sink's
+  error or the source's and will stay so, and its chain names each cause once.
 
 ## FIT and Garmin
 

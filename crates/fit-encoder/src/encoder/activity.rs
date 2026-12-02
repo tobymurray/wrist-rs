@@ -176,12 +176,19 @@ enum Heading {
     Down,
 }
 
-/// The ascent filter: a change counts once it passes the source's threshold from the extreme
-/// it left, the highest since climbing or the lowest since descending, or before either, the
-/// lowest or highest so far; and then counts in full.
+/// The most records the ascent filter averages.
+const SMOOTHING: usize = crate::messages::SMOOTHING as usize;
+
+/// The ascent filter: altitude averaged over the last few records, and a change of that
+/// average counted once it passes the source's threshold from the extreme it left, the highest
+/// since climbing or the lowest since descending, or before either, the lowest or highest so
+/// far; and then counted in full.
 #[derive(Clone, Copy, Debug)]
 struct Climb {
     threshold: i64,
+    /// The records averaged, and the latest of them, newest last.
+    window: usize,
+    recent: [i64; SMOOTHING],
     heading: Heading,
     low: i64,
     high: i64,
@@ -192,12 +199,41 @@ struct Climb {
     paused: bool,
 }
 
+/// How many records an altitude's `window` averages over.
+fn span(window: u8) -> usize {
+    usize::from(window).clamp(1, SMOOTHING)
+}
+
 impl Climb {
-    fn new(fifths: u32, threshold: u32) -> Self {
+    fn new(fifths: u32, threshold: u32, window: u8) -> Self {
         let at = i64::from(fifths);
         let (low, high, last) = (at, at, at);
         let threshold = i64::from(threshold);
-        Self { threshold, heading: Heading::Level, low, high, last, shift: 0, paused: false }
+        let window = span(window);
+        let recent = [at; SMOOTHING];
+        Self {
+            threshold,
+            window,
+            recent,
+            heading: Heading::Level,
+            low,
+            high,
+            last,
+            shift: 0,
+            paused: false,
+        }
+    }
+
+    /// The average of the latest records with `at`, which joins them, to the nearest fifth.
+    fn average(&mut self, at: i64) -> i64 {
+        self.recent.rotate_left(1);
+        if let Some(newest) = self.recent.last_mut() {
+            *newest = at;
+        }
+        let latest = self.recent.iter().rev().take(self.window);
+        let sum = latest.fold(0i64, |sum, &a| sum.saturating_add(a));
+        let n = i64::try_from(self.window).unwrap_or(1);
+        sum.saturating_add(n / 2).checked_div_euclid(n).unwrap_or(at)
     }
 
     /// The fifths of a metre `fifths` climbs and descends from where the filter was.
@@ -208,6 +244,7 @@ impl Climb {
             (at, self.paused) = (self.last, false);
         }
         self.last = at;
+        let at = self.average(at);
         let (low, high, th) = (self.low, self.high, self.threshold);
         let fifths = |d: i64| u32::try_from(d).unwrap_or(u32::MAX);
         match self.heading {
@@ -566,13 +603,16 @@ impl Act {
     }
 
     /// Moves the ascent filter to `altitude`, returning what it climbed and descended; a
-    /// different threshold starts the filter afresh.
+    /// different threshold or smoothing starts the filter afresh.
     fn climb_to(&mut self, altitude: Altitude) -> (u32, u32) {
         let (fifths, threshold) = (u32::from(altitude.fifths), u32::from(altitude.threshold));
+        let window = altitude.window;
         match self.climb.as_mut() {
-            Some(c) if c.threshold == i64::from(threshold) => c.step(fifths),
+            Some(c) if c.threshold == i64::from(threshold) && c.window == span(window) => {
+                c.step(fifths)
+            }
             _ => {
-                self.climb = Some(Climb::new(fifths, threshold));
+                self.climb = Some(Climb::new(fifths, threshold, window));
                 (0, 0)
             }
         }
@@ -750,6 +790,8 @@ impl Writer<'_> {
             mark: (t, timer),
             resting: false,
         });
+        // Each leg climbs from where it starts.
+        self.st.act.climb = None;
         self.st.act.now = t;
         Ok(())
     }
