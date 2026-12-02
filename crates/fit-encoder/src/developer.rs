@@ -4,7 +4,7 @@
 use core::fmt;
 use core::marker::PhantomData;
 
-use crate::messages::{base, field, FieldDef, FieldOut, Message};
+use crate::messages::{base, field, FieldDef, FieldOut, Lap, Message, Session, RECORD_GLOBAL};
 use crate::raw::RawField;
 use crate::types::{Manufacturer, Timestamp};
 
@@ -318,9 +318,9 @@ impl KindId {
     /// Its message's global number.
     pub(crate) const fn global(self) -> u16 {
         match self {
-            Self::Record => 20,
-            Self::Lap => 19,
-            Self::Session => 18,
+            Self::Record => RECORD_GLOBAL,
+            Self::Lap => Lap::GLOBAL,
+            Self::Session => Session::GLOBAL,
         }
     }
 }

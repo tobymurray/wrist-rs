@@ -2,10 +2,14 @@
 
 use super::{Error, Header, Layout, Mask, Put, Shape, Writer};
 use crate::developer::{
-    Description, Dev, DevField, DevType, Developer, Extra, ExtraRepr, FieldDescription, Handle,
-    Kind, KindId, Repr, Summary, DEVELOPERS_MAX, DEVELOPER_FIELDS_MAX, SUMMARY_BYTES_MAX,
+    Description, Dev, DevField, DevType, Developer, DeveloperDataId, Extra, ExtraRepr,
+    FieldDescription, Handle, Kind, KindId, Repr, Summary, DEVELOPERS_MAX, DEVELOPER_FIELDS_MAX,
+    SUMMARY_BYTES_MAX,
 };
-use crate::messages::{base, is_none, record_owns, FieldDef};
+use crate::messages::{
+    base, event, is_none, record_owns, Activity, DeviceInfo, Event, FieldDef, FileId, Hrv, Lap,
+    LengthMsg, Message, Session, SetMsg, SportMsg, RECORD_GLOBAL, TIMESTAMP,
+};
 use crate::raw::{RawField, RawValue, RAW_FIELDS_MAX};
 use crate::types::Timestamp;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -196,16 +200,24 @@ fn render_raw<'b>(f: &RawField<'_>, buf: &'b mut [u8; MAX_FIELD]) -> Result<&'b 
     Ok(out)
 }
 
-/// The `timestamp` field number.
-const TIMESTAMP: u8 = 253;
-
-/// Global messages the encoder writes itself: `file_id`, `sport`, `session`, `lap`, `record`,
-/// `device_info`, `activity`, `hrv`, `length`, `field_description`, `developer_data_id` and
-/// `set`; and 0xFFFF, which is no message.
-const RESERVED: [u16; 13] = [0, 12, 18, 19, 20, 23, 34, 78, 101, 206, 207, 225, u16::MAX];
+/// Global messages the encoder writes itself, and 0xFFFF, which is no message.
+const RESERVED: [u16; 13] = [
+    FileId::GLOBAL,
+    DeviceInfo::GLOBAL,
+    SportMsg::GLOBAL,
+    RECORD_GLOBAL,
+    LengthMsg::GLOBAL,
+    SetMsg::GLOBAL,
+    Hrv::GLOBAL,
+    Lap::GLOBAL,
+    Session::GLOBAL,
+    Activity::GLOBAL,
+    DeveloperDataId::GLOBAL,
+    Description::GLOBAL,
+    u16::MAX,
+];
 /// `event` messages for the timer, sessions, laps and the activity, which the encoder writes.
-const EVENT: u16 = 21;
-const RESERVED_EVENTS: [u8; 4] = [0, 8, 9, 26];
+const RESERVED_EVENTS: [u8; 4] = [event::TIMER, event::SESSION, event::LAP, event::ACTIVITY];
 
 /// The time a raw message's fields give it, refusing one the encoder writes itself.
 fn raw_message_time(global: u16, fields: &[RawField<'_>]) -> Result<Option<Timestamp>, Error> {
@@ -216,7 +228,8 @@ fn raw_message_time(global: u16, fields: &[RawField<'_>]) -> Result<Option<Times
         })
     };
     let event = value(0).map(|[e, ..]| e);
-    let reserved_event = global == EVENT && event.is_none_or(|e| RESERVED_EVENTS.contains(&e));
+    let reserved_event =
+        global == Event::GLOBAL && event.is_none_or(|e| RESERVED_EVENTS.contains(&e));
     if RESERVED.contains(&global) || reserved_event {
         return Err(Error::Reserved);
     }

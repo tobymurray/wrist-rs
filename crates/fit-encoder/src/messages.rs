@@ -31,7 +31,7 @@ const INVALID_U32: u32 = 0xFFFF_FFFF;
 
 /// The `timestamp` field number, which every message with a timestamp shares
 /// (<https://developer.garmin.com/fit/cookbook/decoding-activity-files/>).
-const TIMESTAMP: u8 = 253;
+pub(crate) const TIMESTAMP: u8 = 253;
 /// The `message_index` field number, shared by the summary messages.
 const MESSAGE_INDEX: u8 = 254;
 
@@ -575,7 +575,7 @@ impl Message for DeviceInfo<'_> {
 }
 
 /// `event` values (the profile's `event` type) and `event_type` values used here.
-mod event {
+pub(crate) mod event {
     pub const TIMER: u8 = 0;
     pub const SESSION: u8 = 8;
     pub const LAP: u8 = 9;
