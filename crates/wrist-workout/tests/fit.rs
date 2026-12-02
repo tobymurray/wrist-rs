@@ -11,7 +11,9 @@ use proptest::prelude::*;
 use rustyfit::profile::{mesgdef, typedef};
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{fit_size, write_fit, Anchor, Creator, FitOptions, RenderError};
-use wrist_workout::{Channels, Log, Start, Summary};
+use wrist_workout::{Channels, DropUnarchived, Log, Start, Summary};
+
+const ALLOW: DropUnarchived = DropUnarchived::Allow;
 
 const START_UTC: u32 = 1_764_590_400;
 const PRODUCT: u16 = 0x0A11;
@@ -221,7 +223,7 @@ fn check(bytes: &[u8], w: &Want, s: &Summary, anchor: i64) {
 
 #[test]
 fn a_stored_workout_renders_and_reads_back() {
-    let mut log = Log::mount(FakeFlash::new(4, 1)).unwrap().0;
+    let mut log = Log::mount(FakeFlash::new(4, 1), ALLOW).unwrap().0;
     let (id, w) = record(&mut log, Some(-20));
     let s = log.find(id).unwrap();
     for compressed in [false, true] {
@@ -241,14 +243,14 @@ fn a_stored_workout_renders_and_reads_back() {
 
 #[test]
 fn a_workout_closed_after_a_reset_renders() {
-    let mut log = Log::mount(FakeFlash::new(2, 1)).unwrap().0;
+    let mut log = Log::mount(FakeFlash::new(2, 1), ALLOW).unwrap().0;
     let id = log.start(start(None)).unwrap();
     for t in 0..100 {
         log.heart_rate(t, Some(120)).unwrap();
     }
     log.pause(100).unwrap();
     // A reset: the log is dropped and mounted again.
-    let mut log = Log::mount(log.into_inner()).unwrap().0;
+    let mut log = Log::mount(log.into_inner(), ALLOW).unwrap().0;
     let s = log.find(id).unwrap();
     assert_eq!(
         (s.ending, s.duration, s.timer),
@@ -263,7 +265,7 @@ fn a_workout_closed_after_a_reset_renders() {
 
 #[test]
 fn refusals() {
-    let mut log = Log::mount(FakeFlash::new(2, 1)).unwrap().0;
+    let mut log = Log::mount(FakeFlash::new(2, 1), ALLOW).unwrap().0;
     let o = FitOptions::new(CREATOR);
     assert_eq!(fit_size(log.flash(), 1, &o), Err(RenderError::NotFound));
     let id = log.start(Start { utc: 0, ..start(None) }).unwrap();
@@ -281,7 +283,7 @@ proptest! {
     fn any_workout_renders(
         steps in prop::collection::vec((0u8..6, 0u16..400, any::<u8>()), 1..40),
     ) {
-        let mut log = Log::mount(FakeFlash::new(3, 1)).unwrap().0;
+        let mut log = Log::mount(FakeFlash::new(3, 1), ALLOW).unwrap().0;
         let id = log.start(start(Some(4))).unwrap();
         let (mut t, mut running, mut records) = (0u32, true, Vec::new());
         for (op, n, bpm) in steps {
@@ -337,8 +339,9 @@ fn unknown_channels_are_not_rendered() {
     };
     *f.raw(0, 0).unwrap() = Entry::Page { seq: 1, continuing: None }.encode();
     *f.raw(0, 1).unwrap() = Entry::Activity(header).encode();
-    *f.raw(0, 2).unwrap() = Entry::Samples { count: 4, bytes: [1; 13] }.encode();
-    let mut log = Log::mount(f).unwrap().0;
+    // Quad-word 2 is the mark's.
+    *f.raw(0, 3).unwrap() = Entry::Samples { count: 4, bytes: [1; 13] }.encode();
+    let mut log = Log::mount(f, ALLOW).unwrap().0;
     let s = log.find(1).unwrap();
     assert!(!s.readable());
     assert_eq!(s.duration, 4, "its seconds still count");

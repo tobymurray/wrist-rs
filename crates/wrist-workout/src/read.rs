@@ -93,7 +93,7 @@ pub(crate) enum Item {
     /// A page that is not in the ring where one should be: what came before it is cut off.
     Gap,
     /// A quad-word that is not an entry and not erased.
-    Bad,
+    Bad(Loc),
     /// An entry.
     Entry(Loc, Entry),
 }
@@ -145,7 +145,7 @@ pub(crate) fn walk_ring<F: Flash>(
                 Quad::Erased => None,
                 Quad::Entry(Entry::Page { .. } | Entry::Retire)
                 | Quad::Invalid
-                | Quad::Foreign { .. } => Some(Item::Bad),
+                | Quad::Foreign { .. } => Some(Item::Bad(Loc { page, quad })),
                 Quad::Entry(e) => Some(Item::Entry(Loc { page, quad }, e)),
             };
             if let Some(item) = item {
@@ -156,6 +156,34 @@ pub(crate) fn walk_ring<F: Flash>(
             quad = quad.saturating_add(1);
         }
     }
+}
+
+/// Activities not archived with their header on the page `k` places after the head (1 is the
+/// oldest): what taking that page would drop. None on a page that is not in the ring.
+pub(crate) fn unarchived_on<F: Flash>(f: &mut F, ring: &Ring, k: u16) -> u32 {
+    let Some(page) = ring.after_head(k) else { return 0 };
+    let mut count = 0u32;
+    // The mark's place of the last header seen; erased quad-words are not visited, so the
+    // next item being anywhere else means the mark's is erased.
+    let mut slot: Option<Loc> = None;
+    walk_ring(f, ring, Some(Loc { page, quad: FIRST_ENTRY }), |item| {
+        let at = match item {
+            Item::Page { .. } | Item::Gap => return ControlFlow::Break(()),
+            Item::Bad(at) | Item::Entry(at, _) => at,
+        };
+        if slot.take().is_some_and(|s| s != at) {
+            count = count.saturating_add(1);
+        }
+        if let Item::Entry(at, Entry::Activity(_)) = item {
+            // A header in the last entry has no room for a mark; this crate never puts one there.
+            slot = mark_slot(at);
+        }
+        ControlFlow::Continue(())
+    });
+    if slot.is_some() {
+        count = count.saturating_add(1);
+    }
+    count
 }
 
 /// How an activity ended.
@@ -202,6 +230,9 @@ pub struct Summary {
     pub ending: Ending,
     /// Whether it is being recorded now.
     pub recording: bool,
+    /// Whether it was marked archived ([`crate::Log::mark_archived`]): the ring drops it
+    /// without asking.
+    pub archived: bool,
 }
 
 impl Summary {
@@ -249,6 +280,13 @@ struct Decoder {
     clock: i64,
     quads: u32,
     damaged: u32,
+    archived: bool,
+}
+
+/// Where the archived mark of the activity whose header is at `at` goes: the next quad-word.
+pub(crate) fn mark_slot(at: Loc) -> Option<Loc> {
+    let quad = at.quad.checked_add(1).filter(|&q| q <= LAST_ENTRY)?;
+    Some(Loc { page: at.page, quad })
 }
 
 impl Decoder {
@@ -267,9 +305,17 @@ impl Decoder {
             hr_max: 0,
             laps: 0,
             clock: 0,
-            quads: 1,
+            // The header and its mark's quad-word.
+            quads: 2,
             damaged: 0,
+            archived: false,
         }
+    }
+
+    /// Whether the quad-word at `loc` is this activity's archived mark: anything there but
+    /// erased flash, torn or not, marks it.
+    fn is_mark(&self, loc: Loc) -> bool {
+        mark_slot(self.at) == Some(loc)
     }
 
     /// A marker's time, never before what came before it.
@@ -332,7 +378,7 @@ impl Decoder {
                 self.clock = self.clock.saturating_add(i64::from(delta));
                 emit(Event::ClockStep { elapsed: t, delta })?;
             }
-            Entry::Activity(_) | Entry::Page { .. } | Entry::Retire => {
+            Entry::Activity(_) | Entry::Page { .. } | Entry::Retire | Entry::Archived { .. } => {
                 self.damaged = self.damaged.saturating_add(1);
             }
         }
@@ -415,6 +461,7 @@ impl Decoder {
             damaged: self.damaged,
             ending,
             recording: false,
+            archived: self.archived,
         })
     }
 }
@@ -435,7 +482,11 @@ pub fn list<F: Flash>(f: &mut F, mut found: impl FnMut(&Summary)) {
                 open.take().map(|d| (d, Ending::Cut))
             }
             (Some(_), Item::Gap) => open.take().map(|d| (d, Ending::Cut)),
-            (Some(d), Item::Bad) => {
+            (Some(d), Item::Bad(at) | Item::Entry(at, _)) if d.is_mark(at) => {
+                d.archived = true;
+                None
+            }
+            (Some(d), Item::Bad(_)) => {
                 d.bad();
                 None
             }
@@ -495,7 +546,11 @@ pub fn events<F: Flash, E>(
                 Ok(Some(Ending::Cut))
             }
             (Some(_), Item::Page { .. }) => Ok(None),
-            (Some(d), Item::Bad) => {
+            (Some(d), Item::Bad(at) | Item::Entry(at, _)) if d.is_mark(at) => {
+                d.archived = true;
+                Ok(None)
+            }
+            (Some(d), Item::Bad(_)) => {
                 d.bad();
                 Ok(None)
             }

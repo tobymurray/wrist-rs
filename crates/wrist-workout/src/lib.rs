@@ -22,7 +22,11 @@
 //! - **Entries** (every quad-word between), each kind one of:
 //!   - an activity's header: its number, start (Unix seconds), FIT sport and sub-sport, its
 //!     [`Channels`], and the zone offset in quarter hours if known. Its kind is its format:
-//!     a later format takes another kind;
+//!     a later format takes another kind. The quad-word after it is left erased for its
+//!     archived mark;
+//!   - the archived mark, programmed once when the activity has been copied off the watch or
+//!     given up ([`Log::mark_archived`]). Anything there but erased flash marks it, so a mark
+//!     a reset tore reads as marked or, cut before it changed a bit, as not;
 //!   - samples: up to a quad-word's worth of one-second frames, the count in the kind. A
 //!     frame is the header's channels; heart rate alone is one byte, [`NO_READING`] for a
 //!     second without one. A channel added later widens the frame, and an activity with a
@@ -41,6 +45,13 @@
 //! The log's pages are written in turn. The page after the newest, the head, is the oldest;
 //! taking it drops every activity with entries there, never the one being recorded, which
 //! instead stops with [`Error::Full`] once it fills every page (a stop always fits).
+//!
+//! The ring is a buffer: activities are meant to be archived elsewhere and marked. Marked
+//! ones are dropped without asking. One not marked is kept under [`DropUnarchived::Refuse`]:
+//! the entry that would drop it fails with [`Error::Unarchived`], so a recording stops (its
+//! stop still fits) or does not start. Under [`DropUnarchived::Allow`] it is dropped and
+//! counted ([`Log::dropped_unarchived`]). [`Log::headroom`] says how far a recording can go
+//! before either, to warn before a start.
 //!
 //! # A reset
 //!
@@ -74,5 +85,5 @@ pub mod read;
 
 pub use flash::{Flash, Unreadable};
 pub use format::{Channels, Header, NO_READING};
-pub use log::{Durable, Error, Log, Start};
+pub use log::{DropUnarchived, Durable, Error, Log, Start};
 pub use read::{Ending, Event, Loc, Recovery, Summary};

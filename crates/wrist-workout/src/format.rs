@@ -46,6 +46,8 @@ const KIND_STOP: u8 = 0x23;
 const KIND_CLOSED: u8 = 0x24;
 const KIND_CLOCK: u8 = 0x25;
 const KIND_SYNC: u8 = 0x26;
+/// In the quad-word after its activity's header: the activity was archived.
+const KIND_ARCHIVED: u8 = 0x30;
 // Samples short of a full quad-word: the kind is the count of frames.
 const KIND_FULL: u8 = 0x80;
 /// A full quad-word of samples carries its first second's time modulo this, in its kind
@@ -157,6 +159,10 @@ pub enum Entry {
     /// The wall clock was stepped by `delta` seconds at `elapsed`; the activity's own seconds
     /// are not.
     Clock { elapsed: u32, delta: i32 },
+    /// In the quad-word after the header of activity `id`: it was archived (copied off the
+    /// watch, or given up), so the ring may drop it. Programmed once; that quad-word anything
+    /// but erased marks it, torn or not.
+    Archived { id: u32 },
 }
 
 /// What a quad-word read as.
@@ -253,6 +259,10 @@ impl Entry {
                 put_u32(&mut p, 4, u32::from_le_bytes(delta.to_le_bytes()));
                 KIND_CLOCK
             }
+            Self::Archived { id } => {
+                put_u32(&mut p, 0, id);
+                KIND_ARCHIVED
+            }
         };
         seal(kind, p)
     }
@@ -305,6 +315,7 @@ impl Quad {
                 elapsed: u32_at(&p, 0),
                 delta: i32::from_le_bytes(u32_at(&p, 4).to_le_bytes()),
             }),
+            KIND_ARCHIVED => Self::Entry(Entry::Archived { id: u32_at(&p, 0) }),
             _ => Self::Invalid,
         }
     }
@@ -314,7 +325,7 @@ impl Quad {
 mod tests {
     use super::*;
 
-    fn every_kind() -> [Entry; 13] {
+    fn every_kind() -> [Entry; 14] {
         let header = Header {
             id: 7,
             start_utc: 1_764_590_400,
@@ -337,6 +348,7 @@ mod tests {
             Entry::Marker { marker: Marker::Closed, elapsed: 3 },
             Entry::Clock { elapsed: 9, delta: -3600 },
             Entry::Clock { elapsed: 9, delta: i32::MIN },
+            Entry::Archived { id: 0xFFFF_FFFE },
         ]
     }
 
@@ -388,7 +400,7 @@ mod tests {
 
     #[test]
     fn a_kind_out_of_range_is_invalid() {
-        for kind in [0u8, 14, 0x1F, 0x27, 0x41, 0x51, 0x7F] {
+        for kind in [0u8, 14, 0x1F, 0x27, 0x2F, 0x31, 0x41, 0x51, 0x7F] {
             assert_eq!(Quad::decode(&seal(kind, [0; PAYLOAD])), Quad::Invalid, "{kind:#x}");
         }
         let mut p = [0; PAYLOAD];
