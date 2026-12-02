@@ -279,7 +279,9 @@ impl<S: AsyncSink> AsyncWriter<'_, S> {
         start(t: Timestamp, creator: &Device<'_>);
         device(device: &Device<'_>);
         session(t: Timestamp, sport: Sport, sub_sport: SubSport);
+        session_named(t: Timestamp, sport: Sport, sub_sport: SubSport, name: &str);
         pool_swim(t: Timestamp, pool: Pool);
+        pool_swim_named(t: Timestamp, pool: Pool, name: &str);
         record(record: &Record);
         record_with(record: &Record, extras: &[Extra<'_>]);
         lap(t: Timestamp);

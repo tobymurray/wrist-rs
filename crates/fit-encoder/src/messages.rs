@@ -1058,6 +1058,7 @@ pub(crate) struct Lap {
     summary: Summary,
     totals: Totals,
     first_length_index: Option<u16>,
+    trigger: u8,
 }
 
 impl Lap {
@@ -1075,7 +1076,15 @@ impl Lap {
             summary: Summary::NONE,
             totals: Totals::NONE,
             first_length_index: None,
+            trigger: lap_trigger::MANUAL,
         }
+    }
+
+    /// What ended it, a [`lap_trigger`] value; [`lap_trigger::MANUAL`] unless given.
+    #[must_use]
+    pub const fn trigger(mut self, trigger: u8) -> Self {
+        self.trigger = trigger;
+        self
     }
 
     /// The index of its first length, in a pool swim.
@@ -1123,6 +1132,7 @@ impl Message for Lap {
             field(16, 1, base::UINT8), // max_heart_rate
             field(25, 1, base::ENUM),  // sport
             field(39, 1, base::ENUM),  // sub_sport
+            field(24, 1, base::ENUM),  // lap_trigger
         ],
         3,
         4,
@@ -1168,6 +1178,7 @@ impl Message for Lap {
         out.opt_u8(summary.max_heart_rate);
         out.opt_u8(summary.sport.map(Sport::get));
         out.opt_u8(summary.sub_sport.map(SubSport::get));
+        out.u8(self.trigger);
         self.totals.encode(out);
         out.opt_u16(self.first_length_index);
     }
@@ -1182,6 +1193,7 @@ pub(crate) struct Session {
     first_lap_index: u16,
     num_laps: u16,
     pool: Option<Pool>,
+    trigger: u8,
 }
 
 impl Session {
@@ -1202,7 +1214,15 @@ impl Session {
             first_lap_index: 0,
             num_laps: 1,
             pool: None,
+            trigger: trigger::ACTIVITY_END,
         }
+    }
+
+    /// What ended it, one of [`trigger`]'s; the activity's end until said otherwise.
+    #[must_use]
+    pub const fn trigger(mut self, trigger: u8) -> Self {
+        self.trigger = trigger;
+        self
     }
 
     /// The pool it swam in.
@@ -1288,6 +1308,7 @@ impl Message for Session {
         [
             field(44, 2, base::UINT16), // pool_length, scale 100
             field(46, 1, base::ENUM),   // pool_length_unit
+            field(28, 1, base::ENUM),   // trigger
         ]
     );
 
@@ -1313,6 +1334,51 @@ impl Message for Session {
         self.totals.encode(out);
         out.opt_u16(self.pool.map(|p| p.centimetres));
         out.opt_u8(self.pool.map(|p| p.unit));
+        out.u8(self.trigger);
+    }
+}
+
+/// `lap_trigger` values: what ended a lap.
+pub(crate) mod lap_trigger {
+    pub const MANUAL: u8 = 0;
+    pub const SESSION_END: u8 = 7;
+}
+
+/// `session_trigger` values: what ended a session.
+pub(crate) mod trigger {
+    pub const ACTIVITY_END: u8 = 0;
+    pub const MANUAL: u8 = 1;
+    pub const AUTO_MULTI_SPORT: u8 = 2;
+}
+
+/// The longest sport name, in UTF-8 bytes; one more byte holds its terminating NUL.
+pub const SPORT_NAME_MAX: usize = 23;
+
+/// A `sport` message: the sport of the session it starts, and the name of its profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SportMsg<'a> {
+    pub sport: Sport,
+    pub sub_sport: SubSport,
+    pub name: &'a str,
+}
+
+impl Message for SportMsg<'_> {
+    const GLOBAL: u16 = 12;
+    #[allow(clippy::cast_possible_truncation, reason = "a short name")]
+    const FIELDS: &'static [FieldDef] = &[
+        field(0, 1, base::ENUM),                          // sport
+        field(1, 1, base::ENUM),                          // sub_sport
+        field(3, SPORT_NAME_MAX as u8 + 1, base::STRING), // name
+    ];
+
+    fn timestamp(&self) -> Option<Timestamp> {
+        None
+    }
+
+    fn encode(&self, out: &mut dyn FieldOut, _: u16) {
+        out.u8(self.sport.get());
+        out.u8(self.sub_sport.get());
+        out.str(self.name);
     }
 }
 
@@ -1616,13 +1682,28 @@ pub(crate) struct Activity {
     total_timer_ms: u32,
     num_sessions: u16,
     utc_offset: Option<i32>,
+    auto_multisport: bool,
 }
 
 impl Activity {
     /// An activity ending at `timestamp` whose timer ran `total_timer_ms`, of one session.
     #[must_use]
     pub const fn new(timestamp: Timestamp, total_timer_ms: u32) -> Self {
-        Self { timestamp, total_timer_ms, num_sessions: 1, utc_offset: None }
+        Self {
+            timestamp,
+            total_timer_ms,
+            num_sessions: 1,
+            utc_offset: None,
+            auto_multisport: false,
+        }
+    }
+
+    /// Whether a multisport profile moved it from one session to the next, rather than its
+    /// user.
+    #[must_use]
+    pub const fn auto_multisport(mut self, auto: bool) -> Self {
+        self.auto_multisport = auto;
+        self
     }
 
     /// How many sessions it has.
@@ -1665,10 +1746,11 @@ impl Message for Activity {
 
     fn encode(&self, out: &mut dyn FieldOut, _: u16) {
         const MANUAL: u8 = 0;
+        const AUTO_MULTI_SPORT: u8 = 1;
         out.u32(self.timestamp.fit());
         out.u32(self.total_timer_ms);
         out.u16(self.num_sessions);
-        out.u8(MANUAL);
+        out.u8(if self.auto_multisport { AUTO_MULTI_SPORT } else { MANUAL });
         out.u8(event::ACTIVITY);
         out.u8(event::STOP);
         out.opt_u32(self.local_timestamp());
@@ -1873,12 +1955,15 @@ mod tests {
                 0x00, 0x06, 0x05, 0x04, 0x00, 120, 150, 1, 1
             ]
         );
-        assert_eq!(out[24..87], NO_TOTALS);
-        assert_eq!(out[87..], [0xFF, 0xFF]);
+        assert_eq!(out[24], lap_trigger::MANUAL);
+        assert_eq!(out[25..88], NO_TOTALS);
+        assert_eq!(out[88..], [0xFF, 0xFF]);
+        let ended = bytes(&lap.trigger(lap_trigger::SESSION_END), 0x0102);
+        assert_eq!(ended[24], 7);
         let bare = bytes(&Lap::new(T, T2, 0, 0), 0);
         assert_eq!(bare.get(20..24), Some(&[0xFF; 4][..]));
         let full = bytes(&lap.totals(totals()).first_length(0x1E1F), 0x0102);
-        assert_eq!((&full[24..87], &full[87..]), (&TOTALS[..], &[0x1F, 0x1E][..]));
+        assert_eq!((&full[25..88], &full[88..]), (&TOTALS[..], &[0x1F, 0x1E][..]));
         assert_eq!(lap.timestamp(), Some(T2));
     }
 
@@ -1897,12 +1982,13 @@ mod tests {
             ]
         );
         assert_eq!(out[28..91], NO_TOTALS);
-        assert_eq!(out[91..], [0xFF, 0xFF, 0xFF]);
+        assert_eq!(out[91..], [0xFF, 0xFF, 0xFF, trigger::ACTIVITY_END]);
         let bare = bytes(&Session::new(T, T2, 0, 0), 0);
         assert_eq!(bare.get(12..14), Some(&[0xFF; 2][..]));
         assert_eq!(bare.get(22..28), Some(&[0xFF, 0xFF, 0, 0, 1, 0][..]));
-        let full = bytes(&session.totals(totals()).pool(Pool::yards(25.0)), 5);
-        assert_eq!((&full[28..91], &full[91..]), (&TOTALS[..], &[0xEE, 0x08, 1][..]));
+        let full = session.totals(totals()).pool(Pool::yards(25.0)).trigger(trigger::MANUAL);
+        let full = bytes(&full, 5);
+        assert_eq!((&full[28..91], &full[91..]), (&TOTALS[..], &[0xEE, 0x08, 1, 1][..]));
         assert_eq!(session.timestamp(), Some(T2));
     }
 
@@ -1917,9 +2003,25 @@ mod tests {
             ]
         );
         let none = bytes(&Activity::new(T2, 0), 0);
-        assert_eq!(none.get(8..10), Some(&[1, 0][..]));
+        assert_eq!(none.get(8..11), Some(&[1, 0, 0][..]), "one session, manual");
+        let auto = bytes(&Activity::new(T2, 0).auto_multisport(true), 0);
+        assert_eq!(auto.get(10), Some(&1), "auto_multi_sport");
         assert_eq!(none.get(13..), Some(&[0xFF; 4][..]));
         assert_eq!(a.timestamp(), Some(T2));
+    }
+
+    #[test]
+    fn sports() {
+        let named = SportMsg { sport: Sport::new(5), sub_sport: SubSport::new(18), name: "Swim" };
+        let mut want = [0u8; 26];
+        want[..6].copy_from_slice(&[5, 18, b'S', b'w', b'i', b'm']);
+        assert_eq!(bytes(&named, 0), want);
+        let unnamed = bytes(&SportMsg { name: "", ..named }, 0);
+        assert_eq!(unnamed, [&[5, 18][..], &[0; 24]].concat(), "a string's none");
+        let long = "a name of twenty-four by";
+        assert_eq!(long.len(), SPORT_NAME_MAX + 1);
+        assert_eq!(refused(&SportMsg { name: long, ..named }, 0), Some(FieldError::StringTooLong));
+        assert_eq!(named.timestamp(), None);
     }
 
     #[test]

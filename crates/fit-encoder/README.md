@@ -38,7 +38,8 @@ let legs: [(Sport, SubSport, &[u8]); 3] = [
     (Sport::TRANSITION, SubSport::SWIM_TO_BIKE_TRANSITION, &[142]),
     (Sport::RUNNING, SubSport::STREET, &[150, 155]),
 ];
-let options = Options::new().compressed_timestamps(true).utc_offset(-5 * 3600);
+let options =
+    Options::new().compressed_timestamps(true).utc_offset(-5 * 3600).auto_multisport(true);
 
 let mut buf = [0u8; 2048];
 let file = write(SliceSink::new(&mut buf), options, |w| triathlon(w, start, &legs)).unwrap();
@@ -162,7 +163,7 @@ sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, 
 ## What it writes
 
 - Messages: `file_id`, `device_info` (the creator and any sensors), `event` (timer start, stop
-  and stop-all), `record`, `length`, `set`, `hrv`, `lap`, `session` and `activity`;
+  and stop-all), `sport`, `record`, `length`, `set`, `hrv`, `lap`, `session` and `activity`;
   `developer_data_id` and `field_description` for developer fields; and any other message,
   given raw.
 - Records with any of position, altitude, heart rate, cadence, distance, speed, power and
@@ -279,10 +280,10 @@ Each is below with the alternative and the reason, so you can tell whether yours
 - **The end's bytes are kept from the start.** Every call before the end leaves room for the
   largest end: the rest it closes, the beat intervals waiting, the stop event, the largest lap
   and session with every developer field the file may hold, and the activity. A new session
-  also leaves room for the rest, lap and session it ends, and a call that writes several
-  messages is refused whole unless all of them fit. Near FIT's 4 GiB limit records are refused
-  (`Error::TooLarge`) a few hundred bytes early rather than leaving a file that can never be
-  finished.
+  also leaves room for the rest, lap and session it ends and its own sport, and a call that
+  writes several messages is refused whole unless all of them fit. Near FIT's 4 GiB limit
+  records are refused (`Error::TooLarge`) a few hundred bytes early rather than leaving a file
+  that can never be finished.
 - **Developer fields are declared before they are used, and written as they are declared.**
   `Writer::developer` writes the `developer_data_id` and `Writer::declare` the
   `field_description` there and then, so both come before any value, as the protocol requires
@@ -313,11 +314,11 @@ Each is below with the alternative and the reason, so you can tell whether yours
   `core_temperature` or `power`, write that field rather than a developer field standing in
   for it; `native_field` only hints, and Garmin Connect ignores it.
 - **Raw messages may not touch what the encoder derives.** `Writer::raw_message` refuses
-  (`Error::Reserved`) `file_id`, `device_info`, `record`, `length`, `set`, `hrv`, `lap`,
-  `session`, `activity`, `developer_data_id` and `field_description`, which the encoder writes
-  and counts, and an `event` for the timer, a session, a lap or the activity, or with no
-  `event` at all, since those set the timer that every summary counts. A raw record field may
-  not be one `Record` sets, the `timestamp`, or another form of one
+  (`Error::Reserved`) `file_id`, `device_info`, `sport`, `record`, `length`, `set`, `hrv`,
+  `lap`, `session`, `activity`, `developer_data_id` and `field_description`, which the encoder
+  writes and counts, and an `event` for the timer, a session, a lap or the activity, or with
+  no `event` at all, since those set the timer that every summary counts. A raw record field
+  may not be one `Record` sets, the `timestamp`, or another form of one
   (`compressed_speed_distance`, `enhanced_speed`, `enhanced_altitude`). Anything else goes,
   unchecked against the profile: a raw field's meaning is the caller's.
 - **A raw message's time is the activity's.** A raw `timestamp` must be a `uint32` no earlier
@@ -329,6 +330,20 @@ Each is below with the alternative and the reason, so you can tell whether yours
   `UNITS_MAX`, the sizes Connect IQ guarantees. A message carries up to `RAW_FIELDS_MAX` raw
   fields. Past them a call is refused (`Error::TooMany`); FIT allows far more, but the encoder
   holds its state without allocating.
+- **Each session starts with a `sport` message**, its sport and sub-sport and, from
+  a `_named` call, its profile's name, as Garmin's watches since the fenix 3 write it.
+  A reader going through the file in order then knows a leg's sport before its records rather
+  than at its session, which comes at its end. It is always written; there is no option to
+  leave it out.
+- **A multisport activity says how its legs began.** `Options::auto_multisport` sets the
+  activity's `type` to `auto_multi_sport` and each session that a later one ended to the
+  `trigger` `auto_multi_sport`, as a watch's triathlon mode writes them; without it both are
+  `manual`, as when the user starts each leg. The last session's trigger is the activity's
+  end either way. The option is the file's, not each session's: a watch ending one leg of an
+  automatic activity by hand is too rare to need a call of its own.
+- **A session's last lap says the session ended it.** Its `lap_trigger` is `session_end`, as
+  multisport watches write each leg's last lap; a lap from `lap` or a rest is `manual`. Garmin's
+  pool swims often call their last lap `manual` too; here it follows the rule.
 - **Finishing hands the file back on failure.** `OnePass::finish` returns the file inside its
   error, as `BufWriter::into_inner` does, so an activity not yet ended can be ended and
   finished again. Dropping an unfinished file leaves its header claiming no messages, so

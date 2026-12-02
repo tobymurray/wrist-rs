@@ -5,8 +5,9 @@ use super::{check, next_index, Error, Extras, Planned, Writer};
 use crate::developer::RecordField;
 use crate::developer::{Extra, KindId, DEVELOPER_FIELDS_MAX, SUMMARY_BYTES_MAX};
 use crate::messages::{
-    Activity, Altitude, Device, Distance, Event, FieldDef, FileId, Hrv, Lap, Length, LengthMsg,
-    Message, Pool, Record, Session, Set, SetMsg, Span, Totals, HRV_BEATS,
+    lap_trigger, trigger, Activity, Altitude, Device, Distance, Event, FieldDef, FileId, Hrv, Lap,
+    Length, LengthMsg, Message, Pool, Record, Session, Set, SetMsg, Span, SportMsg, Totals,
+    HRV_BEATS,
 };
 use crate::types::{FileType, Position, Sport, SubSport, SwimStroke, Timestamp};
 #[allow(unused_imports, reason = "for the docs")]
@@ -14,14 +15,17 @@ use crate::{raw::RawField, raw::RAW_FIELDS_MAX};
 
 /// The most bytes the end writes: what ending a session writes, any beat intervals waiting, a
 /// stop event and the activity.
-const END: u32 = SWITCH
+const END: u32 = CLOSE
     .saturating_add(most(Hrv::FIELDS))
     .saturating_add(most(Event::FIELDS))
     .saturating_add(most(Activity::FIELDS));
 
+/// The most bytes a session ending another writes: what ends that one, and its own sport.
+const SWITCH: u32 = CLOSE.saturating_add(most(SportMsg::FIELDS));
+
 /// The most bytes ending a session writes: what ends its rest, its last lap and itself, and
 /// their developer fields.
-const SWITCH: u32 = REST
+const CLOSE: u32 = REST
     .saturating_add(most(Lap::FIELDS))
     .saturating_add(most(Session::FIELDS))
     .saturating_add(DEV);
@@ -627,7 +631,24 @@ impl Writer<'_> {
         sport: Sport,
         sub_sport: SubSport,
     ) -> Result<(), Error> {
-        self.open_session(t, sport, sub_sport, None)
+        self.open_session(t, SportMsg { sport, sub_sport, name: "" }, None)
+    }
+
+    /// [`Writer::session`], with the name of the sport's profile on the device, such as "Open
+    /// Water", up to [`SPORT_NAME_MAX`](crate::SPORT_NAME_MAX) bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfRange`] for `lap_swimming` or a name holding a NUL,
+    /// [`Error::StringTooLong`] for a name too long; see [`Error`].
+    pub fn session_named(
+        &mut self,
+        t: Timestamp,
+        sport: Sport,
+        sub_sport: SubSport,
+        name: &str,
+    ) -> Result<(), Error> {
+        self.open_session(t, SportMsg { sport, sub_sport, name }, None)
     }
 
     /// Starts a pool swim at `t` in `pool`, as [`Writer::session`] starts any other: its
@@ -637,32 +658,45 @@ impl Writer<'_> {
     ///
     /// [`Error::OutOfRange`] for a pool of no length; see [`Error`].
     pub fn pool_swim(&mut self, t: Timestamp, pool: Pool) -> Result<(), Error> {
+        self.pool_swim_named(t, pool, "")
+    }
+
+    /// [`Writer::pool_swim`], with the name of the swim's profile on the device, such as
+    /// "Pool Swim", up to [`SPORT_NAME_MAX`](crate::SPORT_NAME_MAX) bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfRange`] for a pool of no length or a name holding a NUL,
+    /// [`Error::StringTooLong`] for a name too long; see [`Error`].
+    pub fn pool_swim_named(&mut self, t: Timestamp, pool: Pool, name: &str) -> Result<(), Error> {
         if pool.centimetres == 0 || pool.centimetres == u16::MAX {
             return Err(Error::OutOfRange);
         }
-        self.open_session(t, Sport::SWIMMING, SubSport::LAP_SWIMMING, Some(pool))
+        let swim = SportMsg { sport: Sport::SWIMMING, sub_sport: SubSport::LAP_SWIMMING, name };
+        self.open_session(t, swim, Some(pool))
     }
 
+    /// Starts a session at `t`, with its `sport` message, ending the one before it.
     fn open_session(
         &mut self,
         t: Timestamp,
-        sport: Sport,
-        sub_sport: SubSport,
+        sport: SportMsg<'_>,
         pool: Option<Pool>,
     ) -> Result<(), Error> {
         self.st.act.started(t)?;
-        if sport.get() == u8::MAX || sub_sport.get() == u8::MAX {
-            return Err(Error::OutOfRange);
-        }
-        if pool.is_none() && sub_sport == SubSport::LAP_SWIMMING {
+        if pool.is_none() && sport.sub_sport == SubSport::LAP_SWIMMING {
             return Err(Error::OutOfRange);
         }
         let first = self.st.act.session.is_none();
         let closed = u16::from(!first);
         let (laps, sessions) = (self.st.laps, self.st.sessions);
         self.endable(t, laps.saturating_add(closed), sessions.saturating_add(closed))?;
+        let cost = self.cost(&sport)?;
         if first {
-            self.raw_event(Event::timer_start(t))?;
+            let start = Event::timer_start(t);
+            let event = self.cost(&start)?;
+            self.room(event.size().saturating_add(cost.after(&event)))?;
+            self.raw_event(start)?;
             let act = &mut self.st.act;
             (act.since, act.running) = (t, true);
         } else {
@@ -670,8 +704,15 @@ impl Writer<'_> {
             if let Some(piece) = self.rest_piece(t)? {
                 self.put_piece(t, piece)?;
             }
-            self.close_session(t)?;
+            let trigger = if self.st.options.auto_multisport {
+                trigger::AUTO_MULTI_SPORT
+            } else {
+                trigger::MANUAL
+            };
+            self.close_session(t, trigger)?;
         }
+        self.fixed(&sport, 0)?;
+        let SportMsg { sport, sub_sport, .. } = sport;
         let (timer, distance) = (self.st.act.timer_at(t), self.st.act.distance);
         self.st.act.session = Some(OpenSession {
             span: Open::new(t, timer, distance),
@@ -1113,7 +1154,7 @@ impl Writer<'_> {
         }
         self.write_beats()?;
         self.raw_event(Event::timer_stop_all(t))?;
-        self.close_session(t)?;
+        self.close_session(t, trigger::ACTIVITY_END)?;
         self.raw_activity(&activity)?;
         let act = &mut self.st.act;
         (act.timer, act.since, act.running, act.now, act.phase) =
@@ -1122,10 +1163,10 @@ impl Writer<'_> {
     }
 
     /// The open session's last lap and the session itself as they would end at `t`.
-    fn closing(&self, t: Timestamp) -> Option<(Lap, Session)> {
+    fn closing(&self, t: Timestamp, trigger: u8) -> Option<(Lap, Session)> {
         let s = self.st.act.session?;
         let timer = self.st.act.timer_at(t);
-        let lap = lap_message(&s.lap, t, timer, &s);
+        let lap = lap_message(&s.lap, t, timer, &s).trigger(lap_trigger::SESSION_END);
         let elapsed = t.fit().saturating_sub(s.span.start.fit());
         let laps = self.st.laps.saturating_add(1).saturating_sub(s.first_lap);
         let running = timer.saturating_sub(s.span.timer);
@@ -1136,7 +1177,8 @@ impl Writer<'_> {
         let mut session = Session::new(s.span.start, t, ms(elapsed), ms(running))
             .sport(s.sport, s.sub_sport)
             .laps(s.first_lap, laps)
-            .totals(totals);
+            .totals(totals)
+            .trigger(trigger);
         if let Some(pool) = s.pool {
             session = session.pool(pool);
         }
@@ -1149,7 +1191,9 @@ impl Writer<'_> {
     /// The activity message as it would end at `t`.
     fn activity(&self, t: Timestamp) -> Activity {
         let timer = ms(self.st.act.timer_at(t));
-        let activity = Activity::new(t, timer).sessions(self.st.sessions.saturating_add(1));
+        let activity = Activity::new(t, timer)
+            .sessions(self.st.sessions.saturating_add(1))
+            .auto_multisport(self.st.options.auto_multisport);
         match self.st.options.utc_offset {
             Some(offset) => activity.utc_offset(offset),
             None => activity,
@@ -1162,16 +1206,16 @@ impl Writer<'_> {
         next_index(laps)?;
         next_index(sessions)?;
         check(&self.activity(t))?;
-        if let Some((lap, session)) = self.closing(t) {
+        if let Some((lap, session)) = self.closing(t, trigger::ACTIVITY_END) {
             check(&lap)?;
             check(&session)?;
         }
         Ok(())
     }
 
-    /// Ends the open session, if any, at `t`.
-    fn close_session(&mut self, t: Timestamp) -> Result<(), Error> {
-        let Some((lap, session)) = self.closing(t) else { return Ok(()) };
+    /// Ends the open session, if any, at `t`, by `trigger`.
+    fn close_session(&mut self, t: Timestamp, trigger: u8) -> Result<(), Error> {
+        let Some((lap, session)) = self.closing(t, trigger) else { return Ok(()) };
         check(&lap)?;
         check(&session)?;
         self.raw_lap(&lap)?;

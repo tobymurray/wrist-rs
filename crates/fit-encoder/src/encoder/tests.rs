@@ -158,8 +158,8 @@ fn global_numbers_and_local_types() {
             (0x45, 23, 2),
             (0x46, 21, 3),
             (0x40, 20, 2),
-            (0x47, 19, 7),
-            (0x48, 18, 9),
+            (0x47, 19, 8),
+            (0x48, 18, 10),
             (0x49, 34, 6)
         ]
     );
@@ -315,19 +315,19 @@ fn message_indexes_count_up() {
         w.raw_session(&Session::new(T, T, 0, 0))
     });
     let data = data(&out);
-    // With no sport, heart rate or totals, a lap has 7 fields and a session 9.
-    let (lap_def, session_def) = (6 + 3 * 7, 6 + 3 * 9);
+    // With no sport, heart rate or totals, a lap has 8 fields and a session 10.
+    let (lap_def, session_def) = (6 + 3 * 8, 6 + 3 * 10);
     let index = |at: usize| u16::from_le_bytes([data[at + 1], data[at + 2]]);
     let lap1 = lap_def;
-    let lap2 = lap1 + 21;
-    let session1 = lap2 + 21 + session_def;
-    let lap3 = session1 + 25;
-    let session2 = lap3 + 21;
+    let lap2 = lap1 + 22;
+    let session1 = lap2 + 22 + session_def;
+    let lap3 = session1 + 26;
+    let session2 = lap3 + 22;
     assert_eq!(
         [index(lap1), index(lap2), index(session1), index(lap3), index(session2)],
         [0, 1, 0, 2, 1]
     );
-    assert_eq!(session2 + 25, data.len());
+    assert_eq!(session2 + 26, data.len());
 }
 
 #[test]
@@ -422,8 +422,8 @@ fn values_that_mean_none_write_nothing() {
         assert_eq!(w.raw_lap(&lap), Err(Error::OutOfRange));
         w.raw_lap(&Lap::new(T, T, 0, 0))
     });
-    assert_eq!(definitions(&out), [(0x44, 19, 7)]);
-    let index = u16::from_le_bytes([out[14 + 27 + 1], out[14 + 27 + 2]]);
+    assert_eq!(definitions(&out), [(0x44, 19, 8)]);
+    let index = u16::from_le_bytes([out[14 + 30 + 1], out[14 + 30 + 2]]);
     assert_eq!(index, 0, "a refused lap takes no index");
 }
 

@@ -863,8 +863,7 @@ fn developer_fields_by_name() {
 /// A ride with messages and record fields the crate does not model, given raw.
 fn with_raw_fields(w: &mut Writer<'_>) -> Result<(), fit_encoder::Error> {
     w.start(at(0), &creator())?;
-    w.raw_message(12, &[RawField::enumeration(0, 2), RawField::string(3, "Gravel", 16)])?;
-    w.session(at(0), Sport::CYCLING, SubSport::ROAD)?;
+    w.session_named(at(0), Sport::CYCLING, SubSport::ROAD, "Gravel")?;
     for s in 0..4 {
         let breaths = RawField::number(108, 1850u16 + u16::try_from(s).unwrap());
         w.record_with(&Record::new(at(s)).heart_rate(hr(s)), &[breaths.into()])?;
@@ -1859,9 +1858,13 @@ proptest! {
     /// fields and messages writes the same bytes in every driver, sync and async, and both
     /// decoders read back what was given.
     #[test]
-    fn any_mixed_activity_decodes_as_given(acts in prop::collection::vec(mixed(), 0..120)) {
+    fn any_mixed_activity_decodes_as_given(
+        auto in any::<bool>(),
+        acts in prop::collection::vec(mixed(), 0..120),
+    ) {
         let (steps, want) = mixed_activity(&acts);
-        let bytes = encode(Options::new().compressed_timestamps(true), &steps);
+        let options = Options::new().compressed_timestamps(true).auto_multisport(auto);
+        let bytes = encode(options, &steps);
         prop_assert!(fitparser::from_bytes(&bytes).is_ok());
         let records = messages(&bytes, 20);
         let beats: Vec<u16> = messages(&bytes, 78)
@@ -1882,4 +1885,110 @@ proptest! {
         };
         prop_assert_eq!(got, want);
     }
+}
+
+/// A triathlon of named legs, its transitions unnamed.
+fn triathlon(w: &mut Writer<'_>) -> Result<(), fit_encoder::Error> {
+    let legs = [
+        (Sport::SWIMMING, SubSport::OPEN_WATER, "Open Water"),
+        (Sport::TRANSITION, SubSport::SWIM_TO_BIKE_TRANSITION, ""),
+        (Sport::CYCLING, SubSport::ROAD, "Bike"),
+        (Sport::TRANSITION, SubSport::BIKE_TO_RUN_TRANSITION, ""),
+        (Sport::RUNNING, SubSport::STREET, "Run"),
+    ];
+    w.start(at(0), &creator())?;
+    for (t, (sport, sub_sport, name)) in (0..).step_by(10).zip(legs) {
+        w.session_named(at(t), sport, sub_sport, name)?;
+        w.record(&Record::new(at(t + 1)).heart_rate(hr(t)))?;
+    }
+    w.end(at(50))
+}
+
+#[test]
+fn a_multisport_activity_names_its_legs_and_how_they_began() {
+    for auto in [true, false] {
+        let options = Options::new().auto_multisport(auto);
+        let bytes = fit_encoder::write(VecSink::default(), options, triathlon).unwrap().0;
+        assert_eq!(fit_encoder::to_vec(options, triathlon).unwrap(), bytes);
+
+        let fit = rustyfit::Decoder::new().decode(&bytes[..]).unwrap().unwrap();
+        // Each sport comes as its session starts: after the timer starts, then after the
+        // session before it.
+        let order: Vec<u16> =
+            fit.messages.iter().map(|m| m.num.0).filter(|n| [12, 18, 21].contains(n)).collect();
+        assert_eq!(order, [21, 12, 18, 12, 18, 12, 18, 12, 18, 12, 21, 18]);
+        let rs = |n: u16| fit.messages.iter().filter(move |m| m.num.0 == n);
+        let sports: Vec<_> =
+            rs(12).map(mesgdef::Sport::from).map(|s| (s.sport.0, s.sub_sport.0, s.name)).collect();
+        let sessions: Vec<_> = rs(18)
+            .map(mesgdef::Session::from)
+            .map(|s| (s.sport.0, s.sub_sport.0, s.trigger.0))
+            .collect();
+        let legged = if auto { 2 } else { 1 };
+        assert_eq!(
+            sessions,
+            [(5, 18, legged), (3, 34, legged), (2, 7, legged), (3, 32, legged), (1, 2, 0)],
+            "auto: {auto}"
+        );
+        let names: Vec<&str> = sports.iter().map(|s| &*s.2).collect();
+        assert_eq!(names, ["Open Water", "", "Bike", "", "Run"]);
+        assert!(sports.iter().zip(&sessions).all(|(a, b)| (a.0, a.1) == (b.0, b.1)));
+        let activity = mesgdef::Activity::from(rs(34).next().unwrap());
+        assert_eq!((activity.num_sessions, activity.r#type.0), (5, u8::from(auto)));
+
+        let recs = fitparser::from_bytes(&bytes).unwrap();
+        let triggers: Vec<String> =
+            of_kind(&recs, "session").iter().map(|s| text(&s["trigger"])).collect();
+        let legged = if auto { "auto_multi_sport" } else { "manual" };
+        assert_eq!(triggers, [legged, legged, legged, legged, "activity_end"]);
+        let sports: Vec<(String, Option<String>)> = of_kind(&recs, "sport")
+            .iter()
+            .map(|s| (text(&s["sport"]), s.get("name").map(text)))
+            .collect();
+        assert_eq!(sports[0], ("swimming".to_owned(), Some("Open Water".to_owned())));
+        assert_eq!(sports[1], ("transition".to_owned(), None));
+        let kind = text(&of_kind(&recs, "activity")[0]["type"]);
+        assert_eq!(kind, if auto { "auto_multi_sport" } else { "manual" });
+    }
+}
+
+#[test]
+fn a_pool_swim_names_its_profile() {
+    let swim = |w: &mut Writer<'_>| -> Result<(), fit_encoder::Error> {
+        w.start(at(0), &creator())?;
+        w.pool_swim_named(at(0), Pool::meters(25.0), "Pool Swim")?;
+        for n in 1..=4 {
+            w.length(at(n * 30), &Length::swum(SwimStroke::FREESTYLE, 20))?;
+        }
+        w.end(at(130))
+    };
+    let bytes = fit_encoder::to_vec(Options::new(), swim).unwrap();
+    let fit = rustyfit::Decoder::new().decode(&bytes[..]).unwrap().unwrap();
+    let rs = |n: u16| fit.messages.iter().filter(move |m| m.num.0 == n);
+    let sports: Vec<_> = rs(12)
+        .map(mesgdef::Sport::from)
+        .map(|s| (s.sport.0, s.sub_sport.0, s.name.to_string()))
+        .collect();
+    assert_eq!(sports, [(5, 17, "Pool Swim".to_owned())]);
+}
+
+#[test]
+fn laps_say_what_ended_them() {
+    let steps = [
+        Step::Start(at(0)),
+        Step::Session(at(0), Sport::RUNNING, SubSport::STREET),
+        Step::Record(Record::new(at(1)).heart_rate(100)),
+        Step::Lap(at(10)),
+        Step::Session(at(20), Sport::CYCLING, SubSport::ROAD),
+        Step::Record(Record::new(at(21)).heart_rate(100)),
+        Step::End(at(30)),
+    ];
+    let bytes = encode(Options::new(), &steps);
+    let recs = fitparser::from_bytes(&bytes).unwrap();
+    let triggers: Vec<String> =
+        of_kind(&recs, "lap").iter().map(|l| text(&l["lap_trigger"])).collect();
+    assert_eq!(triggers, ["manual", "session_end", "session_end"]);
+    let laps = messages(&bytes, 19);
+    let triggers: Vec<u8> = laps.iter().map(|m| mesgdef::Lap::from(m).lap_trigger.0).collect();
+    assert_eq!(triggers, [0, 7, 7]);
 }

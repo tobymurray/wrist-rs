@@ -199,10 +199,10 @@ fn render_raw<'b>(f: &RawField<'_>, buf: &'b mut [u8; MAX_FIELD]) -> Result<&'b 
 /// The `timestamp` field number.
 const TIMESTAMP: u8 = 253;
 
-/// Global messages the encoder writes itself: `file_id`, `session`, `lap`, `record`,
+/// Global messages the encoder writes itself: `file_id`, `sport`, `session`, `lap`, `record`,
 /// `device_info`, `activity`, `hrv`, `length`, `field_description`, `developer_data_id` and
 /// `set`; and 0xFFFF, which is no message.
-const RESERVED: [u16; 12] = [0, 18, 19, 20, 23, 34, 78, 101, 206, 207, 225, u16::MAX];
+const RESERVED: [u16; 13] = [0, 12, 18, 19, 20, 23, 34, 78, 101, 206, 207, 225, u16::MAX];
 /// `event` messages for the timer, sessions, laps and the activity, which the encoder writes.
 const EVENT: u16 = 21;
 const RESERVED_EVENTS: [u8; 4] = [0, 8, 9, 26];
@@ -411,7 +411,7 @@ impl Writer<'_> {
     /// its layout: the explicit way to add what the encoder does not write.
     ///
     /// It may not be one the encoder writes itself or derives from what it writes: `file_id`,
-    /// `device_info`, `record`, `length`, `set`, `hrv`, `lap`, `session`, `activity`,
+    /// `device_info`, `sport`, `record`, `length`, `set`, `hrv`, `lap`, `session`, `activity`,
     /// `developer_data_id`, `field_description`, or an `event` for the timer, a session, a lap
     /// or the activity, or one with no `event`. Extra record fields go with
     /// [`Writer::record_with`]. A `timestamp` (253) must be a `uint32` no earlier than the last

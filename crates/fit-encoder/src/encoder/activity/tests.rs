@@ -352,9 +352,9 @@ fn lengths_rests_and_sets_leave_room_for_the_end() {
         // Its layout defined already.
         at_the_limit(w, 28, |w| w.length(at(60), &free));
         // The lap of lengths before it, with its definition.
-        at_the_limit(w, 112, |w| w.rest(at(60)));
+        at_the_limit(w, 116, |w| w.rest(at(60)));
         // An idle length with its definition, and its lap.
-        at_the_limit(w, 52 + 90, |w| w.end_rest(at(90)));
+        at_the_limit(w, 52 + 94, |w| w.end_rest(at(90)));
         w.end(at(90)).unwrap();
     });
     run(|w| {
@@ -508,8 +508,8 @@ fn the_largest_end(w: &mut Writer<'_>) {
 
 #[test]
 fn the_largest_end_takes_exactly_the_bytes_kept_for_it() {
-    assert_eq!(END, 787);
-    assert_eq!(SWITCH, 700);
+    assert_eq!(END, 795);
+    assert_eq!(SWITCH, 750);
     let mut st = State::new(Options::new().utc_offset(3600), None);
     let mut w = Writer { out: &mut Counter, st: &mut st };
     the_largest_end(&mut w);
@@ -583,7 +583,8 @@ fn the_end_and_a_switch_write_only_what_is_kept_for_them() {
         let range = from..to;
         messages.iter().filter(|(at, _)| range.contains(at)).map(|&(_, g)| g).collect::<Vec<_>>()
     };
-    assert_eq!(written(switch, set), [LengthMsg::GLOBAL, Lap::GLOBAL, Session::GLOBAL]);
+    let switched = [LengthMsg::GLOBAL, Lap::GLOBAL, Session::GLOBAL, SportMsg::GLOBAL];
+    assert_eq!(written(switch, set), switched);
     assert_eq!(written(set, end), [SetMsg::GLOBAL]);
     let ended = [SetMsg::GLOBAL, Hrv::GLOBAL, Event::GLOBAL, Lap::GLOBAL, Session::GLOBAL];
     assert_eq!(written(end, len), [&ended[..], &[Activity::GLOBAL]].concat());
@@ -606,6 +607,35 @@ fn an_end_that_failed_leaves_the_activity_unfinished() {
     let mut buf = [0u8; 1024];
     let r = write(SliceSink::new(&mut buf), Options::new(), source);
     assert_eq!(r.map(|_| ()), Err(WriteError::Source(Error::Unfinished)));
+}
+
+#[test]
+fn the_largest_switch_takes_exactly_the_bytes_kept_for_it() {
+    let name = "Twenty-three bytes long";
+    assert_eq!(name.len(), crate::SPORT_NAME_MAX);
+    for (kept, written) in
+        [(SWITCH, Ok(())), (SWITCH - most(SportMsg::FIELDS), Err(Error::TooLarge))]
+    {
+        let mut st = State::new(Options::new().utc_offset(3600), None);
+        let mut w = Writer { out: &mut Counter, st: &mut st };
+        the_largest_end(&mut w);
+        w.st.written = LIMIT - END - kept;
+        let switched = w.session_named(at(130), Sport::CYCLING, SubSport::ROAD, name);
+        assert_eq!(switched, written, "kept {kept}");
+        if switched.is_ok() {
+            assert_eq!(w.st.written, LIMIT - END, "its sport, defined, the last of it");
+        }
+    }
+}
+
+#[test]
+fn the_first_session_leaves_room_for_the_end() {
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        // A timer start and a sport, each with its definition.
+        at_the_limit(w, 15 + 7 + 12 + 3, |w| w.session(T, Sport::RUNNING, SubSport::GENERIC));
+        w.end(at(1)).unwrap();
+    });
 }
 
 #[test]
@@ -850,6 +880,12 @@ fn lengths_belong_to_pool_swims() {
         assert_eq!(lap_swimming, Err(Error::OutOfRange), "a pool swim needs its pool");
         let lap_swimming = w.session(at(1), Sport::GENERIC, SubSport::LAP_SWIMMING);
         assert_eq!(lap_swimming, Err(Error::OutOfRange));
+        let lap_swimming = w.session_named(at(1), Sport::SWIMMING, SubSport::LAP_SWIMMING, "Pool");
+        assert_eq!(lap_swimming, Err(Error::OutOfRange));
+        let named = w.session_named(at(1), Sport::SWIMMING, SubSport::OPEN_WATER, "Open\0Water");
+        assert_eq!(named, Err(Error::OutOfRange), "a name holding a NUL");
+        let named = w.pool_swim_named(at(1), Pool::meters(25.0), "Pool\0Swim");
+        assert_eq!(named, Err(Error::OutOfRange));
         assert_eq!(w.st.written, written);
         w.pool_swim(at(1), Pool::meters(655.34)).unwrap();
         let written = w.st.written;
@@ -1027,7 +1063,8 @@ fn sets_count_their_repetitions() {
         assert_eq!(w.set(at(160), &squat), Err(Error::Paused));
         let s = w.st.act.session.unwrap();
         assert_eq!((s.span.seen.repetitions, s.lap.seen.repetitions), (Some(18), Some(8)));
-        assert_eq!(w.closing(at(150)).unwrap().0, lap_message(&s.lap, at(150), 150, &s));
+        let last = lap_message(&s.lap, at(150), 150, &s).trigger(lap_trigger::SESSION_END);
+        assert_eq!(w.closing(at(150), 0).unwrap().0, last);
         assert_eq!(s.span.seen.totals(150).cycles, None, "not on a lap");
         assert_eq!(w.st.act.sets, 4);
     });
@@ -1072,7 +1109,7 @@ fn repetitions_are_the_cycles_of_sessions_that_take_sets() {
             w.end_rest(at(2)).unwrap();
             w.set(at(3), &Set::new().repetitions(4)).unwrap();
         });
-        let session = Writer { out: &mut Counter, st: &mut st }.closing(at(4)).map(|(_, s)| s);
+        let session = Writer { out: &mut Counter, st: &mut st }.closing(at(4), 0).map(|(_, s)| s);
         let mut want = Totals::NONE;
         want.cycles = Some(9);
         let want = crate::messages::Session::new(T, at(4), 4000, 4000)

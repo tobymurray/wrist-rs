@@ -220,7 +220,7 @@ pub enum Error {
     StringTooLong,
     /// A value does not fit its field, or is the value FIT reserves for "none", such as a
     /// heart rate of 255, or a string holds a NUL; or `lap_swimming` given to
-    /// [`Writer::session`], as [`Writer::pool_swim`] starts one. Nothing of the message was
+    /// [`Writer::session`] or [`Writer::session_named`], as [`Writer::pool_swim`] starts one. Nothing of the message was
     /// written.
     OutOfRange,
     /// A lap, session, length or set past the 4,095th, or a sensor past the 254th: its index
@@ -308,13 +308,28 @@ pub struct Options {
     compressed_timestamps: bool,
     profile_version: u16,
     utc_offset: Option<i32>,
+    auto_multisport: bool,
 }
 
 impl Options {
-    /// Normal record headers, profile version 21.00, no time zone.
+    /// Normal record headers, profile version 21.00, no time zone, sessions started by hand.
     #[must_use]
     pub const fn new() -> Self {
-        Self { compressed_timestamps: false, profile_version: 2100, utc_offset: None }
+        Self {
+            compressed_timestamps: false,
+            profile_version: 2100,
+            utc_offset: None,
+            auto_multisport: false,
+        }
+    }
+
+    /// Whether a multisport profile moved the activity from each session to the next, as a
+    /// watch's triathlon mode does, rather than its user. The activity's `type` and each
+    /// session's `trigger` say which; the last session's trigger is the activity's end.
+    #[must_use]
+    pub const fn auto_multisport(mut self, on: bool) -> Self {
+        self.auto_multisport = on;
+        self
     }
 
     /// Whether records less than 32 s after the previous timestamp put their time in the

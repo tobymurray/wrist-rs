@@ -120,6 +120,14 @@ fn sub_sport(sport: Sport) -> SubSport {
     }
 }
 
+fn name(sport: Sport) -> &'static str {
+    if sport == Sport::CYCLING {
+        "Bike"
+    } else {
+        ""
+    }
+}
+
 fn length(n: u16) -> Length {
     if n % 5 == 4 {
         Length::drill()
@@ -134,13 +142,13 @@ fn emit(w: &mut Writer<'_>, steps: &[Step]) -> Result<(), Error> {
         match step {
             Step::Start(t) => w.start(t, &creator()),
             Step::Device => w.device(&Device::new(Manufacturer::DEVELOPMENT, 2)),
-            Step::Session(t, sport) => w.session(t, sport, sub_sport(sport)),
+            Step::Session(t, sport) => w.session_named(t, sport, sub_sport(sport), name(sport)),
             Step::Record(r) => w.record(&r),
             Step::Lap(t) => w.lap(t),
             Step::Pause(t) => w.pause(t),
             Step::Resume(t) => w.resume(t),
             Step::End(t) => w.end(t),
-            Step::PoolSwim(t) => w.pool_swim(t, Pool::meters(25.0)),
+            Step::PoolSwim(t) => w.pool_swim_named(t, Pool::meters(25.0), "Pool Swim"),
             Step::Length(t, n) => w.length(t, &length(n)),
             Step::Rest(t) => w.rest(t),
             Step::EndRest(t) => w.end_rest(t),
@@ -169,13 +177,15 @@ async fn emit_async<S: AsyncSink>(w: &mut AsyncWriter<'_, S>, steps: &[Step]) ->
         match step {
             Step::Start(t) => w.start(t, &creator()).await,
             Step::Device => w.device(&Device::new(Manufacturer::DEVELOPMENT, 2)).await,
-            Step::Session(t, sport) => w.session(t, sport, sub_sport(sport)).await,
+            Step::Session(t, sport) => {
+                w.session_named(t, sport, sub_sport(sport), name(sport)).await
+            }
             Step::Record(r) => w.record(&r).await,
             Step::Lap(t) => w.lap(t).await,
             Step::Pause(t) => w.pause(t).await,
             Step::Resume(t) => w.resume(t).await,
             Step::End(t) => w.end(t).await,
-            Step::PoolSwim(t) => w.pool_swim(t, Pool::meters(25.0)).await,
+            Step::PoolSwim(t) => w.pool_swim_named(t, Pool::meters(25.0), "Pool Swim").await,
             Step::Length(t, n) => w.length(t, &length(n)).await,
             Step::Rest(t) => w.rest(t).await,
             Step::EndRest(t) => w.end_rest(t).await,
@@ -249,7 +259,7 @@ impl AsyncPatchSink for Mem {
 }
 
 fn options() -> Options {
-    Options::new().compressed_timestamps(true)
+    Options::new().compressed_timestamps(true).auto_multisport(true)
 }
 
 fn sync_file(steps: &[Step]) -> Vec<u8> {
