@@ -262,7 +262,7 @@ struct Seen {
     strokes: u32,
     stroked_cm: u32,
     swim_stroke: Option<SwimStroke>,
-    /// Repetitions of strength sets.
+    /// Repetitions of strength sets, kept for the session alone.
     repetitions: Option<u32>,
 }
 
@@ -1135,7 +1135,6 @@ impl Writer<'_> {
                 (act.sets, act.now) = (index.saturating_add(1), t);
                 if let (Some(s), Some(set)) = (act.session.as_mut(), &msg.set) {
                     s.span.seen.add_repetitions(set);
-                    s.lap.seen.add_repetitions(set);
                 }
             }
         }

@@ -267,7 +267,8 @@ Each is below with the alternative and the reason, so you can tell whether yours
 - **Sets belong to training and HIIT sessions.** Elsewhere a set, or a rest outside a pool
   swim, is refused (`Error::OutOfOrder`) rather than written as a strength `set` message in a
   run; every device file with sets we found is strength training. A session's repetitions
-  are its total cycles, which the profile reads as total reps for strength training and HIIT.
+  are its total cycles, which the profile reads as total reps for strength training and HIIT;
+  it gives a lap's total cycles no such reading, so a lap has none.
 - **A pool swim needs its pool.** `session` refuses `lap_swimming` (`Error::OutOfRange`), as
   without the pool's length it could take no lengths; `pool_swim` starts one.
 - **Heartbeat intervals are padded, and follow the record they came after.** Each `hrv` message

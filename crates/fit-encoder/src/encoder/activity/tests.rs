@@ -1062,7 +1062,7 @@ fn sets_count_their_repetitions() {
         w.pause(at(150)).unwrap();
         assert_eq!(w.set(at(160), &squat), Err(Error::Paused));
         let s = w.st.act.session.unwrap();
-        assert_eq!((s.span.seen.repetitions, s.lap.seen.repetitions), (Some(18), Some(8)));
+        assert_eq!((s.span.seen.repetitions, s.lap.seen.repetitions), (Some(18), None));
         let last = lap_message(&s.lap, at(150), 150, &s).trigger(lap_trigger::SESSION_END);
         assert_eq!(w.closing(at(150), 0).unwrap().0, last);
         assert_eq!(s.span.seen.totals(150).cycles, None, "not on a lap");
