@@ -1,6 +1,6 @@
 //! An activity as timed calls: the encoder writes the summaries, numbers and counts.
 
-use super::{check, next_index, Error, Extras, Planned, Writer};
+use super::{check, definition_len, next_index, Error, Extras, Planned, Writer};
 #[allow(unused_imports, reason = "for the docs")]
 use crate::developer::RecordField;
 use crate::developer::{Extra, KindId, DEVELOPER_FIELDS_MAX, SUMMARY_BYTES_MAX};
@@ -30,11 +30,17 @@ const CLOSE: u32 = REST
     .saturating_add(most(Session::FIELDS))
     .saturating_add(DEV);
 
-/// The most bytes developer fields add to a lap and a session: every field, its definition and
-/// value, holding every byte lap and session values may take, and each message's count of them.
+/// The most bytes developer fields add to a lap and a session: the file's fields split between
+/// their definitions, each with its count of them, and every byte their values may take.
 #[allow(clippy::cast_possible_truncation, reason = "both are small")]
-const DEV: u32 =
-    (DEVELOPER_FIELDS_MAX as u32 * 3).saturating_add(SUMMARY_BYTES_MAX as u32).saturating_add(2);
+const DEV: u32 = {
+    let none = definition_len(0, 0);
+    let split = definition_len(0, (DEVELOPER_FIELDS_MAX as u32).saturating_sub(1))
+        .saturating_add(definition_len(0, 1))
+        .saturating_sub(none)
+        .saturating_sub(none);
+    split.saturating_add(SUMMARY_BYTES_MAX as u32)
+};
 
 /// The most bytes ending a rest writes: an idle length, no shorter than a rest set.
 const REST: u32 = most_without(LengthMsg::FIELDS, LengthMsg::SWUM);
@@ -46,13 +52,23 @@ const fn most(fields: &[FieldDef]) -> u32 {
 }
 
 /// [`most`], leaving out the fields numbered in `without`.
-#[allow(clippy::cast_lossless, reason = "u32::from is not const")]
 const fn most_without(fields: &[FieldDef], without: &[u8]) -> u32 {
+    let (count, data) = kept_sizes(fields, without);
+    definition_len(count, 0).saturating_add(1).saturating_add(data)
+}
+
+/// How many of `fields` are not numbered in `without`, and their bytes.
+#[allow(clippy::cast_lossless, reason = "u32::from is not const")]
+const fn kept_sizes(fields: &[FieldDef], without: &[u8]) -> (u32, u32) {
     match fields {
-        [] => 7,
-        [f, rest @ ..] if listed(f.num, without) => most_without(rest, without),
+        [] => (0, 0),
         [f, rest @ ..] => {
-            most_without(rest, without).saturating_add(3).saturating_add(f.size as u32)
+            let (count, data) = kept_sizes(rest, without);
+            if listed(f.num, without) {
+                (count, data)
+            } else {
+                (count.saturating_add(1), data.saturating_add(f.size as u32))
+            }
         }
     }
 }
@@ -106,8 +122,7 @@ impl Stat {
 
     /// The average, rounded half up, and the maximum; `None` without a sample.
     fn summary(self) -> Option<(u32, u32)> {
-        let count = u64::from(self.count);
-        let avg = self.sum.saturating_add(count / 2).checked_div(count)?;
+        let avg = per(self.sum, self.count)?;
         Some((u32::try_from(avg).unwrap_or(u32::MAX), self.max))
     }
 
@@ -331,15 +346,13 @@ impl Seen {
     fn totals(&self, timer: u32) -> Totals {
         let distance = self.distance.map(|last| last.saturating_sub(self.distance_base));
         let avg_speed = distance.and_then(|d| {
-            let t = u64::from(timer);
-            let mm_per_s = (u64::from(d) * 10).saturating_add(t / 2).checked_div(t)?;
+            let mm_per_s = per(u64::from(d) * 10, timer)?;
             u16::try_from(mm_per_s).ok().filter(|&v| v != u16::MAX)
         });
         // A maximum below the average is a sampling gap, not a speed: leave it out.
         let max_speed = self.max_speed.filter(|&m| avg_speed.is_none_or(|avg| m >= avg));
-        let metres = |fifths: u32| {
-            u16::try_from(fifths.saturating_add(2) / 5).ok().filter(|&v| v != u16::MAX)
-        };
+        let metres =
+            |fifths: u32| u16::try_from(per(fifths, 5u32)?).ok().filter(|&v| v != u16::MAX);
         let since = |base: u32, fifths: u32| {
             metres(base.saturating_add(fifths))?.checked_sub(metres(base)?)
         };
@@ -550,9 +563,9 @@ impl Act {
 }
 
 /// `n` over `d`, rounded half up; `None` over nothing.
-fn per(n: u32, d: u32) -> Option<u32> {
-    let q = u64::from(n).saturating_add(u64::from(d / 2)).checked_div(u64::from(d))?;
-    u32::try_from(q).ok()
+fn per(n: impl Into<u64>, d: impl Into<u64>) -> Option<u64> {
+    let (n, d) = (n.into(), d.into());
+    n.saturating_add(d / 2).checked_div(d)
 }
 
 /// Seconds as FIT's milliseconds; too many is out of range.
@@ -978,7 +991,7 @@ impl Writer<'_> {
     pub fn beat_intervals_1024ths(&mut self, intervals: &[u16]) -> Result<(), Error> {
         self.beats_fit(intervals, false)?;
         self.beats(intervals.iter().map(|&n| {
-            let ms = per(u32::from(n).saturating_mul(1000), 1024);
+            let ms = per(u32::from(n).saturating_mul(1000), 1024u32);
             ms.and_then(|ms| u16::try_from(ms).ok()).unwrap_or(u16::MAX)
         }))
     }

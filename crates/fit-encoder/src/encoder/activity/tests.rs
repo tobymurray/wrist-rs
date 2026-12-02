@@ -1178,6 +1178,6 @@ fn beats_in_1024ths_of_a_second() {
 
 #[test]
 fn quotients_round_half_up() {
-    assert_eq!((per(5, 2), per(4, 3), per(7, 0)), (Some(3), Some(1), None));
-    assert_eq!(per(u32::MAX, 1), Some(u32::MAX));
+    assert_eq!((per(5u32, 2u32), per(4u32, 3u32), per(7u32, 0u32)), (Some(3), Some(1), None));
+    assert_eq!(per(u64::MAX, 1u32), Some(u64::MAX));
 }

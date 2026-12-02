@@ -765,14 +765,19 @@ impl Planned {
         }
     }
 
-    /// Its definition's bytes: the header, each field, and the developer fields if any.
     fn definition_len(&self) -> u32 {
-        let dev = match self.layout.dev.count_ones() {
-            0 => 0,
-            n => n.saturating_mul(3).saturating_add(1),
-        };
-        u32::from(self.count).saturating_mul(3).saturating_add(6).saturating_add(dev)
+        definition_len(u32::from(self.count), self.layout.dev.count_ones())
     }
+}
+
+/// A definition's bytes: its header, three for each field, and with developer fields, their
+/// count and three for each.
+const fn definition_len(fields: u32, dev_fields: u32) -> u32 {
+    let dev = match dev_fields {
+        0 => 0,
+        n => n.saturating_mul(3).saturating_add(1),
+    };
+    fields.saturating_mul(3).saturating_add(6).saturating_add(dev)
 }
 
 const STAGE: usize = 32;
