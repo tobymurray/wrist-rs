@@ -2086,17 +2086,6 @@ fn automatic_laps_say_what_ended_them() {
         .map(|m| mesgdef::Lap::from(m).lap_trigger.0)
         .collect();
     assert_eq!(triggers, [2, 1, 6, 0, 7]);
-    let every = [
-        LapTrigger::Manual,
-        LapTrigger::Time,
-        LapTrigger::Distance,
-        LapTrigger::PositionStart,
-        LapTrigger::PositionLap,
-        LapTrigger::PositionWaypoint,
-        LapTrigger::PositionMarked,
-        LapTrigger::FitnessEquipment,
-    ];
-    assert_eq!(every.map(LapTrigger::get), [0, 1, 2, 3, 4, 5, 6, 8]);
 }
 
 #[test]
@@ -2127,4 +2116,7 @@ fn lap_triggers_go_by_the_profile_names() {
     named.push("session_end".into());
     assert_eq!(decoded, named);
     assert_eq!(every.map(LapTrigger::name), named[..every.len()]);
+    let laps = messages(&bytes, 19);
+    let values: Vec<u8> = laps.iter().map(|m| mesgdef::Lap::from(m).lap_trigger.0).collect();
+    assert_eq!(values, [0, 1, 2, 3, 4, 5, 6, 8, 7]);
 }

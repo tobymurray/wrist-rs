@@ -1369,8 +1369,7 @@ pub enum LapTrigger {
 
 impl LapTrigger {
     /// Its value in the profile.
-    #[must_use]
-    pub const fn get(self) -> u8 {
+    pub(crate) const fn get(self) -> u8 {
         match self {
             Self::Manual => lap_trigger::MANUAL,
             Self::Time => 1,

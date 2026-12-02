@@ -16,6 +16,8 @@ All notable changes to this crate are documented here. The format is based on
   lengths, strength sets and rests, heartbeat intervals, and the end. Calls out of order or
   back in time are refused and write nothing, and an activity that has started can always
   end.
+- `LapTrigger`, a closed set of what ends a lap, for `Writer::lap_by`, with its profile name
+  (`name`, `Display`); its number is the encoder's to write.
 - Derived timer events and lap, session and activity messages: times, timer totals, distance,
   speed, heart rate, cadence, power, ascent and descent, temperature, positions and bounding
   box, pool swim lengths and strokes, strength repetitions, and their indexes and counts.
