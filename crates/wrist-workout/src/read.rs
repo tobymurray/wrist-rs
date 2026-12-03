@@ -5,8 +5,8 @@ use core::ops::ControlFlow;
 
 use crate::flash::Flash;
 use crate::format::{
-    Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_QUAD, LAST_ENTRY, NO_READING, PAYLOAD, QUAD,
-    RETIRE_QUAD, TAG_PERIOD,
+    Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
+    NO_READING, PAYLOAD, QUAD, RETIRE_QUAD, TAG_PERIOD,
 };
 
 /// Where a quad-word is: its page in the log's region and its index in the page.
@@ -18,7 +18,7 @@ pub struct Loc {
     pub quad: u16,
 }
 
-/// What a page's first and last quad-words say about it.
+/// What either copy of a page's header says about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PageState {
     /// One of ours, in the ring at `seq`, starting with the rest of `continuing`.
@@ -32,10 +32,12 @@ pub(crate) fn read_quad<F: Flash>(f: &mut F, page: u16, quad: u16) -> Quad {
 }
 
 pub(crate) fn page_state<F: Flash>(f: &mut F, page: u16) -> PageState {
-    match read_quad(f, page, HEADER_QUAD) {
-        Quad::Entry(Entry::Page { seq, continuing }) => PageState::Valid { seq, continuing },
-        _ => PageState::Other,
+    for quad in [HEADER_QUAD, HEADER_COPY_QUAD] {
+        if let Quad::Entry(Entry::Page { seq, continuing }) = read_quad(f, page, quad) {
+            return PageState::Valid { seq, continuing };
+        }
     }
+    PageState::Other
 }
 
 /// The ring: its pages and the newest one, the head, with its sequence number. Pages are

@@ -403,7 +403,7 @@ fn wear() {
         f = log.into_inner();
     }
     let erases: Vec<u32> = (0..pages).map(|p| f.erases(p)).collect();
-    // 3600 s is 277 sample quad-words and a header and a stop, 280 of a page's 510 with the
+    // 3600 s is 277 sample quad-words and a header and a stop, 280 of a page's 509 with the
     // quad-word each boot skips: 200 hours fill about 110 pages, so each of four is erased
     // about 27 times, about 0.14 times an hour.
     let total: u32 = erases.iter().sum();
@@ -427,6 +427,9 @@ enum Act {
     Archive(u8),
     /// A reset at the `n`th program or erase from here.
     Reset(u16, bool),
+    /// An ECC error in page `n`'s header, counting round, while its copy reads: with the copy
+    /// lost to a reset too, it would be two faults.
+    Unreadable(u8),
 }
 
 fn act() -> impl Strategy<Value = Act> {
@@ -441,6 +444,7 @@ fn act() -> impl Strategy<Value = Act> {
         2 => any::<u8>().prop_map(Act::Stop),
         1 => any::<u8>().prop_map(Act::Archive),
         2 => (1u16..400, any::<bool>()).prop_map(|(n, p)| Act::Reset(n, p)),
+        1 => any::<u8>().prop_map(Act::Unreadable),
     ]
 }
 
@@ -454,6 +458,7 @@ fn long_act() -> impl Strategy<Value = Act> {
         2 => any::<u8>().prop_map(Act::Stop),
         2 => any::<u8>().prop_map(Act::Archive),
         1 => (1u16..400, any::<bool>()).prop_map(|(n, p)| Act::Reset(n, p)),
+        1 => any::<u8>().prop_map(Act::Unreadable),
     ]
 }
 
@@ -658,6 +663,19 @@ fn run(acts: &[Act], pages: u16, seed: u64, policy: DropUnarchived) {
                     .tear_after(u64::from(n), if partial { Tear::Partial } else { Tear::Clean });
                 Ok(())
             }
+            (Act::Unreadable(n), _) if exact => {
+                let page = u16::from(n) % pages;
+                let mut header = |q| {
+                    matches!(
+                        log.flash().raw(page, q).map(|q| Quad::decode(q)),
+                        Some(Quad::Entry(Entry::Page { .. }))
+                    )
+                };
+                if header(HEADER_COPY) || !header(0) {
+                    log.flash().make_unreadable(page, 0);
+                }
+                Ok(())
+            }
             _ => Ok(()),
         };
         match result {
@@ -777,7 +795,7 @@ fn two_pages_full(seed: u64) -> Log<FakeFlash> {
 #[test]
 fn a_torn_erase_brings_nothing_back() {
     for seed in 0..300 {
-        for at in 1..=3 {
+        for at in 1..=4 {
             for tear in [Tear::Clean, Tear::Partial] {
                 let mut log = two_pages_full(seed);
                 assert_eq!(list(&mut log).len(), 3);
@@ -844,8 +862,8 @@ fn numbers_are_not_reused_after_a_reset_mid_start() {
         assert!(t < 20_000, "never full");
     }
     log.stop(t).unwrap();
-    // The retire mark, the erase, the page header; the activity's header tears.
-    log.flash().tear_after(4, Tear::Clean);
+    // The retire mark, the erase, the page header and its copy; the activity's header tears.
+    log.flash().tear_after(5, Tear::Clean);
     assert_eq!(log.start(START), Err(Error::Flash(FakeError::Reset)));
     let mut f = log.into_inner();
     f.power_cycle();
@@ -858,17 +876,19 @@ fn numbers_are_not_reused_after_a_reset_mid_start() {
 fn mount_reports_where_it_closed() {
     let mut log = mount(FakeFlash::new(3, 1));
     log.start(START).unwrap();
-    // The header, its mark's place and 508 full quad-words fill page 0.
-    for t in 0..508 * 13 {
+    // The header, its mark's place and full quad-words of samples fill page 0.
+    let last = ENTRIES_PER_PAGE;
+    for t in 0..u32::from(last - 2) * 13 {
         log.heart_rate(t, Some(90)).unwrap();
     }
     let f = log.into_inner();
     let mut roomy = f.clone();
-    *roomy.raw(0, 510).unwrap() = [0xFF; QUAD];
-    *roomy.raw(0, 509).unwrap() = [0xFF; QUAD];
+    *roomy.raw(0, last).unwrap() = [0xFF; QUAD];
+    *roomy.raw(0, last - 1).unwrap() = [0xFF; QUAD];
     let close = read::recover(&mut roomy).close.unwrap();
-    assert_eq!((close.0.page, close.0.quad), (0, 510), "past the last programmed, and one more");
-    assert_eq!(Quad::decode(&close.1), Quad::Entry(marker(Marker::Closed, 506 * 13)));
+    assert_eq!((close.0.page, close.0.quad), (0, last), "past the last programmed, and one more");
+    let closed = marker(Marker::Closed, u32::from(last - 4) * 13);
+    assert_eq!(Quad::decode(&close.1), Quad::Entry(closed));
     let (_, before) = Log::mount(f.clone(), ALLOW).unwrap();
     let mut pure = f.clone();
     assert_eq!(read::recover(&mut pure).close, None, "no room in the head");
@@ -881,8 +901,8 @@ fn mount_reports_where_it_closed() {
 }
 
 #[test]
-fn a_page_holds_510_entries() {
-    assert_eq!(ENTRIES_PER_PAGE, 510);
+fn a_page_holds_509_entries() {
+    assert_eq!(ENTRIES_PER_PAGE, 509);
 }
 
 #[test]
@@ -988,7 +1008,7 @@ fn an_activity_ends_where_its_pages_do() {
 }
 
 /// Entries keep a partial quad-word of samples and a stop's room: with every page the
-/// activity's, the last entry it may add before stopping goes in quad-word 508.
+/// activity's, the last entry it may add before stopping leaves two quad-words.
 #[test]
 fn the_stop_s_room_is_two_quad_words() {
     let mut log = mount(FakeFlash::new(2, 1));
@@ -1000,9 +1020,10 @@ fn the_stop_s_room_is_two_quad_words() {
     }
     log.stop(t + 1).unwrap();
     let s = log.find(id).unwrap();
-    // Page 0: the header, its mark's place, then 508 quad-words of one sample. Page 1: 508
-    // more, the last sample in 509 and the stop.
-    assert_eq!((t, s.samples, s.bytes), (1016, 1017, 1020 * 16));
+    // Page 0: the header, its mark's place, then a quad-word of one sample in each of the
+    // rest. Page 1: one in each but the last two, the last sample and the stop.
+    let entries = u32::from(ENTRIES_PER_PAGE);
+    assert_eq!((t, s.samples, s.bytes), (2 * entries - 4, 2 * entries - 3, 2 * entries * 16));
     assert_eq!(s.ending, Ending::Stopped);
 }
 
@@ -1186,7 +1207,12 @@ fn headroom_counts_to_the_first_page_not_archived() {
 /// nothing there is kept.
 #[test]
 fn headroom_is_what_a_recording_gets_when_the_head_is_full() {
-    for (seconds, archived) in [(6565, false), (6578, false), (6591, true), (13_157, false)] {
+    let entries = u32::from(ENTRIES_PER_PAGE);
+    // With `free` quad-words left in the head: one page of full quad-words and a stop, or two
+    // pages and a partial quad-word.
+    let one = |free: u32| 13 * (entries - 3 - free);
+    let two = |free: u32| 13 * (2 * entries - 4 - free) + 1;
+    for (seconds, archived) in [(one(2), false), (one(1), false), (one(0), true), (two(4), false)] {
         let mut log = Log::mount(FakeFlash::new(2, 1), REFUSE).unwrap().0;
         log.start(START).unwrap();
         for t in 0..seconds {
@@ -1206,7 +1232,7 @@ fn headroom_is_what_a_recording_gets_when_the_head_is_full() {
         assert_eq!(log.find(id).unwrap().bytes / 16, room, "{seconds} s");
     }
     // Two or three left, and the next page kept: no start fits.
-    for seconds in [13_170, 13_183] {
+    for seconds in [two(3), two(2)] {
         let mut log = Log::mount(FakeFlash::new(2, 1), REFUSE).unwrap().0;
         log.start(START).unwrap();
         for t in 0..seconds {
@@ -1248,9 +1274,10 @@ fn recovery_keeps_the_policy() {
     // The head fills to its last quad-word, as the stop's own flush would, then a reset.
     log.flush().ok();
     let mut f = log.into_inner();
-    let head = (0..3).find(|&p| f.raw(p, 510).is_some_and(|q| *q == [0xFF; QUAD])).unwrap();
-    f.mark_programmed(head, 510);
-    *f.raw(head, 510).unwrap() = [0; QUAD];
+    let last = ENTRIES_PER_PAGE;
+    let head = (0..3).find(|&p| f.raw(p, last).is_some_and(|q| *q == [0xFF; QUAD])).unwrap();
+    f.mark_programmed(head, last);
+    *f.raw(head, last).unwrap() = [0; QUAD];
     let (mut log, rec) = Log::mount(f.clone(), REFUSE).unwrap();
     assert_eq!(rec.close, None);
     assert_eq!(list(&mut log).last().unwrap().ending, Ending::Open);
@@ -1277,4 +1304,83 @@ fn recovery_passes_a_torn_first_entry_after_the_mark_place() {
     assert_eq!(rec.close.map(|(at, _)| at.quad), Some(4));
     assert_eq!(log.flash().reprograms(), 0);
     assert_eq!(list(&mut log)[0].ending, Ending::ClosedAfterReset);
+}
+
+/// A page header's second copy, in the quad-word after the last entry.
+const HEADER_COPY: u16 = ENTRIES_PER_PAGE + 1;
+
+/// Records activities of `seconds` until the ring refuses one, stopping that one where it got
+/// to.
+fn record_until_refused(log: &mut Log<FakeFlash>, seconds: u32) {
+    for _ in 0..100 {
+        if log.start(START).is_err() {
+            return;
+        }
+        for t in 0..seconds {
+            if log.heart_rate(t, Some(100)).is_err() {
+                log.stop(t).unwrap();
+                return;
+            }
+        }
+        log.stop(seconds).unwrap();
+    }
+    panic!("never refused");
+}
+
+/// An ECC error in either copy of any page's header, with three pages of activities kept and
+/// the oldest page's archived: nothing is lost, and what follows drops nothing not archived
+/// and takes new numbers.
+#[test]
+fn an_unreadable_page_header_loses_nothing() {
+    let mut log = Log::mount(FakeFlash::new(3, 7), REFUSE).unwrap().0;
+    record_until_refused(&mut log, 1500);
+    let first = list(&mut log);
+    let oldest = first[0].at.page;
+    for s in first.iter().filter(|s| s.at.page == oldest) {
+        log.mark_archived(s.header.id).unwrap();
+    }
+    let before = list(&mut log);
+    let f = log.into_inner();
+    for page in 0..3 {
+        for quad in [0, HEADER_COPY] {
+            let mut f = f.clone();
+            f.make_unreadable(page, quad);
+            let (mut log, recovery) = Log::mount(f, REFUSE).unwrap();
+            assert_eq!(list(&mut log), before, "page {page} quad {quad}");
+            assert_eq!(recovery.next_id, before.last().unwrap().header.id + 1);
+            record_until_refused(&mut log, 1500);
+            let after = list(&mut log);
+            let kept = |s: &&Summary| !s.archived;
+            for s in before.iter().filter(kept) {
+                assert!(after.contains(s), "page {page} quad {quad}: {} dropped", s.header.id);
+            }
+            assert!(after.windows(2).all(|w| w[0].header.id < w[1].header.id));
+            assert_eq!(log.dropped_unarchived(), 0);
+        }
+    }
+}
+
+/// A reset mid-recording, then an ECC error in the header of the page the activity reached:
+/// recovery closes it there, with everything durable.
+#[test]
+fn an_open_activity_is_closed_past_an_unreadable_page_header() {
+    let page = 13 * u32::from(ENTRIES_PER_PAGE);
+    let mut log = Log::mount(FakeFlash::new(3, 1), REFUSE).unwrap().0;
+    workout(&mut log, 30);
+    let id = log.start(START).unwrap();
+    for t in 0..page + 100 {
+        log.heart_rate(t, Some(120)).unwrap();
+    }
+    let durable = log.durable().unwrap();
+    let mut f = log.into_inner();
+    f.make_unreadable(1, 0);
+    let (mut log, recovery) = Log::mount(f, REFUSE).unwrap();
+    assert_eq!(recovery.close.map(|(at, _)| at.page), Some(1));
+    let s = log.find(id).unwrap();
+    assert_eq!(
+        (s.ending, s.samples, s.duration),
+        (Ending::ClosedAfterReset, durable.samples, durable.end)
+    );
+    assert_eq!(list(&mut log).len(), 2);
+    assert_eq!(log.start(START), Ok(id + 1));
 }

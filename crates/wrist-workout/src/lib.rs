@@ -13,9 +13,10 @@
 //! reset mid-program spoils one quad-word, which reads as damaged and is skipped. A kind is
 //! never `0xFF`, so erased flash is never an entry, while the payload may hold `0xFF` freely.
 //!
-//! - **Page header** (quad-word 0): magic `WKLG`, [`format::FORMAT_VERSION`], the page's
-//!   sequence number in the ring, and the activity it continues. A page of another version is
-//!   not read and is erased when the ring next needs it.
+//! - **Page header** (quad-word 0, and a copy after the last entry, so that an ECC error in
+//!   one loses nothing): magic `WKLG`, [`format::FORMAT_VERSION`], the page's sequence number
+//!   in the ring, and the activity it continues. A page of another version is not read and is
+//!   erased when the ring next needs it.
 //! - **Retire mark** (the head's last quad-word): programmed before the page after the head is
 //!   erased, so a reset mid-erase brings back nothing of what that page held. The log therefore
 //!   needs two pages or more.

@@ -6,8 +6,8 @@ use fit_encoder::SubSport;
 use crate::flash::Flash;
 use crate::format::ENTRIES_PER_PAGE;
 use crate::format::{
-    Channels, Entry, Header, Marker, FIRST_ENTRY, HEADER_QUAD, LAST_ENTRY, NO_READING, PAYLOAD,
-    QUAD, RETIRE_QUAD, TAG_PERIOD,
+    Channels, Entry, Header, Marker, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
+    NO_READING, PAYLOAD, QUAD, RETIRE_QUAD, TAG_PERIOD,
 };
 use crate::read::{self, page_state, Ending, Loc, PageState, Recovery, Ring, Summary};
 
@@ -624,8 +624,10 @@ impl<F: Flash> Log<F> {
         // Even a page that reads blank: a program a reset cut short can read as erased and
         // still refuse another.
         self.f.erase(next).map_err(Error::Flash)?;
-        let header = Entry::Page { seq, continuing: self.rec.map(|r| r.id) };
-        self.f.program(next, HEADER_QUAD, &header.encode()).map_err(Error::Flash)?;
+        let header = Entry::Page { seq, continuing: self.rec.map(|r| r.id) }.encode();
+        self.f.program(next, HEADER_QUAD, &header).map_err(Error::Flash)?;
+        // The first copy makes the page; the second only guards it.
+        let _ = self.f.program(next, HEADER_COPY_QUAD, &header);
         self.head = Some((next, seq));
         self.pos = FIRST_ENTRY;
         Ok(())

@@ -24,7 +24,9 @@ pub const FORMAT_VERSION: u8 = 1;
 pub(crate) const HEADER_QUAD: u16 = 0;
 /// Entries fill the quad-words from here to [`LAST_ENTRY`].
 pub(crate) const FIRST_ENTRY: u16 = 1;
-pub(crate) const LAST_ENTRY: u16 = 510;
+pub(crate) const LAST_ENTRY: u16 = 509;
+/// The header again, so that an ECC error in one copy loses nothing.
+pub(crate) const HEADER_COPY_QUAD: u16 = 510;
 /// In the head, programmed (in whole or part) before the page after it is erased, so a reset
 /// during the erase cannot bring any of that page back.
 pub(crate) const RETIRE_QUAD: u16 = 511;
