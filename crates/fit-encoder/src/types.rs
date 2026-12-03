@@ -132,7 +132,7 @@ fn round(x: f64) -> Option<i32> {
 }
 
 /// `x` to the nearest whole number, halves up, saturating at `u64::MAX`; `None` for NaN or
-/// below -0.5. Adding 0.5 and truncating would round twice, so the fraction is compared.
+/// below -0.5.
 pub(crate) fn half_up(x: f64) -> Option<u64> {
     if x.is_nan() || x < -0.5 {
         return None;

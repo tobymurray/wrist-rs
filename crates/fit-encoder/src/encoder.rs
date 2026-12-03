@@ -255,8 +255,8 @@ pub enum Error {
     StringTooLong,
     /// A value does not fit its field, or is the value FIT reserves for "none", such as a
     /// heart rate of 255, or a string holds a NUL; a time past [`DURATION_SECONDS_MAX`] or a
-    /// distance past [`DISTANCE_METERS_MAX`] as the field keeps it; or a leg [`Leg::check`](crate::Leg::check)
-    /// refuses. Nothing of the message was written.
+    /// distance past [`DISTANCE_METERS_MAX`] as the field keeps it; or a leg
+    /// [`Leg::check`](crate::Leg::check) refuses. Nothing of the message was written.
     OutOfRange,
     /// A lap, session, length, set or sensor past its limit, such as [`LAPS_MAX`]: its index
     /// has no value left for it.
