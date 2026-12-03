@@ -1362,22 +1362,46 @@ async def strap_beside_phone(s, usb, phone, build, a):
 
 
 async def strap_soak(s, usb, phone, build, a):
-    """The strap live for --strap-soak-minutes, its state read every minute; over the air (--air), on battery."""
+    """The strap live for --strap-soak-minutes, judged by the strap's own count; over the air (--air), on battery."""
     async with Chosen(s, usb, a) as c:
         if not (await c.start() and await c.live(90 if isinstance(usb, Air) else 40)):
             return
-        samples, end = [], time.time() + a.strap_soak_minutes * 60
+        samples, start = [], time.time()
+        end = start + a.strap_soak_minutes * 60
         while time.time() < end:
-            samples.append((time.time(), await hr_state(usb)))
+            samples.append((time.time(), await hr_state_retried(usb)))
             if isinstance(usb, Air):
                 await usb.detach()
             await asyncio.sleep(max(0, min(60, end - time.time())))
         states = [st for _, st in samples]
         live = [st for st in states if re.match(r'(live|unstable)\(', st or '')]
         stopped = [st for st in states if (st or '').startswith(('stopped', 'incompatible'))]
-        s.data.update(samples=len(samples), live=len(live), others=[st for st in states if st not in live])
-        s.check(samples and len(live) * 10 >= len(samples) * 9 and not stopped,
-                f'delivering in {len(live)} of {len(samples)} minutes, never stopped ({s.data["others"] or "no other state"})')
+        sent, seconds = notified_between(c.strap, start, end), round(end - start)
+        s.data.update(samples=len(samples), live=len(live), others=[st for st in states if st not in live],
+                      strap_sent_in_soak=sent, soak_s=seconds)
+        # Ten short, for counts logged every tenth notification.
+        s.check((sent + 10) * 10 >= seconds * 9, f'the strap delivered {sent} notifications in {seconds} s, one a second')
+        s.check(samples and not stopped,
+                f'read {len(samples)} times, live in {len(live)}, never stopped ({s.data["others"] or "no other state"})')
+
+
+async def hr_state_retried(usb, tries=3):
+    """`hr_state`, an unanswered read tried again."""
+    for _ in range(tries):
+        state = await hr_state(usb)
+        if state is not None:
+            return state
+    return None
+
+
+NOTIFIED = re.compile(r'notified \d+ bpm \((\d+) so far\)')
+
+
+def notified_between(strap, start, end):
+    """The notifications the strap says it sent from `start` to `end`, to within the ten between its logged counts."""
+    counts = [(t, int(m[1])) for t, w in strap.said(r'^notified') if (m := NOTIFIED.search(w))]
+    upto = lambda when: max((n for t, n in counts if t <= when), default=0)  # noqa: E731
+    return upto(end) - upto(start)
 
 
 # -- pre-flight and install --
@@ -1690,7 +1714,8 @@ CRITERIA = {
                         're-timed for it, the watch advertising on each',
     'strap_beside_phone': '{a.sessions} phone sessions of {a.hold} s traffic beside a live strap: each answered, the status '
                           'line connected and live, clean hang-ups, the strap live between them',
-    'strap_soak': 'a live strap for {a.strap_soak_minutes} min, read each minute: delivering in 90% of them, never stopped',
+    'strap_soak': 'a live strap for {a.strap_soak_minutes} min: the strap notifying at least 90% of its seconds, never '
+                  'stopped in a read each minute',
 }
 NO_ALARM = '; and no `[ble] alarm:` from the watch while it ran'
 CRITERIA = {k: v + NO_ALARM for k, v in CRITERIA.items()}

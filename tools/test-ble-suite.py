@@ -1242,6 +1242,23 @@ class Straps(unittest.TestCase):
             suite.live_through(s, [(0, st) for st in states], 'x')
             self.assertEqual([c['passed'] for c in s.checks], want, states)
 
+    def test_a_soak_counts_what_the_strap_sent_in_it_and_reads_again_once_unanswered(self):
+        strap = suite.Strap('bumble:usb:0')
+        strap.lines = [(t, f'-- 09:27:{t % 60:02d} notified 61 bpm ({n} so far)') for t, n in [(100, 1), (109, 10), (119, 20), (129, 30)]]
+        strap.lines.append((110, '-- 09:27:50 the central subscribed'))
+        self.assertEqual(suite.notified_between(strap, 109, 129), 20)
+        self.assertEqual(suite.notified_between(strap, 0, 115), 10)
+        self.assertEqual(suite.notified_between(strap, 200, 300), 0)
+
+        answers = iter([None, None, 'live(61bpm,0.2s)'])
+
+        async def hr_state(usb):
+            return next(answers)
+        with mock.patch.object(suite, 'hr_state', hr_state):
+            self.assertEqual(asyncio.run(suite.hr_state_retried(None)), 'live(61bpm,0.2s)')
+            answers = iter([None] * 3)
+            self.assertIsNone(asyncio.run(suite.hr_state_retried(None)))
+
     def test_a_strap_is_either_simulator(self):
         self.assertEqual(suite.Strap('hci1').argv()[1:], [str(suite.ROOT / 'tools/hr-sim.py'), '--adapter', 'hci1'])
         self.assertEqual(suite.Strap('bumble:usb:0', ['--att-delay', '3']).argv()[1:],
