@@ -64,10 +64,12 @@ jobs:
       - run: |
           cargo fmt -p bluenrg2 --check
           cargo fmt -p fit-encoder --check
+          cargo fmt -p wrist-workout --check
           cargo fmt --manifest-path crates/bluenrg2/fuzz/Cargo.toml --check
       # Published for no_std targets: the watch's, and two without compare-and-swap.
       - run: |
           cargo build --locked -p fit-encoder --target thumbv8m.main-none-eabihf
+          cargo build --locked -p wrist-workout --target thumbv8m.main-none-eabihf
           cargo build --locked -p fit-encoder --target thumbv8m.main-none-eabihf --features async
           cargo build --locked -p fit-encoder --target thumbv8m.main-none-eabihf \
             --features embedded-io,embedded-io-async
