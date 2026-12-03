@@ -42,9 +42,10 @@
 //! Time is elapsed seconds from a clock that does not step. Every marker, clock step and
 //! quad-word of samples carries its own, so a damaged quad-word moves nothing after it: its
 //! seconds are missing, never misplaced. A skipped second starts a quad-word of samples, and
-//! none is stored from [`format::SAMPLE_TIME_LIMIT`] on. The wall clock is read once, at the
-//! start; a step is recorded, never applied to durations, and rendering places the activity by
-//! the clock before or after the steps ([`fit::Anchor`]).
+//! none is stored from [`format::SAMPLE_TIME_LIMIT`] on, nor any entry after
+//! [`fit_encoder::DURATION_SECONDS_MAX`], where a later stop is placed. The wall clock is read
+//! once, at the start; a step is recorded, never applied to durations, and rendering places the
+//! activity by the clock before or after the steps ([`fit::Anchor`]).
 //!
 //! # The ring
 //!

@@ -5,13 +5,13 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
-use fit_encoder::{Sink, FIT_EPOCH_UNIX};
+use fit_encoder::{Sink, DURATION_SECONDS_MAX, FIT_EPOCH_UNIX, LAPS_MAX};
 use fitparser::{FitDataRecord, Value};
 use proptest::prelude::*;
 use rustyfit::profile::{mesgdef, typedef};
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{fit_size, write_fit, Anchor, Creator, FitOptions, RenderError};
-use wrist_workout::{Channels, DropUnarchived, Log, Start, Summary};
+use wrist_workout::{Channels, DropUnarchived, Error, Log, Start, Summary};
 
 const ALLOW: DropUnarchived = DropUnarchived::Allow;
 
@@ -276,6 +276,52 @@ fn refusals() {
     let fit = RenderError::Fit(fit_encoder::Error::TooLarge);
     assert_eq!(fit.to_string(), fit_encoder::Error::TooLarge.to_string());
     assert!(std::error::Error::source(&fit).is_none(), "the encoder's error is named once");
+}
+
+#[test]
+fn laps_stop_where_one_session_can_hold_them() {
+    let mut log = Log::mount(FakeFlash::new(10, 1), ALLOW).unwrap().0;
+    let id = log.start(start(None)).unwrap();
+    let last = u32::from(LAPS_MAX - 1);
+    for t in 1..=last {
+        log.lap(t).unwrap();
+    }
+    assert_eq!(log.lap(last + 1), Err(Error::Unsupported));
+    log.stop(last + 1).unwrap();
+    let bytes = render(&mut log, id, &FitOptions::new(CREATOR));
+    let recs = fitparser::from_bytes(&bytes).unwrap();
+    assert_eq!(
+        of_kind(&recs, "lap").len(),
+        usize::from(LAPS_MAX),
+        "the session's end writes the last"
+    );
+}
+
+#[test]
+fn times_stop_where_fit_durations_do() {
+    let mut log = Log::mount(FakeFlash::new(2, 1), ALLOW).unwrap().0;
+    let o = FitOptions::new(CREATOR);
+    let id = log.start(start(None)).unwrap();
+    log.heart_rate(0, Some(90)).unwrap();
+    log.lap(DURATION_SECONDS_MAX).unwrap();
+    assert_eq!(log.pause(DURATION_SECONDS_MAX + 1), Err(Error::Unsupported));
+    assert_eq!(log.clock_step(DURATION_SECONDS_MAX + 1, 1), Err(Error::Unsupported));
+    assert_eq!(log.lap(DURATION_SECONDS_MAX + 1), Err(Error::Unsupported));
+    log.stop(DURATION_SECONDS_MAX + 1).unwrap();
+    assert_eq!(
+        log.find(id).unwrap().duration,
+        DURATION_SECONDS_MAX,
+        "a later stop is at the limit"
+    );
+    let recs = fitparser::from_bytes(&render(&mut log, id, &o)).unwrap();
+    let session = &of_kind(&recs, "session")[0];
+    assert!((secs(session["total_elapsed_time"]) - f64::from(DURATION_SECONDS_MAX)).abs() < 1e-3);
+
+    let id = log.start(start(None)).unwrap();
+    log.stop(u32::MAX).unwrap();
+    assert_eq!(log.find(id).unwrap().duration, DURATION_SECONDS_MAX);
+    let recs = fitparser::from_bytes(&render(&mut log, id, &o)).unwrap();
+    assert_eq!(of_kind(&recs, "session").len(), 1);
 }
 
 proptest! {

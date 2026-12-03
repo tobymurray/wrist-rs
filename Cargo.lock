@@ -375,9 +375,9 @@ dependencies = [
 
 [[package]]
 name = "fit-encoder"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa9b5a443caff62d608da790723e21b43d16ad55e6fe338966c6f74cea426526"
+checksum = "96b5af9cd255a029b9d984bbe906cda689c1b48737175fcb7a6c5a01c4acf530"
 dependencies = [
  "critical-section",
 ]
@@ -1835,7 +1835,7 @@ dependencies = [
 name = "wrist-workout"
 version = "0.0.0"
 dependencies = [
- "fit-encoder 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "fit-encoder 0.1.1",
  "fitparser",
  "proptest",
  "rustyfit",

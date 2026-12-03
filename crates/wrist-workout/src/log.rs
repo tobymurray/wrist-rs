@@ -1,7 +1,7 @@
 //! Recording: samples held in RAM until a quad-word's worth, markers programmed at once, and
 //! the ring's pages taken in turn.
 
-use fit_encoder::SubSport;
+use fit_encoder::{Leg, Sport, SubSport, DURATION_SECONDS_MAX, LAPS_MAX};
 
 use crate::flash::Flash;
 use crate::format::ENTRIES_PER_PAGE;
@@ -43,9 +43,10 @@ pub enum Error<E> {
     TimeWentBack,
     /// A frame whose length is not its channels'.
     Frame,
-    /// Channels this crate cannot record, a zone offset it cannot store, a sport or sub-sport
-    /// of 255, FIT's "none", lap swimming, which FIT needs pool lengths for, or a sample at
-    /// [`crate::format::SAMPLE_TIME_LIMIT`] or later.
+    /// Channels this crate cannot record, a zone offset it cannot store, a sport and sub-sport
+    /// [`Leg::check`] refuses, a sample at [`crate::format::SAMPLE_TIME_LIMIT`] or later, an
+    /// entry after [`DURATION_SECONDS_MAX`], or a lap past `LAPS_MAX - 1`, since the stop
+    /// writes the last: what the FIT file could not hold.
     Unsupported,
 }
 
@@ -99,6 +100,7 @@ struct Recording {
     buf: [u8; SAMPLE_BYTES],
     frames: u8,
     durable: Durable,
+    laps: u16,
 }
 
 impl Recording {
@@ -114,6 +116,7 @@ impl Recording {
             buf: [0; SAMPLE_BYTES],
             frames: 0,
             durable: Durable { samples: 0, end: 0 },
+            laps: 0,
         }
     }
 }
@@ -309,7 +312,7 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::Recording`] if one is being recorded, [`Error::Unsupported`] for channels this
-    /// crate cannot record, or the flash's.
+    /// crate cannot record or a sport FIT cannot hold, or the flash's.
     pub fn start(&mut self, start: Start) -> Result<u32, Error<F::Error>> {
         if self.rec.is_some() {
             return Err(Error::Recording);
@@ -320,9 +323,7 @@ impl<F: Flash> Log<F> {
             return Err(Error::Unsupported);
         };
         if start.zone_quarters == Some(i8::MIN)
-            || start.sport == u8::MAX
-            || start.sub_sport == u8::MAX
-            || start.sub_sport == SubSport::LAP_SWIMMING.get()
+            || Leg::new(Sport::new(start.sport), SubSport::new(start.sub_sport)).check().is_err()
         {
             return Err(Error::Unsupported);
         }
@@ -349,6 +350,7 @@ impl<F: Flash> Log<F> {
             buf: [0; SAMPLE_BYTES],
             frames: 0,
             durable: Durable::default(),
+            laps: 0,
         });
         Ok(id)
     }
@@ -454,6 +456,9 @@ impl<F: Flash> Log<F> {
         if elapsed < r.cursor {
             return Err(Error::TimeWentBack);
         }
+        if elapsed > DURATION_SECONDS_MAX {
+            return Err(Error::Unsupported);
+        }
         self.flush()?;
         self.place(entry, reserve, 1)?;
         if let Some(r) = self.rec.as_mut() {
@@ -467,8 +472,8 @@ impl<F: Flash> Log<F> {
     ///
     /// # Errors
     ///
-    /// [`Error::NotRecording`], [`Error::Paused`], [`Error::TimeWentBack`], [`Error::Full`],
-    /// or the flash's.
+    /// [`Error::NotRecording`], [`Error::Paused`], [`Error::TimeWentBack`],
+    /// [`Error::Unsupported`], [`Error::Full`], or the flash's.
     pub fn pause(&mut self, elapsed: u32) -> Result<(), Error<F::Error>> {
         if !self.rec.ok_or(Error::NotRecording)?.running {
             return Err(Error::Paused);
@@ -484,8 +489,8 @@ impl<F: Flash> Log<F> {
     ///
     /// # Errors
     ///
-    /// [`Error::NotRecording`], [`Error::Running`], [`Error::TimeWentBack`], [`Error::Full`],
-    /// or the flash's.
+    /// [`Error::NotRecording`], [`Error::Running`], [`Error::TimeWentBack`],
+    /// [`Error::Unsupported`], [`Error::Full`], or the flash's.
     pub fn resume(&mut self, elapsed: u32) -> Result<(), Error<F::Error>> {
         if self.rec.ok_or(Error::NotRecording)?.running {
             return Err(Error::Running);
@@ -501,9 +506,17 @@ impl<F: Flash> Log<F> {
     ///
     /// # Errors
     ///
-    /// [`Error::NotRecording`], [`Error::TimeWentBack`], [`Error::Full`], or the flash's.
+    /// [`Error::NotRecording`], [`Error::TimeWentBack`], [`Error::Unsupported`],
+    /// [`Error::Full`], or the flash's.
     pub fn lap(&mut self, elapsed: u32) -> Result<(), Error<F::Error>> {
-        self.marker(Marker::Lap, elapsed)
+        if self.rec.ok_or(Error::NotRecording)?.laps >= LAPS_MAX.saturating_sub(1) {
+            return Err(Error::Unsupported);
+        }
+        self.marker(Marker::Lap, elapsed)?;
+        if let Some(r) = self.rec.as_mut() {
+            r.laps = r.laps.saturating_add(1);
+        }
+        Ok(())
     }
 
     /// Notes that the wall clock was just stepped by `delta` seconds, at `elapsed`. Elapsed
@@ -512,14 +525,15 @@ impl<F: Flash> Log<F> {
     ///
     /// # Errors
     ///
-    /// [`Error::NotRecording`], [`Error::TimeWentBack`], [`Error::Full`], or the flash's.
+    /// [`Error::NotRecording`], [`Error::TimeWentBack`], [`Error::Unsupported`],
+    /// [`Error::Full`], or the flash's.
     pub fn clock_step(&mut self, elapsed: u32, delta: i32) -> Result<(), Error<F::Error>> {
         self.timed(Entry::Clock { elapsed, delta }, elapsed, true)
     }
 
-    /// Ends the activity at `elapsed`. Always ends it: the samples held in RAM and the stop
-    /// fit in the room every other entry leaves, and if a flash error stops them the activity
-    /// reads as ending at its last sample.
+    /// Ends the activity at `elapsed`, or at [`DURATION_SECONDS_MAX`] if later. Always ends it:
+    /// the samples held in RAM and the stop fit in the room every other entry leaves, and if a
+    /// flash error stops them the activity reads as ending at its last sample.
     ///
     /// # Errors
     ///
@@ -527,6 +541,7 @@ impl<F: Flash> Log<F> {
     /// the flash's for the stop.
     pub fn stop(&mut self, elapsed: u32) -> Result<(), Error<F::Error>> {
         let r = self.rec.ok_or(Error::NotRecording)?;
+        let elapsed = elapsed.min(DURATION_SECONDS_MAX);
         if elapsed < r.cursor {
             return Err(Error::TimeWentBack);
         }

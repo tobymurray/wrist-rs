@@ -1166,6 +1166,24 @@ fn samples_stop_at_the_time_limit() {
     assert_eq!(got[1..], [Ev::Sample(last, 99), Ev::End(last + 1, Ending::Stopped)]);
 }
 
+#[test]
+fn a_start_is_refused_where_fit_encoder_refuses_its_leg() {
+    use fit_encoder::{Leg, Sport, SubSport};
+    let mut log = mount(FakeFlash::new(2, 1));
+    for sport in 0..=u8::MAX {
+        for sub_sport in 0..=u8::MAX {
+            let got = log.start(Start { sport, sub_sport, ..START });
+            let leg = Leg::new(Sport::new(sport), SubSport::new(sub_sport)).check();
+            assert_eq!(got.is_ok(), leg.is_ok(), "sport {sport}, sub-sport {sub_sport}");
+            if got.is_ok() {
+                log.stop(0).unwrap();
+            } else {
+                assert_eq!(got, Err(Error::Unsupported));
+            }
+        }
+    }
+}
+
 /// A page that does not continue the activity, or is not in the ring at all, ends it there.
 #[test]
 fn an_activity_ends_where_its_pages_do() {
