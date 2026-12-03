@@ -6,10 +6,10 @@ use fit_encoder::{Leg, Sport, SubSport, DURATION_SECONDS_MAX, LAPS_MAX};
 use crate::flash::Flash;
 use crate::format::ENTRIES_PER_PAGE;
 use crate::format::{
-    Channels, Entry, Header, Marker, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
-    NO_READING, QUAD, RETIRE_QUADS, SAMPLE_BYTES, SAMPLE_TIME_LIMIT,
+    Channels, Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
+    NO_READING, QUAD, RETIRE_LAST, RETIRE_MARKS, SAMPLE_BYTES, SAMPLE_TIME_LIMIT,
 };
-use crate::read::{self, page_state, Ending, Loc, PageState, Recovery, Ring, Summary};
+use crate::read::{self, page_state, read_quad, Ending, Loc, PageState, Recovery, Ring, Summary};
 
 /// Programs that may fail in a row before the log gives up on a call; each failure moves past
 /// its quad-word.
@@ -137,10 +137,10 @@ pub struct Log<F: Flash> {
 }
 
 impl<F: Flash> Log<F> {
-    /// Opens the log at boot: reads the ring and closes an activity a reset left open, at its
-    /// last sample, taking the next page for it if the head is full and `policy` lets it take
-    /// that page (not the activity's start). Returns what recovery found, with the close where
-    /// it was programmed, if it was.
+    /// Opens the log at boot: writes each page header's copy a reset kept out, reads the ring and
+    /// closes an activity a reset left open, at its last sample, taking the next page for it if
+    /// the head is full and `policy` lets it take that page (not the activity's start). Returns
+    /// what recovery found, with the close where it was programmed, if it was.
     ///
     /// # Errors
     ///
@@ -150,6 +150,15 @@ impl<F: Flash> Log<F> {
         let n = f.pages();
         if n < 2 {
             return Err(Error::TooFewPages);
+        }
+        for page in 0..n {
+            if let Ok(header) = f.read(page, HEADER_QUAD) {
+                if matches!(Quad::decode(&header), Quad::Entry(Entry::Page { .. }))
+                    && f.read(page, HEADER_COPY_QUAD) == Ok([0xFF; QUAD])
+                {
+                    let _ = f.program(page, HEADER_COPY_QUAD, &header);
+                }
+            }
         }
         let mut recovery = read::recover(&mut f);
         let head = recovery.next.zip(recovery.head_seq).map(|(at, seq)| (at.page, seq));
@@ -273,7 +282,8 @@ impl<F: Flash> Log<F> {
     }
 
     /// Seconds of samples held in RAM, not yet programmed: what a reset now would lose. Fewer
-    /// than a quad-word holds, since the one that fills it programs it.
+    /// than a quad-word holds, since the one that fills it programs it, unless the flash failed
+    /// that program: they are then held for the next sample or flush.
     #[must_use]
     pub fn buffered(&self) -> u8 {
         self.rec.map_or(0, |r| r.frames)
@@ -312,7 +322,7 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::Recording`] if one is being recorded, [`Error::Unsupported`] for channels this
-    /// crate cannot record or a sport FIT cannot hold, or the flash's.
+    /// crate cannot record or a sport FIT cannot hold, [`Error::Unarchived`], or the flash's.
     pub fn start(&mut self, start: Start) -> Result<u32, Error<F::Error>> {
         if self.rec.is_some() {
             return Err(Error::Recording);
@@ -372,7 +382,7 @@ impl<F: Flash> Log<F> {
     /// [`Error::NotRecording`], [`Error::Paused`], [`Error::Frame`] for a frame of the wrong
     /// length, [`Error::TimeWentBack`] for a second already recorded, [`Error::Unsupported`]
     /// from [`crate::format::SAMPLE_TIME_LIMIT`] on, [`Error::Full`] once the activity fills
-    /// the log (stop it; the sample was not recorded), or the flash's.
+    /// the log or [`Error::Unarchived`] (stop it; the sample was not recorded), or the flash's.
     pub fn sample(&mut self, elapsed: u32, frame: &[u8]) -> Result<(), Error<F::Error>> {
         let r = self.rec.ok_or(Error::NotRecording)?;
         if !r.running {
@@ -420,7 +430,7 @@ impl<F: Flash> Log<F> {
     ///
     /// # Errors
     ///
-    /// [`Error::Full`], or the flash's.
+    /// [`Error::Full`], [`Error::Unarchived`], or the flash's.
     pub fn flush(&mut self) -> Result<(), Error<F::Error>> {
         self.flush_with(true)
     }
@@ -473,7 +483,7 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::NotRecording`], [`Error::Paused`], [`Error::TimeWentBack`],
-    /// [`Error::Unsupported`], [`Error::Full`], or the flash's.
+    /// [`Error::Unsupported`], [`Error::Full`], [`Error::Unarchived`], or the flash's.
     pub fn pause(&mut self, elapsed: u32) -> Result<(), Error<F::Error>> {
         if !self.rec.ok_or(Error::NotRecording)?.running {
             return Err(Error::Paused);
@@ -490,7 +500,7 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::NotRecording`], [`Error::Running`], [`Error::TimeWentBack`],
-    /// [`Error::Unsupported`], [`Error::Full`], or the flash's.
+    /// [`Error::Unsupported`], [`Error::Full`], [`Error::Unarchived`], or the flash's.
     pub fn resume(&mut self, elapsed: u32) -> Result<(), Error<F::Error>> {
         if self.rec.ok_or(Error::NotRecording)?.running {
             return Err(Error::Running);
@@ -507,7 +517,7 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::NotRecording`], [`Error::TimeWentBack`], [`Error::Unsupported`],
-    /// [`Error::Full`], or the flash's.
+    /// [`Error::Full`], [`Error::Unarchived`], or the flash's.
     pub fn lap(&mut self, elapsed: u32) -> Result<(), Error<F::Error>> {
         if self.rec.ok_or(Error::NotRecording)?.laps >= LAPS_MAX.saturating_sub(1) {
             return Err(Error::Unsupported);
@@ -526,7 +536,7 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::NotRecording`], [`Error::TimeWentBack`], [`Error::Unsupported`],
-    /// [`Error::Full`], or the flash's.
+    /// [`Error::Full`], [`Error::Unarchived`], or the flash's.
     pub fn clock_step(&mut self, elapsed: u32, delta: i32) -> Result<(), Error<F::Error>> {
         self.timed(Entry::Clock { elapsed, delta }, elapsed, true)
     }
@@ -632,23 +642,34 @@ impl<F: Flash> Log<F> {
         if dropping > 0 && self.policy == DropUnarchived::Refuse {
             return Err(Error::Unarchived);
         }
-        // Counted now: once the retire mark is programmed they are gone, erased or not.
-        self.dropped = self.dropped.saturating_add(dropping);
         let seq = self.head.map_or(1, |(_, s)| s.saturating_add(1));
+        let mut marks = 0;
         if let (Some((head, _)), PageState::Valid { .. }) =
             (self.head, page_state(&mut self.f, next))
         {
-            // One that does not read erased was programmed by an attempt a reset cut short;
-            // should both fail, the erase goes ahead rather than wedge the ring.
-            for quad in RETIRE_QUADS {
+            // Should the head run out first, the erase goes ahead rather than wedge the ring.
+            marks = read::retire_marks(&mut self.f, head);
+            for quad in self.pos..=RETIRE_LAST {
+                if marks >= RETIRE_MARKS {
+                    break;
+                }
+                self.pos = quad.saturating_add(1);
                 if self.f.read(head, quad) == Ok([0xFF; QUAD]) {
                     let _ = self.f.program(head, quad, &Entry::Retire.encode());
+                    if read_quad(&mut self.f, head, quad) == Quad::Entry(Entry::Retire) {
+                        marks = marks.saturating_add(1);
+                    }
                 }
             }
         }
         // Even a page that reads blank: a program a reset cut short can read as erased and
         // still refuse another.
-        self.f.erase(next).map_err(Error::Flash)?;
+        let erased = self.f.erase(next);
+        // Gone once a mark reads back, erased or not.
+        if marks > 0 || erased.is_ok() {
+            self.dropped = self.dropped.saturating_add(dropping);
+        }
+        erased.map_err(Error::Flash)?;
         let header = Entry::Page { seq, continuing: self.rec.map(|r| r.id) }.encode();
         self.f.program(next, HEADER_QUAD, &header).map_err(Error::Flash)?;
         // The first copy makes the page; the second only guards it.

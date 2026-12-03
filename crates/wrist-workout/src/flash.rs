@@ -37,7 +37,7 @@ pub trait Flash {
     ///
     /// # Errors
     ///
-    /// Whatever stopped the erase.
+    /// Whatever stopped the erase, which leaves the page as it was.
     fn erase(&mut self, page: u16) -> Result<(), Self::Error>;
 }
 

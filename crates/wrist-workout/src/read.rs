@@ -6,7 +6,7 @@ use core::ops::ControlFlow;
 use crate::flash::Flash;
 use crate::format::{
     Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
-    NO_READING, QUAD, RETIRE_QUADS,
+    NO_READING, QUAD, RETIRE_LAST,
 };
 
 /// Where a quad-word is: its page in the log's region and its index in the page.
@@ -46,8 +46,8 @@ pub(crate) fn page_state<F: Flash>(f: &mut F, page: u16) -> PageState {
 pub(crate) struct Ring {
     pub n: u16,
     pub head: Option<(u16, u32)>,
-    /// The head holds a retire mark: the page after the head, the oldest, was being erased and
-    /// is not read, whatever it still holds.
+    /// The head holds a retire mark: the page after the head, the oldest, is being taken and is
+    /// not read, whatever it still holds.
     pub retired: bool,
     /// The highest activity a page header continues: a number in use even when its header
     /// has gone.
@@ -66,12 +66,7 @@ impl Ring {
             }
         }
         let head = newest.map(|(seq, page)| (page, seq));
-        let retired = head.is_some_and(|(page, _)| {
-            let [a, b] = RETIRE_QUADS.map(|q| f.read(page, q));
-            let programmed = |r: &Result<_, _>| r.is_ok_and(|w| w != [0xFF; QUAD]);
-            // One unreadable alone may be an ECC error in a quad-word never programmed.
-            programmed(&a) || programmed(&b) || (a.is_err() && b.is_err())
-        });
+        let retired = head.is_some_and(|(page, _)| retire_marks(f, page) > 0);
         Self { n, head, retired, continued }
     }
 
@@ -90,6 +85,14 @@ impl Ring {
         let k = u32::from(page).checked_add(n)?.checked_sub(u32::from(head))?.checked_rem(n)?;
         u16::try_from(if k == 0 { n } else { k }).ok()
     }
+}
+
+/// The retire marks `page` holds: quad-words past its entries, or in its last when a mark took
+/// it, that read as one.
+pub(crate) fn retire_marks<F: Flash>(f: &mut F, page: u16) -> usize {
+    (LAST_ENTRY..=RETIRE_LAST)
+        .filter(|&q| read_quad(f, page, q) == Quad::Entry(Entry::Retire))
+        .count()
 }
 
 /// One step through the ring, oldest first.
@@ -149,10 +152,10 @@ pub(crate) fn walk_ring<F: Flash>(
         }
         while quad <= LAST_ENTRY {
             let item = match read_quad(f, page, quad) {
-                Quad::Erased => None,
-                Quad::Entry(Entry::Page { .. } | Entry::Retire)
-                | Quad::Invalid
-                | Quad::Foreign { .. } => Some(Item::Bad(Loc { page, quad })),
+                Quad::Erased | Quad::Entry(Entry::Retire) => None,
+                Quad::Entry(Entry::Page { .. }) | Quad::Invalid | Quad::Foreign { .. } => {
+                    Some(Item::Bad(Loc { page, quad }))
+                }
                 Quad::Entry(e) => Some(Item::Entry(Loc { page, quad }, e)),
             };
             if let Some(item) = item {
@@ -231,7 +234,7 @@ pub struct Summary {
     /// Flash its entries take, in bytes.
     pub bytes: u32,
     /// Quad-words among its entries that could not be read, and entries that made no sense
-    /// where they were (a sample while paused, say), skipped.
+    /// where they were (a pause while paused, say), skipped.
     pub damaged: u32,
     /// How it ended.
     pub ending: Ending,
@@ -243,7 +246,9 @@ pub struct Summary {
 }
 
 impl Summary {
-    /// Whether its samples can be read: its channels are ones this crate knows.
+    /// Whether its samples can be read: its channels are ones this crate knows. If not, a full
+    /// quad-word of samples counts no seconds: one that ends it, with no marker after, ends it
+    /// at its first.
     #[must_use]
     pub const fn readable(&self) -> bool {
         self.header.channels.frame_len().is_some()
@@ -401,13 +406,20 @@ impl Decoder {
         bytes: &[u8],
         emit: &mut impl FnMut(Event<'_>) -> Result<(), E>,
     ) -> Result<(), E> {
-        if !self.running || elapsed < self.cursor {
+        if elapsed < self.cursor {
             self.damaged = self.damaged.saturating_add(1);
             return Ok(());
         }
+        if !self.running {
+            // Only a resume lets samples in: theirs was lost.
+            self.run_to(elapsed);
+            self.running = true;
+            emit(Event::Resume(elapsed))?;
+        }
         self.cursor = elapsed;
         let Some(len) = self.frame else {
-            // Unknown channels: their seconds still count.
+            // Unknown channels: a partial quad-word's seconds still count; a full one's are
+            // unknown.
             self.cursor = self.cursor.saturating_add(u32::from(count));
             return Ok(());
         };
@@ -614,9 +626,11 @@ pub fn recover<F: Flash>(f: &mut F) -> Recovery {
     });
     let next_id = next_id(max_id.max(ring.continued));
     let next = ring.head.map(|(page, _)| {
-        let used = (FIRST_ENTRY..=LAST_ENTRY)
+        // Past the entries only retire marks go, each where it reads erased: an ECC error there
+        // takes no room from them.
+        let used = (FIRST_ENTRY..=RETIRE_LAST)
             .rev()
-            .find(|&q| f.read(page, q) != Ok([0xFF; QUAD]))
+            .find(|&q| f.read(page, q).map_or(q <= LAST_ENTRY, |w| w != [0xFF; QUAD]))
             .unwrap_or(HEADER_QUAD);
         // After a header, past its mark's place too.
         let header = matches!(read_quad(f, page, used), Quad::Entry(Entry::Activity(_)));

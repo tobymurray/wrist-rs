@@ -13,16 +13,18 @@
 //! reset mid-program spoils one quad-word, which reads as damaged and is skipped. A kind is
 //! never `0xFF`, so erased flash is never an entry, while the payload may hold `0xFF` freely.
 //!
-//! - **Page header** (quad-word 0, and a copy after the last entry, so that an ECC error in
-//!   one loses nothing): magic `WKLG`, [`format::FORMAT_VERSION`], the page's sequence number
-//!   in the ring, and the activity it continues. A page of another version is not read and is
-//!   erased when the ring next needs it.
-//! - **Retire mark** (the head's last two quad-words): programmed in each that reads erased
-//!   before the page after the head is erased, so a reset mid-erase brings back nothing of what
-//!   that page held, which is not read once either is programmed. Two, since a program a
-//!   reset cut short may read as erased and still refuse another. The log therefore needs two
-//!   pages or more.
-//! - **Entries** (every quad-word between), each kind one of:
+//! - **Page header** (the first quad-word, and a copy in the last, programmed at boot if it
+//!   reads erased, so that an ECC error in one loses nothing unless a reset spoiled the copy):
+//!   magic `WKLG`, [`format::FORMAT_VERSION`], the page's sequence number in the ring, and the
+//!   activity it continues. A page of another version is not read and is erased when the ring
+//!   next needs it.
+//! - **Retire mark** (in the head's free quad-words after its entries): programmed before the
+//!   page after the head is erased, if that page has a header of the log's, one quad-word at a
+//!   time until [`format::RETIRE_MARKS`] read back, so a reset mid-erase brings back nothing of
+//!   what that page held, which is not read while one reads as a mark. One that does not read
+//!   back is passed for the next; should the head run out of quad-words first, the erase goes
+//!   ahead all the same.
+//! - **Entries** (from the quad-word after the page header), each kind one of:
 //!   - an activity's header: its number, start (Unix seconds), FIT sport and sub-sport, its
 //!     [`Channels`], and the zone offset in quarter hours if known. Its kind is its format:
 //!     a later format takes another kind. The quad-word after it is left erased for its
@@ -66,7 +68,9 @@
 //! samples; markers are programmed when they happen. At boot, [`Log::mount`] finds an
 //! activity left open and closes it at its last durable sample with a closed-after-reset
 //! marker, one quad-word past the last programmed, since an interrupted program may read as
-//! erased and still refuse another. [`read::recover`] does the finding without writing.
+//! erased and still refuse another. Programs cut that way boot after boot, one after another,
+//! all read as erased and are tried again, each landing only where the flash refuses it or the
+//! quad-word reads damaged. [`read::recover`] does the finding without writing.
 #![no_std]
 #![cfg_attr(
     not(test),

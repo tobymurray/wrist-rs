@@ -9,7 +9,9 @@ use std::ops::Range;
 
 use proptest::prelude::*;
 use wrist_workout::fake::{FakeError, FakeFlash, Tear};
-use wrist_workout::format::{Entry, Marker, Quad, ENTRIES_PER_PAGE, QUAD};
+use wrist_workout::format::{
+    Entry, Marker, Quad, ENTRIES_PER_PAGE, QUAD, QUADS_PER_PAGE, RETIRE_MARKS,
+};
 use wrist_workout::read::{self, Event};
 use wrist_workout::{
     Channels, DropUnarchived, Ending, Error, Flash, Header, Log, Start, Summary, NO_READING,
@@ -215,7 +217,7 @@ fn a_reset_mid_program_is_closed_at_the_last_durable_sample() {
             let got = events(log.flash(), &s);
             let samples = got.iter().filter(|e| matches!(e, Ev::Sample(..))).count() as u32;
             match tear {
-                Tear::Clean => assert_eq!(samples, durable.samples),
+                Tear::Clean | Tear::Blank => assert_eq!(samples, durable.samples),
                 // The torn quad-word may have been programmed in full.
                 Tear::Partial => {
                     assert!(samples == durable.samples || samples == durable.samples + PER_QUAD);
@@ -265,8 +267,7 @@ fn record(log: &mut Log<FakeFlash>, seconds: Range<u32>, issued: &mut Vec<Ev>) {
 }
 
 /// Damages each of the activity's entries in turn, as a flipped bit or a failed read: every
-/// sample read back is one recorded at that second, and at most a quad-word's go missing, but
-/// after a lost resume, which leaves the timer reading as paused.
+/// sample read back is one recorded at that second, and at most a quad-word's go missing.
 fn damage_each_entry(f: &FakeFlash, issued: &[Ev]) {
     let recorded: BTreeMap<u32, u8> = issued
         .iter()
@@ -302,9 +303,7 @@ fn damage_each_entry(f: &FakeFlash, issued: &[Ev]) {
                     read += 1;
                 }
             }
-            if !matches!(entry, Entry::Marker { marker: Marker::Resume, .. }) {
-                assert!(read + per_quad >= recorded.len(), "{entry:?} damaged: {read} read");
-            }
+            assert!(read + per_quad >= recorded.len(), "{entry:?} damaged: {read} read");
             assert!(all[0].damaged >= 1 || matches!(entry, Entry::Marker { .. }));
         }
     }
@@ -488,10 +487,10 @@ fn wear() {
     }
     let erases: Vec<u32> = (0..pages).map(|p| f.erases(p)).collect();
     // 3600 s is 328 sample quad-words, a header, its mark's place and a stop, 332 of a page's
-    // 508 with the quad-word each boot skips: 200 hours fill about 131 pages, so each of four
-    // is erased about 33 times, about 0.16 times an hour.
+    // 502 with the quad-word each boot skips: 200 hours fill about 133 pages, so each of four
+    // is erased about 33 times, about 0.17 times an hour.
     let total: u32 = erases.iter().sum();
-    assert!((130..=132).contains(&total), "{erases:?}");
+    assert!((132..=134).contains(&total), "{erases:?}");
     assert!(erases.iter().all(|&e| e.abs_diff(total / 4) <= 1), "{erases:?}");
     println!("wear: {erases:?} erases over {hours} h on {pages} pages");
 }
@@ -1042,8 +1041,8 @@ fn mount_reports_where_it_closed() {
 }
 
 #[test]
-fn a_page_holds_508_entries() {
-    assert_eq!(ENTRIES_PER_PAGE, 508);
+fn a_page_holds_502_entries() {
+    assert_eq!(ENTRIES_PER_PAGE, 502);
 }
 
 #[test]
@@ -1124,10 +1123,11 @@ fn a_pause_while_paused_and_a_resume_while_running_are_skipped() {
     let want: Vec<Ev> = [Ev::Start(header(1))]
         .into_iter()
         .chain((0..5).map(|t| Ev::Sample(t, 100)))
-        .chain([Ev::Pause(5), Ev::Resume(7), Ev::Sample(7, 100), Ev::End(9, Ending::Stopped)])
+        .chain([Ev::Pause(5), Ev::Resume(6), Ev::Sample(6, 100), Ev::Sample(7, 100)])
+        .chain([Ev::End(9, Ending::Stopped)])
         .collect();
     assert_eq!(got, want);
-    assert_eq!((s.damaged, s.timer, s.samples), (3, 7, 6));
+    assert_eq!((s.damaged, s.timer, s.samples), (5, 8, 7));
 }
 
 /// Samples timed before what was read already are skipped, not moved.
@@ -1524,8 +1524,8 @@ fn recovery_passes_a_torn_first_entry_after_the_mark_place() {
     assert_eq!(list(&mut log)[0].ending, Ending::ClosedAfterReset);
 }
 
-/// A page header's second copy, in the quad-word after the last entry.
-const HEADER_COPY: u16 = ENTRIES_PER_PAGE + 1;
+/// A page header's second copy, in its last quad-word.
+const HEADER_COPY: u16 = QUADS_PER_PAGE - 1;
 
 /// Records activities of `seconds` until the ring refuses one, stopping that one where it got
 /// to.
@@ -1603,24 +1603,33 @@ fn an_open_activity_is_closed_past_an_unreadable_page_header() {
     assert_eq!(log.start(START), Ok(id + 1));
 }
 
-/// The head's retire marks, its last two quad-words.
-const RETIRE: [u16; 2] = [510, 511];
+/// The quad-words of `page` that read erased after its last entry: in the head, where its retire
+/// marks go.
+fn free_quads(f: &FakeFlash, page: u16) -> Vec<u16> {
+    let mut f = f.clone();
+    let mut read = |q| Quad::decode(&f.read(page, q).unwrap_or([0; QUAD]));
+    let entry = |q: &Quad| !matches!(q, Quad::Erased | Quad::Entry(Entry::Page { .. }));
+    let last = (1..QUADS_PER_PAGE).rev().find(|&q| entry(&read(q))).unwrap();
+    (last + 1..QUADS_PER_PAGE).filter(|&q| read(q) == Quad::Erased).collect()
+}
 
-/// One retire mark's quad-word spoiled before the ring next takes a page, as a program a
+/// One of the head's free quad-words spoiled before the ring next takes a page, as a program a
 /// reset cut short leaves it (reading erased and refusing another) or as an ECC error, then a
 /// reset at each step of taking it: what the oldest page held comes back whole or not at all.
 #[test]
 fn a_spoiled_retire_mark_and_a_torn_erase_bring_nothing_back() {
-    for seed in 0..100 {
-        for quad in RETIRE {
+    for seed in 0..25 {
+        let full = two_pages_full(seed).into_inner();
+        for quad in free_quads(&full, 1) {
             for refuses in [true, false] {
                 for at in 1..=6 {
-                    let mut log = two_pages_full(seed);
+                    let mut f = full.clone();
                     if refuses {
-                        log.flash().mark_programmed(1, quad);
+                        f.mark_programmed(1, quad);
                     } else {
-                        log.flash().make_unreadable(1, quad);
+                        f.make_unreadable(1, quad);
                     }
+                    let mut log = mount(f);
                     log.flash().tear_after(at, Tear::Partial);
                     let _ = log.start(START);
                     let mut f = log.into_inner();
@@ -1639,8 +1648,8 @@ fn a_spoiled_retire_mark_and_a_torn_erase_bring_nothing_back() {
     }
 }
 
-/// An ECC error in a retire mark's quad-word never programmed: the oldest page is still read,
-/// and under Refuse what follows drops nothing not archived.
+/// An ECC error in one of the head's free quad-words: the oldest page is still read, and under
+/// Refuse what follows drops nothing not archived.
 #[test]
 fn an_unreadable_retire_quad_hides_nothing() {
     let mut log = Log::mount(FakeFlash::new(3, 7), REFUSE).unwrap().0;
@@ -1648,12 +1657,90 @@ fn an_unreadable_retire_quad_hides_nothing() {
     let before = list(&mut log);
     let head = before.last().unwrap().at.page;
     let f = log.into_inner();
-    for quad in RETIRE {
+    for quad in free_quads(&f, head) {
         let mut f = f.clone();
         f.make_unreadable(head, quad);
         let mut log = Log::mount(f, REFUSE).unwrap().0;
         assert_eq!(list(&mut log), before, "quad {quad}");
         assert_eq!(log.start(START), Err(Error::Unarchived));
+    }
+}
+
+/// The retire marks in `page`.
+fn retire_marks(f: &mut FakeFlash, page: u16) -> Vec<u16> {
+    let retire = Quad::Entry(Entry::Retire);
+    (1..QUADS_PER_PAGE)
+        .filter(|&q| f.read(page, q).map(|w| Quad::decode(&w)) == Ok(retire))
+        .collect()
+}
+
+/// Taking a page programs two retire marks, past quad-words that refuse a program or read back
+/// wrong, as far as the head's last before its header's copy; with none left that takes one,
+/// it takes the page all the same.
+#[test]
+fn two_retire_marks_go_in_the_head_s_free_quad_words() {
+    let full = two_pages_full(1).into_inner();
+    let free = free_quads(&full, 1);
+    let n = free.len();
+    assert!(n > 4, "{free:?}");
+    // Mount passes the first, which a reset may have cut short.
+    for (spoiled, marks) in [(0, &free[1..3]), (n - 2, &free[n - 2..]), (n, &[][..])] {
+        let mut f = full.clone();
+        for (i, &q) in free[..spoiled].iter().enumerate() {
+            match i % 2 {
+                0 => f.mark_programmed(1, q),
+                _ => f.make_unreadable(1, q),
+            }
+        }
+        let mut log = mount(f);
+        let id = log.start(START).unwrap();
+        let ids: Vec<u32> = list(&mut log).iter().map(|s| s.header.id).collect();
+        assert_eq!(ids, [id], "{spoiled} spoiled");
+        assert_eq!(retire_marks(log.flash(), 1), marks, "{spoiled} spoiled");
+    }
+}
+
+/// The first retire mark after a mount torn by a reset, or the one after it cut before it changed
+/// a bit: the next try programs neither again, and the head ends with two.
+#[test]
+fn a_retire_mark_a_reset_spoiled_is_not_programmed_again() {
+    for seed in 0..40 {
+        for (at, tear) in [(1, Tear::Partial), (2, Tear::Blank)] {
+            let mut log = mount(two_pages_full(seed).into_inner());
+            log.flash().tear_after(at, tear);
+            assert_eq!(log.start(START), Err(Error::Flash(FakeError::Reset)));
+            let mut f = log.into_inner();
+            f.power_cycle();
+            let mut log = mount(f);
+            log.start(START).unwrap();
+            let mut f = log.into_inner();
+            let case = format!("seed {seed}, {tear:?} at {at}");
+            assert_eq!(f.reprograms(), 0, "{case}");
+            assert_eq!(retire_marks(&mut f, 1).len(), RETIRE_MARKS, "{case}");
+        }
+    }
+}
+
+/// Retire marks in the last entry's quad-word and the one after, the second then unreadable,
+/// and the erase torn: what the oldest page held stays gone.
+#[test]
+fn a_retire_mark_in_the_last_entry_s_quad_word_counts() {
+    let clock = Entry::Clock { elapsed: 0, delta: 0 };
+    let oldest = [Entry::Activity(header(1)), samples(0, 5), marker(Marker::Stop, 5)];
+    for seed in 0..30 {
+        let mut f = FakeFlash::new(2, seed);
+        handmade(&mut f, 0, 1, None, &oldest);
+        handmade(&mut f, 1, 2, None, &[clock; 500]);
+        let mut log = mount(f);
+        let before = list(&mut log);
+        log.flash().tear_after(3, Tear::Partial);
+        assert_eq!(log.start(START), Err(Error::Flash(FakeError::Reset)));
+        let mut f = log.into_inner();
+        assert_eq!(retire_marks(&mut f, 1), [ENTRIES_PER_PAGE, ENTRIES_PER_PAGE + 1]);
+        f.make_unreadable(1, ENTRIES_PER_PAGE + 1);
+        f.power_cycle();
+        let left = list(&mut mount(f));
+        assert!(left.is_empty() || left == before, "seed {seed}: {left:?}");
     }
 }
 
@@ -1673,5 +1760,240 @@ fn resets_at_each_retire_mark_then_the_erase_bring_nothing_back() {
         }
         let left: Vec<u32> = list(&mut log).iter().map(|s| s.header.id).collect();
         assert!(left == [1, 2, 3] || left.is_empty(), "seed {seed}: {left:?}");
+    }
+}
+
+/// Resets that cut a page change's retire marks before they changed a bit, each leaving its
+/// quad-word reading erased and refusing another, with or without an ECC error in one of the
+/// head's free quad-words, then a reset at each step of the next try: what the oldest page held
+/// comes back whole or not at all, and the ring takes the page after.
+#[test]
+fn retire_marks_cut_before_they_change_a_bit_bring_nothing_back() {
+    for seed in 0..20 {
+        let full = two_pages_full(seed).into_inner();
+        let spoiled = std::iter::once(None).chain(free_quads(&full, 1).into_iter().map(Some));
+        for unreadable in spoiled {
+            for cuts in [&[1][..], &[1, 2], &[2], &[1, 1], &[2, 1]] {
+                for at in 1..=5 {
+                    let mut f = full.clone();
+                    if let Some(quad) = unreadable {
+                        f.make_unreadable(1, quad);
+                    }
+                    for &n in cuts {
+                        let mut log = mount(f);
+                        log.flash().tear_after(n, Tear::Blank);
+                        assert_eq!(log.start(START), Err(Error::Flash(FakeError::Reset)));
+                        f = log.into_inner();
+                        f.power_cycle();
+                    }
+                    let mut log = mount(f);
+                    log.flash().tear_after(at, Tear::Partial);
+                    let _ = log.start(START);
+                    let mut f = log.into_inner();
+                    f.power_cycle();
+                    let mut log = mount(f);
+                    let left: Vec<u32> =
+                        list(&mut log).iter().map(|s| s.header.id).filter(|&id| id < 4).collect();
+                    let case = format!("seed {seed}, {unreadable:?}, cuts {cuts:?}, at {at}");
+                    assert!(left == [1, 2, 3] || left.is_empty(), "{case}: {left:?}");
+                    assert!(log.start(START).is_ok(), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// A reset between a page's header and its copy, then activities on that page and an ECC error
+/// in its header: mount wrote the copy, so nothing is lost and numbers are not reused.
+#[test]
+fn mount_writes_a_header_copy_a_reset_kept_out() {
+    let mut f = FakeFlash::new(3, 1);
+    // The first start: the erase, the page header, then its copy.
+    f.tear_after(3, Tear::Clean);
+    let mut log = mount(f);
+    assert_eq!(log.start(START), Err(Error::Flash(FakeError::Reset)));
+    let mut f = log.into_inner();
+    f.power_cycle();
+    let mut log = mount(f);
+    for _ in 0..3 {
+        workout(&mut log, 100);
+    }
+    let before = list(&mut log);
+    let mut f = log.into_inner();
+    let ops = f.ops();
+    f.make_unreadable(0, 0);
+    let mut log = mount(f);
+    assert_eq!(log.flash().ops(), ops, "nothing left to write");
+    assert_eq!(list(&mut log), before);
+    assert_eq!(log.start(START), Ok(before.last().unwrap().header.id + 1));
+    assert_eq!(log.into_inner().reprograms(), 0);
+}
+
+/// A lost resume: the samples after it read as resuming the timer at the first of them.
+#[test]
+fn a_damaged_resume_loses_only_its_own_seconds() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    let id = log.start(START).unwrap();
+    let mut issued = vec![Ev::Start(header(id))];
+    record(&mut log, 0..30, &mut issued);
+    log.pause(30).unwrap();
+    log.resume(40).unwrap();
+    record(&mut log, 45..70, &mut issued);
+    log.stop(70).unwrap();
+    let mut f = log.into_inner();
+    // The header, its mark's place, three quad-words of samples, the pause, then the resume.
+    assert_eq!(Quad::decode(&f.read(0, 7).unwrap()), Quad::Entry(marker(Marker::Resume, 40)));
+    f.make_unreadable(0, 7);
+    let mut log = mount(f);
+    let s = list(&mut log)[0];
+    let got = events(log.flash(), &s);
+    let (samples, rest): (Vec<Ev>, Vec<Ev>) =
+        got.into_iter().partition(|e| matches!(e, Ev::Sample(..)));
+    let want: Vec<Ev> = issued.into_iter().filter(|e| matches!(e, Ev::Sample(..))).collect();
+    assert_eq!(samples, want);
+    let ends = [Ev::Start(header(id)), Ev::Pause(30), Ev::Resume(45), Ev::End(70, Ending::Stopped)];
+    assert_eq!(rest, ends);
+    assert_eq!((s.timer, s.damaged), (30 + 25, 1));
+}
+
+/// Under Refuse, once the page the ring needs next holds an activity not archived, every entry
+/// but the stop fails with Unarchived and keeps what RAM holds.
+#[test]
+fn every_entry_but_the_stop_is_refused_by_a_page_not_archived() {
+    let page = PER_QUAD * u32::from(ENTRIES_PER_PAGE);
+    let mut log = Log::mount(FakeFlash::new(3, 1), REFUSE).unwrap().0;
+    workout(&mut log, page * 3 / 2);
+    workout(&mut log, page / 2);
+    log.start(START).unwrap();
+    let mut t = 0;
+    while log.heart_rate(t, Some(130)).is_ok() {
+        t += 1;
+    }
+    assert_eq!(log.heart_rate(t, Some(130)), Err(Error::Unarchived));
+    let held = log.buffered();
+    assert!(held > 0);
+    assert_eq!(log.flush(), Err(Error::Unarchived));
+    assert_eq!(log.lap(t), Err(Error::Unarchived));
+    assert_eq!(log.clock_step(t, 60), Err(Error::Unarchived));
+    assert_eq!(log.pause(t), Err(Error::Unarchived));
+    assert_eq!(log.buffered(), held);
+    log.stop(t).unwrap();
+}
+
+/// A quad-word of samples the flash failed to program stays held, a quad-word's worth, and goes
+/// out with the next sample.
+#[test]
+fn samples_a_failed_program_leaves_are_held_for_the_next() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    log.start(START).unwrap();
+    for t in 0..PER_QUAD - 1 {
+        log.heart_rate(t, Some(100)).unwrap();
+    }
+    // The header in 1, its mark's place 2: the samples go in 3, or the two after.
+    for q in 3..6 {
+        log.flash().mark_programmed(0, q);
+    }
+    let failed = log.heart_rate(PER_QUAD - 1, Some(100));
+    assert_eq!(failed, Err(Error::Flash(FakeError::Reprogrammed)));
+    assert_eq!(u32::from(log.buffered()), PER_QUAD);
+    log.heart_rate(PER_QUAD, Some(100)).unwrap();
+    assert_eq!((log.buffered(), log.durable().unwrap().samples), (1, PER_QUAD));
+}
+
+/// Channels this crate does not know: a partial quad-word's seconds count, a full one's do not.
+#[test]
+fn a_full_quad_word_of_unknown_channels_counts_no_seconds() {
+    let unknown = Header { channels: Channels::from_bits(2), ..header(1) };
+    let read = |last: [Entry; 2]| {
+        let mut f = FakeFlash::new(2, 1);
+        handmade(&mut f, 0, 1, None, &[Entry::Activity(unknown), last[0], last[1]]);
+        let mut all = Vec::new();
+        read::list(&mut f, |s| all.push(*s));
+        all[0]
+    };
+    let s = read([samples(0, 3), full(10)]);
+    assert!(!s.readable());
+    assert_eq!((s.duration, s.samples, s.ending), (10, 0, Ending::Open));
+    assert_eq!(read([full(0), samples(20, 3)]).duration, 23);
+}
+
+/// A page change the flash fails at its erase or its header, then the start tried again: it
+/// takes the page once, adding no retire mark, counting each activity dropped once, and the
+/// next number is the one the failed start would have taken.
+#[test]
+fn a_start_after_a_failed_page_change_takes_the_page_once() {
+    for policy in [ALLOW, REFUSE] {
+        // The two retire marks, the erase, the page header.
+        for failing in [3, 4] {
+            let mut log = Log::mount(two_pages_full(1).into_inner(), policy).unwrap().0;
+            if policy == REFUSE {
+                for id in 1..=3 {
+                    log.mark_archived(id).unwrap();
+                }
+            }
+            log.flash().fail_after(failing);
+            assert_eq!(log.start(START), Err(Error::Flash(FakeError::Failed)));
+            assert_eq!(log.start(START), Ok(4));
+            let ids: Vec<u32> = list(&mut log).iter().map(|s| s.header.id).collect();
+            assert_eq!(ids, [4], "{policy:?} failing {failing}");
+            let dropped = if policy == ALLOW { 3 } else { 0 };
+            assert_eq!(log.dropped_unarchived(), dropped, "{policy:?} failing {failing}");
+            assert_eq!(retire_marks(log.flash(), 1).len(), 2);
+            assert_eq!(log.flash().reprograms(), 0);
+        }
+    }
+}
+
+/// Every retire mark's program failed, then the erase: the page is kept and nothing counted
+/// dropped until the start, tried again, takes it without trying a quad-word twice.
+#[test]
+fn retire_marks_spent_and_a_failed_erase_are_not_tried_again() {
+    let full = two_pages_full(1).into_inner();
+    // Mount passes the first free quad-word.
+    let marks = free_quads(&full, 1).len() as u64 - 1;
+    let mut log = mount(full);
+    for n in 1..=marks + 1 {
+        log.flash().fail_after(n);
+    }
+    assert_eq!(log.start(START), Err(Error::Flash(FakeError::Failed)));
+    let ids: Vec<u32> = list(&mut log).iter().map(|s| s.header.id).collect();
+    assert_eq!((ids, log.dropped_unarchived()), (vec![1, 2, 3], 0));
+    assert_eq!(log.start(START), Ok(4));
+    let ids: Vec<u32> = list(&mut log).iter().map(|s| s.header.id).collect();
+    assert_eq!((ids, log.dropped_unarchived()), (vec![4], 3));
+    assert_eq!(log.flash().reprograms(), 0);
+}
+
+/// A sample whose quad-word needs a new page, the flash failing that page's erase or header:
+/// the sample is held, the next one takes the page, and every second reads back.
+#[test]
+fn a_sample_after_a_failed_page_change_keeps_every_second() {
+    let change = {
+        let mut log = mount(FakeFlash::new(3, 1));
+        log.start(START).unwrap();
+        let mut t = 0;
+        while log.flash().erases(1) == 0 {
+            log.heart_rate(t, Some(100)).unwrap();
+            t += 1;
+        }
+        t - 1
+    };
+    // The erase, the page header.
+    for failing in [1, 2] {
+        let mut log = mount(FakeFlash::new(3, 1));
+        let id = log.start(START).unwrap();
+        let mut issued = vec![Ev::Start(header(id))];
+        record(&mut log, 0..change, &mut issued);
+        log.flash().fail_after(failing);
+        let failed = log.heart_rate(change, Some(100));
+        assert_eq!(failed, Err(Error::Flash(FakeError::Failed)));
+        issued.push(Ev::Sample(change, 100));
+        record(&mut log, change + 1..change + 30, &mut issued);
+        log.stop(change + 30).unwrap();
+        issued.push(Ev::End(change + 30, Ending::Stopped));
+        let mut log = mount(log.into_inner());
+        let s = list(&mut log)[0];
+        assert_eq!(events(log.flash(), &s), issued, "failing {failing}");
+        assert_eq!(log.into_inner().reprograms(), 0);
     }
 }
