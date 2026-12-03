@@ -2103,6 +2103,10 @@ impl Link<'_> {
         self.update_seen.saw(self.matrix_handle, p);
         match event {
             Some(RadioEvent::DataLength { link, tx, rx, tx_time, rx_time }) if self.is_phone(link) => return self.data_length((tx, tx_time), (rx, rx_time)),
+            // The console is the phone's: a strap's writes and subscriptions go no further.
+            Some(RadioEvent::ServerWrite { link, .. } | RadioEvent::ServerSubscribe { link, .. }) if !self.is_phone(link) => {
+                return strap_said(self.uart, link, "used the console's service, which is the phone's; ignored", None);
+            }
             Some(RadioEvent::ServerWrite { attr: server::RX, offset, more, data, .. }) => return self.console_write(offset != 0 || more, data.as_slice()),
             Some(RadioEvent::ServerSubscribe { attr: server::TX, cccd, .. }) => {
                 self.subscribed = cccd == Cccd::Notify;
