@@ -282,7 +282,8 @@ impl<F: Flash> Log<F> {
     }
 
     /// Seconds of samples held in RAM, not yet programmed: what a reset now would lose. Fewer
-    /// than a quad-word holds, since the one that fills it programs it.
+    /// than a quad-word holds, since the one that fills it programs it, unless the flash failed
+    /// that program: they are then held for the next sample or flush.
     #[must_use]
     pub fn buffered(&self) -> u8 {
         self.rec.map_or(0, |r| r.frames)
@@ -321,7 +322,7 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::Recording`] if one is being recorded, [`Error::Unsupported`] for channels this
-    /// crate cannot record or a sport FIT cannot hold, or the flash's.
+    /// crate cannot record or a sport FIT cannot hold, [`Error::Unarchived`], or the flash's.
     pub fn start(&mut self, start: Start) -> Result<u32, Error<F::Error>> {
         if self.rec.is_some() {
             return Err(Error::Recording);
@@ -381,7 +382,7 @@ impl<F: Flash> Log<F> {
     /// [`Error::NotRecording`], [`Error::Paused`], [`Error::Frame`] for a frame of the wrong
     /// length, [`Error::TimeWentBack`] for a second already recorded, [`Error::Unsupported`]
     /// from [`crate::format::SAMPLE_TIME_LIMIT`] on, [`Error::Full`] once the activity fills
-    /// the log (stop it; the sample was not recorded), or the flash's.
+    /// the log or [`Error::Unarchived`] (stop it; the sample was not recorded), or the flash's.
     pub fn sample(&mut self, elapsed: u32, frame: &[u8]) -> Result<(), Error<F::Error>> {
         let r = self.rec.ok_or(Error::NotRecording)?;
         if !r.running {
@@ -429,7 +430,7 @@ impl<F: Flash> Log<F> {
     ///
     /// # Errors
     ///
-    /// [`Error::Full`], or the flash's.
+    /// [`Error::Full`], [`Error::Unarchived`], or the flash's.
     pub fn flush(&mut self) -> Result<(), Error<F::Error>> {
         self.flush_with(true)
     }
@@ -482,7 +483,7 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::NotRecording`], [`Error::Paused`], [`Error::TimeWentBack`],
-    /// [`Error::Unsupported`], [`Error::Full`], or the flash's.
+    /// [`Error::Unsupported`], [`Error::Full`], [`Error::Unarchived`], or the flash's.
     pub fn pause(&mut self, elapsed: u32) -> Result<(), Error<F::Error>> {
         if !self.rec.ok_or(Error::NotRecording)?.running {
             return Err(Error::Paused);
@@ -499,7 +500,7 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::NotRecording`], [`Error::Running`], [`Error::TimeWentBack`],
-    /// [`Error::Unsupported`], [`Error::Full`], or the flash's.
+    /// [`Error::Unsupported`], [`Error::Full`], [`Error::Unarchived`], or the flash's.
     pub fn resume(&mut self, elapsed: u32) -> Result<(), Error<F::Error>> {
         if self.rec.ok_or(Error::NotRecording)?.running {
             return Err(Error::Running);
@@ -516,7 +517,7 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::NotRecording`], [`Error::TimeWentBack`], [`Error::Unsupported`],
-    /// [`Error::Full`], or the flash's.
+    /// [`Error::Full`], [`Error::Unarchived`], or the flash's.
     pub fn lap(&mut self, elapsed: u32) -> Result<(), Error<F::Error>> {
         if self.rec.ok_or(Error::NotRecording)?.laps >= LAPS_MAX.saturating_sub(1) {
             return Err(Error::Unsupported);
@@ -535,7 +536,7 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::NotRecording`], [`Error::TimeWentBack`], [`Error::Unsupported`],
-    /// [`Error::Full`], or the flash's.
+    /// [`Error::Full`], [`Error::Unarchived`], or the flash's.
     pub fn clock_step(&mut self, elapsed: u32, delta: i32) -> Result<(), Error<F::Error>> {
         self.timed(Entry::Clock { elapsed, delta }, elapsed, true)
     }

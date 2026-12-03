@@ -1855,3 +1855,64 @@ fn a_damaged_resume_loses_only_its_own_seconds() {
     assert_eq!(rest, ends);
     assert_eq!((s.timer, s.damaged), (30 + 25, 1));
 }
+
+/// Under Refuse, once the page the ring needs next holds an activity not archived, every entry
+/// but the stop fails with Unarchived and keeps what RAM holds.
+#[test]
+fn every_entry_but_the_stop_is_refused_by_a_page_not_archived() {
+    let page = PER_QUAD * u32::from(ENTRIES_PER_PAGE);
+    let mut log = Log::mount(FakeFlash::new(3, 1), REFUSE).unwrap().0;
+    workout(&mut log, page * 3 / 2);
+    workout(&mut log, page / 2);
+    log.start(START).unwrap();
+    let mut t = 0;
+    while log.heart_rate(t, Some(130)).is_ok() {
+        t += 1;
+    }
+    assert_eq!(log.heart_rate(t, Some(130)), Err(Error::Unarchived));
+    let held = log.buffered();
+    assert!(held > 0);
+    assert_eq!(log.flush(), Err(Error::Unarchived));
+    assert_eq!(log.lap(t), Err(Error::Unarchived));
+    assert_eq!(log.clock_step(t, 60), Err(Error::Unarchived));
+    assert_eq!(log.pause(t), Err(Error::Unarchived));
+    assert_eq!(log.buffered(), held);
+    log.stop(t).unwrap();
+}
+
+/// A quad-word of samples the flash failed to program stays held, a quad-word's worth, and goes
+/// out with the next sample.
+#[test]
+fn samples_a_failed_program_leaves_are_held_for_the_next() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    log.start(START).unwrap();
+    for t in 0..PER_QUAD - 1 {
+        log.heart_rate(t, Some(100)).unwrap();
+    }
+    // The header in 1, its mark's place 2: the samples go in 3, or the two after.
+    for q in 3..6 {
+        log.flash().mark_programmed(0, q);
+    }
+    let failed = log.heart_rate(PER_QUAD - 1, Some(100));
+    assert_eq!(failed, Err(Error::Flash(FakeError::Reprogrammed)));
+    assert_eq!(u32::from(log.buffered()), PER_QUAD);
+    log.heart_rate(PER_QUAD, Some(100)).unwrap();
+    assert_eq!((log.buffered(), log.durable().unwrap().samples), (1, PER_QUAD));
+}
+
+/// Channels this crate does not know: a partial quad-word's seconds count, a full one's do not.
+#[test]
+fn a_full_quad_word_of_unknown_channels_counts_no_seconds() {
+    let unknown = Header { channels: Channels::from_bits(2), ..header(1) };
+    let read = |last: [Entry; 2]| {
+        let mut f = FakeFlash::new(2, 1);
+        handmade(&mut f, 0, 1, None, &[Entry::Activity(unknown), last[0], last[1]]);
+        let mut all = Vec::new();
+        read::list(&mut f, |s| all.push(*s));
+        all[0]
+    };
+    let s = read([samples(0, 3), full(10)]);
+    assert!(!s.readable());
+    assert_eq!((s.duration, s.samples, s.ending), (10, 0, Ending::Open));
+    assert_eq!(read([full(0), samples(20, 3)]).duration, 23);
+}

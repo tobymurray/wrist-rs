@@ -18,12 +18,11 @@
 //!   magic `WKLG`, [`format::FORMAT_VERSION`], the page's sequence number in the ring, and the
 //!   activity it continues. A page of another version is not read and is erased when the ring next needs it.
 //! - **Retire mark** (in the head's free quad-words after its entries): programmed before the
-//!   page after the head is erased, if that page is in the ring, one quad-word at a time until
-//!   two read back, so a reset mid-erase brings back nothing of what that page held, which is
-//!   not read once one is programmed. Each goes where no attempt before a reset reached, since a
-//!   program a reset cut short may read as erased and still refuse another; should every one
-//!   fail, the erase goes ahead rather than wedge the ring. The log therefore needs two pages or
-//!   more.
+//!   page after the head is erased, if that page has a header of the log's, one quad-word at a
+//!   time until [`format::RETIRE_MARKS`] read back, so a reset mid-erase brings back nothing of
+//!   what that page held, which is not read while one reads as a mark. One that does not read
+//!   back is passed for the next; should the head run out of quad-words first, the erase goes
+//!   ahead all the same.
 //! - **Entries** (from the quad-word after the page header), each kind one of:
 //!   - an activity's header: its number, start (Unix seconds), FIT sport and sub-sport, its
 //!     [`Channels`], and the zone offset in quarter hours if known. Its kind is its format:

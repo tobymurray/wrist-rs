@@ -246,7 +246,9 @@ pub struct Summary {
 }
 
 impl Summary {
-    /// Whether its samples can be read: its channels are ones this crate knows.
+    /// Whether its samples can be read: its channels are ones this crate knows. If not, a full
+    /// quad-word of samples counts no seconds: one that ends it, with no marker after, ends it
+    /// at its first.
     #[must_use]
     pub const fn readable(&self) -> bool {
         self.header.channels.frame_len().is_some()
@@ -416,7 +418,8 @@ impl Decoder {
         }
         self.cursor = elapsed;
         let Some(len) = self.frame else {
-            // Unknown channels: their seconds still count.
+            // Unknown channels: a partial quad-word's seconds still count; a full one's are
+            // unknown.
             self.cursor = self.cursor.saturating_add(u32::from(count));
             return Ok(());
         };
