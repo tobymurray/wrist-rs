@@ -1,5 +1,7 @@
 # fit-encoder
 
+[![crates.io](https://img.shields.io/crates/v/fit-encoder.svg)](https://crates.io/crates/fit-encoder)
+
 Writes FIT activity files, the binary format that sports watches and bike computers record
 activities in and that training services import. `no_std`, no allocation, no panics on the write
 path, and no seeking: the header goes out first, the CRC last, so a file can be streamed to a
