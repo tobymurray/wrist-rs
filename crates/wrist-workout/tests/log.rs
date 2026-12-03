@@ -3,15 +3,22 @@
 
 #![allow(clippy::cast_possible_truncation)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+use std::ops::Range;
 
 use proptest::prelude::*;
 use wrist_workout::fake::{FakeError, FakeFlash, Tear};
 use wrist_workout::format::{Entry, Marker, Quad, ENTRIES_PER_PAGE, QUAD};
 use wrist_workout::read::{self, Event};
 use wrist_workout::{
-    Channels, DropUnarchived, Ending, Error, Header, Log, Start, Summary, NO_READING,
+    Channels, DropUnarchived, Ending, Error, Flash, Header, Log, Start, Summary, NO_READING,
+};
+
+/// Seconds of heart rate a quad-word holds.
+const PER_QUAD: u32 = match Channels::HEART_RATE.frames_per_quad() {
+    Some(n) => n as u32,
+    None => 0,
 };
 
 const ALLOW: DropUnarchived = DropUnarchived::Allow;
@@ -140,18 +147,18 @@ fn a_workout_reads_back_as_recorded() {
 fn samples_wait_for_a_quad_word() {
     let mut log = mount(FakeFlash::new(2, 1));
     log.start(START).unwrap();
-    for t in 0..12 {
+    for t in 0..PER_QUAD - 1 {
         log.heart_rate(t, Some(100)).unwrap();
         assert_eq!(log.buffered(), (t + 1) as u8);
         assert_eq!(log.durable().unwrap().samples, 0);
     }
-    log.heart_rate(12, Some(100)).unwrap();
-    assert_eq!(log.buffered(), 0, "the thirteenth programs the quad-word");
-    assert_eq!(log.durable().unwrap().samples, 13);
-    assert_eq!(log.durable().unwrap().end, 13);
-    log.heart_rate(13, Some(100)).unwrap();
+    log.heart_rate(PER_QUAD - 1, Some(100)).unwrap();
+    assert_eq!(log.buffered(), 0, "the last that fits programs the quad-word");
+    assert_eq!(log.durable().unwrap().samples, PER_QUAD);
+    assert_eq!(log.durable().unwrap().end, PER_QUAD);
+    log.heart_rate(PER_QUAD, Some(100)).unwrap();
     log.flush().unwrap();
-    assert_eq!((log.buffered(), log.durable().unwrap().samples), (0, 14));
+    assert_eq!((log.buffered(), log.durable().unwrap().samples), (0, PER_QUAD + 1));
 }
 
 #[test]
@@ -211,7 +218,7 @@ fn a_reset_mid_program_is_closed_at_the_last_durable_sample() {
                 Tear::Clean => assert_eq!(samples, durable.samples),
                 // The torn quad-word may have been programmed in full.
                 Tear::Partial => {
-                    assert!(samples == durable.samples || samples == durable.samples + 13);
+                    assert!(samples == durable.samples || samples == durable.samples + PER_QUAD);
                 }
             }
             assert_eq!(*got.last().unwrap(), Ev::End(samples, Ending::ClosedAfterReset));
@@ -227,21 +234,98 @@ fn a_reset_mid_program_is_closed_at_the_last_durable_sample() {
 fn a_damaged_quad_word_is_skipped_and_counted() {
     let mut log = mount(FakeFlash::new(2, 1));
     log.start(START).unwrap();
-    for t in 0..13 * 5 {
+    for t in 0..PER_QUAD * 5 {
         log.heart_rate(t, Some(100)).unwrap();
     }
-    log.stop(65).unwrap();
+    log.stop(PER_QUAD * 5).unwrap();
     let mut f = log.into_inner();
     // Header at 1, its mark's place at 2, samples at 3..=7, stop at 8.
     f.make_unreadable(0, 4);
     f.raw(0, 5).unwrap()[5] ^= 0x10;
     let mut log = mount(f);
     let s = list(&mut log)[0];
-    assert_eq!((s.samples, s.damaged, s.ending, s.duration), (39, 2, Ending::Stopped, 65));
+    let want = (3 * PER_QUAD, 2, Ending::Stopped, 5 * PER_QUAD);
+    assert_eq!((s.samples, s.damaged, s.ending, s.duration), want);
     let got = events(log.flash(), &s);
+    let n = PER_QUAD as usize;
     assert_eq!(got[1], Ev::Sample(0, 100));
-    assert_eq!(got[13], Ev::Sample(12, 100));
-    assert_eq!(got[14], Ev::Sample(39, 100), "a lost quad-word shifts nothing after it");
+    assert_eq!(got[n], Ev::Sample(PER_QUAD - 1, 100));
+    assert_eq!(
+        got[n + 1],
+        Ev::Sample(3 * PER_QUAD, 100),
+        "a lost quad-word shifts nothing after it"
+    );
+}
+
+fn record(log: &mut Log<FakeFlash>, seconds: Range<u32>, issued: &mut Vec<Ev>) {
+    for t in seconds {
+        log.heart_rate(t, hr(t)).unwrap();
+        issued.push(Ev::Sample(t, hr(t).unwrap_or(NO_READING)));
+    }
+}
+
+/// Damages each of the activity's entries in turn, as a flipped bit or a failed read: every
+/// sample read back is one recorded at that second, and at most a quad-word's go missing, but
+/// after a lost resume, which leaves the timer reading as paused.
+fn damage_each_entry(f: &FakeFlash, issued: &[Ev]) {
+    let recorded: BTreeMap<u32, u8> = issued
+        .iter()
+        .filter_map(|&e| if let Ev::Sample(t, b) = e { Some((t, b)) } else { None })
+        .collect();
+    let per_quad = Channels::HEART_RATE.frames_per_quad().unwrap() as usize;
+    let mut entries = Vec::new();
+    let mut probe = f.clone();
+    for page in 0..probe.pages() {
+        for quad in 1..=ENTRIES_PER_PAGE {
+            match Quad::decode(&probe.read(page, quad).unwrap()) {
+                Quad::Entry(Entry::Activity(_) | Entry::Archived { .. }) | Quad::Erased => {}
+                Quad::Entry(e) => entries.push((page, quad, e)),
+                q => panic!("{q:?} at {page}:{quad}"),
+            }
+        }
+    }
+    for &(page, quad, entry) in &entries {
+        for unreadable in [false, true] {
+            let mut f = f.clone();
+            if unreadable {
+                f.make_unreadable(page, quad);
+            } else {
+                f.raw(page, quad).unwrap()[3] ^= 0x04;
+            }
+            let mut all = Vec::new();
+            read::list(&mut f, |s| all.push(*s));
+            let got = events(&mut f, &all[0]);
+            let mut read = 0;
+            for &e in &got {
+                if let Ev::Sample(t, b) = e {
+                    assert_eq!(recorded.get(&t), Some(&b), "{entry:?} damaged: a sample at {t}");
+                    read += 1;
+                }
+            }
+            if !matches!(entry, Entry::Marker { marker: Marker::Resume, .. }) {
+                assert!(read + per_quad >= recorded.len(), "{entry:?} damaged: {read} read");
+            }
+            assert!(all[0].damaged >= 1 || matches!(entry, Entry::Marker { .. }));
+        }
+    }
+}
+
+/// Samples after a short gap, then a lap; after a long gap; after a pause.
+#[test]
+fn a_damaged_quad_word_moves_no_sample() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    let id = log.start(START).unwrap();
+    let mut issued = vec![Ev::Start(header(id))];
+    record(&mut log, 0..30, &mut issued);
+    record(&mut log, 100..105, &mut issued);
+    log.lap(105).unwrap();
+    record(&mut log, 105..200, &mut issued);
+    record(&mut log, 600..700, &mut issued);
+    log.pause(700).unwrap();
+    log.resume(800).unwrap();
+    record(&mut log, 800..830, &mut issued);
+    log.stop(830).unwrap();
+    damage_each_entry(&log.into_inner(), &issued);
 }
 
 #[test]
@@ -273,7 +357,7 @@ fn foreign_and_stale_pages_are_never_read_and_are_erased_before_use() {
     let (mut log, recovery) = Log::mount(f, ALLOW).unwrap();
     assert_eq!(recovery.last, None);
     assert_eq!(list(&mut log), []);
-    let issued = workout(&mut log, 13 * u32::from(ENTRIES_PER_PAGE) * 2);
+    let issued = workout(&mut log, PER_QUAD * u32::from(ENTRIES_PER_PAGE) * 2);
     let mut log = mount(log.into_inner());
     let all = list(&mut log);
     assert_eq!(all.len(), 1);
@@ -285,7 +369,7 @@ fn foreign_and_stale_pages_are_never_read_and_are_erased_before_use() {
 #[test]
 fn the_ring_drops_the_oldest_activities_and_never_the_one_recording() {
     let mut log = mount(FakeFlash::new(3, 1));
-    let page = 13 * u32::from(ENTRIES_PER_PAGE);
+    let page = PER_QUAD * u32::from(ENTRIES_PER_PAGE);
     let mut ids = Vec::new();
     for seconds in [page, page, page / 2, page / 2] {
         workout(&mut log, seconds);
@@ -331,7 +415,7 @@ fn one_page_is_refused() {
 #[test]
 fn a_reset_at_every_operation_of_a_long_recording() {
     // Two workouts across three pages, torn at each program and erase in turn.
-    let page = 13 * u32::from(ENTRIES_PER_PAGE);
+    let page = PER_QUAD * u32::from(ENTRIES_PER_PAGE);
     let total = {
         let mut log = mount(FakeFlash::new(3, 1));
         workout(&mut log, page);
@@ -403,11 +487,11 @@ fn wear() {
         f = log.into_inner();
     }
     let erases: Vec<u32> = (0..pages).map(|p| f.erases(p)).collect();
-    // 3600 s is 277 sample quad-words and a header and a stop, 280 of a page's 508 with the
-    // quad-word each boot skips: 200 hours fill about 110 pages, so each of four is erased
-    // about 27 times, about 0.14 times an hour.
+    // 3600 s is 328 sample quad-words, a header, its mark's place and a stop, 332 of a page's
+    // 508 with the quad-word each boot skips: 200 hours fill about 131 pages, so each of four
+    // is erased about 33 times, about 0.16 times an hour.
     let total: u32 = erases.iter().sum();
-    assert!((109..=111).contains(&total), "{erases:?}");
+    assert!((130..=132).contains(&total), "{erases:?}");
     assert!(erases.iter().all(|&e| e.abs_diff(total / 4) <= 1), "{erases:?}");
     println!("wear: {erases:?} erases over {hours} h on {pages} pages");
 }
@@ -764,6 +848,61 @@ proptest! {
     }
 }
 
+fn damage_act() -> impl Strategy<Value = Act> {
+    prop_oneof![
+        6 => (1u16..400).prop_map(Act::Samples),
+        2 => any::<u8>().prop_map(Act::Gap),
+        1 => any::<u8>().prop_map(Act::Pause),
+        1 => any::<u8>().prop_map(Act::Resume),
+        1 => any::<u8>().prop_map(Act::Lap),
+        1 => (-7200i32..7200).prop_map(Act::Clock),
+    ]
+}
+
+/// One activity of `acts`, stopped, every entry of it then damaged in turn.
+fn damaged_anywhere(acts: &[Act]) {
+    let mut log = mount(FakeFlash::new(4, 1));
+    let id = log.start(START).unwrap();
+    let mut issued = vec![Ev::Start(header(id))];
+    let (mut t, mut running) = (0, true);
+    for &a in acts {
+        match a {
+            Act::Samples(n) if running => {
+                record(&mut log, t..t + u32::from(n), &mut issued);
+                t += u32::from(n);
+            }
+            Act::Gap(s) => t += u32::from(s),
+            Act::Pause(dt) if running => {
+                t += u32::from(dt);
+                log.pause(t).unwrap();
+                running = false;
+            }
+            Act::Resume(dt) if !running => {
+                t += u32::from(dt);
+                log.resume(t).unwrap();
+                running = true;
+            }
+            Act::Lap(dt) => {
+                t += u32::from(dt);
+                log.lap(t).unwrap();
+            }
+            Act::Clock(d) => log.clock_step(t, d).unwrap(),
+            _ => {}
+        }
+    }
+    log.stop(t).unwrap();
+    damage_each_entry(&log.into_inner(), &issued);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn a_damaged_entry_anywhere_moves_no_sample(acts in prop::collection::vec(damage_act(), 1..24)) {
+        damaged_anywhere(&acts);
+    }
+}
+
 #[test]
 fn an_erased_quad_word_is_never_an_entry() {
     assert_eq!(Quad::decode(&[0xFF; QUAD]), Quad::Erased);
@@ -880,7 +1019,7 @@ fn mount_reports_where_it_closed() {
     log.start(START).unwrap();
     // The header, its mark's place and full quad-words of samples fill page 0.
     let last = ENTRIES_PER_PAGE;
-    for t in 0..u32::from(last - 2) * 13 {
+    for t in 0..u32::from(last - 2) * PER_QUAD {
         log.heart_rate(t, Some(90)).unwrap();
     }
     let f = log.into_inner();
@@ -889,7 +1028,7 @@ fn mount_reports_where_it_closed() {
     *roomy.raw(0, last - 1).unwrap() = [0xFF; QUAD];
     let close = read::recover(&mut roomy).close.unwrap();
     assert_eq!((close.0.page, close.0.quad), (0, last), "past the last programmed, and one more");
-    let closed = marker(Marker::Closed, u32::from(last - 4) * 13);
+    let closed = marker(Marker::Closed, u32::from(last - 4) * PER_QUAD);
     assert_eq!(Quad::decode(&close.1), Quad::Entry(closed));
     let (_, before) = Log::mount(f.clone(), ALLOW).unwrap();
     let mut pure = f.clone();
@@ -956,8 +1095,12 @@ fn marker(marker: Marker, elapsed: u32) -> Entry {
     Entry::Marker { marker, elapsed }
 }
 
-fn samples(n: u8) -> Entry {
-    Entry::Samples { count: n, bytes: [100; 13] }
+fn samples(elapsed: u32, count: u8) -> Entry {
+    Entry::Samples { elapsed, count, bytes: [100; 10] }
+}
+
+fn full(elapsed: u32) -> Entry {
+    Entry::FullSamples { elapsed, bytes: [100; 11] }
 }
 
 #[test]
@@ -965,13 +1108,13 @@ fn a_pause_while_paused_and_a_resume_while_running_are_skipped() {
     let mut f = FakeFlash::new(2, 1);
     let entries = [
         Entry::Activity(header(1)),
-        samples(5),
+        samples(0, 5),
         marker(Marker::Resume, 5),
         marker(Marker::Pause, 5),
         marker(Marker::Pause, 6),
-        samples(2),
+        samples(6, 2),
         marker(Marker::Resume, 7),
-        samples(1),
+        samples(7, 1),
         marker(Marker::Stop, 9),
     ];
     handmade(&mut f, 0, 1, None, &entries);
@@ -987,26 +1130,62 @@ fn a_pause_while_paused_and_a_resume_while_running_are_skipped() {
     assert_eq!((s.damaged, s.timer, s.samples), (3, 7, 6));
 }
 
+/// Samples timed before what was read already are skipped, not moved.
+#[test]
+fn samples_from_before_are_skipped() {
+    let mut f = FakeFlash::new(2, 1);
+    let entries = [
+        Entry::Activity(header(1)),
+        samples(0, 5),
+        samples(3, 2),
+        full(5),
+        marker(Marker::Stop, 16),
+    ];
+    handmade(&mut f, 0, 1, None, &entries);
+    let s = list(&mut mount(f.clone()))[0];
+    let got = events(&mut f, &s);
+    let want: Vec<Ev> = [Ev::Start(header(1))]
+        .into_iter()
+        .chain((0..16).map(|t| Ev::Sample(t, 100)))
+        .chain([Ev::End(16, Ending::Stopped)])
+        .collect();
+    assert_eq!(got, want);
+    assert_eq!((s.damaged, s.samples), (1, 16));
+}
+
+#[test]
+fn samples_stop_at_the_time_limit() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    let id = log.start(START).unwrap();
+    let last = wrist_workout::format::SAMPLE_TIME_LIMIT - 1;
+    log.heart_rate(last, Some(99)).unwrap();
+    assert_eq!(log.heart_rate(last + 1, Some(99)), Err(Error::Unsupported));
+    log.stop(last + 1).unwrap();
+    let s = log.find(id).unwrap();
+    let got = events(log.flash(), &s);
+    assert_eq!(got[1..], [Ev::Sample(last, 99), Ev::End(last + 1, Ending::Stopped)]);
+}
+
 /// A page that does not continue the activity, or is not in the ring at all, ends it there.
 #[test]
 fn an_activity_ends_where_its_pages_do() {
     // Page 1 continues something else; page 2 is torn; page 3 continues activity 1 again.
     let mut f = FakeFlash::new(4, 1);
-    handmade(&mut f, 0, 1, None, &[Entry::Activity(header(1)), samples(13)]);
-    handmade(&mut f, 1, 2, Some(9), &[samples(13)]);
-    handmade(&mut f, 2, 3, Some(1), &[samples(13)]);
-    handmade(&mut f, 3, 4, Some(1), &[samples(13)]);
+    handmade(&mut f, 0, 1, None, &[Entry::Activity(header(1)), full(0)]);
+    handmade(&mut f, 1, 2, Some(9), &[full(11)]);
+    handmade(&mut f, 2, 3, Some(1), &[full(22)]);
+    handmade(&mut f, 3, 4, Some(1), &[full(33)]);
     f.raw(2, 0).unwrap()[3] ^= 1;
     let mut log = mount(f.clone());
     let s = list(&mut log)[0];
-    assert_eq!((s.samples, s.ending), (13, Ending::Cut));
-    assert_eq!(events(log.flash(), &s).last(), Some(&Ev::End(13, Ending::Cut)));
+    assert_eq!((s.samples, s.ending), (11, Ending::Cut));
+    assert_eq!(events(log.flash(), &s).last(), Some(&Ev::End(11, Ending::Cut)));
     // With page 1 continuing it, the torn page 2 still ends it.
     *f.raw(1, 0).unwrap() = Entry::Page { seq: 2, continuing: Some(1) }.encode();
     let mut log = mount(f);
     let s = list(&mut log)[0];
-    assert_eq!((s.samples, s.ending), (26, Ending::Cut));
-    assert_eq!(events(log.flash(), &s).last(), Some(&Ev::End(26, Ending::Cut)));
+    assert_eq!((s.samples, s.ending), (22, Ending::Cut));
+    assert_eq!(events(log.flash(), &s).last(), Some(&Ev::End(22, Ending::Cut)));
 }
 
 /// Entries keep a partial quad-word of samples and a stop's room: with every page the
@@ -1133,7 +1312,7 @@ fn a_torn_mark_reads_marked_or_not_and_spoils_nothing() {
 /// Two activities of a page and a half and half a page on three pages, then a third: under
 /// `policy`, what happens when the third reaches the first's page.
 fn third_reaches_first(policy: DropUnarchived) -> (Log<FakeFlash>, Error<FakeError>, u32) {
-    let page = 13 * u32::from(ENTRIES_PER_PAGE);
+    let page = PER_QUAD * u32::from(ENTRIES_PER_PAGE);
     let mut log = Log::mount(FakeFlash::new(3, 1), policy).unwrap().0;
     workout(&mut log, page * 3 / 2);
     workout(&mut log, page / 2);
@@ -1212,8 +1391,8 @@ fn headroom_is_what_a_recording_gets_when_the_head_is_full() {
     let entries = u32::from(ENTRIES_PER_PAGE);
     // With `free` quad-words left in the head: one page of full quad-words and a stop, or two
     // pages and a partial quad-word.
-    let one = |free: u32| 13 * (entries - 3 - free);
-    let two = |free: u32| 13 * (2 * entries - 4 - free) + 1;
+    let one = |free: u32| PER_QUAD * (entries - 3 - free);
+    let two = |free: u32| PER_QUAD * (2 * entries - 4 - free) + 1;
     for (seconds, archived) in [(one(2), false), (one(1), false), (one(0), true), (two(4), false)] {
         let mut log = Log::mount(FakeFlash::new(2, 1), REFUSE).unwrap().0;
         log.start(START).unwrap();
@@ -1264,7 +1443,7 @@ fn the_policy_tightens_only_between_activities() {
 /// activity reads as ending at its last sample; allowed, it takes the page and counts it.
 #[test]
 fn recovery_keeps_the_policy() {
-    let page = 13 * u32::from(ENTRIES_PER_PAGE);
+    let page = PER_QUAD * u32::from(ENTRIES_PER_PAGE);
     let mut log = Log::mount(FakeFlash::new(3, 1), REFUSE).unwrap().0;
     workout(&mut log, page);
     log.start(START).unwrap();
@@ -1366,7 +1545,7 @@ fn an_unreadable_page_header_loses_nothing() {
 /// recovery closes it there, with everything durable.
 #[test]
 fn an_open_activity_is_closed_past_an_unreadable_page_header() {
-    let page = 13 * u32::from(ENTRIES_PER_PAGE);
+    let page = PER_QUAD * u32::from(ENTRIES_PER_PAGE);
     let mut log = Log::mount(FakeFlash::new(3, 1), REFUSE).unwrap().0;
     workout(&mut log, 30);
     let id = log.start(START).unwrap();

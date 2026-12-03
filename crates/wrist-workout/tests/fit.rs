@@ -344,7 +344,7 @@ fn unknown_channels_are_not_rendered() {
     *f.raw(0, 0).unwrap() = Entry::Page { seq: 1, continuing: None }.encode();
     *f.raw(0, 1).unwrap() = Entry::Activity(header).encode();
     // Quad-word 2 is the mark's.
-    *f.raw(0, 3).unwrap() = Entry::Samples { count: 4, bytes: [1; 13] }.encode();
+    *f.raw(0, 3).unwrap() = Entry::Samples { elapsed: 0, count: 4, bytes: [1; 10] }.encode();
     let mut log = Log::mount(f, ALLOW).unwrap().0;
     let s = log.find(1).unwrap();
     assert!(!s.readable());

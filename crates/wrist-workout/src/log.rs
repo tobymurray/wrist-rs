@@ -7,7 +7,7 @@ use crate::flash::Flash;
 use crate::format::ENTRIES_PER_PAGE;
 use crate::format::{
     Channels, Entry, Header, Marker, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
-    NO_READING, PAYLOAD, QUAD, RETIRE_QUADS, TAG_PERIOD,
+    NO_READING, QUAD, RETIRE_QUADS, SAMPLE_BYTES, SAMPLE_TIME_LIMIT,
 };
 use crate::read::{self, page_state, Ending, Loc, PageState, Recovery, Ring, Summary};
 
@@ -44,7 +44,8 @@ pub enum Error<E> {
     /// A frame whose length is not its channels'.
     Frame,
     /// Channels this crate cannot record, a zone offset it cannot store, a sport or sub-sport
-    /// of 255, FIT's "none", or lap swimming, which FIT needs pool lengths for.
+    /// of 255, FIT's "none", lap swimming, which FIT needs pool lengths for, or a sample at
+    /// [`crate::format::SAMPLE_TIME_LIMIT`] or later.
     Unsupported,
 }
 
@@ -95,7 +96,7 @@ struct Recording {
     per_quad: u8,
     cursor: u32,
     running: bool,
-    buf: [u8; PAYLOAD],
+    buf: [u8; SAMPLE_BYTES],
     frames: u8,
     durable: Durable,
 }
@@ -110,7 +111,7 @@ impl Recording {
             per_quad: 1,
             cursor: 0,
             running: false,
-            buf: [0; PAYLOAD],
+            buf: [0; SAMPLE_BYTES],
             frames: 0,
             durable: Durable { samples: 0, end: 0 },
         }
@@ -343,7 +344,7 @@ impl<F: Flash> Log<F> {
             per_quad,
             cursor: 0,
             running: true,
-            buf: [0; PAYLOAD],
+            buf: [0; SAMPLE_BYTES],
             frames: 0,
             durable: Durable::default(),
         });
@@ -365,8 +366,9 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::NotRecording`], [`Error::Paused`], [`Error::Frame`] for a frame of the wrong
-    /// length, [`Error::TimeWentBack`] for a second already recorded, [`Error::Full`] once the
-    /// activity fills the log (stop it; the sample was not recorded), or the flash's.
+    /// length, [`Error::TimeWentBack`] for a second already recorded, [`Error::Unsupported`]
+    /// from [`crate::format::SAMPLE_TIME_LIMIT`] on, [`Error::Full`] once the activity fills
+    /// the log (stop it; the sample was not recorded), or the flash's.
     pub fn sample(&mut self, elapsed: u32, frame: &[u8]) -> Result<(), Error<F::Error>> {
         let r = self.rec.ok_or(Error::NotRecording)?;
         if !r.running {
@@ -378,12 +380,15 @@ impl<F: Flash> Log<F> {
         if elapsed < r.cursor {
             return Err(Error::TimeWentBack);
         }
-        let next = elapsed.checked_add(1).ok_or(Error::TimeWentBack)?;
+        if elapsed >= SAMPLE_TIME_LIMIT {
+            return Err(Error::Unsupported);
+        }
+        let next = elapsed.saturating_add(1);
         if r.frames >= r.per_quad {
             self.flush()?;
         }
         if elapsed > r.cursor {
-            self.marker(Marker::Sync, elapsed)?;
+            self.flush()?;
         }
         let r = self.rec.as_mut().ok_or(Error::NotRecording)?;
         let at = usize::from(r.frames).saturating_mul(usize::from(r.frame_len));
@@ -421,18 +426,18 @@ impl<F: Flash> Log<F> {
         if r.frames == 0 {
             return Ok(());
         }
+        let elapsed = r.cursor.saturating_sub(u32::from(r.frames));
         let entry = if r.frames >= r.per_quad {
-            let first = r.cursor.saturating_sub(u32::from(r.frames));
-            let tag = first.checked_rem(u32::from(TAG_PERIOD)).unwrap_or(0);
-            Entry::FullSamples { tag: u8::try_from(tag).unwrap_or(0), bytes: r.buf }
+            Entry::FullSamples { elapsed, bytes: r.buf }
         } else {
-            Entry::Samples { count: r.frames, bytes: r.buf }
+            let [bytes @ .., _] = r.buf;
+            Entry::Samples { elapsed, count: r.frames, bytes }
         };
         self.place(entry, reserve, 1)?;
         if let Some(r) = self.rec.as_mut() {
             r.durable.samples = r.durable.samples.saturating_add(u32::from(r.frames));
             r.durable.end = r.cursor;
-            (r.frames, r.buf) = (0, [0; PAYLOAD]);
+            (r.frames, r.buf) = (0, [0; SAMPLE_BYTES]);
         }
         Ok(())
     }

@@ -17,6 +17,10 @@ pub const PAGE_BYTES: usize = 8192;
 pub const QUADS_PER_PAGE: u16 = 512;
 /// The bytes an entry carries.
 pub const PAYLOAD: usize = 13;
+/// The frame bytes a quad-word of samples carries, after its first second's time.
+pub const SAMPLE_BYTES: usize = PAYLOAD - 2;
+/// Samples are timed from the start in 22 bits: a second this late or later is not stored.
+pub const SAMPLE_TIME_LIMIT: u32 = 1 << 22;
 /// The format this crate writes, in every page header.
 pub const FORMAT_VERSION: u8 = 1;
 
@@ -38,24 +42,23 @@ const MAGIC: [u8; 4] = *b"WKLG";
 const CRC_SEED: [u8; 2] = *b"wk";
 const ERASED: u8 = 0xFF;
 
-const KIND_PAGE: u8 = 0x50;
-const KIND_RETIRE: u8 = 0x5F;
+const KIND_PAGE: u8 = 0xD0;
+const KIND_RETIRE: u8 = 0xDF;
 /// An activity's header in format 1. A later format's header takes another kind.
-const KIND_ACTIVITY: u8 = 0x40;
-const KIND_PAUSE: u8 = 0x20;
-const KIND_RESUME: u8 = 0x21;
-const KIND_LAP: u8 = 0x22;
-const KIND_STOP: u8 = 0x23;
-const KIND_CLOSED: u8 = 0x24;
-const KIND_CLOCK: u8 = 0x25;
-const KIND_SYNC: u8 = 0x26;
+const KIND_ACTIVITY: u8 = 0xC0;
+const KIND_PAUSE: u8 = 0xA0;
+const KIND_RESUME: u8 = 0xA1;
+const KIND_LAP: u8 = 0xA2;
+const KIND_STOP: u8 = 0xA3;
+const KIND_CLOSED: u8 = 0xA4;
+const KIND_CLOCK: u8 = 0xA5;
 /// In the quad-word after its activity's header: the activity was archived.
-const KIND_ARCHIVED: u8 = 0x30;
-// Samples short of a full quad-word: the kind is the count of frames.
-const KIND_FULL: u8 = 0x80;
-/// A full quad-word of samples carries its first second's time modulo this, in its kind
-/// (`0x80` to `0xFE`), so a damaged quad-word before it shifts nothing after it.
-pub const TAG_PERIOD: u8 = 127;
+const KIND_ARCHIVED: u8 = 0xB0;
+// Samples: a kind below `KIND_SAMPLES_END`, with `KIND_PARTIAL` if they fall short of a
+// quad-word and the top of the first second's time in `TIME_HIGH`.
+const KIND_PARTIAL: u8 = 0x40;
+const KIND_SAMPLES_END: u8 = 0x80;
+const TIME_HIGH: u8 = 0x3F;
 
 /// No page continues an activity: the value `continuing` holds then.
 const NONE_U32: u32 = u32::MAX;
@@ -98,8 +101,8 @@ impl Channels {
     #[must_use]
     pub const fn frames_per_quad(self) -> Option<u8> {
         match self.frame_len() {
-            #[allow(clippy::cast_possible_truncation, reason = "PAYLOAD fits a u8")]
-            Some(len) => (PAYLOAD as u8).checked_div(len),
+            #[allow(clippy::cast_possible_truncation, reason = "SAMPLE_BYTES fits a u8")]
+            Some(len) => (SAMPLE_BYTES as u8).checked_div(len),
             None => None,
         }
     }
@@ -139,8 +142,6 @@ pub enum Marker {
     Stop,
     /// Recovery closed the activity at boot, at its last sample: a reset ended it.
     Closed,
-    /// The next sample is at this time: seconds were skipped, not paused.
-    Sync,
 }
 
 /// One quad-word's meaning.
@@ -152,11 +153,11 @@ pub enum Entry {
     Retire,
     /// An activity starts.
     Activity(Header),
-    /// `count` seconds of samples, one frame after another, fewer than fill a quad-word: written
-    /// before a marker, whose time follows.
-    Samples { count: u8, bytes: [u8; PAYLOAD] },
-    /// A quad-word's worth of samples, the first second's time modulo [`TAG_PERIOD`] in `tag`.
-    FullSamples { tag: u8, bytes: [u8; PAYLOAD] },
+    /// `count` seconds of samples from `elapsed`, one frame after another, fewer than fill a
+    /// quad-word.
+    Samples { elapsed: u32, count: u8, bytes: [u8; SAMPLE_BYTES - 1] },
+    /// A quad-word's worth of samples from `elapsed`, below [`SAMPLE_TIME_LIMIT`].
+    FullSamples { elapsed: u32, bytes: [u8; SAMPLE_BYTES] },
     /// A marker at `elapsed` seconds.
     Marker { marker: Marker, elapsed: u32 },
     /// The wall clock was stepped by `delta` seconds at `elapsed`; the activity's own seconds
@@ -208,6 +209,13 @@ fn u32_at(p: &[u8; PAYLOAD], at: usize) -> u32 {
     u32::from_le_bytes(b)
 }
 
+/// The first second's time in the payload's first two bytes and the kind's low six bits.
+fn put_time(p: &mut [u8; PAYLOAD], elapsed: u32) -> u8 {
+    let [lo, mid, high, _] = elapsed.to_le_bytes();
+    (p[0], p[1]) = (lo, mid);
+    high & TIME_HIGH
+}
+
 fn put_u32(p: &mut [u8; PAYLOAD], at: usize, v: u32) {
     if let Some(s) = at.checked_add(4).and_then(|end| p.get_mut(at..end)) {
         s.copy_from_slice(&v.to_le_bytes());
@@ -238,13 +246,18 @@ impl Entry {
                 p[12] = h.zone_quarters.unwrap_or(NO_ZONE).to_le_bytes()[0];
                 KIND_ACTIVITY
             }
-            Self::Samples { count, bytes } => {
-                p = bytes;
-                count
+            Self::Samples { elapsed, count, bytes } => {
+                if let Some(s) = p.get_mut(2..PAYLOAD - 1) {
+                    s.copy_from_slice(&bytes);
+                }
+                p[PAYLOAD - 1] = count;
+                KIND_PARTIAL.saturating_add(put_time(&mut p, elapsed))
             }
-            Self::FullSamples { tag, bytes } => {
-                p = bytes;
-                KIND_FULL.saturating_add(tag.min(TAG_PERIOD.saturating_sub(1)))
+            Self::FullSamples { elapsed, bytes } => {
+                if let Some(s) = p.get_mut(2..) {
+                    s.copy_from_slice(&bytes);
+                }
+                put_time(&mut p, elapsed)
             }
             Self::Marker { marker, elapsed } => {
                 put_u32(&mut p, 0, elapsed);
@@ -254,7 +267,6 @@ impl Entry {
                     Marker::Lap => KIND_LAP,
                     Marker::Stop => KIND_STOP,
                     Marker::Closed => KIND_CLOSED,
-                    Marker::Sync => KIND_SYNC,
                 }
             }
             Self::Clock { elapsed, delta } => {
@@ -304,16 +316,26 @@ impl Quad {
                 channels: Channels(u16::from_le_bytes([p[10], p[11]])),
                 zone_quarters: Some(i8::from_le_bytes([p[12]])).filter(|&z| z != NO_ZONE),
             })),
-            count @ 1..=13 => Self::Entry(Entry::Samples { count, bytes: p }),
-            kind @ KIND_FULL..=0xFE => {
-                Self::Entry(Entry::FullSamples { tag: kind.saturating_sub(KIND_FULL), bytes: p })
+            kind @ ..KIND_SAMPLES_END => {
+                let elapsed = u32::from_le_bytes([p[0], p[1], kind & TIME_HIGH, 0]);
+                let mut full = [0u8; SAMPLE_BYTES];
+                if let Some(s) = p.get(2..) {
+                    full.copy_from_slice(s);
+                }
+                if kind & KIND_PARTIAL == 0 {
+                    return Self::Entry(Entry::FullSamples { elapsed, bytes: full });
+                }
+                let [bytes @ .., count] = full;
+                if count == 0 || usize::from(count) >= SAMPLE_BYTES {
+                    return Self::Invalid;
+                }
+                Self::Entry(Entry::Samples { elapsed, count, bytes })
             }
             KIND_PAUSE => marker(Marker::Pause),
             KIND_RESUME => marker(Marker::Resume),
             KIND_LAP => marker(Marker::Lap),
             KIND_STOP => marker(Marker::Stop),
             KIND_CLOSED => marker(Marker::Closed),
-            KIND_SYNC => marker(Marker::Sync),
             KIND_CLOCK => Self::Entry(Entry::Clock {
                 elapsed: u32_at(&p, 0),
                 delta: i32::from_le_bytes(u32_at(&p, 4).to_le_bytes()),
@@ -343,10 +365,10 @@ mod tests {
             Entry::Retire,
             Entry::Activity(header),
             Entry::Activity(Header { zone_quarters: None, ..header }),
-            Entry::Samples { count: 13, bytes: [0xFF; PAYLOAD] },
-            Entry::Samples { count: 1, bytes: [0; PAYLOAD] },
-            Entry::FullSamples { tag: 0, bytes: [7; PAYLOAD] },
-            Entry::FullSamples { tag: 126, bytes: [0xFF; PAYLOAD] },
+            Entry::Samples { elapsed: 0, count: 10, bytes: [0xFF; SAMPLE_BYTES - 1] },
+            Entry::Samples { elapsed: SAMPLE_TIME_LIMIT - 1, count: 1, bytes: [0; 10] },
+            Entry::FullSamples { elapsed: 0x2A_0102, bytes: [7; SAMPLE_BYTES] },
+            Entry::FullSamples { elapsed: SAMPLE_TIME_LIMIT - 1, bytes: [0xFF; SAMPLE_BYTES] },
             Entry::Marker { marker: Marker::Pause, elapsed: 0xFFFF_FFFE },
             Entry::Marker { marker: Marker::Closed, elapsed: 3 },
             Entry::Clock { elapsed: 9, delta: -3600 },
@@ -360,7 +382,7 @@ mod tests {
         for e in every_kind() {
             assert_eq!(Quad::decode(&e.encode()), Quad::Entry(e), "{e:?}");
         }
-        for m in [Marker::Pause, Marker::Resume, Marker::Lap, Marker::Stop, Marker::Sync] {
+        for m in [Marker::Pause, Marker::Resume, Marker::Lap, Marker::Stop] {
             let e = Entry::Marker { marker: m, elapsed: 42 };
             assert_eq!(Quad::decode(&e.encode()), Quad::Entry(e));
         }
@@ -403,8 +425,13 @@ mod tests {
 
     #[test]
     fn a_kind_out_of_range_is_invalid() {
-        for kind in [0u8, 14, 0x1F, 0x27, 0x2F, 0x31, 0x41, 0x51, 0x7F] {
+        for kind in [0x80u8, 0x9F, 0xA6, 0xAF, 0xB1, 0xC1, 0xD1, 0xFE] {
             assert_eq!(Quad::decode(&seal(kind, [0; PAYLOAD])), Quad::Invalid, "{kind:#x}");
+        }
+        for count in [0, 11, 0xFF] {
+            let mut p = [0; PAYLOAD];
+            p[PAYLOAD - 1] = count;
+            assert_eq!(Quad::decode(&seal(0x7F, p)), Quad::Invalid, "{count}");
         }
         let mut p = [0; PAYLOAD];
         p[..4].copy_from_slice(b"WKLX");
@@ -424,7 +451,7 @@ mod tests {
     #[test]
     fn channels() {
         assert_eq!(Channels::HEART_RATE.frame_len(), Some(1));
-        assert_eq!(Channels::HEART_RATE.frames_per_quad(), Some(13));
+        assert_eq!(Channels::HEART_RATE.frames_per_quad(), Some(11));
         assert_eq!(Channels::from_bits(0).frame_len(), None);
         assert_eq!(Channels::from_bits(3).frames_per_quad(), None);
         assert_eq!(Channels::from_bits(2).bits(), 2);

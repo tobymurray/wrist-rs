@@ -6,7 +6,7 @@ use core::ops::ControlFlow;
 use crate::flash::Flash;
 use crate::format::{
     Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
-    NO_READING, PAYLOAD, QUAD, RETIRE_QUADS, TAG_PERIOD,
+    NO_READING, QUAD, RETIRE_QUADS,
 };
 
 /// Where a quad-word is: its page in the log's region and its index in the page.
@@ -350,10 +350,12 @@ impl Decoder {
     ) -> Result<Option<Ending>, E> {
         self.quads = self.quads.saturating_add(1);
         match *entry {
-            Entry::Samples { count, bytes } => self.samples(count, None, &bytes, emit)?,
-            Entry::FullSamples { tag, bytes } => {
+            Entry::Samples { elapsed, count, bytes } => {
+                self.samples(elapsed, count, &bytes, emit)?;
+            }
+            Entry::FullSamples { elapsed, bytes } => {
                 let count = self.header.channels.frames_per_quad().unwrap_or(0);
-                self.samples(count, Some(tag), &bytes, emit)?;
+                self.samples(elapsed, count, &bytes, emit)?;
             }
             Entry::Marker { marker, elapsed } => {
                 let t = self.at_least(elapsed);
@@ -375,7 +377,6 @@ impl Decoder {
                         self.laps = self.laps.saturating_add(1);
                         emit(Event::Lap(t))?;
                     }
-                    Marker::Sync => {}
                     Marker::Stop => return Ok(Some(Ending::Stopped)),
                     Marker::Closed => return Ok(Some(Ending::ClosedAfterReset)),
                 }
@@ -392,33 +393,26 @@ impl Decoder {
         Ok(None)
     }
 
-    /// `count` frames from `bytes`; a `tag` that is not the next second's says how many
-    /// seconds a damaged quad-word before it held.
+    /// `count` frames from `bytes`, the first at `elapsed`.
     fn samples<E>(
         &mut self,
+        elapsed: u32,
         count: u8,
-        tag: Option<u8>,
-        bytes: &[u8; PAYLOAD],
+        bytes: &[u8],
         emit: &mut impl FnMut(Event<'_>) -> Result<(), E>,
     ) -> Result<(), E> {
-        if !self.running {
+        if !self.running || elapsed < self.cursor {
             self.damaged = self.damaged.saturating_add(1);
             return Ok(());
         }
-        if let Some(tag) = tag {
-            let period = u32::from(TAG_PERIOD);
-            let now = self.cursor.checked_rem(period).unwrap_or(0);
-            let lost =
-                u32::from(tag).saturating_add(period).saturating_sub(now).checked_rem(period);
-            self.cursor = self.cursor.saturating_add(lost.unwrap_or(0));
-        }
+        self.cursor = elapsed;
         let Some(len) = self.frame else {
             // Unknown channels: their seconds still count.
             self.cursor = self.cursor.saturating_add(u32::from(count));
             return Ok(());
         };
         let frames = usize::from(count);
-        if frames.checked_mul(len).is_none_or(|n| n > PAYLOAD) {
+        if frames.checked_mul(len).is_none_or(|n| n > bytes.len()) {
             self.damaged = self.damaged.saturating_add(1);
             return Ok(());
         }

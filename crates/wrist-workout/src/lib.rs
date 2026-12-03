@@ -30,16 +30,19 @@
 //!   - the archived mark, programmed once when the activity has been copied off the watch or
 //!     given up ([`Log::mark_archived`]). Anything there but erased flash marks it, so a mark
 //!     a reset tore reads as marked or, cut before it changed a bit, as not;
-//!   - samples: up to a quad-word's worth of one-second frames, the count in the kind. A
-//!     frame is the header's channels; heart rate alone is one byte, [`NO_READING`] for a
-//!     second without one. A channel added later widens the frame, and an activity with a
-//!     channel a reader does not know is listed but not decoded;
-//!   - markers: pause, resume, lap, stop, closed after a reset, and sync (seconds skipped),
-//!     each with its time in seconds since the start;
+//!   - samples: the first second's time, then up to [`format::SAMPLE_BYTES`] of one-second
+//!     frames, the count in the last byte of a quad-word they do not fill. A frame is the
+//!     header's channels; heart rate alone is one byte, [`NO_READING`] for a second without
+//!     one. A channel added later widens the frame, and an activity with a channel a reader
+//!     does not know is listed but not decoded;
+//!   - markers: pause, resume, lap, stop, and closed after a reset, each with its time in
+//!     seconds since the start;
 //!   - a clock step: the wall clock moved by a signed number of seconds.
 //!
-//! Time is elapsed seconds from a clock that does not step: a marker gives its time, and
-//! samples follow the marker before them at one a second. The wall clock is read once, at the
+//! Time is elapsed seconds from a clock that does not step. Every marker, clock step and
+//! quad-word of samples carries its own, so a damaged quad-word moves nothing after it: its
+//! seconds are missing, never misplaced. A skipped second starts a quad-word of samples, and
+//! none is stored from [`format::SAMPLE_TIME_LIMIT`] on. The wall clock is read once, at the
 //! start; a step is recorded, never applied to durations, and rendering places the activity by
 //! the clock before or after the steps ([`fit::Anchor`]).
 //!
