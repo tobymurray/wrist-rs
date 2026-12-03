@@ -256,8 +256,10 @@ impl AsyncPatchSink for Mem {
     async fn patch(&mut self, back: u32, bytes: &[u8]) -> Result<(), usize> {
         yield_now().await;
         self.patches.push((back, bytes.to_vec()));
-        let start = self.bytes.len() - back as usize;
-        self.bytes[start..start + bytes.len()].copy_from_slice(bytes);
+        let tail = self.bytes.len().checked_sub(back as usize).map(|s| &mut self.bytes[s..]);
+        if let Some(dst) = tail.and_then(|t| t.get_mut(..bytes.len())) {
+            dst.copy_from_slice(bytes);
+        }
         Ok(())
     }
 }

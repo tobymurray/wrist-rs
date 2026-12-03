@@ -144,8 +144,10 @@ mod asynch {
     impl AsyncPatchSink for Mem {
         async fn patch(&mut self, back: u32, bytes: &[u8]) -> Result<(), ()> {
             yield_now().await;
-            let start = self.0.len() - back as usize;
-            self.0[start..start + bytes.len()].copy_from_slice(bytes);
+            let tail = self.0.len().checked_sub(back as usize).map(|s| &mut self.0[s..]);
+            if let Some(dst) = tail.and_then(|t| t.get_mut(..bytes.len())) {
+                dst.copy_from_slice(bytes);
+            }
             Ok(())
         }
     }
