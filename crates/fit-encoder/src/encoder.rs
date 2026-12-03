@@ -254,10 +254,11 @@ pub enum Error {
     /// A string is too long for its field. Nothing of the message was written.
     StringTooLong,
     /// A value does not fit its field, or is the value FIT reserves for "none", such as a
-    /// heart rate of 255, or a string holds a NUL; or `lap_swimming` without a pool. Nothing of
-    /// the message was written.
+    /// heart rate of 255, or a string holds a NUL; a time past [`DURATION_SECONDS_MAX`] or a
+    /// distance past [`DISTANCE_METERS_MAX`]; or a leg [`Leg::check`](crate::Leg::check)
+    /// refuses. Nothing of the message was written.
     OutOfRange,
-    /// A lap, session, length or set past the 4,095th, or a sensor past the 254th: its index
+    /// A lap, session, length, set or sensor past its limit, such as [`LAPS_MAX`]: its index
     /// has no value left for it.
     IndexFull,
     /// A call the activity is not ready for: anything before [`Writer::start`] or after
@@ -977,7 +978,7 @@ impl Writer<'_> {
 
     /// Writes a `lap`, numbered after the laps before it.
     pub(crate) fn raw_lap(&mut self, msg: &Lap) -> Result<(), Error> {
-        self.fixed_with(msg, next_index(self.st.laps)?, Extras::Staged(KindId::Lap))?;
+        self.fixed_with(msg, next_index(self.st.laps, LAPS_MAX)?, Extras::Staged(KindId::Lap))?;
         self.st.laps = self.st.laps.wrapping_add(1);
         self.st.dev.unstage(KindId::Lap);
         Ok(())
@@ -985,7 +986,8 @@ impl Writer<'_> {
 
     /// Writes a `session`, numbered after the sessions before it.
     pub(crate) fn raw_session(&mut self, msg: &Session) -> Result<(), Error> {
-        self.fixed_with(msg, next_index(self.st.sessions)?, Extras::Staged(KindId::Session))?;
+        let index = next_index(self.st.sessions, SESSIONS_MAX)?;
+        self.fixed_with(msg, index, Extras::Staged(KindId::Session))?;
         self.st.sessions = self.st.sessions.wrapping_add(1);
         self.st.dev.unstage(KindId::Session);
         Ok(())
@@ -1201,9 +1203,36 @@ fn refusal(refused: Option<FieldError>) -> Result<(), Error> {
     }
 }
 
-/// The index is the low 12 bits; all 12 set is the profile's mask.
-fn next_index(count: u16) -> Result<u16, Error> {
-    if count >= 0x0FFF {
+/// A `message_index` is its low 12 bits; all 12 set is the profile's mask.
+const INDEXES: u16 = 0x0FFF;
+
+/// The most laps an activity holds. Each session ends with a lap of its own, so in an activity
+/// of one session [`Writer::lap`], [`Writer::lap_by`] and a pool swim's rests end at most
+/// `LAPS_MAX - 1`.
+pub const LAPS_MAX: u16 = INDEXES;
+/// The most sessions an activity holds.
+pub const SESSIONS_MAX: u16 = INDEXES;
+/// The most lengths an activity holds, idle lengths included: a rest in a pool swim ends with
+/// one.
+pub const LENGTHS_MAX: u16 = INDEXES;
+/// The most sets an activity holds, rests included: a rest in a training session ends with
+/// one.
+pub const SETS_MAX: u16 = INDEXES;
+/// The most sensors [`Writer::device`] writes: their indexes follow the creator's 0 and stop
+/// before 255, FIT's "none".
+pub const SENSORS_MAX: u8 = 254;
+/// The longest a lap, session, length or set may last, and the activity's timer run, in
+/// seconds: the most whole seconds FIT's milliseconds hold, about 49.7 days.
+pub const DURATION_SECONDS_MAX: u32 = (u32::MAX - 1) / 1000;
+/// The farthest an activity may go, in metres to the centimetre: the most FIT's centimetres
+/// hold.
+#[allow(clippy::cast_lossless, reason = "f64::from is not const")]
+pub const DISTANCE_METERS_MAX: f64 = DISTANCE_CM_MAX as f64 / 100.0;
+const DISTANCE_CM_MAX: u32 = u32::MAX - 1;
+
+/// The index of the message after `count`, of at most `max`.
+fn next_index(count: u16, max: u16) -> Result<u16, Error> {
+    if count >= max {
         Err(Error::IndexFull)
     } else {
         Ok(count)

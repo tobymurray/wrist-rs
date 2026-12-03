@@ -830,7 +830,8 @@ impl Record {
     }
 
     /// The distance covered since the last record that gave one, to the micrometre; the
-    /// writer keeps the activity's total.
+    /// writer keeps the activity's total, up to
+    /// [`DISTANCE_METERS_MAX`](crate::DISTANCE_METERS_MAX).
     #[must_use]
     pub fn distance_advanced_meters(mut self, meters: f64) -> Self {
         let v = meters * 1e6 + 0.5;
@@ -841,8 +842,9 @@ impl Record {
         self
     }
 
-    /// The distance covered since the activity started, up to 42,949,672.94 m, to the
-    /// centimetre; less than a total already written is refused.
+    /// The distance covered since the activity started, up to
+    /// [`DISTANCE_METERS_MAX`](crate::DISTANCE_METERS_MAX), to the centimetre; less than a
+    /// total already written is refused.
     #[must_use]
     pub fn distance_meters(mut self, meters: f64) -> Self {
         self.distance_input = Some(Distance::Total(scaled(meters, 100.0, u32::MAX)));

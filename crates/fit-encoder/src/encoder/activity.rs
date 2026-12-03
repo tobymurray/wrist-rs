@@ -1,6 +1,9 @@
 //! An activity as timed calls: the encoder writes the summaries, numbers and counts.
 
-use super::{check, definition_len, next_index, Error, Extras, Planned, Writer};
+use super::{
+    check, definition_len, next_index, Error, Extras, Planned, Writer, DISTANCE_CM_MAX,
+    DURATION_SECONDS_MAX, LAPS_MAX, LENGTHS_MAX, SENSORS_MAX, SESSIONS_MAX, SETS_MAX,
+};
 #[allow(unused_imports, reason = "for the docs")]
 use crate::developer::RecordField;
 use crate::developer::{Extra, KindId, DEVELOPER_FIELDS_MAX, SUMMARY_BYTES_MAX};
@@ -599,7 +602,7 @@ impl Act {
             Distance::Total(cm) if cm < self.distance => return Err(Error::DistanceWentBack),
             Distance::Total(cm) => Some((cm, 0)),
         };
-        next.filter(|&(d, _)| d != u32::MAX).ok_or(Error::OutOfRange)
+        next.filter(|&(d, _)| d <= DISTANCE_CM_MAX).ok_or(Error::OutOfRange)
     }
 
     /// Moves the ascent filter to `altitude`, returning what it climbed and descended; a
@@ -639,15 +642,46 @@ impl Act {
     }
 }
 
+impl Leg<'_> {
+    /// Refuses a leg that [`Writer::leg`] could never start, whatever the activity: one of
+    /// `lap_swimming` without a pool, a pool of no length or too long, a sport or sub-sport of
+    /// FIT's "none", or a name too long or holding a NUL. What it refuses, `leg` refuses the
+    /// same way whenever it could otherwise start one, so a recorder that writes an activity
+    /// later can refuse a leg when it is chosen.
+    ///
+    /// ```
+    /// use fit_encoder::{Error, Leg, Sport, SubSport};
+    ///
+    /// assert_eq!(Leg::new(Sport::RUNNING, SubSport::TRAIL).check(), Ok(()));
+    /// let pool_swim = Leg::new(Sport::SWIMMING, SubSport::LAP_SWIMMING);
+    /// assert_eq!(pool_swim.check(), Err(Error::OutOfRange));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfRange`] or [`Error::StringTooLong`].
+    pub fn check(&self) -> Result<(), Error> {
+        let no_pool = self.pool.is_none() && self.sport.sub_sport == SubSport::LAP_SWIMMING;
+        if no_pool || self.pool.is_some_and(|p| p.centimetres == 0 || p.centimetres == u16::MAX) {
+            return Err(Error::OutOfRange);
+        }
+        check(&self.sport)
+    }
+}
+
 /// `n` over `d`, rounded half up; `None` over nothing.
 fn per(n: impl Into<u64>, d: impl Into<u64>) -> Option<u64> {
     let (n, d) = (n.into(), d.into());
     n.saturating_add(d / 2).checked_div(d)
 }
 
-/// Seconds as FIT's milliseconds; too many is out of range.
+/// Seconds as FIT's milliseconds; too many is FIT's "none", which writing refuses.
 fn ms(seconds: u32) -> u32 {
-    seconds.saturating_mul(1000)
+    if seconds > DURATION_SECONDS_MAX {
+        u32::MAX
+    } else {
+        seconds.saturating_mul(1000)
+    }
 }
 
 fn lap_message(lap: &Open, end: Timestamp, timer: u32, session: &OpenSession) -> Lap {
@@ -696,12 +730,12 @@ impl Writer<'_> {
     ///
     /// # Errors
     ///
-    /// [`Error::OutOfOrder`] outside the activity, [`Error::IndexFull`] after 254 sensors; see
-    /// [`Error`].
+    /// [`Error::OutOfOrder`] outside the activity, [`Error::IndexFull`] after
+    /// [`SENSORS_MAX`]; see [`Error`].
     pub fn device(&mut self, device: &Device<'_>) -> Result<(), Error> {
         let now = self.st.act.now;
         self.st.act.started(now)?;
-        let index = self.st.act.devices.checked_add(1).filter(|&i| i != u8::MAX);
+        let index = self.st.act.devices.checked_add(1).filter(|&i| i <= SENSORS_MAX);
         let index = index.ok_or(Error::IndexFull)?;
         self.raw_device_info(&device.info(now, index))?;
         self.st.act.devices = index;
@@ -715,7 +749,8 @@ impl Writer<'_> {
     /// # Errors
     ///
     /// [`Error::OutOfRange`] for `lap_swimming`, as a pool swim starts with
-    /// [`Writer::pool_swim`]; see [`Error`].
+    /// [`Writer::pool_swim`], or for FIT's "none", as [`Leg::check`] refuses them; see
+    /// [`Error`].
     pub fn session(
         &mut self,
         t: Timestamp,
@@ -730,7 +765,7 @@ impl Writer<'_> {
     ///
     /// # Errors
     ///
-    /// [`Error::OutOfRange`] for a pool of no length; see [`Error`].
+    /// [`Error::OutOfRange`] for a pool of no length or too long; see [`Error`].
     pub fn pool_swim(&mut self, t: Timestamp, pool: Pool) -> Result<(), Error> {
         self.leg(t, &Leg::pool_swim(pool))
     }
@@ -740,16 +775,12 @@ impl Writer<'_> {
     ///
     /// # Errors
     ///
-    /// [`Error::OutOfRange`] for `lap_swimming` without a pool, a pool of no length or a name
-    /// holding a NUL, [`Error::StringTooLong`] for a name too long, [`Error::OutOfOrder`] for
-    /// a first leg moved to by hand; see [`Error`].
+    /// Those of [`Leg::check`], [`Error::OutOfOrder`] for a first leg moved to by hand; see
+    /// [`Error`].
     pub fn leg(&mut self, t: Timestamp, leg: &Leg<'_>) -> Result<(), Error> {
         let Leg { sport, pool, by_hand } = *leg;
         self.st.act.started(t)?;
-        let no_pool = pool.is_none() && sport.sub_sport == SubSport::LAP_SWIMMING;
-        if no_pool || pool.is_some_and(|p| p.centimetres == 0 || p.centimetres == u16::MAX) {
-            return Err(Error::OutOfRange);
-        }
+        leg.check()?;
         let first = self.st.act.session.is_none();
         if first && by_hand {
             return Err(Error::OutOfOrder);
@@ -946,7 +977,7 @@ impl Writer<'_> {
     /// # Errors
     ///
     /// [`Error::OutOfOrder`] outside a pool swim or during a rest, [`Error::Paused`] while the
-    /// timer is paused, [`Error::IndexFull`] after 4,095 lengths; see [`Error`].
+    /// timer is paused, [`Error::IndexFull`] after [`LENGTHS_MAX`]; see [`Error`].
     pub fn length(&mut self, t: Timestamp, length: &Length) -> Result<(), Error> {
         self.st.act.started(t)?;
         let Some(session) = self.st.act.session else { return Err(Error::OutOfOrder) };
@@ -966,8 +997,8 @@ impl Writer<'_> {
     /// # Errors
     ///
     /// [`Error::OutOfOrder`] outside a training or HIIT session or during a rest,
-    /// [`Error::Paused`] while the timer is paused, [`Error::IndexFull`] after 4,095 sets; see
-    /// [`Error`].
+    /// [`Error::Paused`] while the timer is paused, [`Error::IndexFull`] after [`SETS_MAX`];
+    /// see [`Error`].
     pub fn set(&mut self, t: Timestamp, set: &Set) -> Result<(), Error> {
         self.st.act.started(t)?;
         let Some(session) = self.st.act.session else { return Err(Error::OutOfOrder) };
@@ -996,7 +1027,10 @@ impl Writer<'_> {
             return Err(Error::OutOfOrder);
         }
         // Whatever ends the rest writes a length or set, which must have an index left.
-        next_index(if session.pool.is_some() { self.st.act.lengths } else { self.st.act.sets })?;
+        match session.pool {
+            Some(_) => next_index(self.st.act.lengths, LENGTHS_MAX)?,
+            None => next_index(self.st.act.sets, SETS_MAX)?,
+        };
         if session.pool.is_some() && session.lap.seen.lengths > 0 {
             self.end_lap(t, &session, LapTrigger::Manual)?;
         } else {
@@ -1015,8 +1049,8 @@ impl Writer<'_> {
     ///
     /// # Errors
     ///
-    /// [`Error::OutOfOrder`] outside a rest, [`Error::IndexFull`] after 4,095 lengths or sets;
-    /// see [`Error`].
+    /// [`Error::OutOfOrder`] outside a rest, [`Error::IndexFull`] after [`LENGTHS_MAX`] or
+    /// [`SETS_MAX`]; see [`Error`].
     pub fn end_rest(&mut self, t: Timestamp) -> Result<(), Error> {
         self.st.act.started(t)?;
         let Some(session) = self.st.act.session.filter(|s| s.resting) else {
@@ -1138,7 +1172,7 @@ impl Writer<'_> {
         swum: Option<Length>,
     ) -> Result<Piece, Error> {
         let pool = session.pool.ok_or(Error::OutOfOrder)?;
-        let index = next_index(self.st.act.lengths)?;
+        let index = next_index(self.st.act.lengths, LENGTHS_MAX)?;
         let (start, since) = session.mark;
         let seconds = self.st.act.timer_at(t).saturating_sub(since);
         let cm = u32::from(pool.centimetres);
@@ -1161,7 +1195,7 @@ impl Writer<'_> {
         };
         check(&msg)?;
         let distance = match swum {
-            Some(_) => self.st.act.distance.checked_add(cm).filter(|&d| d != u32::MAX),
+            Some(_) => self.st.act.distance.checked_add(cm).filter(|&d| d <= DISTANCE_CM_MAX),
             None => Some(self.st.act.distance),
         };
         let distance = distance.ok_or(Error::OutOfRange)?;
@@ -1176,7 +1210,7 @@ impl Writer<'_> {
         session: &OpenSession,
         set: Option<Set>,
     ) -> Result<Piece, Error> {
-        let index = next_index(self.st.act.sets)?;
+        let index = next_index(self.st.act.sets, SETS_MAX)?;
         let (start, since) = session.mark;
         let msg = SetMsg {
             start_time: start,
@@ -1287,8 +1321,8 @@ impl Writer<'_> {
     /// Refuses a call after which, with `laps` laps and `sessions` sessions written, the
     /// activity could not end at `t`.
     pub(super) fn endable(&self, t: Timestamp, laps: u16, sessions: u16) -> Result<(), Error> {
-        next_index(laps)?;
-        next_index(sessions)?;
+        next_index(laps, LAPS_MAX)?;
+        next_index(sessions, SESSIONS_MAX)?;
         check(&self.activity(t))?;
         if let Some((lap, session)) = self.closing(t, trigger::ACTIVITY_END) {
             check(&lap)?;
