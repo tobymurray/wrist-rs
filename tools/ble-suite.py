@@ -1379,15 +1379,19 @@ async def strap_soak(s, usb, phone, build, a):
         sent, seconds = notified_between(c.strap, start, end), round(end - start)
         s.data.update(samples=len(samples), live=len(live), others=[st for st in states if st not in live],
                       strap_sent_in_soak=sent, soak_s=seconds)
-        # Ten short, for counts logged every tenth notification.
-        s.check((sent + 10) * 10 >= seconds * 9, f'the strap delivered {sent} notifications in {seconds} s, one a second')
-        s.check(samples and not stopped,
-                f'read {len(samples)} times, live in {len(live)}, never stopped ({s.data["others"] or "no other state"})')
+        # Ten short, for counts logged every tenth notification, which a soak under 2 min cannot absorb.
+        s.check(seconds >= 120 and (sent + 10) * 10 >= seconds * 9, f'the strap delivered {sent} notifications in {seconds} s, one a second')
+        answered = [st for st in states if st is not None]
+        s.check(answered and len(live) * 10 >= len(answered) * 9 and not stopped,
+                f'live in {len(live)} of {len(answered)} answered reads ({len(samples)} made), never stopped '
+                f'({s.data["others"] or "no other state"})')
 
 
 async def hr_state_retried(usb, tries=3):
-    """`hr_state`, an unanswered read tried again."""
-    for _ in range(tries):
+    """`hr_state`, an unanswered read tried again, over the air on a fresh link."""
+    for i in range(tries):
+        if i and isinstance(usb, Air):
+            await usb.detach()
         state = await hr_state(usb)
         if state is not None:
             return state
@@ -1714,8 +1718,8 @@ CRITERIA = {
                         're-timed for it, the watch advertising on each',
     'strap_beside_phone': '{a.sessions} phone sessions of {a.hold} s traffic beside a live strap: each answered, the status '
                           'line connected and live, clean hang-ups, the strap live between them',
-    'strap_soak': 'a live strap for {a.strap_soak_minutes} min: the strap notifying at least 90% of its seconds, never '
-                  'stopped in a read each minute',
+    'strap_soak': 'a live strap for {a.strap_soak_minutes} min: the strap notifying at least 90% of its seconds, and live '
+                  'in 90% of the answered reads each minute, never stopped',
 }
 NO_ALARM = '; and no `[ble] alarm:` from the watch while it ran'
 CRITERIA = {k: v + NO_ALARM for k, v in CRITERIA.items()}

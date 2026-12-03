@@ -2427,7 +2427,10 @@ impl Link<'_> {
                 }
             }
             e => {
-                UNKNOWN.fetch_add(1, Ordering::Relaxed);
+                let broken = client::broken(&e).is_some();
+                if !broken {
+                    UNKNOWN.fetch_add(1, Ordering::Relaxed);
+                }
                 let [hi, lo] = e.code().to_be_bytes();
                 self.uart.write_str("[ble] vendor event ");
                 self.uart.write_hex8(hi);
@@ -2436,7 +2439,7 @@ impl Link<'_> {
                     self.uart.write_str(": ");
                     write_hex(self.uart, &params[..params.len().min(UNREAD_SHOWN)]);
                 }
-                if client::broken(&e).is_some() {
+                if broken {
                     self.uart.write_str(" (ACI_HAL_FW_ERROR: type, length, link)");
                 }
                 self.uart.write_line("");

@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import importlib.util
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -1258,6 +1259,44 @@ class Straps(unittest.TestCase):
             self.assertEqual(asyncio.run(suite.hr_state_retried(None)), 'live(61bpm,0.2s)')
             answers = iter([None] * 3)
             self.assertIsNone(asyncio.run(suite.hr_state_retried(None)))
+
+    def test_a_soak_needs_the_watch_live_in_its_answered_reads_and_the_strap_sending(self):
+        def soak(states, sent_per_s, minutes=2):
+            class Chosen:
+                def __init__(self, s, usb, a):
+                    self.strap = suite.Strap('bumble:usb:0')
+                    self.strap.lines = [(i, f'-- 09:00:00 notified 60 bpm ({round(i * sent_per_s)} so far)') for i in range(0, 200, 10)]
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *exc):
+                    return False
+
+                async def start(self):
+                    return True
+
+                async def live(self, timeout):
+                    return True
+            answers = iter(states)
+
+            async def hr_state(usb):
+                return next(answers, states[-1])
+            s = suite.Scenario('t', '')
+            async def sleep(_):
+                pass
+            with mock.patch.object(suite, 'Chosen', Chosen), mock.patch.object(suite, 'hr_state', hr_state), \
+                    mock.patch.object(suite.asyncio, 'sleep', sleep), \
+                    mock.patch.object(suite.time, 'time', side_effect=itertools.count(0, 10).__next__):
+                asyncio.run(suite.strap_soak(s, object(), None, None, types.SimpleNamespace(strap_soak_minutes=minutes)))
+            return [c['passed'] for c in s.checks]
+        self.assertEqual(soak(['live(61bpm,0.2s)'], 1), [True, True])
+        # An unanswered read is no minute lost; a watch never live, or a strap not sending, fails.
+        self.assertEqual(soak([None, None, None, 'live(61bpm,0.2s)'], 1), [True, True])
+        self.assertEqual(soak(['stale(60bpm,30s)'], 1), [True, False])
+        self.assertEqual(soak([None], 1), [True, False])
+        self.assertEqual(soak(['live(61bpm,0.2s)'], 0), [False, True])
+        self.assertEqual(soak(['live(61bpm,0.2s)'], 1, minutes=1), [False, True])
 
     def test_a_strap_is_either_simulator(self):
         self.assertEqual(suite.Strap('hci1').argv()[1:], [str(suite.ROOT / 'tools/hr-sim.py'), '--adapter', 'hci1'])
