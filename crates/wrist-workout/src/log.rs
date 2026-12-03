@@ -642,14 +642,13 @@ impl<F: Flash> Log<F> {
         if dropping > 0 && self.policy == DropUnarchived::Refuse {
             return Err(Error::Unarchived);
         }
-        // Counted now: once the retire mark is programmed they are gone, erased or not.
-        self.dropped = self.dropped.saturating_add(dropping);
         let seq = self.head.map_or(1, |(_, s)| s.saturating_add(1));
+        let mut marks = 0;
         if let (Some((head, _)), PageState::Valid { .. }) =
             (self.head, page_state(&mut self.f, next))
         {
             // Should the head run out first, the erase goes ahead rather than wedge the ring.
-            let mut marks = read::retire_marks(&mut self.f, head);
+            marks = read::retire_marks(&mut self.f, head);
             for quad in self.pos..=RETIRE_LAST {
                 if marks >= RETIRE_MARKS {
                     break;
@@ -665,7 +664,12 @@ impl<F: Flash> Log<F> {
         }
         // Even a page that reads blank: a program a reset cut short can read as erased and
         // still refuse another.
-        self.f.erase(next).map_err(Error::Flash)?;
+        let erased = self.f.erase(next);
+        // Gone once a mark reads back, erased or not.
+        if marks > 0 || erased.is_ok() {
+            self.dropped = self.dropped.saturating_add(dropping);
+        }
+        erased.map_err(Error::Flash)?;
         let header = Entry::Page { seq, continuing: self.rec.map(|r| r.id) }.encode();
         self.f.program(next, HEADER_QUAD, &header).map_err(Error::Flash)?;
         // The first copy makes the page; the second only guards it.

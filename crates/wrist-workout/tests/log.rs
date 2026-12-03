@@ -1916,3 +1916,85 @@ fn a_full_quad_word_of_unknown_channels_counts_no_seconds() {
     assert_eq!((s.duration, s.samples, s.ending), (10, 0, Ending::Open));
     assert_eq!(read([full(0), samples(20, 3)]).duration, 23);
 }
+
+/// A page change the flash fails at its erase or its header, then the start tried again: it
+/// takes the page once, adding no retire mark, counting each activity dropped once, and the
+/// next number is the one the failed start would have taken.
+#[test]
+fn a_start_after_a_failed_page_change_takes_the_page_once() {
+    for policy in [ALLOW, REFUSE] {
+        // The two retire marks, the erase, the page header.
+        for failing in [3, 4] {
+            let mut log = Log::mount(two_pages_full(1).into_inner(), policy).unwrap().0;
+            if policy == REFUSE {
+                for id in 1..=3 {
+                    log.mark_archived(id).unwrap();
+                }
+            }
+            log.flash().fail_after(failing);
+            assert_eq!(log.start(START), Err(Error::Flash(FakeError::Failed)));
+            assert_eq!(log.start(START), Ok(4));
+            let ids: Vec<u32> = list(&mut log).iter().map(|s| s.header.id).collect();
+            assert_eq!(ids, [4], "{policy:?} failing {failing}");
+            let dropped = if policy == ALLOW { 3 } else { 0 };
+            assert_eq!(log.dropped_unarchived(), dropped, "{policy:?} failing {failing}");
+            assert_eq!(retire_marks(log.flash(), 1).len(), 2);
+            assert_eq!(log.flash().reprograms(), 0);
+        }
+    }
+}
+
+/// Every retire mark's program failed, then the erase: the page is kept and nothing counted
+/// dropped. Tried again, the start tries no quad-word a second time and counts each dropped
+/// activity once.
+#[test]
+fn retire_marks_spent_and_a_failed_erase_are_not_tried_again() {
+    let full = two_pages_full(1).into_inner();
+    // Mount passes the first free quad-word.
+    let marks = free_quads(&full, 1).len() as u64 - 1;
+    let mut log = mount(full);
+    for n in 1..=marks + 1 {
+        log.flash().fail_after(n);
+    }
+    assert_eq!(log.start(START), Err(Error::Flash(FakeError::Failed)));
+    let ids: Vec<u32> = list(&mut log).iter().map(|s| s.header.id).collect();
+    assert_eq!((ids, log.dropped_unarchived()), (vec![1, 2, 3], 0));
+    assert_eq!(log.start(START), Ok(4));
+    let ids: Vec<u32> = list(&mut log).iter().map(|s| s.header.id).collect();
+    assert_eq!((ids, log.dropped_unarchived()), (vec![4], 3));
+    assert_eq!(log.flash().reprograms(), 0);
+}
+
+/// A sample whose quad-word needs a new page, the flash failing that page's erase or header:
+/// the sample is held, the next one takes the page, and every second reads back.
+#[test]
+fn a_sample_after_a_failed_page_change_keeps_every_second() {
+    let change = {
+        let mut log = mount(FakeFlash::new(3, 1));
+        log.start(START).unwrap();
+        let mut t = 0;
+        while log.flash().erases(1) == 0 {
+            log.heart_rate(t, Some(100)).unwrap();
+            t += 1;
+        }
+        t - 1
+    };
+    // The erase, the page header.
+    for failing in [1, 2] {
+        let mut log = mount(FakeFlash::new(3, 1));
+        let id = log.start(START).unwrap();
+        let mut issued = vec![Ev::Start(header(id))];
+        record(&mut log, 0..change, &mut issued);
+        log.flash().fail_after(failing);
+        let failed = log.heart_rate(change, Some(100));
+        assert_eq!(failed, Err(Error::Flash(FakeError::Failed)));
+        issued.push(Ev::Sample(change, 100));
+        record(&mut log, change + 1..change + 30, &mut issued);
+        log.stop(change + 30).unwrap();
+        issued.push(Ev::End(change + 30, Ending::Stopped));
+        let mut log = mount(log.into_inner());
+        let s = list(&mut log)[0];
+        assert_eq!(events(log.flash(), &s), issued, "failing {failing}");
+        assert_eq!(log.into_inner().reprograms(), 0);
+    }
+}

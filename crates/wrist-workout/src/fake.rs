@@ -34,6 +34,9 @@ pub enum FakeError {
     Reprogrammed,
     /// No such page or quad-word.
     OutOfRange,
+    /// The flash reported an error, as [`FakeFlash::fail_after`] asked: a program leaves its
+    /// quad-word reading erased and refusing another, an erase leaves the page as it was.
+    Failed,
 }
 
 #[derive(Clone)]
@@ -66,6 +69,7 @@ pub struct FakeFlash {
     dead: bool,
     rng: u64,
     reprograms: u32,
+    failing: Vec<u64>,
 }
 
 impl core::fmt::Debug for FakeFlash {
@@ -89,6 +93,7 @@ impl FakeFlash {
             dead: false,
             rng: seed | 1,
             reprograms: 0,
+            failing: Vec::new(),
         }
     }
 
@@ -132,6 +137,12 @@ impl FakeFlash {
     pub fn tear_after(&mut self, n: u64, tear: Tear) {
         self.tear_at = Some(self.ops.saturating_add(n.max(1)));
         self.tear = tear;
+    }
+
+    /// Fails the `n`th program or erase from now (1 is the next) with [`FakeError::Failed`],
+    /// with no reset; each call adds one.
+    pub fn fail_after(&mut self, n: u64) {
+        self.failing.push(self.ops.saturating_add(n.max(1)));
     }
 
     /// Whether a tear has happened and the watch is waiting to restart.
@@ -228,6 +239,10 @@ impl Flash for FakeFlash {
             self.reprograms += 1;
             return Err(FakeError::Reprogrammed);
         }
+        if self.failing.contains(&self.ops) {
+            p.programmed[i] = true;
+            return Err(FakeError::Failed);
+        }
         let old = p.data[i];
         p.data[i] = core::array::from_fn(|k| old[k] & data[k]);
         p.programmed[i] = true;
@@ -238,6 +253,9 @@ impl Flash for FakeFlash {
         let tears = self.step()?;
         if usize::from(page) >= self.pages.len() {
             return Err(FakeError::OutOfRange);
+        }
+        if self.failing.contains(&self.ops) && !tears {
+            return Err(FakeError::Failed);
         }
         self.pages[usize::from(page)].erases += 1;
         if tears {
