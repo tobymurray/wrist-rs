@@ -148,7 +148,7 @@ pub fn central(op: &Op, t: &Translator) -> Option<Command> {
             ],
         ),
         Op::CancelConnect => Command::new(opcode::ACI_GAP_TERMINATE_GAP_PROC, &[&[gap_proc::DIRECT_CONNECTION]]),
-        // Own address type (`bonds::static_random_address`); ST lets some repeats through anyway (HARDWARE.md).
+        // Own address type (`bonds::static_random_address`).
         Op::Scan(Some(p)) => Command::new(
             opcode::ACI_GAP_START_GENERAL_DISCOVERY_PROC,
             &[&p.interval.as_u16().to_le_bytes(), &p.window.as_u16().to_le_bytes(), &[AddrKind::RANDOM.as_raw(), filter_duplicates::ENABLED]],

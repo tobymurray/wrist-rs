@@ -1222,6 +1222,26 @@ class Straps(unittest.TestCase):
         self.assertEqual(suite.heard(lines, 'Polar H10'), {'01:02:03:04:05:06': -40})
         self.assertEqual(suite.heard(lines[2:3]), {})
 
+    def test_a_bumble_straps_address_is_its_static_random_one(self):
+        self.assertEqual(suite.Strap('bumble:usb:0').address(), 'C2:48:52:53:49:4D (random)')
+        self.assertEqual(suite.Strap('bumble:usb:0', ['--address', 'c2:00:00:00:00:01']).address(), 'C2:00:00:00:00:01 (random)')
+
+    def test_the_status_lines_give_the_straps_state_and_live_needs_every_sample_current_and_moving(self):
+        self.assertEqual(suite.HR_STATE.search('[ble] status phone=connected peers=hr:live(72bpm,0.4s) radio=ok plan=ok drift=0s')[1],
+                         'live(72bpm,0.4s)')
+        self.assertIsNone(suite.HR_STATE.search('[ble] status phone=connected peers=- radio=ok plan=ok drift=0s'))
+        cases = [
+            (['live(72bpm,0.4s)', 'live(74bpm,1.0s)'], [True, True]),
+            (['live(72bpm,0.4s)', 'live(72bpm,0.9s)'], [True, False]),
+            (['live(72bpm,0.4s)', 'quiet(72bpm,6s)'], [False, False]),
+            (['live(72bpm,3.1s)', 'live(74bpm,0.2s)'], [True, False]),
+            ([], [False, False]),
+        ]
+        for states, want in cases:
+            s = suite.Scenario('t', '')
+            suite.live_through(s, [(0, st) for st in states], 'x')
+            self.assertEqual([c['passed'] for c in s.checks], want, states)
+
     def test_a_strap_is_either_simulator(self):
         self.assertEqual(suite.Strap('hci1').argv()[1:], [str(suite.ROOT / 'tools/hr-sim.py'), '--adapter', 'hci1'])
         self.assertEqual(suite.Strap('bumble:usb:0', ['--att-delay', '3']).argv()[1:],

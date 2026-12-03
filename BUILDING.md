@@ -161,12 +161,15 @@ Bluetooth link is up. BlueZ keeps a bonded watch's services: after a build that 
 them, `bluetoothctl remove <address>` and pair again.
 
 The watch can also scan for any Bluetooth LE device: `ble scan [s]` lists advertisers by
-address, signal, name and services.
+address, signal, name and services. `hr <address>`, as the scan prints it, keeps that heart-rate
+strap connected until `hr off` or a reset; `hr` alone shows its status and rate, and `hr retry`
+looks for it again once it has stopped.
 
 [`tools/ble-suite.py`](tools/ble-suite.py) runs the Bluetooth regression scenarios
 unattended against a bonded watch on USB, judges each from the console, and writes its log
 and `result.json` under `target/ble-suite/`; `--help` lists the scenarios and their options.
-[`tools/hr-sim.py`](tools/hr-sim.py) plays a heart-rate strap from a Linux host.
+[`tools/hr-sim.py`](tools/hr-sim.py) plays a heart-rate strap from a Linux host, and
+[`tools/hr-sim-bumble.py`](tools/hr-sim-bumble.py) one that misbehaves on request.
 
 ```sh
 .venv/bin/python tools/ble-suite.py --image app.bin --soak-minutes 30   # app.bin: the running image

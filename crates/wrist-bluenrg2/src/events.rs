@@ -56,8 +56,7 @@ impl Translator {
         }
     }
 
-    /// The role `link` is held in, or was until the last disconnection took it down: the one
-    /// answer to whether a link is the phone's.
+    /// The role `link` is held in, or was until the last disconnection took it down.
     #[must_use]
     pub fn held_as(&self, link: ConnHandle) -> Option<LeConnRole> {
         self.role(link).or_else(|| self.gone.filter(|&(l, _)| l == link).map(|(_, role)| role))

@@ -46,7 +46,6 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     // ST's DTM_config.h; the 8 services measured by `ble probe gatt` (HARDWARE.md).
     gatt: GattLimits { services: 8, attributes: 68, mtu: 220 },
     op_deadline,
-    // Scanning beside initiating, both GAP procedures, is unmeasured: taken as refused.
     exclusions: &[
         Exclusion::NoAdvertiseWhileInitiating,
         Exclusion::NoInitiateWhileInitiating,
