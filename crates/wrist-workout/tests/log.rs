@@ -1425,6 +1425,25 @@ fn headroom_is_what_a_recording_gets_when_the_head_is_full() {
     }
 }
 
+/// Stopped after a marker, with no samples held, a recording leaves one of the stop's two
+/// quad-words unused.
+#[test]
+fn headroom_is_one_more_than_a_recording_ending_on_a_marker_gets() {
+    for pages in [2, 3] {
+        let mut log = Log::mount(FakeFlash::new(pages, 1), REFUSE).unwrap().0;
+        workout(&mut log, 100);
+        let room = log.headroom();
+        let id = log.start(START).unwrap();
+        let mut t = 0;
+        while log.lap(t).is_ok() {
+            t += 1;
+        }
+        assert_eq!(log.buffered(), 0);
+        log.stop(t).unwrap();
+        assert_eq!(log.find(id).unwrap().bytes / 16, room - 1, "{pages} pages");
+    }
+}
+
 #[test]
 fn the_policy_tightens_only_between_activities() {
     let mut log = Log::mount(FakeFlash::new(2, 1), ALLOW).unwrap().0;

@@ -200,8 +200,10 @@ impl<F: Flash> Log<F> {
     /// Entries the log can take before the ring reaches the start of the activity being
     /// recorded or a page holding an activity not archived: before [`Error::Full`], or
     /// [`Error::Unarchived`] (under [`DropUnarchived::Allow`], before one is dropped). A start
-    /// takes two (the header and its mark's place) and the stop's room two more; each of the
-    /// rest is a quad-word of samples. It reads up to every page.
+    /// takes two (the header and its mark's place) and two are kept for the stop: the samples
+    /// still held in RAM, and the stop itself. Each of the rest is a quad-word of samples. A
+    /// recording stopped with no samples held, after a marker, leaves one of the stop's two
+    /// unused, so it takes one fewer. It reads up to every page.
     pub fn headroom(&mut self) -> u32 {
         let entries = u32::from(ENTRIES_PER_PAGE);
         let Some((head, _)) = self.head else {
