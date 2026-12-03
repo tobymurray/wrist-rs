@@ -1060,7 +1060,7 @@ impl Link<'_> {
                 self.want_discoverable(self.storm.is_multiple_of(2));
             }
             self.drive().await;
-            self.scan_busy();
+            self.scan_check();
             self.publish();
             let due = self.due();
             let timer = async {

@@ -284,6 +284,16 @@ impl PeerStatus {
         Self { state, ..self }
     }
 
+    /// The shape without what a line for a person leaves out: whether the reading is current.
+    fn human(self) -> Self {
+        let state = match self.state {
+            PeerState::Live { value, age, .. } => PeerState::Live { value, age, current: true },
+            PeerState::Unstable { value, age, .. } => PeerState::Unstable { value, age, current: true },
+            s => s,
+        };
+        Self { state, ..self }
+    }
+
     /// The console's line for a person, `[ble] hr: lost, reconnecting (attempt 2, 12 s)`.
     ///
     /// # Errors
@@ -391,7 +401,7 @@ impl PeerLog {
         let mut due = [false; MAX_PERIPHERALS];
         for ((d, log), p) in due.iter_mut().zip(&mut self.0).zip(&s.peers) {
             match p {
-                Some(p) => *d = log.due(now, p.shape()),
+                Some(p) => *d = log.due(now, p.shape().human()),
                 None => *log = Shown::NEW,
             }
         }

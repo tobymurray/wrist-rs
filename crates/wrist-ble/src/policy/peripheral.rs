@@ -123,6 +123,8 @@ pub enum Event {
     Retry,
     /// The chip took the attempt to connect: its window starts now, and not before.
     Attempting,
+    /// The attempt was cancelled for something else: its window stops until the next.
+    Withdrawn,
     LinkUp(ConnHandle),
     ConnectFailed(FailureKind),
     LinkDown(ConnHandle, Status),
@@ -193,6 +195,7 @@ impl Peripheral {
                 self.stage = Stage::Seeking { since: now, quick };
                 self.tried = true;
             }
+            (Stage::Seeking { .. }, Event::Withdrawn) => self.tried = false,
             (Stage::Linked { link, quick, linked_before, .. }, Event::LinkDown(id, reason)) if id == link => {
                 if reason == Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT {
                     self.linked_since_heard = linked_before;

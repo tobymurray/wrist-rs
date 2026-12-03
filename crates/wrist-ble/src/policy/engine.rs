@@ -840,8 +840,8 @@ impl<'a> Core<'a> {
                 if !self.asked_link_went && !matches!(f.kind, FailureKind::Busy | FailureKind::NotTaken) {
                     self.procedure_done(now, &op, Err(f));
                 }
-                // A stop refused finds the scan already over.
-                if op == Op::Scan(None) {
+                // A stop refused for want of a scan finds it already over.
+                if op == Op::Scan(None) && f.kind == FailureKind::ModeExclusion {
                     self.scan.stop_owed = false;
                     self.state.radio.scanning = None;
                     self.scan.over |= self.scan.since.is_some();
@@ -1280,7 +1280,9 @@ impl<'a> Core<'a> {
             Op::CancelConnect => {
                 self.apply(Change::Initiate(None));
                 // The cancelled attempt's own end, whenever it comes, is nothing more.
-                self.state.centrals.initiating = None;
+                if let Some(i) = self.state.centrals.initiating.take() {
+                    self.peer_step(now, i.slot, peripheral::Event::Withdrawn);
+                }
                 self.end_pending(|op| op.kind() == OpKind::Connect);
             }
             Op::UpdateParams(l, params) => {
@@ -1302,10 +1304,12 @@ impl<'a> Core<'a> {
                 }
             }
             Op::Scan(p) => {
+                // A stop whose end came before its answer owes nothing more.
+                let running = self.state.radio.scanning.is_some();
                 self.apply(Change::Scan(p));
                 match p {
                     Some(_) => self.scan.since = Some(now),
-                    None => self.scan.stop_owed = true,
+                    None => self.scan.stop_owed = running,
                 }
             }
             _ => {}

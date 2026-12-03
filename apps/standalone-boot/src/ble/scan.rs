@@ -238,11 +238,22 @@ impl Link<'_> {
         }
     }
 
-    /// A scan wanted that the plan cannot fit is given up.
-    pub(super) fn scan_busy(&mut self) {
-        if self.scanner.scan.is_none() && self.shadow.goals().scan.is_some() && matches!(self.shadow.target().scan, Verdict::Busy(_)) {
-            self.uart.write_line("[ble] scan not started: the radio is busy");
-            self.end_scan();
+    /// A scan wanted that the plan cannot fit is given up, and one the core has seen end by any
+    /// other way, a lost event or a chip restart, is over.
+    pub(super) fn scan_check(&mut self) {
+        if self.shadow.goals().scan.is_none() {
+            return;
+        }
+        match self.shadow.target().scan {
+            Verdict::Busy(_) if self.scanner.scan.is_none() => {
+                self.uart.write_line("[ble] scan not started: the radio is busy");
+                self.end_scan();
+            }
+            Verdict::NotWanted => {
+                ended(self.scanner.scan.take(), self.uart);
+                self.end_scan();
+            }
+            _ => {}
         }
     }
 }

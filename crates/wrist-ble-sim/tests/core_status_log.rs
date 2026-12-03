@@ -216,3 +216,17 @@ fn a_peripherals_line_prints_on_each_change_of_its_shape() {
     assert_eq!(log.due(t(5_000), &gone), [false; 3]);
     assert_eq!(log.due(t(5_001), &quiet), [true, false, false], "a slot chosen again prints at once");
 }
+
+/// A reading going stale and fresh again changes no line for a person.
+#[test]
+fn a_reading_turning_current_again_prints_no_line_for_a_person() {
+    use wrist_ble::policy::status::{PeerLog, PeerState};
+    let ctx = ctx(&HR);
+    let mut log = PeerLog::NEW;
+    let mut s = status(&with_peer(ready(t(0)), &HR, live(&ctx, t(0))), t(0));
+    let p = s.peers[0].as_mut().unwrap();
+    p.state = PeerState::Live { value: 72, age: Millis(100), current: true };
+    assert_eq!(log.due(t(0), &s), [true, false, false]);
+    s.peers[0].as_mut().unwrap().state = PeerState::Live { value: 72, age: Millis(2_500), current: false };
+    assert_eq!(log.due(t(5_000), &s), [false; 3]);
+}

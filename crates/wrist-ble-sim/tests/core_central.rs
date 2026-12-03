@@ -940,3 +940,51 @@ fn an_encrypted_link_a_resync_finds_is_not_secured_again() {
     assert!(matches!(b.stage(), Stage::Linked { phase: Phase::Discovering, .. }), "{:?}", b.stage());
     assert_eq!(b.count(|op| matches!(op, Op::RequestSecurity(_))), 0, "{:?}", b.ops);
 }
+
+/// A stop the chip never took leaves the scan running: no initiation follows into it.
+#[test]
+fn a_stop_not_taken_leaves_the_scan_running() {
+    let mut b = bare(Power::Cable);
+    b.scan(Some(SCAN));
+    b.want(&HEART_RATE);
+    b.refuse = Some(Failure { kind: FailureKind::NotTaken, native: 0 });
+    b.run_to(5_000);
+    assert_eq!(b.last(), Some(Op::Scan(None)));
+    assert!(b.core.state.radio.scanning.is_some(), "the chip still scans");
+    assert!(b.when(|op| matches!(op, Op::Connect(..))).is_empty(), "{:?}", b.ops);
+    b.run_to(8_000);
+    assert_eq!(b.scans().len(), 3, "the stop asked again: {:?}", b.ops);
+    assert!(b.when(|op| matches!(op, Op::Connect(..))).iter().all(|&t| t >= 6_000), "{:?}", b.ops);
+}
+
+/// A stop whose end the chip reports before it answers the stop owes nothing: the next scan's
+/// own end is its end.
+#[test]
+fn a_stops_end_before_its_answer_owes_nothing() {
+    let mut b = bare(Power::Cable);
+    b.scan(Some(SCAN));
+    b.now = Instant(5_000);
+    let out = b.core.step(b.now, Input::Tick);
+    assert_eq!(out.op, Some(Op::Scan(None)));
+    b.core.step(b.now, Input::Radio(RadioEvent::ScanDone));
+    b.core.step(b.now, Input::Submitted(Ok(OpId(99))));
+    b.core.step(b.now, Input::Radio(RadioEvent::Done(OpId(99), Ok(Outcome::Done))));
+    b.scan(None);
+    b.now = Instant(10_000);
+    b.scan(Some(SCAN));
+    assert_eq!(b.last(), Some(Op::Scan(Some(scan_params(SCAN)))));
+    b.now = Instant(12_000);
+    b.event(RadioEvent::ScanDone);
+    assert_eq!(b.core.state.radio.scanning, None, "the chip's end of the second scan was swallowed");
+}
+
+/// An attempt a scan cancels is withdrawn: its window does not run out as a failure meanwhile.
+#[test]
+fn an_attempt_a_scan_cancels_is_not_failed() {
+    let mut b = Bench::new(Power::Cable, &HEART_RATE);
+    b.now = Instant(500);
+    b.scan(Some(ScanGoal { duration: wrist_ble::Millis::secs(10), ..SCAN }));
+    b.run_to(10_400);
+    assert!(matches!(b.stage(), Stage::Seeking { .. }), "{:?}", b.stage());
+    assert_eq!(b.core.state.peers[0].unwrap().machine.attempts, 1);
+}
