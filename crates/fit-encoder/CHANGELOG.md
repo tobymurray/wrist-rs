@@ -4,7 +4,7 @@ All notable changes to this crate are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this crate adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.2] – 2026-12-03
 
 ### Fixed
 
@@ -65,6 +65,6 @@ All notable changes to this crate are documented here. The format is based on
 - `Error` and `EmbeddedIoError` are non-exhaustive, and a `WriteError`'s chain names each
   cause once.
 
-[Unreleased]: https://github.com/tobymurray/wrist-rs/compare/fit-encoder-v0.1.1...HEAD
+[0.1.2]: https://github.com/tobymurray/wrist-rs/compare/fit-encoder-v0.1.1...fit-encoder-v0.1.2
 [0.1.1]: https://github.com/tobymurray/wrist-rs/compare/fit-encoder-v0.1.0...fit-encoder-v0.1.1
 [0.1.0]: https://github.com/tobymurray/wrist-rs/tree/fit-encoder-v0.1.0/crates/fit-encoder
