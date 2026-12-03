@@ -334,7 +334,7 @@ fn a_connection_complete_that_failed_ends_the_attempt_and_is_no_event() {
     assert_eq!(t.role(strap()), Some(wrist_ble::LeConnRole::Central), "the links up stay up");
 }
 
-// --- Scans, and the one answer to whose a link is (C2-1) ---
+// --- Scans, and the role of a link that went ---
 
 #[test]
 fn a_scan_is_a_general_discovery_ended_by_its_procedure() {

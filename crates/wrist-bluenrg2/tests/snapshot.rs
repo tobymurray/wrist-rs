@@ -403,7 +403,7 @@ fn a_link_gone_before_its_security_is_read_is_left_out() {
     assert_eq!(s.links[1], None);
 }
 
-/// C2-3: the chip reports its initiation as scanning, so while a connection the chip took is under
+/// The chip reports its initiation as scanning, so while a connection the chip took is under
 /// way the snapshot says initiating.
 #[test]
 fn a_connection_under_way_reads_as_initiating() {

@@ -816,7 +816,7 @@ fn a_link_that_comes_up_clears_the_failures_before_it() {
     assert!(again.first().is_some_and(|&t| t < failed + 5_000), "{again:?} after {failed}");
 }
 
-// --- Scans (C1-2) ---
+// --- Scans ---
 
 fn bare(power: Power) -> Bench {
     let mut b = Bench { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
@@ -931,7 +931,7 @@ fn a_scan_holds_the_initiations() {
     assert!(b.when(|op| matches!(op, Op::Connect(..))).iter().any(|&t| t >= 5_500), "{:?}", b.ops);
 }
 
-/// C1-6: a link a resync finds encrypted is not asked to be secured again.
+/// A link a resync finds encrypted is not asked to be secured again.
 #[test]
 fn an_encrypted_link_a_resync_finds_is_not_secured_again() {
     let mut b = Bench::new(Power::Battery, &HR_ENCRYPTED);
