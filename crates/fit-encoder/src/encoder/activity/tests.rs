@@ -1,4 +1,6 @@
-use super::super::{plan, write, Counter, Locals, OnePass, Options, State, WriteError, LIMIT};
+use super::super::{
+    plan, write, Counter, Locals, OnePass, Options, State, WriteError, DISTANCE_METERS_MAX, LIMIT,
+};
 use super::*;
 use crate::developer::{InLap, InRecord, InSession, LapField};
 use crate::messages::{Altitude, Exercise};
@@ -129,12 +131,13 @@ fn a_refused_value_changes_nothing() {
 fn sensors_take_the_next_device_index() {
     let st = run(|w| {
         w.start(T, &watch()).unwrap();
-        for _ in 0..254 {
+        for _ in 0..SENSORS_MAX {
             w.device(&watch()).unwrap();
         }
         assert_eq!(w.device(&watch()), Err(Error::IndexFull));
     });
     assert_eq!(st.act.devices, 254);
+    assert_eq!(SENSORS_MAX, 254);
 }
 
 #[test]
@@ -164,8 +167,10 @@ fn summaries() {
 
 #[test]
 fn milliseconds_out_of_range_are_none_which_is_refused() {
-    assert_eq!(ms(4_294_967), 4_294_967_000);
-    assert_eq!(ms(4_294_968), u32::MAX);
+    assert_eq!(DURATION_SECONDS_MAX, 4_294_967);
+    assert_eq!(ms(DURATION_SECONDS_MAX), 4_294_967_000);
+    assert_eq!(ms(DURATION_SECONDS_MAX + 1), u32::MAX);
+    assert_eq!(ms(u32::MAX), u32::MAX);
 }
 
 #[test]
@@ -209,12 +214,13 @@ fn a_span_too_long_for_milliseconds_is_refused_whole() {
         // Paused, so only the elapsed times are too long, not the timer's.
         w.pause(at(1)).unwrap();
         let written = w.st.written;
-        let too_long = at(4_294_968);
+        let too_long = at(DURATION_SECONDS_MAX + 1);
         assert_eq!(w.lap(too_long), Err(Error::OutOfRange));
         assert_eq!(w.end(too_long), Err(Error::OutOfRange));
         assert_eq!(w.session(too_long, Sport::CYCLING, SubSport::GENERIC), Err(Error::OutOfRange));
         assert_eq!(w.st.written, written, "not even the timer's stop");
-        w.end(at(4_294_967)).unwrap();
+        w.lap(at(DURATION_SECONDS_MAX)).unwrap();
+        w.end(at(DURATION_SECONDS_MAX)).unwrap();
     });
 }
 
@@ -1365,4 +1371,122 @@ fn a_leg_by_hand_changes_only_an_automatic_change() {
     for auto in [true, false] {
         assert_eq!(bytes(auto, run.by_hand()) == bytes(auto, run), !auto);
     }
+}
+
+#[test]
+fn a_leg_is_refused_as_its_check_refuses_it() {
+    for sport in 0..=u8::MAX {
+        for sub_sport in 0..=u8::MAX {
+            let (sport, sub_sport) = (Sport::new(sport), SubSport::new(sub_sport));
+            let check = Leg::new(sport, sub_sport).check();
+            run(|w| {
+                w.start(T, &watch()).unwrap();
+                assert_eq!(w.session(T, sport, sub_sport), check, "{sport} {sub_sport}");
+            });
+        }
+    }
+    let pool = |centimetres| Pool { centimetres, unit: 0 };
+    let name = "Open Water 0123456789ab";
+    assert_eq!(name.len(), crate::SPORT_NAME_MAX);
+    let legs = [
+        Leg::pool_swim(pool(0)),
+        Leg::pool_swim(pool(1)),
+        Leg::pool_swim(pool(u16::MAX - 1)),
+        Leg::pool_swim(pool(u16::MAX)),
+        Leg::pool_swim(pool(2500)).named("Pool\0Swim"),
+        Leg::new(Sport::SWIMMING, SubSport::LAP_SWIMMING).named("Pool"),
+        Leg::new(Sport::SWIMMING, SubSport::OPEN_WATER).named(name),
+        Leg::new(Sport::SWIMMING, SubSport::OPEN_WATER).named("Open Water 0123456789abc"),
+        Leg::new(Sport::SWIMMING, SubSport::OPEN_WATER).named("Open\0Water"),
+        Leg::new(Sport::new(u8::MAX), SubSport::GENERIC).named("Open Water"),
+    ];
+    for leg in legs {
+        run(|w| {
+            w.start(T, &watch()).unwrap();
+            assert_eq!(w.leg(T, &leg), leg.check(), "first: {leg:?}");
+            w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
+            assert_eq!(w.leg(at(1), &leg), leg.check(), "after another: {leg:?}");
+        });
+    }
+    let (e, long) = (Some(Error::OutOfRange), Some(Error::StringTooLong));
+    let refused = legs.map(|l| l.check().err());
+    assert_eq!(refused, [e, None, None, e, e, e, None, long, e, e]);
+}
+
+#[test]
+fn laps_stop_at_their_limit() {
+    let st = run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
+        for _ in 1..LAPS_MAX {
+            w.lap(at(1)).unwrap();
+        }
+        assert_eq!(w.lap(at(1)), Err(Error::IndexFull), "the session's last lap needs one");
+        w.end(at(1)).unwrap();
+    });
+    assert_eq!((st.laps, LAPS_MAX), (0x0FFF, 0x0FFF));
+}
+
+#[test]
+fn sessions_stop_at_their_limit() {
+    let st = run(|w| {
+        w.start(T, &watch()).unwrap();
+        for _ in 0..SESSIONS_MAX {
+            w.session(T, Sport::RUNNING, SubSport::GENERIC).unwrap();
+        }
+        assert_eq!(w.session(T, Sport::RUNNING, SubSport::GENERIC), Err(Error::IndexFull));
+        w.end(T).unwrap();
+    });
+    assert_eq!((st.sessions, SESSIONS_MAX), (0x0FFF, 0x0FFF));
+}
+
+#[test]
+fn lengths_and_sets_stop_at_their_limits() {
+    let free = Length::swum(SwimStroke::FREESTYLE, 15);
+    let st = run(|w| {
+        pool_swim(w);
+        for _ in 0..LENGTHS_MAX {
+            w.length(at(1), &free).unwrap();
+        }
+        assert_eq!(w.length(at(1), &free), Err(Error::IndexFull));
+        w.end(at(1)).unwrap();
+    });
+    assert_eq!((st.act.lengths, LENGTHS_MAX), (0x0FFF, 0x0FFF));
+    let st = run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::TRAINING, SubSport::STRENGTH_TRAINING).unwrap();
+        for _ in 0..SETS_MAX {
+            w.set(at(1), &Set::new()).unwrap();
+        }
+        assert_eq!(w.set(at(1), &Set::new()), Err(Error::IndexFull));
+        w.end(at(1)).unwrap();
+    });
+    assert_eq!((st.act.sets, SETS_MAX), (0x0FFF, 0x0FFF));
+}
+
+#[test]
+fn distance_stops_at_its_limit() {
+    let r = |s| Record::new(at(s));
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::CYCLING, SubSport::GENERIC).unwrap();
+        w.record(&r(1).distance_advanced_meters(DISTANCE_METERS_MAX)).unwrap();
+        assert_eq!(w.st.act.distance, u32::MAX - 1);
+        assert_eq!(w.record(&r(2).distance_advanced_meters(0.01)), Err(Error::OutOfRange));
+        w.record(&r(2).distance_advanced_meters(0.0)).unwrap();
+    });
+    run(|w| {
+        w.start(T, &watch()).unwrap();
+        w.session(T, Sport::CYCLING, SubSport::GENERIC).unwrap();
+        let over = r(1).distance_meters(DISTANCE_METERS_MAX + 0.01);
+        assert_eq!(w.record(&over), Err(Error::OutOfRange));
+        w.record(&r(1).distance_meters(DISTANCE_METERS_MAX - 25.0)).unwrap();
+        w.pool_swim(at(1), Pool::meters(25.0)).unwrap();
+        let free = Length::swum(SwimStroke::FREESTYLE, 15);
+        w.length(at(2), &free).unwrap();
+        assert_eq!(w.st.act.distance, u32::MAX - 1);
+        assert_eq!(w.length(at(3), &free), Err(Error::OutOfRange));
+        assert_eq!(w.length(at(3), &Length::drill()), Err(Error::OutOfRange));
+        w.end(at(3)).unwrap();
+    });
 }

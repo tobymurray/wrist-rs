@@ -288,6 +288,20 @@ Each is below with the alternative and the reason, so you can tell whether yours
 - **A pool swim needs its pool.** `session` refuses `lap_swimming` (`Error::OutOfRange`), as
   without the pool's length it could take no lengths; `pool_swim` or `Leg::pool_swim` starts
   one.
+- **A leg says whether it can start.** `Leg::check` refuses what `Writer::leg` would refuse
+  in any activity: `lap_swimming` without a pool, a pool of no length or too long, a sport or
+  sub-sport of 255, FIT's "none", and a name too long or holding a NUL; `leg` and `session`
+  refuse through it. A recorder that keeps an activity to write later can refuse a sport when
+  it is chosen, from the same rule rather than a copy of it. The rule is the leg's, not a
+  sport's or sub-sport's, since a pool and a name can be refused too.
+- **FIT's limits are refused, not wrapped, and are public.** A lap, session, length or set
+  numbered past FIT's 12-bit `message_index`, or a sensor past its `device_index`, is refused
+  (`Error::IndexFull`), and so is a lap, session, length or set lasting longer than FIT's
+  milliseconds hold, or an activity's timer running longer, or a distance
+  past its centimetres (`Error::OutOfRange`), rather than written with a number that repeats
+  or a value that reads as none. `LAPS_MAX`, `SESSIONS_MAX`, `LENGTHS_MAX`, `SETS_MAX`,
+  `SENSORS_MAX`, `DURATION_SECONDS_MAX` and `DISTANCE_METERS_MAX` are the limits the encoder
+  checks, so a recorder can refuse at the time what could never be written.
 - **Heartbeat intervals are padded, and follow the record they came after.** Each `hrv` message
   holds five intervals, as every device file we could find does, with unused ones FIT's
   "none"; readers that drop "none" read the same intervals as from a shorter message, and
