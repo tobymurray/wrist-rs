@@ -62,6 +62,17 @@ cargo build --release
 [BUILDING.md](BUILDING.md) covers the rest, [CONTRIBUTING.md](CONTRIBUTING.md) the rules a
 change follows, and [HARDWARE.md](HARDWARE.md) what the firmware relies on about the board.
 
+## Crates
+
+Two crates are published on their own, for any project:
+
+- [`fit-encoder`](crates/fit-encoder) ([crates.io](https://crates.io/crates/fit-encoder),
+  [docs](https://docs.rs/fit-encoder)) writes FIT activity files, the format Garmin Connect,
+  Strava and others import, as a stream: header first, CRC last, with no allocation.
+- [`bluenrg2`](crates/bluenrg2) ([crates.io](https://crates.io/crates/bluenrg2),
+  [docs](https://docs.rs/bluenrg2)) builds and decodes the packets of ST's BlueNRG-2
+  Bluetooth coprocessor, the watch's radio.
+
 ## License
 
 AGPL-3.0-or-later; see [LICENSE](LICENSE). [`crates/bluenrg2`](crates/bluenrg2) and
