@@ -245,6 +245,30 @@ fn a_discovery_the_chip_refuses_busy_is_asked_again_and_one_refused_otherwise_fa
     assert_eq!(b.stage(), Stage::Dropping { link: link(), then: Then::Reconnect });
 }
 
+/// A procedure refused for want of buffers is asked again after the backoff, the link kept.
+#[test]
+fn a_procedure_refused_for_want_of_buffers_is_asked_again() {
+    let full = Failure { kind: FailureKind::NoResources, native: 0x64 };
+    let mut b = Bench::new(Power::Battery, &HEART_RATE);
+    b.refuse = Some(full);
+    b.connected();
+    assert!(matches!(b.stage(), Stage::Linked { phase: Phase::Discovering, .. }), "{:?}", b.stage());
+    b.run_to(3_000);
+    assert_eq!(b.count(|op| matches!(op, Op::Discover(..))), 2, "{:?}", b.ops);
+    b.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Service(Some(SERVICE))));
+    // The subscription, asked as the characteristic is found, refused the same way.
+    b.refuse = Some(full);
+    b.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Characteristic(Some(MEASUREMENT))));
+    assert_eq!(b.count(|op| matches!(op, Op::Subscribe(..))), 1, "{:?}", b.ops);
+    assert!(matches!(b.stage(), Stage::Linked { phase: Phase::Subscribing, .. }), "not missing: {:?}", b.stage());
+    b.run_to(b.now.0 + 3_000);
+    assert_eq!(b.count(|op| matches!(op, Op::Subscribe(..))), 2, "{:?}", b.ops);
+    b.end(|op| matches!(op, Op::Subscribe(..)), Ok(Outcome::Done));
+    assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
+    assert_eq!(b.count(|op| matches!(op, Op::Disconnect(..))), 0, "{:?}", b.ops);
+    assert_eq!(b.core.counters.busy_spent, 0);
+}
+
 // --- Security ---
 
 #[test]

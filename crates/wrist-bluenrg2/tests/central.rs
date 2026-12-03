@@ -231,6 +231,34 @@ fn a_procedure_the_peer_refuses_or_never_answers_fails() {
     assert_eq!(outcome(run(op, &[Piece::Complete(0x41)])), Err(FailureKind::Unknown));
 }
 
+/// A firmware error naming a link ends the procedure there; one naming no link stays unread.
+#[test]
+fn a_firmware_error_on_a_link_ends_its_procedure() {
+    const FW_ERROR: u16 = 0x0006;
+    let mut t = linked();
+    let mut ops = Ops::default();
+    let id = ops.answered(&Op::Discover(strap(), DiscoverWhat::Service(HR)), 0, u64::MAX).unwrap();
+    let feed = |t: &mut Translator, ops: &mut Ops, params: &[u8]| {
+        let e = t.event(&vendor_event(FW_ERROR, params));
+        if let Some((link, pieces)) = t.aside().gatt {
+            pieces.into_iter().flatten().for_each(|p| ops.piece(link, p));
+        }
+        e
+    };
+    // The phone's link, a type ST gives no link, and data too short for a handle.
+    for other in [[0x02, 0x02, 0x01, 0x08].as_slice(), &[0x04, 0x02, 0x02, 0x08], &[0x02, 0x01, 0x02]] {
+        let e = feed(&mut t, &mut ops, other);
+        let phone = other[2] == 0x01;
+        assert_eq!(e, (!phone).then_some(RadioEvent::Unknown { raw_code: FW_ERROR }), "{other:02x?}");
+        assert_eq!(ended(&mut ops), None, "{other:02x?}");
+    }
+    for kind in [0x01, 0x02, 0x03] {
+        assert_eq!(feed(&mut t, &mut ops, &[kind, 0x02, 0x02, 0x08]), None);
+    }
+    let Some(RadioEvent::Done(got, Err(f))) = ended(&mut ops) else { panic!("the discovery did not end") };
+    assert_eq!((got, f.kind, f.native), (id, FailureKind::Timeout, FW_ERROR));
+}
+
 #[test]
 fn a_subscription_ends_with_its_procedure_and_a_read_with_its_value() {
     let with = CharRef { value: AttRef(0x12), cccd: Some(AttRef(0x13)) };

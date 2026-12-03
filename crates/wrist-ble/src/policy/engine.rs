@@ -837,7 +837,8 @@ impl<'a> Core<'a> {
             }
             Err(f) => {
                 self.counters.refused += 1;
-                if !self.asked_link_went && !matches!(f.kind, FailureKind::Busy | FailureKind::NotTaken) {
+                // Refused busy, untaken or for want of buffers, a procedure is asked again after the backoff.
+                if !self.asked_link_went && !matches!(f.kind, FailureKind::Busy | FailureKind::NotTaken | FailureKind::NoResources) {
                     self.procedure_done(now, &op, Err(f));
                 }
                 // A stop refused for want of a scan finds it already over; refused otherwise, the

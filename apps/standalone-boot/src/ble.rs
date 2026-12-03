@@ -84,7 +84,7 @@ use wrist_ble::policy::tally::Tally;
 use wrist_bluenrg2::shadow::verdict::Disagreement;
 use wrist_bluenrg2::shadow::{Mode, Observer, Shadow};
 use wrist_bluenrg2::bonds::{self, Listing};
-use wrist_bluenrg2::commands;
+use wrist_bluenrg2::{client, commands};
 use wrist_bluenrg2::driver::{self, Driver, Got, Reply, Unanswered};
 use wrist_bluenrg2::snapshot::{Snap, Snapping};
 use wrist_bluenrg2::start::{Setup, Start, Starting, Step};
@@ -136,6 +136,8 @@ static SERVER: ServerTable = ServerTable { services: &SERVICES };
 const DEFAULT_MTU: usize = bluenrg2::ATT_DEFAULT_MTU;
 /// The value a default-MTU write or notification carries.
 const DEFAULT_VALUE_LEN: usize = DEFAULT_MTU - ATT_HEADER_LEN;
+/// The most bytes of an unread vendor event's parameters the console shows.
+const UNREAD_SHOWN: usize = 32;
 /// Console notifications at most this often.
 const CONSOLE_PACE: Duration = Duration::from_millis(10);
 /// The shortest connection interval (Core 6.B 4.5.1); a write repeated sooner may be one the chip
@@ -2430,6 +2432,13 @@ impl Link<'_> {
                 self.uart.write_str("[ble] vendor event ");
                 self.uart.write_hex8(hi);
                 self.uart.write_hex8(lo);
+                if let VendorEvent::Unknown { params, .. } = e {
+                    self.uart.write_str(": ");
+                    write_hex(self.uart, &params[..params.len().min(UNREAD_SHOWN)]);
+                }
+                if client::broken(&e).is_some() {
+                    self.uart.write_str(" (ACI_HAL_FW_ERROR: type, length, link)");
+                }
                 self.uart.write_line("");
             }
         }
