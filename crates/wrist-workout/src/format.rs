@@ -24,12 +24,13 @@ pub const FORMAT_VERSION: u8 = 1;
 pub(crate) const HEADER_QUAD: u16 = 0;
 /// Entries fill the quad-words from here to [`LAST_ENTRY`].
 pub(crate) const FIRST_ENTRY: u16 = 1;
-pub(crate) const LAST_ENTRY: u16 = 509;
+pub(crate) const LAST_ENTRY: u16 = 508;
 /// The header again, so that an ECC error in one copy loses nothing.
-pub(crate) const HEADER_COPY_QUAD: u16 = 510;
-/// In the head, programmed (in whole or part) before the page after it is erased, so a reset
-/// during the erase cannot bring any of that page back.
-pub(crate) const RETIRE_QUAD: u16 = 511;
+pub(crate) const HEADER_COPY_QUAD: u16 = 509;
+/// In the head, each programmed with the retire mark before the page after it is erased, so a
+/// reset during the erase cannot bring any of that page back. Two, so that a program a reset
+/// cut short, which may read as erased and still refuse another, leaves one to take it.
+pub(crate) const RETIRE_QUADS: [u16; 2] = [510, 511];
 /// Entries a page holds.
 pub const ENTRIES_PER_PAGE: u16 = LAST_ENTRY - FIRST_ENTRY + 1;
 

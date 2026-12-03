@@ -403,7 +403,7 @@ fn wear() {
         f = log.into_inner();
     }
     let erases: Vec<u32> = (0..pages).map(|p| f.erases(p)).collect();
-    // 3600 s is 277 sample quad-words and a header and a stop, 280 of a page's 509 with the
+    // 3600 s is 277 sample quad-words and a header and a stop, 280 of a page's 508 with the
     // quad-word each boot skips: 200 hours fill about 110 pages, so each of four is erased
     // about 27 times, about 0.14 times an hour.
     let total: u32 = erases.iter().sum();
@@ -795,7 +795,7 @@ fn two_pages_full(seed: u64) -> Log<FakeFlash> {
 #[test]
 fn a_torn_erase_brings_nothing_back() {
     for seed in 0..300 {
-        for at in 1..=4 {
+        for at in 1..=5 {
             for tear in [Tear::Clean, Tear::Partial] {
                 let mut log = two_pages_full(seed);
                 assert_eq!(list(&mut log).len(), 3);
@@ -819,7 +819,7 @@ fn a_torn_erase_brings_nothing_back() {
 #[test]
 fn a_torn_retire_mark_and_a_torn_erase_bring_nothing_back() {
     for seed in 0..300 {
-        for at in 1..=3 {
+        for at in 1..=5 {
             let mut log = two_pages_full(seed);
             log.flash().tear_after(1, Tear::Partial);
             assert_eq!(log.start(START), Err(Error::Flash(FakeError::Reset)));
@@ -831,17 +831,19 @@ fn a_torn_retire_mark_and_a_torn_erase_bring_nothing_back() {
             let mut f = log.into_inner();
             f.power_cycle();
             let mut log = mount(f);
-            let left: Vec<u32> = list(&mut log).iter().map(|s| s.header.id).collect();
+            // The next activity, 4, if its start went through.
+            let left: Vec<u32> =
+                list(&mut log).iter().map(|s| s.header.id).filter(|&id| id < 4).collect();
             assert!(left == [1, 2, 3] || left.is_empty(), "seed {seed} at {at}: {left:?}");
         }
     }
 }
 
-/// The erase cut short before it began: the retire mark already there is not programmed again.
+/// The erase cut short before it began: the retire marks already there are not programmed again.
 #[test]
 fn a_retire_mark_is_programmed_once() {
     let mut log = two_pages_full(1);
-    log.flash().tear_after(2, Tear::Clean);
+    log.flash().tear_after(3, Tear::Clean);
     assert_eq!(log.start(START), Err(Error::Flash(FakeError::Reset)));
     let mut f = log.into_inner();
     f.power_cycle();
@@ -862,8 +864,8 @@ fn numbers_are_not_reused_after_a_reset_mid_start() {
         assert!(t < 20_000, "never full");
     }
     log.stop(t).unwrap();
-    // The retire mark, the erase, the page header and its copy; the activity's header tears.
-    log.flash().tear_after(5, Tear::Clean);
+    // The retire marks, the erase, the page header and its copy; the activity's header tears.
+    log.flash().tear_after(6, Tear::Clean);
     assert_eq!(log.start(START), Err(Error::Flash(FakeError::Reset)));
     let mut f = log.into_inner();
     f.power_cycle();
@@ -901,8 +903,8 @@ fn mount_reports_where_it_closed() {
 }
 
 #[test]
-fn a_page_holds_509_entries() {
-    assert_eq!(ENTRIES_PER_PAGE, 509);
+fn a_page_holds_508_entries() {
+    assert_eq!(ENTRIES_PER_PAGE, 508);
 }
 
 #[test]
@@ -1048,7 +1050,7 @@ fn failed_programs_are_retried_twice() {
 fn a_place_held_across_a_reset_reads_nothing_retired() {
     let mut log = two_pages_full(1);
     let held = log.find(1).unwrap();
-    log.flash().tear_after(2, Tear::Clean);
+    log.flash().tear_after(3, Tear::Clean);
     assert_eq!(log.start(START), Err(Error::Flash(FakeError::Reset)));
     let mut f = log.into_inner();
     f.power_cycle();
@@ -1383,4 +1385,77 @@ fn an_open_activity_is_closed_past_an_unreadable_page_header() {
     );
     assert_eq!(list(&mut log).len(), 2);
     assert_eq!(log.start(START), Ok(id + 1));
+}
+
+/// The head's retire marks, its last two quad-words.
+const RETIRE: [u16; 2] = [510, 511];
+
+/// One retire mark's quad-word spoiled before the ring next takes a page, as a program a
+/// reset cut short leaves it (reading erased and refusing another) or as an ECC error, then a
+/// reset at each step of taking it: what the oldest page held comes back whole or not at all.
+#[test]
+fn a_spoiled_retire_mark_and_a_torn_erase_bring_nothing_back() {
+    for seed in 0..100 {
+        for quad in RETIRE {
+            for refuses in [true, false] {
+                for at in 1..=6 {
+                    let mut log = two_pages_full(seed);
+                    if refuses {
+                        log.flash().mark_programmed(1, quad);
+                    } else {
+                        log.flash().make_unreadable(1, quad);
+                    }
+                    log.flash().tear_after(at, Tear::Partial);
+                    let _ = log.start(START);
+                    let mut f = log.into_inner();
+                    f.power_cycle();
+                    let mut log = mount(f);
+                    // The next activity, 4, if its start went through.
+                    let left: Vec<u32> =
+                        list(&mut log).iter().map(|s| s.header.id).filter(|&id| id < 4).collect();
+                    assert!(
+                        left == [1, 2, 3] || left.is_empty(),
+                        "seed {seed}, quad {quad}, refuses {refuses}, at {at}: {left:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// An ECC error in a retire mark's quad-word never programmed: the oldest page is still read,
+/// and under Refuse what follows drops nothing not archived.
+#[test]
+fn an_unreadable_retire_quad_hides_nothing() {
+    let mut log = Log::mount(FakeFlash::new(3, 7), REFUSE).unwrap().0;
+    record_until_refused(&mut log, 1500);
+    let before = list(&mut log);
+    let head = before.last().unwrap().at.page;
+    let f = log.into_inner();
+    for quad in RETIRE {
+        let mut f = f.clone();
+        f.make_unreadable(head, quad);
+        let mut log = Log::mount(f, REFUSE).unwrap().0;
+        assert_eq!(list(&mut log), before, "quad {quad}");
+        assert_eq!(log.start(START), Err(Error::Unarchived));
+    }
+}
+
+/// A reset at the first operation of each of three starts in a row, every one taking the oldest
+/// page: retire marks torn one after the other, then the erase. What the oldest page held comes
+/// back whole or not at all.
+#[test]
+fn resets_at_each_retire_mark_then_the_erase_bring_nothing_back() {
+    for seed in 0..100 {
+        let mut log = two_pages_full(seed);
+        for _ in 0..3 {
+            log.flash().tear_after(1, Tear::Partial);
+            assert_eq!(log.start(START), Err(Error::Flash(FakeError::Reset)));
+            let mut f = log.into_inner();
+            f.power_cycle();
+            log = mount(f);
+        }
+        let left: Vec<u32> = list(&mut log).iter().map(|s| s.header.id).collect();
+        assert!(left == [1, 2, 3] || left.is_empty(), "seed {seed}: {left:?}");
+    }
 }

@@ -7,7 +7,7 @@ use crate::flash::Flash;
 use crate::format::ENTRIES_PER_PAGE;
 use crate::format::{
     Channels, Entry, Header, Marker, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
-    NO_READING, PAYLOAD, QUAD, RETIRE_QUAD, TAG_PERIOD,
+    NO_READING, PAYLOAD, QUAD, RETIRE_QUADS, TAG_PERIOD,
 };
 use crate::read::{self, page_state, Ending, Loc, PageState, Recovery, Ring, Summary};
 
@@ -616,9 +616,12 @@ impl<F: Flash> Log<F> {
         if let (Some((head, _)), PageState::Valid { .. }) =
             (self.head, page_state(&mut self.f, next))
         {
-            // Programmed already by an erase a reset cut short, unless it reads erased.
-            if self.f.read(head, RETIRE_QUAD) == Ok([0xFF; QUAD]) {
-                let _ = self.f.program(head, RETIRE_QUAD, &Entry::Retire.encode());
+            // One that does not read erased was programmed by an attempt a reset cut short;
+            // should both fail, the erase goes ahead rather than wedge the ring.
+            for quad in RETIRE_QUADS {
+                if self.f.read(head, quad) == Ok([0xFF; QUAD]) {
+                    let _ = self.f.program(head, quad, &Entry::Retire.encode());
+                }
             }
         }
         // Even a page that reads blank: a program a reset cut short can read as erased and

@@ -6,7 +6,7 @@ use core::ops::ControlFlow;
 use crate::flash::Flash;
 use crate::format::{
     Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
-    NO_READING, PAYLOAD, QUAD, RETIRE_QUAD, TAG_PERIOD,
+    NO_READING, PAYLOAD, QUAD, RETIRE_QUADS, TAG_PERIOD,
 };
 
 /// Where a quad-word is: its page in the log's region and its index in the page.
@@ -46,8 +46,8 @@ pub(crate) fn page_state<F: Flash>(f: &mut F, page: u16) -> PageState {
 pub(crate) struct Ring {
     pub n: u16,
     pub head: Option<(u16, u32)>,
-    /// The head's retire mark is not erased: the page after the head, the oldest, was being
-    /// erased and is not read, whatever it still holds.
+    /// The head holds a retire mark: the page after the head, the oldest, was being erased and
+    /// is not read, whatever it still holds.
     pub retired: bool,
     /// The highest activity a page header continues: a number in use even when its header
     /// has gone.
@@ -66,7 +66,12 @@ impl Ring {
             }
         }
         let head = newest.map(|(seq, page)| (page, seq));
-        let retired = head.is_some_and(|(page, _)| f.read(page, RETIRE_QUAD) != Ok([0xFF; QUAD]));
+        let retired = head.is_some_and(|(page, _)| {
+            let [a, b] = RETIRE_QUADS.map(|q| f.read(page, q));
+            let programmed = |r: &Result<_, _>| r.is_ok_and(|w| w != [0xFF; QUAD]);
+            // One unreadable alone may be an ECC error in a quad-word never programmed.
+            programmed(&a) || programmed(&b) || (a.is_err() && b.is_err())
+        });
         Self { n, head, retired, continued }
     }
 
