@@ -1,9 +1,10 @@
 //! The public API as another crate sees it.
 
 use fit_encoder::{
-    write_async, AsyncOnePass, AsyncPatchSink, AsyncSink, AsyncWriter, Dev, Device, Error, Extra,
-    FinishError, FnSink, Full, LapField, Manufacturer, OnePass, Options, PatchSink, Record,
-    RecordField, Sink, SliceSink, Timestamp, VecSink,
+    size, write_async, AsyncOnePass, AsyncPatchSink, AsyncSink, AsyncWriter, Dev, Device, Error,
+    Extra, FinishError, FnSink, Full, LapField, Leg, Manufacturer, OnePass, Options, PatchSink,
+    Record, RecordField, Sink, SliceSink, Sport, SubSport, Timestamp, VecSink,
+    DURATION_SECONDS_MAX, LAPS_MAX,
 };
 
 #[test]
@@ -112,6 +113,33 @@ impl PatchSink for Mute {
 fn a_failed_finish_displays_whatever_its_sink() {
     let file = OnePass::new(Mute, Options::new()).unwrap();
     assert_eq!(file.finish().unwrap_err().to_string(), Error::Unfinished.to_string());
+}
+
+/// What a recorder that writes its activity later checks when each thing happens: a session
+/// of one sport from the start, laps by hand, and the end.
+#[test]
+fn a_recorder_refuses_early_what_could_never_be_written() {
+    let start = Timestamp::from_unix(1_764_590_400).unwrap();
+    let watch = Device::new(Manufacturer::DEVELOPMENT, 1);
+    let file = |leg: Leg<'_>, laps: u16, elapsed: u32| {
+        size(Options::new(), |w| {
+            w.start(start, &watch)?;
+            w.leg(start, &leg)?;
+            for _ in 0..laps {
+                w.lap(start)?;
+            }
+            w.end(start.checked_add(elapsed).unwrap())
+        })
+        .map(|_| ())
+    };
+    let run = Leg::new(Sport::RUNNING, SubSport::GENERIC);
+    assert_eq!(run.check(), Ok(()));
+    assert_eq!(file(run, LAPS_MAX - 1, DURATION_SECONDS_MAX), Ok(()));
+    assert_eq!(file(run, LAPS_MAX, 0), Err(Error::IndexFull));
+    assert_eq!(file(run, 0, DURATION_SECONDS_MAX + 1), Err(Error::OutOfRange));
+    let pool_swim = Leg::new(Sport::SWIMMING, SubSport::LAP_SWIMMING);
+    assert_eq!(pool_swim.check(), Err(Error::OutOfRange));
+    assert_eq!(file(pool_swim, 0, 0), Err(Error::OutOfRange));
 }
 
 #[test]
