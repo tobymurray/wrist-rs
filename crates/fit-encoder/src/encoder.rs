@@ -1223,7 +1223,7 @@ pub const SETS_MAX: u16 = INDEXES;
 pub const SENSORS_MAX: u8 = 254;
 /// The longest a lap, session, length or set may last, and the activity's timer run, in
 /// seconds: the most whole seconds FIT's milliseconds hold, about 49.7 days.
-pub const DURATION_SECONDS_MAX: u32 = (u32::MAX - 1) / 1000;
+pub const DURATION_SECONDS_MAX: u32 = u32::MAX / 1000;
 /// The farthest an activity may go, in metres to the centimetre: the most FIT's centimetres
 /// hold.
 #[allow(clippy::cast_lossless, reason = "f64::from is not const")]
