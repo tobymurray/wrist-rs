@@ -19,6 +19,9 @@ pub enum Tear {
     /// quad-word unreadable, counted as programmed either way; an erase clears some
     /// quad-words, leaves others and garbles a few.
     Partial,
+    /// A program got under way and changed no bit, leaving the quad-word reading erased and
+    /// refusing another; an erase is left as [`Tear::Clean`] leaves it.
+    Blank,
 }
 
 /// Why a [`FakeFlash`] operation failed.
@@ -218,6 +221,7 @@ impl Flash for FakeFlash {
                 p.programmed[i] = true;
                 p.unreadable[i] = ecc % 3 == 0;
             }
+            p.programmed[i] |= self.tear == Tear::Blank;
             return Err(FakeError::Reset);
         }
         if p.programmed[i] {

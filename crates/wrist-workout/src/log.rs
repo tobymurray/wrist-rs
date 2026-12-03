@@ -6,10 +6,10 @@ use fit_encoder::{Leg, Sport, SubSport, DURATION_SECONDS_MAX, LAPS_MAX};
 use crate::flash::Flash;
 use crate::format::ENTRIES_PER_PAGE;
 use crate::format::{
-    Channels, Entry, Header, Marker, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
-    NO_READING, QUAD, RETIRE_QUADS, SAMPLE_BYTES, SAMPLE_TIME_LIMIT,
+    Channels, Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
+    NO_READING, QUAD, RETIRE_LAST, RETIRE_MARKS, SAMPLE_BYTES, SAMPLE_TIME_LIMIT,
 };
-use crate::read::{self, page_state, Ending, Loc, PageState, Recovery, Ring, Summary};
+use crate::read::{self, page_state, read_quad, Ending, Loc, PageState, Recovery, Ring, Summary};
 
 /// Programs that may fail in a row before the log gives up on a call; each failure moves past
 /// its quad-word.
@@ -638,11 +638,18 @@ impl<F: Flash> Log<F> {
         if let (Some((head, _)), PageState::Valid { .. }) =
             (self.head, page_state(&mut self.f, next))
         {
-            // One that does not read erased was programmed by an attempt a reset cut short;
-            // should both fail, the erase goes ahead rather than wedge the ring.
-            for quad in RETIRE_QUADS {
+            // Should the head run out first, the erase goes ahead rather than wedge the ring.
+            let mut marks = read::retire_marks(&mut self.f, head);
+            for quad in self.pos..=RETIRE_LAST {
+                if marks >= RETIRE_MARKS {
+                    break;
+                }
+                self.pos = quad.saturating_add(1);
                 if self.f.read(head, quad) == Ok([0xFF; QUAD]) {
                     let _ = self.f.program(head, quad, &Entry::Retire.encode());
+                    if read_quad(&mut self.f, head, quad) == Quad::Entry(Entry::Retire) {
+                        marks = marks.saturating_add(1);
+                    }
                 }
             }
         }
