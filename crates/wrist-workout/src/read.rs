@@ -234,7 +234,7 @@ pub struct Summary {
     /// Flash its entries take, in bytes.
     pub bytes: u32,
     /// Quad-words among its entries that could not be read, and entries that made no sense
-    /// where they were (a sample while paused, say), skipped.
+    /// where they were (a pause while paused, say), skipped.
     pub damaged: u32,
     /// How it ended.
     pub ending: Ending,
@@ -404,9 +404,15 @@ impl Decoder {
         bytes: &[u8],
         emit: &mut impl FnMut(Event<'_>) -> Result<(), E>,
     ) -> Result<(), E> {
-        if !self.running || elapsed < self.cursor {
+        if elapsed < self.cursor {
             self.damaged = self.damaged.saturating_add(1);
             return Ok(());
+        }
+        if !self.running {
+            // Only a resume lets samples in: theirs was lost.
+            self.run_to(elapsed);
+            self.running = true;
+            emit(Event::Resume(elapsed))?;
         }
         self.cursor = elapsed;
         let Some(len) = self.frame else {

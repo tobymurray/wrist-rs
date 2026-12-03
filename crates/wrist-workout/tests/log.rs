@@ -267,8 +267,7 @@ fn record(log: &mut Log<FakeFlash>, seconds: Range<u32>, issued: &mut Vec<Ev>) {
 }
 
 /// Damages each of the activity's entries in turn, as a flipped bit or a failed read: every
-/// sample read back is one recorded at that second, and at most a quad-word's go missing, but
-/// after a lost resume, which leaves the timer reading as paused.
+/// sample read back is one recorded at that second, and at most a quad-word's go missing.
 fn damage_each_entry(f: &FakeFlash, issued: &[Ev]) {
     let recorded: BTreeMap<u32, u8> = issued
         .iter()
@@ -304,9 +303,7 @@ fn damage_each_entry(f: &FakeFlash, issued: &[Ev]) {
                     read += 1;
                 }
             }
-            if !matches!(entry, Entry::Marker { marker: Marker::Resume, .. }) {
-                assert!(read + per_quad >= recorded.len(), "{entry:?} damaged: {read} read");
-            }
+            assert!(read + per_quad >= recorded.len(), "{entry:?} damaged: {read} read");
             assert!(all[0].damaged >= 1 || matches!(entry, Entry::Marker { .. }));
         }
     }
@@ -1126,10 +1123,11 @@ fn a_pause_while_paused_and_a_resume_while_running_are_skipped() {
     let want: Vec<Ev> = [Ev::Start(header(1))]
         .into_iter()
         .chain((0..5).map(|t| Ev::Sample(t, 100)))
-        .chain([Ev::Pause(5), Ev::Resume(7), Ev::Sample(7, 100), Ev::End(9, Ending::Stopped)])
+        .chain([Ev::Pause(5), Ev::Resume(6), Ev::Sample(6, 100), Ev::Sample(7, 100)])
+        .chain([Ev::End(9, Ending::Stopped)])
         .collect();
     assert_eq!(got, want);
-    assert_eq!((s.damaged, s.timer, s.samples), (3, 7, 6));
+    assert_eq!((s.damaged, s.timer, s.samples), (5, 8, 7));
 }
 
 /// Samples timed before what was read already are skipped, not moved.
@@ -1829,4 +1827,31 @@ fn mount_writes_a_header_copy_a_reset_kept_out() {
     assert_eq!(list(&mut log), before);
     assert_eq!(log.start(START), Ok(before.last().unwrap().header.id + 1));
     assert_eq!(log.into_inner().reprograms(), 0);
+}
+
+/// A lost resume: the samples after it read as resuming the timer at the first of them.
+#[test]
+fn a_damaged_resume_loses_only_its_own_seconds() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    let id = log.start(START).unwrap();
+    let mut issued = vec![Ev::Start(header(id))];
+    record(&mut log, 0..30, &mut issued);
+    log.pause(30).unwrap();
+    log.resume(40).unwrap();
+    record(&mut log, 45..70, &mut issued);
+    log.stop(70).unwrap();
+    let mut f = log.into_inner();
+    // The header, its mark's place, three quad-words of samples, the pause, then the resume.
+    assert_eq!(Quad::decode(&f.read(0, 7).unwrap()), Quad::Entry(marker(Marker::Resume, 40)));
+    f.make_unreadable(0, 7);
+    let mut log = mount(f);
+    let s = list(&mut log)[0];
+    let got = events(log.flash(), &s);
+    let (samples, rest): (Vec<Ev>, Vec<Ev>) =
+        got.into_iter().partition(|e| matches!(e, Ev::Sample(..)));
+    let want: Vec<Ev> = issued.into_iter().filter(|e| matches!(e, Ev::Sample(..))).collect();
+    assert_eq!(samples, want);
+    let ends = [Ev::Start(header(id)), Ev::Pause(30), Ev::Resume(45), Ev::End(70, Ending::Stopped)];
+    assert_eq!(rest, ends);
+    assert_eq!((s.timer, s.damaged), (30 + 25, 1));
 }
