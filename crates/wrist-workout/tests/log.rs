@@ -1945,8 +1945,7 @@ fn a_start_after_a_failed_page_change_takes_the_page_once() {
 }
 
 /// Every retire mark's program failed, then the erase: the page is kept and nothing counted
-/// dropped. Tried again, the start tries no quad-word a second time and counts each dropped
-/// activity once.
+/// dropped until the start, tried again, takes it without trying a quad-word twice.
 #[test]
 fn retire_marks_spent_and_a_failed_erase_are_not_tried_again() {
     let full = two_pages_full(1).into_inner();
