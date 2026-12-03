@@ -1,7 +1,8 @@
 //! The messages this crate writes, each a fixed table of fields.
 
 use crate::types::{
-    ExerciseCategory, FileType, Manufacturer, Position, Sport, SubSport, SwimStroke, Timestamp,
+    half_up, ExerciseCategory, FileType, Manufacturer, Position, Sport, SubSport, SwimStroke,
+    Timestamp,
 };
 
 /// Base types, from Table 7 of the FIT Protocol page: the base type field byte.
@@ -774,13 +775,7 @@ impl Altitude {
 /// `x` scaled and rounded to the nearest whole number, if it is below `none`, the field's
 /// "none"; otherwise `none`, which writing refuses.
 fn scaled(x: f64, scale: f64, none: u32) -> u32 {
-    let v = x * scale + 0.5;
-    if v.is_nan() || v.is_sign_negative() {
-        return none;
-    }
-    // Saturates at u32::MAX.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    (v as u32).min(none)
+    half_up(x * scale).map_or(none, |v| u32::try_from(v).unwrap_or(none).min(none))
 }
 
 impl Record {
@@ -834,10 +829,8 @@ impl Record {
     /// [`DISTANCE_METERS_MAX`](crate::DISTANCE_METERS_MAX) in whole centimetres.
     #[must_use]
     pub fn distance_advanced_meters(mut self, meters: f64) -> Self {
-        let v = meters * 1e6 + 0.5;
-        // Saturates at u64::MAX, which writing refuses.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let um = if v.is_nan() || v.is_sign_negative() { u64::MAX } else { v as u64 };
+        // u64::MAX, which writing refuses, for what is not a distance.
+        let um = half_up(meters * 1e6).unwrap_or(u64::MAX);
         self.distance_input = Some(Distance::Advanced(um));
         self
     }
@@ -2010,6 +2003,13 @@ mod tests {
         0x18, 0x17, 0x1A, 0x19,
         0x1C, 0x1B, 0x1D,
     ];
+
+    #[test]
+    fn a_value_just_under_a_half_rounds_down() {
+        let under = 0.499_999_999_999_999_94;
+        assert_eq!(scaled(under, 1.0, 100), 0);
+        assert_eq!(scaled(0.5, 1.0, 100), 1);
+    }
 
     #[test]
     fn file_id() {
