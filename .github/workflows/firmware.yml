@@ -81,6 +81,11 @@ jobs:
             | jq -r '.packages[] | select(.name == "fit-encoder") | .rust_version')
           rustup toolchain install "$msrv" --profile minimal
           cargo "+$msrv" check --locked -p fit-encoder --all-features
+      # And against the version last published.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks@0.52.0
+      - run: cargo semver-checks check-release -p fit-encoder --all-features
       - run: cargo clippy --locked --release -- -D warnings
         working-directory: apps/wrist-loader
       # As tools/release-build.py runs them.
