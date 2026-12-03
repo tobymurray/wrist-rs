@@ -123,6 +123,17 @@ pub struct ParamRange {
     pub timeout: Timeout,
 }
 
+impl ParamRange {
+    /// Whether a link already running `p` gives what was asked: its interval in the range, its
+    /// latency and supervision timeout no more than asked.
+    #[must_use]
+    pub fn holds(&self, p: &LinkParams) -> bool {
+        (self.interval_min.as_u16()..=self.interval_max.as_u16()).contains(&p.interval.as_u16())
+            && p.latency <= self.latency
+            && p.timeout.as_u16() <= self.timeout.as_u16()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AdvParams {
     pub interval_min: Slots,

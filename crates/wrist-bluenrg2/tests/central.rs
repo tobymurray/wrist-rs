@@ -101,23 +101,27 @@ fn security_is_a_pairing_request_as_the_central_and_a_security_request_as_the_pe
 #[test]
 fn a_peripherals_request_is_answered_with_its_identifier() {
     let mut t = linked();
-    assert_eq!(central(&Op::AnswerParamRequest(strap(), false), &t), None, "no request to answer");
+    assert_eq!(central(&Op::AnswerParamRequest(strap(), None), &t), None, "no request to answer");
     // Identifier 7, 180–220 ms, latency 0, 6 s.
     let e = t.event(&vendor_event(vendor::L2CAP_CONNECTION_UPDATE_REQ, &[0x02, 0x08, 7, 8, 0, 144, 0, 176, 0, 0, 0, 0x58, 0x02]));
     let range = ParamRange { interval_min: Duration::from_u16(144), interval_max: Duration::from_u16(176), latency: 0, timeout: Duration::from_u16(600) };
     assert_eq!(e, Some(RadioEvent::PeerParamRequest { link: strap(), range }));
-    let c = central(&Op::AnswerParamRequest(strap(), false), &t).unwrap();
+    let c = central(&Op::AnswerParamRequest(strap(), None), &t).unwrap();
     assert_eq!(c.opcode, 0xFD82);
     assert_eq!(c.params(), &[0x02, 0x08, 144, 0, 176, 0, 0, 0, 0x58, 0x02, 0, 0, 0, 0, 7, 0]);
+    // Accepted, with the link's own parameters, 200 ms, latency 1, 4 s: nothing for the chip to move.
+    let kept = wrist_ble::LinkParams { interval: Duration::from_u16(160), latency: 1, timeout: Duration::from_u16(400) };
+    let c = central(&Op::AnswerParamRequest(strap(), Some(kept)), &t).unwrap();
+    assert_eq!(c.params(), &[0x02, 0x08, 160, 0, 160, 0, 1, 0, 0x90, 0x01, 0, 0, 0, 0, 7, 1]);
     // A newer request on the link replaces it; another link's stays.
     t.event(&connection(ConnHandle::new(0x0803), 0));
     t.event(&vendor_event(vendor::L2CAP_CONNECTION_UPDATE_REQ, &[0x03, 0x08, 3, 8, 0, 144, 0, 176, 0, 0, 0, 0x58, 0x02]));
     t.event(&vendor_event(vendor::L2CAP_CONNECTION_UPDATE_REQ, &[0x02, 0x08, 9, 8, 0, 144, 0, 176, 0, 0, 0, 0x58, 0x02]));
-    let id = |l| central(&Op::AnswerParamRequest(l, true), &t).map(|c| c.params()[14]);
+    let id = |l| central(&Op::AnswerParamRequest(l, None), &t).map(|c| c.params()[14]);
     assert_eq!((id(strap()), id(ConnHandle::new(0x0803))), (Some(9), Some(3)));
     // Gone with its link.
     t.event(&hci(0x05, &[0x00, 0x02, 0x08, 0x13]));
-    assert_eq!(central(&Op::AnswerParamRequest(strap(), false), &t), None);
+    assert_eq!(central(&Op::AnswerParamRequest(strap(), None), &t), None);
 }
 
 #[test]

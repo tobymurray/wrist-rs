@@ -2,7 +2,7 @@
 
 use wrist_ble::{
     AddrKind, AttRef, BdAddr, BluetoothUuid, Cccd, CharRef, ConnHandle, ConnParams, DiscoverWhat, Duration, Failure, FailureKind, Instant, LeConnRole,
-    LinkParams, LinkStatus, Op, OpId, OpKind, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, SchedKind, ServiceRef, Snapshot,
+    LinkParams, LinkStatus, Op, ParamRange, OpId, OpKind, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, SchedKind, ServiceRef, Snapshot,
     ScanParams, Slots, MAX_LINKS,
 };
 use wrist_ble::policy::engine::{Core, Input, CONNECT_BUDGET, CONNECT_REFILL};
@@ -405,6 +405,53 @@ fn a_retime_that_lands_ends_its_ask_and_holds_nothing() {
     b.event(RadioEvent::Params { link: link(), result: Ok(p) });
     assert!(b.core.state.centrals.link(link()).is_some_and(|c| !c.held));
     assert_eq!(b.core.pending().map(|p| p.op), None);
+}
+
+/// A strap's own request is accepted as the link runs when the link already meets it, and refused
+/// when meeting it would re-time the link, or while the core's own re-time is in flight.
+#[test]
+fn a_peripherals_request_the_link_already_meets_is_accepted_as_it_runs() {
+    let ms = |m: u32| Duration::from_u16(u16::try_from(m * 4 / 5).unwrap());
+    let ask = |lo, hi, latency, timeout_ms: u16| ParamRange { interval_min: ms(lo), interval_max: ms(hi), latency, timeout: Duration::from_u16(timeout_ms / 10) };
+    let answers = |b: &Bench| b.ops.iter().filter_map(|&(_, op)| if let Op::AnswerParamRequest(l, k) = op { Some((l, k)) } else { None }).collect::<Vec<_>>();
+
+    // Asked while the core's own re-time to the live interval is still in flight: refused.
+    let mut b = Bench::live(Power::Battery);
+    b.event(RadioEvent::PeerParamRequest { link: link(), range: ask(400, 650, 0, 6_000) });
+    assert_eq!(answers(&b).last(), Some(&(link(), None)));
+
+    // The re-time landed: a range around it is met as the link runs; one off it is not.
+    b.end(|op| matches!(op, Op::UpdateParams(..)), Ok(Outcome::Done));
+    let p = LinkParams { interval: live().interval_max, latency: 0, timeout: live().timeout };
+    b.event(RadioEvent::Params { link: link(), result: Ok(p) });
+    let refused = b.core.counters.refused_peer_requests;
+    b.event(RadioEvent::PeerParamRequest { link: link(), range: ask(400, 650, 0, 6_000) });
+    assert_eq!(answers(&b).last(), Some(&(link(), Some(p))));
+    assert_eq!(b.core.counters.refused_peer_requests, refused);
+    for (range, what) in [
+        (ask(15, 30, 0, 6_000), "a faster interval"),
+        (ask(600, 650, 0, 6_000), "a slower interval"),
+        (ParamRange { latency: 0, ..ask(400, 650, 0, 6_000) }, "the same latency, met"),
+        (ParamRange { timeout: Duration::from_u16(p.timeout.as_u16() - 1), ..ask(400, 650, 0, 6_000) }, "a shorter timeout"),
+    ] {
+        b.event(RadioEvent::PeerParamRequest { link: link(), range });
+        let met = what.ends_with("met");
+        assert_eq!(answers(&b).last(), Some(&(link(), met.then_some(p))), "{what}");
+    }
+    assert_eq!(b.count(|op| matches!(op, Op::UpdateParams(..))), 1, "nothing re-timed: {:?}", b.ops);
+    assert!(b.core.state.centrals.link(link()).is_some_and(|c| c.granted == Some(p)));
+}
+
+#[test]
+fn a_range_holds_a_link_within_it_at_each_bound() {
+    let p = LinkParams { interval: Duration::from_u16(400), latency: 2, timeout: Duration::from_u16(600) };
+    let r = ParamRange { interval_min: Duration::from_u16(400), interval_max: Duration::from_u16(400), latency: 2, timeout: Duration::from_u16(600) };
+    assert!(r.holds(&p));
+    assert!(!ParamRange { interval_min: Duration::from_u16(401), interval_max: Duration::from_u16(520), ..r }.holds(&p));
+    assert!(!ParamRange { interval_min: Duration::from_u16(320), interval_max: Duration::from_u16(399), ..r }.holds(&p));
+    assert!(!ParamRange { latency: 1, ..r }.holds(&p));
+    assert!(!ParamRange { timeout: Duration::from_u16(599), ..r }.holds(&p));
+    assert!(ParamRange { latency: 4, timeout: Duration::from_u16(3_200), ..r }.holds(&p));
 }
 
 // --- Pacing (I2) ---

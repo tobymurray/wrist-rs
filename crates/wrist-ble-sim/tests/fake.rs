@@ -1,7 +1,7 @@
 //! The fake chip against the captures and the scheduler it shares.
 
 use wrist_ble::{
-    Activities, AdvParams, Cccd, Change, CharRef, ConnHandle, ConnParams, DiscoverWhat, Duration, FailureKind, Instant, LeConnRole, Millis, Op, Outcome,
+    Activities, AdvParams, Cccd, Change, CharRef, ConnHandle, ConnParams, DiscoverWhat, Duration, FailureKind, Instant, LeConnRole, LinkParams, Millis, Op, Outcome,
     PairingStep, ParamRange, RadioEvent, Radio, ResetCause, ScanParams, SchedKind, ServerTable, Status,
 };
 use std::path::Path;
@@ -331,7 +331,7 @@ fn an_accepted_answer_to_a_peers_request_goes_on_air_as_a_refusal() {
     f.submit(Op::Connect(Sensor::strap(1).addr, conn(40))).unwrap();
     let events = run(&mut f, 3_000);
     let link = events.iter().find_map(|(_, e)| if let RadioEvent::PeerParamRequest { link, .. } = e { Some(*link) } else { None }).unwrap();
-    f.submit(Op::AnswerParamRequest(link, true)).unwrap();
+    f.submit(Op::AnswerParamRequest(link, Some(LinkParams { interval: Duration::from_u16(160), latency: 0, timeout: Duration::from_u16(600) }))).unwrap();
     let after = run(&mut f, 10_000);
     assert!(!after.iter().any(|(_, e)| matches!(e, RadioEvent::Params { .. })));
     assert!(f.notes.iter().any(|(_, n)| *n == Note::RejectedOnAir(link)));

@@ -1937,6 +1937,15 @@ impl Link<'_> {
                 self.uart.write_line(why);
             }
             (Op::AllowRebond(_), _) => self.uart.write_line("[ble] the central lost its bond; allowing it to pair again"),
+            (Op::AnswerParamRequest(l, Some(p)), Ok(s)) => {
+                self.uart.write_str("[ble] accepted the peripheral's request for new parameters on link 0x");
+                l.raw().to_be_bytes().into_iter().for_each(|b| self.uart.write_hex8(b));
+                self.uart.write_str(", as it runs at ");
+                self.uart.write_u32(u32::from(p.interval.as_u16()) * 5 / 4);
+                self.uart.write_str(" ms; status ");
+                self.uart.write_hex8(s);
+                self.uart.write_line("");
+            }
             (Op::Scan(p), status) => self.scan_issued(p, status),
             (Op::ConfirmNumeric(_, yes), Ok(0)) => self.uart.write_line(if yes { "[ble] comparison confirmed" } else { "[ble] comparison rejected" }),
             (Op::ConfirmNumeric(..), Ok(s)) => {

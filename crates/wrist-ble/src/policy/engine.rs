@@ -675,10 +675,15 @@ impl<'a> Core<'a> {
                 }
             }
             RadioEvent::BondLost(link) => self.phone(now, phone::Event::BondLost(link), out),
-            RadioEvent::PeerParamRequest { link, .. } => {
-                self.enqueue(Op::AnswerParamRequest(link, false));
-                self.counters.refused_peer_requests += 1;
-                out.tell(Tell::RefusedPeerRequest(link));
+            // A request the link already meets is accepted as it runs; any other would re-time it.
+            RadioEvent::PeerParamRequest { link, range } => {
+                let retiming = self.pending.iter().map(|p| p.op).chain(self.passed.iter().flatten().map(|(p, _)| p.op)).any(|op| matches!(op, Op::UpdateParams(l, _) if l == link));
+                let kept = self.state.centrals.link(link).and_then(|c| c.granted).filter(|g| !retiming && range.holds(g));
+                self.enqueue(Op::AnswerParamRequest(link, kept));
+                if kept.is_none() {
+                    self.counters.refused_peer_requests += 1;
+                    out.tell(Tell::RefusedPeerRequest(link));
+                }
             }
             RadioEvent::Notification { link, data, .. } => {
                 for i in 0..MAX_PERIPHERALS {
@@ -748,7 +753,11 @@ impl<'a> Core<'a> {
                 }
                 self.phone(now, phone::Event::ParamsChanged(link), out);
             }
-            Ok(_) => {}
+            Ok(p) => {
+                if let Some(c) = self.state.centrals.links.iter_mut().flatten().find(|c| c.link == link) {
+                    c.granted = Some(p);
+                }
+            }
             Err(_) => {
                 self.counters.update_failures += 1;
                 // The peer refused the central's update: the link stays as it is.
@@ -1362,7 +1371,7 @@ impl<'a> Core<'a> {
         self.state.radio = next;
         let Ok(slot) = u8::try_from(slot) else { return };
         if let Some(free) = self.state.centrals.links.iter_mut().find(|c| c.is_none()) {
-            *free = Some(CentralLink { link, peer, slot, params, held: false });
+            *free = Some(CentralLink { link, peer, slot, params, granted, held: false });
         }
     }
 
@@ -1374,7 +1383,7 @@ impl<'a> Core<'a> {
         let Ok(slot) = u8::try_from(free) else { return };
         self.state.radio.central[free] = Some(CentralSlot { interval: params.interval_max, latency: params.latency, ce_len: params.ce_len, offset: Micros(0) });
         if let Some(entry) = self.state.centrals.links.iter_mut().find(|c| c.is_none()) {
-            *entry = Some(CentralLink { link, peer, slot, params, held: false });
+            *entry = Some(CentralLink { link, peer, slot, params, granted: None, held: false });
         }
     }
 

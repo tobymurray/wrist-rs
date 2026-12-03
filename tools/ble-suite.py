@@ -1308,22 +1308,23 @@ async def strap_late_service(s, usb, phone, build, a):
 async def strap_refused_updates(s, usb, phone, build, a):
     if not strap_needs_bumble(s, a):
         return
-    async with Chosen(s, usb, a, ['--refuse-updates', '--ask', '15,30']) as c:
-        if not (await c.start() and await c.live()):
-            return
-        mark = usb.mark()
-        s.data['live_share'] = live_through(s, await hr_samples(usb, a.strap_seconds), f'{a.strap_seconds} s after the update')
-        refused = c.strap.said(r'^refusing')
-        intervals = [w for _, w in c.strap.said(r'^interval ')]
-        held = [l for _, l in usb.since(mark) if 'refused an update' in l] + [l for _, l in usb.lines if 'refused an update' in l]
-        s.data.update(strap_refused=len(refused), strap_intervals=intervals, watch_saw=sorted(set(held)))
-        print(f'  the strap refused {len(refused)} requests; its intervals {intervals}; the watch: {sorted(set(held)) or "nothing"}',
-              flush=True)
-        s.check(not refused or held, 'a refusal the strap made reached the watch')
-        asked = c.strap.said(r'^asking for')
-        answered = [l for _, l in usb.lines if 'refused the peripheral\'s request' in l]
-        s.check(asked and answered and c.strap.said(r'^the central refused'),
-                f'the strap\'s own request ({[w for _, w in asked]}) refused by the watch ({answered[-1:] or "no line"})')
+    # A strap asking what its 500 ms link already gives, then one asking what would re-time it.
+    for ask, answer, said in [('400,650', 'accepted', 'the central accepted'), ('15,30', 'refused', 'the central refused')]:
+        async with Chosen(s, usb, a, ['--refuse-updates', '--ask', ask]) as c:
+            if not (await c.start() and await c.live()):
+                return
+            mark = usb.mark()
+            s.data[f'live_share_{ask}'] = live_through(s, await hr_samples(usb, a.strap_seconds), f'asking {ask}: {a.strap_seconds} s after the update')
+            refused = c.strap.said(r'^refusing')
+            intervals = [w for _, w in c.strap.said(r'^interval ')]
+            held = [l for _, l in usb.since(mark) if 'refused an update' in l] + [l for _, l in usb.lines if 'refused an update' in l]
+            s.data.update({f'strap_refused_{ask}': len(refused), f'strap_intervals_{ask}': intervals})
+            s.check(not refused or held, f'asking {ask}: a refusal the strap made reached the watch')
+            asked = c.strap.said(r'^asking for')
+            watch = [l for _, l in usb.since(mark) if f'{answer} the peripheral\'s request' in l]
+            s.check(asked and watch and c.strap.said(f'^{said}'),
+                    f'the strap\'s own request ({[w for _, w in asked]}) {answer} by the watch ({watch[-1:] or "no line"}; '
+                    f'the strap: {[w for _, w in c.strap.said(r"^the central")] or "nothing"})')
 
 
 async def strap_power_flip(s, usb, phone, build, a):
@@ -1716,9 +1717,9 @@ CRITERIA = {
                     'looks again; the strap back, it is live within 90 s',
     'strap_late_service': 'a strap that serves no Heart Rate Service until {a.strap_hold} s after connecting: the watch '
                           'rechecks, then goes live once it is there',
-    'strap_refused_updates': 'a strap that refuses parameter requests and asks for 15-30 ms: live, and still live every 2 s '
-                             'for {a.strap_seconds} s after the watch\'s re-time; a refusal it made reached the watch, and '
-                             'the watch refused its ask',
+    'strap_refused_updates': 'a strap that refuses parameter requests, asking first for 400-650 ms then for 15-30 ms: live, '
+                             'and still live every 2 s for {a.strap_seconds} s after the watch\'s re-time; a refusal it made '
+                             'reached the watch; the first ask, which the 500 ms link meets, accepted, the second refused',
     'strap_power_flip': 'a live strap through `ble profile` battery, cable, battery, cable: live throughout, its link never '
                         're-timed for it, the watch advertising on each',
     'strap_beside_phone': '{a.sessions} phone sessions of {a.hold} s traffic beside a live strap: each answered, the status '

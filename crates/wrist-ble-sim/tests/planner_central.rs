@@ -105,7 +105,7 @@ fn steps(t: &Target) -> Vec<Change> {
 fn linked(mut state: State, params: ConnParams) -> State {
     let link = ConnHandle::new(0x0802);
     state.radio.central[0] = Some(slot(params));
-    state.centrals.links[0] = Some(CentralLink { link, peer: peer(), slot: 0, params, held: false });
+    state.centrals.links[0] = Some(CentralLink { link, peer: peer(), slot: 0, params, granted: None, held: false });
     state
 }
 

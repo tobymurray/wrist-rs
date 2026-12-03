@@ -155,19 +155,24 @@ pub fn central(op: &Op, t: &Translator) -> Option<Command> {
         ),
         Op::Scan(None) => Command::new(opcode::ACI_GAP_TERMINATE_GAP_PROC, &[&[gap_proc::GENERAL_DISCOVERY]]),
         Op::RequestSecurity(l) if central(l) => Command::new(ACI_GAP_SEND_PAIRING_REQ, &[&handle(l), &[0]]),
-        Op::AnswerParamRequest(l, accept) => {
+        // Accepted, the chip updates the link to the parameters given: the link's own.
+        Op::AnswerParamRequest(l, kept) => {
             let r = t.request(*l)?;
+            let (min, max, latency, timeout) = match kept {
+                Some(p) => (p.interval, p.interval, p.latency, p.timeout),
+                None => (r.range.interval_min, r.range.interval_max, r.range.latency, r.range.timeout),
+            };
             Command::new(
                 opcode::ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_RESP,
                 &[
                     &handle(l),
-                    &r.range.interval_min.as_u16().to_le_bytes(),
-                    &r.range.interval_max.as_u16().to_le_bytes(),
-                    &r.range.latency.to_le_bytes(),
-                    &r.range.timeout.as_u16().to_le_bytes(),
+                    &min.as_u16().to_le_bytes(),
+                    &max.as_u16().to_le_bytes(),
+                    &latency.to_le_bytes(),
+                    &timeout.as_u16().to_le_bytes(),
                     // CE length, least and most.
                     &[0, 0, 0, 0],
-                    &[r.identifier, u8::from(*accept)],
+                    &[r.identifier, u8::from(kept.is_some())],
                 ],
             )
         }

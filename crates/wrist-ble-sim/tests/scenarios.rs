@@ -194,7 +194,7 @@ fn l2cap_answer_rejected_on_air() {
     s.run_for(Millis::secs(30));
     assert!(live(&s), "{}", s.line());
     assert_eq!(s.core.counters.refused_peer_requests, 1);
-    assert_eq!(submitted(&s, |op| matches!(op, Op::AnswerParamRequest(_, false))).len(), 1);
+    assert_eq!(submitted(&s, |op| matches!(op, Op::AnswerParamRequest(_, None))).len(), 1);
 }
 
 #[test]

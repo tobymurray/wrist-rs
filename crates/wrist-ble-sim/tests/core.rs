@@ -182,7 +182,7 @@ fn a_peers_parameter_request_is_refused_and_said_so() {
     let range = wrist_ble::ParamRange { interval_min: Duration::from_u16(80), interval_max: Duration::from_u16(160), latency: 0, timeout: Duration::from_u16(600) };
     let out = h.at(100, Input::Radio(RadioEvent::PeerParamRequest { link, range }));
     assert_eq!(out.tell[0], Some(wrist_ble::policy::engine::Tell::RefusedPeerRequest(link)));
-    assert_eq!(h.ops.last(), Some(&Op::AnswerParamRequest(link, false)));
+    assert_eq!(h.ops.last(), Some(&Op::AnswerParamRequest(link, None)));
     assert_eq!(h.core.counters.refused_peer_requests, 1);
 }
 
