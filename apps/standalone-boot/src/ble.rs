@@ -2634,7 +2634,13 @@ impl Observer for Said {
     }
 
     fn tell(&mut self, _: wrist_ble::Instant, t: wrist_ble::policy::engine::Tell) {
-        let wrist_ble::policy::engine::Tell::Alarm(broken) = t else { return };
+        use wrist_ble::policy::engine::Tell;
+        if let Tell::RefusedPeerRequest(link) = t {
+            self.0.write_str("[ble] refused the peripheral's request for new parameters on link 0x");
+            link.raw().to_be_bytes().into_iter().for_each(|b| self.0.write_hex8(b));
+            return self.0.write_line("");
+        }
+        let Tell::Alarm(broken) = t else { return };
         self.0.write_str("[ble] alarm: ");
         self.0.write_str(wrist_ble::policy::tally::invariant_name(broken));
         self.0.write_line(match broken {

@@ -1308,7 +1308,7 @@ async def strap_late_service(s, usb, phone, build, a):
 async def strap_refused_updates(s, usb, phone, build, a):
     if not strap_needs_bumble(s, a):
         return
-    async with Chosen(s, usb, a, ['--refuse-updates']) as c:
+    async with Chosen(s, usb, a, ['--refuse-updates', '--ask', '15,30']) as c:
         if not (await c.start() and await c.live()):
             return
         mark = usb.mark()
@@ -1320,6 +1320,10 @@ async def strap_refused_updates(s, usb, phone, build, a):
         print(f'  the strap refused {len(refused)} requests; its intervals {intervals}; the watch: {sorted(set(held)) or "nothing"}',
               flush=True)
         s.check(not refused or held, 'a refusal the strap made reached the watch')
+        asked = c.strap.said(r'^asking for')
+        answered = [l for _, l in usb.lines if 'refused the peripheral\'s request' in l]
+        s.check(asked and answered and c.strap.said(r'^the central refused'),
+                f'the strap\'s own request ({[w for _, w in asked]}) refused by the watch ({answered[-1:] or "no line"})')
 
 
 async def strap_power_flip(s, usb, phone, build, a):
@@ -1712,8 +1716,9 @@ CRITERIA = {
                     'looks again; the strap back, it is live within 90 s',
     'strap_late_service': 'a strap that serves no Heart Rate Service until {a.strap_hold} s after connecting: the watch '
                           'rechecks, then goes live once it is there',
-    'strap_refused_updates': 'a strap that refuses parameter requests: live, and still live every 2 s for {a.strap_seconds} s '
-                             'after the watch\'s re-time; a refusal it made reached the watch',
+    'strap_refused_updates': 'a strap that refuses parameter requests and asks for 15-30 ms: live, and still live every 2 s '
+                             'for {a.strap_seconds} s after the watch\'s re-time; a refusal it made reached the watch, and '
+                             'the watch refused its ask',
     'strap_power_flip': 'a live strap through `ble profile` battery, cable, battery, cable: live throughout, its link never '
                         're-timed for it, the watch advertising on each',
     'strap_beside_phone': '{a.sessions} phone sessions of {a.hold} s traffic beside a live strap: each answered, the status '
