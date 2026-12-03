@@ -12,10 +12,10 @@ fake = ["std"]
 std = []
 
 [dependencies]
-fit-encoder = "0.1.1"
+fit-encoder = "0.1.2"
 
 [dev-dependencies]
-fit-encoder = { version = "0.1.1", features = ["std"] }
+fit-encoder = { version = "0.1.2", features = ["std"] }
 fitparser = "0.12.0"
 proptest.workspace = true
 rustyfit = "0.11.2"
