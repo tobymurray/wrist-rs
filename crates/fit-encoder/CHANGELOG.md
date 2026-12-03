@@ -11,8 +11,8 @@ All notable changes to this crate are documented here. The format is based on
 - The limits of `Pool::meters`, `Pool::yards`, `Record::speed_meters_per_second`,
   `Record::distance_meters`, `Record::distance_advanced_meters`, `Set::weight_kilograms` and
   `Set::weight_pounds` are stated as they hold on what the field keeps.
-- A value just under a half of a field's unit rounds down: rounding no longer adds a half and
-  rounds again, which rounded it up. Positions round the same way.
+- Rounding no longer adds a half and truncates, which took 0.49999999999999994 of a field's unit
+  up to 1. Positions too.
 
 ## [0.1.1] – 2026-12-03
 
