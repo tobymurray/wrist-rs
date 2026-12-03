@@ -361,12 +361,25 @@ checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
 
 [[package]]
 name = "fit-encoder"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
- "fit-encoder",
+ "critical-section",
+ "embassy-futures",
+ "embedded-io",
+ "embedded-io-async",
+ "fit-encoder 0.1.2",
  "fitparser",
  "proptest",
  "rustyfit",
+]
+
+[[package]]
+name = "fit-encoder"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57d7531b049fa36ce33b31fba859dbd26525aea47c068a1f9abb3f4e90079b1b"
+dependencies = [
+ "critical-section",
 ]
 
 [[package]]
@@ -1816,6 +1829,17 @@ name = "wrist-logic"
 version = "0.0.0"
 dependencies = [
  "embedded-hal",
+]
+
+[[package]]
+name = "wrist-workout"
+version = "0.0.0"
+dependencies = [
+ "fit-encoder 0.1.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "fitparser",
+ "proptest",
+ "rustyfit",
+ "wrist-workout",
 ]
 
 [[package]]

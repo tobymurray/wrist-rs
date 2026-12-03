@@ -127,12 +127,21 @@ impl Position {
 
 /// `x` to the nearest whole number, halves away from zero, if it is an `i32`.
 fn round(x: f64) -> Option<i32> {
-    let r = if x.is_sign_negative() { x - 0.5 } else { x + 0.5 };
-    if !(r > -2_147_483_649.0 && r < 2_147_483_648.0) {
+    let m = i64::try_from(half_up(x.abs())?).ok()?;
+    i32::try_from(if x.is_sign_negative() { m.wrapping_neg() } else { m }).ok()
+}
+
+/// `x` to the nearest whole number, halves up, saturating at `u64::MAX`; `None` for NaN or
+/// below -0.5.
+pub(crate) fn half_up(x: f64) -> Option<u64> {
+    if x.is_nan() || x < -0.5 {
         return None;
     }
-    #[allow(clippy::cast_possible_truncation)]
-    Some(r as i32)
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let whole = x as u64;
+    #[allow(clippy::cast_precision_loss)]
+    let up = x - whole as f64 >= 0.5;
+    Some(whole.saturating_add(u64::from(up)))
 }
 
 /// A manufacturer ID, the FIT profile's `manufacturer` type.
@@ -140,7 +149,8 @@ fn round(x: f64) -> Option<i32> {
 pub struct Manufacturer(u16);
 
 impl Manufacturer {
-    /// `development` (255), for devices without an assigned ID.
+    /// `development` (255), for devices without an assigned ID; any other must be one assigned
+    /// to you.
     pub const DEVELOPMENT: Self = Self(255);
 
     /// Any manufacturer ID.
@@ -156,12 +166,78 @@ impl Manufacturer {
     }
 }
 
+/// A FIT base type, from Table 7 of the FIT Protocol page: how a field's bytes are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BaseType(u8);
+
+impl BaseType {
+    /// `enum`, one byte.
+    pub const ENUM: Self = Self(0x00);
+    /// `sint8`.
+    pub const SINT8: Self = Self(0x01);
+    /// `uint8`.
+    pub const UINT8: Self = Self(0x02);
+    /// `string`, UTF-8 ending in a NUL unless it fills its field.
+    pub const STRING: Self = Self(0x07);
+    /// `uint8z`, whose "none" is 0.
+    pub const UINT8Z: Self = Self(0x0A);
+    /// `byte`, a byte array whose "none" is all `0xFF`.
+    pub const BYTE: Self = Self(0x0D);
+    /// `sint16`.
+    pub const SINT16: Self = Self(0x83);
+    /// `uint16`.
+    pub const UINT16: Self = Self(0x84);
+    /// `sint32`.
+    pub const SINT32: Self = Self(0x85);
+    /// `uint32`.
+    pub const UINT32: Self = Self(0x86);
+    /// `float32`.
+    pub const FLOAT32: Self = Self(0x88);
+    /// `float64`.
+    pub const FLOAT64: Self = Self(0x89);
+    /// `uint16z`.
+    pub const UINT16Z: Self = Self(0x8B);
+    /// `uint32z`.
+    pub const UINT32Z: Self = Self(0x8C);
+    /// `sint64`.
+    pub const SINT64: Self = Self(0x8E);
+    /// `uint64`.
+    pub const UINT64: Self = Self(0x8F);
+    /// `uint64z`.
+    pub const UINT64Z: Self = Self(0x90);
+
+    pub(crate) const fn from_byte(base: u8) -> Self {
+        Self(base)
+    }
+
+    /// The base type field byte.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+
+    /// The bytes one value takes; a field holds one, or an array of them.
+    #[must_use]
+    pub const fn size(self) -> u8 {
+        // The low five bits number the type; the high bit marks those wider than a byte.
+        match self.0 & 0x1F {
+            0x03 | 0x04 | 0x0B => 2,
+            0x05 | 0x06 | 0x08 | 0x0C => 4,
+            0x09 | 0x0E | 0x0F | 0x10 => 8,
+            _ => 1,
+        }
+    }
+}
+
 /// Defines a FIT enum type as its value, with names for the values this crate knows.
 macro_rules! profile_enum {
     ($(#[$doc:meta])* $ty:ident { $($name:ident = $value:literal, $profile:literal;)* }) => {
+        profile_enum! { $(#[$doc])* $ty(u8) { $($name = $value, $profile;)* } }
+    };
+    ($(#[$doc:meta])* $ty:ident($repr:ty) { $($name:ident = $value:literal, $profile:literal;)* }) => {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub struct $ty(u8);
+        pub struct $ty($repr);
 
         #[allow(dead_code, reason = "FileType is not exported")]
         impl $ty {
@@ -170,15 +246,15 @@ macro_rules! profile_enum {
                 pub const $name: Self = Self($value);
             )*
 
-            /// Any value. 255 is FIT's "none", which the encoder refuses to write.
+            #[doc = concat!("Any value. ", stringify!($repr), "::MAX is FIT's \"none\", which the encoder refuses to write.")]
             #[must_use]
-            pub const fn new(value: u8) -> Self {
+            pub const fn new(value: $repr) -> Self {
                 Self(value)
             }
 
             /// The value.
             #[must_use]
-            pub const fn get(self) -> u8 {
+            pub const fn get(self) -> $repr {
                 self.0
             }
 
@@ -223,6 +299,7 @@ profile_enum! {
         WALKING = 11, "walking";
         ROWING = 15, "rowing";
         HIKING = 17, "hiking";
+        HIIT = 62, "hiit";
     }
 }
 
@@ -250,6 +327,79 @@ profile_enum! {
         RUN_TO_BIKE_TRANSITION = 33, "run_to_bike_transition";
         SWIM_TO_BIKE_TRANSITION = 34, "swim_to_bike_transition";
         INDOOR_RUNNING = 45, "indoor_running";
+    }
+}
+
+profile_enum! {
+    /// A swimming stroke, the FIT profile's `swim_stroke` type.
+    SwimStroke {
+        FREESTYLE = 0, "freestyle";
+        BACKSTROKE = 1, "backstroke";
+        BREASTSTROKE = 2, "breaststroke";
+        BUTTERFLY = 3, "butterfly";
+        DRILL = 4, "drill";
+        MIXED = 5, "mixed";
+        IM = 6, "im";
+    }
+}
+
+profile_enum! {
+    /// A strength exercise's category, the FIT profile's `exercise_category` type. Each has
+    /// its own list of exercise names, `bench_press_exercise_name` and so on.
+    ExerciseCategory(u16) {
+        BENCH_PRESS = 0, "bench_press";
+        CALF_RAISE = 1, "calf_raise";
+        CARDIO = 2, "cardio";
+        CARRY = 3, "carry";
+        CHOP = 4, "chop";
+        CORE = 5, "core";
+        CRUNCH = 6, "crunch";
+        CURL = 7, "curl";
+        DEADLIFT = 8, "deadlift";
+        FLYE = 9, "flye";
+        HIP_RAISE = 10, "hip_raise";
+        HIP_STABILITY = 11, "hip_stability";
+        HIP_SWING = 12, "hip_swing";
+        HYPEREXTENSION = 13, "hyperextension";
+        LATERAL_RAISE = 14, "lateral_raise";
+        LEG_CURL = 15, "leg_curl";
+        LEG_RAISE = 16, "leg_raise";
+        LUNGE = 17, "lunge";
+        OLYMPIC_LIFT = 18, "olympic_lift";
+        PLANK = 19, "plank";
+        PLYO = 20, "plyo";
+        PULL_UP = 21, "pull_up";
+        PUSH_UP = 22, "push_up";
+        ROW = 23, "row";
+        SHOULDER_PRESS = 24, "shoulder_press";
+        SHOULDER_STABILITY = 25, "shoulder_stability";
+        SHRUG = 26, "shrug";
+        SIT_UP = 27, "sit_up";
+        SQUAT = 28, "squat";
+        TOTAL_BODY = 29, "total_body";
+        TRICEPS_EXTENSION = 30, "triceps_extension";
+        WARM_UP = 31, "warm_up";
+        RUN = 32, "run";
+        BIKE = 33, "bike";
+        CARDIO_SENSORS = 34, "cardio_sensors";
+        MOVE = 35, "move";
+        POSE = 36, "pose";
+        BANDED_EXERCISES = 37, "banded_exercises";
+        BATTLE_ROPE = 38, "battle_rope";
+        ELLIPTICAL = 39, "elliptical";
+        FLOOR_CLIMB = 40, "floor_climb";
+        INDOOR_BIKE = 41, "indoor_bike";
+        INDOOR_ROW = 42, "indoor_row";
+        LADDER = 43, "ladder";
+        SANDBAG = 44, "sandbag";
+        SLED = 45, "sled";
+        SLEDGE_HAMMER = 46, "sledge_hammer";
+        STAIR_STEPPER = 47, "stair_stepper";
+        SUSPENSION = 49, "suspension";
+        TIRE = 50, "tire";
+        RUN_INDOOR = 52, "run_indoor";
+        BIKE_OUTDOOR = 53, "bike_outdoor";
+        UNKNOWN = 65534, "unknown";
     }
 }
 
@@ -330,6 +480,47 @@ mod tests {
         assert_eq!(round(-2_147_483_648.4), Some(i32::MIN));
         assert_eq!(round(-2_147_483_648.5), None);
         assert_eq!(round(f64::NAN), None);
+        assert_eq!(round(0.499_999_999_999_999_94), Some(0));
+        assert_eq!(round(-0.499_999_999_999_999_94), Some(0));
+    }
+
+    #[test]
+    fn halves_go_up_once() {
+        assert_eq!(half_up(0.499_999_999_999_999_94), Some(0));
+        assert_eq!(half_up(0.5), Some(1));
+        assert_eq!(half_up(2.5), Some(3));
+        assert_eq!(half_up(4_503_599_627_370_497.0), Some(4_503_599_627_370_497));
+        assert_eq!(half_up(-0.5), Some(0));
+        assert_eq!(half_up(-0.500_000_000_000_000_1), None);
+        assert_eq!(half_up(f64::NAN), None);
+        assert_eq!(half_up(f64::INFINITY), Some(u64::MAX));
+    }
+
+    #[test]
+    fn base_type_sizes() {
+        let sizes = [
+            (BaseType::ENUM, 1),
+            (BaseType::SINT8, 1),
+            (BaseType::UINT8, 1),
+            (BaseType::STRING, 1),
+            (BaseType::UINT8Z, 1),
+            (BaseType::BYTE, 1),
+            (BaseType::SINT16, 2),
+            (BaseType::UINT16, 2),
+            (BaseType::SINT32, 4),
+            (BaseType::UINT32, 4),
+            (BaseType::FLOAT32, 4),
+            (BaseType::FLOAT64, 8),
+            (BaseType::UINT16Z, 2),
+            (BaseType::UINT32Z, 4),
+            (BaseType::SINT64, 8),
+            (BaseType::UINT64, 8),
+            (BaseType::UINT64Z, 8),
+        ];
+        for (base, size) in sizes {
+            assert_eq!(base.size(), size, "{:#x}", base.get());
+            assert_eq!(BaseType::from_byte(base.get()), base);
+        }
     }
 
     #[test]

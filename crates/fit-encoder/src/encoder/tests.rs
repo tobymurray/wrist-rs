@@ -35,13 +35,13 @@ use std::vec;
 use std::vec::Vec;
 
 #[derive(Default)]
-struct VecSink {
+struct Recorder {
     bytes: Vec<u8>,
     writes: Vec<usize>,
     begun: Option<u32>,
 }
 
-impl Sink for VecSink {
+impl Sink for Recorder {
     type Error = ();
 
     fn begin(&mut self, file_size: u32) -> Result<(), ()> {
@@ -76,7 +76,7 @@ fn file_id() -> FileId {
 /// The file a source writes, checked against its size.
 fn file(options: Options, mut f: impl FnMut(&mut Writer<'_>) -> Result<(), Error>) -> Vec<u8> {
     let size = size(options, &mut f).unwrap();
-    let out = write(VecSink::default(), options, f).unwrap();
+    let out = write(Recorder::default(), options, f).unwrap();
     assert_eq!(out.begun, Some(size));
     assert_eq!(out.bytes.len(), size as usize);
     assert_eq!(crc(&out.bytes), 0, "the file CRC covers header and messages");
@@ -158,8 +158,8 @@ fn global_numbers_and_local_types() {
             (0x45, 23, 2),
             (0x46, 21, 3),
             (0x40, 20, 2),
-            (0x47, 19, 7),
-            (0x48, 18, 9),
+            (0x47, 19, 8),
+            (0x48, 18, 10),
             (0x49, 34, 6)
         ]
     );
@@ -196,11 +196,35 @@ fn each_record_layout_is_its_own() {
 }
 
 #[test]
+fn a_message_after_one_that_takes_its_local_type_is_defined_again() {
+    let shape = Shape::Record { fields: RecordFields(0), compressed: false };
+    let layout = Layout { global: RECORD_GLOBAL, shape, raw: extra::RawDefs::NONE, dev: 0 };
+    let planned = |local, definition| Planned {
+        layout,
+        keep: Mask::ALL,
+        local,
+        count: 2,
+        definition,
+        body: 9,
+    };
+    let held = planned(5, 0);
+    assert_eq!(held.after(&planned(5, 15)), 12 + 9, "its type taken");
+    assert_eq!(held.after(&planned(6, 15)), 9, "another type");
+    assert_eq!(held.after(&planned(5, 0)), 9, "nothing defined");
+    assert_eq!(planned(5, 12).after(&planned(5, 15)), 12 + 9, "defined anyway");
+}
+
+#[test]
 fn a_layout_evicted_is_defined_again() {
     let mut locals = Locals::new();
-    let record = |hr: bool, compressed: bool| Layout::Record {
-        fields: if hr { RecordFields::HEART_RATE } else { RecordFields(0) },
-        compressed,
+    let record = |hr: bool, compressed: bool| Layout {
+        global: RECORD_GLOBAL,
+        shape: Shape::Record {
+            fields: if hr { RecordFields::HEART_RATE } else { RecordFields(0) },
+            compressed,
+        },
+        raw: extra::RawDefs::NONE,
+        dev: 0,
     };
     let layouts =
         [record(true, true), record(false, true), record(true, false), record(false, false)];
@@ -211,13 +235,23 @@ fn a_layout_evicted_is_defined_again() {
     // Using 0 again makes 1 the oldest.
     assert_eq!(locals.find(layouts[0]), (0, false));
     locals.hold(0, layouts[0]);
-    let fifth = Layout::Record { fields: RecordFields(2), compressed: false };
+    let fifth = Layout {
+        global: RECORD_GLOBAL,
+        shape: Shape::Record { fields: RecordFields(2), compressed: false },
+        raw: extra::RawDefs::NONE,
+        dev: 0,
+    };
     assert_eq!(locals.find(fifth), (1, true));
     locals.hold(1, fifth);
     assert_eq!(locals.find(layouts[1]), (2, true));
 
     // Other messages never take a record's types.
-    let msg = |global| Layout::Message { global, fields: FileId::FIELDS, keep: Mask::ALL };
+    let msg = |global| Layout {
+        global,
+        shape: Shape::Message { fields: FileId::FIELDS, keep: Mask::ALL },
+        raw: extra::RawDefs::NONE,
+        dev: 0,
+    };
     for (local, g) in (4..).zip(0..12) {
         assert_eq!(locals.find(msg(g)), (local, true));
         locals.hold(local, msg(g));
@@ -281,19 +315,19 @@ fn message_indexes_count_up() {
         w.raw_session(&Session::new(T, T, 0, 0))
     });
     let data = data(&out);
-    // With no sport, heart rate or totals, a lap has 7 fields and a session 9.
-    let (lap_def, session_def) = (6 + 3 * 7, 6 + 3 * 9);
+    // With no sport, heart rate or totals, a lap has 8 fields and a session 10.
+    let (lap_def, session_def) = (6 + 3 * 8, 6 + 3 * 10);
     let index = |at: usize| u16::from_le_bytes([data[at + 1], data[at + 2]]);
     let lap1 = lap_def;
-    let lap2 = lap1 + 21;
-    let session1 = lap2 + 21 + session_def;
-    let lap3 = session1 + 25;
-    let session2 = lap3 + 21;
+    let lap2 = lap1 + 22;
+    let session1 = lap2 + 22 + session_def;
+    let lap3 = session1 + 26;
+    let session2 = lap3 + 22;
     assert_eq!(
         [index(lap1), index(lap2), index(session1), index(lap3), index(session2)],
         [0, 1, 0, 2, 1]
     );
-    assert_eq!(session2 + 25, data.len());
+    assert_eq!(session2 + 26, data.len());
 }
 
 #[test]
@@ -313,7 +347,7 @@ type Change = fn(&mut Writer<'_>) -> Result<(), Error>;
 fn a_source_that_changes_is_caught() {
     // More on the second pass: refused before any of the extra message is written.
     let pass = Cell::new(0);
-    let r = write(VecSink::default(), Options::new(), |w| {
+    let r = write(Recorder::default(), Options::new(), |w| {
         pass.set(pass.get() + 1);
         w.raw_file_id(&file_id())?;
         if pass.get() == 2 {
@@ -327,7 +361,7 @@ fn a_source_that_changes_is_caught() {
     let changes: [Change; 2] = [|_| Ok(()), |w| w.raw_event(Event::timer_stop(T))];
     for change in changes {
         let pass = Cell::new(0);
-        let mut sink = VecSink::default();
+        let mut sink = Recorder::default();
         let r = write(&mut sink, Options::new(), |w| {
             pass.set(pass.get() + 1);
             w.raw_file_id(&file_id())?;
@@ -355,7 +389,7 @@ fn a_source_error_on_the_first_pass_writes_nothing() {
             Self::Fit(e)
         }
     }
-    let mut sink = VecSink::default();
+    let mut sink = Recorder::default();
     let r = write(&mut sink, Options::new(), |w| {
         w.raw_file_id(&file_id())?;
         Err(Mine::Flash)
@@ -388,8 +422,8 @@ fn values_that_mean_none_write_nothing() {
         assert_eq!(w.raw_lap(&lap), Err(Error::OutOfRange));
         w.raw_lap(&Lap::new(T, T, 0, 0))
     });
-    assert_eq!(definitions(&out), [(0x44, 19, 7)]);
-    let index = u16::from_le_bytes([out[14 + 27 + 1], out[14 + 27 + 2]]);
+    assert_eq!(definitions(&out), [(0x44, 19, 8)]);
+    let index = u16::from_le_bytes([out[14 + 30 + 1], out[14 + 30 + 2]]);
     assert_eq!(index, 0, "a refused lap takes no index");
 }
 
@@ -437,7 +471,7 @@ fn sink_errors() {
 
 #[test]
 fn bytes_reach_the_sink_in_stages() {
-    let out = write(VecSink::default(), Options::new(), |w| {
+    let out = write(Recorder::default(), Options::new(), |w| {
         w.raw_device_info(&DeviceInfo::new(T).product_name("Watch"))?;
         w.raw_file_id(&file_id())
     })
@@ -460,7 +494,7 @@ fn too_large() {
 
 #[test]
 fn a_borrowed_sink_is_told_the_size() {
-    let mut sink = VecSink::default();
+    let mut sink = Recorder::default();
     write(&mut sink, Options::new(), |w| w.raw_file_id(&file_id())).unwrap();
     assert_eq!(sink.begun, Some(14 + 35 + 2));
     let mut fns = FnSink(|_: &[u8]| Ok::<_, ()>(()));
@@ -496,7 +530,7 @@ fn errors_display() {
         WriteError::<u8, Error>::Source(Error::IndexFull).to_string(),
         "no message_index left for another lap or session"
     );
-    assert_eq!(WriteError::<u8, Error>::Sink(7).to_string(), "sink failed: 7");
+    assert_eq!(WriteError::<Full, Error>::Sink(Full).to_string(), "the sink failed");
     assert_eq!(
         [Error::SourceChanged, Error::TooLarge, Error::StringTooLong, Error::OutOfRange]
             .map(|e| e.to_string()),
@@ -545,7 +579,10 @@ fn one_pass_sink_errors() {
     let mut one = one_pass_raw(SliceSink::new(&mut small)).unwrap();
     assert_eq!(one.writer().raw_file_id(&file_id()), Err(Error::Sink));
     assert_eq!(one.writer().raw_file_id(&file_id()), Err(Error::Sink));
-    assert_eq!(one.finish().map(|_| ()).map_err(|e| e.into_parts().0), Err(WriteError::Sink(Full)));
+    let failed = one.finish().map(|_| ()).unwrap_err();
+    let source = core::error::Error::source(&failed).map(std::string::ToString::to_string);
+    assert_eq!(source, Some(std::string::ToString::to_string(&Full)));
+    assert_eq!(failed.into_parts().0, WriteError::Sink(Full));
     // The CRC.
     let mut exact = [0u8; 14 + 35 + 1];
     let mut one = one_pass_raw(SliceSink::new(&mut exact)).unwrap();
@@ -586,7 +623,7 @@ fn slice_sink_patches_only_what_it_wrote() {
 #[test]
 fn vec_and_io_sinks() {
     let source = tiny;
-    let two = super::write(Vec::new(), Options::new(), source).unwrap();
+    let VecSink(two) = super::write(VecSink::default(), Options::new(), source).unwrap();
     assert_eq!(crate::to_vec(Options::new(), source).unwrap(), two);
     assert_eq!(super::size(Options::new(), source).unwrap() as usize, two.len());
 
@@ -605,10 +642,11 @@ fn vec_and_io_sinks() {
     io.patch(4, &[1, 2]).unwrap();
     assert_eq!((io.0.get_ref().as_slice(), io.0.position()), (&[1, 2, 0, 0][..], 4));
 
-    let mut v = vec![1, 2, 3];
+    let mut v = VecSink(vec![1, 2, 3]);
     v.patch(2, &[9]).unwrap();
     v.patch(9, &[9]).unwrap();
-    assert_eq!(v, [1, 9, 3], "a patch out of range changes nothing");
+    v.patch(1, &[9, 9]).unwrap();
+    assert_eq!(v.0, [1, 9, 3], "a patch out of range changes nothing");
 }
 
 #[test]

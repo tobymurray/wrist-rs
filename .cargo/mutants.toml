@@ -1,12 +1,15 @@
 test_package = ["bluenrg2", "fit-encoder", "wrist-ble", "wrist-bluenrg2", "wrist-ble-sim", "wrist-logic"]
-# Of wrist-logic, only the console is held to it.
-examine_globs = ["crates/bluenrg2/**", "crates/fit-encoder/**", "crates/wrist-ble/**", "crates/wrist-bluenrg2/**", "crates/wrist-ble-sim/**", "crates/wrist-logic/src/console.rs"]
+# Of wrist-logic, only the console is held to it. wrist-workout's own tests judge it
+# (mutants.yml).
+examine_globs = ["crates/bluenrg2/**", "crates/fit-encoder/**", "crates/wrist-ble/**", "crates/wrist-bluenrg2/**", "crates/wrist-ble-sim/**", "crates/wrist-logic/src/console.rs", "crates/wrist-workout/src/**"]
 # The slow stateright models are left out; the core's other tests and the simulator's judge
 # its mutants.
 additional_cargo_test_args = ["--", "--skip", "every_peripheral", "--skip", "the_phone_machine", "--skip", "the_chip_is_reset", "--skip", "the_reconciler_keeps"]
 # The replay's reading of a capture is a diagnostic: its fixtures check the core through it.
-exclude_globs = ["crates/wrist-ble-sim/src/replay.rs", "crates/wrist-ble-sim/src/bin/replay.rs"]
+# The workout log's fake flash is the tests' own instrument.
+exclude_globs = ["crates/wrist-ble-sim/src/replay.rs", "crates/wrist-ble-sim/src/bin/replay.rs", "crates/wrist-workout/src/fake.rs"]
 # A put that claims to have gone without emptying the line leaves `feed` no room: it spins.
-# A FIT record header's bits do not overlap, so `|` and `^` build the same byte. An altitude
-# equal to the ascent filter's reference counts nothing whichever way it is compared.
-exclude_re = ["replace ble::Lines<N>::put -> bool with true", "replace \\| with \\^ in Writer<'a>::message", "replace [<>] with [<>]= in Climb::step"]
+# A FIT record or definition header's bits do not overlap, so `|` and `^` build the same
+# byte. An altitude equal to the ascent filter's extreme counts nothing whichever way it is
+# compared.
+exclude_re = ["replace ble::Lines<N>::put -> bool with true", "replace \\| with \\^ in Writer<'_>::message", "replace [<>] with [<>]= in Climb::step"]

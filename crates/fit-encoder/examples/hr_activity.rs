@@ -1,10 +1,11 @@
-//! Writes an hour of indoor cardio with heart rate only, ending now, to a FIT file in one pass.
+//! Writes an hour of indoor cardio with heart rate and beat intervals, ending now, to a FIT file
+//! in one pass.
 //!
 //! ```sh
 //! cargo run --example hr_activity -- out.fit
 //! ```
 //!
-//! The heart rate is made up.
+//! The heart rate is made up, and the beats are evenly spaced at it.
 
 use std::fs::File;
 use std::io::{BufWriter, Seek, Write};
@@ -36,6 +37,8 @@ fn activity(w: &mut Writer<'_>, start: Timestamp) -> Result<(), Error> {
         .product_name("fit-encoder example");
     w.start(start, &watch)?;
     w.session(start, Sport::TRAINING, SubSport::CARDIO_TRAINING)?;
+    // Where the next beat falls, in milliseconds from this second.
+    let mut next_beat = 0;
     for s in 0..SECONDS {
         if s == PAUSE.0 {
             w.pause(at(s))?;
@@ -49,6 +52,14 @@ fn activity(w: &mut Writer<'_>, start: Timestamp) -> Result<(), Error> {
         if !(PAUSE.0..PAUSE.1).contains(&s) {
             w.record(&Record::new(at(s)).heart_rate(heart_rate(s)))?;
         }
+        let interval = 60_000 / u16::from(heart_rate(s));
+        let mut n = 0;
+        while next_beat < 1000 {
+            next_beat += interval;
+            n += 1;
+        }
+        next_beat -= 1000;
+        w.beat_intervals_ms(&[interval; 5][..n])?;
     }
     w.end(at(SECONDS))
 }
@@ -58,8 +69,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let now = Timestamp::from_system_time(SystemTime::now()).ok_or("time")?;
     let start = Timestamp::from_fit(now.fit().checked_sub(SECONDS).ok_or("time")?);
 
-    let options = Options::new().compressed_timestamps(true);
-    let mut file = OnePass::new(IoSink(BufWriter::new(File::create(&path)?)), options)?;
+    let out = IoSink(BufWriter::new(File::create(&path)?));
+    let mut file = OnePass::new(out, Options::new())?;
     activity(&mut file.writer(), start)?;
     let IoSink(mut out) = file.finish()?;
     out.flush()?;
