@@ -137,10 +137,10 @@ pub struct Log<F: Flash> {
 }
 
 impl<F: Flash> Log<F> {
-    /// Opens the log at boot: reads the ring and closes an activity a reset left open, at its
-    /// last sample, taking the next page for it if the head is full and `policy` lets it take
-    /// that page (not the activity's start). Returns what recovery found, with the close where
-    /// it was programmed, if it was.
+    /// Opens the log at boot: writes each page header's copy a reset kept out, reads the ring and
+    /// closes an activity a reset left open, at its last sample, taking the next page for it if
+    /// the head is full and `policy` lets it take that page (not the activity's start). Returns
+    /// what recovery found, with the close where it was programmed, if it was.
     ///
     /// # Errors
     ///
@@ -150,6 +150,15 @@ impl<F: Flash> Log<F> {
         let n = f.pages();
         if n < 2 {
             return Err(Error::TooFewPages);
+        }
+        for page in 0..n {
+            if let Ok(header) = f.read(page, HEADER_QUAD) {
+                if matches!(Quad::decode(&header), Quad::Entry(Entry::Page { .. }))
+                    && f.read(page, HEADER_COPY_QUAD) == Ok([0xFF; QUAD])
+                {
+                    let _ = f.program(page, HEADER_COPY_QUAD, &header);
+                }
+            }
         }
         let mut recovery = read::recover(&mut f);
         let head = recovery.next.zip(recovery.head_seq).map(|(at, seq)| (at.page, seq));

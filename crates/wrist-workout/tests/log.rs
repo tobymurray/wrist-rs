@@ -1804,3 +1804,29 @@ fn retire_marks_cut_before_they_change_a_bit_bring_nothing_back() {
         }
     }
 }
+
+/// A reset between a page's header and its copy, then activities on that page and an ECC error
+/// in its header: mount wrote the copy, so nothing is lost and numbers are not reused.
+#[test]
+fn mount_writes_a_header_copy_a_reset_kept_out() {
+    let mut f = FakeFlash::new(3, 1);
+    // The first start: the erase, the page header, then its copy.
+    f.tear_after(3, Tear::Clean);
+    let mut log = mount(f);
+    assert_eq!(log.start(START), Err(Error::Flash(FakeError::Reset)));
+    let mut f = log.into_inner();
+    f.power_cycle();
+    let mut log = mount(f);
+    for _ in 0..3 {
+        workout(&mut log, 100);
+    }
+    let before = list(&mut log);
+    let mut f = log.into_inner();
+    let ops = f.ops();
+    f.make_unreadable(0, 0);
+    let mut log = mount(f);
+    assert_eq!(log.flash().ops(), ops, "nothing left to write");
+    assert_eq!(list(&mut log), before);
+    assert_eq!(log.start(START), Ok(before.last().unwrap().header.id + 1));
+    assert_eq!(log.into_inner().reprograms(), 0);
+}
