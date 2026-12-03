@@ -212,7 +212,7 @@ pub const GOALS_MAX: usize = 1 + SCAN_LEN + 1 + MAX_PERIPHERALS * WANT_LEN;
 const _: () = assert!(GOALS_MAX <= KEPT);
 
 /// A scan's length in ms, then its interval and window in 0.625 ms.
-const SCAN_LEN: usize = 4 + 2 + 2;
+const SCAN_LEN: usize = 8;
 /// A wanted peripheral: its slot, its kind, its address's type and the address, its priority.
 const WANT_LEN: usize = 1 + 1 + 1 + 6 + 1;
 

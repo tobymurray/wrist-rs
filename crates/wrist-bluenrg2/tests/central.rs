@@ -368,4 +368,10 @@ fn a_link_is_held_as_its_role_until_the_next_one_goes_and_a_resync_names_them() 
     assert_eq!(t.held_as(strap()), Some(wrist_ble::LeConnRole::Central));
     assert_eq!(t.held_as(ConnHandle::new(0x0805)), Some(wrist_ble::LeConnRole::Peripheral));
     assert_eq!(t.held_as(phone()), None, "gone with the lost events");
+    // A request kept for a link the resync found, and let go for one it did not.
+    t.event(&vendor_event(vendor::L2CAP_CONNECTION_UPDATE_REQ, &[0x02, 0x08, 7, 8, 0, 144, 0, 176, 0, 0, 0, 0x58, 0x02]));
+    t.event(&vendor_event(vendor::L2CAP_CONNECTION_UPDATE_REQ, &[0x09, 0x08, 4, 8, 0, 144, 0, 176, 0, 0, 0, 0x58, 0x02]));
+    t.resynced(&links);
+    assert!(t.request(strap()).is_some());
+    assert!(t.request(ConnHandle::new(0x0809)).is_none());
 }

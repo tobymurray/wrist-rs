@@ -1005,3 +1005,25 @@ fn a_stop_refused_otherwise_asks_for_a_snapshot() {
     b.run_to(20_000);
     assert!(!b.when(|op| matches!(op, Op::Connect(..))).is_empty(), "{:?}", b.ops);
 }
+
+/// A scan the chip lost, to a restart or with events a resync found gone, is over: it is not run again.
+#[test]
+fn a_scan_lost_with_the_chip_or_its_events_is_not_run_again() {
+    let mut b = bare(Power::Cable);
+    b.scan(Some(SCAN));
+    b.now = Instant(1_000);
+    b.feed(Input::Radio(RadioEvent::EventsLost));
+    b.snapshot(&[], false);
+    b.run_to(4_000);
+    assert_eq!(b.scans().len(), 1, "{:?}", b.ops);
+    assert_eq!(b.core.target().scan, Verdict::NotWanted);
+
+    let mut b = bare(Power::Cable);
+    b.scan(Some(SCAN));
+    b.now = Instant(1_000);
+    b.feed(Input::Radio(RadioEvent::ChipReset(wrist_ble::ResetCause::Watchdog)));
+    let id = b.core.state.chip.starting().expect("a restart");
+    b.feed(Input::Started(id, Ok(INFO)));
+    b.run_to(4_000);
+    assert_eq!(b.scans().len(), 1, "{:?}", b.ops);
+}

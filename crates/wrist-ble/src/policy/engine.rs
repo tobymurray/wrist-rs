@@ -556,7 +556,7 @@ impl<'a> Core<'a> {
             }
         }
         self.state.radio = Activities::IDLE;
-        self.scan = ScanRun { over: self.scan.since.is_some(), ..ScanRun::default() };
+        self.scan = ScanRun { over: self.scan.over || self.scan.since.is_some(), ..ScanRun::default() };
         self.state.centrals = Centrals::NONE;
         self.gatt = [Gatt::default(); MAX_PERIPHERALS];
         self.snapshot_retry = None;
@@ -845,7 +845,6 @@ impl<'a> Core<'a> {
                 if op == Op::Scan(None) && f.kind == FailureKind::ModeExclusion {
                     self.scan.stop_owed = false;
                     self.state.radio.scanning = None;
-                    self.scan.over |= self.scan.since.is_some();
                     return;
                 }
                 self.snapshot |= op == Op::Scan(None);

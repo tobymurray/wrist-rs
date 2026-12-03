@@ -524,3 +524,27 @@ fn the_chip_given_back_is_a_lost_read_whatever_came_before() {
     s.testing(Instant(1_000), false);
     assert!(s.snapshot_wanted());
 }
+
+/// `hr retry` reaches the core: a strap stopped for not being found is looked for again.
+#[test]
+fn a_retry_looks_for_a_stopped_strap_again() {
+    use wrist_ble::policy::peripheral::{Stage, StopReason};
+    let mut s = driving();
+    let strap = wrist_ble::policy::goals::Want {
+        profile: &wrist_ble::policy::profile::HEART_RATE,
+        peer: wrist_ble::PeerAddr { kind: wrist_ble::AddrKind::PUBLIC, addr: wrist_ble::BdAddr::new([1, 2, 3, 4, 5, 6]) },
+        priority: 0,
+    };
+    s.set_goals(Instant(200), Goals { peripherals: [Some(strap), None, None], ..s.goals() });
+    for t in (1_000..=400_000).step_by(1_000) {
+        while let Some(op) = s.issue() {
+            s.submitted(Instant(t), Err(wrist_ble::Failure { kind: wrist_ble::FailureKind::Unknown, native: 0x12 }));
+            let _ = op;
+        }
+        s.advance(Instant(t));
+    }
+    let stage = |s: &Shadow<Log>| s.state().peers[0].expect("wanted").machine.stage;
+    assert_eq!(stage(&s), Stage::Stopped(StopReason::NotFound));
+    s.retry(Instant(400_001), 0);
+    assert!(matches!(stage(&s), Stage::Seeking { .. }), "{:?}", stage(&s));
+}
