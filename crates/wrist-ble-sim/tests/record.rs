@@ -112,7 +112,8 @@ fn a_position_inside_a_record_is_read_from_the_next() {
 
 #[test]
 fn goals_are_read_back_as_they_were_written() {
-    let scan = ScanGoal { duration: Millis(10_000), interval: Slots::from_u16(160), window: Slots::from_u16(96) };
+    static CSC: wrist_ble::policy::profile::Profile = wrist_ble::policy::profile::Profile { kind: wrist_ble::policy::profile::Kind::Csc, ..HEART_RATE };
+    let scan = ScanGoal { duration: Millis(0x0102_0304), interval: Slots::from_u16(0x0640), window: Slots::from_u16(0x0140) };
     let peer = PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([0x4D, 0x49, 0x53, 0x52, 0x48, 0xC2]) };
     let strap = Want { profile: &HEART_RATE, peer, priority: 0 };
     let goals = [
@@ -128,6 +129,11 @@ fn goals_are_read_back_as_they_were_written() {
         assert_eq!(format!("{:?}", decode_goals(&bytes[..n])), format!("{:?}", Some(g)));
     }
     // Truncated, trailing bytes, a slot past the last, and a kind with no profile.
+    // Each kind by its own code, though only a kind with a profile reads back.
+    let mut bytes = [0; GOALS_MAX];
+    let n = encode_goals(&Goals { peripherals: [Some(Want { profile: &CSC, ..strap }), None, None], ..Goals::OFF }, &mut bytes);
+    assert_eq!(bytes[3], 4);
+    assert!(decode_goals(&bytes[..n]).is_none());
     let one = [0x80, 1, 0, 0, 0, 1, 2, 3, 4, 5, 6, 0];
     assert!(decode_goals(&one).is_some());
     for bad in [&[][..], &[0x80], &[0x40], &[0x00, 1], &one[..11], &[&one[..], &[0]].concat(), &[0x80, 1, 3, 0, 0, 1, 2, 3, 4, 5, 6, 0], &[0x80, 1, 0, 1, 0, 1, 2, 3, 4, 5, 6, 0]] {
