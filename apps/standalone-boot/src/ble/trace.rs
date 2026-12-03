@@ -35,6 +35,7 @@ pub(super) enum Dir {
     StartFailed,
     Retry,
     Selftest,
+    PeerRetry,
 }
 
 impl Dir {
@@ -56,6 +57,7 @@ impl Dir {
             Dir::StartFailed => record::START_FAILED,
             Dir::Retry => record::RETRY,
             Dir::Selftest => record::SELFTEST,
+            Dir::PeerRetry => record::PEER_RETRY,
         }
     }
 }
@@ -69,7 +71,7 @@ pub(super) fn snapshot(s: Option<&wrist_ble::Snapshot>) {
 
 /// The goals the core is given.
 pub(super) fn goals(g: &wrist_ble::policy::goals::Goals) {
-    let mut bytes = [0; 5];
+    let mut bytes = [0; record::GOALS_MAX];
     let len = record::encode_goals(g, &mut bytes);
     packet(Dir::Goals, &bytes[..len]);
 }

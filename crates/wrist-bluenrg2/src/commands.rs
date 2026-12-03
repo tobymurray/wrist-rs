@@ -1,6 +1,6 @@
 //! The core's operations as BlueNRG-2 commands.
 
-use bluenrg2::{ad, adv_filter_policy, adv_type, gap_proc, opcode, uuid_type, AddrKind};
+use bluenrg2::{ad, adv_filter_policy, adv_type, filter_duplicates, gap_proc, opcode, uuid_type, AddrKind};
 use wrist_ble::{BluetoothUuid, Cccd, ConnHandle, DisconnectReason, DiscoverWhat, LeConnRole, Op};
 
 use crate::events::Translator;
@@ -54,7 +54,7 @@ impl Command {
 
 /// The command that carries `op` out, the watch advertising as `name` (the complete local name),
 /// holding each link in the role `role` gives it and serving `server`. `None` for an operation no
-/// command here carries out: scanning and connecting, GATT as a client, and advertising that
+/// command here carries out: [`central`]'s, and advertising that
 /// takes no connection; for a name longer than [`MAX_NAME`]; for a notification of a
 /// characteristic `server` lacks; and for a disconnect reason ST does not list.
 pub fn command(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnRole>, server: Option<&Handles>) -> Option<Command> {
@@ -148,6 +148,12 @@ pub fn central(op: &Op, t: &Translator) -> Option<Command> {
             ],
         ),
         Op::CancelConnect => Command::new(opcode::ACI_GAP_TERMINATE_GAP_PROC, &[&[gap_proc::DIRECT_CONNECTION]]),
+        // Own address type (`bonds::static_random_address`); ST lets some repeats through anyway (HARDWARE.md).
+        Op::Scan(Some(p)) => Command::new(
+            opcode::ACI_GAP_START_GENERAL_DISCOVERY_PROC,
+            &[&p.interval.as_u16().to_le_bytes(), &p.window.as_u16().to_le_bytes(), &[AddrKind::RANDOM.as_raw(), filter_duplicates::ENABLED]],
+        ),
+        Op::Scan(None) => Command::new(opcode::ACI_GAP_TERMINATE_GAP_PROC, &[&[gap_proc::GENERAL_DISCOVERY]]),
         Op::RequestSecurity(l) if central(l) => Command::new(ACI_GAP_SEND_PAIRING_REQ, &[&handle(l), &[0]]),
         Op::AnswerParamRequest(l, accept) => {
             let r = t.request(*l)?;

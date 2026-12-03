@@ -402,3 +402,24 @@ fn a_link_gone_before_its_security_is_read_is_left_out() {
     assert_eq!(s.links[0], Some(link(0x0801, LeConnRole::Peripheral, peer(), Some(true))));
     assert_eq!(s.links[1], None);
 }
+
+/// C2-3: the chip reports its initiation as scanning, so while a connection the chip took is under
+/// way the snapshot says initiating.
+#[test]
+fn a_connection_under_way_reads_as_initiating() {
+    let script = Script { links: Some((0x00, link_status(&[(link_status::SCANNING, 0)]))), anchor: Some((0x00, anchor_period(0, 0))), ..Script::default() };
+    let (_, mut d) = scripted(script.clone());
+    let s = snapshot(&mut d).1.unwrap();
+    assert_eq!((s.scanning, s.initiating), (true, false), "a scan");
+    let (_, mut d) = scripted(script);
+    let connect = wrist_ble::Op::Connect(peer(), wrist_ble::ConnParams {
+        interval_min: wrist_ble::Duration::from_u16(40),
+        interval_max: wrist_ble::Duration::from_u16(40),
+        latency: 0,
+        timeout: wrist_ble::Duration::from_u16(400),
+        ce_len: wrist_ble::Duration::from_u16(4),
+    });
+    assert!(d.settle(&connect, &Ok(Reply { status: 0, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 })).is_ok());
+    let s = snapshot(&mut d).1.unwrap();
+    assert_eq!((s.scanning, s.initiating), (false, true), "an initiation");
+}

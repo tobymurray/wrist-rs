@@ -189,21 +189,23 @@ fn scan(units: u16) -> ScanParams {
 }
 
 #[test]
-fn a_scan_adapts_to_the_first_link() {
-    let a = Activities { scanning: Some(scan(16)), ..Activities::IDLE };
-    let a = connect(&a, link(500.0, 500.0, 4)).unwrap();
+fn a_scan_runs_beside_a_link_but_never_beside_an_initiation() {
+    let a = connect(&Activities::IDLE, link(500.0, 500.0, 4)).unwrap();
     assert_eq!(a.central[0].map(|s| (interval_ms(s), s.latency)), Some((500.0, 1)));
-    let a = Activities { scanning: None, ..a };
+    let a = a.walk(&Scheduler, &[Change::Scan(Some(scan(16)))]).unwrap();
     assert!(Scheduler.admit(&a, &Change::Advertise(Some(adv(792)))).is_ok());
-    let a = Activities { scanning: Some(scan(32)), ..Activities::IDLE };
-    assert!(connect(&a, link(50.0, 50.0, 4)).is_ok());
+    assert_eq!(Scheduler.admit(&a, &Change::Initiate(Some(link(50.0, 50.0, 4)))), Err(SchedKind::Excluded(Exclusion::NoInitiateWhileScanning)));
+    let initiating = Activities { initiating: Some(link(50.0, 50.0, 4)), ..Activities::IDLE };
+    assert_eq!(Scheduler.admit(&initiating, &Change::Scan(Some(scan(32)))), Err(SchedKind::Excluded(Exclusion::NoScanWhileInitiating)));
+    assert!(Scheduler.admit(&initiating, &Change::Scan(None)).is_ok());
 }
 
 #[test]
 fn a_first_link_fits_advertising_beside_a_scan() {
-    let a = Activities { advertising: Some(adv(792)), scanning: Some(scan(56)), ..Activities::IDLE };
+    let a = Activities { advertising: Some(adv(792)), ..Activities::IDLE };
     let a = connect(&a, link(30.0, 50.0, 4)).unwrap();
     assert_eq!(interval_ms(a.central[0].unwrap()), 50.0);
+    let a = a.walk(&Scheduler, &[Change::Scan(Some(scan(56)))]).unwrap();
     assert!(Scheduler.admit(&a, &Change::Advertise(Some(adv(792)))).is_ok());
 }
 

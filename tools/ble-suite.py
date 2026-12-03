@@ -25,7 +25,11 @@ result.json is written, the interrupted scenario in it with its checks so far, a
 A strap (`--strap`) is `hr-sim.py` on a BlueZ adapter, or `bumble:TRANSPORT` for `hr-sim-bumble.py` with
 `--strap-flags`; the suite starts it for a scenario that needs one and stops it after, its lines in strap.log. BlueZ
 refuses a second link between the same two devices, so a scenario with both a strap and a phone needs them on two
-adapters (`--phone-adapter`).
+adapters (`--phone-adapter`). The strap scenarios choose it with `hr` and judge it from the `[ble] status` line;
+those that need it to misbehave give hr-sim-bumble.py their own flags:
+
+    tools/ble-suite.py --scenarios strap_live,strap_hang_up --strap bumble:usb:0B05:1BF6 --phone-adapter hci0
+    tools/ble-suite.py --air --scenarios strap_soak --strap bumble:usb:0B05:1BF6 --phone-adapter hci0    on battery
 
 With --btmon, result.json counts what the capture shows of the links with the watch, per adapter: hang-ups by
 reason, failed connection updates and encryption changes, and the L2CAP parameter requests and their answers. These
@@ -77,9 +81,12 @@ def load(tool):
 wrist_ble = load('wrist-ble')
 wrist_update = load('wrist-update')
 
-# The phone's, run by default; `scan` needs a strap (`--strap`).
+# The phone's, run by default; `scan` and the strap's need a strap (`--strap`), and all but `strap_live`,
+# `strap_power_flip`, `strap_beside_phone` and `strap_soak` one that misbehaves (`bumble:`).
 PHONE_SCENARIOS = ['console', 'reconnect', 'lateness', 'soak', 'update']
-SCENARIOS = PHONE_SCENARIOS + ['scan']
+STRAP_SCENARIOS = ['strap_live', 'strap_hang_up', 'strap_vanish', 'strap_late_service', 'strap_refused_updates', 'strap_power_flip',
+                   'strap_beside_phone']
+SCENARIOS = PHONE_SCENARIOS + ['scan'] + STRAP_SCENARIOS + ['strap_soak']
 FORBIDDEN = re.compile(r'^\s*ble\s+forget\b')
 OTHER_TOOLS = re.compile(r'(wrist-(ble|cmd|update|time|frame|crash|session)|ble-(suite|probe-host)|hr-sim(-bumble)?|gate)\.py')
 PYTHON = re.compile(r'(python|pypy)[\d.]*[dt]?', re.I)
@@ -585,6 +592,8 @@ class BleakPhone:
 # -- the strap --
 
 STRAP_LINE = re.compile(r'^-- (?:\d\d:\d\d:\d\d )?(.*)$')
+# hr-sim-bumble.py's default `--address`.
+BUMBLE_ADDRESS = 'C2:48:52:53:49:4D'
 STOPPED = re.compile(r'stopped after (\d+) notifications')
 
 
@@ -595,6 +604,21 @@ class Strap:
     def __init__(self, spec, flags=(), log=None):
         self.spec, self.flags, self.log = spec, list(flags), log
         self.lines, self.p, self.reader = [], None, None
+
+    @property
+    def bumble(self):
+        return self.spec.startswith('bumble:')
+
+    def address(self):
+        """The strap's address as `hr` takes it, or None: hr-sim-bumble.py's static random one, hr-sim.py's adapter's."""
+        if self.bumble:
+            flags = self.flags
+            given = flags[flags.index('--address') + 1] if '--address' in flags[:-1] else BUMBLE_ADDRESS
+            return f'{given.upper()} (random)'
+        p = subprocess.run(['busctl', '--system', 'get-property', 'org.bluez', f'/org/bluez/{self.spec}', 'org.bluez.Adapter1', 'Address'],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        m = re.search(r'"([0-9A-Fa-f:]{17})"', p.stdout)
+        return m[1].upper() if m else None
 
     def argv(self):
         if self.spec.startswith('bumble:'):
@@ -691,7 +715,8 @@ def counters(status):
                 prefix = name.rpartition(' ')[0]
             elif prefix and ' ' not in name:
                 name = f'{prefix} {name}'
-            if not re.search(r'events|bonded|interval|latency|address|core asked|core reasks|core refused', name):
+            if not re.search(r'events|bonded|interval|latency|address|core asked|core reasks|core refused|connections cancelled|not established',
+                             name):
                 found[name] = int(value)
     return found
 
@@ -1125,6 +1150,236 @@ async def scan(s, usb, phone, build, a):
         s.data['strap_notifications'] = await strap.stop()
 
 
+# -- the strap chosen (`hr`) --
+
+HR_STATE = re.compile(r'\[ble\] status .*\bpeers=hr:(\S+)')
+HR_BPM = re.compile(r'^(?:live|unstable)\((\d+)bpm,(\d+)\.(\d)s\)$')
+# A link of the watch's own as a central.
+STRAP_DOWN = re.compile(r'\[ble\] strap 0x[0-9A-F]{4} disconnected, reason (\w+)')
+
+
+async def hr_state(usb):
+    """The strap's part of the `[ble] status` line, `live(72bpm,0.4s)`, or None."""
+    line = await usb.ask('ble status', r'\[ble\] status ', 5)
+    m = HR_STATE.search(line or '')
+    return m[1] if m else None
+
+
+async def hr_until(usb, pattern, timeout, every=1.0):
+    """(the strap's state, when) once it matches `pattern`, polled every `every` s; (the last state, None) if it
+    never does within `timeout`."""
+    end, state = time.time() + timeout, None
+    while True:
+        state = await hr_state(usb)
+        if state and re.match(pattern, state):
+            return state, time.time()
+        if time.time() >= end:
+            return state, None
+        await asyncio.sleep(every)
+
+
+async def hr_samples(usb, seconds, every=2.0):
+    """The strap's state each `every` s for `seconds`, with when."""
+    out, end = [], time.time() + seconds
+    while time.time() < end:
+        out.append((time.time(), await hr_state(usb)))
+        await asyncio.sleep(every)
+    return out
+
+
+def live_through(s, samples, what):
+    """Check every sample live with a current reading, and the readings moving; the share of them live."""
+    states = [st for _, st in samples]
+    readings = [m for st in states if (m := HR_BPM.match(st or ''))]
+    live = sum(1 for st in states if (st or '').startswith('live('))
+    current = sum(1 for m in readings if int(m[2]) * 10 + int(m[3]) <= 30)
+    bpm = {int(m[1]) for m in readings}
+    s.check(samples and live == len(samples), f'{what}: live in each of {len(samples)} samples ({live} live; '
+            f'others {[st for st in states if not (st or "").startswith("live(")] or "none"})')
+    s.check(current == len(readings) and len(bpm) >= 2, f'{what}: each reading within 3 s, the rate moving ({sorted(bpm)})')
+    return live / len(samples) if samples else 0
+
+
+class Chosen:
+    """A strap the scenario runs and the watch chooses with `hr`, let go with `hr off` and stopped after."""
+
+    def __init__(self, s, usb, a, flags=()):
+        self.s, self.usb, self.a = s, usb, a
+        self.strap = Strap(a.strap, list(a.strap_flags) + list(flags), a.strap_log)
+        self.chosen = False
+
+    async def __aenter__(self):
+        return self
+
+    async def start(self):
+        if not self.s.check(await self.strap.start(), f'the strap advertises ({" ".join(self.strap.argv()[1:])}: {self.strap.last()})'):
+            return False
+        address = self.a.strap_address or self.strap.address()
+        if not self.s.check(address, f'the strap\'s address is known ({address})'):
+            return False
+        answer = await self.usb.ask(f'hr {address}', r'\[ble\] (hr|off|usage|not queued)', 5)
+        self.chosen = True
+        return self.s.check(answer and answer.startswith('[ble] hr'), f'`hr {address}` taken ({answer})')
+
+    async def live(self, timeout=40):
+        """Whether the strap is live within `timeout`; the seconds it took recorded."""
+        t0 = time.time()
+        state, at = await self.usb_until(r'live\(', timeout)
+        took = round(at - t0, 1) if at else None
+        self.s.data.setdefault('to_live_s', []).append(took)
+        return self.s.check(at, f'the strap is live within {timeout} s ({state}, {took} s)')
+
+    async def usb_until(self, pattern, timeout):
+        return await hr_until(self.usb, pattern, timeout)
+
+    async def __aexit__(self, *exc):
+        if self.chosen:
+            answer = await self.usb.ask('hr off', r'\[ble\] hr: none chosen|\[ble\] off', 5)
+            gone, end = None, time.time() + 10
+            while answer and not gone and time.time() < end:
+                gone = await self.usb.ask('ble status', r'\[ble\] status .* peers=- ', 3)
+            self.s.check(answer and gone, f'`hr off` lets it go ({answer}; {gone})')
+        self.s.data['strap_notifications'] = await self.strap.stop()
+        self.s.data['strap_said'] = [w for _, w in self.strap.said(r'link down|refusing|interval|hanging up|resetting|added|'
+                                                                     r'subscribed|connected to')][-40:]
+        return False
+
+
+def strap_needs_bumble(s, a):
+    return s.check(a.strap.startswith('bumble:'), f'a strap that misbehaves on request (--strap bumble:..., not {a.strap})')
+
+
+async def strap_live(s, usb, phone, build, a):
+    async with Chosen(s, usb, a) as c:
+        if not (await c.start() and await c.live()):
+            return
+        s.data['live_share'] = live_through(s, await hr_samples(usb, a.strap_seconds), f'{a.strap_seconds} s')
+        s.check(await radio_back(usb, 3), 'the watch advertises beside it')
+
+
+async def strap_hang_up(s, usb, phone, build, a):
+    if not strap_needs_bumble(s, a):
+        return
+    async with Chosen(s, usb, a, ['--hang-up-after', str(a.strap_hold)]) as c:
+        if not (await c.start() and await c.live()):
+            return
+        mark = usb.mark()
+        await asyncio.sleep(a.strap_seconds * 3)
+        hung = c.strap.said(r'^hanging up')
+        again = c.strap.said(r'^the central subscribed')
+        downs = [m[1] for _, l in usb.since(mark) if (m := STRAP_DOWN.search(l))]
+        s.data.update(hang_ups=len(hung), subscribed=len(again), watch_saw=downs)
+        s.check(len(hung) >= 3 and len(again) >= len(hung), f'the watch came back after each hang-up ({len(hung)} hang-ups, '
+                f'{len(again)} subscriptions; the watch saw reasons {downs})')
+        state, at = await c.usb_until(r'(live|unstable)\(', a.strap_hold + 15)
+        s.check(at, f'it is delivering at the end, not stopped ({state})')
+
+
+async def strap_vanish(s, usb, phone, build, a):
+    if not strap_needs_bumble(s, a):
+        return
+    async with Chosen(s, usb, a, ['--vanish-after', str(a.strap_hold)]) as c:
+        if not (await c.start() and await c.live()):
+            return
+        mark = usb.mark()
+        _, line = await usb.wait(STRAP_DOWN.pattern, mark, a.strap_hold + 20)
+        s.data['watch_saw'] = line
+        s.check(line, f'the watch saw the link end ({line})')
+        state, at = await c.usb_until(r'(reconnecting|finding)\(', 10)
+        s.check(at, f'the watch looks for it again ({state})')
+        await c.strap.stop()
+        c.strap = Strap(a.strap, a.strap_flags, a.strap_log)
+        if s.check(await c.strap.start(), f'the strap back ({c.strap.last()})'):
+            await c.live(90)
+
+
+async def strap_late_service(s, usb, phone, build, a):
+    if not strap_needs_bumble(s, a):
+        return
+    async with Chosen(s, usb, a, ['--late-service', str(a.strap_hold)]) as c:
+        if not await c.start():
+            return
+        state, at = await c.usb_until(r'rechecking', 30)
+        s.check(at, f'the watch finds no service at first, and looks again ({state})')
+        if await c.live(a.strap_hold + 60):
+            s.check(c.strap.said(r'^Heart Rate Service added'), 'it went live once the service was there')
+
+
+async def strap_refused_updates(s, usb, phone, build, a):
+    if not strap_needs_bumble(s, a):
+        return
+    async with Chosen(s, usb, a, ['--refuse-updates']) as c:
+        if not (await c.start() and await c.live()):
+            return
+        mark = usb.mark()
+        s.data['live_share'] = live_through(s, await hr_samples(usb, a.strap_seconds), f'{a.strap_seconds} s after the update')
+        refused = c.strap.said(r'^refusing')
+        intervals = [w for _, w in c.strap.said(r'^interval ')]
+        held = [l for _, l in usb.since(mark) if 'refused an update' in l] + [l for _, l in usb.lines if 'refused an update' in l]
+        s.data.update(strap_refused=len(refused), strap_intervals=intervals, watch_saw=sorted(set(held)))
+        print(f'  the strap refused {len(refused)} requests; its intervals {intervals}; the watch: {sorted(set(held)) or "nothing"}',
+              flush=True)
+        s.check(not refused or held, 'a refusal the strap made reached the watch')
+
+
+async def strap_power_flip(s, usb, phone, build, a):
+    async with Chosen(s, usb, a) as c:
+        if not (await c.start() and await c.live()):
+            return
+        await asyncio.sleep(5)
+        before = len(c.strap.said(r'^interval '))
+        samples = []
+        try:
+            for timing in ['battery', 'cable', 'battery', 'cable']:
+                s.check(await usb.ask(f'ble profile {timing}', r'\[ble\] timing', 5), f'`ble profile {timing}`')
+                samples += await hr_samples(usb, a.strap_seconds / 4)
+                s.check(await radio_back(usb, 3), f'the watch advertises on {timing} timing')
+        finally:
+            await usb.ask(f'ble profile {a.profile or "auto"}', r'\[ble\] timing', 5)
+        s.data['live_share'] = live_through(s, samples, 'through four power flips')
+        moved = c.strap.said(r'^interval ')[before:]
+        s.check(not moved, f'its link was not re-timed for the power source ({[w for _, w in moved] or "none"})')
+
+
+async def strap_beside_phone(s, usb, phone, build, a):
+    async with Chosen(s, usb, a) as c:
+        if not (await c.start() and await c.live()):
+            return
+        samples = []
+        for i in range(1, a.sessions + 1):
+            mark = usb.mark()
+            link = await phone.connect()
+            if not s.check(link, f'session {i}: the phone attached'):
+                continue
+            s.check(await link.command('ping', r'\bpong\b'), f'session {i}: ping answered')
+            line = await link.command('ble status', r'\[ble\] status ')
+            s.check(line and 'phone=connected peers=hr:live(' in line, f'session {i}: the phone connected, the strap live ({line})')
+            s.check(await traffic(link, a.hold, usb), f'session {i}: console traffic answered for {a.hold} s')
+            await link.close()
+            s.check(await hang_up(usb, mark) == '13', f'session {i}: a clean hang-up')
+            samples += await hr_samples(usb, 6)
+        s.data['live_share'] = live_through(s, samples, 'between the phone\'s sessions')
+
+
+async def strap_soak(s, usb, phone, build, a):
+    """The strap live for --strap-soak-minutes, its state read every minute; over the air (--air), on battery."""
+    async with Chosen(s, usb, a) as c:
+        if not (await c.start() and await c.live(90 if isinstance(usb, Air) else 40)):
+            return
+        samples, end = [], time.time() + a.strap_soak_minutes * 60
+        while time.time() < end:
+            samples.append((time.time(), await hr_state(usb)))
+            if isinstance(usb, Air):
+                await usb.detach()
+            await asyncio.sleep(max(0, min(60, end - time.time())))
+        states = [st for _, st in samples]
+        live = [st for st in states if re.match(r'(live|unstable)\(', st or '')]
+        stopped = [st for st in states if (st or '').startswith(('stopped', 'incompatible'))]
+        s.data.update(samples=len(samples), live=len(live), others=[st for st in states if st not in live])
+        s.check(samples and len(live) * 10 >= len(samples) * 9 and not stopped,
+                f'delivering in {len(live)} of {len(samples)} minutes, never stopped ({s.data["others"] or "no other state"})')
+
+
 # -- pre-flight and install --
 
 async def install(usb, a, image, out):
@@ -1421,6 +1676,21 @@ CRITERIA = {
               'radio back on',
     'scan': 'a strap simulated on {a.strap} advertising: `ble scan {a.scan_seconds}` hears HR-SIM with 0x180D, '
             'the scan ends, and the watch advertises again',
+    'strap_live': '`hr <the strap on {a.strap}>`: live within 40 s, then every 2 s for {a.strap_seconds} s live with a reading '
+                  'under 3 s old and the rate moving, the watch advertising beside it; `hr off` lets it go',
+    'strap_hang_up': 'a strap that hangs up {a.strap_hold} s after each subscription: the watch subscribes again after each '
+                     'of at least 3 hang-ups, and is delivering at the end',
+    'strap_vanish': 'a strap whose controller resets {a.strap_hold} s after the subscription: the watch sees the link end and '
+                    'looks again; the strap back, it is live within 90 s',
+    'strap_late_service': 'a strap that serves no Heart Rate Service until {a.strap_hold} s after connecting: the watch '
+                          'rechecks, then goes live once it is there',
+    'strap_refused_updates': 'a strap that refuses parameter requests: live, and still live every 2 s for {a.strap_seconds} s '
+                             'after the watch\'s re-time; a refusal it made reached the watch',
+    'strap_power_flip': 'a live strap through `ble profile` battery, cable, battery, cable: live throughout, its link never '
+                        're-timed for it, the watch advertising on each',
+    'strap_beside_phone': '{a.sessions} phone sessions of {a.hold} s traffic beside a live strap: each answered, the status '
+                          'line connected and live, clean hang-ups, the strap live between them',
+    'strap_soak': 'a live strap for {a.strap_soak_minutes} min, read each minute: delivering in 90% of them, never stopped',
 }
 NO_ALARM = '; and no `[ble] alarm:` from the watch while it ran'
 CRITERIA = {k: v + NO_ALARM for k, v in CRITERIA.items()}
@@ -1452,6 +1722,11 @@ def main():
                     help='where the strap runs: a BlueZ adapter for hr-sim.py, or `bumble:TRANSPORT` for hr-sim-bumble.py')
     ap.add_argument('--strap-flags', default='', help='hr-sim-bumble.py\'s misbehaviour, as one string ("--att-delay 3")')
     ap.add_argument('--scan-seconds', type=int, default=5, choices=range(1, 11), metavar='1..10')
+    ap.add_argument('--strap-address', help='the address `hr` chooses, as `ble scan` prints it; by default the strap\'s own')
+    ap.add_argument('--strap-seconds', type=float, default=30, help='seconds a strap scenario watches it live')
+    ap.add_argument('--strap-hold', type=float, default=15,
+                    help='seconds before a misbehaving strap hangs up, vanishes, or adds its service')
+    ap.add_argument('--strap-soak-minutes', type=float, default=30)
     ap.add_argument('--out', type=Path)
     a = ap.parse_args()
     a.scenarios = [s.strip() for s in a.scenarios.split(',') if s.strip()]

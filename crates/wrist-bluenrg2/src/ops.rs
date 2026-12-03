@@ -242,6 +242,12 @@ impl Ops {
         Some(RadioEvent::Done(id, r))
     }
 
+    /// Whether a connection the chip took is still under way.
+    #[must_use]
+    pub fn connecting(&self) -> bool {
+        self.pending.iter().flatten().any(|p| p.kind == OpKind::Connect)
+    }
+
     /// The earliest deadline of those waiting.
     #[must_use]
     pub fn due(&self) -> Option<u64> {

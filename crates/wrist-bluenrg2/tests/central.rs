@@ -333,3 +333,39 @@ fn a_connection_complete_that_failed_ends_the_attempt_and_is_no_event() {
     assert_eq!(t.aside().connect_ended, Some(0x3E));
     assert_eq!(t.role(strap()), Some(wrist_ble::LeConnRole::Central), "the links up stay up");
 }
+
+// --- Scans, and the one answer to whose a link is (C2-1) ---
+
+#[test]
+fn a_scan_is_a_general_discovery_ended_by_its_procedure() {
+    let t = Translator::new(INFO);
+    let p = wrist_ble::ScanParams { interval: Duration::from_u16(160), window: Duration::from_u16(96), active: true, duration: wrist_ble::Millis::secs(5) };
+    let start = central(&Op::Scan(Some(p)), &t).unwrap();
+    assert_eq!((start.opcode, start.params()), (0xFC97, &[160, 0, 96, 0, 0x01, 0x01][..]));
+    let stop = central(&Op::Scan(None), &t).unwrap();
+    assert_eq!((stop.opcode, stop.params()), (0xFC9D, &[0x02][..]));
+    let mut t = Translator::new(INFO);
+    // GAP_PROC_COMPLETE for the general discovery, then for a direct connection.
+    assert_eq!(t.event(&vendor_event(0x0407, &[0x02, 0x00, 0x00])), Some(RadioEvent::ScanDone));
+    assert_eq!(t.event(&vendor_event(0x0407, &[0x40, 0x00, 0x00])), None);
+}
+
+#[test]
+fn a_link_is_held_as_its_role_until_the_next_one_goes_and_a_resync_names_them() {
+    let mut t = linked();
+    t.event(&hci(0x05, &[0x00, 0x02, 0x08, 0x13]));
+    assert_eq!(t.role(strap()), None);
+    assert_eq!(t.held_as(strap()), Some(wrist_ble::LeConnRole::Central), "the strap's end is a strap's");
+    t.event(&hci(0x05, &[0x00, 0x01, 0x08, 0x13]));
+    assert_eq!((t.held_as(strap()), t.held_as(phone())), (None, Some(wrist_ble::LeConnRole::Peripheral)));
+    t.event(&connection(phone(), 0));
+    assert_eq!(t.held_as(phone()), Some(wrist_ble::LeConnRole::Central), "a handle given again is the new link's");
+    // A resync, after the links' events were lost, names each in the role it gives.
+    let status = |link, role| Some(wrist_ble::LinkStatus { link, role, peer: PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) }, encrypted: None });
+    let mut links = [None; wrist_ble::MAX_LINKS];
+    (links[0], links[3]) = (status(strap(), wrist_ble::LeConnRole::Central), status(ConnHandle::new(0x0805), wrist_ble::LeConnRole::Peripheral));
+    t.resynced(&links);
+    assert_eq!(t.held_as(strap()), Some(wrist_ble::LeConnRole::Central));
+    assert_eq!(t.held_as(ConnHandle::new(0x0805)), Some(wrist_ble::LeConnRole::Peripheral));
+    assert_eq!(t.held_as(phone()), None, "gone with the lost events");
+}

@@ -67,6 +67,7 @@ pub struct GattLimits {
 pub enum Exclusion {
     NoAdvertiseWhileInitiating,
     NoScanWhileInitiating,
+    NoInitiateWhileScanning,
     NoInitiateWhileInitiating,
 }
 

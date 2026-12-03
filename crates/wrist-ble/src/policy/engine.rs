@@ -3,7 +3,7 @@
 use crate::{
     Activities, Admitted, Capabilities, Cccd, CentralSlot, Change, CharRef, ChipInfo, ConnHandle, ConnParams, DisconnectReason, DiscoverWhat, Failure,
     FailureKind, Fault, Instant, LeConnRole, LinkParams, Micros, Millis, Op, OpId, OpKind, Outcome, PairingStep, PeerAddr, RadioEvent, ResetCause,
-    Schedule, ServiceRef, Snapshot, Status,
+    ScanParams, Schedule, ServiceRef, Snapshot, Status,
 };
 
 use crate::policy::chip::{self, Chip, StartId};
@@ -201,6 +201,17 @@ pub struct Core<'a> {
     /// The phone accepted an ask of its link, whose new parameters have yet to come: central
     /// starts wait until then.
     phone_update_until: Option<Instant>,
+    scan: ScanRun,
+}
+
+/// How far the scan the goals want has run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ScanRun {
+    /// When the chip took it.
+    since: Option<Instant>,
+    over: bool,
+    /// A scan this core stopped, whose end the chip may still report.
+    stop_owed: bool,
 }
 
 /// The characteristics of one profile set up on a link, at most.
@@ -296,6 +307,7 @@ impl core::fmt::Debug for Core<'_> {
             .field("gatt", &self.gatt)
             .field("connects", &self.connects)
             .field("phone_update_until", &self.phone_update_until)
+            .field("scan", &self.scan)
             .finish_non_exhaustive()
     }
 }
@@ -313,7 +325,13 @@ impl<'a> Core<'a> {
             menu,
             refused: Refused::EMPTY,
             last_refused: None,
-            target: Target { activities: Activities::IDLE, path: Path::EMPTY, phone: Verdict::NotWanted, peripherals: [Verdict::NotWanted; MAX_PERIPHERALS] },
+            target: Target {
+                activities: Activities::IDLE,
+                path: Path::EMPTY,
+                phone: Verdict::NotWanted,
+                peripherals: [Verdict::NotWanted; MAX_PERIPHERALS],
+                scan: Verdict::NotWanted,
+            },
             asked: None,
             pending: None,
             passed: [None; QUEUE],
@@ -342,6 +360,7 @@ impl<'a> Core<'a> {
             gatt: [Gatt::default(); MAX_PERIPHERALS],
             connects: [Pace::FULL; MAX_PERIPHERALS],
             phone_update_until: None,
+            scan: ScanRun::default(),
         }
     }
 
@@ -354,11 +373,6 @@ impl<'a> Core<'a> {
     #[must_use]
     pub fn goals(&self) -> &Goals {
         &self.goals
-    }
-
-    /// The chip's refusals let go, as a scan the core does not run ends: one may have been the scan's.
-    pub fn forget_refusals(&mut self) {
-        self.refused.clear();
     }
 
     /// The operation in flight that holds the radio.
@@ -487,6 +501,9 @@ impl<'a> Core<'a> {
         if was.power != g.power || was.transfer != g.transfer || was.phone != g.phone || was.radio_on != g.radio_on {
             self.settled_since = now;
         }
+        if was.scan != g.scan {
+            self.scan = ScanRun { stop_owed: self.scan.stop_owed, ..ScanRun::default() };
+        }
         if g.radio_on && !was.radio_on {
             self.chip(now, chip::Event::RadioOn, out);
         } else if !g.radio_on && was.radio_on {
@@ -539,6 +556,7 @@ impl<'a> Core<'a> {
             }
         }
         self.state.radio = Activities::IDLE;
+        self.scan = ScanRun { over: self.scan.since.is_some(), ..ScanRun::default() };
         self.state.centrals = Centrals::NONE;
         self.gatt = [Gatt::default(); MAX_PERIPHERALS];
         self.snapshot_retry = None;
@@ -672,7 +690,13 @@ impl<'a> Core<'a> {
                     }
                 }
             }
-            RadioEvent::ScanDone => self.state.radio.scanning = None,
+            // The end of a scan this core stopped is nothing more.
+            RadioEvent::ScanDone => {
+                if !core::mem::take(&mut self.scan.stop_owed) {
+                    self.state.radio.scanning = None;
+                    self.scan.over |= self.scan.since.is_some();
+                }
+            }
             // A starting chip's first event is its ready one, so it cannot have come up configured.
             RadioEvent::EventsLost if matches!(self.state.chip.state, Chip::Starting { .. }) => self.chip(now, chip::Event::StartFailed, out),
             RadioEvent::EventsLost => self.snapshot = true,
@@ -816,6 +840,13 @@ impl<'a> Core<'a> {
                 if !self.asked_link_went && !matches!(f.kind, FailureKind::Busy | FailureKind::NotTaken) {
                     self.procedure_done(now, &op, Err(f));
                 }
+                // A stop refused finds the scan already over.
+                if op == Op::Scan(None) {
+                    self.scan.stop_owed = false;
+                    self.state.radio.scanning = None;
+                    self.scan.over |= self.scan.since.is_some();
+                    return;
+                }
                 // The chip refuses a stop with nothing advertising (HARDWARE.md): there was none.
                 if (self.advertising_unknown || (self.asked_unknown && self.state.radio.advertising.is_none())) && op == Op::Advertise(None) && f.kind == FailureKind::ModeExclusion {
                     self.advertising_unknown = false;
@@ -945,6 +976,8 @@ impl<'a> Core<'a> {
         self.advertising_unknown = s.advertising && self.state.radio.advertising.is_none();
         if !s.scanning {
             self.state.radio.scanning = None;
+            self.scan.over |= self.scan.since.is_some();
+            self.scan.stop_owed = false;
         }
         // A central link the core never heard of came up among the lost events: the initiation's,
         // unless the chip is initiating still.
@@ -961,6 +994,9 @@ impl<'a> Core<'a> {
             }
             if let Some(i) = self.state.peers.iter().position(|p| p.is_some_and(|p| p.want.peer == l.peer)) {
                 self.peer_step(now, i, peripheral::Event::LinkUp(l.link));
+                if l.encrypted == Some(true) {
+                    self.peer_step(now, i, peripheral::Event::Secured(true));
+                }
             }
         }
         // Central links the chip no longer has went with the lost events.
@@ -1040,7 +1076,16 @@ impl<'a> Core<'a> {
             _ => false,
         };
         self.state.centrals.paced = self.connects.map(|c| !c.ready(now));
-        let input = PlanInput { goals: &self.goals, state: &self.state, caps: self.caps, schedule: self.schedule, menu: self.menu, refused: &self.refused, now };
+        let input = PlanInput {
+            goals: &self.goals,
+            state: &self.state,
+            caps: self.caps,
+            schedule: self.schedule,
+            menu: self.menu,
+            refused: &self.refused,
+            now,
+            scan: self.scan_wanted(now),
+        };
         self.target = TransitionPlanner.plan(&input);
         self.state.phone_verdict = self.target.phone;
         self.state.plan = match self.target.phone {
@@ -1206,8 +1251,8 @@ impl<'a> Core<'a> {
             Change::Initiate(None) => Some(Op::CancelConnect),
             Change::Retime { slot, params } => Some(Op::UpdateParams(self.state.centrals.in_slot(slot)?.link, params)),
             Change::Close { slot } => Some(Op::Disconnect(self.state.centrals.in_slot(slot)?.link, DisconnectReason::RemoteUserTerminatedConn)),
-            // The planner keeps a scan as it runs.
-            Change::Scan(_) | Change::Connected | Change::PeripheralUp | Change::PeripheralDown => None,
+            Change::Scan(p) => Some(Op::Scan(p)),
+            Change::Connected | Change::PeripheralUp | Change::PeripheralDown => None,
         }
     }
 
@@ -1256,8 +1301,22 @@ impl<'a> Core<'a> {
                     self.gatt[i].secure_asked = true;
                 }
             }
+            Op::Scan(p) => {
+                self.apply(Change::Scan(p));
+                match p {
+                    Some(_) => self.scan.since = Some(now),
+                    None => self.scan.stop_owed = true,
+                }
+            }
             _ => {}
         }
+    }
+
+    /// The scan the goals want run now: until it has run its time or the chip has ended it.
+    fn scan_wanted(&self, now: Instant) -> Option<ScanParams> {
+        let g = self.goals.scan?;
+        let over = self.scan.over || self.scan.since.is_some_and(|t| now >= t + g.duration);
+        (!over).then_some(ScanParams { interval: g.interval, window: g.window, active: true, duration: g.duration })
     }
 
     /// `change` made to the record of what runs, as the model admits it.
@@ -1484,14 +1543,16 @@ impl<'a> Core<'a> {
         let reask = self.reask_at().filter(|&t| t > now);
         let busy = self.phone_busy_until.filter(|&t| t > now);
         let seeking = |p: &Peer| matches!(p.machine.stage, Stage::Seeking { .. } | Stage::Stopped(StopReason::RadioBusy(_)));
+        let scan_waits = self.state.radio.scanning.is_none() && self.scan_wanted(now).is_some();
         let settle = match self.state.phone {
-            Phone::Up(_) if self.state.peers.iter().flatten().any(seeking) => {
+            Phone::Up(_) if scan_waits || self.state.peers.iter().flatten().any(seeking) => {
                 [self.state.phone.settled_at(), self.phone_update_until].into_iter().flatten().filter(|&t| t > now).min()
             }
             _ => None,
         };
         let paced = self.state.peers.iter().zip(&self.connects).filter(|(p, _)| p.is_some_and(|p| seeking(&p))).filter_map(|(_, c)| c.next(now));
-        let marks = [self.state.chip.deadline(self.caps), self.state.phone.deadline(), pending, self.phone_mark(now), reask, busy, self.snapshot_retry, settle];
+        let scan_end = self.scan.since.zip(self.goals.scan).map(|(t, g)| t + g.duration).filter(|&t| t > now && !self.scan.over);
+        let marks = [self.state.chip.deadline(self.caps), self.state.phone.deadline(), pending, self.phone_mark(now), reask, busy, self.snapshot_retry, settle, scan_end];
         marks.into_iter().flatten().chain(peers).chain(backoff).chain(paced).min()
     }
 

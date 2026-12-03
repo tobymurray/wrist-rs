@@ -1,18 +1,18 @@
-//! The watch as a central, scanning: `ble scan` lists advertisers for a few seconds.
+//! `ble scan`: a scan the core runs as its goal, each advertiser heard listed.
 
-use core::sync::atomic::Ordering;
-
-use embassy_time::{Duration, Instant};
-use bluenrg2::opcode::{ACI_GAP_START_GENERAL_DISCOVERY_PROC, ACI_GAP_TERMINATE_GAP_PROC};
-use bluenrg2::{filter_duplicates, gap_proc, AddrKind, Address, BleStatus, LeAdvEventKind, Uuid};
+use bluenrg2::{gap_proc, Address, BleStatus, LeAdvEventKind, Uuid};
+use wrist_ble::policy::goals::{Goals, ScanGoal};
+use wrist_ble::policy::plan::Verdict;
+use wrist_ble::{Millis, ScanParams, Slots};
 use wrist_bluenrg2::wake::ble::{scan, Scan};
 
-use super::{power, write_address, Link, Request, STATE, STATE_ADVERTISING};
+use super::{now_ms, power, trace, write_address, Link, Request};
 use crate::uart::Uart;
 
 const SCAN_DEFAULT_S: u8 = 10;
-/// The chip ends a general discovery itself by then (HARDWARE.md).
+/// The chip ends a general discovery itself soon after (HARDWARE.md).
 const SCAN_MAX_S: u8 = 10;
+
 /// Lines one scan prints; past this, advertisers are only counted.
 const SCAN_LINES: u32 = 48;
 /// Advertisers one scan tells apart; past this, repeats may print again.
@@ -91,8 +91,8 @@ fn write_name(uart: Uart, name: &[u8]) {
 pub(super) struct Scanner {
     /// The chip took the central role at GAP init.
     available: bool,
-    /// A scan runs until this instant; lines printed and reports heard.
-    scan: Option<(Instant, u32, u32)>,
+    /// A scan runs: lines printed and reports heard.
+    scan: Option<(u32, u32)>,
     /// The advertisers this scan has printed (address, a scan response), oldest replaced.
     seen: [Option<(Address, bool)>; SCAN_SEEN],
     seen_next: usize,
@@ -108,13 +108,9 @@ impl Scanner {
         self.available
     }
 
-    pub(super) fn until(&self) -> Option<Instant> {
-        self.scan.map(|(until, ..)| until)
-    }
-
     /// LE Advertising Report while a scan runs: one line per advertiser, up to [`SCAN_LINES`].
     pub(super) fn advertising(&mut self, data: &[u8], uart: Uart) {
-        let Some((_, printed, heard)) = self.scan.as_mut() else {
+        let Some((printed, heard)) = self.scan.as_mut() else {
             return;
         };
         for r in bluenrg2::reports(data) {
@@ -154,21 +150,23 @@ impl Scanner {
         }
     }
 
-    /// The chip ended the scan, unless the watch's own end at its time took it first.
-    pub(super) fn gap_proc_complete(&mut self, code: u8, status: BleStatus, uart: Uart) {
-        if code == gap_proc::GENERAL_DISCOVERY && self.scan.is_some() {
-            if status != BleStatus::SUCCESS {
-                uart.write_str("[ble] the chip ended the scan, status ");
-                uart.write_hex8(status.into_inner());
-                uart.write_line("");
-            }
-            ended(self.scan.take(), uart);
+    /// The chip ended a procedure: whether it was the scan.
+    pub(super) fn gap_proc_complete(&mut self, code: u8, status: BleStatus, uart: Uart) -> bool {
+        if code != gap_proc::GENERAL_DISCOVERY || self.scan.is_none() {
+            return false;
         }
+        if status != BleStatus::SUCCESS {
+            uart.write_str("[ble] the chip ended the scan, status ");
+            uart.write_hex8(status.into_inner());
+            uart.write_line("");
+        }
+        ended(self.scan.take(), uart);
+        true
     }
 }
 
-fn ended(scan: Option<(Instant, u32, u32)>, uart: Uart) {
-    if let Some((_, printed, heard)) = scan {
+fn ended(scan: Option<(u32, u32)>, uart: Uart) {
+    if let Some((printed, heard)) = scan {
         uart.write_str("[ble] scan done: ");
         uart.write_u32(heard);
         uart.write_str(" reports, ");
@@ -178,85 +176,73 @@ fn ended(scan: Option<(Instant, u32, u32)>, uart: Uart) {
 }
 
 impl Link<'_> {
-    /// A command that may be refused while advertising: then advertising stops for it, and
-    /// resumes when the scan is over.
-    async fn while_advertising(&mut self, opcode: u16, params: &[u8]) -> Result<u8, &'static str> {
-        let status = self.command(opcode, params).await?.status;
-        if status != BleStatus::COMMAND_DISALLOWED.into_inner() || STATE.load(Ordering::Relaxed) != STATE_ADVERTISING {
-            return Ok(status);
-        }
-        if self.pause_advertising().await {
-            self.uart.write_line("[ble] advertising paused: the chip will not do both");
-        }
-        Ok(self.command(opcode, params).await?.status)
-    }
-
-    /// `ble scan`: for `seconds`, at `duty` or the power source's.
-    pub(super) async fn scan_request(&mut self, seconds: u8, duty: Option<Scan>) {
+    /// `ble scan`: for `seconds`, at `duty` or the power source's, as the core's goal.
+    pub(super) fn scan_request(&mut self, seconds: u8, duty: Option<Scan>) {
         if !self.scanner.available {
             return self.uart.write_line("[ble] the central role is not available on this chip (see the start-up log)");
         }
-        if self.scanner.scan.is_some() {
+        if self.scanner.scan.is_some() || self.shadow.goals().scan.is_some() {
             return self.uart.write_line("[ble] a scan is already running");
         }
         self.scanner.seen = [None; SCAN_SEEN];
         self.scanner.seen_next = 0;
-        let s = duty.unwrap_or(scan(power()));
-        let mut p = [0u8; 6];
-        p[0..2].copy_from_slice(&s.interval.to_le_bytes());
-        p[2..4].copy_from_slice(&s.window.to_le_bytes());
-        p[4] = AddrKind::RANDOM.as_raw();
-        p[5] = filter_duplicates::ENABLED;
-        match self.while_advertising(ACI_GAP_START_GENERAL_DISCOVERY_PROC, &p).await {
-            Ok(0) => {
-                self.scanner.scan = Some((Instant::now() + Duration::from_secs(u64::from(seconds)), 0, 0));
+        let d = duty.unwrap_or(scan(power()));
+        let duration = Millis(u32::from(seconds) * 1_000);
+        self.set_scan(Some(ScanGoal { duration, interval: Slots::from_u16(d.interval), window: Slots::from_u16(d.window) }));
+    }
+
+    fn set_scan(&mut self, scan: Option<ScanGoal>) {
+        let goals = Goals { scan, ..self.shadow.goals() };
+        trace::goals(&goals);
+        self.shadow.set_goals(now_ms(), goals);
+    }
+
+    /// The scan wanted is over, or will not run: it is wanted no more.
+    pub(super) fn end_scan(&mut self) {
+        if self.shadow.goals().scan.is_some() {
+            self.set_scan(None);
+        }
+    }
+
+    /// The core's scan, or its stop at the scan's time, as the chip answered it.
+    pub(super) fn scan_issued(&mut self, p: Option<ScanParams>, status: Result<u8, &'static str>) {
+        match (p, status) {
+            (Some(p), Ok(0)) => {
+                self.scanner.scan = Some((0, 0));
+                let (interval, window) = (p.interval.as_u16(), p.window.as_u16());
                 self.uart.write_str("[ble] scanning for ");
-                self.uart.write_u32(u32::from(seconds));
+                self.uart.write_u32(p.duration.0 / 1_000);
                 self.uart.write_str(" s, listening ");
-                self.uart.write_u32(u32::from(s.window) * 100 / u32::from(s.interval));
+                self.uart.write_u32(u32::from(window) * 100 / u32::from(interval));
                 self.uart.write_str("% of the time (");
-                write_ms(self.uart, s.window);
+                write_ms(self.uart, window);
                 self.uart.write_str(" in every ");
-                write_ms(self.uart, s.interval);
+                write_ms(self.uart, interval);
                 self.uart.write_line(")");
             }
-            Ok(status) => {
+            (Some(_), Ok(status)) => {
                 self.uart.write_str("[ble] scan refused, status ");
                 self.uart.write_hex8(status);
                 self.uart.write_line("");
-                self.resume_advertising();
+                self.end_scan();
             }
-            Err(why) => {
+            (Some(_), Err(why)) => {
                 self.uart.write_str("[ble] scan: ");
                 self.uart.write_line(why);
-                self.resume_advertising();
+                self.end_scan();
+            }
+            (None, _) => {
+                ended(self.scanner.scan.take(), self.uart);
+                self.end_scan();
             }
         }
     }
 
-    /// Advertising stopped for a scan, by the core; whether it stopped.
-    async fn pause_advertising(&mut self) -> bool {
-        self.want_discoverable(false);
-        self.drive().await;
-        self.shadow.state().radio.advertising.is_none()
-    }
-
-    fn resume_advertising(&mut self) {
-        // The core's goal is the pause, lifted whatever ended the scan.
-        if !self.shadow.goals().phone.discoverable {
-            self.want_discoverable(true);
-        }
-    }
-
-    /// A scan past its time is ended, and advertising paused for it resumes.
-    pub(super) async fn scan_tick(&mut self) {
-        if self.scanner.scan.is_some_and(|(until, ..)| Instant::now() >= until) {
-            let scan = self.scanner.scan.take();
-            let _ = self.command(ACI_GAP_TERMINATE_GAP_PROC, &[gap_proc::GENERAL_DISCOVERY]).await;
-            ended(scan, self.uart);
-        }
-        if self.scanner.scan.is_none() {
-            self.resume_advertising();
+    /// A scan wanted that the plan cannot fit is given up.
+    pub(super) fn scan_busy(&mut self) {
+        if self.scanner.scan.is_none() && self.shadow.goals().scan.is_some() && matches!(self.shadow.target().scan, Verdict::Busy(_)) {
+            self.uart.write_line("[ble] scan not started: the radio is busy");
+            self.end_scan();
         }
     }
 }

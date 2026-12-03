@@ -2,8 +2,8 @@
 
 use bluenrg2::{gap_proc, BleStatus, BootReason, Event, PairingStatus, VendorEvent};
 use wrist_ble::{
-    AttRef, ChipInfo, ConnHandle, Failure, FailureKind, LeConnRole, LinkParams, Micros, PairingEvent, PairingStep, ParamRange, Payload, PeerAddr,
-    RadioEvent, ResetCause, Status, MAX_LINKS,
+    AttRef, ChipInfo, ConnHandle, Failure, FailureKind, LeConnRole, LinkParams, LinkStatus, Micros, PairingEvent, PairingStep, ParamRange, Payload,
+    PeerAddr, RadioEvent, ResetCause, Status, MAX_LINKS,
 };
 
 use crate::client::{self, Piece, MAX_PIECES};
@@ -37,13 +37,43 @@ pub struct Translator {
     centrals: [Option<ConnHandle>; MAX_LINKS],
     /// The last request of each peripheral, until it is answered or its link goes.
     requests: [Option<Request>; MAX_LINKS],
+    /// The link the last disconnection took down, and the role it was held in.
+    gone: Option<(ConnHandle, LeConnRole)>,
     aside: Aside,
 }
 
 impl Translator {
     #[must_use]
     pub const fn new(info: ChipInfo) -> Self {
-        Self { info: Some(info), phone: None, server: None, centrals: [None; MAX_LINKS], requests: [None; MAX_LINKS], aside: Aside { gatt: None, read: None, connect_ended: None } }
+        Self {
+            info: Some(info),
+            phone: None,
+            server: None,
+            centrals: [None; MAX_LINKS],
+            requests: [None; MAX_LINKS],
+            gone: None,
+            aside: Aside { gatt: None, read: None, connect_ended: None },
+        }
+    }
+
+    /// The role `link` is held in, or was until the last disconnection took it down: the one
+    /// answer to whether a link is the phone's.
+    #[must_use]
+    pub fn held_as(&self, link: ConnHandle) -> Option<LeConnRole> {
+        self.role(link).or_else(|| self.gone.filter(|&(l, _)| l == link).map(|(_, role)| role))
+    }
+
+    /// A snapshot found only `links`, in the roles it gives them.
+    pub fn resynced(&mut self, links: &[Option<LinkStatus>]) {
+        self.phone = links.iter().flatten().find(|l| l.role == LeConnRole::Peripheral).map(|l| l.link);
+        self.centrals = [None; MAX_LINKS];
+        for (slot, l) in self.centrals.iter_mut().zip(links.iter().flatten().filter(|l| l.role == LeConnRole::Central)) {
+            *slot = Some(l.link);
+        }
+        let held = |link: ConnHandle| links.iter().flatten().any(|l| l.link == link);
+        for r in &mut self.requests {
+            *r = r.filter(|r| held(r.link));
+        }
     }
 
     /// The role this device holds `link` in, of the links it has seen come up.
@@ -99,6 +129,7 @@ impl Translator {
             Event::CommandComplete { .. } | Event::CommandStatus { .. } | Event::LeAdvertisingReport { .. } => return None,
             Event::LeConnectionComplete { handle: link, role, peer, timing, .. } => {
                 self.forget(link);
+                self.gone = self.gone.filter(|&(l, _)| l != link);
                 if role == LeConnRole::Peripheral {
                     self.phone = Some(link);
                 } else if let Some(free) = self.centrals.iter_mut().find(|c| c.is_none()) {
@@ -119,6 +150,7 @@ impl Translator {
                 RadioEvent::Params { link: handle, result: Err(failure(FailureKind::PeerRejected, status.into_inner())) }
             }
             Event::DisconnectionComplete { handle: link, status: BleStatus::SUCCESS, reason, .. } => {
+                self.gone = self.role(link).map(|role| (link, role));
                 if self.phone == Some(link) {
                     self.phone = None;
                 }
@@ -154,6 +186,7 @@ impl Translator {
                 self.server = None;
                 self.centrals = [None; MAX_LINKS];
                 self.requests = [None; MAX_LINKS];
+                self.gone = None;
                 RadioEvent::ChipReset(match reason {
                     Some(BootReason::STARTED) => return Some(self.info.map_or(RadioEvent::ChipReset(ResetCause::PowerOn), RadioEvent::Ready)),
                     Some(BootReason::WATCHDOG) => ResetCause::Watchdog,
@@ -191,6 +224,7 @@ impl Translator {
             VendorEvent::Notification { handle, attr, value, .. } => {
                 RadioEvent::Notification { link: handle, att: AttRef(attr), data: Payload::new(value).unwrap_or(Payload::EMPTY) }
             }
+            VendorEvent::GapProcComplete { procedure: gap_proc::GENERAL_DISCOVERY, .. } => RadioEvent::ScanDone,
             VendorEvent::GapProcComplete { procedure, status, .. } => {
                 if procedure == gap_proc::DIRECT_CONNECTION {
                     self.aside.connect_ended = Some(status.into_inner());
