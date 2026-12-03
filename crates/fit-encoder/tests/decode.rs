@@ -10,27 +10,15 @@
 )]
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 
 use fit_encoder::{
     Altitude, Developer, Device, Exercise, ExerciseCategory, LapField, LapTrigger, Leg, Length,
-    Manufacturer, Options, Pool, RawField, Record, RecordField, SessionField, Set, Sink, Sport,
-    SubSport, SwimStroke, Timestamp, Writer,
+    Manufacturer, Options, Pool, RawField, Record, RecordField, SessionField, Set, Sport, SubSport,
+    SwimStroke, Timestamp, VecSink, Writer,
 };
 use fitparser::{FitDataRecord, Value};
 use proptest::prelude::*;
 use rustyfit::profile::{mesgdef, typedef};
-
-#[derive(Default)]
-struct VecSink(Vec<u8>);
-
-impl Sink for VecSink {
-    type Error = Infallible;
-    fn write(&mut self, bytes: &[u8]) -> Result<(), Infallible> {
-        self.0.extend_from_slice(bytes);
-        Ok(())
-    }
-}
 
 /// One call on the writer.
 #[derive(Clone, Copy, Debug)]
@@ -156,8 +144,10 @@ mod asynch {
     impl AsyncPatchSink for Mem {
         async fn patch(&mut self, back: u32, bytes: &[u8]) -> Result<(), ()> {
             yield_now().await;
-            let start = self.0.len() - back as usize;
-            self.0[start..start + bytes.len()].copy_from_slice(bytes);
+            let tail = self.0.len().checked_sub(back as usize).map(|s| &mut self.0[s..]);
+            if let Some(dst) = tail.and_then(|t| t.get_mut(..bytes.len())) {
+                dst.copy_from_slice(bytes);
+            }
             Ok(())
         }
     }
@@ -1712,7 +1702,7 @@ proptest! {
     fn any_beats_decode_as_given(
         chunks in prop::collection::vec((prop::collection::vec(200u16..2000, 0..12), any::<bool>()), 0..40),
     ) {
-        let mut file = fit_encoder::OnePass::new(Vec::new(), Options::new()).unwrap();
+        let mut file = fit_encoder::OnePass::new(VecSink::default(), Options::new()).unwrap();
         let mut w = file.writer();
         w.start(at(0), &creator()).unwrap();
         w.session(at(0), Sport::RUNNING, SubSport::GENERIC).unwrap();
@@ -1727,7 +1717,7 @@ proptest! {
             }
         }
         w.end(at(100)).unwrap();
-        let bytes = file.finish().unwrap();
+        let VecSink(bytes) = file.finish().unwrap();
         let mut got = Vec::new();
         for m in messages(&bytes, 78) {
             let h = mesgdef::Hrv::from(&m);

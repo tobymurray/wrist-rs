@@ -1,4 +1,4 @@
-use super::super::{OnePass, Options};
+use super::super::{OnePass, Options, VecSink};
 use super::*;
 use crate::developer::{InLap, InRecord, InSession, LapField, RecordField, SessionField};
 use crate::messages::Record;
@@ -22,14 +22,14 @@ fn started(w: &mut Writer<'_>) -> Result<Dev, Error> {
 
 /// Runs `f` on a started activity in one pass, returning the bytes it wrote and its result.
 fn after_start<R>(f: impl FnOnce(&mut Writer<'_>, Dev) -> R) -> (Vec<u8>, R) {
-    let mut one = OnePass::new(Vec::new(), Options::new()).unwrap();
+    let mut one = OnePass::new(VecSink::default(), Options::new()).unwrap();
     let mut w = one.writer();
     let dev = started(&mut w).unwrap();
     w.session(at(0), Sport::RUNNING, SubSport::GENERIC).unwrap();
-    let before = one.out.sink.len();
+    let before = one.out.sink.0.len();
     let r = f(&mut one.writer(), dev);
-    let sink = one.into_sink();
-    (sink[before..].to_vec(), r)
+    let VecSink(bytes) = one.into_sink();
+    (bytes[before..].to_vec(), r)
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn definitions_carry_developer_fields() {
 
 #[test]
 fn descriptions_follow_their_developer() {
-    let mut one = OnePass::new(Vec::new(), Options::new()).unwrap();
+    let mut one = OnePass::new(VecSink::default(), Options::new()).unwrap();
     let mut w = one.writer();
     w.start(at(0), &Device::new(Manufacturer::DEVELOPMENT, 1)).unwrap();
     let before = w.st.written;
@@ -70,8 +70,8 @@ fn descriptions_follow_their_developer() {
     let _: LapField<i8> =
         w.declare(&dev.field(2, "n").units("u").scale(10).offset(-1).native_field(7)).unwrap();
     let written = usize::try_from(w.st.written - before).unwrap();
-    let sink = one.into_sink();
-    let msgs = &sink[sink.len() - written..];
+    let VecSink(bytes) = one.into_sink();
+    let msgs = &bytes[bytes.len() - written..];
     #[rustfmt::skip]
     let id = [
         0x46, 0, 0, 207, 0, 4, 1, 16, 0x0D, 2, 2, 0x84, 3, 1, 0x02, 4, 4, 0x86,
@@ -91,7 +91,7 @@ fn descriptions_follow_their_developer() {
 
 #[test]
 fn declarations_need_an_activity() {
-    let mut one = OnePass::new(Vec::new(), Options::new()).unwrap();
+    let mut one = OnePass::new(VecSink::default(), Options::new()).unwrap();
     let mut w = one.writer();
     assert_eq!(w.developer(&Developer::new(APP)), Err(Error::OutOfOrder));
     let dev = started(&mut w).unwrap();
@@ -107,7 +107,7 @@ fn declarations_need_an_activity() {
 
 #[test]
 fn a_field_needs_a_session_to_be_set() {
-    let mut one = OnePass::new(Vec::new(), Options::new()).unwrap();
+    let mut one = OnePass::new(VecSink::default(), Options::new()).unwrap();
     let mut w = one.writer();
     let dev = started(&mut w).unwrap();
     let f: SessionField<u8> = w.declare(&dev.field(0, "f")).unwrap();
@@ -117,14 +117,14 @@ fn a_field_needs_a_session_to_be_set() {
 
 #[test]
 fn handles_from_another_file_are_refused() {
-    let mut one = OnePass::new(Vec::new(), Options::new()).unwrap();
+    let mut one = OnePass::new(VecSink::default(), Options::new()).unwrap();
     let mut a = one.writer();
     let dev_a = started(&mut a).unwrap();
     a.session(at(0), Sport::RUNNING, SubSport::GENERIC).unwrap();
     let fa: RecordField<u8> = a.declare(&dev_a.field(0, "same")).unwrap();
     let la: LapField<u8> = a.declare(&dev_a.field(1, "lap")).unwrap();
 
-    let mut other = OnePass::new(Vec::new(), Options::new()).unwrap();
+    let mut other = OnePass::new(VecSink::default(), Options::new()).unwrap();
     let mut b = other.writer();
     let dev_b = b
         .start(at(0), &Device::new(Manufacturer::DEVELOPMENT, 1))
@@ -146,7 +146,7 @@ fn handles_from_another_file_are_refused() {
     b.record_with(&Record::new(at(1)), &[fb.value(1)]).unwrap();
 
     // A file that declared the same, the same way, refuses it too.
-    let mut same = OnePass::new(Vec::new(), Options::new()).unwrap();
+    let mut same = OnePass::new(VecSink::default(), Options::new()).unwrap();
     let mut c = same.writer();
     let dev_c = started(&mut c).unwrap();
     assert_ne!(dev_c, dev_a);
@@ -170,7 +170,7 @@ fn handles_from_another_file_are_refused() {
 fn a_second_pass_must_use_its_own_handles() {
     // Declared again the same way, but the first pass's handle used.
     let kept: Cell<Option<RecordField<u8>>> = Cell::new(None);
-    let r = super::super::write(Vec::new(), Options::new(), |w| {
+    let r = super::super::write(VecSink::default(), Options::new(), |w| {
         let dev = started(w)?;
         w.session(at(0), Sport::RUNNING, SubSport::GENERIC)?;
         let f = w.declare(&dev.field(0, "f"))?;
@@ -368,7 +368,7 @@ fn raw_messages_the_encoder_writes_are_refused() {
 
 #[test]
 fn raw_messages_need_an_activity() {
-    let mut one = OnePass::new(Vec::new(), Options::new()).unwrap();
+    let mut one = OnePass::new(VecSink::default(), Options::new()).unwrap();
     let mut w = one.writer();
     let f = [RawField::number(1, 1u8)];
     assert_eq!(w.raw_message(26, &f), Err(Error::OutOfOrder));
@@ -381,7 +381,8 @@ fn raw_messages_need_an_activity() {
 
 #[test]
 fn a_raw_timestamp_keeps_time() {
-    let mut one = OnePass::new(Vec::new(), Options::new().compressed_timestamps(true)).unwrap();
+    let mut one =
+        OnePass::new(VecSink::default(), Options::new().compressed_timestamps(true)).unwrap();
     let mut w = one.writer();
     started(&mut w).unwrap();
     w.session(at(0), Sport::RUNNING, SubSport::GENERIC).unwrap();

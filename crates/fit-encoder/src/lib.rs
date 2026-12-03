@@ -31,14 +31,14 @@ pub use developer::{
     LapField, RecordField, Scalar, SessionField, Summary, DEVELOPERS_MAX, DEVELOPER_FIELDS_MAX,
     FIELD_NAME_MAX, SUMMARY_BYTES_MAX, UNITS_MAX,
 };
-#[cfg(feature = "alloc")]
-pub use encoder::to_vec;
 #[cfg(feature = "std")]
 pub use encoder::IoSink;
 pub use encoder::{
     size, write, Error, FinishError, FnSink, Full, OnePass, Options, PatchSink, Sink, SliceSink,
     WriteError, Writer,
 };
+#[cfg(feature = "alloc")]
+pub use encoder::{to_vec, VecSink};
 #[cfg(feature = "async")]
 pub use encoder::{
     write_async, AsyncOnePass, AsyncPatchSink, AsyncSink, AsyncWriter, ASYNC_WRITE_LEN,

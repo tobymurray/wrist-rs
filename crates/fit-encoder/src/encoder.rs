@@ -196,22 +196,43 @@ impl<W: std::io::Write + std::io::Seek> PatchSink for IoSink<W> {
     }
 }
 
+/// A [`PatchSink`] that appends to a `Vec<u8>`; for a whole file at once, [`to_vec`] is
+/// shorter.
+///
+/// ```
+/// use fit_encoder::*;
+///
+/// let t = Timestamp::FIRST_DATE;
+/// let mut file = OnePass::new(VecSink::default(), Options::new()).unwrap();
+/// let mut w = file.writer();
+/// w.start(t, &Device::new(Manufacturer::DEVELOPMENT, 1)).unwrap();
+/// w.session(t, Sport::RUNNING, SubSport::GENERIC).unwrap();
+/// w.record(&Record::new(t).heart_rate(60)).unwrap();
+/// w.end(t).unwrap();
+/// let VecSink(bytes) = file.finish().unwrap();
+/// assert_eq!(&bytes[8..12], b".FIT");
+/// ```
 #[cfg(feature = "alloc")]
-impl Sink for alloc::vec::Vec<u8> {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VecSink(pub alloc::vec::Vec<u8>);
+
+#[cfg(feature = "alloc")]
+impl Sink for VecSink {
     type Error = core::convert::Infallible;
 
     fn write(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
-        self.extend_from_slice(bytes);
+        self.0.extend_from_slice(bytes);
         Ok(())
     }
 }
 
 #[cfg(feature = "alloc")]
-impl PatchSink for alloc::vec::Vec<u8> {
+impl PatchSink for VecSink {
     fn patch(&mut self, back: u32, bytes: &[u8]) -> Result<(), Self::Error> {
-        let start = usize::try_from(back).ok().and_then(|b| self.len().checked_sub(b));
-        let end = start.and_then(|s| s.checked_add(bytes.len())).filter(|&e| e <= self.len());
-        if let Some(dst) = start.zip(end).and_then(|(s, e)| self.get_mut(s..e)) {
+        let len = self.0.len();
+        let start = usize::try_from(back).ok().and_then(|b| len.checked_sub(b));
+        let end = start.and_then(|s| s.checked_add(bytes.len())).filter(|&e| e <= len);
+        if let Some(dst) = start.zip(end).and_then(|(s, e)| self.0.get_mut(s..e)) {
             dst.copy_from_slice(bytes);
         }
         Ok(())
@@ -610,10 +631,10 @@ where
     E: From<Error>,
     F: FnOnce(&mut Writer<'_>) -> Result<(), E>,
 {
-    let Ok(mut file) = OnePass::new(alloc::vec::Vec::new(), options);
+    let Ok(mut file) = OnePass::new(VecSink::default(), options);
     source(&mut file.writer())?;
     match file.finish().map_err(FinishError::into_parts) {
-        Ok(bytes) => Ok(bytes),
+        Ok(VecSink(bytes)) => Ok(bytes),
         Err((WriteError::Source(e), _)) => Err(E::from(e)),
         Err((WriteError::Sink(never), _)) => match never {},
     }

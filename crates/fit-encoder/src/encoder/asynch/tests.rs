@@ -2,7 +2,7 @@ use super::*;
 use crate::developer::{InLap, InRecord, InSession};
 use crate::messages::{Altitude, Exercise};
 use crate::types::{ExerciseCategory, Manufacturer, Position, SwimStroke};
-use crate::{OnePass, PatchSink, Sink};
+use crate::{OnePass, PatchSink, Sink, VecSink};
 use embassy_futures::{block_on, yield_now};
 use std::collections::BTreeSet;
 use std::vec;
@@ -256,8 +256,10 @@ impl AsyncPatchSink for Mem {
     async fn patch(&mut self, back: u32, bytes: &[u8]) -> Result<(), usize> {
         yield_now().await;
         self.patches.push((back, bytes.to_vec()));
-        let start = self.bytes.len() - back as usize;
-        self.bytes[start..start + bytes.len()].copy_from_slice(bytes);
+        let tail = self.bytes.len().checked_sub(back as usize).map(|s| &mut self.bytes[s..]);
+        if let Some(dst) = tail.and_then(|t| t.get_mut(..bytes.len())) {
+            dst.copy_from_slice(bytes);
+        }
         Ok(())
     }
 }
@@ -267,7 +269,7 @@ fn options() -> Options {
 }
 
 fn sync_file(steps: &[Step]) -> Vec<u8> {
-    crate::write(Vec::new(), options(), |w| emit(w, steps)).unwrap()
+    crate::write(VecSink::default(), options(), |w| emit(w, steps)).unwrap().0
 }
 
 #[test]
@@ -500,14 +502,14 @@ fn borrowed_sinks() {
     assert_eq!(written.map(|_| ()), Err(WriteError::Sink(crate::Full)), "told the size");
     assert_eq!(sink.0.written().len(), 0);
 
-    let mut sink = Ready(Vec::new());
+    let mut sink = Ready(VecSink::default());
     let mut file = AsyncOnePass::new(&mut sink, options());
     block_on(emit_async(&mut file.writer(), &steps)).unwrap();
     block_on(file.finish()).unwrap();
-    assert_eq!(sink.0, sync);
-    let mut one = OnePass::new(Vec::new(), options()).unwrap();
+    assert_eq!(sink.0 .0, sync);
+    let mut one = OnePass::new(VecSink::default(), options()).unwrap();
     emit(&mut one.writer(), &steps).unwrap();
-    assert_eq!(one.finish().unwrap(), sync);
+    assert_eq!(one.finish().unwrap().0, sync);
 }
 
 #[test]
@@ -594,7 +596,7 @@ fn many_beat_intervals_go_a_few_at_a_time() {
         w.beat_intervals_1024ths(&in_1024ths)?;
         w.end(at(1))
     };
-    let sync = crate::write(Vec::new(), options(), source).unwrap();
+    let VecSink(sync) = crate::write(VecSink::default(), options(), source).unwrap();
     let mut mem = Mem::default();
     let mut file = AsyncOnePass::new(&mut mem, options());
     block_on(async {

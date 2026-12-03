@@ -3,7 +3,7 @@
 use fit_encoder::{
     write_async, AsyncOnePass, AsyncPatchSink, AsyncSink, AsyncWriter, Dev, Device, Error, Extra,
     FinishError, FnSink, Full, LapField, Manufacturer, OnePass, Options, PatchSink, Record,
-    RecordField, Sink, SliceSink, Timestamp,
+    RecordField, Sink, SliceSink, Timestamp, VecSink,
 };
 
 #[test]
@@ -14,8 +14,25 @@ fn a_glob_import_adds_no_methods_to_numbers() {
     assert!(1.5f64.le(&2.0));
 }
 
+/// `<T as NotASink<_>>::item` compiles only if `T` is neither sink: if it were, which `A` is
+/// meant would be ambiguous.
+trait NotASink<A> {
+    fn item() {}
+}
+impl<T: ?Sized> NotASink<()> for T {}
+impl<T: ?Sized + Sink> NotASink<u8> for T {}
+impl<T: ?Sized + AsyncSink> NotASink<u16> for T {}
+
+#[test]
+fn a_vec_gains_no_sink_methods() {
+    use std::io::Write;
+    <Vec<u8> as NotASink<_>>::item();
+    let mut v = Vec::new();
+    assert_eq!(v.write(b"FIT").unwrap(), 3);
+}
+
 /// A patch sink in memory, awaited.
-struct Mem(Vec<u8>);
+struct Mem(VecSink);
 
 #[allow(clippy::unused_async_trait_impl, reason = "a sync sink, awaited")]
 impl AsyncSink for Mem {
@@ -57,8 +74,8 @@ fn async_writes_are_send() {
         w.start(t, &Device::new(Manufacturer::DEVELOPMENT, 1)).await?;
         w.record(&Record::new(t).heart_rate(60)).await
     }
-    send(write_async(Mem(Vec::new()), Options::new(), async |w| log(w).await));
-    let mut file = AsyncOnePass::new(Mem(Vec::new()), Options::new());
+    send(write_async(Mem(VecSink::default()), Options::new(), async |w| log(w).await));
+    let mut file = AsyncOnePass::new(Mem(VecSink::default()), Options::new());
     send(async move {
         let _ = log(&mut file.writer()).await;
         file.finish().await.is_ok()

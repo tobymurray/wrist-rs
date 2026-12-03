@@ -35,13 +35,13 @@ use std::vec;
 use std::vec::Vec;
 
 #[derive(Default)]
-struct VecSink {
+struct Recorder {
     bytes: Vec<u8>,
     writes: Vec<usize>,
     begun: Option<u32>,
 }
 
-impl Sink for VecSink {
+impl Sink for Recorder {
     type Error = ();
 
     fn begin(&mut self, file_size: u32) -> Result<(), ()> {
@@ -76,7 +76,7 @@ fn file_id() -> FileId {
 /// The file a source writes, checked against its size.
 fn file(options: Options, mut f: impl FnMut(&mut Writer<'_>) -> Result<(), Error>) -> Vec<u8> {
     let size = size(options, &mut f).unwrap();
-    let out = write(VecSink::default(), options, f).unwrap();
+    let out = write(Recorder::default(), options, f).unwrap();
     assert_eq!(out.begun, Some(size));
     assert_eq!(out.bytes.len(), size as usize);
     assert_eq!(crc(&out.bytes), 0, "the file CRC covers header and messages");
@@ -347,7 +347,7 @@ type Change = fn(&mut Writer<'_>) -> Result<(), Error>;
 fn a_source_that_changes_is_caught() {
     // More on the second pass: refused before any of the extra message is written.
     let pass = Cell::new(0);
-    let r = write(VecSink::default(), Options::new(), |w| {
+    let r = write(Recorder::default(), Options::new(), |w| {
         pass.set(pass.get() + 1);
         w.raw_file_id(&file_id())?;
         if pass.get() == 2 {
@@ -361,7 +361,7 @@ fn a_source_that_changes_is_caught() {
     let changes: [Change; 2] = [|_| Ok(()), |w| w.raw_event(Event::timer_stop(T))];
     for change in changes {
         let pass = Cell::new(0);
-        let mut sink = VecSink::default();
+        let mut sink = Recorder::default();
         let r = write(&mut sink, Options::new(), |w| {
             pass.set(pass.get() + 1);
             w.raw_file_id(&file_id())?;
@@ -389,7 +389,7 @@ fn a_source_error_on_the_first_pass_writes_nothing() {
             Self::Fit(e)
         }
     }
-    let mut sink = VecSink::default();
+    let mut sink = Recorder::default();
     let r = write(&mut sink, Options::new(), |w| {
         w.raw_file_id(&file_id())?;
         Err(Mine::Flash)
@@ -471,7 +471,7 @@ fn sink_errors() {
 
 #[test]
 fn bytes_reach_the_sink_in_stages() {
-    let out = write(VecSink::default(), Options::new(), |w| {
+    let out = write(Recorder::default(), Options::new(), |w| {
         w.raw_device_info(&DeviceInfo::new(T).product_name("Watch"))?;
         w.raw_file_id(&file_id())
     })
@@ -494,7 +494,7 @@ fn too_large() {
 
 #[test]
 fn a_borrowed_sink_is_told_the_size() {
-    let mut sink = VecSink::default();
+    let mut sink = Recorder::default();
     write(&mut sink, Options::new(), |w| w.raw_file_id(&file_id())).unwrap();
     assert_eq!(sink.begun, Some(14 + 35 + 2));
     let mut fns = FnSink(|_: &[u8]| Ok::<_, ()>(()));
@@ -623,7 +623,7 @@ fn slice_sink_patches_only_what_it_wrote() {
 #[test]
 fn vec_and_io_sinks() {
     let source = tiny;
-    let two = super::write(Vec::new(), Options::new(), source).unwrap();
+    let VecSink(two) = super::write(VecSink::default(), Options::new(), source).unwrap();
     assert_eq!(crate::to_vec(Options::new(), source).unwrap(), two);
     assert_eq!(super::size(Options::new(), source).unwrap() as usize, two.len());
 
@@ -642,10 +642,11 @@ fn vec_and_io_sinks() {
     io.patch(4, &[1, 2]).unwrap();
     assert_eq!((io.0.get_ref().as_slice(), io.0.position()), (&[1, 2, 0, 0][..], 4));
 
-    let mut v = vec![1, 2, 3];
+    let mut v = VecSink(vec![1, 2, 3]);
     v.patch(2, &[9]).unwrap();
     v.patch(9, &[9]).unwrap();
-    assert_eq!(v, [1, 9, 3], "a patch out of range changes nothing");
+    v.patch(1, &[9, 9]).unwrap();
+    assert_eq!(v.0, [1, 9, 3], "a patch out of range changes nothing");
 }
 
 #[test]
