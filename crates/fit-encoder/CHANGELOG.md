@@ -32,7 +32,8 @@ All notable changes to this crate are documented here. The format is based on
 - Options for compressed timestamp headers, the UTC offset, automatic multisport and the
   profile version.
 - Sinks: `Sink` and `PatchSink`, with `SliceSink` and `FnSink`, and `size` for a file's
-  length; `alloc` adds `to_vec` and `Vec<u8>` as a sink, `std` adds `IoSink`.
+  length; `alloc` adds `to_vec` and `VecSink`, `std` adds `IoSink`. A `Vec<u8>` is not a
+  sink itself, so `Sink` adds no methods to it.
 - `Timestamp::from_system_time`, with `std`.
 - `async`: `AsyncSink`, `AsyncPatchSink`, `write_async` and `AsyncOnePass`, which write the
   same bytes and await the sink only between calls.

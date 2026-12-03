@@ -152,8 +152,8 @@ async fn log(sink: impl AsyncPatchSink, start: Timestamp, hr: &[u8]) -> Result<(
 }
 ```
 
-Without features it is `no_std` and allocates nothing. `alloc` adds `to_vec` and `Vec<u8>` as a
-sink; `std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, and
+Without features it is `no_std` and allocates nothing. `alloc` adds `to_vec` and `VecSink`;
+`std` adds `IoSink`, for any `std::io::Write` and, with `Seek`, one pass, and
 `Timestamp::from_system_time`. `async` adds the async sinks and drivers, and `embedded-io` and
 `embedded-io-async` add `EmbeddedIo`, which makes a sink of either crate's `Write` and, with
 `Seek`, a patch sink; its errors are `EmbeddedIoError`, the writer's or a patch past the end,
@@ -381,11 +381,14 @@ Each is below with the alternative and the reason, so you can tell whether yours
   a stage that must hold a whole call needs a bound that grows with every message added, and a
   synchronous call cannot await a sink partway through.
 - **Sinks are open; what the encoder lays out is closed.** The sink traits are for any writer
-  to implement. `DevType`, `Scalar`, `Kind` and `Summary` are the crate's alone, since the
-  encoder must know how each is laid out; what it needs of them is on traits other crates
-  cannot name, and none of it is a method, so neither `use fit_encoder::*` nor a `T: Scalar`
-  bound adds methods to the number types. Profile values such as `Sport` go the other
-  way: each takes any number with `new`, so a value the profile gains later can be written now.
+  to implement, but the crate implements them only on its own types. A `Vec<u8>` is written
+  through `VecSink`, or `to_vec`, so importing `Sink` gives no `Vec` a `write` that clashes
+  with `std::io::Write`'s, or stands in for it where that is not imported. `DevType`,
+  `Scalar`, `Kind` and `Summary` are the crate's alone, since the encoder must know how each
+  is laid out; what it needs of them is on traits other crates cannot name, and none of it is
+  a method, so neither `use fit_encoder::*` nor a `T: Scalar` bound adds methods to the number
+  types. Profile values such as `Sport` go the other way: each takes any number with `new`, so
+  a value the profile gains later can be written now.
   `LapTrigger` is the exception, closed because the encoder writes `session_end` itself.
 - **Refusals can grow; who failed cannot.** `Error` and `EmbeddedIoError` are
   `#[non_exhaustive]`, so a new refusal is not a breaking change. `WriteError` is the sink's
