@@ -988,3 +988,20 @@ fn an_attempt_a_scan_cancels_is_not_failed() {
     assert!(matches!(b.stage(), Stage::Seeking { .. }), "{:?}", b.stage());
     assert_eq!(b.core.state.peers[0].unwrap().machine.attempts, 1);
 }
+
+/// A stop refused for a reason other than there being no scan asks whether the chip scans.
+#[test]
+fn a_stop_refused_otherwise_asks_for_a_snapshot() {
+    let mut b = bare(Power::Cable);
+    b.scan(Some(SCAN));
+    b.want(&HEART_RATE);
+    b.now = Instant(5_000);
+    let out = b.core.step(b.now, Input::Tick);
+    assert_eq!(out.op, Some(Op::Scan(None)));
+    let out = b.core.step(b.now, Input::Submitted(Err(Failure { kind: FailureKind::Unknown, native: 0x41 })));
+    assert!(out.snapshot, "{out:?}");
+    b.snapshot(&[], false);
+    assert_eq!(b.core.state.radio.scanning, None);
+    b.run_to(20_000);
+    assert!(!b.when(|op| matches!(op, Op::Connect(..))).is_empty(), "{:?}", b.ops);
+}

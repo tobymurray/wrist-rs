@@ -231,10 +231,12 @@ impl Link<'_> {
                 self.uart.write_line(why);
                 self.end_scan();
             }
-            (None, _) => {
+            (None, Ok(0)) => {
                 ended(self.scanner.scan.take(), self.uart);
                 self.end_scan();
             }
+            // The core asks again, or finds the scan over.
+            (None, _) => {}
         }
     }
 

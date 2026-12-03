@@ -840,13 +840,15 @@ impl<'a> Core<'a> {
                 if !self.asked_link_went && !matches!(f.kind, FailureKind::Busy | FailureKind::NotTaken) {
                     self.procedure_done(now, &op, Err(f));
                 }
-                // A stop refused for want of a scan finds it already over.
+                // A stop refused for want of a scan finds it already over; refused otherwise, the
+                // chip is asked whether it scans.
                 if op == Op::Scan(None) && f.kind == FailureKind::ModeExclusion {
                     self.scan.stop_owed = false;
                     self.state.radio.scanning = None;
                     self.scan.over |= self.scan.since.is_some();
                     return;
                 }
+                self.snapshot |= op == Op::Scan(None);
                 // The chip refuses a stop with nothing advertising (HARDWARE.md): there was none.
                 if (self.advertising_unknown || (self.asked_unknown && self.state.radio.advertising.is_none())) && op == Op::Advertise(None) && f.kind == FailureKind::ModeExclusion {
                     self.advertising_unknown = false;
