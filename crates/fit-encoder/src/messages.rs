@@ -1,7 +1,8 @@
 //! The messages this crate writes, each a fixed table of fields.
 
 use crate::types::{
-    ExerciseCategory, FileType, Manufacturer, Position, Sport, SubSport, SwimStroke, Timestamp,
+    half_up, ExerciseCategory, FileType, Manufacturer, Position, Sport, SubSport, SwimStroke,
+    Timestamp,
 };
 
 /// Base types, from Table 7 of the FIT Protocol page: the base type field byte.
@@ -757,9 +758,9 @@ impl Altitude {
         Self { window: 1, ..Self::meters_with_threshold(meters, 0.0) }
     }
 
-    /// From 500 m below sea level to 12,606.8 m above it, to a fifth of a metre: averaged
-    /// over five records, a change counts once it passes `threshold` metres, at least a fifth
-    /// of one.
+    /// From 500 m below sea level to 12,606.8 m above it once rounded to a fifth of a metre:
+    /// averaged over five records, a change counts once it passes `threshold` metres, at least
+    /// a fifth of one.
     #[must_use]
     pub fn meters_with_threshold(meters: f64, threshold: f64) -> Self {
         let none = u32::from(u16::MAX);
@@ -774,13 +775,7 @@ impl Altitude {
 /// `x` scaled and rounded to the nearest whole number, if it is below `none`, the field's
 /// "none"; otherwise `none`, which writing refuses.
 fn scaled(x: f64, scale: f64, none: u32) -> u32 {
-    let v = x * scale + 0.5;
-    if v.is_nan() || v.is_sign_negative() {
-        return none;
-    }
-    // Saturates at u32::MAX.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    (v as u32).min(none)
+    half_up(x * scale).map_or(none, |v| u32::try_from(v).unwrap_or(none).min(none))
 }
 
 impl Record {
@@ -831,27 +826,25 @@ impl Record {
 
     /// The distance covered since the last record that gave one, to the micrometre; the
     /// writer keeps the activity's total, up to
-    /// [`DISTANCE_METERS_MAX`](crate::DISTANCE_METERS_MAX).
+    /// [`DISTANCE_METERS_MAX`](crate::DISTANCE_METERS_MAX) in whole centimetres.
     #[must_use]
     pub fn distance_advanced_meters(mut self, meters: f64) -> Self {
-        let v = meters * 1e6 + 0.5;
-        // Saturates at u64::MAX, which writing refuses.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let um = if v.is_nan() || v.is_sign_negative() { u64::MAX } else { v as u64 };
+        // u64::MAX, which writing refuses, for what is not a distance.
+        let um = half_up(meters * 1e6).unwrap_or(u64::MAX);
         self.distance_input = Some(Distance::Advanced(um));
         self
     }
 
     /// The distance covered since the activity started, up to
-    /// [`DISTANCE_METERS_MAX`](crate::DISTANCE_METERS_MAX), to the centimetre; less than a
-    /// total already written is refused.
+    /// [`DISTANCE_METERS_MAX`](crate::DISTANCE_METERS_MAX) once rounded to the centimetre;
+    /// less than a total already written is refused.
     #[must_use]
     pub fn distance_meters(mut self, meters: f64) -> Self {
         self.distance_input = Some(Distance::Total(scaled(meters, 100.0, u32::MAX)));
         self
     }
 
-    /// The speed, up to 65.534 m/s, to the millimetre a second.
+    /// The speed, up to 65.534 m/s once rounded to the millimetre a second.
     #[must_use]
     pub fn speed_meters_per_second(mut self, speed: f64) -> Self {
         let raw = scaled(speed, 1000.0, u32::from(u16::MAX));
@@ -1519,13 +1512,14 @@ pub struct Pool {
 }
 
 impl Pool {
-    /// A pool measured in metres, up to 655.34, to the centimetre.
+    /// A pool measured in metres, from 0.01 to 655.34 once rounded to the centimetre.
     #[must_use]
     pub fn meters(meters: f64) -> Self {
         Self::of(meters, 0)
     }
 
-    /// A pool measured in yards, up to 716.68, kept to the centimetre; 25 yd is 22.86 m.
+    /// A pool measured in yards, kept in metres as [`Pool::meters`] keeps them, so up to about
+    /// 716.69 yd; 25 yd is 22.86 m.
     #[must_use]
     pub fn yards(yards: f64) -> Self {
         Self::of(yards * 0.9144, 1)
@@ -1642,14 +1636,15 @@ impl Set {
         self
     }
 
-    /// The weight lifted in kilograms, up to 4,095.875, to a sixteenth; shown in kilograms.
+    /// The weight lifted in kilograms, up to 4,095.875 once rounded to a sixteenth; shown in
+    /// kilograms.
     #[must_use]
     pub fn weight_kilograms(self, kilograms: f64) -> Self {
         self.weight(kilograms, KILOGRAM)
     }
 
-    /// The weight lifted in pounds, up to 9,029.8, kept to a sixteenth of a kilogram; shown in
-    /// pounds.
+    /// The weight lifted in pounds, kept in kilograms as [`Set::weight_kilograms`] keeps them,
+    /// so up to about 9,029.9 lb; shown in pounds.
     #[must_use]
     pub fn weight_pounds(self, pounds: f64) -> Self {
         self.weight(pounds * 0.453_592_37, POUND)
@@ -2008,6 +2003,13 @@ mod tests {
         0x18, 0x17, 0x1A, 0x19,
         0x1C, 0x1B, 0x1D,
     ];
+
+    #[test]
+    fn a_value_just_under_a_half_rounds_down() {
+        let under = 0.499_999_999_999_999_94;
+        assert_eq!(scaled(under, 1.0, 100), 0);
+        assert_eq!(scaled(0.5, 1.0, 100), 1);
+    }
 
     #[test]
     fn file_id() {
@@ -2403,6 +2405,34 @@ mod tests {
         assert_eq!(Pool::yards(25.0), Pool { centimetres: 2286, unit: 1 });
         assert_eq!(Pool::meters(33.333), Pool { centimetres: 3333, unit: 0 });
         assert_eq!(Pool::meters(1000.0).centimetres, u16::MAX);
+    }
+
+    #[test]
+    fn pool_limits_hold_once_rounded() {
+        let check = |pool| Leg::pool_swim(pool).check();
+        for (largest, pool) in [
+            (655.344_999_999_999_9, Pool::meters as fn(f64) -> Pool),
+            (716.694_006_999_125, Pool::yards),
+        ] {
+            assert_eq!(pool(largest).centimetres, 65_534);
+            assert_eq!(check(pool(largest)), Ok(()));
+            assert_eq!(check(pool(largest.next_up())), Err(crate::Error::OutOfRange));
+        }
+        assert_eq!(check(Pool::meters(0.005)), Ok(()));
+        assert_eq!(check(Pool::meters(0.004_999_999_999_999_998)), Err(crate::Error::OutOfRange));
+    }
+
+    #[test]
+    fn speed_and_weight_limits_hold_once_rounded() {
+        let speed = |s| Record::new(Timestamp::from_fit(0)).speed_meters_per_second(s).speed;
+        assert_eq!(speed(65.5345), Some(65_534));
+        assert_eq!(speed(65.5345_f64.next_up()), Some(u16::MAX));
+        let kg = |k| Set::new().weight_kilograms(k).weight;
+        assert_eq!(kg(4_095.906_249_999_999_5), Some(65_534));
+        assert_eq!(kg(4_095.906_25), Some(u16::MAX));
+        let lb = |p| Set::new().weight_pounds(p).weight;
+        assert_eq!(lb(9_029.927_575_721_786), Some(65_534));
+        assert_eq!(lb(9_029.927_575_721_787), Some(u16::MAX));
     }
 
     #[test]
