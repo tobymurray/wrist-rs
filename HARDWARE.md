@@ -48,7 +48,7 @@ Checked independently against the STM32U5A5 datasheet's alternate-function table
 |---|---|---|---|
 | `MAIN_SCL/SDA` | PB6, PB7 | I2C1 (AF4 per ST's GPIO database), which an I2C scan found hosting 0x36, 0x5A, 0x61; sheet 5 wires it to the PCA9420 `SCL`/`SDA` and the MAX17262 | CONFIRMED; run at 400 kHz, the maximum of the MAX17262, the STUSB4500 and the DRV2625 (each datasheet's `fSCL`; the PCA9420's is 1 MHz, datasheet Rev 4.2, and the view's N24S64B's 1 MHz; the pull-ups unknown). MEASURED: 124 readings over 30 min, through an unplug and a charge, with no failed read |
 | `SENSOR1_SCL/SDA` | PC0, PC1 | I2C3 | CONFIRMED; MEASURED: the Bluetooth module's EEPROM answers at 0x50 at 100 kHz |
-| `SENSOR2_SCL/SDA` | PD12, PD13 | I2C4, which hosts the BMI270 (0x68) and the BMM350 (0x14) | CONFIRMED; MEASURED: BMI270 chip id 0x24, BMM350 chip id 0x33. The image only resets both into suspend |
+| `SENSOR2_SCL/SDA` | PD12, PD13 | I2C4, which hosts the BMI270 (0x68) and the BMM350 (0x14) | CONFIRMED; MEASURED: BMI270 chip id 0x24, BMM350 chip id 0x33. **MEASURED**: data-ready on the BMI270's `INT2` reaches PA1 at its rate, on `INT1` never. The BMI270 keeps its configuration, its feature engine and its count across a software reset and an update: neither the vendor bootloader nor the loader touches it. With advanced power save on, a feature-page read returned the step counter's enables clear; with power save off around it, as Bosch's driver does, it reads what was written. The image counts steps on it ([`imu.rs`](apps/standalone-boot/src/imu.rs)) and resets the BMM350 into suspend |
 | `SENSORBODY_SCL/SDA` | PB13, PB14 | I2C2 | CONFIRMED |
 | `SENSOR1_SCK/MISO/MOSI` | PG2, PG3, PB5 | SPI1 (found configured on the watch) | CONFIRMED |
 | `SENSOR2_SCK/MISO/MOSI` | PD1, PC2, PC3 | SPI2 | CONFIRMED |
@@ -99,7 +99,7 @@ The IMU and magnetometer are on the GNSS module, so a watch without that module 
 IMU. GNSS talks UART, not I2C; the I2C pair on that module reaches the IMU,
 magnetometer and EEPROM.
 
-The image drives none of them but the display. It holds each slot's reset or enable
+The image drives the display and the IMU's step counter. It holds each slot's reset or enable
 low and sets the slot's other lines to analog ("What the image turns off", below).
 
 ## The module EEPROM
@@ -662,12 +662,12 @@ At boot ([`apps/standalone-boot/src/park.rs`](apps/standalone-boot/src/park.rs))
   `ALTIMETER_EN` (PG0), `HAPTIC_RST_N` (PF2), `BUZZER_EN1/2` (PB9, PD5). Each is a
   core-board enable or a slot's active-low reset, so low is safe whatever module is fitted.
   The image raises PF2 only while a pattern plays or the console's probe runs ("Haptics").
-  The BMI270 and BMM350 sit on the GNSS module's own supply whatever `GNSS_EN` says; each
-  gets a soft reset (`CMD` 0x7E = 0xB6) into suspend, only when the slot's EEPROM names the
-  expected module.
+  The BMI270 and BMM350 sit on the GNSS module's own supply whatever `GNSS_EN` says. When
+  the slot's EEPROM names the expected module, the BMM350 gets a soft reset (`CMD` 0x7E = 0xB6)
+  into suspend and the BMI270 is left counting steps.
 - **The unused lines.** The slots' buses and interrupts, `BUZZER_PWM`, the touch lines, and
   the gauge's and USB switch's open-drain alerts: with the eMMC's six, 35 pins set
-  to analog, no pull. I2C4's pair follows once the boot's module checks are done.
+  to analog, no pull. I2C4's pair follows when the GNSS slot holds another module.
 - **The backup SRAM's clock** (`BKPSRAMEN`), on at handover; the image keeps nothing there.
 - **RTC alarm A**, disarmed in case an earlier image armed it; the alarm's task arms it again
   once the executor runs.
@@ -691,3 +691,5 @@ On battery ([`apps/standalone-boot/src/power.rs`](apps/standalone-boot/src/power
 
 What stays on is what the face needs: the panel and its light, the buttons, I2C1 to the
 PMIC, gauge and USB-PD controller, the RTC and LPTIM1, LPTIM3 and LPTIM4 on the LSE, the IWDG, and SWD.
+Beside it, I2C4 to the BMI270, whose accelerometer runs at 50 Hz in the datasheet's low-power
+mode for the step counter; what that costs is not measured.

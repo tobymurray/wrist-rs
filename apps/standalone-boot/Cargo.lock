@@ -943,6 +943,7 @@ dependencies = [
  "wrist-board",
  "wrist-display",
  "wrist-flash",
+ "wrist-imu",
  "wrist-logic",
 ]
 
@@ -1185,6 +1186,10 @@ dependencies = [
 
 [[package]]
 name = "wrist-flash"
+version = "0.0.0"
+
+[[package]]
+name = "wrist-imu"
 version = "0.0.0"
 
 [[package]]
