@@ -1308,8 +1308,8 @@ async def strap_late_service(s, usb, phone, build, a):
 async def strap_refused_updates(s, usb, phone, build, a):
     if not strap_needs_bumble(s, a):
         return
-    # A strap asking what its 500 ms link already gives, then one asking what would re-time it.
-    for ask, answer, said in [('400,650', 'accepted', 'the central accepted'), ('15,30', 'refused', 'the central refused')]:
+    # A strap asking what its 500 ms, 6 s link already gives, then one asking what would re-time it.
+    for ask, answer, said in [('400,650,6000', 'accepted', 'the central accepted'), ('15,30', 'refused', 'the central refused')]:
         async with Chosen(s, usb, a, ['--refuse-updates', '--ask', ask]) as c:
             if not (await c.start() and await c.live()):
                 return
@@ -1717,7 +1717,7 @@ CRITERIA = {
                     'looks again; the strap back, it is live within 90 s',
     'strap_late_service': 'a strap that serves no Heart Rate Service until {a.strap_hold} s after connecting: the watch '
                           'rechecks, then goes live once it is there',
-    'strap_refused_updates': 'a strap that refuses parameter requests, asking first for 400-650 ms then for 15-30 ms: live, '
+    'strap_refused_updates': 'a strap that refuses parameter requests, asking first for 400-650 ms with a 6 s timeout then for 15-30 ms: live, '
                              'and still live every 2 s for {a.strap_seconds} s after the watch\'s re-time; a refusal it made '
                              'reached the watch; the first ask, which the 500 ms link meets, accepted, the second refused',
     'strap_power_flip': 'a live strap through `ble profile` battery, cable, battery, cable: live throughout, its link never '

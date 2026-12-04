@@ -324,17 +324,19 @@ fn a_stopped_discovery_reports_nothing_more() {
 }
 
 #[test]
-fn an_accepted_answer_to_a_peers_request_goes_on_air_as_a_refusal() {
-    let mut f = ready(1);
-    let range = ParamRange { interval_min: Duration::from_u16(144), interval_max: Duration::from_u16(176), latency: 0, timeout: Duration::from_u16(600) };
-    f.sensor_on(Sensor { asks: Some((Millis::secs(1), range)), ..Sensor::strap(1) });
-    f.submit(Op::Connect(Sensor::strap(1).addr, conn(40))).unwrap();
-    let events = run(&mut f, 3_000);
-    let link = events.iter().find_map(|(_, e)| if let RadioEvent::PeerParamRequest { link, .. } = e { Some(*link) } else { None }).unwrap();
-    f.submit(Op::AnswerParamRequest(link, Some(LinkParams { interval: Duration::from_u16(160), latency: 0, timeout: Duration::from_u16(600) }))).unwrap();
-    let after = run(&mut f, 10_000);
-    assert!(!after.iter().any(|(_, e)| matches!(e, RadioEvent::Params { .. })));
-    assert!(f.notes.iter().any(|(_, n)| *n == Note::RejectedOnAir(link)));
+fn an_answer_to_a_peers_request_moves_nothing_and_only_a_refusal_goes_on_air_as_one() {
+    for kept in [None, Some(LinkParams { interval: Duration::from_u16(40), latency: 0, timeout: Duration::from_u16(400) })] {
+        let mut f = ready(1);
+        let range = ParamRange { interval_min: Duration::from_u16(144), interval_max: Duration::from_u16(176), latency: 0, timeout: Duration::from_u16(600) };
+        f.sensor_on(Sensor { asks: Some((Millis::secs(1), range)), ..Sensor::strap(1) });
+        f.submit(Op::Connect(Sensor::strap(1).addr, conn(40))).unwrap();
+        let events = run(&mut f, 3_000);
+        let link = events.iter().find_map(|(_, e)| if let RadioEvent::PeerParamRequest { link, .. } = e { Some(*link) } else { None }).unwrap();
+        f.submit(Op::AnswerParamRequest(link, kept)).unwrap();
+        let after = run(&mut f, 10_000);
+        assert!(!after.iter().any(|(_, e)| matches!(e, RadioEvent::Params { .. })), "{kept:?}");
+        assert_eq!(f.notes.iter().any(|(_, n)| *n == Note::RejectedOnAir(link)), kept.is_none());
+    }
 }
 
 #[test]
