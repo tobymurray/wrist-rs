@@ -9,13 +9,14 @@ on:
       - crates/wrist-bluenrg2/**
       - crates/wrist-ble-sim/**
       - crates/wrist-logic/src/console.rs
+      - crates/wrist-workout/**
       - .github/workflows/mutants.yml
 permissions:
   contents: read
 jobs:
   mutants:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
         with:
@@ -37,8 +38,21 @@ jobs:
           # No outcomes means no Rust changed; every mutant unviable means none was tested.
           outcomes="$RUNNER_TEMP/mutants.out/outcomes.json"
           [ ! -f "$outcomes" ] || jq -e '.total_mutants == 0 or .unviable < .total_mutants' "$outcomes" > /dev/null
+      # The workout log's own tests judge it: with every package's, its mutants would take the hour.
+      - name: Mutate the workout log's changed lines
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          CARGO_PROFILE_TEST_OPT_LEVEL: 1
+        run: |
+          set -euo pipefail
+          git diff "$BASE"...HEAD > "$RUNNER_TEMP/diff"
+          cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p wrist-workout --test-package wrist-workout --timeout 300 -o "$RUNNER_TEMP/workout"
+          outcomes="$RUNNER_TEMP/workout/mutants.out/outcomes.json"
+          [ ! -f "$outcomes" ] || jq -e '.total_mutants == 0 or .unviable < .total_mutants' "$outcomes" > /dev/null
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: mutants
-          path: ${{ runner.temp }}/mutants.out
+          path: |
+            ${{ runner.temp }}/mutants.out
+            ${{ runner.temp }}/workout/mutants.out

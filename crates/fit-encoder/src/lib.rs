@@ -35,7 +35,8 @@ pub use developer::{
 pub use encoder::IoSink;
 pub use encoder::{
     size, write, Error, FinishError, FnSink, Full, OnePass, Options, PatchSink, Sink, SliceSink,
-    WriteError, Writer,
+    WriteError, Writer, DISTANCE_METERS_MAX, DURATION_SECONDS_MAX, LAPS_MAX, LENGTHS_MAX,
+    SENSORS_MAX, SESSIONS_MAX, SETS_MAX,
 };
 #[cfg(feature = "alloc")]
 pub use encoder::{to_vec, VecSink};

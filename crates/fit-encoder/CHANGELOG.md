@@ -4,6 +4,29 @@ All notable changes to this crate are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this crate adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] – 2026-12-03
+
+### Fixed
+
+- The limits of `Pool::meters`, `Pool::yards`, `Record::speed_meters_per_second`,
+  `Record::distance_meters`, `Record::distance_advanced_meters`, `Set::weight_kilograms` and
+  `Set::weight_pounds` are stated as they hold on what the field keeps.
+- Rounding no longer adds a half and truncates, which took 0.49999999999999994 of a field's unit
+  up to 1. Positions too.
+
+## [0.1.1] – 2026-12-03
+
+### Added
+
+- `Leg::check`, which refuses a leg that `Writer::leg` could never start, whatever the
+  activity: `lap_swimming` without a pool, a pool of no length or too long, a sport or
+  sub-sport of FIT's "none", or a name too long or holding a NUL. `leg` and `session` refuse
+  through it.
+- `LAPS_MAX`, `SESSIONS_MAX`, `LENGTHS_MAX`, `SETS_MAX` and `SENSORS_MAX`, the most of each an
+  activity holds, and `DURATION_SECONDS_MAX` and `DISTANCE_METERS_MAX`, the longest a lap,
+  session, length, set or timer lasts and the farthest an activity goes: the limits the
+  encoder refuses past, so a recorder can refuse them first.
+
 ## [0.1.0] – 2026-12-02
 
 ### Added
@@ -42,4 +65,6 @@ All notable changes to this crate are documented here. The format is based on
 - `Error` and `EmbeddedIoError` are non-exhaustive, and a `WriteError`'s chain names each
   cause once.
 
+[0.1.2]: https://github.com/tobymurray/wrist-rs/compare/fit-encoder-v0.1.1...fit-encoder-v0.1.2
+[0.1.1]: https://github.com/tobymurray/wrist-rs/compare/fit-encoder-v0.1.0...fit-encoder-v0.1.1
 [0.1.0]: https://github.com/tobymurray/wrist-rs/tree/fit-encoder-v0.1.0/crates/fit-encoder

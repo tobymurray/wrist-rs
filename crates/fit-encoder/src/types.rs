@@ -127,12 +127,21 @@ impl Position {
 
 /// `x` to the nearest whole number, halves away from zero, if it is an `i32`.
 fn round(x: f64) -> Option<i32> {
-    let r = if x.is_sign_negative() { x - 0.5 } else { x + 0.5 };
-    if !(r > -2_147_483_649.0 && r < 2_147_483_648.0) {
+    let m = i64::try_from(half_up(x.abs())?).ok()?;
+    i32::try_from(if x.is_sign_negative() { m.wrapping_neg() } else { m }).ok()
+}
+
+/// `x` to the nearest whole number, halves up, saturating at `u64::MAX`; `None` for NaN or
+/// below -0.5.
+pub(crate) fn half_up(x: f64) -> Option<u64> {
+    if x.is_nan() || x < -0.5 {
         return None;
     }
-    #[allow(clippy::cast_possible_truncation)]
-    Some(r as i32)
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let whole = x as u64;
+    #[allow(clippy::cast_precision_loss)]
+    let up = x - whole as f64 >= 0.5;
+    Some(whole.saturating_add(u64::from(up)))
 }
 
 /// A manufacturer ID, the FIT profile's `manufacturer` type.
@@ -471,6 +480,20 @@ mod tests {
         assert_eq!(round(-2_147_483_648.4), Some(i32::MIN));
         assert_eq!(round(-2_147_483_648.5), None);
         assert_eq!(round(f64::NAN), None);
+        assert_eq!(round(0.499_999_999_999_999_94), Some(0));
+        assert_eq!(round(-0.499_999_999_999_999_94), Some(0));
+    }
+
+    #[test]
+    fn halves_go_up_once() {
+        assert_eq!(half_up(0.499_999_999_999_999_94), Some(0));
+        assert_eq!(half_up(0.5), Some(1));
+        assert_eq!(half_up(2.5), Some(3));
+        assert_eq!(half_up(4_503_599_627_370_497.0), Some(4_503_599_627_370_497));
+        assert_eq!(half_up(-0.5), Some(0));
+        assert_eq!(half_up(-0.500_000_000_000_000_1), None);
+        assert_eq!(half_up(f64::NAN), None);
+        assert_eq!(half_up(f64::INFINITY), Some(u64::MAX));
     }
 
     #[test]

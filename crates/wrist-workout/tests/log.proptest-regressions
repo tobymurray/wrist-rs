@@ -1,0 +1,13 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc ab3dc45c762253bfa4bd38beaa65d3f0287194e98674086e111810709b9e2dbf # shrinks to acts = [Start, Samples(697), Samples(521), Samples(399), Samples(1874), Samples(2743), Samples(383)], pages = 1, seed = 0
+cc aea006f9d8e5c853376055cab2fabb94e37bf67c12005fc7fe4f3e9d2ca39e7f # shrinks to acts = [Start, Stop(0), Start, Pause(0), Resume(0), Samples(2016), Pause(0), Resume(0), Pause(0), Resume(0), Samples(2531), Samples(1903), Pause(0), Stop(0), Start, Samples(13)], pages = 1, seed = 0
+cc b019f790cd4921825f676de619d0877cbdfada6e50ef134727db591c09e22d1e # shrinks to acts = [Reset(374, true), Start, Samples(144), Samples(2696), Samples(1983), Start, Samples(1743), Stop(0)], pages = 1, seed = 0
+cc 84e6bf9cf45715e7b6ef77f72d420660c1eb92423a21d90f2c713188d05bd30a # shrinks to acts = [Start, Samples(1486), Samples(1362), Stop(0), Start, Reset(50, false), Samples(650), Reset(233, false), Start, Samples(944), Samples(2072)], pages = 1, seed = 0
+cc ad61213faa5d79e4f910de99268a83e04c34b349cb9e82798f2a12600ace3735 # shrinks to acts = [Start, Gap(1), Samples(2210), Samples(842), Samples(1187), Pause(0), Resume(0), Lap(0), Samples(599), Pause(0), Resume(0), Lap(0), Reset(127, false), Start, Samples(1651)], pages = 1, seed = 0
+cc c74c562cb3d8b9076620108ce7bb23b5bd05e5d8df543d54f9a56404f21c7728 # shrinks to acts = [Start, Samples(7224), Samples(4742), Samples(4425), Samples(3460), Reset(2, false), Start, Start], pages = 2, seed = 0, refuse = false
+cc 05c358a43b760b3e168398be0d1523473e04920eeb5589be07cf69af7ee2c6a5 # shrinks to acts = [Reset(3, false), Start, Unreadable(2), Start, Lap(1)], pages = 2, seed = 0, refuse = false
