@@ -2196,8 +2196,21 @@ impl Link<'_> {
             Event::Vendor(e) => self.vendor(e),
             Event::LeUnknown { subevent_code, .. } => self.unknown("[ble] LE event ", event_code::LE_META, subevent_code),
             Event::Unknown { code, .. } => self.unknown("[ble] event ", code, 0),
+            // The phone's is the data_length line above.
+            Event::LeDataLengthChange { handle, max_tx_octets, max_rx_octets, .. } => {
+                self.uart.write_str("[ble] strap 0x");
+                handle.raw().to_be_bytes().into_iter().for_each(|b| self.uart.write_hex8(b));
+                self.uart.write_str(" data length TX ");
+                self.uart.write_u32(u32::from(max_tx_octets));
+                self.uart.write_str(", RX ");
+                self.uart.write_u32(u32::from(max_rx_octets));
+                self.uart.write_line(" octets");
+            }
             _ => {
                 UNKNOWN.fetch_add(1, Ordering::Relaxed);
+                self.uart.write_str("[ble] a packet the image does not act on: ");
+                write_hex(self.uart, &p[..p.len().min(8)]);
+                self.uart.write_line("");
             }
         }
     }
