@@ -10,9 +10,12 @@ use inscribed_disc::{Abgr2222, Surface};
 
 use crate::l10n::Msg;
 
+use crate::glass::peers::{Reading, Row, Sensor};
+use crate::glass::symbols::{symbol, Shape};
+
 use crate::glass::scene::Scene;
 use crate::glass::switch::Switch;
-use crate::glass::text::{Font, Glass, Line, Overflow};
+use crate::glass::text::{fits, Font, Glass, Line, Overflow};
 use crate::glass::{ring, HEIGHT, RING_COLOR, RING_RUNS, WIDTH};
 
 #[allow(clippy::cast_possible_wrap)]
@@ -37,6 +40,8 @@ pub struct Status {
     pub missed: bool,
     /// A central refused for a key the watch has lost: a notice in place of the alarm's time.
     pub old_key: bool,
+    /// Bluetooth's glyph row, above the date.
+    pub row: Row,
 }
 
 /// One typeface's font for each kind of line.
@@ -89,8 +94,36 @@ impl Builder {
         }
         self.n += 1;
     }
+
+    /// The text `f` pushes on the first baseline, or broken at the last space that lets its start
+    /// fit there and the rest on the second.
+    fn wrapped(&mut self, font: Font, [first, second]: [i32; 2], f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
+        let mut line = Line::new();
+        let pushed = f(&mut line);
+        let split = if fits(&font, first, &line) {
+            None
+        } else {
+            line.as_str().rmatch_indices(' ').find_map(|(i, _)| {
+                let (head, tail) = line.split(i)?;
+                let (_, tail) = tail.split(1)?;
+                fits(&font, first, &head).then_some((head, tail))
+            })
+        };
+        let (head, tail) = split.map_or((line, None), |(head, tail)| (head, Some(tail)));
+        self.at(font, first, |l| {
+            *l = head;
+            pushed
+        });
+        if let Some(tail) = tail {
+            self.at(font, second, |l| {
+                *l = tail;
+                Ok(())
+            });
+        }
+    }
 }
 
+const FACE_ROW: i32 = 56;
 const FACE_DATE: i32 = 84;
 const FACE_TIME: i32 = 143;
 const FACE_BATT: i32 = 175;
@@ -99,6 +132,9 @@ const FACE_ALARM: i32 = 205;
 #[must_use]
 pub fn compose(status: &Status, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
+    if !status.row.is_empty() {
+        b.at(faces.words, FACE_ROW, |l| push_row(l, locale, &status.row));
+    }
     b.at(faces.words, FACE_DATE, |l| match status.date {
         _ if status.ringing => locale.message(l, Msg::FaceAlarmRinging),
         _ if status.missed => locale.message(l, Msg::FaceAlarmMissed),
@@ -292,6 +328,69 @@ pub fn compose_bluetooth(bt: &Bluetooth, locale: &Locale, faces: &Faces) -> (Gla
                 b.at(faces.id, BT_BONDED, |l| locale.message(l, Msg::BluetoothBonded { n: u32::from(n) }));
             }
         }
+    }
+    (b.glass, b.short)
+}
+
+/// The phone's symbol, then each peripheral's with its reading, grey once it is not current.
+fn push_row(line: &mut Line, locale: &Locale, row: &Row) -> Result<(), Overflow> {
+    let mut buf = [0u8; 4];
+    let mut first = true;
+    let mut gap = |line: &mut Line| if core::mem::replace(&mut first, false) { Ok(()) } else { line.push_verbatim("  ") };
+    if let Some(mark) = row.phone {
+        gap(line)?;
+        line.push_verbatim(symbol(Shape::Phone, mark).encode_utf8(&mut buf))?;
+    }
+    for peer in row.peers.iter().flatten() {
+        gap(line)?;
+        line.push_verbatim(symbol(peer.shape, peer.mark).encode_utf8(&mut buf))?;
+        if peer.value.is_some() {
+            line.push_verbatim(" ")?;
+        }
+        match peer.value {
+            Some((value, true)) => locale.message(line, Msg::FaceReading { value: u32::from(value) })?,
+            Some((value, false)) => line.dimmed(|l| locale.message(l, Msg::FaceReading { value: u32::from(value) }))?,
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+const SENSOR_VALUE: i32 = 125;
+const SENSOR_UNIT: i32 = 157;
+const SENSOR_STATE: [i32; 2] = [118, 148];
+const SENSOR_HINT: [i32; 2] = [182, 204];
+
+/// A sensor's reading in large figures, with what is wrong, its age or its unit under it; or what
+/// it is doing; then what the wearer can do, or the age of a reading something is wrong with.
+#[must_use]
+pub fn compose_sensor(sensor: &Sensor, locale: &Locale, faces: &Faces) -> (Glass, Short) {
+    let mut b = Builder::new();
+    b.at(faces.words, TITLE, |l| locale.message(l, sensor.title));
+    if let Some(Reading { value, stale_s }) = sensor.reading {
+        let value = |l: &mut Line| locale.message(l, Msg::FaceReading { value: u32::from(value) });
+        if stale_s.is_some() {
+            b.at(faces.charge, SENSOR_VALUE, |l| l.dimmed(value));
+        } else {
+            b.at(faces.charge, SENSOR_VALUE, value);
+        }
+        let age = |l: &mut Line, s| l.dimmed(|l| locale.message(l, Msg::SensorAge { s }));
+        match (sensor.state, stale_s, sensor.unit) {
+            (Some(state), Some(s), _) => {
+                b.at(faces.words, SENSOR_UNIT, |l| locale.message(l, state));
+                b.at(faces.id, SENSOR_HINT[0], |l| age(l, s));
+                return (b.glass, b.short);
+            }
+            (Some(state), None, _) => b.at(faces.words, SENSOR_UNIT, |l| locale.message(l, state)),
+            (None, Some(s), _) => b.at(faces.words, SENSOR_UNIT, |l| age(l, s)),
+            (None, None, Some(unit)) => b.at(faces.words, SENSOR_UNIT, |l| locale.message(l, unit)),
+            (None, None, None) => {}
+        }
+    } else if let Some(state) = sensor.state {
+        b.wrapped(faces.words, SENSOR_STATE, |l| locale.message(l, state));
+    }
+    if let Some(hint) = sensor.hint {
+        b.wrapped(faces.id, SENSOR_HINT, |l| locale.message(l, hint));
     }
     (b.glass, b.short)
 }

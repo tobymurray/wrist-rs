@@ -2,6 +2,7 @@
 //! typefaces, without touching another line, so no locale's data or translation can cut a line.
 
 use wrist_display::glass::pages::{compose, compose_about, compose_battery, About, Battery, Clock, Date, Faces, Short, Status, ATKINSON, BUILT_IN, POPPINS};
+use wrist_display::glass::peers::Row;
 use wrist_display::glass::text::{Glass, Placed};
 
 const FAMILIES: [&Faces; 2] = [&POPPINS, &ATKINSON];
@@ -73,6 +74,7 @@ fn every_alarm_fits_the_face_below_the_widest_lines() {
                         ringing,
                         missed,
                         old_key: false,
+                        row: Row::default(),
                     };
                     let name = format!("{} {} alarm {h}:{m} ringing {ringing} missed {missed}", faces.name, l.tag);
                     whole(&name, compose(&status, l, faces));

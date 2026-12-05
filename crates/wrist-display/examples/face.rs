@@ -82,7 +82,7 @@ fn main() {
                 let t = nums(t, ':');
                 Clock { h: byte(t[0]), m: byte(t[1]), s: 0 }
             });
-            compose(&Status { clock, date, soc_pct, alarm, ringing: false, missed: false, old_key }, &EN_GB, FACES)
+            compose(&Status { clock, date, soc_pct, alarm, ringing: false, missed: false, old_key, row: wrist_display::glass::peers::Row::default() }, &EN_GB, FACES)
         }
         _ => {
             eprintln!("usage: face HH:MM YYYY-MM-DD PERCENT [ALARM-HH:MM|old-key] OUT.raw");

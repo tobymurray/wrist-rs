@@ -3,7 +3,7 @@
 use crate::l10n::{DatePiece, Locale, Piece, Plural, TimePiece};
 
 /// How many messages there are.
-pub const MESSAGES: usize = 30;
+pub const MESSAGES: usize = 57;
 
 /// Every message, in `l10n/en.ftl`'s order, with its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +87,79 @@ pub enum Msg {
     // The radio held after a fault: before the time of day it is tried again by itself. Select, on the switch, turns it off; again, starts it afresh.
     /// `retry`
     BluetoothRetry,
+    // A sensor's reading: beside its symbol, and large on its page.
+    /// `{$value}`
+    FaceReading { value: u32 },
+    // The page's title: what the sensor measures, in capitals like the other pages' titles.
+    /// `HEART RATE`
+    SensorTitleHeartRate,
+    // The title for a sensor of a kind without its own.
+    /// `SENSOR`
+    SensorTitle,
+    // Under the reading in large figures, while it is current: its unit.
+    /// `bpm`
+    SensorUnitBpm,
+    // Under the reading drawn grey, no longer current: how many seconds old it is.
+    /// `{$s} s ago`
+    SensorAge { s: u32 },
+    // No sensor chosen.
+    /// `none chosen`
+    SensorNone,
+    // A sensor chosen, the radio off; or held after a fault, its retry on the Bluetooth page.
+    /// `Bluetooth off`
+    SensorRadioOff,
+    /// `Bluetooth stopped`
+    SensorRadioHeld,
+    // Looked for, not linked since it was chosen; during a workout, a few seconds each minute.
+    /// `looking for it`
+    SensorFinding,
+    /// `looking now and then`
+    SensorFindingSlow,
+    // What the wearer can do while it is looked for, or after it was not found.
+    /// `wear it or turn it on`
+    SensorWearIt,
+    // Linked, not yet sending.
+    /// `connecting`
+    SensorConnecting,
+    // Sending, but dropping or falling quiet often.
+    /// `signal unstable`
+    SensorUnstable,
+    // What the wearer can do about it, or after it kept dropping.
+    /// `check fit and battery`
+    SensorCheckFit,
+    // Linked, with nothing to send: a sensor at rest.
+    /// `idle`
+    SensorIdle,
+    // Linked, and nothing received for a while.
+    /// `nothing received`
+    SensorQuiet,
+    // A heart-rate strap that says it is not touching the skin; no reading is shown.
+    /// `not touching skin`
+    SensorNoContact,
+    // The link was lost, and it is looked for again; how many tries so far.
+    /// `lost: reconnecting`
+    SensorReconnecting,
+    /// `attempt {$n}`
+    SensorAttempt { n: u32 },
+    // Linked, but without the service it was chosen for, and looked at again shortly.
+    /// `service missing`
+    SensorServiceMissing,
+    /// `looking again`
+    SensorLookingAgain,
+    // Given up on until the wearer acts.
+    /// `not found: stopped`
+    SensorNotFound,
+    /// `kept dropping: stopped`
+    SensorKeptDropping,
+    /// `couldn't pair: stopped`
+    SensorPairingFailed,
+    /// `not this kind of sensor`
+    SensorIncompatible,
+    // Not linked while the radio is busy with something that comes first; it carries on after.
+    /// `radio busy`
+    SensorBusy,
+    /// `it carries on after`
+    SensorBusyHint,
 }
 
 impl Msg {
@@ -124,6 +197,33 @@ impl Msg {
             Self::BluetoothOldKey => (27, [0]),
             Self::BluetoothSeePage => (28, [0]),
             Self::BluetoothRetry => (29, [0]),
+            Self::FaceReading { value: a0 } => (30, [a0]),
+            Self::SensorTitleHeartRate => (31, [0]),
+            Self::SensorTitle => (32, [0]),
+            Self::SensorUnitBpm => (33, [0]),
+            Self::SensorAge { s: a0 } => (34, [a0]),
+            Self::SensorNone => (35, [0]),
+            Self::SensorRadioOff => (36, [0]),
+            Self::SensorRadioHeld => (37, [0]),
+            Self::SensorFinding => (38, [0]),
+            Self::SensorFindingSlow => (39, [0]),
+            Self::SensorWearIt => (40, [0]),
+            Self::SensorConnecting => (41, [0]),
+            Self::SensorUnstable => (42, [0]),
+            Self::SensorCheckFit => (43, [0]),
+            Self::SensorIdle => (44, [0]),
+            Self::SensorQuiet => (45, [0]),
+            Self::SensorNoContact => (46, [0]),
+            Self::SensorReconnecting => (47, [0]),
+            Self::SensorAttempt { n: a0 } => (48, [a0]),
+            Self::SensorServiceMissing => (49, [0]),
+            Self::SensorLookingAgain => (50, [0]),
+            Self::SensorNotFound => (51, [0]),
+            Self::SensorKeptDropping => (52, [0]),
+            Self::SensorPairingFailed => (53, [0]),
+            Self::SensorIncompatible => (54, [0]),
+            Self::SensorBusy => (55, [0]),
+            Self::SensorBusyHint => (56, [0]),
         }
     }
 }
@@ -200,6 +300,60 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("see Bluetooth")],
         // bluetooth-retry
         &[Piece::Text("retry")],
+        // face-reading
+        &[Piece::Arg(0)],
+        // sensor-title-heart-rate
+        &[Piece::Text("HEART RATE")],
+        // sensor-title
+        &[Piece::Text("SENSOR")],
+        // sensor-unit-bpm
+        &[Piece::Text("bpm")],
+        // sensor-age
+        &[Piece::Arg(0), Piece::Text(" s ago")],
+        // sensor-none
+        &[Piece::Text("none chosen")],
+        // sensor-radio-off
+        &[Piece::Text("Bluetooth off")],
+        // sensor-radio-held
+        &[Piece::Text("Bluetooth stopped")],
+        // sensor-finding
+        &[Piece::Text("looking for it")],
+        // sensor-finding-slow
+        &[Piece::Text("looking now and then")],
+        // sensor-wear-it
+        &[Piece::Text("wear it or turn it on")],
+        // sensor-connecting
+        &[Piece::Text("connecting")],
+        // sensor-unstable
+        &[Piece::Text("signal unstable")],
+        // sensor-check-fit
+        &[Piece::Text("check fit and battery")],
+        // sensor-idle
+        &[Piece::Text("idle")],
+        // sensor-quiet
+        &[Piece::Text("nothing received")],
+        // sensor-no-contact
+        &[Piece::Text("not touching skin")],
+        // sensor-reconnecting
+        &[Piece::Text("lost: reconnecting")],
+        // sensor-attempt
+        &[Piece::Text("attempt "), Piece::Arg(0)],
+        // sensor-service-missing
+        &[Piece::Text("service missing")],
+        // sensor-looking-again
+        &[Piece::Text("looking again")],
+        // sensor-not-found
+        &[Piece::Text("not found: stopped")],
+        // sensor-kept-dropping
+        &[Piece::Text("kept dropping: stopped")],
+        // sensor-pairing-failed
+        &[Piece::Text("couldn't pair: stopped")],
+        // sensor-incompatible
+        &[Piece::Text("not this kind of sensor")],
+        // sensor-busy
+        &[Piece::Text("radio busy")],
+        // sensor-busy-hint
+        &[Piece::Text("it carries on after")],
     ],
     weekdays: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
     months: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec"],
