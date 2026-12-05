@@ -56,6 +56,8 @@ fn session() -> Vec<Option<PeerState>> {
     }
     states.extend([
         Some(PeerState::Unstable { value: Some(120), age: Millis(400), current: true }),
+        Some(PeerState::Unstable { value: Some(120), age: s(3), current: false }),
+        Some(PeerState::Unstable { value: Some(121), age: Millis(400), current: true }),
         Some(PeerState::NoContact),
         Some(PeerState::Quiet { value: Some(120), age: s(29) }),
         Some(PeerState::Reconnecting { since: s(1), attempts: 1 }),
@@ -162,5 +164,20 @@ fn repainting_through_a_session_is_the_full_render() {
         walk(&format!("{} face", faces.name), &row);
         let page: Vec<_> = session().into_iter().map(|s| sensor(faces, s).0).collect();
         walk(&format!("{} page", faces.name), &page);
+    }
+}
+
+/// A reading no longer current shows its age, whatever else the page says about it.
+#[test]
+fn a_stale_reading_shows_its_age_beside_what_is_wrong() {
+    for faces in FAMILIES {
+        let state = PeerState::Unstable { value: Some(90), age: Millis::secs(7), current: false };
+        let (glass, _) = sensor(faces, Some(state));
+        let (current, _) = sensor(faces, Some(PeerState::Unstable { value: Some(90), age: Millis(0), current: true }));
+        let texts: Vec<_> = glass.lines().map(Placed::text).collect();
+        assert!(texts.contains(&"7 s ago"), "{}: {texts:?}", faces.name);
+        let at = |g: &Glass, t: &str| g.lines().find(|l| l.text() == t).map(|l| l.baseline);
+        assert!(at(&glass, "signal unstable").is_some(), "{}: {texts:?}", faces.name);
+        assert_eq!(at(&glass, "signal unstable"), at(&current, "signal unstable"), "{}: the state stays where it was", faces.name);
     }
 }

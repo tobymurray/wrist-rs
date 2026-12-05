@@ -43,13 +43,19 @@ impl Row {
             let value = reading(p.state).map(|r| (r.value, r.stale_s.is_none()));
             Some(Peer { shape: shape(p.kind), mark: peer_mark(p.state)?, value })
         };
-        Self { phone: phone_mark(core.phone), peers: core.peers.map(|p| p.as_ref().and_then(peer)) }
+        let peers = if radio_down(core) { [None; MAX_PERIPHERALS] } else { core.peers.map(|p| p.as_ref().and_then(peer)) };
+        Self { phone: phone_mark(core.phone), peers }
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.phone.is_none() && self.peers.iter().all(Option::is_none)
     }
+}
+
+/// Off, or held after a fault: nothing is looked for, whatever the peripherals' states say.
+const fn radio_down(core: &Core) -> bool {
+    matches!(core.radio, RadioStatus::Off | RadioStatus::Fault(_))
 }
 
 const fn shape(_: Kind) -> Shape {
@@ -101,7 +107,8 @@ pub struct Sensor {
     pub unit: Option<Msg>,
     /// What it is doing: in place of the reading's unit when something is wrong with it.
     pub state: Option<Msg>,
-    /// What the wearer can do, or what it does next.
+    /// What the wearer can do, or what it does next; the page puts a stale reading's age in its
+    /// place when the state words take the line under the reading.
     pub hint: Option<Msg>,
 }
 
@@ -109,7 +116,7 @@ impl Sensor {
     /// No sensor chosen.
     pub const NONE: Self = Self { title: Msg::SensorTitleHeartRate, reading: None, unit: None, state: Some(Msg::SensorNone), hint: None };
 
-    /// The page for `core`'s first wanted peripheral, or that the radio is off.
+    /// The page for `core`'s first wanted peripheral, or that the radio is off or held.
     #[must_use]
     pub fn of(core: &Core) -> Self {
         let Some(p) = core.peers.iter().flatten().find(|p| p.state != PeerState::Off) else {
@@ -119,8 +126,12 @@ impl Sensor {
             Kind::HeartRate => Msg::SensorTitleHeartRate,
             Kind::Ftms(_) | Kind::Csc | Kind::Cps => Msg::SensorTitle,
         };
-        if core.radio == RadioStatus::Off {
-            return Self { title, reading: None, unit: None, state: Some(Msg::SensorRadioOff), hint: None };
+        match core.radio {
+            RadioStatus::Off => return Self { title, reading: None, unit: None, state: Some(Msg::SensorRadioOff), hint: None },
+            RadioStatus::Fault(_) => {
+                return Self { title, reading: None, unit: None, state: Some(Msg::SensorRadioHeld), hint: Some(Msg::BluetoothSeePage) };
+            }
+            RadioStatus::Starting | RadioStatus::Ok => {}
         }
         let unit = match p.kind {
             Kind::HeartRate => Some(Msg::SensorUnitBpm),
@@ -244,9 +255,29 @@ mod tests {
         assert!(Row::of(&c).is_empty());
         assert_eq!(Sensor::of(&c).state, Some(Msg::SensorNone));
         let wanted = core(PhoneStatus::Off, [Some(PeerState::Connecting), None, None]);
-        assert!(!Row::of(&wanted).is_empty());
+        assert!(Row::of(&wanted).is_empty());
         let page = Sensor::of(&wanted);
         assert_eq!((page.state, page.hint, page.reading), (Some(Msg::SensorRadioOff), None, None));
+    }
+
+    /// With the radio off or held after a fault nothing is looked for: no peripheral in the row,
+    /// and the page says why.
+    #[test]
+    fn a_radio_down_shows_no_peripheral_looked_for() {
+        use wrist_ble::policy::status::RadioStatus;
+        let fault = PhoneStatus::Fault { cause: FaultCause::KeptResetting, retry_at: Instant(0) };
+        for state in [PeerState::Reconnecting { since: Millis(0), attempts: 2 }, PeerState::Finding { slow: false, since: Millis(0) }] {
+            let mut off = core(PhoneStatus::Off, [Some(state), None, None]);
+            assert_eq!(Row::of(&off), Row::EMPTY, "{state:?}");
+            assert_eq!(Sensor::of(&off).state, Some(Msg::SensorRadioOff));
+            let mut held = core(fault, [Some(state), None, None]);
+            held.radio = RadioStatus::Fault(FaultCause::KeptResetting);
+            assert_eq!(Row::of(&held), Row { phone: Some(Mark::Struck), ..Row::EMPTY }, "{state:?}");
+            let page = Sensor::of(&held);
+            assert_eq!((page.state, page.hint, page.reading), (Some(Msg::SensorRadioHeld), Some(Msg::BluetoothSeePage), None));
+            off.radio = RadioStatus::Starting;
+            assert_eq!(Row::of(&off).peers[0].map(|p| p.mark), Some(Mark::Hollow), "starting: looked for once it is up");
+        }
     }
 
     /// The page is the first wanted peripheral's; the row has each in its slot.

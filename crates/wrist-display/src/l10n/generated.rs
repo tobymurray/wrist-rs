@@ -3,7 +3,7 @@
 use crate::l10n::{DatePiece, Locale, Piece, Plural, TimePiece};
 
 /// How many messages there are.
-pub const MESSAGES: usize = 56;
+pub const MESSAGES: usize = 57;
 
 /// Every message, in `l10n/en.ftl`'s order, with its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,9 +105,11 @@ pub enum Msg {
     // No sensor chosen.
     /// `none chosen`
     SensorNone,
-    // A sensor chosen, the radio off.
+    // A sensor chosen, the radio off; or held after a fault, its retry on the Bluetooth page.
     /// `Bluetooth off`
     SensorRadioOff,
+    /// `Bluetooth stopped`
+    SensorRadioHeld,
     // Looked for, not linked since it was chosen; during a workout, a few seconds each minute.
     /// `looking for it`
     SensorFinding,
@@ -202,25 +204,26 @@ impl Msg {
             Self::SensorAge { s: a0 } => (34, [a0]),
             Self::SensorNone => (35, [0]),
             Self::SensorRadioOff => (36, [0]),
-            Self::SensorFinding => (37, [0]),
-            Self::SensorFindingSlow => (38, [0]),
-            Self::SensorWearIt => (39, [0]),
-            Self::SensorConnecting => (40, [0]),
-            Self::SensorUnstable => (41, [0]),
-            Self::SensorCheckFit => (42, [0]),
-            Self::SensorIdle => (43, [0]),
-            Self::SensorQuiet => (44, [0]),
-            Self::SensorNoContact => (45, [0]),
-            Self::SensorReconnecting => (46, [0]),
-            Self::SensorAttempt { n: a0 } => (47, [a0]),
-            Self::SensorServiceMissing => (48, [0]),
-            Self::SensorLookingAgain => (49, [0]),
-            Self::SensorNotFound => (50, [0]),
-            Self::SensorKeptDropping => (51, [0]),
-            Self::SensorPairingFailed => (52, [0]),
-            Self::SensorIncompatible => (53, [0]),
-            Self::SensorBusy => (54, [0]),
-            Self::SensorBusyHint => (55, [0]),
+            Self::SensorRadioHeld => (37, [0]),
+            Self::SensorFinding => (38, [0]),
+            Self::SensorFindingSlow => (39, [0]),
+            Self::SensorWearIt => (40, [0]),
+            Self::SensorConnecting => (41, [0]),
+            Self::SensorUnstable => (42, [0]),
+            Self::SensorCheckFit => (43, [0]),
+            Self::SensorIdle => (44, [0]),
+            Self::SensorQuiet => (45, [0]),
+            Self::SensorNoContact => (46, [0]),
+            Self::SensorReconnecting => (47, [0]),
+            Self::SensorAttempt { n: a0 } => (48, [a0]),
+            Self::SensorServiceMissing => (49, [0]),
+            Self::SensorLookingAgain => (50, [0]),
+            Self::SensorNotFound => (51, [0]),
+            Self::SensorKeptDropping => (52, [0]),
+            Self::SensorPairingFailed => (53, [0]),
+            Self::SensorIncompatible => (54, [0]),
+            Self::SensorBusy => (55, [0]),
+            Self::SensorBusyHint => (56, [0]),
         }
     }
 }
@@ -311,6 +314,8 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("none chosen")],
         // sensor-radio-off
         &[Piece::Text("Bluetooth off")],
+        // sensor-radio-held
+        &[Piece::Text("Bluetooth stopped")],
         // sensor-finding
         &[Piece::Text("looking for it")],
         // sensor-finding-slow

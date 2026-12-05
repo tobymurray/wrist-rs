@@ -85,8 +85,9 @@ sensor-unit-bpm = bpm
 sensor-age = { $s } s ago
 # No sensor chosen.
 sensor-none = none chosen
-# A sensor chosen, the radio off.
+# A sensor chosen, the radio off; or held after a fault, its retry on the Bluetooth page.
 sensor-radio-off = Bluetooth off
+sensor-radio-held = Bluetooth stopped
 # Looked for, not linked since it was chosen; during a workout, a few seconds each minute.
 sensor-finding = looking for it
 sensor-finding-slow = looking now and then
