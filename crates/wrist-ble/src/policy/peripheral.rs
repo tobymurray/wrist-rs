@@ -68,8 +68,7 @@ pub struct Ctx<'a> {
     pub peer: PeerAddr,
     pub power: Power,
     pub workout: bool,
-    /// The chip is up. None of the machine's clocks runs while it is not, so a radio off or held
-    /// after a fault spends no attempt and no part of the give-up.
+    /// The chip is up: none of the machine's clocks runs while it is not.
     pub radio: bool,
 }
 

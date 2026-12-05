@@ -66,9 +66,7 @@ pub enum StrapAddress {
     EitherType,
 }
 
-/// A peer's address for `hr`: as [`parse_address`] reads it, or with ` (public)` after it. A bare
-/// address is public unless it could be static random, since the chip dials only the type it is
-/// given.
+/// A peer's address for `hr`, as [`parse_address`] reads it or with ` (public)` after it.
 ///
 /// # Errors
 ///
