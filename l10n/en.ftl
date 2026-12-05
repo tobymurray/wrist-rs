@@ -67,3 +67,54 @@ bluetooth-see-page = see Bluetooth
 # The radio held after a fault: before the time of day it is tried again by itself. Select, on
 # the switch, turns it off; again, starts it afresh.
 bluetooth-retry = retry
+
+## The glyph row, on the face above the date
+
+# A sensor's reading: beside its symbol, and large on its page.
+face-reading = { $value }
+
+## A sensor
+
+# The page's title: what the sensor measures, in capitals like the other pages' titles.
+sensor-title-heart-rate = HEART RATE
+# The title for a sensor of a kind without its own.
+sensor-title = SENSOR
+# Under the reading in large figures, while it is current: its unit.
+sensor-unit-bpm = bpm
+# Under the reading drawn grey, no longer current: how many seconds old it is.
+sensor-age = { $s } s ago
+# No sensor chosen.
+sensor-none = none chosen
+# A sensor chosen, the radio off.
+sensor-radio-off = Bluetooth off
+# Looked for, not linked since it was chosen; during a workout, a few seconds each minute.
+sensor-finding = looking for it
+sensor-finding-slow = looking now and then
+# What the wearer can do while it is looked for, or after it was not found.
+sensor-wear-it = wear it or turn it on
+# Linked, not yet sending.
+sensor-connecting = connecting
+# Sending, but dropping or falling quiet often.
+sensor-unstable = signal unstable
+# What the wearer can do about it, or after it kept dropping.
+sensor-check-fit = check fit and battery
+# Linked, with nothing to send: a sensor at rest.
+sensor-idle = idle
+# Linked, and nothing received for a while.
+sensor-quiet = nothing received
+# A heart-rate strap that says it is not touching the skin; no reading is shown.
+sensor-no-contact = not touching skin
+# The link was lost, and it is looked for again; how many tries so far.
+sensor-reconnecting = lost: reconnecting
+sensor-attempt = attempt { $n }
+# Linked, but without the service it was chosen for, and looked at again shortly.
+sensor-service-missing = service missing
+sensor-looking-again = looking again
+# Given up on until the wearer acts.
+sensor-not-found = not found: stopped
+sensor-kept-dropping = kept dropping: stopped
+sensor-pairing-failed = couldn't pair: stopped
+sensor-incompatible = not this kind of sensor
+# Not linked while the radio is busy with something that comes first; it carries on after.
+sensor-busy = radio busy
+sensor-busy-hint = it carries on after

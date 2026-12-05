@@ -3,10 +3,17 @@
 use inscribed_disc::audit::off_glass;
 use inscribed_disc::{Abgr2222, Clip, Surface};
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, render, About, Battery, Bluetooth, Clock, Date, Faces, Prompt, Radio, Short, Status,
+    compose, compose_about, compose_battery, compose_bluetooth, compose_sensor, render, About, Battery, Bluetooth, Clock, Date, Faces, Prompt, Radio, Short, Status,
     ATKINSON, EN_GB,
     POPPINS,
 };
+use wrist_ble::policy::chip::FaultCause;
+use wrist_ble::policy::peripheral::StopReason;
+use wrist_ble::policy::plan::{Conflict, PlanHealth};
+use wrist_ble::policy::profile::Kind;
+use wrist_ble::policy::status::{PeerState, PeerStatus, PhoneStatus, RadioStatus, Status as CoreStatus, Unreachable};
+use wrist_ble::Millis;
+use wrist_display::glass::peers::{Row, Sensor};
 use wrist_display::glass::text::{Glass, Placed};
 use wrist_display::glass::{ring, HEIGHT, MARGIN, RING_INSET, RING_STROKE, WIDTH};
 
@@ -29,6 +36,7 @@ fn cases() -> Vec<(&'static str, Status)> {
                 ringing: false,
                 missed: false,
                 old_key: false,
+                row: Row::default(),
             },
         ),
         (
@@ -41,6 +49,7 @@ fn cases() -> Vec<(&'static str, Status)> {
                 ringing: false,
                 missed: false,
                 old_key: false,
+                row: Row::default(),
             },
         ),
         ("none", Status::default()),
@@ -97,6 +106,25 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
     for (name, a) in abouts {
         all.push((format!("about-{name}"), compose_about(&a, &EN_GB, faces)));
     }
+    for (name, state) in peer_states() {
+        for (phone_name, phone) in [("connected", PhoneStatus::Connected), ("discoverable", PhoneStatus::Discoverable { interval_ms: Some(995) })] {
+            let core = core(phone, Some(state));
+            all.push((format!("face-{phone_name}-{name}"), compose(&Status { row: Row::of(&core), ..typical() }, &EN_GB, faces)));
+        }
+        let core = core(PhoneStatus::Connected, Some(state));
+        all.push((format!("sensor-{name}"), compose_sensor(&Sensor::of(&core), &EN_GB, faces)));
+    }
+    let wanted = core(PhoneStatus::Off, Some(PeerState::Connecting));
+    all.push(("sensor-radio-off".into(), compose_sensor(&Sensor::of(&wanted), &EN_GB, faces)));
+    let none = core(PhoneStatus::Connected, None);
+    all.push(("sensor-none".into(), compose_sensor(&Sensor::of(&none), &EN_GB, faces)));
+    for (name, phone) in [
+        ("securing", PhoneStatus::Securing),
+        ("fault", PhoneStatus::Fault { cause: FaultCause::StartFailed, retry_at: wrist_ble::Instant(0) }),
+        ("unreachable", PhoneStatus::Unreachable { reason: Unreachable::Starting, since: Millis(4_000) }),
+    ] {
+        all.push((format!("face-{name}"), compose(&Status { row: Row::of(&core(phone, None)), ..typical() }, &EN_GB, faces)));
+    }
     let radios = [Radio::Off, Radio::Starting, Radio::On, Radio::Discoverable, Radio::Connected, Radio::Secure, Radio::Failed];
     for radio in radios {
         for (name, prompt) in [("idle", None), ("compare", Some(Prompt::Compare(888_888))), ("passkey", Some(Prompt::Passkey(0)))] {
@@ -109,6 +137,39 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
         }
     }
     all
+}
+
+/// Every kind of peripheral status, at its widest.
+fn peer_states() -> Vec<(&'static str, PeerState)> {
+    let s = Millis::secs;
+    vec![
+        ("finding", PeerState::Finding { slow: false, since: s(12) }),
+        ("finding-slow", PeerState::Finding { slow: true, since: s(12) }),
+        ("connecting", PeerState::Connecting),
+        ("live", PeerState::Live { value: 188, age: Millis(800), current: true }),
+        ("live-stale", PeerState::Live { value: 188, age: Millis(4_900), current: false }),
+        ("unstable", PeerState::Unstable { value: Some(188), age: Millis(800), current: true }),
+        ("unstable-stale", PeerState::Unstable { value: Some(188), age: s(28), current: false }),
+        ("unstable-none", PeerState::Unstable { value: None, age: s(40), current: false }),
+        ("idle", PeerState::Idle),
+        ("no-contact", PeerState::NoContact),
+        ("quiet", PeerState::Quiet { value: Some(188), age: s(28) }),
+        ("quiet-none", PeerState::Quiet { value: None, age: s(28) }),
+        ("reconnecting", PeerState::Reconnecting { since: s(12), attempts: u16::MAX }),
+        ("rechecking", PeerState::Rechecking { left: Some(s(9)) }),
+        ("not-found", PeerState::Stopped(StopReason::NotFound)),
+        ("kept-dropping", PeerState::Stopped(StopReason::KeptDropping)),
+        ("pairing-failed", PeerState::Stopped(StopReason::PairingFailed)),
+        ("busy", PeerState::Stopped(StopReason::RadioBusy(Conflict::Transfer))),
+        ("incompatible", PeerState::Incompatible),
+    ]
+}
+
+/// The core's status with `phone` and, if any, one heart-rate strap in `peer`.
+fn core(phone: PhoneStatus, peer: Option<PeerState>) -> CoreStatus {
+    let mut peers = [None; 3];
+    peers[0] = peer.map(|state| PeerStatus { kind: Kind::HeartRate, unit: "bpm", state });
+    CoreStatus { radio: if phone == PhoneStatus::Off { RadioStatus::Off } else { RadioStatus::Ok }, phone, peers, plan: PlanHealth::Ok, drift: Millis(0) }
 }
 
 fn text_frame(glass: &Glass, clip: Clip) -> Vec<u8> {

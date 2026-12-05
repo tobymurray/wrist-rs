@@ -80,6 +80,7 @@ use wrist_ble::policy::invariants::Invariant;
 use wrist_ble::policy::peripheral::Stage;
 use wrist_ble::policy::profile::HEART_RATE;
 use wrist_ble::policy::status::{next_change, status, PeerLog, Status as CoreStatus, StatusLog};
+use wrist_display::glass::peers::{Row, Sensor};
 use wrist_ble::policy::tally::Tally;
 use wrist_bluenrg2::shadow::verdict::Disagreement;
 use wrist_bluenrg2::shadow::{Mode, Observer, Shadow};
@@ -2012,6 +2013,7 @@ impl Link<'_> {
         if self.status_log.last(now, &s) {
             write_status_line(self.uart, &s);
         }
+        shown(&s);
     }
 
     /// The core's counters and the radio onto the `ble` line, and a status line, and one for a
@@ -2021,6 +2023,7 @@ impl Link<'_> {
         let now = self.shadow.now();
         let s = status(self.shadow.state(), now);
         TALLY.lock(|t| t.set(self.shadow.core_tally()));
+        shown(&s);
         if self.status_log.due(now, &s) {
             write_status_line(self.uart, &s);
         }
@@ -2483,6 +2486,31 @@ fn set_state(state: u8) {
 fn set_encrypted(on: bool) {
     if ENCRYPTED.swap(on, Ordering::Relaxed) != on {
         redraw();
+    }
+}
+
+/// The glyph row and the sensor page as the core's status last had them.
+static ROW: Mutex<CriticalSectionRawMutex, Cell<Row>> = Mutex::new(Cell::new(Row::EMPTY));
+static SENSOR: Mutex<CriticalSectionRawMutex, Cell<Sensor>> = Mutex::new(Cell::new(Sensor::NONE));
+
+/// The face's glyph row.
+pub fn row() -> Row {
+    ROW.lock(Cell::get)
+}
+
+/// What the sensor page shows.
+pub fn sensor() -> Sensor {
+    SENSOR.lock(Cell::get)
+}
+
+/// `s` on the face and the sensor page, each redrawn only if what it shows has changed.
+fn shown(s: &CoreStatus) {
+    let (row, sensor) = (Row::of(s), Sensor::of(s));
+    if ROW.lock(|r| r.replace(row)) != row {
+        crate::redraw(wrist_logic::pages::Page::Face);
+    }
+    if SENSOR.lock(|p| p.replace(sensor)) != sensor {
+        crate::redraw(wrist_logic::pages::Page::Sensor);
     }
 }
 

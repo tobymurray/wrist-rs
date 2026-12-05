@@ -8,6 +8,7 @@ use incised_text::{chars, Face, Style};
 use inscribed_disc::geometry::lit_start;
 use inscribed_disc::{Abgr2222, Surface};
 
+use crate::glass::symbols::SYMBOLS;
 use crate::glass::{HEIGHT, MARGIN, WIDTH};
 
 /// The most UTF-8 bytes a line holds.
@@ -34,6 +35,10 @@ pub struct Line {
     len: u8,
     /// Bit `i` set when byte `i` is a digit of a reading or the time.
     figures: u32,
+    /// Bit `i` set when byte `i` is drawn grey: a reading no longer current.
+    dim: u32,
+    /// What is pushed now is dim.
+    dimming: bool,
 }
 
 impl Default for Line {
@@ -45,7 +50,7 @@ impl Default for Line {
 impl Line {
     #[must_use]
     pub const fn new() -> Self {
-        Self { buf: [0; LINE_BYTES], len: 0, figures: 0 }
+        Self { buf: [0; LINE_BYTES], len: 0, figures: 0, dim: 0, dimming: false }
     }
 
     /// Words and numbers come only through [`crate::l10n::Sink`].
@@ -57,8 +62,22 @@ impl Line {
             if figures {
                 self.figures |= 1 << at;
             }
+            if self.dimming {
+                self.dim |= 1 << at;
+            }
         }
         Ok(())
+    }
+
+    /// What `f` pushes, drawn grey.
+    ///
+    /// # Errors
+    /// `f`'s.
+    pub fn dimmed(&mut self, f: impl FnOnce(&mut Self) -> Result<(), Overflow>) -> Result<(), Overflow> {
+        let was = core::mem::replace(&mut self.dimming, true);
+        let pushed = f(self);
+        self.dimming = was;
+        pushed
     }
 
     /// Data that does not change while it is shown, in the face's own widths.
@@ -74,16 +93,48 @@ impl Line {
         core::str::from_utf8(&self.buf[..usize::from(self.len)]).unwrap_or("")
     }
 
+    /// The text before byte `at` and after it, each as this line marked it; `None` unless `at`
+    /// is a character boundary inside the line.
+    #[must_use]
+    pub fn split(&self, at: usize) -> Option<(Self, Self)> {
+        if at == 0 || at >= usize::from(self.len) || !self.as_str().is_char_boundary(at) {
+            return None;
+        }
+        let mut head = *self;
+        head.len = u8::try_from(at).ok()?;
+        head.figures &= (1 << at) - 1;
+        head.dim &= (1 << at) - 1;
+        let mut tail = Self::new();
+        tail.len = self.len - head.len;
+        tail.buf[..usize::from(tail.len)].copy_from_slice(&self.buf[at..usize::from(self.len)]);
+        tail.figures = self.figures >> at;
+        tail.dim = self.dim >> at;
+        Some((head, tail))
+    }
+
     fn pop(&mut self) {
         if let Some((i, _)) = self.as_str().char_indices().next_back() {
             self.len = u8::try_from(i).unwrap_or(0);
             self.figures &= (1 << i) - 1;
+            self.dim &= (1 << i) - 1;
         }
     }
 
     /// Each character as the face looks it up, and whether it takes a figure's cell.
     fn chars(&self) -> impl Iterator<Item = (char, bool)> + '_ {
         self.shown().map(|(c, figure, _)| (c, figure))
+    }
+
+    /// Whether each character of [`Line::chars`] is drawn grey: as its first byte is.
+    fn dims(&self) -> impl Iterator<Item = bool> + '_ {
+        let mut source = self.as_str().char_indices();
+        chars(self.as_str()).map(move |c| {
+            let (i, first) = source.next().unwrap_or((0, c));
+            if first != c {
+                source.next();
+            }
+            self.dim & (1 << i) != 0
+        })
     }
 
     /// [`Line::chars`], each with what it shows once the line loses its last character: the
@@ -159,12 +210,14 @@ impl Font {
     }
 
     /// The face that draws `c`, and the character it draws: a figure dash the face lacks as its
-    /// minus sign, which sits where figures do.
+    /// minus sign, which sits where figures do, and a symbol from [`SYMBOLS`].
     pub(crate) fn source(&self, c: char, figure: bool) -> (&'static Face, char) {
         if figure && self.figures.glyph(c).is_some() {
             (self.figures, c)
         } else if c == FIGURE_DASH && self.face.glyph(c).is_none() {
             (self.face, if self.face.glyph(MINUS).is_some() { MINUS } else { '-' })
+        } else if self.face.glyph(c).is_none() && SYMBOLS.glyph(c).is_some() {
+            (&SYMBOLS, c)
         } else {
             (self.face, c)
         }
@@ -234,6 +287,8 @@ pub struct Glyph {
     /// Where its face draws it from.
     pub(crate) x: i32,
     pub(crate) figure: bool,
+    /// Drawn grey.
+    pub dim: bool,
 }
 
 /// Each character of `line` in `font`, its advance centred on the panel.
@@ -246,10 +301,10 @@ fn layout<'a>(font: &'a Font, line: &'a Line) -> impl Iterator<Item = Glyph> + '
         })
     };
     let mut pen = CENTRE - cells().map(|(.., a)| a).sum::<i32>() / 2;
-    cells().map(move |(ch, figure, m, advance)| {
+    cells().zip(line.dims()).map(move |((ch, figure, m, advance), dim)| {
         let x = if figure { pen + (advance - m.advance) / 2 } else { pen };
         let ink = if m.ink_right > m.ink_left { (x + m.ink_left, x + m.ink_right) } else { (x, x) };
-        let g = Glyph { ch, pen, advance, ink, x, figure };
+        let g = Glyph { ch, pen, advance, ink, x, figure, dim };
         pen += advance;
         g
     })
@@ -346,6 +401,9 @@ impl Cells {
 
 pub const MAX_LINES: usize = 8;
 
+/// The ink of a dim character, whatever the line's.
+pub const DIM: Abgr2222 = Abgr2222::GREY;
+
 /// A line as drawn: its font, its baseline, and its advance centred on the panel.
 #[derive(Clone, Copy)]
 pub struct Placed {
@@ -390,12 +448,12 @@ impl Placed {
         layout(&self.font, &self.line)
     }
 
-    /// Draws the characters whose ink meets `columns`.
+    /// Draws the characters whose ink meets `columns`, the dim ones in [`DIM`].
     fn draw<D: DrawTarget<Color = Abgr2222>>(&self, target: &mut D, columns: &Range<i32>, ink: Abgr2222) {
-        let style = Style::left(ink, Abgr2222::BLACK);
         for g in self.glyphs().filter(|g| g.ink.0 < columns.end && g.ink.1 > columns.start) {
             let (face, c) = self.font.source(g.ch, g.figure);
             let mut buf = [0u8; 4];
+            let style = Style::left(if g.dim { DIM } else { ink }, Abgr2222::BLACK);
             let _ = face.draw(target, c.encode_utf8(&mut buf), g.x, self.baseline, style);
         }
     }
@@ -509,6 +567,7 @@ pub fn strips(marked: &[bool; WIDTH as usize], widest: usize) -> impl Iterator<I
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use inscribed_disc::geometry::band_chord;
 
     use super::{fits, ink_rows, layout, narrowest_chord, Font, Line, Metrics, H, MARGIN, W};
@@ -574,6 +633,31 @@ mod tests {
                 assert_eq!(fits(&font, baseline, &line), laid_out_fits(&font, baseline, &line));
             }
         }
+    }
+
+    #[test]
+    fn a_split_line_keeps_its_figures_and_grey_on_each_side() {
+        use crate::l10n::Sink;
+        let mut line = Line::new();
+        line.push_verbatim("é ").unwrap();
+        line.dimmed(|l| l.number(42)).unwrap();
+        line.push_verbatim(" x").unwrap();
+        assert_eq!(line.split(0), None);
+        assert_eq!(line.split(1), None, "inside a character");
+        assert_eq!(line.split(line.as_str().len()), None);
+        let (head, tail) = line.split(4).unwrap();
+        assert_eq!((head.as_str(), tail.as_str()), ("é 4", "2 x"));
+        assert_eq!(head.chars().collect::<std::vec::Vec<_>>(), [('é', false), (' ', false), ('4', true)]);
+        assert_eq!(head.dims().collect::<std::vec::Vec<_>>(), [false, false, true]);
+        assert_eq!(tail.chars().collect::<std::vec::Vec<_>>(), [('2', true), (' ', false), ('x', false)]);
+        assert_eq!(tail.dims().collect::<std::vec::Vec<_>>(), [true, false, false]);
+        let mut popped = line;
+        popped.pop();
+        popped.pop();
+        popped.pop();
+        assert_eq!(popped.dims().collect::<std::vec::Vec<_>>(), [false, false, true]);
+        popped.push_verbatim("9").unwrap();
+        assert_eq!(popped.dims().last(), Some(false), "a popped character's grey goes with it");
     }
 
     #[test]

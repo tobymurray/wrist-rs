@@ -1796,6 +1796,7 @@ dependencies = [
  "embedded-graphics",
  "incised-text",
  "inscribed-disc",
+ "wrist-ble",
 ]
 
 [[package]]

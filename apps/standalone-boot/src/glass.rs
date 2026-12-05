@@ -83,7 +83,15 @@ pub fn status(soc_pct: Option<u8>) -> Status {
         ringing: crate::alarm::ringing(),
         missed: crate::alarm::missed(),
         old_key: old_key(),
+        row: row(),
     }
+}
+
+fn row() -> wrist_display::glass::peers::Row {
+    #[cfg(feature = "ble")]
+    return crate::ble::row();
+    #[cfg(not(feature = "ble"))]
+    wrist_display::glass::peers::Row::EMPTY
 }
 
 fn old_key() -> bool {

@@ -3,9 +3,11 @@
 mod blit;
 pub mod dump;
 pub mod pages;
+pub mod peers;
 pub mod scene;
 pub mod stress;
 pub mod switch;
+pub mod symbols;
 pub mod text;
 
 use embedded_graphics::prelude::*;

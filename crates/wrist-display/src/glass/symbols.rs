@@ -1,0 +1,251 @@
+//! The glyph row's symbols: a small face drawn here from outlines, which every [`Font`] falls back
+//! to for the code points it lacks. Each symbol stands on the baseline about as tall as a capital
+//! of the words beside it.
+//!
+//! [`Font`]: crate::glass::text::Font
+
+// The art is a few pixels across, so every cast in building it is exact.
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::many_single_char_names)]
+
+use incised_text::{Face, Node};
+
+/// What a symbol is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Phone,
+    Heart,
+}
+
+/// How a symbol is filled, which says how far along its link is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// Linked and working.
+    Solid,
+    /// Linked, not yet working: an outline filled to half its height.
+    Half,
+    /// Looked for: an outline.
+    Hollow,
+    /// Stopped until the wearer acts: an outline struck through.
+    Struck,
+}
+
+/// The first code point, in the Private Use Area; then four marks for each shape in turn.
+const FIRST: u32 = 0xE000;
+
+/// The character that draws `shape` with `mark`.
+#[must_use]
+pub const fn symbol(shape: Shape, mark: Mark) -> char {
+    match char::from_u32(FIRST + 4 * shape as u32 + mark as u32) {
+        Some(c) => c,
+        None => '?',
+    }
+}
+
+/// `#` inked, anything else not; every row as wide.
+const PHONE: [&str; 18] = [
+    ".##########.",
+    "############",
+    "############",
+    "############",
+    "############",
+    "############",
+    "############",
+    "############",
+    "############",
+    "############",
+    "############",
+    "############",
+    "############",
+    "############",
+    "############",
+    "############",
+    "############",
+    ".##########.",
+];
+
+/// The solid phone's button, cut out of it: (column, row).
+const BUTTON: [(usize, usize); 4] = [(5, 14), (6, 14), (5, 15), (6, 15)];
+
+const HEART: [&str; 14] = [
+    "..####....####..",
+    ".######..######.",
+    "################",
+    "################",
+    "################",
+    "################",
+    "################",
+    ".##############.",
+    "..############..",
+    "...##########...",
+    "....########....",
+    ".....######.....",
+    "......####......",
+    ".......##.......",
+];
+
+/// How thick an outline is.
+const STROKE: i32 = 2;
+
+const fn inked(art: &[&str], x: i32, y: i32) -> bool {
+    if x < 0 || y < 0 || y as usize >= art.len() {
+        return false;
+    }
+    let row = art[y as usize].as_bytes();
+    (x as usize) < row.len() && row[x as usize] == b'#'
+}
+
+/// On the silhouette's edge: within [`STROKE`] steps, across or down, of a pixel off it.
+const fn edge(art: &[&str], x: i32, y: i32) -> bool {
+    let mut dy = -STROKE;
+    while dy <= STROKE {
+        let mut dx = -STROKE;
+        while dx <= STROKE {
+            if dx.abs() + dy.abs() <= STROKE && !inked(art, x + dx, y + dy) {
+                return true;
+            }
+            dx += 1;
+        }
+        dy += 1;
+    }
+    false
+}
+
+/// Within a pixel of the line from the top right corner to the bottom left.
+const fn slash(w: i32, h: i32, x: i32, y: i32) -> bool {
+    let (a, b) = (h - 1, w - 1);
+    let d = x * a + y * b - a * b;
+    d * d <= a * a + b * b
+}
+
+const fn lit(art: &[&str], shape: Shape, mark: Mark, x: i32, y: i32) -> bool {
+    let (w, h) = (art[0].len() as i32, art.len() as i32);
+    if !inked(art, x, y) {
+        return false;
+    }
+    match mark {
+        Mark::Solid => {
+            let mut i = 0;
+            while i < BUTTON.len() {
+                if matches!(shape, Shape::Phone) && BUTTON[i].0 as i32 == x && BUTTON[i].1 as i32 == y {
+                    return false;
+                }
+                i += 1;
+            }
+            true
+        }
+        Mark::Half => edge(art, x, y) || y >= h / 2,
+        Mark::Hollow => edge(art, x, y),
+        Mark::Struck => edge(art, x, y) || slash(w, h, x, y),
+    }
+}
+
+const fn bytes(art: &[&str]) -> usize {
+    (art[0].len() * art.len()).div_ceil(4)
+}
+
+const MARKS: [Mark; 4] = [Mark::Solid, Mark::Half, Mark::Hollow, Mark::Struck];
+const SHAPES: [(Shape, &[&str]); 2] = [(Shape::Phone, &PHONE), (Shape::Heart, &HEART)];
+const COUNT: usize = SHAPES.len() * MARKS.len();
+const DATA_LEN: usize = MARKS.len() * (bytes(&PHONE) + bytes(&HEART));
+
+/// Every symbol's node, and the 2 bpp bitstream they index, every pixel full or empty.
+const BUILT: ([Node; COUNT], [u8; DATA_LEN]) = {
+    let mut nodes = [Node { off: 0, cp: 0, w: 0, h: 0, top: 0, left: 0, adv: 0, flags: 0 }; COUNT];
+    let mut data = [0u8; DATA_LEN];
+    let mut off = 0;
+    let mut s = 0;
+    while s < SHAPES.len() {
+        let (shape, art) = SHAPES[s];
+        let (w, h) = (art[0].len(), art.len());
+        let mut m = 0;
+        while m < MARKS.len() {
+            let mut i = 0;
+            while i < w * h {
+                if lit(art, shape, MARKS[m], (i % w) as i32, (i / w) as i32) {
+                    data[off + i / 4] |= 3 << (2 * (i % 4));
+                }
+                i += 1;
+            }
+            nodes[s * MARKS.len() + m] = Node {
+                off: off as u32,
+                cp: symbol(shape, MARKS[m]) as u16,
+                w: w as u8,
+                h: h as u8,
+                top: h as i8,
+                left: 1,
+                adv: w as u8 + 2,
+                flags: 0,
+            };
+            off += bytes(art);
+            m += 1;
+        }
+        s += 1;
+    }
+    (nodes, data)
+};
+
+static NODES: [Node; COUNT] = BUILT.0;
+static DATA: [u8; DATA_LEN] = BUILT.1;
+
+/// The symbols, hard-aliased.
+pub static SYMBOLS: Face = Face { px: 18, ascent: 18, descent: 0, flags: 1, nodes: &NODES, data: &DATA };
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::string::String;
+    use std::vec::Vec;
+
+    /// The symbol as rows of `#` and `.`, as the face draws it.
+    fn drawn(c: char) -> Vec<String> {
+        let n = SYMBOLS.glyph(c).unwrap();
+        (0..usize::from(n.h))
+            .map(|y| {
+                (0..usize::from(n.w))
+                    .map(|x| {
+                        let i = n.off as usize * 4 + y * usize::from(n.w) + x;
+                        if (SYMBOLS.data[i / 4] >> (2 * (i % 4))) & 3 == 3 { '#' } else { '.' }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_symbol_is_found_by_its_character_and_stands_on_the_baseline() {
+        for shape in [Shape::Phone, Shape::Heart] {
+            for mark in MARKS {
+                let n = SYMBOLS.glyph(symbol(shape, mark)).unwrap();
+                assert_eq!(i32::from(n.top), i32::from(n.h), "{shape:?} {mark:?}");
+            }
+        }
+        assert!(NODES.windows(2).all(|p| p[0].cp < p[1].cp));
+    }
+
+    #[test]
+    fn a_solid_symbol_is_its_outline_filled() {
+        assert_eq!(drawn(symbol(Shape::Heart, Mark::Solid)), HEART.map(String::from));
+        let phone = drawn(symbol(Shape::Phone, Mark::Solid));
+        assert_eq!(phone[0], PHONE[0]);
+        assert_eq!(phone[14], "#####..#####");
+    }
+
+    #[test]
+    fn a_hollow_symbol_is_open_inside_and_a_half_one_filled_below_the_middle() {
+        let hollow = drawn(symbol(Shape::Phone, Mark::Hollow));
+        assert_eq!(hollow[1], "############");
+        assert_eq!(hollow[8], "##........##");
+        let half = drawn(symbol(Shape::Phone, Mark::Half));
+        assert_eq!(half[8], "##........##");
+        assert_eq!(half[9], "############");
+    }
+
+    #[test]
+    fn a_struck_symbol_is_crossed_from_corner_to_corner() {
+        let struck = drawn(symbol(Shape::Phone, Mark::Struck));
+        let hollow = drawn(symbol(Shape::Phone, Mark::Hollow));
+        assert_ne!(struck[8], hollow[8]);
+        assert!(struck.iter().zip(&hollow).all(|(s, h)| s.chars().zip(h.chars()).all(|(s, h)| s == '#' || h == '.')));
+    }
+}
