@@ -399,6 +399,7 @@ impl<'a> Core<'a> {
                     self.forget_radio(now);
                     self.state.phone = self.state.phone.step(now, phone::Event::RadioOn).0;
                     self.settled_since = now;
+                    self.peers(now, peripheral::Event::RadioUp);
                 }
                 Err(_) => self.chip(now, chip::Event::StartFailed, &mut out),
             },
@@ -1066,10 +1067,15 @@ impl<'a> Core<'a> {
         }
     }
 
+    fn radio_up(&self) -> bool {
+        matches!(self.state.chip.state, Chip::Ready(_))
+    }
+
     fn peer_step(&mut self, now: Instant, i: usize, e: peripheral::Event) {
         let goals = self.goals;
+        let radio = self.radio_up();
         let Some(p) = self.state.peers[i].as_mut() else { return };
-        let ctx = Ctx { profile: p.want.profile, peer: p.want.peer, power: goals.power, workout: goals.workout };
+        let ctx = Ctx { profile: p.want.profile, peer: p.want.peer, power: goals.power, workout: goals.workout, radio };
         p.machine = p.machine.step(&ctx, now, e);
         if self.gatt[i].link != p.machine.link() {
             self.gatt[i] = Gatt { link: p.machine.link(), ..Gatt::default() };
@@ -1549,8 +1555,9 @@ impl<'a> Core<'a> {
 
     fn deadline(&self, now: Instant) -> Option<Instant> {
         let goals = &self.goals;
+        let radio = self.radio_up();
         let peers = self.state.peers.iter().flatten().filter_map(|p| {
-            let ctx = Ctx { profile: p.want.profile, peer: p.want.peer, power: goals.power, workout: goals.workout };
+            let ctx = Ctx { profile: p.want.profile, peer: p.want.peer, power: goals.power, workout: goals.workout, radio };
             p.machine.deadline(&ctx, now)
         });
         let backoff = self.backoff.iter().filter_map(|b| b.until).filter(|&t| t > now);

@@ -852,3 +852,48 @@ fn a_peripheral_stopped_for_a_busy_radio_resumes_when_it_fits() {
     let m = h.core.state.peers[0].unwrap().machine;
     assert_eq!((m.stage, m.heard_at), (Stage::Seeking { since: Instant(5_000), quick: 0 }, Instant(5_000)));
 }
+
+/// A strap chosen before a night with the radio off is looked for when the radio comes back,
+/// with the whole give-up ahead of it, and still given up on that long after.
+#[test]
+fn the_give_up_waits_for_the_radio() {
+    let wanted = wanting(strap(), &HR);
+    let mut h = Harness::new(wanted);
+    h.at(1_000, Input::Goals(Goals { radio_on: false, ..wanted }));
+    run_to(&mut h, 1_000 + 3 * u64::from(GIVE_UP.0));
+    let on = h.now.0 + 1_000;
+    h.at(on, Input::Goals(wanted));
+    let up = started(&h.core);
+    h.step(up);
+    looked_for_then_given_up(&mut h, on);
+}
+
+/// So too after the chip was held for a fault and started again.
+#[test]
+fn the_give_up_waits_for_a_chip_held_after_a_fault() {
+    use wrist_ble::policy::chip::{Chip, RESETS_PER_HOUR};
+    let mut h = Harness::new(wanting(strap(), &HR));
+    for i in 0..=RESETS_PER_HOUR as u64 {
+        h.at(1_000 + i, Input::Radio(RadioEvent::ChipReset(wrist_ble::ResetCause::PowerOn)));
+        if matches!(h.core.state.chip.state, Chip::Starting { .. }) {
+            let up = started(&h.core);
+            h.step(up);
+        }
+    }
+    assert!(matches!(h.core.state.chip.state, Chip::Fault { .. }), "{:?}", h.core.state.chip.state);
+    run_to(&mut h, 2_000 + 3 * u64::from(GIVE_UP.0));
+    let on = h.now.0;
+    h.at(on, Input::RetryRadio);
+    let up = started(&h.core);
+    h.step(up);
+    looked_for_then_given_up(&mut h, on);
+}
+
+fn looked_for_then_given_up(h: &mut Harness, on: u64) {
+    let stage = |h: &Harness| h.core.state.peers[0].unwrap().machine.stage;
+    assert_eq!(stage(h), Stage::Seeking { since: Instant(on), quick: 0 });
+    run_to(h, on + u64::from(GIVE_UP.0) - 1);
+    assert!(!matches!(stage(h), Stage::Stopped(_)), "{:?}", stage(h));
+    run_to(h, on + u64::from(GIVE_UP.0) + 1_000);
+    assert_eq!(stage(h), Stage::Stopped(StopReason::NotFound));
+}
