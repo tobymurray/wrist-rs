@@ -1,6 +1,6 @@
 //! The core's operations as BlueNRG-2 commands.
 
-use bluenrg2::{ad, adv_filter_policy, adv_type, gap_proc, opcode, uuid_type, AddrKind};
+use bluenrg2::{ad, adv_filter_policy, adv_type, filter_duplicates, gap_proc, opcode, uuid_type, AddrKind};
 use wrist_ble::{BluetoothUuid, Cccd, ConnHandle, DisconnectReason, DiscoverWhat, LeConnRole, Op};
 
 use crate::events::Translator;
@@ -54,7 +54,7 @@ impl Command {
 
 /// The command that carries `op` out, the watch advertising as `name` (the complete local name),
 /// holding each link in the role `role` gives it and serving `server`. `None` for an operation no
-/// command here carries out: scanning and connecting, GATT as a client, and advertising that
+/// command here carries out: [`central`]'s, and advertising that
 /// takes no connection; for a name longer than [`MAX_NAME`]; for a notification of a
 /// characteristic `server` lacks; and for a disconnect reason ST does not list.
 pub fn command(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnRole>, server: Option<&Handles>) -> Option<Command> {
@@ -148,20 +148,31 @@ pub fn central(op: &Op, t: &Translator) -> Option<Command> {
             ],
         ),
         Op::CancelConnect => Command::new(opcode::ACI_GAP_TERMINATE_GAP_PROC, &[&[gap_proc::DIRECT_CONNECTION]]),
+        // Own address type (`bonds::static_random_address`).
+        Op::Scan(Some(p)) => Command::new(
+            opcode::ACI_GAP_START_GENERAL_DISCOVERY_PROC,
+            &[&p.interval.as_u16().to_le_bytes(), &p.window.as_u16().to_le_bytes(), &[AddrKind::RANDOM.as_raw(), filter_duplicates::ENABLED]],
+        ),
+        Op::Scan(None) => Command::new(opcode::ACI_GAP_TERMINATE_GAP_PROC, &[&[gap_proc::GENERAL_DISCOVERY]]),
         Op::RequestSecurity(l) if central(l) => Command::new(ACI_GAP_SEND_PAIRING_REQ, &[&handle(l), &[0]]),
-        Op::AnswerParamRequest(l, accept) => {
+        // Accepted, the chip updates the link to the parameters given: the link's own.
+        Op::AnswerParamRequest(l, kept) => {
             let r = t.request(*l)?;
+            let (min, max, latency, timeout) = match kept {
+                Some(p) => (p.interval, p.interval, p.latency, p.timeout),
+                None => (r.range.interval_min, r.range.interval_max, r.range.latency, r.range.timeout),
+            };
             Command::new(
                 opcode::ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_RESP,
                 &[
                     &handle(l),
-                    &r.range.interval_min.as_u16().to_le_bytes(),
-                    &r.range.interval_max.as_u16().to_le_bytes(),
-                    &r.range.latency.to_le_bytes(),
-                    &r.range.timeout.as_u16().to_le_bytes(),
+                    &min.as_u16().to_le_bytes(),
+                    &max.as_u16().to_le_bytes(),
+                    &latency.to_le_bytes(),
+                    &timeout.as_u16().to_le_bytes(),
                     // CE length, least and most.
                     &[0, 0, 0, 0],
-                    &[r.identifier, u8::from(*accept)],
+                    &[r.identifier, u8::from(kept.is_some())],
                 ],
             )
         }

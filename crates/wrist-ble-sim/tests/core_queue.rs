@@ -67,7 +67,7 @@ fn a_numeric_answer_survives_a_queue_of_parameter_answers() {
     let mut h = Harness::new();
     h.now = Instant(100);
     h.peer_request(0x810);
-    assert_eq!(h.ops.last(), Some(&Op::AnswerParamRequest(ConnHandle::new(0x810), false)));
+    assert_eq!(h.ops.last(), Some(&Op::AnswerParamRequest(ConnHandle::new(0x810), None)));
     for link in [0x801, 0x802, 0x803, 0x804] {
         h.peer_request(link);
     }
@@ -91,7 +91,7 @@ fn an_answer_takes_a_security_requests_place_and_the_request_is_counted() {
     }
     h.release();
     for link in links {
-        assert!(h.ops.contains(&Op::AnswerParamRequest(ConnHandle::new(link), false)), "{link:#x}: {:?}", h.ops);
+        assert!(h.ops.contains(&Op::AnswerParamRequest(ConnHandle::new(link), None)), "{link:#x}: {:?}", h.ops);
     }
     assert!(!h.ops.contains(&Op::RequestSecurity(phone())), "{:?}", h.ops);
     assert_eq!(h.core.counters.dropped, 1);
@@ -106,7 +106,7 @@ fn an_answer_already_queued_is_not_queued_twice() {
         h.peer_request(0x820);
     }
     h.release();
-    let answers = h.ops.iter().filter(|&&op| op == Op::AnswerParamRequest(ConnHandle::new(0x820), false)).count();
+    let answers = h.ops.iter().filter(|&&op| op == Op::AnswerParamRequest(ConnHandle::new(0x820), None)).count();
     assert_eq!(answers, 1, "{:?}", h.ops);
     assert_eq!(h.core.counters.dropped, 0);
 }
@@ -120,6 +120,6 @@ fn an_answer_with_no_room_left_is_counted() {
         h.peer_request(link);
     }
     h.release();
-    assert!(!h.ops.contains(&Op::AnswerParamRequest(ConnHandle::new(0x828), false)), "{:?}", h.ops);
+    assert!(!h.ops.contains(&Op::AnswerParamRequest(ConnHandle::new(0x828), None)), "{:?}", h.ops);
     assert_eq!(h.core.counters.dropped, 2);
 }

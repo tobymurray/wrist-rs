@@ -2,11 +2,12 @@
 
 use wrist_ble::{
     AddrKind, AttRef, BdAddr, BluetoothUuid, Cccd, CharRef, ConnHandle, ConnParams, DiscoverWhat, Duration, Failure, FailureKind, Instant, LeConnRole,
-    LinkParams, LinkStatus, Op, OpId, OpKind, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, SchedKind, ServiceRef, Snapshot,
-    MAX_LINKS,
+    LinkParams, LinkStatus, Op, ParamRange, OpId, OpKind, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, SchedKind, ServiceRef, Snapshot,
+    ScanParams, Slots, MAX_LINKS,
 };
 use wrist_ble::policy::engine::{Core, Input, CONNECT_BUDGET, CONNECT_REFILL};
-use wrist_ble::policy::goals::{Goals, Power, Want};
+use wrist_ble::policy::goals::{Goals, Power, ScanGoal, Want};
+use wrist_ble::policy::plan::Verdict;
 use wrist_ble::policy::peripheral::{attempt_window, Phase, Stage, StopReason, Then};
 use wrist_ble::policy::phone::SETTLE;
 use wrist_ble::policy::profile::{Profile, SecurityNeed, HEART_RATE};
@@ -82,7 +83,7 @@ impl Bench {
         self.ids += 1;
         self.open.push((id, op));
         self.feed(Input::Submitted(Ok(id)));
-        if matches!(op, Op::Advertise(_) | Op::CancelConnect | Op::AnswerParamRequest(..)) {
+        if matches!(op, Op::Advertise(_) | Op::CancelConnect | Op::AnswerParamRequest(..) | Op::Scan(_)) {
             self.end(|o| *o == op, Ok(Outcome::Done));
         }
     }
@@ -244,6 +245,30 @@ fn a_discovery_the_chip_refuses_busy_is_asked_again_and_one_refused_otherwise_fa
     assert_eq!(b.stage(), Stage::Dropping { link: link(), then: Then::Reconnect });
 }
 
+/// A procedure refused for want of buffers is asked again after the backoff, the link kept.
+#[test]
+fn a_procedure_refused_for_want_of_buffers_is_asked_again() {
+    let full = Failure { kind: FailureKind::NoResources, native: 0x64 };
+    let mut b = Bench::new(Power::Battery, &HEART_RATE);
+    b.refuse = Some(full);
+    b.connected();
+    assert!(matches!(b.stage(), Stage::Linked { phase: Phase::Discovering, .. }), "{:?}", b.stage());
+    b.run_to(3_000);
+    assert_eq!(b.count(|op| matches!(op, Op::Discover(..))), 2, "{:?}", b.ops);
+    b.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Service(Some(SERVICE))));
+    // The subscription, asked as the characteristic is found, refused the same way.
+    b.refuse = Some(full);
+    b.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Characteristic(Some(MEASUREMENT))));
+    assert_eq!(b.count(|op| matches!(op, Op::Subscribe(..))), 1, "{:?}", b.ops);
+    assert!(matches!(b.stage(), Stage::Linked { phase: Phase::Subscribing, .. }), "not missing: {:?}", b.stage());
+    b.run_to(b.now.0 + 3_000);
+    assert_eq!(b.count(|op| matches!(op, Op::Subscribe(..))), 2, "{:?}", b.ops);
+    b.end(|op| matches!(op, Op::Subscribe(..)), Ok(Outcome::Done));
+    assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
+    assert_eq!(b.count(|op| matches!(op, Op::Disconnect(..))), 0, "{:?}", b.ops);
+    assert_eq!(b.core.counters.busy_spent, 0);
+}
+
 // --- Security ---
 
 #[test]
@@ -380,6 +405,53 @@ fn a_retime_that_lands_ends_its_ask_and_holds_nothing() {
     b.event(RadioEvent::Params { link: link(), result: Ok(p) });
     assert!(b.core.state.centrals.link(link()).is_some_and(|c| !c.held));
     assert_eq!(b.core.pending().map(|p| p.op), None);
+}
+
+/// A strap's own request is accepted as the link runs when the link already meets it, and refused
+/// when meeting it would re-time the link, or while the core's own re-time is in flight.
+#[test]
+fn a_peripherals_request_the_link_already_meets_is_accepted_as_it_runs() {
+    let ms = |m: u32| Duration::from_u16(u16::try_from(m * 4 / 5).unwrap());
+    let ask = |lo, hi, latency, timeout_ms: u16| ParamRange { interval_min: ms(lo), interval_max: ms(hi), latency, timeout: Duration::from_u16(timeout_ms / 10) };
+    let answers = |b: &Bench| b.ops.iter().filter_map(|&(_, op)| if let Op::AnswerParamRequest(l, k) = op { Some((l, k)) } else { None }).collect::<Vec<_>>();
+
+    // Asked while the core's own re-time to the live interval is still in flight: refused.
+    let mut b = Bench::live(Power::Battery);
+    b.event(RadioEvent::PeerParamRequest { link: link(), range: ask(400, 650, 0, 6_000) });
+    assert_eq!(answers(&b).last(), Some(&(link(), None)));
+
+    // The re-time landed: a range around it is met as the link runs; one off it is not.
+    b.end(|op| matches!(op, Op::UpdateParams(..)), Ok(Outcome::Done));
+    let p = LinkParams { interval: live().interval_max, latency: 0, timeout: live().timeout };
+    b.event(RadioEvent::Params { link: link(), result: Ok(p) });
+    let refused = b.core.counters.refused_peer_requests;
+    b.event(RadioEvent::PeerParamRequest { link: link(), range: ask(400, 650, 0, 6_000) });
+    assert_eq!(answers(&b).last(), Some(&(link(), Some(p))));
+    assert_eq!(b.core.counters.refused_peer_requests, refused);
+    for (range, what) in [
+        (ask(15, 30, 0, 6_000), "a faster interval"),
+        (ask(600, 650, 0, 6_000), "a slower interval"),
+        (ParamRange { latency: 0, ..ask(400, 650, 0, 6_000) }, "the same latency, met"),
+        (ParamRange { timeout: Duration::from_u16(p.timeout.as_u16() - 1), ..ask(400, 650, 0, 6_000) }, "a shorter timeout"),
+    ] {
+        b.event(RadioEvent::PeerParamRequest { link: link(), range });
+        let met = what.ends_with("met");
+        assert_eq!(answers(&b).last(), Some(&(link(), met.then_some(p))), "{what}");
+    }
+    assert_eq!(b.count(|op| matches!(op, Op::UpdateParams(..))), 1, "nothing re-timed: {:?}", b.ops);
+    assert!(b.core.state.centrals.link(link()).is_some_and(|c| c.granted == Some(p)));
+}
+
+#[test]
+fn a_range_holds_a_link_within_it_at_each_bound() {
+    let p = LinkParams { interval: Duration::from_u16(400), latency: 2, timeout: Duration::from_u16(600) };
+    let r = ParamRange { interval_min: Duration::from_u16(400), interval_max: Duration::from_u16(400), latency: 2, timeout: Duration::from_u16(600) };
+    assert!(r.holds(&p));
+    assert!(!ParamRange { interval_min: Duration::from_u16(401), interval_max: Duration::from_u16(520), ..r }.holds(&p));
+    assert!(!ParamRange { interval_min: Duration::from_u16(320), interval_max: Duration::from_u16(399), ..r }.holds(&p));
+    assert!(!ParamRange { latency: 1, ..r }.holds(&p));
+    assert!(!ParamRange { timeout: Duration::from_u16(599), ..r }.holds(&p));
+    assert!(ParamRange { latency: 4, timeout: Duration::from_u16(3_200), ..r }.holds(&p));
 }
 
 // --- Pacing (I2) ---
@@ -813,4 +885,216 @@ fn a_link_that_comes_up_clears_the_failures_before_it() {
     b.run_to(failed + 30_000);
     let again: Vec<_> = b.when(|op| matches!(op, Op::Connect(..))).into_iter().filter(|&t| t > failed).collect();
     assert!(again.first().is_some_and(|&t| t < failed + 5_000), "{again:?} after {failed}");
+}
+
+// --- Scans ---
+
+fn bare(power: Power) -> Bench {
+    let mut b = Bench { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
+    b.feed(Input::Goals(Goals { radio_on: true, power, ..Goals::OFF }));
+    b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
+    b
+}
+
+const SCAN: ScanGoal = ScanGoal { duration: wrist_ble::Millis::secs(5), interval: Slots::from_u16(160), window: Slots::from_u16(96) };
+
+fn scan_params(g: ScanGoal) -> ScanParams {
+    ScanParams { interval: g.interval, window: g.window, active: true, duration: g.duration }
+}
+
+impl Bench {
+    fn scan(&mut self, scan: Option<ScanGoal>) {
+        let g = Goals { scan, ..*self.core.goals() };
+        self.feed(Input::Goals(g));
+    }
+
+    fn scans(&self) -> Vec<(u64, Op)> {
+        self.ops.iter().copied().filter(|(_, op)| matches!(op, Op::Scan(_))).collect()
+    }
+}
+
+/// A scan wanted runs beside advertising for its time, then the core ends it, once.
+#[test]
+fn a_wanted_scan_runs_for_its_time_beside_advertising() {
+    let mut b = bare(Power::Cable);
+    b.run_to(1_000);
+    assert!(b.core.state.radio.advertising.is_some());
+    b.scan(Some(SCAN));
+    assert_eq!(b.scans(), [(1_000, Op::Scan(Some(scan_params(SCAN))))]);
+    assert_eq!(b.core.target().scan, Verdict::Fits);
+    b.run_to(20_000);
+    assert_eq!(b.scans(), [(1_000, Op::Scan(Some(scan_params(SCAN)))), (6_000, Op::Scan(None))], "{:?}", b.ops);
+    assert!(b.core.state.radio.advertising.is_some() && b.core.state.radio.scanning.is_none());
+    // The same scan wanted again after it is let go runs again.
+    b.scan(None);
+    b.scan(Some(SCAN));
+    assert_eq!(b.scans().len(), 3, "{:?}", b.ops);
+}
+
+/// The chip's own end of a scan ends it: no stop and no second start.
+#[test]
+fn the_chips_end_of_a_scan_ends_it() {
+    let mut b = bare(Power::Cable);
+    b.scan(Some(SCAN));
+    b.now = Instant(3_000);
+    b.event(RadioEvent::ScanDone);
+    b.run_to(20_000);
+    assert_eq!(b.scans().len(), 1, "{:?}", b.ops);
+    assert_eq!(b.core.state.radio.scanning, None);
+}
+
+/// The chip's end of a scan the core stopped is nothing more: the next scan runs on.
+#[test]
+fn the_end_of_a_scan_the_core_stopped_ends_no_other() {
+    let mut b = bare(Power::Cable);
+    b.scan(Some(SCAN));
+    b.run_to(6_000);
+    assert_eq!(b.last(), Some(Op::Scan(None)));
+    b.scan(None);
+    b.scan(Some(SCAN));
+    assert_eq!(b.last(), Some(Op::Scan(Some(scan_params(SCAN)))));
+    b.event(RadioEvent::ScanDone);
+    assert!(b.core.state.radio.scanning.is_some(), "the stopped scan's end took the next");
+    b.run_to(9_000);
+    assert_eq!(b.scans().len(), 3, "{:?}", b.ops);
+}
+
+/// A stop the chip refuses finds the scan over: no divergence, nothing quarantined, no restart.
+#[test]
+fn a_refused_stop_finds_the_scan_over() {
+    let mut b = bare(Power::Cable);
+    b.scan(Some(SCAN));
+    b.refuse = Some(Failure { kind: FailureKind::ModeExclusion, native: 0x0C });
+    b.run_to(6_000);
+    assert_eq!(b.last(), Some(Op::Scan(None)));
+    assert_eq!((b.core.counters.divergences, b.core.counters.resets), (0, 0));
+    assert_eq!(b.core.state.radio.scanning, None);
+    b.run_to(20_000);
+    assert_eq!(b.scans().len(), 2, "{:?}", b.ops);
+}
+
+/// I6: no scan starts while the phone's link settles.
+#[test]
+fn a_scan_waits_for_the_phone_to_settle() {
+    let mut b = bare(Power::Cable);
+    b.now = Instant(1_000);
+    phone_up(&mut b);
+    b.scan(Some(SCAN));
+    assert_eq!(b.scans(), []);
+    assert_eq!(b.core.target().scan, Verdict::Fits, "waiting, not refused");
+    b.run_to(10_000);
+    let settled = 1_000 + u64::from(SETTLE.0);
+    assert_eq!(b.scans().first().map(|&(at, _)| at), Some(settled), "{:?}", b.ops);
+}
+
+/// A scan cancels an initiation, holds new ones while it runs, and they start again after it.
+#[test]
+fn a_scan_holds_the_initiations() {
+    let mut b = Bench::new(Power::Cable, &HEART_RATE);
+    assert!(matches!(b.last(), Some(Op::Connect(..))), "{:?}", b.ops);
+    b.now = Instant(500);
+    b.scan(Some(SCAN));
+    assert!(b.ops.iter().any(|&(at, op)| at == 500 && op == Op::CancelConnect), "{:?}", b.ops);
+    assert_eq!(b.last(), Some(Op::Scan(Some(scan_params(SCAN)))), "{:?}", b.ops);
+    b.run_to(5_400);
+    assert!(b.when(|op| matches!(op, Op::Connect(..))).iter().all(|&t| t < 500), "{:?}", b.ops);
+    b.run_to(30_000);
+    assert!(b.when(|op| matches!(op, Op::Connect(..))).iter().any(|&t| t >= 5_500), "{:?}", b.ops);
+}
+
+/// A link a resync finds encrypted is not asked to be secured again.
+#[test]
+fn an_encrypted_link_a_resync_finds_is_not_secured_again() {
+    let mut b = Bench::new(Power::Battery, &HR_ENCRYPTED);
+    b.feed(Input::Radio(RadioEvent::EventsLost));
+    b.snapshot(&[LinkStatus { link: link(), role: LeConnRole::Central, peer: strap(), encrypted: Some(true) }], false);
+    assert!(matches!(b.stage(), Stage::Linked { phase: Phase::Discovering, .. }), "{:?}", b.stage());
+    assert_eq!(b.count(|op| matches!(op, Op::RequestSecurity(_))), 0, "{:?}", b.ops);
+}
+
+/// A stop the chip never took leaves the scan running: no initiation follows into it.
+#[test]
+fn a_stop_not_taken_leaves_the_scan_running() {
+    let mut b = bare(Power::Cable);
+    b.scan(Some(SCAN));
+    b.want(&HEART_RATE);
+    b.refuse = Some(Failure { kind: FailureKind::NotTaken, native: 0 });
+    b.run_to(5_000);
+    assert_eq!(b.last(), Some(Op::Scan(None)));
+    assert!(b.core.state.radio.scanning.is_some(), "the chip still scans");
+    assert!(b.when(|op| matches!(op, Op::Connect(..))).is_empty(), "{:?}", b.ops);
+    b.run_to(8_000);
+    assert_eq!(b.scans().len(), 3, "the stop asked again: {:?}", b.ops);
+    assert!(b.when(|op| matches!(op, Op::Connect(..))).iter().all(|&t| t >= 6_000), "{:?}", b.ops);
+}
+
+/// A stop whose end the chip reports before it answers the stop owes nothing: the next scan's
+/// own end is its end.
+#[test]
+fn a_stops_end_before_its_answer_owes_nothing() {
+    let mut b = bare(Power::Cable);
+    b.scan(Some(SCAN));
+    b.now = Instant(5_000);
+    let out = b.core.step(b.now, Input::Tick);
+    assert_eq!(out.op, Some(Op::Scan(None)));
+    b.core.step(b.now, Input::Radio(RadioEvent::ScanDone));
+    b.core.step(b.now, Input::Submitted(Ok(OpId(99))));
+    b.core.step(b.now, Input::Radio(RadioEvent::Done(OpId(99), Ok(Outcome::Done))));
+    b.scan(None);
+    b.now = Instant(10_000);
+    b.scan(Some(SCAN));
+    assert_eq!(b.last(), Some(Op::Scan(Some(scan_params(SCAN)))));
+    b.now = Instant(12_000);
+    b.event(RadioEvent::ScanDone);
+    assert_eq!(b.core.state.radio.scanning, None, "the chip's end of the second scan was swallowed");
+}
+
+/// An attempt a scan cancels is withdrawn: its window does not run out as a failure meanwhile.
+#[test]
+fn an_attempt_a_scan_cancels_is_not_failed() {
+    let mut b = Bench::new(Power::Cable, &HEART_RATE);
+    b.now = Instant(500);
+    b.scan(Some(ScanGoal { duration: wrist_ble::Millis::secs(10), ..SCAN }));
+    b.run_to(10_400);
+    assert!(matches!(b.stage(), Stage::Seeking { .. }), "{:?}", b.stage());
+    assert_eq!(b.core.state.peers[0].unwrap().machine.attempts, 1);
+}
+
+/// A stop refused for a reason other than there being no scan asks whether the chip scans.
+#[test]
+fn a_stop_refused_otherwise_asks_for_a_snapshot() {
+    let mut b = bare(Power::Cable);
+    b.scan(Some(SCAN));
+    b.want(&HEART_RATE);
+    b.now = Instant(5_000);
+    let out = b.core.step(b.now, Input::Tick);
+    assert_eq!(out.op, Some(Op::Scan(None)));
+    let out = b.core.step(b.now, Input::Submitted(Err(Failure { kind: FailureKind::Unknown, native: 0x41 })));
+    assert!(out.snapshot, "{out:?}");
+    b.snapshot(&[], false);
+    assert_eq!(b.core.state.radio.scanning, None);
+    b.run_to(20_000);
+    assert!(!b.when(|op| matches!(op, Op::Connect(..))).is_empty(), "{:?}", b.ops);
+}
+
+/// A scan the chip lost, to a restart or with events a resync found gone, is over: it is not run again.
+#[test]
+fn a_scan_lost_with_the_chip_or_its_events_is_not_run_again() {
+    let mut b = bare(Power::Cable);
+    b.scan(Some(SCAN));
+    b.now = Instant(1_000);
+    b.feed(Input::Radio(RadioEvent::EventsLost));
+    b.snapshot(&[], false);
+    b.run_to(4_000);
+    assert_eq!(b.scans().len(), 1, "{:?}", b.ops);
+    assert_eq!(b.core.target().scan, Verdict::NotWanted);
+
+    let mut b = bare(Power::Cable);
+    b.scan(Some(SCAN));
+    b.now = Instant(1_000);
+    b.feed(Input::Radio(RadioEvent::ChipReset(wrist_ble::ResetCause::Watchdog)));
+    let id = b.core.state.chip.starting().expect("a restart");
+    b.feed(Input::Started(id, Ok(INFO)));
+    b.run_to(4_000);
+    assert_eq!(b.scans().len(), 1, "{:?}", b.ops);
 }

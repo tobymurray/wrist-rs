@@ -424,6 +424,10 @@ impl Replay {
             "d" => self.shadow.operator_disconnect(at),
             "f" => self.shadow.start_failed(at),
             "y" => self.shadow.retry_radio(at),
+            "p" => match bytes.as_slice() {
+                &[slot] => self.shadow.retry(at, usize::from(slot)),
+                _ => self.shadow.observer.report.unknown_events += 1,
+            },
             "t" => self.shadow.testing(at, bytes == [1]),
             "x" => match <[u8; 4]>::try_from(bytes.as_slice()) {
                 Ok(count) => self.shadow.observer.report.not_kept += u32::from_le_bytes(count),

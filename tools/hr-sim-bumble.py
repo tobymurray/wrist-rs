@@ -16,8 +16,9 @@ peer can't.
                                      subscribed to it, in this run or, bonded, in an earlier one
     ... --refuse-updates             refuse the central's connection parameter requests (LE Remote
                                      Connection Parameter Request, negative reply 0x3B)
-    ... --ask 400,650                ask the central for a 400-650 ms interval over L2CAP, 2 s after
-                                     it subscribes
+    ... --ask 400,650[,6000]         ask the central for a 400-650 ms interval over L2CAP, 2 s after
+                                     it subscribes, with a supervision timeout (by default six
+                                     intervals at most, 4 s at least)
     ... --forget-bonds               hold keys in memory only, so a central bonded to an earlier run
                                      meets a strap that has lost its bond
 
@@ -214,10 +215,10 @@ async def serve(hci_source, hci_sink, args):
     async def after_subscribe(connection):
         if args.ask:
             await asyncio.sleep(ASK_AFTER_S)
-            low, high = args.ask
-            log(f"asking for {low}-{high} ms")
+            low, high, timeout = args.ask
+            log(f"asking for {low}-{high} ms, timeout {timeout:.0f} ms")
             try:
-                await connection.update_parameters(low, high, 0, max(6 * high, 4000), use_l2cap=True)
+                await connection.update_parameters(low, high, 0, timeout, use_l2cap=True)
                 log("the central accepted")
             except Exception as e:
                 log(f"the central refused: {e}")
@@ -280,8 +281,8 @@ async def serve(hci_source, hci_sink, args):
 
 
 def interval_pair(text):
-    low, high = (float(x) for x in text.split(","))
-    return low, high
+    low, high, *timeout = (float(x) for x in text.split(","))
+    return low, high, timeout[0] if timeout else max(6 * high, 4000)
 
 
 async def main():
@@ -296,7 +297,7 @@ async def main():
     ap.add_argument("--drop-att", type=int, default=0, metavar="N")
     ap.add_argument("--late-service", type=float, default=0, metavar="S")
     ap.add_argument("--refuse-updates", action="store_true")
-    ap.add_argument("--ask", type=interval_pair, metavar="MIN,MAX")
+    ap.add_argument("--ask", type=interval_pair, metavar="MIN,MAX[,TIMEOUT]")
     ap.add_argument("--forget-bonds", action="store_true")
     args = ap.parse_args()
 

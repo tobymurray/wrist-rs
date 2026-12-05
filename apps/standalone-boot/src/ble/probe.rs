@@ -231,7 +231,7 @@ impl Link<'_> {
     }
 
     pub(super) async fn probe(&mut self) {
-        if self.scanner.until().is_some() {
+        if self.shadow.goals().scan.is_some() {
             return self.uart.write_line("[ble] probe: a scan is running; try after it");
         }
         self.read(Probe::Firmware).await;
@@ -325,7 +325,7 @@ fn write(uart: Uart, line: impl fmt::Display) {
 impl Link<'_> {
     /// Whether the chip takes `ACI_GAP_SET_DISCOVERABLE` while already advertising, one line per step.
     pub(super) async fn probe_advertising(&mut self) {
-        if STATE.load(Ordering::Relaxed) == STATE_CONNECTED || self.scanner.until().is_some() {
+        if STATE.load(Ordering::Relaxed) == STATE_CONNECTED || self.shadow.goals().scan.is_some() {
             return self.uart.write_line("[ble] probe adv: connected or scanning; try while advertising");
         }
         for (step, (interval, stop_first)) in ADVERTISING_STEPS.into_iter().enumerate() {
@@ -438,7 +438,7 @@ fn connected() -> bool {
 impl Link<'_> {
     /// Each cell from `from`, one line per cell, until the link goes.
     pub(super) async fn probe_matrix(&mut self, from: u8) {
-        if !connected() || self.scanner.until().is_some() || self.transfer.is_some() {
+        if !connected() || self.shadow.goals().scan.is_some() || self.transfer.is_some() {
             return self.uart.write_line("[ble] probe matrix: needs a central's link, no scan and no update (tools/ble-probe-host.py holds one)");
         }
         if self.shadow.issuing() || self.chip.due().is_some() {
@@ -528,7 +528,7 @@ impl Link<'_> {
     /// One boot with `0x2C` written (0 for `control`), advertising by HCI commands as `UNA-LL` and
     /// printing every packet from the chip, then the chip reset for the driver to bring back.
     pub(super) async fn probe_link_layer(&mut self, control: bool) {
-        if connected() || self.scanner.until().is_some() {
+        if connected() || self.shadow.goals().scan.is_some() {
             return self.uart.write_line("[ble] probe ll: end the link and any scan first");
         }
         self.uart.write_line("[ble] probe ll: the chip reset for one boot without its host");

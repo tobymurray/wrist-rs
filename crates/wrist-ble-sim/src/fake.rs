@@ -562,9 +562,13 @@ impl Fake {
                 Ok(id)
             }
             Op::UpdateParams(l, params) => self.update(op, l, params),
-            Op::AnswerParamRequest(l, _) => {
+            // Accepted with the link's own parameters it goes on air as accepted, and nothing
+            // moves (HARDWARE.md); accepted with others it went as a refusal, so the core never does.
+            Op::AnswerParamRequest(l, kept) => {
                 let id = self.accept(op);
-                self.notes.push((self.now, Note::RejectedOnAir(l)));
+                if kept.is_none() {
+                    self.notes.push((self.now, Note::RejectedOnAir(l)));
+                }
                 self.done_after(id, ms(1), Ok(Outcome::Done));
                 Ok(id)
             }

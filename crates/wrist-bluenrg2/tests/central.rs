@@ -101,23 +101,27 @@ fn security_is_a_pairing_request_as_the_central_and_a_security_request_as_the_pe
 #[test]
 fn a_peripherals_request_is_answered_with_its_identifier() {
     let mut t = linked();
-    assert_eq!(central(&Op::AnswerParamRequest(strap(), false), &t), None, "no request to answer");
+    assert_eq!(central(&Op::AnswerParamRequest(strap(), None), &t), None, "no request to answer");
     // Identifier 7, 180–220 ms, latency 0, 6 s.
     let e = t.event(&vendor_event(vendor::L2CAP_CONNECTION_UPDATE_REQ, &[0x02, 0x08, 7, 8, 0, 144, 0, 176, 0, 0, 0, 0x58, 0x02]));
     let range = ParamRange { interval_min: Duration::from_u16(144), interval_max: Duration::from_u16(176), latency: 0, timeout: Duration::from_u16(600) };
     assert_eq!(e, Some(RadioEvent::PeerParamRequest { link: strap(), range }));
-    let c = central(&Op::AnswerParamRequest(strap(), false), &t).unwrap();
+    let c = central(&Op::AnswerParamRequest(strap(), None), &t).unwrap();
     assert_eq!(c.opcode, 0xFD82);
     assert_eq!(c.params(), &[0x02, 0x08, 144, 0, 176, 0, 0, 0, 0x58, 0x02, 0, 0, 0, 0, 7, 0]);
+    // Accepted, with the link's own parameters, 200 ms, latency 1, 4 s: nothing for the chip to move.
+    let kept = wrist_ble::LinkParams { interval: Duration::from_u16(160), latency: 1, timeout: Duration::from_u16(400) };
+    let c = central(&Op::AnswerParamRequest(strap(), Some(kept)), &t).unwrap();
+    assert_eq!(c.params(), &[0x02, 0x08, 160, 0, 160, 0, 1, 0, 0x90, 0x01, 0, 0, 0, 0, 7, 1]);
     // A newer request on the link replaces it; another link's stays.
     t.event(&connection(ConnHandle::new(0x0803), 0));
     t.event(&vendor_event(vendor::L2CAP_CONNECTION_UPDATE_REQ, &[0x03, 0x08, 3, 8, 0, 144, 0, 176, 0, 0, 0, 0x58, 0x02]));
     t.event(&vendor_event(vendor::L2CAP_CONNECTION_UPDATE_REQ, &[0x02, 0x08, 9, 8, 0, 144, 0, 176, 0, 0, 0, 0x58, 0x02]));
-    let id = |l| central(&Op::AnswerParamRequest(l, true), &t).map(|c| c.params()[14]);
+    let id = |l| central(&Op::AnswerParamRequest(l, None), &t).map(|c| c.params()[14]);
     assert_eq!((id(strap()), id(ConnHandle::new(0x0803))), (Some(9), Some(3)));
     // Gone with its link.
     t.event(&hci(0x05, &[0x00, 0x02, 0x08, 0x13]));
-    assert_eq!(central(&Op::AnswerParamRequest(strap(), false), &t), None);
+    assert_eq!(central(&Op::AnswerParamRequest(strap(), None), &t), None);
 }
 
 #[test]
@@ -231,6 +235,34 @@ fn a_procedure_the_peer_refuses_or_never_answers_fails() {
     assert_eq!(outcome(run(op, &[Piece::Complete(0x41)])), Err(FailureKind::Unknown));
 }
 
+/// A firmware error naming a link ends the procedure there; one naming no link stays unread.
+#[test]
+fn a_firmware_error_on_a_link_ends_its_procedure() {
+    const FW_ERROR: u16 = 0x0006;
+    let mut t = linked();
+    let mut ops = Ops::default();
+    let id = ops.answered(&Op::Discover(strap(), DiscoverWhat::Service(HR)), 0, u64::MAX).unwrap();
+    let feed = |t: &mut Translator, ops: &mut Ops, params: &[u8]| {
+        let e = t.event(&vendor_event(FW_ERROR, params));
+        if let Some((link, pieces)) = t.aside().gatt {
+            pieces.into_iter().flatten().for_each(|p| ops.piece(link, p));
+        }
+        e
+    };
+    // The phone's link, a type ST gives no link, and data too short for a handle.
+    for other in [[0x02, 0x02, 0x01, 0x08].as_slice(), &[0x04, 0x02, 0x02, 0x08], &[0x02, 0x01, 0x02]] {
+        let e = feed(&mut t, &mut ops, other);
+        let phone = other[2] == 0x01;
+        assert_eq!(e, (!phone).then_some(RadioEvent::Unknown { raw_code: FW_ERROR }), "{other:02x?}");
+        assert_eq!(ended(&mut ops), None, "{other:02x?}");
+    }
+    for kind in [0x01, 0x02, 0x03] {
+        assert_eq!(feed(&mut t, &mut ops, &[kind, 0x02, 0x02, 0x08]), None);
+    }
+    let Some(RadioEvent::Done(got, Err(f))) = ended(&mut ops) else { panic!("the discovery did not end") };
+    assert_eq!((got, f.kind, f.native), (id, FailureKind::Timeout, FW_ERROR));
+}
+
 #[test]
 fn a_subscription_ends_with_its_procedure_and_a_read_with_its_value() {
     let with = CharRef { value: AttRef(0x12), cccd: Some(AttRef(0x13)) };
@@ -332,4 +364,46 @@ fn a_connection_complete_that_failed_ends_the_attempt_and_is_no_event() {
     assert_eq!(t.event(&hci(0x3E, &[0x01, 0x3E, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), None);
     assert_eq!(t.aside().connect_ended, Some(0x3E));
     assert_eq!(t.role(strap()), Some(wrist_ble::LeConnRole::Central), "the links up stay up");
+}
+
+// --- Scans, and the role of a link that went ---
+
+#[test]
+fn a_scan_is_a_general_discovery_ended_by_its_procedure() {
+    let t = Translator::new(INFO);
+    let p = wrist_ble::ScanParams { interval: Duration::from_u16(160), window: Duration::from_u16(96), active: true, duration: wrist_ble::Millis::secs(5) };
+    let start = central(&Op::Scan(Some(p)), &t).unwrap();
+    assert_eq!((start.opcode, start.params()), (0xFC97, &[160, 0, 96, 0, 0x01, 0x01][..]));
+    let stop = central(&Op::Scan(None), &t).unwrap();
+    assert_eq!((stop.opcode, stop.params()), (0xFC9D, &[0x02][..]));
+    let mut t = Translator::new(INFO);
+    // GAP_PROC_COMPLETE for the general discovery, then for a direct connection.
+    assert_eq!(t.event(&vendor_event(0x0407, &[0x02, 0x00, 0x00])), Some(RadioEvent::ScanDone));
+    assert_eq!(t.event(&vendor_event(0x0407, &[0x40, 0x00, 0x00])), None);
+}
+
+#[test]
+fn a_link_is_held_as_its_role_until_the_next_one_goes_and_a_resync_names_them() {
+    let mut t = linked();
+    t.event(&hci(0x05, &[0x00, 0x02, 0x08, 0x13]));
+    assert_eq!(t.role(strap()), None);
+    assert_eq!(t.held_as(strap()), Some(wrist_ble::LeConnRole::Central), "the strap's end is a strap's");
+    t.event(&hci(0x05, &[0x00, 0x01, 0x08, 0x13]));
+    assert_eq!((t.held_as(strap()), t.held_as(phone())), (None, Some(wrist_ble::LeConnRole::Peripheral)));
+    t.event(&connection(phone(), 0));
+    assert_eq!(t.held_as(phone()), Some(wrist_ble::LeConnRole::Central), "a handle given again is the new link's");
+    // A resync, after the links' events were lost, names each in the role it gives.
+    let status = |link, role| Some(wrist_ble::LinkStatus { link, role, peer: PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) }, encrypted: None });
+    let mut links = [None; wrist_ble::MAX_LINKS];
+    (links[0], links[3]) = (status(strap(), wrist_ble::LeConnRole::Central), status(ConnHandle::new(0x0805), wrist_ble::LeConnRole::Peripheral));
+    t.resynced(&links);
+    assert_eq!(t.held_as(strap()), Some(wrist_ble::LeConnRole::Central));
+    assert_eq!(t.held_as(ConnHandle::new(0x0805)), Some(wrist_ble::LeConnRole::Peripheral));
+    assert_eq!(t.held_as(phone()), None, "gone with the lost events");
+    // A request kept for a link the resync found, and let go for one it did not.
+    t.event(&vendor_event(vendor::L2CAP_CONNECTION_UPDATE_REQ, &[0x02, 0x08, 7, 8, 0, 144, 0, 176, 0, 0, 0, 0x58, 0x02]));
+    t.event(&vendor_event(vendor::L2CAP_CONNECTION_UPDATE_REQ, &[0x09, 0x08, 4, 8, 0, 144, 0, 176, 0, 0, 0, 0x58, 0x02]));
+    t.resynced(&links);
+    assert!(t.request(strap()).is_some());
+    assert!(t.request(ConnHandle::new(0x0809)).is_none());
 }

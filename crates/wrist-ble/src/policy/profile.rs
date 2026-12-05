@@ -86,6 +86,15 @@ pub enum Contact {
     Detected,
 }
 
+/// The profile for peripherals of `kind`, where there is one.
+#[must_use]
+pub fn of(kind: Kind) -> Option<&'static Profile> {
+    match kind {
+        Kind::HeartRate => Some(&HEART_RATE),
+        Kind::Ftms(_) | Kind::Csc | Kind::Cps => None,
+    }
+}
+
 /// A heart-rate sensor (HRS 1.0): the Heart Rate Measurement notified about once a second,
 /// silence a fault, no encryption needed.
 pub static HEART_RATE: Profile = Profile {

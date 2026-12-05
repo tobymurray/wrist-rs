@@ -17,7 +17,7 @@ impl Link<'_> {
     pub(super) async fn selftest(&mut self) {
         let refused = if CONN_HANDLE.load(Ordering::Relaxed) != 0 || self.shadow.state().phone.link().is_some() {
             Some("needs no link; end it first")
-        } else if self.scanner.until().is_some() || self.transfer.is_some() {
+        } else if self.shadow.goals().scan.is_some() || self.transfer.is_some() {
             Some("a scan or an update is running; try after it")
         } else if self.shown.is_some() || self.shadow.issuing() || self.shadow.snapshot_wanted() || self.shadow.chip_acting() || self.chip.due().is_some() {
             Some("the core has work in flight; try again")

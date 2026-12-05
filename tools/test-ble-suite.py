@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import importlib.util
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -1221,6 +1222,81 @@ class Straps(unittest.TestCase):
         self.assertEqual(suite.heard(lines), {'11:22:33:44:55:66': -60, 'C2:48:52:53:49:4D': -52})
         self.assertEqual(suite.heard(lines, 'Polar H10'), {'01:02:03:04:05:06': -40})
         self.assertEqual(suite.heard(lines[2:3]), {})
+
+    def test_a_bumble_straps_address_is_its_static_random_one(self):
+        self.assertEqual(suite.Strap('bumble:usb:0').address(), 'C2:48:52:53:49:4D (random)')
+        self.assertEqual(suite.Strap('bumble:usb:0', ['--address', 'c2:00:00:00:00:01']).address(), 'C2:00:00:00:00:01 (random)')
+
+    def test_the_status_lines_give_the_straps_state_and_live_needs_every_sample_current_and_moving(self):
+        self.assertEqual(suite.HR_STATE.search('[ble] status phone=connected peers=hr:live(72bpm,0.4s) radio=ok plan=ok drift=0s')[1],
+                         'live(72bpm,0.4s)')
+        self.assertIsNone(suite.HR_STATE.search('[ble] status phone=connected peers=- radio=ok plan=ok drift=0s'))
+        cases = [
+            (['live(72bpm,0.4s)', 'live(74bpm,1.0s)'], [True, True]),
+            (['live(72bpm,0.4s)', 'live(72bpm,0.9s)'], [True, False]),
+            (['live(72bpm,0.4s)', 'quiet(72bpm,6s)'], [False, False]),
+            (['live(72bpm,3.1s)', 'live(74bpm,0.2s)'], [True, False]),
+            ([], [False, False]),
+        ]
+        for states, want in cases:
+            s = suite.Scenario('t', '')
+            suite.live_through(s, [(0, st) for st in states], 'x')
+            self.assertEqual([c['passed'] for c in s.checks], want, states)
+
+    def test_a_soak_counts_what_the_strap_sent_in_it_and_reads_again_once_unanswered(self):
+        strap = suite.Strap('bumble:usb:0')
+        strap.lines = [(t, f'-- 09:27:{t % 60:02d} notified 61 bpm ({n} so far)') for t, n in [(100, 1), (109, 10), (119, 20), (129, 30)]]
+        strap.lines.append((110, '-- 09:27:50 the central subscribed'))
+        self.assertEqual(suite.notified_between(strap, 109, 129), 20)
+        self.assertEqual(suite.notified_between(strap, 0, 115), 10)
+        self.assertEqual(suite.notified_between(strap, 200, 300), 0)
+
+        answers = iter([None, None, 'live(61bpm,0.2s)'])
+
+        async def hr_state(usb):
+            return next(answers)
+        with mock.patch.object(suite, 'hr_state', hr_state):
+            self.assertEqual(asyncio.run(suite.hr_state_retried(None)), 'live(61bpm,0.2s)')
+            answers = iter([None] * 3)
+            self.assertIsNone(asyncio.run(suite.hr_state_retried(None)))
+
+    def test_a_soak_needs_the_watch_live_in_its_answered_reads_and_the_strap_sending(self):
+        def soak(states, sent_per_s, minutes=2):
+            class Chosen:
+                def __init__(self, s, usb, a):
+                    self.strap = suite.Strap('bumble:usb:0')
+                    self.strap.lines = [(i, f'-- 09:00:00 notified 60 bpm ({round(i * sent_per_s)} so far)') for i in range(0, 200, 10)]
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *exc):
+                    return False
+
+                async def start(self):
+                    return True
+
+                async def live(self, timeout):
+                    return True
+            answers = iter(states)
+
+            async def hr_state(usb):
+                return next(answers, states[-1])
+            s = suite.Scenario('t', '')
+            async def sleep(_):
+                pass
+            with mock.patch.object(suite, 'Chosen', Chosen), mock.patch.object(suite, 'hr_state', hr_state), \
+                    mock.patch.object(suite.asyncio, 'sleep', sleep), \
+                    mock.patch.object(suite.time, 'time', side_effect=itertools.count(0, 10).__next__):
+                asyncio.run(suite.strap_soak(s, object(), None, None, types.SimpleNamespace(strap_soak_minutes=minutes)))
+            return [c['passed'] for c in s.checks]
+        self.assertEqual(soak(['live(61bpm,0.2s)'], 1), [True, True])
+        # An unanswered read is no minute lost; a watch never live, or a strap not sending, fails.
+        self.assertEqual(soak([None, None, None, 'live(61bpm,0.2s)'], 1), [True, True])
+        self.assertEqual(soak(['stale(60bpm,30s)'], 1), [True, False])
+        self.assertEqual(soak([None], 1), [True, False])
+        self.assertEqual(soak(['live(61bpm,0.2s)'], 0), [False, True])
+        self.assertEqual(soak(['live(61bpm,0.2s)'], 1, minutes=1), [False, True])
 
     def test_a_strap_is_either_simulator(self):
         self.assertEqual(suite.Strap('hci1').argv()[1:], [str(suite.ROOT / 'tools/hr-sim.py'), '--adapter', 'hci1'])

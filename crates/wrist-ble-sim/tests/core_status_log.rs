@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use wrist_ble::policy::phone;
 use wrist_ble::policy::plan::{Conflict, Verdict};
-use wrist_ble::policy::status::{next_change, status, PhoneStatus, Status, StatusLog, LOG_GAP};
+use wrist_ble::policy::status::{next_change, status, PeerStatus, PhoneStatus, Status, StatusLog, LOG_GAP};
 use wrist_ble::policy::State;
 use wrist_ble::{Millis, PairingStep};
 
@@ -158,4 +158,75 @@ fn a_peripheral_that_cannot_change_by_time_wakes_nothing() {
         assert_eq!(next_change(&state, t(5_000)), None);
         assert_eq!(status(&state, t(5_000)).shape(), status(&state, t(600_000)).shape());
     }
+}
+
+fn human(p: &PeerStatus) -> String {
+    let mut line = String::new();
+    p.write_human(&mut line).unwrap();
+    line
+}
+
+/// One line for a person per peripheral state, each naming the peripheral, a stop naming the way on.
+#[test]
+fn each_peripheral_state_has_a_line_for_a_person() {
+    use wrist_ble::policy::peripheral::StopReason;
+    use wrist_ble::policy::profile::Kind;
+    use wrist_ble::policy::status::PeerState;
+    let s = |state| PeerStatus { kind: Kind::HeartRate, unit: "bpm", state };
+    let cases = [
+        (PeerState::Off, "[ble] hr: off"),
+        (PeerState::Finding { slow: false, since: Millis(12_400) }, "[ble] hr: looking for it (12 s); wear it or turn it on"),
+        (PeerState::Connecting, "[ble] hr: connecting"),
+        (PeerState::Live { value: 72, age: Millis(800), current: true }, "[ble] hr: live, 72 bpm"),
+        (PeerState::Reconnecting { since: Millis(12_000), attempts: 2 }, "[ble] hr: lost, reconnecting (attempt 2, 12 s)"),
+        (PeerState::Rechecking { left: Some(Millis(7_100)) }, "[ble] hr: its service is missing; looking again in 8 s"),
+        (PeerState::Stopped(StopReason::NotFound), "[ble] hr: not found: stopped; `hr retry` looks again"),
+        (PeerState::Stopped(StopReason::RadioBusy(Conflict::Scan)), "[ble] hr: can't connect while the radio is busy (scan); it tries again after"),
+    ];
+    for (state, line) in cases {
+        assert_eq!(human(&s(state)), line);
+    }
+    let stops = [StopReason::NotFound, StopReason::KeptDropping, StopReason::PairingFailed, StopReason::Incompatible, StopReason::RadioBusy(Conflict::Phone)];
+    for r in stops {
+        let line = human(&s(PeerState::Stopped(r)));
+        assert!(line.starts_with("[ble] hr: ") && line.contains("stop") || line.contains("tries again"), "{line}");
+    }
+}
+
+/// A peripheral's line is printed for each change of its shape, held to the log's gap, each
+/// peripheral on its own, and none for a slot let go.
+#[test]
+fn a_peripherals_line_prints_on_each_change_of_its_shape() {
+    use wrist_ble::policy::status::PeerLog;
+    let ctx = ctx(&HR);
+    let mut log = PeerLog::NEW;
+    let state = with_peer(ready(t(0)), &HR, live(&ctx, t(0)));
+    let first = status(&state, t(0));
+    assert_eq!(log.due(t(0), &first), [true, false, false]);
+    // Its age and reading move; its shape does not.
+    assert_eq!(log.due(t(500), &status(&state, t(500))), [false; 3]);
+    assert_eq!(log.next(), None);
+    let mut quiet = status(&state, t(600));
+    let p = quiet.peers[0].as_mut().unwrap();
+    p.state = wrist_ble::policy::status::PeerState::Off;
+    assert_eq!(log.due(t(600), &quiet), [false; 3], "held within the gap");
+    assert_eq!(log.next(), Some(t(0) + LOG_GAP));
+    assert_eq!(log.due(t(0) + LOG_GAP, &quiet), [true, false, false]);
+    let gone = Status { peers: [None; 3], ..quiet };
+    assert_eq!(log.due(t(5_000), &gone), [false; 3]);
+    assert_eq!(log.due(t(5_001), &quiet), [true, false, false], "a slot chosen again prints at once");
+}
+
+/// A reading going stale and fresh again changes no line for a person.
+#[test]
+fn a_reading_turning_current_again_prints_no_line_for_a_person() {
+    use wrist_ble::policy::status::{PeerLog, PeerState};
+    let ctx = ctx(&HR);
+    let mut log = PeerLog::NEW;
+    let mut s = status(&with_peer(ready(t(0)), &HR, live(&ctx, t(0))), t(0));
+    let p = s.peers[0].as_mut().unwrap();
+    p.state = PeerState::Live { value: 72, age: Millis(100), current: true };
+    assert_eq!(log.due(t(0), &s), [true, false, false]);
+    s.peers[0].as_mut().unwrap().state = PeerState::Live { value: 72, age: Millis(2_500), current: false };
+    assert_eq!(log.due(t(5_000), &s), [false; 3]);
 }

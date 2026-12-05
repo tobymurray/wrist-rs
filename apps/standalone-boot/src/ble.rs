@@ -77,12 +77,14 @@ use wrist_ble::{
 };
 use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
 use wrist_ble::policy::invariants::Invariant;
-use wrist_ble::policy::status::{next_change, status, Status as CoreStatus, StatusLog};
+use wrist_ble::policy::peripheral::Stage;
+use wrist_ble::policy::profile::HEART_RATE;
+use wrist_ble::policy::status::{next_change, status, PeerLog, Status as CoreStatus, StatusLog};
 use wrist_ble::policy::tally::Tally;
 use wrist_bluenrg2::shadow::verdict::Disagreement;
 use wrist_bluenrg2::shadow::{Mode, Observer, Shadow};
 use wrist_bluenrg2::bonds::{self, Listing};
-use wrist_bluenrg2::commands;
+use wrist_bluenrg2::{client, commands};
 use wrist_bluenrg2::driver::{self, Driver, Got, Reply, Unanswered};
 use wrist_bluenrg2::snapshot::{Snap, Snapping};
 use wrist_bluenrg2::start::{Setup, Start, Starting, Step};
@@ -134,6 +136,8 @@ static SERVER: ServerTable = ServerTable { services: &SERVICES };
 const DEFAULT_MTU: usize = bluenrg2::ATT_DEFAULT_MTU;
 /// The value a default-MTU write or notification carries.
 const DEFAULT_VALUE_LEN: usize = DEFAULT_MTU - ATT_HEADER_LEN;
+/// The most bytes of an unread vendor event's parameters the console shows.
+const UNREAD_SHOWN: usize = 32;
 /// Console notifications at most this often.
 const CONSOLE_PACE: Duration = Duration::from_millis(10);
 /// The shortest connection interval (Core 6.B 4.5.1); a write repeated sooner may be one the chip
@@ -207,9 +211,20 @@ enum Request {
     /// `ble probe security`: `ACI_GAP_SLAVE_SECURITY_REQ` again on an unencrypted link.
     #[cfg(feature = "ble-probe")]
     ProbeSecurity,
-    /// `ble probe strap <address>|off`: a heart-rate strap at this address as the core's goal, or none.
-    #[cfg(feature = "ble-probe")]
-    ProbeStrap(Option<bluenrg2::Address>),
+    /// `hr <address>|off|retry`, or `hr` alone.
+    Hr(Hr),
+}
+
+/// What `hr` asks of the heart-rate strap.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Hr {
+    /// The strap at this address, in place of any other.
+    Want(bluenrg2::Address),
+    Off,
+    /// A strap stopped, looked for again.
+    Retry,
+    /// Its status and reading.
+    Show,
 }
 
 static REQUESTS: Channel<CriticalSectionRawMutex, Request, 4> = Channel::new();
@@ -254,8 +269,12 @@ static INTERVAL: AtomicU16 = AtomicU16::new(0);
 static LATENCY: AtomicU16 = AtomicU16::new(0);
 /// Console writes identical to the one before (a write delivered twice).
 static REPEATS: AtomicU32 = AtomicU32::new(0);
-/// Events that carried an error status, and the last update failure's status.
+/// Events that carried an error status, and the last update failure's status: a connection's
+/// failures beside those cancelled (`0x02`) or not established (`0x3E`), and the phone link's
+/// update failures.
 static CONNECT_FAILURES: AtomicU32 = AtomicU32::new(0);
+static CONNECTS_CANCELLED: AtomicU32 = AtomicU32::new(0);
+static CONNECTS_NOT_ESTABLISHED: AtomicU32 = AtomicU32::new(0);
 static UPDATE_FAILURES: AtomicU32 = AtomicU32::new(0);
 static LAST_UPDATE_FAILURE: AtomicU8 = AtomicU8::new(0);
 /// The central's L2CAP answers refusing the watch's parameter request.
@@ -440,15 +459,6 @@ pub fn command(args: &[u8], uart: Uart) {
         #[cfg(feature = "ble-probe")]
         b"probe security" => Request::ProbeSecurity,
         #[cfg(feature = "ble-probe")]
-        b"probe strap off" => Request::ProbeStrap(None),
-        #[cfg(feature = "ble-probe")]
-        rest if rest.starts_with(b"probe strap ") => {
-            match core::str::from_utf8(&rest[12..]).ok().and_then(wrist_bluenrg2::console::parse_address) {
-                Some(addr) => Request::ProbeStrap(Some(addr)),
-                None => return uart.write_line("[ble] usage: ble probe strap <address>[ (random)]|off"),
-            }
-        }
-        #[cfg(feature = "ble-probe")]
         rest if rest.starts_with(b"probe drop ") => {
             match core::str::from_utf8(&rest[11..]).ok().and_then(|t| u8::from_str_radix(t.trim(), 16).ok()) {
                 Some(reason) => Request::ProbeDrop(reason),
@@ -501,9 +511,27 @@ pub fn command(args: &[u8], uart: Uart) {
             )
         }
     };
+    queue(request, uart);
+}
+
+fn queue(request: Request, uart: Uart) {
     if REQUESTS.try_send(request).is_err() {
         uart.write_line("[ble] not queued: four already waiting");
     }
+}
+
+/// `hr <address>|off|retry`, or `hr` alone: the heart-rate strap.
+pub fn hr(args: &[u8], uart: Uart) {
+    let hr = match args.trim_ascii() {
+        b"" => Hr::Show,
+        b"off" => Hr::Off,
+        b"retry" => Hr::Retry,
+        rest => match core::str::from_utf8(rest).ok().and_then(wrist_bluenrg2::console::parse_address) {
+            Some(addr) => Hr::Want(addr),
+            None => return uart.write_line("[ble] usage: hr [<address>[ (random)]|off|retry]"),
+        },
+    };
+    queue(Request::Hr(hr), uart);
 }
 
 /// `ble`: the radio and its counters, then what went wrong and how often.
@@ -563,6 +591,8 @@ async fn write_radio(uart: Uart) {
     n(" write ", &TRANSPORT.irq_stuck_write);
     uart.pace().await;
     n(", connect failures ", &CONNECT_FAILURES);
+    n(", connections cancelled ", &CONNECTS_CANCELLED);
+    n(", not established ", &CONNECTS_NOT_ESTABLISHED);
     n(", update failures ", &UPDATE_FAILURES);
     if UPDATE_FAILURES.load(Ordering::Relaxed) > 0 {
         uart.write_str(" (last status ");
@@ -755,7 +785,8 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
                 | Request::ForgetOne(..)
                 | Request::Disconnect
                 | Request::IntervalNow(..)
-                | Request::Scan(..) => {
+                | Request::Scan(..)
+                | Request::Hr(_) => {
                     uart.write_line("[ble] off; `ble on` starts it");
                 }
                 #[cfg(feature = "ble-probe")]
@@ -772,7 +803,6 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
                 | Request::ProbeRefuse(_)
                 | Request::ProbeRefuseScan(_)
                 | Request::ProbeLoseLink
-                | Request::ProbeStrap(_)
                 | Request::ProbeAlarm => {
                     uart.write_line("[ble] off; `ble on` starts it");
                 }
@@ -931,8 +961,8 @@ struct Link<'d> {
     /// `ble probe matrix`: the link it re-times, as its run began.
     #[cfg(feature = "ble-probe")]
     matrix_handle: u16,
-    /// The links the watch holds as central: a strap's, not the phone's.
-    straps: [Option<ConnHandle>; wrist_ble::MAX_LINKS],
+    /// Which peripherals' statuses have gone out as lines for a person.
+    peer_log: PeerLog,
 }
 
 impl<'d> Link<'d> {
@@ -977,7 +1007,7 @@ impl<'d> Link<'d> {
             update_seen: wrist_bluenrg2::probe::Update::default(),
             #[cfg(feature = "ble-probe")]
             matrix_handle: 0,
-            straps: [None; wrist_ble::MAX_LINKS],
+            peer_log: PeerLog::NEW,
         }
     }
 }
@@ -1018,7 +1048,6 @@ impl Link<'_> {
             // What the driver ended or let expire since the last drain.
             self.packets().await;
             self.deferred().await;
-            self.scan_tick().await;
             let timing = (shadow_power(), self.transfer.is_some());
             if self.timing != Some(timing) {
                 self.timing = Some(timing);
@@ -1033,6 +1062,7 @@ impl Link<'_> {
                 self.want_discoverable(self.storm.is_multiple_of(2));
             }
             self.drive().await;
+            self.scan_check();
             self.publish();
             let due = self.due();
             let timer = async {
@@ -1088,12 +1118,11 @@ impl Link<'_> {
             console: (self.chip.server().is_some() && MIRROR.load(Ordering::Relaxed))
                 .then(|| Console { pending: !OUT.is_empty() || self.outbox.pending(), next_at: tick(self.console_at) }),
             abandon_at: self.transfer.as_ref().map(|_| tick(self.last_data + TRANSFER_IDLE + one)),
-            scan_end: self.scanner.until().map(tick),
         };
         // The first tick at which `now_ms` reaches it.
         let ms = |at: wrist_ble::Instant| (at.0 * embassy_time::TICK_HZ).div_ceil(1000);
         let shadow = self.shadow.next().map(ms);
-        let status = [next_change(self.shadow.state(), self.shadow.now()), self.status_log.next()].into_iter().flatten().min().map(ms);
+        let status = [next_change(self.shadow.state(), self.shadow.now()), self.status_log.next(), self.peer_log.next()].into_iter().flatten().min().map(ms);
         wrist_bluenrg2::wake::earliest([wrist_bluenrg2::wake::ble::due(&state), shadow, self.chip.due(), status]).map(Instant::from_ticks)
     }
 
@@ -1131,7 +1160,7 @@ impl Link<'_> {
                     self.uart.write_line("[ble] interval now: not connected");
                 }
             }
-            Request::Scan(seconds, duty) => self.scan_request(seconds, duty).await,
+            Request::Scan(seconds, duty) => self.scan_request(seconds, duty),
             #[cfg(feature = "ble-probe")]
             Request::Probe => self.probe().await,
             #[cfg(feature = "ble-probe")]
@@ -1152,8 +1181,7 @@ impl Link<'_> {
             Request::ProbeSnapshot => self.probe_snapshot().await,
             #[cfg(feature = "ble-probe")]
             Request::ProbeSecurity => self.ask_to_pair().await,
-            #[cfg(feature = "ble-probe")]
-            Request::ProbeStrap(addr) => self.probe_strap(addr),
+            Request::Hr(hr) => self.hr(hr),
             #[cfg(feature = "ble-probe")]
             Request::ProbeRefuse(status) => {
                 self.refuse_next = Some(status);
@@ -1909,6 +1937,16 @@ impl Link<'_> {
                 self.uart.write_line(why);
             }
             (Op::AllowRebond(_), _) => self.uart.write_line("[ble] the central lost its bond; allowing it to pair again"),
+            (Op::AnswerParamRequest(l, Some(p)), Ok(s)) => {
+                self.uart.write_str("[ble] accepted the peripheral's request for new parameters on link 0x");
+                l.raw().to_be_bytes().into_iter().for_each(|b| self.uart.write_hex8(b));
+                self.uart.write_str(", as it runs at ");
+                self.uart.write_u32(u32::from(p.interval.as_u16()) * 5 / 4);
+                self.uart.write_str(" ms; status ");
+                self.uart.write_hex8(s);
+                self.uart.write_line("");
+            }
+            (Op::Scan(p), status) => self.scan_issued(p, status),
             (Op::ConfirmNumeric(_, yes), Ok(0)) => self.uart.write_line(if yes { "[ble] comparison confirmed" } else { "[ble] comparison rejected" }),
             (Op::ConfirmNumeric(..), Ok(s)) => {
                 self.uart.write_str("[ble] comparison answer refused, status ");
@@ -1941,7 +1979,8 @@ impl Link<'_> {
         }
     }
 
-    /// Advertising on or off for a scan, as the core's goal.
+    /// Discoverability as the core's goal.
+    #[cfg(feature = "ble-probe")]
     fn want_discoverable(&mut self, on: bool) {
         let g = self.shadow.goals();
         let goals = Goals { phone: PhoneGoal { discoverable: on, ..g.phone }, ..g };
@@ -1975,8 +2014,8 @@ impl Link<'_> {
         }
     }
 
-    /// The core's counters and the radio onto the `ble` line, and a status line when the status
-    /// has changed.
+    /// The core's counters and the radio onto the `ble` line, and a status line, and one for a
+    /// person for each peripheral, when it has changed.
     fn publish(&mut self) {
         self.show();
         let now = self.shadow.now();
@@ -1984,6 +2023,11 @@ impl Link<'_> {
         TALLY.lock(|t| t.set(self.shadow.core_tally()));
         if self.status_log.due(now, &s) {
             write_status_line(self.uart, &s);
+        }
+        for (due, p) in self.peer_log.due(now, &s).into_iter().zip(&s.peers) {
+            if let (true, Some(p)) = (due, p) {
+                write_peer_line(self.uart, p);
+            }
         }
         let c = self.shadow.counters();
         for (slot, v) in [
@@ -2069,20 +2113,24 @@ impl Link<'_> {
         #[cfg(feature = "ble-probe")]
         self.update_seen.saw(self.matrix_handle, p);
         match event {
-            Some(RadioEvent::DataLength { tx, rx, tx_time, rx_time, .. }) => return self.data_length((tx, tx_time), (rx, rx_time)),
+            Some(RadioEvent::DataLength { link, tx, rx, tx_time, rx_time }) if self.is_phone(link) => return self.data_length((tx, tx_time), (rx, rx_time)),
+            // The console is the phone's: a strap's writes and subscriptions go no further.
+            Some(RadioEvent::ServerWrite { link, .. } | RadioEvent::ServerSubscribe { link, .. }) if !self.is_phone(link) => {
+                return strap_said(self.uart, link, "used the console's service, which is the phone's; ignored", None);
+            }
             Some(RadioEvent::ServerWrite { attr: server::RX, offset, more, data, .. }) => return self.console_write(offset != 0 || more, data.as_slice()),
             Some(RadioEvent::ServerSubscribe { attr: server::TX, cccd, .. }) => {
                 self.subscribed = cccd == Cccd::Notify;
                 return self.set_mirror();
             }
-            Some(RadioEvent::LinkUp { link, role: LeConnRole::Central, .. }) => return self.strap_connected(link),
+            Some(RadioEvent::LinkUp { link, role: LeConnRole::Central, .. }) => return strap_said(self.uart, link, "connected", None),
             Some(RadioEvent::LinkUp { link, peer, .. }) => return self.connected(link, peer),
-            Some(RadioEvent::Pairing(PairingEvent { step: PairingStep::LocalKeyMissing, .. })) => {
+            Some(RadioEvent::Pairing(PairingEvent { step: PairingStep::LocalKeyMissing, link })) if self.is_phone(link) => {
                 if let Some(peer) = self.peer {
                     old_key(|k| k.refused(peer));
                 }
             }
-            Some(RadioEvent::Pairing(PairingEvent { step: PairingStep::PeerKeyMissing, .. })) => {
+            Some(RadioEvent::Pairing(PairingEvent { step: PairingStep::PeerKeyMissing, link })) if self.is_phone(link) => {
                 self.uart.write_line("[ble] the central has lost its bond; pair again from the central");
             }
             _ => {}
@@ -2092,11 +2140,16 @@ impl Link<'_> {
             Event::CommandComplete { .. } | Event::CommandStatus { .. } => {}
             // The selftest's own initiation, cancelled, can end so.
             Event::LeConnectionFailed { .. } if self.test.is_some() => {}
-            Event::LeConnectionFailed { .. } => {
-                CONNECT_FAILURES.fetch_add(1, Ordering::Relaxed);
+            Event::LeConnectionFailed { status, .. } => {
+                let counter = match status.into_inner() {
+                    0x02 => &CONNECTS_CANCELLED,
+                    0x3E => &CONNECTS_NOT_ESTABLISHED,
+                    _ => &CONNECT_FAILURES,
+                };
+                counter.fetch_add(1, Ordering::Relaxed);
             }
             Event::LeConnectionUpdateComplete { handle, conn_interval: iv, peripheral_latency: lat, .. } => {
-                if self.shadow.state().phone.link() == Some(handle) {
+                if self.is_phone(handle) {
                     self.uart.write_str("[ble] connection interval ");
                     write_interval(self.uart, iv.as_u16());
                     self.uart.write_str(", latency ");
@@ -2104,16 +2157,17 @@ impl Link<'_> {
                     self.uart.write_line("");
                 }
             }
-            Event::LeConnectionUpdateFailed { status, .. } => {
+            Event::LeConnectionUpdateFailed { handle, status, .. } if self.is_phone(handle) => {
                 UPDATE_FAILURES.fetch_add(1, Ordering::Relaxed);
                 LAST_UPDATE_FAILURE.store(status.into_inner(), Ordering::Relaxed);
             }
+            Event::LeConnectionUpdateFailed { handle, status, .. } => strap_said(self.uart, handle, "refused an update, status ", Some(status.into_inner())),
             Event::DisconnectionComplete { handle, status, reason, .. } => {
                 if status != BleStatus::SUCCESS {
                     DISCONNECT_FAILURES.fetch_add(1, Ordering::Relaxed);
                 }
-                if self.straps.contains(&Some(handle)) {
-                    return self.strap_gone(handle, reason.into_inner());
+                if !self.is_phone(handle) {
+                    return strap_said(self.uart, handle, "disconnected, reason ", Some(reason.into_inner()));
                 }
                 self.link_gone();
                 self.check_bonds = true;
@@ -2121,10 +2175,8 @@ impl Link<'_> {
                 self.uart.write_hex8(reason.into_inner());
                 self.uart.write_line(" (13 = the central hung up)");
             }
-            Event::EncryptionChange { handle, status, .. } | Event::EncryptionKeyRefresh { handle, status, .. } if self.straps.contains(&Some(handle)) => {
-                self.uart.write_str("[ble] strap link encryption, status ");
-                self.uart.write_hex8(status.into_inner());
-                self.uart.write_line("");
+            Event::EncryptionChange { handle, status, .. } | Event::EncryptionKeyRefresh { handle, status, .. } if !self.is_phone(handle) => {
+                strap_said(self.uart, handle, "encryption, status ", Some(status.into_inner()));
             }
             e @ Event::EncryptionChange { status, .. } => {
                 if status != BleStatus::SUCCESS {
@@ -2144,8 +2196,21 @@ impl Link<'_> {
             Event::Vendor(e) => self.vendor(e),
             Event::LeUnknown { subevent_code, .. } => self.unknown("[ble] LE event ", event_code::LE_META, subevent_code),
             Event::Unknown { code, .. } => self.unknown("[ble] event ", code, 0),
+            // The phone's is the data_length line above.
+            Event::LeDataLengthChange { handle, max_tx_octets, max_rx_octets, .. } => {
+                self.uart.write_str("[ble] strap 0x");
+                handle.raw().to_be_bytes().into_iter().for_each(|b| self.uart.write_hex8(b));
+                self.uart.write_str(" data length TX ");
+                self.uart.write_u32(u32::from(max_tx_octets));
+                self.uart.write_str(", RX ");
+                self.uart.write_u32(u32::from(max_rx_octets));
+                self.uart.write_line(" octets");
+            }
             _ => {
                 UNKNOWN.fetch_add(1, Ordering::Relaxed);
+                self.uart.write_str("[ble] a packet the image does not act on: ");
+                write_hex(self.uart, &p[..p.len().min(8)]);
+                self.uart.write_line("");
             }
         }
     }
@@ -2165,47 +2230,45 @@ impl Link<'_> {
         self.uart.write_line("[ble] connected");
     }
 
-    /// A link the watch holds as central: a strap's, kept apart from the phone's.
-    fn strap_connected(&mut self, link: ConnHandle) {
-        if !self.straps.contains(&Some(link)) {
-            if let Some(free) = self.straps.iter_mut().find(|s| s.is_none()) {
-                *free = Some(link);
-            }
-        }
-        self.uart.write_str("[ble] strap connected, link 0x");
-        self.uart.write_hex8(link.raw().to_be_bytes()[0]);
-        self.uart.write_hex8(link.raw().to_be_bytes()[1]);
-        self.uart.write_line("");
+    /// Whether `link` is the phone's, as the driver holds it.
+    fn is_phone(&self, link: ConnHandle) -> bool {
+        self.chip.translator().held_as(link) == Some(LeConnRole::Peripheral)
     }
 
-    /// A strap's link is gone; the phone's is untouched.
-    fn strap_gone(&mut self, link: ConnHandle, reason: u8) {
-        for s in &mut self.straps {
-            if *s == Some(link) {
-                *s = None;
+    /// `hr`: the heart-rate strap chosen, let go, tried again, or shown.
+    fn hr(&mut self, hr: Hr) {
+        let want = match hr {
+            Hr::Show => return self.show_hr(),
+            Hr::Retry => {
+                if !matches!(self.shadow.state().peers[0].map(|p| p.machine.stage), Some(Stage::Stopped(_))) {
+                    return self.uart.write_line("[ble] hr: not stopped, so nothing to retry");
+                }
+                trace::packet(trace::Dir::PeerRetry, &[0]);
+                return self.shadow.retry(now_ms(), 0);
             }
-        }
-        self.uart.write_str("[ble] strap disconnected, reason ");
-        self.uart.write_hex8(reason);
-        self.uart.write_line("");
-    }
-
-    /// `ble probe strap`: a heart-rate strap at `addr` as the core's only peripheral, or none.
-    #[cfg(feature = "ble-probe")]
-    fn probe_strap(&mut self, addr: Option<bluenrg2::Address>) {
+            Hr::Off => None,
+            Hr::Want(a) => Some(goals::Want { profile: &HEART_RATE, peer: wrist_ble::PeerAddr { kind: a.kind, addr: a.addr }, priority: 0 }),
+        };
         let g = self.shadow.goals();
-        let mut peripherals = [None; goals::MAX_PERIPHERALS];
-        if let Some(a) = addr {
-            peripherals[0] = Some(goals::Want {
-                profile: &wrist_ble::policy::profile::HEART_RATE,
-                peer: wrist_ble::PeerAddr { kind: a.kind, addr: a.addr },
-                priority: 0,
-            });
-        }
-        let goals = Goals { peripherals, ..g };
+        let goals = Goals { peripherals: [want, None, None], ..g };
         trace::goals(&goals);
         self.shadow.set_goals(now_ms(), goals);
-        self.uart.write_line(if addr.is_some() { "[ble] probe: a heart-rate strap at that address is the core's goal; `ble status` shows it" } else { "[ble] probe: no strap wanted" });
+        if want.is_none() {
+            self.uart.write_line("[ble] hr: none chosen");
+        }
+    }
+
+    /// `hr` alone: the strap chosen, its status and its reading.
+    fn show_hr(&self) {
+        let Some(peer) = self.shadow.goals().peripherals[0] else {
+            return self.uart.write_line("[ble] hr: none chosen; `hr <address>` chooses one (`ble scan` lists them)");
+        };
+        self.uart.write_str("[ble] hr strap ");
+        write_address(self.uart, bluenrg2::Address { kind: peer.peer.kind, addr: peer.peer.addr });
+        self.uart.write_line("");
+        if let Some(p) = status(self.shadow.state(), self.shadow.now()).peers[0] {
+            write_peer_line(self.uart, &p);
+        }
     }
 
     /// The link's encryption, from either event that reports it, so a refresh after a lost
@@ -2257,7 +2320,6 @@ impl Link<'_> {
     /// The chip is starting again: nothing of its link or the work it left survives.
     fn chip_gone(&mut self) {
         self.link_gone();
-        self.straps = [None; wrist_ble::MAX_LINKS];
         clear_out();
         self.outbox = Outbox::default();
         self.mtu = DEFAULT_MTU;
@@ -2311,6 +2373,9 @@ impl Link<'_> {
         match e {
             VendorEvent::BlueInitialized { reason, .. } => self.initialized(false, reason.unwrap_or(BootReason::new(0))),
             VendorEvent::EventsLost { .. } => self.uart.write_line("[ble] the chip dropped events: the host read too slowly"),
+            VendorEvent::PassKeyRequest { handle, .. } | VendorEvent::NumericComparison { handle, .. } if !self.is_phone(handle) => {
+                strap_said(self.uart, handle, "asked to pair with a number, which is not answered", None);
+            }
             VendorEvent::PassKeyRequest { handle, .. } => {
                 self.passkey_for = Some(handle.raw());
                 PROMPT.lock(|p| p.set(Prompt::Asked));
@@ -2326,10 +2391,8 @@ impl Link<'_> {
                 write_six_digits(self.uart, value);
                 self.uart.write_line(", `ble yes` on the USB console (`ble no` rejects)");
             }
-            VendorEvent::PairingComplete { handle, status, .. } if self.straps.contains(&Some(handle)) => {
-                self.uart.write_str("[ble] strap pairing, status ");
-                self.uart.write_hex8(status.into_inner());
-                self.uart.write_line("");
+            VendorEvent::PairingComplete { handle, status, .. } if !self.is_phone(handle) => {
+                strap_said(self.uart, handle, "pairing, status ", Some(status.into_inner()));
                 self.recount_bonds = true;
             }
             VendorEvent::PairingComplete { status, reason, .. } => {
@@ -2350,6 +2413,7 @@ impl Link<'_> {
                 }
             }
             VendorEvent::SlaveSecurityInitiated => self.uart.write_line("[ble] security request sent"),
+            VendorEvent::ExchangeMtuResponse { handle, .. } if !self.is_phone(handle) => {}
             VendorEvent::ExchangeMtuResponse { server_mtu, .. } => {
                 self.mtu = usize::from(server_mtu).clamp(DEFAULT_MTU, ATT_MAX_MTU);
                 self.uart.write_str("[ble] ATT MTU ");
@@ -2379,13 +2443,27 @@ impl Link<'_> {
                     self.uart.write_line("[ble] the central refused the interval request");
                 }
             }
-            VendorEvent::GapProcComplete { procedure, status, .. } => self.scanner.gap_proc_complete(procedure, status, self.uart),
+            VendorEvent::GapProcComplete { procedure, status, .. } => {
+                if self.scanner.gap_proc_complete(procedure, status, self.uart) {
+                    self.end_scan();
+                }
+            }
             e => {
-                UNKNOWN.fetch_add(1, Ordering::Relaxed);
+                let broken = client::broken(&e).is_some();
+                if !broken {
+                    UNKNOWN.fetch_add(1, Ordering::Relaxed);
+                }
                 let [hi, lo] = e.code().to_be_bytes();
                 self.uart.write_str("[ble] vendor event ");
                 self.uart.write_hex8(hi);
                 self.uart.write_hex8(lo);
+                if let VendorEvent::Unknown { params, .. } = e {
+                    self.uart.write_str(": ");
+                    write_hex(self.uart, &params[..params.len().min(UNREAD_SHOWN)]);
+                }
+                if broken {
+                    self.uart.write_str(" (ACI_HAL_FW_ERROR: type, length, link)");
+                }
                 self.uart.write_line("");
             }
         }
@@ -2500,6 +2578,23 @@ fn write_status_line(uart: Uart, s: &CoreStatus) {
     uart.write_line("");
 }
 
+fn write_peer_line(uart: Uart, p: &wrist_ble::policy::status::PeerStatus) {
+    let _ = p.write_human(&mut Text(uart));
+    uart.write_line("");
+}
+
+/// `[ble] strap 0x0801 <what><status>`, for a link held as central.
+fn strap_said(uart: Uart, link: ConnHandle, what: &str, status: Option<u8>) {
+    uart.write_str("[ble] strap 0x");
+    link.raw().to_be_bytes().into_iter().for_each(|b| uart.write_hex8(b));
+    uart.write_str(" ");
+    uart.write_str(what);
+    if let Some(s) = status {
+        uart.write_hex8(s);
+    }
+    uart.write_line("");
+}
+
 /// The clock the shadow keeps, as the trace stamps packets.
 fn now_ms() -> wrist_ble::Instant {
     wrist_ble::Instant(Instant::now().as_millis())
@@ -2561,7 +2656,13 @@ impl Observer for Said {
     }
 
     fn tell(&mut self, _: wrist_ble::Instant, t: wrist_ble::policy::engine::Tell) {
-        let wrist_ble::policy::engine::Tell::Alarm(broken) = t else { return };
+        use wrist_ble::policy::engine::Tell;
+        if let Tell::RefusedPeerRequest(link) = t {
+            self.0.write_str("[ble] refused the peripheral's request for new parameters on link 0x");
+            link.raw().to_be_bytes().into_iter().for_each(|b| self.0.write_hex8(b));
+            return self.0.write_line("");
+        }
+        let Tell::Alarm(broken) = t else { return };
         self.0.write_str("[ble] alarm: ");
         self.0.write_str(wrist_ble::policy::tally::invariant_name(broken));
         self.0.write_line(match broken {

@@ -50,8 +50,6 @@ pub mod ble {
         pub console: Option<Console>,
         /// A transfer that has gone quiet is abandoned at this tick.
         pub abandon_at: Option<u64>,
-        /// A scan ends at this tick.
-        pub scan_end: Option<u64>,
     }
 
     /// When the loop must next run by time; `None` means only the chip's IRQ, a request or
@@ -61,7 +59,7 @@ pub mod ble {
         let now = s.now;
         let quiet = s.transfer == Transfer::Started;
         let console = s.console.and_then(|c| (c.pending && !quiet).then_some(c.next_at.max(now)));
-        earliest([s.work.then_some(now), s.confirm_by, console, s.abandon_at, s.scan_end])
+        earliest([s.work.then_some(now), s.confirm_by, console, s.abandon_at])
     }
 
     /// Where the watch's power comes from, as the radio sees it.

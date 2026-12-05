@@ -582,10 +582,10 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             uart.write_line("[usb]   ble scan [s [interval window]]: lists advertisers for s seconds (10 by default), listening for window ms in every interval ms");
             #[cfg(feature = "ble")]
             uart.write_line("[usb]   ble dump [since <n>]: the radio's recorded packets and inputs from position n, as [trace] lines a host replays through the core; ends with the next n");
+            #[cfg(feature = "ble")]
+            uart.write_line("[usb]   hr [<address>[ (random)]|off|retry]: the heart-rate strap at that address, kept live until `hr off` or a reset; `retry` after it stopped; bare, its status and reading");
             #[cfg(feature = "ble-probe")]
             uart.write_line("[usb]   ble probe: the chip's firmware and updater versions, and its anchor period idle, advertising, or beside a link");
-            #[cfg(feature = "ble-probe")]
-            uart.write_line("[usb]   ble probe strap <address>[ (random)]|off: a heart-rate strap at that address as the core's goal; `ble status` shows its reading");
         }
         #[cfg(feature = "ble")]
         rest if rest.trim_ascii_end() == b"ble" => crate::ble::write_status(uart).await,
@@ -593,6 +593,8 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
         rest if rest == b"ble dump" || rest.starts_with(b"ble dump ") => crate::ble::trace::dump(&rest[8..], uart).await,
         #[cfg(feature = "ble")]
         rest if rest.starts_with(b"ble ") => crate::ble::command(&rest[4..], uart),
+        #[cfg(feature = "ble")]
+        rest if rest == b"hr" || rest.starts_with(b"hr ") => crate::ble::hr(&rest[2..], uart),
         rest if rest == b"haptic" || rest.starts_with(b"haptic ") => crate::haptic::command(&rest[6..], uart),
         b"usblog" => crate::ask_report(crate::Report::UsbLog, uart),
         rest if rest == b"log" || rest.starts_with(b"log ") => crate::journal::command(&rest[3..], uart).await,

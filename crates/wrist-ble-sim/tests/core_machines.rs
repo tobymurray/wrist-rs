@@ -1073,7 +1073,7 @@ static ADVERTISING: wrist_ble::policy::plan::Menu = wrist_ble::policy::plan::Men
 
 fn plan(state: &wrist_ble::policy::State, goals: &wrist_ble::policy::goals::Goals) -> wrist_ble::policy::plan::Target {
     use wrist_ble::policy::plan::{PlanInput, Planner, TransitionPlanner};
-    TransitionPlanner.plan(&PlanInput { goals, state, caps: CAPS, schedule: &Careless, menu: &ADVERTISING, refused: &Refused::EMPTY, now: t(0) })
+    TransitionPlanner.plan(&PlanInput { goals, state, caps: CAPS, schedule: &Careless, menu: &ADVERTISING, refused: &Refused::EMPTY, now: t(0), scan: None })
 }
 
 /// Beside a central link the planner leaves out the options for advertising alone.
@@ -1089,7 +1089,7 @@ fn the_planner_advertises_beside_a_central_with_the_options_for_it() {
     let mut state = with_peer(state, &wrist_ble::policy::profile::HEART_RATE, live);
     let params = ConnParams { interval_min: SLOT.interval, interval_max: SLOT.interval, latency: SLOT.latency, timeout: Duration::from_u16(400), ce_len: SLOT.ce_len };
     state.radio.central[0] = Some(SLOT);
-    state.centrals.links[0] = Some(wrist_ble::policy::CentralLink { link, peer: peer(), slot: 0, params, held: false });
+    state.centrals.links[0] = Some(wrist_ble::policy::CentralLink { link, peer: peer(), slot: 0, params, granted: None, held: false });
     let goals = wrist_ble::policy::goals::Goals { peripherals: [state.peers[0].map(|p| p.want), None, None], ..goals };
     assert_eq!(plan(&state, &goals).activities.advertising, Some(BESIDE[1].params));
 }
@@ -1116,13 +1116,13 @@ fn the_planner_holds_its_starts_to_the_reachable_gap() {
     let caps = wrist_ble::Capabilities { op_deadline: slow, ..*CAPS };
     let goals = wrist_ble::policy::goals::Goals { radio_on: true, ..wrist_ble::policy::goals::Goals::OFF };
     let state = ready(t(0));
-    let target = TransitionPlanner.plan(&PlanInput { goals: &goals, state: &state, caps: &caps, schedule: &Careless, menu: &ADVERTISING, refused: &Refused::EMPTY, now: t(0) });
+    let target = TransitionPlanner.plan(&PlanInput { goals: &goals, state: &state, caps: &caps, schedule: &Careless, menu: &ADVERTISING, refused: &Refused::EMPTY, now: t(0), scan: None });
     assert_eq!((target.phone, target.activities.advertising), (Verdict::Busy(Conflict::Refused), None));
     assert_eq!(plan(&state, &goals).phone, Verdict::Fits);
     let hidden = wrist_ble::policy::goals::Goals { phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, pairing_open: false }, ..goals };
     let mut quiet = state;
     quiet.radio.advertising = Some(wrist_ble::AdvParams { connectable: false, ..ADV_995 });
-    let target = TransitionPlanner.plan(&PlanInput { goals: &hidden, state: &quiet, caps: &caps, schedule: &Careless, menu: &ADVERTISING, refused: &Refused::EMPTY, now: t(0) });
+    let target = TransitionPlanner.plan(&PlanInput { goals: &hidden, state: &quiet, caps: &caps, schedule: &Careless, menu: &ADVERTISING, refused: &Refused::EMPTY, now: t(0), scan: None });
     assert_eq!(target.path.first(), Some(wrist_ble::Change::Advertise(None)), "a stop is never held to it");
 }
 

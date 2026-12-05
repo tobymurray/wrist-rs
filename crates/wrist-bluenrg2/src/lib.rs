@@ -46,7 +46,12 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     // ST's DTM_config.h; the 8 services measured by `ble probe gatt` (HARDWARE.md).
     gatt: GattLimits { services: 8, attributes: 68, mtu: 220 },
     op_deadline,
-    exclusions: &[Exclusion::NoAdvertiseWhileInitiating, Exclusion::NoInitiateWhileInitiating],
+    exclusions: &[
+        Exclusion::NoAdvertiseWhileInitiating,
+        Exclusion::NoInitiateWhileInitiating,
+        Exclusion::NoScanWhileInitiating,
+        Exclusion::NoInitiateWhileScanning,
+    ],
     encryption_quiet: Millis(1_500),
     // Up within 3 s of reset (HARDWARE.md, the Bluetooth module), then configured.
     start_within: Millis::secs(5),
@@ -155,12 +160,21 @@ impl Schedule for Scheduler {
                 }
                 Ok(Admitted::AS_ASKED)
             }
-            Change::Advertise(None) | Change::Scan(_) | Change::Initiate(None) | Change::Close { .. } | Change::PeripheralDown => {
+            Change::Scan(Some(_)) => {
+                if a.initiating.is_some() {
+                    excluded(Exclusion::NoScanWhileInitiating)?;
+                }
+                Ok(Admitted::AS_ASKED)
+            }
+            Change::Advertise(None) | Change::Scan(None) | Change::Initiate(None) | Change::Close { .. } | Change::PeripheralDown => {
                 Ok(Admitted::AS_ASKED)
             }
             Change::Initiate(Some(p)) => {
                 if a.initiating.is_some() {
                     excluded(Exclusion::NoInitiateWhileInitiating)?;
+                }
+                if a.scanning.is_some() {
+                    excluded(Exclusion::NoInitiateWhileScanning)?;
                 }
                 if !room_for_central(a) {
                     return Err(SchedKind::NoSlot);

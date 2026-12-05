@@ -1,5 +1,5 @@
 use crate::{
-    AdvParams, AttRef, BluetoothUuid, CharRef, ConnHandle, ConnParams, DisconnectReason, Payload, PeerAddr, SchedKind, ScanParams,
+    AdvParams, AttRef, BluetoothUuid, CharRef, ConnHandle, ConnParams, DisconnectReason, LinkParams, Payload, PeerAddr, SchedKind, ScanParams,
     ServerAttr, ServiceRef,
 };
 
@@ -18,8 +18,9 @@ pub enum Op {
     /// its answer: [`crate::RadioEvent::Done`] for an acceptance, which a central that changes
     /// nothing follows with no update.
     UpdateParams(ConnHandle, ConnParams),
-    /// As the central, accept or refuse a peer's [`crate::RadioEvent::PeerParamRequest`].
-    AnswerParamRequest(ConnHandle, bool),
+    /// As the central, answer a peer's [`crate::RadioEvent::PeerParamRequest`]: accepted with
+    /// the link's own parameters, so nothing changes, or refused (`None`).
+    AnswerParamRequest(ConnHandle, Option<LinkParams>),
     RequestSecurity(ConnHandle),
     /// Let a peer whose bond the chip lost pair again.
     AllowRebond(ConnHandle),

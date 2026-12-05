@@ -1,4 +1,4 @@
-use crate::{Millis, PeerAddr};
+use crate::{Millis, PeerAddr, Slots};
 
 use crate::policy::profile::Profile;
 
@@ -38,9 +38,12 @@ pub struct Want {
     pub priority: u8,
 }
 
+/// A scan, run once for `duration`: every `interval`, listening for `window`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ScanGoal {
     pub duration: Millis,
+    pub interval: Slots,
+    pub window: Slots,
 }
 
 impl Goals {

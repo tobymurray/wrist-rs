@@ -13,7 +13,7 @@ pub mod status;
 pub mod tally;
 pub mod transition;
 
-use crate::{Activities, ConnHandle, ConnParams, Instant, PeerAddr, MAX_LINKS};
+use crate::{Activities, ConnHandle, ConnParams, Instant, LinkParams, PeerAddr, MAX_LINKS};
 
 use crate::policy::chip::ChipMachine;
 use crate::policy::goals::{Want, MAX_PERIPHERALS};
@@ -65,6 +65,8 @@ pub struct CentralLink {
     pub slot: u8,
     /// What the link was last asked for: at its connection, or by its last update.
     pub params: ConnParams,
+    /// What the chip last reported the link runs, if it has.
+    pub granted: Option<LinkParams>,
     /// The peer refused an update: the link is kept as it is until it goes.
     pub held: bool,
 }

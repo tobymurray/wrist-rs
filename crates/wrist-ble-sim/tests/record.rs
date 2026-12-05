@@ -4,11 +4,13 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal};
+use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal, Want};
+use wrist_ble::policy::profile::HEART_RATE;
+use wrist_ble::{AddrKind, BdAddr, PeerAddr, Slots};
 use wrist_ble::Millis;
 use wrist_ble_sim::capture;
 use wrist_ble_sim::replay::replay;
-use wrist_bluenrg2::shadow::record::{decode_goals, encode_goals, Next, Ring, KEPT};
+use wrist_bluenrg2::shadow::record::{decode_goals, encode_goals, Next, Ring, GOALS_MAX, KEPT};
 
 fn fixtures() -> Vec<(String, String)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces");
@@ -110,17 +112,31 @@ fn a_position_inside_a_record_is_read_from_the_next() {
 
 #[test]
 fn goals_are_read_back_as_they_were_written() {
+    static CSC: wrist_ble::policy::profile::Profile = wrist_ble::policy::profile::Profile { kind: wrist_ble::policy::profile::Kind::Csc, ..HEART_RATE };
+    let scan = ScanGoal { duration: Millis(0x0102_0304), interval: Slots::from_u16(0x0640), window: Slots::from_u16(0x0140) };
+    let peer = PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([0x4D, 0x49, 0x53, 0x52, 0x48, 0xC2]) };
+    let strap = Want { profile: &HEART_RATE, peer, priority: 0 };
     let goals = [
         Goals::OFF,
         Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true }, power: Power::Battery, ..Goals::OFF },
-        Goals { radio_on: true, transfer: true, workout: true, scan: Some(ScanGoal { duration: Millis(10_000) }), ..Goals::OFF },
+        Goals { radio_on: true, transfer: true, workout: true, scan: Some(scan), ..Goals::OFF },
+        Goals { radio_on: true, peripherals: [None, Some(strap), None], ..Goals::OFF },
+        Goals { scan: Some(scan), peripherals: [Some(strap), Some(Want { priority: 2, ..strap }), Some(strap)], ..Goals::OFF },
     ];
     for g in goals {
-        let mut bytes = [0; 5];
+        let mut bytes = [0; GOALS_MAX];
         let n = encode_goals(&g, &mut bytes);
         assert_eq!(format!("{:?}", decode_goals(&bytes[..n])), format!("{:?}", Some(g)));
     }
-    for bad in [&[][..], &[0x80], &[0x40], &[0x00, 1]] {
+    // Truncated, trailing bytes, a slot past the last, and a kind with no profile.
+    // Each kind by its own code, though only a kind with a profile reads back.
+    let mut bytes = [0; GOALS_MAX];
+    let n = encode_goals(&Goals { peripherals: [Some(Want { profile: &CSC, ..strap }), None, None], ..Goals::OFF }, &mut bytes);
+    assert_eq!(bytes[3], 4);
+    assert!(decode_goals(&bytes[..n]).is_none());
+    let one = [0x80, 1, 0, 0, 0, 1, 2, 3, 4, 5, 6, 0];
+    assert!(decode_goals(&one).is_some());
+    for bad in [&[][..], &[0x80], &[0x40], &[0x00, 1], &one[..11], &[&one[..], &[0]].concat(), &[0x80, 1, 3, 0, 0, 1, 2, 3, 4, 5, 6, 0], &[0x80, 1, 0, 1, 0, 1, 2, 3, 4, 5, 6, 0]] {
         assert!(decode_goals(bad).is_none(), "{bad:?}");
     }
 }
@@ -139,7 +155,7 @@ fn the_recorders_goal_records_drive_the_core_as_the_commands_did() {
             let record = if line.contains(">> usb ble off") {
                 Some("o 00".to_string())
             } else if line.contains(">> usb ble on") {
-                let mut bytes = [0; 5];
+                let mut bytes = [0; GOALS_MAX];
                 let n = encode_goals(&boot, &mut bytes);
                 Some(bytes[..n].iter().fold("G ".to_string(), |mut s, b| {
                     write!(s, "{b:02X}").unwrap();

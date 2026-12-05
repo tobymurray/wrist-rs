@@ -263,37 +263,92 @@ impl Status {
             PhoneStatus::Unreachable { reason, .. } => PhoneStatus::Unreachable { reason, since: Millis(0) },
             p => p,
         };
-        let mut peers = self.peers;
-        for p in peers.iter_mut().flatten() {
-            p.state = match p.state {
-                PeerState::Finding { slow, .. } => PeerState::Finding { slow, since: Millis(0) },
-                PeerState::Live { current, .. } => PeerState::Live { value: 0, age: Millis(0), current },
-                PeerState::Unstable { current, .. } => PeerState::Unstable { value: None, age: Millis(0), current },
-                PeerState::Quiet { .. } => PeerState::Quiet { value: None, age: Millis(0) },
-                PeerState::Reconnecting { attempts, .. } => PeerState::Reconnecting { since: Millis(0), attempts },
-                PeerState::Rechecking { left } => PeerState::Rechecking { left: left.map(|_| Millis(0)) },
-                s => s,
-            };
-        }
+        let peers = self.peers.map(|p| p.map(PeerStatus::shape));
         Self { phone, peers, drift: Millis(0), ..*self }
     }
 }
 
+impl PeerStatus {
+    /// The status without its ages, countdowns and reading.
+    #[must_use]
+    pub fn shape(self) -> Self {
+        let state = match self.state {
+            PeerState::Finding { slow, .. } => PeerState::Finding { slow, since: Millis(0) },
+            PeerState::Live { current, .. } => PeerState::Live { value: 0, age: Millis(0), current },
+            PeerState::Unstable { current, .. } => PeerState::Unstable { value: None, age: Millis(0), current },
+            PeerState::Quiet { .. } => PeerState::Quiet { value: None, age: Millis(0) },
+            PeerState::Reconnecting { attempts, .. } => PeerState::Reconnecting { since: Millis(0), attempts },
+            PeerState::Rechecking { left } => PeerState::Rechecking { left: left.map(|_| Millis(0)) },
+            s => s,
+        };
+        Self { state, ..self }
+    }
+
+    /// The shape without what a line for a person leaves out: whether the reading is current.
+    fn human(self) -> Self {
+        let state = match self.state {
+            PeerState::Live { value, age, .. } => PeerState::Live { value, age, current: true },
+            PeerState::Unstable { value, age, .. } => PeerState::Unstable { value, age, current: true },
+            s => s,
+        };
+        Self { state, ..self }
+    }
+
+    /// The console's line for a person, `[ble] hr: lost, reconnecting (attempt 2, 12 s)`.
+    ///
+    /// # Errors
+    ///
+    /// Only those of `w`.
+    pub fn write_human<W: Write>(&self, w: &mut W) -> fmt::Result {
+        let (key, unit) = (self.kind.key(), self.unit);
+        let secs = |m: Millis| m.0 / 1_000;
+        write!(w, "[ble] {key}: ")?;
+        match self.state {
+            PeerState::Off => w.write_str("off"),
+            PeerState::Finding { slow: true, .. } => w.write_str("not found yet; looking for a few seconds each minute"),
+            PeerState::Finding { slow: false, since } => write!(w, "looking for it ({} s); wear it or turn it on", secs(since)),
+            PeerState::Connecting => w.write_str("connecting"),
+            PeerState::Live { value, .. } => write!(w, "live, {value} {unit}"),
+            PeerState::Unstable { value: Some(value), .. } => write!(w, "{value} {unit}, signal unstable: check fit and battery"),
+            PeerState::Unstable { value: None, .. } => w.write_str("signal unstable: check fit and battery"),
+            PeerState::Idle => w.write_str("idle"),
+            PeerState::NoContact => w.write_str("not touching skin"),
+            PeerState::Quiet { age, .. } => write!(w, "nothing for {} s", secs(age)),
+            PeerState::Reconnecting { since, attempts } => write!(w, "lost, reconnecting (attempt {attempts}, {} s)", secs(since)),
+            PeerState::Rechecking { left: Some(left) } => write!(w, "its service is missing; looking again in {} s", left.0.div_ceil(1_000)),
+            PeerState::Rechecking { left: None } => w.write_str("its service is missing; looking again"),
+            PeerState::Stopped(StopReason::NotFound) => write!(w, "not found: stopped; `{key} retry` looks again"),
+            PeerState::Stopped(StopReason::KeptDropping) => write!(w, "kept dropping: stopped; check fit and battery, then `{key} retry`"),
+            PeerState::Stopped(StopReason::PairingFailed) => write!(w, "pairing failed: stopped; `{key} retry` tries again"),
+            PeerState::Stopped(StopReason::RadioBusy(c)) => write!(w, "can't connect while the radio is busy ({}); it tries again after", conflict(c)),
+            PeerState::Stopped(StopReason::Incompatible) | PeerState::Incompatible => w.write_str("lacks the service it was chosen for: stopped"),
+        }
+    }
+}
+
 /// Which statuses the console prints: each change of [`Status::shape`], held to [`LOG_GAP`].
-#[derive(Clone, Copy, Debug, Default)]
-pub struct StatusLog {
-    shown: Option<Status>,
+#[derive(Clone, Copy, Debug)]
+pub struct StatusLog(Shown<Status>);
+
+impl Default for StatusLog {
+    fn default() -> Self {
+        Self::NEW
+    }
+}
+
+/// Each change of a value's shape, held to [`LOG_GAP`].
+#[derive(Clone, Copy, Debug)]
+struct Shown<T> {
+    last: Option<T>,
     at: Option<Instant>,
     held: bool,
 }
 
-impl StatusLog {
-    pub const NEW: Self = Self { shown: None, at: None, held: false };
+impl<T: Copy + PartialEq> Shown<T> {
+    const NEW: Self = Self { last: None, at: None, held: false };
 
-    /// Whether to print `s` now; once true, `s` counts as shown.
-    pub fn due(&mut self, now: Instant, s: &Status) -> bool {
-        let shape = s.shape();
-        if self.shown == Some(shape) {
+    fn due(&mut self, now: Instant, shape: T) -> bool {
+        if self.last == Some(shape) {
             self.held = false;
             return false;
         }
@@ -301,22 +356,62 @@ impl StatusLog {
             self.held = true;
             return false;
         }
-        self.shown = Some(shape);
+        self.last = Some(shape);
         self.at = Some(now);
         self.held = false;
         true
     }
 
+    fn next(&self) -> Option<Instant> {
+        self.at.filter(|_| self.held).map(|at| at + LOG_GAP)
+    }
+}
+
+impl StatusLog {
+    pub const NEW: Self = Self(Shown::NEW);
+
+    /// Whether to print `s` now; once true, `s` counts as shown.
+    pub fn due(&mut self, now: Instant, s: &Status) -> bool {
+        self.0.due(now, s.shape())
+    }
+
     /// Whether to print `s`, the last status for a while: any change, whatever the gap.
     pub fn last(&mut self, now: Instant, s: &Status) -> bool {
-        self.at = None;
+        self.0.at = None;
         self.due(now, s)
     }
 
     /// When a held change may be printed.
     #[must_use]
     pub fn next(&self) -> Option<Instant> {
-        self.at.filter(|_| self.held).map(|at| at + LOG_GAP)
+        self.0.next()
+    }
+}
+
+/// Which peripherals' lines for a person ([`PeerStatus::write_human`]) the console prints: each
+/// change of a peripheral's [`PeerStatus::shape`], held to [`LOG_GAP`] for each.
+#[derive(Clone, Copy, Debug)]
+pub struct PeerLog([Shown<PeerStatus>; MAX_PERIPHERALS]);
+
+impl PeerLog {
+    pub const NEW: Self = Self([Shown::NEW; MAX_PERIPHERALS]);
+
+    /// The peripherals of `s` whose line to print now; once true, each counts as shown.
+    pub fn due(&mut self, now: Instant, s: &Status) -> [bool; MAX_PERIPHERALS] {
+        let mut due = [false; MAX_PERIPHERALS];
+        for ((d, log), p) in due.iter_mut().zip(&mut self.0).zip(&s.peers) {
+            match p {
+                Some(p) => *d = log.due(now, p.shape().human()),
+                None => *log = Shown::NEW,
+            }
+        }
+        due
+    }
+
+    /// When a held change may be printed.
+    #[must_use]
+    pub fn next(&self) -> Option<Instant> {
+        self.0.iter().filter_map(Shown::next).min()
     }
 }
 

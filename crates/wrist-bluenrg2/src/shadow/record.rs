@@ -3,8 +3,9 @@
 
 use core::fmt::{self, Write};
 
-use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal};
-use wrist_ble::Millis;
+use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal, Want, MAX_PERIPHERALS};
+use wrist_ble::policy::profile::{self, Kind, Machine};
+use wrist_ble::{AddrKind, BdAddr, Millis, PeerAddr, Slots};
 
 /// The most of a record's bytes kept; the rest is only counted.
 pub const KEPT: usize = 40;
@@ -38,10 +39,12 @@ pub const GAP: u8 = b'x';
 /// The driver's bring-up stopped short, and the user's ask for the radio again after a fault.
 pub const START_FAILED: u8 = b'f';
 pub const RETRY: u8 = b'y';
+/// The user asked to try a stopped peripheral again: its slot.
+pub const PEER_RETRY: u8 = b'p';
 /// `ble selftest` takes the chip (1) or gives it back (0): [`crate::shadow::Shadow::testing`].
 pub const SELFTEST: u8 = b't';
 
-const KINDS: [u8; 16] = [COMMAND, EVENT, RESET, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, INTERVAL_NOW, DISCONNECT, GAP, START_FAILED, RETRY, SELFTEST];
+const KINDS: [u8; 17] = [COMMAND, EVENT, RESET, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, INTERVAL_NOW, DISCONNECT, GAP, START_FAILED, RETRY, SELFTEST, PEER_RETRY];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
@@ -204,43 +207,100 @@ impl<const N: usize> Ring<N> {
     }
 }
 
-/// The goals the app gives the core, which hold no peripherals: radio, discoverable, pairing
-/// open, transfer, battery and workout as bits, then a scan's length in ms if one is wanted.
+/// The most bytes [`encode_goals`] writes.
+pub const GOALS_MAX: usize = 1 + SCAN_LEN + 1 + MAX_PERIPHERALS * WANT_LEN;
+const _: () = assert!(GOALS_MAX <= KEPT);
+
+/// A scan's length in ms, then its interval and window in 0.625 ms.
+const SCAN_LEN: usize = 8;
+/// A wanted peripheral: its slot, its kind, its address's type and the address, its priority.
+const WANT_LEN: usize = 1 + 1 + 1 + 6 + 1;
+
+/// The goals the app gives the core: radio, discoverable, pairing open, transfer, battery and
+/// workout as bits, a scan if one is wanted ([`SCAN_LEN`]), and the peripherals wanted, if any,
+/// as their count and each in [`WANT_LEN`].
 #[must_use]
-pub fn encode_goals(g: &Goals, out: &mut [u8; 5]) -> usize {
-    let bits = [g.radio_on, g.phone.discoverable, g.phone.pairing_open, g.transfer, g.power == Power::Battery, g.workout, g.scan.is_some()];
+pub fn encode_goals(g: &Goals, out: &mut [u8; GOALS_MAX]) -> usize {
+    let wanted = g.peripherals.iter().filter(|w| w.is_some()).count();
+    let bits = [g.radio_on, g.phone.discoverable, g.phone.pairing_open, g.transfer, g.power == Power::Battery, g.workout, g.scan.is_some(), wanted > 0];
     out[0] = bits.iter().enumerate().map(|(i, &b)| u8::from(b) << i).sum();
-    match g.scan {
-        Some(s) => {
-            out[1..5].copy_from_slice(&s.duration.0.to_le_bytes());
-            5
-        }
-        None => 1,
+    let mut n = 1;
+    if let Some(s) = g.scan {
+        out[n..n + 4].copy_from_slice(&s.duration.0.to_le_bytes());
+        out[n + 4..n + 6].copy_from_slice(&s.interval.as_u16().to_le_bytes());
+        out[n + 6..n + 8].copy_from_slice(&s.window.as_u16().to_le_bytes());
+        n += SCAN_LEN;
     }
+    if wanted > 0 {
+        out[n] = u8::try_from(wanted).unwrap_or(0);
+        n += 1;
+        for (slot, w) in g.peripherals.iter().enumerate() {
+            let Some(w) = w else { continue };
+            out[n] = u8::try_from(slot).unwrap_or(u8::MAX);
+            out[n + 1] = kind_code(w.profile.kind);
+            out[n + 2] = w.peer.kind.as_raw();
+            out[n + 3..n + 9].copy_from_slice(w.peer.addr.raw());
+            out[n + 9] = w.priority;
+            n += WANT_LEN;
+        }
+    }
+    n
 }
 
 /// The goals [`encode_goals`] wrote; `None` if `bytes` are not some.
 #[must_use]
 pub fn decode_goals(bytes: &[u8]) -> Option<Goals> {
-    let (&bits, rest) = bytes.split_first()?;
+    let (&bits, mut rest) = bytes.split_first()?;
     let bit = |i: u8| bits & (1 << i) != 0;
-    let scan = match (bit(6), rest) {
-        (false, []) => None,
-        (true, &[a, b, c, d]) => Some(ScanGoal { duration: Millis(u32::from_le_bytes([a, b, c, d])) }),
-        _ => return None,
+    let mut take = |n: usize| {
+        let (head, tail) = rest.split_at_checked(n)?;
+        rest = tail;
+        Some(head)
     };
-    if bits >> 7 != 0 {
+    let scan = if bit(6) {
+        let s = take(SCAN_LEN)?;
+        let u16_at = |i: usize| u16::from_le_bytes([s[i], s[i + 1]]);
+        Some(ScanGoal {
+            duration: Millis(u32::from_le_bytes([s[0], s[1], s[2], s[3]])),
+            interval: Slots::from_u16(u16_at(4)),
+            window: Slots::from_u16(u16_at(6)),
+        })
+    } else {
+        None
+    };
+    let mut peripherals = [None; MAX_PERIPHERALS];
+    if bit(7) {
+        let &[count] = take(1)? else { return None };
+        for _ in 0..count {
+            let w = take(WANT_LEN)?;
+            let slot = peripherals.get_mut(usize::from(w[0]))?;
+            let profile = profile::of(kind_of(w[1])?)?;
+            let peer = PeerAddr { kind: AddrKind::new(w[2]), addr: BdAddr::new([w[3], w[4], w[5], w[6], w[7], w[8]]) };
+            *slot = Some(Want { profile, peer, priority: w[9] });
+        }
+    }
+    if !rest.is_empty() {
         return None;
     }
     Some(Goals {
         radio_on: bit(0),
         phone: PhoneGoal { discoverable: bit(1), pairing_open: bit(2) },
+        peripherals,
         transfer: bit(3),
         power: if bit(4) { Power::Battery } else { Power::Cable },
         workout: bit(5),
         scan,
-        ..Goals::OFF
     })
+}
+
+const KIND_CODES: [Kind; 6] = [Kind::HeartRate, Kind::Ftms(Machine::Rower), Kind::Ftms(Machine::IndoorBike), Kind::Ftms(Machine::Treadmill), Kind::Csc, Kind::Cps];
+
+fn kind_code(kind: Kind) -> u8 {
+    KIND_CODES.iter().position(|&k| k == kind).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX)
+}
+
+fn kind_of(code: u8) -> Option<Kind> {
+    KIND_CODES.get(usize::from(code)).copied()
 }
 
 /// How many bytes of a record of `kind` to keep: a console notification's header only.

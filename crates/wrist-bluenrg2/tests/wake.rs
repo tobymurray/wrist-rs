@@ -15,7 +15,6 @@ fn idle() -> State {
         transfer: Transfer::None,
         console: None,
         abandon_at: None,
-        scan_end: None,
     }
 }
 
@@ -508,14 +507,6 @@ fn a_held_chunk_is_dropped_at_a_clear_and_a_whole_line_gets_no_blank_one() {
     assert_eq!(lines.feed(b"[update] ok\r\n", &mut ring), 0);
     central.extend(drain(&mut out, &mut ring));
     assert_eq!(central, b"[hb] 1\r\n[update] ok\r\n");
-}
-
-#[test]
-fn a_scan_wakes_the_loop_when_it_ends() {
-    let s = State { scan_end: Some(NOW + 10_000), ..idle() };
-    assert_eq!(due(&s), Some(NOW + 10_000));
-    let s = State { scan_end: Some(NOW + 10_000), abandon_at: Some(NOW + 5_000), ..idle() };
-    assert_eq!(due(&s), Some(NOW + 5_000));
 }
 
 #[test]
