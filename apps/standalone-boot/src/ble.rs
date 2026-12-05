@@ -70,6 +70,7 @@ use bluenrg2::{
     event_code, io_capability, AddrKind, BdAddr, BootReason, Event, BleStatus,
     PairingReason, VendorEvent, ATT_HEADER_LEN,
 };
+use wrist_bluenrg2::console::StrapAddress;
 use wrist_ble::policy::chip::Action;
 use wrist_ble::{
     Cccd, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
@@ -527,9 +528,12 @@ pub fn hr(args: &[u8], uart: Uart) {
         b"" => Hr::Show,
         b"off" => Hr::Off,
         b"retry" => Hr::Retry,
-        rest => match core::str::from_utf8(rest).ok().and_then(wrist_bluenrg2::console::parse_address) {
-            Some(addr) => Hr::Want(addr),
-            None => return uart.write_line("[ble] usage: hr [<address>[ (random)]|off|retry]"),
+        rest => match core::str::from_utf8(rest).map_err(|_| StrapAddress::Unreadable).and_then(wrist_bluenrg2::console::parse_strap) {
+            Ok(addr) => Hr::Want(addr),
+            Err(StrapAddress::EitherType) => {
+                return uart.write_line("[ble] hr: that address can be public or random: add (random) as `ble scan` prints it, or (public)")
+            }
+            Err(StrapAddress::Unreadable) => return uart.write_line("[ble] usage: hr [<address>[ (random)| (public)]|off|retry]"),
         },
     };
     queue(Request::Hr(hr), uart);

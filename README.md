@@ -39,8 +39,9 @@ stock version is not supported until they name it.
 - The console, updates and the clock (`wrist-time.py --ble`) over Bluetooth, for a computer it is
   bonded to. The radio stays off until you turn it on, on the Bluetooth page, which also confirms
   a pairing ([INSTALL.md](release/INSTALL.md#bluetooth)). The console's `ble scan` lists the
-  Bluetooth LE devices around it, `hr <address>` keeps a Bluetooth heart-rate strap connected and
-  shows its rate on the face and the sensor page, and `ble selftest` checks the radio against its driver's model with no device
+  Bluetooth LE devices around it, `hr <address>` (as `ble scan` prints it) keeps a Bluetooth
+  heart-rate strap connected and shows its rate on the face and the sensor page, and
+  `ble selftest` checks the radio against its driver's model with no device
   connected.
 - Never writes UNA's bootloader or shared library, so the stock firmware is always one recovery
   away. The installer records its outcome in a page the library leaves blank.

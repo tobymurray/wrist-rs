@@ -58,6 +58,35 @@ impl fmt::Display for AddressText {
     }
 }
 
+/// Why `hr` refused an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StrapAddress {
+    Unreadable,
+    /// Bare, with a static random address's top two bits, which a public address can have too.
+    EitherType,
+}
+
+/// A peer's address for `hr`: as [`parse_address`] reads it, or with ` (public)` after it. A bare
+/// address is public unless it could be static random, since the chip dials only the type it is
+/// given.
+///
+/// # Errors
+///
+/// [`StrapAddress::EitherType`] for a bare address that could be static random, whose type must
+/// then be said; [`StrapAddress::Unreadable`] for anything else not an address.
+pub fn parse_strap(text: &str) -> Result<Address, StrapAddress> {
+    if let Some(rest) = text.trim().strip_suffix("(public)") {
+        return parse_address(rest).filter(|a| a.kind == AddrKind::PUBLIC).ok_or(StrapAddress::Unreadable);
+    }
+    let a = parse_address(text).ok_or(StrapAddress::Unreadable)?;
+    let bare_static = a.kind == AddrKind::PUBLIC && a.addr.into_inner()[5] & 0xC0 == 0xC0;
+    if bare_static {
+        Err(StrapAddress::EitherType)
+    } else {
+        Ok(a)
+    }
+}
+
 /// An address as [`address`] writes it, read back: colons or dashes, either case.
 #[must_use]
 pub fn parse_address(text: &str) -> Option<Address> {

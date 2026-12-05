@@ -55,3 +55,24 @@ fn a_bond_of_any_type_is_found_again_by_its_printed_form() {
         assert!(bonded_devices(&reply).any(|bond| bond == printed), "{raw}");
     }
 }
+
+#[test]
+fn a_straps_address_is_dialled_only_as_the_type_it_was_given() {
+    use wrist_bluenrg2::console::{parse_strap, StrapAddress};
+    let static_form = BdAddr::new([0x82, 0x29, 0xEB, 0x7A, 0x5B, 0xD9]);
+    let random = Address { kind: AddrKind::RANDOM, addr: static_form };
+    let public = Address { kind: AddrKind::PUBLIC, addr: static_form };
+    assert_eq!(parse_strap("D9:5B:7A:EB:29:82 (random)"), Ok(random));
+    assert_eq!(parse_strap(" d9-5b-7a-eb-29-82(public) "), Ok(public));
+    assert_eq!(parse_strap("D9:5B:7A:EB:29:82"), Err(StrapAddress::EitherType));
+    // Below 0xC0 the address cannot be static random, so bare is public.
+    let polar = Address { kind: AddrKind::PUBLIC, addr: BdAddr::new([0x01, 0x02, 0x03, 0x1A, 0x9E, 0xA0]) };
+    assert_eq!(parse_strap("A0:9E:1A:03:02:01"), Ok(polar));
+    assert_eq!(parse_strap("BF:9E:1A:03:02:01").map(|a| a.kind), Ok(AddrKind::PUBLIC));
+    assert_eq!(parse_strap("C0:9E:1A:03:02:01"), Err(StrapAddress::EitherType));
+    assert_eq!(parse_strap("7F:9E:1A:03:02:01").map(|a| a.kind), Ok(AddrKind::PUBLIC));
+    assert_eq!(parse_strap("40:9E:1A:03:02:01").map(|a| a.kind), Ok(AddrKind::PUBLIC));
+    for bad in ["", "(public)", "D9:5B:7A:EB:29:82 (random) (public)", "D9:5B:7A:EB:29:82 (public) (random)", "D9:5B:7A:EB:29 (public)", "D9:5B:7A:EB:29:82 public"] {
+        assert_eq!(parse_strap(bad), Err(StrapAddress::Unreadable), "{bad:?}");
+    }
+}

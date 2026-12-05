@@ -583,7 +583,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             #[cfg(feature = "ble")]
             uart.write_line("[usb]   ble dump [since <n>]: the radio's recorded packets and inputs from position n, as [trace] lines a host replays through the core; ends with the next n");
             #[cfg(feature = "ble")]
-            uart.write_line("[usb]   hr [<address>[ (random)]|off|retry]: the heart-rate strap at that address, kept live until `hr off` or a reset; `retry` after it stopped; bare, its status and reading");
+            uart.write_line("[usb]   hr [<address>[ (random)| (public)]|off|retry]: the heart-rate strap at that address (its type said when it could be either), kept live until `hr off` or a reset; `retry` after it stopped; bare, its status and reading");
             #[cfg(feature = "ble-probe")]
             uart.write_line("[usb]   ble probe: the chip's firmware and updater versions, and its anchor period idle, advertising, or beside a link");
         }
