@@ -87,25 +87,23 @@ const HEART: [&str; 14] = [
 const STROKE: i32 = 2;
 
 const fn inked(art: &[&str], x: i32, y: i32) -> bool {
-    if x < 0 || y < 0 || y as usize >= art.len() {
-        return false;
-    }
-    let row = art[y as usize].as_bytes();
-    (x as usize) < row.len() && row[x as usize] == b'#'
+    // A negative coordinate wraps past every length.
+    let (x, y) = (x as usize, y as usize);
+    y < art.len() && x < art[y].len() && art[y].as_bytes()[x] == b'#'
 }
 
 /// On the silhouette's edge: within [`STROKE`] steps, across or down, of a pixel off it.
 const fn edge(art: &[&str], x: i32, y: i32) -> bool {
-    let mut dy = -STROKE;
-    while dy <= STROKE {
-        let mut dx = -STROKE;
-        while dx <= STROKE {
-            if dx.abs() + dy.abs() <= STROKE && !inked(art, x + dx, y + dy) {
+    let mut py = y - STROKE;
+    while py <= y + STROKE {
+        let mut px = x - STROKE;
+        while px <= x + STROKE {
+            if (px - x).abs() + (py - y).abs() <= STROKE && !inked(art, px, py) {
                 return true;
             }
-            dx += 1;
+            px += 1;
         }
-        dy += 1;
+        py += 1;
     }
     false
 }
@@ -161,9 +159,8 @@ const BUILT: ([Node; COUNT], [u8; DATA_LEN]) = {
         while m < MARKS.len() {
             let mut i = 0;
             while i < w * h {
-                if lit(art, shape, MARKS[m], (i % w) as i32, (i / w) as i32) {
-                    data[off + i / 4] |= 3 << (2 * (i % 4));
-                }
+                let level = if lit(art, shape, MARKS[m], (i % w) as i32, (i / w) as i32) { 3 } else { 0 };
+                data[off + i / 4] |= level << (2 * (i % 4));
                 i += 1;
             }
             nodes[s * MARKS.len() + m] = Node {
@@ -213,11 +210,12 @@ mod tests {
     }
 
     #[test]
-    fn every_symbol_is_found_by_its_character_and_stands_on_the_baseline() {
+    fn every_symbol_is_found_by_its_character_and_stands_on_the_baseline_apart() {
         for shape in [Shape::Phone, Shape::Heart] {
             for mark in MARKS {
                 let n = SYMBOLS.glyph(symbol(shape, mark)).unwrap();
                 assert_eq!(i32::from(n.top), i32::from(n.h), "{shape:?} {mark:?}");
+                assert!(i32::from(n.left) > 0 && i32::from(n.left) + i32::from(n.w) < i32::from(n.adv), "{shape:?} {mark:?}: a gap each side");
             }
         }
         assert!(NODES.windows(2).all(|p| p[0].cp < p[1].cp));
@@ -402,6 +400,12 @@ mod tests {
             ],
         ),
     ];
+
+    #[test]
+    fn the_bitstream_ends_with_the_last_symbol() {
+        let last = NODES[COUNT - 1];
+        assert_eq!(DATA.len(), last.off as usize + (usize::from(last.w) * usize::from(last.h)).div_ceil(4));
+    }
 
     #[test]
     fn every_symbol_draws_as_drawn_here() {
