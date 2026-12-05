@@ -167,17 +167,30 @@ fn repainting_through_a_session_is_the_full_render() {
     }
 }
 
-/// A reading no longer current shows its age, whatever else the page says about it.
+/// A reading no longer current shows its age, always on the same line, whatever else the page
+/// says about it; what is under the value stays where it was.
 #[test]
-fn a_stale_reading_shows_its_age_beside_what_is_wrong() {
+fn a_stale_reading_shows_its_age_on_one_line() {
+    let s = Millis::secs;
     for faces in FAMILIES {
-        let state = PeerState::Unstable { value: Some(90), age: Millis::secs(7), current: false };
-        let (glass, _) = sensor(faces, Some(state));
-        let (current, _) = sensor(faces, Some(PeerState::Unstable { value: Some(90), age: Millis(0), current: true }));
-        let texts: Vec<_> = glass.lines().map(Placed::text).collect();
-        assert!(texts.contains(&"7 s ago"), "{}: {texts:?}", faces.name);
         let at = |g: &Glass, t: &str| g.lines().find(|l| l.text() == t).map(|l| l.baseline);
-        assert!(at(&glass, "signal unstable").is_some(), "{}: {texts:?}", faces.name);
-        assert_eq!(at(&glass, "signal unstable"), at(&current, "signal unstable"), "{}: the state stays where it was", faces.name);
+        let mut ages = Vec::new();
+        for (state, under) in [
+            (PeerState::Unstable { value: Some(90), age: s(7), current: false }, "signal unstable"),
+            (PeerState::Live { value: 90, age: s(7), current: false }, "bpm"),
+            (PeerState::Quiet { value: Some(90), age: s(7) }, "bpm"),
+        ] {
+            let (glass, _) = sensor(faces, Some(state));
+            let texts: Vec<_> = glass.lines().map(Placed::text).collect();
+            ages.push(at(&glass, "7 s ago").unwrap_or_else(|| panic!("{}: {texts:?}", faces.name)));
+            let current = match state {
+                PeerState::Unstable { .. } => PeerState::Unstable { value: Some(90), age: Millis(0), current: true },
+                _ => PeerState::Live { value: 90, age: Millis(0), current: true },
+            };
+            let (now, _) = sensor(faces, Some(current));
+            assert!(at(&glass, under).is_some(), "{}: {texts:?}", faces.name);
+            assert_eq!(at(&glass, under), at(&now, under), "{}: {under} stays where it was", faces.name);
+        }
+        assert!(ages.windows(2).all(|p| p[0] == p[1]), "{}: the age moved: {ages:?}", faces.name);
     }
 }

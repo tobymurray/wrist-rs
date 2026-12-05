@@ -102,13 +102,13 @@ pub const fn reading(s: PeerState) -> Option<Reading> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sensor {
     pub title: Msg,
-    /// Drawn large; then its unit while current, its age once not.
+    /// Drawn large, grey with its age once not current.
     pub reading: Option<Reading>,
     pub unit: Option<Msg>,
     /// What it is doing: in place of the reading's unit when something is wrong with it.
     pub state: Option<Msg>,
     /// What the wearer can do, or what it does next; the page puts a stale reading's age in its
-    /// place when the state words take the line under the reading.
+    /// place.
     pub hint: Option<Msg>,
 }
 

@@ -361,8 +361,8 @@ const SENSOR_UNIT: i32 = 157;
 const SENSOR_STATE: [i32; 2] = [118, 148];
 const SENSOR_HINT: [i32; 2] = [182, 204];
 
-/// A sensor's reading in large figures, with what is wrong, its age or its unit under it; or what
-/// it is doing; then what the wearer can do, or the age of a reading something is wrong with.
+/// A sensor's reading in large figures, with what is wrong or its unit under it; or what it is
+/// doing; then what the wearer can do, or a stale reading's age.
 #[must_use]
 pub fn compose_sensor(sensor: &Sensor, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
@@ -374,17 +374,17 @@ pub fn compose_sensor(sensor: &Sensor, locale: &Locale, faces: &Faces) -> (Glass
         } else {
             b.at(faces.charge, SENSOR_VALUE, value);
         }
-        let age = |l: &mut Line, s| l.dimmed(|l| locale.message(l, Msg::SensorAge { s }));
-        match (sensor.state, stale_s, sensor.unit) {
-            (Some(state), Some(s), _) => {
-                b.at(faces.words, SENSOR_UNIT, |l| locale.message(l, state));
-                b.at(faces.id, SENSOR_HINT[0], |l| age(l, s));
-                return (b.glass, b.short);
-            }
-            (Some(state), None, _) => b.at(faces.words, SENSOR_UNIT, |l| locale.message(l, state)),
-            (None, Some(s), _) => b.at(faces.words, SENSOR_UNIT, |l| age(l, s)),
-            (None, None, Some(unit)) => b.at(faces.words, SENSOR_UNIT, |l| locale.message(l, unit)),
-            (None, None, None) => {}
+        // Under the value what is wrong with it, else its unit, grey with it once stale.
+        match (sensor.state, sensor.unit) {
+            (Some(state), _) => b.at(faces.words, SENSOR_UNIT, |l| locale.message(l, state)),
+            (None, Some(unit)) if stale_s.is_some() => b.at(faces.words, SENSOR_UNIT, |l| l.dimmed(|l| locale.message(l, unit))),
+            (None, Some(unit)) => b.at(faces.words, SENSOR_UNIT, |l| locale.message(l, unit)),
+            (None, None) => {}
+        }
+        // A stale reading's age always takes the hint's first line, so it never moves.
+        if let Some(s) = stale_s {
+            b.at(faces.id, SENSOR_HINT[0], |l| l.dimmed(|l| locale.message(l, Msg::SensorAge { s })));
+            return (b.glass, b.short);
         }
     } else if let Some(state) = sensor.state {
         b.wrapped(faces.words, SENSOR_STATE, |l| locale.message(l, state));
