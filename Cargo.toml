@@ -41,6 +41,11 @@ opt-level = "s"
 lto = true
 panic = "abort"
 
+# cargo-mutants builds with this: the test profile without debug info, which it never reads.
+[profile.mutants]
+inherits = "test"
+debug = false
+
 # Uncomment inscribed-disc to build against a watch-apps checkout beside this repository.
 [patch.crates-io]
 # inscribed-disc = { path = "../watch-apps/InscribedDisc" }

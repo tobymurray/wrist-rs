@@ -14,9 +14,16 @@ on:
 permissions:
   contents: read
 jobs:
-  mutants:
+  # Each shard mutates every fourth mutant; `mutants` below judges the whole run.
+  shard:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    env:
+      SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -34,25 +41,56 @@ jobs:
         run: |
           set -euo pipefail
           git diff "$BASE"...HEAD > "$RUNNER_TEMP/diff"
-          cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p bluenrg2 -p fit-encoder -p wrist-ble -p wrist-bluenrg2 -p wrist-ble-sim -p wrist-logic --timeout 300 -o "$RUNNER_TEMP"
-          # No outcomes means no Rust changed; every mutant unviable means none was tested.
-          outcomes="$RUNNER_TEMP/mutants.out/outcomes.json"
-          [ ! -f "$outcomes" ] || jq -e '.total_mutants == 0 or .unviable < .total_mutants' "$outcomes" > /dev/null
+          cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p bluenrg2 -p fit-encoder -p wrist-ble -p wrist-bluenrg2 -p wrist-ble-sim -p wrist-logic --timeout 300 --shard "$SHARD" --sharding round-robin -o "$RUNNER_TEMP"
       # The workout log's own tests judge it: with every package's, its mutants would take the hour.
       - name: Mutate the workout log's changed lines
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-          CARGO_PROFILE_TEST_OPT_LEVEL: 1
+          CARGO_PROFILE_MUTANTS_OPT_LEVEL: 1
         run: |
           set -euo pipefail
           git diff "$BASE"...HEAD > "$RUNNER_TEMP/diff"
-          cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p wrist-workout --test-package wrist-workout --timeout 300 -o "$RUNNER_TEMP/workout"
-          outcomes="$RUNNER_TEMP/workout/mutants.out/outcomes.json"
-          [ ! -f "$outcomes" ] || jq -e '.total_mutants == 0 or .unviable < .total_mutants' "$outcomes" > /dev/null
+          cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p wrist-workout --test-package wrist-workout --timeout 300 --shard "$SHARD" --sharding round-robin -o "$RUNNER_TEMP/workout"
+      # No outcomes means the shard drew no mutants, or no Rust changed.
+      - name: Gather the outcomes
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/outcomes"
+          for run in core:mutants.out workout:workout/mutants.out; do
+            [ ! -f "$RUNNER_TEMP/${run#*:}/outcomes.json" ] || cp "$RUNNER_TEMP/${run#*:}/outcomes.json" "$RUNNER_TEMP/outcomes/${run%%:*}.json"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mutants-outcomes-${{ matrix.shard }}
+          path: ${{ runner.temp }}/outcomes
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: mutants
+          name: mutants-${{ matrix.shard }}
           path: |
             ${{ runner.temp }}/mutants.out
             ${{ runner.temp }}/workout/mutants.out
+  # A shard may draw no mutants, or only unviable ones; a run whose every mutant is unviable
+  # tested none.
+  mutants:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Every shard passed
+        env:
+          RESULT: ${{ needs.shard.result }}
+        run: '[ "$RESULT" = success ]'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: mutants-outcomes-*
+          path: outcomes
+      - name: Not every mutant unviable
+        run: |
+          set -euo pipefail
+          mkdir -p outcomes
+          for run in core workout; do
+            find outcomes -name "$run.json" -exec jq -s -e '(map(.total_mutants) | add) as $t | (map(.unviable) | add) as $u | $t == 0 or $u < $t' {} + > /dev/null
+          done
