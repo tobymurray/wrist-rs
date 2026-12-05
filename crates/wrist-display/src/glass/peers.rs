@@ -288,6 +288,7 @@ mod tests {
         let row = Row::of(&c);
         assert_eq!(row.peers.map(|p| p.map(|p| p.mark)), [None, Some(Mark::Half), Some(Mark::Solid)]);
         assert_eq!(row.phone, Some(Mark::Solid));
+        assert!(!Row::of(&core(PhoneStatus::Connected, [None; MAX_PERIPHERALS])).is_empty(), "the phone alone");
     }
 
     /// A value is current until the status says not, then shows its age in whole seconds.
