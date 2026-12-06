@@ -6,7 +6,7 @@ use wrist_ble::policy::plan::Verdict;
 use wrist_ble::{Millis, ScanParams, Slots};
 use wrist_bluenrg2::wake::ble::{scan, Scan};
 
-use super::{now_ms, power, trace, write_address, Link, Request};
+use super::{now_ms, trace, write_address, Link, Request};
 use crate::uart::Uart;
 
 const SCAN_DEFAULT_S: u8 = 10;
@@ -197,7 +197,8 @@ impl Link<'_> {
         self.scanner.seen_next = 0;
         self.scanner.began = false;
         self.scanner.for_picker = false;
-        let d = duty.unwrap_or(scan(power()));
+        let advertising = self.shadow.state().radio.advertising.map(|a| a.interval_min.as_u16());
+        let d = duty.unwrap_or(scan(advertising));
         let duration = Millis(u32::from(seconds) * 1_000);
         self.set_scan(Some(ScanGoal { duration, interval: Slots::from_u16(d.interval), window: Slots::from_u16(d.window) }));
     }

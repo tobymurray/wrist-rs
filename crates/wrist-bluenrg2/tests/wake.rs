@@ -509,20 +509,20 @@ fn a_held_chunk_is_dropped_at_a_clear_and_a_whole_line_gets_no_blank_one() {
     assert_eq!(central, b"[hb] 1\r\n[update] ok\r\n");
 }
 
+/// A scan the wearer asks for listens through nine tenths of each advertising period, the
+/// period that paces it, at every interval the watch advertises at; about a second alone.
 #[test]
-fn scanning_listens_less_on_battery() {
-    for power in [Power::Cable, Power::Battery] {
-        let s = scan(power);
-        // Core Specification limits: 2.5 ms to 10.24 s, window no longer than interval.
-        assert!((4..=0x4000).contains(&s.interval) && (4..=s.interval).contains(&s.window));
+fn an_asked_for_scan_listens_through_each_advertising_period() {
+    let periods = [Power::Cable, Power::Battery].map(|p| timing(p, false).advertise);
+    // 495 ms beside a chosen peripheral on the cable.
+    for i in periods.into_iter().chain([792]) {
+        let s = scan(Some(i));
+        assert_eq!((s.interval, s.window), (i, i - i / 10), "{i}");
     }
-    let duty = |s: wrist_bluenrg2::wake::ble::Scan| u32::from(s.window) * 100 / u32::from(s.interval);
-    assert_eq!(duty(scan(Power::Cable)), 60);
-    assert_eq!(duty(scan(Power::Battery)), 20);
-    // About one window per advertising period: the scan interval within 10% of advertising's.
-    for power in [Power::Cable, Power::Battery] {
-        let (scan, adv) = (u32::from(scan(power).interval), u32::from(timing(power, false).advertise));
-        assert!(scan * 10 >= adv * 9 && scan * 10 <= adv * 11, "{power:?}");
+    assert_eq!(scan(None), scan(Some(timing(Power::Battery, false).advertise)));
+    for s in [scan(None), scan(Some(4)), scan(Some(0x4000))] {
+        // Core Specification limits: 2.5 ms to 10.24 s, window no longer than interval.
+        assert!((4..=0x4000).contains(&s.interval) && (4..=s.interval).contains(&s.window), "{s:?}");
     }
 }
 

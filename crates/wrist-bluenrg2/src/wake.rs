@@ -419,12 +419,19 @@ pub mod ble {
         pub window: u16,
     }
 
-    /// The interval follows advertising's, which paces a scan while the watch advertises (HARDWARE.md).
+    /// About a second: the interval of a scan with no advertising beside it.
+    const SCAN_ALONE: u16 = 1636;
+
+    /// A scan the wearer asked for, a few seconds at a time: listening through nine tenths of
+    /// each advertising period, which paces a scan while the watch advertises (HARDWARE.md), so
+    /// an advertiser of any period is heard within a few of its own; on battery too, as it is
+    /// asked for and short.
     #[must_use]
-    pub const fn scan(power: Power) -> Scan {
-        match power {
-            Power::Cable => Scan { interval: 160, window: 96 },
-            Power::Battery => Scan { interval: 1600, window: 320 },
-        }
+    pub const fn scan(advertising: Option<u16>) -> Scan {
+        let interval = match advertising {
+            Some(i) => i,
+            None => SCAN_ALONE,
+        };
+        Scan { interval, window: interval - interval / 10 }
     }
 }
