@@ -20,7 +20,7 @@ pub const fn boot_reason(reason: BootReason) -> &'static str {
     }
 }
 
-/// `0A:1B:2C:3D:4E:5F`, then ` (random)` for a random address, resolved (3) or not, or
+/// `0A:1B:2C:3D:4E:5F`, then ` (random)` for a random address, resolved or not, or
 /// ` (public)` for a public one that could be static random, as [`parse_address`] reads it back.
 #[must_use]
 pub fn address(a: Address) -> AddressText {
