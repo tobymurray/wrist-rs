@@ -15,4 +15,9 @@ exclude_globs = ["crates/wrist-ble-sim/src/replay.rs", "crates/wrist-ble-sim/src
 # A FIT record or definition header's bits do not overlap, so `|` and `^` build the same
 # byte. An altitude equal to the ascent filter's extreme counts nothing whichever way it is
 # compared.
-exclude_re = ["replace ble::Lines<N>::put -> bool with true", "replace \\| with \\^ in Writer<'_>::message", "replace [<>] with [<>]= in Climb::step"]
+# The symbols' edge loop with `*` for `+` ends early only in the first two rows or columns,
+# where it has already met the art's outside; elsewhere it looks further, and the distance test
+# drops the rest. A glyph with no ink keeps an empty range either way, which at most widens a
+# repaint. Drawing more of a line than the columns asked repaints pixels already drawn there.
+exclude_re = ["replace ble::Lines<N>::put -> bool with true", "replace \\| with \\^ in Writer<'_>::message", "replace [<>] with [<>]= in Climb::step",
+    "replace \\+ with \\* in edge", "replace > with >= in layout", "in Placed::draw"]

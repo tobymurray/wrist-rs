@@ -194,3 +194,37 @@ fn a_stale_reading_shows_its_age_on_one_line() {
         assert!(ages.windows(2).all(|p| p[0] == p[1]), "{}: the age moved: {ages:?}", faces.name);
     }
 }
+
+/// The face's row carries the strap's symbol and its reading.
+#[test]
+fn the_row_shows_the_symbol_and_the_reading() {
+    let live = PeerState::Live { value: 72, age: Millis(500), current: true };
+    for faces in FAMILIES {
+        let (glass, _) = face(faces, PhoneStatus::Connected, Some(live));
+        let row = glass.lines().next().map(Placed::text).unwrap_or_default();
+        assert!(row.ends_with(" 72") && row.chars().count() == 7, "{}: {row:?}", faces.name);
+    }
+}
+
+/// A state too wide for one line goes on two, every word kept.
+#[test]
+fn a_long_state_is_wrapped_not_lost() {
+    for faces in FAMILIES {
+        let (glass, _) = sensor(faces, Some(PeerState::Stopped(StopReason::KeptDropping)));
+        let words: Vec<_> = glass.lines().map(Placed::text).collect();
+        assert!(words.join(" ").contains("kept dropping: stopped"), "{}: {words:?}", faces.name);
+    }
+}
+
+/// The unit under a reading is grey exactly when the reading is.
+#[test]
+fn the_unit_is_grey_with_its_reading() {
+    for faces in FAMILIES {
+        for (current, age) in [(true, 500), (false, 4_000)] {
+            let (glass, _) = sensor(faces, Some(PeerState::Live { value: 72, age: Millis(age), current }));
+            let unit = glass.lines().find(|l| l.text() == "bpm").expect("the unit");
+            assert!(unit.glyphs().all(|g| g.dim != current), "{}: current {current}", faces.name);
+        }
+    }
+}
+
