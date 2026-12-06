@@ -2465,11 +2465,7 @@ impl Link<'_> {
                     self.uart.write_line("[ble] the central refused the interval request");
                 }
             }
-            VendorEvent::GapProcComplete { procedure, status, .. } => {
-                if self.scanner.gap_proc_complete(procedure, status, self.uart) {
-                    self.end_scan();
-                }
-            }
+            VendorEvent::GapProcComplete { procedure, status, .. } => self.scanner.gap_proc_complete(procedure, status, self.uart),
             e => {
                 let broken = client::broken(&e).is_some();
                 if !broken {

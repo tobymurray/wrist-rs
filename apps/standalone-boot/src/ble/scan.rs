@@ -159,18 +159,14 @@ impl Scanner {
         }
     }
 
-    /// The chip ended a procedure: whether it was the scan.
-    pub(super) fn gap_proc_complete(&mut self, code: u8, status: BleStatus, uart: Uart) -> bool {
-        if code != gap_proc::GENERAL_DISCOVERY || self.scan.is_none() {
-            return false;
-        }
-        if status != BleStatus::SUCCESS {
+    /// The chip ended a procedure: a scan's failure said; the core, which hears it too, decides
+    /// whether the scan is over.
+    pub(super) fn gap_proc_complete(&self, code: u8, status: BleStatus, uart: Uart) {
+        if code == gap_proc::GENERAL_DISCOVERY && self.scan.is_some() && status != BleStatus::SUCCESS {
             uart.write_str("[ble] the chip ended the scan, status ");
             uart.write_hex8(status.into_inner());
             uart.write_line("");
         }
-        ended(self.scan.take(), uart);
-        true
     }
 }
 
@@ -214,6 +210,10 @@ impl Link<'_> {
         if self.shadow.goals().scan.is_some() {
             self.set_scan(None);
         }
+        // Paused by the plan, no stop will come to say it is done.
+        if self.shadow.state().radio.scanning.is_none() {
+            ended(self.scanner.scan.take(), self.uart);
+        }
         self.scanner.for_picker = false;
         super::picker::ended(!self.scanner.began);
     }
@@ -229,7 +229,8 @@ impl Link<'_> {
     pub(super) fn scan_issued(&mut self, p: Option<ScanParams>, status: Result<u8, &'static str>) {
         match (p, status) {
             (Some(p), Ok(0)) => {
-                self.scanner.scan = Some((0, 0));
+                // Started again after a stop the plan made, it keeps its counts.
+                self.scanner.scan.get_or_insert((0, 0));
                 self.scanner.began = true;
                 let (interval, window) = (p.interval.as_u16(), p.window.as_u16());
                 self.uart.write_str("[ble] scanning for ");
@@ -253,11 +254,8 @@ impl Link<'_> {
                 self.uart.write_line(why);
                 self.end_scan();
             }
-            (None, Ok(0)) => {
-                ended(self.scanner.scan.take(), self.uart);
-                self.end_scan();
-            }
-            // The core asks again, or finds the scan over.
+            (None, Ok(0)) if self.shadow.goals().scan.is_none() => ended(self.scanner.scan.take(), self.uart),
+            // A stop the plan made: the core starts the scan again, or `scan_check` finds it over.
             (None, _) => {}
         }
     }
@@ -266,6 +264,10 @@ impl Link<'_> {
     /// other way, a lost event or a chip restart, is over.
     pub(super) fn scan_check(&mut self) {
         if self.shadow.goals().scan.is_none() {
+            // Over once the chip stops, however its stop went.
+            if self.shadow.state().radio.scanning.is_none() {
+                ended(self.scanner.scan.take(), self.uart);
+            }
             return;
         }
         match self.shadow.target().scan {
