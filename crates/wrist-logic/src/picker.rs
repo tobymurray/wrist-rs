@@ -275,11 +275,13 @@ mod tests {
         assert_eq!(Name::of(b"Polar H10 \xC3\xA9\x01").as_str(), "Polar H10 ???");
         assert_eq!(Name::of(&[b'a'; 30]).as_str().len(), NAME_BYTES);
         assert!(Name::of(b"").is_empty());
+        assert!(!Name::of(b"x").is_empty());
     }
 
     #[test]
     fn forget_comes_last_once_a_sensor_is_chosen_and_the_chosen_is_marked() {
         let mut p = Picker::open(Some(2));
+        assert_eq!((p.chosen(), Picker::<u8>::open(None).chosen()), (Some(2), None));
         assert_eq!(addresses(&p), [None]);
         p.heard(1, -50, None, true);
         p.heard(2, -60, None, true);
@@ -351,9 +353,10 @@ mod tests {
         }
         assert_eq!(p.heard.iter().flatten().filter(|h| h.wanted).count(), POOL);
         assert!(!addresses(&p).contains(&Some(100)));
-        // ...but a weaker one is not kept,
+        // ...but a weaker one, or one no stronger, is not kept,
         p.heard(250, -98, None, true);
-        assert!(!addresses(&p).contains(&Some(250)));
+        p.heard(253, -30, None, true);
+        assert!(!addresses(&p).contains(&Some(250)) && !addresses(&p).contains(&Some(253)));
         // and an unwanted one has no room.
         p.heard(251, -10, Some(b"x"), false);
         assert!(!p.heard.iter().flatten().any(|h| h.address == 251));

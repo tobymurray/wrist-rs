@@ -438,6 +438,15 @@ mod tests {
         }
     }
 
+    /// Each page names itself, no two alike.
+    #[test]
+    fn every_page_has_its_own_name() {
+        let pages = [Page::Face, Page::Battery, Page::Bluetooth, Page::Sensor, Page::About, Page::Picker];
+        let names: std::collections::BTreeSet<_> = pages.iter().map(|p| p.name()).collect();
+        assert_eq!(names.len(), pages.len());
+        assert_eq!(Page::Picker.name(), "picker");
+    }
+
     /// Select on the sensor page opens the picker; there Up and Down move its cursor, Select takes a
     /// row and Back leaves for the sensor page; it waits longer than a page.
     #[test]
