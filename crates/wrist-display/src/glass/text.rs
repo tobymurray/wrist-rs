@@ -570,8 +570,38 @@ mod tests {
     extern crate std;
     use inscribed_disc::geometry::band_chord;
 
-    use super::{fits, ink_rows, layout, narrowest_chord, Font, Line, Metrics, H, MARGIN, W};
+    use super::{fits, ink_rows, layout, narrowest_chord, Font, Line, Metrics, H, MARGIN, SYMBOLS, W};
     use crate::glass::pages::{ATKINSON, POPPINS};
+    use crate::glass::symbols::{symbol, Mark, Shape};
+
+    /// Each half of a split line keeps its own characters' grey and figures.
+    #[test]
+    fn a_split_keeps_each_halfs_grey_and_figures() {
+        let mut line = Line::new();
+        // Digits as words, then as a reading's figures.
+        line.push_verbatim("12").unwrap();
+        line.dimmed(|l| l.push("34", true)).unwrap();
+        let (head, tail) = line.split(2).unwrap();
+        assert_eq!(head.dims().collect::<std::vec::Vec<_>>(), [false, false]);
+        assert_eq!(tail.dims().collect::<std::vec::Vec<_>>(), [true, true]);
+        assert_eq!(head.chars().collect::<std::vec::Vec<_>>(), [('1', false), ('2', false)]);
+        assert_eq!(tail.chars().collect::<std::vec::Vec<_>>(), [('3', true), ('4', true)]);
+    }
+
+    /// A symbol no face has is drawn from the symbols, not as a figure dash's minus; a character
+    /// neither has stays with the face, which measures it.
+    #[test]
+    fn a_symbol_the_face_lacks_comes_from_the_symbols() {
+        for font in [&POPPINS, &ATKINSON].into_iter().flat_map(|f| [f.words, f.id]) {
+            let heart = symbol(Shape::Heart, Mark::Solid);
+            assert!(font.face.glyph(heart).is_none());
+            let (face, c) = font.source(heart, false);
+            assert!(core::ptr::eq(face, &raw const SYMBOLS) && c == heart, "{} px", font.face.px);
+            let nowhere = '\u{2400}';
+            assert!(font.face.glyph(nowhere).is_none() && SYMBOLS.glyph(nowhere).is_none());
+            assert!(core::ptr::eq(font.source(nowhere, false).0, font.face), "{} px", font.face.px);
+        }
+    }
 
     #[test]
     fn a_character_measures_as_its_face_measures_it() {

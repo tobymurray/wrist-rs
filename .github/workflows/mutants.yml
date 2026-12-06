@@ -8,6 +8,7 @@ on:
       - crates/wrist-ble/**
       - crates/wrist-bluenrg2/**
       - crates/wrist-ble-sim/**
+      - crates/wrist-display/**
       - crates/wrist-logic/src/console.rs
       - crates/wrist-workout/**
       - .github/workflows/mutants.yml
@@ -51,12 +52,21 @@ jobs:
           set -euo pipefail
           git diff "$BASE"...HEAD > "$RUNNER_TEMP/diff"
           cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p wrist-workout --test-package wrist-workout --timeout 300 --shard "$SHARD" --sharding round-robin -o "$RUNNER_TEMP/workout"
+      # The display's own tests judge it, built as the workout log's are.
+      - name: Mutate the display's changed lines
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          CARGO_PROFILE_MUTANTS_OPT_LEVEL: 1
+        run: |
+          set -euo pipefail
+          git diff "$BASE"...HEAD > "$RUNNER_TEMP/diff"
+          cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p wrist-display --test-package wrist-display --timeout 300 --shard "$SHARD" --sharding round-robin -o "$RUNNER_TEMP/display"
       # No outcomes means the shard drew no mutants, or no Rust changed.
       - name: Gather the outcomes
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/outcomes"
-          for run in core:mutants.out workout:workout/mutants.out; do
+          for run in core:mutants.out workout:workout/mutants.out display:display/mutants.out; do
             [ ! -f "$RUNNER_TEMP/${run#*:}/outcomes.json" ] || cp "$RUNNER_TEMP/${run#*:}/outcomes.json" "$RUNNER_TEMP/outcomes/${run%%:*}.json"
           done
       - uses: actions/upload-artifact@v7
@@ -71,6 +81,7 @@ jobs:
           path: |
             ${{ runner.temp }}/mutants.out
             ${{ runner.temp }}/workout/mutants.out
+            ${{ runner.temp }}/display/mutants.out
   # A shard may draw no mutants, or only unviable ones; a run whose every mutant is unviable
   # tested none.
   mutants:
@@ -91,6 +102,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p outcomes
-          for run in core workout; do
+          for run in core workout display; do
             find outcomes -name "$run.json" -exec jq -s -e '(map(.total_mutants) | add) as $t | (map(.unviable) | add) as $u | $t == 0 or $u < $t' {} + > /dev/null
           done
