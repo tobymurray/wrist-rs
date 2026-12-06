@@ -510,11 +510,10 @@ fn a_held_chunk_is_dropped_at_a_clear_and_a_whole_line_gets_no_blank_one() {
 }
 
 /// A scan the wearer asks for listens through nine tenths of each advertising period, the
-/// period that paces it, at every interval the watch advertises at; about a second alone.
+/// period that paces it, at every interval the watch advertises at.
 #[test]
 fn an_asked_for_scan_listens_through_each_advertising_period() {
     let periods = [Power::Cable, Power::Battery].map(|p| timing(p, false).advertise);
-    // 495 ms beside a chosen peripheral on the cable.
     for i in periods.into_iter().chain([792]) {
         let s = scan(Some(i));
         assert_eq!((s.interval, s.window), (i, i - i / 10), "{i}");
