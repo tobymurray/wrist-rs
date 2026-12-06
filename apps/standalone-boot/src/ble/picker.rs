@@ -96,6 +96,11 @@ pub(super) fn ended(refused: bool) {
     changing(|p| p.ended(refused));
 }
 
+/// The radio went: whatever is listed is out of reach.
+pub(super) fn radio_off() {
+    changing(Picker::radio_off);
+}
+
 /// A report heard by the scan, if the picker is open.
 pub(super) fn heard(address: Address, rssi: i8, name: Option<&[u8]>, heart_rate: bool) {
     changing(|p| p.heard(address, rssi, name, heart_rate));
@@ -128,6 +133,7 @@ fn view_of(p: &Picker<Address>) -> View {
         Scan::Looking => PickerScan::Looking,
         Scan::Done => PickerScan::Done,
         Scan::Refused => PickerScan::Refused,
+        Scan::Off => PickerScan::Off,
     };
     View::window(&rows[..n], p.selected(), scan)
 }

@@ -71,6 +71,8 @@ pub enum Scan {
     Done,
     /// It could not run.
     Refused,
+    /// The radio went: nothing listed can be reached.
+    Off,
 }
 
 /// What Select does on the picker.
@@ -156,6 +158,11 @@ impl<A: Copy + PartialEq> Picker<A> {
         self.chosen
     }
 
+    /// The radio went, whatever the scan did.
+    pub fn radio_off(&mut self) {
+        self.scan = Scan::Off;
+    }
+
     /// The scan is over: ended, stopped, or never started (`refused`).
     pub fn ended(&mut self, refused: bool) {
         if self.scan == Scan::Looking {
@@ -217,6 +224,9 @@ impl<A: Copy + PartialEq> Picker<A> {
     /// What Select does now: `None` while the scan has found nothing yet.
     #[must_use]
     pub fn pick(&self) -> Option<Choice<A>> {
+        if self.scan == Scan::Off {
+            return Some(Choice::LookAgain);
+        }
         match self.rows()[self.selected()] {
             Some(Row::Sensor { address, .. }) => Some(Choice::Sensor(address)),
             Some(Row::Forget) => Some(Choice::Forget),
@@ -350,6 +360,23 @@ mod tests {
         // Ending twice keeps the first ending.
         r.ended(false);
         assert_eq!(r.scan, Scan::Refused);
+    }
+
+    #[test]
+    fn with_the_radio_gone_select_only_looks_again() {
+        let mut p = Picker::open(Some((9, Name::of(b"mine"))));
+        p.heard(1, -50, None, true);
+        p.ended(false);
+        p.radio_off();
+        for _ in 0..3 {
+            assert_eq!(p.pick(), Some(Choice::LookAgain));
+            p.step(1);
+        }
+        // Refused with the radio up, the chosen sensor can still be forgotten.
+        let mut r = Picker::open(Some((9, Name::of(b"mine"))));
+        r.ended(true);
+        r.step(1);
+        assert_eq!(r.pick(), Some(Choice::Forget));
     }
 
     #[test]

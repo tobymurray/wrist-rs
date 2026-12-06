@@ -844,7 +844,9 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
             &mut *shadow,
         );
         // The core gave up on the chip: held in reset until it tries again, or is asked to.
-        if !(link.start().await && link.serve(&mut changes).await) {
+        let served = link.start().await && link.serve(&mut changes).await;
+        picker::radio_off();
+        if !served {
             link.last_status();
             link.chip_gone();
             set_state(STATE_FAILED);
@@ -1382,6 +1384,7 @@ impl Link<'_> {
                         break true;
                     }
                 }
+                Either::First(Request::PickerScan) => picker::ended(true),
                 Either::First(_) => self.uart.write_line("[ble] the chip is held after a fault: `ble on` tries again now, `ble off` or Select turns it off"),
                 Either::Second(()) => {
                     self.shadow.advance(now_ms());

@@ -438,6 +438,7 @@ pub enum PickerScan {
     Looking,
     Done,
     Refused,
+    Off,
 }
 
 /// Rows the picker shows at once.
@@ -478,7 +479,7 @@ pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Sho
         let (state, hint) = match p.scan {
             PickerScan::Looking => (Msg::PickerLooking, None),
             PickerScan::Done => (Msg::PickerNoneFound, Some(Msg::PickerLookAgain)),
-            PickerScan::Refused => (Msg::PickerRefused, Some(Msg::PickerLookAgain)),
+            PickerScan::Refused | PickerScan::Off => (Msg::PickerRefused, Some(Msg::PickerLookAgain)),
         };
         b.at(faces.id, PICKER_ROW[0], |l| locale.message(l, state));
         if let Some(hint) = hint {
@@ -490,13 +491,12 @@ pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Sho
         let Some(row) = row else { continue };
         let text = |l: &mut Line| match *row {
             PickerRow::Sensor { label, chosen } => {
-                l.push_verbatim(label.as_str())?;
                 if chosen {
                     let mut buf = [0u8; 4];
-                    l.push_verbatim(" ")?;
                     l.push_verbatim(symbol(Shape::Heart, Mark::Solid).encode_utf8(&mut buf))?;
+                    l.push_verbatim(" ")?;
                 }
-                Ok(())
+                l.push_verbatim(label.as_str())
             }
             PickerRow::Forget => locale.message(l, Msg::PickerForget),
         };
@@ -506,7 +506,11 @@ pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Sho
             b.at(faces.id, baseline, |l| l.dimmed(text));
         }
     }
-    let hint = if p.scan == PickerScan::Looking { Msg::PickerLooking } else { Msg::PickerSelectChooses };
+    let hint = match p.scan {
+        PickerScan::Looking => Msg::PickerLooking,
+        PickerScan::Done | PickerScan::Refused => Msg::PickerSelectChooses,
+        PickerScan::Off => Msg::PickerLookAgain,
+    };
     b.at(faces.id, PICKER_HINT, |l| locale.message(l, hint));
     (b.glass, b.short)
 }
