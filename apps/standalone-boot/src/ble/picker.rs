@@ -8,7 +8,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use wrist_display::glass::pages::{Label, Picker as View, PickerRow, PickerScan};
 use wrist_logic::pages::Page;
-use wrist_logic::picker::{Choice, Picker, Row, Scan, POOL};
+use wrist_logic::picker::{Choice, Name, Picker, Row, Scan, POOL};
 
 use super::{Hr, Link, Request, REQUESTS};
 
@@ -17,6 +17,10 @@ const PICKER_SCAN_S: u8 = 10;
 
 /// The picker while it is open.
 static PICKER: Mutex<CriticalSectionRawMutex, RefCell<Option<Picker<Address>>>> = Mutex::new(RefCell::new(None));
+
+/// The strap last chosen here, and the name it was chosen by, so the picker names it while it is
+/// linked and silent. Lost on reset, as the choice is.
+static CHOSEN: Mutex<CriticalSectionRawMutex, RefCell<Option<(Address, Name)>>> = Mutex::new(RefCell::new(None));
 
 fn with<R>(f: impl FnOnce(&mut Picker<Address>) -> R) -> Option<R> {
     PICKER.lock(|p| p.borrow_mut().as_mut().map(f))
@@ -49,14 +53,24 @@ pub fn step(by: i8) {
 
 /// Select on the picker: true when a row was taken and the picker left for the sensor page.
 pub fn pick() -> bool {
-    let Some((choice, chosen)) = with(|p| (p.pick(), p.chosen())) else {
+    let Some((choice, chosen, rows)) = with(|p| (p.pick(), p.chosen(), p.rows())) else {
         return true;
     };
     let hr = match choice {
         // Choosing the strap chosen already tries it again, if it stopped.
         Some(Choice::Sensor(a)) if Some(a) == chosen => Hr::Retry,
-        Some(Choice::Sensor(a)) => Hr::Want(a),
-        Some(Choice::Forget) => Hr::Off,
+        Some(Choice::Sensor(a)) => {
+            let name = rows.iter().flatten().find_map(|r| match *r {
+                Row::Sensor { address, name, .. } if address == a => Some(name),
+                _ => None,
+            });
+            CHOSEN.lock(|c| *c.borrow_mut() = Some((a, name.unwrap_or_default())));
+            Hr::Want(a)
+        }
+        Some(Choice::Forget) => {
+            CHOSEN.lock(|c| *c.borrow_mut() = None);
+            Hr::Off
+        }
         Some(Choice::LookAgain) => {
             open();
             crate::redraw(Page::Picker);
@@ -96,7 +110,7 @@ pub fn view() -> View {
 }
 
 fn view_of(p: &Picker<Address>) -> View {
-    let mut rows = [PickerRow::Forget; POOL + 1];
+    let mut rows = [PickerRow::Forget; POOL + 2];
     let mut n = 0;
     for (dst, row) in rows.iter_mut().zip(p.rows().iter().flatten()) {
         *dst = match *row {
@@ -121,7 +135,12 @@ fn view_of(p: &Picker<Address>) -> View {
 impl Link<'_> {
     /// The picker's scan, the strap chosen now marked; a scan already running feeds it instead.
     pub(super) fn picker_scan(&mut self) {
-        let chosen = self.shadow.goals().peripherals[0].map(|w| Address { kind: w.peer.kind, addr: w.peer.addr });
+        let chosen = self.shadow.goals().peripherals[0].map(|w| {
+            let a = Address { kind: w.peer.kind, addr: w.peer.addr };
+            // The name it was chosen by here; none if `hr` on the console chose it.
+            let name = CHOSEN.lock(|c| c.borrow().filter(|&(c, _)| c == a).map(|(_, n)| n)).unwrap_or_default();
+            (a, name)
+        });
         PICKER.lock(|p| {
             if let Some(p) = p.borrow_mut().as_mut() {
                 *p = Picker::open(chosen);

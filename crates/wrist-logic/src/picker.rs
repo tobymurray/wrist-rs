@@ -82,8 +82,9 @@ pub enum Choice<A> {
     LookAgain,
 }
 
-/// The list's rows, nearest first, then [`Row::Forget`] if a sensor is chosen.
-pub type Rows<A> = [Option<Row<A>>; POOL + 1];
+/// The list's rows: the sensor chosen if the scan has not heard it, the wanted advertisers
+/// nearest first, then [`Row::Forget`] if a sensor is chosen.
+pub type Rows<A> = [Option<Row<A>>; POOL + 2];
 
 /// The picker while it is open: one scan's advertisers and the wearer's cursor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +92,8 @@ pub struct Picker<A> {
     heard: [Option<Heard<A>>; POOL],
     heard_n: u8,
     chosen: Option<A>,
+    /// The name the chosen sensor was chosen by, if known.
+    chosen_name: Name,
     /// The row under the cursor, by what it is, so a nearer sensor heard later does not move it;
     /// `None` until the wearer moves it, the first row meanwhile.
     cursor: Option<Row<A>>,
@@ -98,10 +101,17 @@ pub struct Picker<A> {
 }
 
 impl<A: Copy + PartialEq> Picker<A> {
-    /// Opened with a scan starting, `chosen` the sensor wanted now.
+    /// Opened with a scan starting, `chosen` the sensor wanted now and the name it was chosen by.
     #[must_use]
-    pub const fn open(chosen: Option<A>) -> Self {
-        Self { heard: [None; POOL], heard_n: 0, chosen, cursor: None, scan: Scan::Looking }
+    pub fn open(chosen: Option<(A, Name)>) -> Self {
+        Self {
+            heard: [None; POOL],
+            heard_n: 0,
+            chosen: chosen.map(|(a, _)| a),
+            chosen_name: chosen.map(|(_, n)| n).unwrap_or_default(),
+            cursor: None,
+            scan: Scan::Looking,
+        }
     }
 
     /// A report from `address`: its signal, its name if the report had one, and whether it
@@ -156,10 +166,12 @@ impl<A: Copy + PartialEq> Picker<A> {
         }
     }
 
-    /// The wanted advertisers, strongest first, then [`Row::Forget`] if a sensor is chosen.
+    /// The sensor chosen, first while the scan has not heard it (a linked sensor does not
+    /// advertise); the wanted advertisers, strongest first; then [`Row::Forget`] if a sensor is
+    /// chosen. The chosen sensor keeps the name it was chosen by where the scan heard none.
     #[must_use]
     pub fn rows(&self) -> Rows<A> {
-        let mut rows = [None; POOL + 1];
+        let mut rows = [None; POOL + 2];
         let mut wanted: [Option<Heard<A>>; POOL] = [None; POOL];
         let mut n = 0;
         for h in self.heard.iter().flatten().filter(|h| h.wanted) {
@@ -172,11 +184,18 @@ impl<A: Copy + PartialEq> Picker<A> {
             wanted[at] = Some(*h);
             n += 1;
         }
-        for (row, h) in rows.iter_mut().zip(wanted.iter().flatten()) {
-            *row = Some(Row::Sensor { address: h.address, name: h.name, rssi: h.rssi, chosen: self.chosen == Some(h.address) });
+        let mut at = 0;
+        if let Some(address) = self.chosen.filter(|&c| !wanted.iter().flatten().any(|h| h.address == c)) {
+            rows[0] = Some(Row::Sensor { address, name: self.chosen_name, rssi: i8::MIN, chosen: true });
+            at = 1;
+        }
+        for (row, h) in rows[at..].iter_mut().zip(wanted.iter().flatten()) {
+            let chosen = self.chosen == Some(h.address);
+            let name = if chosen && h.name.is_empty() { self.chosen_name } else { h.name };
+            *row = Some(Row::Sensor { address: h.address, name, rssi: h.rssi, chosen });
         }
         if self.chosen.is_some() {
-            rows[n] = Some(Row::Forget);
+            rows[at + n] = Some(Row::Forget);
         }
         rows
     }
@@ -280,9 +299,12 @@ mod tests {
 
     #[test]
     fn forget_comes_last_once_a_sensor_is_chosen_and_the_chosen_is_marked() {
-        let mut p = Picker::open(Some(2));
+        let mut p = Picker::open(Some((2, Name::of(b"mine"))));
         assert_eq!((p.chosen(), Picker::<u8>::open(None).chosen()), (Some(2), None));
-        assert_eq!(addresses(&p), [None]);
+        // Linked, it does not advertise: listed first, by the name it was chosen by.
+        assert_eq!(addresses(&p), [Some(2), None]);
+        let Some(Row::Sensor { name, chosen: true, .. }) = p.rows()[0] else { panic!() };
+        assert_eq!(name.as_str(), "mine");
         p.heard(1, -50, None, true);
         p.heard(2, -60, None, true);
         assert_eq!(addresses(&p), [Some(1), Some(2), None]);
@@ -291,14 +313,19 @@ mod tests {
             Row::Forget => None,
         }).collect();
         assert_eq!(chosen, [false, true]);
-        assert_eq!(Picker::<u8>::open(None).rows(), [None; POOL + 1]);
+        // Heard without a name, it keeps the one it was chosen by.
+        let Some(Row::Sensor { name, .. }) = p.rows()[1] else { panic!() };
+        assert_eq!(name.as_str(), "mine");
+        assert_eq!(Picker::<u8>::open(None).rows(), [None; POOL + 2]);
     }
 
     #[test]
     fn the_cursor_stays_on_its_sensor_when_a_nearer_one_is_heard() {
-        let mut p = Picker::open(Some(9));
+        let mut p = Picker::open(Some((9, Name::default())));
+        // Unmoved, the cursor is on the first row, whichever that is: the chosen one, unheard.
+        assert_eq!(p.pick(), Some(Choice::Sensor(9)));
+        p.heard(9, -70, None, true);
         p.heard(1, -60, None, true);
-        // Unmoved, the cursor is on the first row, whichever that is.
         assert_eq!(p.pick(), Some(Choice::Sensor(1)));
         p.heard(2, -50, None, true);
         assert_eq!(p.pick(), Some(Choice::Sensor(2)));
@@ -311,6 +338,7 @@ mod tests {
         assert_eq!(p.pick(), Some(Choice::Forget));
         p.step(-9);
         assert_eq!(p.pick(), Some(Choice::Sensor(3)));
+        assert_eq!(addresses(&p), [Some(3), Some(2), Some(1), Some(9), None]);
     }
 
     #[test]
