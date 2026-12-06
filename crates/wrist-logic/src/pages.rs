@@ -81,6 +81,8 @@ pub enum Page {
     Sensor,
     /// The version and the build ID.
     About,
+    /// Choosing the sensor: from the sensor page's Select, not on the way of Up and Down.
+    Picker,
 }
 
 impl Page {
@@ -96,6 +98,7 @@ impl Page {
             Self::Bluetooth => "bluetooth",
             Self::Sensor => "sensor",
             Self::About => "about",
+            Self::Picker => "picker",
         }
     }
 }
@@ -107,6 +110,14 @@ pub enum Action {
     ToggleBluetooth,
     /// Answer the numeric comparison waiting: the phone shows the same number, or not.
     Compare(bool),
+    /// Open the picker, its scan starting.
+    OpenPicker,
+    /// The picker's cursor this many rows on.
+    Move(i8),
+    /// Take the row under the picker's cursor.
+    Pick,
+    /// Leave the picker, choosing nothing.
+    LeavePicker,
 }
 
 /// The six digits a pairing puts on the Bluetooth page.
@@ -188,6 +199,11 @@ pub const fn action(page: Page, press: Press, pairing: Option<Pairing>) -> Optio
         (Page::Bluetooth, Button::Select, false, Some(Pairing::Compare)) => Some(Action::Compare(true)),
         (Page::Bluetooth, Button::Back, false, Some(Pairing::Compare)) => Some(Action::Compare(false)),
         (Page::Bluetooth, Button::Select, false, None) => Some(Action::ToggleBluetooth),
+        (Page::Sensor, Button::Select, false, _) => Some(Action::OpenPicker),
+        (Page::Picker, Button::Up, false, _) => Some(Action::Move(-1)),
+        (Page::Picker, Button::Down, false, _) => Some(Action::Move(1)),
+        (Page::Picker, Button::Select, false, _) => Some(Action::Pick),
+        (Page::Picker, Button::Back, false, _) => Some(Action::LeavePicker),
         _ => None,
     }
 }
@@ -229,6 +245,8 @@ pub const fn held(pairing: Option<Pairing>, ringing: bool) -> Option<Page> {
 
 /// How long a page other than the face stays without a press.
 pub const TIMEOUT_MS: u64 = 10_000;
+/// How long the picker stays without a press: past its scan, with time to read the list.
+pub const PICKER_TIMEOUT_MS: u64 = 30_000;
 
 /// Where the wearer is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -269,6 +287,12 @@ impl Nav {
     pub const fn next(&self, page: Page, press: Press) -> Page {
         if press.long {
             return page;
+        }
+        match (page, press.button) {
+            // The picker's Select leaves only once a row is taken ([`Nav::show`]).
+            (Page::Sensor, Button::Select) | (Page::Picker, Button::Up | Button::Down | Button::Select) => return Page::Picker,
+            (Page::Picker, Button::Back) => return Page::Sensor,
+            _ => {}
         }
         match press.button {
             Button::Down => self.step(page, 1),
@@ -316,6 +340,7 @@ impl Nav {
     pub const fn deadline_ms(&self) -> Option<u64> {
         match self.page {
             Page::Face => None,
+            Page::Picker => Some(self.pressed_at_ms.saturating_add(PICKER_TIMEOUT_MS)),
             _ => Some(self.pressed_at_ms.saturating_add(TIMEOUT_MS)),
         }
     }
@@ -408,9 +433,30 @@ mod tests {
             }
             for &from in pages {
                 assert_eq!(nav.next(from, short(Back)), Face);
-                assert_eq!(nav.next(from, short(Select)), from);
+                assert_eq!(nav.next(from, short(Select)), if from == Sensor { Page::Picker } else { from });
             }
         }
+    }
+
+    /// Select on the sensor page opens the picker; there Up and Down move its cursor, Select takes a
+    /// row and Back leaves for the sensor page; it waits longer than a page.
+    #[test]
+    fn the_picker_opens_from_the_sensor_page_and_keeps_its_buttons() {
+        use Button::{Back, Down, Select, Up};
+        let mut nav = Nav::with(&Page::ALL);
+        for (button, does) in [(Up, Action::Move(-1)), (Down, Action::Move(1)), (Select, Action::Pick), (Back, Action::LeavePicker)] {
+            assert_eq!(action(Page::Picker, short(button), None), Some(does));
+            let to = if button == Back { Page::Sensor } else { Page::Picker };
+            assert_eq!(nav.next(Page::Picker, short(button)), to, "{button:?}");
+        }
+        assert_eq!(action(Page::Sensor, short(Select), None), Some(Action::OpenPicker));
+        assert_eq!(action(Page::Sensor, Press { button: Select, long: true }, None), None);
+        assert!(nav.show(Page::Sensor, 0));
+        assert!(nav.press(short(Select), 1_000));
+        assert_eq!((nav.page(), nav.deadline_ms()), (Page::Picker, Some(1_000 + PICKER_TIMEOUT_MS)));
+        assert!(!nav.tick(1_000 + TIMEOUT_MS));
+        assert!(nav.tick(1_000 + PICKER_TIMEOUT_MS));
+        assert_eq!(nav.page(), Page::Face);
     }
 
     #[test]
@@ -458,7 +504,7 @@ mod tests {
         for button in Button::ALL {
             assert_eq!(action(Page::Bluetooth, Press { button, long: true }, compare), None);
         }
-        for page in [Page::Face, Page::Battery, Page::Sensor, Page::About] {
+        for page in [Page::Face, Page::Battery, Page::About] {
             for pairing in [None, compare] {
                 for button in Button::ALL {
                     assert_eq!(action(page, short(button), pairing), None);

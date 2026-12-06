@@ -114,7 +114,8 @@ pub struct Sensor {
 
 impl Sensor {
     /// No sensor chosen.
-    pub const NONE: Self = Self { title: Msg::SensorTitleHeartRate, reading: None, unit: None, state: Some(Msg::SensorNone), hint: None };
+    pub const NONE: Self =
+        Self { title: Msg::SensorTitleHeartRate, reading: None, unit: None, state: Some(Msg::SensorNone), hint: Some(Msg::SensorSelectChooses) };
 
     /// The page for `core`'s first wanted peripheral, or that the radio is off or held.
     #[must_use]
@@ -208,7 +209,7 @@ mod tests {
         let s = Millis::secs;
         let r = |value, stale_s| Some(Reading { value, stale_s });
         let rows = [
-            (PeerState::Off, None, None, Some(Msg::SensorNone), None),
+            (PeerState::Off, None, None, Some(Msg::SensorNone), Some(Msg::SensorSelectChooses)),
             (PeerState::Finding { slow: false, since: s(3) }, Some(Hollow), None, Some(Msg::SensorFinding), Some(Msg::SensorWearIt)),
             (PeerState::Finding { slow: true, since: s(3) }, Some(Hollow), None, Some(Msg::SensorFindingSlow), Some(Msg::SensorWearIt)),
             (PeerState::Connecting, Some(Half), None, Some(Msg::SensorConnecting), None),

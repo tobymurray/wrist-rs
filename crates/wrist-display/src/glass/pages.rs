@@ -11,7 +11,7 @@ use inscribed_disc::{Abgr2222, Surface};
 use crate::l10n::Msg;
 
 use crate::glass::peers::{Reading, Row, Sensor};
-use crate::glass::symbols::{symbol, Shape};
+use crate::glass::symbols::{symbol, Mark, Shape};
 
 use crate::glass::scene::Scene;
 use crate::glass::switch::Switch;
@@ -392,6 +392,122 @@ pub fn compose_sensor(sensor: &Sensor, locale: &Locale, faces: &Faces) -> (Glass
     if let Some(hint) = sensor.hint {
         b.wrapped(faces.id, SENSOR_HINT, |l| locale.message(l, hint));
     }
+    (b.glass, b.short)
+}
+
+/// The bytes of a row's label: a name or an address, as the radio heard it.
+pub const LABEL_BYTES: usize = 20;
+
+/// A row's text, printable ASCII.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Label {
+    buf: [u8; LABEL_BYTES],
+    len: u8,
+}
+
+impl Label {
+    /// `s` cut to [`LABEL_BYTES`], anything but printable ASCII as `?`.
+    #[must_use]
+    pub fn new(s: &str) -> Self {
+        let mut label = Self::default();
+        for (dst, b) in label.buf.iter_mut().zip(s.bytes()) {
+            *dst = if (0x20..0x7F).contains(&b) { b } else { b'?' };
+            label.len += 1;
+        }
+        label
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..usize::from(self.len)]).unwrap_or("")
+    }
+}
+
+/// A row the picker shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerRow {
+    /// A sensor heard; `chosen` if it is the one wanted now.
+    Sensor { label: Label, chosen: bool },
+    /// Choose none.
+    Forget,
+}
+
+/// Where the picker's scan is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerScan {
+    Looking,
+    Done,
+    Refused,
+}
+
+/// Rows the picker shows at once.
+pub const PICKER_ROWS: usize = 3;
+
+/// What the picker shows: the rows around the cursor, and its scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Picker {
+    pub rows: [Option<PickerRow>; PICKER_ROWS],
+    /// The row under the cursor, among `rows`.
+    pub selected: usize,
+    pub scan: PickerScan,
+}
+
+impl Picker {
+    /// The [`PICKER_ROWS`] of `all` that keep `selected` in view, one before it where there is one.
+    #[must_use]
+    pub fn window(all: &[PickerRow], selected: usize, scan: PickerScan) -> Self {
+        let start = selected.saturating_sub(1).min(all.len().saturating_sub(PICKER_ROWS));
+        let mut rows = [None; PICKER_ROWS];
+        for (row, r) in rows.iter_mut().zip(all.iter().skip(start)) {
+            *row = Some(*r);
+        }
+        Self { rows, selected: selected.saturating_sub(start), scan }
+    }
+}
+
+const PICKER_ROW: [i32; PICKER_ROWS] = [110, 136, 162];
+const PICKER_HINT: i32 = 190;
+
+/// The sensors heard, nearest first, the one under the cursor drawn black and the rest grey, the
+/// one chosen now with its symbol; under them what Select does or that the scan still looks.
+#[must_use]
+pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Short) {
+    let mut b = Builder::new();
+    b.at(faces.words, TITLE, |l| locale.message(l, Msg::PickerTitle));
+    if p.rows.iter().all(Option::is_none) {
+        let (state, hint) = match p.scan {
+            PickerScan::Looking => (Msg::PickerLooking, None),
+            PickerScan::Done => (Msg::PickerNoneFound, Some(Msg::PickerLookAgain)),
+            PickerScan::Refused => (Msg::PickerRefused, Some(Msg::PickerLookAgain)),
+        };
+        b.at(faces.id, PICKER_ROW[0], |l| locale.message(l, state));
+        if let Some(hint) = hint {
+            b.at(faces.id, PICKER_ROW[1], |l| locale.message(l, hint));
+        }
+        return (b.glass, b.short);
+    }
+    for (i, (row, baseline)) in p.rows.iter().zip(PICKER_ROW).enumerate() {
+        let Some(row) = row else { continue };
+        let text = |l: &mut Line| match *row {
+            PickerRow::Sensor { label, chosen } => {
+                l.push_verbatim(label.as_str())?;
+                if chosen {
+                    let mut buf = [0u8; 4];
+                    l.push_verbatim(" ")?;
+                    l.push_verbatim(symbol(Shape::Heart, Mark::Solid).encode_utf8(&mut buf))?;
+                }
+                Ok(())
+            }
+            PickerRow::Forget => locale.message(l, Msg::PickerForget),
+        };
+        if i == p.selected {
+            b.at(faces.id, baseline, text);
+        } else {
+            b.at(faces.id, baseline, |l| l.dimmed(text));
+        }
+    }
+    let hint = if p.scan == PickerScan::Looking { Msg::PickerLooking } else { Msg::PickerSelectChooses };
+    b.at(faces.id, PICKER_HINT, |l| locale.message(l, hint));
     (b.glass, b.short)
 }
 

@@ -3,7 +3,8 @@
 use inscribed_disc::audit::off_glass;
 use inscribed_disc::{Abgr2222, Clip, Surface};
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, compose_sensor, render, About, Battery, Bluetooth, Clock, Date, Faces, Prompt, Radio, Short, Status,
+    compose, compose_about, compose_battery, compose_bluetooth, compose_picker, compose_sensor, render, About, Battery, Bluetooth, Clock, Date, Faces, Label, Picker,
+    PickerRow, PickerScan, Prompt, Radio, Short, Status,
     ATKINSON, EN_GB,
     POPPINS,
 };
@@ -124,6 +125,20 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
         ("unreachable", PhoneStatus::Unreachable { reason: Unreachable::Starting, since: Millis(4_000) }),
     ] {
         all.push((format!("face-{name}"), compose(&Status { row: Row::of(&core(phone, None)), ..typical() }, &EN_GB, faces)));
+    }
+    let polar = PickerRow::Sensor { label: Label::new("Polar H10 A1B2C3D4"), chosen: false };
+    let chosen = PickerRow::Sensor { label: Label::new("HR-SIM"), chosen: true };
+    let bare = PickerRow::Sensor { label: Label::new("DC:A6:32:01:02:03"), chosen: false };
+    let pickers = [
+        ("looking", Picker::window(&[], 0, PickerScan::Looking)),
+        ("none-found", Picker::window(&[], 0, PickerScan::Done)),
+        ("refused", Picker::window(&[], 0, PickerScan::Refused)),
+        ("looking-one", Picker::window(&[polar], 0, PickerScan::Looking)),
+        ("chosen", Picker::window(&[polar, chosen, bare, PickerRow::Forget], 1, PickerScan::Looking)),
+        ("forget", Picker::window(&[polar, chosen, bare, PickerRow::Forget], 3, PickerScan::Done)),
+    ];
+    for (name, p) in pickers {
+        all.push((format!("picker-{name}"), compose_picker(&p, &EN_GB, faces)));
     }
     let radios = [Radio::Off, Radio::Starting, Radio::On, Radio::Discoverable, Radio::Connected, Radio::Secure, Radio::Failed];
     for radio in radios {

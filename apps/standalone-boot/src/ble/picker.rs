@@ -1,0 +1,139 @@
+//! Choosing a heart-rate strap on the buttons: the sensor page's Select opens the picker and starts
+//! a scan; what it hears advertising the heart-rate service is listed nearest first.
+
+use core::cell::RefCell;
+
+use bluenrg2::Address;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::blocking_mutex::Mutex;
+use wrist_display::glass::pages::{Label, Picker as View, PickerRow, PickerScan};
+use wrist_logic::pages::Page;
+use wrist_logic::picker::{Choice, Picker, Row, Scan, POOL};
+
+use super::{Hr, Link, Request, REQUESTS};
+
+/// A picker's scan: as long as the chip allows, the list filling while it runs.
+const PICKER_SCAN_S: u8 = 10;
+
+/// The picker while it is open.
+static PICKER: Mutex<CriticalSectionRawMutex, RefCell<Option<Picker<Address>>>> = Mutex::new(RefCell::new(None));
+
+fn with<R>(f: impl FnOnce(&mut Picker<Address>) -> R) -> Option<R> {
+    PICKER.lock(|p| p.borrow_mut().as_mut().map(f))
+}
+
+/// `f` on the open picker, the page redrawn if what it shows changed.
+fn changing(f: impl FnOnce(&mut Picker<Address>)) {
+    let changed = with(|p| {
+        let before = view_of(p);
+        f(p);
+        view_of(p) != before
+    });
+    if changed == Some(true) {
+        crate::redraw(Page::Picker);
+    }
+}
+
+/// The sensor page's Select: the picker open and its scan asked for.
+pub fn open() {
+    PICKER.lock(|p| *p.borrow_mut() = Some(Picker::open(None)));
+    if REQUESTS.try_send(Request::PickerScan).is_err() {
+        ended(true);
+    }
+}
+
+/// Up or Down on the picker.
+pub fn step(by: i8) {
+    changing(|p| p.step(isize::from(by)));
+}
+
+/// Select on the picker: true when a row was taken and the picker left for the sensor page.
+pub fn pick() -> bool {
+    let Some((choice, chosen)) = with(|p| (p.pick(), p.chosen())) else {
+        return true;
+    };
+    let hr = match choice {
+        // Choosing the strap chosen already tries it again, if it stopped.
+        Some(Choice::Sensor(a)) if Some(a) == chosen => Hr::Retry,
+        Some(Choice::Sensor(a)) => Hr::Want(a),
+        Some(Choice::Forget) => Hr::Off,
+        Some(Choice::LookAgain) => {
+            open();
+            crate::redraw(Page::Picker);
+            return false;
+        }
+        None => return false,
+    };
+    close();
+    let _ = REQUESTS.try_send(Request::Hr(hr));
+    true
+}
+
+/// Back on the picker, or its page timed out: its scan stopped, nothing chosen.
+pub fn close() {
+    if PICKER.lock(|p| p.borrow_mut().take()).is_some() {
+        let _ = REQUESTS.try_send(Request::PickerClosed);
+    }
+}
+
+/// The picker's scan is over; `refused` if it never ran.
+pub(super) fn ended(refused: bool) {
+    changing(|p| p.ended(refused));
+}
+
+/// A report heard by the scan, if the picker is open.
+pub(super) fn heard(address: Address, rssi: i8, name: Option<&[u8]>, heart_rate: bool) {
+    changing(|p| p.heard(address, rssi, name, heart_rate));
+}
+
+pub(super) fn is_open() -> bool {
+    PICKER.lock(|p| p.borrow().is_some())
+}
+
+/// What the picker page shows; looking, before the BLE task has the picker's scan.
+pub fn view() -> View {
+    with(|p| view_of(p)).unwrap_or(View::window(&[], 0, PickerScan::Looking))
+}
+
+fn view_of(p: &Picker<Address>) -> View {
+    let mut rows = [PickerRow::Forget; POOL + 1];
+    let mut n = 0;
+    for (dst, row) in rows.iter_mut().zip(p.rows().iter().flatten()) {
+        *dst = match *row {
+            Row::Sensor { address, name, chosen, .. } => {
+                let text = wrist_bluenrg2::console::address(address);
+                // The address alone, its type is not the wearer's concern.
+                let label = if name.is_empty() { text.as_str().get(..17).unwrap_or("") } else { name.as_str() };
+                PickerRow::Sensor { label: Label::new(label), chosen }
+            }
+            Row::Forget => PickerRow::Forget,
+        };
+        n += 1;
+    }
+    let scan = match p.scan {
+        Scan::Looking => PickerScan::Looking,
+        Scan::Done => PickerScan::Done,
+        Scan::Refused => PickerScan::Refused,
+    };
+    View::window(&rows[..n], p.selected(), scan)
+}
+
+impl Link<'_> {
+    /// The picker's scan, the strap chosen now marked; a scan already running feeds it instead.
+    pub(super) fn picker_scan(&mut self) {
+        let chosen = self.shadow.goals().peripherals[0].map(|w| Address { kind: w.peer.kind, addr: w.peer.addr });
+        PICKER.lock(|p| {
+            if let Some(p) = p.borrow_mut().as_mut() {
+                *p = Picker::open(chosen);
+            }
+        });
+        crate::redraw(Page::Picker);
+        if self.shadow.goals().scan.is_none() {
+            self.scan_request(PICKER_SCAN_S, None);
+            self.scanner.for_picker = self.shadow.goals().scan.is_some();
+        }
+        if self.shadow.goals().scan.is_none() {
+            ended(true);
+        }
+    }
+}

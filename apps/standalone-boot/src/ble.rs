@@ -39,6 +39,7 @@
 //! driver carries them out; a policy command sent otherwise is a `[ble] shadow:` line, counted on
 //! the `ble` line.
 
+pub(crate) mod picker;
 #[cfg(feature = "ble-probe")]
 mod probe;
 pub(crate) mod trace;
@@ -170,6 +171,10 @@ enum Request {
     IntervalNow(u16, u16),
     /// `ble scan`: seconds, and a duty in place of the power source's.
     Scan(u8, Option<Scan>),
+    /// The picker opened: its scan.
+    PickerScan,
+    /// The picker left: its scan stopped.
+    PickerClosed,
     /// `ble probe refuse <hex>`: the core's next command answered with this status, unsent.
     #[cfg(feature = "ble-probe")]
     ProbeRefuse(u8),
@@ -794,6 +799,8 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
                 | Request::Hr(_) => {
                     uart.write_line("[ble] off; `ble on` starts it");
                 }
+                Request::PickerScan => picker::ended(true),
+                Request::PickerClosed => {}
                 #[cfg(feature = "ble-probe")]
                 Request::Probe
                 | Request::ProbeMatrix(_)
@@ -1166,6 +1173,8 @@ impl Link<'_> {
                 }
             }
             Request::Scan(seconds, duty) => self.scan_request(seconds, duty),
+            Request::PickerScan => self.picker_scan(),
+            Request::PickerClosed => self.picker_closed(),
             #[cfg(feature = "ble-probe")]
             Request::Probe => self.probe().await,
             #[cfg(feature = "ble-probe")]

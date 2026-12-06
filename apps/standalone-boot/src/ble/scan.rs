@@ -93,6 +93,10 @@ pub(super) struct Scanner {
     available: bool,
     /// A scan runs: lines printed and reports heard.
     scan: Option<(u32, u32)>,
+    /// The scan wanted last started on the chip.
+    began: bool,
+    /// The picker asked for the scan wanted, and leaving it stops it.
+    pub(super) for_picker: bool,
     /// The advertisers this scan has printed (address, a scan response), oldest replaced.
     seen: [Option<(Address, bool)>; SCAN_SEEN],
     seen_next: usize,
@@ -113,8 +117,13 @@ impl Scanner {
         let Some((printed, heard)) = self.scan.as_mut() else {
             return;
         };
+        let picking = super::picker::is_open();
         for r in bluenrg2::reports(data) {
             *heard += 1;
+            if picking {
+                let heart_rate = bluenrg2::ad_uuid16s(r.data).any(|u| u == wrist_ble::profiles::heart_rate::SERVICE);
+                super::picker::heard(r.address, r.rssi, bluenrg2::ad_name(r.data), heart_rate);
+            }
             // One line per advertiser and kind.
             let key = (r.address, r.kind == LeAdvEventKind::ScanRsp);
             if *printed >= SCAN_LINES || self.seen.contains(&Some(key)) {
@@ -186,6 +195,8 @@ impl Link<'_> {
         }
         self.scanner.seen = [None; SCAN_SEEN];
         self.scanner.seen_next = 0;
+        self.scanner.began = false;
+        self.scanner.for_picker = false;
         let d = duty.unwrap_or(scan(power()));
         let duration = Millis(u32::from(seconds) * 1_000);
         self.set_scan(Some(ScanGoal { duration, interval: Slots::from_u16(d.interval), window: Slots::from_u16(d.window) }));
@@ -202,6 +213,15 @@ impl Link<'_> {
         if self.shadow.goals().scan.is_some() {
             self.set_scan(None);
         }
+        self.scanner.for_picker = false;
+        super::picker::ended(!self.scanner.began);
+    }
+
+    /// The picker left: the scan it asked for is not wanted.
+    pub(super) fn picker_closed(&mut self) {
+        if self.scanner.for_picker {
+            self.end_scan();
+        }
     }
 
     /// The core's scan, or its stop at the scan's time, as the chip answered it.
@@ -209,6 +229,7 @@ impl Link<'_> {
         match (p, status) {
             (Some(p), Ok(0)) => {
                 self.scanner.scan = Some((0, 0));
+                self.scanner.began = true;
                 let (interval, window) = (p.interval.as_u16(), p.window.as_u16());
                 self.uart.write_str("[ble] scanning for ");
                 self.uart.write_u32(p.duration.0 / 1_000);

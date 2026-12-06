@@ -85,6 +85,8 @@ sensor-unit-bpm = bpm
 sensor-age = { $s } s ago
 # No sensor chosen.
 sensor-none = none chosen
+# Under it: how to choose one.
+sensor-select-chooses = Select chooses one
 # A sensor chosen, the radio off; or held after a fault, its retry on the Bluetooth page.
 sensor-radio-off = Bluetooth off
 sensor-radio-held = Bluetooth stopped
@@ -119,3 +121,19 @@ sensor-incompatible = not this kind of sensor
 # Not linked while the radio is busy with something that comes first; it carries on after.
 sensor-busy = radio busy
 sensor-busy-hint = it carries on after
+
+## Choosing a sensor, from the sensor page's Select
+
+# The picker's title, in capitals like the pages' titles.
+picker-title = CHOOSE
+# While its scan runs, under the sensors heard so far.
+picker-looking = looking
+# The scan over, none heard; and what Select does then.
+picker-none-found = none found
+picker-look-again = Select looks again
+# The scan could not run.
+picker-refused = Bluetooth off or busy
+# The last row once a sensor is chosen: choose none.
+picker-forget = forget it
+# Under the list: what Select does.
+picker-select-chooses = Select chooses
