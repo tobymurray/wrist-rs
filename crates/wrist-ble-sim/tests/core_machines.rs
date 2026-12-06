@@ -1221,6 +1221,18 @@ fn the_backoff_starts_again_with_the_radio() {
     assert!(until <= t(0) + per::BACKOFF[0] + Millis(per::BACKOFF[0].0 / 4), "{until:?}");
 }
 
+/// A workout's slow search ends at its deadline: the chip coming up that instant starts a fresh give-up.
+#[test]
+fn a_slow_search_ends_at_its_deadline() {
+    let c = ctx(&HR);
+    let mut p = Peripheral::default().step(&c, t(0), Event::Want).step(&c, t(0), Event::Attempting);
+    p.slow_until = Some(t(90_000));
+    let up = p.step(&c, t(90_000), Event::RadioUp);
+    assert_eq!((up.slow_until, up.heard_at), (None, t(90_000)));
+    let early = p.step(&c, t(89_999), Event::RadioUp);
+    assert_eq!(early.slow_until, Some(t(90_000)));
+}
+
 /// The chip coming up looks for the peripheral at once, from any wait, with a fresh window.
 #[test]
 fn the_radio_coming_up_looks_at_once() {
