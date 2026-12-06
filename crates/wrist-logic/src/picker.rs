@@ -69,7 +69,7 @@ pub enum Row<A> {
 pub enum Scan {
     Looking,
     Done,
-    /// It could not run: the radio is off, held or busy.
+    /// It could not run.
     Refused,
 }
 
@@ -82,8 +82,7 @@ pub enum Choice<A> {
     LookAgain,
 }
 
-/// The list's rows: the sensor chosen if the scan has not heard it, the wanted advertisers
-/// nearest first, then [`Row::Forget`] if a sensor is chosen.
+/// The list's rows, as [`Picker::rows`] orders them.
 pub type Rows<A> = [Option<Row<A>>; POOL + 2];
 
 /// The picker while it is open: one scan's advertisers and the wearer's cursor.
@@ -94,8 +93,8 @@ pub struct Picker<A> {
     chosen: Option<A>,
     /// The name the chosen sensor was chosen by, if known.
     chosen_name: Name,
-    /// The row under the cursor, by what it is, so a nearer sensor heard later does not move it;
-    /// `None` until the wearer moves it, the first row meanwhile.
+    /// The row under the cursor, held by what it is so a nearer sensor heard later does not move
+    /// it; `None`, the first row, until the wearer moves it.
     cursor: Option<Row<A>>,
     pub scan: Scan,
 }
@@ -114,10 +113,8 @@ impl<A: Copy + PartialEq> Picker<A> {
         }
     }
 
-    /// A report from `address`: its signal, its name if the report had one, and whether it
-    /// advertised the service wanted. Kept while the pool has room, else in place of the
-    /// weakest unwanted, or of the weakest wanted if this one is wanted and stronger; never in
-    /// place of the row under the cursor.
+    /// A report from `address`, kept in place of the weakest it outranks once the pool is full,
+    /// never of the row under the cursor.
     pub fn heard(&mut self, address: A, rssi: i8, name: Option<&[u8]>, wanted: bool) {
         if self.scan != Scan::Looking {
             return;
@@ -166,9 +163,8 @@ impl<A: Copy + PartialEq> Picker<A> {
         }
     }
 
-    /// The sensor chosen, first while the scan has not heard it (a linked sensor does not
-    /// advertise); the wanted advertisers, strongest first; then [`Row::Forget`] if a sensor is
-    /// chosen. The chosen sensor keeps the name it was chosen by where the scan heard none.
+    /// The sensor chosen, first by the name it was chosen by while the scan has not heard it, then
+    /// the wanted advertisers strongest first, then [`Row::Forget`] if a sensor is chosen.
     #[must_use]
     pub fn rows(&self) -> Rows<A> {
         let mut rows = [None; POOL + 2];

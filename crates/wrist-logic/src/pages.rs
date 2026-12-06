@@ -245,7 +245,7 @@ pub const fn held(pairing: Option<Pairing>, ringing: bool) -> Option<Page> {
 
 /// How long a page other than the face stays without a press.
 pub const TIMEOUT_MS: u64 = 10_000;
-/// How long the picker stays without a press: past its scan, with time to read the list.
+/// How long the picker waits for a press.
 pub const PICKER_TIMEOUT_MS: u64 = 30_000;
 
 /// Where the wearer is.

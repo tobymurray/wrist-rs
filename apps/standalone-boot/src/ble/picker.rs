@@ -1,5 +1,4 @@
-//! Choosing a heart-rate strap on the buttons: the sensor page's Select opens the picker and starts
-//! a scan; what it hears advertising the heart-rate service is listed nearest first.
+//! The strap picker on the watch: its scan, what the scan hears, and what Select chooses.
 
 use core::cell::RefCell;
 
@@ -12,14 +11,16 @@ use wrist_logic::picker::{Choice, Name, Picker, Row, Scan, POOL};
 
 use super::{Hr, Link, Request, REQUESTS};
 
-/// A picker's scan: as long as the chip allows, the list filling while it runs.
 const PICKER_SCAN_S: u8 = 10;
+
+/// An address as the console writes it, without its type.
+const BARE_ADDRESS: usize = "0A:1B:2C:3D:4E:5F".len();
 
 /// The picker while it is open.
 static PICKER: Mutex<CriticalSectionRawMutex, RefCell<Option<Picker<Address>>>> = Mutex::new(RefCell::new(None));
 
-/// The strap last chosen here, and the name it was chosen by, so the picker names it while it is
-/// linked and silent. Lost on reset, as the choice is.
+/// The strap last chosen here and the name it was chosen by, so the picker can name it while it
+/// is linked and silent.
 static CHOSEN: Mutex<CriticalSectionRawMutex, RefCell<Option<(Address, Name)>>> = Mutex::new(RefCell::new(None));
 
 fn with<R>(f: impl FnOnce(&mut Picker<Address>) -> R) -> Option<R> {
@@ -116,8 +117,7 @@ fn view_of(p: &Picker<Address>) -> View {
         *dst = match *row {
             Row::Sensor { address, name, chosen, .. } => {
                 let text = wrist_bluenrg2::console::address(address);
-                // The address alone, its type is not the wearer's concern.
-                let label = if name.is_empty() { text.as_str().get(..17).unwrap_or("") } else { name.as_str() };
+                let label = if name.is_empty() { text.as_str().get(..BARE_ADDRESS).unwrap_or("") } else { name.as_str() };
                 PickerRow::Sensor { label: Label::new(label), chosen }
             }
             Row::Forget => PickerRow::Forget,
