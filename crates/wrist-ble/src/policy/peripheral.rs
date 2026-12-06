@@ -123,7 +123,8 @@ pub enum Event {
     Unwant,
     /// A tap, a workout starting, or the goal asserted again.
     Retry,
-    /// The chip came up: the search starts again, with the whole give-up ahead of it.
+    /// The chip came up: the search starts again, with the whole give-up ahead of it unless a
+    /// workout's slow search is under way.
     RadioUp,
     /// The chip took the attempt to connect: its window starts now, and not before.
     Attempting,
@@ -324,11 +325,16 @@ impl Peripheral {
     }
 
     fn radio_up(&mut self, now: Instant) {
-        self.heard_at = now;
-        self.slow_until = None;
+        self.slow_until = self.slow_until.filter(|&until| until > now);
+        if self.slow_until.is_none() {
+            self.heard_at = now;
+        }
         self.backoff = 0;
-        if matches!(self.stage, Stage::Seeking { .. } | Stage::Backoff { .. } | Stage::SlowWait { .. } | Stage::Waiting { .. }) {
-            self.seek(now, 0);
+        match self.stage {
+            // Sought when the radio went: its attempt went with the chip, and is not counted again.
+            Stage::Seeking { .. } => self.tried = false,
+            Stage::Backoff { .. } | Stage::SlowWait { .. } | Stage::Waiting { .. } => self.seek(now, 0),
+            _ => {}
         }
     }
 

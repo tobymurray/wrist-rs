@@ -2262,6 +2262,9 @@ impl Link<'_> {
         self.shadow.set_goals(now_ms(), goals);
         if want.is_none() {
             self.uart.write_line("[ble] hr: none chosen");
+        } else {
+            // The address as it was taken, with its type where a bare one could be read either way.
+            self.show_hr();
         }
     }
 

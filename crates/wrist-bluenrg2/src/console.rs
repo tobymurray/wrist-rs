@@ -20,8 +20,8 @@ pub const fn boot_reason(reason: BootReason) -> &'static str {
     }
 }
 
-/// `0A:1B:2C:3D:4E:5F`, then ` (random)` for a random address, resolved (3) or not, as
-/// [`parse_address`] reads it back.
+/// `0A:1B:2C:3D:4E:5F`, then ` (random)` for a random address, resolved (3) or not, or
+/// ` (public)` for a public one that could be static random, as [`parse_address`] reads it back.
 #[must_use]
 pub fn address(a: Address) -> AddressText {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -33,6 +33,9 @@ pub fn address(a: Address) -> AddressText {
     }
     if a.kind.as_raw() & 0x01 != 0 {
         text.buf[17..].copy_from_slice(b" (random)");
+        text.len = 26;
+    } else if could_be_static(a.addr) {
+        text.buf[17..].copy_from_slice(b" (public)");
         text.len = 26;
     }
     text
@@ -77,7 +80,7 @@ pub fn parse_strap(text: &str) -> Result<Address, StrapAddress> {
         return parse_address(rest).filter(|a| a.kind == AddrKind::PUBLIC).ok_or(StrapAddress::Unreadable);
     }
     let a = parse_address(text).ok_or(StrapAddress::Unreadable)?;
-    let bare_static = a.kind == AddrKind::PUBLIC && a.addr.into_inner()[5] & 0xC0 == 0xC0;
+    let bare_static = a.kind == AddrKind::PUBLIC && could_be_static(a.addr);
     if bare_static {
         Err(StrapAddress::EitherType)
     } else {
@@ -85,13 +88,20 @@ pub fn parse_strap(text: &str) -> Result<Address, StrapAddress> {
     }
 }
 
-/// An address as [`address`] writes it, read back: colons or dashes, either case.
+/// A static random address's top two bits, which a public address can have too.
+fn could_be_static(addr: BdAddr) -> bool {
+    addr.into_inner()[5] & 0xC0 == 0xC0
+}
+
+/// An address as [`address`] writes it, read back: colons or dashes, either case, and a public one
+/// with ` (public)` after it or none.
 #[must_use]
 pub fn parse_address(text: &str) -> Option<Address> {
     let text = text.trim();
-    let (text, kind) = match text.strip_suffix("(random)") {
-        Some(rest) => (rest.trim_end(), AddrKind::RANDOM),
-        None => (text, AddrKind::PUBLIC),
+    let (text, kind) = match (text.strip_suffix("(random)"), text.strip_suffix("(public)")) {
+        (Some(rest), _) => (rest.trim_end(), AddrKind::RANDOM),
+        (_, Some(rest)) => (rest.trim_end(), AddrKind::PUBLIC),
+        _ => (text, AddrKind::PUBLIC),
     };
     let mut bytes = [0u8; 6];
     let mut parts = text.split([':', '-']);

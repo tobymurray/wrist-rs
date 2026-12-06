@@ -1218,14 +1218,21 @@ class Straps(unittest.TestCase):
         lines = ['[ble] seen 11:22:33:44:55:66 -60 dBm 180D', '[ble] seen 11:22:33:44:55:66 -58 dBm (scan response) "HR-SIM"',
                  '[ble] seen AA:BB:CC:DD:EE:FF -70 dBm "HR-SIM"', '[ble] seen 01:02:03:04:05:06 -40 dBm "Polar H10" 180D 180F',
                  '[ble] seen 0A:0B:0C:0D:0E:0F -41 dBm "HR-SIM" 180F 0000180D-0000-1000-8000-00805F9B34FB',
-                 '[ble] seen C2:48:52:53:49:4D (random) -52 dBm "HR-SIM" 180D', '>> usb ble scan 5']
-        self.assertEqual(suite.heard(lines), {'11:22:33:44:55:66': -60, 'C2:48:52:53:49:4D': -52})
+                 '[ble] seen C2:48:52:53:49:4D (random) -52 dBm "HR-SIM" 180D', '[ble] seen DC:A6:32:01:02:03 (public) -55 dBm "HR-SIM" 180D',
+                 '>> usb ble scan 5']
+        self.assertEqual(suite.heard(lines), {'11:22:33:44:55:66': -60, 'C2:48:52:53:49:4D': -52, 'DC:A6:32:01:02:03': -55})
         self.assertEqual(suite.heard(lines, 'Polar H10'), {'01:02:03:04:05:06': -40})
         self.assertEqual(suite.heard(lines[2:3]), {})
 
     def test_a_bumble_straps_address_is_its_static_random_one(self):
         self.assertEqual(suite.Strap('bumble:usb:0').address(), 'C2:48:52:53:49:4D (random)')
         self.assertEqual(suite.Strap('bumble:usb:0', ['--address', 'c2:00:00:00:00:01']).address(), 'C2:00:00:00:00:01 (random)')
+
+    def test_a_bluez_straps_address_says_public_where_it_could_be_static_random(self):
+        for got, said in [('ac:12:03:d7:fc:5c', 'AC:12:03:D7:FC:5C'), ('dc:a6:32:01:02:03', 'DC:A6:32:01:02:03 (public)')]:
+            answer = subprocess.CompletedProcess([], 0, stdout=f's "{got}"\n')
+            with mock.patch.object(suite.subprocess, 'run', return_value=answer):
+                self.assertEqual(suite.Strap('hci0').address(), said)
 
     def test_the_status_lines_give_the_straps_state_and_live_needs_every_sample_current_and_moving(self):
         self.assertEqual(suite.HR_STATE.search('[ble] status phone=connected peers=hr:live(72bpm,0.4s) radio=ok plan=ok drift=0s')[1],

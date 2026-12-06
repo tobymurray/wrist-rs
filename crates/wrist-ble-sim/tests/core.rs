@@ -897,3 +897,49 @@ fn looked_for_then_given_up(h: &mut Harness, on: u64) {
     run_to(h, on + u64::from(GIVE_UP.0) + 1_000);
     assert_eq!(stage(h), Stage::Stopped(StopReason::NotFound));
 }
+
+/// A chip restart in a workout's slow search leaves its end where it was.
+#[test]
+fn a_chip_restart_keeps_a_workouts_slow_search_to_its_end() {
+    use wrist_ble::policy::peripheral::SLOW_FOR;
+    let mut h = Harness::new(Goals { workout: true, ..wanting(strap(), &HR) });
+    let end = u64::from(GIVE_UP.0 + SLOW_FOR.0);
+    run_to(&mut h, end - 120_000);
+    h.at(h.now.0, Input::Radio(RadioEvent::ChipReset(wrist_ble::ResetCause::PowerOn)));
+    let up = started(&h.core);
+    h.step(up);
+    run_to(&mut h, end - 1_000);
+    assert!(!matches!(h.core.state.peers[0].unwrap().machine.stage, Stage::Stopped(_)));
+    run_to(&mut h, end + 1_000);
+    assert_eq!(h.core.state.peers[0].unwrap().machine.stage, Stage::Stopped(StopReason::NotFound));
+}
+
+/// A slow search the radio outlasted is over: no deadline is left behind it.
+#[test]
+fn a_slow_search_the_radio_outlasted_leaves_no_deadline_behind() {
+    use wrist_ble::policy::peripheral::SLOW_FOR;
+    let wanted = Goals { workout: true, ..wanting(strap(), &HR) };
+    let mut h = Harness::new(wanted);
+    run_to(&mut h, u64::from(GIVE_UP.0) + 1_000);
+    let off = h.now.0;
+    h.at(off, Input::Goals(Goals { radio_on: false, ..wanted }));
+    let on = off + 2 * u64::from(SLOW_FOR.0);
+    h.at(on, Input::Goals(wanted));
+    let up = started(&h.core);
+    let next = h.step(up).next;
+    assert!(next.is_some_and(|t| t.0 > on), "{next:?}");
+    let m = h.core.state.peers[0].unwrap().machine;
+    assert_eq!((m.stage, m.slow_until), (Stage::Seeking { since: Instant(on), quick: 0 }, None));
+}
+
+/// A chip reset under a linked strap counts the one search it starts, not two.
+#[test]
+fn a_chip_reset_counts_one_attempt() {
+    let mut h = Harness::new(wanting(strap(), &HR));
+    strap_linked(&mut h, 1_000);
+    h.at(2_000, Input::Radio(RadioEvent::ChipReset(wrist_ble::ResetCause::PowerOn)));
+    let attempts = h.core.state.peers[0].unwrap().machine.attempts;
+    let up = started(&h.core);
+    h.step(up);
+    assert_eq!(h.core.state.peers[0].unwrap().machine.attempts, attempts);
+}
