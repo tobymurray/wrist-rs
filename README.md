@@ -25,7 +25,7 @@ stock version is not supported until they name it.
 ## What it does
 
 - Shows the time, the day and date, and the battery's charge.
-- Lights the face when you press a button; Up and Down step to the battery, Bluetooth and about pages.
+- Lights the face when you press a button; Up and Down step to the battery, Bluetooth, sensor and about pages.
 - One daily alarm, set from the console or with `tools/wrist-time.py --alarm HH:MM`. It
   buzzes, lights the face and shows `ALARM` until any button or a minute stops it, follows
   daylight saving, says `MISSED` if the watch was down at its time, and survives restarts and
@@ -40,7 +40,7 @@ stock version is not supported until they name it.
   bonded to. The radio stays off until you turn it on, on the Bluetooth page, which also confirms
   a pairing ([INSTALL.md](release/INSTALL.md#bluetooth)). The console's `ble scan` lists the
   Bluetooth LE devices around it, `hr <address>` keeps a Bluetooth heart-rate strap connected and
-  shows its rate, and `ble selftest` checks the radio against its driver's model with no device
+  shows its rate on the face and the sensor page, and `ble selftest` checks the radio against its driver's model with no device
   connected.
 - Never writes UNA's bootloader or shared library, so the stock firmware is always one recovery
   away. The installer records its outcome in a page the library leaves blank.

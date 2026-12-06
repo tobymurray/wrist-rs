@@ -14,6 +14,7 @@ preview = ["inscribed-disc/preview"]
 inscribed-disc.workspace = true
 embedded-graphics.workspace = true
 incised-text.workspace = true
+wrist-ble.workspace = true
 
 [lints]
 workspace = true

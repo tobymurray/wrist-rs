@@ -77,12 +77,14 @@ pub enum Page {
     Battery,
     /// The radio, its pairing prompt, and the switch.
     Bluetooth,
+    /// The sensor the radio reads, such as a heart-rate strap: its reading or what it is doing.
+    Sensor,
     /// The version and the build ID.
     About,
 }
 
 impl Page {
-    pub const ALL: [Self; 4] = [Self::Face, Self::Battery, Self::Bluetooth, Self::About];
+    pub const ALL: [Self; 5] = [Self::Face, Self::Battery, Self::Bluetooth, Self::Sensor, Self::About];
     /// An image without Bluetooth's.
     pub const WITHOUT_BLUETOOTH: [Self; 3] = [Self::Face, Self::Battery, Self::About];
 
@@ -92,6 +94,7 @@ impl Page {
             Self::Face => "face",
             Self::Battery => "battery",
             Self::Bluetooth => "bluetooth",
+            Self::Sensor => "sensor",
             Self::About => "about",
         }
     }
@@ -369,7 +372,7 @@ mod tests {
     #[test]
     fn every_short_press_from_every_page() {
         use Button::{Back, Down, Select, Up};
-        use Page::{About, Battery, Bluetooth, Face};
+        use Page::{About, Battery, Bluetooth, Face, Sensor};
         for (pages, table) in [
             (
                 &Page::WITHOUT_BLUETOOTH[..],
@@ -390,8 +393,10 @@ mod tests {
                     (Battery, Up, Face),
                     (Battery, Down, Bluetooth),
                     (Bluetooth, Up, Battery),
-                    (Bluetooth, Down, About),
-                    (About, Up, Bluetooth),
+                    (Bluetooth, Down, Sensor),
+                    (Sensor, Up, Bluetooth),
+                    (Sensor, Down, About),
+                    (About, Up, Sensor),
                     (About, Down, Face),
                 ][..],
             ),
@@ -413,6 +418,7 @@ mod tests {
         let nav = Nav::new();
         assert_eq!(nav.next(Page::Bluetooth, short(Button::Down)), Page::Face);
         assert_eq!(nav.next(Page::Bluetooth, short(Button::Up)), Page::Face);
+        assert_eq!(nav.next(Page::Sensor, short(Button::Down)), Page::Face);
     }
 
     #[test]
@@ -452,7 +458,7 @@ mod tests {
         for button in Button::ALL {
             assert_eq!(action(Page::Bluetooth, Press { button, long: true }, compare), None);
         }
-        for page in [Page::Face, Page::Battery, Page::About] {
+        for page in [Page::Face, Page::Battery, Page::Sensor, Page::About] {
             for pairing in [None, compare] {
                 for button in Button::ALL {
                     assert_eq!(action(page, short(button), pairing), None);

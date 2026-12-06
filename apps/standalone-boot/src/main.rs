@@ -1059,8 +1059,10 @@ fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>) -> (Glass
         ),
         #[cfg(feature = "ble")]
         Page::Bluetooth => pages::compose_bluetooth(&ble::page(), locale, pages::FACES),
+        #[cfg(feature = "ble")]
+        Page::Sensor => pages::compose_sensor(&ble::sensor(), locale, pages::FACES),
         #[cfg(not(feature = "ble"))]
-        Page::Bluetooth => pages::compose(&glass::status(soc_pct), locale, pages::FACES),
+        Page::Bluetooth | Page::Sensor => pages::compose(&glass::status(soc_pct), locale, pages::FACES),
         Page::About => pages::compose_about(
             &pages::About {
                 version: version::VERSION,
