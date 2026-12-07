@@ -2432,9 +2432,8 @@ impl Link<'_> {
                 write_six_digits(self.uart, value);
                 self.uart.write_line(", `ble yes` on the USB console (`ble no` rejects)");
             }
-            // A strap that asks to pair (a Polar H10 on 4.x in its secure mode) has no screen or
-            // buttons: the chip, held to a compared pairing for the phone, refuses it, reason 03.
-            // The heart rate needs no encryption, so the strap is kept.
+            // A strap that asks to pair cannot compare a number, so the chip, held to compared
+            // pairing for the phone, refuses it; the heart rate needs no encryption, so it is kept.
             VendorEvent::PairingComplete { handle, status, .. } if !self.is_phone(handle) && status.is_success() => {
                 strap_said(self.uart, handle, "paired", None);
                 self.recount_bonds = true;

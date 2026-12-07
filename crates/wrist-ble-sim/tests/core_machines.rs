@@ -586,9 +586,8 @@ fn pairing_failure_stops_with_its_reason() {
     assert!(matches!(p.step(&c, t(400), Event::Retry).stage, Stage::Seeking { .. }));
 }
 
-/// A Polar H10 on 4.x asks the watch to pair at connect, and the chip refuses the pairing (no
-/// passkey or comparison is possible with a strap); the heart rate needs no encryption, so the
-/// strap is kept, whether the refusal comes while its service is looked for or once it is live.
+/// A strap whose pairing the chip refuses is kept, the heart rate needing no encryption, whether
+/// the refusal comes while its service is looked for or once it is live.
 #[test]
 fn a_strap_that_asks_to_pair_and_is_refused_is_kept() {
     let c = ctx(&HR);

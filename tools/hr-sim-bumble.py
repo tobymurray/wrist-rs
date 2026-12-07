@@ -21,9 +21,8 @@ peer can't.
                                      intervals at most, 4 s at least)
     ... --forget-bonds               hold keys in memory only, so a central bonded to an earlier run
                                      meets a strap that has lost its bond
-    ... --secure                     ask the central to pair at connect (an SMP Security Request), as
-                                     a Polar H10 on 4.x in its default secure mode does; the heart
-                                     rate stays readable unencrypted. The pairing a strap answers
+    ... --secure                     ask the central to pair at connect (an SMP Security Request);
+                                     the heart rate stays readable unencrypted. The pairing a strap answers
                                      with: --io (default none: a strap has no screen or buttons),
                                      --mitm, --legacy (no Secure Connections), --no-bonding, and
                                      --refuse-pairing (answer any Pairing Request with Pairing
