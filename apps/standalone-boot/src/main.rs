@@ -717,7 +717,8 @@ pub fn to_face() {
     left_page(NAV.lock(|n| n.replace(Nav::with(PAGES))).page());
 }
 
-/// What leaving `page` other than by its own buttons (an alarm, a pairing, its wait ending) does: the picker closed, its scan stopped.
+/// Leaving `page` other than by its own buttons (an alarm, a pairing, its wait ending): the picker
+/// closed, its scan stopped.
 fn left_page(page: Page) {
     #[cfg(feature = "ble")]
     if page == Page::Picker {
