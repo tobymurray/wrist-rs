@@ -2432,10 +2432,14 @@ impl Link<'_> {
                 write_six_digits(self.uart, value);
                 self.uart.write_line(", `ble yes` on the USB console (`ble no` rejects)");
             }
-            VendorEvent::PairingComplete { handle, status, .. } if !self.is_phone(handle) => {
-                strap_said(self.uart, handle, "pairing, status ", Some(status.into_inner()));
+            // A strap that asks to pair (a Polar H10 on 4.x in its secure mode) has no screen or
+            // buttons: the chip, held to a compared pairing for the phone, refuses it, reason 03.
+            // The heart rate needs no encryption, so the strap is kept.
+            VendorEvent::PairingComplete { handle, status, .. } if !self.is_phone(handle) && status.is_success() => {
+                strap_said(self.uart, handle, "paired", None);
                 self.recount_bonds = true;
             }
+            VendorEvent::PairingComplete { handle, status, reason, .. } if !self.is_phone(handle) => strap_refused(self.uart, handle, status, reason),
             VendorEvent::PairingComplete { status, reason, .. } => {
                 let reason = reason.map_or(0, PairingReason::into_inner);
                 LAST_PAIRING.store(status.into_inner().saturating_add(1), Ordering::Relaxed);
@@ -2665,6 +2669,17 @@ fn strap_said(uart: Uart, link: ConnHandle, what: &str, status: Option<u8>) {
         uart.write_hex8(s);
     }
     uart.write_line("");
+}
+
+/// A strap's pairing the chip refused, and why (SMP's reason, Core Vol 3 Part H 3.5.5).
+fn strap_refused(uart: Uart, link: ConnHandle, status: bluenrg2::PairingStatus, reason: Option<PairingReason>) {
+    uart.write_str("[ble] strap 0x");
+    link.raw().to_be_bytes().into_iter().for_each(|b| uart.write_hex8(b));
+    uart.write_str(" asked to pair and was refused, status ");
+    uart.write_hex8(status.into_inner());
+    uart.write_str(" reason ");
+    uart.write_hex8(reason.map_or(0, PairingReason::into_inner));
+    uart.write_line(" (03: it cannot compare a number); its readings come unencrypted");
 }
 
 /// The clock the shadow keeps, as the trace stamps packets.

@@ -21,6 +21,13 @@ peer can't.
                                      intervals at most, 4 s at least)
     ... --forget-bonds               hold keys in memory only, so a central bonded to an earlier run
                                      meets a strap that has lost its bond
+    ... --secure                     ask the central to pair at connect (an SMP Security Request), as
+                                     a Polar H10 on 4.x in its default secure mode does; the heart
+                                     rate stays readable unencrypted. The pairing a strap answers
+                                     with: --io (default none: a strap has no screen or buttons),
+                                     --mitm, --legacy (no Secure Connections), --no-bonding, and
+                                     --refuse-pairing (answer any Pairing Request with Pairing
+                                     Failed, 0x05). Every SMP command each way is logged
 
 The transport is any Bumble transport spec. `hci-socket:0` takes hci0 from BlueZ for as long as
 this runs: power it off first (`sudo btmgmt power off`), turn ssp off after (`sudo btmgmt ssp
@@ -33,6 +40,7 @@ Needs bumble (pip install bumble).
 import argparse
 import asyncio
 import json
+import logging
 from pathlib import Path
 import struct
 import sys
@@ -42,6 +50,7 @@ from bumble import att, gatt, hci
 from bumble.core import AdvertisingData
 from bumble.device import Device, DeviceConfiguration
 from bumble.keys import MemoryKeyStore
+from bumble.pairing import PairingConfig, PairingDelegate
 from bumble.transport import open_transport
 from bumble.utils import AsyncRunner
 
@@ -58,6 +67,52 @@ def measurement(t):
     bpm = int(60 + 40 * (phase if phase <= 1 else 2 - phase))
     rr = round(60 / bpm * 1024)
     return bytes([0x16, bpm, rr & 0xFF, rr >> 8]), bpm
+
+
+IO = {
+    "none": PairingDelegate.NO_OUTPUT_NO_INPUT,
+    "display": PairingDelegate.DISPLAY_OUTPUT_ONLY,
+    "yesno": PairingDelegate.DISPLAY_OUTPUT_AND_YES_NO_INPUT,
+    "keyboard": PairingDelegate.KEYBOARD_INPUT_ONLY,
+    "both": PairingDelegate.DISPLAY_OUTPUT_AND_KEYBOARD_INPUT,
+}
+
+
+class StrapDelegate(PairingDelegate):
+    def __init__(self, io, refuse):
+        super().__init__(io_capability=io)
+        self.refuse = refuse
+
+    async def accept(self):
+        return not self.refuse
+
+    async def confirm(self, auto=False):
+        return True
+
+    async def compare_numbers(self, number, digits):
+        log(f"comparing {number:0{digits}}: yes")
+        return True
+
+    async def display_number(self, number, digits):
+        log(f"showing {number:0{digits}}")
+
+
+class SmpLog(logging.Handler):
+    """Bumble's own SMP command lines, each way, and the pairing method it chose."""
+
+    def emit(self, record):
+        text = record.getMessage()
+        if "SMP Command" in text or "pairing method" in text or "rejected" in text:
+            log(text.replace("\n", " "))
+
+
+def secure_mode(device, args):
+    device.pairing_config_factory = lambda _connection: PairingConfig(
+        sc=not args.legacy, mitm=args.mitm, bonding=not args.no_bonding,
+        delegate=StrapDelegate(IO[args.io], args.refuse_pairing))
+    smp_log = logging.getLogger("bumble.smp")
+    smp_log.setLevel(logging.DEBUG)
+    smp_log.addHandler(SmpLog())
 
 
 def heart_rate_service():
@@ -197,6 +252,8 @@ async def serve(hci_source, hci_sink, args):
     if args.refuse_updates:
         refuse_parameter_requests(device)
     log_refused_keys(device)
+    if args.secure or args.refuse_pairing:
+        secure_mode(device, args)
 
     done = asyncio.get_running_loop().create_future()
     subscribed = set()
@@ -256,6 +313,9 @@ async def serve(hci_source, hci_sink, args):
         connection.on("pairing_failure", lambda reason: log(f"pairing failed: {reason}"))
         if args.late_service:
             AsyncRunner.spawn(add_service_later())
+        if args.secure:
+            log("asking the central to pair (Security Request)")
+            connection.request_pairing()
 
     device.on(device.EVENT_CONNECTION, on_connection)
 
@@ -299,6 +359,12 @@ async def main():
     ap.add_argument("--refuse-updates", action="store_true")
     ap.add_argument("--ask", type=interval_pair, metavar="MIN,MAX[,TIMEOUT]")
     ap.add_argument("--forget-bonds", action="store_true")
+    ap.add_argument("--secure", action="store_true")
+    ap.add_argument("--io", choices=sorted(IO), default="none")
+    ap.add_argument("--mitm", action="store_true")
+    ap.add_argument("--legacy", action="store_true")
+    ap.add_argument("--no-bonding", action="store_true")
+    ap.add_argument("--refuse-pairing", action="store_true")
     args = ap.parse_args()
 
     async with await open_transport(args.transport) as transport:
