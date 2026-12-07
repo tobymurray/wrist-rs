@@ -26,6 +26,8 @@ stock version is not supported until they name it.
 
 - Shows the time, the day and date, and the battery's charge.
 - Lights the face when you press a button; Up and Down step to the battery, Bluetooth, sensor and about pages.
+  Left alone, a page goes back to the face after 10 s; the sensor page and the strap list after
+  10 minutes, and the Bluetooth page not while a pairing waits on it.
 - One daily alarm, set from the console or with `tools/wrist-time.py --alarm HH:MM`. It
   buzzes, lights the face and shows `ALARM` until any button or a minute stops it, follows
   daylight saving, says `MISSED` if the watch was down at its time, and survives restarts and

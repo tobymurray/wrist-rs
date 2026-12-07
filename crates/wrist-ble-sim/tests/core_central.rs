@@ -931,6 +931,22 @@ fn a_wanted_scan_runs_for_its_time_beside_advertising() {
     assert_eq!(b.scans().len(), 3, "{:?}", b.ops);
 }
 
+/// A scan still wanted at its time ends then, on battery too, and is not run again: the strap
+/// picker's scan stops without the picker being left.
+#[test]
+fn a_scan_still_wanted_ends_at_its_time_on_battery() {
+    let picker = ScanGoal { duration: wrist_ble::Millis::secs(10), ..SCAN };
+    let mut b = bare(Power::Battery);
+    b.run_to(1_000);
+    b.scan(Some(picker));
+    assert_eq!(b.scans(), [(1_000, Op::Scan(Some(scan_params(picker))))]);
+    b.run_to(3_600_000);
+    assert_eq!(b.scans(), [(1_000, Op::Scan(Some(scan_params(picker)))), (11_000, Op::Scan(None))], "{:?}", b.ops);
+    assert_eq!(b.core.state.radio.scanning, None);
+    assert_eq!(b.core.target().scan, Verdict::NotWanted);
+    assert!(b.core.goals().scan.is_some(), "still wanted: only its time ended it");
+}
+
 /// The chip's own end of a scan ends it: no stop and no second start.
 #[test]
 fn the_chips_end_of_a_scan_ends_it() {

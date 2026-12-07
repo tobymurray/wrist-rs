@@ -738,16 +738,18 @@ pub fn redraw(page: Page) {
     }
 }
 
-/// The page to draw now, back on the face once a page's timeout has passed; and when that
-/// timeout falls, if a page other than the face is up.
+/// The page to draw now, back on the face once the page's wait has passed; and when that wait
+/// ends, if the page has one ([`Page::wait_ms`]).
 pub fn nav_now() -> (Page, Option<Instant>) {
-    let (timed_out, now) = NAV.lock(|n| {
+    let pairing = pairing();
+    let (left, now) = NAV.lock(|n| {
         let mut nav = n.get();
-        let timed_out = nav.tick(now_ms());
+        let left = nav.tick(now_ms(), pairing);
         n.set(nav);
-        (timed_out, (nav.page(), nav.deadline_ms().map(Instant::from_millis)))
+        (left, (nav.page(), nav.deadline_ms(pairing).map(Instant::from_millis)))
     });
-    if timed_out {
+    if let Some(left) = left {
+        timed_out(left);
         Uart::best_effort().write_line("[page] face, timed out");
     }
     now
@@ -1028,6 +1030,16 @@ fn pairing_ends() -> Option<Instant> {
     return ble::pairing_ends();
     #[cfg(not(feature = "ble"))]
     None
+}
+
+/// What a page's end of waiting does beyond the move to the face: the picker's scan stopped.
+fn timed_out(page: Page) {
+    #[cfg(feature = "ble")]
+    if page == Page::Picker {
+        ble::picker::close();
+    }
+    #[cfg(not(feature = "ble"))]
+    let _ = page;
 }
 
 fn act(action: Action) {
