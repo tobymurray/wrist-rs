@@ -687,18 +687,23 @@ mod tests {
         for font in fonts {
             for _ in 0..300 {
                 let mut line = Line::new();
-                while line.as_str().len() < 28 {
+                // Counted, not open-ended: a line that never grows ends the test rather than hanging it.
+                for _ in 0..28 {
                     let r = next();
                     let pushed = if r % 4 == 0 { line.number(r % 10_000) } else { line.push_verbatim(pieces[(r as usize / 4) % pieces.len()]) };
-                    if pushed.is_err() {
+                    if pushed.is_err() || line.as_str().len() >= 28 {
                         break;
                     }
                 }
                 let baseline = i32::try_from(next() % 260).unwrap() - 10;
                 let mut want = line;
-                while !laid_out_fits(&font, baseline, &want) {
+                for _ in 0..=line.as_str().len() {
+                    if laid_out_fits(&font, baseline, &want) {
+                        break;
+                    }
                     want.pop();
                 }
+                assert!(laid_out_fits(&font, baseline, &want), "{} px at {baseline}: {:?} never fits", font.face.px, line.as_str());
                 let mut glass = super::Glass::new();
                 let _ = glass.put(font, baseline, &line);
                 let got = glass.lines().next().unwrap().text();
