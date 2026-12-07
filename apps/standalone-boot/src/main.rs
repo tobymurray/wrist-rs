@@ -889,7 +889,7 @@ fn on_press(uart: Uart, press: Press, injected: bool, light_until: &mut Option<I
         *light_until = Some(Instant::now() + LIT_FOR);
         uart.write_line(": face lit for 3 s");
     }
-    // Back on the chosen sensor's page returns to the picker's list, which the pages know nothing of.
+    // Back on the chosen sensor's page returns to the picker's list.
     #[cfg(feature = "ble")]
     if !press.long && press.button == Button::Back && NAV.lock(|n| n.get().page()) == Page::Picker && ble::picker::back() {
         // Its wait starts again, as any other press on the picker's would.

@@ -184,8 +184,7 @@ impl<A: Copy + PartialEq> Picker<A> {
         }
     }
 
-    /// The sensor chosen first, then the other wanted advertisers strongest first. The cursor
-    /// starts on the chosen, whose page a stray Select only opens.
+    /// The sensor chosen first, then the other wanted advertisers strongest first.
     #[must_use]
     pub fn rows(&self) -> Rows<A> {
         let mut rows = [None; POOL + 1];
@@ -249,7 +248,7 @@ impl<A: Copy + PartialEq> Picker<A> {
     }
 
     /// What Select does now, opening the chosen sensor's page when it is under the cursor: `None`
-    /// while the scan has found nothing yet. Forgetting needs no radio.
+    /// while the scan has found nothing yet.
     pub fn pick(&mut self) -> Option<Choice<A>> {
         match self.chosen_page() {
             Some(ChosenRow::Forget) => return Some(Choice::Forget),

@@ -40,8 +40,8 @@ fn the_cursor_row_is_pointed_at_and_the_chosen_carries_its_symbol() {
     assert_eq!(lines[2], ("> strap 1".to_owned(), false));
     assert_eq!(lines[3], ("strap 2".to_owned(), true));
     assert_eq!(lines[4].0, "Select chooses");
-    // The pointed row is in the larger face where all of it fits, else in the row's.
-    // The pointer's width says the face: the larger one draws it wider.
+    // The pointed row is in the larger face where all of it fits, else in the row's: the
+    // pointer's width tells which.
     let pointer = |g: &wrist_display::glass::text::Glass, i: usize| g.lines().nth(i).and_then(|l: &Placed| l.glyphs().next()).map_or(0, |c| c.advance);
     let long = PickerRow::Sensor { label: Label::new("Polar H10 A1B2C3D4"), chosen: false };
     let (cut, short) = compose_picker(&Picker::window(&[row(1), long, row(2)], 1, PickerScan::Done), &EN_GB, FACES);

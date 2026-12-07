@@ -90,7 +90,7 @@ sensor-age = { $s } s ago
 sensor-none = none chosen
 # Under it: how to choose one.
 sensor-select-chooses = Select chooses one
-# A sensor chosen, nothing else to say: Select opens the picker, the chosen first and "forget it" under it.
+# A sensor chosen, nothing else to say: Select opens the picker to change it or forget it.
 sensor-select-changes = Select: change or forget
 # A sensor chosen, the radio off; or held after a fault, its retry on the Bluetooth page.
 sensor-radio-off = Bluetooth off

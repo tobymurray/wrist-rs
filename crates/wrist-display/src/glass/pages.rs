@@ -504,9 +504,8 @@ impl Picker {
 const PICKER_ROW: [i32; PICKER_ROWS] = [110, 136, 162];
 const PICKER_HINT: i32 = 190;
 
-/// The sensors heard, the chosen first with its symbol, the one under the cursor pointed at, large
-/// and black, the rest grey; under them what Select does or that the scan still looks. Over them,
-/// the chosen sensor's page once Select opened it.
+/// The sensors heard, under them what Select does or that the scan still looks, and over them the
+/// chosen sensor's page once Select opened it.
 #[must_use]
 pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();

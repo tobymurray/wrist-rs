@@ -110,7 +110,7 @@ pub enum Msg {
     // Under it: how to choose one.
     /// `Select chooses one`
     SensorSelectChooses,
-    // A sensor chosen, nothing else to say: Select opens the picker, the chosen first and "forget it" under it.
+    // A sensor chosen, nothing else to say: Select opens the picker to change it or forget it.
     /// `Select: change or forget`
     SensorSelectChanges,
     // A sensor chosen, the radio off; or held after a fault, its retry on the Bluetooth page.
