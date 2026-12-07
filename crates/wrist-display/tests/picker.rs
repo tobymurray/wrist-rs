@@ -1,4 +1,4 @@
-use wrist_display::glass::pages::{compose_picker, ChosenPage, ChosenRow, Label, Picker, PickerRow, PickerScan, EN_GB, FACES};
+use wrist_display::glass::pages::{compose_picker, ChosenPage, Label, Picker, PickerRow, PickerScan, EN_GB, FACES};
 use wrist_display::glass::symbols::{symbol, Mark, Shape};
 use wrist_display::glass::text::{Placed, Tint};
 
@@ -59,7 +59,7 @@ fn the_cursor_row_is_pointed_at_and_the_chosen_carries_its_symbol() {
 /// and Back to the list.
 #[test]
 fn the_chosen_sensors_page() {
-    let page = ChosenPage { label: Label::new("Polar H10 720C3224"), rows: [ChosenRow::TryAgain, ChosenRow::Forget], selected: 1 };
+    let page = ChosenPage { label: Label::new("Polar H10 720C3224"), try_again: true, selected: 1 };
     let p = Picker { page: Some(page), ..Picker::window(&[row(1)], 0, PickerScan::Done) };
     let (glass, short) = compose_picker(&p, &EN_GB, FACES);
     assert_eq!(short, 0);
@@ -69,6 +69,16 @@ fn the_chosen_sensors_page() {
     assert_eq!(lines[2], ("try again".to_owned(), true));
     assert_eq!(lines[3], ("> forget it".to_owned(), false));
     assert_eq!(lines[4].0, "Back: the list");
+}
+
+/// A chosen sensor not stopped has nothing to try again: its page offers only to forget it.
+#[test]
+fn the_chosen_sensors_page_not_stopped() {
+    let page = ChosenPage { label: Label::new("Polar H10 720C3224"), try_again: false, selected: 0 };
+    let p = Picker { page: Some(page), ..Picker::window(&[row(1)], 0, PickerScan::Done) };
+    let (glass, _) = compose_picker(&p, &EN_GB, FACES);
+    let lines: Vec<_> = glass.lines().map(|l: &Placed| l.text().to_owned()).collect();
+    assert_eq!(lines, ["HEART RATE", "Polar H10 720C3224", "> forget it", "Back: the list"]);
 }
 
 /// Every line of the picker, selected or not, stays clear of the next.

@@ -5,9 +5,9 @@ use core::cell::RefCell;
 use bluenrg2::Address;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
-use wrist_display::glass::pages::{ChosenPage, ChosenRow as ViewChosenRow, Label, Picker as View, PickerRow, PickerScan};
+use wrist_display::glass::pages::{ChosenPage, Label, Picker as View, PickerRow, PickerScan};
 use wrist_logic::pages::Page;
-use wrist_logic::picker::{Choice, ChosenRow, Name, Picker, Row, Scan, CHOSEN_ROWS, POOL};
+use wrist_logic::picker::{Choice, ChosenRow, Name, Picker, Row, Scan, POOL};
 
 use super::{Hr, Link, Request, REQUESTS};
 
@@ -41,7 +41,7 @@ fn changing(f: impl FnOnce(&mut Picker<Address>)) {
 
 /// The sensor page's Select: the picker open and its scan asked for.
 pub fn open() {
-    PICKER.lock(|p| *p.borrow_mut() = Some(Picker::open(None)));
+    PICKER.lock(|p| *p.borrow_mut() = Some(Picker::open(None, false)));
     if REQUESTS.try_send(Request::PickerScan).is_err() {
         ended(true);
     }
@@ -146,11 +146,8 @@ fn view_of(p: &Picker<Address>) -> View {
     };
     let page = p.chosen_page().zip(chosen).map(|(at, label)| ChosenPage {
         label,
-        rows: CHOSEN_ROWS.map(|r| match r {
-            ChosenRow::TryAgain => ViewChosenRow::TryAgain,
-            ChosenRow::Forget => ViewChosenRow::Forget,
-        }),
-        selected: CHOSEN_ROWS.iter().position(|&r| r == at).unwrap_or(0),
+        try_again: p.chosen_rows().contains(&ChosenRow::TryAgain),
+        selected: p.chosen_rows().iter().position(|&r| r == at).unwrap_or(0),
     });
     View { page, ..View::window(&rows[..n], p.selected(), scan) }
 }
@@ -164,9 +161,10 @@ impl Link<'_> {
             let name = CHOSEN.lock(|c| c.borrow().filter(|&(c, _)| c == a).map(|(_, n)| n)).unwrap_or_default();
             (a, name)
         });
+        let stopped = self.strap_stopped();
         PICKER.lock(|p| {
             if let Some(p) = p.borrow_mut().as_mut() {
-                *p = Picker::open(chosen);
+                *p = Picker::open(chosen, stopped);
             }
         });
         crate::redraw(Page::Picker);

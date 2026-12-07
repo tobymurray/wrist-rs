@@ -461,7 +461,8 @@ pub enum ChosenRow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChosenPage {
     pub label: Label,
-    pub rows: [ChosenRow; 2],
+    /// Trying it again offered above forgetting it: only once it has stopped.
+    pub try_again: bool,
     pub selected: usize,
 }
 
@@ -513,7 +514,8 @@ pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Sho
         b.at(faces.words, TITLE, |l| locale.message(l, Msg::SensorTitleHeartRate));
         // Its whole name: the page is only ever the chosen one's, so it needs no symbol.
         b.at(faces.id, PICKER_ROW[0], |l| l.push_verbatim(page.label.as_str()));
-        for (i, (row, baseline)) in page.rows.iter().zip(&PICKER_ROW[1..]).enumerate() {
+        let rows: &[ChosenRow] = if page.try_again { &[ChosenRow::TryAgain, ChosenRow::Forget] } else { &[ChosenRow::Forget] };
+        for (i, (row, baseline)) in rows.iter().zip(&PICKER_ROW[1..]).enumerate() {
             let msg = match row {
                 ChosenRow::TryAgain => Msg::PickerTryAgain,
                 ChosenRow::Forget => Msg::PickerForget,

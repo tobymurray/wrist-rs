@@ -2267,12 +2267,17 @@ impl Link<'_> {
         self.chip.translator().held_as(link) == Some(LeConnRole::Peripheral)
     }
 
+    /// The strap has stopped, the only time a retry acts.
+    fn strap_stopped(&self) -> bool {
+        matches!(self.shadow.state().peers[0].map(|p| p.machine.stage), Some(Stage::Stopped(_)))
+    }
+
     /// `hr`: the heart-rate strap chosen, let go, tried again, or shown.
     fn hr(&mut self, hr: Hr) {
         let want = match hr {
             Hr::Show => return self.show_hr(),
             Hr::Retry => {
-                if !matches!(self.shadow.state().peers[0].map(|p| p.machine.stage), Some(Stage::Stopped(_))) {
+                if !self.strap_stopped() {
                     return self.uart.write_line("[ble] hr: not stopped, so nothing to retry");
                 }
                 trace::packet(trace::Dir::PeerRetry, &[0]);

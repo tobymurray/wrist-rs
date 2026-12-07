@@ -69,8 +69,10 @@ pub enum ChosenRow {
     Forget,
 }
 
-/// The chosen sensor's page's rows.
-pub const CHOSEN_ROWS: [ChosenRow; 2] = [ChosenRow::TryAgain, ChosenRow::Forget];
+/// The chosen sensor's page's rows: trying it again only once it has stopped, the only time a retry
+/// acts.
+const STOPPED_ROWS: [ChosenRow; 2] = [ChosenRow::TryAgain, ChosenRow::Forget];
+const SOUGHT_ROWS: [ChosenRow; 1] = [ChosenRow::Forget];
 
 /// Where the scan is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,15 +111,18 @@ pub struct Picker<A> {
     /// The row under the cursor, held by what it is so a nearer sensor heard later does not move
     /// it; `None`, the first row, until the wearer moves it.
     cursor: Option<Row<A>>,
-    /// On the chosen sensor's page, the row under its cursor, in [`CHOSEN_ROWS`].
+    /// On the chosen sensor's page, the row under its cursor, in [`Picker::chosen_rows`].
     page: Option<usize>,
+    /// The chosen sensor has stopped.
+    stopped: bool,
     pub scan: Scan,
 }
 
 impl<A: Copy + PartialEq> Picker<A> {
-    /// Opened with a scan starting, `chosen` the sensor wanted now and the name it was chosen by.
+    /// Opened with a scan starting, `chosen` the sensor wanted now and the name it was chosen by,
+    /// `stopped` whether it has stopped.
     #[must_use]
-    pub fn open(chosen: Option<(A, Name)>) -> Self {
+    pub fn open(chosen: Option<(A, Name)>, stopped: bool) -> Self {
         Self {
             heard: [None; POOL],
             heard_n: 0,
@@ -125,6 +130,7 @@ impl<A: Copy + PartialEq> Picker<A> {
             chosen_name: chosen.map(|(_, n)| n).unwrap_or_default(),
             cursor: None,
             page: None,
+            stopped,
             scan: Scan::Looking,
         }
     }
@@ -213,10 +219,17 @@ impl<A: Copy + PartialEq> Picker<A> {
 
     /// On the chosen sensor's page, the row under its cursor; `None` on the list.
     #[must_use]
-    pub const fn chosen_page(&self) -> Option<ChosenRow> {
-        match self.page {
-            Some(i) => Some(CHOSEN_ROWS[i]),
-            None => None,
+    pub fn chosen_page(&self) -> Option<ChosenRow> {
+        self.page.and_then(|i| self.chosen_rows().get(i).copied())
+    }
+
+    /// The chosen sensor's page's rows, in order.
+    #[must_use]
+    pub const fn chosen_rows(&self) -> &'static [ChosenRow] {
+        if self.stopped {
+            &STOPPED_ROWS
+        } else {
+            &SOUGHT_ROWS
         }
     }
 
@@ -235,7 +248,7 @@ impl<A: Copy + PartialEq> Picker<A> {
     /// The cursor `by` rows on, held at either end.
     pub fn step(&mut self, by: isize) {
         if let Some(i) = self.page {
-            self.page = Some(i.saturating_add_signed(by).min(CHOSEN_ROWS.len() - 1));
+            self.page = Some(i.saturating_add_signed(by).min(self.chosen_rows().len() - 1));
             return;
         }
         let rows = self.rows();
@@ -295,7 +308,7 @@ mod tests {
 
     #[test]
     fn only_the_wanted_are_listed_nearest_first() {
-        let mut p = Picker::open(None);
+        let mut p = Picker::open(None, false);
         p.heard(1, -70, Some(b"far"), true);
         p.heard(2, -40, Some(b"phone"), false);
         p.heard(3, -50, None, true);
@@ -309,7 +322,7 @@ mod tests {
 
     #[test]
     fn a_name_from_a_scan_response_before_the_service_is_kept() {
-        let mut p = Picker::open(None);
+        let mut p = Picker::open(None, false);
         p.heard(7, -60, Some(b"HR-SIM"), false);
         assert_eq!(addresses(&p), []);
         p.heard(7, -60, None, true);
@@ -331,8 +344,8 @@ mod tests {
 
     #[test]
     fn the_chosen_leads_the_list() {
-        let mut p = Picker::open(Some((2, Name::of(b"mine"))));
-        assert_eq!((p.chosen(), Picker::<u8>::open(None).chosen()), (Some(2), None));
+        let mut p = Picker::open(Some((2, Name::of(b"mine"))), false);
+        assert_eq!((p.chosen(), Picker::<u8>::open(None, false).chosen()), (Some(2), None));
         // Linked, it does not advertise: listed first, by the name it was chosen by.
         assert_eq!(addresses(&p), [2]);
         let Some(Row::Sensor { name, chosen: true, .. }) = p.rows()[0] else { panic!() };
@@ -349,12 +362,22 @@ mod tests {
         p.heard(2, -60, Some(b"Polar H10"), true);
         let Some(Row::Sensor { name, .. }) = p.rows()[0] else { panic!() };
         assert_eq!(name.as_str(), "Polar H10");
-        assert_eq!(Picker::<u8>::open(None).rows(), [None; POOL + 1]);
+        assert_eq!(Picker::<u8>::open(None, false).rows(), [None; POOL + 1]);
+    }
+
+    #[test]
+    fn a_chosen_sensor_not_stopped_can_only_be_forgotten() {
+        let mut p = Picker::open(Some((9, Name::default())), false);
+        assert_eq!(p.pick(), Some(Choice::ChosenPage));
+        assert_eq!(p.chosen_rows(), [ChosenRow::Forget]);
+        p.step(1);
+        assert_eq!(p.chosen_page(), Some(ChosenRow::Forget));
+        assert_eq!(p.pick(), Some(Choice::Forget));
     }
 
     #[test]
     fn select_on_the_chosen_opens_its_page_to_try_again_or_forget() {
-        let mut p = Picker::open(Some((9, Name::default())));
+        let mut p = Picker::open(Some((9, Name::default())), true);
         p.heard(1, -40, None, true);
         assert_eq!(p.chosen_page(), None);
         // A stray Select only opens the page; another only tries it again.
@@ -378,7 +401,7 @@ mod tests {
 
     #[test]
     fn the_cursor_stays_on_its_sensor_when_a_nearer_one_is_heard() {
-        let mut p = Picker::open(None);
+        let mut p = Picker::open(None, false);
         p.heard(1, -60, None, true);
         assert_eq!(p.pick(), Some(Choice::Sensor(1)));
         // Unmoved, the cursor is on the first row, whichever that is.
@@ -398,12 +421,12 @@ mod tests {
 
     #[test]
     fn select_on_an_empty_list_waits_for_the_scan_then_looks_again() {
-        let mut p = Picker::<u8>::open(None);
+        let mut p = Picker::<u8>::open(None, false);
         p.step(1);
         assert_eq!(p.pick(), None);
         p.ended(false);
         assert_eq!((p.scan, p.pick()), (Scan::Done, Some(Choice::LookAgain)));
-        let mut r = Picker::<u8>::open(None);
+        let mut r = Picker::<u8>::open(None, false);
         r.ended(true);
         assert_eq!((r.scan, r.pick()), (Scan::Refused, Some(Choice::LookAgain)));
         // Ending twice keeps the first ending.
@@ -413,7 +436,7 @@ mod tests {
 
     #[test]
     fn with_the_radio_gone_select_only_looks_again() {
-        let mut p = Picker::open(Some((9, Name::of(b"mine"))));
+        let mut p = Picker::open(Some((9, Name::of(b"mine"))), true);
         p.heard(1, -50, None, true);
         p.ended(false);
         // The chosen sensor's page open when the radio goes: neither row reaches it.
@@ -431,7 +454,7 @@ mod tests {
 
     #[test]
     fn nothing_is_heard_once_the_scan_is_over() {
-        let mut p = Picker::open(None);
+        let mut p = Picker::open(None, false);
         p.ended(false);
         p.heard(1, -50, None, true);
         assert_eq!(addresses(&p), []);
@@ -439,7 +462,7 @@ mod tests {
 
     #[test]
     fn a_full_pool_makes_room_for_the_wanted_never_for_the_cursor() {
-        let mut p = Picker::open(None);
+        let mut p = Picker::open(None, false);
         let full = u8::try_from(POOL).unwrap();
         for a in 0..full {
             p.heard(a, -50 - i8::try_from(a).unwrap(), None, a < 2);
