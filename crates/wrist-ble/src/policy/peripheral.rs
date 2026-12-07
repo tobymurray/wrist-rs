@@ -215,12 +215,7 @@ impl Peripheral {
                 }
             }
             (Stage::Live { link, .. }, Event::LinkDown(id, _)) if id == link => self.lost(now),
-            (Stage::Dropping { link, then }, Event::LinkDown(id, _)) if id == link => match then {
-                Then::Off => self.stage = Stage::Off,
-                Then::Reconnect => self.seek(now, 0),
-                Then::Rediscover => self.stage = Stage::Waiting { until: now + REDISCOVER_AFTER },
-                Then::Stop(r) => self.stage = Stage::Stopped(r),
-            },
+            (Stage::Dropping { link, then }, Event::LinkDown(id, _)) if id == link => self.dropped(ctx, now, then),
             (Stage::Linked { link, phase: Phase::Securing, quick, linked_before }, Event::Secured(ok)) => {
                 if ok {
                     self.stage = Stage::Linked { link, phase: Phase::Discovering, quick, linked_before };
@@ -385,6 +380,18 @@ impl Peripheral {
 
     fn drop_link(&mut self, link: ConnHandle, then: Then) {
         self.stage = Stage::Dropping { link, then };
+    }
+
+    fn dropped(&mut self, ctx: &Ctx<'_>, now: Instant, then: Then) {
+        match then {
+            Then::Off => self.stage = Stage::Off,
+            Then::Reconnect => self.seek(now, 0),
+            Then::Rediscover => self.stage = Stage::Waiting { until: now + REDISCOVER_AFTER },
+            Then::Stop(r) => self.stage = Stage::Stopped(r),
+        }
+        // The give-up does not run during a drop: one that ends past it gives up here, before
+        // the peripheral is sought again.
+        self.tick(ctx, now);
     }
 
     fn trouble(&mut self, now: Instant) {

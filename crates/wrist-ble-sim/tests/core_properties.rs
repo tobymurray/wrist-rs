@@ -115,6 +115,48 @@ fn event(step: Step, p: &Peripheral, readings: bool) -> Option<Event> {
     })
 }
 
+/// Drives a peripheral that links but never delivers a reading through `trace`.
+fn never_delivers(trace: &[Step]) -> Result<(), TestCaseError> {
+    let c = ctx(&HR);
+    let mut p = Peripheral::default().step(&c, t(0), Event::Want);
+    let mut now = t(0);
+    let limit = t(0) + GIVE_UP + Millis::secs(26);
+    for &step in trace {
+        if matches!(p.stage, Stage::Stopped(_)) {
+            break;
+        }
+        let to = now + step.gap;
+        p = advance(p, &c, now, to)?;
+        now = to;
+        match event(step, &p, false) {
+            Some(Event::Busy(_) | Event::Unwant | Event::Retry | Event::Want) | None => {}
+            Some(e) => p = p.step(&c, now, e),
+        }
+        // A drop ends when the chip says so, which the trace may put off: past the limit the
+        // peripheral is stopped or waiting on a drop, never seeking or holding a link.
+        let reached = matches!(p.stage, Stage::Stopped(_) | Stage::Dropping { .. });
+        prop_assert!(reached || now <= limit, "{p:?} at {now:?}");
+    }
+    Ok(())
+}
+
+/// A link set up and failed just before the give-up, whose drop the chip ends only after a
+/// step of its own: the drop ends past the give-up.
+#[test]
+fn a_drop_that_ends_past_the_give_up_is_not_sought_again() {
+    let step = |gap: u32, roll: u8, pick: u8| Step { gap: Millis(gap), roll, pick };
+    let mut trace = vec![step(24_000, 99, 0); 12];
+    trace.extend([
+        step(10_000, 99, 0),
+        step(500, 20, 0),
+        step(1_000, 11, 0),
+        step(24_999, 0, 0),
+        step(2_000, 50, 0),
+        step(1_000, 50, 0),
+    ]);
+    never_delivers(&trace).unwrap();
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, failure_persistence: None, ..ProptestConfig::default() })]
 
@@ -137,24 +179,7 @@ proptest! {
 
     #[test]
     fn a_peripheral_that_never_delivers_stops_in_bounded_time(trace in steps(2_000)) {
-        let c = ctx(&HR);
-        let mut p = Peripheral::default().step(&c, t(0), Event::Want);
-        let mut now = t(0);
-        let limit = t(0) + GIVE_UP + Millis::secs(26);
-        for step in trace {
-            if matches!(p.stage, Stage::Stopped(_)) {
-                break;
-            }
-            let to = now + step.gap;
-            p = advance(p, &c, now, to)?;
-            now = to;
-            match event(step, &p, false) {
-                Some(Event::Busy(_) | Event::Unwant | Event::Retry | Event::Want) | None => {}
-                Some(e) => p = p.step(&c, now, e),
-            }
-            let reached = matches!(p.stage, Stage::Stopped(_) | Stage::Dropping { then: Then::Stop(_), .. });
-            prop_assert!(reached || now <= limit, "{p:?} at {now:?}");
-        }
+        never_delivers(&trace)?;
     }
 
     #[test]
