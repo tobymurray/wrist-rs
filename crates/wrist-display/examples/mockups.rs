@@ -15,7 +15,7 @@ use wrist_ble::policy::profile::Kind;
 use wrist_ble::policy::status::{PeerState, PeerStatus, PhoneStatus, RadioStatus, Status as Core, Unreachable};
 use wrist_ble::{Instant, Millis};
 use wrist_display::glass::pages::{
-    compose, compose_bluetooth, compose_sensor, render, Bluetooth, Clock, Date, Prompt, Radio, Status, EN_GB, FACES,
+    compose, compose_bluetooth, compose_sensor, render, Bluetooth, Clock, Date, Prompt, Status, EN_GB, FACES,
 };
 use wrist_display::glass::peers::{Row, Sensor};
 use wrist_display::glass::text::Glass;
@@ -27,18 +27,19 @@ const LABEL: u32 = 20;
 const COLUMNS: u32 = 4;
 const GROUND: [u8; 3] = [40, 40, 40];
 
-/// Each phone state: its name, the core's status and the radio's word for the page.
-fn phones() -> Vec<(&'static str, PhoneStatus, Radio)> {
+/// Each phone state: its name and the core's status.
+fn phones() -> Vec<(&'static str, PhoneStatus)> {
     let s = Millis::secs;
     vec![
-        ("off", PhoneStatus::Off, Radio::Off),
-        ("discoverable", PhoneStatus::Discoverable { interval_ms: Some(995) }, Radio::Discoverable),
-        ("securing", PhoneStatus::Securing, Radio::Connected),
-        ("pairing", PhoneStatus::Pairing { value: 42_517, left: s(30) }, Radio::Connected),
-        ("unsecured", PhoneStatus::Unsecured { since: s(12) }, Radio::Connected),
-        ("connected", PhoneStatus::Connected, Radio::Secure),
-        ("fault", PhoneStatus::Fault { cause: FaultCause::KeptResetting, retry_at: Instant(0) }, Radio::Failed),
-        ("unreachable", PhoneStatus::Unreachable { reason: Unreachable::Busy(Conflict::Scan), since: s(4) }, Radio::On),
+        ("off", PhoneStatus::Off),
+        ("discoverable", PhoneStatus::Discoverable { interval_ms: Some(995) }),
+        ("securing", PhoneStatus::Securing),
+        ("pairing", PhoneStatus::Pairing { value: 42_517, left: s(30) }),
+        ("unsecured", PhoneStatus::Unsecured { since: s(12) }),
+        ("connected", PhoneStatus::Connected),
+        ("fault", PhoneStatus::Fault { cause: FaultCause::KeptResetting, retry_at: Instant(0) }),
+        ("starting", PhoneStatus::Unreachable { reason: Unreachable::Starting, since: s(1) }),
+        ("unreachable", PhoneStatus::Unreachable { reason: Unreachable::Busy(Conflict::Scan), since: s(4) }),
     ]
 }
 
@@ -106,11 +107,11 @@ fn main() {
         println!("{}", path.display());
         cells.push((name, rgba));
     };
-    for (name, phone, radio) in phones() {
+    for (name, phone) in phones() {
         save(format!("face-{name}"), &face(&core(phone, None)));
         let prompt = matches!(phone, PhoneStatus::Pairing { .. }).then_some(Prompt::Compare(42_517));
-        let retry = (radio == Radio::Failed).then_some(Clock { h: 14, m: 5, s: 0 });
-        let bt = Bluetooth { radio, prompt, bonded: Some(3), old_key: false, retry, phone };
+        let retry = matches!(phone, PhoneStatus::Fault { .. }).then_some(Clock { h: 14, m: 5, s: 0 });
+        let bt = Bluetooth { phone, prompt, bonded: Some(3), old_key: false, retry };
         save(format!("bluetooth-{name}"), &checked(compose_bluetooth(&bt, &EN_GB, FACES)));
     }
     let live = PeerState::Live { value: 72, age: Millis(500), current: true };

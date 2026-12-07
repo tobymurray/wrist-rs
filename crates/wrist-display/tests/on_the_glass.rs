@@ -4,7 +4,7 @@ use inscribed_disc::audit::off_glass;
 use inscribed_disc::{Abgr2222, Clip, Surface};
 use wrist_display::glass::pages::{
     compose, compose_about, compose_battery, compose_bluetooth, compose_picker, compose_sensor, render, About, Battery, Bluetooth, Clock, Date, Faces, Label, Picker,
-    PickerRow, PickerScan, Prompt, Radio, Short, Status,
+    PickerRow, PickerScan, Prompt, Short, Status,
     ATKINSON, EN_GB,
     POPPINS,
 };
@@ -141,52 +141,32 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
     for (name, p) in pickers {
         all.push((format!("picker-{name}"), compose_picker(&p, &EN_GB, faces)));
     }
-    let radios = [Radio::Off, Radio::Starting, Radio::On, Radio::Discoverable, Radio::Connected, Radio::Secure, Radio::Failed];
-    for radio in radios {
+    for phone in phones() {
         for (name, prompt) in [("idle", None), ("compare", Some(Prompt::Compare(888_888))), ("passkey", Some(Prompt::Passkey(0)))] {
             for old_key in [false, true] {
-                let retry = (radio == Radio::Failed).then_some(wrist_display::l10n::Clock { h: 23, m: 59, s: 0 });
-                let bt = Bluetooth { radio, prompt, bonded: Some(u8::MAX), old_key, retry, phone: phone_for(radio) };
+                let retry = Some(wrist_display::l10n::Clock { h: 23, m: 59, s: 0 });
+                let bt = Bluetooth { phone, prompt, bonded: Some(u8::MAX), old_key, retry };
                 let old = if old_key { "-old-key" } else { "" };
-                all.push((format!("bluetooth-{radio:?}-{name}{old}"), compose_bluetooth(&bt, &EN_GB, faces)));
-            }
-        }
-    }
-    // The page's radio and the core's phone are read apart, so any rune can stand beside any word.
-    for radio in radios {
-        for phone in phones() {
-            for (name, prompt) in [("idle", None), ("compare", Some(Prompt::Compare(888_888)))] {
-                let bt = Bluetooth { radio, prompt, bonded: Some(u8::MAX), old_key: false, retry: None, phone };
-                all.push((format!("bluetooth-{radio:?}-{phone:?}-{name}"), compose_bluetooth(&bt, &EN_GB, faces)));
+                all.push((format!("bluetooth-{phone:?}-{name}{old}"), compose_bluetooth(&bt, &EN_GB, faces)));
             }
         }
     }
     all
 }
 
-/// One phone status for each look of its rune, and none.
-fn phones() -> [PhoneStatus; 6] {
+/// One phone status for each word the Bluetooth page has for it, and so each look of its rune.
+fn phones() -> [PhoneStatus; 9] {
     [
         PhoneStatus::Off,
+        PhoneStatus::Unreachable { reason: Unreachable::Starting, since: Millis(0) },
+        PhoneStatus::Unreachable { reason: Unreachable::Busy(Conflict::Scan), since: Millis(0) },
         PhoneStatus::Discoverable { interval_ms: None },
         PhoneStatus::Securing,
+        PhoneStatus::Unsecured { since: Millis(9_000) },
+        PhoneStatus::Pairing { value: 1, left: Millis(9_000) },
         PhoneStatus::Connected,
         PhoneStatus::Fault { cause: FaultCause::StartFailed, retry_at: wrist_ble::Instant(0) },
-        PhoneStatus::Unreachable { reason: Unreachable::Busy(Conflict::Scan), since: Millis(0) },
     ]
-}
-
-/// The phone's status the core has beside each state of the radio the page names.
-fn phone_for(radio: Radio) -> PhoneStatus {
-    match radio {
-        Radio::Off => PhoneStatus::Off,
-        Radio::Starting => PhoneStatus::Unreachable { reason: Unreachable::Starting, since: Millis(0) },
-        Radio::On => PhoneStatus::Unreachable { reason: Unreachable::Hidden, since: Millis(0) },
-        Radio::Discoverable => PhoneStatus::Discoverable { interval_ms: Some(995) },
-        Radio::Connected => PhoneStatus::Securing,
-        Radio::Secure => PhoneStatus::Connected,
-        Radio::Failed => PhoneStatus::Fault { cause: FaultCause::StartFailed, retry_at: wrist_ble::Instant(0) },
-    }
 }
 
 /// Every kind of peripheral status, at its widest.
@@ -446,7 +426,7 @@ fn previews() {
 #[test]
 fn the_bluetooth_page_shows_six_digits_with_leading_zeros() {
     for prompt in [Prompt::Compare(42), Prompt::Passkey(42)] {
-        let (glass, _) = compose_bluetooth(&Bluetooth { radio: Radio::Connected, prompt: Some(prompt), bonded: Some(1), old_key: false, retry: None, phone: phone_for(Radio::Connected) }, &EN_GB, &ATKINSON);
+        let (glass, _) = compose_bluetooth(&Bluetooth { phone: PhoneStatus::Securing, prompt: Some(prompt), bonded: Some(1), old_key: false, retry: None }, &EN_GB, &ATKINSON);
         assert!(texts(&glass).contains(&"000042"), "{:?}", texts(&glass));
     }
 }
@@ -454,27 +434,37 @@ fn the_bluetooth_page_shows_six_digits_with_leading_zeros() {
 #[test]
 fn the_bluetooth_page_stands_its_switch_where_the_radio_is() {
     use wrist_display::glass::switch::Switch;
-    for (radio, switch) in [
-        (Radio::Off, Switch::Off),
-        (Radio::Failed, Switch::On),
-        (Radio::Starting, Switch::Moving),
-        (Radio::On, Switch::On),
-        (Radio::Discoverable, Switch::On),
-        (Radio::Connected, Switch::On),
-        (Radio::Secure, Switch::On),
-    ] {
-        let (glass, _) = compose_bluetooth(&Bluetooth { radio, prompt: None, bonded: Some(2), old_key: false, retry: None, phone: phone_for(radio) }, &EN_GB, &ATKINSON);
-        assert_eq!(glass.switch(), Some(switch), "{radio:?}");
+    let bt = |phone| Bluetooth { phone, prompt: None, bonded: Some(2), old_key: false, retry: None };
+    for phone in phones() {
+        let switch = match phone {
+            PhoneStatus::Off => Switch::Off,
+            PhoneStatus::Unreachable { reason: Unreachable::Starting, .. } => Switch::Moving,
+            _ => Switch::On,
+        };
+        let (glass, _) = compose_bluetooth(&bt(phone), &EN_GB, &ATKINSON);
+        assert_eq!(glass.switch(), Some(switch), "{phone:?}");
         assert!(texts(&glass).contains(&"2 bonded"));
     }
-    let (glass, _) = compose_bluetooth(&Bluetooth { radio: Radio::Secure, prompt: Some(Prompt::Compare(1)), bonded: Some(2), old_key: false, retry: None, phone: phone_for(Radio::Secure) }, &EN_GB, &ATKINSON);
+    let (glass, _) = compose_bluetooth(&Bluetooth { prompt: Some(Prompt::Compare(1)), ..bt(PhoneStatus::Pairing { value: 1, left: Millis(0) }) }, &EN_GB, &ATKINSON);
     assert_eq!(glass.switch(), None);
     assert_eq!(texts(&glass)[3..], ["select: it matches", "back: no match"]);
-    let (glass, _) = compose_bluetooth(&Bluetooth { radio: Radio::Off, prompt: None, bonded: None, old_key: false, retry: None, phone: phone_for(Radio::Off) }, &EN_GB, &ATKINSON);
+    let (glass, _) = compose_bluetooth(&Bluetooth { bonded: None, ..bt(PhoneStatus::Off) }, &EN_GB, &ATKINSON);
     assert!(!texts(&glass).iter().any(|t| t.contains("bonded")), "{:?}", texts(&glass));
-    let (glass, _) = compose_bluetooth(&Bluetooth { radio: Radio::Discoverable, prompt: None, bonded: Some(2), old_key: true, retry: None, phone: phone_for(Radio::Discoverable) }, &EN_GB, &ATKINSON);
+    let (glass, _) = compose_bluetooth(&Bluetooth { old_key: true, ..bt(PhoneStatus::Discoverable { interval_ms: None }) }, &EN_GB, &ATKINSON);
     let rune = wrist_display::glass::symbols::symbol(Shape::Rune, Mark::Hollow);
     assert_eq!(texts(&glass)[1..], [format!("{rune} discoverable").as_str(), "forget & pair"]);
+}
+
+/// The page's word for each phone status, beside its rune; none with the radio off.
+#[test]
+fn the_bluetooth_page_names_the_phones_link() {
+    use wrist_display::glass::peers::phone_link;
+    let words = ["off", "starting", "on", "discoverable", "connecting", "connecting", "pairing", "secure link", "failed"];
+    for (phone, word) in phones().into_iter().zip(words) {
+        let (glass, _) = compose_bluetooth(&Bluetooth { phone, prompt: None, bonded: None, old_key: false, retry: None }, &EN_GB, &ATKINSON);
+        let want = phone_link(phone).map_or(word.to_owned(), |l| format!("{} {word}", l.symbol.char()));
+        assert_eq!(texts(&glass)[1], want, "{phone:?}");
+    }
 }
 
 #[test]
@@ -510,7 +500,8 @@ fn the_backdrop_painted_box_by_box_is_the_backdrop() {
 #[test]
 fn the_bluetooth_page_says_when_a_held_radio_is_tried_again() {
     let at = wrist_display::l10n::Clock { h: 14, m: 5, s: 0 };
-    let bt = Bluetooth { radio: Radio::Failed, prompt: None, bonded: Some(2), old_key: false, retry: Some(at), phone: phone_for(Radio::Failed) };
+    let held = PhoneStatus::Fault { cause: FaultCause::StartFailed, retry_at: wrist_ble::Instant(0) };
+    let bt = Bluetooth { phone: held, prompt: None, bonded: Some(2), old_key: false, retry: Some(at) };
     let (glass, _) = compose_bluetooth(&bt, &EN_GB, &ATKINSON);
     let shown = texts(&glass);
     assert!(shown.iter().any(|t| t.ends_with(" failed")), "{shown:?}");
@@ -518,7 +509,7 @@ fn the_bluetooth_page_says_when_a_held_radio_is_tried_again() {
     assert!(!shown.contains(&"2 bonded"), "{shown:?}");
     let (glass, _) = compose_bluetooth(&Bluetooth { retry: None, ..bt }, &EN_GB, &ATKINSON);
     assert!(texts(&glass).contains(&"2 bonded"));
-    let (glass, _) = compose_bluetooth(&Bluetooth { radio: Radio::On, ..bt }, &EN_GB, &ATKINSON);
+    let (glass, _) = compose_bluetooth(&Bluetooth { phone: PhoneStatus::Discoverable { interval_ms: None }, ..bt }, &EN_GB, &ATKINSON);
     assert!(texts(&glass).contains(&"2 bonded"), "only a held radio has a retry");
 }
 
@@ -539,12 +530,11 @@ fn the_bluetooth_page_explains_the_faces_rune() {
             if on_face {
                 assert_eq!(first(&face, 0), shown, "{phone:?}");
             }
-            let bt = Bluetooth { radio: Radio::Discoverable, prompt: None, bonded: Some(2), old_key: false, retry: None, phone };
+            let bt = Bluetooth { phone, prompt: None, bonded: Some(2), old_key: false, retry: None };
             let (page, _) = compose_bluetooth(&bt, &EN_GB, faces);
-            let state = texts(&page).iter().position(|t| t.ends_with("discoverable")).unwrap();
-            assert_eq!(first(&page, state).filter(|g| g.0 != 'd'), shown, "{phone:?}");
+            assert_eq!(first(&page, 1).filter(|_| shown.is_some()), shown, "{phone:?}");
             let (paired, _) = compose_bluetooth(&Bluetooth { prompt: Some(Prompt::Compare(1)), ..bt }, &EN_GB, faces);
-            assert_eq!(first(&paired, 1).filter(|g| g.0 != 'd'), shown, "{phone:?} while pairing");
+            assert_eq!(first(&paired, 1).filter(|_| shown.is_some()), shown, "{phone:?} while pairing");
         }
     }
 }

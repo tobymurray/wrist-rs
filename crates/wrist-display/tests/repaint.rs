@@ -2,7 +2,7 @@
 
 use wrist_display::glass::pages::{
     compose, compose_about, compose_battery, compose_bluetooth, render, repaint, About, Battery, Bluetooth, Clock, Date, Faces,
-    Prompt, Radio, Status, ATKINSON, BUILT_IN, EN_GB, POPPINS,
+    Prompt, Status, ATKINSON, BUILT_IN, EN_GB, POPPINS,
 };
 use wrist_display::glass::scene::Scene;
 use wrist_display::glass::stress::{compose_stress, Stress};
@@ -150,15 +150,27 @@ fn strips_cover_what_is_marked_and_nothing_else() {
 
 #[test]
 fn the_bluetooth_page_through_every_state_and_back() {
-    let radios = [Radio::Off, Radio::Starting, Radio::On, Radio::Discoverable, Radio::Connected, Radio::Secure, Radio::Failed];
+    use wrist_ble::policy::chip::FaultCause;
+    use wrist_ble::policy::status::{PhoneStatus, Unreachable};
+    use wrist_ble::Millis;
+    let phones = [
+        PhoneStatus::Off,
+        PhoneStatus::Unreachable { reason: Unreachable::Starting, since: Millis(0) },
+        PhoneStatus::Unreachable { reason: Unreachable::Hidden, since: Millis(0) },
+        PhoneStatus::Discoverable { interval_ms: None },
+        PhoneStatus::Securing,
+        PhoneStatus::Pairing { value: 1, left: Millis(0) },
+        PhoneStatus::Connected,
+        PhoneStatus::Fault { cause: FaultCause::StartFailed, retry_at: wrist_ble::Instant(0) },
+    ];
     for faces in FAMILIES {
-        let bt = |radio, prompt, bonded| compose_bluetooth(&Bluetooth { radio, prompt, bonded: Some(bonded), old_key: false, retry: None, phone: wrist_ble::policy::status::PhoneStatus::Connected }, &EN_GB, faces).0;
-        let mut frames: Vec<_> = radios.iter().map(|&r| bt(r, None, 2)).collect();
-        frames.extend(radios.iter().rev().map(|&r| bt(r, None, 3)));
-        frames.push(bt(Radio::Connected, Some(Prompt::Compare(42_517)), 3));
-        frames.push(bt(Radio::Secure, None, 4));
-        frames.push(bt(Radio::Connected, Some(Prompt::Passkey(913_004)), 4));
-        frames.push(bt(Radio::Off, None, 4));
+        let bt = |phone, prompt, bonded| compose_bluetooth(&Bluetooth { phone, prompt, bonded: Some(bonded), old_key: false, retry: None }, &EN_GB, faces).0;
+        let mut frames: Vec<_> = phones.iter().map(|&p| bt(p, None, 2)).collect();
+        frames.extend(phones.iter().rev().map(|&p| bt(p, None, 3)));
+        frames.push(bt(PhoneStatus::Pairing { value: 1, left: Millis(0) }, Some(Prompt::Compare(42_517)), 3));
+        frames.push(bt(PhoneStatus::Connected, None, 4));
+        frames.push(bt(PhoneStatus::Pairing { value: 1, left: Millis(0) }, Some(Prompt::Passkey(913_004)), 4));
+        frames.push(bt(PhoneStatus::Off, None, 4));
         frames.push(face(faces, 9, 41, 27, Some(87)));
         walk(faces.name, &frames);
     }

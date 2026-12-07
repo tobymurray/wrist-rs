@@ -10,7 +10,7 @@ use inscribed_disc::{Abgr2222, Surface};
 
 use crate::l10n::Msg;
 
-use wrist_ble::policy::status::PhoneStatus;
+use wrist_ble::policy::status::{PhoneStatus, Unreachable};
 
 use crate::glass::peers::{phone_link, Reading, Row, Sensor};
 use crate::glass::symbols::{symbol, Mark, Shape, Symbol};
@@ -125,7 +125,7 @@ impl Builder {
     }
 }
 
-const FACE_ROW: i32 = 56;
+const FACE_ROW: i32 = 57;
 const FACE_DATE: i32 = 84;
 const FACE_TIME: i32 = 143;
 const FACE_BATT: i32 = 175;
@@ -239,7 +239,9 @@ pub fn compose_about(a: &About<'_>, locale: &Locale, faces: &Faces) -> (Glass, S
 /// What the Bluetooth page shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bluetooth {
-    pub radio: Radio,
+    /// The phone's link, the radio's state folded in: the page's switch, its state's word and
+    /// the rune beside it all come from it, so they never disagree.
+    pub phone: PhoneStatus,
     pub prompt: Option<Prompt>,
     /// The centrals the chip keeps keys for, if read.
     pub bonded: Option<u8>,
@@ -247,22 +249,6 @@ pub struct Bluetooth {
     pub old_key: bool,
     /// The radio held after a fault: when it is tried again by itself, if the clock is set.
     pub retry: Option<Clock>,
-    /// The core's view of the phone, for its rune beside the radio's state.
-    pub phone: PhoneStatus,
-}
-
-/// The radio, as the Bluetooth page names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Radio {
-    Off,
-    Starting,
-    /// Up, and not advertising.
-    On,
-    Discoverable,
-    Connected,
-    /// Connected, and the link encrypted.
-    Secure,
-    Failed,
 }
 
 /// Six digits the wearer is asked about while pairing.
@@ -281,22 +267,30 @@ const BT_DIGITS: i32 = 150;
 const BT_HINT: i32 = 176;
 const BT_HINT_2: i32 = 198;
 
-/// A switch for the radio, its state under it beside the phone's rune as the face shows it (or
-/// would, at rest) and the centrals bonded; while pairing, the six digits and what to do with them
-/// instead.
+/// The word for the phone's link on the Bluetooth page, beside its rune.
+#[must_use]
+pub const fn phone_word(phone: PhoneStatus) -> Msg {
+    match phone {
+        PhoneStatus::Off => Msg::BluetoothOff,
+        PhoneStatus::Unreachable { reason: Unreachable::Starting, .. } => Msg::BluetoothStarting,
+        PhoneStatus::Unreachable { .. } => Msg::BluetoothOn,
+        PhoneStatus::Discoverable { .. } => Msg::BluetoothDiscoverable,
+        PhoneStatus::Securing | PhoneStatus::Unsecured { .. } => Msg::BluetoothConnecting,
+        PhoneStatus::Pairing { .. } => Msg::BluetoothPairing,
+        PhoneStatus::Connected => Msg::BluetoothSecure,
+        PhoneStatus::Fault { .. } => Msg::BluetoothFailed,
+    }
+}
+
+/// A switch for the radio, the phone's link under it in a word beside its rune as the face shows
+/// it (or would, at rest) and the centrals bonded; while pairing, the six digits and what to do
+/// with them instead.
 #[must_use]
 pub fn compose_bluetooth(bt: &Bluetooth, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
     let rune = phone_link(bt.phone).map(|l| l.symbol);
-    let state = match bt.radio {
-        Radio::Off => Msg::BluetoothOff,
-        Radio::Starting => Msg::BluetoothStarting,
-        Radio::On => Msg::BluetoothOn,
-        Radio::Discoverable => Msg::BluetoothDiscoverable,
-        Radio::Connected => Msg::BluetoothConnected,
-        Radio::Secure => Msg::BluetoothSecure,
-        Radio::Failed => Msg::BluetoothFailed,
-    };
+    let state = phone_word(bt.phone);
+    let held = matches!(bt.phone, PhoneStatus::Fault { .. });
     match bt.prompt {
         Some(Prompt::Compare(value) | Prompt::Passkey(value)) => {
             b.at(faces.words, TITLE, |l| locale.message(l, Msg::BluetoothTitle));
@@ -314,15 +308,15 @@ pub fn compose_bluetooth(bt: &Bluetooth, locale: &Locale, faces: &Faces) -> (Gla
             }
         }
         None => {
-            b.glass.set_switch(match bt.radio {
-                Radio::Off => Switch::Off,
-                Radio::Starting => Switch::Moving,
+            b.glass.set_switch(match bt.phone {
+                PhoneStatus::Off => Switch::Off,
+                PhoneStatus::Unreachable { reason: Unreachable::Starting, .. } => Switch::Moving,
                 // Held after a fault, the radio is still wanted: Select turns it off.
-                Radio::On | Radio::Discoverable | Radio::Connected | Radio::Secure | Radio::Failed => Switch::On,
+                _ => Switch::On,
             });
             b.at(faces.words, BT_TITLE, |l| locale.message(l, Msg::BluetoothTitle));
             b.at(faces.words, crate::glass::switch::BELOW, |l| beside(l, rune, |l| locale.message(l, state)));
-            if let Some(at) = bt.retry.filter(|_| bt.radio == Radio::Failed) {
+            if let Some(at) = bt.retry.filter(|_| held) {
                 b.at(faces.id, BT_BONDED, |l| {
                     locale.message(l, Msg::BluetoothRetry)?;
                     l.push_verbatim(" ")?;

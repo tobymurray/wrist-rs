@@ -928,7 +928,7 @@ class Gate:
         self.check(19, '[ble] off (chip in reset)' in self.cmd('ble', 2), 'the radio is off, as it was left')
         self.do(19, 'from the face, press Down to the Bluetooth page, then Select')
         # A bonded computer nearby, such as this one, may connect at once.
-        self.ask(19, 'the page reads discoverable, or connected or secure link if a bonded computer connected?')
+        self.ask(19, 'the page reads discoverable, or connecting or secure link if a bonded computer connected?')
         self.check(19, '[ble] advertising as UNA' in self.ble_state('advertising as UNA'), 'advertising as UNA')
         self.cmd('reset', 2)
         self.booted()

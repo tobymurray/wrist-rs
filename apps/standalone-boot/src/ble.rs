@@ -696,24 +696,37 @@ fn retry_clock() -> Option<wrist_display::l10n::Clock> {
 
 /// What the Bluetooth page shows.
 pub fn page() -> wrist_display::glass::pages::Bluetooth {
-    use wrist_display::glass::pages::{Bluetooth, Prompt as Digits, Radio as Shown};
-    let radio = match Radio::from_u8(STATE.load(Ordering::Relaxed)) {
-        Radio::Off => Shown::Off,
-        Radio::Starting => Shown::Starting,
-        Radio::Idle => Shown::On,
-        Radio::Advertising => Shown::Discoverable,
-        Radio::Connected if ENCRYPTED.load(Ordering::Relaxed) => Shown::Secure,
-        Radio::Connected => Shown::Connected,
-        Radio::Failed => Shown::Failed,
-    };
+    use wrist_display::glass::pages::{Bluetooth, Prompt as Digits};
+    let phone = page_phone();
     let prompt = waiting().map(|(pairing, value)| match pairing {
         Pairing::Passkey => Digits::Passkey(value),
         Pairing::Compare => Digits::Compare(value),
     });
     let old_key = OLD_KEY.lock(Cell::get).central().is_some();
-    let retry = (radio == Shown::Failed).then(retry_clock).flatten();
+    let retry = matches!(phone, PhoneStatus::Fault { .. }).then(retry_clock).flatten();
     let bonded = BONDED_READ.load(Ordering::Relaxed).then(|| BONDED.load(Ordering::Relaxed));
-    Bluetooth { radio, prompt, bonded, old_key, retry, phone: PHONE.lock(Cell::get) }
+    Bluetooth { phone, prompt, bonded, old_key, retry }
+}
+
+/// The phone's link as the Bluetooth page shows it, its switch, word and rune alike: the core's
+/// status, with the radio's own state folded in where the core has none to give. Off, starting
+/// and held after a fault are the driver's to say: the core is not running then, or not yet.
+fn page_phone() -> PhoneStatus {
+    use wrist_ble::policy::status::Unreachable;
+    let core = PHONE.lock(Cell::get);
+    match Radio::from_u8(STATE.load(Ordering::Relaxed)) {
+        Radio::Off => PhoneStatus::Off,
+        Radio::Failed => match core {
+            PhoneStatus::Fault { .. } => core,
+            _ => PhoneStatus::Fault { cause: wrist_ble::policy::chip::FaultCause::StartFailed, retry_at: wrist_ble::Instant(0) },
+        },
+        Radio::Starting => PhoneStatus::Unreachable { reason: Unreachable::Starting, since: wrist_ble::Millis(0) },
+        // Up, before the core's first status.
+        Radio::Idle | Radio::Advertising | Radio::Connected if core == PhoneStatus::Off => {
+            PhoneStatus::Unreachable { reason: Unreachable::Starting, since: wrist_ble::Millis(0) }
+        }
+        Radio::Idle | Radio::Advertising | Radio::Connected => core,
+    }
 }
 
 /// A central refused for a key the watch has lost.
@@ -2492,6 +2505,10 @@ impl Link<'_> {
 }
 
 fn set_state(state: u8) {
+    if state == STATE_OFF {
+        // The core stopped with the radio: its last word on the phone goes with it.
+        PHONE.lock(|p| p.set(PhoneStatus::Off));
+    }
     let was = STATE.swap(state, Ordering::Relaxed);
     if was != state {
         redraw();

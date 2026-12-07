@@ -43,14 +43,15 @@ about-product = { -product }
 
 # The page's title, in capitals like the other pages'.
 bluetooth-title = BLUETOOTH
-# The radio: held off, starting, up but not advertising, advertising, a phone connected, that
-# link encrypted, and the chip failed to start. Drawn after Bluetooth's symbol, which takes about
-# three letters' room: keep them short.
+# The phone's link: the radio held off, starting, up but not findable, findable, a phone linked
+# but not yet secure, pairing with it, the link encrypted, and the radio held after a fault.
+# Drawn after Bluetooth's symbol, which takes about three letters' room: keep them short.
 bluetooth-off = off
 bluetooth-starting = starting
 bluetooth-on = on
 bluetooth-discoverable = discoverable
-bluetooth-connected = connected
+bluetooth-connecting = connecting
+bluetooth-pairing = pairing
 bluetooth-secure = secure link
 bluetooth-failed = failed
 # How many phones and computers the watch keeps pairing keys for.

@@ -3,7 +3,7 @@
 use crate::l10n::{DatePiece, Locale, Piece, Plural, TimePiece};
 
 /// How many messages there are.
-pub const MESSAGES: usize = 65;
+pub const MESSAGES: usize = 66;
 
 /// Every message, in `l10n/en.ftl`'s order, with its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +52,7 @@ pub enum Msg {
     // The page's title, in capitals like the other pages'.
     /// `BLUETOOTH`
     BluetoothTitle,
-    // The radio: held off, starting, up but not advertising, advertising, a phone connected, that link encrypted, and the chip failed to start. Drawn after Bluetooth's symbol, which takes about three letters' room: keep them short.
+    // The phone's link: the radio held off, starting, up but not findable, findable, a phone linked but not yet secure, pairing with it, the link encrypted, and the radio held after a fault. Drawn after Bluetooth's symbol, which takes about three letters' room: keep them short.
     /// `off`
     BluetoothOff,
     /// `starting`
@@ -61,8 +61,10 @@ pub enum Msg {
     BluetoothOn,
     /// `discoverable`
     BluetoothDiscoverable,
-    /// `connected`
-    BluetoothConnected,
+    /// `connecting`
+    BluetoothConnecting,
+    /// `pairing`
+    BluetoothPairing,
     /// `secure link`
     BluetoothSecure,
     /// `failed`
@@ -210,51 +212,52 @@ impl Msg {
             Self::BluetoothStarting => (17, [0]),
             Self::BluetoothOn => (18, [0]),
             Self::BluetoothDiscoverable => (19, [0]),
-            Self::BluetoothConnected => (20, [0]),
-            Self::BluetoothSecure => (21, [0]),
-            Self::BluetoothFailed => (22, [0]),
-            Self::BluetoothBonded { n: a0 } => (23, [a0]),
-            Self::BluetoothSelectMatches => (24, [0]),
-            Self::BluetoothBackNoMatch => (25, [0]),
-            Self::BluetoothTypePasskey => (26, [0]),
-            Self::BluetoothOldKey => (27, [0]),
-            Self::BluetoothSeePage => (28, [0]),
-            Self::BluetoothRetry => (29, [0]),
-            Self::FaceReading { value: a0 } => (30, [a0]),
-            Self::SensorTitleHeartRate => (31, [0]),
-            Self::SensorTitle => (32, [0]),
-            Self::SensorUnitBpm => (33, [0]),
-            Self::SensorAge { s: a0 } => (34, [a0]),
-            Self::SensorNone => (35, [0]),
-            Self::SensorSelectChooses => (36, [0]),
-            Self::SensorRadioOff => (37, [0]),
-            Self::SensorRadioHeld => (38, [0]),
-            Self::SensorFinding => (39, [0]),
-            Self::SensorFindingSlow => (40, [0]),
-            Self::SensorWearIt => (41, [0]),
-            Self::SensorConnecting => (42, [0]),
-            Self::SensorUnstable => (43, [0]),
-            Self::SensorCheckFit => (44, [0]),
-            Self::SensorIdle => (45, [0]),
-            Self::SensorQuiet => (46, [0]),
-            Self::SensorNoContact => (47, [0]),
-            Self::SensorReconnecting => (48, [0]),
-            Self::SensorAttempt { n: a0 } => (49, [a0]),
-            Self::SensorServiceMissing => (50, [0]),
-            Self::SensorLookingAgain => (51, [0]),
-            Self::SensorNotFound => (52, [0]),
-            Self::SensorKeptDropping => (53, [0]),
-            Self::SensorPairingFailed => (54, [0]),
-            Self::SensorIncompatible => (55, [0]),
-            Self::SensorBusy => (56, [0]),
-            Self::SensorBusyHint => (57, [0]),
-            Self::PickerTitle => (58, [0]),
-            Self::PickerLooking => (59, [0]),
-            Self::PickerNoneFound => (60, [0]),
-            Self::PickerLookAgain => (61, [0]),
-            Self::PickerRefused => (62, [0]),
-            Self::PickerForget => (63, [0]),
-            Self::PickerSelectChooses => (64, [0]),
+            Self::BluetoothConnecting => (20, [0]),
+            Self::BluetoothPairing => (21, [0]),
+            Self::BluetoothSecure => (22, [0]),
+            Self::BluetoothFailed => (23, [0]),
+            Self::BluetoothBonded { n: a0 } => (24, [a0]),
+            Self::BluetoothSelectMatches => (25, [0]),
+            Self::BluetoothBackNoMatch => (26, [0]),
+            Self::BluetoothTypePasskey => (27, [0]),
+            Self::BluetoothOldKey => (28, [0]),
+            Self::BluetoothSeePage => (29, [0]),
+            Self::BluetoothRetry => (30, [0]),
+            Self::FaceReading { value: a0 } => (31, [a0]),
+            Self::SensorTitleHeartRate => (32, [0]),
+            Self::SensorTitle => (33, [0]),
+            Self::SensorUnitBpm => (34, [0]),
+            Self::SensorAge { s: a0 } => (35, [a0]),
+            Self::SensorNone => (36, [0]),
+            Self::SensorSelectChooses => (37, [0]),
+            Self::SensorRadioOff => (38, [0]),
+            Self::SensorRadioHeld => (39, [0]),
+            Self::SensorFinding => (40, [0]),
+            Self::SensorFindingSlow => (41, [0]),
+            Self::SensorWearIt => (42, [0]),
+            Self::SensorConnecting => (43, [0]),
+            Self::SensorUnstable => (44, [0]),
+            Self::SensorCheckFit => (45, [0]),
+            Self::SensorIdle => (46, [0]),
+            Self::SensorQuiet => (47, [0]),
+            Self::SensorNoContact => (48, [0]),
+            Self::SensorReconnecting => (49, [0]),
+            Self::SensorAttempt { n: a0 } => (50, [a0]),
+            Self::SensorServiceMissing => (51, [0]),
+            Self::SensorLookingAgain => (52, [0]),
+            Self::SensorNotFound => (53, [0]),
+            Self::SensorKeptDropping => (54, [0]),
+            Self::SensorPairingFailed => (55, [0]),
+            Self::SensorIncompatible => (56, [0]),
+            Self::SensorBusy => (57, [0]),
+            Self::SensorBusyHint => (58, [0]),
+            Self::PickerTitle => (59, [0]),
+            Self::PickerLooking => (60, [0]),
+            Self::PickerNoneFound => (61, [0]),
+            Self::PickerLookAgain => (62, [0]),
+            Self::PickerRefused => (63, [0]),
+            Self::PickerForget => (64, [0]),
+            Self::PickerSelectChooses => (65, [0]),
         }
     }
 }
@@ -311,8 +314,10 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("on")],
         // bluetooth-discoverable
         &[Piece::Text("discoverable")],
-        // bluetooth-connected
-        &[Piece::Text("connected")],
+        // bluetooth-connecting
+        &[Piece::Text("connecting")],
+        // bluetooth-pairing
+        &[Piece::Text("pairing")],
         // bluetooth-secure
         &[Piece::Text("secure link")],
         // bluetooth-failed
