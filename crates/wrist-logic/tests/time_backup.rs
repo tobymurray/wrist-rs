@@ -33,7 +33,7 @@ fn flags_read_only_a_tagged_word() {
 
 #[test]
 fn a_record_from_before_the_strap_reads_as_it_did_with_none() {
-    // `BKP29R` as 0.5.0's first Bluetooth builds wrote it, beside whatever `BKP30R` held.
+    // `BKP29R` as written before the strap was kept, beside whatever `BKP30R` held.
     let old = 0x5752_0000 | 1 | 1 << 4;
     for low in [0, 0xDEAD_BEEF] {
         assert_eq!(Flags::decode([old, low]), Some(Flags { radio: true, source: 1, strap: None }));

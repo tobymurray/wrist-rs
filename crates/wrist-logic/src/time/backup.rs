@@ -17,7 +17,6 @@ pub const LAST_SET_AT: u32 = 31;
 /// Every register this image writes.
 pub const OWNED: [u32; 9] = [ALARM, ZONE[0], ZONE[1], ZONE[2], ZONE[3], ZONE[4], FLAGS, STRAP_LOW, LAST_SET_AT];
 
-// One byte of tag: the second byte, `R` before the strap was kept, now carries its address.
 const FLAGS_TAG: u32 = 0x5700_0000;
 const TAG_MASK: u32 = 0xFF00_0000;
 const RADIO: u32 = 1 << 0;
@@ -28,7 +27,7 @@ const SOURCE_SHIFT: u32 = 4;
 const SOURCE_MASK: u32 = 0b11 << SOURCE_SHIFT;
 const STRAP_HIGH_SHIFT: u32 = 8;
 
-/// A heart-rate strap's address, least significant byte first as the radio gives it.
+/// A heart-rate strap's address, least significant byte first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Strap {
     pub addr: [u8; 6],
