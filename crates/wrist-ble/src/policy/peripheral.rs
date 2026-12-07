@@ -149,7 +149,7 @@ pub enum Event {
 pub struct Peripheral {
     pub stage: Stage,
     pub chosen_at: Instant,
-    /// The last reading, when the peripheral was chosen or retried, or when an idle sensor's
+    /// The last reading, when the peripheral was chosen or retried, or when an idle sensor's steady
     /// link was lost: the give-up's clock.
     pub heard_at: Instant,
     pub last: Option<(Instant, Reading)>,
@@ -215,15 +215,7 @@ impl Peripheral {
                     self.lost(now);
                 }
             }
-            (Stage::Live { link, .. }, Event::LinkDown(id, _)) if id == link => {
-                // An idle sensor's held link is its sign of life, as a reading is a strap's: the
-                // give-up, stopped while the link was held, counts from its loss.
-                if ctx.profile.silence == Silence::Idle {
-                    self.heard_at = now;
-                    self.linked_since_heard = false;
-                }
-                self.lost(now);
-            }
+            (Stage::Live { link, .. }, Event::LinkDown(id, _)) if id == link => self.lost_live(ctx, now),
             (Stage::Dropping { link, then }, Event::LinkDown(id, _)) if id == link => self.dropped(ctx, now, then),
             (Stage::Linked { link, phase: Phase::Securing, quick, linked_before }, Event::Secured(ok)) => {
                 if ok {
@@ -378,6 +370,19 @@ impl Peripheral {
         self.trouble(now);
         self.lost_since.get_or_insert(now);
         self.seek(now, 0);
+    }
+
+    fn lost_live(&mut self, ctx: &Ctx<'_>, now: Instant) {
+        // An idle sensor's held link is its sign of life, as a reading is a strap's: the give-up,
+        // stopped while the link was held, counts from its loss, unless the link keeps dropping.
+        if ctx.profile.silence == Silence::Idle && !self.unstable(ctx.profile, now, true) {
+            self.heard_at = now;
+            self.linked_since_heard = false;
+            self.slow_until = None;
+        }
+        self.lost(now);
+        // As in `dropped`: one past its give-up is not sought again.
+        self.tick(ctx, now);
     }
 
     fn missing(&mut self, now: Instant, link: ConnHandle) {

@@ -142,11 +142,32 @@ impl Bench {
 
     fn live_as(power: Power, profile: &'static Profile) -> Self {
         let mut b = Self::linked(power, profile);
-        b.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Service(Some(SERVICE))));
-        b.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Characteristic(Some(MEASUREMENT))));
-        b.end(|op| matches!(op, Op::Subscribe(..)), Ok(Outcome::Done));
+        b.subscribed();
         assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
         b
+    }
+
+    /// The link up, its service and characteristic found, subscribed.
+    fn subscribed(&mut self) {
+        self.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Service(Some(SERVICE))));
+        self.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Characteristic(Some(MEASUREMENT))));
+        self.end(|op| matches!(op, Op::Subscribe(..)), Ok(Outcome::Done));
+    }
+
+    /// Steps until an attempt to connect is open, then links and subscribes.
+    fn found(&mut self) {
+        let start = self.now.0;
+        while !(matches!(self.stage(), Stage::Seeking { .. }) && self.open.iter().any(|(_, op)| matches!(op, Op::Connect(..)))) {
+            assert!(self.now.0 < start + 2 * 60_000, "no attempt to connect: {:?}", self.stage());
+            self.run_to(self.now.0 + 500);
+        }
+        self.connected();
+        self.subscribed();
+        assert!(matches!(self.stage(), Stage::Live { .. }), "{:?}", self.stage());
+    }
+
+    fn lose(&mut self) {
+        self.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Status::CONN_TIMEOUT });
     }
 
     /// One notification of the strap's measurement, `bpm` in it.
@@ -744,6 +765,63 @@ fn an_idle_sensor_lost_in_a_workout_goes_on_to_the_slow_search() {
     let p = b.core.state.peers[0].expect("wanted").machine;
     assert!(p.slow_until.is_some(), "{p:?}");
     assert!(matches!(p.stage, Stage::Seeking { .. } | Stage::SlowWait { .. }), "{:?}", p.stage);
+}
+
+/// Found by a workout's slow search but never read, as a crank still at rest, and held past the
+/// slow search's end: its loss starts a fresh search, which a slow search follows again.
+#[test]
+fn an_idle_sensor_held_past_the_slow_searchs_end_is_looked_for_again() {
+    let mut b = Bench::new(Power::Battery, &IDLE);
+    b.feed(Input::Goals(Goals { workout: true, ..*b.core.goals() }));
+    b.run_to(u64::from(GIVE_UP.0) + MIN);
+    let until = b.core.state.peers[0].expect("wanted").machine.slow_until.expect("the slow search");
+    b.found();
+    let lost = until.0 + 5 * MIN;
+    b.run_to(lost);
+    b.lose();
+    b.run_to(lost + u64::from(GIVE_UP.0) - 1_000);
+    assert!(connects_from(&b, lost).len() >= 4, "{:?}", connects_from(&b, lost));
+    b.run_to(lost + u64::from(GIVE_UP.0) + 10 * MIN);
+    let p = b.core.state.peers[0].expect("wanted").machine;
+    assert!(p.slow_until.is_some_and(|u| u.0 > lost + u64::from(GIVE_UP.0)), "{p:?}");
+}
+
+/// An idle sensor whose link drops moments after each subscription is failing, not at rest: it
+/// stops as kept dropping, as a strap that never reads does.
+#[test]
+fn an_idle_sensor_whose_link_keeps_dropping_stops() {
+    let mut b = Bench::live_as(Power::Battery, &IDLE);
+    while b.now.0 < 20 * MIN && !matches!(b.stage(), Stage::Stopped(_)) {
+        let t = b.now.0 + 2_000;
+        b.run_to(t);
+        if matches!(b.stage(), Stage::Live { .. }) {
+            b.lose();
+        }
+        if matches!(b.stage(), Stage::Seeking { .. }) && b.open.iter().any(|(_, op)| matches!(op, Op::Connect(..))) {
+            b.connected();
+            b.subscribed();
+        }
+    }
+    assert_eq!(b.stage(), Stage::Stopped(StopReason::KeptDropping));
+    assert!(b.now.0 <= u64::from(GIVE_UP.0) + MIN, "{:?}", b.now);
+}
+
+/// Links that last two minutes each: the one lost past the give-up of the last steady loss ends
+/// the search there, with no attempt after it.
+#[test]
+fn an_idle_sensor_lost_again_past_its_give_up_stops_at_the_loss() {
+    let mut b = Bench::live_as(Power::Battery, &IDLE);
+    let mut lost = 10_000;
+    b.run_to(lost);
+    b.lose();
+    while lost < u64::from(GIVE_UP.0) {
+        b.found();
+        lost = b.now.0 + 2 * MIN;
+        b.run_to(lost);
+        b.lose();
+    }
+    assert_eq!(b.stage(), Stage::Stopped(StopReason::KeptDropping));
+    assert!(connects_from(&b, lost).is_empty(), "{:?}", connects_from(&b, lost));
 }
 
 static SERVICE_ONLY: Profile = Profile { subscribe: &[], ..HEART_RATE };
