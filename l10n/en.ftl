@@ -98,8 +98,9 @@ sensor-radio-held = Bluetooth stopped
 # Looked for, not linked since it was chosen; during a workout, a few seconds each minute.
 sensor-finding = looking for it
 sensor-finding-slow = looking now and then
-# What the wearer can do while it is looked for, or after it was not found.
-sensor-wear-it = wear it or turn it on
+# What the wearer can do while it is looked for, or after it was not found: a strap another app
+# holds stops advertising, so it looks the same as one switched off.
+sensor-wear-it = wear it, or close other apps
 # Linked, not yet sending.
 sensor-connecting = connecting
 # Sending, but dropping or falling quiet often.

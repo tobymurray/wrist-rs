@@ -123,8 +123,8 @@ pub enum Msg {
     SensorFinding,
     /// `looking now and then`
     SensorFindingSlow,
-    // What the wearer can do while it is looked for, or after it was not found.
-    /// `wear it or turn it on`
+    // What the wearer can do while it is looked for, or after it was not found: a strap another app holds stops advertising, so it looks the same as one switched off.
+    /// `wear it, or close other apps`
     SensorWearIt,
     // Linked, not yet sending.
     /// `connecting`
@@ -372,7 +372,7 @@ pub static EN_GB: Locale = Locale {
         // sensor-finding-slow
         &[Piece::Text("looking now and then")],
         // sensor-wear-it
-        &[Piece::Text("wear it or turn it on")],
+        &[Piece::Text("wear it, or close other apps")],
         // sensor-connecting
         &[Piece::Text("connecting")],
         // sensor-unstable
