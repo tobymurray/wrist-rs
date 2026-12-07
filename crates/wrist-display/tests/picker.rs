@@ -1,4 +1,4 @@
-use wrist_display::glass::pages::{compose_picker, Label, Picker, PickerRow, PickerScan, EN_GB, FACES};
+use wrist_display::glass::pages::{compose_picker, ChosenPage, ChosenRow, Label, Picker, PickerRow, PickerScan, EN_GB, FACES};
 use wrist_display::glass::symbols::{symbol, Mark, Shape};
 use wrist_display::glass::text::{Placed, Tint};
 
@@ -26,26 +26,63 @@ fn a_label_is_printable_ascii_cut_to_its_bytes() {
     assert_eq!(Label::new(&"a".repeat(30)).as_str().len(), wrist_display::glass::pages::LABEL_BYTES);
 }
 
-/// The row under the cursor is black, the others grey; the chosen sensor carries its symbol, and
-/// the last line says what Select does once the scan is over.
+/// The row under the cursor is pointed at, large and black, the others grey; the chosen sensor
+/// carries its symbol, and the last line says what Select does once the scan is over.
 #[test]
-fn the_cursor_row_is_black_and_the_chosen_carries_its_symbol() {
+fn the_cursor_row_is_pointed_at_and_the_chosen_carries_its_symbol() {
     let chosen = PickerRow::Sensor { label: Label::new("HR-SIM"), chosen: true };
-    let p = Picker::window(&[row(1), chosen, PickerRow::Forget], 1, PickerScan::Done);
+    let p = Picker::window(&[chosen, row(1), row(2)], 1, PickerScan::Done);
     let (glass, short) = compose_picker(&p, &EN_GB, FACES);
     assert_eq!(short, 0);
     let lines: Vec<_> = glass.lines().map(|l: &Placed| (l.text().to_owned(), l.glyphs().all(|g| g.tint == Tint::Dim))).collect();
     assert_eq!(lines[0].0, "CHOOSE");
-    assert_eq!(lines[1], ("strap 1".to_owned(), true));
-    assert!(lines[2].0.starts_with(heart()) && lines[2].0.ends_with(" HR-SIM") && !lines[2].1, "{:?}", lines[2]);
-    assert_eq!(lines[3], ("forget it".to_owned(), true));
+    assert!(lines[1].0.starts_with(heart()) && lines[1].0.ends_with(" HR-SIM") && lines[1].1, "{:?}", lines[1]);
+    assert_eq!(lines[2], ("> strap 1".to_owned(), false));
+    assert_eq!(lines[3], ("strap 2".to_owned(), true));
     assert_eq!(lines[4].0, "Select chooses");
+    // The pointed row is in the larger face where all of it fits, else in the row's.
+    // The pointer's width says the face: the larger one draws it wider.
+    let pointer = |g: &wrist_display::glass::text::Glass, i: usize| g.lines().nth(i).and_then(|l: &Placed| l.glyphs().next()).map_or(0, |c| c.advance);
+    let long = PickerRow::Sensor { label: Label::new("Polar H10 A1B2C3D4"), chosen: false };
+    let (cut, short) = compose_picker(&Picker::window(&[row(1), long, row(2)], 1, PickerScan::Done), &EN_GB, FACES);
+    assert_eq!((cut.lines().nth(2).map(Placed::text), short), (Some("> Polar H10 A1B2C3D4"), 0));
+    assert!(pointer(&glass, 2) > pointer(&cut, 2), "{} vs {}", pointer(&glass, 2), pointer(&cut, 2));
     let looking = compose_picker(&Picker { scan: PickerScan::Looking, ..p }, &EN_GB, FACES).0;
     assert_eq!(looking.lines().last().map(Placed::text), Some("looking"));
     let off = compose_picker(&Picker { scan: PickerScan::Off, ..p }, &EN_GB, FACES).0;
     assert_eq!(off.lines().last().map(Placed::text), Some("Select looks again"));
     let refused = compose_picker(&Picker { scan: PickerScan::Refused, ..p }, &EN_GB, FACES).0;
     assert_eq!(refused.lines().last().map(Placed::text), Some("Select chooses"));
+}
+
+/// Select on the chosen opens its page: its whole name, then try again and forget it,
+/// and Back to the list.
+#[test]
+fn the_chosen_sensors_page() {
+    let page = ChosenPage { label: Label::new("Polar H10 720C3224"), rows: [ChosenRow::TryAgain, ChosenRow::Forget], selected: 1 };
+    let p = Picker { page: Some(page), ..Picker::window(&[row(1)], 0, PickerScan::Done) };
+    let (glass, short) = compose_picker(&p, &EN_GB, FACES);
+    assert_eq!(short, 0);
+    let lines: Vec<_> = glass.lines().map(|l: &Placed| (l.text().to_owned(), l.glyphs().all(|g| g.tint == Tint::Dim))).collect();
+    assert_eq!(lines[0].0, "HEART RATE");
+    assert_eq!(lines[1], ("Polar H10 720C3224".to_owned(), false));
+    assert_eq!(lines[2], ("try again".to_owned(), true));
+    assert_eq!(lines[3], ("> forget it".to_owned(), false));
+    assert_eq!(lines[4].0, "Back: the list");
+}
+
+/// Every line of the picker, selected or not, stays clear of the next.
+#[test]
+fn the_rows_do_not_overlap() {
+    let chosen = PickerRow::Sensor { label: Label::new("Polar H10 720C3224"), chosen: true };
+    let all = [chosen, row(1), row(2)];
+    for selected in 0..3 {
+        let (glass, _) = compose_picker(&Picker::window(&all, selected, PickerScan::Done), &EN_GB, FACES);
+        let ink: Vec<_> = glass.lines().map(Placed::ink_rows).collect();
+        for w in ink.windows(2) {
+            assert!(w[0].end <= w[1].start, "{selected}: {ink:?}");
+        }
+    }
 }
 
 fn heart() -> char {
@@ -59,6 +96,6 @@ fn a_long_chosen_name_keeps_its_mark() {
         let chosen = PickerRow::Sensor { label: Label::new(name), chosen: true };
         let (glass, _) = compose_picker(&Picker::window(&[chosen], 0, PickerScan::Done), &EN_GB, FACES);
         let row = glass.lines().nth(1).map(|l: &Placed| l.text().to_owned()).unwrap_or_default();
-        assert!(row.starts_with(heart()), "{name}: {row:?}");
+        assert!(row.trim_start_matches('>').trim_start().starts_with(heart()), "{name}: {row:?}");
     }
 }

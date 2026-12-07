@@ -175,7 +175,7 @@ impl Sensor {
             Kind::Ftms(_) | Kind::Csc | Kind::Cps => None,
         };
         let (state, hint) = words(p.state);
-        Self { title, reading: reading(p.state), unit, state, hint, symbol: peer_symbol(p) }
+        Self { title, reading: reading(p.state), unit, state, hint: hint.or(Some(Msg::SensorSelectChanges)), symbol: peer_symbol(p) }
     }
 }
 
@@ -294,6 +294,7 @@ mod tests {
             assert_eq!(row.peers[0].map(|p| p.mark), mark, "{state:?}");
             assert_eq!(row.peers[0].and_then(|p| p.value), shown.map(|r| (r.value, r.stale_s.is_none())), "{state:?}");
             let page = Sensor::of(&core(PhoneStatus::Connected, [Some(state), None, None]));
+            let hint = if state == PeerState::Off { hint } else { hint.or(Some(Msg::SensorSelectChanges)) };
             assert_eq!((page.reading, page.state, page.hint), (shown, words, hint), "{state:?}");
         }
     }

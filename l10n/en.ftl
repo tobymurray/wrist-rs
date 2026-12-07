@@ -90,6 +90,8 @@ sensor-age = { $s } s ago
 sensor-none = none chosen
 # Under it: how to choose one.
 sensor-select-chooses = Select chooses one
+# A sensor chosen, nothing else to say: Select opens the picker, the chosen first and "forget it" under it.
+sensor-select-changes = Select: change or forget
 # A sensor chosen, the radio off; or held after a fault, its retry on the Bluetooth page.
 sensor-radio-off = Bluetooth off
 sensor-radio-held = Bluetooth stopped
@@ -136,7 +138,10 @@ picker-none-found = none found
 picker-look-again = Select looks again
 # The scan could not run.
 picker-refused = Bluetooth off or busy
-# The last row once a sensor is chosen: choose none.
+# On the chosen sensor's page, Select on it from the list: connect to it again, or choose none.
+picker-try-again = try again
 picker-forget = forget it
+# Under that page's rows.
+picker-back-to-list = Back: the list
 # Under the list: what Select does.
 picker-select-chooses = Select chooses

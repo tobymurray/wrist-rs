@@ -3,7 +3,7 @@
 use crate::l10n::{DatePiece, Locale, Piece, Plural, TimePiece};
 
 /// How many messages there are.
-pub const MESSAGES: usize = 66;
+pub const MESSAGES: usize = 69;
 
 /// Every message, in `l10n/en.ftl`'s order, with its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +110,9 @@ pub enum Msg {
     // Under it: how to choose one.
     /// `Select chooses one`
     SensorSelectChooses,
+    // A sensor chosen, nothing else to say: Select opens the picker, the chosen first and "forget it" under it.
+    /// `Select: change or forget`
+    SensorSelectChanges,
     // A sensor chosen, the radio off; or held after a fault, its retry on the Bluetooth page.
     /// `Bluetooth off`
     SensorRadioOff,
@@ -179,9 +182,14 @@ pub enum Msg {
     // The scan could not run.
     /// `Bluetooth off or busy`
     PickerRefused,
-    // The last row once a sensor is chosen: choose none.
+    // On the chosen sensor's page, Select on it from the list: connect to it again, or choose none.
+    /// `try again`
+    PickerTryAgain,
     /// `forget it`
     PickerForget,
+    // Under that page's rows.
+    /// `Back: the list`
+    PickerBackToList,
     // Under the list: what Select does.
     /// `Select chooses`
     PickerSelectChooses,
@@ -230,34 +238,37 @@ impl Msg {
             Self::SensorAge { s: a0 } => (35, [a0]),
             Self::SensorNone => (36, [0]),
             Self::SensorSelectChooses => (37, [0]),
-            Self::SensorRadioOff => (38, [0]),
-            Self::SensorRadioHeld => (39, [0]),
-            Self::SensorFinding => (40, [0]),
-            Self::SensorFindingSlow => (41, [0]),
-            Self::SensorWearIt => (42, [0]),
-            Self::SensorConnecting => (43, [0]),
-            Self::SensorUnstable => (44, [0]),
-            Self::SensorCheckFit => (45, [0]),
-            Self::SensorIdle => (46, [0]),
-            Self::SensorQuiet => (47, [0]),
-            Self::SensorNoContact => (48, [0]),
-            Self::SensorReconnecting => (49, [0]),
-            Self::SensorAttempt { n: a0 } => (50, [a0]),
-            Self::SensorServiceMissing => (51, [0]),
-            Self::SensorLookingAgain => (52, [0]),
-            Self::SensorNotFound => (53, [0]),
-            Self::SensorKeptDropping => (54, [0]),
-            Self::SensorPairingFailed => (55, [0]),
-            Self::SensorIncompatible => (56, [0]),
-            Self::SensorBusy => (57, [0]),
-            Self::SensorBusyHint => (58, [0]),
-            Self::PickerTitle => (59, [0]),
-            Self::PickerLooking => (60, [0]),
-            Self::PickerNoneFound => (61, [0]),
-            Self::PickerLookAgain => (62, [0]),
-            Self::PickerRefused => (63, [0]),
-            Self::PickerForget => (64, [0]),
-            Self::PickerSelectChooses => (65, [0]),
+            Self::SensorSelectChanges => (38, [0]),
+            Self::SensorRadioOff => (39, [0]),
+            Self::SensorRadioHeld => (40, [0]),
+            Self::SensorFinding => (41, [0]),
+            Self::SensorFindingSlow => (42, [0]),
+            Self::SensorWearIt => (43, [0]),
+            Self::SensorConnecting => (44, [0]),
+            Self::SensorUnstable => (45, [0]),
+            Self::SensorCheckFit => (46, [0]),
+            Self::SensorIdle => (47, [0]),
+            Self::SensorQuiet => (48, [0]),
+            Self::SensorNoContact => (49, [0]),
+            Self::SensorReconnecting => (50, [0]),
+            Self::SensorAttempt { n: a0 } => (51, [a0]),
+            Self::SensorServiceMissing => (52, [0]),
+            Self::SensorLookingAgain => (53, [0]),
+            Self::SensorNotFound => (54, [0]),
+            Self::SensorKeptDropping => (55, [0]),
+            Self::SensorPairingFailed => (56, [0]),
+            Self::SensorIncompatible => (57, [0]),
+            Self::SensorBusy => (58, [0]),
+            Self::SensorBusyHint => (59, [0]),
+            Self::PickerTitle => (60, [0]),
+            Self::PickerLooking => (61, [0]),
+            Self::PickerNoneFound => (62, [0]),
+            Self::PickerLookAgain => (63, [0]),
+            Self::PickerRefused => (64, [0]),
+            Self::PickerTryAgain => (65, [0]),
+            Self::PickerForget => (66, [0]),
+            Self::PickerBackToList => (67, [0]),
+            Self::PickerSelectChooses => (68, [0]),
         }
     }
 }
@@ -350,6 +361,8 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("none chosen")],
         // sensor-select-chooses
         &[Piece::Text("Select chooses one")],
+        // sensor-select-changes
+        &[Piece::Text("Select: change or forget")],
         // sensor-radio-off
         &[Piece::Text("Bluetooth off")],
         // sensor-radio-held
@@ -402,8 +415,12 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("Select looks again")],
         // picker-refused
         &[Piece::Text("Bluetooth off or busy")],
+        // picker-try-again
+        &[Piece::Text("try again")],
         // picker-forget
         &[Piece::Text("forget it")],
+        // picker-back-to-list
+        &[Piece::Text("Back: the list")],
         // picker-select-chooses
         &[Piece::Text("Select chooses")],
     ],

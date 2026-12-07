@@ -4,7 +4,7 @@ use inscribed_disc::audit::off_glass;
 use inscribed_disc::{Abgr2222, Clip, Surface};
 use wrist_display::glass::pages::{
     compose, compose_about, compose_battery, compose_bluetooth, compose_picker, compose_sensor, render, About, Battery, Bluetooth, Clock, Date, Faces, Label, Picker,
-    PickerRow, PickerScan, Prompt, Short, Status,
+    ChosenPage, ChosenRow, PickerRow, PickerScan, Prompt, Short, Status,
     ATKINSON, EN_GB,
     POPPINS,
 };
@@ -135,9 +135,14 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
         ("none-found", Picker::window(&[], 0, PickerScan::Done)),
         ("refused", Picker::window(&[], 0, PickerScan::Refused)),
         ("looking-one", Picker::window(&[polar], 0, PickerScan::Looking)),
-        ("chosen", Picker::window(&[polar, chosen, bare, PickerRow::Forget], 1, PickerScan::Looking)),
-        ("forget", Picker::window(&[polar, chosen, bare, PickerRow::Forget], 3, PickerScan::Done)),
+        ("chosen", Picker::window(&[chosen, polar, bare], 0, PickerScan::Looking)),
+        ("other", Picker::window(&[chosen, polar, bare], 1, PickerScan::Done)),
     ];
+    let page = |selected| ChosenPage { label: Label::new("Polar H10 A1B2C3D4"), rows: [ChosenRow::TryAgain, ChosenRow::Forget], selected };
+    let pickers = pickers.into_iter().chain([
+        ("chosen-page", Picker { page: Some(page(0)), ..Picker::window(&[chosen], 0, PickerScan::Done) }),
+        ("chosen-page-forget", Picker { page: Some(page(1)), ..Picker::window(&[chosen], 0, PickerScan::Done) }),
+    ]);
     for (name, p) in pickers {
         all.push((format!("picker-{name}"), compose_picker(&p, &EN_GB, faces)));
     }

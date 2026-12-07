@@ -5,9 +5,9 @@ use core::cell::RefCell;
 use bluenrg2::Address;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
-use wrist_display::glass::pages::{Label, Picker as View, PickerRow, PickerScan};
+use wrist_display::glass::pages::{ChosenPage, ChosenRow as ViewChosenRow, Label, Picker as View, PickerRow, PickerScan};
 use wrist_logic::pages::Page;
-use wrist_logic::picker::{Choice, Name, Picker, Row, Scan, POOL};
+use wrist_logic::picker::{Choice, ChosenRow, Name, Picker, Row, Scan, CHOSEN_ROWS, POOL};
 
 use super::{Hr, Link, Request, REQUESTS};
 
@@ -54,23 +54,23 @@ pub fn step(by: i8) {
 
 /// Select on the picker: true when a row was taken and the picker left for the sensor page.
 pub fn pick() -> bool {
-    let Some((choice, chosen, rows)) = with(|p| (p.pick(), p.chosen(), p.rows())) else {
+    let Some((choice, rows)) = with(|p| (p.pick(), p.rows())) else {
         return true;
     };
     let hr = match choice {
-        // Choosing the strap chosen already tries it again, if it stopped.
-        Some(Choice::Sensor(a)) if Some(a) == chosen => Hr::Retry,
         Some(Choice::Sensor(a)) => {
-            let name = rows.iter().flatten().find_map(|r| match *r {
-                Row::Sensor { address, name, .. } if address == a => Some(name),
-                _ => None,
-            });
+            let name = rows.iter().flatten().find_map(|&Row::Sensor { address, name, .. }| (address == a).then_some(name));
             CHOSEN.lock(|c| *c.borrow_mut() = Some((a, name.unwrap_or_default())));
             Hr::Want(a)
         }
+        Some(Choice::TryAgain) => Hr::Retry,
         Some(Choice::Forget) => {
             CHOSEN.lock(|c| *c.borrow_mut() = None);
             Hr::Off
+        }
+        Some(Choice::ChosenPage) => {
+            crate::redraw(Page::Picker);
+            return false;
         }
         Some(Choice::LookAgain) => {
             open();
@@ -82,6 +82,13 @@ pub fn pick() -> bool {
     close();
     let _ = REQUESTS.try_send(Request::Hr(hr));
     true
+}
+
+/// Back on the picker: true when it only left the chosen sensor's page for the list.
+pub fn back() -> bool {
+    let mut left = false;
+    changing(|p| left = p.back());
+    left
 }
 
 /// Back on the picker, or its page timed out: its scan stopped, nothing chosen.
@@ -116,17 +123,19 @@ pub fn view() -> View {
 }
 
 fn view_of(p: &Picker<Address>) -> View {
-    let mut rows = [PickerRow::Forget; POOL + 2];
+    let label_of = |address: Address, name: Name| {
+        let text = wrist_bluenrg2::console::address(address);
+        Label::new(if name.is_empty() { text.as_str().get(..BARE_ADDRESS).unwrap_or("") } else { name.as_str() })
+    };
+    let mut rows = [PickerRow::Sensor { label: Label::default(), chosen: false }; POOL + 1];
     let mut n = 0;
-    for (dst, row) in rows.iter_mut().zip(p.rows().iter().flatten()) {
-        *dst = match *row {
-            Row::Sensor { address, name, chosen, .. } => {
-                let text = wrist_bluenrg2::console::address(address);
-                let label = if name.is_empty() { text.as_str().get(..BARE_ADDRESS).unwrap_or("") } else { name.as_str() };
-                PickerRow::Sensor { label: Label::new(label), chosen }
-            }
-            Row::Forget => PickerRow::Forget,
-        };
+    let mut chosen = None;
+    for (dst, &Row::Sensor { address, name, chosen: c, .. }) in rows.iter_mut().zip(p.rows().iter().flatten()) {
+        let label = label_of(address, name);
+        if c {
+            chosen = Some(label);
+        }
+        *dst = PickerRow::Sensor { label, chosen: c };
         n += 1;
     }
     let scan = match p.scan {
@@ -135,7 +144,15 @@ fn view_of(p: &Picker<Address>) -> View {
         Scan::Refused => PickerScan::Refused,
         Scan::Off => PickerScan::Off,
     };
-    View::window(&rows[..n], p.selected(), scan)
+    let page = p.chosen_page().zip(chosen).map(|(at, label)| ChosenPage {
+        label,
+        rows: CHOSEN_ROWS.map(|r| match r {
+            ChosenRow::TryAgain => ViewChosenRow::TryAgain,
+            ChosenRow::Forget => ViewChosenRow::Forget,
+        }),
+        selected: CHOSEN_ROWS.iter().position(|&r| r == at).unwrap_or(0),
+    });
+    View { page, ..View::window(&rows[..n], p.selected(), scan) }
 }
 
 impl Link<'_> {

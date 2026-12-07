@@ -1,5 +1,5 @@
 //! Choosing a sensor on the buttons: what a scan heard advertising the service wanted, nearest
-//! first, a cursor the wearer moves, and a row to forget the sensor chosen.
+//! first, a cursor the wearer moves, and behind the sensor chosen a page to try it again or forget it.
 
 /// Advertisers one scan tells apart: the wanted ones, and others whose name came first in a
 /// scan response.
@@ -60,9 +60,17 @@ pub enum Row<A> {
         /// The sensor chosen now.
         chosen: bool,
     },
-    /// Choose none.
+}
+
+/// A row of the chosen sensor's page, in its order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChosenRow {
+    TryAgain,
     Forget,
 }
+
+/// The chosen sensor's page's rows.
+pub const CHOSEN_ROWS: [ChosenRow; 2] = [ChosenRow::TryAgain, ChosenRow::Forget];
 
 /// Where the scan is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,13 +87,16 @@ pub enum Scan {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice<A> {
     Sensor(A),
+    /// The chosen sensor's page opened.
+    ChosenPage,
+    TryAgain,
     Forget,
     /// The scan heard none and is over: look again.
     LookAgain,
 }
 
 /// The list's rows, as [`Picker::rows`] orders them.
-pub type Rows<A> = [Option<Row<A>>; POOL + 2];
+pub type Rows<A> = [Option<Row<A>>; POOL + 1];
 
 /// The picker while it is open: one scan's advertisers and the wearer's cursor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +109,8 @@ pub struct Picker<A> {
     /// The row under the cursor, held by what it is so a nearer sensor heard later does not move
     /// it; `None`, the first row, until the wearer moves it.
     cursor: Option<Row<A>>,
+    /// On the chosen sensor's page, the row under its cursor, in [`CHOSEN_ROWS`].
+    page: Option<usize>,
     pub scan: Scan,
 }
 
@@ -111,6 +124,7 @@ impl<A: Copy + PartialEq> Picker<A> {
             chosen: chosen.map(|(a, _)| a),
             chosen_name: chosen.map(|(_, n)| n).unwrap_or_default(),
             cursor: None,
+            page: None,
             scan: Scan::Looking,
         }
     }
@@ -170,14 +184,13 @@ impl<A: Copy + PartialEq> Picker<A> {
         }
     }
 
-    /// The sensor chosen, first by the name it was chosen by while the scan has not heard it, then
-    /// the wanted advertisers strongest first, then [`Row::Forget`] if a sensor is chosen.
+    /// The sensor chosen first, then the other wanted advertisers strongest first. The cursor
+    /// starts on the chosen, whose page a stray Select only opens.
     #[must_use]
     pub fn rows(&self) -> Rows<A> {
-        let mut rows = [None; POOL + 2];
+        let mut rows = [None; POOL + 1];
         let mut wanted: [Option<Heard<A>>; POOL] = [None; POOL];
-        let mut n = 0;
-        for h in self.heard.iter().flatten().filter(|h| h.wanted) {
+        for (n, h) in self.heard.iter().flatten().filter(|h| h.wanted && Some(h.address) != self.chosen).enumerate() {
             // Insertion, strongest first, the earlier heard first among equals.
             let mut at = n;
             while at > 0 && wanted[at - 1].is_some_and(|w: Heard<A>| (w.rssi, core::cmp::Reverse(w.order)) < (h.rssi, core::cmp::Reverse(h.order))) {
@@ -185,22 +198,32 @@ impl<A: Copy + PartialEq> Picker<A> {
                 at -= 1;
             }
             wanted[at] = Some(*h);
-            n += 1;
         }
         let mut at = 0;
-        if let Some(address) = self.chosen.filter(|&c| !wanted.iter().flatten().any(|h| h.address == c)) {
-            rows[0] = Some(Row::Sensor { address, name: self.chosen_name, rssi: i8::MIN, chosen: true });
+        if let Some(address) = self.chosen {
+            let heard = self.heard.iter().flatten().find(|h| h.address == address && h.wanted);
+            let name = heard.map(|h| h.name).filter(|n| !n.is_empty()).unwrap_or(self.chosen_name);
+            rows[0] = Some(Row::Sensor { address, name, rssi: heard.map_or(i8::MIN, |h| h.rssi), chosen: true });
             at = 1;
         }
         for (row, h) in rows[at..].iter_mut().zip(wanted.iter().flatten()) {
-            let chosen = self.chosen == Some(h.address);
-            let name = if chosen && h.name.is_empty() { self.chosen_name } else { h.name };
-            *row = Some(Row::Sensor { address: h.address, name, rssi: h.rssi, chosen });
-        }
-        if self.chosen.is_some() {
-            rows[at + n] = Some(Row::Forget);
+            *row = Some(Row::Sensor { address: h.address, name: h.name, rssi: h.rssi, chosen: false });
         }
         rows
+    }
+
+    /// On the chosen sensor's page, the row under its cursor; `None` on the list.
+    #[must_use]
+    pub const fn chosen_page(&self) -> Option<ChosenRow> {
+        match self.page {
+            Some(i) => Some(CHOSEN_ROWS[i]),
+            None => None,
+        }
+    }
+
+    /// Back from the chosen sensor's page to the list: whether it was open.
+    pub fn back(&mut self) -> bool {
+        self.page.take().is_some()
     }
 
     /// The index of the row under the cursor; 0 when the list is empty.
@@ -212,6 +235,10 @@ impl<A: Copy + PartialEq> Picker<A> {
 
     /// The cursor `by` rows on, held at either end.
     pub fn step(&mut self, by: isize) {
+        if let Some(i) = self.page {
+            self.page = Some(i.saturating_add_signed(by).min(CHOSEN_ROWS.len() - 1));
+            return;
+        }
         let rows = self.rows();
         let n = rows.iter().flatten().count();
         if n == 0 {
@@ -221,15 +248,22 @@ impl<A: Copy + PartialEq> Picker<A> {
         self.cursor = rows[at];
     }
 
-    /// What Select does now: `None` while the scan has found nothing yet.
-    #[must_use]
-    pub fn pick(&self) -> Option<Choice<A>> {
-        if self.scan == Scan::Off {
-            return Some(Choice::LookAgain);
+    /// What Select does now, opening the chosen sensor's page when it is under the cursor: `None`
+    /// while the scan has found nothing yet. Forgetting needs no radio.
+    pub fn pick(&mut self) -> Option<Choice<A>> {
+        match self.chosen_page() {
+            Some(ChosenRow::Forget) => return Some(Choice::Forget),
+            Some(ChosenRow::TryAgain) if self.scan == Scan::Off => return Some(Choice::LookAgain),
+            Some(ChosenRow::TryAgain) => return Some(Choice::TryAgain),
+            None => {}
         }
         match self.rows()[self.selected()] {
+            Some(Row::Sensor { chosen: true, .. }) => {
+                self.page = Some(0);
+                Some(Choice::ChosenPage)
+            }
+            _ if self.scan == Scan::Off => Some(Choice::LookAgain),
             Some(Row::Sensor { address, .. }) => Some(Choice::Sensor(address)),
-            Some(Row::Forget) => Some(Choice::Forget),
             None if self.scan == Scan::Looking => None,
             None => Some(Choice::LookAgain),
         }
@@ -247,8 +281,6 @@ impl<A: Copy + PartialEq> Picker<A> {
 fn same<A: PartialEq>(a: Row<A>, b: Row<A>) -> bool {
     match (a, b) {
         (Row::Sensor { address: x, .. }, Row::Sensor { address: y, .. }) => x == y,
-        (Row::Forget, Row::Forget) => true,
-        _ => false,
     }
 }
 
@@ -256,15 +288,8 @@ fn same<A: PartialEq>(a: Row<A>, b: Row<A>) -> bool {
 mod tests {
     use super::*;
 
-    fn addresses(p: &Picker<u8>) -> Vec<Option<u8>> {
-        p.rows()
-            .iter()
-            .flatten()
-            .map(|r| match r {
-                Row::Sensor { address, .. } => Some(*address),
-                Row::Forget => None,
-            })
-            .collect()
+    fn addresses(p: &Picker<u8>) -> Vec<u8> {
+        p.rows().iter().flatten().map(|Row::Sensor { address, .. }| *address).collect()
     }
 
     #[test]
@@ -274,11 +299,11 @@ mod tests {
         p.heard(2, -40, Some(b"phone"), false);
         p.heard(3, -50, None, true);
         p.heard(4, -50, None, true);
-        assert_eq!(addresses(&p), [Some(3), Some(4), Some(1)]);
+        assert_eq!(addresses(&p), [3, 4, 1]);
         // A stronger report moves it up; a weaker one does not move it down.
         p.heard(1, -45, None, true);
         p.heard(3, -90, None, true);
-        assert_eq!(addresses(&p), [Some(1), Some(3), Some(4)]);
+        assert_eq!(addresses(&p), [1, 3, 4]);
     }
 
     #[test]
@@ -304,35 +329,58 @@ mod tests {
     }
 
     #[test]
-    fn forget_comes_last_once_a_sensor_is_chosen_and_the_chosen_is_marked() {
+    fn the_chosen_leads_the_list() {
         let mut p = Picker::open(Some((2, Name::of(b"mine"))));
         assert_eq!((p.chosen(), Picker::<u8>::open(None).chosen()), (Some(2), None));
         // Linked, it does not advertise: listed first, by the name it was chosen by.
-        assert_eq!(addresses(&p), [Some(2), None]);
+        assert_eq!(addresses(&p), [2]);
         let Some(Row::Sensor { name, chosen: true, .. }) = p.rows()[0] else { panic!() };
         assert_eq!(name.as_str(), "mine");
+        // A nearer one heard goes below it.
         p.heard(1, -50, None, true);
         p.heard(2, -60, None, true);
-        assert_eq!(addresses(&p), [Some(1), Some(2), None]);
-        let chosen: Vec<bool> = p.rows().iter().flatten().filter_map(|r| match r {
-            Row::Sensor { chosen, .. } => Some(*chosen),
-            Row::Forget => None,
-        }).collect();
-        assert_eq!(chosen, [false, true]);
-        // Heard without a name, it keeps the one it was chosen by.
-        let Some(Row::Sensor { name, .. }) = p.rows()[1] else { panic!() };
+        assert_eq!(addresses(&p), [2, 1]);
+        let chosen: Vec<bool> = p.rows().iter().flatten().map(|Row::Sensor { chosen, .. }| *chosen).collect();
+        assert_eq!(chosen, [true, false]);
+        // Heard without a name, it keeps the one it was chosen by; with one, it shows it.
+        let Some(Row::Sensor { name, rssi: -60, .. }) = p.rows()[0] else { panic!() };
         assert_eq!(name.as_str(), "mine");
-        assert_eq!(Picker::<u8>::open(None).rows(), [None; POOL + 2]);
+        p.heard(2, -60, Some(b"Polar H10"), true);
+        let Some(Row::Sensor { name, .. }) = p.rows()[0] else { panic!() };
+        assert_eq!(name.as_str(), "Polar H10");
+        assert_eq!(Picker::<u8>::open(None).rows(), [None; POOL + 1]);
+    }
+
+    #[test]
+    fn select_on_the_chosen_opens_its_page_to_try_again_or_forget() {
+        let mut p = Picker::open(Some((9, Name::default())));
+        p.heard(1, -40, None, true);
+        assert_eq!(p.chosen_page(), None);
+        // A stray Select only opens the page; another only tries it again.
+        assert_eq!(p.pick(), Some(Choice::ChosenPage));
+        assert_eq!(p.chosen_page(), Some(ChosenRow::TryAgain));
+        assert_eq!(p.pick(), Some(Choice::TryAgain));
+        p.step(1);
+        assert_eq!(p.pick(), Some(Choice::Forget));
+        // Held at either end of the page.
+        p.step(5);
+        assert_eq!(p.chosen_page(), Some(ChosenRow::Forget));
+        p.step(-5);
+        assert_eq!(p.chosen_page(), Some(ChosenRow::TryAgain));
+        // Back returns to the list where it was; Back again leaves.
+        assert!(p.back());
+        assert_eq!((p.chosen_page(), p.selected()), (None, 0));
+        assert!(!p.back());
+        p.step(1);
+        assert_eq!(p.pick(), Some(Choice::Sensor(1)));
     }
 
     #[test]
     fn the_cursor_stays_on_its_sensor_when_a_nearer_one_is_heard() {
-        let mut p = Picker::open(Some((9, Name::default())));
-        // Unmoved, the cursor is on the first row, whichever that is: the chosen one, unheard.
-        assert_eq!(p.pick(), Some(Choice::Sensor(9)));
-        p.heard(9, -70, None, true);
+        let mut p = Picker::open(None);
         p.heard(1, -60, None, true);
         assert_eq!(p.pick(), Some(Choice::Sensor(1)));
+        // Unmoved, the cursor is on the first row, whichever that is.
         p.heard(2, -50, None, true);
         assert_eq!(p.pick(), Some(Choice::Sensor(2)));
         p.step(1);
@@ -341,10 +389,10 @@ mod tests {
         assert_eq!((p.selected(), p.pick()), (2, Some(Choice::Sensor(1))));
         // Held at either end.
         p.step(5);
-        assert_eq!(p.pick(), Some(Choice::Forget));
+        assert_eq!(p.pick(), Some(Choice::Sensor(1)));
         p.step(-9);
         assert_eq!(p.pick(), Some(Choice::Sensor(3)));
-        assert_eq!(addresses(&p), [Some(3), Some(2), Some(1), Some(9), None]);
+        assert_eq!(addresses(&p), [3, 2, 1]);
     }
 
     #[test]
@@ -363,20 +411,19 @@ mod tests {
     }
 
     #[test]
-    fn with_the_radio_gone_select_only_looks_again() {
+    fn with_the_radio_gone_select_only_looks_again_or_forgets() {
         let mut p = Picker::open(Some((9, Name::of(b"mine"))));
         p.heard(1, -50, None, true);
         p.ended(false);
         p.radio_off();
-        for _ in 0..3 {
-            assert_eq!(p.pick(), Some(Choice::LookAgain));
-            p.step(1);
-        }
-        // Refused with the radio up, the chosen sensor can still be forgotten.
-        let mut r = Picker::open(Some((9, Name::of(b"mine"))));
-        r.ended(true);
-        r.step(1);
-        assert_eq!(r.pick(), Some(Choice::Forget));
+        p.step(1);
+        assert_eq!(p.pick(), Some(Choice::LookAgain));
+        // The chosen sensor can still be forgotten; trying it again looks again.
+        p.step(-1);
+        assert_eq!(p.pick(), Some(Choice::ChosenPage));
+        assert_eq!(p.pick(), Some(Choice::LookAgain));
+        p.step(1);
+        assert_eq!(p.pick(), Some(Choice::Forget));
     }
 
     #[test]
@@ -396,18 +443,18 @@ mod tests {
         }
         // An unwanted one gives way, the weakest first.
         p.heard(100, -99, None, true);
-        assert!(addresses(&p).contains(&Some(100)));
+        assert!(addresses(&p).contains(&100));
         assert!(!p.heard.iter().flatten().any(|h| h.address == full - 1));
         // With every unwanted gone, a stronger wanted one takes the weakest wanted's place...
         for a in 200..200 + full {
             p.heard(a, -30, None, true);
         }
         assert_eq!(p.heard.iter().flatten().filter(|h| h.wanted).count(), POOL);
-        assert!(!addresses(&p).contains(&Some(100)));
+        assert!(!addresses(&p).contains(&100));
         // ...but a weaker one, or one no stronger, is not kept,
         p.heard(250, -98, None, true);
         p.heard(253, -30, None, true);
-        assert!(!addresses(&p).contains(&Some(250)) && !addresses(&p).contains(&Some(253)));
+        assert!(!addresses(&p).contains(&250) && !addresses(&p).contains(&253));
         // and an unwanted one has no room.
         p.heard(251, -10, Some(b"x"), false);
         assert!(!p.heard.iter().flatten().any(|h| h.address == 251));

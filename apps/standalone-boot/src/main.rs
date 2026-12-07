@@ -877,6 +877,18 @@ fn on_press(uart: Uart, press: Press, injected: bool, light_until: &mut Option<I
         *light_until = Some(Instant::now() + LIT_FOR);
         uart.write_line(": face lit for 3 s");
     }
+    // Back on the chosen sensor's page returns to the picker's list, which the pages know nothing of.
+    #[cfg(feature = "ble")]
+    if !press.long && press.button == Button::Back && NAV.lock(|n| n.get().page()) == Page::Picker && ble::picker::back() {
+        // Its wait starts again, as any other press on the picker's would.
+        NAV.lock(|n| {
+            let mut nav = n.get();
+            nav.show(Page::Picker, now_ms());
+            n.set(nav);
+        });
+        wake_display();
+        return;
+    }
     let (moved, page, action) = NAV.lock(|n| {
         let mut nav = n.get();
         let action = wrist_logic::pages::action(nav.page(), press, pairing());

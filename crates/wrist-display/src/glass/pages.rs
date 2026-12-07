@@ -448,8 +448,21 @@ impl Label {
 pub enum PickerRow {
     /// A sensor heard; `chosen` if it is the one wanted now.
     Sensor { label: Label, chosen: bool },
-    /// Choose none.
+}
+
+/// A row of the chosen sensor's page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChosenRow {
+    TryAgain,
     Forget,
+}
+
+/// The chosen sensor's page: its name, then what Select can do to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChosenPage {
+    pub label: Label,
+    pub rows: [ChosenRow; 2],
+    pub selected: usize,
 }
 
 /// Where the picker's scan is.
@@ -471,6 +484,8 @@ pub struct Picker {
     /// The row under the cursor, among `rows`.
     pub selected: usize,
     pub scan: PickerScan,
+    /// Over the list while the chosen sensor's page is open.
+    pub page: Option<ChosenPage>,
 }
 
 impl Picker {
@@ -482,18 +497,33 @@ impl Picker {
         for (row, r) in rows.iter_mut().zip(all.iter().skip(start)) {
             *row = Some(*r);
         }
-        Self { rows, selected: selected.saturating_sub(start), scan }
+        Self { rows, selected: selected.saturating_sub(start), scan, page: None }
     }
 }
 
 const PICKER_ROW: [i32; PICKER_ROWS] = [110, 136, 162];
 const PICKER_HINT: i32 = 190;
 
-/// The sensors heard, nearest first, the one under the cursor drawn black and the rest grey, the
-/// one chosen now with its symbol; under them what Select does or that the scan still looks.
+/// The sensors heard, the chosen first with its symbol, the one under the cursor pointed at, large
+/// and black, the rest grey; under them what Select does or that the scan still looks. Over them,
+/// the chosen sensor's page once Select opened it.
 #[must_use]
 pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
+    if let Some(page) = p.page {
+        b.at(faces.words, TITLE, |l| locale.message(l, Msg::SensorTitleHeartRate));
+        // Its whole name: the page is only ever the chosen one's, so it needs no symbol.
+        b.at(faces.id, PICKER_ROW[0], |l| l.push_verbatim(page.label.as_str()));
+        for (i, (row, baseline)) in page.rows.iter().zip(&PICKER_ROW[1..]).enumerate() {
+            let msg = match row {
+                ChosenRow::TryAgain => Msg::PickerTryAgain,
+                ChosenRow::Forget => Msg::PickerForget,
+            };
+            cursor_row(&mut b, faces, *baseline, i == page.selected, |l| locale.message(l, msg));
+        }
+        b.at(faces.id, PICKER_HINT, |l| locale.message(l, Msg::PickerBackToList));
+        return (b.glass, b.short);
+    }
     b.at(faces.words, TITLE, |l| locale.message(l, Msg::PickerTitle));
     if p.rows.iter().all(Option::is_none) {
         let (state, hint) = match p.scan {
@@ -508,23 +538,8 @@ pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Sho
         return (b.glass, b.short);
     }
     for (i, (row, baseline)) in p.rows.iter().zip(PICKER_ROW).enumerate() {
-        let Some(row) = row else { continue };
-        let text = |l: &mut Line| match *row {
-            PickerRow::Sensor { label, chosen } => {
-                if chosen {
-                    let mut buf = [0u8; 4];
-                    l.push_verbatim(symbol(Shape::Heart, Mark::Solid).encode_utf8(&mut buf))?;
-                    l.push_verbatim(" ")?;
-                }
-                l.push_verbatim(label.as_str())
-            }
-            PickerRow::Forget => locale.message(l, Msg::PickerForget),
-        };
-        if i == p.selected {
-            b.at(faces.id, baseline, text);
-        } else {
-            b.at(faces.id, baseline, |l| l.dimmed(text));
-        }
+        let Some(PickerRow::Sensor { label, chosen }) = *row else { continue };
+        cursor_row(&mut b, faces, baseline, i == p.selected, |l| if chosen { chosen_label(l, label) } else { l.push_verbatim(label.as_str()) });
     }
     let hint = match p.scan {
         PickerScan::Looking => Msg::PickerLooking,
@@ -533,6 +548,34 @@ pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Sho
     };
     b.at(faces.id, PICKER_HINT, |l| locale.message(l, hint));
     (b.glass, b.short)
+}
+
+/// The row under the cursor black, pointed at in the larger face as far as all of it still fits;
+/// any other grey.
+fn cursor_row(b: &mut Builder, faces: &Faces, baseline: i32, selected: bool, text: impl Fn(&mut Line) -> Result<(), Overflow>) {
+    if !selected {
+        b.at(faces.id, baseline, |l| l.dimmed(&text));
+        return;
+    }
+    let pointed = |l: &mut Line, pointer: &str| {
+        l.push_verbatim(pointer)?;
+        text(l)
+    };
+    for (font, pointer) in [(faces.words, "> "), (faces.id, "> "), (faces.id, ">"), (faces.id, "")] {
+        let mut line = Line::new();
+        let whole = pointed(&mut line, pointer).is_ok() && crate::glass::text::fits(&font, baseline, &line);
+        if whole || pointer.is_empty() {
+            return b.at(font, baseline, |l| pointed(l, pointer));
+        }
+    }
+}
+
+/// The chosen sensor's symbol, then its label: cut at the end, never the symbol.
+fn chosen_label(l: &mut Line, label: Label) -> Result<(), Overflow> {
+    let mut buf = [0u8; 4];
+    l.push_verbatim(symbol(Shape::Heart, Mark::Solid).encode_utf8(&mut buf))?;
+    l.push_verbatim(" ")?;
+    l.push_verbatim(label.as_str())
 }
 
 fn push_upper(line: &mut Line, s: &str) -> Result<(), Overflow> {
