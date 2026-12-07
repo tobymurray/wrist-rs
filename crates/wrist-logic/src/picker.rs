@@ -250,9 +250,12 @@ impl<A: Copy + PartialEq> Picker<A> {
     /// What Select does now, opening the chosen sensor's page when it is under the cursor: `None`
     /// while the scan has found nothing yet.
     pub fn pick(&mut self) -> Option<Choice<A>> {
+        // With the radio gone a choice could not reach it, forgetting included.
+        if self.scan == Scan::Off {
+            return Some(Choice::LookAgain);
+        }
         match self.chosen_page() {
             Some(ChosenRow::Forget) => return Some(Choice::Forget),
-            Some(ChosenRow::TryAgain) if self.scan == Scan::Off => return Some(Choice::LookAgain),
             Some(ChosenRow::TryAgain) => return Some(Choice::TryAgain),
             None => {}
         }
@@ -261,7 +264,6 @@ impl<A: Copy + PartialEq> Picker<A> {
                 self.page = Some(0);
                 Some(Choice::ChosenPage)
             }
-            _ if self.scan == Scan::Off => Some(Choice::LookAgain),
             Some(Row::Sensor { address, .. }) => Some(Choice::Sensor(address)),
             None if self.scan == Scan::Looking => None,
             None => Some(Choice::LookAgain),
@@ -410,19 +412,21 @@ mod tests {
     }
 
     #[test]
-    fn with_the_radio_gone_select_only_looks_again_or_forgets() {
+    fn with_the_radio_gone_select_only_looks_again() {
         let mut p = Picker::open(Some((9, Name::of(b"mine"))));
         p.heard(1, -50, None, true);
         p.ended(false);
-        p.radio_off();
-        p.step(1);
-        assert_eq!(p.pick(), Some(Choice::LookAgain));
-        // The chosen sensor can still be forgotten; trying it again looks again.
-        p.step(-1);
+        // The chosen sensor's page open when the radio goes: neither row reaches it.
         assert_eq!(p.pick(), Some(Choice::ChosenPage));
+        p.radio_off();
         assert_eq!(p.pick(), Some(Choice::LookAgain));
         p.step(1);
-        assert_eq!(p.pick(), Some(Choice::Forget));
+        assert_eq!(p.pick(), Some(Choice::LookAgain));
+        assert!(p.back());
+        for _ in 0..2 {
+            assert_eq!(p.pick(), Some(Choice::LookAgain));
+            p.step(1);
+        }
     }
 
     #[test]
