@@ -1316,8 +1316,9 @@ impl Link<'_> {
 
     /// Bring the chip up, and again if it restarts meanwhile; whether it is up.
     async fn start(&mut self) -> bool {
-        // The straps chosen stay chosen across a start.
-        let goals = Goals { peripherals: self.shadow.goals().peripherals, ..shadow_goals() };
+        // The straps chosen stay chosen across a start, and across a reset through the backup record.
+        let [first, rest @ ..] = self.shadow.goals().peripherals;
+        let goals = Goals { peripherals: [first.or_else(kept_strap), rest[0], rest[1]], ..shadow_goals() };
         trace::goals(&goals);
         self.shadow.set_goals(now_ms(), goals);
         // The start this bring-up answers.
@@ -2268,6 +2269,7 @@ impl Link<'_> {
             Hr::Off => None,
             Hr::Want(a) => Some(goals::Want { profile: &HEART_RATE, peer: wrist_ble::PeerAddr { kind: a.kind, addr: a.addr }, priority: 0 }),
         };
+        crate::rtc::set_strap(want.and_then(|w| keep_strap(w.peer)));
         let g = self.shadow.goals();
         let goals = Goals { peripherals: [want, None, None], ..g };
         trace::goals(&goals);
@@ -2648,6 +2650,23 @@ fn shadow_power() -> goals::Power {
         Power::Cable => goals::Power::Cable,
         Power::Battery => goals::Power::Battery,
     }
+}
+
+/// The strap as the backup record keeps it; `None` for an address type it cannot hold.
+fn keep_strap(peer: wrist_ble::PeerAddr) -> Option<wrist_logic::time::backup::Strap> {
+    let random = match peer.kind {
+        k if k == AddrKind::PUBLIC => false,
+        k if k == AddrKind::RANDOM => true,
+        _ => return None,
+    };
+    Some(wrist_logic::time::backup::Strap { addr: peer.addr.raw().try_into().ok()?, random })
+}
+
+/// The strap the backup record kept, as a goal.
+fn kept_strap() -> Option<goals::Want> {
+    let s = crate::rtc::strap()?;
+    let kind = if s.random { AddrKind::RANDOM } else { AddrKind::PUBLIC };
+    Some(goals::Want { profile: &HEART_RATE, peer: wrist_ble::PeerAddr { kind, addr: BdAddr::new(s.addr) }, priority: 0 })
 }
 
 /// What this driver works toward, as the shadow's core takes it: the radio on, the phone always
