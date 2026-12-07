@@ -263,10 +263,8 @@ fn the_unit_is_grey_with_its_reading() {
 }
 
 
-/// A strap read every second for a minute then gone quiet, with the sensor page left up for its
-/// whole 10 minutes on battery and the status taken every second, as the radio task does while
-/// a peripheral is live: the page shows the reading's age only until the reading is hidden, so
-/// its age redraws stop within half a minute however long the page stays up.
+/// A strap gone quiet with the sensor page left up: the reading's age is shown, and redrawn, only
+/// until the reading is hidden, however long the page stays up.
 #[test]
 fn a_quiet_straps_age_is_redrawn_for_under_half_a_minute() {
     use wrist_ble::policy::goals::Power;
