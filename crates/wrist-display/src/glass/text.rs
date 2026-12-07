@@ -35,10 +35,48 @@ pub struct Line {
     len: u8,
     /// Bit `i` set when byte `i` is a digit of a reading or the time.
     figures: u32,
-    /// Bit `i` set when byte `i` is drawn grey: a reading no longer current.
-    dim: u32,
-    /// What is pushed now is dim.
-    dimming: bool,
+    /// Bits `2 * i` and `2 * i + 1`: the [`Tint`] byte `i` is drawn in.
+    tints: u64,
+    /// What is pushed now is drawn in.
+    tint: Tint,
+}
+
+/// The colour a character is drawn in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tint {
+    /// The line's own ink.
+    #[default]
+    Ink,
+    /// Grey.
+    Dim,
+    /// Bluetooth's blue.
+    Blue,
+    /// Stopped until the wearer acts.
+    Amber,
+}
+
+impl Tint {
+    pub const ALL: [Self; 4] = [Self::Ink, Self::Dim, Self::Blue, Self::Amber];
+
+    /// The colour, `ink` being the line's.
+    #[must_use]
+    pub const fn on(self, ink: Abgr2222) -> Abgr2222 {
+        match self {
+            Self::Ink => ink,
+            Self::Dim => DIM,
+            Self::Blue => crate::glass::RING_COLOR,
+            Self::Amber => Abgr2222::AMBER,
+        }
+    }
+
+    const fn of(bits: u64) -> Self {
+        Self::ALL[(bits & 3) as usize]
+    }
+}
+
+/// The bits of [`Line::tints`] below byte `at`.
+const fn tints_below(at: usize) -> u64 {
+    (1 << (2 * at)) - 1
 }
 
 impl Default for Line {
@@ -50,7 +88,7 @@ impl Default for Line {
 impl Line {
     #[must_use]
     pub const fn new() -> Self {
-        Self { buf: [0; LINE_BYTES], len: 0, figures: 0, dim: 0, dimming: false }
+        Self { buf: [0; LINE_BYTES], len: 0, figures: 0, tints: 0, tint: Tint::Ink }
     }
 
     /// Words and numbers come only through [`crate::l10n::Sink`].
@@ -62,9 +100,7 @@ impl Line {
             if figures {
                 self.figures |= 1 << at;
             }
-            if self.dimming {
-                self.dim |= 1 << at;
-            }
+            self.tints |= (self.tint as u64) << (2 * at);
         }
         Ok(())
     }
@@ -74,9 +110,17 @@ impl Line {
     /// # Errors
     /// `f`'s.
     pub fn dimmed(&mut self, f: impl FnOnce(&mut Self) -> Result<(), Overflow>) -> Result<(), Overflow> {
-        let was = core::mem::replace(&mut self.dimming, true);
+        self.tinted(Tint::Dim, f)
+    }
+
+    /// What `f` pushes, drawn in `tint`.
+    ///
+    /// # Errors
+    /// `f`'s.
+    pub fn tinted(&mut self, tint: Tint, f: impl FnOnce(&mut Self) -> Result<(), Overflow>) -> Result<(), Overflow> {
+        let was = core::mem::replace(&mut self.tint, tint);
         let pushed = f(self);
-        self.dimming = was;
+        self.tint = was;
         pushed
     }
 
@@ -103,12 +147,12 @@ impl Line {
         let mut head = *self;
         head.len = u8::try_from(at).ok()?;
         head.figures &= (1 << at) - 1;
-        head.dim &= (1 << at) - 1;
+        head.tints &= tints_below(at);
         let mut tail = Self::new();
         tail.len = self.len - head.len;
         tail.buf[..usize::from(tail.len)].copy_from_slice(&self.buf[at..usize::from(self.len)]);
         tail.figures = self.figures >> at;
-        tail.dim = self.dim >> at;
+        tail.tints = self.tints >> (2 * at);
         Some((head, tail))
     }
 
@@ -116,7 +160,7 @@ impl Line {
         if let Some((i, _)) = self.as_str().char_indices().next_back() {
             self.len = u8::try_from(i).unwrap_or(0);
             self.figures &= (1 << i) - 1;
-            self.dim &= (1 << i) - 1;
+            self.tints &= tints_below(i);
         }
     }
 
@@ -125,15 +169,15 @@ impl Line {
         self.shown().map(|(c, figure, _)| (c, figure))
     }
 
-    /// Whether each character of [`Line::chars`] is drawn grey: as its first byte is.
-    fn dims(&self) -> impl Iterator<Item = bool> + '_ {
+    /// The tint of each character of [`Line::chars`]: its first byte's.
+    fn tints(&self) -> impl Iterator<Item = Tint> + '_ {
         let mut source = self.as_str().char_indices();
         chars(self.as_str()).map(move |c| {
             let (i, first) = source.next().unwrap_or((0, c));
             if first != c {
                 source.next();
             }
-            self.dim & (1 << i) != 0
+            Tint::of(self.tints >> (2 * i))
         })
     }
 
@@ -287,8 +331,7 @@ pub struct Glyph {
     /// Where its face draws it from.
     pub(crate) x: i32,
     pub(crate) figure: bool,
-    /// Drawn grey.
-    pub dim: bool,
+    pub tint: Tint,
 }
 
 /// Each character of `line` in `font`, its advance centred on the panel.
@@ -301,10 +344,10 @@ fn layout<'a>(font: &'a Font, line: &'a Line) -> impl Iterator<Item = Glyph> + '
         })
     };
     let mut pen = CENTRE - cells().map(|(.., a)| a).sum::<i32>() / 2;
-    cells().zip(line.dims()).map(move |((ch, figure, m, advance), dim)| {
+    cells().zip(line.tints()).map(move |((ch, figure, m, advance), tint)| {
         let x = if figure { pen + (advance - m.advance) / 2 } else { pen };
         let ink = if m.ink_right > m.ink_left { (x + m.ink_left, x + m.ink_right) } else { (x, x) };
-        let g = Glyph { ch, pen, advance, ink, x, figure, dim };
+        let g = Glyph { ch, pen, advance, ink, x, figure, tint };
         pen += advance;
         g
     })
@@ -448,12 +491,12 @@ impl Placed {
         layout(&self.font, &self.line)
     }
 
-    /// Draws the characters whose ink meets `columns`, the dim ones in [`DIM`].
+    /// Draws the characters whose ink meets `columns`, each in its [`Tint`] on `ink`.
     fn draw<D: DrawTarget<Color = Abgr2222>>(&self, target: &mut D, columns: &Range<i32>, ink: Abgr2222) {
         for g in self.glyphs().filter(|g| g.ink.0 < columns.end && g.ink.1 > columns.start) {
             let (face, c) = self.font.source(g.ch, g.figure);
             let mut buf = [0u8; 4];
-            let style = Style::left(if g.dim { DIM } else { ink }, Abgr2222::BLACK);
+            let style = Style::left(g.tint.on(ink), Abgr2222::BLACK);
             let _ = face.draw(target, c.encode_utf8(&mut buf), g.x, self.baseline, style);
         }
     }
@@ -570,7 +613,7 @@ mod tests {
     extern crate std;
     use inscribed_disc::geometry::band_chord;
 
-    use super::{fits, ink_rows, layout, narrowest_chord, Font, Line, Metrics, H, MARGIN, SYMBOLS, W};
+    use super::{fits, ink_rows, layout, narrowest_chord, Font, Line, Metrics, Tint, H, MARGIN, SYMBOLS, W};
     use crate::glass::pages::{ATKINSON, POPPINS};
     use crate::glass::symbols::{symbol, Mark, Shape};
 
@@ -582,8 +625,8 @@ mod tests {
         line.push_verbatim("12").unwrap();
         line.dimmed(|l| l.push("34", true)).unwrap();
         let (head, tail) = line.split(2).unwrap();
-        assert_eq!(head.dims().collect::<std::vec::Vec<_>>(), [false, false]);
-        assert_eq!(tail.dims().collect::<std::vec::Vec<_>>(), [true, true]);
+        assert_eq!(head.tints().collect::<std::vec::Vec<_>>(), [Tint::Ink; 2]);
+        assert_eq!(tail.tints().collect::<std::vec::Vec<_>>(), [Tint::Dim; 2]);
         assert_eq!(head.chars().collect::<std::vec::Vec<_>>(), [('1', false), ('2', false)]);
         assert_eq!(tail.chars().collect::<std::vec::Vec<_>>(), [('3', true), ('4', true)]);
     }
@@ -644,18 +687,23 @@ mod tests {
         for font in fonts {
             for _ in 0..300 {
                 let mut line = Line::new();
-                while line.as_str().len() < 28 {
+                // Counted, not open-ended: a line that never grows ends the test rather than hanging it.
+                for _ in 0..28 {
                     let r = next();
                     let pushed = if r % 4 == 0 { line.number(r % 10_000) } else { line.push_verbatim(pieces[(r as usize / 4) % pieces.len()]) };
-                    if pushed.is_err() {
+                    if pushed.is_err() || line.as_str().len() >= 28 {
                         break;
                     }
                 }
                 let baseline = i32::try_from(next() % 260).unwrap() - 10;
                 let mut want = line;
-                while !laid_out_fits(&font, baseline, &want) {
+                for _ in 0..=line.as_str().len() {
+                    if laid_out_fits(&font, baseline, &want) {
+                        break;
+                    }
                     want.pop();
                 }
+                assert!(laid_out_fits(&font, baseline, &want), "{} px at {baseline}: {:?} never fits", font.face.px, line.as_str());
                 let mut glass = super::Glass::new();
                 let _ = glass.put(font, baseline, &line);
                 let got = glass.lines().next().unwrap().text();
@@ -678,16 +726,27 @@ mod tests {
         let (head, tail) = line.split(4).unwrap();
         assert_eq!((head.as_str(), tail.as_str()), ("é 4", "2 x"));
         assert_eq!(head.chars().collect::<std::vec::Vec<_>>(), [('é', false), (' ', false), ('4', true)]);
-        assert_eq!(head.dims().collect::<std::vec::Vec<_>>(), [false, false, true]);
+        assert_eq!(head.tints().collect::<std::vec::Vec<_>>(), [Tint::Ink, Tint::Ink, Tint::Dim]);
         assert_eq!(tail.chars().collect::<std::vec::Vec<_>>(), [('2', true), (' ', false), ('x', false)]);
-        assert_eq!(tail.dims().collect::<std::vec::Vec<_>>(), [true, false, false]);
+        assert_eq!(tail.tints().collect::<std::vec::Vec<_>>(), [Tint::Dim, Tint::Ink, Tint::Ink]);
         let mut popped = line;
         popped.pop();
         popped.pop();
         popped.pop();
-        assert_eq!(popped.dims().collect::<std::vec::Vec<_>>(), [false, false, true]);
+        assert_eq!(popped.tints().collect::<std::vec::Vec<_>>(), [Tint::Ink, Tint::Ink, Tint::Dim]);
         popped.push_verbatim("9").unwrap();
-        assert_eq!(popped.dims().last(), Some(false), "a popped character's grey goes with it");
+        assert_eq!(popped.tints().last(), Some(Tint::Ink), "a popped character's grey goes with it");
+    }
+
+    /// [`Tint::ALL`] is in the order of the bits that hold each.
+    #[test]
+    fn every_tint_reads_back_as_written() {
+        for (i, tint) in Tint::ALL.into_iter().enumerate() {
+            assert_eq!(tint as usize, i);
+            let mut line = Line::new();
+            line.tinted(tint, |l| l.push_verbatim("é")).unwrap();
+            assert_eq!(line.tints().collect::<std::vec::Vec<_>>(), [tint]);
+        }
     }
 
     #[test]

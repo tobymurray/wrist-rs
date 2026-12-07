@@ -136,7 +136,7 @@ are byte for byte the ones it ran, and the recipe holds the image to the install
 installed, on a computer with Bluetooth on.
 
 19. `cmd ble` reads `off (chip in reset)`, as the radio was left. From the face, Down to the
-    Bluetooth page, then Select: the page reads `discoverable`, or `connected` or `secure link`
+    Bluetooth page, then Select: the page reads `discoverable`, or `connecting` or `secure link`
     when a bonded computer nearby reconnects at once (BlueZ does), and `cmd ble` `advertising as
     UNA`. `cmd reset`: once it is back, `cmd ble` reads `advertising as UNA` again.
 20. `ble ping` answers `pong`. If this computer isn't bonded yet: on Linux, `ble --pair`

@@ -14,10 +14,14 @@ rim. `l10n` holds its words per locale, compiled from [`l10n/`](../../l10n); `pa
 | [`tests/repaint.rs`](tests/repaint.rs) | the same | repainting the changed columns in strips, from any frame, every minute of a day, every charge, between every page and through every stress screen, leaves the frame a full render draws |
 | [`tests/figures.rs`](tests/figures.rs) | the same | a line that changes keeps every character that did not where it was |
 | `--features preview` on those tests | on request | PNGs of each case under `target/tmp/wrist-display/`, one folder per typeface |
+| [`examples/mockups.rs`](examples/mockups.rs) | `cargo run -p wrist-display --features preview --example mockups -- target/mockups` | PNGs of the face and the Bluetooth and sensor pages in each of the phone's states, and a labelled `sheet.png` of them all |
 
 The text is [IncisedText](https://crates.io/crates/incised-text)'s. In `glass`, `pages::FACES` picks
 the typeface, Poppins or Atkinson Hyperlegible Next, and `pages::Faces` the face of each
-kind of line. `text` places lines on the disc, `pages` composes the face from a `Status` and
+kind of line. `text` places lines on the disc, each character in its `Tint`: the line's ink, grey,
+Bluetooth's blue or amber. `symbols` draws the glyph row's symbols, and `peers` decides them from
+Bluetooth's status, once for the face and the pages that explain them (`phone_link`: the phone's
+rune, its fill, colour, and whether it is news enough for the face). `pages` composes the face from a `Status` and
 the battery and about pages from theirs, `scene` lays a glass out once so a frame repaints only
 the columns that changed, `stress` composes the screens the console's `page stress` puts in
 place of a page to work the drawing hard, and `dump` codes a frame for the console's `page

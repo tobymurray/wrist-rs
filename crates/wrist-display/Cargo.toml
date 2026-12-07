@@ -18,3 +18,7 @@ wrist-ble.workspace = true
 
 [lints]
 workspace = true
+
+[[example]]
+name = "mockups"
+required-features = ["preview"]

@@ -43,13 +43,15 @@ about-product = { -product }
 
 # The page's title, in capitals like the other pages'.
 bluetooth-title = BLUETOOTH
-# The radio: held off, starting, up but not advertising, advertising, a phone connected, that
-# link encrypted, and the chip failed to start.
+# The phone's link: the radio held off, starting, up but not findable, findable, a phone linked
+# but not yet secure, pairing with it, the link encrypted, and the radio held after a fault.
+# Drawn after Bluetooth's symbol: keep them short.
 bluetooth-off = off
 bluetooth-starting = starting
 bluetooth-on = on
 bluetooth-discoverable = discoverable
-bluetooth-connected = connected
+bluetooth-connecting = connecting
+bluetooth-pairing = pairing
 bluetooth-secure = secure link
 bluetooth-failed = failed
 # How many phones and computers the watch keeps pairing keys for.
@@ -68,7 +70,8 @@ bluetooth-see-page = see Bluetooth
 # the switch, turns it off; again, starts it afresh.
 bluetooth-retry = retry
 
-## The glyph row, on the face above the date
+## The glyph row, on the face above the date: Bluetooth's symbol while the phone's link is
+## news, then a heart for each sensor
 
 # A sensor's reading: beside its symbol, and large on its page.
 face-reading = { $value }
@@ -87,14 +90,17 @@ sensor-age = { $s } s ago
 sensor-none = none chosen
 # Under it: how to choose one.
 sensor-select-chooses = Select chooses one
+# A sensor chosen, nothing else to say: Select opens the picker to change it or forget it.
+sensor-select-changes = Select: change or forget
 # A sensor chosen, the radio off; or held after a fault, its retry on the Bluetooth page.
 sensor-radio-off = Bluetooth off
 sensor-radio-held = Bluetooth stopped
 # Looked for, not linked since it was chosen; during a workout, a few seconds each minute.
 sensor-finding = looking for it
 sensor-finding-slow = looking now and then
-# What the wearer can do while it is looked for, or after it was not found.
-sensor-wear-it = wear it or turn it on
+# What the wearer can do while it is looked for, or after it was not found: a strap another app
+# holds stops advertising, so it looks the same as one switched off.
+sensor-wear-it = wear it, or close other apps
 # Linked, not yet sending.
 sensor-connecting = connecting
 # Sending, but dropping or falling quiet often.
@@ -133,7 +139,10 @@ picker-none-found = none found
 picker-look-again = Select looks again
 # The scan could not run.
 picker-refused = Bluetooth off or busy
-# The last row once a sensor is chosen: choose none.
+# On the chosen sensor's page, Select on it from the list: connect to it again, or choose none.
+picker-try-again = try again
 picker-forget = forget it
+# Under that page's rows.
+picker-back-to-list = Back: the list
 # Under the list: what Select does.
 picker-select-chooses = Select chooses

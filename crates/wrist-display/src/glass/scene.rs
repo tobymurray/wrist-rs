@@ -8,7 +8,7 @@ use embedded_graphics::primitives::Rectangle;
 use incised_text::{Face, Ink, Node, Style};
 use inscribed_disc::{Abgr2222, Surface};
 
-use crate::glass::text::{Glass, LINE_BYTES, MAX_LINES};
+use crate::glass::text::{Glass, Tint, LINE_BYTES, MAX_LINES};
 use crate::glass::{HEIGHT, WIDTH};
 
 #[allow(clippy::cast_possible_wrap)]
@@ -61,7 +61,7 @@ struct Key {
     ink: (i16, i16),
     x: i16,
     figure: bool,
-    dim: bool,
+    tint: Tint,
 }
 
 /// All zeros is nothing, so an empty scene costs no flash.
@@ -75,7 +75,7 @@ struct Drawn {
 }
 
 const NOTHING: Drawn = Drawn {
-    key: Key { ch: '\0', pen: 0, advance: 0, ink: (0, 0), x: 0, figure: false, dim: false },
+    key: Key { ch: '\0', pen: 0, advance: 0, ink: (0, 0), x: 0, figure: false, tint: Tint::Ink },
     face: None,
     c: '\0',
     node: None,
@@ -136,7 +136,7 @@ impl Scene {
         for g in placed.glyphs() {
             let Some(at) = self.glyphs.get_mut(self.n) else { break };
             let (face, c) = placed.font.source(g.ch, g.figure);
-            let key = Key { ch: g.ch, pen: short(g.pen), advance: short(g.advance), ink: (short(g.ink.0), short(g.ink.1)), x: short(g.x), figure: g.figure, dim: g.dim };
+            let key = Key { ch: g.ch, pen: short(g.pen), advance: short(g.advance), ink: (short(g.ink.0), short(g.ink.1)), x: short(g.x), figure: g.figure, tint: g.tint };
             *at = Drawn { key, face: Some(face), c, node: face.glyph(c) };
             self.n += 1;
         }
@@ -237,7 +237,7 @@ impl Scene {
         for run in rows.runs() {
             background(fb, run, columns.clone());
         }
-        let ramps = [ink, crate::glass::text::DIM].map(|ink| [1, 2, 3].map(|level| ink.shade(Abgr2222::BLACK, level).0));
+        let ramps = Tint::ALL.map(|tint| [1, 2, 3].map(|level| tint.on(ink).shade(Abgr2222::BLACK, level).0));
         for at in self.lines.iter().flatten() {
             for d in self.line(at) {
                 let (left, right) = (i32::from(d.key.ink.0), i32::from(d.key.ink.1));
@@ -248,12 +248,12 @@ impl Scene {
                 let Some(face) = d.face else { continue };
                 if let Some(n) = d.node {
                     let top_left = (x + i32::from(n.left), at.baseline - i32::from(n.top));
-                    crate::glass::blit::node(fb, face, n, top_left, ramps[usize::from(d.key.dim)], &columns);
+                    crate::glass::blit::node(fb, face, n, top_left, ramps[d.key.tint as usize], &columns);
                 } else if let Some(mut surface) = Surface::<Abgr2222>::round(fb, WIDTH, HEIGHT) {
                     let width = u32::try_from(columns.end - columns.start).unwrap_or(0);
                     let band = Rectangle::new(Point::new(columns.start, 0), Size::new(width, HEIGHT));
                     let mut buf = [0u8; 4];
-                    let style = Style::left(if d.key.dim { crate::glass::text::DIM } else { ink }, Abgr2222::BLACK);
+                    let style = Style::left(d.key.tint.on(ink), Abgr2222::BLACK);
                     let _ = face.draw(&mut surface.clipped(&band), d.c.encode_utf8(&mut buf), x, at.baseline, style);
                 }
             }

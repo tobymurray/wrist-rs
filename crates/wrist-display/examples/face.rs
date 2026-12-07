@@ -4,14 +4,14 @@
 //!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 07:00 face.raw
 //!     cargo run -p wrist-display --example face -- battery 100 4405 usb battery.raw
 //!     cargo run -p wrist-display --example face -- about 0.1.0 5784ec72019b about.raw
-//!     cargo run -p wrist-display --example face -- bluetooth secure compare:042517 2 bt.raw
+//!     cargo run -p wrist-display --example face -- bluetooth pairing compare:042517 2 bt.raw
 //!     cargo run -p wrist-display --example face -- bluetooth discoverable - old-key bt.raw
 //!     cargo run -p wrist-display --example face -- stress churn 7 stress.raw
 //!
 //! `-` for any reading draws it unset.
 
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, render, About, Battery, Bluetooth, Clock, Date, Prompt, Radio, Status, EN_GB,
+    compose, compose_about, compose_battery, compose_bluetooth, render, About, Battery, Bluetooth, Clock, Date, Prompt, Status, EN_GB,
     FACES,
 };
 use wrist_display::glass::stress::{compose_stress, Stress};
@@ -40,16 +40,24 @@ fn main() {
             FACES,
         ),
         [page, version, build, _] if page == "about" => compose_about(&About { version, build, crc: None }, &EN_GB, FACES),
-        [page, radio, prompt, bonded, _] if page == "bluetooth" => {
-            let radio = match radio.as_str() {
-                "off" => Radio::Off,
-                "starting" => Radio::Starting,
-                "on" => Radio::On,
-                "discoverable" => Radio::Discoverable,
-                "connected" => Radio::Connected,
-                "secure" => Radio::Secure,
-                "failed" => Radio::Failed,
-                _ => panic!("off, starting, on, discoverable, connected, secure or failed"),
+        [page, link, prompt, bonded, _] if page == "bluetooth" => {
+            let phone = {
+                use wrist_ble::policy::status::{PhoneStatus, Unreachable};
+                let since = wrist_ble::Millis(0);
+                match link.as_str() {
+                    "off" => PhoneStatus::Off,
+                    "starting" => PhoneStatus::Unreachable { reason: Unreachable::Starting, since },
+                    "on" => PhoneStatus::Unreachable { reason: Unreachable::Hidden, since },
+                    "discoverable" => PhoneStatus::Discoverable { interval_ms: None },
+                    "connecting" => PhoneStatus::Securing,
+                    "pairing" => PhoneStatus::Pairing { value: 0, left: since },
+                    "secure" => PhoneStatus::Connected,
+                    "failed" => PhoneStatus::Fault {
+                        cause: wrist_ble::policy::chip::FaultCause::StartFailed,
+                        retry_at: wrist_ble::Instant(0),
+                    },
+                    _ => panic!("off, starting, on, discoverable, connecting, pairing, secure or failed"),
+                }
             };
             let prompt = arg(prompt).map(|p| match p.split_once(':') {
                 Some(("compare", v)) => Prompt::Compare(v.parse().expect("six digits")),
@@ -63,7 +71,7 @@ fn main() {
                 wrist_display::l10n::Clock { h: h.parse().expect("hours"), m: m.parse().expect("minutes"), s: 0 }
             });
             let bonded = arg(bonded).filter(|_| !old_key && retry.is_none()).map(|n| n.parse().expect("a count"));
-            compose_bluetooth(&Bluetooth { radio, prompt, bonded, old_key, retry }, &EN_GB, FACES)
+            compose_bluetooth(&Bluetooth { phone, prompt, bonded, old_key, retry }, &EN_GB, FACES)
         }
         [time, date, soc, _] | [time, date, soc, _, _] => {
             let nums = |s: &str, sep| -> Vec<u16> { s.split(sep).map(|n| n.parse().expect("a number")).collect() };

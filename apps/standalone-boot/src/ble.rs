@@ -81,8 +81,8 @@ use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
 use wrist_ble::policy::invariants::Invariant;
 use wrist_ble::policy::peripheral::Stage;
 use wrist_ble::policy::profile::HEART_RATE;
-use wrist_ble::policy::status::{next_change, status, PeerLog, Status as CoreStatus, StatusLog};
-use wrist_display::glass::peers::{Row, Sensor};
+use wrist_ble::policy::status::{next_change, status, PeerLog, PhoneStatus, Status as CoreStatus, StatusLog};
+use wrist_display::glass::peers::{phone_link, Row, Sensor};
 use wrist_ble::policy::tally::Tally;
 use wrist_bluenrg2::shadow::verdict::Disagreement;
 use wrist_bluenrg2::shadow::{Mode, Observer, Shadow};
@@ -696,23 +696,35 @@ fn retry_clock() -> Option<wrist_display::l10n::Clock> {
 
 /// What the Bluetooth page shows.
 pub fn page() -> wrist_display::glass::pages::Bluetooth {
-    use wrist_display::glass::pages::{Bluetooth, Prompt as Digits, Radio as Shown};
-    let radio = match Radio::from_u8(STATE.load(Ordering::Relaxed)) {
-        Radio::Off => Shown::Off,
-        Radio::Starting => Shown::Starting,
-        Radio::Idle => Shown::On,
-        Radio::Advertising => Shown::Discoverable,
-        Radio::Connected if ENCRYPTED.load(Ordering::Relaxed) => Shown::Secure,
-        Radio::Connected => Shown::Connected,
-        Radio::Failed => Shown::Failed,
-    };
+    use wrist_display::glass::pages::{Bluetooth, Prompt as Digits};
+    let phone = page_phone();
     let prompt = waiting().map(|(pairing, value)| match pairing {
         Pairing::Passkey => Digits::Passkey(value),
         Pairing::Compare => Digits::Compare(value),
     });
     let old_key = OLD_KEY.lock(Cell::get).central().is_some();
-    let retry = (radio == Shown::Failed).then(retry_clock).flatten();
-    Bluetooth { radio, prompt, bonded: BONDED_READ.load(Ordering::Relaxed).then(|| BONDED.load(Ordering::Relaxed)), old_key, retry }
+    let retry = matches!(phone, PhoneStatus::Fault { .. }).then(retry_clock).flatten();
+    let bonded = BONDED_READ.load(Ordering::Relaxed).then(|| BONDED.load(Ordering::Relaxed));
+    Bluetooth { phone, prompt, bonded, old_key, retry }
+}
+
+/// The phone's link for the Bluetooth page: the core's status, or the radio's own state while the core is not running.
+fn page_phone() -> PhoneStatus {
+    use wrist_ble::policy::status::Unreachable;
+    let core = PHONE.lock(Cell::get);
+    match Radio::from_u8(STATE.load(Ordering::Relaxed)) {
+        Radio::Off => PhoneStatus::Off,
+        Radio::Failed => match core {
+            PhoneStatus::Fault { .. } => core,
+            _ => PhoneStatus::Fault { cause: wrist_ble::policy::chip::FaultCause::StartFailed, retry_at: wrist_ble::Instant(0) },
+        },
+        Radio::Starting => PhoneStatus::Unreachable { reason: Unreachable::Starting, since: wrist_ble::Millis(0) },
+        // Up, before the core's first status.
+        Radio::Idle | Radio::Advertising | Radio::Connected if core == PhoneStatus::Off => {
+            PhoneStatus::Unreachable { reason: Unreachable::Starting, since: wrist_ble::Millis(0) }
+        }
+        Radio::Idle | Radio::Advertising | Radio::Connected => core,
+    }
 }
 
 /// A central refused for a key the watch has lost.
@@ -2255,12 +2267,17 @@ impl Link<'_> {
         self.chip.translator().held_as(link) == Some(LeConnRole::Peripheral)
     }
 
+    /// The strap has stopped, the only time a retry acts.
+    fn strap_stopped(&self) -> bool {
+        matches!(self.shadow.state().peers[0].map(|p| p.machine.stage), Some(Stage::Stopped(_)))
+    }
+
     /// `hr`: the heart-rate strap chosen, let go, tried again, or shown.
     fn hr(&mut self, hr: Hr) {
         let want = match hr {
             Hr::Show => return self.show_hr(),
             Hr::Retry => {
-                if !matches!(self.shadow.state().peers[0].map(|p| p.machine.stage), Some(Stage::Stopped(_))) {
+                if !self.strap_stopped() {
                     return self.uart.write_line("[ble] hr: not stopped, so nothing to retry");
                 }
                 trace::packet(trace::Dir::PeerRetry, &[0]);
@@ -2491,6 +2508,10 @@ impl Link<'_> {
 }
 
 fn set_state(state: u8) {
+    if state == STATE_OFF {
+        // The core stopped with the radio: its last word on the phone goes with it.
+        PHONE.lock(|p| p.set(PhoneStatus::Off));
+    }
     let was = STATE.swap(state, Ordering::Relaxed);
     if was != state {
         redraw();
@@ -2506,8 +2527,10 @@ fn set_encrypted(on: bool) {
     }
 }
 
-/// The glyph row and the sensor page as the core's status last had them.
+/// The glyph row, the phone for the Bluetooth page's rune and the sensor page as the core's status
+/// last had them.
 static ROW: Mutex<CriticalSectionRawMutex, Cell<Row>> = Mutex::new(Cell::new(Row::EMPTY));
+static PHONE: Mutex<CriticalSectionRawMutex, Cell<PhoneStatus>> = Mutex::new(Cell::new(PhoneStatus::Off));
 static SENSOR: Mutex<CriticalSectionRawMutex, Cell<Sensor>> = Mutex::new(Cell::new(Sensor::NONE));
 
 /// The face's glyph row.
@@ -2520,11 +2543,15 @@ pub fn sensor() -> Sensor {
     SENSOR.lock(Cell::get)
 }
 
-/// `s` on the face and the sensor page, each redrawn only if what it shows has changed.
+/// `s` on the face and the Bluetooth and sensor pages, each redrawn only if what it shows has
+/// changed.
 fn shown(s: &CoreStatus) {
     let (row, sensor) = (Row::of(s), Sensor::of(s));
     if ROW.lock(|r| r.replace(row)) != row {
         crate::redraw(wrist_logic::pages::Page::Face);
+    }
+    if phone_link(PHONE.lock(|p| p.replace(s.phone))) != phone_link(s.phone) {
+        redraw();
     }
     if SENSOR.lock(|p| p.replace(sensor)) != sensor {
         crate::redraw(wrist_logic::pages::Page::Sensor);

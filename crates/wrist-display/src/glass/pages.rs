@@ -10,8 +10,10 @@ use inscribed_disc::{Abgr2222, Surface};
 
 use crate::l10n::Msg;
 
-use crate::glass::peers::{Reading, Row, Sensor};
-use crate::glass::symbols::{symbol, Mark, Shape};
+use wrist_ble::policy::status::{PhoneStatus, Unreachable};
+
+use crate::glass::peers::{phone_link, Reading, Row, Sensor};
+use crate::glass::symbols::{symbol, Mark, Shape, Symbol};
 
 use crate::glass::scene::Scene;
 use crate::glass::switch::Switch;
@@ -123,7 +125,7 @@ impl Builder {
     }
 }
 
-const FACE_ROW: i32 = 56;
+const FACE_ROW: i32 = 57;
 const FACE_DATE: i32 = 84;
 const FACE_TIME: i32 = 143;
 const FACE_BATT: i32 = 175;
@@ -237,7 +239,9 @@ pub fn compose_about(a: &About<'_>, locale: &Locale, faces: &Faces) -> (Glass, S
 /// What the Bluetooth page shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bluetooth {
-    pub radio: Radio,
+    /// The phone's link, the radio's state folded in: the page's switch, its state's word and
+    /// the rune beside it all come from it, so they never disagree.
+    pub phone: PhoneStatus,
     pub prompt: Option<Prompt>,
     /// The centrals the chip keeps keys for, if read.
     pub bonded: Option<u8>,
@@ -245,20 +249,6 @@ pub struct Bluetooth {
     pub old_key: bool,
     /// The radio held after a fault: when it is tried again by itself, if the clock is set.
     pub retry: Option<Clock>,
-}
-
-/// The radio, as the Bluetooth page names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Radio {
-    Off,
-    Starting,
-    /// Up, and not advertising.
-    On,
-    Discoverable,
-    Connected,
-    /// Connected, and the link encrypted.
-    Secure,
-    Failed,
 }
 
 /// Six digits the wearer is asked about while pairing.
@@ -277,24 +267,34 @@ const BT_DIGITS: i32 = 150;
 const BT_HINT: i32 = 176;
 const BT_HINT_2: i32 = 198;
 
-/// A switch for the radio, its state under it and the centrals bonded; while pairing, the six
-/// digits and what to do with them instead.
+/// The word for the phone's link on the Bluetooth page, beside its rune.
+#[must_use]
+pub const fn phone_word(phone: PhoneStatus) -> Msg {
+    match phone {
+        PhoneStatus::Off => Msg::BluetoothOff,
+        PhoneStatus::Unreachable { reason: Unreachable::Starting, .. } => Msg::BluetoothStarting,
+        PhoneStatus::Unreachable { .. } => Msg::BluetoothOn,
+        PhoneStatus::Discoverable { .. } => Msg::BluetoothDiscoverable,
+        PhoneStatus::Securing | PhoneStatus::Unsecured { .. } => Msg::BluetoothConnecting,
+        PhoneStatus::Pairing { .. } => Msg::BluetoothPairing,
+        PhoneStatus::Connected => Msg::BluetoothSecure,
+        PhoneStatus::Fault { .. } => Msg::BluetoothFailed,
+    }
+}
+
+/// A switch for the radio, the phone's link under it in a word beside its rune as the face shows
+/// it (or would, at rest) and the centrals bonded; while pairing, the six digits and what to do
+/// with them instead.
 #[must_use]
 pub fn compose_bluetooth(bt: &Bluetooth, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
-    let state = match bt.radio {
-        Radio::Off => Msg::BluetoothOff,
-        Radio::Starting => Msg::BluetoothStarting,
-        Radio::On => Msg::BluetoothOn,
-        Radio::Discoverable => Msg::BluetoothDiscoverable,
-        Radio::Connected => Msg::BluetoothConnected,
-        Radio::Secure => Msg::BluetoothSecure,
-        Radio::Failed => Msg::BluetoothFailed,
-    };
+    let rune = phone_link(bt.phone).map(|l| l.symbol);
+    let state = phone_word(bt.phone);
+    let held = matches!(bt.phone, PhoneStatus::Fault { .. });
     match bt.prompt {
         Some(Prompt::Compare(value) | Prompt::Passkey(value)) => {
             b.at(faces.words, TITLE, |l| locale.message(l, Msg::BluetoothTitle));
-            b.at(faces.words, BT_STATE, |l| locale.message(l, state));
+            b.at(faces.words, BT_STATE, |l| beside(l, rune, |l| locale.message(l, state)));
             let mut digits = *b"000000";
             for (i, d) in digits.iter_mut().rev().enumerate() {
                 *d = b'0' + u8::try_from(value / 10u32.pow(u32::try_from(i).unwrap_or(0)) % 10).unwrap_or(0);
@@ -308,15 +308,15 @@ pub fn compose_bluetooth(bt: &Bluetooth, locale: &Locale, faces: &Faces) -> (Gla
             }
         }
         None => {
-            b.glass.set_switch(match bt.radio {
-                Radio::Off => Switch::Off,
-                Radio::Starting => Switch::Moving,
+            b.glass.set_switch(match bt.phone {
+                PhoneStatus::Off => Switch::Off,
+                PhoneStatus::Unreachable { reason: Unreachable::Starting, .. } => Switch::Moving,
                 // Held after a fault, the radio is still wanted: Select turns it off.
-                Radio::On | Radio::Discoverable | Radio::Connected | Radio::Secure | Radio::Failed => Switch::On,
+                _ => Switch::On,
             });
             b.at(faces.words, BT_TITLE, |l| locale.message(l, Msg::BluetoothTitle));
-            b.at(faces.words, crate::glass::switch::BELOW, |l| locale.message(l, state));
-            if let Some(at) = bt.retry.filter(|_| bt.radio == Radio::Failed) {
+            b.at(faces.words, crate::glass::switch::BELOW, |l| beside(l, rune, |l| locale.message(l, state)));
+            if let Some(at) = bt.retry.filter(|_| held) {
                 b.at(faces.id, BT_BONDED, |l| {
                     locale.message(l, Msg::BluetoothRetry)?;
                     l.push_verbatim(" ")?;
@@ -332,14 +332,29 @@ pub fn compose_bluetooth(bt: &Bluetooth, locale: &Locale, faces: &Faces) -> (Gla
     (b.glass, b.short)
 }
 
+/// `symbol` in its colour.
+fn push_symbol(line: &mut Line, symbol: Symbol) -> Result<(), Overflow> {
+    let mut buf = [0u8; 4];
+    line.tinted(symbol.tint, |l| l.push_verbatim(symbol.char().encode_utf8(&mut buf)))
+}
+
+/// What `f` pushes, after `symbol` if there is one.
+fn beside(line: &mut Line, symbol: Option<Symbol>, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) -> Result<(), Overflow> {
+    if let Some(symbol) = symbol {
+        push_symbol(line, symbol)?;
+        line.push_verbatim(" ")?;
+    }
+    f(line)
+}
+
 /// The phone's symbol, then each peripheral's with its reading, grey once it is not current.
 fn push_row(line: &mut Line, locale: &Locale, row: &Row) -> Result<(), Overflow> {
     let mut buf = [0u8; 4];
     let mut first = true;
     let mut gap = |line: &mut Line| if core::mem::replace(&mut first, false) { Ok(()) } else { line.push_verbatim("  ") };
-    if let Some(mark) = row.phone {
+    if let Some(rune) = row.phone {
         gap(line)?;
-        line.push_verbatim(symbol(Shape::Phone, mark).encode_utf8(&mut buf))?;
+        push_symbol(line, rune)?;
     }
     for peer in row.peers.iter().flatten() {
         gap(line)?;
@@ -356,16 +371,21 @@ fn push_row(line: &mut Line, locale: &Locale, row: &Row) -> Result<(), Overflow>
     Ok(())
 }
 
+const SENSOR_SYMBOL: i32 = 52;
 const SENSOR_VALUE: i32 = 125;
 const SENSOR_UNIT: i32 = 157;
 const SENSOR_STATE: [i32; 2] = [118, 148];
 const SENSOR_HINT: [i32; 2] = [182, 204];
 
-/// A sensor's reading in large figures, with what is wrong or its unit under it; or what it is
+/// Its symbol as the face's row shows it, over its title, which leaves no room for it beside; a
+/// sensor's reading in large figures, with what is wrong or its unit under it; or what it is
 /// doing; then what the wearer can do, or a stale reading's age.
 #[must_use]
 pub fn compose_sensor(sensor: &Sensor, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
+    if let Some(symbol) = sensor.symbol {
+        b.at(faces.words, SENSOR_SYMBOL, |l| push_symbol(l, symbol));
+    }
     b.at(faces.words, TITLE, |l| locale.message(l, sensor.title));
     if let Some(Reading { value, stale_s }) = sensor.reading {
         let value = |l: &mut Line| locale.message(l, Msg::FaceReading { value: u32::from(value) });
@@ -428,8 +448,22 @@ impl Label {
 pub enum PickerRow {
     /// A sensor heard; `chosen` if it is the one wanted now.
     Sensor { label: Label, chosen: bool },
-    /// Choose none.
+}
+
+/// A row of the chosen sensor's page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChosenRow {
+    TryAgain,
     Forget,
+}
+
+/// The chosen sensor's page: its name, then what Select can do to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChosenPage {
+    pub label: Label,
+    /// Trying it again offered above forgetting it: only once it has stopped.
+    pub try_again: bool,
+    pub selected: usize,
 }
 
 /// Where the picker's scan is.
@@ -451,6 +485,8 @@ pub struct Picker {
     /// The row under the cursor, among `rows`.
     pub selected: usize,
     pub scan: PickerScan,
+    /// Over the list while the chosen sensor's page is open.
+    pub page: Option<ChosenPage>,
 }
 
 impl Picker {
@@ -462,18 +498,33 @@ impl Picker {
         for (row, r) in rows.iter_mut().zip(all.iter().skip(start)) {
             *row = Some(*r);
         }
-        Self { rows, selected: selected.saturating_sub(start), scan }
+        Self { rows, selected: selected.saturating_sub(start), scan, page: None }
     }
 }
 
 const PICKER_ROW: [i32; PICKER_ROWS] = [110, 136, 162];
 const PICKER_HINT: i32 = 190;
 
-/// The sensors heard, nearest first, the one under the cursor drawn black and the rest grey, the
-/// one chosen now with its symbol; under them what Select does or that the scan still looks.
+/// The sensors heard, under them what Select does or that the scan still looks, and over them the
+/// chosen sensor's page once Select opened it.
 #[must_use]
 pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
+    if let Some(page) = p.page {
+        b.at(faces.words, TITLE, |l| locale.message(l, Msg::SensorTitleHeartRate));
+        // Its whole name: the page is only ever the chosen one's, so it needs no symbol.
+        b.at(faces.id, PICKER_ROW[0], |l| l.push_verbatim(page.label.as_str()));
+        let rows: &[ChosenRow] = if page.try_again { &[ChosenRow::TryAgain, ChosenRow::Forget] } else { &[ChosenRow::Forget] };
+        for (i, (row, baseline)) in rows.iter().zip(&PICKER_ROW[1..]).enumerate() {
+            let msg = match row {
+                ChosenRow::TryAgain => Msg::PickerTryAgain,
+                ChosenRow::Forget => Msg::PickerForget,
+            };
+            cursor_row(&mut b, faces, *baseline, i == page.selected, |l| locale.message(l, msg));
+        }
+        b.at(faces.id, PICKER_HINT, |l| locale.message(l, Msg::PickerBackToList));
+        return (b.glass, b.short);
+    }
     b.at(faces.words, TITLE, |l| locale.message(l, Msg::PickerTitle));
     if p.rows.iter().all(Option::is_none) {
         let (state, hint) = match p.scan {
@@ -488,23 +539,8 @@ pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Sho
         return (b.glass, b.short);
     }
     for (i, (row, baseline)) in p.rows.iter().zip(PICKER_ROW).enumerate() {
-        let Some(row) = row else { continue };
-        let text = |l: &mut Line| match *row {
-            PickerRow::Sensor { label, chosen } => {
-                if chosen {
-                    let mut buf = [0u8; 4];
-                    l.push_verbatim(symbol(Shape::Heart, Mark::Solid).encode_utf8(&mut buf))?;
-                    l.push_verbatim(" ")?;
-                }
-                l.push_verbatim(label.as_str())
-            }
-            PickerRow::Forget => locale.message(l, Msg::PickerForget),
-        };
-        if i == p.selected {
-            b.at(faces.id, baseline, text);
-        } else {
-            b.at(faces.id, baseline, |l| l.dimmed(text));
-        }
+        let Some(PickerRow::Sensor { label, chosen }) = *row else { continue };
+        cursor_row(&mut b, faces, baseline, i == p.selected, |l| if chosen { chosen_label(l, label) } else { l.push_verbatim(label.as_str()) });
     }
     let hint = match p.scan {
         PickerScan::Looking => Msg::PickerLooking,
@@ -513,6 +549,35 @@ pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Sho
     };
     b.at(faces.id, PICKER_HINT, |l| locale.message(l, hint));
     (b.glass, b.short)
+}
+
+/// The row under the cursor black, pointed at in the larger face as far as all of it still fits,
+/// the pointer dropped only where that keeps all of it; any other grey.
+fn cursor_row(b: &mut Builder, faces: &Faces, baseline: i32, selected: bool, text: impl Fn(&mut Line) -> Result<(), Overflow>) {
+    if !selected {
+        b.at(faces.id, baseline, |l| l.dimmed(&text));
+        return;
+    }
+    let pointed = |l: &mut Line, pointer: &str| {
+        l.push_verbatim(pointer)?;
+        text(l)
+    };
+    for (font, pointer) in [(faces.words, "> "), (faces.id, "> "), (faces.id, ">"), (faces.id, "")] {
+        let mut line = Line::new();
+        if pointed(&mut line, pointer).is_ok() && crate::glass::text::fits(&font, baseline, &line) {
+            return b.at(font, baseline, |l| pointed(l, pointer));
+        }
+    }
+    // Cut however it is drawn: the text rather than the pointer.
+    b.at(faces.id, baseline, |l| pointed(l, ">"));
+}
+
+/// The chosen sensor's symbol, then its label: cut at the end, never the symbol.
+fn chosen_label(l: &mut Line, label: Label) -> Result<(), Overflow> {
+    let mut buf = [0u8; 4];
+    l.push_verbatim(symbol(Shape::Heart, Mark::Solid).encode_utf8(&mut buf))?;
+    l.push_verbatim(" ")?;
+    l.push_verbatim(label.as_str())
 }
 
 fn push_upper(line: &mut Line, s: &str) -> Result<(), Overflow> {
