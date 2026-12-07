@@ -99,3 +99,14 @@ fn a_long_chosen_name_keeps_its_mark() {
         assert!(row.trim_start_matches('>').trim_start().starts_with(heart()), "{name}: {row:?}");
     }
 }
+
+/// A row under the cursor cut anyway keeps its pointer: the pointer is dropped only to keep all of it.
+#[test]
+fn a_cut_row_under_the_cursor_keeps_its_pointer() {
+    for name in ["Polar H10 A1B2C3D4", "Polar Sense B5A3F42C", "Garmin HRM-Pro:123456"] {
+        let chosen = PickerRow::Sensor { label: Label::new(name), chosen: true };
+        let (glass, short) = compose_picker(&Picker::window(&[chosen, row(1)], 0, PickerScan::Done), &EN_GB, FACES);
+        let text = glass.lines().nth(1).map(|l: &Placed| l.text().to_owned()).unwrap_or_default();
+        assert!(short != 0 && text.starts_with('>'), "{name}: {text:?} {short:#b}");
+    }
+}

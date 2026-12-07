@@ -549,8 +549,8 @@ pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Sho
     (b.glass, b.short)
 }
 
-/// The row under the cursor black, pointed at in the larger face as far as all of it still fits;
-/// any other grey.
+/// The row under the cursor black, pointed at in the larger face as far as all of it still fits,
+/// the pointer dropped only where that keeps all of it; any other grey.
 fn cursor_row(b: &mut Builder, faces: &Faces, baseline: i32, selected: bool, text: impl Fn(&mut Line) -> Result<(), Overflow>) {
     if !selected {
         b.at(faces.id, baseline, |l| l.dimmed(&text));
@@ -562,11 +562,12 @@ fn cursor_row(b: &mut Builder, faces: &Faces, baseline: i32, selected: bool, tex
     };
     for (font, pointer) in [(faces.words, "> "), (faces.id, "> "), (faces.id, ">"), (faces.id, "")] {
         let mut line = Line::new();
-        let whole = pointed(&mut line, pointer).is_ok() && crate::glass::text::fits(&font, baseline, &line);
-        if whole || pointer.is_empty() {
+        if pointed(&mut line, pointer).is_ok() && crate::glass::text::fits(&font, baseline, &line) {
             return b.at(font, baseline, |l| pointed(l, pointer));
         }
     }
+    // Cut however it is drawn: the text rather than the pointer.
+    b.at(faces.id, baseline, |l| pointed(l, ">"));
 }
 
 /// The chosen sensor's symbol, then its label: cut at the end, never the symbol.
