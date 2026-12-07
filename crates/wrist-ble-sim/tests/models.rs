@@ -88,7 +88,7 @@ struct Peripherals {
 impl Peripherals {
     fn ctx(&self) -> Ctx<'static> {
         let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
-        Ctx { profile: &HR, peer, power: Power::Battery, workout: self.workout }
+        Ctx { profile: &HR, peer, power: Power::Battery, workout: self.workout, radio: true }
     }
 
     /// A workout's slow search looks once a minute, so its model moves a minute at a time.

@@ -1207,3 +1207,44 @@ fn coverage_follows_the_window_past_a_good_spell() {
     }
     assert!(p.unstable(&HR, t(600_500), false));
 }
+
+/// The backoff starts again when the chip comes up.
+#[test]
+fn the_backoff_starts_again_with_the_radio() {
+    let c = ctx(&HR);
+    let mut p = Peripheral::default().step(&c, t(0), Event::Want);
+    for _ in 0..4 {
+        p = p.step(&c, t(0), Event::ConnectFailed(FailureKind::Timeout)).step(&c, t(0), Event::RadioUp);
+    }
+    p = p.step(&c, t(0), Event::ConnectFailed(FailureKind::Timeout));
+    let Stage::Backoff { until } = p.stage else { panic!("{:?}", p.stage) };
+    assert!(until <= t(0) + per::BACKOFF[0] + Millis(per::BACKOFF[0].0 / 4), "{until:?}");
+}
+
+/// A workout's slow search ends at its deadline: the chip coming up that instant starts a fresh give-up.
+#[test]
+fn a_slow_search_ends_at_its_deadline() {
+    let c = ctx(&HR);
+    let mut p = Peripheral::default().step(&c, t(0), Event::Want).step(&c, t(0), Event::Attempting);
+    p.slow_until = Some(t(90_000));
+    let up = p.step(&c, t(90_000), Event::RadioUp);
+    assert_eq!((up.slow_until, up.heard_at), (None, t(90_000)));
+    let early = p.step(&c, t(89_999), Event::RadioUp);
+    assert_eq!(early.slow_until, Some(t(90_000)));
+}
+
+/// The chip coming up looks for the peripheral at once, from any wait, with a fresh window.
+#[test]
+fn the_radio_coming_up_looks_at_once() {
+    let c = ctx(&HR);
+    let sought = Peripheral::default().step(&c, t(0), Event::Want).step(&c, t(0), Event::Attempting);
+    let up = sought.step(&c, t(60_000), Event::RadioUp).step(&c, t(61_000), Event::Tick);
+    assert!(matches!(up.stage, Stage::Seeking { .. }), "{:?}", up.stage);
+    assert_eq!(up.attempts, sought.attempts);
+    for stage in [Stage::Backoff { until: t(90_000) }, Stage::SlowWait { until: t(90_000) }, Stage::Waiting { until: t(90_000) }] {
+        let mut p = sought;
+        p.stage = stage;
+        let p = p.step(&c, t(60_000), Event::RadioUp);
+        assert_eq!((p.stage, p.attempts), (Stage::Seeking { since: t(60_000), quick: 0 }, sought.attempts + 1), "{stage:?}");
+    }
+}

@@ -1035,6 +1035,14 @@ fn act(action: Action) {
     match action {
         Action::ToggleBluetooth => ble::toggle(),
         Action::Compare(yes) => ble::answer(yes),
+        Action::OpenPicker => ble::picker::open(),
+        Action::Move(by) => ble::picker::step(by),
+        Action::Pick => {
+            if ble::picker::pick() {
+                show_page(Page::Sensor);
+            }
+        }
+        Action::LeavePicker => ble::picker::close(),
     }
     #[cfg(not(feature = "ble"))]
     let _ = action;
@@ -1061,8 +1069,10 @@ fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>) -> (Glass
         Page::Bluetooth => pages::compose_bluetooth(&ble::page(), locale, pages::FACES),
         #[cfg(feature = "ble")]
         Page::Sensor => pages::compose_sensor(&ble::sensor(), locale, pages::FACES),
+        #[cfg(feature = "ble")]
+        Page::Picker => pages::compose_picker(&ble::picker::view(), locale, pages::FACES),
         #[cfg(not(feature = "ble"))]
-        Page::Bluetooth | Page::Sensor => pages::compose(&glass::status(soc_pct), locale, pages::FACES),
+        Page::Bluetooth | Page::Sensor | Page::Picker => pages::compose(&glass::status(soc_pct), locale, pages::FACES),
         Page::About => pages::compose_about(
             &pages::About {
                 version: version::VERSION,

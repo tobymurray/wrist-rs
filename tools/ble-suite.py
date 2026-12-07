@@ -610,7 +610,8 @@ class Strap:
         return self.spec.startswith('bumble:')
 
     def address(self):
-        """The strap's address as `hr` takes it, or None: hr-sim-bumble.py's static random one, hr-sim.py's adapter's."""
+        """The strap's address as `hr` takes it, or None: hr-sim-bumble.py's static random one, hr-sim.py's adapter's
+        public one."""
         if self.bumble:
             flags = self.flags
             given = flags[flags.index('--address') + 1] if '--address' in flags[:-1] else BUMBLE_ADDRESS
@@ -618,7 +619,10 @@ class Strap:
         p = subprocess.run(['busctl', '--system', 'get-property', 'org.bluez', f'/org/bluez/{self.spec}', 'org.bluez.Adapter1', 'Address'],
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         m = re.search(r'"([0-9A-Fa-f:]{17})"', p.stdout)
-        return m[1].upper() if m else None
+        if not m:
+            return None
+        # As the watch prints a public address that could be static random.
+        return m[1].upper() + (' (public)' if int(m[1][:2], 16) >= 0xC0 else '')
 
     def argv(self):
         if self.spec.startswith('bumble:'):
@@ -850,7 +854,7 @@ async def reasons(usb, marks):
 
 # -- scenarios --
 
-SEEN = re.compile(r'\[ble\] seen ([0-9A-F]{2}(?::[0-9A-F]{2}){5})(?: \(random\))? (-?\d+) dBm(?: \(scan response\))?(?: "([^"]*)")?(.*)$')
+SEEN = re.compile(r'\[ble\] seen ([0-9A-F]{2}(?::[0-9A-F]{2}){5})(?: \((?:random|public)\))? (-?\d+) dBm(?: \(scan response\))?(?: "([^"]*)")?(.*)$')
 
 
 def heard(lines, name='HR-SIM', service='180D'):
@@ -1219,7 +1223,7 @@ class Chosen:
             return False
         answer = await self.usb.ask(f'hr {address}', r'\[ble\] (hr|off|usage|not queued)', 5)
         self.chosen = True
-        return self.s.check(answer and answer.startswith('[ble] hr'), f'`hr {address}` taken ({answer})')
+        return self.s.check(answer and answer.startswith('[ble] hr') and 'public or random' not in answer, f'`hr {address}` taken ({answer})')
 
     async def live(self, timeout=40):
         """Whether the strap is live within `timeout`; the seconds it took recorded."""

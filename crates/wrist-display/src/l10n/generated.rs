@@ -3,7 +3,7 @@
 use crate::l10n::{DatePiece, Locale, Piece, Plural, TimePiece};
 
 /// How many messages there are.
-pub const MESSAGES: usize = 57;
+pub const MESSAGES: usize = 65;
 
 /// Every message, in `l10n/en.ftl`'s order, with its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +105,9 @@ pub enum Msg {
     // No sensor chosen.
     /// `none chosen`
     SensorNone,
+    // Under it: how to choose one.
+    /// `Select chooses one`
+    SensorSelectChooses,
     // A sensor chosen, the radio off; or held after a fault, its retry on the Bluetooth page.
     /// `Bluetooth off`
     SensorRadioOff,
@@ -160,6 +163,26 @@ pub enum Msg {
     SensorBusy,
     /// `it carries on after`
     SensorBusyHint,
+    // The picker's title, in capitals like the pages' titles.
+    /// `CHOOSE`
+    PickerTitle,
+    // While its scan runs, under the sensors heard so far.
+    /// `looking`
+    PickerLooking,
+    // The scan over, none heard; and what Select does then.
+    /// `none found`
+    PickerNoneFound,
+    /// `Select looks again`
+    PickerLookAgain,
+    // The scan could not run.
+    /// `Bluetooth off or busy`
+    PickerRefused,
+    // The last row once a sensor is chosen: choose none.
+    /// `forget it`
+    PickerForget,
+    // Under the list: what Select does.
+    /// `Select chooses`
+    PickerSelectChooses,
 }
 
 impl Msg {
@@ -203,27 +226,35 @@ impl Msg {
             Self::SensorUnitBpm => (33, [0]),
             Self::SensorAge { s: a0 } => (34, [a0]),
             Self::SensorNone => (35, [0]),
-            Self::SensorRadioOff => (36, [0]),
-            Self::SensorRadioHeld => (37, [0]),
-            Self::SensorFinding => (38, [0]),
-            Self::SensorFindingSlow => (39, [0]),
-            Self::SensorWearIt => (40, [0]),
-            Self::SensorConnecting => (41, [0]),
-            Self::SensorUnstable => (42, [0]),
-            Self::SensorCheckFit => (43, [0]),
-            Self::SensorIdle => (44, [0]),
-            Self::SensorQuiet => (45, [0]),
-            Self::SensorNoContact => (46, [0]),
-            Self::SensorReconnecting => (47, [0]),
-            Self::SensorAttempt { n: a0 } => (48, [a0]),
-            Self::SensorServiceMissing => (49, [0]),
-            Self::SensorLookingAgain => (50, [0]),
-            Self::SensorNotFound => (51, [0]),
-            Self::SensorKeptDropping => (52, [0]),
-            Self::SensorPairingFailed => (53, [0]),
-            Self::SensorIncompatible => (54, [0]),
-            Self::SensorBusy => (55, [0]),
-            Self::SensorBusyHint => (56, [0]),
+            Self::SensorSelectChooses => (36, [0]),
+            Self::SensorRadioOff => (37, [0]),
+            Self::SensorRadioHeld => (38, [0]),
+            Self::SensorFinding => (39, [0]),
+            Self::SensorFindingSlow => (40, [0]),
+            Self::SensorWearIt => (41, [0]),
+            Self::SensorConnecting => (42, [0]),
+            Self::SensorUnstable => (43, [0]),
+            Self::SensorCheckFit => (44, [0]),
+            Self::SensorIdle => (45, [0]),
+            Self::SensorQuiet => (46, [0]),
+            Self::SensorNoContact => (47, [0]),
+            Self::SensorReconnecting => (48, [0]),
+            Self::SensorAttempt { n: a0 } => (49, [a0]),
+            Self::SensorServiceMissing => (50, [0]),
+            Self::SensorLookingAgain => (51, [0]),
+            Self::SensorNotFound => (52, [0]),
+            Self::SensorKeptDropping => (53, [0]),
+            Self::SensorPairingFailed => (54, [0]),
+            Self::SensorIncompatible => (55, [0]),
+            Self::SensorBusy => (56, [0]),
+            Self::SensorBusyHint => (57, [0]),
+            Self::PickerTitle => (58, [0]),
+            Self::PickerLooking => (59, [0]),
+            Self::PickerNoneFound => (60, [0]),
+            Self::PickerLookAgain => (61, [0]),
+            Self::PickerRefused => (62, [0]),
+            Self::PickerForget => (63, [0]),
+            Self::PickerSelectChooses => (64, [0]),
         }
     }
 }
@@ -312,6 +343,8 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Arg(0), Piece::Text(" s ago")],
         // sensor-none
         &[Piece::Text("none chosen")],
+        // sensor-select-chooses
+        &[Piece::Text("Select chooses one")],
         // sensor-radio-off
         &[Piece::Text("Bluetooth off")],
         // sensor-radio-held
@@ -354,6 +387,20 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("radio busy")],
         // sensor-busy-hint
         &[Piece::Text("it carries on after")],
+        // picker-title
+        &[Piece::Text("CHOOSE")],
+        // picker-looking
+        &[Piece::Text("looking")],
+        // picker-none-found
+        &[Piece::Text("none found")],
+        // picker-look-again
+        &[Piece::Text("Select looks again")],
+        // picker-refused
+        &[Piece::Text("Bluetooth off or busy")],
+        // picker-forget
+        &[Piece::Text("forget it")],
+        // picker-select-chooses
+        &[Piece::Text("Select chooses")],
     ],
     weekdays: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
     months: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec"],

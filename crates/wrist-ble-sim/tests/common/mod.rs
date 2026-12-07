@@ -70,7 +70,7 @@ pub fn secs(s: u64) -> Instant {
 }
 
 pub fn ctx(profile: &'static Profile) -> Ctx<'static> {
-    Ctx { profile, peer: peer(), power: Power::Battery, workout: false }
+    Ctx { profile, peer: peer(), power: Power::Battery, workout: false, radio: true }
 }
 
 pub fn bpm(value: u16) -> Event {

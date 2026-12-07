@@ -68,6 +68,8 @@ pub struct Ctx<'a> {
     pub peer: PeerAddr,
     pub power: Power,
     pub workout: bool,
+    /// The chip is up: none of the machine's clocks runs while it is not.
+    pub radio: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -121,6 +123,9 @@ pub enum Event {
     Unwant,
     /// A tap, a workout starting, or the goal asserted again.
     Retry,
+    /// The chip came up: the search starts again, with the whole give-up ahead of it unless a
+    /// workout's slow search is under way.
+    RadioUp,
     /// The chip took the attempt to connect: its window starts now, and not before.
     Attempting,
     /// The attempt was cancelled for something else: its window stops until the next.
@@ -177,6 +182,7 @@ impl Peripheral {
                 self.seek(now, 0);
             }
             (Stage::Off | Stage::Stopped(_), _) | (_, Event::Want | Event::Retry | Event::Free) | (Stage::Dropping { .. }, Event::Busy(_)) => {}
+            (_, Event::RadioUp) => self.radio_up(now),
             (Stage::Linked { link, .. } | Stage::Live { link, .. }, Event::Busy(c)) => self.drop_link(link, Then::Stop(StopReason::RadioBusy(c))),
             (_, Event::Busy(c)) => self.stage = Stage::Stopped(StopReason::RadioBusy(c)),
             (Stage::Seeking { quick, .. }, Event::LinkUp(link)) => {
@@ -277,6 +283,9 @@ impl Peripheral {
     /// When the machine's stage or its status next changes by time alone.
     #[must_use]
     pub fn deadline(&self, ctx: &Ctx<'_>, now: Instant) -> Option<Instant> {
+        if !ctx.radio {
+            return None;
+        }
         let p = ctx.profile;
         let give_up = self.give_up_applies(p).then(|| self.slow_until.filter(|_| ctx.workout).unwrap_or(self.heard_at + GIVE_UP));
         let stage = match self.stage {
@@ -313,6 +322,20 @@ impl Peripheral {
     fn fresh(&mut self, now: Instant) {
         *self = Self { chosen_at: now, heard_at: now, ..Self::default() };
         self.seek(now, 0);
+    }
+
+    fn radio_up(&mut self, now: Instant) {
+        self.slow_until = self.slow_until.filter(|&until| until > now);
+        if self.slow_until.is_none() {
+            self.heard_at = now;
+        }
+        self.backoff = 0;
+        match self.stage {
+            // Sought when the radio went: its attempt went with the chip, and is not counted again.
+            Stage::Seeking { .. } => self.tried = false,
+            Stage::Backoff { .. } | Stage::SlowWait { .. } | Stage::Waiting { .. } => self.seek(now, 0),
+            _ => {}
+        }
     }
 
     fn seek(&mut self, now: Instant, quick: u8) {
@@ -381,6 +404,9 @@ impl Peripheral {
     }
 
     fn tick(&mut self, ctx: &Ctx<'_>, now: Instant) {
+        if !ctx.radio {
+            return;
+        }
         let p = ctx.profile;
         if self.give_up_applies(p) && now >= self.heard_at + GIVE_UP {
             let reason = if self.linked_since_heard { StopReason::KeptDropping } else { StopReason::NotFound };

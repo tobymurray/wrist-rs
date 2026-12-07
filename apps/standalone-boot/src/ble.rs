@@ -39,6 +39,7 @@
 //! driver carries them out; a policy command sent otherwise is a `[ble] shadow:` line, counted on
 //! the `ble` line.
 
+pub(crate) mod picker;
 #[cfg(feature = "ble-probe")]
 mod probe;
 pub(crate) mod trace;
@@ -70,6 +71,7 @@ use bluenrg2::{
     event_code, io_capability, AddrKind, BdAddr, BootReason, Event, BleStatus,
     PairingReason, VendorEvent, ATT_HEADER_LEN,
 };
+use wrist_bluenrg2::console::StrapAddress;
 use wrist_ble::policy::chip::Action;
 use wrist_ble::{
     Cccd, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
@@ -169,6 +171,10 @@ enum Request {
     IntervalNow(u16, u16),
     /// `ble scan`: seconds, and a duty in place of the power source's.
     Scan(u8, Option<Scan>),
+    /// The picker opened: its scan.
+    PickerScan,
+    /// The picker left: its scan stopped.
+    PickerClosed,
     /// `ble probe refuse <hex>`: the core's next command answered with this status, unsent.
     #[cfg(feature = "ble-probe")]
     ProbeRefuse(u8),
@@ -527,9 +533,12 @@ pub fn hr(args: &[u8], uart: Uart) {
         b"" => Hr::Show,
         b"off" => Hr::Off,
         b"retry" => Hr::Retry,
-        rest => match core::str::from_utf8(rest).ok().and_then(wrist_bluenrg2::console::parse_address) {
-            Some(addr) => Hr::Want(addr),
-            None => return uart.write_line("[ble] usage: hr [<address>[ (random)]|off|retry]"),
+        rest => match core::str::from_utf8(rest).map_err(|_| StrapAddress::Unreadable).and_then(wrist_bluenrg2::console::parse_strap) {
+            Ok(addr) => Hr::Want(addr),
+            Err(StrapAddress::EitherType) => {
+                return uart.write_line("[ble] hr: that address can be public or random: add (random) as `ble scan` prints it, or (public)")
+            }
+            Err(StrapAddress::Unreadable) => return uart.write_line("[ble] usage: hr [<address>[ (random)| (public)]|off|retry]"),
         },
     };
     queue(Request::Hr(hr), uart);
@@ -790,6 +799,8 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
                 | Request::Hr(_) => {
                     uart.write_line("[ble] off; `ble on` starts it");
                 }
+                Request::PickerScan => picker::ended(true),
+                Request::PickerClosed => {}
                 #[cfg(feature = "ble-probe")]
                 Request::Probe
                 | Request::ProbeMatrix(_)
@@ -833,7 +844,9 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
             &mut *shadow,
         );
         // The core gave up on the chip: held in reset until it tries again, or is asked to.
-        if !(link.start().await && link.serve(&mut changes).await) {
+        let served = link.start().await && link.serve(&mut changes).await;
+        picker::radio_off();
+        if !served {
             link.last_status();
             link.chip_gone();
             set_state(STATE_FAILED);
@@ -1162,6 +1175,8 @@ impl Link<'_> {
                 }
             }
             Request::Scan(seconds, duty) => self.scan_request(seconds, duty),
+            Request::PickerScan => self.picker_scan(),
+            Request::PickerClosed => self.picker_closed(),
             #[cfg(feature = "ble-probe")]
             Request::Probe => self.probe().await,
             #[cfg(feature = "ble-probe")]
@@ -1369,6 +1384,7 @@ impl Link<'_> {
                         break true;
                     }
                 }
+                Either::First(Request::PickerScan) => picker::ended(true),
                 Either::First(_) => self.uart.write_line("[ble] the chip is held after a fault: `ble on` tries again now, `ble off` or Select turns it off"),
                 Either::Second(()) => {
                     self.shadow.advance(now_ms());
@@ -2258,6 +2274,9 @@ impl Link<'_> {
         self.shadow.set_goals(now_ms(), goals);
         if want.is_none() {
             self.uart.write_line("[ble] hr: none chosen");
+        } else {
+            // The address as it was taken, with its type where a bare one could be read either way.
+            self.show_hr();
         }
     }
 
@@ -2446,11 +2465,7 @@ impl Link<'_> {
                     self.uart.write_line("[ble] the central refused the interval request");
                 }
             }
-            VendorEvent::GapProcComplete { procedure, status, .. } => {
-                if self.scanner.gap_proc_complete(procedure, status, self.uart) {
-                    self.end_scan();
-                }
-            }
+            VendorEvent::GapProcComplete { procedure, status, .. } => self.scanner.gap_proc_complete(procedure, status, self.uart),
             e => {
                 let broken = client::broken(&e).is_some();
                 if !broken {

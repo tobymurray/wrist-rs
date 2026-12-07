@@ -6,7 +6,7 @@ use wrist_ble::policy::plan::Verdict;
 use wrist_ble::{Millis, ScanParams, Slots};
 use wrist_bluenrg2::wake::ble::{scan, Scan};
 
-use super::{now_ms, power, trace, write_address, Link, Request};
+use super::{now_ms, trace, write_address, Link, Request};
 use crate::uart::Uart;
 
 const SCAN_DEFAULT_S: u8 = 10;
@@ -93,6 +93,10 @@ pub(super) struct Scanner {
     available: bool,
     /// A scan runs: lines printed and reports heard.
     scan: Option<(u32, u32)>,
+    /// The scan wanted last started on the chip.
+    began: bool,
+    /// The picker asked for the scan wanted, and leaving it stops it.
+    pub(super) for_picker: bool,
     /// The advertisers this scan has printed (address, a scan response), oldest replaced.
     seen: [Option<(Address, bool)>; SCAN_SEEN],
     seen_next: usize,
@@ -113,8 +117,13 @@ impl Scanner {
         let Some((printed, heard)) = self.scan.as_mut() else {
             return;
         };
+        let picking = super::picker::is_open();
         for r in bluenrg2::reports(data) {
             *heard += 1;
+            if picking {
+                let heart_rate = bluenrg2::ad_uuid16s(r.data).any(|u| u == wrist_ble::profiles::heart_rate::SERVICE);
+                super::picker::heard(r.address, r.rssi, bluenrg2::ad_name(r.data), heart_rate);
+            }
             // One line per advertiser and kind.
             let key = (r.address, r.kind == LeAdvEventKind::ScanRsp);
             if *printed >= SCAN_LINES || self.seen.contains(&Some(key)) {
@@ -150,18 +159,14 @@ impl Scanner {
         }
     }
 
-    /// The chip ended a procedure: whether it was the scan.
-    pub(super) fn gap_proc_complete(&mut self, code: u8, status: BleStatus, uart: Uart) -> bool {
-        if code != gap_proc::GENERAL_DISCOVERY || self.scan.is_none() {
-            return false;
-        }
-        if status != BleStatus::SUCCESS {
+    /// The chip ended a procedure: a scan's failure said; the core, which hears it too, decides
+    /// whether the scan is over.
+    pub(super) fn gap_proc_complete(&self, code: u8, status: BleStatus, uart: Uart) {
+        if code == gap_proc::GENERAL_DISCOVERY && self.scan.is_some() && status != BleStatus::SUCCESS {
             uart.write_str("[ble] the chip ended the scan, status ");
             uart.write_hex8(status.into_inner());
             uart.write_line("");
         }
-        ended(self.scan.take(), uart);
-        true
     }
 }
 
@@ -186,7 +191,10 @@ impl Link<'_> {
         }
         self.scanner.seen = [None; SCAN_SEEN];
         self.scanner.seen_next = 0;
-        let d = duty.unwrap_or(scan(power()));
+        self.scanner.began = false;
+        self.scanner.for_picker = false;
+        let advertising = self.shadow.state().radio.advertising.map(|a| a.interval_min.as_u16());
+        let d = duty.unwrap_or(scan(advertising));
         let duration = Millis(u32::from(seconds) * 1_000);
         self.set_scan(Some(ScanGoal { duration, interval: Slots::from_u16(d.interval), window: Slots::from_u16(d.window) }));
     }
@@ -202,13 +210,28 @@ impl Link<'_> {
         if self.shadow.goals().scan.is_some() {
             self.set_scan(None);
         }
+        // Paused by the plan, no stop will come to say it is done.
+        if self.shadow.state().radio.scanning.is_none() {
+            ended(self.scanner.scan.take(), self.uart);
+        }
+        self.scanner.for_picker = false;
+        super::picker::ended(!self.scanner.began);
+    }
+
+    /// The picker left: the scan it asked for is not wanted.
+    pub(super) fn picker_closed(&mut self) {
+        if self.scanner.for_picker {
+            self.end_scan();
+        }
     }
 
     /// The core's scan, or its stop at the scan's time, as the chip answered it.
     pub(super) fn scan_issued(&mut self, p: Option<ScanParams>, status: Result<u8, &'static str>) {
         match (p, status) {
             (Some(p), Ok(0)) => {
-                self.scanner.scan = Some((0, 0));
+                // Started again after a stop the plan made, it keeps its counts.
+                self.scanner.scan.get_or_insert((0, 0));
+                self.scanner.began = true;
                 let (interval, window) = (p.interval.as_u16(), p.window.as_u16());
                 self.uart.write_str("[ble] scanning for ");
                 self.uart.write_u32(p.duration.0 / 1_000);
@@ -231,11 +254,8 @@ impl Link<'_> {
                 self.uart.write_line(why);
                 self.end_scan();
             }
-            (None, Ok(0)) => {
-                ended(self.scanner.scan.take(), self.uart);
-                self.end_scan();
-            }
-            // The core asks again, or finds the scan over.
+            (None, Ok(0)) if self.shadow.goals().scan.is_none() => ended(self.scanner.scan.take(), self.uart),
+            // A stop the plan made: the core starts the scan again, or `scan_check` finds it over.
             (None, _) => {}
         }
     }
@@ -244,6 +264,10 @@ impl Link<'_> {
     /// other way, a lost event or a chip restart, is over.
     pub(super) fn scan_check(&mut self) {
         if self.shadow.goals().scan.is_none() {
+            // Over once the chip stops, however its stop went.
+            if self.shadow.state().radio.scanning.is_none() {
+                ended(self.scanner.scan.take(), self.uart);
+            }
             return;
         }
         match self.shadow.target().scan {
