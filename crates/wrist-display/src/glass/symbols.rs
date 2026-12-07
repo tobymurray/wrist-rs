@@ -1,6 +1,5 @@
 //! The glyph row's symbols: a small face drawn here from outlines, which every [`Font`] falls back
-//! to for the code points it lacks. Each symbol stands on the baseline: the rune a little taller
-//! than a capital of the words beside it, so it reads at a glance, the heart a little shorter.
+//! to for the code points it lacks. Each symbol stands on the baseline.
 //!
 //! [`Font`]: crate::glass::text::Font
 

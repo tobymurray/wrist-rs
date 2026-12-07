@@ -52,7 +52,7 @@ pub enum Msg {
     // The page's title, in capitals like the other pages'.
     /// `BLUETOOTH`
     BluetoothTitle,
-    // The phone's link: the radio held off, starting, up but not findable, findable, a phone linked but not yet secure, pairing with it, the link encrypted, and the radio held after a fault. Drawn after Bluetooth's symbol, which takes about three letters' room: keep them short.
+    // The phone's link: the radio held off, starting, up but not findable, findable, a phone linked but not yet secure, pairing with it, the link encrypted, and the radio held after a fault. Drawn after Bluetooth's symbol: keep them short.
     /// `off`
     BluetoothOff,
     /// `starting`

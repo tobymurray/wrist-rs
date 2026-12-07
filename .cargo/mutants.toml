@@ -19,8 +19,8 @@ exclude_globs = ["crates/wrist-ble-sim/src/replay.rs", "crates/wrist-ble-sim/src
 # where it has already met the art's outside; elsewhere it looks further, and the distance test
 # drops the rest. A glyph with no ink keeps an empty range either way, which at most widens a
 # repaint. Drawing more of a line than the columns asked repaints pixels already drawn there.
-# The struck rune's cut compares a square with four times 21² + 19², which is no square, so
-# `>` and `>=` keep the same pixels.
+# The struck rune's cut compares a squared distance with a bound that, at the rune's size, is no
+# square, so `>` and `>=` agree; a new size needs this checked again.
 exclude_re = ["replace ble::Lines<N>::put -> bool with true", "replace \\| with \\^ in Writer<'_>::message", "replace [<>] with [<>]= in Climb::step",
     "replace \\+ with \\* in edge", "replace > with >= in layout", "in Placed::draw",
     "replace > with >= in lit_rune"]

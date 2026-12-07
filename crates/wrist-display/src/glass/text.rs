@@ -47,11 +47,11 @@ pub enum Tint {
     /// The line's own ink.
     #[default]
     Ink,
-    /// Grey: a reading no longer current, a row not under the cursor, a link at rest.
+    /// Grey.
     Dim,
-    /// Bluetooth's blue, the bezel's: a phone linked.
+    /// Bluetooth's blue.
     Blue,
-    /// Something stopped until the wearer acts.
+    /// Stopped until the wearer acts.
     Amber,
 }
 

@@ -70,8 +70,7 @@ const fn shape(_: Kind) -> Shape {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Link {
     pub symbol: Symbol,
-    /// Worth a glance: the face shows it. At rest, only the Bluetooth page does, so the wearer
-    /// learns what the face leaves out.
+    /// Worth a glance, so the face shows it; the Bluetooth page always does.
     pub on_face: bool,
 }
 
@@ -87,8 +86,7 @@ impl Link {
     }
 }
 
-/// The phone's rune for each status, on the face and the Bluetooth page alike: none with the
-/// radio off; at rest, grey and only on the page; blue linked; white on its way; amber stopped.
+/// The phone's rune for each status, on the face and the Bluetooth page alike.
 #[must_use]
 pub const fn phone_link(p: PhoneStatus) -> Option<Link> {
     let (mark, tint, on_face) = match p {

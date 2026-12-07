@@ -708,9 +708,7 @@ pub fn page() -> wrist_display::glass::pages::Bluetooth {
     Bluetooth { phone, prompt, bonded, old_key, retry }
 }
 
-/// The phone's link as the Bluetooth page shows it, its switch, word and rune alike: the core's
-/// status, with the radio's own state folded in where the core has none to give. Off, starting
-/// and held after a fault are the driver's to say: the core is not running then, or not yet.
+/// The phone's link for the Bluetooth page: the core's status, or the radio's own state while the core is not running.
 fn page_phone() -> PhoneStatus {
     use wrist_ble::policy::status::Unreachable;
     let core = PHONE.lock(Cell::get);
