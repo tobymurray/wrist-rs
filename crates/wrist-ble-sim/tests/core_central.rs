@@ -719,18 +719,31 @@ fn a_strap_read_for_an_hour_then_lost_is_looked_for_over_the_whole_give_up() {
 }
 
 /// An idle sensor read once, then held linked at rest for half an hour, loses its link (it
-/// sleeps). On main the give-up is 25 minutes overdue: one connection is planned in the step
-/// that sees the loss, the core asks to wake 25 minutes in the past, and that wake stops it as
-/// not found with no real attempt.
+/// sleeps): it is looked for over a whole give-up from the loss, as a strap is from its last
+/// reading, then stops as not found.
 #[test]
-fn an_idle_sensor_lost_after_a_long_rest_is_given_up_at_once_on_main() {
+fn an_idle_sensor_lost_after_a_long_rest_is_looked_for_over_a_fresh_give_up() {
     let lost = 30 * MIN;
     let mut b = lost_after(&IDLE, false, 1_000, lost);
     assert!(matches!(b.stage(), Stage::Seeking { .. }), "{:?}", b.stage());
-    assert_eq!(b.next, Some(Instant(1_000 + u64::from(GIVE_UP.0))));
-    b.feed(Input::Tick);
+    assert!(b.next.is_some_and(|n| n.0 > lost), "{:?}", b.next);
+    b.run_to(lost + u64::from(GIVE_UP.0) - 1_000);
+    assert!(matches!(b.stage(), Stage::Seeking { .. } | Stage::Backoff { .. }), "{:?}", b.stage());
+    assert!(connects_from(&b, lost).len() >= 4, "{:?}", connects_from(&b, lost));
+    b.run_to(lost + u64::from(GIVE_UP.0) + 1_000);
     assert_eq!(b.stage(), Stage::Stopped(StopReason::NotFound));
-    assert_eq!(connects_from(&b, lost), vec![lost], "{:?}", b.ops);
+}
+
+/// In a workout the same sensor goes on to the slow search, as a strap not found does, and is
+/// still being looked for when the rider sets off again 20 minutes later.
+#[test]
+fn an_idle_sensor_lost_in_a_workout_goes_on_to_the_slow_search() {
+    let lost = 30 * MIN;
+    let mut b = lost_after(&IDLE, true, 1_000, lost);
+    b.run_to(lost + 20 * MIN);
+    let p = b.core.state.peers[0].expect("wanted").machine;
+    assert!(p.slow_until.is_some(), "{p:?}");
+    assert!(matches!(p.stage, Stage::Seeking { .. } | Stage::SlowWait { .. }), "{:?}", p.stage);
 }
 
 static SERVICE_ONLY: Profile = Profile { subscribe: &[], ..HEART_RATE };

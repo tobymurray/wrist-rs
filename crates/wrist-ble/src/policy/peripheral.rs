@@ -149,7 +149,8 @@ pub enum Event {
 pub struct Peripheral {
     pub stage: Stage,
     pub chosen_at: Instant,
-    /// The last reading, or when the peripheral was chosen or retried: the give-up's clock.
+    /// The last reading, when the peripheral was chosen or retried, or when an idle sensor's
+    /// link was lost: the give-up's clock.
     pub heard_at: Instant,
     pub last: Option<(Instant, Reading)>,
     /// When the link was last lost, until the next reading.
@@ -214,7 +215,15 @@ impl Peripheral {
                     self.lost(now);
                 }
             }
-            (Stage::Live { link, .. }, Event::LinkDown(id, _)) if id == link => self.lost(now),
+            (Stage::Live { link, .. }, Event::LinkDown(id, _)) if id == link => {
+                // An idle sensor's held link is its sign of life, as a reading is a strap's: the
+                // give-up, stopped while the link was held, counts from its loss.
+                if ctx.profile.silence == Silence::Idle {
+                    self.heard_at = now;
+                    self.linked_since_heard = false;
+                }
+                self.lost(now);
+            }
             (Stage::Dropping { link, then }, Event::LinkDown(id, _)) if id == link => self.dropped(ctx, now, then),
             (Stage::Linked { link, phase: Phase::Securing, quick, linked_before }, Event::Secured(ok)) => {
                 if ok {

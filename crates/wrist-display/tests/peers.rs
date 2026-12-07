@@ -262,3 +262,59 @@ fn the_unit_is_grey_with_its_reading() {
     }
 }
 
+
+/// A strap read every second for a minute then gone quiet, with the sensor page left up for its
+/// whole 10 minutes on battery and the status taken every second, as the radio task does while
+/// a peripheral is live: the page shows the reading's age only until the reading is hidden, so
+/// its age redraws stop within half a minute however long the page stays up.
+#[test]
+fn a_quiet_straps_age_is_redrawn_for_under_half_a_minute() {
+    use wrist_ble::policy::goals::Power;
+    use wrist_ble::policy::peripheral::{Ctx, Event, Peripheral, Stage};
+    use wrist_ble::policy::profile::{Contact, Reading, HEART_RATE};
+    use wrist_ble::policy::status::{peer_state, HIDE_AFTER};
+    use wrist_ble::{AddrKind, BdAddr, ConnHandle, Instant, PeerAddr};
+
+    let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
+    let c = Ctx { profile: &HEART_RATE, peer, power: Power::Battery, workout: false, radio: true };
+    let link = ConnHandle::new(1);
+    let mut p = [Event::Want, Event::LinkUp(link), Event::Discovered(true), Event::Subscribed(true)]
+        .into_iter()
+        .fold(Peripheral::default(), |p, e| p.step(&c, Instant(0), e));
+    let page = |p: &Peripheral, now: Instant| {
+        let mut peers = [None; MAX_PERIPHERALS];
+        peers[0] = Some(PeerStatus { kind: Kind::HeartRate, unit: "bpm", state: peer_state(p, &HEART_RATE, now) });
+        Sensor::of(&Core { radio: RadioStatus::Ok, phone: PhoneStatus::Connected, peers, plan: PlanHealth::Ok, drift: Millis(0) })
+    };
+    let quiet_from = 60_000;
+    let (mut shown, mut redraws, mut ages) = (page(&p, Instant(0)), 0, Vec::new());
+    for ms in (100..quiet_from + 10 * 60_000).step_by(100) {
+        let now = Instant(ms);
+        p = if ms < quiet_from && ms % 1_000 == 0 {
+            p.step(&c, now, Event::Reading(Reading { value: 60 + (ms / 1_000 % 2) as u16, contact: Contact::Detected }))
+        } else {
+            p.step(&c, now, Event::Tick)
+        };
+        // The strap is gone: the chip ends the drop at once, and takes each attempt, which fails.
+        if let Stage::Dropping { link, .. } = p.stage {
+            p = p.step(&c, now, Event::LinkDown(link, wrist_ble::Status::CONN_TERMINATED_BY_LOCAL_HOST));
+        }
+        if matches!(p.stage, Stage::Seeking { since, .. } if since == now) {
+            p = p.step(&c, now, Event::Attempting);
+        }
+        if ms % 1_000 != 0 {
+            continue;
+        }
+        let next = page(&p, now);
+        if next != shown && ms > quiet_from {
+            redraws += 1;
+            ages.extend(next.reading.and_then(|r| r.stale_s));
+        }
+        shown = next;
+    }
+    let hide = HIDE_AFTER.0 / 1_000;
+    assert!(ages.iter().all(|&s| s <= hide), "{ages:?}");
+    assert!(ages.len() < 30, "{} age redraws: {ages:?}", ages.len());
+    // The rest are the strap's state changing: reconnecting, each attempt, stopped.
+    assert!(redraws < ages.len() + 15, "{redraws} redraws, {} of them ages", ages.len());
+}
