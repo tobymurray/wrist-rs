@@ -262,7 +262,6 @@ fn the_unit_is_grey_with_its_reading() {
     }
 }
 
-
 /// A strap gone quiet with the sensor page left up: the reading's age is shown, and redrawn, only
 /// until the reading is hidden, however long the page stays up.
 #[test]
