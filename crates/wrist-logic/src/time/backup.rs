@@ -18,6 +18,8 @@ pub const LAST_SET_AT: u32 = 31;
 pub const OWNED: [u32; 9] = [ALARM, ZONE[0], ZONE[1], ZONE[2], ZONE[3], ZONE[4], FLAGS, STRAP_LOW, LAST_SET_AT];
 
 const FLAGS_TAG: u32 = 0x5700_0000;
+// With the tag, `WR`: all images before the strap read, so a record with none keeps it.
+const NO_STRAP: u32 = 0x0052_0000;
 const TAG_MASK: u32 = 0xFF00_0000;
 const RADIO: u32 = 1 << 0;
 // Clear in every record written before the strap was kept.
@@ -48,7 +50,7 @@ impl Flags {
     #[must_use]
     pub fn encode(self) -> [u32; 2] {
         let mut w = FLAGS_TAG | u32::from(self.radio) | ((u32::from(self.source) << SOURCE_SHIFT) & SOURCE_MASK);
-        let Some(s) = self.strap else { return [w, 0] };
+        let Some(s) = self.strap else { return [w | NO_STRAP, 0] };
         let [a0, a1, a2, a3, a4, a5] = s.addr;
         w |= STRAP | if s.random { STRAP_RANDOM } else { 0 } | u32::from(u16::from_le_bytes([a4, a5])) << STRAP_HIGH_SHIFT;
         [w, u32::from_le_bytes([a0, a1, a2, a3])]

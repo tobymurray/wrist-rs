@@ -41,6 +41,6 @@ fn a_record_from_before_the_strap_reads_as_it_did_with_none() {
 }
 
 #[test]
-fn no_strap_leaves_its_word_clear() {
-    assert_eq!(Flags { radio: true, source: 1, strap: None }.encode()[1], 0);
+fn no_strap_writes_the_record_earlier_builds_read() {
+    assert_eq!(Flags { radio: true, source: 1, strap: None }.encode(), [0x5752_0011, 0]);
 }
