@@ -714,17 +714,29 @@ fn now_ms() -> u64 {
 
 /// Back on the face at once, for the alarm's ring.
 pub fn to_face() {
-    NAV.lock(|n| n.set(Nav::with(PAGES)));
+    left_page(NAV.lock(|n| n.replace(Nav::with(PAGES))).page());
+}
+
+/// What leaving `page` other than by its own buttons (an alarm, a pairing, its wait ending) does: the picker closed, its scan stopped.
+fn left_page(page: Page) {
+    #[cfg(feature = "ble")]
+    if page == Page::Picker {
+        ble::picker::close();
+    }
+    #[cfg(not(feature = "ble"))]
+    let _ = page;
 }
 
 /// Bring `page` up, as a press to it would, if this image has it.
 fn show_page(page: Page) {
-    if NAV.lock(|n| {
+    if let Some(before) = NAV.lock(|n| {
         let mut nav = n.get();
+        let before = nav.page();
         let moved = nav.show(page, now_ms());
         n.set(nav);
-        moved
+        moved.then_some(before)
     }) {
+        left_page(before);
         let uart = Uart::best_effort();
         uart.write_str("[page] ");
         uart.write_line(page.name());
@@ -749,7 +761,7 @@ pub fn nav_now() -> (Page, Option<Instant>) {
         (left, (nav.page(), nav.deadline_ms(pairing).map(Instant::from_millis)))
     });
     if let Some(left) = left {
-        timed_out(left);
+        left_page(left);
         Uart::best_effort().write_line("[page] face, timed out");
     }
     now
@@ -1042,16 +1054,6 @@ fn pairing_ends() -> Option<Instant> {
     return ble::pairing_ends();
     #[cfg(not(feature = "ble"))]
     None
-}
-
-/// What a page's end of waiting does beyond the move to the face: the picker's scan stopped.
-fn timed_out(page: Page) {
-    #[cfg(feature = "ble")]
-    if page == Page::Picker {
-        ble::picker::close();
-    }
-    #[cfg(not(feature = "ble"))]
-    let _ = page;
 }
 
 fn act(action: Action) {
