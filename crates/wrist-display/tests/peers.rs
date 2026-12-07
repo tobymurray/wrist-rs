@@ -10,7 +10,7 @@ use wrist_ble::Millis;
 use wrist_display::glass::pages::{compose, compose_sensor, render, repaint, Clock, Date, Faces, Short, Status, ATKINSON, BUILT_IN, EN_GB, POPPINS};
 use wrist_display::glass::peers::{Row, Sensor};
 use wrist_display::glass::scene::Scene;
-use wrist_display::glass::text::{strips, Glass, Placed};
+use wrist_display::glass::text::{strips, Glass, Placed, Tint};
 use wrist_display::glass::{HEIGHT, WIDTH};
 
 const FAMILIES: [&Faces; 2] = [&POPPINS, &ATKINSON];
@@ -124,7 +124,7 @@ fn a_reading_turning_grey_marks_only_its_own_columns() {
         let (white, grey) = (live(true), live(false));
         let changed = grey.changed_columns(Some(&white));
         let digits: Vec<_> = grey.lines().next().unwrap().glyphs().filter(|g| g.ch.is_ascii_digit()).collect();
-        assert!(digits.iter().all(|g| g.dim));
+        assert!(digits.iter().all(|g| g.tint == Tint::Dim));
         let inked = |x: i32| digits.iter().any(|g| (g.ink.0..g.ink.1).contains(&x));
         for (x, &c) in changed.iter().enumerate() {
             let x = i32::try_from(x).unwrap();
@@ -164,6 +164,40 @@ fn repainting_through_a_session_is_the_full_render() {
         walk(&format!("{} face", faces.name), &row);
         let page: Vec<_> = session().into_iter().map(|s| sensor(faces, s).0).collect();
         walk(&format!("{} page", faces.name), &page);
+    }
+}
+
+/// Repainting through the phone's states, each look of its rune, is the full render; and a
+/// colour alone changing redraws the symbol.
+#[test]
+fn repainting_through_the_phones_states_is_the_full_render() {
+    let s = Millis::secs;
+    let phones = [
+        PhoneStatus::Discoverable { interval_ms: Some(995) },
+        PhoneStatus::Securing,
+        PhoneStatus::Pairing { value: 1, left: s(30) },
+        PhoneStatus::Connected,
+        PhoneStatus::Unsecured { since: s(12) },
+        PhoneStatus::Fault { cause: wrist_ble::policy::chip::FaultCause::StartFailed, retry_at: wrist_ble::Instant(0) },
+        PhoneStatus::Off,
+        PhoneStatus::Connected,
+    ];
+    for faces in FAMILIES {
+        let frames: Vec<_> = phones.iter().map(|&p| face(faces, p, Some(PeerState::Live { value: 72, age: Millis(0), current: true })).0).collect();
+        walk(&format!("{} phone", faces.name), &frames);
+        let rune = wrist_display::glass::symbols::symbol(wrist_display::glass::symbols::Shape::Rune, wrist_display::glass::symbols::Mark::Hollow);
+        let tinted = |tint| {
+            let mut line = wrist_display::glass::text::Line::new();
+            line.tinted(tint, |l| l.push_verbatim(rune.encode_utf8(&mut [0; 4]))).unwrap();
+            let mut glass = Glass::new();
+            glass.put(faces.words, 56, &line).unwrap();
+            glass
+        };
+        let frames: Vec<_> = Tint::ALL.into_iter().chain([Tint::Ink]).map(tinted).collect();
+        for pair in frames.windows(2) {
+            assert!(pair[1].changed_columns(Some(&pair[0])).iter().any(|&c| c), "{}: a colour alone", faces.name);
+        }
+        walk(&format!("{} tints", faces.name), &frames);
     }
 }
 
@@ -223,7 +257,7 @@ fn the_unit_is_grey_with_its_reading() {
         for (current, age) in [(true, 500), (false, 4_000)] {
             let (glass, _) = sensor(faces, Some(PeerState::Live { value: 72, age: Millis(age), current }));
             let unit = glass.lines().find(|l| l.text() == "bpm").expect("the unit");
-            assert!(unit.glyphs().all(|g| g.dim != current), "{}: current {current}", faces.name);
+            assert!(unit.glyphs().all(|g| (g.tint == Tint::Dim) != current), "{}: current {current}", faces.name);
         }
     }
 }

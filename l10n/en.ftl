@@ -44,7 +44,8 @@ about-product = { -product }
 # The page's title, in capitals like the other pages'.
 bluetooth-title = BLUETOOTH
 # The radio: held off, starting, up but not advertising, advertising, a phone connected, that
-# link encrypted, and the chip failed to start.
+# link encrypted, and the chip failed to start. Drawn after Bluetooth's symbol, which takes about
+# three letters' room: keep them short.
 bluetooth-off = off
 bluetooth-starting = starting
 bluetooth-on = on
@@ -68,7 +69,8 @@ bluetooth-see-page = see Bluetooth
 # the switch, turns it off; again, starts it afresh.
 bluetooth-retry = retry
 
-## The glyph row, on the face above the date
+## The glyph row, on the face above the date: Bluetooth's symbol while the phone's link is
+## news, then a heart for each sensor
 
 # A sensor's reading: beside its symbol, and large on its page.
 face-reading = { $value }

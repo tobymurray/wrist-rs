@@ -1,18 +1,21 @@
-//! What the face's glyph row and the sensor page show of Bluetooth: the core's status
-//! (`wrist_ble::policy::status`) as symbols, readings and messages.
+//! What the face's glyph row, the Bluetooth page and the sensor page show of Bluetooth: the
+//! core's status (`wrist_ble::policy::status`) as symbols, readings and messages. Each symbol is
+//! decided here once, so a page explains the symbol the face shows.
 
 use wrist_ble::policy::goals::MAX_PERIPHERALS;
 use wrist_ble::policy::peripheral::StopReason;
 use wrist_ble::policy::profile::Kind;
 use wrist_ble::policy::status::{PeerState, PeerStatus, PhoneStatus, RadioStatus, Status as Core};
 
-use crate::glass::symbols::{Mark, Shape};
+use crate::glass::symbols::{Mark, Shape, Symbol};
+use crate::glass::text::Tint;
 use crate::l10n::Msg;
 
-/// The glyph row: the phone, then each wanted peripheral; empty with the radio off.
+/// The glyph row: the phone's rune while its link is news, then each wanted peripheral; empty with
+/// the radio off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Row {
-    pub phone: Option<Mark>,
+    pub phone: Option<Symbol>,
     pub peers: [Option<Peer>; MAX_PERIPHERALS],
 }
 
@@ -41,10 +44,11 @@ impl Row {
     pub fn of(core: &Core) -> Self {
         let peer = |p: &PeerStatus| {
             let value = reading(p.state).map(|r| (r.value, r.stale_s.is_none()));
-            Some(Peer { shape: shape(p.kind), mark: peer_mark(p.state)?, value })
+            let Symbol { shape, mark, .. } = peer_symbol(p)?;
+            Some(Peer { shape, mark, value })
         };
         let peers = if radio_down(core) { [None; MAX_PERIPHERALS] } else { core.peers.map(|p| p.as_ref().and_then(peer)) };
-        Self { phone: phone_mark(core.phone), peers }
+        Self { phone: phone_link(core.phone).and_then(Link::news), peers }
     }
 
     #[must_use]
@@ -62,16 +66,48 @@ const fn shape(_: Kind) -> Shape {
     Shape::Heart
 }
 
-/// The phone's symbol: none with the radio off.
+/// The phone's link as its rune shows it, wherever it is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub symbol: Symbol,
+    /// Worth a glance: the face shows it. At rest, only the Bluetooth page does, so the wearer
+    /// learns what the face leaves out.
+    pub on_face: bool,
+}
+
+impl Link {
+    /// The symbol, if the face shows it.
+    #[must_use]
+    pub const fn news(self) -> Option<Symbol> {
+        if self.on_face {
+            Some(self.symbol)
+        } else {
+            None
+        }
+    }
+}
+
+/// The phone's rune for each status, on the face and the Bluetooth page alike: none with the
+/// radio off; at rest, grey and only on the page; blue linked; white on its way; amber stopped.
 #[must_use]
-pub const fn phone_mark(p: PhoneStatus) -> Option<Mark> {
-    Some(match p {
+pub const fn phone_link(p: PhoneStatus) -> Option<Link> {
+    let (mark, tint, on_face) = match p {
         PhoneStatus::Off => return None,
-        PhoneStatus::Connected => Mark::Solid,
-        PhoneStatus::Pairing { .. } | PhoneStatus::Securing | PhoneStatus::Unsecured { .. } => Mark::Half,
-        PhoneStatus::Discoverable { .. } | PhoneStatus::Unreachable { .. } => Mark::Hollow,
-        PhoneStatus::Fault { .. } => Mark::Struck,
-    })
+        // Found or not, nothing is linked and the wearer has nothing to do.
+        PhoneStatus::Discoverable { .. } | PhoneStatus::Unreachable { .. } => (Mark::Hollow, Tint::Dim, false),
+        PhoneStatus::Pairing { .. } | PhoneStatus::Securing | PhoneStatus::Unsecured { .. } => (Mark::Half, Tint::Ink, true),
+        PhoneStatus::Connected => (Mark::Solid, Tint::Blue, true),
+        PhoneStatus::Fault { .. } => (Mark::Struck, Tint::Amber, true),
+    };
+    Some(Link { symbol: Symbol { shape: Shape::Rune, mark, tint }, on_face })
+}
+
+/// A wanted peripheral's symbol, on the face's row and its page alike.
+const fn peer_symbol(p: &PeerStatus) -> Option<Symbol> {
+    match peer_mark(p.state) {
+        Some(mark) => Some(Symbol { shape: shape(p.kind), mark, tint: Tint::Ink }),
+        None => None,
+    }
 }
 
 /// A peripheral's glyph: none when not wanted.
@@ -110,12 +146,14 @@ pub struct Sensor {
     /// What the wearer can do, or what it does next; the page puts a stale reading's age in its
     /// place.
     pub hint: Option<Msg>,
+    /// The peripheral's symbol as the face's row shows it; none while the row shows none.
+    pub symbol: Option<Symbol>,
 }
 
 impl Sensor {
     /// No sensor chosen.
     pub const NONE: Self =
-        Self { title: Msg::SensorTitleHeartRate, reading: None, unit: None, state: Some(Msg::SensorNone), hint: Some(Msg::SensorSelectChooses) };
+        Self { title: Msg::SensorTitleHeartRate, reading: None, unit: None, state: Some(Msg::SensorNone), hint: Some(Msg::SensorSelectChooses), symbol: None };
 
     /// The page for `core`'s first wanted peripheral, or that the radio is off or held.
     #[must_use]
@@ -128,9 +166,9 @@ impl Sensor {
             Kind::Ftms(_) | Kind::Csc | Kind::Cps => Msg::SensorTitle,
         };
         match core.radio {
-            RadioStatus::Off => return Self { title, reading: None, unit: None, state: Some(Msg::SensorRadioOff), hint: None },
+            RadioStatus::Off => return Self { title, reading: None, unit: None, state: Some(Msg::SensorRadioOff), hint: None, symbol: None },
             RadioStatus::Fault(_) => {
-                return Self { title, reading: None, unit: None, state: Some(Msg::SensorRadioHeld), hint: Some(Msg::BluetoothSeePage) };
+                return Self { title, reading: None, unit: None, state: Some(Msg::SensorRadioHeld), hint: Some(Msg::BluetoothSeePage), symbol: None };
             }
             RadioStatus::Starting | RadioStatus::Ok => {}
         }
@@ -139,7 +177,7 @@ impl Sensor {
             Kind::Ftms(_) | Kind::Csc | Kind::Cps => None,
         };
         let (state, hint) = words(p.state);
-        Self { title, reading: reading(p.state), unit, state, hint }
+        Self { title, reading: reading(p.state), unit, state, hint, symbol: peer_symbol(p) }
     }
 }
 
@@ -181,24 +219,45 @@ mod tests {
         Core { radio, phone, peers, plan: PlanHealth::Ok, drift: Millis(0) }
     }
 
-    /// Solid connected, half while securing, hollow while it can be found, struck held after a
-    /// fault, nothing with the radio off.
+    /// The phone's rune: on the face only while it is news, blue linked, white on its way, amber
+    /// stopped; grey at rest, on the Bluetooth page alone; nothing with the radio off.
     #[test]
-    fn the_phone_symbol_for_each_status() {
+    fn the_phone_rune_for_each_status() {
+        use Mark::{Half, Hollow, Solid, Struck};
+        use Tint::{Amber, Blue, Dim, Ink};
         let s = Millis::secs;
         for (p, want) in [
             (PhoneStatus::Off, None),
-            (PhoneStatus::Fault { cause: FaultCause::KeptResetting, retry_at: Instant(0) }, Some(Mark::Struck)),
-            (PhoneStatus::Pairing { value: 1, left: s(30) }, Some(Mark::Half)),
-            (PhoneStatus::Connected, Some(Mark::Solid)),
-            (PhoneStatus::Securing, Some(Mark::Half)),
-            (PhoneStatus::Unsecured { since: s(12) }, Some(Mark::Half)),
-            (PhoneStatus::Discoverable { interval_ms: Some(995) }, Some(Mark::Hollow)),
-            (PhoneStatus::Discoverable { interval_ms: None }, Some(Mark::Hollow)),
-            (PhoneStatus::Unreachable { reason: Unreachable::Busy(Conflict::Scan), since: s(4) }, Some(Mark::Hollow)),
+            (PhoneStatus::Discoverable { interval_ms: Some(995) }, Some((Hollow, Dim, false))),
+            (PhoneStatus::Discoverable { interval_ms: None }, Some((Hollow, Dim, false))),
+            (PhoneStatus::Unreachable { reason: Unreachable::Starting, since: s(1) }, Some((Hollow, Dim, false))),
+            (PhoneStatus::Unreachable { reason: Unreachable::Hidden, since: s(4) }, Some((Hollow, Dim, false))),
+            (PhoneStatus::Unreachable { reason: Unreachable::Busy(Conflict::Scan), since: s(4) }, Some((Hollow, Dim, false))),
+            (PhoneStatus::Unreachable { reason: Unreachable::NotConverged, since: s(4) }, Some((Hollow, Dim, false))),
+            (PhoneStatus::Securing, Some((Half, Ink, true))),
+            (PhoneStatus::Pairing { value: 1, left: s(30) }, Some((Half, Ink, true))),
+            (PhoneStatus::Unsecured { since: s(12) }, Some((Half, Ink, true))),
+            (PhoneStatus::Connected, Some((Solid, Blue, true))),
+            (PhoneStatus::Fault { cause: FaultCause::KeptResetting, retry_at: Instant(0) }, Some((Struck, Amber, true))),
         ] {
-            assert_eq!(phone_mark(p), want, "{p:?}");
+            let link = phone_link(p);
+            assert_eq!(link.map(|l| (l.symbol.mark, l.symbol.tint, l.on_face)), want, "{p:?}");
+            assert!(link.is_none_or(|l| l.symbol.shape == Shape::Rune), "{p:?}");
+            let row = Row::of(&core(p, [None; MAX_PERIPHERALS]));
+            assert_eq!(row.phone, link.filter(|l| l.on_face).map(|l| l.symbol), "{p:?}: the face shows only news");
         }
+    }
+
+    /// The sensor page carries the same symbol as the face's row.
+    #[test]
+    fn the_sensor_page_carries_the_rows_symbol() {
+        for state in [PeerState::Finding { slow: false, since: Millis(0) }, PeerState::Connecting, PeerState::Idle, PeerState::Incompatible] {
+            let c = core(PhoneStatus::Connected, [Some(state), None, None]);
+            let peer = Row::of(&c).peers[0].unwrap();
+            assert_eq!(Sensor::of(&c).symbol, Some(Symbol { shape: peer.shape, mark: peer.mark, tint: Tint::Ink }), "{state:?}");
+        }
+        assert_eq!(Sensor::of(&core(PhoneStatus::Off, [Some(PeerState::Connecting), None, None])).symbol, None, "radio off");
+        assert_eq!(Sensor::of(&core(PhoneStatus::Connected, [None; MAX_PERIPHERALS])).symbol, None, "none chosen");
     }
 
     /// Each peripheral status: the symbol, the value shown (grey with its age once not current),
@@ -273,7 +332,8 @@ mod tests {
             assert_eq!(Sensor::of(&off).state, Some(Msg::SensorRadioOff));
             let mut held = core(fault, [Some(state), None, None]);
             held.radio = RadioStatus::Fault(FaultCause::KeptResetting);
-            assert_eq!(Row::of(&held), Row { phone: Some(Mark::Struck), ..Row::EMPTY }, "{state:?}");
+            assert_eq!(Row::of(&held), Row { phone: phone_link(fault).and_then(Link::news), ..Row::EMPTY }, "{state:?}");
+            assert_eq!(Row::of(&held).phone.map(|s| s.mark), Some(Mark::Struck));
             let page = Sensor::of(&held);
             assert_eq!((page.state, page.hint, page.reading), (Some(Msg::SensorRadioHeld), Some(Msg::BluetoothSeePage), None));
             off.radio = RadioStatus::Starting;
@@ -288,7 +348,7 @@ mod tests {
         assert_eq!(Sensor::of(&c).state, Some(Msg::SensorConnecting));
         let row = Row::of(&c);
         assert_eq!(row.peers.map(|p| p.map(|p| p.mark)), [None, Some(Mark::Half), Some(Mark::Solid)]);
-        assert_eq!(row.phone, Some(Mark::Solid));
+        assert_eq!(row.phone.map(|s| (s.mark, s.tint)), Some((Mark::Solid, Tint::Blue)));
         assert!(!Row::of(&core(PhoneStatus::Connected, [None; MAX_PERIPHERALS])).is_empty(), "the phone alone");
     }
 

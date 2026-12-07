@@ -1,6 +1,6 @@
 use wrist_display::glass::pages::{compose_picker, Label, Picker, PickerRow, PickerScan, EN_GB, FACES};
 use wrist_display::glass::symbols::{symbol, Mark, Shape};
-use wrist_display::glass::text::Placed;
+use wrist_display::glass::text::{Placed, Tint};
 
 fn row(n: u8) -> PickerRow {
     PickerRow::Sensor { label: Label::new(&format!("strap {n}")), chosen: false }
@@ -34,7 +34,7 @@ fn the_cursor_row_is_black_and_the_chosen_carries_its_symbol() {
     let p = Picker::window(&[row(1), chosen, PickerRow::Forget], 1, PickerScan::Done);
     let (glass, short) = compose_picker(&p, &EN_GB, FACES);
     assert_eq!(short, 0);
-    let lines: Vec<_> = glass.lines().map(|l: &Placed| (l.text().to_owned(), l.glyphs().all(|g| g.dim))).collect();
+    let lines: Vec<_> = glass.lines().map(|l: &Placed| (l.text().to_owned(), l.glyphs().all(|g| g.tint == Tint::Dim))).collect();
     assert_eq!(lines[0].0, "CHOOSE");
     assert_eq!(lines[1], ("strap 1".to_owned(), true));
     assert!(lines[2].0.starts_with(heart()) && lines[2].0.ends_with(" HR-SIM") && !lines[2].1, "{:?}", lines[2]);

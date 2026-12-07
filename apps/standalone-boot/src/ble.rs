@@ -81,8 +81,8 @@ use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
 use wrist_ble::policy::invariants::Invariant;
 use wrist_ble::policy::peripheral::Stage;
 use wrist_ble::policy::profile::HEART_RATE;
-use wrist_ble::policy::status::{next_change, status, PeerLog, Status as CoreStatus, StatusLog};
-use wrist_display::glass::peers::{Row, Sensor};
+use wrist_ble::policy::status::{next_change, status, PeerLog, PhoneStatus, Status as CoreStatus, StatusLog};
+use wrist_display::glass::peers::{phone_link, Row, Sensor};
 use wrist_ble::policy::tally::Tally;
 use wrist_bluenrg2::shadow::verdict::Disagreement;
 use wrist_bluenrg2::shadow::{Mode, Observer, Shadow};
@@ -712,7 +712,8 @@ pub fn page() -> wrist_display::glass::pages::Bluetooth {
     });
     let old_key = OLD_KEY.lock(Cell::get).central().is_some();
     let retry = (radio == Shown::Failed).then(retry_clock).flatten();
-    Bluetooth { radio, prompt, bonded: BONDED_READ.load(Ordering::Relaxed).then(|| BONDED.load(Ordering::Relaxed)), old_key, retry }
+    let bonded = BONDED_READ.load(Ordering::Relaxed).then(|| BONDED.load(Ordering::Relaxed));
+    Bluetooth { radio, prompt, bonded, old_key, retry, phone: PHONE.lock(Cell::get) }
 }
 
 /// A central refused for a key the watch has lost.
@@ -2506,8 +2507,10 @@ fn set_encrypted(on: bool) {
     }
 }
 
-/// The glyph row and the sensor page as the core's status last had them.
+/// The glyph row, the phone for the Bluetooth page's rune and the sensor page as the core's status
+/// last had them.
 static ROW: Mutex<CriticalSectionRawMutex, Cell<Row>> = Mutex::new(Cell::new(Row::EMPTY));
+static PHONE: Mutex<CriticalSectionRawMutex, Cell<PhoneStatus>> = Mutex::new(Cell::new(PhoneStatus::Off));
 static SENSOR: Mutex<CriticalSectionRawMutex, Cell<Sensor>> = Mutex::new(Cell::new(Sensor::NONE));
 
 /// The face's glyph row.
@@ -2520,11 +2523,15 @@ pub fn sensor() -> Sensor {
     SENSOR.lock(Cell::get)
 }
 
-/// `s` on the face and the sensor page, each redrawn only if what it shows has changed.
+/// `s` on the face and the Bluetooth and sensor pages, each redrawn only if what it shows has
+/// changed.
 fn shown(s: &CoreStatus) {
     let (row, sensor) = (Row::of(s), Sensor::of(s));
     if ROW.lock(|r| r.replace(row)) != row {
         crate::redraw(wrist_logic::pages::Page::Face);
+    }
+    if phone_link(PHONE.lock(|p| p.replace(s.phone))) != phone_link(s.phone) {
+        redraw();
     }
     if SENSOR.lock(|p| p.replace(sensor)) != sensor {
         crate::redraw(wrist_logic::pages::Page::Sensor);

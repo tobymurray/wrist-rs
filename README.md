@@ -44,7 +44,10 @@ stock version is not supported until they name it.
   Bluetooth LE devices around it, and `ble selftest` checks the radio against its driver's model
   with no device connected. A Bluetooth heart-rate strap, chosen from a list with Select on the
   sensor page or by `hr <address>` (as `ble scan` prints it) on the console, stays connected and
-  shows its rate on the face and the sensor page.
+  shows its rate on the face and the sensor page. Above the date the face shows Bluetooth's rune
+  only when the phone's link is news: blue linked, white while it connects or pairs, amber struck
+  through when the radio stops after a fault. The Bluetooth page shows the same rune beside its
+  state, and grey at rest, when the face shows none.
 - Never writes UNA's bootloader or shared library, so the stock firmware is always one recovery
   away. The installer records its outcome in a page the library leaves blank.
 

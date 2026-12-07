@@ -10,8 +10,10 @@ use inscribed_disc::{Abgr2222, Surface};
 
 use crate::l10n::Msg;
 
-use crate::glass::peers::{Reading, Row, Sensor};
-use crate::glass::symbols::{symbol, Mark, Shape};
+use wrist_ble::policy::status::PhoneStatus;
+
+use crate::glass::peers::{phone_link, Reading, Row, Sensor};
+use crate::glass::symbols::{symbol, Mark, Shape, Symbol};
 
 use crate::glass::scene::Scene;
 use crate::glass::switch::Switch;
@@ -245,6 +247,8 @@ pub struct Bluetooth {
     pub old_key: bool,
     /// The radio held after a fault: when it is tried again by itself, if the clock is set.
     pub retry: Option<Clock>,
+    /// The core's view of the phone, for its rune beside the radio's state.
+    pub phone: PhoneStatus,
 }
 
 /// The radio, as the Bluetooth page names it.
@@ -277,11 +281,13 @@ const BT_DIGITS: i32 = 150;
 const BT_HINT: i32 = 176;
 const BT_HINT_2: i32 = 198;
 
-/// A switch for the radio, its state under it and the centrals bonded; while pairing, the six
-/// digits and what to do with them instead.
+/// A switch for the radio, its state under it beside the phone's rune as the face shows it (or
+/// would, at rest) and the centrals bonded; while pairing, the six digits and what to do with them
+/// instead.
 #[must_use]
 pub fn compose_bluetooth(bt: &Bluetooth, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
+    let rune = phone_link(bt.phone).map(|l| l.symbol);
     let state = match bt.radio {
         Radio::Off => Msg::BluetoothOff,
         Radio::Starting => Msg::BluetoothStarting,
@@ -294,7 +300,7 @@ pub fn compose_bluetooth(bt: &Bluetooth, locale: &Locale, faces: &Faces) -> (Gla
     match bt.prompt {
         Some(Prompt::Compare(value) | Prompt::Passkey(value)) => {
             b.at(faces.words, TITLE, |l| locale.message(l, Msg::BluetoothTitle));
-            b.at(faces.words, BT_STATE, |l| locale.message(l, state));
+            b.at(faces.words, BT_STATE, |l| beside(l, rune, |l| locale.message(l, state)));
             let mut digits = *b"000000";
             for (i, d) in digits.iter_mut().rev().enumerate() {
                 *d = b'0' + u8::try_from(value / 10u32.pow(u32::try_from(i).unwrap_or(0)) % 10).unwrap_or(0);
@@ -315,7 +321,7 @@ pub fn compose_bluetooth(bt: &Bluetooth, locale: &Locale, faces: &Faces) -> (Gla
                 Radio::On | Radio::Discoverable | Radio::Connected | Radio::Secure | Radio::Failed => Switch::On,
             });
             b.at(faces.words, BT_TITLE, |l| locale.message(l, Msg::BluetoothTitle));
-            b.at(faces.words, crate::glass::switch::BELOW, |l| locale.message(l, state));
+            b.at(faces.words, crate::glass::switch::BELOW, |l| beside(l, rune, |l| locale.message(l, state)));
             if let Some(at) = bt.retry.filter(|_| bt.radio == Radio::Failed) {
                 b.at(faces.id, BT_BONDED, |l| {
                     locale.message(l, Msg::BluetoothRetry)?;
@@ -332,14 +338,29 @@ pub fn compose_bluetooth(bt: &Bluetooth, locale: &Locale, faces: &Faces) -> (Gla
     (b.glass, b.short)
 }
 
+/// `symbol` in its colour.
+fn push_symbol(line: &mut Line, symbol: Symbol) -> Result<(), Overflow> {
+    let mut buf = [0u8; 4];
+    line.tinted(symbol.tint, |l| l.push_verbatim(symbol.char().encode_utf8(&mut buf)))
+}
+
+/// What `f` pushes, after `symbol` if there is one.
+fn beside(line: &mut Line, symbol: Option<Symbol>, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) -> Result<(), Overflow> {
+    if let Some(symbol) = symbol {
+        push_symbol(line, symbol)?;
+        line.push_verbatim(" ")?;
+    }
+    f(line)
+}
+
 /// The phone's symbol, then each peripheral's with its reading, grey once it is not current.
 fn push_row(line: &mut Line, locale: &Locale, row: &Row) -> Result<(), Overflow> {
     let mut buf = [0u8; 4];
     let mut first = true;
     let mut gap = |line: &mut Line| if core::mem::replace(&mut first, false) { Ok(()) } else { line.push_verbatim("  ") };
-    if let Some(mark) = row.phone {
+    if let Some(rune) = row.phone {
         gap(line)?;
-        line.push_verbatim(symbol(Shape::Phone, mark).encode_utf8(&mut buf))?;
+        push_symbol(line, rune)?;
     }
     for peer in row.peers.iter().flatten() {
         gap(line)?;
@@ -356,16 +377,21 @@ fn push_row(line: &mut Line, locale: &Locale, row: &Row) -> Result<(), Overflow>
     Ok(())
 }
 
+const SENSOR_SYMBOL: i32 = 52;
 const SENSOR_VALUE: i32 = 125;
 const SENSOR_UNIT: i32 = 157;
 const SENSOR_STATE: [i32; 2] = [118, 148];
 const SENSOR_HINT: [i32; 2] = [182, 204];
 
-/// A sensor's reading in large figures, with what is wrong or its unit under it; or what it is
+/// Its symbol as the face's row shows it, over its title, which leaves no room for it beside; a
+/// sensor's reading in large figures, with what is wrong or its unit under it; or what it is
 /// doing; then what the wearer can do, or a stale reading's age.
 #[must_use]
 pub fn compose_sensor(sensor: &Sensor, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
+    if let Some(symbol) = sensor.symbol {
+        b.at(faces.words, SENSOR_SYMBOL, |l| push_symbol(l, symbol));
+    }
     b.at(faces.words, TITLE, |l| locale.message(l, sensor.title));
     if let Some(Reading { value, stale_s }) = sensor.reading {
         let value = |l: &mut Line| locale.message(l, Msg::FaceReading { value: u32::from(value) });

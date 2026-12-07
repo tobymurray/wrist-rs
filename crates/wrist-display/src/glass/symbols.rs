@@ -9,24 +9,43 @@
 
 use incised_text::{Face, Node};
 
+use crate::glass::text::Tint;
+
 /// What a symbol is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
-    Phone,
+    /// Bluetooth's rune: the phone's link.
+    Rune,
     Heart,
 }
 
 /// How a symbol is filled, which says how far along its link is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mark {
-    /// Linked and working.
+    /// Linked and working: a heart filled; the rune between two dots.
     Solid,
-    /// Linked, not yet working: an outline filled to half its height.
+    /// Linked, not yet working: a heart filled to half its height; the rune bare.
     Half,
-    /// Looked for: an outline.
+    /// Looked for, or at rest: a heart's outline; the rune bare.
     Hollow,
-    /// Stopped until the wearer acts: an outline struck through.
+    /// Stopped until the wearer acts: struck through.
     Struck,
+}
+
+/// A symbol as drawn: its shape, its fill and its colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Symbol {
+    pub shape: Shape,
+    pub mark: Mark,
+    pub tint: Tint,
+}
+
+impl Symbol {
+    /// The character that draws it; [`Symbol::tint`] is the line's to apply.
+    #[must_use]
+    pub const fn char(self) -> char {
+        symbol(self.shape, self.mark)
+    }
 }
 
 /// The first code point, in the Private Use Area; then four marks for each shape in turn.
@@ -42,29 +61,32 @@ pub const fn symbol(shape: Shape, mark: Mark) -> char {
 }
 
 /// `#` inked, anything else not; every row as wide.
-const PHONE: [&str; 18] = [
-    ".##########.",
-    "############",
-    "############",
-    "############",
-    "############",
-    "############",
-    "############",
-    "############",
-    "############",
-    "############",
-    "############",
-    "############",
-    "############",
-    "############",
-    "############",
-    "############",
-    "############",
-    ".##########.",
+const RUNE: [&str; 18] = [
+    ".....###....",
+    ".....####...",
+    ".....#####..",
+    "###..##.###.",
+    ".###.##..###",
+    "..#####..###",
+    "...####.###.",
+    "....######..",
+    ".....####...",
+    ".....####...",
+    "....######..",
+    "...####.###.",
+    "..#####..###",
+    ".###.##..###",
+    "###..##.###.",
+    ".....#####..",
+    ".....####...",
+    ".....###....",
 ];
 
-/// The solid phone's button, cut out of it: (column, row).
-const BUTTON: [(usize, usize); 4] = [(5, 14), (6, 14), (5, 15), (6, 15)];
+/// A linked rune's symbol is this much wider each side than the rune, room for its dots.
+const RUNE_PAD: i32 = 3;
+
+/// The dots either side of a linked rune, two pixels square: each one's top left.
+const DOTS: [(i32, i32); 2] = [(0, 8), (2 * RUNE_PAD + RUNE[0].len() as i32 - 2, 8)];
 
 const HEART: [&str; 14] = [
     "..####....####..",
@@ -108,75 +130,111 @@ const fn edge(art: &[&str], x: i32, y: i32) -> bool {
     false
 }
 
+/// The square of the distance from the line from the top right corner to the bottom left, times
+/// the square of its length.
+const fn from_slash(w: i32, h: i32, x: i32, y: i32) -> i32 {
+    let (a, b) = (h - 1, w - 1);
+    let d = x * a + y * b - a * b;
+    d * d
+}
+
 /// Within a pixel of the line from the top right corner to the bottom left.
 const fn slash(w: i32, h: i32, x: i32, y: i32) -> bool {
     let (a, b) = (h - 1, w - 1);
-    let d = x * a + y * b - a * b;
-    d * d <= a * a + b * b
+    from_slash(w, h, x, y) <= a * a + b * b
 }
 
-const fn lit(art: &[&str], shape: Shape, mark: Mark, x: i32, y: i32) -> bool {
+const fn lit_heart(art: &[&str], mark: Mark, x: i32, y: i32) -> bool {
     let (w, h) = (art[0].len() as i32, art.len() as i32);
     if !inked(art, x, y) {
         return false;
     }
     match mark {
-        Mark::Solid => {
-            let mut i = 0;
-            while i < BUTTON.len() {
-                if matches!(shape, Shape::Phone) && BUTTON[i].0 as i32 == x && BUTTON[i].1 as i32 == y {
-                    return false;
-                }
-                i += 1;
-            }
-            true
-        }
+        Mark::Solid => true,
         Mark::Half => edge(art, x, y) || y >= h / 2,
         Mark::Hollow => edge(art, x, y),
         Mark::Struck => edge(art, x, y) || slash(w, h, x, y),
     }
 }
 
-const fn bytes(art: &[&str]) -> usize {
-    (art[0].len() * art.len()).div_ceil(4)
+/// The rune; between two dots when linked; struck through, the rune cut back a pixel each side of
+/// the stroke so it reads apart.
+const fn lit_rune(mark: Mark, x: i32, y: i32) -> bool {
+    let pad = if matches!(mark, Mark::Solid | Mark::Struck) { RUNE_PAD } else { 0 };
+    let (rx, w, h) = (x - pad, RUNE[0].len() as i32, RUNE.len() as i32);
+    match mark {
+        Mark::Solid => {
+            let mut i = 0;
+            while i < DOTS.len() {
+                let (dx, dy) = DOTS[i];
+                if x >= dx && x < dx + 2 && y >= dy && y < dy + 2 {
+                    return true;
+                }
+                i += 1;
+            }
+            inked(&RUNE, rx, y)
+        }
+        Mark::Half | Mark::Hollow => inked(&RUNE, rx, y),
+        Mark::Struck => {
+            // From the box's top left, across the rune's arms rather than along them, and past
+            // the rune each side so it reads as a stroke over it.
+            let (bw, a, b) = (w + 2 * RUNE_PAD, h - 1, w + 2 * RUNE_PAD - 1);
+            let mx = bw - 1 - x;
+            slash(bw, h, mx, y) || (inked(&RUNE, rx, y) && from_slash(bw, h, mx, y) > 4 * (a * a + b * b))
+        }
+    }
 }
 
 const MARKS: [Mark; 4] = [Mark::Solid, Mark::Half, Mark::Hollow, Mark::Struck];
-const SHAPES: [(Shape, &[&str]); 2] = [(Shape::Phone, &PHONE), (Shape::Heart, &HEART)];
+const SHAPES: [Shape; 2] = [Shape::Rune, Shape::Heart];
 const COUNT: usize = SHAPES.len() * MARKS.len();
-const DATA_LEN: usize = MARKS.len() * (bytes(&PHONE) + bytes(&HEART));
+
+/// A symbol's width and height.
+const fn size(shape: Shape, mark: Mark) -> (usize, usize) {
+    match (shape, mark) {
+        (Shape::Rune, Mark::Solid | Mark::Struck) => (RUNE[0].len() + 2 * RUNE_PAD as usize, RUNE.len()),
+        (Shape::Rune, _) => (RUNE[0].len(), RUNE.len()),
+        (Shape::Heart, _) => (HEART[0].len(), HEART.len()),
+    }
+}
+
+const fn bytes(shape: Shape, mark: Mark) -> usize {
+    let (w, h) = size(shape, mark);
+    (w * h).div_ceil(4)
+}
+
+const DATA_LEN: usize = {
+    let mut n = 0;
+    let mut i = 0;
+    while i < COUNT {
+        n += bytes(SHAPES[i / MARKS.len()], MARKS[i % MARKS.len()]);
+        i += 1;
+    }
+    n
+};
 
 /// Every symbol's node, and the 2 bpp bitstream they index, every pixel full or empty.
 const BUILT: ([Node; COUNT], [u8; DATA_LEN]) = {
     let mut nodes = [Node { off: 0, cp: 0, w: 0, h: 0, top: 0, left: 0, adv: 0, flags: 0 }; COUNT];
     let mut data = [0u8; DATA_LEN];
     let mut off = 0;
-    let mut s = 0;
-    while s < SHAPES.len() {
-        let (shape, art) = SHAPES[s];
-        let (w, h) = (art[0].len(), art.len());
-        let mut m = 0;
-        while m < MARKS.len() {
-            let mut i = 0;
-            while i < w * h {
-                let level = if lit(art, shape, MARKS[m], (i % w) as i32, (i / w) as i32) { 3 } else { 0 };
-                data[off + i / 4] |= level << (2 * (i % 4));
-                i += 1;
-            }
-            nodes[s * MARKS.len() + m] = Node {
-                off: off as u32,
-                cp: symbol(shape, MARKS[m]) as u16,
-                w: w as u8,
-                h: h as u8,
-                top: h as i8,
-                left: 1,
-                adv: w as u8 + 2,
-                flags: 0,
+    let mut i = 0;
+    while i < COUNT {
+        let (shape, mark) = (SHAPES[i / MARKS.len()], MARKS[i % MARKS.len()]);
+        let (w, h) = size(shape, mark);
+        let mut p = 0;
+        while p < w * h {
+            let (x, y) = ((p % w) as i32, (p / w) as i32);
+            let on = match shape {
+                Shape::Rune => lit_rune(mark, x, y),
+                Shape::Heart => lit_heart(&HEART, mark, x, y),
             };
-            off += bytes(art);
-            m += 1;
+            data[off + p / 4] |= (if on { 3 } else { 0 }) << (2 * (p % 4));
+            p += 1;
         }
-        s += 1;
+        nodes[i] = Node { off: off as u32, cp: symbol(shape, mark) as u16, w: w as u8, h: h as u8, top: h as i8, left: 1, adv: w as u8 + 2, flags: 0 };
+        off += bytes(shape, mark);
+        i += 1;
     }
     (nodes, data)
 };
@@ -211,7 +269,7 @@ mod tests {
 
     #[test]
     fn every_symbol_is_found_by_its_character_and_stands_on_the_baseline_apart() {
-        for shape in [Shape::Phone, Shape::Heart] {
+        for shape in SHAPES {
             for mark in MARKS {
                 let n = SYMBOLS.glyph(symbol(shape, mark)).unwrap();
                 assert_eq!(i32::from(n.top), i32::from(n.h), "{shape:?} {mark:?}");
@@ -224,99 +282,99 @@ mod tests {
     /// Every symbol, pixel for pixel.
     const DRAWN: [(Shape, Mark, &[&str]); 8] = [
         (
-            Shape::Phone,
+            Shape::Rune,
             Mark::Solid,
             &[
-                ".##########.",
-                "############",
-                "############",
-                "############",
-                "############",
-                "############",
-                "############",
-                "############",
-                "############",
-                "############",
-                "############",
-                "############",
-                "############",
-                "############",
-                "#####..#####",
-                "#####..#####",
-                "############",
-                ".##########.",
+                "........###.......",
+                "........####......",
+                "........#####.....",
+                "...###..##.###....",
+                "....###.##..###...",
+                ".....#####..###...",
+                "......####.###....",
+                ".......######.....",
+                "##......####....##",
+                "##......####....##",
+                ".......######.....",
+                "......####.###....",
+                ".....#####..###...",
+                "....###.##..###...",
+                "...###..##.###....",
+                "........#####.....",
+                "........####......",
+                "........###.......",
             ],
         ),
         (
-            Shape::Phone,
+            Shape::Rune,
             Mark::Half,
             &[
-                ".##########.",
-                "############",
-                "##........##",
-                "##........##",
-                "##........##",
-                "##........##",
-                "##........##",
-                "##........##",
-                "##........##",
-                "############",
-                "############",
-                "############",
-                "############",
-                "############",
-                "############",
-                "############",
-                "############",
-                ".##########.",
+                ".....###....",
+                ".....####...",
+                ".....#####..",
+                "###..##.###.",
+                ".###.##..###",
+                "..#####..###",
+                "...####.###.",
+                "....######..",
+                ".....####...",
+                ".....####...",
+                "....######..",
+                "...####.###.",
+                "..#####..###",
+                ".###.##..###",
+                "###..##.###.",
+                ".....#####..",
+                ".....####...",
+                ".....###....",
             ],
         ),
         (
-            Shape::Phone,
+            Shape::Rune,
             Mark::Hollow,
             &[
-                ".##########.",
-                "############",
-                "##........##",
-                "##........##",
-                "##........##",
-                "##........##",
-                "##........##",
-                "##........##",
-                "##........##",
-                "##........##",
-                "##........##",
-                "##........##",
-                "##........##",
-                "##........##",
-                "##........##",
-                "##........##",
-                "############",
-                ".##########.",
+                ".....###....",
+                ".....####...",
+                ".....#####..",
+                "###..##.###.",
+                ".###.##..###",
+                "..#####..###",
+                "...####.###.",
+                "....######..",
+                ".....####...",
+                ".....####...",
+                "....######..",
+                "...####.###.",
+                "..#####..###",
+                ".###.##..###",
+                "###..##.###.",
+                ".....#####..",
+                ".....####...",
+                ".....###....",
             ],
         ),
         (
-            Shape::Phone,
+            Shape::Rune,
             Mark::Struck,
             &[
-                ".##########.",
-                "############",
-                "##.......###",
-                "##......####",
-                "##......####",
-                "##.....##.##",
-                "##....###.##",
-                "##....##..##",
-                "##...###..##",
-                "##..###...##",
-                "##..##....##",
-                "##.###....##",
-                "##.##.....##",
-                "####......##",
-                "####......##",
-                "###.......##",
-                "############",
-                ".##########.",
+                "##......###.......",
+                "###.....####......",
+                ".###....#####.....",
+                "..###...##.###....",
+                "...###..##..###...",
+                "....###.##..###...",
+                ".....###.#.###....",
+                "......###.###.....",
+                ".......###.#......",
+                "........###.......",
+                ".......#.###......",
+                "......###.###.....",
+                ".....#####.###....",
+                "....###.##..###...",
+                "...###..##.#.###..",
+                "........#####.###.",
+                "........####...###",
+                "........###.....##",
             ],
         ),
         (

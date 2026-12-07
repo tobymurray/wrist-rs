@@ -31,7 +31,7 @@ const KNOB_RADIUS: i32 = TRACK_H / 2 - KNOB_INSET;
 pub const ROWS: Range<i32> = TRACK_Y..TRACK_Y + TRACK_H;
 
 /// A baseline for a line under the switch.
-pub const BELOW: i32 = 182;
+pub const BELOW: i32 = 176;
 
 /// Draws `s` on `target`.
 pub fn draw<D: DrawTarget<Color = Abgr2222>>(target: &mut D, s: Switch) {

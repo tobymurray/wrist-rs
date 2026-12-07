@@ -63,7 +63,24 @@ fn main() {
                 wrist_display::l10n::Clock { h: h.parse().expect("hours"), m: m.parse().expect("minutes"), s: 0 }
             });
             let bonded = arg(bonded).filter(|_| !old_key && retry.is_none()).map(|n| n.parse().expect("a count"));
-            compose_bluetooth(&Bluetooth { radio, prompt, bonded, old_key, retry }, &EN_GB, FACES)
+            // The phone's status the core would have beside each word, for its rune.
+            let phone = {
+                use wrist_ble::policy::status::{PhoneStatus, Unreachable};
+                let since = wrist_ble::Millis(0);
+                match radio {
+                    Radio::Off => PhoneStatus::Off,
+                    Radio::Starting => PhoneStatus::Unreachable { reason: Unreachable::Starting, since },
+                    Radio::On => PhoneStatus::Unreachable { reason: Unreachable::Hidden, since },
+                    Radio::Discoverable => PhoneStatus::Discoverable { interval_ms: None },
+                    Radio::Connected => PhoneStatus::Securing,
+                    Radio::Secure => PhoneStatus::Connected,
+                    Radio::Failed => PhoneStatus::Fault {
+                        cause: wrist_ble::policy::chip::FaultCause::StartFailed,
+                        retry_at: wrist_ble::Instant(0),
+                    },
+                }
+            };
+            compose_bluetooth(&Bluetooth { radio, prompt, bonded, old_key, retry, phone }, &EN_GB, FACES)
         }
         [time, date, soc, _] | [time, date, soc, _, _] => {
             let nums = |s: &str, sep| -> Vec<u16> { s.split(sep).map(|n| n.parse().expect("a number")).collect() };

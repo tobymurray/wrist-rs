@@ -52,7 +52,7 @@ pub enum Msg {
     // The page's title, in capitals like the other pages'.
     /// `BLUETOOTH`
     BluetoothTitle,
-    // The radio: held off, starting, up but not advertising, advertising, a phone connected, that link encrypted, and the chip failed to start.
+    // The radio: held off, starting, up but not advertising, advertising, a phone connected, that link encrypted, and the chip failed to start. Drawn after Bluetooth's symbol, which takes about three letters' room: keep them short.
     /// `off`
     BluetoothOff,
     /// `starting`
