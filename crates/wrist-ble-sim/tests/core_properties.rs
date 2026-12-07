@@ -128,13 +128,20 @@ fn never_delivers(trace: &[Step]) -> Result<(), TestCaseError> {
         let to = now + step.gap;
         p = advance(p, &c, now, to)?;
         now = to;
-        match event(step, &p, false) {
-            Some(Event::Busy(_) | Event::Unwant | Event::Retry | Event::Want) | None => {}
-            Some(e) => p = p.step(&c, now, e),
-        }
-        // A drop ends when the chip says so, which the trace may put off: past the limit the
-        // peripheral is stopped or waiting on a drop, never seeking or holding a link.
-        let reached = matches!(p.stage, Stage::Stopped(_) | Stage::Dropping { .. });
+        let delivered = match event(step, &p, false) {
+            Some(Event::Busy(_) | Event::Unwant | Event::Retry | Event::Want) | None => false,
+            Some(e) => {
+                p = p.step(&c, now, e);
+                true
+            }
+        };
+        // A drop ends when the chip says so, which a step the trace discards puts off: past the
+        // limit the peripheral is stopped, or waiting on a drop the chip has not yet ended.
+        let reached = match p.stage {
+            Stage::Stopped(_) => true,
+            Stage::Dropping { .. } => !delivered,
+            _ => false,
+        };
         prop_assert!(reached || now <= limit, "{p:?} at {now:?}");
     }
     Ok(())
