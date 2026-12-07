@@ -8,7 +8,7 @@ use wrist_ble::{
 use wrist_ble::policy::engine::{Core, Input, CONNECT_BUDGET, CONNECT_REFILL};
 use wrist_ble::policy::goals::{Goals, Power, ScanGoal, Want};
 use wrist_ble::policy::plan::Verdict;
-use wrist_ble::policy::peripheral::{attempt_window, Phase, Stage, StopReason, Then};
+use wrist_ble::policy::peripheral::{attempt_window, Phase, Stage, StopReason, Then, GIVE_UP};
 use wrist_ble::policy::phone::SETTLE;
 use wrist_ble::policy::profile::{Profile, SecurityNeed, HEART_RATE};
 use wrist_bluenrg2::shadow::menu::MENU;
@@ -646,6 +646,23 @@ fn a_discovery_that_never_ends_drops_the_link() {
     let mut b = Bench::linked(Power::Battery, &HEART_RATE);
     b.run_to(u64::from((CAPABILITIES.op_deadline)(OpKind::Discover).0) + 2_000);
     assert_eq!(b.stage(), Stage::Dropping { link: link(), then: Then::Reconnect });
+}
+
+/// A drop asked for just before the give-up and ended by the chip after it: the strap stops as
+/// the drop ends, with no connection planned for it.
+#[test]
+fn a_drop_that_ends_past_the_give_up_plans_no_connection() {
+    let give_up = u64::from(GIVE_UP.0);
+    let mut b = Bench::new(Power::Battery, &HEART_RATE);
+    b.now = Instant(give_up - 1_000);
+    b.connected();
+    b.now = Instant(give_up - 500);
+    b.end(|op| matches!(op, Op::Discover(..)), Err(failure(FailureKind::Timeout)));
+    assert_eq!(b.stage(), Stage::Dropping { link: link(), then: Then::Reconnect });
+    b.run_to(give_up + 1_000);
+    b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Status::CONN_TERMINATED_BY_LOCAL_HOST });
+    assert_eq!(b.stage(), Stage::Stopped(StopReason::KeptDropping));
+    assert_eq!(b.count(|op| matches!(op, Op::Connect(..))), 1, "{:?}", b.ops);
 }
 
 static SERVICE_ONLY: Profile = Profile { subscribe: &[], ..HEART_RATE };

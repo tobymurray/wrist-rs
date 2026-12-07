@@ -556,6 +556,17 @@ fn a_silent_strap_is_dropped_and_looked_for_again() {
 }
 
 #[test]
+fn a_drop_that_ends_past_the_give_up_stops_instead_of_seeking() {
+    let c = ctx(&HR);
+    let before = t(u64::from(GIVE_UP.0) - 1_000);
+    let p = Peripheral::default().step(&c, t(0), Event::Want).step(&c, before, Event::LinkUp(sensor()));
+    let p = p.step(&c, before + Millis(500), Event::ProcedureFailed);
+    assert_eq!(p.stage, Stage::Dropping { link: sensor(), then: Then::Reconnect });
+    let p = p.step(&c, t(u64::from(GIVE_UP.0) + 1_000), Event::LinkDown(sensor(), Status::CONN_TERMINATED_BY_LOCAL_HOST));
+    assert_eq!(p.stage, Stage::Stopped(StopReason::KeptDropping));
+}
+
+#[test]
 fn an_idle_sensor_is_kept_while_subscribed() {
     let c = ctx(&CSC);
     let p = live(&c, t(0)).step(&c, t(1_000), bpm(80));
