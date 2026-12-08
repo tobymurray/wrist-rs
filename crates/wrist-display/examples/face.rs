@@ -6,12 +6,13 @@
 //!     cargo run -p wrist-display --example face -- about 0.1.0 5784ec72019b about.raw
 //!     cargo run -p wrist-display --example face -- bluetooth pairing compare:042517 2 bt.raw
 //!     cargo run -p wrist-display --example face -- bluetooth discoverable - old-key bt.raw
+//!     cargo run -p wrist-display --example face -- bluetooth discoverable - lost-bond bt.raw
 //!     cargo run -p wrist-display --example face -- stress churn 7 stress.raw
 //!
 //! `-` for any reading draws it unset.
 
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, render, About, Battery, Bluetooth, Clock, Date, Prompt, Status, EN_GB,
+    compose, compose_about, compose_battery, compose_bluetooth, render, About, Battery, Bluetooth, Clock, Date, KeyNotice, Prompt, Status, EN_GB,
     FACES,
 };
 use wrist_display::glass::stress::{compose_stress, Stress};
@@ -64,14 +65,18 @@ fn main() {
                 Some(("passkey", v)) => Prompt::Passkey(v.parse().expect("six digits")),
                 _ => panic!("compare:NNNNNN or passkey:NNNNNN"),
             });
-            let old_key = bonded == "old-key";
+            let key = match bonded.as_str() {
+                "old-key" => Some(KeyNotice::OldKey),
+                "lost-bond" => Some(KeyNotice::LostBond),
+                _ => None,
+            };
             // A held radio's retry, `retry:HH:MM`, in place of the count.
             let retry = bonded.strip_prefix("retry:").map(|t| {
                 let (h, m) = t.split_once(':').expect("retry:HH:MM");
                 wrist_display::l10n::Clock { h: h.parse().expect("hours"), m: m.parse().expect("minutes"), s: 0 }
             });
-            let bonded = arg(bonded).filter(|_| !old_key && retry.is_none()).map(|n| n.parse().expect("a count"));
-            compose_bluetooth(&Bluetooth { phone, prompt, bonded, old_key, retry }, &EN_GB, FACES)
+            let bonded = arg(bonded).filter(|_| key.is_none() && retry.is_none()).map(|n| n.parse().expect("a count"));
+            compose_bluetooth(&Bluetooth { phone, prompt, bonded, key, retry }, &EN_GB, FACES)
         }
         [time, date, soc, _] | [time, date, soc, _, _] => {
             let nums = |s: &str, sep| -> Vec<u16> { s.split(sep).map(|n| n.parse().expect("a number")).collect() };
@@ -85,15 +90,15 @@ fn main() {
                 Date { year: d[0], month: byte(d[1]), day: byte(d[2]) }
             });
             let soc_pct = arg(soc).map(|s| s.parse().expect("a percentage"));
-            let old_key = args.len() == 5 && args[3] == "old-key";
-            let alarm = args.get(3).filter(|_| args.len() == 5 && !old_key).and_then(|a| arg(a)).map(|t| {
+            let see_bluetooth = args.len() == 5 && args[3] == "see-bluetooth";
+            let alarm = args.get(3).filter(|_| args.len() == 5 && !see_bluetooth).and_then(|a| arg(a)).map(|t| {
                 let t = nums(t, ':');
                 Clock { h: byte(t[0]), m: byte(t[1]), s: 0 }
             });
-            compose(&Status { clock, date, soc_pct, alarm, ringing: false, missed: false, old_key, row: wrist_display::glass::peers::Row::default() }, &EN_GB, FACES)
+            compose(&Status { clock, date, soc_pct, alarm, ringing: false, missed: false, see_bluetooth, row: wrist_display::glass::peers::Row::default() }, &EN_GB, FACES)
         }
         _ => {
-            eprintln!("usage: face HH:MM YYYY-MM-DD PERCENT [ALARM-HH:MM|old-key] OUT.raw");
+            eprintln!("usage: face HH:MM YYYY-MM-DD PERCENT [ALARM-HH:MM|see-bluetooth] OUT.raw");
             eprintln!("       face battery PERCENT MV usb|cell OUT.raw");
             eprintln!("       face about VERSION BUILD OUT.raw   ('-' for unset)");
             eprintln!("       face stress KIND STEP OUT.raw");

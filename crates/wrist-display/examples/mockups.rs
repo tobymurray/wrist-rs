@@ -111,7 +111,7 @@ fn main() {
         save(format!("face-{name}"), &face(&core(phone, None)));
         let prompt = matches!(phone, PhoneStatus::Pairing { .. }).then_some(Prompt::Compare(42_517));
         let retry = matches!(phone, PhoneStatus::Fault { .. }).then_some(Clock { h: 14, m: 5, s: 0 });
-        let bt = Bluetooth { phone, prompt, bonded: Some(3), old_key: false, retry };
+        let bt = Bluetooth { phone, prompt, bonded: Some(3), key: None, retry };
         save(format!("bluetooth-{name}"), &checked(compose_bluetooth(&bt, &EN_GB, FACES)));
     }
     let live = PeerState::Live { value: 72, age: Millis(500), current: true };

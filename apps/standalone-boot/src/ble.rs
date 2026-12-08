@@ -93,7 +93,7 @@ use wrist_bluenrg2::snapshot::{Snap, Snapping};
 use wrist_bluenrg2::start::{Setup, Start, Starting, Step};
 use wrist_bluenrg2::transport::{self, Counts};
 use wrist_logic::cadence::Cadence;
-use wrist_logic::pages::{OldKey, Pairing, Prompt};
+use wrist_logic::pages::{KeyNotice, Pairing, Prompt};
 use wrist_bluenrg2::wake::ble::restart::{self, Boot};
 use wrist_bluenrg2::wake::ble::{server, Lines, Outbox, Power, Radio, Scan, Sink, Write, Writes};
 
@@ -300,7 +300,7 @@ static BONDED_READ: AtomicBool = AtomicBool::new(false);
 static LAST_PAIRING: AtomicU8 = AtomicU8::new(0);
 static LAST_PAIRING_REASON: AtomicU8 = AtomicU8::new(0);
 static PROMPT: Mutex<CriticalSectionRawMutex, Cell<Prompt>> = Mutex::new(Cell::new(Prompt::None));
-static OLD_KEY: Mutex<CriticalSectionRawMutex, Cell<OldKey<bluenrg2::Address>>> = Mutex::new(Cell::new(OldKey::NONE));
+static KEY: Mutex<CriticalSectionRawMutex, Cell<KeyNotice<bluenrg2::Address>>> = Mutex::new(Cell::new(KeyNotice::None));
 /// The address written into the chip, little-endian as the chip holds it.
 static ADDRESS: [AtomicU8; 6] = [const { AtomicU8::new(0) }; 6];
 /// `ble profile`: 0 follows the power source, 1 always the cable's, 2 always the battery's.
@@ -642,15 +642,19 @@ async fn write_radio(uart: Uart) {
             uart.write_hex8(LAST_PAIRING_REASON.load(Ordering::Relaxed));
         }
     }
-    if let Some((address, n)) = OLD_KEY.lock(Cell::get).central() {
-        uart.write_str("; refused for an old key: ");
-        write_address(uart, address);
-        uart.write_str(", ");
-        uart.write_u32(n);
-        uart.write_str(if n == 1 { " time" } else { " times" });
-        uart.write_str("; forget ");
-        uart.write_bytes(DEVICE_NAME);
-        uart.write_str(" on it, then pair again");
+    match KEY.lock(Cell::get) {
+        KeyNotice::None => {}
+        KeyNotice::OldKey(address, n) => {
+            uart.write_str("; refused for an old key: ");
+            write_address(uart, address);
+            uart.write_str(", ");
+            uart.write_u32(n);
+            uart.write_str(if n == 1 { " time" } else { " times" });
+            uart.write_str("; forget ");
+            uart.write_bytes(DEVICE_NAME);
+            uart.write_str(" on it, then pair again");
+        }
+        KeyNotice::LostBond => uart.write_str("; the phone lost its key and failed to pair again; pair again from it"),
     }
     let Some((pairing, value)) = waiting() else { return uart.write_line("") };
     uart.write_str(match pairing {
@@ -680,10 +684,9 @@ fn fail_starts(arg: &[u8], uart: Uart) {
 /// When the core, having given up on the chip, tries it again, in seconds of uptime; 0 for none.
 static RETRY_AT_S: AtomicU32 = AtomicU32::new(0);
 
-/// The face's pointer to the Bluetooth page: a central refused for an old key, or the radio held
-/// after a fault.
+/// The face's pointer to the Bluetooth page: a pairing key notice, or the radio held after a fault.
 pub fn see_page() -> bool {
-    has_old_key() || STATE.load(Ordering::Relaxed) == STATE_FAILED
+    KEY.lock(Cell::get).shown() || STATE.load(Ordering::Relaxed) == STATE_FAILED
 }
 
 /// The local time the core tries the chip again, while it is held after a fault.
@@ -697,16 +700,20 @@ fn retry_clock() -> Option<wrist_display::l10n::Clock> {
 
 /// What the Bluetooth page shows.
 pub fn page() -> wrist_display::glass::pages::Bluetooth {
-    use wrist_display::glass::pages::{Bluetooth, Prompt as Digits};
+    use wrist_display::glass::pages::{self, Bluetooth, Prompt as Digits};
     let phone = page_phone();
     let prompt = waiting().map(|(pairing, value)| match pairing {
         Pairing::Passkey => Digits::Passkey(value),
         Pairing::Compare => Digits::Compare(value),
     });
-    let old_key = OLD_KEY.lock(Cell::get).central().is_some();
+    let key = match KEY.lock(Cell::get) {
+        KeyNotice::None => None,
+        KeyNotice::OldKey(..) => Some(pages::KeyNotice::OldKey),
+        KeyNotice::LostBond => Some(pages::KeyNotice::LostBond),
+    };
     let retry = matches!(phone, PhoneStatus::Fault { .. }).then(retry_clock).flatten();
     let bonded = BONDED_READ.load(Ordering::Relaxed).then(|| BONDED.load(Ordering::Relaxed));
-    Bluetooth { phone, prompt, bonded, old_key, retry }
+    Bluetooth { phone, prompt, bonded, key, retry }
 }
 
 /// The phone's link for the Bluetooth page: the core's status, or the radio's own state while the core is not running.
@@ -728,19 +735,14 @@ fn page_phone() -> PhoneStatus {
     }
 }
 
-/// A central refused for a key the watch has lost.
-pub fn has_old_key() -> bool {
-    OLD_KEY.lock(Cell::get).central().is_some()
-}
-
-/// `f` applied to [`OLD_KEY`]; the face and the page redrawn when the notice comes or goes.
-fn old_key(f: impl FnOnce(&mut OldKey<bluenrg2::Address>)) {
-    let changed = OLD_KEY.lock(|c| {
-        let mut key = c.get();
-        let before = key.central().is_some();
+/// `f` applied to [`KEY`]; the face and the page redrawn when the notice changes.
+fn key_notice(f: impl FnOnce(&mut KeyNotice<bluenrg2::Address>)) {
+    let changed = KEY.lock(|c| {
+        let before = c.get();
+        let mut key = before;
         f(&mut key);
         c.set(key);
-        before != key.central().is_some()
+        core::mem::discriminant(&before) != core::mem::discriminant(&key)
     });
     if changed {
         crate::redraw(wrist_logic::pages::Page::Face);
@@ -863,7 +865,7 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
             link.last_status();
             link.chip_gone();
             set_state(STATE_FAILED);
-            old_key(OldKey::clear);
+            key_notice(KeyNotice::clear);
             link.chip.hold();
             uart.write_line("[ble] chip held in reset after a fault; it is tried again later, or now with `ble on`; `ble off` or Select turns it off");
             let again = link.faulted().await;
@@ -882,7 +884,7 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
         set_encrypted(false);
         set_state(STATE_OFF);
         clear_prompt();
-        old_key(OldKey::clear);
+        key_notice(KeyNotice::clear);
         crate::rtc::set_radio_wanted(false);
         uart.write_line("[ble] off: chip held in reset");
         on = false;
@@ -2160,11 +2162,8 @@ impl Link<'_> {
             Some(RadioEvent::LinkUp { link, peer, .. }) => return self.connected(link, peer),
             Some(RadioEvent::Pairing(PairingEvent { step: PairingStep::LocalKeyMissing, link })) if self.is_phone(link) => {
                 if let Some(peer) = self.peer {
-                    old_key(|k| k.refused(peer));
+                    key_notice(|k| k.refused(peer));
                 }
-            }
-            Some(RadioEvent::Pairing(PairingEvent { step: PairingStep::PeerKeyMissing, link })) if self.is_phone(link) => {
-                self.uart.write_line("[ble] the central has lost its bond; pair again from the central");
             }
             _ => {}
         }
@@ -2446,7 +2445,7 @@ impl Link<'_> {
                 LAST_PAIRING_REASON.store(reason, Ordering::Relaxed);
                 clear_prompt();
                 if status.is_success() {
-                    old_key(OldKey::clear);
+                    key_notice(KeyNotice::clear);
                     self.uart.write_line("[ble] paired");
                     self.recount_bonds = true;
                 } else {
@@ -2767,6 +2766,10 @@ impl Observer for Said {
 
     fn tell(&mut self, _: wrist_ble::Instant, t: wrist_ble::policy::engine::Tell) {
         use wrist_ble::policy::engine::Tell;
+        if let Tell::BondLost(_) = t {
+            key_notice(KeyNotice::lost_bond);
+            return self.0.write_line("[ble] the phone lost its key for the watch and failed to pair again; pair again from the phone");
+        }
         if let Tell::RefusedPeerRequest(link) = t {
             self.0.write_str("[ble] refused the peripheral's request for new parameters on link 0x");
             link.raw().to_be_bytes().into_iter().for_each(|b| self.0.write_hex8(b));

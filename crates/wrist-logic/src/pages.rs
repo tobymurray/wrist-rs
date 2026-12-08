@@ -208,28 +208,36 @@ pub const fn action(page: Page, press: Press, pairing: Option<Pairing>) -> Optio
     }
 }
 
-/// The last central refused for a pairing key the watch no longer has, and how many times in a row.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct OldKey<A>(Option<(A, u32)>);
+/// The latest pairing key the watch and a central disagree about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyNotice<A> {
+    None,
+    /// A central refused for a key the watch no longer has, and how many times in a row.
+    OldKey(A, u32),
+    /// A central that lost its key for the watch and failed to pair again.
+    LostBond,
+}
 
-impl<A: Copy + PartialEq> OldKey<A> {
-    pub const NONE: Self = Self(None);
-
+impl<A: Copy + PartialEq> KeyNotice<A> {
     pub fn refused(&mut self, address: A) {
-        let tries = match self.0 {
-            Some((a, n)) if a == address => n.saturating_add(1),
+        let tries = match *self {
+            Self::OldKey(a, n) if a == address => n.saturating_add(1),
             _ => 1,
         };
-        self.0 = Some((address, tries));
+        *self = Self::OldKey(address, tries);
+    }
+
+    pub fn lost_bond(&mut self) {
+        *self = Self::LostBond;
     }
 
     pub fn clear(&mut self) {
-        self.0 = None;
+        *self = Self::None;
     }
 
     #[must_use]
-    pub const fn central(self) -> Option<(A, u32)> {
-        self.0
+    pub const fn shown(self) -> bool {
+        !matches!(self, Self::None)
     }
 }
 
@@ -382,15 +390,29 @@ mod tests {
     #[test]
     fn an_old_key_is_counted_per_central_until_a_pairing_or_the_radio_off() {
         let (a, b) = ([1, 2, 3, 4, 5, 6], [6, 5, 4, 3, 2, 1]);
-        let mut old = OldKey::NONE;
-        assert_eq!(old.central(), None);
-        old.refused(a);
-        old.refused(a);
-        assert_eq!(old.central(), Some((a, 2)));
-        old.refused(b);
-        assert_eq!(old.central(), Some((b, 1)));
-        old.clear();
-        assert_eq!(old.central(), None);
+        let mut key = KeyNotice::None;
+        assert!(!key.shown());
+        key.refused(a);
+        key.refused(a);
+        assert_eq!(key, KeyNotice::OldKey(a, 2));
+        key.refused(b);
+        assert_eq!(key, KeyNotice::OldKey(b, 1));
+        key.clear();
+        assert!(!key.shown());
+    }
+
+    #[test]
+    fn the_latest_key_notice_replaces_the_one_before() {
+        let a = [1, 2, 3, 4, 5, 6];
+        let mut key = KeyNotice::None;
+        key.lost_bond();
+        assert!(key.shown());
+        key.refused(a);
+        assert_eq!(key, KeyNotice::OldKey(a, 1));
+        key.lost_bond();
+        assert_eq!(key, KeyNotice::LostBond);
+        key.refused(a);
+        assert_eq!(key, KeyNotice::OldKey(a, 1), "counted afresh after another notice");
     }
 
     #[test]

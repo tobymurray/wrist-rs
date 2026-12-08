@@ -73,7 +73,7 @@ fn every_alarm_fits_the_face_below_the_widest_lines() {
                         alarm: Some(Clock { h, m, s: 0 }),
                         ringing,
                         missed,
-                        old_key: false,
+                        see_bluetooth: false,
                         row: Row::default(),
                     };
                     let name = format!("{} {} alarm {h}:{m} ringing {ringing} missed {missed}", faces.name, l.tag);
