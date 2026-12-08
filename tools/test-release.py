@@ -617,6 +617,15 @@ class GateScript(unittest.TestCase):
         self.assertEqual(self.failed(DRY_RUN), [])
         self.assertTrue(all(ok for ok, _ in gate.witness_checks(DRY_RUN, '28E7EE86')))
 
+    def test_the_survey_before_stock(self):
+        line = '[flash] bank2 {} unerased: {} of {} not blank, 0 ECC, crc 0x00000000'
+        blank = '\n'.join([line.format('24-45', 0, 22), '[flash] bank2 46 self-test: 1 of 1 not blank, 0 ECC, crc 0x0',
+                           line.format('47', 0, 1)])
+        self.assertTrue(all(ok for ok, _ in gate.survey_checks(blank)))
+        written = blank.replace('24-45 unerased: 0', '24-45 unerased: 1')
+        self.assertEqual([ok for ok, _ in gate.survey_checks(written)], [False, True])
+        self.assertEqual([ok for ok, _ in gate.survey_checks('')], [False, False])
+
     def test_only_the_watchs_drive_is_mounted(self):
         def disk(tran, *parts):
             return {'path': '/dev/x', 'label': None, 'mountpoint': None, 'type': 'disk', 'tran': tran,
@@ -822,7 +831,13 @@ class GateScript(unittest.TestCase):
             g.check = lambda step, ok, what: ok
             g.drive = lambda step, want, what: boot
             g.eject = lambda step, path: None
+            surveyed = []
+            g.cmd = lambda commands, *a, **k: surveyed.append(commands) or (
+                '[flash] bank2 24-45 unerased: 0 of 22 not blank, 0 ECC, crc 0x0\n'
+                '[flash] bank2 47 unerased: 0 of 1 not blank, 0 ECC, crc 0x0')
+            g.save = lambda name, text: None
             g.step13()
+            self.assertEqual(surveyed, ['flash survey'])
             self.assertTrue(g.power_reset)
             self.assertEqual(asked[0][1], gate.POWER_RESET)
             self.assertIn(gate.INTO_BOOTLOADER, [w for _, w in asked])
