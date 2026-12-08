@@ -252,7 +252,7 @@ fn a_snapshot_without_a_link_ends_what_waited_on_it_as_its_going_down_would() {
     let mut links = [None; MAX_LINKS];
     let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) };
     links[3] = Some(LinkStatus { link: link(2), role: LeConnRole::Peripheral, peer, encrypted: None });
-    ops.resynced(&links);
+    ops.resynced(&links, false);
     assert_eq!(ops.ended(), Some(failed(1, FailureKind::NotConnected)), "the hang-up is over, as a link going down ends it");
     assert_eq!(ops.ended(), None);
     assert_eq!(ops.due(), Some(9), "the ask on the link still there waits");

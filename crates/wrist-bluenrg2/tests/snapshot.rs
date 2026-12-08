@@ -423,3 +423,25 @@ fn a_connection_under_way_reads_as_initiating() {
     let s = snapshot(&mut d).1.unwrap();
     assert_eq!((s.scanning, s.initiating), (false, true), "an initiation");
 }
+
+/// A connection whose end was lost is over once the chip reads no initiation, so a scan after it
+/// reads as a scan.
+#[test]
+fn a_connection_the_chip_no_longer_makes_is_over() {
+    let (_, mut d) = scripted(Script { links: Some((0x00, link_status(&[]))), anchor: Some((0x00, anchor_period(0, 0))), ..Script::default() });
+    let connect = wrist_ble::Op::Connect(peer(), wrist_ble::ConnParams {
+        interval_min: wrist_ble::Duration::from_u16(40),
+        interval_max: wrist_ble::Duration::from_u16(40),
+        latency: 0,
+        timeout: wrist_ble::Duration::from_u16(400),
+        ce_len: wrist_ble::Duration::from_u16(4),
+    });
+    let id = d.settle(&connect, &Ok(Reply { status: 0, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 })).unwrap();
+    let (_, s, after) = snapshot(&mut d);
+    assert!(!s.unwrap().initiating);
+    let ended = |n: &Snapping| matches!(n, Snapping::Got(Got::Event(RadioEvent::Done(i, Err(_)))) if *i == id);
+    assert!(after.iter().any(ended), "{after:?}");
+    SCRIPT.with_borrow_mut(|s| s.links = Some((0x00, link_status(&[(link_status::SCANNING, 0)]))));
+    let s = snapshot(&mut d).1.unwrap();
+    assert_eq!((s.scanning, s.initiating), (true, false));
+}
