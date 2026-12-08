@@ -83,7 +83,7 @@ pub fn status(soc_pct: Option<u8>) -> Status {
         alarm: crate::alarm::shown().map(|a| Clock { h: a.hour(), m: a.minute(), s: 0 }),
         ringing: crate::alarm::ringing(),
         missed: crate::alarm::missed(),
-        old_key: old_key(),
+        see_bluetooth: see_bluetooth(),
         row: row(),
     }
 }
@@ -95,7 +95,7 @@ fn row() -> wrist_display::glass::peers::Row {
     wrist_display::glass::peers::Row::EMPTY
 }
 
-fn old_key() -> bool {
+fn see_bluetooth() -> bool {
     #[cfg(feature = "ble")]
     return crate::ble::see_page();
     #[cfg(not(feature = "ble"))]

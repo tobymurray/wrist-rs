@@ -187,10 +187,11 @@ previous version back. The loader is updated only over USB.
 
 `ble bonds`, on the console, lists the bonded computers; `ble forget <address>` removes one.
 Forget the watch on that computer too. The watch keeps 4 bonds: a fifth computer's pairing
-fails until one is forgotten. If the face shows `see Bluetooth`, a computer has a
-key the watch no longer has: forget the watch in its Bluetooth settings
-(`bluetoothctl remove <address>` on Linux) and pair again. The tools say what to do, in one
-line, when they can't reach the watch.
+fails until one is forgotten. If the face shows `see Bluetooth`, the Bluetooth page says why.
+`forget & pair`: a computer has a key the watch no longer has; forget the watch in its
+Bluetooth settings (`bluetoothctl remove <address>` on Linux) and pair again. `pair again`: a
+computer lost its key for the watch and its pairing failed; pair again from it. The tools say
+what to do, in one line, when they can't reach the watch.
 
 ## A heart-rate strap
 

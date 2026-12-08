@@ -3,7 +3,7 @@
 use crate::l10n::{DatePiece, Locale, Piece, Plural, TimePiece};
 
 /// How many messages there are.
-pub const MESSAGES: usize = 69;
+pub const MESSAGES: usize = 70;
 
 /// Every message, in `l10n/en.ftl`'s order, with its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +83,10 @@ pub enum Msg {
     // On the Bluetooth page, for a phone or computer refused for a pairing key the watch no longer has.
     /// `forget & pair`
     BluetoothOldKey,
-    // On the face, for the same, and for the radio held after a fault.
+    // On the Bluetooth page, for a phone or computer that lost its pairing key for the watch and failed to pair again.
+    /// `pair again`
+    BluetoothLostBond,
+    // On the face, for either, and for the radio held after a fault.
     /// `see Bluetooth`
     BluetoothSeePage,
     // The radio held after a fault: before the time of day it is tried again by itself. Select, on the switch, turns it off; again, starts it afresh.
@@ -229,46 +232,47 @@ impl Msg {
             Self::BluetoothBackNoMatch => (26, [0]),
             Self::BluetoothTypePasskey => (27, [0]),
             Self::BluetoothOldKey => (28, [0]),
-            Self::BluetoothSeePage => (29, [0]),
-            Self::BluetoothRetry => (30, [0]),
-            Self::FaceReading { value: a0 } => (31, [a0]),
-            Self::SensorTitleHeartRate => (32, [0]),
-            Self::SensorTitle => (33, [0]),
-            Self::SensorUnitBpm => (34, [0]),
-            Self::SensorAge { s: a0 } => (35, [a0]),
-            Self::SensorNone => (36, [0]),
-            Self::SensorSelectChooses => (37, [0]),
-            Self::SensorSelectChanges => (38, [0]),
-            Self::SensorRadioOff => (39, [0]),
-            Self::SensorRadioHeld => (40, [0]),
-            Self::SensorFinding => (41, [0]),
-            Self::SensorFindingSlow => (42, [0]),
-            Self::SensorWearIt => (43, [0]),
-            Self::SensorConnecting => (44, [0]),
-            Self::SensorUnstable => (45, [0]),
-            Self::SensorCheckFit => (46, [0]),
-            Self::SensorIdle => (47, [0]),
-            Self::SensorQuiet => (48, [0]),
-            Self::SensorNoContact => (49, [0]),
-            Self::SensorReconnecting => (50, [0]),
-            Self::SensorAttempt { n: a0 } => (51, [a0]),
-            Self::SensorServiceMissing => (52, [0]),
-            Self::SensorLookingAgain => (53, [0]),
-            Self::SensorNotFound => (54, [0]),
-            Self::SensorKeptDropping => (55, [0]),
-            Self::SensorPairingFailed => (56, [0]),
-            Self::SensorIncompatible => (57, [0]),
-            Self::SensorBusy => (58, [0]),
-            Self::SensorBusyHint => (59, [0]),
-            Self::PickerTitle => (60, [0]),
-            Self::PickerLooking => (61, [0]),
-            Self::PickerNoneFound => (62, [0]),
-            Self::PickerLookAgain => (63, [0]),
-            Self::PickerRefused => (64, [0]),
-            Self::PickerTryAgain => (65, [0]),
-            Self::PickerForget => (66, [0]),
-            Self::PickerBackToList => (67, [0]),
-            Self::PickerSelectChooses => (68, [0]),
+            Self::BluetoothLostBond => (29, [0]),
+            Self::BluetoothSeePage => (30, [0]),
+            Self::BluetoothRetry => (31, [0]),
+            Self::FaceReading { value: a0 } => (32, [a0]),
+            Self::SensorTitleHeartRate => (33, [0]),
+            Self::SensorTitle => (34, [0]),
+            Self::SensorUnitBpm => (35, [0]),
+            Self::SensorAge { s: a0 } => (36, [a0]),
+            Self::SensorNone => (37, [0]),
+            Self::SensorSelectChooses => (38, [0]),
+            Self::SensorSelectChanges => (39, [0]),
+            Self::SensorRadioOff => (40, [0]),
+            Self::SensorRadioHeld => (41, [0]),
+            Self::SensorFinding => (42, [0]),
+            Self::SensorFindingSlow => (43, [0]),
+            Self::SensorWearIt => (44, [0]),
+            Self::SensorConnecting => (45, [0]),
+            Self::SensorUnstable => (46, [0]),
+            Self::SensorCheckFit => (47, [0]),
+            Self::SensorIdle => (48, [0]),
+            Self::SensorQuiet => (49, [0]),
+            Self::SensorNoContact => (50, [0]),
+            Self::SensorReconnecting => (51, [0]),
+            Self::SensorAttempt { n: a0 } => (52, [a0]),
+            Self::SensorServiceMissing => (53, [0]),
+            Self::SensorLookingAgain => (54, [0]),
+            Self::SensorNotFound => (55, [0]),
+            Self::SensorKeptDropping => (56, [0]),
+            Self::SensorPairingFailed => (57, [0]),
+            Self::SensorIncompatible => (58, [0]),
+            Self::SensorBusy => (59, [0]),
+            Self::SensorBusyHint => (60, [0]),
+            Self::PickerTitle => (61, [0]),
+            Self::PickerLooking => (62, [0]),
+            Self::PickerNoneFound => (63, [0]),
+            Self::PickerLookAgain => (64, [0]),
+            Self::PickerRefused => (65, [0]),
+            Self::PickerTryAgain => (66, [0]),
+            Self::PickerForget => (67, [0]),
+            Self::PickerBackToList => (68, [0]),
+            Self::PickerSelectChooses => (69, [0]),
         }
     }
 }
@@ -343,6 +347,8 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("type on the phone")],
         // bluetooth-old-key
         &[Piece::Text("forget & pair")],
+        // bluetooth-lost-bond
+        &[Piece::Text("pair again")],
         // bluetooth-see-page
         &[Piece::Text("see Bluetooth")],
         // bluetooth-retry

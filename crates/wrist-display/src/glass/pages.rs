@@ -40,8 +40,9 @@ pub struct Status {
     pub ringing: bool,
     /// The alarm missed and not yet seen: its word in place of the date.
     pub missed: bool,
-    /// A central refused for a key the watch has lost: a notice in place of the alarm's time.
-    pub old_key: bool,
+    /// A pairing key notice on the Bluetooth page, or the radio held after a fault: a pointer to
+    /// the page in place of the alarm's time.
+    pub see_bluetooth: bool,
     /// Bluetooth's glyph row, above the date.
     pub row: Row,
 }
@@ -149,7 +150,7 @@ pub fn compose(status: &Status, locale: &Locale, faces: &Faces) -> (Glass, Short
         None => locale.message(l, Msg::FaceTimeUnset),
     });
     b.at(faces.words, FACE_BATT, |l| push_percent(l, locale, status.soc_pct));
-    if status.old_key {
+    if status.see_bluetooth {
         b.at(faces.id, FACE_ALARM, |l| locale.message(l, Msg::BluetoothSeePage));
     } else if let Some(alarm) = status.alarm {
         b.at(faces.id, FACE_ALARM, |l| locale.time(l, alarm));
@@ -245,10 +246,19 @@ pub struct Bluetooth {
     pub prompt: Option<Prompt>,
     /// The centrals the chip keeps keys for, if read.
     pub bonded: Option<u8>,
-    /// A central refused for a key the watch has lost: a notice in place of the count.
-    pub old_key: bool,
+    /// A pairing key the watch and a central disagree about: a notice in place of the count.
+    pub key: Option<KeyNotice>,
     /// The radio held after a fault: when it is tried again by itself, if the clock is set.
     pub retry: Option<Clock>,
+}
+
+/// What the Bluetooth page says about a pairing key the watch and a central disagree about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyNotice {
+    /// A central was refused for a key the watch no longer has: forget the watch on it, then pair.
+    OldKey,
+    /// A central lost its key for the watch and failed to pair again: pair again from it.
+    LostBond,
 }
 
 /// Six digits the wearer is asked about while pairing.
@@ -322,8 +332,13 @@ pub fn compose_bluetooth(bt: &Bluetooth, locale: &Locale, faces: &Faces) -> (Gla
                     l.push_verbatim(" ")?;
                     locale.time(l, at)
                 });
-            } else if bt.old_key {
-                b.at(faces.id, BT_BONDED, |l| locale.message(l, Msg::BluetoothOldKey));
+            } else if let Some(key) = bt.key {
+                b.at(faces.id, BT_BONDED, |l| {
+                    locale.message(l, match key {
+                        KeyNotice::OldKey => Msg::BluetoothOldKey,
+                        KeyNotice::LostBond => Msg::BluetoothLostBond,
+                    })
+                });
             } else if let Some(n) = bt.bonded {
                 b.at(faces.id, BT_BONDED, |l| locale.message(l, Msg::BluetoothBonded { n: u32::from(n) }));
             }
