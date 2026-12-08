@@ -1,4 +1,4 @@
-use wrist_logic::console::{room, Held, Log, Read, HEADROOM};
+use wrist_logic::console::{room, Held, Log, Outlet, Read, HEADROOM, STALL_MS};
 
 /// Each release as the console's task makes it: pieces up to a line's end.
 fn releases<const N: usize>(held: &mut Held<N>, piece: usize) -> Vec<Vec<u8>> {
@@ -320,4 +320,30 @@ fn a_write_longer_than_the_log_keeps_its_end() {
     let mut buf = [0u8; 16];
     let r = log.read(log.start(), log.end(), &mut buf);
     assert_eq!(&buf[..r.len], b"zabcdefghijklmn\n");
+}
+
+#[test]
+fn a_host_that_stops_taking_packets_counts_as_stopped() {
+    let mut outlet = Outlet::new();
+    assert!(!outlet.stopped(1_000), "nothing offered");
+    outlet.offer(1_000);
+    assert!(!outlet.stopped(1_000 + STALL_MS - 1));
+    assert!(outlet.stopped(1_000 + STALL_MS));
+    assert!(outlet.stopped(60_000), "the port stays closed");
+    outlet.taken();
+    assert!(!outlet.stopped(60_000), "the port opened again");
+}
+
+#[test]
+fn a_host_reading_slowly_never_counts_as_stopped() {
+    let mut outlet = Outlet::new();
+    let mut now = 0;
+    for _ in 0..100 {
+        outlet.offer(now);
+        now += STALL_MS - 1;
+        assert!(!outlet.stopped(now));
+        outlet.taken();
+        now += 10 * STALL_MS;
+        assert!(!outlet.stopped(now), "an idle pipe is not a stopped host");
+    }
 }

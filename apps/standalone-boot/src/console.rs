@@ -15,7 +15,7 @@ use embassy_usb::driver::EndpointError;
 use embassy_usb::class::cdc_acm::device::{CdcAcmClass, Receiver, Sender, State};
 use embassy_usb::{Builder, Handler};
 use static_cell::ConstStaticCell;
-use wrist_logic::console::{Cut, Sink};
+use wrist_logic::console::{Cut, Outlet, Sink};
 
 use crate::mmio::{
     modify32, read32, PWR_SVMSR, PWR_VOSR, RCC_AHB2ENR1, RCC_AHB2ENR1_OTGEN, SYSCFG_OTGHSPHYCR, SYSCFG_OTGHSPHYTUNER2,
@@ -67,6 +67,7 @@ enum UsbState {
     Waiting,
     Addressed,
     Terminal,
+    Stopped,
 }
 
 impl UsbState {
@@ -76,6 +77,7 @@ impl UsbState {
             Self::Waiting => "wait",
             Self::Addressed => "addr",
             Self::Terminal => "term",
+            Self::Stopped => "stop",
         }
     }
 }
@@ -85,7 +87,7 @@ fn state() -> UsbState {
         return UsbState::None;
     }
     if TERMINAL_OPEN.load(Ordering::Relaxed) {
-        return UsbState::Terminal;
+        return if host_reading() { UsbState::Terminal } else { UsbState::Stopped };
     }
     if clocked() && unsafe { read32(OTG_DCFG) } & DCFG_DAD != 0 {
         return UsbState::Addressed;
@@ -203,6 +205,17 @@ pub fn usb_only(bytes: &[u8]) -> bool {
     CUT.lock(|c| c.try_borrow_mut().is_ok_and(|mut c| c.feed(bytes, &mut OutSink) == 0))
 }
 
+static OUTLET: Mutex<CriticalSectionRawMutex, RefCell<Outlet>> = Mutex::new(RefCell::new(Outlet::new()));
+
+fn outlet<R>(f: impl FnOnce(&mut Outlet) -> R) -> R {
+    OUTLET.lock(|o| f(&mut o.borrow_mut()))
+}
+
+/// The terminal is open and its host still takes what [`pump`] offers it.
+fn host_reading() -> bool {
+    TERMINAL_OPEN.load(Ordering::Relaxed) && !outlet(|o| o.stopped(Instant::now().as_millis()))
+}
+
 fn clear_out() {
     CUT.lock(|c| {
         OUT.clear();
@@ -217,7 +230,7 @@ fn clear_out() {
 pub async fn make_room() {
     embassy_futures::yield_now().await;
     for _ in 0..40 {
-        if !TERMINAL_OPEN.load(Ordering::Relaxed) || OUT.len() <= OUT.capacity() / 2 {
+        if !host_reading() || OUT.len() <= OUT.capacity() / 2 {
             return;
         }
         Timer::after_millis(5).await;
@@ -225,12 +238,12 @@ pub async fn make_room() {
 }
 
 /// Queues `line` for the host whole, waiting boundedly for room; false if the console is
-/// closed or stays full.
+/// closed, its host has stopped reading, or it stays full.
 pub async fn write_whole(line: &[u8]) -> bool {
     /// Room left for other tasks' lines.
     const HEADROOM: usize = 1024;
     for _ in 0..100 {
-        if !TERMINAL_OPEN.load(Ordering::Relaxed) || line.len() + HEADROOM > OUT.capacity() {
+        if !host_reading() || line.len() + HEADROOM > OUT.capacity() {
             return false;
         }
         if OUT.capacity() - OUT.len() >= line.len() + HEADROOM {
@@ -405,6 +418,7 @@ async fn pump<'d>(mut tx: Sender<'d, Usb<'d>>) -> ! {
     loop {
         tx.wait_connection().await;
         clear_out();
+        outlet(Outlet::taken);
         TERMINAL_OPEN.store(true, Ordering::Relaxed);
         uart.write_line("[usb] console attached; 'help' lists commands");
         loop {
@@ -412,16 +426,24 @@ async fn pump<'d>(mut tx: Sender<'d, Usb<'d>>) -> ! {
             while QUIET.load(Ordering::Relaxed) {
                 Timer::after_millis(20).await;
             }
-            if tx.write_packet(&buf[..n]).await.is_err() {
+            if !offer(&mut tx, &buf[..n]).await {
                 break;
             }
             // A zero-length packet ends a transfer that filled its last packet.
-            if n == buf.len() && tx.write_packet(&[]).await.is_err() {
+            if n == buf.len() && !offer(&mut tx, &[]).await {
                 break;
             }
         }
         TERMINAL_OPEN.store(false, Ordering::Relaxed);
     }
+}
+
+/// Offers `packet` to the host, marked in [`OUTLET`] until taken; whether the link took it.
+async fn offer<'d>(tx: &mut Sender<'d, Usb<'d>>, packet: &[u8]) -> bool {
+    outlet(|o| o.offer(Instant::now().as_millis()));
+    let taken = tx.write_packet(packet).await.is_ok();
+    outlet(Outlet::taken);
+    taken
 }
 
 async fn listen<'d>(mut rx: Receiver<'d, Usb<'d>>, flash: &'static FlashMutex) -> ! {
