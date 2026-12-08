@@ -11,7 +11,7 @@ pub const fn room(free: usize, capacity: usize, len: usize) -> bool {
 }
 
 /// How long a packet may sit offered and untaken before the host counts as no longer reading.
-pub const STALL_MS: u64 = 50;
+pub const STALL_MS: u64 = 1000;
 
 /// Whether the host is taking the packets offered to it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
