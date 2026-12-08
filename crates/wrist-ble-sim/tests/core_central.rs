@@ -10,7 +10,7 @@ use wrist_ble::policy::goals::{Goals, Power, ScanGoal, Want};
 use wrist_ble::policy::plan::Verdict;
 use wrist_ble::policy::peripheral::{attempt_window, Phase, Stage, StopReason, Then, GIVE_UP};
 use wrist_ble::policy::phone::SETTLE;
-use wrist_ble::policy::profile::{Profile, SecurityNeed, HEART_RATE};
+use wrist_ble::policy::profile::{Profile, SecurityNeed, Silence, HEART_RATE};
 use wrist_bluenrg2::shadow::menu::MENU;
 use wrist_bluenrg2::{Scheduler, CAPABILITIES, INFO};
 
@@ -137,12 +137,43 @@ impl Bench {
 
     /// The strap linked, its service and characteristic found, subscribed: live.
     fn live(power: Power) -> Self {
-        let mut b = Self::linked(power, &HEART_RATE);
-        b.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Service(Some(SERVICE))));
-        b.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Characteristic(Some(MEASUREMENT))));
-        b.end(|op| matches!(op, Op::Subscribe(..)), Ok(Outcome::Done));
+        Self::live_as(power, &HEART_RATE)
+    }
+
+    fn live_as(power: Power, profile: &'static Profile) -> Self {
+        let mut b = Self::linked(power, profile);
+        b.subscribed();
         assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
         b
+    }
+
+    /// The link up, its service and characteristic found, subscribed.
+    fn subscribed(&mut self) {
+        self.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Service(Some(SERVICE))));
+        self.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Characteristic(Some(MEASUREMENT))));
+        self.end(|op| matches!(op, Op::Subscribe(..)), Ok(Outcome::Done));
+    }
+
+    /// Steps until an attempt to connect is open, then links and subscribes.
+    fn found(&mut self) {
+        let start = self.now.0;
+        while !(matches!(self.stage(), Stage::Seeking { .. }) && self.open.iter().any(|(_, op)| matches!(op, Op::Connect(..)))) {
+            assert!(self.now.0 < start + 2 * 60_000, "no attempt to connect: {:?}", self.stage());
+            self.run_to(self.now.0 + 500);
+        }
+        self.connected();
+        self.subscribed();
+        assert!(matches!(self.stage(), Stage::Live { .. }), "{:?}", self.stage());
+    }
+
+    fn lose(&mut self) {
+        self.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Status::CONN_TIMEOUT });
+    }
+
+    /// One notification of the strap's measurement, `bpm` in it.
+    fn reading(&mut self, bpm: u8) {
+        let data = wrist_ble::Payload::new(&[0x06, bpm]).expect("fits");
+        self.event(RadioEvent::Notification { link: link(), att: MEASUREMENT.value, data });
     }
 
     fn linked(power: Power, profile: &'static Profile) -> Self {
@@ -663,6 +694,134 @@ fn a_drop_that_ends_past_the_give_up_plans_no_connection() {
     b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Status::CONN_TERMINATED_BY_LOCAL_HOST });
     assert_eq!(b.stage(), Stage::Stopped(StopReason::KeptDropping));
     assert_eq!(b.count(|op| matches!(op, Op::Connect(..))), 1, "{:?}", b.ops);
+}
+
+// --- A link lost after a long live spell ---
+
+/// The strap's service, but a sensor allowed to sit linked without sending, as a crank at rest.
+static IDLE: Profile = Profile { silence: Silence::Idle, ..HEART_RATE };
+
+const MIN: u64 = 60_000;
+
+/// `profile`'s sensor live from 0, a reading every second for `reading_for` ms, then held
+/// without readings until its link is lost at `lost_at`.
+fn lost_after(profile: &'static Profile, workout: bool, reading_for: u64, lost_at: u64) -> Bench {
+    let mut b = Bench::live_as(Power::Battery, profile);
+    if workout {
+        b.feed(Input::Goals(Goals { workout: true, ..*b.core.goals() }));
+    }
+    let mut at = 1_000;
+    while at <= reading_for {
+        b.run_to(at);
+        b.reading(80);
+        at += 1_000;
+    }
+    b.run_to(lost_at);
+    assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
+    b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Status::CONN_TIMEOUT });
+    b
+}
+
+fn connects_from(b: &Bench, from: u64) -> Vec<u64> {
+    b.when(|op| matches!(op, Op::Connect(..))).into_iter().filter(|&at| at >= from).collect()
+}
+
+/// A heart-rate strap read for an hour, then lost: the give-up counts from its last reading, so
+/// it is looked for over the whole give-up before it stops as not found.
+#[test]
+fn a_strap_read_for_an_hour_then_lost_is_looked_for_over_the_whole_give_up() {
+    let lost = 60 * MIN + 10_000;
+    let mut b = lost_after(&HEART_RATE, false, 60 * MIN, lost);
+    b.run_to(60 * MIN + u64::from(GIVE_UP.0) - 1_000);
+    assert!(matches!(b.stage(), Stage::Seeking { .. } | Stage::Backoff { .. }), "{:?}", b.stage());
+    assert!(connects_from(&b, lost).len() >= 4, "{:?}", connects_from(&b, lost));
+    b.run_to(60 * MIN + u64::from(GIVE_UP.0) + 1_000);
+    assert_eq!(b.stage(), Stage::Stopped(StopReason::NotFound));
+}
+
+/// An idle sensor read once, then held linked at rest for half an hour, loses its link (it
+/// sleeps): it is looked for over a whole give-up from the loss, as a strap is from its last
+/// reading, then stops as not found.
+#[test]
+fn an_idle_sensor_lost_after_a_long_rest_is_looked_for_over_a_fresh_give_up() {
+    let lost = 30 * MIN;
+    let mut b = lost_after(&IDLE, false, 1_000, lost);
+    assert!(matches!(b.stage(), Stage::Seeking { .. }), "{:?}", b.stage());
+    assert!(b.next.is_some_and(|n| n.0 > lost), "{:?}", b.next);
+    b.run_to(lost + u64::from(GIVE_UP.0) - 1_000);
+    assert!(matches!(b.stage(), Stage::Seeking { .. } | Stage::Backoff { .. }), "{:?}", b.stage());
+    assert!(connects_from(&b, lost).len() >= 4, "{:?}", connects_from(&b, lost));
+    b.run_to(lost + u64::from(GIVE_UP.0) + 1_000);
+    assert_eq!(b.stage(), Stage::Stopped(StopReason::NotFound));
+}
+
+/// In a workout the same sensor goes on to the slow search, as a strap not found does, and is
+/// still being looked for when the rider sets off again 20 minutes later.
+#[test]
+fn an_idle_sensor_lost_in_a_workout_goes_on_to_the_slow_search() {
+    let lost = 30 * MIN;
+    let mut b = lost_after(&IDLE, true, 1_000, lost);
+    b.run_to(lost + 20 * MIN);
+    let p = b.core.state.peers[0].expect("wanted").machine;
+    assert!(p.slow_until.is_some(), "{p:?}");
+    assert!(matches!(p.stage, Stage::Seeking { .. } | Stage::SlowWait { .. }), "{:?}", p.stage);
+}
+
+/// Found by a workout's slow search but never read, as a crank still at rest, and held past the
+/// slow search's end: its loss starts a fresh search, which a slow search follows again.
+#[test]
+fn an_idle_sensor_held_past_the_slow_searchs_end_is_looked_for_again() {
+    let mut b = Bench::new(Power::Battery, &IDLE);
+    b.feed(Input::Goals(Goals { workout: true, ..*b.core.goals() }));
+    b.run_to(u64::from(GIVE_UP.0) + MIN);
+    let until = b.core.state.peers[0].expect("wanted").machine.slow_until.expect("the slow search");
+    b.found();
+    let lost = until.0 + 5 * MIN;
+    b.run_to(lost);
+    b.lose();
+    b.run_to(lost + u64::from(GIVE_UP.0) - 1_000);
+    assert!(connects_from(&b, lost).len() >= 4, "{:?}", connects_from(&b, lost));
+    b.run_to(lost + u64::from(GIVE_UP.0) + 10 * MIN);
+    let p = b.core.state.peers[0].expect("wanted").machine;
+    assert!(p.slow_until.is_some_and(|u| u.0 > lost + u64::from(GIVE_UP.0)), "{p:?}");
+}
+
+/// An idle sensor whose link drops moments after each subscription is failing, not at rest: it
+/// stops as kept dropping, as a strap that never reads does.
+#[test]
+fn an_idle_sensor_whose_link_keeps_dropping_stops() {
+    let mut b = Bench::live_as(Power::Battery, &IDLE);
+    while b.now.0 < 20 * MIN && !matches!(b.stage(), Stage::Stopped(_)) {
+        let t = b.now.0 + 2_000;
+        b.run_to(t);
+        if matches!(b.stage(), Stage::Live { .. }) {
+            b.lose();
+        }
+        if matches!(b.stage(), Stage::Seeking { .. }) && b.open.iter().any(|(_, op)| matches!(op, Op::Connect(..))) {
+            b.connected();
+            b.subscribed();
+        }
+    }
+    assert_eq!(b.stage(), Stage::Stopped(StopReason::KeptDropping));
+    assert!(b.now.0 <= u64::from(GIVE_UP.0) + MIN, "{:?}", b.now);
+}
+
+/// Links that last two minutes each: the one lost past the give-up of the last steady loss ends
+/// the search there, with no attempt after it.
+#[test]
+fn an_idle_sensor_lost_again_past_its_give_up_stops_at_the_loss() {
+    let mut b = Bench::live_as(Power::Battery, &IDLE);
+    let mut lost = 10_000;
+    b.run_to(lost);
+    b.lose();
+    while lost < u64::from(GIVE_UP.0) {
+        b.found();
+        lost = b.now.0 + 2 * MIN;
+        b.run_to(lost);
+        b.lose();
+    }
+    assert_eq!(b.stage(), Stage::Stopped(StopReason::KeptDropping));
+    assert!(connects_from(&b, lost).is_empty(), "{:?}", connects_from(&b, lost));
 }
 
 static SERVICE_ONLY: Profile = Profile { subscribe: &[], ..HEART_RATE };

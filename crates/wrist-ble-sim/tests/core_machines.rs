@@ -574,6 +574,22 @@ fn an_idle_sensor_is_kept_while_subscribed() {
     assert!(matches!(p.stage, Stage::Live { .. }));
 }
 
+/// Subscribed but never read, as a crank that has not turned: losing the link after a long
+/// rest restarts the give-up, and it ends as not found rather than as dropping.
+#[test]
+fn an_idle_sensor_never_read_and_lost_is_not_found_after_a_fresh_give_up() {
+    let c = ctx(&CSC);
+    let p = run(live(&c, t(0)), &c, t(0), t(30 * 60_000));
+    let lost = t(30 * 60_000);
+    let p = p.step(&c, lost, Event::LinkDown(sensor(), Status::CONN_TIMEOUT));
+    assert!(matches!(p.stage, Stage::Seeking { .. }), "{:?}", p.stage);
+    assert_eq!(p.deadline(&c, lost).map(|d| d > lost), Some(true));
+    let p = run(p, &c, lost, lost + GIVE_UP - Millis(1));
+    assert!(!matches!(p.stage, Stage::Stopped(_)), "{:?}", p.stage);
+    let p = run(p, &c, lost + GIVE_UP - Millis(1), lost + GIVE_UP + Millis::secs(30));
+    assert_eq!(p.stage, Stage::Stopped(StopReason::NotFound));
+}
+
 #[test]
 fn pairing_failure_stops_with_its_reason() {
     let c = wrist_ble::policy::peripheral::Ctx { profile: &ENCRYPTED, ..ctx(&HR) };
