@@ -13,6 +13,7 @@ A watch face for the UNA Watch that shows the time, the day and date, and the ba
 New since 0.5.0:
 
 - A Bluetooth heart-rate strap. With Bluetooth on, its rate shows on the face, grey once it is a few seconds old, and large on a new sensor page, between the Bluetooth and about pages, which otherwise says what the watch is doing and what you can do.
+- On battery, to save it, the face takes a new heart rate with its redraw each minute, and every second for a short while after a press; the sensor page, and the face on a cable, update every second. On the console, `page hr cable|battery|auto` overrides this.
 - Choosing a strap: on the sensor page, Select lists the heart-rate straps nearby, nearest first; Up and Down move, Select chooses, Back leaves. Your chosen strap leads the list, and Select on it offers `forget it`. On the console, `hr <address>` chooses one, as `ble scan` prints it, `hr` alone shows its state and reading, `hr retry` looks again after it has stopped, and `hr off` forgets it.
 - The chosen strap is kept across resets and updates. Like the alarm, it is lost when the watch's power is reset: a 16-second hold of Select, or a flat battery.
 - If the strap isn't found, or stops sending, for about 5 minutes, the watch stops looking, to save the battery, and the sensor page says so. Select on the sensor page, then on the strap, offers `try again`. TODO before release: a strap stopping after 5 minutes, and `try again`, seen on the watch.
