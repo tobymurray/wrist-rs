@@ -14,9 +14,7 @@ const SCAN_DEFAULT_S: u8 = 10;
 const SCAN_MAX_S: u8 = 10;
 
 /// Lines one scan prints; past this, advertisers are only counted.
-const SCAN_LINES: u32 = 48;
-/// Advertisers one scan tells apart; past this, repeats may print again.
-const SCAN_SEEN: usize = 32;
+const SCAN_LINES: usize = 48;
 
 pub(super) const USAGE: &str = "[ble] usage: ble scan [seconds, 1 to 10 [interval ms window ms]]";
 
@@ -87,7 +85,6 @@ fn write_name(uart: Uart, name: &[u8]) {
     uart.write_str("\"");
 }
 
-#[derive(Default)]
 pub(super) struct Scanner {
     /// The chip took the central role at GAP init.
     available: bool,
@@ -97,9 +94,14 @@ pub(super) struct Scanner {
     began: bool,
     /// The picker asked for the scan wanted, and leaving it stops it.
     pub(super) for_picker: bool,
-    /// The advertisers this scan has printed (address, a scan response), oldest replaced.
-    seen: [Option<(Address, bool)>; SCAN_SEEN],
-    seen_next: usize,
+    /// The advertisers this scan has printed (address, a scan response).
+    seen: [Option<(Address, bool)>; SCAN_LINES],
+}
+
+impl Default for Scanner {
+    fn default() -> Self {
+        Self { available: false, scan: None, began: false, for_picker: false, seen: [None; SCAN_LINES] }
+    }
 }
 
 impl Scanner {
@@ -126,11 +128,11 @@ impl Scanner {
             }
             // One line per advertiser and kind.
             let key = (r.address, r.kind == LeAdvEventKind::ScanRsp);
-            if *printed >= SCAN_LINES || self.seen.contains(&Some(key)) {
+            let at = usize::try_from(*printed).unwrap_or(SCAN_LINES);
+            if at >= SCAN_LINES || self.seen.contains(&Some(key)) {
                 continue;
             }
-            self.seen[self.seen_next] = Some(key);
-            self.seen_next = (self.seen_next + 1) % SCAN_SEEN;
+            self.seen[at] = Some(key);
             *printed += 1;
             uart.write_str("[ble] seen ");
             write_address(uart, r.address);
@@ -176,7 +178,7 @@ fn ended(scan: Option<(u32, u32)>, uart: Uart) {
         uart.write_u32(heard);
         uart.write_str(" reports, ");
         uart.write_u32(printed);
-        uart.write_line(" advertisers printed");
+        uart.write_line(" printed");
     }
 }
 
@@ -189,8 +191,7 @@ impl Link<'_> {
         if self.scanner.scan.is_some() || self.shadow.goals().scan.is_some() {
             return self.uart.write_line("[ble] a scan is already running");
         }
-        self.scanner.seen = [None; SCAN_SEEN];
-        self.scanner.seen_next = 0;
+        self.scanner.seen = [None; SCAN_LINES];
         self.scanner.began = false;
         self.scanner.for_picker = false;
         let advertising = self.shadow.state().radio.advertising.map(|a| a.interval_min.as_u16());
@@ -236,7 +237,7 @@ impl Link<'_> {
                 self.uart.write_str("[ble] scanning for ");
                 self.uart.write_u32(p.duration.0 / 1_000);
                 self.uart.write_str(" s, listening ");
-                self.uart.write_u32(u32::from(window) * 100 / u32::from(interval));
+                self.uart.write_u32((u32::from(window) * 100 + u32::from(interval) / 2) / u32::from(interval));
                 self.uart.write_str("% of the time (");
                 write_ms(self.uart, window);
                 self.uart.write_str(" in every ");
