@@ -858,6 +858,11 @@ impl<'a> Core<'a> {
                     self.state.radio.scanning = None;
                     return;
                 }
+                // A hang-up refused for want of the link finds it already gone.
+                if let (Op::Disconnect(link, _), FailureKind::NotConnected) = (op, f.kind) {
+                    self.central_lost(now, link);
+                    return;
+                }
                 self.snapshot |= op == Op::Scan(None);
                 // The chip refuses a stop with nothing advertising (HARDWARE.md): there was none.
                 if (self.advertising_unknown || (self.asked_unknown && self.state.radio.advertising.is_none())) && op == Op::Advertise(None) && f.kind == FailureKind::ModeExclusion {
@@ -1015,11 +1020,7 @@ impl<'a> Core<'a> {
         let lost: [Option<ConnHandle>; crate::MAX_LINKS] = self.state.centrals.links.map(|c| c.map(|c| c.link).filter(|&l| gone(l)));
         for link in lost.into_iter().flatten() {
             mismatch = true;
-            self.went(link);
-            self.central_down(link);
-            if let Some(i) = self.peer_of(link) {
-                self.peer_step(now, i, peripheral::Event::LinkDown(link, Status::HARDWARE_FAILURE));
-            }
+            self.central_lost(now, link);
         }
         if !s.initiating && self.state.radio.initiating.is_some() {
             mismatch = true;
@@ -1028,6 +1029,16 @@ impl<'a> Core<'a> {
             self.state.centrals.initiating = None;
         }
         self.counters.audit_mismatches += u32::from(mismatch);
+    }
+
+    /// A central link the chip no longer has, its end unheard.
+    fn central_lost(&mut self, now: Instant, link: ConnHandle) {
+        self.went(link);
+        self.end_pending(|op| op.link() == Some(link));
+        self.central_down(link);
+        if let Some(i) = self.peer_of(link) {
+            self.peer_step(now, i, peripheral::Event::LinkDown(link, Status::HARDWARE_FAILURE));
+        }
     }
 
     /// An operation the driver let pass its deadline is ended here.
