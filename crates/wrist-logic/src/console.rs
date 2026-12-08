@@ -10,6 +10,36 @@ pub const fn room(free: usize, capacity: usize, len: usize) -> bool {
     free >= len + HEADROOM || free == capacity
 }
 
+/// How long a packet may sit offered and untaken before the host counts as no longer reading.
+pub const STALL_MS: u64 = 50;
+
+/// Whether the host is taking the packets offered to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Outlet {
+    offered: Option<u64>,
+}
+
+impl Outlet {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { offered: None }
+    }
+
+    pub fn offer(&mut self, now_ms: u64) {
+        self.offered = Some(now_ms);
+    }
+
+    pub fn taken(&mut self) {
+        self.offered = None;
+    }
+
+    /// A packet has waited [`STALL_MS`] or longer for the host.
+    #[must_use]
+    pub fn stopped(&self, now_ms: u64) -> bool {
+        self.offered.is_some_and(|at| now_ms.saturating_sub(at) >= STALL_MS)
+    }
+}
+
 pub struct Held<const N: usize> {
     buf: [u8; N],
     len: usize,
