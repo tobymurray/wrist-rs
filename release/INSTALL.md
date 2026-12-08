@@ -173,8 +173,9 @@ on the Bluetooth page: press Select if the computer shows the same six, Back if 
 
 macOS's Bluetooth settings may not list the watch. Pair a Mac with the tool instead: run
 `.venv/bin/python tools/wrist-ble.py "ble"` with the radio on, and the Bluetooth page shows six
-digits; press Select if the Mac shows the same six. Do the same to pair again after the Mac
-forgets the watch.
+digits; press Select if the Mac shows the same six. With the cable in,
+`.venv/bin/python tools/wrist-ble.py --pair` works on a Mac too: it shows the watch's six digits
+and asks whether the Mac shows the same. Do either to pair again after the Mac forgets the watch.
 
 An update over the air is kept once the new version has an encrypted link to the computer,
 as an update over USB is once the computer connects; a restart before then brings the
@@ -186,6 +187,24 @@ fails until one is forgotten. If the face shows `see Bluetooth`, a computer has 
 key the watch no longer has: forget the watch in its Bluetooth settings
 (`bluetoothctl remove <address>` on Linux) and pair again. The tools say what to do, in one
 line, when they can't reach the watch.
+
+## A heart-rate strap
+
+With Bluetooth on, and the strap worn so that it advertises, press Down from the face to the
+sensor page, after **BLUETOOTH**, then Select: the watch lists the heart-rate straps it hears,
+nearest first. Up and Down move, Select chooses, and Back leaves without choosing. The rate
+then shows on the face and, large, on the sensor page. Select there opens the list again with
+your strap first; Select on it offers `forget it`, and `try again` once the watch has stopped
+looking for it.
+
+On the console, `ble scan` lists the devices around the watch, and `hr <address>` chooses
+one as it lists it. `hr` shows the strap's state and reading, `hr retry` looks for it again
+after it has stopped, and `hr off` forgets it.
+
+The watch keeps the strap across resets and updates, and forgets it when its power is reset
+(Select held 16 s, or a flat battery): choose it again then. It stops looking after about 5
+minutes without finding the strap or hearing from it. A strap that a phone app holds stops
+advertising, so the watch can't find it until the app lets go.
 
 ## Back to stock, and out of any failure
 

@@ -1,4 +1,4 @@
-# wrist-rs 0.5.0
+# wrist-rs 0.6.0
 
 | | |
 |---|---|
@@ -6,29 +6,37 @@
 | **Watch** | UNA Watch |
 | **Install guide** | [INSTALL.md](INSTALL.md) |
 
-A watch face for the UNA Watch that shows the time, the day and date, and the battery's charge, with a daily alarm, pages for the battery, Bluetooth and the build, and the console and updates over Bluetooth, in place of the stock firmware. `manifest.json`, in the release zip, names this build's version and source commit.
+A watch face for the UNA Watch that shows the time, the day and date, and the battery's charge, with a daily alarm, a Bluetooth heart-rate strap's reading, pages for the battery, Bluetooth, the strap and the build, and the console and updates over Bluetooth, in place of the stock firmware. `manifest.json`, in the release zip, names this build's version and source commit.
 
 ## In this release
 
-New since 0.4.0:
+New since 0.5.0:
 
-- Bluetooth, off until you turn it on. A Bluetooth page, between the battery and about pages, shows the radio's state and how many computers are bonded; Select turns the radio on or off, and the choice survives restarts and updates. A watch that never turns it on runs as 0.4.0 did.
-- A computer bonded to the watch gets the console and application updates over the air with [`tools/wrist-ble.py`](../tools/wrist-ble.py), which works on Linux and macOS ([INSTALL.md](INSTALL.md#bluetooth)). The loader is never updated over the air, and the console answers no one else.
-- Pairing is confirmed on the watch: the Bluetooth page shows the six digits the computer shows; Select if they match, Back if not. From Linux, `wrist-ble.py --pair` confirms them over the USB cable instead, with no button pressed.
-- A computer that kept a key the watch no longer has can't connect until it forgets the watch and pairs again; the face shows `see Bluetooth`, and the page `forget & pair`, until it does.
-- `tools/wrist-time.py --ble` sets the clock, the zone and the alarm over Bluetooth, so a change of zone or a power reset no longer needs the cable. Over either link it now reads the clock back and says how far it is from the computer's.
-- An update sent over the air is kept once the new version has an encrypted Bluetooth link, as a USB update is once the computer connects.
-- Windows now recognises the watch's console port. The tools are still checked only on Linux and macOS.
+- A Bluetooth heart-rate strap. With Bluetooth on, its rate shows on the face, grey once it is a few seconds old, and large on a new sensor page, between the Bluetooth and about pages, which otherwise says what the watch is doing and what you can do.
+- Choosing a strap: on the sensor page, Select lists the heart-rate straps nearby, nearest first; Up and Down move, Select chooses, Back leaves. Your chosen strap leads the list, and Select on it offers `forget it`. On the console, `hr <address>` chooses one, as `ble scan` prints it, `hr` alone shows its state and reading, `hr retry` looks again after it has stopped, and `hr off` forgets it.
+- The chosen strap is kept across resets and updates. Like the alarm, it is lost when the watch's power is reset: a 16-second hold of Select, or a flat battery.
+- If the strap isn't found, or stops sending, for about 5 minutes, the watch stops looking, to save the battery, and the sensor page says so. Select on the sensor page, then on the strap, offers `try again`. TODO before release: a strap stopping after 5 minutes, and `try again`, seen on the watch.
+- A Polar H10 on firmware 4.3.2 or later, with Polar's Secure mode on, asks to pair when it connects. The watch declines and says so on the console; the strap stays connected and its heart rate arrives unencrypted, as it needs no encryption. Turning Secure mode off in Polar Flow stops the request. Pairing with straps is planned for later.
+- A Polar H10 whose firmware update changes its Bluetooth address, as the update from 3.x to 4.x does, has to be chosen again.
+- The face shows Bluetooth's symbol above the date only while a link is worth noticing: white while a computer connects or pairs, blue once the link is secure, amber and struck through after a fault. The Bluetooth page shows the same symbol over its state.
+- The sensor page and the strap list stay up for 10 minutes before going back to the face, and the Bluetooth page stays as long as a pairing's digits wait on it. The other pages still go back after 10 s.
+- When the radio fails to start, the watch tries again by itself, and after repeated failures holds it and tries again an hour later; the face shows `see Bluetooth`, and the Bluetooth page `failed` and the time of the next try. Select turns it off, and again starts it afresh.
+- The watch keeps at most 4 bonds: a fifth computer's pairing is refused, and the console says to `ble forget` one first. A computer already bonded can pair again, replacing its own bond.
+- `tools/wrist-update.py --revert`, or `tools/wrist-ble.py --revert` over Bluetooth, puts back the version the last update replaced ([INSTALL.md](INSTALL.md#updating)).
+- `tools/wrist-ble.py --pair` now works on macOS too, with the cable in: it shows the watch's six digits and asks whether the Mac shows the same.
+- wrist-rs no longer writes the backup registers where the stock firmware keeps its time zone, GPS fix, altitude and compass calibration. So an update from 0.5.0 forgets the time zone and turns Bluetooth off: run [`tools/wrist-time.py`](../tools/wrist-time.py) again, and turn Bluetooth on on its page. The clock and the alarm are kept. An update over the air from 0.5.0 is kept only once Bluetooth is back on and the computer reconnects, or a cable is plugged in. TODO before release: checked by the gate's update from 0.5.0.
+- The installer's flash test now runs on a page opposite one that UNA's shared library leaves blank, rather than opposite library code.
 - The loader is unchanged: no loader update is needed.
 
 ## Limits
 
-- The watch takes one Bluetooth connection at a time. While another device holds it, a bonded computer finds nothing; UNA's phone app, if the watch was ever paired with it, can be that device.
+- The watch takes one computer or phone connection at a time, beside a strap. While another device holds it, a bonded computer finds nothing; UNA's phone app, if the watch was ever paired with it, can be that device.
 - No phone can use the watch over Bluetooth yet: there is no app, and phones' own Bluetooth settings don't connect to it.
-- `--pair` works only on Linux. macOS's Bluetooth settings may not list the watch: a Mac pairs, and pairs again, by running `tools/wrist-ble.py` with the radio on and confirming the digits on the Bluetooth page ([INSTALL.md](INSTALL.md#bluetooth)).
-- On battery the radio advertises about once a second and keeps an idle link slow, and a Linux computer takes about 9 s to secure each reconnection. The radio's cost on battery is not measured: the watch's fuel gauge can't see a draw this small.
-- The watch follows daylight saving for the two changes [`tools/wrist-time.py`](../tools/wrist-time.py) last sent, about a year. After that, after a change of zone, or after a 16-second hold of Select, which resets the power and clears the zone and the alarm with the clock, run the tool again. It knows no zone names.
+- One strap at a time, heart rate only: no RR intervals, and nothing is recorded. A strap that another app holds stops advertising, so the watch can't find it; a Polar H10 serves two devices only with its two-connections setting on.
+- macOS's Bluetooth settings may not list the watch: a Mac pairs, and pairs again, with `tools/wrist-ble.py --pair`, or by running the tool with the radio on and confirming the digits on the Bluetooth page ([INSTALL.md](INSTALL.md#bluetooth)).
+- On battery the radio advertises about once a second and keeps an idle link slow, and a Linux computer takes about 9 s to secure each reconnection. The radio's cost on battery is not measured, nor a strap's: the watch's fuel gauge can't see a draw this small.
+- The watch follows daylight saving for the two changes [`tools/wrist-time.py`](../tools/wrist-time.py) last sent, about a year. After that, after a change of zone, or after a 16-second hold of Select, which resets the power and clears the zone, the alarm and the chosen strap with the clock, run the tool again. It knows no zone names.
 - One alarm, every day: no days of the week, no snooze, and no way yet to set it on the watch itself.
-- A short press lights the face for 3 s, or turns off a light switched on from the console. Back and Select only light it, except on the Bluetooth page; Up and Down also move between pages.
+- A short press lights the face for 3 s, or turns off a light switched on from the console. Back and Select only light it, except on the Bluetooth and sensor pages and the strap list; Up and Down also move between pages.
 - After a cable is pulled during an update, the next update can get no answer from the watch. Run it again.
-- No stock apps, notifications, sensors or activity storage.
+- No stock apps, notifications, the watch's own sensors or activity storage.
