@@ -45,7 +45,7 @@ stock version is not supported until they name it.
   with no device connected. A Bluetooth heart-rate strap, chosen from a list with Select on the
   sensor page or by `hr <address>` (as `ble scan` prints it) on the console, stays connected and
   shows its rate on the face and the sensor page. On battery the face takes a new rate with its
-  redraw each minute, and every second for 10 s after a press; on a cable and on the sensor page,
+  redraw each minute, and every second for a short while after a press; on a cable and on the sensor page,
   every second. Above the date the face shows Bluetooth's rune
   only when the phone's link is news: blue linked, white while it connects or pairs, amber struck
   through when the radio stops after a fault. The Bluetooth page shows the same rune beside its

@@ -1,7 +1,4 @@
-//! How often a live reading, such as a strap's heart rate, is redrawn: battery first. On a cable,
-//! every second. On battery the face takes the newest reading with its redraw each minute, and
-//! every second only while the wearer is looking: for [`LOOK_MS`] after a press, in a workout,
-//! and on the sensor page, which is opened to be read.
+//! How often a live reading, such as a strap's heart rate, is redrawn: battery first.
 
 use crate::pages::{Page, GLANCE_MS};
 
@@ -11,21 +8,19 @@ pub const LOOK_MS: u64 = GLANCE_MS;
 /// How often a changed reading redraws the page it is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cadence {
-    /// Each new reading, about once a second for a strap.
+    /// Each new reading.
     EverySecond,
-    /// Only with the page's own redraw, each minute on the face.
+    /// Only with the page's own redraw.
     WithTheMinute,
 }
 
-/// The console's choice (`page hr`), as `ble profile` chooses the radio's timing: the power
-/// source's policy, or one source's whatever the watch is on.
+/// The console's choice (`page hr`): the power source's policy, or one source's whatever the
+/// watch is on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Choice {
     #[default]
     Auto,
-    /// Every second.
     Cable,
-    /// With the minute unless the wearer is looking, as on battery.
     Battery,
 }
 
@@ -83,13 +78,11 @@ pub struct Now {
     pub page: Page,
     pub on_battery: bool,
     pub workout: bool,
-    /// When the wearer last looked at the watch: a press, or a raise of the wrist once the IMU
-    /// gives one.
+    /// When the wearer last looked at the watch.
     pub looked_at_ms: Option<u64>,
 }
 
 impl Now {
-    /// The policy's cadence.
     #[must_use]
     pub const fn cadence(&self) -> Cadence {
         let looking = match self.looked_at_ms {

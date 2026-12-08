@@ -2548,8 +2548,8 @@ pub fn sensor() -> Sensor {
 }
 
 /// `s` on the face and the Bluetooth and sensor pages, each redrawn only if what it shows has
-/// changed. A new number alone on the face waits for its next redraw unless the reading's
-/// cadence is every second; the face draws the newest whenever it is redrawn.
+/// changed; a new number alone on the face waits for its next redraw unless the reading's
+/// cadence is every second.
 fn shown(s: &CoreStatus) {
     let (row, sensor) = (Row::of(s), Sensor::of(s));
     let was = ROW.lock(|r| r.replace(row));

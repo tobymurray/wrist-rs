@@ -16,7 +16,7 @@ fn on_battery_the_face_takes_a_reading_with_its_minute() {
 }
 
 #[test]
-fn a_look_redraws_every_second_for_ten_seconds() {
+fn a_look_redraws_every_second_for_look_ms() {
     let at = 50_000;
     assert_eq!(LOOK_MS, 10_000);
     assert_eq!(face(at, Some(at)).cadence(), EverySecond);
@@ -88,7 +88,7 @@ fn now() -> impl Strategy<Value = Now> {
 
 proptest! {
     /// The minute's cadence only on battery, out of a workout, off the sensor page and with no
-    /// look in the last ten seconds.
+    /// look within `LOOK_MS`.
     #[test]
     fn the_minute_only_while_nobody_is_looking(n in now()) {
         let looking = n.looked_at_ms.is_some_and(|at| n.ms - at < LOOK_MS);
@@ -96,8 +96,7 @@ proptest! {
         prop_assert_eq!(n.cadence() == WithTheMinute, !reading_wanted);
     }
 
-    /// Over a battery stretch on the face, every second of one second's steps is redrawn only
-    /// within ten seconds of a press, so the wearer's presses bound the second-by-second redraws.
+    /// On battery on the face, each press buys at most `LOOK_MS` of redraws every second.
     #[test]
     fn presses_bound_the_seconds_redrawn(mut presses in prop::collection::vec(0u64..600, 0..20)) {
         presses.sort_unstable();

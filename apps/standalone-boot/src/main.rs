@@ -748,9 +748,8 @@ fn show_page(page: Page) {
 /// When the wearer last looked at the watch, in the image's milliseconds.
 static LOOKED: Mutex<CriticalSectionRawMutex, Cell<Option<u64>>> = Mutex::new(Cell::new(None));
 
-/// The wearer looked at the watch: a press, and a raise of the wrist once the IMU gives one. A
-/// live reading is redrawn every second for a while after ([`wrist_logic::cadence`]), starting
-/// with the newest now.
+/// The wearer looked at the watch, so a live reading is redrawn now and then every second for a
+/// while ([`wrist_logic::cadence`]).
 pub fn looked() {
     LOOKED.lock(|l| l.set(Some(now_ms())));
     wake_display();
@@ -762,7 +761,6 @@ pub fn reading_cadence() -> Cadence {
         ms: now_ms(),
         page: NAV.lock(|n| n.get().page()),
         on_battery: power::on_battery(),
-        // The image runs no workout yet.
         workout: false,
         looked_at_ms: LOOKED.lock(Cell::get),
     };

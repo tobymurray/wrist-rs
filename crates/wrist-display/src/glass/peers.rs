@@ -52,8 +52,7 @@ impl Row {
     }
 
     /// The row with each value's number taken out, keeping whether a value shows and whether it
-    /// is current: two rows the same but for their numbers are the same here, so a new number
-    /// can wait for the face's next redraw while a new glyph or a value turning grey cannot.
+    /// is current.
     #[must_use]
     pub fn without_numbers(self) -> Self {
         let peer = |p: Peer| Peer { value: p.value.map(|(_, current)| (0, current)), ..p };
