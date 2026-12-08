@@ -420,8 +420,9 @@ fn a_connection_under_way_reads_as_initiating() {
         ce_len: wrist_ble::Duration::from_u16(4),
     });
     assert!(d.settle(&connect, &Ok(Reply { status: 0, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 })).is_ok());
-    let s = snapshot(&mut d).1.unwrap();
-    assert_eq!((s.scanning, s.initiating), (false, true), "an initiation");
+    let (_, s, after) = snapshot(&mut d);
+    assert_eq!(s.map(|s| (s.scanning, s.initiating)), Ok((false, true)), "an initiation");
+    assert!(!after.iter().any(|n| matches!(n, Snapping::Got(Got::Event(RadioEvent::Done(..))))), "the connection goes on: {after:?}");
 }
 
 /// A connection whose end was lost is over once the chip reads no initiation, so a scan after it

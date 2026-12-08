@@ -89,7 +89,8 @@ pub fn unanswered(why: Unanswered) -> Failure {
 impl Ops {
     /// `op`, answered with `status`: taken, with its id and `deadline`, or refused. An
     /// operation its answer ends is reported ended at once, and so is one whose link went down
-    /// before the answer: a hang-up done, anything else not connected.
+    /// before the answer: a hang-up done, anything else not connected. A cancel taken ends the
+    /// connection it cancels.
     ///
     /// # Errors
     ///
@@ -104,6 +105,9 @@ impl Ops {
             return Err(refused(op, status));
         }
         let kind = op.kind();
+        if kind == OpKind::CancelConnect {
+            self.settle(|p| p.kind == OpKind::Connect, None);
+        }
         let id = OpId(self.next);
         let gathered = Gathered::of(op);
         let waits = kind.ends_with_event() || gathered.is_some();

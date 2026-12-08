@@ -258,6 +258,17 @@ fn a_snapshot_without_a_link_ends_what_waited_on_it_as_its_going_down_would() {
     assert_eq!(ops.due(), Some(9), "the ask on the link still there waits");
 }
 
+#[test]
+fn a_cancel_taken_ends_the_connection() {
+    let mut ops = Ops::default();
+    let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) };
+    let params = ConnParams { interval_min: Interval::from_u16(40), interval_max: Interval::from_u16(40), latency: 0, timeout: Timeout::from_u16(400), ce_len: Slots::from_u16(4) };
+    ops.answered(&Op::Connect(peer, params), 0, 9).unwrap();
+    ops.answered(&Op::CancelConnect, 0, 9).unwrap();
+    assert!(!ops.connecting());
+    assert_eq!((ops.ended(), ops.ended()), (Some(done(1)), None), "the cancel reports its end, the connection none");
+}
+
 fn up(ops: &mut Ops, l: ConnHandle, role: LeConnRole) {
     let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) };
     ops.saw(&RadioEvent::LinkUp { link: l, role, peer, params: None });
