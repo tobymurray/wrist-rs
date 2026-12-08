@@ -110,6 +110,19 @@ class Find(unittest.TestCase):
             self.assertEqual(asyncio.run(wrist_ble.run('UNA', update='app.bin')), wrist_ble.NOT_FOUND)
         self.assertNotEqual(wrist_ble.NOT_FOUND, 1)
 
+    def test_a_pairing_that_never_finds_the_watch_says_so_too(self):
+        import io
+
+        async def find(_name, timeout=15, adapter=None):
+            return None
+        dbus, _ = fake_dbus(False)
+        for pair in (lambda: wrist_ble.pair('UNA', None), lambda: wrist_ble.pair_by_hand('UNA', None, timeout=5)):
+            port = Port({'ble': ['[ble] advertising as UNA, timing cable']})
+            with dbus, unittest.mock.patch.object(wrist_ble, 'find', find), \
+                    unittest.mock.patch.object(wrist_ble.wrist_port, 'open_console', lambda _port: port), \
+                    unittest.mock.patch('sys.stdout', io.StringIO()):
+                self.assertEqual(asyncio.run(asyncio.wait_for(pair(), 10)), wrist_ble.NOT_FOUND)
+
 
 class PairingAnswers(unittest.TestCase):
     def test_match_confirms_both_sides_only_when_the_numbers_agree(self):
@@ -432,6 +445,19 @@ class PairOnBlueZ(unittest.TestCase):
             reader.held.close()
         self.assertEqual((code, found), (0, ['hci1']))
         self.assertIn('call_pair', calls)
+
+    def test_a_session_reading_a_file_put_in_its_place_is_waited_for(self):
+        import threading
+        reader = session_spec().Commands(self.commands)
+        saved = Path(self.dir.name) / 'saved'
+        saved.write_text('')
+        saved.replace(self.commands)
+        threading.Timer(0.15, reader.new).start()
+        try:
+            code, found, _, _ = self.pair(False, 'yes', 'none', commands=str(self.commands))
+        finally:
+            reader.held.close()
+        self.assertEqual((code, found), (0, ['hci1']))
 
     def test_a_session_that_ended_reads_no_more(self):
         reader = session_spec().Commands(self.commands)

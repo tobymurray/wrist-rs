@@ -130,7 +130,7 @@ def on(adapter):
     return {"bluez": {"adapter": adapter}} if adapter else {}
 
 
-# `run`'s answer when no scan found the watch, apart from a failed command or update.
+# The answer when no scan found the watch, apart from a failed command, pairing or update.
 NOT_FOUND = 3
 
 
@@ -315,7 +315,7 @@ async def pair_by_hand(name, port, watch_answer="ask", ask=read_answer, adapter=
             return 1
         device = await find(name, adapter=adapter)
         if device is None:
-            return 1
+            return NOT_FOUND
         con = Console()
         since = len(usb.lines)
         async with BleakClient(device, timeout=20, **on(adapter)) as client:
@@ -384,9 +384,15 @@ async def pair(name, port, host_answer="match", watch_answer="match", commands=N
     from dbus_fast.aio import MessageBus
     from dbus_fast.service import ServiceInterface, method
 
-    if commands and not read_by_a_session(commands):
-        print(f"-- no wrist-session.py reads {commands}: start one, or pair over --port", flush=True)
-        return 1
+    if commands:
+        # A session takes the lock on a file put in place of its own at its next poll.
+        for _ in range(5):
+            if read_by_a_session(commands):
+                break
+            await asyncio.sleep(0.1)
+        else:
+            print(f"-- no wrist-session.py reads {commands}: start one, or pair over --port", flush=True)
+            return 1
     usb = None if commands else wrist_port.open_console(port)
     loop = asyncio.get_running_loop()
     t0 = time.time()
@@ -478,7 +484,7 @@ async def pair(name, port, host_answer="match", watch_answer="match", commands=N
             return 1
     device = await find(name, adapter=adapter)
     if device is None:
-        return 1
+        return NOT_FOUND
     path = device.details["path"]
     bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
 

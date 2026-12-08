@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Host tests for wrist-session.py's command file and console; no watch needed."""
+import fcntl
 import importlib.util
 import os
 from pathlib import Path
 import tempfile
+import threading
+from types import SimpleNamespace
 import unittest
 import unittest.mock
 
@@ -75,14 +78,49 @@ class CommandFile(unittest.TestCase):
         other.replace(self.path)
         self.assertEqual(self.commands.new(), ['ble yes'])
 
-    def test_the_same_line_written_again_is_sent_again(self):
-        self.path.write_text('ble yes\n')
-        self.assertEqual(self.commands.new(), ['ble yes'])
-        self.path.write_text('ble yes\n')
+    def test_a_rewrite_to_another_line_of_the_same_size_is_sent(self):
+        self.path.write_text('ble on\n')
+        self.assertEqual(self.commands.new(), ['ble on'])
+        self.path.write_text('ble no\n')
         stat = self.path.stat()
         os.utime(self.path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
-        self.assertEqual(self.commands.new(), ['ble yes'])
+        self.assertEqual(self.commands.new(), ['ble no'])
         self.assertEqual(self.commands.new(), [])
+
+    def test_an_append_seen_with_its_new_time_before_its_new_size_is_not_sent_again(self):
+        self.append('ble yes\n')
+        self.assertEqual(self.commands.new(), ['ble yes'])
+        seen = os.stat(self.path)
+        torn = SimpleNamespace(st_ino=seen.st_ino, st_size=seen.st_size, st_mtime_ns=seen.st_mtime_ns + 1)
+        with unittest.mock.patch('os.stat', return_value=torn):
+            self.assertEqual(self.commands.new(), [])
+        self.append('reset\n')
+        self.assertEqual(self.commands.new(), ['reset'])
+
+    def test_an_editor_s_save_sends_only_the_lines_it_added(self):
+        self.append('ble on\nreset\n')
+        self.assertEqual(self.commands.new(), ['ble on', 'reset'])
+        saved = Path(self.dir.name) / 'saved'
+        saved.write_text('ble on\nreset\nble yes\n')
+        saved.replace(self.path)
+        self.assertEqual(self.commands.new(), ['ble yes'])
+
+    def test_a_file_put_in_its_place_with_the_same_size_and_time_is_read(self):
+        self.append('ble on\n')
+        self.commands.new()
+        other = Path(self.dir.name) / 'other'
+        other.write_text('ble no\n')
+        stat = self.path.stat()
+        os.utime(other, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        other.replace(self.path)
+        self.assertEqual(self.commands.new(), ['ble no'])
+
+    def test_a_writer_asking_whether_a_session_reads_does_not_end_it(self):
+        self.commands.held.close()
+        asking = open(self.path, 'rb')
+        fcntl.flock(asking, fcntl.LOCK_SH)
+        threading.Timer(0.05, asking.close).start()
+        self.commands = session.Commands(self.path)
 
     def test_a_rewrite_that_ends_as_the_old_file_did_is_read_from_its_start(self):
         mark = '== ' + 'm' * 70 + '\n'

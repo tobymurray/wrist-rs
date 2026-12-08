@@ -1671,7 +1671,7 @@ async def run(a, out, result):
                     s.check(False, f'stopped by {e!r}')
                 finally:
                     s.ended = time.time()
-                if a.profile:
+                if a.profile and s.checks:
                     await hold_profile(s, usb, a.profile)
         finally:
             # Written first, so a stop during the judging keeps them.

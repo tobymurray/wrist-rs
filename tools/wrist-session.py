@@ -33,12 +33,16 @@ class Commands:
         if self.held:
             self.held.close()
         self.held = open(self.path, 'a')
-        try:
-            fcntl.flock(self.held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            self.held.close()
-            raise SystemExit(f'wrist-session.py: another session reads {self.path}')
-        self.kept, self.stat = b'', None
+        # A writer asking whether a session reads holds a shared lock for a moment.
+        for _ in range(50):
+            try:
+                fcntl.flock(self.held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.stat = None
+                return
+            except BlockingIOError:
+                time.sleep(0.01)
+        self.held.close()
+        raise SystemExit(f'wrist-session.py: another session reads {self.path}')
 
     def new(self):
         try:
@@ -52,9 +56,8 @@ class Commands:
             return []
         with open(self.path, 'rb') as f:
             data = f.read(stat.st_size)
-        # A file that did not grow but changed was written again, as was one whose start changed.
-        grew = self.stat is None or stat.st_size > self.stat.st_size
-        if not grew or not data.startswith(self.kept):
+        # A write can show its new time before its new size, so only a changed start means the file was written again.
+        if not data.startswith(self.kept):
             self.kept = b''
         self.stat = stat
         whole = data[:data.rfind(b'\n') + 1]

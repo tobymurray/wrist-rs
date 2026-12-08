@@ -1207,6 +1207,23 @@ class Replayable(unittest.TestCase):
                       [c['what'] for c in result['scenarios'][0]['checks'] if not c['passed']])
         self.assertEqual(usb.sent, ['ble profile battery', 'ble', 'ble profile battery', 'ble', 'ble profile auto'])
 
+    def test_a_scenario_that_checked_nothing_fails_with_a_profile_held(self):
+        usb = Console({'ble': ['[ble] advertising as UNA, timing battery (forced), address C2:3D:4E:5F:60:71'],
+                       'ble profile battery': ['[ble] timing: set'], 'ble profile auto': ['[ble] timing: set']})
+
+        async def nothing(s, usb, phone, build, a):
+            pass
+        result = {'scenarios': []}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(suite, 'host', Quiet), \
+                mock.patch.object(suite.wrist_port, 'find', return_value='/dev/watch'), \
+                mock.patch.object(suite, 'Usb', lambda port, path: usb), \
+                mock.patch.object(suite, 'snapshot', mock.AsyncMock(return_value=snap('b1'))), \
+                mock.patch.object(suite, 'console', nothing), \
+                mock.patch.object(suite.asyncio, 'sleep', mock.AsyncMock()), mock.patch('sys.stdout', io.StringIO()):
+            ok = asyncio.run(suite.run(suite_args(scenarios=['console'], profile='battery'), Path(d), result))
+        self.assertFalse(ok)
+        self.assertEqual([(s['name'], s['passed']) for s in result['scenarios']], [('console', False)])
+
     def test_an_unanswered_ble_is_not_a_held_profile(self):
         usb = Console({'ble profile cable': ['[ble] timing: set']})
         s = suite.Scenario('soak', '')
