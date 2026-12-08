@@ -806,6 +806,8 @@ impl<'a> Core<'a> {
             }
             Err(f) => {
                 self.counters.failed += 1;
+                // A stop that fails once taken may have left advertising running.
+                self.advertising_unknown |= p.op == Op::Advertise(None);
                 if f.kind == FailureKind::Timeout {
                     self.counters.timed_out += 1;
                 }
@@ -1321,6 +1323,8 @@ impl<'a> Core<'a> {
                     }
                 }
             }
+            // A stop taken has stopped advertising, its outcome heard or not.
+            Op::Advertise(None) => self.set_advertising(now, None),
             Op::Discover(l, _) | Op::Subscribe(l, ..) | Op::Read(l, _) | Op::Write(l, ..) => {
                 if let Some(i) = self.peer_of(l) {
                     self.gatt[i].busy = true;

@@ -819,12 +819,26 @@ fn a_snapshot_puts_the_record_right_and_counts_it() {
     assert_eq!(b.core.counters.audit_mismatches, before + 1);
 }
 
+/// A stop the chip took is a stop at once; one that then fails is asked again.
+#[test]
+fn a_stop_taken_ends_advertising_and_one_that_fails_is_asked_again() {
+    let mut b = Bench::new(battery());
+    assert_eq!(b.at(1_000, Input::Goals(stop_advertising())).op, Some(Op::Advertise(None)));
+    let id = b.accept();
+    assert_eq!(b.core.state.radio.advertising, None);
+    b.at(1_000, Input::Radio(RadioEvent::Done(id, Err(Failure { kind: FailureKind::Unknown, native: 0x1F }))));
+    assert!(b.run_to(10_000).contains(&Op::Advertise(None)));
+}
+
 /// The drift is timed from when the radio left the plan, and ends when it is back.
 #[test]
 fn drift_runs_while_the_radio_is_off_the_plan() {
     let mut b = Bench::new(battery());
+    assert_eq!(b.at(1_000, Input::Goals(stop_advertising())).op, Some(Op::Advertise(None)));
+    let id = b.accept();
+    b.at(1_000, Input::Radio(RadioEvent::Done(id, Ok(Outcome::Done))));
     assert_eq!(b.core.state.drift_since, None);
-    assert_eq!(b.at(2_000, Input::Goals(stop_advertising())).op, Some(Op::Advertise(None)));
+    assert!(matches!(b.at(2_000, Input::Goals(battery())).op, Some(Op::Advertise(Some(_)))));
     let id = b.accept();
     assert_eq!(wrist_ble::policy::status::status(&b.core.state, Instant(5_000)).drift, wrist_ble::Millis::secs(3));
     b.at(5_000, Input::Radio(RadioEvent::Done(id, Ok(Outcome::Done))));
