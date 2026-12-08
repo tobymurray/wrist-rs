@@ -163,7 +163,9 @@ them, `bluetoothctl remove <address>` and pair again.
 The watch can also scan for any Bluetooth LE device: `ble scan [s]` lists advertisers by
 address, signal, name and services. `hr <address>`, as the scan prints it, keeps that heart-rate
 strap connected until `hr off` or a reset; `hr` alone shows its status and rate, and `hr retry`
-looks for it again once it has stopped.
+looks for it again once it has stopped. `page hr cable|battery|auto` forces the cable's
+(every second) or the battery's way of redrawing a new rate on the face whatever the power
+source, and `page hr` shows the cadence in force.
 
 [`tools/ble-suite.py`](tools/ble-suite.py) runs the Bluetooth regression scenarios
 unattended against a bonded watch on USB, judges each from the console, and writes its log

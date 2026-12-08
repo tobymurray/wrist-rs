@@ -51,6 +51,15 @@ impl Row {
         Self { phone: phone_link(core.phone).and_then(Link::news), peers }
     }
 
+    /// The row with each value's number taken out, keeping whether a value shows and whether it
+    /// is current: two rows the same but for their numbers are the same here, so a new number
+    /// can wait for the face's next redraw while a new glyph or a value turning grey cannot.
+    #[must_use]
+    pub fn without_numbers(self) -> Self {
+        let peer = |p: Peer| Peer { value: p.value.map(|(_, current)| (0, current)), ..p };
+        Self { peers: self.peers.map(|p| p.map(peer)), ..self }
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.phone.is_none() && self.peers.iter().all(Option::is_none)

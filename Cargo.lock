@@ -1830,6 +1830,7 @@ name = "wrist-logic"
 version = "0.0.0"
 dependencies = [
  "embedded-hal",
+ "proptest",
 ]
 
 [[package]]

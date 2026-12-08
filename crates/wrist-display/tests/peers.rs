@@ -229,6 +229,44 @@ fn a_stale_reading_shows_its_age_on_one_line() {
     }
 }
 
+/// Only a new number can wait for the face's minute: a value coming, going or turning grey, and
+/// any glyph, still redraw it at once.
+#[test]
+fn a_row_without_numbers_differs_only_by_more_than_a_number() {
+    let row = |phone, state| Row::of(&core(phone, Some(state))).without_numbers();
+    let live = |value, current| PeerState::Live { value, age: Millis(500), current };
+    let connected = PhoneStatus::Connected;
+    assert_eq!(row(connected, live(72, true)), row(connected, live(188, true)));
+    assert_eq!(row(connected, live(72, false)), row(connected, live(9, false)));
+    assert_eq!(row(connected, live(72, true)), row(connected, PeerState::Unstable { value: Some(99), age: Millis(0), current: true }));
+    assert_ne!(row(connected, live(72, true)), row(connected, live(72, false)));
+    assert_ne!(row(connected, live(72, true)), row(connected, PeerState::Idle));
+    assert_ne!(row(connected, live(72, true)), row(connected, PeerState::Reconnecting { since: Millis(0), attempts: 1 }));
+    assert_ne!(row(connected, live(72, true)), row(PhoneStatus::Securing, live(72, true)));
+    assert_eq!(Row::of(&core(connected, Some(live(72, true)))).without_numbers().peers[0].unwrap().value, Some((0, true)));
+    for state in session() {
+        let r = Row::of(&core(connected, state));
+        assert_eq!(r.without_numbers().without_numbers(), r.without_numbers());
+        assert_eq!(r.without_numbers().phone, r.phone);
+    }
+}
+
+/// A new number on a live strap redraws only the row's columns, not the face.
+#[test]
+fn a_new_number_marks_only_the_rows_columns() {
+    for faces in FAMILIES {
+        let live = |value| face(faces, PhoneStatus::Connected, Some(PeerState::Live { value, age: Millis(0), current: true })).0;
+        let (before, after) = (live(72), live(148));
+        let changed = after.changed_columns(Some(&before));
+        let inks: Vec<_> = [&before, &after].iter().flat_map(|g| g.lines().next().unwrap().glyphs().map(|g| g.ink)).collect();
+        let in_row = |x: i32| inks.iter().any(|ink| (ink.0..ink.1).contains(&x));
+        assert!(changed.iter().any(|&c| c), "{}", faces.name);
+        for (x, &c) in changed.iter().enumerate() {
+            assert!(!c || in_row(i32::try_from(x).unwrap()), "{} column {x} outside the row", faces.name);
+        }
+    }
+}
+
 /// The face's row carries the strap's symbol and its reading.
 #[test]
 fn the_row_shows_the_symbol_and_the_reading() {

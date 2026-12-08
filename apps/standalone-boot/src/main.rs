@@ -54,6 +54,7 @@ use wrist_display::glass::scene::Scene;
 use wrist_display::glass::text::Glass;
 use wrist_flash::vectors::{HANDOFF_POP, SRAM_END, SRAM_START};
 use wrist_board::{light, pins};
+use wrist_logic::cadence::Cadence;
 use wrist_logic::pages::{Action, Button, Nav, Page, Pairing, Press};
 
 use crate::mmio::{
@@ -744,6 +745,30 @@ fn show_page(page: Page) {
     }
 }
 
+/// When the wearer last looked at the watch, in the image's milliseconds.
+static LOOKED: Mutex<CriticalSectionRawMutex, Cell<Option<u64>>> = Mutex::new(Cell::new(None));
+
+/// The wearer looked at the watch: a press, and a raise of the wrist once the IMU gives one. A
+/// live reading is redrawn every second for a while after ([`wrist_logic::cadence`]), starting
+/// with the newest now.
+pub fn looked() {
+    LOOKED.lock(|l| l.set(Some(now_ms())));
+    wake_display();
+}
+
+/// How often a new reading redraws the page up now.
+pub fn reading_cadence() -> Cadence {
+    let now = wrist_logic::cadence::Now {
+        ms: now_ms(),
+        page: NAV.lock(|n| n.get().page()),
+        on_battery: power::on_battery(),
+        // The image runs no workout yet.
+        workout: false,
+        looked_at_ms: LOOKED.lock(Cell::get),
+    };
+    glass::reading_choice().cadence(&now)
+}
+
 /// A redraw, if `page` is up.
 pub fn redraw(page: Page) {
     if NAV.lock(|n| n.get().page()) == page {
@@ -863,6 +888,7 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
 /// and the pages' move.
 fn on_press(uart: Uart, press: Press, injected: bool, light_until: &mut Option<Instant>) {
     const LIT_FOR: Duration = Duration::from_secs(3);
+    looked();
     if let Some(rang) = alarm::dismiss() {
         *light_until = Some(Instant::now() + LIT_FOR);
         uart.write_str(if injected { "[alarm] dismissed by an injected " } else { "[alarm] dismissed by " });

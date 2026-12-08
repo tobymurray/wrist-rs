@@ -92,6 +92,7 @@ use wrist_bluenrg2::driver::{self, Driver, Got, Reply, Unanswered};
 use wrist_bluenrg2::snapshot::{Snap, Snapping};
 use wrist_bluenrg2::start::{Setup, Start, Starting, Step};
 use wrist_bluenrg2::transport::{self, Counts};
+use wrist_logic::cadence::Cadence;
 use wrist_logic::pages::{OldKey, Pairing, Prompt};
 use wrist_bluenrg2::wake::ble::restart::{self, Boot};
 use wrist_bluenrg2::wake::ble::{server, Lines, Outbox, Power, Radio, Scan, Sink, Write, Writes};
@@ -2547,11 +2548,17 @@ pub fn sensor() -> Sensor {
 }
 
 /// `s` on the face and the Bluetooth and sensor pages, each redrawn only if what it shows has
-/// changed.
+/// changed. A new number alone on the face waits for its next redraw unless the reading's
+/// cadence is every second; the face draws the newest whenever it is redrawn.
 fn shown(s: &CoreStatus) {
     let (row, sensor) = (Row::of(s), Sensor::of(s));
-    if ROW.lock(|r| r.replace(row)) != row {
-        crate::redraw(wrist_logic::pages::Page::Face);
+    let was = ROW.lock(|r| r.replace(row));
+    if was != row {
+        if was.without_numbers() != row.without_numbers() || crate::reading_cadence() == Cadence::EverySecond {
+            crate::redraw(wrist_logic::pages::Page::Face);
+        } else {
+            crate::glass::reading_held();
+        }
     }
     if phone_link(PHONE.lock(|p| p.replace(s.phone))) != phone_link(s.phone) {
         redraw();
