@@ -349,9 +349,11 @@ class Gate:
         input(f'\n>>> step {step}: {action}\n    Enter when done. ')
         self.log(f'  step {step}: {action} -- done')
 
-    def installed(self, step, what):
-        self.installs.append((step, what))
-        self.log(f'  ** a numbered install: step {step}, {what}')
+    def installed(self, step, what, ok):
+        """Record a numbered install, once `ok` says the image took."""
+        if ok:
+            self.installs.append((step, what))
+        self.log(f'  ** {"a numbered install" if ok else "no install"}: step {step}, {what}')
 
     # -- the console --
     def wait_port(self, timeout):
@@ -569,8 +571,8 @@ class Gate:
             t0 = time.time()
             rc, out = self.tool('wrist-update.py', *flags)
             self.check(4, rc != 0 and time.time() - t0 < 15 and 'sent' not in out, f'refuses {what} at once, sending nothing')
-        self.check(4, self.update(4, app), 'update: [update] ok, state boot')
-        self.installed(4, 'the candidate over USB')
+        ok = self.check(4, self.update(4, app), 'update: [update] ok, state boot')
+        self.installed(4, 'the candidate over USB', ok)
         self.version_is(4, self.m['build_id'])
 
     def pulled_cable(self):
@@ -579,8 +581,8 @@ class Gate:
         self.tool('wrist-update.py', app, on_half=lambda: print('\n' + '!' * 60 + '\n    PULL THE CABLE NOW\n' + '!' * 60, flush=True))
         self.do(4, 'plug the cable back in')
         self.check(4, self.wait_port(60) is not None, 'the console came back')
-        self.check(4, self.update(4, app), 'the next update is accepted')
-        self.installed(4, 'the candidate again, after a pulled cable')
+        ok = self.check(4, self.update(4, app), 'the next update is accepted')
+        self.installed(4, 'the candidate again, after a pulled cable', ok)
 
     def killed_tool(self):
         app = self.pkg / 'app.bin'
@@ -591,8 +593,8 @@ class Gate:
         self.save('step4-killed-tool.txt', text)
         self.check(4, 'no data for 5 s; transfer abandoned' in text, '[update] error: no data for 5 s; transfer abandoned')
         self.check(4, f'build {self.m["build_id"]}' in text, 'version answers')
-        self.check(4, self.update(4, app), 'the next update is accepted')
-        self.installed(4, 'the candidate again, after a killed tool')
+        ok = self.check(4, self.update(4, app), 'the next update is accepted')
+        self.installed(4, 'the candidate again, after a killed tool', ok)
 
     def step5(self, step=5, set_first=False):
         """Step 5 asks about the face before setting the clock, to see the time survived step 4's
@@ -795,8 +797,8 @@ class Gate:
         self.cmd('alarm off', 3)
 
     def step12(self):
-        self.check(12, self.update(12, self.gate_test, '--no-reset'), 'gate-test written, not swapped in')
-        self.installed(12, 'gate-test, then the revert')
+        ok = self.check(12, self.update(12, self.gate_test, '--no-reset'), 'gate-test written, not swapped in')
+        self.installed(12, 'gate-test, then the revert', ok)
         self.do(12, 'unplug, then hold Back until the watch restarts into gate-test')
         self.ask(12, 'the face is back, and Up shows the about page with GATE-TEST?')
         for left in range(30, 0, -5):
@@ -858,8 +860,7 @@ class Gate:
         shown = input(f'\n>>> step {step}: how many seconds did Installing stay on screen? ').strip()
         self.log(f'  step {step}: Installing on screen {shown} s')
         self.do(step, 'plug the cable back in once wrist-rs shows its face')
-        self.installed(step, 'the candidate from stock, with Wrist-rs\'s hold')
-        self.version_is(step, self.m['build_id'])
+        self.installed(step, 'the candidate from stock, with Wrist-rs\'s hold', self.version_is(step, self.m['build_id']))
 
     def step13(self):
         self.do(13, POWER_RESET)
@@ -922,6 +923,14 @@ class Gate:
             time.sleep(2)
         return text
 
+    def radio_on(self, step):
+        """Check the radio is on, asking for it first if it is off, as running this step alone leaves it."""
+        text = self.cmd('ble', 2)
+        if '[ble] off' in text:
+            self.do(step, 'the radio is off: from the face, press Down to the Bluetooth page, then Select')
+            text = self.ble_state('advertising as UNA')
+        return self.check(step, bool(re.search(r'^\[ble\] (advertising|connected)', text, re.M)), 'the radio is on')
+
     def step19(self):
         self.check(19, '[ble] off (chip in reset)' in self.cmd('ble', 2), 'the radio is off, as it was left')
         self.do(19, 'from the face, press Down to the Bluetooth page, then Select')
@@ -933,6 +942,7 @@ class Gate:
         self.check(19, '[ble] advertising as UNA' in self.ble_state('advertising as UNA'), 'still advertising after a restart')
 
     def step20(self):
+        self.radio_on(20)
         rc, out = self.ble('ping')
         if 'pong' not in out and sys.platform.startswith('linux'):
             self.ble('--pair', *(['--port', self.a.port] if self.a.port else []))
@@ -946,6 +956,7 @@ class Gate:
         self.check(20, bonds is not None and int(bonds[1]) >= 1, 'ble bonds lists at least one')
 
     def step21(self):
+        self.radio_on(21)
         rc, out = self.ble('boot;version')
         self.save('step21-version.txt', out)
         self.check(21, 'state boot' in out and f'build {self.m["build_id"]}' in out, 'over the air: state boot and the build')
@@ -957,8 +968,8 @@ class Gate:
         self.do(21, 'unplug the cable')
         rc, out = self.ble('--update', self.pkg / 'app.bin', timeout=300)
         self.save('step21-update.txt', out)
-        self.check(21, 'kept: state boot' in out, 'an update over the air, kept: state boot')
-        self.installed(21, 'the candidate over the air')
+        ok = self.check(21, 'kept: state boot' in out, 'an update over the air, kept: state boot')
+        self.installed(21, 'the candidate over the air', ok)
         rc, out = self.tool('ble-suite.py', '--air', '--scenarios', 'console,soak', '--soak-minutes', SOAK_MINUTES,
                             '--gap', '120', '--out', self.out / 'step21-soak', timeout=(SOAK_MINUTES + 15) * 60)
         self.save('step21-soak.txt', out)

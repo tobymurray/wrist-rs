@@ -841,6 +841,7 @@ class GateScript(unittest.TestCase):
         g.check = lambda step, ok, what: order.append(('check', ok, what)) or ok
         g.do = lambda step, what: order.append(what)
         g.version_is = lambda *a: True
+        g.cmd = lambda *a, **k: '[ble] advertising as UNA'
         replies = {'wrist-ble.py': '[boot] state boot\nbuild b\nkept: state boot', 'wrist-time.py': '[rtc] set\nthe watch is +0.01 s from',
                    'ble-suite.py': '  gauge: 30 readings over 0.5 h, mean AvgCurrent -900 uA\n\nPASSED; see out'}
         g.tool = lambda *a, **k: order.append(a) or (0, replies[a[0]])
@@ -853,6 +854,30 @@ class GateScript(unittest.TestCase):
         self.assertIn(('check', True, '30 min soak off the cable, over the air alone: PASSED'), order)
         self.assertIn('    gauge: 30 readings over 0.5 h, mean AvgCurrent -900 uA', logged)
         self.assertEqual(gate.soak_gauge('no such line'), 'gauge: no reading')
+
+    def test_radio_on_asks_for_the_radio_only_when_it_is_off(self):
+        g = gate.Gate(argparse.Namespace())
+        asked = []
+        g.do = lambda step, what: asked.append(what)
+        g.check = lambda step, ok, what: ok
+        g.cmd = lambda *a, **k: '[ble] off (chip in reset), timing cable'
+        g.ble_state = lambda want: '[ble] advertising as UNA, timing cable'
+        self.assertTrue(g.radio_on(21))
+        self.assertEqual(len(asked), 1)
+        asked.clear()
+        g.cmd = lambda *a, **k: '[ble] connected, encrypted, interval 15.00 ms'
+        self.assertTrue(g.radio_on(21))
+        self.assertEqual(asked, [])
+        g.ble_state = lambda want: '[ble] off (chip in reset)'
+        g.cmd = lambda *a, **k: '[ble] off (chip in reset)'
+        self.assertFalse(g.radio_on(21))
+
+    def test_a_failed_update_is_no_install(self):
+        g = gate.Gate(argparse.Namespace())
+        g.log = lambda text: None
+        g.installed(21, 'the candidate over the air', False)
+        g.installed(4, 'the candidate over USB', True)
+        self.assertEqual(g.installs, [(4, 'the candidate over USB')])
 
     def test_step_16_sets_the_clock_before_the_face(self):
         g = gate.Gate(argparse.Namespace())
