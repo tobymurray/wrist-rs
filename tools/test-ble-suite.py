@@ -1169,6 +1169,51 @@ class Replayable(unittest.TestCase):
         self.assertIn('found for the update', s.checks[0]['what'])
         self.assertEqual(usb.sent, [])
 
+    def test_a_restart_that_lost_the_profile_fails_its_scenario_and_the_next_runs_with_it_again(self):
+        watch = {'profile': 'auto'}
+
+        def set_to(profile):
+            def answer(_usb):
+                watch['profile'] = profile
+                return ['[ble] timing: set']
+            return answer
+
+        def status(_usb):
+            timing = 'cable' if watch['profile'] == 'auto' else f'{watch["profile"]} (forced)'
+            return [f'[ble] advertising as UNA, timing {timing}, address C2:3D:4E:5F:60:71']
+        usb = Console({'ble': status, 'ble profile battery': set_to('battery'), 'ble profile auto': set_to('auto')})
+        timings = []
+
+        async def restarts(s, usb, phone, build, a):
+            timings.append(watch['profile'])
+            watch['profile'] = 'auto'
+            s.check(True, 'answered')
+
+        async def holds(s, usb, phone, build, a):
+            timings.append(watch['profile'])
+            s.check(True, 'answered')
+        result = {'scenarios': []}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(suite, 'host', Quiet), \
+                mock.patch.object(suite.wrist_port, 'find', return_value='/dev/watch'), \
+                mock.patch.object(suite, 'Usb', lambda port, path: usb), \
+                mock.patch.object(suite, 'snapshot', mock.AsyncMock(return_value=snap('b1'))), \
+                mock.patch.object(suite, 'console', restarts), mock.patch.object(suite, 'reconnect', holds), \
+                mock.patch.object(suite.asyncio, 'sleep', mock.AsyncMock()), mock.patch('sys.stdout', io.StringIO()):
+            ok = asyncio.run(suite.run(suite_args(scenarios=['console', 'reconnect'], profile='battery', reconnects=1, encrypt_limit=2.0), Path(d), result))
+        self.assertFalse(ok)
+        self.assertEqual(timings, ['battery', 'battery'])
+        self.assertEqual([(s['name'], s['passed']) for s in result['scenarios']], [('console', False), ('reconnect', True)])
+        self.assertIn('`ble profile battery` still held at its end',
+                      [c['what'] for c in result['scenarios'][0]['checks'] if not c['passed']])
+        self.assertEqual(usb.sent, ['ble profile battery', 'ble', 'ble profile battery', 'ble', 'ble profile auto'])
+
+    def test_an_unanswered_ble_is_not_a_held_profile(self):
+        usb = Console({'ble profile cable': ['[ble] timing: set']})
+        s = suite.Scenario('soak', '')
+        with mock.patch('sys.stdout', io.StringIO()):
+            self.assertFalse(asyncio.run(suite.hold_profile(s, usb, 'cable')))
+        self.assertEqual(usb.sent, ['ble', 'ble profile cable'])
+
     def test_a_run_stopped_with_the_radio_off_turns_it_on(self):
         usb = Console({'ble off': ['[ble] off'], 'ble on': ['[ble] on']})
 

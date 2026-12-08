@@ -1484,6 +1484,19 @@ async def prepare(usb, a, result):
     return []
 
 
+async def hold_profile(s, usb, profile):
+    """Whether `ble` still reads --profile's timing after `s`, which a restart puts back to auto; set again if not."""
+    try:
+        line = await usb.ask('ble', STATUS, 5)
+    except Exception as e:
+        print(f'-- `ble` not sent: {e}', flush=True)
+        line = None
+    held = s.check(bool(line) and f', timing {profile} (forced)' in line, f'`ble profile {profile}` still held at its end')
+    if not held:
+        await say(usb, f'ble profile {profile}', r'\[ble\] timing')
+    return held
+
+
 async def snapshot(usb):
     version = await usb.ask('version', r'standalone-boot \S+ build', 5)
     boot = await usb.ask('boot', r'\[boot\] state', 5)
@@ -1658,6 +1671,8 @@ async def run(a, out, result):
                     s.check(False, f'stopped by {e!r}')
                 finally:
                     s.ended = time.time()
+                if a.profile:
+                    await hold_profile(s, usb, a.profile)
         finally:
             # Written first, so a stop during the judging keeps them.
             first = len(result['scenarios'])
@@ -1757,7 +1772,7 @@ def main():
     ap.add_argument('--btmon', action='store_true', help='capture with btmon (Linux)')
     ap.add_argument('--restart-radio', action='store_true',
                     help='`ble off` and `ble on` before the scenarios, so console.log replays from the chip\'s bring-up')
-    ap.add_argument('--profile', choices=['cable', 'battery'], help='hold this Bluetooth timing for the run (`ble profile`)')
+    ap.add_argument('--profile', choices=['cable', 'battery'], help='hold this Bluetooth timing for the run (`ble profile`), checked after each scenario')
     ap.add_argument('--air', action='store_true',
                     help='over the air alone, with no USB console: the watch\'s own lines come from its log (`log since`)')
     ap.add_argument('--phone-adapter', help='the adapter the phone uses (BlueZ, `hci1`); the default one otherwise')
