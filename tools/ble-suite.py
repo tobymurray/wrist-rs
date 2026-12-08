@@ -586,7 +586,7 @@ class BleakPhone:
         return None
 
     async def update(self, image):
-        return await wrist_ble.run(self.name, update=str(image), adapter=self.adapter) == 0
+        return await wrist_ble.run(self.name, update=str(image), adapter=self.adapter)
 
 
 # -- the strap --
@@ -1124,10 +1124,14 @@ async def radio_back(usb, attempts):
 async def update(s, usb, phone, build, a):
     t0 = time.time()
     mark = usb.mark()
-    kept = await phone.update(a.update_image)
+    code = await phone.update(a.update_image)
     took = round(time.time() - t0, 1)
+    if code == wrist_ble.NOT_FOUND:
+        s.data['not_found'] = True
+        s.check(False, f'the watch was found for the update (two scans, {took} s)')
+        return
     s.data['seconds_to_state_boot'] = took
-    s.check(kept, f'the update over the air reached `state boot` ({took} s)')
+    s.check(code == 0, f'the update over the air reached `state boot` ({took} s)')
     s.check(await usb.ask('version', rf'build {re.escape(build)}(?: |$)', 10), f'the watch runs build {build} after it')
     after = [l for _, l in usb.since(mark)]
     s.check(after and not [l for l in after if 'revert' in l], 'the loader never reverted')

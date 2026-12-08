@@ -65,7 +65,7 @@ class FastAnswers(unittest.TestCase):
             async def __aexit__(self, *_exc):
                 return False
 
-        async def find(_name, timeout, adapter=None):
+        async def find(_name, timeout, adapter=None, scans=2):
             return object()
 
         real_sleep = asyncio.sleep
@@ -78,6 +78,37 @@ class FastAnswers(unittest.TestCase):
                 mock.patch.object(wrist_ble, 'find', find), \
                 mock.patch.object(wrist_ble.asyncio, 'sleep', no_wait):
             self.assertTrue(asyncio.run(asyncio.wait_for(wrist_ble.wait_kept('watch', 2), 5)))
+
+
+class Find(unittest.TestCase):
+    def scan(self, found):
+        import io
+        scans = []
+
+        async def find_device_by_name(name, timeout, **kw):
+            scans.append(timeout)
+            return found.pop(0)
+        with unittest.mock.patch.object(wrist_ble.BleakScanner, 'find_device_by_name', find_device_by_name), \
+                unittest.mock.patch('sys.stdout', io.StringIO()) as out:
+            device = asyncio.run(wrist_ble.find('UNA'))
+        return device, scans, out.getvalue()
+
+    def test_a_first_scan_that_misses_is_tried_once_more(self):
+        device, scans, out = self.scan([None, 'watch'])
+        self.assertEqual((device, scans), ('watch', [15, 15]))
+        self.assertIn('scanning again', out)
+
+    def test_two_misses_are_not_found(self):
+        device, scans, out = self.scan([None, None])
+        self.assertEqual((device, scans), (None, [15, 15]))
+        self.assertIn('-- not found (', out)
+
+    def test_a_run_that_never_finds_the_watch_says_so_apart_from_a_failed_update(self):
+        async def find(_name, adapter=None):
+            return None
+        with unittest.mock.patch.object(wrist_ble, 'find', find):
+            self.assertEqual(asyncio.run(wrist_ble.run('UNA', update='app.bin')), wrist_ble.NOT_FOUND)
+        self.assertNotEqual(wrist_ble.NOT_FOUND, 1)
 
 
 class PairingAnswers(unittest.TestCase):

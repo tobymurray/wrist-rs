@@ -45,7 +45,7 @@ class Usb:
 
 class Phone:
     async def update(self, image):
-        return True
+        return 0
 
 
 class Link:
@@ -1053,7 +1053,7 @@ class AirAlone(unittest.TestCase):
             async def update(self, image):
                 watch.t0, watch.log = time.time(), []
                 watch.say('[boot] state revert (the previous update failed to mark itself booted)')
-                return True
+                return 0
 
         async def send(client, text):
             if text == 'version':
@@ -1076,7 +1076,7 @@ class AirAlone(unittest.TestCase):
 
         class Unreachable(WatchPhone):
             async def update(self, image):
-                return True
+                return 0
 
             async def connect(self):
                 return None
@@ -1155,6 +1155,19 @@ class Replayable(unittest.TestCase):
                        'ble profile battery': ['[ble] timing: the battery\'s, whatever the power source']})
         self.assertTrue(run(suite.update, usb, Phone(), 'b1', update_image=None, profile='battery'))
         self.assertEqual(usb.sent[-1], 'ble profile battery')
+
+    def test_an_update_that_never_found_the_watch_is_a_miss_not_a_failed_update(self):
+        class Missed:
+            async def update(self, image):
+                return suite.wrist_ble.NOT_FOUND
+        usb = Console({'version': ['[usb] build b1']})
+        s = suite.Scenario('update', '')
+        with mock.patch('sys.stdout', io.StringIO()):
+            asyncio.run(suite.update(s, usb, Missed(), 'b1', argparse.Namespace(update_image=None, profile=None)))
+        self.assertEqual(s.data, {'not_found': True})
+        self.assertEqual([c['passed'] for c in s.checks], [False])
+        self.assertIn('found for the update', s.checks[0]['what'])
+        self.assertEqual(usb.sent, [])
 
     def test_a_run_stopped_with_the_radio_off_turns_it_on(self):
         usb = Console({'ble off': ['[ble] off'], 'ble on': ['[ble] on']})
@@ -1394,7 +1407,7 @@ class Straps(unittest.TestCase):
                 mock.patch.object(suite.wrist_ble, 'run', update), mock.patch('sys.stdout', io.StringIO()):
             phone = suite.BleakPhone('UNA', 'hci1')
             self.assertIsNone(asyncio.run(phone.connect()))
-            self.assertTrue(asyncio.run(phone.update('app.bin')))
+            self.assertEqual(asyncio.run(phone.update('app.bin')), 0)
             asyncio.run(suite.BleakPhone('UNA').connect())
         self.assertEqual(asked, [('find', 'hci1'), ('client', {'bluez': {'adapter': 'hci1'}}), ('update', 'hci1'), ('find', None), ('client', {})])
 

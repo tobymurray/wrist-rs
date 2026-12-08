@@ -130,13 +130,20 @@ def on(adapter):
     return {"bluez": {"adapter": adapter}} if adapter else {}
 
 
-async def find(name, timeout=15, adapter=None):
-    print(f"-- looking for {name}", flush=True)
-    device = await BleakScanner.find_device_by_name(name, timeout=timeout, **on(adapter))
-    if device is None:
-        print("-- not found (`ble` over USB says whether it advertises; a stale link needs `ble disconnect`)",
-              flush=True)
-    return device
+# `run`'s answer when no scan found the watch, apart from a failed command or update.
+NOT_FOUND = 3
+
+
+async def find(name, timeout=15, adapter=None, scans=2):
+    """The watch, from up to `scans` scans of `timeout` s each: a host's scan can miss an advertiser."""
+    for scan in range(scans):
+        print(f"-- looking for {name}" if not scan else "-- not found; scanning again", flush=True)
+        device = await BleakScanner.find_device_by_name(name, timeout=timeout, **on(adapter))
+        if device is not None:
+            return device
+    print("-- not found (`ble` over USB says whether it advertises; a stale link needs `ble disconnect`)",
+          flush=True)
+    return None
 
 
 async def attach(client, con):
@@ -156,7 +163,7 @@ async def wait_kept(name, timeout, adapter=None):
     end = time.time() + timeout
     await asyncio.sleep(5)
     while time.time() < end:
-        device = await find(name, timeout=10, adapter=adapter)
+        device = await find(name, timeout=10, adapter=adapter, scans=1)
         if device is None:
             continue
         con = Console()
@@ -571,10 +578,10 @@ async def revert(client, con):
 async def run(name, commands="", update=None, listen=2.0, reset=True, keep_interval=False, chunk=VALUE_LEN, pace=0.0,
               go_back=False, adapter=None):
     """Commands, then an update or a revert if one is asked for; 0 once it is done (with
-    `reset`, once kept)."""
+    `reset`, once kept), NOT_FOUND if the watch was never found."""
     device = await find(name, adapter=adapter)
     if device is None:
-        return 1
+        return NOT_FOUND
     con = Console()
     async with BleakClient(device, timeout=20, **on(adapter)) as client:
         if not await attach(client, con):
