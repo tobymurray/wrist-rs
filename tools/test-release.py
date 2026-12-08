@@ -508,16 +508,39 @@ class GatedImage(unittest.TestCase):
 
     def test_recipe(self):
         fp = 'f' * 64
-        self.assertEqual(r.gate_open(GATE, '0A1B2C3D', fp), [])
-        self.assertEqual(r.gate_open(GATE, '0A1B2C3E', fp), ['image CRC 0A1B2C3E is not the gated 0A1B2C3D'])
+        stock = GATE['stock_version']
+        self.assertEqual(r.gate_open(GATE, '0A1B2C3D', fp, stock), [])
+        self.assertEqual(r.gate_open(GATE, '0A1B2C3E', fp, stock), ['image CRC 0A1B2C3E is not the gated 0A1B2C3D'])
         for crc in ['', None]:
-            self.assertEqual(r.gate_open(dict(GATE, image_crc32=crc), '0A1B2C3D', fp), ['no gated image CRC'])
-        self.assertTrue(r.gate_open(dict(GATE, notices_reviewed=False), '0A1B2C3D', fp))
-        self.assertEqual(len(r.gate_open(GATE, '0A1B2C3D', 'e' * 64)), 1)
-        self.assertEqual(r.gate_open(dict(GATE, round_trip_fingerprint=''), '0A1B2C3D', fp), ['no round-trip fingerprint'])
+            self.assertEqual(r.gate_open(dict(GATE, image_crc32=crc), '0A1B2C3D', fp, stock), ['no gated image CRC'])
+        self.assertTrue(r.gate_open(dict(GATE, notices_reviewed=False), '0A1B2C3D', fp, stock))
+        self.assertEqual(len(r.gate_open(GATE, '0A1B2C3D', 'e' * 64, stock)), 1)
+        self.assertEqual(r.gate_open(dict(GATE, round_trip_fingerprint=''), '0A1B2C3D', fp, stock),
+                         ['no round-trip fingerprint'])
+        # The same installer and loader, but notes naming a stock version the round trip never ran on.
+        self.assertEqual(r.gate_open(GATE, '0A1B2C3D', fp, '1.7.0'),
+                         ['the notes name stock 1.7.0, the round trip ran on 1.6.1: run GATE.md section D'])
+        self.assertEqual(r.gate_open(GATE, '0A1B2C3D', fp, None),
+                         ['the notes name stock None, the round trip ran on 1.6.1: run GATE.md section D'])
+        self.assertEqual(r.gate_open(dict(GATE, stock_version=''), '0A1B2C3D', fp, stock),
+                         ['no stock version validated for the installer'])
         gate = json.loads((r.ROOT/'release/gate.json').read_text())
         self.assertIn('image_crc32', gate)
         self.assertEqual(len(gate['round_trip_fingerprint']), 64)
+
+    def test_the_notes_stock_version(self):
+        self.assertRegex(r.release_notes.stock_version() or '', r'^\d+\.\d+\.\d+$')
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d)/'release').mkdir()
+            notes = Path(d)/'release/NOTES.md'
+            notes.write_text('# wrist-rs 9.9.9\n\n| | |\n|---|---|\n| **Stock firmware** | **1.7.0** only. |\n')
+            self.assertEqual(r.release_notes.stock_version(Path(d)), '1.7.0')
+            notes.write_text('# wrist-rs 9.9.9\n')
+            self.assertIsNone(r.release_notes.stock_version(Path(d)))
+
+    def test_the_installer_build_names_the_pinned_sdk(self):
+        cmake = (r.ROOT/'apps/image-installer/App/CMakeLists.txt').read_text()
+        self.assertEqual(re.findall(r'sdk-v[0-9.]+', cmake), [r.CONFIG['sdk_tag']])
 
     def test_round_trip_fingerprint_ignores_only_the_version(self):
         loader = raw(LOADER)
@@ -567,6 +590,7 @@ pages      : 21
 padded len : 164800
 quadwords  : 10300
 staging    : bank 2 pages 128-195, 0 of 68 not blank now
+past stock : bank 2 pages 24-45 and 47, 0 of 23 not blank
 unlock test: 3 (unlock OK, re-unlock OK)
 flash test : 0000003F (passed)
 dry run passed; installs only on the confirm on screen
@@ -617,6 +641,12 @@ class GateScript(unittest.TestCase):
                                                      'refused: firmware isolates apps (2)')),
                          ['no refusal', 'dry run passed'])
         self.assertEqual(self.failed(DRY_RUN.replace('unlock test: 3', 'unlock test: 1')), ['unlock and re-unlock'])
+        too_large = ('una-rs image-installer\npast stock : bank 2 pages 24-45 and 47, 2 of 23 not blank\n'
+                     'refused: the stock firmware is larger than the installer allows, nothing attempted\n')
+        self.assertIn("bank 2 pages 24 to 47 blank but the self-test's", self.failed(too_large))
+        self.assertIn('no refusal', self.failed(too_large))
+        self.assertEqual(self.failed(DRY_RUN.replace('0 of 23 not blank', '1 of 23 not blank')),
+                         ["bank 2 pages 24 to 47 blank but the self-test's"])
         self.assertFalse(all(ok for ok, _ in gate.witness_checks(DRY_RUN, '00000000')))
 
     def test_version_names_the_build_and_the_app_bin(self):
@@ -769,22 +799,22 @@ class GateScript(unittest.TestCase):
 
     def test_ota_problem(self):
         with tempfile.TemporaryDirectory() as d:
-            ota = Path(d)/'UnaWatch-Kernel_1.6.2.ota'
+            ota = Path(d)/'UnaWatch-Kernel_1.7.0.ota'
             ota.write_bytes(b'ota')
-            self.assertIsNone(gate.ota_problem(ota, '1.6.2'))
-            self.assertIn('pass --ota', gate.ota_problem(None, '1.6.2'))
+            self.assertIsNone(gate.ota_problem(ota, '1.7.0'))
+            self.assertIn('pass --ota', gate.ota_problem(None, '1.7.0'))
             gone = Path(d)/'deleted'/ota.name
-            self.assertEqual(gate.ota_problem(gone, '1.6.2'), f'--ota {gone} not found')
-            self.assertIn('is not stock 1.6.1', gate.ota_problem(ota, '1.6.1'))
+            self.assertEqual(gate.ota_problem(gone, '1.7.0'), f'--ota {gone} not found')
+            self.assertIn('is not stock 1.6.2', gate.ota_problem(ota, '1.6.2'))
 
     def test_steps_13_and_17_ask_only_for_their_holds(self):
         with tempfile.TemporaryDirectory() as d:
             boot = Path(d)/'UNA BOOT'
             boot.mkdir()
-            ota = Path(d)/'UnaWatch-Kernel_1.6.2.ota'
+            ota = Path(d)/'UnaWatch-Kernel_1.7.0.ota'
             ota.write_bytes(b'ota')
             g = gate.Gate(argparse.Namespace(ota=ota))
-            g.stock = '1.6.2'
+            g.stock = '1.7.0'
             asked = []
             g.log = lambda text: None
             g.do = lambda step, what: asked.append((step, what))

@@ -33,6 +33,7 @@ extern "C" int32_t  wrist_flash_stage_page(size_t len, uint32_t index, const uin
                                            size_t chunkLen);
 extern "C" uint32_t wrist_flash_staged_crc(size_t len);
 extern "C" uint32_t wrist_flash_staging_used();
+extern "C" uint32_t wrist_flash_past_stock_used();
 
 extern "C" int32_t wrist_flash_install(uint32_t target, size_t len, uint32_t crc);
 
@@ -110,6 +111,27 @@ void Service::dryRun()
         return;
     }
 
+    // Read only once the isolation gate has shown the read cannot fault, and before anything
+    // writes flash: a stock kernel that reaches these pages could reach the self-test's.
+    const uint32_t pastStock = wrist_flash_past_stock_used();
+    if (pastStock != 0u) {
+        LOG_INFO("refused: stock reaches %lu bank 2 page(s) past its bound\n",
+                 static_cast<unsigned long>(pastStock));
+        mVerdict.state = State::StockTooLarge;
+        mVerdict.code  = static_cast<int32_t>(pastStock);
+        const int written = snprintf(
+            gLog, sizeof(gLog),
+            "una-rs image-installer\n"
+            "past stock : bank 2 pages 24-45 and 47, %lu of 23 not blank\n"
+            "refused: the stock firmware is larger than the installer allows, nothing attempted\n",
+            static_cast<unsigned long>(pastStock));
+        if (written > 0) {
+            writeLog(gLog, static_cast<size_t>(written) < sizeof(gLog) ? static_cast<size_t>(written)
+                                                                       : sizeof(gLog) - 1);
+        }
+        return;
+    }
+
     const size_t length = imageSize();
     if (length == 0) {
         LOG_INFO("no usable %s\n", kImageFile);
@@ -164,6 +186,7 @@ void Service::dryRun()
         "padded len : %lu\n"
         "quadwords  : %lu\n"
         "staging    : bank 2 pages %u-%u, %lu of %u not blank now\n"
+        "past stock : bank 2 pages 24-45 and 47, %lu of 23 not blank\n"
         "unlock test: %ld %s\n"
         "flash test : %08lX %s\n"
         "%s\n",
@@ -178,6 +201,7 @@ void Service::dryRun()
         static_cast<unsigned>(kStagingFirstPage),
         static_cast<unsigned>(kStagingFirstPage + kStagingPages - 1u),
         static_cast<unsigned long>(stagingUsed), static_cast<unsigned>(kStagingPages),
+        static_cast<unsigned long>(pastStock),
         static_cast<long>(selftest),
         unlockOk ? "(unlock OK, re-unlock OK)" : "(FAILED -- will not commit)",
         static_cast<unsigned long>(eraseTest),

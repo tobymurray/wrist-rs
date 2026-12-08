@@ -28,6 +28,10 @@ pub const FLASH_END: u32 = 0x0840_0000;
 pub const STOCK_KERNEL_BANK2_PAGES: u8 = 24;
 /// In bank 2.
 pub const SELF_TEST_PAGE: u8 = 46;
+/// The end of the bank 2 pages the dry run requires blank, [`crate::layout`]'s unerased high region's.
+pub const PAST_STOCK_END_PAGE: u8 = 48;
+/// How many pages [`past_stock_pages`] yields.
+pub const PAST_STOCK_PAGES: u8 = PAST_STOCK_END_PAGE - STOCK_KERNEL_BANK2_PAGES - 1;
 
 pub const STAGING_FIRST_PAGE: u8 = 128;
 pub const STAGING_ADDRESS: u32 = 0x0830_0000;
@@ -123,6 +127,13 @@ pub fn bank2_page_address(page: u8) -> u32 {
     BANK2_BASE + u32::from(page) * PAGE_SIZE_U32
 }
 
+/// The bank 2 pages the dry run requires blank before it touches flash, those past
+/// [`STOCK_KERNEL_BANK2_PAGES`] but the self-test's, which a self-test cut short leaves written
+/// and a kernel reaches only through page 45 below it.
+pub fn past_stock_pages() -> impl Iterator<Item = u8> {
+    (STOCK_KERNEL_BANK2_PAGES..PAST_STOCK_END_PAGE).filter(|&p| p != SELF_TEST_PAGE)
+}
+
 /// The bank 2 page that holds staged page `index`, if the image has one.
 #[must_use]
 pub fn staging_page(index: u8) -> Option<u8> {
@@ -197,6 +208,24 @@ const CRC32_TABLE: [u32; 256] = {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pages_past_stock_are_24_to_47_but_the_self_test() {
+        let pages: Vec<u8> = past_stock_pages().collect();
+        assert_eq!(pages, (24..46).chain(47..48).collect::<Vec<u8>>());
+        assert_eq!(pages.len(), usize::from(PAST_STOCK_PAGES));
+        assert!(pages.iter().all(|&p| p < STAGING_FIRST_PAGE));
+        // The installer's log and its refusal name these pages.
+        let source = include_str!("../../../apps/image-installer/Libs/Sources/Service.cpp");
+        let line = format!(
+            "past stock : bank 2 pages {}-{} and {}, %lu of {PAST_STOCK_PAGES} not blank",
+            STOCK_KERNEL_BANK2_PAGES,
+            SELF_TEST_PAGE - 1,
+            PAST_STOCK_END_PAGE - 1
+        );
+        assert_eq!(source.matches(&line).count(), 2, "{line}");
+        assert!(source.contains("wrist_flash_past_stock_used()"));
+    }
 
     #[test]
     fn refuses_anything_but_the_kernel_base() {

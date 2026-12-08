@@ -33,6 +33,8 @@ fn scenes() -> Vec<(&'static str, Installer, u32)> {
     no_image.report(verdict(State::NoImage, 0), 0);
     let mut refused = Installer::new();
     refused.report(verdict(State::Refused, -3), 0);
+    let mut stock = Installer::new();
+    stock.report(verdict(State::StockTooLarge, 2), 0);
     vec![
         ("checking", checking, 0),
         ("ready", ready, 0),
@@ -41,6 +43,7 @@ fn scenes() -> Vec<(&'static str, Installer, u32)> {
         ("installing", installing, 4010),
         ("no-image", no_image, 0),
         ("refused", refused, 0),
+        ("stock", stock, 0),
     ]
 }
 
@@ -74,7 +77,7 @@ fn write_indexed(path: &std::path::Path, rgba: &[u8], w: u32, h: u32) -> std::io
     let mut encoder = png::Encoder::new(file, w, h);
     encoder.set_color(png::ColorType::Indexed);
     encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Best);
+    encoder.set_compression(png::Compression::High);
     encoder.set_palette(palette.iter().flat_map(|c| [c[0], c[1], c[2]]).collect::<Vec<_>>());
     encoder.set_trns(palette.iter().map(|c| c[3]).collect::<Vec<_>>());
     let mut writer = encoder.write_header()?;

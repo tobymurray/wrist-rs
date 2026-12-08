@@ -22,6 +22,8 @@ pub enum State {
     Ready,
     /// Confirmed: staging, then the commit, which restarts the watch.
     Installing,
+    /// The stock kernel reaches pages the installer needs blank; the code is how many.
+    StockTooLarge,
 }
 
 impl State {
@@ -37,6 +39,7 @@ impl State {
             5 => State::FlashTestFailed,
             6 => State::Ready,
             7 => State::Installing,
+            8 => State::StockTooLarge,
             _ => State::Refused,
         }
     }
@@ -236,6 +239,10 @@ impl Installer {
                 Label::text("Flash ").then_hex2(v.code.to_le_bytes()[0]),
                 "The flash self-test failed. Nothing is replaced.",
             ),
+            State::StockTooLarge => refusal(
+                Label::text("Stock ").then_decimal(v.code),
+                "This stock firmware is too large for the installer. Nothing was attempted.",
+            ),
             _ => refusal(
                 Label::text("Refused ").then_decimal(v.code),
                 "Stock is unchanged.\nKeep install.log\nand stage.log.",
@@ -310,6 +317,7 @@ mod tests {
             (State::NoImage, 0, "No image"),
             (State::UnlockFailed, 1, "Unlock 1"),
             (State::FlashTestFailed, 0x0137, "Flash 37"),
+            (State::StockTooLarge, 2, "Stock 2"),
             (State::Refused, -16, "Refused -16"),
             (State::from_wire(99), -3, "Refused -3"),
         ];
@@ -350,6 +358,6 @@ mod tests {
             assert_eq!(format!("{:?}", State::from_wire(value)), name, "{line}");
             seen.push(value);
         }
-        assert_eq!(seen, (0..8).collect::<Vec<u8>>(), "every state, each with its value");
+        assert_eq!(seen, (0..9).collect::<Vec<u8>>(), "every state, each with its value");
     }
 }

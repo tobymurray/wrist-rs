@@ -114,7 +114,10 @@ are byte for byte the ones it ran, and the recipe holds the image to the install
     Copy the `.ota` to `UNA BOOT`, eject it, unplug and choose Continue. Stock starts and
     reports it. A run that starts at step 14 skips step 16's zone check.
 14. The dry run: INSTALL.md steps 1 to 4, with every check there passing. The launcher
-    lists **Wrist-rs**, and the screen shows `INSTALL-CRC.txt`'s digits.
+    lists **Wrist-rs**, and the screen shows `INSTALL-CRC.txt`'s digits. `install.log` has
+    `past stock : bank 2 pages 24-45 and 47, 0 of 23 not blank`, read before anything wrote
+    flash, and `-- erase self-test on scratch page 46 (0x0825C000) --` with every step ok.
+    A screen reading `Stock N` instead is the installer refusing a stock kernel larger than it allows.
 15. The confirm's refusals, each from a passing dry run: a click of Select; Select held for
     about two seconds and let go; Select held with Back pressed during the countdown; and
     Select pressed during `Checking` and held until the ready screen appears (the launcher
@@ -212,7 +215,8 @@ binaries ([`build-inputs.txt`](build-inputs.txt)), and `gate.json`, the docs and
 release notes are not among it, so the tag's commit rebuilds the same `loader.bin`,
 `app.bin` and `image.bin`, with the same CRC; the installer's `.uapp` also carries the
 version it is built as. The recipe and the publish job refuse a release whose `image_crc32`
-is not `gate.json`'s. A commit after the gate that changes an input changes the image, and
+is not `gate.json`'s, and the recipe one whose notes name a stock version other than
+`gate.json`'s `stock_version`, the one its round trip ran on. A commit after the gate that changes an input changes the image, and
 the gate runs again on the new candidate.
 
 A loader change is validated on its own, recovery included: the loader has no second

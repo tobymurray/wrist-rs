@@ -5,6 +5,6 @@
   "app_features": ["ble"],
   "build_image": "ghcr.io/tobymurray/wrist-rs-build@sha256:3bc86097f53c6e27940274617e3b5dbdab7d052ecf92b839907072c6b075ec70",
   "sdk_url": "https://github.com/UNAWatch/una-sdk",
-  "sdk_tag": "sdk-v1.6.1",
-  "sdk_commit": "d71d0dc3bad7d47282fcf5a4c53a3f0f2031afb1"
+  "sdk_tag": "sdk-v1.7.0",
+  "sdk_commit": "f7de9da0151d29b7953c958a17140fc7c60ab913"
 }

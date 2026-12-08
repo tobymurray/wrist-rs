@@ -116,6 +116,7 @@ const _: () = assert!(crate::plan::MAX_PAGES as u16 == len(&bank1::LOADER) + len
 const _: () = assert!(crate::plan::STAGING_FIRST_PAGE as u16 == bank2::STAGING.start);
 const _: () = assert!(crate::plan::SELF_TEST_PAGE as u16 == bank2::SELF_TEST);
 const _: () = assert!(crate::plan::STOCK_KERNEL_BANK2_PAGES as u16 == bank2::STOCK_SPILL.end);
+const _: () = assert!(crate::plan::PAST_STOCK_END_PAGE as u16 == bank2::UNERASED_HIGH.end);
 
 // The mirror rule.
 /// Opposite the store: only unused bank 1, past the state page.

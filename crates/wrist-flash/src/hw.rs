@@ -428,6 +428,11 @@ pub unsafe extern "C" fn wrist_flash_staged_crc(len: usize) -> u32 {
     staged_crc(len)
 }
 
+unsafe fn bank2_page_blank(page: u8) -> bool {
+    let base = bank2_page_address(page);
+    (0..plan::PAGE_SIZE_U32 / 4).all(|w| read32(base + w * 4) == 0xFFFF_FFFF)
+}
+
 /// Staging pages that are not blank.
 ///
 /// # Safety
@@ -435,18 +440,18 @@ pub unsafe extern "C" fn wrist_flash_staged_crc(len: usize) -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn wrist_flash_staging_used() -> u32 {
     invalidate_icache();
-    let mut used = 0;
-    for index in 0..MAX_PAGES {
-        let Some(page) = plan::staging_page(index) else {
-            break;
-        };
-        let base = bank2_page_address(page);
-        let words = plan::PAGE_SIZE_U32 / 4;
-        if (0..words).any(|w| read32(base + w * 4) != 0xFFFF_FFFF) {
-            used += 1;
-        }
-    }
-    used
+    (0..MAX_PAGES).filter_map(plan::staging_page).filter(|&p| !bank2_page_blank(p)).count() as u32
+}
+
+/// Pages of [`plan::past_stock_pages`] that are not blank: 0 when the running stock kernel ends
+/// within [`plan::STOCK_KERNEL_BANK2_PAGES`].
+///
+/// # Safety
+/// Reads flash only.
+#[no_mangle]
+pub unsafe extern "C" fn wrist_flash_past_stock_used() -> u32 {
+    invalidate_icache();
+    plan::past_stock_pages().filter(|&p| !bank2_page_blank(p)).count() as u32
 }
 
 /// Returns a negative code only if nothing in bank 1 was touched; otherwise it resets.
