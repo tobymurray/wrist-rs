@@ -319,19 +319,126 @@ class ByHand(unittest.TestCase):
         self.assertIn('not advertising: [ble] off', out)
 
 
-@unittest.skipUnless(importlib.util.find_spec('dbus_fast'), '--pair on BlueZ needs dbus-fast (Linux)')
-class PairOnAdapter(unittest.TestCase):
-    def test_pairing_looks_for_the_watch_on_the_adapter_named(self):
-        from unittest import mock
+def fake_dbus(paired):
+    """dbus_fast as `pair` uses it, BlueZ holding a watch `paired` or not; the calls made, in order."""
+    import sys
+    import types
+    calls = []
+
+    class Interface:
+        def __getattr__(self, name):
+            async def call(*args):
+                calls.append(name)
+                return types.SimpleNamespace(value=paired)
+            return call
+
+    class Bus:
+        def __init__(self, **_kw):
+            pass
+
+        async def connect(self):
+            return self
+
+        def add_message_handler(self, _handler):
+            pass
+
+        async def call(self, _message):
+            pass
+
+        def export(self, _path, _agent):
+            pass
+
+        async def introspect(self, *_args):
+            pass
+
+        def get_proxy_object(self, *_args):
+            return types.SimpleNamespace(get_interface=lambda _name: Interface())
+
+        def disconnect(self):
+            pass
+
+    class ServiceInterface:
+        def __init__(self, _name):
+            pass
+    modules = {
+        'dbus_fast': types.SimpleNamespace(BusType=types.SimpleNamespace(SYSTEM=0), DBusError=type('DBusError', (Exception,), {}),
+                                           Message=lambda **kw: kw, Variant=lambda *a: a),
+        'dbus_fast.aio': types.SimpleNamespace(MessageBus=Bus),
+        'dbus_fast.service': types.SimpleNamespace(ServiceInterface=ServiceInterface, method=lambda: (lambda f: f)),
+    }
+    return unittest.mock.patch.dict(sys.modules, modules), calls
+
+
+def session_spec():
+    spec = importlib.util.spec_from_file_location('wrist_session', Path(__file__).with_name('wrist-session.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class PairOnBlueZ(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.TemporaryDirectory()
+        self.commands = Path(self.dir.name) / 'cmds'
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def pair(self, paired, host, watch, commands=None, port=None):
         import io
-        asked = []
+        import types
+        found = []
 
         async def find(_name, timeout=15, adapter=None):
-            asked.append(adapter)
-            return None
-        with mock.patch.object(wrist_ble, 'find', find), mock.patch('sys.stdout', io.StringIO()):
-            code = asyncio.run(wrist_ble.pair('UNA', None, 'yes', 'none', commands='/dev/null', adapter='hci1'))
-        self.assertEqual((code, asked), (1, ['hci1']))
+            found.append(adapter)
+            return types.SimpleNamespace(details={'path': '/org/bluez/hci0/dev_X'}, address='C2:3D:4E:5F:60:71')
+        dbus, calls = fake_dbus(paired)
+        with dbus, unittest.mock.patch.object(wrist_ble, 'find', find), \
+                unittest.mock.patch.object(wrist_ble.wrist_port, 'open_console', lambda _port: port), \
+                unittest.mock.patch('sys.stdout', io.StringIO()) as out:
+            code = asyncio.run(wrist_ble.pair('UNA', None, host, watch, commands=commands, adapter='hci1'))
+        return code, found, calls, out.getvalue()
+
+    def test_answers_meant_to_be_given_are_not_passed_by_an_existing_bond(self):
+        reader = session_spec().Commands(self.commands)
+        try:
+            code, _, calls, _ = self.pair(True, 'no', 'yes', commands=str(self.commands))
+        finally:
+            reader.held.close()
+        self.assertEqual(code, 1)
+        self.assertNotIn('call_pair', calls)
+        self.assertRegex(self.commands.read_text(), r'^== host already paired, so no answer was given \(host: no, watch: yes\)')
+
+    def test_matching_answers_find_an_existing_bond_enough(self):
+        port = Port({'ble': ['[ble] advertising as UNA, timing cable']})
+        code, _, calls, out = self.pair(True, 'match', 'match', port=port)
+        self.assertEqual(code, 0)
+        self.assertNotIn('call_pair', calls)
+        self.assertIn('already paired', out)
+
+    def test_a_command_file_no_session_reads_is_refused_before_the_scan(self):
+        self.commands.write_text('')
+        code, found, _, out = self.pair(False, 'yes', 'none', commands=str(self.commands))
+        self.assertEqual((code, found), (1, []))
+        self.assertIn('no wrist-session.py reads', out)
+        self.assertEqual(self.commands.read_text(), '')
+
+    def test_pairing_looks_for_the_watch_on_the_adapter_named(self):
+        reader = session_spec().Commands(self.commands)
+        try:
+            code, found, calls, _ = self.pair(False, 'yes', 'none', commands=str(self.commands))
+        finally:
+            reader.held.close()
+        self.assertEqual((code, found), (0, ['hci1']))
+        self.assertIn('call_pair', calls)
+
+    def test_a_session_that_ended_reads_no_more(self):
+        reader = session_spec().Commands(self.commands)
+        self.assertTrue(wrist_ble.read_by_a_session(self.commands))
+        reader.held.close()
+        self.assertFalse(wrist_ble.read_by_a_session(self.commands))
+        self.assertFalse(wrist_ble.read_by_a_session(Path(self.dir.name) / 'none'))
 
 
 class Revert(unittest.TestCase):

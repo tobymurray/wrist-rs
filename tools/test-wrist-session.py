@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host tests for wrist-session.py's command file and console; no watch needed."""
 import importlib.util
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -18,6 +19,7 @@ class CommandFile(unittest.TestCase):
         self.commands = session.Commands(self.path)
 
     def tearDown(self):
+        self.commands.held.close()
         self.dir.cleanup()
 
     def append(self, text):
@@ -42,16 +44,68 @@ class CommandFile(unittest.TestCase):
                 return getattr(self.f, name)
 
             def read(self, *n):
-                if not n:
-                    test.append('ble yes\n')
+                test.append('ble yes\n')
                 return self.f.read(*n)
         with unittest.mock.patch.object(session, 'open', LateAppend, create=True):
             sent = self.commands.new()
         sent += self.commands.new()
         self.assertEqual(sent, ['== host to the watch: ble yes', 'ble yes'])
 
+    def test_a_line_split_across_two_writes_is_sent_whole(self):
+        self.append('ble pro')
+        self.assertEqual(self.commands.new(), [])
+        self.append('file battery\nble o')
+        self.assertEqual(self.commands.new(), ['ble profile battery'])
+        self.append('n\n')
+        self.assertEqual(self.commands.new(), ['ble on'])
+
+    def test_a_deleted_file_is_made_again_and_read(self):
+        self.append('ble on\n')
+        self.assertEqual(self.commands.new(), ['ble on'])
+        self.path.unlink()
+        self.assertEqual(self.commands.new(), [])
+        self.assertTrue(self.path.exists())
+        self.append('ble off\n')
+        self.assertEqual(self.commands.new(), ['ble off'])
+
+    def test_a_file_put_in_its_place_is_read_from_its_start(self):
+        self.commands.new()
+        other = Path(self.dir.name) / 'other'
+        other.write_text('ble yes\n')
+        other.replace(self.path)
+        self.assertEqual(self.commands.new(), ['ble yes'])
+
+    def test_the_same_line_written_again_is_sent_again(self):
+        self.path.write_text('ble yes\n')
+        self.assertEqual(self.commands.new(), ['ble yes'])
+        self.path.write_text('ble yes\n')
+        stat = self.path.stat()
+        os.utime(self.path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+        self.assertEqual(self.commands.new(), ['ble yes'])
+        self.assertEqual(self.commands.new(), [])
+
+    def test_a_rewrite_that_ends_as_the_old_file_did_is_read_from_its_start(self):
+        mark = '== ' + 'm' * 70 + '\n'
+        self.path.write_text('ble on\n' + mark)
+        self.commands.new()
+        self.path.write_text('ble no\n' + mark + 'ble yes\n')
+        self.assertEqual(self.commands.new(), ['ble no', mark.strip(), 'ble yes'])
+
+    def test_lines_there_before_the_session_are_not_sent(self):
+        self.path.write_text('ble off\nble o')
+        self.commands.held.close()
+        self.commands = session.Commands(self.path)
+        self.append('n\n')
+        self.assertEqual(self.commands.new(), ['ble on'])
+
+    def test_a_second_session_on_the_same_file_is_refused(self):
+        with self.assertRaises(SystemExit) as refused:
+            session.Commands(self.path)
+        self.assertIn('another session reads', str(refused.exception))
+
     def test_a_file_left_from_an_earlier_session_and_rewritten_is_read_from_its_start(self):
         self.append('ble profile battery\nble profile cable\nble off\n')
+        self.commands.held.close()
         self.commands = session.Commands(self.path)
         self.path.write_text('ble on\n')
         self.assertEqual(self.commands.new(), ['ble on'])
@@ -60,6 +114,7 @@ class CommandFile(unittest.TestCase):
         for before, after in (('ble profile battery\n', 'ble off\n'), ('ble off\n', 'ble profile battery\n'),
                               ('ble off\n', 'ble on\nble profile cable\n')):
             self.path.write_text('')
+            self.commands.held.close()
             self.commands = session.Commands(self.path)
             self.append(before)
             self.commands.new()
