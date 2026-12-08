@@ -40,8 +40,7 @@ pub struct Status {
     pub ringing: bool,
     /// The alarm missed and not yet seen: its word in place of the date.
     pub missed: bool,
-    /// A pairing key notice on the Bluetooth page, or the radio held after a fault: a pointer to
-    /// the page in place of the alarm's time.
+    /// A pointer to the Bluetooth page, in place of the alarm's time.
     pub see_bluetooth: bool,
     /// Bluetooth's glyph row, above the date.
     pub row: Row,
@@ -255,9 +254,9 @@ pub struct Bluetooth {
 /// What the Bluetooth page says about a pairing key the watch and a central disagree about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyNotice {
-    /// A central was refused for a key the watch no longer has: forget the watch on it, then pair.
+    /// A central was refused for a key the watch no longer has.
     OldKey,
-    /// A central lost its key for the watch and failed to pair again: pair again from it.
+    /// A central lost its key for the watch and failed to pair again.
     LostBond,
 }
 

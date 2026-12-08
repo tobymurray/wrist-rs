@@ -208,8 +208,7 @@ pub const fn action(page: Page, press: Press, pairing: Option<Pairing>) -> Optio
     }
 }
 
-/// The latest pairing key the watch and a central disagree about, shown until a pairing succeeds
-/// or the radio goes off.
+/// The latest pairing key the watch and a central disagree about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyNotice<A> {
     None,
