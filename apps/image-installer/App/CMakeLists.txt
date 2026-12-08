@@ -17,7 +17,7 @@ set(GUI_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../GUI")
 set(RUST_WORKSPACE "${CMAKE_CURRENT_SOURCE_DIR}/../../..")
 
 if("$ENV{UNA_SDK}" STREQUAL "")
-    message(FATAL_ERROR "UNA_SDK is not set. Point it at an sdk-v1.6.1 checkout of the SDK.")
+    message(FATAL_ERROR "UNA_SDK is not set. Point it at an sdk-v1.7.0 checkout of the SDK.")
 endif()
 
 include($ENV{UNA_SDK}/cmake/una-app.cmake)

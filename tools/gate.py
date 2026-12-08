@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 
 import firmware_build  # noqa: E402
+from release_notes import stock_version as notes_stock  # noqa: E402
 import wrist_port  # noqa: E402
 
 
@@ -64,12 +65,6 @@ def unlock_passed(root=ROOT):
     """What the installer's unlock self-test returns when both unlocks pass, from wrist-flash's commit."""
     commit = (root / 'crates/wrist-flash/src/commit.rs').read_text()
     return sum(1 << int(n) for n in re.findall(r'pub const UNLOCK_\w+: i32 = 1 << (\d+);', commit))
-
-
-def notes_stock(root=ROOT):
-    """The stock version the release notes name, from their `Stock firmware` row."""
-    m = re.search(r'^\| \*\*Stock firmware\*\* \| \*\*([0-9.]+)\*\*', (root / 'release/NOTES.md').read_text(), re.M)
-    return m[1] if m else None
 
 
 def mmio_bits(root=ROOT):

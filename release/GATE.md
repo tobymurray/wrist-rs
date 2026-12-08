@@ -212,7 +212,8 @@ binaries ([`build-inputs.txt`](build-inputs.txt)), and `gate.json`, the docs and
 release notes are not among it, so the tag's commit rebuilds the same `loader.bin`,
 `app.bin` and `image.bin`, with the same CRC; the installer's `.uapp` also carries the
 version it is built as. The recipe and the publish job refuse a release whose `image_crc32`
-is not `gate.json`'s. A commit after the gate that changes an input changes the image, and
+is not `gate.json`'s, and the recipe one whose notes name a stock version other than
+`gate.json`'s `stock_version`, the one its round trip ran on. A commit after the gate that changes an input changes the image, and
 the gate runs again on the new candidate.
 
 A loader change is validated on its own, recovery included: the loader has no second

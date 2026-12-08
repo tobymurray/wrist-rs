@@ -22,8 +22,9 @@ to stock is not promised to keep your data.
 
 Download the `.ota` **before installing**: from UNA's
 [releases](https://github.com/UNAWatch/una-sdk/releases), the one for the version the
-watch runs now. Check its SHA-256 against the one that page shows, and stop if any digit
-differs:
+watch runs now. From 1.7.0 on, UNA's [kernel releases](https://github.com/UNAWatch/una-kernel-public/releases)
+carry the same file. Check its SHA-256 against the one that page shows, and stop if any
+digit differs:
 
 ```sh
 sha256sum UnaWatch-Kernel_VERSION.ota        # macOS: shasum -a 256 UnaWatch-Kernel_VERSION.ota

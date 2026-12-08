@@ -16,6 +16,7 @@ import zipfile
 import zlib
 
 import firmware_build
+import release_notes
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / 'release/toolchain.json').read_text())
@@ -33,11 +34,12 @@ def round_trip_fingerprint(uapp, loader):
     return hashlib.sha256(unversioned + loader).hexdigest()
 
 
-def gate_open(gate, crc, fingerprint):
+def gate_open(gate, crc, fingerprint, stock):
     """Why `gate` does not release the image whose CRC is `crc`; empty when it does. The gate
     tested one image, and the build ID makes a later commit of anything else rebuild it
     byte for byte, so the CRC must be the gate's. The round trip may be an earlier
-    release's, run on the same installer and loader."""
+    release's, run on the same installer and loader, but on `stock`, the stock version the
+    release notes name."""
     reasons = [f'release gate open: {k}' for k in GATE_FLAGS if gate.get(k) is not True]
     if not gate.get('round_trip_fingerprint'):
         reasons.append('no round-trip fingerprint')
@@ -48,6 +50,9 @@ def gate_open(gate, crc, fingerprint):
         reasons.append('the round trip has no numbered hardware evidence')
     if not gate.get('stock_version'):
         reasons.append('no stock version validated for the installer')
+    elif gate['stock_version'] != stock:
+        reasons.append(f'the notes name stock {stock}, the round trip ran on {gate["stock_version"]}: '
+                       'run GATE.md section D')
     if not gate.get('image_crc32'):
         reasons.append('no gated image CRC')
     elif gate['image_crc32'] != crc:
@@ -494,7 +499,7 @@ def main():
     require(not list(first.rglob('ARM_INSTALL')), 'arm file in package')
     gate = json.loads((ROOT/'release/gate.json').read_text())
     fingerprint = round_trip_fingerprint(uapp.read_bytes(), (user/'loader.bin').read_bytes())
-    blockers = gate_open(gate, crc, fingerprint)
+    blockers = gate_open(gate, crc, fingerprint, release_notes.stock_version())
     for reason in blockers:
         print('Not releasable:', reason)
     require(not release or not blockers, f'v{a.version} is not the gated build: ' + '; '.join(blockers))
