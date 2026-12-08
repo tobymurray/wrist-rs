@@ -144,7 +144,9 @@ async def attach(client, con):
     why = await wrist_port.air_attach(client, con)
     if why and why != "no answer":
         print(f"-- {why}", flush=True)
-    if why:
+    if why and "TimeoutError" in why:
+        print("-- the write timed out: run again (or --pair, if this host is not bonded)", flush=True)
+    elif why:
         print("-- no answer over the air: is this host bonded? (--pair)", flush=True)
     return why is None
 
