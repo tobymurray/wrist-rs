@@ -28,8 +28,7 @@ pub const FLASH_END: u32 = 0x0840_0000;
 pub const STOCK_KERNEL_BANK2_PAGES: u8 = 24;
 /// In bank 2.
 pub const SELF_TEST_PAGE: u8 = 46;
-/// The end of the bank 2 pages the dry run requires blank, from [`STOCK_KERNEL_BANK2_PAGES`]: the
-/// pages opposite the rest of UNA's library, where nothing of wrist-rs's but the self-test lives.
+/// The end of the bank 2 pages the dry run requires blank, [`crate::layout`]'s unerased high region's.
 pub const PAST_STOCK_END_PAGE: u8 = 48;
 /// How many pages [`past_stock_pages`] yields.
 pub const PAST_STOCK_PAGES: u8 = PAST_STOCK_END_PAGE - STOCK_KERNEL_BANK2_PAGES - 1;
@@ -128,11 +127,9 @@ pub fn bank2_page_address(page: u8) -> u32 {
     BANK2_BASE + u32::from(page) * PAGE_SIZE_U32
 }
 
-/// The bank 2 pages the dry run requires blank before it touches flash: those past
-/// [`STOCK_KERNEL_BANK2_PAGES`], which a stock kernel larger than the installer allows for
-/// reaches. The kernel is one image from [`KERNEL_BASE`], so one that reaches the self-test's
-/// page fills page 45 below it; the self-test's own page is left out, since a self-test cut
-/// short leaves its pattern there.
+/// The bank 2 pages the dry run requires blank before it touches flash, those past
+/// [`STOCK_KERNEL_BANK2_PAGES`] but the self-test's, which a self-test cut short leaves written
+/// and a kernel reaches only through page 45 below it.
 pub fn past_stock_pages() -> impl Iterator<Item = u8> {
     (STOCK_KERNEL_BANK2_PAGES..PAST_STOCK_END_PAGE).filter(|&p| p != SELF_TEST_PAGE)
 }

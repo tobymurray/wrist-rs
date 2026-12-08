@@ -64,7 +64,7 @@ the person installing to be there, and to have seen the CRC.
 | `XXXXXXXX`, "wrist-rs image CRC-32", "Dry run passed" | Ready: the image with that CRC-32 passed every check. Holding R1 installs it. |
 | "Hold to install", `wrist-rs`, 3, 2, 1 | R1 is held; letting go cancels. |
 | `Refused`, "isolates apps" | The firmware isolates apps; nothing was attempted. |
-| `Stock N` | The stock kernel reaches N of bank 2 pages 24 to 47 (but 46), which it must leave blank: it is larger than the installer allows. Nothing was attempted. |
+| `Stock N` | The stock kernel reaches N pages it must leave blank: it is larger than the installer allows. Nothing was attempted. |
 | `No image` | `image.bin` is missing, empty or unreadable. |
 | `Unlock N` | The flash unlock self-test failed. |
 | `Flash NN` | The erase-and-program self-test on the scratch page failed (its result bits). |
@@ -82,13 +82,10 @@ code the watch runs, with a made-up CRC:
   unless the service runs privileged with the MPU off and TrustZone off, reading
   `CONTROL`, then `MPU_CTRL`, then `FLASH_OPTR`, an order in which no read can fault. It
   runs before the dry run and again before staging.
-- Before anything writes flash, the dry run reads bank 2 pages 24 to 47, but for the
-  self-test's 46, and refuses unless all are blank
-  ([`plan::past_stock_pages`](../../crates/wrist-flash/src/plan.rs)). The stock kernel is
-  one image from page 48 of bank 1, so this shows it ends within the 24 bank 2 pages the
-  installer allows it, well short of the self-test's page; it stands in for a version
-  check, since the kernel does not tell an app its version. It runs after the isolation
-  gate, which shows the read cannot fault.
+- Before anything writes flash, and after the isolation gate shows the read cannot fault,
+  the dry run refuses unless the bank 2 pages past those the installer allows the stock
+  kernel are blank ([`plan::past_stock_pages`](../../crates/wrist-flash/src/plan.rs)): it
+  stands in for a version check, since the kernel does not tell an app its version.
 - The image is staged in bank 2 and checked against the confirmed CRC while the kernel's
   filesystem, which the commit erases, still exists.
 - The commit copies flash to flash from code already in RAM, with interrupts masked; the
