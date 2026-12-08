@@ -11,6 +11,7 @@ use wrist_display::glass::dump::{self, MAX_ROW_CODE, MAX_ROW_HEX};
 use wrist_display::glass::pages::{Clock, Date, Status};
 use wrist_display::glass::stress::Stress;
 use wrist_display::glass::text::Glass;
+use wrist_logic::cadence::{Cadence, Choice};
 
 use crate::uart::{Lines, Uart};
 
@@ -144,8 +145,54 @@ pub async fn lag_probe() -> ! {
     }
 }
 
+/// `page hr`: the live reading's cadence, as [`Choice::code`] gives it.
+static READING_CHOICE: AtomicU8 = AtomicU8::new(0);
+/// New numbers the face left for its next redraw, this boot.
+static READINGS_HELD: AtomicU32 = AtomicU32::new(0);
+
+pub fn reading_choice() -> Choice {
+    Choice::from_code(READING_CHOICE.load(Ordering::Relaxed))
+}
+
+#[cfg(feature = "ble")]
+pub fn reading_held() {
+    READINGS_HELD.fetch_add(1, Ordering::Relaxed);
+}
+
+/// `[glass] heart rate ...`: the reading's cadence on the page up, and what chose it.
+fn write_reading(uart: &mut Lines) {
+    let choice = reading_choice();
+    uart.write_str("[glass] heart rate ");
+    uart.write_str(match crate::reading_cadence() {
+        Cadence::EverySecond => "every second",
+        Cadence::WithTheMinute => "with the face's redraw",
+    });
+    uart.write_str(match choice {
+        Choice::Auto => " (auto)",
+        Choice::Cable => " (the cable's, forced)",
+        Choice::Battery => " (the battery's, forced)",
+    });
+    uart.write_str(", new numbers held for the face's redraw ");
+    uart.write_u32(READINGS_HELD.load(Ordering::Relaxed));
+    uart.write_line("");
+}
+
 pub fn command(args: &[u8], uart: Uart) {
     match core::str::from_utf8(args).unwrap_or("").trim() {
+        "hr" => write_reading(&mut uart.lines()),
+        hr if hr.starts_with("hr ") => match Choice::parse(hr[3..].trim()) {
+            Some(choice) => {
+                READING_CHOICE.store(choice.code(), Ordering::Relaxed);
+                crate::wake_display();
+                uart.write_str("[glass] heart rate: ");
+                uart.write_line(match choice {
+                    Choice::Auto => "follows the power source",
+                    Choice::Cable => "the cable's, every second, whatever the power source",
+                    Choice::Battery => "the battery's: a new number waits for the face's next redraw unless looked at",
+                });
+            }
+            None => uart.write_line("[glass] usage: page hr [auto|cable|battery]"),
+        },
         "lag" => arm_lag_command(uart, LAG_BOOT_S),
         lag if lag.starts_with("lag ") => match lag[4..].trim().parse::<u32>() {
             Ok(s) if (1..=LAG_MAX_S).contains(&s) => arm_lag_command(uart, s),
@@ -177,7 +224,7 @@ pub fn command(args: &[u8], uart: Uart) {
         b if b == "bus" || b.starts_with("bus ") => crate::panel_dma::command(&b[3..], uart),
         "stress" => write_stress(&mut uart.lines()),
         s if s.starts_with("stress ") => stress_command(s[7..].trim(), uart),
-        _ => uart.write_line("[glass] usage: page [lag [seconds] | vcom [auto|low|high] | light on|off | dump | bus ... | stress ...]"),
+        _ => uart.write_line("[glass] usage: page [hr [auto|cable|battery] | lag [seconds] | vcom [auto|low|high] | light on|off | dump | bus ... | stress ...]"),
     }
 }
 
@@ -370,6 +417,7 @@ pub async fn write_page(uart: Uart) {
     uart.write_str(", unchanged recompositions ");
     uart.write_u32(UNCHANGED.load(Ordering::Relaxed));
     uart.write_line("");
+    write_reading(uart);
     write_ms(uart, "[glass] frame: last ", LAST_FRAME_MS.load(Ordering::Relaxed));
     uart.write_str(" for ");
     uart.write_u32(LAST_FRAME_COLUMNS.load(Ordering::Relaxed));
