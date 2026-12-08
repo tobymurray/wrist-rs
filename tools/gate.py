@@ -13,6 +13,7 @@ The battery stretch, section B (steps 9 to 11), runs last, after sections C, D a
 import argparse
 from datetime import datetime, timedelta
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -995,6 +996,18 @@ def steps(spec):
     return chosen
 
 
+BLE_STEPS = {20, 21, 22}
+
+
+def missing_ble(chosen):
+    """Why the chosen steps cannot run here, or None: steps 20 to 22 need `bleak` in this
+    interpreter, which every tool the gate starts shares."""
+    if chosen & BLE_STEPS and importlib.util.find_spec('bleak') is None:
+        return (f'steps 20 to 22 need bleak, which {sys.executable} lacks: '
+                f'{sys.executable} -m pip install -r tools/requirements-ble.txt, or leave them out of --steps')
+    return None
+
+
 def run_order(chosen):
     """The steps after 1 to 3 in the order they run: section B, the battery stretch, is the
     gate's one long wait, so it goes last (GATE.md)."""
@@ -1010,8 +1023,10 @@ def main():
     ap.add_argument('--port')
     ap.add_argument('--out', type=Path)
     a = ap.parse_args()
-    g = Gate(a)
     chosen = steps(a.steps)
+    if why := missing_ble(chosen):
+        sys.exit(why)
+    g = Gate(a)
     g.prepare(chosen)
     if not g.round_trip:
         chosen -= set(range(13, 19))

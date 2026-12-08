@@ -144,7 +144,7 @@ From Linux, with the watch also on USB, pairing needs no button: the tool confir
 watch's number over the USB console.
 
 ```sh
-.venv/bin/pip install bleak
+.venv/bin/pip install -r tools/requirements-ble.txt
 .venv/bin/python tools/wrist-cmd.py "ble on"
 .venv/bin/python tools/wrist-ble.py --pair
 .venv/bin/python tools/wrist-ble.py "ble;boot"
