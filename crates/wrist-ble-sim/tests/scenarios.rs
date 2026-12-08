@@ -296,14 +296,13 @@ fn first_connect_3e() {
 }
 
 #[test]
-#[ignore = "needs the central role on the planner, and the chosen strap kept across resets"]
 fn reset_with_strap_chosen() {
     let mut s = Sim::new(21);
     s.fake.sensor_on(Sensor::strap(1));
     s.goals(with_strap(Power::Battery, HR));
     s.run_for(Millis::secs(30));
     s.fake.reset(ResetCause::Crash);
-    s.run_for(Millis(500));
+    s.run_for(Millis(100));
     assert!(matches!(strap_state(&s), PeerState::Reconnecting { .. } | PeerState::Finding { .. }), "{}", s.line());
     s.run_for(Millis::secs(30));
     assert!(live(&s), "{}", s.line());

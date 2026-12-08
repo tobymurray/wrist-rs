@@ -251,11 +251,11 @@ where
                     let taken = match r {
                         Ok(()) if self.restarted() => Err(Fault::Silent),
                         Ok(()) => {
-                            self.resynced(&s.snapshot.links);
                             // The chip reports its initiation as scanning (HARDWARE.md).
                             if s.snapshot.scanning && self.connecting() {
                                 (s.snapshot.scanning, s.snapshot.initiating) = (false, true);
                             }
+                            self.resynced(&s.snapshot.links, s.snapshot.initiating);
                             Ok(s.snapshot)
                         }
                         Err(f) => Err(f),

@@ -409,10 +409,10 @@ where
         self.peers.saw(event);
     }
 
-    /// A snapshot found only `links`: operations on the others end, their peers are let go, and
-    /// each link is held in the role it gives.
-    pub(crate) fn resynced(&mut self, links: &[Option<wrist_ble::LinkStatus>]) {
-        self.ops.resynced(links);
+    /// A snapshot found only `links`: operations on the others end, as does a connection unless
+    /// `initiating`, their peers are let go, and each link is held in the role it gives.
+    pub(crate) fn resynced(&mut self, links: &[Option<wrist_ble::LinkStatus>], initiating: bool) {
+        self.ops.resynced(links, initiating);
         self.peers.keep(links);
         self.translator.resynced(links);
     }

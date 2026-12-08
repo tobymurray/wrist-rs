@@ -252,10 +252,21 @@ fn a_snapshot_without_a_link_ends_what_waited_on_it_as_its_going_down_would() {
     let mut links = [None; MAX_LINKS];
     let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) };
     links[3] = Some(LinkStatus { link: link(2), role: LeConnRole::Peripheral, peer, encrypted: None });
-    ops.resynced(&links);
+    ops.resynced(&links, false);
     assert_eq!(ops.ended(), Some(failed(1, FailureKind::NotConnected)), "the hang-up is over, as a link going down ends it");
     assert_eq!(ops.ended(), None);
     assert_eq!(ops.due(), Some(9), "the ask on the link still there waits");
+}
+
+#[test]
+fn a_cancel_taken_ends_the_connection() {
+    let mut ops = Ops::default();
+    let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) };
+    let params = ConnParams { interval_min: Interval::from_u16(40), interval_max: Interval::from_u16(40), latency: 0, timeout: Timeout::from_u16(400), ce_len: Slots::from_u16(4) };
+    ops.answered(&Op::Connect(peer, params), 0, 9).unwrap();
+    ops.answered(&Op::CancelConnect, 0, 9).unwrap();
+    assert!(!ops.connecting());
+    assert_eq!((ops.ended(), ops.ended()), (Some(done(1)), None), "the cancel reports its end, the connection none");
 }
 
 fn up(ops: &mut Ops, l: ConnHandle, role: LeConnRole) {
