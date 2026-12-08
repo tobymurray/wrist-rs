@@ -2556,7 +2556,7 @@ fn shown(s: &CoreStatus) {
     if was != row {
         if was.without_numbers() != row.without_numbers() || crate::reading_cadence() == Cadence::EverySecond {
             crate::redraw(wrist_logic::pages::Page::Face);
-        } else {
+        } else if crate::page_up() == wrist_logic::pages::Page::Face {
             crate::glass::reading_held();
         }
     }

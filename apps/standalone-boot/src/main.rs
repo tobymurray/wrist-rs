@@ -767,6 +767,11 @@ pub fn reading_cadence() -> Cadence {
     glass::reading_choice().cadence(&now)
 }
 
+/// The page up.
+pub fn page_up() -> Page {
+    NAV.lock(|n| n.get().page())
+}
+
 /// A redraw, if `page` is up.
 pub fn redraw(page: Page) {
     if NAV.lock(|n| n.get().page()) == page {
