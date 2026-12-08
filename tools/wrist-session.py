@@ -6,6 +6,8 @@ watch (`== text` is written as a mark and not sent). Other tools drive the watch
 
     tools/wrist-session.py <log> <commands>
 """
+import fcntl
+import os
 import sys
 import threading
 import time
@@ -16,23 +18,51 @@ import wrist_port  # noqa: E402
 
 
 class Commands:
+    """The command file's new whole lines, the file held locked so that writers can tell a session reads it."""
+
     def __init__(self, path):
-        open(path, 'a').close()
         self.path = path
+        self.held = None
+        self.hold()
+        self.stat = os.stat(path)
         with open(path, 'rb') as f:
-            self.last = f.read()[-64:]
-            self.seen = f.tell()
+            data = f.read(self.stat.st_size)
+        self.kept = data[:data.rfind(b'\n') + 1]
+
+    def hold(self):
+        if self.held:
+            self.held.close()
+        self.held = open(self.path, 'a')
+        # A writer asking whether a session reads holds a shared lock for a moment.
+        for _ in range(50):
+            try:
+                fcntl.flock(self.held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.stat = None
+                return
+            except BlockingIOError:
+                time.sleep(0.01)
+        self.held.close()
+        raise SystemExit(f'wrist-session.py: another session reads {self.path}')
 
     def new(self):
+        try:
+            stat = os.stat(self.path)
+        except FileNotFoundError:
+            stat = None
+        if stat is None or stat.st_ino != os.fstat(self.held.fileno()).st_ino:
+            self.hold()
+            stat = os.stat(self.path)
+        if self.stat and (stat.st_size, stat.st_mtime_ns) == (self.stat.st_size, self.stat.st_mtime_ns):
+            return []
         with open(self.path, 'rb') as f:
-            f.seek(self.seen - len(self.last))
-            if f.read(len(self.last)) != self.last:
-                f.seek(0)
-                self.last = b''
-            data = f.read()
-            self.seen = f.tell()
-        self.last = (self.last + data)[-64:]
-        return [c.strip() for c in data.decode('utf-8', 'replace').splitlines()]
+            data = f.read(stat.st_size)
+        # A write can show its new time before its new size, so only a changed start means the file was written again.
+        if not data.startswith(self.kept):
+            self.kept = b''
+        self.stat = stat
+        whole = data[:data.rfind(b'\n') + 1]
+        fresh, self.kept = whole[len(self.kept):], whole
+        return [c.strip() for c in fresh.decode('utf-8', 'replace').splitlines()]
 
 
 class Console:
@@ -72,6 +102,7 @@ def main(log_path, cmd_path):
             out.write(f'{time.time() - t0:9.3f} {line}\n')
             out.flush()
 
+    commands = Commands(cmd_path)
     console = Console(log)
 
     def reader():
@@ -83,7 +114,6 @@ def main(log_path, cmd_path):
                 log(line.decode('utf-8', 'replace').rstrip())
 
     threading.Thread(target=reader, daemon=True).start()
-    commands = Commands(cmd_path)
     log('== session start')
     while True:
         for c in commands.new():

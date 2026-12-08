@@ -130,13 +130,20 @@ def on(adapter):
     return {"bluez": {"adapter": adapter}} if adapter else {}
 
 
-async def find(name, timeout=15, adapter=None):
-    print(f"-- looking for {name}", flush=True)
-    device = await BleakScanner.find_device_by_name(name, timeout=timeout, **on(adapter))
-    if device is None:
-        print("-- not found (`ble` over USB says whether it advertises; a stale link needs `ble disconnect`)",
-              flush=True)
-    return device
+# The answer when no scan found the watch, apart from a failed command, pairing or update.
+NOT_FOUND = 3
+
+
+async def find(name, timeout=15, adapter=None, scans=2):
+    """The watch, from up to `scans` scans of `timeout` s each: a host's scan can miss an advertiser."""
+    for scan in range(scans):
+        print(f"-- looking for {name}" if not scan else "-- not found; scanning again", flush=True)
+        device = await BleakScanner.find_device_by_name(name, timeout=timeout, **on(adapter))
+        if device is not None:
+            return device
+    print("-- not found (`ble` over USB says whether it advertises; a stale link needs `ble disconnect`)",
+          flush=True)
+    return None
 
 
 async def attach(client, con):
@@ -156,7 +163,7 @@ async def wait_kept(name, timeout, adapter=None):
     end = time.time() + timeout
     await asyncio.sleep(5)
     while time.time() < end:
-        device = await find(name, timeout=10, adapter=adapter)
+        device = await find(name, timeout=10, adapter=adapter, scans=1)
         if device is None:
             continue
         con = Console()
@@ -308,7 +315,7 @@ async def pair_by_hand(name, port, watch_answer="ask", ask=read_answer, adapter=
             return 1
         device = await find(name, adapter=adapter)
         if device is None:
-            return 1
+            return NOT_FOUND
         con = Console()
         since = len(usb.lines)
         async with BleakClient(device, timeout=20, **on(adapter)) as client:
@@ -354,6 +361,22 @@ async def pair_by_hand(name, port, watch_answer="ask", ask=read_answer, adapter=
         usb.close()
 
 
+def read_by_a_session(path):
+    """Whether a session holds the command file at `path` locked."""
+    import fcntl
+    try:
+        f = open(path, "rb")
+    except FileNotFoundError:
+        return False
+    with f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(f, fcntl.LOCK_UN)
+        return False
+
+
 async def pair(name, port, host_answer="match", watch_answer="match", commands=None, hold=0.0, adapter=None):
     """Pair through BlueZ with an agent of our own. The watch's half goes over USB or, with
     `commands`, into a logger's command file, where every step is also written as a `== host` mark."""
@@ -361,6 +384,15 @@ async def pair(name, port, host_answer="match", watch_answer="match", commands=N
     from dbus_fast.aio import MessageBus
     from dbus_fast.service import ServiceInterface, method
 
+    if commands:
+        # A session takes the lock on a file put in place of its own at its next poll.
+        for _ in range(5):
+            if read_by_a_session(commands):
+                break
+            await asyncio.sleep(0.1)
+        else:
+            print(f"-- no wrist-session.py reads {commands}: start one, or pair over --port", flush=True)
+            return 1
     usb = None if commands else wrist_port.open_console(port)
     loop = asyncio.get_running_loop()
     t0 = time.time()
@@ -452,7 +484,7 @@ async def pair(name, port, host_answer="match", watch_answer="match", commands=N
             return 1
     device = await find(name, adapter=adapter)
     if device is None:
-        return 1
+        return NOT_FOUND
     path = device.details["path"]
     bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
 
@@ -482,8 +514,12 @@ async def pair(name, port, host_answer="match", watch_answer="match", commands=N
             return False
     try:
         if (await props.call_get("org.bluez.Device1", "Paired")).value:
-            print("-- already paired; remove the watch from this host's devices first to pair again", flush=True)
-            return 0
+            if (host_answer, watch_answer) == ("match", "match"):
+                print("-- already paired; remove the watch from this host's devices first to pair again", flush=True)
+                return 0
+            mark(f"already paired, so no answer was given (host: {host_answer}, watch: {watch_answer}); "
+                 f"remove the watch from this host's devices first")
+            return 1
         mark(f"pairing with {device.address} (host: {host_answer}, watch: {watch_answer})")
         try:
             await asyncio.wait_for(dev.call_pair(), 90)
@@ -571,10 +607,10 @@ async def revert(client, con):
 async def run(name, commands="", update=None, listen=2.0, reset=True, keep_interval=False, chunk=VALUE_LEN, pace=0.0,
               go_back=False, adapter=None):
     """Commands, then an update or a revert if one is asked for; 0 once it is done (with
-    `reset`, once kept)."""
+    `reset`, once kept), NOT_FOUND if the watch was never found."""
     device = await find(name, adapter=adapter)
     if device is None:
-        return 1
+        return NOT_FOUND
     con = Console()
     async with BleakClient(device, timeout=20, **on(adapter)) as client:
         if not await attach(client, con):

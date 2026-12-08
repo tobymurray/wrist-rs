@@ -65,7 +65,7 @@ class FastAnswers(unittest.TestCase):
             async def __aexit__(self, *_exc):
                 return False
 
-        async def find(_name, timeout, adapter=None):
+        async def find(_name, timeout, adapter=None, scans=2):
             return object()
 
         real_sleep = asyncio.sleep
@@ -78,6 +78,50 @@ class FastAnswers(unittest.TestCase):
                 mock.patch.object(wrist_ble, 'find', find), \
                 mock.patch.object(wrist_ble.asyncio, 'sleep', no_wait):
             self.assertTrue(asyncio.run(asyncio.wait_for(wrist_ble.wait_kept('watch', 2), 5)))
+
+
+class Find(unittest.TestCase):
+    def scan(self, found):
+        import io
+        scans = []
+
+        async def find_device_by_name(name, timeout, **kw):
+            scans.append(timeout)
+            return found.pop(0)
+        with unittest.mock.patch.object(wrist_ble.BleakScanner, 'find_device_by_name', find_device_by_name), \
+                unittest.mock.patch('sys.stdout', io.StringIO()) as out:
+            device = asyncio.run(wrist_ble.find('UNA'))
+        return device, scans, out.getvalue()
+
+    def test_a_first_scan_that_misses_is_tried_once_more(self):
+        device, scans, out = self.scan([None, 'watch'])
+        self.assertEqual((device, scans), ('watch', [15, 15]))
+        self.assertIn('scanning again', out)
+
+    def test_two_misses_are_not_found(self):
+        device, scans, out = self.scan([None, None])
+        self.assertEqual((device, scans), (None, [15, 15]))
+        self.assertIn('-- not found (', out)
+
+    def test_a_run_that_never_finds_the_watch_says_so_apart_from_a_failed_update(self):
+        async def find(_name, adapter=None):
+            return None
+        with unittest.mock.patch.object(wrist_ble, 'find', find):
+            self.assertEqual(asyncio.run(wrist_ble.run('UNA', update='app.bin')), wrist_ble.NOT_FOUND)
+        self.assertNotEqual(wrist_ble.NOT_FOUND, 1)
+
+    def test_a_pairing_that_never_finds_the_watch_says_so_too(self):
+        import io
+
+        async def find(_name, timeout=15, adapter=None):
+            return None
+        dbus, _ = fake_dbus(False)
+        for pair in (lambda: wrist_ble.pair('UNA', None), lambda: wrist_ble.pair_by_hand('UNA', None, timeout=5)):
+            port = Port({'ble': ['[ble] advertising as UNA, timing cable']})
+            with dbus, unittest.mock.patch.object(wrist_ble, 'find', find), \
+                    unittest.mock.patch.object(wrist_ble.wrist_port, 'open_console', lambda _port: port), \
+                    unittest.mock.patch('sys.stdout', io.StringIO()):
+                self.assertEqual(asyncio.run(asyncio.wait_for(pair(), 10)), wrist_ble.NOT_FOUND)
 
 
 class PairingAnswers(unittest.TestCase):
@@ -288,19 +332,139 @@ class ByHand(unittest.TestCase):
         self.assertIn('not advertising: [ble] off', out)
 
 
-@unittest.skipUnless(importlib.util.find_spec('dbus_fast'), '--pair on BlueZ needs dbus-fast (Linux)')
-class PairOnAdapter(unittest.TestCase):
-    def test_pairing_looks_for_the_watch_on_the_adapter_named(self):
-        from unittest import mock
+def fake_dbus(paired):
+    """dbus_fast as `pair` uses it, BlueZ holding a watch `paired` or not; the calls made, in order."""
+    import sys
+    import types
+    calls = []
+
+    class Interface:
+        def __getattr__(self, name):
+            async def call(*args):
+                calls.append(name)
+                return types.SimpleNamespace(value=paired)
+            return call
+
+    class Bus:
+        def __init__(self, **_kw):
+            pass
+
+        async def connect(self):
+            return self
+
+        def add_message_handler(self, _handler):
+            pass
+
+        async def call(self, _message):
+            pass
+
+        def export(self, _path, _agent):
+            pass
+
+        async def introspect(self, *_args):
+            pass
+
+        def get_proxy_object(self, *_args):
+            return types.SimpleNamespace(get_interface=lambda _name: Interface())
+
+        def disconnect(self):
+            pass
+
+    class ServiceInterface:
+        def __init__(self, _name):
+            pass
+    modules = {
+        'dbus_fast': types.SimpleNamespace(BusType=types.SimpleNamespace(SYSTEM=0), DBusError=type('DBusError', (Exception,), {}),
+                                           Message=lambda **kw: kw, Variant=lambda *a: a),
+        'dbus_fast.aio': types.SimpleNamespace(MessageBus=Bus),
+        'dbus_fast.service': types.SimpleNamespace(ServiceInterface=ServiceInterface, method=lambda: (lambda f: f)),
+    }
+    return unittest.mock.patch.dict(sys.modules, modules), calls
+
+
+def session_spec():
+    spec = importlib.util.spec_from_file_location('wrist_session', Path(__file__).with_name('wrist-session.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class PairOnBlueZ(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.TemporaryDirectory()
+        self.commands = Path(self.dir.name) / 'cmds'
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def pair(self, paired, host, watch, commands=None, port=None):
         import io
-        asked = []
+        import types
+        found = []
 
         async def find(_name, timeout=15, adapter=None):
-            asked.append(adapter)
-            return None
-        with mock.patch.object(wrist_ble, 'find', find), mock.patch('sys.stdout', io.StringIO()):
-            code = asyncio.run(wrist_ble.pair('UNA', None, 'yes', 'none', commands='/dev/null', adapter='hci1'))
-        self.assertEqual((code, asked), (1, ['hci1']))
+            found.append(adapter)
+            return types.SimpleNamespace(details={'path': '/org/bluez/hci0/dev_X'}, address='C2:3D:4E:5F:60:71')
+        dbus, calls = fake_dbus(paired)
+        with dbus, unittest.mock.patch.object(wrist_ble, 'find', find), \
+                unittest.mock.patch.object(wrist_ble.wrist_port, 'open_console', lambda _port: port), \
+                unittest.mock.patch('sys.stdout', io.StringIO()) as out:
+            code = asyncio.run(wrist_ble.pair('UNA', None, host, watch, commands=commands, adapter='hci1'))
+        return code, found, calls, out.getvalue()
+
+    def test_answers_meant_to_be_given_are_not_passed_by_an_existing_bond(self):
+        reader = session_spec().Commands(self.commands)
+        try:
+            code, _, calls, _ = self.pair(True, 'no', 'yes', commands=str(self.commands))
+        finally:
+            reader.held.close()
+        self.assertEqual(code, 1)
+        self.assertNotIn('call_pair', calls)
+        self.assertRegex(self.commands.read_text(), r'^== host already paired, so no answer was given \(host: no, watch: yes\)')
+
+    def test_matching_answers_find_an_existing_bond_enough(self):
+        port = Port({'ble': ['[ble] advertising as UNA, timing cable']})
+        code, _, calls, out = self.pair(True, 'match', 'match', port=port)
+        self.assertEqual(code, 0)
+        self.assertNotIn('call_pair', calls)
+        self.assertIn('already paired', out)
+
+    def test_a_command_file_no_session_reads_is_refused_before_the_scan(self):
+        self.commands.write_text('')
+        code, found, _, out = self.pair(False, 'yes', 'none', commands=str(self.commands))
+        self.assertEqual((code, found), (1, []))
+        self.assertIn('no wrist-session.py reads', out)
+        self.assertEqual(self.commands.read_text(), '')
+
+    def test_pairing_looks_for_the_watch_on_the_adapter_named(self):
+        reader = session_spec().Commands(self.commands)
+        try:
+            code, found, calls, _ = self.pair(False, 'yes', 'none', commands=str(self.commands))
+        finally:
+            reader.held.close()
+        self.assertEqual((code, found), (0, ['hci1']))
+        self.assertIn('call_pair', calls)
+
+    def test_a_session_reading_a_file_put_in_its_place_is_waited_for(self):
+        import threading
+        reader = session_spec().Commands(self.commands)
+        saved = Path(self.dir.name) / 'saved'
+        saved.write_text('')
+        saved.replace(self.commands)
+        threading.Timer(0.15, reader.new).start()
+        try:
+            code, found, _, _ = self.pair(False, 'yes', 'none', commands=str(self.commands))
+        finally:
+            reader.held.close()
+        self.assertEqual((code, found), (0, ['hci1']))
+
+    def test_a_session_that_ended_reads_no_more(self):
+        reader = session_spec().Commands(self.commands)
+        self.assertTrue(wrist_ble.read_by_a_session(self.commands))
+        reader.held.close()
+        self.assertFalse(wrist_ble.read_by_a_session(self.commands))
+        self.assertFalse(wrist_ble.read_by_a_session(Path(self.dir.name) / 'none'))
 
 
 class Revert(unittest.TestCase):
