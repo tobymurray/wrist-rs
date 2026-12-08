@@ -165,7 +165,7 @@ fn write_reading(uart: &mut Lines) {
     uart.write_str("[glass] heart rate ");
     uart.write_str(match crate::reading_cadence() {
         Cadence::EverySecond => "every second",
-        Cadence::WithTheMinute => "with the minute",
+        Cadence::WithTheMinute => "with the face's redraw",
     });
     uart.write_str(match choice {
         Choice::Auto => " (auto)",
@@ -188,7 +188,7 @@ pub fn command(args: &[u8], uart: Uart) {
                 uart.write_line(match choice {
                     Choice::Auto => "follows the power source",
                     Choice::Cable => "the cable's, every second, whatever the power source",
-                    Choice::Battery => "the battery's, with the minute unless looked at, whatever the power source",
+                    Choice::Battery => "the battery's: a new number waits for the face's next redraw unless looked at",
                 });
             }
             None => uart.write_line("[glass] usage: page hr [auto|cable|battery]"),

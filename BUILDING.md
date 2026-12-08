@@ -165,7 +165,8 @@ address, signal, name and services. `hr <address>`, as the scan prints it, keeps
 strap connected until `hr off` or a reset; `hr` alone shows its status and rate, and `hr retry`
 looks for it again once it has stopped. `page hr cable|battery|auto` forces the cable's
 (every second) or the battery's way of redrawing a new rate on the face whatever the power
-source, and `page hr` shows the cadence in force.
+source, though on a cable the face still redraws with the charge every 10 s. `page hr` shows
+the cadence in force.
 
 [`tools/ble-suite.py`](tools/ble-suite.py) runs the Bluetooth regression scenarios
 unattended against a bonded watch on USB, judges each from the console, and writes its log
