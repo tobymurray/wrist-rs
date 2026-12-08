@@ -806,6 +806,8 @@ impl<'a> Core<'a> {
             }
             Err(f) => {
                 self.counters.failed += 1;
+                // A stop that fails once taken may have left advertising running.
+                self.advertising_unknown |= p.op == Op::Advertise(None);
                 if f.kind == FailureKind::Timeout {
                     self.counters.timed_out += 1;
                 }
@@ -856,6 +858,11 @@ impl<'a> Core<'a> {
                 if op == Op::Scan(None) && f.kind == FailureKind::ModeExclusion {
                     self.scan.stop_owed = false;
                     self.state.radio.scanning = None;
+                    return;
+                }
+                // A hang-up refused for want of the link finds it already gone.
+                if let (Op::Disconnect(link, _), FailureKind::NotConnected) = (op, f.kind) {
+                    self.central_lost(now, link);
                     return;
                 }
                 self.snapshot |= op == Op::Scan(None);
@@ -1015,11 +1022,7 @@ impl<'a> Core<'a> {
         let lost: [Option<ConnHandle>; crate::MAX_LINKS] = self.state.centrals.links.map(|c| c.map(|c| c.link).filter(|&l| gone(l)));
         for link in lost.into_iter().flatten() {
             mismatch = true;
-            self.went(link);
-            self.central_down(link);
-            if let Some(i) = self.peer_of(link) {
-                self.peer_step(now, i, peripheral::Event::LinkDown(link, Status::HARDWARE_FAILURE));
-            }
+            self.central_lost(now, link);
         }
         if !s.initiating && self.state.radio.initiating.is_some() {
             mismatch = true;
@@ -1028,6 +1031,16 @@ impl<'a> Core<'a> {
             self.state.centrals.initiating = None;
         }
         self.counters.audit_mismatches += u32::from(mismatch);
+    }
+
+    /// A central link the chip no longer has, its end unheard.
+    fn central_lost(&mut self, now: Instant, link: ConnHandle) {
+        self.went(link);
+        self.end_pending(|op| op.link() == Some(link));
+        self.central_down(link);
+        if let Some(i) = self.peer_of(link) {
+            self.peer_step(now, i, peripheral::Event::LinkDown(link, Status::HARDWARE_FAILURE));
+        }
     }
 
     /// An operation the driver let pass its deadline is ended here.
@@ -1310,6 +1323,8 @@ impl<'a> Core<'a> {
                     }
                 }
             }
+            // A stop taken has stopped advertising, its outcome heard or not.
+            Op::Advertise(None) => self.set_advertising(now, None),
             Op::Discover(l, _) | Op::Subscribe(l, ..) | Op::Read(l, _) | Op::Write(l, ..) => {
                 if let Some(i) = self.peer_of(l) {
                     self.gatt[i].busy = true;

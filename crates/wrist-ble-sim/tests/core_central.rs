@@ -393,6 +393,35 @@ fn a_link_no_peripheral_wants_is_closed() {
     assert!(b.ops.iter().any(|&(_, op)| op == Op::Disconnect(ConnHandle::new(0x0805), wrist_ble::DisconnectReason::RemoteUserTerminatedConn)), "{:?}", b.ops);
 }
 
+/// A link whose end was lost, with no snapshot to say so: the chip's refusal of the hang-up for
+/// want of the link ends it.
+#[test]
+fn a_hang_up_refused_for_want_of_the_link_ends_it() {
+    let mut b = Bench::live(Power::Battery);
+    b.end(|op| matches!(op, Op::UpdateParams(..)), Ok(Outcome::Done));
+    b.feed(Input::Radio(RadioEvent::EventsLost));
+    b.refuse = Some(failure(FailureKind::NotConnected));
+    b.feed(Input::Goals(Goals { peripherals: [None; 3], ..*b.core.goals() }));
+    assert_eq!(b.count(|op| *op == Op::Disconnect(link(), wrist_ble::DisconnectReason::RemoteUserTerminatedConn)), 1, "{:?}", b.ops);
+    assert!(b.core.state.peers[0].is_none(), "{:?}", b.core.state.peers[0]);
+    assert!(b.core.state.centrals.link(link()).is_none());
+    assert_eq!(b.core.state.radio.centrals(), 0);
+    b.run_to(b.now.0 + 60_000);
+    assert_eq!(b.count(|op| matches!(op, Op::Disconnect(..))), 1, "{:?}", b.ops);
+}
+
+/// The hang-up refused for want of the link ends what was asked on it.
+#[test]
+fn a_hang_up_refused_for_want_of_the_link_ends_its_procedure() {
+    let mut b = Bench::linked(Power::Battery, &HEART_RATE);
+    assert!(b.core.passed().any(|p| matches!(p.op, Op::Discover(l, _) if l == link())), "{:?}", b.ops);
+    b.feed(Input::Radio(RadioEvent::EventsLost));
+    b.refuse = Some(failure(FailureKind::NotConnected));
+    b.feed(Input::Goals(Goals { peripherals: [None; 3], ..*b.core.goals() }));
+    assert_eq!(b.count(|op| matches!(op, Op::Disconnect(..))), 1, "{:?}", b.ops);
+    assert!(b.core.passed().all(|p| p.op.link() != Some(link())), "{:?}", b.core.passed().collect::<Vec<_>>());
+}
+
 #[test]
 fn an_initiation_the_chip_refuses_is_a_divergence() {
     let mut b = Bench::new(Power::Battery, &HEART_RATE);
