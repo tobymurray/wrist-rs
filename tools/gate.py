@@ -1002,7 +1002,7 @@ BLE_STEPS = {20, 21, 22}
 def missing_ble(chosen):
     """Why this interpreter cannot run the chosen steps, or None."""
     if (ble := sorted(chosen & BLE_STEPS)) and importlib.util.find_spec('bleak') is None:
-        return (f'steps {", ".join(map(str, ble))} need bleak, which {sys.executable} lacks: '
+        return (f'{"steps" if len(ble) > 1 else "step"} {", ".join(map(str, ble))} {"need" if len(ble) > 1 else "needs"} bleak, which {sys.executable} lacks: '
                 f'{sys.executable} -m pip install -r tools/requirements-ble.txt, or leave them out of --steps')
     return None
 
