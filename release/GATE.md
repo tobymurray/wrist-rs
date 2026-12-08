@@ -114,7 +114,10 @@ are byte for byte the ones it ran, and the recipe holds the image to the install
     Copy the `.ota` to `UNA BOOT`, eject it, unplug and choose Continue. Stock starts and
     reports it. A run that starts at step 14 skips step 16's zone check.
 14. The dry run: INSTALL.md steps 1 to 4, with every check there passing. The launcher
-    lists **Wrist-rs**, and the screen shows `INSTALL-CRC.txt`'s digits.
+    lists **Wrist-rs**, and the screen shows `INSTALL-CRC.txt`'s digits. `install.log` has
+    `past stock : bank 2 pages 24-45 and 47, 0 of 23 not blank`, read before anything wrote
+    flash, and `-- erase self-test on scratch page 46 (0x0825C000) --` with every step ok.
+    A screen reading `Stock N` instead is the stock version check refusing.
 15. The confirm's refusals, each from a passing dry run: a click of Select; Select held for
     about two seconds and let go; Select held with Back pressed during the countdown; and
     Select pressed during `Checking` and held until the ready screen appears (the launcher

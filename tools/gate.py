@@ -107,6 +107,8 @@ def check_install_log(text, crc, size, pages=None):
         (bool(plan) and int(plan[1]) == first and int(plan[1]) + int(plan[2]) - 1 <= last,
          f'a plan within bank 1 pages {first} to {last}'),
         (bool(found(r'^staging\s*: bank 2 pages 128-195')), 'staging in bank 2 pages 128 to 195'),
+        (bool(found(r'^past stock : bank 2 pages 24-45 and 47, 0 of 23 not blank')),
+         'bank 2 pages 24 to 47 blank but the self-test\'s'),
         (bool(found(rf'^unlock test: {unlock_passed()}\b')), 'unlock and re-unlock'),
         (not found(r'refus|MISMATCH|FOREIGN DATA'), 'no refusal'),
         (bool(found(r'^dry run passed')), 'dry run passed'),

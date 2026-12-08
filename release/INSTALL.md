@@ -69,7 +69,10 @@ tobymurray/wrist-rs` shows which workflow and commit built it.
    <img src="images/installer-no-image.png" width="160" alt="A refusal: No image, the wrist-rs image.bin is missing, empty or unreadable">
 4. Plug in and copy `Apps/ImageInstaller/install.log` to your computer. Check it against
    `manifest.json`: the CRC and size, a plan within bank 1 pages 48 to 115, staging in
-   bank 2 pages 128 to 195, a successful unlock test and flash test, and `dry run passed`.
+   bank 2 pages 128 to 195, `past stock` with `0 of 23 not blank`, a successful unlock
+   test and flash test, and `dry run passed`. `Stock N` on the watch, or `past stock` with
+   more than 0, means the stock firmware is larger than this installer allows: it is not the
+   version the release notes name, and nothing was attempted.
    If the log is missing, anything mismatches, or it refused: stop, remove the installer's
    files from the watch, and keep the logs.
 5. Only once the dry run is right: eject, unplug, and open **Wrist-rs** again. It

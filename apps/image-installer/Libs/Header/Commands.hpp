@@ -34,6 +34,9 @@ enum class State : uint8_t
     Ready = 6,
     /// Confirmed: staging, then the commit, which restarts the watch.
     Installing = 7,
+    /// The stock kernel reaches bank 2 pages past those the installer allows it; `code` is how
+    /// many are not blank. Nothing was attempted.
+    StockTooLarge = 8,
 };
 
 /// Plain data, so the GUI can keep the last one: a message is pool-allocated and not copyable.

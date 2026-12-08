@@ -20,7 +20,8 @@ SDK's CustomGUI entry point, behind the C++ shell in [`GUI/`](GUI), which carrie
 messages to it and sends the confirm it asks for.
 
 1. **Opening Wrist-rs from the launcher** starts the service, then the GUI. Once the GUI is
-   up, the service runs the dry run: the isolation gate, reading `image.bin` and its
+   up, the service runs the dry run: the isolation gate, a check that the stock kernel ends
+   where the installer allows for it, reading `image.bin` and its
    CRC-32, the plan, the flash unlock self-test and an erase-and-program self-test on a
    scratch page in bank 2. It writes `install.log` and reports to the screen.
 2. **The screen shows the verdict.** A passing dry run shows the image's CRC-32, to be
@@ -54,6 +55,7 @@ the person installing to be there, and to have seen the CRC.
 <img src="../../release/images/installer-installing.png" width="160" alt="Installing: replacing the stock firmware with wrist-rs, do not interrupt power">
 <img src="../../release/images/installer-no-image.png" width="160" alt="No image: the wrist-rs image.bin is missing, empty or unreadable; Back to exit">
 <img src="../../release/images/installer-refused.png" width="160" alt="Refused -3: stock is unchanged, keep install.log and stage.log; Back to exit">
+<img src="../../release/images/installer-stock.png" width="160" alt="Stock 2: this stock firmware is too large for the installer, nothing was attempted; Back to exit">
 </p>
 
 | Screen | Meaning |
@@ -62,6 +64,7 @@ the person installing to be there, and to have seen the CRC.
 | `XXXXXXXX`, "wrist-rs image CRC-32", "Dry run passed" | Ready: the image with that CRC-32 passed every check. Holding R1 installs it. |
 | "Hold to install", `wrist-rs`, 3, 2, 1 | R1 is held; letting go cancels. |
 | `Refused`, "isolates apps" | The firmware isolates apps; nothing was attempted. |
+| `Stock N` | The stock kernel reaches N of bank 2 pages 24 to 47 (but 46), which it must leave blank: it is larger than the installer allows. Nothing was attempted. |
 | `No image` | `image.bin` is missing, empty or unreadable. |
 | `Unlock N` | The flash unlock self-test failed. |
 | `Flash NN` | The erase-and-program self-test on the scratch page failed (its result bits). |
@@ -79,6 +82,13 @@ code the watch runs, with a made-up CRC:
   unless the service runs privileged with the MPU off and TrustZone off, reading
   `CONTROL`, then `MPU_CTRL`, then `FLASH_OPTR`, an order in which no read can fault. It
   runs before the dry run and again before staging.
+- Before anything writes flash, the dry run reads bank 2 pages 24 to 47, but for the
+  self-test's 46, and refuses unless all are blank
+  ([`plan::past_stock_pages`](../../crates/wrist-flash/src/plan.rs)). The stock kernel is
+  one image from page 48 of bank 1, so this shows it ends within the 24 bank 2 pages the
+  installer allows it, well short of the self-test's page; it stands in for a version
+  check, since the kernel does not tell an app its version. It runs after the isolation
+  gate, which shows the read cannot fault.
 - The image is staged in bank 2 and checked against the confirmed CRC while the kernel's
   filesystem, which the commit erases, still exists.
 - The commit copies flash to flash from code already in RAM, with interrupts masked; the

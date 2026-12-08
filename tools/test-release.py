@@ -590,6 +590,7 @@ pages      : 21
 padded len : 164800
 quadwords  : 10300
 staging    : bank 2 pages 128-195, 0 of 68 not blank now
+past stock : bank 2 pages 24-45 and 47, 0 of 23 not blank
 unlock test: 3 (unlock OK, re-unlock OK)
 flash test : 0000003F (passed)
 dry run passed; installs only on the confirm on screen
@@ -640,6 +641,12 @@ class GateScript(unittest.TestCase):
                                                      'refused: firmware isolates apps (2)')),
                          ['no refusal', 'dry run passed'])
         self.assertEqual(self.failed(DRY_RUN.replace('unlock test: 3', 'unlock test: 1')), ['unlock and re-unlock'])
+        too_large = ('una-rs image-installer\npast stock : bank 2 pages 24-45 and 47, 2 of 23 not blank\n'
+                     'refused: the stock firmware is larger than the installer allows, nothing attempted\n')
+        self.assertIn("bank 2 pages 24 to 47 blank but the self-test's", self.failed(too_large))
+        self.assertIn('no refusal', self.failed(too_large))
+        self.assertEqual(self.failed(DRY_RUN.replace('0 of 23 not blank', '1 of 23 not blank')),
+                         ["bank 2 pages 24 to 47 blank but the self-test's"])
         self.assertFalse(all(ok for ok, _ in gate.witness_checks(DRY_RUN, '00000000')))
 
     def test_version_names_the_build_and_the_app_bin(self):

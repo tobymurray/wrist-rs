@@ -27,7 +27,7 @@ while the region is written.
 | Region | Pages | Address | Holds | Opposite in bank 1 |
 |---|---|---|---|---|
 | stock spill | 0–23 | `0x08200000` | the stock kernel's last pages, under stock: to page 18 in 1.6.2, page 20 in 1.7.0 ([HARDWARE.md](../../HARDWARE.md)) | the vendor bootloader, then the library |
-| unerased | 24–45, 47 | `0x08230000` | nothing; never erased by wrist-rs | the library |
+| unerased | 24–45, 47 | `0x08230000` | nothing; never erased by wrist-rs. The installer's dry run refuses unless these are blank, so the stock kernel ends within the spill | the library |
 | self-test | 46 | `0x0825C000` | the installer's erase self-test, under stock only | a page the library leaves blank, which wrist-rs does not use |
 | reserve | 48–115 | `0x08260000` | unused | the loader and active |
 | settings | 116–127 | `0x082E8000` | settings, written only once the running image has kept itself and no update is received or waiting to swap | the start of dfu, then holding nothing needed |
