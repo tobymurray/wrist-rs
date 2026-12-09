@@ -13,7 +13,7 @@ use wrist_bluenrg2::{Scheduler, CAPABILITIES};
 
 fn booted() -> Core<'static> {
     let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
-    let goals = Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true }, power: Power::Cable, ..Goals::OFF };
+    let goals = Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true, link: Power::Cable }, power: Power::Cable, ..Goals::OFF };
     core.step(t(0), Input::Goals(goals));
     let start = core.state.chip.starting().expect("a start");
     core.step(t(0), Input::Started(start, Ok(INFO)));

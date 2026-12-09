@@ -64,7 +64,7 @@ fn link() -> ConnHandle {
 }
 
 fn goals() -> Goals {
-    Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true }, power: Power::Cable, ..Goals::OFF }
+    Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true, link: Power::Cable }, power: Power::Cable, ..Goals::OFF }
 }
 
 fn command_status(status: u8, opcode: u16) -> Vec<u8> {
@@ -362,7 +362,7 @@ fn the_radio_shown_is_the_cores_record() {
     carry_out(&mut s, 100, Ok(OpId(1)));
     assert_eq!(Radio::of(s.state()), Radio::Advertising);
     // A scan's pause: the core's own stop.
-    s.set_goals(Instant(200), Goals { phone: PhoneGoal { discoverable: false, pairing_open: true }, ..goals() });
+    s.set_goals(Instant(200), Goals { phone: PhoneGoal { discoverable: false, pairing_open: true, ..goals().phone }, ..goals() });
     assert_eq!(carry_out(&mut s, 200, Ok(OpId(2))), Op::Advertise(None));
     assert_eq!(Radio::of(s.state()), Radio::Idle);
     s.set_goals(Instant(300), goals());

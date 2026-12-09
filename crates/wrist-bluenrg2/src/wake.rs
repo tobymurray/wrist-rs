@@ -84,13 +84,12 @@ pub mod ble {
 
     /// On a cable, as responsive as the link allows. On battery, current first: advertising
     /// about once a second (1022.5 ms, an interval phones scan well) and an idle link that
-    /// wakes the radio about once a second, until a transfer asks for speed while it lasts.
+    /// wakes the radio about once a second.
     #[must_use]
-    pub const fn timing(power: Power, transfer: bool) -> Timing {
-        const FAST: Timing = Timing { advertise: 160, interval_min: 12, interval_max: 24, latency: 0, timeout: 500 };
-        match (power, transfer) {
-            (Power::Cable, _) | (Power::Battery, true) => FAST,
-            (Power::Battery, false) => Timing { advertise: 1636, interval_min: 80, interval_max: 160, latency: 4, timeout: 600 },
+    pub const fn timing(power: Power) -> Timing {
+        match power {
+            Power::Cable => Timing { advertise: 160, interval_min: 12, interval_max: 24, latency: 0, timeout: 500 },
+            Power::Battery => Timing { advertise: 1636, interval_min: 80, interval_max: 160, latency: 4, timeout: 600 },
         }
     }
 
@@ -425,7 +424,7 @@ pub mod ble {
     pub const fn scan(advertising: Option<u16>) -> Scan {
         let interval = match advertising {
             Some(i) => i,
-            None => timing(Power::Battery, false).advertise,
+            None => timing(Power::Battery).advertise,
         };
         Scan { interval, window: interval - interval / 10 }
     }

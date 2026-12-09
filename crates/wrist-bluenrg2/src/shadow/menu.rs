@@ -8,8 +8,8 @@ use wrist_ble::policy::goals::Power;
 use wrist_ble::policy::plan::{Choice, Menu, When};
 use crate::wake::ble::{self as wake, timing, Timing};
 
-const CABLE: Timing = timing(wake::Power::Cable, false);
-const BATTERY: Timing = timing(wake::Power::Battery, false);
+const CABLE: Timing = timing(wake::Power::Cable);
+const BATTERY: Timing = timing(wake::Power::Battery);
 
 const fn adv(ms_x8: u16) -> AdvParams {
     AdvParams { interval_min: Duration::from_u16(ms_x8), interval_max: Duration::from_u16(ms_x8), connectable: true }

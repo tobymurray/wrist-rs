@@ -118,8 +118,8 @@ fn goals_are_read_back_as_they_were_written() {
     let strap = Want { profile: &HEART_RATE, peer, priority: 0 };
     let goals = [
         Goals::OFF,
-        Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true }, power: Power::Battery, ..Goals::OFF },
-        Goals { radio_on: true, transfer: true, workout: true, scan: Some(scan), ..Goals::OFF },
+        Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true, link: Power::Cable }, power: Power::Battery, ..Goals::OFF },
+        Goals { radio_on: true, power: Power::Cable, workout: true, scan: Some(scan), ..Goals::OFF },
         Goals { radio_on: true, peripherals: [None, Some(strap), None], ..Goals::OFF },
         Goals { scan: Some(scan), peripherals: [Some(strap), Some(Want { priority: 2, ..strap }), Some(strap)], ..Goals::OFF },
     ];
@@ -145,7 +145,7 @@ fn goals_are_read_back_as_they_were_written() {
 /// the same operations: a dump, which holds no console lines, drives the core as a capture does.
 #[test]
 fn the_recorders_goal_records_drive_the_core_as_the_commands_did() {
-    let boot = Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true }, power: Power::Cable, ..Goals::OFF };
+    let boot = Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true, link: Power::Cable }, power: Power::Cable, ..Goals::OFF };
     let mut checked = 0;
     for (name, text) in fixtures() {
         let mut last_ms = 0;

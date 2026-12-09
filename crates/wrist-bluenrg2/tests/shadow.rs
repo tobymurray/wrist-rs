@@ -65,7 +65,7 @@ fn disconnected(handle: u16) -> Vec<u8> {
 }
 
 fn goals() -> Goals {
-    Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true }, power: Power::Cable, ..Goals::OFF }
+    Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true, link: Power::Cable }, power: Power::Cable, ..Goals::OFF }
 }
 
 /// Up and advertising at 100 ms, the driver's advertising beside the core's.
@@ -169,7 +169,7 @@ fn the_consoles_ask_ends_where_the_drivers_timing_changes_or_the_radio_goes_off(
     let ask = Some(interval_now_ask(6, 6));
     s.interval_now(Instant(250), 6, 6);
     s.timing(Instant(300), Power::Cable, true);
-    assert_eq!((s.phone_want(), s.goals().transfer), (ask, true), "a transfer on the cable");
+    assert_eq!((s.phone_want(), s.goals().phone.link), (ask, Power::Cable), "a transfer on the cable");
     s.timing(Instant(350), Power::Battery, true);
     assert_eq!((s.phone_want(), s.goals().power), (ask, Power::Battery), "the battery during a transfer");
     s.timing(Instant(400), Power::Battery, false);
@@ -193,8 +193,9 @@ fn a_timing_that_changes_nothing_tells_the_core_nothing() {
     let mut s = up();
     let steps = s.observer.steps;
     s.timing(Instant(200), Power::Cable, false);
-    assert_eq!(s.observer.steps, steps);
     s.timing(Instant(300), Power::Cable, true);
+    assert_eq!(s.observer.steps, steps, "a transfer on the cable");
+    s.timing(Instant(400), Power::Battery, true);
     assert!(s.observer.steps > steps);
 }
 

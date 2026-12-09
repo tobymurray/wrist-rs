@@ -135,7 +135,7 @@ impl Report {
 /// The goals the watch boots with: the radio on, the phone welcome, and `ble profile auto` on
 /// the console's cable, which is cable timing.
 fn boot_goals() -> Goals {
-    Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true }, power: Power::Cable, ..Goals::OFF }
+    Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true, link: Power::Cable }, power: Power::Cable, ..Goals::OFF }
 }
 
 /// The replay's timeline and tally, kept as the shadow goes.

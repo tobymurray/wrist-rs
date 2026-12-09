@@ -7,7 +7,7 @@ use crate::{
 };
 
 use crate::policy::chip::{self, Chip, StartId};
-use crate::policy::goals::{Goals, Power, MAX_PERIPHERALS};
+use crate::policy::goals::{Goals, MAX_PERIPHERALS};
 use crate::policy::invariants::{self, Invariant, REACHABLE_GAP};
 use crate::policy::peripheral::{self, Ctx, Peripheral, Stage, StopReason, Then};
 use crate::policy::phone::{self, Phone, Security, ASK_TO_PAIR_AFTER};
@@ -499,7 +499,7 @@ impl<'a> Core<'a> {
         if self.menu_want(&was) != self.menu_want(&g) {
             self.console = None;
         }
-        if was.power != g.power || was.transfer != g.transfer || was.phone != g.phone || was.radio_on != g.radio_on {
+        if was.power != g.power || was.phone != g.phone || was.radio_on != g.radio_on {
             self.settled_since = now;
         }
         if was.scan != g.scan {
@@ -1550,10 +1550,9 @@ impl<'a> Core<'a> {
         }
     }
 
-    /// The menu's ask of the phone for `goals`, a transfer's the cable's.
+    /// The menu's ask of the phone for `goals`.
     fn menu_want(&self, goals: &Goals) -> Option<ConnParams> {
-        let power = if goals.transfer { Power::Cable } else { goals.power };
-        Some(self.menu.phone.iter().find(|c| c.when.power.is_none_or(|p| p == power))?.params)
+        Some(self.menu.phone.iter().find(|c| c.when.power.is_none_or(|p| p == goals.phone.link))?.params)
     }
 
     fn phone_fits(&self, want: &ConnParams) -> bool {

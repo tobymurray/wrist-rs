@@ -14,7 +14,7 @@ use wrist_ble::{
 };
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::{Core, Counters, Input, Omitted, Tell};
-use wrist_ble::policy::goals::{Goals, Power};
+use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::policy::State;
 use crate::events::Translator;
 use crate::ops::refused;
@@ -389,12 +389,13 @@ impl<O: Observer> Shadow<O> {
         self.set_goals(at, Goals { radio_on: on, ..self.goals });
     }
 
-    /// The timing the power source and a transfer ask for.
+    /// The timing the power source asks for, and a transfer the cable's for the phone's link.
     pub fn timing(&mut self, at: Instant, power: Power, transfer: bool) {
-        if (power, transfer) == (self.goals.power, self.goals.transfer) {
+        let link = if transfer { Power::Cable } else { power };
+        if (power, link) == (self.goals.power, self.goals.phone.link) {
             return;
         }
-        self.set_goals(at, Goals { power, transfer, ..self.goals });
+        self.set_goals(at, Goals { power, phone: PhoneGoal { link, ..self.goals.phone }, ..self.goals });
     }
 
     /// `ble interval now <min> <max>`, in 1.25 ms, as the core's [`Input::IntervalNow`].

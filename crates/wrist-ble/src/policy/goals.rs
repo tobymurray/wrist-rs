@@ -12,7 +12,6 @@ pub struct Goals {
     pub phone: PhoneGoal,
     pub peripherals: [Option<Want>; MAX_PERIPHERALS],
     pub scan: Option<ScanGoal>,
-    pub transfer: bool,
     pub power: Power,
     pub workout: bool,
 }
@@ -27,6 +26,8 @@ pub enum Power {
 pub struct PhoneGoal {
     pub discoverable: bool,
     pub pairing_open: bool,
+    /// The power source whose timing the link is asked for: the cable's during a transfer.
+    pub link: Power,
 }
 
 /// One peripheral the user chose.
@@ -49,10 +50,9 @@ pub struct ScanGoal {
 impl Goals {
     pub const OFF: Self = Self {
         radio_on: false,
-        phone: PhoneGoal { discoverable: true, pairing_open: false },
+        phone: PhoneGoal { discoverable: true, pairing_open: false, link: Power::Battery },
         peripherals: [None; MAX_PERIPHERALS],
         scan: None,
-        transfer: false,
         power: Power::Battery,
         workout: false,
     };

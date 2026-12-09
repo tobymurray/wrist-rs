@@ -216,13 +216,13 @@ const SCAN_LEN: usize = 8;
 /// A wanted peripheral: its slot, its kind, its address's type and the address, its priority.
 const WANT_LEN: usize = 1 + 1 + 1 + 6 + 1;
 
-/// The goals the app gives the core: radio, discoverable, pairing open, transfer, battery and
-/// workout as bits, a scan if one is wanted ([`SCAN_LEN`]), and the peripherals wanted, if any,
-/// as their count and each in [`WANT_LEN`].
+/// The goals the app gives the core: radio, discoverable, pairing open, the phone's link and the
+/// power on battery, and workout as bits, a scan if one is wanted ([`SCAN_LEN`]), and the
+/// peripherals wanted, if any, as their count and each in [`WANT_LEN`].
 #[must_use]
 pub fn encode_goals(g: &Goals, out: &mut [u8; GOALS_MAX]) -> usize {
     let wanted = g.peripherals.iter().filter(|w| w.is_some()).count();
-    let bits = [g.radio_on, g.phone.discoverable, g.phone.pairing_open, g.transfer, g.power == Power::Battery, g.workout, g.scan.is_some(), wanted > 0];
+    let bits = [g.radio_on, g.phone.discoverable, g.phone.pairing_open, g.phone.link == Power::Battery, g.power == Power::Battery, g.workout, g.scan.is_some(), wanted > 0];
     out[0] = bits.iter().enumerate().map(|(i, &b)| u8::from(b) << i).sum();
     let mut n = 1;
     if let Some(s) = g.scan {
@@ -284,9 +284,8 @@ pub fn decode_goals(bytes: &[u8]) -> Option<Goals> {
     }
     Some(Goals {
         radio_on: bit(0),
-        phone: PhoneGoal { discoverable: bit(1), pairing_open: bit(2) },
+        phone: PhoneGoal { discoverable: bit(1), pairing_open: bit(2), link: if bit(3) { Power::Battery } else { Power::Cable } },
         peripherals,
-        transfer: bit(3),
         power: if bit(4) { Power::Battery } else { Power::Cable },
         workout: bit(5),
         scan,

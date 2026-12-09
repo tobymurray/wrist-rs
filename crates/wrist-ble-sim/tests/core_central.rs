@@ -6,7 +6,7 @@ use wrist_ble::{
     ScanParams, Slots, MAX_LINKS,
 };
 use wrist_ble::policy::engine::{Core, Input, CONNECT_BUDGET, CONNECT_REFILL};
-use wrist_ble::policy::goals::{Goals, Power, ScanGoal, Want};
+use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal, Want};
 use wrist_ble::policy::plan::Verdict;
 use wrist_ble::policy::peripheral::{attempt_window, Phase, Stage, StopReason, Then, GIVE_UP};
 use wrist_ble::policy::phone::SETTLE;
@@ -59,7 +59,7 @@ struct Bench {
 impl Bench {
     fn new(power: Power, profile: &'static Profile) -> Self {
         let mut b = Self { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
-        b.feed(Input::Goals(Goals { radio_on: true, power, ..Goals::OFF }));
+        b.feed(Input::Goals(Goals { radio_on: true, power, phone: PhoneGoal { link: power, ..Goals::OFF.phone }, ..Goals::OFF }));
         b.feed(Input::Started(b.core.state.chip.starting().expect("a start in flight"), Ok(INFO)));
         b.want(profile);
         b
@@ -546,7 +546,7 @@ fn phone_up(b: &mut Bench) {
 #[test]
 fn no_attempt_starts_until_the_phone_has_settled() {
     let mut b = Bench { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
-    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Cable, ..Goals::OFF }));
+    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, ..Goals::OFF.phone }, ..Goals::OFF }));
     b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
     b.now = Instant(1_000);
     phone_up(&mut b);
@@ -655,7 +655,7 @@ fn an_initiation_a_snapshot_lacks_is_over() {
 fn the_cores_wake_follows_the_settle_and_the_pace() {
     // Settled at 4 s: the core asks to step then, and not before.
     let mut b = Bench { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
-    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Cable, ..Goals::OFF }));
+    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, ..Goals::OFF.phone }, ..Goals::OFF }));
     b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
     b.now = Instant(1_000);
     phone_up(&mut b);
@@ -927,7 +927,7 @@ fn the_core_wakes_when_the_phone_has_settled() {
 #[test]
 fn a_security_request_on_the_phones_link_holds_no_attempt_back() {
     let mut b = Bench { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
-    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Cable, ..Goals::OFF }));
+    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, ..Goals::OFF.phone }, ..Goals::OFF }));
     b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
     phone_up(&mut b);
     b.run_to(6_000);
@@ -1097,7 +1097,7 @@ fn a_link_that_comes_up_clears_the_failures_before_it() {
 
 fn bare(power: Power) -> Bench {
     let mut b = Bench { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
-    b.feed(Input::Goals(Goals { radio_on: true, power, ..Goals::OFF }));
+    b.feed(Input::Goals(Goals { radio_on: true, power, phone: PhoneGoal { link: power, ..Goals::OFF.phone }, ..Goals::OFF }));
     b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
     b
 }

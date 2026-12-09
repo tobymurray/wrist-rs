@@ -8,6 +8,7 @@ use wrist_ble::policy::goals::{Goals, Power};
 use wrist_ble::policy::phone::{Phone as PhoneState, ASK_TO_PAIR_AFTER};
 use wrist_ble_sim::peers::{Keys, Os, Phone};
 use wrist_ble_sim::sim::{on, Sim};
+use wrist_bluenrg2::shadow::menu::MENU;
 
 #[test]
 fn the_watch_advertises_and_a_bonded_phone_connects() {
@@ -22,6 +23,7 @@ fn the_watch_advertises_and_a_bonded_phone_connects() {
     s.power(Power::Cable);
     s.run_for(Millis::secs(1));
     assert!(s.line().contains("phone=discoverable(100ms)"), "{}", s.line());
+    assert_eq!(s.core.phone_want(), Some(MENU.phone[0].params), "the cable's ask of the phone");
     s.run_for(Millis::mins(2));
 }
 
@@ -30,6 +32,7 @@ fn the_watch_advertises_and_a_bonded_phone_connects() {
 fn on_cable_power_the_watch_advertises_fast() {
     let s = Sim::started(1, on(Power::Cable));
     assert!(s.line().contains("phone=discoverable(100ms)"), "{}", s.line());
+    assert_eq!(s.core.phone_want(), Some(MENU.phone[0].params), "the cable's ask of the phone");
 }
 
 #[test]

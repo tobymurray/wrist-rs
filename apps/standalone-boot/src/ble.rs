@@ -2700,7 +2700,8 @@ fn kept_strap() -> Option<goals::Want> {
 /// What this driver works toward, as the shadow's core takes it: the radio on, the phone always
 /// welcome, the timing the power source asks for.
 fn shadow_goals() -> Goals {
-    Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true }, power: shadow_power(), ..Goals::OFF }
+    let power = shadow_power();
+    Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true, link: power }, power, ..Goals::OFF }
 }
 
 /// Out of line, as built in the task it would widen the task's stack frame, at every poll, by

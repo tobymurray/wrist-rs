@@ -142,7 +142,7 @@ fn battery() -> Goals {
 }
 
 fn cable() -> Goals {
-    Goals { radio_on: true, power: Power::Cable, ..Goals::OFF }
+    Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, ..Goals::OFF.phone }, ..Goals::OFF }
 }
 
 fn asks(ops: &[Op]) -> usize {
@@ -441,7 +441,7 @@ fn an_answer_passes_a_pending_security_request() {
 }
 
 fn stop_advertising() -> Goals {
-    Goals { phone: PhoneGoal { discoverable: false, pairing_open: false }, ..battery() }
+    Goals { phone: PhoneGoal { discoverable: false, pairing_open: false, ..battery().phone }, ..battery() }
 }
 
 /// I2: a chip that says busy to everything, or takes nothing, is restarted once its budget is
@@ -494,7 +494,7 @@ fn an_occasional_busy_refusal_is_only_retried() {
 /// of the encrypted link's parameters is let go, and it is judged afresh.
 #[test]
 fn a_link_a_resync_finds_again_is_judged_afresh() {
-    let mut b = Bench::new(Goals { radio_on: true, power: Power::Cable, ..Goals::OFF });
+    let mut b = Bench::new(Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, ..Goals::OFF.phone }, ..Goals::OFF });
     b.phone_up(1_000);
     let out = b.at(1_300, Input::Radio(RadioEvent::Encryption { link: link(), on: Ok(true) }));
     assert_eq!(out.op, None, "30 ms fits the cable's ask: {out:?}");
@@ -676,8 +676,8 @@ fn the_consoles_ask_ends_with_its_link_or_the_menus_ask() {
     let now = interval_now_ask(12, 12);
     b.at(2_000, Input::IntervalNow(now));
     b.accept();
-    b.at(3_000, Input::Goals(Goals { transfer: true, ..cable() }));
-    assert_eq!(b.core.phone_want(), Some(now), "a transfer on the cable");
+    b.at(3_000, Input::Goals(Goals { power: Power::Battery, ..cable() }));
+    assert_eq!(b.core.phone_want(), Some(now), "a transfer on the battery");
     b.at(4_000, Input::Goals(battery()));
     assert_eq!(b.core.phone_want(), Some(MENU.phone[1].params), "the battery");
     b.at(5_000, Input::IntervalNow(now));
