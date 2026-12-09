@@ -1315,7 +1315,10 @@ impl Link<'_> {
         if STATE.load(Ordering::Relaxed) != STATE_CONNECTED || ENCRYPTED.load(Ordering::Relaxed) {
             return;
         }
-        match self.submit(Op::RequestSecurity(link())).await {
+        self.testing(true);
+        let asked = self.submit(Op::RequestSecurity(link())).await;
+        self.testing(false);
+        match asked {
             Ok(r) if r.status == 0 => self.uart.write_line("[ble] link still unencrypted: asked the central to pair"),
             Ok(r) => {
                 self.uart.write_str("[ble] security request refused, status ");
@@ -2010,6 +2013,13 @@ impl Link<'_> {
             }
             _ => true,
         }
+    }
+
+    /// The chip lent to the selftest or a probe, or given back (`on` false): meanwhile the core is
+    /// told only links, then takes a snapshot.
+    fn testing(&mut self, on: bool) {
+        trace::packet(trace::Dir::Selftest, &[u8::from(on)]);
+        self.shadow.testing(now_ms(), on);
     }
 
     /// Discoverability as the core's goal.

@@ -41,7 +41,7 @@ pub const START_FAILED: u8 = b'f';
 pub const RETRY: u8 = b'y';
 /// The user asked to try a stopped peripheral again: its slot.
 pub const PEER_RETRY: u8 = b'p';
-/// `ble selftest` takes the chip (1) or gives it back (0): [`crate::shadow::Shadow::testing`].
+/// `ble selftest` or a probe takes the chip (1) or gives it back (0): [`crate::shadow::Shadow::testing`].
 pub const SELFTEST: u8 = b't';
 
 const KINDS: [u8; 17] = [COMMAND, EVENT, RESET, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, INTERVAL_NOW, DISCONNECT, GAP, START_FAILED, RETRY, SELFTEST, PEER_RETRY];

@@ -29,8 +29,7 @@ impl Link<'_> {
             self.uart.write_str("[ble] selftest: ");
             return self.uart.write_line(refused.unwrap_or("runs only while advertising"));
         };
-        trace::packet(trace::Dir::Selftest, &[1]);
-        self.shadow.testing(now_ms(), true);
+        self.testing(true);
         self.test = Some(Selftest::new(&SERVER, restore));
         let outcome = loop {
             let Some(step) = self.test.as_ref().map(Selftest::next) else { break None };
@@ -56,8 +55,7 @@ impl Link<'_> {
             embassy_futures::yield_now().await;
         };
         self.test = None;
-        trace::packet(trace::Dir::Selftest, &[0]);
-        self.shadow.testing(now_ms(), false);
+        self.testing(false);
         // The core restarts a chip whose start stopped short, as after its own; `recover` tells it
         // of one that restarted meanwhile.
         if matches!(outcome, Some(Outcome::Fail(_, Why::StartStopped))) && !self.chip.restarted() {
