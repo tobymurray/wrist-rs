@@ -160,7 +160,7 @@ impl Snap {
         let r = reply.as_ref().map_err(|&why| fault(why))?;
         match ask {
             Ask::Links => {
-                if r.status != 0 {
+                if !r.status.is_success() {
                     return Err(Fault::Refused(ops::refusal(r.status)));
                 }
                 let links = hal::LinkStatus::decode(&r.params[..r.len]).ok_or(Fault::Refused(Failure { kind: FailureKind::Unknown, native: 0 }))?;
@@ -169,12 +169,12 @@ impl Snap {
                 Ok(Some(Ask::Anchor))
             }
             Ask::Anchor => {
-                self.snapshot.anchor = AnchorPeriod::decode(&r.params[..r.len]).filter(|_| r.status == 0).and_then(anchor);
+                self.snapshot.anchor = AnchorPeriod::decode(&r.params[..r.len]).filter(|_| r.status.is_success()).and_then(anchor);
                 Ok(self.security_from(0))
             }
             Ask::Security(i) => {
                 if let Some(l) = &mut self.snapshot.links[i] {
-                    l.encrypted = SecurityLevel::decode(&r.params[..r.len]).filter(|_| r.status == 0).map(SecurityLevel::is_encrypted);
+                    l.encrypted = SecurityLevel::decode(&r.params[..r.len]).filter(|_| r.status.is_success()).map(SecurityLevel::is_encrypted);
                 }
                 Ok(self.security_from(i + 1))
             }

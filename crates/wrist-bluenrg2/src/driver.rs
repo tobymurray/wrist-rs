@@ -1,7 +1,7 @@
 //! The BlueNRG-2 behind its reset pin and the SPI handshake: a command and its reply, and every
 //! packet the chip sends meanwhile handed out in order.
 
-use bluenrg2::{BootReason, Event, VendorEvent, RETURN_PARAMS_MAX};
+use bluenrg2::{BleStatus, BootReason, Event, VendorEvent, RETURN_PARAMS_MAX};
 use embassy_futures::yield_now;
 use embedded_hal::digital::{InputPin, OutputPin};
 use embedded_hal_async::delay::DelayNs;
@@ -44,7 +44,7 @@ fn micros<K: Clock>(ticks: u64) -> u64 {
 /// A command's reply: its status and the parameters after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reply {
-    pub status: u8,
+    pub status: BleStatus,
     pub params: [u8; RETURN_PARAMS_MAX],
     pub len: usize,
 }
@@ -82,6 +82,8 @@ pub struct Driver<'c, B, C, I, D, R, K> {
     delay: D,
     reset: R,
     clock: K,
+    /// Told each command as it is written.
+    wrote: fn(&[u8]),
     translator: Translator,
     ops: Ops,
     peers: Peers,
@@ -124,6 +126,7 @@ where
             delay,
             reset,
             clock,
+            wrote: |_| {},
             translator: Translator::default(),
             ops: Ops::default(),
             peers: Peers::default(),
@@ -154,6 +157,11 @@ where
     #[must_use]
     pub fn backing_off(&self) -> bool {
         self.transport.backing_off()
+    }
+
+    /// `wrote` told each command's packet as it is written.
+    pub fn tell_writes(&mut self, wrote: fn(&[u8])) {
+        self.wrote = wrote;
     }
 
     /// The chip held in reset.
@@ -233,6 +241,7 @@ where
         let n = bluenrg2::command(opcode, &[params], &mut packet).ok_or(Unanswered::TooLong)?;
         self.awaited = Some(opcode);
         self.reply = None;
+        (self.wrote)(&packet[..n]);
         if !self.transport.write(&packet[..n]).await {
             self.awaited = None;
             return Err(Unanswered::NotTaken);
@@ -284,7 +293,7 @@ where
     /// The chip refused it, never answered, or restarted around its answer.
     pub fn settle(&mut self, op: &Op, reply: &Result<Reply, Unanswered>) -> Result<OpId, Failure> {
         match reply {
-            Ok(r) if self.restarted && r.status == 0 && op.kind().ends_with_event() => Err(ops::unanswered(Unanswered::Restarted)),
+            Ok(r) if self.restarted && r.status.is_success() && op.kind().ends_with_event() => Err(ops::unanswered(Unanswered::Restarted)),
             Ok(r) => self.ops.answered(op, r.status, self.clock.now() + ticks::<K>(u64::from(op_deadline(op.kind()).0) * 1_000)),
             Err(why) => Err(ops::unanswered(*why)),
         }
@@ -374,12 +383,12 @@ where
         }
         match parsed {
             Event::CommandComplete { cmd_opcode, status: Some(status), return_param_bytes: params, .. } if self.awaited == Some(cmd_opcode) => {
-                let mut reply = Reply { status: status.into_inner(), params: [0; RETURN_PARAMS_MAX], len: params.len().min(RETURN_PARAMS_MAX) };
+                let mut reply = Reply { status, params: [0; RETURN_PARAMS_MAX], len: params.len().min(RETURN_PARAMS_MAX) };
                 reply.params[..reply.len].copy_from_slice(&params[..reply.len]);
                 self.reply = Some(reply);
             }
             Event::CommandStatus { cmd_opcode, status, .. } if self.awaited == Some(cmd_opcode) => {
-                self.reply = Some(Reply { status: status.into_inner(), params: [0; RETURN_PARAMS_MAX], len: 0 });
+                self.reply = Some(Reply { status, params: [0; RETURN_PARAMS_MAX], len: 0 });
             }
             Event::Vendor(VendorEvent::BlueInitialized { .. }) => self.restarted = true,
             _ => {}

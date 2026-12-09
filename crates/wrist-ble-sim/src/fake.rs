@@ -10,6 +10,7 @@ use wrist_ble::{
     PairingStep, PeerAddr, RadioEvent, ResetCause, ScanParams, SchedKind, Schedule, ServerAttr, ServiceRef, CharRef, Snapshot, Reason,
     MAX_LINKS,
 };
+use bluenrg2::BleStatus;
 use wrist_bluenrg2::driver::Unanswered;
 use wrist_bluenrg2::ops::{refused, unanswered};
 use wrist_bluenrg2::{adv_period, anchor_reading, interval_ns, native, Scheduler, CAPABILITIES, INFO};
@@ -240,11 +241,6 @@ fn ms(n: u32) -> Millis {
 fn interval_ms(p: LinkParams) -> u32 {
     u32::try_from(interval_ns(p.interval) / 1_000_000).unwrap_or(u32::MAX).max(1)
 }
-
-/// ST's `BLE_STATUS_NOT_ALLOWED`.
-const NOT_ALLOWED: u8 = 0x46;
-/// HCI's Command Disallowed, ST's `BLE_ERROR_COMMAND_DISALLOWED`.
-const COMMAND_DISALLOWED: u8 = 0x0C;
 
 fn failure(kind: FailureKind, native: u16) -> Failure {
     Failure { kind, native }
@@ -509,7 +505,7 @@ impl Fake {
                 // `ACI_GAP_SET_DISCOVERABLE` while advertising is refused at any interval, as is
                 // `ACI_GAP_SET_NON_DISCOVERABLE` with nothing advertising (HARDWARE.md).
                 if p.is_some() == self.acts.get().advertising.is_some() {
-                    return Err(refused(&op, NOT_ALLOWED));
+                    return Err(refused(&op, BleStatus::NOT_ALLOWED));
                 }
                 self.admit(Change::Advertise(p))?;
                 let id = self.accept(op);
@@ -536,7 +532,7 @@ impl Fake {
             }
             Op::Connect(peer, params) => {
                 if self.initiating.is_some() {
-                    return Err(refused(&op, COMMAND_DISALLOWED));
+                    return Err(refused(&op, BleStatus::COMMAND_DISALLOWED));
                 }
                 self.admit(Change::Initiate(Some(params)))?;
                 self.central_start();
@@ -547,7 +543,7 @@ impl Fake {
                 Ok(id)
             }
             Op::CancelConnect => {
-                let Some((cid, ..)) = self.initiating.take() else { return Err(refused(&op, COMMAND_DISALLOWED)) };
+                let Some((cid, ..)) = self.initiating.take() else { return Err(refused(&op, BleStatus::COMMAND_DISALLOWED)) };
                 self.settle(Change::Initiate(None));
                 let id = self.accept(op);
                 self.done_after(cid, ms(1), Err(failure(FailureKind::NotConnected, 0x02)));
@@ -693,8 +689,8 @@ impl Fake {
         // As a peripheral the chip holds one L2CAP request until the central answers it and refuses
         // another with `BLE_STATUS_NOT_ALLOWED` (HARDWARE.md).
         match link.peer {
-            Peer::Phone(_) if link.asking.is_some() => return Err(refused(&op, NOT_ALLOWED)),
-            Peer::Sensor(_) if link.updating.is_some() => return Err(refused(&op, COMMAND_DISALLOWED)),
+            Peer::Phone(_) if link.asking.is_some() => return Err(refused(&op, BleStatus::NOT_ALLOWED)),
+            Peer::Sensor(_) if link.updating.is_some() => return Err(refused(&op, BleStatus::COMMAND_DISALLOWED)),
             _ => {}
         }
         let mut granted = None;

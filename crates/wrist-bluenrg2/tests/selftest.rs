@@ -1,5 +1,6 @@
 //! `ble selftest` run against a chip played here: as the model has it, then with one fault each.
 
+use bluenrg2::BleStatus;
 use bluenrg2::opcode::{ACI_GAP_CREATE_CONNECTION, ACI_GAP_TERMINATE_GAP_PROC, ACI_HAL_GET_FW_BUILD_NUMBER, HCI_READ_LOCAL_VERSION};
 use wrist_ble::conformance::Classified;
 use wrist_ble::{Activities, AdvParams, Anchor, CharDecl, Exclusion, Micros, Op, SchedKind, ServiceDecl, Slots, Snapshot, ServerTable, MAX_LINKS};
@@ -67,7 +68,7 @@ impl Default for Chip {
 }
 
 fn reply(status: u8, params: &[u8]) -> Reply {
-    let mut r = Reply { status, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: params.len() };
+    let mut r = Reply { status: BleStatus::new(status), params: [0; bluenrg2::RETURN_PARAMS_MAX], len: params.len() };
     r.params[..params.len()].copy_from_slice(params);
     r
 }
@@ -127,7 +128,7 @@ impl Chip {
                 if let (Op::Advertise(Some(p)), 0, true) = (op, status, self.initiating) {
                     self.advertising = Some(p);
                 }
-                Answer::Settled(if status == 0 { Ok(()) } else { Err(refused(&op, status)) })
+                Answer::Settled(if status == 0 { Ok(()) } else { Err(refused(&op, BleStatus::new(status))) })
             }
             Step::Snapshot => Answer::Snapshot(Ok(self.snapshot())),
             Step::Wait(_) => {

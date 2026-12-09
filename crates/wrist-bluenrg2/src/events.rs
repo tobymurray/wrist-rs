@@ -22,7 +22,7 @@ pub struct Request {
 pub struct Aside {
     pub gatt: Option<(ConnHandle, [Option<Piece>; MAX_PIECES])>,
     pub read: Option<Payload>,
-    pub connect_ended: Option<u8>,
+    pub connect_ended: Option<bluenrg2::BleStatus>,
 }
 
 /// The chip's packets as the core's events, keeping what ST's events leave out: the link a
@@ -139,7 +139,7 @@ impl Translator {
             }
             // No connection formed: the attempt under way ends with the chip's status.
             Event::LeConnectionFailed { status, .. } => {
-                self.aside.connect_ended = Some(status.into_inner());
+                self.aside.connect_ended = Some(status);
                 return None;
             }
             Event::LeConnectionUpdateComplete { handle, conn_interval, peripheral_latency, supervision_timeout, .. } => {
@@ -227,7 +227,7 @@ impl Translator {
             VendorEvent::GapProcComplete { procedure: gap_proc::GENERAL_DISCOVERY, .. } => RadioEvent::ScanDone,
             VendorEvent::GapProcComplete { procedure, status, .. } => {
                 if procedure == gap_proc::DIRECT_CONNECTION {
-                    self.aside.connect_ended = Some(status.into_inner());
+                    self.aside.connect_ended = Some(status);
                 }
                 return None;
             }

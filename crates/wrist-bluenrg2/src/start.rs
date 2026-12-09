@@ -201,9 +201,9 @@ impl<'a> Start<'a> {
 
     /// What follows `cmd`, answered with `reply`, and what to hand out on the way.
     fn after(&mut self, cmd: Cmd, reply: &Result<Reply, Unanswered>) -> (Stage, Option<Starting>) {
-        let ok = matches!(reply, Ok(r) if r.status == 0);
+        let ok = matches!(reply, Ok(r) if r.status.is_success());
         let handle = match reply {
-            Ok(r) if r.status == 0 && r.len >= 2 => Some(u16::from_le_bytes([r.params[0], r.params[1]])),
+            Ok(r) if r.status.is_success() && r.len >= 2 => Some(u16::from_le_bytes([r.params[0], r.params[1]])),
             _ => None,
         };
         let fail = (Stage::Fail(self.step(cmd)), None);
@@ -211,13 +211,13 @@ impl<'a> Start<'a> {
             Cmd::Early(i) if ok => (Stage::Send(if i + 1 < EARLY.len() { Cmd::Early(i + 1) } else { Cmd::Gap(0) }), None),
             Cmd::Late(i) if ok => (if i + 1 < LATE.len() { Stage::Send(Cmd::Late(i + 1)) } else { self.first_service() }, None),
             Cmd::Gap(i) => match reply {
-                Ok(r) if r.status == 0 && r.len >= 6 => {
+                Ok(r) if r.status.is_success() && r.len >= 6 => {
                     self.gap = (u16::from_le_bytes([r.params[0], r.params[1]]), u16::from_le_bytes([r.params[2], r.params[3]]));
                     (Stage::Send(Cmd::Late(0)), Some(Starting::Roles { central: ROLES[i] & gap_role::CENTRAL != 0 }))
                 }
                 answered => {
                     let note = match answered {
-                        Ok(r) => Starting::GapRefused { roles: ROLES[i], status: r.status },
+                        Ok(r) => Starting::GapRefused { roles: ROLES[i], status: r.status.into_inner() },
                         Err(why) => Starting::GapUnanswered { why: *why },
                     };
                     (if i + 1 < ROLES.len() { Stage::Send(Cmd::Gap(i + 1)) } else { Stage::Fail(Step::GapInit) }, Some(note))

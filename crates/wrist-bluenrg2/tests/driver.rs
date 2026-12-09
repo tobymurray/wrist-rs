@@ -6,7 +6,7 @@ use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
-use bluenrg2::BootReason;
+use bluenrg2::{BleStatus, BootReason};
 use common::{driver, driver_at, event, Shared, TestDriver};
 use embassy_futures::block_on;
 use wrist_ble::{ConnHandle, ConnParams, FailureKind, Op, OpId, OpKind, Outcome, RadioEvent, ResetCause, Reason};
@@ -81,7 +81,7 @@ fn a_reply_ends_the_exchange_once_the_drain_that_brought_it_is_over() {
     assert!(matches!(got[0].1, Got::Packet { event, .. } if event == Some(link_down(1))));
     assert!(matches!(got[1].1, Got::Packet { event: None, .. }), "a reply is no event");
     let r = r.unwrap();
-    assert_eq!((r.status, &r.params[..r.len]), (0x00, &[0xAB, 0xCD][..]));
+    assert_eq!((r.status, &r.params[..r.len]), (BleStatus::SUCCESS, &[0xAB, 0xCD][..]));
     assert_eq!(drained(&mut d), [], "nothing is drained until asked");
 }
 
@@ -111,7 +111,7 @@ fn the_reply_is_known_at_its_place_in_the_stream() {
 fn a_command_status_is_a_reply_with_no_parameters() {
     let (c, mut d) = driver(128);
     let r = exchange(&c, &mut d, vec![event(0x0F, &[&[0x12, 0x01][..], &OPCODE.to_le_bytes()].concat())]).1.unwrap();
-    assert_eq!((r.status, r.len), (0x12, 0));
+    assert_eq!((r.status, r.len), (BleStatus::INVALID_HCI_CMD_PARAMS, 0));
 }
 
 #[test]
@@ -312,7 +312,7 @@ fn the_server_is_the_one_served_until_the_chip_boots() {
 }
 
 fn reply(status: u8) -> Reply {
-    Reply { status, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 }
+    Reply { status: BleStatus::new(status), params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 }
 }
 
 #[test]
@@ -342,7 +342,7 @@ fn an_operation_answered_around_a_restart_is_not_taken() {
     let params = ConnParams::new(12, 24, 0, 500, 4).unwrap();
     assert_eq!(d.settle(&Op::UpdateParams(ConnHandle::new(0x0801), params), &r).map_err(|f| f.kind), Err(FailureKind::NotTaken));
     assert_eq!(d.due(), None, "nothing waits on a chip that restarted");
-    let refused = Ok(Reply { status: 0x0C, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 });
+    let refused = Ok(Reply { status: BleStatus::COMMAND_DISALLOWED, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 });
     assert_eq!(d.settle(&Op::UpdateParams(ConnHandle::new(0x0801), params), &refused).map_err(|f| f.native), Err(0x0C), "a refusal stays one");
     assert!(d.settle(&Op::AllowRebond(ConnHandle::new(0x0801)), &r).is_ok(), "what its answer ends is done");
 }
@@ -436,4 +436,19 @@ fn ten_interval_asks_end_one_by_one_with_the_centrals_answers() {
     let want: Vec<_> = answered.into_iter().zip(0..).map(|(ms, n)| (ms, OpId(n), Ok(Outcome::Done))).collect();
     assert_eq!(ended, want, "each at the central's answer, the last not at the update before it");
     assert_eq!(d.due(), None);
+}
+
+thread_local! {
+    static WROTE: std::cell::RefCell<Vec<Vec<u8>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[test]
+fn each_command_is_told_as_the_bytes_written() {
+    let (c, mut d) = driver(128);
+    d.tell_writes(|p| WROTE.with(|w| w.borrow_mut().push(p.to_vec())));
+    block_on(d.send(OPCODE, &[0x01, 0x02, 0x03])).unwrap();
+    block_on(d.send(0xFC83, &[])).unwrap();
+    let written: Vec<Vec<u8>> = c.borrow().spans.iter().filter(|s| s[0] == 0x0A && s.len() > 5).map(|s| s[5..].to_vec()).collect();
+    assert_eq!(WROTE.with(|w| w.borrow().clone()), written);
+    assert_eq!(written.len(), 2);
 }

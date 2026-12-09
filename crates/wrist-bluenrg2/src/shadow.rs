@@ -624,11 +624,12 @@ impl<O: Observer> Shadow<O> {
     /// The chip's refusal of the driver's command, given to the core as its own answer where the
     /// core waits on the same operation.
     fn refusal(&mut self, packet: &[u8]) {
-        let (code, status) = match bluenrg2::parse(packet) {
-            bluenrg2::Event::CommandStatus { cmd_opcode, status, .. } | bluenrg2::Event::CommandComplete { cmd_opcode, status: Some(status), .. } => (cmd_opcode, status.into_inner()),
-            _ => return,
+        let (bluenrg2::Event::CommandStatus { cmd_opcode: code, status, .. } | bluenrg2::Event::CommandComplete { cmd_opcode: code, status: Some(status), .. }) =
+            bluenrg2::parse(packet)
+        else {
+            return;
         };
-        let Some((sent, handle)) = self.sent.filter(|&(c, _)| c == code && status != 0) else { return };
+        let Some((sent, handle)) = self.sent.filter(|&(c, _)| c == code && !status.is_success()) else { return };
         let Some((kind, _)) = driver_op(sent) else { return };
         if let Some((link, ask)) = self.asked.filter(|_| kind == OpKind::UpdateParams) {
             let op = Op::UpdateParams(ConnHandle::new(link), ask);

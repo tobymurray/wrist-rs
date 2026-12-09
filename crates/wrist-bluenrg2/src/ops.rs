@@ -1,5 +1,6 @@
 //! The operations the chip has taken: their ids, their deadlines, and what ends each.
 
+use bluenrg2::BleStatus;
 use wrist_ble::{ConnHandle, Failure, FailureKind, LeConnRole, LinkStatus, Op, OpId, OpKind, Outcome, PairingEvent, RadioEvent, SchedKind, MAX_LINKS};
 
 use crate::client::{Gathered, Piece};
@@ -47,32 +48,33 @@ impl Default for Ops {
     }
 }
 
-/// A command's refusal as the core sees it, the chip's code kept (ST's `ble_status.h`).
+/// A command's refusal as the core sees it, the chip's code kept.
 #[must_use]
-pub fn refusal(status: u8) -> Failure {
+pub fn refusal(status: BleStatus) -> Failure {
     let kind = match status {
-        0x0C | 0x46 => FailureKind::ModeExclusion,
-        0x82 => FailureKind::Schedule(SchedKind::NoSlot),
-        0x84 => FailureKind::Schedule(SchedKind::NewIntervalFailed),
-        0x85 => FailureKind::Schedule(SchedKind::IntervalTooLarge),
-        0x86 => FailureKind::Schedule(SchedKind::LengthFailed),
-        0x64 => FailureKind::NoResources,
-        0x02 => FailureKind::NotConnected,
-        0x3E => FailureKind::NotEstablished,
+        BleStatus::COMMAND_DISALLOWED | BleStatus::NOT_ALLOWED => FailureKind::ModeExclusion,
+        BleStatus::NO_VALID_SLOT => FailureKind::Schedule(SchedKind::NoSlot),
+        BleStatus::NEW_INTERVAL_FAILED => FailureKind::Schedule(SchedKind::NewIntervalFailed),
+        BleStatus::INTERVAL_TOO_LARGE => FailureKind::Schedule(SchedKind::IntervalTooLarge),
+        BleStatus::LENGTH_FAILED => FailureKind::Schedule(SchedKind::LengthFailed),
+        BleStatus::INSUFFICIENT_RESOURCES => FailureKind::NoResources,
+        BleStatus::UNKNOWN_CONNECTION_ID => FailureKind::NotConnected,
+        BleStatus::CONNECTION_FAILED_TO_ESTABLISH => FailureKind::NotEstablished,
         _ => FailureKind::Unknown,
     };
-    Failure { kind, native: u16::from(status) }
+    Failure { kind, native: u16::from(status.into_inner()) }
 }
 
-/// `op`'s refusal: as [`refusal`] reads it, but an interval ask refused `BLE_STATUS_NOT_ALLOWED` is
-/// busy and a security request refused for an unknown connection is for good (HARDWARE.md).
+/// `op`'s refusal: as [`refusal`] reads it, but an interval ask refused `NOT_ALLOWED` is busy and a
+/// security request refused for an unknown connection is for good (HARDWARE.md).
 #[must_use]
-pub fn refused(op: &Op, status: u8) -> Failure {
-    match (op.kind(), status) {
-        (OpKind::UpdateParams, 0x46) => Failure { kind: FailureKind::Busy, native: 0x46 },
-        (OpKind::RequestSecurity, 0x40) => Failure { kind: FailureKind::Security, native: 0x40 },
-        _ => refusal(status),
-    }
+pub fn refused(op: &Op, status: BleStatus) -> Failure {
+    let kind = match (op.kind(), status) {
+        (OpKind::UpdateParams, BleStatus::NOT_ALLOWED) => FailureKind::Busy,
+        (OpKind::RequestSecurity, BleStatus::STATUS_UNKNOWN_CONNECTION_ID) => FailureKind::Security,
+        _ => return refusal(status),
+    };
+    Failure { kind, native: u16::from(status.into_inner()) }
 }
 
 /// A command that got no answer, as the core sees it.
@@ -96,12 +98,12 @@ impl Ops {
     ///
     /// The chip refused it, or more are waiting than fit; a refusal on a link already down is
     /// not connected, whatever the chip's code.
-    pub fn answered(&mut self, op: &Op, status: u8, deadline: u64) -> Result<OpId, Failure> {
+    pub fn answered(&mut self, op: &Op, status: BleStatus, deadline: u64) -> Result<OpId, Failure> {
         let down = op.link().is_some_and(|l| self.down.contains(&Some(l)));
-        if status != 0 && down {
-            return Err(Failure { kind: FailureKind::NotConnected, native: u16::from(status) });
+        if !status.is_success() && down {
+            return Err(Failure { kind: FailureKind::NotConnected, native: u16::from(status.into_inner()) });
         }
-        if status != 0 {
+        if !status.is_success() {
             return Err(refused(op, status));
         }
         let kind = op.kind();
@@ -216,8 +218,8 @@ impl Ops {
     }
 
     /// The connection attempt ended with `status`; a success ends nothing, the link's coming up does.
-    pub fn connect_ended(&mut self, status: u8) {
-        if status != 0 {
+    pub fn connect_ended(&mut self, status: BleStatus) {
+        if !status.is_success() {
             self.settle(|p| p.kind == OpKind::Connect, Some(refusal(status)));
         }
     }

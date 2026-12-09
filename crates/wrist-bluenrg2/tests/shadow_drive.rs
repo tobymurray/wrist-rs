@@ -1,6 +1,7 @@
 //! The shadow driving: the core's operations handed to the driver and answered with the driver's
 //! own answers, every command of the driver's set beside them.
 
+use bluenrg2::BleStatus;
 use wrist_ble::{
     AddrKind, AdvParams, BdAddr, ChipInfo, ConnHandle, CoreSpecificationVersion, Fault, Instant, LeConnRole, LinkStatus, Op, OpId, Outcome, PeerAddr, RadioEvent,
     Slots, Snapshot, MAX_LINKS,
@@ -195,7 +196,7 @@ fn an_ask_refused_for_resources_is_asked_again() {
     let op = s.issue().expect("the ask");
     let (code, params) = sent(&op);
     s.command(Instant(1_310), code, &params);
-    s.submitted(Instant(1_310), Err(refused(&op, 0x64)));
+    s.submitted(Instant(1_310), Err(refused(&op, BleStatus::INSUFFICIENT_RESOURCES)));
     s.advance(Instant(2_300));
     assert_eq!(s.issue(), None, "not within the backoff");
     s.advance(Instant(2_311));
@@ -210,7 +211,7 @@ fn an_ask_refused_busy_waits_for_the_centrals_answer() {
     let op = s.issue().expect("the ask");
     let (code, params) = sent(&op);
     s.command(Instant(1_310), code, &params);
-    s.submitted(Instant(1_310), Err(refused(&op, 0x46)));
+    s.submitted(Instant(1_310), Err(refused(&op, BleStatus::NOT_ALLOWED)));
     s.advance(Instant(20_000));
     assert_eq!(s.issue(), None);
     s.event(Instant(20_100), ACCEPTED);
@@ -229,7 +230,7 @@ fn a_security_request_refused_for_good_fails_the_pairing_at_once() {
     assert_eq!(op, Op::RequestSecurity(link()));
     let (code, params) = sent(&op);
     s.command(Instant(6_002), code, &params);
-    s.submitted(Instant(6_002), Err(refused(&op, 0x40)));
+    s.submitted(Instant(6_002), Err(refused(&op, BleStatus::STATUS_UNKNOWN_CONNECTION_ID)));
     assert!(matches!(s.state().phone, Phone::Up(l) if l.security == Security::Unsecured));
     assert!(s.state().phone.may_ask_params(Instant(6_002)));
     assert!(matches!(s.issue(), Some(Op::UpdateParams(l, _)) if l == link()));
