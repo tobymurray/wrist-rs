@@ -20,6 +20,8 @@ pub mod start;
 pub mod transport;
 pub mod wake;
 
+use core::cmp::Ordering;
+
 use wrist_ble::{
     Activities, AdvParams, Admitted, Anchor, Capabilities, CentralSlot, Change, ChipInfo, ConnParams, CoreSpecificationVersion, Duration, Exclusion,
     GattLimits, Interval, Micros, Millis, OpKind, ParamAnswer, RoleSet, SchedKind, Schedule, ScanParams, Slots, MAX_LINKS,
@@ -222,7 +224,8 @@ fn excluded(e: Exclusion) -> Result<(), SchedKind> {
 
 fn room_for_central(a: &Activities) -> bool {
     let caps = &CAPABILITIES;
-    a.centrals() < usize::from(caps.max_central) && a.centrals() + usize::from(a.peripheral) < usize::from(caps.max_links)
+    let links = usize::from(caps.max_links.saturating_sub(a.peripheral));
+    usize::from(caps.max_central).min(links) > a.centrals()
 }
 
 /// The time the slots in `a` take from each period, each with the guard after it; `except` a
@@ -303,17 +306,17 @@ fn join(a: &Activities, p: &ConnParams, except: Option<usize>) -> Result<Admitte
     }
     let others = a.central.iter().enumerate().any(|(i, s)| s.is_some() && Some(i) != except);
     let base = if except.is_some() && !others && a.advertising.is_none() { None } else { time_base(a) };
-    let (period, interval, latency, scale) = match base {
+    let (period, interval, latency, scale) = match base.map(|b| (b, b.cmp(&min))) {
         None => {
             let first = u64::midpoint(min, max) / UNIT * UNIT;
             (first, first, 1, 1)
         }
-        Some(b) if (min..=max).contains(&b) && b % UNIT == 0 => (b, b, 1, 1),
-        Some(b) if b < min => {
+        Some((b, Ordering::Less)) => {
             let m = (min.div_ceil(b)..=max / b).find(|m| (b * m) % UNIT == 0).ok_or(SchedKind::IntervalTooLarge)?;
             (b, b * m, m, 1)
         }
-        Some(b) => {
+        // §4.2.2's first case, the anchor in range, is k = 1.
+        Some((b, _)) => {
             let k = (b.div_ceil(max).max(1)..=b / min).find(|&k| b % k == 0 && (b / k) % UNIT == 0).ok_or(SchedKind::NewIntervalFailed)?;
             (b / k, b / k, 1, k)
         }

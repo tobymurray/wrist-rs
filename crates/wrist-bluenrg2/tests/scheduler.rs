@@ -399,6 +399,13 @@ fn a_scan_beside_a_central_link_takes_its_room() {
     }
 }
 
+/// New advertising replaces the old rather than joining its period.
+#[test]
+fn advertising_retimed_alone_takes_any_interval() {
+    let cable = Activities { advertising: Some(adv(160)), ..Activities::IDLE };
+    assert_eq!(Scheduler.admit(&cable, &Change::Advertise(Some(adv(1636)))), Ok(Admitted::AS_ASKED));
+}
+
 /// The free slot read, the room advertising is admitted to and the room a link joins are one
 /// answer, in whole slots.
 #[test]
