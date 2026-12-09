@@ -1,11 +1,11 @@
 {
-  "stock_version": "1.6.2",
-  "hardware_install_numbers": [263, 264, 265, 266, 267, 268, 269, 270, 271],
+  "stock_version": "1.7.0",
+  "hardware_install_numbers": [639, 640, 641, 642, 643, 644, 645, 646, 647],
   "round_trip_validated": true,
-  "round_trip_release": "0.5.0",
-  "round_trip_fingerprint": "187b2a87520e8cf7198dff130ce1307fc86a2a8c7820421d5e8d0d273197f68a",
+  "round_trip_release": "0.6.0",
+  "round_trip_fingerprint": "587f940d412341554e6116a8cc6264929de92018b492a0aabe4d5ba46b00f5fd",
   "license_distribution_approved": true,
   "notices_reviewed": true,
   "github_candidate_run_verified": true,
-  "image_crc32": "FC29D0D7"
+  "image_crc32": "6B24AFB2"
 }
