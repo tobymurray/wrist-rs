@@ -28,16 +28,21 @@ pub enum VendorEvent<'a> {
     SlaveSecurityInitiated,
     /// `ACI_GAP_BOND_LOST`: a bonded central no longer has its keys (`ACI_GAP_ALLOW_REBOND`).
     BondLost,
-    /// `ACI_GAP_PROC_COMPLETE`: a GAP procedure ([`crate::gap_proc`]) ended.
+    /// `ACI_GAP_PROC_COMPLETE`: a GAP procedure ([`crate::gap_proc`]) ended, with what it
+    /// gives: a name discovery's name.
     #[non_exhaustive]
-    GapProcComplete { procedure: u8, status: BleStatus },
+    GapProcComplete { procedure: u8, status: BleStatus, data: &'a [u8] },
     /// `ACI_GAP_NUMERIC_COMPARISON_VALUE`: the six-digit number to compare.
     #[non_exhaustive]
     NumericComparison { handle: ConnHandle, value: u32 },
     /// `ACI_L2CAP_CONNECTION_UPDATE_RESP`: the central's answer to the local device's parameter
-    /// request (Core Vol 3 Part A 4.21); a result other than 0 is a refusal.
+    /// request (Core Vol 3 Part A 4.21): `accepted` when its result is 0.
     #[non_exhaustive]
-    L2capUpdateResponse { handle: ConnHandle, accepted: bool },
+    L2capUpdateResponse { handle: ConnHandle, accepted: bool, result: u16 },
+    /// `ACI_L2CAP_PROC_TIMEOUT`: the central did not answer the local device's parameter
+    /// request; the data as the chip gives it.
+    #[non_exhaustive]
+    L2capProcTimeout { handle: ConnHandle, data: &'a [u8] },
     /// `ACI_L2CAP_CONNECTION_UPDATE_REQ`: a peripheral asks the central for new parameters; the
     /// answer echoes the identifier.
     #[non_exhaustive]
@@ -96,7 +101,8 @@ pub enum VendorEvent<'a> {
     /// `ACI_GATT_SERVER_CONFIRMATION`: the client confirmed an indication.
     #[non_exhaustive]
     ServerConfirmation { handle: ConnHandle },
-    /// A vendor event this crate does not decode, by code ([`vendor`]).
+    /// A vendor event this crate does not decode, by code ([`vendor`]); as with
+    /// [`crate::Event::Unknown`], a match on it isn't stable across releases.
     #[non_exhaustive]
     Unknown { code: u16, params: &'a [u8] },
 }
@@ -116,6 +122,7 @@ impl VendorEvent<'_> {
             Self::GapProcComplete { .. } => v::GAP_PROC_COMPLETE,
             Self::NumericComparison { .. } => v::GAP_NUMERIC_COMPARISON_VALUE,
             Self::L2capUpdateResponse { .. } => v::L2CAP_CONNECTION_UPDATE_RESP,
+            Self::L2capProcTimeout { .. } => v::L2CAP_PROC_TIMEOUT,
             Self::L2capUpdateRequest { .. } => v::L2CAP_CONNECTION_UPDATE_REQ,
             Self::AttributeModified { .. } => v::GATT_ATTRIBUTE_MODIFIED,
             Self::GattProcTimeout { .. } => v::GATT_PROC_TIMEOUT,
@@ -158,16 +165,20 @@ pub(crate) fn decode(code: u16, p: &[u8]) -> Option<VendorEvent<'_>> {
         v::GAP_PASS_KEY_REQ => E::PassKeyRequest { handle: handle()? },
         v::GAP_SLAVE_SECURITY_INITIATED => E::SlaveSecurityInitiated,
         v::GAP_BOND_LOST => E::BondLost,
-        v::GAP_PROC_COMPLETE => {
-            E::GapProcComplete { procedure: byte(0)?, status: BleStatus::new(byte(1)?) }
-        }
+        v::GAP_PROC_COMPLETE => E::GapProcComplete {
+            procedure: byte(0)?,
+            status: BleStatus::new(byte(1)?),
+            data: value(p, 2)?,
+        },
         v::GAP_NUMERIC_COMPARISON_VALUE => E::NumericComparison {
             handle: handle()?,
             value: u32::from_le_bytes(*p.get(2..)?.first_chunk()?),
         },
         v::L2CAP_CONNECTION_UPDATE_RESP => {
-            E::L2capUpdateResponse { handle: handle()?, accepted: u16_at(2)? == 0 }
+            let result = u16_at(2)?;
+            E::L2capUpdateResponse { handle: handle()?, accepted: result == 0, result }
         }
+        v::L2CAP_PROC_TIMEOUT => E::L2capProcTimeout { handle: handle()?, data: value(p, 2)? },
         // The L2CAP length at 3 says nothing the event's own length doesn't.
         v::L2CAP_CONNECTION_UPDATE_REQ => E::L2capUpdateRequest {
             handle: handle()?,

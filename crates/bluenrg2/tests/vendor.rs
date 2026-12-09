@@ -94,8 +94,19 @@ fn gap_events_decode() {
     whole_and_short(
         vendor::GAP_PROC_COMPLETE,
         &[0x02, 0x48, 0x00],
-        2,
-        Vn::GapProcComplete { procedure: 0x02, status },
+        3,
+        Vn::GapProcComplete { procedure: 0x02, status, data: &[] },
+    );
+    // A name discovery's name, cut to the event.
+    whole_and_short(
+        vendor::GAP_PROC_COMPLETE,
+        &[0x04, 0x00, 0x03, b'U', b'N', b'A'],
+        3,
+        Vn::GapProcComplete { procedure: 0x04, status: BleStatus::SUCCESS, data: b"UNA" },
+    );
+    assert_eq!(
+        decode(vendor::GAP_PROC_COMPLETE, &[0x04, 0x00, 0x09, b'U']),
+        Some(Vn::GapProcComplete { procedure: 0x04, status: BleStatus::SUCCESS, data: b"U" })
     );
     let mut number = vec![0x01, 0x08];
     number.extend(123_456u32.to_le_bytes());
@@ -114,16 +125,30 @@ fn the_centrals_answer_to_a_parameter_request_is_accepted_only_at_zero() {
         resp,
         &[0x01, 0x08, 0x00, 0x00],
         4,
-        Vn::L2capUpdateResponse { handle: link(), accepted: true },
+        Vn::L2capUpdateResponse { handle: link(), accepted: true, result: 0 },
     );
-    for result in [[0x01, 0x00], [0x00, 0x01]] {
-        let r = decode(resp, &[&[0x01, 0x08][..], &result].concat());
+    for result in [0x0001, 0x0100] {
+        let r = decode(resp, &[&[0x01, 0x08][..], &u16::to_le_bytes(result)].concat());
         assert_eq!(
             r,
-            Some(Vn::L2capUpdateResponse { handle: link(), accepted: false }),
-            "{result:02X?}"
+            Some(Vn::L2capUpdateResponse { handle: link(), accepted: false, result }),
+            "{result:#06x}"
         );
     }
+}
+
+#[test]
+fn an_unanswered_parameter_request_times_out_on_its_link() {
+    whole_and_short(
+        vendor::L2CAP_PROC_TIMEOUT,
+        &[0x01, 0x08, 2, 0x12, 0x34],
+        3,
+        Vn::L2capProcTimeout { handle: link(), data: &[0x12, 0x34] },
+    );
+    assert_eq!(
+        decode(vendor::L2CAP_PROC_TIMEOUT, &[0x01, 0x08, 5, 0x12]),
+        Some(Vn::L2capProcTimeout { handle: link(), data: &[0x12] })
+    );
 }
 
 #[test]
@@ -351,6 +376,7 @@ fn every_event_names_the_code_it_came_with() {
         vendor::GAP_PROC_COMPLETE,
         vendor::GAP_NUMERIC_COMPARISON_VALUE,
         vendor::L2CAP_CONNECTION_UPDATE_RESP,
+        vendor::L2CAP_PROC_TIMEOUT,
         vendor::L2CAP_CONNECTION_UPDATE_REQ,
         vendor::GATT_ATTRIBUTE_MODIFIED,
         vendor::GATT_PROC_TIMEOUT,

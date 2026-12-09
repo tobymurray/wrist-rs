@@ -48,6 +48,7 @@ mod reference {
             | Vn::PassKeyRequest { handle }
             | Vn::NumericComparison { handle, .. }
             | Vn::L2capUpdateResponse { handle, .. }
+            | Vn::L2capProcTimeout { handle, .. }
             | Vn::L2capUpdateRequest { handle, .. }
             | Vn::AttributeModified { handle, .. }
             | Vn::GattProcTimeout { handle }
@@ -101,17 +102,24 @@ mod reference {
             (v::GAP_PASS_KEY_REQ, [lo, hi, ..]) => Vn::PassKeyRequest { handle: conn(lo, hi) },
             (v::GAP_SLAVE_SECURITY_INITIATED, _) => Vn::SlaveSecurityInitiated,
             (v::GAP_BOND_LOST, _) => Vn::BondLost,
-            (v::GAP_PROC_COMPLETE, [procedure, status, ..]) => {
-                Vn::GapProcComplete { procedure: *procedure, status: BleStatus::new(*status) }
-            }
+            (v::GAP_PROC_COMPLETE, [procedure, status, n, rest @ ..]) => Vn::GapProcComplete {
+                procedure: *procedure,
+                status: BleStatus::new(*status),
+                data: cut(*n, rest),
+            },
             (v::GAP_NUMERIC_COMPARISON_VALUE, [lo, hi, v0, v1, v2, v3, ..]) => {
                 Vn::NumericComparison {
                     handle: conn(lo, hi),
                     value: u32::from_le_bytes([*v0, *v1, *v2, *v3]),
                 }
             }
-            (v::L2CAP_CONNECTION_UPDATE_RESP, [lo, hi, r0, r1, ..]) => {
-                Vn::L2capUpdateResponse { handle: conn(lo, hi), accepted: [*r0, *r1] == [0, 0] }
+            (v::L2CAP_CONNECTION_UPDATE_RESP, [lo, hi, r0, r1, ..]) => Vn::L2capUpdateResponse {
+                handle: conn(lo, hi),
+                accepted: [*r0, *r1] == [0, 0],
+                result: word(r0, r1),
+            },
+            (v::L2CAP_PROC_TIMEOUT, [lo, hi, n, rest @ ..]) => {
+                Vn::L2capProcTimeout { handle: conn(lo, hi), data: cut(*n, rest) }
             }
             (
                 v::L2CAP_CONNECTION_UPDATE_REQ,
@@ -212,6 +220,7 @@ mod reference {
                 | v::GAP_PROC_COMPLETE
                 | v::GAP_NUMERIC_COMPARISON_VALUE
                 | v::L2CAP_CONNECTION_UPDATE_RESP
+                | v::L2CAP_PROC_TIMEOUT
                 | v::L2CAP_CONNECTION_UPDATE_REQ
                 | v::GATT_ATTRIBUTE_MODIFIED
                 | v::GATT_PROC_TIMEOUT
@@ -568,7 +577,7 @@ fn corpus() -> Vec<Vec<u8>> {
 }
 
 /// The vendor events the crate decodes, and one it doesn't.
-const VENDOR_CODES: [u16; 25] = [
+const VENDOR_CODES: [u16; 26] = [
     vendor::BLUE_INITIALIZED,
     vendor::BLUE_EVENTS_LOST,
     vendor::GAP_PAIRING_COMPLETE,
@@ -578,6 +587,7 @@ const VENDOR_CODES: [u16; 25] = [
     vendor::GAP_PROC_COMPLETE,
     vendor::GAP_NUMERIC_COMPARISON_VALUE,
     vendor::L2CAP_CONNECTION_UPDATE_RESP,
+    vendor::L2CAP_PROC_TIMEOUT,
     vendor::L2CAP_CONNECTION_UPDATE_REQ,
     vendor::GATT_ATTRIBUTE_MODIFIED,
     vendor::GATT_PROC_TIMEOUT,
