@@ -1,6 +1,6 @@
 //! One chosen peripheral, with this device as the central, whose stage the reconciler works towards.
 
-use crate::{FailureKind, Status, Instant, ConnHandle, Millis, PeerAddr};
+use crate::{FailureKind, Reason, Instant, ConnHandle, Millis, PeerAddr};
 
 use crate::policy::goals::Power;
 use crate::policy::plan::Conflict;
@@ -132,7 +132,7 @@ pub enum Event {
     Withdrawn,
     LinkUp(ConnHandle),
     ConnectFailed(FailureKind),
-    LinkDown(ConnHandle, Status),
+    LinkDown(ConnHandle, Reason),
     Secured(bool),
     /// Discovery ended: whether the profile's service and characteristics were found.
     Discovered(bool),
@@ -204,7 +204,7 @@ impl Peripheral {
             }
             (Stage::Seeking { .. }, Event::Withdrawn) => self.tried = false,
             (Stage::Linked { link, quick, linked_before, .. }, Event::LinkDown(id, reason)) if id == link => {
-                if reason == Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT {
+                if reason == Reason::CONN_FAILED_SYNCHRONIZATION_TIMEOUT {
                     self.linked_since_heard = linked_before;
                     if quick < QUICK_RETRIES {
                         self.seek(now, quick + 1);

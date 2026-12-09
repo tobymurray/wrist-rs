@@ -332,7 +332,7 @@ fn a_quiet_straps_age_is_redrawn_for_under_half_a_minute() {
         };
         // The strap is gone: the chip ends the drop at once, and takes each attempt, which fails.
         if let Stage::Dropping { link, .. } = p.stage {
-            p = p.step(&c, now, Event::LinkDown(link, wrist_ble::Status::CONN_TERMINATED_BY_LOCAL_HOST));
+            p = p.step(&c, now, Event::LinkDown(link, wrist_ble::Reason::CONN_TERMINATED_BY_LOCAL_HOST));
         }
         if matches!(p.stage, Stage::Seeking { since, .. } if since == now) {
             p = p.step(&c, now, Event::Attempting);

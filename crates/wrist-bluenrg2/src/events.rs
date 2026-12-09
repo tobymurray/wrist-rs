@@ -3,7 +3,7 @@
 use bluenrg2::{gap_proc, BleStatus, BootReason, Event, PairingStatus, VendorEvent};
 use wrist_ble::{
     AttRef, ChipInfo, ConnHandle, Failure, FailureKind, LeConnRole, LinkParams, LinkStatus, Micros, PairingEvent, PairingStep, ParamRange, Payload,
-    PeerAddr, RadioEvent, ResetCause, Status, MAX_LINKS,
+    PeerAddr, RadioEvent, Reason, ResetCause, MAX_LINKS,
 };
 
 use crate::client::{self, Piece, MAX_PIECES};
@@ -154,11 +154,11 @@ impl Translator {
                     self.phone = None;
                 }
                 self.forget(link);
-                RadioEvent::LinkDown { link, reason: Status::new(reason.into_inner()) }
+                RadioEvent::LinkDown { link, reason: Reason(reason.into_inner()) }
             }
-            e @ (Event::EncryptionChange { .. } | Event::EncryptionKeyRefresh { .. }) => {
+            e @ (Event::EncryptionChange { status, .. } | Event::EncryptionKeyRefresh { status, .. }) => {
                 let (link, on) = e.encryption()?;
-                RadioEvent::Encryption { link, on }
+                RadioEvent::Encryption { link, on: if status == BleStatus::SUCCESS { Ok(on) } else { Err(Reason(status.into_inner())) } }
             }
             Event::LeDataLengthChange { handle, max_tx_octets, max_tx_time, max_rx_octets, max_rx_time, .. } => RadioEvent::DataLength {
                 link: handle,
@@ -199,12 +199,13 @@ impl Translator {
             VendorEvent::EventsLost { .. } => RadioEvent::EventsLost,
             VendorEvent::NumericComparison { handle, value, .. } => RadioEvent::Pairing(PairingEvent { link: handle, step: PairingStep::Numeric(value) }),
             VendorEvent::PassKeyRequest { handle, .. } => RadioEvent::Pairing(PairingEvent { link: handle, step: PairingStep::PasskeyWanted }),
-            VendorEvent::PairingComplete { handle, status, .. } => {
+            VendorEvent::PairingComplete { handle, status, reason, .. } => {
                 let step = match status {
                     PairingStatus::SUCCESS => PairingStep::Complete,
+                    PairingStatus::TIMEOUT => PairingStep::TimedOut,
                     PairingStatus::LTK_MISSING_LOCAL => PairingStep::LocalKeyMissing,
                     PairingStatus::LTK_MISSING_PEER => PairingStep::PeerKeyMissing,
-                    _ => PairingStep::Failed,
+                    _ => PairingStep::Failed(reason.map(|r| Reason(r.into_inner()))),
                 };
                 RadioEvent::Pairing(PairingEvent { link: handle, step })
             }

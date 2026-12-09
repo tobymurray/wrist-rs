@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use wrist_ble::{Activities, Admitted, Change, ConnHandle, ConnParams, Duration, Exclusion, FailureKind, Instant, Micros, Millis, PairingStep, SchedKind, Schedule, Status};
+use wrist_ble::{Activities, Admitted, Change, ConnHandle, ConnParams, Duration, Exclusion, FailureKind, Instant, Micros, Millis, PairingStep, SchedKind, Schedule, Reason};
 use wrist_ble::policy::chip::{self, Chip, ChipMachine, FaultCause, StartId};
 use wrist_ble::policy::goals::Power;
 use wrist_ble::policy::peripheral::{self as per, Event, Peripheral, Stage, StopReason, Then, GIVE_UP};
@@ -55,7 +55,7 @@ fn phone_encrypted_in_time_is_never_asked() {
 fn phone_parameters_wait_out_a_pairing() {
     let (p, _) = actions(up(0), 500, phone::Event::Pairing(phone(), PairingStep::Numeric(1)));
     assert!(!p.may_ask_params(t(2_000)));
-    let (p, _) = actions(p, 3_000, phone::Event::Pairing(phone(), PairingStep::Failed));
+    let (p, _) = actions(p, 3_000, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert!(p.may_ask_params(t(3_000)));
 }
 
@@ -67,7 +67,7 @@ fn phone_numeric_comparison_is_left_to_the_chips_timeout() {
     let (p, a) = actions(p, deadline, phone::Event::Tick);
     assert_eq!(a, NONE);
     assert!(matches!(p, Phone::Up(l) if matches!(l.security, Security::Pairing { .. })));
-    let (p, a) = actions(p, deadline + 2, phone::Event::Pairing(phone(), PairingStep::Failed));
+    let (p, a) = actions(p, deadline + 2, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert_eq!(a, NONE);
     assert!(matches!(p, Phone::Up(l) if l.security == Security::Unsecured));
     assert!(p.may_ask_params(t(deadline + 2)));
@@ -86,7 +86,7 @@ fn phone_numeric_comparison_the_chip_never_ends_is_refused_at_the_backstop() {
     assert_eq!(p.deadline(), None);
     assert_eq!(actions(p, backstop + 500, phone::Event::Answer(true)).1, NONE);
     // The chip's refusal, late, changes nothing.
-    let (q, a) = actions(p, backstop + 600, phone::Event::Pairing(phone(), PairingStep::Failed));
+    let (q, a) = actions(p, backstop + 600, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert_eq!((q, a), (p, NONE));
 }
 
@@ -164,14 +164,14 @@ fn phone_missing_its_key_has_lost_its_bond() {
 fn phone_bond_lost_is_told_in_either_order() {
     let (p, a) = actions(up(0), 100, phone::Event::BondLost(phone()));
     assert_eq!(a, [Action::AllowRebond(phone())]);
-    let (_, a) = actions(p, 30_000, phone::Event::Pairing(phone(), PairingStep::Failed));
+    let (_, a) = actions(p, 30_000, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert_eq!(a, [Action::TellBondLost(phone())]);
 
-    let (p, a) = actions(up(0), 100, phone::Event::Pairing(phone(), PairingStep::Failed));
+    let (p, a) = actions(up(0), 100, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert_eq!(a, NONE);
     let (p, a) = actions(p, 30_000, phone::Event::BondLost(phone()));
     assert_eq!(a, [Action::AllowRebond(phone()), Action::TellBondLost(phone())]);
-    let (_, a) = actions(p, 31_000, phone::Event::Pairing(phone(), PairingStep::Failed));
+    let (_, a) = actions(p, 31_000, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert_eq!(a, NONE);
 }
 
@@ -185,7 +185,7 @@ fn phone_comparison_outlasts_a_resync_that_cannot_tell() {
 #[test]
 fn phone_link_found_unencrypted_after_encryption_starts_afresh() {
     let (p, _) = actions(up(0), 100, phone::Event::BondLost(phone()));
-    let (p, a) = actions(p, 200, phone::Event::Pairing(phone(), PairingStep::Failed));
+    let (p, a) = actions(p, 200, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert_eq!(a, [Action::TellBondLost(phone())]);
     let (p, _) = actions(p, 300, phone::Event::Encryption(phone(), true));
     let (p, _) = actions(p, 100_000, phone::Event::Resynced(phone(), Some(false)));
@@ -194,7 +194,7 @@ fn phone_link_found_unencrypted_after_encryption_starts_afresh() {
     assert_eq!((p.deadline(), p.settled_at()), (Some(t(105_000)), Some(t(103_000))));
     let (p, a) = actions(p, 101_000, phone::Event::BondLost(phone()));
     assert_eq!(a, [Action::AllowRebond(phone())]);
-    assert_eq!(actions(p, 102_000, phone::Event::Pairing(phone(), PairingStep::Failed)).1, [Action::TellBondLost(phone())]);
+    assert_eq!(actions(p, 102_000, phone::Event::Pairing(phone(), PairingStep::Failed(None))).1, [Action::TellBondLost(phone())]);
 }
 
 /// A resync that finds a link unencrypted after its pairing failed can't say it is the same link,
@@ -202,7 +202,7 @@ fn phone_link_found_unencrypted_after_encryption_starts_afresh() {
 #[test]
 fn phone_link_whose_pairing_failed_found_unencrypted_is_held_again() {
     let (p, _) = actions(up(0), 100, phone::Event::BondLost(phone()));
-    let (p, a) = actions(p, 30_000, phone::Event::Pairing(phone(), PairingStep::Failed));
+    let (p, a) = actions(p, 30_000, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert_eq!(a, [Action::TellBondLost(phone())]);
     assert!(p.may_ask_params(t(30_000)));
     let (p, _) = actions(p, 40_000, phone::Event::Resynced(phone(), Some(false)));
@@ -213,7 +213,7 @@ fn phone_link_whose_pairing_failed_found_unencrypted_is_held_again() {
     // A central the chip has keys for answers the request by pairing, and the chip says so again.
     let (p, a) = actions(p, 46_000, phone::Event::BondLost(phone()));
     assert_eq!(a, [Action::AllowRebond(phone())]);
-    let (p, a) = actions(p, 75_000, phone::Event::Pairing(phone(), PairingStep::Failed));
+    let (p, a) = actions(p, 75_000, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert_eq!(a, NONE, "told once");
     assert!(p.may_ask_params(t(75_000)));
 }
@@ -223,7 +223,7 @@ fn phone_link_whose_pairing_failed_found_unencrypted_is_held_again() {
 #[test]
 fn phone_link_remade_after_a_failed_pairing_is_not_held_for_life() {
     let (p, _) = actions(up(0), 100, phone::Event::BondLost(phone()));
-    let (p, _) = actions(p, 30_000, phone::Event::Pairing(phone(), PairingStep::Failed));
+    let (p, _) = actions(p, 30_000, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     let (p, _) = actions(p, 40_000, phone::Event::Resynced(phone(), Some(false)));
     let (p, a) = actions(p, 45_000, phone::Event::Tick);
     assert_eq!(a, [Action::RequestSecurity(phone())]);
@@ -261,7 +261,7 @@ fn phone_security_request_outcome_is_the_chips_when_it_comes() {
     let (p, a) = actions(up(0), 5_000, phone::Event::Tick);
     assert_eq!(a, [Action::RequestSecurity(phone())]);
     assert!(phone::SECURITY_REQUEST_OUTCOME > Millis::secs(30));
-    let (p, a) = actions(p, 35_000, phone::Event::Pairing(phone(), PairingStep::Failed));
+    let (p, a) = actions(p, 35_000, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert_eq!(a, NONE);
     assert!(p.may_ask_params(t(35_000)));
     assert_eq!(p.deadline(), None);
@@ -303,7 +303,7 @@ fn phone_link_waiting_to_pair_found_unencrypted_is_unchanged() {
     let (q, a) = actions(p, 4_000, phone::Event::Resynced(phone(), Some(false)));
     assert_eq!((q, a), (p, NONE));
     // A pairing started again after one failed is left to finish.
-    let (p, _) = actions(p, 34_000, phone::Event::Pairing(phone(), PairingStep::Failed));
+    let (p, _) = actions(p, 34_000, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     let (p, _) = actions(p, 35_000, phone::Event::Pairing(phone(), PairingStep::Numeric(8)));
     let (q, a) = actions(p, 36_000, phone::Event::Resynced(phone(), Some(false)));
     assert_eq!((q, a), (p, NONE));
@@ -445,7 +445,7 @@ fn a_link_that_drops_as_it_is_set_up_earns_no_give_up_credit() {
     let p = Peripheral::default()
         .step(&c, t(0), Event::Want)
         .step(&c, t(100), Event::LinkUp(sensor()))
-        .step(&c, t(150), Event::LinkDown(sensor(), Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT));
+        .step(&c, t(150), Event::LinkDown(sensor(), Reason::CONN_FAILED_SYNCHRONIZATION_TIMEOUT));
     assert_eq!(p.stage, Stage::Seeking { since: t(150), quick: 1 });
     let end = t(u64::from(GIVE_UP.0) + 1_000);
     assert_eq!(run(p, &c, t(150), end).stage, Stage::Stopped(StopReason::NotFound));
@@ -496,7 +496,7 @@ fn a_flapping_strap_delivering_most_readings_is_never_stopped() {
         now += 1_000;
         let second = now / 1_000;
         if second.is_multiple_of(40) {
-            p = p.step(&c, t(now), Event::LinkDown(sensor(), Status::CONN_TIMEOUT));
+            p = p.step(&c, t(now), Event::LinkDown(sensor(), Reason::CONN_TIMEOUT));
             for e in [Event::LinkUp(sensor()), Event::Discovered(true), Event::Subscribed(true)] {
                 p = p.step(&c, t(now + 7_000), e);
             }
@@ -534,7 +534,7 @@ fn a_service_that_appears_late_goes_live() {
     let mut p = Peripheral::default().step(&c, t(0), Event::Want);
     p = p.step(&c, t(100), Event::LinkUp(sensor())).step(&c, t(200), Event::Discovered(false));
     assert_eq!(p.stage, Stage::Dropping { link: sensor(), then: Then::Rediscover });
-    p = p.step(&c, t(300), Event::LinkDown(sensor(), Status::CONN_TERMINATED_BY_LOCAL_HOST));
+    p = p.step(&c, t(300), Event::LinkDown(sensor(), Reason::CONN_TERMINATED_BY_LOCAL_HOST));
     assert_eq!(p.stage, Stage::Waiting { until: t(300) + per::REDISCOVER_AFTER });
     p = run(p, &c, t(300), t(10_300));
     assert!(matches!(p.stage, Stage::Seeking { .. }));
@@ -550,7 +550,7 @@ fn a_silent_strap_is_dropped_and_looked_for_again() {
     let p = live(&c, t(0)).step(&c, t(1_000), bpm(72));
     let p = run(p, &c, t(1_000), t(31_000));
     assert_eq!(p.stage, Stage::Dropping { link: sensor(), then: Then::Reconnect });
-    let p = p.step(&c, t(31_100), Event::LinkDown(sensor(), Status::CONN_TERMINATED_BY_LOCAL_HOST));
+    let p = p.step(&c, t(31_100), Event::LinkDown(sensor(), Reason::CONN_TERMINATED_BY_LOCAL_HOST));
     assert!(matches!(p.stage, Stage::Seeking { .. }));
     assert_eq!(p.lost_since, Some(t(31_000)));
 }
@@ -562,7 +562,7 @@ fn a_drop_that_ends_past_the_give_up_stops_instead_of_seeking() {
     let p = Peripheral::default().step(&c, t(0), Event::Want).step(&c, before, Event::LinkUp(sensor()));
     let p = p.step(&c, before + Millis(500), Event::ProcedureFailed);
     assert_eq!(p.stage, Stage::Dropping { link: sensor(), then: Then::Reconnect });
-    let p = p.step(&c, t(u64::from(GIVE_UP.0) + 1_000), Event::LinkDown(sensor(), Status::CONN_TERMINATED_BY_LOCAL_HOST));
+    let p = p.step(&c, t(u64::from(GIVE_UP.0) + 1_000), Event::LinkDown(sensor(), Reason::CONN_TERMINATED_BY_LOCAL_HOST));
     assert_eq!(p.stage, Stage::Stopped(StopReason::KeptDropping));
 }
 
@@ -581,7 +581,7 @@ fn an_idle_sensor_never_read_and_lost_is_not_found_after_a_fresh_give_up() {
     let c = ctx(&CSC);
     let p = run(live(&c, t(0)), &c, t(0), t(30 * 60_000));
     let lost = t(30 * 60_000);
-    let p = p.step(&c, lost, Event::LinkDown(sensor(), Status::CONN_TIMEOUT));
+    let p = p.step(&c, lost, Event::LinkDown(sensor(), Reason::CONN_TIMEOUT));
     assert!(matches!(p.stage, Stage::Seeking { .. }), "{:?}", p.stage);
     assert_eq!(p.deadline(&c, lost).map(|d| d > lost), Some(true));
     let p = run(p, &c, lost, lost + GIVE_UP - Millis(1));
@@ -597,7 +597,7 @@ fn pairing_failure_stops_with_its_reason() {
     assert!(matches!(p.stage, Stage::Linked { phase: per::Phase::Securing, .. }));
     let p = p.step(&c, t(200), Event::Secured(false));
     assert_eq!(p.stage, Stage::Dropping { link: sensor(), then: Then::Stop(StopReason::PairingFailed) });
-    let p = p.step(&c, t(300), Event::LinkDown(sensor(), Status::CONN_TERMINATED_BY_LOCAL_HOST));
+    let p = p.step(&c, t(300), Event::LinkDown(sensor(), Reason::CONN_TERMINATED_BY_LOCAL_HOST));
     assert_eq!(p.stage, Stage::Stopped(StopReason::PairingFailed));
     assert!(matches!(p.step(&c, t(400), Event::Retry).stage, Stage::Seeking { .. }));
 }
@@ -623,7 +623,7 @@ fn radio_busy_resumes_when_the_conflict_ends() {
     let c = ctx(&HR);
     let p = live(&c, t(0)).step(&c, t(100), Event::Busy(Conflict::Transfer));
     assert_eq!(p.stage, Stage::Dropping { link: sensor(), then: Then::Stop(StopReason::RadioBusy(Conflict::Transfer)) });
-    let p = p.step(&c, t(200), Event::LinkDown(sensor(), Status::CONN_TERMINATED_BY_LOCAL_HOST));
+    let p = p.step(&c, t(200), Event::LinkDown(sensor(), Reason::CONN_TERMINATED_BY_LOCAL_HOST));
     let p = run(p, &c, t(200), t(20 * 60_000));
     assert_eq!(p.stage, Stage::Stopped(StopReason::RadioBusy(Conflict::Transfer)));
     let p = p.step(&c, t(20 * 60_000), Event::Free);
@@ -636,7 +636,7 @@ fn unwanted_drops_its_link_first() {
     let c = ctx(&HR);
     let p = live(&c, t(0)).step(&c, t(100), Event::Unwant);
     assert_eq!(p.stage, Stage::Dropping { link: sensor(), then: Then::Off });
-    assert_eq!(p.step(&c, t(200), Event::LinkDown(sensor(), Status::CONN_TERMINATED_BY_LOCAL_HOST)).stage, Stage::Off);
+    assert_eq!(p.step(&c, t(200), Event::LinkDown(sensor(), Reason::CONN_TERMINATED_BY_LOCAL_HOST)).stage, Stage::Off);
     let p = Peripheral::default().step(&c, t(0), Event::Want).step(&c, t(10), Event::Unwant);
     assert_eq!(p.stage, Stage::Off);
 }
@@ -790,7 +790,7 @@ fn phone_link_remade_mid_pairing_keeps_its_lost_bond() {
     let (p, a) = actions(p, 6_000, phone::Event::BondLost(phone()));
     assert_eq!(a, [Action::AllowRebond(phone())]);
     let (p, _) = actions(p, 8_000, phone::Event::Resynced(phone(), Some(false)));
-    let (_, a) = actions(p, 20_000, phone::Event::Pairing(phone(), PairingStep::Failed));
+    let (_, a) = actions(p, 20_000, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert_eq!(a, [Action::TellBondLost(phone())]);
 }
 
@@ -804,7 +804,7 @@ fn phone_link_remade_from_unknown_keeps_its_lost_bond() {
     let (p, _) = actions(p, 8_000, phone::Event::Resynced(phone(), Some(false)));
     let (p, a) = actions(p, 13_000, phone::Event::Tick);
     assert_eq!(a, [Action::RequestSecurity(phone())]);
-    let (_, a) = actions(p, 14_000, phone::Event::Pairing(phone(), PairingStep::Failed));
+    let (_, a) = actions(p, 14_000, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert_eq!(a, [Action::TellBondLost(phone())]);
 }
 
@@ -812,12 +812,12 @@ fn phone_link_remade_from_unknown_keeps_its_lost_bond() {
 #[test]
 fn phone_link_remade_after_a_failed_pairing_tells_a_later_lost_bond_only_if_it_fails_again() {
     let (p, _) = actions(up(0), 5_000, phone::Event::Tick);
-    let (p, _) = actions(p, 6_000, phone::Event::Pairing(phone(), PairingStep::Failed));
+    let (p, _) = actions(p, 6_000, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     let (p, _) = actions(p, 8_000, phone::Event::Resynced(phone(), Some(false)));
     let (p, a) = actions(p, 9_000, phone::Event::BondLost(phone()));
     assert_eq!(a, [Action::AllowRebond(phone())]);
     let (failed, _) = actions(p, 13_000, phone::Event::Tick);
-    let (_, a) = actions(failed, 20_000, phone::Event::Pairing(phone(), PairingStep::Failed));
+    let (_, a) = actions(failed, 20_000, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert_eq!(a, [Action::TellBondLost(phone())]);
     let (_, a) = actions(failed, 20_000, phone::Event::Encryption(phone(), true));
     assert!(!a.contains(&Action::TellBondLost(phone())), "re-bonded: {a:?}");
@@ -844,7 +844,7 @@ fn another_links_loss_is_not_this_peripherals() {
     let linked = Peripheral::default().step(&c, t(0), Event::Want).step(&c, t(100), Event::LinkUp(sensor()));
     let dropping = live(&c, t(0)).step(&c, t(50), Event::Unwant);
     for p in [linked, live(&c, t(0)), dropping] {
-        for reason in [Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT, Status::CONN_TIMEOUT] {
+        for reason in [Reason::CONN_FAILED_SYNCHRONIZATION_TIMEOUT, Reason::CONN_TIMEOUT] {
             assert_eq!(p.step(&c, t(200), Event::LinkDown(other, reason)), p, "{:?}", p.stage);
         }
     }
@@ -857,10 +857,10 @@ fn a_link_that_keeps_dropping_as_it_is_set_up_backs_off_after_its_quick_retries(
     let c = ctx(&HR);
     let mut p = Peripheral::default().step(&c, t(0), Event::Want);
     for n in 1..=per::QUICK_RETRIES {
-        p = p.step(&c, t(100), Event::LinkUp(sensor())).step(&c, t(100), Event::LinkDown(sensor(), Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT));
+        p = p.step(&c, t(100), Event::LinkUp(sensor())).step(&c, t(100), Event::LinkDown(sensor(), Reason::CONN_FAILED_SYNCHRONIZATION_TIMEOUT));
         assert_eq!(p.stage, Stage::Seeking { since: t(100), quick: n });
     }
-    p = p.step(&c, t(200), Event::LinkUp(sensor())).step(&c, t(200), Event::LinkDown(sensor(), Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT));
+    p = p.step(&c, t(200), Event::LinkUp(sensor())).step(&c, t(200), Event::LinkDown(sensor(), Reason::CONN_FAILED_SYNCHRONIZATION_TIMEOUT));
     assert!(matches!(p.stage, Stage::Backoff { .. }), "{p:?}");
 }
 
@@ -912,7 +912,7 @@ fn an_early_tick_leaves_an_attempt_or_a_wait_alone() {
 fn a_drop_ages_out_of_the_window_when_the_deadline_says() {
     let c = ctx(&HR);
     let relink = |p: Peripheral, at: Instant| {
-        [Event::LinkDown(sensor(), Status::CONN_TIMEOUT), Event::LinkUp(sensor()), Event::Discovered(true), Event::Subscribed(true)]
+        [Event::LinkDown(sensor(), Reason::CONN_TIMEOUT), Event::LinkUp(sensor()), Event::Discovered(true), Event::Subscribed(true)]
             .into_iter()
             .fold(p, |p, e| p.step(&c, at, e))
     };
@@ -942,10 +942,10 @@ fn a_drop_ages_out_of_the_window_when_the_deadline_says() {
 #[test]
 fn a_drop_at_the_first_instant_counts() {
     let c = ctx(&HR);
-    let p = [Event::LinkDown(sensor(), Status::CONN_TIMEOUT), Event::LinkUp(sensor()), Event::Discovered(true), Event::Subscribed(true)]
+    let p = [Event::LinkDown(sensor(), Reason::CONN_TIMEOUT), Event::LinkUp(sensor()), Event::Discovered(true), Event::Subscribed(true)]
         .into_iter()
         .fold(live(&c, t(0)), |p, e| p.step(&c, t(0), e));
-    let p = p.step(&c, t(1_000), Event::LinkDown(sensor(), Status::CONN_TIMEOUT));
+    let p = p.step(&c, t(1_000), Event::LinkDown(sensor(), Reason::CONN_TIMEOUT));
     assert!(p.unstable(&HR, t(1_000), false));
 }
 
@@ -1031,7 +1031,7 @@ fn phone_ignores_another_links_events() {
         phone::Event::Resynced(sensor(), None),
         phone::Event::Resynced(sensor(), Some(true)),
         phone::Event::Pairing(sensor(), PairingStep::Numeric(1)),
-        phone::Event::Pairing(sensor(), PairingStep::Failed),
+        phone::Event::Pairing(sensor(), PairingStep::Failed(None)),
         phone::Event::BondLost(sensor()),
         phone::Event::ParamsChanged(sensor()),
     ] {

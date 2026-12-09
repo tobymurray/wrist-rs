@@ -607,7 +607,7 @@ impl<O: Observer> Shadow<O> {
                 self.advertising = false;
             }
             RadioEvent::LinkDown { link, .. } if self.phone == Some(link) => self.phone = None,
-            RadioEvent::Encryption { link, on: true } if self.phone == Some(link) => self.encrypted = true,
+            RadioEvent::Encryption { link, on: Ok(true) } if self.phone == Some(link) => self.encrypted = true,
             RadioEvent::Ready(_) => {
                 self.phone = None;
                 self.advertising = false;

@@ -3,7 +3,7 @@
 
 use wrist_ble::{
     AddrKind, BdAddr, ConnHandle, Duration, Failure, FailureKind, Instant, LeConnRole, LinkParams, Op, OpId, Outcome, PeerAddr,
-    RadioEvent, Snapshot, Status, MAX_LINKS,
+    RadioEvent, Snapshot, Reason, MAX_LINKS,
 };
 use wrist_ble::policy::engine::{Core, Input, Outputs, ASKS_PER_WANT, BUSY_BUDGET};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
@@ -123,7 +123,7 @@ impl Bench {
     }
 
     fn encrypted(&mut self, ms: u64) -> Outputs {
-        self.at(ms, Input::Radio(RadioEvent::Encryption { link: link(), on: true }))
+        self.at(ms, Input::Radio(RadioEvent::Encryption { link: link(), on: Ok(true) }))
     }
 
     fn params(&mut self, ms: u64, p: LinkParams) -> Outputs {
@@ -153,7 +153,7 @@ fn asks(ops: &[Op]) -> usize {
 fn asked_on_battery() -> Bench {
     let mut b = Bench::new(battery());
     b.phone_up(1_000);
-    let out = b.at(1_300, Input::Radio(RadioEvent::Encryption { link: link(), on: true }));
+    let out = b.at(1_300, Input::Radio(RadioEvent::Encryption { link: link(), on: Ok(true) }));
     assert!(matches!(out.op, Some(Op::UpdateParams(l, _)) if l == link()), "{out:?}");
     b
 }
@@ -436,7 +436,7 @@ fn an_answer_passes_a_pending_security_request() {
     let out = b.at(6_100, Input::Radio(RadioEvent::BondLost(link())));
     assert_eq!(out.op, Some(Op::AllowRebond(link())), "{out:?}");
     b.accept();
-    let out = b.at(6_400, Input::Radio(RadioEvent::Encryption { link: link(), on: true }));
+    let out = b.at(6_400, Input::Radio(RadioEvent::Encryption { link: link(), on: Ok(true) }));
     assert!(matches!(out.op, Some(Op::UpdateParams(l, _)) if l == link()), "{out:?}");
 }
 
@@ -496,7 +496,7 @@ fn an_occasional_busy_refusal_is_only_retried() {
 fn a_link_a_resync_finds_again_is_judged_afresh() {
     let mut b = Bench::new(Goals { radio_on: true, power: Power::Cable, ..Goals::OFF });
     b.phone_up(1_000);
-    let out = b.at(1_300, Input::Radio(RadioEvent::Encryption { link: link(), on: true }));
+    let out = b.at(1_300, Input::Radio(RadioEvent::Encryption { link: link(), on: Ok(true) }));
     assert_eq!(out.op, None, "30 ms fits the cable's ask: {out:?}");
     let out = b.at(2_000, Input::Radio(RadioEvent::EventsLost));
     assert!(out.snapshot);
@@ -682,7 +682,7 @@ fn the_consoles_ask_ends_with_its_link_or_the_menus_ask() {
     assert_eq!(b.core.phone_want(), Some(MENU.phone[1].params), "the battery");
     b.at(5_000, Input::IntervalNow(now));
     assert_eq!(b.core.phone_want(), Some(now));
-    b.at(6_000, Input::Radio(RadioEvent::LinkDown { link: link(), reason: Status::REMOTE_USER_TERMINATED_CONN }));
+    b.at(6_000, Input::Radio(RadioEvent::LinkDown { link: link(), reason: Reason::REMOTE_USER_TERMINATED_CONN }));
     assert_eq!(b.core.phone_want(), Some(MENU.phone[1].params), "the link ended");
     b.phone_up(7_000);
     assert_eq!(b.core.phone_want(), Some(MENU.phone[1].params), "nor the next link");
@@ -730,10 +730,10 @@ fn security_events_end_the_security_request_alone() {
     use wrist_ble::{PairingEvent, PairingStep};
     let mut b = asked_on_battery();
     b.accept();
-    b.at(1_400, Input::Radio(RadioEvent::Encryption { link: link(), on: true }));
+    b.at(1_400, Input::Radio(RadioEvent::Encryption { link: link(), on: Ok(true) }));
     b.at(1_500, Input::Radio(RadioEvent::Pairing(PairingEvent { link: link(), step: PairingStep::Complete })));
     assert!(matches!(pending(&b), Some(Op::UpdateParams(..))), "{:?}", pending(&b));
-    for end in [RadioEvent::Encryption { link: link(), on: true }, RadioEvent::Pairing(PairingEvent { link: link(), step: PairingStep::Complete })] {
+    for end in [RadioEvent::Encryption { link: link(), on: Ok(true) }, RadioEvent::Pairing(PairingEvent { link: link(), step: PairingStep::Complete })] {
         let mut b = Bench::new(battery());
         b.phone_up(1_000);
         assert_eq!(b.at(6_000, Input::Tick).op, Some(Op::RequestSecurity(link())));
@@ -763,11 +763,11 @@ fn a_security_request_waits_for_its_links_ask() {
 fn link_losses_and_unknown_events_are_counted() {
     let mut b = Bench::new(battery());
     b.phone_up(1_000);
-    b.at(2_000, Input::Radio(RadioEvent::LinkDown { link: link(), reason: Status::CONN_TERMINATED_DUE_TO_MIC_FAILURE }));
+    b.at(2_000, Input::Radio(RadioEvent::LinkDown { link: link(), reason: Reason::CONN_TERMINATED_DUE_TO_MIC_FAILURE }));
     let c = b.core.counters;
     assert_eq!((c.mic_failures, c.instant_passed), (1, 0));
     b.phone_up(3_000);
-    b.at(4_000, Input::Radio(RadioEvent::LinkDown { link: link(), reason: Status::INSTANT_PASSED }));
+    b.at(4_000, Input::Radio(RadioEvent::LinkDown { link: link(), reason: Reason::INSTANT_PASSED }));
     let c = b.core.counters;
     assert_eq!((c.mic_failures, c.instant_passed), (1, 1));
     b.at(5_000, Input::Radio(RadioEvent::Unknown { raw_code: 0x0C99 }));
@@ -990,7 +990,7 @@ fn an_answer_that_passed_and_never_ends_times_out() {
 #[test]
 fn an_answer_that_passed_ends_with_its_link() {
     let (mut b, id) = answer_passed();
-    b.at(6_200, Input::Radio(RadioEvent::LinkDown { link: link(), reason: Status::CONN_TIMEOUT }));
+    b.at(6_200, Input::Radio(RadioEvent::LinkDown { link: link(), reason: Reason::CONN_TIMEOUT }));
     assert_eq!(b.core.passed().count(), 0);
     let failed = b.core.counters.failed;
     b.at(6_300, Input::Radio(RadioEvent::Done(id, Err(Failure { kind: FailureKind::NotConnected, native: 0x02 }))));

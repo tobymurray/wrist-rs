@@ -1,7 +1,7 @@
 //! Every interleaving, within bounds, of what the radio and the user can do to each machine.
 
 use stateright::{Checker, Model, Property};
-use wrist_ble::{AddrKind, BdAddr, BluetoothUuid, ConnHandle, FailureKind, Instant, Millis, PairingStep, PeerAddr, ResetCause, Status};
+use wrist_ble::{AddrKind, BdAddr, BluetoothUuid, ConnHandle, FailureKind, Instant, Millis, PairingStep, PeerAddr, ResetCause, Reason};
 use wrist_ble::policy::chip::{self, Chip, ChipMachine, RESETS_PER_HOUR, RETRY_PROVEN};
 use wrist_ble::policy::goals::Power;
 use wrist_ble::policy::peripheral::{self, Ctx, Event as E, Peripheral, Stage, GIVE_UP};
@@ -126,7 +126,7 @@ impl Model for Peripherals {
         }
         // A disconnection the core asks for ends, by its deadline, in the link going down.
         if let Stage::Dropping { link, .. } = s.machine.stage {
-            out.push(PeerAct::Radio(peripheral::Event::LinkDown(link, Status::CONN_TERMINATED_BY_LOCAL_HOST)));
+            out.push(PeerAct::Radio(peripheral::Event::LinkDown(link, Reason::CONN_TERMINATED_BY_LOCAL_HOST)));
             return;
         }
         out.push(PeerAct::Wait);
@@ -151,10 +151,10 @@ impl Model for Peripherals {
                 radio(E::Discovered(false));
                 radio(E::Subscribed(true));
                 radio(E::ProcedureFailed);
-                radio(E::LinkDown(link(), Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT));
-                radio(E::LinkDown(link(), Status::CONN_TIMEOUT));
+                radio(E::LinkDown(link(), Reason::CONN_FAILED_SYNCHRONIZATION_TIMEOUT));
+                radio(E::LinkDown(link(), Reason::CONN_TIMEOUT));
             }
-            Stage::Live { .. } => radio(E::LinkDown(link(), Status::CONN_TIMEOUT)),
+            Stage::Live { .. } => radio(E::LinkDown(link(), Reason::CONN_TIMEOUT)),
             _ => {}
         }
         if !s.busy {
@@ -261,7 +261,7 @@ impl Model for Phones {
                 phone::Event::LinkDown(link()),
                 phone::Event::Encryption(link(), true),
                 phone::Event::Pairing(link(), PairingStep::Numeric(1)),
-                phone::Event::Pairing(link(), PairingStep::Failed),
+                phone::Event::Pairing(link(), PairingStep::Failed(None)),
                 phone::Event::Pairing(link(), PairingStep::PasskeyWanted),
                 phone::Event::BondLost(link()),
                 phone::Event::ParamsChanged(link()),
@@ -310,7 +310,7 @@ impl Model for Phones {
             }
             phone::Event::Resynced(_, None) if n.showing.is_none() => n.encrypted = None,
             phone::Event::Pairing(_, PairingStep::Numeric(_)) => n.showing = Some(now),
-            phone::Event::Pairing(_, PairingStep::Failed) => n.showing = None,
+            phone::Event::Pairing(_, PairingStep::Failed(None)) => n.showing = None,
             _ => {}
         }
         for a in actions.iter() {

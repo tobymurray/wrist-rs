@@ -3,7 +3,7 @@
 use crate::{
     Activities, Admitted, Capabilities, Cccd, CentralSlot, Change, CharRef, ChipInfo, ConnHandle, ConnParams, DisconnectReason, DiscoverWhat, Failure,
     FailureKind, Fault, Instant, LeConnRole, LinkParams, Micros, Millis, Op, OpId, OpKind, Outcome, PairingStep, PeerAddr, RadioEvent, ResetCause,
-    ScanParams, Schedule, ServiceRef, Snapshot, Status,
+    ScanParams, Schedule, ServiceRef, Snapshot, Reason,
 };
 
 use crate::policy::chip::{self, Chip, StartId};
@@ -553,7 +553,7 @@ impl<'a> Core<'a> {
         }
         for i in 0..MAX_PERIPHERALS {
             if let Some(link) = self.state.peers[i].and_then(|p| p.machine.link()) {
-                self.peer_step(now, i, peripheral::Event::LinkDown(link, Status::HARDWARE_FAILURE));
+                self.peer_step(now, i, peripheral::Event::LinkDown(link, Reason::HARDWARE_FAILURE));
             }
         }
         self.state.radio = Activities::IDLE;
@@ -639,10 +639,10 @@ impl<'a> Core<'a> {
             RadioEvent::LinkDown { link, reason } => {
                 self.went(link);
                 self.end_pending(|op| op.link() == Some(link));
-                if reason == Status::CONN_TERMINATED_DUE_TO_MIC_FAILURE {
+                if reason == Reason::CONN_TERMINATED_DUE_TO_MIC_FAILURE {
                     self.counters.mic_failures += 1;
                 }
-                if reason == Status::INSTANT_PASSED {
+                if reason == Reason::INSTANT_PASSED {
                     self.counters.instant_passed += 1;
                 }
                 if self.state.phone.link() == Some(link) {
@@ -661,6 +661,7 @@ impl<'a> Core<'a> {
             RadioEvent::ParamsAnswered { link, accepted } => self.answered(now, link, accepted),
             RadioEvent::Params { link, result } => self.params(now, link, result, out),
             RadioEvent::Encryption { link, on } => {
+                let on = on == Ok(true);
                 self.end_pending(|op| op.kind() == OpKind::RequestSecurity && op.link() == Some(link));
                 match self.peer_of(link) {
                     Some(i) => self.peer_step(now, i, peripheral::Event::Secured(on)),
@@ -670,7 +671,7 @@ impl<'a> Core<'a> {
             RadioEvent::Pairing(p) => {
                 self.end_pending(|op| op.kind() == OpKind::RequestSecurity && op.link() == Some(p.link));
                 match self.peer_of(p.link) {
-                    Some(i) if p.step == PairingStep::Failed => self.peer_step(now, i, peripheral::Event::Secured(false)),
+                    Some(i) if matches!(p.step, PairingStep::Failed(_) | PairingStep::TimedOut) => self.peer_step(now, i, peripheral::Event::Secured(false)),
                     Some(_) => {}
                     None => self.phone(now, phone::Event::Pairing(p.link, p.step), out),
                 }
@@ -1039,7 +1040,7 @@ impl<'a> Core<'a> {
         self.end_pending(|op| op.link() == Some(link));
         self.central_down(link);
         if let Some(i) = self.peer_of(link) {
-            self.peer_step(now, i, peripheral::Event::LinkDown(link, Status::HARDWARE_FAILURE));
+            self.peer_step(now, i, peripheral::Event::LinkDown(link, Reason::HARDWARE_FAILURE));
         }
     }
 

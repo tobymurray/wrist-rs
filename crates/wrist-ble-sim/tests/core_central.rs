@@ -167,7 +167,7 @@ impl Bench {
     }
 
     fn lose(&mut self) {
-        self.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Status::CONN_TIMEOUT });
+        self.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Reason::CONN_TIMEOUT });
     }
 
     /// One notification of the strap's measurement, `bpm` in it.
@@ -310,7 +310,7 @@ fn an_encrypted_profile_is_secured_once_before_discovery() {
     assert_eq!(b.count(|op| matches!(op, Op::RequestSecurity(_))), 1, "{:?}", b.ops);
     b.event(RadioEvent::Pairing(PairingEvent { link: link(), step: PairingStep::Complete }));
     assert!(matches!(b.stage(), Stage::Linked { phase: Phase::Securing, .. }), "{:?}", b.stage());
-    b.event(RadioEvent::Encryption { link: link(), on: true });
+    b.event(RadioEvent::Encryption { link: link(), on: Ok(true) });
     assert!(matches!(b.last(), Some(Op::Discover(_, DiscoverWhat::Service(_)))), "{:?}", b.ops);
     assert_eq!(b.core.state.phone.link(), None, "the strap's encryption is not the phone's");
 }
@@ -318,8 +318,9 @@ fn an_encrypted_profile_is_secured_once_before_discovery() {
 #[test]
 fn a_strap_pairing_that_fails_stops_it() {
     let failed = [
-        RadioEvent::Pairing(PairingEvent { link: link(), step: PairingStep::Failed }),
-        RadioEvent::Encryption { link: link(), on: false },
+        RadioEvent::Pairing(PairingEvent { link: link(), step: PairingStep::Failed(None) }),
+        RadioEvent::Pairing(PairingEvent { link: link(), step: PairingStep::TimedOut }),
+        RadioEvent::Encryption { link: link(), on: Ok(false) },
     ];
     for e in failed {
         let mut b = Bench::linked(Power::Battery, &HR_ENCRYPTED);
@@ -523,7 +524,7 @@ fn a_strap_that_hangs_up_at_once_is_connected_at_a_bounded_rate() {
     while at < 60_000 {
         if b.core.state.radio.initiating.is_some() {
             b.connected();
-            b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Status::REMOTE_USER_TERMINATED_CONN });
+            b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Reason::REMOTE_USER_TERMINATED_CONN });
         }
         at += 100;
         b.run_to(at);
@@ -562,7 +563,7 @@ fn no_attempt_starts_while_an_ask_of_the_phone_is_open() {
     b.feed(Input::Goals(Goals { radio_on: true, power: Power::Battery, ..Goals::OFF }));
     b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
     phone_up(&mut b);
-    b.event(RadioEvent::Encryption { link: phone_link(), on: true });
+    b.event(RadioEvent::Encryption { link: phone_link(), on: Ok(true) });
     b.want(&HEART_RATE);
     // In flight past the link's own settle: no attempt.
     b.run_to(4_000);
@@ -582,7 +583,7 @@ fn an_accepted_asks_update_settles_the_link_from_then() {
     b.feed(Input::Goals(Goals { radio_on: true, power: Power::Battery, ..Goals::OFF }));
     b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
     phone_up(&mut b);
-    b.event(RadioEvent::Encryption { link: phone_link(), on: true });
+    b.event(RadioEvent::Encryption { link: phone_link(), on: Ok(true) });
     b.want(&HEART_RATE);
     b.run_to(4_000);
     b.event(RadioEvent::ParamsAnswered { link: phone_link(), accepted: true });
@@ -602,7 +603,7 @@ fn an_ask_of_the_phone_refused_is_no_longer_open() {
     phone_up(&mut b);
     b.want(&HEART_RATE);
     b.refuse = Some(failure(FailureKind::PeerRejected));
-    b.event(RadioEvent::Encryption { link: phone_link(), on: true });
+    b.event(RadioEvent::Encryption { link: phone_link(), on: Ok(true) });
     b.run_to(2_000);
     assert!(b.ops.iter().any(|(_, op)| matches!(op, Op::UpdateParams(l, _) if *l == phone_link())), "{:?}", b.ops);
     // The ask taken again ends in a failure, not new parameters: no longer open.
@@ -671,7 +672,7 @@ fn on_battery_a_connection_waits_for_the_pace_and_the_core_wakes_for_it() {
     for _ in 0..CONNECT_BUDGET {
         b.connected();
         b.now = Instant(b.now.0 + 1_000);
-        b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Status::REMOTE_USER_TERMINATED_CONN });
+        b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Reason::REMOTE_USER_TERMINATED_CONN });
     }
     assert_eq!(b.count(|op| matches!(op, Op::Connect(..))), usize::from(CONNECT_BUDGET));
     let refilled = first + u64::from(CONNECT_REFILL.0);
@@ -720,7 +721,7 @@ fn a_drop_that_ends_past_the_give_up_plans_no_connection() {
     b.end(|op| matches!(op, Op::Discover(..)), Err(failure(FailureKind::Timeout)));
     assert_eq!(b.stage(), Stage::Dropping { link: link(), then: Then::Reconnect });
     b.run_to(give_up + 1_000);
-    b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Status::CONN_TERMINATED_BY_LOCAL_HOST });
+    b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Reason::CONN_TERMINATED_BY_LOCAL_HOST });
     assert_eq!(b.stage(), Stage::Stopped(StopReason::KeptDropping));
     assert_eq!(b.count(|op| matches!(op, Op::Connect(..))), 1, "{:?}", b.ops);
 }
@@ -747,7 +748,7 @@ fn lost_after(profile: &'static Profile, workout: bool, reading_for: u64, lost_a
     }
     b.run_to(lost_at);
     assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
-    b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Status::CONN_TIMEOUT });
+    b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Reason::CONN_TIMEOUT });
     b
 }
 
@@ -877,7 +878,7 @@ fn a_central_links_refused_update_leaves_the_phones_asks_alone() {
         let mut b = Bench::live(Power::Battery);
         b.end(|op| matches!(op, Op::UpdateParams(..)), Err(failure(FailureKind::Timeout)));
         phone_up(&mut b);
-        b.event(RadioEvent::Encryption { link: phone_link(), on: true });
+        b.event(RadioEvent::Encryption { link: phone_link(), on: Ok(true) });
         b.run_to(b.now.0 + 2_000);
         let phone_asks = |b: &Bench| b.count(|op| matches!(op, Op::UpdateParams(l, _) if *l == phone_link()));
         assert_eq!(phone_asks(&b), 1, "{:?}", b.ops);
@@ -909,7 +910,7 @@ fn the_core_wakes_when_the_phone_has_settled() {
     let peer = PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([7, 7, 7, 7, 7, 0xC0]) };
     let params = LinkParams { interval: want.interval_max, latency: want.latency, timeout: want.timeout };
     b.event(RadioEvent::LinkUp { link: phone_link(), role: LeConnRole::Peripheral, peer, params: Some(params) });
-    b.event(RadioEvent::Encryption { link: phone_link(), on: true });
+    b.event(RadioEvent::Encryption { link: phone_link(), on: Ok(true) });
     b.event(RadioEvent::Pairing(PairingEvent { link: phone_link(), step: PairingStep::Complete }));
     b.want(&HEART_RATE);
     let settled = b.core.state.phone.settled_at().expect("linked");
@@ -947,7 +948,7 @@ fn an_accepted_ask_with_no_update_holds_attempts_for_a_settle_at_most() {
     b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
     let peer = PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([7, 7, 7, 7, 7, 0xC0]) };
     b.event(RadioEvent::LinkUp { link: phone_link(), role: LeConnRole::Peripheral, peer, params: None });
-    b.event(RadioEvent::Encryption { link: phone_link(), on: true });
+    b.event(RadioEvent::Encryption { link: phone_link(), on: Ok(true) });
     b.want(&HEART_RATE);
     b.run_to(2_000);
     b.event(RadioEvent::ParamsAnswered { link: phone_link(), accepted: true });
@@ -1084,7 +1085,7 @@ fn a_link_that_comes_up_clears_the_failures_before_it() {
     b.connected();
     // Refused once more as the link drops, the first since the link: waited for as a first.
     b.refuse = Some(failure(FailureKind::Busy));
-    b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Status::REMOTE_USER_TERMINATED_CONN });
+    b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Reason::REMOTE_USER_TERMINATED_CONN });
     let failed = b.now.0;
     assert!(b.refuse.is_none(), "the reconnect was asked and refused");
     b.run_to(failed + 30_000);

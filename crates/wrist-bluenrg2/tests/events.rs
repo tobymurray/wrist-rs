@@ -2,7 +2,7 @@
 
 use wrist_ble::{
     AddrKind, BdAddr, Cccd, CharDecl, ChipInfo, ConnHandle, CoreSpecificationVersion, Failure, FailureKind, Interval, LeConnRole, LinkParams,
-    Micros, PairingEvent, PairingStep, Payload, PeerAddr, RadioEvent, ResetCause, ServiceDecl, Status, Timeout,
+    Micros, PairingEvent, PairingStep, Payload, PeerAddr, RadioEvent, ResetCause, ServiceDecl, Reason, Timeout,
 };
 use wrist_bluenrg2::events::Translator;
 use wrist_bluenrg2::gatt::Handles;
@@ -90,21 +90,28 @@ fn a_centrals_answer_to_the_watchs_request_is_one_event_accepted_or_not() {
 
 #[test]
 fn a_disconnection_ends_the_link_and_a_failed_one_is_unknown() {
-    assert_eq!(one(&hci(0x05, &[0x00, 0x01, 0x08, 0x13])), Some(RadioEvent::LinkDown { link: link(), reason: Status::new(0x13) }));
+    assert_eq!(one(&hci(0x05, &[0x00, 0x01, 0x08, 0x13])), Some(RadioEvent::LinkDown { link: link(), reason: Reason(0x13) }));
     assert_eq!(one(&hci(0x05, &[0x0C, 0x01, 0x08, 0x13])), Some(RadioEvent::Unknown { raw_code: 0x05 }));
+}
+
+/// ST's own codes from 0x40 are no HCI error's: shown as the chip gave them, not by HCI's names.
+#[test]
+fn a_reason_in_sts_range_keeps_its_code() {
+    let down = one(&hci(0x05, &[0x00, 0x01, 0x08, 0x48])).unwrap();
+    assert_eq!(format!("{down:?}"), "LinkDown { link: ConnHandle(2049), reason: Reason(0x48) }");
 }
 
 #[test]
 fn encryption_is_on_only_when_it_succeeded_and_was_enabled() {
-    assert_eq!(one(&hci(0x08, &[0x00, 0x01, 0x08, 0x01])), Some(RadioEvent::Encryption { link: link(), on: true }));
-    assert_eq!(one(&hci(0x08, &[0x00, 0x01, 0x08, 0x00])), Some(RadioEvent::Encryption { link: link(), on: false }));
-    assert_eq!(one(&hci(0x08, &[0x06, 0x01, 0x08, 0x01])), Some(RadioEvent::Encryption { link: link(), on: false }));
+    assert_eq!(one(&hci(0x08, &[0x00, 0x01, 0x08, 0x01])), Some(RadioEvent::Encryption { link: link(), on: Ok(true) }));
+    assert_eq!(one(&hci(0x08, &[0x00, 0x01, 0x08, 0x00])), Some(RadioEvent::Encryption { link: link(), on: Ok(false) }));
+    assert_eq!(one(&hci(0x08, &[0x06, 0x01, 0x08, 0x01])), Some(RadioEvent::Encryption { link: link(), on: Err(Reason(0x06)) }));
 }
 
 #[test]
 fn a_key_refresh_says_the_link_is_encrypted_only_when_it_succeeded() {
-    assert_eq!(one(&hci(0x30, &[0x00, 0x01, 0x08])), Some(RadioEvent::Encryption { link: link(), on: true }));
-    assert_eq!(one(&hci(0x30, &[0x06, 0x01, 0x08])), Some(RadioEvent::Encryption { link: link(), on: false }));
+    assert_eq!(one(&hci(0x30, &[0x00, 0x01, 0x08])), Some(RadioEvent::Encryption { link: link(), on: Ok(true) }));
+    assert_eq!(one(&hci(0x30, &[0x06, 0x01, 0x08])), Some(RadioEvent::Encryption { link: link(), on: Err(Reason(0x06)) }));
 }
 
 #[test]
@@ -121,10 +128,11 @@ fn pairing_steps_come_from_the_gap_events() {
     assert_eq!(one(&vendor(0x0409, &[0x01, 0x08, 0x40])), Some(RadioEvent::EventsLost));
     assert_eq!(one(&vendor(0x0402, &[0x01, 0x08])), step(PairingStep::PasskeyWanted));
     assert_eq!(one(&vendor(0x0401, &[0x01, 0x08, 0x00, 0x00])), step(PairingStep::Complete));
-    assert_eq!(one(&vendor(0x0401, &[0x01, 0x08, 0x02, 0x0B])), step(PairingStep::Failed));
+    assert_eq!(one(&vendor(0x0401, &[0x01, 0x08, 0x01, 0x00])), step(PairingStep::TimedOut));
+    assert_eq!(one(&vendor(0x0401, &[0x01, 0x08, 0x02, 0x0B])), step(PairingStep::Failed(Some(Reason(0x0B)))));
     assert_eq!(one(&vendor(0x0401, &[0x01, 0x08, 0x03, 0x00])), step(PairingStep::LocalKeyMissing));
     assert_eq!(one(&vendor(0x0401, &[0x01, 0x08, 0x04, 0x00])), step(PairingStep::PeerKeyMissing));
-    assert_eq!(one(&vendor(0x0401, &[0x01, 0x08, 0x05, 0x00])), step(PairingStep::Failed), "encryption not supported");
+    assert_eq!(one(&vendor(0x0401, &[0x01, 0x08, 0x05, 0x00])), step(PairingStep::Failed(None)), "encryption not supported");
     assert_eq!(one(&vendor(0x0401, &[0x01, 0x08])), Some(RadioEvent::EventsLost));
 }
 

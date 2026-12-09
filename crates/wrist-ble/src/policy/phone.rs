@@ -259,7 +259,7 @@ impl PhoneLink {
                         self.asked_pair = Some(now + SECURITY_REQUEST_OUTCOME);
                     }
                 }
-                PairingStep::Failed => self.fail_pairing(out),
+                PairingStep::Failed(_) | PairingStep::TimedOut => self.fail_pairing(out),
                 PairingStep::LocalKeyMissing => {
                     out.push(Action::TellOldKey(link));
                     self.fail_pairing(out);

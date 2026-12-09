@@ -7,7 +7,7 @@ use std::collections::{BinaryHeap, VecDeque};
 use wrist_ble::{
     Activities, AdvParams, AdvReport, AttRef, Bytes, Cccd, Change, ChipInfo, ConnHandle, ConnParams, DiscoverWhat,
     Duration, Failure, FailureKind, Instant, LeConnRole, LinkParams, LinkStatus, Micros, Millis, Op, OpId, OpKind, Outcome, PairingEvent,
-    PairingStep, PeerAddr, RadioEvent, ResetCause, ScanParams, SchedKind, Schedule, ServerAttr, ServiceRef, CharRef, Snapshot, Status,
+    PairingStep, PeerAddr, RadioEvent, ResetCause, ScanParams, SchedKind, Schedule, ServerAttr, ServiceRef, CharRef, Snapshot, Reason,
     MAX_LINKS,
 };
 use wrist_bluenrg2::driver::Unanswered;
@@ -48,7 +48,7 @@ pub enum Note {
     CentralInUpdate(ConnHandle),
     /// The chip's answer to a peer's parameter request went on air as a refusal.
     RejectedOnAir(ConnHandle),
-    LinkDown { link: ConnHandle, reason: Status },
+    LinkDown { link: ConnHandle, reason: Reason },
     Reset,
     Unpredicted(Change),
 }
@@ -116,7 +116,7 @@ enum Do {
     UpdateFailed(ConnHandle, OpId),
     PairRequest(ConnHandle),
     Confirm(ConnHandle),
-    Lost(ConnHandle, Status),
+    Lost(ConnHandle, Reason),
     SensorConnects(usize, OpId),
     SensorAsks(ConnHandle),
     Reading(ConnHandle),
@@ -422,7 +422,7 @@ impl Fake {
         self.phones[i].wants = false;
         if let Some(h) = self.phones[i].link {
             let at = ms(self.rng.range(5, 30));
-            self.after(at, Do::Lost(h, Status::REMOTE_USER_TERMINATED_CONN));
+            self.after(at, Do::Lost(h, Reason::REMOTE_USER_TERMINATED_CONN));
         }
     }
 
@@ -434,7 +434,7 @@ impl Fake {
         self.phones[i].wants = false;
         self.phones[i].gone = true;
         if let Some(l) = self.phones[i].link.and_then(|h| self.link(h)) {
-            self.after(Millis(u32::from(l.params.timeout.as_u16()) * 10), Do::Lost(l.handle, Status::CONN_TIMEOUT));
+            self.after(Millis(u32::from(l.params.timeout.as_u16()) * 10), Do::Lost(l.handle, Reason::CONN_TIMEOUT));
         }
     }
 
@@ -453,7 +453,7 @@ impl Fake {
         self.sensors[i].on_since = None;
         let links: Vec<_> = self.links.iter().flatten().filter(|l| l.peer == Peer::Sensor(i)).map(|l| (l.handle, l.params.timeout)).collect();
         for (h, timeout) in links {
-            self.after(Millis(u32::from(timeout.as_u16()) * 10), Do::Lost(h, Status::CONN_TIMEOUT));
+            self.after(Millis(u32::from(timeout.as_u16()) * 10), Do::Lost(h, Reason::CONN_TIMEOUT));
         }
     }
 
@@ -558,7 +558,7 @@ impl Fake {
                 let id = self.accept(op);
                 let p = self.link(l).map_or(LinkParams { interval: Duration::from_u16(40), latency: 0, timeout: Duration::from_u16(100) }, |l| l.params);
                 let at = interval_ms(p) * self.rng.range(1, 2);
-                self.after(ms(at), Do::Lost(l, Status::CONN_TERMINATED_BY_LOCAL_HOST));
+                self.after(ms(at), Do::Lost(l, Reason::CONN_TERMINATED_BY_LOCAL_HOST));
                 Ok(id)
             }
             Op::UpdateParams(l, params) => self.update(op, l, params),
@@ -684,7 +684,7 @@ impl Fake {
             .collect();
         for h in hit {
             self.notes.push((now, Note::CentralInUpdate(h)));
-            self.after(ms(10), Do::Lost(h, Status::INSTANT_PASSED));
+            self.after(ms(10), Do::Lost(h, Reason::INSTANT_PASSED));
         }
     }
 
@@ -816,7 +816,7 @@ impl Fake {
             link.pairing = false;
         }
         self.end_security(l);
-        self.emit(RadioEvent::Pairing(PairingEvent { link: l, step: PairingStep::Failed }));
+        self.emit(RadioEvent::Pairing(PairingEvent { link: l, step: PairingStep::Failed(None) }));
     }
 
     /// A pending security request ends once its pairing or encryption does.
@@ -1099,7 +1099,7 @@ impl Fake {
         let phone = self.phones[i].phone;
         if phone.keys == Keys::PhoneLost {
             let lost = RadioEvent::BondLost(l);
-            let failed = RadioEvent::Pairing(PairingEvent { link: l, step: PairingStep::Failed });
+            let failed = RadioEvent::Pairing(PairingEvent { link: l, step: PairingStep::Failed(None) });
             let (a, b) = if phone.bond_lost_first { (lost, failed) } else { (failed, lost) };
             self.emit(a);
             let gap = self.rng.range(5, 2_000);
@@ -1122,14 +1122,14 @@ impl Fake {
         }
         link.encrypting = false;
         if link.doomed {
-            self.link_down(l, Status::CONN_TERMINATED_DUE_TO_MIC_FAILURE);
+            self.link_down(l, Reason::CONN_TERMINATED_DUE_TO_MIC_FAILURE);
             return;
         }
         let peer = link.peer;
         if let Peer::Phone(i) = peer {
             if self.phones[i].phone.keys == Keys::ChipLost {
                 self.end_security(l);
-                self.emit(RadioEvent::Encryption { link: l, on: false });
+                self.emit(RadioEvent::Encryption { link: l, on: Err(Reason::PIN_OR_KEY_MISSING) });
                 return;
             }
         }
@@ -1142,7 +1142,7 @@ impl Fake {
                 self.emit(RadioEvent::Pairing(PairingEvent { link: l, step: PairingStep::Complete }));
             }
         }
-        self.emit(RadioEvent::Encryption { link: l, on: true });
+        self.emit(RadioEvent::Encryption { link: l, on: Ok(true) });
         if let Peer::Phone(i) = peer {
             self.later(30, 100, Do::Mtu(l));
             if self.phones[i].phone.console {
@@ -1179,7 +1179,7 @@ impl Fake {
         self.emit(RadioEvent::LinkUp { link: h, role: LeConnRole::Central, peer, params: Some(lp) });
         let iv = interval_ms(lp);
         if already || self.rng.chance(s.not_established_permille) {
-            self.after(ms(iv * u32::try_from(ESTABLISH_EVENTS).unwrap_or(6)), Do::Lost(h, Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT));
+            self.after(ms(iv * u32::try_from(ESTABLISH_EVENTS).unwrap_or(6)), Do::Lost(h, Reason::CONN_FAILED_SYNCHRONIZATION_TIMEOUT));
             return;
         }
         let dl = ms(self.rng.range(90, 110).max(iv * 2));
@@ -1188,7 +1188,7 @@ impl Fake {
             self.after(after, Do::SensorAsks(h));
         }
         if let Some(after) = s.hangs_up_after {
-            self.after(after, Do::Lost(h, Status::REMOTE_USER_TERMINATED_CONN));
+            self.after(after, Do::Lost(h, Reason::REMOTE_USER_TERMINATED_CONN));
         }
     }
 
@@ -1230,7 +1230,7 @@ impl Fake {
         self.after(ms(every), Do::Report(gen));
     }
 
-    fn link_down(&mut self, l: ConnHandle, reason: Status) {
+    fn link_down(&mut self, l: ConnHandle, reason: Reason) {
         let Some(i) = self.links.iter().position(|k| k.is_some_and(|k| k.handle == l)) else { return };
         let Some(link) = self.links[i].take() else { return };
         if let Some(slot) = link.slot {
@@ -1407,7 +1407,7 @@ impl wrist_ble::Radio for Fake {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fake, LeConnRole, LinkParams, Duration, Peer, PhoneState, Status, ConnHandle};
+    use super::{Fake, LeConnRole, LinkParams, Duration, Peer, PhoneState, Reason, ConnHandle};
     use crate::peers::{Os, Phone};
 
     fn up(f: &mut Fake, role: LeConnRole, peer: Peer, slot: Option<u8>) -> ConnHandle {
@@ -1420,7 +1420,7 @@ mod tests {
     fn a_central_link_the_state_never_held_is_caught_as_it_goes() {
         let mut f = Fake::new(1);
         let h = up(&mut f, LeConnRole::Central, Peer::Sensor(0), Some(0));
-        f.link_down(h, Status::CONN_TIMEOUT);
+        f.link_down(h, Reason::CONN_TIMEOUT);
     }
 
     #[test]
@@ -1429,6 +1429,6 @@ mod tests {
         let mut f = Fake::new(1);
         f.phones.push(PhoneState { phone: Phone::new(Os::Linux, 1), wants: false, link: None, gone: false });
         let h = up(&mut f, LeConnRole::Peripheral, Peer::Phone(0), None);
-        f.link_down(h, Status::CONN_TIMEOUT);
+        f.link_down(h, Reason::CONN_TIMEOUT);
     }
 }

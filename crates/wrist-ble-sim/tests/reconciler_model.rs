@@ -11,7 +11,7 @@ use wrist_ble::policy::invariants::COMMANDS_PER_MINUTE;
 use wrist_ble::policy::plan::PlanHealth;
 use wrist_ble::{
     AddrKind, BdAddr, ConnHandle, Duration, Failure, FailureKind, Instant, LeConnRole, LinkParams, LinkStatus, Millis, Op, OpId, OpKind, Outcome,
-    PeerAddr, RadioEvent, ResetCause, SchedKind, Schedule, Snapshot, Status, MAX_LINKS,
+    PeerAddr, RadioEvent, ResetCause, SchedKind, Schedule, Snapshot, Reason, MAX_LINKS,
 };
 use wrist_bluenrg2::shadow::menu::MENU;
 use wrist_bluenrg2::{Scheduler, CAPABILITIES, INFO};
@@ -98,7 +98,7 @@ impl S {
             Op::UpdateParams(..) => &[RadioEvent::ParamsAnswered { link, accepted: true }, RadioEvent::Params { link, result: Ok(OPENED) }],
             Op::RequestSecurity(_) => {
                 self.radio.encrypted = true;
-                &[RadioEvent::Encryption { link, on: true }]
+                &[RadioEvent::Encryption { link, on: Ok(true) }]
             }
             _ => &[RadioEvent::Done(id, Ok(Outcome::Done))],
         };
@@ -377,11 +377,11 @@ impl Model for Reconciler {
                         *o = None;
                     }
                 }
-                n.feed(Input::Radio(RadioEvent::LinkDown { link: phone(), reason: Status::CONN_TIMEOUT }));
+                n.feed(Input::Radio(RadioEvent::LinkDown { link: phone(), reason: Reason::CONN_TIMEOUT }));
             }
             Act::Encrypted => {
                 n.radio.encrypted = true;
-                n.feed(Input::Radio(RadioEvent::Encryption { link: phone(), on: true }));
+                n.feed(Input::Radio(RadioEvent::Encryption { link: phone(), on: Ok(true) }));
             }
             Act::PhoneMoves => {
                 let own = LinkParams { interval: Duration::from_u16(36), ..OPENED };

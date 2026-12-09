@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::mem::{discriminant, Discriminant};
 
-use wrist_ble::{ConnHandle, Instant, Millis, Op, OpKind, Status};
+use wrist_ble::{ConnHandle, Instant, Millis, Op, OpKind, Reason};
 use wrist_ble::policy::chip::Chip;
 use wrist_ble::policy::engine::Core;
 use wrist_ble::policy::invariants::{COMMANDS_PER_MINUTE, CONVERGE_AFTER, REACHABLE_GAP, REACHABLE_SHARE_PERCENT, REACHABLE_WINDOW, STATUS_WITHIN};
@@ -94,8 +94,8 @@ impl Checks {
                 }
                 Note::CrossedEncryption(l) => return Err(format!("security order: a procedure crossed encryption on {l:?}")),
                 Note::CentralInUpdate(l) => return Err(format!("phone first: a central start during the update on {l:?}")),
-                Note::LinkDown { reason, .. } if reason == Status::CONN_TERMINATED_DUE_TO_MIC_FAILURE => return Err("security order: MIC failure".into()),
-                Note::LinkDown { reason, .. } if reason == Status::INSTANT_PASSED => return Err("phone first: instant passed".into()),
+                Note::LinkDown { reason, .. } if reason == Reason::CONN_TERMINATED_DUE_TO_MIC_FAILURE => return Err("security order: MIC failure".into()),
+                Note::LinkDown { reason, .. } if reason == Reason::INSTANT_PASSED => return Err("phone first: instant passed".into()),
                 _ => {}
             }
         }
