@@ -72,6 +72,12 @@ fn driver_op(opcode: u16) -> Option<(OpKind, &'static str)> {
     })
 }
 
+/// The power source whose timing the phone's link takes: the cable's during a transfer.
+#[must_use]
+pub const fn phone_link(power: Power, transfer: bool) -> Power {
+    if transfer { Power::Cable } else { power }
+}
+
 /// The chip's report that the central accepted the watch's parameter request.
 fn accepted_update(packet: &[u8]) -> bool {
     matches!(bluenrg2::parse(packet), bluenrg2::Event::Vendor(bluenrg2::VendorEvent::L2capUpdateResponse { accepted: true, .. }))
@@ -380,7 +386,7 @@ impl<O: Observer> Shadow<O> {
 
     /// The timing the power source asks for, and a transfer the cable's for the phone's link.
     pub fn timing(&mut self, at: Instant, power: Power, transfer: bool) {
-        let link = if transfer { Power::Cable } else { power };
+        let link = phone_link(power, transfer);
         if (power, link) == (self.goals.power, self.goals.phone.link) {
             return;
         }

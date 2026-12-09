@@ -15,8 +15,7 @@ enum Act {
     Leave,
     Vanish,
     Power(Power),
-    /// The phone's link timed for this power source, the cable's during a transfer.
-    Link(Power),
+    Transfer(bool),
     Discoverable(bool),
     Radio(bool),
     Reset,
@@ -32,14 +31,14 @@ enum Act {
 fn act() -> impl Strategy<Value = Act> {
     let os = prop_oneof![Just(Os::Mac), Just(Os::Android), Just(Os::Android17), Just(Os::Linux)];
     let keys = prop_oneof![4 => Just(Keys::Bonded), 1 => Just(Keys::None), 1 => Just(Keys::PhoneLost), 1 => Just(Keys::ChipLost)];
-    let power = || prop_oneof![Just(Power::Cable), Just(Power::Battery)];
+    let power = prop_oneof![Just(Power::Cable), Just(Power::Battery)];
     let cause = prop_oneof![Just(ResetCause::PowerOn), Just(ResetCause::Watchdog), Just(ResetCause::Brownout), Just(ResetCause::Updater)];
     prop_oneof![
         6 => (os, keys, any::<bool>()).prop_map(|(o, k, f)| Act::Arrive(o, k, f)),
         4 => Just(Act::Leave),
         1 => Just(Act::Vanish),
-        4 => power().prop_map(Act::Power),
-        1 => power().prop_map(Act::Link),
+        4 => power.prop_map(Act::Power),
+        1 => any::<bool>().prop_map(Act::Transfer),
         1 => any::<bool>().prop_map(Act::Discoverable),
         1 => any::<bool>().prop_map(Act::Radio),
         1 => Just(Act::Reset),
@@ -69,7 +68,7 @@ fn run(s: &mut Sim, script: &[(u32, Act)]) {
             Act::Leave => s.fake.phone_leaves(0),
             Act::Vanish => s.fake.phone_vanishes(0),
             Act::Power(p) => s.power(p),
-            Act::Link(link) => s.goals(Goals { phone: wrist_ble::policy::goals::PhoneGoal { link, ..g.phone }, ..g }),
+            Act::Transfer(t) => s.timing(g.power, t),
             Act::Discoverable(d) => s.goals(Goals { phone: wrist_ble::policy::goals::PhoneGoal { discoverable: d, ..g.phone }, ..g }),
             Act::Radio(r) => s.goals(Goals { radio_on: r, ..g }),
             Act::Reset => s.fake.reset(ResetCause::Crash),

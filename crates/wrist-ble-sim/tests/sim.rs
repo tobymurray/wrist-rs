@@ -29,6 +29,18 @@ fn the_watch_advertises_and_a_bonded_phone_connects() {
 
 
 #[test]
+fn a_transfer_keeps_the_cables_timing_for_the_phone_whatever_the_power_source() {
+    let mut s = Sim::started(1, on(Power::Cable));
+    s.timing(Power::Cable, true);
+    s.power(Power::Battery);
+    assert_eq!(s.core.phone_want(), Some(MENU.phone[0].params), "unplugged during a transfer");
+    s.timing(Power::Battery, false);
+    s.power(Power::Cable);
+    s.power(Power::Battery);
+    assert_eq!(s.core.phone_want(), Some(MENU.phone[1].params), "unplugged after a transfer");
+}
+
+#[test]
 fn on_cable_power_the_watch_advertises_fast() {
     let s = Sim::started(1, on(Power::Cable));
     assert!(s.line().contains("phone=discoverable(100ms)"), "{}", s.line());
