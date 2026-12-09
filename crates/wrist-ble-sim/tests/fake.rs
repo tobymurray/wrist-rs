@@ -203,7 +203,7 @@ fn a_phones_second_interval_ask_is_refused_busy_as_the_driver_reads_the_chips_co
     f.submit(ask).unwrap();
     let refused = f.submit(ask).unwrap_err();
     assert_eq!((refused.kind, refused.native), (FailureKind::Busy, 0x46));
-    assert_eq!(wrist_bluenrg2::ops::refused(&ask, BleStatus::NOT_ALLOWED), refused);
+    assert_eq!(wrist_bluenrg2::ops::refused(&ask, Some(LeConnRole::Peripheral), BleStatus::NOT_ALLOWED), refused);
 }
 
 /// As the chip does (HARDWARE.md): the central's answer ends the ask, and the next is taken before
@@ -266,12 +266,12 @@ fn every_refusal_reads_as_the_driver_reads_the_chips_code() {
     assert_eq!(off.submit(Op::Advertise(Some(ADV_100))), Err(unanswered(Unanswered::NotTaken)), "a chip not up takes nothing");
 
     let mut f = ready(1);
-    assert_eq!(f.submit(Op::CancelConnect), Err(refused(&Op::CancelConnect, BleStatus::COMMAND_DISALLOWED)));
-    assert_eq!(f.submit(Op::Advertise(None)), Err(refused(&Op::Advertise(None), BleStatus::NOT_ALLOWED)));
+    assert_eq!(f.submit(Op::CancelConnect), Err(refused(&Op::CancelConnect, None, BleStatus::COMMAND_DISALLOWED)));
+    assert_eq!(f.submit(Op::Advertise(None)), Err(refused(&Op::Advertise(None), None, BleStatus::NOT_ALLOWED)));
     f.sensor_on(Sensor::strap(1));
     let connect = Op::Connect(Sensor::strap(1).addr, conn(40));
     f.submit(connect).unwrap();
-    assert_eq!(f.submit(connect), Err(refused(&connect, BleStatus::COMMAND_DISALLOWED)));
+    assert_eq!(f.submit(connect), Err(refused(&connect, None, BleStatus::COMMAND_DISALLOWED)));
     let (_, link) = until(&mut f, |e| match e {
         RadioEvent::LinkUp { link, .. } => Some(*link),
         _ => None,
@@ -279,7 +279,7 @@ fn every_refusal_reads_as_the_driver_reads_the_chips_code() {
     let ask = Op::UpdateParams(link, conn(80));
     f.submit(ask).unwrap();
     let again = f.submit(ask).unwrap_err();
-    assert_eq!((again, again.kind), (refused(&ask, BleStatus::COMMAND_DISALLOWED), FailureKind::ModeExclusion), "a central's second update, unmeasured");
+    assert_eq!((again, again.kind), (refused(&ask, Some(LeConnRole::Central), BleStatus::COMMAND_DISALLOWED), FailureKind::Busy), "a central's second update");
 }
 
 const SCAN_30: ScanParams = ScanParams { interval: Duration::from_u16(160), window: Duration::from_u16(32), active: false, duration: Millis::secs(30) };
@@ -677,6 +677,20 @@ fn a_sensor_that_goes_away_times_its_link_out() {
 }
 
 #[test]
+fn what_a_lost_link_leaves_pending_is_refused_as_not_connected() {
+    let mut f = ready(11);
+    let s = Sensor::strap(1);
+    f.sensor_on(s);
+    f.submit(Op::Connect(s.addr, conn(40))).unwrap();
+    let (_, link) = link_up(&run(&mut f, 2_000));
+    let update = f.submit(Op::UpdateParams(link, conn(80))).unwrap();
+    let hang_up = f.submit(Op::Disconnect(link, wrist_ble::DisconnectReason::RemoteUserTerminatedConn)).unwrap();
+    let events = run(&mut f, 30_000);
+    let ended: Vec<_> = events.iter().filter_map(|(_, e)| if let RadioEvent::Done(id, r) = e { Some((*id, r.map_err(|e| e.kind))) } else { None }).collect();
+    assert_eq!(ended, [(update, Err(FailureKind::NotConnected))], "{hang_up:?}");
+}
+
+#[test]
 fn a_reset_takes_every_link_and_operation_with_it() {
     let mut f = ready(12);
     f.submit(Op::Advertise(Some(ADV_100))).unwrap();
@@ -835,7 +849,7 @@ fn a_stop_with_nothing_advertising_is_refused() {
     let mut f = ready(1);
     let r = f.submit(Op::Advertise(None));
     assert_eq!(r.map_err(|e| (e.kind, e.native)), Err((FailureKind::ModeExclusion, 0x46)));
-    assert_eq!(r, Err(wrist_bluenrg2::ops::refused(&Op::Advertise(None), BleStatus::NOT_ALLOWED)), "as the driver reads the chip's code");
+    assert_eq!(r, Err(wrist_bluenrg2::ops::refused(&Op::Advertise(None), None, BleStatus::NOT_ALLOWED)), "as the driver reads the chip's code");
 }
 
 #[test]
@@ -845,7 +859,7 @@ fn advertising_over_advertising_is_refused_and_the_old_goes_on() {
     for p in [ADV_995, ADV_100] {
         let r = f.submit(Op::Advertise(Some(p)));
         assert_eq!(r.map_err(|e| (e.kind, e.native)), Err((FailureKind::ModeExclusion, 0x46)));
-        assert_eq!(r, Err(wrist_bluenrg2::ops::refused(&Op::Advertise(Some(p)), BleStatus::NOT_ALLOWED)), "as the driver reads the chip's code");
+        assert_eq!(r, Err(wrist_bluenrg2::ops::refused(&Op::Advertise(Some(p)), None, BleStatus::NOT_ALLOWED)), "as the driver reads the chip's code");
         assert_eq!(f.advertising(), Some(ADV_100));
     }
 }

@@ -452,3 +452,29 @@ fn each_command_is_told_as_the_bytes_written() {
     assert_eq!(WROTE.with(|w| w.borrow().clone()), written);
     assert_eq!(written.len(), 2);
 }
+
+/// `HCI_ENCRYPTION_CHANGE`, on, for link 0x0801.
+fn encrypted() -> Vec<u8> {
+    event(0x08, &[0x00, 0x01, 0x08, 0x01])
+}
+
+/// The phone encrypting the link while the security request is on its way: the request has ended
+/// once answered, where one encrypted before the command went out waits for its own end.
+#[test]
+fn a_security_request_whose_link_encrypts_before_the_answer_ends_with_it() {
+    let op = Op::RequestSecurity(ConnHandle::new(0x0801));
+    let status = event(0x0F, &[&[0x00, 0x01][..], &OPCODE.to_le_bytes()].concat());
+    let (c, mut d) = driver(128);
+    let (_, r) = exchange(&c, &mut d, vec![[encrypted(), status.clone()].concat()]);
+    let id = d.settle(&op, &r).unwrap();
+    let ended: Vec<Got> = drained(&mut d).into_iter().map(|(_, g)| g).collect();
+    assert_eq!(ended, [Got::Event(RadioEvent::Done(id, Ok(Outcome::Done)))]);
+    let (c, mut d) = driver(128);
+    c.borrow_mut().queued.push(encrypted());
+    d.drain();
+    drained(&mut d);
+    let (_, r) = exchange(&c, &mut d, vec![status]);
+    d.settle(&op, &r).unwrap();
+    assert_eq!(drained(&mut d), []);
+    assert!(d.due().is_some());
+}

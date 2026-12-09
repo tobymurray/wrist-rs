@@ -11,8 +11,9 @@ use wrist_ble::{
     MAX_LINKS,
 };
 use bluenrg2::BleStatus;
+use wrist_ble::conformance::failure_kind;
 use wrist_bluenrg2::driver::Unanswered;
-use wrist_bluenrg2::ops::{refused, unanswered};
+use wrist_bluenrg2::ops::{refusal, refused, unanswered};
 use wrist_bluenrg2::{adv_period, anchor_reading, interval_ns, native, Scheduler, CAPABILITIES, INFO};
 
 use crate::peers::{Keys, Os, Phone, Sensor};
@@ -244,6 +245,11 @@ fn interval_ms(p: LinkParams) -> u32 {
 
 fn failure(kind: FailureKind, native: u16) -> Failure {
     Failure { kind, native }
+}
+
+/// The scheduler's refusal as the driver reports it.
+fn scheduled(kind: SchedKind) -> Failure {
+    failure(failure_kind(kind), native(kind))
 }
 
 impl Fake {
@@ -497,7 +503,7 @@ impl Fake {
         }
         if let Some(l) = op.link() {
             if self.link(l).is_none() {
-                return Err(failure(FailureKind::NotConnected, 0x02));
+                return Err(refusal(BleStatus::UNKNOWN_CONNECTION_ID));
             }
         }
         match op {
@@ -505,7 +511,7 @@ impl Fake {
                 // `ACI_GAP_SET_DISCOVERABLE` while advertising is refused at any interval, as is
                 // `ACI_GAP_SET_NON_DISCOVERABLE` with nothing advertising (HARDWARE.md).
                 if p.is_some() == self.acts.get().advertising.is_some() {
-                    return Err(refused(&op, BleStatus::NOT_ALLOWED));
+                    return Err(refused(&op, None, BleStatus::NOT_ALLOWED));
                 }
                 self.admit(Change::Advertise(p))?;
                 let id = self.accept(op);
@@ -532,7 +538,7 @@ impl Fake {
             }
             Op::Connect(peer, params) => {
                 if self.initiating.is_some() {
-                    return Err(refused(&op, BleStatus::COMMAND_DISALLOWED));
+                    return Err(refused(&op, None, BleStatus::COMMAND_DISALLOWED));
                 }
                 self.admit(Change::Initiate(Some(params)))?;
                 self.central_start();
@@ -543,10 +549,10 @@ impl Fake {
                 Ok(id)
             }
             Op::CancelConnect => {
-                let Some((cid, ..)) = self.initiating.take() else { return Err(refused(&op, BleStatus::COMMAND_DISALLOWED)) };
+                let Some((cid, ..)) = self.initiating.take() else { return Err(refused(&op, None, BleStatus::COMMAND_DISALLOWED)) };
                 self.settle(Change::Initiate(None));
                 let id = self.accept(op);
-                self.done_after(cid, ms(1), Err(failure(FailureKind::NotConnected, 0x02)));
+                self.done_after(cid, ms(1), Err(refusal(BleStatus::UNKNOWN_CONNECTION_ID)));
                 self.done_after(id, ms(1), Ok(Outcome::Done));
                 Ok(id)
             }
@@ -623,11 +629,7 @@ impl Fake {
                 if unpredicted {
                     self.notes.push((self.now, Note::Unpredicted(change)));
                 }
-                let k = match kind {
-                    SchedKind::Excluded(_) => FailureKind::ModeExclusion,
-                    k => FailureKind::Schedule(k),
-                };
-                Err(failure(k, native(kind)))
+                Err(scheduled(kind))
             }
         }
     }
@@ -685,12 +687,12 @@ impl Fake {
     }
 
     fn update(&mut self, op: Op, l: ConnHandle, params: ConnParams) -> Result<OpId, Failure> {
-        let link = self.link(l).ok_or(failure(FailureKind::NotConnected, 0x02))?;
+        let link = self.link(l).ok_or(refusal(BleStatus::UNKNOWN_CONNECTION_ID))?;
         // As a peripheral the chip holds one L2CAP request until the central answers it and refuses
         // another with `BLE_STATUS_NOT_ALLOWED` (HARDWARE.md).
         match link.peer {
-            Peer::Phone(_) if link.asking.is_some() => return Err(refused(&op, BleStatus::NOT_ALLOWED)),
-            Peer::Sensor(_) if link.updating.is_some() => return Err(refused(&op, BleStatus::COMMAND_DISALLOWED)),
+            Peer::Phone(_) if link.asking.is_some() => return Err(refused(&op, Some(LeConnRole::Peripheral), BleStatus::NOT_ALLOWED)),
+            Peer::Sensor(_) if link.updating.is_some() => return Err(refused(&op, Some(LeConnRole::Central), BleStatus::COMMAND_DISALLOWED)),
             _ => {}
         }
         let mut granted = None;
@@ -698,7 +700,7 @@ impl Fake {
             // The new slot is held from the moment the chip accepts the update.
             let change = Change::Retime { slot, params };
             self.admit(change)?;
-            let admitted = self.acts.apply(change).map_err(|k| failure(FailureKind::Schedule(k), native(k)))?;
+            let admitted = self.acts.apply(change).map_err(scheduled)?;
             granted = admitted.slot;
         }
         self.procedure(l);
@@ -729,7 +731,7 @@ impl Fake {
     }
 
     fn request_security(&mut self, op: Op, l: ConnHandle) -> Result<OpId, Failure> {
-        let link = self.link(l).ok_or(failure(FailureKind::NotConnected, 0x02))?;
+        let link = self.link(l).ok_or(refusal(BleStatus::UNKNOWN_CONNECTION_ID))?;
         self.procedure(l);
         let id = self.accept(op);
         match link.peer {
@@ -1159,7 +1161,7 @@ impl Fake {
                 self.initiating = None;
                 self.settle(Change::Initiate(None));
                 self.end(id);
-                self.emit(RadioEvent::Done(id, Err(failure(FailureKind::Schedule(kind), native(kind)))));
+                self.emit(RadioEvent::Done(id, Err(scheduled(kind))));
                 return;
             }
         };
@@ -1240,7 +1242,7 @@ impl Fake {
         for id in ended {
             self.end(id);
             if Some(id) != disconnect {
-                self.emit(RadioEvent::Done(id, Err(failure(FailureKind::NotConnected, 0x02))));
+                self.emit(RadioEvent::Done(id, Err(refusal(BleStatus::UNKNOWN_CONNECTION_ID))));
             }
         }
         if let Peer::Phone(p) = link.peer {

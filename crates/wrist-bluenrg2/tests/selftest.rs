@@ -128,7 +128,7 @@ impl Chip {
                 if let (Op::Advertise(Some(p)), 0, true) = (op, status, self.initiating) {
                     self.advertising = Some(p);
                 }
-                Answer::Settled(if status == 0 { Ok(()) } else { Err(refused(&op, BleStatus::new(status))) })
+                Answer::Settled(if status == 0 { Ok(()) } else { Err(refused(&op, None, BleStatus::new(status))) })
             }
             Step::Snapshot => Answer::Snapshot(Ok(self.snapshot())),
             Step::Wait(_) => {

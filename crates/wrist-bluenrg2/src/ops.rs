@@ -29,21 +29,91 @@ pub struct Ops {
     ended: [Option<(OpId, Result<Outcome, Failure>)>; MAX_ENDED],
     /// An ending found no room: the next report says events were lost.
     lost: bool,
+    links: Links,
+    /// Links whose encryption changed, or whose pairing moved on, since the last command went out:
+    /// a security request answered now has already ended.
+    secured: [Option<ConnHandle>; MAX_LINKS],
+}
+
+impl Default for Ops {
+    fn default() -> Self {
+        Self { pending: [None; MAX_PENDING], next: 0, ended: [None; MAX_ENDED], lost: false, links: Links::default(), secured: [None; MAX_LINKS] }
+    }
+}
+
+/// What the chip's events have shown of each link: whether it went down, and the role it is held in.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Links {
     /// Links seen going down and not up since, oldest first; let go when events are lost.
     down: [Option<ConnHandle>; MAX_LINKS],
     /// Links the watch holds as peripheral: an ask on one ends with the central's L2CAP answer.
     peripheral: [Option<ConnHandle>; MAX_LINKS],
 }
 
-impl Default for Ops {
-    fn default() -> Self {
-        Self {
-            pending: [None; MAX_PENDING],
-            next: 0,
-            ended: [None; MAX_ENDED],
-            lost: false,
-            down: [None; MAX_LINKS],
-            peripheral: [None; MAX_LINKS],
+impl Links {
+    pub fn saw(&mut self, event: &RadioEvent) {
+        match *event {
+            RadioEvent::Ready(_) | RadioEvent::ChipReset(_) => self.peripheral = [None; MAX_LINKS],
+            RadioEvent::EventsLost => self.down = [None; MAX_LINKS],
+            RadioEvent::LinkUp { link, role, .. } => {
+                self.forget_role(link);
+                if role == LeConnRole::Peripheral {
+                    if let Some(free) = self.peripheral.iter_mut().find(|p| p.is_none()) {
+                        *free = Some(link);
+                    }
+                }
+                if let Some(i) = self.down.iter().position(|d| *d == Some(link)) {
+                    self.down.copy_within(i + 1.., i);
+                    self.down[MAX_LINKS - 1] = None;
+                }
+            }
+            RadioEvent::LinkDown { link, .. } => {
+                self.forget_role(link);
+                if !self.down.contains(&Some(link)) {
+                    if let Some(i) = self.down.iter().position(Option::is_none) {
+                        self.down[i] = Some(link);
+                    } else {
+                        self.down.rotate_left(1);
+                        self.down[MAX_LINKS - 1] = Some(link);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A snapshot found `links`, in the roles it gives them.
+    pub fn resynced(&mut self, links: &[Option<LinkStatus>]) {
+        self.peripheral = [None; MAX_LINKS];
+        for (slot, l) in self.peripheral.iter_mut().zip(links.iter().flatten().filter(|l| l.role == LeConnRole::Peripheral)) {
+            *slot = Some(l.link);
+        }
+    }
+
+    #[must_use]
+    pub fn down(&self, link: ConnHandle) -> bool {
+        self.down.contains(&Some(link))
+    }
+
+    fn peripheral(&self, link: ConnHandle) -> bool {
+        self.peripheral.contains(&Some(link))
+    }
+
+    /// `op`'s refusal with `status`: as [`refused`] reads it on the link's role, a link already
+    /// down not connected whatever the code.
+    #[must_use]
+    pub fn refused(&self, op: &Op, status: BleStatus) -> Failure {
+        match op.link() {
+            Some(l) if self.down(l) => Failure { kind: FailureKind::NotConnected, native: u16::from(status.into_inner()) },
+            l => refused(op, l.map(|l| if self.peripheral(l) { LeConnRole::Peripheral } else { LeConnRole::Central }), status),
+        }
+    }
+
+    fn forget_role(&mut self, link: ConnHandle) {
+        for p in &mut self.peripheral {
+            if *p == Some(link) {
+                *p = None;
+            }
         }
     }
 }
@@ -65,13 +135,17 @@ pub fn refusal(status: BleStatus) -> Failure {
     Failure { kind, native: u16::from(status.into_inner()) }
 }
 
-/// `op`'s refusal: as [`refusal`] reads it, but an interval ask refused `NOT_ALLOWED` is busy and a
-/// security request refused for an unknown connection is for good (HARDWARE.md).
+/// `op`'s refusal, its link `held_as`: as [`refusal`] reads it, but an interval ask refused
+/// `NOT_ALLOWED` is busy, a security request refused for an unknown connection is for good
+/// (HARDWARE.md), and on a central link `COMMAND_DISALLOWED` and `NOT_ALLOWED` are busy (UNA's
+/// `AccessoryLink`).
 #[must_use]
-pub fn refused(op: &Op, status: BleStatus) -> Failure {
-    let kind = match (op.kind(), status) {
-        (OpKind::UpdateParams, BleStatus::NOT_ALLOWED) => FailureKind::Busy,
-        (OpKind::RequestSecurity, BleStatus::STATUS_UNKNOWN_CONNECTION_ID) => FailureKind::Security,
+pub fn refused(op: &Op, held_as: Option<LeConnRole>, status: BleStatus) -> Failure {
+    let kind = match (op.kind(), held_as, status) {
+        (OpKind::UpdateParams, _, BleStatus::NOT_ALLOWED) | (_, Some(LeConnRole::Central), BleStatus::COMMAND_DISALLOWED | BleStatus::NOT_ALLOWED) => {
+            FailureKind::Busy
+        }
+        (OpKind::RequestSecurity, _, BleStatus::STATUS_UNKNOWN_CONNECTION_ID) => FailureKind::Security,
         _ => return refusal(status),
     };
     Failure { kind, native: u16::from(status.into_inner()) }
@@ -99,13 +173,10 @@ impl Ops {
     /// The chip refused it, or more are waiting than fit; a refusal on a link already down is
     /// not connected, whatever the chip's code.
     pub fn answered(&mut self, op: &Op, status: BleStatus, deadline: u64) -> Result<OpId, Failure> {
-        let down = op.link().is_some_and(|l| self.down.contains(&Some(l)));
-        if !status.is_success() && down {
-            return Err(Failure { kind: FailureKind::NotConnected, native: u16::from(status.into_inner()) });
-        }
         if !status.is_success() {
-            return Err(refused(op, status));
+            return Err(self.links.refused(op, status));
         }
+        let down = op.link().is_some_and(|l| self.links.down(l));
         let kind = op.kind();
         if kind == OpKind::CancelConnect {
             self.settle(|p| p.kind == OpKind::Connect, None);
@@ -113,8 +184,11 @@ impl Ops {
         let id = OpId(self.next);
         let gathered = Gathered::of(op);
         let waits = kind.ends_with_event() || gathered.is_some();
+        let secured = kind == OpKind::RequestSecurity && op.link().is_some_and(|l| self.secured.contains(&Some(l)));
         if waits && down {
             self.end(id, if kind == OpKind::Disconnect { Ok(Outcome::Done) } else { Err(Failure { kind: FailureKind::NotConnected, native: 0 }) });
+        } else if secured {
+            self.end(id, Ok(Outcome::Done));
         } else if waits {
             let slot = self.pending.iter_mut().find(|p| p.is_none()).ok_or(Failure { kind: FailureKind::NoResources, native: 0 })?;
             *slot = Some(Pending { id, kind, link: op.link(), deadline, gathered });
@@ -128,70 +202,43 @@ impl Ops {
     /// What `event` ends: an operation it is the end of, or one on a link it takes down; a chip
     /// that restarted holds none.
     pub fn saw(&mut self, event: &RadioEvent) {
+        self.links.saw(event);
         match *event {
-            RadioEvent::Ready(_) | RadioEvent::ChipReset(_) => {
-                self.pending = [None; MAX_PENDING];
-                self.peripheral = [None; MAX_LINKS];
+            RadioEvent::Ready(_) | RadioEvent::ChipReset(_) => self.pending = [None; MAX_PENDING],
+            RadioEvent::LinkUp { role: LeConnRole::Central, .. } => self.settle(|p| p.kind == OpKind::Connect, None),
+            RadioEvent::LinkDown { link, .. } => self.went_down(link),
+            // On a peripheral link the central's answer has ended the ask: an update completing
+            // there may be an earlier ask's, with a newer one now on air.
+            RadioEvent::Params { link, .. } if !self.links.peripheral(link) => {
+                self.oldest_ask(link);
             }
-            RadioEvent::EventsLost => self.down = [None; MAX_LINKS],
-            RadioEvent::LinkUp { link, role, .. } => {
-                if role == LeConnRole::Central {
-                    self.settle(|p| p.kind == OpKind::Connect, None);
+            RadioEvent::ParamsAnswered { link, accepted } => {
+                if let Some(p) = self.oldest_ask(link).filter(|_| accepted) {
+                    self.end(p.id, Ok(Outcome::Done));
                 }
-                self.forget_role(link);
-                if role == LeConnRole::Peripheral {
-                    if let Some(free) = self.peripheral.iter_mut().find(|p| p.is_none()) {
+            }
+            RadioEvent::Encryption { link, .. } | RadioEvent::Pairing(PairingEvent { link, .. }) => {
+                self.settle(|p| p.kind == OpKind::RequestSecurity && p.link == Some(link), None);
+                if !self.secured.contains(&Some(link)) {
+                    if let Some(free) = self.secured.iter_mut().find(|s| s.is_none()) {
                         *free = Some(link);
                     }
                 }
-                if let Some(i) = self.down.iter().position(|d| *d == Some(link)) {
-                    self.down.copy_within(i + 1.., i);
-                    self.down[MAX_LINKS - 1] = None;
-                }
-            }
-            RadioEvent::LinkDown { link, .. } => {
-                self.went_down(link);
-                self.forget_role(link);
-                if !self.down.contains(&Some(link)) {
-                    if let Some(i) = self.down.iter().position(Option::is_none) {
-                        self.down[i] = Some(link);
-                    } else {
-                        self.down.rotate_left(1);
-                        self.down[MAX_LINKS - 1] = Some(link);
-                    }
-                }
-            }
-            // On a peripheral link the central's answer has ended the ask: an update completing
-            // there may be an earlier ask's, with a newer one now on air.
-            RadioEvent::Params { link, .. } if !self.peripheral.contains(&Some(link)) => {
-                self.settle(|p| p.kind == OpKind::UpdateParams && p.link == Some(link), None);
-            }
-            RadioEvent::ParamsAnswered { link, accepted } => self.responded(link, accepted),
-            RadioEvent::Encryption { link, .. } | RadioEvent::Pairing(PairingEvent { link, .. }) => {
-                self.settle(|p| p.kind == OpKind::RequestSecurity && p.link == Some(link), None);
             }
             _ => {}
         }
     }
 
-    /// The central answered the parameters asked of it on `link`: the oldest ask is done if it
-    /// took them, and ended by the answer itself if not.
-    fn responded(&mut self, link: ConnHandle, accepted: bool) {
-        let next = self.next;
-        let asks = self.pending.iter_mut().filter(|p| p.is_some_and(|p| p.kind == OpKind::UpdateParams && p.link == Some(link)));
-        if let Some(p) = asks.max_by_key(|p| p.map_or(0, |p| next.wrapping_sub(p.id.0))).and_then(Option::take) {
-            if accepted {
-                self.end(p.id, Ok(Outcome::Done));
-            }
-        }
+    /// A command goes out: what came before it ended nothing it asks.
+    pub fn sending(&mut self) {
+        self.secured = [None; MAX_LINKS];
     }
 
-    fn forget_role(&mut self, link: ConnHandle) {
-        for p in &mut self.peripheral {
-            if *p == Some(link) {
-                *p = None;
-            }
-        }
+    /// The oldest parameter ask on `link`, taken.
+    fn oldest_ask(&mut self, link: ConnHandle) -> Option<Pending> {
+        let next = self.next;
+        let asks = self.pending.iter_mut().filter(|p| p.is_some_and(|p| p.kind == OpKind::UpdateParams && p.link == Some(link)));
+        asks.max_by_key(|p| p.map_or(0, |p| next.wrapping_sub(p.id.0))).and_then(Option::take)
     }
 
     /// `link` went down: its hang-up is over, and what else waited on it fails.
@@ -227,6 +274,7 @@ impl Ops {
     /// A snapshot found only `links`: an operation on any other link ends as its going down ends it,
     /// and a connection ends once the chip is not `initiating`.
     pub fn resynced(&mut self, links: &[Option<LinkStatus>], initiating: bool) {
+        self.links.resynced(links);
         let gone = |l: ConnHandle| !links.iter().flatten().any(|k| k.link == l);
         self.settle(|p| p.kind == OpKind::Disconnect && p.link.is_some_and(gone), None);
         self.settle(|p| p.link.is_some_and(gone) || (p.kind == OpKind::Connect && !initiating), Some(Failure { kind: FailureKind::NotConnected, native: 0 }));

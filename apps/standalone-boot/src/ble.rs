@@ -1923,7 +1923,7 @@ impl Link<'_> {
                 self.uart.write_line(why);
             }
             (Op::UpdateParams(..), Ok(0)) => {}
-            (Op::UpdateParams(..), Ok(_)) if matches!(taken, Err(Failure { kind: FailureKind::Busy, .. })) => {
+            (Op::UpdateParams(l, _), Ok(_)) if self.shadow.state().phone.link() == Some(l) && matches!(taken, Err(Failure { kind: FailureKind::Busy, .. })) => {
                 self.uart.write_line("[ble] interval request held: the central has yet to answer the one before");
             }
             (Op::UpdateParams(..), Ok(s)) => {

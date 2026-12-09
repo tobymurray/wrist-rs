@@ -241,6 +241,7 @@ where
         let n = bluenrg2::command(opcode, &[params], &mut packet).ok_or(Unanswered::TooLong)?;
         self.awaited = Some(opcode);
         self.reply = None;
+        self.ops.sending();
         (self.wrote)(&packet[..n]);
         if !self.transport.write(&packet[..n]).await {
             self.awaited = None;

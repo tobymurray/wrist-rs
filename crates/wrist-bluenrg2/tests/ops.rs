@@ -1,7 +1,7 @@
 //! The operations the chip has taken: ids, deadlines, and the event that ends each.
 
 use wrist_ble::{
-    AddrKind, AdvParams, BdAddr, ChipInfo, ConnHandle, ConnParams, CoreSpecificationVersion, DisconnectReason, Failure, FailureKind, Interval,
+    AddrKind, AdvParams, BdAddr, BluetoothUuid, ChipInfo, ConnHandle, ConnParams, CoreSpecificationVersion, DisconnectReason, DiscoverWhat, Failure, FailureKind, Interval,
     LeConnRole, LinkParams, LinkStatus, Op, OpId, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, ResetCause, SchedKind, Slots, Reason,
     Timeout, MAX_LINKS,
 };
@@ -274,11 +274,26 @@ fn up(ops: &mut Ops, l: ConnHandle, role: LeConnRole) {
 #[test]
 fn an_interval_ask_refused_not_allowed_is_busy_and_anything_else_so_refused_is_excluded() {
     let mut ops = Ops::default();
+    up(&mut ops, link(1), LeConnRole::Peripheral);
     assert_eq!(ops.answered(&ask(link(1)), BleStatus::NOT_ALLOWED, 9), Err(Failure { kind: FailureKind::Busy, native: 0x46 }));
-    assert_eq!(refused(&ask(link(1)), BleStatus::NOT_ALLOWED).kind, FailureKind::Busy);
-    assert_eq!(refused(&Op::Advertise(Some(ADV)), BleStatus::NOT_ALLOWED).kind, FailureKind::ModeExclusion);
-    assert_eq!(refused(&ask(link(1)), BleStatus::COMMAND_DISALLOWED).kind, FailureKind::ModeExclusion);
-    assert_eq!(refused(&ask(link(1)), BleStatus::INTERVAL_TOO_LARGE), refusal(BleStatus::INTERVAL_TOO_LARGE));
+    let phone = Some(LeConnRole::Peripheral);
+    assert_eq!(refused(&ask(link(1)), phone, BleStatus::NOT_ALLOWED).kind, FailureKind::Busy);
+    assert_eq!(refused(&Op::Advertise(Some(ADV)), None, BleStatus::NOT_ALLOWED).kind, FailureKind::ModeExclusion);
+    assert_eq!(refused(&ask(link(1)), phone, BleStatus::COMMAND_DISALLOWED).kind, FailureKind::ModeExclusion);
+    assert_eq!(refused(&ask(link(1)), phone, BleStatus::INTERVAL_TOO_LARGE), refusal(BleStatus::INTERVAL_TOO_LARGE));
+}
+
+#[test]
+fn on_a_central_link_command_disallowed_and_not_allowed_are_busy() {
+    let mut ops = Ops::default();
+    up(&mut ops, link(1), LeConnRole::Central);
+    up(&mut ops, link(2), LeConnRole::Peripheral);
+    let discover = Op::Discover(link(1), DiscoverWhat::Service(BluetoothUuid::from_u16(0x180D)));
+    for (op, status) in [(ask(link(1)), BleStatus::COMMAND_DISALLOWED), (discover, BleStatus::NOT_ALLOWED), (discover, BleStatus::COMMAND_DISALLOWED)] {
+        assert_eq!(ops.answered(&op, status, 9), Err(Failure { kind: FailureKind::Busy, native: u16::from(status.into_inner()) }), "{op:?}");
+    }
+    assert_eq!(ops.answered(&ask(link(2)), BleStatus::COMMAND_DISALLOWED, 9).map_err(|f| f.kind), Err(FailureKind::ModeExclusion), "the phone's link");
+    assert_eq!(ops.answered(&ask(link(1)), BleStatus::INTERVAL_TOO_LARGE, 9), Err(refusal(BleStatus::INTERVAL_TOO_LARGE)));
 }
 
 /// After the Security Manager's timeout on a link the chip refuses its security request as an
@@ -288,8 +303,9 @@ fn a_security_request_refused_for_an_unknown_connection_can_never_succeed() {
     let mut ops = Ops::default();
     let request = Op::RequestSecurity(link(1));
     assert_eq!(ops.answered(&request, BleStatus::STATUS_UNKNOWN_CONNECTION_ID, 9), Err(Failure { kind: FailureKind::Security, native: 0x40 }));
-    assert_eq!(refused(&ask(link(1)), BleStatus::STATUS_UNKNOWN_CONNECTION_ID), refusal(BleStatus::STATUS_UNKNOWN_CONNECTION_ID));
-    assert_eq!(refused(&request, BleStatus::COMMAND_DISALLOWED).kind, FailureKind::ModeExclusion);
+    let phone = Some(LeConnRole::Peripheral);
+    assert_eq!(refused(&ask(link(1)), phone, BleStatus::STATUS_UNKNOWN_CONNECTION_ID), refusal(BleStatus::STATUS_UNKNOWN_CONNECTION_ID));
+    assert_eq!(refused(&request, phone, BleStatus::COMMAND_DISALLOWED).kind, FailureKind::ModeExclusion);
 }
 
 #[test]
@@ -350,5 +366,56 @@ fn an_update_ends_the_ask_on_a_central_link_or_one_whose_role_went_with_it() {
         ops.answered(&ask(link(1)), OK, 9).unwrap();
         ops.saw(&RadioEvent::Params { link: link(1), result: Ok(params) });
         assert_eq!((ops.ended(), ops.due()), (None, None), "{role:?} {gone}");
+    }
+}
+
+#[test]
+fn a_centrals_update_ends_only_its_oldest_ask() {
+    let params = LinkParams { interval: Interval::from_u16(24), latency: 0, timeout: Timeout::from_u16(500) };
+    let mut ops = Ops::default();
+    up(&mut ops, link(1), LeConnRole::Central);
+    ops.answered(&ask(link(1)), OK, 9).unwrap();
+    ops.answered(&ask(link(1)), OK, 10).unwrap();
+    ops.saw(&RadioEvent::Params { link: link(1), result: Ok(params) });
+    assert_eq!((ops.ended(), ops.due()), (None, Some(10)), "the second ask waits");
+    ops.saw(&RadioEvent::Params { link: link(1), result: Ok(params) });
+    assert_eq!(ops.due(), None);
+}
+
+/// An encryption change or a pairing step that comes before a security request's answer has
+/// ended it; one from before the command went out, or on another link, has not.
+#[test]
+fn a_security_requests_end_before_its_answer_ends_it() {
+    let encrypted = |l| RadioEvent::Encryption { link: l, on: Ok(true) };
+    let mut ops = Ops::default();
+    ops.saw(&encrypted(link(1)));
+    assert_eq!(ops.answered(&ask(link(1)), OK, 9), Ok(OpId(0)));
+    assert_eq!(ops.answered(&Op::RequestSecurity(link(2)), OK, 9), Ok(OpId(1)));
+    assert_eq!((ops.ended(), ops.due()), (None, Some(9)), "another kind, another link");
+    assert_eq!(ops.answered(&Op::RequestSecurity(link(1)), OK, 9), Ok(OpId(2)));
+    assert_eq!(ops.ended(), Some(done(2)));
+    ops.sending();
+    assert_eq!(ops.answered(&Op::RequestSecurity(link(1)), OK, 9), Ok(OpId(3)));
+    assert_eq!(ops.ended(), None, "from before the command");
+    ops.sending();
+    ops.saw(&RadioEvent::Pairing(PairingEvent { link: link(3), step: PairingStep::TimedOut }));
+    ops.saw(&RadioEvent::Pairing(PairingEvent { link: link(3), step: PairingStep::TimedOut }));
+    ops.saw(&encrypted(link(4)));
+    for (id, l) in [(4, 3), (5, 4)] {
+        assert_eq!(ops.answered(&Op::RequestSecurity(link(l)), OK, 9), Ok(OpId(id)));
+        assert_eq!(ops.ended(), Some(done(id)));
+    }
+}
+
+#[test]
+fn a_snapshot_gives_each_link_its_role() {
+    for (role, kind) in [(LeConnRole::Peripheral, FailureKind::ModeExclusion), (LeConnRole::Central, FailureKind::Busy)] {
+        let mut ops = Ops::default();
+        up(&mut ops, link(1), if role == LeConnRole::Central { LeConnRole::Peripheral } else { LeConnRole::Central });
+        let mut links = [None; MAX_LINKS];
+        links[1] = Some(LinkStatus { link: link(1), role, peer: PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) }, encrypted: None });
+        links[0] = Some(LinkStatus { link: link(2), role: LeConnRole::Central, ..links[1].unwrap() });
+        ops.resynced(&links, false);
+        assert_eq!(ops.answered(&ask(link(1)), BleStatus::COMMAND_DISALLOWED, 9).map_err(|f| f.kind), Err(kind), "{role:?}");
     }
 }
