@@ -331,7 +331,7 @@ fn the_translator_hands_on_each_responses_pieces() {
 #[test]
 fn a_direct_connection_that_fails_ends_its_attempt_and_one_that_succeeds_does_not() {
     let mut t = linked();
-    t.event(&vendor_event(vendor::GAP_PROC_COMPLETE, &[0x40, 0x00]));
+    t.event(&vendor_event(vendor::GAP_PROC_COMPLETE, &[0x40, 0x00, 0x00]));
     assert_eq!(t.aside().connect_ended, Some(0));
     let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
     let mut ops = Ops::default();
