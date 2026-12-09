@@ -12,7 +12,7 @@ use wrist_ble::policy::status::PeerState;
 const NONE: Vec<Action> = Vec::new();
 
 fn up(at: u64) -> Phone {
-    Phone::Discoverable.step(t(at), phone::Event::LinkUp(phone())).0
+    Phone::Discoverable.step(t(at), phone::Event::LinkUp(phone(), peer())).0
 }
 
 fn actions(p: Phone, at: u64, e: phone::Event) -> (Phone, Vec<Action>) {

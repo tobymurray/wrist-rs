@@ -615,11 +615,11 @@ impl<'a> Core<'a> {
                 self.forget_radio(now);
             }
             RadioEvent::Done(id, r) => self.done(now, id, r, out),
-            RadioEvent::LinkUp { link, role: LeConnRole::Peripheral, params, .. } => {
+            RadioEvent::LinkUp { link, role: LeConnRole::Peripheral, peer, params } => {
                 if self.state.phone.link().is_none() {
                     // A link ends advertising, whatever an advertising op still in flight reports.
                     self.end_pending(|op| op.kind() == OpKind::Advertise);
-                    self.phone(now, phone::Event::LinkUp(link), out);
+                    self.phone(now, phone::Event::LinkUp(link, peer), out);
                     self.forget_phone_params();
                     self.phone_params = params;
                 }
@@ -973,9 +973,9 @@ impl<'a> Core<'a> {
                 self.state.phone = self.state.phone.step(now, phone::Event::LinkDown(l)).0;
                 self.state.silent_since = now;
             }
-            if let Some(l) = phone {
+            if let Some(l) = found {
                 self.end_pending(|op| op.kind() == OpKind::Advertise);
-                self.state.phone = self.state.phone.step(now, phone::Event::LinkUp(l)).0;
+                self.state.phone = self.state.phone.step(now, phone::Event::LinkUp(l.link, l.peer)).0;
             }
         }
         if let Some(l) = found {

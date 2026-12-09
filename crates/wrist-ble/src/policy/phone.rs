@@ -1,6 +1,6 @@
 //! The phone's link, with this device as the peripheral.
 
-use crate::{ConnHandle, ConnParams, Instant, Millis, PairingStep};
+use crate::{ConnHandle, ConnParams, Instant, Millis, PairingStep, PeerAddr};
 
 /// A link left unencrypted this long is asked to pair: well past a bonded central's own
 /// encryption start (HARDWARE.md).
@@ -47,6 +47,7 @@ pub enum Phone {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PhoneLink {
     pub link: ConnHandle,
+    pub peer: PeerAddr,
     pub since: Instant,
     pub security: Security,
     /// When the link's parameters last changed, or when it connected.
@@ -83,7 +84,7 @@ enum Params {
 pub enum Event {
     RadioOn,
     RadioOff,
-    LinkUp(ConnHandle),
+    LinkUp(ConnHandle, PeerAddr),
     LinkDown(ConnHandle),
     Encryption(ConnHandle, bool),
     Pairing(ConnHandle, PairingStep),
@@ -133,7 +134,7 @@ impl Phone {
         let next = match (self, event) {
             (_, Event::RadioOff) => Phone::Off,
             (Phone::Off, Event::RadioOn) => Phone::Discoverable,
-            (Phone::Discoverable, Event::LinkUp(link)) => Phone::Up(PhoneLink::new(link, now)),
+            (Phone::Discoverable, Event::LinkUp(link, peer)) => Phone::Up(PhoneLink::new(link, peer, now)),
             (Phone::Up(l), Event::LinkDown(id)) if l.link == id => Phone::Discoverable,
             (Phone::Up(mut l), e) => {
                 l.on(now, e, &mut out);
@@ -182,9 +183,10 @@ impl Phone {
 
 impl PhoneLink {
     /// Held, and asked to pair if it stays unencrypted.
-    fn new(link: ConnHandle, now: Instant) -> Self {
+    fn new(link: ConnHandle, peer: PeerAddr, now: Instant) -> Self {
         PhoneLink {
             link,
+            peer,
             since: now,
             security: Security::Unsecured,
             params_at: now,
@@ -203,7 +205,7 @@ impl PhoneLink {
         PhoneLink {
             bond_lost: self.bond_lost,
             told_bond_lost: self.told_bond_lost,
-            ..PhoneLink::new(self.link, now)
+            ..PhoneLink::new(self.link, self.peer, now)
         }
     }
 
@@ -231,7 +233,7 @@ impl PhoneLink {
                 Some(true) => self.secure(),
                 Some(false) => match self.security {
                     // A link is never unencrypted once encrypted, so one found so is new.
-                    Security::Secure => *self = PhoneLink::new(link, now),
+                    Security::Secure => *self = PhoneLink::new(link, self.peer, now),
                     // Lost events may hide the outcome or a new link, so it starts again as new.
                     Security::Unknown => *self = self.remade(now),
                     Security::Unsecured if self.ask_pair.is_none() => *self = self.remade(now),

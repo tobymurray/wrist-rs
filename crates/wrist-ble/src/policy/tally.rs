@@ -9,7 +9,7 @@ use crate::policy::phone::{Phone, Security};
 use crate::policy::status::{status, PhoneStatus, Unreachable};
 use crate::policy::State;
 use crate::{
-    ConnHandle, Failure, FailureKind, Instant, LeConnRole, Millis, Op, PairingEvent, PairingStep, PeerAddr, RadioEvent, ResetCause, SchedKind,
+    ConnHandle, Failure, FailureKind, Instant, Millis, Op, PairingEvent, PairingStep, PeerAddr, RadioEvent, ResetCause, SchedKind,
 };
 
 /// A phone link that ends this soon after encrypting is counted as ending early.
@@ -131,7 +131,7 @@ pub struct Tally {
     /// Pairings and bonded reconnects alike: the chip reports both as complete.
     pub pairings_ok: u32,
     pub pairing_failures: Counts<PairingStep, 3>,
-    /// The step of the last pairing that failed, and its peer when its link's start was seen.
+    /// The step of the last pairing that failed, and its link's peer.
     pub last_pairing_failure: Option<(Option<PeerAddr>, PairingStep)>,
     /// Phone links a resync found gone, whose end the core was never told.
     pub vanished: u32,
@@ -156,7 +156,6 @@ pub struct Tally {
     /// stopped.
     hidden: bool,
     phone: Option<ConnHandle>,
-    phone_peer: Option<PeerAddr>,
     secure_since: Option<Instant>,
 }
 
@@ -180,7 +179,6 @@ impl Tally {
         drift: Spell { from: None, worst: Millis(0) },
         hidden: false,
         phone: None,
-        phone_peer: None,
         secure_since: None,
     };
 
@@ -211,7 +209,7 @@ impl Tally {
     /// operation it asked for.
     pub fn step(&mut self, now: Instant, input: &Input, state: &State, asked: Option<Op>) {
         if let Input::Radio(e) = *input {
-            self.event(now, e);
+            self.event(now, e, state);
         }
         let link = state.phone.link();
         if link != self.phone && matches!(input, Input::Radio(_)) {
@@ -227,12 +225,6 @@ impl Tally {
         if link != self.phone {
             self.phone = link;
             self.secure_since = None;
-            self.phone_peer = None;
-        }
-        if let Input::Radio(RadioEvent::LinkUp { link: up, role: LeConnRole::Peripheral, peer, .. }) = *input {
-            if Some(up) == link {
-                self.phone_peer = Some(peer);
-            }
         }
         let secure = matches!(state.phone, Phone::Up(l) if l.security == Security::Secure);
         self.secure_since = if secure { self.secure_since.or(Some(now)) } else { None };
@@ -247,7 +239,7 @@ impl Tally {
     }
 
     /// The core's phone link as it stood before this step's event.
-    fn event(&mut self, now: Instant, e: RadioEvent) {
+    fn event(&mut self, now: Instant, e: RadioEvent, state: &State) {
         match e {
             RadioEvent::LinkDown { link, reason } if self.phone == Some(link) => {
                 let reason = reason.into_inner();
@@ -260,7 +252,11 @@ impl Tally {
                 PairingStep::Complete => self.pairings_ok += 1,
                 PairingStep::Failed | PairingStep::LocalKeyMissing | PairingStep::PeerKeyMissing => {
                     self.pairing_failures.add(step);
-                    self.last_pairing_failure = Some((self.phone_peer, step));
+                    let peer = match state.phone {
+                        Phone::Up(l) => Some(l.peer),
+                        Phone::Off | Phone::Discoverable => None,
+                    };
+                    self.last_pairing_failure = Some((peer, step));
                 }
                 PairingStep::Numeric(_) | PairingStep::PasskeyWanted => {}
             },

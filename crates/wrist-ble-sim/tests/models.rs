@@ -42,6 +42,10 @@ fn link() -> ConnHandle {
     ConnHandle::new(1)
 }
 
+fn peer() -> PeerAddr {
+    PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) }
+}
+
 /// Equal and hashed as its machine with the counts that only the display reads left out, so
 /// that paths differing only in those meet.
 #[derive(Clone, Copy, Debug)]
@@ -87,8 +91,7 @@ struct Peripherals {
 
 impl Peripherals {
     fn ctx(&self) -> Ctx<'static> {
-        let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
-        Ctx { profile: &HR, peer, power: Power::Battery, workout: self.workout, radio: true }
+        Ctx { profile: &HR, peer: peer(), power: Power::Battery, workout: self.workout, radio: true }
     }
 
     /// A workout's slow search looks once a minute, so its model moves a minute at a time.
@@ -270,7 +273,7 @@ impl Model for Phones {
                 out.push(PhoneAct::Event(e));
             }
         } else {
-            out.push(PhoneAct::Event(phone::Event::LinkUp(link())));
+            out.push(PhoneAct::Event(phone::Event::LinkUp(link(), peer())));
         }
     }
 
@@ -291,7 +294,7 @@ impl Model for Phones {
         let (p, actions) = s.phone.step(now, e);
         n.phone = p;
         match e {
-            phone::Event::LinkUp(_) => (n.up, n.encrypted, n.told, n.showing) = (true, Some(false), 0, None),
+            phone::Event::LinkUp(..) => (n.up, n.encrypted, n.told, n.showing) = (true, Some(false), 0, None),
             phone::Event::LinkDown(_) => (n.up, n.encrypted, n.showing) = (false, Some(false), None),
             phone::Event::Encryption(_, on) => {
                 n.encrypted = Some(on);

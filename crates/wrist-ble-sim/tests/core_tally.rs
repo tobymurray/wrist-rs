@@ -131,15 +131,6 @@ fn pairings_on_the_phones_link_are_counted_with_the_last_failure() {
 }
 
 #[test]
-fn a_failure_on_a_link_whose_start_went_unseen_has_no_peer() {
-    let mut tally = Tally::NEW;
-    let failed = Input::Radio(RadioEvent::Pairing(PairingEvent { link: phone(), step: PairingStep::Failed }));
-    tally.step(t(0), &Input::Tick, &with_phone(false), None);
-    tally.step(t(1), &failed, &with_phone(false), None);
-    assert!(line(&tally, 2).contains("failed failed x1 (last failed); "));
-}
-
-#[test]
 fn restarts_are_named() {
     let mut tally = Tally::NEW;
     tally.restart(Restart::Reset(ResetCause::Watchdog));
@@ -272,19 +263,6 @@ fn operations_a_whole_window_apart_are_not_in_one_window() {
     assert_eq!(tally.commands_peak, 1);
 }
 
-#[test]
-fn another_links_start_is_not_the_phones_peer() {
-    let mut tally = Tally::NEW;
-    let up = |link, last| {
-        let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([last, 0, 0, 0, 0, 0]) };
-        Input::Radio(RadioEvent::LinkUp { link, role: LeConnRole::Peripheral, peer, params: None })
-    };
-    tally.step(t(0), &up(phone(), 0xAA), &with_phone(false), None);
-    tally.step(t(1), &up(sensor(), 0xBB), &with_phone(false), None);
-    tally.step(t(2), &Input::Radio(RadioEvent::Pairing(PairingEvent { link: phone(), step: PairingStep::Failed })), &with_phone(false), None);
-    assert!(line(&tally, 3).contains("(last failed from 00:00:00:00:00:AA)"));
-}
-
 /// The core's own timeout of an operation is a failure.
 #[test]
 fn an_operation_the_core_times_out_is_a_failure() {
@@ -331,7 +309,7 @@ fn asks_days_apart_are_not_in_one_window() {
     assert_eq!(tally.commands_peak, 30);
 }
 
-/// A link a resync puts in the old one's place has neither its peer nor its encryption time.
+/// A link a resync puts in the old one's place has its own peer and no encryption time.
 #[test]
 fn a_link_swapped_by_a_resync_starts_afresh() {
     let mut tally = Tally::NEW;
@@ -339,12 +317,13 @@ fn a_link_swapped_by_a_resync_starts_afresh() {
     tally.step(t(0), &up, &with_phone(false), None);
     tally.step(t(100), &Input::Tick, &with_phone(true), None);
     let mut swapped = quiet();
-    swapped.phone = swapped.phone.step(t(200), phone::Event::LinkUp(sensor())).0;
+    let found = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0xAA, 0, 0, 0, 0, 0]) };
+    swapped.phone = swapped.phone.step(t(200), phone::Event::LinkUp(sensor(), found)).0;
     tally.step(t(200), &Input::Tick, &swapped, None);
     let failed = Input::Radio(RadioEvent::Pairing(PairingEvent { link: sensor(), step: PairingStep::Failed }));
     tally.step(t(300), &failed, &swapped, None);
     tally.step(t(400), &Input::Radio(RadioEvent::LinkDown { link: sensor(), reason: Status::new(0x08) }), &quiet(), None);
-    assert!(line(&tally, 500).contains("(last failed); "));
+    assert!(line(&tally, 500).contains("(last failed from 00:00:00:00:00:AA); "));
     assert_eq!((tally.hang_ups.total(), tally.early_ends.total()), (1, 0));
 }
 

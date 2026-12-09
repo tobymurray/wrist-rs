@@ -7,7 +7,7 @@ use wrist_ble::{
 use wrist_ble::policy::engine::{Core, Input, Outputs};
 use wrist_ble::policy::goals::{Goals, Power, Want};
 use wrist_ble::policy::peripheral::{Stage, StopReason, GIVE_UP};
-use wrist_ble::policy::phone::{ASK_TO_PAIR_AFTER, NUMERIC_DEADLINE};
+use wrist_ble::policy::phone::{Phone, ASK_TO_PAIR_AFTER, NUMERIC_DEADLINE};
 use wrist_ble::policy::profile::{Cadence, Contact, Kind, Profile, Reading, SecurityNeed, Silence};
 use wrist_ble::policy::status::{status, PeerState, PhoneStatus};
 use wrist_bluenrg2::INFO;
@@ -402,6 +402,21 @@ fn a_phone_link_found_by_resync_is_asked_for_its_parameters() {
         h.at(next.0, Input::Tick);
     }
     assert!(h.ops.iter().any(|op| matches!(op, Op::UpdateParams(l, _) if *l == new)), "{:?}", h.ops);
+}
+
+/// A link begun and another ended both behind lost events: the resync gives the new link and its
+/// peer, where the old link's peer would otherwise stay.
+#[test]
+fn a_resync_finds_the_phone_link_and_its_peer() {
+    let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
+    let old = ConnHandle::new(0x801);
+    let other = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
+    h.at(1_000, Input::Radio(RadioEvent::LinkUp { link: old, role: LeConnRole::Peripheral, peer: other, params: Some(PHONE) }));
+    let new = ConnHandle::new(0x802);
+    h.at(10_000, Input::Radio(RadioEvent::EventsLost));
+    h.at(10_000, Input::Snapshot(Ok(snapshot_with(new, Some(false)))));
+    let Phone::Up(l) = h.core.state.phone else { panic!("{:?}", h.core.state.phone) };
+    assert_eq!((l.link, l.peer), (new, phone_addr()));
 }
 
 /// An ask on a link the watch is central of ends with that link's update, where the phone's

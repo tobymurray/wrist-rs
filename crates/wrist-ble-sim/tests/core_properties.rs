@@ -196,7 +196,7 @@ proptest! {
         for (gap, kind, value) in trace {
             now = now + Millis(gap);
             let e = match kind {
-                0 => phone::Event::LinkUp(phone()),
+                0 => phone::Event::LinkUp(phone(), peer()),
                 1 => phone::Event::LinkDown(phone()),
                 2 => phone::Event::Encryption(phone(), value % 4 != 0),
                 3 => phone::Event::Pairing(phone(), PairingStep::Numeric(value % 1_000_000)),

@@ -2,7 +2,6 @@
 //! told it does not have the chip meanwhile, then one result line.
 
 use core::fmt::Write as _;
-use core::sync::atomic::Ordering;
 
 use embassy_futures::select::{select, Either};
 use embassy_time::{Duration, Instant, Timer};
@@ -11,11 +10,11 @@ use wrist_bluenrg2::selftest::{Answer, Outcome, Selftest, Step, Why};
 use wrist_bluenrg2::snapshot::{Snap, Snapping};
 use wrist_bluenrg2::transport;
 
-use super::{now_ms, trace, trace_command, Link, Text, CONN_HANDLE, SERVER};
+use super::{now_ms, trace, trace_command, Link, Text, SERVER};
 
 impl Link<'_> {
     pub(super) async fn selftest(&mut self) {
-        let refused = if CONN_HANDLE.load(Ordering::Relaxed) != 0 || self.shadow.state().phone.link().is_some() {
+        let refused = if self.shadow.state().phone.link().is_some() {
             Some("needs no link; end it first")
         } else if self.shadow.goals().scan.is_some() || self.transfer.is_some() {
             Some("a scan or an update is running; try after it")

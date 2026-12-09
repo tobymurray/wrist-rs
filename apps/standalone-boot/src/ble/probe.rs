@@ -13,6 +13,7 @@ use bluenrg2::opcode::{
     ACI_GATT_INIT, ACI_HAL_WRITE_CONFIG_DATA, ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_REQ, ACI_UPDATER_START, HCI_SET_EVENT_MASK,
 };
 use bluenrg2::{enc_key_size, evt_mask, permission, props, service_type, uuid_type, value_length, Event};
+use wrist_ble::{ConnHandle, LeConnRole};
 use wrist_bluenrg2::driver::{Got, Reply, RESET_MS};
 use wrist_bluenrg2::probe::{Beside, Cell, Line, Matrix, Order, Probe, Taken, Update, MATRIX_TIMEOUT_MS};
 use wrist_bluenrg2::snapshot::{Snap, Snapping};
@@ -23,7 +24,7 @@ use embassy_time::{Instant, Timer};
 
 use wrist_bluenrg2::shadow::menu::MENU;
 
-use super::{trace_command, Link, CONN_HANDLE, DEVICE_NAME, STATE, STATE_CONNECTED};
+use super::{trace_command, Link, DEVICE_NAME, STATE, STATE_CONNECTED};
 use crate::uart::Uart;
 
 /// `ble probe adv`'s steps: the interval (0.625 ms units) each `ACI_GAP_SET_DISCOVERABLE` asks
@@ -414,10 +415,10 @@ impl Link<'_> {
 
     /// `ACI_GAP_TERMINATE` with `reason`, and the chip's status.
     pub(super) async fn probe_drop(&mut self, reason: u8) {
-        if STATE.load(Ordering::Relaxed) != STATE_CONNECTED {
+        let Some(link) = self.shadow.state().phone.link() else {
             return self.uart.write_line("[ble] probe drop: not connected");
-        }
-        let h = CONN_HANDLE.load(Ordering::Relaxed).to_le_bytes();
+        };
+        let h = link.raw().to_le_bytes();
         super::trace::packet(super::trace::Dir::Disconnect, &[]);
         self.shadow.operator_disconnect(super::now_ms());
         let status = self.command(ACI_GAP_TERMINATE, &[h[0], h[1], reason]).await.map(|r| r.status);
@@ -448,11 +449,11 @@ impl Link<'_> {
         if self.shadow.issuing() || self.chip.due().is_some() {
             return self.uart.write_line("[ble] probe matrix: the core has an operation in flight; try again");
         }
-        let newest = CONN_HANDLE.load(Ordering::Relaxed);
-        let Some(link) = self.shadow.state().phone.link().map(|l| l.raw()).filter(|&l| l == newest) else {
+        let newest = |l: &ConnHandle| self.chip.translator().role(*l) == Some(LeConnRole::Peripheral);
+        let Some(link) = self.shadow.state().phone.link().filter(newest) else {
             return self.uart.write_line("[ble] probe matrix: the core's link is not the newest; one central only");
         };
-        self.matrix_handle = link;
+        self.matrix_handle = link.raw();
         self.testing(true);
         let _ = self.command(ACI_GAP_SET_NON_DISCOVERABLE, &[]).await;
         // An update the core's last ask began lands before the first cell's.
@@ -493,7 +494,7 @@ impl Link<'_> {
         };
         self.events_for(HOLD_MS, |_| !connected()).await;
         let second = self.anchor_reply().await;
-        let link_up = connected() && CONN_HANDLE.load(Ordering::Relaxed) == self.matrix_handle;
+        let link_up = self.shadow.state().phone.link().is_some_and(|l| l.raw() == self.matrix_handle);
         write(self.uart, Matrix { cell, update, advertising, anchors: [params(first.as_ref()), params(second.as_ref())], link_up });
         if advertising == Some(0) {
             let _ = self.command(ACI_GAP_SET_NON_DISCOVERABLE, &[]).await;

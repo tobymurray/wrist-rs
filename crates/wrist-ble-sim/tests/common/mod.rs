@@ -129,7 +129,7 @@ pub fn ready(at: Instant) -> State {
 }
 
 pub fn phone_up(state: &mut State, at: Instant) {
-    state.phone = state.phone.step(at, phone::Event::LinkUp(phone())).0;
+    state.phone = state.phone.step(at, phone::Event::LinkUp(phone(), peer())).0;
 }
 
 pub fn with_peer(mut state: State, profile: &'static Profile, machine: Peripheral) -> State {
