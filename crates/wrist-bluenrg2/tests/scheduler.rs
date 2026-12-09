@@ -1,7 +1,7 @@
 //! The allocator against PM0257's own example and the refusals it predicts.
 
-use wrist_ble::{Activities, AdvParams, Admitted, CentralSlot, Change, ConnParams, Duration, Exclusion, Millis, ScanParams, SchedKind, Schedule};
-use wrist_bluenrg2::{anchor, native, Scheduler};
+use wrist_ble::{Activities, AdvParams, Admitted, Anchor, CentralSlot, Change, ConnParams, Duration, Exclusion, Micros, Millis, ScanParams, SchedKind, Schedule};
+use wrist_bluenrg2::{anchor, anchor_reading, native, Scheduler};
 
 const MS: u64 = 1_000_000;
 
@@ -193,7 +193,6 @@ fn a_scan_runs_beside_a_link_but_never_beside_an_initiation() {
     let a = connect(&Activities::IDLE, link(500.0, 500.0, 4)).unwrap();
     assert_eq!(a.central[0].map(|s| (interval_ms(s), s.latency)), Some((500.0, 1)));
     let a = a.walk(&Scheduler, &[Change::Scan(Some(scan(16)))]).unwrap();
-    assert!(Scheduler.admit(&a, &Change::Advertise(Some(adv(792)))).is_ok());
     assert_eq!(Scheduler.admit(&a, &Change::Initiate(Some(link(50.0, 50.0, 4)))), Err(SchedKind::Excluded(Exclusion::NoInitiateWhileScanning)));
     let initiating = Activities { initiating: Some(link(50.0, 50.0, 4)), ..Activities::IDLE };
     assert_eq!(Scheduler.admit(&initiating, &Change::Scan(Some(scan(32)))), Err(SchedKind::Excluded(Exclusion::NoScanWhileInitiating)));
@@ -201,19 +200,19 @@ fn a_scan_runs_beside_a_link_but_never_beside_an_initiation() {
 }
 
 #[test]
-fn a_first_link_fits_advertising_beside_a_scan() {
+fn a_first_link_beside_advertising_takes_a_submultiple_of_it() {
     let a = Activities { advertising: Some(adv(792)), ..Activities::IDLE };
     let a = connect(&a, link(30.0, 50.0, 4)).unwrap();
     assert_eq!(interval_ms(a.central[0].unwrap()), 50.0);
-    let a = a.walk(&Scheduler, &[Change::Scan(Some(scan(56)))]).unwrap();
-    assert!(Scheduler.admit(&a, &Change::Advertise(Some(adv(792)))).is_ok());
 }
 
 #[test]
-fn a_lone_link_retimes_beside_a_scan() {
+fn a_lone_link_retimes_once_a_scan_ends() {
     let a = connect(&Activities::IDLE, link(35.0, 35.0, 4)).unwrap();
-    let a = Activities { scanning: Some(scan(160)), ..a };
-    let a = a.walk(&Scheduler, &[Change::Retime { slot: 0, params: link(500.0, 500.0, 4) }]).unwrap();
+    let retime = Change::Retime { slot: 0, params: link(500.0, 500.0, 4) };
+    let scanning = Activities { scanning: Some(scan(160)), ..a };
+    assert_eq!(scanning.walk(&Scheduler, &[retime]), Err((0, SchedKind::LengthFailed)));
+    let a = scanning.walk(&Scheduler, &[Change::Scan(None), retime]).unwrap();
     assert_eq!(interval_ms(a.central[0].unwrap()), 500.0);
 }
 
@@ -339,4 +338,81 @@ fn a_period_off_the_interval_grid_is_never_a_links_interval() {
     // A submultiple must be on the grid too: 1027.5 ms / 4 = 256.875 ms is not.
     let at_1022 = Activities { advertising: Some(adv(1636)), ..Activities::IDLE };
     assert_eq!(connect(&at_1022, link(250.0, 260.0, 4)), Err(SchedKind::NewIntervalFailed));
+}
+
+fn duty(interval: u16, window: u16) -> ScanParams {
+    ScanParams { interval: Duration::from_u16(interval), window: Duration::from_u16(window), ..scan(interval) }
+}
+
+fn reading(period_us: u32, free_us: u32) -> Anchor {
+    Anchor { period: Micros(period_us), max_free_slot: Micros(free_us) }
+}
+
+/// The time base is a central link's, else advertising's, else a scan's (HARDWARE.md).
+#[test]
+fn a_scan_alone_reads_its_own_interval() {
+    let alone = |s| anchor_reading(&Activities { scanning: Some(s), ..Activities::IDLE });
+    assert_eq!(alone(duty(320, 160)), Some(reading(200_000, 96_875)));
+    assert_eq!(alone(duty(80, 40)), Some(reading(50_000, 21_875)));
+    assert_eq!(alone(duty(160, 160)), Some(reading(100_000, 0)));
+    assert_eq!(anchor_reading(&Activities::IDLE), None);
+}
+
+/// The period advertising's and the free slot no more than the chip's, as measured on the watch
+/// (HARDWARE.md).
+#[test]
+fn a_scan_beside_advertising_keeps_its_anchor_and_takes_room() {
+    for (units, period, scans) in [
+        (160, 105_000, [((160, 144), 0), ((320, 160), 35_625), ((80, 40), 60_625), ((1600, 160), 35_625)]),
+        (1636, 1_027_500, [((1636, 1473), 87_500), ((320, 160), 908_125), ((80, 40), 983_125), ((1600, 160), 908_125)]),
+    ] {
+        let advertising = Activities { advertising: Some(adv(units)), ..Activities::IDLE };
+        for ((interval, window), chip) in scans {
+            let a = anchor_reading(&Activities { scanning: Some(duty(interval, window)), ..advertising }).unwrap();
+            assert_eq!(a.period.0, period, "{units} {interval}");
+            assert!(a.max_free_slot.0 <= chip, "{units} {interval}");
+        }
+    }
+    let cable = Activities { advertising: Some(adv(160)), scanning: Some(duty(160, 144)), ..Activities::IDLE };
+    assert_eq!(anchor_reading(&cable), Some(reading(105_000, 0)));
+}
+
+/// A scan beside a strap's link is taken, keeps its anchor, and takes the room advertising and a
+/// re-time need until it ends (HARDWARE.md).
+#[test]
+fn a_scan_beside_a_central_link_takes_its_room() {
+    let strap = Activities::IDLE.walk(&Scheduler, &[Change::Advertise(Some(adv(792)))]).unwrap();
+    let strap = connect(&strap, link(50.0, 50.0, 4)).unwrap();
+    let strap = strap.walk(&Scheduler, &[Change::Retime { slot: 0, params: link(500.0, 500.0, 4) }]).unwrap();
+    assert_eq!(anchor_reading(&strap), Some(reading(50_000, 28_125)));
+    for ((interval, window), chip) in [((792, 713), 0), ((320, 160), 1_250), ((80, 40), 1_250), ((1600, 160), 1_250)] {
+        let scan = Change::Scan(Some(duty(interval, window)));
+        let a = strap.walk(&Scheduler, &[scan]).unwrap();
+        let read = anchor_reading(&a).unwrap();
+        assert_eq!(read.period.0, 50_000);
+        assert!(read.max_free_slot.0 <= chip, "{interval}");
+        assert_eq!(Scheduler.admit(&a, &Change::Advertise(Some(adv(1592)))), Err(SchedKind::LengthFailed));
+        assert_eq!(a.walk(&Scheduler, &[Change::Retime { slot: 0, params: link(50.0, 50.0, 4) }]), Err((0, SchedKind::LengthFailed)));
+        let ended = a.walk(&Scheduler, &[Change::Scan(None)]).unwrap();
+        assert_eq!(anchor_reading(&ended), Some(reading(50_000, 28_125)));
+        assert!(Scheduler.admit(&ended, &Change::Advertise(Some(adv(1592)))).is_ok());
+    }
+}
+
+/// The free slot read, the room advertising is admitted to and the room a link joins are one
+/// answer, in whole slots.
+#[test]
+fn the_three_answers_agree() {
+    let a = connect(&Activities::IDLE, link(100.0, 100.0, 64)).unwrap();
+    let a = connect(&a, link(100.0, 100.0, 65)).unwrap();
+    assert_eq!(anchor_reading(&a), Some(reading(100_000, 14_375)));
+    assert_eq!(Scheduler.admit(&a, &Change::Advertise(Some(adv(792)))), Err(SchedKind::LengthFailed));
+    assert!(connect(&a, link(100.0, 100.0, 23)).is_ok());
+    assert_eq!(connect(&a, link(100.0, 100.0, 24)), Err(SchedKind::LengthFailed));
+    assert_eq!(connect(&a, link(100.0, 100.0, 0)).unwrap().central[2].map(|s| s.ce_len.as_u16()), Some(23));
+
+    let roomier = connect(&Activities::IDLE, link(100.0, 100.0, 64)).unwrap();
+    let roomier = connect(&roomier, link(100.0, 100.0, 64)).unwrap();
+    assert_eq!(anchor_reading(&roomier), Some(reading(100_000, 15_000)));
+    assert!(Scheduler.admit(&roomier, &Change::Advertise(Some(adv(792)))).is_ok());
 }

@@ -97,6 +97,8 @@ pub type Ns = u64;
 const UNIT: Ns = 1_250_000;
 const SLOT: Ns = 625_000;
 const MS: Ns = 1_000_000;
+/// Of a lone scan's interval, the time beyond its window that is not free (HARDWARE.md).
+const SCAN_MARGIN: Ns = 3_125_000;
 
 /// The interval the chip advertises at (PM0257 §4.2.3).
 #[must_use]
@@ -127,13 +129,18 @@ pub fn anchor(a: &Activities) -> Option<Ns> {
     a.central.iter().flatten().map(|s| interval_ns(s.interval) / u64::from(s.latency.max(1))).min()
 }
 
-/// What `ACI_HAL_GET_ANCHOR_PERIOD` reads beside `a`, or `None` where it reads 0 for both (HARDWARE.md, `ble probe`).
+/// The chip's time base: a central link's, else advertising's, else a scan's own (HARDWARE.md).
+fn time_base(a: &Activities) -> Option<Ns> {
+    anchor(a).or_else(|| a.advertising.as_ref().map(adv_period)).or_else(|| a.scanning.as_ref().map(scan_ns))
+}
+
+/// What `ACI_HAL_GET_ANCHOR_PERIOD` reads beside `a`, a scan beside another time base taken to
+/// leave no slot free, or `None` where it reads 0 for both (HARDWARE.md, `ble probe`).
 #[must_use]
 pub fn anchor_reading(a: &Activities) -> Option<Anchor> {
-    let period = anchor(a).or_else(|| a.advertising.as_ref().map(adv_period))?;
-    let slots = longest(a, period).min(free(period, occupied(a, None, false))) / SLOT;
+    let period = time_base(a)?;
     let us = |ns: Ns| Micros(u32::try_from(ns / 1_000).unwrap_or(u32::MAX));
-    Some(Anchor { period: us(period), max_free_slot: us(slots * SLOT) })
+    Some(Anchor { period: us(period), max_free_slot: us(free_slot(a, None, period)) })
 }
 
 /// PM0257 §4.2's slot allocator, taking `ce_len` as a slot's minimum and maximum length alike.
@@ -148,15 +155,16 @@ impl Schedule for Scheduler {
                 if a.initiating.is_some() {
                     excluded(Exclusion::NoAdvertiseWhileInitiating)?;
                 }
-                let Some(base) = anchor(a).or_else(|| a.scanning.as_ref().map(scan_ns)) else {
+                let rest = Activities { advertising: None, ..*a };
+                let Some(base) = time_base(&rest) else {
                     return Ok(Admitted::AS_ASKED);
                 };
-                let period = adv_period(&p);
-                if !period.is_multiple_of(base) {
+                if !adv_period(&p).is_multiple_of(base) {
                     // Shorter is too large as well (HARDWARE.md).
                     return Err(SchedKind::IntervalTooLarge);
                 }
-                if anchor(a).is_some() && free(base, occupied(a, None, true)) < micros(caps.adv_event_len) {
+                // Beside a scan alone, whatever room it leaves (HARDWARE.md).
+                if anchor(a).is_some() && free_slot(&rest, None, base) < micros(caps.adv_event_len).next_multiple_of(SLOT) {
                     return Err(SchedKind::LengthFailed);
                 }
                 Ok(Admitted::AS_ASKED)
@@ -218,12 +226,23 @@ fn room_for_central(a: &Activities) -> bool {
 }
 
 /// The time the slots in `a` take from each period, each with the guard after it; `except` a
-/// link being re-timed, advertising left out with `without_adv`.
-fn occupied(a: &Activities, except: Option<usize>, without_adv: bool) -> Ns {
+/// link being re-timed.
+fn occupied(a: &Activities, except: Option<usize>) -> Ns {
     let guard = micros(CAPABILITIES.guard);
     let links: Ns = a.central.iter().enumerate().filter(|&(i, _)| Some(i) != except).filter_map(|(_, s)| *s).map(|s| len_ns(s.ce_len) + guard).sum();
-    let adv = a.advertising.filter(|_| !without_adv).map_or(0, |_| micros(CAPABILITIES.adv_event_len) + guard);
+    let adv = a.advertising.map_or(0, |_| micros(CAPABILITIES.adv_event_len) + guard);
     links + adv
+}
+
+/// The longest slot free in each `period` beside `a` but link `except`, in whole slots; a scan
+/// beside another time base is taken to leave none (HARDWARE.md).
+fn free_slot(a: &Activities, except: Option<usize>, period: Ns) -> Ns {
+    let free = match a.scanning {
+        Some(s) if anchor(a).is_none() && a.advertising.is_none() => scan_ns(&s).saturating_sub(len_ns(s.window) + SCAN_MARGIN),
+        Some(_) => 0,
+        None => longest(a, except, period).min(free(period, occupied(a, except))),
+    };
+    free / SLOT * SLOT
 }
 
 /// The longest slot that still fits in `period`, with the guard after it.
@@ -247,9 +266,9 @@ fn placed(a: &Activities, except: Option<usize>) -> ([(Ns, Ns); MAX_LINKS], usiz
 }
 
 /// The longest slot `place` finds room for in `period`: the widest gap or the time after the last.
-fn longest(a: &Activities, period: Ns) -> Ns {
+fn longest(a: &Activities, except: Option<usize>, period: Ns) -> Ns {
     let guard = micros(CAPABILITIES.guard);
-    let (spans, n) = placed(a, None);
+    let (spans, n) = placed(a, except);
     let (mut at, mut best) = (0, 0);
     for &(start, end) in &spans[..n] {
         best = best.max(start.saturating_sub(at + guard));
@@ -283,12 +302,7 @@ fn join(a: &Activities, p: &ConnParams, except: Option<usize>) -> Result<Admitte
         return Err(SchedKind::NewIntervalFailed);
     }
     let others = a.central.iter().enumerate().any(|(i, s)| s.is_some() && Some(i) != except);
-    let base = match except {
-        Some(_) if !others && a.advertising.is_none() => None,
-        Some(_) => anchor(a),
-        None => anchor(a).or_else(|| a.advertising.as_ref().map(adv_period)),
-    };
-    let used = occupied(a, except, false);
+    let base = if except.is_some() && !others && a.advertising.is_none() { None } else { time_base(a) };
     let (period, interval, latency, scale) = match base {
         None => {
             let first = u64::midpoint(min, max) / UNIT * UNIT;
@@ -306,8 +320,8 @@ fn join(a: &Activities, p: &ConnParams, except: Option<usize>) -> Result<Admitte
     };
     let want = len_ns(p.ce_len);
     let (offset, room) = place(a, except, period, want).ok_or(SchedKind::LengthFailed)?;
-    let room = room.min(free(period, used));
-    if room < want.max(1) || used > period {
+    let room = room.min(free_slot(a, except, period));
+    if room < want.max(1) {
         return Err(SchedKind::LengthFailed);
     }
     let granted = if want == 0 { room } else { want };
