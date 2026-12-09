@@ -15,13 +15,7 @@ fn link(n: u16) -> ConnHandle {
 const ADV: AdvParams = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), connectable: true };
 
 fn ask(l: ConnHandle) -> Op {
-    let params = ConnParams {
-        interval_min: Interval::from_u16(12),
-        interval_max: Interval::from_u16(24),
-        latency: 0,
-        timeout: Timeout::from_u16(500),
-        ce_len: Slots::from_u16(0),
-    };
+    let params = ConnParams::new(12, 24, 0, 500, 4).unwrap();
     Op::UpdateParams(l, params)
 }
 
@@ -262,7 +256,7 @@ fn a_snapshot_without_a_link_ends_what_waited_on_it_as_its_going_down_would() {
 fn a_cancel_taken_ends_the_connection() {
     let mut ops = Ops::default();
     let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) };
-    let params = ConnParams { interval_min: Interval::from_u16(40), interval_max: Interval::from_u16(40), latency: 0, timeout: Timeout::from_u16(400), ce_len: Slots::from_u16(4) };
+    let params = ConnParams::new(40, 40, 0, 400, 4).unwrap();
     ops.answered(&Op::Connect(peer, params), 0, 9).unwrap();
     ops.answered(&Op::CancelConnect, 0, 9).unwrap();
     assert!(!ops.connecting());

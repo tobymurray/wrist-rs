@@ -525,8 +525,7 @@ fn an_asked_operations_link_that_went_is_remembered_however_many_follow() {
 }
 
 fn params() -> ConnParams {
-    let units = Duration::from_u16(24);
-    ConnParams { interval_min: units, interval_max: units, latency: 0, timeout: Duration::from_u16(400), ce_len: Duration::from_u16(0) }
+    ConnParams::new(24, 24, 0, 400, 4).unwrap()
 }
 
 /// A phone link's first parameter request and the advertising after its end are its own; any

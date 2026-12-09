@@ -115,10 +115,7 @@ fn the_model_reads_the_anchor_the_chip_reported() {
 
 #[test]
 fn the_free_slot_is_the_longest_a_new_link_gets() {
-    let link = |ce| {
-        let u = Duration::from_u16(40);
-        ConnParams { interval_min: u, interval_max: u, latency: 0, timeout: Duration::from_u16(600), ce_len: Duration::from_u16(ce) }
-    };
+    let link = |ce| ConnParams::new(40, 40, 0, 600, ce).unwrap();
     let connect = |a: &Activities, ce| a.walk(&Scheduler, &[Change::Initiate(Some(link(ce))), Change::Connected]);
     let a = connect(&Activities::IDLE, 4).unwrap();
     let a = connect(&a, 4).unwrap().walk(&Scheduler, &[Change::Close { slot: 0 }]).unwrap();

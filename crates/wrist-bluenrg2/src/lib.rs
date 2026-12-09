@@ -290,7 +290,7 @@ fn place(a: &Activities, except: Option<usize>, period: Ns, want: Ns) -> Option<
     }
     let mut at = 0;
     for &(start, end) in spans {
-        if want > 0 && at + want + guard <= start {
+        if at + want + guard <= start {
             return Some((at, want));
         }
         at = end + guard;
@@ -300,10 +300,7 @@ fn place(a: &Activities, except: Option<usize>, period: Ns, want: Ns) -> Option<
 
 /// A link with `p` joining the time base, or link `except` re-timed to `p` (§4.2.1, §4.2.2).
 fn join(a: &Activities, p: &ConnParams, except: Option<usize>) -> Result<Admitted, SchedKind> {
-    let (min, max) = (interval_ns(p.interval_min), interval_ns(p.interval_max));
-    if min > max || min == 0 {
-        return Err(SchedKind::NewIntervalFailed);
-    }
+    let (min, max) = (interval_ns(p.interval_min()), interval_ns(p.interval_max()));
     let others = a.central.iter().enumerate().any(|(i, s)| s.is_some() && Some(i) != except);
     let base = if except.is_some() && !others && a.advertising.is_none() { None } else { time_base(a) };
     let (period, interval, latency, scale) = match base.map(|b| (b, b.cmp(&min))) {
@@ -321,17 +318,15 @@ fn join(a: &Activities, p: &ConnParams, except: Option<usize>) -> Result<Admitte
             (b / k, b / k, 1, k)
         }
     };
-    let want = len_ns(p.ce_len);
+    let want = len_ns(p.ce_len());
     let (offset, room) = place(a, except, period, want).ok_or(SchedKind::LengthFailed)?;
-    let room = room.min(free_slot(a, except, period));
-    if room < want.max(1) {
+    if room.min(free_slot(a, except, period)) < want {
         return Err(SchedKind::LengthFailed);
     }
-    let granted = if want == 0 { room } else { want };
     let slot = CentralSlot {
         interval: Duration::from_u16(u16::try_from(interval / UNIT).map_err(|_| SchedKind::IntervalTooLarge)?),
         latency: u16::try_from(latency).map_err(|_| SchedKind::IntervalTooLarge)?,
-        ce_len: Duration::from_u16(u16::try_from(granted / SLOT).unwrap_or(u16::MAX)),
+        ce_len: p.ce_len(),
         offset: Micros(u32::try_from(offset / 1_000).map_err(|_| SchedKind::LengthFailed)?),
     };
     Ok(Admitted { slot: Some(slot), latency_scale: u16::try_from(scale).map_err(|_| SchedKind::NewIntervalFailed)? })

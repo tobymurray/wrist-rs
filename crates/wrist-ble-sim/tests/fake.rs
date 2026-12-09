@@ -17,7 +17,11 @@ const ADV_100: AdvParams = AdvParams { interval_min: Duration::from_u16(160), in
 const ADV_995: AdvParams = AdvParams { interval_min: Duration::from_u16(1592), interval_max: Duration::from_u16(1592), connectable: true };
 
 fn conn(units: u16) -> ConnParams {
-    ConnParams { interval_min: Duration::from_u16(units), interval_max: Duration::from_u16(units), latency: 0, timeout: Duration::from_u16(400), ce_len: Duration::from_u16(4) }
+    range(units, units)
+}
+
+fn range(min: u16, max: u16) -> ConnParams {
+    ConnParams::new(min, max, 0, 400, 4).unwrap()
 }
 
 fn ready(seed: u64) -> Fake {
@@ -195,7 +199,7 @@ fn a_phones_second_interval_ask_is_refused_busy_as_the_driver_reads_the_chips_co
     f.submit(Op::Advertise(Some(ADV_100))).unwrap();
     f.phone_arrives(Phone::new(Os::Mac, 1));
     let (_, link) = link_up(&run(&mut f, 5_000));
-    let ask = Op::UpdateParams(link, ConnParams { interval_min: Duration::from_u16(12), interval_max: Duration::from_u16(24), ..conn(12) });
+    let ask = Op::UpdateParams(link, range(12, 24));
     f.submit(ask).unwrap();
     let refused = f.submit(ask).unwrap_err();
     assert_eq!((refused.kind, refused.native), (FailureKind::Busy, 0x46));
@@ -210,12 +214,12 @@ fn a_phones_answer_ends_the_ask_and_frees_the_chip_for_the_next() {
     f.submit(Op::Advertise(Some(ADV_100))).unwrap();
     f.phone_arrives(Phone::new(Os::Mac, 1));
     let (_, link) = link_up(&run(&mut f, 5_000));
-    let ask = Op::UpdateParams(link, ConnParams { interval_min: Duration::from_u16(12), interval_max: Duration::from_u16(24), ..conn(12) });
+    let ask = Op::UpdateParams(link, range(12, 24));
     let id = f.submit(ask).unwrap();
     let (_, accepted) = until(&mut f, |e| if let RadioEvent::ParamsAnswered { link: l, accepted } = e { Some((*l, *accepted)) } else { None });
     assert_eq!(accepted, (link, true));
     assert_eq!(f.advance(Instant(u64::MAX)).map(|(_, e)| e), Some(RadioEvent::Done(id, Ok(Outcome::Done))));
-    let next = Op::UpdateParams(link, ConnParams { interval_min: Duration::from_u16(80), interval_max: Duration::from_u16(160), ..conn(80) });
+    let next = Op::UpdateParams(link, range(80, 160));
     assert!(f.submit(next).is_ok(), "taken before the first's update completes");
     let (_, first) = until(&mut f, |e| if let RadioEvent::Params { result: Ok(p), .. } = e { Some(*p) } else { None });
     assert_eq!(first.interval, Duration::from_u16(24), "the first ask's update");
@@ -228,7 +232,7 @@ fn a_phones_refusal_is_its_answer_and_nothing_follows() {
     f.submit(Op::Advertise(Some(ADV_100))).unwrap();
     f.phone_arrives(Phone { update_fails: true, ..Phone::new(Os::Linux, 1) });
     let (_, link) = link_up(&run(&mut f, 5_000));
-    let ask = Op::UpdateParams(link, ConnParams { interval_min: Duration::from_u16(12), interval_max: Duration::from_u16(24), ..conn(12) });
+    let ask = Op::UpdateParams(link, range(12, 24));
     f.submit(ask).unwrap();
     let end = f.now().0 + 10_000;
     let after = run(&mut f, end);
@@ -387,7 +391,7 @@ fn a_procedure_across_encryption_ends_the_link_with_a_mic_failure() {
         }
     };
     assert_ne!(first.1, link);
-    let ask = ConnParams { interval_min: Duration::from_u16(12), interval_max: Duration::from_u16(24), ..conn(12) };
+    let ask = range(12, 24);
     f.submit(Op::UpdateParams(first.1, ask)).unwrap();
     let events = run(&mut f, 12_000);
     assert!(events.iter().any(|(_, e)| *e == RadioEvent::LinkDown { link: first.1, reason: Reason::CONN_TERMINATED_DUE_TO_MIC_FAILURE }), "{events:?}");
@@ -459,7 +463,7 @@ fn until_up(f: &mut Fake) -> (Instant, ConnHandle) {
 /// goes back to what this device was granted, whenever it asked.
 #[test]
 fn a_phones_own_update_and_the_watchs_run_in_turn() {
-    let battery = ConnParams { interval_min: Duration::from_u16(80), interval_max: Duration::from_u16(160), ..conn(80) };
+    let battery = range(80, 160);
     for seed in 0..8 {
         for after in (300..1_600).step_by(10) {
             let seen = intervals(seed, Phone { keys: Keys::None, ..Phone::new(Os::Android, 4) }, &[(after, battery)], 6_000);
@@ -477,8 +481,8 @@ fn a_phones_own_update_and_the_watchs_run_in_turn() {
 /// Android's short run at 7.5 ms waits for the watch's granted updates, and goes back on time after.
 #[test]
 fn a_phones_short_run_goes_back_after_the_watchs_updates() {
-    let battery = ConnParams { interval_min: Duration::from_u16(80), interval_max: Duration::from_u16(160), ..conn(80) };
-    let cable = ConnParams { interval_min: Duration::from_u16(12), interval_max: Duration::from_u16(24), ..conn(12) };
+    let battery = range(80, 160);
+    let cable = range(12, 24);
     for seed in 0..4 {
         for after in (450..1_200).step_by(10) {
             let seen = intervals(seed, Phone { keys: Keys::None, ..Phone::new(Os::Android, 4) }, &[(350, battery), (after, cable)], 6_000);
@@ -494,8 +498,8 @@ fn a_phones_short_run_goes_back_after_the_watchs_updates() {
 /// The watch's grants go on air one at a time and in the order asked, however they bunch up.
 #[test]
 fn the_watchs_grants_apply_in_the_order_asked() {
-    let battery = ConnParams { interval_min: Duration::from_u16(80), interval_max: Duration::from_u16(160), ..conn(80) };
-    let cable = ConnParams { interval_min: Duration::from_u16(12), interval_max: Duration::from_u16(24), ..conn(12) };
+    let battery = range(80, 160);
+    let cable = range(12, 24);
     for seed in 0..4 {
         for first in (300..1_000).step_by(10) {
             let seen = intervals(seed, Phone { keys: Keys::None, ..Phone::new(Os::Android, 4) }, &[(first, battery), (first + 50, cable)], 6_000);
@@ -545,7 +549,7 @@ fn an_android_17_phone_moves_itself_to_48_75_ms() {
     }
     assert!(unbonded.iter().max().unwrap() - unbonded.iter().min().unwrap() >= 7, "{unbonded:?}");
     // Asked as its own move starts, it takes that move first and the grant after, and undoes neither.
-    let ask = ConnParams { interval_min: Duration::from_u16(12), interval_max: Duration::from_u16(24), ..conn(12) };
+    let ask = range(12, 24);
     for seed in 0..8 {
         let seen = intervals(seed, Phone { keys: Keys::Bonded, ..Phone::new(Os::Android17, 4) }, &[(200, ask)], 3_000);
         assert!(matches!(seen[..], [(321, 39), (_, 24)]), "seed {seed}: {seen:?}");
@@ -761,7 +765,7 @@ fn a_retime_holds_the_schedulers_slot() {
     let mut f = ready(16);
     connect_link(&mut f, Sensor::strap(1), 40);
     let slow = connect_link(&mut f, Sensor::strap(2), 400);
-    let range = ConnParams { interval_min: Duration::from_u16(150), interval_max: Duration::from_u16(300), ..conn(200) };
+    let range = range(150, 300);
     let want: Activities = f.activities().walk(&Scheduler, &[Change::Retime { slot: 1, params: range }]).unwrap();
     f.submit(Op::UpdateParams(slow, range)).unwrap();
     assert_eq!(f.activities().central, want.central);

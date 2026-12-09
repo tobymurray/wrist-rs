@@ -25,6 +25,7 @@ pub use bt_hci::param::{AddrKind, BdAddr, ConnHandle, CoreSpecificationVersion, 
 pub use bt_hci::uuid::BluetoothUuid;
 
 use core::fmt;
+use core::num::NonZeroU16;
 
 /// The most links any driver reports; a chip's own limit is [`Capabilities::max_links`].
 pub const MAX_LINKS: usize = 8;
@@ -96,14 +97,55 @@ pub type Timeout = Duration<10_000>;
 /// Advertising and scan timing, and connection event length, in 0.625 ms units.
 pub type Slots = Duration<625>;
 
-/// Connection parameters asked for.
+/// Connection parameters asked for, always ones Core 6.0 Vol 4 Part E §7.8.12 and Vol 6 Part B
+/// §4.5.1–§4.5.2 allow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ConnParams {
-    pub interval_min: Interval,
-    pub interval_max: Interval,
-    pub latency: u16,
-    pub timeout: Timeout,
-    pub ce_len: Slots,
+    interval_min: u16,
+    interval_max: u16,
+    latency: u16,
+    timeout: u16,
+    ce_len: NonZeroU16,
+}
+
+impl ConnParams {
+    /// In [`Interval`], [`Timeout`] and [`Slots`] units; `None` for parameters the specification
+    /// doesn't allow, or an event length of 0.
+    #[must_use]
+    pub const fn new(interval_min: u16, interval_max: u16, latency: u16, timeout: u16, ce_len: u16) -> Option<Self> {
+        let Some(ce_len) = NonZeroU16::new(ce_len) else { return None };
+        let supervised = timeout as u32 * 4 > (1 + latency as u32) * interval_max as u32;
+        if 6 <= interval_min && interval_min <= interval_max && interval_max <= 3_200 && latency < 500 && 10 <= timeout && timeout <= 3_200 && supervised {
+            Some(Self { interval_min, interval_max, latency, timeout, ce_len })
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn interval_min(&self) -> Interval {
+        Interval::from_u16(self.interval_min)
+    }
+
+    #[must_use]
+    pub const fn interval_max(&self) -> Interval {
+        Interval::from_u16(self.interval_max)
+    }
+
+    #[must_use]
+    pub const fn latency(&self) -> u16 {
+        self.latency
+    }
+
+    #[must_use]
+    pub const fn timeout(&self) -> Timeout {
+        Timeout::from_u16(self.timeout)
+    }
+
+    #[must_use]
+    pub const fn ce_len(&self) -> Slots {
+        Slots::from_u16(self.ce_len.get())
+    }
 }
 
 /// A link's parameters as granted.

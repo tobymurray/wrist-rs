@@ -287,8 +287,7 @@ fn commands_on_a_new_link(params: u32, then: u32) -> Result<(), String> {
     let link = b.s.fake.phone_link().unwrap().0;
     let t = t.max(b.s.fake.now());
     b.c.disturbed(t);
-    let units = Duration::from_u16(24);
-    let ask = ConnParams { interval_min: units, interval_max: units, latency: 0, timeout: Duration::from_u16(400), ce_len: Duration::from_u16(0) };
+    let ask = ConnParams::new(24, 24, 0, 400, 4).unwrap();
     for (n, op) in [(params, Op::UpdateParams(link, ask)), (then, Op::Advertise(None))] {
         for _ in 0..n {
             b.s.fake.notes.push((t, Note::Submitted { op, accepted: true }));

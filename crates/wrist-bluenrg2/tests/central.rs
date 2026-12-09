@@ -54,7 +54,7 @@ fn linked() -> Translator {
 }
 
 fn params() -> ConnParams {
-    ConnParams { interval_min: Duration::from_u16(40), interval_max: Duration::from_u16(40), latency: 0, timeout: Duration::from_u16(400), ce_len: Duration::from_u16(4) }
+    ConnParams::new(40, 40, 0, 400, 4).unwrap()
 }
 
 // --- Roles and commands ---

@@ -93,23 +93,9 @@ pub mod ble {
         }
     }
 
-    /// Whether a supervision timeout keeps to Core 6.B 4.5.2.
-    #[must_use]
-    pub const fn supervised(interval_max: u16, latency: u16, timeout: u16) -> bool {
-        // timeout x 10 ms > (1 + latency) x interval x 1.25 ms x 2
-        timeout as u32 * 4 > (1 + latency as u32) * interval_max as u32
-    }
-
     /// `ble interval now`'s latency and supervision timeout (10 ms units).
     pub const NOW_LATENCY: u16 = 0;
     pub const NOW_TIMEOUT: u16 = 500;
-
-    /// `ble interval now <min> <max>`: a range the central may be asked for, at
-    /// [`NOW_LATENCY`] and [`NOW_TIMEOUT`].
-    #[must_use]
-    pub const fn interval_now(min: u16, max: u16) -> bool {
-        6 <= min && min <= max && max <= 3_200 && supervised(max, NOW_LATENCY, NOW_TIMEOUT)
-    }
 
     /// Where the radio is, as `ble` and the page report it.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

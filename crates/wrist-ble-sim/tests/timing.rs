@@ -49,7 +49,7 @@ fn the_core_asks_the_phone_for_the_drivers_timing() {
             });
             let asked = asked.unwrap_or_else(|| panic!("{power:?}, timed {timed:?}: no ask in {ops:?}"));
             let t = timing(wake_power);
-            let got = (asked.interval_min.as_u16(), asked.interval_max.as_u16(), asked.latency, asked.timeout.as_u16());
+            let got = (asked.interval_min().as_u16(), asked.interval_max().as_u16(), asked.latency(), asked.timeout().as_u16());
             assert_eq!(got, (t.interval_min, t.interval_max, t.latency, t.timeout), "{power:?}, timed {timed:?}");
         }
     }

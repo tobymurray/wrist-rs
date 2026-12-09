@@ -305,9 +305,9 @@ fn the_initiation_asks_for_nobody_at_the_menus_connecting_link() {
     assert_eq!(b.len(), 24);
     assert_eq!(&b[..4], &[0x10, 0x00, 0x10, 0x00], "scan interval and window");
     assert_eq!((b[4], &b[5..11], b[11]), (0x01, &NOBODY[..], 0x01), "random to random");
-    assert_eq!(u16::from_le_bytes([b[12], b[13]]), p.interval_min.as_u16());
-    assert_eq!(u16::from_le_bytes([b[14], b[15]]), p.interval_max.as_u16());
-    assert_eq!(u16::from_le_bytes([b[18], b[19]]), p.timeout.as_u16());
+    assert_eq!(u16::from_le_bytes([b[12], b[13]]), p.interval_min().as_u16());
+    assert_eq!(u16::from_le_bytes([b[14], b[15]]), p.interval_max().as_u16());
+    assert_eq!(u16::from_le_bytes([b[18], b[19]]), p.timeout().as_u16());
     assert_eq!(NOBODY[5] & 0xC0, 0xC0, "a static random address");
     assert_eq!((cancel().opcode, cancel().params()), (ACI_GAP_TERMINATE_GAP_PROC, &[0x40][..]));
 }

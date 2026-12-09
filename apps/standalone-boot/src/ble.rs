@@ -495,7 +495,7 @@ pub fn command(args: &[u8], uart: Uart) {
             let text = core::str::from_utf8(&rest[12..]).unwrap_or("");
             let mut units = text.split_whitespace().map(|w| w.parse::<u16>().ok());
             match (units.next(), units.next()) {
-                (Some(Some(min)), Some(Some(max))) if wrist_bluenrg2::wake::ble::interval_now(min, max) => {
+                (Some(Some(min)), Some(Some(max))) if wrist_bluenrg2::shadow::menu::interval_now_ask(min, max).is_some() => {
                     Request::IntervalNow(min, max)
                 }
                 _ => return uart.write_line("[ble] usage: ble interval now <min> <max> (1.25 ms units, 6 to 1999)"),

@@ -669,7 +669,7 @@ fn a_centrals_acceptance_ends_the_request_though_nothing_changes() {
     h.at(1_800, done(asked));
     // Nothing is left pending: the console's own ask goes out at once.
     assert!(h.core.pending().is_none());
-    let now = wrist_bluenrg2::shadow::menu::interval_now_ask(6, 6);
+    let now = wrist_bluenrg2::shadow::menu::interval_now_ask(6, 6).unwrap();
     h.at(2_000, Input::IntervalNow(now));
     let asks = h.ops.iter().filter(|op| matches!(op, Op::UpdateParams(l, _) if *l == link)).count();
     assert_eq!(asks, 2, "{:?}", h.ops);

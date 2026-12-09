@@ -20,7 +20,7 @@ use crate::events::Translator;
 use crate::ops::refused;
 use crate::{Scheduler, CAPABILITIES};
 
-use crate::shadow::menu::{interval_now_ask, MENU};
+use crate::shadow::menu::{interval_now_ask, link, MENU};
 use crate::shadow::verdict::{Act, Disagreement, Verdict};
 
 /// A driver command that is one of the core's operations, with what the comparison reads of it.
@@ -70,17 +70,6 @@ fn driver_op(opcode: u16) -> Option<(OpKind, &'static str)> {
         opcode::ACI_GAP_TERMINATE_GAP_PROC => (OpKind::Scan, "end the scan"),
         _ => return None,
     })
-}
-
-/// The driver's ask, as the core would make it.
-fn ask_of(min: u16, max: u16, latency: u16, timeout: u16) -> ConnParams {
-    ConnParams {
-        interval_min: wrist_ble::Interval::from_u16(min),
-        interval_max: wrist_ble::Interval::from_u16(max),
-        latency,
-        timeout: wrist_ble::Timeout::from_u16(timeout),
-        ce_len: wrist_ble::Slots::from_u16(0),
-    }
 }
 
 /// The chip's report that the central accepted the watch's parameter request.
@@ -401,7 +390,9 @@ impl<O: Observer> Shadow<O> {
     /// `ble interval now <min> <max>`, in 1.25 ms, as the core's [`Input::IntervalNow`].
     pub fn interval_now(&mut self, at: Instant, min: u16, max: u16) {
         self.advance(at);
-        self.feed(Input::IntervalNow(interval_now_ask(min, max)));
+        if let Some(ask) = interval_now_ask(min, max) {
+            self.feed(Input::IntervalNow(ask));
+        }
     }
 
     /// What the core wants of the phone's link.
@@ -550,13 +541,13 @@ impl<O: Observer> Shadow<O> {
         // An ask the menu never makes is taken as the console's `ble interval now`, over USB or
         // over the air.
         if let (DriverOp::AskParams(min, max, latency), "ask the central for parameters") = (op, name) {
-            let menu = MENU.phone.iter().any(|c| (c.params.interval_min.as_u16(), c.params.interval_max.as_u16(), c.params.latency) == (min, max, latency));
-            if !menu {
-                self.feed(Input::IntervalNow(interval_now_ask(min, max)));
+            let menu = MENU.phone.iter().any(|c| (c.params.interval_min().as_u16(), c.params.interval_max().as_u16(), c.params.latency()) == (min, max, latency));
+            if let Some(ask) = interval_now_ask(min, max).filter(|_| !menu) {
+                self.feed(Input::IntervalNow(ask));
             }
         }
         let ask = match op {
-            DriverOp::AskParams(min, max, latency) => Some(ask_of(min, max, latency, u16_at(8))),
+            DriverOp::AskParams(min, max, latency) => link(min, max, latency, u16_at(8)),
             _ => None,
         };
         self.asked = ask.map(|a| (u16_at(0), a));

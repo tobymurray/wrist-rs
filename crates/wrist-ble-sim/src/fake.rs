@@ -718,14 +718,14 @@ impl Fake {
         match link.peer {
             Peer::Phone(i) if self.phones[i].phone.update_fails => self.after(ms(iv), Do::Answered(l, id, None)),
             Peer::Phone(i) => {
-                let granted = self.phones[i].phone.grant(params.interval_min, params.interval_max);
-                let p = LinkParams { interval: granted, latency: params.latency, timeout: params.timeout };
+                let granted = self.phones[i].phone.grant(params.interval_min(), params.interval_max());
+                let p = LinkParams { interval: granted, latency: params.latency(), timeout: params.timeout() };
                 self.after(ms(iv), Do::Answered(l, id, Some(p)));
             }
             Peer::Sensor(i) if self.sensors[i].sensor.refuses_updates => self.after(ms(lead), Do::UpdateFailed(l, id)),
             Peer::Sensor(_) => {
-                let interval = granted.map_or(params.interval_max, |s| s.interval);
-                let p = LinkParams { interval, latency: params.latency, timeout: params.timeout };
+                let interval = granted.map_or(params.interval_max(), |s| s.interval);
+                let p = LinkParams { interval, latency: params.latency(), timeout: params.timeout() };
                 self.after(ms(lead), Do::UpdateApplied(l, p, id));
             }
         }
@@ -1169,8 +1169,8 @@ impl Fake {
         };
         let slot = free;
         self.initiating = None;
-        let interval = admitted.slot.map_or(params.interval_max, |s| s.interval);
-        let lp = LinkParams { interval, latency: params.latency, timeout: params.timeout };
+        let interval = admitted.slot.map_or(params.interval_max(), |s| s.interval);
+        let lp = LinkParams { interval, latency: params.latency(), timeout: params.timeout() };
         let slot = slot.and_then(|s| u8::try_from(s).ok());
         let already = self.links.iter().flatten().any(|l| l.peer == Peer::Sensor(i));
         let Some(h) = self.new_link(LeConnRole::Central, Peer::Sensor(i), lp, slot) else { return };

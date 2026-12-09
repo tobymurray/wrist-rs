@@ -37,8 +37,7 @@ pub enum Input {
     /// answered: the start failed, though the chip's boot told the core it was up.
     StartFailed,
     /// The console's ask of the phone's link (`ble interval now`), in place of the menu's until that
-    /// link ends, a resync finds it, or the menu's ask changes; ignored with no phone link or unless
-    /// [`phone::askable`].
+    /// link ends, a resync finds it, or the menu's ask changes; ignored with no phone link.
     IntervalNow(ConnParams),
     Tick,
 }
@@ -135,6 +134,9 @@ fn kind_index(k: OpKind) -> usize {
 /// Ops the machines asked for, issued in order as the radio frees up: room for a parameter answer
 /// on every link, the phone's rebond and numeric answers, and its security request.
 const QUEUE: usize = MAX_PERIPHERALS + 4;
+
+/// A central link's ask when neither the core's initiation nor the chip's grant gives one.
+const UNKNOWN_LINK: ConnParams = ConnParams::new(40, 40, 0, 400, 4).unwrap();
 
 #[allow(clippy::struct_excessive_bools, reason = "each is one thing the core keeps between steps")]
 #[derive(Clone)]
@@ -414,7 +416,7 @@ impl<'a> Core<'a> {
             Input::RetryRadio => self.chip(now, chip::Event::Retry, &mut out),
             Input::StartFailed => self.chip(now, chip::Event::StartFailed, &mut out),
             Input::IntervalNow(p) => {
-                if let Some(link) = self.state.phone.link().filter(|_| phone::askable(&p)) {
+                if let Some(link) = self.state.phone.link() {
                     self.console = Some((link, p));
                 }
             }
@@ -1374,17 +1376,16 @@ impl<'a> Core<'a> {
             self.state.radio.initiating = None;
             return;
         };
-        let params = asked.unwrap_or_else(|| {
-            let g = granted.unwrap_or(LinkParams { interval: crate::Interval::from_u16(40), latency: 0, timeout: crate::Timeout::from_u16(400) });
-            ConnParams { interval_min: g.interval, interval_max: g.interval, latency: g.latency, timeout: g.timeout, ce_len: crate::Slots::from_u16(4) }
-        });
+        let params = asked
+            .or_else(|| granted.and_then(|g| ConnParams::new(g.interval.as_u16(), g.interval.as_u16(), g.latency, g.timeout.as_u16(), 4)))
+            .unwrap_or(UNKNOWN_LINK);
         if self.state.radio.initiating.is_none() {
             self.state.radio.initiating = Some(params);
         }
         let admitted = self.schedule.admit(&self.state.radio, &Change::Connected).ok().filter(|a| a.slot.is_some()).unwrap_or_else(|| {
             // The model gave it no slot; the chip did: kept as it was granted.
-            let interval = granted.map_or(params.interval_max, |g| g.interval);
-            Admitted { slot: Some(CentralSlot { interval, latency: params.latency, ce_len: params.ce_len, offset: Micros(0) }), latency_scale: 1 }
+            let interval = granted.map_or(params.interval_max(), |g| g.interval);
+            Admitted { slot: Some(CentralSlot { interval, latency: params.latency(), ce_len: params.ce_len(), offset: Micros(0) }), latency_scale: 1 }
         });
         let Ok(next) = self.state.radio.with(&Change::Connected, &admitted) else {
             self.state.radio.initiating = None;
@@ -1403,7 +1404,7 @@ impl<'a> Core<'a> {
         let Some(params) = self.menu.connecting.first().map(|c| c.params) else { return };
         let Some(free) = self.state.radio.central.iter().position(Option::is_none) else { return };
         let Ok(slot) = u8::try_from(free) else { return };
-        self.state.radio.central[free] = Some(CentralSlot { interval: params.interval_max, latency: params.latency, ce_len: params.ce_len, offset: Micros(0) });
+        self.state.radio.central[free] = Some(CentralSlot { interval: params.interval_max(), latency: params.latency(), ce_len: params.ce_len(), offset: Micros(0) });
         if let Some(entry) = self.state.centrals.links.iter_mut().find(|c| c.is_none()) {
             *entry = Some(CentralLink { link, peer, slot, params, granted: None, held: false });
         }
@@ -1556,7 +1557,7 @@ impl<'a> Core<'a> {
     }
 
     fn phone_fits(&self, want: &ConnParams) -> bool {
-        self.phone_params.is_some_and(|p| (want.interval_min.as_u16()..=want.interval_max.as_u16()).contains(&p.interval.as_u16()) && p.latency == want.latency && p.timeout == want.timeout)
+        self.phone_params.is_some_and(|p| (want.interval_min().as_u16()..=want.interval_max().as_u16()).contains(&p.interval.as_u16()) && p.latency == want.latency() && p.timeout == want.timeout())
     }
 
     /// When the phone may be asked for the want again: once the link has fitted it, then moved off

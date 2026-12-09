@@ -1,7 +1,7 @@
 //! The verdict, told each side's actions as they come.
 
 use proptest::prelude::*;
-use wrist_ble::{AdvParams, ConnHandle, ConnParams, DisconnectReason, Interval, Op, OpKind, Slots, Timeout};
+use wrist_ble::{AdvParams, ConnHandle, ConnParams, DisconnectReason, Op, OpKind, Slots};
 use wrist_bluenrg2::shadow::verdict::{Act, Disagreement, Verdict, NEAR, OPERATOR};
 use wrist_bluenrg2::shadow::DriverOp;
 
@@ -52,14 +52,7 @@ fn count(core: &[(u64, Op)], driver: &[(u64, DriverOp)]) -> usize {
 }
 
 fn ask(min: u16, max: u16, latency: u16) -> Op {
-    let params = ConnParams {
-        interval_min: Interval::from_u16(min),
-        interval_max: Interval::from_u16(max),
-        latency,
-        timeout: Timeout::from_u16(600),
-        ce_len: Slots::from_u16(0),
-    };
-    Op::UpdateParams(ConnHandle::new(1), params)
+    Op::UpdateParams(ConnHandle::new(1), ConnParams::new(min, max, latency, 600, 4).unwrap())
 }
 
 fn advertise() -> Op {
@@ -199,7 +192,7 @@ fn whole(actions: &[(u64, Side)]) -> Vec<(u64, bool, Act)> {
         let alone = match op {
             Op::Advertise(Some(_)) => !driver.iter().any(|&(t, d, _)| near(t, at) && matches!(d, DriverOp::Advertise(..))),
             Op::UpdateParams(_, p) => {
-                let asked = DriverOp::AskParams(p.interval_min.as_u16(), p.interval_max.as_u16(), p.latency);
+                let asked = DriverOp::AskParams(p.interval_min().as_u16(), p.interval_max().as_u16(), p.latency());
                 !driver.iter().any(|&(t, d, _)| near(t, at) && d == asked)
             }
             op if compared(&op) => !driver.iter().any(|&(t, d, _)| near(t, at) && same(&op, d)),
@@ -217,7 +210,7 @@ fn whole(actions: &[(u64, Side)]) -> Vec<(u64, bool, Act)> {
             out.push((at, false, Act::Advertise));
         }
         if let DriverOp::AskParams(min, max, latency) = d {
-            let same_ask = |op: &Op| matches!(op, Op::UpdateParams(_, p) if (p.interval_min.as_u16(), p.interval_max.as_u16(), p.latency) == (min, max, latency));
+            let same_ask = |op: &Op| matches!(op, Op::UpdateParams(_, p) if (p.interval_min().as_u16(), p.interval_max().as_u16(), p.latency()) == (min, max, latency));
             if !core.iter().any(|&(t, op)| near(t, at) && same_ask(&op)) {
                 out.push((at, false, Act::Ask(min, max, latency)));
             }

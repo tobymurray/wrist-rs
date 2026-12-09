@@ -113,7 +113,7 @@ fn a_peripherals_parameters_set_are_not_the_consoles_ask() {
     s.event(Instant(300), ENCRYPTED);
     s.event(Instant(400), SENSOR);
     s.command(Instant(500), 0xFC9E, &[0x00, 0x08, 6, 0, 6, 0, 0, 0, 0xF4, 0x01, 0, 0, 0, 0]);
-    assert_ne!(s.phone_want(), Some(interval_now_ask(6, 6)));
+    assert_ne!(s.phone_want(), Some(interval_now_ask(6, 6).unwrap()));
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn the_end_of_a_record_judges_what_still_waits() {
 #[test]
 fn the_consoles_ask_is_for_the_phones_link() {
     let mut s = up();
-    let ask = Some(interval_now_ask(6, 6));
+    let ask = Some(interval_now_ask(6, 6).unwrap());
     s.interval_now(Instant(150), 6, 6);
     assert_ne!(s.phone_want(), ask, "no link to ask");
     s.event(Instant(200), PHONE);
@@ -166,7 +166,7 @@ fn the_consoles_ask_is_for_the_phones_link() {
 fn the_consoles_ask_ends_where_the_drivers_timing_changes_or_the_radio_goes_off() {
     let mut s = up();
     s.event(Instant(200), PHONE);
-    let ask = Some(interval_now_ask(6, 6));
+    let ask = Some(interval_now_ask(6, 6).unwrap());
     s.interval_now(Instant(250), 6, 6);
     s.timing(Instant(300), Power::Cable, true);
     assert_eq!((s.phone_want(), s.goals().phone.link), (ask, Power::Cable), "a transfer on the cable");
@@ -206,7 +206,7 @@ fn a_chip_that_restarts_ends_the_consoles_ask() {
     s.interval_now(Instant(220), 6, 6);
     s.event(Instant(400), WATCHDOG);
     s.event(Instant(2_500), BOOTED);
-    assert_ne!(s.phone_want(), Some(interval_now_ask(6, 6)));
+    assert_ne!(s.phone_want(), Some(interval_now_ask(6, 6).unwrap()));
 }
 
 #[test]
@@ -218,7 +218,7 @@ fn a_transfer_on_battery_asks_the_cables_timing() {
     s.event(Instant(400), ACCEPTED);
     s.timing(Instant(500), Power::Battery, true);
     let asked: Vec<(u16, u16, u16)> = s.observer.ops.iter().filter_map(|(_, op)| match op {
-        Op::UpdateParams(_, p) => Some((p.interval_min.as_u16(), p.interval_max.as_u16(), p.latency)),
+        Op::UpdateParams(_, p) => Some((p.interval_min().as_u16(), p.interval_max().as_u16(), p.latency())),
         _ => None,
     }).collect();
     assert_eq!(asked.last(), Some(&(12, 24, 0)), "{asked:?}");
@@ -319,16 +319,6 @@ fn the_centrals_acceptance_ends_the_ask_and_nothing_else_does() {
     assert_eq!(asks(&s.observer).last(), Some(&600));
 }
 
-#[test]
-fn the_core_takes_the_consoles_ask_where_the_drivers_console_does() {
-    for min in 0..=3_300 {
-        for max in 0..=3_300 {
-            let ask = interval_now_ask(min, max);
-            assert_eq!(wrist_ble::policy::phone::askable(&ask), wrist_bluenrg2::wake::ble::interval_now(min, max), "{min}-{max}");
-        }
-    }
-}
-
 /// The chip's Command Status for `opcode`.
 fn command_status(status: u8, opcode: u16) -> Vec<u8> {
     let [lo, hi] = opcode.to_le_bytes();
@@ -380,7 +370,7 @@ fn console_ask_answered(status: u8) -> Shadow<Log> {
     s.event(Instant(200), PHONE);
     s.event(Instant(300), ENCRYPTED);
     let Some(&(_, Op::UpdateParams(_, p))) = s.observer.ops.last() else { panic!("{:?}", s.observer.ops) };
-    s.command(Instant(300), 0xFD81, &ask_params(p.interval_min.as_u16(), p.interval_max.as_u16(), p.latency, p.timeout.as_u16()));
+    s.command(Instant(300), 0xFD81, &ask_params(p.interval_min().as_u16(), p.interval_max().as_u16(), p.latency(), p.timeout().as_u16()));
     s.event(Instant(301), &command_status(0x00, 0xFD81));
     s.command(Instant(400), 0xFD81, &ask_params(6, 6, 0, 500));
     s.event(Instant(401), &command_status(status, 0xFD81));
@@ -425,10 +415,10 @@ fn a_console_ask_repeated_after_the_centrals_answer_is_no_disagreement() {
         s.event(Instant(200), PHONE);
         s.event(Instant(300), ENCRYPTED);
         let Some(&(_, Op::UpdateParams(_, p))) = s.observer.ops.last() else { panic!("{:?}", s.observer.ops) };
-        s.command(Instant(300), 0xFD81, &ask_params(p.interval_min.as_u16(), p.interval_max.as_u16(), p.latency, p.timeout.as_u16()));
+        s.command(Instant(300), 0xFD81, &ask_params(p.interval_min().as_u16(), p.interval_max().as_u16(), p.latency(), p.timeout().as_u16()));
         s.event(Instant(301), &command_status(0x00, 0xFD81));
         s.event(Instant(400), ACCEPTED);
-        s.event(Instant(500), &updated(p.interval_max.as_u16(), p.latency, p.timeout.as_u16()));
+        s.event(Instant(500), &updated(p.interval_max().as_u16(), p.latency(), p.timeout().as_u16()));
         interval_now_6(&mut s, 5_000);
         for (i, packet) in answer.iter().enumerate() {
             s.event(Instant(5_100 + 100 * i as u64), packet);
@@ -449,10 +439,10 @@ fn a_console_ask_repeated_over_the_cores_unanswered_one_is_no_disagreement() {
     s.event(Instant(200), PHONE);
     s.event(Instant(300), ENCRYPTED);
     let Some(&(_, Op::UpdateParams(_, p))) = s.observer.ops.last() else { panic!("{:?}", s.observer.ops) };
-    s.command(Instant(300), 0xFD81, &ask_params(p.interval_min.as_u16(), p.interval_max.as_u16(), p.latency, p.timeout.as_u16()));
+    s.command(Instant(300), 0xFD81, &ask_params(p.interval_min().as_u16(), p.interval_max().as_u16(), p.latency(), p.timeout().as_u16()));
     s.event(Instant(301), &command_status(0x00, 0xFD81));
     s.event(Instant(400), ACCEPTED);
-    s.event(Instant(500), &updated(p.interval_max.as_u16(), p.latency, p.timeout.as_u16()));
+    s.event(Instant(500), &updated(p.interval_max().as_u16(), p.latency(), p.timeout().as_u16()));
     interval_now_6(&mut s, 5_000);
     interval_now_6(&mut s, 35_500);
     s.advance(Instant(60_000));
@@ -468,10 +458,10 @@ fn a_console_ask_repeated_after_lost_events_is_owed_nothing() {
     s.event(Instant(200), PHONE);
     s.event(Instant(300), ENCRYPTED);
     let Some(&(_, Op::UpdateParams(_, p))) = s.observer.ops.last() else { panic!("{:?}", s.observer.ops) };
-    s.command(Instant(300), 0xFD81, &ask_params(p.interval_min.as_u16(), p.interval_max.as_u16(), p.latency, p.timeout.as_u16()));
+    s.command(Instant(300), 0xFD81, &ask_params(p.interval_min().as_u16(), p.interval_max().as_u16(), p.latency(), p.timeout().as_u16()));
     s.event(Instant(301), &command_status(0x00, 0xFD81));
     s.event(Instant(400), ACCEPTED);
-    s.event(Instant(500), &updated(p.interval_max.as_u16(), p.latency, p.timeout.as_u16()));
+    s.event(Instant(500), &updated(p.interval_max().as_u16(), p.latency(), p.timeout().as_u16()));
     interval_now_6(&mut s, 5_000);
     s.event(Instant(5_100), CUT);
     interval_now_6(&mut s, 10_000);
@@ -489,7 +479,7 @@ fn a_console_ask_the_core_has_yet_to_make_is_owed() {
     s.event(Instant(200), PHONE);
     s.event(Instant(300), ENCRYPTED);
     let Some(&(_, Op::UpdateParams(_, p))) = s.observer.ops.last() else { panic!("{:?}", s.observer.ops) };
-    s.command(Instant(300), 0xFD81, &ask_params(p.interval_min.as_u16(), p.interval_max.as_u16(), p.latency, p.timeout.as_u16()));
+    s.command(Instant(300), 0xFD81, &ask_params(p.interval_min().as_u16(), p.interval_max().as_u16(), p.latency(), p.timeout().as_u16()));
     s.event(Instant(301), &command_status(0x00, 0xFD81));
     s.event(Instant(400), ACCEPTED);
     s.event(Instant(1_000), &updated(6, 0, 500));

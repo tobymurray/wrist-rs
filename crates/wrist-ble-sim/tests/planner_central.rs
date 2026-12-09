@@ -15,8 +15,8 @@ use wrist_ble::{
 
 const ALONE: AdvParams = AdvParams { interval_min: Duration::from_u16(1_592), interval_max: Duration::from_u16(1_592), connectable: true };
 const BESIDE: AdvParams = AdvParams { interval_min: Duration::from_u16(3_992), interval_max: Duration::from_u16(3_992), connectable: true };
-const CONNECTING: ConnParams = ConnParams { interval_min: Duration::from_u16(40), interval_max: Duration::from_u16(40), latency: 0, timeout: Duration::from_u16(400), ce_len: Duration::from_u16(4) };
-const LIVE: ConnParams = ConnParams { interval_min: Duration::from_u16(400), interval_max: Duration::from_u16(400), latency: 0, timeout: Duration::from_u16(600), ce_len: Duration::from_u16(4) };
+const CONNECTING: ConnParams = ConnParams::new(40, 40, 0, 400, 4).unwrap();
+const LIVE: ConnParams = ConnParams::new(400, 400, 0, 600, 4).unwrap();
 
 const fn any() -> When {
     When { power: None, beside_central: None, idle: None }
@@ -27,7 +27,7 @@ static ADVERTISING: [Choice<AdvParams>; 2] = [
     Choice { params: BESIDE, when: any(), cost_ua: 5 },
 ];
 static CONNECTING_MENU: [Choice<ConnParams>; 1] = [Choice { params: CONNECTING, when: any(), cost_ua: 60 }];
-const LIVE_CABLE: ConnParams = ConnParams { interval_min: Duration::from_u16(200), interval_max: Duration::from_u16(200), ..LIVE };
+const LIVE_CABLE: ConnParams = ConnParams::new(200, 200, 0, 600, 4).unwrap();
 static LIVE_MENU: [Choice<ConnParams>; 2] = [
     Choice { params: LIVE_CABLE, when: When { power: Some(wrist_ble::policy::goals::Power::Cable), beside_central: None, idle: None }, cost_ua: 14 },
     Choice { params: LIVE, when: any(), cost_ua: 7 },
@@ -63,7 +63,7 @@ impl Schedule for Slots {
 }
 
 fn slot(p: ConnParams) -> CentralSlot {
-    CentralSlot { interval: p.interval_max, latency: p.latency, ce_len: p.ce_len, offset: Micros(0) }
+    CentralSlot { interval: p.interval_max(), latency: p.latency(), ce_len: p.ce_len(), offset: Micros(0) }
 }
 
 fn second() -> PeerAddr {
