@@ -539,7 +539,7 @@ fn a_retry_looks_for_a_stopped_strap_again() {
     s.set_goals(Instant(200), Goals { peripherals: [Some(strap), None, None], ..s.goals() });
     for t in (1_000..=400_000).step_by(1_000) {
         while let Some(op) = s.issue() {
-            s.submitted(Instant(t), Err(wrist_ble::Failure { kind: wrist_ble::FailureKind::Unknown, native: 0x12 }));
+            s.submitted(Instant(t), Err(wrist_ble::Failure { kind: wrist_ble::FailureKind::NoResources, native: 0x64 }));
             let _ = op;
         }
         s.advance(Instant(t));

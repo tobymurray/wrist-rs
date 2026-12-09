@@ -4,9 +4,10 @@ mod common;
 
 use common::*;
 use wrist_ble::policy::chip::Action;
-use wrist_ble::policy::engine::{Core, Input, Outputs, Tell};
+use wrist_ble::policy::engine::{Core, Input, Outputs, Tell, REFUSALS};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::policy::invariants::{Invariant, Record, COMMANDS_PER_MINUTE, REACHABLE_ALARM};
+use wrist_ble::{Failure, FailureKind};
 use wrist_ble::{
     AdvParams, ConnHandle, Duration, LeConnRole, LinkParams, LinkStatus, Millis, Op, OpId, OpKind, Outcome, PairingEvent, PairingStep, RadioEvent,
     Snapshot, Reason, MAX_LINKS,
@@ -339,4 +340,41 @@ fn a_resync_flapping_the_link_still_alarms() {
         told.extend(alarms(&outs));
     }
     assert_eq!(told, [Invariant::BoundedEffort]);
+}
+
+/// A chip that refuses advertising for ever, not busy, is restarted once the refusals run out,
+/// and an advertising start it takes between refusals keeps the count from running out.
+#[test]
+fn advertising_refused_forever_faults() {
+    let refused = Failure { kind: FailureKind::Unknown, native: 0x41 };
+    let run = |taken_every: Option<usize>| {
+        let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
+        core.step(t(0), Input::Goals(goals(true)));
+        let start = core.state.chip.starting().expect("a start");
+        let mut out = core.step(t(0), Input::Started(start, Ok(INFO)));
+        let (mut asked, mut id) = (0, 0);
+        for ms in (0..600_000).step_by(100) {
+            if out.op.is_none() {
+                out = core.step(t(ms), Input::Tick);
+            }
+            if matches!(out.chip, Some(Action::Start(_))) {
+                return (asked, true);
+            }
+            let Some(op) = out.op else { continue };
+            assert!(matches!(op, Op::Advertise(Some(_))), "{op:?}");
+            asked += 1;
+            if taken_every.is_some_and(|n| asked % n == 0) {
+                id += 1;
+                core.step(t(ms), Input::Submitted(Ok(OpId(id))));
+                core.step(t(ms), Input::Radio(RadioEvent::Done(OpId(id), Err(refused))));
+                out = core.step(t(ms), Input::Tick);
+            } else {
+                out = core.step(t(ms), Input::Submitted(Err(refused)));
+            }
+        }
+        (asked, false)
+    };
+    assert_eq!(run(None), (usize::from(REFUSALS), true));
+    let (asked, restarted) = run(Some(usize::from(REFUSALS) - 1));
+    assert!(!restarted && asked > usize::from(REFUSALS), "{asked}");
 }

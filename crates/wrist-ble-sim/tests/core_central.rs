@@ -188,7 +188,10 @@ impl Bench {
         for (slot, l) in all.iter_mut().zip(links) {
             *slot = Some(*l);
         }
-        let s = Snapshot { at: self.now, links: all, advertising: self.core.state.radio.advertising.is_some(), scanning: false, initiating, anchor: None };
+        self.resync(Snapshot { at: self.now, links: all, advertising: self.core.state.radio.advertising.is_some(), scanning: false, initiating, anchor: None });
+    }
+
+    fn resync(&mut self, s: Snapshot) {
         self.feed(Input::Snapshot(Ok(s)));
     }
 }
@@ -1192,6 +1195,32 @@ fn a_refused_stop_finds_the_scan_over() {
     assert_eq!((b.core.counters.divergences, b.core.counters.resets), (0, 0));
     assert_eq!(b.core.state.radio.scanning, None);
     b.run_to(20_000);
+    assert_eq!(b.scans().len(), 2, "{:?}", b.ops);
+}
+
+/// A scan the chip runs that the core has no record of is a mismatch, and stopped; one the core
+/// records that the chip has ended is a mismatch too; one whose stop is owed its end is neither.
+#[test]
+fn an_unrecorded_scan_is_a_mismatch_and_stopped() {
+    let mut b = bare(Power::Cable);
+    b.run_to(1_000);
+    let mut s = Snapshot { at: b.now, links: [None; MAX_LINKS], advertising: true, scanning: true, initiating: false, anchor: None };
+    b.resync(s);
+    assert_eq!(b.core.counters.audit_mismatches, 1);
+    assert_eq!(b.scans(), [(1_000, Op::Scan(None))], "{:?}", b.ops);
+    b.event(RadioEvent::ScanDone);
+    b.scan(Some(SCAN));
+    s.scanning = false;
+    b.resync(s);
+    assert_eq!(b.core.counters.audit_mismatches, 2);
+    assert_eq!(b.core.state.radio.scanning, None);
+    let mut b = bare(Power::Cable);
+    b.scan(Some(SCAN));
+    b.run_to(5_000);
+    assert_eq!(b.last(), Some(Op::Scan(None)));
+    s.scanning = true;
+    b.resync(s);
+    assert_eq!(b.core.counters.audit_mismatches, 0);
     assert_eq!(b.scans().len(), 2, "{:?}", b.ops);
 }
 
