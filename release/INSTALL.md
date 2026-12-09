@@ -181,6 +181,9 @@ digits; press Select if the Mac shows the same six. With the cable in,
 `.venv/bin/python tools/wrist-ble.py --pair` works on a Mac too: it shows the watch's six digits
 and asks whether the Mac shows the same. Do either to pair again after the Mac forgets the watch.
 
+If a computer finds nothing and the watch was ever paired with UNA's phone app, force-stop the
+app and send `ble disconnect` on the console.
+
 An update over the air is kept once the new version has an encrypted link to the computer,
 as an update over USB is once the computer connects; a restart before then brings the
 previous version back. The loader is updated only over USB.

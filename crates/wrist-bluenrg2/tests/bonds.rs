@@ -7,8 +7,6 @@ use wrist_bluenrg2::console::{address, parse_address};
 #[test]
 fn pairing_is_secure_connections_only_with_mitm_and_16_byte_keys() {
     let p = PAIRING.params();
-    // Bonding, MITM, SC only, no keypress, key 16 to 16, no fixed pin (the host is asked), pin 0,
-    // static random identity.
     assert_eq!(p, [0x01, 0x01, 0x02, 0x00, 0x10, 0x10, 0x01, 0, 0, 0, 0, 0x01]);
 }
 
