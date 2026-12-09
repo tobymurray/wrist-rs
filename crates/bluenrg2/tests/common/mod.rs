@@ -180,6 +180,7 @@ pub enum Vn<'a> {
     GapProcComplete {
         procedure: u8,
         status: BleStatus,
+        data: &'a [u8],
     },
     NumericComparison {
         handle: ConnHandle,
@@ -188,6 +189,11 @@ pub enum Vn<'a> {
     L2capUpdateResponse {
         handle: ConnHandle,
         accepted: bool,
+        result: u16,
+    },
+    L2capProcTimeout {
+        handle: ConnHandle,
+        data: &'a [u8],
     },
     L2capUpdateRequest {
         handle: ConnHandle,
@@ -278,11 +284,14 @@ pub fn vn(e: VendorEvent<'_>) -> Vn<'_> {
         V::PassKeyRequest { handle, .. } => Vn::PassKeyRequest { handle },
         V::SlaveSecurityInitiated => Vn::SlaveSecurityInitiated,
         V::BondLost => Vn::BondLost,
-        V::GapProcComplete { procedure, status, .. } => Vn::GapProcComplete { procedure, status },
-        V::NumericComparison { handle, value, .. } => Vn::NumericComparison { handle, value },
-        V::L2capUpdateResponse { handle, accepted, .. } => {
-            Vn::L2capUpdateResponse { handle, accepted }
+        V::GapProcComplete { procedure, status, data, .. } => {
+            Vn::GapProcComplete { procedure, status, data }
         }
+        V::NumericComparison { handle, value, .. } => Vn::NumericComparison { handle, value },
+        V::L2capUpdateResponse { handle, accepted, result, .. } => {
+            Vn::L2capUpdateResponse { handle, accepted, result }
+        }
+        V::L2capProcTimeout { handle, data, .. } => Vn::L2capProcTimeout { handle, data },
         V::L2capUpdateRequest {
             handle,
             identifier,

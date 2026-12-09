@@ -67,6 +67,33 @@ fn a_command_that_does_not_fit_is_not_written() {
     assert_eq!(exact, [0x01, 0x0C, 0xFC, 2, 1, 2]);
 }
 
+/// PM0257's notification of one byte to one link, as ST's `aci_gatt_update_char_value_ext` lays
+/// it out.
+#[test]
+fn a_value_is_notified_to_one_link() {
+    use bluenrg2::{opcode, update_type};
+    let mut out = [0u8; 20];
+    let (service, char, offset) = (0x000Cu16, 0x000Du16, 0u16);
+    let parts: [&[u8]; 7] = [
+        &0x0801u16.to_le_bytes(),
+        &service.to_le_bytes(),
+        &char.to_le_bytes(),
+        &[update_type::NOTIFICATION],
+        &1u16.to_le_bytes(),
+        &offset.to_le_bytes(),
+        &[1, 0x01],
+    ];
+    let n = command(opcode::ACI_GATT_UPDATE_CHAR_VALUE_EXT, &parts, &mut out).unwrap();
+    assert_eq!(
+        &out[..n],
+        [0x01, 0x2C, 0xFD, 13, 0x01, 0x08, 0x0C, 0, 0x0D, 0, 0x01, 1, 0, 0, 0, 1, 0x01]
+    );
+    assert_eq!(
+        [update_type::LOCAL, update_type::NOTIFICATION, update_type::INDICATION],
+        [0x00, 0x01, 0x02]
+    );
+}
+
 #[test]
 fn parameters_past_255_bytes_are_refused() {
     let mut out = [0xAAu8; 400];
@@ -769,6 +796,19 @@ fn every_status_st_defines_has_its_code_and_st_names_its_own() {
     }
 }
 
+#[test]
+fn a_pairings_status_and_reason_print_by_their_names() {
+    assert_eq!(PairingStatus::LTK_MISSING_PEER.name(), Some("LTK_MISSING_PEER"));
+    assert_eq!(PairingStatus::new(0x06).name(), None);
+    assert_eq!(format!("{:?}", PairingStatus::TIMEOUT), "TIMEOUT");
+    assert_eq!(format!("{:?}", PairingStatus::new(0x06)), "PairingStatus(0x06)");
+    assert_eq!(PairingReason::new(0x0B).name(), Some("SMP_SC_DHKEY_CHECK_FAILED"));
+    assert_eq!(PairingReason::new(0).name(), None);
+    assert_eq!(PairingReason::new(0x0D).name(), None);
+    assert_eq!(format!("{:?}", PairingReason::new(0x03)), "AUTH_REQ_CANNOT_BE_MET");
+    assert_eq!(format!("{:?}", PairingReason::new(0x0D)), "PairingReason(0x0d)");
+}
+
 /// Every reason `bluenrg1_events.h` names, in code order from 0x01.
 #[test]
 fn every_pairing_reason_st_names_has_its_code() {
@@ -808,6 +848,14 @@ fn an_address_is_written_most_significant_byte_first_without_its_kind() {
         Address { kind: AddrKind::PUBLIC, addr: BdAddr([0x5F, 0x4E, 0x3D, 0x2C, 0x1B, 0x0A]) };
     assert_eq!(public.to_string(), "0A:1B:2C:3D:4E:5F");
     assert_eq!(Address { kind: AddrKind::RANDOM, ..public }.to_string(), "0A:1B:2C:3D:4E:5F");
+}
+
+#[test]
+fn an_address_keeps_to_a_width_and_fill() {
+    let a = Address { kind: AddrKind::PUBLIC, addr: BdAddr([0xF0, 0x9E, 0x87, 0x76, 0x65, 0xC4]) };
+    assert_eq!(format!("{a:>20}"), "   C4:65:76:87:9E:F0");
+    assert_eq!(format!("{a:*<19}"), "C4:65:76:87:9E:F0**");
+    assert_eq!(format!("{a:^19}|{a:5}"), " C4:65:76:87:9E:F0 |C4:65:76:87:9E:F0");
 }
 
 #[test]
@@ -857,7 +905,10 @@ fn an_st_status_is_not_named_as_an_hci_error() {
             "{:?}",
             bluenrg2::parse(&vendor_event(vendor::GATT_PROC_COMPLETE, &[0x01, 0x08, 0x48]))
         ),
-        format!("{:?}", bluenrg2::parse(&vendor_event(vendor::GAP_PROC_COMPLETE, &[0x02, 0x48]))),
+        format!(
+            "{:?}",
+            bluenrg2::parse(&vendor_event(vendor::GAP_PROC_COMPLETE, &[0x02, 0x48, 0x00]))
+        ),
         format!("{:?}", parse(&[0x04, 0x05, 0x04, 0x48, 0x01, 0x08, 0x13])),
         format!("{:?}", parse(&[0x04, 0x05, 0x04, 0x00, 0x01, 0x08, 0x48])),
         format!("{:?}", parse(&[0x04, 0x08, 0x04, 0x48, 0x01, 0x08, 0x00])),
@@ -870,6 +921,7 @@ fn an_st_status_is_not_named_as_an_hci_error() {
         format!("{:?}", parse(&[0x04, 0x3E, 0x0A, 0x03, 0x48, 0x01, 0x08, 0, 0, 0, 0, 0, 0])),
     ];
     for text in named {
+        assert!(!text.contains("Malformed"), "{text}");
         assert!(!text.contains("Insufficient Channels"), "{text}");
     }
 }

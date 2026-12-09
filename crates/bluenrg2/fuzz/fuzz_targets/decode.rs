@@ -15,7 +15,9 @@ fn within(outer: &[u8], inner: &[u8]) {
 
 fn vendor(packet: &[u8], e: VendorEvent<'_>) {
     match e {
-        VendorEvent::AttributeModified { data, .. } => within(packet, data),
+        VendorEvent::AttributeModified { data, .. }
+        | VendorEvent::GapProcComplete { data, .. }
+        | VendorEvent::L2capProcTimeout { data, .. } => within(packet, data),
         VendorEvent::ReadResponse { value, .. }
         | VendorEvent::Notification { value, .. }
         | VendorEvent::Indication { value, .. } => within(packet, value),

@@ -100,6 +100,10 @@ pub mod opcode {
     pub const ACI_GATT_ADD_SERVICE: u16 = 0xFD02;
     pub const ACI_GATT_ADD_CHAR: u16 = 0xFD04;
     pub const ACI_GATT_UPDATE_CHAR_VALUE: u16 = 0xFD06;
+    /// [`ACI_GATT_UPDATE_CHAR_VALUE`] for one link: the connection handle to notify, service
+    /// handle, characteristic handle, update type ([`super::update_type`]), the value's whole
+    /// length, offset, length (one byte), value.
+    pub const ACI_GATT_UPDATE_CHAR_VALUE_EXT: u16 = 0xFD2C;
     // GATT client procedures, on a connection in either role.
     pub const ACI_GATT_DISC_ALL_PRIMARY_SERVICES: u16 = 0xFD12;
     pub const ACI_GATT_DISC_PRIMARY_SERVICE_BY_UUID: u16 = 0xFD13;
@@ -115,6 +119,13 @@ pub mod opcode {
     pub const ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_REQ: u16 = 0xFD81;
     /// As a central, the answer to a peripheral's request ([`super::VendorEvent::L2capUpdateRequest`]).
     pub const ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_RESP: u16 = 0xFD82;
+}
+
+/// `ACI_GATT_UPDATE_CHAR_VALUE_EXT`'s update type: what a subscribed peer is sent.
+pub mod update_type {
+    pub const LOCAL: u8 = 0x00;
+    pub const NOTIFICATION: u8 = 0x01;
+    pub const INDICATION: u8 = 0x02;
 }
 
 /// `ACI_GAP_INIT`'s roles, a bitmask.
@@ -182,6 +193,8 @@ pub mod vendor {
     pub const GAP_NUMERIC_COMPARISON_VALUE: u16 = 0x0409;
     /// The central's answer to the local device's parameter request ([`super::VendorEvent::L2capUpdateResponse`]).
     pub const L2CAP_CONNECTION_UPDATE_RESP: u16 = 0x0800;
+    /// The central did not answer the local device's parameter request ([`super::VendorEvent::L2capProcTimeout`]).
+    pub const L2CAP_PROC_TIMEOUT: u16 = 0x0801;
     /// To the central: a peripheral asks for new connection parameters.
     pub const L2CAP_CONNECTION_UPDATE_REQ: u16 = 0x0802;
     pub const GATT_ATTRIBUTE_MODIFIED: u16 = 0x0C01;
@@ -265,38 +278,6 @@ impl BleStatus {
     pub const DIRECTED_ADVERTISING_TIMEOUT: Self = Self(0x3C);
     pub const CONNECTION_END_WITH_MIC_FAILURE: Self = Self(0x3D);
     pub const CONNECTION_FAILED_TO_ESTABLISH: Self = Self(0x3E);
-    pub const STATUS_UNKNOWN_CONNECTION_ID: Self = Self(0x40);
-    pub const FAILED: Self = Self(0x41);
-    pub const INVALID_PARAMS: Self = Self(0x42);
-    pub const BUSY: Self = Self(0x43);
-    pub const PENDING: Self = Self(0x45);
-    pub const NOT_ALLOWED: Self = Self(0x46);
-    pub const ERROR: Self = Self(0x47);
-    pub const OUT_OF_MEMORY: Self = Self(0x48);
-    pub const INVALID_CID: Self = Self(0x50);
-    pub const DEV_IN_BLACKLIST: Self = Self(0x59);
-    pub const CSRK_NOT_FOUND: Self = Self(0x5A);
-    pub const IRK_NOT_FOUND: Self = Self(0x5B);
-    pub const DEV_NOT_FOUND: Self = Self(0x5C);
-    pub const SEC_DB_FULL: Self = Self(0x5D);
-    pub const DEV_NOT_BONDED: Self = Self(0x5E);
-    pub const INSUFFICIENT_ENC_KEYSIZE: Self = Self(0x5F);
-    pub const INVALID_HANDLE: Self = Self(0x60);
-    pub const OUT_OF_HANDLE: Self = Self(0x61);
-    pub const INVALID_OPERATION: Self = Self(0x62);
-    pub const CHARAC_ALREADY_EXISTS: Self = Self(0x63);
-    /// No TX buffers for now; `GATT_TX_POOL_AVAILABLE` follows when there are.
-    pub const INSUFFICIENT_RESOURCES: Self = Self(0x64);
-    pub const SEC_PERMISSION_ERROR: Self = Self(0x65);
-    pub const ADDRESS_NOT_RESOLVED: Self = Self(0x70);
-    pub const NO_VALID_SLOT: Self = Self(0x82);
-    pub const SCAN_WINDOW_SHORT: Self = Self(0x83);
-    pub const NEW_INTERVAL_FAILED: Self = Self(0x84);
-    pub const INTERVAL_TOO_LARGE: Self = Self(0x85);
-    pub const LENGTH_FAILED: Self = Self(0x86);
-    pub const FLASH_READ_FAILED: Self = Self(0xFA);
-    pub const FLASH_WRITE_FAILED: Self = Self(0xFB);
-    pub const FLASH_ERASE_FAILED: Self = Self(0xFC);
 
     #[must_use]
     pub const fn new(code: u8) -> Self {
@@ -314,42 +295,72 @@ impl BleStatus {
     }
 }
 
-/// ST's name for one of its own codes, from 0x40.
-const fn st_name(code: u8) -> Option<&'static str> {
-    Some(match code {
-        0x40 => "STATUS_UNKNOWN_CONNECTION_ID",
-        0x41 => "FAILED",
-        0x42 => "INVALID_PARAMS",
-        0x43 => "BUSY",
-        0x45 => "PENDING",
-        0x46 => "NOT_ALLOWED",
-        0x47 => "ERROR",
-        0x48 => "OUT_OF_MEMORY",
-        0x50 => "INVALID_CID",
-        0x59 => "DEV_IN_BLACKLIST",
-        0x5A => "CSRK_NOT_FOUND",
-        0x5B => "IRK_NOT_FOUND",
-        0x5C => "DEV_NOT_FOUND",
-        0x5D => "SEC_DB_FULL",
-        0x5E => "DEV_NOT_BONDED",
-        0x5F => "INSUFFICIENT_ENC_KEYSIZE",
-        0x60 => "INVALID_HANDLE",
-        0x61 => "OUT_OF_HANDLE",
-        0x62 => "INVALID_OPERATION",
-        0x63 => "CHARAC_ALREADY_EXISTS",
-        0x64 => "INSUFFICIENT_RESOURCES",
-        0x65 => "SEC_PERMISSION_ERROR",
-        0x70 => "ADDRESS_NOT_RESOLVED",
-        0x82 => "NO_VALID_SLOT",
-        0x83 => "SCAN_WINDOW_SHORT",
-        0x84 => "NEW_INTERVAL_FAILED",
-        0x85 => "INTERVAL_TOO_LARGE",
-        0x86 => "LENGTH_FAILED",
-        0xFA => "FLASH_READ_FAILED",
-        0xFB => "FLASH_WRITE_FAILED",
-        0xFC => "FLASH_ERASE_FAILED",
-        _ => return None,
-    })
+/// Constants of a code type and a function naming each; `None` for a code without a name.
+macro_rules! named_codes {
+    ($ty:ident, $vis:vis fn $name:ident; $($(#[$doc:meta])* $code_name:ident = $code:literal,)*) => {
+        impl $ty {
+            $($(#[$doc])* pub const $code_name: Self = Self($code);)*
+
+            /// The constant's name for this code.
+            #[must_use]
+            $vis const fn $name(self) -> Option<&'static str> {
+                Some(match self.0 {
+                    $($code => stringify!($code_name),)*
+                    _ => return None,
+                })
+            }
+        }
+    };
+}
+
+// ST's own codes, from 0x40 (`ble_status.h`).
+named_codes! {
+    BleStatus, fn st_name;
+    STATUS_UNKNOWN_CONNECTION_ID = 0x40,
+    FAILED = 0x41,
+    INVALID_PARAMS = 0x42,
+    BUSY = 0x43,
+    PENDING = 0x45,
+    NOT_ALLOWED = 0x46,
+    ERROR = 0x47,
+    OUT_OF_MEMORY = 0x48,
+    INVALID_CID = 0x50,
+    DEV_IN_BLACKLIST = 0x59,
+    CSRK_NOT_FOUND = 0x5A,
+    IRK_NOT_FOUND = 0x5B,
+    DEV_NOT_FOUND = 0x5C,
+    SEC_DB_FULL = 0x5D,
+    DEV_NOT_BONDED = 0x5E,
+    INSUFFICIENT_ENC_KEYSIZE = 0x5F,
+    INVALID_HANDLE = 0x60,
+    OUT_OF_HANDLE = 0x61,
+    INVALID_OPERATION = 0x62,
+    CHARAC_ALREADY_EXISTS = 0x63,
+    /// No TX buffers for now; `GATT_TX_POOL_AVAILABLE` follows when there are.
+    INSUFFICIENT_RESOURCES = 0x64,
+    SEC_PERMISSION_ERROR = 0x65,
+    ADDRESS_NOT_RESOLVED = 0x70,
+    NO_VALID_SLOT = 0x82,
+    SCAN_WINDOW_SHORT = 0x83,
+    NEW_INTERVAL_FAILED = 0x84,
+    INTERVAL_TOO_LARGE = 0x85,
+    LENGTH_FAILED = 0x86,
+    FLASH_READ_FAILED = 0xFA,
+    FLASH_WRITE_FAILED = 0xFB,
+    FLASH_ERASE_FAILED = 0xFC,
+}
+
+/// A name, else the type and the code: `BleStatus(0x44)`.
+fn debug_named(
+    f: &mut core::fmt::Formatter<'_>,
+    name: Option<&str>,
+    ty: &str,
+    code: u8,
+) -> core::fmt::Result {
+    match name {
+        Some(name) => f.write_str(name),
+        None => write!(f, "{ty}(0x{code:02x})"),
+    }
 }
 
 /// HCI's name below 0x40, ST's from it, else the code.
@@ -357,10 +368,8 @@ impl core::fmt::Debug for BleStatus {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         if self.0 < 0x40 {
             core::fmt::Debug::fmt(&Status::new(self.0), f)
-        } else if let Some(name) = st_name(self.0) {
-            f.write_str(name)
         } else {
-            write!(f, "BleStatus(0x{:02x})", self.0)
+            debug_named(f, self.st_name(), "BleStatus", self.0)
         }
     }
 }
@@ -370,7 +379,7 @@ impl core::fmt::Display for BleStatus {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         if self.0 < 0x40 {
             write!(f, "{:?} (0x{:02x})", Status::new(self.0), self.0)
-        } else if let Some(name) = st_name(self.0) {
+        } else if let Some(name) = self.st_name() {
             write!(f, "{name} (0x{:02x})", self.0)
         } else {
             write!(f, "ST status 0x{:02x}", self.0)
@@ -1036,29 +1045,45 @@ impl SecurityLevel {
     }
 }
 
-/// `0A:1B:2C:3D:4E:5F`, the most significant byte first; the kind is not written.
+/// `0A:1B:2C:3D:4E:5F`, the most significant byte first, padded to a width; the kind is not
+/// written.
 impl core::fmt::Display for Address {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let [b0, b1, b2, b3, b4, b5] = self.addr.into_inner();
-        write!(f, "{b5:02X}:{b4:02X}:{b3:02X}:{b2:02X}:{b1:02X}:{b0:02X}")
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        let mut text = *b"00:00:00:00:00:00";
+        for (i, b) in self.addr.into_inner().into_iter().rev().enumerate() {
+            text[3 * i] = HEX[usize::from(b >> 4)];
+            text[3 * i + 1] = HEX[usize::from(b & 0x0F)];
+        }
+        f.pad(core::str::from_utf8(&text).map_err(|_| core::fmt::Error)?)
     }
 }
 
 /// `GAP_PAIRING_COMPLETE`'s status: ST's own codes (`bluenrg1_events.h`), not HCI's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PairingStatus(u8);
 
-impl PairingStatus {
-    pub const SUCCESS: Self = Self(0x00);
-    pub const TIMEOUT: Self = Self(0x01);
-    pub const FAILED: Self = Self(0x02);
+named_codes! {
+    PairingStatus, pub fn name;
+    SUCCESS = 0x00,
+    TIMEOUT = 0x01,
+    FAILED = 0x02,
     /// Encryption failed: the local device no longer holds the key.
-    pub const LTK_MISSING_LOCAL: Self = Self(0x03);
+    LTK_MISSING_LOCAL = 0x03,
     /// Encryption failed: the peer no longer holds the key.
-    pub const LTK_MISSING_PEER: Self = Self(0x04);
+    LTK_MISSING_PEER = 0x04,
     /// The peer does not support encryption.
-    pub const ENCRYPTION_NOT_SUPPORTED: Self = Self(0x05);
+    ENCRYPTION_NOT_SUPPORTED = 0x05,
+}
 
+/// Its name, else `PairingStatus(0x06)`.
+impl core::fmt::Debug for PairingStatus {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        debug_named(f, self.name(), "PairingStatus", self.0)
+    }
+}
+
+impl PairingStatus {
     #[must_use]
     pub const fn new(code: u8) -> Self {
         Self(code)
@@ -1077,23 +1102,33 @@ impl PairingStatus {
 
 /// Why a pairing failed: `GAP_PAIRING_COMPLETE`'s reason, ST's names (`bluenrg1_events.h`) for
 /// SMP's codes (Core Vol 3 Part H 3.5.5).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PairingReason(u8);
 
-impl PairingReason {
-    pub const PASSKEY_ENTRY_FAILED: Self = Self(0x01);
-    pub const OOB_NOT_AVAILABLE: Self = Self(0x02);
-    pub const AUTH_REQ_CANNOT_BE_MET: Self = Self(0x03);
-    pub const CONFIRM_VALUE_FAILED: Self = Self(0x04);
-    pub const PAIRING_NOT_SUPPORTED: Self = Self(0x05);
-    pub const INSUFF_ENCRYPTION_KEY_SIZE: Self = Self(0x06);
-    pub const CMD_NOT_SUPPORTED: Self = Self(0x07);
-    pub const UNSPECIFIED_REASON: Self = Self(0x08);
-    pub const VERY_EARLY_NEXT_ATTEMPT: Self = Self(0x09);
-    pub const SM_INVALID_PARAMS: Self = Self(0x0A);
-    pub const SMP_SC_DHKEY_CHECK_FAILED: Self = Self(0x0B);
-    pub const SMP_SC_NUMCOMPARISON_FAILED: Self = Self(0x0C);
+named_codes! {
+    PairingReason, pub fn name;
+    PASSKEY_ENTRY_FAILED = 0x01,
+    OOB_NOT_AVAILABLE = 0x02,
+    AUTH_REQ_CANNOT_BE_MET = 0x03,
+    CONFIRM_VALUE_FAILED = 0x04,
+    PAIRING_NOT_SUPPORTED = 0x05,
+    INSUFF_ENCRYPTION_KEY_SIZE = 0x06,
+    CMD_NOT_SUPPORTED = 0x07,
+    UNSPECIFIED_REASON = 0x08,
+    VERY_EARLY_NEXT_ATTEMPT = 0x09,
+    SM_INVALID_PARAMS = 0x0A,
+    SMP_SC_DHKEY_CHECK_FAILED = 0x0B,
+    SMP_SC_NUMCOMPARISON_FAILED = 0x0C,
+}
 
+/// Its name, else `PairingReason(0x0d)`.
+impl core::fmt::Debug for PairingReason {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        debug_named(f, self.name(), "PairingReason", self.0)
+    }
+}
+
+impl PairingReason {
     #[must_use]
     pub const fn new(code: u8) -> Self {
         Self(code)
@@ -1162,4 +1197,82 @@ pub mod props {
     pub const INDICATE: u8 = 0x20;
     pub const AUTHENTICATED_SIGNED_WRITES: u8 = 0x40;
     pub const EXTENDED_PROPERTIES: u8 = 0x80;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse, Event, VendorEvent as V};
+
+    /// Every field by name: one added fails to compile here, and belongs in `tests/common`'s
+    /// copies too, which `#[non_exhaustive]` lets skip it.
+    fn every_field(e: Event<'_>) {
+        match e {
+            Event::CommandComplete { cmd_opcode: _, status: _, return_param_bytes: _ }
+            | Event::CommandStatus { cmd_opcode: _, status: _ }
+            | Event::LeConnectionComplete { handle: _, role: _, peer: _, timing: _ }
+            | Event::LeConnectionFailed { status: _ }
+            | Event::LeConnectionUpdateComplete {
+                handle: _,
+                conn_interval: _,
+                peripheral_latency: _,
+                supervision_timeout: _,
+            }
+            | Event::LeConnectionUpdateFailed { handle: _, status: _ }
+            | Event::DisconnectionComplete { handle: _, status: _, reason: _ }
+            | Event::EncryptionChange { handle: _, status: _, enabled: _ }
+            | Event::EncryptionKeyRefresh { handle: _, status: _ }
+            | Event::LeDataLengthChange {
+                handle: _,
+                max_tx_octets: _,
+                max_tx_time: _,
+                max_rx_octets: _,
+                max_rx_time: _,
+            }
+            | Event::LeAdvertisingReport { data: _ }
+            | Event::LeUnknown { subevent_code: _ }
+            | Event::Unknown { code: _ }
+            | Event::Acl { handle: _, boundary: _, broadcast: _, data: _ }
+            | Event::Malformed(_) => {}
+            Event::Vendor(v) => match v {
+                V::BlueInitialized { reason: _ }
+                | V::EventsLost { lost: _ }
+                | V::PairingComplete { handle: _, status: _, reason: _ }
+                | V::PassKeyRequest { handle: _ }
+                | V::SlaveSecurityInitiated
+                | V::BondLost
+                | V::GapProcComplete { procedure: _, status: _, data: _ }
+                | V::NumericComparison { handle: _, value: _ }
+                | V::L2capUpdateResponse { handle: _, accepted: _, result: _ }
+                | V::L2capProcTimeout { handle: _, data: _ }
+                | V::L2capUpdateRequest {
+                    handle: _,
+                    identifier: _,
+                    interval_min: _,
+                    interval_max: _,
+                    latency: _,
+                    timeout: _,
+                }
+                | V::AttributeModified { handle: _, attr: _, offset: _, more: _, data: _ }
+                | V::GattProcTimeout { handle: _ }
+                | V::ExchangeMtuResponse { handle: _, server_mtu: _ }
+                | V::FindInfoResponse { handle: _, descriptors: _ }
+                | V::FindByTypeValueResponse { handle: _, ranges: _ }
+                | V::ReadByTypeResponse { handle: _, characteristics: _ }
+                | V::ReadResponse { handle: _, value: _ }
+                | V::ReadByGroupTypeResponse { handle: _, services: _ }
+                | V::Indication { handle: _, attr: _, value: _ }
+                | V::Notification { handle: _, attr: _, value: _ }
+                | V::GattProcComplete { handle: _, status: _ }
+                | V::GattErrorResponse { handle: _, request_opcode: _, attr: _, error: _ }
+                | V::TxPoolAvailable { handle: _, available: _ }
+                | V::ServerConfirmation { handle: _ }
+                | V::Unknown { code: _, params: _ } => {}
+            },
+        }
+    }
+
+    #[test]
+    fn the_tests_copies_name_every_field() {
+        every_field(parse(&[]));
+    }
 }
