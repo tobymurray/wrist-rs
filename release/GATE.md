@@ -105,7 +105,10 @@ the stock version changes, or when INSTALL.md's "Stock to wrist-rs" or "Back to 
 changes. Otherwise the round trip of `round_trip_release` stands: the installer and loader
 are byte for byte the ones it ran, and the recipe holds the image to the installer's plan.
 
-13. Back to that stock version, in two holds of Select that do different things. First the
+13. First `cmd "flash survey"`: both `unerased` lines (bank 2 24-45 and 47) read `0 of N not
+    blank`. If not, step 14 will refuse with `Stock N` for this watch's history, not for the
+    stock version: stop and decide before going to stock.
+    Then back to that stock version, in two holds of Select that do different things. First the
     power reset, which clears the clock and the zone for step 16 to check: unplug, hold
     Select about 16 s, until the screen blanks and the watch restarts by itself, then let
     go; wrist-rs starts, its face reading `set time`. Then into the bootloader, as in

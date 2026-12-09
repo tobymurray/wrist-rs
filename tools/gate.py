@@ -117,6 +117,15 @@ def check_install_log(text, crc, size, pages=None):
     return checks
 
 
+def survey_checks(text):
+    """Before step 13, `flash survey`'s two `unerased` lines: bank 2 pages 24-45 and 47 blank,
+    as step 14's past-stock check needs. Not blank there is this watch's history, not the stock
+    version: step 14 would refuse with `Stock N`."""
+    lines = re.findall(r'^\[flash\] bank2 (24-45|47) unerased: (\d+) of \d+ not blank', text, re.M)
+    return [(any(at == pages and int(n) == 0 for at, n in lines), f'flash survey: bank 2 {pages} unerased, 0 not blank')
+            for pages in ('24-45', '47')]
+
+
 def witness_checks(text, crc, page=None):
     """Step 17: the last install's outcome record, for this CRC."""
     page = record_page() if page is None else page
@@ -863,6 +872,11 @@ class Gate:
         self.installed(step, 'the candidate from stock, with Wrist-rs\'s hold', self.version_is(step, self.m['build_id']))
 
     def step13(self):
+        text = self.cmd('flash survey', 60, until='glyph store', then=0.5)
+        self.save('step13-flash-survey.txt', text)
+        if not all([self.check(13, ok, what) for ok, what in survey_checks(text)]):
+            if input('\n>>> step 13: step 14 will refuse with `Stock N`; go to stock anyway? [y/n] ').strip().lower() != 'y':
+                sys.exit('step 13: bank 2 pages 24-47 are not blank; stopped before going to stock')
         self.do(13, POWER_RESET)
         self.power_reset = self.ask(13, 'did the screen blank and the watch restart by itself (the power reset)?')
         self.to_stock(13)
