@@ -153,7 +153,8 @@ impl Schedule for Scheduler {
                 };
                 let period = adv_period(&p);
                 if !period.is_multiple_of(base) {
-                    return Err(if period < base { SchedKind::NewIntervalFailed } else { SchedKind::IntervalTooLarge });
+                    // Shorter is too large as well (HARDWARE.md).
+                    return Err(SchedKind::IntervalTooLarge);
                 }
                 if anchor(a).is_some() && free(base, occupied(a, None, true)) < micros(caps.adv_event_len) {
                     return Err(SchedKind::LengthFailed);

@@ -233,12 +233,32 @@ fn advertising_a_multiple_of_a_scan_runs_beside_it() {
     assert_eq!(Scheduler.admit(&a, &Change::Advertise(Some(adv(1592)))), Ok(Admitted::AS_ASKED));
 }
 
-/// PM0257 §4.2.3, `ble_status.h`'s names: advertising shorter than the anchor fails as a new
-/// interval, longer as too large. The short case is unmeasured.
+/// As measured on the watch (HARDWARE.md).
 #[test]
-fn advertising_shorter_than_the_anchor_is_a_new_interval_refused() {
-    let at_500 = connect(&Activities::IDLE, link(500.0, 500.0, 4)).unwrap();
-    assert_eq!(Scheduler.admit(&at_500, &Change::Advertise(Some(adv(160)))), Err(SchedKind::NewIntervalFailed));
+fn advertising_off_a_scans_interval_is_too_large_shorter_or_longer() {
+    let longer = Activities { scanning: Some(scan(160)), ..Activities::IDLE };
+    assert_eq!(Scheduler.admit(&longer, &Change::Advertise(Some(adv(160)))), Err(SchedKind::IntervalTooLarge));
+    let shorter = Activities { scanning: Some(scan(1600)), ..Activities::IDLE };
+    assert_eq!(Scheduler.admit(&shorter, &Change::Advertise(Some(adv(160)))), Err(SchedKind::IntervalTooLarge));
+}
+
+/// Advertising first, a link made at 50 ms and re-timed to 500 ms keeps a 50 ms anchor, and
+/// advertising off it is too large, shorter or longer (HARDWARE.md).
+#[test]
+fn advertising_off_a_links_anchor_is_too_large_shorter_or_longer() {
+    let a = Activities::IDLE.walk(&Scheduler, &[Change::Advertise(Some(adv(792)))]).unwrap();
+    let a = connect(&a, link(50.0, 50.0, 4)).unwrap();
+    let a = a.walk(&Scheduler, &[Change::Retime { slot: 0, params: link(500.0, 500.0, 4) }, Change::Advertise(None)]).unwrap();
+    assert_eq!(anchor(&a), Some(50 * MS));
+    for (units, want) in [
+        (48, Err(SchedKind::IntervalTooLarge)),
+        (32, Err(SchedKind::IntervalTooLarge)),
+        (160, Err(SchedKind::IntervalTooLarge)),
+        (152, Ok(Admitted::AS_ASKED)),
+        (792, Ok(Admitted::AS_ASKED)),
+    ] {
+        assert_eq!(Scheduler.admit(&a, &Change::Advertise(Some(adv(units)))), want, "{units}");
+    }
 }
 
 /// Closing one link leaves the time base as it was (PM0257 §4.3: only closing every link resets
