@@ -3,7 +3,8 @@
 //! ST's network-coprocessor firmware speaks HCI with ST's vendor commands (OGF 0x3F, the ACI) and
 //! vendor events (event code 0xFF with a 16-bit code). This crate holds the numbers from ST's
 //! BlueNRG-1/2 ACI documentation, builds command packets ([`command`]), measures packets in a read
-//! ([`packet_len`]), and decodes each into an [`Event`] ([`parse`]).
+//! ([`packet_len`]), and decodes each into an [`Event`] ([`parse`]). Standard events decode
+//! through [`bt_hci`], re-exported.
 //!
 //! # The SPI exchange
 //!
@@ -469,7 +470,6 @@ pub mod le_subevent {
 
 /// `ACI_GAP_SET_AUTHENTICATION_REQUIREMENT`'s parameters, in ST's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct AuthenticationRequirement {
     pub bonding: bool,
     pub mitm: bool,
@@ -706,10 +706,12 @@ pub enum Event<'a> {
     LeAdvertisingReport { data: &'a [u8] },
     /// One of ST's events (event code 0xFF), by the code after the event code.
     Vendor(VendorEvent<'a>),
-    /// Another LE meta event, by subevent code.
+    /// Another LE meta event, by subevent code; a later release may decode it into its own
+    /// variant, so a match on it isn't stable across releases.
     #[non_exhaustive]
     LeUnknown { subevent_code: u8 },
-    /// Another HCI event, by event code.
+    /// Another HCI event, by event code; as with [`Event::LeUnknown`], a match on it isn't stable
+    /// across releases.
     #[non_exhaustive]
     Unknown { code: u8 },
     /// ACL data (Core Vol 4 Part E 5.4.2), as the chip sends it in its link-layer-only

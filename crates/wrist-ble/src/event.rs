@@ -106,7 +106,7 @@ pub struct LinkStatus {
     pub encrypted: Option<bool>,
 }
 
-/// The central time base, from chips that report it.
+/// The chip's time base and the longest slot free in it, from chips that report it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Anchor {
     pub period: Micros,
