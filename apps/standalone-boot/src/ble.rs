@@ -264,7 +264,6 @@ const STATE_ADVERTISING: u8 = Radio::Advertising as u8;
 const STATE_CONNECTED: u8 = Radio::Connected as u8;
 const STATE_FAILED: u8 = Radio::Failed as u8;
 static STATE: AtomicU8 = AtomicU8::new(STATE_OFF);
-static ENCRYPTED: AtomicBool = AtomicBool::new(false);
 /// An encrypted link was up at some point this boot: a way to send the next image.
 static PROVEN: AtomicBool = AtomicBool::new(false);
 static TRANSPORT: Counts = Counts::new();
@@ -288,17 +287,10 @@ static LAST_UPDATE_FAILURE: AtomicU8 = AtomicU8::new(0);
 /// The central's L2CAP answers refusing the watch's parameter request.
 static UPDATES_REFUSED: AtomicU32 = AtomicU32::new(0);
 static DISCONNECT_FAILURES: AtomicU32 = AtomicU32::new(0);
-static ENCRYPTION_FAILURES: AtomicU32 = AtomicU32::new(0);
 /// Packets the image does not act on: other events, unhandled vendor events, malformed packets.
 static UNKNOWN: AtomicU32 = AtomicU32::new(0);
-/// Times the chip restarted by itself, and the last one's `ACI_BLUE_INITIALIZED` reason.
-static RESTARTS: AtomicU32 = AtomicU32::new(0);
-static LAST_RESTART: AtomicU8 = AtomicU8::new(0);
 static BONDED: AtomicU8 = AtomicU8::new(0);
 static BONDED_READ: AtomicBool = AtomicBool::new(false);
-/// Last pairing outcome: 0 none, else 1 + status (so 1 is success).
-static LAST_PAIRING: AtomicU8 = AtomicU8::new(0);
-static LAST_PAIRING_REASON: AtomicU8 = AtomicU8::new(0);
 static PROMPT: Mutex<CriticalSectionRawMutex, Cell<Prompt>> = Mutex::new(Cell::new(Prompt::None));
 static KEY: Mutex<CriticalSectionRawMutex, Cell<KeyNotice<bluenrg2::Address>>> = Mutex::new(Cell::new(KeyNotice::None));
 /// The address written into the chip, little-endian as the chip holds it.
@@ -549,6 +541,11 @@ pub fn hr(args: &[u8], uart: Uart) {
 pub async fn write_status(uart: Uart) {
     write_radio(uart).await;
     uart.pace().await;
+    write_counts(uart);
+}
+
+/// What went wrong and how often, as the core judged it.
+pub fn write_counts(uart: Uart) {
     let _ = TALLY.lock(Cell::get).write_line(&mut Text(uart), now_ms());
     uart.write_line("");
 }
@@ -565,7 +562,7 @@ async fn write_radio(uart: Uart) {
         _ => "failed to start (see the log; `ble on` retries)",
     });
     if STATE.load(Ordering::Relaxed) == STATE_CONNECTED {
-        uart.write_str(if ENCRYPTED.load(Ordering::Relaxed) { ", encrypted" } else { ", NOT encrypted" });
+        uart.write_str(if PHONE.lock(Cell::get) == PhoneStatus::Connected { ", encrypted" } else { ", NOT encrypted" });
         match INTERVAL.load(Ordering::Relaxed) {
             0 => uart.write_str(", interval unknown"),
             units => {
@@ -612,14 +609,7 @@ async fn write_radio(uart: Uart) {
     }
     n(", updates refused ", &UPDATES_REFUSED);
     n(", disconnect failures ", &DISCONNECT_FAILURES);
-    n(", encryption failures ", &ENCRYPTION_FAILURES);
     n(", unknown events ", &UNKNOWN);
-    n(", chip restarts ", &RESTARTS);
-    if RESTARTS.load(Ordering::Relaxed) > 0 {
-        uart.write_str(" (last reason ");
-        uart.write_hex8(LAST_RESTART.load(Ordering::Relaxed));
-        uart.write_str(")");
-    }
     uart.pace().await;
     n(", core asked ", &CORE_ASKED);
     n(" refused ", &CORE_REFUSED);
@@ -632,16 +622,6 @@ async fn write_radio(uart: Uart) {
     n(" restarts ", &CORE_RESTARTS);
     uart.pace().await;
     n(", shadow disagreements ", &SHADOW);
-    match LAST_PAIRING.load(Ordering::Relaxed) {
-        0 => {}
-        1 => uart.write_str(", last pairing succeeded"),
-        s => {
-            uart.write_str(", last pairing failed: status ");
-            uart.write_hex8(s - 1);
-            uart.write_str(" reason ");
-            uart.write_hex8(LAST_PAIRING_REASON.load(Ordering::Relaxed));
-        }
-    }
     match KEY.lock(Cell::get) {
         KeyNotice::None => {}
         KeyNotice::OldKey(address, n) => {
@@ -881,7 +861,6 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
         drop(link);
         MIRROR.store(false, Ordering::Relaxed);
         ROOM.signal(());
-        set_encrypted(false);
         set_state(STATE_OFF);
         clear_prompt();
         key_notice(KeyNotice::clear);
@@ -1312,10 +1291,7 @@ impl Link<'_> {
 
     #[cfg(feature = "ble-probe")]
     async fn ask_to_pair(&mut self) {
-        if STATE.load(Ordering::Relaxed) != STATE_CONNECTED || ENCRYPTED.load(Ordering::Relaxed) {
-            return;
-        }
-        let Some(link) = self.shadow.state().phone.link() else { return };
+        let Some(link) = self.shadow.state().phone.link().filter(|_| !self.encrypted()) else { return };
         self.testing(true);
         let asked = self.submit(Op::RequestSecurity(link)).await;
         self.testing(false);
@@ -1535,7 +1511,7 @@ impl Link<'_> {
 
     /// The mirror runs while a central is subscribed over an encrypted link.
     fn set_mirror(&mut self) {
-        let on = self.subscribed && ENCRYPTED.load(Ordering::Relaxed);
+        let on = self.subscribed && self.encrypted();
         if on != MIRROR.swap(on, Ordering::Relaxed) {
             self.outbox.clear();
             clear_out();
@@ -2047,6 +2023,10 @@ impl Link<'_> {
                 self.connected();
             }
         }
+        if self.encrypted() && !PROVEN.swap(true, Ordering::Relaxed) {
+            PROVEN_NOW.signal(());
+        }
+        self.set_mirror();
         set_state(self.shown.unwrap_or_else(|| Radio::of(self.shadow.state())) as u8);
         let params = self.shadow.phone_params();
         INTERVAL.store(params.map_or(0, |p| p.interval.as_u16()), Ordering::Relaxed);
@@ -2233,19 +2213,12 @@ impl Link<'_> {
             Event::EncryptionChange { handle, status, .. } | Event::EncryptionKeyRefresh { handle, status, .. } if !self.is_phone(handle) => {
                 strap_said(self.uart, handle, "encryption, status ", Some(status.into_inner()));
             }
-            e @ Event::EncryptionChange { status, .. } => {
-                if status != BleStatus::SUCCESS {
-                    ENCRYPTION_FAILURES.fetch_add(1, Ordering::Relaxed);
-                }
+            e @ Event::EncryptionChange { .. } => {
                 let on = matches!(e.encryption(), Some((_, true)));
-                self.set_link_encrypted(on, if on { "[ble] link encrypted" } else { "[ble] link encryption off" });
+                self.uart.write_line(if on { "[ble] link encrypted" } else { "[ble] link encryption off" });
             }
-            e @ Event::EncryptionKeyRefresh { status, .. } => {
-                if status != BleStatus::SUCCESS {
-                    ENCRYPTION_FAILURES.fetch_add(1, Ordering::Relaxed);
-                }
-                let on = matches!(e.encryption(), Some((_, true)));
-                self.set_link_encrypted(on, if status == BleStatus::SUCCESS { "[ble] link keys refreshed" } else { "[ble] link key refresh failed" });
+            Event::EncryptionKeyRefresh { status, .. } => {
+                self.uart.write_line(if status == BleStatus::SUCCESS { "[ble] link keys refreshed" } else { "[ble] link key refresh failed" });
             }
             Event::LeAdvertisingReport { data, .. } => self.scanner.advertising(data, self.uart),
             Event::Vendor(e) => self.vendor(e),
@@ -2273,7 +2246,6 @@ impl Link<'_> {
     fn connected(&mut self) {
         self.identity = None;
         self.resolve_peer = self.peer().is_some_and(bonds::resolvable);
-        set_encrypted(false);
         self.subscribed = false;
         self.set_mirror();
         self.outbox = Outbox::default();
@@ -2341,21 +2313,13 @@ impl Link<'_> {
         }
     }
 
-    /// The link's encryption, from either event that reports it, so a refresh after a lost
-    /// change settles the same state.
-    fn set_link_encrypted(&mut self, on: bool, line: &str) {
-        set_encrypted(on);
-        if on && !PROVEN.swap(true, Ordering::Relaxed) {
-            PROVEN_NOW.signal(());
-        }
-        self.uart.write_line(line);
-        self.set_mirror();
+    /// Whether the core holds the phone's link encrypted.
+    fn encrypted(&self) -> bool {
+        status(self.shadow.state(), self.shadow.now()).phone == PhoneStatus::Connected
     }
 
-    /// The link is gone: its encryption, the subscription and mirror, a pairing prompt and any
-    /// transfer with it.
+    /// The link is gone: the subscription and mirror, a pairing prompt and any transfer with it.
     fn link_gone(&mut self) {
-        set_encrypted(false);
         self.subscribed = false;
         self.identity = None;
         self.resolve_peer = false;
@@ -2380,8 +2344,6 @@ impl Link<'_> {
             return self.uart.write_line(")");
         }
         self.uart.write_line(if reason.is_updater() { "); resetting it out of the updater" } else { "); resetting it" });
-        RESTARTS.fetch_add(1, Ordering::Relaxed);
-        LAST_RESTART.store(reason.into_inner(), Ordering::Relaxed);
         self.chip_gone();
     }
 
@@ -2419,7 +2381,7 @@ impl Link<'_> {
 
     /// A central wrote the console's RX: bytes for the parser or a transfer.
     fn console_write(&mut self, piece: bool, data: &[u8]) {
-        if !ENCRYPTED.load(Ordering::Relaxed) {
+        if !self.encrypted() {
             UNSECURED.fetch_add(1, Ordering::Relaxed);
             return self.uart.write_line("[ble] a console write over an unencrypted link: dropped");
         }
@@ -2468,8 +2430,6 @@ impl Link<'_> {
             VendorEvent::PairingComplete { handle, status, reason, .. } if !self.is_phone(handle) => strap_refused(self.uart, handle, status, reason),
             VendorEvent::PairingComplete { status, reason, .. } => {
                 let reason = reason.map_or(0, PairingReason::into_inner);
-                LAST_PAIRING.store(status.into_inner().saturating_add(1), Ordering::Relaxed);
-                LAST_PAIRING_REASON.store(reason, Ordering::Relaxed);
                 clear_prompt();
                 if status.is_success() {
                     key_notice(KeyNotice::clear);
@@ -2548,12 +2508,6 @@ fn set_state(state: u8) {
         if (was == STATE_FAILED) != (state == STATE_FAILED) {
             crate::redraw(wrist_logic::pages::Page::Face);
         }
-    }
-}
-
-fn set_encrypted(on: bool) {
-    if ENCRYPTED.swap(on, Ordering::Relaxed) != on {
-        redraw();
     }
 }
 

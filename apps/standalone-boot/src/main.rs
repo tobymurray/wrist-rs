@@ -1461,6 +1461,12 @@ async fn full_report(
     uart.write_line("[step] vtable:");
     report_vector_table(uart);
     make_room().await;
+    #[cfg(feature = "ble")]
+    {
+        uart.write_line("[step] ble   :");
+        ble::write_counts(uart);
+        make_room().await;
+    }
 
     let dropped = Uart::dropped();
     uart.write_str("[step] output: ");
