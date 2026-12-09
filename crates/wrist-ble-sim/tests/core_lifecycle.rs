@@ -87,10 +87,10 @@ fn an_idle_sensor_found_by_the_slow_search_has_no_deadline_left_behind() {
 #[test]
 fn a_reading_ends_the_loss_a_later_reconnect_reports() {
     let c = ctx(&HR);
-    let p = live(&c, t(0)).step(&c, t(1_000), bpm(70)).step(&c, t(10_000), Event::LinkDown(sensor(), wrist_ble::Status::CONN_TIMEOUT));
+    let p = live(&c, t(0)).step(&c, t(1_000), bpm(70)).step(&c, t(10_000), Event::LinkDown(sensor(), wrist_ble::Reason::CONN_TIMEOUT));
     let p = [Event::LinkUp(sensor()), Event::Discovered(true), Event::Subscribed(true), bpm(70)].into_iter().fold(p, |p, e| p.step(&c, t(12_000), e));
     assert_eq!(p.lost_since, None);
-    let p = p.step(&c, t(100_000), Event::LinkDown(sensor(), wrist_ble::Status::CONN_TIMEOUT));
+    let p = p.step(&c, t(100_000), Event::LinkDown(sensor(), wrist_ble::Reason::CONN_TIMEOUT));
     assert_eq!(peer_state(&p, &HR, t(101_000)), PeerState::Reconnecting { since: Millis(1_000), attempts: p.attempts });
 }
 
@@ -99,14 +99,14 @@ fn going_live_restarts_the_backoff_and_the_rediscoveries() {
     let c = ctx(&HR);
     let mut p = Peripheral::default().step(&c, t(0), Event::Want);
     for _ in 0..3 {
-        p = p.step(&c, t(0), Event::LinkUp(sensor())).step(&c, t(0), Event::Discovered(false)).step(&c, t(0), Event::LinkDown(sensor(), wrist_ble::Status::CONN_TERMINATED_BY_LOCAL_HOST));
+        p = p.step(&c, t(0), Event::LinkUp(sensor())).step(&c, t(0), Event::Discovered(false)).step(&c, t(0), Event::LinkDown(sensor(), wrist_ble::Reason::CONN_TERMINATED_BY_LOCAL_HOST));
         let Stage::Waiting { until } = p.stage else { panic!("{p:?}") };
         p = p.step(&c, until, Event::Tick).step(&c, until, Event::ConnectFailed(wrist_ble::FailureKind::Timeout));
         let Stage::Backoff { until } = p.stage else { panic!("{p:?}") };
         p = p.step(&c, until, Event::Tick);
     }
     p = [Event::LinkUp(sensor()), Event::Discovered(true), Event::Subscribed(true)].into_iter().fold(p, |p, e| p.step(&c, t(60_000), e));
-    p = p.step(&c, t(61_000), Event::LinkDown(sensor(), wrist_ble::Status::CONN_TIMEOUT)).step(&c, t(61_000), Event::ConnectFailed(wrist_ble::FailureKind::Timeout));
+    p = p.step(&c, t(61_000), Event::LinkDown(sensor(), wrist_ble::Reason::CONN_TIMEOUT)).step(&c, t(61_000), Event::ConnectFailed(wrist_ble::FailureKind::Timeout));
     let Stage::Backoff { until } = p.stage else { panic!("{p:?}") };
     assert!(until.since(t(61_000)) < Millis(2_000), "{p:?}");
     let p = p.step(&c, until, Event::Tick).step(&c, until, Event::LinkUp(sensor())).step(&c, until, Event::Discovered(false));
@@ -119,9 +119,9 @@ static UNPACED: wrist_ble::policy::profile::Profile = wrist_ble::policy::profile
 fn a_stale_drop_counts_towards_unstable() {
     let c = ctx(&UNPACED);
     let p = run(live(&c, t(0)).step(&c, t(1_000), bpm(70)), &c, t(1_000), t(31_000));
-    let p = p.step(&c, t(31_000), Event::LinkDown(sensor(), wrist_ble::Status::CONN_TERMINATED_BY_LOCAL_HOST));
+    let p = p.step(&c, t(31_000), Event::LinkDown(sensor(), wrist_ble::Reason::CONN_TERMINATED_BY_LOCAL_HOST));
     let p = [Event::LinkUp(sensor()), Event::Discovered(true), Event::Subscribed(true), bpm(70)].into_iter().fold(p, |p, e| p.step(&c, t(33_000), e));
-    let p = p.step(&c, t(40_000), Event::LinkDown(sensor(), wrist_ble::Status::CONN_TIMEOUT));
+    let p = p.step(&c, t(40_000), Event::LinkDown(sensor(), wrist_ble::Reason::CONN_TIMEOUT));
     assert!(p.unstable(&UNPACED, t(40_000), false), "{p:?}");
 }
 

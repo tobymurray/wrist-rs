@@ -147,7 +147,7 @@ impl Snap {
             RadioEvent::LinkDown { link, .. } => forget(&mut s.links, link),
             RadioEvent::Encryption { link, on } => {
                 if let Some(l) = s.links.iter_mut().flatten().find(|l| l.link == link) {
-                    l.encrypted = Some(on);
+                    l.encrypted = Some(on == Ok(true));
                 }
             }
             // A restart after the reading fails the snapshot.

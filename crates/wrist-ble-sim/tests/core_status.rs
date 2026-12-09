@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use wrist_ble::{Status, Millis, PairingStep};
+use wrist_ble::{Reason, Millis, PairingStep};
 use wrist_ble::policy::chip;
 use wrist_ble::policy::peripheral::{Event, Peripheral, StopReason, GIVE_UP};
 use wrist_ble::policy::phone;
@@ -168,7 +168,7 @@ fn peer_unstable_after_two_drops() {
     let c = ctx(&HR);
     let mut p = live(&c, t(0)).step(&c, t(1_000), bpm(70));
     for at in [10_000, 20_000] {
-        p = p.step(&c, t(at), Event::LinkDown(sensor(), Status::REMOTE_USER_TERMINATED_CONN));
+        p = p.step(&c, t(at), Event::LinkDown(sensor(), Reason::REMOTE_USER_TERMINATED_CONN));
         for e in [Event::LinkUp(sensor()), Event::Discovered(true), Event::Subscribed(true)] {
             p = p.step(&c, t(at + 1_000), e);
         }
@@ -210,7 +210,7 @@ fn peer_quiet_shows_the_value_with_its_age() {
 #[test]
 fn peer_reconnecting_since_the_link_was_lost() {
     let c = ctx(&HR);
-    let p = live(&c, t(0)).step(&c, t(1_000), bpm(72)).step(&c, t(2_000), Event::LinkDown(sensor(), Status::CONN_TIMEOUT));
+    let p = live(&c, t(0)).step(&c, t(1_000), bpm(72)).step(&c, t(2_000), Event::LinkDown(sensor(), Reason::CONN_TIMEOUT));
     let state = hr(run(p, &c, t(2_000), t(14_000)));
     assert!(matches!(peer_state(&state, t(14_000)), PeerState::Reconnecting { since: Millis(12_000), .. }));
     assert_eq!(peer_token(&state, t(14_000)), "hr:reconnecting(12s)");
@@ -221,7 +221,7 @@ fn peer_rechecking_while_it_waits_to_look_for_the_service_again() {
     let c = ctx(&HR);
     let p = Peripheral::default().step(&c, t(0), Event::Want).step(&c, t(100), Event::LinkUp(sensor())).step(&c, t(200), Event::Discovered(false));
     assert_eq!(peer_token(&hr(p), t(250)), "hr:rechecking");
-    let p = p.step(&c, t(300), Event::LinkDown(sensor(), Status::CONN_TERMINATED_BY_LOCAL_HOST));
+    let p = p.step(&c, t(300), Event::LinkDown(sensor(), Reason::CONN_TERMINATED_BY_LOCAL_HOST));
     let state = hr(p);
     assert_eq!(peer_state(&state, t(2_300)), PeerState::Rechecking { left: Some(Millis::secs(8)) });
     assert_eq!(peer_token(&state, t(2_300)), "hr:rechecking(8s)");
@@ -235,18 +235,18 @@ fn peer_reconnecting_after_a_procedure_failed_on_its_link() {
     let c = ctx(&HR);
     let p = Peripheral::default().step(&c, t(0), Event::Want).step(&c, t(100), Event::LinkUp(sensor())).step(&c, t(5_000), Event::ProcedureFailed);
     assert_eq!(peer_token(&hr(p), t(5_000)), "hr:reconnecting(0s)");
-    let p = p.step(&c, t(5_100), Event::LinkDown(sensor(), Status::CONN_TERMINATED_BY_LOCAL_HOST));
+    let p = p.step(&c, t(5_100), Event::LinkDown(sensor(), Reason::CONN_TERMINATED_BY_LOCAL_HOST));
     assert_eq!(peer_token(&hr(p), t(7_100)), "hr:reconnecting(2s)");
 }
 
 #[test]
 fn peer_reconnecting_from_the_drop_after_an_idle_sensor_set_up_late() {
     let c = ctx(&CSC);
-    for setback in [Event::Discovered(false), Event::ProcedureFailed, Event::LinkDown(sensor(), Status::REMOTE_USER_TERMINATED_CONN)] {
+    for setback in [Event::Discovered(false), Event::ProcedureFailed, Event::LinkDown(sensor(), Reason::REMOTE_USER_TERMINATED_CONN)] {
         let p = Peripheral::default().step(&c, t(0), Event::Want).step(&c, t(100), Event::LinkUp(sensor())).step(&c, t(200), setback);
-        let p = run(p.step(&c, t(300), Event::LinkDown(sensor(), Status::CONN_TERMINATED_BY_LOCAL_HOST)), &c, t(300), t(10_300));
+        let p = run(p.step(&c, t(300), Event::LinkDown(sensor(), Reason::CONN_TERMINATED_BY_LOCAL_HOST)), &c, t(300), t(10_300));
         let p = [Event::LinkUp(sensor()), Event::Discovered(true), Event::Subscribed(true)].into_iter().fold(p, |p, e| p.step(&c, t(10_400), e));
-        let p = p.step(&c, t(3_600_000), Event::LinkDown(sensor(), Status::REMOTE_USER_TERMINATED_CONN));
+        let p = p.step(&c, t(3_600_000), Event::LinkDown(sensor(), Reason::REMOTE_USER_TERMINATED_CONN));
         assert_eq!(peer_state(&with_peer(ready(t(0)), &CSC, p), t(3_602_000)), PeerState::Reconnecting { since: Millis::secs(2), attempts: p.attempts });
     }
 }
@@ -257,7 +257,7 @@ fn peer_stopped_kept_dropping() {
     let mut p = live(&c, t(0)).step(&c, t(1_000), bpm(72));
     let mut now = 2_000;
     while now < 1_000 + u64::from(GIVE_UP.0) {
-        p = p.step(&c, t(now), Event::LinkDown(sensor(), Status::REMOTE_USER_TERMINATED_CONN));
+        p = p.step(&c, t(now), Event::LinkDown(sensor(), Reason::REMOTE_USER_TERMINATED_CONN));
         p = p.step(&c, t(now + 500), Event::LinkUp(sensor()));
         now += 10_000;
     }
@@ -293,7 +293,7 @@ fn peer_incompatible_after_every_rediscovery() {
     for _ in 0..4 {
         p = p.step(&c, t(now + 100), Event::LinkUp(sensor()));
         p = p.step(&c, t(now + 200), Event::Discovered(false));
-        p = p.step(&c, t(now + 300), Event::LinkDown(sensor(), Status::CONN_TERMINATED_BY_LOCAL_HOST));
+        p = p.step(&c, t(now + 300), Event::LinkDown(sensor(), Reason::CONN_TERMINATED_BY_LOCAL_HOST));
         p = run(p, &c, t(now + 300), t(now + 11_000));
         now += 11_000;
     }
@@ -320,7 +320,7 @@ fn the_whole_line() {
     state.phone = state.phone.step(t(500), phone::Event::Encryption(phone(), true)).0;
     let rower = wrist_ble::policy::profile::Profile { kind: wrist_ble::policy::profile::Kind::Ftms(wrist_ble::policy::profile::Machine::Rower), ..HR };
     let rower: &'static _ = Box::leak(Box::new(rower));
-    let lost = live(&c, t(0)).step(&c, t(500), Event::LinkDown(sensor(), Status::CONN_TIMEOUT));
+    let lost = live(&c, t(0)).step(&c, t(500), Event::LinkDown(sensor(), Reason::CONN_TIMEOUT));
     state.peers[1] = Some(wrist_ble::policy::Peer { want: wrist_ble::policy::goals::Want { profile: rower, peer: peer(), priority: 1 }, machine: lost });
     assert_eq!(line(&state, t(1_800)), "[ble] status phone=connected peers=hr:live(72bpm,0.8s) rower:reconnecting(1s) radio=ok plan=ok drift=0s");
 }

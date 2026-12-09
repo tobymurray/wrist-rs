@@ -506,8 +506,8 @@ impl<O: Observer> Shadow<O> {
         self.boot_owed = self.testing;
     }
 
-    /// The driver's selftest takes the chip at `at`, its commands then compared with nothing and
-    /// only links told to the core, or gives it back with a lost read.
+    /// The driver's selftest or a probe takes the chip at `at`, its commands then compared with
+    /// nothing and only links told to the core, or gives it back with a lost read.
     pub fn testing(&mut self, at: Instant, on: bool) {
         self.advance(at);
         self.testing = on;
@@ -607,7 +607,7 @@ impl<O: Observer> Shadow<O> {
                 self.advertising = false;
             }
             RadioEvent::LinkDown { link, .. } if self.phone == Some(link) => self.phone = None,
-            RadioEvent::Encryption { link, on: true } if self.phone == Some(link) => self.encrypted = true,
+            RadioEvent::Encryption { link, on: Ok(true) } if self.phone == Some(link) => self.encrypted = true,
             RadioEvent::Ready(_) => {
                 self.phone = None;
                 self.advertising = false;

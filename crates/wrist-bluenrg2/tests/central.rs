@@ -308,7 +308,7 @@ fn each_response_the_client_reads_is_handed_on() {
 fn a_procedure_ends_with_its_link() {
     let mut ops = Ops::default();
     ops.answered(&Op::Discover(strap(), DiscoverWhat::Service(HR)), 0, u64::MAX).unwrap();
-    ops.saw(&RadioEvent::LinkDown { link: strap(), reason: wrist_ble::Status::REMOTE_USER_TERMINATED_CONN });
+    ops.saw(&RadioEvent::LinkDown { link: strap(), reason: wrist_ble::Reason::REMOTE_USER_TERMINATED_CONN });
     assert_eq!(outcome(ended(&mut ops)), Err(FailureKind::NotConnected));
 }
 

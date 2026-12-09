@@ -596,3 +596,14 @@ fn the_cores_tally_counts_the_phones_hang_up() {
     s.event(Instant(300), &disconnected(0x0801));
     assert_eq!(s.core_tally().hang_ups.rows[0], Some((0x13, 1)));
 }
+
+#[test]
+fn a_sensors_hang_up_leaves_the_phones_link() {
+    let mut s = up();
+    s.event(Instant(200), PHONE);
+    s.event(Instant(250), SENSOR);
+    s.event(Instant(300), &disconnected(0x0802));
+    s.event(Instant(400), CUT);
+    let n = s.observer.snapshots.last().expect("no snapshot");
+    assert_eq!(n.links[0].map(|l| l.link.raw()), Some(0x0801));
+}

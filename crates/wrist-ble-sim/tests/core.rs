@@ -2,12 +2,12 @@
 
 use wrist_ble::{
     AddrKind, BdAddr, BluetoothUuid, ConnHandle, Duration, Instant, LeConnRole, LinkParams, Millis, Op, OpId, PairingEvent, PairingStep,
-    PeerAddr, RadioEvent, Status,
+    PeerAddr, RadioEvent, Reason,
 };
 use wrist_ble::policy::engine::{Core, Input, Outputs};
 use wrist_ble::policy::goals::{Goals, Power, Want};
 use wrist_ble::policy::peripheral::{Stage, StopReason, GIVE_UP};
-use wrist_ble::policy::phone::{ASK_TO_PAIR_AFTER, NUMERIC_DEADLINE};
+use wrist_ble::policy::phone::{Phone, ASK_TO_PAIR_AFTER, NUMERIC_DEADLINE};
 use wrist_ble::policy::profile::{Cadence, Contact, Kind, Profile, Reading, SecurityNeed, Silence};
 use wrist_ble::policy::status::{status, PeerState, PhoneStatus};
 use wrist_bluenrg2::INFO;
@@ -163,7 +163,7 @@ fn tap_to_retry_works_while_the_link_drops() {
     assert!(matches!(machine(&h).stage, Stage::Dropping { link: l, .. } if l == link), "{:?}", machine(&h));
     assert_eq!(h.ops.last(), Some(&Op::Disconnect(link, wrist_ble::DisconnectReason::RemoteUserTerminatedConn)));
     h.at(give_up + 100, Input::Retry(0));
-    h.at(give_up + 200, Input::Radio(RadioEvent::LinkDown { link, reason: Status::CONN_TERMINATED_BY_LOCAL_HOST }));
+    h.at(give_up + 200, Input::Radio(RadioEvent::LinkDown { link, reason: Reason::CONN_TERMINATED_BY_LOCAL_HOST }));
     let m = machine(&h);
     assert!(matches!(m.stage, Stage::Seeking { .. }), "{m:?}");
     assert_eq!(m.chosen_at, Instant(give_up + 200));
@@ -379,7 +379,7 @@ fn a_phone_link_without_its_timing_is_up_and_asked_for_its_parameters() {
     let link = ConnHandle::new(0x801);
     h.at(1_000, Input::Radio(RadioEvent::LinkUp { link, role: LeConnRole::Peripheral, peer: phone_addr(), params: None }));
     assert_eq!(h.core.state.phone.link(), Some(link));
-    h.at(1_500, Input::Radio(RadioEvent::Encryption { link, on: true }));
+    h.at(1_500, Input::Radio(RadioEvent::Encryption { link, on: Ok(true) }));
     assert!(matches!(h.ops.last(), Some(Op::UpdateParams(l, _)) if *l == link), "{:?}", h.ops);
 }
 
@@ -388,7 +388,7 @@ fn a_phone_link_found_by_resync_is_asked_for_its_parameters() {
     let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
     let old = ConnHandle::new(0x801);
     phone_up(&mut h, 0, old);
-    h.at(1_500, Input::Radio(RadioEvent::Encryption { link: old, on: true }));
+    h.at(1_500, Input::Radio(RadioEvent::Encryption { link: old, on: Ok(true) }));
     assert!(matches!(h.ops.last(), Some(Op::UpdateParams(l, _)) if *l == old), "{:?}", h.ops);
     let fits = LinkParams { interval: Duration::from_u16(120), latency: 4, timeout: Duration::from_u16(600) };
     h.at(1_600, Input::Radio(RadioEvent::Params { link: old, result: Ok(fits) }));
@@ -396,12 +396,27 @@ fn a_phone_link_found_by_resync_is_asked_for_its_parameters() {
     h.at(10_000, Input::Radio(RadioEvent::EventsLost));
     h.at(10_000, Input::Snapshot(Ok(snapshot_with(new, Some(false)))));
     // A link the resync found is asked once it is encrypted, as any other.
-    h.at(10_500, Input::Radio(RadioEvent::Encryption { link: new, on: true }));
+    h.at(10_500, Input::Radio(RadioEvent::Encryption { link: new, on: Ok(true) }));
     while h.now < Instant(12_000) {
         let next = h.next().unwrap();
         h.at(next.0, Input::Tick);
     }
     assert!(h.ops.iter().any(|op| matches!(op, Op::UpdateParams(l, _) if *l == new)), "{:?}", h.ops);
+}
+
+/// A link begun and another ended both behind lost events: the resync gives the new link and its
+/// peer, where the old link's peer would otherwise stay.
+#[test]
+fn a_resync_finds_the_phone_link_and_its_peer() {
+    let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
+    let old = ConnHandle::new(0x801);
+    let other = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
+    h.at(1_000, Input::Radio(RadioEvent::LinkUp { link: old, role: LeConnRole::Peripheral, peer: other, params: Some(PHONE) }));
+    let new = ConnHandle::new(0x802);
+    h.at(10_000, Input::Radio(RadioEvent::EventsLost));
+    h.at(10_000, Input::Snapshot(Ok(snapshot_with(new, Some(false)))));
+    let Phone::Up(l) = h.core.state.phone else { panic!("{:?}", h.core.state.phone) };
+    assert_eq!((l.link, l.peer), (new, phone_addr()));
 }
 
 /// An ask on a link the watch is central of ends with that link's update, where the phone's
@@ -413,7 +428,7 @@ fn a_central_links_ask_ends_with_its_update() {
     let link = ConnHandle::new(0x801);
     let other = ConnHandle::new(0x802);
     phone_up(&mut h, 1_000, link);
-    h.at(1_500, Input::Radio(RadioEvent::Encryption { link, on: true }));
+    h.at(1_500, Input::Radio(RadioEvent::Encryption { link, on: Ok(true) }));
     let asked = |h: &Harness| h.core.pending().is_some_and(|p| matches!(p.op, Op::UpdateParams(l, _) if l == link));
     assert!(asked(&h), "{:?}", h.ops);
     h.at(2_000, Input::Radio(RadioEvent::EventsLost));
@@ -436,7 +451,7 @@ fn resynced(found: ConnHandle, encrypted: Option<bool>) -> (Harness, usize) {
     let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
     let old = ConnHandle::new(0x801);
     phone_up(&mut h, 1_000, old);
-    h.at(1_500, Input::Radio(RadioEvent::Encryption { link: old, on: true }));
+    h.at(1_500, Input::Radio(RadioEvent::Encryption { link: old, on: Ok(true) }));
     let fits = LinkParams { interval: Duration::from_u16(120), latency: 4, timeout: Duration::from_u16(600) };
     h.at(1_600, Input::Radio(RadioEvent::ParamsAnswered { link: old, accepted: true }));
     h.at(1_600, Input::Radio(RadioEvent::Params { link: old, result: Ok(fits) }));
@@ -478,7 +493,7 @@ fn a_link_whose_security_a_resync_cannot_tell_is_left_alone_until_an_event_tells
         run_to(&mut h, 70_000);
         assert!(!asked(&h.ops[before..]), "{found:?}: {:?}", &h.ops[before..]);
         assert!(!asked_to_pair(&h.ops[before..]), "{found:?}: {:?}", &h.ops[before..]);
-        h.at(70_000, Input::Radio(RadioEvent::Encryption { link: found, on: true }));
+        h.at(70_000, Input::Radio(RadioEvent::Encryption { link: found, on: Ok(true) }));
         assert!(asked(&h.ops[before..]), "{found:?}: {:?}", &h.ops[before..]);
     }
 }
@@ -648,7 +663,7 @@ fn a_centrals_acceptance_ends_the_request_though_nothing_changes() {
     let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
     let link = ConnHandle::new(0x801);
     phone_up(&mut h, 0, link);
-    h.at(1_500, Input::Radio(RadioEvent::Encryption { link, on: true }));
+    h.at(1_500, Input::Radio(RadioEvent::Encryption { link, on: Ok(true) }));
     assert!(matches!(h.ops.last(), Some(Op::UpdateParams(..))), "{:?}", h.ops);
     let asked = h.next_id - 1;
     h.at(1_800, done(asked));
@@ -670,7 +685,7 @@ fn a_snapshot_taken_after_the_events_it_holds_agrees_with_them() {
     let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
     phone_up(&mut h, 1_000, link);
     assert!(h.at(10_000, Input::Radio(RadioEvent::EventsLost)).snapshot);
-    h.at(10_001, Input::Radio(RadioEvent::LinkDown { link, reason: Status::new(0x13) }));
+    h.at(10_001, Input::Radio(RadioEvent::LinkDown { link, reason: Reason(0x13) }));
     let before = h.ops.len();
     h.at(10_002, Input::Snapshot(Ok(none)));
     assert_eq!(h.core.state.phone.link(), None);
@@ -765,7 +780,7 @@ fn a_peripheral_wanted_with_another_profile_starts_afresh() {
     let link = strap_linked(&mut h, 1_000);
     h.at(2_000, Input::Goals(wanting(strap(), &CSC)));
     assert_eq!(h.ops.last(), Some(&Op::Disconnect(link, wrist_ble::DisconnectReason::RemoteUserTerminatedConn)));
-    h.at(2_100, Input::Radio(RadioEvent::LinkDown { link, reason: Status::CONN_TERMINATED_BY_LOCAL_HOST }));
+    h.at(2_100, Input::Radio(RadioEvent::LinkDown { link, reason: Reason::CONN_TERMINATED_BY_LOCAL_HOST }));
     let p = h.core.state.peers[0].unwrap();
     assert_eq!(p.want.profile.kind, Kind::Csc);
     assert_eq!((p.machine.stage, p.machine.chosen_at), (Stage::Seeking { since: Instant(2_100), quick: 0 }, Instant(2_100)));
@@ -785,7 +800,7 @@ fn a_peripheral_replaced_by_another_is_looked_for() {
     let link = strap_linked(&mut h, 1_000);
     h.at(2_000, Input::Goals(wanting(other, &HR)));
     assert_eq!(h.ops.last(), Some(&Op::Disconnect(link, wrist_ble::DisconnectReason::RemoteUserTerminatedConn)));
-    h.at(2_100, Input::Radio(RadioEvent::LinkDown { link, reason: Status::CONN_TERMINATED_BY_LOCAL_HOST }));
+    h.at(2_100, Input::Radio(RadioEvent::LinkDown { link, reason: Reason::CONN_TERMINATED_BY_LOCAL_HOST }));
     let p = h.core.state.peers[0].unwrap();
     assert_eq!((p.want.peer, p.machine.stage), (other, Stage::Seeking { since: Instant(2_100), quick: 0 }));
     assert!(matches!(status(&h.core.state, h.now).peers[0].unwrap().state, PeerState::Finding { .. }));
@@ -799,7 +814,7 @@ fn a_peripheral_let_go_is_disconnected_before_it_goes() {
     h.at(2_000, Input::Goals(Goals { radio_on: true, ..Goals::OFF }));
     assert_eq!(h.ops.last(), Some(&Op::Disconnect(link, wrist_ble::DisconnectReason::RemoteUserTerminatedConn)));
     assert!(matches!(h.core.state.peers[0].unwrap().machine.stage, Stage::Dropping { .. }));
-    h.at(2_100, Input::Radio(RadioEvent::LinkDown { link, reason: Status::CONN_TERMINATED_BY_LOCAL_HOST }));
+    h.at(2_100, Input::Radio(RadioEvent::LinkDown { link, reason: Reason::CONN_TERMINATED_BY_LOCAL_HOST }));
     assert!(h.core.state.peers[0].is_none());
 }
 

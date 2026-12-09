@@ -9,7 +9,7 @@ use crate::policy::phone::{Phone, Security};
 use crate::policy::status::{status, PhoneStatus, Unreachable};
 use crate::policy::State;
 use crate::{
-    ConnHandle, Failure, FailureKind, Instant, LeConnRole, Millis, Op, PairingEvent, PairingStep, PeerAddr, RadioEvent, ResetCause, SchedKind,
+    ConnHandle, Failure, FailureKind, Instant, Millis, Op, PairingEvent, PairingStep, PeerAddr, RadioEvent, ResetCause, SchedKind,
 };
 
 /// A phone link that ends this soon after encrypting is counted as ending early.
@@ -130,13 +130,15 @@ pub struct Tally {
     pub hang_ups: Counts<u8, 6>,
     /// Pairings and bonded reconnects alike: the chip reports both as complete.
     pub pairings_ok: u32,
-    pub pairing_failures: Counts<PairingStep, 3>,
-    /// The step of the last pairing that failed, and its peer when its link's start was seen.
+    pub pairing_failures: Counts<PairingStep, 6>,
+    /// The step of the last pairing that failed, and its link's peer.
     pub last_pairing_failure: Option<(Option<PeerAddr>, PairingStep)>,
     /// Phone links a resync found gone, whose end the core was never told.
     pub vanished: u32,
+    /// The phone link's failures to encrypt, by the chip's reason.
+    pub encryption_failures: Counts<u8, 4>,
     /// Ends of the phone link within [`EARLY_END`] of its encrypting, by reason.
-    pub early_ends: Counts<u8, 4>,
+    pub early_ends: Counts<u8, 8>,
     pub restarts: Counts<Restart, 4>,
     /// Alarms raised, by the invariant broken.
     pub alarms: Counts<Invariant, 3>,
@@ -156,7 +158,6 @@ pub struct Tally {
     /// stopped.
     hidden: bool,
     phone: Option<ConnHandle>,
-    phone_peer: Option<PeerAddr>,
     secure_since: Option<Instant>,
 }
 
@@ -167,6 +168,7 @@ impl Tally {
         pairings_ok: 0,
         pairing_failures: Counts::NEW,
         last_pairing_failure: None,
+        encryption_failures: Counts::NEW,
         early_ends: Counts::NEW,
         vanished: 0,
         restarts: Counts::NEW,
@@ -180,7 +182,6 @@ impl Tally {
         drift: Spell { from: None, worst: Millis(0) },
         hidden: false,
         phone: None,
-        phone_peer: None,
         secure_since: None,
     };
 
@@ -211,7 +212,7 @@ impl Tally {
     /// operation it asked for.
     pub fn step(&mut self, now: Instant, input: &Input, state: &State, asked: Option<Op>) {
         if let Input::Radio(e) = *input {
-            self.event(now, e);
+            self.event(now, e, state);
         }
         let link = state.phone.link();
         if link != self.phone && matches!(input, Input::Radio(_)) {
@@ -227,12 +228,6 @@ impl Tally {
         if link != self.phone {
             self.phone = link;
             self.secure_since = None;
-            self.phone_peer = None;
-        }
-        if let Input::Radio(RadioEvent::LinkUp { link: up, role: LeConnRole::Peripheral, peer, .. }) = *input {
-            if Some(up) == link {
-                self.phone_peer = Some(peer);
-            }
         }
         let secure = matches!(state.phone, Phone::Up(l) if l.security == Security::Secure);
         self.secure_since = if secure { self.secure_since.or(Some(now)) } else { None };
@@ -247,10 +242,10 @@ impl Tally {
     }
 
     /// The core's phone link as it stood before this step's event.
-    fn event(&mut self, now: Instant, e: RadioEvent) {
+    fn event(&mut self, now: Instant, e: RadioEvent, state: &State) {
         match e {
             RadioEvent::LinkDown { link, reason } if self.phone == Some(link) => {
-                let reason = reason.into_inner();
+                let reason = reason.0;
                 self.hang_ups.add(reason);
                 if self.secure_since.is_some_and(|at| now.since(at) <= EARLY_END) {
                     self.early_ends.add(reason);
@@ -258,12 +253,17 @@ impl Tally {
             }
             RadioEvent::Pairing(PairingEvent { link, step }) if self.phone == Some(link) => match step {
                 PairingStep::Complete => self.pairings_ok += 1,
-                PairingStep::Failed | PairingStep::LocalKeyMissing | PairingStep::PeerKeyMissing => {
+                PairingStep::Failed(_) | PairingStep::TimedOut | PairingStep::LocalKeyMissing | PairingStep::PeerKeyMissing => {
                     self.pairing_failures.add(step);
-                    self.last_pairing_failure = Some((self.phone_peer, step));
+                    let peer = match state.phone {
+                        Phone::Up(l) => Some(l.peer),
+                        Phone::Off | Phone::Discoverable => None,
+                    };
+                    self.last_pairing_failure = Some((peer, step));
                 }
                 PairingStep::Numeric(_) | PairingStep::PasskeyWanted => {}
             },
+            RadioEvent::Encryption { link, on: Err(reason) } if self.phone == Some(link) => self.encryption_failures.add(reason.0),
             _ => {}
         }
     }
@@ -305,15 +305,18 @@ impl Tally {
             write!(w, "; phone links found gone by a resync {}", self.vanished)?;
         }
         write!(w, "; pairings and bonded reconnects ok {}, pairings failed", self.pairings_ok)?;
-        self.pairing_failures.write(w, |w, s| w.write_str(step_name(s)))?;
+        self.pairing_failures.write(w, write_step)?;
         if let Some((peer, step)) = self.last_pairing_failure {
-            write!(w, " (last {}", step_name(step))?;
+            w.write_str(" (last ")?;
+            write_step(w, step)?;
             if let Some(peer) = peer {
                 w.write_str(" from ")?;
                 write_peer(w, peer)?;
             }
             w.write_char(')')?;
         }
+        w.write_str("; encryption failed")?;
+        self.encryption_failures.write(w, |w, r| write!(w, "{r:02X}"))?;
         write!(w, "; hung up within {} s of encrypting", EARLY_END.0 / 1_000)?;
         self.early_ends.write(w, |w, r| write!(w, "{r:02X}"))?;
         w.write_str("; chip restarts")?;
@@ -359,11 +362,13 @@ fn write_kind<W: Write>(w: &mut W, k: FailureKind) -> fmt::Result {
     })
 }
 
-fn step_name(s: PairingStep) -> &'static str {
+fn write_step<W: Write>(w: &mut W, s: PairingStep) -> fmt::Result {
     match s {
-        PairingStep::LocalKeyMissing => "local-key-missing",
-        PairingStep::PeerKeyMissing => "peer-key-missing",
-        _ => "failed",
+        PairingStep::LocalKeyMissing => w.write_str("local-key-missing"),
+        PairingStep::PeerKeyMissing => w.write_str("peer-key-missing"),
+        PairingStep::TimedOut => w.write_str("timeout"),
+        PairingStep::Failed(Some(r)) => write!(w, "failed/{:02X}", r.0),
+        _ => w.write_str("failed"),
     }
 }
 

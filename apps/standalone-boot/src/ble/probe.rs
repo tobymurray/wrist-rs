@@ -13,6 +13,7 @@ use bluenrg2::opcode::{
     ACI_GATT_INIT, ACI_HAL_WRITE_CONFIG_DATA, ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_REQ, ACI_UPDATER_START, HCI_SET_EVENT_MASK,
 };
 use bluenrg2::{enc_key_size, evt_mask, permission, props, service_type, uuid_type, value_length, Event};
+use wrist_ble::{ConnHandle, LeConnRole};
 use wrist_bluenrg2::driver::{Got, Reply, RESET_MS};
 use wrist_bluenrg2::probe::{Beside, Cell, Line, Matrix, Order, Probe, Taken, Update, MATRIX_TIMEOUT_MS};
 use wrist_bluenrg2::snapshot::{Snap, Snapping};
@@ -21,9 +22,9 @@ use wrist_bluenrg2::transport;
 use embassy_futures::select::{select, Either};
 use embassy_time::{Instant, Timer};
 
-use wrist_bluenrg2::wake::ble::timing;
+use wrist_bluenrg2::shadow::menu::MENU;
 
-use super::{power, trace_command, Link, CONN_HANDLE, DEVICE_NAME, INTERVAL, LATENCY, STATE, STATE_ADVERTISING, STATE_CONNECTED};
+use super::{trace_command, Link, DEVICE_NAME, STATE, STATE_CONNECTED};
 use crate::uart::Uart;
 
 /// `ble probe adv`'s steps: the interval (0.625 ms units) each `ACI_GAP_SET_DISCOVERABLE` asks
@@ -236,28 +237,20 @@ impl Link<'_> {
         }
         self.read(Probe::Firmware).await;
         self.read(Probe::Updater).await;
-        let advertising = Beside::Advertising { interval: self.advertising_interval() };
-        match STATE.load(Ordering::Relaxed) {
-            STATE_CONNECTED => {
-                let link = Beside::Link { interval: INTERVAL.load(Ordering::Relaxed), latency: LATENCY.load(Ordering::Relaxed) };
-                self.read_anchor(link).await;
-            }
-            STATE_ADVERTISING => {
-                if self.stop_advertising().await {
-                    self.read_anchor(Beside::Idle).await;
-                    if self.restore_advertising().await {
-                        self.read_anchor(advertising).await;
-                    }
-                }
-            }
-            _ => {
-                self.read_anchor(Beside::Idle).await;
-                if self.restore_advertising().await {
-                    self.read_anchor(advertising).await;
-                    self.stop_advertising().await;
-                }
+        if connected() {
+            let p = self.shadow.phone_params();
+            return self.read_anchor(Beside::Link { interval: p.map_or(0, |p| p.interval.as_u16()), latency: p.map_or(0, |p| p.latency) }).await;
+        }
+        self.testing(true);
+        if self.shadow.state().radio.advertising.is_none() || self.stop_advertising().await {
+            self.read_anchor(Beside::Idle).await;
+            let interval = self.advertising_interval();
+            if self.advertise(interval).await {
+                self.read_anchor(Beside::Advertising { interval }).await;
+                self.stop_advertising().await;
             }
         }
+        self.testing(false);
     }
 
     /// The chip reset through its pin with no start waiting for it, as a brownout would leave it;
@@ -323,13 +316,18 @@ fn write(uart: Uart, line: impl fmt::Display) {
 }
 
 impl Link<'_> {
-    /// Whether the chip takes `ACI_GAP_SET_DISCOVERABLE` while already advertising, one line per step.
+    /// Whether the chip takes `ACI_GAP_SET_DISCOVERABLE` while already advertising, one line per
+    /// step; stopped by a link.
     pub(super) async fn probe_advertising(&mut self) {
-        if STATE.load(Ordering::Relaxed) == STATE_CONNECTED || self.shadow.goals().scan.is_some() {
+        if connected() || self.shadow.goals().scan.is_some() {
             return self.uart.write_line("[ble] probe adv: connected or scanning; try while advertising");
         }
+        self.testing(true);
         for (step, (interval, stop_first)) in ADVERTISING_STEPS.into_iter().enumerate() {
             let stopped = if stop_first { self.command(ACI_GAP_SET_NON_DISCOVERABLE, &[]).await.ok().map(|r| r.status) } else { None };
+            if connected() {
+                break;
+            }
             let status = self.discoverable(interval).await;
             let reply = self.command(ACI_HAL_GET_ANCHOR_PERIOD, &[]).await.ok();
             let mut t = Text(self.uart);
@@ -352,21 +350,26 @@ impl Link<'_> {
                 let _ = write!(t, " anchor={anchor} free={free}");
             }
             self.uart.write_line("");
-            Timer::after_millis(STEP_MS).await;
+            self.events_for(STEP_MS, |_| connected()).await;
         }
-        let _ = self.command(ACI_GAP_SET_NON_DISCOVERABLE, &[]).await;
-        self.restore_advertising().await;
+        if connected() {
+            self.uart.write_line("[ble] probe adv: a central connected; stopped");
+        } else {
+            let _ = self.command(ACI_GAP_SET_NON_DISCOVERABLE, &[]).await;
+        }
+        self.testing(false);
         self.uart.write_line("[ble] probe adv: done");
     }
 
-    /// The interval the core's record advertises at, else the power source's.
+    /// The interval the core's record advertises at, else its plan's, else the menu's first.
     fn advertising_interval(&self) -> u16 {
-        self.shadow.state().radio.advertising.map_or(timing(power(), false).advertise, |a| a.interval_min.as_u16())
+        let core = self.shadow.state().radio.advertising.or(self.shadow.target().activities.advertising);
+        core.map_or(MENU.advertising[0].params.interval_min, |a| a.interval_min).as_u16()
     }
 
-    /// Advertising again after a probe stopped it, at [`Self::advertising_interval`]; whether it is.
-    async fn restore_advertising(&mut self) -> bool {
-        match self.discoverable(self.advertising_interval()).await {
+    /// Advertising at `interval`; whether the chip took it.
+    async fn advertise(&mut self, interval: u16) -> bool {
+        match self.discoverable(interval).await {
             Ok(0) => true,
             Ok(status) => {
                 self.uart.write_str("[ble] probe: advertising refused, status ");
@@ -385,8 +388,10 @@ impl Link<'_> {
     /// Two `ACI_GAP_SET_NON_DISCOVERABLE` with nothing between, each status on the line.
     pub(super) async fn probe_stop(&mut self) {
         let state = STATE.load(Ordering::Relaxed);
+        self.testing(true);
         let first = self.command(ACI_GAP_SET_NON_DISCOVERABLE, &[]).await.map(|r| r.status);
         let second = self.command(ACI_GAP_SET_NON_DISCOVERABLE, &[]).await.map(|r| r.status);
+        self.testing(false);
         let mut t = Text(self.uart);
         let _ = write!(t, "[ble] probe stop state={state}");
         for status in [first, second] {
@@ -410,10 +415,10 @@ impl Link<'_> {
 
     /// `ACI_GAP_TERMINATE` with `reason`, and the chip's status.
     pub(super) async fn probe_drop(&mut self, reason: u8) {
-        if STATE.load(Ordering::Relaxed) != STATE_CONNECTED {
+        let Some(link) = self.shadow.state().phone.link() else {
             return self.uart.write_line("[ble] probe drop: not connected");
-        }
-        let h = CONN_HANDLE.load(Ordering::Relaxed).to_le_bytes();
+        };
+        let h = link.raw().to_le_bytes();
         super::trace::packet(super::trace::Dir::Disconnect, &[]);
         self.shadow.operator_disconnect(super::now_ms());
         let status = self.command(ACI_GAP_TERMINATE, &[h[0], h[1], reason]).await.map(|r| r.status);
@@ -444,18 +449,20 @@ impl Link<'_> {
         if self.shadow.issuing() || self.chip.due().is_some() {
             return self.uart.write_line("[ble] probe matrix: the core has an operation in flight; try again");
         }
-        let newest = CONN_HANDLE.load(Ordering::Relaxed);
-        let Some(link) = self.shadow.state().phone.link().map(|l| l.raw()).filter(|&l| l == newest) else {
+        let newest = |l: &ConnHandle| self.chip.translator().role(*l) == Some(LeConnRole::Peripheral);
+        let Some(link) = self.shadow.state().phone.link().filter(newest) else {
             return self.uart.write_line("[ble] probe matrix: the core's link is not the newest; one central only");
         };
-        self.matrix_handle = link;
+        self.matrix_handle = link.raw();
+        self.testing(true);
         let _ = self.command(ACI_GAP_SET_NON_DISCOVERABLE, &[]).await;
         // An update the core's last ask began lands before the first cell's.
-        self.events_for(UPDATE_WITHIN_MS, |_| false).await;
+        self.events_for(UPDATE_WITHIN_MS, |_| !connected()).await;
         let mut index = from;
         while let Some(cell) = Cell::nth(index) {
             if self.transfer.is_some() {
-                return self.uart.write_line("[ble] probe matrix: an update began; stopped");
+                self.uart.write_line("[ble] probe matrix: an update began; stopped");
+                break;
             }
             if !self.matrix_cell(cell).await {
                 let mut t = Text(self.uart);
@@ -468,8 +475,7 @@ impl Link<'_> {
         if index == CELLS {
             self.uart.write_line("[ble] probe matrix: done");
         }
-        // The core's record holds none of the probe's commands: it takes a snapshot and plans again.
-        self.lost_read();
+        self.testing(false);
     }
 
     /// One cell; whether the link was still up at its end.
@@ -486,9 +492,9 @@ impl Link<'_> {
                 (self.matrix_update(cell).await, advertising, first)
             }
         };
-        self.events_for(HOLD_MS, |_| false).await;
+        self.events_for(HOLD_MS, |_| !connected()).await;
         let second = self.anchor_reply().await;
-        let link_up = connected() && CONN_HANDLE.load(Ordering::Relaxed) == self.matrix_handle;
+        let link_up = self.shadow.state().phone.link().is_some_and(|l| l.raw() == self.matrix_handle);
         write(self.uart, Matrix { cell, update, advertising, anchors: [params(first.as_ref()), params(second.as_ref())], link_up });
         if advertising == Some(0) {
             let _ = self.command(ACI_GAP_SET_NON_DISCOVERABLE, &[]).await;
@@ -505,7 +511,7 @@ impl Link<'_> {
         let status = self.command(ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_REQ, &[h[0], h[1], i[0], i[1], i[0], i[1], 0, 0, to[0], to[1]]).await;
         self.update_seen.status = status.ok().map(|r| r.status);
         if self.update_seen.status == Some(0) {
-            self.events_for(UPDATE_WITHIN_MS, |l| l.update_seen.done.is_some() || l.update_seen.accepted == Some(false)).await;
+            self.events_for(UPDATE_WITHIN_MS, |l| !connected() || l.update_seen.done.is_some() || l.update_seen.accepted == Some(false)).await;
         }
         self.update_seen
     }
@@ -514,10 +520,10 @@ impl Link<'_> {
         self.command(ACI_HAL_GET_ANCHOR_PERIOD, &[]).await.ok()
     }
 
-    /// The chip's events handled for up to `ms`, until `done` or the link goes.
+    /// The chip's events handled for up to `ms`, until `done`.
     async fn events_for(&mut self, ms: u64, done: fn(&Self) -> bool) {
         let end = Instant::now() + embassy_time::Duration::from_millis(ms);
-        while connected() && !done(self) {
+        while !done(self) {
             match select(self.chip.wait_pending(), Timer::at(end)).await {
                 Either::First(()) => self.drain().await,
                 Either::Second(()) => break,

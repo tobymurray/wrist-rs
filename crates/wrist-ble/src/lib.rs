@@ -12,7 +12,7 @@ pub mod profiles;
 mod schedule;
 mod time;
 
-pub use event::{AdvReport, Anchor, ChipInfo, Fault, LinkStatus, PairingEvent, PairingStep, RadioEvent, ResetCause, Snapshot};
+pub use event::{AdvReport, Anchor, ChipInfo, Fault, LinkStatus, PairingEvent, PairingStep, RadioEvent, Reason, ResetCause, Snapshot};
 pub use gatt::{AttRef, CharDecl, CharRef, Permission, Props, ServerAttr, ServerTable, ServiceDecl, ServiceRef};
 pub use op::{BondOp, Cccd, DiscoverWhat, Failure, FailureKind, Op, OpKind, Outcome, Refusal};
 pub use schedule::{
@@ -21,7 +21,7 @@ pub use schedule::{
 pub use time::{Instant, Micros, Millis};
 
 pub use bt_hci;
-pub use bt_hci::param::{AddrKind, BdAddr, ConnHandle, CoreSpecificationVersion, DisconnectReason, Duration, LeConnRole, Status};
+pub use bt_hci::param::{AddrKind, BdAddr, ConnHandle, CoreSpecificationVersion, DisconnectReason, Duration, LeConnRole};
 pub use bt_hci::uuid::BluetoothUuid;
 
 use core::fmt;

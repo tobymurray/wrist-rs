@@ -1,7 +1,7 @@
 //! Every interleaving, within bounds, of what the radio and the user can do to each machine.
 
 use stateright::{Checker, Model, Property};
-use wrist_ble::{AddrKind, BdAddr, BluetoothUuid, ConnHandle, FailureKind, Instant, Millis, PairingStep, PeerAddr, ResetCause, Status};
+use wrist_ble::{AddrKind, BdAddr, BluetoothUuid, ConnHandle, FailureKind, Instant, Millis, PairingStep, PeerAddr, ResetCause, Reason};
 use wrist_ble::policy::chip::{self, Chip, ChipMachine, RESETS_PER_HOUR, RETRY_PROVEN};
 use wrist_ble::policy::goals::Power;
 use wrist_ble::policy::peripheral::{self, Ctx, Event as E, Peripheral, Stage, GIVE_UP};
@@ -40,6 +40,10 @@ static HR: Profile = Profile {
 
 fn link() -> ConnHandle {
     ConnHandle::new(1)
+}
+
+fn peer() -> PeerAddr {
+    PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) }
 }
 
 /// Equal and hashed as its machine with the counts that only the display reads left out, so
@@ -87,8 +91,7 @@ struct Peripherals {
 
 impl Peripherals {
     fn ctx(&self) -> Ctx<'static> {
-        let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
-        Ctx { profile: &HR, peer, power: Power::Battery, workout: self.workout, radio: true }
+        Ctx { profile: &HR, peer: peer(), power: Power::Battery, workout: self.workout, radio: true }
     }
 
     /// A workout's slow search looks once a minute, so its model moves a minute at a time.
@@ -123,7 +126,7 @@ impl Model for Peripherals {
         }
         // A disconnection the core asks for ends, by its deadline, in the link going down.
         if let Stage::Dropping { link, .. } = s.machine.stage {
-            out.push(PeerAct::Radio(peripheral::Event::LinkDown(link, Status::CONN_TERMINATED_BY_LOCAL_HOST)));
+            out.push(PeerAct::Radio(peripheral::Event::LinkDown(link, Reason::CONN_TERMINATED_BY_LOCAL_HOST)));
             return;
         }
         out.push(PeerAct::Wait);
@@ -148,10 +151,10 @@ impl Model for Peripherals {
                 radio(E::Discovered(false));
                 radio(E::Subscribed(true));
                 radio(E::ProcedureFailed);
-                radio(E::LinkDown(link(), Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT));
-                radio(E::LinkDown(link(), Status::CONN_TIMEOUT));
+                radio(E::LinkDown(link(), Reason::CONN_FAILED_SYNCHRONIZATION_TIMEOUT));
+                radio(E::LinkDown(link(), Reason::CONN_TIMEOUT));
             }
-            Stage::Live { .. } => radio(E::LinkDown(link(), Status::CONN_TIMEOUT)),
+            Stage::Live { .. } => radio(E::LinkDown(link(), Reason::CONN_TIMEOUT)),
             _ => {}
         }
         if !s.busy {
@@ -258,7 +261,7 @@ impl Model for Phones {
                 phone::Event::LinkDown(link()),
                 phone::Event::Encryption(link(), true),
                 phone::Event::Pairing(link(), PairingStep::Numeric(1)),
-                phone::Event::Pairing(link(), PairingStep::Failed),
+                phone::Event::Pairing(link(), PairingStep::Failed(None)),
                 phone::Event::Pairing(link(), PairingStep::PasskeyWanted),
                 phone::Event::BondLost(link()),
                 phone::Event::ParamsChanged(link()),
@@ -270,7 +273,7 @@ impl Model for Phones {
                 out.push(PhoneAct::Event(e));
             }
         } else {
-            out.push(PhoneAct::Event(phone::Event::LinkUp(link())));
+            out.push(PhoneAct::Event(phone::Event::LinkUp(link(), peer())));
         }
     }
 
@@ -291,7 +294,7 @@ impl Model for Phones {
         let (p, actions) = s.phone.step(now, e);
         n.phone = p;
         match e {
-            phone::Event::LinkUp(_) => (n.up, n.encrypted, n.told, n.showing) = (true, Some(false), 0, None),
+            phone::Event::LinkUp(..) => (n.up, n.encrypted, n.told, n.showing) = (true, Some(false), 0, None),
             phone::Event::LinkDown(_) => (n.up, n.encrypted, n.showing) = (false, Some(false), None),
             phone::Event::Encryption(_, on) => {
                 n.encrypted = Some(on);
@@ -307,7 +310,7 @@ impl Model for Phones {
             }
             phone::Event::Resynced(_, None) if n.showing.is_none() => n.encrypted = None,
             phone::Event::Pairing(_, PairingStep::Numeric(_)) => n.showing = Some(now),
-            phone::Event::Pairing(_, PairingStep::Failed) => n.showing = None,
+            phone::Event::Pairing(_, PairingStep::Failed(None)) => n.showing = None,
             _ => {}
         }
         for a in actions.iter() {

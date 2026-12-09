@@ -6,7 +6,7 @@ use core::mem::discriminant;
 
 use common::*;
 use proptest::prelude::*;
-use wrist_ble::{FailureKind, Instant, Millis, PairingStep, Status};
+use wrist_ble::{FailureKind, Instant, Millis, PairingStep, Reason};
 use wrist_ble::policy::peripheral::{fresh_for, Ctx, Event, Peripheral, Stage, StopReason, Then, GIVE_UP};
 use wrist_ble::policy::phone::{self, Phone, Security};
 use wrist_ble::policy::plan::Conflict;
@@ -93,7 +93,7 @@ fn advance(mut p: Peripheral, ctx: &Ctx<'_>, mut now: Instant, to: Instant) -> R
 fn event(step: Step, p: &Peripheral, readings: bool) -> Option<Event> {
     let Step { roll, pick, .. } = step;
     let link = sensor();
-    let reason = [Status::CONN_TIMEOUT, Status::REMOTE_USER_TERMINATED_CONN, Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT][usize::from(pick % 3)];
+    let reason = [Reason::CONN_TIMEOUT, Reason::REMOTE_USER_TERMINATED_CONN, Reason::CONN_FAILED_SYNCHRONIZATION_TIMEOUT][usize::from(pick % 3)];
     Some(match p.stage {
         _ if roll < 2 => Event::Busy(Conflict::Transfer),
         _ if roll < 3 => Event::Unwant,
@@ -110,7 +110,7 @@ fn event(step: Step, p: &Peripheral, readings: bool) -> Option<Event> {
             let contact = if roll < 10 { Contact::Lost } else { Contact::Detected };
             Event::Reading(Reading { value: 60 + u16::from(pick), contact })
         }
-        Stage::Dropping { .. } => Event::LinkDown(link, Status::CONN_TERMINATED_BY_LOCAL_HOST),
+        Stage::Dropping { .. } => Event::LinkDown(link, Reason::CONN_TERMINATED_BY_LOCAL_HOST),
         _ => return None,
     })
 }
@@ -196,11 +196,11 @@ proptest! {
         for (gap, kind, value) in trace {
             now = now + Millis(gap);
             let e = match kind {
-                0 => phone::Event::LinkUp(phone()),
+                0 => phone::Event::LinkUp(phone(), peer()),
                 1 => phone::Event::LinkDown(phone()),
                 2 => phone::Event::Encryption(phone(), value % 4 != 0),
                 3 => phone::Event::Pairing(phone(), PairingStep::Numeric(value % 1_000_000)),
-                4 => phone::Event::Pairing(phone(), PairingStep::Failed),
+                4 => phone::Event::Pairing(phone(), PairingStep::Failed(None)),
                 5 => phone::Event::BondLost(phone()),
                 6 => phone::Event::Answer(value % 2 == 0),
                 // What a resync found after lost events: encrypted, not, or the chip couldn't say.

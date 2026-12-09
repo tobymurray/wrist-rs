@@ -9,7 +9,7 @@ use std::task::{Context, Poll, Waker};
 use bluenrg2::BootReason;
 use common::{driver, driver_at, event, Shared, TestDriver};
 use embassy_futures::block_on;
-use wrist_ble::{ConnHandle, ConnParams, FailureKind, Interval, Op, OpId, OpKind, Outcome, RadioEvent, ResetCause, Slots, Status, Timeout};
+use wrist_ble::{ConnHandle, ConnParams, FailureKind, Interval, Op, OpId, OpKind, Outcome, RadioEvent, ResetCause, Slots, Reason, Timeout};
 use wrist_bluenrg2::driver::{Got, Reply, Unanswered, BOOT_WITHIN_US, DRAIN_READS, RESET_MS, REPLY_WITHIN_US};
 use wrist_bluenrg2::gatt::Handles;
 use wrist_bluenrg2::op_deadline;
@@ -33,7 +33,7 @@ fn down(link: u8) -> Vec<u8> {
 }
 
 fn link_down(link: u8) -> RadioEvent {
-    RadioEvent::LinkDown { link: ConnHandle::new(0x0800 | u16::from(link)), reason: Status::new(0x13) }
+    RadioEvent::LinkDown { link: ConnHandle::new(0x0800 | u16::from(link)), reason: Reason(0x13) }
 }
 
 /// What drains handed out, each with its bytes.

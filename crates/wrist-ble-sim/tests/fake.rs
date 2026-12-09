@@ -2,7 +2,7 @@
 
 use wrist_ble::{
     Activities, AdvParams, Cccd, Change, CharRef, ConnHandle, ConnParams, DiscoverWhat, Duration, FailureKind, Instant, LeConnRole, LinkParams, Millis, Op, Outcome,
-    PairingStep, ParamRange, RadioEvent, Radio, ResetCause, ScanParams, SchedKind, ServerTable, Status,
+    PairingStep, ParamRange, RadioEvent, Radio, ResetCause, ScanParams, SchedKind, ServerTable, Reason,
 };
 use std::path::Path;
 
@@ -40,8 +40,9 @@ fn kinds(events: &[(Instant, RadioEvent)]) -> Vec<&'static str> {
             RadioEvent::DataLength { .. } => "data-length",
             RadioEvent::Pairing(p) if p.step == PairingStep::Complete => "paired",
             RadioEvent::Pairing(_) => "pairing",
-            RadioEvent::Encryption { on: true, .. } => "encrypted",
-            RadioEvent::Encryption { on: false, .. } => "not-encrypted",
+            RadioEvent::Encryption { on: Ok(true), .. } => "encrypted",
+            RadioEvent::Encryption { on: Ok(false), .. } => "not-encrypted",
+            RadioEvent::Encryption { on: Err(_), .. } => "encryption-failed",
             RadioEvent::Mtu(..) => "mtu",
             RadioEvent::ServerSubscribe { .. } => "subscribed",
             RadioEvent::LinkDown { .. } => "disconnected",
@@ -350,7 +351,7 @@ fn a_second_link_to_a_connected_peer_fails_to_establish() {
     let events = run(&mut f, 4_000);
     let (up, link) = link_up(&events);
     let down = events.iter().find(|(_, e)| matches!(e, RadioEvent::LinkDown { link: l, .. } if *l == link)).unwrap();
-    assert_eq!(down.1, RadioEvent::LinkDown { link, reason: Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT });
+    assert_eq!(down.1, RadioEvent::LinkDown { link, reason: Reason::CONN_FAILED_SYNCHRONIZATION_TIMEOUT });
     assert_eq!(down.0.since(up), Millis(6 * 50));
 }
 
@@ -362,7 +363,7 @@ fn some_first_connections_fail_to_establish() {
         let s = Sensor { not_established_permille: 200, ..Sensor::strap(1) };
         f.sensor_on(s);
         f.submit(Op::Connect(s.addr, conn(40))).unwrap();
-        failed += usize::from(run(&mut f, 3_000).iter().any(|(_, e)| matches!(e, RadioEvent::LinkDown { reason: Status::CONN_FAILED_SYNCHRONIZATION_TIMEOUT, .. })));
+        failed += usize::from(run(&mut f, 3_000).iter().any(|(_, e)| matches!(e, RadioEvent::LinkDown { reason: Reason::CONN_FAILED_SYNCHRONIZATION_TIMEOUT, .. })));
     }
     assert!((40..80).contains(&failed), "{failed}");
 }
@@ -389,7 +390,7 @@ fn a_procedure_across_encryption_ends_the_link_with_a_mic_failure() {
     let ask = ConnParams { interval_min: Duration::from_u16(12), interval_max: Duration::from_u16(24), ..conn(12) };
     f.submit(Op::UpdateParams(first.1, ask)).unwrap();
     let events = run(&mut f, 12_000);
-    assert!(events.iter().any(|(_, e)| *e == RadioEvent::LinkDown { link: first.1, reason: Status::CONN_TERMINATED_DUE_TO_MIC_FAILURE }), "{events:?}");
+    assert!(events.iter().any(|(_, e)| *e == RadioEvent::LinkDown { link: first.1, reason: Reason::CONN_TERMINATED_DUE_TO_MIC_FAILURE }), "{events:?}");
     assert!(f.notes.iter().any(|(_, n)| *n == Note::CrossedEncryption(first.1)));
 }
 
@@ -410,7 +411,7 @@ fn a_phone_whose_bond_the_chip_lost_stays_up_unencrypted() {
     f.submit(Op::Advertise(Some(ADV_100))).unwrap();
     f.phone_arrives(Phone { keys: Keys::ChipLost, ..Phone::new(Os::Android, 2) });
     let shown: Vec<_> = kinds(&run(&mut f, 5_000)).into_iter().filter(|k| *k != "done" && *k != "params").collect();
-    assert_eq!(shown, ["connected", "data-length", "not-encrypted"]);
+    assert_eq!(shown, ["connected", "data-length", "encryption-failed"]);
     assert_eq!(f.phone_link().map(|(_, enc)| enc), Some(false));
 }
 
@@ -598,7 +599,7 @@ fn a_central_start_on_a_pending_update_loses_the_phone() {
     f.sensor_on(Sensor::strap(1));
     f.submit(Op::Connect(Sensor::strap(1).addr, conn(40))).unwrap();
     let events = run(&mut f, 12_000);
-    assert!(events.iter().any(|(_, e)| *e == RadioEvent::LinkDown { link, reason: Status::INSTANT_PASSED }));
+    assert!(events.iter().any(|(_, e)| *e == RadioEvent::LinkDown { link, reason: Reason::INSTANT_PASSED }));
 }
 
 /// Discovery and subscription take ATT round trips of one or two connection events each.
@@ -667,7 +668,7 @@ fn a_sensor_that_goes_away_times_its_link_out() {
     f.sensor_off(i);
     let events = run(&mut f, 30_000);
     let down = events.iter().find(|(_, e)| matches!(e, RadioEvent::LinkDown { .. })).unwrap();
-    assert_eq!(down.1, RadioEvent::LinkDown { link, reason: Status::CONN_TIMEOUT });
+    assert_eq!(down.1, RadioEvent::LinkDown { link, reason: Reason::CONN_TIMEOUT });
     assert_eq!(down.0.since(gone), Millis::secs(4));
 }
 
@@ -805,7 +806,7 @@ fn nothing_is_reported_on_a_link_after_it_is_down() {
             let (_, link) = until(&mut f, |e| match e {
                 RadioEvent::LinkUp { link, .. } if keys == Keys::Bonded => Some(*link),
                 RadioEvent::BondLost(link) => Some(*link),
-                RadioEvent::Pairing(p) if p.step == PairingStep::Failed => Some(p.link),
+                RadioEvent::Pairing(p) if p.step == PairingStep::Failed(None) => Some(p.link),
                 _ => None,
             });
             f.phone_leaves(i);
@@ -843,4 +844,62 @@ fn advertising_over_advertising_is_refused_and_the_old_goes_on() {
         assert_eq!(r, Err(wrist_bluenrg2::ops::refused(&Op::Advertise(Some(p)), 0x46)), "as the driver reads the chip's code");
         assert_eq!(f.advertising(), Some(ADV_100));
     }
+}
+
+/// The last parameters the link went on air with, by its start or an update.
+fn last_params(events: &[(Instant, RadioEvent)], link: ConnHandle) -> LinkParams {
+    events
+        .iter()
+        .filter_map(|(_, e)| match *e {
+            RadioEvent::LinkUp { link: l, params, .. } if l == link => params,
+            RadioEvent::Params { link: l, result: Ok(p) } if l == link => Some(p),
+            _ => None,
+        })
+        .next_back()
+        .expect("no parameters")
+}
+
+#[test]
+fn a_phone_out_of_range_times_its_link_out() {
+    let mut f = ready(13);
+    f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+    f.phone_arrives(Phone::new(Os::Linux, 1));
+    let events = run(&mut f, 5_000);
+    let (_, link) = link_up(&events);
+    let timeout = last_params(&events, link).timeout;
+    let gone = f.now();
+    f.phone_vanishes(0);
+    let down = run(&mut f, 60_000).into_iter().find(|(_, e)| matches!(e, RadioEvent::LinkDown { .. })).expect("it timed out");
+    assert_eq!(down.1, RadioEvent::LinkDown { link, reason: Reason::CONN_TIMEOUT });
+    assert_eq!(down.0.since(gone), Millis(u32::from(timeout.as_u16()) * 10));
+}
+
+/// The watch's own hang-up goes out within the link's next two connection events.
+#[test]
+fn a_hang_up_goes_within_two_connection_events() {
+    for seed in 0..8 {
+        let mut f = ready(seed);
+        let s = Sensor::strap(1);
+        f.sensor_on(s);
+        f.submit(Op::Connect(s.addr, conn(40))).unwrap();
+        let (_, link) = link_up(&run(&mut f, 2_000));
+        let asked = f.now();
+        f.submit(Op::Disconnect(link, wrist_ble::DisconnectReason::RemoteUserTerminatedConn)).unwrap();
+        let down = run(&mut f, 10_000).into_iter().find(|(_, e)| matches!(e, RadioEvent::LinkDown { .. })).expect("it went down");
+        assert_eq!(down.1, RadioEvent::LinkDown { link, reason: Reason::CONN_TERMINATED_BY_LOCAL_HOST }, "seed {seed}");
+        assert!([Millis(50), Millis(100)].contains(&down.0.since(asked)), "seed {seed}: {:?}", down.0.since(asked));
+    }
+}
+
+#[test]
+fn a_comparison_refused_fails_the_pairing() {
+    let mut f = ready(6);
+    f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+    f.phone_arrives(Phone { keys: Keys::None, ..Phone::new(Os::Linux, 3) });
+    let (_, link) = link_up(&run(&mut f, 3_000));
+    f.submit(Op::RequestSecurity(link)).unwrap();
+    run(&mut f, 4_000);
+    f.submit(Op::ConfirmNumeric(link, false)).unwrap();
+    let steps: Vec<_> = run(&mut f, 12_000).into_iter().filter_map(|(_, e)| if let RadioEvent::Pairing(p) = e { Some(p.step) } else { None }).collect();
+    assert_eq!(steps, [PairingStep::Failed(None)]);
 }

@@ -9,7 +9,7 @@ use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::policy::invariants::{Invariant, Record, COMMANDS_PER_MINUTE, REACHABLE_ALARM};
 use wrist_ble::{
     AdvParams, ConnHandle, Duration, LeConnRole, LinkParams, LinkStatus, Millis, Op, OpId, OpKind, Outcome, PairingEvent, PairingStep, RadioEvent,
-    Snapshot, Status, MAX_LINKS,
+    Snapshot, Reason, MAX_LINKS,
 };
 use wrist_bluenrg2::shadow::menu::MENU;
 use wrist_bluenrg2::{Scheduler, CAPABILITIES};
@@ -276,8 +276,8 @@ fn reconnect(b: &mut Bench, ms: u64, n: u16) -> Vec<Outputs> {
     let params = LinkParams { interval: Duration::from_u16(24), latency: 0, timeout: Duration::from_u16(72) };
     let mut outs = b.step(ms, Input::Radio(RadioEvent::LinkUp { link, role: LeConnRole::Peripheral, peer: peer(), params: Some(params) }));
     outs.extend(b.step(ms + 200, Input::Radio(RadioEvent::Pairing(PairingEvent { link, step: PairingStep::Complete }))));
-    outs.extend(b.step(ms + 200, Input::Radio(RadioEvent::Encryption { link, on: true })));
-    outs.extend(b.step(ms + 900, Input::Radio(RadioEvent::LinkDown { link, reason: Status::new(0x13) })));
+    outs.extend(b.step(ms + 200, Input::Radio(RadioEvent::Encryption { link, on: Ok(true) })));
+    outs.extend(b.step(ms + 900, Input::Radio(RadioEvent::LinkDown { link, reason: Reason(0x13) })));
     outs
 }
 
@@ -305,7 +305,7 @@ fn a_storm_on_one_link_still_alarms() {
     let mut b = Bench::new();
     let link = ConnHandle::new(0x800);
     b.step(1_000, Input::Radio(RadioEvent::LinkUp { link, role: LeConnRole::Peripheral, peer: peer(), params: None }));
-    b.step(1_200, Input::Radio(RadioEvent::Encryption { link, on: true }));
+    b.step(1_200, Input::Radio(RadioEvent::Encryption { link, on: Ok(true) }));
     let mut told = Vec::new();
     let mut ms = 2_000;
     while b.core.tally.alarms.total() == 0 && ms < 60_000 {
@@ -324,7 +324,7 @@ fn a_resync_flapping_the_link_still_alarms() {
     let mut b = Bench::new();
     let link = ConnHandle::new(0x801);
     b.step(1_000, Input::Radio(RadioEvent::LinkUp { link, role: LeConnRole::Peripheral, peer: peer(), params: None }));
-    b.step(1_100, Input::Radio(RadioEvent::Encryption { link, on: true }));
+    b.step(1_100, Input::Radio(RadioEvent::Encryption { link, on: Ok(true) }));
     let mut told = Vec::new();
     for i in 0..120 {
         let ms = 2_000 + i * 500;

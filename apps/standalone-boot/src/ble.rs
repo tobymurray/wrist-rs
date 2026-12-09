@@ -79,6 +79,7 @@ use wrist_ble::{
 };
 use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
 use wrist_ble::policy::invariants::Invariant;
+use wrist_ble::policy::phone::Phone;
 use wrist_ble::policy::peripheral::Stage;
 use wrist_ble::policy::profile::HEART_RATE;
 use wrist_ble::policy::status::{next_change, status, PeerLog, PhoneStatus, Status as CoreStatus, StatusLog};
@@ -263,10 +264,8 @@ const STATE_ADVERTISING: u8 = Radio::Advertising as u8;
 const STATE_CONNECTED: u8 = Radio::Connected as u8;
 const STATE_FAILED: u8 = Radio::Failed as u8;
 static STATE: AtomicU8 = AtomicU8::new(STATE_OFF);
-static ENCRYPTED: AtomicBool = AtomicBool::new(false);
 /// An encrypted link was up at some point this boot: a way to send the next image.
 static PROVEN: AtomicBool = AtomicBool::new(false);
-static CONN_HANDLE: AtomicU16 = AtomicU16::new(0);
 static TRANSPORT: Counts = Counts::new();
 /// Console writes that arrived with a nonzero offset (fragments).
 static FRAGMENTS: AtomicU32 = AtomicU32::new(0);
@@ -288,17 +287,10 @@ static LAST_UPDATE_FAILURE: AtomicU8 = AtomicU8::new(0);
 /// The central's L2CAP answers refusing the watch's parameter request.
 static UPDATES_REFUSED: AtomicU32 = AtomicU32::new(0);
 static DISCONNECT_FAILURES: AtomicU32 = AtomicU32::new(0);
-static ENCRYPTION_FAILURES: AtomicU32 = AtomicU32::new(0);
 /// Packets the image does not act on: other events, unhandled vendor events, malformed packets.
 static UNKNOWN: AtomicU32 = AtomicU32::new(0);
-/// Times the chip restarted by itself, and the last one's `ACI_BLUE_INITIALIZED` reason.
-static RESTARTS: AtomicU32 = AtomicU32::new(0);
-static LAST_RESTART: AtomicU8 = AtomicU8::new(0);
 static BONDED: AtomicU8 = AtomicU8::new(0);
 static BONDED_READ: AtomicBool = AtomicBool::new(false);
-/// Last pairing outcome: 0 none, else 1 + status (so 1 is success).
-static LAST_PAIRING: AtomicU8 = AtomicU8::new(0);
-static LAST_PAIRING_REASON: AtomicU8 = AtomicU8::new(0);
 static PROMPT: Mutex<CriticalSectionRawMutex, Cell<Prompt>> = Mutex::new(Cell::new(Prompt::None));
 static KEY: Mutex<CriticalSectionRawMutex, Cell<KeyNotice<bluenrg2::Address>>> = Mutex::new(Cell::new(KeyNotice::None));
 /// The address written into the chip, little-endian as the chip holds it.
@@ -549,6 +541,11 @@ pub fn hr(args: &[u8], uart: Uart) {
 pub async fn write_status(uart: Uart) {
     write_radio(uart).await;
     uart.pace().await;
+    write_counts(uart);
+}
+
+/// What went wrong and how often, as the core judged it.
+pub fn write_counts(uart: Uart) {
     let _ = TALLY.lock(Cell::get).write_line(&mut Text(uart), now_ms());
     uart.write_line("");
 }
@@ -565,7 +562,7 @@ async fn write_radio(uart: Uart) {
         _ => "failed to start (see the log; `ble on` retries)",
     });
     if STATE.load(Ordering::Relaxed) == STATE_CONNECTED {
-        uart.write_str(if ENCRYPTED.load(Ordering::Relaxed) { ", encrypted" } else { ", NOT encrypted" });
+        uart.write_str(if PHONE.lock(Cell::get) == PhoneStatus::Connected { ", encrypted" } else { ", NOT encrypted" });
         match INTERVAL.load(Ordering::Relaxed) {
             0 => uart.write_str(", interval unknown"),
             units => {
@@ -612,14 +609,7 @@ async fn write_radio(uart: Uart) {
     }
     n(", updates refused ", &UPDATES_REFUSED);
     n(", disconnect failures ", &DISCONNECT_FAILURES);
-    n(", encryption failures ", &ENCRYPTION_FAILURES);
     n(", unknown events ", &UNKNOWN);
-    n(", chip restarts ", &RESTARTS);
-    if RESTARTS.load(Ordering::Relaxed) > 0 {
-        uart.write_str(" (last reason ");
-        uart.write_hex8(LAST_RESTART.load(Ordering::Relaxed));
-        uart.write_str(")");
-    }
     uart.pace().await;
     n(", core asked ", &CORE_ASKED);
     n(" refused ", &CORE_REFUSED);
@@ -632,16 +622,6 @@ async fn write_radio(uart: Uart) {
     n(" restarts ", &CORE_RESTARTS);
     uart.pace().await;
     n(", shadow disagreements ", &SHADOW);
-    match LAST_PAIRING.load(Ordering::Relaxed) {
-        0 => {}
-        1 => uart.write_str(", last pairing succeeded"),
-        s => {
-            uart.write_str(", last pairing failed: status ");
-            uart.write_hex8(s - 1);
-            uart.write_str(" reason ");
-            uart.write_hex8(LAST_PAIRING_REASON.load(Ordering::Relaxed));
-        }
-    }
     match KEY.lock(Cell::get) {
         KeyNotice::None => {}
         KeyNotice::OldKey(address, n) => {
@@ -881,7 +861,6 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
         drop(link);
         MIRROR.store(false, Ordering::Relaxed);
         ROOM.signal(());
-        set_encrypted(false);
         set_state(STATE_OFF);
         clear_prompt();
         key_notice(KeyNotice::clear);
@@ -935,7 +914,7 @@ struct Link<'d> {
     /// The last console write, to spot one delivered twice.
     writes: Writes,
     /// Deferred work raised by events, done from the main loop.
-    passkey_for: Option<u16>,
+    passkey_for: Option<ConnHandle>,
     recount_bonds: bool,
     /// The bonds read last, to name any the chip drops at a disconnect.
     bonds: Option<Listing>,
@@ -950,8 +929,8 @@ struct Link<'d> {
     mtu: usize,
     /// The central wrote TX's CCCD on: the mirror runs while the link is encrypted too.
     subscribed: bool,
-    /// The connected central's address, as the link gave it.
-    peer: Option<bluenrg2::Address>,
+    /// The core's phone link as this driver last followed it.
+    linked: Option<ConnHandle>,
     /// An image arriving through RX, and when its last bytes came.
     transfer: Option<crate::update::Session>,
     last_data: Instant,
@@ -1010,7 +989,7 @@ impl<'d> Link<'d> {
             line: ([0; 192], 0),
             mtu: DEFAULT_MTU,
             subscribed: false,
-            peer: None,
+            linked: None,
             transfer: None,
             last_data: Instant::from_ticks(0),
             finish_transfer: false,
@@ -1312,10 +1291,11 @@ impl Link<'_> {
 
     #[cfg(feature = "ble-probe")]
     async fn ask_to_pair(&mut self) {
-        if STATE.load(Ordering::Relaxed) != STATE_CONNECTED || ENCRYPTED.load(Ordering::Relaxed) {
-            return;
-        }
-        match self.submit(Op::RequestSecurity(link())).await {
+        let Some(link) = self.shadow.state().phone.link().filter(|_| !self.encrypted()) else { return };
+        self.testing(true);
+        let asked = self.submit(Op::RequestSecurity(link)).await;
+        self.testing(false);
+        match asked {
             Ok(r) if r.status == 0 => self.uart.write_line("[ble] link still unencrypted: asked the central to pair"),
             Ok(r) => {
                 self.uart.write_str("[ble] security request refused, status ");
@@ -1423,7 +1403,6 @@ impl Link<'_> {
             self.shadow.resetting();
         }
         self.boot = None;
-        CONN_HANDLE.store(0, Ordering::Relaxed);
         let addr = address_from_uid();
         let setup = Setup {
             address: addr,
@@ -1515,7 +1494,7 @@ impl Link<'_> {
         if chunk.is_empty() {
             return;
         }
-        let link = ConnHandle::new(CONN_HANDLE.load(Ordering::Relaxed));
+        let Some(link) = self.shadow.state().phone.link() else { return };
         let notify = Payload::new(chunk)
             .map(|value| Op::Notify(link, server::TX, value))
             .and_then(|op| commands::command(&op, DEVICE_NAME, |_| None, self.chip.server()));
@@ -1532,7 +1511,7 @@ impl Link<'_> {
 
     /// The mirror runs while a central is subscribed over an encrypted link.
     fn set_mirror(&mut self) {
-        let on = self.subscribed && ENCRYPTED.load(Ordering::Relaxed);
+        let on = self.subscribed && self.encrypted();
         if on != MIRROR.swap(on, Ordering::Relaxed) {
             self.outbox.clear();
             clear_out();
@@ -1671,7 +1650,7 @@ impl Link<'_> {
             self.uart.write_u32(u32::from(bonds::MOST));
             self.uart.write_line(" the chip keeps safely: a disconnect may drop the earliest; `ble forget <address>` some");
         }
-        if why == Listed::Paired && self.peer.is_some_and(|peer| bonds::bond_kept(params, before, peer, self.identity)) {
+        if why == Listed::Paired && self.peer().is_some_and(|peer| bonds::bond_kept(params, before, peer, self.identity)) {
             self.uart.write_line("[ble] bonded");
         }
     }
@@ -1679,13 +1658,13 @@ impl Link<'_> {
     /// Whether a pairing with the central linked now keeps the bonds within [`bonds::MOST`]; no
     /// while they are unread.
     fn room_for_bond(&self) -> bool {
-        self.bonds.is_some_and(|b| b.room_for(self.peer) || self.identity.is_some_and(|i| b.room_for(Some(i))))
+        self.bonds.is_some_and(|b| b.room_for(self.peer()) || self.identity.is_some_and(|i| b.room_for(Some(i))))
     }
 
     /// The bond whose key resolves the linked central's private address, if any, so that its
     /// pairing again is not taken for a new central's.
     async fn resolve_peer(&mut self) {
-        let Some(peer) = self.peer else { return };
+        let Some(peer) = self.peer() else { return };
         let r = match self.command(bonds::RESOLVE_PRIVATE_ADDR, peer.addr.raw()).await {
             Ok(r) => r,
             Err(why) => {
@@ -1700,8 +1679,8 @@ impl Link<'_> {
         }
         let mut addr = [0u8; 6];
         addr.copy_from_slice(&r.params[..6]);
-        // Still the same link: a disconnect clears `peer`.
-        if self.peer != Some(peer) {
+        // Still the same link.
+        if self.peer() != Some(peer) {
             return;
         }
         self.identity = self.bonds.and_then(|b| b.bond_at(BdAddr(addr)));
@@ -1743,7 +1722,7 @@ impl Link<'_> {
             }
             return self.uart.write_line("");
         }
-        let keep = self.peer.into_iter().chain(self.identity).any(|peer| bonds::another_bond(params, addr, peer));
+        let keep = self.peer().into_iter().chain(self.identity).any(|peer| bonds::another_bond(params, addr, peer));
         let mut p = [0u8; 7];
         p[0] = addr.kind.as_raw();
         p[1..].copy_from_slice(addr.addr.raw());
@@ -1773,21 +1752,24 @@ impl Link<'_> {
     /// The link ended, if one is up: its encryption would otherwise keep the console and
     /// updates open to a central no longer bonded.
     async fn end_forgotten_link(&mut self) {
-        if self.peer.is_some() {
+        if self.peer().is_some() {
             self.terminate().await;
             self.uart.write_line("[ble] link ended: not shown to be another bond's");
         }
     }
 
     async fn terminate(&mut self) {
+        let Some(link) = self.shadow.state().phone.link() else {
+            return self.uart.write_line("[ble] disconnect: not connected");
+        };
         trace::packet(trace::Dir::Disconnect, &[]);
         self.shadow.operator_disconnect(now_ms());
-        let _ = self.submit(Op::Disconnect(link(), DisconnectReason::RemoteUserTerminatedConn)).await;
+        let _ = self.submit(Op::Disconnect(link, DisconnectReason::RemoteUserTerminatedConn)).await;
     }
 
     /// A random six-digit passkey from the controller's own generator, shown on the console
     /// for the central to type, and given to the stack.
-    async fn answer_passkey(&mut self, handle: u16) {
+    async fn answer_passkey(&mut self, link: ConnHandle) {
         if !self.room_for_bond() {
             // Unanswered, the pairing times out.
             self.refuse_pairing();
@@ -1813,7 +1795,7 @@ impl Link<'_> {
         self.uart.write_str("[ble] pairing: type this passkey on the central: ");
         write_six_digits(self.uart, key);
         self.uart.write_line("");
-        let _ = self.submit(Op::Passkey(ConnHandle::new(handle), key)).await;
+        let _ = self.submit(Op::Passkey(link, key)).await;
     }
 
     /// Send a command and wait for its Command Complete (or Command Status), handling every
@@ -2012,6 +1994,13 @@ impl Link<'_> {
         }
     }
 
+    /// The chip lent to the selftest or a probe, or given back (`on` false): meanwhile the core is
+    /// told only links, then takes a snapshot.
+    fn testing(&mut self, on: bool) {
+        trace::packet(trace::Dir::Selftest, &[u8::from(on)]);
+        self.shadow.testing(now_ms(), on);
+    }
+
     /// Discoverability as the core's goal.
     #[cfg(feature = "ble-probe")]
     fn want_discoverable(&mut self, on: bool) {
@@ -2021,8 +2010,23 @@ impl Link<'_> {
         self.shadow.set_goals(now_ms(), goals);
     }
 
-    /// The radio and the phone's link as the core's record has them, for the `ble` line and the page.
-    fn show(&self) {
+    /// The radio and the phone's link as the core's record has them, for the `ble` line and the
+    /// page, and the link's own state here kept to it.
+    fn show(&mut self) {
+        let linked = self.shadow.state().phone.link();
+        if linked != self.linked {
+            if self.linked.is_some() {
+                self.link_gone();
+            }
+            self.linked = linked;
+            if linked.is_some() {
+                self.connected();
+            }
+        }
+        if self.encrypted() && !PROVEN.swap(true, Ordering::Relaxed) {
+            PROVEN_NOW.signal(());
+        }
+        self.set_mirror();
         set_state(self.shown.unwrap_or_else(|| Radio::of(self.shadow.state())) as u8);
         let params = self.shadow.phone_params();
         INTERVAL.store(params.map_or(0, |p| p.interval.as_u16()), Ordering::Relaxed);
@@ -2159,9 +2163,9 @@ impl Link<'_> {
                 return self.set_mirror();
             }
             Some(RadioEvent::LinkUp { link, role: LeConnRole::Central, .. }) => return strap_said(self.uart, link, "connected", None),
-            Some(RadioEvent::LinkUp { link, peer, .. }) => return self.connected(link, peer),
+            Some(RadioEvent::LinkUp { .. }) => return,
             Some(RadioEvent::Pairing(PairingEvent { step: PairingStep::LocalKeyMissing, link })) if self.is_phone(link) => {
-                if let Some(peer) = self.peer {
+                if let Some(peer) = self.peer() {
                     key_notice(|k| k.refused(peer));
                 }
             }
@@ -2201,7 +2205,6 @@ impl Link<'_> {
                 if !self.is_phone(handle) {
                     return strap_said(self.uart, handle, "disconnected, reason ", Some(reason.into_inner()));
                 }
-                self.link_gone();
                 self.check_bonds = true;
                 self.uart.write_str("[ble] disconnected, reason ");
                 self.uart.write_hex8(reason.into_inner());
@@ -2210,19 +2213,12 @@ impl Link<'_> {
             Event::EncryptionChange { handle, status, .. } | Event::EncryptionKeyRefresh { handle, status, .. } if !self.is_phone(handle) => {
                 strap_said(self.uart, handle, "encryption, status ", Some(status.into_inner()));
             }
-            e @ Event::EncryptionChange { status, .. } => {
-                if status != BleStatus::SUCCESS {
-                    ENCRYPTION_FAILURES.fetch_add(1, Ordering::Relaxed);
-                }
+            e @ Event::EncryptionChange { .. } => {
                 let on = matches!(e.encryption(), Some((_, true)));
-                self.set_link_encrypted(on, if on { "[ble] link encrypted" } else { "[ble] link encryption off" });
+                self.uart.write_line(if on { "[ble] link encrypted" } else { "[ble] link encryption off" });
             }
-            e @ Event::EncryptionKeyRefresh { status, .. } => {
-                if status != BleStatus::SUCCESS {
-                    ENCRYPTION_FAILURES.fetch_add(1, Ordering::Relaxed);
-                }
-                let on = matches!(e.encryption(), Some((_, true)));
-                self.set_link_encrypted(on, if status == BleStatus::SUCCESS { "[ble] link keys refreshed" } else { "[ble] link key refresh failed" });
+            Event::EncryptionKeyRefresh { status, .. } => {
+                self.uart.write_line(if status == BleStatus::SUCCESS { "[ble] link keys refreshed" } else { "[ble] link key refresh failed" });
             }
             Event::LeAdvertisingReport { data, .. } => self.scanner.advertising(data, self.uart),
             Event::Vendor(e) => self.vendor(e),
@@ -2247,12 +2243,9 @@ impl Link<'_> {
         }
     }
 
-    fn connected(&mut self, link: ConnHandle, peer: wrist_ble::PeerAddr) {
-        CONN_HANDLE.store(link.raw(), Ordering::Relaxed);
-        self.peer = Some(bluenrg2::Address { kind: peer.kind, addr: peer.addr });
+    fn connected(&mut self) {
         self.identity = None;
-        self.resolve_peer = self.peer.is_some_and(bonds::resolvable);
-        set_encrypted(false);
+        self.resolve_peer = self.peer().is_some_and(bonds::resolvable);
         self.subscribed = false;
         self.set_mirror();
         self.outbox = Outbox::default();
@@ -2260,6 +2253,14 @@ impl Link<'_> {
         // bonded macOS central's link (HARDWARE.md).
         self.mtu = DEFAULT_MTU;
         self.uart.write_line("[ble] connected");
+    }
+
+    /// The central on the core's phone link.
+    fn peer(&self) -> Option<bluenrg2::Address> {
+        match self.shadow.state().phone {
+            Phone::Up(l) => Some(bluenrg2::Address { kind: l.peer.kind, addr: l.peer.addr }),
+            Phone::Off | Phone::Discoverable => None,
+        }
     }
 
     /// Whether `link` is the phone's, as the driver holds it.
@@ -2312,24 +2313,14 @@ impl Link<'_> {
         }
     }
 
-    /// The link's encryption, from either event that reports it, so a refresh after a lost
-    /// change settles the same state.
-    fn set_link_encrypted(&mut self, on: bool, line: &str) {
-        set_encrypted(on);
-        if on && !PROVEN.swap(true, Ordering::Relaxed) {
-            PROVEN_NOW.signal(());
-        }
-        self.uart.write_line(line);
-        self.set_mirror();
+    /// Whether the core holds the phone's link encrypted.
+    fn encrypted(&self) -> bool {
+        status(self.shadow.state(), self.shadow.now()).phone == PhoneStatus::Connected
     }
 
-    /// The link is gone: its encryption, the subscription and mirror, a pairing prompt and any
-    /// transfer with it.
+    /// The link is gone: the subscription and mirror, a pairing prompt and any transfer with it.
     fn link_gone(&mut self) {
-        CONN_HANDLE.store(0, Ordering::Relaxed);
-        set_encrypted(false);
         self.subscribed = false;
-        self.peer = None;
         self.identity = None;
         self.resolve_peer = false;
         self.set_mirror();
@@ -2353,8 +2344,6 @@ impl Link<'_> {
             return self.uart.write_line(")");
         }
         self.uart.write_line(if reason.is_updater() { "); resetting it out of the updater" } else { "); resetting it" });
-        RESTARTS.fetch_add(1, Ordering::Relaxed);
-        LAST_RESTART.store(reason.into_inner(), Ordering::Relaxed);
         self.chip_gone();
     }
 
@@ -2392,7 +2381,7 @@ impl Link<'_> {
 
     /// A central wrote the console's RX: bytes for the parser or a transfer.
     fn console_write(&mut self, piece: bool, data: &[u8]) {
-        if !ENCRYPTED.load(Ordering::Relaxed) {
+        if !self.encrypted() {
             UNSECURED.fetch_add(1, Ordering::Relaxed);
             return self.uart.write_line("[ble] a console write over an unencrypted link: dropped");
         }
@@ -2418,7 +2407,7 @@ impl Link<'_> {
                 strap_said(self.uart, handle, "asked to pair with a number, which is not answered", None);
             }
             VendorEvent::PassKeyRequest { handle, .. } => {
-                self.passkey_for = Some(handle.raw());
+                self.passkey_for = Some(handle);
                 PROMPT.lock(|p| p.set(Prompt::Asked));
             }
             VendorEvent::NumericComparison { .. } if !self.room_for_bond() => {
@@ -2441,8 +2430,6 @@ impl Link<'_> {
             VendorEvent::PairingComplete { handle, status, reason, .. } if !self.is_phone(handle) => strap_refused(self.uart, handle, status, reason),
             VendorEvent::PairingComplete { status, reason, .. } => {
                 let reason = reason.map_or(0, PairingReason::into_inner);
-                LAST_PAIRING.store(status.into_inner().saturating_add(1), Ordering::Relaxed);
-                LAST_PAIRING_REASON.store(reason, Ordering::Relaxed);
                 clear_prompt();
                 if status.is_success() {
                     key_notice(KeyNotice::clear);
@@ -2521,12 +2508,6 @@ fn set_state(state: u8) {
         if (was == STATE_FAILED) != (state == STATE_FAILED) {
             crate::redraw(wrist_logic::pages::Page::Face);
         }
-    }
-}
-
-fn set_encrypted(on: bool) {
-    if ENCRYPTED.swap(on, Ordering::Relaxed) != on {
-        redraw();
     }
 }
 
@@ -2783,9 +2764,4 @@ impl Observer for Said {
             _ => ", too many operations in a minute",
         });
     }
-}
-
-/// The link the central holds.
-fn link() -> ConnHandle {
-    ConnHandle::new(CONN_HANDLE.load(Ordering::Relaxed))
 }

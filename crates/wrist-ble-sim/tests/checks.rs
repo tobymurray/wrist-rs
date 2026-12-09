@@ -1,6 +1,6 @@
 //! Each check fails when the truth is broken behind the core's back.
 
-use wrist_ble::{AdvParams, ConnParams, Duration, Instant, Millis, Op, OpId, ScanParams, Status};
+use wrist_ble::{AdvParams, ConnParams, Duration, Instant, Millis, Op, OpId, ScanParams, Reason};
 use wrist_ble::policy::chip::Chip;
 use wrist_ble::policy::engine::{Core, Input};
 use wrist_ble::policy::goals::Power;
@@ -59,14 +59,14 @@ fn a_central_start_during_an_update() {
 #[should_panic(expected = "security order: MIC failure")]
 fn a_mic_failure() {
     let s = phone_up();
-    noted(Note::LinkDown { link: s.fake.phone_link().unwrap().0, reason: Status::CONN_TERMINATED_DUE_TO_MIC_FAILURE });
+    noted(Note::LinkDown { link: s.fake.phone_link().unwrap().0, reason: Reason::CONN_TERMINATED_DUE_TO_MIC_FAILURE });
 }
 
 #[test]
 #[should_panic(expected = "phone first: instant passed")]
 fn an_instant_passed() {
     let s = phone_up();
-    noted(Note::LinkDown { link: s.fake.phone_link().unwrap().0, reason: Status::INSTANT_PASSED });
+    noted(Note::LinkDown { link: s.fake.phone_link().unwrap().0, reason: Reason::INSTANT_PASSED });
 }
 
 #[test]

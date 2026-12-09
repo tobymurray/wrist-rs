@@ -1,10 +1,7 @@
 //! The driver's snapshot as a `ble-trace` capture carries it: what the core reads of it, a byte of
 //! flags (advertising, scanning, initiating) then each link's handle, role and encryption.
 
-use wrist_ble::{AddrKind, BdAddr, ConnHandle, Instant, LeConnRole, LinkStatus, PeerAddr, Snapshot, MAX_LINKS};
-
-/// The highest connection handle (Core 6.0 Vol 4 Part E §5.4.2).
-const MAX_HANDLE: u16 = 0x0EFF;
+use wrist_ble::{AddrKind, BdAddr, Instant, LeConnRole, LinkStatus, PeerAddr, Snapshot, MAX_LINKS};
 
 /// The longest a snapshot is carried in.
 pub const SNAPSHOT_MAX: usize = 1 + 4 * MAX_LINKS;
@@ -34,10 +31,7 @@ pub fn decode(at: Instant, bytes: &[u8]) -> Option<Snapshot> {
     }
     let mut links = [None; MAX_LINKS];
     for (slot, l) in links.iter_mut().zip(rest.as_chunks::<4>().0) {
-        let handle = u16::from_le_bytes([l[0], l[1]]);
-        if handle > MAX_HANDLE {
-            return None;
-        }
+        let link = bluenrg2::conn_handle(u16::from_le_bytes([l[0], l[1]]))?;
         let role = match l[2] {
             0 => LeConnRole::Central,
             1 => LeConnRole::Peripheral,
@@ -50,7 +44,7 @@ pub fn decode(at: Instant, bytes: &[u8]) -> Option<Snapshot> {
             _ => return None,
         };
         let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) };
-        *slot = Some(LinkStatus { link: ConnHandle::new(handle), role, peer, encrypted });
+        *slot = Some(LinkStatus { link, role, peer, encrypted });
     }
     Some(Snapshot { at, links, advertising: flags & 1 != 0, scanning: flags & 2 != 0, initiating: flags & 4 != 0, anchor: None })
 }

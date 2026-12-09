@@ -2,7 +2,7 @@
 
 use wrist_ble::{
     AddrKind, AdvParams, BdAddr, ChipInfo, ConnHandle, ConnParams, CoreSpecificationVersion, DisconnectReason, Failure, FailureKind, Interval,
-    LeConnRole, LinkParams, LinkStatus, Op, OpId, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, ResetCause, SchedKind, Slots, Status,
+    LeConnRole, LinkParams, LinkStatus, Op, OpId, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, ResetCause, SchedKind, Slots, Reason,
     Timeout, MAX_LINKS,
 };
 use wrist_bluenrg2::driver::Unanswered;
@@ -83,7 +83,7 @@ fn an_operation_ended_by_an_event_waits_for_it_and_no_other() {
     ops.saw(&RadioEvent::Params { link: link(2), result: Ok(params) });
     ops.saw(&RadioEvent::Params { link: link(1), result: Ok(params) });
     ops.saw(&RadioEvent::Pairing(PairingEvent { link: link(1), step: PairingStep::Numeric(123_456) }));
-    ops.saw(&RadioEvent::LinkDown { link: link(2), reason: Status::new(0x16) });
+    ops.saw(&RadioEvent::LinkDown { link: link(2), reason: Reason(0x16) });
     assert_eq!((ops.ended(), ops.due()), (None, None), "each ended by its own event, which is its report");
 }
 
@@ -97,7 +97,7 @@ fn an_event_leaves_what_waits_on_another_link_or_for_another_event() {
     }
     ops.saw(&RadioEvent::LinkUp { link: link(3), role: LeConnRole::Peripheral, peer, params: None });
     ops.saw(&RadioEvent::Params { link: link(1), result: Ok(params) });
-    ops.saw(&RadioEvent::Encryption { link: link(2), on: true });
+    ops.saw(&RadioEvent::Encryption { link: link(2), on: Ok(true) });
     ops.expire(9);
     let left = (ops.ended(), ops.ended(), ops.ended());
     assert_eq!(left, (Some(failed(1, FailureKind::Timeout)), Some(failed(2, FailureKind::Timeout)), None));
@@ -108,7 +108,7 @@ fn a_link_going_down_fails_what_waited_on_it() {
     let mut ops = Ops::default();
     ops.answered(&ask(link(1)), 0, 0).unwrap();
     ops.answered(&ask(link(2)), 0, 0).unwrap();
-    ops.saw(&RadioEvent::LinkDown { link: link(1), reason: Status::new(0x13) });
+    ops.saw(&RadioEvent::LinkDown { link: link(1), reason: Reason(0x13) });
     assert_eq!(ops.ended(), Some(failed(0, FailureKind::NotConnected)));
     assert_eq!(ops.ended(), None);
     assert!(ops.due().is_some(), "link 2's ask still waits");
@@ -174,7 +174,7 @@ fn endings_past_what_the_queue_holds_are_lost_and_said_to_be() {
 #[test]
 fn an_operation_taken_on_a_link_already_down_is_ended_at_once() {
     let mut ops = Ops::default();
-    ops.saw(&RadioEvent::LinkDown { link: link(1), reason: Status::new(0x13) });
+    ops.saw(&RadioEvent::LinkDown { link: link(1), reason: Reason(0x13) });
     assert_eq!(ops.answered(&ask(link(1)), 0, 9), Ok(OpId(0)));
     assert_eq!(ops.ended(), Some(failed(0, FailureKind::NotConnected)));
     assert_eq!(ops.answered(&Op::Disconnect(link(1), DisconnectReason::RemoteUserTerminatedConn), 0, 9), Ok(OpId(1)));
@@ -183,7 +183,7 @@ fn an_operation_taken_on_a_link_already_down_is_ended_at_once() {
     let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) };
     ops.saw(&RadioEvent::LinkUp { link: link(1), role: LeConnRole::Peripheral, peer, params: None });
     ops.answered(&ask(link(1)), 0, 9).unwrap();
-    ops.saw(&RadioEvent::LinkDown { link: link(2), reason: Status::new(0x13) });
+    ops.saw(&RadioEvent::LinkDown { link: link(2), reason: Reason(0x13) });
     ops.saw(&RadioEvent::EventsLost);
     ops.answered(&ask(link(2)), 0, 9).unwrap();
     assert_eq!((ops.ended(), ops.due()), (None, Some(9)), "made again, the link holds an ask; after a loss, nothing is known to be down");
@@ -193,17 +193,17 @@ fn an_operation_taken_on_a_link_already_down_is_ended_at_once() {
 fn a_link_stays_down_while_others_come_and_go() {
     let mut ops = Ops::default();
     let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) };
-    ops.saw(&RadioEvent::LinkDown { link: link(1), reason: Status::new(0x13) });
+    ops.saw(&RadioEvent::LinkDown { link: link(1), reason: Reason(0x13) });
     for _ in 0..9 {
         ops.saw(&RadioEvent::LinkUp { link: link(2), role: LeConnRole::Peripheral, peer, params: None });
-        ops.saw(&RadioEvent::LinkDown { link: link(2), reason: Status::new(0x13) });
+        ops.saw(&RadioEvent::LinkDown { link: link(2), reason: Reason(0x13) });
     }
     for n in 3..9 {
-        ops.saw(&RadioEvent::LinkDown { link: link(n), reason: Status::new(0x13) });
+        ops.saw(&RadioEvent::LinkDown { link: link(n), reason: Reason(0x13) });
     }
     ops.answered(&ask(link(1)), 0, 9).unwrap();
     assert_eq!(ops.ended(), Some(failed(0, FailureKind::NotConnected)), "eight links down fill the record; link 1 is still in it");
-    ops.saw(&RadioEvent::LinkDown { link: link(10), reason: Status::new(0x13) });
+    ops.saw(&RadioEvent::LinkDown { link: link(10), reason: Reason(0x13) });
     ops.answered(&ask(link(1)), 0, 9).unwrap();
     assert_eq!((ops.ended(), ops.due()), (None, Some(9)), "a ninth pushes out the oldest");
 }
@@ -224,7 +224,7 @@ fn the_central_taking_an_ask_ends_the_oldest_on_its_link() {
 fn the_down_record_holds_each_link_once_and_lets_the_oldest_go_first() {
     let mut ops = Ops::default();
     let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) };
-    let down = |ops: &mut Ops, n| ops.saw(&RadioEvent::LinkDown { link: link(n), reason: Status::new(0x13) });
+    let down = |ops: &mut Ops, n| ops.saw(&RadioEvent::LinkDown { link: link(n), reason: Reason(0x13) });
     let up = |ops: &mut Ops, n| ops.saw(&RadioEvent::LinkUp { link: link(n), role: LeConnRole::Peripheral, peer, params: None });
     down(&mut ops, 1);
     down(&mut ops, 1);
@@ -298,7 +298,7 @@ fn a_security_request_refused_for_an_unknown_connection_can_never_succeed() {
 #[test]
 fn a_refusal_on_a_link_already_down_is_not_connected_whatever_the_code() {
     let mut ops = Ops::default();
-    ops.saw(&RadioEvent::LinkDown { link: link(1), reason: Status::new(0x13) });
+    ops.saw(&RadioEvent::LinkDown { link: link(1), reason: Reason(0x13) });
     let request = Op::RequestSecurity(link(1));
     assert_eq!(ops.answered(&request, 0x40, 9), Err(Failure { kind: FailureKind::NotConnected, native: 0x40 }), "not refused for good");
     assert_eq!(ops.answered(&ask(link(1)), 0x46, 9), Err(Failure { kind: FailureKind::NotConnected, native: 0x46 }));

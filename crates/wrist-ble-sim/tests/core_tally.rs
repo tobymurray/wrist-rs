@@ -11,7 +11,7 @@ use wrist_ble::policy::tally::{Counts, Restart, Tally, COMMAND_WINDOW, EARLY_END
 use wrist_ble::policy::State;
 use wrist_ble::{
     AddrKind, BdAddr, ConnParams, Duration, Failure, FailureKind, LeConnRole, LinkParams, Op, OpId, Outcome, PairingEvent, PairingStep, PeerAddr,
-    RadioEvent, ResetCause, Status,
+    RadioEvent, ResetCause, Reason,
 };
 use wrist_bluenrg2::shadow::menu::MENU;
 use wrist_bluenrg2::{Scheduler, CAPABILITIES};
@@ -38,14 +38,15 @@ fn line(tally: &Tally, now: u64) -> String {
 }
 
 fn down(reason: u8) -> Input {
-    Input::Radio(RadioEvent::LinkDown { link: phone(), reason: Status::new(reason) })
+    Input::Radio(RadioEvent::LinkDown { link: phone(), reason: Reason(reason) })
 }
 
 #[test]
 fn nothing_counted_says_so() {
     assert_eq!(
         line(&Tally::NEW, 0),
-        "[ble] counts: failures none; phone hang-ups none; pairings and bonded reconnects ok 0, pairings failed none; hung up within 10 s of encrypting none; \
+        "[ble] counts: failures none; phone hang-ups none; pairings and bonded reconnects ok 0, pairings failed none; encryption failed none; \
+         hung up within 10 s of encrypting none; \
          chip restarts none; alarms none; operations in a minute at most 0; unreachable now 0 s, worst 0 s; plan drift now 0 s, worst 0 s"
     );
 }
@@ -81,7 +82,7 @@ fn the_phones_hang_ups_follow_the_cores_link() {
     tally.step(t(0), &Input::Tick, &with_phone(false), None);
     tally.step(t(100), &down(0x13), &quiet(), None);
     tally.step(t(200), &down(0x13), &quiet(), None);
-    tally.step(t(300), &Input::Radio(RadioEvent::LinkDown { link: sensor(), reason: Status::new(0x08) }), &quiet(), None);
+    tally.step(t(300), &Input::Radio(RadioEvent::LinkDown { link: sensor(), reason: Reason(0x08) }), &quiet(), None);
     assert_eq!(tally.hang_ups.rows[0], Some((0x13, 1)));
     assert_eq!(tally.hang_ups.total(), 1);
 }
@@ -97,8 +98,36 @@ fn a_hang_up_soon_after_encrypting_is_early() {
     }
     tally.step(t(200_000), &Input::Tick, &with_phone(false), None);
     tally.step(t(200_100), &down(0x3E), &quiet(), None);
-    assert_eq!(tally.early_ends.rows, [Some((0x08, 1)), None, None, None]);
+    assert_eq!(tally.early_ends.rows[..2], [Some((0x08, 1)), None]);
     assert_eq!(tally.hang_ups.total(), 3);
+}
+
+#[test]
+fn five_early_end_reasons_each_keep_a_row() {
+    let mut tally = Tally::NEW;
+    for (i, reason) in [0x13, 0x08, 0x16, 0x3D, 0x3E].into_iter().enumerate() {
+        let at = i as u64 * 100_000;
+        tally.step(t(at), &Input::Tick, &with_phone(false), None);
+        tally.step(t(at + 100), &Input::Tick, &with_phone(true), None);
+        tally.step(t(at + 200), &down(reason), &quiet(), None);
+    }
+    assert_eq!(tally.early_ends.other, 0);
+    assert!(line(&tally, 500_000).contains("; hung up within 10 s of encrypting 13 x1 08 x1 16 x1 3D x1 3E x1; "));
+}
+
+#[test]
+fn encryption_failures_by_status_are_tallied() {
+    let mut tally = Tally::NEW;
+    let failed = |link, status| Input::Radio(RadioEvent::Encryption { link, on: Err(Reason(status)) });
+    tally.step(t(0), &Input::Tick, &with_phone(false), None);
+    for (at, status) in [(1, 0x06), (2, 0x06), (3, 0x3D)] {
+        tally.step(t(at), &failed(phone(), status), &with_phone(false), None);
+    }
+    tally.step(t(4), &failed(sensor(), 0x06), &with_phone(false), None);
+    let reason = Input::Radio(RadioEvent::Pairing(PairingEvent { link: phone(), step: PairingStep::Failed(Some(Reason(0x0B))) }));
+    tally.step(t(5), &reason, &with_phone(false), None);
+    let line = line(&tally, 6);
+    assert!(line.contains("pairings failed failed/0B x1 (last failed/0B from 06:05:04:03:02:01); encryption failed 06 x2 3D x1; "), "{line}");
 }
 
 #[test]
@@ -112,13 +141,23 @@ fn a_new_link_on_the_same_handle_is_not_the_old_ones_encryption() {
 }
 
 #[test]
+fn a_pairing_that_timed_out_is_named_so() {
+    let mut tally = Tally::NEW;
+    let up = Input::Radio(RadioEvent::LinkUp { link: phone(), role: LeConnRole::Peripheral, peer: peer(), params: None });
+    tally.step(t(0), &up, &with_phone(false), None);
+    let failed = Input::Radio(RadioEvent::Pairing(PairingEvent { link: phone(), step: PairingStep::TimedOut }));
+    tally.step(t(1), &failed, &with_phone(false), None);
+    assert!(line(&tally, 1).contains("pairings failed timeout x1 (last timeout from 06:05:04:03:02:01); "), "{}", line(&tally, 1));
+}
+
+#[test]
 fn pairings_on_the_phones_link_are_counted_with_the_last_failure() {
     let mut tally = Tally::NEW;
     let pair = |step| Input::Radio(RadioEvent::Pairing(PairingEvent { link: phone(), step }));
     tally.step(t(0), &pair(PairingStep::Complete), &quiet(), None);
     let up = Input::Radio(RadioEvent::LinkUp { link: phone(), role: LeConnRole::Peripheral, peer: peer(), params: None });
     tally.step(t(0), &up, &with_phone(false), None);
-    for (i, step) in [PairingStep::Numeric(1), PairingStep::Complete, PairingStep::Failed, PairingStep::LocalKeyMissing, PairingStep::PeerKeyMissing]
+    for (i, step) in [PairingStep::Numeric(1), PairingStep::Complete, PairingStep::Failed(None), PairingStep::LocalKeyMissing, PairingStep::PeerKeyMissing]
         .into_iter()
         .enumerate()
     {
@@ -128,15 +167,6 @@ fn pairings_on_the_phones_link_are_counted_with_the_last_failure() {
     assert!(line(&tally, 10).contains(
         "; pairings and bonded reconnects ok 1, pairings failed failed x1 local-key-missing x1 peer-key-missing x1 (last peer-key-missing from 06:05:04:03:02:01); "
     ));
-}
-
-#[test]
-fn a_failure_on_a_link_whose_start_went_unseen_has_no_peer() {
-    let mut tally = Tally::NEW;
-    let failed = Input::Radio(RadioEvent::Pairing(PairingEvent { link: phone(), step: PairingStep::Failed }));
-    tally.step(t(0), &Input::Tick, &with_phone(false), None);
-    tally.step(t(1), &failed, &with_phone(false), None);
-    assert!(line(&tally, 2).contains("failed failed x1 (last failed); "));
 }
 
 #[test]
@@ -219,7 +249,7 @@ fn an_operation_ended_by_its_links_end_is_no_failure() {
 #[test]
 fn an_ask_held_for_the_centrals_answer_is_no_failure() {
     let mut core = core_with_phone();
-    let asked = core.step(t(1_000), Input::Radio(RadioEvent::Encryption { link: phone(), on: true })).op;
+    let asked = core.step(t(1_000), Input::Radio(RadioEvent::Encryption { link: phone(), on: Ok(true) })).op;
     assert!(matches!(asked, Some(Op::UpdateParams { .. })), "{asked:?}");
     let ms = 1_000;
     core.step(t(ms), Input::Submitted(Err(Failure { kind: FailureKind::Busy, native: 0x46 })));
@@ -272,19 +302,6 @@ fn operations_a_whole_window_apart_are_not_in_one_window() {
     assert_eq!(tally.commands_peak, 1);
 }
 
-#[test]
-fn another_links_start_is_not_the_phones_peer() {
-    let mut tally = Tally::NEW;
-    let up = |link, last| {
-        let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([last, 0, 0, 0, 0, 0]) };
-        Input::Radio(RadioEvent::LinkUp { link, role: LeConnRole::Peripheral, peer, params: None })
-    };
-    tally.step(t(0), &up(phone(), 0xAA), &with_phone(false), None);
-    tally.step(t(1), &up(sensor(), 0xBB), &with_phone(false), None);
-    tally.step(t(2), &Input::Radio(RadioEvent::Pairing(PairingEvent { link: phone(), step: PairingStep::Failed })), &with_phone(false), None);
-    assert!(line(&tally, 3).contains("(last failed from 00:00:00:00:00:AA)"));
-}
-
 /// The core's own timeout of an operation is a failure.
 #[test]
 fn an_operation_the_core_times_out_is_a_failure() {
@@ -331,7 +348,7 @@ fn asks_days_apart_are_not_in_one_window() {
     assert_eq!(tally.commands_peak, 30);
 }
 
-/// A link a resync puts in the old one's place has neither its peer nor its encryption time.
+/// A link a resync puts in the old one's place has its own peer and no encryption time.
 #[test]
 fn a_link_swapped_by_a_resync_starts_afresh() {
     let mut tally = Tally::NEW;
@@ -339,12 +356,13 @@ fn a_link_swapped_by_a_resync_starts_afresh() {
     tally.step(t(0), &up, &with_phone(false), None);
     tally.step(t(100), &Input::Tick, &with_phone(true), None);
     let mut swapped = quiet();
-    swapped.phone = swapped.phone.step(t(200), phone::Event::LinkUp(sensor())).0;
+    let found = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0xAA, 0, 0, 0, 0, 0]) };
+    swapped.phone = swapped.phone.step(t(200), phone::Event::LinkUp(sensor(), found)).0;
     tally.step(t(200), &Input::Tick, &swapped, None);
-    let failed = Input::Radio(RadioEvent::Pairing(PairingEvent { link: sensor(), step: PairingStep::Failed }));
+    let failed = Input::Radio(RadioEvent::Pairing(PairingEvent { link: sensor(), step: PairingStep::Failed(None) }));
     tally.step(t(300), &failed, &swapped, None);
-    tally.step(t(400), &Input::Radio(RadioEvent::LinkDown { link: sensor(), reason: Status::new(0x08) }), &quiet(), None);
-    assert!(line(&tally, 500).contains("(last failed); "));
+    tally.step(t(400), &Input::Radio(RadioEvent::LinkDown { link: sensor(), reason: Reason(0x08) }), &quiet(), None);
+    assert!(line(&tally, 500).contains("(last failed from 00:00:00:00:00:AA); "));
     assert_eq!((tally.hang_ups.total(), tally.early_ends.total()), (1, 0));
 }
 
@@ -357,7 +375,7 @@ fn a_failed_operation_and_a_divergence_are_failures() {
     core.step(t(10_100), Input::Radio(RadioEvent::Done(OpId(2), Err(Failure { kind: FailureKind::PeerRejected, native: 0x05 }))));
     assert_eq!(core.tally.failures.rows[0], Some(((FailureKind::PeerRejected, 0x05), 1)));
     let mut core = core_with_phone();
-    let advertise = core.step(t(100), Input::Radio(RadioEvent::LinkDown { link: phone(), reason: Status::new(0x13) })).op;
+    let advertise = core.step(t(100), Input::Radio(RadioEvent::LinkDown { link: phone(), reason: Reason(0x13) })).op;
     assert!(matches!(advertise, Some(Op::Advertise(Some(_)))), "{advertise:?}");
     core.step(t(100), Input::Submitted(Err(Failure { kind: FailureKind::ModeExclusion, native: 0x0C })));
     assert_eq!((core.counters.divergences, core.tally.failures.rows[0]), (1, Some(((FailureKind::ModeExclusion, 0x0C), 1))));
@@ -462,7 +480,7 @@ fn a_queued_operation_for_a_gone_link_goes_with_it() {
         if i == 0 {
             core.step(t(at), Input::Radio(RadioEvent::PeerParamRequest { link, range }));
         }
-        core.step(t(at + 5), Input::Radio(RadioEvent::LinkDown { link, reason: Status::new(0x13) }));
+        core.step(t(at + 5), Input::Radio(RadioEvent::LinkDown { link, reason: Reason(0x13) }));
     }
     let next = core.step(t(10_100), Input::Submitted(Ok(OpId(2)))).op;
     assert!(!matches!(next, Some(Op::AnswerParamRequest { .. })), "{next:?}");
@@ -483,7 +501,7 @@ fn another_links_queued_operation_stays() {
         core.step(t(at), Input::Radio(RadioEvent::LinkUp { link, role: LeConnRole::Peripheral, peer, params: None }));
         core.step(t(at), Input::Radio(RadioEvent::PeerParamRequest { link, range }));
     }
-    core.step(t(10_050), Input::Radio(RadioEvent::LinkDown { link: going, reason: Status::new(0x13) }));
+    core.step(t(10_050), Input::Radio(RadioEvent::LinkDown { link: going, reason: Reason(0x13) }));
     let next = core.step(t(10_100), Input::Submitted(Ok(OpId(2)))).op;
     assert!(matches!(next, Some(op @ Op::AnswerParamRequest { .. }) if op.link() == Some(staying)), "{next:?}");
 }
@@ -500,7 +518,7 @@ fn an_asked_operations_link_that_went_is_remembered_however_many_follow() {
         let link = ConnHandle::new(handle);
         let at = 10_010 + 10 * i as u64;
         core.step(t(at), Input::Radio(RadioEvent::LinkUp { link, role: LeConnRole::Peripheral, peer, params: None }));
-        core.step(t(at + 5), Input::Radio(RadioEvent::LinkDown { link, reason: Status::new(0x13) }));
+        core.step(t(at + 5), Input::Radio(RadioEvent::LinkDown { link, reason: Reason(0x13) }));
     }
     core.step(t(10_100), Input::Submitted(Err(Failure { kind: FailureKind::NotConnected, native: 0x02 })));
     assert_eq!(core.tally.failures.total(), 0);
