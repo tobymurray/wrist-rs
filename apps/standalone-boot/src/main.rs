@@ -14,6 +14,7 @@ mod glass;
 mod haptic;
 mod journal;
 mod lcd;
+mod log_flash;
 mod mmio;
 mod modules;
 mod panel_dma;
@@ -95,6 +96,7 @@ pub enum Report {
     UsbLog,
     Staging(usize),
     FlashSurvey,
+    FlashLogTest,
 }
 
 /// How many report requests may wait for the report task.
@@ -1351,6 +1353,7 @@ async fn report(handoff: RccSnapshot, measured_hz: u32, watchdog: watchdog::Star
             Report::UsbLog => usblog::dump(uart).await,
             Report::Staging(len) => update::staging_crcs(uart, len).await,
             Report::FlashSurvey => flash::survey(uart).await,
+            Report::FlashLogTest => flash::log_test(uart).await,
         }
     }
 }
