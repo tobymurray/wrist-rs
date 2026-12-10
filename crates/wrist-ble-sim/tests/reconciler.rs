@@ -243,6 +243,30 @@ fn an_ask_refused_busy_waits_for_the_centrals_answer() {
     assert!(matches!(out.op, Some(Op::UpdateParams(l, _)) if l == link()), "{out:?}");
 }
 
+/// The chip's timeout ends the ask at once, as timed out, not at the core's own deadline.
+#[test]
+fn the_chips_timeout_ends_the_ask_as_timed_out() {
+    let mut b = asked_on_battery();
+    b.accept();
+    b.at(30_500, Input::Tick);
+    assert!(b.core.pending().is_some(), "on air until the chip says");
+    b.at(31_000, Input::Radio(RadioEvent::ParamsUnanswered { link: link() }));
+    assert!(b.core.pending().is_none());
+    assert_eq!((b.core.counters.timed_out, b.core.counters.update_failures), (1, 0));
+    b.run_to(40_000);
+    assert_eq!(b.core.counters.timed_out, 1, "ended once");
+}
+
+/// An ask refused busy waits for the ask before it, which the chip's timeout ends too.
+#[test]
+fn an_ask_refused_busy_is_asked_when_the_chip_gives_up_on_the_one_before() {
+    let mut b = asked_on_battery();
+    b.refuse(FailureKind::Busy);
+    assert_eq!(b.at(20_000, Input::Tick).op, None);
+    let out = b.at(29_000, Input::Radio(RadioEvent::ParamsUnanswered { link: link() }));
+    assert!(matches!(out.op, Some(Op::UpdateParams(l, _)) if l == link()), "{out:?}");
+}
+
 /// The central's answer ends the ask; a refusal counts as a failed update.
 #[test]
 fn the_centrals_answer_ends_the_ask() {
@@ -332,8 +356,9 @@ fn an_ask_the_chip_never_took_is_not_held() {
 fn an_ask_refused_busy_is_asked_again_if_the_central_never_answers() {
     let mut b = asked_on_battery();
     b.refuse(FailureKind::Busy);
-    assert_eq!(b.at(31_000, Input::Tick).op, None);
-    let out = b.at(31_301, Input::Tick);
+    let due = Instant(1_300) + (CAPABILITIES.op_deadline)(wrist_ble::OpKind::UpdateParams);
+    assert_eq!(b.at(due.0 - 1, Input::Tick).op, None);
+    let out = b.at(due.0, Input::Tick);
     assert!(matches!(out.op, Some(Op::UpdateParams(l, _)) if l == link()), "{out:?}");
 }
 

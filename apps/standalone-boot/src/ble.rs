@@ -71,7 +71,8 @@ use bluenrg2::{
     event_code, io_capability, AddrKind, BdAddr, BootReason, Event, BleStatus,
     PairingReason, VendorEvent, ATT_HEADER_LEN,
 };
-use wrist_bluenrg2::console::StrapAddress;
+use core::fmt::Write as _;
+use wrist_bluenrg2::console::{self, StrapAddress};
 use wrist_ble::policy::chip::Action;
 use wrist_ble::{
     Cccd, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
@@ -2423,18 +2424,15 @@ impl Link<'_> {
             }
             VendorEvent::PairingComplete { handle, status, reason, .. } if !self.is_phone(handle) => strap_refused(self.uart, handle, status, reason),
             VendorEvent::PairingComplete { status, reason, .. } => {
-                let reason = reason.map_or(0, PairingReason::into_inner);
                 clear_prompt();
                 if status.is_success() {
                     key_notice(KeyNotice::clear);
                     self.uart.write_line("[ble] paired");
                     self.recount_bonds = true;
                 } else {
-                    self.uart.write_str("[ble] pairing failed: status ");
-                    self.uart.write_hex8(status.into_inner());
-                    self.uart.write_str(" (1 timeout, 2 failed, 3/4 LTK missing), reason ");
-                    self.uart.write_hex8(reason);
-                    self.uart.write_line(" (4 confirm failed, B DHKey check, C comparison refused)");
+                    self.uart.write_str("[ble] pairing failed: ");
+                    let _ = write!(Text(self.uart), "{}", console::pairing_failed(status, reason));
+                    self.uart.write_line("");
                 }
             }
             VendorEvent::SlaveSecurityInitiated => self.uart.write_line("[ble] security request sent"),
@@ -2462,6 +2460,7 @@ impl Link<'_> {
             | VendorEvent::GattProcTimeout { .. }
             | VendorEvent::Notification { .. }
             | VendorEvent::L2capUpdateRequest { .. } => {}
+            VendorEvent::L2capProcTimeout { .. } => self.uart.write_line("[ble] the central never answered the interval request: the chip gave up waiting"),
             VendorEvent::L2capUpdateResponse { accepted, .. } => {
                 if !accepted {
                     UPDATES_REFUSED.fetch_add(1, Ordering::Relaxed);
@@ -2647,11 +2646,9 @@ fn strap_said(uart: Uart, link: ConnHandle, what: &str, status: Option<u8>) {
 fn strap_refused(uart: Uart, link: ConnHandle, status: bluenrg2::PairingStatus, reason: Option<PairingReason>) {
     uart.write_str("[ble] strap 0x");
     link.raw().to_be_bytes().into_iter().for_each(|b| uart.write_hex8(b));
-    uart.write_str(" asked to pair and was refused, status ");
-    uart.write_hex8(status.into_inner());
-    uart.write_str(" reason ");
-    uart.write_hex8(reason.map_or(0, PairingReason::into_inner));
-    uart.write_line(" (03: it cannot compare a number); its readings come unencrypted");
+    uart.write_str(" asked to pair and was refused, ");
+    let _ = write!(Text(uart), "{}", console::pairing_failed(status, reason));
+    uart.write_line(" (AUTH_REQ_CANNOT_BE_MET: it cannot compare a number); its readings come unencrypted");
 }
 
 /// The clock the shadow keeps, as the trace stamps packets.

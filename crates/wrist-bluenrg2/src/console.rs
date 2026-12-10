@@ -1,6 +1,6 @@
 //! The chip's values as the watch's console words them.
 
-use bluenrg2::{AddrKind, Address, BdAddr, BootReason};
+use bluenrg2::{AddrKind, Address, BdAddr, BootReason, PairingReason, PairingStatus};
 use core::fmt;
 
 /// What a boot reason says of the chip's last start, in a few words.
@@ -18,6 +18,37 @@ pub const fn boot_reason(reason: BootReason) -> &'static str {
         BootReason::ECC_ERROR => "an ECC error reset",
         _ => "a reason unknown",
     }
+}
+
+/// A failed pairing's status and reason as `status 02 FAILED, reason 0B SMP_SC_DHKEY_CHECK_FAILED`,
+/// each code with ST's name for it when it has one (`bluenrg1_events.h`); a reason the chip left
+/// out is `none`.
+#[must_use]
+pub const fn pairing_failed(status: PairingStatus, reason: Option<PairingReason>) -> PairingFailed {
+    PairingFailed { status, reason }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairingFailed {
+    status: PairingStatus,
+    reason: Option<PairingReason>,
+}
+
+impl fmt::Display for PairingFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "status ")?;
+        named(f, self.status.into_inner(), self.status.name())?;
+        write!(f, ", reason ")?;
+        match self.reason {
+            Some(r) => named(f, r.into_inner(), r.name()),
+            None => write!(f, "none"),
+        }
+    }
+}
+
+fn named(f: &mut fmt::Formatter<'_>, code: u8, name: Option<&str>) -> fmt::Result {
+    write!(f, "{code:02X}")?;
+    name.map_or(Ok(()), |n| write!(f, " {n}"))
 }
 
 /// `0A:1B:2C:3D:4E:5F`, then ` (random)` for a random address, resolved or not, or

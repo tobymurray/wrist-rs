@@ -666,6 +666,7 @@ impl<'a> Core<'a> {
                 }
             }
             RadioEvent::ParamsAnswered { link, accepted } => self.answered(now, link, accepted),
+            RadioEvent::ParamsUnanswered { link } => self.unanswered(now, link),
             RadioEvent::Params { link, result } => self.params(now, link, result, out),
             RadioEvent::Encryption { link, on } => {
                 let on = on == Ok(true);
@@ -745,6 +746,15 @@ impl<'a> Core<'a> {
                 self.back_off(now, OpKind::UpdateParams);
             }
         }
+    }
+
+    /// The chip gave up on the central's answer: the ask ends timed out, as at its deadline, and
+    /// the chip takes another.
+    fn unanswered(&mut self, now: Instant, link: ConnHandle) {
+        if self.state.phone.link() == Some(link) {
+            self.phone_busy_until = None;
+        }
+        self.time_out(now, |p| p.op.kind() == OpKind::UpdateParams && p.op.link() == Some(link));
     }
 
     /// A link's new parameters: the end of a central's ask, but not of the phone's, whose update
@@ -1067,13 +1077,18 @@ impl<'a> Core<'a> {
 
     /// An operation the driver let pass its deadline is ended here.
     fn expire(&mut self, now: Instant) {
-        if let Some(p) = self.pending.filter(|p| now >= p.deadline + GRACE) {
+        self.time_out(now, |p| now >= p.deadline + GRACE);
+    }
+
+    /// Each operation in flight that `ends` names, ended timed out.
+    fn time_out(&mut self, now: Instant, ends: impl Fn(&Pending) -> bool) {
+        if let Some(p) = self.pending.filter(|p| ends(p)) {
             self.pending = None;
             self.advertising_unknown |= p.op.kind() == OpKind::Advertise;
             self.timed_out(now, &p, self.pending_link_went);
         }
         for i in 0..QUEUE {
-            if let Some((p, link_went)) = self.passed[i].filter(|(p, _)| now >= p.deadline + GRACE) {
+            if let Some((p, link_went)) = self.passed[i].filter(|(p, _)| ends(p)) {
                 self.passed[i] = None;
                 self.timed_out(now, &p, link_went);
             }

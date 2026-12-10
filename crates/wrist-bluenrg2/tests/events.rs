@@ -88,6 +88,13 @@ fn a_centrals_answer_to_the_watchs_request_is_one_event_accepted_or_not() {
     assert_eq!(one(&vendor(0x0800, &[0x01, 0x08, 0x01])), Some(RadioEvent::EventsLost), "malformed");
 }
 
+/// `ACI_L2CAP_PROC_TIMEOUT_EVENT`: the chip gave up on the central's answer.
+#[test]
+fn a_request_the_central_never_answers_ends_in_the_chips_timeout() {
+    assert_eq!(one(&vendor(0x0801, &[0x01, 0x08, 0x00])), Some(RadioEvent::ParamsUnanswered { link: link() }));
+    assert_eq!(one(&vendor(0x0801, &[0x01, 0x08, 0x02, 0x12, 0x34])), Some(RadioEvent::ParamsUnanswered { link: link() }));
+}
+
 #[test]
 fn a_disconnection_ends_the_link_and_a_failed_one_is_unknown() {
     assert_eq!(one(&hci(0x05, &[0x00, 0x01, 0x08, 0x13])), Some(RadioEvent::LinkDown { link: link(), reason: Reason(0x13) }));

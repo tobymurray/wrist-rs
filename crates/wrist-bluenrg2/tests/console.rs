@@ -1,7 +1,7 @@
 //! The chip's values as the console words them.
 
 use bluenrg2::{bonded_devices, AddrKind, Address, BdAddr, BootReason};
-use wrist_bluenrg2::console::{address, boot_reason, parse_address};
+use wrist_bluenrg2::console::{address, boot_reason, pairing_failed, parse_address};
 
 #[test]
 fn every_boot_reason_is_described_apart() {
@@ -86,4 +86,15 @@ fn hr_takes_every_address_as_it_is_printed() {
         let a = Address { kind: AddrKind::new(kind), addr: BdAddr::new(bytes) };
         proptest::prop_assert_eq!(parse_strap(address(a).as_str()), Ok(a));
     });
+}
+
+/// The pairing legend is the chip's names, every code ST names (05 too), and the bare code beyond.
+#[test]
+fn a_failed_pairing_reads_with_the_chips_names() {
+    use bluenrg2::{PairingReason, PairingStatus};
+    let text = |s, r: Option<u8>| pairing_failed(PairingStatus::new(s), r.map(PairingReason::new)).to_string();
+    assert_eq!(text(0x02, Some(0x0B)), "status 02 FAILED, reason 0B SMP_SC_DHKEY_CHECK_FAILED");
+    assert_eq!(text(0x05, Some(0x03)), "status 05 ENCRYPTION_NOT_SUPPORTED, reason 03 AUTH_REQ_CANNOT_BE_MET");
+    assert_eq!(text(0x01, None), "status 01 TIMEOUT, reason none");
+    assert_eq!(text(0x06, Some(0x7F)), "status 06, reason 7F");
 }

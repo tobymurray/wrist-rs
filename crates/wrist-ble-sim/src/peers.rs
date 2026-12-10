@@ -29,6 +29,16 @@ pub enum Keys {
     ChipLost,
 }
 
+/// A phone's answer to this device's parameter request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Answers {
+    /// Within its own range.
+    Grants,
+    Refuses,
+    /// Never: the chip gives up waiting.
+    Ignores,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Phone {
     pub os: Os,
@@ -36,8 +46,8 @@ pub struct Phone {
     pub keys: Keys,
     /// The person at the phone confirms a numeric comparison this long after it shows.
     pub confirms_after: Option<Millis>,
-    /// The phone's answer to this device's parameter request ends in a failed update.
-    pub update_fails: bool,
+    /// How the phone answers this device's parameter request.
+    pub asks: Answers,
     /// With `Keys::PhoneLost`: the chip reports the lost bond before the failed pairing.
     pub bond_lost_first: bool,
     /// Subscribes to the console once encrypted.
@@ -52,7 +62,7 @@ impl Phone {
             addr: PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([n, 0x10, 0x20, 0x30, 0x40, 0xC0]) },
             keys: Keys::Bonded,
             confirms_after: Some(Millis::secs(4)),
-            update_fails: false,
+            asks: Answers::Grants,
             bond_lost_first: true,
             console: true,
         }
