@@ -7,17 +7,19 @@ use crate::{ConnHandle, Instant, Millis, PairingStep, PeerAddr};
 pub const ASK_TO_PAIR_AFTER: Millis = Millis::secs(5);
 
 
-/// A numeric comparison waits this long for the user: the Security Manager's own timeout (Core 6.0
-/// Vol 3 Part H §3.4).
-pub const NUMERIC_DEADLINE: Millis = Millis::secs(30);
+/// The Security Manager's timeout (Core 6.0 Vol 3 Part H §3.4). The chip ends an unanswered
+/// comparison at it, with no answer from the watch (HARDWARE.md).
+pub const SMP_TIMEOUT: Millis = Millis::secs(30);
+
+/// A numeric comparison waits this long for the user.
+pub const NUMERIC_DEADLINE: Millis = SMP_TIMEOUT;
 
 /// A comparison still open this long past [`NUMERIC_DEADLINE`] lost the chip's outcome, so it is
 /// refused and counted failed.
 pub const NUMERIC_BACKSTOP: Millis = Millis::secs(30);
 
-/// A pairing with no outcome this long after its comparison was answered or timed out has failed:
-/// the Security Manager's own timeout (Core Vol 3 Part H §3.4).
-pub const PAIRING_OUTCOME: Millis = Millis::secs(30);
+/// A pairing with no outcome this long after its comparison was answered or timed out has failed.
+pub const PAIRING_OUTCOME: Millis = SMP_TIMEOUT;
 
 /// A security request with no outcome this long after it has failed: past the chip's own report of
 /// an unanswered one, which a link whose earlier pairing timed out never gets (HARDWARE.md).

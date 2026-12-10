@@ -81,7 +81,7 @@ use wrist_ble::{
 };
 use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
 use wrist_ble::policy::invariants::Invariant;
-use wrist_ble::policy::phone::Phone;
+use wrist_ble::policy::phone::{self, Phone};
 use wrist_ble::policy::peripheral::Stage;
 use wrist_ble::policy::profile::HEART_RATE;
 use wrist_ble::policy::status::{next_change, status, PeerLog, PhoneStatus, Status as CoreStatus, StatusLog};
@@ -96,7 +96,7 @@ use wrist_bluenrg2::snapshot::{Snap, Snapping};
 use wrist_bluenrg2::start::{Setup, Start, Starting, Step};
 use wrist_bluenrg2::transport::{self, Counts};
 use wrist_logic::cadence::Cadence;
-use wrist_logic::pages::{KeyNotice, Owed, Pairing, Prompt};
+use wrist_logic::pages::{KeyNotice, Pairing, Prompt};
 use wrist_bluenrg2::wake::ble::restart::{self, Boot};
 use wrist_bluenrg2::wake::ble::{server, Lines, Outbox, Power, Radio, Scan, Sink, Write, Writes};
 
@@ -294,6 +294,8 @@ static UNKNOWN: AtomicU32 = AtomicU32::new(0);
 static BONDED: AtomicU8 = AtomicU8::new(0);
 static BONDED_READ: AtomicBool = AtomicBool::new(false);
 static PROMPT: Mutex<CriticalSectionRawMutex, Cell<Prompt>> = Mutex::new(Cell::new(Prompt::None));
+// The digits stop as the core gives up on the comparison and refuses it.
+const _: () = assert!(wrist_logic::pages::PROMPT_MS == (phone::NUMERIC_DEADLINE.0 + phone::NUMERIC_BACKSTOP.0) as u64);
 static KEY: Mutex<CriticalSectionRawMutex, Cell<KeyNotice<bluenrg2::Address>>> = Mutex::new(Cell::new(KeyNotice::None));
 /// The address written into the chip, little-endian as the chip holds it.
 static ADDRESS: [AtomicU8; 6] = [const { AtomicU8::new(0) }; 6];
@@ -918,8 +920,6 @@ struct Link<'d> {
     writes: Writes,
     /// Deferred work raised by events, done from the main loop.
     passkey_for: Option<ConnHandle>,
-    /// The comparison's answer was given, by the wearer or for want of room, not by the core's deadline.
-    answer_given: bool,
     recount_bonds: bool,
     /// The bonds read last, to name any the chip drops at a disconnect.
     bonds: Option<Listing>,
@@ -986,7 +986,6 @@ impl<'d> Link<'d> {
             flash,
             writes: Writes::default(),
             passkey_for: None,
-            answer_given: false,
             recount_bonds: false,
             bonds: None,
             check_bonds: false,
@@ -1282,23 +1281,18 @@ impl Link<'_> {
             self.answer_passkey(h).await;
         }
         let now = Instant::now().as_millis();
-        let owed = PROMPT.lock(|p| {
+        let (prompt, owed) = PROMPT.lock(|p| {
             let prompt = p.get();
-            let owed = prompt.owed().filter(|&(at, _)| at <= now).map(|(_, owed)| owed);
+            let owed = prompt.owed().filter(|&(at, _)| at <= now).map(|(_, yes)| yes);
             if owed.is_some() {
                 p.set(Prompt::None);
             }
-            owed
+            (prompt, owed)
         });
-        match owed {
-            Some(Owed::Given(yes)) => {
-                self.answer_given = true;
-                trace::packet(trace::Dir::Answer, &[u8::from(yes)]);
-                self.shadow.answer(now_ms(), yes);
-            }
-            // The digits only stop: the pairing ends without the radio's answer.
-            Some(Owed::Expired) => self.uart.write_line("[ble] comparison not answered on the watch"),
-            None => {}
+        // Unanswered, the digits only stop: the core answers at its own deadline.
+        if let Some(yes) = owed.filter(|&yes| prompt == Prompt::Answered(yes)) {
+            trace::packet(trace::Dir::Answer, &[u8::from(yes)]);
+            self.shadow.answer(now_ms(), yes);
         }
     }
 
@@ -1965,11 +1959,7 @@ impl Link<'_> {
                 self.uart.write_line("");
             }
             (Op::Scan(p), status) => self.scan_issued(p, status),
-            (Op::ConfirmNumeric(_, yes), Ok(0)) => self.uart.write_line(match (yes, core::mem::take(&mut self.answer_given)) {
-                (true, _) => "[ble] comparison confirmed",
-                (false, true) => "[ble] comparison rejected",
-                (false, false) => "[ble] comparison not answered: refused",
-            }),
+            (Op::ConfirmNumeric(_, yes), Ok(0)) => self.uart.write_line(if yes { "[ble] comparison confirmed" } else { "[ble] comparison rejected" }),
             (Op::ConfirmNumeric(..), Ok(s)) => {
                 self.uart.write_str("[ble] comparison answer refused, status ");
                 self.uart.write_hex8(s);

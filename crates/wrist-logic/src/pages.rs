@@ -127,7 +127,8 @@ pub enum Pairing {
     Compare,
 }
 
-/// How long a pairing's digits wait for the wearer: past any pairing's own timeout.
+/// How long a pairing's digits wait for the wearer: as long as the radio's core waits for a
+/// comparison's outcome, past the Security Manager's own timeout.
 pub const PROMPT_MS: u64 = 60_000;
 
 /// A pairing's six digits, from the radio's prompt until the wearer answers or the pairing ends.
@@ -180,24 +181,16 @@ impl Prompt {
         waiting
     }
 
-    /// When the radio owes the chip the comparison's answer, and which: the one given, or none
-    /// once the digits stop waiting.
+    /// When the radio owes the chip the comparison's answer, and the answer: the wearer's, or
+    /// no once the digits stop waiting.
     #[must_use]
-    pub const fn owed(self) -> Option<(u64, Owed)> {
+    pub const fn owed(self) -> Option<(u64, bool)> {
         match self {
-            Self::Waiting(Pairing::Compare, _, since) => Some((since.saturating_add(PROMPT_MS), Owed::Expired)),
-            Self::Answered(yes) => Some((0, Owed::Given(yes))),
+            Self::Waiting(Pairing::Compare, _, since) => Some((since.saturating_add(PROMPT_MS), false)),
+            Self::Answered(yes) => Some((0, yes)),
             _ => None,
         }
     }
-}
-
-/// The comparison's answer the radio owes the chip.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Owed {
-    Given(bool),
-    /// None before the digits stopped waiting.
-    Expired,
 }
 
 /// The action `press` takes on `page` while `pairing`, if any.
@@ -574,11 +567,11 @@ mod tests {
     fn an_answered_comparison_waits_no_longer() {
         let mut prompt = Prompt::Waiting(Pairing::Compare, 123_456, 0);
         assert_eq!(prompt.waiting(0), Some((Pairing::Compare, 123_456)));
-        assert_eq!(prompt.owed(), Some((PROMPT_MS, Owed::Expired)));
+        assert_eq!(prompt.owed(), Some((PROMPT_MS, false)));
         assert!(prompt.answer(true, 0));
-        assert_eq!((prompt.waiting(0), prompt.owed(), prompt.ends_ms(0)), (None, Some((0, Owed::Given(true))), None));
+        assert_eq!((prompt.waiting(0), prompt.owed(), prompt.ends_ms(0)), (None, Some((0, true)), None));
         assert!(!prompt.answer(false, 0));
-        assert_eq!(prompt.owed(), Some((0, Owed::Given(true))));
+        assert_eq!(prompt.owed(), Some((0, true)));
         let mut passkey = Prompt::Waiting(Pairing::Passkey, 1, 0);
         assert!(!passkey.answer(true, 0));
         assert_eq!((passkey.waiting(0), passkey.owed()), (Some((Pairing::Passkey, 1)), None));
@@ -589,7 +582,7 @@ mod tests {
     fn a_comparison_answered_after_its_digits_stop_is_not() {
         let mut prompt = Prompt::Waiting(Pairing::Compare, 7, 1_000);
         assert!(!prompt.answer(true, 1_000 + PROMPT_MS));
-        assert_eq!(prompt.owed(), Some((1_000 + PROMPT_MS, Owed::Expired)));
+        assert_eq!(prompt.owed(), Some((1_000 + PROMPT_MS, false)));
         assert!(prompt.answer(true, 1_000 + PROMPT_MS - 1));
     }
 
