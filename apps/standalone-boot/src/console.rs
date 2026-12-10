@@ -575,7 +575,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
     match cmd.strip_suffix(b" ").unwrap_or(cmd) {
         b"help" | b"?" => {
             uart.write_line(
-                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM|on|off|test|wake-test <s>] power [gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|stress [...]] press <up|down|back|select> [long] modules [force view|link1] haptic [tap|alarm|stop] flash survey|ecc-test|log-test staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
+                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM|on|off|test|wake-test <s>] power [gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|stress [...]] press <up|down|back|select> [long] modules [force view|link1] haptic [tap|alarm|stop] flash survey|ecc-test|log-test workout [start|stop|lap|list|mark <id>] staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
             );
             uart.pace().await;
             uart.write_line("[usb]   boot: the loader's state word; update: stream a new application (tools/wrist-update.py)");
@@ -597,6 +597,8 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             uart.write_line("[usb]   flash survey: which pages hold anything or raise ECC errors, a CRC per region, and the flash controller's status; never writes flash");
             uart.write_line("[usb]   flash ecc-test: reads ST's 1-bit and 2-bit ECC test words; the NMI must catch the second");
             uart.write_line("[usb]   flash log-test: erases each workout log page, programs and reads back a quad-word, and erases it again");
+            uart.write_line("[usb]   workout: a cardio workout's heart rate from the strap, once a second, into the log in flash; bare, the one being recorded or the room for one");
+            uart.write_line("[usb]   workout list: the stored activities; mark <id>: archived, so the log may drop it");
             uart.pace().await;
             #[cfg(feature = "ble")]
             uart.write_line("[usb]   ble [on|off|version|yes|no|bonds|status|selftest|forget [address]|disconnect|profile auto|cable|battery|interval now <min> <max>]: the radio; off until `ble on`, which persists; `ble yes` confirms a pairing");
@@ -663,6 +665,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             }
         }
         rest if rest == b"flash" || rest.starts_with(b"flash ") => crate::flash::command(&rest[5..], uart),
+        rest if rest == b"workout" || rest.starts_with(b"workout ") => crate::workout::command(&rest[7..], uart).await,
         rest if rest.starts_with(b"staging ") => crate::update::staging_command(&rest[8..], uart),
         b"update revert" => update::REVERT.signal(()),
         b"boot" => {

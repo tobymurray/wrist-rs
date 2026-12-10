@@ -83,8 +83,9 @@ use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
 use wrist_ble::policy::invariants::Invariant;
 use wrist_ble::policy::phone::{self, Phone};
 use wrist_ble::policy::peripheral::Stage;
-use wrist_ble::policy::profile::HEART_RATE;
-use wrist_ble::policy::status::{next_change, status, PeerLog, PhoneStatus, Status as CoreStatus, StatusLog};
+use wrist_ble::policy::peripheral::fresh_for;
+use wrist_ble::policy::profile::{Kind, HEART_RATE};
+use wrist_ble::policy::status::{next_change, status, PeerLog, PeerState, PhoneStatus, Status as CoreStatus, StatusLog};
 use wrist_display::glass::peers::{phone_link, Row, Sensor};
 use wrist_ble::policy::tally::Tally;
 use wrist_bluenrg2::shadow::verdict::Disagreement;
@@ -2046,7 +2047,7 @@ impl Link<'_> {
         if self.status_log.last(now, &s) {
             write_status_line(self.uart, &s);
         }
-        shown(&s);
+        shown(&s, now);
     }
 
     /// The core's counters and the radio onto the `ble` line, and a status line, and one for a
@@ -2056,7 +2057,7 @@ impl Link<'_> {
         let now = self.shadow.now();
         let s = status(self.shadow.state(), now);
         TALLY.lock(|t| t.set(self.shadow.core_tally()));
-        shown(&s);
+        shown(&s, now);
         if self.status_log.due(now, &s) {
             write_status_line(self.uart, &s);
         }
@@ -2522,10 +2523,26 @@ pub fn sensor() -> Sensor {
     SENSOR.lock(Cell::get)
 }
 
-/// `s` on the face and the Bluetooth and sensor pages, each redrawn only if what it shows has
-/// changed; a new number alone on the face waits for its next redraw unless the reading's
-/// cadence is every second.
-fn shown(s: &CoreStatus) {
+/// The strap's latest heart rate, and when it came in milliseconds since boot.
+static HEART_RATE_READ: Mutex<CriticalSectionRawMutex, Cell<Option<(u64, u16)>>> = Mutex::new(Cell::new(None));
+
+/// The strap's heart rate for a workout's sample at `now_ms`, if a fresh reading came.
+pub fn heart_rate(now_ms: u64) -> Option<u8> {
+    let fresh = u64::from(fresh_for(&HEART_RATE).0);
+    wrist_workout::record::heart_rate(HEART_RATE_READ.lock(Cell::get), now_ms, fresh)
+}
+
+/// `s`, as it was at `now`, on the face and the Bluetooth and sensor pages, each redrawn only if
+/// what it shows has changed; a new number alone on the face waits for its next redraw unless
+/// the reading's cadence is every second.
+fn shown(s: &CoreStatus, now: wrist_ble::Instant) {
+    let reading = s.peers.iter().flatten().find(|p| p.kind == Kind::HeartRate).and_then(|p| match p.state {
+        PeerState::Live { value, age, .. } | PeerState::Unstable { value: Some(value), age, .. } => {
+            Some((now.0.saturating_sub(u64::from(age.0)), value))
+        }
+        _ => None,
+    });
+    HEART_RATE_READ.lock(|h| h.set(reading));
     let (row, sensor) = (Row::of(s), Sensor::of(s));
     let was = ROW.lock(|r| r.replace(row));
     if was != row {
