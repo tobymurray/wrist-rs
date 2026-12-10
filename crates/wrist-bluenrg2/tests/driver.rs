@@ -9,7 +9,7 @@ use std::task::{Context, Poll, Waker};
 use bluenrg2::BootReason;
 use common::{driver, driver_at, event, Shared, TestDriver};
 use embassy_futures::block_on;
-use wrist_ble::{ConnHandle, ConnParams, FailureKind, Interval, Op, OpId, OpKind, Outcome, RadioEvent, ResetCause, Slots, Reason, Timeout};
+use wrist_ble::{ConnHandle, ConnParams, FailureKind, Op, OpId, OpKind, Outcome, RadioEvent, ResetCause, Reason};
 use wrist_bluenrg2::driver::{Got, Reply, Unanswered, BOOT_WITHIN_US, DRAIN_READS, RESET_MS, REPLY_WITHIN_US};
 use wrist_bluenrg2::gatt::Handles;
 use wrist_bluenrg2::op_deadline;
@@ -321,7 +321,7 @@ fn an_operation_the_chip_took_ends_in_what_the_next_drain_hands_out() {
     assert_eq!(d.settle(&Op::Advertise(None), &Ok(reply(0x00))), Ok(OpId(0)));
     assert_eq!(d.settle(&Op::Advertise(None), &Ok(reply(0x0C))).map_err(|f| f.native), Err(0x0C), "refused, the chip's code kept");
     assert_eq!(d.settle(&Op::Advertise(None), &Err(Unanswered::NoReply)).map_err(|f| f.kind), Err(FailureKind::Timeout));
-    let params = ConnParams { interval_min: Interval::from_u16(12), interval_max: Interval::from_u16(24), latency: 0, timeout: Timeout::from_u16(500), ce_len: Slots::from_u16(0) };
+    let params = ConnParams::new(12, 24, 0, 500, 4).unwrap();
     assert_eq!(d.settle(&Op::UpdateParams(ConnHandle::new(0x0801), params), &Ok(reply(0x00))), Ok(OpId(1)));
     assert_eq!(d.due(), Some(u64::from(op_deadline(OpKind::UpdateParams).0) * 1_000), "the ask waits for the central");
     c.borrow_mut().queued.push(event(0xFF, &[0x00, 0x08, 0x01, 0x08, 0x00, 0x00]));
@@ -339,7 +339,7 @@ fn an_operation_answered_around_a_restart_is_not_taken() {
     let (c, mut d) = driver(128);
     let (_, r) = exchange(&c, &mut d, vec![[complete(OPCODE, 0x00, &[]), boot(0x01)].concat()]);
     assert!(r.is_ok(), "the reply came before the restart");
-    let params = ConnParams { interval_min: Interval::from_u16(12), interval_max: Interval::from_u16(24), latency: 0, timeout: Timeout::from_u16(500), ce_len: Slots::from_u16(0) };
+    let params = ConnParams::new(12, 24, 0, 500, 4).unwrap();
     assert_eq!(d.settle(&Op::UpdateParams(ConnHandle::new(0x0801), params), &r).map_err(|f| f.kind), Err(FailureKind::NotTaken));
     assert_eq!(d.due(), None, "nothing waits on a chip that restarted");
     let refused = Ok(Reply { status: 0x0C, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 });
@@ -375,7 +375,7 @@ fn a_loss_of_the_drivers_own_lets_go_of_the_links_seen_down() {
     d.drain();
     let got: Vec<Got> = drained(&mut d).into_iter().map(|(_, g)| g).collect();
     assert_eq!(got.last(), Some(&Got::Event(RadioEvent::EventsLost)));
-    let params = ConnParams { interval_min: Interval::from_u16(12), interval_max: Interval::from_u16(24), latency: 0, timeout: Timeout::from_u16(500), ce_len: Slots::from_u16(0) };
+    let params = ConnParams::new(12, 24, 0, 500, 4).unwrap();
     assert_eq!(d.settle(&Op::UpdateParams(ConnHandle::new(0x0801), params), &Ok(reply(0x00))), Ok(OpId(0)));
     assert!(d.due().is_some(), "after a loss the link isn't known to be down: the ask waits");
 }
@@ -393,7 +393,7 @@ fn trace(fixture: &str) -> Vec<(u64, bool, Vec<u8>)> {
 /// `ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_REQ`'s packet as the operation it carries out.
 fn interval_ask(packet: &[u8]) -> Op {
     let u = |i: usize| u16::from_le_bytes([packet[4 + i], packet[5 + i]]);
-    let params = ConnParams { interval_min: Interval::from_u16(u(2)), interval_max: Interval::from_u16(u(4)), latency: u(6), timeout: Timeout::from_u16(u(8)), ce_len: Slots::from_u16(0) };
+    let params = ConnParams::new(u(2), u(4), u(6), u(8), 4).unwrap();
     Op::UpdateParams(ConnHandle::new(u(0)), params)
 }
 

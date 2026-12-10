@@ -142,7 +142,7 @@ fn battery() -> Goals {
 }
 
 fn cable() -> Goals {
-    Goals { radio_on: true, power: Power::Cable, ..Goals::OFF }
+    Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, ..Goals::OFF.phone }, ..Goals::OFF }
 }
 
 fn asks(ops: &[Op]) -> usize {
@@ -178,8 +178,8 @@ fn a_missing_key_is_told() {
 fn an_ask_is_left_out_by_the_cores_rules() {
     use wrist_ble::{ConnParams, PairingEvent, PairingStep};
     use wrist_ble::policy::engine::Omitted;
-    let fits = ConnParams { interval_min: OPENED.interval, interval_max: OPENED.interval, latency: OPENED.latency, timeout: OPENED.timeout, ce_len: Duration::from_u16(0) };
-    let other = ConnParams { latency: OPENED.latency + 1, ..fits };
+    let fits = ConnParams::new(OPENED.interval.as_u16(), OPENED.interval.as_u16(), OPENED.latency, OPENED.timeout.as_u16(), 4).unwrap();
+    let other = ConnParams::new(OPENED.interval.as_u16(), OPENED.interval.as_u16(), OPENED.latency + 1, OPENED.timeout.as_u16(), 4).unwrap();
     let mut b = Bench::new(battery());
     assert_eq!(b.core.omits_ask(b.now, &fits), None, "no link");
     b.phone_up(1_000);
@@ -191,10 +191,10 @@ fn an_ask_is_left_out_by_the_cores_rules() {
     let mut b = Bench::new(cable());
     b.phone_up(1_000);
     b.encrypted(1_100);
-    let now = interval_now_ask(6, 6);
+    let now = interval_now_ask(6, 6).unwrap();
     assert_eq!(b.at(1_150, Input::IntervalNow(now)).op, Some(Op::UpdateParams(link(), now)));
     b.accept();
-    let driver = ConnParams { ce_len: Duration::from_u16(0), ..now };
+    let driver = ConnParams::new(6, 6, 0, 500, 1).unwrap();
     assert_eq!(b.core.omits_ask(b.now, &driver), Some(Omitted::Asked), "the core's own ask, made");
     b.at(1_180, Input::Radio(RadioEvent::ParamsAnswered { link: link(), accepted: false }));
     assert_eq!(b.core.omits_ask(b.now, &driver), Some(Omitted::Asked), "refused, the same ask again");
@@ -203,7 +203,7 @@ fn an_ask_is_left_out_by_the_cores_rules() {
     b.encrypted(1_100);
     assert!(b.at(1_150, Input::IntervalNow(now)).op.is_some());
     b.refuse(FailureKind::ModeExclusion);
-    assert_eq!(b.at(1_160, Input::IntervalNow(interval_now_ask(8, 8))).op, None, "backing off");
+    assert_eq!(b.at(1_160, Input::IntervalNow(interval_now_ask(8, 8).unwrap())).op, None, "backing off");
     assert_eq!(b.core.omits_ask(b.now, &driver), None, "a want since replaced");
     let mut b = Bench::new(battery());
     b.phone_up(1_000);
@@ -441,7 +441,7 @@ fn an_answer_passes_a_pending_security_request() {
 }
 
 fn stop_advertising() -> Goals {
-    Goals { phone: PhoneGoal { discoverable: false, pairing_open: false }, ..battery() }
+    Goals { phone: PhoneGoal { discoverable: false, pairing_open: false, ..battery().phone }, ..battery() }
 }
 
 /// I2: a chip that says busy to everything, or takes nothing, is restarted once its budget is
@@ -494,7 +494,7 @@ fn an_occasional_busy_refusal_is_only_retried() {
 /// of the encrypted link's parameters is let go, and it is judged afresh.
 #[test]
 fn a_link_a_resync_finds_again_is_judged_afresh() {
-    let mut b = Bench::new(Goals { radio_on: true, power: Power::Cable, ..Goals::OFF });
+    let mut b = Bench::new(Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, ..Goals::OFF.phone }, ..Goals::OFF });
     b.phone_up(1_000);
     let out = b.at(1_300, Input::Radio(RadioEvent::Encryption { link: link(), on: Ok(true) }));
     assert_eq!(out.op, None, "30 ms fits the cable's ask: {out:?}");
@@ -515,7 +515,7 @@ fn a_chip_that_stays_busy_is_restarted_under_the_phones_link() {
     let mut restarted = 0;
     for i in 1..u16::from(BUSY_BUDGET) {
         // A new want each time (the console's ask), so each is asked at once and refused busy.
-        let now = wrist_bluenrg2::shadow::menu::interval_now_ask(8 + i, 8 + i);
+        let now = wrist_bluenrg2::shadow::menu::interval_now_ask(8 + i, 8 + i).unwrap();
         let t = 2_000 + u64::from(i) * 40_000;
         let out = b.at(t, Input::IntervalNow(now));
         let out = if out.op.is_some() { out } else { b.at(t + 33_000, Input::Tick) };
@@ -608,7 +608,7 @@ fn a_full_bucket_earns_no_credit() {
 #[test]
 fn the_consoles_ask_with_no_link_is_ignored() {
     let mut b = Bench::new(cable());
-    let now = interval_now_ask(6, 6);
+    let now = interval_now_ask(6, 6).unwrap();
     assert_eq!(b.at(500, Input::IntervalNow(now)).op, None);
     b.phone_up(1_000);
     b.encrypted(1_300);
@@ -616,26 +616,12 @@ fn the_consoles_ask_with_no_link_is_ignored() {
     assert_eq!(b.core.phone_want(), Some(MENU.phone[0].params));
 }
 
-/// An ask no request may carry is ignored, 2000 being past what `interval_now_ask`'s supervision
-/// timeout covers (Core 6.0 Vol 6 Part B §4.5.2).
-#[test]
-fn the_consoles_ask_no_request_may_carry_is_ignored() {
-    let mut b = Bench::new(cable());
-    b.phone_up(1_000);
-    b.encrypted(1_300);
-    for (i, (min, max)) in [(5, 5), (7, 6), (2_000, 2_000), (3_201, 3_201)].into_iter().enumerate() {
-        let out = b.at(2_000 + 1_000 * i as u64, Input::IntervalNow(interval_now_ask(min, max)));
-        assert_eq!(out.op, None, "{min}-{max}");
-        assert_eq!(b.core.phone_want(), Some(MENU.phone[0].params), "{min}-{max}");
-    }
-}
-
 /// The console's ask waits for encryption as the menu's does.
 #[test]
 fn the_consoles_ask_waits_for_encryption() {
     let mut b = Bench::new(cable());
     b.phone_up(1_000);
-    let now = interval_now_ask(6, 6);
+    let now = interval_now_ask(6, 6).unwrap();
     assert_eq!(b.at(1_100, Input::IntervalNow(now)).op, None);
     assert_eq!(asks(&b.run_to(4_000)), 0);
     assert_eq!(b.encrypted(4_100).op, Some(Op::UpdateParams(link(), now)));
@@ -648,8 +634,8 @@ fn the_consoles_ask_is_made_only_where_the_link_does_not_fit_it() {
     let mut b = Bench::new(cable());
     b.phone_up(1_000);
     b.encrypted(1_300);
-    assert_eq!(b.at(2_000, Input::IntervalNow(interval_now_ask(20, 30))).op, None, "30 ms fits 20 to 30");
-    let now = interval_now_ask(12, 12);
+    assert_eq!(b.at(2_000, Input::IntervalNow(interval_now_ask(20, 30).unwrap())).op, None, "30 ms fits 20 to 30");
+    let now = interval_now_ask(12, 12).unwrap();
     assert_eq!(b.at(3_000, Input::IntervalNow(now)).op, Some(Op::UpdateParams(link(), now)));
     b.accept();
     let granted = LinkParams { interval: Duration::from_u16(12), latency: 0, timeout: Duration::from_u16(500) };
@@ -673,11 +659,11 @@ fn the_consoles_ask_ends_with_its_link_or_the_menus_ask() {
     let mut b = Bench::new(cable());
     b.phone_up(1_000);
     b.encrypted(1_300);
-    let now = interval_now_ask(12, 12);
+    let now = interval_now_ask(12, 12).unwrap();
     b.at(2_000, Input::IntervalNow(now));
     b.accept();
-    b.at(3_000, Input::Goals(Goals { transfer: true, ..cable() }));
-    assert_eq!(b.core.phone_want(), Some(now), "a transfer on the cable");
+    b.at(3_000, Input::Goals(Goals { power: Power::Battery, ..cable() }));
+    assert_eq!(b.core.phone_want(), Some(now), "a transfer on the battery");
     b.at(4_000, Input::Goals(battery()));
     assert_eq!(b.core.phone_want(), Some(MENU.phone[1].params), "the battery");
     b.at(5_000, Input::IntervalNow(now));
@@ -701,7 +687,7 @@ fn the_consoles_ask_ends_with_a_resync() {
     let mut b = Bench::new(cable());
     b.phone_up(1_000);
     b.encrypted(1_300);
-    let now = interval_now_ask(12, 12);
+    let now = interval_now_ask(12, 12).unwrap();
     for (at, encrypted) in [(2_000, true), (5_000, false)] {
         b.at(at, Input::IntervalNow(now));
         assert_eq!(b.core.phone_want(), Some(now));

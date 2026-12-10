@@ -5,7 +5,7 @@ use wrist_ble::{Activities, Admitted, Change, ConnHandle, ConnParams, Duration, 
 use wrist_ble::policy::chip::{self, Chip, ChipMachine, FaultCause, StartId};
 use wrist_ble::policy::goals::Power;
 use wrist_ble::policy::peripheral::{self as per, Event, Peripheral, Stage, StopReason, Then, GIVE_UP};
-use wrist_ble::policy::phone::{self, askable, Action, Phone, Security};
+use wrist_ble::policy::phone::{self, Action, Phone, Security};
 use wrist_ble::policy::plan::{fingerprint, Conflict, Refused, REFUSED_CAPACITY};
 use wrist_ble::policy::status::PeerState;
 
@@ -662,7 +662,7 @@ impl Schedule for NoAdvertiseWhileInitiating {
         match change {
             Change::Advertise(Some(_)) if current.initiating.is_some() => Err(SchedKind::Excluded(Exclusion::NoAdvertiseWhileInitiating)),
             Change::Connected => Ok(Admitted { slot: Some(SLOT), latency_scale: 1 }),
-            Change::Retime { params, .. } => Ok(Admitted { slot: Some(wrist_ble::CentralSlot { interval: params.interval_max, ..SLOT }), latency_scale: 1 }),
+            Change::Retime { params, .. } => Ok(Admitted { slot: Some(wrist_ble::CentralSlot { interval: params.interval_max(), ..SLOT }), latency_scale: 1 }),
             _ => Ok(Admitted::AS_ASKED),
         }
     }
@@ -678,7 +678,7 @@ impl Schedule for Careless {
 
 const SLOT: wrist_ble::CentralSlot = wrist_ble::CentralSlot { interval: Duration::from_u16(40), latency: 1, ce_len: Duration::from_u16(2), offset: Micros(0) };
 
-const CONNECT: ConnParams = ConnParams { interval_min: Duration::from_u16(40), interval_max: Duration::from_u16(40), latency: 0, timeout: Duration::from_u16(400), ce_len: Duration::from_u16(2) };
+const CONNECT: ConnParams = ConnParams::new(40, 40, 0, 400, 2).unwrap();
 
 #[test]
 fn a_transition_is_checked_at_every_step() {
@@ -756,29 +756,31 @@ fn a_peripheral_link_ends_advertising() {
     assert_eq!((a.advertising, a.peripheral), (None, 1));
 }
 
-fn ask(min: u16, max: u16, latency: u16, timeout: u16) -> ConnParams {
-    ConnParams { interval_min: Duration::from_u16(min), interval_max: Duration::from_u16(max), latency, timeout: Duration::from_u16(timeout), ce_len: Duration::from_u16(0) }
+fn ask(min: u16, max: u16, latency: u16, timeout: u16) -> Option<ConnParams> {
+    ConnParams::new(min, max, latency, timeout, 4)
 }
 
-/// What an L2CAP connection parameter update request may carry (Core 6.0 Vol 3 Part A §4.20), and
-/// the supervision timeout's floor (Vol 6 Part B §4.5.2), at each bound.
 #[test]
-fn phone_asks_only_what_a_request_may_carry() {
-    assert!(askable(&ask(6, 6, 0, 10)));
-    assert!(!askable(&ask(5, 6, 0, 10)), "under 7.5 ms");
-    assert!(!askable(&ask(7, 6, 0, 500)), "the least above the most");
-    assert!(askable(&ask(3_200, 3_200, 0, 3_200)));
-    assert!(!askable(&ask(3_200, 3_201, 0, 3_200)), "over 4 s");
-    assert!(askable(&ask(6, 6, 499, 3_200)));
-    assert!(!askable(&ask(6, 6, 500, 3_200)), "latency 500");
-    assert!(!askable(&ask(6, 6, 0, 9)), "under 100 ms");
-    assert!(!askable(&ask(6, 6, 0, 3_201)), "over 32 s");
+fn conn_params_rejects_2_5ms_and_8s() {
+    assert!(ask(2, 2, 0, 400).is_none(), "2.5 ms");
+    assert!(ask(6_400, 6_400, 0, 3_200).is_none(), "8 s");
+    assert!(ask(6, 6, 0, 10).is_some());
+    assert!(ask(5, 6, 0, 10).is_none(), "under 7.5 ms");
+    assert!(ask(7, 6, 0, 500).is_none(), "the least above the most");
+    assert!(ask(3_200, 3_200, 0, 3_200).is_some());
+    assert!(ask(3_200, 3_201, 0, 3_200).is_none(), "over 4 s");
+    assert!(ask(6, 6, 499, 3_200).is_some());
+    assert!(ask(6, 6, 500, 3_200).is_none(), "latency 500");
+    assert!(ask(6, 6, 0, 9).is_none(), "under 100 ms");
+    assert!(ask(6, 6, 0, 3_201).is_none(), "over 32 s");
     // 8 s against (1 + 0) × 4 s × 2: the timeout must be longer.
-    assert!(!askable(&ask(3_200, 3_200, 0, 800)));
-    assert!(askable(&ask(3_200, 3_200, 0, 801)));
+    assert!(ask(3_200, 3_200, 0, 800).is_none());
+    assert!(ask(3_200, 3_200, 0, 801).is_some());
     // 6 s against (1 + 4) × 600 ms × 2.
-    assert!(!askable(&ask(80, 480, 4, 600)));
-    assert!(askable(&ask(80, 479, 4, 600)));
+    assert!(ask(80, 480, 4, 600).is_none());
+    assert!(ask(80, 479, 4, 600).is_some());
+    assert!(ConnParams::new(6, 6, 0, 10, 0).is_none(), "no event length");
+    assert_eq!(ConnParams::new(6, 6, 0, 10, 1).map(|p| p.ce_len().as_u16()), Some(1));
 }
 
 /// A lost bond the chip reported mid-pairing is still told when the pairing fails, though events
@@ -1127,7 +1129,7 @@ fn the_planner_advertises_beside_a_central_with_the_options_for_it() {
     let mut live = Peripheral::default();
     live.stage = Stage::Live { link, since: t(0) };
     let mut state = with_peer(state, &wrist_ble::policy::profile::HEART_RATE, live);
-    let params = ConnParams { interval_min: SLOT.interval, interval_max: SLOT.interval, latency: SLOT.latency, timeout: Duration::from_u16(400), ce_len: SLOT.ce_len };
+    let params = ConnParams::new(SLOT.interval.as_u16(), SLOT.interval.as_u16(), SLOT.latency, 400, SLOT.ce_len.as_u16()).unwrap();
     state.radio.central[0] = Some(SLOT);
     state.centrals.links[0] = Some(wrist_ble::policy::CentralLink { link, peer: peer(), slot: 0, params, granted: None, held: false });
     let goals = wrist_ble::policy::goals::Goals { peripherals: [state.peers[0].map(|p| p.want), None, None], ..goals };
@@ -1159,7 +1161,7 @@ fn the_planner_holds_its_starts_to_the_reachable_gap() {
     let target = TransitionPlanner.plan(&PlanInput { goals: &goals, state: &state, caps: &caps, schedule: &Careless, menu: &ADVERTISING, refused: &Refused::EMPTY, now: t(0), scan: None });
     assert_eq!((target.phone, target.activities.advertising), (Verdict::Busy(Conflict::Refused), None));
     assert_eq!(plan(&state, &goals).phone, Verdict::Fits);
-    let hidden = wrist_ble::policy::goals::Goals { phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, pairing_open: false }, ..goals };
+    let hidden = wrist_ble::policy::goals::Goals { phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, pairing_open: false, ..goals.phone }, ..goals };
     let mut quiet = state;
     quiet.radio.advertising = Some(wrist_ble::AdvParams { connectable: false, ..ADV_995 });
     let target = TransitionPlanner.plan(&PlanInput { goals: &hidden, state: &quiet, caps: &caps, schedule: &Careless, menu: &ADVERTISING, refused: &Refused::EMPTY, now: t(0), scan: None });

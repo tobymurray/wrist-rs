@@ -108,7 +108,7 @@ impl Bench {
 }
 
 fn goals(discoverable: bool) -> Goals {
-    Goals { radio_on: true, phone: PhoneGoal { discoverable, pairing_open: true }, power: Power::Cable, ..Goals::OFF }
+    Goals { radio_on: true, phone: PhoneGoal { discoverable, pairing_open: true, link: Power::Cable }, power: Power::Cable, ..Goals::OFF }
 }
 
 fn alarms(outs: &[Outputs]) -> Vec<Invariant> {
@@ -310,7 +310,7 @@ fn a_storm_on_one_link_still_alarms() {
     let mut ms = 2_000;
     while b.core.tally.alarms.total() == 0 && ms < 60_000 {
         let power = if ms % 1_000 == 0 { Power::Battery } else { Power::Cable };
-        let outs = b.step(ms, Input::Goals(Goals { power, ..goals(true) }));
+        let outs = b.step(ms, Input::Goals(Goals { power, phone: PhoneGoal { link: power, ..goals(true).phone }, ..goals(true) }));
         assert_eq!(asked(&outs), [OpKind::UpdateParams], "{ms}");
         told.extend(alarms(&outs));
         ms += 500;

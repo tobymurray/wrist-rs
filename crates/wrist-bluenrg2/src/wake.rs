@@ -84,33 +84,18 @@ pub mod ble {
 
     /// On a cable, as responsive as the link allows. On battery, current first: advertising
     /// about once a second (1022.5 ms, an interval phones scan well) and an idle link that
-    /// wakes the radio about once a second, until a transfer asks for speed while it lasts.
+    /// wakes the radio about once a second.
     #[must_use]
-    pub const fn timing(power: Power, transfer: bool) -> Timing {
-        const FAST: Timing = Timing { advertise: 160, interval_min: 12, interval_max: 24, latency: 0, timeout: 500 };
-        match (power, transfer) {
-            (Power::Cable, _) | (Power::Battery, true) => FAST,
-            (Power::Battery, false) => Timing { advertise: 1636, interval_min: 80, interval_max: 160, latency: 4, timeout: 600 },
+    pub const fn timing(power: Power) -> Timing {
+        match power {
+            Power::Cable => Timing { advertise: 160, interval_min: 12, interval_max: 24, latency: 0, timeout: 500 },
+            Power::Battery => Timing { advertise: 1636, interval_min: 80, interval_max: 160, latency: 4, timeout: 600 },
         }
-    }
-
-    /// Whether a supervision timeout keeps to Core 6.B 4.5.2.
-    #[must_use]
-    pub const fn supervised(interval_max: u16, latency: u16, timeout: u16) -> bool {
-        // timeout x 10 ms > (1 + latency) x interval x 1.25 ms x 2
-        timeout as u32 * 4 > (1 + latency as u32) * interval_max as u32
     }
 
     /// `ble interval now`'s latency and supervision timeout (10 ms units).
     pub const NOW_LATENCY: u16 = 0;
     pub const NOW_TIMEOUT: u16 = 500;
-
-    /// `ble interval now <min> <max>`: a range the central may be asked for, at
-    /// [`NOW_LATENCY`] and [`NOW_TIMEOUT`].
-    #[must_use]
-    pub const fn interval_now(min: u16, max: u16) -> bool {
-        6 <= min && min <= max && max <= 3_200 && supervised(max, NOW_LATENCY, NOW_TIMEOUT)
-    }
 
     /// Where the radio is, as `ble` and the page report it.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -425,7 +410,7 @@ pub mod ble {
     pub const fn scan(advertising: Option<u16>) -> Scan {
         let interval = match advertising {
             Some(i) => i,
-            None => timing(Power::Battery, false).advertise,
+            None => timing(Power::Battery).advertise,
         };
         Scan { interval, window: interval - interval / 10 }
     }

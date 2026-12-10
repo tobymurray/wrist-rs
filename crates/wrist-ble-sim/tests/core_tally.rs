@@ -222,7 +222,7 @@ fn drift_is_measured_to_now_and_kept_at_its_worst() {
 
 fn core_with_phone() -> Core<'static> {
     let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
-    let g = Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true }, power: Power::Battery, ..Goals::OFF };
+    let g = Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true, link: Power::Battery }, power: Power::Battery, ..Goals::OFF };
     core.step(t(0), Input::Goals(g));
     let start = core.state.chip.starting().expect("a start");
     assert!(matches!(core.step(t(0), Input::Started(start, Ok(INFO))).op, Some(Op::Advertise(_))));
@@ -525,8 +525,7 @@ fn an_asked_operations_link_that_went_is_remembered_however_many_follow() {
 }
 
 fn params() -> ConnParams {
-    let units = Duration::from_u16(24);
-    ConnParams { interval_min: units, interval_max: units, latency: 0, timeout: Duration::from_u16(400), ce_len: Duration::from_u16(0) }
+    ConnParams::new(24, 24, 0, 400, 4).unwrap()
 }
 
 /// A phone link's first parameter request and the advertising after its end are its own; any

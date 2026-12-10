@@ -37,7 +37,7 @@ impl Act {
     pub fn of_core(op: &Op) -> Option<Self> {
         Some(match op {
             Op::Advertise(Some(_)) => Self::Advertise,
-            Op::UpdateParams(_, p) => Self::Ask(p.interval_min.as_u16(), p.interval_max.as_u16(), p.latency),
+            Op::UpdateParams(_, p) => Self::Ask(p.interval_min().as_u16(), p.interval_max().as_u16(), p.latency()),
             Op::ConfirmNumeric(_, yes) => Self::Confirm(*yes),
             Op::RequestSecurity(_) => Self::RequestSecurity,
             Op::AllowRebond(_) => Self::AllowRebond,

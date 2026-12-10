@@ -193,7 +193,7 @@ impl Schedule for NoScans {
         self.0.fetch_add(1, Ordering::Relaxed);
         match change {
             Change::Scan(Some(_)) => Err(SchedKind::NoSlot),
-            Change::Connected | Change::Retime { .. } => Ok(Admitted { slot: Some(wrist_ble::CentralSlot { interval: live().interval_max, latency: 1, ce_len: live().ce_len, offset: wrist_ble::Micros(0) }), latency_scale: 1 }),
+            Change::Connected | Change::Retime { .. } => Ok(Admitted { slot: Some(wrist_ble::CentralSlot { interval: live().interval_max(), latency: 1, ce_len: live().ce_len(), offset: wrist_ble::Micros(0) }), latency_scale: 1 }),
             _ => Ok(Admitted::AS_ASKED),
         }
     }

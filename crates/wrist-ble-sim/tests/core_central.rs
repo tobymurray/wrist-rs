@@ -6,7 +6,7 @@ use wrist_ble::{
     ScanParams, Slots, MAX_LINKS,
 };
 use wrist_ble::policy::engine::{Core, Input, CONNECT_BUDGET, CONNECT_REFILL};
-use wrist_ble::policy::goals::{Goals, Power, ScanGoal, Want};
+use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal, Want};
 use wrist_ble::policy::plan::Verdict;
 use wrist_ble::policy::peripheral::{attempt_window, Phase, Stage, StopReason, Then, GIVE_UP};
 use wrist_ble::policy::phone::SETTLE;
@@ -59,7 +59,7 @@ struct Bench {
 impl Bench {
     fn new(power: Power, profile: &'static Profile) -> Self {
         let mut b = Self { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
-        b.feed(Input::Goals(Goals { radio_on: true, power, ..Goals::OFF }));
+        b.feed(Input::Goals(Goals { radio_on: true, power, phone: PhoneGoal { link: power, ..Goals::OFF.phone }, ..Goals::OFF }));
         b.feed(Input::Started(b.core.state.chip.starting().expect("a start in flight"), Ok(INFO)));
         b.want(profile);
         b
@@ -131,7 +131,7 @@ impl Bench {
     }
 
     fn connected(&mut self) {
-        let params = LinkParams { interval: connecting().interval_max, latency: 0, timeout: connecting().timeout };
+        let params = LinkParams { interval: connecting().interval_max(), latency: 0, timeout: connecting().timeout() };
         self.event(RadioEvent::LinkUp { link: link(), role: LeConnRole::Central, peer: strap(), params: Some(params) });
     }
 
@@ -212,7 +212,7 @@ fn a_strap_is_set_up_one_procedure_at_a_time_then_retimed() {
     assert_eq!(b.last(), Some(Op::UpdateParams(link(), live())));
     let c = *b.core.state.centrals.link(link()).expect("the strap's link");
     assert_eq!(c.params, live());
-    assert_eq!(b.core.state.radio.central[usize::from(c.slot)].map(|s| s.interval), Some(live().interval_max));
+    assert_eq!(b.core.state.radio.central[usize::from(c.slot)].map(|s| s.interval), Some(live().interval_max()));
 }
 
 /// A chip that finds the characteristic in one procedure and its descriptor in another: the
@@ -462,7 +462,7 @@ fn a_retime_the_peer_refuses_holds_the_link_as_it_is() {
 fn a_retime_that_lands_ends_its_ask_and_holds_nothing() {
     let mut b = Bench::live(Power::Battery);
     b.open.retain(|(_, op)| !matches!(op, Op::UpdateParams(..)));
-    let p = LinkParams { interval: live().interval_max, latency: 0, timeout: live().timeout };
+    let p = LinkParams { interval: live().interval_max(), latency: 0, timeout: live().timeout() };
     b.event(RadioEvent::Params { link: link(), result: Ok(p) });
     assert!(b.core.state.centrals.link(link()).is_some_and(|c| !c.held));
     assert_eq!(b.core.pending().map(|p| p.op), None);
@@ -483,7 +483,7 @@ fn a_peripherals_request_the_link_already_meets_is_accepted_as_it_runs() {
 
     // The re-time landed: a range around it is met as the link runs; one off it is not.
     b.end(|op| matches!(op, Op::UpdateParams(..)), Ok(Outcome::Done));
-    let p = LinkParams { interval: live().interval_max, latency: 0, timeout: live().timeout };
+    let p = LinkParams { interval: live().interval_max(), latency: 0, timeout: live().timeout() };
     b.event(RadioEvent::Params { link: link(), result: Ok(p) });
     let refused = b.core.counters.refused_peer_requests;
     b.event(RadioEvent::PeerParamRequest { link: link(), range: ask(400, 650, 0, 6_000) });
@@ -546,7 +546,7 @@ fn phone_up(b: &mut Bench) {
 #[test]
 fn no_attempt_starts_until_the_phone_has_settled() {
     let mut b = Bench { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
-    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Cable, ..Goals::OFF }));
+    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, ..Goals::OFF.phone }, ..Goals::OFF }));
     b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
     b.now = Instant(1_000);
     phone_up(&mut b);
@@ -655,7 +655,7 @@ fn an_initiation_a_snapshot_lacks_is_over() {
 fn the_cores_wake_follows_the_settle_and_the_pace() {
     // Settled at 4 s: the core asks to step then, and not before.
     let mut b = Bench { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
-    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Cable, ..Goals::OFF }));
+    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, ..Goals::OFF.phone }, ..Goals::OFF }));
     b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
     b.now = Instant(1_000);
     phone_up(&mut b);
@@ -887,7 +887,7 @@ fn a_central_links_refused_update_leaves_the_phones_asks_alone() {
         b.open.retain(|(_, op)| !matches!(op, Op::UpdateParams(l, _) if *l == phone_link()));
         // 7.5 ms, outside every ask of the phone.
         let p = LinkParams { interval: Duration::from_u16(6), latency: 0, timeout: Duration::from_u16(500) };
-        assert!(b.core.phone_want().is_some_and(|w| w.interval_min.as_u16() > 6));
+        assert!(b.core.phone_want().is_some_and(|w| w.interval_min().as_u16() > 6));
         b.event(RadioEvent::Params { link: phone_link(), result: Ok(p) });
         // The strap's link re-timed again, refused.
         if let Some(c) = b.core.state.centrals.links.iter_mut().flatten().next() {
@@ -908,7 +908,7 @@ fn the_core_wakes_when_the_phone_has_settled() {
     b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
     let want = b.core.phone_want().expect("an ask of the phone");
     let peer = PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([7, 7, 7, 7, 7, 0xC0]) };
-    let params = LinkParams { interval: want.interval_max, latency: want.latency, timeout: want.timeout };
+    let params = LinkParams { interval: want.interval_max(), latency: want.latency(), timeout: want.timeout() };
     b.event(RadioEvent::LinkUp { link: phone_link(), role: LeConnRole::Peripheral, peer, params: Some(params) });
     b.event(RadioEvent::Encryption { link: phone_link(), on: Ok(true) });
     b.event(RadioEvent::Pairing(PairingEvent { link: phone_link(), step: PairingStep::Complete }));
@@ -927,7 +927,7 @@ fn the_core_wakes_when_the_phone_has_settled() {
 #[test]
 fn a_security_request_on_the_phones_link_holds_no_attempt_back() {
     let mut b = Bench { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
-    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Cable, ..Goals::OFF }));
+    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, ..Goals::OFF.phone }, ..Goals::OFF }));
     b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
     phone_up(&mut b);
     b.run_to(6_000);
@@ -1097,7 +1097,7 @@ fn a_link_that_comes_up_clears_the_failures_before_it() {
 
 fn bare(power: Power) -> Bench {
     let mut b = Bench { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
-    b.feed(Input::Goals(Goals { radio_on: true, power, ..Goals::OFF }));
+    b.feed(Input::Goals(Goals { radio_on: true, power, phone: PhoneGoal { link: power, ..Goals::OFF.phone }, ..Goals::OFF }));
     b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
     b
 }

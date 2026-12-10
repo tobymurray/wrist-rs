@@ -495,7 +495,7 @@ pub fn command(args: &[u8], uart: Uart) {
             let text = core::str::from_utf8(&rest[12..]).unwrap_or("");
             let mut units = text.split_whitespace().map(|w| w.parse::<u16>().ok());
             match (units.next(), units.next()) {
-                (Some(Some(min)), Some(Some(max))) if wrist_bluenrg2::wake::ble::interval_now(min, max) => {
+                (Some(Some(min)), Some(Some(max))) if wrist_bluenrg2::shadow::menu::interval_now_ask(min, max).is_some() => {
                     Request::IntervalNow(min, max)
                 }
                 _ => return uart.write_line("[ble] usage: ble interval now <min> <max> (1.25 ms units, 6 to 1999)"),
@@ -2700,7 +2700,8 @@ fn kept_strap() -> Option<goals::Want> {
 /// What this driver works toward, as the shadow's core takes it: the radio on, the phone always
 /// welcome, the timing the power source asks for.
 fn shadow_goals() -> Goals {
-    Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true }, power: shadow_power(), ..Goals::OFF }
+    let power = shadow_power();
+    Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true, link: power }, power, ..Goals::OFF }
 }
 
 /// Out of line, as built in the task it would widen the task's stack frame, at every poll, by

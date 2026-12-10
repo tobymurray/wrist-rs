@@ -72,8 +72,7 @@ pub fn command(cmd: &str) -> Option<Command> {
                 let (Some(Some(min)), Some(Some(max))) = (units.next(), units.next()) else {
                     return None;
                 };
-                return wrist_bluenrg2::wake::ble::interval_now(min, max)
-                    .then_some(Command::IntervalNow(min, max));
+                return wrist_bluenrg2::shadow::menu::interval_now_ask(min, max).map(|_| Command::IntervalNow(min, max));
             }
             // `parse_transfer` in the console.
             let mut parts = cmd.strip_prefix("update ")?.split_whitespace();

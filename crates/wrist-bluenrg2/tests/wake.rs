@@ -69,43 +69,33 @@ fn a_quiet_transfer_is_abandoned_on_time() {
     assert_eq!(due(&s), Some(6_000));
 }
 
+/// The phone's link is checked where the menu builds it.
 #[test]
-fn every_timing_is_inside_the_specification() {
+fn every_advertising_interval_is_inside_the_specification() {
     for power in [Power::Cable, Power::Battery] {
-        for transfer in [false, true] {
-            let t = timing(power, transfer);
-            assert!((32..=16_384).contains(&t.advertise), "{t:?}");
-            assert!((6..=t.interval_max).contains(&t.interval_min) && t.interval_max <= 3_200, "{t:?}");
-            assert!(t.latency <= 499 && (10..=3_200).contains(&t.timeout), "{t:?}");
-            // Core 6.B 4.5.2: the timeout must exceed (1 + latency) x interval x 2.
-            let least_ms = (1 + u32::from(t.latency)) * u32::from(t.interval_max) * 125 / 100 * 2;
-            assert!(u32::from(t.timeout) * 10 > least_ms, "{t:?}");
-        }
+        let t = timing(power);
+        assert!((32..=16_384).contains(&t.advertise), "{t:?}");
     }
 }
 
 #[test]
-fn battery_is_slow_until_a_transfer_and_a_cable_is_fast() {
-    let idle = timing(Power::Battery, false);
-    let cable = timing(Power::Cable, false);
+fn battery_is_slow_and_a_cable_is_fast() {
+    let idle = timing(Power::Battery);
+    let cable = timing(Power::Cable);
     assert!(idle.advertise >= 1_600, "about a second on battery");
     // An idle link wakes the radio at most about once a second.
     assert!(u32::from(idle.interval_min) * 125 / 100 * (1 + u32::from(idle.latency)) >= 500);
-    assert_eq!(cable, timing(Power::Battery, true), "a transfer is as fast as a cable");
-    assert_eq!(cable, timing(Power::Cable, true));
     assert!(cable.advertise <= 160 && cable.interval_max <= 24 && cable.latency == 0);
 }
 
 #[test]
 fn interval_now_keeps_to_its_supervision_timeout() {
-    use wrist_bluenrg2::wake::ble::{interval_now, supervised, NOW_LATENCY, NOW_TIMEOUT};
-    assert!(interval_now(6, 6) && interval_now(12, 12) && interval_now(6, 1_999));
+    use wrist_bluenrg2::shadow::menu::interval_now_ask;
+    let ok = |min, max| interval_now_ask(min, max).is_some();
+    assert!(ok(6, 6) && ok(12, 12) && ok(6, 1_999));
     // 2000 x 1.25 ms x 2 is the 5 s timeout itself.
-    assert!(!interval_now(6, 2_000) && !interval_now(2_400, 3_200));
-    assert!(!interval_now(5, 12) && !interval_now(24, 12));
-    for max in 6..=3_200 {
-        assert_eq!(interval_now(6, max), supervised(max, NOW_LATENCY, NOW_TIMEOUT), "{max}");
-    }
+    assert!(!ok(6, 2_000) && !ok(2_400, 3_200));
+    assert!(!ok(5, 12) && !ok(24, 12));
 }
 
 #[test]
@@ -513,12 +503,12 @@ fn a_held_chunk_is_dropped_at_a_clear_and_a_whole_line_gets_no_blank_one() {
 /// period that paces it, at every interval the watch advertises at.
 #[test]
 fn an_asked_for_scan_listens_through_each_advertising_period() {
-    let periods = [Power::Cable, Power::Battery].map(|p| timing(p, false).advertise);
+    let periods = [Power::Cable, Power::Battery].map(|p| timing(p).advertise);
     for i in periods.into_iter().chain([792]) {
         let s = scan(Some(i));
         assert_eq!((s.interval, s.window), (i, i - i / 10), "{i}");
     }
-    assert_eq!(scan(None), scan(Some(timing(Power::Battery, false).advertise)));
+    assert_eq!(scan(None), scan(Some(timing(Power::Battery).advertise)));
     for s in [scan(None), scan(Some(4)), scan(Some(0x4000))] {
         // Core Specification limits: 2.5 ms to 10.24 s, window no longer than interval.
         assert!((4..=0x4000).contains(&s.interval) && (4..=s.interval).contains(&s.window), "{s:?}");

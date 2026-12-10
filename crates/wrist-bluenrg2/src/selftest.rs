@@ -268,11 +268,11 @@ pub fn initiation(p: &ConnParams) -> Command {
     let [s0, s1] = INITIATION_SCAN.to_le_bytes();
     let random = AddrKind::RANDOM.as_raw();
     let [n0, n1, n2, n3, n4, n5] = NOBODY;
-    let [i0, i1] = p.interval_min.as_u16().to_le_bytes();
-    let [x0, x1] = p.interval_max.as_u16().to_le_bytes();
-    let [l0, l1] = p.latency.to_le_bytes();
-    let [t0, t1] = p.timeout.as_u16().to_le_bytes();
-    let [c0, c1] = p.ce_len.as_u16().to_le_bytes();
+    let [i0, i1] = p.interval_min().as_u16().to_le_bytes();
+    let [x0, x1] = p.interval_max().as_u16().to_le_bytes();
+    let [l0, l1] = p.latency().to_le_bytes();
+    let [t0, t1] = p.timeout().as_u16().to_le_bytes();
+    let [c0, c1] = p.ce_len().as_u16().to_le_bytes();
     Command::fixed(
         ACI_GAP_CREATE_CONNECTION,
         [s0, s1, s0, s1, random, n0, n1, n2, n3, n4, n5, random, i0, i1, x0, x1, l0, l1, t0, t1, c0, c1, c0, c1],

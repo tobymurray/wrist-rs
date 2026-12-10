@@ -5,7 +5,7 @@ use wrist_ble::{
     PeerAddr, RadioEvent, Reason,
 };
 use wrist_ble::policy::engine::{Core, Input, Outputs};
-use wrist_ble::policy::goals::{Goals, Power, Want};
+use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, Want};
 use wrist_ble::policy::peripheral::{Stage, StopReason, GIVE_UP};
 use wrist_ble::policy::phone::{Phone, ASK_TO_PAIR_AFTER, NUMERIC_DEADLINE};
 use wrist_ble::policy::profile::{Cadence, Contact, Kind, Profile, Reading, SecurityNeed, Silence};
@@ -189,7 +189,7 @@ fn a_peers_parameter_request_is_refused_and_said_so() {
 #[test]
 fn a_chip_that_never_comes_up_is_reset_within_its_budget() {
     let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
-    let out = core.step(Instant(0), Input::Goals(Goals { radio_on: true, power: Power::Cable, ..Goals::OFF }));
+    let out = core.step(Instant(0), Input::Goals(Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, ..Goals::OFF.phone }, ..Goals::OFF }));
     assert!(matches!(out.chip, Some(wrist_ble::policy::chip::Action::Start(_))), "{out:?}");
     let next = out.next.unwrap();
     let out = core.step(next, Input::Tick);
@@ -202,7 +202,7 @@ fn a_chip_that_never_comes_up_is_started_once_an_hour_after_its_fault() {
     let start_within = CAPABILITIES.start_within;
     let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
     let mut now = Instant(0);
-    let mut out = core.step(now, Input::Goals(Goals { radio_on: true, power: Power::Cable, ..Goals::OFF }));
+    let mut out = core.step(now, Input::Goals(Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, ..Goals::OFF.phone }, ..Goals::OFF }));
     let mut starts = Vec::new();
     while now < Instant(4 * 3_600_000) {
         if matches!(out.chip, Some(Action::Start(_))) {
@@ -223,7 +223,7 @@ fn a_chip_that_never_comes_up_is_started_once_an_hour_after_its_fault() {
 #[test]
 fn events_lost_while_the_chip_starts_reset_it_at_once() {
     let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
-    let out = core.step(Instant(0), Input::Goals(Goals { radio_on: true, power: Power::Cable, ..Goals::OFF }));
+    let out = core.step(Instant(0), Input::Goals(Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, ..Goals::OFF.phone }, ..Goals::OFF }));
     assert!(matches!(out.chip, Some(wrist_ble::policy::chip::Action::Start(_))), "{out:?}");
     let out = core.step(Instant(100), Input::Radio(RadioEvent::EventsLost));
     assert!(matches!(out.chip, Some(wrist_ble::policy::chip::Action::Start(_))), "{out:?}");
@@ -241,7 +241,7 @@ fn retiming_advertising() -> Core<'static> {
     core.step(Instant(0), started(&core));
     core.step(Instant(0), Input::Submitted(Ok(OpId(1))));
     core.step(Instant(1), done(1));
-    let out = core.step(Instant(1_000), Input::Goals(Goals { radio_on: true, power: Power::Cable, ..Goals::OFF }));
+    let out = core.step(Instant(1_000), Input::Goals(Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, ..Goals::OFF.phone }, ..Goals::OFF }));
     assert!(matches!(out.op, Some(Op::Advertise(None))), "{out:?}");
     core.step(Instant(1_000), Input::Submitted(Ok(OpId(2))));
     let out = core.step(Instant(1_000), done(2));
@@ -320,7 +320,7 @@ fn a_link_or_a_snapshot_settles_the_stop_for_unrecorded_advertising() {
 
 #[test]
 fn a_refused_stop_after_a_snapshot_finds_the_recorded_advertising_is_a_divergence() {
-    let hidden = Goals { radio_on: true, phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, pairing_open: false }, ..Goals::OFF };
+    let hidden = Goals { radio_on: true, phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, pairing_open: false, ..Goals::OFF.phone }, ..Goals::OFF };
     let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
     core.step(Instant(0), Input::Goals(Goals { radio_on: true, ..Goals::OFF }));
     core.step(Instant(0), started(&core));
@@ -339,7 +339,7 @@ fn a_refused_stop_after_a_snapshot_finds_the_recorded_advertising_is_a_divergenc
 
 #[test]
 fn advertising_a_snapshot_finds_unrecorded_is_stopped() {
-    let goals = Goals { radio_on: true, phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, pairing_open: false }, ..Goals::OFF };
+    let goals = Goals { radio_on: true, phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, pairing_open: false, ..Goals::OFF.phone }, ..Goals::OFF };
     let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
     core.step(Instant(0), Input::Goals(goals));
     assert_eq!(core.step(Instant(0), started(&core)).op, None);
@@ -545,7 +545,7 @@ fn a_refusal_the_plan_cannot_avoid_sends_the_chip_to_its_baseline() {
     core.step(Instant(0), started(&core));
     core.step(Instant(0), Input::Submitted(Ok(OpId(1))));
     core.step(Instant(1), done(1));
-    let hidden = Goals { radio_on: true, phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, pairing_open: false }, ..Goals::OFF };
+    let hidden = Goals { radio_on: true, phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, pairing_open: false, ..Goals::OFF.phone }, ..Goals::OFF };
     let out = core.step(Instant(1_000), Input::Goals(hidden));
     assert_eq!(out.op, Some(Op::Advertise(None)));
     let refused = wrist_ble::Failure { kind: wrist_ble::FailureKind::ModeExclusion, native: 0x0C };
@@ -559,7 +559,7 @@ fn a_refusal_the_plan_cannot_avoid_sends_the_chip_to_its_baseline() {
 fn a_refusal_the_retry_gets_past_is_not_held_against_a_later_one() {
     let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
     let shown = Goals { radio_on: true, ..Goals::OFF };
-    let hidden = Goals { radio_on: true, phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, pairing_open: false }, ..Goals::OFF };
+    let hidden = Goals { radio_on: true, phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, pairing_open: false, ..Goals::OFF.phone }, ..Goals::OFF };
     let refused = wrist_ble::Failure { kind: wrist_ble::FailureKind::ModeExclusion, native: 0x0C };
     core.step(Instant(0), Input::Goals(shown));
     core.step(Instant(0), started(&core));
@@ -583,7 +583,7 @@ fn a_refusal_before_the_chip_resets_is_forgotten_with_it() {
     let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
     let refused = wrist_ble::Failure { kind: wrist_ble::FailureKind::ModeExclusion, native: 0x0C };
     let busy = wrist_ble::Failure { kind: wrist_ble::FailureKind::Busy, native: 0x0C };
-    core.step(Instant(0), Input::Goals(Goals { radio_on: true, power: Power::Cable, ..Goals::OFF }));
+    core.step(Instant(0), Input::Goals(Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, ..Goals::OFF.phone }, ..Goals::OFF }));
     let first = core.step(Instant(0), started(&core)).op;
     let second = core.step(Instant(0), Input::Submitted(Err(refused))).op;
     assert_ne!(first, second);
@@ -669,7 +669,7 @@ fn a_centrals_acceptance_ends_the_request_though_nothing_changes() {
     h.at(1_800, done(asked));
     // Nothing is left pending: the console's own ask goes out at once.
     assert!(h.core.pending().is_none());
-    let now = wrist_bluenrg2::shadow::menu::interval_now_ask(6, 6);
+    let now = wrist_bluenrg2::shadow::menu::interval_now_ask(6, 6).unwrap();
     h.at(2_000, Input::IntervalNow(now));
     let asks = h.ops.iter().filter(|op| matches!(op, Op::UpdateParams(l, _) if *l == link)).count();
     assert_eq!(asks, 2, "{:?}", h.ops);
@@ -822,14 +822,13 @@ fn a_peripheral_let_go_is_disconnected_before_it_goes() {
 /// restarts it.
 #[test]
 fn the_settle_clock_restarts_with_each_change_to_the_radios_goals() {
-    use wrist_ble::policy::goals::PhoneGoal;
     let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
     let g = *h.core.goals();
     h.at(1_000, Input::Goals(g));
     assert_eq!(h.core.settled_since, Instant(0));
     let changes = [
         Goals { power: Power::Cable, ..g },
-        Goals { transfer: true, ..g },
+        Goals { phone: PhoneGoal { link: Power::Cable, ..g.phone }, ..g },
         Goals { phone: PhoneGoal { discoverable: false, ..g.phone }, ..g },
         Goals { radio_on: false, ..g },
     ];

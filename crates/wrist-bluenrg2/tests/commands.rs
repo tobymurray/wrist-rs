@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use wrist_ble::{AdvParams, CharDecl, ConnHandle, ConnParams, DisconnectReason, Interval, LeConnRole, Op, Payload, ServerAttr, ServiceDecl, Slots, Timeout};
+use wrist_ble::{AdvParams, CharDecl, ConnHandle, ConnParams, DisconnectReason, LeConnRole, Op, Payload, ServerAttr, ServiceDecl, Slots};
 use wrist_bluenrg2::commands::{command, MAX_PARAMS};
 use wrist_bluenrg2::gatt::Handles;
 use wrist_bluenrg2::wake::ble::server::{device_information, services, TX};
@@ -31,13 +31,7 @@ fn op_of(opcode: u16, p: &[u8]) -> Option<Op> {
         0xFC81 => Op::Advertise(None),
         0xFD81 => Op::UpdateParams(
             link(),
-            ConnParams {
-                interval_min: Interval::from_u16(u16_at(p, 2)),
-                interval_max: Interval::from_u16(u16_at(p, 4)),
-                latency: u16_at(p, 6),
-                timeout: Timeout::from_u16(u16_at(p, 8)),
-                ce_len: Slots::from_u16(0),
-            },
+            ConnParams::new(u16_at(p, 2), u16_at(p, 4), u16_at(p, 6), u16_at(p, 8), 4).unwrap(),
         ),
         0xFC8D => Op::RequestSecurity(link()),
         0xFC95 => Op::AllowRebond(link()),
@@ -98,13 +92,7 @@ fn a_disconnect_says_why() {
 #[test]
 fn what_no_command_here_carries_out_is_none() {
     let link = ConnHandle::new(0x0801);
-    let params = ConnParams {
-        interval_min: Interval::from_u16(12),
-        interval_max: Interval::from_u16(24),
-        latency: 0,
-        timeout: Timeout::from_u16(500),
-        ce_len: Slots::from_u16(0),
-    };
+    let params = ConnParams::new(12, 24, 0, 500, 4).unwrap();
     let quiet = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), connectable: false };
     assert_eq!(command(&Op::Advertise(Some(quiet)), NAME, |_| Some(LeConnRole::Peripheral), None), None);
     assert_eq!(command(&Op::UpdateParams(link, params), NAME, |_| None, None), None);
@@ -158,13 +146,7 @@ fn a_notification_needs_the_characteristic_in_the_server() {
 #[test]
 fn a_central_retimes_its_link_with_the_event_length_as_both_bounds() {
     let link = ConnHandle::new(0x0801);
-    let params = ConnParams {
-        interval_min: Interval::from_u16(12),
-        interval_max: Interval::from_u16(24),
-        latency: 2,
-        timeout: Timeout::from_u16(500),
-        ce_len: Slots::from_u16(6),
-    };
+    let params = ConnParams::new(12, 24, 2, 500, 6).unwrap();
     let c = command(&Op::UpdateParams(link, params), NAME, |_| Some(LeConnRole::Central), None).unwrap();
     assert_eq!((c.opcode, c.params()), (0xFC9E, &[0x01, 0x08, 12, 0, 24, 0, 2, 0, 0xF4, 0x01, 6, 0, 6, 0][..]));
 }

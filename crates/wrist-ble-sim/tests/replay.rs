@@ -404,7 +404,7 @@ fn an_error_after_a_send_ends_the_transfer_while_a_usb_update_waits() {
     lines.insert(at + 1, "2530.000 >> usb update 5 1234");
     let r = replay(&lines.join("\n"));
     assert_eq!(r.disagreements(), Vec::<String>::new());
-    let battery = |op: &Op| matches!(op, Op::UpdateParams(_, p) if p.interval_min.as_u16() == 80);
+    let battery = |op: &Op| matches!(op, Op::UpdateParams(_, p) if p.interval_min().as_u16() == 80);
     assert!(r.core_ops.last().is_some_and(|(_, op)| battery(op)), "the core asks the battery's timing once the transfer ends\n{}", r.render(false));
 }
 

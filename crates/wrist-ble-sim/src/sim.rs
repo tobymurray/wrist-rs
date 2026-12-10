@@ -5,8 +5,9 @@ use std::collections::VecDeque;
 use wrist_ble::{Fault, Instant, Millis, RadioEvent};
 use wrist_ble::policy::chip::{Action, StartId};
 use wrist_ble::policy::engine::{Core, Input, Outputs, Tell};
-use wrist_ble::policy::goals::{Goals, Power};
+use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::policy::status::{status, Status};
+use wrist_bluenrg2::shadow::phone_link;
 use wrist_bluenrg2::{Scheduler, CAPABILITIES};
 
 use crate::checks::Checks;
@@ -35,12 +36,13 @@ pub struct Sim {
     next: Option<Instant>,
     spins: (Instant, u32),
     trace: VecDeque<String>,
+    transfer: bool,
 }
 
 /// The radio on, discoverable, on `power`.
 #[must_use]
 pub fn on(power: Power) -> Goals {
-    Goals { radio_on: true, power, ..Goals::OFF }
+    Goals { radio_on: true, power, phone: PhoneGoal { link: power, ..Goals::OFF.phone }, ..Goals::OFF }
 }
 
 impl Sim {
@@ -58,6 +60,7 @@ impl Sim {
             next: None,
             spins: (Instant(0), 0),
             trace: VecDeque::new(),
+            transfer: false,
         }
     }
 
@@ -89,8 +92,13 @@ impl Sim {
     }
 
     pub fn power(&mut self, p: Power) {
-        let g = Goals { power: p, ..*self.core.goals() };
-        self.goals(g);
+        self.timing(p, self.transfer);
+    }
+
+    pub fn timing(&mut self, power: Power, transfer: bool) {
+        self.transfer = transfer;
+        let g = *self.core.goals();
+        self.goals(Goals { power, phone: PhoneGoal { link: phone_link(power, transfer), ..g.phone }, ..g });
     }
 
     pub fn input(&mut self, i: Input) {

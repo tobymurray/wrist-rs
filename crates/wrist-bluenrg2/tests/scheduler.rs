@@ -12,8 +12,8 @@ fn adv(units: u16) -> AdvParams {
 /// An interval range in ms, quarters of a ms allowed; connection event length in 0.625 ms units.
 fn link(min_ms: f32, max_ms: f32, ce: u16) -> ConnParams {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "small positive test values")]
-    let u = |ms: f32| Duration::from_u16((ms / 1.25) as u16);
-    ConnParams { interval_min: u(min_ms), interval_max: u(max_ms), latency: 0, timeout: Duration::from_u16(600), ce_len: Duration::from_u16(ce) }
+    let u = |ms: f32| (ms / 1.25) as u16;
+    ConnParams::new(u(min_ms), u(max_ms), 0, 3_200, ce).unwrap()
 }
 
 fn connect(a: &Activities, p: ConnParams) -> Result<Activities, SchedKind> {
@@ -138,19 +138,8 @@ fn initiating_excludes_advertising_and_another_initiation() {
     assert_eq!([SchedKind::NoSlot, SchedKind::NewIntervalFailed, SchedKind::IntervalTooLarge, SchedKind::LengthFailed].map(native), [0x82, 0x84, 0x85, 0x86]);
 }
 
-/// A link asked for with no event length takes the whole period, leaving advertising no room.
 #[test]
-fn a_link_that_takes_the_period_leaves_advertising_no_room() {
-    let fresh = connect(&Activities::IDLE, link(35.0, 35.0, 0)).unwrap();
-    for units in [160, 792, 1592, 3992] {
-        let period = (u64::from(units) * 625_000 + 5 * MS) % (35 * MS);
-        let r = Scheduler.admit(&fresh, &Change::Advertise(Some(adv(units))));
-        if period == 0 {
-            assert_eq!(r, Err(SchedKind::LengthFailed), "{units}");
-        } else {
-            assert!(r.is_err(), "{units}");
-        }
-    }
+fn a_sized_link_leaves_advertising_room() {
     let sized = connect(&Activities::IDLE, link(35.0, 35.0, 4)).unwrap();
     assert!(Scheduler.admit(&sized, &Change::Advertise(Some(adv(160)))).is_ok());
 }
@@ -302,29 +291,6 @@ fn a_slot_ending_with_its_guard_at_the_period_still_fits() {
     assert_eq!(b.central[1].map(|s| s.offset.0), Some(20_250));
 }
 
-/// Unmeasured: the model gives a link asked for with no event length the free space after the
-/// last slot. PM0257 §4.2.2 says only that a slot gets the length asked for or the free space.
-#[test]
-fn a_link_with_no_length_takes_the_room_after_the_last_slot() {
-    let mut a = Activities::IDLE;
-    for _ in 0..3 {
-        a = connect(&a, link(100.0, 100.0, 16)).unwrap();
-    }
-    let a = a.walk(&Scheduler, &[Change::Close { slot: 1 }]).unwrap();
-    let b = connect(&a, link(100.0, 100.0, 0)).unwrap();
-    let s = b.central[1].unwrap();
-    assert_eq!(s.offset.0, 34_500);
-    assert!(s.ce_len.as_u16() > 0);
-}
-
-/// Core Specification Vol 4 Part E §7.8.12: the interval's minimum is at most its maximum. The
-/// specification's floor is 7.5 ms, but the model refuses only zero; the chip's codes are unmeasured.
-#[test]
-fn an_interval_range_upside_down_or_from_zero_is_refused() {
-    assert!(connect(&Activities::IDLE, link(50.0, 30.0, 4)).is_err());
-    assert!(connect(&Activities::IDLE, link(0.0, 30.0, 4)).is_err());
-}
-
 /// A link's interval is a whole number of 1.25 ms (Core Specification Vol 6 Part B §4.5.1), so a
 /// period that is not (advertising at 161 × 0.625 ms + 5 ms is 105.625 ms) is never one.
 #[test]
@@ -416,7 +382,6 @@ fn the_three_answers_agree() {
     assert_eq!(Scheduler.admit(&a, &Change::Advertise(Some(adv(792)))), Err(SchedKind::LengthFailed));
     assert!(connect(&a, link(100.0, 100.0, 23)).is_ok());
     assert_eq!(connect(&a, link(100.0, 100.0, 24)), Err(SchedKind::LengthFailed));
-    assert_eq!(connect(&a, link(100.0, 100.0, 0)).unwrap().central[2].map(|s| s.ce_len.as_u16()), Some(23));
 
     let roomier = connect(&Activities::IDLE, link(100.0, 100.0, 64)).unwrap();
     let roomier = connect(&roomier, link(100.0, 100.0, 64)).unwrap();

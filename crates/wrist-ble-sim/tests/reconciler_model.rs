@@ -208,7 +208,7 @@ struct Reconciler {
 }
 
 fn goals(power: Power, discoverable: bool) -> Goals {
-    Goals { radio_on: true, phone: PhoneGoal { discoverable, pairing_open: true }, power, ..Goals::OFF }
+    Goals { radio_on: true, phone: PhoneGoal { discoverable, pairing_open: true, link: power }, power, ..Goals::OFF }
 }
 
 /// Whether the chip takes `op` beside what runs (HARDWARE.md).

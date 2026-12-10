@@ -68,7 +68,7 @@ fn run(s: &mut Sim, script: &[(u32, Act)]) {
             Act::Leave => s.fake.phone_leaves(0),
             Act::Vanish => s.fake.phone_vanishes(0),
             Act::Power(p) => s.power(p),
-            Act::Transfer(t) => s.goals(Goals { transfer: t, ..g }),
+            Act::Transfer(t) => s.timing(g.power, t),
             Act::Discoverable(d) => s.goals(Goals { phone: wrist_ble::policy::goals::PhoneGoal { discoverable: d, ..g.phone }, ..g }),
             Act::Radio(r) => s.goals(Goals { radio_on: r, ..g }),
             Act::Reset => s.fake.reset(ResetCause::Crash),
