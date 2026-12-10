@@ -12,7 +12,7 @@ use wrist_workout::record::{
     local_start, seconds_of_room, utc_of, zone_quarters, Cadence, WallClock, CARDIO_SPORT,
     CARDIO_SUB_SPORT, MIN_START_SECONDS,
 };
-use wrist_workout::{Channels, DropUnarchived, Ending, Error, Log, Start, Summary};
+use wrist_workout::{Channels, DropUnarchived, Ending, Error, Log, Scanned, Start, Summary};
 
 use crate::log_flash::{Fault, Pages};
 use crate::rtc;
@@ -39,6 +39,9 @@ static CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 /// How many of the newest activities `workout list` shows.
 const LISTED: usize = 16;
+
+/// Quad-words a scan reads between yields.
+const SCAN_STEPS: u16 = 64;
 
 fn with<R>(f: impl FnOnce(&mut Workout) -> R) -> Option<R> {
     WORKOUT.lock(|w| w.borrow_mut().as_mut().map(f))
@@ -191,7 +194,7 @@ pub async fn command(args: &[u8], uart: Uart) {
         b"lap" => lap(uart).await,
         b"list" => list(uart).await,
         rest => match rest.strip_prefix(b"mark ").and_then(|id| core::str::from_utf8(id).ok()?.trim().parse().ok()) {
-            Some(id) => mark(uart, id),
+            Some(id) => mark(uart, id).await,
             None => uart.write_line("[workout] usage: workout [start|stop|lap|list|mark <id>]"),
         },
     }
@@ -365,8 +368,37 @@ async fn lap(uart: Uart) {
     }
 }
 
-fn mark(uart: Uart, id: u32) {
-    match with(|w| w.log.mark_archived(id)) {
+/// Hands `found` every stored activity, oldest first, a slice of the log between yields, after
+/// `begin`; begins again if the ring takes a page the scan had not passed. False if unmounted.
+async fn each_activity<T>(acc: &mut T, begin: impl Fn(&mut T), found: impl Fn(&mut T, &Summary)) -> bool {
+    loop {
+        begin(acc);
+        let Some(mut scan) = with(|w| w.log.scan()) else { return false };
+        loop {
+            match with(|w| w.log.scan_step(&mut scan, SCAN_STEPS, |s| found(acc, s))) {
+                None => return false,
+                Some(Scanned::Done) => return true,
+                Some(Scanned::PageTaken) => break,
+                Some(Scanned::More) => embassy_futures::yield_now().await,
+            }
+        }
+    }
+}
+
+async fn mark(uart: Uart, id: u32) {
+    let mut hit = None;
+    let marked = if each_activity(&mut hit, |h| *h = None, |h, s| {
+        if s.header.id == id {
+            *h = Some(*s);
+        }
+    })
+    .await
+    {
+        hit.map_or(Some(Err(Error::NoSuchActivity)), |s| with(|w| w.log.mark_archived_at(&s)))
+    } else {
+        None
+    };
+    match marked {
         None => not_mounted(uart),
         Some(Ok(())) => {
             uart.write_str("[workout] ");
@@ -381,18 +413,21 @@ fn mark(uart: Uart, id: u32) {
 }
 
 async fn list(uart: Uart) {
-    let mut newest: [Option<Summary>; LISTED] = [None; LISTED];
-    let mut count: u32 = 0;
-    let listed = with(|w| {
-        w.log.activities(|s| {
+    let mut acc: ([Option<Summary>; LISTED], u32) = ([None; LISTED], 0);
+    let listed = each_activity(
+        &mut acc,
+        |(newest, count)| (*newest, *count) = ([None; LISTED], 0),
+        |(newest, count), s| {
             newest.rotate_left(1);
             newest[LISTED - 1] = Some(*s);
-            count = count.saturating_add(1);
-        });
-    });
-    if listed.is_none() {
+            *count = count.saturating_add(1);
+        },
+    )
+    .await;
+    if !listed {
         return not_mounted(uart);
     }
+    let (newest, count) = acc;
     uart.write_str("[workout] ");
     uart.write_u32(count);
     uart.write_str(" stored");
