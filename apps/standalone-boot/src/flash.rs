@@ -12,7 +12,7 @@ use core::{
 use embassy_stm32::flash::Error;
 use embassy_time::Instant;
 use wrist_flash::{
-    layout::bank2::WORKOUT_LOG,
+    layout::bank2::{workout_log_page, WORKOUT_LOG},
     plan::{
         bank1_page_address, bank2_page_address, crc32_continue, FIRST_KERNEL_PAGE, PAGE_SIZE, PAGE_SIZE_U32, QUADWORD,
     },
@@ -76,7 +76,10 @@ fn eccr() -> u32 {
 }
 
 fn clear_ecc() {
-    unsafe { write32(FLASH_BASE + offset::ECCR, eccr_clearing_both(eccr())) };
+    let e = eccr();
+    if e & (ECCC | ECCD) != 0 {
+        unsafe { write32(FLASH_BASE + offset::ECCR, eccr_clearing_both(e)) };
+    }
 }
 
 /// Reads ST's corrected word, then its double-error word with the catch armed for it.
@@ -95,13 +98,12 @@ fn ecc_test(uart: Uart) {
     invalidate_icache();
 
     let before = CAUGHT.load(Relaxed);
-    ARMED.store(arm(Area::System, (TEST_WORD_DOUBLE - SYSTEM_FLASH_BASE) / PAGE_SIZE_U32), Relaxed);
-    fence();
-    let _ = unsafe { read_volatile(TEST_WORD_DOUBLE as *const u32) };
-    fence();
-    ARMED.store(0, Relaxed);
+    let page = (TEST_WORD_DOUBLE - SYSTEM_FLASH_BASE) / PAGE_SIZE_U32;
+    let read = caught(arm(Area::System, page), || {
+        let _ = unsafe { read_volatile(TEST_WORD_DOUBLE as *const u32) };
+    });
     let caught = CAUGHT.load(Relaxed).wrapping_sub(before);
-    let after = eccr();
+    let after = read.map_or_else(eccr, |r| r.eccr);
     uart.write_str("[flash] ecc-test 2-bit word: NMIs caught ");
     uart.write_u32(caught);
     uart.write_line("");
@@ -121,26 +123,73 @@ fn ecc_test(uart: Uart) {
 /// From flash rather than the cache, with the NMI's catch armed for the page.
 ///
 /// # Errors
-/// While a survey holds the catch, or if an ECC error latched.
+/// While another read holds the catch, or if an ECC error latched.
 pub fn copy_bank1_page(page: u8, to: &mut [u8]) -> Result<(), Refusal> {
-    if ARMED.compare_exchange(0, arm(Area::Bank1, u32::from(page)), Relaxed, Relaxed).is_err() {
-        return Err(Refusal::Busy);
-    }
-    clear_ecc();
-    let caught = CAUGHT.load(Relaxed);
     let fresh = invalidate_icache();
-    fence();
-    // SAFETY: one page of memory-mapped flash, read only.
-    to.copy_from_slice(unsafe { core::slice::from_raw_parts(bank1_page_address(page) as *const u8, PAGE_SIZE) });
-    fence();
-    let trusted = fresh && read_trusted(eccr(), CAUGHT.load(Relaxed) != caught);
-    clear_ecc();
-    ARMED.store(0, Relaxed);
-    if trusted {
+    let read = caught(arm(Area::Bank1, u32::from(page)), || {
+        // SAFETY: one page of memory-mapped flash, read only.
+        to.copy_from_slice(unsafe { core::slice::from_raw_parts(bank1_page_address(page) as *const u8, PAGE_SIZE) });
+    })
+    .ok_or(Refusal::Busy)?;
+    if fresh && read.trusted() {
         Ok(())
     } else {
         Err(Refusal::Unreadable)
     }
+}
+
+/// What a read with the catch armed raised.
+#[derive(Clone, Copy)]
+struct Caught {
+    /// `FLASH_ECCR` after the read.
+    eccr: u32,
+    /// The NMI caught a double error during it.
+    double: bool,
+}
+
+impl Caught {
+    fn trusted(self) -> bool {
+        read_trusted(self.eccr, self.double)
+    }
+
+    /// Whether it raised an error in `area`'s page `page`.
+    fn raised_in(self, area: Area, page: u16) -> bool {
+        self.double || ecc(self.eccr).is_some_and(|e| e.area == area && e.page() == u32::from(page))
+    }
+}
+
+/// Runs `read` with the NMI's catch armed as `armed` and `FLASH_ECCR` cleared before and after;
+/// `None`, without running it, while another read holds the catch.
+fn caught(armed: u32, read: impl FnOnce()) -> Option<Caught> {
+    if ARMED.compare_exchange(0, armed, Relaxed, Relaxed).is_err() {
+        return None;
+    }
+    clear_ecc();
+    let before = CAUGHT.load(Relaxed);
+    fence();
+    read();
+    fence();
+    let c = Caught { eccr: eccr(), double: CAUGHT.load(Relaxed) != before };
+    clear_ecc();
+    ARMED.store(0, Relaxed);
+    Some(c)
+}
+
+/// Quad-word `quad` of bank 2 page `page` with the catch armed; `None` if the read raised an ECC
+/// error or another read held the catch.
+pub fn read_bank2_quad(page: u16, quad: u16) -> Option<[u8; QUADWORD]> {
+    let (bytes, c) = read_bank2(page, quad);
+    c.filter(|c| c.trusted()).map(|_| bytes)
+}
+
+fn read_bank2(page: u16, quad: u16) -> ([u8; QUADWORD], Option<Caught>) {
+    let at = bank2_page_address(u8::try_from(page).unwrap_or(u8::MAX)) as usize + usize::from(quad) * QUADWORD;
+    let mut q = 0u128;
+    let c = caught(arm(Area::Bank2, u32::from(page)), || {
+        // SAFETY: an aligned quad-word of memory-mapped flash inside the page, read only.
+        q = unsafe { read_volatile(at as *const u128) };
+    });
+    (q.to_le_bytes(), c)
 }
 
 pub fn command(args: &[u8], uart: Uart) {
@@ -288,24 +337,21 @@ fn write_region(uart: Uart, r: &Region, map: &Map, crc: u32) {
 /// Reads a page [`CHUNK`] bytes a turn with the catch armed for it, carrying `crc` through it:
 /// whether it is blank, and whether its read raised an ECC error.
 async fn read_page(area: Area, page: u16, address: u32, crc: &mut u32) -> (bool, bool) {
-    clear_ecc();
-    let caught = CAUGHT.load(Relaxed);
-    ARMED.store(arm(area, u32::from(page)), Relaxed);
-    fence();
-    let mut is_blank = true;
+    let (mut is_blank, mut raised) = (true, false);
     for chunk in 0..PAGE_SIZE / CHUNK {
         let at = address as usize + chunk * CHUNK;
-        // SAFETY: a word-aligned chunk of memory-mapped flash inside the page, read only.
-        let bytes = unsafe { core::slice::from_raw_parts(at as *const u8, CHUNK) };
-        let words = unsafe { core::slice::from_raw_parts(at as *const u32, CHUNK / 4) };
-        is_blank &= blank(words);
-        *crc = crc32_continue(*crc, bytes);
+        // Armed a chunk at a time, so that a read between them finds the catch free.
+        let c = caught(arm(area, page.into()), || {
+            // SAFETY: a word-aligned chunk of memory-mapped flash inside the page, read only.
+            let bytes = unsafe { core::slice::from_raw_parts(at as *const u8, CHUNK) };
+            let words = unsafe { core::slice::from_raw_parts(at as *const u32, CHUNK / 4) };
+            is_blank &= blank(words);
+            *crc = crc32_continue(*crc, bytes);
+        });
+        raised |= c.is_none_or(|c| c.raised_in(area, page));
         embassy_futures::yield_now().await;
     }
-    fence();
-    ARMED.store(0, Relaxed);
-    let here = ecc(eccr()).is_some_and(|e| e.area == area && e.page() == u32::from(page));
-    (is_blank, here || CAUGHT.load(Relaxed) != caught)
+    (is_blank, raised)
 }
 
 pub async fn survey(uart: Uart) {
@@ -374,20 +420,8 @@ const TEST_QUAD: [u8; QUADWORD] = [0x00, 0xFF, 0x5A, 0xA5, 0x01, 0xFE, 0x80, 0x7
 /// read raised an ECC error.
 fn read_quad(page: u16, quad: u16) -> ([u8; QUADWORD], bool) {
     invalidate_icache();
-    clear_ecc();
-    let caught = CAUGHT.load(Relaxed);
-    ARMED.store(arm(Area::Bank2, u32::from(page)), Relaxed);
-    fence();
-    let at = bank2_page_address(u8::try_from(page).unwrap_or(u8::MAX)) + u32::from(quad) * crate::log_flash::QUAD_BYTES;
-    let mut bytes = [0; QUADWORD];
-    for (i, b) in bytes.iter_mut().enumerate() {
-        // SAFETY: a byte of memory-mapped flash inside the page, read only.
-        *b = unsafe { read_volatile((at as usize + i) as *const u8) };
-    }
-    fence();
-    ARMED.store(0, Relaxed);
-    let here = ecc(eccr()).is_some_and(|e| e.area == Area::Bank2 && e.page() == u32::from(page));
-    (bytes, here || CAUGHT.load(Relaxed) != caught)
+    let (bytes, c) = read_bank2(page, quad);
+    (bytes, c.is_none_or(|c| c.raised_in(Area::Bank2, page)))
 }
 
 /// Bank 2 page `page` read whole: whether it is blank, and whether the read raised an ECC error.
@@ -397,7 +431,7 @@ async fn log_page_blank(page: u16) -> (bool, bool) {
     read_page(Area::Bank2, page, bank2_page_address(u8::try_from(page).unwrap_or(u8::MAX)), &mut crc).await
 }
 
-fn write_fault(uart: Uart, what: &str, f: crate::log_flash::Fault) {
+pub fn write_fault(uart: Uart, what: &str, f: crate::log_flash::Fault) {
     uart.write_str(what);
     uart.write_str(match f {
         crate::log_flash::Fault::Outside => " outside the log",
@@ -413,13 +447,16 @@ fn write_fault(uart: Uart, what: &str, f: crate::log_flash::Fault) {
 }
 
 /// `flash log-test`: each workout log page erased, one quad-word programmed and read back, and
-/// erased again, each step read back.
+/// erased again, each step read back, with the log let go of meanwhile.
 pub async fn log_test(uart: Uart) {
+    if !crate::workout::unmount() {
+        return uart.write_line("[flash] log-test: a workout is being recorded; not testing");
+    }
     let pages = WORKOUT_LOG.end - WORKOUT_LOG.start;
     let mut passed = 0;
     for page in 0..pages {
         crate::console::make_room().await;
-        let Ok(bank2) = crate::log_flash::bank2_page(page) else { break };
+        let Some(bank2) = workout_log_page(page) else { break };
         uart.write_str("[flash] log page ");
         uart.write_u32(u32::from(bank2));
         let (was_blank, ecc_before) = log_page_blank(bank2).await;
@@ -474,4 +511,5 @@ pub async fn log_test(uart: Uart) {
     uart.write_str(" of ");
     uart.write_u32(u32::from(pages));
     uart.write_line(if passed == pages { " pages passed" } else { " pages passed; FAILED" });
+    crate::workout::mount(uart, "[flash] workout log ");
 }

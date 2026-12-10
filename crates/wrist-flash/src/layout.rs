@@ -52,6 +52,16 @@ pub mod bank2 {
     pub const GLYPH_STORE: Range<u16> = 196..252;
     /// `wrist-workout`'s log.
     pub const WORKOUT_LOG: Range<u16> = 252..256;
+
+    /// The log's page `page`, counted from 0, as a bank 2 page; `None` past the log.
+    #[must_use]
+    pub const fn workout_log_page(page: u16) -> Option<u16> {
+        if page < WORKOUT_LOG.end - WORKOUT_LOG.start {
+            Some(WORKOUT_LOG.start + page)
+        } else {
+            None
+        }
+    }
 }
 
 const fn len(r: &Range<u16>) -> u16 {
@@ -174,6 +184,14 @@ mod tests {
         // Written only under stock, but under wrist-rs it would reach the state page.
         assert!(mirror_endangers_boot(&bank2::STAGING));
         assert!(!mirror_endangers_boot(&(bank2::STAGING.start..bank1::STATE)));
+    }
+
+    #[test]
+    fn the_workout_log_s_pages_are_its_own_and_no_others() {
+        let mapped: Vec<u16> = (0..=u16::MAX).filter_map(bank2::workout_log_page).collect();
+        assert_eq!(mapped, bank2::WORKOUT_LOG.collect::<Vec<_>>());
+        assert_eq!(bank2::workout_log_page(0), Some(bank2::WORKOUT_LOG.start));
+        assert_eq!(bank2::workout_log_page(bank2::WORKOUT_LOG.end - bank2::WORKOUT_LOG.start), None);
     }
 
     fn page_ranges(cell: &str) -> Vec<Range<u16>> {

@@ -64,6 +64,7 @@ impl Page {
 pub struct FakeFlash {
     pages: Vec<Page>,
     ops: u64,
+    reads: u64,
     tear_at: Option<u64>,
     tear: Tear,
     dead: bool,
@@ -88,6 +89,7 @@ impl FakeFlash {
         Self {
             pages: vec![Page::erased(); usize::from(pages)],
             ops: 0,
+            reads: 0,
             tear_at: None,
             tear: Tear::Partial,
             dead: false,
@@ -163,6 +165,12 @@ impl FakeFlash {
         self.ops
     }
 
+    /// Quad-words read so far.
+    #[must_use]
+    pub fn reads(&self) -> u64 {
+        self.reads
+    }
+
     /// Erases of `page` so far.
     #[must_use]
     pub fn erases(&self, page: u16) -> u32 {
@@ -203,6 +211,7 @@ impl Flash for FakeFlash {
     }
 
     fn read(&mut self, page: u16, quad: u16) -> Result<[u8; QUAD], Unreadable> {
+        self.reads += 1;
         let p = self.pages.get(usize::from(page)).ok_or(Unreadable)?;
         let i = usize::from(quad);
         if p.unreadable.get(i).copied().unwrap_or(true) {

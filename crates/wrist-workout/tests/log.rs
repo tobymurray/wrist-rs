@@ -14,7 +14,8 @@ use wrist_workout::format::{
 };
 use wrist_workout::read::{self, Event};
 use wrist_workout::{
-    Channels, DropUnarchived, Ending, Error, Flash, Header, Log, Start, Summary, NO_READING,
+    Channels, DropUnarchived, Ending, Error, Flash, Header, Log, Scanned, Start, Summary,
+    MAX_PAGES, NO_READING,
 };
 
 /// Seconds of heart rate a quad-word holds.
@@ -782,6 +783,9 @@ fn run(acts: &[Act], pages: u16, seed: u64, policy: DropUnarchived) {
             }
             Err(e) => panic!("{a:?}: {e:?}"),
         }
+        if !log.flash().is_reset() {
+            assert!(log.counts_hold(), "{a:?}: the counts kept are not what a walk finds");
+        }
         if log.flash().is_reset() {
             let durable = log.durable();
             let mut f = log.into_inner();
@@ -811,7 +815,9 @@ fn run(acts: &[Act], pages: u16, seed: u64, policy: DropUnarchived) {
     }
     kept.seen = None;
     kept.check(&mut log);
+    assert!(log.counts_hold());
     let all = list(&mut log);
+    assert_eq!(sliced(&mut log, 1 + (seed % 37) as u16), all, "a scan in slices");
     assert!(all.windows(2).all(|w| w[0].header.id < w[1].header.id));
     for s in &all {
         assert!(s.ending != Ending::Open || unclosable(&mut log, s, pages));
@@ -1996,4 +2002,162 @@ fn a_sample_after_a_failed_page_change_keeps_every_second() {
         assert_eq!(events(log.flash(), &s), issued, "failing {failing}");
         assert_eq!(log.into_inner().reprograms(), 0);
     }
+}
+
+/// Every activity, listed `steps` quad-words at a time.
+fn sliced(log: &mut Log<FakeFlash>, steps: u16) -> Vec<Summary> {
+    let mut all = Vec::new();
+    let mut scan = log.scan();
+    let mut rounds = 0;
+    while log.scan_step(&mut scan, steps, |s| all.push(*s)) == Scanned::More {
+        rounds += 1;
+        assert!(rounds < 100_000, "the scan never ends");
+    }
+    all
+}
+
+/// A log of three pages: a stopped activity, a damaged quad-word, one marked archived, and one
+/// being recorded.
+fn three_pages_in_use() -> Log<FakeFlash> {
+    let page = PER_QUAD * u32::from(ENTRIES_PER_PAGE);
+    let mut log = mount(FakeFlash::new(3, 1));
+    workout(&mut log, page);
+    workout(&mut log, 200);
+    log.mark_archived(2).unwrap();
+    let id = log.start(START).unwrap();
+    let mut issued = vec![Ev::Start(header(id))];
+    record(&mut log, 0..page / 2, &mut issued);
+    let s = list(&mut log)[0];
+    *log.flash().raw(s.at.page, s.at.quad + 40).unwrap() = [0; QUAD];
+    log
+}
+
+#[test]
+fn a_scan_in_slices_of_any_size_lists_what_one_go_does() {
+    let mut log = three_pages_in_use();
+    let mut whole = Vec::new();
+    read::list(log.flash(), |s| whole.push(*s));
+    whole.last_mut().unwrap().recording = true;
+    assert_eq!(whole.len(), 3);
+    assert!(whole[0].damaged > 0 && whole[1].archived);
+    assert_eq!(list(&mut log), whole);
+    for steps in (1..=64).chain([501, 502, 503, 504, 1004, 1005, u16::MAX]) {
+        assert_eq!(sliced(&mut log, steps), whole, "{steps} at a time");
+    }
+    let mut log = mount(FakeFlash::new(2, 1));
+    assert_eq!(sliced(&mut log, 1), [], "an empty log");
+}
+
+#[test]
+fn a_scan_leaves_out_what_is_recorded_between_its_steps() {
+    for steps in [1, 7, 64] {
+        let mut log = three_pages_in_use();
+        let before = list(&mut log);
+        let (mut got, mut scan) = (Vec::new(), log.scan());
+        let mut t = before.last().unwrap().duration;
+        for _ in 0..100_000 {
+            let r = log.scan_step(&mut scan, steps, |s| got.push(*s));
+            if r == Scanned::Done {
+                break;
+            }
+            assert_eq!(r, Scanned::More);
+            log.heart_rate(t, Some(120)).unwrap();
+            t += 1;
+            if t.is_multiple_of(50) {
+                log.lap(t).unwrap();
+            }
+        }
+        assert_eq!(got, before, "{steps} at a time");
+        assert_ne!(list(&mut log), before, "it did record");
+    }
+}
+
+#[test]
+fn a_scan_past_the_page_the_ring_takes_holds_and_one_on_it_begins_again() {
+    let page = PER_QUAD * u32::from(ENTRIES_PER_PAGE);
+    for (passed, steps) in [(true, 600), (false, 5)] {
+        let mut log = mount(FakeFlash::new(3, 1));
+        workout(&mut log, page + page / 2);
+        let id = log.start(START).unwrap();
+        let mut issued = vec![Ev::Start(header(id))];
+        record(&mut log, 0..page, &mut issued);
+        let before = list(&mut log);
+        let erases = log.flash().erases(0);
+        let (mut got, mut scan) = (Vec::new(), log.scan());
+        assert_eq!(log.scan_step(&mut scan, steps, |s| got.push(*s)), Scanned::More);
+        let mut t = page;
+        while log.flash().erases(0) == erases {
+            log.heart_rate(t, Some(120)).unwrap();
+            t += 1;
+        }
+        assert_eq!(log.dropped_unarchived(), 1, "the ring took the page with the first");
+        let mut r = Scanned::More;
+        for _ in 0..100_000 {
+            if r != Scanned::More {
+                break;
+            }
+            r = log.scan_step(&mut scan, steps, |s| got.push(*s));
+        }
+        if passed {
+            assert_eq!((r, &got), (Scanned::Done, &before));
+        } else {
+            assert_eq!(r, Scanned::PageTaken);
+            assert_eq!(sliced(&mut log, steps), list(&mut log));
+        }
+    }
+}
+
+#[test]
+fn a_page_change_reads_no_page_and_the_room_reads_no_flash() {
+    let page = PER_QUAD * u32::from(ENTRIES_PER_PAGE);
+    let mut log = mount(FakeFlash::new(3, 1));
+    workout(&mut log, 2 * page);
+    let id = log.start(START).unwrap();
+    let mut issued = vec![Ev::Start(header(id))];
+    let reads = log.flash().reads();
+    log.headroom();
+    assert_eq!(log.flash().reads(), reads);
+    let mut t = 0;
+    loop {
+        let erases = log.flash().erases(0);
+        let reads = log.flash().reads();
+        record(&mut log, t..t + 1, &mut issued);
+        t += 1;
+        if log.flash().erases(0) != erases {
+            assert!(log.flash().reads() - reads < 32, "{} reads", log.flash().reads() - reads);
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_log_of_up_to_max_pages_mounts() {
+    assert!(Log::mount(FakeFlash::new(MAX_PAGES, 1), ALLOW).is_ok());
+    assert_eq!(
+        Log::mount(FakeFlash::new(MAX_PAGES + 1, 1), ALLOW).err(),
+        Some(Error::TooManyPages)
+    );
+}
+
+#[test]
+fn an_entry_the_log_did_not_write_puts_its_counts_wrong() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    workout(&mut log, 100);
+    assert!(log.counts_hold());
+    let s = list(&mut log)[0];
+    let quad = free_quads(log.flash(), s.at.page)[0];
+    log.flash().mark_programmed(s.at.page, quad);
+    *log.flash().raw(s.at.page, quad).unwrap() = Entry::Activity(header(9)).encode();
+    assert!(!log.counts_hold());
+}
+
+#[test]
+fn a_summary_whose_place_holds_another_header_marks_nothing() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    workout(&mut log, 100);
+    workout(&mut log, 100);
+    let all = list(&mut log);
+    let stale = Summary { at: all[1].at, ..all[0] };
+    assert_eq!(log.mark_archived_at(&stale), Err(Error::NoSuchActivity));
+    assert!(list(&mut log).iter().all(|s| !s.archived));
 }

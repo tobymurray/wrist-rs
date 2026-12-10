@@ -28,6 +28,7 @@ mod update;
 mod usblog;
 mod version;
 mod watchdog;
+mod workout;
 
 use core::cell::Cell;
 use core::panic::PanicInfo;
@@ -415,6 +416,8 @@ fn main() -> ! {
     version::write_build(uart);
     uart.write_line("");
     uart.flush();
+    workout::mount(uart, "[12b] workout log ");
+    uart.flush();
 
     let parked = park::Pins {
         emmc_en: p.PD10,
@@ -457,6 +460,7 @@ fn main() -> ! {
         spawn(spawner, "display", display(pwr_int).unwrap());
         spawn(spawner, "haptic", haptic::serve().unwrap());
         spawn(spawner, "alarm", alarm::run().unwrap());
+        spawn(spawner, "workout", workout::record().unwrap());
         if let Some(pins) = usb {
             spawn(spawner, "usb", console::service(pins, flash).unwrap());
         }

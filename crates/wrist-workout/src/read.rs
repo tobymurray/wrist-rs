@@ -6,7 +6,7 @@ use core::ops::ControlFlow;
 use crate::flash::Flash;
 use crate::format::{
     Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
-    NO_READING, QUAD, RETIRE_LAST,
+    NO_READING, QUAD, QUADS_PER_PAGE, RETIRE_LAST,
 };
 
 /// Where a quad-word is: its page in the log's region and its index in the page.
@@ -108,6 +108,109 @@ pub(crate) enum Item {
     Entry(Loc, Entry),
 }
 
+/// A walk through the ring's items, oldest first, a quad-word at a time: from `from` (an
+/// entry's place, or the oldest page's start) to the head's last entry, or up to `end` in the
+/// head.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Walker {
+    ring: Ring,
+    /// The page being walked, as places after the head; past the ring's when done.
+    k: u16,
+    /// The next quad-word to read in it, or `None` before its header is read.
+    quad: Option<u16>,
+    from: Option<Loc>,
+    end: Option<Loc>,
+}
+
+/// What one step of a [`Walker`] came to.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Step {
+    Item(Item),
+    /// A quad-word that is no item, or a page passed.
+    Nothing,
+    Done,
+}
+
+impl Walker {
+    pub(crate) fn new(ring: Ring, from: Option<Loc>, end: Option<Loc>) -> Self {
+        let k = match (ring.head, from) {
+            (None, _) => u16::MAX,
+            (Some(_), Some(loc)) => ring.places_after_head(loc.page).unwrap_or(u16::MAX),
+            (Some(_), None) => 1,
+        };
+        Self { ring, k, quad: None, from, end }
+    }
+
+    /// How many places after the head the page being walked is: those before it are done.
+    pub(crate) fn place(&self) -> u16 {
+        self.k
+    }
+
+    fn next_page(&mut self) {
+        self.k = self.k.saturating_add(1);
+        self.quad = None;
+        self.from = None;
+    }
+
+    /// Reads a page's header copies, or one quad-word.
+    pub(crate) fn step<F: Flash>(&mut self, f: &mut F) -> Step {
+        let Some((_, head_seq)) = self.ring.head else { return Step::Done };
+        if self.k > self.ring.n {
+            return Step::Done;
+        }
+        let Some(page) = self.ring.after_head(self.k) else {
+            self.k = u16::MAX;
+            return Step::Done;
+        };
+        let Some(quad) = self.quad else {
+            let k = self.k;
+            let expected = head_seq.checked_sub(u32::from(self.ring.n.saturating_sub(k)));
+            let item = match page_state(f, page) {
+                PageState::Valid { seq, continuing }
+                    if Some(seq) == expected && !(k == 1 && self.ring.retired) =>
+                {
+                    Item::Page { continuing }
+                }
+                _ => Item::Gap,
+            };
+            let gap = matches!(item, Item::Gap);
+            return match self.from {
+                // A place from before a reset, on a page no longer in the ring: nothing there.
+                Some(_) if gap => {
+                    self.k = u16::MAX;
+                    Step::Done
+                }
+                Some(loc) => {
+                    self.quad = Some(loc.quad);
+                    Step::Nothing
+                }
+                None if gap => {
+                    self.next_page();
+                    Step::Item(item)
+                }
+                None => {
+                    self.quad = Some(FIRST_ENTRY);
+                    Step::Item(item)
+                }
+            };
+        };
+        let end =
+            self.end.filter(|e| e.page == page).map_or(LAST_ENTRY.saturating_add(1), |e| e.quad);
+        if quad > LAST_ENTRY || quad >= end {
+            self.next_page();
+            return Step::Nothing;
+        }
+        self.quad = Some(quad.saturating_add(1));
+        match read_quad(f, page, quad) {
+            Quad::Erased | Quad::Entry(Entry::Retire) => Step::Nothing,
+            Quad::Entry(Entry::Page { .. }) | Quad::Invalid | Quad::Foreign { .. } => {
+                Step::Item(Item::Bad(Loc { page, quad }))
+            }
+            Quad::Entry(e) => Step::Item(Item::Entry(Loc { page, quad }, e)),
+        }
+    }
+}
+
 /// Visits the ring's items from `from` (an entry's place, or the oldest page's start) to the
 /// head's last entry, until `visit` breaks.
 pub(crate) fn walk_ring<F: Flash>(
@@ -116,54 +219,17 @@ pub(crate) fn walk_ring<F: Flash>(
     from: Option<Loc>,
     mut visit: impl FnMut(Item) -> ControlFlow<()>,
 ) {
-    let Some((_, head_seq)) = ring.head else { return };
-    let first_k = match from {
-        Some(loc) => match ring.places_after_head(loc.page) {
-            Some(k) => k,
-            None => return,
-        },
-        None => 1,
-    };
-    for k in first_k..=ring.n {
-        let Some(page) = ring.after_head(k) else { return };
-        let expected = head_seq.checked_sub(u32::from(ring.n.saturating_sub(k)));
-        let item = match page_state(f, page) {
-            PageState::Valid { seq, continuing }
-                if Some(seq) == expected && !(k == 1 && ring.retired) =>
-            {
-                Item::Page { continuing }
-            }
-            _ => Item::Gap,
-        };
-        let gap = matches!(item, Item::Gap);
-        let mut quad = FIRST_ENTRY;
-        match from {
-            // A place from before a reset, on a page no longer in the ring: nothing there.
-            Some(_) if k == first_k && gap => return,
-            Some(loc) if k == first_k => quad = loc.quad,
-            _ => {
-                if visit(item).is_break() {
-                    return;
-                }
-                if gap {
-                    continue;
-                }
-            }
-        }
-        while quad <= LAST_ENTRY {
-            let item = match read_quad(f, page, quad) {
-                Quad::Erased | Quad::Entry(Entry::Retire) => None,
-                Quad::Entry(Entry::Page { .. }) | Quad::Invalid | Quad::Foreign { .. } => {
-                    Some(Item::Bad(Loc { page, quad }))
-                }
-                Quad::Entry(e) => Some(Item::Entry(Loc { page, quad }, e)),
-            };
-            if let Some(item) = item {
+    let mut w = Walker::new(*ring, from, None);
+    // A page takes fewer steps than it has quad-words.
+    for _ in 0..u32::from(ring.n).saturating_mul(u32::from(QUADS_PER_PAGE)) {
+        match w.step(f) {
+            Step::Done => return,
+            Step::Nothing => {}
+            Step::Item(item) => {
                 if visit(item).is_break() {
                     return;
                 }
             }
-            quad = quad.saturating_add(1);
         }
     }
 }
@@ -276,6 +342,7 @@ pub enum Event<'a> {
 }
 
 /// Follows one activity's entries.
+#[derive(Debug)]
 struct Decoder {
     header: Header,
     at: Loc,
@@ -479,22 +546,26 @@ impl Decoder {
     }
 }
 
-/// Every activity in the log, oldest first, as `found` is handed each.
-pub fn list<F: Flash>(f: &mut F, mut found: impl FnMut(&Summary)) {
-    let ring = Ring::read(f);
-    let mut open: Option<Decoder> = None;
-    let mut none = |_: Event<'_>| -> Result<(), core::convert::Infallible> { Ok(()) };
-    walk_ring(f, &ring, None, |item| {
-        let ended = match (&mut open, item) {
+/// Sums up activities from the ring's items, oldest first.
+#[derive(Debug, Default)]
+pub(crate) struct Lister {
+    open: Option<Decoder>,
+}
+
+impl Lister {
+    /// Takes the next item; returns the activity it ends, if any.
+    pub(crate) fn take(&mut self, item: Item) -> Option<Summary> {
+        let mut none = |_: Event<'_>| -> Result<(), core::convert::Infallible> { Ok(()) };
+        let ended = match (&mut self.open, item) {
             (_, Item::Entry(at, Entry::Activity(h))) => {
-                let cut = open.take().map(|d| (d, Ending::Cut));
-                open = Some(Decoder::new(h, at));
+                let cut = self.open.take().map(|d| (d, Ending::Cut));
+                self.open = Some(Decoder::new(h, at));
                 cut
             }
             (Some(d), Item::Page { continuing }) if continuing != Some(d.header.id) => {
-                open.take().map(|d| (d, Ending::Cut))
+                self.open.take().map(|d| (d, Ending::Cut))
             }
-            (Some(_), Item::Gap) => open.take().map(|d| (d, Ending::Cut)),
+            (Some(_), Item::Gap) => self.open.take().map(|d| (d, Ending::Cut)),
             (Some(d), Item::Bad(at) | Item::Entry(at, _)) if d.is_mark(at) => {
                 d.archived = true;
                 None
@@ -504,19 +575,38 @@ pub fn list<F: Flash>(f: &mut F, mut found: impl FnMut(&Summary)) {
                 None
             }
             (Some(d), Item::Entry(_, e)) => match d.feed(&e, &mut none) {
-                Ok(Some(ending)) => open.take().map(|d| (d, ending)),
+                Ok(Some(ending)) => self.open.take().map(|d| (d, ending)),
                 _ => None,
             },
             _ => None,
         };
-        if let Some((d, ending)) = ended {
+        ended.map(|(d, ending)| {
             let Ok(s) = d.end(ending, &mut none);
+            s
+        })
+    }
+
+    /// The activity still open when the items ran out.
+    pub(crate) fn finish(&mut self) -> Option<Summary> {
+        let mut none = |_: Event<'_>| -> Result<(), core::convert::Infallible> { Ok(()) };
+        self.open.take().map(|d| {
+            let Ok(s) = d.end(Ending::Open, &mut none);
+            s
+        })
+    }
+}
+
+/// Every activity in the log, oldest first, as `found` is handed each.
+pub fn list<F: Flash>(f: &mut F, mut found: impl FnMut(&Summary)) {
+    let ring = Ring::read(f);
+    let mut lister = Lister::default();
+    walk_ring(f, &ring, None, |item| {
+        if let Some(s) = lister.take(item) {
             found(&s);
         }
         ControlFlow::Continue(())
     });
-    if let Some(d) = open {
-        let Ok(s) = d.end(Ending::Open, &mut none);
+    if let Some(s) = lister.finish() {
         found(&s);
     }
 }
