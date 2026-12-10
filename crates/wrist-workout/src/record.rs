@@ -91,8 +91,8 @@ impl WallClock {
     }
 
     /// The step, in seconds, if the clock read as `utc` at `now_ms` is not where it ran to from
-    /// the last reading kept, which it then becomes. Reading whole seconds puts an unstepped clock
-    /// up to a second ahead, never behind, so that much is not a step.
+    /// the reading kept, which it then becomes; read in whole seconds, a clock that did not step
+    /// is up to a second ahead, never behind.
     pub fn step(&mut self, utc: i64, now_ms: u64) -> Option<i32> {
         let ran = now_ms.saturating_sub(self.at_ms) / 1000;
         let expected = self.utc.saturating_add(i64::try_from(ran).unwrap_or(i64::MAX));

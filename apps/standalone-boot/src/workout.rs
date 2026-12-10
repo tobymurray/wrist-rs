@@ -307,9 +307,9 @@ async fn stop(uart: Uart) {
         let elapsed = s.cadence.elapsed(now);
         Some((s.id, elapsed, w.log.stop(elapsed)))
     });
-    let id = match stopped {
-        None => return not_mounted(uart),
-        Some(None) => return uart.write_line("[workout] not recording"),
+    match stopped {
+        None => not_mounted(uart),
+        Some(None) => uart.write_line("[workout] not recording"),
         Some(Some((id, elapsed, result))) => {
             CHANGED.signal(());
             uart.write_str("[workout] ");
@@ -321,12 +321,7 @@ async fn stop(uart: Uart) {
                 write_error(uart, ", its stop failed", e);
             }
             uart.write_line("");
-            id
         }
-    };
-    embassy_futures::yield_now().await;
-    if let Some(Some(s)) = with(|w| w.log.find(id)) {
-        write_summary(uart, &s);
     }
 }
 
