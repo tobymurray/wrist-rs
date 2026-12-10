@@ -256,7 +256,7 @@ async fn write_map(uart: Uart, bank: &str, map: &Map, unread: usize) {
     }
 }
 
-/// `[flash] bank2 196-255 glyph store: 0 of 60 not blank, 0 ECC, crc 0x1A2B3C4D`.
+/// A region's survey line: its pages, name, pages not blank, ECC errors and CRC.
 fn write_region(uart: Uart, r: &Region, map: &Map, crc: u32) {
     let pages = usize::from(r.pages.start)..usize::from(r.pages.end);
     uart.write_str(if r.area == Area::Bank1 { "[flash] bank1 " } else { "[flash] bank2 " });

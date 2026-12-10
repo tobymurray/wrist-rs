@@ -872,7 +872,7 @@ class Gate:
         self.installed(step, 'the candidate from stock, with Wrist-rs\'s hold', self.version_is(step, self.m['build_id']))
 
     def step13(self):
-        text = self.cmd('flash survey', 60, until='glyph store', then=0.5)
+        text = self.cmd('flash survey', 60, until='workout log', then=0.5)
         self.save('step13-flash-survey.txt', text)
         if not all([self.check(13, ok, what) for ok, what in survey_checks(text)]):
             if input('\n>>> step 13: step 14 will refuse with `Stock N`; go to stock anyway? [y/n] ').strip().lower() != 'y':

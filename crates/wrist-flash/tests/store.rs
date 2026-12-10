@@ -9,11 +9,11 @@ use wrist_flash::store::{
 #[test]
 fn only_store_pages_are_store_pages() {
     for p in 0..=255u8 {
-        assert_eq!(StorePage::new(p).is_some(), (196..=255).contains(&p), "{p}");
+        assert_eq!(StorePage::new(p).is_some(), (196..=251).contains(&p), "{p}");
     }
     let first = StorePage::new(196).unwrap();
     assert_eq!((first.index(), first.pnb(), first.address()), (0, 196, 0x0838_8000));
-    assert_eq!(StorePage::nth(PAGES - 1).unwrap().address(), 0x083F_E000);
+    assert_eq!(StorePage::nth(PAGES - 1).unwrap().address(), 0x083F_6000);
     assert_eq!(StorePage::nth(PAGES), None);
 }
 
@@ -107,13 +107,13 @@ fn impossible_lengths_are_rejected() {
     for bad in [
         CommitRecord { len: 0, pages: 1, ..record() },
         CommitRecord { len: 9000, pages: 3, ..record() },
-        CommitRecord { len: u32::try_from(MAX_PACK).unwrap() + 1, pages: 60, ..record() },
+        CommitRecord { len: u32::try_from(MAX_PACK).unwrap() + 1, pages: 56, ..record() },
     ] {
         assert_eq!(CommitRecord::decode(&bad.encode(at(196)), at(196)), Err(Reject::Length), "{bad:?}");
     }
     // Two pages from the last page would run past the end.
-    assert_eq!(CommitRecord::decode(&record().encode(at(255)), at(255)), Err(Reject::Length));
-    assert!(CommitRecord::decode(&record().encode(at(254)), at(254)).is_ok());
+    assert_eq!(CommitRecord::decode(&record().encode(at(251)), at(251)), Err(Reject::Length));
+    assert!(CommitRecord::decode(&record().encode(at(250)), at(250)).is_ok());
 }
 
 #[test]
@@ -174,7 +174,8 @@ fn the_nmi_predicate_takes_exactly_the_store() {
     let bank2 = 1 << 21;
     let system = 1 << 22;
     assert!(nmi_in_store(eccd | bank2 | 0x18_8000));
-    assert!(nmi_in_store(eccd | bank2 | 0x1F_FFF0));
+    assert!(nmi_in_store(eccd | bank2 | 0x1F_7FF0));
+    assert!(!nmi_in_store(eccd | bank2 | 0x1F_8000), "the workout log");
     assert!(!nmi_in_store(eccd | bank2 | 0x18_7FF0));
     assert!(!nmi_in_store(eccd | 0x18_8000), "bank 1");
     assert!(!nmi_in_store(eccd | bank2 | system | 0x18_8000), "system flash");

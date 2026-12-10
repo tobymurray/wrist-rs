@@ -96,7 +96,7 @@ const fn region(area: Area, pages: core::ops::Range<u16>, name: &'static str) ->
 }
 
 /// Every region the survey reports, in the order it reads them, as [`crate::layout`] names them.
-pub const REGIONS: [Region; 13] = [
+pub const REGIONS: [Region; 14] = [
     region(Area::Bank1, bank1::LOADER, "loader"),
     region(Area::Bank1, bank1::ACTIVE, "active"),
     region(Area::Bank1, bank1::DFU, "dfu"),
@@ -110,6 +110,7 @@ pub const REGIONS: [Region; 13] = [
     region(Area::Bank2, bank2::SETTINGS, "settings"),
     region(Area::Bank2, bank2::STAGING, "staging"),
     region(Area::Bank2, bank2::GLYPH_STORE, "glyph store"),
+    region(Area::Bank2, bank2::WORKOUT_LOG, "workout log"),
 ];
 
 /// The index in [`REGIONS`] of the region `page` of `area` lies in.
@@ -451,7 +452,8 @@ mod tests {
         assert_eq!(region_at(Area::Bank1, 48).map(|i| REGIONS[i].name), Some("loader"));
         assert_eq!(region_at(Area::Bank1, 181).map(|i| REGIONS[i].name), Some("state"));
         assert_eq!(region_at(Area::Bank2, 46).map(|i| REGIONS[i].name), Some("self-test"));
-        assert_eq!(region_at(Area::Bank2, 255).map(|i| REGIONS[i].name), Some("glyph store"));
+        assert_eq!(region_at(Area::Bank2, 251).map(|i| REGIONS[i].name), Some("glyph store"));
+        assert_eq!(region_at(Area::Bank2, 252).map(|i| REGIONS[i].name), Some("workout log"));
         assert_eq!(region_at(Area::System, 8), None);
     }
 
