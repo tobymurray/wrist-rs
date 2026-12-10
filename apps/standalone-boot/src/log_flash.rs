@@ -6,7 +6,7 @@ use embassy_stm32::flash::{Bank2Region, Error};
 use embassy_stm32::mode::Blocking;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
-use wrist_flash::layout::bank2::WORKOUT_LOG;
+use wrist_flash::layout::bank2::workout_log_page;
 use wrist_flash::plan::{PAGE_SIZE_U32, QUADWORD};
 
 pub const QUAD_BYTES: u32 = 16;
@@ -27,14 +27,8 @@ pub enum Fault {
     Flash(Error),
 }
 
-/// The log's page `page` as a bank 2 page number.
-pub fn bank2_page(page: u16) -> Result<u16, Fault> {
-    let p = WORKOUT_LOG.start + page;
-    if p < WORKOUT_LOG.end {
-        Ok(p)
-    } else {
-        Err(Fault::Outside)
-    }
+fn bank2_page(page: u16) -> Result<u16, Fault> {
+    workout_log_page(page).ok_or(Fault::Outside)
 }
 
 fn with<R>(f: impl FnOnce(&mut Bank2Region<'static, Blocking>) -> Result<R, Error>) -> Result<R, Fault> {

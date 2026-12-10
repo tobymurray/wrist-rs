@@ -12,7 +12,7 @@ use core::{
 use embassy_stm32::flash::Error;
 use embassy_time::Instant;
 use wrist_flash::{
-    layout::bank2::WORKOUT_LOG,
+    layout::bank2::{workout_log_page, WORKOUT_LOG},
     plan::{
         bank1_page_address, bank2_page_address, crc32_continue, FIRST_KERNEL_PAGE, PAGE_SIZE, PAGE_SIZE_U32, QUADWORD,
     },
@@ -419,7 +419,7 @@ pub async fn log_test(uart: Uart) {
     let mut passed = 0;
     for page in 0..pages {
         crate::console::make_room().await;
-        let Ok(bank2) = crate::log_flash::bank2_page(page) else { break };
+        let Some(bank2) = workout_log_page(page) else { break };
         uart.write_str("[flash] log page ");
         uart.write_u32(u32::from(bank2));
         let (was_blank, ecc_before) = log_page_blank(bank2).await;
