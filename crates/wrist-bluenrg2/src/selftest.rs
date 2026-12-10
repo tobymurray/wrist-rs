@@ -468,10 +468,10 @@ fn same(what: &'static str, read: u16, declared: u16) -> Result<(), Why> {
 
 fn taken(r: &Result<Reply, Unanswered>) -> Result<&Reply, Why> {
     let r = r.as_ref().map_err(|&u| Why::Unanswered(u))?;
-    if r.status == 0 {
+    if r.status.is_success() {
         Ok(r)
     } else {
-        Err(Why::Status(r.status))
+        Err(Why::Status(r.status.into_inner()))
     }
 }
 

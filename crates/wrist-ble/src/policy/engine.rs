@@ -123,7 +123,12 @@ pub struct Counters {
 struct Backoff {
     failures: u8,
     until: Option<Instant>,
+    /// Refusals running that waiting out cannot be expected to end.
+    refused: u8,
 }
+
+/// Refusals of one kind running, none of them busy, before the chip is restarted.
+pub const REFUSALS: u8 = 6;
 
 const KINDS: usize = 17;
 
@@ -839,6 +844,7 @@ impl<'a> Core<'a> {
         match r {
             Ok(id) => {
                 self.last_refused = None;
+                self.backoff[kind_index(op.kind())].refused = 0;
                 let p = Pending { id, op, deadline: now + (self.caps.op_deadline)(op.kind()) };
                 if self.pending.is_some() || beside(op.kind()) {
                     if let Some(slot) = self.passed.iter_mut().find(|s| s.is_none()) {
@@ -901,6 +907,13 @@ impl<'a> Core<'a> {
                             self.tally.failure(f);
                         }
                         self.back_off(now, op.kind());
+                    }
+                    if !matches!(f.kind, FailureKind::Busy | FailureKind::NotTaken | FailureKind::NoResources | FailureKind::NotConnected | FailureKind::Security) {
+                        let b = &mut self.backoff[kind_index(op.kind())];
+                        b.refused += 1;
+                        if b.refused == REFUSALS {
+                            self.chip(now, chip::Event::BaselineRefused, out);
+                        }
                     }
                 }
             }
@@ -996,6 +1009,12 @@ impl<'a> Core<'a> {
             self.set_advertising(now, None);
         }
         self.advertising_unknown = s.advertising && self.state.radio.advertising.is_none();
+        // A scan the core has no record of is stopped; a stop whose end is owed is none.
+        let unrecorded = s.scanning && self.state.radio.scanning.is_none() && !self.scan.stop_owed;
+        mismatch |= unrecorded || (!s.scanning && self.state.radio.scanning.is_some());
+        if unrecorded {
+            self.enqueue(Op::Scan(None));
+        }
         if !s.scanning {
             self.state.radio.scanning = None;
             self.scan.over |= self.scan.since.is_some();

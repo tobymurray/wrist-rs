@@ -17,7 +17,7 @@ use wrist_ble::policy::engine::{Core, Counters, Input, Omitted, Tell};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::policy::State;
 use crate::events::Translator;
-use crate::ops::refused;
+use crate::ops::Links;
 use crate::{Scheduler, CAPABILITIES};
 
 use crate::shadow::menu::{interval_now_ask, link, MENU};
@@ -148,6 +148,7 @@ const TICKS: usize = 1024;
 pub struct Shadow<O> {
     core: Core<'static>,
     translator: Translator,
+    links: Links,
     info: ChipInfo,
     goals: Goals,
     now: Instant,
@@ -192,6 +193,7 @@ impl<O: Observer> Shadow<O> {
         Self {
             core: Core::new(&CAPABILITIES, &Scheduler, &MENU),
             translator: Translator::new(info),
+            links: Links::default(),
             info,
             goals,
             now: Instant(0),
@@ -280,6 +282,7 @@ impl<O: Observer> Shadow<O> {
         self.advance(at);
         if let Ok(s) = &r {
             self.observer.snapshot(s);
+            self.links.resynced(&s.links);
         }
         self.feed(Input::Snapshot(r));
     }
@@ -302,6 +305,7 @@ impl<O: Observer> Shadow<O> {
     pub fn lost_read(&mut self, at: Instant) {
         self.advance(at);
         self.driver_snapshots = true;
+        self.links.saw(&RadioEvent::EventsLost);
         self.observer.event(self.now, &RadioEvent::EventsLost);
         self.feed(Input::Radio(RadioEvent::EventsLost));
     }
@@ -592,6 +596,7 @@ impl<O: Observer> Shadow<O> {
             }
         }
         let Some(e) = self.translator.event(packet) else { return };
+        self.links.saw(&e);
         if matches!(e, RadioEvent::Ready(_) | RadioEvent::ChipReset(_)) && core::mem::take(&mut self.boot_owed) {
             return;
         }
@@ -621,18 +626,19 @@ impl<O: Observer> Shadow<O> {
         }
     }
 
-    /// The chip's refusal of the driver's command, given to the core as its own answer where the
-    /// core waits on the same operation.
+    /// The chip's refusal of the driver's command, read as the driver reads it, given to the core
+    /// as its own answer where the core waits on the same operation and its link has not gone.
     fn refusal(&mut self, packet: &[u8]) {
-        let (code, status) = match bluenrg2::parse(packet) {
-            bluenrg2::Event::CommandStatus { cmd_opcode, status, .. } | bluenrg2::Event::CommandComplete { cmd_opcode, status: Some(status), .. } => (cmd_opcode, status.into_inner()),
-            _ => return,
+        let (bluenrg2::Event::CommandStatus { cmd_opcode: code, status, .. } | bluenrg2::Event::CommandComplete { cmd_opcode: code, status: Some(status), .. }) =
+            bluenrg2::parse(packet)
+        else {
+            return;
         };
-        let Some((sent, handle)) = self.sent.filter(|&(c, _)| c == code && status != 0) else { return };
+        let Some((sent, handle)) = self.sent.filter(|&(c, _)| c == code && !status.is_success()) else { return };
         let Some((kind, _)) = driver_op(sent) else { return };
         if let Some((link, ask)) = self.asked.filter(|_| kind == OpKind::UpdateParams) {
             let op = Op::UpdateParams(ConnHandle::new(link), ask);
-            if refused(&op, status).kind == FailureKind::Busy {
+            if self.links.refused(&op, status).kind == FailureKind::Busy {
                 if let Some(act) = Act::of_core(&op) {
                     self.verdict.refused_busy(act);
                     self.observer.excused(self.now, act, Excuse::ChipBusy);
@@ -641,7 +647,9 @@ impl<O: Observer> Shadow<O> {
         }
         let Some((id, op)) = self.awaiting.filter(|(_, op)| op.kind() == kind && op.link().is_none_or(|l| l.raw() == handle)) else { return };
         self.awaiting = None;
-        self.feed(Input::Radio(RadioEvent::Done(id, Err(refused(&op, status)))));
+        if !op.link().is_some_and(|l| self.links.down(l)) {
+            self.feed(Input::Radio(RadioEvent::Done(id, Err(self.links.refused(&op, status)))));
+        }
     }
 
     /// One step of the core, then each answer it is owed, depth first, as if each were fed

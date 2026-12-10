@@ -22,6 +22,8 @@ pub mod wake;
 
 use core::cmp::Ordering;
 
+use bluenrg2::BleStatus;
+
 use wrist_ble::{
     Activities, AdvParams, Admitted, Anchor, Capabilities, CentralSlot, Change, ChipInfo, ConnParams, CoreSpecificationVersion, Duration, Exclusion,
     GattLimits, Interval, Micros, Millis, OpKind, ParamAnswer, RoleSet, SchedKind, Schedule, ScanParams, Slots, MAX_LINKS,
@@ -81,16 +83,17 @@ pub const fn op_deadline(kind: OpKind) -> Millis {
     }
 }
 
-/// The chip's own code for a scheduler refusal (ST's `ble_status.h`).
+/// The chip's own code for a scheduler refusal.
 #[must_use]
-pub const fn native(kind: SchedKind) -> u16 {
-    match kind {
-        SchedKind::NoSlot => 0x82,
-        SchedKind::NewIntervalFailed => 0x84,
-        SchedKind::IntervalTooLarge => 0x85,
-        SchedKind::LengthFailed => 0x86,
-        SchedKind::Excluded(_) => 0x0C,
-    }
+pub fn native(kind: SchedKind) -> u16 {
+    let status = match kind {
+        SchedKind::NoSlot => BleStatus::NO_VALID_SLOT,
+        SchedKind::NewIntervalFailed => BleStatus::NEW_INTERVAL_FAILED,
+        SchedKind::IntervalTooLarge => BleStatus::INTERVAL_TOO_LARGE,
+        SchedKind::LengthFailed => BleStatus::LENGTH_FAILED,
+        SchedKind::Excluded(_) => BleStatus::COMMAND_DISALLOWED,
+    };
+    u16::from(status.into_inner())
 }
 
 /// Time in the scheduler's arithmetic, in nanoseconds so that every period it meets is exact.

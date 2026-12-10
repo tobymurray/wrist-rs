@@ -10,7 +10,7 @@ use wrist_bluenrg2::selftest::{Answer, Outcome, Selftest, Step, Why};
 use wrist_bluenrg2::snapshot::{Snap, Snapping};
 use wrist_bluenrg2::transport;
 
-use super::{now_ms, trace, trace_command, Link, Text, SERVER};
+use super::{now_ms, trace, Link, Text, SERVER};
 
 impl Link<'_> {
     pub(super) async fn selftest(&mut self) {
@@ -75,10 +75,7 @@ impl Link<'_> {
         while let Some(note) = self.chip.snapshotting(&mut snap, &mut packet).await {
             match note {
                 Snapping::Got(got) => self.got(&packet, got),
-                Snapping::Sending(c) => {
-                    trace_command(c.opcode, c.params());
-                    self.shadow.command(now_ms(), c.opcode, c.params());
-                }
+                Snapping::Sending(c) => self.shadow.command(now_ms(), c.opcode, c.params()),
                 Snapping::Taken(r) => taken = r,
             }
         }

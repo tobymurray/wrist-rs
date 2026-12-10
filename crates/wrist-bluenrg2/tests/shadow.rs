@@ -358,6 +358,37 @@ fn the_drivers_refusal_is_the_cores_own_answer() {
     assert!(s.observer.found.is_empty(), "{:?}", s.observer.found);
 }
 
+/// A refusal that comes after the link's end is not connected, as the driver reads it: the core
+/// ended its request with the link and is told nothing more.
+#[test]
+fn a_refusal_after_the_links_end_tells_the_core_nothing() {
+    let mut s = asked_to_pair();
+    s.event(Instant(5_201), &disconnected(0x0801));
+    let steps = s.observer.steps;
+    s.event(Instant(5_202), &command_status(0x40, 0xFC8D));
+    assert_eq!(s.observer.steps, steps);
+    let mut s = asked_to_pair();
+    let steps = s.observer.steps;
+    s.event(Instant(5_202), &command_status(0x40, 0xFC8D));
+    assert!(s.observer.steps > steps, "on a link still up");
+}
+
+/// A link back up on its old handle inside the driver's lost read, which the snapshot then holds,
+/// is no longer down: its refusal reaches the core.
+#[test]
+fn a_link_back_up_inside_a_lost_read_is_not_down() {
+    let mut s = up();
+    s.event(Instant(200), PHONE);
+    s.event(Instant(300), &disconnected(0x0801));
+    s.lost_read(Instant(400));
+    s.snapshotted(Instant(410), Ok(drivers_snapshot(410)));
+    s.advance(Instant(5_410));
+    assert_eq!(s.observer.ops.last(), Some(&(5_410, Op::RequestSecurity(ConnHandle::new(0x0801)))));
+    s.command(Instant(5_410), 0xFC8D, &[0x01, 0x08]);
+    s.event(Instant(5_411), &command_status(0x40, 0xFC8D));
+    assert!(s.state().phone.may_ask_params(Instant(5_411)));
+}
+
 /// `ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_REQ`'s parameters for the phone's link.
 fn ask_params(min: u16, max: u16, latency: u16, timeout: u16) -> Vec<u8> {
     [0x0801u16, min, max, latency, timeout].iter().flat_map(|v| v.to_le_bytes()).collect()

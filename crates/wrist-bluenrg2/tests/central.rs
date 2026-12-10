@@ -1,6 +1,6 @@
 //! The driver as the central: the commands it sends, and what the chip's answers tell the core.
 
-use bluenrg2::vendor;
+use bluenrg2::{vendor, BleStatus};
 use wrist_ble::{
     AddrKind, AttRef, BdAddr, BluetoothUuid, Cccd, CharRef, ChipInfo, ConnHandle, ConnParams, CoreSpecificationVersion, DiscoverWhat, Duration,
     FailureKind, Op, OpKind, Outcome, ParamRange, Payload, PeerAddr, RadioEvent, ServiceRef,
@@ -160,7 +160,7 @@ fn ended(ops: &mut Ops) -> Option<RadioEvent> {
 /// `op` taken by `ops`, its pieces given in turn; the outcome it ended with.
 fn run(op: Op, pieces: &[Piece]) -> Option<RadioEvent> {
     let mut ops = Ops::default();
-    let id = ops.answered(&op, 0, u64::MAX).unwrap();
+    let id = ops.answered(&op, BleStatus::SUCCESS, u64::MAX).unwrap();
     assert_eq!(ended(&mut ops), None, "{op:?} ended before its procedure did");
     for &p in pieces {
         ops.piece(strap(), p);
@@ -241,7 +241,7 @@ fn a_firmware_error_on_a_link_ends_its_procedure() {
     const FW_ERROR: u16 = 0x0006;
     let mut t = linked();
     let mut ops = Ops::default();
-    let id = ops.answered(&Op::Discover(strap(), DiscoverWhat::Service(HR)), 0, u64::MAX).unwrap();
+    let id = ops.answered(&Op::Discover(strap(), DiscoverWhat::Service(HR)), BleStatus::SUCCESS, u64::MAX).unwrap();
     let feed = |t: &mut Translator, ops: &mut Ops, params: &[u8]| {
         let e = t.event(&vendor_event(FW_ERROR, params));
         if let Some((link, pieces)) = t.aside().gatt {
@@ -268,7 +268,7 @@ fn a_subscription_ends_with_its_procedure_and_a_read_with_its_value() {
     let with = CharRef { value: AttRef(0x12), cccd: Some(AttRef(0x13)) };
     assert_eq!(outcome(run(Op::Subscribe(strap(), with, Cccd::Notify), &[Piece::Complete(0)])), Ok(Outcome::Done));
     let mut ops = Ops::default();
-    ops.answered(&Op::Read(strap(), AttRef(0x12)), 0, u64::MAX).unwrap();
+    ops.answered(&Op::Read(strap(), AttRef(0x12)), BleStatus::SUCCESS, u64::MAX).unwrap();
     ops.read(strap(), Payload::new(&[0x06, 0x48]).unwrap());
     ops.piece(strap(), Piece::Value);
     ops.piece(strap(), Piece::Complete(0));
@@ -279,9 +279,9 @@ fn a_subscription_ends_with_its_procedure_and_a_read_with_its_value() {
 fn a_response_is_for_the_procedure_on_its_own_link() {
     let mut ops = Ops::default();
     let other = ConnHandle::new(0x0803);
-    ops.answered(&Op::Discover(other, DiscoverWhat::Service(HR)), 0, u64::MAX).unwrap();
-    ops.answered(&Op::Disconnect(strap(), wrist_ble::DisconnectReason::RemoteUserTerminatedConn), 0, u64::MAX).unwrap();
-    let id = ops.answered(&Op::Discover(strap(), DiscoverWhat::Service(HR)), 0, u64::MAX).unwrap();
+    ops.answered(&Op::Discover(other, DiscoverWhat::Service(HR)), BleStatus::SUCCESS, u64::MAX).unwrap();
+    ops.answered(&Op::Disconnect(strap(), wrist_ble::DisconnectReason::RemoteUserTerminatedConn), BleStatus::SUCCESS, u64::MAX).unwrap();
+    let id = ops.answered(&Op::Discover(strap(), DiscoverWhat::Service(HR)), BleStatus::SUCCESS, u64::MAX).unwrap();
     ops.piece(strap(), Piece::Complete(0));
     assert_eq!(ended(&mut ops), Some(RadioEvent::Done(id, Ok(Outcome::Service(None)))));
     assert_eq!(ended(&mut ops), None);
@@ -307,7 +307,7 @@ fn each_response_the_client_reads_is_handed_on() {
 #[test]
 fn a_procedure_ends_with_its_link() {
     let mut ops = Ops::default();
-    ops.answered(&Op::Discover(strap(), DiscoverWhat::Service(HR)), 0, u64::MAX).unwrap();
+    ops.answered(&Op::Discover(strap(), DiscoverWhat::Service(HR)), BleStatus::SUCCESS, u64::MAX).unwrap();
     ops.saw(&RadioEvent::LinkDown { link: strap(), reason: wrist_ble::Reason::REMOTE_USER_TERMINATED_CONN });
     assert_eq!(outcome(ended(&mut ops)), Err(FailureKind::NotConnected));
 }
@@ -332,13 +332,13 @@ fn the_translator_hands_on_each_responses_pieces() {
 fn a_direct_connection_that_fails_ends_its_attempt_and_one_that_succeeds_does_not() {
     let mut t = linked();
     t.event(&vendor_event(vendor::GAP_PROC_COMPLETE, &[0x40, 0x00, 0x00]));
-    assert_eq!(t.aside().connect_ended, Some(0));
+    assert_eq!(t.aside().connect_ended, Some(BleStatus::SUCCESS));
     let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
     let mut ops = Ops::default();
-    ops.answered(&Op::Connect(peer, params()), 0, u64::MAX).unwrap();
-    ops.connect_ended(0);
+    ops.answered(&Op::Connect(peer, params()), BleStatus::SUCCESS, u64::MAX).unwrap();
+    ops.connect_ended(BleStatus::SUCCESS);
     assert_eq!(ended(&mut ops), None);
-    ops.connect_ended(0x3E);
+    ops.connect_ended(BleStatus::CONNECTION_FAILED_TO_ESTABLISH);
     assert_eq!(outcome(ended(&mut ops)), Err(FailureKind::NotEstablished));
     assert!(OpKind::Connect.ends_with_event());
 }
@@ -347,14 +347,14 @@ fn a_direct_connection_that_fails_ends_its_attempt_and_one_that_succeeds_does_no
 fn the_phone_connecting_leaves_the_attempt_under_way() {
     let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
     let mut ops = Ops::default();
-    let id = ops.answered(&Op::Connect(peer, params()), 0, u64::MAX).unwrap();
+    let id = ops.answered(&Op::Connect(peer, params()), BleStatus::SUCCESS, u64::MAX).unwrap();
     let up = |link, role| RadioEvent::LinkUp { link, role, peer, params: None };
     ops.saw(&up(phone(), wrist_ble::LeConnRole::Peripheral));
-    ops.connect_ended(0x3E);
+    ops.connect_ended(BleStatus::CONNECTION_FAILED_TO_ESTABLISH);
     assert_eq!(ended(&mut ops), Some(RadioEvent::Done(id, Err(wrist_ble::Failure { kind: FailureKind::NotEstablished, native: 0x3E }))));
-    ops.answered(&Op::Connect(peer, params()), 0, u64::MAX).unwrap();
+    ops.answered(&Op::Connect(peer, params()), BleStatus::SUCCESS, u64::MAX).unwrap();
     ops.saw(&up(strap(), wrist_ble::LeConnRole::Central));
-    ops.connect_ended(0x3E);
+    ops.connect_ended(BleStatus::CONNECTION_FAILED_TO_ESTABLISH);
     assert_eq!(ended(&mut ops), None, "the strap's link ended it");
 }
 
@@ -362,7 +362,7 @@ fn the_phone_connecting_leaves_the_attempt_under_way() {
 fn a_connection_complete_that_failed_ends_the_attempt_and_is_no_event() {
     let mut t = linked();
     assert_eq!(t.event(&hci(0x3E, &[0x01, 0x3E, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), None);
-    assert_eq!(t.aside().connect_ended, Some(0x3E));
+    assert_eq!(t.aside().connect_ended, Some(BleStatus::CONNECTION_FAILED_TO_ESTABLISH));
     assert_eq!(t.role(strap()), Some(wrist_ble::LeConnRole::Central), "the links up stay up");
 }
 

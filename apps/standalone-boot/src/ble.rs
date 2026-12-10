@@ -894,7 +894,7 @@ fn chip<'d>(
     config.frequency = Hertz(1_000_000);
     // ST's bus setup for the BlueNRG-2 in X-CUBE-BLE2.
     config.mode = spi::MODE_1;
-    Driver::new(
+    let mut driver = Driver::new(
         Spi::new(spi, sck, mosi, miso, tx_dma, rx_dma, Irqs, config),
         Output::new(cs, Level::High, Speed::VeryHigh),
         ExtiInput::new(irq, irq_exti, Pull::Down, Irqs),
@@ -902,7 +902,9 @@ fn chip<'d>(
         &TRANSPORT,
         rst,
         Now,
-    )
+    );
+    driver.tell_writes(|p| trace::packet(trace::Dir::ToChip, p));
+    driver
 }
 
 // Each flag is one piece of work an event left for the loop.
@@ -1296,10 +1298,10 @@ impl Link<'_> {
         let asked = self.submit(Op::RequestSecurity(link)).await;
         self.testing(false);
         match asked {
-            Ok(r) if r.status == 0 => self.uart.write_line("[ble] link still unencrypted: asked the central to pair"),
+            Ok(r) if r.status.is_success() => self.uart.write_line("[ble] link still unencrypted: asked the central to pair"),
             Ok(r) => {
                 self.uart.write_str("[ble] security request refused, status ");
-                self.uart.write_hex8(r.status);
+                self.uart.write_hex8(r.status.into_inner());
                 self.uart.write_line("");
             }
             Err(why) => {
@@ -1421,10 +1423,7 @@ impl Link<'_> {
             let Some(note) = self.chip.starting(&mut start, &mut packet).await else { return };
             match note {
                 Starting::Got(got) => self.got(&packet, got),
-                Starting::Sending(c) => {
-                    trace_command(c.opcode, c.params());
-                    self.shadow.command(now_ms(), c.opcode, c.params());
-                }
+                Starting::Sending(c) => self.shadow.command(now_ms(), c.opcode, c.params()),
                 Starting::Silent => self.uart.write_line("[ble] no sign of life after reset (no module, or not ST's firmware)"),
                 Starting::Booted => {
                     if self.boot == Some(Boot::InUpdater) {
@@ -1499,7 +1498,7 @@ impl Link<'_> {
             .map(|value| Op::Notify(link, server::TX, value))
             .and_then(|op| commands::command(&op, DEVICE_NAME, |_| None, self.chip.server()));
         let answer = match notify {
-            Some(c) => self.exchange(c.opcode, c.params()).await.map(|r| r.status),
+            Some(c) => self.exchange(c.opcode, c.params()).await.map(|r| r.status.into_inner()),
             None => Err(Unanswered::TooLong),
         };
         let lost = self.outbox.sent(answer);
@@ -1619,7 +1618,7 @@ impl Link<'_> {
     /// chip dropped since the last read is named.
     async fn list_bonds(&mut self, why: Listed) {
         let Ok(r) = self.command(ACI_GAP_GET_BONDED_DEVICES, &[]).await else { return };
-        if r.status != 0 || r.len < 1 {
+        if !r.status.is_success() || r.len < 1 {
             return;
         }
         let params = &r.params[..r.len.min(r.params.len())];
@@ -1672,9 +1671,9 @@ impl Link<'_> {
                 return self.uart.write_line(why);
             }
         };
-        if r.status != 0 || r.len < 6 {
+        if !r.status.is_success() || r.len < 6 {
             self.uart.write_str("[ble] the central's private address resolves to no bond, status ");
-            self.uart.write_hex8(r.status);
+            self.uart.write_hex8(r.status.into_inner());
             return self.uart.write_line("");
         }
         let mut addr = [0u8; 6];
@@ -1727,7 +1726,7 @@ impl Link<'_> {
         p[0] = addr.kind.as_raw();
         p[1..].copy_from_slice(addr.addr.raw());
         match self.command(ACI_GAP_REMOVE_BONDED_DEVICE, &p).await {
-            Ok(r) if r.status == 0 => {
+            Ok(r) if r.status.is_success() => {
                 self.uart.write_str("[ble] forgot ");
                 write_address(self.uart, addr);
                 self.uart.write_line("; forget the watch on that central too");
@@ -1739,8 +1738,8 @@ impl Link<'_> {
             }
             Ok(r) => {
                 self.uart.write_str("[ble] forget: the chip refused, status ");
-                self.uart.write_hex8(r.status);
-                self.uart.write_line(if r.status == 0x01 { " (its stack has no single-bond removal)" } else { "" });
+                self.uart.write_hex8(r.status.into_inner());
+                self.uart.write_line(if r.status == bluenrg2::BleStatus::UNKNOWN_HCI_COMMAND { " (its stack has no single-bond removal)" } else { "" });
             }
             Err(e) => {
                 self.uart.write_str("[ble] forget: ");
@@ -1812,10 +1811,9 @@ impl Link<'_> {
         if opcode == bluenrg2::opcode::ACI_GAP_START_GENERAL_DISCOVERY_PROC {
             if let Some(status) = self.refuse_scan.take() {
                 self.shadow.command(now_ms(), opcode, params);
-                return Ok(Reply { status, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 });
+                return Ok(Reply { status: bluenrg2::BleStatus::new(status), params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 });
             }
         }
-        trace_command(opcode, params);
         self.shadow.command(now_ms(), opcode, params);
         self.chip.send(opcode, params).await?;
         while self.chip.awaiting().await {
@@ -1849,10 +1847,7 @@ impl Link<'_> {
         while let Some(note) = self.chip.snapshotting(&mut snap, &mut packet).await {
             match note {
                 Snapping::Got(got) => self.got(&packet, got),
-                Snapping::Sending(c) => {
-                    trace_command(c.opcode, c.params());
-                    self.shadow.command(now_ms(), c.opcode, c.params());
-                }
+                Snapping::Sending(c) => self.shadow.command(now_ms(), c.opcode, c.params()),
                 Snapping::Taken(r) => {
                     match &r {
                         Ok(s) => {
@@ -1882,7 +1877,7 @@ impl Link<'_> {
             let taken = self.chip.settle(&op, &reply);
             self.shadow.submitted(now_ms(), taken);
             self.show();
-            self.issued(&op, reply.as_ref().map(|r| r.status).map_err(|why| unanswered(*why)), taken);
+            self.issued(&op, reply.as_ref().map(|r| r.status.into_inner()).map_err(|why| unanswered(*why)), taken);
             // The rest of the drain the reply came in, and what the driver ended meanwhile.
             self.packets().await;
         }
@@ -1896,9 +1891,8 @@ impl Link<'_> {
         #[cfg(feature = "ble-probe")]
         if let Some(status) = self.refuse_next.take() {
             self.shadow.command(now_ms(), opcode, params);
-            return Ok(Reply { status, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 });
+            return Ok(Reply { status: bluenrg2::BleStatus::new(status), params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 });
         }
-        trace_command(opcode, params);
         self.shadow.command(now_ms(), opcode, params);
         self.chip.send(opcode, params).await?;
         let mut packet = [0u8; transport::MAX_READ];
@@ -1929,7 +1923,7 @@ impl Link<'_> {
                 self.uart.write_line(why);
             }
             (Op::UpdateParams(..), Ok(0)) => {}
-            (Op::UpdateParams(..), Ok(_)) if matches!(taken, Err(Failure { kind: FailureKind::Busy, .. })) => {
+            (Op::UpdateParams(l, _), Ok(_)) if self.shadow.state().phone.link() == Some(l) && matches!(taken, Err(Failure { kind: FailureKind::Busy, .. })) => {
                 self.uart.write_line("[ble] interval request held: the central has yet to answer the one before");
             }
             (Op::UpdateParams(..), Ok(s)) => {
@@ -2612,14 +2606,6 @@ fn unanswered(why: Unanswered) -> &'static str {
         Unanswered::NotTaken => "the chip did not take the command",
         Unanswered::NoReply => "no reply within 1 s",
         Unanswered::Restarted => "not sent: the chip restarted",
-    }
-}
-
-/// `ble-trace`: a command as it goes to the chip.
-fn trace_command(opcode: u16, params: &[u8]) {
-    let mut packet = [0u8; bluenrg2::MAX_COMMAND];
-    if let Some(n) = bluenrg2::command(opcode, &[params], &mut packet) {
-        trace::packet(trace::Dir::ToChip, &packet[..n]);
     }
 }
 

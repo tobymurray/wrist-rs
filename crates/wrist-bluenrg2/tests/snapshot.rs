@@ -6,6 +6,7 @@ mod common;
 use std::cell::RefCell;
 
 use bluenrg2::hal::link_status;
+use bluenrg2::BleStatus;
 use bluenrg2::opcode::{ACI_GAP_GET_SECURITY_LEVEL, ACI_HAL_GET_ANCHOR_PERIOD, ACI_HAL_GET_LINK_STATUS};
 use common::{driver, event, Shared, TestDriver};
 use embassy_futures::block_on;
@@ -274,7 +275,7 @@ fn an_operation_on_a_link_the_snapshot_lacks_ends_as_not_connected() {
         ..Script::default()
     });
     let params = ConnParams::new(12, 24, 0, 500, 4).unwrap();
-    let taken = Ok(Reply { status: 0x00, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 });
+    let taken = Ok(Reply { status: BleStatus::SUCCESS, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 });
     assert_eq!(d.settle(&Op::UpdateParams(ConnHandle::new(0x0801), params), &taken), Ok(OpId(0)));
     assert_eq!(d.settle(&Op::UpdateParams(ConnHandle::new(0x0802), params), &taken), Ok(OpId(1)));
     let (_, r, after) = snapshot(&mut d);
@@ -350,7 +351,7 @@ fn a_link_that_came_up_during_the_snapshot_keeps_its_operations() {
     let mut s = Snap::default();
     let mut out = [0u8; MAX_READ];
     let params = ConnParams::new(12, 24, 0, 500, 4).unwrap();
-    let taken = Ok(Reply { status: 0x00, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 });
+    let taken = Ok(Reply { status: BleStatus::SUCCESS, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 });
     let mut after = Vec::new();
     while let Some(note) = block_on(d.snapshotting(&mut s, &mut out)) {
         if let Snapping::Got(Got::Packet { event: Some(RadioEvent::LinkUp { .. }), .. }) = note {
@@ -413,7 +414,7 @@ fn a_connection_under_way_reads_as_initiating() {
     assert_eq!((s.scanning, s.initiating), (true, false), "a scan");
     let (_, mut d) = scripted(script);
     let connect = wrist_ble::Op::Connect(peer(), wrist_ble::ConnParams::new(40, 40, 0, 400, 4).unwrap());
-    assert!(d.settle(&connect, &Ok(Reply { status: 0, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 })).is_ok());
+    assert!(d.settle(&connect, &Ok(Reply { status: BleStatus::SUCCESS, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 })).is_ok());
     let (_, s, after) = snapshot(&mut d);
     assert_eq!(s.map(|s| (s.scanning, s.initiating)), Ok((false, true)), "an initiation");
     assert!(!after.iter().any(|n| matches!(n, Snapping::Got(Got::Event(RadioEvent::Done(..))))), "the connection goes on: {after:?}");
@@ -425,7 +426,7 @@ fn a_connection_under_way_reads_as_initiating() {
 fn a_connection_the_chip_no_longer_makes_is_over() {
     let (_, mut d) = scripted(Script { links: Some((0x00, link_status(&[]))), anchor: Some((0x00, anchor_period(0, 0))), ..Script::default() });
     let connect = wrist_ble::Op::Connect(peer(), wrist_ble::ConnParams::new(40, 40, 0, 400, 4).unwrap());
-    let id = d.settle(&connect, &Ok(Reply { status: 0, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 })).unwrap();
+    let id = d.settle(&connect, &Ok(Reply { status: BleStatus::SUCCESS, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 })).unwrap();
     let (_, s, after) = snapshot(&mut d);
     assert!(!s.unwrap().initiating);
     let ended = |n: &Snapping| matches!(n, Snapping::Got(Got::Event(RadioEvent::Done(i, Err(_)))) if *i == id);

@@ -24,7 +24,7 @@ use embassy_time::{Instant, Timer};
 
 use wrist_bluenrg2::shadow::menu::MENU;
 
-use super::{trace_command, Link, DEVICE_NAME, STATE, STATE_CONNECTED};
+use super::{Link, DEVICE_NAME, STATE, STATE_CONNECTED};
 use crate::uart::Uart;
 
 /// `ble probe adv`'s steps: the interval (0.625 ms units) each `ACI_GAP_SET_DISCOVERABLE` asks
@@ -208,8 +208,8 @@ impl Link<'_> {
     async fn probe_service(&mut self, uuid: u16, records: u8) -> Result<u16, u8> {
         let u = uuid.to_le_bytes();
         match self.command(ACI_GATT_ADD_SERVICE, &[uuid_type::U16, u[0], u[1], service_type::PRIMARY, records]).await {
-            Ok(r) if r.status == 0 && r.len >= 2 => Ok(u16::from_le_bytes([r.params[0], r.params[1]])),
-            Ok(r) => Err(if r.status == 0 { 0xFE } else { r.status }),
+            Ok(r) if r.status.is_success() && r.len >= 2 => Ok(u16::from_le_bytes([r.params[0], r.params[1]])),
+            Ok(r) => Err(if r.status.is_success() { 0xFE } else { r.status.into_inner() }),
             Err(_) => Err(0xFF),
         }
     }
@@ -224,9 +224,9 @@ impl Link<'_> {
             value_length::CONSTANT,
         ];
         match self.command(ACI_GATT_ADD_CHAR, &p).await {
-            Ok(r) if r.status == 0 && r.len >= 2 => Ok(u16::from_le_bytes([r.params[0], r.params[1]])),
-            Ok(r) if r.status == 0 => Err(0xFE),
-            Ok(r) => Err(r.status),
+            Ok(r) if r.status.is_success() && r.len >= 2 => Ok(u16::from_le_bytes([r.params[0], r.params[1]])),
+            Ok(r) if r.status.is_success() => Err(0xFE),
+            Ok(r) => Err(r.status.into_inner()),
             Err(_) => Err(0xFF),
         }
     }
@@ -258,7 +258,7 @@ impl Link<'_> {
     /// next `ACI_BLUE_INITIALIZED` is one the driver did not ask for.
     pub(super) async fn restart_chip(&mut self, updater: bool) {
         if updater {
-            let status = self.command(ACI_UPDATER_START, &[]).await.map(|r| r.status);
+            let status = self.command(ACI_UPDATER_START, &[]).await.map(|r| r.status.into_inner());
             self.uart.write_str("[ble] probe: updater start sent, status ");
             match status {
                 Ok(s) => self.uart.write_hex8(s),
@@ -274,7 +274,7 @@ impl Link<'_> {
     }
 
     async fn stop_advertising(&mut self) -> bool {
-        let stopped = matches!(self.command(ACI_GAP_SET_NON_DISCOVERABLE, &[]).await, Ok(r) if r.status == 0);
+        let stopped = matches!(self.command(ACI_GAP_SET_NON_DISCOVERABLE, &[]).await, Ok(r) if r.status.is_success());
         if !stopped {
             self.uart.write_line("[ble] probe: advertising would not stop");
         }
@@ -284,12 +284,12 @@ impl Link<'_> {
     /// The anchor period, labelled with what the probe left the radio doing.
     async fn read_anchor(&mut self, beside: Beside) {
         let reply = self.command(ACI_HAL_GET_ANCHOR_PERIOD, &[]).await.ok();
-        write(self.uart, Line { probe: Probe::Anchor(beside), reply: reply.as_ref().map(|r| (r.status, &r.params[..r.len])) });
+        write(self.uart, Line { probe: Probe::Anchor(beside), reply: reply.as_ref().map(|r| (r.status.into_inner(), &r.params[..r.len])) });
     }
 
     async fn read(&mut self, probe: Probe) {
         let reply = self.command(probe.opcode(), &[]).await.ok();
-        write(self.uart, Line { probe, reply: reply.as_ref().map(|r| (r.status, &r.params[..r.len])) });
+        write(self.uart, Line { probe, reply: reply.as_ref().map(|r| (r.status.into_inner(), &r.params[..r.len])) });
     }
 
     pub(super) async fn probe_snapshot(&mut self) {
@@ -298,7 +298,7 @@ impl Link<'_> {
         while let Some(note) = self.chip.snapshotting(&mut snap, &mut packet).await {
             match note {
                 Snapping::Got(got) => self.got(&packet, got),
-                Snapping::Sending(c) => trace_command(c.opcode, c.params()),
+                Snapping::Sending(_) => {}
                 Snapping::Taken(r) => {
                     write(self.uart, Taken::Snapshot(&r));
                     for l in r.iter().flat_map(|s| s.links.iter().flatten()) {
@@ -324,7 +324,7 @@ impl Link<'_> {
         }
         self.testing(true);
         for (step, (interval, stop_first)) in ADVERTISING_STEPS.into_iter().enumerate() {
-            let stopped = if stop_first { self.command(ACI_GAP_SET_NON_DISCOVERABLE, &[]).await.ok().map(|r| r.status) } else { None };
+            let stopped = if stop_first { self.command(ACI_GAP_SET_NON_DISCOVERABLE, &[]).await.ok().map(|r| r.status.into_inner()) } else { None };
             if connected() {
                 break;
             }
@@ -343,7 +343,7 @@ impl Link<'_> {
                     let _ = write!(t, " error={why}");
                 }
             }
-            if let Some(r) = reply.filter(|r| r.status == 0 && r.len >= 8) {
+            if let Some(r) = reply.filter(|r| r.status.is_success() && r.len >= 8) {
                 let p = &r.params;
                 let anchor = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
                 let free = u32::from_le_bytes([p[4], p[5], p[6], p[7]]);
@@ -389,8 +389,8 @@ impl Link<'_> {
     pub(super) async fn probe_stop(&mut self) {
         let state = STATE.load(Ordering::Relaxed);
         self.testing(true);
-        let first = self.command(ACI_GAP_SET_NON_DISCOVERABLE, &[]).await.map(|r| r.status);
-        let second = self.command(ACI_GAP_SET_NON_DISCOVERABLE, &[]).await.map(|r| r.status);
+        let first = self.command(ACI_GAP_SET_NON_DISCOVERABLE, &[]).await.map(|r| r.status.into_inner());
+        let second = self.command(ACI_GAP_SET_NON_DISCOVERABLE, &[]).await.map(|r| r.status.into_inner());
         self.testing(false);
         let mut t = Text(self.uart);
         let _ = write!(t, "[ble] probe stop state={state}");
@@ -410,7 +410,7 @@ impl Link<'_> {
         let Some(c) = wrist_bluenrg2::commands::command(&op, DEVICE_NAME, |_| None, None) else {
             return Err("not sent: no command carries it out");
         };
-        self.command(c.opcode, c.params()).await.map(|r| r.status)
+        self.command(c.opcode, c.params()).await.map(|r| r.status.into_inner())
     }
 
     /// `ACI_GAP_TERMINATE` with `reason`, and the chip's status.
@@ -421,7 +421,7 @@ impl Link<'_> {
         let h = link.raw().to_le_bytes();
         super::trace::packet(super::trace::Dir::Disconnect, &[]);
         self.shadow.operator_disconnect(super::now_ms());
-        let status = self.command(ACI_GAP_TERMINATE, &[h[0], h[1], reason]).await.map(|r| r.status);
+        let status = self.command(ACI_GAP_TERMINATE, &[h[0], h[1], reason]).await.map(|r| r.status.into_inner());
         let mut t = Text(self.uart);
         let _ = match status {
             Ok(s) => write!(t, "[ble] probe drop reason={reason:02X} status={s:02X}"),
@@ -433,7 +433,7 @@ impl Link<'_> {
 
 /// A reply's status and parameters, as a probe line takes them.
 fn params(r: Option<&Reply>) -> Option<(u8, &[u8])> {
-    r.map(|r| (r.status, &r.params[..r.len]))
+    r.map(|r| (r.status.into_inner(), &r.params[..r.len]))
 }
 
 fn connected() -> bool {
@@ -509,7 +509,7 @@ impl Link<'_> {
         let i = cell.link_units().to_le_bytes();
         let to = (MATRIX_TIMEOUT_MS / 10).to_le_bytes();
         let status = self.command(ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_REQ, &[h[0], h[1], i[0], i[1], i[0], i[1], 0, 0, to[0], to[1]]).await;
-        self.update_seen.status = status.ok().map(|r| r.status);
+        self.update_seen.status = status.ok().map(|r| r.status.into_inner());
         if self.update_seen.status == Some(0) {
             self.events_for(UPDATE_WITHIN_MS, |l| !connected() || l.update_seen.done.is_some() || l.update_seen.accepted == Some(false)).await;
         }
@@ -614,7 +614,7 @@ impl Link<'_> {
         while self.chip.awaiting().await {
             while self.chip.next(packet).await.is_some() {}
         }
-        self.chip.reply().ok().map(|r| r.status)
+        self.chip.reply().ok().map(|r| r.status.into_inner())
     }
 
     /// The chip reset again through its pin, unannounced, and its boot read: the driver brings
