@@ -9,7 +9,13 @@ use crate::format::{
     Channels, Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
     NO_READING, QUAD, RETIRE_LAST, RETIRE_MARKS, SAMPLE_BYTES, SAMPLE_TIME_LIMIT,
 };
-use crate::read::{self, page_state, read_quad, Ending, Loc, PageState, Recovery, Ring, Summary};
+use crate::read::{
+    self, page_state, read_quad, Ending, Lister, Loc, PageState, Recovery, Ring, Step, Summary,
+    Walker,
+};
+
+/// The most pages a log may have: it keeps a count for each.
+pub const MAX_PAGES: u16 = 32;
 
 /// Programs that may fail in a row before the log gives up on a call; each failure moves past
 /// its quad-word.
@@ -23,6 +29,8 @@ pub enum Error<E> {
     /// The region has fewer than two pages: the page being erased needs another to hold its
     /// retire mark.
     TooFewPages,
+    /// The region has more than [`MAX_PAGES`] pages.
+    TooManyPages,
     /// No room: the activity fills every page. Stop it; the stop always fits.
     Full,
     /// No room without dropping an activity not yet archived, which the log was told to
@@ -134,6 +142,33 @@ pub struct Log<F: Flash> {
     rec: Option<Recording>,
     policy: DropUnarchived,
     dropped: u32,
+    /// Activities not archived with their header on each page, as a walk of the page counts
+    /// them: kept as the log writes, so that taking a page and [`Log::headroom`] read none.
+    unarchived: [u16; MAX_PAGES as usize],
+    /// Pages taken, or begun to be: a [`Scan`] that had not passed one is spoiled.
+    taken: u32,
+}
+
+/// The stored activities, listed a few quad-words at a time ([`Log::scan_step`]) as the log
+/// stood when [`Log::scan`] began: what is recorded meanwhile is left out.
+#[derive(Debug)]
+pub struct Scan {
+    walker: Walker,
+    lister: Lister,
+    taken: u32,
+    recording: Option<u32>,
+}
+
+/// How far a [`Scan`] got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scanned {
+    /// It has more to read.
+    More,
+    /// Every activity has been handed over.
+    Done,
+    /// The ring took a page the scan had not finished, which may have dropped activities it
+    /// handed over or was to: begin another.
+    PageTaken,
 }
 
 impl<F: Flash> Log<F> {
@@ -144,12 +179,16 @@ impl<F: Flash> Log<F> {
     ///
     /// # Errors
     ///
-    /// [`Error::TooFewPages`] for a region of fewer than two pages. A failed close is not an
-    /// error: the activity still reads as ending at its last sample.
+    /// [`Error::TooFewPages`] for a region of fewer than two pages, [`Error::TooManyPages`]
+    /// for one of more than [`MAX_PAGES`]. A failed close is not an error: the activity still
+    /// reads as ending at its last sample.
     pub fn mount(mut f: F, policy: DropUnarchived) -> Result<(Self, Recovery), Error<F::Error>> {
         let n = f.pages();
         if n < 2 {
             return Err(Error::TooFewPages);
+        }
+        if n > MAX_PAGES {
+            return Err(Error::TooManyPages);
         }
         for page in 0..n {
             if let Ok(header) = f.read(page, HEADER_QUAD) {
@@ -163,8 +202,19 @@ impl<F: Flash> Log<F> {
         let mut recovery = read::recover(&mut f);
         let head = recovery.next.zip(recovery.head_seq).map(|(at, seq)| (at.page, seq));
         let pos = recovery.next.map_or(FIRST_ENTRY, |at| at.quad);
-        let mut log =
-            Self { f, n, head, pos, next_id: recovery.next_id, rec: None, policy, dropped: 0 };
+        let unarchived = unarchived_by_page(&mut f);
+        let mut log = Self {
+            f,
+            n,
+            head,
+            pos,
+            next_id: recovery.next_id,
+            rec: None,
+            policy,
+            dropped: 0,
+            unarchived,
+            taken: 0,
+        };
         if let Some(open) = recovery.last.filter(|s| s.ending == Ending::Open) {
             // Placed as the activity's own entry would be: where `recovery.close` says, or on
             // the next page if the head is full, unless that page holds the activity's start.
@@ -180,6 +230,23 @@ impl<F: Flash> Log<F> {
             log.rec = None;
         }
         Ok((log, recovery))
+    }
+
+    /// Whether the counts the log keeps of activities not archived on each page are what a
+    /// walk of every page finds.
+    #[cfg(feature = "fake")]
+    pub fn counts_hold(&mut self) -> bool {
+        self.unarchived == unarchived_by_page(&mut self.f)
+    }
+
+    fn unarchived_on(&self, page: u16) -> u16 {
+        self.unarchived.get(usize::from(page)).copied().unwrap_or(0)
+    }
+
+    fn set_unarchived_on(&mut self, page: u16, count: u16) {
+        if let Some(c) = self.unarchived.get_mut(usize::from(page)) {
+            *c = count;
+        }
     }
 
     /// What the ring does with activities not yet archived.
@@ -215,13 +282,12 @@ impl<F: Flash> Log<F> {
     /// takes two (the header and its mark's place) and two are kept for the stop: the samples
     /// still held in RAM, and the stop itself. Each of the rest is a quad-word of samples. A
     /// recording stopped with no samples held, after a marker, leaves one of the stop's two
-    /// unused, so it takes one fewer. It reads up to every page.
+    /// unused, so it takes one fewer. It reads no flash.
     pub fn headroom(&mut self) -> u32 {
         let entries = u32::from(ENTRIES_PER_PAGE);
         let Some((head, _)) = self.head else {
             return entries.saturating_mul(u32::from(self.n));
         };
-        let ring = Ring::read(&mut self.f);
         let mut room = u32::from(LAST_ENTRY.saturating_add(1).saturating_sub(self.pos));
         let mut pages = self.n.saturating_sub(1);
         if self.rec.is_none() {
@@ -234,11 +300,9 @@ impl<F: Flash> Log<F> {
             }
         }
         let mut page = head;
-        for k in 1..=pages {
+        for _ in 1..=pages {
             page = next_page(page, self.n);
-            if self.rec.is_some_and(|r| r.first_page == page)
-                || read::unarchived_on(&mut self.f, &ring, k) > 0
-            {
+            if self.rec.is_some_and(|r| r.first_page == page) || self.unarchived_on(page) > 0 {
                 break;
             }
             room = room.saturating_add(entries);
@@ -262,12 +326,37 @@ impl<F: Flash> Log<F> {
         if self.recording() == Some(id) {
             return Err(Error::Recording);
         }
-        let s = read::find(&mut self.f, id).ok_or(Error::NoSuchActivity)?;
-        if s.archived {
-            return Ok(());
+        let s = self.find(id).ok_or(Error::NoSuchActivity)?;
+        self.mark_archived_at(&s)
+    }
+
+    /// Marks archived the activity `s` lists, as [`Log::mark_archived`] does, reading only its
+    /// header and its mark's place: `s` may come from a [`Scan`], the activity since dropped.
+    ///
+    /// # Errors
+    ///
+    /// As [`Log::mark_archived`]'s; [`Error::NoSuchActivity`] once its header is gone.
+    pub fn mark_archived_at(&mut self, s: &Summary) -> Result<(), Error<F::Error>> {
+        let id = s.header.id;
+        if self.recording() == Some(id) {
+            return Err(Error::Recording);
+        }
+        match read_quad(&mut self.f, s.at.page, s.at.quad) {
+            Quad::Entry(Entry::Activity(h)) if h.id == id => {}
+            _ => return Err(Error::NoSuchActivity),
         }
         let at = read::mark_slot(s.at).ok_or(Error::Unsupported)?;
-        self.f.program(at.page, at.quad, &Entry::Archived { id }.encode()).map_err(Error::Flash)
+        let marked = |f: &mut F| {
+            !matches!(read_quad(f, at.page, at.quad), Quad::Erased | Quad::Entry(Entry::Retire))
+        };
+        if marked(&mut self.f) {
+            return Ok(());
+        }
+        let r = self.f.program(at.page, at.quad, &Entry::Archived { id }.encode());
+        if marked(&mut self.f) {
+            self.set_unarchived_on(at.page, self.unarchived_on(at.page).saturating_sub(1));
+        }
+        r.map_err(Error::Flash)
     }
 
     /// The flash, given back.
@@ -295,21 +384,70 @@ impl<F: Flash> Log<F> {
         self.rec.map(|r| r.durable)
     }
 
-    /// Every stored activity, oldest first.
+    /// Every stored activity, oldest first, in one go: it reads every page.
     pub fn activities(&mut self, mut found: impl FnMut(&Summary)) {
-        let recording = self.recording();
-        read::list(&mut self.f, |s| {
-            let mut s = *s;
-            s.recording = Some(s.header.id) == recording;
-            found(&s);
-        });
+        let mut scan = self.scan();
+        while self.scan_step(&mut scan, u16::MAX, &mut found) == Scanned::More {}
     }
 
-    /// The activity numbered `id`.
+    /// The activity numbered `id`, in one go: it reads every page.
     pub fn find(&mut self, id: u32) -> Option<Summary> {
-        let mut s = read::find(&mut self.f, id)?;
-        s.recording = Some(id) == self.recording();
-        Some(s)
+        let mut hit = None;
+        self.activities(|s| {
+            if s.header.id == id {
+                hit = Some(*s);
+            }
+        });
+        hit
+    }
+
+    /// Begins listing the stored activities, oldest first, as they stand now. Reads the page
+    /// headers.
+    pub fn scan(&mut self) -> Scan {
+        let ring = Ring::read(&mut self.f);
+        let end = self.head.map(|(page, _)| Loc { page, quad: self.pos });
+        Scan {
+            walker: Walker::new(ring, None, end),
+            lister: Lister::default(),
+            taken: self.taken,
+            recording: self.recording(),
+        }
+    }
+
+    /// Takes `scan` up to `steps` quad-words further (a page's start reads its header's two),
+    /// handing `found` each activity it finishes. Recording between steps leaves it as it
+    /// began; marking an activity it has not reached yet shows the mark.
+    pub fn scan_step(
+        &mut self,
+        scan: &mut Scan,
+        steps: u16,
+        mut found: impl FnMut(&Summary),
+    ) -> Scanned {
+        if self.taken.wrapping_sub(scan.taken) >= u32::from(scan.walker.place()) {
+            return Scanned::PageTaken;
+        }
+        let recording = scan.recording;
+        let mut hand = |mut s: Summary| {
+            s.recording = Some(s.header.id) == recording;
+            found(&s);
+        };
+        for _ in 0..steps {
+            match scan.walker.step(&mut self.f) {
+                Step::Done => {
+                    if let Some(s) = scan.lister.finish() {
+                        hand(s);
+                    }
+                    return Scanned::Done;
+                }
+                Step::Nothing => {}
+                Step::Item(item) => {
+                    if let Some(s) = scan.lister.take(item) {
+                        hand(s);
+                    }
+                }
+            }
+        }
+        Scanned::More
     }
 
     /// The flash, to read: rendering a stored activity.
@@ -349,6 +487,7 @@ impl<F: Flash> Log<F> {
         // Its mark goes in the quad-word after it.
         self.place(Entry::Activity(header), true, 2)?;
         let first_page = self.head.map_or(0, |(p, _)| p);
+        self.set_unarchived_on(first_page, self.unarchived_on(first_page).saturating_add(1));
         self.next_id = read::next_id(Some(id));
         self.rec = Some(Recording {
             id,
@@ -584,9 +723,9 @@ impl<F: Flash> Log<F> {
     }
 
     /// Activities not archived that taking the page after the head would drop.
-    fn unarchived_next(&mut self) -> u32 {
-        let ring = Ring::read(&mut self.f);
-        read::unarchived_on(&mut self.f, &ring, 1)
+    fn unarchived_next(&self) -> u32 {
+        let next = self.head.map_or(0, |(p, _)| next_page(p, self.n));
+        u32::from(self.unarchived_on(next))
     }
 
     /// Programs `entry` in the next free quad-word, then leaves `span` quad-words from there
@@ -643,6 +782,7 @@ impl<F: Flash> Log<F> {
             return Err(Error::Unarchived);
         }
         let seq = self.head.map_or(1, |(_, s)| s.saturating_add(1));
+        self.taken = self.taken.wrapping_add(1);
         let mut marks = 0;
         if let (Some((head, _)), PageState::Valid { .. }) =
             (self.head, page_state(&mut self.f, next))
@@ -668,6 +808,7 @@ impl<F: Flash> Log<F> {
         // Gone once a mark reads back, erased or not.
         if marks > 0 || erased.is_ok() {
             self.dropped = self.dropped.saturating_add(dropping);
+            self.set_unarchived_on(next, 0);
         }
         erased.map_err(Error::Flash)?;
         let header = Entry::Page { seq, continuing: self.rec.map(|r| r.id) }.encode();
@@ -678,6 +819,20 @@ impl<F: Flash> Log<F> {
         self.pos = FIRST_ENTRY;
         Ok(())
     }
+}
+
+/// Activities not archived with their header on each page, walking every page.
+fn unarchived_by_page<F: Flash>(f: &mut F) -> [u16; MAX_PAGES as usize] {
+    let ring = Ring::read(f);
+    let mut counts = [0; MAX_PAGES as usize];
+    for k in 1..=ring.n {
+        let Some(page) = ring.after_head(k) else { continue };
+        let count = u16::try_from(read::unarchived_on(f, &ring, k)).unwrap_or(u16::MAX);
+        if let Some(c) = counts.get_mut(usize::from(page)) {
+            *c = count;
+        }
+    }
+    counts
 }
 
 fn next_page(page: u16, n: u16) -> u16 {

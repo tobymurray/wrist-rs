@@ -97,5 +97,5 @@ pub mod record;
 
 pub use flash::{Flash, Unreadable};
 pub use format::{Channels, Header, NO_READING};
-pub use log::{DropUnarchived, Durable, Error, Log, Start};
+pub use log::{DropUnarchived, Durable, Error, Log, Scan, Scanned, Start, MAX_PAGES};
 pub use read::{Ending, Event, Loc, Recovery, Summary};

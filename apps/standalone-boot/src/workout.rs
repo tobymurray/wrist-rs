@@ -484,6 +484,7 @@ fn write_error(uart: Uart, what: &str, e: Error<Fault>) {
     match e {
         Error::Flash(f) => crate::flash::write_fault(uart, "flash", f),
         Error::TooFewPages => uart.write_str("too few pages"),
+        Error::TooManyPages => uart.write_str("too many pages"),
         Error::Full => uart.write_str("the activity fills the log"),
         Error::Unarchived => uart.write_str("activities not yet archived fill the log"),
         Error::NoSuchActivity => uart.write_str("no such activity"),
