@@ -22,7 +22,8 @@ pub mod bank1 {
     pub const DFU: Range<u16> = 116..181;
     /// embassy-boot's swap and revert state.
     pub const STATE: u16 = 181;
-    /// Never written by wrist-rs; the pages opposite the glyph store stay unused for good.
+    /// Never written by wrist-rs; the pages opposite the glyph store and the workout log stay
+    /// unused for good.
     pub const UNUSED: Range<u16> = 182..256;
 }
 
@@ -48,7 +49,9 @@ pub mod bank2 {
     pub const STAGING: Range<u16> = 128..196;
     /// Language packs, never executed, on pages fixed for good since nothing records where
     /// they are.
-    pub const GLYPH_STORE: Range<u16> = 196..256;
+    pub const GLYPH_STORE: Range<u16> = 196..252;
+    /// `wrist-workout`'s log.
+    pub const WORKOUT_LOG: Range<u16> = 252..256;
 }
 
 const fn len(r: &Range<u16>) -> u16 {
@@ -80,7 +83,7 @@ const _: () = assert!(within(&bank1::LIBRARY_BLANK, &bank1::LIBRARY));
 const _: () = assert!(within(&page(bank1::RECORD_PAGE), &bank1::LIBRARY_BLANK));
 
 /// Every bank 2 region, in page order.
-const BANK2: [Range<u16>; 8] = [
+const BANK2: [Range<u16>; 9] = [
     bank2::STOCK_SPILL,
     bank2::UNERASED_LOW,
     page(bank2::SELF_TEST),
@@ -89,6 +92,7 @@ const BANK2: [Range<u16>; 8] = [
     bank2::SETTINGS,
     bank2::STAGING,
     bank2::GLYPH_STORE,
+    bank2::WORKOUT_LOG,
 ];
 
 /// Whether the regions cover the bank, each page once.
@@ -106,7 +110,6 @@ const fn tiles(regions: &[Range<u16>]) -> bool {
 }
 
 const _: () = assert!(tiles(&BANK2));
-const _: () = assert!(bank2::GLYPH_STORE.end == PAGES_PER_BANK);
 const _: () = assert!(len(&bank2::STAGING) == len(&bank1::LOADER) + len(&bank1::ACTIVE));
 
 // The installer's plan, held to these numbers.
@@ -119,8 +122,9 @@ const _: () = assert!(crate::plan::STOCK_KERNEL_BANK2_PAGES as u16 == bank2::STO
 const _: () = assert!(crate::plan::PAST_STOCK_END_PAGE as u16 == bank2::UNERASED_HIGH.end);
 
 // The mirror rule.
-/// Opposite the store: only unused bank 1, past the state page.
+/// Opposite the store and the log: only unused bank 1, past the state page.
 const _: () = assert!(within(&bank2::GLYPH_STORE, &bank1::UNUSED));
+const _: () = assert!(within(&bank2::WORKOUT_LOG, &bank1::UNUSED));
 /// Opposite settings: only the DFU slot.
 const _: () = assert!(within(&bank2::SETTINGS, &bank1::DFU));
 /// Opposite staging: never UNA's code.
@@ -159,6 +163,7 @@ mod tests {
     #[test]
     fn what_each_bank_2_erase_has_opposite_it() {
         assert!(!mirror_endangers_boot(&bank2::GLYPH_STORE));
+        assert!(!mirror_endangers_boot(&bank2::WORKOUT_LOG));
         assert!(!mirror_endangers_boot(&bank2::SETTINGS));
         assert!(!mirror_endangers_boot(&page(bank2::SELF_TEST)));
         assert!(mirror_endangers_boot(&page(bank1::RECORD_PAGE)));
@@ -169,6 +174,31 @@ mod tests {
         // Written only under stock, but under wrist-rs it would reach the state page.
         assert!(mirror_endangers_boot(&bank2::STAGING));
         assert!(!mirror_endangers_boot(&(bank2::STAGING.start..bank1::STATE)));
+    }
+
+    fn page_ranges(cell: &str) -> Vec<Range<u16>> {
+        cell.split(", ")
+            .map(|part| {
+                let (first, last) = part.split_once('–').unwrap_or((part, part));
+                first.parse().unwrap()..last.parse::<u16>().unwrap() + 1
+            })
+            .collect()
+    }
+
+    #[test]
+    fn layout_md_s_bank_2_table_is_bank2() {
+        let md = include_str!("../../../apps/wrist-loader/LAYOUT.md");
+        let table = md.split("## Bank 2").nth(1).unwrap().split("\n\n").find(|t| t.starts_with('|')).unwrap();
+        let mut rows: Vec<Range<u16>> = Vec::new();
+        for row in table.lines().skip(2) {
+            let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+            let ranges = page_ranges(cells[2]);
+            let address = u32::from_str_radix(cells[3].trim_matches('`').trim_start_matches("0x"), 16).unwrap();
+            assert_eq!(address, crate::plan::bank2_page_address(u8::try_from(ranges[0].start).unwrap()), "{row}");
+            rows.extend(ranges);
+        }
+        rows.sort_by_key(|r| r.start);
+        assert_eq!(rows, BANK2);
     }
 
     /// `name : ORIGIN = 0x..., LENGTH = nK` as a page range.

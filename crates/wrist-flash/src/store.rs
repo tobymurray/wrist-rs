@@ -19,7 +19,7 @@ pub const COMMIT_AREA: usize = 4096;
 
 /// The largest pack the store takes: every page, less one commit area.
 pub const MAX_PACK: usize = PAGES * PAGE_SIZE - COMMIT_AREA;
-const _: () = assert!(MAX_PACK == 487_424);
+const _: () = assert!(MAX_PACK == 454_656);
 
 /// A page of the glyph store, and nothing else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -364,7 +364,9 @@ pub fn next_sequence(map: &[Page; PAGES]) -> u32 {
 
 /// Whether a bank offset in `area` lies in the store.
 const fn in_store(area: Area, offset: u32) -> bool {
-    matches!(area, Area::Bank2) && offset >= GLYPH_STORE.start as u32 * PAGE_SIZE_U32
+    matches!(area, Area::Bank2)
+        && offset >= GLYPH_STORE.start as u32 * PAGE_SIZE_U32
+        && offset < GLYPH_STORE.end as u32 * PAGE_SIZE_U32
 }
 
 /// Whether `FLASH_ECCR` names a double error in the store.

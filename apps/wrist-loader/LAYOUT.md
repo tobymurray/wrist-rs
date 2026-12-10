@@ -32,17 +32,18 @@ while the region is written.
 | reserve | 48–115 | `0x08260000` | unused | the loader and active |
 | settings | 116–127 | `0x082E8000` | settings, written only once the running image has kept itself and no update is received or waiting to swap | the start of dfu, then holding nothing needed |
 | staging | 128–195 | `0x08300000` | the installer's staged image, under stock; a stale copy stays after an install | the running stock kernel, which the way back to stock restores |
-| glyph store | 196–255 | `0x08388000` | language packs: data, CRC-checked, never executed | unused |
+| glyph store | 196–251 | `0x08388000` | language packs: data, CRC-checked, never executed | unused |
+| workout log | 252–255 | `0x083F8000` | workouts not yet copied off the watch (`crates/wrist-workout`) | unused |
 
 The bank 2 map is fixed for the life of the project. Nothing records where the glyph store
 is and nothing migrates it: the store is a cache, and each pack written outranks every pack
-already there. Bank 1 pages 196–255, opposite the store, stay unused.
+already there. Bank 1 pages 196–255, opposite the store and the log, stay unused.
 
 Nothing of ours erases bank 2 below page 48 except the self-test. The numbers are in
 [`crates/wrist-flash/src/layout.rs`](../../crates/wrist-flash/src/layout.rs), whose
 compile-time checks tile the bank with the regions and hold the installer's plan to them, and whose
-tests hold both `memory.x` files to bank 1's. `flash survey` on the console reports which
-pages hold anything.
+tests hold both `memory.x` files to bank 1's and the table above to bank 2's. `flash survey`
+on the console reports which pages hold anything.
 
 ## Flows
 
