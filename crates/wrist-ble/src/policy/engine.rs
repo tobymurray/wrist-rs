@@ -996,12 +996,15 @@ impl<'a> Core<'a> {
         };
         self.snapshot_retry = None;
         self.snapshot_failures = 0;
-        // An update, or the answer to the console's ask, may be among the lost events.
-        self.forget_phone_params();
-        self.console = None;
         let found = s.links.iter().flatten().find(|l| l.role == LeConnRole::Peripheral);
         let phone = found.map(|l| l.link);
         let mut mismatch = phone != self.state.phone.link();
+        // An update, or the answer to the console's ask, may be among the lost events; a timeout
+        // the chip gave there stands while the link does.
+        let unanswered = self.phone_unanswered && !mismatch;
+        self.forget_phone_params();
+        self.phone_unanswered = unanswered;
+        self.console = None;
         if mismatch {
             if let Some(l) = self.state.phone.link() {
                 self.state.phone = self.state.phone.step(now, phone::Event::LinkDown(l)).0;

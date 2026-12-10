@@ -274,6 +274,36 @@ fn after_the_chips_timeout_the_link_is_asked_nothing_more() {
     assert!(matches!(b.asked, Some(Op::UpdateParams(l, _)) if l == link()), "a new link is asked");
 }
 
+/// The chip still refuses the link's asks after a resync that finds it up: lost events do not
+/// reopen it.
+#[test]
+fn a_resync_keeps_the_link_closed_to_asks_after_the_chips_timeout() {
+    let mut b = asked_on_battery();
+    b.accept();
+    b.at(31_000, Input::Radio(RadioEvent::ParamsUnanswered { link: link() }));
+    assert!(b.at(32_000, Input::Radio(RadioEvent::EventsLost)).snapshot);
+    let mut links = [None; MAX_LINKS];
+    links[0] = Some(wrist_ble::LinkStatus { link: link(), role: LeConnRole::Peripheral, peer: phone(), encrypted: Some(true) });
+    assert_eq!(b.at(32_001, Input::Snapshot(Ok(Snapshot { at: Instant(32_001), links, advertising: false, scanning: false, initiating: false, anchor: None }))).op, None);
+    assert_eq!(b.run_to(600_000), []);
+    assert_eq!(b.core.omits_ask(b.now, &interval_now_ask(8, 8).unwrap()), Some(Omitted::Unanswered));
+}
+
+/// A resync that finds another link in the phone's place asks it.
+#[test]
+fn a_resync_onto_another_link_asks_it_after_the_chips_timeout_on_the_last() {
+    let mut b = asked_on_battery();
+    b.accept();
+    b.at(31_000, Input::Radio(RadioEvent::ParamsUnanswered { link: link() }));
+    assert!(b.at(32_000, Input::Radio(RadioEvent::EventsLost)).snapshot);
+    let other = ConnHandle::new(0x802);
+    let mut links = [None; MAX_LINKS];
+    links[0] = Some(wrist_ble::LinkStatus { link: other, role: LeConnRole::Peripheral, peer: phone(), encrypted: Some(true) });
+    b.at(32_001, Input::Snapshot(Ok(Snapshot { at: Instant(32_001), links, advertising: false, scanning: false, initiating: false, anchor: None })));
+    b.tick_until_asked(120_000);
+    assert!(matches!(b.asked, Some(Op::UpdateParams(l, _)) if l == other), "{:?}", b.asked);
+}
+
 /// An ask refused busy waits for the one before, whose end in the chip's timeout closes the link
 /// to asks: the held one is not asked either.
 #[test]
