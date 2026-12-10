@@ -596,7 +596,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             uart.pace().await;
             uart.write_line("[usb]   flash survey: which pages hold anything or raise ECC errors, a CRC per region, and the flash controller's status; never writes flash");
             uart.write_line("[usb]   flash ecc-test: reads ST's 1-bit and 2-bit ECC test words; the NMI must catch the second");
-            uart.write_line("[usb]   flash log-test: erases each workout log page, programs and reads back a quad-word, and erases it again");
+            uart.write_line("[usb]   flash log-test: erases each workout log page, programs and reads back a quad-word, and erases it again, emptying the log; not while a workout is recorded");
             uart.write_line("[usb]   workout: a cardio workout's heart rate from the strap, once a second, into the log in flash; bare, the one being recorded or the room for one");
             uart.write_line("[usb]   workout list: the stored activities; mark <id>: archived, so the log may drop it");
             uart.pace().await;

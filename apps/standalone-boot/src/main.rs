@@ -416,7 +416,7 @@ fn main() -> ! {
     version::write_build(uart);
     uart.write_line("");
     uart.flush();
-    workout::mount(uart);
+    workout::mount(uart, "[12b] workout log ");
     uart.flush();
 
     let parked = park::Pins {

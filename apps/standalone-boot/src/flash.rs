@@ -447,8 +447,11 @@ pub fn write_fault(uart: Uart, what: &str, f: crate::log_flash::Fault) {
 }
 
 /// `flash log-test`: each workout log page erased, one quad-word programmed and read back, and
-/// erased again, each step read back.
+/// erased again, each step read back, with the log let go of meanwhile.
 pub async fn log_test(uart: Uart) {
+    if !crate::workout::unmount() {
+        return uart.write_line("[flash] log-test: a workout is being recorded; not testing");
+    }
     let pages = WORKOUT_LOG.end - WORKOUT_LOG.start;
     let mut passed = 0;
     for page in 0..pages {
@@ -508,4 +511,5 @@ pub async fn log_test(uart: Uart) {
     uart.write_str(" of ");
     uart.write_u32(u32::from(pages));
     uart.write_line(if passed == pages { " pages passed" } else { " pages passed; FAILED" });
+    crate::workout::mount(uart, "[flash] workout log ");
 }

@@ -48,12 +48,13 @@ fn now_ms() -> u64 {
     Instant::now().as_millis()
 }
 
-/// Mounts the log, closing an activity a reset left open, and says what recovery found.
-pub fn mount(uart: Uart) {
+/// Mounts the log, closing an activity a reset left open, and says after `label` what recovery
+/// found.
+pub fn mount(uart: Uart, label: &str) {
     let started = Instant::now();
     let mounted = Log::mount(Pages, DropUnarchived::Refuse);
     let took = started.elapsed().as_micros();
-    uart.write_str("[12b] workout log ");
+    uart.write_str(label);
     match mounted {
         Err(e) => write_error(uart, "not mounted", e),
         Ok((log, recovery)) => {
@@ -81,6 +82,18 @@ pub fn mount(uart: Uart) {
     uart.write_str(" (");
     uart.write_u32(u32::try_from(took).unwrap_or(u32::MAX));
     uart.write_line(" us)");
+}
+
+/// Lets go of the log, unless a workout is being recorded; [`mount`] takes it up again.
+pub fn unmount() -> bool {
+    WORKOUT.lock(|w| {
+        let mut w = w.borrow_mut();
+        if w.as_ref().is_some_and(|w| w.session.is_some()) {
+            return false;
+        }
+        *w = None;
+        true
+    })
 }
 
 #[cfg(feature = "ble")]
