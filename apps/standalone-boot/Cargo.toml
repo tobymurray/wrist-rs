@@ -82,3 +82,7 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.inscribed-disc]
 opt-level = 3
+[profile.release.package.wrist-workout]
+opt-level = 3
+[profile.release.package.fit-encoder]
+opt-level = 3

@@ -76,7 +76,10 @@ fn eccr() -> u32 {
 }
 
 fn clear_ecc() {
-    unsafe { write32(FLASH_BASE + offset::ECCR, eccr_clearing_both(eccr())) };
+    let e = eccr();
+    if e & (ECCC | ECCD) != 0 {
+        unsafe { write32(FLASH_BASE + offset::ECCR, eccr_clearing_both(e)) };
+    }
 }
 
 /// Reads ST's corrected word, then its double-error word with the catch armed for it.
@@ -120,7 +123,7 @@ fn ecc_test(uart: Uart) {
 /// From flash rather than the cache, with the NMI's catch armed for the page.
 ///
 /// # Errors
-/// While a survey holds the catch, or if an ECC error latched.
+/// While another read holds the catch, or if an ECC error latched.
 pub fn copy_bank1_page(page: u8, to: &mut [u8]) -> Result<(), Refusal> {
     let fresh = invalidate_icache();
     let read = caught(arm(Area::Bank1, u32::from(page)), || {
@@ -181,14 +184,12 @@ pub fn read_bank2_quad(page: u16, quad: u16) -> Option<[u8; QUADWORD]> {
 
 fn read_bank2(page: u16, quad: u16) -> ([u8; QUADWORD], Option<Caught>) {
     let at = bank2_page_address(u8::try_from(page).unwrap_or(u8::MAX)) as usize + usize::from(quad) * QUADWORD;
-    let mut bytes = [0; QUADWORD];
+    let mut q = 0u128;
     let c = caught(arm(Area::Bank2, u32::from(page)), || {
-        for (i, b) in bytes.iter_mut().enumerate() {
-            // SAFETY: a byte of memory-mapped flash inside the page, read only.
-            *b = unsafe { read_volatile((at + i) as *const u8) };
-        }
+        // SAFETY: an aligned quad-word of memory-mapped flash inside the page, read only.
+        q = unsafe { read_volatile(at as *const u128) };
     });
-    (bytes, c)
+    (q.to_le_bytes(), c)
 }
 
 pub fn command(args: &[u8], uart: Uart) {
