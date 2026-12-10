@@ -101,14 +101,15 @@ fn update_complete_with_error_on_the_phone_link() {
     assert!(s.fake.advertising().is_some());
 }
 
-/// A phone that never answers the ask: the chip's timeout ends it, the core's deadline never does.
+/// A phone that never answers the ask: the chip's timeout ends it, the core's deadline never does,
+/// and the link is asked nothing more.
 #[test]
 fn a_phone_that_never_answers_the_ask() {
     let mut s = Sim::started(4, on(Power::Battery));
     s.fake.phone_arrives(Phone { asks: Answers::Ignores, ..Phone::new(Os::Linux, 1) });
-    s.run_for(Millis::secs(40));
-    assert_eq!(submitted(&s, |op| matches!(op, Op::UpdateParams(..))).len(), 1);
-    assert_eq!((s.core.counters.timed_out, s.core.counters.update_failures), (1, 0));
+    s.run_for(Millis::mins(10));
+    assert_eq!(submitted(&s, |op| matches!(op, Op::UpdateParams(..))).len(), 1, "the chip refuses any other ask there");
+    assert_eq!((s.core.counters.timed_out, s.core.counters.update_failures, s.core.counters.refused), (1, 0, 0));
     assert!(s.core.pending().is_none());
     assert_eq!(s.status().phone, PhoneStatus::Connected);
 }

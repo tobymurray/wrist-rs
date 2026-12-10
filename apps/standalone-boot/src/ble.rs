@@ -74,6 +74,7 @@ use bluenrg2::{
 use core::fmt::Write as _;
 use wrist_bluenrg2::console::{self, unanswered, StrapAddress};
 use wrist_ble::policy::chip::Action;
+use wrist_ble::policy::engine::Omitted;
 use wrist_ble::{
     Cccd, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
     ServiceDecl, ATT_MAX_MTU,
@@ -1169,7 +1170,9 @@ impl Link<'_> {
                     let [a, b] = min.to_le_bytes();
                     let [c, d] = max.to_le_bytes();
                     trace::packet(trace::Dir::IntervalNow, &[a, b, c, d]);
-                    self.shadow.interval_now(now_ms(), min, max);
+                    if self.shadow.interval_now(now_ms(), min, max) == Some(Omitted::Unanswered) {
+                        self.uart.write_line("[ble] interval now: the chip takes no more requests on this link, the central having left one unanswered");
+                    }
                 } else {
                     self.uart.write_line("[ble] interval now: not connected");
                 }

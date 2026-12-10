@@ -5,7 +5,7 @@ use wrist_ble::{
     AddrKind, BdAddr, ConnHandle, Duration, Failure, FailureKind, Instant, LeConnRole, LinkParams, Op, OpId, Outcome, PeerAddr,
     RadioEvent, Snapshot, Reason, MAX_LINKS,
 };
-use wrist_ble::policy::engine::{Core, Input, Outputs, ASKS_PER_WANT, BUSY_BUDGET};
+use wrist_ble::policy::engine::{Core, Input, Omitted, Outputs, ASKS_PER_WANT, BUSY_BUDGET};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::policy::phone::SETTLE;
 use wrist_bluenrg2::INFO;
@@ -253,18 +253,36 @@ fn the_chips_timeout_ends_the_ask_as_timed_out() {
     b.at(31_000, Input::Radio(RadioEvent::ParamsUnanswered { link: link() }));
     assert!(b.core.pending().is_none());
     assert_eq!((b.core.counters.timed_out, b.core.counters.update_failures), (1, 0));
-    b.run_to(40_000);
-    assert_eq!(b.core.counters.timed_out, 1, "ended once");
 }
 
-/// An ask refused busy waits for the ask before it, which the chip's timeout ends too.
+/// The chip refuses any ask of a link after giving up on one there (HARDWARE.md): the core asks
+/// it nothing more, the console's ask included, until a new link.
 #[test]
-fn an_ask_refused_busy_is_asked_when_the_chip_gives_up_on_the_one_before() {
+fn after_the_chips_timeout_the_link_is_asked_nothing_more() {
+    let mut b = asked_on_battery();
+    b.accept();
+    b.at(31_000, Input::Radio(RadioEvent::ParamsUnanswered { link: link() }));
+    assert_eq!(b.run_to(600_000), []);
+    let now = interval_now_ask(8, 8).unwrap();
+    assert_eq!(b.at(600_001, Input::IntervalNow(now)).op, None);
+    assert_eq!(b.core.omits_ask(b.now, &now), Some(Omitted::Unanswered));
+    b.at(600_100, Input::Radio(RadioEvent::LinkDown { link: link(), reason: Reason::REMOTE_USER_TERMINATED_CONN }));
+    b.run_to(601_000);
+    b.phone_up(602_000);
+    b.encrypted(602_100);
+    b.tick_until_asked(610_000);
+    assert!(matches!(b.asked, Some(Op::UpdateParams(l, _)) if l == link()), "a new link is asked");
+}
+
+/// An ask refused busy waits for the one before, whose end in the chip's timeout closes the link
+/// to asks: the held one is not asked either.
+#[test]
+fn an_ask_refused_busy_is_not_asked_once_the_chip_gives_up_on_the_one_before() {
     let mut b = asked_on_battery();
     b.refuse(FailureKind::Busy);
-    assert_eq!(b.at(20_000, Input::Tick).op, None);
     let out = b.at(29_000, Input::Radio(RadioEvent::ParamsUnanswered { link: link() }));
-    assert!(matches!(out.op, Some(Op::UpdateParams(l, _)) if l == link()), "{out:?}");
+    assert_eq!(out.op, None);
+    assert_eq!(b.run_to(120_000), []);
 }
 
 /// The central's answer ends the ask; a refusal counts as a failed update.

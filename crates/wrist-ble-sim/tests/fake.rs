@@ -241,8 +241,8 @@ fn a_phones_refusal_is_its_answer_and_nothing_follows() {
     assert!(f.submit(ask).is_ok());
 }
 
-/// A central that never answers leaves the chip to give up after 30 s, and the chip then takes
-/// another ask.
+/// A central that never answers leaves the chip to give up after 30 s, and the chip then refuses
+/// any other ask on that link `0x42`, as the watch's does.
 #[test]
 fn a_phone_that_never_answers_ends_in_the_chips_timeout() {
     let mut f = ready(1);
@@ -258,7 +258,7 @@ fn a_phone_that_never_answers_ends_in_the_chips_timeout() {
     assert_eq!(ends.iter().map(|(_, e)| *e).collect::<Vec<_>>(), [RadioEvent::ParamsUnanswered { link }]);
     let waited = ends[0].0 .0 - asked;
     assert!((30_000..=30_000 + 30).contains(&waited), "the chip's 30 s from the next connection event: {waited} ms");
-    assert!(f.submit(ask).is_ok());
+    assert_eq!(f.submit(ask).map_err(|e| e.native), Err(0x42));
 }
 
 /// A phone's update, once applied, no longer holds the link: a central start after it crosses

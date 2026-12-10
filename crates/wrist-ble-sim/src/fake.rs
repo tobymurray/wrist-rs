@@ -79,6 +79,8 @@ struct Link {
     updating: Option<OpId>,
     /// This peripheral's request, until the central answers it.
     asking: Option<OpId>,
+    /// The chip gave up on a request here, and refuses any other (HARDWARE.md).
+    unanswered: bool,
     /// The peer's own update, until its instant.
     peer_update_until: Option<Instant>,
     /// Updates the central has granted and not yet applied.
@@ -693,6 +695,7 @@ impl Fake {
         // As a peripheral the chip holds one L2CAP request until the central answers it and refuses
         // another with `BLE_STATUS_NOT_ALLOWED` (HARDWARE.md).
         match link.peer {
+            Peer::Phone(_) if link.unanswered => return Err(refused(&op, Some(LeConnRole::Peripheral), BleStatus::INVALID_PARAMS)),
             Peer::Phone(_) if link.asking.is_some() => return Err(refused(&op, Some(LeConnRole::Peripheral), BleStatus::NOT_ALLOWED)),
             Peer::Sensor(_) if link.updating.is_some() => return Err(refused(&op, Some(LeConnRole::Central), BleStatus::COMMAND_DISALLOWED)),
             _ => {}
@@ -954,6 +957,7 @@ impl Fake {
                 }
                 link.asking = None;
                 link.updating = None;
+                link.unanswered = true;
                 self.emit(RadioEvent::ParamsUnanswered { link: l });
                 self.end(id);
             }
@@ -1285,6 +1289,7 @@ impl Fake {
             doomed: false,
             updating: None,
             asking: None,
+            unanswered: false,
             peer_update_until: None,
             granting: 0,
             grant_until: None,
