@@ -2,19 +2,29 @@
 //!
 //!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 face.raw
 //!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 07:00 face.raw
+//!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 recording face.raw
 //!     cargo run -p wrist-display --example face -- battery 100 4405 usb battery.raw
 //!     cargo run -p wrist-display --example face -- about 0.1.0 5784ec72019b about.raw
 //!     cargo run -p wrist-display --example face -- bluetooth pairing compare:042517 2 bt.raw
 //!     cargo run -p wrist-display --example face -- bluetooth discoverable - old-key bt.raw
 //!     cargo run -p wrist-display --example face -- bluetooth discoverable - lost-bond bt.raw
+//!     cargo run -p wrist-display --example face -- workout ready none 22044 - workout.raw
+//!     cargo run -p wrist-display --example face -- workout ready 72 540 full workout.raw
+//!     cargo run -p wrist-display --example face -- workout running 72 125 2 workout.raw
+//!     cargo run -p wrist-display --example face -- workout stop 72 workout.raw
 //!     cargo run -p wrist-display --example face -- stress churn 7 stress.raw
 //!
-//! `-` for any reading draws it unset.
+//! `-` for any reading draws it unset; a workout's strap is `none` chosen, `off` with the radio,
+//! or a current heart rate.
 
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, render, About, Battery, Bluetooth, Clock, Date, KeyNotice, Prompt, Status, EN_GB,
-    FACES,
+    compose, compose_about, compose_battery, compose_bluetooth, compose_workout, render, About, Battery, Bluetooth, Clock, Date, KeyNotice, Prompt,
+    Recording, Refusal, Status, Workout, EN_GB, FACES,
 };
+use wrist_display::glass::peers::Sensor;
+use wrist_display::glass::symbols::{Mark, Shape, Symbol};
+use wrist_display::glass::text::Tint;
+use wrist_display::l10n::Msg;
 use wrist_display::glass::stress::{compose_stress, Stress};
 use wrist_display::glass::{HEIGHT, WIDTH};
 
@@ -22,8 +32,46 @@ fn arg(s: &str) -> Option<&str> {
     (s != "-").then_some(s)
 }
 
+/// The strap as the workout page shows it.
+fn strap(s: &str, recording: Recording) -> Workout {
+    match s {
+        "none" => Workout::of(&Sensor::NONE, recording),
+        "off" => Workout { symbol: None, bpm: None, state: Some(Msg::SensorRadioOff), recording },
+        bpm => Workout {
+            symbol: Some(Symbol { shape: Shape::Heart, mark: Mark::Solid, tint: Tint::Ink }),
+            bpm: Some(bpm.parse().expect("none, off or a heart rate")),
+            state: None,
+            recording,
+        },
+    }
+}
+
+/// The workout page's arguments, before the output path.
+fn workout(form: &[String]) -> Workout {
+    match form {
+        [ready, s, room, refused] if ready == "ready" => {
+            let refused = arg(refused).map(|r| match r {
+                "full" => Refusal::Full,
+                "clock" => Refusal::Clock,
+                "log" => Refusal::Log,
+                _ => panic!("full, clock or log"),
+            });
+            let room_s = arg(room).map(|r| r.parse().expect("seconds"));
+            strap(s, Recording::Ready { room_s, refused })
+        }
+        [running, s, elapsed, laps] if running == "running" => {
+            let running = Recording::Running { elapsed_s: elapsed.parse().expect("seconds"), laps: laps.parse().expect("laps"), confirm: false };
+            strap(s, running)
+        }
+        [stop, s] if stop == "stop" => strap(s, Recording::Running { elapsed_s: 0, laps: 0, confirm: true }),
+        _ => panic!("ready, running or stop, and its values"),
+    }
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let recording = args.first().is_some_and(|a| a != "workout") && args.iter().any(|a| a == "recording");
+    args.retain(|a| !recording || a != "recording");
     let stress = matches!(args.first().map(String::as_str), Some("stress"));
     let (glass, short) = match args.as_slice() {
         [page, kind, step, _] if page == "stress" => compose_stress(
@@ -40,6 +88,7 @@ fn main() {
             &EN_GB,
             FACES,
         ),
+        [page, form @ .., _] if page == "workout" => compose_workout(&workout(form), &EN_GB, FACES),
         [page, version, build, _] if page == "about" => compose_about(&About { version, build, crc: None }, &EN_GB, FACES),
         [page, link, prompt, bonded, _] if page == "bluetooth" => {
             let phone = {
@@ -95,12 +144,15 @@ fn main() {
                 let t = nums(t, ':');
                 Clock { h: byte(t[0]), m: byte(t[1]), s: 0 }
             });
-            compose(&Status { clock, date, soc_pct, alarm, ringing: false, missed: false, see_bluetooth, row: wrist_display::glass::peers::Row::default() }, &EN_GB, FACES)
+            compose(&Status { clock, date, soc_pct, alarm, ringing: false, missed: false, see_bluetooth, row: wrist_display::glass::peers::Row::default(), recording }, &EN_GB, FACES)
         }
         _ => {
-            eprintln!("usage: face HH:MM YYYY-MM-DD PERCENT [ALARM-HH:MM|see-bluetooth] OUT.raw");
+            eprintln!("usage: face HH:MM YYYY-MM-DD PERCENT [ALARM-HH:MM|see-bluetooth] [recording] OUT.raw");
             eprintln!("       face battery PERCENT MV usb|cell OUT.raw");
             eprintln!("       face about VERSION BUILD OUT.raw   ('-' for unset)");
+            eprintln!("       face workout ready none|off|BPM ROOM-S|- full|clock|log|- OUT.raw");
+            eprintln!("       face workout running none|off|BPM ELAPSED-S LAPS OUT.raw");
+            eprintln!("       face workout stop none|off|BPM OUT.raw");
             eprintln!("       face stress KIND STEP OUT.raw");
             std::process::exit(2);
         }

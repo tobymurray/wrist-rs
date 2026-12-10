@@ -47,8 +47,30 @@ impl Symbol {
     }
 }
 
-/// The first code point, in the Private Use Area; then four marks for each shape in turn.
+/// The first code point, in the Private Use Area; then each shape's marks in turn, then
+/// [`RECORDING`].
 const FIRST: u32 = 0xE000;
+
+/// A workout being recorded.
+pub const RECORDING: char = match char::from_u32(FIRST + COUNT as u32) {
+    Some(c) => c,
+    None => '?',
+};
+
+const DISC: [&str; 12] = [
+    "....####....",
+    "..########..",
+    ".##########.",
+    ".##########.",
+    "############",
+    "############",
+    "############",
+    "############",
+    ".##########.",
+    ".##########.",
+    "..########..",
+    "....####....",
+];
 
 /// The character that draws `shape` with `mark`.
 #[must_use]
@@ -209,8 +231,10 @@ const fn bytes(shape: Shape, mark: Mark) -> usize {
     (w * h).div_ceil(4)
 }
 
+const DISC_BYTES: usize = (DISC[0].len() * DISC.len()).div_ceil(4);
+
 const DATA_LEN: usize = {
-    let mut n = 0;
+    let mut n = DISC_BYTES;
     let mut i = 0;
     while i < COUNT {
         n += bytes(SHAPES[i / MARKS.len()], MARKS[i % MARKS.len()]);
@@ -220,8 +244,8 @@ const DATA_LEN: usize = {
 };
 
 /// Every symbol's node, and the 2 bpp bitstream they index, every pixel full or empty.
-const BUILT: ([Node; COUNT], [u8; DATA_LEN]) = {
-    let mut nodes = [Node { off: 0, cp: 0, w: 0, h: 0, top: 0, left: 0, adv: 0, flags: 0 }; COUNT];
+const BUILT: ([Node; COUNT + 1], [u8; DATA_LEN]) = {
+    let mut nodes = [Node { off: 0, cp: 0, w: 0, h: 0, top: 0, left: 0, adv: 0, flags: 0 }; COUNT + 1];
     let mut data = [0u8; DATA_LEN];
     let mut off = 0;
     let mut i = 0;
@@ -242,10 +266,17 @@ const BUILT: ([Node; COUNT], [u8; DATA_LEN]) = {
         off += bytes(shape, mark);
         i += 1;
     }
+    let (w, h) = (DISC[0].len(), DISC.len());
+    let mut p = 0;
+    while p < w * h {
+        data[off + p / 4] |= (if inked(&DISC, (p % w) as i32, (p / w) as i32) { 3 } else { 0 }) << (2 * (p % 4));
+        p += 1;
+    }
+    nodes[COUNT] = Node { off: off as u32, cp: RECORDING as u16, w: w as u8, h: h as u8, top: h as i8, left: 1, adv: w as u8 + 2, flags: 0 };
     (nodes, data)
 };
 
-static NODES: [Node; COUNT] = BUILT.0;
+static NODES: [Node; COUNT + 1] = BUILT.0;
 static DATA: [u8; DATA_LEN] = BUILT.1;
 
 /// The symbols, hard-aliased.
@@ -483,7 +514,7 @@ mod tests {
 
     #[test]
     fn the_bitstream_ends_with_the_last_symbol() {
-        let last = NODES[COUNT - 1];
+        let last = NODES[COUNT];
         assert_eq!(DATA.len(), last.off as usize + (usize::from(last.w) * usize::from(last.h)).div_ceil(4));
     }
 
@@ -492,5 +523,9 @@ mod tests {
         for (shape, mark, rows) in DRAWN {
             assert_eq!(drawn(symbol(shape, mark)), rows, "{shape:?} {mark:?}");
         }
+        assert_eq!(drawn(RECORDING), DISC);
+        let n = SYMBOLS.glyph(RECORDING).unwrap();
+        assert_eq!(i32::from(n.top), i32::from(n.h));
+        assert!(n.left > 0 && 2 * i32::from(n.left) + i32::from(n.w) == i32::from(n.adv), "an equal gap each side");
     }
 }

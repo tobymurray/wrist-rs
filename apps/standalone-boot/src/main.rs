@@ -715,6 +715,10 @@ const PAGES: &[Page] = if cfg!(feature = "ble") { &Page::ALL } else { &Page::WIT
 /// Where the wearer is among the pages.
 static NAV: Mutex<CriticalSectionRawMutex, Cell<Nav>> = Mutex::new(Cell::new(Nav::with(PAGES)));
 
+/// The workout page's question before a stop.
+static CONFIRM: Mutex<CriticalSectionRawMutex, Cell<wrist_logic::workout::Confirm>> =
+    Mutex::new(Cell::new(wrist_logic::workout::Confirm::new()));
+
 fn now_ms() -> u64 {
     Instant::now().as_millis()
 }
@@ -727,6 +731,10 @@ pub fn to_face() {
 /// Leaving `page` other than by its own buttons (an alarm, a pairing, its wait ending): the picker
 /// closed, its scan stopped.
 fn left_page(page: Page) {
+    if page == Page::Workout {
+        CONFIRM.lock(|c| c.set(wrist_logic::workout::Confirm::new()));
+        workout::page_left();
+    }
     #[cfg(feature = "ble")]
     if page == Page::Picker {
         ble::picker::close();
@@ -789,11 +797,12 @@ pub fn redraw(page: Page) {
 /// ends, if the page has one ([`Page::wait_ms`]).
 pub fn nav_now() -> (Page, Option<Instant>) {
     let pairing = pairing();
+    let recording = workout::recording();
     let (left, now) = NAV.lock(|n| {
         let mut nav = n.get();
-        let left = nav.tick(now_ms(), pairing);
+        let left = nav.tick(now_ms(), pairing, recording);
         n.set(nav);
-        (left, (nav.page(), nav.deadline_ms(pairing).map(Instant::from_millis)))
+        (left, (nav.page(), nav.deadline_ms(pairing, recording).map(Instant::from_millis)))
     });
     if let Some(left) = left {
         left_page(left);
@@ -937,6 +946,29 @@ fn on_press(uart: Uart, press: Press, injected: bool, light_until: &mut Option<I
         wake_display();
         return;
     }
+    if NAV.lock(|n| n.get().page()) == Page::Workout {
+        let recording = workout::recording();
+        let pressed = CONFIRM.lock(|c| {
+            let mut confirm = c.get();
+            let pressed = confirm.press(press, recording, now_ms());
+            c.set(confirm);
+            pressed
+        });
+        if let wrist_logic::workout::Pressed::Kept(act) = pressed {
+            NAV.lock(|n| {
+                let mut nav = n.get();
+                nav.show(Page::Workout, now_ms());
+                n.set(nav);
+            });
+            if let Some(act) = act {
+                if !workout::ask(act) {
+                    uart.write_line("[workout] the page's press dropped: the recorder is busy");
+                }
+            }
+            wake_display();
+            return;
+        }
+    }
     let (moved, page, action) = NAV.lock(|n| {
         let mut nav = n.get();
         let action = wrist_logic::pages::action(nav.page(), press, pairing());
@@ -944,6 +976,9 @@ fn on_press(uart: Uart, press: Press, injected: bool, light_until: &mut Option<I
         n.set(nav);
         (moved, nav.page(), action)
     });
+    if moved && page != Page::Workout {
+        workout::page_left();
+    }
     if let Some(action) = action {
         act(action);
         wake_display();
@@ -1006,6 +1041,7 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
             show_page(held);
         }
         let page = nav_now().0;
+        let (recording_view, next_second) = workout_view(page);
         let reading_due = if power::on_battery() { new_minute } else { Instant::now() >= next_reading };
         // A page opened on battery would otherwise show a reading up to a minute old.
         if reading_due || (page == Page::Battery && shown_page != Page::Battery) {
@@ -1017,7 +1053,7 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
         }
         if let Some(panel) = panel.as_mut() {
             let t0 = Instant::now();
-            let (composed, short) = compose_page(page, soc_pct, cell_mv);
+            let (composed, short) = compose_page(page, soc_pct, cell_mv, recording_view);
             glass::note_max(&glass::MAX_COMPOSE_US, elapsed_us(t0));
             embassy_futures::yield_now().await;
             show(panel, fb, scenes, uart, &mut drawn, (&composed, short)).await;
@@ -1038,6 +1074,9 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
         }
         if let Some(ends) = pairing_ends {
             due = due.min(ends);
+        }
+        if let Some(at) = next_second {
+            due = due.min(Instant::from_millis(at));
         }
         if !power::on_battery() {
             due = due.min(next_reading);
@@ -1110,8 +1149,25 @@ fn act(action: Action) {
     let _ = action;
 }
 
+/// What the workout page shows now, while it is up, and when it next changes by itself: the
+/// recording's next second, or the stop's question timing out.
+fn workout_view(page: Page) -> (pages::Recording, Option<u64>) {
+    if page != Page::Workout {
+        return (pages::Recording::Ready { room_s: None, refused: None }, None);
+    }
+    let now = now_ms();
+    let confirm = CONFIRM.lock(Cell::get);
+    let asking = confirm.asking(now, workout::recording());
+    let (view, next) = workout::view(now, asking);
+    let ends = confirm.ends_ms().filter(|_| asking);
+    (view, match (next, ends) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    })
+}
+
 /// The page, or the stress screen the console put in its place.
-fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>) -> (Glass, pages::Short) {
+fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, recording: pages::Recording) -> (Glass, pages::Short) {
     if let Some((kind, step, _)) = glass::stress() {
         return wrist_display::glass::stress::compose_stress(kind, step, pages::FACES);
     }
@@ -1133,8 +1189,13 @@ fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>) -> (Glass
         Page::Sensor => pages::compose_sensor(&ble::sensor(), locale, pages::FACES),
         #[cfg(feature = "ble")]
         Page::Picker => pages::compose_picker(&ble::picker::view(), locale, pages::FACES),
+        #[cfg(feature = "ble")]
+        Page::Workout => pages::compose_workout(&pages::Workout::of(&ble::sensor(), recording), locale, pages::FACES),
         #[cfg(not(feature = "ble"))]
-        Page::Bluetooth | Page::Sensor | Page::Picker => pages::compose(&glass::status(soc_pct), locale, pages::FACES),
+        Page::Bluetooth | Page::Sensor | Page::Picker | Page::Workout => {
+            let _ = recording;
+            pages::compose(&glass::status(soc_pct), locale, pages::FACES)
+        }
         Page::About => pages::compose_about(
             &pages::About {
                 version: version::VERSION,

@@ -85,6 +85,7 @@ pub fn status(soc_pct: Option<u8>) -> Status {
         missed: crate::alarm::missed(),
         see_bluetooth: see_bluetooth(),
         row: row(),
+        recording: crate::workout::recording(),
     }
 }
 

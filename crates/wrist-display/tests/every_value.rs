@@ -75,6 +75,7 @@ fn every_alarm_fits_the_face_below_the_widest_lines() {
                         missed,
                         see_bluetooth: false,
                         row: Row::default(),
+                        recording: ringing,
                     };
                     let name = format!("{} {} alarm {h}:{m} ringing {ringing} missed {missed}", faces.name, l.tag);
                     whole(&name, compose(&status, l, faces));

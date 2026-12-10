@@ -13,11 +13,11 @@ use crate::l10n::Msg;
 use wrist_ble::policy::status::{PhoneStatus, Unreachable};
 
 use crate::glass::peers::{phone_link, Reading, Row, Sensor};
-use crate::glass::symbols::{symbol, Mark, Shape, Symbol};
+use crate::glass::symbols::{symbol, Mark, Shape, Symbol, RECORDING};
 
 use crate::glass::scene::Scene;
 use crate::glass::switch::Switch;
-use crate::glass::text::{fits, Font, Glass, Line, Overflow};
+use crate::glass::text::{fits, Font, Glass, Line, Overflow, Tint};
 use crate::glass::{ring, HEIGHT, RING_COLOR, RING_RUNS, WIDTH};
 
 #[allow(clippy::cast_possible_wrap)]
@@ -28,6 +28,7 @@ const H: i32 = HEIGHT as i32;
 pub use crate::l10n::{Clock, Date, Locale, BUILT_IN, EN_GB};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "each is its own mark on the face")]
 pub struct Status {
     /// `None` until the clock is set, as is `date`.
     pub clock: Option<Clock>,
@@ -44,6 +45,8 @@ pub struct Status {
     pub see_bluetooth: bool,
     /// Bluetooth's glyph row, above the date.
     pub row: Row,
+    /// A workout being recorded: its mark at the top.
+    pub recording: bool,
 }
 
 /// One typeface's font for each kind of line.
@@ -125,6 +128,7 @@ impl Builder {
     }
 }
 
+const FACE_MARK: i32 = 30;
 const FACE_ROW: i32 = 57;
 const FACE_DATE: i32 = 84;
 const FACE_TIME: i32 = 143;
@@ -134,6 +138,9 @@ const FACE_ALARM: i32 = 205;
 #[must_use]
 pub fn compose(status: &Status, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
+    if status.recording {
+        b.at(faces.words, FACE_MARK, |l| l.push_verbatim(RECORDING.encode_utf8(&mut [0; 4])));
+    }
     if !status.row.is_empty() {
         b.at(faces.words, FACE_ROW, |l| push_row(l, locale, &status.row));
     }
@@ -427,6 +434,121 @@ pub fn compose_sensor(sensor: &Sensor, locale: &Locale, faces: &Faces) -> (Glass
         b.wrapped(faces.id, SENSOR_HINT, |l| locale.message(l, hint));
     }
     (b.glass, b.short)
+}
+
+/// What the workout page shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Workout {
+    /// The strap's symbol as the face's row shows it.
+    pub symbol: Option<Symbol>,
+    /// The strap's current heart rate.
+    pub bpm: Option<u16>,
+    /// What the strap is doing, shown without a heart rate.
+    pub state: Option<Msg>,
+    pub recording: Recording,
+}
+
+/// A workout being recorded, or not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recording {
+    /// None is: the log's room for one in seconds, if the log is there, and why the last start
+    /// from the page was refused.
+    Ready { room_s: Option<u32>, refused: Option<Refusal> },
+    /// Since the start, and the stop's confirmation asked.
+    Running { elapsed_s: u32, laps: u32, confirm: bool },
+}
+
+/// Why a start was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Activities not yet archived fill the log.
+    Full,
+    /// The clock is not set.
+    Clock,
+    /// The log could not be read or written.
+    Log,
+}
+
+impl Workout {
+    /// The strap as the sensor page has it: its heart rate while current, else what it is doing.
+    #[must_use]
+    pub fn of(sensor: &Sensor, recording: Recording) -> Self {
+        let bpm = sensor.reading.filter(|r| r.stale_s.is_none()).map(|r| r.value);
+        Self { symbol: sensor.symbol, bpm, state: sensor.state, recording }
+    }
+}
+
+const WORKOUT_HEART: [i32; 2] = [115, 143];
+const WORKOUT_ROOM: i32 = 172;
+const WORKOUT_HINT: i32 = 198;
+const WORKOUT_ELAPSED: i32 = 130;
+const WORKOUT_HEART_RUNNING: i32 = 162;
+const WORKOUT_LAPS: i32 = 188;
+const WORKOUT_HOLD: i32 = 210;
+const WORKOUT_STOP: i32 = 124;
+const WORKOUT_ANSWER: [i32; 2] = [158, 182];
+
+/// The strap's symbol over the title; before a workout the strap, the room for one and what
+/// Select does or why it did not; during one the time since it started, the heart rate, the laps
+/// and how to stop it; once Select is held, the stop's question.
+#[must_use]
+pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, Short) {
+    let mut b = Builder::new();
+    if let Some(symbol) = w.symbol {
+        b.at(faces.words, SENSOR_SYMBOL, |l| push_symbol(l, symbol));
+    }
+    b.at(faces.words, TITLE, |l| locale.message(l, Msg::WorkoutTitle));
+    // While recording the symbol alone says what the strap is doing, as on the face.
+    let heart = |state: Option<Msg>| {
+        move |l: &mut Line| match (w.bpm, state) {
+            (Some(bpm), _) => locale.message(l, Msg::WorkoutBpm { bpm: u32::from(bpm) }),
+            (None, Some(state)) => locale.message(l, state),
+            (None, None) => locale.message(l, Msg::WorkoutNoHeartRate),
+        }
+    };
+    match w.recording {
+        Recording::Ready { room_s, refused } => {
+            b.wrapped(faces.words, WORKOUT_HEART, heart(w.state));
+            if let Some(s) = room_s {
+                b.at(faces.id, WORKOUT_ROOM, |l| locale.message(l, Msg::WorkoutRoom { h: s / 3600, m: s / 60 % 60 }));
+            }
+            b.at(faces.id, WORKOUT_HINT, |l| match refused {
+                None => locale.message(l, Msg::WorkoutSelectStarts),
+                Some(why) => l.tinted(Tint::Amber, |l| {
+                    locale.message(l, match why {
+                        Refusal::Full => Msg::WorkoutLogFull,
+                        Refusal::Clock => Msg::WorkoutSetClock,
+                        Refusal::Log => Msg::WorkoutLogFailed,
+                    })
+                }),
+            });
+        }
+        Recording::Running { confirm: true, .. } => {
+            b.at(faces.words, WORKOUT_STOP, |l| locale.message(l, Msg::WorkoutStop));
+            b.at(faces.id, WORKOUT_ANSWER[0], |l| locale.message(l, Msg::WorkoutSelectStops));
+            b.at(faces.id, WORKOUT_ANSWER[1], |l| locale.message(l, Msg::WorkoutBackKeepsGoing));
+        }
+        Recording::Running { elapsed_s, laps, confirm: false } => {
+            let mut line = Line::new();
+            let font = if push_elapsed(&mut line, elapsed_s).is_ok() && fits(&faces.charge, WORKOUT_ELAPSED, &line) { faces.charge } else { faces.words };
+            b.at(font, WORKOUT_ELAPSED, |l| push_elapsed(l, elapsed_s));
+            b.at(faces.words, WORKOUT_HEART_RUNNING, heart(None));
+            b.at(faces.id, WORKOUT_LAPS, |l| locale.message(l, Msg::WorkoutLaps { n: laps }));
+            b.at(faces.id, WORKOUT_HOLD, |l| locale.message(l, Msg::WorkoutHoldToStop));
+        }
+    }
+    (b.glass, b.short)
+}
+
+/// `h:mm:ss`, in figures so a digit that stays keeps its place.
+fn push_elapsed(line: &mut Line, s: u32) -> Result<(), Overflow> {
+    use crate::l10n::Sink;
+    line.number(s / 3600)?;
+    for v in [s / 60 % 60, s % 60] {
+        line.text(":")?;
+        line.two_digits(u8::try_from(v).unwrap_or(0))?;
+    }
+    Ok(())
 }
 
 /// The bytes of a row's label: a name or an address, as the radio heard it.
