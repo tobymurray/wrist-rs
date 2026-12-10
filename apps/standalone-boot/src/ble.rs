@@ -1296,7 +1296,7 @@ impl Link<'_> {
                 trace::packet(trace::Dir::Answer, &[u8::from(yes)]);
                 self.shadow.answer(now_ms(), yes);
             }
-            // The digits only stop: the core refuses the pairing at its own deadline.
+            // The digits only stop: the pairing ends without the radio's answer.
             Some(Owed::Expired) => self.uart.write_line("[ble] comparison not answered on the watch"),
             None => {}
         }
@@ -1960,9 +1960,7 @@ impl Link<'_> {
             (Op::AnswerParamRequest(l, Some(p)), Ok(s)) => {
                 self.uart.write_str("[ble] accepted the peripheral's request for new parameters on link 0x");
                 l.raw().to_be_bytes().into_iter().for_each(|b| self.uart.write_hex8(b));
-                self.uart.write_str(", as it runs at ");
-                self.uart.write_u32(u32::from(p.interval.as_u16()) * 5 / 4);
-                self.uart.write_str(" ms; status ");
+                let _ = write!(Text(self.uart), ", as it runs at {}; status ", console::interval(p.interval));
                 self.uart.write_hex8(s);
                 self.uart.write_line("");
             }
