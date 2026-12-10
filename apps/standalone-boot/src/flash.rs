@@ -1,5 +1,6 @@
-//! `flash survey` and `flash ecc-test`, which never write flash, and the NMI's catch for a
-//! double ECC error in the page a read has armed.
+//! `flash survey` and `flash ecc-test`, which never write flash, `flash log-test`, which writes
+//! only the workout log's pages, and the NMI's catch for a double ECC error in the page a read
+//! has armed.
 use crate::{
     mmio::{read32, write32, FLASH_BASE, ICACHE_CR, ICACHE_CR_CACHEINV, ICACHE_SR, ICACHE_SR_BUSYF},
     uart::Uart,
@@ -8,8 +9,13 @@ use core::{
     ptr::read_volatile,
     sync::atomic::{AtomicU32, Ordering::Relaxed},
 };
+use embassy_stm32::flash::Error;
+use embassy_time::Instant;
 use wrist_flash::{
-    plan::{bank1_page_address, bank2_page_address, crc32_continue, FIRST_KERNEL_PAGE, PAGE_SIZE, PAGE_SIZE_U32},
+    layout::bank2::WORKOUT_LOG,
+    plan::{
+        bank1_page_address, bank2_page_address, crc32_continue, FIRST_KERNEL_PAGE, PAGE_SIZE, PAGE_SIZE_U32, QUADWORD,
+    },
     previous::Refusal,
     survey::{
         arm, blank, catches, ecc, eccr_clearing_both, eccr_clearing_double, offset, read_trusted, region_at, Area,
@@ -141,7 +147,8 @@ pub fn command(args: &[u8], uart: Uart) {
     match args {
         b" survey" => crate::ask_report(crate::Report::FlashSurvey, uart),
         b" ecc-test" => ecc_test(uart),
-        _ => uart.write_line("[flash] usage: flash survey|ecc-test"),
+        b" log-test" => crate::ask_report(crate::Report::FlashLogTest, uart),
+        _ => uart.write_line("[flash] usage: flash survey|ecc-test|log-test"),
     }
 }
 
@@ -358,4 +365,113 @@ pub async fn survey(uart: Uart) {
     uart.write_str("[flash] survey: registers ");
     uart.write_str(if before.clean() { "clean" } else { "NOT clean" });
     uart.write_line(if ecc_pages == 0 { ", no ECC errors in the reads" } else { ", ECC ERRORS in the reads" });
+}
+
+/// What `flash log-test` programs, with bits both set and cleared.
+const TEST_QUAD: [u8; QUADWORD] = [0x00, 0xFF, 0x5A, 0xA5, 0x01, 0xFE, 0x80, 0x7F, 0x00, 0xFF, 0x33, 0xCC, 0x0F, 0xF0, 0x12, 0xED];
+
+/// Quad-word `quad` of bank 2 page `page`, read with the catch armed: the bytes, and whether the
+/// read raised an ECC error.
+fn read_quad(page: u16, quad: u16) -> ([u8; QUADWORD], bool) {
+    invalidate_icache();
+    clear_ecc();
+    let caught = CAUGHT.load(Relaxed);
+    ARMED.store(arm(Area::Bank2, u32::from(page)), Relaxed);
+    fence();
+    let at = bank2_page_address(u8::try_from(page).unwrap_or(u8::MAX)) + u32::from(quad) * crate::log_flash::QUAD_BYTES;
+    let mut bytes = [0; QUADWORD];
+    for (i, b) in bytes.iter_mut().enumerate() {
+        // SAFETY: a byte of memory-mapped flash inside the page, read only.
+        *b = unsafe { read_volatile((at as usize + i) as *const u8) };
+    }
+    fence();
+    ARMED.store(0, Relaxed);
+    let here = ecc(eccr()).is_some_and(|e| e.area == Area::Bank2 && e.page() == u32::from(page));
+    (bytes, here || CAUGHT.load(Relaxed) != caught)
+}
+
+/// Bank 2 page `page` read whole: whether it is blank, and whether the read raised an ECC error.
+async fn log_page_blank(page: u16) -> (bool, bool) {
+    invalidate_icache();
+    let mut crc = 0;
+    read_page(Area::Bank2, page, bank2_page_address(u8::try_from(page).unwrap_or(u8::MAX)), &mut crc).await
+}
+
+fn write_fault(uart: Uart, what: &str, f: crate::log_flash::Fault) {
+    uart.write_str(what);
+    uart.write_str(match f {
+        crate::log_flash::Fault::Outside => " outside the log",
+        crate::log_flash::Fault::Uninitialised => " before the flash was shared",
+        crate::log_flash::Fault::Flash(e) => match e {
+            Error::OutOfBounds => " refused: out of bounds",
+            Error::Unaligned => " refused: unaligned",
+            Error::Protected => " refused: write-protected",
+            Error::NotErased => " refused: not erased",
+            _ => " refused: a flash error",
+        },
+    });
+}
+
+/// `flash log-test`: each workout log page erased, one quad-word programmed and read back, and
+/// erased again, each step read back.
+pub async fn log_test(uart: Uart) {
+    let pages = WORKOUT_LOG.end - WORKOUT_LOG.start;
+    let mut passed = 0;
+    for page in 0..pages {
+        crate::console::make_room().await;
+        let Ok(bank2) = crate::log_flash::bank2_page(page) else { break };
+        uart.write_str("[flash] log page ");
+        uart.write_u32(u32::from(bank2));
+        let (was_blank, ecc_before) = log_page_blank(bank2).await;
+        uart.write_str(if was_blank { ": blank" } else { ": held data" });
+        let mut ok = !ecc_before;
+        if ecc_before {
+            uart.write_str(", ECC error");
+        }
+
+        let started = Instant::now();
+        let erased = crate::log_flash::erase(page);
+        let took = started.elapsed().as_micros();
+        let (blank, ecc_erased) = log_page_blank(bank2).await;
+        match erased {
+            Ok(()) => {
+                uart.write_str("; erase ");
+                uart.write_u32(u32::try_from(took).unwrap_or(u32::MAX));
+                uart.write_str(" us");
+            }
+            Err(f) => write_fault(uart, "; erase", f),
+        }
+        ok &= erased.is_ok() && blank && !ecc_erased;
+        uart.write_str(if blank && !ecc_erased { ", blank" } else { ", NOT blank" });
+
+        let started = Instant::now();
+        let programmed = crate::log_flash::program(page, 0, &TEST_QUAD);
+        let took = started.elapsed().as_micros();
+        let (read, ecc_read) = read_quad(bank2, 0);
+        match programmed {
+            Ok(()) => {
+                uart.write_str("; program ");
+                uart.write_u32(u32::try_from(took).unwrap_or(u32::MAX));
+                uart.write_str(" us");
+            }
+            Err(f) => write_fault(uart, "; program", f),
+        }
+        let same = read == TEST_QUAD && !ecc_read;
+        ok &= programmed.is_ok() && same;
+        uart.write_str(if same { ", read back" } else { ", READ BACK WRONG" });
+
+        let erased = crate::log_flash::erase(page);
+        let (blank, ecc_erased) = log_page_blank(bank2).await;
+        if let Err(f) = erased {
+            write_fault(uart, "; erase again", f);
+        }
+        ok &= erased.is_ok() && blank && !ecc_erased;
+        uart.write_line(if blank && !ecc_erased { "; erased again, blank" } else { "; erased again, NOT blank" });
+        passed += u16::from(ok);
+    }
+    uart.write_str("[flash] log-test: ");
+    uart.write_u32(u32::from(passed));
+    uart.write_str(" of ");
+    uart.write_u32(u32::from(pages));
+    uart.write_line(if passed == pages { " pages passed" } else { " pages passed; FAILED" });
 }
