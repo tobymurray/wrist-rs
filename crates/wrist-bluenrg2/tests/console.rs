@@ -1,7 +1,8 @@
 //! The chip's values as the console words them.
 
 use bluenrg2::{bonded_devices, AddrKind, Address, BdAddr, BootReason};
-use wrist_bluenrg2::console::{address, boot_reason, interval, pairing_failed, parse_address};
+use wrist_bluenrg2::console::{address, boot_reason, interval, pairing_failed, parse_address, unanswered};
+use wrist_bluenrg2::driver::Unanswered;
 
 #[test]
 fn every_boot_reason_is_described_apart() {
@@ -108,4 +109,13 @@ fn an_interval_reads_in_milliseconds_to_the_hundredth() {
     assert_eq!(ms(6), "7.50 ms");
     assert_eq!(ms(9), "11.25 ms");
     assert_eq!(ms(3200), "4000.00 ms");
+}
+
+#[test]
+fn every_unanswered_command_reads_apart() {
+    assert_eq!(unanswered(Unanswered::NoReply), "no reply within 1 s");
+    let all = [Unanswered::TooLong, Unanswered::NotTaken, Unanswered::NoReply, Unanswered::Restarted].map(unanswered);
+    for (i, d) in all.iter().enumerate() {
+        assert!(!d.is_empty() && !all[..i].contains(d), "{d}");
+    }
 }

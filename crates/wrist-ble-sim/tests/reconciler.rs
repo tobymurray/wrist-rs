@@ -255,6 +255,16 @@ fn the_chips_timeout_ends_the_ask_as_timed_out() {
     assert_eq!((b.core.counters.timed_out, b.core.counters.update_failures), (1, 0));
 }
 
+/// The chip's timeout on another link ends nothing of the phone's.
+#[test]
+fn the_chips_timeout_on_another_link_leaves_the_phones_ask() {
+    let mut b = asked_on_battery();
+    b.accept();
+    b.at(31_000, Input::Radio(RadioEvent::ParamsUnanswered { link: ConnHandle::new(0x802) }));
+    assert!(b.core.pending().is_some());
+    assert_eq!(b.core.counters.timed_out, 0);
+}
+
 /// The chip refuses any ask of a link after giving up on one there (HARDWARE.md): the core asks
 /// it nothing more, the console's ask included, until a new link.
 #[test]
