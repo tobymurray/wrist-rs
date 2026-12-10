@@ -195,9 +195,8 @@ impl Prompt {
 /// The comparison's answer the radio owes the chip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owed {
-    /// The wearer's, or the watch's own no when it has no room for the bond.
     Given(bool),
-    /// None: the digits stopped waiting, and the core's own deadline refuses the pairing.
+    /// None before the digits stopped waiting.
     Expired,
 }
 

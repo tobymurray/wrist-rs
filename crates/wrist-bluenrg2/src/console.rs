@@ -25,9 +25,8 @@ pub const fn boot_reason(reason: BootReason) -> &'static str {
     }
 }
 
-/// A failed pairing's status and reason as `status 02 FAILED, reason 0B SMP_SC_DHKEY_CHECK_FAILED`,
-/// each code with ST's name for it when it has one (`bluenrg1_events.h`); a reason the chip left
-/// out is `none`.
+/// A failed pairing as `status 02 FAILED, reason 0B SMP_SC_DHKEY_CHECK_FAILED`, a code without a
+/// name bare and a missing reason `none`.
 #[must_use]
 pub const fn pairing_failed(status: PairingStatus, reason: Option<PairingReason>) -> PairingFailed {
     PairingFailed { status, reason }

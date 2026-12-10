@@ -241,8 +241,8 @@ fn a_phones_refusal_is_its_answer_and_nothing_follows() {
     assert!(f.submit(ask).is_ok());
 }
 
-/// A central that never answers leaves the chip to give up after 30 s, and the chip then refuses
-/// any other ask on that link `0x42`, as the watch's does.
+/// A central that never answers leaves the chip to give up, and then to refuse any other ask on
+/// that link (HARDWARE.md).
 #[test]
 fn a_phone_that_never_answers_ends_in_the_chips_timeout() {
     let mut f = ready(1);

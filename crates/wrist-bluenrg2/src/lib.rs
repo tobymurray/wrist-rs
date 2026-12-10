@@ -61,20 +61,23 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     start_within: Millis::secs(5),
 };
 
-/// The chip's wait for a central to answer its parameter request, before
-/// `ACI_L2CAP_PROC_TIMEOUT_EVENT` (ST's 30 s).
+/// The chip's wait for a central to answer its parameter request before
+/// `ACI_L2CAP_PROC_TIMEOUT_EVENT` (HARDWARE.md).
 pub const L2CAP_TIMEOUT: Millis = Millis::secs(30);
 
+/// The longest connection interval, 3200 units of 1.25 ms (Core Vol 6 Part B §4.5.1).
+const LONGEST_INTERVAL: Millis = Millis::secs(4);
+
 /// The latest each kind of operation ends: a command's reply, or the procedure on air within the
-/// Core Specification's own timeouts (Vol 3 Part F §3.3.3, Vol 3 Part H §3.4). A parameter ask
-/// outlasts the chip's own timeout, which starts once the request is on air, up to a 4 s
-/// connection interval later.
+/// Core Specification's own timeouts (Vol 3 Part F §3.3.3, Vol 3 Part H §3.4), and a parameter ask
+/// past [`L2CAP_TIMEOUT`] by more than the longest connection interval, before which its request
+/// may not be on air.
 #[must_use]
 pub const fn op_deadline(kind: OpKind) -> Millis {
     match kind {
         OpKind::Connect => Millis::secs(30),
         OpKind::Disconnect => Millis::secs(10),
-        OpKind::UpdateParams => Millis(L2CAP_TIMEOUT.0 + 5_000),
+        OpKind::UpdateParams => Millis(L2CAP_TIMEOUT.0 + LONGEST_INTERVAL.0 + 1_000),
         OpKind::RequestSecurity | OpKind::Discover | OpKind::Read | OpKind::Write | OpKind::Subscribe => {
             Millis::secs(30)
         }

@@ -918,8 +918,7 @@ struct Link<'d> {
     writes: Writes,
     /// Deferred work raised by events, done from the main loop.
     passkey_for: Option<ConnHandle>,
-    /// The comparison's answer was given, by the wearer or for want of room: the core's no
-    /// otherwise is its deadline's.
+    /// The comparison's answer was given, by the wearer or for want of room, not by the core's deadline.
     answer_given: bool,
     recount_bonds: bool,
     /// The bonds read last, to name any the chip drops at a disconnect.
