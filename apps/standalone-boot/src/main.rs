@@ -28,6 +28,7 @@ mod update;
 mod usblog;
 mod version;
 mod watchdog;
+mod workout;
 
 use core::cell::Cell;
 use core::panic::PanicInfo;
@@ -414,6 +415,8 @@ fn main() -> ! {
     uart.write_str("; build ");
     version::write_build(uart);
     uart.write_line("");
+    uart.flush();
+    workout::mount(uart);
     uart.flush();
 
     let parked = park::Pins {

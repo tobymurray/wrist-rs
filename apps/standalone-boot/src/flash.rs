@@ -172,6 +172,13 @@ fn caught(armed: u32, read: impl FnOnce()) -> Option<Caught> {
     Some(c)
 }
 
+/// Quad-word `quad` of bank 2 page `page` with the catch armed; `None` if the read raised an ECC
+/// error or another read held the catch.
+pub fn read_bank2_quad(page: u16, quad: u16) -> Option<[u8; QUADWORD]> {
+    let (bytes, c) = read_bank2(page, quad);
+    c.filter(|c| c.trusted()).map(|_| bytes)
+}
+
 fn read_bank2(page: u16, quad: u16) -> ([u8; QUADWORD], Option<Caught>) {
     let at = bank2_page_address(u8::try_from(page).unwrap_or(u8::MAX)) as usize + usize::from(quad) * QUADWORD;
     let mut bytes = [0; QUADWORD];
@@ -423,7 +430,7 @@ async fn log_page_blank(page: u16) -> (bool, bool) {
     read_page(Area::Bank2, page, bank2_page_address(u8::try_from(page).unwrap_or(u8::MAX)), &mut crc).await
 }
 
-fn write_fault(uart: Uart, what: &str, f: crate::log_flash::Fault) {
+pub fn write_fault(uart: Uart, what: &str, f: crate::log_flash::Fault) {
     uart.write_str(what);
     uart.write_str(match f {
         crate::log_flash::Fault::Outside => " outside the log",

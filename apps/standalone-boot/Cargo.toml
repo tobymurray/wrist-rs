@@ -29,6 +29,7 @@ wrist-bluenrg2 = { path = "../../crates/wrist-bluenrg2", optional = true }
 wrist-board = { path = "../../crates/wrist-board" }
 wrist-display = { path = "../../crates/wrist-display" }
 wrist-logic = { path = "../../crates/wrist-logic" }
+wrist-workout = { path = "../../crates/wrist-workout" }
 
 [features]
 # embassy-usb's own log of the link, printed by `usblog`.
