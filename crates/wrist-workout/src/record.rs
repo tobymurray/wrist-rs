@@ -12,7 +12,7 @@ pub const CARDIO_SPORT: u8 = Sport::TRAINING.get();
 pub const CARDIO_SUB_SPORT: u8 = SubSport::CARDIO_TRAINING.get();
 
 /// The shortest recording worth starting.
-pub const MIN_START_SECONDS: u32 = 10 * 60;
+pub const MIN_START_SECONDS: u32 = 600;
 
 /// What a start and its stop take of [`crate::Log::headroom`].
 const START_AND_STOP: u32 = 4;
@@ -101,7 +101,7 @@ impl WallClock {
             return None;
         }
         *self = Self::new(utc, now_ms);
-        Some(i32::try_from(delta).unwrap_or(if delta < 0 { i32::MIN } else { i32::MAX }))
+        Some(i32::try_from(delta.clamp(i64::from(i32::MIN), i64::from(i32::MAX))).unwrap_or(0))
     }
 }
 

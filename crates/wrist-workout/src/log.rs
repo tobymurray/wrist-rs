@@ -17,6 +17,9 @@ use crate::read::{
 /// The most pages a log may have: it keeps a count for each.
 pub const MAX_PAGES: u16 = 32;
 
+/// A page takes fewer scan steps than it has quad-words, so `u16::MAX` steps read every page.
+const _: () = assert!(MAX_PAGES as u32 * crate::format::QUADS_PER_PAGE as u32 <= u16::MAX as u32);
+
 /// Programs that may fail in a row before the log gives up on a call; each failure moves past
 /// its quad-word.
 const TRIES: u8 = 3;
@@ -387,7 +390,8 @@ impl<F: Flash> Log<F> {
     /// Every stored activity, oldest first, in one go: it reads every page.
     pub fn activities(&mut self, mut found: impl FnMut(&Summary)) {
         let mut scan = self.scan();
-        while self.scan_step(&mut scan, u16::MAX, &mut found) == Scanned::More {}
+        // `u16::MAX` steps read every page.
+        self.scan_step(&mut scan, u16::MAX, &mut found);
     }
 
     /// The activity numbered `id`, in one go: it reads every page.

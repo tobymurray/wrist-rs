@@ -6,7 +6,7 @@ use core::ops::ControlFlow;
 use crate::flash::Flash;
 use crate::format::{
     Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
-    NO_READING, QUAD, RETIRE_LAST,
+    NO_READING, QUAD, QUADS_PER_PAGE, RETIRE_LAST,
 };
 
 /// Where a quad-word is: its page in the log's region and its index in the page.
@@ -220,7 +220,8 @@ pub(crate) fn walk_ring<F: Flash>(
     mut visit: impl FnMut(Item) -> ControlFlow<()>,
 ) {
     let mut w = Walker::new(*ring, from, None);
-    loop {
+    // A page takes fewer steps than it has quad-words.
+    for _ in 0..u32::from(ring.n).saturating_mul(u32::from(QUADS_PER_PAGE)) {
         match w.step(f) {
             Step::Done => return,
             Step::Nothing => {}
