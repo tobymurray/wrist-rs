@@ -21,6 +21,9 @@ pub enum RadioEvent {
     /// The central answered this peripheral's parameter request, which ends it; an accepted one's
     /// update, if any, follows.
     ParamsAnswered { link: ConnHandle, accepted: bool },
+    /// The central never answered this peripheral's parameter request, and the chip gave up
+    /// waiting, which ends it as timed out.
+    ParamsUnanswered { link: ConnHandle },
     /// Encrypted or not, or the chip's reason it failed to encrypt.
     Encryption { link: ConnHandle, on: Result<bool, Reason> },
     Pairing(PairingEvent),

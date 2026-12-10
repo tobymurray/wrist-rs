@@ -217,6 +217,10 @@ impl Ops {
                     self.end(p.id, Ok(Outcome::Done));
                 }
             }
+            // The core ends it, as it ends a refused one.
+            RadioEvent::ParamsUnanswered { link } => {
+                self.oldest_ask(link);
+            }
             RadioEvent::Encryption { link, .. } | RadioEvent::Pairing(PairingEvent { link, .. }) => {
                 self.settle(|p| p.kind == OpKind::RequestSecurity && p.link == Some(link), None);
                 if !self.secured.contains(&Some(link)) {

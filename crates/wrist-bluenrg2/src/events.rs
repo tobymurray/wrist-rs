@@ -213,6 +213,7 @@ impl Translator {
             VendorEvent::ExchangeMtuResponse { handle, server_mtu, .. } => RadioEvent::Mtu(handle, server_mtu),
             VendorEvent::AttributeModified { handle, attr, offset, more, data, .. } => self.server.as_ref()?.written(handle, attr, offset, more, data)?,
             VendorEvent::L2capUpdateResponse { handle, accepted, .. } => RadioEvent::ParamsAnswered { link: handle, accepted },
+            VendorEvent::L2capProcTimeout { handle, .. } => RadioEvent::ParamsUnanswered { link: handle },
             VendorEvent::L2capUpdateRequest { handle, identifier, interval_min, interval_max, latency, timeout, .. } => {
                 let range = ParamRange { interval_min, interval_max, latency, timeout };
                 self.requests.iter_mut().for_each(|r| *r = r.filter(|r| r.link != handle));

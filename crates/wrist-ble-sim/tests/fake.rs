@@ -11,7 +11,7 @@ use wrist_ble_sim::capture::{stamped, trace};
 use wrist_ble_sim::fake::{Fake, Note, CONSOLE};
 use wrist_ble_sim::now;
 use wrist_bluenrg2::Scheduler;
-use wrist_ble_sim::peers::{Keys, Os, Phone, Sensor};
+use wrist_ble_sim::peers::{Answers, Keys, Os, Phone, Sensor};
 
 const ADV_100: AdvParams = AdvParams { interval_min: Duration::from_u16(160), interval_max: Duration::from_u16(160), connectable: true };
 const ADV_995: AdvParams = AdvParams { interval_min: Duration::from_u16(1592), interval_max: Duration::from_u16(1592), connectable: true };
@@ -230,7 +230,7 @@ fn a_phones_answer_ends_the_ask_and_frees_the_chip_for_the_next() {
 fn a_phones_refusal_is_its_answer_and_nothing_follows() {
     let mut f = ready(1);
     f.submit(Op::Advertise(Some(ADV_100))).unwrap();
-    f.phone_arrives(Phone { update_fails: true, ..Phone::new(Os::Linux, 1) });
+    f.phone_arrives(Phone { asks: Answers::Refuses, ..Phone::new(Os::Linux, 1) });
     let (_, link) = link_up(&run(&mut f, 5_000));
     let ask = Op::UpdateParams(link, range(12, 24));
     f.submit(ask).unwrap();
@@ -239,6 +239,26 @@ fn a_phones_refusal_is_its_answer_and_nothing_follows() {
     let answers: Vec<_> = after.iter().filter(|(_, e)| matches!(e, RadioEvent::ParamsAnswered { .. } | RadioEvent::Params { .. } | RadioEvent::Done(..))).map(|(_, e)| *e).collect();
     assert_eq!(answers, [RadioEvent::ParamsAnswered { link, accepted: false }]);
     assert!(f.submit(ask).is_ok());
+}
+
+/// A central that never answers leaves the chip to give up, and then to refuse any other ask on
+/// that link (HARDWARE.md).
+#[test]
+fn a_phone_that_never_answers_ends_in_the_chips_timeout() {
+    let mut f = ready(1);
+    f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+    f.phone_arrives(Phone { asks: Answers::Ignores, ..Phone::new(Os::Linux, 1) });
+    let (_, link) = link_up(&run(&mut f, 5_000));
+    let ask = Op::UpdateParams(link, range(12, 24));
+    f.submit(ask).unwrap();
+    let asked = f.now().0;
+    assert!(f.submit(ask).is_err(), "one request at a time");
+    let after = run(&mut f, asked + 40_000);
+    let ends: Vec<_> = after.iter().filter(|(_, e)| matches!(e, RadioEvent::ParamsAnswered { .. } | RadioEvent::ParamsUnanswered { .. } | RadioEvent::Params { .. } | RadioEvent::Done(..))).collect();
+    assert_eq!(ends.iter().map(|(_, e)| *e).collect::<Vec<_>>(), [RadioEvent::ParamsUnanswered { link }]);
+    let waited = ends[0].0 .0 - asked;
+    assert!((30_000..=30_000 + 30).contains(&waited), "the chip's 30 s from the next connection event: {waited} ms");
+    assert_eq!(f.submit(ask).map_err(|e| e.native), Err(0x42));
 }
 
 /// A phone's update, once applied, no longer holds the link: a central start after it crosses

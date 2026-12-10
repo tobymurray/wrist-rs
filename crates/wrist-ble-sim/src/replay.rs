@@ -314,7 +314,9 @@ impl Replay {
                 Some(Command::Radio(on)) => self.shadow.radio(now, on),
                 Some(Command::Profile(p)) => self.shadow.timing(now, if p == Profile::Battery { Power::Battery } else { Power::Cable }, self.transfer),
                 Some(Command::Disconnect) => self.shadow.operator_disconnect(now),
-                Some(Command::IntervalNow(min, max)) => self.shadow.interval_now(now, min, max),
+                Some(Command::IntervalNow(min, max)) => {
+                    self.shadow.interval_now(now, min, max);
+                }
                 Some(Command::Answer(yes)) => self.shadow.answer(now, yes),
                 None => {}
             }

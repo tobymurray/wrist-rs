@@ -397,12 +397,13 @@ impl<O: Observer> Shadow<O> {
         self.set_goals(at, Goals { power, phone: PhoneGoal { link, ..self.goals.phone }, ..self.goals });
     }
 
-    /// `ble interval now <min> <max>`, in 1.25 ms, as the core's [`Input::IntervalNow`].
-    pub fn interval_now(&mut self, at: Instant, min: u16, max: u16) {
+    /// `ble interval now <min> <max>`, in 1.25 ms, as the core's [`Input::IntervalNow`], and the
+    /// rule that keeps the core from asking it, if one does.
+    pub fn interval_now(&mut self, at: Instant, min: u16, max: u16) -> Option<Omitted> {
         self.advance(at);
-        if let Some(ask) = interval_now_ask(min, max) {
-            self.feed(Input::IntervalNow(ask));
-        }
+        let ask = interval_now_ask(min, max)?;
+        self.feed(Input::IntervalNow(ask));
+        self.core.omits_ask(self.now, &ask)
     }
 
     /// What the core wants of the phone's link.

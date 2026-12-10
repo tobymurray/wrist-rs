@@ -7,7 +7,7 @@ use wrist_ble::policy::goals::{Goals, Power, Want};
 use wrist_ble::policy::profile::{Profile, SecurityNeed, HEART_RATE};
 use wrist_ble::policy::status::{PeerState, PhoneStatus};
 use wrist_ble_sim::fake::Note;
-use wrist_ble_sim::peers::{Keys, Os, Phone, Sensor};
+use wrist_ble_sim::peers::{Answers, Keys, Os, Phone, Sensor};
 use wrist_ble_sim::sim::{on, Sim};
 use wrist_bluenrg2::shadow::menu::MENU;
 
@@ -91,7 +91,7 @@ fn back_to_cable_after_battery() {
 #[test]
 fn update_complete_with_error_on_the_phone_link() {
     let mut s = Sim::started(4, on(Power::Battery));
-    s.fake.phone_arrives(Phone { update_fails: true, ..Phone::new(Os::Linux, 1) });
+    s.fake.phone_arrives(Phone { asks: Answers::Refuses, ..Phone::new(Os::Linux, 1) });
     s.run_for(Millis::mins(5));
     assert_eq!(s.core.counters.update_failures, 1);
     assert_eq!(submitted(&s, |op| matches!(op, Op::UpdateParams(..))).len(), 1);
@@ -99,6 +99,19 @@ fn update_complete_with_error_on_the_phone_link() {
     s.fake.phone_leaves(0);
     s.run_for(Millis::secs(1));
     assert!(s.fake.advertising().is_some());
+}
+
+/// A phone that never answers the ask: the chip's timeout ends it, the core's deadline never does,
+/// and the link is asked nothing more.
+#[test]
+fn a_phone_that_never_answers_the_ask() {
+    let mut s = Sim::started(4, on(Power::Battery));
+    s.fake.phone_arrives(Phone { asks: Answers::Ignores, ..Phone::new(Os::Linux, 1) });
+    s.run_for(Millis::mins(10));
+    assert_eq!(submitted(&s, |op| matches!(op, Op::UpdateParams(..))).len(), 1, "the chip refuses any other ask there");
+    assert_eq!((s.core.counters.timed_out, s.core.counters.update_failures, s.core.counters.refused), (1, 0, 0));
+    assert!(s.core.pending().is_none());
+    assert_eq!(s.status().phone, PhoneStatus::Connected);
 }
 
 /// A refusal the model did not predict is tried once in that configuration, and the next option

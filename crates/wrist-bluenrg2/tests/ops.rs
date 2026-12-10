@@ -352,6 +352,19 @@ fn a_centrals_refusal_ends_only_the_oldest_ask_by_its_own_event() {
     assert_eq!(ops.ended(), Some(done(1)));
 }
 
+/// The chip's timeout is the oldest ask's end, which the core ends itself, as it does a refusal.
+#[test]
+fn the_chips_timeout_takes_the_oldest_ask_and_leaves_the_next() {
+    let mut ops = Ops::default();
+    up(&mut ops, link(1), LeConnRole::Peripheral);
+    ops.answered(&ask(link(1)), OK, 9).unwrap();
+    ops.answered(&ask(link(1)), OK, 9).unwrap();
+    ops.saw(&RadioEvent::ParamsUnanswered { link: link(1) });
+    assert_eq!((ops.ended(), ops.due()), (None, Some(9)), "the first taken without an end; the second waits");
+    ops.saw(&RadioEvent::ParamsAnswered { link: link(1), accepted: true });
+    assert_eq!((ops.ended(), ops.due()), (Some(done(1)), None));
+}
+
 #[test]
 fn an_update_ends_the_ask_on_a_central_link_or_one_whose_role_went_with_it() {
     let params = LinkParams { interval: Interval::from_u16(24), latency: 0, timeout: Timeout::from_u16(500) };

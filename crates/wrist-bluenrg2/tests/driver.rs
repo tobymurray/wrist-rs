@@ -12,7 +12,7 @@ use embassy_futures::block_on;
 use wrist_ble::{ConnHandle, ConnParams, FailureKind, Op, OpId, OpKind, Outcome, RadioEvent, ResetCause, Reason};
 use wrist_bluenrg2::driver::{Got, Reply, Unanswered, BOOT_WITHIN_US, DRAIN_READS, RESET_MS, REPLY_WITHIN_US};
 use wrist_bluenrg2::gatt::Handles;
-use wrist_bluenrg2::op_deadline;
+use wrist_bluenrg2::{op_deadline, L2CAP_TIMEOUT};
 use wrist_bluenrg2::transport::MAX_READ;
 
 const OPCODE: u16 = 0xFC81;
@@ -477,4 +477,11 @@ fn a_security_request_whose_link_encrypts_before_the_answer_ends_with_it() {
     d.settle(&op, &r).unwrap();
     assert_eq!(drained(&mut d), []);
     assert!(d.due().is_some());
+}
+
+/// The ask's request may wait a connection interval, at most 4 s (Core Vol 6 Part B §4.5.1), to go
+/// on air: the chip's own timeout ends it before the core's deadline.
+#[test]
+fn a_parameter_ask_outlasts_the_chips_wait_by_the_longest_interval() {
+    assert!(op_deadline(OpKind::UpdateParams).0 > L2CAP_TIMEOUT.0 + 4_000);
 }

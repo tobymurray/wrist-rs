@@ -14,9 +14,9 @@ use bluenrg2::BleStatus;
 use wrist_ble::conformance::failure_kind;
 use wrist_bluenrg2::driver::Unanswered;
 use wrist_bluenrg2::ops::{refusal, refused, unanswered};
-use wrist_bluenrg2::{adv_period, anchor_reading, interval_ns, native, Scheduler, CAPABILITIES, INFO};
+use wrist_bluenrg2::{L2CAP_TIMEOUT, adv_period, anchor_reading, interval_ns, native, Scheduler, CAPABILITIES, INFO};
 
-use crate::peers::{Keys, Os, Phone, Sensor};
+use crate::peers::{Answers, Keys, Os, Phone, Sensor};
 use crate::rng::Rng;
 
 /// The console's TX in the watch's table, which a phone subscribes to.
@@ -79,6 +79,8 @@ struct Link {
     updating: Option<OpId>,
     /// This peripheral's request, until the central answers it.
     asking: Option<OpId>,
+    /// The chip gave up on a request here, and refuses any other (HARDWARE.md).
+    unanswered: bool,
     /// The peer's own update, until its instant.
     peer_update_until: Option<Instant>,
     /// Updates the central has granted and not yet applied.
@@ -112,6 +114,8 @@ enum Do {
     PeerUpdateApplied(ConnHandle, u16),
     /// The central's answer to this peripheral's request: the parameters it will apply, if any.
     Answered(ConnHandle, OpId, Option<LinkParams>),
+    /// The chip gives up waiting for the central's answer.
+    Unanswered(ConnHandle, OpId),
     /// A granted update goes on air, once the central's own is in.
     UpdateStarts(ConnHandle, LinkParams, OpId),
     UpdateApplied(ConnHandle, LinkParams, OpId),
@@ -691,6 +695,7 @@ impl Fake {
         // As a peripheral the chip holds one L2CAP request until the central answers it and refuses
         // another with `BLE_STATUS_NOT_ALLOWED` (HARDWARE.md).
         match link.peer {
+            Peer::Phone(_) if link.unanswered => return Err(refused(&op, Some(LeConnRole::Peripheral), BleStatus::INVALID_PARAMS)),
             Peer::Phone(_) if link.asking.is_some() => return Err(refused(&op, Some(LeConnRole::Peripheral), BleStatus::NOT_ALLOWED)),
             Peer::Sensor(_) if link.updating.is_some() => return Err(refused(&op, Some(LeConnRole::Central), BleStatus::COMMAND_DISALLOWED)),
             _ => {}
@@ -714,7 +719,8 @@ impl Fake {
         let lead = iv * u32::try_from(INSTANT_EVENTS).unwrap_or(6) + self.rng.range(0, iv);
         // The central answers at its next connection event.
         match link.peer {
-            Peer::Phone(i) if self.phones[i].phone.update_fails => self.after(ms(iv), Do::Answered(l, id, None)),
+            Peer::Phone(i) if self.phones[i].phone.asks == Answers::Refuses => self.after(ms(iv), Do::Answered(l, id, None)),
+            Peer::Phone(i) if self.phones[i].phone.asks == Answers::Ignores => self.after(ms(iv) + L2CAP_TIMEOUT, Do::Unanswered(l, id)),
             Peer::Phone(i) => {
                 let granted = self.phones[i].phone.grant(params.interval_min(), params.interval_max());
                 let p = LinkParams { interval: granted, latency: params.latency(), timeout: params.timeout() };
@@ -943,6 +949,17 @@ impl Fake {
                     let lead = interval_ms(p) * u32::try_from(INSTANT_EVENTS).unwrap_or(6);
                     self.later(300 - lead, 340 - lead, Do::PeerUpdate(l, Move::Back));
                 }
+            }
+            Do::Unanswered(l, id) => {
+                let Some(link) = self.link_mut(l) else { return };
+                if link.asking != Some(id) {
+                    return;
+                }
+                link.asking = None;
+                link.updating = None;
+                link.unanswered = true;
+                self.emit(RadioEvent::ParamsUnanswered { link: l });
+                self.end(id);
             }
             Do::Answered(l, id, granted) => {
                 let Some(link) = self.link_mut(l) else { return };
@@ -1272,6 +1289,7 @@ impl Fake {
             doomed: false,
             updating: None,
             asking: None,
+            unanswered: false,
             peer_update_until: None,
             granting: 0,
             grant_until: None,

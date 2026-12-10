@@ -66,6 +66,8 @@ pub enum Omitted {
     Fits,
     /// The console's ask, which the core has made already.
     Asked,
+    /// The chip gave up on an ask of this link and refuses any other there (HARDWARE.md).
+    Unanswered,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -178,6 +180,8 @@ pub struct Core<'a> {
     phone_held: bool,
     /// The last ask was refused before it reached the air.
     phone_refused: bool,
+    /// The chip gave up on an ask of the phone's link, which it then refuses any other.
+    phone_unanswered: bool,
     /// An ask refused busy waits until this for the central's answer to the one before
     /// (HARDWARE.md).
     phone_busy_until: Option<Instant>,
@@ -299,6 +303,7 @@ impl core::fmt::Debug for Core<'_> {
             .field("phone_asks", &self.phone_asks)
             .field("phone_held", &self.phone_held)
             .field("phone_refused", &self.phone_refused)
+            .field("phone_unanswered", &self.phone_unanswered)
             .field("phone_busy_until", &self.phone_busy_until)
             .field("console", &self.console)
             .field("busy", &self.busy)
@@ -350,6 +355,7 @@ impl<'a> Core<'a> {
             phone_asks: 0,
             phone_held: false,
             phone_refused: false,
+            phone_unanswered: false,
             phone_busy_until: None,
             console: None,
             busy: Bucket::FULL,
@@ -666,6 +672,7 @@ impl<'a> Core<'a> {
                 }
             }
             RadioEvent::ParamsAnswered { link, accepted } => self.answered(now, link, accepted),
+            RadioEvent::ParamsUnanswered { link } => self.unanswered(now, link),
             RadioEvent::Params { link, result } => self.params(now, link, result, out),
             RadioEvent::Encryption { link, on } => {
                 let on = on == Ok(true);
@@ -745,6 +752,16 @@ impl<'a> Core<'a> {
                 self.back_off(now, OpKind::UpdateParams);
             }
         }
+    }
+
+    /// The chip gave up on the central's answer: the ask ends timed out, as at its deadline, and
+    /// the link is asked nothing more, since the chip refuses any other ask there (HARDWARE.md).
+    fn unanswered(&mut self, now: Instant, link: ConnHandle) {
+        if self.state.phone.link() == Some(link) {
+            self.phone_busy_until = None;
+            self.phone_unanswered = true;
+        }
+        self.time_out(now, |p| p.op.kind() == OpKind::UpdateParams && p.op.link() == Some(link));
     }
 
     /// A link's new parameters: the end of a central's ask, but not of the phone's, whose update
@@ -967,6 +984,7 @@ impl<'a> Core<'a> {
         self.phone_asks = 0;
         self.phone_held = false;
         self.phone_refused = false;
+        self.phone_unanswered = false;
         self.phone_busy_until = None;
     }
 
@@ -978,12 +996,15 @@ impl<'a> Core<'a> {
         };
         self.snapshot_retry = None;
         self.snapshot_failures = 0;
-        // An update, or the answer to the console's ask, may be among the lost events.
-        self.forget_phone_params();
-        self.console = None;
         let found = s.links.iter().flatten().find(|l| l.role == LeConnRole::Peripheral);
         let phone = found.map(|l| l.link);
         let mut mismatch = phone != self.state.phone.link();
+        // An update, or the answer to the console's ask, may be among the lost events; a timeout
+        // the chip gave there stands while the link does.
+        let unanswered = self.phone_unanswered && !mismatch;
+        self.forget_phone_params();
+        self.phone_unanswered = unanswered;
+        self.console = None;
         if mismatch {
             if let Some(l) = self.state.phone.link() {
                 self.state.phone = self.state.phone.step(now, phone::Event::LinkDown(l)).0;
@@ -1067,13 +1088,18 @@ impl<'a> Core<'a> {
 
     /// An operation the driver let pass its deadline is ended here.
     fn expire(&mut self, now: Instant) {
-        if let Some(p) = self.pending.filter(|p| now >= p.deadline + GRACE) {
+        self.time_out(now, |p| now >= p.deadline + GRACE);
+    }
+
+    /// Each operation in flight that `ends` names, ended timed out.
+    fn time_out(&mut self, now: Instant, ends: impl Fn(&Pending) -> bool) {
+        if let Some(p) = self.pending.filter(|p| ends(p)) {
             self.pending = None;
             self.advertising_unknown |= p.op.kind() == OpKind::Advertise;
             self.timed_out(now, &p, self.pending_link_went);
         }
         for i in 0..QUEUE {
-            if let Some((p, link_went)) = self.passed[i].filter(|(p, _)| now >= p.deadline + GRACE) {
+            if let Some((p, link_went)) = self.passed[i].filter(|(p, _)| ends(p)) {
                 self.passed[i] = None;
                 self.timed_out(now, &p, link_went);
             }
@@ -1507,7 +1533,7 @@ impl<'a> Core<'a> {
     /// Ask the phone for the menu's parameters once a link, if its own do not already fit.
     fn phone_ask(&mut self, now: Instant) -> Option<Op> {
         let link = self.state.phone.link()?;
-        if !self.state.phone.may_ask_params(now) || !self.ready_for(now, OpKind::UpdateParams) || self.phone_busy_until.is_some_and(|t| now < t) {
+        if self.phone_unanswered || !self.state.phone.may_ask_params(now) || !self.ready_for(now, OpKind::UpdateParams) || self.phone_busy_until.is_some_and(|t| now < t) {
             return None;
         }
         if matches!(self.state.phone, Phone::Up(l) if matches!(l.security, Security::Pairing { .. })) {
@@ -1549,6 +1575,9 @@ impl<'a> Core<'a> {
         }
         if self.phone_fits(ask) {
             return Some(Omitted::Fits);
+        }
+        if self.phone_unanswered {
+            return Some(Omitted::Unanswered);
         }
         let same = |w: ConnParams| (w.interval_min, w.interval_max, w.latency, w.timeout) == (ask.interval_min, ask.interval_max, ask.latency, ask.timeout);
         let on_air = self.pending.is_some_and(|p| matches!(p.op, Op::UpdateParams(_, w) if same(w)));

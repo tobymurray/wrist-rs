@@ -71,15 +71,17 @@ use bluenrg2::{
     event_code, io_capability, AddrKind, BdAddr, BootReason, Event, BleStatus,
     PairingReason, VendorEvent, ATT_HEADER_LEN,
 };
-use wrist_bluenrg2::console::StrapAddress;
+use core::fmt::Write as _;
+use wrist_bluenrg2::console::{self, unanswered, StrapAddress};
 use wrist_ble::policy::chip::Action;
+use wrist_ble::policy::engine::Omitted;
 use wrist_ble::{
     Cccd, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
     ServiceDecl, ATT_MAX_MTU,
 };
 use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
 use wrist_ble::policy::invariants::Invariant;
-use wrist_ble::policy::phone::Phone;
+use wrist_ble::policy::phone::{self, Phone};
 use wrist_ble::policy::peripheral::Stage;
 use wrist_ble::policy::profile::HEART_RATE;
 use wrist_ble::policy::status::{next_change, status, PeerLog, PhoneStatus, Status as CoreStatus, StatusLog};
@@ -292,6 +294,8 @@ static UNKNOWN: AtomicU32 = AtomicU32::new(0);
 static BONDED: AtomicU8 = AtomicU8::new(0);
 static BONDED_READ: AtomicBool = AtomicBool::new(false);
 static PROMPT: Mutex<CriticalSectionRawMutex, Cell<Prompt>> = Mutex::new(Cell::new(Prompt::None));
+// The digits stop as the core gives up on the comparison and refuses it.
+const _: () = assert!(wrist_logic::pages::PROMPT_MS == (phone::NUMERIC_DEADLINE.0 + phone::NUMERIC_BACKSTOP.0) as u64);
 static KEY: Mutex<CriticalSectionRawMutex, Cell<KeyNotice<bluenrg2::Address>>> = Mutex::new(Cell::new(KeyNotice::None));
 /// The address written into the chip, little-endian as the chip holds it.
 static ADDRESS: [AtomicU8; 6] = [const { AtomicU8::new(0) }; 6];
@@ -566,8 +570,7 @@ async fn write_radio(uart: Uart) {
         match INTERVAL.load(Ordering::Relaxed) {
             0 => uart.write_str(", interval unknown"),
             units => {
-                uart.write_str(", interval ");
-                write_interval(uart, units);
+                let _ = write!(Text(uart), ", interval {}", console::interval(wrist_ble::Interval::from_u16(units)));
                 uart.write_str(" latency ");
                 uart.write_u32(u32::from(LATENCY.load(Ordering::Relaxed)));
             }
@@ -1165,7 +1168,9 @@ impl Link<'_> {
                     let [a, b] = min.to_le_bytes();
                     let [c, d] = max.to_le_bytes();
                     trace::packet(trace::Dir::IntervalNow, &[a, b, c, d]);
-                    self.shadow.interval_now(now_ms(), min, max);
+                    if self.shadow.interval_now(now_ms(), min, max) == Some(Omitted::Unanswered) {
+                        self.uart.write_line("[ble] interval now: the chip takes no more requests on this link, the central having left one unanswered");
+                    }
                 } else {
                     self.uart.write_line("[ble] interval now: not connected");
                 }
@@ -1641,7 +1646,7 @@ impl Link<'_> {
         line.write_u32(u32::from(params[0]));
         for bond in bluenrg2::bonded_devices(params) {
             line.write_str(" ");
-            line.write_str(wrist_bluenrg2::console::address(bond).as_str());
+            line.write_str(console::address(bond).as_str());
         }
         line.write_line("");
         if params[0] > bonds::MOST {
@@ -1949,9 +1954,7 @@ impl Link<'_> {
             (Op::AnswerParamRequest(l, Some(p)), Ok(s)) => {
                 self.uart.write_str("[ble] accepted the peripheral's request for new parameters on link 0x");
                 l.raw().to_be_bytes().into_iter().for_each(|b| self.uart.write_hex8(b));
-                self.uart.write_str(", as it runs at ");
-                self.uart.write_u32(u32::from(p.interval.as_u16()) * 5 / 4);
-                self.uart.write_str(" ms; status ");
+                let _ = write!(Text(self.uart), ", as it runs at {}; status ", console::interval(p.interval));
                 self.uart.write_hex8(s);
                 self.uart.write_line("");
             }
@@ -2181,7 +2184,7 @@ impl Link<'_> {
             Event::LeConnectionUpdateComplete { handle, conn_interval: iv, peripheral_latency: lat, .. } => {
                 if self.is_phone(handle) {
                     self.uart.write_str("[ble] connection interval ");
-                    write_interval(self.uart, iv.as_u16());
+                    let _ = write!(Text(self.uart), "{}", console::interval(iv));
                     self.uart.write_str(", latency ");
                     self.uart.write_u32(u32::from(lat));
                     self.uart.write_line("");
@@ -2423,18 +2426,15 @@ impl Link<'_> {
             }
             VendorEvent::PairingComplete { handle, status, reason, .. } if !self.is_phone(handle) => strap_refused(self.uart, handle, status, reason),
             VendorEvent::PairingComplete { status, reason, .. } => {
-                let reason = reason.map_or(0, PairingReason::into_inner);
                 clear_prompt();
                 if status.is_success() {
                     key_notice(KeyNotice::clear);
                     self.uart.write_line("[ble] paired");
                     self.recount_bonds = true;
                 } else {
-                    self.uart.write_str("[ble] pairing failed: status ");
-                    self.uart.write_hex8(status.into_inner());
-                    self.uart.write_str(" (1 timeout, 2 failed, 3/4 LTK missing), reason ");
-                    self.uart.write_hex8(reason);
-                    self.uart.write_line(" (4 confirm failed, B DHKey check, C comparison refused)");
+                    self.uart.write_str("[ble] pairing failed: ");
+                    let _ = write!(Text(self.uart), "{}", console::pairing_failed(status, reason));
+                    self.uart.write_line("");
                 }
             }
             VendorEvent::SlaveSecurityInitiated => self.uart.write_line("[ble] security request sent"),
@@ -2462,6 +2462,7 @@ impl Link<'_> {
             | VendorEvent::GattProcTimeout { .. }
             | VendorEvent::Notification { .. }
             | VendorEvent::L2capUpdateRequest { .. } => {}
+            VendorEvent::L2capProcTimeout { .. } => self.uart.write_line("[ble] the central never answered the interval request: the chip gave up waiting"),
             VendorEvent::L2capUpdateResponse { accepted, .. } => {
                 if !accepted {
                     UPDATES_REFUSED.fetch_add(1, Ordering::Relaxed);
@@ -2548,7 +2549,7 @@ fn redraw() {
 }
 
 fn write_address(uart: Uart, a: bluenrg2::Address) {
-    uart.write_str(wrist_bluenrg2::console::address(a).as_str());
+    uart.write_str(console::address(a).as_str());
 }
 
 fn clear_prompt() {
@@ -2567,14 +2568,6 @@ enum Listed {
     Disconnected,
 }
 
-/// A connection interval in 1.25 ms units as milliseconds, `48.75 ms`.
-fn write_interval(uart: Uart, units: u16) {
-    let hundredths = u32::from(units) * 125;
-    uart.write_u32(hundredths / 100);
-    uart.write_str(if hundredths % 100 < 10 { ".0" } else { "." });
-    uart.write_u32(hundredths % 100);
-    uart.write_str(" ms");
-}
 
 fn address_from_uid() -> [u8; 6] {
     let uid = embassy_stm32::uid::uid();
@@ -2600,14 +2593,6 @@ fn write_hex(uart: Uart, bytes: &[u8]) {
     }
 }
 
-fn unanswered(why: Unanswered) -> &'static str {
-    match why {
-        Unanswered::TooLong => "not sent: parameters past 255 bytes",
-        Unanswered::NotTaken => "the chip did not take the command",
-        Unanswered::NoReply => "no reply within 1 s",
-        Unanswered::Restarted => "not sent: the chip restarted",
-    }
-}
 
 /// The core's tally, as the ble task last copied it.
 static TALLY: Mutex<CriticalSectionRawMutex, Cell<Tally>> = Mutex::new(Cell::new(Tally::NEW));
@@ -2647,11 +2632,9 @@ fn strap_said(uart: Uart, link: ConnHandle, what: &str, status: Option<u8>) {
 fn strap_refused(uart: Uart, link: ConnHandle, status: bluenrg2::PairingStatus, reason: Option<PairingReason>) {
     uart.write_str("[ble] strap 0x");
     link.raw().to_be_bytes().into_iter().for_each(|b| uart.write_hex8(b));
-    uart.write_str(" asked to pair and was refused, status ");
-    uart.write_hex8(status.into_inner());
-    uart.write_str(" reason ");
-    uart.write_hex8(reason.map_or(0, PairingReason::into_inner));
-    uart.write_line(" (03: it cannot compare a number); its readings come unencrypted");
+    uart.write_str(" asked to pair and was refused, ");
+    let _ = write!(Text(uart), "{}", console::pairing_failed(status, reason));
+    uart.write_line(" (AUTH_REQ_CANNOT_BE_MET: it cannot compare a number); its readings come unencrypted");
 }
 
 /// The clock the shadow keeps, as the trace stamps packets.

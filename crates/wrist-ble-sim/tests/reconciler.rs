@@ -5,7 +5,7 @@ use wrist_ble::{
     AddrKind, BdAddr, ConnHandle, Duration, Failure, FailureKind, Instant, LeConnRole, LinkParams, Op, OpId, Outcome, PeerAddr,
     RadioEvent, Snapshot, Reason, MAX_LINKS,
 };
-use wrist_ble::policy::engine::{Core, Input, Outputs, ASKS_PER_WANT, BUSY_BUDGET};
+use wrist_ble::policy::engine::{Core, Input, Omitted, Outputs, ASKS_PER_WANT, BUSY_BUDGET};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::policy::phone::SETTLE;
 use wrist_bluenrg2::INFO;
@@ -243,6 +243,88 @@ fn an_ask_refused_busy_waits_for_the_centrals_answer() {
     assert!(matches!(out.op, Some(Op::UpdateParams(l, _)) if l == link()), "{out:?}");
 }
 
+/// The chip's timeout ends the ask at once, as timed out, not at the core's own deadline.
+#[test]
+fn the_chips_timeout_ends_the_ask_as_timed_out() {
+    let mut b = asked_on_battery();
+    b.accept();
+    b.at(30_500, Input::Tick);
+    assert!(b.core.pending().is_some(), "on air until the chip says");
+    b.at(31_000, Input::Radio(RadioEvent::ParamsUnanswered { link: link() }));
+    assert!(b.core.pending().is_none());
+    assert_eq!((b.core.counters.timed_out, b.core.counters.update_failures), (1, 0));
+}
+
+/// The chip's timeout on another link ends nothing of the phone's.
+#[test]
+fn the_chips_timeout_on_another_link_leaves_the_phones_ask() {
+    let mut b = asked_on_battery();
+    b.accept();
+    b.at(31_000, Input::Radio(RadioEvent::ParamsUnanswered { link: ConnHandle::new(0x802) }));
+    assert!(b.core.pending().is_some());
+    assert_eq!(b.core.counters.timed_out, 0);
+}
+
+/// The chip refuses any ask of a link after giving up on one there (HARDWARE.md): the core asks
+/// it nothing more, the console's ask included, until a new link.
+#[test]
+fn after_the_chips_timeout_the_link_is_asked_nothing_more() {
+    let mut b = asked_on_battery();
+    b.accept();
+    b.at(31_000, Input::Radio(RadioEvent::ParamsUnanswered { link: link() }));
+    assert_eq!(b.run_to(600_000), []);
+    let now = interval_now_ask(8, 8).unwrap();
+    assert_eq!(b.at(600_001, Input::IntervalNow(now)).op, None);
+    assert_eq!(b.core.omits_ask(b.now, &now), Some(Omitted::Unanswered));
+    b.at(600_100, Input::Radio(RadioEvent::LinkDown { link: link(), reason: Reason::REMOTE_USER_TERMINATED_CONN }));
+    b.run_to(601_000);
+    b.phone_up(602_000);
+    b.encrypted(602_100);
+    b.tick_until_asked(610_000);
+    assert!(matches!(b.asked, Some(Op::UpdateParams(l, _)) if l == link()), "a new link is asked");
+}
+
+/// The chip still refuses the link's asks after a resync that finds it up: lost events do not
+/// reopen it.
+#[test]
+fn a_resync_keeps_the_link_closed_to_asks_after_the_chips_timeout() {
+    let mut b = asked_on_battery();
+    b.accept();
+    b.at(31_000, Input::Radio(RadioEvent::ParamsUnanswered { link: link() }));
+    assert!(b.at(32_000, Input::Radio(RadioEvent::EventsLost)).snapshot);
+    let mut links = [None; MAX_LINKS];
+    links[0] = Some(wrist_ble::LinkStatus { link: link(), role: LeConnRole::Peripheral, peer: phone(), encrypted: Some(true) });
+    assert_eq!(b.at(32_001, Input::Snapshot(Ok(Snapshot { at: Instant(32_001), links, advertising: false, scanning: false, initiating: false, anchor: None }))).op, None);
+    assert_eq!(b.run_to(600_000), []);
+    assert_eq!(b.core.omits_ask(b.now, &interval_now_ask(8, 8).unwrap()), Some(Omitted::Unanswered));
+}
+
+/// A resync that finds another link in the phone's place asks it.
+#[test]
+fn a_resync_onto_another_link_asks_it_after_the_chips_timeout_on_the_last() {
+    let mut b = asked_on_battery();
+    b.accept();
+    b.at(31_000, Input::Radio(RadioEvent::ParamsUnanswered { link: link() }));
+    assert!(b.at(32_000, Input::Radio(RadioEvent::EventsLost)).snapshot);
+    let other = ConnHandle::new(0x802);
+    let mut links = [None; MAX_LINKS];
+    links[0] = Some(wrist_ble::LinkStatus { link: other, role: LeConnRole::Peripheral, peer: phone(), encrypted: Some(true) });
+    b.at(32_001, Input::Snapshot(Ok(Snapshot { at: Instant(32_001), links, advertising: false, scanning: false, initiating: false, anchor: None })));
+    b.tick_until_asked(120_000);
+    assert!(matches!(b.asked, Some(Op::UpdateParams(l, _)) if l == other), "{:?}", b.asked);
+}
+
+/// An ask refused busy waits for the one before, whose end in the chip's timeout closes the link
+/// to asks: the held one is not asked either.
+#[test]
+fn an_ask_refused_busy_is_not_asked_once_the_chip_gives_up_on_the_one_before() {
+    let mut b = asked_on_battery();
+    b.refuse(FailureKind::Busy);
+    let out = b.at(29_000, Input::Radio(RadioEvent::ParamsUnanswered { link: link() }));
+    assert_eq!(out.op, None);
+    assert_eq!(b.run_to(120_000), []);
+}
+
 /// The central's answer ends the ask; a refusal counts as a failed update.
 #[test]
 fn the_centrals_answer_ends_the_ask() {
@@ -332,8 +414,9 @@ fn an_ask_the_chip_never_took_is_not_held() {
 fn an_ask_refused_busy_is_asked_again_if_the_central_never_answers() {
     let mut b = asked_on_battery();
     b.refuse(FailureKind::Busy);
-    assert_eq!(b.at(31_000, Input::Tick).op, None);
-    let out = b.at(31_301, Input::Tick);
+    let due = Instant(1_300) + (CAPABILITIES.op_deadline)(wrist_ble::OpKind::UpdateParams);
+    assert_eq!(b.at(due.0 - 1, Input::Tick).op, None);
+    let out = b.at(due.0, Input::Tick);
     assert!(matches!(out.op, Some(Op::UpdateParams(l, _)) if l == link()), "{out:?}");
 }
 

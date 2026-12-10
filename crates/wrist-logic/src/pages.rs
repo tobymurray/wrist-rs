@@ -127,7 +127,8 @@ pub enum Pairing {
     Compare,
 }
 
-/// How long a pairing's digits wait for the wearer: past any pairing's own timeout.
+/// How long a pairing's digits wait for the wearer: as long as the radio's core waits for a
+/// comparison's outcome, past the Security Manager's own timeout.
 pub const PROMPT_MS: u64 = 60_000;
 
 /// A pairing's six digits, from the radio's prompt until the wearer answers or the pairing ends.

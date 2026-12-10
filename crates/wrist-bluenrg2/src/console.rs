@@ -1,7 +1,12 @@
 //! The chip's values as the watch's console words them.
 
-use bluenrg2::{AddrKind, Address, BdAddr, BootReason};
-use core::fmt;
+use bluenrg2::{AddrKind, Address, BdAddr, BootReason, PairingReason, PairingStatus};
+use core::fmt::{self, Write as _};
+
+use wrist_ble::Interval;
+
+use crate::driver::{Unanswered, REPLY_WITHIN_US};
+use crate::interval_ns;
 
 /// What a boot reason says of the chip's last start, in a few words.
 #[must_use]
@@ -20,28 +25,54 @@ pub const fn boot_reason(reason: BootReason) -> &'static str {
     }
 }
 
+/// A failed pairing as `status 02 FAILED, reason 0B SMP_SC_DHKEY_CHECK_FAILED`, a code without a
+/// name bare and a missing reason `none`.
+#[must_use]
+pub const fn pairing_failed(status: PairingStatus, reason: Option<PairingReason>) -> PairingFailed {
+    PairingFailed { status, reason }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairingFailed {
+    status: PairingStatus,
+    reason: Option<PairingReason>,
+}
+
+impl fmt::Display for PairingFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "status ")?;
+        named(f, self.status.into_inner(), self.status.name())?;
+        write!(f, ", reason ")?;
+        match self.reason {
+            Some(r) => named(f, r.into_inner(), r.name()),
+            None => write!(f, "none"),
+        }
+    }
+}
+
+fn named(f: &mut fmt::Formatter<'_>, code: u8, name: Option<&str>) -> fmt::Result {
+    write!(f, "{code:02X}")?;
+    name.map_or(Ok(()), |n| write!(f, " {n}"))
+}
+
 /// `0A:1B:2C:3D:4E:5F`, then ` (random)` for a random address, resolved or not, or
 /// ` (public)` for a public one that could be static random, as [`parse_address`] reads it back.
 #[must_use]
 pub fn address(a: Address) -> AddressText {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut text = AddressText { buf: [0; 26], len: 17 };
-    for (i, b) in a.addr.into_inner().iter().rev().enumerate() {
-        text.buf[3 * i] = HEX[usize::from(b >> 4)];
-        text.buf[3 * i + 1] = HEX[usize::from(b & 0xF)];
-        text.buf[3 * i + 2] = b':';
-    }
-    if a.kind.as_raw() & 0x01 != 0 {
-        text.buf[17..].copy_from_slice(b" (random)");
-        text.len = 26;
+    let mut text = AddressText { buf: [0; 26], len: 0 };
+    let kind = if a.kind.as_raw() & 0x01 != 0 {
+        " (random)"
     } else if could_be_static(a.addr) {
-        text.buf[17..].copy_from_slice(b" (public)");
-        text.len = 26;
-    }
+        " (public)"
+    } else {
+        ""
+    };
+    // 26 bytes hold the longest; a write past them is impossible.
+    let _ = write!(text, "{a}{kind}");
     text
 }
 
-/// What [`address`] writes, made without the formatting machinery, which costs the watch.
+/// What [`address`] writes, kept as text for a label.
 #[derive(Clone, Copy)]
 pub struct AddressText {
     buf: [u8; 26],
@@ -55,11 +86,50 @@ impl AddressText {
     }
 }
 
+impl fmt::Write for AddressText {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let to = self.buf.get_mut(self.len..self.len + s.len()).ok_or(fmt::Error)?;
+        to.copy_from_slice(s.as_bytes());
+        self.len += s.len();
+        Ok(())
+    }
+}
+
 impl fmt::Display for AddressText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }
+
+/// A connection interval in 1.25 ms units as milliseconds, `48.75 ms`.
+#[must_use]
+pub const fn interval(units: Interval) -> IntervalText {
+    IntervalText(units)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IntervalText(Interval);
+
+impl fmt::Display for IntervalText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let hundredths = interval_ns(self.0) / 10_000;
+        write!(f, "{}.{:02} ms", hundredths / 100, hundredths % 100)
+    }
+}
+
+/// Why a command went unanswered, in a few words.
+#[must_use]
+pub const fn unanswered(why: Unanswered) -> &'static str {
+    match why {
+        Unanswered::TooLong => "not sent: parameters past 255 bytes",
+        Unanswered::NotTaken => "the chip did not take the command",
+        Unanswered::NoReply => "no reply within 1 s",
+        Unanswered::Restarted => "not sent: the chip restarted",
+    }
+}
+
+// `unanswered` names the driver's reply window.
+const _: () = assert!(REPLY_WITHIN_US == 1_000_000);
 
 /// Why `hr` refused an address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
