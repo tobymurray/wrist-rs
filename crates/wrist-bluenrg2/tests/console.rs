@@ -1,7 +1,7 @@
 //! The chip's values as the console words them.
 
 use bluenrg2::{bonded_devices, AddrKind, Address, BdAddr, BootReason};
-use wrist_bluenrg2::console::{address, boot_reason, pairing_failed, parse_address};
+use wrist_bluenrg2::console::{address, boot_reason, interval, pairing_failed, parse_address};
 
 #[test]
 fn every_boot_reason_is_described_apart() {
@@ -97,4 +97,15 @@ fn a_failed_pairing_reads_with_the_chips_names() {
     assert_eq!(text(0x05, Some(0x03)), "status 05 ENCRYPTION_NOT_SUPPORTED, reason 03 AUTH_REQ_CANNOT_BE_MET");
     assert_eq!(text(0x01, None), "status 01 TIMEOUT, reason none");
     assert_eq!(text(0x06, Some(0x7F)), "status 06, reason 7F");
+}
+
+/// One writer for an interval's length, from the same answer the scheduler uses.
+#[test]
+fn an_interval_reads_in_milliseconds_to_the_hundredth() {
+    let ms = |units| interval(wrist_ble::Interval::from_u16(units)).to_string();
+    assert_eq!(ms(39), "48.75 ms");
+    assert_eq!(ms(24), "30.00 ms");
+    assert_eq!(ms(6), "7.50 ms");
+    assert_eq!(ms(9), "11.25 ms");
+    assert_eq!(ms(3200), "4000.00 ms");
 }

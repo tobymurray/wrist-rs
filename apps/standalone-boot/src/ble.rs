@@ -72,7 +72,7 @@ use bluenrg2::{
     PairingReason, VendorEvent, ATT_HEADER_LEN,
 };
 use core::fmt::Write as _;
-use wrist_bluenrg2::console::{self, StrapAddress};
+use wrist_bluenrg2::console::{self, unanswered, StrapAddress};
 use wrist_ble::policy::chip::Action;
 use wrist_ble::{
     Cccd, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
@@ -95,7 +95,7 @@ use wrist_bluenrg2::snapshot::{Snap, Snapping};
 use wrist_bluenrg2::start::{Setup, Start, Starting, Step};
 use wrist_bluenrg2::transport::{self, Counts};
 use wrist_logic::cadence::Cadence;
-use wrist_logic::pages::{KeyNotice, Pairing, Prompt};
+use wrist_logic::pages::{KeyNotice, Owed, Pairing, Prompt};
 use wrist_bluenrg2::wake::ble::restart::{self, Boot};
 use wrist_bluenrg2::wake::ble::{server, Lines, Outbox, Power, Radio, Scan, Sink, Write, Writes};
 
@@ -567,8 +567,7 @@ async fn write_radio(uart: Uart) {
         match INTERVAL.load(Ordering::Relaxed) {
             0 => uart.write_str(", interval unknown"),
             units => {
-                uart.write_str(", interval ");
-                write_interval(uart, units);
+                let _ = write!(Text(uart), ", interval {}", console::interval(wrist_ble::Interval::from_u16(units)));
                 uart.write_str(" latency ");
                 uart.write_u32(u32::from(LATENCY.load(Ordering::Relaxed)));
             }
@@ -918,6 +917,9 @@ struct Link<'d> {
     writes: Writes,
     /// Deferred work raised by events, done from the main loop.
     passkey_for: Option<ConnHandle>,
+    /// The comparison's answer was given, by the wearer or for want of room: the core's no
+    /// otherwise is its deadline's.
+    answer_given: bool,
     recount_bonds: bool,
     /// The bonds read last, to name any the chip drops at a disconnect.
     bonds: Option<Listing>,
@@ -984,6 +986,7 @@ impl<'d> Link<'d> {
             flash,
             writes: Writes::default(),
             passkey_for: None,
+            answer_given: false,
             recount_bonds: false,
             bonds: None,
             check_bonds: false,
@@ -1277,18 +1280,23 @@ impl Link<'_> {
             self.answer_passkey(h).await;
         }
         let now = Instant::now().as_millis();
-        let (prompt, owed) = PROMPT.lock(|p| {
+        let owed = PROMPT.lock(|p| {
             let prompt = p.get();
-            let owed = prompt.owed().filter(|&(at, _)| at <= now).map(|(_, yes)| yes);
+            let owed = prompt.owed().filter(|&(at, _)| at <= now).map(|(_, owed)| owed);
             if owed.is_some() {
                 p.set(Prompt::None);
             }
-            (prompt, owed)
+            owed
         });
-        // Unanswered, the digits only stop: the core answers at its own deadline.
-        if let Some(yes) = owed.filter(|&yes| prompt == Prompt::Answered(yes)) {
-            trace::packet(trace::Dir::Answer, &[u8::from(yes)]);
-            self.shadow.answer(now_ms(), yes);
+        match owed {
+            Some(Owed::Given(yes)) => {
+                self.answer_given = true;
+                trace::packet(trace::Dir::Answer, &[u8::from(yes)]);
+                self.shadow.answer(now_ms(), yes);
+            }
+            // The digits only stop: the core refuses the pairing at its own deadline.
+            Some(Owed::Expired) => self.uart.write_line("[ble] comparison not answered on the watch"),
+            None => {}
         }
     }
 
@@ -1642,7 +1650,7 @@ impl Link<'_> {
         line.write_u32(u32::from(params[0]));
         for bond in bluenrg2::bonded_devices(params) {
             line.write_str(" ");
-            line.write_str(wrist_bluenrg2::console::address(bond).as_str());
+            line.write_str(console::address(bond).as_str());
         }
         line.write_line("");
         if params[0] > bonds::MOST {
@@ -1957,7 +1965,11 @@ impl Link<'_> {
                 self.uart.write_line("");
             }
             (Op::Scan(p), status) => self.scan_issued(p, status),
-            (Op::ConfirmNumeric(_, yes), Ok(0)) => self.uart.write_line(if yes { "[ble] comparison confirmed" } else { "[ble] comparison rejected" }),
+            (Op::ConfirmNumeric(_, yes), Ok(0)) => self.uart.write_line(match (yes, core::mem::take(&mut self.answer_given)) {
+                (true, _) => "[ble] comparison confirmed",
+                (false, true) => "[ble] comparison rejected",
+                (false, false) => "[ble] comparison not answered: refused",
+            }),
             (Op::ConfirmNumeric(..), Ok(s)) => {
                 self.uart.write_str("[ble] comparison answer refused, status ");
                 self.uart.write_hex8(s);
@@ -2182,7 +2194,7 @@ impl Link<'_> {
             Event::LeConnectionUpdateComplete { handle, conn_interval: iv, peripheral_latency: lat, .. } => {
                 if self.is_phone(handle) {
                     self.uart.write_str("[ble] connection interval ");
-                    write_interval(self.uart, iv.as_u16());
+                    let _ = write!(Text(self.uart), "{}", console::interval(iv));
                     self.uart.write_str(", latency ");
                     self.uart.write_u32(u32::from(lat));
                     self.uart.write_line("");
@@ -2547,7 +2559,7 @@ fn redraw() {
 }
 
 fn write_address(uart: Uart, a: bluenrg2::Address) {
-    uart.write_str(wrist_bluenrg2::console::address(a).as_str());
+    uart.write_str(console::address(a).as_str());
 }
 
 fn clear_prompt() {
@@ -2566,14 +2578,6 @@ enum Listed {
     Disconnected,
 }
 
-/// A connection interval in 1.25 ms units as milliseconds, `48.75 ms`.
-fn write_interval(uart: Uart, units: u16) {
-    let hundredths = u32::from(units) * 125;
-    uart.write_u32(hundredths / 100);
-    uart.write_str(if hundredths % 100 < 10 { ".0" } else { "." });
-    uart.write_u32(hundredths % 100);
-    uart.write_str(" ms");
-}
 
 fn address_from_uid() -> [u8; 6] {
     let uid = embassy_stm32::uid::uid();
@@ -2599,14 +2603,6 @@ fn write_hex(uart: Uart, bytes: &[u8]) {
     }
 }
 
-fn unanswered(why: Unanswered) -> &'static str {
-    match why {
-        Unanswered::TooLong => "not sent: parameters past 255 bytes",
-        Unanswered::NotTaken => "the chip did not take the command",
-        Unanswered::NoReply => "no reply within 1 s",
-        Unanswered::Restarted => "not sent: the chip restarted",
-    }
-}
 
 /// The core's tally, as the ble task last copied it.
 static TALLY: Mutex<CriticalSectionRawMutex, Cell<Tally>> = Mutex::new(Cell::new(Tally::NEW));

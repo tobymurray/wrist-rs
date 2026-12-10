@@ -5,12 +5,12 @@ use core::fmt;
 use bluenrg2::opcode;
 use bluenrg2::hal::{updater_version, AnchorPeriod, FirmwareDetails};
 use bluenrg2::{Event, VendorEvent};
-use wrist_ble::{AddrKind, Fault, LeConnRole, LinkStatus, Snapshot};
+use wrist_ble::{AddrKind, Fault, Interval, LeConnRole, LinkStatus, Snapshot};
+
+use crate::interval_ns;
 
 /// Microseconds in the 0.625 ms unit of the anchor period and advertising intervals.
 const SLOT_US: u64 = 625;
-/// Microseconds in the 1.25 ms unit of connection intervals.
-const CONN_UNIT_US: u64 = 1250;
 
 /// What else the radio was doing when the anchor period was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +60,7 @@ impl fmt::Display for Line<'_> {
             }
             Probe::Anchor(Beside::Link { interval: 0, .. }) => f.write_str("anchor beside=link conn_interval=unknown")?,
             Probe::Anchor(Beside::Link { interval, latency }) => {
-                write!(f, "anchor beside=link conn_interval_us={} latency={latency}", u64::from(interval) * CONN_UNIT_US)?;
+                write!(f, "anchor beside=link conn_interval_us={} latency={latency}", interval_ns(Interval::from_u16(interval)) / 1_000)?;
             }
         }
         let p = match self.reply {
@@ -270,7 +270,7 @@ impl fmt::Display for Matrix<'_> {
                 None => f.write_str(" answer=none")?,
             }
             match u.done {
-                Some((0, interval, latency)) => write!(f, " done=0x00 interval_us={} latency={latency}", u64::from(interval) * CONN_UNIT_US),
+                Some((0, interval, latency)) => write!(f, " done=0x00 interval_us={} latency={latency}", interval_ns(Interval::from_u16(interval)) / 1_000),
                 Some((s, ..)) => write!(f, " done=0x{s:02x}"),
                 None => f.write_str(" done=none"),
             }
