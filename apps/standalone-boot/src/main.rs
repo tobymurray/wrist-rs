@@ -909,9 +909,12 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
     let mut buttons = Buttons::new();
     // Set only for a press's light; a press turns one switched on from the console off.
     let mut light_until: Option<Instant> = None;
+    // The light's end while "Stop?" holds it.
+    let mut stop_lit: Option<Instant> = None;
     loop {
         watchdog::refresh();
         let down = buttons_down();
+        let was_held = buttons.held();
         match buttons.sample(down) {
             Sampled::Nothing => {}
             Sampled::Press(press) => {
@@ -957,7 +960,12 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
         while let Ok(press) = PRESS_IN.try_receive() {
             INJECTED.fetch_add(1, Ordering::Relaxed);
             on_press(uart, press, now_ms(), true, &mut light_until);
+            stop_released();
         }
+        if was_held && !buttons.held() {
+            stop_released();
+        }
+        stop_light(uart, &mut light_until, &mut stop_lit);
         if light_until.is_some_and(|off| Instant::now() >= off) {
             // A ring keeps the light it turned on.
             if !alarm::ringing() {
@@ -977,6 +985,48 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
                     PRESS_EDGES.fetch_add(1, Ordering::Relaxed);
                 }
                 Either3::Second(()) | Either3::Third(()) => {}
+            }
+        }
+    }
+}
+
+/// Every button let go: a "Stop?" asked by a held Select starts its wait.
+fn stop_released() {
+    let started = CONFIRM.lock(|c| {
+        let mut confirm = c.get();
+        let held = confirm.ends_ms().is_none();
+        confirm.released(now_ms());
+        c.set(confirm);
+        held && confirm.ends_ms().is_some()
+    });
+    if started {
+        wake_display();
+    }
+}
+
+/// The face lit for as long as "Stop?" shows, and its light given back to the press's own once
+/// it ends.
+fn stop_light(uart: Uart, light_until: &mut Option<Instant>, stop_lit: &mut Option<Instant>) {
+    let until = CONFIRM.lock(Cell::get).lit_until_ms(now_ms(), workout::recording()).map(Instant::from_millis);
+    match until {
+        Some(off) => {
+            if light_until.is_none_or(|l| l < off) {
+                if stop_lit.is_none() {
+                    uart.write_line("[workout] Stop? lights the face");
+                }
+                backlight(true);
+                *light_until = Some(off);
+                *stop_lit = Some(off);
+            }
+        }
+        None => {
+            if let Some(off) = stop_lit.take() {
+                if *light_until == Some(off) {
+                    *light_until = Some(Instant::now());
+                    uart.write_line("[workout] Stop? over: its light off");
+                } else {
+                    uart.write_line("[workout] Stop? over: the press's light kept");
+                }
             }
         }
     }
