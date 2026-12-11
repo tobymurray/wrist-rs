@@ -1,10 +1,8 @@
 //! Whether a file sent over the console is an image for the slot it is going to, and the top of
 //! SRAM that the vendor bootloader, the loader and the image share (HARDWARE.md, "Boot handoff").
 
-use core::ops::Range;
-
-use crate::layout::bank1;
-use crate::plan::{BANK1_BASE, KERNEL_BASE, PAGE_SIZE_U32};
+use crate::layout::{bank1, Bank1, Pages};
+use crate::plan::KERNEL_BASE;
 
 /// SRAM1 to SRAM5, contiguous.
 pub const SRAM_START: u32 = 0x2000_0000;
@@ -36,7 +34,7 @@ pub enum Target {
 }
 
 impl Target {
-    const fn pages(self) -> Range<u16> {
+    const fn pages(self) -> Pages<Bank1> {
         match self {
             Target::Loader => bank1::LOADER,
             Target::Application => bank1::ACTIVE,
@@ -45,13 +43,12 @@ impl Target {
 
     #[must_use]
     pub const fn base(self) -> u32 {
-        BANK1_BASE + self.pages().start as u32 * PAGE_SIZE_U32
+        self.pages().base()
     }
 
     #[must_use]
     pub const fn size(self) -> u32 {
-        let pages = self.pages();
-        (pages.end - pages.start) as u32 * PAGE_SIZE_U32
+        self.pages().size()
     }
 
     #[must_use]

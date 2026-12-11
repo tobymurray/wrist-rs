@@ -10,7 +10,7 @@ use wrist_workout::format::{QUAD, QUADS_PER_PAGE};
 use wrist_workout::record::{local_start, Kind, KINDS};
 use wrist_workout::{Flash, Summary, Unreadable};
 
-const PAGES: u16 = WORKOUT_LOG.end - WORKOUT_LOG.start;
+const PAGES: u16 = WORKOUT_LOG.len();
 
 /// The log's pages as dumped: erased where the dump has nothing; and the activity the watch was
 /// recording.

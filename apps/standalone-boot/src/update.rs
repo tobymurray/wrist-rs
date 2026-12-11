@@ -452,8 +452,8 @@ async fn revert_staged(flash: &'static FlashMutex) -> Result<(), &'static str> {
     use wrist_flash::previous::{at_running_len, image_in, replaced, used_after, Refusal};
     let refuse = Refusal::as_str;
     let staging = unsafe { core::slice::from_raw_parts_mut(STAGING as *mut u8, STAGING_SIZE) };
-    let first = u8::try_from(DFU.start).unwrap_or(u8::MAX);
-    let pages = u8::try_from(DFU.end).unwrap_or(u8::MAX) - first;
+    let first = u8::try_from(DFU.start()).unwrap_or(u8::MAX);
+    let pages = u8::try_from(DFU.len()).unwrap_or(u8::MAX);
     // Flash, read while nothing writes it: the write below comes from the copy in RAM.
     crate::flash::copy_bank1_page(first, &mut staging[..PAGE_SIZE]).map_err(refuse)?;
     let active = unsafe { core::slice::from_raw_parts(Target::Application.base() as *const u8, PAGE_SIZE) };

@@ -8,11 +8,11 @@ use core::cmp::Reverse;
 use core::ops::Range;
 
 use crate::layout::bank1::GLYPH_STORE;
-use crate::plan::{crc32, BANK1_BASE, PAGE_SIZE, PAGE_SIZE_U32, QUADWORD};
+use crate::plan::{crc32, PAGE_SIZE, PAGE_SIZE_U32, QUADWORD};
 use crate::survey::{code_op, ecc, interrupted, Area};
 
 /// Pages in the store.
-pub const PAGES: usize = (GLYPH_STORE.end - GLYPH_STORE.start) as usize;
+pub const PAGES: usize = GLYPH_STORE.len() as usize;
 
 /// The commit record, the retired quad-word, and the rest erased for later use.
 pub const COMMIT_AREA: usize = 4096;
@@ -26,27 +26,36 @@ const _: () = assert!(MAX_PACK == 471_040);
 pub struct StorePage(u8);
 
 impl StorePage {
-    /// For a bank 1 page in the store; `None` for any other.
+    /// For a page of the store's bank in the store; `None` for any other.
     #[must_use]
-    pub const fn new(bank1_page: u8) -> Option<Self> {
-        if bank1_page as u16 >= GLYPH_STORE.start && (bank1_page as u16) < GLYPH_STORE.end {
-            Some(Self(bank1_page))
+    pub const fn new(page: u8) -> Option<Self> {
+        if GLYPH_STORE.contains(page as u16) {
+            Some(Self(page))
         } else {
             None
         }
+    }
+
+    /// The store page an offset in `area` falls in, if any.
+    #[must_use]
+    pub fn at(area: Area, offset: u32) -> Option<Self> {
+        if area != GLYPH_STORE.area() {
+            return None;
+        }
+        u8::try_from(offset / PAGE_SIZE_U32).ok().and_then(Self::new)
     }
 
     /// The `index`th page of the store, 0 first.
     #[must_use]
     pub const fn nth(index: usize) -> Option<Self> {
         if index < PAGES {
-            Some(Self((GLYPH_STORE.start as usize + index) as u8))
+            Some(Self((GLYPH_STORE.start() as usize + index) as u8))
         } else {
             None
         }
     }
 
-    /// The page number within bank 1, for `FLASH_NSCR.PNB` with `BKER` clear.
+    /// The page number within the store's bank, for `FLASH_NSCR.PNB`.
     #[must_use]
     pub const fn pnb(self) -> u8 {
         self.0
@@ -55,7 +64,7 @@ impl StorePage {
     /// 0 for the store's first page.
     #[must_use]
     pub const fn index(self) -> usize {
-        self.0 as usize - GLYPH_STORE.start as usize
+        self.0 as usize - GLYPH_STORE.start() as usize
     }
 
     #[must_use]
@@ -65,7 +74,7 @@ impl StorePage {
 
     #[must_use]
     pub const fn address(self) -> u32 {
-        BANK1_BASE + self.bank_offset()
+        GLYPH_STORE.address(self.0 as u16)
     }
 }
 
@@ -362,20 +371,10 @@ pub fn next_sequence(map: &[Page; PAGES]) -> u32 {
         .map_or(1, |s| s.saturating_add(1))
 }
 
-/// Whether a bank offset in `area` lies in the store.
-const fn in_store(area: Area, offset: u32) -> bool {
-    matches!(area, Area::Bank1)
-        && offset >= GLYPH_STORE.start as u32 * PAGE_SIZE_U32
-        && offset < GLYPH_STORE.end as u32 * PAGE_SIZE_U32
-}
-
 /// Whether `FLASH_ECCR` names a double error in the store.
 #[must_use]
-pub const fn nmi_in_store(eccr: u32) -> bool {
-    match ecc(eccr) {
-        Some(e) => e.double && in_store(e.area, e.offset),
-        None => false,
-    }
+pub fn nmi_in_store(eccr: u32) -> bool {
+    ecc(eccr).is_some_and(|e| e.double && StorePage::at(e.area, e.offset).is_some())
 }
 
 /// What a boot does before it reads the store.
@@ -386,7 +385,8 @@ pub struct BootActions {
     /// The first page of the pack whose validation ended in a reset, to erase unread; its
     /// other pages are then orphans.
     pub erase_quarantined: Option<StorePage>,
-    /// `OPSR` named a bank 1 or mass erase: every store page, to erase unread.
+    /// `OPSR` named an erase of the store's bank or a mass erase: every store page, to erase
+    /// unread.
     pub erase_store: bool,
     /// `OPSR` named an operation reaching outside the store: reported, not acted on there.
     pub interrupted_elsewhere: bool,
@@ -400,18 +400,18 @@ pub struct BootActions {
 pub fn boot_actions(opsr: u32, eccr: u32, quarantine: Option<u8>) -> BootActions {
     let mut a = BootActions::default();
     if let Some(op) = interrupted(opsr) {
-        let page = u8::try_from(op.page()).ok().and_then(StorePage::new);
+        let page = StorePage::at(op.area, op.offset);
         match op.code {
             // Single write, burst write and page erase are the store's own operations.
-            code_op::SINGLE_WRITE..=code_op::PAGE_ERASE if !op.bank2 && !op.system_flash && page.is_some() => {
-                a.erase_interrupted = page;
+            code_op::SINGLE_WRITE..=code_op::PAGE_ERASE if page.is_some() => a.erase_interrupted = page,
+            code_op::BANK_ERASE if op.area == GLYPH_STORE.area() => {
+                (a.erase_store, a.interrupted_elsewhere) = (true, true);
             }
-            code_op::BANK_ERASE if !op.bank2 => (a.erase_store, a.interrupted_elsewhere) = (true, true),
             code_op::MASS_ERASE => (a.erase_store, a.interrupted_elsewhere) = (true, true),
             _ => a.interrupted_elsewhere = true,
         }
     }
     a.erase_quarantined = quarantine.and_then(StorePage::new);
-    a.ecc_in_store = ecc(eccr).is_some_and(|e| in_store(e.area, e.offset));
+    a.ecc_in_store = ecc(eccr).is_some_and(|e| StorePage::at(e.area, e.offset).is_some());
     a
 }

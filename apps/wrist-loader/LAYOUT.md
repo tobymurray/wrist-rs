@@ -32,7 +32,7 @@ while the region is written.
 | unerased | 24–45, 47 | `0x08230000` | nothing; never erased by wrist-rs. The installer's dry run refuses unless these are blank, so the stock kernel ends within the spill | the library |
 | self-test | 46 | `0x0825C000` | the installer's erase self-test, under stock only | a page the library leaves blank, which wrist-rs does not use |
 | reserve | 48–127 | `0x08260000` | unused | the loader, active and the start of dfu |
-| staging | 128–195 | `0x08300000` | the installer's staged image, under stock; a stale copy stays after an install | the running stock kernel, which the way back to stock restores |
+| staging | 128–195 | `0x08300000` | the installer's staged image, under stock; a stale copy stays after an install | dfu, state and unused; under stock, the running stock kernel, which the way back to stock restores |
 | settings | 196–197 | `0x08388000` | settings, written at any time | unused |
 | workout log | 198–255 | `0x0838C000` | workouts not yet copied off the watch (`crates/wrist-workout`) | the glyph store |
 

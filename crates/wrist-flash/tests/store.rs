@@ -63,7 +63,7 @@ fn every_plan_stays_on_blank_store_pages_and_never_mirrors_the_boot_path() {
                     assert_eq!(map[page.index()], Page::Blank);
                     // Never UNA's code, a partition or the state, and opposite only the log.
                     let p = u16::from(page.pnb());
-                    assert!(bank1::GLYPH_STORE.contains(&p) && bank2::WORKOUT_LOG.contains(&p));
+                    assert!(bank1::GLYPH_STORE.contains(p) && bank2::WORKOUT_LOG.contains(p));
                 }
             }
             Err(e) => {
@@ -195,7 +195,7 @@ fn boot_erases_only_store_pages_it_was_told_of() {
         assert_eq!(a.erase_interrupted, StorePage::new(200));
         assert!(!a.interrupted_elsewhere);
     }
-    for o in [opsr(4, true, page200), opsr(3, false, 130 * 8192), opsr(3, true, page200), opsr(3, false, 0x1000), opsr(7, false, page200)] {
+    for o in [opsr(4, true, page200), opsr(4, false, page200) | (1 << 22), opsr(3, false, 130 * 8192), opsr(3, true, page200), opsr(3, false, 0x1000), opsr(7, false, page200)] {
         let a = boot_actions(o, 0, None);
         assert_eq!(a.erase_interrupted, None, "{o:08X}");
         assert!(a.interrupted_elsewhere && !a.erase_store, "{o:08X}");

@@ -12,7 +12,7 @@ use core::{
 use embassy_stm32::flash::Error;
 use embassy_time::Instant;
 use wrist_flash::{
-    layout::bank2::{workout_log_page, WORKOUT_LOG},
+    layout::bank2::WORKOUT_LOG,
     plan::{
         bank1_page_address, bank2_page_address, crc32_continue, FIRST_KERNEL_PAGE, PAGE_SIZE, PAGE_SIZE_U32, QUADWORD,
     },
@@ -246,8 +246,12 @@ fn write_registers(uart: Uart, r: &Registers) {
     if let Some(op) = r.interrupted() {
         uart.write_str("[flash] opsr: a reset interrupted a ");
         uart.write_str(op.name());
-        uart.write_str(if op.system_flash { " in system flash" } else if op.bank2 { " on bank2 page " } else { " on bank1 page " });
-        if !op.system_flash {
+        uart.write_str(match op.area {
+            Area::System => " in system flash",
+            Area::Bank2 => " on bank2 page ",
+            Area::Bank1 => " on bank1 page ",
+        });
+        if op.area != Area::System {
             uart.write_u32(op.page());
         }
         uart.write_line("");
@@ -452,11 +456,11 @@ pub async fn log_test(uart: Uart) {
     if !crate::workout::unmount() {
         return uart.write_line("[flash] log-test: a workout is being recorded; not testing");
     }
-    let pages = WORKOUT_LOG.end - WORKOUT_LOG.start;
+    let pages = WORKOUT_LOG.len();
     let mut passed = 0;
     for page in 0..pages {
         crate::console::make_room().await;
-        let Some(bank2) = workout_log_page(page) else { break };
+        let Some(bank2) = WORKOUT_LOG.nth(page) else { break };
         uart.write_str("[flash] log page ");
         uart.write_u32(u32::from(bank2));
         let (was_blank, ecc_before) = log_page_blank(bank2).await;

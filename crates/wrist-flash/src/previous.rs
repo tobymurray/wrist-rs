@@ -1,11 +1,11 @@
 //! `update revert`: the image the last kept update replaced, where `BootLoader::swap` leaves it.
 
 use crate::layout::bank1;
-use crate::plan::{BANK1_BASE, PAGE_SIZE, PAGE_SIZE_U32};
+use crate::plan::PAGE_SIZE;
 use crate::vectors::Target;
 
-pub const DFU_BASE: u32 = BANK1_BASE + bank1::DFU.start as u32 * PAGE_SIZE_U32;
-pub const DFU_SIZE: usize = (bank1::DFU.end - bank1::DFU.start) as usize * PAGE_SIZE;
+pub const DFU_BASE: u32 = bank1::DFU.base();
+pub const DFU_SIZE: usize = bank1::DFU.size() as usize;
 
 const ACTIVE_SIZE: usize = Target::Application.size() as usize;
 const _: () = assert!(DFU_SIZE == ACTIVE_SIZE + PAGE_SIZE);
