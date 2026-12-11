@@ -190,8 +190,6 @@ pub struct Core<'a> {
     /// Advertising may be on air that the core has no record of: an advertising operation's
     /// outcome was lost, or a snapshot found it.
     advertising_unknown: bool,
-    /// [`Self::advertising_unknown`] as it stood when [`Self::asked`] was asked.
-    asked_unknown: bool,
     /// When goals or power last changed, or the chip came up.
     pub settled_since: Instant,
     /// Which of [`invariants::WATCHED`] have their alarm told and still broken.
@@ -323,7 +321,6 @@ impl core::fmt::Debug for Core<'_> {
             .field("snapshot_retry", &self.snapshot_retry)
             .field("snapshot_failures", &self.snapshot_failures)
             .field("advertising_unknown", &self.advertising_unknown)
-            .field("asked_unknown", &self.asked_unknown)
             .field("settled_since", &self.settled_since)
             .field("alarms", &self.alarms)
             .field("asked_for", &self.asked_for)
@@ -371,7 +368,6 @@ impl<'a> Core<'a> {
             snapshot_retry: None,
             snapshot_failures: 0,
             advertising_unknown: false,
-            asked_unknown: false,
             settled_since: Instant(0),
             alarms: [false; invariants::WATCHED.len()],
             asked_link_went: false,
@@ -904,7 +900,7 @@ impl<'a> Core<'a> {
                 }
                 self.snapshot |= op == Op::Scan(None);
                 // The chip refuses a stop with nothing advertising (HARDWARE.md): there was none.
-                if (self.advertising_unknown || (self.asked_unknown && self.state.radio.advertising.is_none())) && op == Op::Advertise(None) && f.kind == FailureKind::ModeExclusion {
+                if (self.advertising_unknown || self.state.radio.advertising.is_none()) && op == Op::Advertise(None) && f.kind == FailureKind::ModeExclusion {
                     self.advertising_unknown = false;
                     self.set_advertising(now, None);
                     return;
@@ -1238,7 +1234,6 @@ impl<'a> Core<'a> {
             self.counters.submitted += 1;
             self.asked = Some(op);
             self.asked_link_went = false;
-            self.asked_unknown = self.advertising_unknown;
             out.op = Some(op);
         }
     }

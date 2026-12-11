@@ -355,6 +355,58 @@ fn snapshot_with(link: ConnHandle, encrypted: Option<bool>) -> wrist_ble::Snapsh
     wrist_ble::Snapshot { at: Instant(0), links, advertising: false, scanning: false, initiating: false, anchor: None }
 }
 
+/// The core advertising, its start answered and done.
+fn advertising() -> Core<'static> {
+    let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
+    core.step(Instant(0), Input::Goals(Goals { radio_on: true, ..Goals::OFF }));
+    core.step(Instant(0), started(&core));
+    core.step(Instant(0), Input::Submitted(Ok(OpId(1))));
+    core.step(Instant(1), done(1));
+    assert!(core.state.radio.advertising.is_some());
+    core
+}
+
+/// A phone link read before a planned stop's refusal, as the driver reads them, leaves the refusal
+/// (HARDWARE.md) no divergence, however often.
+#[test]
+fn a_stop_refused_after_the_phone_connected_is_no_divergence() {
+    let hidden = Goals { radio_on: true, phone: PhoneGoal { discoverable: false, pairing_open: false, ..Goals::OFF.phone }, ..Goals::OFF };
+    let mut core = advertising();
+    let mut id = 1;
+    for n in 0..8u16 {
+        let ms = 1_000 + u64::from(n) * 10_000;
+        let stop = core.step(Instant(ms), Input::Goals(hidden)).op;
+        assert_eq!(stop, Some(Op::Advertise(None)), "{n}");
+        let link = ConnHandle::new(0x801 + n);
+        core.step(Instant(ms), Input::Radio(RadioEvent::LinkUp { link, role: LeConnRole::Peripheral, peer: phone_addr(), params: Some(PHONE) }));
+        let refused = wrist_bluenrg2::ops::refused(&Op::Advertise(None), None, bluenrg2::BleStatus::NOT_ALLOWED);
+        core.step(Instant(ms), Input::Submitted(Err(refused)));
+        assert_eq!(core.state.radio.advertising, None);
+        core.step(Instant(ms + 1_000), Input::Radio(RadioEvent::LinkDown { link, reason: Reason(0x13) }));
+        let start = core.step(Instant(ms + 2_000), Input::Goals(Goals { radio_on: true, ..Goals::OFF })).op;
+        assert!(matches!(start, Some(Op::Advertise(Some(_)))), "{n}: {start:?}");
+        id += 1;
+        core.step(Instant(ms + 2_000), Input::Submitted(Ok(OpId(id))));
+        core.step(Instant(ms + 2_001), done(id));
+    }
+    assert_eq!((core.counters.divergences, core.tally.restarts.total()), (0, 0));
+}
+
+/// Advertising the chip took after a phone connected, its answer read after the link as the
+/// driver reads it, stays recorded.
+#[test]
+fn advertising_answered_after_the_phone_connects_stays_recorded() {
+    let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
+    core.step(Instant(0), Input::Goals(Goals { radio_on: true, ..Goals::OFF }));
+    let start = core.step(Instant(0), started(&core)).op;
+    assert!(matches!(start, Some(Op::Advertise(Some(_)))), "{start:?}");
+    let link = ConnHandle::new(0x801);
+    core.step(Instant(1), Input::Radio(RadioEvent::LinkUp { link, role: LeConnRole::Peripheral, peer: phone_addr(), params: Some(PHONE) }));
+    core.step(Instant(1), Input::Submitted(Ok(OpId(1))));
+    core.step(Instant(2), done(1));
+    assert!(core.state.radio.advertising.is_some());
+}
+
 #[test]
 fn advertising_done_after_the_phone_connects_stays_ended() {
     let mut core = retiming_advertising();
