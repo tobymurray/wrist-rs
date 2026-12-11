@@ -10,11 +10,10 @@
 use fit_encoder::Crc;
 
 /// The bytes the flash programs at once.
-pub const QUAD: usize = 16;
+pub const QUAD: usize = wrist_flash::plan::QUADWORD;
 /// An 8 KiB page: the bytes one erase clears.
-pub const PAGE_BYTES: usize = 8192;
-/// Quad-words in a page.
-pub const QUADS_PER_PAGE: u16 = 512;
+pub const PAGE_BYTES: usize = wrist_flash::plan::PAGE_SIZE;
+pub use wrist_flash::nor::QUADS_PER_PAGE;
 /// The bytes an entry carries.
 pub const PAYLOAD: usize = 13;
 /// The frame bytes a quad-word of samples carries, after its first second's time.

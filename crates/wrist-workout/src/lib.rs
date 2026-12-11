@@ -88,9 +88,9 @@ extern crate std;
 
 pub mod dump;
 #[cfg(feature = "fake")]
-pub mod fake;
+pub use wrist_flash::nor::fake;
 pub mod fit;
-pub mod flash;
+pub use wrist_flash::nor as flash;
 pub mod format;
 mod log;
 pub mod read;

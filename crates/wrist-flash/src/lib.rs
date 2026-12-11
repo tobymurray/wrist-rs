@@ -1,10 +1,15 @@
 #![cfg_attr(not(test), no_std)]
 
 //! The installer app's C interface, which stages an image, puts it over the kernel and resets into
-//! it, and the glyph store's arithmetic ([`store`]).
+//! it, the glyph store's arithmetic ([`store`]), and the NOR pages a store in flash writes
+//! ([`nor`]).
+
+#[cfg(all(feature = "std", not(test)))]
+extern crate std;
 
 pub mod commit;
 pub mod layout;
+pub mod nor;
 pub mod plan;
 pub mod previous;
 pub mod store;

@@ -9,6 +9,9 @@ description = "Writes a standalone image into the kernel partition, behind a C i
 [features]
 # For the installer's static library, which must supply the panic handler.
 panic-handler = []
+# A NOR flash in memory that tears writes and erases on demand, for tests here and elsewhere.
+fake = ["std"]
+std = []
 
 [lints]
 workspace = true

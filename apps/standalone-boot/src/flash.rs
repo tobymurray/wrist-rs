@@ -11,8 +11,8 @@ use core::{
 };
 use embassy_stm32::flash::Error;
 use embassy_time::Instant;
+use wrist_flash::nor::Flash as _;
 use wrist_flash::{
-    layout::bank2::WORKOUT_LOG,
     plan::{
         bank1_page_address, bank2_page_address, crc32_continue, FIRST_KERNEL_PAGE, PAGE_SIZE, PAGE_SIZE_U32, QUADWORD,
     },
@@ -435,12 +435,12 @@ async fn log_page_blank(page: u16) -> (bool, bool) {
     read_page(Area::Bank2, page, bank2_page_address(u8::try_from(page).unwrap_or(u8::MAX)), &mut crc).await
 }
 
-pub fn write_fault(uart: Uart, what: &str, f: crate::log_flash::Fault) {
+pub fn write_fault(uart: Uart, what: &str, f: crate::bank2::Fault) {
     uart.write_str(what);
     uart.write_str(match f {
-        crate::log_flash::Fault::Outside => " outside the log",
-        crate::log_flash::Fault::Uninitialised => " before the flash was shared",
-        crate::log_flash::Fault::Flash(e) => match e {
+        crate::bank2::Fault::Outside => " outside its region",
+        crate::bank2::Fault::Uninitialised => " before the flash was shared",
+        crate::bank2::Fault::Flash(e) => match e {
             Error::OutOfBounds => " refused: out of bounds",
             Error::Unaligned => " refused: unaligned",
             Error::Protected => " refused: write-protected",
@@ -456,11 +456,12 @@ pub async fn log_test(uart: Uart) {
     if !crate::workout::unmount() {
         return uart.write_line("[flash] log-test: a workout is being recorded; not testing");
     }
-    let pages = WORKOUT_LOG.len();
+    let mut log = crate::bank2::WORKOUT_LOG;
+    let pages = log.pages();
     let mut passed = 0;
     for page in 0..pages {
         crate::console::make_room().await;
-        let Some(bank2) = WORKOUT_LOG.nth(page) else { break };
+        let Some(bank2) = log.bank_page(page) else { break };
         uart.write_str("[flash] log page ");
         uart.write_u32(u32::from(bank2));
         let (was_blank, ecc_before) = log_page_blank(bank2).await;
@@ -471,7 +472,7 @@ pub async fn log_test(uart: Uart) {
         }
 
         let started = Instant::now();
-        let erased = crate::log_flash::erase(page);
+        let erased = log.erase(page);
         let took = started.elapsed().as_micros();
         let (blank, ecc_erased) = log_page_blank(bank2).await;
         match erased {
@@ -486,7 +487,7 @@ pub async fn log_test(uart: Uart) {
         uart.write_str(if blank && !ecc_erased { ", blank" } else { ", NOT blank" });
 
         let started = Instant::now();
-        let programmed = crate::log_flash::program(page, 0, &TEST_QUAD);
+        let programmed = log.program(page, 0, &TEST_QUAD);
         let took = started.elapsed().as_micros();
         let (read, ecc_read) = read_quad(bank2, 0);
         match programmed {
@@ -501,7 +502,7 @@ pub async fn log_test(uart: Uart) {
         ok &= programmed.is_ok() && same;
         uart.write_str(if same { ", read back" } else { ", READ BACK WRONG" });
 
-        let erased = crate::log_flash::erase(page);
+        let erased = log.erase(page);
         let (blank, ecc_erased) = log_page_blank(bank2).await;
         if let Err(f) = erased {
             write_fault(uart, "; erase again", f);

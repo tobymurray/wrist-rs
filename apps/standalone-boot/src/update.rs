@@ -33,7 +33,7 @@ static FLASH: StaticCell<FlashMutex> = StaticCell::new();
 
 pub fn init(flash: Peri<'static, FLASH>) -> &'static FlashMutex {
     let layout = Flash::new_blocking(flash, Config::default()).into_blocking_regions();
-    crate::log_flash::init(layout.bank2_region);
+    crate::bank2::init(layout.bank2_region);
     FLASH.init(Mutex::new(RefCell::new(layout.bank1_region)))
 }
 

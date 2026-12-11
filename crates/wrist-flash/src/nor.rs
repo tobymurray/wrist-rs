@@ -1,28 +1,34 @@
-//! What the log needs of flash: NOR pages, programmed a quad-word at a time.
+//! NOR pages, programmed a quad-word at a time: what a store in flash needs of it.
 
-use crate::format::QUAD;
+use crate::plan::{PAGE_SIZE, QUADWORD as QUAD};
+
+#[cfg(feature = "fake")]
+pub mod fake;
+
+/// Quad-words in a page.
+#[allow(clippy::cast_possible_truncation)]
+pub const QUADS_PER_PAGE: u16 = (PAGE_SIZE / QUAD) as u16;
 
 /// A quad-word could not be read: on the watch, an ECC error the read caught.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unreadable;
 
-/// The pages the log owns, numbered from 0, with NOR semantics: an erase sets a page to `0xFF`,
+/// The pages a store owns, numbered from 0, with NOR semantics: an erase sets a page to `0xFF`,
 /// a program only clears bits, and a quad-word is programmed at most once between erases.
 ///
-/// On the watch each call is one flash operation (DS13543 Table 80 times them); the log erases
-/// at most once per call it is given, and only when it moves to a new page.
+/// On the watch each call is one flash operation (DS13543 Table 80 times them).
 pub trait Flash {
     /// Why a program or erase failed.
     type Error;
 
-    /// How many pages the log owns: two or more.
+    /// How many pages the store owns.
     fn pages(&self) -> u16;
 
     /// Reads quad-word `quad` of `page`.
     ///
     /// # Errors
     ///
-    /// [`Unreadable`] when the read failed; the log treats the quad-word as damaged.
+    /// [`Unreadable`] when the read failed.
     fn read(&mut self, page: u16, quad: u16) -> Result<[u8; QUAD], Unreadable>;
 
     /// Programs quad-word `quad` of `page`, which must not have been programmed since the
@@ -30,7 +36,7 @@ pub trait Flash {
     ///
     /// # Errors
     ///
-    /// Whatever stopped the program; the log moves past that quad-word.
+    /// Whatever stopped the program.
     fn program(&mut self, page: u16, quad: u16, data: &[u8; QUAD]) -> Result<(), Self::Error>;
 
     /// Erases `page` to `0xFF`.
