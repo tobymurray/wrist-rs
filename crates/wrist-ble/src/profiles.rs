@@ -151,3 +151,170 @@ pub mod heart_rate {
         (rr as u32 * 1000 + 512) / 1024
     }
 }
+
+/// The Cycling Speed and Cadence Service (CSCS 1.0): service 0x1816, CSC Measurement 0x2A5B
+/// (notified), CSC Feature 0x2A5C (read), Sensor Location 0x2A5D (read). The SC Control Point
+/// (0x2A55) resets the wheel count and sets the location; nothing here needs it.
+///
+/// A sensor sends running totals, not rates: each part of a measurement is a revolution count
+/// and the time of the last revolution, in 1/1024 s. A rate comes from two measurements, by
+/// [`Crank::rpm_since`] or [`Wheel::mm_per_s_since`]. Both counts and times wrap, and a time
+/// wraps every 64 s, so two measurements further apart than that give a wrong rate: start
+/// again after a gap that long.
+pub mod csc {
+    pub const SERVICE: u16 = 0x1816;
+    pub const MEASUREMENT: u16 = 0x2A5B;
+    pub const FEATURE: u16 = 0x2A5C;
+    pub const SENSOR_LOCATION: u16 = 0x2A5D;
+    pub const CONTROL_POINT: u16 = 0x2A55;
+
+    /// CSC Feature bits (a 16-bit value): which parts this sensor's measurements carry.
+    pub mod feature {
+        pub const WHEEL: u16 = 0x0001;
+        pub const CRANK: u16 = 0x0002;
+        pub const MULTIPLE_LOCATIONS: u16 = 0x0004;
+    }
+
+    /// Sensor Location values (the GATT assigned numbers, shared with RSC and Cycling Power).
+    pub mod location {
+        pub const OTHER: u8 = 0;
+        pub const TOP_OF_SHOE: u8 = 1;
+        pub const IN_SHOE: u8 = 2;
+        pub const HIP: u8 = 3;
+        pub const FRONT_WHEEL: u8 = 4;
+        pub const LEFT_CRANK: u8 = 5;
+        pub const RIGHT_CRANK: u8 = 6;
+        pub const LEFT_PEDAL: u8 = 7;
+        pub const RIGHT_PEDAL: u8 = 8;
+        pub const FRONT_HUB: u8 = 9;
+        pub const REAR_DROPOUT: u8 = 10;
+        pub const CHAINSTAY: u8 = 11;
+        pub const REAR_WHEEL: u8 = 12;
+        pub const REAR_HUB: u8 = 13;
+        pub const CHEST: u8 = 14;
+        pub const SPIDER: u8 = 15;
+        pub const CHAIN_RING: u8 = 16;
+    }
+
+    /// The longest measurement: flags, wheel (4 + 2), crank (2 + 2).
+    pub const MAX_LEN: usize = 1 + 6 + 4;
+
+    const FLAG_WHEEL: u8 = 0x01;
+    const FLAG_CRANK: u8 = 0x02;
+
+    /// Event times tick at 1024 a second.
+    const TICKS_PER_S: u64 = 1024;
+
+    /// Wheel revolution data.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Wheel {
+        /// Cumulative wheel revolutions.
+        pub revolutions: u32,
+        /// When the last revolution ended, in 1/1024 s.
+        pub last_event: u16,
+    }
+
+    /// Crank revolution data.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Crank {
+        /// Cumulative crank revolutions.
+        pub revolutions: u16,
+        /// When the last revolution ended, in 1/1024 s.
+        pub last_event: u16,
+    }
+
+    impl Wheel {
+        /// Speed in millimetres a second from `earlier` to `self`, for a wheel of
+        /// `circumference_mm`, rounded. `None` when no revolution has ended since: the same
+        /// event time, or a count that did not move. A wheel that has stopped sends that until
+        /// it turns again, so the caller times out to zero.
+        #[must_use]
+        pub fn mm_per_s_since(self, earlier: Self, circumference_mm: u32) -> Option<u32> {
+            let revs = self.revolutions.wrapping_sub(earlier.revolutions);
+            let ticks = self.last_event.wrapping_sub(earlier.last_event);
+            if revs == 0 || ticks == 0 {
+                return None;
+            }
+            let mm = u64::from(revs) * u64::from(circumference_mm) * TICKS_PER_S;
+            u32::try_from(div_round(mm, u64::from(ticks))).ok()
+        }
+    }
+
+    impl Crank {
+        /// Cadence in revolutions a minute from `earlier` to `self`, rounded. `None` when no
+        /// revolution has ended since: the same event time, or a count that did not move. A
+        /// crank that has stopped sends that until it turns again, so the caller times out to
+        /// zero.
+        #[must_use]
+        pub fn rpm_since(self, earlier: Self) -> Option<u16> {
+            let revs = self.revolutions.wrapping_sub(earlier.revolutions);
+            let ticks = self.last_event.wrapping_sub(earlier.last_event);
+            if revs == 0 || ticks == 0 {
+                return None;
+            }
+            u16::try_from(div_round(u64::from(revs) * 60 * TICKS_PER_S, u64::from(ticks))).ok()
+        }
+    }
+
+    const fn div_round(n: u64, d: u64) -> u64 {
+        (n + d / 2) / d
+    }
+
+    /// One CSC Measurement: wheel data, crank data, either or both.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Measurement {
+        pub wheel: Option<Wheel>,
+        pub crank: Option<Crank>,
+    }
+
+    impl Measurement {
+        /// A notification's bytes: flags, then wheel data if flagged, then crank data if
+        /// flagged. A value too short for what its flags promise is refused; bytes past them
+        /// are ignored, for fields a later revision may add.
+        #[must_use]
+        pub fn decode(b: &[u8]) -> Option<Self> {
+            let (&flags, mut rest) = b.split_first()?;
+            let wheel = if flags & FLAG_WHEEL != 0 {
+                let (revs, r) = rest.split_first_chunk::<4>()?;
+                let (time, r) = r.split_first_chunk::<2>()?;
+                rest = r;
+                Some(Wheel { revolutions: u32::from_le_bytes(*revs), last_event: u16::from_le_bytes(*time) })
+            } else {
+                None
+            };
+            let crank = if flags & FLAG_CRANK != 0 {
+                let (revs, r) = rest.split_first_chunk::<2>()?;
+                let (time, _) = r.split_first_chunk::<2>()?;
+                Some(Crank { revolutions: u16::from_le_bytes(*revs), last_event: u16::from_le_bytes(*time) })
+            } else {
+                None
+            };
+            Some(Self { wheel, crank })
+        }
+
+        /// The measurement as a notification. Returns its length, 0 if `out` is shorter than
+        /// it; [`MAX_LEN`] always fits.
+        pub fn encode(&self, out: &mut [u8]) -> usize {
+            let len = 1 + if self.wheel.is_some() { 6 } else { 0 } + if self.crank.is_some() { 4 } else { 0 };
+            if out.len() < len {
+                return 0;
+            }
+            let mut flags = 0;
+            let mut n = 1;
+            if let Some(w) = self.wheel {
+                flags |= FLAG_WHEEL;
+                out[n..n + 4].copy_from_slice(&w.revolutions.to_le_bytes());
+                out[n + 4..n + 6].copy_from_slice(&w.last_event.to_le_bytes());
+                n += 6;
+            }
+            if let Some(c) = self.crank {
+                flags |= FLAG_CRANK;
+                out[n..n + 2].copy_from_slice(&c.revolutions.to_le_bytes());
+                out[n + 2..n + 4].copy_from_slice(&c.last_event.to_le_bytes());
+                n += 4;
+            }
+            out[0] = flags;
+            n
+        }
+    }
+}
