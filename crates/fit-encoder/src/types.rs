@@ -317,80 +317,19 @@ profile_enum! {
     }
 }
 
-mod sport;
-pub use sport::{Sport, SubSport};
+mod profile;
+pub use profile::{ExerciseCategory, Sport, SubSport, SwimStroke};
 
-profile_enum! {
-    /// A swimming stroke, the FIT profile's `swim_stroke` type.
-    SwimStroke {
-        FREESTYLE = 0, "freestyle";
-        BACKSTROKE = 1, "backstroke";
-        BREASTSTROKE = 2, "breaststroke";
-        BUTTERFLY = 3, "butterfly";
-        DRILL = 4, "drill";
-        MIXED = 5, "mixed";
-        IM = 6, "im";
-    }
-}
-
-profile_enum! {
-    /// A strength exercise's category, the FIT profile's `exercise_category` type. Each has
-    /// its own list of exercise names, `bench_press_exercise_name` and so on.
-    ExerciseCategory(u16) {
-        BENCH_PRESS = 0, "bench_press";
-        CALF_RAISE = 1, "calf_raise";
-        CARDIO = 2, "cardio";
-        CARRY = 3, "carry";
-        CHOP = 4, "chop";
-        CORE = 5, "core";
-        CRUNCH = 6, "crunch";
-        CURL = 7, "curl";
-        DEADLIFT = 8, "deadlift";
-        FLYE = 9, "flye";
-        HIP_RAISE = 10, "hip_raise";
-        HIP_STABILITY = 11, "hip_stability";
-        HIP_SWING = 12, "hip_swing";
-        HYPEREXTENSION = 13, "hyperextension";
-        LATERAL_RAISE = 14, "lateral_raise";
-        LEG_CURL = 15, "leg_curl";
-        LEG_RAISE = 16, "leg_raise";
-        LUNGE = 17, "lunge";
-        OLYMPIC_LIFT = 18, "olympic_lift";
-        PLANK = 19, "plank";
-        PLYO = 20, "plyo";
-        PULL_UP = 21, "pull_up";
-        PUSH_UP = 22, "push_up";
-        ROW = 23, "row";
-        SHOULDER_PRESS = 24, "shoulder_press";
-        SHOULDER_STABILITY = 25, "shoulder_stability";
-        SHRUG = 26, "shrug";
-        SIT_UP = 27, "sit_up";
-        SQUAT = 28, "squat";
-        TOTAL_BODY = 29, "total_body";
-        TRICEPS_EXTENSION = 30, "triceps_extension";
-        WARM_UP = 31, "warm_up";
-        RUN = 32, "run";
-        BIKE = 33, "bike";
-        CARDIO_SENSORS = 34, "cardio_sensors";
-        MOVE = 35, "move";
-        POSE = 36, "pose";
-        BANDED_EXERCISES = 37, "banded_exercises";
-        BATTLE_ROPE = 38, "battle_rope";
-        ELLIPTICAL = 39, "elliptical";
-        FLOOR_CLIMB = 40, "floor_climb";
-        INDOOR_BIKE = 41, "indoor_bike";
-        INDOOR_ROW = 42, "indoor_row";
-        LADDER = 43, "ladder";
-        SANDBAG = 44, "sandbag";
-        SLED = 45, "sled";
-        SLEDGE_HAMMER = 46, "sledge_hammer";
-        STAIR_STEPPER = 47, "stair_stepper";
-        SUSPENSION = 49, "suspension";
-        TIRE = 50, "tire";
-        RUN_INDOOR = 52, "run_indoor";
-        BIKE_OUTDOOR = 53, "bike_outdoor";
-        UNKNOWN = 65534, "unknown";
-    }
+/// The sports the profile lists a sub-sport under, from [`SubSport::sports`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Sports {
+    /// It goes with any sport: `generic`.
+    Any,
+    /// These, in the profile's order.
+    Listed(&'static [Sport]),
+    /// The profile states none, or does not name the sub-sport.
+    Unstated,
 }
 
 #[cfg(test)]
@@ -546,20 +485,33 @@ mod tests {
     }
 
     #[test]
-    fn sub_sports_and_their_sports() {
-        assert_eq!(SubSport::SQUASH.sports(), [Sport::RACKET]);
-        assert_eq!(SubSport::TREADMILL.sports(), [Sport::RUNNING, Sport::FITNESS_EQUIPMENT]);
-        assert_eq!(SubSport::GENERIC.sports(), []);
-        assert_eq!(SubSport::new(60).sports(), []);
-        assert_eq!(Sport::VOLLEYBALL.sub_sports(), []);
-        assert!(Sport::RACKET.sub_sports().contains(&SubSport::PICKLEBALL));
+    fn the_sports_a_sub_sport_goes_with() {
+        assert_eq!(SubSport::SQUASH.sports(), Sports::Listed(&[Sport::RACKET]));
+        let treadmill = Sports::Listed(&[Sport::RUNNING, Sport::FITNESS_EQUIPMENT]);
+        assert_eq!(SubSport::TREADMILL.sports(), treadmill);
+        assert_eq!(SubSport::INDOOR_GRINDING.sports(), Sports::Listed(&[Sport::GRINDING]));
+        assert_eq!(SubSport::GENERIC.sports(), Sports::Any);
+        assert_eq!(SubSport::OBSTACLE.sports(), Sports::Unstated);
+        assert_eq!(SubSport::VIRTUAL_ACTIVITY.sports(), Sports::Unstated);
+        assert_eq!(SubSport::new(60).sports(), Sports::Unstated);
+        let any: std::vec::Vec<u8> =
+            (0..=u8::MAX).filter(|&v| SubSport::new(v).sports() == Sports::Any).collect();
+        assert_eq!(any, [0]);
         for v in 0..=u8::MAX {
-            for &sport in SubSport::new(v).sports() {
-                assert!(sport.sub_sports().contains(&SubSport::new(v)), "{v} under {sport}");
-            }
-            for &sub in Sport::new(v).sub_sports() {
-                assert!(sub.sports().contains(&Sport::new(v)), "{sub} under {v}");
+            if let Sports::Listed(sports) = SubSport::new(v).sports() {
+                assert!(!sports.is_empty() && sports.iter().all(|s| s.name().is_some()), "{v}");
             }
         }
+    }
+
+    #[test]
+    fn goals_only_values_are_unnamed() {
+        assert_eq!((Sport::new(254).name(), SubSport::new(254).name()), (None, None));
+        assert_eq!(
+            ("all".parse::<Sport>(), "all".parse::<SubSport>()),
+            (Err(UnknownName), Err(UnknownName))
+        );
+        assert_eq!(SwimStroke::from_name("im_by_round"), Some(SwimStroke::new(7)));
+        assert_eq!(SwimStroke::RIMO.get(), 8);
     }
 }

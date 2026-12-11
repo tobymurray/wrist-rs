@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Writes fit-encoder's sport and sub-sport tables from Garmin's FIT profile.
+"""Writes fit-encoder's profile tables, sports among them, from Garmin's FIT profile.
 
     python3 tools/fit-profile.py [PROFILE_JS]
 
 PROFILE_JS is a path or URL to src/profile.js of Garmin's FIT JavaScript SDK, by default its
-main branch. Only the names, numbers and the sports each sub-sport is listed under are kept:
-the SDK's licence does not let profile.js itself be redistributed.
+main branch. Only names, numbers and the sports each sub-sport is listed under are kept: the
+SDK's licence does not let profile.js itself be redistributed.
 """
 import re
 import subprocess
@@ -15,17 +15,30 @@ from pathlib import Path
 
 DEFAULT = 'https://raw.githubusercontent.com/garmin/fit-javascript-sdk/main/src/profile.js'
 ROOT = Path(__file__).resolve().parent.parent
-OUTPUT = 'crates/fit-encoder/src/types/sport.rs'
+OUTPUT = 'crates/fit-encoder/src/types/profile.rs'
+
+# profile.js's name for each table the crate names, its type, integer and doc.
+TABLES = [
+    ('sport', 'Sport', 'u8', "A sport, the FIT profile's `sport` type."),
+    ('subSport', 'SubSport', 'u8', "A sport's variant, the FIT profile's `sub_sport` type."),
+    ('swimStroke', 'SwimStroke', 'u8', "A swimming stroke, the FIT profile's `swim_stroke` type."),
+    ('exerciseCategory', 'ExerciseCategory', 'u16',
+     "A strength exercise's category, the FIT profile's `exercise_category` type. Each has\n"
+     'its own list of exercise names, `bench_press_exercise_name` and so on.'),
+]
+MOST = {'u8': 254, 'u16': 65534}
+# Values only goals carry, never a session.
+GOALS_ONLY = {'sport': 'all', 'subSport': 'all'}
 
 # Note words naming a sport by another name than the sport table's.
 ALIASES = {'run': 'running', 'climbing': 'rock_climbing'}
-# Sub-sports whose note names its sports in words no rule here reads.
+# Sub-sports whose note names its sports in words no rule here reads; empty for none.
 SPORTS_OF = {
     'ccr_diving': ['diving'],
     'ultra': ['running'],
     'hiit': ['hiit'],
+    'indoor_grinding': ['grinding'],
     'obstacle': [],
-    'indoor_grinding': [],
     'esport': [],
     'trucker_workout': [],
     'ultimate': [],
@@ -49,7 +62,7 @@ def version(text):
     return '.'.join(m.groups())
 
 
-def table(text, name):
+def table(text, name, most):
     """[(number, snake_case name, note or None)] of the type `name`."""
     types = re.search(r'^\s*types:\s*\{', text, re.M)
     if not types:
@@ -65,8 +78,8 @@ def table(text, name):
         rows.append((int(e[1], 0), snake(e[2]), e[3] or None))
     values = [v for v, _, _ in rows]
     names = [n for _, n, _ in rows]
-    if values != sorted(set(values)) or len(set(names)) != len(names) or values[-1] > 254:
-        raise ProfileError(f'{name}: values out of order, repeated or past 254')
+    if values != sorted(set(values)) or len(set(names)) != len(names) or values[-1] > most:
+        raise ProfileError(f'{name}: values out of order, repeated or past {most}')
     return rows
 
 
@@ -76,6 +89,7 @@ def sports_of(name, note, sports):
         return SPORTS_OF[name]
     if note is None:
         return []
+
     def key(words):
         k = re.sub(r'[^a-z0-9]+', '_', words.lower()).strip('_')
         return k if k in sports else ALIASES.get(k)
@@ -86,63 +100,46 @@ def sports_of(name, note, sports):
     return out
 
 
+def enum(rows, ty, repr_, doc):
+    docs = ''.join(f'    /// {line}\n' for line in doc.split('\n'))
+    consts = ''.join(f'        {n.upper()} = {v}, "{n}";\n' for v, n, _ in rows)
+    of = '' if repr_ == 'u8' else f'({repr_})'
+    return f'profile_enum! {{\n{docs}    {ty}{of} {{\n{consts}    }}\n}}\n'
+
+
+def sports_arms(subs, sports):
+    arms = {}
+    for v, n, note in subs:
+        listed = sports_of(n, note, sports)
+        if n == 'generic':
+            arms.setdefault('Sports::Any', []).append(str(v))
+        elif listed:
+            names = ', '.join(f'Sport::{s.upper()}' for s in listed)
+            arms.setdefault(f'Sports::Listed(&[{names}])', []).append(str(v))
+    return ''.join(f'            {" | ".join(vs)} => {arm},\n' for arm, vs in arms.items())
+
+
 def generate(text):
-    sports = table(text, 'sport')
-    subs = table(text, 'subSport')
-    sport_values = {n: v for v, n, _ in sports}
-    under = {v: sports_of(n, note, sport_values) for v, n, note in subs}
-
-    def consts(rows):
-        return ''.join(f'        {n.upper()} = {v}, "{n}";\n' for v, n, _ in rows)
-
-    def arms(table, ty):
-        values = {}
-        for v, names in table:
-            if names:
-                values.setdefault(tuple(names), []).append(str(v))
-        return ''.join(
-            f'            {" | ".join(vs)} => &[{", ".join(f"{ty}::{n.upper()}" for n in names)}],\n'
-            for names, vs in values.items()
-        )
-
-    sub_names = {v: n for v, n, _ in subs}
-    by_sport = [
-        (v, [sub_names[s] for s, under_s in under.items() if n in under_s]) for v, n, _ in sports
-    ]
+    rows = {
+        js: [r for r in table(text, js, MOST[repr_]) if GOALS_ONLY.get(js) != r[1]]
+        for js, _, repr_, _ in TABLES
+    }
+    enums = '\n'.join(enum(rows[js], ty, repr_, doc) for js, ty, repr_, doc in TABLES)
+    arms = sports_arms(rows['subSport'], {n for _, n, _ in rows['sport']})
     return f'''\
 // Generated from FIT profile {version(text)} by `python3 tools/fit-profile.py`; rerun it, don't edit.
 
 #![allow(clippy::too_many_lines, clippy::manual_range_patterns, reason = "a generated table")]
 
-profile_enum! {{
-    /// A sport, the FIT profile's `sport` type.
-    Sport {{
-{consts(sports)}    }}
-}}
+use super::Sports;
 
-profile_enum! {{
-    /// A sport's variant, the FIT profile's `sub_sport` type.
-    SubSport {{
-{consts(subs)}    }}
-}}
-
-impl Sport {{
-    /// The sub-sports the profile lists under this sport.
-    #[must_use]
-    pub const fn sub_sports(self) -> &'static [SubSport] {{
-        match self.0 {{
-{arms(by_sport, 'SubSport')}            _ => &[],
-        }}
-    }}
-}}
-
+{enums}
 impl SubSport {{
-    /// The sports the profile lists this sub-sport under, none for one such as `generic` that goes
-    /// with any sport.
+    /// The sports the profile lists this sub-sport under.
     #[must_use]
-    pub const fn sports(self) -> &'static [Sport] {{
+    pub const fn sports(self) -> Sports {{
         match self.0 {{
-{arms(under.items(), 'Sport')}            _ => &[],
+{arms}            _ => Sports::Unstated,
         }}
     }}
 }}

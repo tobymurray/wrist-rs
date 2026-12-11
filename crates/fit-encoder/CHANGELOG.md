@@ -8,12 +8,18 @@ All notable changes to this crate are documented here. The format is based on
 
 ### Added
 
-- Every sport and sub-sport of FIT profile 21.223 as a constant, such as `Sport::RACKET` and
-  `SubSport::SQUASH`, with its name, generated from Garmin's profile.
-- `SubSport::sports` and `Sport::sub_sports`: the sports the profile lists a sub-sport under,
-  such as `racket` for `squash`, and the reverse.
+- Every value of FIT profile 21.223's `sport`, `sub_sport`, `swim_stroke` and
+  `exercise_category` as a constant, such as `Sport::RACKET`, `SubSport::SQUASH` and
+  `SwimStroke::IM_BY_ROUND`, with its name, except `all` (254), which only goals carry.
+- `SubSport::sports`: the sports the profile lists a sub-sport under, such as `racket` for
+  `squash`, as `Sports`: any sport, those listed, or none stated.
 - `from_name` and `FromStr` on `Sport`, `SubSport`, `SwimStroke` and `ExerciseCategory`, which
   read the profile's name, or a number, as `Display` writes them; `UnknownName` is their error.
+
+### Changed
+
+- `Display` writes the profile's name for the values 0.1.2 wrote as numbers, such as
+  `virtual_activity` for sub-sport 58.
 
 ## [0.1.2] – 2026-12-03
 

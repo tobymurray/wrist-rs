@@ -2,6 +2,8 @@
 
 #![allow(clippy::too_many_lines, clippy::manual_range_patterns, reason = "a generated table")]
 
+use super::Sports;
+
 profile_enum! {
     /// A sport, the FIT profile's `sport` type.
     Sport {
@@ -86,7 +88,6 @@ profile_enum! {
         MOBILITY = 86, "mobility";
         GEOCACHING = 87, "geocaching";
         CANOEING = 88, "canoeing";
-        ALL = 254, "all";
     }
 }
 
@@ -205,162 +206,125 @@ profile_enum! {
         POOL_TRIATHLON = 126, "pool_triathlon";
         E_BIKE_ENDURO = 127, "e_bike_enduro";
         STATION = 147, "station";
-        ALL = 254, "all";
     }
 }
 
-impl Sport {
-    /// The sub-sports the profile lists under this sport.
-    #[must_use]
-    pub const fn sub_sports(self) -> &'static [SubSport] {
-        match self.0 {
-            0 => &[SubSport::EXPEDITION, SubSport::TROLLING_MOTOR],
-            1 => &[
-                SubSport::TREADMILL,
-                SubSport::STREET,
-                SubSport::TRAIL,
-                SubSport::TRACK,
-                SubSport::INDOOR_RUNNING,
-                SubSport::ULTRA,
-                SubSport::ADVENTURE_RACE,
-            ],
-            2 => &[
-                SubSport::SPIN,
-                SubSport::INDOOR_CYCLING,
-                SubSport::ROAD,
-                SubSport::MOUNTAIN,
-                SubSport::DOWNHILL,
-                SubSport::RECUMBENT,
-                SubSport::CYCLOCROSS,
-                SubSport::HAND_CYCLING,
-                SubSport::TRACK_CYCLING,
-                SubSport::BMX,
-                SubSport::GRAVEL_CYCLING,
-                SubSport::E_BIKE_MOUNTAIN,
-                SubSport::COMMUTING,
-                SubSport::MIXED_SURFACE,
-                SubSport::ENDURO,
-                SubSport::E_BIKE_ENDURO,
-            ],
-            3 => &[
-                SubSport::BIKE_TO_RUN_TRANSITION,
-                SubSport::RUN_TO_BIKE_TRANSITION,
-                SubSport::SWIM_TO_BIKE_TRANSITION,
-            ],
-            4 => &[
-                SubSport::TREADMILL,
-                SubSport::INDOOR_CYCLING,
-                SubSport::INDOOR_ROWING,
-                SubSport::ELLIPTICAL,
-                SubSport::STAIR_CLIMBING,
-                SubSport::INDOOR_SKIING,
-                SubSport::INDOOR_WALKING,
-                SubSport::PILATES,
-            ],
-            5 => &[SubSport::LAP_SWIMMING, SubSport::OPEN_WATER],
-            8 => &[SubSport::WARM_UP, SubSport::MATCH, SubSport::EXERCISE],
-            10 => &[
-                SubSport::FLEXIBILITY_TRAINING,
-                SubSport::STRENGTH_TRAINING,
-                SubSport::CARDIO_TRAINING,
-                SubSport::YOGA,
-            ],
-            11 => &[SubSport::INDOOR_WALKING, SubSport::CASUAL_WALKING, SubSport::SPEED_WALKING],
-            12 => &[SubSport::SKATE_SKIING],
-            13 | 14 => &[SubSport::BACKCOUNTRY, SubSport::RESORT],
-            17 => &[SubSport::RUCKING],
-            18 => &[
-                SubSport::TRIATHLON,
-                SubSport::DUATHLON,
-                SubSport::BRICK,
-                SubSport::SWIM_RUN,
-                SubSport::ADVENTURE_RACE,
-                SubSport::POOL_TRIATHLON,
-                SubSport::STATION,
-            ],
-            20 => &[
-                SubSport::RC_DRONE,
-                SubSport::WINGSUIT,
-                SubSport::FLY_CANOPY,
-                SubSport::FLY_PARAGLIDE,
-                SubSport::FLY_PARAMOTOR,
-                SubSport::FLY_PRESSURIZED,
-                SubSport::FLY_NAVIGATE,
-                SubSport::FLY_TIMER,
-                SubSport::FLY_ALTIMETER,
-                SubSport::FLY_WX,
-                SubSport::FLY_VFR,
-                SubSport::FLY_IFR,
-            ],
-            21 => &[SubSport::E_BIKE_FITNESS],
-            22 => &[SubSport::ATV, SubSport::MOTOCROSS],
-            28 => &[SubSport::HUNTING_WITH_DOGS],
-            31 => &[SubSport::INDOOR_CLIMBING, SubSport::BOULDERING],
-            32 => &[SubSport::SAIL_RACE],
-            41 | 42 => &[SubSport::WHITEWATER],
-            53 => &[
-                SubSport::SINGLE_GAS_DIVING,
-                SubSport::MULTI_GAS_DIVING,
-                SubSport::GAUGE_DIVING,
-                SubSport::APNEA_DIVING,
-                SubSport::APNEA_HUNTING,
-                SubSport::CCR_DIVING,
-            ],
-            62 => &[SubSport::HIIT, SubSport::AMRAP, SubSport::EMOM, SubSport::TABATA],
-            64 => &[
-                SubSport::PICKLEBALL,
-                SubSport::PADEL,
-                SubSport::PLATFORM,
-                SubSport::SQUASH,
-                SubSport::BADMINTON,
-                SubSport::RACQUETBALL,
-                SubSport::TABLE_TENNIS,
-            ],
-            73 => &[SubSport::FIELD, SubSport::ICE],
-            81 => &[SubSport::RALLY],
-            _ => &[],
-        }
+profile_enum! {
+    /// A swimming stroke, the FIT profile's `swim_stroke` type.
+    SwimStroke {
+        FREESTYLE = 0, "freestyle";
+        BACKSTROKE = 1, "backstroke";
+        BREASTSTROKE = 2, "breaststroke";
+        BUTTERFLY = 3, "butterfly";
+        DRILL = 4, "drill";
+        MIXED = 5, "mixed";
+        IM = 6, "im";
+        IM_BY_ROUND = 7, "im_by_round";
+        RIMO = 8, "rimo";
+    }
+}
+
+profile_enum! {
+    /// A strength exercise's category, the FIT profile's `exercise_category` type. Each has
+    /// its own list of exercise names, `bench_press_exercise_name` and so on.
+    ExerciseCategory(u16) {
+        BENCH_PRESS = 0, "bench_press";
+        CALF_RAISE = 1, "calf_raise";
+        CARDIO = 2, "cardio";
+        CARRY = 3, "carry";
+        CHOP = 4, "chop";
+        CORE = 5, "core";
+        CRUNCH = 6, "crunch";
+        CURL = 7, "curl";
+        DEADLIFT = 8, "deadlift";
+        FLYE = 9, "flye";
+        HIP_RAISE = 10, "hip_raise";
+        HIP_STABILITY = 11, "hip_stability";
+        HIP_SWING = 12, "hip_swing";
+        HYPEREXTENSION = 13, "hyperextension";
+        LATERAL_RAISE = 14, "lateral_raise";
+        LEG_CURL = 15, "leg_curl";
+        LEG_RAISE = 16, "leg_raise";
+        LUNGE = 17, "lunge";
+        OLYMPIC_LIFT = 18, "olympic_lift";
+        PLANK = 19, "plank";
+        PLYO = 20, "plyo";
+        PULL_UP = 21, "pull_up";
+        PUSH_UP = 22, "push_up";
+        ROW = 23, "row";
+        SHOULDER_PRESS = 24, "shoulder_press";
+        SHOULDER_STABILITY = 25, "shoulder_stability";
+        SHRUG = 26, "shrug";
+        SIT_UP = 27, "sit_up";
+        SQUAT = 28, "squat";
+        TOTAL_BODY = 29, "total_body";
+        TRICEPS_EXTENSION = 30, "triceps_extension";
+        WARM_UP = 31, "warm_up";
+        RUN = 32, "run";
+        BIKE = 33, "bike";
+        CARDIO_SENSORS = 34, "cardio_sensors";
+        MOVE = 35, "move";
+        POSE = 36, "pose";
+        BANDED_EXERCISES = 37, "banded_exercises";
+        BATTLE_ROPE = 38, "battle_rope";
+        ELLIPTICAL = 39, "elliptical";
+        FLOOR_CLIMB = 40, "floor_climb";
+        INDOOR_BIKE = 41, "indoor_bike";
+        INDOOR_ROW = 42, "indoor_row";
+        LADDER = 43, "ladder";
+        SANDBAG = 44, "sandbag";
+        SLED = 45, "sled";
+        SLEDGE_HAMMER = 46, "sledge_hammer";
+        STAIR_STEPPER = 47, "stair_stepper";
+        SUSPENSION = 49, "suspension";
+        TIRE = 50, "tire";
+        RUN_INDOOR = 52, "run_indoor";
+        BIKE_OUTDOOR = 53, "bike_outdoor";
+        UNKNOWN = 65534, "unknown";
     }
 }
 
 impl SubSport {
-    /// The sports the profile lists this sub-sport under, none for one such as `generic` that goes
-    /// with any sport.
+    /// The sports the profile lists this sub-sport under.
     #[must_use]
-    pub const fn sports(self) -> &'static [Sport] {
+    pub const fn sports(self) -> Sports {
         match self.0 {
-            1 => &[Sport::RUNNING, Sport::FITNESS_EQUIPMENT],
-            2 | 3 | 4 | 45 | 67 => &[Sport::RUNNING],
+            0 => Sports::Any,
+            1 => Sports::Listed(&[Sport::RUNNING, Sport::FITNESS_EQUIPMENT]),
+            2 | 3 | 4 | 45 | 67 => Sports::Listed(&[Sport::RUNNING]),
             5 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 29 | 46 | 47 | 48 | 49 | 123 | 127 => {
-                &[Sport::CYCLING]
+                Sports::Listed(&[Sport::CYCLING])
             }
-            6 => &[Sport::CYCLING, Sport::FITNESS_EQUIPMENT],
-            14 | 15 | 16 | 25 | 44 => &[Sport::FITNESS_EQUIPMENT],
-            17 | 18 => &[Sport::SWIMMING],
-            19 | 20 | 26 | 43 => &[Sport::TRAINING],
-            21 | 22 | 23 => &[Sport::TENNIS],
-            27 => &[Sport::WALKING, Sport::FITNESS_EQUIPMENT],
-            28 => &[Sport::E_BIKING],
-            30 | 31 => &[Sport::WALKING],
-            32 | 33 | 34 => &[Sport::TRANSITION],
-            35 | 36 => &[Sport::MOTORCYCLING],
-            37 | 38 => &[Sport::ALPINE_SKIING, Sport::SNOWBOARDING],
-            39 | 40 | 110 | 111 | 112 | 113 | 114 | 115 | 116 | 117 | 118 | 119 => &[Sport::FLYING],
-            41 => &[Sport::KAYAKING, Sport::RAFTING],
-            42 => &[Sport::CROSS_COUNTRY_SKIING],
-            53 | 54 | 55 | 56 | 57 | 63 => &[Sport::DIVING],
-            65 => &[Sport::SAILING],
-            66 | 99 => &[Sport::GENERIC],
-            68 | 69 => &[Sport::ROCK_CLIMBING],
-            70 | 73 | 74 | 75 => &[Sport::HIIT],
-            72 => &[Sport::HUNTING],
-            78 | 79 | 80 | 81 | 126 | 147 => &[Sport::MULTISPORT],
-            82 => &[Sport::MULTISPORT, Sport::RUNNING],
-            84 | 85 | 93 | 94 | 95 | 96 | 97 => &[Sport::RACKET],
-            90 | 91 => &[Sport::HOCKEY],
-            124 => &[Sport::HIKING],
-            125 => &[Sport::MOTOR_SPORTS],
-            _ => &[],
+            6 => Sports::Listed(&[Sport::CYCLING, Sport::FITNESS_EQUIPMENT]),
+            14 | 15 | 16 | 25 | 44 => Sports::Listed(&[Sport::FITNESS_EQUIPMENT]),
+            17 | 18 => Sports::Listed(&[Sport::SWIMMING]),
+            19 | 20 | 26 | 43 => Sports::Listed(&[Sport::TRAINING]),
+            21 | 22 | 23 => Sports::Listed(&[Sport::TENNIS]),
+            27 => Sports::Listed(&[Sport::WALKING, Sport::FITNESS_EQUIPMENT]),
+            28 => Sports::Listed(&[Sport::E_BIKING]),
+            30 | 31 => Sports::Listed(&[Sport::WALKING]),
+            32 | 33 | 34 => Sports::Listed(&[Sport::TRANSITION]),
+            35 | 36 => Sports::Listed(&[Sport::MOTORCYCLING]),
+            37 | 38 => Sports::Listed(&[Sport::ALPINE_SKIING, Sport::SNOWBOARDING]),
+            39 | 40 | 110 | 111 | 112 | 113 | 114 | 115 | 116 | 117 | 118 | 119 => {
+                Sports::Listed(&[Sport::FLYING])
+            }
+            41 => Sports::Listed(&[Sport::KAYAKING, Sport::RAFTING]),
+            42 => Sports::Listed(&[Sport::CROSS_COUNTRY_SKIING]),
+            53 | 54 | 55 | 56 | 57 | 63 => Sports::Listed(&[Sport::DIVING]),
+            65 => Sports::Listed(&[Sport::SAILING]),
+            66 | 99 => Sports::Listed(&[Sport::GENERIC]),
+            68 | 69 => Sports::Listed(&[Sport::ROCK_CLIMBING]),
+            70 | 73 | 74 | 75 => Sports::Listed(&[Sport::HIIT]),
+            71 => Sports::Listed(&[Sport::GRINDING]),
+            72 => Sports::Listed(&[Sport::HUNTING]),
+            78 | 79 | 80 | 81 | 126 | 147 => Sports::Listed(&[Sport::MULTISPORT]),
+            82 => Sports::Listed(&[Sport::MULTISPORT, Sport::RUNNING]),
+            84 | 85 | 93 | 94 | 95 | 96 | 97 => Sports::Listed(&[Sport::RACKET]),
+            90 | 91 => Sports::Listed(&[Sport::HOCKEY]),
+            124 => Sports::Listed(&[Sport::HIKING]),
+            125 => Sports::Listed(&[Sport::MOTOR_SPORTS]),
+            _ => Sports::Unstated,
         }
     }
 }

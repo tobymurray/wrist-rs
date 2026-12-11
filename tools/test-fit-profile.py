@@ -38,11 +38,21 @@ types: {
        0: "generic",
        1: "treadmill", // Run/Generic
        28: "eBikeFitness", // E-Biking
+       59: "obstacle", // Mud
        63: "ccrDiving", // Rebreather
        83: "truckerWorkout", // Trucker
        94: "squash", // Racket
        95: "badminton", // Racket
        147: "station",
+       254: "all",
+       },
+   swimStroke: {
+       0: "freestyle",
+       7: "imByRound", // A note
+       },
+   exerciseCategory: {
+       0: "benchPress",
+       65534: "unknown",
        },
 }
 '''
@@ -69,23 +79,30 @@ class Generate(unittest.TestCase):
         self.assertIn('`python3 tools/fit-profile.py`', first)
 
     def test_every_value_is_a_named_constant(self):
-        for line in ['GENERIC = 0, "generic";', 'E_BIKING = 2, "e_biking";', 'ALL = 254, "all";',
-                     'E_BIKE_FITNESS = 28, "e_bike_fitness";', 'STATION = 147, "station";']:
+        for line in ['GENERIC = 0, "generic";', 'E_BIKING = 2, "e_biking";',
+                     'E_BIKE_FITNESS = 28, "e_bike_fitness";', 'STATION = 147, "station";',
+                     'IM_BY_ROUND = 7, "im_by_round";', 'UNKNOWN = 65534, "unknown";',
+                     'ExerciseCategory(u16) {', 'SwimStroke {']:
             self.assertIn(line, self.code)
         self.assertNotIn('0x01', self.code)
 
-    def test_notes_name_a_sub_sports_sports(self):
-        self.assertIn('1 => &[Sport::RUNNING, Sport::GENERIC],', self.code)
-        self.assertIn('28 => &[Sport::E_BIKING],', self.code)
-        self.assertIn('63 => &[Sport::DIVING],', self.code)
-        self.assertIn('94 | 95 => &[Sport::RACKET],', self.code)
-        self.assertIn('64 => &[SubSport::SQUASH, SubSport::BADMINTON],', self.code)
-        self.assertIn('0 | 1 => &[SubSport::TREADMILL],', self.code)
+    def test_only_goals_carry_all(self):
+        self.assertNotIn('"all"', self.code)
+        self.assertNotIn('254', self.code)
 
-    def test_sub_sports_under_no_sport_have_no_arm(self):
+    def test_notes_name_a_sub_sports_sports(self):
+        self.assertIn('0 => Sports::Any,', self.code)
+        self.assertIn('1 => Sports::Listed(&[Sport::RUNNING, Sport::GENERIC]),', self.code)
+        self.assertIn('28 => Sports::Listed(&[Sport::E_BIKING]),', self.code)
+        self.assertIn('63 => Sports::Listed(&[Sport::DIVING]),', self.code)
+        self.assertIn('94 | 95 => Sports::Listed(&[Sport::RACKET]),', self.code)
+        self.assertIn('_ => Sports::Unstated,', self.code)
+
+    def test_sub_sports_under_no_stated_sport_have_no_arm(self):
         sports = self.code[self.code.index('pub const fn sports'):]
-        for v in ['0', '83', '147']:
+        for v in ['59', '83', '147']:
             self.assertNotIn(f'\n            {v} =>', sports)
+            self.assertNotIn(f' | {v} ', sports)
 
 
 class Refuse(unittest.TestCase):
@@ -104,7 +121,8 @@ class Refuse(unittest.TestCase):
     def test_values_out_of_order_or_repeated(self):
         self.refused(with_sub_sports('       60: "squash", // Racket\n'), 'out of order')
         self.refused(with_sub_sports('       94: "generic", // Racket\n'), 'repeated')
-        self.refused(PROFILE.replace('147: "station"', '255: "station"'), 'past 254')
+        self.refused(PROFILE.replace('147: "station"', '255: "station"'), 'out of order')
+        self.refused(PROFILE.replace('65534: "unknown"', '65535: "unknown"'), 'past 65534')
 
     def test_a_missing_table_or_version(self):
         self.refused(PROFILE.replace('subSport:', 'subSports:'), 'no type subSport')

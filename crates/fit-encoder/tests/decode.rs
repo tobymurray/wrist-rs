@@ -593,33 +593,81 @@ fn a_damaged_file_is_refused() {
     assert!(fitparser::from_bytes(&bytes[..bytes.len() - 1]).is_err());
 }
 
-/// Every value either decoder names, by the same name; what neither names is newer than both.
+/// Every profile value both this crate and a decoder name, by the same name. A decoder names
+/// `all`, 254, which only goals carry.
 #[test]
-fn sport_names_match_both_decoders() {
+fn profile_names_match_both_decoders() {
     use fitparser::profile::field_types as fp;
-    let mut newer = vec![];
-    for v in 0..=u8::MAX {
-        let fitparser = [
-            Some(fp::Sport::from(v))
-                .filter(|s| !matches!(s, fp::Sport::UnknownVariant(_)))
-                .map(|s| s.to_string()),
-            Some(fp::SubSport::from(v))
-                .filter(|s| !matches!(s, fp::SubSport::UnknownVariant(_)))
-                .map(|s| s.to_string()),
-        ];
-        let rustyfit = [typedef::Sport(v).to_string(), typedef::SubSport(v).to_string()];
-        let ours = [Sport::new(v).name(), SubSport::new(v).name()];
-        for ((ours, fitparser), rustyfit) in ours.into_iter().zip(fitparser).zip(rustyfit) {
-            let rustyfit = Some(rustyfit).filter(|n| !n.ends_with(&format!("({v})")));
-            for theirs in [&fitparser, &rustyfit].into_iter().flatten() {
-                assert_eq!(ours, Some(theirs.as_str()), "{v}");
-            }
-            if fitparser.is_none() && rustyfit.is_none() {
-                newer.extend(ours);
+    fn known(name: String) -> Option<String> {
+        let unnamed = name.ends_with(')')
+            || name.starts_with("unknown_variant_")
+            || name.starts_with(|c: char| c.is_ascii_digit());
+        (!unnamed).then_some(name)
+    }
+    fn agree(
+        table: &str,
+        values: impl Iterator<Item = u16>,
+        ours: impl Fn(u16) -> Option<&'static str>,
+        theirs: impl Fn(u16) -> [Option<String>; 2],
+    ) {
+        let mut agreed = 0;
+        for v in values {
+            for name in theirs(v).into_iter().flatten() {
+                if table.ends_with("sport") && v == 254 {
+                    assert_eq!((ours(v), name.as_str()), (None, "all"));
+                } else {
+                    assert_eq!(ours(v), Some(name.as_str()), "{table} {v}");
+                    agreed += 1;
+                }
             }
         }
+        assert!(agreed > 0, "{table}");
     }
-    assert_eq!(newer, ["station"]);
+    let byte = |v: u16| u8::try_from(v).unwrap();
+    agree(
+        "sport",
+        0..=255,
+        |v| Sport::new(byte(v)).name(),
+        |v| {
+            [
+                known(fp::Sport::from(byte(v)).to_string()),
+                known(typedef::Sport(byte(v)).to_string()),
+            ]
+        },
+    );
+    agree(
+        "sub_sport",
+        0..=255,
+        |v| SubSport::new(byte(v)).name(),
+        |v| {
+            [
+                known(fp::SubSport::from(byte(v)).to_string()),
+                known(typedef::SubSport(byte(v)).to_string()),
+            ]
+        },
+    );
+    agree(
+        "swim_stroke",
+        0..=255,
+        |v| SwimStroke::new(byte(v)).name(),
+        |v| {
+            [
+                known(fp::SwimStroke::from(byte(v)).to_string()),
+                known(typedef::SwimStroke(byte(v)).to_string()),
+            ]
+        },
+    );
+    agree(
+        "exercise_category",
+        0..=u16::MAX,
+        |v| ExerciseCategory::new(v).name(),
+        |v| {
+            [
+                known(fp::ExerciseCategory::from(v).to_string()),
+                known(typedef::ExerciseCategory(v).to_string()),
+            ]
+        },
+    );
 }
 
 /// Sessions of sports and sub-sports by constant, read back by both decoders by name.
