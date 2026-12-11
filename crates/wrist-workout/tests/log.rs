@@ -2052,6 +2052,9 @@ fn a_scan_in_slices_of_any_size_lists_what_one_go_does() {
     assert_eq!(whole.len(), 3);
     assert!(whole[0].damaged > 0 && whole[1].archived);
     assert_eq!(list(&mut log), whole);
+    for s in &whole[..2] {
+        assert_eq!(read::find(log.flash(), s.header.id), Some(*s));
+    }
     for steps in (1..=64).chain([501, 502, 503, 504, 1004, 1005, u16::MAX]) {
         assert_eq!(sliced(&mut log, steps), whole, "{steps} at a time");
     }
