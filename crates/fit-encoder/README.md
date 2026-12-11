@@ -290,10 +290,11 @@ Each is below with the alternative and the reason, so you can tell whether yours
   one.
 - **A leg says whether it can start.** `Leg::check` refuses what `Writer::leg` would refuse
   in any activity: `lap_swimming` without a pool, a pool of no length or too long, a sport or
-  sub-sport of 255, FIT's "none", and a name too long or holding a NUL; `leg` and `session`
-  refuse through it. A recorder that keeps an activity to write later can refuse a sport when
-  it is chosen, from the same rule rather than a copy of it. The rule is the leg's, not a
-  sport's or sub-sport's, since a pool and a name can be refused too.
+  sub-sport of 255, FIT's "none", or of 254, the `all` only goals carry, and a name too long or
+  holding a NUL; `leg` and `session` refuse through it. A recorder that keeps an activity to
+  write later can refuse a sport when it is chosen, from the same rule rather than a copy of
+  it. The rule is the leg's, not a sport's or sub-sport's, since a pool and a name can be
+  refused too.
 - **FIT's limits are refused, not wrapped, and are public.** A lap, session, length or set
   numbered past FIT's 12-bit `message_index`, or a sensor past its `device_index`, is refused
   (`Error::IndexFull`), and so is a lap, session, length or set lasting longer than FIT's

@@ -140,6 +140,12 @@ fn a_recorder_refuses_early_what_could_never_be_written() {
     let pool_swim = Leg::new(Sport::SWIMMING, SubSport::LAP_SWIMMING);
     assert_eq!(pool_swim.check(), Err(Error::OutOfRange));
     assert_eq!(file(pool_swim, 0, 0), Err(Error::OutOfRange));
+    for (sport, sub_sport) in [(254, 0), (0, 254), (255, 0), (0, 255)] {
+        let goal_or_none = Leg::new(Sport::new(sport), SubSport::new(sub_sport));
+        assert_eq!(goal_or_none.check(), Err(Error::OutOfRange), "{sport}/{sub_sport}");
+        assert_eq!(file(goal_or_none, 0, 0), Err(Error::OutOfRange));
+    }
+    assert_eq!(Leg::new(Sport::new(253), SubSport::new(253)).check(), Ok(()));
 }
 
 #[test]

@@ -21,6 +21,8 @@ All notable changes to this crate are documented here. The format is based on
 
 - `Display` writes the profile's name for the values 0.1.2 wrote as numbers, such as
   `virtual_activity` for sub-sport 58.
+- `Leg::check`, and so `Writer::leg` and `Writer::session`, refuse a sport or sub-sport of 254,
+  the profile's `all`, which only goals carry.
 
 ## [0.1.2] – 2026-12-03
 
