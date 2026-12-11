@@ -4,7 +4,7 @@
 1.602 [trace] 352592 c 0181FC00
 4.408 >> usb ble on
 4.606 [trace] 355590 r
-6.608 [trace] 357709 e 04FF03010001
+6.608 [trace] 357709 b 04FF03010001
 6.608 [trace] 357737 c 0183FC1100A000A00001000409554E410000000000
 13.422 == B2 bluetoothctl remove (no bond expected)
 13.622 == host Pair() called (watch answer: no, host answer: yes)

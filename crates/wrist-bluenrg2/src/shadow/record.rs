@@ -17,11 +17,12 @@ pub const NOTIFY_KEPT: usize = 8;
 /// A record's header: its length, its time in ms, its kind, and its bytes before cutting.
 const HEADER: usize = 1 + 4 + 1 + 2;
 
-/// A command to the chip, an event from it, its reset, whether the core drives, a lost read, a
-/// snapshot, as `ble-trace` names them.
+/// A command to the chip, an event from it, its reset and the boot that reset asked for, whether
+/// the core drives, a lost read, a snapshot, as `ble-trace` names them.
 pub const COMMAND: u8 = b'c';
 pub const EVENT: u8 = b'e';
 pub const RESET: u8 = b'r';
+pub const BOOT: u8 = b'b';
 pub const MODE: u8 = b'm';
 pub const LOST: u8 = b'l';
 pub const SNAPSHOT: u8 = b's';
@@ -44,7 +45,7 @@ pub const PEER_RETRY: u8 = b'p';
 /// `ble selftest` or a probe takes the chip (1) or gives it back (0): [`crate::shadow::Shadow::testing`].
 pub const SELFTEST: u8 = b't';
 
-const KINDS: [u8; 17] = [COMMAND, EVENT, RESET, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, INTERVAL_NOW, DISCONNECT, GAP, START_FAILED, RETRY, SELFTEST, PEER_RETRY];
+const KINDS: [u8; 18] = [COMMAND, EVENT, RESET, BOOT, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, INTERVAL_NOW, DISCONNECT, GAP, START_FAILED, RETRY, SELFTEST, PEER_RETRY];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {

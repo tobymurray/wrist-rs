@@ -73,7 +73,7 @@ fn a_capture_that_begins_with_the_chip_up_is_taken_as_up() {
 #[test]
 fn a_capture_that_begins_as_the_chip_comes_up_is_a_start() {
     let from = |name: &str, first: &str| fixture(name).lines().skip_while(|l| !l.ends_with(first)).flat_map(|l| [l, "\n"]).collect::<String>();
-    let ready = from("bluez-suite.log", " e 04FF03010001");
+    let ready = from("bluez-suite.log", " b 04FF03010001");
     let watchdog = ready.replacen("04FF03010001", "04FF03010005", 1);
     for capture in [from("bluez-cable.log", " r"), ready.replacen("04FF03010001", "04ff03010001", 1), ready] {
         let r = replay(&capture);
@@ -263,14 +263,15 @@ fn wall_clock_stamps_replay_as_seconds_do() {
 
 /// An image over the air is a transfer from its `[update] send` line to the line that ends it,
 /// which ends the console's `interval now` ask on the watch as in the core: without the lines,
-/// the core keeps the ask, makes it again after the settle, and never makes the battery's.
+/// the core keeps the ask, makes it again after the settle and again when that goes unanswered,
+/// and never makes the battery's.
 #[test]
 fn an_update_over_the_air_is_a_transfer() {
     let capture = fixture("bluez-update-on-battery.log");
     assert_eq!(replay(&capture).disagreements(), Vec::<String>::new());
     let without = capture.lines().filter(|l| !l.contains(" [update] ")).collect::<Vec<_>>().join("\n");
     let d = replay(&without).disagreements();
-    assert!(d.len() == 2 && d[0].contains("the core asked for 12-12 units") && d[1].contains("the driver asked for 80-160 units"), "{d:?}");
+    assert!(d.len() == 3 && d[..2].iter().all(|d| d.contains("the core asked for 12-12 units")) && d[2].contains("the driver asked for 80-160 units"), "{d:?}");
 }
 
 /// A USB `update` sends its image over the cable, not the phone's link, so it is no transfer.
@@ -281,7 +282,7 @@ fn an_update_over_usb_is_no_transfer() {
     let at = stamped(send).unwrap().stamp;
     let over_usb = capture.replace(send, &format!("{at} >> usb update 345624 FE7A7220\n{send}"));
     let d = replay(&over_usb).disagreements();
-    assert!(d.len() == 2 && d[0].contains("the core asked for 12-12 units") && d[1].contains("the driver asked for 80-160 units"), "{d:?}");
+    assert!(d.len() == 3 && d[..2].iter().all(|d| d.contains("the core asked for 12-12 units")) && d[2].contains("the driver asked for 80-160 units"), "{d:?}");
 }
 
 /// A USB `update` the watch refused before sending leaves no mark on a later image over the air.
@@ -490,7 +491,7 @@ fn a_start_the_capture_missed_is_taken_as_driven() {
     let driven = chip_lost(&fixture("bluez-lost-read.log"));
     let unmarked: String = driven.lines().filter(|l| kind(l) != Some("m")).flat_map(|l| [l, "\n"]).collect();
     assert_eq!(replay(&unmarked).disagreements(), Vec::<String>::new());
-    let ready = driven.lines().position(|l| l.ends_with(" e 04FF03010001")).unwrap();
+    let ready = driven.lines().position(|l| l.ends_with(" b 04FF03010001")).unwrap();
     let first: Vec<&str> = driven.lines().collect();
     let then: Vec<&str> = first[ready..].to_vec();
     let r = replay(&after_a_reset(&(first.join("\n") + "\n"), &[], &then.join("\n"), 5_000));

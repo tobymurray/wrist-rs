@@ -72,7 +72,7 @@ fn goals() -> Goals {
 fn up() -> Shadow<Log> {
     let mut s = Shadow::new(CHIP, goals(), Log::default());
     s.set_goals(Instant(0), goals());
-    s.event(Instant(100), BOOTED);
+    s.boot(Instant(100), BOOTED);
     s.command(Instant(100), 0xFC83, &[0x00, 0xA0, 0x00, 0xA0, 0x00]);
     s
 }
@@ -205,7 +205,7 @@ fn a_chip_that_restarts_ends_the_consoles_ask() {
     s.event(Instant(200), PHONE);
     s.interval_now(Instant(220), 6, 6);
     s.event(Instant(400), WATCHDOG);
-    s.event(Instant(2_500), BOOTED);
+    s.boot(Instant(2_500), BOOTED);
     assert_ne!(s.phone_want(), Some(interval_now_ask(6, 6).unwrap()));
 }
 
@@ -286,7 +286,7 @@ fn a_chip_that_comes_up_again_holds_no_link() {
     s.command(Instant(250), 0xFC83, &[0x00, 0xA0, 0x00, 0xA0, 0x00]);
     s.radio(Instant(300), false);
     s.radio(Instant(400), true);
-    s.event(Instant(500), BOOTED);
+    s.boot(Instant(500), BOOTED);
     s.event(Instant(600), CUT);
     let n = s.observer.snapshots.last().expect("no snapshot");
     assert_eq!((n.advertising, n.links[0].map(|l| l.link.raw())), (false, None));
@@ -299,7 +299,7 @@ fn a_watch_reset_forgets_the_link_and_the_advertising() {
     s.command(Instant(250), 0xFC83, &[0x00, 0xA0, 0x00, 0xA0, 0x00]);
     s.restart(Instant(1_000));
     s.set_goals(Instant(1_000), goals());
-    s.event(Instant(1_100), BOOTED);
+    s.boot(Instant(1_100), BOOTED);
     s.event(Instant(1_200), CUT);
     let n = s.observer.snapshots.last().expect("no snapshot");
     assert_eq!((n.advertising, n.links[0].map(|l| l.link.raw())), (false, None));
@@ -463,7 +463,7 @@ fn a_console_ask_repeated_after_the_centrals_answer_is_no_disagreement() {
 }
 
 /// The operator's repeat while the core still holds its own ask open, for a central that never
-/// answered it, is that ask again.
+/// answered it, is that ask again; the chip's timeout then closes the link to asks.
 #[test]
 fn a_console_ask_repeated_over_the_cores_unanswered_one_is_no_disagreement() {
     let mut s = up();
@@ -475,7 +475,8 @@ fn a_console_ask_repeated_over_the_cores_unanswered_one_is_no_disagreement() {
     s.event(Instant(400), ACCEPTED);
     s.event(Instant(500), &updated(p.interval_max().as_u16(), p.latency(), p.timeout().as_u16()));
     interval_now_6(&mut s, 5_000);
-    interval_now_6(&mut s, 35_500);
+    interval_now_6(&mut s, 34_000);
+    s.event(Instant(35_000), &[0x04, 0xFF, 0x05, 0x01, 0x08, 0x01, 0x08, 0x00]);
     s.advance(Instant(60_000));
     s.finish();
     assert_eq!(s.observer.found, []);
@@ -545,7 +546,7 @@ fn after_a_drivers_lost_read_the_snapshots_are_the_drivers() {
     assert!(s.take_snapshot());
     s.restart(Instant(1_000));
     s.set_goals(Instant(1_000), goals());
-    s.event(Instant(1_100), BOOTED);
+    s.boot(Instant(1_100), BOOTED);
     s.event(Instant(1_200), CUT);
     assert_eq!(s.observer.snapshots.len(), 2);
     assert!(!s.snapshot_wanted());

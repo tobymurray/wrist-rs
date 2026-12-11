@@ -15,7 +15,7 @@
     4.491 [hb] 21  uptime 22 s  buttons 0  dropped 0
     4.491 [pwr] 4410 mV  soc 100.0%  30 C  now 2187 uA  avg 468 uA  rails all good  CHG_STATUS F0 C0 55  gauge active, Status2 3000
     4.491 [pwr] shown 99 %, the gauge's 100 %
-    5.305 [trace] 23695 e 04FF03010001
+    5.305 [trace] 23695 b 04FF03010001
     5.305 [ble] chip initialised, reason 01 (the stack started)
     5.305 [trace] 23695 c 010CFC08AAAAAAAAAAAAAAAA
     5.305 [trace] 23697 e 040E04010CFC00
@@ -889,7 +889,7 @@
    96.583 [trace] 115026 m 01
    97.602 [hb] 114  uptime 115 s  buttons 0  dropped 0
    98.418 [hb] 115  uptime 116 s  buttons 0  dropped 0
-   98.618 [trace] 117152 e 04FF03010001
+   98.618 [trace] 117152 b 04FF03010001
    98.618 [ble] chip initialised, reason 01 (the stack started)
    98.618 [trace] 117153 c 010CFC08AAAAAAAAAAAAAAAA
    98.618 [trace] 117154 e 040E04010CFC00

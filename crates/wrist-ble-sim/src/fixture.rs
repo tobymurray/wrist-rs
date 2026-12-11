@@ -54,7 +54,7 @@ pub fn keep(line: &str) -> Option<String> {
             .get(1..3)
             .is_some_and(|op| is_op(u16::from_le_bytes([op[0], op[1]])))
             .then_some(packet),
-        "e" => event(packet),
+        "e" | "b" => event(packet),
         "s" => snapshot::decode(Instant(0), &packet).is_some().then_some(packet),
         "m" => matches!(packet[..], [0 | 1]).then_some(packet),
         _ => None,
