@@ -317,7 +317,7 @@ fn a_dumps_losses_and_a_bad_gap_record_are_reported() {
     let fixture = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces/watch-dump-cable.log")).unwrap();
     let capture = format!("{fixture}69.300 [trace] 69300 x 0300\n[ble] dump next 18751 at 125.119, 4096 bytes lost\n");
     let r = replay(&capture);
-    assert_eq!((r.dump_lost, r.not_kept, r.unknown_events), (4096, 0, 1));
+    assert_eq!((r.dump_lost, r.not_kept, r.unreadable_records), (4096, 0, 1));
 }
 
 /// A capture caught up from its first dump's lost head reports only the losses after it.

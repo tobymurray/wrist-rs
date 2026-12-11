@@ -273,22 +273,14 @@ fn advertising_started_with_no_link_ended_counts() {
     assert_eq!(e, format!("bounded effort: {} commands in a minute", COMMANDS_PER_MINUTE + 1));
 }
 
-/// Checks at `t`, once every note so far is a minute old, after a phone link comes up and
-/// asks `params` parameter requests; then checks again after `then` other commands.
-fn commands_on_a_new_link(params: u32, then: u32) -> Result<(), String> {
+/// Checks at `t`, once every note so far is a minute old, after `asked` of the operation the core
+/// named its phone link's own; then checks again after `then` other commands.
+fn commands_after_its_own(own: Op, asked: u32, then: u32) -> Result<(), String> {
     let mut b = Bench::new();
     let t = b.at(0) + Millis::mins(1);
     b.check(t)?;
-    b.s.fake.phone_arrives(Phone::new(Os::Mac, 1));
-    while b.s.fake.phone_link().is_none() {
-        let next = b.s.fake.next_at().expect("the phone connects");
-        b.s.fake.advance(next);
-    }
-    let link = b.s.fake.phone_link().unwrap().0;
-    let t = t.max(b.s.fake.now());
-    b.c.disturbed(t);
-    let ask = ConnParams::new(24, 24, 0, 400, 4).unwrap();
-    for (n, op) in [(params, Op::UpdateParams(link, ask)), (then, Op::Advertise(None))] {
+    b.c.own(own);
+    for (n, op) in [(asked, own), (then, Op::Advertise(None))] {
         for _ in 0..n {
             b.s.fake.notes.push((t, Note::Submitted { op, accepted: true }));
         }
@@ -297,25 +289,32 @@ fn commands_on_a_new_link(params: u32, then: u32) -> Result<(), String> {
     Ok(())
 }
 
+fn ask() -> Op {
+    Op::UpdateParams(wrist_ble::ConnHandle::new(0x801), ConnParams::new(24, 24, 0, 400, 4).unwrap())
+}
+
 #[test]
 fn a_phone_links_own_commands_are_not_the_minutes() {
-    commands_on_a_new_link(1, COMMANDS_PER_MINUTE).unwrap();
+    commands_after_its_own(ask(), 1, COMMANDS_PER_MINUTE).unwrap();
+    let advertise = Op::Advertise(Some(AdvParams { interval_min: Duration::from_u16(1592), interval_max: Duration::from_u16(1592), connectable: true }));
+    commands_after_its_own(advertise, 1, COMMANDS_PER_MINUTE).unwrap();
 }
 
 #[test]
 fn commands_past_a_phone_links_own_count() {
-    let e = commands_on_a_new_link(1, COMMANDS_PER_MINUTE + 1).unwrap_err();
+    let e = commands_after_its_own(ask(), 1, COMMANDS_PER_MINUTE + 1).unwrap_err();
     assert_eq!(e, format!("bounded effort: {} commands in a minute", COMMANDS_PER_MINUTE + 1));
 }
 
 #[test]
 fn a_phone_links_own_commands_are_given_once() {
-    let e = commands_on_a_new_link(2, COMMANDS_PER_MINUTE).unwrap_err();
+    let e = commands_after_its_own(ask(), 2, COMMANDS_PER_MINUTE).unwrap_err();
     assert_eq!(e, format!("bounded effort: {} commands in a minute", COMMANDS_PER_MINUTE + 1));
 }
 
+/// A phone link coming and going on air makes nothing its own: only the core names it.
 #[test]
-fn the_advertising_after_a_phone_links_end_is_its_own() {
+fn a_phone_link_on_air_makes_nothing_its_own() {
     let mut b = Bench::new();
     let t = b.at(0) + Millis::mins(1);
     b.check(t).unwrap();
@@ -324,6 +323,7 @@ fn the_advertising_after_a_phone_links_end_is_its_own() {
         let next = b.s.fake.next_at().expect("the phone connects");
         b.s.fake.advance(next);
     }
+    let link = b.s.fake.phone_link().unwrap().0;
     let t = t.max(b.s.fake.now());
     b.c.disturbed(t);
     b.check(t).unwrap();
@@ -334,13 +334,41 @@ fn the_advertising_after_a_phone_links_end_is_its_own() {
     }
     let t = t.max(b.s.fake.now());
     b.c.disturbed(t);
-    for op in [Op::Advertise(Some(AdvParams { interval_min: Duration::from_u16(1592), interval_max: Duration::from_u16(1592), connectable: true }))]
-        .into_iter()
-        .chain([Op::Advertise(None); COMMANDS_PER_MINUTE as usize])
-    {
+    let advertise = Op::Advertise(Some(AdvParams { interval_min: Duration::from_u16(1592), interval_max: Duration::from_u16(1592), connectable: true }));
+    for op in [Op::UpdateParams(link, ConnParams::new(24, 24, 0, 400, 4).unwrap()), advertise].into_iter().chain([Op::Advertise(None); COMMANDS_PER_MINUTE as usize - 1]) {
         b.s.fake.notes.push((t, Note::Submitted { op, accepted: true }));
     }
-    b.check(t).unwrap();
+    assert_eq!(b.check(t).unwrap_err(), format!("bounded effort: {} commands in a minute", COMMANDS_PER_MINUTE + 1));
+}
+
+/// The checks and the watch's tally leave out the same asks, so they count alike: phones that fit
+/// the ask and phones that don't, reconnecting, a link coming or going in events lost, and the
+/// power changing under them.
+#[test]
+fn checks_and_tally_count_the_same_operations() {
+    for (seed, os) in [(1, Os::Mac), (2, Os::Linux), (3, Os::Android), (4, Os::Android17)] {
+        let mut s = Sim::started(seed, on(Power::Cable));
+        for n in 0..12 {
+            if n % 4 == 1 {
+                s.fake.lose_events(2);
+            }
+            let i = s.fake.phone_arrives(Phone { console: false, ..Phone::new(os, 1) });
+            for _ in 0..300 {
+                s.run_for(Millis(10));
+                assert_eq!(s.checks.commands_within(s.now), s.core.tally.commands_within(s.now) as usize, "{os:?} {n}\n{}", s.report());
+            }
+            s.power(if n % 3 == 0 { Power::Battery } else { Power::Cable });
+            s.run_for(Millis(500));
+            if n % 4 == 2 {
+                s.fake.lose_events(1);
+            }
+            s.fake.phone_leaves(i);
+            for _ in 0..100 {
+                s.run_for(Millis(10));
+                assert_eq!(s.checks.commands_within(s.now), s.core.tally.commands_within(s.now) as usize, "{os:?} {n}\n{}", s.report());
+            }
+        }
+    }
 }
 
 #[test]
@@ -351,6 +379,8 @@ fn a_command_a_minute_old_no_longer_counts() {
         b.s.fake.notes.push((t, Note::Submitted { op: Op::Advertise(None), accepted: true }));
     }
     b.check(t).unwrap();
+    assert_eq!(b.c.commands_within(t + Millis(59_999)), COMMANDS_PER_MINUTE as usize);
+    assert_eq!(b.c.commands_within(t + Millis::mins(1)), 0);
     b.s.fake.notes.push((t + Millis::mins(1), Note::Submitted { op: Op::Advertise(None), accepted: true }));
     b.check(t + Millis::mins(1)).unwrap();
 }

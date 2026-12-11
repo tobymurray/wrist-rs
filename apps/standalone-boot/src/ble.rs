@@ -89,7 +89,7 @@ use wrist_ble::policy::status::{next_change, status, PeerLog, PeerState, PhoneSt
 use wrist_display::glass::peers::{phone_link, Row, Sensor};
 use wrist_ble::policy::tally::Tally;
 use wrist_bluenrg2::shadow::verdict::Disagreement;
-use wrist_bluenrg2::shadow::{Mode, Observer, Recovery, Shadow};
+use wrist_bluenrg2::shadow::{Mode, Observer, Recovery, Shadow, Unread, LOST};
 use wrist_bluenrg2::bonds::{self, Listing};
 use wrist_bluenrg2::{client, commands};
 use wrist_bluenrg2::driver::{self, Driver, Got, Reply, Unanswered};
@@ -2712,17 +2712,8 @@ fn shadow(uart: Uart) -> &'static mut Shadow<Said> {
 /// The shadow's disagreements, each a console line and one more on the `ble` line.
 struct Said(Uart);
 
-impl Observer for Said {
-    fn event(&mut self, _: wrist_ble::Instant, e: &RadioEvent) {
-        if let RadioEvent::Unknown { raw_code } = *e {
-            SHADOW.fetch_add(1, Ordering::Relaxed);
-            self.0.write_str("[ble] shadow: an event the core could not read, code 0x");
-            raw_code.to_be_bytes().into_iter().for_each(|b| self.0.write_hex8(b));
-            self.0.write_line("");
-        }
-    }
-
-    fn disagreed(&mut self, d: Disagreement) {
+impl Said {
+    fn said(&mut self, what: impl core::fmt::Display) {
         use core::fmt::Write;
         struct Out(Uart);
         impl Write for Out {
@@ -2732,13 +2723,22 @@ impl Observer for Said {
             }
         }
         SHADOW.fetch_add(1, Ordering::Relaxed);
-        let _ = write!(Out(self.0), "[ble] shadow: {d}");
+        let _ = write!(Out(self.0), "[ble] shadow: {what}");
         self.0.write_line("");
+    }
+}
+
+impl Observer for Said {
+    fn unread(&mut self, _: wrist_ble::Instant, what: Unread) {
+        self.said(what);
+    }
+
+    fn disagreed(&mut self, d: Disagreement) {
+        self.said(d);
     }
 
     fn lost(&mut self, _: wrist_ble::Instant) {
-        SHADOW.fetch_add(1, Ordering::Relaxed);
-        self.0.write_line("[ble] shadow: an answer owed to the core found no room");
+        self.said(LOST);
     }
 
     fn tell(&mut self, _: wrist_ble::Instant, t: wrist_ble::policy::engine::Tell) {
@@ -2757,7 +2757,7 @@ impl Observer for Said {
         self.0.write_str(wrist_ble::policy::tally::invariant_name(broken));
         self.0.write_line(match broken {
             Invariant::Reachable => ", no phone can find the watch",
-            _ => ", too many operations in a minute",
+            _ => ", too many operations in a minute, phone links' own left out",
         });
     }
 }

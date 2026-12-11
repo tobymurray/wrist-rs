@@ -3,7 +3,7 @@
 
 use bluenrg2::BleStatus;
 use wrist_ble::{
-    AddrKind, AdvParams, BdAddr, ChipInfo, ConnHandle, CoreSpecificationVersion, Fault, Instant, LeConnRole, LinkStatus, Op, OpId, Outcome, PeerAddr, RadioEvent,
+    AddrKind, AdvParams, BdAddr, ConnHandle, Fault, Instant, LeConnRole, LinkStatus, Op, OpId, Outcome, PeerAddr, RadioEvent,
     Slots, Snapshot, MAX_LINKS,
 };
 use wrist_ble::policy::chip::Action;
@@ -12,6 +12,7 @@ use wrist_ble::policy::phone::{Phone, Security, ASK_TO_PAIR_AFTER};
 use wrist_bluenrg2::shadow::verdict::{Act, Disagreement};
 use wrist_bluenrg2::shadow::{Excuse, Mode, Observer, Shadow};
 use wrist_bluenrg2::ops::refused;
+use wrist_bluenrg2::INFO;
 
 #[derive(Default)]
 struct Log {
@@ -40,13 +41,6 @@ impl Observer for Log {
         }
     }
 }
-
-const CHIP: ChipInfo = ChipInfo {
-    hci_version: CoreSpecificationVersion::VERSION_5_2,
-    lmp_version: CoreSpecificationVersion::VERSION_5_2,
-    manufacturer: 0,
-    firmware: 0,
-};
 
 const BOOTED: &[u8] = &[0x04, 0xFF, 0x03, 0x01, 0x00, 0x01];
 /// The phone's link, 0x0801, at 45 ms, latency 0, 5 s.
@@ -80,7 +74,7 @@ fn sent(op: &Op) -> (u16, Vec<u8>) {
 
 /// A shadow driving, its start answered by the chip's ready at 100 ms.
 fn driving() -> Shadow<Log> {
-    let mut s = Shadow::new(CHIP, Goals::OFF, Log::default());
+    let mut s = Shadow::new(INFO, Goals::OFF, Log::default());
     assert!(s.set_mode(Mode::Drive));
     s.set_goals(Instant(0), goals());
     assert!(matches!(s.chip_action(), Some(Action::Start(_))));
@@ -259,7 +253,7 @@ fn the_mode_changes_only_with_the_radio_off() {
 /// In the shadow's own mode nothing is handed out: each operation is taken as the driver's.
 #[test]
 fn a_shadow_hands_out_nothing() {
-    let mut s = Shadow::new(CHIP, Goals::OFF, Log::default());
+    let mut s = Shadow::new(INFO, Goals::OFF, Log::default());
     s.set_goals(Instant(0), goals());
     s.boot(Instant(100), BOOTED);
     assert!(!s.issuing());
@@ -341,7 +335,7 @@ fn a_failed_snapshot_changes_nothing() {
 /// In the shadow's own mode the driver's lost reads are not the core's: its record is the shadow's.
 #[test]
 fn a_shadow_takes_no_lost_read_of_the_drivers() {
-    let mut s = Shadow::new(CHIP, Goals::OFF, Log::default());
+    let mut s = Shadow::new(INFO, Goals::OFF, Log::default());
     s.set_goals(Instant(0), goals());
     s.boot(Instant(100), BOOTED);
     s.reported(Instant(1_000), RadioEvent::EventsLost);
@@ -352,7 +346,7 @@ fn a_shadow_takes_no_lost_read_of_the_drivers() {
 #[test]
 fn the_radio_shown_is_the_cores_record() {
     use wrist_bluenrg2::wake::ble::Radio;
-    let mut s = Shadow::new(CHIP, Goals::OFF, Log::default());
+    let mut s = Shadow::new(INFO, Goals::OFF, Log::default());
     assert!(s.set_mode(Mode::Drive));
     assert_eq!(Radio::of(s.state()), Radio::Off);
     s.set_goals(Instant(0), goals());
@@ -558,7 +552,7 @@ fn every_late_boot_counts_once_against_the_cores_budget() {
     use wrist_bluenrg2::shadow::Recovery;
     use wrist_bluenrg2::wake::ble::Radio;
     for stopped_short in [true, false] {
-        let mut s = Shadow::new(CHIP, Goals::OFF, Log::default());
+        let mut s = Shadow::new(INFO, Goals::OFF, Log::default());
         assert!(s.set_mode(Mode::Drive));
         s.set_goals(Instant(0), goals());
         assert!(matches!(s.chip_action(), Some(Action::Start(_))));
@@ -618,7 +612,7 @@ fn a_chip_that_restarts_while_up_is_started_again() {
 #[test]
 fn a_bring_up_whose_boot_was_not_seen_is_up() {
     use wrist_bluenrg2::shadow::Recovery;
-    let mut s = Shadow::new(CHIP, Goals::OFF, Log::default());
+    let mut s = Shadow::new(INFO, Goals::OFF, Log::default());
     assert!(s.set_mode(Mode::Drive));
     s.set_goals(Instant(0), goals());
     assert!(matches!(s.chip_action(), Some(Action::Start(_))));
@@ -632,7 +626,7 @@ fn a_boot_while_the_core_starts_restarts_it_if_asked_and_fails_it_if_not() {
     use wrist_bluenrg2::shadow::Recovery;
     const WATCHDOG: &[u8] = &[0x04, 0xFF, 0x03, 0x01, 0x00, 0x05];
     for asked in [true, false] {
-        let mut s = Shadow::new(CHIP, Goals::OFF, Log::default());
+        let mut s = Shadow::new(INFO, Goals::OFF, Log::default());
         assert!(s.set_mode(Mode::Drive));
         s.set_goals(Instant(0), goals());
         assert!(matches!(s.chip_action(), Some(Action::Start(_))));

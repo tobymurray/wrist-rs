@@ -147,10 +147,6 @@ pub struct Tally {
     pub commands_peak: u32,
     asked: [Option<Instant>; PEAK_KEPT],
     asked_next: usize,
-    /// The phone link whose first parameter request is still to come, uncounted.
-    own_params: Option<ConnHandle>,
-    /// A phone link has ended and the advertising after it is still to come, uncounted.
-    own_advertise: bool,
     /// The phone unreachable for a reason other than being hidden.
     pub unreachable: Spell,
     pub drift: Spell,
@@ -176,8 +172,6 @@ impl Tally {
         commands_peak: 0,
         asked: [None; PEAK_KEPT],
         asked_next: 0,
-        own_params: None,
-        own_advertise: false,
         unreachable: Spell { from: None, worst: Millis(0) },
         drift: Spell { from: None, worst: Millis(0) },
         hidden: false,
@@ -209,18 +203,14 @@ impl Tally {
     }
 
     /// The end of one of the core's steps: what it was told, the state it reached, and the
-    /// operation it asked for.
+    /// operation it asked for, unless the phone link's own ([`crate::policy::engine::Outputs::own`]).
     pub fn step(&mut self, now: Instant, input: &Input, state: &State, asked: Option<Op>) {
         if let Input::Radio(e) = *input {
             self.event(now, e, state);
         }
         let link = state.phone.link();
-        if link != self.phone && matches!(input, Input::Radio(_)) {
-            self.own_params = link;
-            self.own_advertise = self.phone.is_some();
-        }
-        if let Some(op) = asked {
-            self.ask(now, op);
+        if asked.is_some() {
+            self.ask(now);
         }
         if matches!(input, Input::Snapshot(_)) && self.phone.is_some() && link != self.phone {
             self.vanished += 1;
@@ -270,18 +260,7 @@ impl Tally {
 
     /// One operation asked at `now`; the peak is the most within any window ending at an ask.
     #[allow(clippy::cast_possible_truncation)]
-    fn ask(&mut self, now: Instant, op: Op) {
-        match op {
-            Op::UpdateParams(l, _) if self.own_params == Some(l) => {
-                self.own_params = None;
-                return;
-            }
-            Op::Advertise(Some(_)) if self.own_advertise => {
-                self.own_advertise = false;
-                return;
-            }
-            _ => {}
-        }
+    fn ask(&mut self, now: Instant) {
         self.asked[self.asked_next] = Some(now);
         self.asked_next = (self.asked_next + 1) % PEAK_KEPT;
         let within = self.asked.iter().flatten().filter(|&&t| now.since(t) < COMMAND_WINDOW).count();
@@ -326,7 +305,7 @@ impl Tally {
         let at_least = if self.commands_peak as usize >= PEAK_KEPT { "at least " } else { "" };
         write!(
             w,
-            "; operations in a minute at most {at_least}{}; unreachable now {} s, worst {} s; plan drift now {} s, worst {} s",
+            "; operations in a minute, phone links' own left out, at most {at_least}{}; unreachable now {} s, worst {} s; plan drift now {} s, worst {} s",
             self.commands_peak,
             self.unreachable.now(now).0 / 1_000,
             self.unreachable.worst(now).0 / 1_000,

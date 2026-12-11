@@ -2,20 +2,14 @@
 
 use bluenrg2::{vendor, BleStatus};
 use wrist_ble::{
-    AddrKind, AttRef, BdAddr, BluetoothUuid, Cccd, CharRef, ChipInfo, ConnHandle, ConnParams, CoreSpecificationVersion, DiscoverWhat, Duration,
+    AddrKind, AttRef, BdAddr, BluetoothUuid, Cccd, CharRef, ConnHandle, ConnParams, DiscoverWhat, Duration,
     FailureKind, Op, OpKind, Outcome, ParamRange, Payload, PeerAddr, RadioEvent, ServiceRef,
 };
 use wrist_bluenrg2::client::Piece;
 use wrist_bluenrg2::commands::{central, command_for, CONNECT_SCAN};
 use wrist_bluenrg2::events::Translator;
 use wrist_bluenrg2::ops::Ops;
-
-const INFO: ChipInfo = ChipInfo {
-    hci_version: CoreSpecificationVersion::VERSION_5_2,
-    lmp_version: CoreSpecificationVersion::VERSION_5_2,
-    manufacturer: 0x30,
-    firmware: 2353,
-};
+use wrist_bluenrg2::INFO;
 
 fn strap() -> ConnHandle {
     ConnHandle::new(0x0802)

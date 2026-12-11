@@ -11,7 +11,7 @@ use wrist_ble::policy::engine::Tell;
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::policy::{status, State};
 use wrist_bluenrg2::shadow::verdict::{Act, Disagreement};
-use wrist_bluenrg2::shadow::{record, trace, DriverOp, Excuse, Observer, Shadow};
+use wrist_bluenrg2::shadow::{record, trace, DriverOp, Excuse, Observer, Shadow, Unread, LOST};
 use wrist_bluenrg2::INFO;
 
 use crate::capture::{self, command, stamped, Command, Profile};
@@ -45,7 +45,10 @@ pub struct Report {
     pub timeline: Vec<Entry>,
     /// How many times each kind of operation was done by the driver and asked for by the core.
     pub tally: BTreeMap<String, (u32, u32)>,
-    pub unknown_events: u32,
+    /// The chip's events the core could not read, as the watch says each.
+    pub unread: Vec<(u64, Unread)>,
+    /// The watch's own records the replay could not read.
+    pub unreadable_records: u32,
     /// Events the trace kept too little of to decode.
     pub cut_by_the_trace: u32,
     /// Times the watch reset, each the start of a new epoch.
@@ -59,7 +62,7 @@ pub struct Report {
     /// The driver's asks owed nothing, and why.
     pub excused: Vec<(u64, Excuse)>,
     /// Answers the core was owed that the shadow had no room for.
-    pub lost: u32,
+    pub lost: Vec<u64>,
     /// Snapshots of the driver's the core never asked for, and asks of the core's no snapshot
     /// answered: the capture's mode not the one the replay took ([`Shadow::driven`]).
     pub unasked_snapshots: u32,
@@ -92,7 +95,7 @@ impl Report {
             let mark = if d == c { "" } else { "  <- differs" };
             let _ = writeln!(s, "{k:<20} {d:>6} {c:>5}{mark}");
         }
-        let _ = writeln!(s, "unknown events: {}, cut by the trace: {}, watch resets: {}", self.unknown_events, self.cut_by_the_trace, self.resets);
+        let _ = writeln!(s, "unread events: {}, unreadable records: {}, cut by the trace: {}, watch resets: {}", self.unread.len(), self.unreadable_records, self.cut_by_the_trace, self.resets);
         if let Some((at, ops)) = &self.seeded {
             let _ = writeln!(s, "the chip already up at {at}; not compared, the core's catching up: {ops:?}");
         }
@@ -110,8 +113,10 @@ impl Report {
         let mut found = self.found.clone();
         found.sort_by_key(|d| !d.core);
         let mut out: Vec<String> = found.iter().map(ToString::to_string).collect();
-        if self.unknown_events > 0 {
-            out.push(format!("{} events the core could not read", self.unknown_events));
+        out.extend(self.unread.iter().map(|(at, what)| format!("{at}: {what}")));
+        out.extend(self.lost.iter().map(|at| format!("{at}: {LOST}")));
+        if self.unreadable_records > 0 {
+            out.push(format!("{} of the watch's records the replay could not read", self.unreadable_records));
         }
         if self.unasked_snapshots > 0 {
             out.push(format!("{} snapshots of the driver's the core never asked for", self.unasked_snapshots));
@@ -124,9 +129,6 @@ impl Report {
         }
         if self.unanswered_snapshots > 0 {
             out.push(format!("{} snapshots the core asked for and the capture never gave", self.unanswered_snapshots));
-        }
-        if self.lost > 0 {
-            out.push(format!("{} answers the core was owed and never given", self.lost));
         }
         out
     }
@@ -153,10 +155,11 @@ impl Record {
 
 impl Observer for Record {
     fn event(&mut self, at: Instant, e: &RadioEvent) {
-        if let RadioEvent::Unknown { .. } = e {
-            self.report.unknown_events += 1;
-        }
         self.push(at, Who::Event, format!("{e:?}"));
+    }
+
+    fn unread(&mut self, at: Instant, what: Unread) {
+        self.report.unread.push((at.0, what));
     }
 
     fn driver(&mut self, at: Instant, op: DriverOp, name: &'static str, params: &[u8]) {
@@ -208,8 +211,8 @@ impl Observer for Record {
         self.report.found.push(d);
     }
 
-    fn lost(&mut self, _at: Instant) {
-        self.report.lost += 1;
+    fn lost(&mut self, at: Instant) {
+        self.report.lost.push(at.0);
     }
 
     fn excused(&mut self, at: Instant, act: Act, why: Excuse) {
@@ -377,9 +380,16 @@ impl Replay {
     }
 
     fn trace(&mut self, text: &str) {
-        let Some(t) = capture::trace(text) else { return };
+        let Some(t) = capture::trace(text) else {
+            self.shadow.observer.report.unreadable_records += 1;
+            return;
+        };
         let (ms, dir, cut) = (t.ms, t.kind, t.cut);
         let bytes = t.packet.unwrap_or_default();
+        if matches!(dir, "r" | "l" | "d" | "f" | "y") && !bytes.is_empty() {
+            self.shadow.observer.report.unreadable_records += 1;
+            return;
+        }
         self.last_ms = Some(ms);
         let at = Instant(self.base.unwrap_or_default() + ms);
         self.shadow.advance(at);
@@ -388,11 +398,10 @@ impl Replay {
                 self.shadow.resetting();
                 self.push(Who::Driver, "reset the chip".into());
             }
-            "c" => {
-                if let Some(&[lo, hi]) = bytes.get(1..3) {
-                    self.shadow.command(at, u16::from_le_bytes([lo, hi]), bytes.get(4..).unwrap_or_default());
-                }
-            }
+            "c" => match bytes.get(1..3) {
+                Some(&[lo, hi]) => self.shadow.command(at, u16::from_le_bytes([lo, hi]), bytes.get(4..).unwrap_or_default()),
+                _ => self.shadow.observer.report.unreadable_records += 1,
+            },
             "e" => {
                 if cut && matches!(bluenrg2::parse(&bytes), bluenrg2::Event::Malformed(_)) {
                     self.shadow.observer.report.cut_by_the_trace += 1;
@@ -403,38 +412,52 @@ impl Replay {
             "b" => self.shadow.boot(at, &bytes),
             // Whether the core drives from this start, the driver's lost read, and its snapshot
             // (none when it failed), as a driven core was told them.
-            "m" => self.shadow.driven(bytes == [1]),
+            "m" => match bytes.as_slice() {
+                &[on @ (0 | 1)] => self.shadow.driven(on == 1),
+                _ => self.shadow.observer.report.unreadable_records += 1,
+            },
             "l" => self.shadow.lost_read(at),
             // The flight recorder's inputs beside the chip's: the core's goals and timing, the
             // radio, the operator's answer, ask and hang-up, and `ble selftest` holding the chip.
             "G" => match record::decode_goals(&bytes) {
                 Some(g) => self.shadow.set_goals(at, g),
-                None => self.shadow.observer.report.unknown_events += 1,
+                None => self.shadow.observer.report.unreadable_records += 1,
             },
-            "g" => {
-                if let &[power, transfer] = bytes.as_slice() {
+            "g" => match bytes.as_slice() {
+                &[power @ (0 | 1), transfer @ (0 | 1)] => {
                     self.transfer = transfer == 1;
                     self.shadow.timing(at, if power == 1 { Power::Battery } else { Power::Cable }, self.transfer);
                 }
-            }
-            "o" => self.shadow.radio(at, bytes == [1]),
-            "a" => self.shadow.answer(at, bytes == [1]),
-            "i" => {
-                if let &[a, b, c, d] = bytes.as_slice() {
-                    self.shadow.interval_now(at, u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]));
+                _ => self.shadow.observer.report.unreadable_records += 1,
+            },
+            "o" => match bytes.as_slice() {
+                &[on @ (0 | 1)] => self.shadow.radio(at, on == 1),
+                _ => self.shadow.observer.report.unreadable_records += 1,
+            },
+            "a" => match bytes.as_slice() {
+                &[yes @ (0 | 1)] => self.shadow.answer(at, yes == 1),
+                _ => self.shadow.observer.report.unreadable_records += 1,
+            },
+            "t" => match bytes.as_slice() {
+                &[on @ (0 | 1)] => self.shadow.testing(at, on == 1),
+                _ => self.shadow.observer.report.unreadable_records += 1,
+            },
+            "i" => match bytes.as_slice() {
+                &[min_lo, min_hi, max_lo, max_hi] => {
+                    self.shadow.interval_now(at, u16::from_le_bytes([min_lo, min_hi]), u16::from_le_bytes([max_lo, max_hi]));
                 }
-            }
+                _ => self.shadow.observer.report.unreadable_records += 1,
+            },
             "d" => self.shadow.operator_disconnect(at),
             "f" => self.shadow.start_failed(at),
             "y" => self.shadow.retry_radio(at),
             "p" => match bytes.as_slice() {
                 &[slot] => self.shadow.retry(at, usize::from(slot)),
-                _ => self.shadow.observer.report.unknown_events += 1,
+                _ => self.shadow.observer.report.unreadable_records += 1,
             },
-            "t" => self.shadow.testing(at, bytes == [1]),
             "x" => match <[u8; 4]>::try_from(bytes.as_slice()) {
                 Ok(count) => self.shadow.observer.report.not_kept += u32::from_le_bytes(count),
-                Err(_) => self.shadow.observer.report.unknown_events += 1,
+                Err(_) => self.shadow.observer.report.unreadable_records += 1,
             },
             "s" => {
                 let snapshot = if bytes.is_empty() {
@@ -442,7 +465,7 @@ impl Replay {
                 } else if let Some(s) = trace::decode(at, &bytes) {
                     Ok(s)
                 } else {
-                    self.shadow.observer.report.unknown_events += 1;
+                    self.shadow.observer.report.unreadable_records += 1;
                     return;
                 };
                 if self.shadow.take_snapshot() {
@@ -451,7 +474,7 @@ impl Replay {
                     self.shadow.observer.report.unasked_snapshots += 1;
                 }
             }
-            _ => {}
+            _ => self.shadow.observer.report.unreadable_records += 1,
         }
     }
 }

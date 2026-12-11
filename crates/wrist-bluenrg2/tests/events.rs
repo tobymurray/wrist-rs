@@ -1,19 +1,14 @@
 //! The BlueNRG-2's packets as the core's events.
 
 use wrist_ble::{
-    AddrKind, BdAddr, Cccd, CharDecl, ChipInfo, ConnHandle, CoreSpecificationVersion, Failure, FailureKind, Interval, LeConnRole, LinkParams,
+    AddrKind, BdAddr, Cccd, CharDecl, ConnHandle, Failure, FailureKind, Interval, LeConnRole, LinkParams,
     Micros, PairingEvent, PairingStep, Payload, PeerAddr, RadioEvent, ResetCause, ServiceDecl, Reason, Timeout,
 };
 use wrist_bluenrg2::events::Translator;
 use wrist_bluenrg2::gatt::Handles;
 use wrist_bluenrg2::wake::ble::server::{device_information, services, RX, TX};
+use wrist_bluenrg2::INFO;
 
-const INFO: ChipInfo = ChipInfo {
-    hci_version: CoreSpecificationVersion::VERSION_5_2,
-    lmp_version: CoreSpecificationVersion::VERSION_5_2,
-    manufacturer: 0x30,
-    firmware: 2353,
-};
 fn link() -> ConnHandle {
     ConnHandle::new(0x0801)
 }

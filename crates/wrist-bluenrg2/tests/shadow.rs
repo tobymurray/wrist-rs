@@ -1,12 +1,13 @@
 //! The shadow, fed packets and commands as a driver would.
 
-use wrist_ble::{AddrKind, BdAddr, ChipInfo, ConnHandle, CoreSpecificationVersion, Instant, LeConnRole, LinkStatus, Op, OpKind, PeerAddr, Snapshot, MAX_LINKS};
+use wrist_ble::{AddrKind, BdAddr, ConnHandle, Instant, LeConnRole, LinkStatus, Op, OpKind, PeerAddr, Snapshot, MAX_LINKS};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::policy::phone::{Phone, Security};
 use wrist_ble::policy::State;
 use wrist_bluenrg2::shadow::verdict::Disagreement;
 use wrist_bluenrg2::shadow::{trace, DriverOp, Observer, Shadow};
 use wrist_bluenrg2::shadow::menu::interval_now_ask;
+use wrist_bluenrg2::INFO;
 
 #[derive(Default)]
 struct Log {
@@ -40,13 +41,6 @@ impl Observer for Log {
 }
 
 /// Any chip: nothing here reads its identity.
-const CHIP: ChipInfo = ChipInfo {
-    hci_version: CoreSpecificationVersion::VERSION_5_2,
-    lmp_version: CoreSpecificationVersion::VERSION_5_2,
-    manufacturer: 0,
-    firmware: 0,
-};
-
 const BOOTED: &[u8] = &[0x04, 0xFF, 0x03, 0x01, 0x00, 0x01];
 const WATCHDOG: &[u8] = &[0x04, 0xFF, 0x03, 0x01, 0x00, 0x05];
 const PHONE: &[u8] = &[0x04, 0x3E, 0x13, 0x01, 0x00, 0x01, 0x08, 0x01, 0x00, 0, 0, 0, 0, 0, 0, 0x24, 0x00, 0x00, 0x00, 0xF4, 0x01, 0x00];
@@ -70,7 +64,7 @@ fn goals() -> Goals {
 
 /// Up and advertising at 100 ms, the driver's advertising beside the core's.
 fn up() -> Shadow<Log> {
-    let mut s = Shadow::new(CHIP, goals(), Log::default());
+    let mut s = Shadow::new(INFO, goals(), Log::default());
     s.set_goals(Instant(0), goals());
     s.boot(Instant(100), BOOTED);
     s.command(Instant(100), 0xFC83, &[0x00, 0xA0, 0x00, 0xA0, 0x00]);
@@ -83,7 +77,7 @@ fn asks(log: &Log) -> Vec<u64> {
 
 #[test]
 fn each_command_that_is_an_operation_is_read_as_one() {
-    let mut s = Shadow::new(CHIP, Goals::OFF, Log::default());
+    let mut s = Shadow::new(INFO, Goals::OFF, Log::default());
     for code in [0xFC81, 0xFC83, 0xFC88, 0xFC8D, 0xFC93, 0xFC95, 0xFC97, 0xFC9D, 0xFCA5, 0xFD81, 0xFC9E, 0xFC17] {
         s.command(Instant(0), code, &[0x01, 0x08, 0x01, 0x00, 0x18, 0x00, 0x04, 0x00, 0x58, 0x02]);
     }
@@ -118,7 +112,7 @@ fn a_peripherals_parameters_set_are_not_the_consoles_ask() {
 
 #[test]
 fn the_core_is_owed_a_tick_once_it_waits_for_one() {
-    let mut s = Shadow::new(CHIP, goals(), Log::default());
+    let mut s = Shadow::new(INFO, goals(), Log::default());
     assert_eq!(s.next(), None);
     s.set_goals(Instant(10), goals());
     assert!(s.next().is_some_and(|n| n.0 > 10), "{:?}", s.next());
@@ -126,7 +120,7 @@ fn the_core_is_owed_a_tick_once_it_waits_for_one() {
 
 #[test]
 fn an_action_left_alone_is_due_to_be_judged_once_it_can_no_longer_agree() {
-    let mut s = Shadow::new(CHIP, Goals::OFF, Log::default());
+    let mut s = Shadow::new(INFO, Goals::OFF, Log::default());
     s.command(Instant(300), 0xFC95, &[0x01, 0x08]);
     assert_eq!(s.next(), Some(Instant(601)));
     s.advance(Instant(600));

@@ -154,6 +154,51 @@ fn a_phones_data_length_changes_when_the_captures_show() {
     }
 }
 
+/// The phone links in the traces named `prefix*`: each connection's parameters, and each data
+/// length change's payload from the phone, in octets and on air.
+fn captured_phone_links(prefix: &str) -> (Vec<LinkParams>, Vec<(u16, u16)>) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces");
+    let (mut links, mut sends) = (Vec::new(), Vec::new());
+    for path in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+        if !path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(prefix)) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for t in text.lines().filter_map(|l| trace(stamped(l)?.text)).filter(|t| t.kind == "e") {
+            match bluenrg2::parse(t.packet.as_deref().unwrap_or_default()) {
+                Event::LeConnectionComplete { role: LeConnRole::Peripheral, timing: Some(timing), .. } => links.push(LinkParams {
+                    interval: Duration::from_u16(timing.conn_interval.as_u16()),
+                    latency: timing.peripheral_latency,
+                    timeout: Duration::from_u16(timing.supervision_timeout.as_u16()),
+                }),
+                Event::LeDataLengthChange { max_rx_octets, max_rx_time, .. } => sends.push((max_rx_octets, max_rx_time)),
+                _ => {}
+            }
+        }
+    }
+    (links, sends)
+}
+
+/// Each phone connects as its captures show most often, and sends what every one shows.
+#[test]
+fn a_phone_connects_and_sends_as_its_captures_show() {
+    for (os, prefix) in [(Os::Linux, "bluez-"), (Os::Android, "android14-"), (Os::Android17, "android17-"), (Os::Mac, "mac-")] {
+        let (links, mut sends) = captured_phone_links(prefix);
+        let most = *links.iter().max_by_key(|l| links.iter().filter(|k| k == l).count()).unwrap();
+        sends.dedup();
+        for seed in 0..4 {
+            let mut f = ready(seed);
+            f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+            f.phone_arrives(Phone::new(os, 1));
+            let events = run(&mut f, 5_000);
+            let params = events.iter().find_map(|(_, e)| if let RadioEvent::LinkUp { params, .. } = e { *params } else { None });
+            assert_eq!(params, Some(most), "{os:?}");
+            let sent: Vec<(u16, u16)> = events.iter().filter_map(|(_, e)| if let RadioEvent::DataLength { rx, rx_time, .. } = e { Some((*rx, u16::try_from(rx_time.0).unwrap())) } else { None }).collect();
+            assert_eq!(sent, sends, "{os:?}");
+        }
+    }
+}
+
 #[test]
 fn advertising_is_refused_while_initiating() {
     let mut f = ready(1);
@@ -721,6 +766,19 @@ fn a_reset_takes_every_link_and_operation_with_it() {
     assert_eq!(run(&mut f, 60_000).iter().map(|(_, e)| *e).collect::<Vec<_>>(), [RadioEvent::ChipReset(ResetCause::Watchdog)]);
     assert!(f.submit(Op::Advertise(Some(ADV_100))).is_err());
     assert_eq!(f.phone_link(), None);
+}
+
+/// A chip that has booted again gives its first link the first handle again (HARDWARE.md).
+#[test]
+fn a_rebooted_chip_counts_its_links_afresh() {
+    let mut f = ready(12);
+    f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+    f.phone_arrives(Phone::new(Os::Linux, 1));
+    let (_, first) = link_up(&run(&mut f, 3_000));
+    f.reboot(ResetCause::PowerOn);
+    run(&mut f, 10_000);
+    f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+    assert_eq!(link_up(&run(&mut f, 13_000)).1, first);
 }
 
 /// A chip that restarts by itself drops its links at once, unreported, and says why only once it

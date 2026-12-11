@@ -85,6 +85,9 @@ pub struct Outputs {
     pub tell: [Option<Tell>; 2],
     /// Step again with [`Input::Tick`] by then, if nothing else comes first.
     pub next: Option<Instant>,
+    /// [`Self::op`] is the phone link's own, outside I2's count: its first ask for the want, or
+    /// the advertising after it ends.
+    pub own: bool,
 }
 
 impl Outputs {
@@ -190,8 +193,6 @@ pub struct Core<'a> {
     /// Advertising may be on air that the core has no record of: an advertising operation's
     /// outcome was lost, or a snapshot found it.
     advertising_unknown: bool,
-    /// [`Self::advertising_unknown`] as it stood when [`Self::asked`] was asked.
-    asked_unknown: bool,
     /// When goals or power last changed, or the chip came up.
     pub settled_since: Instant,
     /// Which of [`invariants::WATCHED`] have their alarm told and still broken.
@@ -206,6 +207,30 @@ pub struct Core<'a> {
     /// starts wait until then.
     phone_update_until: Option<Instant>,
     scan: ScanRun,
+    own: Own,
+}
+
+/// The asks a phone link's coming and going make its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Own {
+    /// The phone link the radio reported up, until the want is first judged on it.
+    params: Option<ConnHandle>,
+    /// That judgement asked, in this step.
+    asked: bool,
+    /// The radio reported the phone link down, until the advertising after it or a plan without.
+    advertise: bool,
+}
+
+impl Own {
+    /// Whether `op`, asked this step, is the link's own.
+    fn claim(&mut self, op: Option<Op>) -> bool {
+        let asked = core::mem::take(&mut self.asked);
+        match op {
+            Some(Op::UpdateParams(..)) => asked,
+            Some(Op::Advertise(Some(_))) => core::mem::take(&mut self.advertise),
+            _ => false,
+        }
+    }
 }
 
 /// How far the scan the goals want has run.
@@ -323,7 +348,6 @@ impl core::fmt::Debug for Core<'_> {
             .field("snapshot_retry", &self.snapshot_retry)
             .field("snapshot_failures", &self.snapshot_failures)
             .field("advertising_unknown", &self.advertising_unknown)
-            .field("asked_unknown", &self.asked_unknown)
             .field("settled_since", &self.settled_since)
             .field("alarms", &self.alarms)
             .field("asked_for", &self.asked_for)
@@ -331,6 +355,7 @@ impl core::fmt::Debug for Core<'_> {
             .field("connects", &self.connects)
             .field("phone_update_until", &self.phone_update_until)
             .field("scan", &self.scan)
+            .field("own", &self.own)
             .finish_non_exhaustive()
     }
 }
@@ -371,7 +396,6 @@ impl<'a> Core<'a> {
             snapshot_retry: None,
             snapshot_failures: 0,
             advertising_unknown: false,
-            asked_unknown: false,
             settled_since: Instant(0),
             alarms: [false; invariants::WATCHED.len()],
             asked_link_went: false,
@@ -381,6 +405,7 @@ impl<'a> Core<'a> {
             connects: [Pace::FULL; MAX_PERIPHERALS],
             phone_update_until: None,
             scan: ScanRun::default(),
+            own: Own { params: None, asked: false, advertise: false },
         }
     }
 
@@ -462,7 +487,10 @@ impl<'a> Core<'a> {
         self.spend(now, &mut out);
         self.reconcile(now, &mut out);
         out.next = self.deadline(now);
-        self.tally.step(now, &input, &self.state, out.op);
+        out.own = self.own.claim(out.op);
+        let starting = matches!(self.state.chip.state, Chip::Starting { .. }) && self.goals.phone.discoverable;
+        self.own.advertise &= starting || self.target.activities.advertising.is_some();
+        self.tally.step(now, &input, &self.state, out.op.filter(|_| !out.own));
         // Judged after the reconciler, against the plan for this step's state, and with this
         // step's operation counted.
         self.watch(now, &mut out);
@@ -577,8 +605,16 @@ impl<'a> Core<'a> {
         }
     }
 
+    /// The chip reset by itself, ending the phone's link as a hang-up would.
+    fn chip_reset(&mut self, now: Instant, cause: ResetCause, out: &mut Outputs) {
+        self.own.advertise |= self.state.phone.link().is_some();
+        self.chip(now, chip::Event::Reset(cause), out);
+        self.forget_radio(now);
+    }
+
     /// Every link, operation and refusal goes with the chip.
     fn forget_radio(&mut self, now: Instant) {
+        self.own.params = None;
         if let Some(link) = self.state.phone.link() {
             self.state.phone = self.state.phone.step(now, phone::Event::LinkDown(link)).0;
         }
@@ -641,10 +677,7 @@ impl<'a> Core<'a> {
             // Up without a start, so without its links or its configuration: a reset. While a
             // start is in flight its own answer says how it went.
             RadioEvent::Ready(_) => self.event(now, RadioEvent::ChipReset(ResetCause::PowerOn), out),
-            RadioEvent::ChipReset(cause) => {
-                self.chip(now, chip::Event::Reset(cause), out);
-                self.forget_radio(now);
-            }
+            RadioEvent::ChipReset(cause) => self.chip_reset(now, cause, out),
             RadioEvent::Done(id, r) => self.done(now, id, r, out),
             RadioEvent::LinkUp { link, role: LeConnRole::Peripheral, peer, params } => {
                 if self.state.phone.link().is_none() {
@@ -653,6 +686,7 @@ impl<'a> Core<'a> {
                     self.phone(now, phone::Event::LinkUp(link, peer), out);
                     self.forget_phone_params();
                     self.phone_params = params;
+                    self.own = Own { params: Some(link), ..Own::default() };
                 }
                 self.state.radio.peripheral = self.state.radio.peripheral.saturating_add(1);
                 self.state.radio.advertising = None;
@@ -681,6 +715,7 @@ impl<'a> Core<'a> {
                     self.state.radio.peripheral = self.state.radio.peripheral.saturating_sub(1);
                     self.state.silent_since = now;
                     self.forget_phone_params();
+                    self.own = Own { advertise: true, ..Own::default() };
                 }
                 self.central_down(link);
                 for i in 0..MAX_PERIPHERALS {
@@ -904,7 +939,7 @@ impl<'a> Core<'a> {
                 }
                 self.snapshot |= op == Op::Scan(None);
                 // The chip refuses a stop with nothing advertising (HARDWARE.md): there was none.
-                if (self.advertising_unknown || (self.asked_unknown && self.state.radio.advertising.is_none())) && op == Op::Advertise(None) && f.kind == FailureKind::ModeExclusion {
+                if (self.advertising_unknown || self.state.radio.advertising.is_none()) && op == Op::Advertise(None) && f.kind == FailureKind::ModeExclusion {
                     self.advertising_unknown = false;
                     self.set_advertising(now, None);
                     return;
@@ -1238,7 +1273,6 @@ impl<'a> Core<'a> {
             self.counters.submitted += 1;
             self.asked = Some(op);
             self.asked_link_went = false;
-            self.asked_unknown = self.advertising_unknown;
             out.op = Some(op);
         }
     }
@@ -1554,6 +1588,7 @@ impl<'a> Core<'a> {
             return None;
         }
         let want = self.phone_want()?;
+        let first = self.own.params.take() == Some(link);
         let asks = match self.phone_ask.filter(|a| a.want == want) {
             Some(a) if self.phone_fits(&want) || !(a.stands == Ask::Refused || self.reask_at().is_some_and(|t| now >= t)) || a.asks >= ASKS_PER_WANT => return None,
             Some(a) => a.asks,
@@ -1567,6 +1602,7 @@ impl<'a> Core<'a> {
         if asks > 0 {
             self.counters.reasks += 1;
         }
+        self.own.asked = first;
         self.phone_ask = Some(PhoneAsk { want, at: now, asks: asks + 1, stands: Ask::Asked });
         Some(Op::UpdateParams(link, want))
     }

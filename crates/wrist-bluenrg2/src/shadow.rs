@@ -114,10 +114,44 @@ pub enum Recovery {
     GaveUp { failed: bool },
 }
 
+/// What [`Observer::lost`] tells, in words.
+pub const LOST: &str = "an answer owed to the core found no room";
+
+/// A packet from the chip whose event the core could not read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// An event it has no meaning for, by its code.
+    Unknown(u16),
+    Malformed,
+}
+
+impl Unread {
+    /// Whether the core, told `e` for `packet`, could not read it.
+    #[must_use]
+    pub fn of(packet: &[u8], e: &RadioEvent) -> Option<Self> {
+        match *e {
+            RadioEvent::Unknown { raw_code } => Some(Self::Unknown(raw_code)),
+            RadioEvent::EventsLost if matches!(bluenrg2::parse(packet), bluenrg2::Event::Malformed(_)) => Some(Self::Malformed),
+            _ => None,
+        }
+    }
+}
+
+impl core::fmt::Display for Unread {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Unknown(code) => write!(f, "an event the core could not read, code 0x{code:04X}"),
+            Self::Malformed => f.write_str("an event the core could not read, its packet malformed"),
+        }
+    }
+}
+
 /// Told what the shadow does, for a caller that keeps a record of it.
 pub trait Observer {
     /// A packet from the chip, as the core is told it.
     fn event(&mut self, _at: Instant, _e: &RadioEvent) {}
+    /// A packet from the chip the core could not read, outside `ble selftest`.
+    fn unread(&mut self, _at: Instant, _what: Unread) {}
     /// A command of the driver's that is one of the core's operations: what it is called, and
     /// its parameters.
     fn driver(&mut self, _at: Instant, _op: DriverOp, _name: &'static str, _params: &[u8]) {}
@@ -132,7 +166,7 @@ pub trait Observer {
     fn disagreed(&mut self, _d: Disagreement) {}
     /// A driver's ask owed nothing: the core leaves it out by one of its rules, or the chip refused it.
     fn excused(&mut self, _at: Instant, _act: Act, _why: Excuse) {}
-    /// An answer the core was owed that found no room, so was never given.
+    /// An answer the core was owed that found no room, so was never given ([`LOST`]).
     fn lost(&mut self, _at: Instant) {}
 }
 
@@ -636,6 +670,9 @@ impl<O: Observer> Shadow<O> {
         }
         if self.testing && matches!(e, RadioEvent::Unknown { .. } | RadioEvent::EventsLost) {
             return;
+        }
+        if let Some(what) = Unread::of(packet, &e) {
+            self.observer.unread(self.now, what);
         }
         match e {
             RadioEvent::LinkUp { link, role: LeConnRole::Peripheral, .. } => {

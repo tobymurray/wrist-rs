@@ -22,10 +22,10 @@ use crate::rng::Rng;
 /// The console's TX in the watch's table, which a phone subscribes to.
 pub const CONSOLE: ServerAttr = wrist_bluenrg2::wake::ble::server::TX;
 
-/// The link-layer payloads the chip reports on each link with a central that takes 251 octets.
-const DATA_LENGTH: (u16, u16) = (251, 251);
-/// Their time on air on the 1M PHY (Core Vol 6 Part B §4.5.10).
-const DATA_TIME: (Micros, Micros) = (Micros(2120), Micros(2120));
+/// The payload the chip sends on every link, as the driver suggests it at start.
+const SENDS: (u16, Micros) = (wrist_bluenrg2::start::DATA_LENGTH.0, Micros(wrist_bluenrg2::start::DATA_LENGTH.1 as u32));
+/// What a sensor sends.
+const SENSOR_SENDS: (u16, Micros) = (251, Micros(2120));
 
 /// Connection events before a link that never formed is dropped (Core Vol 6 Part B §4.5.2).
 const ESTABLISH_EVENTS: u64 = 6;
@@ -241,6 +241,10 @@ impl Ord for Item {
 
 fn ms(n: u32) -> Millis {
     Millis(n)
+}
+
+fn data_length(link: ConnHandle, (rx, rx_time): (u16, Micros)) -> RadioEvent {
+    RadioEvent::DataLength { link, tx: SENDS.0, rx, tx_time: SENDS.1, rx_time }
 }
 
 fn interval_ms(p: LinkParams) -> u32 {
@@ -1072,19 +1076,13 @@ impl Fake {
         if Scheduler.admit(self.acts.get(), &Change::PeripheralUp).is_err() {
             return;
         }
-        let units = match p.phone.os {
-            Os::Android => 36,
-            Os::Android17 => 15,
-            Os::Mac => 12,
-            Os::Linux => 24,
-        };
-        let params = LinkParams { interval: Duration::from_u16(units), latency: 0, timeout: Duration::from_u16(500) };
+        let params = p.phone.connects();
         let Some(h) = self.new_link(LeConnRole::Peripheral, Peer::Phone(i), params, None) else { return };
         self.phones[i].link = Some(h);
         self.settle(Change::PeripheralUp);
         self.emit(RadioEvent::LinkUp { link: h, role: LeConnRole::Peripheral, peer: p.phone.addr, params: Some(params) });
-        if let Some((lo, hi)) = p.phone.data_length() {
-            self.later(lo, hi, Do::Emit(RadioEvent::DataLength { link: h, tx: DATA_LENGTH.0, rx: DATA_LENGTH.1, tx_time: DATA_TIME.0, rx_time: DATA_TIME.1 }));
+        if let Some(((lo, hi), rx)) = p.phone.data_length() {
+            self.later(lo, hi, Do::Emit(data_length(h, rx)));
         }
         match p.phone.keys {
             Keys::Bonded | Keys::ChipLost => {
@@ -1198,7 +1196,7 @@ impl Fake {
             return;
         }
         let dl = ms(self.rng.range(90, 110).max(iv * 2));
-        self.after(dl, Do::Emit(RadioEvent::DataLength { link: h, tx: DATA_LENGTH.0, rx: DATA_LENGTH.1, tx_time: DATA_TIME.0, rx_time: DATA_TIME.1 }));
+        self.after(dl, Do::Emit(data_length(h, SENSOR_SENDS)));
         if let Some((after, _)) = s.asks {
             self.after(after, Do::SensorAsks(h));
         }
@@ -1339,6 +1337,7 @@ impl Fake {
     }
 
     fn wipe(&mut self) {
+        self.next_handle = 0x0801;
         self.acts = Modelled::IDLE;
         self.links = [None; MAX_LINKS];
         self.ops.clear();
