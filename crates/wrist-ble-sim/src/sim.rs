@@ -175,6 +175,9 @@ impl Sim {
             None => {}
         }
         if let Some(op) = out.op {
+            if out.own {
+                self.checks.own(op);
+            }
             let r = self.fake.submit(op);
             if r.is_err() {
                 self.checks.disturbed(self.now);

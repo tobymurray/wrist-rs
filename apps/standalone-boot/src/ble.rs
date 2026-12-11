@@ -2757,7 +2757,7 @@ impl Observer for Said {
         self.0.write_str(wrist_ble::policy::tally::invariant_name(broken));
         self.0.write_line(match broken {
             Invariant::Reachable => ", no phone can find the watch",
-            _ => ", too many operations in a minute",
+            _ => ", too many operations in a minute, phone links' own left out",
         });
     }
 }

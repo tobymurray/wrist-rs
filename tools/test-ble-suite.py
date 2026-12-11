@@ -258,7 +258,7 @@ class Judgements(unittest.TestCase):
 
     def test_counts_moved_names_only_the_parts_a_soak_leaves_alone(self):
         line = ('[ble] counts: failures none; phone hang-ups 13 x{h}; pairings and bonded reconnects ok {h}, pairings failed none; hung up within 10 s '
-                'of encrypting {e}; chip restarts {r}; alarms none; operations in a minute at most {o}; unreachable now 0 s, worst 0 s; '
+                'of encrypting {e}; chip restarts {r}; alarms none; operations in a minute, phone links\' own left out, at most {o}; unreachable now 0 s, worst 0 s; '
                 'plan drift now 0 s, worst 0 s')
         before = line.format(h=3, e='none', r='none', o=4)
         self.assertEqual(suite.counts_moved(before, line.format(h=9, e='none', r='none', o=7), 30), [])
@@ -738,7 +738,7 @@ class Judgements(unittest.TestCase):
 class Alarms(unittest.TestCase):
     def test_an_alarm_is_its_scenario_s_up_to_the_next_one(self):
         lines = [(1.0, '[ble] alarm: reachable, no phone can find the watch'), (5.0, '[ble] connected'),
-                 (7.0, '[ble] alarm: bounded-effort, too many operations in a minute'), (9.0, '>> usb ble alarm: no')]
+                 (7.0, "[ble] alarm: bounded-effort, too many operations in a minute, phone links' own left out"), (9.0, '>> usb ble alarm: no')]
         self.assertEqual(suite.alarms(lines, 2.0, 7.0), [])
         self.assertEqual(suite.alarms(lines, 2.0, None), [lines[2][1]])
         self.assertEqual(len(suite.alarms(lines, 0.0, None)), 2)
@@ -748,7 +748,7 @@ class Alarms(unittest.TestCase):
             s.check(True, 'sessions answered')
 
         async def reconnect(s, usb, phone, build, a):
-            usb.lines.append((time.time(), '[ble] alarm: bounded-effort, too many operations in a minute'))
+            usb.lines.append((time.time(), "[ble] alarm: bounded-effort, too many operations in a minute, phone links' own left out"))
             s.check(True, 'reconnects answered')
         result = {'scenarios': []}
         usb = Console({})

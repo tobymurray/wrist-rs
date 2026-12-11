@@ -3,6 +3,7 @@
 mod common;
 
 use common::*;
+use wrist_ble::policy::chip::{Action, StartId};
 use wrist_ble::policy::engine::{Core, Input};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::policy::phone;
@@ -10,8 +11,8 @@ use wrist_ble::policy::plan::{Conflict, Verdict};
 use wrist_ble::policy::tally::{Counts, Restart, Tally, COMMAND_WINDOW, EARLY_END, PEAK_KEPT};
 use wrist_ble::policy::State;
 use wrist_ble::{
-    AddrKind, BdAddr, ConnParams, Duration, Failure, FailureKind, LeConnRole, LinkParams, Op, OpId, Outcome, PairingEvent, PairingStep, PeerAddr,
-    RadioEvent, ResetCause, Reason,
+    AddrKind, BdAddr, Duration, Failure, FailureKind, LeConnRole, LinkParams, Op, OpId, Outcome, PairingEvent, PairingStep, PeerAddr,
+    LinkStatus, RadioEvent, ResetCause, Reason, Snapshot, MAX_LINKS,
 };
 use wrist_bluenrg2::shadow::menu::MENU;
 use wrist_bluenrg2::{Scheduler, CAPABILITIES};
@@ -47,7 +48,7 @@ fn nothing_counted_says_so() {
         line(&Tally::NEW, 0),
         "[ble] counts: failures none; phone hang-ups none; pairings and bonded reconnects ok 0, pairings failed none; encryption failed none; \
          hung up within 10 s of encrypting none; \
-         chip restarts none; alarms none; operations in a minute at most 0; unreachable now 0 s, worst 0 s; plan drift now 0 s, worst 0 s"
+         chip restarts none; alarms none; operations in a minute, phone links' own left out, at most 0; unreachable now 0 s, worst 0 s; plan drift now 0 s, worst 0 s"
     );
 }
 
@@ -524,26 +525,168 @@ fn an_asked_operations_link_that_went_is_remembered_however_many_follow() {
     assert_eq!(core.tally.failures.total(), 0);
 }
 
-fn params() -> ConnParams {
-    ConnParams::new(24, 24, 0, 400, 4).unwrap()
+/// A core on `power`, every operation it asks taken at once and advertising done, with each
+/// operation and whether it was the phone link's own.
+struct Driven {
+    core: Core<'static>,
+    id: u16,
+    asked: Vec<(Op, bool)>,
+    /// The phone's link as a snapshot finds it.
+    found: Option<LinkStatus>,
+    /// A start the chip has yet to answer, held when `hold`.
+    start: Option<StartId>,
+    hold: bool,
+    /// Every parameter ask answered busy.
+    busy: bool,
 }
 
-/// A phone link's first parameter request and the advertising after its end are its own; any
-/// other ask, or a second of either, is the minute's.
+impl Driven {
+    fn new(power: Power) -> Self {
+        let mut d = Self { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), id: 0, asked: Vec::new(), found: None, start: None, hold: false, busy: false };
+        d.at(0, Input::Goals(wrist_ble_sim::sim::on(power)));
+        d
+    }
+
+    fn at(&mut self, ms: u64, input: Input) {
+        let out = self.core.step(t(ms), input);
+        if let Some(Action::Start(id)) = out.chip {
+            if self.hold {
+                self.start = Some(id);
+            } else {
+                self.at(ms, Input::Started(id, Ok(INFO)));
+            }
+        }
+        if out.snapshot {
+            let mut links = [None; MAX_LINKS];
+            links[0] = self.found;
+            self.at(ms, Input::Snapshot(Ok(Snapshot { at: t(ms), links, advertising: false, scanning: false, initiating: false, anchor: None })));
+        }
+        if let Some(op) = out.op {
+            self.asked.push((op, out.own));
+            self.id += 1;
+            let id = OpId(self.id);
+            if self.busy && op.kind() == wrist_ble::OpKind::UpdateParams {
+                return self.at(ms, Input::Submitted(Err(Failure { kind: FailureKind::Busy, native: 0x0C })));
+            }
+            self.at(ms, Input::Submitted(Ok(id)));
+            if op.kind() == wrist_ble::OpKind::Advertise {
+                self.at(ms, Input::Radio(RadioEvent::Done(id, Ok(Outcome::Done))));
+            }
+        }
+    }
+
+    /// The phone's link up and encrypted at `ms` with `params`, then ticked a few seconds.
+    fn linked(&mut self, ms: u64, params: LinkParams) {
+        self.at(ms, Input::Radio(RadioEvent::LinkUp { link: phone(), role: LeConnRole::Peripheral, peer: peer(), params: Some(params) }));
+        self.at(ms + 200, Input::Radio(RadioEvent::Encryption { link: phone(), on: Ok(true) }));
+        for s in 1..=5 {
+            self.at(ms + s * 1_000, Input::Tick);
+        }
+    }
+
+    fn since(&self, n: usize) -> Vec<(Op, bool)> {
+        self.asked[n..].to_vec()
+    }
+}
+
+/// A Mac's link as it comes up (`fixtures/traces/mac-*`).
+const MAC: LinkParams = LinkParams { interval: Duration::from_u16(24), latency: 0, timeout: Duration::from_u16(72) };
+/// `BlueZ`'s link as it comes up (`fixtures/traces/bluez-*`).
+const LINUX: LinkParams = LinkParams { interval: Duration::from_u16(24), latency: 0, timeout: Duration::from_u16(500) };
+
+/// The first ask of a link that does not fit, and the advertising after its end, are its own and
+/// not the minute's; any other is.
 #[test]
 fn a_phone_links_own_asks_are_not_the_minutes() {
-    let up = Input::Radio(RadioEvent::LinkUp { link: phone(), role: LeConnRole::Peripheral, peer: peer(), params: None });
-    let mut tally = Tally::NEW;
-    tally.step(t(0), &up, &with_phone(true), Some(Op::UpdateParams(phone(), params())));
-    tally.step(t(1), &down(0x13), &quiet(), Some(Op::Advertise(Some(ADV_995))));
-    assert_eq!(tally.commands_within(t(10)), 0);
-    tally.step(t(2), &Input::Tick, &quiet(), Some(Op::Advertise(Some(ADV_995))));
-    assert_eq!(tally.commands_within(t(10)), 1);
-    let mut tally = Tally::NEW;
-    tally.step(t(0), &up, &with_phone(true), Some(Op::UpdateParams(phone(), params())));
-    tally.step(t(1), &Input::Tick, &with_phone(true), Some(Op::UpdateParams(phone(), params())));
-    tally.step(t(2), &Input::Tick, &with_phone(true), Some(Op::CancelConnect));
-    assert_eq!(tally.commands_within(t(10)), 2);
+    let mut d = Driven::new(Power::Cable);
+    d.linked(100_000, MAC);
+    let n = d.asked.len();
+    d.at(110_000, down(0x13));
+    d.at(111_000, Input::Goals(wrist_ble_sim::sim::on(Power::Battery)));
+    let asked: Vec<_> = d.since(n).into_iter().map(|(op, own)| (op.kind(), own)).collect();
+    assert_eq!(asked, [(wrist_ble::OpKind::Advertise, true), (wrist_ble::OpKind::Advertise, false), (wrist_ble::OpKind::Advertise, false)]);
+    assert!(matches!(d.asked[n - 1], (Op::UpdateParams(..), true)), "{:?}", d.asked);
+    assert_eq!(d.core.tally.commands_within(t(111_000)), 2);
+}
+
+/// A link that fits leaves no credit for an ask a later want makes of it.
+#[test]
+fn a_fitting_link_leaves_no_credit_for_a_later_ask() {
+    let mut d = Driven::new(Power::Cable);
+    d.linked(100_000, LINUX);
+    let n = d.asked.len();
+    d.at(110_000, Input::Goals(wrist_ble_sim::sim::on(Power::Battery)));
+    assert!(matches!(d.since(n)[..], [(Op::UpdateParams(..), false)]), "{:?}", d.since(n));
+    assert_eq!(d.core.tally.commands_within(t(110_000)), 1);
+}
+
+/// A chip reset ends the phone's link as a hang-up does, and the link a resync then finds on the
+/// same handle asks as any other.
+#[test]
+fn a_chip_reset_ends_a_phone_links_own_asks() {
+    let mut d = Driven::new(Power::Cable);
+    d.at(100_000, Input::Radio(RadioEvent::LinkUp { link: phone(), role: LeConnRole::Peripheral, peer: peer(), params: Some(MAC) }));
+    let n = d.asked.len();
+    d.at(100_500, Input::Radio(RadioEvent::ChipReset(ResetCause::Watchdog)));
+    assert!(matches!(d.since(n)[..], [(Op::Advertise(Some(_)), true)]), "{:?}", d.since(n));
+    d.found = Some(LinkStatus { link: phone(), role: LeConnRole::Peripheral, peer: peer(), encrypted: Some(true) });
+    let n = d.asked.len();
+    d.at(110_000, Input::Radio(RadioEvent::EventsLost));
+    for s in 1..=5 {
+        d.at(110_000 + s * 1_000, Input::Tick);
+    }
+    assert!(matches!(d.since(n)[..], [(Op::UpdateParams(..), false)]), "{:?}", d.since(n));
+}
+
+/// A restart the core chose is no end the phone's link made: the advertising after it is the minute's.
+#[test]
+fn the_advertising_after_the_cores_own_restart_is_the_minutes() {
+    let mut d = Driven::new(Power::Cable);
+    d.linked(100_000, MAC);
+    d.busy = true;
+    let resets = d.core.counters.resets;
+    let (mut ms, mut n) = (106_000, 0);
+    while d.core.counters.resets == resets {
+        ms += 1_000;
+        assert!(ms < 1_000_000, "no restart");
+        let power = if ms / 5_000 % 2 == 0 { Power::Battery } else { Power::Cable };
+        n = d.asked.len();
+        d.at(ms, if ms % 5_000 == 0 { Input::Goals(wrist_ble_sim::sim::on(power)) } else { Input::Tick });
+    }
+    d.busy = false;
+    d.at(ms + 1_000, Input::Tick);
+    let advertised = d.since(n).into_iter().find(|(op, _)| matches!(op, Op::Advertise(Some(_))));
+    assert!(matches!(advertised, Some((_, false))), "{:?}", d.since(n));
+}
+
+/// Hidden while the chip restarts, a link's end leaves no credit for advertising once visible.
+#[test]
+fn hiding_while_the_chip_restarts_leaves_no_credit() {
+    let hidden = Goals { phone: PhoneGoal { discoverable: false, pairing_open: false, ..wrist_ble_sim::sim::on(Power::Cable).phone }, ..wrist_ble_sim::sim::on(Power::Cable) };
+    let mut d = Driven::new(Power::Cable);
+    d.linked(100_000, MAC);
+    d.hold = true;
+    d.at(110_000, Input::Radio(RadioEvent::ChipReset(ResetCause::Watchdog)));
+    d.at(111_000, Input::Goals(hidden));
+    d.at(112_000, Input::Goals(wrist_ble_sim::sim::on(Power::Cable)));
+    let n = d.asked.len();
+    let id = d.start.take().unwrap();
+    d.at(113_000, Input::Started(id, Ok(INFO)));
+    assert!(matches!(d.since(n)[..], [(Op::Advertise(Some(_)), false)]), "{:?}", d.since(n));
+}
+
+/// A link that ends with nothing to advertise after it leaves no credit for advertising later.
+#[test]
+fn a_link_ended_while_hidden_leaves_no_credit_for_later_advertising() {
+    let hidden = Goals { phone: PhoneGoal { discoverable: false, pairing_open: false, ..wrist_ble_sim::sim::on(Power::Cable).phone }, ..wrist_ble_sim::sim::on(Power::Cable) };
+    let mut d = Driven::new(Power::Cable);
+    d.linked(100_000, LINUX);
+    d.at(105_000, Input::Goals(hidden));
+    d.at(110_000, down(0x13));
+    let n = d.asked.len();
+    d.at(115_000, Input::Goals(wrist_ble_sim::sim::on(Power::Cable)));
+    assert!(matches!(d.since(n)[..], [(Op::Advertise(Some(_)), false)]), "{:?}", d.since(n));
+    assert_eq!(d.core.tally.commands_within(t(115_000)), 1);
 }
 
 /// Asks beside a phone that links once a second and asks nothing of its own are the minute's.
