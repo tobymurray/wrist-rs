@@ -575,7 +575,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
     match cmd.strip_suffix(b" ").unwrap_or(cmd) {
         b"help" | b"?" => {
             uart.write_line(
-                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM|on|off|test|wake-test <s>] power [gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|stress [...]] press <up|down|back|select> [long] modules [force view|link1] haptic [tap|alarm|stop] flash survey|ecc-test|log-test workout [start|stop|lap|list|mark <id>] staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
+                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM|on|off|test|wake-test <s>] power [gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select> [long] modules [force view|link1] haptic [tap|restart|alarm|stop] flash survey|ecc-test|log-test workout [start|stop|lap|list|dump|mark <id>] staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
             );
             uart.pace().await;
             uart.write_line("[usb]   boot: the loader's state word; update: stream a new application (tools/wrist-update.py)");
@@ -590,6 +590,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             uart.write_line("[usb]   power: the input, the last stretch on battery, sleep counters, the retained crash record");
             uart.write_line("[usb]   page: the face as last drawn; frame, executor-latency and per-task CPU figures; vcom and the light");
             uart.write_line("[usb]   page dump: the frame last drawn, as run-length rows (tools/wrist-frame.py)");
+            uart.write_line("[usb]   page restarting [s]: the screen and buzz a 10 s hold gives before its reset, or its countdown's screen at s seconds left, without the reset, until the next press");
             uart.write_line("[usb]   page stress: glyphs|churn|edge|full|pages in place of the page, held at a step or run every MS; off");
             uart.write_line("[usb]   press: a debounced press, as if from the button; never a hold");
             uart.write_line("[usb]   modules: what the display, link1 and GNSS slots' EEPROMs say");
@@ -598,11 +599,11 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             uart.write_line("[usb]   flash ecc-test: reads ST's 1-bit and 2-bit ECC test words; the NMI must catch the second");
             uart.write_line("[usb]   flash log-test: erases each workout log page, programs and reads back a quad-word, and erases it again, emptying the log; not while a workout is recorded");
             uart.write_line("[usb]   workout: a cardio workout's heart rate from the strap, once a second, into the log in flash; bare, the one being recorded or the room for one");
-            uart.write_line("[usb]   workout list: the stored activities; mark <id>: archived, so the log may drop it");
+            uart.write_line("[usb]   workout list: the stored activities; mark <id>: archived, so the log may drop it; dump: the log's quad-words, which tools/wrist-fit.py saves an activity from");
             uart.pace().await;
             #[cfg(feature = "ble")]
             uart.write_line("[usb]   ble [on|off|version|yes|no|bonds|status|selftest|forget [address]|disconnect|profile auto|cable|battery|interval now <min> <max>]: the radio; off until `ble on`, which persists; `ble yes` confirms a pairing");
-            uart.write_line("[usb]   haptic [tap|alarm|stop]: the vibration motor; bare, what the driver reads back");
+            uart.write_line("[usb]   haptic [tap|restart|alarm|stop]: the vibration motor; bare, what the driver reads back");
             #[cfg(feature = "ble")]
             uart.write_line("[usb]   ble scan [s [interval window]]: lists advertisers for s seconds (10 by default), listening for window ms in every interval ms");
             #[cfg(feature = "ble")]
@@ -675,6 +676,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
         b"ping" => uart.write_line("[usb] pong"),
         rest if rest == b"press" || rest.starts_with(b"press ") => press(&rest[5..], uart),
         rest if rest.trim_ascii_end() == b"page" => crate::glass::write_page(uart).await,
+        rest if rest.starts_with(b"page restarting") => crate::restart_preview(&rest[15..], uart).await,
         rest if rest.starts_with(b"page ") => crate::glass::command(&rest[4..], uart),
         b"uptime" => {
             uart.write_str("[usb] uptime ");

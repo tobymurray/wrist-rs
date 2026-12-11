@@ -13,6 +13,7 @@ std = []
 
 [dependencies]
 fit-encoder = "0.1.2"
+wrist-flash = { path = "../wrist-flash" }
 
 [dev-dependencies]
 fit-encoder = { version = "0.1.2", features = ["std"] }

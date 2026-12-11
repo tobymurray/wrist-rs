@@ -1,15 +1,61 @@
-//! What a recording decides apart from the flash and the clocks it reads: when a second is
-//! sampled, whether a reading is fresh, whether the wall clock stepped, and whether a start has
-//! room.
+//! What a recording decides apart from the flash and the clocks it reads: what kind of workout it
+//! is, when a second is sampled, whether a reading is fresh, whether the wall clock stepped, and
+//! whether a start has room.
 
 use fit_encoder::{Sport, SubSport};
 
-use crate::format::{Channels, NO_READING};
+use crate::format::{Channels, Header, NO_READING};
+use crate::Start;
 
-/// FIT's sport for a workout of heart rate alone: training.
-pub const CARDIO_SPORT: u8 = Sport::TRAINING.get();
-/// FIT's sub-sport for it: cardio training.
-pub const CARDIO_SUB_SPORT: u8 = SubSport::CARDIO_TRAINING.get();
+/// A kind of workout: what FIT calls it, what each second records, and the word a file name
+/// gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kind {
+    pub sport: u8,
+    pub sub_sport: u8,
+    pub channels: Channels,
+    pub word: &'static str,
+}
+
+/// Heart rate alone, as FIT's training and cardio training.
+pub const CARDIO: Kind = Kind {
+    sport: Sport::TRAINING.get(),
+    sub_sport: SubSport::CARDIO_TRAINING.get(),
+    channels: Channels::HEART_RATE,
+    word: "cardio",
+};
+
+/// Every kind the watch records.
+pub const KINDS: &[Kind] = &[CARDIO];
+
+impl Kind {
+    /// A start of this kind at `utc`, in the zone `zone_quarters` east.
+    #[must_use]
+    pub const fn start(&self, utc: u32, zone_quarters: Option<i8>) -> Start {
+        Start {
+            utc,
+            sport: self.sport,
+            sub_sport: self.sub_sport,
+            channels: self.channels,
+            zone_quarters,
+        }
+    }
+
+    /// Seconds of this kind that `headroom` entries ([`crate::Log::headroom`]) hold once a start
+    /// and its stop are placed.
+    #[must_use]
+    pub fn room(&self, headroom: u32) -> u32 {
+        seconds_of_room(headroom, self.channels)
+    }
+
+    /// The kind in `kinds` an activity's `header` records.
+    #[must_use]
+    pub fn of<'a>(header: &Header, kinds: &'a [Kind]) -> Option<&'a Kind> {
+        kinds.iter().find(|k| {
+            (k.sport, k.sub_sport, k.channels) == (header.sport, header.sub_sport, header.channels)
+        })
+    }
+}
 
 /// The shortest recording worth starting.
 pub const MIN_START_SECONDS: u32 = 600;
@@ -17,10 +63,7 @@ pub const MIN_START_SECONDS: u32 = 600;
 /// What a start and its stop take of [`crate::Log::headroom`].
 const START_AND_STOP: u32 = 4;
 
-/// Seconds of `channels` that `headroom` entries ([`crate::Log::headroom`]) hold once a start
-/// and its stop are placed.
-#[must_use]
-pub fn seconds_of_room(headroom: u32, channels: Channels) -> u32 {
+fn seconds_of_room(headroom: u32, channels: Channels) -> u32 {
     let per_quad = channels.frames_per_quad().map_or(0, u32::from);
     headroom.saturating_sub(START_AND_STOP).saturating_mul(per_quad)
 }
@@ -134,10 +177,44 @@ mod tests {
     use crate::format::ENTRIES_PER_PAGE;
 
     #[test]
-    fn cardio_is_a_sport_and_sub_sport_fit_takes() {
-        let leg = fit_encoder::Leg::new(Sport::new(CARDIO_SPORT), SubSport::new(CARDIO_SUB_SPORT));
-        assert!(leg.check().is_ok());
-        assert_eq!((CARDIO_SPORT, CARDIO_SUB_SPORT), (10, 26));
+    fn each_kind_is_a_sport_and_sub_sport_fit_takes() {
+        for k in KINDS {
+            let leg = fit_encoder::Leg::new(Sport::new(k.sport), SubSport::new(k.sub_sport));
+            assert!(leg.check().is_ok(), "{}", k.word);
+        }
+        assert_eq!((CARDIO.sport, CARDIO.sub_sport), (10, 26));
+    }
+
+    #[test]
+    fn a_kind_starts_and_is_found_again_from_its_header() {
+        let start = CARDIO.start(7, Some(-20));
+        assert_eq!(
+            start,
+            Start {
+                utc: 7,
+                sport: 10,
+                sub_sport: 26,
+                channels: Channels::HEART_RATE,
+                zone_quarters: Some(-20)
+            }
+        );
+        let header = Header {
+            id: 1,
+            start_utc: 7,
+            sport: 10,
+            sub_sport: 26,
+            channels: Channels::HEART_RATE,
+            zone_quarters: None,
+        };
+        assert_eq!(Kind::of(&header, KINDS), Some(&CARDIO));
+        for other in [
+            Header { sport: 1, ..header },
+            Header { sub_sport: 0, ..header },
+            Header { channels: Channels::from_bits(3), ..header },
+        ] {
+            assert_eq!(Kind::of(&other, KINDS), None, "{other:?}");
+        }
+        assert_eq!(CARDIO.room(5), seconds_of_room(5, Channels::HEART_RATE));
     }
 
     #[test]

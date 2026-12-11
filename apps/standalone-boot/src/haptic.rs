@@ -357,6 +357,11 @@ pub fn start(pattern: Pattern) {
     queue(Request::Play(pattern));
 }
 
+/// Nothing asked for and nothing playing.
+pub fn idle() -> bool {
+    !REQUEST.signaled() && RUNNING.lock(Cell::get).is_none()
+}
+
 /// Stops the motor at once from any task, by PF2 rather than the bus, and drops a
 /// pattern not yet begun.
 pub fn stop() {

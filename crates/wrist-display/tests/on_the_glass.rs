@@ -3,8 +3,8 @@
 use inscribed_disc::audit::off_glass;
 use inscribed_disc::{Abgr2222, Clip, Surface};
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, compose_picker, compose_sensor, render, About, Battery, Bluetooth, Clock, Date, Faces, KeyNotice, Label, Picker,
-    ChosenPage, PickerRow, PickerScan, Prompt, Short, Status,
+    compose, compose_about, compose_battery, compose_bluetooth, compose_picker, compose_restart, compose_sensor, compose_workout, render, About, Battery, Bluetooth, Clock, Date, Faces, KeyNotice, Label, Picker,
+    ChosenPage, PickerRow, PickerScan, Prompt, Recording, Restart, Short, Status, Workout,
     ATKINSON, EN_GB,
     POPPINS,
 };
@@ -18,6 +18,7 @@ use wrist_display::glass::peers::{Row, Sensor};
 use wrist_display::glass::symbols::{Mark, Shape};
 use wrist_display::glass::text::{Glass, Placed};
 use wrist_display::glass::{ring, HEIGHT, MARGIN, RING_INSET, RING_STROKE, WIDTH};
+use wrist_logic::workout::Refusal;
 
 const W: usize = WIDTH as usize;
 const H: usize = HEIGHT as usize;
@@ -39,6 +40,7 @@ fn cases() -> Vec<(&'static str, Status)> {
                 missed: false,
                 see_bluetooth: false,
                 row: Row::default(),
+                recording: true,
             },
         ),
         (
@@ -52,6 +54,7 @@ fn cases() -> Vec<(&'static str, Status)> {
                 missed: false,
                 see_bluetooth: false,
                 row: Row::default(),
+                recording: false,
             },
         ),
         ("none", Status::default()),
@@ -69,6 +72,7 @@ fn cases() -> Vec<(&'static str, Status)> {
         ("ringing", Status { alarm: Some(Clock { h: 7, m: 0, s: 0 }), ringing: true, ..typical() }),
         ("missed", Status { alarm: Some(Clock { h: 7, m: 0, s: 0 }), missed: true, ..typical() }),
         ("see-bluetooth", Status { alarm: Some(Clock { h: 23, m: 59, s: 0 }), missed: true, see_bluetooth: true, ..typical() }),
+        ("recording", Status { recording: true, ..typical() }),
     ]
 }
 
@@ -108,6 +112,9 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
     for (name, a) in abouts {
         all.push((format!("about-{name}"), compose_about(&a, &EN_GB, faces)));
     }
+    for (name, r) in [("restart-in-3", Restart::In(3)), ("restart-in-max", Restart::In(u8::MAX)), ("restart-now", Restart::Now)] {
+        all.push((name.to_owned(), compose_restart(r, &EN_GB, faces)));
+    }
     for (name, state) in peer_states() {
         for (phone_name, phone) in [("connected", PhoneStatus::Connected), ("discoverable", PhoneStatus::Discoverable { interval_ms: Some(995) })] {
             let core = core(phone, Some(state));
@@ -115,6 +122,14 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
         }
         let core = core(PhoneStatus::Connected, Some(state));
         all.push((format!("sensor-{name}"), compose_sensor(&Sensor::of(&core), &EN_GB, faces)));
+        for (what, recording) in workouts() {
+            all.push((format!("workout-{what}-{name}"), compose_workout(&Workout::of(&Sensor::of(&core), recording), &EN_GB, faces)));
+        }
+    }
+    for (strap, sensor) in [("none", Sensor::NONE), ("radio-off", Sensor::of(&core(PhoneStatus::Off, Some(PeerState::Connecting))))] {
+        for (what, recording) in workouts() {
+            all.push((format!("workout-{what}-{strap}"), compose_workout(&Workout::of(&sensor, recording), &EN_GB, faces)));
+        }
     }
     let wanted = core(PhoneStatus::Off, Some(PeerState::Connecting));
     all.push(("sensor-radio-off".into(), compose_sensor(&Sensor::of(&wanted), &EN_GB, faces)));
@@ -156,6 +171,20 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
             }
         }
     }
+    all
+}
+
+/// The workout page's extremes: every refusal, the widest room and recording, and the stop's
+/// question.
+fn workouts() -> Vec<(String, Recording)> {
+    let mut all = vec![("ready-unmounted".to_owned(), Recording::Ready { room_s: None, refused: None })];
+    for refused in [None, Some(Refusal::Full), Some(Refusal::Clock), Some(Refusal::Log)] {
+        all.push((format!("ready-{refused:?}"), Recording::Ready { room_s: Some(99 * 3600 + 59 * 60), refused }));
+    }
+    for (elapsed_s, laps) in [(0, 0), (1, 1), (99 * 3600 + 59 * 60 + 59, 9_999)] {
+        all.push((format!("running-{elapsed_s}-{laps}"), Recording::Running { elapsed_s, laps, confirm: false }));
+    }
+    all.push(("confirm".to_owned(), Recording::Running { elapsed_s: 1, laps: 1, confirm: true }));
     all
 }
 
@@ -364,6 +393,13 @@ fn the_pages_read_right() {
         let (glass, _) = compose_about(&About { version: "0.1.0", build: "5784ec72019b", crc: None }, &EN_GB, faces);
         assert_eq!(texts(&glass), ["ABOUT", "wrist-rs", "0.1.0", "5784EC72019B"]);
         assert_eq!(glass.lines().nth(3).unwrap().font.face.px, faces.id.face.px);
+        for s in [3, 2, 1] {
+            let (glass, _) = compose_restart(Restart::In(s), &EN_GB, faces);
+            assert_eq!(texts(&glass), ["Restarting in", &s.to_string(), "let go to cancel"]);
+            assert_eq!(glass.lines().nth(1).unwrap().font.face.px, faces.charge.face.px);
+        }
+        let (glass, _) = compose_restart(Restart::Now, &EN_GB, faces);
+        assert_eq!(texts(&glass), ["Restarting", "keep holding Select", "for USB mode"]);
         let (glass, _) = compose_about(&About { version: "0.1.0", build: "5784ec72019b-dirty", crc: None }, &EN_GB, faces);
         assert_eq!(texts(&glass), ["ABOUT", "wrist-rs", "0.1.0", "5784EC72019B", "DIRTY"]);
         let (glass, _) = compose_about(&About { version: "0.1.0", build: "gate-test", crc: None }, &EN_GB, faces);

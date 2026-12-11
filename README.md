@@ -25,9 +25,9 @@ stock version is not supported until they name it.
 ## What it does
 
 - Shows the time, the day and date, and the battery's charge.
-- Lights the face when you press a button; Up and Down step to the battery, Bluetooth, sensor and about pages.
-  Left alone, a page goes back to the face after 10 s; the sensor page and the strap list after
-  10 minutes, and the Bluetooth page not while a pairing waits on it.
+- Lights the face when you press a button; Up and Down step to the battery, Bluetooth, sensor, workout and about pages.
+  Left alone, a page goes back to the face within seconds; the sensor and workout pages and the strap list
+  within minutes, the Bluetooth page not while a pairing waits on it, and the workout page not while it records.
 - One daily alarm, set from the console or with `tools/wrist-time.py --alarm HH:MM`. It
   buzzes, lights the face and shows `ALARM` until any button or a minute stops it, follows
   daylight saving, says `MISSED` if the watch was down at its time, and survives restarts and
@@ -50,6 +50,9 @@ stock version is not supported until they name it.
   only when the phone's link is news: blue linked, white while it connects or pairs, amber struck
   through when the radio stops after a fault. The Bluetooth page shows the same rune beside its
   state, and grey at rest, when the face shows none.
+- Records a workout's heart rate from the strap into flash, started with Select on the
+  workout page, lapped with Select, and stopped by holding Select and pressing it again; the face marks a recording with a dot,
+  and [`tools/wrist-fit.py`](tools/wrist-fit.py) saves a workout as a FIT file.
 - Never writes UNA's bootloader or shared library, so the stock firmware is always one recovery
   away. The installer records its outcome in a page the library leaves blank.
 

@@ -59,8 +59,8 @@ impl Button {
     }
 }
 
-/// A debounced press: released before the hold that resets, and long when held past a short
-/// press.
+/// A debounced press: short on release, long once held past a short press
+/// ([`crate::buttons`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Press {
     pub button: Button,
@@ -79,6 +79,8 @@ pub enum Page {
     Bluetooth,
     /// The sensor the radio reads, such as a heart-rate strap: its reading or what it is doing.
     Sensor,
+    /// A workout: starting one, or the one being recorded.
+    Workout,
     /// The version and the build ID.
     About,
     /// Choosing the sensor: from the sensor page's Select, not on the way of Up and Down.
@@ -86,7 +88,7 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 5] = [Self::Face, Self::Battery, Self::Bluetooth, Self::Sensor, Self::About];
+    pub const ALL: [Self; 6] = [Self::Face, Self::Battery, Self::Bluetooth, Self::Sensor, Self::Workout, Self::About];
     /// An image without Bluetooth's.
     pub const WITHOUT_BLUETOOTH: [Self; 3] = [Self::Face, Self::Battery, Self::About];
 
@@ -97,6 +99,7 @@ impl Page {
             Self::Battery => "battery",
             Self::Bluetooth => "bluetooth",
             Self::Sensor => "sensor",
+            Self::Workout => "workout",
             Self::About => "about",
             Self::Picker => "picker",
         }
@@ -254,22 +257,22 @@ pub const fn held(pairing: Option<Pairing>, ringing: bool) -> Option<Page> {
 
 /// How long a page glanced at stays without a press: the battery, Bluetooth and about pages.
 pub const GLANCE_MS: u64 = 10_000;
-/// How long a page worked at stays without a press: the sensor page and the picker, while the
-/// wearer puts a strap on, wets it or wakes it. Twice the strap search's fast five minutes
-/// (`wrist_ble::policy::peripheral::GIVE_UP`), so the page outlasts a search watched from it.
+/// How long a page worked at stays without a press: the sensor, picker and workout pages,
+/// outlasting a strap search watched from them (`wrist_ble::policy::peripheral::GIVE_UP`).
 pub const WORK_MS: u64 = 600_000;
 const _: () = assert!(GLANCE_MS < WORK_MS);
 
 impl Page {
-    /// How long this page stays without a press while `pairing` waits for the wearer: `None`
-    /// for as long as it likes. The face is home; the Bluetooth page stays through a pairing's
-    /// digits, its usual wait starting again once they go.
+    /// How long this page stays without a press while `pairing` waits and a workout is
+    /// `recording` or not, `None` for as long as it likes: the face always, the Bluetooth page
+    /// through a pairing's digits and the workout page through a recording.
     #[must_use]
-    pub const fn wait_ms(self, pairing: Option<Pairing>) -> Option<u64> {
+    pub const fn wait_ms(self, pairing: Option<Pairing>, recording: bool) -> Option<u64> {
         match (self, pairing) {
             (Self::Face, _) | (Self::Bluetooth, Some(_)) => None,
+            (Self::Workout, _) if recording => None,
             (Self::Battery | Self::Bluetooth | Self::About, _) => Some(GLANCE_MS),
-            (Self::Sensor | Self::Picker, _) => Some(WORK_MS),
+            (Self::Sensor | Self::Picker | Self::Workout, _) => Some(WORK_MS),
         }
     }
 }
@@ -361,19 +364,19 @@ impl Nav {
         self.page != before
     }
 
-    /// When [`Nav::tick`] next has something to do while `pairing` waits: `None` while the
-    /// page stays ([`Page::wait_ms`]).
+    /// When [`Nav::tick`] next has something to do while `pairing` waits and a workout is
+    /// `recording` or not: `None` while the page stays ([`Page::wait_ms`]).
     #[must_use]
-    pub const fn deadline_ms(&self, pairing: Option<Pairing>) -> Option<u64> {
-        match self.page.wait_ms(pairing) {
+    pub const fn deadline_ms(&self, pairing: Option<Pairing>, recording: bool) -> Option<u64> {
+        match self.page.wait_ms(pairing, recording) {
             Some(wait) => Some(self.pressed_at_ms.saturating_add(wait)),
             None => None,
         }
     }
 
     /// Back to the face once the page's wait has passed: the page left, if it was.
-    pub fn tick(&mut self, now_ms: u64, pairing: Option<Pairing>) -> Option<Page> {
-        match self.deadline_ms(pairing) {
+    pub fn tick(&mut self, now_ms: u64, pairing: Option<Pairing>, recording: bool) -> Option<Page> {
+        match self.deadline_ms(pairing, recording) {
             Some(due) if now_ms >= due => Some(core::mem::replace(&mut self.page, Page::Face)),
             _ => None,
         }
@@ -434,7 +437,7 @@ mod tests {
     #[test]
     fn every_short_press_from_every_page() {
         use Button::{Back, Down, Select, Up};
-        use Page::{About, Battery, Bluetooth, Face, Sensor};
+        use Page::{About, Battery, Bluetooth, Face, Sensor, Workout};
         for (pages, table) in [
             (
                 &Page::WITHOUT_BLUETOOTH[..],
@@ -457,8 +460,10 @@ mod tests {
                     (Bluetooth, Up, Battery),
                     (Bluetooth, Down, Sensor),
                     (Sensor, Up, Bluetooth),
-                    (Sensor, Down, About),
-                    (About, Up, Sensor),
+                    (Sensor, Down, Workout),
+                    (Workout, Up, Sensor),
+                    (Workout, Down, About),
+                    (About, Up, Workout),
                     (About, Down, Face),
                 ][..],
             ),
@@ -478,7 +483,7 @@ mod tests {
     /// Each page names itself, no two alike.
     #[test]
     fn every_page_has_its_own_name() {
-        let pages = [Page::Face, Page::Battery, Page::Bluetooth, Page::Sensor, Page::About, Page::Picker];
+        let pages = [Page::Face, Page::Battery, Page::Bluetooth, Page::Sensor, Page::Workout, Page::About, Page::Picker];
         let names: std::collections::BTreeSet<_> = pages.iter().map(|p| p.name()).collect();
         assert_eq!(names.len(), pages.len());
         assert_eq!(Page::Picker.name(), "picker");
@@ -499,9 +504,9 @@ mod tests {
         assert_eq!(action(Page::Sensor, Press { button: Select, long: true }, None), None);
         assert!(nav.show(Page::Sensor, 0));
         assert!(nav.press(short(Select), 1_000));
-        assert_eq!((nav.page(), nav.deadline_ms(None)), (Page::Picker, Some(1_000 + WORK_MS)));
-        assert_eq!(nav.tick(1_000 + WORK_MS - 1, None), None);
-        assert_eq!(nav.tick(1_000 + WORK_MS, None), Some(Page::Picker));
+        assert_eq!((nav.page(), nav.deadline_ms(None, false)), (Page::Picker, Some(1_000 + WORK_MS)));
+        assert_eq!(nav.tick(1_000 + WORK_MS - 1, None, false), None);
+        assert_eq!(nav.tick(1_000 + WORK_MS, None, false), Some(Page::Picker));
         assert_eq!(nav.page(), Page::Face);
     }
 
@@ -629,12 +634,12 @@ mod tests {
     fn a_page_shown_restarts_the_wait_and_one_the_image_lacks_is_not_shown() {
         let mut nav = Nav::with(&Page::ALL);
         assert!(nav.show(Page::Bluetooth, 2_000));
-        assert_eq!((nav.page(), nav.deadline_ms(None)), (Page::Bluetooth, Some(2_000 + GLANCE_MS)));
+        assert_eq!((nav.page(), nav.deadline_ms(None, false)), (Page::Bluetooth, Some(2_000 + GLANCE_MS)));
         assert!(!nav.show(Page::Bluetooth, 3_000));
-        assert_eq!(nav.deadline_ms(None), Some(3_000 + GLANCE_MS));
+        assert_eq!(nav.deadline_ms(None, false), Some(3_000 + GLANCE_MS));
         let mut without = Nav::new();
         assert!(!without.show(Page::Bluetooth, 2_000));
-        assert_eq!((without.page(), without.deadline_ms(None)), (Page::Face, None));
+        assert_eq!((without.page(), without.deadline_ms(None, false)), (Page::Face, None));
     }
 
     /// Glanced at, a page goes in seconds; worked at, in minutes, long enough to watch a strap's
@@ -642,17 +647,17 @@ mod tests {
     #[test]
     fn each_page_waits_as_long_as_it_is_used() {
         for pairing in [None, Some(Pairing::Passkey), Some(Pairing::Compare)] {
-            assert_eq!(Page::Face.wait_ms(pairing), None);
+            assert_eq!(Page::Face.wait_ms(pairing, false), None);
             for page in [Page::Battery, Page::About] {
-                assert_eq!(page.wait_ms(pairing), Some(GLANCE_MS), "{page:?}");
+                assert_eq!(page.wait_ms(pairing, false), Some(GLANCE_MS), "{page:?}");
             }
-            for page in [Page::Sensor, Page::Picker] {
-                assert_eq!(page.wait_ms(pairing), Some(WORK_MS), "{page:?}");
+            for page in [Page::Sensor, Page::Picker, Page::Workout] {
+                assert_eq!(page.wait_ms(pairing, false), Some(WORK_MS), "{page:?}");
             }
         }
-        assert_eq!(Page::Bluetooth.wait_ms(None), Some(GLANCE_MS));
-        assert_eq!(Page::Bluetooth.wait_ms(Some(Pairing::Passkey)), None);
-        assert_eq!(Page::Bluetooth.wait_ms(Some(Pairing::Compare)), None);
+        assert_eq!(Page::Bluetooth.wait_ms(None, false), Some(GLANCE_MS));
+        assert_eq!(Page::Bluetooth.wait_ms(Some(Pairing::Passkey), false), None);
+        assert_eq!(Page::Bluetooth.wait_ms(Some(Pairing::Compare), false), None);
     }
 
     /// A pairing's digits keep the Bluetooth page up however long they wait; once they go, the
@@ -662,30 +667,30 @@ mod tests {
         for pairing in [Pairing::Passkey, Pairing::Compare] {
             let mut nav = Nav::with(&Page::ALL);
             assert!(nav.show(Page::Bluetooth, 1_000));
-            assert_eq!(nav.deadline_ms(Some(pairing)), None);
-            assert_eq!(nav.tick(u64::MAX, Some(pairing)), None);
+            assert_eq!(nav.deadline_ms(Some(pairing), false), None);
+            assert_eq!(nav.tick(u64::MAX, Some(pairing), false), None);
             assert_eq!(nav.page(), Page::Bluetooth);
             // Held up while the digits wait, the page is shown again on each pass.
             assert!(!nav.show(Page::Bluetooth, 50_000));
-            assert_eq!(nav.tick(50_000 + GLANCE_MS - 1, None), None);
-            assert_eq!(nav.tick(50_000 + GLANCE_MS, None), Some(Page::Bluetooth));
+            assert_eq!(nav.tick(50_000 + GLANCE_MS - 1, None, false), None);
+            assert_eq!(nav.tick(50_000 + GLANCE_MS, None, false), Some(Page::Bluetooth));
         }
     }
 
     #[test]
     fn a_page_times_out_to_the_face_and_a_press_restarts_the_wait() {
         let mut nav = Nav::new();
-        assert_eq!(nav.deadline_ms(None), None);
+        assert_eq!(nav.deadline_ms(None, false), None);
         assert!(nav.press(short(Button::Down), 1_000));
-        assert_eq!(nav.deadline_ms(None), Some(1_000 + GLANCE_MS));
-        assert_eq!(nav.tick(1_000 + GLANCE_MS - 1, None), None);
+        assert_eq!(nav.deadline_ms(None, false), Some(1_000 + GLANCE_MS));
+        assert_eq!(nav.tick(1_000 + GLANCE_MS - 1, None, false), None);
         assert!(!nav.press(short(Button::Select), 5_000));
-        assert_eq!(nav.tick(1_000 + GLANCE_MS, None), None);
+        assert_eq!(nav.tick(1_000 + GLANCE_MS, None, false), None);
         assert_eq!(nav.page(), Page::Battery);
-        assert_eq!(nav.tick(5_000 + GLANCE_MS, None), Some(Page::Battery));
+        assert_eq!(nav.tick(5_000 + GLANCE_MS, None, false), Some(Page::Battery));
         assert_eq!(nav.page(), Page::Face);
-        assert_eq!(nav.deadline_ms(None), None);
-        assert_eq!(nav.tick(u64::MAX, None), None);
+        assert_eq!(nav.deadline_ms(None, false), None);
+        assert_eq!(nav.tick(u64::MAX, None, false), None);
     }
 
     /// The sensor page outlasts a glance and goes once its own wait has passed; a press restarts it.
@@ -693,19 +698,37 @@ mod tests {
     fn the_sensor_page_waits_minutes_and_a_press_restarts_the_wait() {
         let mut nav = Nav::with(&Page::ALL);
         assert!(nav.show(Page::Sensor, 0));
-        assert_eq!(nav.tick(GLANCE_MS, None), None);
+        assert_eq!(nav.tick(GLANCE_MS, None, false), None);
         assert!(!nav.press(Press { button: Button::Down, long: true }, 60_000));
-        assert_eq!(nav.tick(WORK_MS, None), None);
-        assert_eq!(nav.tick(60_000 + WORK_MS, None), Some(Page::Sensor));
+        assert_eq!(nav.tick(WORK_MS, None, false), None);
+        assert_eq!(nav.tick(60_000 + WORK_MS, None, false), Some(Page::Sensor));
+    }
+
+    /// A recording keeps the workout page up, and only that page; once it ends the page's usual
+    /// wait runs from the last press.
+    #[test]
+    fn the_workout_page_stays_while_recording() {
+        for page in Page::ALL.into_iter().chain([Page::Picker]) {
+            if page != Page::Workout {
+                assert_eq!(page.wait_ms(None, true), page.wait_ms(None, false), "{page:?}");
+            }
+        }
+        let mut nav = Nav::with(&Page::ALL);
+        assert!(nav.show(Page::Workout, 1_000));
+        assert_eq!(nav.deadline_ms(None, true), None);
+        assert_eq!(nav.tick(u64::MAX, None, true), None);
+        assert_eq!(nav.tick(1_000 + WORK_MS - 1, None, false), None);
+        assert_eq!(nav.tick(1_000 + WORK_MS, None, false), Some(Page::Workout));
+        assert!(!Nav::new().show(Page::Workout, 0), "not in an image without Bluetooth");
     }
 
     #[test]
     fn the_face_never_times_out_and_the_deadline_saturates() {
         let mut nav = Nav::new();
         assert!(!nav.press(short(Button::Back), 0));
-        assert_eq!(nav.tick(u64::MAX, None), None);
+        assert_eq!(nav.tick(u64::MAX, None, false), None);
         nav.press(short(Button::Up), u64::MAX - 1);
-        assert_eq!(nav.deadline_ms(None), Some(u64::MAX));
-        assert_eq!(nav.tick(u64::MAX, None), Some(Page::About));
+        assert_eq!(nav.deadline_ms(None, false), Some(u64::MAX));
+        assert_eq!(nav.tick(u64::MAX, None, false), Some(Page::About));
     }
 }

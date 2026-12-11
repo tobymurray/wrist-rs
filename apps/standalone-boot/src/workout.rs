@@ -1,18 +1,20 @@
 //! The workout log, mounted at boot, and the workout being recorded into it: heart rate once a
 //! second while one is, and nothing at all while none is.
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
-use embassy_futures::select::select;
+use embassy_futures::select::{select4, Either4};
+use embassy_sync::channel::Channel;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
-use wrist_workout::record::{
-    local_start, seconds_of_room, utc_of, zone_quarters, Cadence, WallClock, CARDIO_SPORT,
-    CARDIO_SUB_SPORT, MIN_START_SECONDS,
-};
-use wrist_workout::{Channels, DropUnarchived, Ending, Error, Log, Scanned, Start, Summary};
+use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, WallClock, CARDIO, MIN_START_SECONDS};
+use wrist_workout::{DropUnarchived, Ending, Error, Log, Scanned, Summary};
+
+use wrist_display::glass::pages::Recording;
+use wrist_logic::pages::Press;
+use wrist_logic::workout::{refusal, Act, Page, Pressed, Refusal};
 
 use crate::log_flash::{Fault, Pages};
 use crate::rtc;
@@ -24,6 +26,8 @@ struct Session {
     clock: WallClock,
     /// The zone at the start, in minutes east, for while the clock has none.
     zone_minutes: i32,
+    started_ms: u64,
+    laps: u32,
 }
 
 struct Workout {
@@ -36,6 +40,16 @@ static WORKOUT: Mutex<ThreadModeRawMutex, RefCell<Option<Workout>>> = Mutex::new
 
 /// A recording started or ended.
 static CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// A start or a lap the workout page asked for, done by the recorder as the console's commands
+/// do it.
+static ASKED: Channel<CriticalSectionRawMutex, Act, 2> = Channel::new();
+
+/// The recording the page's "Stop?" was confirmed for: never dropped, however busy the recorder.
+static STOPPING: Signal<CriticalSectionRawMutex, u32> = Signal::new();
+
+/// The workout page's state.
+static PAGE: Mutex<CriticalSectionRawMutex, Cell<Page>> = Mutex::new(Cell::new(Page::new()));
 
 /// How many of the newest activities `workout list` shows.
 const LISTED: usize = 16;
@@ -99,6 +113,100 @@ pub fn unmount() -> bool {
     })
 }
 
+/// Hands the recorder what the page asked for; false while its queue is full, which a stop
+/// never is.
+fn ask(act: Act) -> bool {
+    match act {
+        Act::Stop(id) => {
+            STOPPING.signal(id);
+            true
+        }
+        Act::Start | Act::Lap => ASKED.try_send(act).is_ok(),
+    }
+}
+
+/// The workout being recorded.
+fn recording_id() -> Option<u32> {
+    with(|w| w.session.as_ref().map(|s| s.id)).flatten()
+}
+
+/// A workout being recorded.
+pub fn recording() -> bool {
+    recording_id().is_some()
+}
+
+/// `f` on the page's state, with the recording it follows.
+fn on_page<R>(f: impl FnOnce(&mut Page, Option<u32>) -> R) -> R {
+    let id = recording_id();
+    PAGE.lock(|p| {
+        let mut page = p.get();
+        let r = f(&mut page, id);
+        p.set(page);
+        r
+    })
+}
+
+/// The page left: what it held goes with it.
+pub fn page_left() {
+    PAGE.lock(|p| p.set(Page::new()));
+}
+
+/// `press`, made at `made_ms`, on the page: what it did, the act it asked for handed on.
+pub fn press(uart: Uart, press: Press, made_ms: u64) -> Pressed {
+    let pressed = on_page(|p, id| p.press(press, id, made_ms));
+    if let Pressed::Kept(Some(act)) = pressed {
+        if !ask(act) {
+            uart.write_line("[workout] the page's press dropped: the recorder is busy");
+        }
+    }
+    pressed
+}
+
+/// Every button let go at `now_ms`: true if that started "Stop?"'s wait.
+pub fn released(now_ms: u64) -> bool {
+    on_page(|p, _| {
+        let held = p.ends_ms().is_none();
+        p.released(now_ms);
+        held && p.ends_ms().is_some()
+    })
+}
+
+/// Until when "Stop?" keeps the face lit, at `now_ms`.
+pub fn lit_until_ms(now_ms: u64) -> Option<u64> {
+    on_page(|p, id| p.lit_until_ms(now_ms, id))
+}
+
+fn clock_set() -> bool {
+    rtc::now_civil().is_some_and(|local| utc_of(rtc::seconds_of(local), rtc::zone().map_or(0, |z| z.offset)) >= 0)
+}
+
+/// What the workout page shows at `now_ms`, and when it next changes by itself: the recording's
+/// next second, or "Stop?" timing out.
+pub fn view(now_ms: u64) -> (Recording, Option<u64>) {
+    let page = on_page(|p, id| {
+        *p = p.following(id);
+        *p
+    });
+    let shown = with(|w| match &w.session {
+        Some(s) => {
+            let elapsed_s = s.cadence.elapsed(now_ms);
+            let next = s.started_ms.saturating_add(u64::from(elapsed_s).saturating_add(1) * 1_000);
+            let asking = page.asking(now_ms, Some(s.id));
+            let next = page.ends_ms().filter(|_| asking).map_or(next, |ends| ends.min(next));
+            (Recording::Running { elapsed_s, laps: s.laps, confirm: asking }, Some(next))
+        }
+        None => (Recording::Ready { room_s: Some(CARDIO.room(w.log.headroom())), refused: None }, None),
+    })
+    .unwrap_or((Recording::Ready { room_s: None, refused: None }, None));
+    match shown {
+        (Recording::Ready { room_s, .. }, next) => {
+            let refused = page.shown(refusal(room_s, MIN_START_SECONDS, clock_set()));
+            (Recording::Ready { room_s, refused }, next)
+        }
+        running => running,
+    }
+}
+
 #[cfg(feature = "ble")]
 fn heart_rate(now_ms: u64) -> Option<u8> {
     crate::ble::heart_rate(now_ms)
@@ -114,11 +222,18 @@ fn heart_rate(_: u64) -> Option<u8> {
 pub async fn record() -> ! {
     let uart = Uart::best_effort();
     loop {
-        match with(|w| w.session.as_ref().map(|s| s.cadence.deadline_ms())).flatten() {
-            None => CHANGED.wait().await,
-            Some(at) => {
-                select(Timer::at(Instant::from_millis(at)), CHANGED.wait()).await;
+        let due = with(|w| w.session.as_ref().map(|s| s.cadence.deadline_ms())).flatten();
+        let tick = async {
+            match due {
+                Some(at) => Timer::at(Instant::from_millis(at)).await,
+                None => core::future::pending().await,
             }
+        };
+        match select4(tick, CHANGED.wait(), ASKED.receive(), STOPPING.wait()).await {
+            Either4::Third(Act::Start) => start(uart).await,
+            Either4::Third(Act::Lap) => lap(uart).await,
+            Either4::Third(Act::Stop(id)) | Either4::Fourth(id) => stop(uart, Some(id)).await,
+            Either4::First(()) | Either4::Second(()) => {}
         }
         sample(uart);
         embassy_futures::yield_now().await;
@@ -177,6 +292,7 @@ fn end(w: &mut Workout, uart: Uart, why: Error<Fault>, now: u64) {
     let Some(s) = w.session.take() else { return };
     let stopped = w.log.stop(s.cadence.elapsed(now));
     CHANGED.signal(());
+    crate::wake_display();
     uart.write_str("[workout] ");
     uart.write_u32(s.id);
     write_error(uart, " stopped", why);
@@ -190,12 +306,13 @@ pub async fn command(args: &[u8], uart: Uart) {
     match args.trim_ascii() {
         b"" => status(uart).await,
         b"start" => start(uart).await,
-        b"stop" => stop(uart).await,
+        b"stop" => stop(uart, None).await,
         b"lap" => lap(uart).await,
         b"list" => list(uart).await,
+        b"dump" => dump(uart).await,
         rest => match rest.strip_prefix(b"mark ").and_then(|id| core::str::from_utf8(id).ok()?.trim().parse().ok()) {
             Some(id) => mark(uart, id).await,
-            None => uart.write_line("[workout] usage: workout [start|stop|lap|list|mark <id>]"),
+            None => uart.write_line("[workout] usage: workout [start|stop|lap|list|dump|mark <id>]"),
         },
     }
 }
@@ -208,7 +325,7 @@ fn not_mounted(uart: Uart) {
 fn room() -> Option<Result<u32, u32>> {
     with(|w| match &w.session {
         Some(s) => Err(s.id),
-        None => Ok(seconds_of_room(w.log.headroom(), Channels::HEART_RATE)),
+        None => Ok(CARDIO.room(w.log.headroom())),
     })
 }
 
@@ -247,52 +364,61 @@ async fn status(uart: Uart) {
     }
 }
 
+/// Starts a workout, or says why not; the page, if up, shows why.
 async fn start(uart: Uart) {
-    match room() {
-        None => return not_mounted(uart),
+    let refused = try_start(uart).await;
+    if crate::page_up() == wrist_logic::pages::Page::Workout {
+        on_page(|p, id| p.tried(id, refused));
+    }
+    crate::wake_display();
+}
+
+async fn try_start(uart: Uart) -> Option<Refusal> {
+    let room_s = match room() {
+        None => None,
         Some(Err(id)) => {
             uart.write_str("[workout] not started: recording ");
             uart.write_u32(id);
-            return uart.write_line(" already");
+            uart.write_line(" already");
+            return None;
         }
-        Some(Ok(seconds)) if seconds < MIN_START_SECONDS => {
-            uart.write_str("[workout] not started: room for ");
-            uart.write_u32(seconds);
-            return uart.write_line(" s; activities not yet archived fill the rest (`workout mark <id>` gives one up)");
-        }
-        Some(Ok(_)) => {}
-    }
-    embassy_futures::yield_now().await;
-    let Some(local) = rtc::now_civil() else {
-        return uart.write_line("[workout] not started: the clock is not running (`time set`)");
+        Some(Ok(seconds)) => Some(seconds),
     };
+    embassy_futures::yield_now().await;
     let zone = rtc::zone().map(|z| z.offset);
     let now = now_ms();
-    let utc = utc_of(rtc::seconds_of(local), zone.unwrap_or(0));
-    let Ok(start_utc) = u32::try_from(utc) else {
-        return uart.write_line("[workout] not started: the clock is before 1970");
+    let clock = rtc::now_civil().and_then(|local| {
+        let utc = utc_of(rtc::seconds_of(local), zone.unwrap_or(0));
+        Some((local, utc, u32::try_from(utc).ok()?))
+    });
+    let (Some(seconds), Some((local, utc, start_utc))) = (room_s, clock) else {
+        return refused(uart, room_s, clock.is_some());
     };
+    if seconds < MIN_START_SECONDS {
+        return refused(uart, room_s, true);
+    }
     let started = with(|w| {
-        let start = Start {
-            utc: start_utc,
-            sport: CARDIO_SPORT,
-            sub_sport: CARDIO_SUB_SPORT,
-            channels: Channels::HEART_RATE,
-            zone_quarters: zone.and_then(zone_quarters),
-        };
-        let id = w.log.start(start)?;
+        let id = w.log.start(CARDIO.start(start_utc, zone.and_then(zone_quarters)))?;
         let clock = WallClock::new(utc, now);
-        w.session = Some(Session { id, cadence: Cadence::new(now), clock, zone_minutes: zone.unwrap_or(0) });
+        w.session = Some(Session { id, cadence: Cadence::new(now), clock, zone_minutes: zone.unwrap_or(0), started_ms: now, laps: 0 });
         Ok(id)
     });
     match started {
-        None => not_mounted(uart),
+        None => {
+            not_mounted(uart);
+            Some(Refusal::Log)
+        }
         Some(Err(e)) => {
             write_error(uart, "[workout] not started", e);
             uart.write_line("");
+            Some(match e {
+                Error::Full | Error::Unarchived => Refusal::Full,
+                _ => Refusal::Log,
+            })
         }
         Some(Ok(id)) => {
             CHANGED.signal(());
+            crate::wake_display();
             uart.write_str("[workout] ");
             uart.write_u32(id);
             uart.write_str(" started at ");
@@ -305,8 +431,24 @@ async fn start(uart: Uart) {
                 None => uart.write_str(", zone unknown: taken as UTC"),
             }
             uart.write_line("");
+            None
         }
     }
+}
+
+/// Says why [`refusal`] refuses a start, and returns it.
+fn refused(uart: Uart, room_s: Option<u32>, clock_set: bool) -> Option<Refusal> {
+    let why = refusal(room_s, MIN_START_SECONDS, clock_set);
+    match (why, room_s) {
+        (Some(Refusal::Full), Some(seconds)) => {
+            uart.write_str("[workout] not started: room for ");
+            uart.write_u32(seconds);
+            uart.write_line(" s; activities not yet archived fill the rest (`workout mark <id>` gives one up)");
+        }
+        (Some(Refusal::Clock), _) => uart.write_line("[workout] not started: the clock is not set (`time set`)"),
+        _ => not_mounted(uart),
+    }
+    why
 }
 
 /// Samples the second that has ended before a marker goes in after it.
@@ -315,11 +457,12 @@ async fn catch_up(uart: Uart) {
     embassy_futures::yield_now().await;
 }
 
-async fn stop(uart: Uart) {
+/// Stops the recording, or only recording `only`.
+async fn stop(uart: Uart, only: Option<u32>) {
     catch_up(uart).await;
     let now = now_ms();
     let stopped = with(|w| {
-        let s = w.session.take()?;
+        let s = w.session.take_if(|s| only.is_none_or(|id| s.id == id))?;
         let elapsed = s.cadence.elapsed(now);
         Some((s.id, elapsed, w.log.stop(elapsed)))
     });
@@ -328,6 +471,7 @@ async fn stop(uart: Uart) {
         Some(None) => uart.write_line("[workout] not recording"),
         Some(Some((id, elapsed, result))) => {
             CHANGED.signal(());
+            crate::wake_display();
             uart.write_str("[workout] ");
             uart.write_u32(id);
             uart.write_str(" stopped at ");
@@ -345,9 +489,13 @@ async fn lap(uart: Uart) {
     catch_up(uart).await;
     let now = now_ms();
     let lapped = with(|w| {
-        let s = w.session.as_ref()?;
+        let s = w.session.as_mut()?;
         let elapsed = s.cadence.elapsed(now);
-        Some((s.id, elapsed, w.log.lap(elapsed)))
+        let result = w.log.lap(elapsed);
+        if result.is_ok() {
+            s.laps += 1;
+        }
+        Some((s.id, elapsed, result))
     });
     match lapped {
         None => not_mounted(uart),
@@ -357,6 +505,7 @@ async fn lap(uart: Uart) {
             uart.write_u32(id);
             match result {
                 Ok(()) => {
+                    crate::wake_display();
                     uart.write_str(" lap at ");
                     uart.write_u32(elapsed);
                     uart.write_str(" s");
@@ -442,6 +591,27 @@ async fn list(uart: Uart) {
         crate::console::make_room().await;
         write_summary(uart, s);
     }
+}
+
+/// Every quad-word of the log that is not erased, then the activity being recorded, as
+/// [`wrist_workout::dump`] has them (`tools/wrist-fit.py`).
+async fn dump(uart: Uart) {
+    use wrist_workout::Flash as _;
+    // Quad-words read and written between `Uart::pace` yields.
+    const STEP: u16 = 8;
+    let mut tally = wrist_workout::dump::Tally::new();
+    for page in 0..Pages.pages() {
+        for quad in 0..wrist_workout::format::QUADS_PER_PAGE {
+            if quad % STEP == 0 {
+                uart.pace().await;
+                crate::console::make_room().await;
+            }
+            if let Some(line) = tally.quad(page, quad, Pages.read(page, quad)) {
+                uart.write_line(line.as_str());
+            }
+        }
+    }
+    uart.write_line(tally.end(recording_id()).as_str());
 }
 
 /// `[workout] 3: 2026-12-10 14:02:11 +01:00, 1:02:03, ...`, one line.

@@ -149,3 +149,40 @@ picker-forget = forget it
 picker-back-to-list = Back: the list
 # Under the list: what Select does.
 picker-select-chooses = Select chooses
+
+## A workout
+
+# The page's title, in capitals like the other pages' titles.
+workout-title = WORKOUT
+# The strap's heart rate, in beats per minute.
+workout-bpm = { $bpm } bpm
+# No heart rate from the strap now, and nothing to say about the strap.
+workout-no-heart-rate = no heart rate
+# Before a workout: the room in the log for one, in hours and minutes.
+workout-room = { $h } h { $m } min left
+# Before a workout: what Select does.
+workout-select-starts = Select starts
+# In its place after a start was refused: no room in the log, the clock not set, or the log not
+# working.
+workout-log-full = log full
+workout-set-clock = set the clock
+workout-log-failed = log failed
+# During a workout: the laps marked so far.
+workout-laps = { $n ->
+    [one] { $n } lap
+   *[other] { $n } laps
+}
+# During a workout: how to stop it.
+workout-hold-to-stop = hold to stop
+# After Select is held: the question, and what Select and Back answer, in lower case like the
+# Bluetooth page's answers.
+workout-stop = Stop?
+workout-select-stops = select: stop
+workout-back-keeps-going = back: keep going
+# The whole screen while a held button counts down to resetting the watch into its bootloader,
+# the seconds left drawn large below it; letting go stops it.
+restarting-in = Restarting in
+restarting-let-go = let go to cancel
+# The whole screen as the reset comes, and how to reach the bootloader's USB mode.
+restarting = Restarting
+restarting-keep-holding = keep holding Select for USB mode

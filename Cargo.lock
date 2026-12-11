@@ -1797,6 +1797,17 @@ dependencies = [
  "incised-text",
  "inscribed-disc",
  "wrist-ble",
+ "wrist-logic",
+]
+
+[[package]]
+name = "wrist-fit"
+version = "0.0.0"
+dependencies = [
+ "fit-encoder 0.1.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "wrist-flash",
+ "wrist-logic",
+ "wrist-workout",
 ]
 
 [[package]]
@@ -1841,6 +1852,7 @@ dependencies = [
  "fitparser",
  "proptest",
  "rustyfit",
+ "wrist-flash",
  "wrist-workout",
 ]
 

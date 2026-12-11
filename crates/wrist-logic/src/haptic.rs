@@ -126,6 +126,7 @@ const fn pulse(level: u8, on_ms: u16, off_ms: u16) -> Pulse {
 }
 
 const TAP: Pulse = pulse(RTP_FULL, 40, 0);
+const RESTART: Pulse = pulse(RTP_FULL, 250, 0);
 const ALARM: Pulse = pulse(RTP_FULL, 350, 250);
 
 /// The longest an alarm rings.
@@ -138,29 +139,32 @@ pub const MAX_ON_MS: u16 = 500;
 pub enum Pattern {
     /// One short knock.
     Tap,
+    /// One firm buzz, as a held button resets the watch.
+    Restart,
     /// A strong buzz repeated until it is stopped, or for [`ALARM_FOR_MS`].
     Alarm,
 }
 
 impl Pattern {
-    pub const ALL: [Self; 2] = [Self::Tap, Self::Alarm];
+    pub const ALL: [Self; 3] = [Self::Tap, Self::Restart, Self::Alarm];
 
     /// What each of its pulses plays.
     #[must_use]
     pub const fn pulse(self) -> Pulse {
         match self {
             Self::Tap => TAP,
+            Self::Restart => RESTART,
             Self::Alarm => ALARM,
         }
     }
 
-    /// The pulse to begin `elapsed_ms` in, after `played` others, or `None` once a tap has
-    /// played or an alarm's next pulse and pause would end past [`ALARM_FOR_MS`].
+    /// The pulse to begin `elapsed_ms` in, after `played` others, or `None` once a tap or a
+    /// restart's buzz has played or an alarm's next pulse and pause would end past [`ALARM_FOR_MS`].
     #[must_use]
     pub const fn next_pulse(self, played: u32, elapsed_ms: u32) -> Option<Pulse> {
         let p = self.pulse();
         let over = match self {
-            Self::Tap => played > 0,
+            Self::Tap | Self::Restart => played > 0,
             Self::Alarm => elapsed_ms.saturating_add(cycle_ms(p)) > ALARM_FOR_MS,
         };
         if over { None } else { Some(p) }
@@ -170,6 +174,7 @@ impl Pattern {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Tap => "tap",
+            Self::Restart => "restart",
             Self::Alarm => "alarm",
         }
     }

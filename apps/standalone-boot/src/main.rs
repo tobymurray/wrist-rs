@@ -32,7 +32,7 @@ mod workout;
 
 use core::cell::Cell;
 use core::panic::PanicInfo;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 use cortex_m_rt::{entry, exception, ExceptionFrame};
 use embassy_stm32::executor::Executor;
@@ -57,6 +57,7 @@ use wrist_display::glass::text::Glass;
 use wrist_flash::vectors::{HANDOFF_POP, SRAM_END, SRAM_START};
 use wrist_board::{light, pins};
 use wrist_logic::cadence::Cadence;
+use wrist_logic::buttons::{Buttons, Sampled, SAMPLE_MS};
 use wrist_logic::pages::{Action, Button, Nav, Page, Pairing, Press};
 
 use crate::mmio::{
@@ -329,7 +330,7 @@ fn main() -> ! {
     unsafe { init_buttons() };
     uart.write_line("[7] buttons armed");
     report_buttons(uart);
-    uart.write_line("    hold any button ~3 s to reset into the bootloader");
+    uart.write_line("    hold any button ~10 s to reset into the bootloader");
     uart.flush();
 
     let hse_ok = unsafe { start_hse(HSE_POLLS_4MHZ) };
@@ -724,9 +725,12 @@ pub fn to_face() {
     left_page(NAV.lock(|n| n.replace(Nav::with(PAGES))).page());
 }
 
-/// Leaving `page` other than by its own buttons (an alarm, a pairing, its wait ending): the picker
-/// closed, its scan stopped.
+/// Leaving `page`: the workout page's state cleared; other than by its own buttons (an alarm, a
+/// pairing, its wait ending), the picker closed, its scan stopped.
 fn left_page(page: Page) {
+    if page == Page::Workout {
+        workout::page_left();
+    }
     #[cfg(feature = "ble")]
     if page == Page::Picker {
         ble::picker::close();
@@ -767,7 +771,7 @@ pub fn reading_cadence() -> Cadence {
         ms: now_ms(),
         page: NAV.lock(|n| n.get().page()),
         on_battery: power::on_battery(),
-        workout: false,
+        workout: workout::recording(),
         looked_at_ms: LOOKED.lock(Cell::get),
     };
     glass::reading_choice().cadence(&now)
@@ -789,11 +793,12 @@ pub fn redraw(page: Page) {
 /// ends, if the page has one ([`Page::wait_ms`]).
 pub fn nav_now() -> (Page, Option<Instant>) {
     let pairing = pairing();
+    let recording = workout::recording();
     let (left, now) = NAV.lock(|n| {
         let mut nav = n.get();
-        let left = nav.tick(now_ms(), pairing);
+        let left = nav.tick(now_ms(), pairing, recording);
         n.set(nav);
-        (left, (nav.page(), nav.deadline_ms(pairing).map(Instant::from_millis)))
+        (left, (nav.page(), nav.deadline_ms(pairing, recording).map(Instant::from_millis)))
     });
     if let Some(left) = left {
         left_page(left);
@@ -816,41 +821,146 @@ pub fn write_buttons(uart: Uart) {
     uart.write_line(" (not counted in either)");
 }
 
+/// The held button's reset screen in place of any page: none, the countdown's seconds left, or
+/// [`RESTART_NOW`] (or `page restarting`'s).
+static RESTART: AtomicU8 = AtomicU8::new(0);
+const RESTART_NOW: u8 = u8::MAX;
+/// The display task drew a reset screen.
+static RESTART_SHOWN: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// The longest a reset waits for its screen and buzz: a wedged task must not hold it off.
+const RESTART_WAIT: Duration = Duration::from_millis(500);
+
+fn restart_screen() -> Option<pages::Restart> {
+    match RESTART.load(Ordering::Relaxed) {
+        0 => None,
+        RESTART_NOW => Some(pages::Restart::Now),
+        s => Some(pages::Restart::In(s)),
+    }
+}
+
+/// The countdown's screen at `seconds` left, or, `None`, taken away.
+fn show_countdown(seconds: Option<u32>) {
+    RESTART.store(seconds.map_or(0, |s| u8::try_from(s).unwrap_or(RESTART_NOW - 1)), Ordering::Relaxed);
+    wake_display();
+}
+
+/// What a reset's announcement came to.
+#[derive(Clone, Copy)]
+struct Announced {
+    drawn: bool,
+    tapped: bool,
+    ms: u64,
+}
+
+/// Lights the restarting screen and plays a firm buzz, waiting for both no longer than
+/// [`RESTART_WAIT`].
+async fn announce_restart() -> Announced {
+    let start = Instant::now();
+    let deadline = start + RESTART_WAIT;
+    RESTART_SHOWN.reset();
+    RESTART.store(RESTART_NOW, Ordering::Relaxed);
+    backlight(true);
+    haptic::start(wrist_logic::haptic::Pattern::Restart);
+    wake_display();
+    let drawn = embassy_time::with_deadline(deadline, RESTART_SHOWN.wait()).await.is_ok();
+    while !haptic::idle() && Instant::now() < deadline {
+        Timer::after_millis(5).await;
+    }
+    Announced { drawn, tapped: haptic::idle(), ms: start.elapsed().as_millis() }
+}
+
+fn write_announced(uart: Uart, a: Announced) {
+    uart.write_str("[step] restarting screen ");
+    uart.write_str(if a.drawn { "drawn" } else { "not drawn" });
+    uart.write_str(", buzz ");
+    uart.write_str(if a.tapped { "played" } else { "not played" });
+    uart.write_str(", in ");
+    uart.write_u32(u32::try_from(a.ms).unwrap_or(u32::MAX));
+    uart.write_line(" ms");
+}
+
+/// `page restarting [seconds]`: the reset's screen and buzz, or the countdown's screen at
+/// `seconds` left, without the reset; the next press takes it away.
+pub async fn restart_preview(args: &[u8], uart: Uart) {
+    match core::str::from_utf8(args).ok().map(str::trim) {
+        Some("") => write_announced(uart, announce_restart().await),
+        Some(s) => match s.parse::<u32>() {
+            Ok(seconds @ 1..=9) => {
+                backlight(true);
+                show_countdown(Some(seconds));
+            }
+            _ => uart.write_line("[glass] usage: page restarting [1-9 seconds of countdown]"),
+        },
+        None => uart.write_line("[glass] usage: page restarting [1-9 seconds of countdown]"),
+    }
+}
+
 /// Feeds the watchdog, so a stalled executor resets into the bootloader.
 #[embassy_executor::task]
 async fn button_watch(mut lines: ButtonLines) -> ! {
     /// Must stay well under the watchdog's period.
     const FEED: Duration = Duration::from_secs(16);
-    const SAMPLE_MS: u64 = 50;
-    const HOLD_SAMPLES: u32 = 60;
-    const SHORT_SAMPLES: u32 = 20;
     let uart = Uart::best_effort();
-    let mut seen_up: u32 = 0;
-    let mut held_for: u32 = 0;
-    let mut was_down: u32 = 0;
+    let mut buttons = Buttons::new();
     // Set only for a press's light; a press turns one switched on from the console off.
     let mut light_until: Option<Instant> = None;
+    // The light's end while "Stop?" holds it.
+    let mut stop_lit: Option<Instant> = None;
     loop {
         watchdog::refresh();
         let down = buttons_down();
-        // A button counts once seen released, so a stuck-low pin cannot reset the watch.
-        seen_up |= !down & 0b1111;
-        let deliberate = down & seen_up;
-        let released = was_down & !down;
-        if released != 0 {
-            let long = held_for >= SHORT_SAMPLES;
-            if !long {
-                PRESSES.fetch_add(1, Ordering::Relaxed);
+        let was_held = buttons.held();
+        match buttons.sample(down) {
+            Sampled::Nothing => {}
+            Sampled::Press(press) => {
+                if !press.long {
+                    PRESSES.fetch_add(1, Ordering::Relaxed);
+                }
+                on_press(uart, press, now_ms().saturating_sub(buttons.pressed_ms_ago()), false, &mut light_until);
             }
-            if let Some(button) = Button::from_index(released.trailing_zeros() as usize) {
-                on_press(uart, Press { button, long }, false, &mut light_until);
+            Sampled::Countdown(left) => {
+                backlight(true);
+                light_until = None;
+                show_countdown(Some(left));
+                haptic::start(wrist_logic::haptic::Pattern::Tap);
+                uart.write_str("[button] held: restarting in ");
+                uart.write_u32(left);
+                uart.write_line(" s; let go to cancel");
+            }
+            Sampled::Cancelled => {
+                light_until = Some(Instant::now() + Duration::from_secs(3));
+                show_countdown(None);
+                uart.write_line("[button] let go: the reset is cancelled");
+            }
+            Sampled::Reset => {
+                Uart::retry();
+                uart.write_line("");
+                uart.write_str("[step] button held: ");
+                for button in Button::ALL {
+                    if down & (1 << button.index()) != 0 {
+                        uart.write_str(button.label());
+                        uart.write_str(" ");
+                    }
+                }
+                uart.write_line(
+                    "-- resetting into the bootloader (keep holding Select for its USB mode)",
+                );
+                let announced = announce_restart().await;
+                write_announced(uart, announced);
+                uart.flush();
+                watchdog::terminal_reset();
             }
         }
         // Injected presses never touch the hold count, so they cannot reach the reset.
         while let Ok(press) = PRESS_IN.try_receive() {
             INJECTED.fetch_add(1, Ordering::Relaxed);
-            on_press(uart, press, true, &mut light_until);
+            on_press(uart, press, now_ms(), true, &mut light_until);
+            stop_released();
         }
+        if was_held && !buttons.held() {
+            stop_released();
+        }
+        stop_light(uart, &mut light_until, &mut stop_lit);
         if light_until.is_some_and(|off| Instant::now() >= off) {
             // A ring keeps the light it turned on.
             if !alarm::ringing() {
@@ -858,27 +968,11 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
             }
             light_until = None;
         }
-        was_down = deliberate;
-        held_for = if deliberate == 0 { 0 } else { held_for + 1 };
-        if held_for >= HOLD_SAMPLES {
-            Uart::retry();
-            uart.write_line("");
-            uart.write_str("[step] button held: ");
-            for button in Button::ALL {
-                if down & (1 << button.index()) != 0 {
-                    uart.write_str(button.label());
-                    uart.write_str(" ");
-                }
-            }
-            uart.write_line(
-                "-- resetting into the bootloader (keep holding Select for its USB mode)",
-            );
-            uart.flush();
-            watchdog::terminal_reset();
-        }
         // Sampled only while a button is down, to time its hold and see its release; a lit
         // face waits for its light's end like any other timer.
-        if deliberate == 0 {
+        if buttons.held() {
+            Timer::after_millis(SAMPLE_MS).await;
+        } else {
             let feed = Instant::now() + FEED;
             let until = light_until.map_or(feed, |off| off.min(feed));
             match select3(lines.any_press(), Timer::at(until), PRESS_IN.ready_to_receive()).await {
@@ -887,17 +981,55 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
                 }
                 Either3::Second(()) | Either3::Third(()) => {}
             }
-        } else {
-            Timer::after_millis(SAMPLE_MS).await;
+        }
+    }
+}
+
+/// Every button let go: a "Stop?" asked by a held Select starts its wait.
+fn stop_released() {
+    if workout::released(now_ms()) {
+        wake_display();
+    }
+}
+
+/// The face lit for as long as "Stop?" shows, and its light given back to the press's own once
+/// it ends.
+fn stop_light(uart: Uart, light_until: &mut Option<Instant>, stop_lit: &mut Option<Instant>) {
+    let until = workout::lit_until_ms(now_ms()).map(Instant::from_millis);
+    match until {
+        Some(off) => {
+            if light_until.is_none_or(|l| l < off) {
+                if stop_lit.is_none() {
+                    uart.write_line("[workout] Stop? lights the face");
+                }
+                backlight(true);
+                *light_until = Some(off);
+                *stop_lit = Some(off);
+            }
+        }
+        None => {
+            if let Some(off) = stop_lit.take() {
+                if *light_until == Some(off) {
+                    *light_until = Some(Instant::now());
+                    uart.write_line("[workout] Stop? over: its light off");
+                } else {
+                    uart.write_line("[workout] Stop? over: the press's light kept");
+                }
+            }
         }
     }
 }
 
 /// What a debounced press does: a ring stopped and nothing else, or a missed alarm seen, the light,
-/// and the pages' move.
-fn on_press(uart: Uart, press: Press, injected: bool, light_until: &mut Option<Instant>) {
+/// and the pages' move; `made_ms`: when the press was made ([`Buttons::pressed_ms_ago`]).
+fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until: &mut Option<Instant>) {
     const LIT_FOR: Duration = Duration::from_secs(3);
     looked();
+    if RESTART.swap(0, Ordering::Relaxed) != 0 {
+        *light_until = Some(Instant::now() + LIT_FOR);
+        wake_display();
+        return;
+    }
     if let Some(rang) = alarm::dismiss() {
         *light_until = Some(Instant::now() + LIT_FOR);
         uart.write_str(if injected { "[alarm] dismissed by an injected " } else { "[alarm] dismissed by " });
@@ -937,13 +1069,26 @@ fn on_press(uart: Uart, press: Press, injected: bool, light_until: &mut Option<I
         wake_display();
         return;
     }
-    let (moved, page, action) = NAV.lock(|n| {
+    if NAV.lock(|n| n.get().page()) == Page::Workout && workout::press(uart, press, made_ms) != wrist_logic::workout::Pressed::Pages {
+        NAV.lock(|n| {
+            let mut nav = n.get();
+            nav.show(Page::Workout, now_ms());
+            n.set(nav);
+        });
+        wake_display();
+        return;
+    }
+    let (moved, before, page, action) = NAV.lock(|n| {
         let mut nav = n.get();
-        let action = wrist_logic::pages::action(nav.page(), press, pairing());
+        let before = nav.page();
+        let action = wrist_logic::pages::action(before, press, pairing());
         let moved = nav.press(press, now_ms());
         n.set(nav);
-        (moved, nav.page(), action)
+        (moved, before, nav.page(), action)
     });
+    if moved && before == Page::Workout {
+        left_page(before);
+    }
     if let Some(action) = action {
         act(action);
         wake_display();
@@ -1006,6 +1151,7 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
             show_page(held);
         }
         let page = nav_now().0;
+        let (recording_view, next_second) = workout_view(page);
         let reading_due = if power::on_battery() { new_minute } else { Instant::now() >= next_reading };
         // A page opened on battery would otherwise show a reading up to a minute old.
         if reading_due || (page == Page::Battery && shown_page != Page::Battery) {
@@ -1015,20 +1161,19 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
                 (soc_pct, cell_mv) = read_power(uart, bus, n, &mut shown).await;
             }
         }
+        let restart = restart_screen();
         if let Some(panel) = panel.as_mut() {
             let t0 = Instant::now();
-            let (composed, short) = compose_page(page, soc_pct, cell_mv);
+            let (composed, short) = compose_page(page, soc_pct, cell_mv, recording_view, restart);
             glass::note_max(&glass::MAX_COMPOSE_US, elapsed_us(t0));
             embassy_futures::yield_now().await;
             show(panel, fb, scenes, uart, &mut drawn, (&composed, short)).await;
+            if restart.is_some() { RESTART_SHOWN.signal(()) }
         }
         shown_page = page;
         if panel.is_some() { panel_dma::between_frames(uart) }
         if glass::dump_wanted() {
-            if panel.is_none() {
-                uart.write_line("[frame] the panel is not started; the buffer holds no face");
-            }
-            glass::dump(fb).await;
+            glass::dump(fb, panel.is_some()).await;
         }
         // Asleep until the minute turns, unless USB, the input line or a request needs it sooner.
         let line_low = pwr_int.is_low();
@@ -1038,6 +1183,9 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
         }
         if let Some(ends) = pairing_ends {
             due = due.min(ends);
+        }
+        if let Some(at) = next_second {
+            due = due.min(Instant::from_millis(at));
         }
         if !power::on_battery() {
             due = due.min(next_reading);
@@ -1110,8 +1258,20 @@ fn act(action: Action) {
     let _ = action;
 }
 
-/// The page, or the stress screen the console put in its place.
-fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>) -> (Glass, pages::Short) {
+/// What the workout page shows now, while it is up, and when it next changes by itself: the
+/// recording's next second, or the stop's question timing out.
+fn workout_view(page: Page) -> (pages::Recording, Option<u64>) {
+    if page != Page::Workout {
+        return (pages::Recording::Ready { room_s: None, refused: None }, None);
+    }
+    workout::view(now_ms())
+}
+
+/// The page, or the reset's screen or the console's stress screen in its place.
+fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, recording: pages::Recording, restart: Option<pages::Restart>) -> (Glass, pages::Short) {
+    if let Some(r) = restart {
+        return pages::compose_restart(r, &pages::EN_GB, pages::FACES);
+    }
     if let Some((kind, step, _)) = glass::stress() {
         return wrist_display::glass::stress::compose_stress(kind, step, pages::FACES);
     }
@@ -1133,8 +1293,13 @@ fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>) -> (Glass
         Page::Sensor => pages::compose_sensor(&ble::sensor(), locale, pages::FACES),
         #[cfg(feature = "ble")]
         Page::Picker => pages::compose_picker(&ble::picker::view(), locale, pages::FACES),
+        #[cfg(feature = "ble")]
+        Page::Workout => pages::compose_workout(&pages::Workout::of(&ble::sensor(), recording), locale, pages::FACES),
         #[cfg(not(feature = "ble"))]
-        Page::Bluetooth | Page::Sensor | Page::Picker => pages::compose(&glass::status(soc_pct), locale, pages::FACES),
+        Page::Bluetooth | Page::Sensor | Page::Picker | Page::Workout => {
+            let _ = recording;
+            pages::compose(&glass::status(soc_pct), locale, pages::FACES)
+        }
         Page::About => pages::compose_about(
             &pages::About {
                 version: version::VERSION,
