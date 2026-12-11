@@ -776,7 +776,7 @@ pub fn reading_cadence() -> Cadence {
         ms: now_ms(),
         page: NAV.lock(|n| n.get().page()),
         on_battery: power::on_battery(),
-        workout: false,
+        workout: workout::recording(),
         looked_at_ms: LOOKED.lock(Cell::get),
     };
     glass::reading_choice().cadence(&now)
