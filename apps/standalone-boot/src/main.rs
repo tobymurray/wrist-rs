@@ -716,10 +716,6 @@ const PAGES: &[Page] = if cfg!(feature = "ble") { &Page::ALL } else { &Page::WIT
 /// Where the wearer is among the pages.
 static NAV: Mutex<CriticalSectionRawMutex, Cell<Nav>> = Mutex::new(Cell::new(Nav::with(PAGES)));
 
-/// The workout page's question before a stop.
-static CONFIRM: Mutex<CriticalSectionRawMutex, Cell<wrist_logic::workout::Confirm>> =
-    Mutex::new(Cell::new(wrist_logic::workout::Confirm::new()));
-
 fn now_ms() -> u64 {
     Instant::now().as_millis()
 }
@@ -729,11 +725,10 @@ pub fn to_face() {
     left_page(NAV.lock(|n| n.replace(Nav::with(PAGES))).page());
 }
 
-/// Leaving `page` other than by its own buttons (an alarm, a pairing, its wait ending): the picker
-/// closed, its scan stopped.
+/// Leaving `page`: the workout page's state cleared; other than by its own buttons (an alarm, a
+/// pairing, its wait ending), the picker closed, its scan stopped.
 fn left_page(page: Page) {
     if page == Page::Workout {
-        CONFIRM.lock(|c| c.set(wrist_logic::workout::Confirm::new()));
         workout::page_left();
     }
     #[cfg(feature = "ble")]
@@ -992,14 +987,7 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
 
 /// Every button let go: a "Stop?" asked by a held Select starts its wait.
 fn stop_released() {
-    let started = CONFIRM.lock(|c| {
-        let mut confirm = c.get();
-        let held = confirm.ends_ms().is_none();
-        confirm.released(now_ms());
-        c.set(confirm);
-        held && confirm.ends_ms().is_some()
-    });
-    if started {
+    if workout::released(now_ms()) {
         wake_display();
     }
 }
@@ -1007,7 +995,7 @@ fn stop_released() {
 /// The face lit for as long as "Stop?" shows, and its light given back to the press's own once
 /// it ends.
 fn stop_light(uart: Uart, light_until: &mut Option<Instant>, stop_lit: &mut Option<Instant>) {
-    let until = CONFIRM.lock(Cell::get).lit_until_ms(now_ms(), workout::recording()).map(Instant::from_millis);
+    let until = workout::lit_until_ms(now_ms()).map(Instant::from_millis);
     match until {
         Some(off) => {
             if light_until.is_none_or(|l| l < off) {
@@ -1081,38 +1069,25 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
         wake_display();
         return;
     }
-    if NAV.lock(|n| n.get().page()) == Page::Workout {
-        let recording = workout::recording();
-        let pressed = CONFIRM.lock(|c| {
-            let mut confirm = c.get();
-            let pressed = confirm.press(press, recording, made_ms);
-            c.set(confirm);
-            pressed
+    if NAV.lock(|n| n.get().page()) == Page::Workout && workout::press(uart, press, made_ms) != wrist_logic::workout::Pressed::Pages {
+        NAV.lock(|n| {
+            let mut nav = n.get();
+            nav.show(Page::Workout, now_ms());
+            n.set(nav);
         });
-        if let wrist_logic::workout::Pressed::Kept(act) = pressed {
-            NAV.lock(|n| {
-                let mut nav = n.get();
-                nav.show(Page::Workout, now_ms());
-                n.set(nav);
-            });
-            if let Some(act) = act {
-                if !workout::ask(act) {
-                    uart.write_line("[workout] the page's press dropped: the recorder is busy");
-                }
-            }
-            wake_display();
-            return;
-        }
+        wake_display();
+        return;
     }
-    let (moved, page, action) = NAV.lock(|n| {
+    let (moved, before, page, action) = NAV.lock(|n| {
         let mut nav = n.get();
-        let action = wrist_logic::pages::action(nav.page(), press, pairing());
+        let before = nav.page();
+        let action = wrist_logic::pages::action(before, press, pairing());
         let moved = nav.press(press, now_ms());
         n.set(nav);
-        (moved, nav.page(), action)
+        (moved, before, nav.page(), action)
     });
-    if moved && page != Page::Workout {
-        workout::page_left();
+    if moved && before == Page::Workout {
+        left_page(before);
     }
     if let Some(action) = action {
         act(action);
@@ -1289,15 +1264,7 @@ fn workout_view(page: Page) -> (pages::Recording, Option<u64>) {
     if page != Page::Workout {
         return (pages::Recording::Ready { room_s: None, refused: None }, None);
     }
-    let now = now_ms();
-    let confirm = CONFIRM.lock(Cell::get);
-    let asking = confirm.asking(now, workout::recording());
-    let (view, next) = workout::view(now, asking);
-    let ends = confirm.ends_ms().filter(|_| asking);
-    (view, match (next, ends) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    })
+    workout::view(now_ms())
 }
 
 /// The page, or the reset's screen or the console's stress screen in its place.

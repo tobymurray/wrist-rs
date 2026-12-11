@@ -1797,6 +1797,7 @@ dependencies = [
  "incised-text",
  "inscribed-disc",
  "wrist-ble",
+ "wrist-logic",
 ]
 
 [[package]]

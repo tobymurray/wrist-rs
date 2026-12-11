@@ -1,4 +1,5 @@
-use wrist_display::glass::pages::{compose, compose_workout, Recording, Refusal, Status, Workout, ATKINSON, EN_GB, FACES, POPPINS};
+use wrist_logic::workout::Refusal;
+use wrist_display::glass::pages::{compose, compose_workout, Recording, Status, Workout, ATKINSON, EN_GB, FACES, POPPINS};
 use wrist_display::glass::peers::{Reading, Sensor};
 use wrist_display::glass::symbols::{symbol, Mark, Shape, Symbol, RECORDING};
 use wrist_display::glass::text::{Placed, Tint};

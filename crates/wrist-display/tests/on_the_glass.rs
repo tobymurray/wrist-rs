@@ -4,7 +4,7 @@ use inscribed_disc::audit::off_glass;
 use inscribed_disc::{Abgr2222, Clip, Surface};
 use wrist_display::glass::pages::{
     compose, compose_about, compose_battery, compose_bluetooth, compose_picker, compose_restart, compose_sensor, compose_workout, render, About, Battery, Bluetooth, Clock, Date, Faces, KeyNotice, Label, Picker,
-    ChosenPage, PickerRow, PickerScan, Prompt, Recording, Refusal, Restart, Short, Status, Workout,
+    ChosenPage, PickerRow, PickerScan, Prompt, Recording, Restart, Short, Status, Workout,
     ATKINSON, EN_GB,
     POPPINS,
 };
@@ -18,6 +18,7 @@ use wrist_display::glass::peers::{Row, Sensor};
 use wrist_display::glass::symbols::{Mark, Shape};
 use wrist_display::glass::text::{Glass, Placed};
 use wrist_display::glass::{ring, HEIGHT, MARGIN, RING_INSET, RING_STROKE, WIDTH};
+use wrist_logic::workout::Refusal;
 
 const W: usize = WIDTH as usize;
 const H: usize = HEIGHT as usize;

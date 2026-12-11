@@ -21,7 +21,7 @@
 
 use wrist_display::glass::pages::{
     compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_workout, render, About, Battery, Bluetooth, Clock, Date, KeyNotice, Prompt,
-    Recording, Refusal, Restart, Status, Workout, EN_GB, FACES,
+    Recording, Restart, Status, Workout, EN_GB, FACES,
 };
 use wrist_display::glass::peers::Sensor;
 use wrist_display::glass::symbols::{Mark, Shape, Symbol};
@@ -29,6 +29,7 @@ use wrist_display::glass::text::Tint;
 use wrist_display::l10n::Msg;
 use wrist_display::glass::stress::{compose_stress, Stress};
 use wrist_display::glass::{HEIGHT, WIDTH};
+use wrist_logic::workout::Refusal;
 
 fn arg(s: &str) -> Option<&str> {
     (s != "-").then_some(s)

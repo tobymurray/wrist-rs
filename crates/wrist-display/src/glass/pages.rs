@@ -11,6 +11,7 @@ use inscribed_disc::{Abgr2222, Surface};
 use crate::l10n::Msg;
 
 use wrist_ble::policy::status::{PhoneStatus, Unreachable};
+use wrist_logic::workout::Refusal;
 
 use crate::glass::peers::{phone_link, Reading, Row, Sensor};
 use crate::glass::symbols::{symbol, Mark, Shape, Symbol, RECORDING};
@@ -451,22 +452,11 @@ pub struct Workout {
 /// A workout being recorded, or not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recording {
-    /// None is: the log's room for one in seconds, if the log is there, and why the last start
-    /// from the page was refused.
+    /// None is: the log's room for one in seconds, if the log is there, and why a start tried
+    /// from the page is refused.
     Ready { room_s: Option<u32>, refused: Option<Refusal> },
     /// Since the start, and the stop's confirmation asked.
     Running { elapsed_s: u32, laps: u32, confirm: bool },
-}
-
-/// Why a start was refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal {
-    /// Activities not yet archived fill the log.
-    Full,
-    /// The clock is not set.
-    Clock,
-    /// The log could not be read or written.
-    Log,
 }
 
 impl Workout {

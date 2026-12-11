@@ -1,4 +1,5 @@
-//! What a press on the workout page does, and the stop it asks the wearer to confirm.
+//! The workout page's state: what a press on it does, why a start would be refused, and the stop
+//! it asks the wearer to confirm, each tied to the recording it was asked of.
 
 use crate::pages::{Button, Press};
 
@@ -11,7 +12,8 @@ pub const CONFIRM_MS: u64 = 10_000;
 pub enum Act {
     Start,
     Lap,
-    Stop,
+    /// Stop the recording with this id.
+    Stop(u32),
 }
 
 /// What a press on the page did.
@@ -23,9 +25,43 @@ pub enum Pressed {
     Kept(Option<Act>),
 }
 
+/// Why a start is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Too little room, for activities not yet archived.
+    Full,
+    /// The clock is not set.
+    Clock,
+    /// The log is not mounted, or failed the start.
+    Log,
+}
+
+/// Why a start would be refused now: the log not mounted (`room_s` none), less room than
+/// `min_s`, or the clock not set.
+#[must_use]
+pub const fn refusal(room_s: Option<u32>, min_s: u32, clock_set: bool) -> Option<Refusal> {
+    match room_s {
+        None => Some(Refusal::Log),
+        Some(room) if room < min_s => Some(Refusal::Full),
+        Some(_) if !clock_set => Some(Refusal::Clock),
+        Some(_) => None,
+    }
+}
+
+/// A start tried while the page was up, and what it ran into.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tried {
+    #[default]
+    No,
+    /// Refused for a reason [`refusal`] gives while it holds.
+    Refused,
+    /// The log failed it.
+    LogFailed,
+}
+
 /// The stop's confirmation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Asked {
+pub enum Asked {
     #[default]
     No,
     /// Asked by a Select still held: it waits for as long as that is.
@@ -34,42 +70,93 @@ enum Asked {
     Since(u64),
 }
 
-/// The workout page's own state: whether a stop waits for its confirmation, and since when.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Confirm {
-    asked: Asked,
+impl Asked {
+    const fn showing(self, now_ms: u64) -> bool {
+        match self {
+            Self::No => false,
+            Self::Held => true,
+            Self::Since(at) => now_ms < at.saturating_add(CONFIRM_MS),
+        }
+    }
 }
 
-impl Confirm {
+/// The workout page's own state, following the recording by its id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    /// None recording.
+    Ready { tried: Tried },
+    /// Recording `id`, and the stop asked of it.
+    Running { id: u32, asked: Asked },
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Page {
     #[must_use]
     pub const fn new() -> Self {
-        Self { asked: Asked::No }
+        Self::Ready { tried: Tried::No }
     }
 
-    /// The confirmation shown at `now_ms`: asked, not yet answered or timed out, and the
-    /// workout still `recording`.
+    /// The page as it is with `recording` the id being recorded, if any: a stop asked of another
+    /// recording, or a start tried before one began, goes.
     #[must_use]
-    pub const fn asking(self, now_ms: u64, recording: bool) -> bool {
-        match self.asked {
-            Asked::No => false,
-            Asked::Held => recording,
-            Asked::Since(at) => recording && now_ms < at.saturating_add(CONFIRM_MS),
+    pub const fn following(self, recording: Option<u32>) -> Self {
+        match (self, recording) {
+            (Self::Running { id, asked }, Some(now)) if id == now => Self::Running { id, asked },
+            (_, Some(id)) => Self::Running { id, asked: Asked::No },
+            (Self::Ready { tried }, None) => Self::Ready { tried },
+            (Self::Running { .. }, None) => Self::new(),
         }
     }
 
-    /// When the confirmation waiting stops, once its Select is let go.
+    /// The refusal the page shows, `now` what [`refusal`] gives at this draw.
+    #[must_use]
+    pub const fn shown(self, now: Option<Refusal>) -> Option<Refusal> {
+        match self {
+            Self::Ready { tried: Tried::Refused } => now,
+            Self::Ready { tried: Tried::LogFailed } => match now {
+                Some(r) => Some(r),
+                None => Some(Refusal::Log),
+            },
+            Self::Ready { tried: Tried::No } | Self::Running { .. } => None,
+        }
+    }
+
+    /// A start tried while recording is still `recording`, refused for `why`, if it was.
+    pub fn tried(&mut self, recording: Option<u32>, why: Option<Refusal>) {
+        *self = match (self.following(recording), why) {
+            (Self::Ready { .. }, Some(Refusal::Log)) => Self::Ready { tried: Tried::LogFailed },
+            (Self::Ready { .. }, Some(_)) => Self::Ready { tried: Tried::Refused },
+            (page, _) => page,
+        };
+    }
+
+    /// "Stop?" shown at `now_ms`, `recording` the id being recorded.
+    #[must_use]
+    pub const fn asking(self, now_ms: u64, recording: Option<u32>) -> bool {
+        match self.following(recording) {
+            Self::Running { asked, .. } => asked.showing(now_ms),
+            Self::Ready { .. } => false,
+        }
+    }
+
+    /// When "Stop?" stops waiting, once its Select is let go.
     #[must_use]
     pub const fn ends_ms(self) -> Option<u64> {
-        match self.asked {
-            Asked::Since(at) => Some(at.saturating_add(CONFIRM_MS)),
-            Asked::No | Asked::Held => None,
+        match self {
+            Self::Running { asked: Asked::Since(at), .. } => Some(at.saturating_add(CONFIRM_MS)),
+            _ => None,
         }
     }
 
-    /// Until when, at `now_ms`, the confirmation keeps the face lit: its end, or while its Select is
-    /// held, at least as long as the wait it would start being let go now.
+    /// Until when, at `now_ms`, "Stop?" keeps the face lit: its end, or while its Select is held,
+    /// at least as long as the wait it would start being let go now.
     #[must_use]
-    pub const fn lit_until_ms(self, now_ms: u64, recording: bool) -> Option<u64> {
+    pub const fn lit_until_ms(self, now_ms: u64, recording: Option<u32>) -> Option<u64> {
         if !self.asking(now_ms, recording) {
             return None;
         }
@@ -79,30 +166,39 @@ impl Confirm {
         }
     }
 
-    /// Every button let go at `now_ms`: a confirmation asked by a held Select starts waiting.
+    /// Every button let go at `now_ms`: a "Stop?" asked by a held Select starts waiting.
     pub fn released(&mut self, now_ms: u64) {
-        if self.asked == Asked::Held {
-            self.asked = Asked::Since(now_ms);
+        if let Self::Running { asked: asked @ Asked::Held, .. } = self {
+            *asked = Asked::Since(now_ms);
         }
     }
 
-    /// `press`, made at `now_ms`, on the page while a workout is `recording` or not: while the
-    /// confirmation shows Select stops and any other press only takes it away, else a long
-    /// Select asks for it, held, and a short one starts a workout or marks a lap.
-    pub fn press(&mut self, press: Press, recording: bool, now_ms: u64) -> Pressed {
-        let asking = self.asking(now_ms, recording);
-        self.asked = Asked::No;
-        if asking {
-            return Pressed::Kept((press == Press { button: Button::Select, long: false }).then_some(Act::Stop));
-        }
-        match (press.button, press.long, recording) {
-            (Button::Select, false, false) => Pressed::Kept(Some(Act::Start)),
-            (Button::Select, false, true) => Pressed::Kept(Some(Act::Lap)),
-            (Button::Select, true, true) => {
-                self.asked = Asked::Held;
-                Pressed::Kept(None)
+    /// `press`, made at `now_ms`, on the page with `recording` the id being recorded: while
+    /// "Stop?" shows Select stops and any other press only takes it away, else a long Select asks
+    /// for it, held, and a short one starts a workout or marks a lap.
+    pub fn press(&mut self, press: Press, recording: Option<u32>, now_ms: u64) -> Pressed {
+        let select = press.button == Button::Select;
+        *self = self.following(recording);
+        match self {
+            Self::Running { id, asked } => {
+                let id = *id;
+                let was = core::mem::take(asked);
+                if was.showing(now_ms) {
+                    return Pressed::Kept((select && !press.long).then_some(Act::Stop(id)));
+                }
+                match (select, press.long) {
+                    (true, false) => Pressed::Kept(Some(Act::Lap)),
+                    (true, true) => {
+                        *asked = Asked::Held;
+                        Pressed::Kept(None)
+                    }
+                    (false, _) => Pressed::Pages,
+                }
             }
-            _ => Pressed::Pages,
+            Self::Ready { .. } => match (select, press.long) {
+                (true, false) => Pressed::Kept(Some(Act::Start)),
+                _ => Pressed::Pages,
+            },
         }
     }
 }
@@ -110,6 +206,8 @@ impl Confirm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ID: Option<u32> = Some(7);
 
     const fn short(button: Button) -> Press {
         Press { button, long: false }
@@ -119,120 +217,173 @@ mod tests {
         Press { button, long: true }
     }
 
+    fn asked_at(at: u64) -> Page {
+        let mut p = Page::new();
+        assert_eq!(p.press(long(Button::Select), ID, at), Pressed::Kept(None));
+        p
+    }
+
     #[test]
     fn select_starts_or_laps_and_other_buttons_move_between_pages() {
-        let mut c = Confirm::default();
-        assert_eq!(c.press(short(Button::Select), false, 0), Pressed::Kept(Some(Act::Start)));
-        assert_eq!(c.press(short(Button::Select), true, 0), Pressed::Kept(Some(Act::Lap)));
+        let mut p = Page::new();
+        assert_eq!(p.press(short(Button::Select), None, 0), Pressed::Kept(Some(Act::Start)));
+        assert_eq!(p.press(short(Button::Select), ID, 0), Pressed::Kept(Some(Act::Lap)));
         for button in [Button::Up, Button::Down, Button::Back] {
-            for recording in [false, true] {
-                assert_eq!(c.press(short(button), recording, 0), Pressed::Pages, "{button:?}");
-                assert_eq!(c.press(long(button), recording, 0), Pressed::Pages, "{button:?}");
+            for recording in [None, ID] {
+                assert_eq!(p.press(short(button), recording, 0), Pressed::Pages, "{button:?}");
+                assert_eq!(p.press(long(button), recording, 0), Pressed::Pages, "{button:?}");
             }
         }
-        assert_eq!(c.press(long(Button::Select), false, 0), Pressed::Pages, "nothing to stop");
-        assert!(!c.asking(0, false));
+        assert_eq!(p.press(long(Button::Select), None, 0), Pressed::Pages, "nothing to stop");
+        assert!(!p.asking(0, None));
     }
 
-    /// Asked by a long Select, the confirmation stays while it is held, waits from its release, and
-    /// Select confirms.
     #[test]
     fn a_long_select_asks_and_select_confirms_the_stop() {
-        let mut c = Confirm::default();
-        assert_eq!(c.press(long(Button::Select), true, 1_000), Pressed::Kept(None));
-        assert!(c.asking(1_000, true));
-        assert!(c.asking(u64::MAX, true), "while held");
-        assert_eq!(c.ends_ms(), None, "no time out while held");
-        c.released(3_000);
-        assert_eq!(c.ends_ms(), Some(3_000 + CONFIRM_MS));
-        c.released(5_000);
-        assert_eq!(c.ends_ms(), Some(3_000 + CONFIRM_MS), "only the first release starts the wait");
-        assert_eq!(c.press(short(Button::Select), true, 3_000 + 9_000), Pressed::Kept(Some(Act::Stop)));
-        assert!(!c.asking(3_000 + 9_000, true));
-        assert_eq!(c.ends_ms(), None);
+        let mut p = asked_at(1_000);
+        assert!(p.asking(1_000, ID));
+        assert!(p.asking(u64::MAX, ID), "while held");
+        assert_eq!(p.ends_ms(), None, "no time out while held");
+        p.released(3_000);
+        assert_eq!(p.ends_ms(), Some(3_000 + CONFIRM_MS));
+        p.released(5_000);
+        assert_eq!(p.ends_ms(), Some(3_000 + CONFIRM_MS), "only the first release starts the wait");
+        assert_eq!(p.press(short(Button::Select), ID, 3_000 + 9_000), Pressed::Kept(Some(Act::Stop(7))));
+        assert!(!p.asking(3_000 + 9_000, ID));
+        assert_eq!(p.ends_ms(), None);
     }
 
-    /// Select made 9 s after the release stops, and 10 s after it laps.
+    /// Held 3 s, let go, then Select made 9 s later stops, and 10 s later laps.
     #[test]
     fn the_wait_is_ten_seconds_from_the_release() {
         assert_eq!(CONFIRM_MS, 10_000);
-        for (after, act) in [(CONFIRM_MS - 1_000, Act::Stop), (CONFIRM_MS - 1, Act::Stop), (CONFIRM_MS, Act::Lap)] {
-            let mut c = Confirm::default();
-            c.press(long(Button::Select), true, 1_000);
-            c.released(3_000);
-            assert_eq!(c.asking(3_000 + after, true), act == Act::Stop, "{after}");
-            assert_eq!(c.press(short(Button::Select), true, 3_000 + after), Pressed::Kept(Some(act)), "{after}");
+        for (after, act) in [(CONFIRM_MS - 1_000, Act::Stop(7)), (CONFIRM_MS - 1, Act::Stop(7)), (CONFIRM_MS, Act::Lap)] {
+            let mut p = asked_at(1_000);
+            p.released(3_000);
+            assert_eq!(p.asking(3_000 + after, ID), act == Act::Stop(7), "{after}");
+            assert_eq!(p.press(short(Button::Select), ID, 3_000 + after), Pressed::Kept(Some(act)), "{after}");
         }
     }
 
-    /// The light lasts while Select is held and through the wait, and not past the confirmation.
     #[test]
     fn the_light_follows_the_confirmation() {
-        let mut c = Confirm::default();
-        assert_eq!(c.lit_until_ms(0, true), None, "nothing asked");
-        c.press(long(Button::Select), true, 1_000);
-        assert_eq!(c.lit_until_ms(1_000, true), Some(1_000 + CONFIRM_MS));
-        assert_eq!(c.lit_until_ms(60_000, true), Some(60_000 + CONFIRM_MS), "still held");
-        assert_eq!(c.lit_until_ms(60_000, false), None, "the recording ended");
-        c.released(61_000);
-        assert_eq!(c.lit_until_ms(61_000, true), Some(61_000 + CONFIRM_MS));
-        assert_eq!(c.lit_until_ms(61_000 + CONFIRM_MS - 1, true), Some(61_000 + CONFIRM_MS));
-        assert_eq!(c.lit_until_ms(61_000 + CONFIRM_MS, true), None, "timed out");
-        c.press(short(Button::Back), true, 62_000);
-        assert_eq!(c.lit_until_ms(62_000, true), None, "cancelled");
-        c.press(long(Button::Select), true, 63_000);
-        c.press(short(Button::Select), true, 63_500);
-        assert_eq!(c.lit_until_ms(63_500, true), None, "confirmed");
+        let mut p = Page::new();
+        assert_eq!(p.lit_until_ms(0, ID), None, "nothing asked");
+        p = asked_at(1_000);
+        assert_eq!(p.lit_until_ms(1_000, ID), Some(1_000 + CONFIRM_MS));
+        assert_eq!(p.lit_until_ms(60_000, ID), Some(60_000 + CONFIRM_MS), "still held");
+        assert_eq!(p.lit_until_ms(60_000, None), None, "the recording ended");
+        p.released(61_000);
+        assert_eq!(p.lit_until_ms(61_000, ID), Some(61_000 + CONFIRM_MS));
+        assert_eq!(p.lit_until_ms(61_000 + CONFIRM_MS - 1, ID), Some(61_000 + CONFIRM_MS));
+        assert_eq!(p.lit_until_ms(61_000 + CONFIRM_MS, ID), None, "timed out");
+        p.press(long(Button::Select), ID, 62_000);
+        p.press(short(Button::Back), ID, 62_500);
+        assert_eq!(p.lit_until_ms(62_500, ID), None, "cancelled");
+        p.press(long(Button::Select), ID, 63_000);
+        p.press(short(Button::Select), ID, 63_500);
+        assert_eq!(p.lit_until_ms(63_500, ID), None, "confirmed");
     }
 
     #[test]
     fn a_release_alone_asks_nothing() {
-        let mut c = Confirm::default();
-        c.released(0);
-        assert!(!c.asking(0, true));
-        assert_eq!(c.ends_ms(), None);
-        assert_eq!(c.press(short(Button::Select), true, 1), Pressed::Kept(Some(Act::Lap)));
+        let mut p = Page::new().following(ID);
+        p.released(0);
+        assert!(!p.asking(0, ID));
+        assert_eq!(p.ends_ms(), None);
+        assert_eq!(p.press(short(Button::Select), ID, 1), Pressed::Kept(Some(Act::Lap)));
     }
 
-    /// Back, any other button, or Select held again takes the confirmation away and does nothing
-    /// else, the page staying.
+    /// Back, any other button, or Select held past a long press takes "Stop?" away and does
+    /// nothing else, the page staying.
     #[test]
     fn any_other_press_cancels_and_stays() {
         for press in [short(Button::Back), short(Button::Up), short(Button::Down), long(Button::Back), long(Button::Up), long(Button::Down), long(Button::Select)] {
             for released in [false, true] {
-                let mut c = Confirm::default();
-                assert_eq!(c.press(long(Button::Select), true, 0), Pressed::Kept(None));
+                let mut p = asked_at(0);
                 if released {
-                    c.released(5);
+                    p.released(5);
                 }
-                assert_eq!(c.press(press, true, 10), Pressed::Kept(None), "{press:?}");
-                assert!(!c.asking(10, true), "{press:?}");
-                assert_eq!(c.press(short(Button::Select), true, 20), Pressed::Kept(Some(Act::Lap)), "{press:?}: asked afresh");
+                assert_eq!(p.press(press, ID, 10), Pressed::Kept(None), "{press:?}");
+                assert!(!p.asking(10, ID), "{press:?}");
+                assert_eq!(p.press(short(Button::Select), ID, 20), Pressed::Kept(Some(Act::Lap)), "{press:?}: asked afresh");
             }
         }
     }
 
     #[test]
     fn an_unanswered_confirmation_times_out_as_no() {
-        let mut c = Confirm::default();
-        c.press(long(Button::Select), true, 0);
-        c.released(500);
-        assert!(c.asking(500 + CONFIRM_MS - 1, true));
-        assert!(!c.asking(500 + CONFIRM_MS, true));
-        assert_eq!(c.press(short(Button::Select), true, 500 + CONFIRM_MS), Pressed::Kept(Some(Act::Lap)));
+        let mut p = asked_at(0);
+        p.released(500);
+        assert!(p.asking(500 + CONFIRM_MS - 1, ID));
+        assert!(!p.asking(500 + CONFIRM_MS, ID));
+        assert_eq!(p.press(short(Button::Select), ID, 500 + CONFIRM_MS), Pressed::Kept(Some(Act::Lap)));
     }
 
     /// A recording that ended while asked, by the console or a full log, leaves nothing to confirm.
     #[test]
     fn a_recording_ended_meanwhile_takes_the_confirmation_away() {
         for released in [false, true] {
-            let mut c = Confirm::default();
-            c.press(long(Button::Select), true, 0);
+            let mut p = asked_at(0);
             if released {
-                c.released(1);
+                p.released(1);
             }
-            assert!(!c.asking(1, false));
-            assert_eq!(c.press(short(Button::Select), false, 1), Pressed::Kept(Some(Act::Start)));
+            assert!(!p.asking(1, None));
+            assert_eq!(p.press(short(Button::Select), None, 1), Pressed::Kept(Some(Act::Start)));
         }
+    }
+
+    /// Stopped from the console while "Stop?" waits, and a new recording started within its
+    /// wait: the new one is not asked, and Select laps it.
+    #[test]
+    fn a_stop_question_does_not_outlive_its_recording() {
+        let mut p = asked_at(1_000);
+        p.released(1_500);
+        assert!(!p.asking(2_000, None), "stopped at 2 s");
+        let next = Some(8);
+        assert!(!p.asking(4_000, next), "started again at 3.5 s");
+        assert_eq!(p.lit_until_ms(4_000, next), None);
+        assert_eq!(p.press(short(Button::Select), next, 5_000), Pressed::Kept(Some(Act::Lap)));
+    }
+
+    #[test]
+    fn a_start_is_refused_for_the_log_then_room_then_the_clock() {
+        assert_eq!(refusal(None, 600, true), Some(Refusal::Log));
+        assert_eq!(refusal(Some(599), 600, true), Some(Refusal::Full));
+        assert_eq!(refusal(Some(599), 600, false), Some(Refusal::Full));
+        assert_eq!(refusal(Some(600), 600, false), Some(Refusal::Clock));
+        assert_eq!(refusal(Some(600), 600, true), None);
+    }
+
+    /// A refusal shows only once a start was tried, and only while it still holds: archiving
+    /// frees the room, or the clock is set, and the page says Select starts again.
+    #[test]
+    fn a_refusal_shown_follows_what_holds_now() {
+        let mut p = Page::new();
+        assert_eq!(p.shown(Some(Refusal::Full)), None, "nothing tried");
+        p.tried(None, Some(Refusal::Full));
+        assert_eq!(p.shown(Some(Refusal::Full)), Some(Refusal::Full));
+        assert_eq!(p.shown(None), None, "archived since");
+        p.tried(None, Some(Refusal::Clock));
+        assert_eq!(p.shown(Some(Refusal::Clock)), Some(Refusal::Clock));
+        assert_eq!(p.shown(None), None, "the clock set since");
+        p.tried(None, Some(Refusal::Log));
+        assert_eq!(p.shown(None), Some(Refusal::Log), "a failed write is not seen again");
+        assert_eq!(p.shown(Some(Refusal::Full)), Some(Refusal::Full));
+        p.tried(None, None);
+        assert_eq!(p.shown(None), Some(Refusal::Log), "a start refused for being already recording changes nothing");
+    }
+
+    /// A start that succeeded, from the page or the console, leaves no refusal behind.
+    #[test]
+    fn a_recording_begun_clears_the_refusal() {
+        let mut p = Page::new();
+        p.tried(None, Some(Refusal::Clock));
+        p.tried(ID, None);
+        assert_eq!(p, Page::Running { id: 7, asked: Asked::No });
+        assert_eq!(p.following(None).shown(Some(Refusal::Clock)), None, "stopped again: nothing tried");
+        let mut q = Page::new();
+        q.tried(None, Some(Refusal::Log));
+        assert_eq!(q.following(ID).following(None), Page::new());
     }
 }

@@ -15,6 +15,7 @@ inscribed-disc.workspace = true
 embedded-graphics.workspace = true
 incised-text.workspace = true
 wrist-ble.workspace = true
+wrist-logic = { path = "../wrist-logic" }
 
 [lints]
 workspace = true
