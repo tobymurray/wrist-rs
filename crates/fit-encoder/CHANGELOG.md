@@ -4,6 +4,17 @@ All notable changes to this crate are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this crate adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Every sport and sub-sport of FIT profile 21.223 as a constant, such as `Sport::RACKET` and
+  `SubSport::SQUASH`, with its name, generated from Garmin's profile.
+- `SubSport::sports` and `Sport::sub_sports`: the sports the profile lists a sub-sport under,
+  such as `racket` for `squash`, and the reverse.
+- `from_name` and `FromStr` on `Sport`, `SubSport`, `SwimStroke` and `ExerciseCategory`, which
+  read the profile's name, or a number, as `Display` writes them; `UnknownName` is their error.
+
 ## [0.1.2] – 2026-12-03
 
 ### Fixed
@@ -65,6 +76,7 @@ All notable changes to this crate are documented here. The format is based on
 - `Error` and `EmbeddedIoError` are non-exhaustive, and a `WriteError`'s chain names each
   cause once.
 
+[Unreleased]: https://github.com/tobymurray/wrist-rs/compare/fit-encoder-v0.1.2...HEAD
 [0.1.2]: https://github.com/tobymurray/wrist-rs/compare/fit-encoder-v0.1.1...fit-encoder-v0.1.2
 [0.1.1]: https://github.com/tobymurray/wrist-rs/compare/fit-encoder-v0.1.0...fit-encoder-v0.1.1
 [0.1.0]: https://github.com/tobymurray/wrist-rs/tree/fit-encoder-v0.1.0/crates/fit-encoder

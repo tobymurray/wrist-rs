@@ -53,5 +53,5 @@ pub use messages::{
 pub use raw::{RawField, RAW_FIELDS_MAX};
 pub use types::{
     BaseType, ExerciseCategory, Manufacturer, Position, Sport, SubSport, SwimStroke, Timestamp,
-    FIT_EPOCH_UNIX,
+    UnknownName, FIT_EPOCH_UNIX,
 };

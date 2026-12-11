@@ -266,8 +266,18 @@ macro_rules! profile_enum {
                     _ => None,
                 }
             }
+
+            /// The value the profile names `name`.
+            #[must_use]
+            pub fn from_name(name: &str) -> Option<Self> {
+                match name {
+                    $($profile => Some(Self::$name),)*
+                    _ => None,
+                }
+            }
         }
 
+        /// The profile's name, or the number of a value it does not name.
         impl core::fmt::Display for $ty {
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 match self.name() {
@@ -276,8 +286,29 @@ macro_rules! profile_enum {
                 }
             }
         }
+
+        /// What `Display` writes: the profile's name, or any number.
+        impl core::str::FromStr for $ty {
+            type Err = $crate::UnknownName;
+
+            fn from_str(s: &str) -> Result<Self, $crate::UnknownName> {
+                Self::from_name(s).or_else(|| s.parse().ok().map(Self)).ok_or($crate::UnknownName)
+            }
+        }
     };
 }
+
+/// A name the FIT profile does not give the type parsed, which is not a number either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct UnknownName;
+
+impl core::fmt::Display for UnknownName {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("not a name in the FIT profile")
+    }
+}
+
+impl core::error::Error for UnknownName {}
 
 profile_enum! {
     /// What a file holds, the FIT profile's `file` type.
@@ -286,49 +317,8 @@ profile_enum! {
     }
 }
 
-profile_enum! {
-    /// A sport, the FIT profile's `sport` type.
-    Sport {
-        GENERIC = 0, "generic";
-        RUNNING = 1, "running";
-        CYCLING = 2, "cycling";
-        TRANSITION = 3, "transition";
-        FITNESS_EQUIPMENT = 4, "fitness_equipment";
-        SWIMMING = 5, "swimming";
-        TRAINING = 10, "training";
-        WALKING = 11, "walking";
-        ROWING = 15, "rowing";
-        HIKING = 17, "hiking";
-        HIIT = 62, "hiit";
-    }
-}
-
-profile_enum! {
-    /// A sport's variant, the FIT profile's `sub_sport` type.
-    SubSport {
-        GENERIC = 0, "generic";
-        TREADMILL = 1, "treadmill";
-        STREET = 2, "street";
-        TRAIL = 3, "trail";
-        TRACK = 4, "track";
-        SPIN = 5, "spin";
-        INDOOR_CYCLING = 6, "indoor_cycling";
-        ROAD = 7, "road";
-        MOUNTAIN = 8, "mountain";
-        INDOOR_ROWING = 14, "indoor_rowing";
-        ELLIPTICAL = 15, "elliptical";
-        STAIR_CLIMBING = 16, "stair_climbing";
-        LAP_SWIMMING = 17, "lap_swimming";
-        OPEN_WATER = 18, "open_water";
-        STRENGTH_TRAINING = 20, "strength_training";
-        CARDIO_TRAINING = 26, "cardio_training";
-        INDOOR_WALKING = 27, "indoor_walking";
-        BIKE_TO_RUN_TRANSITION = 32, "bike_to_run_transition";
-        RUN_TO_BIKE_TRANSITION = 33, "run_to_bike_transition";
-        SWIM_TO_BIKE_TRANSITION = 34, "swim_to_bike_transition";
-        INDOOR_RUNNING = 45, "indoor_running";
-    }
-}
+mod sport;
+pub use sport::{Sport, SubSport};
 
 profile_enum! {
     /// A swimming stroke, the FIT profile's `swim_stroke` type.
@@ -530,8 +520,46 @@ mod tests {
         assert_eq!(FileType::ACTIVITY.get(), 4);
         assert_eq!(FileType::new(9).get(), 9);
         assert_eq!(Sport::new(1), Sport::RUNNING);
-        assert_eq!(SubSport::new(58).get(), 58);
-        assert_eq!((Sport::RUNNING.name(), Sport::new(30).name()), (Some("running"), None));
-        assert_eq!([Sport::CYCLING.to_string(), SubSport::new(58).to_string()], ["cycling", "58"]);
+        assert_eq!(SubSport::new(60).get(), 60);
+        assert_eq!((Sport::RUNNING.name(), Sport::new(50).name()), (Some("running"), None));
+        assert_eq!([Sport::CYCLING.to_string(), SubSport::new(60).to_string()], ["cycling", "60"]);
+    }
+
+    #[test]
+    fn names_parse_back() {
+        for v in 0..=u8::MAX {
+            let (sport, sub) = (Sport::new(v), SubSport::new(v));
+            assert_eq!(sport.to_string().parse(), Ok(sport));
+            assert_eq!(sub.to_string().parse(), Ok(sub));
+            assert_eq!(sport.name().and_then(Sport::from_name), sport.name().map(|_| sport));
+            assert_eq!(sub.name().and_then(SubSport::from_name), sub.name().map(|_| sub));
+        }
+        assert_eq!("squash".parse(), Ok(SubSport::SQUASH));
+        assert_eq!(Sport::from_name("racket"), Some(Sport::new(64)));
+        assert_eq!(SwimStroke::from_name("im"), Some(SwimStroke::IM));
+        assert_eq!("unknown".parse(), Ok(ExerciseCategory::UNKNOWN));
+        assert_eq!(Sport::from_name("64"), None);
+        for bad in ["Running", "", "256", "-1", "racket "] {
+            assert_eq!(bad.parse::<Sport>(), Err(UnknownName), "{bad:?}");
+        }
+        assert_eq!(UnknownName.to_string(), "not a name in the FIT profile");
+    }
+
+    #[test]
+    fn sub_sports_and_their_sports() {
+        assert_eq!(SubSport::SQUASH.sports(), [Sport::RACKET]);
+        assert_eq!(SubSport::TREADMILL.sports(), [Sport::RUNNING, Sport::FITNESS_EQUIPMENT]);
+        assert_eq!(SubSport::GENERIC.sports(), []);
+        assert_eq!(SubSport::new(60).sports(), []);
+        assert_eq!(Sport::VOLLEYBALL.sub_sports(), []);
+        assert!(Sport::RACKET.sub_sports().contains(&SubSport::PICKLEBALL));
+        for v in 0..=u8::MAX {
+            for &sport in SubSport::new(v).sports() {
+                assert!(sport.sub_sports().contains(&SubSport::new(v)), "{v} under {sport}");
+            }
+            for &sub in Sport::new(v).sub_sports() {
+                assert!(sub.sports().contains(&Sport::new(v)), "{sub} under {v}");
+            }
+        }
     }
 }

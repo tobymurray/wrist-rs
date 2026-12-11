@@ -8,8 +8,8 @@ examine_globs = ["crates/bluenrg2/**", "crates/fit-encoder/**", "crates/wrist-bl
 additional_cargo_test_args = ["--", "--skip", "every_peripheral", "--skip", "the_phone_machine", "--skip", "the_chip_is_reset", "--skip", "the_reconciler_keeps"]
 # The replay's reading of a capture is a diagnostic: its fixtures check the core through it.
 # The workout log's fake flash is the tests' own instrument. The display's catalogue is
-# generated from l10n/.
-exclude_globs = ["crates/wrist-ble-sim/src/replay.rs", "crates/wrist-ble-sim/src/bin/replay.rs", "crates/wrist-workout/src/fake.rs", "crates/wrist-display/src/l10n/generated.rs"]
+# generated from l10n/, and fit-encoder's sports from Garmin's profile.
+exclude_globs = ["crates/wrist-ble-sim/src/replay.rs", "crates/wrist-ble-sim/src/bin/replay.rs", "crates/wrist-workout/src/fake.rs", "crates/wrist-display/src/l10n/generated.rs", "crates/fit-encoder/src/types/sport.rs"]
 # A put that claims to have gone without emptying the line leaves `feed` no room: it spins.
 # A FIT record or definition header's bits do not overlap, so `|` and `^` build the same
 # byte. An altitude equal to the ascent filter's extreme counts nothing whichever way it is
