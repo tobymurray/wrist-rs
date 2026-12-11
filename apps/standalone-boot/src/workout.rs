@@ -11,11 +11,8 @@ use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMu
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
-use wrist_workout::record::{
-    local_start, seconds_of_room, utc_of, zone_quarters, Cadence, WallClock, CARDIO_SPORT,
-    CARDIO_SUB_SPORT, MIN_START_SECONDS,
-};
-use wrist_workout::{Channels, DropUnarchived, Ending, Error, Log, Scanned, Start, Summary};
+use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, WallClock, CARDIO, MIN_START_SECONDS};
+use wrist_workout::{DropUnarchived, Ending, Error, Log, Scanned, Summary};
 
 use wrist_display::glass::pages::{Recording, Refusal};
 use wrist_logic::workout::Act;
@@ -141,7 +138,7 @@ pub fn view(now_ms: u64, asking: bool) -> (Recording, Option<u64>) {
             let next = s.started_ms.saturating_add(u64::from(elapsed_s).saturating_add(1) * 1_000);
             (Recording::Running { elapsed_s, laps: s.laps, confirm: asking }, Some(next))
         }
-        None => (Recording::Ready { room_s: Some(seconds_of_room(w.log.headroom(), Channels::HEART_RATE)), refused }, None),
+        None => (Recording::Ready { room_s: Some(CARDIO.room(w.log.headroom())), refused }, None),
     })
     .unwrap_or((Recording::Ready { room_s: None, refused }, None))
 }
@@ -271,7 +268,7 @@ fn not_mounted(uart: Uart) {
 fn room() -> Option<Result<u32, u32>> {
     with(|w| match &w.session {
         Some(s) => Err(s.id),
-        None => Ok(seconds_of_room(w.log.headroom(), Channels::HEART_RATE)),
+        None => Ok(CARDIO.room(w.log.headroom())),
     })
 }
 
@@ -344,14 +341,7 @@ async fn start(uart: Uart) -> Option<Refusal> {
         return Some(Refusal::Clock);
     };
     let started = with(|w| {
-        let start = Start {
-            utc: start_utc,
-            sport: CARDIO_SPORT,
-            sub_sport: CARDIO_SUB_SPORT,
-            channels: Channels::HEART_RATE,
-            zone_quarters: zone.and_then(zone_quarters),
-        };
-        let id = w.log.start(start)?;
+        let id = w.log.start(CARDIO.start(start_utc, zone.and_then(zone_quarters)))?;
         let clock = WallClock::new(utc, now);
         w.session = Some(Session { id, cadence: Cadence::new(now), clock, zone_minutes: zone.unwrap_or(0), started_ms: now, laps: 0 });
         Ok(id)

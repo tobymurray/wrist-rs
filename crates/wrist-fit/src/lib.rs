@@ -7,7 +7,7 @@ use wrist_flash::plan::crc32_continue;
 use wrist_logic::time::civil_of_seconds;
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::{QUAD, QUADS_PER_PAGE};
-use wrist_workout::record::{local_start, CARDIO_SUB_SPORT};
+use wrist_workout::record::{local_start, Kind, KINDS};
 use wrist_workout::{Ending, Flash, Summary, Unreadable};
 
 const PAGES: u16 = WORKOUT_LOG.end - WORKOUT_LOG.start;
@@ -114,6 +114,6 @@ pub fn render(dump: &mut Dump, id: u32, software_version: u16) -> Result<(Vec<u8
 #[must_use]
 pub fn file_name(s: &Summary) -> String {
     let c = civil_of_seconds(local_start(s.header.start_utc, s.header.zone_quarters));
-    let sport = if s.header.sub_sport == CARDIO_SUB_SPORT { "cardio" } else { "activity" };
+    let sport = Kind::of(&s.header, KINDS).map_or("activity", |k| k.word);
     format!("{:04}-{:02}-{:02}-{:02}{:02}-{sport}-{}.fit", c.year, c.month, c.day, c.hour, c.minute, s.header.id)
 }
