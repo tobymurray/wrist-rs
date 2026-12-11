@@ -270,10 +270,7 @@ macro_rules! profile_enum {
             /// The value the profile names `name`.
             #[must_use]
             pub fn from_name(name: &str) -> Option<Self> {
-                match name {
-                    $($profile => Some(Self::$name),)*
-                    _ => None,
-                }
+                [$(Self::$name),*].into_iter().find(|v| v.name() == Some(name))
             }
         }
 
@@ -287,12 +284,18 @@ macro_rules! profile_enum {
             }
         }
 
-        /// What `Display` writes: the profile's name, or any number.
+        /// Exactly what `Display` writes: the profile's name, or in decimal the number of a value
+        /// it does not name, other than FIT's "none". For any number, use `new` on the integer.
         impl core::str::FromStr for $ty {
             type Err = $crate::UnknownName;
 
             fn from_str(s: &str) -> Result<Self, $crate::UnknownName> {
-                Self::from_name(s).or_else(|| s.parse().ok().map(Self)).ok_or($crate::UnknownName)
+                let decimal =
+                    s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'));
+                let number = s.parse().ok().filter(|&n| decimal && n != <$repr>::MAX).map(Self);
+                Self::from_name(s)
+                    .or(number.filter(|v| v.name().is_none()))
+                    .ok_or($crate::UnknownName)
             }
         }
     };
@@ -466,7 +469,7 @@ mod tests {
 
     #[test]
     fn names_parse_back() {
-        for v in 0..=u8::MAX {
+        for v in 0..u8::MAX {
             let (sport, sub) = (Sport::new(v), SubSport::new(v));
             assert_eq!(sport.to_string().parse(), Ok(sport));
             assert_eq!(sub.to_string().parse(), Ok(sub));
@@ -478,9 +481,12 @@ mod tests {
         assert_eq!(SwimStroke::from_name("im"), Some(SwimStroke::IM));
         assert_eq!("unknown".parse(), Ok(ExerciseCategory::UNKNOWN));
         assert_eq!(Sport::from_name("64"), None);
-        for bad in ["Running", "", "256", "-1", "racket "] {
+        assert_eq!(("50".parse(), "0".parse()), (Ok(Sport::new(50)), Ok(FileType::new(0))));
+        assert_eq!("65533".parse(), Ok(ExerciseCategory::new(65_533)));
+        for bad in ["Running", "", "256", "-1", "racket ", "+50", "050", "00", "255", "1", "0"] {
             assert_eq!(bad.parse::<Sport>(), Err(UnknownName), "{bad:?}");
         }
+        assert_eq!("65535".parse::<ExerciseCategory>(), Err(UnknownName));
         assert_eq!(UnknownName.to_string(), "not a name in the FIT profile");
     }
 

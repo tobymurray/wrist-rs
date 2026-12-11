@@ -14,7 +14,8 @@ All notable changes to this crate are documented here. The format is based on
 - `SubSport::sports`: the sports the profile lists a sub-sport under, such as `racket` for
   `squash`, as `Sports`: any sport, those listed, or none stated.
 - `from_name` and `FromStr` on `Sport`, `SubSport`, `SwimStroke` and `ExerciseCategory`, which
-  read the profile's name, or a number, as `Display` writes them; `UnknownName` is their error.
+  read exactly what `Display` writes: the profile's name, or the number of a value it does not
+  name; `UnknownName` is their error.
 
 ### Changed
 
