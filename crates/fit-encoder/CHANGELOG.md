@@ -16,6 +16,10 @@ All notable changes to this crate are documented here. The format is based on
 - `from_name` and `FromStr` on `Sport`, `SubSport`, `SwimStroke` and `ExerciseCategory`, which
   read exactly what `Display` writes: the profile's name, or the number of a value it does not
   name; `UnknownName` is their error.
+- `Leg::from_name`, the session a profile name gives: `volleyball` is `volleyball`/`generic`,
+  `squash` is `racket`/`squash`, and `running/treadmill` names both; a name that gives no one
+  session, or a pool swim without its pool, is a `NameError`. `Leg::sport` and `Leg::sub_sport`
+  read a leg's back.
 
 ### Changed
 
