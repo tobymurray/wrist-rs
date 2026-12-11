@@ -110,6 +110,23 @@ pub fn render(dump: &mut Dump, id: u32, software_version: u16) -> Result<(Vec<u8
     Ok((bytes, summary))
 }
 
+/// The version in `reported`, the watch's `standalone-boot 0.6.0+local ...`, in FIT's
+/// hundredths: 0.6.0 is 60. None for one with a minor or patch above 9, which hundredths cannot
+/// tell apart from another.
+#[must_use]
+pub fn software_version(reported: &str) -> Option<u16> {
+    let (_, rest) = reported.split_once("standalone-boot ")?;
+    let semver = rest.split(|c: char| c != '.' && !c.is_ascii_digit()).next()?;
+    let mut parts = semver.split('.').map(|p| p.parse::<u16>().ok());
+    let (Some(Some(major)), Some(Some(minor)), Some(Some(patch)), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return None;
+    };
+    if minor > 9 || patch > 9 {
+        return None;
+    }
+    major.checked_mul(100)?.checked_add(minor * 10 + patch)
+}
+
 /// `2026-12-10-1720-cardio-4.fit`: the activity's local start, its sport and its number.
 #[must_use]
 pub fn file_name(s: &Summary) -> String {

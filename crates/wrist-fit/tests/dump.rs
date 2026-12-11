@@ -115,6 +115,17 @@ fn a_dump_that_did_not_arrive_whole_is_refused() {
     assert!(wrist_fit::parse(&joined(lines[..lines.len() - 1].to_vec())).err().unwrap().contains("did not end"));
 }
 
+#[test]
+fn a_version_is_in_hundredths_unless_they_cannot_hold_it() {
+    assert_eq!(wrist_fit::software_version("[usb] standalone-boot 0.6.0+local build b2bb899c80a9 crc B0071C5C"), Some(60));
+    assert_eq!(wrist_fit::software_version("standalone-boot 1.2.3"), Some(123));
+    assert_eq!(wrist_fit::software_version("standalone-boot 9.9.9-rc1"), Some(999));
+    for refused in ["standalone-boot 0.10.0", "standalone-boot 0.6.10", "standalone-boot 1.0", "standalone-boot 1.0.0.1", "standalone-boot 656.0.0", "standalone-boot x", "boot 0.6.0"] {
+        assert_eq!(wrist_fit::software_version(refused), None, "{refused}");
+    }
+    assert_eq!(wrist_fit::software_version("standalone-boot 655.3.5"), Some(65_535));
+}
+
 /// A quad-word the watch could not read is unreadable here too, and the CRC still holds.
 #[test]
 fn an_unreadable_quad_word_stays_unreadable() {

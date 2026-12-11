@@ -48,13 +48,10 @@ def fit_whole(data):
     return None
 
 
-def software_version(text):
-    """The version the watch reports, in hundredths as FIT takes it: 0.6.0 is 60."""
-    m = re.search(r'standalone-boot (\d+)\.(\d+)\.(\d+)', text)
-    if not m:
-        return None
-    major, minor, patch = (int(g) for g in m.groups())
-    return major * 100 + minor * 10 + patch
+def version_line(text):
+    """The watch's `standalone-boot ...` line, as `version` reports it."""
+    m = re.search(r'standalone-boot [^\n]*\n', text)
+    return m.group(0).strip() if m else None
 
 
 def main():
@@ -70,7 +67,7 @@ def main():
     try:
         link.hasten()
         link.send('version')
-        version = software_version(link.read(4.0, software_version))
+        version = version_line(link.read(4.0, version_line))
         if version is None:
             sys.exit('the watch did not say its version')
         link.send('workout')
@@ -82,7 +79,7 @@ def main():
             f.write(dump)
             f.flush()
             run = subprocess.run(['cargo', 'run', '-q', '--release', '-p', 'wrist-fit', '--',
-                                  f.name, str(args.id), str(version), str(out)],
+                                  f.name, str(args.id), version, str(out)],
                                  cwd=ROOT, capture_output=True, text=True)
         if run.returncode != 0:
             sys.exit(run.stderr.strip() or 'wrist-fit failed')

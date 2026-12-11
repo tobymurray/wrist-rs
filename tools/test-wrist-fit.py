@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host tests for wrist-fit.py: its checks of a FIT file and of the watch's version, and where it saves; no watch needed."""
+"""Host tests for wrist-fit.py: its checks of a FIT file, the watch's version line, and where it saves; no watch needed."""
 import importlib.util
 import os
 from pathlib import Path
@@ -43,10 +43,11 @@ class Whole(unittest.TestCase):
 
 
 class Version(unittest.TestCase):
-    def test_the_version_in_hundredths(self):
-        self.assertEqual(wrist_fit.software_version('[usb] standalone-boot 0.6.0+local build 1 crc 2'), 60)
-        self.assertEqual(wrist_fit.software_version('[usb] standalone-boot 1.2.3 build'), 123)
-        self.assertIsNone(wrist_fit.software_version('[usb] ping'))
+    def test_the_version_line_is_passed_on_whole(self):
+        self.assertEqual(wrist_fit.version_line('[hb] 1\n[usb] standalone-boot 0.10.0+local build 1 crc 2\n'),
+                         'standalone-boot 0.10.0+local build 1 crc 2')
+        self.assertIsNone(wrist_fit.version_line('[usb] standalone-boot 0.6'))
+        self.assertIsNone(wrist_fit.version_line('[usb] ping\n'))
 
 
 class Out(unittest.TestCase):
@@ -59,7 +60,7 @@ class Out(unittest.TestCase):
                 self.cmd = cmd
 
             def read(self, seconds, done):
-                return {'version': '[usb] standalone-boot 0.6.0 build', 'workout': '[workout] not recording\n'}.get(
+                return {'version': '[usb] standalone-boot 0.6.0 build\n', 'workout': '[workout] not recording\n'}.get(
                     self.cmd, '[dump] end 0 crc 0x00000000\n')
 
             def close(self):
