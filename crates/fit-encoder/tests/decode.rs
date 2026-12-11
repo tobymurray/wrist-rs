@@ -593,96 +593,120 @@ fn a_damaged_file_is_refused() {
     assert!(fitparser::from_bytes(&bytes[..bytes.len() - 1]).is_err());
 }
 
-/// Every named sport and sub-sport, against both decoders' names for its number.
+/// Every profile value both this crate and a decoder name, by the same name. A decoder names
+/// `all`, 254, which only goals carry.
 #[test]
-fn sport_numbers() {
-    let sports = [
-        (Sport::GENERIC, "generic", typedef::Sport::GENERIC),
-        (Sport::RUNNING, "running", typedef::Sport::RUNNING),
-        (Sport::CYCLING, "cycling", typedef::Sport::CYCLING),
-        (Sport::TRANSITION, "transition", typedef::Sport::TRANSITION),
-        (Sport::FITNESS_EQUIPMENT, "fitness_equipment", typedef::Sport::FITNESS_EQUIPMENT),
-        (Sport::SWIMMING, "swimming", typedef::Sport::SWIMMING),
-        (Sport::TRAINING, "training", typedef::Sport::TRAINING),
-        (Sport::WALKING, "walking", typedef::Sport::WALKING),
-        (Sport::ROWING, "rowing", typedef::Sport::ROWING),
-        (Sport::HIKING, "hiking", typedef::Sport::HIKING),
-        (Sport::HIIT, "hiit", typedef::Sport::HIIT),
-    ];
-    let subs = [
-        (SubSport::GENERIC, "generic", typedef::SubSport::GENERIC),
-        (SubSport::TREADMILL, "treadmill", typedef::SubSport::TREADMILL),
-        (SubSport::STREET, "street", typedef::SubSport::STREET),
-        (SubSport::TRAIL, "trail", typedef::SubSport::TRAIL),
-        (SubSport::TRACK, "track", typedef::SubSport::TRACK),
-        (SubSport::SPIN, "spin", typedef::SubSport::SPIN),
-        (SubSport::INDOOR_CYCLING, "indoor_cycling", typedef::SubSport::INDOOR_CYCLING),
-        (SubSport::ROAD, "road", typedef::SubSport::ROAD),
-        (SubSport::MOUNTAIN, "mountain", typedef::SubSport::MOUNTAIN),
-        (SubSport::INDOOR_ROWING, "indoor_rowing", typedef::SubSport::INDOOR_ROWING),
-        (SubSport::ELLIPTICAL, "elliptical", typedef::SubSport::ELLIPTICAL),
-        (SubSport::STAIR_CLIMBING, "stair_climbing", typedef::SubSport::STAIR_CLIMBING),
-        (SubSport::LAP_SWIMMING, "lap_swimming", typedef::SubSport::LAP_SWIMMING),
-        (SubSport::OPEN_WATER, "open_water", typedef::SubSport::OPEN_WATER),
-        (SubSport::STRENGTH_TRAINING, "strength_training", typedef::SubSport::STRENGTH_TRAINING),
-        (SubSport::CARDIO_TRAINING, "cardio_training", typedef::SubSport::CARDIO_TRAINING),
-        (SubSport::INDOOR_WALKING, "indoor_walking", typedef::SubSport::INDOOR_WALKING),
-        (
-            SubSport::BIKE_TO_RUN_TRANSITION,
-            "bike_to_run_transition",
-            typedef::SubSport::BIKE_TO_RUN_TRANSITION,
-        ),
-        (
-            SubSport::RUN_TO_BIKE_TRANSITION,
-            "run_to_bike_transition",
-            typedef::SubSport::RUN_TO_BIKE_TRANSITION,
-        ),
-        (
-            SubSport::SWIM_TO_BIKE_TRANSITION,
-            "swim_to_bike_transition",
-            typedef::SubSport::SWIM_TO_BIKE_TRANSITION,
-        ),
-        (SubSport::INDOOR_RUNNING, "indoor_running", typedef::SubSport::INDOOR_RUNNING),
-    ];
-    for (sport, name, _) in sports {
-        assert_eq!(sport.name(), Some(name));
+fn profile_names_match_both_decoders() {
+    use fitparser::profile::field_types as fp;
+    fn known(name: String) -> Option<String> {
+        let unnamed = name.ends_with(')')
+            || name.starts_with("unknown_variant_")
+            || name.starts_with(|c: char| c.is_ascii_digit());
+        (!unnamed).then_some(name)
     }
-    for (sub, name, _) in subs {
-        assert_eq!(sub.name(), Some(name));
+    fn agree(
+        table: &str,
+        values: impl Iterator<Item = u16>,
+        ours: impl Fn(u16) -> Option<&'static str>,
+        theirs: impl Fn(u16) -> [Option<String>; 2],
+    ) {
+        let mut agreed = 0;
+        for v in values {
+            for name in theirs(v).into_iter().flatten() {
+                if table.ends_with("sport") && v == 254 {
+                    assert_eq!((ours(v), name.as_str()), (None, "all"));
+                } else {
+                    assert_eq!(ours(v), Some(name.as_str()), "{table} {v}");
+                    agreed += 1;
+                }
+            }
+        }
+        assert!(agreed > 0, "{table}");
     }
-    let n = sports.len().max(subs.len());
-    // A lap swim is a pool swim's.
-    let leg = |i: usize| match subs[i % subs.len()] {
-        sub @ (SubSport::LAP_SWIMMING, ..) => (sports[5], sub),
-        sub => (sports[i % sports.len()], sub),
-    };
+    let byte = |v: u16| u8::try_from(v).unwrap();
+    agree(
+        "sport",
+        0..=255,
+        |v| Sport::new(byte(v)).name(),
+        |v| {
+            [
+                known(fp::Sport::from(byte(v)).to_string()),
+                known(typedef::Sport(byte(v)).to_string()),
+            ]
+        },
+    );
+    agree(
+        "sub_sport",
+        0..=255,
+        |v| SubSport::new(byte(v)).name(),
+        |v| {
+            [
+                known(fp::SubSport::from(byte(v)).to_string()),
+                known(typedef::SubSport(byte(v)).to_string()),
+            ]
+        },
+    );
+    agree(
+        "swim_stroke",
+        0..=255,
+        |v| SwimStroke::new(byte(v)).name(),
+        |v| {
+            [
+                known(fp::SwimStroke::from(byte(v)).to_string()),
+                known(typedef::SwimStroke(byte(v)).to_string()),
+            ]
+        },
+    );
+    agree(
+        "exercise_category",
+        0..=u16::MAX,
+        |v| ExerciseCategory::new(v).name(),
+        |v| {
+            [
+                known(fp::ExerciseCategory::from(v).to_string()),
+                known(typedef::ExerciseCategory(v).to_string()),
+            ]
+        },
+    );
+}
+
+/// Sessions of sports and sub-sports by constant, read back by both decoders by name.
+#[test]
+fn sports_by_name() {
+    let legs = [
+        (Sport::TENNIS, SubSport::GENERIC),
+        (Sport::RACKET, SubSport::SQUASH),
+        (Sport::RACKET, SubSport::PICKLEBALL),
+        (Sport::RACKET, SubSport::BADMINTON),
+        (Sport::VOLLEYBALL, SubSport::GENERIC),
+        (Sport::ROCK_CLIMBING, SubSport::BOULDERING),
+        (Sport::HIKING, SubSport::RUCKING),
+        (Sport::CROSS_COUNTRY_SKIING, SubSport::SKATE_SKIING),
+    ];
     let t = at(0);
     let mut steps = vec![Step::Start(t)];
-    steps.extend((0..n).map(|i| match leg(i) {
-        (_, (SubSport::LAP_SWIMMING, ..)) => Step::PoolSwim(t, Pool::meters(25.0)),
-        ((sport, ..), (sub, ..)) => Step::Session(t, sport, sub),
-    }));
-    steps.extend([Step::Session(t, Sport::new(30), SubSport::new(58)), Step::End(t)]);
+    steps.extend(legs.map(|(sport, sub)| Step::Session(t, sport, sub)));
+    steps.extend([Step::Session(t, Sport::new(50), SubSport::new(60)), Step::End(t)]);
     let bytes = encode(Options::new(), &steps);
 
-    let recs = fitparser::from_bytes(&bytes).unwrap();
-    let sessions = of_kind(&recs, "session");
+    let sessions = of_kind(&fitparser::from_bytes(&bytes).unwrap(), "session");
     let fit = rustyfit::Decoder::new().decode(&bytes[..]).unwrap().unwrap();
     let rs: Vec<mesgdef::Session> =
         fit.messages.iter().filter(|m| m.num.0 == 18).map(mesgdef::Session::from).collect();
-    for i in 0..n {
-        let ((_, sport, rs_sport), (_, sub, rs_sub)) = leg(i);
-        assert_eq!(
-            (text(&sessions[i]["sport"]), text(&sessions[i]["sub_sport"])),
-            (sport.to_owned(), sub.to_owned())
-        );
-        assert_eq!((rs[i].sport, rs[i].sub_sport), (rs_sport, rs_sub));
+    assert_eq!((sessions.len(), rs.len()), (legs.len() + 1, legs.len() + 1));
+    for ((&(sport, sub), fp), rs) in legs.iter().zip(&sessions).zip(&rs) {
+        let fp = (text(&fp["sport"]), text(&fp["sub_sport"]));
+        let rs = (rs.sport.to_string(), rs.sub_sport.to_string());
+        for names in [fp, rs] {
+            assert_eq!((names.0.parse(), names.1.parse()), (Ok(sport), Ok(sub)), "{names:?}");
+        }
     }
-    assert_eq!((rs[n].sport.0, rs[n].sub_sport.0), (30, 58));
-    assert_eq!(rs.len(), n + 1);
+    let (fp, rs) = (&sessions[legs.len()], &rs[legs.len()]);
+    assert_eq!((text(&fp["sport"]), text(&fp["sub_sport"])), ("50".into(), "60".into()));
+    assert_eq!((rs.sport.0, rs.sub_sport.0), (50, 60));
     // With no heart rate, its summary is "none": absent to fitparser.
-    assert!(!sessions[n].contains_key("avg_heart_rate"));
-    assert_eq!(rs[n].avg_heart_rate, 0xFF);
+    assert!(!fp.contains_key("avg_heart_rate"));
+    assert_eq!(rs.avg_heart_rate, 0xFF);
 }
 
 /// Every record and summary field by fitparser's name, with its scale and offset applied.

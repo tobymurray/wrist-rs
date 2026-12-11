@@ -4,6 +4,30 @@ All notable changes to this crate are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this crate adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Every value of FIT profile 21.223's `sport`, `sub_sport`, `swim_stroke` and
+  `exercise_category` as a constant, such as `Sport::RACKET`, `SubSport::SQUASH` and
+  `SwimStroke::IM_BY_ROUND`, with its name, except `all` (254), which only goals carry.
+- `SubSport::sports`: the sports the profile lists a sub-sport under, such as `racket` for
+  `squash`, as `Sports`: any sport, those listed, or none stated.
+- `from_name` and `FromStr` on `Sport`, `SubSport`, `SwimStroke` and `ExerciseCategory`, which
+  read exactly what `Display` writes: the profile's name, or the number of a value it does not
+  name; `UnknownName` is their error.
+- `Leg::from_name`, the session a profile name gives: `volleyball` is `volleyball`/`generic`,
+  `squash` is `racket`/`squash`, and `running/treadmill` names both; a name that gives no one
+  session, or a pool swim without its pool, is a `NameError`. `Leg::sport` and `Leg::sub_sport`
+  read a leg's back.
+
+### Changed
+
+- `Display` writes the profile's name for the values 0.1.2 wrote as numbers, such as
+  `virtual_activity` for sub-sport 58.
+- `Leg::check`, and so `Writer::leg` and `Writer::session`, refuse a sport or sub-sport of 254,
+  the profile's `all`, which only goals carry.
+
 ## [0.1.2] – 2026-12-03
 
 ### Fixed
@@ -65,6 +89,7 @@ All notable changes to this crate are documented here. The format is based on
 - `Error` and `EmbeddedIoError` are non-exhaustive, and a `WriteError`'s chain names each
   cause once.
 
+[Unreleased]: https://github.com/tobymurray/wrist-rs/compare/fit-encoder-v0.1.2...HEAD
 [0.1.2]: https://github.com/tobymurray/wrist-rs/compare/fit-encoder-v0.1.1...fit-encoder-v0.1.2
 [0.1.1]: https://github.com/tobymurray/wrist-rs/compare/fit-encoder-v0.1.0...fit-encoder-v0.1.1
 [0.1.0]: https://github.com/tobymurray/wrist-rs/tree/fit-encoder-v0.1.0/crates/fit-encoder

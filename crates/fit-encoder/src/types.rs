@@ -266,8 +266,15 @@ macro_rules! profile_enum {
                     _ => None,
                 }
             }
+
+            /// The value the profile names `name`.
+            #[must_use]
+            pub fn from_name(name: &str) -> Option<Self> {
+                [$(Self::$name),*].into_iter().find(|v| v.name() == Some(name))
+            }
         }
 
+        /// The profile's name, or the number of a value it does not name.
         impl core::fmt::Display for $ty {
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 match self.name() {
@@ -276,8 +283,35 @@ macro_rules! profile_enum {
                 }
             }
         }
+
+        /// Exactly what `Display` writes: the profile's name, or in decimal the number of a value
+        /// it does not name, other than FIT's "none". For any number, use `new` on the integer.
+        impl core::str::FromStr for $ty {
+            type Err = $crate::UnknownName;
+
+            fn from_str(s: &str) -> Result<Self, $crate::UnknownName> {
+                let decimal =
+                    s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'));
+                let number = s.parse().ok().filter(|&n| decimal && n != <$repr>::MAX).map(Self);
+                Self::from_name(s)
+                    .or(number.filter(|v| v.name().is_none()))
+                    .ok_or($crate::UnknownName)
+            }
+        }
     };
 }
+
+/// A name the FIT profile does not give the type parsed, which is not a number either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct UnknownName;
+
+impl core::fmt::Display for UnknownName {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("not a name in the FIT profile")
+    }
+}
+
+impl core::error::Error for UnknownName {}
 
 profile_enum! {
     /// What a file holds, the FIT profile's `file` type.
@@ -286,121 +320,19 @@ profile_enum! {
     }
 }
 
-profile_enum! {
-    /// A sport, the FIT profile's `sport` type.
-    Sport {
-        GENERIC = 0, "generic";
-        RUNNING = 1, "running";
-        CYCLING = 2, "cycling";
-        TRANSITION = 3, "transition";
-        FITNESS_EQUIPMENT = 4, "fitness_equipment";
-        SWIMMING = 5, "swimming";
-        TRAINING = 10, "training";
-        WALKING = 11, "walking";
-        ROWING = 15, "rowing";
-        HIKING = 17, "hiking";
-        HIIT = 62, "hiit";
-    }
-}
+mod profile;
+pub use profile::{ExerciseCategory, Sport, SubSport, SwimStroke};
 
-profile_enum! {
-    /// A sport's variant, the FIT profile's `sub_sport` type.
-    SubSport {
-        GENERIC = 0, "generic";
-        TREADMILL = 1, "treadmill";
-        STREET = 2, "street";
-        TRAIL = 3, "trail";
-        TRACK = 4, "track";
-        SPIN = 5, "spin";
-        INDOOR_CYCLING = 6, "indoor_cycling";
-        ROAD = 7, "road";
-        MOUNTAIN = 8, "mountain";
-        INDOOR_ROWING = 14, "indoor_rowing";
-        ELLIPTICAL = 15, "elliptical";
-        STAIR_CLIMBING = 16, "stair_climbing";
-        LAP_SWIMMING = 17, "lap_swimming";
-        OPEN_WATER = 18, "open_water";
-        STRENGTH_TRAINING = 20, "strength_training";
-        CARDIO_TRAINING = 26, "cardio_training";
-        INDOOR_WALKING = 27, "indoor_walking";
-        BIKE_TO_RUN_TRANSITION = 32, "bike_to_run_transition";
-        RUN_TO_BIKE_TRANSITION = 33, "run_to_bike_transition";
-        SWIM_TO_BIKE_TRANSITION = 34, "swim_to_bike_transition";
-        INDOOR_RUNNING = 45, "indoor_running";
-    }
-}
-
-profile_enum! {
-    /// A swimming stroke, the FIT profile's `swim_stroke` type.
-    SwimStroke {
-        FREESTYLE = 0, "freestyle";
-        BACKSTROKE = 1, "backstroke";
-        BREASTSTROKE = 2, "breaststroke";
-        BUTTERFLY = 3, "butterfly";
-        DRILL = 4, "drill";
-        MIXED = 5, "mixed";
-        IM = 6, "im";
-    }
-}
-
-profile_enum! {
-    /// A strength exercise's category, the FIT profile's `exercise_category` type. Each has
-    /// its own list of exercise names, `bench_press_exercise_name` and so on.
-    ExerciseCategory(u16) {
-        BENCH_PRESS = 0, "bench_press";
-        CALF_RAISE = 1, "calf_raise";
-        CARDIO = 2, "cardio";
-        CARRY = 3, "carry";
-        CHOP = 4, "chop";
-        CORE = 5, "core";
-        CRUNCH = 6, "crunch";
-        CURL = 7, "curl";
-        DEADLIFT = 8, "deadlift";
-        FLYE = 9, "flye";
-        HIP_RAISE = 10, "hip_raise";
-        HIP_STABILITY = 11, "hip_stability";
-        HIP_SWING = 12, "hip_swing";
-        HYPEREXTENSION = 13, "hyperextension";
-        LATERAL_RAISE = 14, "lateral_raise";
-        LEG_CURL = 15, "leg_curl";
-        LEG_RAISE = 16, "leg_raise";
-        LUNGE = 17, "lunge";
-        OLYMPIC_LIFT = 18, "olympic_lift";
-        PLANK = 19, "plank";
-        PLYO = 20, "plyo";
-        PULL_UP = 21, "pull_up";
-        PUSH_UP = 22, "push_up";
-        ROW = 23, "row";
-        SHOULDER_PRESS = 24, "shoulder_press";
-        SHOULDER_STABILITY = 25, "shoulder_stability";
-        SHRUG = 26, "shrug";
-        SIT_UP = 27, "sit_up";
-        SQUAT = 28, "squat";
-        TOTAL_BODY = 29, "total_body";
-        TRICEPS_EXTENSION = 30, "triceps_extension";
-        WARM_UP = 31, "warm_up";
-        RUN = 32, "run";
-        BIKE = 33, "bike";
-        CARDIO_SENSORS = 34, "cardio_sensors";
-        MOVE = 35, "move";
-        POSE = 36, "pose";
-        BANDED_EXERCISES = 37, "banded_exercises";
-        BATTLE_ROPE = 38, "battle_rope";
-        ELLIPTICAL = 39, "elliptical";
-        FLOOR_CLIMB = 40, "floor_climb";
-        INDOOR_BIKE = 41, "indoor_bike";
-        INDOOR_ROW = 42, "indoor_row";
-        LADDER = 43, "ladder";
-        SANDBAG = 44, "sandbag";
-        SLED = 45, "sled";
-        SLEDGE_HAMMER = 46, "sledge_hammer";
-        STAIR_STEPPER = 47, "stair_stepper";
-        SUSPENSION = 49, "suspension";
-        TIRE = 50, "tire";
-        RUN_INDOOR = 52, "run_indoor";
-        BIKE_OUTDOOR = 53, "bike_outdoor";
-        UNKNOWN = 65534, "unknown";
-    }
+/// The sports the profile lists a sub-sport under, from [`SubSport::sports`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Sports {
+    /// It goes with any sport: `generic`.
+    Any,
+    /// These, in the profile's order.
+    Listed(&'static [Sport]),
+    /// The profile states none, or does not name the sub-sport.
+    Unstated,
 }
 
 #[cfg(test)]
@@ -530,8 +462,62 @@ mod tests {
         assert_eq!(FileType::ACTIVITY.get(), 4);
         assert_eq!(FileType::new(9).get(), 9);
         assert_eq!(Sport::new(1), Sport::RUNNING);
-        assert_eq!(SubSport::new(58).get(), 58);
-        assert_eq!((Sport::RUNNING.name(), Sport::new(30).name()), (Some("running"), None));
-        assert_eq!([Sport::CYCLING.to_string(), SubSport::new(58).to_string()], ["cycling", "58"]);
+        assert_eq!(SubSport::new(60).get(), 60);
+        assert_eq!((Sport::RUNNING.name(), Sport::new(50).name()), (Some("running"), None));
+        assert_eq!([Sport::CYCLING.to_string(), SubSport::new(60).to_string()], ["cycling", "60"]);
+    }
+
+    #[test]
+    fn names_parse_back() {
+        for v in 0..u8::MAX {
+            let (sport, sub) = (Sport::new(v), SubSport::new(v));
+            assert_eq!(sport.to_string().parse(), Ok(sport));
+            assert_eq!(sub.to_string().parse(), Ok(sub));
+            assert_eq!(sport.name().and_then(Sport::from_name), sport.name().map(|_| sport));
+            assert_eq!(sub.name().and_then(SubSport::from_name), sub.name().map(|_| sub));
+        }
+        assert_eq!("squash".parse(), Ok(SubSport::SQUASH));
+        assert_eq!(Sport::from_name("racket"), Some(Sport::new(64)));
+        assert_eq!(SwimStroke::from_name("im"), Some(SwimStroke::IM));
+        assert_eq!("unknown".parse(), Ok(ExerciseCategory::UNKNOWN));
+        assert_eq!(Sport::from_name("64"), None);
+        assert_eq!(("50".parse(), "0".parse()), (Ok(Sport::new(50)), Ok(FileType::new(0))));
+        assert_eq!("65533".parse(), Ok(ExerciseCategory::new(65_533)));
+        for bad in ["Running", "", "256", "-1", "racket ", "+50", "050", "00", "255", "1", "0"] {
+            assert_eq!(bad.parse::<Sport>(), Err(UnknownName), "{bad:?}");
+        }
+        assert_eq!("65535".parse::<ExerciseCategory>(), Err(UnknownName));
+        assert_eq!(UnknownName.to_string(), "not a name in the FIT profile");
+    }
+
+    #[test]
+    fn the_sports_a_sub_sport_goes_with() {
+        assert_eq!(SubSport::SQUASH.sports(), Sports::Listed(&[Sport::RACKET]));
+        let treadmill = Sports::Listed(&[Sport::RUNNING, Sport::FITNESS_EQUIPMENT]);
+        assert_eq!(SubSport::TREADMILL.sports(), treadmill);
+        assert_eq!(SubSport::INDOOR_GRINDING.sports(), Sports::Listed(&[Sport::GRINDING]));
+        assert_eq!(SubSport::GENERIC.sports(), Sports::Any);
+        assert_eq!(SubSport::OBSTACLE.sports(), Sports::Unstated);
+        assert_eq!(SubSport::VIRTUAL_ACTIVITY.sports(), Sports::Unstated);
+        assert_eq!(SubSport::new(60).sports(), Sports::Unstated);
+        let any: std::vec::Vec<u8> =
+            (0..=u8::MAX).filter(|&v| SubSport::new(v).sports() == Sports::Any).collect();
+        assert_eq!(any, [0]);
+        for v in 0..=u8::MAX {
+            if let Sports::Listed(sports) = SubSport::new(v).sports() {
+                assert!(!sports.is_empty() && sports.iter().all(|s| s.name().is_some()), "{v}");
+            }
+        }
+    }
+
+    #[test]
+    fn goals_only_values_are_unnamed() {
+        assert_eq!((Sport::new(254).name(), SubSport::new(254).name()), (None, None));
+        assert_eq!(
+            ("all".parse::<Sport>(), "all".parse::<SubSport>()),
+            (Err(UnknownName), Err(UnknownName))
+        );
+        assert_eq!(SwimStroke::from_name("im_by_round"), Some(SwimStroke::new(7)));
+        assert_eq!(SwimStroke::RIMO.get(), 8);
     }
 }

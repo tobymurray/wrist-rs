@@ -99,6 +99,9 @@ and locale tables; `cargo test --workspace` fails until it has been run.
 [`tools/extract_pinmap.py`](tools/extract_pinmap.py), which needs `pdftotext`, regenerates
 [`crates/wrist-board/src/pins.rs`](crates/wrist-board/src/pins.rs) from the UNAcore schematic.
 
+[`tools/fit-profile.py`](tools/fit-profile.py) regenerates fit-encoder's sports, sub-sports, swim
+strokes and exercise categories from Garmin's FIT profile when Garmin updates it.
+
 ## On the watch
 
 The image is a serial console on USB: `/dev/ttyACM*` on Linux, where

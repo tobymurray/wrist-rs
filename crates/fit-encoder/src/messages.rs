@@ -1,8 +1,8 @@
 //! The messages this crate writes, each a fixed table of fields.
 
 use crate::types::{
-    half_up, ExerciseCategory, FileType, Manufacturer, Position, Sport, SubSport, SwimStroke,
-    Timestamp,
+    half_up, ExerciseCategory, FileType, Manufacturer, Position, Sport, Sports, SubSport,
+    SwimStroke, Timestamp,
 };
 
 /// Base types, from Table 7 of the FIT Protocol page: the base type field byte.
@@ -1493,7 +1493,83 @@ impl<'a> Leg<'a> {
         self.by_hand = true;
         self
     }
+
+    /// Its sport.
+    #[must_use]
+    pub const fn sport(&self) -> Sport {
+        self.sport.sport
+    }
+
+    /// Its sub-sport.
+    #[must_use]
+    pub const fn sub_sport(&self) -> SubSport {
+        self.sport.sub_sport
+    }
 }
+
+impl Leg<'static> {
+    /// The session a profile name gives: a sport's, such as `volleyball`, with sub-sport
+    /// `generic`; a sub-sport's, such as `squash`, with the one sport the profile lists it under
+    /// ([`SubSport::sports`]); or `sport/sub_sport`, such as `running/treadmill`, any two. `hiit`,
+    /// both a sport's name and a sub-sport's, gives the sport; `hiit/hiit` gives both.
+    ///
+    /// ```
+    /// use fit_encoder::{Leg, NameError, Sport, SubSport};
+    ///
+    /// let squash = Leg::from_name("squash").unwrap();
+    /// assert_eq!((squash.sport(), squash.sub_sport()), (Sport::RACKET, SubSport::SQUASH));
+    /// assert_eq!(Leg::from_name("treadmill"), Err(NameError::Ambiguous));
+    /// assert_eq!(Leg::from_name("running/treadmill").unwrap().sport(), Sport::RUNNING);
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`NameError`]: the name is unknown, names a sub-sport of more than one sport or of none
+    /// the profile states, or names a pool swim, which [`Leg::pool_swim`] starts with its pool.
+    pub fn from_name(name: &str) -> Result<Self, NameError> {
+        let (sport, sub_sport) = if let Some((sport, sub_sport)) = name.split_once('/') {
+            let pair = Sport::from_name(sport).zip(SubSport::from_name(sub_sport));
+            pair.ok_or(NameError::Unknown)?
+        } else if let Some(sport) = Sport::from_name(name) {
+            (sport, SubSport::GENERIC)
+        } else {
+            let sub_sport = SubSport::from_name(name).ok_or(NameError::Unknown)?;
+            match sub_sport.sports() {
+                Sports::Listed(&[sport]) => (sport, sub_sport),
+                _ => return Err(NameError::Ambiguous),
+            }
+        };
+        if sub_sport == SubSport::LAP_SWIMMING {
+            return Err(NameError::PoolSwim);
+        }
+        Ok(Self::new(sport, sub_sport))
+    }
+}
+
+/// Why [`Leg::from_name`] gives no session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum NameError {
+    /// No sport or sub-sport has the name.
+    Unknown,
+    /// A sub-sport the profile lists under more than one sport, or under none it states:
+    /// `sport/sub_sport` names which.
+    Ambiguous,
+    /// `lap_swimming`, a pool swim, which needs its pool.
+    PoolSwim,
+}
+
+impl core::fmt::Display for NameError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Unknown => "no sport or sub-sport has that name",
+            Self::Ambiguous => "a sub-sport of no one sport; name it as sport/sub_sport",
+            Self::PoolSwim => "a pool swim, which needs its pool",
+        })
+    }
+}
+
+impl core::error::Error for NameError {}
 
 /// A swimming pool's length, which every length of a pool swim covers.
 ///
@@ -2087,6 +2163,52 @@ mod tests {
         let full = bytes(&lap.totals(totals()).first_length(0x1E1F), 0x0102);
         assert_eq!((&full[25..88], &full[88..]), (&TOTALS[..], &[0x1F, 0x1E][..]));
         assert_eq!(lap.timestamp(), Some(T2));
+    }
+
+    #[test]
+    fn legs_by_name() {
+        let pair = |name| Leg::from_name(name).map(|l| (l.sport(), l.sub_sport()));
+        assert_eq!(pair("volleyball"), Ok((Sport::VOLLEYBALL, SubSport::GENERIC)));
+        assert_eq!(pair("squash"), Ok((Sport::RACKET, SubSport::SQUASH)));
+        assert_eq!(pair("tennis"), Ok((Sport::TENNIS, SubSport::GENERIC)));
+        assert_eq!(pair("hiit"), Ok((Sport::HIIT, SubSport::GENERIC)));
+        assert_eq!(pair("hiit/hiit"), Ok((Sport::HIIT, SubSport::HIIT)));
+        assert_eq!(pair("generic"), Ok((Sport::GENERIC, SubSport::GENERIC)));
+        assert_eq!(pair("team_sport/ultimate"), Ok((Sport::TEAM_SPORT, SubSport::ULTIMATE)));
+        assert_eq!(pair("indoor_grinding"), Ok((Sport::GRINDING, SubSport::INDOOR_GRINDING)));
+        for ambiguous in ["treadmill", "backcountry", "ultimate", "virtual_activity"] {
+            assert_eq!(pair(ambiguous), Err(NameError::Ambiguous), "{ambiguous}");
+        }
+        for unknown in ["", "all", "64", "squash/racket", "racket/", "/squash", "racket/squash/x"] {
+            assert_eq!(pair(unknown), Err(NameError::Unknown), "{unknown:?}");
+        }
+        assert_eq!(pair("lap_swimming"), Err(NameError::PoolSwim));
+        assert_eq!(pair("swimming/lap_swimming"), Err(NameError::PoolSwim));
+        let names = |of: fn(u8) -> Option<&'static str>| (0..=u8::MAX).filter_map(of);
+        let sports: vec::Vec<_> = names(|v| Sport::new(v).name()).collect();
+        let subs: vec::Vec<_> = names(|v| SubSport::new(v).name()).collect();
+        for name in sports.iter().chain(&subs) {
+            if let Ok(leg) = Leg::from_name(name) {
+                assert_eq!(leg.check(), Ok(()), "{name}");
+            }
+        }
+        for sport in &sports {
+            for sub in &subs {
+                let leg = Leg::from_name(&std::format!("{sport}/{sub}"));
+                assert_eq!(leg.is_ok(), *sub != "lap_swimming", "{sport}/{sub}");
+                assert!(leg.is_err() || leg.unwrap().check().is_ok(), "{sport}/{sub}");
+            }
+        }
+        let messages = [NameError::Unknown, NameError::Ambiguous, NameError::PoolSwim]
+            .map(|e| std::string::ToString::to_string(&e));
+        assert_eq!(
+            messages,
+            [
+                "no sport or sub-sport has that name",
+                "a sub-sport of no one sport; name it as sport/sub_sport",
+                "a pool swim, which needs its pool",
+            ]
+        );
     }
 
     #[test]

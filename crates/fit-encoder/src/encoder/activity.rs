@@ -642,10 +642,14 @@ impl Act {
     }
 }
 
+/// The profile's `all`, a sport and sub-sport only goals carry.
+const GOALS_ONLY: u8 = 254;
+
 impl Leg<'_> {
     /// Refuses a leg that [`Writer::leg`] could never start, whatever the activity: one of
     /// `lap_swimming` without a pool, a pool of no length or too long, a sport or sub-sport of
-    /// FIT's "none", or a name too long or holding a NUL. What it refuses, `leg` refuses the
+    /// FIT's "none" or of 254, the `all` only goals carry, or a name too long or holding a
+    /// NUL. What it refuses, `leg` refuses the
     /// same way whenever it could otherwise start one, so a recorder that writes an activity
     /// later can refuse a leg when it is chosen.
     ///
@@ -662,7 +666,11 @@ impl Leg<'_> {
     /// [`Error::OutOfRange`] or [`Error::StringTooLong`].
     pub fn check(&self) -> Result<(), Error> {
         let no_pool = self.pool.is_none() && self.sport.sub_sport == SubSport::LAP_SWIMMING;
-        if no_pool || self.pool.is_some_and(|p| p.centimetres == 0 || p.centimetres == u16::MAX) {
+        let goal = self.sport.sport.get() == GOALS_ONLY || self.sport.sub_sport.get() == GOALS_ONLY;
+        if no_pool
+            || goal
+            || self.pool.is_some_and(|p| p.centimetres == 0 || p.centimetres == u16::MAX)
+        {
             return Err(Error::OutOfRange);
         }
         check(&self.sport)
