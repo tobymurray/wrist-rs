@@ -16,8 +16,6 @@ use wrist_display::glass::pages::Recording;
 use wrist_logic::pages::Press;
 use wrist_logic::workout::{refusal, Act, Page, Pressed, Refusal};
 
-use wrist_flash::plan::crc32_continue;
-
 use crate::log_flash::{Fault, Pages};
 use crate::rtc;
 use crate::uart::Uart;
@@ -595,49 +593,25 @@ async fn list(uart: Uart) {
     }
 }
 
-/// Every quad-word of the log that is not erased, as `[dump] <page> <quad> <hex>`, then how many
-/// and the CRC-32 of each one's page and quad, little-endian, and its bytes (`tools/wrist-fit.py`).
+/// Every quad-word of the log that is not erased, then the activity being recorded, as
+/// [`wrist_workout::dump`] has them (`tools/wrist-fit.py`).
 async fn dump(uart: Uart) {
     use wrist_workout::Flash as _;
     // Quad-words read and written between `Uart::pace` yields.
     const STEP: u16 = 8;
-    let mut shown: u32 = 0;
-    let mut crc = 0xFFFF_FFFF;
+    let mut tally = wrist_workout::dump::Tally::new();
     for page in 0..Pages.pages() {
         for quad in 0..wrist_workout::format::QUADS_PER_PAGE {
             if quad % STEP == 0 {
                 uart.pace().await;
                 crate::console::make_room().await;
             }
-            let read = Pages.read(page, quad);
-            if read.is_ok_and(|q| q == [0xFF; wrist_workout::format::QUAD]) {
-                continue;
+            if let Some(line) = tally.quad(page, quad, Pages.read(page, quad)) {
+                uart.write_line(line.as_str());
             }
-            crc = crc32_continue(crc, &page.to_le_bytes());
-            crc = crc32_continue(crc, &quad.to_le_bytes());
-            uart.write_str("[dump] ");
-            uart.write_u32(u32::from(page));
-            uart.write_str(" ");
-            uart.write_u32(u32::from(quad));
-            uart.write_str(" ");
-            match read {
-                Ok(q) => {
-                    crc = crc32_continue(crc, &q);
-                    for b in q {
-                        uart.write_hex8(b);
-                    }
-                }
-                Err(_) => uart.write_str("unreadable"),
-            }
-            uart.write_line("");
-            shown = shown.saturating_add(1);
         }
     }
-    uart.write_str("[dump] end ");
-    uart.write_u32(shown);
-    uart.write_str(" crc ");
-    uart.write_hex32(!crc);
-    uart.write_line("");
+    uart.write_line(tally.end(recording_id()).as_str());
 }
 
 /// `[workout] 3: 2026-12-10 14:02:11 +01:00, 1:02:03, ...`, one line.

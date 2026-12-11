@@ -1,9 +1,7 @@
 //! A log dumped as the watch's `workout dump` prints it renders as the watch's own `write_fit`.
 
-use std::fmt::Write as _;
-
 use fit_encoder::VecSink;
-use wrist_flash::plan::crc32_continue;
+use wrist_workout::dump::Tally;
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::{QUAD, QUADS_PER_PAGE};
@@ -12,32 +10,19 @@ use wrist_workout::{DropUnarchived, Flash, Log, Start};
 
 const START_UTC: u32 = 1_765_405_223;
 
-/// `f`'s pages as the watch prints them, a quad-word `unreadable` where the flash says so.
-fn dump(f: &mut FakeFlash) -> String {
+/// `f`'s pages as the watch prints them while recording `recording`.
+fn dump(f: &mut FakeFlash, recording: Option<u32>) -> String {
     let mut out = String::from("[workout] noise before the dump\n");
-    let (mut n, mut crc) = (0, 0xFFFF_FFFF);
+    let mut tally = Tally::new();
     for page in 0..f.pages() {
         for quad in 0..QUADS_PER_PAGE {
-            let read = f.read(page, quad);
-            if read == Ok([0xFF; QUAD]) {
-                continue;
+            if let Some(line) = tally.quad(page, quad, f.read(page, quad)) {
+                out += line.as_str();
+                out += "\n";
             }
-            crc = crc32_continue(crc32_continue(crc, &page.to_le_bytes()), &quad.to_le_bytes());
-            let bytes = match read {
-                Ok(q) => {
-                    crc = crc32_continue(crc, &q);
-                    q.iter().fold(String::new(), |mut s, b| {
-                        let _ = write!(s, "{b:02X}");
-                        s
-                    })
-                }
-                Err(_) => "unreadable".to_owned(),
-            };
-            let _ = writeln!(out, "[dump] {page} {quad} {bytes}");
-            n += 1;
         }
     }
-    out + &format!("[hb] 7  uptime 9 s\n[dump] end {n} crc 0x{:08X}\n", !crc)
+    out + "[hb] 7  uptime 9 s\n" + tally.end(recording).as_str() + "\n"
 }
 
 /// Two activities, the first stopped with a lap and the second still recording.
@@ -60,7 +45,7 @@ fn log() -> Log<FakeFlash> {
 #[test]
 fn a_dump_renders_byte_for_byte_as_the_watch_would() {
     let mut log = log();
-    let text = dump(log.flash());
+    let text = dump(log.flash(), Some(2));
     let o = FitOptions::new(Creator::una_watch(60));
     let VecSink(want) = write_fit(log.flash(), 1, &o, VecSink::default()).unwrap();
     let mut parsed = wrist_fit::parse(&text).unwrap();
@@ -77,25 +62,35 @@ fn activities_started_in_one_minute_have_a_file_each() {
     log.stop(5).unwrap();
     log.start(Start { utc: START_UTC + 9, ..start }).unwrap();
     log.stop(5).unwrap();
-    let mut parsed = wrist_fit::parse(&dump(log.flash())).unwrap();
+    let mut parsed = wrist_fit::parse(&dump(log.flash(), None)).unwrap();
     let (_, first) = wrist_fit::render(&mut parsed, 1, 60).unwrap();
     let (_, second) = wrist_fit::render(&mut parsed, 2, 60).unwrap();
     assert_ne!(wrist_fit::file_name(&first), wrist_fit::file_name(&second));
 }
 
 #[test]
-fn an_activity_still_recorded_or_missing_is_refused() {
+fn the_activity_being_recorded_or_one_missing_is_refused() {
     let mut log = log();
-    let mut parsed = wrist_fit::parse(&dump(log.flash())).unwrap();
-    assert!(wrist_fit::render(&mut parsed, 2, 60).unwrap_err().contains("still being recorded"));
+    let mut parsed = wrist_fit::parse(&dump(log.flash(), Some(2))).unwrap();
+    assert!(wrist_fit::render(&mut parsed, 2, 60).unwrap_err().contains("being recorded"));
+    assert!(wrist_fit::render(&mut parsed, 1, 60).is_ok());
     assert!(wrist_fit::render(&mut parsed, 3, 60).unwrap_err().contains("no activity 3"));
+}
+
+/// One a reset left open whose close was never programmed is not being recorded: it renders.
+#[test]
+fn an_activity_left_open_with_nothing_recording_renders() {
+    let mut log = log();
+    let mut parsed = wrist_fit::parse(&dump(log.flash(), None)).unwrap();
+    let (_, summary) = wrist_fit::render(&mut parsed, 2, 60).unwrap();
+    assert_eq!(summary.ending, wrist_workout::Ending::Open);
 }
 
 /// A line lost, changed, doubled or cut short, or no end line, and nothing is rendered.
 #[test]
 fn a_dump_that_did_not_arrive_whole_is_refused() {
     let mut log = log();
-    let text = dump(log.flash());
+    let text = dump(log.flash(), Some(2));
     let lines: Vec<&str> = text.lines().collect();
     let joined = |l: Vec<&str>| l.join("\n");
     let dropped = joined(lines.iter().copied().enumerate().filter(|&(i, _)| i != 3).map(|(_, l)| l).collect());
@@ -113,6 +108,10 @@ fn a_dump_that_did_not_arrive_whole_is_refused() {
     let cut = text.replacen(&lines[2][lines[2].len() - 2..], "", 1);
     assert!(wrist_fit::parse(&cut).is_err());
     assert!(wrist_fit::parse(&joined(lines[..lines.len() - 1].to_vec())).err().unwrap().contains("did not end"));
+    let other = text.replacen("recording 2", "recording none", 1);
+    assert!(wrist_fit::parse(&other).err().unwrap().contains("CRC"), "what is recorded is under the CRC");
+    let unrecorded = text.replacen(" recording 2", "", 1);
+    assert!(wrist_fit::parse(&unrecorded).err().unwrap().contains("a bad line"), "an end line of before");
 }
 
 #[test]
@@ -131,7 +130,7 @@ fn a_version_is_in_hundredths_unless_they_cannot_hold_it() {
 fn an_unreadable_quad_word_stays_unreadable() {
     let mut log = log();
     log.flash().make_unreadable(0, 5);
-    let mut parsed = wrist_fit::parse(&dump(log.flash())).unwrap();
+    let mut parsed = wrist_fit::parse(&dump(log.flash(), Some(2))).unwrap();
     assert!(parsed.read(0, 5).is_err());
     assert_eq!(parsed.read(3, QUADS_PER_PAGE - 1), Ok([0xFF; QUAD]));
 }

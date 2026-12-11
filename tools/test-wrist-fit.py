@@ -60,8 +60,8 @@ class Out(unittest.TestCase):
                 self.cmd = cmd
 
             def read(self, seconds, done):
-                return {'version': '[usb] standalone-boot 0.6.0 build\n', 'workout': '[workout] not recording\n'}.get(
-                    self.cmd, '[dump] end 0 crc 0x00000000\n')
+                return {'version': '[usb] standalone-boot 0.6.0 build\n'}.get(
+                    self.cmd, '[dump] end 0 crc 0x00000000 recording none\n')
 
             def close(self):
                 pass

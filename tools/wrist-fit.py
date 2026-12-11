@@ -70,9 +70,6 @@ def main():
         version = version_line(link.read(4.0, version_line))
         if version is None:
             sys.exit('the watch did not say its version')
-        link.send('workout')
-        if re.search(rf'recording {args.id} ', link.read(4.0, lambda t: '[workout]' in t)):
-            sys.exit(f'activity {args.id} is being recorded: stop it first')
         link.send('workout dump')
         dump = link.read(DUMP_SECONDS, lambda t: re.search(r'\[dump\] end [^\n]*\n', t))
         with tempfile.NamedTemporaryFile('w', suffix='.txt') as f:

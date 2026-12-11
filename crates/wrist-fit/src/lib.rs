@@ -3,18 +3,20 @@
 
 use fit_encoder::VecSink;
 use wrist_flash::layout::bank2::WORKOUT_LOG;
-use wrist_flash::plan::crc32_continue;
 use wrist_logic::time::civil_of_seconds;
+use wrist_workout::dump::{Parsed, Tally};
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::{QUAD, QUADS_PER_PAGE};
 use wrist_workout::record::{local_start, Kind, KINDS};
-use wrist_workout::{Ending, Flash, Summary, Unreadable};
+use wrist_workout::{Flash, Summary, Unreadable};
 
 const PAGES: u16 = WORKOUT_LOG.end - WORKOUT_LOG.start;
 
-/// The log's pages as dumped: erased where the dump has nothing.
+/// The log's pages as dumped: erased where the dump has nothing; and the activity the watch was
+/// recording.
 pub struct Dump {
     quads: Vec<Option<[u8; QUAD]>>,
+    recording: Option<u32>,
 }
 
 impl Flash for Dump {
@@ -50,47 +52,29 @@ fn index(page: u16, quad: u16) -> Option<usize> {
 pub fn parse(text: &str) -> Result<Dump, String> {
     let mut quads = vec![Some([0xFF; QUAD]); usize::from(PAGES) * usize::from(QUADS_PER_PAGE)];
     let mut seen = vec![false; quads.len()];
-    let (mut count, mut crc) = (0u32, 0xFFFF_FFFF);
+    let mut tally = Tally::new();
     for line in text.lines() {
-        let Some(rest) = line.trim_end().strip_prefix("[dump] ") else { continue };
-        let words: Vec<&str> = rest.split(' ').collect();
-        if let ["end", n, "crc", want] = words[..] {
-            let n: u32 = n.parse().map_err(|_| format!("a bad end line: {line}"))?;
-            let want = u32::from_str_radix(want.trim_start_matches("0x"), 16).map_err(|_| format!("a bad end line: {line}"))?;
-            if n != count {
-                return Err(format!("{count} quad-words arrived of {n}"));
+        match wrist_workout::dump::parse(line) {
+            None => {}
+            Some(Err(())) => return Err(format!("a bad line: {line}")),
+            Some(Ok(Parsed::End { count, crc, recording })) => {
+                if count != tally.count() {
+                    return Err(format!("{} quad-words arrived of {count}", tally.count()));
+                }
+                if tally.crc(recording) != crc {
+                    return Err(format!("the dump's CRC is {:08X}, the watch's {crc:08X}", tally.crc(recording)));
+                }
+                return Ok(Dump { quads, recording });
             }
-            if !crc != want {
-                return Err(format!("the dump's CRC is {:08X}, the watch's {want:08X}", !crc));
+            Some(Ok(Parsed::Quad { page, quad, read })) => {
+                let i = index(page, quad).filter(|&i| !seen[i]).ok_or_else(|| format!("a place outside the log or twice: {line}"))?;
+                seen[i] = true;
+                tally.quad(page, quad, read).ok_or_else(|| format!("an erased quad-word dumped: {line}"))?;
+                quads[i] = read.ok();
             }
-            return Ok(Dump { quads });
         }
-        let [page, quad, bytes] = words[..] else { return Err(format!("a bad line: {line}")) };
-        let (Ok(page), Ok(quad)) = (page.parse::<u16>(), quad.parse::<u16>()) else { return Err(format!("a bad line: {line}")) };
-        let i = index(page, quad).filter(|&i| !seen[i]).ok_or_else(|| format!("a place outside the log or twice: {line}"))?;
-        seen[i] = true;
-        crc = crc32_continue(crc32_continue(crc, &page.to_le_bytes()), &quad.to_le_bytes());
-        quads[i] = if bytes == "unreadable" {
-            None
-        } else {
-            let q = hex(bytes).ok_or_else(|| format!("a bad line: {line}"))?;
-            crc = crc32_continue(crc, &q);
-            Some(q)
-        };
-        count += 1;
     }
     Err("the dump did not end".into())
-}
-
-fn hex(s: &str) -> Option<[u8; QUAD]> {
-    let mut q = [0u8; QUAD];
-    if s.len() != 2 * QUAD {
-        return None;
-    }
-    for (i, b) in q.iter_mut().enumerate() {
-        *b = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
-    }
-    Some(q)
 }
 
 /// Activity `id`'s FIT file as a watch running `software_version` (in hundredths) writes it,
@@ -98,13 +82,12 @@ fn hex(s: &str) -> Option<[u8; QUAD]> {
 ///
 /// # Errors
 ///
-/// No such activity, one still being recorded, or one that does not render.
+/// No such activity, the one the watch was recording, or one that does not render.
 pub fn render(dump: &mut Dump, id: u32, software_version: u16) -> Result<(Vec<u8>, Summary), String> {
-    let summary = wrist_workout::read::find(dump, id).ok_or_else(|| format!("no activity {id} in the log"))?;
-    // `Log::mount` closes one a reset left open, so one open in the log is still recording.
-    if summary.recording || summary.ending == Ending::Open {
-        return Err(format!("activity {id} is still being recorded"));
+    if dump.recording == Some(id) {
+        return Err(format!("activity {id} is being recorded: stop it first"));
     }
+    let summary = wrist_workout::read::find(dump, id).ok_or_else(|| format!("no activity {id} in the log"))?;
     let o = FitOptions::new(Creator::una_watch(software_version));
     let VecSink(bytes) = write_fit(dump, id, &o, VecSink::default()).map_err(|e| format!("activity {id} did not render: {e:?}"))?;
     Ok((bytes, summary))

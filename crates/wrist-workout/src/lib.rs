@@ -86,6 +86,7 @@
 #[cfg(any(test, feature = "std"))]
 extern crate std;
 
+pub mod dump;
 #[cfg(feature = "fake")]
 pub mod fake;
 pub mod fit;

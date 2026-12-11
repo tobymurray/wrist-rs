@@ -1211,6 +1211,7 @@ name = "wrist-workout"
 version = "0.0.0"
 dependencies = [
  "fit-encoder",
+ "wrist-flash",
 ]
 
 [[package]]

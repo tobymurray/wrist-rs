@@ -1852,6 +1852,7 @@ dependencies = [
  "fitparser",
  "proptest",
  "rustyfit",
+ "wrist-flash",
  "wrist-workout",
 ]
 
