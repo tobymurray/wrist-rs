@@ -2161,3 +2161,121 @@ fn a_summary_whose_place_holds_another_header_marks_nothing() {
     assert_eq!(log.mark_archived_at(&stale), Err(Error::NoSuchActivity));
     assert!(list(&mut log).iter().all(|s| !s.archived));
 }
+
+/// `old`'s pages at the top of a range of `pages`, as a new flash map grows the log over
+/// them: below, blank pages and anything else at all.
+fn grown(old: &mut FakeFlash, pages: u16, seed: u64) -> FakeFlash {
+    let mut f = FakeFlash::new(pages, seed);
+    let base = pages - old.pages();
+    let mut rng = seed;
+    for page in 0..base {
+        match page % 5 {
+            0 => {}
+            1 => f.fill(page, 0x00),
+            2 => f.fill(page, 0x5A),
+            3 => {
+                for quad in 0..QUADS_PER_PAGE {
+                    rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    let bytes =
+                        (u128::from(rng) << 64 | u128::from(rng.rotate_left(29))).to_le_bytes();
+                    *f.raw(page, quad).unwrap() = bytes;
+                    f.mark_programmed(page, quad);
+                }
+            }
+            _ => {
+                f.make_unreadable(page, 0);
+                f.make_unreadable(page, QUADS_PER_PAGE - 1);
+            }
+        }
+    }
+    for page in 0..old.pages() {
+        for quad in 0..QUADS_PER_PAGE {
+            let q = old.read(page, quad).unwrap();
+            if q != [0xFF; QUAD] {
+                *f.raw(base + page, quad).unwrap() = q;
+                f.mark_programmed(base + page, quad);
+            }
+        }
+    }
+    f
+}
+
+#[test]
+fn a_log_grown_over_an_old_one_reads_back_from_its_head_and_records_on() {
+    const PAGES: u16 = 58;
+    let page = PER_QUAD * u32::from(ENTRIES_PER_PAGE);
+    // Unwrapped; wrapped, the newest begun on a page the ring no longer reaches; wrapped, the
+    // newest two on the head; and wrapped with the head on the old ring's second page.
+    let cases = [
+        &[page / 2, page, page / 2][..],
+        &[page, page, page, page / 2, page],
+        &[page, page, page, page, page / 4, page / 4],
+        &[page, page, page, page, page / 4, page],
+    ];
+    for seconds in cases {
+        for seed in 1..=3 {
+            let mut old = mount(FakeFlash::new(4, seed));
+            for &s in seconds {
+                workout(&mut old, s);
+            }
+            let mut before = BTreeMap::new();
+            for s in list(&mut old) {
+                before.insert(s.header.id, (s.at.page, events(old.flash(), &s)));
+            }
+            let mut old = old.into_inner();
+            let head = (0..4)
+                .max_by_key(|&p| match Quad::decode(&old.read(p, 0).unwrap()) {
+                    Quad::Entry(Entry::Page { seq, .. }) => seq,
+                    _ => 0,
+                })
+                .unwrap();
+            let base = PAGES - 4;
+
+            let (mut log, recovery) = Log::mount(grown(&mut old, PAGES, seed), REFUSE).unwrap();
+            assert!(log.counts_hold());
+            // The ring reads back from the head over pages in turn: the old ones up to the head.
+            let reached: Vec<u32> =
+                before.iter().filter(|(_, (p, _))| *p <= head).map(|(&id, _)| id).collect();
+            assert_eq!(recovery.last.map(|s| s.header.id), reached.last().copied());
+            let mut now = Vec::new();
+            for s in list(&mut log) {
+                assert_eq!(events(log.flash(), &s), before[&s.header.id].1, "{seed}");
+                now.push(s.header.id);
+            }
+            assert_eq!(now, reached, "{seed}");
+            let after_head = u32::from(PAGES - 1 - (base + head));
+            assert!(log.headroom() >= after_head * u32::from(ENTRIES_PER_PAGE));
+
+            // One recording takes every other page, each erased once, and stops short of the
+            // first page holding an old activity still listed, none archived, or of its own start.
+            let stop_at =
+                before.values().map(|&(p, _)| p).filter(|&p| p < head).min().unwrap_or(head);
+            let id = log.start(START).unwrap();
+            let mut t = 0;
+            let err = loop {
+                match log.heart_rate(t, Some(140)) {
+                    Ok(()) => t += 1,
+                    Err(e) => break e,
+                }
+            };
+            assert_eq!(err, if stop_at < head { Error::Unarchived } else { Error::Full });
+            log.stop(t).unwrap();
+            assert!(log.counts_hold());
+            for p in 0..PAGES {
+                let kept = (base + stop_at..=base + head).contains(&p);
+                assert_eq!(log.flash().erases(p), u32::from(!kept), "page {p}, {seed}");
+            }
+            let ids: Vec<u32> = list(&mut log).iter().map(|s| s.header.id).collect();
+            assert_eq!(ids, [&reached[..], &[id]].concat());
+
+            // Archived, they go as the ring comes round.
+            for &archived in reached.iter().chain([&id]) {
+                log.mark_archived(archived).unwrap();
+            }
+            workout(&mut log, 30);
+            assert!(log.counts_hold());
+            assert_eq!(list(&mut log).last().unwrap().header.id, id + 1);
+            assert_eq!(log.flash().erases(base + stop_at), 1);
+        }
+    }
+}

@@ -15,7 +15,7 @@ use crate::read::{
 };
 
 /// The most pages a log may have: it keeps a count for each.
-pub const MAX_PAGES: u16 = 32;
+pub const MAX_PAGES: u16 = 64;
 
 /// A page takes fewer scan steps than it has quad-words, so `u16::MAX` steps read every page.
 const _: () = assert!(MAX_PAGES as u32 * crate::format::QUADS_PER_PAGE as u32 <= u16::MAX as u32);
