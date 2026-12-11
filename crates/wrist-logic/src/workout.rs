@@ -152,7 +152,7 @@ mod tests {
         assert_eq!(c.ends_ms(), None);
     }
 
-    /// Held 3 s, let go, then Select made 9 s later stops, and 10 s later laps.
+    /// Select made 9 s after the release stops, and 10 s after it laps.
     #[test]
     fn the_wait_is_ten_seconds_from_the_release() {
         assert_eq!(CONFIRM_MS, 10_000);
@@ -185,7 +185,6 @@ mod tests {
         assert_eq!(c.lit_until_ms(63_500, true), None, "confirmed");
     }
 
-    /// A release with nothing asked starts nothing.
     #[test]
     fn a_release_alone_asks_nothing() {
         let mut c = Confirm::default();

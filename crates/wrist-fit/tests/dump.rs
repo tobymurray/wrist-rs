@@ -69,7 +69,6 @@ fn a_dump_renders_byte_for_byte_as_the_watch_would() {
     assert_eq!(wrist_fit::file_name(&summary), "2025-12-10-1720-cardio-1.fit");
 }
 
-/// Two activities started in one minute, the first stopped after a few seconds, save to a file each.
 #[test]
 fn activities_started_in_one_minute_have_a_file_each() {
     let (mut log, _) = Log::mount(FakeFlash::new(4, 7), DropUnarchived::Refuse).unwrap();

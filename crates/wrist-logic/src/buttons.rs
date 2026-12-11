@@ -150,7 +150,6 @@ mod tests {
         assert_eq!(b.pressed_ms_ago(), 0, "a long press is made as it is given");
     }
 
-    /// A press let go from a chord was made when that button went down.
     #[test]
     fn a_press_let_go_from_a_chord_is_made_when_it_went_down() {
         let mut b = armed();
