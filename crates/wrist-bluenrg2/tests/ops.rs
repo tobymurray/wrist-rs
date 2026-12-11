@@ -1,13 +1,14 @@
 //! The operations the chip has taken: ids, deadlines, and the event that ends each.
 
 use wrist_ble::{
-    AddrKind, AdvParams, BdAddr, BluetoothUuid, ChipInfo, ConnHandle, ConnParams, CoreSpecificationVersion, DisconnectReason, DiscoverWhat, Failure, FailureKind, Interval,
+    AddrKind, AdvParams, BdAddr, BluetoothUuid, ConnHandle, ConnParams, DisconnectReason, DiscoverWhat, Failure, FailureKind, Interval,
     LeConnRole, LinkParams, LinkStatus, Op, OpId, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, ResetCause, SchedKind, Slots, Reason,
     Timeout, MAX_LINKS,
 };
 use bluenrg2::BleStatus;
 use wrist_bluenrg2::driver::Unanswered;
 use wrist_bluenrg2::ops::{refusal, refused, unanswered, Ops, MAX_PENDING};
+use wrist_bluenrg2::INFO;
 
 const OK: BleStatus = BleStatus::SUCCESS;
 
@@ -130,13 +131,6 @@ fn a_chip_that_restarts_holds_nothing() {
         assert_eq!((ops.due(), ops.ended()), (None, None), "{event:?}");
     }
 }
-
-const INFO: ChipInfo = ChipInfo {
-    hci_version: CoreSpecificationVersion::VERSION_5_2,
-    lmp_version: CoreSpecificationVersion::VERSION_5_2,
-    manufacturer: 0x30,
-    firmware: 2353,
-};
 
 #[test]
 fn an_operation_past_its_deadline_times_out() {

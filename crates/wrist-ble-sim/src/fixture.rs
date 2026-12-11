@@ -6,8 +6,8 @@ use bluenrg2::event_code::{COMMAND_COMPLETE, COMMAND_STATUS, LE_META, VENDOR};
 use bluenrg2::le_subevent::{ADVERTISING_REPORT, CONNECTION_COMPLETE, ENHANCED_CONNECTION_COMPLETE};
 use bluenrg2::packet::EVENT;
 use bluenrg2::vendor::GATT_ATTRIBUTE_MODIFIED;
-use wrist_ble::Instant;
-use wrist_bluenrg2::shadow::{is_op, trace as snapshot};
+use wrist_ble::{BdAddr, Instant};
+use wrist_bluenrg2::shadow::{is_op, record, trace as snapshot};
 
 use crate::capture::{command, scrub_addresses, stamped, trace};
 
@@ -22,7 +22,8 @@ pub fn fixture(capture: &str) -> String {
 
 /// `line` as a fixture keeps it: chip resets, whether the core drives, the driver's lost reads,
 /// snapshots and operations, the chip's events less what [`event`] drops, the console commands
-/// the replay acts on, and scenario marks and `[update]` lines with their addresses replaced.
+/// the replay acts on, goals with their sensors' addresses zeroed, and scenario marks and
+/// `[update]` lines with their addresses replaced.
 #[must_use]
 pub fn keep(line: &str) -> Option<String> {
     // A `ble dump` line has no host stamp: the watch's own milliseconds stand in for it.
@@ -41,12 +42,17 @@ pub fn keep(line: &str) -> Option<String> {
         return command(cmd.trim()).map(|c| format!("{stamp} >> usb {c}"));
     }
     let t = trace(text)?;
-    if matches!(t.kind, "r" | "l") || (t.kind == "s" && t.packet.is_none()) {
+    if t.kind == "s" && t.packet.is_none() {
         return Some(format!("{stamp} [trace] {} {}", t.ms, t.kind));
     }
-    // The recorder's goals, timing, radio, answer, ask, hang-up and selftest: no address in any.
-    if matches!(t.kind, "G" | "g" | "o" | "a" | "i" | "d" | "x" | "f" | "y" | "t") {
-        return Some(format!("{stamp} {text}"));
+    // The driver's reset and lost read, and the recorder's timing, radio, answer, ask, hang-up,
+    // retry and selftest: no address in any.
+    if matches!(t.kind, "r" | "l" | "g" | "o" | "a" | "i" | "d" | "x" | "f" | "y" | "t" | "p") {
+        let mut out = format!("{stamp} [trace] {} {}", t.ms, t.kind);
+        for (i, b) in t.packet.iter().flatten().enumerate() {
+            let _ = write!(out, "{}{b:02X}", if i == 0 { " " } else { "" });
+        }
+        return Some(out);
     }
     let packet = t.packet?;
     let packet = match t.kind {
@@ -56,6 +62,14 @@ pub fn keep(line: &str) -> Option<String> {
             .then_some(packet),
         "e" | "b" => event(packet),
         "s" => snapshot::decode(Instant(0), &packet).is_some().then_some(packet),
+        "G" => record::decode_goals(&packet).map(|mut g| {
+            for w in g.peripherals.iter_mut().flatten() {
+                w.peer.addr = BdAddr::new([0; 6]);
+            }
+            let mut out = [0; record::GOALS_MAX];
+            let n = record::encode_goals(&g, &mut out);
+            out[..n].to_vec()
+        }),
         "m" => matches!(packet[..], [0 | 1]).then_some(packet),
         _ => None,
     }?;

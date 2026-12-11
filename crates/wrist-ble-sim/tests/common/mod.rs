@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use wrist_ble::{AddrKind, AdvParams, BdAddr, BluetoothUuid, Capabilities, ChipInfo, ConnHandle, CoreSpecificationVersion, Duration, Instant, Millis, PeerAddr};
+use wrist_ble::{AddrKind, AdvParams, BdAddr, BluetoothUuid, Capabilities, ConnHandle, Duration, Instant, Millis, PeerAddr};
 use wrist_ble::policy::chip::{self, ChipMachine};
 use wrist_ble::policy::goals::{Power, Want};
 use wrist_ble::policy::peripheral::{Ctx, Event, Peripheral};
@@ -9,6 +9,7 @@ use wrist_ble::policy::plan::Verdict;
 use wrist_ble::policy::profile::{Cadence, Contact, Kind, Profile, Reading, SecurityNeed, Silence};
 use wrist_ble::policy::status::{status, PeerState};
 use wrist_ble::policy::{Peer, State};
+pub use wrist_bluenrg2::INFO;
 
 fn no_parse(_: &[u8]) -> Option<Reading> {
     None
@@ -51,13 +52,6 @@ pub fn phone() -> ConnHandle {
 pub fn sensor() -> ConnHandle {
     ConnHandle::new(1)
 }
-pub const INFO: ChipInfo = ChipInfo {
-    hci_version: CoreSpecificationVersion::VERSION_5_2,
-    lmp_version: CoreSpecificationVersion::VERSION_5_2,
-    manufacturer: 0x30,
-    firmware: 2353,
-};
-
 /// About once a second, in 0.625 ms units.
 pub const ADV_995: AdvParams = AdvParams { interval_min: Duration::from_u16(1592), interval_max: Duration::from_u16(1592), connectable: true };
 

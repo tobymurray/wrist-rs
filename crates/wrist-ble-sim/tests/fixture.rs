@@ -2,7 +2,11 @@
 
 use std::path::Path;
 
-use wrist_ble_sim::capture::{command, scrub_addresses, stamped, Command, Profile};
+use wrist_ble_sim::capture::{command, first_address, holds_address, scrub_addresses, stamped, Command, Profile};
+use wrist_ble::policy::goals::{Goals, Want};
+use wrist_ble::policy::profile::{self, Kind};
+use wrist_ble::{AddrKind, BdAddr, PeerAddr};
+use wrist_bluenrg2::shadow::record::{encode_goals, GOALS_MAX};
 use wrist_ble_sim::fixture::{fixture, keep};
 use wrist_ble_sim::replay::{replay, Report};
 
@@ -49,23 +53,30 @@ fn a_fixture_is_its_own_fixture() {
     }
 }
 
-/// The cut leaves an address beside a hex digit, so no committed mark or `[update]` line holds one.
+/// No committed line holds an address outside a trace's packet.
 #[test]
-fn no_mark_holds_an_address() {
+fn no_line_holds_an_address() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     let traces = std::fs::read_dir(fixtures.join("traces")).unwrap().map(|e| e.unwrap().path());
     let captures = std::fs::read_dir(fixtures.join("captures")).unwrap().map(|e| e.unwrap().path());
     for path in traces.chain(captures) {
-        let trace = std::fs::read_to_string(&path).unwrap();
-        for text in trace.lines().filter_map(stamped).map(|s| s.text) {
-            if text.starts_with("== ") || text.starts_with("[update] ") {
-                let joined: String =
-                    text.chars().filter(|c| !matches!(c, ':' | '-' | '_')).collect();
-                let longest = joined.split(|c: char| !c.is_ascii_hexdigit()).map(str::len).max();
-                assert!(longest < Some(12), "{}: an address in {text}", path.display());
-            }
-        }
+        let capture = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(first_address(&capture), None, "{}", path.display());
     }
+}
+
+/// On any line, by the rule the cut uses.
+#[test]
+fn an_address_on_any_line_is_found_as_the_cut_finds_it() {
+    for line in ["1.000 [ble] bonded C2:3D:4E:5F:60:71", "1.000 >> usb ble forget C23D4E5F6071", "[ble] phone c2-3d-4e-5f-60-71 up"] {
+        assert_eq!(first_address(&format!("1.000 == start\n{line}\n")), Some(line));
+        assert!(holds_address(line) && scrub_addresses(line) != line);
+    }
+    for line in ["1.000 [pwr] CHG_STATUS F0 C0 55", "C2::3D:4E:5F:60:71"] {
+        assert_eq!(first_address(line), None);
+        assert!(!holds_address(line) && scrub_addresses(line) == line);
+    }
+    assert_eq!(first_address("1.000 [trace] 32285 e 043E1301000108010000000000000018000000480001"), None);
 }
 
 #[test]
@@ -117,6 +128,37 @@ fn only_a_run_of_whole_bytes_is_an_address() {
     }
     assert_eq!(scrub_addresses("C23D4E5F6071"), "<address>");
     assert_eq!(scrub_addresses("C23D4E5F607"), "C23D4E5F607");
+}
+
+/// A goals record keeps each wanted sensor but its address.
+#[test]
+fn a_wanted_sensors_address_is_zeroed() {
+    let strap = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0x71, 0x60, 0x5F, 0x4E, 0x3D, 0xC2]) };
+    let mut g = Goals { radio_on: true, ..Goals::OFF };
+    g.peripherals[1] = Some(Want { profile: profile::of(Kind::HeartRate).unwrap(), peer: strap, priority: 2 });
+    let line = |g: &Goals| {
+        let mut out = [0; GOALS_MAX];
+        let n = encode_goals(g, &mut out);
+        out[..n].iter().fold(String::from("2.000 [trace] 2000 G "), |s, b| s + &format!("{b:02X}"))
+    };
+    let kept = keep(&line(&g));
+    g.peripherals[1] = Some(Want { peer: PeerAddr { addr: BdAddr::new([0; 6]), ..strap }, ..g.peripherals[1].unwrap() });
+    assert_eq!(kept, Some(line(&g)));
+}
+
+/// A strap's retry, which the replay acts on, is kept.
+#[test]
+fn a_retry_is_kept() {
+    assert_eq!(keep("1.000 [trace] 1000 p 01").as_deref(), Some("1.000 [trace] 1000 p 01"));
+}
+
+/// A record is kept as the replay reads it, and nothing after it.
+#[test]
+fn a_records_trailing_text_is_dropped() {
+    assert_eq!(keep("1.000 [trace] 1000 o 01 C2:3D:4E:5F:60:71").as_deref(), Some("1.000 [trace] 1000 o 01"));
+    assert_eq!(keep("1.000 [trace] 1000 i 0C001800 C2:3D:4E:5F:60:71").as_deref(), Some("1.000 [trace] 1000 i 0C001800"));
+    assert_eq!(keep("1.000 [trace] 1000 l 01").as_deref(), Some("1.000 [trace] 1000 l 01"));
+    assert_eq!(keep("1.000 [trace] 1000 r 01").as_deref(), Some("1.000 [trace] 1000 r 01"));
 }
 
 #[test]

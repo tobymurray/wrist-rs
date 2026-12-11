@@ -5,7 +5,7 @@ use std::path::Path;
 
 use wrist_ble::{Op, OpKind};
 use wrist_ble::policy::engine::Omitted;
-use wrist_bluenrg2::shadow::Excuse;
+use wrist_bluenrg2::shadow::{Excuse, Unread};
 use wrist_bluenrg2::shadow::DriverOp;
 use wrist_ble_sim::capture::{stamped, trace, Trace};
 use wrist_ble_sim::replay::{replay, Report, Who};
@@ -124,10 +124,44 @@ fn a_core_that_acts_alone_is_a_disagreement() {
     assert!(!replay(&without_driver).disagreements().is_empty(), "{name}");
 }
 
+/// `bluez-cable.log` with `events` from the chip once the phone's link is up.
+fn cable_with(events: &[&str]) -> String {
+    let capture = fixture("bluez-cable.log");
+    let mut lines: Vec<String> = capture.lines().map(str::to_string).collect();
+    let at = lines.iter().position(|l| l.ends_with(" e 04FF06000801080000")).unwrap();
+    for (i, e) in events.iter().enumerate() {
+        lines.insert(at + 1 + i, format!("11.814 [trace] {} e {e}", 669_052 + i));
+    }
+    lines.join("\n")
+}
+
 #[test]
-fn an_event_the_core_could_not_read_is_a_disagreement() {
-    let r = Report { unknown_events: 1, ..Report::default() };
-    assert_eq!(r.disagreements().len(), 1);
+fn a_malformed_packet_is_an_event_the_core_could_not_read() {
+    let r = replay(&cable_with(&["04050400010F13"]));
+    assert_eq!(r.unread, [(669_052, Unread::Malformed)], "{}", r.render(false));
+    assert!(r.disagreements().contains(&"669052: an event the core could not read, its packet malformed".to_string()), "{:?}", r.disagreements());
+}
+
+/// One line for each, as the watch says each.
+#[test]
+fn each_event_the_core_could_not_read_is_a_disagreement_of_its_own() {
+    let d = replay(&cable_with(&["04FF04130C0108", "04FF04130C0108"])).disagreements();
+    assert_eq!(d.iter().filter(|d| d.ends_with("an event the core could not read, code 0x0C13")).count(), 2, "{d:?}");
+    let r = Report { lost: vec![5, 9], ..Report::default() };
+    assert_eq!(r.disagreements(), ["5: an answer owed to the core found no room", "9: an answer owed to the core found no room"]);
+}
+
+/// A record of the watch's own the replay cannot read is no event of the chip's.
+#[test]
+fn a_record_the_replay_cannot_read_is_not_the_chips() {
+    let records = ["p 0102", "g 0102", "g 010203", "o 02", "o 0001", "a 02", "t 02", "i 010203", "G", "x 01", "m 02", "m"];
+    let more = ["r 01", "l 01", "d 01", "f 01", "y 01", "c 01", "z 01", "o 0", "o 0G"];
+    for record in records.into_iter().chain(more) {
+        let capture = fixture("bluez-cable.log").replacen("\n17.234 == ", &format!("\n11.900 [trace] 669100 {record}\n17.234 == "), 1);
+        let r = replay(&capture);
+        assert_eq!((r.unread.len(), r.unreadable_records), (0, 1), "{record}");
+        assert_eq!(r.disagreements(), ["1 of the watch's records the replay could not read"], "{record}");
+    }
 }
 
 /// `first`, then `then` as if the watch had reset `gap_ms` after it: `then`'s host times carry
@@ -441,7 +475,7 @@ fn the_drivers_lost_read_and_snapshot_are_the_cores() {
 }
 
 /// A snapshot traced as failed leaves the core without the link, and one it did not ask for is
-/// not its; one the replay can't read is an event the core could not.
+/// not its; one the replay can't read is a record it could not.
 #[test]
 fn a_failed_snapshot_of_the_drivers_is_none() {
     let with = fixture("bluez-lost-read.log");
@@ -449,10 +483,10 @@ fn a_failed_snapshot_of_the_drivers_is_none() {
     let failed = taken.rsplit_once(' ').unwrap().0;
     let r = replay(&with.replace(taken, failed));
     // and its retry is never answered.
-    assert_eq!((r.disagreements().len(), r.unknown_events, r.unanswered_snapshots), (3, 0, 1));
+    assert_eq!((r.disagreements().len(), r.unread.len(), r.unanswered_snapshots), (3, 0, 1));
     // The core asks again only after its retry, so a snapshot straight after is none of its.
     let r = replay(&with.replace(taken, &format!("{failed}\n{taken}")));
-    assert_eq!((r.disagreements().len(), r.unasked_snapshots), (4, 1));    assert_eq!(replay(&with.replace(taken, &format!("{failed} 08"))).unknown_events, 1);
+    assert_eq!((r.disagreements().len(), r.unasked_snapshots), (4, 1));    assert_eq!(replay(&with.replace(taken, &format!("{failed} 08"))).unreadable_records, 1);
 }
 
 /// The chip's own report of lost events in the driver's lost read's place.
