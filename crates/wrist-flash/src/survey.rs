@@ -102,14 +102,14 @@ pub const REGIONS: [Region; 14] = [
     region(Area::Bank1, bank1::DFU, "dfu"),
     region(Area::Bank1, bank1::STATE..bank1::STATE + 1, "state"),
     region(Area::Bank1, bank1::UNUSED, "unused"),
+    region(Area::Bank1, bank1::GLYPH_STORE, "glyph store"),
     region(Area::Bank2, bank2::STOCK_SPILL, "stock spill"),
     region(Area::Bank2, bank2::UNERASED_LOW, "unerased"),
     region(Area::Bank2, bank2::SELF_TEST..bank2::SELF_TEST + 1, "self-test"),
     region(Area::Bank2, bank2::UNERASED_HIGH, "unerased"),
     region(Area::Bank2, bank2::RESERVE, "reserve"),
-    region(Area::Bank2, bank2::SETTINGS, "settings"),
     region(Area::Bank2, bank2::STAGING, "staging"),
-    region(Area::Bank2, bank2::GLYPH_STORE, "glyph store"),
+    region(Area::Bank2, bank2::SETTINGS, "settings"),
     region(Area::Bank2, bank2::WORKOUT_LOG, "workout log"),
 ];
 
@@ -452,8 +452,11 @@ mod tests {
         assert_eq!(region_at(Area::Bank1, 48).map(|i| REGIONS[i].name), Some("loader"));
         assert_eq!(region_at(Area::Bank1, 181).map(|i| REGIONS[i].name), Some("state"));
         assert_eq!(region_at(Area::Bank2, 46).map(|i| REGIONS[i].name), Some("self-test"));
-        assert_eq!(region_at(Area::Bank2, 251).map(|i| REGIONS[i].name), Some("glyph store"));
-        assert_eq!(region_at(Area::Bank2, 252).map(|i| REGIONS[i].name), Some("workout log"));
+        assert_eq!(region_at(Area::Bank1, 197).map(|i| REGIONS[i].name), Some("unused"));
+        assert_eq!(region_at(Area::Bank1, 198).map(|i| REGIONS[i].name), Some("glyph store"));
+        assert_eq!(region_at(Area::Bank2, 195).map(|i| REGIONS[i].name), Some("staging"));
+        assert_eq!(region_at(Area::Bank2, 196).map(|i| REGIONS[i].name), Some("settings"));
+        assert_eq!(region_at(Area::Bank2, 198).map(|i| REGIONS[i].name), Some("workout log"));
         assert_eq!(region_at(Area::System, 8), None);
     }
 

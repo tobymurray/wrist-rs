@@ -22,9 +22,12 @@ pub mod bank1 {
     pub const DFU: Range<u16> = 116..181;
     /// embassy-boot's swap and revert state.
     pub const STATE: u16 = 181;
-    /// Never written by wrist-rs; the pages opposite the glyph store and the workout log stay
-    /// unused for good.
-    pub const UNUSED: Range<u16> = 182..256;
+    /// Never written by wrist-rs: a guard next to the state page, opposite staging's tail and
+    /// settings.
+    pub const UNUSED: Range<u16> = 182..198;
+    /// Language packs, never executed, opposite the workout log. Nothing records where they
+    /// are: the store is a cache, and each pack written outranks every pack already there.
+    pub const GLYPH_STORE: Range<u16> = 198..256;
 }
 
 /// Bank 2: nothing here is part of an update.
@@ -40,18 +43,14 @@ pub mod bank2 {
     /// so a lost bank select erases only blank flash.
     pub const SELF_TEST: u16 = 46;
     /// Unused; a lost bank select here would break the image, never UNA's code.
-    pub const RESERVE: Range<u16> = 48..116;
-    /// Written only once the running image has kept itself, never while an update is received
-    /// or waits to swap: a lost bank select then spoils at most what `update revert` reads.
-    pub const SETTINGS: Range<u16> = 116..128;
+    pub const RESERVE: Range<u16> = 48..128;
     /// The installer's staged image, written under stock, opposite the running stock kernel;
     /// a stale copy stays after an install.
     pub const STAGING: Range<u16> = 128..196;
-    /// Language packs, never executed, on pages fixed for good since nothing records where
-    /// they are.
-    pub const GLYPH_STORE: Range<u16> = 196..252;
+    /// Opposite unused bank 1 pages, so written at any time.
+    pub const SETTINGS: Range<u16> = 196..198;
     /// `wrist-workout`'s log.
-    pub const WORKOUT_LOG: Range<u16> = 252..256;
+    pub const WORKOUT_LOG: Range<u16> = 198..256;
 
     /// The log's page `page`, counted from 0, as a bank 2 page; `None` past the log.
     #[must_use]
@@ -80,28 +79,31 @@ const fn page(p: u16) -> Range<u16> {
     p..p + 1
 }
 
-// Bank 1: the partitions are contiguous from the bootloader to the state page.
-const _: () = assert!(bank1::BOOTLOADER.end == bank1::LIBRARY.start);
-const _: () = assert!(bank1::LIBRARY.end == bank1::LOADER.start);
-const _: () = assert!(bank1::LOADER.end == bank1::ACTIVE.start);
-const _: () = assert!(bank1::ACTIVE.end == bank1::DFU.start);
-const _: () = assert!(bank1::DFU.end == bank1::STATE);
-const _: () = assert!(bank1::STATE + 1 == bank1::UNUSED.start);
-const _: () = assert!(bank1::UNUSED.end == PAGES_PER_BANK);
+/// Every bank 1 region, in page order.
+const BANK1: [Range<u16>; 8] = [
+    bank1::BOOTLOADER,
+    bank1::LIBRARY,
+    bank1::LOADER,
+    bank1::ACTIVE,
+    bank1::DFU,
+    page(bank1::STATE),
+    bank1::UNUSED,
+    bank1::GLYPH_STORE,
+];
+
 const _: () = assert!(len(&bank1::DFU) == len(&bank1::ACTIVE) + 1);
 const _: () = assert!(within(&bank1::LIBRARY_BLANK, &bank1::LIBRARY));
 const _: () = assert!(within(&page(bank1::RECORD_PAGE), &bank1::LIBRARY_BLANK));
 
 /// Every bank 2 region, in page order.
-const BANK2: [Range<u16>; 9] = [
+const BANK2: [Range<u16>; 8] = [
     bank2::STOCK_SPILL,
     bank2::UNERASED_LOW,
     page(bank2::SELF_TEST),
     bank2::UNERASED_HIGH,
     bank2::RESERVE,
-    bank2::SETTINGS,
     bank2::STAGING,
-    bank2::GLYPH_STORE,
+    bank2::SETTINGS,
     bank2::WORKOUT_LOG,
 ];
 
@@ -119,6 +121,7 @@ const fn tiles(regions: &[Range<u16>]) -> bool {
     next == PAGES_PER_BANK
 }
 
+const _: () = assert!(tiles(&BANK1));
 const _: () = assert!(tiles(&BANK2));
 const _: () = assert!(len(&bank2::STAGING) == len(&bank1::LOADER) + len(&bank1::ACTIVE));
 
@@ -132,11 +135,12 @@ const _: () = assert!(crate::plan::STOCK_KERNEL_BANK2_PAGES as u16 == bank2::STO
 const _: () = assert!(crate::plan::PAST_STOCK_END_PAGE as u16 == bank2::UNERASED_HIGH.end);
 
 // The mirror rule.
-/// Opposite the store and the log: only unused bank 1, past the state page.
-const _: () = assert!(within(&bank2::GLYPH_STORE, &bank1::UNUSED));
-const _: () = assert!(within(&bank2::WORKOUT_LOG, &bank1::UNUSED));
-/// Opposite settings: only the DFU slot.
-const _: () = assert!(within(&bank2::SETTINGS, &bank1::DFU));
+/// The log and the store opposite each other: data and a cache, never code.
+const _: () = assert!(!mirror_endangers_boot(&bank2::WORKOUT_LOG));
+const _: () = assert!(!mirror_endangers_boot(&bank1::GLYPH_STORE));
+const _: () = assert!(within(&bank1::GLYPH_STORE, &bank2::WORKOUT_LOG));
+/// Opposite settings: only unused bank 1.
+const _: () = assert!(within(&bank2::SETTINGS, &bank1::UNUSED));
 /// Opposite staging: never UNA's code.
 const _: () = assert!(bank2::STAGING.start >= bank1::LIBRARY.end);
 /// Opposite the reserve: never UNA's code.
@@ -172,7 +176,6 @@ mod tests {
 
     #[test]
     fn what_each_bank_2_erase_has_opposite_it() {
-        assert!(!mirror_endangers_boot(&bank2::GLYPH_STORE));
         assert!(!mirror_endangers_boot(&bank2::WORKOUT_LOG));
         assert!(!mirror_endangers_boot(&bank2::SETTINGS));
         assert!(!mirror_endangers_boot(&page(bank2::SELF_TEST)));
@@ -217,6 +220,24 @@ mod tests {
         }
         rows.sort_by_key(|r| r.start);
         assert_eq!(rows, BANK2);
+    }
+
+    #[test]
+    fn layout_md_s_bank_1_table_is_bank1() {
+        let md = include_str!("../../../apps/wrist-loader/LAYOUT.md");
+        let table = md.split("\n\n").find(|t| t.starts_with("| Region | Address")).unwrap();
+        let rows: Vec<Range<u16>> = table
+            .lines()
+            .skip(2)
+            .map(|row| {
+                let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+                let address = u32::from_str_radix(cells[2].trim_matches('`').trim_start_matches("0x"), 16).unwrap();
+                let size: u32 = cells[3].trim_end_matches(" KiB").parse().unwrap();
+                let first = u16::try_from((address - crate::plan::BANK1_BASE) / 8192).unwrap();
+                first..first + u16::try_from(size / 8).unwrap()
+            })
+            .collect();
+        assert_eq!(rows, BANK1);
     }
 
     /// `name : ORIGIN = 0x..., LENGTH = nK` as a page range.

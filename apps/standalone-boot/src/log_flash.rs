@@ -14,6 +14,7 @@ use wrist_workout::Unreadable;
 const QUAD_BYTES: u32 = 16;
 const _: () = assert!(QUAD_BYTES as usize == QUADWORD && QUADWORD == QUAD);
 const _: () = assert!(PAGE_BYTES == PAGE_SIZE && QUADS_PER_PAGE as usize * QUAD == PAGE_SIZE);
+const _: () = assert!(WORKOUT_LOG.end - WORKOUT_LOG.start <= wrist_workout::MAX_PAGES);
 
 static REGION: Mutex<CriticalSectionRawMutex, RefCell<Option<Bank2Region<'static, Blocking>>>> =
     Mutex::new(RefCell::new(None));

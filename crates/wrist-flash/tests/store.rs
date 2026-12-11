@@ -1,4 +1,4 @@
-use wrist_flash::layout::bank1;
+use wrist_flash::layout::{bank1, bank2};
 use wrist_flash::plan::{crc32, PAGE_SIZE, QUADWORD};
 use wrist_flash::store::{
     boot_actions, check, mounted, next_sequence, nmi_in_store, pages_for, plan_write, reclaimable, retired, scan, valid,
@@ -9,11 +9,11 @@ use wrist_flash::store::{
 #[test]
 fn only_store_pages_are_store_pages() {
     for p in 0..=255u8 {
-        assert_eq!(StorePage::new(p).is_some(), (196..=251).contains(&p), "{p}");
+        assert_eq!(StorePage::new(p).is_some(), (198..=255).contains(&p), "{p}");
     }
-    let first = StorePage::new(196).unwrap();
-    assert_eq!((first.index(), first.pnb(), first.address()), (0, 196, 0x0838_8000));
-    assert_eq!(StorePage::nth(PAGES - 1).unwrap().address(), 0x083F_6000);
+    let first = StorePage::new(198).unwrap();
+    assert_eq!((first.index(), first.pnb(), first.address()), (0, 198, 0x0818_C000));
+    assert_eq!(StorePage::nth(PAGES - 1).unwrap().address(), 0x081F_E000);
     assert_eq!(StorePage::nth(PAGES), None);
 }
 
@@ -61,8 +61,9 @@ fn every_plan_stays_on_blank_store_pages_and_never_mirrors_the_boot_path() {
                 }
                 for page in pages {
                     assert_eq!(map[page.index()], Page::Blank);
-                    // Read as a bank 1 page, never UNA's code, a partition or the state.
-                    assert!(u16::from(page.pnb()) >= bank1::UNUSED.start);
+                    // Never UNA's code, a partition or the state, and opposite only the log.
+                    let p = u16::from(page.pnb());
+                    assert!(bank1::GLYPH_STORE.contains(&p) && bank2::WORKOUT_LOG.contains(&p));
                 }
             }
             Err(e) => {
@@ -107,13 +108,13 @@ fn impossible_lengths_are_rejected() {
     for bad in [
         CommitRecord { len: 0, pages: 1, ..record() },
         CommitRecord { len: 9000, pages: 3, ..record() },
-        CommitRecord { len: u32::try_from(MAX_PACK).unwrap() + 1, pages: 56, ..record() },
+        CommitRecord { len: u32::try_from(MAX_PACK).unwrap() + 1, pages: 58, ..record() },
     ] {
-        assert_eq!(CommitRecord::decode(&bad.encode(at(196)), at(196)), Err(Reject::Length), "{bad:?}");
+        assert_eq!(CommitRecord::decode(&bad.encode(at(198)), at(198)), Err(Reject::Length), "{bad:?}");
     }
     // Two pages from the last page would run past the end.
-    assert_eq!(CommitRecord::decode(&record().encode(at(251)), at(251)), Err(Reject::Length));
-    assert!(CommitRecord::decode(&record().encode(at(250)), at(250)).is_ok());
+    assert_eq!(CommitRecord::decode(&record().encode(at(255)), at(255)), Err(Reject::Length));
+    assert!(CommitRecord::decode(&record().encode(at(254)), at(254)).is_ok());
 }
 
 #[test]
@@ -173,13 +174,12 @@ fn the_nmi_predicate_takes_exactly_the_store() {
     let eccd = 1 << 31;
     let bank2 = 1 << 21;
     let system = 1 << 22;
-    assert!(nmi_in_store(eccd | bank2 | 0x18_8000));
-    assert!(nmi_in_store(eccd | bank2 | 0x1F_7FF0));
-    assert!(!nmi_in_store(eccd | bank2 | 0x1F_8000), "the workout log");
-    assert!(!nmi_in_store(eccd | bank2 | 0x18_7FF0));
-    assert!(!nmi_in_store(eccd | 0x18_8000), "bank 1");
-    assert!(!nmi_in_store(eccd | bank2 | system | 0x18_8000), "system flash");
-    assert!(!nmi_in_store(bank2 | 0x18_8000), "corrected only");
+    assert!(nmi_in_store(eccd | 0x18_C000));
+    assert!(nmi_in_store(eccd | 0x1F_FFF0));
+    assert!(!nmi_in_store(eccd | 0x18_BFF0), "bank 1's unused pages");
+    assert!(!nmi_in_store(eccd | bank2 | 0x18_C000), "the workout log");
+    assert!(!nmi_in_store(eccd | system | 0x18_C000), "system flash");
+    assert!(!nmi_in_store((1 << 30) | 0x18_C000), "corrected only");
 }
 
 /// `OPSR` naming `code` on a page of bank 1 or 2.
@@ -191,25 +191,26 @@ fn opsr(code: u32, bank2: bool, offset: u32) -> u32 {
 fn boot_erases_only_store_pages_it_was_told_of() {
     let page200 = 200 * 8192;
     for code in [1, 2, 3] {
-        let a = boot_actions(opsr(code, true, page200), 0, None);
+        let a = boot_actions(opsr(code, false, page200), 0, None);
         assert_eq!(a.erase_interrupted, StorePage::new(200));
         assert!(!a.interrupted_elsewhere);
     }
-    for o in [opsr(4, false, page200), opsr(3, true, 130 * 8192), opsr(3, false, 0x1000), opsr(7, true, page200)] {
+    for o in [opsr(4, true, page200), opsr(3, false, 130 * 8192), opsr(3, true, page200), opsr(3, false, 0x1000), opsr(7, false, page200)] {
         let a = boot_actions(o, 0, None);
         assert_eq!(a.erase_interrupted, None, "{o:08X}");
         assert!(a.interrupted_elsewhere && !a.erase_store, "{o:08X}");
     }
-    for o in [opsr(4, true, page200), opsr(4, true, 0), opsr(5, false, 0)] {
+    for o in [opsr(4, false, page200), opsr(4, false, 0), opsr(5, true, 0)] {
         let a = boot_actions(o, 0, None);
         assert!(a.erase_store && a.interrupted_elsewhere && a.erase_interrupted.is_none(), "{o:08X}");
     }
     assert_eq!(boot_actions(0, 0, None), BootActions::default());
     assert_eq!(boot_actions(0, 0, Some(210)).erase_quarantined, StorePage::new(210));
     assert_eq!(boot_actions(0, 0, Some(150)).erase_quarantined, None);
-    assert!(boot_actions(0, (1 << 31) | (1 << 21) | page200, None).ecc_in_store);
-    assert!(boot_actions(0, (1 << 30) | (1 << 21) | page200, None).ecc_in_store);
-    assert!(!boot_actions(0, (1 << 31) | (1 << 21) | (1 << 22) | page200, None).ecc_in_store);
+    assert!(boot_actions(0, (1 << 31) | page200, None).ecc_in_store);
+    assert!(boot_actions(0, (1 << 30) | page200, None).ecc_in_store);
+    assert!(!boot_actions(0, (1 << 31) | (1 << 21) | page200, None).ecc_in_store);
+    assert!(!boot_actions(0, (1 << 31) | (1 << 22) | page200, None).ecc_in_store);
 }
 
 /// The store as flash: erase sets a page to `0xFF`, a quad-word programs once, and a page a
@@ -298,7 +299,7 @@ impl Step {
                 let at = p.index() * PAGE_SIZE;
                 f.0[at..at + PAGE_SIZE / 2].fill(0xFF);
                 f.1 = Some(*p);
-                opsr(3, true, p.bank_offset())
+                opsr(3, false, p.bank_offset())
             }
             Step::Program(at, bytes) => {
                 let half = bytes.len() / 2 / QUADWORD * QUADWORD;
@@ -308,7 +309,7 @@ impl Step {
                 }
                 let page = StorePage::nth((at + half) / PAGE_SIZE).unwrap();
                 f.1 = Some(page);
-                opsr(1, true, page.bank_offset())
+                opsr(1, false, page.bank_offset())
             }
         }
     }
