@@ -253,9 +253,10 @@ pub async fn command(args: &[u8], uart: Uart) {
         b"stop" => stop(uart).await,
         b"lap" => lap(uart).await,
         b"list" => list(uart).await,
+        b"dump" => dump(uart).await,
         rest => match rest.strip_prefix(b"mark ").and_then(|id| core::str::from_utf8(id).ok()?.trim().parse().ok()) {
             Some(id) => mark(uart, id).await,
-            None => uart.write_line("[workout] usage: workout [start|stop|lap|list|mark <id>]"),
+            None => uart.write_line("[workout] usage: workout [start|stop|lap|list|dump|mark <id>]"),
         },
     }
 }
@@ -525,6 +526,37 @@ async fn list(uart: Uart) {
         crate::console::make_room().await;
         write_summary(uart, s);
     }
+}
+
+/// Every quad-word of the log that is not erased, as `[dump] <page> <quad> <hex>`, then how many.
+async fn dump(uart: Uart) {
+    use wrist_workout::Flash as _;
+    let mut shown: u32 = 0;
+    for page in 0..Pages.pages() {
+        for quad in 0..wrist_workout::format::QUADS_PER_PAGE {
+            if quad % SCAN_STEPS == 0 {
+                crate::console::make_room().await;
+            }
+            let read = Pages.read(page, quad);
+            if read.is_ok_and(|q| q == [0xFF; wrist_workout::format::QUAD]) {
+                continue;
+            }
+            uart.write_str("[dump] ");
+            uart.write_u32(u32::from(page));
+            uart.write_str(" ");
+            uart.write_u32(u32::from(quad));
+            uart.write_str(" ");
+            match read {
+                Ok(q) => q.iter().for_each(|&b| uart.write_hex8(b)),
+                Err(_) => uart.write_str("unreadable"),
+            }
+            uart.write_line("");
+            shown = shown.saturating_add(1);
+        }
+    }
+    uart.write_str("[dump] end ");
+    uart.write_u32(shown);
+    uart.write_line("");
 }
 
 /// `[workout] 3: 2026-12-10 14:02:11 +01:00, 1:02:03, ...`, one line.
