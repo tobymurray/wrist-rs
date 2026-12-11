@@ -2,6 +2,7 @@
 
 //! The image's decisions and device registers that need no hardware to check.
 
+pub mod buttons;
 pub mod cadence;
 pub mod console;
 pub mod crash;

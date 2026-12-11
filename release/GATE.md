@@ -112,7 +112,7 @@ are byte for byte the ones it ran, and the recipe holds the image to the install
     power reset, which clears the clock and the zone for step 16 to check: unplug, hold
     Select about 16 s, until the screen blanks and the watch restarts by itself, then let
     go; wrist-rs starts, its face reading `set time`. Then into the bootloader, as in
-    INSTALL.md ("Back to stock"): with the cable in, hold Select about 4 s, until the screen
+    INSTALL.md ("Back to stock"): with the cable in, hold Select about 11 s, until the screen
     titled Bootloader appears, and let go there; held on to 16 s, it resets the power again.
     Copy the `.ota` to `UNA BOOT`, eject it, unplug and choose Continue. Stock starts and
     reports it. A run that starts at step 14 skips step 16's zone check.

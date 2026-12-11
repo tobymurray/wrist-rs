@@ -59,8 +59,8 @@ impl Button {
     }
 }
 
-/// A debounced press: released before the hold that resets, and long when held past a short
-/// press.
+/// A debounced press: short on release, long once held past a short press
+/// ([`crate::buttons`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Press {
     pub button: Button,

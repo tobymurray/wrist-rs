@@ -57,6 +57,7 @@ use wrist_display::glass::text::Glass;
 use wrist_flash::vectors::{HANDOFF_POP, SRAM_END, SRAM_START};
 use wrist_board::{light, pins};
 use wrist_logic::cadence::Cadence;
+use wrist_logic::buttons::{Buttons, Sampled, SAMPLE_MS};
 use wrist_logic::pages::{Action, Button, Nav, Page, Pairing, Press};
 
 use crate::mmio::{
@@ -329,7 +330,7 @@ fn main() -> ! {
     unsafe { init_buttons() };
     uart.write_line("[7] buttons armed");
     report_buttons(uart);
-    uart.write_line("    hold any button ~3 s to reset into the bootloader");
+    uart.write_line("    hold any button ~10 s to reset into the bootloader");
     uart.flush();
 
     let hse_ok = unsafe { start_hse(HSE_POLLS_4MHZ) };
@@ -830,29 +831,36 @@ pub fn write_buttons(uart: Uart) {
 async fn button_watch(mut lines: ButtonLines) -> ! {
     /// Must stay well under the watchdog's period.
     const FEED: Duration = Duration::from_secs(16);
-    const SAMPLE_MS: u64 = 50;
-    const HOLD_SAMPLES: u32 = 60;
-    const SHORT_SAMPLES: u32 = 20;
     let uart = Uart::best_effort();
-    let mut seen_up: u32 = 0;
-    let mut held_for: u32 = 0;
-    let mut was_down: u32 = 0;
+    let mut buttons = Buttons::new();
     // Set only for a press's light; a press turns one switched on from the console off.
     let mut light_until: Option<Instant> = None;
     loop {
         watchdog::refresh();
         let down = buttons_down();
-        // A button counts once seen released, so a stuck-low pin cannot reset the watch.
-        seen_up |= !down & 0b1111;
-        let deliberate = down & seen_up;
-        let released = was_down & !down;
-        if released != 0 {
-            let long = held_for >= SHORT_SAMPLES;
-            if !long {
-                PRESSES.fetch_add(1, Ordering::Relaxed);
+        match buttons.sample(down) {
+            Sampled::Nothing => {}
+            Sampled::Press(press) => {
+                if !press.long {
+                    PRESSES.fetch_add(1, Ordering::Relaxed);
+                }
+                on_press(uart, press, false, &mut light_until);
             }
-            if let Some(button) = Button::from_index(released.trailing_zeros() as usize) {
-                on_press(uart, Press { button, long }, false, &mut light_until);
+            Sampled::Reset => {
+                Uart::retry();
+                uart.write_line("");
+                uart.write_str("[step] button held: ");
+                for button in Button::ALL {
+                    if down & (1 << button.index()) != 0 {
+                        uart.write_str(button.label());
+                        uart.write_str(" ");
+                    }
+                }
+                uart.write_line(
+                    "-- resetting into the bootloader (keep holding Select for its USB mode)",
+                );
+                uart.flush();
+                watchdog::terminal_reset();
             }
         }
         // Injected presses never touch the hold count, so they cannot reach the reset.
@@ -867,27 +875,11 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
             }
             light_until = None;
         }
-        was_down = deliberate;
-        held_for = if deliberate == 0 { 0 } else { held_for + 1 };
-        if held_for >= HOLD_SAMPLES {
-            Uart::retry();
-            uart.write_line("");
-            uart.write_str("[step] button held: ");
-            for button in Button::ALL {
-                if down & (1 << button.index()) != 0 {
-                    uart.write_str(button.label());
-                    uart.write_str(" ");
-                }
-            }
-            uart.write_line(
-                "-- resetting into the bootloader (keep holding Select for its USB mode)",
-            );
-            uart.flush();
-            watchdog::terminal_reset();
-        }
         // Sampled only while a button is down, to time its hold and see its release; a lit
         // face waits for its light's end like any other timer.
-        if deliberate == 0 {
+        if buttons.held() {
+            Timer::after_millis(SAMPLE_MS).await;
+        } else {
             let feed = Instant::now() + FEED;
             let until = light_until.map_or(feed, |off| off.min(feed));
             match select3(lines.any_press(), Timer::at(until), PRESS_IN.ready_to_receive()).await {
@@ -896,8 +888,6 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
                 }
                 Either3::Second(()) | Either3::Third(()) => {}
             }
-        } else {
-            Timer::after_millis(SAMPLE_MS).await;
         }
     }
 }
