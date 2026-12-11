@@ -1,6 +1,6 @@
 //! The devices around the watch, as the fake chip meets them on air.
 
-use wrist_ble::{AddrKind, BdAddr, BluetoothUuid, Interval, Millis, ParamRange, PeerAddr};
+use wrist_ble::{AddrKind, BdAddr, BluetoothUuid, Duration, Interval, LinkParams, Micros, Millis, ParamRange, PeerAddr};
 
 /// What a phone's Bluetooth stack does as this device's central.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -77,16 +77,26 @@ impl Phone {
         }
     }
 
-    /// When the phone changes the link's data length after connecting, if it does, as each did at
-    /// the interval it connects at in captures from before the chip suggested a default
-    /// (`fixtures/bluez-reconnects.txt`, `fixtures/traces`); the same at any other, a
-    /// simplification.
-    pub(crate) fn data_length(self) -> Option<(u32, u32)> {
+    /// The link the phone connects with, as the captures of its OS show it most often
+    /// (`fixtures/traces`).
+    pub(crate) fn connects(self) -> LinkParams {
+        let (units, timeout) = match self.os {
+            Os::Mac => (24, 72),
+            Os::Android => (36, 500),
+            Os::Android17 => (15, 500),
+            Os::Linux => (24, 500),
+        };
+        LinkParams { interval: Duration::from_u16(units), latency: 0, timeout: Duration::from_u16(timeout) }
+    }
+
+    /// When the phone changes the link's data length after connecting, as at its connect interval
+    /// in `fixtures` whatever the interval, and the payload it then sends.
+    pub(crate) fn data_length(self) -> Option<((u32, u32), (u16, Micros))> {
         match self.os {
-            Os::Mac => Some((633, 1_038)),
-            Os::Android => Some((194, 273)),
+            Os::Mac => Some(((633, 1_038), (251, Micros(2120)))),
+            Os::Android => Some(((194, 273), (123, Micros(1096)))),
             Os::Android17 => None,
-            Os::Linux => Some((63, 182)),
+            Os::Linux => Some(((63, 182), (251, Micros(2120)))),
         }
     }
 
