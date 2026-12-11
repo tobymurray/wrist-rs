@@ -463,7 +463,7 @@ fn a_console_ask_repeated_after_the_centrals_answer_is_no_disagreement() {
 }
 
 /// The operator's repeat while the core still holds its own ask open, for a central that never
-/// answered it, is that ask again.
+/// answered it, is that ask again; the chip's timeout then closes the link to asks.
 #[test]
 fn a_console_ask_repeated_over_the_cores_unanswered_one_is_no_disagreement() {
     let mut s = up();
@@ -475,7 +475,8 @@ fn a_console_ask_repeated_over_the_cores_unanswered_one_is_no_disagreement() {
     s.event(Instant(400), ACCEPTED);
     s.event(Instant(500), &updated(p.interval_max().as_u16(), p.latency(), p.timeout().as_u16()));
     interval_now_6(&mut s, 5_000);
-    interval_now_6(&mut s, 35_500);
+    interval_now_6(&mut s, 34_000);
+    s.event(Instant(35_000), &[0x04, 0xFF, 0x05, 0x01, 0x08, 0x01, 0x08, 0x00]);
     s.advance(Instant(60_000));
     s.finish();
     assert_eq!(s.observer.found, []);

@@ -346,10 +346,9 @@ impl<O: Observer> Shadow<O> {
         &self.core.state
     }
 
-    /// The core's operation in flight.
-    #[must_use]
-    pub fn core_pending(&self) -> Option<&wrist_ble::policy::plan::Pending> {
-        self.core.pending()
+    /// The core's operations in flight: the one holding the radio, then those that went out past it.
+    pub fn core_in_flight(&self) -> impl Iterator<Item = &wrist_ble::policy::plan::Pending> {
+        self.core.pending().into_iter().chain(self.core.passed())
     }
 
     #[must_use]

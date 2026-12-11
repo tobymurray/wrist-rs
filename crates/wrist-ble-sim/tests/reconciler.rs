@@ -501,7 +501,7 @@ fn a_link_the_phone_moves_off_the_want_by_itself_is_asked() {
 fn a_phone_that_answers_the_ask_with_its_own_is_not_asked_again() {
     let mut b = asked_on_battery();
     b.accept();
-    b.params(1_500, OWN);
+    b.granted(1_500, OWN);
     assert_eq!(asks(&b.run_to(120_000)), 0);
 }
 
@@ -1185,4 +1185,145 @@ fn a_refusal_after_a_fit_waits_the_settle() {
     b.at(2_100, Input::Radio(RadioEvent::ParamsAnswered { link: link(), accepted: true }));
     let at = reasked_after_move(&mut b);
     assert!(at.is_some() && settled(at), "{at:?}");
+}
+
+/// An ask of the phone that ends without the central's answer, failed on air or past its deadline,
+/// is asked again after the backoff, as one refused at submit is.
+#[test]
+fn a_phone_ask_that_fails_or_times_out_is_asked_again_after_the_backoff() {
+    for failure in [Some(FailureKind::PeerRejected), Some(FailureKind::Timeout), None] {
+        let mut b = asked_on_battery();
+        let id = b.accept();
+        let ended = if let Some(kind) = failure {
+            b.at(2_000, Input::Radio(RadioEvent::Done(id, Err(Failure { kind, native: 0 }))));
+            2_000
+        } else {
+            let deadline = b.core.pending().unwrap().deadline.0 + 1_000;
+            b.at(deadline, Input::Tick);
+            deadline
+        };
+        assert_eq!(pending(&b), None, "{failure:?}");
+        b.tick_until_asked(ended + 10_000);
+        assert!(matches!(b.asked, Some(Op::UpdateParams(l, _)) if l == link()), "{failure:?}: {:?}", b.asked);
+        assert_eq!(b.now.0 - ended, 1_000, "{failure:?}: after a second's backoff");
+    }
+}
+
+/// An operation that ends with an event clears its kind's backoff there, as a `Done` would: a
+/// hang-up refused once, then ended by its link's end, leaves the next one refused a second's
+/// wait, not two.
+#[test]
+fn a_hang_up_ended_by_its_links_end_clears_its_backoff() {
+    use wrist_ble::DisconnectReason;
+    let stranger = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
+    let mut b = Bench::new(cable());
+    let mut ended = 1_000;
+    for (n, raw) in [0x10, 0x11].into_iter().enumerate() {
+        let l = ConnHandle::new(raw);
+        let out = b.at(ended, Input::Radio(RadioEvent::LinkUp { link: l, role: LeConnRole::Central, peer: stranger, params: Some(OPENED) }));
+        assert_eq!(out.op, Some(Op::Disconnect(l, DisconnectReason::RemoteUserTerminatedConn)), "an orphan is closed");
+        let refused = b.now.0;
+        b.refuse(FailureKind::NoResources);
+        b.tick_until_asked(refused + 10_000);
+        assert_eq!((b.asked, b.now.0 - refused), (Some(Op::Disconnect(l, DisconnectReason::RemoteUserTerminatedConn)), 1_000), "link {n}");
+        b.accept();
+        ended = b.now.0 + 100;
+        b.at(ended, Input::Radio(RadioEvent::LinkDown { link: l, reason: Reason::REMOTE_USER_TERMINATED_CONN }));
+        ended += 5_000;
+    }
+}
+
+/// A hang-up whose peer has gone ends only when the link's supervision timeout runs out (Core Vol 6
+/// Part B §4.5.2): the core waits it out rather than end it as timed out.
+#[test]
+fn a_disconnect_waits_out_a_20s_supervision_timeout() {
+    use wrist_ble::DisconnectReason;
+    let stranger = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
+    let l = ConnHandle::new(0x10);
+    let slow = LinkParams { timeout: Duration::from_u16(2_000), ..OPENED };
+    let mut b = Bench::new(cable());
+    let out = b.at(1_000, Input::Radio(RadioEvent::LinkUp { link: l, role: LeConnRole::Central, peer: stranger, params: Some(slow) }));
+    assert_eq!(out.op, Some(Op::Disconnect(l, DisconnectReason::RemoteUserTerminatedConn)));
+    b.accept();
+    b.at(21_000, Input::Tick);
+    assert_eq!((pending(&b), b.core.counters.timed_out), (Some(Op::Disconnect(l, DisconnectReason::RemoteUserTerminatedConn)), 0));
+    b.at(21_000, Input::Radio(RadioEvent::LinkDown { link: l, reason: Reason::CONN_TIMEOUT }));
+    assert_eq!((pending(&b), b.core.counters.timed_out), (None, 0));
+}
+
+/// A hang-up whose peer never answers times out only past the longest supervision timeout and
+/// connection interval.
+#[test]
+fn a_hang_up_never_answered_times_out_past_the_longest_supervision_timeout() {
+    use wrist_ble::DisconnectReason;
+    let stranger = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
+    let l = ConnHandle::new(0x10);
+    let mut b = Bench::new(cable());
+    let out = b.at(1_000, Input::Radio(RadioEvent::LinkUp { link: l, role: LeConnRole::Central, peer: stranger, params: Some(OPENED) }));
+    assert_eq!(out.op, Some(Op::Disconnect(l, DisconnectReason::RemoteUserTerminatedConn)));
+    b.accept();
+    b.at(37_000, Input::Tick);
+    assert_eq!(b.core.counters.timed_out, 0);
+    b.at(40_000, Input::Tick);
+    assert_eq!(b.core.counters.timed_out, 1);
+}
+
+/// A security request asked again while the first waits beside another link's operation goes out
+/// beside it, so the one outcome answers both.
+#[test]
+fn a_security_request_asked_again_is_answered_by_the_first_ones_outcome() {
+    use wrist_ble::{LinkStatus, PairingEvent, PairingStep};
+    let stranger = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
+    let orphan = ConnHandle::new(0x10);
+    let mut links = [None; MAX_LINKS];
+    links[0] = Some(LinkStatus { link: link(), role: LeConnRole::Peripheral, peer: phone(), encrypted: Some(false) });
+    links[1] = Some(LinkStatus { link: orphan, role: LeConnRole::Central, peer: stranger, encrypted: Some(false) });
+    let mut b = Bench::new(cable());
+    b.phone_up(1_000);
+    b.at(1_500, Input::Radio(RadioEvent::LinkUp { link: orphan, role: LeConnRole::Central, peer: stranger, params: Some(OPENED) }));
+    b.accept();
+    assert_eq!(b.at(6_000, Input::Tick).op, Some(Op::RequestSecurity(link())));
+    b.accept();
+    b.at(7_000, Input::Snapshot(Ok(Snapshot { at: Instant(7_000), links, advertising: false, scanning: false, initiating: false, anchor: None })));
+    assert_eq!(b.run_to(12_900), [Op::RequestSecurity(link())]);
+    let mut after = Vec::new();
+    for (ms, input) in [
+        (13_000, Input::Radio(RadioEvent::Pairing(PairingEvent { link: link(), step: PairingStep::Complete }))),
+        (13_100, Input::Radio(RadioEvent::Encryption { link: link(), on: Ok(true) })),
+        (14_000, Input::Radio(RadioEvent::LinkDown { link: orphan, reason: Reason::REMOTE_USER_TERMINATED_CONN })),
+    ] {
+        if let Some(op) = b.at(ms, input).op {
+            after.push(op);
+            b.accept();
+        }
+    }
+    after.extend(b.run_to(40_000));
+    assert!(!after.contains(&Op::RequestSecurity(link())), "a security request after the pairing completed: {after:?}");
+}
+
+/// A security request asked again while the first holds the radio waits in the queue, and the
+/// first one's outcome, either first, answers it too.
+#[test]
+fn a_security_request_queued_behind_its_own_is_answered_by_that_ones_outcome() {
+    use wrist_ble::{LinkStatus, PairingEvent, PairingStep};
+    let paired = RadioEvent::Pairing(PairingEvent { link: link(), step: PairingStep::Complete });
+    let encrypted = RadioEvent::Encryption { link: link(), on: Ok(true) };
+    for outcome in [[paired, encrypted], [encrypted, paired]] {
+        let mut links = [None; MAX_LINKS];
+        links[0] = Some(LinkStatus { link: link(), role: LeConnRole::Peripheral, peer: phone(), encrypted: Some(false) });
+        let mut b = Bench::new(cable());
+        b.phone_up(1_000);
+        assert_eq!(b.run_to(6_000), [Op::RequestSecurity(link())]);
+        b.at(7_000, Input::Snapshot(Ok(Snapshot { at: Instant(7_000), links, advertising: false, scanning: false, initiating: false, anchor: None })));
+        assert_eq!(b.run_to(12_900), []);
+        let mut after = Vec::new();
+        for (ms, e) in [(13_000, outcome[0]), (13_100, outcome[1])] {
+            if let Some(op) = b.at(ms, Input::Radio(e)).op {
+                after.push(op);
+                b.accept();
+            }
+        }
+        after.extend(b.run_to(40_000));
+        assert!(!after.contains(&Op::RequestSecurity(link())), "{after:?}");
+    }
 }

@@ -267,10 +267,9 @@ fn a_shadow_hands_out_nothing() {
     assert!(s.state().radio.advertising.is_some(), "answered at once");
     s.event(Instant(1_000), PHONE);
     s.event(Instant(1_300), ENCRYPTED);
-    assert!(s.core_pending().is_some(), "the ask on air");
-    let id = s.core_pending().map(|p| p.id).unwrap();
+    let id = s.core_in_flight().next().expect("the ask on air").id;
     s.reported(Instant(1_400), RadioEvent::Done(id, Ok(Outcome::Done)));
-    assert!(s.core_pending().is_some(), "a driver's report is not the shadow's to take");
+    assert_eq!(s.core_in_flight().map(|p| p.id).collect::<Vec<_>>(), [id], "a driver's report is not the shadow's to take");
 }
 
 /// After lost events the core waits for the driver's snapshot, not the shadow's record.

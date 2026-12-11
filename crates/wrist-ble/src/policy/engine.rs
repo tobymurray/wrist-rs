@@ -170,16 +170,9 @@ pub struct Core<'a> {
     passed: [Option<(Pending, bool)>; QUEUE],
     queue: [Option<Op>; QUEUE],
     backoff: [Backoff; KINDS],
-    /// The phone link's parameters, and what this device last asked of it.
+    /// The phone link's parameters, and where the ask of it for the want stands.
     phone_params: Option<LinkParams>,
-    phone_asked: Option<ConnParams>,
-    /// When the want was judged or last asked of the phone, and how often it has been asked.
-    phone_asked_at: Option<Instant>,
-    phone_asks: u8,
-    /// The phone's link has fitted the want, asked for or not.
-    phone_held: bool,
-    /// The last ask was refused before it reached the air.
-    phone_refused: bool,
+    phone_ask: Option<PhoneAsk>,
     /// The chip gave up on an ask of the phone's link, which it then refuses any other.
     phone_unanswered: bool,
     /// An ask refused busy waits until this for the central's answer to the one before
@@ -223,6 +216,28 @@ struct ScanRun {
     over: bool,
     /// A scan this core stopped, whose end the chip may still report.
     stop_owed: bool,
+}
+
+/// The ask of the phone's link for one want.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PhoneAsk {
+    want: ConnParams,
+    /// When the want was judged or last asked.
+    at: Instant,
+    asks: u8,
+    stands: Ask,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ask {
+    /// Asked, and the link has not fitted the want since.
+    Asked,
+    /// The link has fitted the want, asked for or not: a move off it is asked again after the
+    /// settle.
+    Held,
+    /// The last ask ended without the central's answer while the link did not fit: asked again
+    /// after the backoff.
+    Refused,
 }
 
 /// The characteristics of one profile set up on a link, at most.
@@ -298,11 +313,7 @@ impl core::fmt::Debug for Core<'_> {
             .field("queue", &self.queue)
             .field("backoff", &self.backoff)
             .field("phone_params", &self.phone_params)
-            .field("phone_asked", &self.phone_asked)
-            .field("phone_asked_at", &self.phone_asked_at)
-            .field("phone_asks", &self.phone_asks)
-            .field("phone_held", &self.phone_held)
-            .field("phone_refused", &self.phone_refused)
+            .field("phone_ask", &self.phone_ask)
             .field("phone_unanswered", &self.phone_unanswered)
             .field("phone_busy_until", &self.phone_busy_until)
             .field("console", &self.console)
@@ -350,11 +361,7 @@ impl<'a> Core<'a> {
             queue: [None; QUEUE],
             backoff: [Backoff::default(); KINDS],
             phone_params: None,
-            phone_asked: None,
-            phone_asked_at: None,
-            phone_asks: 0,
-            phone_held: false,
-            phone_refused: false,
+            phone_ask: None,
             phone_unanswered: false,
             phone_busy_until: None,
             console: None,
@@ -497,12 +504,23 @@ impl<'a> Core<'a> {
     /// A link has gone: its queued operations with it, which could only fail, and its asked or
     /// in-flight one's failure is the link's end.
     fn went(&mut self, link: ConnHandle) {
+        self.unqueue(|op| op.link() == Some(link));
+        self.asked_link_went |= self.asked.is_some_and(|op| op.link() == Some(link));
+    }
+
+    fn unqueue(&mut self, gone: impl Fn(&Op) -> bool) {
         let mut kept = [None; QUEUE];
-        for (slot, op) in kept.iter_mut().zip(self.queue.iter().flatten().filter(|op| op.link() != Some(link))) {
+        for (slot, op) in kept.iter_mut().zip(self.queue.iter().flatten().filter(|op| !gone(op))) {
             *slot = Some(*op);
         }
         self.queue = kept;
-        self.asked_link_went |= self.asked.is_some_and(|op| op.link() == Some(link));
+    }
+
+    /// A security request's outcome, which answers every request for its link, queued or in flight.
+    fn secured(&mut self, link: ConnHandle) {
+        let ends = |op: &Op| op.kind() == OpKind::RequestSecurity && op.link() == Some(link);
+        self.end_pending(ends);
+        self.unqueue(ends);
     }
 
     fn set_goals(&mut self, now: Instant, g: Goals, out: &mut Outputs) {
@@ -676,14 +694,14 @@ impl<'a> Core<'a> {
             RadioEvent::Params { link, result } => self.params(now, link, result, out),
             RadioEvent::Encryption { link, on } => {
                 let on = on == Ok(true);
-                self.end_pending(|op| op.kind() == OpKind::RequestSecurity && op.link() == Some(link));
+                self.secured(link);
                 match self.peer_of(link) {
                     Some(i) => self.peer_step(now, i, peripheral::Event::Secured(on)),
                     None => self.phone(now, phone::Event::Encryption(link, on), out),
                 }
             }
             RadioEvent::Pairing(p) => {
-                self.end_pending(|op| op.kind() == OpKind::RequestSecurity && op.link() == Some(p.link));
+                self.secured(p.link);
                 match self.peer_of(p.link) {
                     Some(i) if matches!(p.step, PairingStep::Failed(_) | PairingStep::TimedOut) => self.peer_step(now, i, peripheral::Event::Secured(false)),
                     Some(_) => {}
@@ -727,19 +745,14 @@ impl<'a> Core<'a> {
     }
 
     /// The chip takes another request once the central answers, and only then (HARDWARE.md): the
-    /// answer ends the ask, and the chip having taken it clears its backoff.
-    /// A refusal while the link's parameters are unknown, as a resync leaves them, is asked again
-    /// within the want's budget.
+    /// answer ends the ask, and a refusal while the link's parameters are unknown, as a resync
+    /// leaves them, is asked again within the want's budget.
     fn answered(&mut self, now: Instant, link: ConnHandle, accepted: bool) {
         let phone = self.state.phone.link() == Some(link);
         if phone {
             self.phone_busy_until = None;
         }
-        let ask = |op: &Op| op.kind() == OpKind::UpdateParams && op.link() == Some(link);
-        if self.pending.is_some_and(|p| ask(&p.op)) {
-            self.backoff[kind_index(OpKind::UpdateParams)] = Backoff::default();
-        }
-        self.end_pending(ask);
+        self.end_pending(|op| op.kind() == OpKind::UpdateParams && op.link() == Some(link));
         if phone {
             // An accepted ask's update may not follow, so it holds central starts for a settle at
             // most.
@@ -773,9 +786,8 @@ impl<'a> Core<'a> {
             Ok(p) if phone => {
                 self.phone_params = Some(p);
                 // A fit ends any refusal before it: moving off is then judged after the settle.
-                if self.phone_asked.is_some_and(|w| self.phone_fits(&w)) {
-                    self.phone_held = true;
-                    self.phone_refused = false;
+                if let Some(a) = self.phone_ask.filter(|a| self.phone_fits(&a.want)) {
+                    self.phone_ask = Some(PhoneAsk { stands: Ask::Held, ..a });
                 }
                 self.phone(now, phone::Event::ParamsChanged(link), out);
             }
@@ -794,15 +806,13 @@ impl<'a> Core<'a> {
         }
     }
 
-    /// Each operation in flight, if `ends` says this event is its outcome.
+    /// Each operation in flight, if `ends` says this event is its outcome: its kind's backoff
+    /// cleared, as a `Done` clears it.
     fn end_pending(&mut self, ends: impl Fn(&Op) -> bool) {
-        if self.pending.is_some_and(|p| ends(&p.op)) {
-            self.pending = None;
-        }
-        for s in &mut self.passed {
-            if s.is_some_and(|(p, _)| ends(&p.op)) {
-                *s = None;
-            }
+        let pending = self.pending.take_if(|p| ends(&p.op));
+        let passed = self.passed.each_mut().map(|s| s.take_if(|(p, _)| ends(&p.op)).map(|(p, _)| p));
+        for p in pending.iter().chain(passed.iter().flatten()) {
+            self.backoff[kind_index(p.op.kind())] = Backoff::default();
         }
     }
 
@@ -840,6 +850,7 @@ impl<'a> Core<'a> {
                 if !self.hold_busy_ask(now, &p.op, f) {
                     if !link_went {
                         self.tally.failure(f);
+                        self.end_ask(&p.op);
                     }
                     self.back_off(now, p.op.kind());
                 }
@@ -913,11 +924,7 @@ impl<'a> Core<'a> {
                     if matches!(f.kind, FailureKind::Busy | FailureKind::NotTaken) {
                         self.busy = self.busy.take(now);
                     }
-                    // An ask refused before it reached the air is asked again after the backoff,
-                    // within the want's budget.
-                    if self.asks_phone(&op) {
-                        self.refuse_ask();
-                    }
+                    self.end_ask(&op);
                     self.security_refused(now, &op, f, out);
                     if !self.hold_busy_ask(now, &op, f) {
                         if !self.asked_link_went {
@@ -955,10 +962,20 @@ impl<'a> Core<'a> {
         held
     }
 
+    /// `op`, if it is the phone's ask, ended without the central's answer: asked again after the
+    /// backoff, within the want's budget.
+    fn end_ask(&mut self, op: &Op) {
+        if self.asks_phone(op) {
+            self.refuse_ask();
+        }
+    }
+
     /// The phone's ask is asked again after the backoff, unless the link already fits it: then a
     /// move off waits for the settle.
     fn refuse_ask(&mut self) {
-        self.phone_refused |= !self.phone_asked.is_some_and(|w| self.phone_fits(&w));
+        if let Some(a) = self.phone_ask.filter(|a| !self.phone_fits(&a.want)) {
+            self.phone_ask = Some(PhoneAsk { stands: Ask::Refused, ..a });
+        }
     }
 
     fn back_off(&mut self, now: Instant, kind: OpKind) {
@@ -979,11 +996,7 @@ impl<'a> Core<'a> {
 
     fn forget_phone_params(&mut self) {
         self.phone_params = None;
-        self.phone_asked = None;
-        self.phone_asked_at = None;
-        self.phone_asks = 0;
-        self.phone_held = false;
-        self.phone_refused = false;
+        self.phone_ask = None;
         self.phone_unanswered = false;
         self.phone_busy_until = None;
     }
@@ -1116,6 +1129,7 @@ impl<'a> Core<'a> {
         self.counters.timed_out += 1;
         if !link_went {
             self.tally.failure(Failure { kind: FailureKind::Timeout, native: 0 });
+            self.end_ask(&p.op);
         }
         self.back_off(now, p.op.kind());
     }
@@ -1540,29 +1554,20 @@ impl<'a> Core<'a> {
             return None;
         }
         let want = self.phone_want()?;
-        if self.phone_asked != Some(want) {
+        let asks = match self.phone_ask.filter(|a| a.want == want) {
+            Some(a) if self.phone_fits(&want) || !(a.stands == Ask::Refused || self.reask_at().is_some_and(|t| now >= t)) || a.asks >= ASKS_PER_WANT => return None,
+            Some(a) => a.asks,
             // A new want, or a new link: judged now, and asked once if the link does not fit.
-            self.phone_asked = Some(want);
-            self.phone_asked_at = Some(now);
-            self.phone_asks = 0;
-            self.phone_refused = false;
-            if self.phone_fits(&want) {
-                self.phone_held = true;
+            None if self.phone_fits(&want) => {
+                self.phone_ask = Some(PhoneAsk { want, at: now, asks: 0, stands: Ask::Held });
                 return None;
             }
-        } else if self.phone_fits(&want) || !(self.phone_refused || self.reask_at().is_some_and(|t| now >= t)) {
-            return None;
-        }
-        if self.phone_asks >= ASKS_PER_WANT {
-            return None;
-        }
-        if self.phone_asks > 0 {
+            None => 0,
+        };
+        if asks > 0 {
             self.counters.reasks += 1;
         }
-        self.phone_asks += 1;
-        self.phone_asked_at = Some(now);
-        self.phone_held = false;
-        self.phone_refused = false;
+        self.phone_ask = Some(PhoneAsk { want, at: now, asks: asks + 1, stands: Ask::Asked });
         Some(Op::UpdateParams(link, want))
     }
 
@@ -1581,7 +1586,7 @@ impl<'a> Core<'a> {
         }
         let same = |w: ConnParams| (w.interval_min, w.interval_max, w.latency, w.timeout) == (ask.interval_min, ask.interval_max, ask.latency, ask.timeout);
         let on_air = self.pending.is_some_and(|p| matches!(p.op, Op::UpdateParams(_, w) if same(w)));
-        (self.console.is_some_and(|(_, w)| same(w)) && ((self.phone_asked.is_some_and(same) && self.phone_asks > 0) || on_air)).then_some(Omitted::Asked)
+        (self.console.is_some_and(|(_, w)| same(w)) && (self.phone_ask.is_some_and(|a| same(a.want) && a.asks > 0) || on_air)).then_some(Omitted::Asked)
     }
 
     /// The phone link's parameters, as its connection or its last update gave them.
@@ -1612,9 +1617,8 @@ impl<'a> Core<'a> {
     /// it and held [`phone::SETTLE`], within [`ASKS_PER_WANT`].
     fn reask_at(&self) -> Option<Instant> {
         let Phone::Up(l) = self.state.phone else { return None };
-        let asked = self.phone_asked_at?;
-        let want = self.phone_asked?;
-        (self.phone_held && l.params_at >= asked && !self.phone_fits(&want) && self.phone_asks < ASKS_PER_WANT).then_some(l.params_at + phone::SETTLE)
+        let a = self.phone_ask?;
+        (a.stands == Ask::Held && l.params_at >= a.at && !self.phone_fits(&a.want) && a.asks < ASKS_PER_WANT).then_some(l.params_at + phone::SETTLE)
     }
 
     fn deadline(&self, now: Instant) -> Option<Instant> {
