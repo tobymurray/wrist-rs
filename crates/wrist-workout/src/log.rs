@@ -62,7 +62,7 @@ pub enum Error<E> {
 }
 
 /// What the ring does when the page it must take next holds an activity not yet archived:
-/// one neither copied off the watch nor given up ([`Log::mark_archived`]). The ring takes its
+/// one neither copied off the watch nor given up ([`Log::mark_archived_at`]). The ring takes its
 /// pages in turn, so it drops the oldest activities whether marked or not; marked ones go
 /// without asking, and this decides the rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -313,18 +313,13 @@ impl<F: Flash> Log<F> {
         room
     }
 
-    /// Marks activity `id` archived, once it has been copied off the watch or the wearer has
-    /// given it up: the ring may then drop it without asking. Programs one quad-word, once;
-    /// marking a marked activity does nothing. A reset during it leaves the activity marked or
-    /// not, and otherwise as it was.
+    /// Marks activity `id` archived, as [`Log::mark_archived_at`] does, finding it by reading
+    /// every page.
     ///
     /// # Errors
     ///
-    /// [`Error::Recording`] for the activity being recorded, [`Error::NoSuchActivity`],
-    /// [`Error::Unsupported`] for a header with no room for the mark (never one this crate
-    /// wrote), or the flash's: the activity is then likely still unmarked, and a second try
-    /// fails the same way, as does one after a reset that cut the mark short before it
-    /// changed a bit. Such an activity is dropped only under [`DropUnarchived::Allow`].
+    /// As [`Log::mark_archived_at`]'s.
+    #[cfg(any(test, feature = "std"))]
     pub fn mark_archived(&mut self, id: u32) -> Result<(), Error<F::Error>> {
         if self.recording() == Some(id) {
             return Err(Error::Recording);
@@ -333,12 +328,19 @@ impl<F: Flash> Log<F> {
         self.mark_archived_at(&s)
     }
 
-    /// Marks archived the activity `s` lists, as [`Log::mark_archived`] does, reading only its
-    /// header and its mark's place: `s` may come from a [`Scan`], the activity since dropped.
+    /// Marks archived the activity `s` lists, once it has been copied off the watch or the
+    /// wearer has given it up: the ring may then drop it without asking. Reads only its header
+    /// and its mark's place, so `s` may come from a [`Scan`], the activity since dropped.
+    /// Programs one quad-word, once; marking a marked activity does nothing. A reset during it
+    /// leaves the activity marked or not, and otherwise as it was.
     ///
     /// # Errors
     ///
-    /// As [`Log::mark_archived`]'s; [`Error::NoSuchActivity`] once its header is gone.
+    /// [`Error::Recording`] for the activity being recorded, [`Error::NoSuchActivity`] once its
+    /// header is gone, [`Error::Unsupported`] for a header with no room for the mark (never one
+    /// this crate wrote), or the flash's: the activity is then likely still unmarked, and a
+    /// second try fails the same way, as does one after a reset that cut the mark short before
+    /// it changed a bit. Such an activity is dropped only under [`DropUnarchived::Allow`].
     pub fn mark_archived_at(&mut self, s: &Summary) -> Result<(), Error<F::Error>> {
         let id = s.header.id;
         if self.recording() == Some(id) {
@@ -387,7 +389,9 @@ impl<F: Flash> Log<F> {
         self.rec.map(|r| r.durable)
     }
 
-    /// Every stored activity, oldest first, in one go: it reads every page.
+    /// Every stored activity, oldest first, in one go: it reads every page, so the watch lists
+    /// with [`Log::scan`].
+    #[cfg(any(test, feature = "std"))]
     pub fn activities(&mut self, mut found: impl FnMut(&Summary)) {
         let mut scan = self.scan();
         // `u16::MAX` steps read every page.
@@ -395,6 +399,7 @@ impl<F: Flash> Log<F> {
     }
 
     /// The activity numbered `id`, in one go: it reads every page.
+    #[cfg(any(test, feature = "std"))]
     pub fn find(&mut self, id: u32) -> Option<Summary> {
         let mut hit = None;
         self.activities(|s| {

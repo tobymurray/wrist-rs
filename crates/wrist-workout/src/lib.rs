@@ -30,7 +30,7 @@
 //!     a later format takes another kind. The quad-word after it is left erased for its
 //!     archived mark;
 //!   - the archived mark, programmed once when the activity has been copied off the watch or
-//!     given up ([`Log::mark_archived`]). Anything there but erased flash marks it, so a mark
+//!     given up ([`Log::mark_archived_at`]). Anything there but erased flash marks it, so a mark
 //!     a reset tore reads as marked or, cut before it changed a bit, as not;
 //!   - samples: the first second's time, then up to [`format::SAMPLE_BYTES`] of one-second
 //!     frames, the count in the last byte of a quad-word they do not fill. A frame is the
