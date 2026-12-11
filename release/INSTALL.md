@@ -219,7 +219,9 @@ advertising, so the watch can't find it until the app lets go.
 <img src="images/wrist-rs-to-stock.svg" width="600" alt="From wrist-rs back to the stock firmware: hold Select until the USB screen, 10 to 16 s, copy the .ota to UNA BOOT, unplug and choose Continue">
 
 1. Have the checked `.ota` and your backup ready. Hold **Select** until the bootloader's
-   USB screen, then let go: about 10 seconds from wrist-rs. From stock, or from a watch
+   USB screen, then let go: from wrist-rs, at about 7 seconds the watch counts down from 3
+   (letting go then cancels), and at 10 it buzzes and shows **Restarting**; keep holding
+   until the USB screen follows. From stock, or from a watch
    that does not respond, it takes about 16 seconds, when the watch's power resets.
    Connect the data cable: a drive called **`UNA BOOT`** appears.
 2. Copy the `.ota` to the root of `UNA BOOT`, eject it safely, and unplug the cable: the

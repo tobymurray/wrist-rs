@@ -3,8 +3,8 @@
 use inscribed_disc::audit::off_glass;
 use inscribed_disc::{Abgr2222, Clip, Surface};
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, compose_picker, compose_sensor, compose_workout, render, About, Battery, Bluetooth, Clock, Date, Faces, KeyNotice, Label, Picker,
-    ChosenPage, PickerRow, PickerScan, Prompt, Recording, Refusal, Short, Status, Workout,
+    compose, compose_about, compose_battery, compose_bluetooth, compose_picker, compose_restart, compose_sensor, compose_workout, render, About, Battery, Bluetooth, Clock, Date, Faces, KeyNotice, Label, Picker,
+    ChosenPage, PickerRow, PickerScan, Prompt, Recording, Refusal, Restart, Short, Status, Workout,
     ATKINSON, EN_GB,
     POPPINS,
 };
@@ -110,6 +110,9 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
     ];
     for (name, a) in abouts {
         all.push((format!("about-{name}"), compose_about(&a, &EN_GB, faces)));
+    }
+    for (name, r) in [("restart-in-3", Restart::In(3)), ("restart-in-max", Restart::In(u8::MAX)), ("restart-now", Restart::Now)] {
+        all.push((name.to_owned(), compose_restart(r, &EN_GB, faces)));
     }
     for (name, state) in peer_states() {
         for (phone_name, phone) in [("connected", PhoneStatus::Connected), ("discoverable", PhoneStatus::Discoverable { interval_ms: Some(995) })] {
@@ -389,6 +392,13 @@ fn the_pages_read_right() {
         let (glass, _) = compose_about(&About { version: "0.1.0", build: "5784ec72019b", crc: None }, &EN_GB, faces);
         assert_eq!(texts(&glass), ["ABOUT", "wrist-rs", "0.1.0", "5784EC72019B"]);
         assert_eq!(glass.lines().nth(3).unwrap().font.face.px, faces.id.face.px);
+        for s in [3, 2, 1] {
+            let (glass, _) = compose_restart(Restart::In(s), &EN_GB, faces);
+            assert_eq!(texts(&glass), ["Restarting in", &s.to_string(), "let go to cancel"]);
+            assert_eq!(glass.lines().nth(1).unwrap().font.face.px, faces.charge.face.px);
+        }
+        let (glass, _) = compose_restart(Restart::Now, &EN_GB, faces);
+        assert_eq!(texts(&glass), ["Restarting", "keep holding Select", "for USB mode"]);
         let (glass, _) = compose_about(&About { version: "0.1.0", build: "5784ec72019b-dirty", crc: None }, &EN_GB, faces);
         assert_eq!(texts(&glass), ["ABOUT", "wrist-rs", "0.1.0", "5784EC72019B", "DIRTY"]);
         let (glass, _) = compose_about(&About { version: "0.1.0", build: "gate-test", crc: None }, &EN_GB, faces);

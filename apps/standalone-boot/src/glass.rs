@@ -295,9 +295,13 @@ pub fn dump_wanted() -> bool {
     DUMP_WANTED.swap(false, Ordering::Relaxed)
 }
 
-/// `fb` to the console only, in the format `tools/wrist-frame.py` reads.
-pub async fn dump(fb: &[u8]) {
+/// `fb` to the console only, in the format `tools/wrist-frame.py` reads; `started`: the panel, so
+/// the buffer holds what it shows.
+pub async fn dump(fb: &[u8], started: bool) {
     let uart = Uart::best_effort();
+    if !started {
+        uart.write_line("[frame] the panel is not started; the buffer holds no face");
+    }
     let t = Instant::now();
     let mut line = [0u8; 16 + MAX_ROW_HEX];
     let mut code = [0u8; MAX_ROW_CODE];

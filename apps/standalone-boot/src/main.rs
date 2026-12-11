@@ -32,7 +32,7 @@ mod workout;
 
 use core::cell::Cell;
 use core::panic::PanicInfo;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 use cortex_m_rt::{entry, exception, ExceptionFrame};
 use embassy_stm32::executor::Executor;
@@ -826,6 +826,80 @@ pub fn write_buttons(uart: Uart) {
     uart.write_line(" (not counted in either)");
 }
 
+/// The held button's reset screen in place of any page: none, the countdown's seconds left, or
+/// [`RESTART_NOW`] (or `page restarting`'s).
+static RESTART: AtomicU8 = AtomicU8::new(0);
+const RESTART_NOW: u8 = u8::MAX;
+/// The display task drew a reset screen.
+static RESTART_SHOWN: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// The longest a reset waits for its screen and buzz: a wedged task must not hold it off.
+const RESTART_WAIT: Duration = Duration::from_millis(500);
+
+fn restart_screen() -> Option<pages::Restart> {
+    match RESTART.load(Ordering::Relaxed) {
+        0 => None,
+        RESTART_NOW => Some(pages::Restart::Now),
+        s => Some(pages::Restart::In(s)),
+    }
+}
+
+/// The countdown's screen at `seconds` left, or, `None`, taken away.
+fn show_countdown(seconds: Option<u32>) {
+    RESTART.store(seconds.map_or(0, |s| u8::try_from(s).unwrap_or(RESTART_NOW - 1)), Ordering::Relaxed);
+    wake_display();
+}
+
+/// What a reset's announcement came to.
+#[derive(Clone, Copy)]
+struct Announced {
+    drawn: bool,
+    tapped: bool,
+    ms: u64,
+}
+
+/// Lights the restarting screen and plays a firm buzz, waiting for both no longer than
+/// [`RESTART_WAIT`].
+async fn announce_restart() -> Announced {
+    let start = Instant::now();
+    let deadline = start + RESTART_WAIT;
+    RESTART_SHOWN.reset();
+    RESTART.store(RESTART_NOW, Ordering::Relaxed);
+    backlight(true);
+    haptic::start(wrist_logic::haptic::Pattern::Restart);
+    wake_display();
+    let drawn = embassy_time::with_deadline(deadline, RESTART_SHOWN.wait()).await.is_ok();
+    while !haptic::idle() && Instant::now() < deadline {
+        Timer::after_millis(5).await;
+    }
+    Announced { drawn, tapped: haptic::idle(), ms: start.elapsed().as_millis() }
+}
+
+fn write_announced(uart: Uart, a: Announced) {
+    uart.write_str("[step] restarting screen ");
+    uart.write_str(if a.drawn { "drawn" } else { "not drawn" });
+    uart.write_str(", buzz ");
+    uart.write_str(if a.tapped { "played" } else { "not played" });
+    uart.write_str(", in ");
+    uart.write_u32(u32::try_from(a.ms).unwrap_or(u32::MAX));
+    uart.write_line(" ms");
+}
+
+/// `page restarting [seconds]`: the reset's screen and buzz, or the countdown's screen at
+/// `seconds` left, without the reset; the next press takes it away.
+pub async fn restart_preview(args: &[u8], uart: Uart) {
+    match core::str::from_utf8(args).ok().map(str::trim) {
+        Some("") => write_announced(uart, announce_restart().await),
+        Some(s) => match s.parse::<u32>() {
+            Ok(seconds @ 1..=9) => {
+                backlight(true);
+                show_countdown(Some(seconds));
+            }
+            _ => uart.write_line("[glass] usage: page restarting [1-9 seconds of countdown]"),
+        },
+        None => uart.write_line("[glass] usage: page restarting [1-9 seconds of countdown]"),
+    }
+}
+
 /// Feeds the watchdog, so a stalled executor resets into the bootloader.
 #[embassy_executor::task]
 async fn button_watch(mut lines: ButtonLines) -> ! {
@@ -846,6 +920,19 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
                 }
                 on_press(uart, press, false, &mut light_until);
             }
+            Sampled::Countdown(left) => {
+                backlight(true);
+                light_until = None;
+                show_countdown(Some(left));
+                uart.write_str("[button] held: restarting in ");
+                uart.write_u32(left);
+                uart.write_line(" s; let go to cancel");
+            }
+            Sampled::Cancelled => {
+                light_until = Some(Instant::now() + Duration::from_secs(3));
+                show_countdown(None);
+                uart.write_line("[button] let go: the reset is cancelled");
+            }
             Sampled::Reset => {
                 Uart::retry();
                 uart.write_line("");
@@ -859,6 +946,8 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
                 uart.write_line(
                     "-- resetting into the bootloader (keep holding Select for its USB mode)",
                 );
+                let announced = announce_restart().await;
+                write_announced(uart, announced);
                 uart.flush();
                 watchdog::terminal_reset();
             }
@@ -897,6 +986,11 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
 fn on_press(uart: Uart, press: Press, injected: bool, light_until: &mut Option<Instant>) {
     const LIT_FOR: Duration = Duration::from_secs(3);
     looked();
+    if RESTART.swap(0, Ordering::Relaxed) != 0 {
+        *light_until = Some(Instant::now() + LIT_FOR);
+        wake_display();
+        return;
+    }
     if let Some(rang) = alarm::dismiss() {
         *light_until = Some(Instant::now() + LIT_FOR);
         uart.write_str(if injected { "[alarm] dismissed by an injected " } else { "[alarm] dismissed by " });
@@ -1041,20 +1135,19 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
                 (soc_pct, cell_mv) = read_power(uart, bus, n, &mut shown).await;
             }
         }
+        let restart = restart_screen();
         if let Some(panel) = panel.as_mut() {
             let t0 = Instant::now();
-            let (composed, short) = compose_page(page, soc_pct, cell_mv, recording_view);
+            let (composed, short) = compose_page(page, soc_pct, cell_mv, recording_view, restart);
             glass::note_max(&glass::MAX_COMPOSE_US, elapsed_us(t0));
             embassy_futures::yield_now().await;
             show(panel, fb, scenes, uart, &mut drawn, (&composed, short)).await;
+            if restart.is_some() { RESTART_SHOWN.signal(()) }
         }
         shown_page = page;
         if panel.is_some() { panel_dma::between_frames(uart) }
         if glass::dump_wanted() {
-            if panel.is_none() {
-                uart.write_line("[frame] the panel is not started; the buffer holds no face");
-            }
-            glass::dump(fb).await;
+            glass::dump(fb, panel.is_some()).await;
         }
         // Asleep until the minute turns, unless USB, the input line or a request needs it sooner.
         let line_low = pwr_int.is_low();
@@ -1156,8 +1249,11 @@ fn workout_view(page: Page) -> (pages::Recording, Option<u64>) {
     })
 }
 
-/// The page, or the stress screen the console put in its place.
-fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, recording: pages::Recording) -> (Glass, pages::Short) {
+/// The page, or the reset's screen or the console's stress screen in its place.
+fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, recording: pages::Recording, restart: Option<pages::Restart>) -> (Glass, pages::Short) {
+    if let Some(r) = restart {
+        return pages::compose_restart(r, &pages::EN_GB, pages::FACES);
+    }
     if let Some((kind, step, _)) = glass::stress() {
         return wrist_display::glass::stress::compose_stress(kind, step, pages::FACES);
     }

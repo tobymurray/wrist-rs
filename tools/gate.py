@@ -277,7 +277,9 @@ POWER_RESET = ('the power reset, which clears the clock and the zone (step 16 ch
                'hold Select about 16 s, until the screen blanks and the watch restarts by itself, then let go; '
                'wrist-rs starts, its face reading `set time`')
 INTO_BOOTLOADER = ('into the bootloader, to put stock back: plug the cable in, then from wrist-rs\'s face hold '
-                   'Select about 11 s, until the screen titled Bootloader appears, and let go there '
+                   'Select through the countdown from 7 s and the buzz and Restarting screen at about 10 s, until the '
+                   'screen titled Bootloader '
+                   'appears, and let go there '
                    '(held on to 16 s it resets the power instead)')
 
 

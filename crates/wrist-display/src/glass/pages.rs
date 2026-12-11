@@ -540,6 +540,39 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
     (b.glass, b.short)
 }
 
+/// A held button's reset into the bootloader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restart {
+    /// Counting down: the whole seconds left.
+    In(u8),
+    /// Under way.
+    Now,
+}
+
+const RESTART_IN: i32 = 92;
+const RESTART_SECONDS: i32 = 145;
+const RESTART_LET_GO: i32 = 182;
+const RESTARTING: i32 = 112;
+const RESTARTING_HINT: [i32; 2] = [158, 182];
+
+/// The whole screen as a held button counts down to its reset, and as the reset comes.
+#[must_use]
+pub fn compose_restart(r: Restart, locale: &Locale, faces: &Faces) -> (Glass, Short) {
+    let mut b = Builder::new();
+    match r {
+        Restart::In(s) => {
+            b.at(faces.words, RESTART_IN, |l| locale.message(l, Msg::RestartingIn));
+            b.at(faces.charge, RESTART_SECONDS, |l| crate::l10n::Sink::number(l, u32::from(s)));
+            b.at(faces.id, RESTART_LET_GO, |l| locale.message(l, Msg::RestartingLetGo));
+        }
+        Restart::Now => {
+            b.at(faces.words, RESTARTING, |l| locale.message(l, Msg::Restarting));
+            b.wrapped(faces.id, RESTARTING_HINT, |l| locale.message(l, Msg::RestartingKeepHolding));
+        }
+    }
+    (b.glass, b.short)
+}
+
 /// `h:mm:ss`, in figures so a digit that stays keeps its place.
 fn push_elapsed(line: &mut Line, s: u32) -> Result<(), Overflow> {
     use crate::l10n::Sink;

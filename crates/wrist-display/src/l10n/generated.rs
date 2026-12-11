@@ -3,7 +3,7 @@
 use crate::l10n::{DatePiece, Locale, Piece, Plural, TimePiece};
 
 /// How many messages there are.
-pub const MESSAGES: usize = 83;
+pub const MESSAGES: usize = 87;
 
 /// Every message, in `l10n/en.ftl`'s order, with its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,6 +231,16 @@ pub enum Msg {
     WorkoutSelectStops,
     /// `back: keep going`
     WorkoutBackKeepsGoing,
+    // The whole screen while a held button counts down to resetting the watch into its bootloader, the seconds left drawn large below it; letting go stops it.
+    /// `Restarting in`
+    RestartingIn,
+    /// `let go to cancel`
+    RestartingLetGo,
+    // The whole screen as the reset comes, and how to reach the bootloader's USB mode.
+    /// `Restarting`
+    Restarting,
+    /// `keep holding Select for USB mode`
+    RestartingKeepHolding,
 }
 
 impl Msg {
@@ -321,6 +331,10 @@ impl Msg {
             Self::WorkoutStop => (80, [0, 0]),
             Self::WorkoutSelectStops => (81, [0, 0]),
             Self::WorkoutBackKeepsGoing => (82, [0, 0]),
+            Self::RestartingIn => (83, [0, 0]),
+            Self::RestartingLetGo => (84, [0, 0]),
+            Self::Restarting => (85, [0, 0]),
+            Self::RestartingKeepHolding => (86, [0, 0]),
         }
     }
 }
@@ -503,6 +517,14 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("select: stop")],
         // workout-back-keeps-going
         &[Piece::Text("back: keep going")],
+        // restarting-in
+        &[Piece::Text("Restarting in")],
+        // restarting-let-go
+        &[Piece::Text("let go to cancel")],
+        // restarting
+        &[Piece::Text("Restarting")],
+        // restarting-keep-holding
+        &[Piece::Text("keep holding Select for USB mode")],
     ],
     weekdays: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
     months: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec"],

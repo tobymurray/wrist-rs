@@ -179,3 +179,10 @@ workout-hold-to-stop = hold to stop
 workout-stop = Stop?
 workout-select-stops = select: stop
 workout-back-keeps-going = back: keep going
+# The whole screen while a held button counts down to resetting the watch into its bootloader,
+# the seconds left drawn large below it; letting go stops it.
+restarting-in = Restarting in
+restarting-let-go = let go to cancel
+# The whole screen as the reset comes, and how to reach the bootloader's USB mode.
+restarting = Restarting
+restarting-keep-holding = keep holding Select for USB mode

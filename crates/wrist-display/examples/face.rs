@@ -12,14 +12,16 @@
 //!     cargo run -p wrist-display --example face -- workout ready 72 540 full workout.raw
 //!     cargo run -p wrist-display --example face -- workout running 72 125 2 workout.raw
 //!     cargo run -p wrist-display --example face -- workout stop 72 workout.raw
+//!     cargo run -p wrist-display --example face -- restart 3 restart.raw
+//!     cargo run -p wrist-display --example face -- restart now restart.raw
 //!     cargo run -p wrist-display --example face -- stress churn 7 stress.raw
 //!
 //! `-` for any reading draws it unset; a workout's strap is `none` chosen, `off` with the radio,
 //! or a current heart rate.
 
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, compose_workout, render, About, Battery, Bluetooth, Clock, Date, KeyNotice, Prompt,
-    Recording, Refusal, Status, Workout, EN_GB, FACES,
+    compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_workout, render, About, Battery, Bluetooth, Clock, Date, KeyNotice, Prompt,
+    Recording, Refusal, Restart, Status, Workout, EN_GB, FACES,
 };
 use wrist_display::glass::peers::Sensor;
 use wrist_display::glass::symbols::{Mark, Shape, Symbol};
@@ -89,6 +91,10 @@ fn main() {
             FACES,
         ),
         [page, form @ .., _] if page == "workout" => compose_workout(&workout(form), &EN_GB, FACES),
+        [page, when, _] if page == "restart" => {
+            let r = if when == "now" { Restart::Now } else { Restart::In(when.parse().expect("now or seconds")) };
+            compose_restart(r, &EN_GB, FACES)
+        }
         [page, version, build, _] if page == "about" => compose_about(&About { version, build, crc: None }, &EN_GB, FACES),
         [page, link, prompt, bonded, _] if page == "bluetooth" => {
             let phone = {
@@ -153,6 +159,7 @@ fn main() {
             eprintln!("       face workout ready none|off|BPM ROOM-S|- full|clock|log|- OUT.raw");
             eprintln!("       face workout running none|off|BPM ELAPSED-S LAPS OUT.raw");
             eprintln!("       face workout stop none|off|BPM OUT.raw");
+            eprintln!("       face restart now|SECONDS OUT.raw");
             eprintln!("       face stress KIND STEP OUT.raw");
             std::process::exit(2);
         }

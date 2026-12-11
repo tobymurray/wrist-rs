@@ -1,9 +1,8 @@
 # Cargo.toml's test profile without debug info: quicker to build and link.
 profile = "mutants"
 test_package = ["bluenrg2", "fit-encoder", "wrist-ble", "wrist-bluenrg2", "wrist-ble-sim", "wrist-logic"]
-# Of wrist-logic, only the console and the reading's cadence are held to it. wrist-workout's
-# and wrist-display's own tests judge them (mutants.yml).
-examine_globs = ["crates/bluenrg2/**", "crates/fit-encoder/**", "crates/wrist-ble/**", "crates/wrist-bluenrg2/**", "crates/wrist-ble-sim/**", "crates/wrist-logic/src/console.rs", "crates/wrist-logic/src/cadence.rs", "crates/wrist-workout/src/**", "crates/wrist-display/src/**"]
+# wrist-workout's and wrist-display's own tests judge their mutants (mutants.yml).
+examine_globs = ["crates/bluenrg2/**", "crates/fit-encoder/**", "crates/wrist-ble/**", "crates/wrist-bluenrg2/**", "crates/wrist-ble-sim/**", "crates/wrist-logic/src/console.rs", "crates/wrist-logic/src/cadence.rs", "crates/wrist-logic/src/buttons.rs", "crates/wrist-workout/src/**", "crates/wrist-display/src/**"]
 # The slow stateright models are left out; the core's other tests and the simulator's judge
 # its mutants.
 additional_cargo_test_args = ["--", "--skip", "every_peripheral", "--skip", "the_phone_machine", "--skip", "the_chip_is_reset", "--skip", "the_reconciler_keeps"]

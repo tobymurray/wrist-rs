@@ -1,5 +1,5 @@
 //! The buttons, sampled while one is down: a press on release, a long press while still held,
-//! and the hold that resets into the bootloader.
+//! and the hold that counts down to a reset into the bootloader.
 
 use crate::pages::{Button, Press};
 
@@ -9,13 +9,21 @@ pub const SAMPLE_MS: u64 = 50;
 pub const LONG_SAMPLES: u32 = 20;
 /// Samples a button is held for the reset into the bootloader, far past a long press.
 pub const RESET_SAMPLES: u32 = 200;
-const _: () = assert!(LONG_SAMPLES < RESET_SAMPLES);
+/// Samples held before the countdown to the reset starts.
+pub const COUNTDOWN_SAMPLES: u32 = 140;
+const STEP_SAMPLES: u32 = 20;
+const _: () = assert!(LONG_SAMPLES < COUNTDOWN_SAMPLES && COUNTDOWN_SAMPLES < RESET_SAMPLES);
+const _: () = assert!(COUNTDOWN_SAMPLES.is_multiple_of(STEP_SAMPLES) && RESET_SAMPLES.is_multiple_of(STEP_SAMPLES));
 
 /// What a sample of the buttons came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sampled {
     Nothing,
     Press(Press),
+    /// Held on towards the reset: the whole seconds left.
+    Countdown(u32),
+    /// Let go during the countdown: no press, and no reset.
+    Cancelled,
     /// Held long enough to reset into the bootloader.
     Reset,
 }
@@ -29,12 +37,14 @@ pub struct Buttons {
     held_for: u32,
     /// The hold under way has been given as a long press, so its release is not a press.
     long_given: bool,
+    /// The hold under way has reached the countdown.
+    counting: bool,
 }
 
 impl Buttons {
     #[must_use]
     pub const fn new() -> Self {
-        Self { seen_up: 0, held: 0, held_for: 0, long_given: false }
+        Self { seen_up: 0, held: 0, held_for: 0, long_given: false, counting: false }
     }
 
     /// A button deliberately down: sample again in [`SAMPLE_MS`].
@@ -49,17 +59,25 @@ impl Buttons {
         self.seen_up |= !down & all;
         let deliberate = down & self.seen_up;
         let released = self.held & !deliberate;
-        let long_given = self.long_given;
+        let (long_given, counting) = (self.long_given, self.counting);
         self.held = deliberate;
         self.held_for = if deliberate == 0 { 0 } else { self.held_for.saturating_add(1) };
         if deliberate == 0 {
             self.long_given = false;
+            self.counting = false;
         }
         if released != 0 && !long_given {
             return press(released, false);
         }
+        if deliberate == 0 && counting {
+            return Sampled::Cancelled;
+        }
         if self.held_for >= RESET_SAMPLES {
             return Sampled::Reset;
+        }
+        if self.held_for >= COUNTDOWN_SAMPLES && self.held_for.is_multiple_of(STEP_SAMPLES) {
+            self.counting = true;
+            return Sampled::Countdown((RESET_SAMPLES - self.held_for) / STEP_SAMPLES);
         }
         if self.held_for == LONG_SAMPLES && !self.long_given {
             self.long_given = true;
@@ -108,23 +126,41 @@ mod tests {
     fn a_long_press_is_given_while_held_and_its_release_is_not_a_press() {
         let mut b = armed();
         assert_eq!(hold(&mut b, SELECT, LONG_SAMPLES), [Sampled::Press(Press { button: Button::Select, long: true })]);
-        assert_eq!(hold(&mut b, SELECT, RESET_SAMPLES - LONG_SAMPLES - 1), []);
+        assert_eq!(hold(&mut b, SELECT, COUNTDOWN_SAMPLES - LONG_SAMPLES - 1), []);
         assert_eq!(b.sample(0), Sampled::Nothing);
         assert_eq!(hold(&mut b, SELECT, 1), []);
         assert_eq!(b.sample(0), Sampled::Press(Press { button: Button::Select, long: false }), "the next press is its own");
     }
 
-    /// Held on past the long press, any button resets, ten seconds in.
+    /// Held on past the long press, any button counts down from seven seconds in, a step each
+    /// second, and resets ten seconds in.
     #[test]
-    fn a_hold_resets_however_it_began() {
+    fn a_hold_counts_down_and_resets_however_it_began() {
         for down in [SELECT, BACK, SELECT | BACK] {
             let mut b = armed();
-            let got = hold(&mut b, down, RESET_SAMPLES);
-            assert_eq!(got.len(), 2, "{down:#b}: {got:?}");
-            assert!(matches!(got[0], Sampled::Press(Press { long: true, .. })));
-            assert_eq!(got[1], Sampled::Reset);
+            assert_eq!(hold(&mut b, down, COUNTDOWN_SAMPLES - 1).len(), 1, "{down:#b}: the long press alone");
+            for left in [3, 2, 1] {
+                assert_eq!(b.sample(down), Sampled::Countdown(left), "{down:#b}");
+                assert_eq!(hold(&mut b, down, STEP_SAMPLES - 1), [], "{down:#b}");
+            }
+            assert_eq!(b.sample(down), Sampled::Reset, "{down:#b}");
         }
+        assert_eq!(u64::from(COUNTDOWN_SAMPLES) * SAMPLE_MS, 7_000);
+        assert_eq!(u64::from(STEP_SAMPLES) * SAMPLE_MS, 1_000);
         assert_eq!(u64::from(RESET_SAMPLES) * SAMPLE_MS, 10_000);
+    }
+
+    /// Let go during the countdown, the hold is cancelled with no press; the next hold is its own.
+    #[test]
+    fn letting_go_during_the_countdown_cancels_it() {
+        for (at, given) in [(COUNTDOWN_SAMPLES, 2), (RESET_SAMPLES - 1, 4)] {
+            let mut b = armed();
+            assert_eq!(hold(&mut b, SELECT, at).len(), given, "the long press and the countdown's steps");
+            assert_eq!(b.sample(0), Sampled::Cancelled, "let go {at} samples in");
+            assert_eq!(b.sample(0), Sampled::Nothing);
+            assert_eq!(hold(&mut b, SELECT, LONG_SAMPLES), [Sampled::Press(Press { button: Button::Select, long: true })]);
+            assert_eq!(b.sample(0), Sampled::Nothing, "a long press let go before the countdown is no cancel");
+        }
     }
 
     /// A pin low from boot is not a button held: it neither presses nor resets.
