@@ -918,12 +918,13 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
                 if !press.long {
                     PRESSES.fetch_add(1, Ordering::Relaxed);
                 }
-                on_press(uart, press, false, &mut light_until);
+                on_press(uart, press, now_ms().saturating_sub(buttons.pressed_ms_ago()), false, &mut light_until);
             }
             Sampled::Countdown(left) => {
                 backlight(true);
                 light_until = None;
                 show_countdown(Some(left));
+                haptic::start(wrist_logic::haptic::Pattern::Tap);
                 uart.write_str("[button] held: restarting in ");
                 uart.write_u32(left);
                 uart.write_line(" s; let go to cancel");
@@ -955,7 +956,7 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
         // Injected presses never touch the hold count, so they cannot reach the reset.
         while let Ok(press) = PRESS_IN.try_receive() {
             INJECTED.fetch_add(1, Ordering::Relaxed);
-            on_press(uart, press, true, &mut light_until);
+            on_press(uart, press, now_ms(), true, &mut light_until);
         }
         if light_until.is_some_and(|off| Instant::now() >= off) {
             // A ring keeps the light it turned on.
@@ -982,8 +983,8 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
 }
 
 /// What a debounced press does: a ring stopped and nothing else, or a missed alarm seen, the light,
-/// and the pages' move.
-fn on_press(uart: Uart, press: Press, injected: bool, light_until: &mut Option<Instant>) {
+/// and the pages' move; `made_ms`: when the press was made ([`Buttons::pressed_ms_ago`]).
+fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until: &mut Option<Instant>) {
     const LIT_FOR: Duration = Duration::from_secs(3);
     looked();
     if RESTART.swap(0, Ordering::Relaxed) != 0 {
@@ -1034,7 +1035,7 @@ fn on_press(uart: Uart, press: Press, injected: bool, light_until: &mut Option<I
         let recording = workout::recording();
         let pressed = CONFIRM.lock(|c| {
             let mut confirm = c.get();
-            let pressed = confirm.press(press, recording, now_ms());
+            let pressed = confirm.press(press, recording, made_ms);
             c.set(confirm);
             pressed
         });

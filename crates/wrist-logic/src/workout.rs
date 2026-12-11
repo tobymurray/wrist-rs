@@ -72,13 +72,6 @@ impl Confirm {
             _ => Pressed::Pages,
         }
     }
-
-    /// Takes the confirmation away; true if it was showing at `now_ms`.
-    pub fn cancel(&mut self, now_ms: u64, recording: bool) -> bool {
-        let asking = self.asking(now_ms, recording);
-        self.asked_at_ms = None;
-        asking
-    }
 }
 
 #[cfg(test)]
@@ -148,15 +141,5 @@ mod tests {
         c.press(long(Button::Select), true, 0);
         assert!(!c.asking(1, false));
         assert_eq!(c.press(short(Button::Select), false, 1), Pressed::Kept(Some(Act::Start)));
-    }
-
-    #[test]
-    fn leaving_the_page_cancels() {
-        let mut c = Confirm::default();
-        assert!(!c.cancel(0, true));
-        c.press(long(Button::Select), true, 0);
-        assert!(c.cancel(1, true));
-        assert!(!c.asking(1, true));
-        assert_eq!(c.ends_ms(), None);
     }
 }

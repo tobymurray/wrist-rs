@@ -39,12 +39,23 @@ pub struct Buttons {
     long_given: bool,
     /// The hold under way has reached the countdown.
     counting: bool,
+    /// Samples each button has been down.
+    down_for: [u32; Button::ALL.len()],
+    /// Samples the press last given was held before it was given.
+    given_after: u32,
 }
 
 impl Buttons {
     #[must_use]
     pub const fn new() -> Self {
-        Self { seen_up: 0, held: 0, held_for: 0, long_given: false, counting: false }
+        Self { seen_up: 0, held: 0, held_for: 0, long_given: false, counting: false, down_for: [0; Button::ALL.len()], given_after: 0 }
+    }
+
+    /// How long before it was given the press last given was made: a short one went down then,
+    /// a long one is made as it is given.
+    #[must_use]
+    pub const fn pressed_ms_ago(&self) -> u64 {
+        self.given_after as u64 * SAMPLE_MS
     }
 
     /// A button deliberately down: sample again in [`SAMPLE_MS`].
@@ -59,7 +70,10 @@ impl Buttons {
         self.seen_up |= !down & all;
         let deliberate = down & self.seen_up;
         let released = self.held & !deliberate;
-        let (long_given, counting) = (self.long_given, self.counting);
+        let (long_given, counting, down_for) = (self.long_given, self.counting, self.down_for);
+        for (i, n) in self.down_for.iter_mut().enumerate() {
+            *n = if deliberate & (1 << i) == 0 { 0 } else { n.saturating_add(1) };
+        }
         self.held = deliberate;
         self.held_for = if deliberate == 0 { 0 } else { self.held_for.saturating_add(1) };
         if deliberate == 0 {
@@ -67,6 +81,7 @@ impl Buttons {
             self.counting = false;
         }
         if released != 0 && !long_given {
+            self.given_after = down_for.get(released.trailing_zeros() as usize).copied().unwrap_or(0);
             return press(released, false);
         }
         if deliberate == 0 && counting {
@@ -81,6 +96,7 @@ impl Buttons {
         }
         if self.held_for == LONG_SAMPLES && !self.long_given {
             self.long_given = true;
+            self.given_after = 0;
             return press(deliberate, true);
         }
         Sampled::Nothing
@@ -130,6 +146,18 @@ mod tests {
         assert_eq!(b.sample(0), Sampled::Nothing);
         assert_eq!(hold(&mut b, SELECT, 1), []);
         assert_eq!(b.sample(0), Sampled::Press(Press { button: Button::Select, long: false }), "the next press is its own");
+        assert_eq!(hold(&mut b, SELECT, LONG_SAMPLES).len(), 1);
+        assert_eq!(b.pressed_ms_ago(), 0, "a long press is made as it is given");
+    }
+
+    /// A press let go from a chord was made when that button went down.
+    #[test]
+    fn a_press_let_go_from_a_chord_is_made_when_it_went_down() {
+        let mut b = armed();
+        assert_eq!(hold(&mut b, BACK, 5), []);
+        assert_eq!(hold(&mut b, BACK | SELECT, 3), []);
+        assert_eq!(b.sample(BACK), Sampled::Press(Press { button: Button::Select, long: false }));
+        assert_eq!(b.pressed_ms_ago(), 3 * SAMPLE_MS);
     }
 
     /// Held on past the long press, any button counts down from seven seconds in, a step each
