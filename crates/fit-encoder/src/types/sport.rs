@@ -210,7 +210,7 @@ profile_enum! {
 }
 
 impl Sport {
-    /// The sub-sports the profile lists under this sport, such as `squash` under `racket`.
+    /// The sub-sports the profile lists under this sport.
     #[must_use]
     pub const fn sub_sports(self) -> &'static [SubSport] {
         match self.0 {
@@ -324,8 +324,8 @@ impl Sport {
 }
 
 impl SubSport {
-    /// The sports the profile lists this sub-sport under, such as `racket` for `squash`. Empty
-    /// for one it lists under none, such as `generic`, which goes with any sport.
+    /// The sports the profile lists this sub-sport under, none for one such as `generic` that goes
+    /// with any sport.
     #[must_use]
     pub const fn sports(self) -> &'static [Sport] {
         match self.0 {

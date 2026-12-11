@@ -38,8 +38,8 @@ types: {
        0: "generic",
        1: "treadmill", // Run/Generic
        28: "eBikeFitness", // E-Biking
-       63: "ccrDiving", // Diving w/ closed circuit rebreather
-       83: "truckerWorkout", // DEZL trucker workout training sport
+       63: "ccrDiving", // Rebreather
+       83: "truckerWorkout", // Trucker
        94: "squash", // Racket
        95: "badminton", // Racket
        147: "station",

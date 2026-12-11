@@ -17,21 +17,18 @@ DEFAULT = 'https://raw.githubusercontent.com/garmin/fit-javascript-sdk/main/src/
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = 'crates/fit-encoder/src/types/sport.rs'
 
-# Notes naming a sport by another name than the sport table's.
-ALIASES = {
-    'run': 'running',
-    'climbing': 'rock_climbing',
-    'ultramarathon': 'running',
-    'high_intensity_interval_training': 'hiit',
-    'diving_w_closed_circuit_rebreather': 'diving',
-}
-# Notes that name no one sport.
-NO_SPORT = {
-    'Disc',
-    'DEZL trucker workout training sport',
-    'Sailing position, operating manual winches to power boat controls',
-    'Used for events where participants run, crawl through mud, climb over walls, etc.',
-    'Video Gaming, Cycling, etc.',
+# Note words naming a sport by another name than the sport table's.
+ALIASES = {'run': 'running', 'climbing': 'rock_climbing'}
+# Sub-sports whose note names its sports in words no rule here reads.
+SPORTS_OF = {
+    'ccr_diving': ['diving'],
+    'ultra': ['running'],
+    'hiit': ['hiit'],
+    'obstacle': [],
+    'indoor_grinding': [],
+    'esport': [],
+    'trucker_workout': [],
+    'ultimate': [],
 }
 
 ENTRY = re.compile(r'(0x[0-9a-fA-F]+|\d+):\s*"([A-Za-z][A-Za-z0-9]*)",\s*(?://\s*(.*?))?')
@@ -73,9 +70,11 @@ def table(text, name):
     return rows
 
 
-def sports_of(note, sports):
+def sports_of(name, note, sports):
     """The sports a sub-sport's note lists it under."""
-    if note is None or note in NO_SPORT:
+    if name in SPORTS_OF:
+        return SPORTS_OF[name]
+    if note is None:
         return []
     def key(words):
         k = re.sub(r'[^a-z0-9]+', '_', words.lower()).strip('_')
@@ -91,7 +90,7 @@ def generate(text):
     sports = table(text, 'sport')
     subs = table(text, 'subSport')
     sport_values = {n: v for v, n, _ in sports}
-    under = {v: sports_of(note, sport_values) for v, _, note in subs}
+    under = {v: sports_of(n, note, sport_values) for v, n, note in subs}
 
     def consts(rows):
         return ''.join(f'        {n.upper()} = {v}, "{n}";\n' for v, n, _ in rows)
@@ -128,7 +127,7 @@ profile_enum! {{
 }}
 
 impl Sport {{
-    /// The sub-sports the profile lists under this sport, such as `squash` under `racket`.
+    /// The sub-sports the profile lists under this sport.
     #[must_use]
     pub const fn sub_sports(self) -> &'static [SubSport] {{
         match self.0 {{
@@ -138,8 +137,8 @@ impl Sport {{
 }}
 
 impl SubSport {{
-    /// The sports the profile lists this sub-sport under, such as `racket` for `squash`. Empty
-    /// for one it lists under none, such as `generic`, which goes with any sport.
+    /// The sports the profile lists this sub-sport under, none for one such as `generic` that goes
+    /// with any sport.
     #[must_use]
     pub const fn sports(self) -> &'static [Sport] {{
         match self.0 {{

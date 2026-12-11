@@ -622,7 +622,7 @@ fn sport_names_match_both_decoders() {
     assert_eq!(newer, ["station"]);
 }
 
-/// Sessions of sports this crate once left unnamed, read back by both decoders.
+/// Sessions of sports and sub-sports by constant, read back by both decoders by name.
 #[test]
 fn sports_by_name() {
     let legs = [
