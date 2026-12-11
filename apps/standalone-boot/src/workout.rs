@@ -523,6 +523,7 @@ async fn each_activity<T>(acc: &mut T, begin: impl Fn(&mut T), found: impl Fn(&m
     loop {
         begin(acc);
         let Some(mut scan) = with(|w| w.log.scan()) else { return false };
+        embassy_futures::yield_now().await;
         loop {
             match with(|w| w.log.scan_step(&mut scan, SCAN_STEPS, |s| found(acc, s))) {
                 None => return false,
