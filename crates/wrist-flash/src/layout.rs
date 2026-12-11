@@ -25,8 +25,7 @@ pub mod bank1 {
     /// Never written by wrist-rs: a guard next to the state page, opposite staging's tail and
     /// settings.
     pub const UNUSED: Range<u16> = 182..198;
-    /// Language packs, never executed, opposite the workout log. Nothing records where they
-    /// are: the store is a cache, and each pack written outranks every pack already there.
+    /// Language packs, never executed, opposite the workout log.
     pub const GLYPH_STORE: Range<u16> = 198..256;
 }
 

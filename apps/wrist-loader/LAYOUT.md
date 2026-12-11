@@ -36,9 +36,8 @@ while the region is written.
 | settings | 196–197 | `0x08388000` | settings, written at any time | unused |
 | workout log | 198–255 | `0x0838C000` | workouts not yet copied off the watch (`crates/wrist-workout`) | the glyph store |
 
-None of wrist-rs's data survives a return to stock, whose install erases bank 2 and bank 1 from
-the loader up, and none migrates when the map changes: each store checks what it finds and
-starts afresh when it does not recognise it.
+Unlike dfu and state, every region past state and all of bank 2 may move; nothing carries data
+across a move.
 
 Nothing of ours erases bank 2 below page 48 except the self-test. The numbers are in
 [`crates/wrist-flash/src/layout.rs`](../../crates/wrist-flash/src/layout.rs), whose
