@@ -8,6 +8,7 @@ members = [
     "crates/wrist-bluenrg2",
     "crates/wrist-board",
     "crates/wrist-display",
+    "crates/wrist-fit",
     "crates/wrist-flash",
     "crates/wrist-installer-ui",
     "crates/wrist-l10n-gen",

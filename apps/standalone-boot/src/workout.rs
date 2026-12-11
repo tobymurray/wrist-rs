@@ -20,6 +20,8 @@ use wrist_workout::{Channels, DropUnarchived, Ending, Error, Log, Scanned, Start
 use wrist_display::glass::pages::{Recording, Refusal};
 use wrist_logic::workout::Act;
 
+use wrist_flash::plan::crc32_continue;
+
 use crate::log_flash::{Fault, Pages};
 use crate::rtc;
 use crate::uart::Uart;
@@ -528,26 +530,38 @@ async fn list(uart: Uart) {
     }
 }
 
-/// Every quad-word of the log that is not erased, as `[dump] <page> <quad> <hex>`, then how many.
+/// Every quad-word of the log that is not erased, as `[dump] <page> <quad> <hex>`, then how many
+/// and the CRC-32 of each one's page and quad, little-endian, and its bytes (`tools/wrist-fit.py`).
 async fn dump(uart: Uart) {
     use wrist_workout::Flash as _;
+    // Quad-words read and written between `Uart::pace` yields.
+    const STEP: u16 = 8;
     let mut shown: u32 = 0;
+    let mut crc = 0xFFFF_FFFF;
     for page in 0..Pages.pages() {
         for quad in 0..wrist_workout::format::QUADS_PER_PAGE {
-            if quad % SCAN_STEPS == 0 {
+            if quad % STEP == 0 {
+                uart.pace().await;
                 crate::console::make_room().await;
             }
             let read = Pages.read(page, quad);
             if read.is_ok_and(|q| q == [0xFF; wrist_workout::format::QUAD]) {
                 continue;
             }
+            crc = crc32_continue(crc, &page.to_le_bytes());
+            crc = crc32_continue(crc, &quad.to_le_bytes());
             uart.write_str("[dump] ");
             uart.write_u32(u32::from(page));
             uart.write_str(" ");
             uart.write_u32(u32::from(quad));
             uart.write_str(" ");
             match read {
-                Ok(q) => q.iter().for_each(|&b| uart.write_hex8(b)),
+                Ok(q) => {
+                    crc = crc32_continue(crc, &q);
+                    for b in q {
+                        uart.write_hex8(b);
+                    }
+                }
                 Err(_) => uart.write_str("unreadable"),
             }
             uart.write_line("");
@@ -556,6 +570,8 @@ async fn dump(uart: Uart) {
     }
     uart.write_str("[dump] end ");
     uart.write_u32(shown);
+    uart.write_str(" crc ");
+    uart.write_hex32(!crc);
     uart.write_line("");
 }
 

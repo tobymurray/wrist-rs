@@ -1,0 +1,112 @@
+//! A log dumped as the watch's `workout dump` prints it renders as the watch's own `write_fit`.
+
+use std::fmt::Write as _;
+
+use fit_encoder::VecSink;
+use wrist_flash::plan::crc32_continue;
+use wrist_workout::fake::FakeFlash;
+use wrist_workout::fit::{write_fit, Creator, FitOptions};
+use wrist_workout::format::{QUAD, QUADS_PER_PAGE};
+use wrist_workout::record::{CARDIO_SPORT, CARDIO_SUB_SPORT};
+use wrist_workout::{Channels, DropUnarchived, Flash, Log, Start};
+
+const START_UTC: u32 = 1_765_405_223;
+
+/// `f`'s pages as the watch prints them, a quad-word `unreadable` where the flash says so.
+fn dump(f: &mut FakeFlash) -> String {
+    let mut out = String::from("[workout] noise before the dump\n");
+    let (mut n, mut crc) = (0, 0xFFFF_FFFF);
+    for page in 0..f.pages() {
+        for quad in 0..QUADS_PER_PAGE {
+            let read = f.read(page, quad);
+            if read == Ok([0xFF; QUAD]) {
+                continue;
+            }
+            crc = crc32_continue(crc32_continue(crc, &page.to_le_bytes()), &quad.to_le_bytes());
+            let bytes = match read {
+                Ok(q) => {
+                    crc = crc32_continue(crc, &q);
+                    q.iter().fold(String::new(), |mut s, b| {
+                        let _ = write!(s, "{b:02X}");
+                        s
+                    })
+                }
+                Err(_) => "unreadable".to_owned(),
+            };
+            let _ = writeln!(out, "[dump] {page} {quad} {bytes}");
+            n += 1;
+        }
+    }
+    out + &format!("[hb] 7  uptime 9 s\n[dump] end {n} crc 0x{:08X}\n", !crc)
+}
+
+/// Two activities, the first stopped with a lap and the second still recording.
+fn log() -> Log<FakeFlash> {
+    let (mut log, _) = Log::mount(FakeFlash::new(4, 7), DropUnarchived::Refuse).unwrap();
+    let start = Start { utc: START_UTC, sport: CARDIO_SPORT, sub_sport: CARDIO_SUB_SPORT, channels: Channels::HEART_RATE, zone_quarters: Some(-20) };
+    log.start(start).unwrap();
+    for s in 0..100 {
+        log.heart_rate(s, (s % 7 != 3).then_some(120 + (s % 40) as u8)).unwrap();
+        if s == 50 {
+            log.lap(s + 1).unwrap();
+        }
+    }
+    log.stop(100).unwrap();
+    log.start(Start { utc: START_UTC + 3600, ..start }).unwrap();
+    log.heart_rate(0, Some(90)).unwrap();
+    log
+}
+
+#[test]
+fn a_dump_renders_byte_for_byte_as_the_watch_would() {
+    let mut log = log();
+    let text = dump(log.flash());
+    let o = FitOptions::new(Creator::una_watch(60));
+    let VecSink(want) = write_fit(log.flash(), 1, &o, VecSink::default()).unwrap();
+    let mut parsed = wrist_fit::parse(&text).unwrap();
+    let (got, summary) = wrist_fit::render(&mut parsed, 1, 60).unwrap();
+    assert_eq!(got, want);
+    assert_eq!(wrist_fit::file_name(&summary), "2025-12-10-1720-cardio.fit");
+}
+
+#[test]
+fn an_activity_still_recorded_or_missing_is_refused() {
+    let mut log = log();
+    let mut parsed = wrist_fit::parse(&dump(log.flash())).unwrap();
+    assert!(wrist_fit::render(&mut parsed, 2, 60).unwrap_err().contains("still being recorded"));
+    assert!(wrist_fit::render(&mut parsed, 3, 60).unwrap_err().contains("no activity 3"));
+}
+
+/// A line lost, changed, doubled or cut short, or no end line, and nothing is rendered.
+#[test]
+fn a_dump_that_did_not_arrive_whole_is_refused() {
+    let mut log = log();
+    let text = dump(log.flash());
+    let lines: Vec<&str> = text.lines().collect();
+    let joined = |l: Vec<&str>| l.join("\n");
+    let dropped = joined(lines.iter().copied().enumerate().filter(|&(i, _)| i != 3).map(|(_, l)| l).collect());
+    assert!(wrist_fit::parse(&dropped).err().unwrap().contains("arrived of"));
+    let changed = text.replacen("[dump] 0 1 ", "[dump] 0 2 ", 1);
+    assert!(wrist_fit::parse(&changed).is_err());
+    let flipped = {
+        let l = lines[2];
+        let last = if l.ends_with('0') { '1' } else { '0' };
+        text.replacen(l, &format!("{}{last}", &l[..l.len() - 1]), 1)
+    };
+    assert!(wrist_fit::parse(&flipped).err().unwrap().contains("CRC"));
+    let doubled = joined([&lines[..3], &lines[2..]].concat());
+    assert!(wrist_fit::parse(&doubled).err().unwrap().contains("twice"));
+    let cut = text.replacen(&lines[2][lines[2].len() - 2..], "", 1);
+    assert!(wrist_fit::parse(&cut).is_err());
+    assert!(wrist_fit::parse(&joined(lines[..lines.len() - 1].to_vec())).err().unwrap().contains("did not end"));
+}
+
+/// A quad-word the watch could not read is unreadable here too, and the CRC still holds.
+#[test]
+fn an_unreadable_quad_word_stays_unreadable() {
+    let mut log = log();
+    log.flash().make_unreadable(0, 5);
+    let mut parsed = wrist_fit::parse(&dump(log.flash())).unwrap();
+    assert!(parsed.read(0, 5).is_err());
+    assert_eq!(parsed.read(3, QUADS_PER_PAGE - 1), Ok([0xFF; QUAD]));
+}
