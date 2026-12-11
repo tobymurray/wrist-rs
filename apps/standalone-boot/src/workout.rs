@@ -600,8 +600,8 @@ async fn dump(uart: Uart) {
     use wrist_workout::Flash as _;
     // Quad-words read and written between `Uart::pace` yields.
     const STEP: u16 = 8;
-    let mut tally = wrist_workout::dump::Tally::new();
     let mut log = WORKOUT_LOG;
+    let mut tally = wrist_workout::dump::Tally::new(log.pages());
     for page in 0..log.pages() {
         for quad in 0..wrist_workout::format::QUADS_PER_PAGE {
             if quad % STEP == 0 {

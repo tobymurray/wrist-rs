@@ -23,17 +23,18 @@ pub struct Loc {
 pub(crate) enum PageState {
     /// One of ours, in the ring at `seq`, starting with the rest of `continuing`.
     Valid { seq: u32, continuing: Option<u32> },
-    /// Retired, erased, torn, another format's or someone else's: not in the ring.
+    /// Retired, erased, torn, another format's, another ring's or someone else's: not in the ring.
     Other,
 }
 
 pub(crate) fn read_quad<F: Flash>(f: &mut F, page: u16, quad: u16) -> Quad {
-    f.read(page, quad).map_or(Quad::Invalid, |q| Quad::decode(&q))
+    let ring = f.pages();
+    f.read(page, quad).map_or(Quad::Invalid, |q| Quad::decode(&q, ring))
 }
 
 pub(crate) fn page_state<F: Flash>(f: &mut F, page: u16) -> PageState {
     for quad in [HEADER_QUAD, HEADER_COPY_QUAD] {
-        if let Quad::Entry(Entry::Page { seq, continuing }) = read_quad(f, page, quad) {
+        if let Quad::Entry(Entry::Page { seq, continuing, .. }) = read_quad(f, page, quad) {
             return PageState::Valid { seq, continuing };
         }
     }

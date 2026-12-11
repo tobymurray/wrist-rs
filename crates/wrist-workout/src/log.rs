@@ -195,7 +195,7 @@ impl<F: Flash> Log<F> {
         }
         for page in 0..n {
             if let Ok(header) = f.read(page, HEADER_QUAD) {
-                if matches!(Quad::decode(&header), Quad::Entry(Entry::Page { .. }))
+                if matches!(Quad::decode(&header, n), Quad::Entry(Entry::Page { .. }))
                     && f.read(page, HEADER_COPY_QUAD) == Ok([0xFF; QUAD])
                 {
                     let _ = f.program(page, HEADER_COPY_QUAD, &header);
@@ -815,7 +815,7 @@ impl<F: Flash> Log<F> {
             self.set_unarchived_on(next, 0);
         }
         erased.map_err(Error::Flash)?;
-        let header = Entry::Page { seq, continuing: self.rec.map(|r| r.id) }.encode();
+        let header = Entry::Page { seq, continuing: self.rec.map(|r| r.id), ring: self.n }.encode();
         self.f.program(next, HEADER_QUAD, &header).map_err(Error::Flash)?;
         // The first copy makes the page; the second only guards it.
         let _ = self.f.program(next, HEADER_COPY_QUAD, &header);

@@ -2,19 +2,17 @@
 //! rendered as the FIT file the watch would write.
 
 use fit_encoder::VecSink;
-use wrist_flash::layout::bank2::WORKOUT_LOG;
 use wrist_logic::time::civil_of_seconds;
 use wrist_workout::dump::{Parsed, Tally};
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::{QUAD, QUADS_PER_PAGE};
 use wrist_workout::record::{local_start, Kind, KINDS};
-use wrist_workout::{Flash, Summary, Unreadable};
+use wrist_workout::{Flash, Summary, Unreadable, MAX_PAGES};
 
-const PAGES: u16 = WORKOUT_LOG.len();
-
-/// The log's pages as dumped: erased where the dump has nothing; and the activity the watch was
-/// recording.
+/// The log's pages as dumped, as many as the end line says: erased where the dump has nothing;
+/// and the activity the watch was recording.
 pub struct Dump {
+    pages: u16,
     quads: Vec<Option<[u8; QUAD]>>,
     recording: Option<u32>,
 }
@@ -23,11 +21,11 @@ impl Flash for Dump {
     type Error = ();
 
     fn pages(&self) -> u16 {
-        PAGES
+        self.pages
     }
 
     fn read(&mut self, page: u16, quad: u16) -> Result<[u8; QUAD], Unreadable> {
-        let i = index(page, quad).ok_or(Unreadable)?;
+        let i = index(self.pages, page, quad).ok_or(Unreadable)?;
         self.quads[i].ok_or(Unreadable)
     }
 
@@ -40,41 +38,51 @@ impl Flash for Dump {
     }
 }
 
-fn index(page: u16, quad: u16) -> Option<usize> {
-    (page < PAGES && quad < QUADS_PER_PAGE).then(|| usize::from(page) * usize::from(QUADS_PER_PAGE) + usize::from(quad))
+fn index(pages: u16, page: u16, quad: u16) -> Option<usize> {
+    (page < pages && quad < QUADS_PER_PAGE).then(|| usize::from(page) * usize::from(QUADS_PER_PAGE) + usize::from(quad))
 }
 
 /// The `[dump]` lines in `text` as the log, once their count and CRC match the end line's.
 ///
 /// # Errors
 ///
-/// What does not match, or a line that does not read.
+/// What does not match, or a line that does not read, the end line among them when it does not
+/// say how many pages the log has.
 pub fn parse(text: &str) -> Result<Dump, String> {
-    let mut quads = vec![Some([0xFF; QUAD]); usize::from(PAGES) * usize::from(QUADS_PER_PAGE)];
-    let mut seen = vec![false; quads.len()];
-    let mut tally = Tally::new();
+    let mut lines = Vec::new();
     for line in text.lines() {
         match wrist_workout::dump::parse(line) {
             None => {}
             Some(Err(())) => return Err(format!("a bad line: {line}")),
-            Some(Ok(Parsed::End { count, crc, recording })) => {
-                if count != tally.count() {
-                    return Err(format!("{} quad-words arrived of {count}", tally.count()));
-                }
-                if tally.crc(recording) != crc {
-                    return Err(format!("the dump's CRC is {:08X}, the watch's {crc:08X}", tally.crc(recording)));
-                }
-                return Ok(Dump { quads, recording });
-            }
-            Some(Ok(Parsed::Quad { page, quad, read })) => {
-                let i = index(page, quad).filter(|&i| !seen[i]).ok_or_else(|| format!("a place outside the log or twice: {line}"))?;
-                seen[i] = true;
-                tally.quad(page, quad, read).ok_or_else(|| format!("an erased quad-word dumped: {line}"))?;
-                quads[i] = read.ok();
-            }
+            Some(Ok(Parsed::End { count, crc, recording, pages })) => return log(&lines, count, crc, recording, pages),
+            Some(Ok(Parsed::Quad { page, quad, read })) => lines.push((page, quad, read, line)),
         }
     }
     Err("the dump did not end".into())
+}
+
+type Line<'a> = (u16, u16, Result<[u8; QUAD], Unreadable>, &'a str);
+
+fn log(lines: &[Line], count: u32, crc: u32, recording: Option<u32>, pages: u16) -> Result<Dump, String> {
+    if !(2..=MAX_PAGES).contains(&pages) {
+        return Err(format!("a log of {pages} pages"));
+    }
+    let mut quads = vec![Some([0xFF; QUAD]); usize::from(pages) * usize::from(QUADS_PER_PAGE)];
+    let mut seen = vec![false; quads.len()];
+    let mut tally = Tally::new(pages);
+    for &(page, quad, read, line) in lines {
+        let i = index(pages, page, quad).filter(|&i| !seen[i]).ok_or_else(|| format!("a place outside the log or twice: {line}"))?;
+        seen[i] = true;
+        tally.quad(page, quad, read).ok_or_else(|| format!("an erased quad-word dumped: {line}"))?;
+        quads[i] = read.ok();
+    }
+    if count != tally.count() {
+        return Err(format!("{} quad-words arrived of {count}", tally.count()));
+    }
+    if tally.crc(recording) != crc {
+        return Err(format!("the dump's CRC is {:08X}, the watch's {crc:08X}", tally.crc(recording)));
+    }
+    Ok(Dump { pages, quads, recording })
 }
 
 /// Activity `id`'s FIT file as a watch running `software_version` (in hundredths) writes it,

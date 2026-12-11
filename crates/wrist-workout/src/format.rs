@@ -3,7 +3,8 @@
 //! else.
 //!
 //! Every quad-word is `kind, payload, CRC-16` (the CRC little-endian, over the kind and the
-//! payload, seeded so that a zeroed quad-word fails too). A kind of `0xFF` is never written, so
+//! payload, seeded so that a zeroed quad-word fails too, and a page header's also with its
+//! ring's size, so that a log of another size reads as damaged). A kind of `0xFF` is never written, so
 //! an erased quad-word is never an entry; the payload may hold `0xFF`, as a heart rate's "no
 //! reading" does, since the kind and the CRC tell data from erased flash.
 
@@ -148,8 +149,8 @@ pub enum Marker {
 /// One quad-word's meaning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
-    /// A page's header: where it falls in the ring, and the activity it continues.
-    Page { seq: u32, continuing: Option<u32> },
+    /// A page's header: where it falls in a ring of `ring` pages, and the activity it continues.
+    Page { seq: u32, continuing: Option<u32>, ring: u16 },
     /// In the head: the page after it is being erased, and is not read.
     Retire,
     /// An activity starts.
@@ -184,20 +185,24 @@ pub enum Quad {
     Entry(Entry),
 }
 
-fn crc(q: &[u8; QUAD]) -> u16 {
+/// A page header's CRC is seeded with its ring's size, any other quad-word's with nothing more.
+fn crc(q: &[u8; QUAD], ring: u16) -> u16 {
     let mut c = Crc::new();
     c.update(&CRC_SEED);
+    if q[0] == KIND_PAGE {
+        c.update(&ring.to_le_bytes());
+    }
     c.update(q.get(..QUAD - 2).unwrap_or(&[]));
     c.value()
 }
 
-fn seal(kind: u8, payload: [u8; PAYLOAD]) -> [u8; QUAD] {
+fn seal(kind: u8, payload: [u8; PAYLOAD], ring: u16) -> [u8; QUAD] {
     let mut q = [0u8; QUAD];
     q[0] = kind;
     if let Some(p) = q.get_mut(1..=PAYLOAD) {
         p.copy_from_slice(&payload);
     }
-    let [lo, hi] = crc(&q).to_le_bytes();
+    let [lo, hi] = crc(&q, ring).to_le_bytes();
     (q[14], q[15]) = (lo, hi);
     q
 }
@@ -228,8 +233,10 @@ impl Entry {
     #[must_use]
     pub fn encode(&self) -> [u8; QUAD] {
         let mut p = [0u8; PAYLOAD];
+        let mut in_ring = 0;
         let kind = match *self {
-            Self::Page { seq, continuing } => {
+            Self::Page { seq, continuing, ring } => {
+                in_ring = ring;
                 p[..4].copy_from_slice(&MAGIC);
                 p[4] = FORMAT_VERSION;
                 put_u32(&mut p, 5, seq);
@@ -280,18 +287,18 @@ impl Entry {
                 KIND_ARCHIVED
             }
         };
-        seal(kind, p)
+        seal(kind, p, in_ring)
     }
 }
 
 impl Quad {
-    /// What `q` holds.
+    /// What `q` holds, read in a ring of `ring` pages.
     #[must_use]
-    pub fn decode(q: &[u8; QUAD]) -> Self {
+    pub fn decode(q: &[u8; QUAD], ring: u16) -> Self {
         if q.iter().all(|&b| b == ERASED) {
             return Self::Erased;
         }
-        let [lo, hi] = crc(q).to_le_bytes();
+        let [lo, hi] = crc(q, ring).to_le_bytes();
         if (q[14], q[15]) != (lo, hi) {
             return Self::Invalid;
         }
@@ -306,7 +313,7 @@ impl Quad {
                     return Self::Foreign { version: p[4] };
                 }
                 let continuing = Some(u32_at(&p, 9)).filter(|&c| c != NONE_U32);
-                Self::Entry(Entry::Page { seq: u32_at(&p, 5), continuing })
+                Self::Entry(Entry::Page { seq: u32_at(&p, 5), continuing, ring })
             }
             KIND_RETIRE => Self::Entry(Entry::Retire),
             KIND_ACTIVITY => Self::Entry(Entry::Activity(Header {
@@ -351,6 +358,8 @@ impl Quad {
 mod tests {
     use super::*;
 
+    const RING: u16 = 4;
+
     fn every_kind() -> [Entry; 14] {
         let header = Header {
             id: 7,
@@ -361,8 +370,8 @@ mod tests {
             zone_quarters: Some(-20),
         };
         [
-            Entry::Page { seq: 3, continuing: Some(7) },
-            Entry::Page { seq: u32::MAX - 1, continuing: None },
+            Entry::Page { seq: 3, continuing: Some(7), ring: RING },
+            Entry::Page { seq: u32::MAX - 1, continuing: None, ring: RING },
             Entry::Retire,
             Entry::Activity(header),
             Entry::Activity(Header { zone_quarters: None, ..header }),
@@ -381,18 +390,18 @@ mod tests {
     #[test]
     fn every_entry_reads_back() {
         for e in every_kind() {
-            assert_eq!(Quad::decode(&e.encode()), Quad::Entry(e), "{e:?}");
+            assert_eq!(Quad::decode(&e.encode(), RING), Quad::Entry(e), "{e:?}");
         }
         for m in [Marker::Pause, Marker::Resume, Marker::Lap, Marker::Stop] {
             let e = Entry::Marker { marker: m, elapsed: 42 };
-            assert_eq!(Quad::decode(&e.encode()), Quad::Entry(e));
+            assert_eq!(Quad::decode(&e.encode(), RING), Quad::Entry(e));
         }
     }
 
     #[test]
     fn erased_and_zeroed_flash_are_not_entries() {
-        assert_eq!(Quad::decode(&[0xFF; QUAD]), Quad::Erased);
-        assert_eq!(Quad::decode(&[0; QUAD]), Quad::Invalid);
+        assert_eq!(Quad::decode(&[0xFF; QUAD], RING), Quad::Erased);
+        assert_eq!(Quad::decode(&[0; QUAD], RING), Quad::Invalid);
     }
 
     #[test]
@@ -403,7 +412,11 @@ mod tests {
                 for bit in 0..8 {
                     let mut bad = q;
                     bad[byte] ^= 1 << bit;
-                    assert_eq!(Quad::decode(&bad), Quad::Invalid, "{e:?} byte {byte} bit {bit}");
+                    assert_eq!(
+                        Quad::decode(&bad, RING),
+                        Quad::Invalid,
+                        "{e:?} byte {byte} bit {bit}"
+                    );
                 }
             }
         }
@@ -418,7 +431,10 @@ mod tests {
                 let mut torn = [0xFF; QUAD];
                 torn[..keep].copy_from_slice(&q[..keep]);
                 if torn != q {
-                    assert!(matches!(Quad::decode(&torn), Quad::Invalid | Quad::Erased), "{e:?}");
+                    assert!(
+                        matches!(Quad::decode(&torn, RING), Quad::Invalid | Quad::Erased),
+                        "{e:?}"
+                    );
                 }
             }
         }
@@ -427,16 +443,20 @@ mod tests {
     #[test]
     fn a_kind_out_of_range_is_invalid() {
         for kind in [0x80u8, 0x9F, 0xA6, 0xAF, 0xB1, 0xC1, 0xD1, 0xFE] {
-            assert_eq!(Quad::decode(&seal(kind, [0; PAYLOAD])), Quad::Invalid, "{kind:#x}");
+            assert_eq!(
+                Quad::decode(&seal(kind, [0; PAYLOAD], RING), RING),
+                Quad::Invalid,
+                "{kind:#x}"
+            );
         }
         for count in [0, 11, 0xFF] {
             let mut p = [0; PAYLOAD];
             p[PAYLOAD - 1] = count;
-            assert_eq!(Quad::decode(&seal(0x7F, p)), Quad::Invalid, "{count}");
+            assert_eq!(Quad::decode(&seal(0x7F, p, RING), RING), Quad::Invalid, "{count}");
         }
         let mut p = [0; PAYLOAD];
         p[..4].copy_from_slice(b"WKLX");
-        assert_eq!(Quad::decode(&seal(KIND_PAGE, p)), Quad::Invalid);
+        assert_eq!(Quad::decode(&seal(KIND_PAGE, p, RING), RING), Quad::Invalid);
     }
 
     #[test]
@@ -444,9 +464,9 @@ mod tests {
         let mut p = [0; PAYLOAD];
         p[..4].copy_from_slice(&MAGIC);
         p[4] = 0;
-        assert_eq!(Quad::decode(&seal(KIND_PAGE, p)), Quad::Foreign { version: 0 });
+        assert_eq!(Quad::decode(&seal(KIND_PAGE, p, RING), RING), Quad::Foreign { version: 0 });
         p[4] = 2;
-        assert_eq!(Quad::decode(&seal(KIND_PAGE, p)), Quad::Foreign { version: 2 });
+        assert_eq!(Quad::decode(&seal(KIND_PAGE, p, RING), RING), Quad::Foreign { version: 2 });
     }
 
     #[test]
@@ -456,5 +476,26 @@ mod tests {
         assert_eq!(Channels::from_bits(0).frame_len(), None);
         assert_eq!(Channels::from_bits(3).frames_per_quad(), None);
         assert_eq!(Channels::from_bits(2).bits(), 2);
+    }
+
+    /// The ring's size is in a header's CRC: a CRC-16 from one state takes two different
+    /// bytes to two different values, so another size never reads.
+    #[test]
+    fn a_page_header_reads_only_in_its_own_ring() {
+        for ring in [2, 4, 58, 64, 256, u16::MAX] {
+            let e = Entry::Page { seq: 1, continuing: None, ring };
+            assert_eq!(Quad::decode(&e.encode(), ring), Quad::Entry(e));
+            for other in 0..=u16::MAX {
+                if other != ring {
+                    assert_eq!(
+                        Quad::decode(&e.encode(), other),
+                        Quad::Invalid,
+                        "{ring} in {other}"
+                    );
+                }
+            }
+        }
+        let retire = Entry::Retire.encode();
+        assert_eq!(Quad::decode(&retire, 2), Quad::decode(&retire, 58));
     }
 }

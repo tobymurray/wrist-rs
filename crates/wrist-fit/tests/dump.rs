@@ -6,14 +6,14 @@ use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::{QUAD, QUADS_PER_PAGE};
 use wrist_workout::record::CARDIO;
-use wrist_workout::{DropUnarchived, Flash, Log, Start};
+use wrist_workout::{DropUnarchived, Flash, Log, Start, MAX_PAGES};
 
 const START_UTC: u32 = 1_765_405_223;
 
 /// `f`'s pages as the watch prints them while recording `recording`.
 fn dump(f: &mut FakeFlash, recording: Option<u32>) -> String {
     let mut out = String::from("[workout] noise before the dump\n");
-    let mut tally = Tally::new();
+    let mut tally = Tally::new(f.pages());
     for page in 0..f.pages() {
         for quad in 0..QUADS_PER_PAGE {
             if let Some(line) = tally.quad(page, quad, f.read(page, quad)) {
@@ -112,6 +112,15 @@ fn a_dump_that_did_not_arrive_whole_is_refused() {
     assert!(wrist_fit::parse(&other).err().unwrap().contains("CRC"), "what is recorded is under the CRC");
     let unrecorded = text.replacen(" recording 2", "", 1);
     assert!(wrist_fit::parse(&unrecorded).err().unwrap().contains("a bad line"), "an end line of before");
+    let no_size = text.replacen(" pages 4", "", 1);
+    assert!(wrist_fit::parse(&no_size).err().unwrap().contains("a bad line"), "an end line without the log's size");
+    let resized = text.replacen(" pages 4", " pages 5", 1);
+    assert!(wrist_fit::parse(&resized).err().unwrap().contains("CRC"), "the log's size is under the CRC");
+    for pages in [0, 1, MAX_PAGES + 1, u16::MAX] {
+        let tally = Tally::new(pages);
+        let empty = format!("{}\n", tally.end(None).as_str());
+        assert_eq!(wrist_fit::parse(&empty).err().unwrap(), format!("a log of {pages} pages"));
+    }
 }
 
 #[test]
