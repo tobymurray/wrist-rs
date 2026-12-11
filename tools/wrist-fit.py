@@ -64,7 +64,7 @@ def main():
     ap.add_argument('--keep', action='store_true', help='leave it unarchived on the watch')
     ap.add_argument('id', type=int, help='the activity, as `workout list` numbers it')
     args = ap.parse_args()
-    out = Path(args.out)
+    out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     link = wrist_port.open_link(args)
     try:

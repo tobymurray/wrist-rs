@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Host tests for wrist-fit.py's checks of a FIT file and of the watch's version; no watch needed."""
+"""Host tests for wrist-fit.py: its checks of a FIT file and of the watch's version, and where it saves; no watch needed."""
 import importlib.util
+import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -43,6 +47,42 @@ class Version(unittest.TestCase):
         self.assertEqual(wrist_fit.software_version('[usb] standalone-boot 0.6.0+local build 1 crc 2'), 60)
         self.assertEqual(wrist_fit.software_version('[usb] standalone-boot 1.2.3 build'), 123)
         self.assertIsNone(wrist_fit.software_version('[usb] ping'))
+
+
+class Out(unittest.TestCase):
+    def test_a_relative_folder_is_the_callers_not_the_repositorys(self):
+        class Link:
+            def hasten(self):
+                pass
+
+            def send(self, cmd):
+                self.cmd = cmd
+
+            def read(self, seconds, done):
+                return {'version': '[usb] standalone-boot 0.6.0 build', 'workout': '[workout] not recording\n'}.get(
+                    self.cmd, '[dump] end 0 crc 0x00000000\n')
+
+            def close(self):
+                pass
+
+        ran = {}
+
+        def run(argv, cwd, **_):
+            ran['out'] = argv[-1]
+            return subprocess.CompletedProcess(argv, 1, '', 'stopped here')
+
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(wrist_fit.wrist_port, 'open_link', lambda args: Link()), \
+                mock.patch.object(wrist_fit.subprocess, 'run', run), \
+                mock.patch.object(sys, 'argv', ['wrist-fit.py', '--out', 'fits', '9']):
+            here = os.getcwd()
+            os.chdir(d)
+            try:
+                with self.assertRaises(SystemExit):
+                    wrist_fit.main()
+            finally:
+                os.chdir(here)
+            self.assertEqual(ran['out'], str(Path(d).resolve() / 'fits'))
 
 
 if __name__ == '__main__':

@@ -110,10 +110,10 @@ pub fn render(dump: &mut Dump, id: u32, software_version: u16) -> Result<(Vec<u8
     Ok((bytes, summary))
 }
 
-/// `2026-12-10-1720-cardio.fit`: the activity's local start, and its sport.
+/// `2026-12-10-1720-cardio-4.fit`: the activity's local start, its sport and its number.
 #[must_use]
 pub fn file_name(s: &Summary) -> String {
     let c = civil_of_seconds(local_start(s.header.start_utc, s.header.zone_quarters));
     let sport = if s.header.sub_sport == CARDIO_SUB_SPORT { "cardio" } else { "activity" };
-    format!("{:04}-{:02}-{:02}-{:02}{:02}-{sport}.fit", c.year, c.month, c.day, c.hour, c.minute)
+    format!("{:04}-{:02}-{:02}-{:02}{:02}-{sport}-{}.fit", c.year, c.month, c.day, c.hour, c.minute, s.header.id)
 }

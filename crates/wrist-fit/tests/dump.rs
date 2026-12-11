@@ -66,7 +66,22 @@ fn a_dump_renders_byte_for_byte_as_the_watch_would() {
     let mut parsed = wrist_fit::parse(&text).unwrap();
     let (got, summary) = wrist_fit::render(&mut parsed, 1, 60).unwrap();
     assert_eq!(got, want);
-    assert_eq!(wrist_fit::file_name(&summary), "2025-12-10-1720-cardio.fit");
+    assert_eq!(wrist_fit::file_name(&summary), "2025-12-10-1720-cardio-1.fit");
+}
+
+/// Two activities started in one minute, the first stopped after a few seconds, save to a file each.
+#[test]
+fn activities_started_in_one_minute_have_a_file_each() {
+    let (mut log, _) = Log::mount(FakeFlash::new(4, 7), DropUnarchived::Refuse).unwrap();
+    let start = Start { utc: START_UTC, sport: CARDIO_SPORT, sub_sport: CARDIO_SUB_SPORT, channels: Channels::HEART_RATE, zone_quarters: Some(-20) };
+    log.start(start).unwrap();
+    log.stop(5).unwrap();
+    log.start(Start { utc: START_UTC + 9, ..start }).unwrap();
+    log.stop(5).unwrap();
+    let mut parsed = wrist_fit::parse(&dump(log.flash())).unwrap();
+    let (_, first) = wrist_fit::render(&mut parsed, 1, 60).unwrap();
+    let (_, second) = wrist_fit::render(&mut parsed, 2, 60).unwrap();
+    assert_ne!(wrist_fit::file_name(&first), wrist_fit::file_name(&second));
 }
 
 #[test]
