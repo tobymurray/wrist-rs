@@ -84,7 +84,7 @@ fn driving() -> Shadow<Log> {
     assert!(s.set_mode(Mode::Drive));
     s.set_goals(Instant(0), goals());
     assert!(matches!(s.chip_action(), Some(Action::Start(_))));
-    s.event(Instant(100), BOOTED);
+    s.boot(Instant(100), BOOTED);
     s
 }
 
@@ -261,7 +261,7 @@ fn the_mode_changes_only_with_the_radio_off() {
 fn a_shadow_hands_out_nothing() {
     let mut s = Shadow::new(CHIP, Goals::OFF, Log::default());
     s.set_goals(Instant(0), goals());
-    s.event(Instant(100), BOOTED);
+    s.boot(Instant(100), BOOTED);
     assert!(!s.issuing());
     assert_eq!(s.chip_action(), None);
     assert!(s.state().radio.advertising.is_some(), "answered at once");
@@ -343,7 +343,7 @@ fn a_failed_snapshot_changes_nothing() {
 fn a_shadow_takes_no_lost_read_of_the_drivers() {
     let mut s = Shadow::new(CHIP, Goals::OFF, Log::default());
     s.set_goals(Instant(0), goals());
-    s.event(Instant(100), BOOTED);
+    s.boot(Instant(100), BOOTED);
     s.reported(Instant(1_000), RadioEvent::EventsLost);
     assert_eq!(s.observer.snapshots, 0);
     assert!(!s.snapshot_wanted());
@@ -357,7 +357,7 @@ fn the_radio_shown_is_the_cores_record() {
     assert_eq!(Radio::of(s.state()), Radio::Off);
     s.set_goals(Instant(0), goals());
     assert_eq!(Radio::of(s.state()), Radio::Starting);
-    s.event(Instant(100), BOOTED);
+    s.boot(Instant(100), BOOTED);
     assert_eq!(Radio::of(s.state()), Radio::Idle);
     carry_out(&mut s, 100, Ok(OpId(1)));
     assert_eq!(Radio::of(s.state()), Radio::Advertising);
@@ -399,7 +399,7 @@ fn a_chip_that_keeps_restarting_is_held_by_the_cores_budget() {
     for _ in 0..RESETS_PER_HOUR {
         s.event(Instant(at), WATCHDOG);
         assert!(matches!(s.chip_action(), Some(Action::Start(_))), "restarted within the budget");
-        s.event(Instant(at + 100), BOOTED);
+        s.boot(Instant(at + 100), BOOTED);
         assert_eq!(Radio::of(s.state()), Radio::Idle);
         at += 60_000;
     }
@@ -430,7 +430,7 @@ fn a_failed_start_is_the_cores_to_retry() {
     for _ in 0..RESETS_PER_HOUR {
         s.start_failed(Instant(at));
         assert!(matches!(s.chip_action(), Some(Action::Start(_))));
-        s.event(Instant(at + 100), BOOTED);
+        s.boot(Instant(at + 100), BOOTED);
         at += 1_000;
     }
     assert_eq!(s.retry_at(), None);
@@ -461,7 +461,7 @@ fn a_selftest_holding_the_chip_is_not_the_cores_and_ends_in_a_snapshot() {
     s.reported(Instant(1_020), RadioEvent::EventsLost);
     // The selftest's own start, and its initiation ended with Unknown Connection Identifier.
     s.resetting();
-    s.event(Instant(1_500), BOOTED);
+    s.boot(Instant(1_500), BOOTED);
     s.event(Instant(1_600), &[0x04, 0x3E, 0x13, 0x01, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     s.advance(Instant(3_000));
     assert_eq!(s.observer.found, [], "nothing compared");
@@ -512,7 +512,7 @@ fn only_the_boot_of_the_selftests_own_reset_is_kept_from_the_core() {
     s.resetting();
     s.event(Instant(1_100), &[0x04, 0xFF, 0x03, 0x01, 0x00, 0x07]);
     assert_eq!(s.chip_action(), None, "a brownout reported by its own start");
-    s.event(Instant(1_200), BOOTED);
+    s.boot(Instant(1_200), BOOTED);
     assert!(matches!(s.chip_action(), Some(Action::Start(_))), "a restart reported as started");
 }
 
@@ -547,4 +547,103 @@ fn a_retry_looks_for_a_stopped_strap_again() {
     assert_eq!(stage(&s), Stage::Stopped(StopReason::NotFound));
     s.retry(Instant(400_001), 0);
     assert!(matches!(stage(&s), Stage::Seeking { .. }), "{:?}", stage(&s));
+}
+
+/// Every bring-up's boot comes after the driver stopped waiting for it, so each is one nobody
+/// asked for: each counts once against the core's budget, whether the bring-up it stops ends
+/// short or had the chip up, and the driver gives up at the boot past the budget.
+#[test]
+fn every_late_boot_counts_once_against_the_cores_budget() {
+    use wrist_ble::policy::chip::RESETS_PER_HOUR;
+    use wrist_bluenrg2::shadow::Recovery;
+    use wrist_bluenrg2::wake::ble::Radio;
+    for stopped_short in [true, false] {
+        let mut s = Shadow::new(CHIP, Goals::OFF, Log::default());
+        assert!(s.set_mode(Mode::Drive));
+        s.set_goals(Instant(0), goals());
+        assert!(matches!(s.chip_action(), Some(Action::Start(_))));
+        let mut at = 0;
+        let mut boots = 0;
+        loop {
+            s.resetting();
+            at += 4_000;
+            s.event(Instant(at), BOOTED);
+            boots += 1;
+            match s.recover(Instant(at), stopped_short, true) {
+                Recovery::Start { .. } => assert!(boots <= RESETS_PER_HOUR, "stopped short {stopped_short}: started again past the budget"),
+                Recovery::GaveUp { .. } => break,
+                Recovery::Up => panic!("a chip that restarted is not up"),
+            }
+        }
+        assert_eq!((boots, Radio::of(s.state())), (RESETS_PER_HOUR + 1, Radio::Failed), "stopped short {stopped_short}");
+    }
+}
+
+/// A chip that restarts by itself in the middle of each bring-up, after its boot, is counted once
+/// a time: the start the restart asks for answers the bring-up it stopped.
+#[test]
+fn a_restart_during_a_bring_up_counts_once() {
+    use wrist_ble::policy::chip::RESETS_PER_HOUR;
+    use wrist_bluenrg2::shadow::Recovery;
+    const WATCHDOG: &[u8] = &[0x04, 0xFF, 0x03, 0x01, 0x00, 0x05];
+    let mut s = driving();
+    let mut at = 1_000;
+    let mut restarts = 0;
+    loop {
+        s.event(Instant(at), WATCHDOG);
+        restarts += 1;
+        match s.recover(Instant(at), true, true) {
+            Recovery::Start { failed } => assert!(!failed && restarts <= RESETS_PER_HOUR, "restart {restarts}"),
+            Recovery::GaveUp { .. } => break,
+            Recovery::Up => panic!("a chip that restarted is not up"),
+        }
+        s.resetting();
+        s.boot(Instant(at + 100), BOOTED);
+        at += 1_000;
+    }
+    assert_eq!(restarts, RESETS_PER_HOUR + 1);
+}
+
+/// A chip that restarts by itself while up is started again.
+#[test]
+fn a_chip_that_restarts_while_up_is_started_again() {
+    use wrist_bluenrg2::shadow::Recovery;
+    const WATCHDOG: &[u8] = &[0x04, 0xFF, 0x03, 0x01, 0x00, 0x05];
+    let mut s = driving();
+    s.event(Instant(1_000), WATCHDOG);
+    assert_eq!(s.recover(Instant(1_000), false, true), Recovery::Start { failed: false });
+}
+
+/// A bring-up that had the chip up before its boot was seen is up, its start left to the core.
+#[test]
+fn a_bring_up_whose_boot_was_not_seen_is_up() {
+    use wrist_bluenrg2::shadow::Recovery;
+    let mut s = Shadow::new(CHIP, Goals::OFF, Log::default());
+    assert!(s.set_mode(Mode::Drive));
+    s.set_goals(Instant(0), goals());
+    assert!(matches!(s.chip_action(), Some(Action::Start(_))));
+    assert_eq!(s.recover(Instant(1_000), false, false), Recovery::Up);
+}
+
+/// The boot a reset asked for that is no start is a restart; one nobody asked for, while the core
+/// starts, is that start's failure.
+#[test]
+fn a_boot_while_the_core_starts_restarts_it_if_asked_and_fails_it_if_not() {
+    use wrist_bluenrg2::shadow::Recovery;
+    const WATCHDOG: &[u8] = &[0x04, 0xFF, 0x03, 0x01, 0x00, 0x05];
+    for asked in [true, false] {
+        let mut s = Shadow::new(CHIP, Goals::OFF, Log::default());
+        assert!(s.set_mode(Mode::Drive));
+        s.set_goals(Instant(0), goals());
+        assert!(matches!(s.chip_action(), Some(Action::Start(_))));
+        s.resetting();
+        if asked {
+            s.boot(Instant(100), WATCHDOG);
+            assert!(s.chip_acting(), "asked");
+        } else {
+            s.event(Instant(100), WATCHDOG);
+            assert!(!s.chip_acting(), "unasked");
+            assert_eq!(s.recover(Instant(100), true, true), Recovery::Start { failed: true });
+        }
+    }
 }

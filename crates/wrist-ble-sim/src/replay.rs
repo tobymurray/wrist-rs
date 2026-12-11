@@ -400,6 +400,7 @@ impl Replay {
                 }
                 self.shadow.event(at, &bytes);
             }
+            "b" => self.shadow.boot(at, &bytes),
             // Whether the core drives from this start, the driver's lost read, and its snapshot
             // (none when it failed), as a driven core was told them.
             "m" => self.shadow.driven(bytes == [1]),
@@ -530,5 +531,5 @@ fn comes_up(t: &capture::Trace<'_>) -> bool {
     let started = |p: &[u8]| {
         matches!(bluenrg2::parse(p), bluenrg2::Event::Vendor(bluenrg2::VendorEvent::BlueInitialized { reason: Some(bluenrg2::BootReason::STARTED), .. }))
     };
-    t.kind == "r" || (t.kind == "e" && t.packet.as_deref().is_some_and(started))
+    t.kind == "r" || (matches!(t.kind, "e" | "b") && t.packet.as_deref().is_some_and(started))
 }

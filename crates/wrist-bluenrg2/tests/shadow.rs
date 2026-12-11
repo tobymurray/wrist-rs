@@ -72,7 +72,7 @@ fn goals() -> Goals {
 fn up() -> Shadow<Log> {
     let mut s = Shadow::new(CHIP, goals(), Log::default());
     s.set_goals(Instant(0), goals());
-    s.event(Instant(100), BOOTED);
+    s.boot(Instant(100), BOOTED);
     s.command(Instant(100), 0xFC83, &[0x00, 0xA0, 0x00, 0xA0, 0x00]);
     s
 }
@@ -205,7 +205,7 @@ fn a_chip_that_restarts_ends_the_consoles_ask() {
     s.event(Instant(200), PHONE);
     s.interval_now(Instant(220), 6, 6);
     s.event(Instant(400), WATCHDOG);
-    s.event(Instant(2_500), BOOTED);
+    s.boot(Instant(2_500), BOOTED);
     assert_ne!(s.phone_want(), Some(interval_now_ask(6, 6).unwrap()));
 }
 
@@ -286,7 +286,7 @@ fn a_chip_that_comes_up_again_holds_no_link() {
     s.command(Instant(250), 0xFC83, &[0x00, 0xA0, 0x00, 0xA0, 0x00]);
     s.radio(Instant(300), false);
     s.radio(Instant(400), true);
-    s.event(Instant(500), BOOTED);
+    s.boot(Instant(500), BOOTED);
     s.event(Instant(600), CUT);
     let n = s.observer.snapshots.last().expect("no snapshot");
     assert_eq!((n.advertising, n.links[0].map(|l| l.link.raw())), (false, None));
@@ -299,7 +299,7 @@ fn a_watch_reset_forgets_the_link_and_the_advertising() {
     s.command(Instant(250), 0xFC83, &[0x00, 0xA0, 0x00, 0xA0, 0x00]);
     s.restart(Instant(1_000));
     s.set_goals(Instant(1_000), goals());
-    s.event(Instant(1_100), BOOTED);
+    s.boot(Instant(1_100), BOOTED);
     s.event(Instant(1_200), CUT);
     let n = s.observer.snapshots.last().expect("no snapshot");
     assert_eq!((n.advertising, n.links[0].map(|l| l.link.raw())), (false, None));
@@ -546,7 +546,7 @@ fn after_a_drivers_lost_read_the_snapshots_are_the_drivers() {
     assert!(s.take_snapshot());
     s.restart(Instant(1_000));
     s.set_goals(Instant(1_000), goals());
-    s.event(Instant(1_100), BOOTED);
+    s.boot(Instant(1_100), BOOTED);
     s.event(Instant(1_200), CUT);
     assert_eq!(s.observer.snapshots.len(), 2);
     assert!(!s.snapshot_wanted());

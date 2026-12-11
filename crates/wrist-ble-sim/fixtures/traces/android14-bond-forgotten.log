@@ -4,7 +4,7 @@
 1.402 [trace] 1713987 c 0181FC00
 4.408 >> usb ble on
 4.605 [trace] 1716994 r
-6.607 [trace] 1719117 e 04FF03010001
+6.607 [trace] 1719117 b 04FF03010001
 6.608 [trace] 1719146 c 0183FC1100A000A00001000409554E410000000000
 38.633 == P4 phone B: Settings > UNA > Forget > Forget device
 61.643 == P4 phone B: Pair new device > UNA

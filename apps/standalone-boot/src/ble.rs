@@ -89,7 +89,7 @@ use wrist_ble::policy::status::{next_change, status, PeerLog, PeerState, PhoneSt
 use wrist_display::glass::peers::{phone_link, Row, Sensor};
 use wrist_ble::policy::tally::Tally;
 use wrist_bluenrg2::shadow::verdict::Disagreement;
-use wrist_bluenrg2::shadow::{Mode, Observer, Shadow};
+use wrist_bluenrg2::shadow::{Mode, Observer, Recovery, Shadow};
 use wrist_bluenrg2::bonds::{self, Listing};
 use wrist_bluenrg2::{client, commands};
 use wrist_bluenrg2::driver::{self, Driver, Got, Reply, Unanswered};
@@ -1343,19 +1343,21 @@ impl Link<'_> {
     /// the core asks, until it is up or the core gives up on it; whether it is up.
     async fn recover(&mut self) -> bool {
         loop {
-            if self.shown.is_some() {
+            let recovery = self.shadow.recover(now_ms(), self.shown.is_some(), self.chip.restarted());
+            if let Recovery::Start { failed: true } | Recovery::GaveUp { failed: true } = recovery {
                 trace::packet(trace::Dir::StartFailed, &[]);
-                self.shadow.start_failed(now_ms());
-            } else if !self.chip.restarted() {
-                return true;
             }
-            let _ = self.shadow.chip_action();
-            if Radio::of(self.shadow.state()) == Radio::Failed {
-                self.uart.write_line("[ble] the core gave up on the chip for now");
-                return false;
+            match recovery {
+                Recovery::Up => return true,
+                Recovery::GaveUp { .. } => {
+                    self.uart.write_line("[ble] the core gave up on the chip for now");
+                    return false;
+                }
+                Recovery::Start { .. } => {
+                    self.uart.write_line("[ble] the core starts the chip again");
+                    self.bring_up().await;
+                }
             }
-            self.uart.write_line("[ble] the core starts the chip again");
-            self.bring_up().await;
         }
     }
 
@@ -2111,12 +2113,19 @@ impl Link<'_> {
                 return self.handle(&packet[..len], event);
             }
         }
-        if let Got::Packet { len, .. } | Got::Boot { len, .. } = got {
-            trace::packet(trace::Dir::FromChip, &packet[..len]);
-            self.shadow.event(now_ms(), &packet[..len]);
-            if let Some(t) = self.test.as_mut() {
-                t.saw(&packet[..len]);
+        match got {
+            Got::Packet { len, .. } => {
+                trace::packet(trace::Dir::FromChip, &packet[..len]);
+                self.shadow.event(now_ms(), &packet[..len]);
             }
+            Got::Boot { len, .. } => {
+                trace::packet(trace::Dir::Boot, &packet[..len]);
+                self.shadow.boot(now_ms(), &packet[..len]);
+            }
+            Got::Unreadable { .. } | Got::Event(_) => {}
+        }
+        if let (Got::Packet { len, .. } | Got::Boot { len, .. }, Some(t)) = (got, self.test.as_mut()) {
+            t.saw(&packet[..len]);
         }
         match got {
             Got::Packet { len, event } => self.handle(&packet[..len], event),

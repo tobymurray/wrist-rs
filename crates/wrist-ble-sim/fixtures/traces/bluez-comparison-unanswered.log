@@ -4,7 +4,7 @@
 1.402 [trace] 148155 c 0181FC00
 4.408 >> usb ble on
 4.606 [trace] 151161 r
-6.608 [trace] 153281 e 04FF03010001
+6.608 [trace] 153281 b 04FF03010001
 6.608 [trace] 153309 c 0183FC1100A000A00001000409554E410000000000
 18.625 == B1 bluetoothctl remove the watch
 19.825 == host Pair() called (watch answer: none, host answer: yes)

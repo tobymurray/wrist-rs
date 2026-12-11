@@ -22,6 +22,7 @@ use crate::{Scheduler, CAPABILITIES};
 
 use crate::shadow::menu::{interval_now_ask, link, MENU};
 use crate::shadow::verdict::{Act, Disagreement, Verdict};
+use crate::wake::ble::Radio;
 
 /// A driver command that is one of the core's operations, with what the comparison reads of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +102,16 @@ pub enum Excuse {
     Core(Omitted),
     /// The chip refused it busy, so it never reached the air.
     ChipBusy,
+}
+
+/// What the driver does after its bring-up, or once the chip restarted by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recovery {
+    Up,
+    /// Bring the chip up again; `failed` if the last start was told to the core as failed.
+    Start { failed: bool },
+    /// The core gave up on the chip for now.
+    GaveUp { failed: bool },
 }
 
 /// Told what the shadow does, for a caller that keeps a record of it.
@@ -584,8 +595,31 @@ impl<O: Observer> Shadow<O> {
         }
     }
 
-    /// A packet from the chip.
+    /// A packet from the chip; a boot among them is one nobody asked for.
     pub fn event(&mut self, at: Instant, packet: &[u8]) {
+        self.packet(at, packet, false);
+    }
+
+    /// The boot the driver's reset asked for, which answers the core's start.
+    pub fn boot(&mut self, at: Instant, packet: &[u8]) {
+        self.packet(at, packet, true);
+    }
+
+    /// After the driver's bring-up, `stopped_short` if it never had the chip up, and `restarted` if
+    /// the chip booted unasked since: a start that failed is told to the core once, unless the
+    /// core already asked for another, and the core says what the driver does next.
+    pub fn recover(&mut self, at: Instant, stopped_short: bool, restarted: bool) -> Recovery {
+        let failed = (stopped_short || (restarted && self.core.state.chip.starting().is_some())) && !self.chip_acting();
+        if failed {
+            self.start_failed(at);
+        } else if !stopped_short && !restarted {
+            return Recovery::Up;
+        }
+        let _ = self.chip_action();
+        if Radio::of(self.state()) == Radio::Failed { Recovery::GaveUp { failed } } else { Recovery::Start { failed } }
+    }
+
+    fn packet(&mut self, at: Instant, packet: &[u8], asked: bool) {
         self.advance(at);
         if !self.testing {
             self.refusal(packet);
@@ -618,10 +652,11 @@ impl<O: Observer> Shadow<O> {
             _ => {}
         }
         self.observer.event(self.now, &e);
-        // The driver's reset ends in the chip's ready, which answers the core's start as
-        // `Radio::start` would.
+        // The boot the driver's reset asked for answers the core's start as `Radio::start` would;
+        // one nobody asked for stops that start, which `recover` tells the core.
         match (e, self.core.state.chip.starting()) {
-            (RadioEvent::Ready(info), Some(id)) => self.feed(Input::Started(id, Ok(info))),
+            (RadioEvent::Ready(info), Some(id)) if asked => self.feed(Input::Started(id, Ok(info))),
+            (RadioEvent::Ready(_) | RadioEvent::ChipReset(_), Some(_)) if !asked => {}
             _ => self.feed(Input::Radio(e)),
         }
     }

@@ -4,7 +4,7 @@
 1.402 [trace] 1829538 c 0181FC00
 4.208 >> usb ble on
 4.405 [trace] 1832544 r
-6.407 [trace] 1834667 e 04FF03010001
+6.407 [trace] 1834667 b 04FF03010001
 6.408 [trace] 1834696 c 0183FC1100A000A00001000409554E410000000000
 43.435 == P4-rerun phone B: Pair new device > UNA
 65.445 >> usb ble yes

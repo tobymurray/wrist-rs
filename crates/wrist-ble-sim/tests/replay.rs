@@ -73,7 +73,7 @@ fn a_capture_that_begins_with_the_chip_up_is_taken_as_up() {
 #[test]
 fn a_capture_that_begins_as_the_chip_comes_up_is_a_start() {
     let from = |name: &str, first: &str| fixture(name).lines().skip_while(|l| !l.ends_with(first)).flat_map(|l| [l, "\n"]).collect::<String>();
-    let ready = from("bluez-suite.log", " e 04FF03010001");
+    let ready = from("bluez-suite.log", " b 04FF03010001");
     let watchdog = ready.replacen("04FF03010001", "04FF03010005", 1);
     for capture in [from("bluez-cable.log", " r"), ready.replacen("04FF03010001", "04ff03010001", 1), ready] {
         let r = replay(&capture);
@@ -491,7 +491,7 @@ fn a_start_the_capture_missed_is_taken_as_driven() {
     let driven = chip_lost(&fixture("bluez-lost-read.log"));
     let unmarked: String = driven.lines().filter(|l| kind(l) != Some("m")).flat_map(|l| [l, "\n"]).collect();
     assert_eq!(replay(&unmarked).disagreements(), Vec::<String>::new());
-    let ready = driven.lines().position(|l| l.ends_with(" e 04FF03010001")).unwrap();
+    let ready = driven.lines().position(|l| l.ends_with(" b 04FF03010001")).unwrap();
     let first: Vec<&str> = driven.lines().collect();
     let then: Vec<&str> = first[ready..].to_vec();
     let r = replay(&after_a_reset(&(first.join("\n") + "\n"), &[], &then.join("\n"), 5_000));
