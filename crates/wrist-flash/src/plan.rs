@@ -1,5 +1,7 @@
 //! The install's arithmetic and refusals, pure so the host tests cover them.
 
+use crate::layout::{Bank1, Bank2, Pages};
+
 pub const PAGE_SIZE: usize = 8192;
 pub const PAGE_SIZE_U32: u32 = 8192;
 const _: () = assert!(PAGE_SIZE as u64 == PAGE_SIZE_U32 as u64);
@@ -119,12 +121,12 @@ pub fn plan(target: u32, len: usize) -> Result<Plan, Refusal> {
 
 #[must_use]
 pub fn bank1_page_address(page: u8) -> u32 {
-    BANK1_BASE + u32::from(page) * PAGE_SIZE_U32
+    Pages::<Bank1>::page(u16::from(page)).base()
 }
 
 #[must_use]
 pub fn bank2_page_address(page: u8) -> u32 {
-    BANK2_BASE + u32::from(page) * PAGE_SIZE_U32
+    Pages::<Bank2>::page(u16::from(page)).base()
 }
 
 /// The bank 2 pages the dry run requires blank before it touches flash, those past

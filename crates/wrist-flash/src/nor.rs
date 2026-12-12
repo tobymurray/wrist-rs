@@ -21,7 +21,7 @@ pub trait Flash {
     /// Why a program or erase failed.
     type Error;
 
-    /// How many pages the store owns.
+    /// How many pages the store owns, the same on every call.
     fn pages(&self) -> u16;
 
     /// Reads quad-word `quad` of `page`.
