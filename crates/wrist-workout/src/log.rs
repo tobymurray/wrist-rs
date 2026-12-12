@@ -742,7 +742,7 @@ impl<F: Flash> Log<F> {
     /// The recording over, its size the newest of [`Log::room_left`]'s.
     fn ended(&mut self) {
         if let Some(r) = self.rec.take() {
-            self.recent.push(r.quads);
+            self.recent.push(r.quads, r.first_page);
         }
     }
 
@@ -847,6 +847,7 @@ impl<F: Flash> Log<F> {
         if marks > 0 || erased.is_ok() {
             self.dropped = self.dropped.saturating_add(dropping);
             self.set_unarchived_on(next, 0);
+            self.recent.forget(next);
         }
         erased.map_err(Error::Flash)?;
         let header = Entry::Page { seq, continuing: self.rec.map(|r| r.id), ring: self.n }.encode();

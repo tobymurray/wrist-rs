@@ -730,7 +730,7 @@ pub fn recover<F: Flash>(f: &mut F) -> Recovery {
         max_id = Some(max_id.map_or(s.header.id, |m| m.max(s.header.id)));
         last = Some(*s);
         if s.ending != Ending::Open {
-            recent.push(s.bytes / 16);
+            recent.push(s.bytes / 16, s.at.page);
         }
     });
     let next_id = next_id(max_id.max(ring.continued));

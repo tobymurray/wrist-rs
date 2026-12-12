@@ -81,37 +81,53 @@ const TYPICAL_SECONDS: u32 = 3600;
 /// The newest workouts whose sizes judge the room left.
 pub const RECENT: usize = 4;
 
-/// The sizes of the newest workouts, in whatever unit their room is counted.
+/// The sizes of the newest workouts, in whatever unit their room is counted, and the page each
+/// starts on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Recent {
-    sizes: [u32; RECENT],
+    sizes: [(u32, u16); RECENT],
     kept: usize,
 }
 
 impl Recent {
     #[must_use]
     pub const fn new() -> Self {
-        Self { sizes: [0; RECENT], kept: 0 }
+        Self { sizes: [(0, 0); RECENT], kept: 0 }
     }
 
-    /// A workout newer than those kept, `size` in size: the oldest kept goes once there are
-    /// [`RECENT`].
-    pub fn push(&mut self, size: u32) {
+    /// A workout newer than those kept, `size` in size and starting on `page`: the oldest kept
+    /// goes once there are [`RECENT`].
+    pub fn push(&mut self, size: u32, page: u16) {
         self.sizes.rotate_left(1);
         if let Some(newest) = self.sizes.last_mut() {
-            *newest = size;
+            *newest = (size, page);
         }
         self.kept = self.kept.saturating_add(1).min(RECENT);
+    }
+
+    /// Those starting on `page` gone, as the log drops them.
+    pub fn forget(&mut self, page: u16) {
+        let all = *self;
+        *self = Self::new();
+        for &(size, p) in all.kept() {
+            if p != page {
+                self.push(size, p);
+            }
+        }
+    }
+
+    fn kept(&self) -> &[(u32, u16)] {
+        self.sizes.get(RECENT.saturating_sub(self.kept)..).unwrap_or_default()
     }
 
     /// Workouts that `room` holds, each the mean of those kept rounded up, or `typical` with
     /// none kept.
     #[must_use]
     pub fn room_left(&self, room: u32, typical: u32) -> u32 {
-        let kept = self.sizes.get(RECENT.saturating_sub(self.kept)..).unwrap_or_default();
+        let kept = self.kept();
         let mean = match u64::try_from(kept.len()) {
             Ok(n @ 1..) => {
-                let sum: u64 = kept.iter().map(|&s| u64::from(s)).sum();
+                let sum: u64 = kept.iter().map(|&(s, _)| u64::from(s)).sum();
                 u32::try_from(sum.div_ceil(n)).unwrap_or(u32::MAX)
             }
             _ => typical,
@@ -299,26 +315,47 @@ mod tests {
         let mut r = Recent::new();
         assert_eq!(r.room_left(1_000, 300), 3, "none kept: the typical size");
         assert_eq!(r.room_left(1_000, 0), u32::MAX);
-        r.push(100);
+        r.push(100, 0);
         assert_eq!(r.room_left(1_000, 300), 10);
-        r.push(201);
+        r.push(201, 0);
         assert_eq!(r.room_left(1_000, 300), 6, "a mean of 150.5 rounded up");
         assert_eq!(r.room_left(150, 300), 0);
         assert_eq!(r.room_left(151, 300), 1);
         for _ in 0..RECENT {
-            r.push(50);
+            r.push(50, 0);
         }
         assert_eq!(r.room_left(1_000, 300), 20, "the oldest gone");
-        r.push(250);
+        r.push(250, 0);
         assert_eq!(r.room_left(1_000, 300), 10, "the newest kept: 50, 50, 50 and 250");
-        r.push(0);
-        r.push(0);
-        r.push(0);
-        r.push(0);
+        r.push(0, 0);
+        r.push(0, 0);
+        r.push(0, 0);
+        r.push(0, 0);
         assert_eq!(r.room_left(1_000, 300), u32::MAX, "workouts of no size");
-        r.push(u32::MAX);
-        r.push(u32::MAX);
+        r.push(u32::MAX, 0);
+        r.push(u32::MAX, 0);
         assert_eq!(r.room_left(u32::MAX, 300), 1, "the sum does not overflow");
+    }
+
+    #[test]
+    fn a_dropped_page_forgets_the_workouts_starting_there() {
+        let mut r = Recent::new();
+        for (size, page) in [(100, 1), (200, 2), (300, 1), (400, 3)] {
+            r.push(size, page);
+        }
+        r.forget(1);
+        assert_eq!(r.room_left(3_000, 0), 10, "200 and 400 kept, in order");
+        r.push(600, 4);
+        r.push(800, 5);
+        assert_eq!(r.room_left(5_000, 0), 10, "room for the newest again: 200, 400, 600, 800");
+        r.push(1_000, 6);
+        assert_eq!(r.room_left(7_000, 0), 10, "200 the oldest kept: 400, 600, 800, 1000");
+        r.forget(9);
+        assert_eq!(r.room_left(7_000, 0), 10, "none there");
+        for page in [3, 4, 5, 6] {
+            r.forget(page);
+        }
+        assert_eq!(r.room_left(3_000, 300), 10, "none kept: the typical size");
     }
 
     #[test]
