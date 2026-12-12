@@ -158,7 +158,8 @@ workout-title = WORKOUT
 workout-bpm = { $bpm } bpm
 # No heart rate from the strap now, and nothing to say about the strap.
 workout-no-heart-rate = no heart rate
-# Before a workout: the room in the log for one, in hours and minutes.
+# Before a workout: how long one records before the log drops one not yet copied off the
+# watch, in hours and minutes.
 workout-room = { $h } h { $m } min left
 # Before a workout: what Select does.
 workout-select-starts = Select starts

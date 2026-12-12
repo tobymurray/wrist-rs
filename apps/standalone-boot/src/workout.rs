@@ -331,7 +331,7 @@ fn not_mounted(uart: Uart) {
     uart.write_line("[workout] the log is not mounted");
 }
 
-/// Room for a start, in seconds, or the activity being recorded.
+/// Seconds a start records before the log drops one not archived, or the activity being recorded.
 fn room() -> Option<Result<u32, u32>> {
     with(|w| match &w.session {
         Some(s) => Err(s.id),
@@ -368,7 +368,7 @@ async fn status(uart: Uart) {
             if let Some(Ok(seconds)) = room() {
                 uart.write_str("[workout] not recording; room for ");
                 uart.write_u32(seconds);
-                uart.write_line(" s");
+                uart.write_line(" s before one not archived is dropped");
             }
         }
     }

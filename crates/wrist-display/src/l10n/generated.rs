@@ -205,7 +205,7 @@ pub enum Msg {
     // No heart rate from the strap now, and nothing to say about the strap.
     /// `no heart rate`
     WorkoutNoHeartRate,
-    // Before a workout: the room in the log for one, in hours and minutes.
+    // Before a workout: how long one records before the log drops one not yet copied off the watch, in hours and minutes.
     /// `{$h} h {$m} min left`
     WorkoutRoom { h: u32, m: u32 },
     // Before a workout: what Select does.

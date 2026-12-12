@@ -452,8 +452,8 @@ pub struct Workout {
 /// A workout being recorded, or not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recording {
-    /// None is: the log's room for one in seconds, if the log is there, and why a start tried
-    /// from the page is refused.
+    /// None is: the seconds one records before the log drops one not archived, if the log is
+    /// there, and why a start tried from the page is refused.
     Ready { room_s: Option<u32>, refused: Option<Refusal> },
     /// None is, and a start warned that the log has room for about `left` more before it drops
     /// one not yet archived.
