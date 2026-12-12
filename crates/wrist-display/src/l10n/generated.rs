@@ -3,7 +3,7 @@
 use crate::l10n::{DatePiece, Locale, Piece, Plural, TimePiece};
 
 /// How many messages there are.
-pub const MESSAGES: usize = 87;
+pub const MESSAGES: usize = 91;
 
 /// Every message, in `l10n/en.ftl`'s order, with its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,9 +211,7 @@ pub enum Msg {
     // Before a workout: what Select does.
     /// `Select starts`
     WorkoutSelectStarts,
-    // In its place after a start was refused: no room in the log, the clock not set, or the log not working.
-    /// `log full`
-    WorkoutLogFull,
+    // In its place after a start was refused: the clock not set, or the log not working.
     /// `set the clock`
     WorkoutSetClock,
     /// `log failed`
@@ -231,6 +229,17 @@ pub enum Msg {
     WorkoutSelectStops,
     /// `back: keep going`
     WorkoutBackKeepsGoing,
+    // After Select, with room left in the log for only a few workouts like the last: about how many, or none; that the log will drop the oldest, or one not yet copied off the watch, to make room; and what Select does now.
+    /// `About {$n} left`
+    WorkoutRoomFor { n: u32 },
+    /// `Log full`
+    WorkoutRoomNone,
+    /// `upload or lose the oldest`
+    WorkoutOldestLost,
+    /// `oldest not uploaded will be lost`
+    WorkoutOldestNotUploadedLost,
+    /// `select: start`
+    WorkoutSelectStartsAnyway,
     // The whole screen while a held button counts down to resetting the watch into its bootloader, the seconds left drawn large below it; letting go stops it.
     /// `Restarting in`
     RestartingIn,
@@ -323,18 +332,22 @@ impl Msg {
             Self::WorkoutNoHeartRate => (72, [0, 0]),
             Self::WorkoutRoom { h: a0, m: a1 } => (73, [a0, a1]),
             Self::WorkoutSelectStarts => (74, [0, 0]),
-            Self::WorkoutLogFull => (75, [0, 0]),
-            Self::WorkoutSetClock => (76, [0, 0]),
-            Self::WorkoutLogFailed => (77, [0, 0]),
-            Self::WorkoutLaps { n: a0 } => (78, [a0, 0]),
-            Self::WorkoutHoldToStop => (79, [0, 0]),
-            Self::WorkoutStop => (80, [0, 0]),
-            Self::WorkoutSelectStops => (81, [0, 0]),
-            Self::WorkoutBackKeepsGoing => (82, [0, 0]),
-            Self::RestartingIn => (83, [0, 0]),
-            Self::RestartingLetGo => (84, [0, 0]),
-            Self::Restarting => (85, [0, 0]),
-            Self::RestartingKeepHolding => (86, [0, 0]),
+            Self::WorkoutSetClock => (75, [0, 0]),
+            Self::WorkoutLogFailed => (76, [0, 0]),
+            Self::WorkoutLaps { n: a0 } => (77, [a0, 0]),
+            Self::WorkoutHoldToStop => (78, [0, 0]),
+            Self::WorkoutStop => (79, [0, 0]),
+            Self::WorkoutSelectStops => (80, [0, 0]),
+            Self::WorkoutBackKeepsGoing => (81, [0, 0]),
+            Self::WorkoutRoomFor { n: a0 } => (82, [a0, 0]),
+            Self::WorkoutRoomNone => (83, [0, 0]),
+            Self::WorkoutOldestLost => (84, [0, 0]),
+            Self::WorkoutOldestNotUploadedLost => (85, [0, 0]),
+            Self::WorkoutSelectStartsAnyway => (86, [0, 0]),
+            Self::RestartingIn => (87, [0, 0]),
+            Self::RestartingLetGo => (88, [0, 0]),
+            Self::Restarting => (89, [0, 0]),
+            Self::RestartingKeepHolding => (90, [0, 0]),
         }
     }
 }
@@ -501,8 +514,6 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Arg(0), Piece::Text(" h "), Piece::Arg(1), Piece::Text(" min left")],
         // workout-select-starts
         &[Piece::Text("Select starts")],
-        // workout-log-full
-        &[Piece::Text("log full")],
         // workout-set-clock
         &[Piece::Text("set the clock")],
         // workout-log-failed
@@ -517,6 +528,16 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("select: stop")],
         // workout-back-keeps-going
         &[Piece::Text("back: keep going")],
+        // workout-room-for
+        &[Piece::Text("About "), Piece::Arg(0), Piece::Text(" left")],
+        // workout-room-none
+        &[Piece::Text("Log full")],
+        // workout-oldest-lost
+        &[Piece::Text("upload or lose the oldest")],
+        // workout-oldest-not-uploaded-lost
+        &[Piece::Text("oldest not uploaded will be lost")],
+        // workout-select-starts-anyway
+        &[Piece::Text("select: start")],
         // restarting-in
         &[Piece::Text("Restarting in")],
         // restarting-let-go

@@ -455,6 +455,9 @@ pub enum Recording {
     /// None is: the log's room for one in seconds, if the log is there, and why a start tried
     /// from the page is refused.
     Ready { room_s: Option<u32>, refused: Option<Refusal> },
+    /// None is, and a start warned that the log has room for about `left` more before it drops
+    /// one not yet archived.
+    Warning { left: u32 },
     /// Since the start, and the stop's confirmation asked.
     Running { elapsed_s: u32, laps: u32, confirm: bool },
 }
@@ -479,8 +482,9 @@ const WORKOUT_STOP: i32 = 124;
 const WORKOUT_ANSWER: [i32; 2] = [158, 182];
 
 /// The strap's symbol over the title; before a workout the strap, the room for one and what
-/// Select does or why it did not; during one the time since it started, the heart rate, the laps
-/// and how to stop it; once Select is held, the stop's question.
+/// Select does or why it did not, or once Select warned, the room for more; during one the time
+/// since it started, the heart rate, the laps and how to stop it; once Select is held, the stop's
+/// question.
 #[must_use]
 pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
@@ -506,12 +510,21 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
                 None => locale.message(l, Msg::WorkoutSelectStarts),
                 Some(why) => l.tinted(Tint::Amber, |l| {
                     locale.message(l, match why {
-                        Refusal::Full => Msg::WorkoutLogFull,
                         Refusal::Clock => Msg::WorkoutSetClock,
                         Refusal::Log => Msg::WorkoutLogFailed,
                     })
                 }),
             });
+        }
+        Recording::Warning { left } => {
+            b.at(faces.words, WORKOUT_STOP, |l| match left {
+                0 => locale.message(l, Msg::WorkoutRoomNone),
+                n => locale.message(l, Msg::WorkoutRoomFor { n }),
+            });
+            b.wrapped(faces.id, WORKOUT_ANSWER, |l| {
+                l.tinted(Tint::Amber, |l| locale.message(l, if left == 0 { Msg::WorkoutOldestNotUploadedLost } else { Msg::WorkoutOldestLost }))
+            });
+            b.at(faces.id, WORKOUT_HOLD, |l| locale.message(l, Msg::WorkoutSelectStartsAnyway));
         }
         Recording::Running { confirm: true, .. } => {
             b.at(faces.words, WORKOUT_STOP, |l| locale.message(l, Msg::WorkoutStop));

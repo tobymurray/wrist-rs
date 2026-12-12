@@ -1,6 +1,6 @@
 //! What a recording decides apart from the flash and the clocks it reads: what kind of workout it
 //! is, when a second is sampled, whether a reading is fresh, whether the wall clock stepped, and
-//! whether a start has room.
+//! the room a recording has.
 
 use fit_encoder::{Sport, SubSport};
 
@@ -48,6 +48,16 @@ impl Kind {
         seconds_of_room(headroom, self.channels)
     }
 
+    /// Entries of [`crate::Log::headroom`] that `seconds` of this kind take with a start and its
+    /// stop: none for channels this crate cannot record.
+    #[must_use]
+    pub fn entries(&self, seconds: u32) -> u32 {
+        match self.channels.frames_per_quad().map(u32::from) {
+            Some(per_quad @ 1..) => seconds.div_ceil(per_quad).saturating_add(START_AND_STOP),
+            _ => 0,
+        }
+    }
+
     /// The kind in `kinds` an activity's `header` records.
     #[must_use]
     pub fn of<'a>(header: &Header, kinds: &'a [Kind]) -> Option<&'a Kind> {
@@ -56,9 +66,6 @@ impl Kind {
         })
     }
 }
-
-/// The shortest recording worth starting.
-pub const MIN_START_SECONDS: u32 = 600;
 
 /// What a start and its stop take of [`crate::Log::headroom`].
 const START_AND_STOP: u32 = 4;
@@ -217,6 +224,21 @@ mod tests {
         assert_eq!(CARDIO.room(5), seconds_of_room(5, Channels::HEART_RATE));
     }
 
+    /// An hour of heart rate takes the quad-words its seconds fill, the last partly, and the
+    /// start's and stop's four; the room of what it takes is that hour.
+    #[test]
+    fn entries_are_the_room_a_recording_takes() {
+        assert_eq!(CARDIO.entries(0), 4);
+        assert_eq!(CARDIO.entries(1), 5);
+        assert_eq!(CARDIO.entries(11), 5);
+        assert_eq!(CARDIO.entries(12), 6);
+        assert_eq!(CARDIO.entries(3600), 328 + 4);
+        assert_eq!(CARDIO.room(CARDIO.entries(3600)), 3608);
+        assert_eq!(CARDIO.entries(u32::MAX), u32::MAX.div_ceil(11) + 4);
+        let unknown = Kind { channels: Channels::from_bits(0x8000), ..CARDIO };
+        assert_eq!(unknown.entries(3600), 0);
+    }
+
     #[test]
     fn room_is_the_headroom_past_a_start_and_a_stop() {
         let hr = Channels::HEART_RATE;
@@ -225,7 +247,7 @@ mod tests {
         assert_eq!(seconds_of_room(4, hr), 0);
         assert_eq!(seconds_of_room(5, hr), per_quad);
         let page = u32::from(ENTRIES_PER_PAGE);
-        assert!(seconds_of_room(page, hr) >= MIN_START_SECONDS);
+        assert_eq!(seconds_of_room(page, hr), (page - 4) * per_quad);
         assert_eq!(seconds_of_room(u32::MAX, hr), u32::MAX);
         assert_eq!(seconds_of_room(100, Channels::from_bits(0x8000)), 0);
     }

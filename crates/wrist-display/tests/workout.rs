@@ -42,7 +42,7 @@ fn a_stale_reading_is_no_heart_rate() {
 /// A refused start says why in amber where Select's hint was.
 #[test]
 fn a_refused_start_says_why() {
-    for (refused, why) in [(Refusal::Full, "log full"), (Refusal::Clock, "set the clock"), (Refusal::Log, "log failed")] {
+    for (refused, why) in [(Refusal::Clock, "set the clock"), (Refusal::Log, "log failed")] {
         let w = Workout::of(&Sensor::NONE, Recording::Ready { room_s: Some(540), refused: Some(refused) });
         let (glass, _) = compose_workout(&w, &EN_GB, FACES);
         let last = glass.lines().last().unwrap();
@@ -78,6 +78,20 @@ fn every_elapsed_time_fits() {
             }
         }
     }
+}
+
+/// A start's warning: about how many more fit, that the oldest will go, in amber, and that Select
+/// starts; with none, that the oldest not uploaded will.
+#[test]
+fn a_start_with_little_room_warns() {
+    let w = Workout::of(&live(72, None), Recording::Warning { left: 4 });
+    let heart = symbol(Shape::Heart, Mark::Solid).to_string();
+    assert_eq!(texts(&w), [&heart, "WORKOUT", "About 4 left", "upload or lose the", "oldest", "select: start"]);
+    let (glass, _) = compose_workout(&w, &EN_GB, FACES);
+    let tints: Vec<bool> = glass.lines().map(|l| l.glyphs().all(|g| g.tint == Tint::Amber)).collect();
+    assert_eq!(tints, [false, false, false, true, true, false]);
+    let none = Workout::of(&Sensor::NONE, Recording::Warning { left: 0 });
+    assert_eq!(texts(&none), ["WORKOUT", "Log full", "oldest not uploaded", "will be lost", "select: start"]);
 }
 
 #[test]

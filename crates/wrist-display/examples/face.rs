@@ -9,7 +9,8 @@
 //!     cargo run -p wrist-display --example face -- bluetooth discoverable - old-key bt.raw
 //!     cargo run -p wrist-display --example face -- bluetooth discoverable - lost-bond bt.raw
 //!     cargo run -p wrist-display --example face -- workout ready none 22044 - workout.raw
-//!     cargo run -p wrist-display --example face -- workout ready 72 540 full workout.raw
+//!     cargo run -p wrist-display --example face -- workout ready 72 540 clock workout.raw
+//!     cargo run -p wrist-display --example face -- workout warning 72 3 workout.raw
 //!     cargo run -p wrist-display --example face -- workout running 72 125 2 workout.raw
 //!     cargo run -p wrist-display --example face -- workout stop 72 workout.raw
 //!     cargo run -p wrist-display --example face -- restart 3 restart.raw
@@ -54,10 +55,9 @@ fn workout(form: &[String]) -> Workout {
     match form {
         [ready, s, room, refused] if ready == "ready" => {
             let refused = arg(refused).map(|r| match r {
-                "full" => Refusal::Full,
                 "clock" => Refusal::Clock,
                 "log" => Refusal::Log,
-                _ => panic!("full, clock or log"),
+                _ => panic!("clock or log"),
             });
             let room_s = arg(room).map(|r| r.parse().expect("seconds"));
             strap(s, Recording::Ready { room_s, refused })
@@ -66,8 +66,9 @@ fn workout(form: &[String]) -> Workout {
             let running = Recording::Running { elapsed_s: elapsed.parse().expect("seconds"), laps: laps.parse().expect("laps"), confirm: false };
             strap(s, running)
         }
+        [warning, s, left] if warning == "warning" => strap(s, Recording::Warning { left: left.parse().expect("workouts") }),
         [stop, s] if stop == "stop" => strap(s, Recording::Running { elapsed_s: 0, laps: 0, confirm: true }),
-        _ => panic!("ready, running or stop, and its values"),
+        _ => panic!("ready, warning, running or stop, and its values"),
     }
 }
 

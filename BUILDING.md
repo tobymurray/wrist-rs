@@ -123,7 +123,9 @@ build's release zip, `manifest.json` or image. The UNA Dev Tool hears the image'
 
 `workout list` on the console numbers the stored workouts. `tools/wrist-fit.py N` saves one
 as a FIT file, rendered on this machine by `cargo run -p wrist-fit` from the log the watch sends,
-and marks it archived once the file is whole, so the log may make room over it.
+and marks it archived once the file is whole. A full log drops its oldest workouts, archived or
+not; once only a few more fit before one not archived goes, Select on the workout page warns
+first, and `workout list` says how many fit and how many it dropped.
 
 Two commands test the watch without touching it. `press <up|down|back|select> [long]` hands
 the button task a debounced press, as a released button does. It cannot stand in for a hold,

@@ -174,17 +174,20 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
     all
 }
 
-/// The workout page's extremes: every refusal, the widest room and recording, and the stop's
-/// question.
+/// The workout page's extremes: every refusal, the widest room and recording, the stop's
+/// question, and a start's warnings.
 fn workouts() -> Vec<(String, Recording)> {
     let mut all = vec![("ready-unmounted".to_owned(), Recording::Ready { room_s: None, refused: None })];
-    for refused in [None, Some(Refusal::Full), Some(Refusal::Clock), Some(Refusal::Log)] {
+    for refused in [None, Some(Refusal::Clock), Some(Refusal::Log)] {
         all.push((format!("ready-{refused:?}"), Recording::Ready { room_s: Some(99 * 3600 + 59 * 60), refused }));
     }
     for (elapsed_s, laps) in [(0, 0), (1, 1), (99 * 3600 + 59 * 60 + 59, 9_999)] {
         all.push((format!("running-{elapsed_s}-{laps}"), Recording::Running { elapsed_s, laps, confirm: false }));
     }
     all.push(("confirm".to_owned(), Recording::Running { elapsed_s: 1, laps: 1, confirm: true }));
+    for left in [0, 4, 888] {
+        all.push((format!("warning-{left}"), Recording::Warning { left }));
+    }
     all
 }
 
