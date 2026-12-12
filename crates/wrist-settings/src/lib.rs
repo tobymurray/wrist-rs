@@ -1,5 +1,4 @@
-//! Two-page settings journal. The byte envelope is stable across payload versions.
-//! Recovery and writes advance in bounded steps; callers yield between them.
+//! Two-page settings journal, written in bounded steps the caller yields between.
 #![no_std]
 
 use wrist_flash::nor::{Flash, QUADS_PER_PAGE};
@@ -18,7 +17,7 @@ const BYTES: usize = BYTES_U16 as usize;
 const MAGIC: &[u8; 4] = b"WRST";
 const COMMIT: &[u8; 8] = b"SETDONE!";
 
-/// Configuration only: alarm ring/spent/missed, clock validity and provenance are live state.
+/// An alarm's configuration, without its live spent and missed flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AlarmPreference {
     pub at: u16,
@@ -185,7 +184,7 @@ pub enum Blocked {
     Ambiguous,
 }
 
-/// Read-only scanning. One step reads one 80-byte slot, including its integrity check.
+/// Read-only scan of both pages, one slot per step.
 #[derive(Default)]
 pub struct Recovery {
     at: u16,
@@ -202,7 +201,7 @@ impl Recovery {
         Self::default()
     }
 
-    /// Returns true when all slots have been inspected. No writes, even for unsupported data.
+    /// Returns true once every slot has been read.
     pub fn step<F: Flash>(&mut self, flash: &mut F) -> bool {
         if self.at >= 2 * SLOTS {
             return true;
@@ -308,7 +307,7 @@ impl Store {
         self.blocked
     }
 
-    /// None means already committed and unchanged. A new/recovered page is always erased first.
+    /// `None` when the value is already committed.
     /// # Errors
     /// Refuses blocked stores and invalid preferences.
     pub fn begin<E>(&mut self, value: Preferences) -> Result<Option<Write>, Error<E>> {
@@ -343,8 +342,7 @@ enum Phase {
     Done,
 }
 
-/// At most one erase, one quad-word read/program, or one record verification per step.
-/// Hold exclusive access to the store until completion; on error remount before writing again.
+/// One erase, quad-word read or program, or record readback per step.
 pub struct Write {
     bytes: [u8; BYTES],
     value: Preferences,
@@ -353,7 +351,7 @@ pub struct Write {
 }
 
 impl Write {
-    /// True only after the commit quad-word was read back with all bytes and CRC intact.
+    /// True once the whole record has read back.
     /// # Errors
     /// A flash/verification failure blocks further writes until recovery.
     pub fn step<F: Flash>(

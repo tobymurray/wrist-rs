@@ -9,7 +9,7 @@ use crate::{bank2::SETTINGS, rtc, uart::Uart};
 
 static STORE: BlockingMutex<ThreadModeRawMutex, RefCell<Option<Store>>> =
     BlockingMutex::new(RefCell::new(None));
-// Serialises complete transactions across yields; individual bank 2 operations use its owner.
+// Serialises whole transactions across yields.
 static WRITER: Mutex<ThreadModeRawMutex, ()> = Mutex::new(());
 
 /// Before the executor and all preference consumers. Reads only; migration is committed by init.
@@ -51,8 +51,7 @@ pub async fn init() {
     let _ = change(|_| {}, Uart::best_effort()).await;
 }
 
-/// Acknowledges success only after readback. RAM/backup preferences follow the committed record.
-/// All callers report a failure before changing their own live state.
+/// Live preferences change only after the record reads back.
 pub async fn change(f: impl FnOnce(&mut Preferences), uart: Uart) -> Result<(), ()> {
     let _writer = WRITER.lock().await;
     let mut value = STORE.lock(|s| s.borrow().as_ref().map(Store::value)).ok_or(())?;
@@ -122,8 +121,7 @@ pub async fn zone(zone: Option<rtc::Zone>, uart: Uart) -> Result<(), ()> {
 
 pub async fn alarm(a: wrist_logic::time::alarm::Alarm, uart: Uart) -> Result<(), ()> {
     change(|p| p.alarm = Some(a.into()), uart).await?;
-    // The clock/alarm task may have advanced while flash yielded. Settle only now,
-    // so a spent flag captured before a ring cannot rearm that same window.
+    // Settled after the write, so a ring during its yields is not rearmed.
     let a = wrist_logic::time::alarm::Alarm { missed: false, ..a };
     let a = if a.on {
         rtc::now_civil()
