@@ -59,7 +59,7 @@ static PAGE: Mutex<CriticalSectionRawMutex, Cell<Page>> = Mutex::new(Cell::new(P
 const LISTED: usize = 16;
 
 /// Quad-words a scan reads between yields.
-const SCAN_STEPS: u16 = 64;
+const SCAN_STEPS: u16 = 16;
 
 /// A workout's size in entries until the log holds one: an hour of heart rate.
 fn typical() -> u32 {
