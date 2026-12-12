@@ -628,12 +628,13 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
         rest if rest == b"modules" || rest.starts_with(b"modules ") => crate::modules::command(&rest[7..], uart).await,
         b"rtc" | b"time" => crate::ask_report(crate::Report::Rtc, uart),
         rest if rest == b"power" || rest.starts_with(b"power ") => crate::power::command(&rest[5..], uart).await,
-        rest if rest == b"alarm" || rest.starts_with(b"alarm ") => crate::alarm::command(&rest[5..], uart),
+        rest if rest == b"alarm" || rest.starts_with(b"alarm ") => crate::alarm::command(&rest[5..], uart).await,
         set if set.starts_with(b"time set ") => {
             let text = core::str::from_utf8(&set[9..]).unwrap_or("");
             match crate::rtc::parse_civil(text) {
                 None => uart.write_line("[rtc] usage: time set YYYY-MM-DD HH:MM:SS (24-hour)"),
                 Some(civil) => {
+                    if crate::settings::zone(None, uart).await.is_err() { return; }
                     match crate::rtc::start().and_then(|src| crate::rtc::set(civil).map(|()| src)) {
                         Ok(src) => {
                             crate::rtc::note_set(crate::rtc::Source::Host, civil);
@@ -655,7 +656,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             match core::str::from_utf8(&zone[10..]).ok().and_then(crate::rtc::Zone::parse) {
                 None => uart.write_line("[rtc] usage: time zone <minutes east> [<UTC seconds since 1970> <minutes east>], at most two changes, in order"),
                 Some(z) => {
-                    crate::rtc::set_zone(&z);
+                    if crate::settings::zone(Some(z), uart).await.is_err() { return; }
                     uart.write_str("[rtc] zone ");
                     crate::rtc::write_zone(uart, z.offset);
                     uart.write_str(", ");

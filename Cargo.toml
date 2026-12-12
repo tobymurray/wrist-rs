@@ -13,6 +13,7 @@ members = [
     "crates/wrist-installer-ui",
     "crates/wrist-l10n-gen",
     "crates/wrist-logic",
+    "crates/wrist-settings",
     "crates/wrist-workout",
 ]
 

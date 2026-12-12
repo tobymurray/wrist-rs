@@ -953,6 +953,7 @@ dependencies = [
  "wrist-display",
  "wrist-flash",
  "wrist-logic",
+ "wrist-settings",
  "wrist-workout",
 ]
 
@@ -1204,6 +1205,14 @@ name = "wrist-logic"
 version = "0.0.0"
 dependencies = [
  "embedded-hal 1.0.0",
+]
+
+[[package]]
+name = "wrist-settings"
+version = "0.0.0"
+dependencies = [
+ "wrist-flash",
+ "wrist-logic",
 ]
 
 [[package]]

@@ -1844,6 +1844,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrist-settings"
+version = "0.0.0"
+dependencies = [
+ "wrist-flash",
+ "wrist-logic",
+]
+
+[[package]]
 name = "wrist-workout"
 version = "0.0.0"
 dependencies = [

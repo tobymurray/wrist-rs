@@ -21,6 +21,7 @@ mod panel_dma;
 mod park;
 mod pmic;
 mod rtc;
+mod settings;
 mod power;
 mod sleep;
 mod uart;
@@ -417,6 +418,7 @@ fn main() -> ! {
     version::write_build(uart);
     uart.write_line("");
     uart.flush();
+    settings::mount(uart);
     workout::mount(uart, "[12b] workout log ");
     uart.flush();
 
@@ -460,6 +462,7 @@ fn main() -> ! {
         spawn(spawner, "report", report(handoff, measured_hz, watchdog).unwrap());
         spawn(spawner, "display", display(pwr_int).unwrap());
         spawn(spawner, "haptic", haptic::serve().unwrap());
+        spawn(spawner, "settings", settings::init().unwrap());
         spawn(spawner, "alarm", alarm::run().unwrap());
         spawn(spawner, "workout", workout::record().unwrap());
         if let Some(pins) = usb {

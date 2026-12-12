@@ -209,13 +209,8 @@ pub fn clock_set(now: Civil) {
 }
 
 /// `alarm [HH:MM|on|off|test]`.
-pub fn command(args: &[u8], uart: Uart) {
+pub async fn command(args: &[u8], uart: Uart) {
     let text = core::str::from_utf8(args).unwrap_or("").trim();
-    let now = rtc::now_civil().map(minute_of_day);
-    let settle = |a: Alarm| {
-        let a = Alarm { missed: false, ..a };
-        now.map_or(Alarm { spent: false, ..a }, |n| a.settled(n))
-    };
     match text {
         "" => {}
         "test" => {
@@ -226,12 +221,18 @@ pub fn command(args: &[u8], uart: Uart) {
         }
         wake if wake.starts_with("wake-test") => return wake_test(wake[9..].trim(), uart),
         "on" => match rtc::alarm() {
-            Some(a) => rtc::set_alarm(settle(Alarm { on: true, ..a })),
+            Some(a) => {
+                if crate::settings::alarm(Alarm { on: true, ..a }, uart).await.is_err() {
+                    return;
+                }
+            }
             None => return uart.write_line("[alarm] no time set: alarm HH:MM"),
         },
         "off" => {
             if let Some(a) = rtc::alarm() {
-                rtc::set_alarm(Alarm { on: false, missed: false, ..a });
+                if crate::settings::alarm(Alarm { on: false, missed: false, ..a }, uart).await.is_err() {
+                    return;
+                }
             }
             if dismiss().is_some() {
                 crate::backlight(false);
@@ -239,7 +240,11 @@ pub fn command(args: &[u8], uart: Uart) {
             }
         }
         time => match parse_hhmm(time).and_then(|(h, m)| Alarm::new(h, m)) {
-            Some(a) => rtc::set_alarm(settle(a)),
+            Some(a) => {
+                if crate::settings::alarm(a, uart).await.is_err() {
+                    return;
+                }
+            }
             None => {
                 return uart.write_line("[alarm] usage: alarm [HH:MM|on|off|test|wake-test <s>] (24-hour, local)");
             }
@@ -252,6 +257,7 @@ pub fn command(args: &[u8], uart: Uart) {
     crate::wake_display();
     uart.write_str("[alarm] ");
     write_record(uart);
+    let now = rtc::now_civil().map(minute_of_day);
     match (rtc::alarm().and_then(|a| now.and_then(|n| a.minutes_to_ring(n))), now) {
         (Some(0), _) => uart.write_str("; rings at the next check"),
         (Some(min), _) => {
