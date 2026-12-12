@@ -11,48 +11,6 @@ pub const CONFIRM_MS: u64 = 10_000;
 /// With room for fewer workouts than this, a start warns first.
 pub const WARN_BELOW: u32 = 5;
 
-/// The newest workouts whose sizes judge the room left.
-pub const RECENT: usize = 4;
-
-/// The sizes of the newest workouts, in the log's entries.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Recent {
-    sizes: [u32; RECENT],
-    kept: usize,
-}
-
-impl Recent {
-    #[must_use]
-    pub const fn new() -> Self {
-        Self { sizes: [0; RECENT], kept: 0 }
-    }
-
-    /// A workout newer than those kept, `entries` in size: the oldest kept goes once there are
-    /// [`RECENT`].
-    pub fn push(&mut self, entries: u32) {
-        self.sizes.rotate_left(1);
-        if let Some(newest) = self.sizes.last_mut() {
-            *newest = entries;
-        }
-        self.kept = self.kept.saturating_add(1).min(RECENT);
-    }
-
-    /// Workouts that `headroom` entries hold, each the mean of those kept rounded up, or
-    /// `typical` with none kept.
-    #[must_use]
-    pub fn room_left(&self, headroom: u32, typical: u32) -> u32 {
-        let kept = self.sizes.get(RECENT.saturating_sub(self.kept)..).unwrap_or_default();
-        let mean = match u64::try_from(kept.len()) {
-            Ok(n @ 1..) => {
-                let sum: u64 = kept.iter().map(|&s| u64::from(s)).sum();
-                u32::try_from(sum.div_ceil(n)).unwrap_or(u32::MAX)
-            }
-            _ => typical,
-        };
-        headroom.checked_div(mean).unwrap_or(u32::MAX)
-    }
-}
-
 /// Whether a start with room for `left` more warns first.
 #[must_use]
 pub const fn warns(left: u32) -> bool {
@@ -525,33 +483,6 @@ mod tests {
         let mut kept = warned_at(0);
         kept.tried(None, None);
         assert!(kept.warning(1, None), "a start refused for being already recording changes nothing");
-    }
-
-    #[test]
-    fn the_room_left_is_the_headroom_over_the_newest_workouts_mean() {
-        let mut r = Recent::new();
-        assert_eq!(r.room_left(1_000, 300), 3, "none kept: the typical size");
-        assert_eq!(r.room_left(1_000, 0), u32::MAX);
-        r.push(100);
-        assert_eq!(r.room_left(1_000, 300), 10);
-        r.push(201);
-        assert_eq!(r.room_left(1_000, 300), 6, "a mean of 150.5 rounded up");
-        assert_eq!(r.room_left(150, 300), 0);
-        assert_eq!(r.room_left(151, 300), 1);
-        for _ in 0..RECENT {
-            r.push(50);
-        }
-        assert_eq!(r.room_left(1_000, 300), 20, "the oldest gone");
-        r.push(250);
-        assert_eq!(r.room_left(1_000, 300), 10, "the newest kept: 50, 50, 50 and 250");
-        r.push(0);
-        r.push(0);
-        r.push(0);
-        r.push(0);
-        assert_eq!(r.room_left(1_000, 300), u32::MAX, "workouts of no size");
-        r.push(u32::MAX);
-        r.push(u32::MAX);
-        assert_eq!(r.room_left(u32::MAX, 300), 1, "the sum does not overflow");
     }
 
     #[test]

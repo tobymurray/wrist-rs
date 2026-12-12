@@ -58,6 +58,12 @@ impl Kind {
         }
     }
 
+    /// Entries a workout of this kind takes until the log holds one to size: an hour's.
+    #[must_use]
+    pub fn typical(&self) -> u32 {
+        self.entries(TYPICAL_SECONDS)
+    }
+
     /// The kind in `kinds` an activity's `header` records.
     #[must_use]
     pub fn of<'a>(header: &Header, kinds: &'a [Kind]) -> Option<&'a Kind> {
@@ -69,6 +75,50 @@ impl Kind {
 
 /// What a start and its stop take of [`crate::Log::headroom`].
 const START_AND_STOP: u32 = 4;
+
+const TYPICAL_SECONDS: u32 = 3600;
+
+/// The newest workouts whose sizes judge the room left.
+pub const RECENT: usize = 4;
+
+/// The sizes of the newest workouts, in whatever unit their room is counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Recent {
+    sizes: [u32; RECENT],
+    kept: usize,
+}
+
+impl Recent {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { sizes: [0; RECENT], kept: 0 }
+    }
+
+    /// A workout newer than those kept, `size` in size: the oldest kept goes once there are
+    /// [`RECENT`].
+    pub fn push(&mut self, size: u32) {
+        self.sizes.rotate_left(1);
+        if let Some(newest) = self.sizes.last_mut() {
+            *newest = size;
+        }
+        self.kept = self.kept.saturating_add(1).min(RECENT);
+    }
+
+    /// Workouts that `room` holds, each the mean of those kept rounded up, or `typical` with
+    /// none kept.
+    #[must_use]
+    pub fn room_left(&self, room: u32, typical: u32) -> u32 {
+        let kept = self.sizes.get(RECENT.saturating_sub(self.kept)..).unwrap_or_default();
+        let mean = match u64::try_from(kept.len()) {
+            Ok(n @ 1..) => {
+                let sum: u64 = kept.iter().map(|&s| u64::from(s)).sum();
+                u32::try_from(sum.div_ceil(n)).unwrap_or(u32::MAX)
+            }
+            _ => typical,
+        };
+        room.checked_div(mean).unwrap_or(u32::MAX)
+    }
+}
 
 fn seconds_of_room(headroom: u32, channels: Channels) -> u32 {
     let per_quad = channels.frames_per_quad().map_or(0, u32::from);
@@ -237,6 +287,38 @@ mod tests {
         assert_eq!(CARDIO.entries(u32::MAX), u32::MAX.div_ceil(11) + 4);
         let unknown = Kind { channels: Channels::from_bits(0x8000), ..CARDIO };
         assert_eq!(unknown.entries(3600), 0);
+    }
+
+    #[test]
+    fn a_typical_workout_is_an_hour() {
+        assert_eq!(CARDIO.typical(), CARDIO.entries(3600));
+    }
+
+    #[test]
+    fn the_room_left_is_the_room_over_the_newest_workouts_mean() {
+        let mut r = Recent::new();
+        assert_eq!(r.room_left(1_000, 300), 3, "none kept: the typical size");
+        assert_eq!(r.room_left(1_000, 0), u32::MAX);
+        r.push(100);
+        assert_eq!(r.room_left(1_000, 300), 10);
+        r.push(201);
+        assert_eq!(r.room_left(1_000, 300), 6, "a mean of 150.5 rounded up");
+        assert_eq!(r.room_left(150, 300), 0);
+        assert_eq!(r.room_left(151, 300), 1);
+        for _ in 0..RECENT {
+            r.push(50);
+        }
+        assert_eq!(r.room_left(1_000, 300), 20, "the oldest gone");
+        r.push(250);
+        assert_eq!(r.room_left(1_000, 300), 10, "the newest kept: 50, 50, 50 and 250");
+        r.push(0);
+        r.push(0);
+        r.push(0);
+        r.push(0);
+        assert_eq!(r.room_left(1_000, 300), u32::MAX, "workouts of no size");
+        r.push(u32::MAX);
+        r.push(u32::MAX);
+        assert_eq!(r.room_left(u32::MAX, 300), 1, "the sum does not overflow");
     }
 
     #[test]

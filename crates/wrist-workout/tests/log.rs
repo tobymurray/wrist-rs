@@ -13,6 +13,7 @@ use wrist_workout::format::{
     Entry, Marker, Quad, ENTRIES_PER_PAGE, QUAD, QUADS_PER_PAGE, RETIRE_MARKS,
 };
 use wrist_workout::read::{self, Event};
+use wrist_workout::record::{Recent, CARDIO};
 use wrist_workout::{
     Channels, DropUnarchived, Ending, Error, Flash, Header, Log, Scanned, Start, Summary,
     MAX_PAGES, NO_READING,
@@ -1048,6 +1049,46 @@ fn mount_reports_where_it_closed() {
     assert_eq!(list(&mut log)[0].ending, Ending::ClosedAfterReset);
     let (_, third) = Log::mount(log.into_inner(), ALLOW).unwrap();
     assert_eq!(third.close, None, "closed already");
+}
+
+/// The room left as the newest sizes a list reads give it.
+fn listed_room(log: &mut Log<FakeFlash>) -> u32 {
+    let mut recent = Recent::new();
+    for s in list(log) {
+        recent.push(s.bytes / QUAD as u32);
+    }
+    let headroom = log.headroom();
+    recent.room_left(headroom, CARDIO.typical())
+}
+
+/// The log keeps the newest workouts' sizes as it records them, crossing pages, and as mount
+/// closes one a reset left open; mounting again finds the same.
+#[test]
+fn the_room_left_follows_the_newest_workouts_sizes() {
+    let mut log = mount(FakeFlash::new(4, 1));
+    let empty = log.headroom() / CARDIO.typical();
+    assert_eq!(log.room_left(&CARDIO), Some(empty));
+    for seconds in [30, 6_000, 300, 1_000, 90] {
+        log.start(START).unwrap();
+        assert_eq!(log.room_left(&CARDIO), None, "while recording");
+        log.heart_rate(0, Some(90)).unwrap();
+        log.stop(1).unwrap();
+        workout(&mut log, seconds);
+        assert_eq!(log.room_left(&CARDIO), Some(listed_room(&mut log)), "{seconds} s");
+    }
+    log.start(START).unwrap();
+    for t in 0..500 {
+        log.heart_rate(t, Some(120)).unwrap();
+    }
+    let mut f = log.into_inner();
+    f.power_cycle();
+    let (mut log, recovery) = Log::mount(f, ALLOW).unwrap();
+    assert!(recovery.close.is_some());
+    let left = log.room_left(&CARDIO);
+    assert_eq!(left, Some(listed_room(&mut log)), "the closed one counted with its close");
+    assert_ne!(left, Some(empty));
+    let mut again = mount(log.into_inner());
+    assert_eq!(again.room_left(&CARDIO), left);
 }
 
 #[test]

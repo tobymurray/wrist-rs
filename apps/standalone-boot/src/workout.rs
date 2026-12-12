@@ -14,7 +14,7 @@ use wrist_workout::{DropUnarchived, Ending, Error, Log, Scanned, Summary};
 
 use wrist_display::glass::pages::Recording;
 use wrist_logic::pages::Press;
-use wrist_logic::workout::{refusal, warns, Act, Page, Pressed, Recent, Refusal};
+use wrist_logic::workout::{refusal, warns, Act, Page, Pressed, Refusal};
 
 use crate::bank2::{Fault, Region, WORKOUT_LOG};
 use crate::rtc;
@@ -33,10 +33,6 @@ struct Session {
 struct Workout {
     log: Log<Region>,
     session: Option<Session>,
-    /// The newest workouts' sizes, once read.
-    recent: Option<Recent>,
-    /// A workout ended, or the log mounted, since `recent` was read.
-    stale: bool,
 }
 
 /// Locked only around calls that never await.
@@ -59,10 +55,7 @@ static PAGE: Mutex<CriticalSectionRawMutex, Cell<Page>> = Mutex::new(Cell::new(P
 const LISTED: usize = 16;
 
 /// Quad-words a scan reads between yields.
-const SCAN_STEPS: u16 = 16;
-
-/// A workout's length until the log holds one to size.
-const TYPICAL_SECONDS: u32 = 3600;
+const SCAN_STEPS: u16 = 64;
 
 fn with<R>(f: impl FnOnce(&mut Workout) -> R) -> Option<R> {
     WORKOUT.lock(|w| w.borrow_mut().as_mut().map(f))
@@ -100,8 +93,7 @@ pub fn mount(uart: Uart, label: &str) {
                     }
                 }
             }
-            WORKOUT.lock(|w| w.replace(Some(Workout { log, session: None, recent: None, stale: true })));
-            CHANGED.signal(());
+            WORKOUT.lock(|w| w.replace(Some(Workout { log, session: None })));
         }
     }
     uart.write_str(" (");
@@ -162,11 +154,7 @@ pub fn page_left() {
 /// Workouts like the newest that fit before the log drops one not yet archived, while none is
 /// being recorded.
 fn room_left() -> Option<u32> {
-    with(|w| {
-        let recent = w.recent.unwrap_or_default();
-        w.session.is_none().then(|| recent.room_left(w.log.headroom(), CARDIO.entries(TYPICAL_SECONDS)))
-    })
-    .flatten()
+    with(|w| w.log.room_left(&CARDIO)).flatten()
 }
 
 /// `press`, made at `made_ms`, on the page: what it did, the act it asked for handed on.
@@ -259,9 +247,6 @@ pub async fn record() -> ! {
             Either4::Third(Act::Stop(id)) | Either4::Fourth(id) => stop(uart, Some(id)).await,
             Either4::First(()) | Either4::Second(()) => {}
         }
-        if with(|w| w.stale && w.session.is_none()) == Some(true) {
-            size().await;
-        }
         sample(uart);
         embassy_futures::yield_now().await;
         follow_clock(uart);
@@ -318,7 +303,6 @@ fn follow_clock(uart: Uart) {
 fn end(w: &mut Workout, uart: Uart, why: Error<Fault>, now: u64) {
     let Some(s) = w.session.take() else { return };
     let stopped = w.log.stop(s.cadence.elapsed(now));
-    w.stale = true;
     CHANGED.signal(());
     crate::wake_display();
     uart.write_str("[workout] ");
@@ -480,7 +464,6 @@ async fn stop(uart: Uart, only: Option<u32>) {
     let now = now_ms();
     let stopped = with(|w| {
         let s = w.session.take_if(|s| only.is_none_or(|id| s.id == id))?;
-        w.stale = true;
         let elapsed = s.cadence.elapsed(now);
         Some((s.id, elapsed, w.log.stop(elapsed)))
     });
@@ -550,21 +533,6 @@ async fn each_activity<T>(acc: &mut T, begin: impl Fn(&mut T), found: impl Fn(&m
                 Some(Scanned::More) => embassy_futures::yield_now().await,
             }
         }
-    }
-}
-
-/// Reads the newest workouts' sizes for [`room_left`].
-async fn size() {
-    let mut recent = Recent::new();
-    with(|w| w.stale = false);
-    let sized = each_activity(&mut recent, |r| *r = Recent::new(), |r, s| {
-        if !s.recording {
-            r.push(s.bytes / u32::try_from(wrist_workout::format::QUAD).unwrap_or(u32::MAX));
-        }
-    })
-    .await;
-    if sized {
-        with(|w| w.recent = Some(recent));
     }
 }
 
