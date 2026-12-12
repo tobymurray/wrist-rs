@@ -2,8 +2,8 @@
 //! application updates over the air, for a bonded central only (`ble` feature).
 //!
 //! The radio is off until `ble on`, and `ble off` holds it in reset again; the choice is kept
-//! in a backup register (`rtc::radio_wanted`), so an image that arrived over the air comes
-//! back with its radio on. When on, the task resets the chip, gives it an address,
+//! in flash, mirrored in the backup domain (`rtc::radio_wanted`), so an image that arrived
+//! over the air comes back with its radio on. When on, the task resets the chip, gives it an address,
 //! brings up ST's GATT and GAP, and advertises as `UNA`.
 //!
 //! Security. Pairing is LE Secure Connections with numeric comparison, MITM required: the
@@ -779,7 +779,7 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
     let mut changes = crate::power::changes();
     let mut on = crate::rtc::radio_wanted();
     if on {
-        uart.write_line("[ble] on at boot: `ble on` was the last word (BKP29R)");
+        uart.write_line("[ble] on at boot: `ble on` was the last saved choice");
     }
     let shadow = shadow(uart);
     loop {
@@ -819,18 +819,17 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
                 }
                 Request::Off => {
                     set_state(STATE_OFF);
-                    crate::rtc::set_radio_wanted(false);
-                    uart.write_line("[ble] already off");
+                    if crate::rtc::set_radio_wanted(false).await.is_ok() {
+                        uart.write_line("[ble] already off");
+                    }
                 }
                 Request::Yes | Request::No => uart.write_line("[ble] already off"),
             }
         }
-        if !crate::modules::allowed(crate::modules::Slot::Link1) {
-            uart.write_line("[ble] not started: link1 holds another module (`modules force link1` allows it)");
+        if !enable_radio(uart).await {
             on = false;
             continue;
         }
-        crate::rtc::set_radio_wanted(true);
         let mut link = Link::new(
             chip(
                 (pins.spi.reborrow(), pins.sck.reborrow(), pins.miso.reborrow(), pins.mosi.reborrow()),
@@ -868,10 +867,18 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
         set_state(STATE_OFF);
         clear_prompt();
         key_notice(KeyNotice::clear);
-        crate::rtc::set_radio_wanted(false);
         uart.write_line("[ble] off: chip held in reset");
         on = false;
     }
+}
+
+/// Check the slot and commit the choice before releasing the chip from reset.
+async fn enable_radio(uart: Uart) -> bool {
+    if !crate::modules::allowed(crate::modules::Slot::Link1) {
+        uart.write_line("[ble] not started: link1 holds another module (`modules force link1` allows it)");
+        return false;
+    }
+    crate::rtc::set_radio_wanted(true).await.is_ok()
 }
 
 type Chip<'d> = Driver<'static, Spi<'d, Async, spi::mode::Master>, Output<'d>, ExtiInput<'d, Async>, Delay, &'d mut Output<'static>, Now>;
@@ -1095,6 +1102,7 @@ impl Link<'_> {
             };
             match select4(REQUESTS.receive(), self.chip.wait_pending(), timer, select(WAKE.wait(), power_changed)).await {
                 Either4::First(Request::Off) => {
+                    if crate::rtc::set_radio_wanted(false).await.is_err() { continue; }
                     if let Some(session) = self.transfer.take() {
                         crate::update::abort(session);
                     }
@@ -1199,7 +1207,7 @@ impl Link<'_> {
             Request::ProbeSnapshot => self.probe_snapshot().await,
             #[cfg(feature = "ble-probe")]
             Request::ProbeSecurity => self.ask_to_pair().await,
-            Request::Hr(hr) => self.hr(hr),
+            Request::Hr(hr) => self.hr(hr).await,
             #[cfg(feature = "ble-probe")]
             Request::ProbeRefuse(status) => {
                 self.refuse_next = Some(status);
@@ -1382,7 +1390,9 @@ impl Link<'_> {
                     self.shadow.retry_radio(now_ms());
                     break true;
                 }
-                Either::First(Request::Off) => break false,
+                Either::First(Request::Off) => {
+                    if crate::rtc::set_radio_wanted(false).await.is_ok() { break false; }
+                },
                 Either::First(Request::Status) => {
                     self.shadow.advance(now_ms());
                     write_status_line(self.uart, &status(self.shadow.state(), self.shadow.now()));
@@ -2281,7 +2291,7 @@ impl Link<'_> {
     }
 
     /// `hr`: the heart-rate strap chosen, let go, tried again, or shown.
-    fn hr(&mut self, hr: Hr) {
+    async fn hr(&mut self, hr: Hr) {
         let want = match hr {
             Hr::Show => return self.show_hr(),
             Hr::Retry => {
@@ -2294,7 +2304,7 @@ impl Link<'_> {
             Hr::Off => None,
             Hr::Want(a) => Some(goals::Want { profile: &HEART_RATE, peer: wrist_ble::PeerAddr { kind: a.kind, addr: a.addr }, priority: 0 }),
         };
-        crate::rtc::set_strap(want.and_then(|w| keep_strap(w.peer)));
+        if crate::rtc::set_strap(want.and_then(|w| keep_strap(w.peer))).await.is_err() { return; }
         let g = self.shadow.goals();
         let goals = Goals { peripherals: [want, None, None], ..g };
         trace::goals(&goals);

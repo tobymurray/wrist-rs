@@ -1,0 +1,16 @@
+[package]
+name = "wrist-settings"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+wrist-flash = { path = "../wrist-flash" }
+wrist-logic = { path = "../wrist-logic" }
+
+[dev-dependencies]
+wrist-flash = { path = "../wrist-flash", features = ["fake"] }
+
+[lints]
+workspace = true

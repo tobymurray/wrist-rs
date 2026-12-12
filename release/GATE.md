@@ -59,8 +59,8 @@ The watch runs an earlier wrist-rs.
    <offset+60>"`; within 10 s of `T` the face is an hour ahead and the console says
    `[rtc] zone change applied`. On USB the watch looks for a due change every 10 s, on
    battery as the minute turns, which is when real changes fall. The same with
-   `<offset-60>` goes back an hour once, and not again in the minute after. Finish with [`tools/wrist-time.py`](../tools/wrist-time.py). After step 13's 16 s hold, step 16's `cmd
-   time` shows no zone record.
+   `<offset-60>` goes back an hour once, and not again in the minute after. Finish with [`tools/wrist-time.py`](../tools/wrist-time.py). Step 13's stock recovery erases settings,
+   so step 16's `cmd time` shows no zone record.
 6. `cmd report 10`, under `[step] park`: SDMMC1 now off, the unused lines analog, RTC
    alarm A off, unused SRAM off in Stop with the SRAM bits of
    [`apps/standalone-boot/src/mmio.rs`](../apps/standalone-boot/src/mmio.rs) set in `PWR_CR2` and `PWR_CR4`, the IMU and
@@ -109,7 +109,7 @@ are byte for byte the ones it ran, and the recipe holds the image to the install
     blank`. If not, step 14 will refuse with `Stock N` for this watch's history, not for the
     stock version: stop and decide before going to stock.
     Then back to that stock version, in two holds of Select that do different things. First the
-    power reset, which clears the clock and the zone for step 16 to check: unplug, hold
+    power reset, which clears the clock (the stock recovery that follows erases settings): unplug, hold
     Select about 16 s, until the screen blanks and the watch restarts by itself, then let
     go; wrist-rs starts, its face reading `set time`. Then into the bootloader, as in
     INSTALL.md ("Back to stock"): with the cable in, hold Select through the countdown
@@ -224,3 +224,46 @@ the gate runs again on the new candidate.
 
 A loader change is validated on its own, recovery included: the loader has no second
 slot.
+
+## Settings storage change: owner verification before merge
+
+Host failure injection does not validate real erase/program timing or recovery on a
+watch. [The 2026-12-12 scoped run](validation/2026-12-12-settings.md) records the
+non-destructive checks completed and the remaining owner checks. For the first
+persistent-settings build, retain a draft PR until the owner
+records the following against that exact candidate. Keep the existing A/C/E/B flash
+and recovery checks above, including Back reset, Select bootloader entry, update
+revert, and `UNA BOOT` recovery. Section D remains required under its existing rule;
+stock recovery erases settings and is not a preservation test. Step 16's absent
+zone verifies that stock reinstall erased preferences; a PMIC reset alone preserves
+preferences, with the clock invalid until explicitly set.
+
+1. Before updating, save `version;boot;time;alarm;ble;hr` output from a backup-only
+   build with known choices. Use the candidate's normal wrist-rs USB update. At boot
+   expect a `[settings]` selection/migration line and a first `[settings] saved v1`;
+   query the same commands and compare configuration. Repeat a command with the same
+   value: no further `saved` line. Record any `[settings] not saved` failure.
+2. Set a radio preference, choose a strap, set an alarm, and send the host's zone
+   schedule. Exercise the existing Bluetooth-page Select and strap picker too.
+   Back reset and `reset` must preserve the choices. A due zone transition must move
+   the calendar once across a subsequent reset; an alarm that already rang must not
+   ring again in its grace window. Keep spent/missed/provenance console output.
+3. Clear the strap (`hr off`), disable the alarm, and issue bare `time set` (zone
+   deliberately absent). Reset, update, and revert to the candidate: those clears
+   stay cleared. Roll back to backup-only firmware, change a preference there, then
+   return to the candidate: flash's choice wins, as the downgrade contract specifies.
+4. While recording a workout, make several preference changes and retrieve the FIT
+   file. Repeat while receiving/abandoning a USB/BLE update. Check workout continuity,
+   normal console responses, `page lag 10` / `page` (few-millisecond longest polls),
+   `power sleep` (no retained crash), and the usual update/revert behavior. Exercise
+   more than 102 actual changed preference values within one boot to cross a page;
+   verify the selected page/slot/sequence after reset. Record erase/poll latency.
+5. **Only with separate explicit owner authorization:** do the Select 16-second PMIC
+   reset with nonempty preferences. Check preferences survive, the face says `set
+   time`, provenance was not restored, and no alarm rings until the clock is set.
+   Clear/disable preferences, repeat and confirm no resurrection. Destructive
+   interrupted-program/erase/ECC injection on a watch also needs explicit approval;
+   the host fake is the evidence until an authorized hardware fault test is recorded.
+
+Do not run `flash log-test` to test settings; it erases workouts, not these pages.
+The settings journal has no destructive console test or automatic erase command.

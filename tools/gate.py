@@ -273,7 +273,7 @@ def ota_problem(ota, stock):
 
 
 # Step 13 and 17's two holds of Select: they do different things, and each says what it is for.
-POWER_RESET = ('the power reset, which clears the clock and the zone (step 16 checks it): unplug the cable, '
+POWER_RESET = ('the power reset, which clears the clock but preserves preferences: unplug the cable, '
                'hold Select about 16 s, until the screen blanks and the watch restarts by itself, then let go; '
                'wrist-rs starts, its face reading `set time`')
 INTO_BOOTLOADER = ('into the bootloader, to put stock back: plug the cable in, then from wrist-rs\'s face hold '
@@ -327,7 +327,7 @@ class Gate:
         self.installs = []
         self.before = ''
         self.drive14 = self.drive17 = None
-        # Whether this run's step 13 reset the watch's power, which clears the zone.
+        # Whether step 13 cleared the clock; its subsequent stock recovery erases settings.
         self.power_reset = False
 
     # -- records --
@@ -911,7 +911,7 @@ class Gate:
         text = self.cmd('time', 3)
         self.save('step16-time-after-hold.txt', text)
         if self.power_reset:
-            self.check(16, bool(re.search(r'^\s*zone\s*: no record', text, re.M)), 'after the 16 s hold, no zone record')
+            self.check(16, bool(re.search(r'^\s*zone\s*: no record', text, re.M)), 'after stock recovery and reinstall, no zone record')
         else:
             self.log('  step 16: zone check skipped: no power reset in this run\'s step 13')
         # Step 13's power reset cleared the clock: set it before asking about the face.
