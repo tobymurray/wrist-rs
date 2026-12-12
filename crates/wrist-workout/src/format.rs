@@ -4,15 +4,15 @@
 //!
 //! Every quad-word is `kind, payload, CRC-16` (the CRC little-endian, over the kind and the
 //! payload, seeded so that a zeroed quad-word fails too, and a page header's also with its
-//! ring's size, so that a log of another size reads as damaged). A kind of `0xFF` is never written, so
-//! an erased quad-word is never an entry; the payload may hold `0xFF`, as a heart rate's "no
-//! reading" does, since the kind and the CRC tell data from erased flash.
+//! ring's size, so that a log of another size reads as damaged). A kind of `0xFF` is never
+//! written, so an erased quad-word is never an entry; the payload may hold `0xFF`, as a heart
+//! rate's "no reading" does, since the kind and the CRC tell data from erased flash.
 
 use fit_encoder::Crc;
 
 /// The bytes the flash programs at once.
 pub const QUAD: usize = wrist_flash::plan::QUADWORD;
-/// An 8 KiB page: the bytes one erase clears.
+/// The bytes one erase clears.
 pub const PAGE_BYTES: usize = wrist_flash::plan::PAGE_SIZE;
 pub use wrist_flash::nor::QUADS_PER_PAGE;
 /// The bytes an entry carries.
@@ -185,7 +185,6 @@ pub enum Quad {
     Entry(Entry),
 }
 
-/// A page header's CRC is seeded with its ring's size, any other quad-word's with nothing more.
 fn crc(q: &[u8; QUAD], ring: u16) -> u16 {
     let mut c = Crc::new();
     c.update(&CRC_SEED);
@@ -478,8 +477,6 @@ mod tests {
         assert_eq!(Channels::from_bits(2).bits(), 2);
     }
 
-    /// The ring's size is in a header's CRC: a CRC-16 from one state takes two different
-    /// bytes to two different values, so another size never reads.
     #[test]
     fn a_page_header_reads_only_in_its_own_ring() {
         for ring in [2, 4, 58, 64, 256, u16::MAX] {

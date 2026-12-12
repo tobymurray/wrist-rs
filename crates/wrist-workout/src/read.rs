@@ -597,14 +597,14 @@ impl Lister {
     }
 }
 
-/// Every activity in the log, oldest first, as `found` is handed each. It reads every page in
-/// one go, so the watch lists with [`crate::Log::scan`].
+/// Every activity in the log, oldest first, as `found` is handed each, reading every page in
+/// one go.
 #[cfg(any(test, feature = "std"))]
 pub fn list<F: Flash>(f: &mut F, found: impl FnMut(&Summary)) {
     each(f, found);
 }
 
-/// The activity numbered `id`, if the log holds it. It reads every page in one go.
+/// The activity numbered `id`, if the log holds it, reading every page in one go.
 #[cfg(any(test, feature = "std"))]
 pub fn find<F: Flash>(f: &mut F, id: u32) -> Option<Summary> {
     find_in(f, id)

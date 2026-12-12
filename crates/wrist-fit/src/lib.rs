@@ -46,8 +46,7 @@ fn index(pages: u16, page: u16, quad: u16) -> Option<usize> {
 ///
 /// # Errors
 ///
-/// What does not match, or a line that does not read, the end line among them when it does not
-/// say how many pages the log has.
+/// What does not match, a line that does not read, or a log too small or too large.
 pub fn parse(text: &str) -> Result<Dump, String> {
     let mut lines = Vec::new();
     for line in text.lines() {

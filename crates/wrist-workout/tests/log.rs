@@ -2214,7 +2214,6 @@ fn laid_over(old: &mut FakeFlash, pages: u16, seed: u64) -> FakeFlash {
     f
 }
 
-/// A page header names its ring's size, so another size's log is not read, whatever it holds.
 #[test]
 fn a_log_of_another_size_lists_nothing_and_is_taken_in_turn() {
     const PAGES: u16 = 58;

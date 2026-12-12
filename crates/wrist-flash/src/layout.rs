@@ -206,7 +206,7 @@ const _: () = assert!(Pages::page(bank1::RECORD_PAGE).within(&bank1::LIBRARY_BLA
 enum Erased {
     /// Nobody here.
     Never,
-    /// The installer under stock, or nothing yet: never UNA's code.
+    /// Under stock only: never UNA's code.
     SparingUna,
     /// wrist-rs at any time: nothing UNA or wrist-rs keeps.
     SparingBoot,

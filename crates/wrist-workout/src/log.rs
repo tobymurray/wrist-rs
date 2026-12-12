@@ -389,8 +389,7 @@ impl<F: Flash> Log<F> {
         self.rec.map(|r| r.durable)
     }
 
-    /// Every stored activity, oldest first, in one go: it reads every page, so the watch lists
-    /// with [`Log::scan`].
+    /// Every stored activity, oldest first, in one go: it reads every page.
     #[cfg(any(test, feature = "std"))]
     pub fn activities(&mut self, mut found: impl FnMut(&Summary)) {
         let mut scan = self.scan();
