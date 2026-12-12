@@ -428,6 +428,21 @@ PB6/PB7 = I2C1.
 | Unlock keys and the page-erase sequence | CONFIRMED — `KEY1` = `0x45670123` then `KEY2` = `0xCDEF89AB` into `FLASH_NSKEYR` clears `FLASH_NSCR.LOCK` (bit 31) (RM0456 7.9.2, 7.9.9). Page erase (7.3.6): wait `NSSR.BSY` (bit 16) clear → clear the error flags in `FLASH_NSSR` → set `NSCR.PER` (bit 1) with `PNB[7:0]` (bits 10:3) and `BKER` (bit 11) → set `NSCR.STRT` (bit 16) → wait `BSY` clear. Programming is **quad-word only**, four consecutive 32-bit writes to one 128-bit-aligned address, with `NSCR.PG` (bit 0) set (7.3.7). |
 | The SRAM window the bootloader range-checks the image's initial SP against, `0x20000000`–`0x20270000`, is exactly the contiguous SRAM1+SRAM2+SRAM3+SRAM5 block | CONFIRMED — RM0456 Rev 7, Table 45 ("SRAM structure"): on STM32U59x/5Ax that is 768 + 64 + 832 + 832 KiB = 2496 KiB = `0x270000`, and the Section 2.3.2 memory map shows the block running up to `0x20270000`. Note `0x270000` is **2496 KiB, not 2528 KiB**. |
 
+
+The settings journal was exercised on a watch on 2026-12-12 with PR #369's CI
+candidate, build `926a06930062` (app CRC `10509E77`). Legacy preference import,
+software-reset recovery, 103 changed values crossing a page while recording, alarm
+spent-state and zone-cursor preservation, and explicit clears through a normal
+firmware revert/return passed. Settings steps measured at most 1,800 us; a separate
+9,266 us poll in the read-only survey's region-summary output prompted an explicit
+yield per region. The corrected CI candidate, build `25bf1306ee43` (app CRC
+`A5F2CFD2`), preserved settings through a normal update and reduced the survey
+maximum poll to 1,100 and 1,101 us in two runs, with clean flash registers, zero ECC
+errors and no retained crash. The [scoped validation record](release/validation/2026-12-12-settings.md)
+identifies both the original and corrected candidates, measurements and local
+numbered installs. PMIC reset, destructive flash interruption/ECC injection and the
+physical recovery/battery gate were not performed; those remain owner checks.
+
 <a id="boot-handoff"></a>
 ### Boot handoff: the core state the bootloader leaves behind
 

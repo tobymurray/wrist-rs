@@ -228,7 +228,9 @@ slot.
 ## Settings storage change: owner verification before merge
 
 Host failure injection does not validate real erase/program timing or recovery on a
-watch. For the first persistent-settings build, retain a draft PR until the owner
+watch. [The 2026-12-12 scoped run](validation/2026-12-12-settings.md) records the
+non-destructive checks completed and the remaining owner checks. For the first
+persistent-settings build, retain a draft PR until the owner
 records the following against that exact candidate. Keep the existing A/C/E/B flash
 and recovery checks above, including Back reset, Select bootloader entry, update
 revert, and `UNA BOOT` recovery. Section D remains required under its existing rule;

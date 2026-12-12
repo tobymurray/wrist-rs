@@ -143,3 +143,10 @@ are unavoidable downgrade limits without modifying the old firmware. Images from
 before the current partition layout may use these pages for another purpose; such
 downgrades are not settings-safe. UNA stock recovery erases the kernel-to-end area,
 including settings: persistence is across wrist-rs updates, not stock reinstalls.
+
+## Hardware evidence
+
+[The 2026-12-12 scoped validation](../../release/validation/2026-12-12-settings.md)
+records normal reset/update recovery, migration, rollover, concurrent workout/update
+receives, and measured latency. Real PMIC reset and destructive flash/ECC fault tests
+remain pending; host failure injection is the evidence for those cases.
