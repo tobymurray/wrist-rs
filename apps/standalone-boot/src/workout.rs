@@ -61,10 +61,8 @@ const LISTED: usize = 16;
 /// Quad-words a scan reads between yields.
 const SCAN_STEPS: u16 = 16;
 
-/// A workout's size in entries until the log holds one: an hour of heart rate.
-fn typical() -> u32 {
-    CARDIO.entries(3600)
-}
+/// A workout's length until the log holds one to size.
+const TYPICAL_SECONDS: u32 = 3600;
 
 fn with<R>(f: impl FnOnce(&mut Workout) -> R) -> Option<R> {
     WORKOUT.lock(|w| w.borrow_mut().as_mut().map(f))
@@ -166,7 +164,7 @@ pub fn page_left() {
 fn room_left() -> Option<u32> {
     with(|w| {
         let recent = w.recent.unwrap_or_default();
-        w.session.is_none().then(|| recent.room_left(w.log.headroom(), typical()))
+        w.session.is_none().then(|| recent.room_left(w.log.headroom(), CARDIO.entries(TYPICAL_SECONDS)))
     })
     .flatten()
 }

@@ -224,8 +224,8 @@ mod tests {
         assert_eq!(CARDIO.room(5), seconds_of_room(5, Channels::HEART_RATE));
     }
 
-    /// An hour of heart rate takes the quad-words its seconds fill, the last partly, and the
-    /// start's and stop's four; the room of what it takes is that hour.
+    /// An hour of heart rate takes the quad-words its seconds fill, the last partly, and a start's
+    /// and stop's; the room of what it takes holds that hour.
     #[test]
     fn entries_are_the_room_a_recording_takes() {
         assert_eq!(CARDIO.entries(0), 4);

@@ -474,7 +474,7 @@ mod tests {
         assert!(!q.warning(0, None));
     }
 
-    /// Unanswered for ten seconds, the warning is taken as no, and the next Select warns again.
+    /// Unanswered, the warning is taken as no, and the next Select warns again.
     #[test]
     fn an_unanswered_warning_times_out_and_warns_again() {
         let mut p = warned_at(0);
@@ -543,7 +543,7 @@ mod tests {
         }
         assert_eq!(r.room_left(1_000, 300), 20, "the oldest gone");
         r.push(250);
-        assert_eq!(r.room_left(1_000, 300), 10, "the newest four: 50, 50, 50 and 250");
+        assert_eq!(r.room_left(1_000, 300), 10, "the newest kept: 50, 50, 50 and 250");
         r.push(0);
         r.push(0);
         r.push(0);
