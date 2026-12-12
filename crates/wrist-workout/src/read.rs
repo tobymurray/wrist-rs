@@ -8,6 +8,7 @@ use crate::format::{
     Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
     NO_READING, QUAD, QUADS_PER_PAGE, RETIRE_LAST,
 };
+use crate::record::Recent;
 
 /// Where a quad-word is: its page in the log's region and its index in the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -709,6 +710,8 @@ pub struct Recovery {
     /// means the next entry needs a new page.
     pub(crate) next: Option<Loc>,
     pub(crate) head_seq: Option<u32>,
+    /// The sizes, in quad-words, of the newest activities that ended.
+    pub(crate) recent: Recent,
 }
 
 /// The number after `last`, or 1 for none. `u32::MAX` is never one: a page header uses it for
@@ -722,9 +725,13 @@ pub fn recover<F: Flash>(f: &mut F) -> Recovery {
     let ring = Ring::read(f);
     let mut last: Option<Summary> = None;
     let mut max_id: Option<u32> = None;
+    let mut recent = Recent::new();
     each(f, |s| {
         max_id = Some(max_id.map_or(s.header.id, |m| m.max(s.header.id)));
         last = Some(*s);
+        if s.ending != Ending::Open {
+            recent.push(s.bytes / 16, s.at.page);
+        }
     });
     let next_id = next_id(max_id.max(ring.continued));
     let next = ring.head.map(|(page, _)| {
@@ -745,7 +752,7 @@ pub fn recover<F: Flash>(f: &mut F) -> Recovery {
         }
         _ => None,
     };
-    Recovery { last, close, next_id, next, head_seq: ring.head.map(|(_, s)| s) }
+    Recovery { last, close, next_id, next, head_seq: ring.head.map(|(_, s)| s), recent }
 }
 
 #[cfg(test)]

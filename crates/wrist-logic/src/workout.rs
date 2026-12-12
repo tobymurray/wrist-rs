@@ -1,11 +1,21 @@
-//! The workout page's state: what a press on it does, why a start would be refused, and the stop
-//! it asks the wearer to confirm, each tied to the recording it was asked of.
+//! The workout page's state: what a press on it does, why a start would be refused, the warning
+//! a start gives once the log has room for only a few more, and the stop it asks the wearer to
+//! confirm, each tied to the recording it was asked of.
 
 use crate::pages::{Button, Press};
 
-/// How long the stop's confirmation waits for Select, once the Select that asked is let go,
-/// before it is taken as no.
+/// How long the stop's confirmation or a start's warning waits for Select, once the Select that
+/// asked is let go, before it is taken as no.
 pub const CONFIRM_MS: u64 = 10_000;
+
+/// With room for fewer workouts than this, a start warns first.
+pub const WARN_BELOW: u32 = 5;
+
+/// Whether a start with room for `left` more warns first.
+#[must_use]
+pub const fn warns(left: u32) -> bool {
+    left < WARN_BELOW
+}
 
 /// What the page asks of the recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,23 +38,32 @@ pub enum Pressed {
 /// Why a start is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// Too little room, for activities not yet archived.
-    Full,
     /// The clock is not set.
     Clock,
     /// The log is not mounted, or failed the start.
     Log,
 }
 
-/// Why a start would be refused now: the log not mounted (`room_s` none), less room than
-/// `min_s`, or the clock not set.
+/// Why a start would be refused now: the log not mounted, or the clock not set.
 #[must_use]
-pub const fn refusal(room_s: Option<u32>, min_s: u32, clock_set: bool) -> Option<Refusal> {
-    match room_s {
-        None => Some(Refusal::Log),
-        Some(room) if room < min_s => Some(Refusal::Full),
-        Some(_) if !clock_set => Some(Refusal::Clock),
-        Some(_) => None,
+pub const fn refusal(mounted: bool, clock_set: bool) -> Option<Refusal> {
+    match start_check(if mounted { Some(0) } else { None }, clock_set) {
+        Ok(_) => None,
+        Err(why) => Some(why),
+    }
+}
+
+/// What a start would meet now, `left` the room for more ([`None`] with the log not mounted):
+/// that room, or why it is refused.
+///
+/// # Errors
+///
+/// [`Refusal::Log`] with no room known, then [`Refusal::Clock`] with the clock not set.
+pub const fn start_check(left: Option<u32>, clock_set: bool) -> Result<u32, Refusal> {
+    match left {
+        None => Err(Refusal::Log),
+        Some(_) if !clock_set => Err(Refusal::Clock),
+        Some(left) => Ok(left),
     }
 }
 
@@ -83,8 +102,8 @@ impl Asked {
 /// The workout page's own state, following the recording by its id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
-    /// None recording.
-    Ready { tried: Tried },
+    /// None recording, and the warning a start gave: when, and of how many more.
+    Ready { tried: Tried, warned: Option<(u64, u32)> },
     /// Recording `id`, and the stop asked of it.
     Running { id: u32, asked: Asked },
 }
@@ -98,17 +117,17 @@ impl Default for Page {
 impl Page {
     #[must_use]
     pub const fn new() -> Self {
-        Self::Ready { tried: Tried::No }
+        Self::Ready { tried: Tried::No, warned: None }
     }
 
     /// The page as it is with `recording` the id being recorded, if any: a stop asked of another
-    /// recording, or a start tried before one began, goes.
+    /// recording, or a start tried or warned of before one began, goes.
     #[must_use]
     pub const fn following(self, recording: Option<u32>) -> Self {
         match (self, recording) {
             (Self::Running { id, asked }, Some(now)) if id == now => Self::Running { id, asked },
             (_, Some(id)) => Self::Running { id, asked: Asked::No },
-            (Self::Ready { tried }, None) => Self::Ready { tried },
+            (Self::Ready { tried, warned }, None) => Self::Ready { tried, warned },
             (Self::Running { .. }, None) => Self::new(),
         }
     }
@@ -117,20 +136,20 @@ impl Page {
     #[must_use]
     pub const fn shown(self, now: Option<Refusal>) -> Option<Refusal> {
         match self {
-            Self::Ready { tried: Tried::Refused } => now,
-            Self::Ready { tried: Tried::LogFailed } => match now {
+            Self::Ready { tried: Tried::Refused, .. } => now,
+            Self::Ready { tried: Tried::LogFailed, .. } => match now {
                 Some(r) => Some(r),
                 None => Some(Refusal::Log),
             },
-            Self::Ready { tried: Tried::No } | Self::Running { .. } => None,
+            Self::Ready { tried: Tried::No, .. } | Self::Running { .. } => None,
         }
     }
 
     /// A start tried while recording is still `recording`, refused for `why`, if it was.
     pub fn tried(&mut self, recording: Option<u32>, why: Option<Refusal>) {
         *self = match (self.following(recording), why) {
-            (Self::Ready { .. }, Some(Refusal::Log)) => Self::Ready { tried: Tried::LogFailed },
-            (Self::Ready { .. }, Some(_)) => Self::Ready { tried: Tried::Refused },
+            (Self::Ready { .. }, Some(Refusal::Log)) => Self::Ready { tried: Tried::LogFailed, warned: None },
+            (Self::Ready { .. }, Some(Refusal::Clock)) => Self::Ready { tried: Tried::Refused, warned: None },
             (page, _) => page,
         };
     }
@@ -144,20 +163,32 @@ impl Page {
         }
     }
 
-    /// When "Stop?" stops waiting, once its Select is let go.
+    /// The room for more that a start's warning shown at `now_ms` gives, `recording` the id
+    /// being recorded.
     #[must_use]
-    pub const fn ends_ms(self) -> Option<u64> {
-        match self {
-            Self::Running { asked: Asked::Since(at), .. } => Some(at.saturating_add(CONFIRM_MS)),
+    pub const fn warning(self, now_ms: u64, recording: Option<u32>) -> Option<u32> {
+        match self.following(recording) {
+            Self::Ready { warned: Some((at, left)), .. } if Asked::Since(at).showing(now_ms) => Some(left),
             _ => None,
         }
     }
 
-    /// Until when, at `now_ms`, "Stop?" keeps the face lit: its end, or while its Select is held,
-    /// at least as long as the wait it would start being let go now.
+    /// When "Stop?" or a start's warning stops waiting, once its Select is let go.
+    #[must_use]
+    pub const fn ends_ms(self) -> Option<u64> {
+        match self {
+            Self::Running { asked: Asked::Since(at), .. } | Self::Ready { warned: Some((at, _)), .. } => {
+                Some(at.saturating_add(CONFIRM_MS))
+            }
+            _ => None,
+        }
+    }
+
+    /// Until when, at `now_ms`, "Stop?" or a start's warning keeps the face lit: its end, or
+    /// while its Select is held, at least as long as the wait it would start being let go now.
     #[must_use]
     pub const fn lit_until_ms(self, now_ms: u64, recording: Option<u32>) -> Option<u64> {
-        if !self.asking(now_ms, recording) {
+        if !self.asking(now_ms, recording) && self.warning(now_ms, recording).is_none() {
             return None;
         }
         match self.ends_ms() {
@@ -173,10 +204,13 @@ impl Page {
         }
     }
 
-    /// `press`, made at `now_ms`, on the page with `recording` the id being recorded: while
-    /// "Stop?" shows Select stops and any other press only takes it away, else a long Select asks
-    /// for it, held, and a short one starts a workout or marks a lap.
-    pub fn press(&mut self, press: Press, recording: Option<u32>, now_ms: u64) -> Pressed {
+    /// `press`, made at `now_ms`, on the page with `recording` the id being recorded and `start`
+    /// what a start would meet ([`start_check`]): while "Stop?" or a start's warning shows Select
+    /// stops or starts and any other press only takes it away, else a long Select asks for the
+    /// stop, held, and a short one marks a lap, or starts a workout, warning first with room for
+    /// fewer than [`WARN_BELOW`]; a refused start is asked for all the same, for the recorder to
+    /// say why.
+    pub fn press(&mut self, press: Press, recording: Option<u32>, now_ms: u64, start: Result<u32, Refusal>) -> Pressed {
         let select = press.button == Button::Select;
         *self = self.following(recording);
         match self {
@@ -195,10 +229,19 @@ impl Page {
                     (false, _) => Pressed::Pages,
                 }
             }
-            Self::Ready { .. } => match (select, press.long) {
-                (true, false) => Pressed::Kept(Some(Act::Start)),
-                _ => Pressed::Pages,
-            },
+            Self::Ready { warned, .. } => {
+                if warned.take().is_some_and(|(at, _)| Asked::Since(at).showing(now_ms)) {
+                    return Pressed::Kept((select && !press.long).then_some(Act::Start));
+                }
+                match (select, press.long, start) {
+                    (true, false, Ok(left)) if warns(left) => {
+                        *warned = Some((now_ms, left));
+                        Pressed::Kept(None)
+                    }
+                    (true, false, _) => Pressed::Kept(Some(Act::Start)),
+                    _ => Pressed::Pages,
+                }
+            }
         }
     }
 }
@@ -208,6 +251,12 @@ mod tests {
     use super::*;
 
     const ID: Option<u32> = Some(7);
+
+    /// Room enough to start at once.
+    const ROOM: Result<u32, Refusal> = Ok(WARN_BELOW);
+
+    /// Room for few enough that a start warns first.
+    const LITTLE: Result<u32, Refusal> = Ok(4);
 
     const fn short(button: Button) -> Press {
         Press { button, long: false }
@@ -219,22 +268,22 @@ mod tests {
 
     fn asked_at(at: u64) -> Page {
         let mut p = Page::new();
-        assert_eq!(p.press(long(Button::Select), ID, at), Pressed::Kept(None));
+        assert_eq!(p.press(long(Button::Select), ID, at, ROOM), Pressed::Kept(None));
         p
     }
 
     #[test]
     fn select_starts_or_laps_and_other_buttons_move_between_pages() {
         let mut p = Page::new();
-        assert_eq!(p.press(short(Button::Select), None, 0), Pressed::Kept(Some(Act::Start)));
-        assert_eq!(p.press(short(Button::Select), ID, 0), Pressed::Kept(Some(Act::Lap)));
+        assert_eq!(p.press(short(Button::Select), None, 0, ROOM), Pressed::Kept(Some(Act::Start)));
+        assert_eq!(p.press(short(Button::Select), ID, 0, ROOM), Pressed::Kept(Some(Act::Lap)));
         for button in [Button::Up, Button::Down, Button::Back] {
             for recording in [None, ID] {
-                assert_eq!(p.press(short(button), recording, 0), Pressed::Pages, "{button:?}");
-                assert_eq!(p.press(long(button), recording, 0), Pressed::Pages, "{button:?}");
+                assert_eq!(p.press(short(button), recording, 0, ROOM), Pressed::Pages, "{button:?}");
+                assert_eq!(p.press(long(button), recording, 0, ROOM), Pressed::Pages, "{button:?}");
             }
         }
-        assert_eq!(p.press(long(Button::Select), None, 0), Pressed::Pages, "nothing to stop");
+        assert_eq!(p.press(long(Button::Select), None, 0, ROOM), Pressed::Pages, "nothing to stop");
         assert!(!p.asking(0, None));
     }
 
@@ -248,7 +297,7 @@ mod tests {
         assert_eq!(p.ends_ms(), Some(3_000 + CONFIRM_MS));
         p.released(5_000);
         assert_eq!(p.ends_ms(), Some(3_000 + CONFIRM_MS), "only the first release starts the wait");
-        assert_eq!(p.press(short(Button::Select), ID, 3_000 + 9_000), Pressed::Kept(Some(Act::Stop(7))));
+        assert_eq!(p.press(short(Button::Select), ID, 3_000 + 9_000, ROOM), Pressed::Kept(Some(Act::Stop(7))));
         assert!(!p.asking(3_000 + 9_000, ID));
         assert_eq!(p.ends_ms(), None);
     }
@@ -261,7 +310,7 @@ mod tests {
             let mut p = asked_at(1_000);
             p.released(3_000);
             assert_eq!(p.asking(3_000 + after, ID), act == Act::Stop(7), "{after}");
-            assert_eq!(p.press(short(Button::Select), ID, 3_000 + after), Pressed::Kept(Some(act)), "{after}");
+            assert_eq!(p.press(short(Button::Select), ID, 3_000 + after, ROOM), Pressed::Kept(Some(act)), "{after}");
         }
     }
 
@@ -277,11 +326,11 @@ mod tests {
         assert_eq!(p.lit_until_ms(61_000, ID), Some(61_000 + CONFIRM_MS));
         assert_eq!(p.lit_until_ms(61_000 + CONFIRM_MS - 1, ID), Some(61_000 + CONFIRM_MS));
         assert_eq!(p.lit_until_ms(61_000 + CONFIRM_MS, ID), None, "timed out");
-        p.press(long(Button::Select), ID, 62_000);
-        p.press(short(Button::Back), ID, 62_500);
+        p.press(long(Button::Select), ID, 62_000, ROOM);
+        p.press(short(Button::Back), ID, 62_500, ROOM);
         assert_eq!(p.lit_until_ms(62_500, ID), None, "cancelled");
-        p.press(long(Button::Select), ID, 63_000);
-        p.press(short(Button::Select), ID, 63_500);
+        p.press(long(Button::Select), ID, 63_000, ROOM);
+        p.press(short(Button::Select), ID, 63_500, ROOM);
         assert_eq!(p.lit_until_ms(63_500, ID), None, "confirmed");
     }
 
@@ -291,7 +340,7 @@ mod tests {
         p.released(0);
         assert!(!p.asking(0, ID));
         assert_eq!(p.ends_ms(), None);
-        assert_eq!(p.press(short(Button::Select), ID, 1), Pressed::Kept(Some(Act::Lap)));
+        assert_eq!(p.press(short(Button::Select), ID, 1, ROOM), Pressed::Kept(Some(Act::Lap)));
     }
 
     /// Back, any other button, or Select held past a long press takes "Stop?" away and does
@@ -304,9 +353,9 @@ mod tests {
                 if released {
                     p.released(5);
                 }
-                assert_eq!(p.press(press, ID, 10), Pressed::Kept(None), "{press:?}");
+                assert_eq!(p.press(press, ID, 10, ROOM), Pressed::Kept(None), "{press:?}");
                 assert!(!p.asking(10, ID), "{press:?}");
-                assert_eq!(p.press(short(Button::Select), ID, 20), Pressed::Kept(Some(Act::Lap)), "{press:?}: asked afresh");
+                assert_eq!(p.press(short(Button::Select), ID, 20, ROOM), Pressed::Kept(Some(Act::Lap)), "{press:?}: asked afresh");
             }
         }
     }
@@ -317,7 +366,7 @@ mod tests {
         p.released(500);
         assert!(p.asking(500 + CONFIRM_MS - 1, ID));
         assert!(!p.asking(500 + CONFIRM_MS, ID));
-        assert_eq!(p.press(short(Button::Select), ID, 500 + CONFIRM_MS), Pressed::Kept(Some(Act::Lap)));
+        assert_eq!(p.press(short(Button::Select), ID, 500 + CONFIRM_MS, ROOM), Pressed::Kept(Some(Act::Lap)));
     }
 
     /// A recording that ended while asked, by the console or a full log, leaves nothing to confirm.
@@ -329,7 +378,7 @@ mod tests {
                 p.released(1);
             }
             assert!(!p.asking(1, None));
-            assert_eq!(p.press(short(Button::Select), None, 1), Pressed::Kept(Some(Act::Start)));
+            assert_eq!(p.press(short(Button::Select), None, 1, ROOM), Pressed::Kept(Some(Act::Start)));
         }
     }
 
@@ -343,33 +392,29 @@ mod tests {
         let next = Some(8);
         assert!(!p.asking(4_000, next), "started again at 3.5 s");
         assert_eq!(p.lit_until_ms(4_000, next), None);
-        assert_eq!(p.press(short(Button::Select), next, 5_000), Pressed::Kept(Some(Act::Lap)));
+        assert_eq!(p.press(short(Button::Select), next, 5_000, ROOM), Pressed::Kept(Some(Act::Lap)));
     }
 
     #[test]
-    fn a_start_is_refused_for_the_log_then_room_then_the_clock() {
-        assert_eq!(refusal(None, 600, true), Some(Refusal::Log));
-        assert_eq!(refusal(Some(599), 600, true), Some(Refusal::Full));
-        assert_eq!(refusal(Some(599), 600, false), Some(Refusal::Full));
-        assert_eq!(refusal(Some(600), 600, false), Some(Refusal::Clock));
-        assert_eq!(refusal(Some(600), 600, true), None);
+    fn a_start_is_refused_for_the_log_then_the_clock() {
+        assert_eq!(refusal(false, true), Some(Refusal::Log));
+        assert_eq!(refusal(false, false), Some(Refusal::Log));
+        assert_eq!(refusal(true, false), Some(Refusal::Clock));
+        assert_eq!(refusal(true, true), None);
     }
 
-    /// A refusal shows only once a start was tried, and only while it still holds: archiving
-    /// frees the room, or the clock is set, and the page says Select starts again.
+    /// A refusal shows only once a start was tried, and only while it still holds: the clock is
+    /// set, and the page says Select starts again.
     #[test]
     fn a_refusal_shown_follows_what_holds_now() {
         let mut p = Page::new();
-        assert_eq!(p.shown(Some(Refusal::Full)), None, "nothing tried");
-        p.tried(None, Some(Refusal::Full));
-        assert_eq!(p.shown(Some(Refusal::Full)), Some(Refusal::Full));
-        assert_eq!(p.shown(None), None, "archived since");
+        assert_eq!(p.shown(Some(Refusal::Clock)), None, "nothing tried");
         p.tried(None, Some(Refusal::Clock));
         assert_eq!(p.shown(Some(Refusal::Clock)), Some(Refusal::Clock));
         assert_eq!(p.shown(None), None, "the clock set since");
         p.tried(None, Some(Refusal::Log));
         assert_eq!(p.shown(None), Some(Refusal::Log), "a failed write is not seen again");
-        assert_eq!(p.shown(Some(Refusal::Full)), Some(Refusal::Full));
+        assert_eq!(p.shown(Some(Refusal::Clock)), Some(Refusal::Clock));
         p.tried(None, None);
         assert_eq!(p.shown(None), Some(Refusal::Log), "a start refused for being already recording changes nothing");
     }
@@ -385,5 +430,124 @@ mod tests {
         let mut q = Page::new();
         q.tried(None, Some(Refusal::Log));
         assert_eq!(q.following(ID).following(None), Page::new());
+    }
+
+    fn warned_at(at: u64) -> Page {
+        let mut p = Page::new();
+        assert_eq!(p.press(short(Button::Select), None, at, LITTLE), Pressed::Kept(None));
+        p
+    }
+
+    /// With little room the first Select warns, starting nothing, and Select within the warning
+    /// starts; with room it starts at once.
+    #[test]
+    fn a_select_with_little_room_warns_and_another_starts() {
+        let mut p = warned_at(1_000);
+        assert_eq!(p.warning(1_000, None), Some(4));
+        assert!(!p.asking(1_000, None));
+        assert_eq!(p.ends_ms(), Some(1_000 + CONFIRM_MS));
+        assert_eq!(p.press(short(Button::Select), None, 1_000 + CONFIRM_MS - 1, LITTLE), Pressed::Kept(Some(Act::Start)));
+        assert_eq!(p.warning(1_000 + CONFIRM_MS - 1, None), None, "answered");
+        assert_eq!(p.ends_ms(), None);
+        let mut q = Page::new();
+        assert_eq!(q.press(short(Button::Select), None, 0, ROOM), Pressed::Kept(Some(Act::Start)));
+        assert_eq!(q.warning(0, None), None);
+    }
+
+    /// Unanswered, the warning is taken as no, and the next Select warns again.
+    #[test]
+    fn an_unanswered_warning_times_out_and_warns_again() {
+        let mut p = warned_at(0);
+        assert_eq!(p.warning(CONFIRM_MS - 1, None), Some(4));
+        assert_eq!(p.warning(CONFIRM_MS, None), None);
+        assert_eq!(p.lit_until_ms(CONFIRM_MS, None), None);
+        assert_eq!(p.press(short(Button::Select), None, CONFIRM_MS, LITTLE), Pressed::Kept(None));
+        assert_eq!(p.warning(CONFIRM_MS, None), Some(4), "warned afresh");
+        assert_eq!(p.ends_ms(), Some(2 * CONFIRM_MS));
+    }
+
+    /// Any other press takes the warning away and stays; the next Select warns again.
+    #[test]
+    fn any_other_press_cancels_the_warning_and_stays() {
+        for press in [short(Button::Back), short(Button::Up), short(Button::Down), long(Button::Back), long(Button::Up), long(Button::Down), long(Button::Select)] {
+            let mut p = warned_at(0);
+            assert_eq!(p.press(press, None, 10, LITTLE), Pressed::Kept(None), "{press:?}");
+            assert_eq!(p.warning(10, None), None, "{press:?}");
+            assert_eq!(p.press(short(Button::Select), None, 20, LITTLE), Pressed::Kept(None), "{press:?}: warned afresh");
+        }
+    }
+
+    /// The warning keeps the face lit to its end; a release, as Stop?'s held Select has, changes
+    /// nothing.
+    #[test]
+    fn the_light_follows_the_warning() {
+        let mut p = warned_at(2_000);
+        assert_eq!(p.lit_until_ms(2_000, None), Some(2_000 + CONFIRM_MS));
+        p.released(3_000);
+        assert_eq!(p.lit_until_ms(3_000, None), Some(2_000 + CONFIRM_MS));
+        assert_eq!(p.lit_until_ms(2_000 + CONFIRM_MS, None), None);
+    }
+
+    /// A start from the console while the page warns, or a refusal shown since, takes the warning
+    /// away.
+    #[test]
+    fn a_warning_does_not_outlive_its_start() {
+        let p = warned_at(0);
+        assert_eq!(p.warning(1, ID), None);
+        assert_eq!(p.lit_until_ms(1, ID), None);
+        assert_eq!(p.following(ID).following(None), Page::new());
+        let mut q = warned_at(0);
+        q.tried(None, Some(Refusal::Clock));
+        assert_eq!(q.warning(1, None), None);
+        let mut r = warned_at(0);
+        r.tried(None, Some(Refusal::Log));
+        assert_eq!(r.warning(1, None), None);
+        let mut kept = warned_at(0);
+        kept.tried(None, None);
+        assert_eq!(kept.warning(1, None), Some(4), "a start refused for being already recording changes nothing");
+    }
+
+    /// The warning shows the room it warned of: room freed while it shows, by an archive or a
+    /// remount, neither changes the number nor stops the Select that answers it starting.
+    #[test]
+    fn a_warning_keeps_the_room_it_warned_of() {
+        let mut p = warned_at(0);
+        let roomier = Ok(WARN_BELOW + 2);
+        assert_eq!(p.warning(5_000, None), Some(4));
+        assert_eq!(p.press(short(Button::Select), None, 5_000, roomier), Pressed::Kept(Some(Act::Start)));
+        assert_eq!(p.warning(5_000, None), None);
+    }
+
+    /// With room for at least [`WARN_BELOW`], or a start that will be refused, Select starts at
+    /// once and the page never warns; a refused start is the recorder's to explain.
+    #[test]
+    fn a_page_never_warns_with_room_or_a_refusal() {
+        for start in [Ok(WARN_BELOW), Ok(WARN_BELOW + 1), Ok(u32::MAX), Err(Refusal::Clock), Err(Refusal::Log)] {
+            let mut p = Page::new();
+            assert_eq!(p.press(short(Button::Select), None, 0, start), Pressed::Kept(Some(Act::Start)), "{start:?}");
+            assert_eq!(p.warning(0, None), None, "{start:?}");
+            assert_eq!(p.lit_until_ms(0, None), None, "{start:?}");
+        }
+        for left in 0..WARN_BELOW {
+            let mut p = Page::new();
+            assert_eq!(p.press(short(Button::Select), None, 0, Ok(left)), Pressed::Kept(None), "{left}");
+            assert_eq!(p.warning(0, None), Some(left));
+        }
+    }
+
+    #[test]
+    fn a_start_meets_the_log_then_the_clock_then_its_room() {
+        assert_eq!(start_check(None, true), Err(Refusal::Log));
+        assert_eq!(start_check(None, false), Err(Refusal::Log));
+        assert_eq!(start_check(Some(3), false), Err(Refusal::Clock));
+        assert_eq!(start_check(Some(3), true), Ok(3));
+    }
+
+    #[test]
+    fn fewer_than_five_warns() {
+        assert_eq!(WARN_BELOW, 5);
+        assert!(warns(0));
+        assert!(warns(4));
+        assert!(!warns(5));
     }
 }

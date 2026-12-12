@@ -9,12 +9,12 @@ use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMu
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
-use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, WallClock, CARDIO, MIN_START_SECONDS};
+use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, WallClock, CARDIO};
 use wrist_workout::{DropUnarchived, Ending, Error, Log, Scanned, Summary};
 
 use wrist_display::glass::pages::Recording;
 use wrist_logic::pages::Press;
-use wrist_logic::workout::{refusal, Act, Page, Pressed, Refusal};
+use wrist_logic::workout::{refusal, start_check, Act, Page, Pressed, Refusal};
 
 use crate::bank2::{Fault, Region, WORKOUT_LOG};
 use crate::rtc;
@@ -69,7 +69,7 @@ fn now_ms() -> u64 {
 /// found.
 pub fn mount(uart: Uart, label: &str) {
     let started = Instant::now();
-    let mounted = Log::mount(WORKOUT_LOG, DropUnarchived::Refuse);
+    let mounted = Log::mount(WORKOUT_LOG, DropUnarchived::Allow);
     let took = started.elapsed().as_micros();
     uart.write_str(label);
     match mounted {
@@ -151,9 +151,16 @@ pub fn page_left() {
     PAGE.lock(|p| p.set(Page::new()));
 }
 
+/// Workouts the mean size of the newest few that fit before the log drops one not yet archived,
+/// while none is being recorded.
+fn room_left() -> Option<u32> {
+    with(|w| w.log.room_left(&CARDIO)).flatten()
+}
+
 /// `press`, made at `made_ms`, on the page: what it did, the act it asked for handed on.
 pub fn press(uart: Uart, press: Press, made_ms: u64) -> Pressed {
-    let pressed = on_page(|p, id| p.press(press, id, made_ms));
+    let start = start_check(room_left(), clock_set());
+    let pressed = on_page(|p, id| p.press(press, id, made_ms, start));
     if let Pressed::Kept(Some(act)) = pressed {
         if !ask(act) {
             uart.write_line("[workout] the page's press dropped: the recorder is busy");
@@ -171,7 +178,7 @@ pub fn released(now_ms: u64) -> bool {
     })
 }
 
-/// Until when "Stop?" keeps the face lit, at `now_ms`.
+/// Until when "Stop?" or a start's warning keeps the face lit, at `now_ms`.
 pub fn lit_until_ms(now_ms: u64) -> Option<u64> {
     on_page(|p, id| p.lit_until_ms(now_ms, id))
 }
@@ -181,12 +188,15 @@ fn clock_set() -> bool {
 }
 
 /// What the workout page shows at `now_ms`, and when it next changes by itself: the recording's
-/// next second, or "Stop?" timing out.
+/// next second, or "Stop?" or a start's warning timing out.
 pub fn view(now_ms: u64) -> (Recording, Option<u64>) {
     let page = on_page(|p, id| {
         *p = p.following(id);
         *p
     });
+    if let Some(left) = page.warning(now_ms, None) {
+        return (Recording::Warning { left }, page.ends_ms());
+    }
     let shown = with(|w| match &w.session {
         Some(s) => {
             let elapsed_s = s.cadence.elapsed(now_ms);
@@ -200,7 +210,7 @@ pub fn view(now_ms: u64) -> (Recording, Option<u64>) {
     .unwrap_or((Recording::Ready { room_s: None, refused: None }, None));
     match shown {
         (Recording::Ready { room_s, .. }, next) => {
-            let refused = page.shown(refusal(room_s, MIN_START_SECONDS, clock_set()));
+            let refused = page.shown(refusal(room_s.is_some(), clock_set()));
             (Recording::Ready { room_s, refused }, next)
         }
         running => running,
@@ -251,7 +261,7 @@ fn sample(uart: Uart) {
         match w.log.heart_rate(second, bpm) {
             // A marker placed at the second the tick had not reached yet.
             Ok(()) | Err(Error::TimeWentBack) => {}
-            Err(e @ (Error::Full | Error::Unarchived | Error::Unsupported)) => end(w, uart, e, now),
+            Err(e @ (Error::Full | Error::Unsupported)) => end(w, uart, e, now),
             Err(e) => {
                 write_error(uart, "[workout] a sample", e);
                 uart.write_line("");
@@ -278,7 +288,7 @@ fn follow_clock(uart: Uart) {
                 write_i64(uart, i64::from(delta));
                 uart.write_line(" s");
             }
-            Err(e @ (Error::Full | Error::Unarchived | Error::Unsupported)) => end(w, uart, e, now),
+            Err(e @ (Error::Full | Error::Unsupported)) => end(w, uart, e, now),
             Err(e) => {
                 write_error(uart, "[workout] a clock step", e);
                 uart.write_line("");
@@ -321,7 +331,7 @@ fn not_mounted(uart: Uart) {
     uart.write_line("[workout] the log is not mounted");
 }
 
-/// Room for a start, in seconds, or the activity being recorded.
+/// Seconds a start records before the log drops one not archived, or the activity being recorded.
 fn room() -> Option<Result<u32, u32>> {
     with(|w| match &w.session {
         Some(s) => Err(s.id),
@@ -358,7 +368,7 @@ async fn status(uart: Uart) {
             if let Some(Ok(seconds)) = room() {
                 uart.write_str("[workout] not recording; room for ");
                 uart.write_u32(seconds);
-                uart.write_line(" s");
+                uart.write_line(" s before one not archived is dropped");
             }
         }
     }
@@ -374,15 +384,15 @@ async fn start(uart: Uart) {
 }
 
 async fn try_start(uart: Uart) -> Option<Refusal> {
-    let room_s = match room() {
-        None => None,
+    let mounted = match room() {
+        None => false,
         Some(Err(id)) => {
             uart.write_str("[workout] not started: recording ");
             uart.write_u32(id);
             uart.write_line(" already");
             return None;
         }
-        Some(Ok(seconds)) => Some(seconds),
+        Some(Ok(_)) => true,
     };
     embassy_futures::yield_now().await;
     let zone = rtc::zone().map(|z| z.offset);
@@ -391,12 +401,9 @@ async fn try_start(uart: Uart) -> Option<Refusal> {
         let utc = utc_of(rtc::seconds_of(local), zone.unwrap_or(0));
         Some((local, utc, u32::try_from(utc).ok()?))
     });
-    let (Some(seconds), Some((local, utc, start_utc))) = (room_s, clock) else {
-        return refused(uart, room_s, clock.is_some());
+    let (true, Some((local, utc, start_utc))) = (mounted, clock) else {
+        return refused(uart, mounted, clock.is_some());
     };
-    if seconds < MIN_START_SECONDS {
-        return refused(uart, room_s, true);
-    }
     let started = with(|w| {
         let id = w.log.start(CARDIO.start(start_utc, zone.and_then(zone_quarters)))?;
         let clock = WallClock::new(utc, now);
@@ -411,10 +418,7 @@ async fn try_start(uart: Uart) -> Option<Refusal> {
         Some(Err(e)) => {
             write_error(uart, "[workout] not started", e);
             uart.write_line("");
-            Some(match e {
-                Error::Full | Error::Unarchived => Refusal::Full,
-                _ => Refusal::Log,
-            })
+            Some(Refusal::Log)
         }
         Some(Ok(id)) => {
             CHANGED.signal(());
@@ -437,15 +441,10 @@ async fn try_start(uart: Uart) -> Option<Refusal> {
 }
 
 /// Says why [`refusal`] refuses a start, and returns it.
-fn refused(uart: Uart, room_s: Option<u32>, clock_set: bool) -> Option<Refusal> {
-    let why = refusal(room_s, MIN_START_SECONDS, clock_set);
-    match (why, room_s) {
-        (Some(Refusal::Full), Some(seconds)) => {
-            uart.write_str("[workout] not started: room for ");
-            uart.write_u32(seconds);
-            uart.write_line(" s; activities not yet archived fill the rest (`workout mark <id>` gives one up)");
-        }
-        (Some(Refusal::Clock), _) => uart.write_line("[workout] not started: the clock is not set (`time set`)"),
+fn refused(uart: Uart, mounted: bool, clock_set: bool) -> Option<Refusal> {
+    let why = refusal(mounted, clock_set);
+    match why {
+        Some(Refusal::Clock) => uart.write_line("[workout] not started: the clock is not set (`time set`)"),
         _ => not_mounted(uart),
     }
     why
@@ -586,6 +585,17 @@ async fn list(uart: Uart) {
         uart.write_str(", the newest ");
         uart.write_u32(shown);
         uart.write_str(" listed");
+    }
+    if let Some(left) = room_left() {
+        uart.write_str("; room for about ");
+        uart.write_u32(left);
+        uart.write_str(" more before one not archived is dropped");
+    }
+    let dropped = with(|w| w.log.dropped_unarchived()).unwrap_or(0);
+    if dropped > 0 {
+        uart.write_str("; ");
+        uart.write_u32(dropped);
+        uart.write_str(" not archived dropped since mount");
     }
     uart.write_line("");
     for s in newest.iter().flatten() {

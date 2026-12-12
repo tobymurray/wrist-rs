@@ -992,15 +992,15 @@ fn stop_released() {
     }
 }
 
-/// The face lit for as long as "Stop?" shows, and its light given back to the press's own once
-/// it ends.
+/// The face lit for as long as "Stop?" or a start's warning shows, and its light given back to
+/// the press's own once it ends.
 fn stop_light(uart: Uart, light_until: &mut Option<Instant>, stop_lit: &mut Option<Instant>) {
     let until = workout::lit_until_ms(now_ms()).map(Instant::from_millis);
     match until {
         Some(off) => {
             if light_until.is_none_or(|l| l < off) {
                 if stop_lit.is_none() {
-                    uart.write_line("[workout] Stop? lights the face");
+                    uart.write_line("[workout] the page's question lights the face");
                 }
                 backlight(true);
                 *light_until = Some(off);
@@ -1011,9 +1011,9 @@ fn stop_light(uart: Uart, light_until: &mut Option<Instant>, stop_lit: &mut Opti
             if let Some(off) = stop_lit.take() {
                 if *light_until == Some(off) {
                     *light_until = Some(Instant::now());
-                    uart.write_line("[workout] Stop? over: its light off");
+                    uart.write_line("[workout] the page's question over: its light off");
                 } else {
-                    uart.write_line("[workout] Stop? over: the press's light kept");
+                    uart.write_line("[workout] the page's question over: the press's light kept");
                 }
             }
         }
@@ -1259,7 +1259,7 @@ fn act(action: Action) {
 }
 
 /// What the workout page shows now, while it is up, and when it next changes by itself: the
-/// recording's next second, or the stop's question timing out.
+/// recording's next second, or the stop's question or a start's warning timing out.
 fn workout_view(page: Page) -> (pages::Recording, Option<u64>) {
     if page != Page::Workout {
         return (pages::Recording::Ready { room_s: None, refused: None }, None);

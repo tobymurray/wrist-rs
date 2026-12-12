@@ -13,6 +13,7 @@ use crate::read::{
     self, page_state, read_quad, Ending, Lister, Loc, PageState, Recovery, Ring, Step, Summary,
     Walker,
 };
+use crate::record::{Kind, Recent};
 
 /// The most pages a log may have: it keeps a count for each.
 pub const MAX_PAGES: u16 = 64;
@@ -112,11 +113,14 @@ struct Recording {
     frames: u8,
     durable: Durable,
     laps: u16,
+    /// Quad-words its entries take.
+    quads: u32,
 }
 
 impl Recording {
-    /// Stands for an activity recovery is closing, so that taking a page spares its start.
-    const fn guard(id: u32, first_page: u16) -> Self {
+    /// Stands for an activity recovery is closing, `quads` in size, so that taking a page
+    /// spares its start.
+    const fn guard(id: u32, first_page: u16, quads: u32) -> Self {
         Self {
             id,
             first_page,
@@ -128,6 +132,7 @@ impl Recording {
             frames: 0,
             durable: Durable { samples: 0, end: 0 },
             laps: 0,
+            quads,
         }
     }
 }
@@ -150,6 +155,8 @@ pub struct Log<F: Flash> {
     unarchived: [u16; MAX_PAGES as usize],
     /// Pages taken, or begun to be: a [`Scan`] that had not passed one is spoiled.
     taken: u32,
+    /// The sizes, in quad-words, of the newest activities that ended.
+    recent: Recent,
 }
 
 /// The stored activities, listed a few quad-words at a time ([`Log::scan_step`]) as the log
@@ -217,11 +224,12 @@ impl<F: Flash> Log<F> {
             dropped: 0,
             unarchived,
             taken: 0,
+            recent: recovery.recent,
         };
         if let Some(open) = recovery.last.filter(|s| s.ending == Ending::Open) {
             // Placed as the activity's own entry would be: where `recovery.close` says, or on
             // the next page if the head is full, unless that page holds the activity's start.
-            log.rec = Some(Recording::guard(open.header.id, open.at.page));
+            log.rec = Some(Recording::guard(open.header.id, open.at.page, open.bytes / 16));
             let closed = Entry::Marker { marker: Marker::Closed, elapsed: open.duration };
             // Failing leaves it reading as ending at its last sample all the same.
             recovery.close = match (log.place(closed, false, 1), log.head) {
@@ -230,7 +238,7 @@ impl<F: Flash> Log<F> {
                 }
                 _ => None,
             };
-            log.rec = None;
+            log.ended();
         }
         Ok((log, recovery))
     }
@@ -311,6 +319,16 @@ impl<F: Flash> Log<F> {
             room = room.saturating_add(entries);
         }
         room
+    }
+
+    /// Workouts of `kind` that [`Log::headroom`] holds, each the mean size of the newest that
+    /// ended ([`Recent::room_left`]), or `None` while one is being recorded. It reads no flash.
+    pub fn room_left(&mut self, kind: &Kind) -> Option<u32> {
+        if self.rec.is_some() {
+            return None;
+        }
+        let headroom = self.headroom();
+        Some(self.recent.room_left(headroom, kind.typical()))
     }
 
     /// Marks activity `id` archived, as [`Log::mark_archived_at`] does, finding it by reading
@@ -508,6 +526,8 @@ impl<F: Flash> Log<F> {
             frames: 0,
             durable: Durable::default(),
             laps: 0,
+            // The header and its mark's place.
+            quads: 2,
         });
         Ok(id)
     }
@@ -710,12 +730,19 @@ impl<F: Flash> Log<F> {
             }
         }
         let placed = self.place(Entry::Marker { marker: Marker::Stop, elapsed }, false, 1);
-        self.rec = None;
+        self.ended();
         match (flushed, placed) {
             (_, Ok(())) => Ok(()),
             // Out of room only because the flash failed.
             (Err(Error::Flash(e)), Err(Error::Full | Error::Unarchived)) => Err(Error::Flash(e)),
             (_, Err(e)) => Err(e),
+        }
+    }
+
+    /// The recording over, its size the newest of [`Log::room_left`]'s.
+    fn ended(&mut self) {
+        if let Some(r) = self.rec.take() {
+            self.recent.push(r.quads, r.first_page);
         }
     }
 
@@ -765,6 +792,9 @@ impl<F: Flash> Log<F> {
             match self.f.program(page, quad, &q) {
                 Ok(()) => {
                     self.pos = quad.saturating_add(span);
+                    if let Some(r) = self.rec.as_mut() {
+                        r.quads = r.quads.saturating_add(u32::from(span));
+                    }
                     return Ok(());
                 }
                 Err(e) => {
@@ -817,6 +847,7 @@ impl<F: Flash> Log<F> {
         if marks > 0 || erased.is_ok() {
             self.dropped = self.dropped.saturating_add(dropping);
             self.set_unarchived_on(next, 0);
+            self.recent.forget(next);
         }
         erased.map_err(Error::Flash)?;
         let header = Entry::Page { seq, continuing: self.rec.map(|r| r.id), ring: self.n }.encode();

@@ -158,13 +158,12 @@ workout-title = WORKOUT
 workout-bpm = { $bpm } bpm
 # No heart rate from the strap now, and nothing to say about the strap.
 workout-no-heart-rate = no heart rate
-# Before a workout: the room in the log for one, in hours and minutes.
+# Before a workout: how long one records before the log drops one not yet copied off the
+# watch, in hours and minutes.
 workout-room = { $h } h { $m } min left
 # Before a workout: what Select does.
 workout-select-starts = Select starts
-# In its place after a start was refused: no room in the log, the clock not set, or the log not
-# working.
-workout-log-full = log full
+# In its place after a start was refused: the clock not set, or the log not working.
 workout-set-clock = set the clock
 workout-log-failed = log failed
 # During a workout: the laps marked so far.
@@ -179,6 +178,14 @@ workout-hold-to-stop = hold to stop
 workout-stop = Stop?
 workout-select-stops = select: stop
 workout-back-keeps-going = back: keep going
+# After Select, with room left in the log for only a few more workouts, each the mean size of the
+# newest few: about how many, or none; that the log will drop the oldest, or one not yet copied
+# off the watch, to make room; and what Select does now.
+workout-room-for = About { $n } left
+workout-room-none = Log full
+workout-oldest-lost = upload or lose the oldest
+workout-oldest-not-uploaded-lost = oldest not uploaded will be lost
+workout-select-starts-anyway = select: start
 # The whole screen while a held button counts down to resetting the watch into its bootloader,
 # the seconds left drawn large below it; letting go stops it.
 restarting-in = Restarting in
