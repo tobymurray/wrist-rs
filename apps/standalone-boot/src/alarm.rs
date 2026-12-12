@@ -16,6 +16,7 @@ use wrist_logic::time::alarm::{minute_of_day, parse_hhmm, Alarm, Found, DAY};
 
 use crate::rtc::{self, Civil};
 use crate::uart::Uart;
+use wrist_settings::AlarmPreference;
 
 /// How long it rings with no press: the motor's own limit.
 const RING_FOR: Duration = Duration::from_millis(ALARM_FOR_MS as u64);
@@ -221,18 +222,12 @@ pub async fn command(args: &[u8], uart: Uart) {
         }
         wake if wake.starts_with("wake-test") => return wake_test(wake[9..].trim(), uart),
         "on" => match rtc::alarm() {
-            Some(a) => {
-                if crate::settings::alarm(Alarm { on: true, ..a }, uart).await.is_err() {
-                    return;
-                }
-            }
+            Some(a) => crate::settings::alarm(AlarmPreference { at: a.at, on: true }, uart).await,
             None => return uart.write_line("[alarm] no time set: alarm HH:MM"),
         },
         "off" => {
             if let Some(a) = rtc::alarm() {
-                if crate::settings::alarm(Alarm { on: false, missed: false, ..a }, uart).await.is_err() {
-                    return;
-                }
+                crate::settings::alarm(AlarmPreference { at: a.at, on: false }, uart).await;
             }
             if dismiss().is_some() {
                 crate::backlight(false);
@@ -240,11 +235,7 @@ pub async fn command(args: &[u8], uart: Uart) {
             }
         }
         time => match parse_hhmm(time).and_then(|(h, m)| Alarm::new(h, m)) {
-            Some(a) => {
-                if crate::settings::alarm(a, uart).await.is_err() {
-                    return;
-                }
-            }
+            Some(a) => crate::settings::alarm(a.into(), uart).await,
             None => {
                 return uart.write_line("[alarm] usage: alarm [HH:MM|on|off|test|wake-test <s>] (24-hour, local)");
             }

@@ -59,8 +59,8 @@ The watch runs an earlier wrist-rs.
    <offset+60>"`; within 10 s of `T` the face is an hour ahead and the console says
    `[rtc] zone change applied`. On USB the watch looks for a due change every 10 s, on
    battery as the minute turns, which is when real changes fall. The same with
-   `<offset-60>` goes back an hour once, and not again in the minute after. Finish with [`tools/wrist-time.py`](../tools/wrist-time.py). Step 13's stock recovery erases settings,
-   so step 16's `cmd time` shows no zone record.
+   `<offset-60>` goes back an hour once, and not again in the minute after. Finish with [`tools/wrist-time.py`](../tools/wrist-time.py). After step 13's 16 s hold, step 16's `cmd
+   time` shows no zone record.
 6. `cmd report 10`, under `[step] park`: SDMMC1 now off, the unused lines analog, RTC
    alarm A off, unused SRAM off in Stop with the SRAM bits of
    [`apps/standalone-boot/src/mmio.rs`](../apps/standalone-boot/src/mmio.rs) set in `PWR_CR2` and `PWR_CR4`, the IMU and
@@ -109,7 +109,7 @@ are byte for byte the ones it ran, and the recipe holds the image to the install
     blank`. If not, step 14 will refuse with `Stock N` for this watch's history, not for the
     stock version: stop and decide before going to stock.
     Then back to that stock version, in two holds of Select that do different things. First the
-    power reset, which clears the clock (the stock recovery that follows erases settings): unplug, hold
+    power reset, which clears the clock and the zone for step 16 to check: unplug, hold
     Select about 16 s, until the screen blanks and the watch restarts by itself, then let
     go; wrist-rs starts, its face reading `set time`. Then into the bootloader, as in
     INSTALL.md ("Back to stock"): with the cable in, hold Select through the countdown

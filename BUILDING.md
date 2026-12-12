@@ -144,9 +144,9 @@ cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 host.raw
 ## Bluetooth
 
 A `--features ble` image keeps the radio in reset until `ble on` on the console; `ble off`
-puts it back. That choice, the chosen strap, the alarm and the zone schedule are kept in
-flash ([wrist-settings](crates/wrist-settings/README.md)); a power reset clears only the
-clock. The console answers over the air only to a
+puts it back. That choice, the chosen strap and the alarm are kept in flash
+([wrist-settings](crates/wrist-settings/README.md)); a power reset clears the clock and the
+zone. The console answers over the air only to a
 bonded computer, over an encrypted link, and takes application updates but never the
 loader. On battery the radio advertises about once a second and keeps an idle link slow;
 `ble profile battery|cable|auto` forces one timing for testing.

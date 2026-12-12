@@ -466,28 +466,15 @@ fn set_bkp(n: u32, v: u32) {
     }
 }
 
-fn flags() -> Flags {
-    Flags::decode([bkp(backup::FLAGS), bkp(backup::STRAP_LOW)]).unwrap_or_default()
-}
-
-// The flags without their strap first, so a reset between writes leaves no strap rather than
-// one address's top over another's low word.
-fn set_flags(f: Flags) {
-    let [w, low] = f.encode();
-    set_bkp(backup::FLAGS, Flags { strap: None, ..f }.encode()[0]);
-    set_bkp(backup::STRAP_LOW, low);
-    set_bkp(backup::FLAGS, w);
-}
-
 pub fn note_set(source: Source, local: Civil) {
     set_bkp(backup::LAST_SET_AT, u32::try_from(seconds_of(local)).unwrap_or(0));
-    set_flags(Flags { source: source as u8, ..flags() });
+    set_bkp(backup::FLAGS, Flags { source: source as u8 }.encode());
 }
 
 /// Who last set the calendar, and to what.
 #[must_use]
 pub fn last_set() -> Option<(Source, Civil)> {
-    let source = Source::from_u8(flags().source)?;
+    let source = Source::from_u8(Flags::decode(bkp(backup::FLAGS))?.source)?;
     Some((source, civil_of_seconds(i64::from(bkp(backup::LAST_SET_AT)))))
 }
 
@@ -495,7 +482,7 @@ fn zone_words() -> [u32; 5] {
     backup::ZONE.map(bkp)
 }
 
-/// The live zone cursor, restored from saved preferences at boot.
+/// The zone record, if `time zone` left one since the backup domain was last reset.
 #[must_use]
 pub fn zone() -> Option<Zone> {
     Zone::decode(zone_words())
@@ -513,7 +500,7 @@ pub fn alarm_word() -> u32 {
     bkp(backup::ALARM)
 }
 
-/// The saved alarm configuration with its live spent/missed flags.
+/// The alarm with its live spent and missed flags.
 #[must_use]
 pub fn alarm() -> Option<Alarm> {
     Alarm::decode(alarm_word())
@@ -523,28 +510,8 @@ pub fn set_alarm(a: Alarm) {
     set_bkp(backup::ALARM, a.encode());
 }
 
-/// `ble on` is the saved radio preference, mirrored at boot.
-#[cfg(feature = "ble")]
-#[must_use]
-pub fn radio_wanted() -> bool {
-    flags().radio
-}
-
-#[cfg(feature = "ble")]
-pub async fn set_radio_wanted(on: bool) -> Result<(), ()> {
-    crate::settings::change(|p| p.radio = on, Uart::best_effort()).await
-}
-
-/// The saved heart-rate strap, mirrored at boot.
-#[cfg(feature = "ble")]
-#[must_use]
-pub fn strap() -> Option<backup::Strap> {
-    flags().strap
-}
-
-#[cfg(feature = "ble")]
-pub async fn set_strap(strap: Option<backup::Strap>) -> Result<(), ()> {
-    crate::settings::change(|p| p.strap = strap, Uart::best_effort()).await
+pub fn clear_alarm() {
+    set_bkp(backup::ALARM, 0);
 }
 
 pub fn clear_zone() {
@@ -683,29 +650,5 @@ pub fn write_civil(uart: Uart, c: Civil) {
             uart.write_str("0");
         }
         uart.write_u32(u32::from(v));
-    }
-}
-
-/// Only preference fields enter migration, never clock validity or provenance.
-pub fn legacy_preferences() -> wrist_settings::Preferences {
-    wrist_settings::Preferences::legacy(
-        [bkp(backup::FLAGS), bkp(backup::STRAP_LOW)],
-        alarm_word(),
-        zone_words(),
-    )
-}
-
-/// Mirrors authoritative preferences without granting validity to the calendar or its source.
-pub fn restore_preferences(p: wrist_settings::Preferences) {
-    let zone = p.live_zone(zone());
-    let alarm = p.live_alarm(alarm(), now_civil().map(wrist_logic::time::alarm::minute_of_day));
-    set_flags(Flags { radio: p.radio, strap: p.strap, ..flags() });
-    match alarm {
-        Some(a) => set_alarm(a),
-        None => set_bkp(backup::ALARM, 0),
-    }
-    match zone {
-        Some(z) => set_zone(&z),
-        None => clear_zone(),
     }
 }
