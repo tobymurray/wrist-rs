@@ -7,8 +7,8 @@
 use std::vec;
 use std::vec::Vec;
 
-use crate::flash::{Flash, Unreadable};
-use crate::format::{QUAD, QUADS_PER_PAGE};
+use super::{Flash, Unreadable, QUADS_PER_PAGE};
+use crate::plan::QUADWORD as QUAD;
 
 /// How a torn operation leaves flash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

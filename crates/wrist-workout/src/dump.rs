@@ -1,10 +1,10 @@
 //! The log as `workout dump` prints it: a line for each quad-word that is not erased, then an end
-//! line with how many, the activity being recorded, and a CRC-32 over all of it.
+//! line with how many, the activity being recorded, the log's pages, and a CRC-32 over all of it.
 //!
 //! ```text
 //! [dump] 0 1 0102...10
 //! [dump] 0 2 unreadable
-//! [dump] end 2 crc 0x1A2B3C4D recording 4
+//! [dump] end 2 crc 0x1A2B3C4D recording 4 pages 58
 //! ```
 
 use core::fmt::Write as _;
@@ -19,7 +19,7 @@ const PREFIX: &str = "[dump] ";
 /// One line of the dump, without its line ending.
 #[derive(Clone, Copy)]
 pub struct Line {
-    buf: [u8; 64],
+    buf: [u8; 80],
     len: usize,
 }
 
@@ -40,30 +40,25 @@ impl core::fmt::Write for Line {
 }
 
 fn line(args: core::fmt::Arguments) -> Line {
-    let mut l = Line { buf: [0; 64], len: 0 };
+    let mut l = Line { buf: [0; 80], len: 0 };
     let _ = l.write_str(PREFIX);
     let _ = l.write_fmt(args);
     l
 }
 
-/// The count and CRC of the quad-words dumped so far, as the watch writes them and the host reads
-/// them back.
+/// The count and CRC of the quad-words dumped so far from a log of `pages`, as the watch writes
+/// them and the host reads them back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tally {
     count: u32,
     crc: u32,
-}
-
-impl Default for Tally {
-    fn default() -> Self {
-        Self::new()
-    }
+    pages: u16,
 }
 
 impl Tally {
     #[must_use]
-    pub const fn new() -> Self {
-        Self { count: 0, crc: 0xFFFF_FFFF }
+    pub const fn new(pages: u16) -> Self {
+        Self { count: 0, crc: 0xFFFF_FFFF, pages }
     }
 
     /// The line for the quad-word at `page` and `quad`, `read` from flash, counted; none for one
@@ -95,23 +90,25 @@ impl Tally {
         self.count
     }
 
-    /// The CRC of what was counted and `recording`.
+    /// The CRC of what was counted, `recording` and the pages.
     #[must_use]
     pub fn crc(&self, recording: Option<u32>) -> u32 {
         let crc = match recording {
             Some(id) => crc32_continue(crc32_continue(self.crc, &[1]), &id.to_le_bytes()),
             None => crc32_continue(self.crc, &[0]),
         };
-        !crc
+        !crc32_continue(crc, &self.pages.to_le_bytes())
     }
 
     /// The end line, `recording` the activity being recorded.
     #[must_use]
     pub fn end(&self, recording: Option<u32>) -> Line {
-        let crc = self.crc(recording);
+        let (crc, count, pages) = (self.crc(recording), self.count, self.pages);
         match recording {
-            Some(id) => line(format_args!("end {} crc 0x{crc:08X} recording {id}", self.count)),
-            None => line(format_args!("end {} crc 0x{crc:08X} recording none", self.count)),
+            Some(id) => {
+                line(format_args!("end {count} crc 0x{crc:08X} recording {id} pages {pages}"))
+            }
+            None => line(format_args!("end {count} crc 0x{crc:08X} recording none pages {pages}")),
         }
     }
 }
@@ -120,7 +117,7 @@ impl Tally {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Parsed {
     Quad { page: u16, quad: u16, read: Result<[u8; QUAD], Unreadable> },
-    End { count: u32, crc: u32, recording: Option<u32> },
+    End { count: u32, crc: u32, recording: Option<u32>, pages: u16 },
 }
 
 /// `text` read as a line of the dump: none if it is not one, `Err` if it is one that does not read.
@@ -146,7 +143,11 @@ fn parse_rest(rest: &str) -> Option<Parsed> {
             "none" => None,
             id => Some(id.parse().ok()?),
         };
-        Parsed::End { count, crc, recording }
+        if words.next()? != "pages" {
+            return None;
+        }
+        let pages = words.next()?.parse().ok()?;
+        Parsed::End { count, crc, recording, pages }
     } else {
         let page = first.parse().ok()?;
         let quad = words.next()?.parse().ok()?;
@@ -182,7 +183,7 @@ mod tests {
 
     #[test]
     fn each_line_reads_back_as_written() {
-        let mut t = Tally::new();
+        let mut t = Tally::new(58);
         assert!(t.quad(0, 0, Ok([0xFF; QUAD])).is_none(), "erased");
         let quad = t.quad(3, 511, Ok(Q)).unwrap();
         assert_eq!(quad.as_str(), "[dump] 3 511 0123456789ABCDEF00010203040506FE");
@@ -201,27 +202,37 @@ mod tests {
             let end = t.end(recording);
             assert_eq!(
                 parse(end.as_str()),
-                Some(Ok(Parsed::End { count: 2, crc: t.crc(recording), recording })),
+                Some(Ok(Parsed::End { count: 2, crc: t.crc(recording), recording, pages: 58 })),
                 "{}",
                 end.as_str()
             );
         }
         assert_eq!(
             t.end(Some(4)).as_str(),
-            format!("[dump] end 2 crc 0x{:08X} recording 4", t.crc(Some(4)))
+            format!("[dump] end 2 crc 0x{:08X} recording 4 pages 58", t.crc(Some(4)))
         );
         assert_eq!(
             t.end(None).as_str(),
-            format!("[dump] end 2 crc 0x{:08X} recording none", t.crc(None))
+            format!("[dump] end 2 crc 0x{:08X} recording none pages 58", t.crc(None))
+        );
+        let widest = Tally { count: u32::MAX, crc: 0, pages: u16::MAX };
+        assert_eq!(
+            parse(widest.end(Some(u32::MAX)).as_str()),
+            Some(Ok(Parsed::End {
+                count: u32::MAX,
+                crc: widest.crc(Some(u32::MAX)),
+                recording: Some(u32::MAX),
+                pages: u16::MAX
+            }))
         );
     }
 
-    /// The CRC covers each place, each byte, and whether and what is being recorded.
+    /// The CRC covers each place, each byte, whether and what is being recorded, and the pages.
     #[test]
     fn the_crc_covers_every_part() {
         type Read = Result<[u8; QUAD], Unreadable>;
         let tally = |quads: &[(u16, u16, Read)]| {
-            let mut t = Tally::new();
+            let mut t = Tally::new(4);
             for &(p, q, r) in quads {
                 t.quad(p, q, r);
             }
@@ -237,25 +248,34 @@ mod tests {
             tally(&[(0, 1, Err(Unreadable))]).crc(None),
             tally(&[(0, 1, Ok(Q))]).crc(Some(0)),
             tally(&[(0, 1, Ok(Q))]).crc(Some(1)),
+            Tally { pages: 5, ..tally(&[(0, 1, Ok(Q))]) }.crc(None),
         ] {
             assert_ne!(other, base);
         }
         assert_ne!(tally(&[(0, 1, Ok(Q))]).crc(Some(1)), tally(&[(0, 1, Ok(Q))]).crc(Some(2)));
-        assert_eq!(Tally::new().crc(None), !crc32_continue(0xFFFF_FFFF, &[0]));
+        assert_eq!(
+            Tally::new(4).crc(None),
+            !crc32_continue(crc32_continue(0xFFFF_FFFF, &[0]), &[4, 0])
+        );
     }
 
     #[test]
     fn other_lines_and_broken_ones_are_told_apart() {
         assert_eq!(parse("[hb] 7  uptime 9 s"), None);
         for broken in [
+            "[dump] end 2 crc 0x0000000A recording none",
+            "[dump] end 2 crc 0x0000000A recording none pages",
+            "[dump] end 2 crc 0x0000000A recording none page 4",
+            "[dump] end 2 crc 0x0000000A recording none pages x",
+            "[dump] end 2 crc 0x0000000A recording none pages 65536",
+            "[dump] end 2 crc 0x0000000A recording none pages 4 more",
             "[dump] end 2 crc 0x0000000A",
-            "[dump] end 2 crc 0000000A recording none",
+            "[dump] end 2 crc 0000000A recording none pages 4",
             "[dump] end 2 crc 0x0000000A recording",
-            "[dump] end 2 crc 0x0000000A recording x",
-            "[dump] end 2 crc 0x0000000A recorded none",
-            "[dump] end 2 sum 0x0000000A recording none",
-            "[dump] end x crc 0x0000000A recording none",
-            "[dump] end 2 crc 0x0000000A recording none more",
+            "[dump] end 2 crc 0x0000000A recording x pages 4",
+            "[dump] end 2 crc 0x0000000A recorded none pages 4",
+            "[dump] end 2 sum 0x0000000A recording none pages 4",
+            "[dump] end x crc 0x0000000A recording none pages 4",
             "[dump] 0 1 0123",
             "[dump] 0 1 0123456789ABCDEF00010203040506FG",
             "[dump] 0 1 0123456789ABCDEF00010203040506FE00",
@@ -267,8 +287,8 @@ mod tests {
             assert_eq!(parse(broken), Some(Err(())), "{broken}");
         }
         assert_eq!(
-            parse("[dump] end 0 crc 0x0000000A recording none  \r"),
-            Some(Ok(Parsed::End { count: 0, crc: 10, recording: None }))
+            parse("[dump] end 0 crc 0x0000000A recording none pages 4  \r"),
+            Some(Ok(Parsed::End { count: 0, crc: 10, recording: None, pages: 4 }))
         );
     }
 }

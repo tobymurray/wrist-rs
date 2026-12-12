@@ -16,8 +16,8 @@
 //! - **Page header** (the first quad-word, and a copy in the last, programmed at boot if it
 //!   reads erased, so that an ECC error in one loses nothing unless a reset spoiled the copy):
 //!   magic `WKLG`, [`format::FORMAT_VERSION`], the page's sequence number in the ring, and the
-//!   activity it continues. A page of another version is not read and is erased when the ring
-//!   next needs it.
+//!   activity it continues. A page of another version or of a ring of another size is not read
+//!   and is erased when the ring next needs it.
 //! - **Retire mark** (in the head's free quad-words after its entries): programmed before the
 //!   page after the head is erased, if that page has a header of the log's, one quad-word at a
 //!   time until [`format::RETIRE_MARKS`] read back, so a reset mid-erase brings back nothing of
@@ -30,7 +30,7 @@
 //!     a later format takes another kind. The quad-word after it is left erased for its
 //!     archived mark;
 //!   - the archived mark, programmed once when the activity has been copied off the watch or
-//!     given up ([`Log::mark_archived`]). Anything there but erased flash marks it, so a mark
+//!     given up ([`Log::mark_archived_at`]). Anything there but erased flash marks it, so a mark
 //!     a reset tore reads as marked or, cut before it changed a bit, as not;
 //!   - samples: the first second's time, then up to [`format::SAMPLE_BYTES`] of one-second
 //!     frames, the count in the last byte of a quad-word they do not fill. A frame is the
@@ -88,9 +88,9 @@ extern crate std;
 
 pub mod dump;
 #[cfg(feature = "fake")]
-pub mod fake;
+pub use wrist_flash::nor::fake;
 pub mod fit;
-pub mod flash;
+pub use wrist_flash::nor as flash;
 pub mod format;
 mod log;
 pub mod read;

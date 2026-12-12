@@ -17,7 +17,9 @@ from pathlib import Path
 import wrist_port
 
 ROOT = Path(__file__).resolve().parent.parent
-DUMP_SECONDS = 120
+# A dump, minutes long over Bluetooth, has stopped once a read this long brings none of its lines.
+DUMP_IDLE_SECONDS = 15
+DUMP_END = re.compile(r'\[dump\] end [^\n]*\n')
 
 
 def fit_crc(data):
@@ -54,6 +56,16 @@ def version_line(text):
     return m.group(0).strip() if m else None
 
 
+def read_dump(link):
+    """What the watch sends until the dump's end line, or until its lines stop coming."""
+    dump = ''
+    while True:
+        more = link.read(DUMP_IDLE_SECONDS, lambda t: DUMP_END.search(dump + t))
+        dump += more
+        if DUMP_END.search(dump) or '[dump] ' not in more:
+            return dump
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     wrist_port.add_link_arguments(ap)
@@ -71,7 +83,7 @@ def main():
         if version is None:
             sys.exit('the watch did not say its version')
         link.send('workout dump')
-        dump = link.read(DUMP_SECONDS, lambda t: re.search(r'\[dump\] end [^\n]*\n', t))
+        dump = read_dump(link)
         with tempfile.NamedTemporaryFile('w', suffix='.txt') as f:
             f.write(dump)
             f.flush()

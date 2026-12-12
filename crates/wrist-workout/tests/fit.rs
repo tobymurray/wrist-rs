@@ -11,7 +11,7 @@ use proptest::prelude::*;
 use rustyfit::profile::{mesgdef, typedef};
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{fit_size, write_fit, Anchor, Creator, FitOptions, RenderError};
-use wrist_workout::{Channels, DropUnarchived, Error, Log, Start, Summary};
+use wrist_workout::{Channels, DropUnarchived, Error, Flash, Log, Start, Summary};
 
 const ALLOW: DropUnarchived = DropUnarchived::Allow;
 
@@ -387,7 +387,8 @@ fn unknown_channels_are_not_rendered() {
         channels: Channels::from_bits(2),
         zone_quarters: None,
     };
-    *f.raw(0, 0).unwrap() = Entry::Page { seq: 1, continuing: None }.encode();
+    let ring = f.pages();
+    *f.raw(0, 0).unwrap() = Entry::Page { seq: 1, continuing: None, ring }.encode();
     *f.raw(0, 1).unwrap() = Entry::Activity(header).encode();
     // Quad-word 2 is the mark's.
     *f.raw(0, 3).unwrap() = Entry::Samples { elapsed: 0, count: 4, bytes: [1; 10] }.encode();

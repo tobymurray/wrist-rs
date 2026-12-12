@@ -50,6 +50,24 @@ class Version(unittest.TestCase):
         self.assertIsNone(wrist_fit.version_line('[usb] ping\n'))
 
 
+class Dump(unittest.TestCase):
+    def sent(self, chunks):
+        """What wrist-fit reads of a dump the watch sends as `chunks`, one per read."""
+        class Link:
+            def read(self, seconds, done):
+                return chunks.pop(0) if chunks else ''
+
+        return wrist_fit.read_dump(Link())
+
+    def test_a_dump_is_read_for_as_long_as_its_lines_come(self):
+        lines = [f'[dump] 0 {q} {"00" * 16}\n' for q in range(3)] + ['[dump] end 3 crc 0x0 recording none pages 58\n']
+        self.assertEqual(self.sent(list(lines)), ''.join(lines))
+
+    def test_a_dump_that_stops_is_read_no_further(self):
+        lines = ['[dump] 0 1 ' + '00' * 16 + '\n', '[hb] 1\n', '[dump] end 1 crc 0x0 recording none pages 58\n']
+        self.assertEqual(self.sent(list(lines)), lines[0] + lines[1])
+
+
 class Out(unittest.TestCase):
     def test_a_relative_folder_is_the_callers_not_the_repositorys(self):
         class Link:
@@ -61,7 +79,7 @@ class Out(unittest.TestCase):
 
             def read(self, seconds, done):
                 return {'version': '[usb] standalone-boot 0.6.0 build\n'}.get(
-                    self.cmd, '[dump] end 0 crc 0x00000000 recording none\n')
+                    self.cmd, '[dump] end 0 crc 0x00000000 recording none pages 58\n')
 
             def close(self):
                 pass

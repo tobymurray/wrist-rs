@@ -7,8 +7,7 @@ publish.workspace = true
 description = "A workout's log in internal flash: quad-word entries that survive a reset mid-write, the ring of pages they rotate through, recovery at boot, and the FIT file rendered from a stored log. no_std, no allocation"
 
 [features]
-# A NOR flash in memory that tears writes and erases on demand, for tests here and elsewhere.
-fake = ["std"]
+fake = ["std", "wrist-flash/fake"]
 std = []
 
 [dependencies]

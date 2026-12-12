@@ -279,7 +279,7 @@ fn damage_each_entry(f: &FakeFlash, issued: &[Ev]) {
     let mut probe = f.clone();
     for page in 0..probe.pages() {
         for quad in 1..=ENTRIES_PER_PAGE {
-            match Quad::decode(&probe.read(page, quad).unwrap()) {
+            match Quad::decode(&probe.read(page, quad).unwrap(), probe.pages()) {
                 Quad::Entry(Entry::Activity(_) | Entry::Archived { .. }) | Quad::Erased => {}
                 Quad::Entry(e) => entries.push((page, quad, e)),
                 q => panic!("{q:?} at {page}:{quad}"),
@@ -334,16 +334,18 @@ fn foreign_and_stale_pages_are_never_read_and_are_erased_before_use() {
     f.fill(0, 0x00);
     f.fill(1, 0x5A);
     // A page header of another version, then what looks like entries.
-    let mut other = wrist_workout::format::Entry::Page { seq: 9, continuing: None }.encode();
+    let mut other =
+        wrist_workout::format::Entry::Page { seq: 9, continuing: None, ring: 3 }.encode();
     other[5] = 2;
     let crc = {
         let mut c = fit_encoder::Crc::new();
         c.update(b"wk");
+        c.update(&3u16.to_le_bytes());
         c.update(&other[..14]);
         c.value()
     };
     other[14..].copy_from_slice(&crc.to_le_bytes());
-    assert_eq!(Quad::decode(&other), Quad::Foreign { version: 2 });
+    assert_eq!(Quad::decode(&other, 3), Quad::Foreign { version: 2 });
     *f.raw(2, 0).unwrap() = other;
     let header = wrist_workout::format::Entry::Activity(Header {
         id: 1,
@@ -751,7 +753,7 @@ fn run(acts: &[Act], pages: u16, seed: u64, policy: DropUnarchived) {
                 let page = u16::from(n) % pages;
                 let mut header = |q| {
                     matches!(
-                        log.flash().raw(page, q).map(|q| Quad::decode(q)),
+                        log.flash().raw(page, q).map(|q| Quad::decode(q, pages)),
                         Some(Quad::Entry(Entry::Page { .. }))
                     )
                 };
@@ -910,7 +912,9 @@ proptest! {
 
 #[test]
 fn an_erased_quad_word_is_never_an_entry() {
-    assert_eq!(Quad::decode(&[0xFF; QUAD]), Quad::Erased);
+    for ring in [2, 58] {
+        assert_eq!(Quad::decode(&[0xFF; QUAD], ring), Quad::Erased);
+    }
 }
 
 /// Fills two pages: two short activities and a long one starting on page 0, the last stopped
@@ -1034,7 +1038,7 @@ fn mount_reports_where_it_closed() {
     let close = read::recover(&mut roomy).close.unwrap();
     assert_eq!((close.0.page, close.0.quad), (0, last), "past the last programmed, and one more");
     let closed = marker(Marker::Closed, u32::from(last - 4) * PER_QUAD);
-    assert_eq!(Quad::decode(&close.1), Quad::Entry(closed));
+    assert_eq!(Quad::decode(&close.1, roomy.pages()), Quad::Entry(closed));
     let (_, before) = Log::mount(f.clone(), ALLOW).unwrap();
     let mut pure = f.clone();
     assert_eq!(read::recover(&mut pure).close, None, "no room in the head");
@@ -1088,7 +1092,8 @@ fn the_activity_being_recorded_is_marked() {
 /// Quad-words programmed by hand: a page header, then `entries`, an activity's header
 /// followed by its mark's place, erased.
 fn handmade(f: &mut FakeFlash, page: u16, seq: u32, continuing: Option<u32>, entries: &[Entry]) {
-    *f.raw(page, 0).unwrap() = Entry::Page { seq, continuing }.encode();
+    let ring = f.pages();
+    *f.raw(page, 0).unwrap() = Entry::Page { seq, continuing, ring }.encode();
     let mut q = 1;
     for e in entries {
         *f.raw(page, q).unwrap() = e.encode();
@@ -1205,7 +1210,8 @@ fn an_activity_ends_where_its_pages_do() {
     assert_eq!((s.samples, s.ending), (11, Ending::Cut));
     assert_eq!(events(log.flash(), &s).last(), Some(&Ev::End(11, Ending::Cut)));
     // With page 1 continuing it, the torn page 2 still ends it.
-    *f.raw(1, 0).unwrap() = Entry::Page { seq: 2, continuing: Some(1) }.encode();
+    let ring = f.pages();
+    *f.raw(1, 0).unwrap() = Entry::Page { seq: 2, continuing: Some(1), ring }.encode();
     let mut log = mount(f);
     let s = list(&mut log)[0];
     assert_eq!((s.samples, s.ending), (22, Ending::Cut));
@@ -1286,7 +1292,7 @@ fn a_mark_is_programmed_once_and_kept() {
         Ok(Some(after[0]))
     );
     assert_eq!(
-        Quad::decode(&log.flash().raw(at.page, at.quad + 1).unwrap().clone()),
+        Quad::decode(&log.flash().raw(at.page, at.quad + 1).unwrap().clone(), log.flash().pages()),
         Quad::Entry(Entry::Archived { id: 1 })
     );
     assert_eq!(log.mark_archived(9), Err(Error::NoSuchActivity));
@@ -1613,7 +1619,8 @@ fn an_open_activity_is_closed_past_an_unreadable_page_header() {
 /// marks go.
 fn free_quads(f: &FakeFlash, page: u16) -> Vec<u16> {
     let mut f = f.clone();
-    let mut read = |q| Quad::decode(&f.read(page, q).unwrap_or([0; QUAD]));
+    let ring = f.pages();
+    let mut read = |q| Quad::decode(&f.read(page, q).unwrap_or([0; QUAD]), ring);
     let entry = |q: &Quad| !matches!(q, Quad::Erased | Quad::Entry(Entry::Page { .. }));
     let last = (1..QUADS_PER_PAGE).rev().find(|&q| entry(&read(q))).unwrap();
     (last + 1..QUADS_PER_PAGE).filter(|&q| read(q) == Quad::Erased).collect()
@@ -1675,8 +1682,9 @@ fn an_unreadable_retire_quad_hides_nothing() {
 /// The retire marks in `page`.
 fn retire_marks(f: &mut FakeFlash, page: u16) -> Vec<u16> {
     let retire = Quad::Entry(Entry::Retire);
+    let ring = f.pages();
     (1..QUADS_PER_PAGE)
-        .filter(|&q| f.read(page, q).map(|w| Quad::decode(&w)) == Ok(retire))
+        .filter(|&q| f.read(page, q).map(|w| Quad::decode(&w, ring)) == Ok(retire))
         .collect()
 }
 
@@ -1848,7 +1856,10 @@ fn a_damaged_resume_loses_only_its_own_seconds() {
     log.stop(70).unwrap();
     let mut f = log.into_inner();
     // The header, its mark's place, three quad-words of samples, the pause, then the resume.
-    assert_eq!(Quad::decode(&f.read(0, 7).unwrap()), Quad::Entry(marker(Marker::Resume, 40)));
+    assert_eq!(
+        Quad::decode(&f.read(0, 7).unwrap(), f.pages()),
+        Quad::Entry(marker(Marker::Resume, 40))
+    );
     f.make_unreadable(0, 7);
     let mut log = mount(f);
     let s = list(&mut log)[0];
@@ -2041,6 +2052,9 @@ fn a_scan_in_slices_of_any_size_lists_what_one_go_does() {
     assert_eq!(whole.len(), 3);
     assert!(whole[0].damaged > 0 && whole[1].archived);
     assert_eq!(list(&mut log), whole);
+    for s in &whole[..2] {
+        assert_eq!(read::find(log.flash(), s.header.id), Some(*s));
+    }
     for steps in (1..=64).chain([501, 502, 503, 504, 1004, 1005, u16::MAX]) {
         assert_eq!(sliced(&mut log, steps), whole, "{steps} at a time");
     }
@@ -2160,4 +2174,81 @@ fn a_summary_whose_place_holds_another_header_marks_nothing() {
     let stale = Summary { at: all[1].at, ..all[0] };
     assert_eq!(log.mark_archived_at(&stale), Err(Error::NoSuchActivity));
     assert!(list(&mut log).iter().all(|s| !s.archived));
+}
+
+/// `old`'s pages at the top of a log of `pages`, as far as they fit, as a new flash map lays a
+/// log of another size over them: below, blank pages and anything else at all.
+fn laid_over(old: &mut FakeFlash, pages: u16, seed: u64) -> FakeFlash {
+    let mut f = FakeFlash::new(pages, seed);
+    let base = pages.saturating_sub(old.pages());
+    let mut rng = seed;
+    for page in 0..base {
+        match page % 5 {
+            0 => {}
+            1 => f.fill(page, 0x00),
+            2 => f.fill(page, 0x5A),
+            3 => {
+                for quad in 0..QUADS_PER_PAGE {
+                    rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    let bytes =
+                        (u128::from(rng) << 64 | u128::from(rng.rotate_left(29))).to_le_bytes();
+                    *f.raw(page, quad).unwrap() = bytes;
+                    f.mark_programmed(page, quad);
+                }
+            }
+            _ => {
+                f.make_unreadable(page, 0);
+                f.make_unreadable(page, QUADS_PER_PAGE - 1);
+            }
+        }
+    }
+    for page in 0..old.pages().min(pages) {
+        for quad in 0..QUADS_PER_PAGE {
+            let q = old.read(page, quad).unwrap();
+            if q != [0xFF; QUAD] {
+                *f.raw(base + page, quad).unwrap() = q;
+                f.mark_programmed(base + page, quad);
+            }
+        }
+    }
+    f
+}
+
+#[test]
+fn a_log_of_another_size_lists_nothing_and_is_taken_in_turn() {
+    const PAGES: u16 = 58;
+    let page = PER_QUAD * u32::from(ENTRIES_PER_PAGE);
+    for size in [2, 4, PAGES - 1, PAGES + 1, MAX_PAGES] {
+        for seed in 1..=3 {
+            let mut old = mount(FakeFlash::new(size, seed));
+            for s in [page / 2, page, page / 4] {
+                workout(&mut old, s);
+            }
+            assert_ne!(list(&mut old).len(), 0);
+            let mut old = old.into_inner();
+
+            let (mut log, recovery) = Log::mount(laid_over(&mut old, PAGES, seed), REFUSE).unwrap();
+            assert!(log.counts_hold());
+            assert_eq!(recovery.last, None, "{size}, {seed}");
+            assert!(list(&mut log).is_empty(), "{size}, {seed}");
+
+            // One recording takes every page in turn, each erased once.
+            let id = log.start(START).unwrap();
+            let mut t = 0;
+            let err = loop {
+                match log.heart_rate(t, Some(140)) {
+                    Ok(()) => t += 1,
+                    Err(e) => break e,
+                }
+            };
+            assert_eq!(err, Error::Full);
+            log.stop(t).unwrap();
+            assert!(log.counts_hold());
+            for p in 0..PAGES {
+                assert_eq!(log.flash().erases(p), 1, "page {p}, {size}, {seed}");
+            }
+            let ids: Vec<u32> = list(&mut log).iter().map(|s| s.header.id).collect();
+            assert_eq!(ids, [id]);
+        }
+    }
 }

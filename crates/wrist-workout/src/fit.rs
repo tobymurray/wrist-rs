@@ -119,7 +119,7 @@ struct Plan {
 }
 
 fn plan<F: Flash>(f: &mut F, id: u32, o: &FitOptions<'_>) -> Result<Plan, RenderError> {
-    let summary = read::find(f, id).ok_or(RenderError::NotFound)?;
+    let summary = read::find_in(f, id).ok_or(RenderError::NotFound)?;
     if !summary.readable() {
         return Err(RenderError::Unreadable);
     }
@@ -198,7 +198,7 @@ pub fn fit_size<F: Flash>(f: &mut F, id: u32, o: &FitOptions<'_>) -> Result<u32,
 ///
 /// Render a stopped activity, one not [`Summary::recording`]: its file is then the same
 /// every time, so it can be sized with [`fit_size`] beforehand and marked archived
-/// ([`crate::Log::mark_archived`]) once it has been sent whole. Both passes run in this call,
+/// ([`crate::Log::mark_archived_at`]) once it has been sent whole. Both passes run in this call,
 /// which holds the flash.
 ///
 /// # Errors

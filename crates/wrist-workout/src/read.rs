@@ -23,17 +23,18 @@ pub struct Loc {
 pub(crate) enum PageState {
     /// One of ours, in the ring at `seq`, starting with the rest of `continuing`.
     Valid { seq: u32, continuing: Option<u32> },
-    /// Retired, erased, torn, another format's or someone else's: not in the ring.
+    /// Retired, erased, torn, another format's, another ring's or someone else's: not in the ring.
     Other,
 }
 
 pub(crate) fn read_quad<F: Flash>(f: &mut F, page: u16, quad: u16) -> Quad {
-    f.read(page, quad).map_or(Quad::Invalid, |q| Quad::decode(&q))
+    let ring = f.pages();
+    f.read(page, quad).map_or(Quad::Invalid, |q| Quad::decode(&q, ring))
 }
 
 pub(crate) fn page_state<F: Flash>(f: &mut F, page: u16) -> PageState {
     for quad in [HEADER_QUAD, HEADER_COPY_QUAD] {
-        if let Quad::Entry(Entry::Page { seq, continuing }) = read_quad(f, page, quad) {
+        if let Quad::Entry(Entry::Page { seq, continuing, .. }) = read_quad(f, page, quad) {
             return PageState::Valid { seq, continuing };
         }
     }
@@ -306,7 +307,7 @@ pub struct Summary {
     pub ending: Ending,
     /// Whether it is being recorded now.
     pub recording: bool,
-    /// Whether it was marked archived ([`crate::Log::mark_archived`]): the ring drops it
+    /// Whether it was marked archived ([`crate::Log::mark_archived_at`]): the ring drops it
     /// without asking.
     pub archived: bool,
 }
@@ -596,8 +597,20 @@ impl Lister {
     }
 }
 
-/// Every activity in the log, oldest first, as `found` is handed each.
-pub fn list<F: Flash>(f: &mut F, mut found: impl FnMut(&Summary)) {
+/// Every activity in the log, oldest first, as `found` is handed each, reading every page in
+/// one go.
+#[cfg(any(test, feature = "std"))]
+pub fn list<F: Flash>(f: &mut F, found: impl FnMut(&Summary)) {
+    each(f, found);
+}
+
+/// The activity numbered `id`, if the log holds it, reading every page in one go.
+#[cfg(any(test, feature = "std"))]
+pub fn find<F: Flash>(f: &mut F, id: u32) -> Option<Summary> {
+    find_in(f, id)
+}
+
+fn each<F: Flash>(f: &mut F, mut found: impl FnMut(&Summary)) {
     let ring = Ring::read(f);
     let mut lister = Lister::default();
     walk_ring(f, &ring, None, |item| {
@@ -611,10 +624,9 @@ pub fn list<F: Flash>(f: &mut F, mut found: impl FnMut(&Summary)) {
     }
 }
 
-/// The activity numbered `id`, if the log holds it.
-pub fn find<F: Flash>(f: &mut F, id: u32) -> Option<Summary> {
+pub(crate) fn find_in<F: Flash>(f: &mut F, id: u32) -> Option<Summary> {
     let mut hit = None;
-    list(f, |s| {
+    each(f, |s| {
         if s.header.id == id {
             hit = Some(*s);
         }
@@ -710,7 +722,7 @@ pub fn recover<F: Flash>(f: &mut F) -> Recovery {
     let ring = Ring::read(f);
     let mut last: Option<Summary> = None;
     let mut max_id: Option<u32> = None;
-    list(f, |s| {
+    each(f, |s| {
         max_id = Some(max_id.map_or(s.header.id, |m| m.max(s.header.id)));
         last = Some(*s);
     });

@@ -16,7 +16,7 @@ use wrist_display::glass::pages::Recording;
 use wrist_logic::pages::Press;
 use wrist_logic::workout::{refusal, Act, Page, Pressed, Refusal};
 
-use crate::log_flash::{Fault, Pages};
+use crate::bank2::{Fault, Region, WORKOUT_LOG};
 use crate::rtc;
 use crate::uart::Uart;
 
@@ -31,7 +31,7 @@ struct Session {
 }
 
 struct Workout {
-    log: Log<Pages>,
+    log: Log<Region>,
     session: Option<Session>,
 }
 
@@ -69,7 +69,7 @@ fn now_ms() -> u64 {
 /// found.
 pub fn mount(uart: Uart, label: &str) {
     let started = Instant::now();
-    let mounted = Log::mount(Pages, DropUnarchived::Refuse);
+    let mounted = Log::mount(WORKOUT_LOG, DropUnarchived::Refuse);
     let took = started.elapsed().as_micros();
     uart.write_str(label);
     match mounted {
@@ -523,6 +523,7 @@ async fn each_activity<T>(acc: &mut T, begin: impl Fn(&mut T), found: impl Fn(&m
     loop {
         begin(acc);
         let Some(mut scan) = with(|w| w.log.scan()) else { return false };
+        embassy_futures::yield_now().await;
         loop {
             match with(|w| w.log.scan_step(&mut scan, SCAN_STEPS, |s| found(acc, s))) {
                 None => return false,
@@ -599,14 +600,15 @@ async fn dump(uart: Uart) {
     use wrist_workout::Flash as _;
     // Quad-words read and written between `Uart::pace` yields.
     const STEP: u16 = 8;
-    let mut tally = wrist_workout::dump::Tally::new();
-    for page in 0..Pages.pages() {
+    let mut log = WORKOUT_LOG;
+    let mut tally = wrist_workout::dump::Tally::new(log.pages());
+    for page in 0..log.pages() {
         for quad in 0..wrist_workout::format::QUADS_PER_PAGE {
             if quad % STEP == 0 {
                 uart.pace().await;
                 crate::console::make_room().await;
             }
-            if let Some(line) = tally.quad(page, quad, Pages.read(page, quad)) {
+            if let Some(line) = tally.quad(page, quad, log.read(page, quad)) {
                 uart.write_line(line.as_str());
             }
         }

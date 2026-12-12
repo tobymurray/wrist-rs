@@ -1,7 +1,7 @@
 //! What `flash survey` reports, decoded on the host: the page map, the regions, the flash
 //! registers, and which ECC errors the NMI may return from.
 
-use crate::layout::{bank1, bank2};
+use crate::layout::{bank1, bank2, Bank, Pages};
 use crate::plan::PAGE_SIZE;
 
 /// Pages in each bank.
@@ -91,26 +91,26 @@ pub struct Region {
     pub name: &'static str,
 }
 
-const fn region(area: Area, pages: core::ops::Range<u16>, name: &'static str) -> Region {
-    Region { area, pages, name }
+const fn region<B: Bank>(pages: Pages<B>, name: &'static str) -> Region {
+    Region { area: B::AREA, pages: pages.range(), name }
 }
 
 /// Every region the survey reports, in the order it reads them, as [`crate::layout`] names them.
 pub const REGIONS: [Region; 14] = [
-    region(Area::Bank1, bank1::LOADER, "loader"),
-    region(Area::Bank1, bank1::ACTIVE, "active"),
-    region(Area::Bank1, bank1::DFU, "dfu"),
-    region(Area::Bank1, bank1::STATE..bank1::STATE + 1, "state"),
-    region(Area::Bank1, bank1::UNUSED, "unused"),
-    region(Area::Bank2, bank2::STOCK_SPILL, "stock spill"),
-    region(Area::Bank2, bank2::UNERASED_LOW, "unerased"),
-    region(Area::Bank2, bank2::SELF_TEST..bank2::SELF_TEST + 1, "self-test"),
-    region(Area::Bank2, bank2::UNERASED_HIGH, "unerased"),
-    region(Area::Bank2, bank2::RESERVE, "reserve"),
-    region(Area::Bank2, bank2::SETTINGS, "settings"),
-    region(Area::Bank2, bank2::STAGING, "staging"),
-    region(Area::Bank2, bank2::GLYPH_STORE, "glyph store"),
-    region(Area::Bank2, bank2::WORKOUT_LOG, "workout log"),
+    region(bank1::LOADER, "loader"),
+    region(bank1::ACTIVE, "active"),
+    region(bank1::DFU, "dfu"),
+    region(Pages::<crate::layout::Bank1>::page(bank1::STATE), "state"),
+    region(bank1::UNUSED, "unused"),
+    region(bank1::GLYPH_STORE, "glyph store"),
+    region(bank2::STOCK_SPILL, "stock spill"),
+    region(bank2::UNERASED_LOW, "unerased"),
+    region(Pages::<crate::layout::Bank2>::page(bank2::SELF_TEST), "self-test"),
+    region(bank2::UNERASED_HIGH, "unerased"),
+    region(bank2::RESERVE, "reserve"),
+    region(bank2::STAGING, "staging"),
+    region(bank2::SETTINGS, "settings"),
+    region(bank2::WORKOUT_LOG, "workout log"),
 ];
 
 /// The index in [`REGIONS`] of the region `page` of `area` lies in.
@@ -170,12 +170,11 @@ pub mod code_op {
 /// (RM0456 7.9.11, 7.9.12; 20 bits only on the 2 Mbyte parts).
 pub const ADDR_MASK: u32 = 0x1F_FFFF;
 
-/// An operation `OPSR` says a reset interrupted: `CODE_OP`, the bank and the offset in it.
+/// An operation `OPSR` says a reset interrupted: `CODE_OP`, where, and the offset there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interrupted {
     pub code: u8,
-    pub bank2: bool,
-    pub system_flash: bool,
+    pub area: Area,
     pub offset: u32,
 }
 
@@ -242,6 +241,17 @@ impl Ecc {
     }
 }
 
+/// `SYSF_*` wins over `BK_*` (RM0456 7.9.11, 7.9.12).
+const fn area(system: bool, bank2: bool) -> Area {
+    if system {
+        Area::System
+    } else if bank2 {
+        Area::Bank2
+    } else {
+        Area::Bank1
+    }
+}
+
 /// The error `eccr` records, if either flag is set.
 #[must_use]
 pub const fn ecc(eccr: u32) -> Option<Ecc> {
@@ -250,13 +260,7 @@ pub const fn ecc(eccr: u32) -> Option<Ecc> {
     if !corrected && !double {
         return None;
     }
-    let area = if eccr & SYSF_ECC != 0 {
-        Area::System
-    } else if eccr & BK_ECC != 0 {
-        Area::Bank2
-    } else {
-        Area::Bank1
-    };
+    let area = area(eccr & SYSF_ECC != 0, eccr & BK_ECC != 0);
     Some(Ecc { corrected, double, area, offset: eccr & ADDR_MASK })
 }
 
@@ -267,12 +271,7 @@ pub const fn interrupted(opsr: u32) -> Option<Interrupted> {
     if code == 0 {
         return None;
     }
-    Some(Interrupted {
-        code,
-        bank2: opsr & OPSR_BK_OP != 0,
-        system_flash: opsr & OPSR_SYSF_OP != 0,
-        offset: opsr & ADDR_MASK,
-    })
+    Some(Interrupted { code, area: area(opsr & OPSR_SYSF_OP != 0, opsr & OPSR_BK_OP != 0), offset: opsr & ADDR_MASK })
 }
 
 /// The NMI's catch armed for one page of `area`; never 0, which means disarmed.
@@ -437,7 +436,7 @@ mod tests {
             assert!(r.area != Area::System, "{r:?}");
             assert!(r.pages.start < r.pages.end && usize::from(r.pages.end) <= PAGES_PER_BANK, "{r:?}");
         }
-        assert!(REGIONS[0].pages.start >= bank1::LIBRARY.end, "UNA's bootloader and library are never read");
+        assert!(REGIONS[0].pages.start >= bank1::LIBRARY.end(), "UNA's bootloader and library are never read");
         for w in REGIONS.windows(2) {
             let ordered = w[0].area == w[1].area && w[0].pages.end <= w[1].pages.start;
             assert!(ordered || (w[0].area, w[1].area) == (Area::Bank1, Area::Bank2), "{w:?}");
@@ -452,8 +451,11 @@ mod tests {
         assert_eq!(region_at(Area::Bank1, 48).map(|i| REGIONS[i].name), Some("loader"));
         assert_eq!(region_at(Area::Bank1, 181).map(|i| REGIONS[i].name), Some("state"));
         assert_eq!(region_at(Area::Bank2, 46).map(|i| REGIONS[i].name), Some("self-test"));
-        assert_eq!(region_at(Area::Bank2, 251).map(|i| REGIONS[i].name), Some("glyph store"));
-        assert_eq!(region_at(Area::Bank2, 252).map(|i| REGIONS[i].name), Some("workout log"));
+        assert_eq!(region_at(Area::Bank1, 197).map(|i| REGIONS[i].name), Some("unused"));
+        assert_eq!(region_at(Area::Bank1, 198).map(|i| REGIONS[i].name), Some("glyph store"));
+        assert_eq!(region_at(Area::Bank2, 195).map(|i| REGIONS[i].name), Some("staging"));
+        assert_eq!(region_at(Area::Bank2, 196).map(|i| REGIONS[i].name), Some("settings"));
+        assert_eq!(region_at(Area::Bank2, 198).map(|i| REGIONS[i].name), Some("workout log"));
         assert_eq!(region_at(Area::System, 8), None);
     }
 
@@ -540,7 +542,9 @@ mod tests {
         let r = Registers { opsr: (3 << 29) | (1 << 21) | 0x1_8800, ..reset() };
         let op = r.interrupted().unwrap();
         assert_eq!(op.name(), "page erase");
-        assert!(op.bank2 && !op.system_flash);
+        assert_eq!(op.area, Area::Bank2);
+        assert_eq!(interrupted((3 << 29) | (1 << 22) | (1 << 21)).unwrap().area, Area::System, "SYSF_OP wins");
+        assert_eq!(interrupted(3 << 29).unwrap().area, Area::Bank1);
         assert_eq!(op.page(), 0x1_8800 / 8192);
     }
 
