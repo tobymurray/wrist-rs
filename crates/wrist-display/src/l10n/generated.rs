@@ -229,7 +229,7 @@ pub enum Msg {
     WorkoutSelectStops,
     /// `back: keep going`
     WorkoutBackKeepsGoing,
-    // After Select, with room left in the log for only a few workouts like the last: about how many, or none; that the log will drop the oldest, or one not yet copied off the watch, to make room; and what Select does now.
+    // After Select, with room left in the log for only a few more workouts, each the mean size of the newest few: about how many, or none; that the log will drop the oldest, or one not yet copied off the watch, to make room; and what Select does now.
     /// `About {$n} left`
     WorkoutRoomFor { n: u32 },
     /// `Log full`

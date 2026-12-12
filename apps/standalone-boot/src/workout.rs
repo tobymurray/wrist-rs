@@ -14,7 +14,7 @@ use wrist_workout::{DropUnarchived, Ending, Error, Log, Scanned, Summary};
 
 use wrist_display::glass::pages::Recording;
 use wrist_logic::pages::Press;
-use wrist_logic::workout::{refusal, warns, Act, Page, Pressed, Refusal};
+use wrist_logic::workout::{refusal, start_check, Act, Page, Pressed, Refusal};
 
 use crate::bank2::{Fault, Region, WORKOUT_LOG};
 use crate::rtc;
@@ -151,16 +151,16 @@ pub fn page_left() {
     PAGE.lock(|p| p.set(Page::new()));
 }
 
-/// Workouts like the newest that fit before the log drops one not yet archived, while none is
-/// being recorded.
+/// Workouts the mean size of the newest few that fit before the log drops one not yet archived,
+/// while none is being recorded.
 fn room_left() -> Option<u32> {
     with(|w| w.log.room_left(&CARDIO)).flatten()
 }
 
 /// `press`, made at `made_ms`, on the page: what it did, the act it asked for handed on.
 pub fn press(uart: Uart, press: Press, made_ms: u64) -> Pressed {
-    let warn = room_left().is_some_and(warns) && clock_set();
-    let pressed = on_page(|p, id| p.press(press, id, made_ms, warn));
+    let start = start_check(room_left(), clock_set());
+    let pressed = on_page(|p, id| p.press(press, id, made_ms, start));
     if let Pressed::Kept(Some(act)) = pressed {
         if !ask(act) {
             uart.write_line("[workout] the page's press dropped: the recorder is busy");
@@ -194,10 +194,8 @@ pub fn view(now_ms: u64) -> (Recording, Option<u64>) {
         *p = p.following(id);
         *p
     });
-    if page.warning(now_ms, None) {
-        if let Some(left) = room_left() {
-            return (Recording::Warning { left }, page.ends_ms());
-        }
+    if let Some(left) = page.warning(now_ms, None) {
+        return (Recording::Warning { left }, page.ends_ms());
     }
     let shown = with(|w| match &w.session {
         Some(s) => {

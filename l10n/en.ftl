@@ -177,9 +177,9 @@ workout-hold-to-stop = hold to stop
 workout-stop = Stop?
 workout-select-stops = select: stop
 workout-back-keeps-going = back: keep going
-# After Select, with room left in the log for only a few workouts like the last: about how many,
-# or none; that the log will drop the oldest, or one not yet copied off the watch, to make room;
-# and what Select does now.
+# After Select, with room left in the log for only a few more workouts, each the mean size of the
+# newest few: about how many, or none; that the log will drop the oldest, or one not yet copied
+# off the watch, to make room; and what Select does now.
 workout-room-for = About { $n } left
 workout-room-none = Log full
 workout-oldest-lost = upload or lose the oldest
