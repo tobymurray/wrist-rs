@@ -140,11 +140,15 @@ fn a_record_round_trips_as_bytes_and_bad_bytes_are_not_one() {
 fn a_record_that_names_no_place_in_the_volume_is_refused() {
     let f = fixture();
     let b = f.plan.record().to_bytes();
-    let spoil: [(usize, &[u8]); 7] = [
+    let g = *open_ok(f.base.clone()).geometry();
+    let heap_end = u64::from(g.cluster_heap_offset())
+        + u64::from(g.cluster_count()) * u64::from(g.cluster_size() / 512);
+    let spoil: [(usize, &[u8]); 8] = [
         (12, &0u32.to_le_bytes()),          // no clusters
         (8, &1u32.to_le_bytes()),           // cluster 1 is not in the heap
         (8, &0xFFFF_FF00u32.to_le_bytes()), // past the heap
         (24, &5u64.to_le_bytes()),          // a sector before the heap
+        (24, &heap_end.to_le_bytes()),      // the sector after the heap
         (24, &u32::MAX.to_le_bytes()),      // past the device's end
         (43, &[2]),                         // a set of two entries
         (42, &[14]),                        // a slot of four from entry 14
@@ -476,6 +480,19 @@ fn a_run_whose_first_sector_is_not_the_appends_is_leaked_not_freed() {
     assert!(matches!(f.found(f.after(1)), Found::NotCommitted { leaked: true }));
     // Nothing out: nothing to do.
     assert!(matches!(f.found(f.after(0)), Found::NotCommitted { leaked: false }));
+}
+
+#[test]
+fn a_run_only_partly_allocated_is_leaked_even_when_its_first_sector_is_the_appends() {
+    let f = fixture();
+    // Everything but the commit went out, then one of the run's bits was cleared: the run is
+    // not all the append's, so none of it is freed, though its data is the append's.
+    let mut img = Img::new(f.after(f.writes.len() - 1));
+    img.set_bit(f.plan.first_cluster() + f.plan.clusters() - 1, false);
+    let mut v = open_ok(img.data.clone());
+    let found = block_on(v.recover(&f.plan.record())).unwrap();
+    assert!(matches!(found, Found::NotCommitted { leaked: true }), "{found:?}");
+    assert_eq!(v.into_device().data, img.data, "nothing written");
 }
 
 #[test]

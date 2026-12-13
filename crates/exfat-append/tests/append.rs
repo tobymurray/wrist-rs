@@ -8,7 +8,7 @@ mod common;
 use common::*;
 use exfat_append::{
     AppendDir, Appended, BlockDevice, Dir, Plan, Refusal, SectorWrite, Source, Timestamp, Volume,
-    WriteError, WriteKind, MAX_APPEND_NAME, SECTOR_SIZE,
+    WriteError, WriteKind, MAX_APPEND_LEN, MAX_APPEND_NAME, SECTOR_SIZE,
 };
 use fatfs_oracle::FatFs;
 use std::convert::Infallible;
@@ -914,4 +914,46 @@ fn a_folder_found_by_another_volume_or_an_earlier_open_is_refused() {
         assert_ne!(own, dir);
         assert_eq!(go(v, &own), Ok(()));
     }
+}
+
+/// A device holding only an image's nonzero sectors, for a volume too big to keep whole.
+struct Sparse(std::collections::BTreeMap<u64, [u8; 512]>);
+
+impl BlockDevice for Sparse {
+    type Error = Infallible;
+
+    fn read(
+        &mut self,
+        lba: u64,
+        s: &mut [u8; 512],
+    ) -> impl std::future::Future<Output = Result<(), Infallible>> {
+        *s = self.0.get(&lba).copied().unwrap_or([0; 512]);
+        std::future::ready(Ok(()))
+    }
+}
+
+#[test]
+fn a_file_of_the_largest_length_plans_and_one_byte_more_is_too_large() {
+    // A volume of 1.1 GiB: room for a file of 1 GiB and more.
+    let image = formatted(2_400_000, false, 32 << 20, |fs| fs.mkdir("d").unwrap());
+    let sparse = image
+        .as_chunks::<512>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.iter().any(|&b| b != 0))
+        .map(|(i, s)| (i as u64, *s))
+        .collect();
+    drop(image);
+    let mut v = block_on(Volume::open(Sparse(sparse), 0)).unwrap();
+    let g = *v.geometry();
+    let cluster = g.cluster_size();
+    assert!(u64::from(g.cluster_count()) * u64::from(cluster) > u64::from(MAX_APPEND_LEN) + 1);
+    let dir = block_on(v.append_dir("d")).unwrap();
+    let first = [0x5Au8; 512];
+    let mut go =
+        |len| block_on(v.plan_append(&dir, "big.fit", len, when(), when(), &mut &first[..]));
+    let p = go(MAX_APPEND_LEN).unwrap();
+    assert_eq!((p.len(), p.clusters()), (MAX_APPEND_LEN, MAX_APPEND_LEN / cluster));
+    assert!(matches!(go(MAX_APPEND_LEN + 1), Err(WriteError::TooLarge)));
 }

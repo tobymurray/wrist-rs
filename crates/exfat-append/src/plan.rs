@@ -85,14 +85,12 @@ impl BitRun {
             .saturating_add(u32::try_from(at).unwrap_or(u32::MAX).saturating_mul(8));
         let start = self.start_bit();
         let end = start.saturating_add(self.clusters);
-        (0..8u32).fold(0u8, |m, b| {
-            let bit = byte_bit.saturating_add(b);
-            if bit >= start && bit < end {
-                m | 1u8.checked_shl(b).unwrap_or(0)
-            } else {
-                m
-            }
-        })
+        // The byte's bits below the run's end and not below its start; at most 8 each.
+        let below = |bit: u32| {
+            let n = bit.saturating_sub(byte_bit).min(8);
+            1u32.checked_shl(n).unwrap_or(0).saturating_sub(1)
+        };
+        u8::try_from(below(end) & !below(start)).unwrap_or(0)
     }
 }
 
@@ -451,7 +449,7 @@ impl Plan {
     /// Always `false`: an append is never of an empty file.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        false
     }
 
     /// The run's first cluster.
@@ -733,16 +731,15 @@ impl<'a> Planning<'a> {
         }
     }
 
-    /// The directory is read and the slot found: the bitmap comes next.
+    /// The directory is read and the slot found: the bitmap comes next, the phase returned.
     fn slot_found<E, S>(
         &mut self,
         v: &Opened,
         slot: Option<(Pos, Option<Pos>)>,
-    ) -> Result<(), WriteError<E, S>> {
+    ) -> Result<Phase, WriteError<E, S>> {
         self.slot = slot.ok_or(WriteError::NoSlot)?;
         let search = RunSearch::new(self.clusters, v.geometry.cluster_count());
-        self.phase = Phase::Run { search, i: 0 };
-        Ok(())
+        Ok(Phase::Run { search, i: 0 })
     }
 
     /// The sector the phase needs, moving through phases that need none.
@@ -757,14 +754,14 @@ impl<'a> Planning<'a> {
                     }
                     // The directory's last cluster, with no end-of-directory entry.
                     let slot = search.found().map(|s| (s, None));
-                    self.slot_found(v, slot)?;
+                    self.phase = self.slot_found(v, slot)?;
                 }
                 Phase::Rest { rest, after, end, search } => {
                     if let Some(lba) = rest.need(g)? {
                         return Ok(Step::Read(lba));
                     }
                     if let Some(s) = search.found() {
-                        self.slot_found(v, Some((s, None)))?;
+                        self.phase = self.slot_found(v, Some((s, None)))?;
                     } else {
                         let (walk, end) = (after.clone(), *end);
                         self.phase = Phase::NextSector { walk, end };
@@ -772,7 +769,7 @@ impl<'a> Planning<'a> {
                 }
                 Phase::NextSector { walk, .. } => match walk.need(g)? {
                     Some(lba) => return Ok(Step::Read(lba)),
-                    None => self.slot_found(v, None)?,
+                    None => self.phase = self.slot_found(v, None)?,
                 },
                 Phase::Run { i, .. } => {
                     if u64::from(*i) >= v.bitmap.data_len.div_ceil(SECTOR_SIZE as u64) {
@@ -820,7 +817,7 @@ impl<'a> Planning<'a> {
                     let mut tail = SlotSearch::new(self.entries);
                     tail.end(walk.last, sector);
                     let slot = tail.found().map(|s| (s, Some(*end)));
-                    self.slot_found(v, slot)?;
+                    self.phase = self.slot_found(v, slot)?;
                 }
             }
             Phase::Run { search, i } => match search.feed(sector) {
@@ -1013,6 +1010,23 @@ mod tests {
                 .map(|i| i as u32 + 2);
             assert_eq!(search(&bits, need, n as u32, 1 + (seed as usize % 7)), naive);
         }
+    }
+
+    #[test]
+    fn the_runs_bits_are_read_from_its_bitmap_sectors_and_no_other() {
+        // A run over two bitmap sectors: half its bits set, the rest of the sectors all set.
+        let run = BitRun { bitmap_lba: 100, first: 2 + 4092, clusters: 8 };
+        let mut bits = RunBits::new(run);
+        let mut read = Vec::new();
+        while let Some(lba) = bits.need() {
+            assert!(read.len() < 3, "{read:?}");
+            read.push(lba);
+            let mut s = [0xFF; SECTOR_SIZE];
+            s[if lba == 100 { 511 } else { 0 }] = 0x0F;
+            bits.feed(&s);
+        }
+        assert_eq!(read, [100, 101]);
+        assert_eq!((bits.set, bits.clear), (4, 4));
     }
 
     #[test]
