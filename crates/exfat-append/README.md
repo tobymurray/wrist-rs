@@ -136,7 +136,8 @@ writes the MBR, the boot regions (so never `VolumeDirty` or `PercentInUse`), the
 file is `NoFatChain`), the up-case table or the root directory: appending to the root is
 refused.
 
-**The plan.** Planning only reads: the whole directory, every entry set checked, for the name
+**The plan.** Planning only reads: the bit of each of the directory's clusters, which must be
+allocated, so that the run, of free clusters, is never the directory's own; the whole directory, every entry set checked, for the name
 (compared without case) and for a slot, and no entry after its end in use; the bitmap from its start to the first run of free
 clusters long enough; and the source's first sector. The slot is the first run of unused entries
 that holds the entry set inside one 512-byte sector, none of them after the end of the

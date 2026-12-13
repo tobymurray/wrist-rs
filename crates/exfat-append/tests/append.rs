@@ -765,3 +765,44 @@ fn fsck_exfat_finds_nothing_new_after_appends() {
     assert!(errors_before.iter().all(|e| e == "ERROR: bad date 1980-00-00."), "{errors_before:?}");
     assert_eq!(errors_after.len(), errors_before.len(), "{text}");
 }
+
+#[test]
+fn a_folder_whose_clusters_are_free_in_the_bitmap_is_refused() {
+    // Two folders grown together, one cluster each in turn: the archive's folder is a chain of
+    // two clusters. Then one grown alone, of empty files: a run of two.
+    let chained = formatted(16 * MIB, true, 4096, |fs| {
+        fs.mkdir("wrist-rs").unwrap();
+        fs.mkdir(FOLDER).unwrap();
+        fs.mkdir("other").unwrap();
+        for i in 0..50 {
+            fs.write_file(&format!("{FOLDER}/f{i:02}"), b"x").unwrap();
+            fs.write_file(&format!("other/o{i:02}"), b"x").unwrap();
+        }
+    });
+    let run = formatted(16 * MIB, true, 4096, |fs| {
+        fs.mkdir("wrist-rs").unwrap();
+        fs.mkdir(FOLDER).unwrap();
+        for i in 0..50 {
+            fs.write_file(&format!("{FOLDER}/f{i:02}"), b"").unwrap();
+        }
+    });
+    for (image, contiguous) in [(chained, false), (run, true)] {
+        let mut v = open_ok(image.clone());
+        let e = find(&mut v, FOLDER);
+        assert_eq!((e.is_contiguous(), e.data_len()), (contiguous, 8192));
+        assert!(plan(&mut v, "new.fit", b"data").is_ok());
+        let img = Img::new(image);
+        let first = e.first_cluster();
+        let second = if contiguous { first + 1 } else { img.fat(first) };
+        for c in [first, second] {
+            let mut img = Img::new(img.data.clone());
+            img.set_bit(c, false);
+            let mut v = open_ok(img.data);
+            assert_eq!(
+                plan(&mut v, "new.fit", b"data").map(|_| ()),
+                Err(WriteError::Refused(Refusal::MetadataNotAllocated)),
+                "{contiguous} {c}"
+            );
+        }
+    }
+}

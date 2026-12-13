@@ -337,7 +337,7 @@ impl<D: BlockDevice> Volume<D> {
         Err(Refusal::ChainTooLong.into())
     }
 
-    async fn fat_next_in_chain(&mut self, cluster: u32) -> Result<u32, Error<D::Error>> {
+    pub(crate) async fn fat_next_in_chain(&mut self, cluster: u32) -> Result<u32, Error<D::Error>> {
         match self.fat_next(cluster).await? {
             Next::Cluster(c) => Ok(c),
             Next::End => Err(Refusal::ChainTooShort.into()),

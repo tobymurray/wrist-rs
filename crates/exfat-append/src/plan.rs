@@ -506,6 +506,8 @@ impl<D: BlockDevice> Volume<D> {
     /// Plans appending the file `name` of `len` bytes to `dir`, created and last modified at
     /// the times given; the last access is the modification. It reads, and writes nothing:
     ///
+    /// - the bit of each of the directory's clusters, which must be allocated: the run is of
+    ///   free clusters, so it is then never the directory's own;
     /// - the whole directory, every entry set checked, to see the name is not there and to
     ///   find the first slot: unused entries for the set, inside one sector, none after the
     ///   end of the directory; and no entry after the end in use;
@@ -519,8 +521,9 @@ impl<D: BlockDevice> Volume<D> {
     ///
     /// Before anything else: [`WriteError::VolumeDirty`] or [`WriteError::MediaFailure`];
     /// [`WriteError::RootDirectory`]; [`WriteError::InvalidName`];
-    /// [`WriteError::EmptyFile`]; [`WriteError::TooLarge`]. Then, as it reads: a device error
-    /// or a [`Refusal`](crate::Refusal) for a malformed entry set; [`WriteError::NameExists`];
+    /// [`WriteError::EmptyFile`]; [`WriteError::TooLarge`]. Then, as it reads: a device error;
+    /// [`Refusal::MetadataNotAllocated`](crate::Refusal::MetadataNotAllocated) for a cluster of
+    /// the directory free in the bitmap; a [`Refusal`](crate::Refusal) for a malformed entry set; [`WriteError::NameExists`];
     /// [`Refusal::EntryAfterEnd`](crate::Refusal::EntryAfterEnd); [`WriteError::NoSlot`];
     /// [`WriteError::NoSpace`]; the source's error.
     pub async fn plan_append<S: Source>(
@@ -547,6 +550,7 @@ impl<D: BlockDevice> Volume<D> {
             .ok()
             .filter(|&c| c <= self.geometry().cluster_count())
             .ok_or(WriteError::TooLarge)?;
+        self.dir_allocated(dir).await?;
         let entries = set_entries(name.len());
         let (pos, pad) = self.find_slot(dir, name, entries).await?;
         let first = self.find_run(clusters).await?;
@@ -635,6 +639,25 @@ impl<D: BlockDevice> Volume<D> {
             }
         }
         search.found().map(|s| (s, None)).ok_or(WriteError::NoSlot)
+    }
+
+    /// Whether every cluster of `dir` is allocated in the bitmap, so that the run, of free
+    /// clusters, can never be one of the directory's own.
+    async fn dir_allocated<S>(&mut self, dir: Dir) -> Result<(), WriteError<D::Error, S>> {
+        let mut cluster = dir.first_cluster;
+        for i in 0..self.heap().clusters_for(dir.len.unwrap_or(0)) {
+            if i > 0 {
+                cluster = if dir.contiguous {
+                    cluster.saturating_add(1)
+                } else {
+                    self.fat_next_in_chain(cluster).await?
+                };
+            }
+            if !self.cluster_allocated(cluster).await? {
+                return Err(Refusal::MetadataNotAllocated.into());
+            }
+        }
+        Ok(())
     }
 
     /// The first run of `clusters` free clusters in the bitmap.
