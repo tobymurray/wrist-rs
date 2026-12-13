@@ -1,13 +1,17 @@
 //! The append plan: where a new file goes, which sectors change and in what order, and the
 //! entry set that names it. Making one only reads.
 
+use core::convert::Infallible;
+
 use crate::crc::Crc32;
-use crate::dir::{Dir, Entries, Item, Pos};
+use crate::dir::{self, Dir, Item, Pos, Sets, Walk};
+use crate::drive::{Core, Sector, Step};
 use crate::entry::{
     checksum_entry, in_use, name_char_allowed, name_hash, Raw, Timestamp, ENTRY_SIZE, FILE, NAME,
     NAME_CHARS_PER_ENTRY, STREAM,
 };
 use crate::le::byte;
+use crate::open::Opened;
 use crate::recover::Record;
 use crate::target::AppendDir;
 use crate::verify::Verifier;
@@ -502,19 +506,19 @@ fn name_ok(name: &str) -> bool {
         && !name.ends_with(['.', ' '])
 }
 
-impl<D: BlockDevice> Volume<D> {
-    /// The write side refuses a volume whose `VolumeDirty` or `MediaFailure` flag is set.
-    pub(crate) fn writable<S>(&self) -> Result<(), WriteError<D::Error, S>> {
-        let flags = self.geometry().volume_flags();
-        if flags & VOLUME_DIRTY != 0 {
-            Err(WriteError::VolumeDirty)
-        } else if flags & MEDIA_FAILURE != 0 {
-            Err(WriteError::MediaFailure)
-        } else {
-            Ok(())
-        }
+/// The write side refuses a volume whose `VolumeDirty` or `MediaFailure` flag is set.
+pub(crate) fn writable<E, S>(v: &Opened) -> Result<(), WriteError<E, S>> {
+    let flags = v.geometry.volume_flags();
+    if flags & VOLUME_DIRTY != 0 {
+        Err(WriteError::VolumeDirty)
+    } else if flags & MEDIA_FAILURE != 0 {
+        Err(WriteError::MediaFailure)
+    } else {
+        Ok(())
     }
+}
 
+impl<D: BlockDevice> Volume<D> {
     /// Plans appending the file `name` of `len` bytes to `dir`, created and last modified at
     /// the times given; the last access is the modification. Every cluster of `dir`, and of
     /// each directory above it, was allocated when [`Volume::append_dir`] found it, and an
@@ -547,7 +551,7 @@ impl<D: BlockDevice> Volume<D> {
         modified: Timestamp,
         source: &mut S,
     ) -> Result<Plan, WriteError<D::Error, S::Error>> {
-        self.writable()?;
+        writable(&self.v)?;
         let dir = self.target(dir)?;
         if !name_ok(name) {
             return Err(WriteError::InvalidName);
@@ -555,115 +559,238 @@ impl<D: BlockDevice> Volume<D> {
         if len == 0 {
             return Err(WriteError::EmptyFile);
         }
-        let heap = self.heap();
-        let clusters = u32::try_from(heap.clusters_for(len))
+        let g = self.v.geometry;
+        let clusters = u32::try_from(g.heap().clusters_for(len))
             .ok()
-            .filter(|&c| c <= self.geometry().cluster_count())
+            .filter(|&c| c <= g.cluster_count())
             .ok_or(WriteError::TooLarge)?;
-        let entries = set_entries(name.len());
-        let (pos, pad) = self.find_slot(dir, name, entries).await?;
-        let first = self.find_run(clusters).await?;
-        let run = BitRun { bitmap_lba: self.bitmap_lba(), first, clusters };
-        let mut crc = Crc32::new();
-        for i in 0..run.sectors().1 {
-            let sector = self.read_sector(run.lba(i)).await?;
-            run.masked(&mut crc, i, sector);
-        }
-        let pad = pad.map(|p| Slot {
-            lba: p.lba,
-            index: p.index,
-            entries: PER_SECTOR.saturating_sub(p.index),
-            blank: false,
-        });
-        let mut slot = Slot { lba: pos.lba, index: pos.index, entries, blank: false };
-        let sector = self.read_sector(slot.lba).await?;
-        slot.blank = sector.get(slot.range()).is_some_and(|s| s.iter().all(|&b| b == 0));
-        let (dir_crc, slot_crc) = (slot.outside_crc(sector), slot.crc(sector));
-        let mut first_sector = [0u8; SECTOR_SIZE];
-        let first_bytes = usize::try_from(len).unwrap_or(SECTOR_SIZE).min(SECTOR_SIZE);
-        if let Some(buf) = first_sector.get_mut(..first_bytes) {
-            source.read(0, buf).await.map_err(WriteError::Source)?;
-        }
+        let mut planning = Planning::new(dir, name.as_bytes(), clusters);
+        self.run(&mut planning).await?;
+        let found = planning.found.ok_or(WriteError::NoSlot)?;
+        let first_sector_crc =
+            self.first_sector_crc(source, len).await.map_err(WriteError::Source)?;
         let mut stored = [0u8; MAX_APPEND_NAME];
         if let Some(s) = stored.get_mut(..name.len()) {
             s.copy_from_slice(name.as_bytes());
         }
-        let g = self.geometry();
         Ok(Plan {
             serial: g.serial(),
             boot_checksum: g.boot_checksum(),
             volume_start: g.start(),
-            run,
-            data_lba: self.cluster_lba(first),
-            cluster_shift: u8::try_from(g.cluster_size().trailing_zeros().saturating_sub(9))
-                .unwrap_or(0),
-            slot,
-            pad,
+            run: found.run,
+            data_lba: g.cluster_lba(found.run.first),
+            cluster_shift: g.boot.cluster_shift,
+            slot: found.slot,
+            pad: found.pad,
             len,
             name: stored,
             name_len: u8::try_from(name.len()).unwrap_or(0),
             created,
             modified,
-            bitmap_crc: crc.value(),
-            dir_crc,
-            slot_crc,
-            first_sector_crc: crate::crc::crc32(&first_sector),
+            bitmap_crc: found.bitmap_crc,
+            dir_crc: found.dir_crc,
+            slot_crc: found.slot_crc,
+            first_sector_crc,
         })
     }
+}
 
-    /// Walks the whole directory: the name must not be in it, and the first slot for `entries`
-    /// entries is returned.
-    ///
-    /// If the end of the directory is too near its sector's end for the set, the slot is the
-    /// start of the next sector, and the second position returned is the end of the directory:
-    /// the entries from there to the sector's end are padded with unused entries first, so the
-    /// end moves past them.
-    async fn find_slot<S>(
-        &mut self,
-        dir: Dir,
-        name: &str,
-        entries: u8,
-    ) -> Result<(Pos, Option<Pos>), WriteError<D::Error, S>> {
-        let mut search = SlotSearch::new(entries);
-        let mut list = Entries::new(dir);
-        while let Some(item) = list.item(self).await? {
-            match item {
-                Item::File(e) if e.may_be(name.as_bytes()) => return Err(WriteError::NameExists),
-                Item::Unused(pos) => search.unused(pos),
-                Item::End(pos) => {
-                    if !list.clone().rest_unused(self).await? {
-                        return Err(Refusal::EntryAfterEnd.into());
-                    }
-                    let sector = self.read_sector(pos.lba).await?;
-                    search.end(pos, sector);
-                    if search.found().is_none() {
-                        let Some(next) = list.next_sector(self).await? else { break };
-                        let sector = self.read_sector(next.lba).await?;
-                        let mut tail = SlotSearch::new(entries);
-                        tail.end(next, sector);
-                        if let Some(slot) = tail.found() {
-                            return Ok((slot, Some(pos)));
-                        }
-                    }
-                }
-                Item::File(_) | Item::Root(..) => {}
-            }
+/// What planning finds on the volume.
+struct Found {
+    run: BitRun,
+    slot: Slot,
+    pad: Option<Slot>,
+    bitmap_crc: u32,
+    dir_crc: u32,
+    slot_crc: u32,
+}
+
+/// Planning, stepped a sector at a time: the directory, for the name and a slot; then the
+/// bitmap, for a run; then the sectors whose CRCs the record keeps.
+struct Planning<'a> {
+    name: &'a [u8],
+    /// The entries of the new file's set.
+    entries: u8,
+    clusters: u32,
+    /// The slot, and the end of the directory to pad first, once the directory is read.
+    slot: (Pos, Option<Pos>),
+    phase: Phase,
+    found: Option<Found>,
+}
+
+#[allow(clippy::large_enum_variant, reason = "no allocation; one phase at a time, in place")]
+enum Phase {
+    /// The directory, every entry set in it; the slot search is fed its unused entries.
+    Dir { walk: Walk, sets: Sets, search: SlotSearch },
+    /// Past the end-of-directory entry at `end`, every entry to the directory's last cluster,
+    /// each of which must be unused. `after` is the walk as it stood at the end.
+    Rest { rest: Walk, after: Walk, end: Pos, search: SlotSearch },
+    /// The first entry of the sector after the end's: the slot, when the end is too near its
+    /// sector's end for the set.
+    NextSector { walk: Walk, end: Pos },
+    /// The bitmap's sector `i`, searched for the first run long enough.
+    Run { search: RunSearch, i: u64 },
+    /// The run's bitmap sector `i`, into its CRC with the run's bits as 0.
+    RunCrc { run: BitRun, i: u64, crc: Crc32 },
+    /// The slot's sector.
+    Slot { run: BitRun, crc: u32 },
+}
+
+impl<'a> Planning<'a> {
+    fn new(dir: Dir, name: &'a [u8], clusters: u32) -> Self {
+        let entries = set_entries(name.len());
+        Planning {
+            name,
+            entries,
+            clusters,
+            slot: (Pos::default(), None),
+            found: None,
+            phase: Phase::Dir {
+                walk: Walk::new(dir),
+                sets: Sets::default(),
+                search: SlotSearch::new(entries),
+            },
         }
-        search.found().map(|s| (s, None)).ok_or(WriteError::NoSlot)
     }
 
-    /// The first run of `clusters` free clusters in the bitmap.
-    async fn find_run<S>(&mut self, clusters: u32) -> Result<u32, WriteError<D::Error, S>> {
-        let mut search = RunSearch::new(clusters, self.geometry().cluster_count());
-        let sectors = self.bitmap_len().div_ceil(SECTOR_SIZE as u64);
-        let lba = self.bitmap_lba();
-        for i in 0..sectors {
-            let sector = self.read_sector(lba.saturating_add(i)).await?;
-            if let Some(first) = search.feed(sector) {
-                return Ok(first);
+    /// The directory is read and the slot found: the bitmap comes next.
+    fn slot_found<E, S>(
+        &mut self,
+        v: &Opened,
+        slot: Option<(Pos, Option<Pos>)>,
+    ) -> Result<(), WriteError<E, S>> {
+        self.slot = slot.ok_or(WriteError::NoSlot)?;
+        let search = RunSearch::new(self.clusters, v.geometry.cluster_count());
+        self.phase = Phase::Run { search, i: 0 };
+        Ok(())
+    }
+
+    /// The sector the phase needs, moving through phases that need none.
+    fn need<E, S>(&mut self, v: &Opened) -> Result<Step, WriteError<E, S>> {
+        let g = &v.geometry;
+        // Each turn names a sector or moves to a later phase, so at most once a phase.
+        loop {
+            match &mut self.phase {
+                Phase::Dir { walk, sets, search } => {
+                    if let Some(lba) = dir::need(walk, sets, g)? {
+                        return Ok(Step::Read(lba));
+                    }
+                    // The directory's last cluster, with no end-of-directory entry.
+                    let slot = search.found().map(|s| (s, None));
+                    self.slot_found(v, slot)?;
+                }
+                Phase::Rest { rest, after, end, search } => {
+                    if let Some(lba) = rest.need(g)? {
+                        return Ok(Step::Read(lba));
+                    }
+                    if let Some(s) = search.found() {
+                        self.slot_found(v, Some((s, None)))?;
+                    } else {
+                        let (walk, end) = (after.clone(), *end);
+                        self.phase = Phase::NextSector { walk, end };
+                    }
+                }
+                Phase::NextSector { walk, .. } => match walk.need(g)? {
+                    Some(lba) => return Ok(Step::Read(lba)),
+                    None => self.slot_found(v, None)?,
+                },
+                Phase::Run { i, .. } => {
+                    if *i >= v.bitmap.data_len.div_ceil(SECTOR_SIZE as u64) {
+                        return Err(WriteError::NoSpace);
+                    }
+                    return Ok(Step::Read(v.bitmap_lba().saturating_add(*i)));
+                }
+                Phase::RunCrc { run, i, crc } => {
+                    if *i < run.sectors().1 {
+                        return Ok(Step::Read(run.lba(*i)));
+                    }
+                    self.phase = Phase::Slot { run: *run, crc: crc.value() };
+                }
+                Phase::Slot { .. } => return Ok(Step::Read(self.slot.0.lba)),
             }
         }
-        Err(WriteError::NoSpace)
+    }
+
+    /// Takes the sector the phase named.
+    fn take<E, S>(
+        &mut self,
+        v: &Opened,
+        sector: &Sector,
+    ) -> Result<Option<Found>, WriteError<E, S>> {
+        let g = &v.geometry;
+        match &mut self.phase {
+            Phase::Dir { walk, sets, search } => match dir::item(walk, sets, g, sector)? {
+                Some(Item::File(e)) if e.may_be(self.name) => return Err(WriteError::NameExists),
+                Some(Item::Unused(pos)) => search.unused(pos),
+                Some(Item::End(end)) => {
+                    // The end and the unused entries after it in its sector may hold the set.
+                    search.end(end, sector);
+                    let (rest, after, search) = (walk.clone(), walk.clone(), search.clone());
+                    self.phase = Phase::Rest { rest, after, end, search };
+                }
+                Some(Item::File(_) | Item::Root(..)) | None => {}
+            },
+            Phase::Rest { rest, .. } => {
+                if rest.feed(g, sector)?.is_some_and(|raw| in_use(byte(&raw, 0))) {
+                    return Err(Refusal::EntryAfterEnd.into());
+                }
+            }
+            Phase::NextSector { walk, end } => {
+                if walk.feed(g, sector)?.is_some() && walk.last.lba != end.lba {
+                    let mut tail = SlotSearch::new(self.entries);
+                    tail.end(walk.last, sector);
+                    let slot = tail.found().map(|s| (s, Some(*end)));
+                    self.slot_found(v, slot)?;
+                }
+            }
+            Phase::Run { search, i } => match search.feed(sector) {
+                Some(first) => {
+                    let run = BitRun { bitmap_lba: v.bitmap_lba(), first, clusters: self.clusters };
+                    self.phase = Phase::RunCrc { run, i: 0, crc: Crc32::new() };
+                }
+                None => *i = i.saturating_add(1),
+            },
+            Phase::RunCrc { run, i, crc } => {
+                run.masked(crc, *i, sector);
+                *i = i.saturating_add(1);
+            }
+            Phase::Slot { run, crc } => {
+                let (pos, pad) = self.slot;
+                let mut slot =
+                    Slot { lba: pos.lba, index: pos.index, entries: self.entries, blank: false };
+                slot.blank = sector.get(slot.range()).is_some_and(|s| s.iter().all(|&b| b == 0));
+                return Ok(Some(Found {
+                    run: *run,
+                    slot,
+                    pad: pad.map(|p| Slot {
+                        lba: p.lba,
+                        index: p.index,
+                        entries: PER_SECTOR.saturating_sub(p.index),
+                        blank: false,
+                    }),
+                    bitmap_crc: *crc,
+                    dir_crc: slot.outside_crc(sector),
+                    slot_crc: slot.crc(sector),
+                }));
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl<E, S> Core<WriteError<E, S>> for Planning<'_> {
+    type W = Infallible;
+
+    fn start(&mut self, v: &Opened) -> Result<Step, WriteError<E, S>> {
+        self.need(v)
+    }
+
+    fn feed(&mut self, v: &Opened, sector: &Sector) -> Result<Step, WriteError<E, S>> {
+        self.found = self.take(v, sector)?;
+        if self.found.is_some() {
+            return Ok(Step::Done);
+        }
+        self.need(v)
     }
 }
 

@@ -249,6 +249,32 @@ and any refusal of the read side.
 **What the caller decides.** Whether the card's wear allows writing at all, the region of the
 card the volume may lie in, and when to write: the crate knows nothing of the device.
 
+## How it is built
+
+**Cores without I/O.** Each call is a core: a state machine that does no I/O. It names what it
+needs next, a sector read (through the cache, or fresh from the medium), the source's bytes for
+a sector, or a sector write, is fed it, and keeps what it finds. Opening, listing, finding,
+reading a file, checking a bit, planning, appending, recovering and undoing are each one. Two
+drivers carry the requests out, awaiting each: one for calls that only read, one for calls that
+write, which also fills a sector from the [`Source`] and shows each write to the [`Guard`]
+just before it goes out. They are the only code that touches the device, and there is one of
+each for every error type, not one for every call. Reads all land in the volume's one-sector
+cache; an append or an undo also has the sector it writes, so that a write's guard sees the
+sector before and after.
+
+**The write order stays one list.** An append's core does not decide what to write next: it
+asks the plan's [`Verifier`], which admits only the next write of [`Plan::write`]'s list, and
+handles each by its kind. Data is filled from the source; a bitmap or directory sector is read
+afresh, built by the verifier from what it held, checked, written and read back; and the run
+reads back before the first directory write. An undo walks its own list the same way.
+
+**Yielding.** Each step of a core does a bounded amount of work, at most one sector's checks:
+a checksum, a CRC, a verifier's comparison, one directory entry, a FAT lookup. The drivers await
+every device read and write and every source fill, but a device or a source may finish without
+yielding and a read the cache serves awaits nothing, so the drivers also yield to the executor
+themselves after every eight steps, whatever they were. Between two yields a call does at most
+eight steps' work, plus what the device and the source do without yielding.
+
 ## Limits
 
 - **One write.** It appends files to a directory and writes nothing else, anywhere.
@@ -263,10 +289,9 @@ card the volume may lie in, and when to write: the crate knows nothing of the de
   their set checksum checked, but not their `NameHash`: that needs the whole up-case table, which
   does not fit the crate's memory budget.
 - **Bounded work.** Every walk has a bound: a chain no longer than the heap or the largest
-  directory, a directory no longer than its length, a file no longer than its clusters. Each
-  sector read is awaited, so under an async executor no call holds it for longer than one
-  sector's checks. Opening a volume reads its boot regions, its root, the up-case table and a
-  few FAT and bitmap sectors.
+  directory, a directory no longer than its length, a file no longer than its clusters. Under
+  an async executor no call holds it for longer than eight steps (above). Opening a volume reads
+  its boot regions, its root, the up-case table and a few FAT and bitmap sectors.
 - **Memory.** A `Volume` holds its device and a one-sector cache. An [`Entry`] holds its name,
   up to 255 UTF-16 code units, and a [`Plan`] the new file's name.
 - **No allocation, no panics**: indexing, arithmetic that could overflow, `unwrap` and `panic!`

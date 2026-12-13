@@ -5,9 +5,13 @@ use crate::entry::{
     checksum_entry, in_use, is_benign, is_secondary, Builder, Entry, Heap, Raw, BITMAP,
     END_OF_DIRECTORY, ENTRY_SIZE, FILE, LABEL, MAX_DIRECTORY, TEXFAT_PADDING, UPCASE,
 };
+use core::convert::Infallible;
+
+use crate::drive::{Core, Sector, Step};
 use crate::file::Extent;
 use crate::le::{byte, u16_at};
-use crate::volume::{Geometry, Next};
+use crate::open::Opened;
+use crate::volume::{Geometry, Next as FatNext};
 use crate::{BlockDevice, Error, Refusal, Volume, SECTOR_SIZE};
 
 /// A directory to list or search: the root, or one an [`Entry`] names.
@@ -55,7 +59,7 @@ pub(crate) struct Walk {
     clusters_done: u64,
     /// The next entry's index in `cluster`.
     entry: u64,
-    finished: bool,
+    pub(crate) finished: bool,
     /// The sector asked for is the FAT's, to cross into the next cluster.
     fat: bool,
     /// Where the entry last returned is.
@@ -104,7 +108,7 @@ impl Walk {
                 // A sized directory ends after its length.
                 self.finished = true;
             } else if self.dir.contiguous {
-                self.cross(Next::Cluster(self.cluster.saturating_add(1)), heap)?;
+                self.cross(FatNext::Cluster(self.cluster.saturating_add(1)), heap)?;
             } else {
                 self.fat = true;
                 return Ok(Some(g.fat_lba(self.cluster)));
@@ -146,32 +150,17 @@ impl Walk {
     }
 
     /// Moves to the cluster after this one, or ends the root at the end of its chain.
-    fn cross(&mut self, next: Next, heap: Heap) -> Result<(), Refusal> {
+    fn cross(&mut self, next: FatNext, heap: Heap) -> Result<(), Refusal> {
         let past_limit = self.past_limit(heap);
         self.clusters_done = self.clusters_done.saturating_add(1);
         match next {
-            Next::Cluster(_) if past_limit => return Err(Refusal::ChainTooLong),
-            Next::Cluster(c) => self.cluster = c,
-            Next::End if self.dir.len.is_some() => return Err(Refusal::ChainTooShort),
-            Next::End => self.finished = true,
+            FatNext::Cluster(_) if past_limit => return Err(Refusal::ChainTooLong),
+            FatNext::Cluster(c) => self.cluster = c,
+            FatNext::End if self.dir.len.is_some() => return Err(Refusal::ChainTooShort),
+            FatNext::End => self.finished = true,
         }
         self.entry = 0;
         Ok(())
-    }
-
-    /// The next entry, or `None` past the directory's last cluster, each sector read awaited.
-    async fn next<D: BlockDevice>(
-        &mut self,
-        volume: &mut Volume<D>,
-    ) -> Result<Option<Raw>, Error<D::Error>> {
-        let g = *volume.geometry();
-        // At most twice: the FAT, then the entry.
-        while let Some(lba) = self.need(&g)? {
-            if let Some(raw) = self.feed(&g, volume.read_sector(lba).await?)? {
-                return Ok(Some(raw));
-            }
-        }
-        Ok(None)
     }
 }
 
@@ -265,6 +254,28 @@ pub(crate) enum Item {
     End(Pos),
 }
 
+/// The item the directory's next entry completes, if any.
+pub(crate) fn item(
+    walk: &mut Walk,
+    sets: &mut Sets,
+    g: &Geometry,
+    sector: &Sector,
+) -> Result<Option<Item>, Refusal> {
+    let Some(raw) = walk.feed(g, sector)? else { return Ok(None) };
+    let first = walk.in_first_cluster();
+    sets.feed(&raw, walk.last, first, walk.dir.is_root(), g.heap())
+}
+
+/// The sector the walk needs next, or `None` at the directory's end, where a set still open is
+/// truncated.
+pub(crate) fn need(walk: &mut Walk, sets: &Sets, g: &Geometry) -> Result<Option<u64>, Refusal> {
+    let lba = walk.need(g)?;
+    if lba.is_none() {
+        sets.ended()?;
+    }
+    Ok(lba)
+}
+
 /// The files and directories in a directory, in the order stored, from
 /// [`Volume::entries`](crate::Volume::entries).
 ///
@@ -293,81 +304,140 @@ impl Entries {
         &mut self,
         volume: &mut Volume<D>,
     ) -> Result<Option<Entry>, Error<D::Error>> {
-        loop {
-            match self.item(volume).await? {
-                None | Some(Item::End(_)) => return Ok(None),
-                Some(Item::File(e)) => return Ok(Some(e)),
-                Some(Item::Root(..) | Item::Unused(_)) => {}
-            }
-        }
-    }
-
-    pub(crate) async fn item<D: BlockDevice>(
-        &mut self,
-        volume: &mut Volume<D>,
-    ) -> Result<Option<Item>, Error<D::Error>> {
-        let r = self.item_inner(volume).await;
-        if !matches!(r, Ok(Some(Item::File(_) | Item::Root(..) | Item::Unused(_)))) {
+        let mut next = Next { walk: &mut self.walk, listing: Listing::default() };
+        let r = volume.run(&mut next).await.map(|()| next.listing.found());
+        if !matches!(r, Ok(Some(_))) {
             self.walk.finished = true;
         }
         r
     }
+}
 
-    async fn item_inner<D: BlockDevice>(
-        &mut self,
-        volume: &mut Volume<D>,
-    ) -> Result<Option<Item>, Error<D::Error>> {
-        let root = self.walk.dir.is_root();
-        let mut sets = Sets::default();
-        // Each turn takes an entry from the walk, which ends.
-        loop {
-            let Some(raw) = self.walk.next(volume).await? else {
-                sets.ended()?;
-                return Ok(None);
-            };
-            let first = self.walk.in_first_cluster();
-            if let Some(item) = sets.feed(&raw, self.walk.last, first, root, volume.heap())? {
-                return Ok(Some(item));
-            }
+/// A listing's next entry set while it is assembled, then in its place the file or directory
+/// found, if any.
+#[allow(clippy::large_enum_variant, reason = "one or the other, in place")]
+enum Listing {
+    Sets(Sets),
+    Found(Option<Entry>),
+}
+
+impl Default for Listing {
+    fn default() -> Self {
+        Listing::Sets(Sets::default())
+    }
+}
+
+impl Listing {
+    /// The sector the walk needs next; at the directory's end, nothing found.
+    fn need(&mut self, walk: &mut Walk, g: &Geometry) -> Result<Step, Refusal> {
+        let Listing::Sets(sets) = self else { return Ok(Step::Done) };
+        if let Some(lba) = need(walk, sets, g)? {
+            return Ok(Step::Read(lba));
         }
+        *self = Listing::Found(None);
+        Ok(Step::Done)
     }
 
-    /// The first entry of the directory's next sector after the one the walk is in, read past
-    /// the end of the directory, or `None` if the directory has no more sectors.
-    pub(crate) async fn next_sector<D: BlockDevice>(
+    /// The item the sector's next entry completes, if any.
+    fn item(
         &mut self,
-        volume: &mut Volume<D>,
-    ) -> Result<Option<Pos>, Error<D::Error>> {
-        let here = self.walk.last.lba;
-        self.walk.finished = false;
-        // At most the entries left in this sector, then the next one's first.
-        for _ in 0..crate::plan::PER_SECTOR {
-            match self.walk.next(volume).await? {
-                None => break,
-                Some(_) if self.walk.last.lba != here => {
-                    self.walk.finished = true;
-                    return Ok(Some(self.walk.last));
-                }
-                Some(_) => {}
-            }
-        }
-        self.walk.finished = true;
-        Ok(None)
+        walk: &mut Walk,
+        g: &Geometry,
+        sector: &Sector,
+    ) -> Result<Option<Item>, Refusal> {
+        let Listing::Sets(sets) = self else { return Ok(None) };
+        item(walk, sets, g, sector)
     }
 
-    /// Whether no entry after the end-of-directory entry the listing stopped at is in use, to
-    /// the directory's last cluster.
-    pub(crate) async fn rest_unused<D: BlockDevice>(
-        &mut self,
-        volume: &mut Volume<D>,
-    ) -> Result<bool, Error<D::Error>> {
-        self.walk.finished = false;
-        while let Some(raw) = self.walk.next(volume).await? {
-            if in_use(byte(&raw, 0)) {
-                self.walk.finished = true;
-                return Ok(false);
-            }
+    fn found(self) -> Option<Entry> {
+        match self {
+            Listing::Found(e) => e,
+            Listing::Sets(_) => None,
         }
-        Ok(true)
+    }
+}
+
+/// The next file or directory of a listing.
+struct Next<'a> {
+    walk: &'a mut Walk,
+    listing: Listing,
+}
+
+impl<E> Core<Error<E>> for Next<'_> {
+    type W = Infallible;
+
+    fn start(&mut self, v: &Opened) -> Result<Step, Error<E>> {
+        Ok(self.listing.need(self.walk, &v.geometry)?)
+    }
+
+    fn feed(&mut self, v: &Opened, sector: &Sector) -> Result<Step, Error<E>> {
+        let found = match self.listing.item(self.walk, &v.geometry, sector)? {
+            Some(Item::File(e)) => Some(e),
+            Some(Item::End(_)) => None,
+            Some(Item::Root(..) | Item::Unused(_)) | None => {
+                return Ok(self.listing.need(self.walk, &v.geometry)?)
+            }
+        };
+        self.listing = Listing::Found(found);
+        Ok(Step::Done)
+    }
+}
+
+/// Finds a path's last name, from a directory, each name before it a directory: a name
+/// compared without ASCII case. The path is checked before: names of allowed characters,
+/// separated by `/`.
+pub(crate) struct Find<'p> {
+    /// The name looked for in the walk's directory.
+    name: &'p str,
+    /// The names after it.
+    rest: Option<&'p str>,
+    walk: Walk,
+    listing: Listing,
+}
+
+impl<'p> Find<'p> {
+    pub(crate) fn new(dir: Dir, path: &'p str) -> Self {
+        let (name, rest) = split(path);
+        Find { name, rest, walk: Walk::new(dir), listing: Listing::default() }
+    }
+
+    /// What it found, once it is done.
+    pub(crate) fn found(self) -> Option<Entry> {
+        self.listing.found()
+    }
+}
+
+fn split(path: &str) -> (&str, Option<&str>) {
+    match path.split_once('/') {
+        Some((name, rest)) => (name, Some(rest)),
+        None => (path, None),
+    }
+}
+
+impl<E> Core<Error<E>> for Find<'_> {
+    type W = Infallible;
+
+    fn start(&mut self, v: &Opened) -> Result<Step, Error<E>> {
+        Ok(self.listing.need(&mut self.walk, &v.geometry)?)
+    }
+
+    fn feed(&mut self, v: &Opened, sector: &Sector) -> Result<Step, Error<E>> {
+        match self.listing.item(&mut self.walk, &v.geometry, sector)? {
+            Some(Item::File(e)) if e.name_is(self.name.as_bytes()) => {
+                let Some(rest) = self.rest else {
+                    self.listing = Listing::Found(Some(e));
+                    return Ok(Step::Done);
+                };
+                let dir = e.dir().ok_or(Error::NotADirectory)?;
+                (self.name, self.rest) = split(rest);
+                self.walk = Walk::new(dir);
+            }
+            Some(Item::End(_)) => {
+                self.listing = Listing::Found(None);
+                return Ok(Step::Done);
+            }
+            _ => {}
+        }
+        Ok(self.listing.need(&mut self.walk, &v.geometry)?)
     }
 }

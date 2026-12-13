@@ -1,5 +1,9 @@
 //! Reading a file's bytes, a sector at a time, up to its `ValidDataLength`.
 
+use core::convert::Infallible;
+
+use crate::drive::{Core, Sector, Step};
+use crate::open::Opened;
 use crate::volume::Next;
 use crate::{BlockDevice, Error, Refusal, Volume, SECTOR_SIZE};
 
@@ -69,65 +73,93 @@ impl File {
         volume: &mut Volume<D>,
         buf: &mut [u8],
     ) -> Result<usize, Error<D::Error>> {
-        let heap = volume.heap();
-        let shift = heap.cluster_bytes_shift;
-        let mut done = 0usize;
-        while done < buf.len() && self.pos < self.extent.valid_len {
-            let want = self.pos.checked_shr(shift).unwrap_or(0);
-            self.reach(volume, want).await?;
-            let in_cluster = self.pos & heap.cluster_bytes().saturating_sub(1);
-            let lba = volume.cluster_lba(self.cluster).saturating_add(in_cluster >> 9);
-            let offset = usize::try_from(in_cluster & 511).unwrap_or(0);
-            let sector = volume.read_sector(lba).await?;
-            let left_in_file = self.extent.valid_len.saturating_sub(self.pos);
-            let take = SECTOR_SIZE
-                .saturating_sub(offset)
-                .min(buf.len().saturating_sub(done))
-                .min(usize::try_from(left_in_file).unwrap_or(usize::MAX));
-            let (Some(from), Some(to)) = (
-                sector.get(offset..offset.saturating_add(take)),
-                buf.get_mut(done..done.saturating_add(take)),
-            ) else {
-                break;
-            };
-            to.copy_from_slice(from);
-            done = done.saturating_add(take);
-            self.pos = self.pos.saturating_add(take as u64);
-        }
-        Ok(done)
+        let mut reading = Reading { file: self, buf, done: 0, fat: false };
+        volume.run::<Error<D::Error>>(&mut reading).await?;
+        Ok(reading.done)
     }
+}
 
-    /// Moves `cluster` to the file's cluster `want`, from the start if it is behind.
-    async fn reach<D: BlockDevice>(
-        &mut self,
-        volume: &mut Volume<D>,
-        want: u64,
-    ) -> Result<(), Error<D::Error>> {
-        if want < self.index {
-            self.cluster = self.extent.first_cluster;
-            self.index = 0;
+/// A read into a buffer, stepped a sector at a time.
+struct Reading<'a> {
+    file: &'a mut File,
+    buf: &'a mut [u8],
+    done: usize,
+    /// The sector asked for is the FAT's, for the cluster after the file's `cluster`.
+    fat: bool,
+}
+
+impl Reading<'_> {
+    /// The sector needed next: the FAT's, while the position is past the cluster reached, or
+    /// the one holding the position.
+    fn need(&mut self, v: &Opened) -> Result<Step, Refusal> {
+        let f = &mut *self.file;
+        if self.done >= self.buf.len() || f.pos >= f.extent.valid_len {
+            return Ok(Step::Done);
         }
-        // The file's clusters, which bound the walk.
-        let clusters = volume.heap().clusters_for(self.extent.data_len);
-        if self.extent.contiguous {
+        let heap = v.heap();
+        let want = f.pos.checked_shr(heap.cluster_bytes_shift).unwrap_or(0);
+        if want < f.index {
+            f.cluster = f.extent.first_cluster;
+            f.index = 0;
+        }
+        let clusters = heap.clusters_for(f.extent.data_len);
+        if f.extent.contiguous {
             // A run's cluster is found, not walked to: no work in proportion to the seek. The
             // position is inside the file, so the cluster is inside the run.
             let ahead = u32::try_from(want).unwrap_or(u32::MAX);
-            self.cluster = self.extent.first_cluster.saturating_add(ahead);
-            self.index = want;
+            f.cluster = f.extent.first_cluster.saturating_add(ahead);
+            f.index = want;
         }
-        while self.index < want {
-            if self.index.saturating_add(1) >= clusters {
-                return Err(Refusal::ChainTooShort.into());
+        // A chain, a FAT entry at a time.
+        if f.index < want {
+            if f.index.saturating_add(1) >= clusters {
+                return Err(Refusal::ChainTooShort);
             }
-            // A chain, a FAT entry at a time.
-            self.cluster = match volume.fat_next(self.cluster).await? {
-                Next::Cluster(c) => c,
-                Next::End => return Err(Refusal::ChainTooShort.into()),
-            };
-            self.index = self.index.saturating_add(1);
+            self.fat = true;
+            return Ok(Step::Read(v.geometry.fat_lba(f.cluster)));
         }
+        let in_cluster = f.pos & heap.cluster_bytes().saturating_sub(1);
+        Ok(Step::Read(v.geometry.cluster_lba(f.cluster).saturating_add(in_cluster >> 9)))
+    }
+
+    /// Takes the sector [`need`](Self::need) asked for.
+    fn take(&mut self, v: &Opened, sector: &Sector) -> Result<(), Refusal> {
+        let f = &mut *self.file;
+        if self.fat {
+            self.fat = false;
+            match v.geometry.fat_entry(sector, f.cluster)? {
+                Next::Cluster(c) => f.cluster = c,
+                Next::End => return Err(Refusal::ChainTooShort),
+            }
+            f.index = f.index.saturating_add(1);
+            return Ok(());
+        }
+        let offset = usize::try_from(f.pos & 511).unwrap_or(0);
+        let left_in_file = f.extent.valid_len.saturating_sub(f.pos);
+        let take = SECTOR_SIZE
+            .saturating_sub(offset)
+            .min(self.buf.len().saturating_sub(self.done))
+            .min(usize::try_from(left_in_file).unwrap_or(usize::MAX));
+        let from = sector.get(offset..offset.saturating_add(take)).unwrap_or(&[]);
+        if let Some(to) = self.buf.get_mut(self.done..self.done.saturating_add(from.len())) {
+            to.copy_from_slice(from);
+        }
+        self.done = self.done.saturating_add(from.len());
+        f.pos = f.pos.saturating_add(from.len() as u64);
         Ok(())
+    }
+}
+
+impl<F: From<Refusal>> Core<F> for Reading<'_> {
+    type W = Infallible;
+
+    fn start(&mut self, v: &Opened) -> Result<Step, F> {
+        Ok(self.need(v)?)
+    }
+
+    fn feed(&mut self, v: &Opened, sector: &Sector) -> Result<Step, F> {
+        self.take(v, sector)?;
+        Ok(self.need(v)?)
     }
 }
 
