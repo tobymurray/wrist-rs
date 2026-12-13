@@ -1,0 +1,23 @@
+[package]
+name = "exfat-append"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+description = "Read an exFAT volume over an async block device, checking every structure it touches and refusing any volume it does not expect. no_std, no allocation, bounded work between sector reads"
+repository = "https://github.com/tobymurray/wrist-rs"
+readme = "README.md"
+keywords = ["exfat", "filesystem", "embedded", "async", "sd"]
+categories = ["embedded", "filesystem", "no-std", "no-std::no-alloc"]
+# Not yet: it moves to its own repository before it is published.
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+embassy-futures = "0.1.2"
+fatfs-oracle = { path = "fatfs-oracle" }
+proptest.workspace = true
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
