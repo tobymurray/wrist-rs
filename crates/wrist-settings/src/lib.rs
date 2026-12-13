@@ -136,6 +136,8 @@ pub struct Store {
     sequence: u64,
     // Never append to a page recovered after reset: even erased-looking data may have ECC programmed.
     next: Option<(u16, u16)>,
+    // Flash may hold a newer record than `value`: a write did not read back, or a slot did not.
+    uncertain: bool,
     damaged: u16,
 }
 
@@ -154,6 +156,7 @@ impl Store {
             selected: None,
             sequence: 0,
             next: None,
+            uncertain: false,
             damaged: 0,
         };
         for page in 0..2 {
@@ -176,6 +179,10 @@ impl Store {
                 }
             }
         }
+        // Each unreadable slot may hold a record newer than every readable one.
+        s.sequence = s.sequence.wrapping_add(u64::from(s.damaged));
+        s.uncertain = s.damaged > 0;
+
         s
     }
 
@@ -193,11 +200,11 @@ impl Store {
         self.damaged
     }
 
-    /// `None` when the value is unchanged.
+    /// `None` when flash is known to hold the value already.
     /// # Errors
     /// Refuses an alarm minute outside the day.
     pub fn begin<E>(&mut self, value: Preferences) -> Result<Option<Write>, Error<E>> {
-        if value == self.value {
+        if value == self.value && !self.uncertain {
             return Ok(None);
         }
         let bytes = encode(value, self.sequence).ok_or(Error::Invalid)?;
@@ -209,6 +216,7 @@ impl Store {
         // A failed write may still have committed: neither its sequence nor its slot is reused.
         self.sequence = self.sequence.wrapping_add(1);
         self.next = None;
+        self.uncertain = true;
         Ok(Some(Write {
             bytes,
             value,
@@ -269,6 +277,7 @@ impl Write {
                 store.value = self.value;
                 store.selected = Some(s);
                 store.next = Some((s.page, s.slot + 1));
+                store.uncertain = false;
                 self.phase = Phase::Done;
                 return Ok(true);
             }

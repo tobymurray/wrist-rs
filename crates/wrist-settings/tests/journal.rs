@@ -195,7 +195,7 @@ fn the_highest_sequence_wins_and_a_failed_write_never_reuses_one() {
     rewrite(&mut older, 0, 0, |b| b[8..16].copy_from_slice(&1u64.to_le_bytes()));
     assert_eq!(recover(&mut older).value(), preference(1));
 
-    // With sequence 2 unreadable, a write that fails still consumes the next number.
+    // Unreadable sequence 2 is skipped, and a write that fails still consumes a number.
     save(&mut s, &mut f, preference(3)).unwrap();
     f.make_unreadable(0, 2 * RECORD_QUADS);
     let mut s = recover(&mut f);
@@ -204,7 +204,7 @@ fn the_highest_sequence_wins_and_a_failed_write_never_reuses_one() {
     f.fail_after(1);
     assert!(w.step(&mut s, &mut f).is_err());
     save(&mut s, &mut f, preference(4)).unwrap();
-    assert_eq!(s.selected().unwrap().sequence, 3);
+    assert_eq!(s.selected().unwrap().sequence, 4);
 }
 
 #[test]
@@ -324,5 +324,50 @@ fn failed_readback_never_publishes_unverified_ram_state() {
         }
     }
     assert_eq!(s.value(), preference(1));
+    assert_eq!(recover(&mut f).value(), preference(1));
+}
+
+#[test]
+fn a_write_that_committed_but_failed_readback_is_not_assumed_lost() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    save(&mut s, &mut f, preference(1)).unwrap();
+    let mut w = s.begin::<FakeError>(preference(2)).unwrap().unwrap();
+    for _ in 0..RECORD_QUADS {
+        assert!(!w.step(&mut s, &mut f).unwrap());
+    }
+    // One readback flips a bit; the record itself is intact.
+    f.raw(0, RECORD_QUADS).unwrap()[0] ^= 1;
+    assert_eq!(w.step(&mut s, &mut f), Err(Error::Verify));
+    f.raw(0, RECORD_QUADS).unwrap()[0] ^= 1;
+    save(&mut s, &mut f, preference(1)).unwrap();
+    assert_eq!(recover(&mut f).value(), preference(1));
+}
+
+#[test]
+fn a_record_unreadable_at_one_boot_never_outranks_a_later_write() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    save(&mut s, &mut f, preference(1)).unwrap();
+    save(&mut s, &mut f, preference(2)).unwrap();
+    let saved = *f.raw(0, RECORD_QUADS).unwrap();
+    f.raw(0, RECORD_QUADS).unwrap()[0] ^= 1;
+    let mut s = recover(&mut f);
+    assert_eq!(s.value(), preference(1));
+    f.raw(0, RECORD_QUADS).unwrap().copy_from_slice(&saved);
+    save(&mut s, &mut f, preference(3)).unwrap();
+    assert_eq!(recover(&mut f).value(), preference(3));
+}
+
+#[test]
+fn reaffirming_the_value_recovered_past_an_unreadable_slot_writes_it() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    save(&mut s, &mut f, preference(1)).unwrap();
+    save(&mut s, &mut f, preference(2)).unwrap();
+    f.raw(0, RECORD_QUADS).unwrap()[0] ^= 1;
+    let mut s = recover(&mut f);
+    f.raw(0, RECORD_QUADS).unwrap()[0] ^= 1;
+    save(&mut s, &mut f, preference(1)).unwrap();
     assert_eq!(recover(&mut f).value(), preference(1));
 }

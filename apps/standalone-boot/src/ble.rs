@@ -1323,9 +1323,8 @@ impl Link<'_> {
 
     /// Bring the chip up, and again if it restarts meanwhile; whether it is up.
     async fn start(&mut self) -> bool {
-        // The straps chosen stay chosen across a start, and across a reset through the backup record.
-        let [first, rest @ ..] = self.shadow.goals().peripherals;
-        let goals = Goals { peripherals: [first.or_else(kept_strap), rest[0], rest[1]], ..shadow_goals() };
+        // The straps chosen stay chosen across a start.
+        let goals = Goals { peripherals: self.shadow.goals().peripherals, ..shadow_goals() };
         trace::goals(&goals);
         self.shadow.set_goals(now_ms(), goals);
         // The start this bring-up answers.
@@ -2710,7 +2709,8 @@ fn shadow_goals() -> Goals {
 #[inline(never)]
 fn shadow(uart: Uart) -> &'static mut Shadow<Said> {
     static SHADOW_CORE: StaticCell<Shadow<Said>> = StaticCell::new();
-    let shadow = SHADOW_CORE.init_with(|| Shadow::new(wrist_bluenrg2::INFO, Goals::OFF, Said(uart)));
+    let goals = Goals { peripherals: [kept_strap(), None, None], ..Goals::OFF };
+    let shadow = SHADOW_CORE.init_with(|| Shadow::new(wrist_bluenrg2::INFO, goals, Said(uart)));
     shadow.set_mode(Mode::Drive);
     shadow
 }

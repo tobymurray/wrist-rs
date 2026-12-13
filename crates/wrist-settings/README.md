@@ -35,7 +35,7 @@ change `VERSION` with the format, and a watch with the old one starts from defau
 ## Recovery and writes
 
 Recovery reads both pages, writes nothing, and takes the record with the highest sequence,
-or defaults when there is none. An unchanged value writes nothing. Within one boot a changed
+or defaults when there is none. A value flash is known to hold writes nothing. Within one boot a changed
 value is appended to the current page. The first write after any restart, a full page and a
 retry after a failed write erase the other page, check it blank and write there, so the last
 record survives until the next rollover: a torn program can read as all `FF` and still carry
