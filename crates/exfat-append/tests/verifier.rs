@@ -19,7 +19,7 @@ fn when() -> Timestamp {
 struct Fixture {
     base: Vec<u8>,
     plan: Plan,
-    writes: Vec<(u64, WriteKind, [u8; 512], [u8; 512])>,
+    writes: Vec<(u32, WriteKind, [u8; 512], [u8; 512])>,
 }
 
 fn fixture(au: u32, pad: bool) -> Fixture {
@@ -37,7 +37,7 @@ fn fixture(au: u32, pad: bool) -> Fixture {
     let mut v = open_ok(base.clone());
     let dir = append_dir(&mut v, FOLDER);
     let plan =
-        block_on(v.plan_append(&dir, "new.fit", data.len() as u64, when(), when(), &mut &data[..]))
+        block_on(v.plan_append(&dir, "new.fit", data.len() as u32, when(), when(), &mut &data[..]))
             .unwrap();
     assert_eq!(plan.padding().is_some(), pad);
     let mut image = base.clone();
@@ -64,13 +64,13 @@ fn the_plans_own_writes_are_admitted_in_order_and_nothing_after() {
         let mut v = f.plan.verifier();
         for (i, (lba, kind, before, after)) in f.writes.iter().enumerate() {
             assert_eq!(v.next_write(), Some((*lba, *kind)));
-            assert_eq!(v.admitted(), i as u64);
+            assert_eq!(v.admitted(), i as u32);
             assert_eq!(v.check(*lba, Some(before), after), Ok(*kind));
         }
         assert_eq!(v.next_write(), None);
         let (lba, _, before, after) = f.writes[0];
         assert_eq!(v.check(lba, Some(&before), &after), Err(Violation::Finished));
-        assert_eq!(f.writes.len() as u64, f.plan.writes());
+        assert_eq!(f.writes.len() as u32, f.plan.writes());
     }
 }
 
@@ -103,7 +103,7 @@ fn every_changed_byte_of_a_bitmap_or_directory_write_is_refused() {
                     wrong[byte] ^= flip;
                     let r = v.check(*lba, Some(before), &wrong);
                     assert!(r.is_err(), "write {n} ({kind:?}) byte {byte} ^ {flip:#x} admitted");
-                    assert_eq!(v.admitted(), n as u64, "a refusal does not move on");
+                    assert_eq!(v.admitted(), n as u32, "a refusal does not move on");
                     // What the sector held before, changed the same way, with the right after.
                     let mut v = at(&f, n);
                     let mut wrong_before = *before;

@@ -125,7 +125,7 @@ type Sector = [u8; SECTOR_SIZE];
 #[derive(Clone)]
 struct Cow {
     base: Rc<Vec<u8>>,
-    over: BTreeMap<u64, Sector>,
+    over: BTreeMap<u32, Sector>,
 }
 
 impl Cow {
@@ -133,16 +133,16 @@ impl Cow {
         Cow { base, over: BTreeMap::new() }
     }
 
-    fn base(&self, lba: u64) -> &[u8] {
+    fn base(&self, lba: u32) -> &[u8] {
         let o = lba as usize * SECTOR_SIZE;
         &self.base[o..o + SECTOR_SIZE]
     }
 
-    fn sector(&self, lba: u64) -> &[u8] {
+    fn sector(&self, lba: u32) -> &[u8] {
         self.over.get(&lba).map_or_else(|| self.base(lba), |s| &s[..])
     }
 
-    fn put(&mut self, lba: u64, s: &Sector) {
+    fn put(&mut self, lba: u32, s: &Sector) {
         self.over.insert(lba, *s);
     }
 
@@ -162,7 +162,7 @@ impl BlockDevice for Cow {
 
     #[allow(clippy::unused_async_trait_impl, reason = "in memory")]
     async fn read(&mut self, lba: u64, sector: &mut Sector) -> Result<(), ()> {
-        sector.copy_from_slice(self.sector(lba));
+        sector.copy_from_slice(self.sector(lba.try_into().unwrap()));
         Ok(())
     }
 }
@@ -170,7 +170,7 @@ impl BlockDevice for Cow {
 impl BlockDeviceWrite for Cow {
     #[allow(clippy::unused_async_trait_impl, reason = "in memory")]
     async fn write(&mut self, lba: u64, sector: &Sector) -> Result<(), ()> {
-        self.put(lba, sector);
+        self.put(lba.try_into().unwrap(), sector);
         Ok(())
     }
 }
@@ -180,7 +180,7 @@ fn open_cow(dev: Cow) -> Volume<Cow> {
 }
 
 /// The append's writes, as its guard saw them, in order: its one run.
-fn writes(base: &Rc<Vec<u8>>, p: &Plan, data: &[u8]) -> Vec<(u64, Sector)> {
+fn writes(base: &Rc<Vec<u8>>, p: &Plan, data: &[u8]) -> Vec<(u32, Sector)> {
     let mut v = open_cow(Cow::new(base.clone()));
     let mut log = Vec::new();
     let mut guard = |w: &SectorWrite<'_>| {
@@ -202,13 +202,13 @@ enum Cut {
 
 /// The forks of one run: `done` holds the writes before the cut, applied as the cuts move on.
 struct Forks<'a> {
-    log: &'a [(u64, Sector)],
+    log: &'a [(u32, Sector)],
     done: Cow,
     k: usize,
 }
 
 impl<'a> Forks<'a> {
-    fn new(base: &Rc<Vec<u8>>, log: &'a [(u64, Sector)]) -> Self {
+    fn new(base: &Rc<Vec<u8>>, log: &'a [(u32, Sector)]) -> Self {
         Forks { log, done: Cow::new(base.clone()), k: 0 }
     }
 
@@ -240,9 +240,9 @@ fn bit(s: &[u8], bit: u32) -> bool {
 }
 
 /// Whether `cluster`'s bit is set in the image.
-fn allocated(dev: &Cow, bitmap_lba: u64, cluster: u32) -> bool {
+fn allocated(dev: &Cow, bitmap_lba: u32, cluster: u32) -> bool {
     let b = cluster - 2;
-    bit(dev.sector(bitmap_lba + u64::from(b) / 4096), b)
+    bit(dev.sector(bitmap_lba + b / 4096), b)
 }
 
 /// An append to cut: the files the volume held before it, the plan, its record, the file and
@@ -252,7 +252,7 @@ struct Subject<'a> {
     p: &'a Plan,
     record: &'a Record,
     data: &'a [u8],
-    log: &'a [(u64, Sector)],
+    log: &'a [(u32, Sector)],
 }
 
 /// Every check after one cut, which left `cut_image`.
@@ -268,9 +268,9 @@ fn check_cut(
     let mut v = block_on(Volume::open_partition(cut_image.clone(), 0))
         .map_err(|e| TestCaseError::fail(format!("{cut:?}: {e:?}")))?;
     let g = *v.geometry();
-    let bitmap_lba = g.start()
-        + u64::from(g.cluster_heap_offset())
-        + u64::from(v.bitmap().0 - 2) * u64::from(g.cluster_size() / 512);
+    let bitmap_lba = u32::try_from(g.start()).unwrap()
+        + g.cluster_heap_offset()
+        + (v.bitmap().0 - 2) * (g.cluster_size() / 512);
     let run = p.first_cluster()..p.first_cluster() + p.clusters();
     let set_bits = run.clone().filter(|&c| allocated(cut_image, bitmap_lba, c)).count() as u32;
     // Whether the run's first sector holds what the append writes there: it went out whole,
@@ -333,7 +333,7 @@ fn check_cut(
             continue;
         }
         for b in 0..4096 {
-            let c = u32::try_from((lba - bitmap_lba) * 4096).unwrap() + b + 2;
+            let c = (lba - bitmap_lba) * 4096 + b + 2;
             if c >= 2 + g.cluster_count() {
                 break;
             }
@@ -404,7 +404,7 @@ fn check_cut(
         let again = block_on(v.plan_append(
             &dir,
             p.name(),
-            data.len() as u64,
+            data.len() as u32,
             when(),
             when(),
             &mut &data[..],
@@ -430,7 +430,7 @@ fn run_case(case: &Case) -> Result<(), TestCaseError> {
     let mut v = open_ok(base.clone());
     let dir = append_dir(&mut v, FOLDER);
     let Ok(p) =
-        block_on(v.plan_append(&dir, &name, data.len() as u64, when(), when(), &mut &data[..]))
+        block_on(v.plan_append(&dir, &name, data.len() as u32, when(), when(), &mut &data[..]))
     else {
         // A full volume or folder: nothing to cut.
         return Ok(());
@@ -439,7 +439,7 @@ fn run_case(case: &Case) -> Result<(), TestCaseError> {
     prop_assert_eq!(record, p.record());
     let base = Rc::new(base);
     let log = writes(&base, &p, &data);
-    prop_assert_eq!(log.len() as u64, p.writes());
+    prop_assert_eq!(log.len() as u32, p.writes());
     let subject = Subject { files: &files, p: &p, record: &record, data: &data, log: &log };
     let (slot, n) = p.slot();
     let mut forks = Forks::new(&base, &log);
@@ -449,7 +449,7 @@ fn run_case(case: &Case) -> Result<(), TestCaseError> {
             break;
         }
         let mut ats = case.tears.to_vec();
-        if p.write(k as u64).map(|w| w.1) == Some(WriteKind::Directory) {
+        if p.write(k as u32).map(|w| w.1) == Some(WriteKind::Directory) {
             // Into, across and past the slot.
             let (s, e) = (usize::from(slot) * 32, usize::from(slot + n) * 32);
             ats.extend(
@@ -512,7 +512,7 @@ fn cut_everywhere(base: &[u8], files: &BTreeMap<String, Vec<u8>>, p: &Plan, data
             break;
         }
         // The checker looks at the volume after each torn directory write too.
-        let directory = p.write(k as u64).map(|w| w.1) == Some(WriteKind::Directory);
+        let directory = p.write(k as u32).map(|w| w.1) == Some(WriteKind::Directory);
         let errors = errors.as_deref().filter(|_| directory);
         for at in [1, 32, 255, 256, 481, 511] {
             for new_first in [true, false] {
@@ -547,7 +547,7 @@ fn a_cut_at_every_write_of_an_append_across_two_bitmap_sectors() {
     let mut v = open_ok(base.clone());
     let dir = append_dir(&mut v, FOLDER);
     let p =
-        block_on(v.plan_append(&dir, "g.fit", data.len() as u64, when(), when(), &mut &data[..]))
+        block_on(v.plan_append(&dir, "g.fit", data.len() as u32, when(), when(), &mut &data[..]))
             .unwrap();
     assert_eq!(p.bitmap_sectors().1, 2);
     cut_everywhere(&base, &files, &p, &data);
@@ -569,7 +569,7 @@ fn a_cut_at_every_write_of_an_append_that_pads() {
     let data = pattern(5000, 3);
     let mut v = open_ok(base.clone());
     let dir = append_dir(&mut v, FOLDER);
-    let p = block_on(v.plan_append(&dir, "g", data.len() as u64, when(), when(), &mut &data[..]))
+    let p = block_on(v.plan_append(&dir, "g", data.len() as u32, when(), when(), &mut &data[..]))
         .unwrap();
     assert_eq!(p.padding().map(|p| p.1), Some(15));
     cut_everywhere(&base, &files, &p, &data);

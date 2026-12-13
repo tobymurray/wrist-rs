@@ -6,9 +6,9 @@ use crate::{Refusal, SECTOR_SIZE};
 
 /// The boot region is 12 sectors: the boot sector, 8 extended boot sectors, the OEM
 /// parameters, a reserved sector and the checksum sector.
-pub(crate) const REGION: u64 = 12;
+pub(crate) const REGION: u32 = 12;
 /// The checksum sector, the region's last.
-pub(crate) const CHECKSUM_SECTOR: u64 = 11;
+pub(crate) const CHECKSUM_SECTOR: u32 = 11;
 
 const VOLUME_FLAGS: usize = 106;
 const PERCENT_IN_USE: usize = 112;

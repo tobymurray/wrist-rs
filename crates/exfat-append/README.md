@@ -101,7 +101,7 @@ use exfat_append::{
 // Archive a file of `len` bytes from `source` into a folder made on a PC.
 async fn archive<D: BlockDeviceWrite, S: Source>(
     card: D,
-    len: u64,
+    len: u32,
     source: &mut S,
     kept: Option<Record>,
 ) -> Result<(), WriteError<D::Error, S::Error>> {
@@ -254,6 +254,9 @@ eight steps' work, plus what the device and the source do without yielding.
 ## Limits
 
 - **One write.** It appends files to a directory and writes nothing else, anywhere.
+- **Volumes below 2 TiB of the device**, and appended files of at most [`MAX_APPEND_LEN`]
+  (1 GiB): it counts sectors and an append's bytes in 32 bits. A volume that ends past device
+  sector 2^32 is refused at open, as `VolumeLength`. Files it reads may be of any length.
 - **Names of at most [`MAX_APPEND_NAME`] ASCII characters** for a new file: its set must fit
   one sector. The last may not be a dot or a space, which FatFs and Windows drop.
 - **No growth.** A directory full for the set, or one whose end is in its last sector too near

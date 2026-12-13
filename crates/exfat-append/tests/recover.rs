@@ -24,7 +24,7 @@ struct Fixture {
     base: Vec<u8>,
     plan: Plan,
     data: Vec<u8>,
-    writes: Vec<(u64, [u8; 512])>,
+    writes: Vec<(u32, [u8; 512])>,
 }
 
 fn fixture() -> Fixture {

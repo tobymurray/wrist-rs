@@ -118,7 +118,8 @@ impl Reading<'_> {
             self.fat = true;
             return Ok(Step::Read(v.geometry.fat_lba(f.cluster)));
         }
-        let in_cluster = f.pos & heap.cluster_bytes().saturating_sub(1);
+        // Less than a cluster, at most 32 MiB.
+        let in_cluster = u32::try_from(f.pos & heap.cluster_bytes().saturating_sub(1)).unwrap_or(0);
         Ok(Step::Read(v.geometry.cluster_lba(f.cluster).saturating_add(in_cluster >> 9)))
     }
 

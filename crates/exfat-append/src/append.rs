@@ -25,7 +25,7 @@ use crate::plan::{writable, Plan};
 use crate::recover::RunBits;
 use crate::verify::Verifier;
 use crate::write::{Guard, Source, WriteError, WriteKind};
-use crate::{BlockDeviceWrite, Volume, SECTOR_SIZE};
+use crate::{BlockDeviceWrite, Lba, Volume, SECTOR_BYTES, SECTOR_SIZE};
 
 /// What an append made: the file's run and the CRC-32 of its bytes as read back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,10 +44,10 @@ pub(crate) fn same_volume<E, S>(
     v: &Opened,
     serial: u32,
     checksum: u32,
-    start: u64,
+    start: Lba,
 ) -> Result<(), WriteError<E, S>> {
     let g = &v.geometry;
-    if g.serial() == serial && g.boot_checksum() == checksum && g.start() == start {
+    if g.serial() == serial && g.boot_checksum() == checksum && g.start == start {
         Ok(())
     } else {
         Err(WriteError::WrongVolume)
@@ -68,12 +68,12 @@ impl<'a> Cursor<'a> {
     }
 
     /// The next write: its device sector and what it is for.
-    pub(crate) fn next(&self) -> Option<(u64, WriteKind)> {
+    pub(crate) fn next(&self) -> Option<(Lba, WriteKind)> {
         self.verifier.next_write()
     }
 
     /// The next write's place in the list, from 0.
-    pub(crate) fn index(&self) -> u64 {
+    pub(crate) fn index(&self) -> u32 {
         self.verifier.admitted()
     }
 
@@ -95,7 +95,7 @@ impl<'a> Cursor<'a> {
     /// The write to `lba` just made, read afresh: it must hold what was written.
     pub(crate) fn read_back<E, S>(
         &self,
-        lba: u64,
+        lba: Lba,
         sector: &Sector,
     ) -> Result<(), WriteError<E, S>> {
         if *sector == self.buf {
@@ -129,11 +129,11 @@ enum Phase {
     /// The next write's buffer is filled from the source, or its before-image read.
     Ready,
     /// The write to this sector is made.
-    Written(u64, WriteKind),
+    Written(Lba, WriteKind),
     /// The write to this sector is read back.
-    Back(u64),
+    Back(Lba),
     /// The run's sector `j` is read back.
-    Run(u64),
+    Run(u32),
 }
 
 impl<'a> Appending<'a> {
@@ -155,7 +155,7 @@ impl<'a> Appending<'a> {
     }
 
     /// The run's sector the next write is, if it is data.
-    fn data_sector(&self) -> u64 {
+    fn data_sector(&self) -> u32 {
         self.cursor.index().saturating_sub(self.plan.run.sectors().1)
     }
 
@@ -166,7 +166,7 @@ impl<'a> Appending<'a> {
         match kind {
             WriteKind::Data => {
                 let j = self.data_sector();
-                let offset = j.saturating_mul(SECTOR_SIZE as u64);
+                let offset = j.saturating_mul(SECTOR_BYTES);
                 Step::Put(Put::Source { offset, n: file_bytes(self.plan.len, j) })
             }
             WriteKind::Directory if !self.run_read_back => {

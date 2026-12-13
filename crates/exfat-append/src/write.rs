@@ -41,7 +41,8 @@ pub enum WriteError<E, S = Infallible> {
     NameExists,
     /// The file is empty. An append always allocates clusters.
     EmptyFile,
-    /// The file needs more clusters than the volume has.
+    /// The file is longer than [`MAX_APPEND_LEN`](crate::MAX_APPEND_LEN), or needs more
+    /// clusters than the volume has.
     TooLarge,
     /// The allocation bitmap has no run of free clusters as long as the file needs.
     NoSpace,
@@ -64,9 +65,9 @@ pub enum WriteError<E, S = Infallible> {
     /// The caller's [`Guard`] refused a write. The append stopped before it: run recovery.
     Guard {
         /// The write's place in the plan's order, from 0.
-        index: u64,
+        index: u32,
         /// The device sector it would have written.
-        lba: u64,
+        lba: u32,
     },
     /// The crate's own [`Verifier`](crate::Verifier) refused a write it had built: a bug in
     /// the crate. The write was not made: run recovery.
@@ -75,7 +76,7 @@ pub enum WriteError<E, S = Infallible> {
     /// append stopped before the directory was written: run recovery.
     ReadBack {
         /// The device sector that read back wrong, or the run's first for a CRC mismatch.
-        lba: u64,
+        lba: u32,
     },
 }
 
@@ -202,9 +203,9 @@ pub enum WriteKind {
 #[derive(Debug, Clone, Copy)]
 pub struct SectorWrite<'a> {
     /// Its place in the order of writes, from 0.
-    pub index: u64,
-    /// The device sector.
-    pub lba: u64,
+    pub index: u32,
+    /// The device sector: inside the volume, so below 2^32.
+    pub lba: u32,
     /// What it is for.
     pub kind: WriteKind,
     /// What the sector held when read just before, for a bitmap or directory sector; `None`

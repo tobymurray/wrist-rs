@@ -140,14 +140,17 @@ impl BlockDevice for Shifted {
 }
 
 #[test]
-fn a_volume_that_would_run_past_the_last_sector_is_refused() {
+fn a_volume_that_would_run_past_sector_2_to_the_32_is_refused() {
     let mut i = Img::new(formatted(16 * MIB, false, STOCK_AU, |_| {}));
     i.boot_u32(64, 0);
-    let base = u64::MAX - 1000;
-    let r = block_on(Volume::open(Shifted(Mem::new(i.data.clone()), base), base)).map(|_| ());
-    assert_eq!(r, Err(Error::Refused(Refusal::VolumeLength)));
-    // The same volume a little lower opens.
-    let base = u64::MAX - 40_000;
+    let len = 16 * MIB as u64;
+    // Past the end of a 64-bit device, past sector 2^32, and with its boot regions past it.
+    for base in [u64::MAX - 1000, (1 << 32) - len + 1, (1 << 32) - 23, 1 << 32] {
+        let r = block_on(Volume::open(Shifted(Mem::new(i.data.clone()), base), base)).map(|_| ());
+        assert_eq!(r, Err(Error::Refused(Refusal::VolumeLength)), "{base}");
+    }
+    // The same volume ending at sector 2^32 opens.
+    let base = (1 << 32) - len;
     assert!(block_on(Volume::open(Shifted(Mem::new(i.data), base), base)).is_ok());
 }
 

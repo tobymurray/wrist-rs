@@ -16,11 +16,15 @@ use crate::recover::Record;
 use crate::target::AppendDir;
 use crate::verify::Verifier;
 use crate::write::{Source, WriteError, WriteKind};
-use crate::{BlockDevice, Refusal, Volume, SECTOR_SIZE};
+use crate::{BlockDevice, Lba, Refusal, Volume, SECTOR_BYTES, SECTOR_SIZE};
 
 /// Entries in a sector.
 #[allow(clippy::cast_possible_truncation, reason = "16, checked at compile time")]
 pub(crate) const PER_SECTOR: u8 = (SECTOR_SIZE / ENTRY_SIZE) as u8;
+/// The longest file an append writes, 1 GiB: an append counts its bytes in 32 bits, well
+/// inside them.
+pub const MAX_APPEND_LEN: u32 = 1 << 30;
+
 /// The longest name the crate appends, in characters: its entry set, a file entry, a stream
 /// extension and the name's entries, must fit one sector.
 pub const MAX_APPEND_NAME: usize = (PER_SECTOR as usize - 2) * NAME_CHARS_PER_ENTRY as usize;
@@ -31,7 +35,7 @@ pub(crate) fn set_entries(name_len: usize) -> u8 {
         .unwrap_or(u8::MAX)
 }
 /// Bits in a sector of the allocation bitmap.
-const BITS_PER_SECTOR: u64 = 8 * SECTOR_SIZE as u64;
+const BITS_PER_SECTOR: u32 = 8 * SECTOR_BYTES;
 
 /// `VolumeFlags` bits the write side refuses.
 const VOLUME_DIRTY: u16 = 0x02;
@@ -46,45 +50,45 @@ const CONTIGUOUS: u8 = 0x03;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BitRun {
     /// The bitmap's first device sector.
-    pub bitmap_lba: u64,
+    pub bitmap_lba: Lba,
     pub first: u32,
     pub clusters: u32,
 }
 
 impl BitRun {
     /// The run's first bit: cluster 2 is bit 0.
-    fn start_bit(self) -> u64 {
-        u64::from(self.first.saturating_sub(2))
+    fn start_bit(self) -> u32 {
+        self.first.saturating_sub(2)
     }
 
     /// The bitmap's sectors holding the run's bits: the first's index from the bitmap's start,
     /// and how many.
-    pub(crate) fn sectors(self) -> (u64, u64) {
+    pub(crate) fn sectors(self) -> (u32, u32) {
         let first = self.start_bit() / BITS_PER_SECTOR;
-        let last = self.start_bit().saturating_add(u64::from(self.clusters).saturating_sub(1))
-            / BITS_PER_SECTOR;
+        let last =
+            self.start_bit().saturating_add(self.clusters.saturating_sub(1)) / BITS_PER_SECTOR;
         (first, last.saturating_sub(first).saturating_add(1))
     }
 
     /// The device sector of the run's `i`th bitmap sector.
-    pub(crate) fn lba(self, i: u64) -> u64 {
+    pub(crate) fn lba(self, i: u32) -> Lba {
         self.bitmap_lba.saturating_add(self.sectors().0).saturating_add(i)
     }
 
     /// The bits of byte `at` of the run's `i`th bitmap sector that are the run's.
-    pub(crate) fn mask(self, i: u64, at: usize) -> u8 {
+    pub(crate) fn mask(self, i: u32, at: usize) -> u8 {
         let byte_bit = self
             .sectors()
             .0
             .saturating_add(i)
             .saturating_mul(BITS_PER_SECTOR)
-            .saturating_add((at as u64).saturating_mul(8));
+            .saturating_add(u32::try_from(at).unwrap_or(u32::MAX).saturating_mul(8));
         let start = self.start_bit();
-        let end = start.saturating_add(self.clusters.into());
-        (0..8u64).fold(0u8, |m, b| {
+        let end = start.saturating_add(self.clusters);
+        (0..8u32).fold(0u8, |m, b| {
             let bit = byte_bit.saturating_add(b);
             if bit >= start && bit < end {
-                m | 1u8.checked_shl(u32::try_from(b).unwrap_or(0)).unwrap_or(0)
+                m | 1u8.checked_shl(b).unwrap_or(0)
             } else {
                 m
             }
@@ -93,7 +97,7 @@ impl BitRun {
 
     /// The CRC-32 of the run's bitmap sectors with the run's bits taken as 0, fed a sector at a
     /// time.
-    pub(crate) fn masked(self, crc: &mut Crc32, i: u64, sector: &[u8; SECTOR_SIZE]) {
+    pub(crate) fn masked(self, crc: &mut Crc32, i: u32, sector: &[u8; SECTOR_SIZE]) {
         for (at, &b) in sector.iter().enumerate() {
             crc.byte(b & !self.mask(i, at));
         }
@@ -103,7 +107,7 @@ impl BitRun {
 /// Where the entry set goes: a run of unused entries in one directory sector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Slot {
-    pub lba: u64,
+    pub lba: Lba,
     /// The first entry's index in the sector.
     pub index: u8,
     pub entries: u8,
@@ -227,8 +231,8 @@ pub(crate) struct RunSearch {
     /// Clusters in the heap: bits past them are not clusters.
     count: u32,
     /// The bit the next byte fed starts at.
-    next: u64,
-    run_start: u64,
+    next: u32,
+    run_start: u32,
     run_len: u32,
 }
 
@@ -242,7 +246,7 @@ impl RunSearch {
         for &b in bytes {
             for k in 0..8u32 {
                 let bit = self.next;
-                if bit >= u64::from(self.count) {
+                if bit >= self.count {
                     return None;
                 }
                 self.next = bit.saturating_add(1);
@@ -255,7 +259,7 @@ impl RunSearch {
                 }
                 self.run_len = self.run_len.saturating_add(1);
                 if self.run_len >= self.need {
-                    return u32::try_from(self.run_start.saturating_add(2)).ok();
+                    return Some(self.run_start.saturating_add(2));
                 }
             }
         }
@@ -330,16 +334,17 @@ impl SlotSearch {
 pub struct Plan {
     pub(crate) serial: u32,
     pub(crate) boot_checksum: u32,
-    pub(crate) volume_start: u64,
+    pub(crate) volume_start: Lba,
     pub(crate) run: BitRun,
-    pub(crate) data_lba: u64,
+    pub(crate) data_lba: Lba,
     /// log2 of the sectors in a cluster.
     pub(crate) cluster_shift: u8,
     pub(crate) slot: Slot,
     /// The end of the directory's entries to its sector's end, padded with unused entries
     /// before the commit when the slot is the next sector's start.
     pub(crate) pad: Option<Slot>,
-    pub(crate) len: u64,
+    /// At most [`MAX_APPEND_LEN`].
+    pub(crate) len: u32,
     name: [u8; MAX_APPEND_NAME],
     name_len: u8,
     created: Timestamp,
@@ -376,7 +381,7 @@ impl Plan {
 
     /// The file's length in bytes: its `ValidDataLength` and `DataLength`.
     #[must_use]
-    pub fn len(&self) -> u64 {
+    pub fn len(&self) -> u32 {
         self.len
     }
 
@@ -400,23 +405,20 @@ impl Plan {
 
     /// The run's sectors: the first device sector and how many.
     #[must_use]
-    pub fn data_sectors(&self) -> (u64, u64) {
-        (
-            self.data_lba,
-            u64::from(self.run.clusters).checked_shl(self.cluster_shift.into()).unwrap_or(0),
-        )
+    pub fn data_sectors(&self) -> (u32, u32) {
+        (self.data_lba, self.run.clusters.checked_shl(self.cluster_shift.into()).unwrap_or(0))
     }
 
     /// The allocation bitmap's sectors the run's bits are in: the first device sector and how
     /// many, one or more.
     #[must_use]
-    pub fn bitmap_sectors(&self) -> (u64, u64) {
+    pub fn bitmap_sectors(&self) -> (u32, u32) {
         (self.run.lba(0), self.run.sectors().1)
     }
 
     /// The directory sector the entry set goes in.
     #[must_use]
-    pub fn directory_sector(&self) -> u64 {
+    pub fn directory_sector(&self) -> u32 {
         self.slot.lba
     }
 
@@ -428,7 +430,7 @@ impl Plan {
 
     /// The directory sector padded before the commit, if any, and the first entry padded.
     #[must_use]
-    pub fn padding(&self) -> Option<(u64, u8)> {
+    pub fn padding(&self) -> Option<(u32, u8)> {
         self.pad.map(|p| (p.lba, p.index))
     }
 
@@ -436,24 +438,24 @@ impl Plan {
     #[must_use]
     pub fn entry_set(&self) -> EntrySet {
         let name = self.name.get(..usize::from(self.name_len)).unwrap_or(&[]);
-        EntrySet::new(name, self.run.first, self.len, self.created, self.modified)
+        EntrySet::new(name, self.run.first, self.len.into(), self.created, self.modified)
     }
 
     /// How many sector writes the append makes.
     #[must_use]
-    pub fn writes(&self) -> u64 {
+    pub fn writes(&self) -> u32 {
         self.run
             .sectors()
             .1
             .saturating_add(self.data_sectors().1)
-            .saturating_add(u64::from(self.pad.is_some()))
+            .saturating_add(u32::from(self.pad.is_some()))
             .saturating_add(1)
     }
 
     /// The `index`th sector write, from 0: its device sector and what it is for, or `None` past
     /// the last.
     #[must_use]
-    pub fn write(&self, index: u64) -> Option<(u64, WriteKind)> {
+    pub fn write(&self, index: u32) -> Option<(u32, WriteKind)> {
         let bitmap = self.run.sectors().1;
         let (data_lba, data) = self.data_sectors();
         if index < bitmap {
@@ -546,7 +548,7 @@ impl<D: BlockDevice> Volume<D> {
         &mut self,
         dir: &AppendDir,
         name: &str,
-        len: u64,
+        len: u32,
         created: Timestamp,
         modified: Timestamp,
         source: &mut S,
@@ -560,9 +562,9 @@ impl<D: BlockDevice> Volume<D> {
             return Err(WriteError::EmptyFile);
         }
         let g = self.v.geometry;
-        let clusters = u32::try_from(g.heap().clusters_for(len))
+        let clusters = u32::try_from(g.heap().clusters_for(len.into()))
             .ok()
-            .filter(|&c| c <= g.cluster_count())
+            .filter(|&c| c <= g.cluster_count() && len <= MAX_APPEND_LEN)
             .ok_or(WriteError::TooLarge)?;
         let mut planning = Planning::new(dir, name.as_bytes(), clusters);
         self.run(&mut planning).await?;
@@ -577,7 +579,7 @@ impl<D: BlockDevice> Volume<D> {
         Ok(Plan {
             serial: g.serial(),
             boot_checksum: g.boot_checksum(),
-            volume_start: g.start(),
+            volume_start: g.start,
             run: found.run,
             data_lba: g.cluster_lba(found.run.first),
             cluster_shift: g.boot.cluster_shift,
@@ -630,9 +632,9 @@ enum Phase {
     /// sector's end for the set.
     NextSector { walk: Walk, end: Pos },
     /// The bitmap's sector `i`, searched for the first run long enough.
-    Run { search: RunSearch, i: u64 },
+    Run { search: RunSearch, i: u32 },
     /// The run's bitmap sector `i`, into its CRC with the run's bits as 0.
-    RunCrc { run: BitRun, i: u64, crc: Crc32 },
+    RunCrc { run: BitRun, i: u32, crc: Crc32 },
     /// The slot's sector.
     Slot { run: BitRun, crc: u32 },
 }
@@ -696,7 +698,7 @@ impl<'a> Planning<'a> {
                     None => self.slot_found(v, None)?,
                 },
                 Phase::Run { i, .. } => {
-                    if *i >= v.bitmap.data_len.div_ceil(SECTOR_SIZE as u64) {
+                    if u64::from(*i) >= v.bitmap.data_len.div_ceil(SECTOR_SIZE as u64) {
                         return Err(WriteError::NoSpace);
                     }
                     return Ok(Step::Read(v.bitmap_lba().saturating_add(*i)));
@@ -964,7 +966,7 @@ mod tests {
                 let m = run.mask(i, at);
                 ones += m.count_ones();
                 for b in 0..8 {
-                    let bit = (run.sectors().0 + i) * 4096 + at as u64 * 8 + b;
+                    let bit = (run.sectors().0 + i) * 4096 + at as u32 * 8 + b;
                     assert_eq!(m >> b & 1 == 1, (4000..9000).contains(&bit));
                 }
             }
@@ -972,7 +974,7 @@ mod tests {
         assert_eq!(ones, 5000);
     }
 
-    fn pos(lba: u64, index: u8) -> Pos {
+    fn pos(lba: Lba, index: u8) -> Pos {
         Pos { lba, index }
     }
 
