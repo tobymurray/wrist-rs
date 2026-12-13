@@ -5,7 +5,7 @@ use core::convert::Infallible;
 
 use crate::crc::Crc32;
 use crate::dir::{self, Dir, Item, Pos, Sets, Walk};
-use crate::drive::{Core, Sector, Step};
+use crate::drive::{Core, Put, Sector, Step};
 use crate::entry::{
     checksum_entry, in_use, name_char_allowed, name_hash, Raw, Timestamp, ENTRY_SIZE, FILE, NAME,
     NAME_CHARS_PER_ENTRY, STREAM,
@@ -94,13 +94,45 @@ impl BitRun {
             }
         })
     }
+}
 
-    /// The CRC-32 of the run's bitmap sectors with the run's bits taken as 0, fed a sector at a
-    /// time.
-    pub(crate) fn masked(self, crc: &mut Crc32, i: u32, sector: &[u8; SECTOR_SIZE]) {
-        for (at, &b) in sector.iter().enumerate() {
-            crc.byte(b & !self.mask(i, at));
+/// The run's bitmap sectors, fed in order: their CRC with the run's bits as 0, and how many of
+/// the run's bits are set and clear.
+#[derive(Debug, Clone)]
+pub(crate) struct RunBits {
+    run: BitRun,
+    /// The run's bitmap sector read next.
+    i: u32,
+    crc: Crc32,
+    pub set: u32,
+    pub clear: u32,
+}
+
+impl RunBits {
+    pub(crate) fn new(run: BitRun) -> Self {
+        RunBits { run, i: 0, crc: Crc32::new(), set: 0, clear: 0 }
+    }
+
+    /// The device sector it needs next, or `None` once it has read them all.
+    pub(crate) fn need(&self) -> Option<Lba> {
+        (self.i < self.run.sectors().1).then(|| self.run.lba(self.i))
+    }
+
+    /// Takes the sector [`need`](Self::need) named.
+    pub(crate) fn feed(&mut self, s: &Sector) {
+        let (run, i) = (self.run, self.i);
+        for (at, &b) in s.iter().enumerate() {
+            let m = run.mask(i, at);
+            self.crc.byte(b & !m);
+            self.set = self.set.saturating_add((b & m).count_ones());
+            self.clear = self.clear.saturating_add((!b & m).count_ones());
         }
+        self.i = i.saturating_add(1);
+    }
+
+    /// The CRC of the sectors read, with the run's bits as 0.
+    pub(crate) fn masked(&self) -> u32 {
+        self.crc.value()
     }
 }
 
@@ -317,6 +349,37 @@ impl SlotSearch {
     }
 }
 
+/// The source's bytes the run's sector `j` holds of a file of `len` bytes: from where, and how
+/// many. The rest of the sector is zeros.
+pub(crate) fn source(len: u32, j: u32) -> (u32, usize) {
+    let offset = j.saturating_mul(SECTOR_BYTES);
+    let n = usize::try_from(len.saturating_sub(offset)).unwrap_or(SECTOR_SIZE);
+    (offset, n.min(SECTOR_SIZE))
+}
+
+/// Which write of an append's list a write is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum What {
+    /// The run's `i`th bitmap sector: its bits set.
+    Bits(u32),
+    /// The run's sector `j`: the file's bytes from the source.
+    Data(u32),
+    /// The end of the directory to its sector's end: unused entries that are not the end.
+    Pad(Slot),
+    /// The slot: the entry set. The commit, the list's last.
+    Commit(Slot),
+}
+
+impl What {
+    pub(crate) fn kind(self) -> WriteKind {
+        match self {
+            What::Bits(_) => WriteKind::Bitmap,
+            What::Data(_) => WriteKind::Data,
+            What::Pad(_) | What::Commit(_) => WriteKind::Directory,
+        }
+    }
+}
+
 /// An append, planned: the free run for the file, the slot for its entry set, the entry set,
 /// and the sector writes in the order they go out. Make one with
 /// [`Volume::plan_append`]; carry it out with [`Volume::append`].
@@ -456,19 +519,33 @@ impl Plan {
     /// the last.
     #[must_use]
     pub fn write(&self, index: u32) -> Option<(u32, WriteKind)> {
+        self.step(index).map(|(lba, what)| (lba, what.kind()))
+    }
+
+    /// The `index`th sector write, from 0: its device sector and which write of the list it is.
+    /// The one place a write's index is read.
+    pub(crate) fn step(&self, index: u32) -> Option<(Lba, What)> {
         let bitmap = self.run.sectors().1;
         let (data_lba, data) = self.data_sectors();
         if index < bitmap {
-            Some((self.run.lba(index), WriteKind::Bitmap))
-        } else if let Some(i) = index.checked_sub(bitmap).filter(|&i| i < data) {
-            Some((data_lba.saturating_add(i), WriteKind::Data))
+            Some((self.run.lba(index), What::Bits(index)))
+        } else if let Some(j) = index.checked_sub(bitmap).filter(|&j| j < data) {
+            Some((data_lba.saturating_add(j), What::Data(j)))
         } else {
             match (index.checked_sub(bitmap.saturating_add(data)), self.pad) {
-                (Some(0), Some(pad)) => Some((pad.lba, WriteKind::Directory)),
-                (Some(0), None) | (Some(1), Some(_)) => Some((self.slot.lba, WriteKind::Directory)),
+                (Some(0), Some(pad)) => Some((pad.lba, What::Pad(pad))),
+                (Some(0), None) | (Some(1), Some(_)) => {
+                    Some((self.slot.lba, What::Commit(self.slot)))
+                }
                 _ => None,
             }
         }
+    }
+
+    /// The source's bytes the run's sector `j` holds; see [`source`].
+    pub(crate) fn source(&self, j: u32) -> Put {
+        let (offset, n) = source(self.len, j);
+        Put::Source { offset, n }
     }
 
     /// What the caller keeps, somewhere that survives a reset, from before the append's first
@@ -633,8 +710,8 @@ enum Phase {
     NextSector { walk: Walk, end: Pos },
     /// The bitmap's sector `i`, searched for the first run long enough.
     Run { search: RunSearch, i: u32 },
-    /// The run's bitmap sector `i`, into its CRC with the run's bits as 0.
-    RunCrc { run: BitRun, i: u32, crc: Crc32 },
+    /// The run's bitmap sectors, into their CRC with the run's bits as 0.
+    RunCrc(RunBits),
     /// The slot's sector.
     Slot { run: BitRun, crc: u32 },
 }
@@ -703,11 +780,11 @@ impl<'a> Planning<'a> {
                     }
                     return Ok(Step::Read(v.bitmap_lba().saturating_add(*i)));
                 }
-                Phase::RunCrc { run, i, crc } => {
-                    if *i < run.sectors().1 {
-                        return Ok(Step::Read(run.lba(*i)));
+                Phase::RunCrc(bits) => {
+                    if let Some(lba) = bits.need() {
+                        return Ok(Step::Read(lba));
                     }
-                    self.phase = Phase::Slot { run: *run, crc: crc.value() };
+                    self.phase = Phase::Slot { run: bits.run, crc: bits.masked() };
                 }
                 Phase::Slot { .. } => return Ok(Step::Read(self.slot.0.lba)),
             }
@@ -749,14 +826,11 @@ impl<'a> Planning<'a> {
             Phase::Run { search, i } => match search.feed(sector) {
                 Some(first) => {
                     let run = BitRun { bitmap_lba: v.bitmap_lba(), first, clusters: self.clusters };
-                    self.phase = Phase::RunCrc { run, i: 0, crc: Crc32::new() };
+                    self.phase = Phase::RunCrc(RunBits::new(run));
                 }
                 None => *i = i.saturating_add(1),
             },
-            Phase::RunCrc { run, i, crc } => {
-                run.masked(crc, *i, sector);
-                *i = i.saturating_add(1);
-            }
+            Phase::RunCrc(bits) => bits.feed(sector),
             Phase::Slot { run, crc } => {
                 let (pos, pad) = self.slot;
                 let mut slot =

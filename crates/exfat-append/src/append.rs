@@ -19,13 +19,12 @@
 //!   directory write; a failure anywhere stops the append with the file not in the directory.
 
 use crate::crc::{crc32, Crc32};
-use crate::drive::{file_bytes, Core, Put, Sector, Step, WriteCore};
+use crate::drive::{Core, Put, Sector, Step, WriteCore};
 use crate::open::Opened;
-use crate::plan::{writable, Plan};
-use crate::recover::RunBits;
-use crate::verify::Verifier;
-use crate::write::{Guard, Source, WriteError, WriteKind};
-use crate::{BlockDeviceWrite, Lba, Volume, SECTOR_BYTES, SECTOR_SIZE};
+use crate::plan::{source, writable, Plan, RunBits, What};
+use crate::verify::Cursor;
+use crate::write::{Guard, Source, WriteError};
+use crate::{BlockDeviceWrite, Lba, Volume};
 
 /// What an append made: the file's run and the CRC-32 of its bytes as read back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,58 +53,6 @@ pub(crate) fn same_volume<E, S>(
     }
 }
 
-/// A program's writes, an append's or an undo's, each the next its verifier admits, made out of
-/// one buffer.
-pub(crate) struct Cursor<'a> {
-    verifier: Verifier<'a>,
-    /// What the write being made puts out.
-    pub buf: Sector,
-}
-
-impl<'a> Cursor<'a> {
-    pub(crate) fn new(verifier: Verifier<'a>) -> Self {
-        Cursor { verifier, buf: [0; SECTOR_SIZE] }
-    }
-
-    /// The next write: its device sector and what it is for.
-    pub(crate) fn next(&self) -> Option<(Lba, WriteKind)> {
-        self.verifier.next_write()
-    }
-
-    /// The next write's place in the list, from 0.
-    pub(crate) fn index(&self) -> u32 {
-        self.verifier.admitted()
-    }
-
-    /// The next write, a bitmap or directory sector: built from `before`, the sector as read
-    /// just before, and admitted.
-    pub(crate) fn build<E, S>(&mut self, before: &Sector) -> Result<Put, WriteError<E, S>> {
-        self.verifier.build(before, &mut self.buf).map_err(WriteError::Violation)?;
-        self.admit(Some(before))
-    }
-
-    /// The next write as the buffer holds it, if the verifier admits it.
-    pub(crate) fn admit<E, S>(&mut self, before: Option<&Sector>) -> Result<Put, WriteError<E, S>> {
-        let index = self.index();
-        let lba = self.next().map_or(0, |(lba, _)| lba);
-        let kind = self.verifier.check(lba, before, &self.buf).map_err(WriteError::Violation)?;
-        Ok(Put::Sector { index, lba, kind })
-    }
-
-    /// The write to `lba` just made, read afresh: it must hold what was written.
-    pub(crate) fn read_back<E, S>(
-        &self,
-        lba: Lba,
-        sector: &Sector,
-    ) -> Result<(), WriteError<E, S>> {
-        if *sector == self.buf {
-            Ok(())
-        } else {
-            Err(WriteError::ReadBack { lba })
-        }
-    }
-}
-
 /// An append, stepped a sector at a time.
 struct Appending<'a> {
     plan: &'a Plan,
@@ -126,12 +73,10 @@ enum Phase {
     Slot,
     Pad,
     Source,
-    /// The next write's buffer is filled from the source, or its before-image read.
-    Ready,
-    /// The write to this sector is made.
-    Written(Lba, WriteKind),
-    /// The write to this sector is read back.
-    Back(Lba),
+    /// The buffer is filled from the source for the run's sector `j`.
+    Filled(u32),
+    /// The cursor's write is under way.
+    Write,
     /// The run's sector `j` is read back.
     Run(u32),
 }
@@ -154,33 +99,29 @@ impl<'a> Appending<'a> {
         Appended { first_cluster: run.first, clusters: run.clusters, crc: self.read.value() }
     }
 
-    /// The run's sector the next write is, if it is data.
-    fn data_sector(&self) -> u32 {
-        self.cursor.index().saturating_sub(self.plan.run.sectors().1)
-    }
-
     /// Asks for what the plan's next write needs first, or ends after the last.
     fn next(&mut self) -> Step<Put> {
-        let Some((lba, kind)) = self.cursor.next() else { return Step::Done };
-        self.phase = Phase::Ready;
-        match kind {
-            WriteKind::Data => {
-                let j = self.data_sector();
-                let offset = j.saturating_mul(SECTOR_BYTES);
-                Step::Put(Put::Source { offset, n: file_bytes(self.plan.len, j) })
+        match self.plan.step(self.cursor.index()) {
+            None => Step::Done,
+            Some((_, What::Data(j))) => {
+                self.phase = Phase::Filled(j);
+                Step::Put(self.plan.source(j))
             }
-            WriteKind::Directory if !self.run_read_back => {
+            Some((_, What::Pad(_) | What::Commit(_))) if !self.run_read_back => {
                 self.phase = Phase::Run(0);
                 Step::Fresh(self.plan.data_lba)
             }
-            WriteKind::Bitmap | WriteKind::Directory => Step::Fresh(lba),
+            Some((_, What::Bits(_) | What::Pad(_) | What::Commit(_))) => {
+                self.phase = Phase::Write;
+                self.cursor.begin()
+            }
         }
     }
 
     /// Asks for the source's first sector, to check it is what the plan saw.
     fn source(&mut self) -> Step<Put> {
         self.phase = Phase::Source;
-        Step::Put(Put::Source { offset: 0, n: file_bytes(self.plan.len, 0) })
+        Step::Put(self.plan.source(0))
     }
 
     fn take<E, S>(&mut self, sector: &Sector) -> Result<Step<Put>, WriteError<E, S>> {
@@ -222,33 +163,20 @@ impl<'a> Appending<'a> {
                 }
                 Ok(self.next())
             }
-            Phase::Ready => {
-                let put = match self.cursor.next() {
-                    Some((_, WriteKind::Data)) => {
-                        let n = file_bytes(plan.len, self.data_sector());
-                        self.written.bytes(self.cursor.buf.get(..n).unwrap_or(&[]));
-                        self.cursor.admit(None)?
-                    }
-                    _ => self.cursor.build(sector)?,
-                };
-                if let Put::Sector { lba, kind, .. } = put {
-                    self.phase = Phase::Written(lba, kind);
-                }
-                Ok(Step::Put(put))
+            Phase::Filled(j) => {
+                let (_, n) = source(plan.len, *j);
+                self.written.bytes(self.cursor.buf.get(..n).unwrap_or(&[]));
+                self.phase = Phase::Write;
+                self.cursor.data()
             }
-            Phase::Written(_, WriteKind::Data) => Ok(self.next()),
-            Phase::Written(lba, _) => {
-                let lba = *lba;
-                self.phase = Phase::Back(lba);
-                Ok(Step::Fresh(lba))
-            }
-            Phase::Back(lba) => {
-                self.cursor.read_back(*lba, sector)?;
-                Ok(self.next())
-            }
+            Phase::Write => match self.cursor.take(sector)? {
+                Some(step) => Ok(step),
+                None => Ok(self.next()),
+            },
             Phase::Run(j) => {
                 let lba = plan.data_lba.saturating_add(*j);
-                let (file, tail) = sector.split_at(file_bytes(plan.len, *j));
+                let (_, n) = source(plan.len, *j);
+                let (file, tail) = sector.split_at(n);
                 self.read.bytes(file);
                 if tail.iter().any(|&b| b != 0) {
                     return Err(WriteError::ReadBack { lba });

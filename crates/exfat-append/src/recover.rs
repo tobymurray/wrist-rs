@@ -3,13 +3,13 @@
 
 use core::convert::Infallible;
 
-use crate::append::{same_volume, Cursor};
-use crate::crc::{crc32, Crc32};
+use crate::append::same_volume;
+use crate::crc::crc32;
 use crate::drive::{Core, Put, Sector, Step, WriteCore};
 use crate::entry::{name_hash, Builder, Entry, Heap, Raw, ENTRY_SIZE, FILE, NAME, STREAM};
 use crate::open::Opened;
-use crate::plan::{writable, BitRun, Slot, PER_SECTOR};
-use crate::verify::Verifier;
+use crate::plan::{writable, BitRun, RunBits, Slot, PER_SECTOR};
+use crate::verify::{Cursor, Verifier};
 use crate::write::{Guard, Source, WriteError, WriteKind};
 use crate::{BlockDevice, BlockDeviceWrite, Lba, Volume, SECTOR_SIZE};
 
@@ -311,46 +311,6 @@ impl<D: BlockDevice> Volume<D> {
         let mut recovering = Recovering { record, slot, phase, found: None };
         self.run(&mut recovering).await?;
         recovering.found.take().ok_or(WriteError::InvalidRecord)
-    }
-}
-
-/// The run's bitmap sectors, read afresh: their CRC with the run's bits as 0, and how many of
-/// the run's bits are set and clear.
-#[derive(Debug, Clone)]
-pub(crate) struct RunBits {
-    run: BitRun,
-    /// The run's bitmap sector read next.
-    i: u32,
-    crc: Crc32,
-    pub set: u32,
-    pub clear: u32,
-}
-
-impl RunBits {
-    pub(crate) fn new(run: BitRun) -> Self {
-        RunBits { run, i: 0, crc: Crc32::new(), set: 0, clear: 0 }
-    }
-
-    /// The device sector it needs next, or `None` once it has read them all.
-    pub(crate) fn need(&self) -> Option<Lba> {
-        (self.i < self.run.sectors().1).then(|| self.run.lba(self.i))
-    }
-
-    /// Takes the sector [`need`](Self::need) named.
-    pub(crate) fn feed(&mut self, s: &Sector) {
-        let (run, i) = (self.run, self.i);
-        run.masked(&mut self.crc, i, s);
-        for (at, &b) in s.iter().enumerate() {
-            let m = run.mask(i, at);
-            self.set = self.set.saturating_add((b & m).count_ones());
-            self.clear = self.clear.saturating_add((!b & m).count_ones());
-        }
-        self.i = i.saturating_add(1);
-    }
-
-    /// The CRC of the sectors read, with the run's bits as 0.
-    pub(crate) fn masked(&self) -> u32 {
-        self.crc.value()
     }
 }
 
@@ -700,11 +660,8 @@ enum Stage {
     Slot,
     /// Before any write: the run's bitmap sectors, read afresh.
     Bits(RunBits),
-    /// The next write's before-image is read.
-    Ready,
-    /// The write to this sector is made, then read back.
-    Written(Lba),
-    Back(Lba),
+    /// The cursor's write is under way.
+    Write,
 }
 
 impl Undoing<'_> {
@@ -721,15 +678,10 @@ impl Undoing<'_> {
         }
     }
 
-    /// The next write's before-image, or the end after the last write.
+    /// The next write, or the end after the last.
     fn next(&mut self) -> Step<Put> {
-        match self.cursor.next() {
-            Some((lba, _)) => {
-                self.phase = Stage::Ready;
-                Step::Fresh(lba)
-            }
-            None => Step::Done,
-        }
+        self.phase = Stage::Write;
+        self.cursor.begin()
     }
 }
 
@@ -767,22 +719,10 @@ impl<E> Core<WriteError<E>> for Undoing<'_> {
                 }
                 Ok(self.next())
             }
-            Stage::Ready => {
-                let put = self.cursor.build(sector)?;
-                if let Put::Sector { lba, .. } = put {
-                    self.phase = Stage::Written(lba);
-                }
-                Ok(Step::Put(put))
-            }
-            Stage::Written(lba) => {
-                let lba = *lba;
-                self.phase = Stage::Back(lba);
-                Ok(Step::Fresh(lba))
-            }
-            Stage::Back(lba) => {
-                self.cursor.read_back(*lba, sector)?;
-                Ok(self.next())
-            }
+            Stage::Write => match self.cursor.take(sector)? {
+                Some(step) => Ok(step),
+                None => Ok(self.next()),
+            },
         }
     }
 }
