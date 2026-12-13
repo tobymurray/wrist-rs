@@ -288,8 +288,11 @@ mounts it and reads every file it held byte for byte; the new file is whole or a
 sector outside the plan's changed; and the only bits left set with no entry are the append's
 own. The append runs once and each cut forks it: a copy-on-write image with the writes before
 the cut applied, and the torn one, so an append's cuts take time linear in its writes.
-`EXFAT_CUT_CASES` sets how many volumes; an ignored test runs more. Every byte of every
-bitmap and directory write, changed, is refused by the verifier.
+`EXFAT_CUT_CASES` sets how many volumes, 32 by default; an ignored test runs more. Every byte
+of every bitmap and directory write, changed, is refused by the verifier.
+
+The crate's tests build it with `opt-level = 1` (the workspace's `Cargo.toml`), with its
+overflow checks still on: they run its code through thousands of opens and recoveries.
 
 ## License
 

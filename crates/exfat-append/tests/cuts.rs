@@ -475,7 +475,7 @@ fn cases(default: u32) -> u32 {
 #[test]
 fn a_reset_or_a_torn_write_at_every_write_leaves_a_volume_recovery_makes_whole() {
     let mut runner = TestRunner::new(Config {
-        cases: cases(6),
+        cases: cases(32),
         failure_persistence: None,
         ..Config::default()
     });
