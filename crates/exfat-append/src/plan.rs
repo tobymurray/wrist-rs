@@ -904,5 +904,8 @@ mod tests {
             assert!(!name_ok(bad), "{bad:?}");
         }
         assert!(!name_ok(&"n".repeat(MAX_APPEND_NAME + 1)));
+        // The longest name's set fills a sector.
+        assert_eq!(set_entries(MAX_APPEND_NAME), PER_SECTOR);
+        assert_eq!(set_entries(MAX_APPEND_NAME + 1), PER_SECTOR + 1);
     }
 }
