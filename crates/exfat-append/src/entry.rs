@@ -242,6 +242,17 @@ impl Entry {
                 .all(|(&c, &n)| c < 0x80 && ascii_upcase(c) == ascii_upcase(n.into()))
     }
 
+    /// Whether the name may be `name`, an ASCII name, compared as exFAT compares names: it
+    /// is, ignoring ASCII case; or it has characters outside ASCII, which the crate cannot
+    /// up-case, and the same length and `NameHash` as `name`.
+    pub(crate) fn may_be(&self, name: &[u8]) -> bool {
+        let n = self.name();
+        self.name_is(name)
+            || (n.len() == name.len()
+                && n.iter().any(|&c| c >= 0x80)
+                && self.name_hash == name_hash(name.iter().map(|&b| u16::from(b))))
+    }
+
     /// Writes the name into `out` as ASCII and returns it, or `None` if the name has other
     /// characters or `out` is too short.
     #[must_use]
