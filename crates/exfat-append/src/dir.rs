@@ -73,7 +73,35 @@ pub(crate) struct Pos {
     pub index: u8,
 }
 
+/// Where a walk stands, all but its directory.
+#[derive(Clone, Copy)]
+struct Mark {
+    cluster: u32,
+    clusters_done: u32,
+    entry: u32,
+    finished: bool,
+    fat: bool,
+    last: Pos,
+}
+
 impl Walk {
+    fn mark(&self) -> Mark {
+        let (cluster, clusters_done, entry) = (self.cluster, self.clusters_done, self.entry);
+        Mark {
+            cluster,
+            clusters_done,
+            entry,
+            finished: self.finished,
+            fat: self.fat,
+            last: self.last,
+        }
+    }
+
+    fn rewind(&mut self, m: Mark) {
+        (self.cluster, self.clusters_done, self.entry) = (m.cluster, m.clusters_done, m.entry);
+        (self.finished, self.fat, self.last) = (m.finished, m.fat, m.last);
+    }
+
     pub(crate) fn new(dir: Dir) -> Self {
         Walk {
             dir,
@@ -305,13 +333,17 @@ impl Entries {
         &mut self,
         volume: &mut Volume<D>,
     ) -> Result<Option<Entry>, Error<D::Error>> {
-        // A copy, kept only once the call returns: one dropped part-way leaves the listing
-        // where the last call did.
-        let mut next = Next { walk: self.walk.clone(), listing: Listing::default() };
+        // Where the walk stood, put back if the call is dropped part-way: it leaves the
+        // listing where the last call did.
+        let from = self.walk.mark();
+        let mut next = Next {
+            walk: Rewind { walk: &mut self.walk, from: Some(from) },
+            listing: Listing::default(),
+        };
         let r = volume.run(&mut next).await.map(|()| next.listing.found());
-        self.walk = next.walk;
+        next.walk.from = None;
         if !matches!(r, Ok(Some(_))) {
-            self.walk.finished = true;
+            next.walk.walk.finished = true;
         }
         r
     }
@@ -362,24 +394,39 @@ impl Listing {
 }
 
 /// The next file or directory of a listing.
-struct Next {
-    walk: Walk,
+struct Next<'w> {
+    walk: Rewind<'w>,
     listing: Listing,
 }
 
-impl<E> Core<Error<E>> for Next {
+/// A walk, put back where it stood at `from` when dropped with one: a listing's call dropped
+/// part-way.
+struct Rewind<'w> {
+    walk: &'w mut Walk,
+    from: Option<Mark>,
+}
+
+impl Drop for Rewind<'_> {
+    fn drop(&mut self) {
+        if let Some(m) = self.from {
+            self.walk.rewind(m);
+        }
+    }
+}
+
+impl<E> Core<Error<E>> for Next<'_> {
     type W = Infallible;
 
     fn start(&mut self, v: &Opened) -> Result<Step, Error<E>> {
-        Ok(self.listing.need(&mut self.walk, &v.geometry)?)
+        Ok(self.listing.need(self.walk.walk, &v.geometry)?)
     }
 
     fn feed(&mut self, v: &Opened, sector: &Sector) -> Result<Step, Error<E>> {
-        let found = match self.listing.item(&mut self.walk, &v.geometry, sector)? {
+        let found = match self.listing.item(self.walk.walk, &v.geometry, sector)? {
             Some(Item::File(e)) => Some(e),
             Some(Item::End(_)) => None,
             Some(Item::Root(..) | Item::Unused(_)) | None => {
-                return Ok(self.listing.need(&mut self.walk, &v.geometry)?)
+                return Ok(self.listing.need(self.walk.walk, &v.geometry)?)
             }
         };
         self.listing = Listing::Found(found);

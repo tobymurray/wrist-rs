@@ -80,7 +80,9 @@ impl File {
         // A copy, kept only once the read returns.
         let mut reading = Reading { file: self.clone(), buf, done: 0 };
         let r = volume.run::<Error<D::Error>>(&mut reading).await;
-        *self = reading.file;
+        // Field by field: a move of the whole out of the future is a `memmove`.
+        (self.pos, self.cluster, self.index) =
+            (reading.file.pos, reading.file.cluster, reading.file.index);
         r.map(|()| reading.done)
     }
 
