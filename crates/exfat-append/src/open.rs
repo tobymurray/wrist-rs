@@ -111,12 +111,12 @@ impl<F: From<Refusal>> Core<F> for Open {
     }
 }
 
-/// The device sector of a boot sector at `start`, if both boot regions are below device
-/// sector 2^32: the crate counts device sectors in 32 bits. The volume's own end is checked
-/// once its boot sector gives its length.
+/// The device sector of a boot sector at `start`, if the main boot region is below device
+/// sector 2^32: the crate counts device sectors in 32 bits. The volume's end, past the backup
+/// region, is checked once the boot sector gives its length.
 fn boot_start(start: u64) -> Result<Lba, Refusal> {
     start
-        .checked_add(2 * u64::from(REGION))
+        .checked_add(u64::from(REGION))
         .filter(|&end| end <= 1 << Lba::BITS)
         .and_then(|_| Lba::try_from(start).ok())
         .ok_or(Refusal::VolumeLength)
@@ -520,6 +520,31 @@ mod tests {
             assert_eq!(v.upcase_table().2, o.upcase_checksum);
             std::println!("{name}: {} steps", lbas.len());
         }
+    }
+
+    /// Polls `f` with a waker that does nothing until it is ready, counting the times it was
+    /// pending.
+    fn pending_polls<F: core::future::Future>(f: F) -> (F::Output, usize) {
+        let mut f = core::pin::pin!(f);
+        let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+        let mut pending = 0;
+        loop {
+            match f.as_mut().poll(&mut cx) {
+                core::task::Poll::Ready(r) => return (r, pending),
+                core::task::Poll::Pending => pending += 1,
+            }
+        }
+    }
+
+    #[test]
+    fn a_driver_yields_after_every_eight_steps_though_no_read_does() {
+        let map = sectors("mkexfatfs-4k.sparse");
+        let read = |lba| map.get(&lba).copied().unwrap_or([0; SECTOR_SIZE]);
+        let (_, lbas) = open_blocking(read, Open::new(0, None).unwrap());
+        let (v, pending) = pending_polls(Volume::open(Map(&map), 0));
+        assert!(v.is_ok());
+        assert!(lbas.len() > 16);
+        assert_eq!(pending, lbas.len() / usize::from(crate::drive::STEPS_PER_YIELD));
     }
 
     #[test]
