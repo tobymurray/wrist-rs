@@ -307,9 +307,9 @@ impl<D: BlockDevice> Volume<D> {
         let slot =
             Slot { lba: 0, index: record.slot, entries: record.entries, blank: record.blank };
         let phase = Phase::Slot(Seen::default());
-        let mut recovering = Recovering { record: *record, slot, phase, found: None };
+        let mut recovering = Recovering { record, slot, phase, found: None };
         self.run(&mut recovering).await?;
-        recovering.found.ok_or(WriteError::InvalidRecord)
+        recovering.found.take().ok_or(WriteError::InvalidRecord)
     }
 }
 
@@ -355,8 +355,9 @@ impl RunBits {
 
 /// Recovery, stepped a sector at a time: the run's bitmap sectors, the folder's bit, the run's
 /// first sector if every bit of the run is set, then the slot's sector.
-struct Recovering {
-    record: Record,
+struct Recovering<'a> {
+    /// Borrowed, not copied into the future: a copy there is a `memmove`.
+    record: &'a Record,
     slot: Slot,
     phase: Phase,
     found: Option<Found>,
@@ -373,7 +374,7 @@ enum Phase {
     Slot(Seen),
 }
 
-impl Recovering {
+impl Recovering<'_> {
     /// Done: it found `found`.
     fn done(&mut self, found: Found) -> Step {
         self.found = Some(found);
@@ -381,7 +382,7 @@ impl Recovering {
     }
 
     fn run(&self, v: &Opened) -> BitRun {
-        let r = &self.record;
+        let r = self.record;
         BitRun { bitmap_lba: v.bitmap_lba(), first: r.first_cluster, clusters: r.clusters }
     }
 
@@ -394,7 +395,7 @@ impl Recovering {
     /// Whether the record names a run in the heap and a slot in one sector of it; if so, the
     /// slot's sector.
     fn valid(&self, v: &Opened) -> Option<u64> {
-        let (r, g, heap) = (&self.record, &v.geometry, v.heap());
+        let (r, g, heap) = (self.record, &v.geometry, v.heap());
         let heap_start = g.cluster_lba(2);
         let heap_end = g.cluster_lba(g.cluster_count().saturating_add(2));
         let dir_lba = g.start().checked_add(r.dir_sector)?;
@@ -408,7 +409,7 @@ impl Recovering {
     }
 }
 
-impl<E> Core<WriteError<E>> for Recovering {
+impl<E> Core<WriteError<E>> for Recovering<'_> {
     type W = Infallible;
 
     fn start(&mut self, v: &Opened) -> Result<Step, WriteError<E>> {
@@ -465,7 +466,7 @@ impl<E> Core<WriteError<E>> for Recovering {
                     ..*seen
                 };
                 let (repair, release, leaked) =
-                    match judge(slot_state(sector, slot, &record, v.heap()), seen) {
+                    match judge(slot_state(sector, slot, record, v.heap()), seen) {
                         Judged::Found(found) => return Ok(self.done(found)),
                         Judged::Undo { repair, release, leaked } => (repair, release, leaked),
                     };

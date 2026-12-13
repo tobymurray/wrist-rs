@@ -566,7 +566,8 @@ impl<D: BlockDevice> Volume<D> {
             .ok_or(WriteError::TooLarge)?;
         let mut planning = Planning::new(dir, name.as_bytes(), clusters);
         self.run(&mut planning).await?;
-        let found = planning.found.ok_or(WriteError::NoSlot)?;
+        // Borrowed, not moved out of the future: a move there is a `memmove`.
+        let Some(found) = &planning.found else { return Err(WriteError::NoSlot) };
         let first_sector_crc =
             self.first_sector_crc(source, len).await.map_err(WriteError::Source)?;
         let mut stored = [0u8; MAX_APPEND_NAME];
