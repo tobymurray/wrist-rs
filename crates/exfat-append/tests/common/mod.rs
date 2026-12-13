@@ -55,8 +55,19 @@ impl BlockDeviceWrite for Mem {
     }
 }
 
+/// Runs `f` to its end, polling it again each time it yields. A call yields every few steps,
+/// and none of the tests' takes more than a second or two, so one still running after a minute
+/// is looping: the test fails instead of hanging.
 pub fn block_on<F: core::future::Future>(f: F) -> F::Output {
-    embassy_futures::block_on(f)
+    let start = std::time::Instant::now();
+    let mut f = core::pin::pin!(f);
+    let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+    loop {
+        if let core::task::Poll::Ready(out) = f.as_mut().poll(&mut cx) {
+            return out;
+        }
+        assert!(start.elapsed().as_secs() < 60, "still running after a minute");
+    }
 }
 
 /// The cluster size stock formats with: HARDWARE.md, "eMMC regions under stock".
@@ -111,6 +122,8 @@ pub fn list<D: BlockDevice>(
     let mut out = Vec::new();
     let mut entries = v.entries(dir);
     while let Some(e) = block_on(entries.next(v))? {
+        // A directory holds at most 256 MiB of 32-byte entries, three to a file at least.
+        assert!(out.len() < (256 << 20) / 96, "a listing that never ends");
         out.push(e);
     }
     Ok(out)
@@ -132,6 +145,7 @@ pub fn read_all(v: &mut Volume<Mem>, e: &Entry, chunk: usize) -> Result<Vec<u8>,
             return Ok(out);
         }
         out.extend_from_slice(&buf[..n]);
+        assert!(out.len() as u64 <= e.len(), "a read past the file's end");
     }
 }
 

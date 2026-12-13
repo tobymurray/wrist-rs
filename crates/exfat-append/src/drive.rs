@@ -241,8 +241,31 @@ pub(crate) mod tests {
     use super::*;
     use std::vec::Vec;
 
+    /// Polls `f` with a waker that does nothing until it is ready, counting the times it was
+    /// pending. A call yields every few steps, and none of the tests' takes more than a second,
+    /// so one still pending after a minute is looping, and fails the test.
+    pub(crate) fn pending_polls<F: core::future::Future>(f: F) -> (F::Output, usize) {
+        let start = std::time::Instant::now();
+        let mut f = core::pin::pin!(f);
+        let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+        let mut pending = 0;
+        loop {
+            if let core::task::Poll::Ready(r) = f.as_mut().poll(&mut cx) {
+                return (r, pending);
+            }
+            pending += 1;
+            assert!(start.elapsed().as_secs() < 60, "still pending after a minute");
+        }
+    }
+
+    /// Runs `f` to its end, as [`pending_polls`] does.
+    pub(crate) fn block_on<F: core::future::Future>(f: F) -> F::Output {
+        pending_polls(f).0
+    }
+
     /// A core that only reads, driven without an executor: read, feed, until done or refused.
-    /// Returns the result and the sectors read.
+    /// Returns the result and the sectors read. A core still reading after a million sectors
+    /// is looping, and fails the test.
     pub(crate) fn blocking<F>(
         core: &mut dyn Core<F, W = Infallible>,
         v: &Opened,
@@ -253,6 +276,7 @@ pub(crate) mod tests {
         loop {
             match step {
                 Ok(Step::Read(lba) | Step::Fresh(lba)) => {
+                    assert!(lbas.len() < 1 << 20, "still reading after {} sectors", lbas.len());
                     lbas.push(lba);
                     step = core.feed(v, &read(lba));
                 }
@@ -260,6 +284,71 @@ pub(crate) mod tests {
                 Ok(Step::Done) => return (Ok(()), lbas),
                 Err(r) => return (Err(r), lbas),
             }
+        }
+    }
+
+    /// A writable device over a fixture's sectors.
+    struct Sectors(std::collections::BTreeMap<Lba, Sector>);
+
+    impl crate::BlockDevice for Sectors {
+        type Error = ();
+        #[allow(clippy::unused_async_trait_impl, reason = "a sync device, awaited")]
+        async fn read(&mut self, lba: u64, s: &mut Sector) -> Result<(), ()> {
+            *s = self.0.get(&Lba::try_from(lba).unwrap()).copied().unwrap_or([0; SECTOR_SIZE]);
+            Ok(())
+        }
+    }
+
+    impl BlockDeviceWrite for Sectors {
+        #[allow(clippy::unused_async_trait_impl, reason = "a sync device, awaited")]
+        async fn write(&mut self, lba: u64, s: &Sector) -> Result<(), ()> {
+            self.0.insert(Lba::try_from(lba).unwrap(), *s);
+            Ok(())
+        }
+    }
+
+    /// Reads a sector, then writes it as `kind`.
+    struct ReadThenWrite {
+        lba: Lba,
+        kind: WriteKind,
+        turn: u8,
+        buf: Sector,
+    }
+
+    impl<F> Core<F> for ReadThenWrite {
+        type W = Put;
+        fn start(&mut self, _: &Opened) -> Result<Step<Put>, F> {
+            Ok(Step::Read(self.lba))
+        }
+        fn feed(&mut self, _: &Opened, _: &Sector) -> Result<Step<Put>, F> {
+            self.turn += 1;
+            Ok(match self.turn {
+                1 => Step::Put(Put::Sector { index: 0, lba: self.lba, kind: self.kind }),
+                _ => Step::Done,
+            })
+        }
+    }
+
+    impl<F> WriteCore<F> for ReadThenWrite {
+        fn buf(&mut self) -> &mut Sector {
+            &mut self.buf
+        }
+    }
+
+    #[test]
+    fn the_guard_is_shown_a_before_image_for_metadata_only_even_when_the_cache_holds_it() {
+        let map = crate::open::tests::sectors("mkexfatfs-4k.sparse");
+        let mut v = block_on(Volume::open(Sectors(map), 0)).unwrap();
+        let lba = v.v.geometry.cluster_lba(5);
+        for (kind, shown) in [(WriteKind::Data, false), (WriteKind::Directory, true)] {
+            let mut core = ReadThenWrite { lba, kind, turn: 0, buf: [7; SECTOR_SIZE] };
+            let mut seen = Vec::new();
+            let mut guard = |w: &SectorWrite<'_>| {
+                seen.push(w.before.is_some());
+                true
+            };
+            block_on(v.run_writes(&mut core, &mut &[][..], &mut guard)).unwrap();
+            assert_eq!(seen, [shown], "{kind:?}");
         }
     }
 }

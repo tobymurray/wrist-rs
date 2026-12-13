@@ -184,8 +184,8 @@ impl<F: From<Refusal>> Core<F> for Reading<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drive::tests::block_on;
     use crate::volume::tests::{vast, VAST_CLUSTERS, VAST_HEAP};
-    use embassy_futures::block_on;
 
     /// A run over the whole of [`vast`]'s heap.
     fn run() -> File {
