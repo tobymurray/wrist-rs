@@ -1,4 +1,4 @@
-//! Volumes formatted and filled by FatFs R0.15, the stock firmware's exFAT code, read back.
+//! Volumes formatted and filled by FatFs R0.15, read back.
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
@@ -14,7 +14,7 @@ const MIB: usize = 2048;
 fn a_fresh_stock_volume_opens_with_the_layout_stock_gives_it() {
     let v = open_ok(stock(16 * MIB, |_| {}));
     let g = v.geometry();
-    // f_fdisk puts the partition at sector 63, as on the watch's card.
+    // f_fdisk puts the partition at sector 63.
     assert_eq!(g.start(), 63);
     assert_eq!(g.cluster_size(), 4096);
     assert_eq!(g.volume_length(), 16 * 2048 - 63);
@@ -143,7 +143,7 @@ fn nested_directories_and_paths() {
     );
     let fit = find(&mut v, "wrist-rs/Activity/2026-12-01-09-30-00.fit");
     assert_eq!(read_all(&mut v, &fit, 4096).unwrap(), pattern(22_000, 3));
-    // The file times are FatFs's fixed date without a clock: 2026-12-01 00:00:00.
+    // The file times are FatFs's fixed date without a clock, `FF_NORTC_*` in ffconf.h.
     let t = fit.modified();
     assert_eq!(
         (t.year(), t.month(), t.day(), t.hour(), t.minute(), t.second()),

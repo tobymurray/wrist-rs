@@ -101,7 +101,7 @@ impl Geometry {
 /// allocation bitmap and up-case table checked.
 ///
 /// It keeps one sector in memory, the last read, so walking a directory reads each of its
-/// sectors once. It holds about 600 bytes and the device.
+/// sectors once.
 pub struct Volume<D> {
     device: D,
     geometry: Geometry,
@@ -135,8 +135,7 @@ impl<D: BlockDevice> Volume<D> {
     /// and its allocation bitmap, up-case table and volume label entries; that the bitmap's
     /// clusters are one run in the FAT; the up-case table's checksum and its ASCII range; and
     /// that the bitmap marks the clusters of the bitmap, the up-case table and the root as
-    /// allocated. That is about 30 sectors and the root's, plus up to 256 for the up-case
-    /// table, a few hundred FAT entries and a few bitmap sectors, each awaited in turn.
+    /// allocated, each sector read awaited in turn.
     ///
     /// # Errors
     ///
@@ -294,7 +293,6 @@ impl<D: BlockDevice> Volume<D> {
         let mut file = File::new(u);
         let mut check = Check::new();
         let mut buf = [0u8; SECTOR_SIZE];
-        // At most 256 sectors: the table is at most 128 KiB.
         loop {
             let n = file.read(self, &mut buf).await?;
             if n == 0 {

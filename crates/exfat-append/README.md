@@ -93,21 +93,20 @@ early. It reads volumes whose `VolumeDirty` or `MediaFailure` flag is set; they 
 - **Lookup by ASCII name only**, compared without case. Names in other scripts are listed, and
   their set checksum checked, but not their `NameHash`: that needs the whole up-case table, which
   does not fit the crate's memory budget.
-- **Bounded work.** Every walk has a bound: a chain no longer than the heap or a directory's
-  256 MiB, a directory no longer than its length, a file no longer than its clusters. Each sector
-  read is awaited, so under an async executor no call holds it for longer than one sector's
-  checks. Opening a volume reads its boot regions, its root, the up-case table (at most 256
-  sectors) and a few FAT and bitmap sectors.
-- **Memory.** A `Volume` holds its device and about 600 bytes, including a one-sector cache. An
-  [`Entry`] holds its name, up to 255 UTF-16 code units, in about 560 bytes.
+- **Bounded work.** Every walk has a bound: a chain no longer than the heap or the largest
+  directory, a directory no longer than its length, a file no longer than its clusters. Each
+  sector read is awaited, so under an async executor no call holds it for longer than one
+  sector's checks. Opening a volume reads its boot regions, its root, the up-case table and a
+  few FAT and bitmap sectors.
+- **Memory.** A `Volume` holds its device and a one-sector cache. An [`Entry`] holds its name,
+  up to 255 UTF-16 code units.
 - **No allocation, no panics**: indexing, arithmetic that could overflow, `unwrap` and `panic!`
   are denied by lints outside tests, and malformed images are fuzzed in its tests.
 
 ## Tests
 
 The tests format images with ChaN's FatFs R0.15, built on the host from the author's release,
-and populate them with files and directories through it, as a PC or the stock firmware of the
-watch this crate was written for would. Images from `mkexfatfs` are fixtures. Every check has a
+and populate them with files and directories through it, as a PC would. Images from `mkexfatfs` are fixtures. Every check has a
 test that trips it, and property tests corrupt images at random and require each open, listing
 and read to end, with a result or a refusal, within a bounded number of sector reads.
 

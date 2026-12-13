@@ -139,8 +139,7 @@ fn fatfs_writes_into_mkexfatfs_volumes_and_they_read_back() {
 /// found nothing wrong and what it said.
 ///
 /// FatFs never sets a file's last access time, and exfat-utils' checker reports the zero it
-/// leaves as "bad date 1980-00-00", so that one complaint is not counted: the stock firmware's
-/// own files carry it too.
+/// leaves as "bad date 1980-00-00", so that one complaint is not counted.
 fn fsck(image: &[u8], name: &str) -> Option<(bool, String)> {
     if !tool("fsck.exfat") {
         return None;
