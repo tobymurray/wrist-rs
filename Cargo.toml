@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/bluenrg2",
+    "crates/exfat-append",
     "crates/exfat-append/fatfs-oracle",
     "crates/fit-encoder",
     "crates/wrist-ble",
