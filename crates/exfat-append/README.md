@@ -209,7 +209,7 @@ card the volume may lie in, and when to write: the crate knows nothing of the de
 
 - **One write.** It appends files to a directory and writes nothing else, anywhere.
 - **Names of at most [`MAX_APPEND_NAME`] ASCII characters** for a new file: its set must fit
-  one sector.
+  one sector. The last may not be a dot or a space, which FatFs and Windows drop.
 - **No growth.** A directory full for the set, or one whose end is in its last sector too near
   the end, has no slot.
 - **Crash safety assumes** a sector write is either made or torn (new bytes and old). A sector

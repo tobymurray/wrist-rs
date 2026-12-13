@@ -481,11 +481,13 @@ impl Plan {
     }
 }
 
-/// Whether a name can be appended: 1 to [`MAX_APPEND_NAME`] ASCII characters, each allowed.
+/// Whether a name can be appended: 1 to [`MAX_APPEND_NAME`] ASCII characters, each allowed,
+/// the last neither a dot nor a space, which FatFs and Windows drop from a name they look up.
 fn name_ok(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_APPEND_NAME
         && name.bytes().all(|b| b.is_ascii() && name_char_allowed(b.into()))
+        && !name.ends_with(['.', ' '])
 }
 
 impl<D: BlockDevice> Volume<D> {
@@ -896,6 +898,9 @@ mod tests {
         for bad in
             ["", "a/b", "caf\u{e9}", "a:b", "a*", "a\u{1}", "a?", "a\\b", "a|b", "a\"", "<", ">"]
         {
+            assert!(!name_ok(bad), "{bad:?}");
+        }
+        for bad in [".", "..", "a.", "a "] {
             assert!(!name_ok(bad), "{bad:?}");
         }
         assert!(!name_ok(&"n".repeat(MAX_APPEND_NAME + 1)));

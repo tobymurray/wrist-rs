@@ -512,9 +512,11 @@ fn every_refusal_before_any_write() {
     };
     assert_eq!(go(&mut v, root, name, 3000), Err(WriteError::RootDirectory));
     let long = "n".repeat(MAX_APPEND_NAME + 1);
-    for bad in ["", "a/b", "caf\u{e9}.fit", "a:b", "a*", "a\u{1}", long.as_str()] {
+    for bad in ["", "a/b", "caf\u{e9}.fit", "a:b", "a*", "a\u{1}", long.as_str(), ".", "a.fit."] {
         assert_eq!(go(&mut v, dir, bad, 3000), Err(WriteError::InvalidName), "{bad:?}");
     }
+    // FatFs drops a name's trailing dots and spaces, so it would read this as the file there.
+    assert_eq!(go(&mut v, dir, "2026-11-30-08-00-00.fit ", 3000), Err(WriteError::InvalidName));
     assert_eq!(go(&mut v, dir, name, 0), Err(WriteError::EmptyFile));
     let clusters = u64::from(v.geometry().cluster_count());
     assert_eq!(go(&mut v, dir, name, clusters * 4096 + 1), Err(WriteError::TooLarge));

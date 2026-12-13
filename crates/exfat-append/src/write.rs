@@ -17,8 +17,8 @@ pub enum WriteError<E, S = Infallible> {
     /// The volume, or a structure the append reads, is not one the crate reads: see
     /// [`Refusal`].
     Refused(Refusal),
-    /// The name is empty, longer than [`MAX_APPEND_NAME`](crate::MAX_APPEND_NAME), not ASCII, or holds a
-    /// character exFAT does not allow in a name.
+    /// The name is empty, longer than [`MAX_APPEND_NAME`](crate::MAX_APPEND_NAME), not ASCII,
+    /// holds a character exFAT does not allow in a name, or ends in a dot or a space.
     InvalidName,
     /// A path goes through an entry that is not a directory.
     NotADirectory,
