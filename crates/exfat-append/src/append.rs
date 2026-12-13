@@ -68,7 +68,7 @@ impl<D: BlockDeviceWrite> Volume<D> {
     /// otherwise as planned, that the entries it pads are still unused, and that the source's
     /// first sector is what it was. Then, in order:
     ///
-    /// 1. each bitmap sector of the run: read, the run's bits set, written;
+    /// 1. each bitmap sector of the run: read, the run's bits set, written, and read back;
     /// 2. each sector of the run, from the source, zeros after the file's end;
     /// 3. each sector of the run read back: the file's bytes must have the CRC they had when
     ///    written, and the rest must be zero;
@@ -153,7 +153,7 @@ impl<D: BlockDeviceWrite> Volume<D> {
                 verifier.build(before, &mut after).map_err(WriteError::Violation)?;
             }
             self.put(&mut verifier, guard, index, (lba, kind), &after).await?;
-            if kind == WriteKind::Directory {
+            if kind != WriteKind::Data {
                 self.read_back(lba, &after).await?;
             }
             index = index.saturating_add(1);

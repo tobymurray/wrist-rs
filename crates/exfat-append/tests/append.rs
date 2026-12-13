@@ -722,7 +722,8 @@ fn a_read_back_that_differs_stops_before_the_commit() {
     let data = pattern(9000, 2);
     let p = plan(&mut open_ok(base.clone()), "a.fit", &data).unwrap();
     let (run, n) = p.data_sectors();
-    for spoil in [run, run + 5, run + n - 1, p.directory_sector()] {
+    let bitmap = p.bitmap_sectors().0;
+    for spoil in [bitmap, run, run + 5, run + n - 1, p.directory_sector()] {
         let mut v =
             block_on(Volume::open_partition(Flaky { mem: Mem::new(base.clone()), spoil }, 0))
                 .unwrap();

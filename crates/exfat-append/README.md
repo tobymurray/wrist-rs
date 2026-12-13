@@ -152,7 +152,8 @@ run's first cluster, the name's `NameHash`) and the File Name entries, with its 
 **The order.** [`Plan::write`] lists the sector writes in the order [`Volume::append`] makes
 them:
 
-1. the bitmap's sectors holding the run's bits, each read just before, the run's bits set;
+1. the bitmap's sectors holding the run's bits, each read just before, the run's bits set, and
+   read back;
 2. the run's sectors, the file's bytes from the caller's [`Source`] a sector at a time (so a
    file never has to fit in memory), zeros after its end;
 3. the run read back: the file's CRC-32 as read must match what was written, and the tail be
