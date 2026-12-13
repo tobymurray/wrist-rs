@@ -114,6 +114,13 @@ impl Slot {
         start..start.saturating_add(usize::from(self.entries).saturating_mul(ENTRY_SIZE))
     }
 
+    /// The index in the sector of the slot's first entry that is in use, if any.
+    pub(crate) fn first_in_use(self, sector: &[u8; SECTOR_SIZE]) -> Option<u8> {
+        let entries = sector.get(self.range()).unwrap_or(&[]).chunks(ENTRY_SIZE);
+        let i = entries.into_iter().position(|e| e.first().is_some_and(|&t| in_use(t)))?;
+        Some(u8::try_from(i).unwrap_or(0).saturating_add(self.index))
+    }
+
     /// The CRC-32 of a sector's bytes outside the slot.
     pub(crate) fn outside_crc(self, sector: &[u8; SECTOR_SIZE]) -> u32 {
         let r = self.range();

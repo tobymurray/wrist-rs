@@ -2,9 +2,9 @@
 //! only what can be proven its own.
 
 use crate::crc::{crc32, Crc32};
-use crate::entry::{in_use, Builder, Entry, Raw, ENTRY_SIZE, FILE};
+use crate::entry::{Builder, Entry, Raw, ENTRY_SIZE, FILE};
 use crate::plan::{BitRun, Slot, PER_SECTOR};
-use crate::verify::{free_slot, Verifier};
+use crate::verify::Verifier;
 use crate::write::{Guard, WriteError, WriteKind};
 use crate::{BlockDevice, BlockDeviceWrite, Volume, SECTOR_SIZE};
 
@@ -315,8 +315,9 @@ impl<D: BlockDevice> Volume<D> {
         }))
     }
 
-    /// The masked CRC of the run's bitmap sectors, and how many of its bits are set and clear.
-    async fn run_bits<S>(
+    /// Reads the run's bitmap sectors afresh: their CRC with the run's bits as 0, and how many
+    /// of the run's bits are set and clear.
+    pub(crate) async fn run_bits<S>(
         &mut self,
         run: BitRun,
     ) -> Result<(u32, u32, u32), WriteError<D::Error, S>> {
@@ -344,7 +345,7 @@ fn slot_state(
 ) -> SlotState {
     let bytes = sector.get(slot.range()).unwrap_or(&[]);
     let (entries, _) = bytes.as_chunks::<ENTRY_SIZE>();
-    if entries.iter().all(|e| !in_use(e[0])) {
+    if slot.first_in_use(sector).is_none() {
         return SlotState::Free;
     }
     // A valid set anywhere in the slot is something's; only entries that make none are torn.
@@ -413,16 +414,8 @@ impl<D: BlockDeviceWrite> Volume<D> {
         let mut index = 0u64;
         while let Some((lba, kind)) = undo.write(index) {
             let before = *self.read_fresh(lba).await?;
-            let mut after = before;
-            match (undo.release_sector(index), undo.repair) {
-                (Some((run, i)), _) => {
-                    for (at, a) in after.iter_mut().enumerate() {
-                        *a &= !run.mask(i, at);
-                    }
-                }
-                (None, Some(slot)) => free_slot(slot, &mut after),
-                (None, None) => {}
-            }
+            let mut after = [0u8; SECTOR_SIZE];
+            verifier.build(&before, &mut after).map_err(WriteError::Violation)?;
             self.put(&mut verifier, guard, index, (lba, kind), Some(&before), &after).await?;
             self.read_back(lba, &after).await?;
             index = index.saturating_add(1);

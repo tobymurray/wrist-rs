@@ -1,7 +1,7 @@
 //! The verifier: the generic part of a write guard. It admits each sector write of a plan, in
 //! order, only if it changes what the plan says it changes and nothing else.
 
-use crate::entry::{in_use, ENTRY_SIZE};
+use crate::entry::ENTRY_SIZE;
 use crate::plan::{BitRun, Plan, Slot};
 use crate::recover::{Undo, FILLER};
 use crate::write::WriteKind;
@@ -38,13 +38,13 @@ pub enum Violation {
         /// The byte.
         at: u16,
     },
-    /// An entry of the slot was in use before the commit.
+    /// An entry of the slot, or of the padding, was in use before the write.
     SlotInUse {
         /// The entry's index in the sector.
         entry: u8,
     },
-    /// The slot does not become the entry set the plan builds, or the free entries an undo
-    /// restores.
+    /// The slot does not become the entry set the plan builds, or the padding or a torn slot
+    /// does not become the unused entries the plan or undo writes.
     SlotContent {
         /// The first byte that differs.
         at: u16,
@@ -55,6 +55,19 @@ pub enum Violation {
 enum Program<'a> {
     Append(&'a Plan),
     Undo(&'a Undo),
+}
+
+/// What a bitmap or directory write changes in its sector.
+#[derive(Clone, Copy)]
+enum Change<'a> {
+    /// The run's bits of its `i`th bitmap sector: all set if `allocate`, else all cleared.
+    Bits { run: BitRun, i: u64, allocate: bool },
+    /// The slot's entries: from unused to the plan's entry set.
+    Commit(Slot, &'a Plan),
+    /// The padding's entries: from unused to unused entries that are not the end.
+    Pad(Slot),
+    /// A torn slot's entries: to unused entries.
+    Free(Slot),
 }
 
 /// Checks each sector write of an append's [`Plan`] or a recovery's [`Undo`] before it goes
@@ -103,6 +116,73 @@ impl<'a> Verifier<'a> {
         self.next
     }
 
+    /// What the next write changes, or `None` for data or past the last write.
+    fn change(&self) -> Option<Change<'a>> {
+        let (_, kind) = self.next_write()?;
+        match (kind, self.program) {
+            (WriteKind::Data, _) => None,
+            (WriteKind::Bitmap, Program::Append(p)) => {
+                Some(Change::Bits { run: p.run, i: self.next, allocate: true })
+            }
+            (WriteKind::Bitmap, Program::Undo(u)) => {
+                let (run, i) = u.release_sector(self.next)?;
+                Some(Change::Bits { run, i, allocate: false })
+            }
+            (WriteKind::Directory, Program::Append(p)) => {
+                let commit = self.next.saturating_add(1) == p.writes();
+                Some(match p.pad {
+                    Some(pad) if !commit => Change::Pad(pad),
+                    _ => Change::Commit(p.slot, p),
+                })
+            }
+            (WriteKind::Directory, Program::Undo(u)) => u.repair.map(Change::Free),
+        }
+    }
+
+    /// Builds in `after` what the next bitmap or directory write must hold, from what its
+    /// sector holds now, after checking that `before` is as the write needs it: the run's bits
+    /// free to allocate or set to release, the slot or padding unused.
+    ///
+    /// # Errors
+    ///
+    /// [`Violation::RunBits`] or [`Violation::SlotInUse`] for a `before` the write cannot
+    /// start from, and [`Violation::Finished`] if the next write is data or there is none.
+    pub(crate) fn build(
+        &self,
+        before: &[u8; SECTOR_SIZE],
+        after: &mut [u8; SECTOR_SIZE],
+    ) -> Result<(), Violation> {
+        let change = self.change().ok_or(Violation::Finished)?;
+        if let Change::Commit(slot, _) | Change::Pad(slot) = change {
+            if let Some(entry) = slot.first_in_use(before) {
+                return Err(Violation::SlotInUse { entry });
+            }
+        }
+        *after = *before;
+        match change {
+            Change::Bits { run, i, allocate } => {
+                for (k, a) in after.iter_mut().enumerate() {
+                    let m = run.mask(i, k);
+                    let from = if allocate { 0 } else { m };
+                    if *a & m != from {
+                        return Err(Violation::RunBits { at: at(k) });
+                    }
+                    *a ^= m;
+                }
+            }
+            Change::Commit(slot, plan) => {
+                let set = plan.entry_set();
+                if let Some(s) = after.get_mut(slot.range()) {
+                    for (to, from) in s.chunks_mut(ENTRY_SIZE).zip(set.entries()) {
+                        to.copy_from_slice(from);
+                    }
+                }
+            }
+            Change::Pad(slot) | Change::Free(slot) => free_slot(slot, after),
+        }
+        Ok(())
+    }
+
     /// Checks the write of `after` to `lba`, given what the sector held just before (needed for
     /// a bitmap or directory sector, ignored for data), and, if it is admitted, moves on to the
     /// next write.
@@ -120,43 +200,27 @@ impl<'a> Verifier<'a> {
         if lba != expected {
             return Err(Violation::WrongSector { expected, got: lba });
         }
-        match (kind, self.program) {
-            (WriteKind::Data, _) => {}
-            (WriteKind::Bitmap, Program::Append(p)) => {
-                bitmap(p.run, self.next, before.ok_or(Violation::NoBefore)?, after, true)?;
-            }
-            (WriteKind::Bitmap, Program::Undo(u)) => {
-                let (run, i) = u.release_sector(self.next).ok_or(Violation::Finished)?;
-                bitmap(run, i, before.ok_or(Violation::NoBefore)?, after, false)?;
-            }
-            (WriteKind::Directory, Program::Append(p)) => {
-                let before = before.ok_or(Violation::NoBefore)?;
-                let mut want = *before;
-                let commit = self.next.saturating_add(1) == p.writes();
-                let slot = match p.pad {
-                    Some(pad) if !commit => {
-                        free_slot(pad, &mut want);
-                        pad
+        if let Some(change) = self.change() {
+            let before = before.ok_or(Violation::NoBefore)?;
+            let mut want = [0u8; SECTOR_SIZE];
+            self.build(before, &mut want)?;
+            if let Some(k) = want.iter().zip(after).position(|(w, a)| w != a) {
+                let w = want.get(k).copied().unwrap_or(0);
+                let a = after.get(k).copied().unwrap_or(0);
+                return Err(match change {
+                    Change::Bits { run, i, .. } if (w ^ a) & !run.mask(i, k) != 0 => {
+                        Violation::OtherBits { at: at(k) }
                     }
-                    _ => {
-                        let set = p.entry_set();
-                        if let Some(s) = want.get_mut(p.slot.range()) {
-                            for (to, from) in s.chunks_mut(ENTRY_SIZE).zip(set.entries()) {
-                                to.copy_from_slice(from);
-                            }
-                        }
-                        p.slot
+                    Change::Bits { .. } => Violation::RunBits { at: at(k) },
+                    Change::Commit(slot, _) | Change::Pad(slot) | Change::Free(slot)
+                        if slot.range().contains(&k) =>
+                    {
+                        Violation::SlotContent { at: at(k) }
                     }
-                };
-                unused(slot, before)?;
-                directory(slot, before, &want, after)?;
-            }
-            (WriteKind::Directory, Program::Undo(u)) => {
-                let before = before.ok_or(Violation::NoBefore)?;
-                let slot = u.repair.ok_or(Violation::Finished)?;
-                let mut want = *before;
-                free_slot(slot, &mut want);
-                directory(slot, before, &want, after)?;
+                    Change::Commit(..) | Change::Pad(_) | Change::Free(_) => {
+                        Violation::OutsideSlot { at: at(k) }
+                    }
+                });
             }
         }
         self.next = self.next.saturating_add(1);
@@ -167,7 +231,7 @@ impl<'a> Verifier<'a> {
 /// Writes a slot's unused state into `sector`: zeros where the plan found zeros, which keeps
 /// the end of the directory where it was; otherwise unused file entries, which keep any
 /// entries after the slot visible.
-pub(crate) fn free_slot(slot: Slot, sector: &mut [u8; SECTOR_SIZE]) {
+fn free_slot(slot: Slot, sector: &mut [u8; SECTOR_SIZE]) {
     if let Some(s) = sector.get_mut(slot.range()) {
         for entry in s.chunks_mut(ENTRY_SIZE) {
             entry.fill(0);
@@ -180,60 +244,6 @@ pub(crate) fn free_slot(slot: Slot, sector: &mut [u8; SECTOR_SIZE]) {
     }
 }
 
-/// Every entry of the slot is unused in `before`.
-fn unused(slot: Slot, before: &[u8; SECTOR_SIZE]) -> Result<(), Violation> {
-    let entries = before.get(slot.range()).unwrap_or(&[]).chunks(ENTRY_SIZE);
-    for (i, entry) in entries.enumerate() {
-        if entry.first().is_some_and(|&t| in_use(t)) {
-            let entry = u8::try_from(i).unwrap_or(0).saturating_add(slot.index);
-            return Err(Violation::SlotInUse { entry });
-        }
-    }
-    Ok(())
-}
-
 fn at(i: usize) -> u16 {
     u16::try_from(i).unwrap_or(u16::MAX)
-}
-
-/// The run's `i`th bitmap sector: only the run's bits change, all of them, from free to set to
-/// allocate, from set to free to release.
-fn bitmap(
-    run: BitRun,
-    i: u64,
-    before: &[u8; SECTOR_SIZE],
-    after: &[u8; SECTOR_SIZE],
-    allocate: bool,
-) -> Result<(), Violation> {
-    for (k, (&b, &a)) in before.iter().zip(after).enumerate() {
-        let m = run.mask(i, k);
-        if (b ^ a) & !m != 0 {
-            return Err(Violation::OtherBits { at: at(k) });
-        }
-        let (from, to) = if allocate { (0, m) } else { (m, 0) };
-        if b & m != from || a & m != to {
-            return Err(Violation::RunBits { at: at(k) });
-        }
-    }
-    Ok(())
-}
-
-/// The directory sector becomes `want`: the bytes outside the slot as they were, the slot's as
-/// the caller built them.
-fn directory(
-    slot: Slot,
-    before: &[u8; SECTOR_SIZE],
-    want: &[u8; SECTOR_SIZE],
-    after: &[u8; SECTOR_SIZE],
-) -> Result<(), Violation> {
-    let r = slot.range();
-    for (k, (&b, &a)) in before.iter().zip(after).enumerate() {
-        if !r.contains(&k) && a != b {
-            return Err(Violation::OutsideSlot { at: at(k) });
-        }
-    }
-    match want.iter().zip(after).position(|(w, a)| w != a) {
-        Some(k) => Err(Violation::SlotContent { at: at(k) }),
-        None => Ok(()),
-    }
 }

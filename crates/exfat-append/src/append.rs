@@ -2,9 +2,8 @@
 //! caller's guard before it goes out, the data read back before the commit.
 
 use crate::crc::{crc32, Crc32};
-use crate::entry::{in_use, ENTRY_SIZE};
 use crate::plan::Plan;
-use crate::verify::{free_slot, Verifier};
+use crate::verify::Verifier;
 use crate::write::{Guard, SectorWrite, Source, WriteError, WriteKind};
 use crate::{BlockDevice, BlockDeviceWrite, Volume, SECTOR_SIZE};
 
@@ -100,22 +99,14 @@ impl<D: BlockDeviceWrite> Volume<D> {
         self.same_volume(plan.serial, plan.volume_start)?;
         let run = plan.run;
         let (_, bitmap_sectors) = run.sectors();
-        let mut crc = Crc32::new();
-        for i in 0..bitmap_sectors {
-            let s = self.read_fresh(run.lba(i)).await?;
-            if s.iter().enumerate().any(|(at, &b)| b & run.mask(i, at) != 0) {
-                return Err(WriteError::Changed);
-            }
-            run.masked(&mut crc, i, s);
-        }
+        let (masked, set, _) = self.run_bits(run).await?;
         let slot = plan.slot;
         let s = self.read_fresh(slot.lba).await?;
-        let slot_used = s
-            .get(slot.range())
-            .unwrap_or(&[])
-            .chunks(ENTRY_SIZE)
-            .any(|e| e.first().is_some_and(|&t| in_use(t)));
-        if crc.value() != plan.bitmap_crc || slot_used || slot.outside_crc(s) != plan.dir_crc {
+        if set != 0
+            || masked != plan.bitmap_crc
+            || slot.first_in_use(s).is_some()
+            || slot.outside_crc(s) != plan.dir_crc
+        {
             return Err(WriteError::Changed);
         }
         let mut after = [0u8; SECTOR_SIZE];
@@ -154,23 +145,7 @@ impl<D: BlockDeviceWrite> Volume<D> {
                 written.bytes(after.get(..n).unwrap_or(&[]));
             } else {
                 before = *self.read_fresh(lba).await?;
-                after = before;
-                match (kind, plan.pad) {
-                    (WriteKind::Bitmap, _) => {
-                        for (at, a) in after.iter_mut().enumerate() {
-                            *a |= run.mask(index, at);
-                        }
-                    }
-                    (_, Some(pad)) if index == directory_from => free_slot(pad, &mut after),
-                    _ => {
-                        let set = plan.entry_set();
-                        if let Some(s) = after.get_mut(slot.range()) {
-                            for (to, from) in s.chunks_mut(ENTRY_SIZE).zip(set.entries()) {
-                                to.copy_from_slice(from);
-                            }
-                        }
-                    }
-                }
+                verifier.build(&before, &mut after).map_err(WriteError::Violation)?;
             }
             let b = (kind != WriteKind::Data).then_some(&before);
             self.put(&mut verifier, guard, index, (lba, kind), b, &after).await?;
