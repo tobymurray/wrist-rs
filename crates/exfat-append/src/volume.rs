@@ -9,7 +9,7 @@ use crate::entry::{
 use crate::file::{Extent, File};
 use crate::le::{byte, u16_at, u32_at, u64_at};
 use crate::upcase::{self, Check};
-use crate::{mbr, BlockDevice, Error, Refusal, SECTOR_SIZE};
+use crate::{mbr, BlockDevice, BlockDeviceWrite, Error, Refusal, SECTOR_SIZE};
 
 /// What follows a cluster in a FAT chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -480,6 +480,26 @@ impl<D: BlockDevice> Volume<D> {
         }
     }
 
+    /// The allocation bitmap's device sector `index`, counted from its first. The bitmap's
+    /// clusters are one run, as opening checked.
+    pub(crate) fn bitmap_lba(&self) -> u64 {
+        self.cluster_lba(self.bitmap.first_cluster)
+    }
+
+    /// The allocation bitmap's length in bytes.
+    pub(crate) fn bitmap_len(&self) -> u64 {
+        self.bitmap.data_len
+    }
+
+    /// Reads a sector from the device, not the cache: what is on the device now.
+    pub(crate) async fn read_fresh(
+        &mut self,
+        lba: u64,
+    ) -> Result<&[u8; SECTOR_SIZE], Error<D::Error>> {
+        self.sector_lba = None;
+        self.read_sector(lba).await
+    }
+
     /// Reads a sector through the one-sector cache.
     pub(crate) async fn read_sector(
         &mut self,
@@ -491,6 +511,19 @@ impl<D: BlockDevice> Volume<D> {
             self.sector_lba = Some(lba);
         }
         Ok(&self.sector)
+    }
+}
+
+impl<D: BlockDeviceWrite> Volume<D> {
+    /// Writes a sector. The cache forgets what it held, so the next read of any sector goes to
+    /// the device.
+    pub(crate) async fn write_sector(
+        &mut self,
+        lba: u64,
+        sector: &[u8; SECTOR_SIZE],
+    ) -> Result<(), D::Error> {
+        self.sector_lba = None;
+        self.device.write(lba, sector).await
     }
 }
 

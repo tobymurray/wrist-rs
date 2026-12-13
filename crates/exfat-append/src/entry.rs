@@ -52,6 +52,56 @@ pub struct Timestamp {
 }
 
 impl Timestamp {
+    /// A timestamp for a new entry, in local time with no offset from UTC recorded: add one
+    /// with [`with_utc_offset`](Self::with_utc_offset). `None` unless the year is 1980 to 2107
+    /// and the rest a real date and time: the month 1 to 12, the day in that month, the hour
+    /// 0 to 23, the minute and second 0 to 59.
+    #[must_use]
+    pub fn new(year: u16, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> Option<Self> {
+        let years = year.checked_sub(1980).filter(|&y| y < 128)?;
+        let leap =
+            year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        let days = match month {
+            2 if leap => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            1..=12 => 31,
+            _ => return None,
+        };
+        if day == 0 || day > days || hour > 23 || minute > 59 || second > 59 {
+            return None;
+        }
+        let raw = (u32::from(years) << 25)
+            | (u32::from(month) << 21)
+            | (u32::from(day) << 16)
+            | (u32::from(hour) << 11)
+            | (u32::from(minute) << 5)
+            | u32::from(second >> 1);
+        Some(Timestamp { raw, ten_ms: (second & 1).saturating_mul(100), utc_offset: 0 })
+    }
+
+    /// The same time with milliseconds past the second, 0 to 999, kept to 10 ms. `None` past
+    /// 999.
+    #[must_use]
+    pub fn with_millisecond(self, millisecond: u16) -> Option<Self> {
+        let tens = u8::try_from(millisecond / 10).ok().filter(|_| millisecond < 1000)?;
+        Some(Timestamp {
+            ten_ms: (self.ten_ms / 100).saturating_mul(100).saturating_add(tens),
+            ..self
+        })
+    }
+
+    /// The same time with its offset from UTC, in minutes: a multiple of 15 from -16 hours
+    /// to +15:45, as exFAT stores it. `None` otherwise.
+    #[must_use]
+    pub fn with_utc_offset(self, minutes: i16) -> Option<Self> {
+        if minutes % 15 != 0 {
+            return None;
+        }
+        let quarters = i8::try_from(minutes / 15).ok().filter(|q| (-64..64).contains(q))?;
+        Some(Timestamp { utc_offset: 0x80 | (quarters.cast_unsigned() & 0x7F), ..self })
+    }
+
     /// The year, 1980 to 2107.
     #[must_use]
     pub fn year(&self) -> u16 {
@@ -124,6 +174,8 @@ impl Timestamp {
 pub struct Entry {
     pub(crate) name: [u16; MAX_NAME],
     pub(crate) name_len: u8,
+    /// `NameHash` as stored.
+    pub(crate) name_hash: u16,
     pub(crate) attributes: u16,
     pub(crate) extent: Extent,
     pub(crate) created: Timestamp,
@@ -463,6 +515,7 @@ impl Builder {
         Ok(Entry {
             name: self.name,
             name_len: self.name_len,
+            name_hash: self.name_hash,
             attributes: self.attributes,
             extent: Extent {
                 first_cluster,
@@ -506,6 +559,56 @@ pub(crate) mod tests {
     use std::vec::Vec;
 
     pub(crate) const HEAP: Heap = Heap { cluster_count: 1000, cluster_bytes_shift: 12 };
+
+    #[test]
+    fn a_timestamp_is_built_from_its_parts() {
+        let t = Timestamp::new(2024, 2, 29, 23, 59, 59).unwrap();
+        assert_eq!(
+            (t.year(), t.month(), t.day(), t.hour(), t.minute(), t.second()),
+            (2024, 2, 29, 23, 59, 59)
+        );
+        assert_eq!(
+            t.raw(),
+            ((44 << 25) | (2 << 21) | (29 << 16) | (23 << 11) | (59 << 5) | 0x1D, 100, 0)
+        );
+        assert_eq!(t.millisecond(), 0);
+        assert_eq!(t.utc_offset_minutes(), None);
+        // The 10-millisecond field keeps the odd second and adds the milliseconds.
+        let m = t.with_millisecond(999).unwrap();
+        assert_eq!((m.raw().1, m.second(), m.millisecond()), (199, 59, 990));
+        assert_eq!(
+            Timestamp::new(2024, 2, 29, 0, 0, 58).unwrap().with_millisecond(10).unwrap().raw().1,
+            1
+        );
+        assert_eq!(t.with_millisecond(1000), None);
+        assert_eq!(t.with_millisecond(65535), None);
+        // Offsets in quarter hours, the top bit marking one as valid.
+        assert_eq!(t.with_utc_offset(-300).unwrap().raw().2, 0x80 | 0x6C);
+        assert_eq!(t.with_utc_offset(60).unwrap().raw().2, 0x84);
+        assert_eq!(t.with_utc_offset(0).unwrap().raw().2, 0x80);
+        assert_eq!(t.with_utc_offset(0).unwrap().utc_offset_minutes(), Some(0));
+        assert_eq!(t.with_utc_offset(945).unwrap().utc_offset_minutes(), Some(945));
+        assert_eq!(t.with_utc_offset(-960).unwrap().utc_offset_minutes(), Some(-960));
+        for bad in [960, -975, 10, -1] {
+            assert_eq!(t.with_utc_offset(bad), None, "{bad}");
+        }
+        for (y, mo, d) in [
+            (2023, 2, 29),
+            (2100, 2, 29),
+            (2024, 4, 31),
+            (2024, 13, 1),
+            (2024, 1, 0),
+            (1979, 12, 31),
+            (2108, 1, 1),
+        ] {
+            assert_eq!(Timestamp::new(y, mo, d, 0, 0, 0), None, "{y}-{mo}-{d}");
+        }
+        assert!(Timestamp::new(2000, 2, 29, 0, 0, 0).is_some());
+        assert!(Timestamp::new(2107, 12, 31, 0, 0, 0).is_some());
+        for (h, mi, s) in [(24, 0, 0), (0, 60, 0), (0, 0, 60)] {
+            assert_eq!(Timestamp::new(2024, 1, 1, h, mi, s), None);
+        }
+    }
 
     /// A file entry set as FatFs writes one, its checksum and hash filled in.
     pub(crate) fn set(
