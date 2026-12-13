@@ -433,14 +433,15 @@ impl Open {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::drive::tests::{block_on, pending_polls};
     use crate::{BlockDevice, Volume};
     use std::collections::BTreeMap;
     use std::vec::Vec;
 
     /// A fixture's nonzero sectors, by index; every other sector is zero.
-    fn sectors(name: &str) -> BTreeMap<Lba, [u8; SECTOR_SIZE]> {
+    pub(crate) fn sectors(name: &str) -> BTreeMap<Lba, [u8; SECTOR_SIZE]> {
         let path = std::format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
         let file = std::fs::read(path).unwrap();
         let recs = file[8..].as_chunks::<516>().0;
@@ -476,25 +477,11 @@ mod tests {
             let read = |lba| map.get(&lba).copied().unwrap_or([0; SECTOR_SIZE]);
             let (o, lbas) = open_blocking(read, Open::new(0, None).unwrap());
             let o = o.unwrap();
-            let v = embassy_futures::block_on(Volume::open(Map(&map), 0)).unwrap();
+            let v = block_on(Volume::open(Map(&map), 0)).unwrap();
             assert_eq!(v.geometry(), &o.geometry, "{name}");
             assert_eq!(v.bitmap(), (o.bitmap.first_cluster, o.bitmap.data_len));
             assert_eq!(v.upcase_table().2, o.upcase_checksum);
             std::println!("{name}: {} steps", lbas.len());
-        }
-    }
-
-    /// Polls `f` with a waker that does nothing until it is ready, counting the times it was
-    /// pending.
-    fn pending_polls<F: core::future::Future>(f: F) -> (F::Output, usize) {
-        let mut f = core::pin::pin!(f);
-        let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
-        let mut pending = 0;
-        loop {
-            match f.as_mut().poll(&mut cx) {
-                core::task::Poll::Ready(r) => return (r, pending),
-                core::task::Poll::Pending => pending += 1,
-            }
         }
     }
 
