@@ -174,7 +174,7 @@ impl Img {
         let g = *v.geometry();
         Img {
             data,
-            start: g.start(),
+            start: g.start().into(),
             fat_offset: g.fat_offset().into(),
             heap_offset: g.cluster_heap_offset().into(),
             cluster_size: g.cluster_size().into(),

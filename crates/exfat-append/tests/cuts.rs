@@ -268,9 +268,8 @@ fn check_cut(
     let mut v = block_on(Volume::open_partition(cut_image.clone(), 0))
         .map_err(|e| TestCaseError::fail(format!("{cut:?}: {e:?}")))?;
     let g = *v.geometry();
-    let bitmap_lba = u32::try_from(g.start()).unwrap()
-        + g.cluster_heap_offset()
-        + (v.bitmap().0 - 2) * (g.cluster_size() / 512);
+    let bitmap_lba =
+        g.start() + g.cluster_heap_offset() + (v.bitmap().0 - 2) * (g.cluster_size() / 512);
     let run = p.first_cluster()..p.first_cluster() + p.clusters();
     let set_bits = run.clone().filter(|&c| allocated(cut_image, bitmap_lba, c)).count() as u32;
     // Whether the run's first sector holds what the append writes there: it went out whole,
