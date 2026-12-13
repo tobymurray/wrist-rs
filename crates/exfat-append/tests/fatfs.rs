@@ -399,3 +399,42 @@ fn device_errors_are_passed_through() {
     short.truncate(64 * 512);
     assert_eq!(open(short).map(|_| ()), Err(Error::Device(MemError::PastEnd)));
 }
+
+/// Polls `f` once, with a waker that does nothing, and drops it: a caller's `select` or timeout
+/// giving up on a call.
+fn poll_once_and_drop<F: core::future::Future>(f: F) -> bool {
+    let mut f = core::pin::pin!(f);
+    let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+    f.as_mut().poll(&mut cx).is_pending()
+}
+
+#[test]
+fn a_listing_or_a_read_dropped_part_way_leaves_it_where_the_last_call_did() {
+    let image = stock(16 * 2048, |fs| {
+        fs.mkdir("d").unwrap();
+        // Sets of twelve entries: a call yields before it has one whole.
+        for i in 0..6 {
+            fs.write_file(&format!("d/{}{i}", "n".repeat(150)), b"x").unwrap();
+        }
+        fs.write_file("big.bin", &pattern(64 * 1024, 7)).unwrap();
+    });
+    let mut v = open_ok(image);
+    let d = find(&mut v, "d").dir().unwrap();
+    let mut entries = v.entries(d);
+    let first = block_on(entries.next(&mut v)).unwrap().unwrap();
+    assert!(poll_once_and_drop(entries.next(&mut v)));
+    let mut names = vec![ascii(&first)];
+    while let Some(e) = block_on(entries.next(&mut v)).unwrap() {
+        names.push(ascii(&e));
+    }
+    assert_eq!(names, (0..6).map(|i| format!("{}{i}", "n".repeat(150))).collect::<Vec<_>>());
+
+    let big = find(&mut v, "big.bin");
+    let mut file = big.file().unwrap();
+    let mut buf = vec![0u8; 8192];
+    assert!(poll_once_and_drop(file.read(&mut v, &mut buf)));
+    assert_eq!(file.position(), 0);
+    assert_eq!(read_all(&mut v, &big, 8192).unwrap(), pattern(64 * 1024, 7));
+    let n = block_on(file.read(&mut v, &mut buf)).unwrap();
+    assert_eq!((n, &buf[..], file.position()), (8192, &pattern(8192, 7)[..], 8192));
+}
