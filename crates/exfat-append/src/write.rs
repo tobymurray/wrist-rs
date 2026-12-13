@@ -8,8 +8,7 @@ use core::future::Future;
 use crate::verify::Violation;
 use crate::{Error, Refusal, SECTOR_SIZE};
 
-/// What an append, or a recovery, reports instead of its result. Every variant before
-/// [`Source`](Self::Source) is reported before anything is written.
+/// What an append, or a recovery, reports instead of its result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WriteError<E, S = Infallible> {
@@ -137,13 +136,13 @@ impl<E: fmt::Debug, S: fmt::Debug> core::error::Error for WriteError<E, S> {}
 /// Where a new file's bytes come from: the caller renders or copies them a sector at a time, so
 /// the file never has to be in memory whole.
 ///
-/// The append asks for each sector's bytes in order, once while planning for the first sector
-/// and once more while writing, and a source must give the same bytes each time.
+/// The append may ask for a sector's bytes more than once, and a source must give the same
+/// bytes each time.
 pub trait Source {
     /// What a failed read reports.
     type Error;
 
-    /// Fills `buf` with the file's bytes from `offset`. `buf` is at most 512 bytes and never
+    /// Fills `buf` with the file's bytes from `offset`. `buf` is at most a sector and never
     /// runs past the file's length.
     fn read(
         &mut self,
@@ -187,7 +186,7 @@ pub enum WriteKind {
     Bitmap,
     /// A sector of the new file's clusters.
     Data,
-    /// The directory sector holding the slot: only the slot's entries change.
+    /// A directory sector: only the slot's entries change, or the padding's.
     Directory,
 }
 

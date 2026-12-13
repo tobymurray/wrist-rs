@@ -59,7 +59,7 @@ struct Walk {
     last: Pos,
 }
 
-/// Where an entry is: the device sector holding it and its index among the sector's 16.
+/// Where an entry is: the device sector holding it and its index in the sector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Pos {
     pub lba: u64,
@@ -223,8 +223,8 @@ impl Entries {
     ) -> Result<Option<Pos>, Error<D::Error>> {
         let here = self.walk.last.lba;
         self.walk.finished = false;
-        // At most the 15 entries left in this sector, then the next one's first.
-        for _ in 0..16 {
+        // At most the entries left in this sector, then the next one's first.
+        for _ in 0..crate::plan::PER_SECTOR {
             match self.walk.next(volume).await? {
                 None => break,
                 Some(_) if self.walk.last.lba != here => {

@@ -5,7 +5,7 @@ use crate::crc::Crc32;
 use crate::dir::{Dir, Entries, Item, Pos};
 use crate::entry::{
     checksum_entry, in_use, name_char_allowed, name_hash, Raw, Timestamp, ENTRY_SIZE, FILE, NAME,
-    STREAM,
+    NAME_CHARS_PER_ENTRY, STREAM,
 };
 use crate::le::byte;
 use crate::recover::Record;
@@ -13,11 +13,18 @@ use crate::verify::Verifier;
 use crate::write::{Source, WriteError, WriteKind};
 use crate::{BlockDevice, Volume, SECTOR_SIZE};
 
-/// Entries in a 512-byte sector.
-pub(crate) const PER_SECTOR: u8 = 16;
-/// The longest name the crate appends, in characters: its entry set, 2 entries and one for
-/// each 15 characters, must fit one sector's 16 entries.
-pub const MAX_APPEND_NAME: usize = 14 * 15;
+/// Entries in a sector.
+#[allow(clippy::cast_possible_truncation, reason = "16, checked at compile time")]
+pub(crate) const PER_SECTOR: u8 = (SECTOR_SIZE / ENTRY_SIZE) as u8;
+/// The longest name the crate appends, in characters: its entry set, a file entry, a stream
+/// extension and the name's entries, must fit one sector.
+pub const MAX_APPEND_NAME: usize = (PER_SECTOR as usize - 2) * NAME_CHARS_PER_ENTRY as usize;
+
+/// The entries of the set of a name `name_len` characters long.
+pub(crate) fn set_entries(name_len: usize) -> u8 {
+    u8::try_from(name_len.div_ceil(NAME_CHARS_PER_ENTRY.into()).saturating_add(2))
+        .unwrap_or(u8::MAX)
+}
 /// Bits in a sector of the allocation bitmap.
 const BITS_PER_SECTOR: u64 = 8 * SECTOR_SIZE as u64;
 
@@ -25,7 +32,7 @@ const BITS_PER_SECTOR: u64 = 8 * SECTOR_SIZE as u64;
 const VOLUME_DIRTY: u16 = 0x02;
 const MEDIA_FAILURE: u16 = 0x04;
 
-/// `FileAttributes` of a new file: archive, as FatFs and Windows set it.
+/// `FileAttributes` of a new file: archive.
 const ATTR_ARCHIVE: u16 = 0x20;
 /// `GeneralSecondaryFlags`: `AllocationPossible` and `NoFatChain`.
 const CONTIGUOUS: u8 = 0x03;
@@ -143,8 +150,7 @@ impl EntrySet {
         created: Timestamp,
         modified: Timestamp,
     ) -> Self {
-        let names = name.len().div_ceil(15);
-        let count = u8::try_from(names.saturating_add(2)).unwrap_or(PER_SECTOR).min(PER_SECTOR);
+        let count = set_entries(name.len()).min(PER_SECTOR);
         let mut raw = [[0u8; ENTRY_SIZE]; PER_SECTOR as usize];
         let (c, m) = (created.raw(), modified.raw());
         let mut file = [0u8; ENTRY_SIZE];
@@ -169,7 +175,7 @@ impl EntrySet {
         if let Some(s) = slots.next() {
             *s = stream;
         }
-        for (s, chunk) in slots.zip(name.chunks(15)) {
+        for (s, chunk) in slots.zip(name.chunks(NAME_CHARS_PER_ENTRY.into())) {
             s[0] = NAME;
             for (i, &ch) in chunk.iter().enumerate() {
                 put(s, i.saturating_mul(2).saturating_add(2), &[ch, 0]);
@@ -394,7 +400,7 @@ impl Plan {
         self.slot.lba
     }
 
-    /// The slot: the first entry's index in the directory sector, 0 to 15, and the entries.
+    /// The slot: the first entry's index in the directory sector, and the entries.
     #[must_use]
     pub fn slot(&self) -> (u8, u8) {
         (self.slot.index, self.slot.entries)
@@ -531,7 +537,7 @@ impl<D: BlockDevice> Volume<D> {
             .ok()
             .filter(|&c| c <= self.geometry().cluster_count())
             .ok_or(WriteError::TooLarge)?;
-        let entries = u8::try_from(name.len().div_ceil(15).saturating_add(2)).unwrap_or(u8::MAX);
+        let entries = set_entries(name.len());
         let (pos, pad) = self.find_slot(dir, name, entries).await?;
         let first = self.find_run(clusters).await?;
         let run = BitRun { bitmap_lba: self.bitmap_lba(), first, clusters };
