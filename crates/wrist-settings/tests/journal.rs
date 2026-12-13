@@ -1,0 +1,397 @@
+use wrist_flash::nor::fake::{FakeError, FakeFlash, Tear};
+use wrist_flash::plan::crc32;
+use wrist_logic::time::alarm::{Alarm, Found};
+use wrist_settings::{AlarmPreference, Error, Preferences, Store, Strap, RECORD_QUADS, SLOTS};
+
+const QUADS: usize = RECORD_QUADS as usize;
+
+fn recover(f: &mut FakeFlash) -> Store {
+    Store::recover(f)
+}
+
+fn save(s: &mut Store, f: &mut FakeFlash, p: Preferences) -> Result<(), Error<FakeError>> {
+    if let Some(mut w) = s.begin(p)? {
+        while !w.step(s, f)? {}
+    }
+    Ok(())
+}
+
+fn preference(n: u16) -> Preferences {
+    Preferences {
+        radio: n.is_multiple_of(2),
+        strap: Some(Strap { addr: [1, 2, 3, 4, 5, 6], random: true }),
+        alarm: Some(AlarmPreference { at: n % 1440, on: true }),
+    }
+}
+
+#[test]
+fn a_blank_journal_is_defaults_and_writes_nothing_until_a_change() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    assert_eq!(s.value(), Preferences::default());
+    save(&mut s, &mut f, Preferences::default()).unwrap();
+    assert_eq!(f.ops(), 0);
+    save(&mut s, &mut f, preference(1)).unwrap();
+    save(&mut s, &mut f, Preferences::default()).unwrap();
+    assert_eq!(recover(&mut f).value(), Preferences::default());
+}
+
+#[test]
+fn no_op_neither_programs_nor_erases_even_after_recovery() {
+    let mut f = FakeFlash::new(2, 1);
+    let p = preference(1);
+    let mut s = recover(&mut f);
+    save(&mut s, &mut f, p).unwrap();
+    let ops = f.ops();
+    for _ in 0..20 {
+        save(&mut s, &mut f, p).unwrap();
+        s = recover(&mut f);
+    }
+    assert_eq!(f.ops(), ops);
+}
+
+fn interruptions(base: &FakeFlash, append: bool) {
+    let new = preference(1400);
+    let operations = u64::from(RECORD_QUADS) + u64::from(!append);
+    for tear in [Tear::Clean, Tear::Partial, Tear::Blank] {
+        for boundary in 1..=operations + 1 {
+            let mut f = base.clone();
+            let mut s = recover(&mut f);
+            if append {
+                // Establish a known erased append tail in this boot.
+                save(&mut s, &mut f, preference(1398)).unwrap();
+            }
+            let before = s.value();
+            f.tear_after(boundary, tear);
+            let result = save(&mut s, &mut f, new);
+            f.power_cycle();
+            let mut got = recover(&mut f);
+            if boundary <= operations {
+                assert!(result.is_err());
+                assert_eq!(s.value(), before, "RAM follows acknowledgements");
+                assert_eq!(got.value(), before, "boundary {boundary}, tear {tear:?}");
+            } else {
+                assert!(result.is_ok());
+                assert_eq!(got.value(), new);
+            }
+            save(&mut got, &mut f, preference(1401)).unwrap();
+            assert_eq!(recover(&mut f).value(), preference(1401));
+            assert_eq!(f.reprograms(), 0);
+        }
+    }
+}
+
+#[test]
+fn every_program_boundary_and_recovered_page_erase_preserves_last_commit() {
+    for seed in 1..=8 {
+        let mut f = FakeFlash::new(2, seed);
+        interruptions(&f, false);
+        let mut s = recover(&mut f);
+        save(&mut s, &mut f, preference(1)).unwrap();
+        interruptions(&f, true);
+        interruptions(&f, false);
+    }
+}
+
+#[test]
+fn every_rollover_boundary_including_a_partial_erase_of_old_records() {
+    let mut f = FakeFlash::new(2, 81);
+    let mut s = recover(&mut f);
+    for n in 0..2 * SLOTS {
+        save(&mut s, &mut f, preference(n)).unwrap();
+    }
+    assert_eq!(s.selected().unwrap().slot, SLOTS - 1);
+    assert_eq!(s.selected().unwrap().page, 1);
+    interruptions(&f, false);
+    // Without a restart, a full page rolls over by the same steps.
+    let old = s.value();
+    for tear in [Tear::Clean, Tear::Partial, Tear::Blank] {
+        for boundary in 1..=u64::from(RECORD_QUADS) + 1 {
+            let mut flash = f.clone();
+            let mut live = recover(&mut flash);
+            flash.tear_after(boundary, tear);
+            assert!(save(&mut live, &mut flash, preference(1400)).is_err());
+            flash.power_cycle();
+            assert_eq!(recover(&mut flash).value(), old);
+        }
+    }
+}
+
+fn rewrite(f: &mut FakeFlash, page: u16, slot: u16, mutate: impl FnOnce(&mut [u8; QUADS * 16])) {
+    let mut b = [0; QUADS * 16];
+    for (q, quad) in (0..RECORD_QUADS).zip(b.as_chunks_mut::<16>().0) {
+        quad.copy_from_slice(f.raw(page, slot * RECORD_QUADS + q).unwrap());
+    }
+    mutate(&mut b);
+    let crc = crc32(&b[..32]);
+    b[40..44].copy_from_slice(&crc.to_le_bytes());
+    b[44..48].copy_from_slice(&(!crc).to_le_bytes());
+    for (q, quad) in (0..RECORD_QUADS).zip(b.as_chunks::<16>().0) {
+        f.raw(page, slot * RECORD_QUADS + q).unwrap().copy_from_slice(quad);
+    }
+}
+
+#[test]
+fn corruption_or_ecc_in_each_quad_recovers_previous_record() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    save(&mut s, &mut f, preference(1)).unwrap();
+    save(&mut s, &mut f, preference(2)).unwrap();
+    for q in 0..RECORD_QUADS {
+        let mut corrupt = f.clone();
+        corrupt.raw(0, RECORD_QUADS + q).unwrap()[0] ^= 0x80;
+        assert_eq!(recover(&mut corrupt).value(), preference(1));
+        let mut ecc = f.clone();
+        ecc.make_unreadable(0, RECORD_QUADS + q);
+        assert_eq!(recover(&mut ecc).value(), preference(1));
+        assert_eq!(recover(&mut ecc).damaged(), 1);
+    }
+}
+
+#[test]
+fn a_journal_with_no_usable_record_is_defaults_and_stays_writable() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    save(&mut s, &mut f, preference(1)).unwrap();
+    let mut unknown = f.clone();
+    rewrite(&mut unknown, 0, 0, |b| b[4..8].copy_from_slice(&42u32.to_le_bytes()));
+    f.make_unreadable(0, 0);
+    for flash in [&mut f, &mut unknown] {
+        let mut s = recover(flash);
+        assert_eq!(s.value(), Preferences::default());
+        assert_eq!(s.damaged(), 1);
+        save(&mut s, flash, preference(8)).unwrap();
+        assert_eq!(recover(flash).value(), preference(8));
+        assert_eq!(flash.reprograms(), 0);
+    }
+}
+
+#[test]
+fn invalid_fields_with_valid_crc_are_rejected() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    save(&mut s, &mut f, preference(1)).unwrap();
+    for (offset, byte) in [(16, 2), (17, 3), (24, 2), (25, 2), (27, 255), (28, 1), (31, 1)] {
+        let mut bad = f.clone();
+        rewrite(&mut bad, 0, 0, |b| b[offset] = byte);
+        assert_eq!(recover(&mut bad).damaged(), 1, "byte {offset}");
+    }
+    assert!(s
+        .begin::<()>(Preferences {
+            alarm: Some(AlarmPreference { at: 1440, on: true }),
+            ..preference(1)
+        })
+        .is_err());
+}
+
+#[test]
+fn the_highest_sequence_wins_and_a_failed_write_never_reuses_one() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    save(&mut s, &mut f, preference(1)).unwrap();
+    save(&mut s, &mut f, preference(2)).unwrap();
+    let mut older = f.clone();
+    rewrite(&mut older, 0, 1, |b| b[8..16].copy_from_slice(&0u64.to_le_bytes()));
+    rewrite(&mut older, 0, 0, |b| b[8..16].copy_from_slice(&1u64.to_le_bytes()));
+    assert_eq!(recover(&mut older).value(), preference(1));
+
+    // Unreadable sequence 2 is skipped, and a write that fails still consumes a number.
+    save(&mut s, &mut f, preference(3)).unwrap();
+    f.make_unreadable(0, 2 * RECORD_QUADS);
+    let mut s = recover(&mut f);
+    assert_eq!(s.value(), preference(2));
+    let mut w = s.begin::<FakeError>(preference(4)).unwrap().unwrap();
+    f.fail_after(1);
+    assert!(w.step(&mut s, &mut f).is_err());
+    save(&mut s, &mut f, preference(4)).unwrap();
+    assert_eq!(s.selected().unwrap().sequence, 4);
+}
+
+#[test]
+fn a_flash_error_fails_only_that_write() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    save(&mut s, &mut f, preference(1)).unwrap();
+    for boundary in 1..=u64::from(RECORD_QUADS) {
+        let mut flash = f.clone();
+        let mut store = recover(&mut flash);
+        save(&mut store, &mut flash, preference(2)).unwrap();
+        flash.fail_after(boundary);
+        assert!(save(&mut store, &mut flash, preference(3)).is_err());
+        assert_eq!(store.value(), preference(2));
+        save(&mut store, &mut flash, preference(3)).unwrap();
+        assert_eq!(recover(&mut flash).value(), preference(3));
+        assert_eq!(flash.reprograms(), 0);
+    }
+}
+
+#[test]
+fn alarm_restores_live_state_without_a_second_ring() {
+    let p = preference(420);
+    let a = Alarm { spent: true, missed: false, ..Alarm::new(7, 0).unwrap() };
+    let restored = p.live_alarm(Some(a), Some(421)).unwrap();
+    assert_eq!(restored, a);
+    assert_eq!(restored.check(421, 0).0, Found::Nothing);
+    assert_eq!(p.live_alarm(None, Some(421)).unwrap().check(421, 0).0, Found::Nothing);
+    let fresh = p.alarm.unwrap().live(None);
+    assert_eq!(p.live_alarm(None, None), Some(fresh));
+    assert!(!fresh.spent && !fresh.missed);
+    assert_eq!(Preferences::default().live_alarm(Some(a), Some(421)), None);
+}
+
+#[test]
+fn golden_record_has_a_stable_byte_envelope() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    save(&mut s, &mut f, Preferences { radio: true, ..Preferences::default() }).unwrap();
+    assert_eq!(f.raw(0, 0).unwrap(), b"WRST\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    assert_eq!(
+        f.raw(0, 1).unwrap(),
+        b"\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    );
+    let mut head = [0; 32];
+    head[..16].copy_from_slice(f.raw(0, 0).unwrap());
+    head[16..].copy_from_slice(f.raw(0, 1).unwrap());
+    let crc = crc32(&head);
+    let mut tail = *b"SETDONE!\0\0\0\0\0\0\0\0";
+    tail[8..12].copy_from_slice(&crc.to_le_bytes());
+    tail[12..].copy_from_slice(&(!crc).to_le_bytes());
+    assert_eq!(f.raw(0, 2).unwrap(), &tail);
+}
+
+#[test]
+fn reset_after_commit_before_acknowledgement_recovers_the_complete_new_value() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    save(&mut s, &mut f, preference(1)).unwrap();
+    let mut w = s.begin::<FakeError>(preference(2)).unwrap().unwrap();
+    for _ in 0..RECORD_QUADS {
+        assert!(!w.step(&mut s, &mut f).unwrap());
+    }
+    assert_eq!(s.value(), preference(1));
+    assert_eq!(recover(&mut f).value(), preference(2));
+}
+
+#[test]
+fn actual_live_full_page_rollover_survives_every_boundary() {
+    let operations = u64::from(RECORD_QUADS) + 1;
+    for seed in 1..=4 {
+        for tear in [Tear::Clean, Tear::Partial, Tear::Blank] {
+            for boundary in 1..=operations + 1 {
+                let mut f = FakeFlash::new(2, seed);
+                let mut s = recover(&mut f);
+                for n in 0..2 * SLOTS {
+                    save(&mut s, &mut f, preference(n)).unwrap();
+                }
+                let old = s.value();
+                f.tear_after(boundary, tear);
+                let result = save(&mut s, &mut f, preference(1400));
+                f.power_cycle();
+                let got = recover(&mut f);
+                if boundary <= operations {
+                    assert!(result.is_err());
+                    assert_eq!(got.value(), old);
+                } else {
+                    assert!(result.is_ok());
+                    assert_eq!(got.value(), preference(1400));
+                }
+                assert_eq!(f.reprograms(), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn failed_readback_never_publishes_unverified_ram_state() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    save(&mut s, &mut f, preference(1)).unwrap();
+    let mut w = s.begin::<FakeError>(preference(2)).unwrap().unwrap();
+    for _ in 0..RECORD_QUADS {
+        assert!(!w.step(&mut s, &mut f).unwrap());
+    }
+    f.make_unreadable(0, RECORD_QUADS);
+    assert_eq!(w.step(&mut s, &mut f), Err(Error::Verify));
+    assert_eq!(s.value(), preference(1));
+    assert_eq!(recover(&mut f).value(), preference(1));
+
+    let mut s = recover(&mut f);
+    let mut w = s.begin::<FakeError>(preference(3)).unwrap().unwrap();
+    assert!(!w.step(&mut s, &mut f).unwrap()); // Erase the other page.
+    f.make_unreadable(1, 200);
+    loop {
+        match w.step(&mut s, &mut f) {
+            Ok(false) => {}
+            Err(Error::Verify) => break,
+            other => panic!("unexpected erase verification: {other:?}"),
+        }
+    }
+    assert_eq!(s.value(), preference(1));
+    assert_eq!(recover(&mut f).value(), preference(1));
+}
+
+#[test]
+fn a_write_that_committed_but_failed_readback_is_not_assumed_lost() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    save(&mut s, &mut f, preference(1)).unwrap();
+    let mut w = s.begin::<FakeError>(preference(2)).unwrap().unwrap();
+    for _ in 0..RECORD_QUADS {
+        assert!(!w.step(&mut s, &mut f).unwrap());
+    }
+    // One readback flips a bit; the record itself is intact.
+    f.raw(0, RECORD_QUADS).unwrap()[0] ^= 1;
+    assert_eq!(w.step(&mut s, &mut f), Err(Error::Verify));
+    f.raw(0, RECORD_QUADS).unwrap()[0] ^= 1;
+    save(&mut s, &mut f, preference(1)).unwrap();
+    assert_eq!(recover(&mut f).value(), preference(1));
+}
+
+#[test]
+fn a_record_unreadable_at_one_boot_never_outranks_a_later_write() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    save(&mut s, &mut f, preference(1)).unwrap();
+    save(&mut s, &mut f, preference(2)).unwrap();
+    let saved = *f.raw(0, RECORD_QUADS).unwrap();
+    f.raw(0, RECORD_QUADS).unwrap()[0] ^= 1;
+    let mut s = recover(&mut f);
+    assert_eq!(s.value(), preference(1));
+    f.raw(0, RECORD_QUADS).unwrap().copy_from_slice(&saved);
+    save(&mut s, &mut f, preference(3)).unwrap();
+    assert_eq!(recover(&mut f).value(), preference(3));
+}
+
+#[test]
+fn reaffirming_the_value_recovered_past_an_unreadable_slot_writes_it() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    save(&mut s, &mut f, preference(1)).unwrap();
+    save(&mut s, &mut f, preference(2)).unwrap();
+    f.raw(0, RECORD_QUADS).unwrap()[0] ^= 1;
+    let mut s = recover(&mut f);
+    f.raw(0, RECORD_QUADS).unwrap()[0] ^= 1;
+    save(&mut s, &mut f, preference(1)).unwrap();
+    assert_eq!(recover(&mut f).value(), preference(1));
+}
+
+#[test]
+fn a_write_over_an_unreadable_journal_outranks_the_record_it_could_not_read() {
+    let mut f = FakeFlash::new(2, 1);
+    save(&mut recover(&mut f), &mut f, preference(1)).unwrap();
+    let mut s = recover(&mut f);
+    f.fail_after(1);
+    assert!(save(&mut s, &mut f, preference(2)).is_err());
+    save(&mut s, &mut f, preference(2)).unwrap();
+    assert_eq!(s.selected().unwrap().sequence, 2);
+    // A reset just after the next write erased page 0 leaves page 1 the only record.
+    let mut s = recover(&mut f);
+    let mut w = s.begin::<FakeError>(preference(3)).unwrap().unwrap();
+    assert!(!w.step(&mut s, &mut f).unwrap());
+    f.raw(1, 0).unwrap()[0] ^= 1;
+    let mut s = recover(&mut f);
+    assert_eq!(s.selected(), None);
+    f.raw(1, 0).unwrap()[0] ^= 1;
+    save(&mut s, &mut f, preference(4)).unwrap();
+    assert_eq!(recover(&mut f).value(), preference(4));
+}

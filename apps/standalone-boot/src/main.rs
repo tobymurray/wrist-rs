@@ -21,6 +21,7 @@ mod panel_dma;
 mod park;
 mod pmic;
 mod rtc;
+mod settings;
 mod power;
 mod sleep;
 mod uart;
@@ -417,6 +418,7 @@ fn main() -> ! {
     version::write_build(uart);
     uart.write_line("");
     uart.flush();
+    settings::mount(uart);
     workout::mount(uart, "[12b] workout log ");
     uart.flush();
 

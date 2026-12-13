@@ -609,7 +609,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             #[cfg(feature = "ble")]
             uart.write_line("[usb]   ble dump [since <n>]: the radio's recorded packets and inputs from position n, as [trace] lines a host replays through the core; ends with the next n");
             #[cfg(feature = "ble")]
-            uart.write_line("[usb]   hr [<address>[ (random)| (public)]|off|retry]: the heart-rate strap at that address (its type said when it could be either), kept live until `hr off` or a reset; `retry` after it stopped; bare, its status and reading");
+            uart.write_line("[usb]   hr [<address>[ (random)| (public)]|off|retry]: the heart-rate strap at that address (its type said when it could be either), kept until `hr off`; `retry` after it stopped; bare, its status and reading");
             #[cfg(feature = "ble-probe")]
             uart.write_line("[usb]   ble probe: the chip's firmware and updater versions, and its anchor period idle, advertising, or beside a link");
         }
@@ -628,7 +628,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
         rest if rest == b"modules" || rest.starts_with(b"modules ") => crate::modules::command(&rest[7..], uart).await,
         b"rtc" | b"time" => crate::ask_report(crate::Report::Rtc, uart),
         rest if rest == b"power" || rest.starts_with(b"power ") => crate::power::command(&rest[5..], uart).await,
-        rest if rest == b"alarm" || rest.starts_with(b"alarm ") => crate::alarm::command(&rest[5..], uart),
+        rest if rest == b"alarm" || rest.starts_with(b"alarm ") => crate::alarm::command(&rest[5..], uart).await,
         set if set.starts_with(b"time set ") => {
             let text = core::str::from_utf8(&set[9..]).unwrap_or("");
             match crate::rtc::parse_civil(text) {

@@ -13,6 +13,7 @@ use wrist_flash::plan::{PAGE_SIZE_U32, QUADWORD};
 const QUAD_BYTES: u32 = 16;
 const _: () = assert!(QUAD_BYTES as usize == QUADWORD);
 const _: () = assert!(WORKOUT_LOG.0.len() <= wrist_workout::MAX_PAGES);
+const _: () = assert!(SETTINGS.0.len() == 2);
 
 static REGION: Mutex<CriticalSectionRawMutex, RefCell<Option<Bank2Region<'static, Blocking>>>> =
     Mutex::new(RefCell::new(None));
@@ -44,6 +45,8 @@ fn offset(page: u16) -> u32 {
 /// A region's pages, numbered from 0.
 #[derive(Clone, Copy)]
 pub struct Region(Pages<layout::Bank2>);
+
+pub const SETTINGS: Region = Region(layout::bank2::SETTINGS);
 
 pub const WORKOUT_LOG: Region = Region(layout::bank2::WORKOUT_LOG);
 

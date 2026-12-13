@@ -401,6 +401,8 @@ pub async fn survey(uart: Uart) {
     write_map(uart, "bank2", &bank2, 0).await;
     for (r, crc) in REGIONS.iter().zip(crcs) {
         write_region(uart, r, if r.area == Area::Bank1 { &bank1 } else { &bank2 }, crc);
+        // Region summaries together can hold a poll for more than a few milliseconds.
+        embassy_futures::yield_now().await;
     }
     crate::console::make_room().await;
     let ecc_pages = bank1.count_ecc(0..PAGES_PER_BANK) + bank2.count_ecc(0..PAGES_PER_BANK);

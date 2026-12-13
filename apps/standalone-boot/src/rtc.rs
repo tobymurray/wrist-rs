@@ -466,28 +466,15 @@ fn set_bkp(n: u32, v: u32) {
     }
 }
 
-fn flags() -> Flags {
-    Flags::decode([bkp(backup::FLAGS), bkp(backup::STRAP_LOW)]).unwrap_or_default()
-}
-
-// The flags without their strap first, so a reset between writes leaves no strap rather than
-// one address's top over another's low word.
-fn set_flags(f: Flags) {
-    let [w, low] = f.encode();
-    set_bkp(backup::FLAGS, Flags { strap: None, ..f }.encode()[0]);
-    set_bkp(backup::STRAP_LOW, low);
-    set_bkp(backup::FLAGS, w);
-}
-
 pub fn note_set(source: Source, local: Civil) {
     set_bkp(backup::LAST_SET_AT, u32::try_from(seconds_of(local)).unwrap_or(0));
-    set_flags(Flags { source: source as u8, ..flags() });
+    set_bkp(backup::FLAGS, Flags { source: source as u8 }.encode());
 }
 
 /// Who last set the calendar, and to what.
 #[must_use]
 pub fn last_set() -> Option<(Source, Civil)> {
-    let source = Source::from_u8(flags().source)?;
+    let source = Source::from_u8(Flags::decode(bkp(backup::FLAGS))?.source)?;
     Some((source, civil_of_seconds(i64::from(bkp(backup::LAST_SET_AT)))))
 }
 
@@ -513,7 +500,7 @@ pub fn alarm_word() -> u32 {
     bkp(backup::ALARM)
 }
 
-/// The alarm, if `alarm` set one since the backup domain was last reset.
+/// The alarm with its live spent and missed flags.
 #[must_use]
 pub fn alarm() -> Option<Alarm> {
     Alarm::decode(alarm_word())
@@ -523,28 +510,8 @@ pub fn set_alarm(a: Alarm) {
     set_bkp(backup::ALARM, a.encode());
 }
 
-/// `ble on` was the last word, since the backup domain was last reset.
-#[cfg(feature = "ble")]
-#[must_use]
-pub fn radio_wanted() -> bool {
-    flags().radio
-}
-
-#[cfg(feature = "ble")]
-pub fn set_radio_wanted(on: bool) {
-    set_flags(Flags { radio: on, ..flags() });
-}
-
-/// The heart-rate strap last chosen, since the backup domain was last reset.
-#[cfg(feature = "ble")]
-#[must_use]
-pub fn strap() -> Option<backup::Strap> {
-    flags().strap
-}
-
-#[cfg(feature = "ble")]
-pub fn set_strap(strap: Option<backup::Strap>) {
-    set_flags(Flags { strap, ..flags() });
+pub fn clear_alarm() {
+    set_bkp(backup::ALARM, 0);
 }
 
 pub fn clear_zone() {

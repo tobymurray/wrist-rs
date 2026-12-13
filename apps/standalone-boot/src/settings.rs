@@ -1,0 +1,96 @@
+//! Durable preferences; the backup domain keeps the alarm's live flags.
+use core::cell::RefCell;
+
+use embassy_sync::blocking_mutex::{raw::ThreadModeRawMutex, Mutex as BlockingMutex};
+use embassy_sync::mutex::Mutex;
+use wrist_logic::time::alarm::minute_of_day;
+use wrist_settings::{AlarmPreference, Error, Preferences, Store};
+
+use crate::{bank2::SETTINGS, rtc, uart::Uart};
+
+static STORE: BlockingMutex<ThreadModeRawMutex, RefCell<Option<Store>>> =
+    BlockingMutex::new(RefCell::new(None));
+// Serialises whole transactions across yields.
+static WRITER: Mutex<ThreadModeRawMutex, ()> = Mutex::new(());
+
+/// Before the executor and every reader of preferences.
+pub fn mount(uart: Uart) {
+    crate::flash::invalidate_icache();
+    let mut flash = SETTINGS;
+    let store = Store::recover(&mut flash);
+    uart.write_str("[settings] ");
+    match store.selected() {
+        Some(s) => {
+            uart.write_str("page ");
+            uart.write_u32(u32::from(s.page));
+            uart.write_str(" slot ");
+            uart.write_u32(u32::from(s.slot));
+            uart.write_str(" sequence ");
+            uart.write_u32(u32::try_from(s.sequence).unwrap_or(u32::MAX));
+        }
+        None => uart.write_str("defaults"),
+    }
+    uart.write_str("; damaged slots ");
+    uart.write_u32(u32::from(store.damaged()));
+    uart.write_line("");
+    let minute = rtc::now_civil().map(minute_of_day);
+    match store.value().live_alarm(rtc::alarm(), minute) {
+        Some(a) => rtc::set_alarm(a),
+        None => rtc::clear_alarm(),
+    }
+    STORE.lock(|s| s.replace(Some(store)));
+}
+
+#[must_use]
+pub fn preferences() -> Preferences {
+    STORE.lock(|s| s.borrow().as_ref().map(Store::value)).unwrap_or_default()
+}
+
+/// Reports a failure; the value changes only once its record reads back.
+pub async fn change(f: impl FnOnce(&mut Preferences), uart: Uart) {
+    let _writer = WRITER.lock().await;
+    let mut value = preferences();
+    f(&mut value);
+    let write = STORE.lock(|s| s.borrow_mut().as_mut().ok_or(Error::Invalid)?.begin(value));
+    let mut write = match write {
+        Ok(Some(w)) => w,
+        Ok(None) => return,
+        Err(e) => return failure(uart, e),
+    };
+    let mut flash = SETTINGS;
+    let mut longest_us = 0;
+    loop {
+        let started = embassy_time::Instant::now();
+        let step = STORE.lock(|s| {
+            let mut s = s.borrow_mut();
+            write.step(s.as_mut().ok_or(Error::Invalid)?, &mut flash)
+        });
+        longest_us = longest_us.max(started.elapsed().as_micros());
+        match step {
+            Ok(true) => {
+                uart.write_str("[settings] saved; longest step ");
+                uart.write_u32(u32::try_from(longest_us).unwrap_or(u32::MAX));
+                uart.write_line(" us");
+                return;
+            }
+            Ok(false) => embassy_futures::yield_now().await,
+            Err(e) => return failure(uart, e),
+        }
+    }
+}
+
+fn failure(uart: Uart, e: Error<crate::bank2::Fault>) {
+    uart.write_str("[settings] not saved: ");
+    match e {
+        Error::Invalid => uart.write_str("invalid preferences"),
+        Error::Flash(f) => crate::flash::write_fault(uart, "storage", f),
+        Error::Verify => uart.write_str("did not read back"),
+    }
+    uart.write_line("");
+}
+
+/// Sets the alarm live against the clock as it reads after the save's yields, saved or not.
+pub async fn alarm(p: AlarmPreference, uart: Uart) {
+    change(|v| v.alarm = Some(p), uart).await;
+    rtc::set_alarm(p.live(rtc::now_civil().map(minute_of_day)));
+}

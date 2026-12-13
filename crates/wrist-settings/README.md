@@ -1,0 +1,45 @@
+# Persistent preferences
+
+`wrist-settings` keeps `Preferences` in a two-page journal on any `wrist-flash::nor::Flash`.
+It owns no hardware; the firmware gives it `layout::bank2::SETTINGS`.
+
+Only configuration is stored. The alarm's spent and missed flags stay live state in the
+backup domain; at boot `Preferences::live_alarm` keeps them while they still match the saved
+alarm, so a reset does not ring it again.
+
+## Record format
+
+Each page holds `SLOTS` records of `RECORD_QUADS` quad-words; the rest of the page is unused.
+Integers are little endian.
+
+| Byte offset | Bytes | Meaning |
+|---|---|---|
+| 0 | 4 | `WRST` |
+| 4 | 4 | `VERSION` |
+| 8 | 8 | Sequence number |
+| 16 | 1 | Radio, 0 or 1 |
+| 17 | 1 | Strap absent/public/random: 0/1/2 |
+| 18 | 6 | Strap address, least significant byte first, zero when absent |
+| 24 | 1 | Alarm present: 0/1 |
+| 25 | 1 | Alarm enabled: 0/1 |
+| 26 | 2 | Alarm minute, 0–1439; zero when absent |
+| 28 | 4 | Zero |
+| 32 | 8 | `SETDONE!` |
+| 40 | 4 | CRC-32/ISO-HDLC over bytes 0–31 (`wrist_flash::plan::crc32`) |
+| 44 | 4 | Complement of the CRC |
+
+The last quad-word is programmed last, then the whole record is read back. A record is used
+only when its envelope, CRC and every field are canonical. Another version is not a record:
+change `VERSION` with the format, and a watch with the old one starts from defaults.
+
+## Recovery and writes
+
+Recovery reads both pages, writes nothing, and takes the record with the highest sequence,
+or defaults when there is none. Every write takes a new sequence, numbered past any slot
+recovery could not read; when it could read none, the first write erases both pages.
+
+A value flash is known to hold writes nothing. Within one boot a changed value is appended to
+the current page. The first write after a restart, a full page and a retry after a failed write
+erase the other page, check it blank and write there, so the last record survives until the
+next rollover. Recovered flash is never appended to: a torn program can read as all `FF` and
+still carry ECC bits.

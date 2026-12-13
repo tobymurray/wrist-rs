@@ -2,8 +2,8 @@
 //! application updates over the air, for a bonded central only (`ble` feature).
 //!
 //! The radio is off until `ble on`, and `ble off` holds it in reset again; the choice is kept
-//! in a backup register (`rtc::radio_wanted`), so an image that arrived over the air comes
-//! back with its radio on. When on, the task resets the chip, gives it an address,
+//! in flash (`settings`), so an image that arrived over the air comes back with its radio on.
+//! When on, the task resets the chip, gives it an address,
 //! brings up ST's GATT and GAP, and advertises as `UNA`.
 //!
 //! Security. Pairing is LE Secure Connections with numeric comparison, MITM required: the
@@ -777,9 +777,9 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
     // Held in reset from here on, except while the radio is on.
     let mut rst = Output::new(pins.rst, Level::Low, Speed::Low);
     let mut changes = crate::power::changes();
-    let mut on = crate::rtc::radio_wanted();
+    let mut on = crate::settings::preferences().radio;
     if on {
-        uart.write_line("[ble] on at boot: `ble on` was the last word (BKP29R)");
+        uart.write_line("[ble] on at boot: `ble on` was the last saved choice");
     }
     let shadow = shadow(uart);
     loop {
@@ -819,7 +819,7 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
                 }
                 Request::Off => {
                     set_state(STATE_OFF);
-                    crate::rtc::set_radio_wanted(false);
+                    save_radio(false).await;
                     uart.write_line("[ble] already off");
                 }
                 Request::Yes | Request::No => uart.write_line("[ble] already off"),
@@ -830,7 +830,7 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
             on = false;
             continue;
         }
-        crate::rtc::set_radio_wanted(true);
+        save_radio(true).await;
         let mut link = Link::new(
             chip(
                 (pins.spi.reborrow(), pins.sck.reborrow(), pins.miso.reborrow(), pins.mosi.reborrow()),
@@ -868,10 +868,14 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
         set_state(STATE_OFF);
         clear_prompt();
         key_notice(KeyNotice::clear);
-        crate::rtc::set_radio_wanted(false);
+        save_radio(false).await;
         uart.write_line("[ble] off: chip held in reset");
         on = false;
     }
+}
+
+async fn save_radio(on: bool) {
+    crate::settings::change(|p| p.radio = on, Uart::best_effort()).await;
 }
 
 type Chip<'d> = Driver<'static, Spi<'d, Async, spi::mode::Master>, Output<'d>, ExtiInput<'d, Async>, Delay, &'d mut Output<'static>, Now>;
@@ -1199,7 +1203,7 @@ impl Link<'_> {
             Request::ProbeSnapshot => self.probe_snapshot().await,
             #[cfg(feature = "ble-probe")]
             Request::ProbeSecurity => self.ask_to_pair().await,
-            Request::Hr(hr) => self.hr(hr),
+            Request::Hr(hr) => self.hr(hr).await,
             #[cfg(feature = "ble-probe")]
             Request::ProbeRefuse(status) => {
                 self.refuse_next = Some(status);
@@ -1319,9 +1323,8 @@ impl Link<'_> {
 
     /// Bring the chip up, and again if it restarts meanwhile; whether it is up.
     async fn start(&mut self) -> bool {
-        // The straps chosen stay chosen across a start, and across a reset through the backup record.
-        let [first, rest @ ..] = self.shadow.goals().peripherals;
-        let goals = Goals { peripherals: [first.or_else(kept_strap), rest[0], rest[1]], ..shadow_goals() };
+        // The straps chosen stay chosen across a start.
+        let goals = Goals { peripherals: self.shadow.goals().peripherals, ..shadow_goals() };
         trace::goals(&goals);
         self.shadow.set_goals(now_ms(), goals);
         // The start this bring-up answers.
@@ -2281,7 +2284,7 @@ impl Link<'_> {
     }
 
     /// `hr`: the heart-rate strap chosen, let go, tried again, or shown.
-    fn hr(&mut self, hr: Hr) {
+    async fn hr(&mut self, hr: Hr) {
         let want = match hr {
             Hr::Show => return self.show_hr(),
             Hr::Retry => {
@@ -2294,7 +2297,8 @@ impl Link<'_> {
             Hr::Off => None,
             Hr::Want(a) => Some(goals::Want { profile: &HEART_RATE, peer: wrist_ble::PeerAddr { kind: a.kind, addr: a.addr }, priority: 0 }),
         };
-        crate::rtc::set_strap(want.and_then(|w| keep_strap(w.peer)));
+        let strap = want.and_then(|w| keep_strap(w.peer));
+        crate::settings::change(|p| p.strap = strap, self.uart).await;
         let g = self.shadow.goals();
         let goals = Goals { peripherals: [want, None, None], ..g };
         trace::goals(&goals);
@@ -2676,19 +2680,19 @@ fn shadow_power() -> goals::Power {
     }
 }
 
-/// The strap as the backup record keeps it; `None` for an address type it cannot hold.
-fn keep_strap(peer: wrist_ble::PeerAddr) -> Option<wrist_logic::time::backup::Strap> {
+/// The strap as the settings keep it; `None` for an address type they cannot hold.
+fn keep_strap(peer: wrist_ble::PeerAddr) -> Option<wrist_settings::Strap> {
     let random = match peer.kind {
         k if k == AddrKind::PUBLIC => false,
         k if k == AddrKind::RANDOM => true,
         _ => return None,
     };
-    Some(wrist_logic::time::backup::Strap { addr: peer.addr.raw().try_into().ok()?, random })
+    Some(wrist_settings::Strap { addr: peer.addr.raw().try_into().ok()?, random })
 }
 
-/// The strap the backup record kept, as a goal.
+/// The strap the settings kept, as a goal.
 fn kept_strap() -> Option<goals::Want> {
-    let s = crate::rtc::strap()?;
+    let s = crate::settings::preferences().strap?;
     let kind = if s.random { AddrKind::RANDOM } else { AddrKind::PUBLIC };
     Some(goals::Want { profile: &HEART_RATE, peer: wrist_ble::PeerAddr { kind, addr: BdAddr::new(s.addr) }, priority: 0 })
 }
@@ -2705,7 +2709,8 @@ fn shadow_goals() -> Goals {
 #[inline(never)]
 fn shadow(uart: Uart) -> &'static mut Shadow<Said> {
     static SHADOW_CORE: StaticCell<Shadow<Said>> = StaticCell::new();
-    let shadow = SHADOW_CORE.init_with(|| Shadow::new(wrist_bluenrg2::INFO, Goals::OFF, Said(uart)));
+    let goals = Goals { peripherals: [kept_strap(), None, None], ..Goals::OFF };
+    let shadow = SHADOW_CORE.init_with(|| Shadow::new(wrist_bluenrg2::INFO, goals, Said(uart)));
     shadow.set_mode(Mode::Drive);
     shadow
 }
