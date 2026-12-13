@@ -109,17 +109,21 @@ impl File {
         }
         // The file's clusters, which bound the walk.
         let clusters = volume.heap().clusters_for(self.extent.data_len);
+        if self.extent.contiguous {
+            // A run's cluster is found, not walked to: no work in proportion to the seek. The
+            // position is inside the file, so the cluster is inside the run.
+            let ahead = u32::try_from(want).unwrap_or(u32::MAX);
+            self.cluster = self.extent.first_cluster.saturating_add(ahead);
+            self.index = want;
+        }
         while self.index < want {
             if self.index.saturating_add(1) >= clusters {
                 return Err(Refusal::ChainTooShort.into());
             }
-            self.cluster = if self.extent.contiguous {
-                self.cluster.saturating_add(1)
-            } else {
-                match volume.fat_next(self.cluster).await? {
-                    Next::Cluster(c) => c,
-                    Next::End => return Err(Refusal::ChainTooShort.into()),
-                }
+            // A chain, a FAT entry at a time.
+            self.cluster = match volume.fat_next(self.cluster).await? {
+                Next::Cluster(c) => c,
+                Next::End => return Err(Refusal::ChainTooShort.into()),
             };
             self.index = self.index.saturating_add(1);
         }
