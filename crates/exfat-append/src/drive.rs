@@ -14,16 +14,9 @@ use core::task::{Context, Poll};
 
 use crate::crc::crc32;
 use crate::open::Opened;
+use crate::plan;
 use crate::write::{Guard, SectorWrite, Source, WriteError, WriteKind};
-use crate::{
-    BlockDevice, BlockDeviceWrite, Error, Lba, Refusal, Volume, SECTOR_BYTES, SECTOR_SIZE,
-};
-
-/// How many of a file of `len` bytes its run's sector `j` holds.
-pub(crate) fn file_bytes(len: u32, j: u32) -> usize {
-    let offset = j.saturating_mul(SECTOR_BYTES);
-    usize::try_from(len.saturating_sub(offset)).unwrap_or(SECTOR_SIZE).min(SECTOR_SIZE)
-}
+use crate::{BlockDevice, BlockDeviceWrite, Error, Lba, Refusal, Volume, SECTOR_SIZE};
 
 /// A sector's bytes.
 pub(crate) type Sector = [u8; SECTOR_SIZE];
@@ -134,6 +127,22 @@ impl Future for YieldNow {
     }
 }
 
+/// Fills `buf` with a sector of an append's run: the source's `n` bytes from `offset`, zeros
+/// after them. The source is not asked for none.
+async fn fill<S: Source>(
+    source: &mut S,
+    buf: &mut Sector,
+    offset: u32,
+    n: usize,
+) -> Result<(), S::Error> {
+    let (head, tail) = buf.split_at_mut(n.min(SECTOR_SIZE));
+    tail.fill(0);
+    if !head.is_empty() {
+        source.read(offset.into(), head).await?;
+    }
+    Ok(())
+}
+
 impl<D: BlockDevice> Volume<D> {
     /// Drives a core that only reads.
     pub(crate) async fn run<F: Fail<D::Error>>(
@@ -166,9 +175,8 @@ impl<D: BlockDevice> Volume<D> {
         len: u32,
     ) -> Result<u32, S::Error> {
         self.sector_lba = None;
-        let (head, tail) = self.sector.split_at_mut(file_bytes(len, 0));
-        tail.fill(0);
-        source.read(0, head).await?;
+        let (offset, n) = plan::source(len, 0);
+        fill(source, &mut self.sector, offset, n).await?;
         Ok(crc32(&self.sector))
     }
 
@@ -208,11 +216,7 @@ impl<D: BlockDeviceWrite> Volume<D> {
             match put {
                 Err((lba, fresh)) => self.load(lba, fresh).await.map_err(WriteError::Device)?,
                 Ok(Put::Source { offset, n }) => {
-                    let (head, tail) = core.buf().split_at_mut(n.min(SECTOR_SIZE));
-                    tail.fill(0);
-                    if !head.is_empty() {
-                        source.read(offset.into(), head).await.map_err(WriteError::Source)?;
-                    }
+                    fill(source, core.buf(), offset, n).await.map_err(WriteError::Source)?;
                 }
                 Ok(Put::Sector { index, lba, kind }) => {
                     let after = core.buf();
