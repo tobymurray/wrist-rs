@@ -104,7 +104,10 @@ pub fn refusal(image: Vec<u8>) -> exfat_append::Refusal {
 }
 
 /// Every entry of a directory, or the error that stopped the listing.
-pub fn list(v: &mut Volume<Mem>, dir: exfat_append::Dir) -> Result<Vec<Entry>, Error<MemError>> {
+pub fn list<D: BlockDevice>(
+    v: &mut Volume<D>,
+    dir: exfat_append::Dir,
+) -> Result<Vec<Entry>, Error<D::Error>> {
     let mut out = Vec::new();
     let mut entries = v.entries(dir);
     while let Some(e) = block_on(entries.next(v))? {
@@ -133,11 +136,17 @@ pub fn read_all(v: &mut Volume<Mem>, e: &Entry, chunk: usize) -> Result<Vec<u8>,
 }
 
 /// The folder at `path`, found for appends.
-pub fn append_dir(v: &mut Volume<Mem>, path: &str) -> exfat_append::AppendDir {
+pub fn append_dir<D: BlockDevice>(v: &mut Volume<D>, path: &str) -> exfat_append::AppendDir
+where
+    D::Error: std::fmt::Debug,
+{
     block_on(v.append_dir(path)).unwrap_or_else(|e| panic!("{path} found for appends: {e:?}"))
 }
 
-pub fn find(v: &mut Volume<Mem>, path: &str) -> Entry {
+pub fn find<D: BlockDevice>(v: &mut Volume<D>, path: &str) -> Entry
+where
+    D::Error: std::fmt::Debug,
+{
     block_on(v.find_path(path)).expect("lookup").unwrap_or_else(|| panic!("{path} found"))
 }
 
