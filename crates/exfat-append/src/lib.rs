@@ -15,25 +15,37 @@
 #[cfg(test)]
 extern crate std;
 
+mod append;
 mod boot;
 mod checksum;
+mod crc;
 mod dir;
 mod entry;
 mod error;
 mod file;
 mod le;
 mod mbr;
+mod plan;
+mod recover;
 mod upcase;
+mod verify;
 mod volume;
+mod write;
 
 use core::future::Future;
 
+pub use append::Appended;
+pub use crc::{crc32, Crc32};
 pub use dir::{Dir, Entries};
 pub use entry::{Entry, Timestamp};
 pub use error::{Error, Refusal};
 pub use file::File;
 pub use mbr::{partition, Partition};
+pub use plan::{EntrySet, Plan, MAX_APPEND_NAME};
+pub use recover::{Damage, Found, Record, Undo, RECORD_LEN};
+pub use verify::{Verifier, Violation};
 pub use volume::{Geometry, Volume};
+pub use write::{Guard, SectorWrite, Source, TooShort, WriteError, WriteKind};
 
 /// The size of a sector, the unit a [`BlockDevice`] reads. The crate reads only volumes whose
 /// sectors are this size.
@@ -54,6 +66,30 @@ pub trait BlockDevice {
         lba: u64,
         sector: &mut [u8; SECTOR_SIZE],
     ) -> impl Future<Output = Result<(), Self::Error>>;
+}
+
+/// A [`BlockDevice`] that can also be written, a 512-byte sector at a time. Only the write side
+/// of the crate needs it: a volume opened over a device that is only a `BlockDevice` can never
+/// write.
+pub trait BlockDeviceWrite: BlockDevice {
+    /// Writes `sector` to the sector at `lba`. It should return only once the sector is on the
+    /// medium, not in a cache, because the crate reads back what it wrote and orders its writes
+    /// for a reset at any point.
+    fn write(
+        &mut self,
+        lba: u64,
+        sector: &[u8; SECTOR_SIZE],
+    ) -> impl Future<Output = Result<(), Self::Error>>;
+}
+
+impl<T: BlockDeviceWrite + ?Sized> BlockDeviceWrite for &mut T {
+    fn write(
+        &mut self,
+        lba: u64,
+        sector: &[u8; SECTOR_SIZE],
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        (**self).write(lba, sector)
+    }
 }
 
 impl<T: BlockDevice + ?Sized> BlockDevice for &mut T {

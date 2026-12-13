@@ -55,11 +55,27 @@ struct Walk {
     /// The next entry's index in `cluster`.
     entry: u64,
     finished: bool,
+    /// Where the entry last returned is.
+    last: Pos,
+}
+
+/// Where an entry is: the device sector holding it and its index among the sector's 16.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Pos {
+    pub lba: u64,
+    pub index: u8,
 }
 
 impl Walk {
     fn new(dir: Dir) -> Self {
-        Walk { dir, cluster: dir.first_cluster, clusters_done: 0, entry: 0, finished: false }
+        Walk {
+            dir,
+            cluster: dir.first_cluster,
+            clusters_done: 0,
+            entry: 0,
+            finished: false,
+            last: Pos::default(),
+        }
     }
 
     /// The next entry, or `None` past the directory's last cluster.
@@ -106,6 +122,7 @@ impl Walk {
             .get(at..at.saturating_add(ENTRY_SIZE))
             .and_then(|e| Raw::try_from(e).ok())
             .unwrap_or([0; ENTRY_SIZE]);
+        self.last = Pos { lba, index: u8::try_from(at >> 5).unwrap_or(0) };
         self.entry = self.entry.saturating_add(1);
         Ok(Some(raw))
     }
@@ -119,6 +136,10 @@ pub(crate) enum Item {
     /// A critical entry of the root: the allocation bitmap, the up-case table or the volume
     /// label, with whether it was in the root's first cluster.
     Root(Raw, bool),
+    /// An unused entry before the end of the directory.
+    Unused(Pos),
+    /// The end-of-directory entry. Nothing follows it.
+    End(Pos),
 }
 
 /// The files and directories in a directory, in the order stored, from
@@ -151,9 +172,9 @@ impl Entries {
     ) -> Result<Option<Entry>, Error<D::Error>> {
         loop {
             match self.item(volume).await? {
-                None => return Ok(None),
+                None | Some(Item::End(_)) => return Ok(None),
                 Some(Item::File(e)) => return Ok(Some(e)),
-                Some(Item::Root(..)) => {}
+                Some(Item::Root(..) | Item::Unused(_)) => {}
             }
         }
     }
@@ -163,7 +184,7 @@ impl Entries {
         volume: &mut Volume<D>,
     ) -> Result<Option<Item>, Error<D::Error>> {
         let r = self.item_inner(volume).await;
-        if !matches!(r, Ok(Some(_))) {
+        if !matches!(r, Ok(Some(Item::File(_) | Item::Root(..) | Item::Unused(_)))) {
             self.walk.finished = true;
         }
         r
@@ -181,8 +202,8 @@ impl Entries {
             let first_cluster = self.walk.clusters_done == 0;
             let t = byte(&raw, 0);
             match t {
-                END_OF_DIRECTORY => return Ok(None),
-                _ if !in_use(t) => {}
+                END_OF_DIRECTORY => return Ok(Some(Item::End(self.walk.last))),
+                _ if !in_use(t) => return Ok(Some(Item::Unused(self.walk.last))),
                 BITMAP | UPCASE | LABEL if root => return Ok(Some(Item::Root(raw, first_cluster))),
                 BITMAP | UPCASE | LABEL => return Err(Refusal::RootOnlyEntry(t).into()),
                 FILE => return self.file_set(volume, &raw).await.map(|e| Some(Item::File(e))),
@@ -192,6 +213,29 @@ impl Entries {
                 _ => return Err(Refusal::UnknownCriticalPrimary(t).into()),
             }
         }
+    }
+
+    /// The first entry of the directory's next sector after the one the walk is in, read past
+    /// the end of the directory, or `None` if the directory has no more sectors.
+    pub(crate) async fn next_sector<D: BlockDevice>(
+        &mut self,
+        volume: &mut Volume<D>,
+    ) -> Result<Option<Pos>, Error<D::Error>> {
+        let here = self.walk.last.lba;
+        self.walk.finished = false;
+        // At most the 15 entries left in this sector, then the next one's first.
+        for _ in 0..16 {
+            match self.walk.next(volume).await? {
+                None => break,
+                Some(_) if self.walk.last.lba != here => {
+                    self.walk.finished = true;
+                    return Ok(Some(self.walk.last));
+                }
+                Some(_) => {}
+            }
+        }
+        self.walk.finished = true;
+        Ok(None)
     }
 
     async fn file_set<D: BlockDevice>(
