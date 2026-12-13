@@ -179,7 +179,7 @@ impl Store {
                 }
             }
         }
-        // Each unreadable slot may hold a record newer than every readable one.
+        // An unreadable record is at most `damaged` newer, or on a page the first write erases.
         s.sequence = s.sequence.wrapping_add(u64::from(s.damaged));
         s.uncertain = s.damaged > 0;
 
@@ -213,6 +213,7 @@ impl Store {
             None => (self.selected.map_or(0, |s| 1 - s.page), 0, true),
         };
         let selected = Selected { page, slot, sequence: self.sequence };
+        let also_erase = (self.selected.is_none() && self.damaged > 0).then_some(1 - page);
         // A failed write may still have committed: neither its sequence nor its slot is reused.
         self.sequence = self.sequence.wrapping_add(1);
         self.next = None;
@@ -221,6 +222,7 @@ impl Store {
             bytes,
             value,
             selected,
+            also_erase,
             phase: if erase { Phase::Erase } else { Phase::Program(0) },
         }))
     }
@@ -239,6 +241,7 @@ pub struct Write {
     bytes: [u8; BYTES],
     value: Preferences,
     selected: Selected,
+    also_erase: Option<u16>,
     phase: Phase,
 }
 
@@ -254,8 +257,12 @@ impl Write {
         let s = self.selected;
         match self.phase {
             Phase::Erase => {
-                flash.erase(s.page).map_err(Error::Flash)?;
-                self.phase = Phase::Blank(0);
+                if let Some(page) = self.also_erase.take() {
+                    flash.erase(page).map_err(Error::Flash)?;
+                } else {
+                    flash.erase(s.page).map_err(Error::Flash)?;
+                    self.phase = Phase::Blank(0);
+                }
             }
             Phase::Blank(q) => {
                 if flash.read(s.page, q).ok() != Some([0xFF; 16]) {

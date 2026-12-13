@@ -245,7 +245,10 @@ fn golden_record_has_a_stable_byte_envelope() {
     let mut s = recover(&mut f);
     save(&mut s, &mut f, Preferences { radio: true, ..Preferences::default() }).unwrap();
     assert_eq!(f.raw(0, 0).unwrap(), b"WRST\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
-    assert_eq!(f.raw(0, 1).unwrap(), b"\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    assert_eq!(
+        f.raw(0, 1).unwrap(),
+        b"\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    );
     let mut head = [0; 32];
     head[..16].copy_from_slice(f.raw(0, 0).unwrap());
     head[16..].copy_from_slice(f.raw(0, 1).unwrap());
@@ -370,4 +373,25 @@ fn reaffirming_the_value_recovered_past_an_unreadable_slot_writes_it() {
     f.raw(0, RECORD_QUADS).unwrap()[0] ^= 1;
     save(&mut s, &mut f, preference(1)).unwrap();
     assert_eq!(recover(&mut f).value(), preference(1));
+}
+
+#[test]
+fn a_write_over_an_unreadable_journal_outranks_the_record_it_could_not_read() {
+    let mut f = FakeFlash::new(2, 1);
+    save(&mut recover(&mut f), &mut f, preference(1)).unwrap();
+    let mut s = recover(&mut f);
+    f.fail_after(1);
+    assert!(save(&mut s, &mut f, preference(2)).is_err());
+    save(&mut s, &mut f, preference(2)).unwrap();
+    assert_eq!(s.selected().unwrap().sequence, 2);
+    // A reset just after the next write erased page 0 leaves page 1 the only record.
+    let mut s = recover(&mut f);
+    let mut w = s.begin::<FakeError>(preference(3)).unwrap().unwrap();
+    assert!(!w.step(&mut s, &mut f).unwrap());
+    f.raw(1, 0).unwrap()[0] ^= 1;
+    let mut s = recover(&mut f);
+    assert_eq!(s.selected(), None);
+    f.raw(1, 0).unwrap()[0] ^= 1;
+    save(&mut s, &mut f, preference(4)).unwrap();
+    assert_eq!(recover(&mut f).value(), preference(4));
 }
