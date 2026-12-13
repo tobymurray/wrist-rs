@@ -265,6 +265,25 @@ fn the_bitmap_entry_must_be_in_the_roots_first_cluster() {
 }
 
 #[test]
+fn the_bitmap_entry_in_the_first_slot_of_the_roots_second_cluster_is_refused() {
+    let mut i = Img::new(stock(16 * MIB, |fs| {
+        for n in 0..60 {
+            fs.write_file(&format!("file{n:02}"), &[0]).unwrap();
+        }
+        for n in 0..60 {
+            fs.unlink(&format!("file{n:02}")).unwrap();
+        }
+    }));
+    let second = i.fat(i.root);
+    assert_ne!(second, EOF, "the root has a second cluster");
+    let (at, first_slot) = (i.root_entry(0x81), i.cluster(second));
+    assert!(i.data[first_slot] != 0 && i.data[first_slot] & 0x80 == 0, "an unused entry");
+    i.data.copy_within(at..at + 32, first_slot);
+    i.data[at] = 0x01;
+    assert_eq!(refusal(i.data), Refusal::BitmapNotInFirstCluster);
+}
+
+#[test]
 fn upcase_refusals() {
     assert_eq!(
         refused_with(|i| {

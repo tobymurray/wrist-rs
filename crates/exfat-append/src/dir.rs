@@ -176,8 +176,9 @@ impl Entries {
         let root = self.walk.dir.is_root();
         // Each turn takes an entry from the walk, which ends.
         loop {
-            let first_cluster = self.walk.clusters_done == 0;
             let Some(raw) = self.walk.next(volume).await? else { return Ok(None) };
+            // Asked after the walk has crossed into the entry's cluster.
+            let first_cluster = self.walk.clusters_done == 0;
             let t = byte(&raw, 0);
             match t {
                 END_OF_DIRECTORY => return Ok(None),
