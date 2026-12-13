@@ -145,7 +145,7 @@ fn a_record_that_names_no_place_in_the_volume_is_refused() {
         (8, &1u32.to_le_bytes()),           // cluster 1 is not in the heap
         (8, &0xFFFF_FF00u32.to_le_bytes()), // past the heap
         (24, &5u64.to_le_bytes()),          // a sector before the heap
-        (24, &u64::MAX.to_le_bytes()),      // past the device's end
+        (24, &u32::MAX.to_le_bytes()),      // past the device's end
         (43, &[2]),                         // a set of two entries
         (42, &[14]),                        // a slot of four from entry 14
     ];
@@ -708,4 +708,73 @@ fn the_undos_verifier_refuses_to_free_a_slot_that_is_no_longer_torn() {
     // A board's guard from below, shown the slot written whole since.
     assert_eq!(undo.verifier().check(*lba, Some(commit), &freed), Err(Violation::NotTorn));
     assert_eq!(undo.verifier().check(*lba, Some(&torn), &freed), Ok(WriteKind::Directory));
+}
+
+/// A volume's image placed at `base`, the device reading zeros before it.
+struct Placed {
+    image: Vec<u8>,
+    base: u64,
+}
+
+#[derive(Debug, PartialEq)]
+struct PastEnd;
+
+impl BlockDevice for Placed {
+    type Error = PastEnd;
+    fn read(
+        &mut self,
+        lba: u64,
+        s: &mut [u8; 512],
+    ) -> impl std::future::Future<Output = Result<(), PastEnd>> {
+        let at = lba.checked_sub(self.base).map(|i| usize::try_from(i * 512).unwrap_or(usize::MAX));
+        let found = match at {
+            None => {
+                s.fill(0);
+                Ok(())
+            }
+            Some(i) => self
+                .image
+                .get(i..i.saturating_add(512))
+                .map(|b| s.copy_from_slice(b))
+                .ok_or(PastEnd),
+        };
+        std::future::ready(found)
+    }
+}
+
+#[test]
+fn a_record_whose_directory_is_the_last_sector_of_a_volume_ending_at_2_to_the_32_is_its_own() {
+    // The volume's length cut to its heap's end, so the heap's last sector is the volume's.
+    let mut img = Img::new(formatted(16 * MIB, false, 4096, |fs| fs.mkdir("d").unwrap()));
+    let g = *block_on(Volume::open(Mem::new(img.data.clone()), 0)).unwrap().geometry();
+    let len = u64::from(g.cluster_heap_offset())
+        + u64::from(g.cluster_count()) * u64::from(g.cluster_size() / 512);
+    for region in [0u64, 12] {
+        let at = img.sector(region) + 72;
+        img.put_u64(at, len);
+    }
+    img.fix_boot();
+    let base = (1u64 << 32) - len;
+    let mut v = block_on(Volume::open(Placed { image: img.data, base }, base)).unwrap();
+    let (serial, checksum) = (v.geometry().serial(), v.geometry().boot_checksum());
+    let record = |dir_sector: u64| {
+        let mut b = [0u8; RECORD_LEN];
+        b[0..4].copy_from_slice(&serial.to_le_bytes());
+        b[4..8].copy_from_slice(&checksum.to_le_bytes());
+        b[8..12].copy_from_slice(&(g.cluster_count() + 1).to_le_bytes());
+        b[12..16].copy_from_slice(&1u32.to_le_bytes());
+        b[24..32].copy_from_slice(&dir_sector.to_le_bytes());
+        b[43] = 3;
+        b[45] = 1;
+        Record::from_bytes(&b)
+    };
+    // Each directory sector in the heap is read: a free cluster, no folder there.
+    for dir_lba in [(1u64 << 32) - 2, (1 << 32) - 1] {
+        let found = block_on(v.recover(&record(dir_lba - base).unwrap()));
+        assert!(matches!(found, Ok(Found::NotCommitted { leaked: false })), "{dir_lba}: {found:?}");
+    }
+    // Past it, the device sector cannot be named.
+    let past = block_on(v.recover(&record(len).unwrap()));
+    assert!(matches!(past, Err(WriteError::InvalidRecord)), "{past:?}");
+    assert_eq!(record(1 << 32), None);
 }

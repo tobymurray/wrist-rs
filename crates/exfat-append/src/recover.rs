@@ -357,13 +357,15 @@ impl Recovering<'_> {
     /// slot's sector.
     fn valid(&self, v: &Opened) -> Option<Lba> {
         let (r, g, heap) = (self.record, &v.geometry, v.heap());
-        let heap_start = g.cluster_lba(2);
-        let heap_end = g.cluster_lba(g.cluster_count().saturating_add(2));
         let dir_lba = g.start.checked_add(r.dir_sector)?;
+        // The heap's sectors counted in 64 bits: a volume may end at device sector 2^32.
+        let heap_sectors = u64::from(g.cluster_count()) << g.boot.cluster_shift;
+        let in_heap =
+            dir_lba.checked_sub(g.cluster_lba(2)).is_some_and(|i| u64::from(i) < heap_sectors);
         let run_bytes = u64::from(r.clusters).checked_shl(heap.cluster_bytes_shift);
         (r.clusters > 0
             && run_bytes.is_some_and(|b| heap.fits(r.first_cluster, b, true))
-            && (heap_start..heap_end).contains(&dir_lba)
+            && in_heap
             && (3..=PER_SECTOR).contains(&r.entries)
             && u16::from(r.slot).saturating_add(r.entries.into()) <= PER_SECTOR.into())
         .then_some(dir_lba)
