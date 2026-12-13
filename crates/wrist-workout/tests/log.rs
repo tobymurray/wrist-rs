@@ -1067,14 +1067,14 @@ fn listed_room(log: &mut Log<FakeFlash>) -> u32 {
 fn the_room_left_follows_the_newest_workouts_sizes() {
     let mut log = mount(FakeFlash::new(4, 1));
     let empty = log.headroom() / Kind::Cardio.typical();
-    assert_eq!(log.room_left(&Kind::Cardio), Some(empty));
+    assert_eq!(log.room_left(Kind::Cardio.into()), Some(empty));
     for seconds in [30, 6_000, 300, 1_000, 90] {
         log.start(START).unwrap();
-        assert_eq!(log.room_left(&Kind::Cardio), None, "while recording");
+        assert_eq!(log.room_left(Kind::Cardio.into()), None, "while recording");
         log.heart_rate(0, Some(90)).unwrap();
         log.stop(1).unwrap();
         workout(&mut log, seconds);
-        assert_eq!(log.room_left(&Kind::Cardio), Some(listed_room(&mut log)), "{seconds} s");
+        assert_eq!(log.room_left(Kind::Cardio.into()), Some(listed_room(&mut log)), "{seconds} s");
     }
     log.start(START).unwrap();
     for t in 0..500 {
@@ -1084,11 +1084,11 @@ fn the_room_left_follows_the_newest_workouts_sizes() {
     f.power_cycle();
     let (mut log, recovery) = Log::mount(f, ALLOW).unwrap();
     assert!(recovery.close.is_some());
-    let left = log.room_left(&Kind::Cardio);
+    let left = log.room_left(Kind::Cardio.into());
     assert_eq!(left, Some(listed_room(&mut log)), "the closed one counted with its close");
     assert_ne!(left, Some(empty));
     let mut again = mount(log.into_inner());
-    assert_eq!(again.room_left(&Kind::Cardio), left);
+    assert_eq!(again.room_left(Kind::Cardio.into()), left);
 }
 
 /// A workout the log drops leaves the newest sizes as mounting again finds them.
@@ -1105,10 +1105,10 @@ fn the_room_left_forgets_the_workouts_the_log_drops() {
     }
     log.mark_archived(id).unwrap();
     assert!(list(&mut log).len() < RECENT, "the newest no longer all kept");
-    let left = log.room_left(&Kind::Cardio);
+    let left = log.room_left(Kind::Cardio.into());
     assert_eq!(left, Some(listed_room(&mut log)));
     let mut again = mount(log.into_inner());
-    assert_eq!(again.room_left(&Kind::Cardio), left);
+    assert_eq!(again.room_left(Kind::Cardio.into()), left);
 }
 
 #[test]

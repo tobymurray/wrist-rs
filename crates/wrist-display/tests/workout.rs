@@ -131,3 +131,21 @@ fn the_face_marks_a_recording_and_changes_nothing_else() {
     assert!(lines.eq(plain.lines()), "the rest of the face as it was");
 }
 
+#[test]
+fn gps_mode_and_fix_are_visible_on_the_workout_page() {
+    use wrist_display::glass::pages::{compose_workout_with_gps, WorkoutGps};
+
+    let check = |recording, gps, needle: &str| {
+        let workout = Workout::of(&live(72, None), recording);
+        for faces in [&ATKINSON, &POPPINS] {
+            let (glass, short) = compose_workout_with_gps(&workout, gps, &EN_GB, faces);
+            assert_eq!(short, 0, "{needle}: {:?}", glass.lines().map(Placed::text).collect::<Vec<_>>());
+            assert!(glass.lines().any(|line| line.text().contains(needle)));
+        }
+    };
+    check(READY, WorkoutGps::Off, "GPS off");
+    check(READY, WorkoutGps::Selected, "GPS on");
+    let running = Recording::Running { elapsed_s: 10, laps: 0, confirm: false };
+    check(running, WorkoutGps::Searching, &symbol(Shape::Gps, Mark::Hollow).to_string());
+    check(running, WorkoutGps::Fixed, &symbol(Shape::Gps, Mark::Solid).to_string());
+}

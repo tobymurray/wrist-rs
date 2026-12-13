@@ -165,7 +165,26 @@ fn emit<F: Flash>(
                 w.session(anchor, Sport::new(h.sport), SubSport::new(h.sub_sport))?;
             }
             Event::Sample { elapsed, frame } => {
-                if let Some(&bpm) = frame.first().filter(|&&b| b != NO_READING && b != 0) {
+                if plan.summary.header.channels == crate::format::Channels::GPS {
+                    if let Some(gps) = crate::gps::Frame::decode(frame) {
+                        let mut record = Record::new(at(elapsed)?);
+                        let bpm = gps.heart_rate.filter(|&b| b != 0);
+                        if let Some(bpm) = bpm {
+                            record = record.heart_rate(bpm);
+                        }
+                        if let Some((lat, lon)) = gps.position {
+                            if let Some(position) = fit_encoder::Position::from_degrees(
+                                f64::from(lat) / 1e7,
+                                f64::from(lon) / 1e7,
+                            ) {
+                                record = record.position(position);
+                            }
+                        }
+                        if bpm.is_some() || gps.position.is_some() {
+                            w.record(&record)?;
+                        }
+                    }
+                } else if let Some(&bpm) = frame.first().filter(|&&b| b != NO_READING && b != 0) {
                     w.record(&Record::new(at(elapsed)?).heart_rate(bpm))?;
                 }
             }

@@ -1,0 +1,12 @@
+[package]
+name = "wrist-nmea"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "NMEA 0183 sentences from the GNSS module, checked and decoded into integers: GGA, RMC and the satellite count from GSV. no_std, no allocation, host-tested"
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

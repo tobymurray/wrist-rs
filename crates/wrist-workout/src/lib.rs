@@ -92,6 +92,7 @@ pub use wrist_flash::nor::fake;
 pub mod fit;
 pub use wrist_flash::nor as flash;
 pub mod format;
+pub mod gps;
 mod log;
 pub mod read;
 pub mod record;

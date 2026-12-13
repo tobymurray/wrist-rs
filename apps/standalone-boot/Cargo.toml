@@ -31,6 +31,7 @@ wrist-display = { path = "../../crates/wrist-display" }
 wrist-logic = { path = "../../crates/wrist-logic" }
 wrist-settings = { path = "../../crates/wrist-settings" }
 wrist-workout = { path = "../../crates/wrist-workout" }
+wrist-nmea = { path = "../../crates/wrist-nmea" }
 
 [features]
 # embassy-usb's own log of the link, printed by `usblog`.

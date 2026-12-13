@@ -953,6 +953,7 @@ dependencies = [
  "wrist-display",
  "wrist-flash",
  "wrist-logic",
+ "wrist-nmea",
  "wrist-settings",
  "wrist-workout",
 ]
@@ -1208,6 +1209,10 @@ dependencies = [
  "wrist-ble",
  "wrist-workout",
 ]
+
+[[package]]
+name = "wrist-nmea"
+version = "0.0.0"
 
 [[package]]
 name = "wrist-settings"

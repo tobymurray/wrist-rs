@@ -15,6 +15,7 @@ members = [
     "crates/wrist-logic",
     "crates/wrist-settings",
     "crates/wrist-workout",
+    "crates/wrist-nmea",
 ]
 
 [workspace.package]

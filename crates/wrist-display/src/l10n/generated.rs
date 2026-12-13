@@ -3,7 +3,7 @@
 use crate::l10n::{DatePiece, Locale, Piece, Plural, TimePiece};
 
 /// How many messages there are.
-pub const MESSAGES: usize = 103;
+pub const MESSAGES: usize = 105;
 
 /// Every message, in `l10n/en.ftl`'s order, with its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,6 +239,10 @@ pub enum Msg {
     // Before a workout: what Select does.
     /// `Select starts`
     WorkoutSelectStarts,
+    /// `GPS off: hold`
+    WorkoutGpsOff,
+    /// `GPS on: hold`
+    WorkoutGpsOn,
     // In its place after a start was refused: the clock not set, or the log not working.
     /// `set the clock`
     WorkoutSetClock,
@@ -374,23 +378,25 @@ impl Msg {
             Self::WorkoutNoHeartRate => (83, [0, 0]),
             Self::WorkoutRoom { h: a0, m: a1 } => (84, [a0, a1]),
             Self::WorkoutSelectStarts => (85, [0, 0]),
-            Self::WorkoutSetClock => (86, [0, 0]),
-            Self::WorkoutLogFailed => (87, [0, 0]),
-            Self::WorkoutLaps { n: a0 } => (88, [a0, 0]),
-            Self::WorkoutHoldToStop => (89, [0, 0]),
-            Self::WorkoutStop => (90, [0, 0]),
-            Self::WorkoutSelectStops => (91, [0, 0]),
-            Self::WorkoutBackKeepsGoing => (92, [0, 0]),
-            Self::WorkoutRoomFor { n: a0 } => (93, [a0, 0]),
-            Self::WorkoutRoomNone => (94, [0, 0]),
-            Self::WorkoutOldestLost => (95, [0, 0]),
-            Self::WorkoutOldestNotUploadedLost => (96, [0, 0]),
-            Self::WorkoutSelectStartsAnyway => (97, [0, 0]),
-            Self::RestartingIn => (98, [0, 0]),
-            Self::RestartingLetGo => (99, [0, 0]),
-            Self::Restarting => (100, [0, 0]),
-            Self::RestartingKeepHolding => (101, [0, 0]),
-            Self::RestartingKeepHoldingTurned => (102, [0, 0]),
+            Self::WorkoutGpsOff => (86, [0, 0]),
+            Self::WorkoutGpsOn => (87, [0, 0]),
+            Self::WorkoutSetClock => (88, [0, 0]),
+            Self::WorkoutLogFailed => (89, [0, 0]),
+            Self::WorkoutLaps { n: a0 } => (90, [a0, 0]),
+            Self::WorkoutHoldToStop => (91, [0, 0]),
+            Self::WorkoutStop => (92, [0, 0]),
+            Self::WorkoutSelectStops => (93, [0, 0]),
+            Self::WorkoutBackKeepsGoing => (94, [0, 0]),
+            Self::WorkoutRoomFor { n: a0 } => (95, [a0, 0]),
+            Self::WorkoutRoomNone => (96, [0, 0]),
+            Self::WorkoutOldestLost => (97, [0, 0]),
+            Self::WorkoutOldestNotUploadedLost => (98, [0, 0]),
+            Self::WorkoutSelectStartsAnyway => (99, [0, 0]),
+            Self::RestartingIn => (100, [0, 0]),
+            Self::RestartingLetGo => (101, [0, 0]),
+            Self::Restarting => (102, [0, 0]),
+            Self::RestartingKeepHolding => (103, [0, 0]),
+            Self::RestartingKeepHoldingTurned => (104, [0, 0]),
         }
     }
 }
@@ -579,6 +585,10 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Arg(0), Piece::Text(" h "), Piece::Arg(1), Piece::Text(" min left")],
         // workout-select-starts
         &[Piece::Text("Select starts")],
+        // workout-gps-off
+        &[Piece::Text("GPS off: hold")],
+        // workout-gps-on
+        &[Piece::Text("GPS on: hold")],
         // workout-set-clock
         &[Piece::Text("set the clock")],
         // workout-log-failed

@@ -508,6 +508,7 @@ impl Workout {
 const WORKOUT_HEART: [i32; 2] = [115, 143];
 const WORKOUT_ROOM: i32 = 172;
 const WORKOUT_HINT: i32 = 198;
+const WORKOUT_GPS_HINT: i32 = 214;
 const WORKOUT_ELAPSED: i32 = 130;
 const WORKOUT_HEART_RUNNING: i32 = 162;
 const WORKOUT_LAPS: i32 = 188;
@@ -521,8 +522,32 @@ const WORKOUT_ANSWER: [i32; 2] = [158, 182];
 /// question.
 #[must_use]
 pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, Short) {
+    compose_workout_inner(w, None, locale, faces)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WorkoutGps {
+    Off,
+    Selected,
+    Searching,
+    Fixed,
+}
+
+#[must_use]
+pub fn compose_workout_with_gps(w: &Workout, gps: WorkoutGps, locale: &Locale, faces: &Faces) -> (Glass, Short) {
+    compose_workout_inner(w, Some(gps), locale, faces)
+}
+
+fn compose_workout_inner(w: &Workout, gps: Option<WorkoutGps>, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
-    if let Some(symbol) = w.symbol {
+    let pin = match gps {
+        Some(WorkoutGps::Searching) => Some(Symbol { shape: Shape::Gps, mark: Mark::Hollow, tint: Tint::Ink }),
+        Some(WorkoutGps::Fixed) => Some(Symbol { shape: Shape::Gps, mark: Mark::Solid, tint: Tint::Ink }),
+        _ => None,
+    };
+    if let Some(pin) = pin {
+        b.at(faces.words, SENSOR_SYMBOL, |l| beside(l, w.symbol, |l| push_symbol(l, pin)));
+    } else if let Some(symbol) = w.symbol {
         b.at(faces.words, SENSOR_SYMBOL, |l| push_symbol(l, symbol));
     }
     let title = sport_title(w.title);
@@ -540,6 +565,10 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
             b.wrapped(faces.words, WORKOUT_HEART, heart(w.state));
             if let Some(s) = room_s {
                 b.at(faces.id, WORKOUT_ROOM, |l| locale.message(l, Msg::WorkoutRoom { h: s / 3600, m: s / 60 % 60 }));
+            }
+            if let Some(gps) = gps {
+                let hint = if gps == WorkoutGps::Selected { Msg::WorkoutGpsOn } else { Msg::WorkoutGpsOff };
+                b.at(faces.id, WORKOUT_GPS_HINT, |l| locale.message(l, hint));
             }
             b.at(faces.id, WORKOUT_HINT, |l| match refused {
                 None => locale.message(l, Msg::WorkoutSelectStarts),

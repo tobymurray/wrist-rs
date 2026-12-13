@@ -1848,6 +1848,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrist-nmea"
+version = "0.0.0"
+
+[[package]]
 name = "wrist-settings"
 version = "0.0.0"
 dependencies = [

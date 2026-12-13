@@ -187,6 +187,8 @@ workout-no-heart-rate = no heart rate
 workout-room = { $h } h { $m } min left
 # Before a workout: what Select does.
 workout-select-starts = Select starts
+workout-gps-off = GPS off: hold
+workout-gps-on = GPS on: hold
 # In its place after a start was refused: the clock not set, or the log not working.
 workout-set-clock = set the clock
 workout-log-failed = log failed

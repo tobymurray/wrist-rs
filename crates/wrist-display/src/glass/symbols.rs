@@ -16,6 +16,8 @@ pub enum Shape {
     /// Bluetooth's rune: the phone's link.
     Rune,
     Heart,
+    /// A map pin: GPS searching or fixed.
+    Gps,
 }
 
 /// How a symbol is filled, which says how far along its link is.
@@ -133,6 +135,23 @@ const HEART: [&str; 14] = [
     ".......##.......",
 ];
 
+const GPS: [&str; 14] = [
+    "....####....",
+    "..########..",
+    ".##########.",
+    ".##########.",
+    "..########..",
+    "...######...",
+    "....####....",
+    ".....##.....",
+    ".....##.....",
+    "....####....",
+    "...######...",
+    "..########..",
+    ".##########.",
+    "............",
+];
+
 /// How thick an outline is.
 const STROKE: i32 = 2;
 
@@ -214,7 +233,7 @@ const fn lit_rune(mark: Mark, x: i32, y: i32) -> bool {
 }
 
 const MARKS: [Mark; 4] = [Mark::Solid, Mark::Half, Mark::Hollow, Mark::Struck];
-const SHAPES: [Shape; 2] = [Shape::Rune, Shape::Heart];
+const SHAPES: [Shape; 3] = [Shape::Rune, Shape::Heart, Shape::Gps];
 const COUNT: usize = SHAPES.len() * MARKS.len();
 
 /// A symbol's width and height.
@@ -223,6 +242,7 @@ const fn size(shape: Shape, mark: Mark) -> (usize, usize) {
         (Shape::Rune, Mark::Solid | Mark::Struck) => (RUNE[0].len() + 2 * RUNE_PAD as usize, RUNE.len()),
         (Shape::Rune, _) => (RUNE[0].len(), RUNE.len()),
         (Shape::Heart, _) => (HEART[0].len(), HEART.len()),
+        (Shape::Gps, _) => (GPS[0].len(), GPS.len()),
     }
 }
 
@@ -258,6 +278,7 @@ const BUILT: ([Node; COUNT + 1], [u8; DATA_LEN]) = {
             let on = match shape {
                 Shape::Rune => lit_rune(mark, x, y),
                 Shape::Heart => lit_heart(&HEART, mark, x, y),
+                Shape::Gps => lit_heart(&GPS, mark, x, y),
             };
             data[off + p / 4] |= (if on { 3 } else { 0 }) << (2 * (p % 4));
             p += 1;
@@ -317,7 +338,7 @@ mod tests {
     }
 
     /// Every symbol, pixel for pixel.
-    const DRAWN: [(Shape, Mark, &[&str]); 8] = [
+    const DRAWN: [(Shape, Mark, &[&str]); 10] = [
         (
             Shape::Rune,
             Mark::Solid,
@@ -510,6 +531,8 @@ mod tests {
                 ".......##.......",
             ],
         ),
+        (Shape::Gps, Mark::Hollow, &["....####....", "..########..", ".###....###.", ".##......##.", "..##....##..", "...##..##...", "....####....", ".....##.....", ".....##.....", "....####....", "...##..##...", "..########..", ".##########.", "............"]),
+        (Shape::Gps, Mark::Solid, &["....####....", "..########..", ".##########.", ".##########.", "..########..", "...######...", "....####....", ".....##.....", ".....##.....", "....####....", "...######...", "..########..", ".##########.", "............"]),
     ];
 
     #[test]

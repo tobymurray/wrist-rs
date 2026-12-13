@@ -77,6 +77,8 @@ pub struct Channels(u16);
 impl Channels {
     /// Heart rate: one byte, beats a minute, [`NO_READING`] when none arrived that second.
     pub const HEART_RATE: Self = Self(1);
+    /// Heart rate followed by latitude and longitude in 1e-7 degrees.
+    pub const GPS: Self = Self(5);
 
     /// Channels from their bits, including any this crate does not know.
     #[must_use]
@@ -95,6 +97,7 @@ impl Channels {
     pub const fn frame_len(self) -> Option<u8> {
         match self.0 {
             1 => Some(1),
+            5 => Some(9),
             _ => None,
         }
     }

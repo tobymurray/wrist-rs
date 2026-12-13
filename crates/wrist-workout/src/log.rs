@@ -13,7 +13,7 @@ use crate::read::{
     self, page_state, read_quad, Ending, Lister, Loc, PageState, Recovery, Ring, Step, Summary,
     Walker,
 };
-use crate::record::{Kind, Recent};
+use crate::record::{Plan, Recent};
 
 /// The most pages a log may have: it keeps a count for each.
 pub const MAX_PAGES: u16 = 64;
@@ -321,14 +321,14 @@ impl<F: Flash> Log<F> {
         room
     }
 
-    /// Workouts of `kind` that [`Log::headroom`] holds, each the mean size of the newest that
+    /// Workouts of `plan` that [`Log::headroom`] holds, each the mean size of the newest that
     /// ended ([`Recent::room_left`]), or `None` while one is being recorded. It reads no flash.
-    pub fn room_left(&mut self, kind: &Kind) -> Option<u32> {
+    pub fn room_left(&mut self, plan: Plan) -> Option<u32> {
         if self.rec.is_some() {
             return None;
         }
         let headroom = self.headroom();
-        Some(self.recent.room_left(headroom, kind.typical()))
+        Some(self.recent.room_left(headroom, plan.typical()))
     }
 
     /// Marks activity `id` archived, as [`Log::mark_archived_at`] does, finding it by reading
