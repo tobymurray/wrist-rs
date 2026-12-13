@@ -56,8 +56,8 @@ pub use write::{Guard, SectorWrite, Source, TooShort, WriteError, WriteKind};
 pub const SECTOR_SIZE: usize = 512;
 
 /// A device sector inside an open volume. Opening refuses a volume that ends past device
-/// sector 2^32 (2 TiB), so inside the crate one is 32 bits; the device's interface and what
-/// the crate reports keep 64.
+/// sector 2^32 (2 TiB), so one is 32 bits, inside the crate and wherever it names one; the
+/// device's interface, a partition and where a volume is opened keep 64.
 pub(crate) type Lba = u32;
 
 /// [`SECTOR_SIZE`] as a 32-bit count.

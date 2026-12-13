@@ -39,8 +39,8 @@ pub struct Geometry {
 impl Geometry {
     /// The device sector the volume starts at: its boot sector.
     #[must_use]
-    pub fn start(&self) -> u64 {
-        self.start.into()
+    pub fn start(&self) -> u32 {
+        self.start
     }
 
     /// `VolumeLength`, in sectors.
