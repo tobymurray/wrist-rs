@@ -79,7 +79,8 @@ Directories, the root's included, are read an entry at a time, a set at a time:
 
 Files are read up to `ValidDataLength`, as a run or through the FAT.
 
-Each check that fails has its own [`Refusal`], and a call that refuses reads no further.
+Each check that fails has its own [`Refusal`], and a call that refuses reads no further. A
+refusal prints as its variant would, and [`Refusal::name`] gives the name alone.
 
 ## What it refuses
 
