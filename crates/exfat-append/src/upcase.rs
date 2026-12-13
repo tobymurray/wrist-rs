@@ -85,14 +85,14 @@ pub(crate) mod tests {
     use super::*;
     use std::vec::Vec;
 
-    /// The specification's compressed table up to U+00FF: ASCII up-cased, then the rest
-    /// skipped as identity, and the checksum it carries.
+    /// A table's bytes and the checksum it carries.
     pub(crate) fn table(entries: &[u16]) -> (Vec<u8>, u32) {
         let bytes: Vec<u8> = entries.iter().flat_map(|e| e.to_le_bytes()).collect();
         let sum = bytes.iter().fold(0, |s, &b| add32(s, b));
         (bytes, sum)
     }
 
+    /// The specification's compressed table over ASCII: up-cased, the rest skipped as identity.
     pub(crate) fn standard_ascii() -> Vec<u16> {
         let mut t = Vec::new();
         // 0x00..0x61 map to themselves, as a run.

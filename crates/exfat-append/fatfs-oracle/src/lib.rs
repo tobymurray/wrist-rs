@@ -81,9 +81,9 @@ impl FatFs {
         FatFs { _only: only }
     }
 
-    /// Formats as the stock firmware does: with `partitioned`, `f_fdisk` makes an MBR with one
+    /// Formats the image: with `partitioned`, `f_fdisk` makes an MBR with one
     /// partition over the disk and `f_mkfs` formats it; without, the volume starts at sector 0.
-    /// `au` is the cluster size in bytes; the stock firmware's is 4096.
+    /// `au` is the cluster size in bytes.
     ///
     /// # Errors
     ///
@@ -104,7 +104,7 @@ impl FatFs {
     ///
     /// # Errors
     ///
-    /// FatFs's result: 13 (`FR_NO_FILESYSTEM`) is what makes the stock firmware format.
+    /// FatFs's result.
     pub fn mount(&mut self) -> Result<(), Fr> {
         // SAFETY: as above.
         fr(unsafe { oracle_mount() })

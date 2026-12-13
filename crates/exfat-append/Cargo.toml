@@ -9,7 +9,6 @@ repository = "https://github.com/tobymurray/wrist-rs"
 readme = "README.md"
 keywords = ["exfat", "filesystem", "embedded", "async", "sd"]
 categories = ["embedded", "filesystem", "no-std", "no-std::no-alloc"]
-# Not yet: it moves to its own repository before it is published.
 publish = false
 
 [dependencies]

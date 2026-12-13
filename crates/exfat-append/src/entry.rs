@@ -39,7 +39,7 @@ const ALLOCATION_POSSIBLE: u8 = 0x01;
 const NO_FAT_CHAIN: u8 = 0x02;
 /// The longest name, in UTF-16 code units.
 pub(crate) const MAX_NAME: usize = 255;
-const NAME_CHARS_PER_ENTRY: usize = 15;
+const NAME_CHARS_PER_ENTRY: u8 = 15;
 /// The largest directory the specification allows.
 pub(crate) const MAX_DIRECTORY: u64 = 256 << 20;
 
@@ -331,7 +331,7 @@ pub(crate) struct Builder {
 }
 
 fn name_entries(name_len: u8) -> u8 {
-    name_len.div_ceil(15)
+    name_len.div_ceil(NAME_CHARS_PER_ENTRY)
 }
 
 impl Builder {
@@ -403,8 +403,8 @@ impl Builder {
             if t != NAME {
                 return Err(Refusal::NameEntries);
             }
-            let at = usize::from(self.names_seen).saturating_mul(NAME_CHARS_PER_ENTRY);
-            let chars = (0..NAME_CHARS_PER_ENTRY)
+            let at = usize::from(self.names_seen).saturating_mul(NAME_CHARS_PER_ENTRY.into());
+            let chars = (0..usize::from(NAME_CHARS_PER_ENTRY))
                 .map(|i| u16_at(raw, i.saturating_mul(2).saturating_add(2)));
             for (slot, c) in self.name.iter_mut().skip(at).zip(chars) {
                 *slot = c;

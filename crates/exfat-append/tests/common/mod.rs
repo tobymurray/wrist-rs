@@ -47,7 +47,7 @@ pub fn block_on<F: core::future::Future>(f: F) -> F::Output {
     embassy_futures::block_on(f)
 }
 
-/// The cluster size the stock firmware formats with.
+/// The cluster size stock formats with: HARDWARE.md, "eMMC regions under stock".
 pub const STOCK_AU: u32 = 4096;
 
 /// An image as the stock firmware makes one: `f_fdisk` and `f_mkfs`, 4 KiB clusters, then

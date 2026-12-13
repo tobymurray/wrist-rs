@@ -71,8 +71,7 @@ impl Walk {
             return Ok(None);
         }
         let heap = volume.heap();
-        // 32 bytes an entry.
-        let per_cluster = heap.cluster_bytes() >> 5;
+        let per_cluster = heap.cluster_bytes() >> ENTRY_SIZE.trailing_zeros();
         if self.entry == per_cluster {
             self.clusters_done = self.clusters_done.saturating_add(1);
             // A sized directory ends after its length; the root at the end of its chain, which
@@ -140,7 +139,7 @@ impl Entries {
 
     /// The next file or directory, or `None` at the end. It reads the directory a sector at a
     /// time until it has a whole entry set, skipping unused entries, so it reads at most the
-    /// rest of the directory, which is at most 256 MiB.
+    /// rest of the directory.
     ///
     /// # Errors
     ///
