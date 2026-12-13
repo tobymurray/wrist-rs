@@ -273,11 +273,11 @@ impl<D: BlockDevice> Volume<D> {
             blank: record.blank,
         };
 
-        let sector = *self.read_fresh(slot.lba).await?;
-        if slot.outside_crc(&sector) != record.dir_crc {
+        let sector = self.read_fresh(slot.lba).await?;
+        if slot.outside_crc(sector) != record.dir_crc {
             return Ok(Found::Damaged(Damage::Directory));
         }
-        let state = slot_state(&sector, slot, record, heap);
+        let state = slot_state(sector, slot, record, heap);
         let (masked, set, clear) = self.run_bits(run).await?;
         if masked != record.bitmap_crc {
             return Ok(Found::Damaged(Damage::Bitmap));
@@ -413,26 +413,14 @@ impl<D: BlockDeviceWrite> Volume<D> {
         let mut verifier = undo.verifier();
         let mut index = 0u64;
         while let Some((lba, kind)) = undo.write(index) {
-            let before = *self.read_fresh(lba).await?;
+            let before = self.read_fresh(lba).await?;
             let mut after = [0u8; SECTOR_SIZE];
-            verifier.build(&before, &mut after).map_err(WriteError::Violation)?;
-            self.put(&mut verifier, guard, index, (lba, kind), Some(&before), &after).await?;
+            verifier.build(before, &mut after).map_err(WriteError::Violation)?;
+            self.put(&mut verifier, guard, index, (lba, kind), &after).await?;
             self.read_back(lba, &after).await?;
             index = index.saturating_add(1);
         }
         Ok(())
-    }
-
-    async fn read_back<S>(
-        &mut self,
-        lba: u64,
-        want: &[u8; SECTOR_SIZE],
-    ) -> Result<(), WriteError<D::Error, S>> {
-        if self.read_fresh(lba).await? == want {
-            Ok(())
-        } else {
-            Err(WriteError::ReadBack { lba })
-        }
     }
 }
 
