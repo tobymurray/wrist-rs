@@ -145,7 +145,8 @@ pub enum Refusal {
     PercentInUse(u8),
     /// `PartitionOffset` is neither 0 nor the sector the boot sector was read from.
     PartitionOffset,
-    /// `VolumeLength` is less than 1 MiB, or runs past the end of addressable sectors.
+    /// `VolumeLength` is less than 1 MiB, or the volume runs past device sector 2^32 (2 TiB):
+    /// the crate counts device sectors in 32 bits.
     VolumeLength,
     /// `VolumeLength` is more than the partition the MBR gives the volume.
     VolumeExceedsPartition,

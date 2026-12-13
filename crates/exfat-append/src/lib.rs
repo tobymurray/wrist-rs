@@ -44,7 +44,7 @@ pub use entry::{Entry, Timestamp};
 pub use error::{Error, Refusal};
 pub use file::File;
 pub use mbr::{partition, Partition};
-pub use plan::{EntrySet, Plan, MAX_APPEND_NAME};
+pub use plan::{EntrySet, Plan, MAX_APPEND_LEN, MAX_APPEND_NAME};
 pub use recover::{Damage, Found, Record, Undo, RECORD_LEN};
 pub use target::AppendDir;
 pub use verify::{Verifier, Violation};
@@ -54,6 +54,15 @@ pub use write::{Guard, SectorWrite, Source, TooShort, WriteError, WriteKind};
 /// The size of a sector, the unit a [`BlockDevice`] reads. The crate reads only volumes whose
 /// sectors are this size.
 pub const SECTOR_SIZE: usize = 512;
+
+/// A device sector inside an open volume. Opening refuses a volume that ends past device
+/// sector 2^32 (2 TiB), so inside the crate one is 32 bits; the device's interface and what
+/// the crate reports keep 64.
+pub(crate) type Lba = u32;
+
+/// [`SECTOR_SIZE`] as a 32-bit count.
+#[allow(clippy::cast_possible_truncation, reason = "512")]
+pub(crate) const SECTOR_BYTES: u32 = SECTOR_SIZE as u32;
 
 /// The storage under a volume: a card, a disk image or a partition of either, read a 512-byte
 /// sector at a time by its logical block address.

@@ -70,7 +70,7 @@ fn exfat_slim_reads_appended_files() {
         let mut v = open_ok(image);
         let dir = append_dir(&mut v, FOLDER);
         let p =
-            block_on(v.plan_append(&dir, name, data.len() as u64, t, t, &mut &data[..])).unwrap();
+            block_on(v.plan_append(&dir, name, data.len() as u32, t, t, &mut &data[..])).unwrap();
         padded += usize::from(p.padding().is_some());
         if name == "g" {
             assert_eq!(p.slot(), (12, 3));

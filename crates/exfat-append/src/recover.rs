@@ -11,7 +11,7 @@ use crate::open::Opened;
 use crate::plan::{writable, BitRun, Slot, PER_SECTOR};
 use crate::verify::Verifier;
 use crate::write::{Guard, Source, WriteError, WriteKind};
-use crate::{BlockDevice, BlockDeviceWrite, Volume, SECTOR_SIZE};
+use crate::{BlockDevice, BlockDeviceWrite, Lba, Volume, SECTOR_SIZE};
 
 /// The type an undo gives each entry of a torn slot that held no end of directory: a file entry
 /// with `InUse` clear, which is what a deleted file's entry looks like, so every reader skips
@@ -43,7 +43,7 @@ pub struct Record {
     /// The CRC-32 of the run's first sector as the append writes it.
     pub(crate) first_sector_crc: u32,
     /// The directory sector holding the slot, from the volume's start.
-    pub(crate) dir_sector: u64,
+    pub(crate) dir_sector: Lba,
     /// The CRC-32 of the directory sector's bytes outside the slot.
     pub(crate) dir_crc: u32,
     /// The CRC-32 of the slot's bytes as planned, unused.
@@ -96,7 +96,7 @@ impl Record {
             &self.clusters.to_le_bytes(),
             &self.bitmap_crc.to_le_bytes(),
             &self.first_sector_crc.to_le_bytes(),
-            &self.dir_sector.to_le_bytes(),
+            &u64::from(self.dir_sector).to_le_bytes(),
             &self.dir_crc.to_le_bytes(),
             &self.slot_crc.to_le_bytes(),
             &self.name_hash.to_le_bytes(),
@@ -112,7 +112,8 @@ impl Record {
         b
     }
 
-    /// A record from [`to_bytes`](Self::to_bytes)'s bytes, or `None` if they are not one.
+    /// A record from [`to_bytes`](Self::to_bytes)'s bytes, or `None` if they are not one: a
+    /// directory sector past 2^32 is in no volume the crate opens.
     #[must_use]
     pub fn from_bytes(b: &[u8; RECORD_LEN]) -> Option<Self> {
         use crate::le::{byte, u16_at, u32_at, u64_at};
@@ -126,7 +127,7 @@ impl Record {
             clusters: u32_at(b, 12),
             bitmap_crc: u32_at(b, 16),
             first_sector_crc: u32_at(b, 20),
-            dir_sector: u64_at(b, 24),
+            dir_sector: Lba::try_from(u64_at(b, 24)).ok()?,
             dir_crc: u32_at(b, 32),
             slot_crc: u32_at(b, 36),
             name_hash: u16_at(b, 40),
@@ -185,7 +186,7 @@ pub enum Found {
 pub struct Undo {
     serial: u32,
     boot_checksum: u32,
-    volume_start: u64,
+    volume_start: Lba,
     /// The slot, and whether to repair it.
     slot: Slot,
     pub(crate) repair: Option<Slot>,
@@ -219,13 +220,13 @@ impl Undo {
 
     /// How many sector writes it makes.
     #[must_use]
-    pub fn writes(&self) -> u64 {
-        u64::from(self.repair.is_some()).saturating_add(self.release.map_or(0, |r| r.sectors().1))
+    pub fn writes(&self) -> u32 {
+        u32::from(self.repair.is_some()).saturating_add(self.release.map_or(0, |r| r.sectors().1))
     }
 
     /// The `index`th write, from 0: the slot's sector first, then the bitmap's.
     #[must_use]
-    pub fn write(&self, index: u64) -> Option<(u64, WriteKind)> {
+    pub fn write(&self, index: u32) -> Option<(u32, WriteKind)> {
         match (self.repair, index) {
             (Some(slot), 0) => Some((slot.lba, WriteKind::Directory)),
             _ => self.release_sector(index).map(|(run, i)| (run.lba(i), WriteKind::Bitmap)),
@@ -233,9 +234,9 @@ impl Undo {
     }
 
     /// The run and its bitmap sector for the `index`th write, if that is a bitmap write.
-    pub(crate) fn release_sector(&self, index: u64) -> Option<(BitRun, u64)> {
+    pub(crate) fn release_sector(&self, index: u32) -> Option<(BitRun, u32)> {
         let run = self.release?;
-        let i = index.checked_sub(u64::from(self.repair.is_some()))?;
+        let i = index.checked_sub(u32::from(self.repair.is_some()))?;
         (i < run.sectors().1).then_some((run, i))
     }
 
@@ -319,7 +320,7 @@ impl<D: BlockDevice> Volume<D> {
 pub(crate) struct RunBits {
     run: BitRun,
     /// The run's bitmap sector read next.
-    i: u64,
+    i: u32,
     crc: Crc32,
     pub set: u32,
     pub clear: u32,
@@ -331,7 +332,7 @@ impl RunBits {
     }
 
     /// The device sector it needs next, or `None` once it has read them all.
-    pub(crate) fn need(&self) -> Option<u64> {
+    pub(crate) fn need(&self) -> Option<Lba> {
         (self.i < self.run.sectors().1).then(|| self.run.lba(self.i))
     }
 
@@ -394,11 +395,11 @@ impl Recovering<'_> {
 
     /// Whether the record names a run in the heap and a slot in one sector of it; if so, the
     /// slot's sector.
-    fn valid(&self, v: &Opened) -> Option<u64> {
+    fn valid(&self, v: &Opened) -> Option<Lba> {
         let (r, g, heap) = (self.record, &v.geometry, v.heap());
         let heap_start = g.cluster_lba(2);
         let heap_end = g.cluster_lba(g.cluster_count().saturating_add(2));
-        let dir_lba = g.start().checked_add(r.dir_sector)?;
+        let dir_lba = g.start.checked_add(r.dir_sector)?;
         let run_bytes = u64::from(r.clusters).checked_shl(heap.cluster_bytes_shift);
         (r.clusters > 0
             && run_bytes.is_some_and(|b| heap.fits(r.first_cluster, b, true))
@@ -474,7 +475,7 @@ impl<E> Core<WriteError<E>> for Recovering<'_> {
                 let undo = Undo {
                     serial: g.serial(),
                     boot_checksum: g.boot_checksum(),
-                    volume_start: g.start(),
+                    volume_start: g.start,
                     slot,
                     repair: repair.then_some(slot),
                     dir_crc: record.dir_crc,
@@ -491,10 +492,9 @@ impl<E> Core<WriteError<E>> for Recovering<'_> {
 }
 
 /// The cluster of the folder that holds the directory sector `lba`, which is in the heap.
-fn folder_cluster(lba: u64, heap_start: u64, heap: Heap) -> u32 {
+fn folder_cluster(lba: Lba, heap_start: Lba, heap: Heap) -> u32 {
     let shift = heap.cluster_bytes_shift.saturating_sub(9);
-    let index = lba.saturating_sub(heap_start).checked_shr(shift).unwrap_or(0);
-    u32::try_from(index).unwrap_or(u32::MAX).saturating_add(2)
+    lba.saturating_sub(heap_start).checked_shr(shift).unwrap_or(0).saturating_add(2)
 }
 
 /// What recovery read afresh, past what the slot holds.
@@ -703,8 +703,8 @@ enum Stage {
     /// The next write's before-image is read.
     Ready,
     /// The write to this sector is made, then read back.
-    Written(u64),
-    Back(u64),
+    Written(Lba),
+    Back(Lba),
 }
 
 impl Undoing<'_> {
@@ -864,7 +864,7 @@ mod tests {
             clusters: 0x100F_0E0D,
             bitmap_crc: 0x1413_1211,
             first_sector_crc: 0x1817_1615,
-            dir_sector: 0x201F_1E1D_1C1B_1A19,
+            dir_sector: 0x1C1B_1A19,
             dir_crc: 0x2423_2221,
             slot_crc: 0x2827_2625,
             name_hash: 0x2A29,
@@ -874,6 +874,7 @@ mod tests {
         };
         let b = r.to_bytes();
         let want: [u8; RECORD_LEN] = core::array::from_fn(|i| match i {
+            28..32 => 0,
             44 => 1,
             45 => RECORD_VERSION,
             _ => u8::try_from(i + 1).unwrap(),
@@ -887,6 +888,10 @@ mod tests {
         let other = Record { boot_checksum: 0, ..r };
         assert_eq!(&other.to_bytes()[4..8], &[0; 4]);
         assert_ne!(Record::from_bytes(&other.to_bytes()), Some(r));
+        // A directory sector past 2^32 is in no volume the crate opens.
+        let mut far = r.to_bytes();
+        far[28] = 1;
+        assert_eq!(Record::from_bytes(&far), None);
     }
 
     #[test]

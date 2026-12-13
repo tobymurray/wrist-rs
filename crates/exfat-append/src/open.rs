@@ -14,7 +14,7 @@ use crate::file::Extent;
 use crate::le::{byte, u16_at, u32_at, u64_at};
 use crate::upcase::{self, Check};
 use crate::volume::{Geometry, Next};
-use crate::{mbr, Refusal, SECTOR_SIZE};
+use crate::{mbr, Lba, Refusal, SECTOR_SIZE};
 
 /// What opening found: everything a volume keeps besides its device and sector.
 #[derive(Debug, Clone, Copy)]
@@ -46,7 +46,7 @@ impl Opened {
 
     /// The allocation bitmap's first device sector. Its clusters are one run, as opening
     /// checked.
-    pub(crate) fn bitmap_lba(&self) -> u64 {
+    pub(crate) fn bitmap_lba(&self) -> Lba {
         self.geometry.cluster_lba(self.bitmap.first_cluster)
     }
 }
@@ -66,7 +66,7 @@ enum Phase {
     /// A boot region's sector `at`, the checksum so far and the boot sector parsed.
     Boot {
         backup: bool,
-        at: u64,
+        at: Lba,
         sum: u32,
         boot: Boot,
     },
@@ -111,6 +111,17 @@ impl<F: From<Refusal>> Core<F> for Open {
     }
 }
 
+/// The device sector of a boot sector at `start`, if both boot regions are below device
+/// sector 2^32: the crate counts device sectors in 32 bits. The volume's own end is checked
+/// once its boot sector gives its length.
+fn boot_start(start: u64) -> Result<Lba, Refusal> {
+    start
+        .checked_add(2 * u64::from(REGION))
+        .filter(|&end| end <= 1 << Lba::BITS)
+        .and_then(|_| Lba::try_from(start).ok())
+        .ok_or(Refusal::VolumeLength)
+}
+
 /// Opening a volume, stepped a sector at a time.
 pub(crate) struct Open {
     v: Opened,
@@ -128,12 +139,16 @@ const NO_EXTENT: Extent = Extent { first_cluster: 0, data_len: 0, valid_len: 0, 
 impl Open {
     /// Opens the volume whose boot sector is device sector `start`; `partition` is the length
     /// of the partition it is in, if known.
-    pub(crate) fn new(start: u64, partition: Option<u64>) -> Self {
-        Self::with(
-            start,
+    ///
+    /// # Errors
+    ///
+    /// `VolumeLength` if the boot regions are not all below device sector 2^32.
+    pub(crate) fn new(start: u64, partition: Option<u64>) -> Result<Self, Refusal> {
+        Ok(Self::with(
+            boot_start(start)?,
             partition,
             Phase::Boot { backup: false, at: 0, sum: 0, boot: Boot::default() },
-        )
+        ))
     }
 
     /// Opens the volume in partition `index` of the MBR in device sector 0.
@@ -141,7 +156,7 @@ impl Open {
         Self::with(0, None, Phase::Mbr(index))
     }
 
-    fn with(start: u64, partition: Option<u64>, phase: Phase) -> Self {
+    fn with(start: Lba, partition: Option<u64>, phase: Phase) -> Self {
         let mut v = Opened::empty();
         v.geometry.start = start;
         Open {
@@ -202,7 +217,10 @@ impl Open {
                             }
                             return Ok(Step::Read(g.fat_lba(*cluster)));
                         }
-                        let in_cluster = *pos & heap.cluster_bytes().saturating_sub(1);
+                        // Less than a cluster, at most 32 MiB.
+                        let in_cluster =
+                            u32::try_from(*pos & heap.cluster_bytes().saturating_sub(1))
+                                .unwrap_or(0);
                         return Ok(Step::Read(
                             g.cluster_lba(*cluster).saturating_add(in_cluster >> 9),
                         ));
@@ -240,7 +258,7 @@ impl Open {
         match &mut self.phase {
             Phase::Mbr(index) => {
                 let p = mbr::partition(s, *index)?;
-                self.v.geometry.start = p.start;
+                self.v.geometry.start = boot_start(p.start)?;
                 self.partition = Some(p.sectors);
                 self.phase = Phase::Boot { backup: false, at: 0, sum: 0, boot: Boot::default() };
             }
@@ -345,10 +363,10 @@ impl Open {
             return Ok(());
         } else {
             let (start, b) = (g.start, *boot);
-            if b.partition_offset != 0 && b.partition_offset != start {
+            if b.partition_offset != 0 && b.partition_offset != u64::from(start) {
                 return Err(Refusal::PartitionOffset);
             }
-            if start.checked_add(b.volume_length).is_none() {
+            if u64::from(start).saturating_add(b.volume_length) > 1 << Lba::BITS {
                 return Err(Refusal::VolumeLength);
             }
             if self.partition.is_some_and(|p| b.volume_length > p) {
@@ -460,31 +478,30 @@ mod tests {
     use std::vec::Vec;
 
     /// A fixture's nonzero sectors, by index; every other sector is zero.
-    fn sectors(name: &str) -> BTreeMap<u64, [u8; SECTOR_SIZE]> {
+    fn sectors(name: &str) -> BTreeMap<Lba, [u8; SECTOR_SIZE]> {
         let path = std::format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
         let file = std::fs::read(path).unwrap();
         let recs = file[8..].as_chunks::<516>().0;
         recs.iter()
-            .map(|r| {
-                (u32::from_le_bytes(r[..4].try_into().unwrap()).into(), r[4..].try_into().unwrap())
-            })
+            .map(|r| (u32::from_le_bytes(r[..4].try_into().unwrap()), r[4..].try_into().unwrap()))
             .collect()
     }
 
     /// Opening driven without an executor: read, feed, until done or refused.
     fn open_blocking(
-        read: impl Fn(u64) -> [u8; SECTOR_SIZE],
+        read: impl Fn(Lba) -> [u8; SECTOR_SIZE],
         mut open: Open,
-    ) -> (Result<Opened, Refusal>, Vec<u64>) {
+    ) -> (Result<Opened, Refusal>, Vec<Lba>) {
         let (r, lbas) = crate::drive::tests::blocking(&mut open, &Opened::empty(), read);
         (r.map(|()| open.opened()), lbas)
     }
 
-    struct Map<'a>(&'a BTreeMap<u64, [u8; SECTOR_SIZE]>);
+    struct Map<'a>(&'a BTreeMap<Lba, [u8; SECTOR_SIZE]>);
     impl BlockDevice for Map<'_> {
         type Error = ();
         #[allow(clippy::unused_async_trait_impl, reason = "a sync device, awaited")]
         async fn read(&mut self, lba: u64, s: &mut [u8; SECTOR_SIZE]) -> Result<(), ()> {
+            let lba = Lba::try_from(lba).unwrap();
             *s = self.0.get(&lba).copied().unwrap_or([0; SECTOR_SIZE]);
             Ok(())
         }
@@ -495,7 +512,7 @@ mod tests {
         for name in ["mkexfatfs-512.sparse", "mkexfatfs-4k.sparse", "mkexfatfs-32k.sparse"] {
             let map = sectors(name);
             let read = |lba| map.get(&lba).copied().unwrap_or([0; SECTOR_SIZE]);
-            let (o, lbas) = open_blocking(read, Open::new(0, None));
+            let (o, lbas) = open_blocking(read, Open::new(0, None).unwrap());
             let o = o.unwrap();
             let v = embassy_futures::block_on(Volume::open(Map(&map), 0)).unwrap();
             assert_eq!(v.geometry(), &o.geometry, "{name}");
@@ -510,9 +527,10 @@ mod tests {
         // Each byte of the boot sector and the root's first sector spoiled in turn, stepped
         // with no executor at all: every run ends.
         let map = sectors("mkexfatfs-4k.sparse");
-        let (Ok(o), _) =
-            open_blocking(|l| map.get(&l).copied().unwrap_or([0; 512]), Open::new(0, None))
-        else {
+        let (Ok(o), _) = open_blocking(
+            |l| map.get(&l).copied().unwrap_or([0; 512]),
+            Open::new(0, None).unwrap(),
+        ) else {
             panic!()
         };
         let root = o.geometry.cluster_lba(o.geometry.boot.root_cluster);
@@ -521,7 +539,7 @@ mod tests {
                 let mut spoiled = map.clone();
                 spoiled.entry(lba).or_insert([0; SECTOR_SIZE])[at] ^= 0x5A;
                 let read = |l| spoiled.get(&l).copied().unwrap_or([0; SECTOR_SIZE]);
-                let (_, lbas) = open_blocking(read, Open::new(0, None));
+                let (_, lbas) = open_blocking(read, Open::new(0, None).unwrap());
                 assert!(lbas.len() < 100_000, "{lba} {at}");
             }
         }

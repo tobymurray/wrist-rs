@@ -9,7 +9,7 @@ use crate::drive::{Core, Sector, Step};
 use crate::entry::{name_char_allowed, Entry, Heap, MAX_NAME};
 use crate::le::{byte, u32_at};
 use crate::open::{Open, Opened};
-use crate::{BlockDevice, Error, Refusal, SECTOR_SIZE};
+use crate::{BlockDevice, Error, Lba, Refusal, SECTOR_SIZE};
 use core::sync::atomic::{AtomicU32, Ordering};
 
 /// The opens of volumes so far, by every volume of the program: each open takes the next
@@ -29,9 +29,10 @@ const FAT_END: u32 = 0xFFFF_FFFF;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Geometry {
     pub(crate) boot: Boot,
-    /// The device sector of the boot sector.
-    pub(crate) start: u64,
-    /// The main boot region\'s checksum.
+    /// The device sector of the boot sector. Opening checked that the volume ends by device
+    /// sector 2^32, so every sector of it is a [`Lba`].
+    pub(crate) start: Lba,
+    /// The main boot region's checksum.
     pub(crate) checksum: u32,
 }
 
@@ -39,7 +40,7 @@ impl Geometry {
     /// The device sector the volume starts at: its boot sector.
     #[must_use]
     pub fn start(&self) -> u64 {
-        self.start
+        self.start.into()
     }
 
     /// `VolumeLength`, in sectors.
@@ -120,18 +121,16 @@ impl Geometry {
 
     /// The device sector a cluster of the heap starts at. Callers pass clusters already checked
     /// to be in the heap, whose sectors the geometry checks keep inside the volume.
-    pub(crate) fn cluster_lba(&self, cluster: u32) -> u64 {
-        let index = u64::from(cluster.saturating_sub(2));
+    pub(crate) fn cluster_lba(&self, cluster: u32) -> Lba {
+        let index = cluster.saturating_sub(2);
         self.start
-            .saturating_add(self.boot.heap_offset.into())
-            .saturating_add(index.checked_shl(self.boot.cluster_shift.into()).unwrap_or(u64::MAX))
+            .saturating_add(self.boot.heap_offset)
+            .saturating_add(index.checked_shl(self.boot.cluster_shift.into()).unwrap_or(Lba::MAX))
     }
 
     /// The device sector holding the FAT entry of `cluster`.
-    pub(crate) fn fat_lba(&self, cluster: u32) -> u64 {
-        self.start
-            .saturating_add(self.boot.fat_offset.into())
-            .saturating_add(u64::from(cluster) / 128)
+    pub(crate) fn fat_lba(&self, cluster: u32) -> Lba {
+        self.start.saturating_add(self.boot.fat_offset).saturating_add(cluster / 128)
     }
 
     /// The FAT entry of `cluster`, from the sector [`fat_lba`](Self::fat_lba) names.
@@ -157,15 +156,15 @@ impl Geometry {
         &self,
         bitmap: u32,
         cluster: u32,
-    ) -> Result<(u64, usize, u8), Refusal> {
+    ) -> Result<(Lba, usize, u8), Refusal> {
         if !self.heap().contains(cluster) {
             return Err(Refusal::FileCluster);
         }
-        let bit = u64::from(cluster.saturating_sub(2));
+        let bit = cluster.saturating_sub(2);
         let byte_index = bit >> 3;
         let lba = self.cluster_lba(bitmap).saturating_add(byte_index >> 9);
         let at = usize::try_from(byte_index & 511).unwrap_or(0);
-        Ok((lba, at, 1u8.checked_shl(u32::try_from(bit & 7).unwrap_or(0)).unwrap_or(0)))
+        Ok((lba, at, 1u8.checked_shl(bit & 7).unwrap_or(0)))
     }
 }
 
@@ -181,7 +180,7 @@ pub struct Volume<D> {
     /// The one-sector cache: every read is fed to a core from here.
     pub(crate) sector: Sector,
     /// The device sector the cache holds, if any.
-    pub(crate) sector_lba: Option<u64>,
+    pub(crate) sector_lba: Option<Lba>,
     /// This open's number, from [`OPENS`]: no other open of any volume has it.
     pub(crate) open_id: u32,
 }
@@ -216,7 +215,10 @@ impl<D: BlockDevice> Volume<D> {
     /// Opens from the MBR's partition `index`, or else at `start`. The core is made here, not
     /// passed in, so the future holds it once.
     async fn opening(device: D, start: u64, index: Option<usize>) -> Result<Self, Error<D::Error>> {
-        let mut open = index.map_or_else(|| Open::new(start, None), Open::partition);
+        let mut open = match index {
+            Some(index) => Open::partition(index),
+            None => Open::new(start, None)?,
+        };
         let mut volume = Volume {
             device,
             v: Opened::empty(),
@@ -314,7 +316,7 @@ impl<D: BlockDevice> Volume<D> {
 
 /// Reads one bit of the allocation bitmap.
 struct Bit {
-    lba: u64,
+    lba: Lba,
     at: usize,
     mask: u8,
     allocated: bool,

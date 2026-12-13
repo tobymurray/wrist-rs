@@ -17,9 +17,9 @@ pub enum Violation {
     /// Not the sector the plan writes next.
     WrongSector {
         /// The sector the plan writes next.
-        expected: u64,
+        expected: u32,
         /// The sector the write is for.
-        got: u64,
+        got: u32,
     },
     /// A bitmap or directory write without what the sector held before.
     NoBefore,
@@ -65,7 +65,7 @@ enum Program<'a> {
 #[derive(Clone, Copy)]
 enum Change<'a> {
     /// The run's bits of its `i`th bitmap sector: all set if `allocate`, else all cleared.
-    Bits { run: BitRun, i: u64, allocate: bool },
+    Bits { run: BitRun, i: u32, allocate: bool },
     /// The slot's entries: from unused to the plan's entry set.
     Commit(Slot, &'a Plan),
     /// The padding's entries: from unused to unused entries that are not the end.
@@ -92,7 +92,7 @@ enum Change<'a> {
 #[derive(Debug, Clone)]
 pub struct Verifier<'a> {
     program: Program<'a>,
-    next: u64,
+    next: u32,
 }
 
 impl<'a> Verifier<'a> {
@@ -107,7 +107,7 @@ impl<'a> Verifier<'a> {
     /// The write it admits next: its device sector and what it is for, or `None` once every
     /// write has been admitted. A bitmap or directory write needs the sector's before-image.
     #[must_use]
-    pub fn next_write(&self) -> Option<(u64, WriteKind)> {
+    pub fn next_write(&self) -> Option<(u32, WriteKind)> {
         match self.program {
             Program::Append(p) => p.write(self.next),
             Program::Undo(u) => u.write(self.next),
@@ -116,7 +116,7 @@ impl<'a> Verifier<'a> {
 
     /// How many writes it has admitted.
     #[must_use]
-    pub fn admitted(&self) -> u64 {
+    pub fn admitted(&self) -> u32 {
         self.next
     }
 
@@ -201,7 +201,7 @@ impl<'a> Verifier<'a> {
     /// The [`Violation`]; the verifier stays where it was.
     pub fn check(
         &mut self,
-        lba: u64,
+        lba: u32,
         before: Option<&[u8; SECTOR_SIZE]>,
         after: &[u8; SECTOR_SIZE],
     ) -> Result<WriteKind, Violation> {

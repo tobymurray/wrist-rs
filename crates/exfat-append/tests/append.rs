@@ -60,7 +60,7 @@ fn plan(
     data: &[u8],
 ) -> Result<Plan, WriteError<MemError, exfat_append::TooShort>> {
     let dir = target(v);
-    block_on(v.plan_append(&dir, name, data.len() as u64, when(), later(), &mut &data[..]))
+    block_on(v.plan_append(&dir, name, data.len() as u32, when(), later(), &mut &data[..]))
 }
 
 /// Appends `data` as `name` to the folder and gives back the image, the plan and the result.
@@ -149,7 +149,7 @@ fn only_the_planned_sectors_and_bits_change() {
     let (run, nd) = p.data_sectors();
     let dir = p.directory_sector();
     for (s, (b, a)) in before.chunks(512).zip(after.chunks(512)).enumerate() {
-        let s = s as u64;
+        let s = s as u32;
         if b == a {
             continue;
         }
@@ -213,10 +213,10 @@ fn the_writes_go_out_in_the_plans_order_and_the_guard_sees_each() {
     };
     block_on(v.append(&p, &mut &data[..], &mut guard)).unwrap();
     let image = v.into_device().data;
-    assert_eq!(seen.len() as u64, p.writes());
+    assert_eq!(seen.len() as u32, p.writes());
     for (i, (index, lba, kind, before, after)) in seen.iter().enumerate() {
-        assert_eq!(*index, i as u64);
-        assert_eq!(Some((*lba, *kind)), p.write(i as u64));
+        assert_eq!(*index, i as u32);
+        assert_eq!(Some((*lba, *kind)), p.write(i as u32));
         assert_eq!(before.is_some(), *kind != WriteKind::Data);
         let o = (*lba as usize) * 512;
         assert_eq!(&image[o..o + 512], after.as_slice(), "write {i}");
@@ -239,7 +239,7 @@ fn a_guard_that_refuses_stops_the_append_before_that_write() {
     for stop in 0..writes {
         let mut v = open_ok(base.clone());
         let p = plan(&mut v, "a.fit", &data).unwrap();
-        let mut n = 0u64;
+        let mut n = 0u32;
         let mut guard = |w: &SectorWrite<'_>| {
             n += 1;
             w.index < stop
@@ -294,7 +294,8 @@ fn a_file_larger_than_any_buffer_is_streamed_a_sector_at_a_time() {
         let mut v = open_ok(volume(au));
         let dir = target(&mut v);
         let mut src = Streamed { len, seed: 3, asked: Vec::new() };
-        let p = block_on(v.plan_append(&dir, "big.fit", len, when(), when(), &mut src)).unwrap();
+        let p =
+            block_on(v.plan_append(&dir, "big.fit", len as u32, when(), when(), &mut src)).unwrap();
         assert_eq!(src.asked, [(0, 512)]);
         src.asked.clear();
         let done = block_on(v.append(&p, &mut src, &mut ())).unwrap();
@@ -514,7 +515,7 @@ fn every_refusal_before_any_write() {
     let name = "2026-12-01-09-30-00.fit";
     let mut v = open_ok(base.clone());
     let dir = &target(&mut v);
-    let go = |v: &mut Volume<Mem>, dir: &AppendDir, name: &str, len: u64| {
+    let go = |v: &mut Volume<Mem>, dir: &AppendDir, name: &str, len: u32| {
         block_on(v.plan_append(dir, name, len, when(), when(), &mut &data[..])).map(|_| ())
     };
     let long = "n".repeat(MAX_APPEND_NAME + 1);
@@ -524,16 +525,15 @@ fn every_refusal_before_any_write() {
     // FatFs drops a name's trailing dots and spaces, so it would read this as the file there.
     assert_eq!(go(&mut v, dir, "2026-11-30-08-00-00.fit ", 3000), Err(WriteError::InvalidName));
     assert_eq!(go(&mut v, dir, name, 0), Err(WriteError::EmptyFile));
-    let clusters = u64::from(v.geometry().cluster_count());
+    let clusters = v.geometry().cluster_count();
     assert_eq!(go(&mut v, dir, name, clusters * 4096 + 1), Err(WriteError::TooLarge));
-    assert_eq!(go(&mut v, dir, name, u64::MAX), Err(WriteError::TooLarge));
+    assert_eq!(go(&mut v, dir, name, u32::MAX), Err(WriteError::TooLarge));
     for clash in ["2026-11-30-08-00-00.fit", "2026-11-30-08-00-00.FIT"] {
         assert_eq!(go(&mut v, dir, clash, 3000), Err(WriteError::NameExists), "{clash}");
     }
     // More free space than any one run: the volume's largest gap is less than all of it.
-    let free = (2..clusters as u32 + 2)
-        .filter(|&c| !block_on(v.cluster_allocated(c)).unwrap())
-        .count() as u64;
+    let free =
+        (2..clusters + 2).filter(|&c| !block_on(v.cluster_allocated(c)).unwrap()).count() as u32;
     assert_eq!(go(&mut v, dir, name, (free + 1) * 4096), Err(WriteError::NoSpace));
     assert_eq!(go(&mut v, dir, name, 3000), Ok(()));
     // Nothing was written by any of them.
@@ -704,7 +704,7 @@ fn a_read_back_that_differs_stops_before_the_commit() {
     /// Drops one byte of one sector on the way to the medium.
     struct Flaky {
         mem: Mem,
-        spoil: u64,
+        spoil: u32,
     }
     impl BlockDevice for Flaky {
         type Error = MemError;
@@ -719,7 +719,7 @@ fn a_read_back_that_differs_stops_before_the_commit() {
     impl exfat_append::BlockDeviceWrite for Flaky {
         async fn write(&mut self, lba: u64, s: &[u8; 512]) -> Result<(), MemError> {
             let mut s = *s;
-            if lba == self.spoil {
+            if lba == u64::from(self.spoil) {
                 s[17] ^= 0x40;
             }
             exfat_append::BlockDeviceWrite::write(&mut self.mem, lba, &s).await

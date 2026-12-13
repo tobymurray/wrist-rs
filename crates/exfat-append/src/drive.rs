@@ -15,11 +15,13 @@ use core::task::{Context, Poll};
 use crate::crc::crc32;
 use crate::open::Opened;
 use crate::write::{Guard, SectorWrite, Source, WriteError, WriteKind};
-use crate::{BlockDevice, BlockDeviceWrite, Error, Refusal, Volume, SECTOR_SIZE};
+use crate::{
+    BlockDevice, BlockDeviceWrite, Error, Lba, Refusal, Volume, SECTOR_BYTES, SECTOR_SIZE,
+};
 
 /// How many of a file of `len` bytes its run's sector `j` holds.
-pub(crate) fn file_bytes(len: u64, j: u64) -> usize {
-    let offset = j.saturating_mul(SECTOR_SIZE as u64);
+pub(crate) fn file_bytes(len: u32, j: u32) -> usize {
+    let offset = j.saturating_mul(SECTOR_BYTES);
     usize::try_from(len.saturating_sub(offset)).unwrap_or(SECTOR_SIZE).min(SECTOR_SIZE)
 }
 
@@ -31,9 +33,9 @@ pub(crate) type Sector = [u8; SECTOR_SIZE];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Step<W = Infallible> {
     /// The device sector at this address, through the volume's one-sector cache.
-    Read(u64),
+    Read(Lba),
     /// The device sector at this address as the medium holds it now, not the cache's copy.
-    Fresh(u64),
+    Fresh(Lba),
     /// A request of the write side.
     Put(W),
     /// The core has finished, and holds what it found.
@@ -45,11 +47,11 @@ pub(crate) enum Step<W = Infallible> {
 pub(crate) enum Put {
     /// The source's `n` bytes from `offset` into the buffer, zeros after them. The source is
     /// not asked for none.
-    Source { offset: u64, n: usize },
+    Source { offset: u32, n: usize },
     /// The buffer to the device sector `lba`: the plan's write `index`, which the core's
     /// verifier has admitted. For a bitmap or directory write, the cache holds the sector as
     /// read just before.
-    Sector { index: u64, lba: u64, kind: WriteKind },
+    Sector { index: u32, lba: Lba, kind: WriteKind },
 }
 
 /// An operation without I/O. `F` is the error of the call that drives it. What it finds it
@@ -161,7 +163,7 @@ impl<D: BlockDevice> Volume<D> {
     pub(crate) async fn first_sector_crc<S: Source>(
         &mut self,
         source: &mut S,
-        len: u64,
+        len: u32,
     ) -> Result<u32, S::Error> {
         self.sector_lba = None;
         let (head, tail) = self.sector.split_at_mut(file_bytes(len, 0));
@@ -171,10 +173,10 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     /// Reads `lba` into the cache, unless it holds it already and `fresh` is not asked for.
-    async fn load(&mut self, lba: u64, fresh: bool) -> Result<(), D::Error> {
+    async fn load(&mut self, lba: Lba, fresh: bool) -> Result<(), D::Error> {
         if fresh || self.sector_lba != Some(lba) {
             self.sector_lba = None;
-            self.device.read(lba, &mut self.sector).await?;
+            self.device.read(lba.into(), &mut self.sector).await?;
             self.sector_lba = Some(lba);
         }
         Ok(())
@@ -209,7 +211,7 @@ impl<D: BlockDeviceWrite> Volume<D> {
                     let (head, tail) = core.buf().split_at_mut(n.min(SECTOR_SIZE));
                     tail.fill(0);
                     if !head.is_empty() {
-                        source.read(offset, head).await.map_err(WriteError::Source)?;
+                        source.read(offset.into(), head).await.map_err(WriteError::Source)?;
                     }
                 }
                 Ok(Put::Sector { index, lba, kind }) => {
@@ -223,7 +225,7 @@ impl<D: BlockDeviceWrite> Volume<D> {
                     }
                     // The cache forgets what it held: the next read goes to the device.
                     self.sector_lba = None;
-                    self.device.write(lba, after).await.map_err(WriteError::Device)?;
+                    self.device.write(lba.into(), after).await.map_err(WriteError::Device)?;
                 }
             }
         }
@@ -240,8 +242,8 @@ pub(crate) mod tests {
     pub(crate) fn blocking<F>(
         core: &mut dyn Core<F, W = Infallible>,
         v: &Opened,
-        read: impl Fn(u64) -> Sector,
-    ) -> (Result<(), F>, Vec<u64>) {
+        read: impl Fn(Lba) -> Sector,
+    ) -> (Result<(), F>, Vec<Lba>) {
         let mut lbas = Vec::new();
         let mut step = core.start(v);
         loop {

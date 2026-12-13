@@ -10,7 +10,7 @@ use crate::le::byte;
 use crate::open::Opened;
 use crate::volume::{check_name, Next};
 use crate::write::WriteError;
-use crate::{BlockDevice, Error, Refusal, Volume};
+use crate::{BlockDevice, Error, Lba, Refusal, Volume};
 
 /// A directory an append may go in, from [`Volume::append_dir`]: never the root, and every
 /// directory on its path from the root, it included, was there, a directory, and had every
@@ -179,7 +179,7 @@ impl Allocated {
     }
 
     /// The device sector it needs next, or `None` once every cluster is checked.
-    pub(crate) fn need(&self, v: &Opened) -> Result<Option<u64>, Refusal> {
+    pub(crate) fn need(&self, v: &Opened) -> Result<Option<Lba>, Refusal> {
         let g = &v.geometry;
         if self.fat {
             return Ok(Some(g.fat_lba(self.cluster)));

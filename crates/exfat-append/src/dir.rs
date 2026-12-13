@@ -12,7 +12,7 @@ use crate::file::Extent;
 use crate::le::{byte, u16_at};
 use crate::open::Opened;
 use crate::volume::{Geometry, Next as FatNext};
-use crate::{BlockDevice, Error, Refusal, Volume, SECTOR_SIZE};
+use crate::{BlockDevice, Error, Lba, Refusal, Volume, SECTOR_SIZE};
 
 /// A directory to list or search: the root, or one an [`Entry`] names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,9 +56,9 @@ pub(crate) struct Walk {
     dir: Dir,
     cluster: u32,
     /// The clusters before `cluster`.
-    clusters_done: u64,
+    clusters_done: u32,
     /// The next entry's index in `cluster`.
-    entry: u64,
+    entry: u32,
     pub(crate) finished: bool,
     /// The sector asked for is the FAT's, to cross into the next cluster.
     fat: bool,
@@ -69,7 +69,7 @@ pub(crate) struct Walk {
 /// Where an entry is: the device sector holding it and its index in the sector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Pos {
-    pub lba: u64,
+    pub lba: Lba,
     pub index: u8,
 }
 
@@ -95,13 +95,13 @@ impl Walk {
     /// the most a directory may be.
     fn past_limit(&self, heap: Heap) -> bool {
         let limit = self.dir.len.unwrap_or(MAX_DIRECTORY);
-        self.clusters_done.saturating_add(1) >= heap.clusters_for(limit)
+        u64::from(self.clusters_done.saturating_add(1)) >= heap.clusters_for(limit)
     }
 
     /// The device sector the walk needs next, or `None` past the directory's last cluster.
-    pub(crate) fn need(&mut self, g: &Geometry) -> Result<Option<u64>, Refusal> {
+    pub(crate) fn need(&mut self, g: &Geometry) -> Result<Option<Lba>, Refusal> {
         let heap = g.heap();
-        let per_cluster = heap.cluster_bytes() >> ENTRY_SIZE.trailing_zeros();
+        let per_cluster = g.cluster_size() >> ENTRY_SIZE.trailing_zeros();
         self.fat = false;
         if !self.finished && self.entry == per_cluster {
             if self.dir.len.is_some() && self.past_limit(heap) {
@@ -143,8 +143,9 @@ impl Walk {
     }
 
     /// The sector and byte of the next entry.
-    fn entry_at(&self, g: &Geometry) -> (u64, usize) {
-        let byte_in_cluster = self.entry.saturating_mul(ENTRY_SIZE as u64);
+    fn entry_at(&self, g: &Geometry) -> (Lba, usize) {
+        let byte_in_cluster =
+            self.entry.checked_shl(ENTRY_SIZE.trailing_zeros()).unwrap_or(u32::MAX);
         let lba = g.cluster_lba(self.cluster).saturating_add(byte_in_cluster >> 9);
         (lba, usize::try_from(byte_in_cluster & 511).unwrap_or(0))
     }
@@ -268,7 +269,7 @@ pub(crate) fn item(
 
 /// The sector the walk needs next, or `None` at the directory's end, where a set still open is
 /// truncated.
-pub(crate) fn need(walk: &mut Walk, sets: &Sets, g: &Geometry) -> Result<Option<u64>, Refusal> {
+pub(crate) fn need(walk: &mut Walk, sets: &Sets, g: &Geometry) -> Result<Option<Lba>, Refusal> {
     let lba = walk.need(g)?;
     if lba.is_none() {
         sets.ended()?;
