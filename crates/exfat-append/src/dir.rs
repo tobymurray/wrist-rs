@@ -305,8 +305,11 @@ impl Entries {
         &mut self,
         volume: &mut Volume<D>,
     ) -> Result<Option<Entry>, Error<D::Error>> {
-        let mut next = Next { walk: &mut self.walk, listing: Listing::default() };
+        // A copy, kept only once the call returns: one dropped part-way leaves the listing
+        // where the last call did.
+        let mut next = Next { walk: self.walk.clone(), listing: Listing::default() };
         let r = volume.run(&mut next).await.map(|()| next.listing.found());
+        self.walk = next.walk;
         if !matches!(r, Ok(Some(_))) {
             self.walk.finished = true;
         }
@@ -359,24 +362,24 @@ impl Listing {
 }
 
 /// The next file or directory of a listing.
-struct Next<'a> {
-    walk: &'a mut Walk,
+struct Next {
+    walk: Walk,
     listing: Listing,
 }
 
-impl<E> Core<Error<E>> for Next<'_> {
+impl<E> Core<Error<E>> for Next {
     type W = Infallible;
 
     fn start(&mut self, v: &Opened) -> Result<Step, Error<E>> {
-        Ok(self.listing.need(self.walk, &v.geometry)?)
+        Ok(self.listing.need(&mut self.walk, &v.geometry)?)
     }
 
     fn feed(&mut self, v: &Opened, sector: &Sector) -> Result<Step, Error<E>> {
-        let found = match self.listing.item(self.walk, &v.geometry, sector)? {
+        let found = match self.listing.item(&mut self.walk, &v.geometry, sector)? {
             Some(Item::File(e)) => Some(e),
             Some(Item::End(_)) => None,
             Some(Item::Root(..) | Item::Unused(_)) | None => {
-                return Ok(self.listing.need(self.walk, &v.geometry)?)
+                return Ok(self.listing.need(&mut self.walk, &v.geometry)?)
             }
         };
         self.listing = Listing::Found(found);

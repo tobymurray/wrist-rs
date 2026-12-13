@@ -10,7 +10,7 @@ use crate::boot::{self, Boot, CHECKSUM_SECTOR, REGION};
 use crate::dir::{self, Dir, Item, Sets, Walk};
 use crate::drive::{Core, Sector, Step};
 use crate::entry::{Heap, BITMAP, LABEL, MAX_DIRECTORY, UPCASE};
-use crate::file::Extent;
+use crate::file::{Extent, File};
 use crate::le::{byte, u16_at, u32_at, u64_at};
 use crate::upcase::{self, Check};
 use crate::volume::{Geometry, Next};
@@ -80,12 +80,9 @@ enum Phase {
         cluster: u32,
         i: u64,
     },
-    /// The up-case table at `pos`, in its cluster `index`; `fat` when the FAT was asked for.
+    /// The up-case table, read as a file into its check.
     Upcase {
-        cluster: u32,
-        index: u64,
-        pos: u64,
-        fat: bool,
+        table: File,
         check: Check,
     },
     /// The bitmap bit of the metadata's cluster `i`, or its FAT entry when `fat`.
@@ -199,31 +196,16 @@ impl Open {
                     }
                     self.upcase_start()?
                 }
-                Phase::Upcase { cluster, index, pos, fat, check } => {
-                    let len = self.v.upcase.data_len;
-                    if *pos >= len {
-                        check.finish(self.v.upcase_checksum)?;
-                        Phase::Allocated {
-                            meta: Meta::Bitmap,
-                            cluster: self.v.bitmap.first_cluster,
-                            i: 0,
-                            fat: false,
-                        }
-                    } else {
-                        *fat = pos.checked_shr(heap.cluster_bytes_shift).unwrap_or(0) > *index;
-                        if *fat {
-                            if index.saturating_add(1) >= heap.clusters_for(len) {
-                                return Err(Refusal::ChainTooShort);
-                            }
-                            return Ok(Step::Read(g.fat_lba(*cluster)));
-                        }
-                        // Less than a cluster, at most 32 MiB.
-                        let in_cluster =
-                            u32::try_from(*pos & heap.cluster_bytes().saturating_sub(1))
-                                .unwrap_or(0);
-                        return Ok(Step::Read(
-                            g.cluster_lba(*cluster).saturating_add(in_cluster >> 9),
-                        ));
+                Phase::Upcase { table, check } => {
+                    if let Some(lba) = table.need(&self.v)? {
+                        return Ok(Step::Read(lba));
+                    }
+                    check.finish(self.v.upcase_checksum)?;
+                    Phase::Allocated {
+                        meta: Meta::Bitmap,
+                        cluster: self.v.bitmap.first_cluster,
+                        i: 0,
+                        fat: false,
                     }
                 }
                 Phase::Allocated { meta, cluster, i, fat } => {
@@ -282,23 +264,9 @@ impl Open {
                 *cluster = cluster.saturating_add(1);
                 *i = i.saturating_add(1);
             }
-            Phase::Upcase { cluster, index, pos, fat, check } => {
-                if *fat {
-                    match g.fat_entry(s, *cluster)? {
-                        Next::Cluster(c) => *cluster = c,
-                        Next::End => return Err(Refusal::ChainTooShort),
-                    }
-                    *index = index.saturating_add(1);
-                } else {
-                    let offset = usize::try_from(*pos & 511).unwrap_or(0);
-                    let left = self.v.upcase.data_len.saturating_sub(*pos);
-                    let take = SECTOR_SIZE
-                        .saturating_sub(offset)
-                        .min(usize::try_from(left).unwrap_or(usize::MAX));
-                    for &b in s.get(offset..offset.saturating_add(take)).unwrap_or(&[]) {
-                        check.feed(b);
-                    }
-                    *pos = pos.saturating_add(take as u64);
+            Phase::Upcase { table, check } => {
+                for &b in table.take(&self.v, s, SECTOR_SIZE)? {
+                    check.feed(b);
                 }
             }
             Phase::Allocated { meta, cluster, i, fat } => {
@@ -460,13 +428,7 @@ impl Open {
         if !self.v.geometry.heap().fits(u.first_cluster, u.data_len, false) {
             return Err(Refusal::UpcaseCluster);
         }
-        Ok(Phase::Upcase {
-            cluster: u.first_cluster,
-            index: 0,
-            pos: 0,
-            fat: false,
-            check: Check::new(),
-        })
+        Ok(Phase::Upcase { table: File::new(u), check: Check::new() })
     }
 }
 
