@@ -91,8 +91,10 @@ cargo clippy --release
 
 `exfat-append`'s tests build ChaN's FatFs from [`vendor/fatfs-r0.15`](vendor/fatfs-r0.15)
 with the host's C compiler. Where `fsck.exfat` from exfat-utils is installed they also check
-FatFs's images with it, and `cargo test -p exfat-append --test mkexfatfs -- --ignored` remakes
-the `mkexfatfs` fixtures.
+FatFs's images and the crate's appends with it, and `cargo test -p exfat-append --test mkexfatfs
+-- --ignored` remakes the `mkexfatfs` fixtures. The tests that cut an append at every write run
+six random volumes; `EXFAT_CUT_CASES=200 cargo test -p exfat-append --test cuts` runs more, as
+does `cargo test -p exfat-append --test cuts -- --ignored`.
 
 `python3 tools/test-release.py`, which needs `pyelftools`, tests the release recipe, and
 `cargo test -p wrist-display --features preview` renders the face to PNGs under

@@ -104,8 +104,9 @@ Two crates are published on their own, for any project:
   Bluetooth coprocessor, the watch's radio.
 
 [`exfat-append`](crates/exfat-append), not yet published, reads an exFAT volume over an async
-block device and refuses any volume it does not expect: the read side of the eMMC workout
-archive.
+block device, refuses any volume it does not expect, and appends files to a directory in an
+order a reset cannot break, with every sector write checked first: the eMMC workout archive's
+file system.
 
 ## License
 
