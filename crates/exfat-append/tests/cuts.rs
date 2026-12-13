@@ -5,8 +5,7 @@
 //! sector outside the plan's may differ, and the only clusters left allocated with no entry
 //! must be the append's own.
 //!
-//! `EXFAT_CUT_CASES` sets how many random volumes; the default keeps `cargo test` to a few
-//! seconds. The ignored test runs 200.
+//! `EXFAT_CUT_CASES` sets how many random volumes; the ignored test runs more.
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::many_single_char_names)]
 

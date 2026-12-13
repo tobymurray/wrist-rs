@@ -93,7 +93,9 @@ early. It reads volumes whose `VolumeDirty` or `MediaFailure` flag is set; they 
 ## Appending a file
 
 ```rust,no_run
-use exfat_append::{BlockDeviceWrite, Found, Record, Source, Timestamp, Volume, WriteError};
+use exfat_append::{
+    BlockDeviceWrite, Found, Record, Source, Timestamp, Volume, WriteError, RECORD_LEN,
+};
 
 // Archive a file of `len` bytes from `source` into a folder made on a PC.
 async fn archive<D: BlockDeviceWrite, S: Source>(
@@ -117,7 +119,7 @@ async fn archive<D: BlockDeviceWrite, S: Source>(
     let at = Timestamp::new(2026, 12, 1, 9, 30, 0).and_then(|t| t.with_utc_offset(-300));
     let Some(at) = at else { return Ok(()) };
     let plan = volume.plan_append(dir, "2026-12-01-09-30-00.fit", len, at, at, source).await?;
-    let _keep_through_a_reset: [u8; 36] = plan.record().to_bytes();
+    let _keep_through_a_reset: [u8; RECORD_LEN] = plan.record().to_bytes();
     volume.append(&plan, source, &mut ()).await?;
     Ok(())
 }
@@ -174,7 +176,7 @@ it. A board adds its own limits there, or runs its own `Verifier` from below, wr
 block device: [`Plan::verifier`] needs only the plan, and [`Verifier::next_write`] says
 whether the next write needs a before-image.
 
-**Recovery.** The caller keeps the plan's [`Record`] (36 bytes) somewhere that survives a
+**Recovery.** The caller keeps the plan's [`Record`] ([`RECORD_LEN`] bytes) somewhere that survives a
 reset, from before the append's first write until the append returns `Ok` and the caller has
 marked its work done. After a reset or an error, [`Volume::recover`] reads what the append left
 and returns a [`Found`]:
@@ -205,7 +207,8 @@ card the volume may lie in, and when to write: the crate knows nothing of the de
 ## Limits
 
 - **One write.** It appends files to a directory and writes nothing else, anywhere.
-- **Names of at most 210 ASCII characters** for a new file: its set must fit one sector.
+- **Names of at most [`MAX_APPEND_NAME`] ASCII characters** for a new file: its set must fit
+  one sector.
 - **No growth.** A directory full for the set, or one whose end is in its last sector too near
   the end, has no slot.
 - **Crash safety assumes** a sector write is either made or torn (new bytes and old). A sector
@@ -238,7 +241,7 @@ tests cut an append on random FatFs volumes after each of its writes, and tear e
 (new bytes then old, and old then new), then recover, and require: the volume opens; FatFs
 mounts it and reads every file it held byte for byte; the new file is whole or absent; no
 sector outside the plan's changed; and the only bits left set with no entry are the append's
-own. `EXFAT_CUT_CASES` sets how many volumes; an ignored test runs 200. Every byte of every
+own. `EXFAT_CUT_CASES` sets how many volumes; an ignored test runs more. Every byte of every
 bitmap and directory write, changed, is refused by the verifier.
 
 ## License

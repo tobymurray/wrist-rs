@@ -480,8 +480,8 @@ impl<D: BlockDevice> Volume<D> {
         }
     }
 
-    /// The allocation bitmap's device sector `index`, counted from its first. The bitmap's
-    /// clusters are one run, as opening checked.
+    /// The allocation bitmap's first device sector. Its clusters are one run, as opening
+    /// checked.
     pub(crate) fn bitmap_lba(&self) -> u64 {
         self.cluster_lba(self.bitmap.first_cluster)
     }

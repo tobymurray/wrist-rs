@@ -15,7 +15,7 @@ pub struct Appended {
     pub first_cluster: u32,
     /// The clusters in the run.
     pub clusters: u32,
-    /// The CRC-32 (as zlib computes it) of the file's bytes, which the run read back with
+    /// The [`crc32`](crate::crc32) of the file's bytes, which the run read back with
     /// before the commit. A caller that kept the same CRC while rendering can compare.
     pub crc: u32,
 }

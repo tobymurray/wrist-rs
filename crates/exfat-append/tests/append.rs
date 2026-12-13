@@ -106,7 +106,7 @@ fn an_appended_file_reads_back_through_the_crate_and_fatfs() {
     .collect();
     assert_eq!(names, ["2026-11-30-08-00-00.fit", name]);
 
-    // FatFs, the stock firmware's code, reads it, then writes files of its own around it, and
+    // FatFs reads it, then writes files of its own around it, and
     // it still reads the same: FatFs's allocator respects its bits.
     assert_eq!(fatfs_read(image.clone(), &format!("{FOLDER}/{name}"), 100_000).unwrap(), data);
     let mut fs = FatFs::with_image(image);

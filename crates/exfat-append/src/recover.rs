@@ -21,7 +21,7 @@ const RECORD_VERSION: u8 = 1;
 /// recovery can find and resolve what an interrupted append left: the run, the slot, and
 /// CRCs of what the plan read. From [`Plan::record`](crate::Plan::record).
 ///
-/// It is 36 bytes as [`to_bytes`](Self::to_bytes) lays them out. Keep it from before the
+/// It is [`RECORD_LEN`] bytes as [`to_bytes`](Self::to_bytes) lays them out. Keep it from before the
 /// append's first write until the append has returned `Ok` and the caller has marked its work
 /// done, or until [`recover`](Volume::recover) has resolved it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -451,7 +451,7 @@ mod tests {
     use crate::plan::EntrySet;
     use crate::Timestamp;
 
-    /// The append's: a run of two 4 KiB clusters from cluster 10, its set three entries.
+    /// The append's: a run of two 4 KiB clusters from cluster 10, its slot four entries.
     fn record() -> Record {
         Record {
             serial: 1,

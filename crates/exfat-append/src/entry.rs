@@ -39,7 +39,7 @@ const ALLOCATION_POSSIBLE: u8 = 0x01;
 const NO_FAT_CHAIN: u8 = 0x02;
 /// The longest name, in UTF-16 code units.
 pub(crate) const MAX_NAME: usize = 255;
-const NAME_CHARS_PER_ENTRY: u8 = 15;
+pub(crate) const NAME_CHARS_PER_ENTRY: u8 = 15;
 /// The largest directory the specification allows.
 pub(crate) const MAX_DIRECTORY: u64 = 256 << 20;
 
