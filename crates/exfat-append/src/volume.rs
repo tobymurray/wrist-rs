@@ -292,7 +292,8 @@ impl<D: BlockDevice> Volume<D> {
         }
         let mut file = File::new(u);
         let mut check = Check::new();
-        let mut buf = [0u8; SECTOR_SIZE];
+        // A part of a sector at a time, each read from the sector cache, keeps the future small.
+        let mut buf = [0u8; 64];
         loop {
             let n = file.read(self, &mut buf).await?;
             if n == 0 {

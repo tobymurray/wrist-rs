@@ -293,9 +293,16 @@ impl Heap {
         cluster >= 2 && u64::from(cluster) <= u64::from(self.cluster_count).saturating_add(1)
     }
 
-    /// The clusters `bytes` take, rounded up.
+    /// The clusters `bytes` take, rounded up. A shift, not a division: clusters are a power of
+    /// two, and a 64-bit division costs the target a library routine.
     pub(crate) fn clusters_for(self, bytes: u64) -> u64 {
-        bytes.div_ceil(self.cluster_bytes())
+        let whole = bytes.checked_shr(self.cluster_bytes_shift).unwrap_or(0);
+        whole.saturating_add(u64::from(!self.is_whole(bytes)))
+    }
+
+    /// Whether `bytes` is whole clusters.
+    pub(crate) fn is_whole(self, bytes: u64) -> bool {
+        bytes & self.cluster_bytes().wrapping_sub(1) == 0
     }
 
     /// Whether `bytes` from `first` fit in the heap: as a run if `contiguous`, else as a chain
@@ -446,7 +453,7 @@ impl Builder {
         let is_dir = self.attributes & ATTR_DIRECTORY != 0;
         if is_dir
             && (self.data_len == 0
-                || !self.data_len.is_multiple_of(heap.cluster_bytes())
+                || !heap.is_whole(self.data_len)
                 || self.data_len > MAX_DIRECTORY
                 || self.valid_len != self.data_len)
         {
