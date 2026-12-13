@@ -65,7 +65,8 @@ impl<D: BlockDeviceWrite> Volume<D> {
     ///
     /// Before any write it checks, from fresh reads, that the run's bits are still free and
     /// their bitmap sectors otherwise as planned, that the slot is still unused and its sector
-    /// otherwise as planned, and that the source's first sector is what it was. Then, in order:
+    /// otherwise as planned, that the entries it pads are still unused, and that the source's
+    /// first sector is what it was. Then, in order:
     ///
     /// 1. each bitmap sector of the run: read, the run's bits set, written;
     /// 2. each sector of the run, from the source, zeros after the file's end;
@@ -108,6 +109,11 @@ impl<D: BlockDeviceWrite> Volume<D> {
             || slot.outside_crc(s) != plan.dir_crc
         {
             return Err(WriteError::Changed);
+        }
+        if let Some(pad) = plan.pad {
+            if pad.first_in_use(self.read_fresh(pad.lba).await?).is_some() {
+                return Err(WriteError::Changed);
+            }
         }
         let mut after = [0u8; SECTOR_SIZE];
         fill(source, plan.len, 0, &mut after).await?;

@@ -137,7 +137,7 @@ file is `NoFatChain`), the up-case table or the root directory: appending to the
 refused.
 
 **The plan.** Planning only reads: the whole directory, every entry set checked, for the name
-(compared without case) and for a slot; the bitmap from its start to the first run of free
+(compared without case) and for a slot, and no entry after its end in use; the bitmap from its start to the first run of free
 clusters long enough; and the source's first sector. The slot is the first run of unused entries
 that holds the entry set inside one 512-byte sector, none of them after the end of the
 directory, so the set is written in one sector write. If the end of the directory is too near
@@ -162,8 +162,8 @@ them:
    commit, read back. Before it the file does not exist; after it, it does.
 
 Before the first write it checks, from fresh reads, that the run's bits are still free, the
-slot still unused, those sectors otherwise as planned, and the source's first sector
-unchanged. Every read and write is awaited.
+slot and the padding still unused, those sectors otherwise as planned, and the source's first
+sector unchanged. Every read and write is awaited.
 
 **The verifier and the guard.** Every write is first checked by the plan's [`Verifier`], the
 generic part of a write guard. Given what the sector held just before, it admits only the
@@ -198,6 +198,7 @@ back. Recovery is safe to run again: after its undo it finds nothing left to do.
 
 **Refusals.** Each its own [`WriteError`]: a volume with `VolumeDirty` or `MediaFailure` set
 (read, never written), the root directory, an invalid or too long name, a name already there,
+an entry in use after the directory's end,
 an empty file, a file larger than the volume, no free run long enough, no slot, a plan on
 another or a changed volume, a source that changed, and any refusal of the read side.
 
@@ -212,7 +213,7 @@ card the volume may lie in, and when to write: the crate knows nothing of the de
 - **No growth.** A directory full for the set, or one whose end is in its last sector too near
   the end, has no slot.
 - **Crash safety assumes** a sector write is either made or torn (new bytes and old). A sector
-  of garbage in a bitmap or directory sector is found as damage, not repaired.
+  of garbage in a bitmap sector or the slot's sector is found as damage, not repaired.
 - **Lookup by ASCII name only**, compared without case. Names in other scripts are listed, and
   their set checksum checked, but not their `NameHash`: that needs the whole up-case table, which
   does not fit the crate's memory budget.

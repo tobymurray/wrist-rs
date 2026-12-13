@@ -11,7 +11,7 @@ use crate::le::byte;
 use crate::recover::Record;
 use crate::verify::Verifier;
 use crate::write::{Source, WriteError, WriteKind};
-use crate::{BlockDevice, Volume, SECTOR_SIZE};
+use crate::{BlockDevice, Refusal, Volume, SECTOR_SIZE};
 
 /// Entries in a sector.
 #[allow(clippy::cast_possible_truncation, reason = "16, checked at compile time")]
@@ -506,7 +506,7 @@ impl<D: BlockDevice> Volume<D> {
     ///
     /// - the whole directory, every entry set checked, to see the name is not there and to
     ///   find the first slot: unused entries for the set, inside one sector, none after the
-    ///   end of the directory;
+    ///   end of the directory; and no entry after the end in use;
     /// - the allocation bitmap from its start until the first run of free clusters long
     ///   enough, so at most the whole bitmap;
     /// - the run's bitmap sectors and the slot's sector again, for the [`Record`]'s checks;
@@ -519,7 +519,8 @@ impl<D: BlockDevice> Volume<D> {
     /// [`WriteError::RootDirectory`]; [`WriteError::InvalidName`];
     /// [`WriteError::EmptyFile`]; [`WriteError::TooLarge`]. Then, as it reads: a device error
     /// or a [`Refusal`](crate::Refusal) for a malformed entry set; [`WriteError::NameExists`];
-    /// [`WriteError::NoSlot`]; [`WriteError::NoSpace`]; the source's error.
+    /// [`Refusal::EntryAfterEnd`](crate::Refusal::EntryAfterEnd); [`WriteError::NoSlot`];
+    /// [`WriteError::NoSpace`]; the source's error.
     pub async fn plan_append<S: Source>(
         &mut self,
         dir: Dir,
@@ -613,6 +614,9 @@ impl<D: BlockDevice> Volume<D> {
                 Item::File(e) if e.may_be(name.as_bytes()) => return Err(WriteError::NameExists),
                 Item::Unused(pos) => search.unused(pos),
                 Item::End(pos) => {
+                    if !list.clone().rest_unused(self).await? {
+                        return Err(Refusal::EntryAfterEnd.into());
+                    }
                     let sector = self.read_sector(pos.lba).await?;
                     search.end(pos, sector);
                     if search.found().is_none() {

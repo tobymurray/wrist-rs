@@ -338,6 +338,15 @@ fn a_set_too_long_for_the_rest_of_the_sector_pads_it_and_goes_in_the_next() {
         image = next;
     }
     let before = image.clone();
+    // The padding taken since the plan refuses the append before any write.
+    let mut v = open_ok(image.clone());
+    let p = plan(&mut v, "g", b"g").unwrap();
+    let (pad_lba, pad_from) = p.padding().unwrap();
+    let mut taken = image.clone();
+    taken[pad_lba as usize * 512 + usize::from(pad_from) * 32] = 0x85;
+    let mut v = open_ok(taken.clone());
+    assert_eq!(block_on(v.append(&p, &mut &b"g"[..], &mut ())), Err(WriteError::Changed));
+    assert_eq!(v.into_device().data, taken);
     let (image, p, _) = append(image, "g", b"g");
     let (pad_lba, pad_from) = p.padding().unwrap();
     assert_eq!(pad_from, 15);
@@ -544,6 +553,17 @@ fn every_refusal_before_any_write() {
     let mut v = open_ok(img.data);
     let dir = folder(&mut v);
     assert_eq!(go(&mut v, dir, name, 3000), Err(WriteError::Refused(Refusal::SetChecksum)));
+
+    // An entry in use after the folder's end, even its last, which the commit could bring into
+    // the folder; an unused one there is harmless.
+    let last = Img::new(base.clone()).cluster(f) + 4096 - 32;
+    for (ty, why) in [(0x85, Err(WriteError::Refused(Refusal::EntryAfterEnd))), (0x05, Ok(()))] {
+        let mut img = base.clone();
+        img[last] = ty;
+        let mut v = open_ok(img);
+        let dir = folder(&mut v);
+        assert_eq!(go(&mut v, dir, name, 3000), why, "{ty:#x}");
+    }
 }
 
 #[test]

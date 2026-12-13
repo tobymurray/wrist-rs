@@ -183,6 +183,9 @@ pub enum Refusal {
     /// A directory's `DataLength` is zero, not whole clusters, more than 256 MiB, or not equal
     /// to its `ValidDataLength`.
     DirectoryLength,
+    /// An entry after a directory's end-of-directory entry is in use. Checked before an append,
+    /// whose commit could make it part of the directory.
+    EntryAfterEnd,
 
     // The FAT.
     /// A FAT entry in a chain is neither the next cluster of the heap nor the end of the

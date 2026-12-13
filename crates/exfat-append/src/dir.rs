@@ -238,6 +238,22 @@ impl Entries {
         Ok(None)
     }
 
+    /// Whether no entry after the end-of-directory entry the listing stopped at is in use, to
+    /// the directory's last cluster.
+    pub(crate) async fn rest_unused<D: BlockDevice>(
+        &mut self,
+        volume: &mut Volume<D>,
+    ) -> Result<bool, Error<D::Error>> {
+        self.walk.finished = false;
+        while let Some(raw) = self.walk.next(volume).await? {
+            if in_use(byte(&raw, 0)) {
+                self.walk.finished = true;
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     async fn file_set<D: BlockDevice>(
         &mut self,
         volume: &mut Volume<D>,
