@@ -25,6 +25,7 @@ mod error;
 mod file;
 mod le;
 mod mbr;
+mod open;
 mod plan;
 mod recover;
 mod target;

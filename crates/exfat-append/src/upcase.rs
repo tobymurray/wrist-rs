@@ -69,7 +69,7 @@ impl Check {
 
     /// Checks the table's checksum against `expected`, then that it mapped the whole ASCII
     /// range as the specification's table does.
-    pub(crate) fn finish(self, expected: u32) -> Result<(), Refusal> {
+    pub(crate) fn finish(&self, expected: u32) -> Result<(), Refusal> {
         if self.sum != expected {
             return Err(Refusal::UpcaseChecksum);
         }
