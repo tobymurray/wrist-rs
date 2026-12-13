@@ -76,6 +76,7 @@ fn files_in_the_root_read_back_byte_for_byte() {
         assert_eq!(ascii(e), format!("f{i}.bin"));
         assert!(!e.is_dir());
         assert_eq!(e.len(), n as u64);
+        assert_eq!(e.file().unwrap().is_empty(), n == 0);
         // FatFs writes a file that grows into free clusters as one run.
         assert!(e.is_contiguous() || n == 0, "f{i}");
         for chunk in [1, 7, 512, 4096, 100_000] {
@@ -169,6 +170,17 @@ fn nested_directories_and_paths() {
     assert_eq!(block_on(v.find_path("wrist-rs/Activity/none.fit")).unwrap(), None);
     assert_eq!(block_on(v.find_path("settings.json/x")).map(|_| ()), Err(Error::NotADirectory));
     assert!(fit.dir().is_none() && folder.file().is_none());
+    assert_eq!(folder.dir().unwrap().first_cluster(), folder.first_cluster());
+}
+
+#[test]
+fn a_search_reads_no_further_than_the_end_of_the_directory() {
+    // The root's entries fit its first sector; the rest of its cluster is past its end.
+    let image = stock(16 * MIB, |fs| fs.write_file("a.bin", b"x").unwrap());
+    let opened = open_ok(image.clone()).into_device().reads.get();
+    let mut v = open_ok(image);
+    assert_eq!(block_on(v.find_path("missing.bin")).unwrap(), None);
+    assert!(v.into_device().reads.get() - opened <= 1);
 }
 
 #[test]

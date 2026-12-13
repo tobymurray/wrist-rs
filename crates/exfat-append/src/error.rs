@@ -293,4 +293,15 @@ mod tests {
         assert_eq!(Refusal::FatEntry { cluster: 5, value: 0 }.name(), "FatEntry");
         assert_eq!(Refusal::SecondaryCount(3).name(), "SecondaryCount");
     }
+
+    #[test]
+    fn an_error_says_what_failed() {
+        use super::Error;
+        assert_eq!(
+            format!("{}", Error::<u8>::Refused(Refusal::NoBitmap)),
+            "volume refused: NoBitmap"
+        );
+        assert_eq!(format!("{}", Error::Device(5u8)), "device read failed: 5");
+        assert_eq!(format!("{}", Error::<u8>::NotADirectory), "not a directory");
+    }
 }
