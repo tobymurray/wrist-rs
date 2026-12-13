@@ -292,3 +292,23 @@ fn a_torn_commit_over_a_run_it_cannot_prove_is_repaired_and_leaked() {
     fs.mount().unwrap();
     assert_eq!(fs.read_file(&format!("{FOLDER}/old.fit"), 1 << 20).unwrap(), pattern(3000, 2));
 }
+
+#[test]
+fn an_undo_leaves_a_slot_that_holds_a_whole_set_since_recovery() {
+    let f = fixture();
+    let mut image = f.after(f.writes.len() - 1);
+    let (lba, commit) = f.writes.last().unwrap();
+    let o = *lba as usize * 512;
+    let at = usize::from(f.plan.slot().0) * 32 + 40;
+    image[o..o + at].copy_from_slice(&commit[..at]);
+    let (run, _) = f.plan.data_sectors();
+    image[run as usize * 512] ^= 0xFF;
+    let Found::Undo(undo) = f.found(image.clone()) else { panic!("an undo") };
+    assert!(undo.repairs_slot());
+
+    // Before the undo, the slot is written whole: it holds a valid set, no longer a torn one.
+    image[o..o + 512].copy_from_slice(commit);
+    let mut v = open_ok(image.clone());
+    assert_eq!(block_on(v.undo(&undo, &mut ())), Err(WriteError::Changed));
+    assert_eq!(v.into_device().data, image);
+}

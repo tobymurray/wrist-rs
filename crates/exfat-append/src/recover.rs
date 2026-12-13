@@ -343,24 +343,42 @@ fn slot_state(
     record: &Record,
     heap: crate::entry::Heap,
 ) -> SlotState {
-    let bytes = sector.get(slot.range()).unwrap_or(&[]);
-    let (entries, _) = bytes.as_chunks::<ENTRY_SIZE>();
     if slot.first_in_use(sector).is_none() {
         return SlotState::Free;
     }
     // A valid set anywhere in the slot is something's; only entries that make none are torn.
-    for (i, e) in entries.iter().enumerate() {
-        if e[0] != FILE {
-            continue;
-        }
-        let Some(entry) = parse_set(entries.get(i..).unwrap_or(&[]), heap) else { continue };
-        let ours = entry.first_cluster() == record.first_cluster
-            && entry.is_contiguous()
-            && !entry.is_dir()
-            && heap.clusters_for(entry.data_len()) == u64::from(record.clusters);
-        return if ours && i == 0 { SlotState::Ours(entry) } else { SlotState::Other };
+    let Some((i, entry)) = valid_set(sector, slot, heap) else { return SlotState::Torn };
+    let ours = entry.first_cluster() == record.first_cluster
+        && entry.is_contiguous()
+        && !entry.is_dir()
+        && heap.clusters_for(entry.data_len()) == u64::from(record.clusters);
+    if ours && i == 0 {
+        SlotState::Ours(entry)
+    } else {
+        SlotState::Other
     }
-    SlotState::Torn
+}
+
+/// Whether the slot of `sector` is torn: entries in use that make no valid set.
+fn torn(sector: &[u8; SECTOR_SIZE], slot: Slot, heap: crate::entry::Heap) -> bool {
+    slot.first_in_use(sector).is_some() && valid_set(sector, slot, heap).is_none()
+}
+
+/// The first valid entry set in the slot of `sector`, and the index in the slot of its first
+/// entry.
+fn valid_set(
+    sector: &[u8; SECTOR_SIZE],
+    slot: Slot,
+    heap: crate::entry::Heap,
+) -> Option<(usize, Entry)> {
+    let bytes = sector.get(slot.range()).unwrap_or(&[]);
+    let (entries, _) = bytes.as_chunks::<ENTRY_SIZE>();
+    entries.iter().enumerate().find_map(|(i, e)| {
+        (e[0] == FILE)
+            .then(|| parse_set(entries.get(i..).unwrap_or(&[]), heap))
+            .flatten()
+            .map(|s| (i, s))
+    })
 }
 
 /// The entry set at the start of `entries`, if it is a valid one wholly inside them.
@@ -399,8 +417,10 @@ impl<D: BlockDeviceWrite> Volume<D> {
         self.writable()?;
         self.same_volume(undo.serial, undo.volume_start)?;
         if let Some(slot) = undo.repair {
+            let heap = self.heap();
             let s = self.read_fresh(slot.lba).await?;
-            if slot.outside_crc(s) != undo.dir_crc {
+            // The slot is still as recovery found it: torn, around what the plan read.
+            if slot.outside_crc(s) != undo.dir_crc || !torn(s, slot, heap) {
                 return Err(WriteError::Changed);
             }
         }
