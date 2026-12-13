@@ -13,10 +13,10 @@ use crate::{BlockDevice, Error, Refusal, Volume};
 /// A directory to list or search: the root, or one an [`Entry`] names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Dir {
-    first_cluster: u32,
+    pub(crate) first_cluster: u32,
     /// Its `DataLength`; the root has none and is followed to the end of its chain.
-    len: Option<u64>,
-    contiguous: bool,
+    pub(crate) len: Option<u64>,
+    pub(crate) contiguous: bool,
 }
 
 impl Dir {

@@ -140,8 +140,8 @@ pub enum Refusal {
     DuplicateVolumeLabel,
     /// The volume label entry's `CharacterCount` is more than 11.
     VolumeLabel,
-    /// A cluster of the allocation bitmap, the up-case table or the root directory is free in
-    /// the allocation bitmap.
+    /// A cluster of the allocation bitmap, the up-case table or the root directory, or of the
+    /// directory an append is planned in, is free in the allocation bitmap.
     MetadataNotAllocated,
 
     // Directories and their entry sets.
