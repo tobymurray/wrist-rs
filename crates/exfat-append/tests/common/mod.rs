@@ -3,9 +3,11 @@
 
 #![allow(dead_code, clippy::missing_panics_doc, clippy::cast_possible_truncation)]
 
-use exfat_append::{BlockDevice, Entry, Error, Volume, SECTOR_SIZE};
+use exfat_append::{BlockDevice, BlockDeviceWrite, Entry, Error, Volume, SECTOR_SIZE};
 use fatfs_oracle::FatFs;
 use std::cell::Cell;
+use std::path::Path;
+use std::process::Command;
 
 /// A disk image in memory that counts its reads and fails any past its end or its budget.
 pub struct Mem {
@@ -39,6 +41,16 @@ impl BlockDevice for Mem {
         let at = usize::try_from(lba).ok().and_then(|l| l.checked_mul(SECTOR_SIZE));
         let s = at.and_then(|a| self.data.get(a..a + SECTOR_SIZE)).ok_or(MemError::PastEnd)?;
         sector.copy_from_slice(s);
+        Ok(())
+    }
+}
+
+impl BlockDeviceWrite for Mem {
+    #[allow(clippy::unused_async_trait_impl, reason = "a sync device, awaited")]
+    async fn write(&mut self, lba: u64, sector: &[u8; SECTOR_SIZE]) -> Result<(), MemError> {
+        let at = usize::try_from(lba).ok().and_then(|l| l.checked_mul(SECTOR_SIZE));
+        let s = at.and_then(|a| self.data.get_mut(a..a + SECTOR_SIZE)).ok_or(MemError::PastEnd)?;
+        s.copy_from_slice(sector);
         Ok(())
     }
 }
@@ -290,4 +302,20 @@ pub fn root_of<D: BlockDevice>(v: &Volume<D>) -> exfat_append::Dir {
 pub fn list_root(v: &mut Volume<Mem>) -> Result<Vec<Entry>, Error<MemError>> {
     let root = v.root();
     list(v, root)
+}
+
+/// Runs `fsck.exfat -n` (relan's exfat-utils) on an image, if it is installed: `None` if it is
+/// not, else whether it finished, the lines it reported as errors, and all it said. `start` is
+/// the volume's first sector: the checker reads a volume, not a partitioned disk.
+pub fn fsck(image: &[u8], start: u64, name: &str) -> Option<(bool, Vec<String>, String)> {
+    if Command::new("fsck.exfat").arg("-V").output().is_err() {
+        return None;
+    }
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, &image[start as usize * 512..]).unwrap();
+    let out = Command::new("fsck.exfat").arg("-n").arg(&path).output().ok()?;
+    let text =
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let errors = text.lines().filter(|l| l.starts_with("ERROR")).map(str::to_owned).collect();
+    Some((text.contains("File system checking finished"), errors, text))
 }
