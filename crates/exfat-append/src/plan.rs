@@ -606,21 +606,11 @@ impl<D: BlockDevice> Volume<D> {
         name: &str,
         entries: u8,
     ) -> Result<(Pos, Option<Pos>), WriteError<D::Error, S>> {
-        let hash = name_hash(name.bytes().map(u16::from));
         let mut search = SlotSearch::new(entries);
         let mut list = Entries::new(dir);
         while let Some(item) = list.item(self).await? {
             match item {
-                Item::File(e) => {
-                    let n = e.name();
-                    let clash = e.name_is(name.as_bytes())
-                        || (n.len() == name.len()
-                            && n.iter().any(|&c| c >= 0x80)
-                            && e.name_hash == hash);
-                    if clash {
-                        return Err(WriteError::NameExists);
-                    }
-                }
+                Item::File(e) if e.may_be(name.as_bytes()) => return Err(WriteError::NameExists),
                 Item::Unused(pos) => search.unused(pos),
                 Item::End(pos) => {
                     let sector = self.read_sector(pos.lba).await?;
@@ -635,7 +625,7 @@ impl<D: BlockDevice> Volume<D> {
                         }
                     }
                 }
-                Item::Root(..) => {}
+                Item::File(_) | Item::Root(..) => {}
             }
         }
         search.found().map(|s| (s, None)).ok_or(WriteError::NoSlot)
