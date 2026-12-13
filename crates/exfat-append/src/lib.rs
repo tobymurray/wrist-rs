@@ -20,6 +20,7 @@ mod boot;
 mod checksum;
 mod crc;
 mod dir;
+mod drive;
 mod entry;
 mod error;
 mod file;

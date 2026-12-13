@@ -4,9 +4,12 @@
 //! Each step takes one sector and does a bounded amount of work on it: at most a sector of
 //! checksum or up-case table, one directory entry, or one FAT or bitmap lookup.
 
+use core::convert::Infallible;
+
 use crate::boot::{self, Boot, CHECKSUM_SECTOR, REGION};
-use crate::dir::{Dir, Item, Sets, Walk};
-use crate::entry::{BITMAP, LABEL, MAX_DIRECTORY, UPCASE};
+use crate::dir::{self, Dir, Item, Sets, Walk};
+use crate::drive::{Core, Sector, Step};
+use crate::entry::{Heap, BITMAP, LABEL, MAX_DIRECTORY, UPCASE};
 use crate::file::Extent;
 use crate::le::{byte, u16_at, u32_at, u64_at};
 use crate::upcase::{self, Check};
@@ -24,11 +27,28 @@ pub(crate) struct Opened {
     pub label_len: u8,
 }
 
-/// What opening needs next.
-pub(crate) enum Step {
-    /// The device sector to feed next.
-    Read(u64),
-    Done(Opened),
+impl Opened {
+    /// Nothing yet: what a volume holds while it opens.
+    pub(crate) fn empty() -> Self {
+        Opened {
+            geometry: Geometry { boot: Boot::default(), start: 0, checksum: 0 },
+            bitmap: NO_EXTENT,
+            upcase: NO_EXTENT,
+            upcase_checksum: 0,
+            label: [0; 11],
+            label_len: 0,
+        }
+    }
+
+    pub(crate) fn heap(&self) -> Heap {
+        self.geometry.heap()
+    }
+
+    /// The allocation bitmap's first device sector. Its clusters are one run, as opening
+    /// checked.
+    pub(crate) fn bitmap_lba(&self) -> u64 {
+        self.geometry.cluster_lba(self.bitmap.first_cluster)
+    }
 }
 
 /// The metadata whose clusters must be allocated in the bitmap, in the order checked.
@@ -78,6 +98,19 @@ enum Phase {
     Done,
 }
 
+impl<F: From<Refusal>> Core<F> for Open {
+    type W = Infallible;
+
+    fn start(&mut self, _: &Opened) -> Result<Step, F> {
+        Ok(self.need()?)
+    }
+
+    fn feed(&mut self, _: &Opened, s: &Sector) -> Result<Step, F> {
+        self.take(s)?;
+        Ok(self.need()?)
+    }
+}
+
 /// Opening a volume, stepped a sector at a time.
 pub(crate) struct Open {
     v: Opened,
@@ -109,15 +142,10 @@ impl Open {
     }
 
     fn with(start: u64, partition: Option<u64>, phase: Phase) -> Self {
+        let mut v = Opened::empty();
+        v.geometry.start = start;
         Open {
-            v: Opened {
-                geometry: Geometry { boot: Boot::default(), start, checksum: 0 },
-                bitmap: NO_EXTENT,
-                upcase: NO_EXTENT,
-                upcase_checksum: 0,
-                label: [0; 11],
-                label_len: 0,
-            },
+            v,
             partition,
             main_sum: 0,
             seen_bitmap: false,
@@ -127,15 +155,9 @@ impl Open {
         }
     }
 
-    /// What opening needs first.
-    pub(crate) fn start(&mut self) -> Result<Step, Refusal> {
-        self.need()
-    }
-
-    /// Takes the sector the last step named, and says what is needed next.
-    pub(crate) fn feed(&mut self, s: &[u8; SECTOR_SIZE]) -> Result<Step, Refusal> {
-        self.take(s)?;
-        self.need()
+    /// What opening found, once it is done.
+    pub(crate) fn opened(&self) -> Opened {
+        self.v
     }
 
     /// The sector the current phase needs, moving through phases that need none.
@@ -151,10 +173,9 @@ impl Open {
                     return Ok(Step::Read(region.saturating_add(*at)));
                 }
                 Phase::Root { walk, sets } => {
-                    if let Some(lba) = walk.need(&g)? {
+                    if let Some(lba) = dir::need(walk, sets, &g)? {
                         return Ok(Step::Read(lba));
                     }
-                    sets.ended()?;
                     self.root_scanned()?
                 }
                 Phase::BitmapRun { cluster, i } => {
@@ -206,7 +227,7 @@ impl Open {
                     };
                     Phase::Allocated { meta: next, cluster, i: 0, fat: false }
                 }
-                Phase::Done => return Ok(Step::Done(self.v)),
+                Phase::Done => return Ok(Step::Done),
             };
             self.phase = next;
         }
@@ -224,15 +245,11 @@ impl Open {
                 self.phase = Phase::Boot { backup: false, at: 0, sum: 0, boot: Boot::default() };
             }
             Phase::Boot { .. } => return self.take_boot(s),
-            Phase::Root { walk, sets } => {
-                let Some(raw) = walk.feed(&g, s)? else { return Ok(()) };
-                let first = walk.in_first_cluster();
-                match sets.feed(&raw, walk.last, first, true, heap)? {
-                    Some(Item::End(_)) => self.phase = self.root_scanned()?,
-                    Some(Item::Root(raw, first)) => self.root_entry(&raw, first)?,
-                    _ => {}
-                }
-            }
+            Phase::Root { walk, sets } => match dir::item(walk, sets, &g, s)? {
+                Some(Item::End(_)) => self.phase = self.root_scanned()?,
+                Some(Item::Root(raw, first)) => self.root_entry(&raw, first)?,
+                _ => {}
+            },
             Phase::BitmapRun { cluster, i } => {
                 let clusters = heap.clusters_for(self.v.bitmap.data_len);
                 let want = if *i == clusters {
@@ -459,18 +476,8 @@ mod tests {
         read: impl Fn(u64) -> [u8; SECTOR_SIZE],
         mut open: Open,
     ) -> (Result<Opened, Refusal>, Vec<u64>) {
-        let mut lbas = Vec::new();
-        let mut step = open.start();
-        loop {
-            match step {
-                Ok(Step::Read(lba)) => {
-                    lbas.push(lba);
-                    step = open.feed(&read(lba));
-                }
-                Ok(Step::Done(o)) => return (Ok(o), lbas),
-                Err(r) => return (Err(r), lbas),
-            }
-        }
+        let (r, lbas) = crate::drive::tests::blocking(&mut open, &Opened::empty(), read);
+        (r.map(|()| open.opened()), lbas)
     }
 
     struct Map<'a>(&'a BTreeMap<u64, [u8; SECTOR_SIZE]>);
