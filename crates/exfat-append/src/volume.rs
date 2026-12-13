@@ -1,15 +1,13 @@
 //! A mounted volume: its geometry, checked boot regions and root, and the reads the rest of
 //! the crate goes through.
 
-use crate::boot::{self, Boot, CHECKSUM_SECTOR, REGION};
-use crate::dir::{Dir, Entries, Item};
-use crate::entry::{
-    name_char_allowed, Entry, Heap, BITMAP, LABEL, MAX_DIRECTORY, MAX_NAME, UPCASE,
-};
-use crate::file::{Extent, File};
-use crate::le::{byte, u16_at, u32_at, u64_at};
-use crate::upcase::{self, Check};
-use crate::{mbr, BlockDevice, BlockDeviceWrite, Error, Refusal, SECTOR_SIZE};
+use crate::boot::Boot;
+use crate::dir::{Dir, Entries};
+use crate::entry::{name_char_allowed, Entry, Heap, MAX_DIRECTORY, MAX_NAME};
+use crate::file::Extent;
+use crate::le::{byte, u32_at};
+use crate::open::{Open, Step};
+use crate::{BlockDevice, BlockDeviceWrite, Error, Refusal, SECTOR_SIZE};
 use core::sync::atomic::{AtomicU32, Ordering};
 
 /// The opens of volumes so far, by every volume of the program: each open takes the next
@@ -28,11 +26,11 @@ const FAT_END: u32 = 0xFFFF_FFFF;
 /// The layout of a volume, from its boot sector, every field checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Geometry {
-    boot: Boot,
+    pub(crate) boot: Boot,
     /// The device sector of the boot sector.
-    start: u64,
+    pub(crate) start: u64,
     /// The main boot region's checksum.
-    checksum: u32,
+    pub(crate) checksum: u32,
 }
 
 impl Geometry {
@@ -195,11 +193,8 @@ impl<D: BlockDevice> Volume<D> {
     ///
     /// A device error, or a [`Refusal`]: one of [`partition`](crate::partition)'s, a
     /// `VolumeLength` larger than the partition, or any of [`open`](Self::open)'s.
-    pub async fn open_partition(mut device: D, index: usize) -> Result<Self, Error<D::Error>> {
-        let mut sector = [0u8; SECTOR_SIZE];
-        device.read(0, &mut sector).await.map_err(Error::Device)?;
-        let p = mbr::partition(&sector, index)?;
-        Self::open_inner(device, p.start, Some(p.sectors)).await
+    pub async fn open_partition(device: D, index: usize) -> Result<Self, Error<D::Error>> {
+        Self::drive(device, 0, Some(index)).await
     }
 
     /// Opens the volume whose boot sector is the device's sector `start`.
@@ -215,19 +210,19 @@ impl<D: BlockDevice> Volume<D> {
     ///
     /// A device error, or the [`Refusal`] for the first check that fails.
     pub async fn open(device: D, start: u64) -> Result<Self, Error<D::Error>> {
-        Self::open_inner(device, start, None).await
+        Self::drive(device, start, None).await
     }
 
-    async fn open_inner(
-        device: D,
-        start: u64,
-        partition_sectors: Option<u64>,
-    ) -> Result<Self, Error<D::Error>> {
+    /// Steps opening, reading each sector it names into the volume's one sector. The machine is
+    /// made here, not passed in, so the future holds it once.
+    async fn drive(device: D, start: u64, index: Option<usize>) -> Result<Self, Error<D::Error>> {
+        let mut open = index.map_or_else(|| Open::new(start, None), Open::partition);
+        let empty = Extent { first_cluster: 0, data_len: 0, valid_len: 0, contiguous: false };
         let mut volume = Volume {
             device,
-            geometry: Geometry { boot: Boot::default(), start, checksum: 0 },
-            bitmap: Extent { first_cluster: 0, data_len: 0, valid_len: 0, contiguous: true },
-            upcase: Extent { first_cluster: 0, data_len: 0, valid_len: 0, contiguous: false },
+            geometry: Geometry { boot: Boot::default(), start: 0, checksum: 0 },
+            bitmap: empty,
+            upcase: empty,
             upcase_checksum: 0,
             label: [0; 11],
             label_len: 0,
@@ -235,158 +230,20 @@ impl<D: BlockDevice> Volume<D> {
             sector_lba: None,
             open_id: OPENS.fetch_add(1, Ordering::Relaxed),
         };
-        let main = volume.boot_region(start).await?.ok_or(Refusal::MainBootChecksum)?;
-        if main.0.partition_offset != 0 && main.0.partition_offset != start {
-            return Err(Refusal::PartitionOffset.into());
-        }
-        if start.checked_add(main.0.volume_length).is_none() {
-            return Err(Refusal::VolumeLength.into());
-        }
-        if partition_sectors.is_some_and(|p| main.0.volume_length > p) {
-            return Err(Refusal::VolumeExceedsPartition.into());
-        }
-        let backup_start = start.saturating_add(REGION);
-        match volume.boot_region(backup_start).await {
-            Ok(Some((backup, sum))) if backup.same_volume(&main.0) && sum == main.1 => {}
-            Ok(None) => return Err(Refusal::BackupBootChecksum.into()),
-            Ok(Some(_)) | Err(Error::Refused(_)) => return Err(Refusal::BackupDiffers.into()),
-            Err(e) => return Err(e),
-        }
-        volume.geometry.boot = main.0;
-        volume.geometry.checksum = main.1;
-        volume.scan_root().await?;
-        volume.check_bitmap().await?;
-        volume.check_upcase().await?;
-        volume.check_metadata_allocated().await?;
+        let mut step = open.start()?;
+        let o = loop {
+            match step {
+                Step::Read(lba) => step = open.feed(volume.read_sector(lba).await?)?,
+                Step::Done(o) => break o,
+            }
+        };
+        volume.geometry = o.geometry;
+        volume.bitmap = o.bitmap;
+        volume.upcase = o.upcase;
+        volume.upcase_checksum = o.upcase_checksum;
+        volume.label = o.label;
+        volume.label_len = o.label_len;
         Ok(volume)
-    }
-
-    /// Reads a boot region and returns its boot sector and checksum, or `None` if its checksum
-    /// sector disagrees.
-    async fn boot_region(&mut self, start: u64) -> Result<Option<(Boot, u32)>, Error<D::Error>> {
-        let first = self.read_sector(start).await?;
-        let boot = boot::parse(first)?;
-        let mut sum = boot::checksum(0, first, true);
-        for i in 1..CHECKSUM_SECTOR {
-            let s = self.read_sector(start.saturating_add(i)).await?;
-            sum = boot::checksum(sum, s, false);
-        }
-        let check = self.read_sector(start.saturating_add(CHECKSUM_SECTOR)).await?;
-        Ok(boot::checksum_sector_holds(check, sum).then_some((boot, sum)))
-    }
-
-    /// Walks the whole root, checking every entry set, and keeps its critical entries.
-    async fn scan_root(&mut self) -> Result<(), Error<D::Error>> {
-        let mut entries = Entries::new(self.root());
-        let (mut bitmap, mut upcase, mut label) = (None, None, false);
-        while let Some(item) = entries.item(self).await? {
-            let Item::Root(raw, in_first_cluster) = item else { continue };
-            let extent = |contiguous| Extent {
-                first_cluster: u32_at(&raw, 20),
-                data_len: u64_at(&raw, 24),
-                valid_len: u64_at(&raw, 24),
-                contiguous,
-            };
-            match byte(&raw, 0) {
-                BITMAP => {
-                    if byte(&raw, 1) & 1 != 0 {
-                        return Err(Refusal::BitmapForSecondFat.into());
-                    }
-                    if bitmap.is_some() {
-                        return Err(Refusal::DuplicateBitmap.into());
-                    }
-                    if !in_first_cluster {
-                        return Err(Refusal::BitmapNotInFirstCluster.into());
-                    }
-                    bitmap = Some(extent(true));
-                }
-                UPCASE => {
-                    if upcase.is_some() {
-                        return Err(Refusal::DuplicateUpcase.into());
-                    }
-                    upcase = Some((extent(false), u32_at(&raw, 4)));
-                }
-                LABEL => {
-                    if label {
-                        return Err(Refusal::DuplicateVolumeLabel.into());
-                    }
-                    label = true;
-                    let count = byte(&raw, 1);
-                    if count > 11 {
-                        return Err(Refusal::VolumeLabel.into());
-                    }
-                    self.label_len = count;
-                    for (i, c) in self.label.iter_mut().enumerate() {
-                        *c = u16_at(&raw, i.saturating_mul(2).saturating_add(2));
-                    }
-                }
-                _ => {}
-            }
-        }
-        self.bitmap = bitmap.ok_or(Refusal::NoBitmap)?;
-        let (upcase, checksum) = upcase.ok_or(Refusal::NoUpcase)?;
-        self.upcase = upcase;
-        self.upcase_checksum = checksum;
-        Ok(())
-    }
-
-    /// The bitmap has a bit for each cluster, lies in the heap, and is one run in the FAT.
-    async fn check_bitmap(&mut self) -> Result<(), Error<D::Error>> {
-        let heap = self.heap();
-        let b = self.bitmap;
-        if b.data_len != u64::from(heap.cluster_count).div_ceil(8) {
-            return Err(Refusal::BitmapLength.into());
-        }
-        if !heap.fits(b.first_cluster, b.data_len, true) {
-            return Err(Refusal::BitmapCluster.into());
-        }
-        let clusters = heap.clusters_for(b.data_len);
-        let mut cluster = b.first_cluster;
-        for i in 1..=clusters {
-            let want =
-                if i == clusters { Next::End } else { Next::Cluster(cluster.saturating_add(1)) };
-            match self.fat_next(cluster).await {
-                Ok(n) if n == want => {}
-                Ok(_) | Err(Error::Refused(Refusal::FatEntry { .. })) => {
-                    return Err(Refusal::BitmapNotContiguous.into())
-                }
-                Err(e) => return Err(e),
-            }
-            cluster = cluster.saturating_add(1);
-        }
-        Ok(())
-    }
-
-    /// The up-case table's checksum and its ASCII range.
-    async fn check_upcase(&mut self) -> Result<(), Error<D::Error>> {
-        let u = self.upcase;
-        if u.data_len == 0 || !u.data_len.is_multiple_of(2) || u.data_len > upcase::MAX_LEN {
-            return Err(Refusal::UpcaseLength.into());
-        }
-        if !self.heap().fits(u.first_cluster, u.data_len, false) {
-            return Err(Refusal::UpcaseCluster.into());
-        }
-        let mut file = File::new(u);
-        let mut check = Check::new();
-        // A part of a sector at a time, each read from the sector cache, keeps the future small.
-        let mut buf = [0u8; 64];
-        loop {
-            let n = file.read(self, &mut buf).await?;
-            if n == 0 {
-                break;
-            }
-            buf.iter().take(n).for_each(|&b| check.feed(b));
-        }
-        Ok(check.finish(self.upcase_checksum)?)
-    }
-
-    /// The clusters of the bitmap, the up-case table and the root are allocated in the bitmap.
-    async fn check_metadata_allocated(&mut self) -> Result<(), Error<D::Error>> {
-        self.allocated(Dir::sized(self.bitmap)).await?;
-        self.allocated(Dir::sized(self.upcase)).await?;
-        // The scan stopped at the root's end-of-directory entry, so the chain may go on past
-        // where it read: it is followed to its end.
-        self.allocated(self.root()).await
     }
 
     /// Whether every cluster of `dir` is allocated in the bitmap, read a bitmap or FAT sector

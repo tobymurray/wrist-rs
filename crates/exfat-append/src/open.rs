@@ -1,0 +1,522 @@
+//! Opening a volume without I/O: a state machine that names the sector it needs next, is fed
+//! it, and ends with the volume's checked layout or the refusal of the first check that fails.
+//!
+//! Each step takes one sector and does a bounded amount of work on it: at most a sector of
+//! checksum or up-case table, one directory entry, or one FAT or bitmap lookup.
+
+use crate::boot::{self, Boot, CHECKSUM_SECTOR, REGION};
+use crate::dir::{Dir, Item, Sets, Walk};
+use crate::entry::{BITMAP, LABEL, MAX_DIRECTORY, UPCASE};
+use crate::file::Extent;
+use crate::le::{byte, u16_at, u32_at, u64_at};
+use crate::upcase::{self, Check};
+use crate::volume::{Geometry, Next};
+use crate::{mbr, Refusal, SECTOR_SIZE};
+
+/// What opening found: everything a volume keeps besides its device and sector.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Opened {
+    pub geometry: Geometry,
+    pub bitmap: Extent,
+    pub upcase: Extent,
+    pub upcase_checksum: u32,
+    pub label: [u16; 11],
+    pub label_len: u8,
+}
+
+/// What opening needs next.
+pub(crate) enum Step {
+    /// The device sector to feed next.
+    Read(u64),
+    Done(Opened),
+}
+
+/// The metadata whose clusters must be allocated in the bitmap, in the order checked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Meta {
+    Bitmap,
+    Upcase,
+    Root,
+}
+
+#[allow(clippy::large_enum_variant, reason = "no allocation; one phase at a time, in place")]
+enum Phase {
+    /// The MBR, for this partition.
+    Mbr(usize),
+    /// A boot region's sector `at`, the checksum so far and the boot sector parsed.
+    Boot {
+        backup: bool,
+        at: u64,
+        sum: u32,
+        boot: Boot,
+    },
+    /// The root, every entry set in it.
+    Root {
+        walk: Walk,
+        sets: Sets,
+    },
+    /// The bitmap's FAT entry `i` (from 1), of `cluster`.
+    BitmapRun {
+        cluster: u32,
+        i: u64,
+    },
+    /// The up-case table at `pos`, in its cluster `index`; `fat` when the FAT was asked for.
+    Upcase {
+        cluster: u32,
+        index: u64,
+        pos: u64,
+        fat: bool,
+        check: Check,
+    },
+    /// The bitmap bit of the metadata's cluster `i`, or its FAT entry when `fat`.
+    Allocated {
+        meta: Meta,
+        cluster: u32,
+        i: u64,
+        fat: bool,
+    },
+    Done,
+}
+
+/// Opening a volume, stepped a sector at a time.
+pub(crate) struct Open {
+    v: Opened,
+    /// The partition's length in sectors, if opened from an MBR.
+    partition: Option<u64>,
+    main_sum: u32,
+    seen_bitmap: bool,
+    seen_upcase: bool,
+    seen_label: bool,
+    phase: Phase,
+}
+
+const NO_EXTENT: Extent = Extent { first_cluster: 0, data_len: 0, valid_len: 0, contiguous: false };
+
+impl Open {
+    /// Opens the volume whose boot sector is device sector `start`; `partition` is the length
+    /// of the partition it is in, if known.
+    pub(crate) fn new(start: u64, partition: Option<u64>) -> Self {
+        Self::with(
+            start,
+            partition,
+            Phase::Boot { backup: false, at: 0, sum: 0, boot: Boot::default() },
+        )
+    }
+
+    /// Opens the volume in partition `index` of the MBR in device sector 0.
+    pub(crate) fn partition(index: usize) -> Self {
+        Self::with(0, None, Phase::Mbr(index))
+    }
+
+    fn with(start: u64, partition: Option<u64>, phase: Phase) -> Self {
+        Open {
+            v: Opened {
+                geometry: Geometry { boot: Boot::default(), start, checksum: 0 },
+                bitmap: NO_EXTENT,
+                upcase: NO_EXTENT,
+                upcase_checksum: 0,
+                label: [0; 11],
+                label_len: 0,
+            },
+            partition,
+            main_sum: 0,
+            seen_bitmap: false,
+            seen_upcase: false,
+            seen_label: false,
+            phase,
+        }
+    }
+
+    /// What opening needs first.
+    pub(crate) fn start(&mut self) -> Result<Step, Refusal> {
+        self.need()
+    }
+
+    /// Takes the sector the last step named, and says what is needed next.
+    pub(crate) fn feed(&mut self, s: &[u8; SECTOR_SIZE]) -> Result<Step, Refusal> {
+        self.take(s)?;
+        self.need()
+    }
+
+    /// The sector the current phase needs, moving through phases that need none.
+    fn need(&mut self) -> Result<Step, Refusal> {
+        let g = self.v.geometry;
+        let heap = g.heap();
+        // Each turn either names a sector or moves to a later phase, so at most once a phase.
+        loop {
+            let next = match &mut self.phase {
+                Phase::Mbr(_) => return Ok(Step::Read(0)),
+                Phase::Boot { backup, at, .. } => {
+                    let region = if *backup { g.start.saturating_add(REGION) } else { g.start };
+                    return Ok(Step::Read(region.saturating_add(*at)));
+                }
+                Phase::Root { walk, sets } => {
+                    if let Some(lba) = walk.need(&g)? {
+                        return Ok(Step::Read(lba));
+                    }
+                    sets.ended()?;
+                    self.root_scanned()?
+                }
+                Phase::BitmapRun { cluster, i } => {
+                    if *i <= heap.clusters_for(self.v.bitmap.data_len) {
+                        return Ok(Step::Read(g.fat_lba(*cluster)));
+                    }
+                    self.upcase_start()?
+                }
+                Phase::Upcase { cluster, index, pos, fat, check } => {
+                    let len = self.v.upcase.data_len;
+                    if *pos >= len {
+                        check.finish(self.v.upcase_checksum)?;
+                        Phase::Allocated {
+                            meta: Meta::Bitmap,
+                            cluster: self.v.bitmap.first_cluster,
+                            i: 0,
+                            fat: false,
+                        }
+                    } else {
+                        *fat = pos.checked_shr(heap.cluster_bytes_shift).unwrap_or(0) > *index;
+                        if *fat {
+                            if index.saturating_add(1) >= heap.clusters_for(len) {
+                                return Err(Refusal::ChainTooShort);
+                            }
+                            return Ok(Step::Read(g.fat_lba(*cluster)));
+                        }
+                        let in_cluster = *pos & heap.cluster_bytes().saturating_sub(1);
+                        return Ok(Step::Read(
+                            g.cluster_lba(*cluster).saturating_add(in_cluster >> 9),
+                        ));
+                    }
+                }
+                Phase::Allocated { meta, cluster, i, fat } => {
+                    if *fat {
+                        return Ok(Step::Read(g.fat_lba(*cluster)));
+                    }
+                    let (len, next) = match meta {
+                        Meta::Bitmap => (self.v.bitmap.data_len, Meta::Upcase),
+                        Meta::Upcase => (self.v.upcase.data_len, Meta::Root),
+                        Meta::Root => (MAX_DIRECTORY, Meta::Root),
+                    };
+                    if *meta == Meta::Root || *i < heap.clusters_for(len) {
+                        let (lba, ..) = g.bitmap_bit(self.v.bitmap.first_cluster, *cluster)?;
+                        return Ok(Step::Read(lba));
+                    }
+                    let cluster = match next {
+                        Meta::Upcase => self.v.upcase.first_cluster,
+                        _ => g.boot.root_cluster,
+                    };
+                    Phase::Allocated { meta: next, cluster, i: 0, fat: false }
+                }
+                Phase::Done => return Ok(Step::Done(self.v)),
+            };
+            self.phase = next;
+        }
+    }
+
+    /// Takes the sector the current phase named.
+    fn take(&mut self, s: &[u8; SECTOR_SIZE]) -> Result<(), Refusal> {
+        let g = self.v.geometry;
+        let heap = g.heap();
+        match &mut self.phase {
+            Phase::Mbr(index) => {
+                let p = mbr::partition(s, *index)?;
+                self.v.geometry.start = p.start;
+                self.partition = Some(p.sectors);
+                self.phase = Phase::Boot { backup: false, at: 0, sum: 0, boot: Boot::default() };
+            }
+            Phase::Boot { .. } => return self.take_boot(s),
+            Phase::Root { walk, sets } => {
+                let Some(raw) = walk.feed(&g, s)? else { return Ok(()) };
+                let first = walk.in_first_cluster();
+                match sets.feed(&raw, walk.last, first, true, heap)? {
+                    Some(Item::End(_)) => self.phase = self.root_scanned()?,
+                    Some(Item::Root(raw, first)) => self.root_entry(&raw, first)?,
+                    _ => {}
+                }
+            }
+            Phase::BitmapRun { cluster, i } => {
+                let clusters = heap.clusters_for(self.v.bitmap.data_len);
+                let want = if *i == clusters {
+                    Next::End
+                } else {
+                    Next::Cluster(cluster.saturating_add(1))
+                };
+                // An entry outside the heap is as much a break in the run as a wrong one.
+                if g.fat_entry(s, *cluster) != Ok(want) {
+                    return Err(Refusal::BitmapNotContiguous);
+                }
+                *cluster = cluster.saturating_add(1);
+                *i = i.saturating_add(1);
+            }
+            Phase::Upcase { cluster, index, pos, fat, check } => {
+                if *fat {
+                    match g.fat_entry(s, *cluster)? {
+                        Next::Cluster(c) => *cluster = c,
+                        Next::End => return Err(Refusal::ChainTooShort),
+                    }
+                    *index = index.saturating_add(1);
+                } else {
+                    let offset = usize::try_from(*pos & 511).unwrap_or(0);
+                    let left = self.v.upcase.data_len.saturating_sub(*pos);
+                    let take = SECTOR_SIZE
+                        .saturating_sub(offset)
+                        .min(usize::try_from(left).unwrap_or(usize::MAX));
+                    for &b in s.get(offset..offset.saturating_add(take)).unwrap_or(&[]) {
+                        check.feed(b);
+                    }
+                    *pos = pos.saturating_add(take as u64);
+                }
+            }
+            Phase::Allocated { meta, cluster, i, fat } => {
+                if *fat {
+                    *fat = false;
+                    match (g.fat_entry(s, *cluster)?, *meta) {
+                        (Next::End, Meta::Root) => self.phase = Phase::Done,
+                        (Next::End, _) => return Err(Refusal::ChainTooShort),
+                        // The scan stopped at the root's end-of-directory entry, so the chain
+                        // may go on past where it read, but no further than a directory may.
+                        (Next::Cluster(_), Meta::Root)
+                            if *i >= heap.clusters_for(MAX_DIRECTORY) =>
+                        {
+                            return Err(Refusal::ChainTooLong)
+                        }
+                        (Next::Cluster(c), _) => *cluster = c,
+                    }
+                    return Ok(());
+                }
+                let (_, at, mask) = g.bitmap_bit(self.v.bitmap.first_cluster, *cluster)?;
+                if byte(s, at) & mask == 0 {
+                    return Err(Refusal::MetadataNotAllocated);
+                }
+                *i = i.saturating_add(1);
+                match meta {
+                    // The bitmap is one run.
+                    Meta::Bitmap => *cluster = cluster.saturating_add(1),
+                    Meta::Upcase => *fat = *i < heap.clusters_for(self.v.upcase.data_len),
+                    Meta::Root => *fat = true,
+                }
+            }
+            Phase::Done => {}
+        }
+        Ok(())
+    }
+
+    /// Takes a boot region's sector.
+    fn take_boot(&mut self, s: &[u8; SECTOR_SIZE]) -> Result<(), Refusal> {
+        let g = self.v.geometry;
+        let Phase::Boot { backup, at, sum, boot } = &mut self.phase else { return Ok(()) };
+        if *at == 0 {
+            *boot = match boot::parse(s) {
+                Ok(b) => b,
+                Err(_) if *backup => return Err(Refusal::BackupDiffers),
+                Err(r) => return Err(r),
+            };
+            *sum = boot::checksum(0, s, true);
+        } else if *at < CHECKSUM_SECTOR {
+            *sum = boot::checksum(*sum, s, false);
+        } else if !boot::checksum_sector_holds(s, *sum) {
+            return Err(if *backup {
+                Refusal::BackupBootChecksum
+            } else {
+                Refusal::MainBootChecksum
+            });
+        } else if *backup {
+            if !boot.same_volume(&g.boot) || *sum != self.main_sum {
+                return Err(Refusal::BackupDiffers);
+            }
+            let walk = Walk::new(Dir::root(g.boot.root_cluster));
+            self.phase = Phase::Root { walk, sets: Sets::default() };
+            return Ok(());
+        } else {
+            let (start, b) = (g.start, *boot);
+            if b.partition_offset != 0 && b.partition_offset != start {
+                return Err(Refusal::PartitionOffset);
+            }
+            if start.checked_add(b.volume_length).is_none() {
+                return Err(Refusal::VolumeLength);
+            }
+            if self.partition.is_some_and(|p| b.volume_length > p) {
+                return Err(Refusal::VolumeExceedsPartition);
+            }
+            self.v.geometry.boot = b;
+            self.main_sum = *sum;
+            self.v.geometry.checksum = *sum;
+            self.phase = Phase::Boot { backup: true, at: 0, sum: 0, boot: Boot::default() };
+            return Ok(());
+        }
+        *at = at.saturating_add(1);
+        Ok(())
+    }
+
+    /// Keeps a critical entry of the root.
+    fn root_entry(&mut self, raw: &[u8; 32], in_first_cluster: bool) -> Result<(), Refusal> {
+        let extent = |contiguous| Extent {
+            first_cluster: u32_at(raw, 20),
+            data_len: u64_at(raw, 24),
+            valid_len: u64_at(raw, 24),
+            contiguous,
+        };
+        match byte(raw, 0) {
+            BITMAP => {
+                if byte(raw, 1) & 1 != 0 {
+                    return Err(Refusal::BitmapForSecondFat);
+                }
+                if self.seen_bitmap {
+                    return Err(Refusal::DuplicateBitmap);
+                }
+                if !in_first_cluster {
+                    return Err(Refusal::BitmapNotInFirstCluster);
+                }
+                self.seen_bitmap = true;
+                self.v.bitmap = extent(true);
+            }
+            UPCASE => {
+                if self.seen_upcase {
+                    return Err(Refusal::DuplicateUpcase);
+                }
+                self.seen_upcase = true;
+                self.v.upcase = extent(false);
+                self.v.upcase_checksum = u32_at(raw, 4);
+            }
+            LABEL => {
+                if self.seen_label {
+                    return Err(Refusal::DuplicateVolumeLabel);
+                }
+                self.seen_label = true;
+                let count = byte(raw, 1);
+                if count > 11 {
+                    return Err(Refusal::VolumeLabel);
+                }
+                self.v.label_len = count;
+                for (i, c) in self.v.label.iter_mut().enumerate() {
+                    *c = u16_at(raw, i.saturating_mul(2).saturating_add(2));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The root is scanned: it must have had a bitmap and an up-case table, and the bitmap a
+    /// bit for each cluster, in the heap.
+    fn root_scanned(&self) -> Result<Phase, Refusal> {
+        if !self.seen_bitmap {
+            return Err(Refusal::NoBitmap);
+        }
+        if !self.seen_upcase {
+            return Err(Refusal::NoUpcase);
+        }
+        let heap = self.v.geometry.heap();
+        let b = self.v.bitmap;
+        if b.data_len != u64::from(heap.cluster_count).div_ceil(8) {
+            return Err(Refusal::BitmapLength);
+        }
+        if !heap.fits(b.first_cluster, b.data_len, true) {
+            return Err(Refusal::BitmapCluster);
+        }
+        Ok(Phase::BitmapRun { cluster: b.first_cluster, i: 1 })
+    }
+
+    /// The bitmap is one run: the up-case table's length and place come next, then its bytes.
+    fn upcase_start(&self) -> Result<Phase, Refusal> {
+        let u = self.v.upcase;
+        if u.data_len == 0 || !u.data_len.is_multiple_of(2) || u.data_len > upcase::MAX_LEN {
+            return Err(Refusal::UpcaseLength);
+        }
+        if !self.v.geometry.heap().fits(u.first_cluster, u.data_len, false) {
+            return Err(Refusal::UpcaseCluster);
+        }
+        Ok(Phase::Upcase {
+            cluster: u.first_cluster,
+            index: 0,
+            pos: 0,
+            fat: false,
+            check: Check::new(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BlockDevice, Volume};
+    use std::collections::BTreeMap;
+    use std::vec::Vec;
+
+    /// A fixture's nonzero sectors, by index; every other sector is zero.
+    fn sectors(name: &str) -> BTreeMap<u64, [u8; SECTOR_SIZE]> {
+        let path = std::format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+        let file = std::fs::read(path).unwrap();
+        let recs = file[8..].as_chunks::<516>().0;
+        recs.iter()
+            .map(|r| {
+                (u32::from_le_bytes(r[..4].try_into().unwrap()).into(), r[4..].try_into().unwrap())
+            })
+            .collect()
+    }
+
+    /// Opening driven without an executor: read, feed, until done or refused.
+    fn open_blocking(
+        read: impl Fn(u64) -> [u8; SECTOR_SIZE],
+        mut open: Open,
+    ) -> (Result<Opened, Refusal>, Vec<u64>) {
+        let mut lbas = Vec::new();
+        let mut step = open.start();
+        loop {
+            match step {
+                Ok(Step::Read(lba)) => {
+                    lbas.push(lba);
+                    step = open.feed(&read(lba));
+                }
+                Ok(Step::Done(o)) => return (Ok(o), lbas),
+                Err(r) => return (Err(r), lbas),
+            }
+        }
+    }
+
+    struct Map<'a>(&'a BTreeMap<u64, [u8; SECTOR_SIZE]>);
+    impl BlockDevice for Map<'_> {
+        type Error = ();
+        #[allow(clippy::unused_async_trait_impl, reason = "a sync device, awaited")]
+        async fn read(&mut self, lba: u64, s: &mut [u8; SECTOR_SIZE]) -> Result<(), ()> {
+            *s = self.0.get(&lba).copied().unwrap_or([0; SECTOR_SIZE]);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_blocking_driver_opens_what_the_async_one_does() {
+        for name in ["mkexfatfs-512.sparse", "mkexfatfs-4k.sparse", "mkexfatfs-32k.sparse"] {
+            let map = sectors(name);
+            let read = |lba| map.get(&lba).copied().unwrap_or([0; SECTOR_SIZE]);
+            let (o, lbas) = open_blocking(read, Open::new(0, None));
+            let o = o.unwrap();
+            let v = embassy_futures::block_on(Volume::open(Map(&map), 0)).unwrap();
+            assert_eq!(v.geometry(), &o.geometry, "{name}");
+            assert_eq!(v.bitmap(), (o.bitmap.first_cluster, o.bitmap.data_len));
+            assert_eq!(v.upcase_table().2, o.upcase_checksum);
+            std::println!("{name}: {} steps", lbas.len());
+        }
+    }
+
+    #[test]
+    fn a_spoiled_byte_is_refused_or_opened_in_a_bounded_number_of_steps() {
+        // Each byte of the boot sector and the root's first sector spoiled in turn, stepped
+        // with no executor at all: every run ends.
+        let map = sectors("mkexfatfs-4k.sparse");
+        let (Ok(o), _) =
+            open_blocking(|l| map.get(&l).copied().unwrap_or([0; 512]), Open::new(0, None))
+        else {
+            panic!()
+        };
+        let root = o.geometry.cluster_lba(o.geometry.boot.root_cluster);
+        for lba in [0, root] {
+            for at in 0..SECTOR_SIZE {
+                let mut spoiled = map.clone();
+                spoiled.entry(lba).or_insert([0; SECTOR_SIZE])[at] ^= 0x5A;
+                let read = |l| spoiled.get(&l).copied().unwrap_or([0; SECTOR_SIZE]);
+                let (_, lbas) = open_blocking(read, Open::new(0, None));
+                assert!(lbas.len() < 100_000, "{lba} {at}");
+            }
+        }
+    }
+}
