@@ -371,3 +371,35 @@ fn device_errors_are_passed_through() {
     short.truncate(64 * 512);
     assert_eq!(open(short).map(|_| ()), Err(Error::Device(MemError::PastEnd)));
 }
+
+#[test]
+fn a_read_far_into_a_contiguous_file_walks_no_clusters() {
+    // 512-byte clusters: a run of 1.8 million clusters, its last byte read after a seek.
+    let len: u64 = 900 << 20;
+    let image = formatted(1024 * MIB, false, 512, |fs| {
+        fs.open(0, "big.bin", CREATE_ALWAYS | WRITE).unwrap();
+        fs.expand(0, len).unwrap();
+        fs.close(0).unwrap();
+    });
+    let mut img = Img::new(image);
+    let at = img.set_in(img.root, "big.bin");
+    img.put_u64(at + 32 + 8, len);
+    img.fix_set(at);
+    let mut v = block_on(Volume::open(Mem::new(img.data), 0)).unwrap();
+    let e = find(&mut v, "big.bin");
+    assert!(e.is_contiguous());
+    let mut time = |pos: u64| {
+        (0..5)
+            .map(|_| {
+                let mut f = e.file().unwrap();
+                f.seek(pos);
+                let t = std::time::Instant::now();
+                assert_eq!(block_on(f.read(&mut v, &mut [0u8; 1])).unwrap(), 1);
+                t.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let (near, far) = (time(0), time(len - 1));
+    assert!(far < near * 50 + std::time::Duration::from_micros(50), "{near:?} then {far:?}");
+}
