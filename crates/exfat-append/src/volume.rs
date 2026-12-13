@@ -500,6 +500,11 @@ impl<D: BlockDevice> Volume<D> {
         self.read_sector(lba).await
     }
 
+    /// The cached sector, if it is `lba`.
+    pub(crate) fn cached(&self, lba: u64) -> Option<&[u8; SECTOR_SIZE]> {
+        (self.sector_lba == Some(lba)).then_some(&self.sector)
+    }
+
     /// Reads a sector through the one-sector cache.
     pub(crate) async fn read_sector(
         &mut self,

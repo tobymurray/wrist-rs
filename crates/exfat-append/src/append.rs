@@ -121,7 +121,6 @@ impl<D: BlockDeviceWrite> Volume<D> {
         let (data_lba, data_sectors) = plan.data_sectors();
         let directory_from = bitmap_sectors.saturating_add(data_sectors);
         let (mut written, mut read) = (Crc32::new(), Crc32::new());
-        let mut before = [0u8; SECTOR_SIZE];
         let mut index = 0u64;
         while let Some((lba, kind)) = plan.write(index) {
             if index == directory_from {
@@ -144,33 +143,46 @@ impl<D: BlockDeviceWrite> Volume<D> {
                     .await?;
                 written.bytes(after.get(..n).unwrap_or(&[]));
             } else {
-                before = *self.read_fresh(lba).await?;
-                verifier.build(&before, &mut after).map_err(WriteError::Violation)?;
+                let before = self.read_fresh(lba).await?;
+                verifier.build(before, &mut after).map_err(WriteError::Violation)?;
             }
-            let b = (kind != WriteKind::Data).then_some(&before);
-            self.put(&mut verifier, guard, index, (lba, kind), b, &after).await?;
-            if kind == WriteKind::Directory && *self.read_fresh(lba).await? != after {
-                return Err(WriteError::ReadBack { lba });
+            self.put(&mut verifier, guard, index, (lba, kind), &after).await?;
+            if kind == WriteKind::Directory {
+                self.read_back(lba, &after).await?;
             }
             index = index.saturating_add(1);
         }
         Ok(Appended { first_cluster: run.first, clusters: run.clusters, crc: read.value() })
     }
 
-    /// Checks a write with the verifier and the guard, then makes it.
+    /// Checks a write with the verifier and the guard, then makes it. A bitmap or directory
+    /// write's before-image is the sector cache, which the read just before filled.
     pub(crate) async fn put<S, G: Guard>(
         &mut self,
         verifier: &mut Verifier<'_>,
         guard: &mut G,
         index: u64,
         (lba, kind): (u64, WriteKind),
-        before: Option<&[u8; SECTOR_SIZE]>,
         after: &[u8; SECTOR_SIZE],
     ) -> Result<(), WriteError<D::Error, S>> {
+        let before = if kind == WriteKind::Data { None } else { self.cached(lba) };
         verifier.check(lba, before, after).map_err(WriteError::Violation)?;
         if !guard.admit(&SectorWrite { index, lba, kind, before, after }) {
             return Err(WriteError::Guard { index, lba });
         }
         self.write_sector(lba, after).await.map_err(WriteError::Device)
+    }
+
+    /// Reads a sector just written afresh: it must hold what was written.
+    pub(crate) async fn read_back<S>(
+        &mut self,
+        lba: u64,
+        want: &[u8; SECTOR_SIZE],
+    ) -> Result<(), WriteError<D::Error, S>> {
+        if self.read_fresh(lba).await? == want {
+            Ok(())
+        } else {
+            Err(WriteError::ReadBack { lba })
+        }
     }
 }
