@@ -110,6 +110,63 @@ impl Geometry {
     pub fn percent_in_use(&self) -> u8 {
         self.boot.percent_in_use
     }
+
+    pub(crate) fn heap(&self) -> Heap {
+        Heap {
+            cluster_count: self.boot.cluster_count,
+            cluster_bytes_shift: u32::from(self.boot.cluster_shift).saturating_add(9),
+        }
+    }
+
+    /// The device sector a cluster of the heap starts at. Callers pass clusters already checked
+    /// to be in the heap, whose sectors the geometry checks keep inside the volume.
+    pub(crate) fn cluster_lba(&self, cluster: u32) -> u64 {
+        let index = u64::from(cluster.saturating_sub(2));
+        self.start
+            .saturating_add(self.boot.heap_offset.into())
+            .saturating_add(index.checked_shl(self.boot.cluster_shift.into()).unwrap_or(u64::MAX))
+    }
+
+    /// The device sector holding the FAT entry of `cluster`.
+    pub(crate) fn fat_lba(&self, cluster: u32) -> u64 {
+        self.start
+            .saturating_add(self.boot.fat_offset.into())
+            .saturating_add(u64::from(cluster) / 128)
+    }
+
+    /// The FAT entry of `cluster`, from the sector [`fat_lba`](Self::fat_lba) names.
+    pub(crate) fn fat_entry(
+        &self,
+        sector: &[u8; SECTOR_SIZE],
+        cluster: u32,
+    ) -> Result<Next, Refusal> {
+        let at = usize::try_from(cluster % 128).unwrap_or(0).saturating_mul(4);
+        let value = u32_at(sector, at);
+        if value == FAT_END {
+            Ok(Next::End)
+        } else if self.heap().contains(value) {
+            Ok(Next::Cluster(value))
+        } else {
+            Err(Refusal::FatEntry { cluster, value })
+        }
+    }
+
+    /// Where `cluster`'s bit is in a bitmap starting at `bitmap`: its device sector, and the
+    /// byte and the mask of the bit in it.
+    pub(crate) fn bitmap_bit(
+        &self,
+        bitmap: u32,
+        cluster: u32,
+    ) -> Result<(u64, usize, u8), Refusal> {
+        if !self.heap().contains(cluster) {
+            return Err(Refusal::FileCluster);
+        }
+        let bit = u64::from(cluster.saturating_sub(2));
+        let byte_index = bit >> 3;
+        let lba = self.cluster_lba(bitmap).saturating_add(byte_index >> 9);
+        let at = usize::try_from(byte_index & 511).unwrap_or(0);
+        Ok((lba, at, 1u8.checked_shl(u32::try_from(bit & 7).unwrap_or(0)).unwrap_or(0)))
+    }
 }
 
 /// An exFAT volume on a [`BlockDevice`], its boot regions, root directory, allocation bitmap
@@ -456,15 +513,8 @@ impl<D: BlockDevice> Volume<D> {
     ///
     /// A device error, or [`Refusal::FileCluster`] if `cluster` is not a cluster of the heap.
     pub async fn cluster_allocated(&mut self, cluster: u32) -> Result<bool, Error<D::Error>> {
-        if !self.heap().contains(cluster) {
-            return Err(Refusal::FileCluster.into());
-        }
-        let bit = u64::from(cluster.saturating_sub(2));
-        let byte_index = bit >> 3;
-        let lba = self.cluster_lba(self.bitmap.first_cluster).saturating_add(byte_index >> 9);
-        let at = usize::try_from(byte_index & 511).unwrap_or(0);
-        let sector = self.read_sector(lba).await?;
-        Ok(byte(sector, at).checked_shr(u32::try_from(bit & 7).unwrap_or(0)).unwrap_or(0) & 1 != 0)
+        let (lba, at, mask) = self.geometry.bitmap_bit(self.bitmap.first_cluster, cluster)?;
+        Ok(byte(self.read_sector(lba).await?, at) & mask != 0)
     }
 
     /// This open's number: no other open of any volume has it.
@@ -473,41 +523,18 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     pub(crate) fn heap(&self) -> Heap {
-        Heap {
-            cluster_count: self.geometry.boot.cluster_count,
-            cluster_bytes_shift: u32::from(self.geometry.boot.cluster_shift).saturating_add(9),
-        }
+        self.geometry.heap()
     }
 
-    /// The device sector a cluster of the heap starts at. Callers pass clusters already checked
-    /// to be in the heap, whose sectors the geometry checks keep inside the volume.
+    /// The device sector a cluster of the heap starts at; see [`Geometry::cluster_lba`].
     pub(crate) fn cluster_lba(&self, cluster: u32) -> u64 {
-        let b = &self.geometry.boot;
-        let index = u64::from(cluster.saturating_sub(2));
-        self.geometry
-            .start
-            .saturating_add(b.heap_offset.into())
-            .saturating_add(index.checked_shl(b.cluster_shift.into()).unwrap_or(u64::MAX))
+        self.geometry.cluster_lba(cluster)
     }
 
     /// The FAT entry of `cluster`, which must be in the heap.
     pub(crate) async fn fat_next(&mut self, cluster: u32) -> Result<Next, Error<D::Error>> {
-        let heap = self.heap();
-        let b = self.geometry.boot;
-        let lba = self
-            .geometry
-            .start
-            .saturating_add(b.fat_offset.into())
-            .saturating_add(u64::from(cluster) / 128);
-        let at = usize::try_from(cluster % 128).unwrap_or(0).saturating_mul(4);
-        let value = u32_at(self.read_sector(lba).await?, at);
-        if value == FAT_END {
-            Ok(Next::End)
-        } else if heap.contains(value) {
-            Ok(Next::Cluster(value))
-        } else {
-            Err(Refusal::FatEntry { cluster, value }.into())
-        }
+        let g = self.geometry;
+        Ok(g.fat_entry(self.read_sector(g.fat_lba(cluster)).await?, cluster)?)
     }
 
     /// The allocation bitmap's first device sector. Its clusters are one run, as opening
