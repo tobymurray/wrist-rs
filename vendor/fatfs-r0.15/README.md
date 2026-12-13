@@ -3,7 +3,8 @@
 ChaN's FatFs, release R0.15, from the author's own archive
 <http://elm-chan.org/fsw/ff/arc/ff15.zip> (SHA-256
 `e0d76654d877e6c74be5ea3c395808794d495169514e98cbf6046168b8f4f070`). It is under ChaN's
-one-clause BSD-style licence, [LICENSE.txt](LICENSE.txt), which every file keeps in its header.
+one-clause BSD-style licence, [LICENSE.txt](LICENSE.txt), which each source file keeps in its
+header.
 
 It is the code the stock firmware mounts and formats its eMMC volumes with, so
 [`crates/exfat-append/fatfs-oracle`](../../crates/exfat-append/fatfs-oracle) builds it on the host
