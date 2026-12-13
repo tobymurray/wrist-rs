@@ -20,12 +20,20 @@ fn a_fresh_stock_volume_opens_with_the_layout_stock_gives_it() {
     assert_eq!(g.volume_length(), 16 * 2048 - 63);
     assert!(g.cluster_count() > 3900);
     assert_eq!(g.volume_flags(), 0);
+    // The FAT holds an entry for each cluster and the two reserved, in whole sectors at least.
+    let fat_entries = u64::from(g.fat_length()) * 512 / 4;
+    assert!(fat_entries >= u64::from(g.cluster_count()) + 2 && g.fat_length() > 1);
+    assert!(g.fat_offset() + g.fat_length() <= g.cluster_heap_offset());
     let (bitmap_first, bitmap_len) = v.bitmap();
     assert_eq!(bitmap_len, u64::from(g.cluster_count()).div_ceil(8));
     assert!(bitmap_first >= 2);
     let (_, upcase_len, _) = v.upcase_table();
     assert!(upcase_len > 0 && upcase_len % 2 == 0);
     assert_eq!(v.label(), []);
+    // Its layout prints, not its sector.
+    let shown = format!("{v:?}");
+    assert!(shown.starts_with("Volume { geometry: ") && shown.ends_with(", .. }"), "{shown}");
+    assert!(shown.contains("upcase"), "{shown}");
 }
 
 #[test]
@@ -437,4 +445,37 @@ fn a_listing_or_a_read_dropped_part_way_leaves_it_where_the_last_call_did() {
     assert_eq!(read_all(&mut v, &big, 8192).unwrap(), pattern(64 * 1024, 7));
     let n = block_on(file.read(&mut v, &mut buf)).unwrap();
     assert_eq!((n, &buf[..], file.position()), (8192, &pattern(8192, 7)[..], 8192));
+}
+
+#[test]
+fn a_bitmap_followed_by_a_free_cluster_opens() {
+    // Only the bitmap's own clusters are checked as allocated: the up-case table moved to the
+    // heap's end leaves the cluster after the bitmap free.
+    let mut img = Img::new(stock(16 * 2048, |_| {}));
+    let v = open_ok(img.data.clone());
+    let (bitmap, bitmap_len) = v.bitmap();
+    let (upcase, upcase_len, _) = v.upcase_table();
+    let count = v.geometry().cluster_count();
+    drop(v);
+    let cs = img.cluster_size;
+    assert_eq!(u64::from(upcase), u64::from(bitmap) + bitmap_len.div_ceil(cs));
+    let n = upcase_len.div_ceil(cs) as u32;
+    let to = count + 2 - n;
+    let mut c = upcase;
+    for k in 0..n {
+        let (from, dest) = (img.cluster(c), img.cluster(to + k));
+        let bytes = img.data[from..from + cs as usize].to_vec();
+        img.data[dest..dest + cs as usize].copy_from_slice(&bytes);
+        let next = img.fat(c);
+        img.set_fat(c, 0);
+        img.set_bit(c, false);
+        img.set_fat(to + k, if k + 1 == n { 0xFFFF_FFFF } else { to + k + 1 });
+        img.set_bit(to + k, true);
+        c = next;
+    }
+    let at = img.root_entry(0x82);
+    img.put_u32(at + 20, to);
+    let v = open_ok(img.data);
+    assert_eq!(v.upcase_table().0, to);
+    assert!(!block_on(open_ok(v.into_device().data).cluster_allocated(upcase)).unwrap());
 }
