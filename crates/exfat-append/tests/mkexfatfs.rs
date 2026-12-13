@@ -135,25 +135,15 @@ fn fatfs_writes_into_mkexfatfs_volumes_and_they_read_back() {
     }
 }
 
-/// Runs `fsck.exfat -n` on an image, if it is installed: `None` if it is not, else whether it
-/// found nothing wrong and what it said.
+/// Runs `fsck.exfat -n` on a volume that starts at sector 0, if it is installed: `None` if it
+/// is not, else whether it found nothing wrong and what it said.
 ///
 /// FatFs never sets a file's last access time, and exfat-utils' checker reports the zero it
 /// leaves as "bad date 1980-00-00", so that one complaint is not counted.
 fn fsck(image: &[u8], name: &str) -> Option<(bool, String)> {
-    if !tool("fsck.exfat") {
-        return None;
-    }
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    std::fs::write(&path, image).unwrap();
-    let out = Command::new("fsck.exfat").arg("-n").arg(&path).output().ok()?;
-    let text =
-        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    let errors = text
-        .lines()
-        .filter(|l| l.starts_with("ERROR"))
-        .filter(|l| *l != "ERROR: bad date 1980-00-00.");
-    Some((errors.count() == 0 && text.contains("File system checking finished"), text))
+    let (finished, errors, text) = common::fsck(image, 0, name)?;
+    let errors = errors.iter().filter(|l| *l != "ERROR: bad date 1980-00-00.").count();
+    Some((finished && errors == 0, text))
 }
 
 #[test]
