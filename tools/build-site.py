@@ -14,8 +14,7 @@ REPO = 'https://github.com/tobymurray/wrist-rs'
 
 
 def fill(release):
-    """The page's {{href}}, {{label}}, {{meta}} and {{guide}}, from a release or none: the install
-    guide is the release's own, which matches its download."""
+    """The page's placeholders, from a release or none; the install guide is the release's, to match its download."""
     zips = [a for a in release.get('assets', [])
             if a['name'].endswith('.zip') and not a['name'].endswith('-debug.zip')]
     if not zips:
