@@ -9,11 +9,11 @@ use core::convert::Infallible;
 use crate::boot::{self, Boot, CHECKSUM_SECTOR, REGION};
 use crate::dir::{self, Dir, Item, Sets, Walk};
 use crate::drive::{Core, Sector, Step};
-use crate::entry::{Heap, BITMAP, LABEL, MAX_DIRECTORY, UPCASE};
+use crate::entry::{Heap, BITMAP, LABEL, UPCASE};
 use crate::file::{Extent, File};
 use crate::le::{byte, u16_at, u32_at, u64_at};
 use crate::upcase::{self, Check};
-use crate::volume::{Geometry, Next};
+use crate::volume::{Allocated, Geometry, Next};
 use crate::{mbr, Lba, Refusal, SECTOR_SIZE};
 
 /// What opening found: everything a volume keeps besides its device and sector.
@@ -52,7 +52,7 @@ impl Opened {
 }
 
 /// The metadata whose clusters must be allocated in the bitmap, in the order checked.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Meta {
     Bitmap,
     Upcase,
@@ -85,12 +85,10 @@ enum Phase {
         table: File,
         check: Check,
     },
-    /// The bitmap bit of the metadata's cluster `i`, or its FAT entry when `fat`.
+    /// The metadata's clusters, each of which must be allocated.
     Allocated {
         meta: Meta,
-        cluster: u32,
-        i: u64,
-        fat: bool,
+        check: Allocated,
     },
     Done,
 }
@@ -203,29 +201,26 @@ impl Open {
                     check.finish(self.v.upcase_checksum)?;
                     Phase::Allocated {
                         meta: Meta::Bitmap,
-                        cluster: self.v.bitmap.first_cluster,
-                        i: 0,
-                        fat: false,
+                        check: Allocated::new(Dir::sized(self.v.bitmap), heap),
                     }
                 }
-                Phase::Allocated { meta, cluster, i, fat } => {
-                    if *fat {
-                        return Ok(Step::Read(g.fat_lba(*cluster)));
-                    }
-                    let (len, next) = match meta {
-                        Meta::Bitmap => (self.v.bitmap.data_len, Meta::Upcase),
-                        Meta::Upcase => (self.v.upcase.data_len, Meta::Root),
-                        Meta::Root => (MAX_DIRECTORY, Meta::Root),
-                    };
-                    if *meta == Meta::Root || *i < heap.clusters_for(len) {
-                        let (lba, ..) = g.bitmap_bit(self.v.bitmap.first_cluster, *cluster)?;
+                Phase::Allocated { meta, check } => {
+                    if let Some(lba) = check.need(&self.v)? {
                         return Ok(Step::Read(lba));
                     }
-                    let cluster = match next {
-                        Meta::Upcase => self.v.upcase.first_cluster,
-                        _ => g.boot.root_cluster,
-                    };
-                    Phase::Allocated { meta: next, cluster, i: 0, fat: false }
+                    // The scan stopped at the root's end-of-directory entry, so its chain may
+                    // go on past where it read: it is followed to its end.
+                    match meta {
+                        Meta::Bitmap => Phase::Allocated {
+                            meta: Meta::Upcase,
+                            check: Allocated::new(Dir::sized(self.v.upcase), heap),
+                        },
+                        Meta::Upcase => Phase::Allocated {
+                            meta: Meta::Root,
+                            check: Allocated::new(Dir::root(g.boot.root_cluster), heap),
+                        },
+                        Meta::Root => Phase::Done,
+                    }
                 }
                 Phase::Done => return Ok(Step::Done),
             };
@@ -269,35 +264,7 @@ impl Open {
                     check.feed(b);
                 }
             }
-            Phase::Allocated { meta, cluster, i, fat } => {
-                if *fat {
-                    *fat = false;
-                    match (g.fat_entry(s, *cluster)?, *meta) {
-                        (Next::End, Meta::Root) => self.phase = Phase::Done,
-                        (Next::End, _) => return Err(Refusal::ChainTooShort),
-                        // The scan stopped at the root's end-of-directory entry, so the chain
-                        // may go on past where it read, but no further than a directory may.
-                        (Next::Cluster(_), Meta::Root)
-                            if *i >= heap.clusters_for(MAX_DIRECTORY) =>
-                        {
-                            return Err(Refusal::ChainTooLong)
-                        }
-                        (Next::Cluster(c), _) => *cluster = c,
-                    }
-                    return Ok(());
-                }
-                let (_, at, mask) = g.bitmap_bit(self.v.bitmap.first_cluster, *cluster)?;
-                if byte(s, at) & mask == 0 {
-                    return Err(Refusal::MetadataNotAllocated);
-                }
-                *i = i.saturating_add(1);
-                match meta {
-                    // The bitmap is one run.
-                    Meta::Bitmap => *cluster = cluster.saturating_add(1),
-                    Meta::Upcase => *fat = *i < heap.clusters_for(self.v.upcase.data_len),
-                    Meta::Root => *fat = true,
-                }
-            }
+            Phase::Allocated { check, .. } => check.feed(&self.v, s)?,
             Phase::Done => {}
         }
         Ok(())

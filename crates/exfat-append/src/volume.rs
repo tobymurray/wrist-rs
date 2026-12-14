@@ -6,7 +6,7 @@ use core::convert::Infallible;
 use crate::boot::Boot;
 use crate::dir::{Dir, Entries, Find};
 use crate::drive::{Core, Sector, Step};
-use crate::entry::{name_char_allowed, Entry, Heap, MAX_NAME};
+use crate::entry::{name_char_allowed, Entry, Heap, MAX_DIRECTORY, MAX_NAME};
 use crate::le::{byte, u32_at};
 use crate::open::{Open, Opened};
 use crate::{BlockDevice, Error, Lba, Refusal, SECTOR_SIZE};
@@ -332,6 +332,91 @@ impl<F> Core<F> for Bit {
     fn feed(&mut self, _: &Opened, sector: &Sector) -> Result<Step, F> {
         self.allocated = byte(sector, self.at) & self.mask != 0;
         Ok(Step::Done)
+    }
+}
+
+/// How a directory's clusters follow one another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Through {
+    /// A run: each is the one after.
+    Run,
+    /// A chain in the FAT, as long as the directory's length.
+    Chain,
+    /// The root's chain, to its end.
+    Root,
+    /// The root's chain, ended.
+    Ended,
+}
+
+/// Whether every cluster of a directory is allocated in the bitmap, stepped a bitmap or FAT
+/// sector at a time: a sized directory's to its length, through its run or its chain; the
+/// root's to the end of its chain, which may be no longer than a directory.
+#[derive(Debug, Clone)]
+pub(crate) struct Allocated {
+    cluster: u32,
+    /// The clusters left to check: for the root, the most it may still have.
+    left: u64,
+    through: Through,
+    /// The sector asked for is the FAT's, for the cluster after `cluster`.
+    fat: bool,
+}
+
+impl Allocated {
+    pub(crate) fn new(dir: Dir, heap: Heap) -> Self {
+        let through = match (dir.len, dir.contiguous) {
+            (None, _) => Through::Root,
+            (Some(_), true) => Through::Run,
+            (Some(_), false) => Through::Chain,
+        };
+        Allocated {
+            cluster: dir.first_cluster,
+            left: heap.clusters_for(dir.len.unwrap_or(MAX_DIRECTORY)),
+            through,
+            fat: false,
+        }
+    }
+
+    /// The device sector it needs next, or `None` once every cluster is checked.
+    pub(crate) fn need(&self, v: &Opened) -> Result<Option<Lba>, Refusal> {
+        let g = &v.geometry;
+        if self.fat {
+            Ok(Some(g.fat_lba(self.cluster)))
+        } else if self.through == Through::Ended {
+            Ok(None)
+        } else if self.left == 0 {
+            if self.through == Through::Root {
+                Err(Refusal::ChainTooLong)
+            } else {
+                Ok(None)
+            }
+        } else {
+            Ok(Some(g.bitmap_bit(v.bitmap.first_cluster, self.cluster)?.0))
+        }
+    }
+
+    /// Takes the sector it named.
+    pub(crate) fn feed(&mut self, v: &Opened, sector: &Sector) -> Result<(), Refusal> {
+        let g = &v.geometry;
+        if self.fat {
+            self.fat = false;
+            match g.fat_entry(sector, self.cluster)? {
+                Next::Cluster(c) => self.cluster = c,
+                Next::End if self.through == Through::Root => self.through = Through::Ended,
+                Next::End => return Err(Refusal::ChainTooShort),
+            }
+            return Ok(());
+        }
+        let (_, at, mask) = g.bitmap_bit(v.bitmap.first_cluster, self.cluster)?;
+        if byte(sector, at) & mask == 0 {
+            return Err(Refusal::MetadataNotAllocated);
+        }
+        self.left = self.left.saturating_sub(1);
+        match self.through {
+            Through::Run => self.cluster = self.cluster.saturating_add(1),
+            Through::Chain => self.fat = self.left > 0,
+            Through::Root | Through::Ended => self.fat = true,
+        }
+        Ok(())
     }
 }
 
