@@ -25,6 +25,7 @@ int oracle_mount(void) { return f_mount(&fs, "", 1); }
 int oracle_unmount(void) { return f_mount(0, "", 0); }
 int oracle_mkdir(const char* path) { return f_mkdir(path); }
 int oracle_unlink(const char* path) { return f_unlink(path); }
+int oracle_rename(const char* from, const char* to) { return f_rename(from, to); }
 int oracle_setlabel(const char* label) { return f_setlabel(label); }
 int oracle_open(int slot, const char* path, BYTE mode) { return f_open(&files[slot], path, mode); }
 int oracle_close(int slot) { return f_close(&files[slot]); }
