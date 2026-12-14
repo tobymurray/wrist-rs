@@ -63,7 +63,7 @@ fn goals() -> Goals {
 }
 
 fn command_status(status: u8, opcode: u16) -> Vec<u8> {
-    [&[0x04, 0x0F, 0x04, status, 0x01][..], &opcode.to_le_bytes()].concat()
+    bluenrg2::command_status(opcode, BleStatus::new(status)).to_vec()
 }
 
 /// The command `op` goes out as, its opcode and parameters, as the driver's builder writes it.

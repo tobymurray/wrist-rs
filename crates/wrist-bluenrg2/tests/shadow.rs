@@ -315,8 +315,7 @@ fn the_centrals_acceptance_ends_the_ask_and_nothing_else_does() {
 
 /// The chip's Command Status for `opcode`.
 fn command_status(status: u8, opcode: u16) -> Vec<u8> {
-    let [lo, hi] = opcode.to_le_bytes();
-    vec![0x04, 0x0F, 0x04, status, 0x01, lo, hi]
+    bluenrg2::command_status(opcode, bluenrg2::BleStatus::new(status)).to_vec()
 }
 
 /// The phone up unencrypted and the core's security request asked beside the driver's.

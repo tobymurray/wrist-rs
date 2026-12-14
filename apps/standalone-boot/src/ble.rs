@@ -1779,8 +1779,7 @@ impl Link<'_> {
         #[cfg(feature = "ble-probe")]
         if opcode == bluenrg2::opcode::ACI_GAP_START_GENERAL_DISCOVERY_PROC {
             if let Some(status) = self.refuse_scan.take() {
-                self.shadow.command(now_ms(), opcode, params);
-                return Ok(Reply { status: bluenrg2::BleStatus::new(status), params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 });
+                return Ok(self.refused(opcode, params, status));
             }
         }
         self.shadow.command(now_ms(), opcode, params);
@@ -1789,6 +1788,22 @@ impl Link<'_> {
             self.packets().await;
         }
         self.chip.reply()
+    }
+
+    /// A probe's answer to a command it keeps from the chip, traced and shadowed as if the chip
+    /// had sent it.
+    #[cfg(feature = "ble-probe")]
+    fn refused(&mut self, opcode: u16, params: &[u8], status: u8) -> Reply {
+        let mut packet = [0u8; bluenrg2::MAX_COMMAND];
+        if let Some(n) = bluenrg2::command(opcode, &[params], &mut packet) {
+            trace::packet(trace::Dir::ToChip, &packet[..n]);
+        }
+        self.shadow.command(now_ms(), opcode, params);
+        let status = bluenrg2::BleStatus::new(status);
+        let answer = bluenrg2::command_status(opcode, status);
+        trace::packet(trace::Dir::FromChip, &answer);
+        self.shadow.event(now_ms(), &answer);
+        Reply { status, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 }
     }
 
     /// `op` sent as its command, the driver told how it was answered.
@@ -1859,8 +1874,7 @@ impl Link<'_> {
         }
         #[cfg(feature = "ble-probe")]
         if let Some(status) = self.refuse_next.take() {
-            self.shadow.command(now_ms(), opcode, params);
-            return Ok(Reply { status: bluenrg2::BleStatus::new(status), params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 });
+            return Ok(self.refused(opcode, params, status));
         }
         self.shadow.command(now_ms(), opcode, params);
         self.chip.send(opcode, params).await?;
