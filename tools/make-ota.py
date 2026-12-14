@@ -46,6 +46,8 @@ def pack(image, key, iv, version, libc=(0, 0, 0)):
 
 def unpack(ota, key, iv):
     """The padded image; ValueError for any CRC, length or type that does not match."""
+    if len(ota) < HEADER.size + 16:
+        raise ValueError('shorter than a header and a subheader')
     fmt, payload_crc, length, crc, user, header_crc = HEADER.unpack_from(ota)
     payload = ota[HEADER.size:]
     if zlib.crc32(ota[:HEADER.size - 4]) != header_crc:

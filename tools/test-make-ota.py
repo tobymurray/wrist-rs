@@ -52,6 +52,13 @@ class Format(unittest.TestCase):
         with self.assertRaises(ValueError):
             make_ota.unpack(ota, bytes(32), IV)
 
+    def test_unpack_refuses_a_file_too_short_to_hold_a_subheader(self):
+        user = bytes([1, make_ota.UPDATE]) + bytes(42)
+        empty = make_ota.HEADER.pack(1, zlib.crc32(b''), 0, 0, user, 0)[:-4]
+        for ota in [b'', bytes(63), empty + struct.pack('<I', zlib.crc32(empty))]:
+            with self.assertRaises(ValueError, msg=len(ota)):
+                make_ota.unpack(ota, KEY, IV)
+
     def test_keys_reads_unas_pem_layout(self):
         import base64
         pem = (f'-----BEGIN KEY-----\n{base64.b64encode(KEY).decode()}\n-----END KEY-----\n'
