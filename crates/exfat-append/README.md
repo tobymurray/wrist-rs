@@ -257,8 +257,8 @@ device and a source that call out to C, the crate's code is about 10.6 KB for op
 finding an append's folder, planning, appending, recovering and undoing as well. Each includes
 1.6 to 1.8 KB of the compiler's `memcpy` and `memset`. A `Volume` over a device of no size is
 664 bytes, most of it its sector; the futures are 1,616 bytes for opening, 808 for `find_path`,
-760 for the next entry, 896 for `append_dir`, 1,032 for `plan_append`, 816 for `append`, 760 for
-`recover` and 784 for `undo`, and an append's holds its sector to write.
+752 for the next entry, 896 for `append_dir`, 1,032 for `plan_append`, 816 for `append`, 760 for
+`recover` and 792 for `undo`, and an append's holds its sector to write.
 
 ## Limits
 
