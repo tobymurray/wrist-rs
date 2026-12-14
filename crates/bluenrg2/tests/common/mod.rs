@@ -184,7 +184,7 @@ pub enum Vn<'a> {
     },
     NumericComparison {
         handle: ConnHandle,
-        value: u32,
+        value: bluenrg2::SixDigits,
     },
     L2capUpdateResponse {
         handle: ConnHandle,

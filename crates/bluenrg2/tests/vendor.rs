@@ -3,8 +3,8 @@
 mod common;
 
 use bluenrg2::{
-    vendor, BleStatus, BootReason, ConnHandle, Duration, Event, PairingReason, PairingStatus, Uuid,
-    VendorEvent,
+    vendor, BleStatus, BootReason, ConnHandle, Duration, Event, PairingReason, PairingStatus,
+    SixDigits, Uuid, VendorEvent,
 };
 use common::{vn, Ev, Vn};
 
@@ -114,8 +114,24 @@ fn gap_events_decode() {
         vendor::GAP_NUMERIC_COMPARISON_VALUE,
         &number,
         6,
-        Vn::NumericComparison { handle: link(), value: 123_456 },
+        Vn::NumericComparison { handle: link(), value: SixDigits::new(123_456).unwrap() },
     );
+}
+
+#[test]
+fn a_comparison_number_past_six_digits_is_read_as_its_last_six() {
+    let shown = |n: u32| {
+        let mut p = vec![0x01, 0x08];
+        p.extend(n.to_le_bytes());
+        match decode(vendor::GAP_NUMERIC_COMPARISON_VALUE, &p) {
+            Some(Vn::NumericComparison { value, .. }) => value.get(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(shown(999_999), 999_999);
+    assert_eq!(shown(1_000_000), 0);
+    assert_eq!(shown(1_234_567), 234_567);
+    assert_eq!(shown(u32::MAX), 967_295);
 }
 
 #[test]

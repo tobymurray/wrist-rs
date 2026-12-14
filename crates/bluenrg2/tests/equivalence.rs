@@ -14,7 +14,7 @@ mod reference {
         AclPacketBoundary, AddrKind, Address, BdAddr, BleStatus, ConnHandle, Duration,
         EncryptionEnabledLevel, LeConnRole,
     };
-    use bluenrg2::{vendor as v, BootReason, PairingReason, PairingStatus, Uuid};
+    use bluenrg2::{vendor as v, BootReason, PairingReason, PairingStatus, SixDigits, Uuid};
 
     /// The event in one HCI packet, read no further than the packet's own length, with no
     /// connection handle above 0x0EFF.
@@ -110,7 +110,8 @@ mod reference {
             (v::GAP_NUMERIC_COMPARISON_VALUE, [lo, hi, v0, v1, v2, v3, ..]) => {
                 Vn::NumericComparison {
                     handle: conn(lo, hi),
-                    value: u32::from_le_bytes([*v0, *v1, *v2, *v3]),
+                    value: SixDigits::new(u32::from_le_bytes([*v0, *v1, *v2, *v3]) % 1_000_000)
+                        .unwrap(),
                 }
             }
             (v::L2CAP_CONNECTION_UPDATE_RESP, [lo, hi, r0, r1, ..]) => Vn::L2capUpdateResponse {

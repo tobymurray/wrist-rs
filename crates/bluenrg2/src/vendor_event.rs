@@ -3,7 +3,7 @@
 
 use crate::{
     conn_handle, vendor, BleStatus, BootReason, Characteristic, ConnHandle, Duration,
-    PairingReason, PairingStatus, Service, Uuid,
+    PairingReason, PairingStatus, Service, SixDigits, Uuid,
 };
 
 /// One of ST's vendor events, by its code. Each starts with its connection handle where it has
@@ -32,9 +32,10 @@ pub enum VendorEvent<'a> {
     /// gives: a name discovery's name.
     #[non_exhaustive]
     GapProcComplete { procedure: u8, status: BleStatus, data: &'a [u8] },
-    /// `ACI_GAP_NUMERIC_COMPARISON_VALUE`: the six-digit number to compare.
+    /// `ACI_GAP_NUMERIC_COMPARISON_VALUE`: the number to compare, its six least significant digits
+    /// if the chip sends more.
     #[non_exhaustive]
-    NumericComparison { handle: ConnHandle, value: u32 },
+    NumericComparison { handle: ConnHandle, value: SixDigits },
     /// `ACI_L2CAP_CONNECTION_UPDATE_RESP`: the central's answer to the local device's parameter
     /// request (Core Vol 3 Part A 4.21): `accepted` when its result is 0.
     #[non_exhaustive]
@@ -172,7 +173,7 @@ pub(crate) fn decode(code: u16, p: &[u8]) -> Option<VendorEvent<'_>> {
         },
         v::GAP_NUMERIC_COMPARISON_VALUE => E::NumericComparison {
             handle: handle()?,
-            value: u32::from_le_bytes(*p.get(2..)?.first_chunk()?),
+            value: SixDigits::from_low_digits(u32::from_le_bytes(*p.get(2..)?.first_chunk()?)),
         },
         v::L2CAP_CONNECTION_UPDATE_RESP => {
             let result = u16_at(2)?;

@@ -1,0 +1,8 @@
+# Changelog
+
+## 0.2.0
+
+Breaking: `VendorEvent::NumericComparison`'s `value` is a `SixDigits`, not a `u32`. A value
+past six digits keeps its six least significant ones, as the Core Specification shows it.
+
+- `SixDigits`, six decimal digits, with `from_low_digits`; `Passkey` names it.
