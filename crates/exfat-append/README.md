@@ -137,18 +137,19 @@ file is `NoFatChain`), the up-case table or the root directory: appending to the
 refused.
 
 **The plan.** Planning only reads: the bit of each of the directory's clusters, which must be
-allocated, so that the run, of free clusters, is never the directory's own; the whole directory, every entry set checked, for the name
-(compared without case) and for a slot, and no entry after its end in use; the bitmap from its start to the first run of free
-clusters long enough; and the source's first sector. The slot is the first run of unused entries
-that holds the entry set inside one 512-byte sector, none of them after the end of the
-directory, so the set is written in one sector write. If the end of the directory is too near
-its sector's end for the set, the slot is the start of the next sector, and the entries from
-the end to the sector's end are first rewritten as unused entries that are not the end (type
-0x05, the type of a deleted file's entry): the padding write. The directory never grows. The
-entry set is a File entry (archive attribute; created, modified and last-accessed times, the
-last access being the modification, each with its UTC offset in quarter hours), a Stream
-Extension (`AllocationPossible` and `NoFatChain`, `ValidDataLength` = `DataLength` = `L`, the
-run's first cluster, the name's `NameHash`) and the File Name entries, with its `SetChecksum`.
+allocated, so that the run, of free clusters, is never the directory's own; the whole
+directory, every entry set checked, for the name (compared without case) and for a slot, and
+no entry after its end in use; the bitmap from its start to the first run of free clusters
+long enough; and the source's first sector. The slot is the first run of unused entries that
+holds the entry set inside one 512-byte sector, none of them after the end of the directory,
+so the set is written in one sector write. If the end of the directory is too near its
+sector's end for the set, the slot is the start of the next sector, and the entries from the
+end to the sector's end are first rewritten as unused entries that are not the end (type 0x05,
+the type of a deleted file's entry): the padding write. The directory never grows. The entry
+set is a File entry (archive attribute; created, modified and last-accessed times, the last
+access being the modification, each with its UTC offset in quarter hours), a Stream Extension
+(`AllocationPossible` and `NoFatChain`, `ValidDataLength` = `DataLength` = `L`, the run's
+first cluster, the name's `NameHash`) and the File Name entries, with its `SetChecksum`.
 
 **The order.** [`Plan::write`] lists the sector writes in the order [`Volume::append`] makes
 them:
@@ -163,9 +164,10 @@ them:
 5. the slot's directory sector, read just before, the entry set put into the slot: the
    commit, read back. Before it the file does not exist; after it, it does.
 
-Before the first write it checks, from fresh reads, that the run's bits are still free, the
-slot and the padding still unused, those sectors otherwise as planned, and the source's first
-sector unchanged. Every read and write is awaited.
+Before the first write it checks, from fresh reads, that the run's bits are still free and
+their sectors otherwise as planned, the slot still unused and its sector otherwise as planned,
+the padding still unused, and the source's first sector unchanged. Every read and write is
+awaited.
 
 **The verifier and the guard.** Every write is first checked by the plan's [`Verifier`], the
 generic part of a write guard. Given what the sector held just before, it admits only the
@@ -178,10 +180,10 @@ it. A board adds its own limits there, or runs its own `Verifier` from below, wr
 block device: [`Plan::verifier`] needs only the plan, and [`Verifier::next_write`] says
 whether the next write needs a before-image.
 
-**Recovery.** The caller keeps the plan's [`Record`] ([`RECORD_LEN`] bytes) somewhere that survives a
-reset, from before the append's first write until the append returns `Ok` and the caller has
-marked its work done. After a reset or an error, [`Volume::recover`] reads what the append left
-and returns a [`Found`]:
+**Recovery.** The caller keeps the plan's [`Record`] ([`RECORD_LEN`] bytes) somewhere that
+survives a reset, from before the append's first write until the append returns `Ok` and the
+caller has marked its work done. After a reset or an error, [`Volume::recover`] reads what
+the append left and returns a [`Found`]:
 
 - the slot's sector must be as planned outside the slot, and the run's bitmap sectors as
   planned outside the run's bits, or it is `Damaged`, and recovery writes nothing: a torn write

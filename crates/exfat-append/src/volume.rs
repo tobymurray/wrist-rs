@@ -97,8 +97,8 @@ impl Geometry {
     }
 }
 
-/// An exFAT volume on a [`BlockDevice`], opened read-only: its boot regions, root directory,
-/// allocation bitmap and up-case table checked.
+/// An exFAT volume on a [`BlockDevice`], its boot regions, root directory, allocation bitmap
+/// and up-case table checked when it was opened.
 ///
 /// It keeps one sector in memory, the last read, so walking a directory reads each of its
 /// sectors once.

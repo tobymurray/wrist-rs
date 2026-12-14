@@ -21,9 +21,9 @@ const RECORD_VERSION: u8 = 1;
 /// recovery can find and resolve what an interrupted append left: the run, the slot, and
 /// CRCs of what the plan read. From [`Plan::record`](crate::Plan::record).
 ///
-/// It is [`RECORD_LEN`] bytes as [`to_bytes`](Self::to_bytes) lays them out. Keep it from before the
-/// append's first write until the append has returned `Ok` and the caller has marked its work
-/// done, or until [`recover`](Volume::recover) has resolved it.
+/// It is [`RECORD_LEN`] bytes as [`to_bytes`](Self::to_bytes) lays them out. Keep it from before
+/// the append's first write until the append has returned `Ok` and the caller has marked its
+/// work done, or until [`recover`](Volume::recover) has resolved it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Record {
     pub(crate) serial: u32,
