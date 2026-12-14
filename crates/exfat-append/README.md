@@ -192,26 +192,44 @@ it. A board adds its own limits there, or runs its own `Verifier` from below, wr
 block device: [`Plan::verifier`] needs only the plan, and [`Verifier::next_write`] says
 whether the next write needs a before-image.
 
-**Recovery.** The caller keeps the plan's [`Record`] ([`RECORD_LEN`] bytes) somewhere that
-survives a reset, from before the append's first write until the append returns `Ok` and the
-caller has marked its work done. After a reset or an error, [`Volume::recover`] reads what
-the append left and returns a [`Found`]:
+**Recovery.** The caller keeps the plan's [`Record`] ([`RECORD_LEN`], 40 bytes: the volume's
+serial number and boot checksum, the run, the slot, and CRCs of what the plan read) somewhere
+that survives a reset, from before the append's first write until the append returns `Ok` and
+the caller has marked its work done. After a reset or an error, [`Volume::recover`] reads the
+run's bitmap sectors, the folder's bit, the slot's sector and, if it needs it, the run's first
+sector, and decides on what it finds, in this order:
 
-- the slot's sector must be as planned outside the slot, and the run's bitmap sectors as
-  planned outside the run's bits, or it is `Damaged`, and recovery writes nothing: a torn write
-  may have damaged someone else's entries or bits, or something else has written there since;
-- a slot holding a valid entry set naming the run is `Committed`;
-- a slot holding entries in use that make no valid set, each of the type the commit writes in
-  its place, as a torn commit leaves, is rewritten as unused entries; another writer's set
-  that runs into the slot, or on past it, is left;
-- the run's bits are freed only if every one is set **and** the run's first sector holds what
-  the append writes there, whose CRC the record keeps. The append sets the bits before it writes
-  the data, so this proves the run its own. Bits partly set, or set over another first sector,
-  stay set: a leak. Recovery never frees a cluster it cannot prove its own; a checker on a PC
-  can free a leak.
+1. a record whose serial number or boot checksum is not the volume's is `OtherVolume`. The
+   checksum covers the serial number and the whole layout, so a volume formatted again with
+   the same serial number but another layout is another volume;
+2. a folder whose cluster holding the slot is free is gone (formatted again with the same
+   boot region byte for byte, or deleted): `NotCommitted`;
+3. a slot holding a valid entry set that names the run, every bit of the run set and the run's
+   first sector what the append writes there, is `Committed`, whatever else has changed in the
+   directory sector or the bitmap since. The same set over another first sector is another
+   writer's file that took the run and the slot after a reset before the bitmap write:
+   `NotCommitted`. The set with bits of its run clear is `Damaged`, the one inconsistency
+   recovery reports, whoever made it;
+4. a slot holding entries in use that make no valid set, each of the type the commit writes in
+   its place, as a torn commit leaves, is rewritten as unused entries, but only if the rest of
+   its sector is as planned. Another writer's set that runs into the slot, or on past it, is
+   left;
+5. the run's bits are freed only if every one is set, the rest of their bitmap sectors is as
+   planned, **and** the run's first sector holds what the append writes there, whose CRC the
+   record keeps. The append sets the bits before it writes the data, so this proves the run
+   its own. Bits partly set, set over another first sector, or in sectors changed since, stay
+   set: a leak. Recovery never frees a cluster it cannot prove its own; a checker on a PC can
+   free a leak;
+6. what 4 and 5 will write is an [`Undo`], carried out by [`Volume::undo`] with its own
+   verifier, each write read back; if they write nothing, it is `NotCommitted`, with `leaked`
+   if any of the run's bits are set.
 
-What it will write is an [`Undo`], carried out by [`Volume::undo`] with its own verifier, read
-back. Recovery is safe to run again: after its undo it finds nothing left to do.
+So recovery writes a sector only if every byte of it outside what the append changes is as
+the plan read it, and the undo checks that again, from fresh reads, before its first write. A
+sector that a torn write, or another writer since, has changed elsewhere is left as it is. When
+recovery cannot tell, it writes nothing and says `NotCommitted`: the caller, which keeps its
+work until recovery or an append says it is archived, plans again, and the worst left behind
+is a leak. Recovery is safe to run again: after its undo it finds nothing left to do.
 
 **Refusals.** Each its own [`WriteError`]: a path that names the root, or a name on it that
 is invalid, not there or not a directory, or a directory on it with a cluster free in the
@@ -232,7 +250,9 @@ card the volume may lie in, and when to write: the crate knows nothing of the de
 - **No growth.** A directory full for the set, or one whose end is in its last sector too near
   the end, has no slot.
 - **Crash safety assumes** a sector write is either made or torn (new bytes and old). A sector
-  of garbage in a bitmap sector or the slot's sector is found as damage, not repaired.
+  of garbage in a bitmap sector or the slot's sector is left as it is, the append's part of it
+  too: the run's bits leak, and a torn slot in a garbled directory sector stays, so FatFs and
+  the crate refuse the folder until a checker on a PC mends it.
 - **Lookup by ASCII name only**, compared without case. Names in other scripts are listed, and
   their set checksum checked, but not their `NameHash`: that needs the whole up-case table, which
   does not fit the crate's memory budget.
@@ -261,7 +281,11 @@ tests cut an append on random FatFs volumes after each of its writes, and tear e
 (new bytes then old, and old then new), then recover, and require: the volume opens; FatFs
 mounts it and reads every file it held byte for byte; the new file is whole or absent; no
 sector outside the plan's changed; and the only bits left set with no entry are the append's
-own. `EXFAT_CUT_CASES` sets how many volumes; an ignored test runs more. Every byte of every
+own. Every few cuts are checked again after FatFs, standing in for stock or a PC, writes
+random files of its own before recovery: recovery must write nothing unless it undoes, FatFs
+must read the other writer's files too, the new file must be whole exactly when it committed,
+and the append must go through again. `EXFAT_CUT_CASES` sets how many volumes; an ignored test
+runs more. Every byte of every
 bitmap and directory write, changed, is refused by the verifier.
 
 ## License
