@@ -252,9 +252,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
+          SOURCE_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
+          # GitHub resolves a release's relative links against the tag's root, not release/.
+          python3 - <<'PY' > "$RUNNER_TEMP/notes.md"
+          import importlib.util, os, sys
+          sys.path.insert(0, 'tools')
+          spec = importlib.util.spec_from_file_location('release_build', 'tools/release-build.py')
+          r = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(r)
+          print(r.package_links(open('release/NOTES.md').read(), os.environ['SOURCE_SHA'], packaged=False), end='')
+          PY
           gh release create "$RELEASE_TAG" assets/*.zip assets/SHA256SUMS \
-            --verify-tag --title "$RELEASE_TAG" --notes-file release/NOTES.md
+            --verify-tag --title "$RELEASE_TAG" --notes-file "$RUNNER_TEMP/notes.md"
       - name: Redeploy the download page with this release
         env:
           GH_TOKEN: ${{ github.token }}
