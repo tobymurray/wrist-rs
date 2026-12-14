@@ -1775,12 +1775,6 @@ impl Link<'_> {
         if self.chip.restarted() {
             return Err(Unanswered::Restarted);
         }
-        #[cfg(feature = "ble-probe")]
-        if opcode == bluenrg2::opcode::ACI_GAP_START_GENERAL_DISCOVERY_PROC {
-            if let Some(status) = self.refuse_scan.take() {
-                return Ok(self.refused(opcode, params, status));
-            }
-        }
         self.shadow.command(now_ms(), opcode, params);
         self.chip.send(opcode, params).await?;
         while self.chip.awaiting().await {
@@ -1872,8 +1866,11 @@ impl Link<'_> {
             return Err(Unanswered::Restarted);
         }
         #[cfg(feature = "ble-probe")]
-        if let Some(status) = self.refuse_next.take() {
-            return Ok(self.refused(opcode, params, status));
+        {
+            let scan = opcode == bluenrg2::opcode::ACI_GAP_START_GENERAL_DISCOVERY_PROC;
+            if let Some(status) = self.refuse_next.take().or_else(|| self.refuse_scan.take_if(|_| scan)) {
+                return Ok(self.refused(opcode, params, status));
+            }
         }
         self.shadow.command(now_ms(), opcode, params);
         self.chip.send(opcode, params).await?;
