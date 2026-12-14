@@ -12,7 +12,8 @@ use crate::{BlockDevice, Volume};
 ///
 /// Only a volume makes one, and only the open of the volume that made it takes it:
 /// [`Volume::plan_append`] refuses one from another volume, or from an earlier open of this
-/// one, as [`WriteError::StaleDirectory`].
+/// one, as [`WriteError::StaleDirectory`]. Recovering or undoing on the same open leaves it
+/// good: an undo frees only clusters it proves were its own run's, never a directory's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppendDir {
     dir: Dir,
