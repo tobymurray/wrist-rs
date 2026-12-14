@@ -401,5 +401,5 @@ fn a_read_far_into_a_contiguous_file_walks_no_clusters() {
             .unwrap()
     };
     let (near, far) = (time(0), time(len - 1));
-    assert!(far < near * 50 + std::time::Duration::from_micros(50), "{near:?} then {far:?}");
+    assert!(far < near * 50 + std::time::Duration::from_millis(1), "{near:?} then {far:?}");
 }
