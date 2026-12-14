@@ -1,12 +1,12 @@
 //! The verifier: the generic part of a write guard. It admits each sector write of a plan, in
 //! order, only if it changes what the plan says it changes and nothing else.
 
-use crate::entry::Heap;
-use crate::entry::ENTRY_SIZE;
-use crate::plan::{BitRun, Plan, Slot};
+use crate::drive::{Put, Sector, Step};
+use crate::entry::{Heap, ENTRY_SIZE};
+use crate::plan::{BitRun, Plan, Slot, What};
 use crate::recover::{torn, Undo, FILLER};
-use crate::write::WriteKind;
-use crate::SECTOR_SIZE;
+use crate::write::{WriteError, WriteKind};
+use crate::{Lba, SECTOR_SIZE};
 
 /// Why the [`Verifier`] refused a write. Offsets are bytes into the sector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,9 +17,9 @@ pub enum Violation {
     /// Not the sector the plan writes next.
     WrongSector {
         /// The sector the plan writes next.
-        expected: u64,
+        expected: u32,
         /// The sector the write is for.
-        got: u64,
+        got: u32,
     },
     /// A bitmap or directory write without what the sector held before.
     NoBefore,
@@ -65,7 +65,7 @@ enum Program<'a> {
 #[derive(Clone, Copy)]
 enum Change<'a> {
     /// The run's bits of its `i`th bitmap sector: all set if `allocate`, else all cleared.
-    Bits { run: BitRun, i: u64, allocate: bool },
+    Bits { run: BitRun, i: u32, allocate: bool },
     /// The slot's entries: from unused to the plan's entry set.
     Commit(Slot, &'a Plan),
     /// The padding's entries: from unused to unused entries that are not the end.
@@ -92,7 +92,7 @@ enum Change<'a> {
 #[derive(Debug, Clone)]
 pub struct Verifier<'a> {
     program: Program<'a>,
-    next: u64,
+    next: u32,
 }
 
 impl<'a> Verifier<'a> {
@@ -107,7 +107,7 @@ impl<'a> Verifier<'a> {
     /// The write it admits next: its device sector and what it is for, or `None` once every
     /// write has been admitted. A bitmap or directory write needs the sector's before-image.
     #[must_use]
-    pub fn next_write(&self) -> Option<(u64, WriteKind)> {
+    pub fn next_write(&self) -> Option<(u32, WriteKind)> {
         match self.program {
             Program::Append(p) => p.write(self.next),
             Program::Undo(u) => u.write(self.next),
@@ -116,30 +116,27 @@ impl<'a> Verifier<'a> {
 
     /// How many writes it has admitted.
     #[must_use]
-    pub fn admitted(&self) -> u64 {
+    pub fn admitted(&self) -> u32 {
         self.next
     }
 
     /// What the next write changes, or `None` for data or past the last write.
     fn change(&self) -> Option<Change<'a>> {
-        let (_, kind) = self.next_write()?;
-        match (kind, self.program) {
-            (WriteKind::Data, _) => None,
-            (WriteKind::Bitmap, Program::Append(p)) => {
-                Some(Change::Bits { run: p.run, i: self.next, allocate: true })
-            }
-            (WriteKind::Bitmap, Program::Undo(u)) => {
-                let (run, i) = u.release_sector(self.next)?;
-                Some(Change::Bits { run, i, allocate: false })
-            }
-            (WriteKind::Directory, Program::Append(p)) => {
-                let commit = self.next.saturating_add(1) == p.writes();
-                Some(match p.pad {
-                    Some(pad) if !commit => Change::Pad(pad),
-                    _ => Change::Commit(p.slot, p),
-                })
-            }
-            (WriteKind::Directory, Program::Undo(u)) => u.repair.map(|s| Change::Free(s, u.heap)),
+        match self.program {
+            Program::Append(p) => match p.step(self.next)?.1 {
+                What::Data(_) => None,
+                What::Bits(i) => Some(Change::Bits { run: p.run, i, allocate: true }),
+                What::Pad(pad) => Some(Change::Pad(pad)),
+                What::Commit(slot) => Some(Change::Commit(slot, p)),
+            },
+            Program::Undo(u) => match u.write(self.next)?.1 {
+                WriteKind::Data => None,
+                WriteKind::Bitmap => {
+                    let (run, i) = u.release_sector(self.next)?;
+                    Some(Change::Bits { run, i, allocate: false })
+                }
+                WriteKind::Directory => u.repair.map(|s| Change::Free(s, u.heap)),
+            },
         }
     }
 
@@ -201,7 +198,7 @@ impl<'a> Verifier<'a> {
     /// The [`Violation`]; the verifier stays where it was.
     pub fn check(
         &mut self,
-        lba: u64,
+        lba: u32,
         before: Option<&[u8; SECTOR_SIZE]>,
         after: &[u8; SECTOR_SIZE],
     ) -> Result<WriteKind, Violation> {
@@ -248,6 +245,94 @@ fn free_slot(slot: Slot, sector: &mut [u8; SECTOR_SIZE]) {
                 if let Some(t) = entry.first_mut() {
                     *t = FILLER;
                 }
+            }
+        }
+    }
+}
+
+/// A program's writes, an append's or an undo's, each the next its verifier admits, made out of
+/// one buffer. A bitmap or directory write is a cycle the cursor runs itself: its sector read
+/// afresh, the write built from it and admitted, made, and read back.
+pub(crate) struct Cursor<'a> {
+    verifier: Verifier<'a>,
+    /// What the write being made puts out.
+    pub buf: Sector,
+    stage: Stage,
+}
+
+/// Where the cursor's write is.
+#[derive(Clone, Copy)]
+enum Stage {
+    /// No write under way.
+    Idle,
+    /// The next bitmap or directory write's sector is read afresh.
+    Before,
+    /// The write is made.
+    Written(Lba, WriteKind),
+    /// The bitmap or directory write is read back.
+    Back(Lba),
+}
+
+impl<'a> Cursor<'a> {
+    pub(crate) fn new(verifier: Verifier<'a>) -> Self {
+        Cursor { verifier, buf: [0; SECTOR_SIZE], stage: Stage::Idle }
+    }
+
+    /// The next write's place in the list, from 0.
+    pub(crate) fn index(&self) -> u32 {
+        self.verifier.admitted()
+    }
+
+    /// Starts the next bitmap or directory write: its sector, read afresh, or the end after
+    /// the last write.
+    pub(crate) fn begin<W>(&mut self) -> Step<W> {
+        match self.verifier.next_write() {
+            Some((lba, _)) => {
+                self.stage = Stage::Before;
+                Step::Fresh(lba)
+            }
+            None => Step::Done,
+        }
+    }
+
+    /// The next write, data, as the buffer holds it, if the verifier admits it.
+    pub(crate) fn data<E, S>(&mut self) -> Result<Step<Put>, WriteError<E, S>> {
+        self.admit(None)
+    }
+
+    fn admit<E, S>(&mut self, before: Option<&Sector>) -> Result<Step<Put>, WriteError<E, S>> {
+        let index = self.index();
+        let lba = self.verifier.next_write().map_or(0, |(lba, _)| lba);
+        let kind = self.verifier.check(lba, before, &self.buf).map_err(WriteError::Violation)?;
+        self.stage = Stage::Written(lba, kind);
+        Ok(Step::Put(Put::Sector { index, lba, kind }))
+    }
+
+    /// Takes what the write under way asked for: what it needs next, or `None` once the write
+    /// is made, and a bitmap or directory write read back.
+    pub(crate) fn take<E, S>(
+        &mut self,
+        sector: &Sector,
+    ) -> Result<Option<Step<Put>>, WriteError<E, S>> {
+        match self.stage {
+            Stage::Idle | Stage::Written(_, WriteKind::Data) => {
+                self.stage = Stage::Idle;
+                Ok(None)
+            }
+            Stage::Before => {
+                self.verifier.build(sector, &mut self.buf).map_err(WriteError::Violation)?;
+                self.admit(Some(sector)).map(Some)
+            }
+            Stage::Written(lba, _) => {
+                self.stage = Stage::Back(lba);
+                Ok(Some(Step::Fresh(lba)))
+            }
+            Stage::Back(lba) => {
+                if *sector != self.buf {
+                    return Err(WriteError::ReadBack { lba });
+                }
+                self.stage = Stage::Idle;
+                Ok(None)
             }
         }
     }

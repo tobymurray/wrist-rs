@@ -1,15 +1,15 @@
-//! A mounted volume: its geometry, checked boot regions and root, and the reads the rest of
-//! the crate goes through.
+//! A mounted volume: its geometry, what opening checked, its one-sector cache, and the calls
+//! that read it.
 
-use crate::boot::{self, Boot, CHECKSUM_SECTOR, REGION};
-use crate::dir::{Dir, Entries, Item};
-use crate::entry::{
-    name_char_allowed, Entry, Heap, BITMAP, LABEL, MAX_DIRECTORY, MAX_NAME, UPCASE,
-};
-use crate::file::{Extent, File};
-use crate::le::{byte, u16_at, u32_at, u64_at};
-use crate::upcase::{self, Check};
-use crate::{mbr, BlockDevice, BlockDeviceWrite, Error, Refusal, SECTOR_SIZE};
+use core::convert::Infallible;
+
+use crate::boot::Boot;
+use crate::dir::{Dir, Entries, Find};
+use crate::drive::{Core, Sector, Step};
+use crate::entry::{name_char_allowed, Entry, Heap, MAX_DIRECTORY, MAX_NAME};
+use crate::le::{byte, u32_at};
+use crate::open::{Open, Opened};
+use crate::{BlockDevice, Error, Lba, Refusal, SECTOR_SIZE};
 use core::sync::atomic::{AtomicU32, Ordering};
 
 /// The opens of volumes so far, by every volume of the program: each open takes the next
@@ -28,17 +28,18 @@ const FAT_END: u32 = 0xFFFF_FFFF;
 /// The layout of a volume, from its boot sector, every field checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Geometry {
-    boot: Boot,
-    /// The device sector of the boot sector.
-    start: u64,
+    pub(crate) boot: Boot,
+    /// The device sector of the boot sector. Opening checked that the volume ends by device
+    /// sector 2^32, so every sector of it is a [`Lba`].
+    pub(crate) start: Lba,
     /// The main boot region's checksum.
-    checksum: u32,
+    pub(crate) checksum: u32,
 }
 
 impl Geometry {
     /// The device sector the volume starts at: its boot sector.
     #[must_use]
-    pub fn start(&self) -> u64 {
+    pub fn start(&self) -> u32 {
         self.start
     }
 
@@ -110,6 +111,61 @@ impl Geometry {
     pub fn percent_in_use(&self) -> u8 {
         self.boot.percent_in_use
     }
+
+    pub(crate) fn heap(&self) -> Heap {
+        Heap {
+            cluster_count: self.boot.cluster_count,
+            cluster_bytes_shift: u32::from(self.boot.cluster_shift).saturating_add(9),
+        }
+    }
+
+    /// The device sector a cluster of the heap starts at. Callers pass clusters already checked
+    /// to be in the heap, whose sectors the geometry checks keep inside the volume.
+    pub(crate) fn cluster_lba(&self, cluster: u32) -> Lba {
+        let index = cluster.saturating_sub(2);
+        self.start
+            .saturating_add(self.boot.heap_offset)
+            .saturating_add(index.checked_shl(self.boot.cluster_shift.into()).unwrap_or(Lba::MAX))
+    }
+
+    /// The device sector holding the FAT entry of `cluster`.
+    pub(crate) fn fat_lba(&self, cluster: u32) -> Lba {
+        self.start.saturating_add(self.boot.fat_offset).saturating_add(cluster / 128)
+    }
+
+    /// The FAT entry of `cluster`, from the sector [`fat_lba`](Self::fat_lba) names.
+    pub(crate) fn fat_entry(
+        &self,
+        sector: &[u8; SECTOR_SIZE],
+        cluster: u32,
+    ) -> Result<Next, Refusal> {
+        let at = usize::try_from(cluster % 128).unwrap_or(0).saturating_mul(4);
+        let value = u32_at(sector, at);
+        if value == FAT_END {
+            Ok(Next::End)
+        } else if self.heap().contains(value) {
+            Ok(Next::Cluster(value))
+        } else {
+            Err(Refusal::FatEntry { cluster, value })
+        }
+    }
+
+    /// Where `cluster`'s bit is in a bitmap starting at `bitmap`: its device sector, and the
+    /// byte and the mask of the bit in it.
+    pub(crate) fn bitmap_bit(
+        &self,
+        bitmap: u32,
+        cluster: u32,
+    ) -> Result<(Lba, usize, u8), Refusal> {
+        if !self.heap().contains(cluster) {
+            return Err(Refusal::FileCluster);
+        }
+        let bit = cluster.saturating_sub(2);
+        let byte_index = bit >> 3;
+        let lba = self.cluster_lba(bitmap).saturating_add(byte_index >> 9);
+        let at = usize::try_from(byte_index & 511).unwrap_or(0);
+        Ok((lba, at, 1u8.checked_shl(bit & 7).unwrap_or(0)))
+    }
 }
 
 /// An exFAT volume on a [`BlockDevice`], its boot regions, root directory, allocation bitmap
@@ -118,17 +174,15 @@ impl Geometry {
 /// It keeps one sector in memory, the last read, so walking a directory reads each of its
 /// sectors once.
 pub struct Volume<D> {
-    device: D,
-    geometry: Geometry,
-    bitmap: Extent,
-    upcase: Extent,
-    upcase_checksum: u32,
-    label: [u16; 11],
-    label_len: u8,
-    sector: [u8; SECTOR_SIZE],
-    sector_lba: Option<u64>,
-    /// This open's number, from [`OPENS`].
-    open_id: u32,
+    pub(crate) device: D,
+    /// What opening found.
+    pub(crate) v: Opened,
+    /// The one-sector cache: every read is fed to a core from here.
+    pub(crate) sector: Sector,
+    /// The device sector the cache holds, if any.
+    pub(crate) sector_lba: Option<Lba>,
+    /// This open's number, from [`OPENS`]: no other open of any volume has it.
+    pub(crate) open_id: u32,
 }
 
 impl<D: BlockDevice> Volume<D> {
@@ -138,11 +192,8 @@ impl<D: BlockDevice> Volume<D> {
     ///
     /// A device error, or a [`Refusal`]: one of [`partition`](crate::partition)'s, a
     /// `VolumeLength` larger than the partition, or any of [`open`](Self::open)'s.
-    pub async fn open_partition(mut device: D, index: usize) -> Result<Self, Error<D::Error>> {
-        let mut sector = [0u8; SECTOR_SIZE];
-        device.read(0, &mut sector).await.map_err(Error::Device)?;
-        let p = mbr::partition(&sector, index)?;
-        Self::open_inner(device, p.start, Some(p.sectors)).await
+    pub async fn open_partition(device: D, index: usize) -> Result<Self, Error<D::Error>> {
+        Self::opening(device, 0, Some(index)).await
     }
 
     /// Opens the volume whose boot sector is the device's sector `start`.
@@ -158,239 +209,50 @@ impl<D: BlockDevice> Volume<D> {
     ///
     /// A device error, or the [`Refusal`] for the first check that fails.
     pub async fn open(device: D, start: u64) -> Result<Self, Error<D::Error>> {
-        Self::open_inner(device, start, None).await
+        Self::opening(device, start, None).await
     }
 
-    async fn open_inner(
-        device: D,
-        start: u64,
-        partition_sectors: Option<u64>,
-    ) -> Result<Self, Error<D::Error>> {
+    /// Opens from the MBR's partition `index`, or else at `start`. The core is made here, not
+    /// passed in, so the future holds it once.
+    async fn opening(device: D, start: u64, index: Option<usize>) -> Result<Self, Error<D::Error>> {
+        let mut open = match index {
+            Some(index) => Open::partition(index),
+            None => Open::new(start, None)?,
+        };
         let mut volume = Volume {
             device,
-            geometry: Geometry { boot: Boot::default(), start, checksum: 0 },
-            bitmap: Extent { first_cluster: 0, data_len: 0, valid_len: 0, contiguous: true },
-            upcase: Extent { first_cluster: 0, data_len: 0, valid_len: 0, contiguous: false },
-            upcase_checksum: 0,
-            label: [0; 11],
-            label_len: 0,
+            v: Opened::empty(),
             sector: [0; SECTOR_SIZE],
             sector_lba: None,
             open_id: OPENS.fetch_add(1, Ordering::Relaxed),
         };
-        let main = volume.boot_region(start).await?.ok_or(Refusal::MainBootChecksum)?;
-        if main.0.partition_offset != 0 && main.0.partition_offset != start {
-            return Err(Refusal::PartitionOffset.into());
-        }
-        if start.checked_add(main.0.volume_length).is_none() {
-            return Err(Refusal::VolumeLength.into());
-        }
-        if partition_sectors.is_some_and(|p| main.0.volume_length > p) {
-            return Err(Refusal::VolumeExceedsPartition.into());
-        }
-        let backup_start = start.saturating_add(REGION);
-        match volume.boot_region(backup_start).await {
-            Ok(Some((backup, sum))) if backup.same_volume(&main.0) && sum == main.1 => {}
-            Ok(None) => return Err(Refusal::BackupBootChecksum.into()),
-            Ok(Some(_)) | Err(Error::Refused(_)) => return Err(Refusal::BackupDiffers.into()),
-            Err(e) => return Err(e),
-        }
-        volume.geometry.boot = main.0;
-        volume.geometry.checksum = main.1;
-        volume.scan_root().await?;
-        volume.check_bitmap().await?;
-        volume.check_upcase().await?;
-        volume.check_metadata_allocated().await?;
+        volume.run::<Error<D::Error>>(&mut open).await?;
+        volume.v = open.opened();
         Ok(volume)
-    }
-
-    /// Reads a boot region and returns its boot sector and checksum, or `None` if its checksum
-    /// sector disagrees.
-    async fn boot_region(&mut self, start: u64) -> Result<Option<(Boot, u32)>, Error<D::Error>> {
-        let first = self.read_sector(start).await?;
-        let boot = boot::parse(first)?;
-        let mut sum = boot::checksum(0, first, true);
-        for i in 1..CHECKSUM_SECTOR {
-            let s = self.read_sector(start.saturating_add(i)).await?;
-            sum = boot::checksum(sum, s, false);
-        }
-        let check = self.read_sector(start.saturating_add(CHECKSUM_SECTOR)).await?;
-        Ok(boot::checksum_sector_holds(check, sum).then_some((boot, sum)))
-    }
-
-    /// Walks the whole root, checking every entry set, and keeps its critical entries.
-    async fn scan_root(&mut self) -> Result<(), Error<D::Error>> {
-        let mut entries = Entries::new(self.root());
-        let (mut bitmap, mut upcase, mut label) = (None, None, false);
-        while let Some(item) = entries.item(self).await? {
-            let Item::Root(raw, in_first_cluster) = item else { continue };
-            let extent = |contiguous| Extent {
-                first_cluster: u32_at(&raw, 20),
-                data_len: u64_at(&raw, 24),
-                valid_len: u64_at(&raw, 24),
-                contiguous,
-            };
-            match byte(&raw, 0) {
-                BITMAP => {
-                    if byte(&raw, 1) & 1 != 0 {
-                        return Err(Refusal::BitmapForSecondFat.into());
-                    }
-                    if bitmap.is_some() {
-                        return Err(Refusal::DuplicateBitmap.into());
-                    }
-                    if !in_first_cluster {
-                        return Err(Refusal::BitmapNotInFirstCluster.into());
-                    }
-                    bitmap = Some(extent(true));
-                }
-                UPCASE => {
-                    if upcase.is_some() {
-                        return Err(Refusal::DuplicateUpcase.into());
-                    }
-                    upcase = Some((extent(false), u32_at(&raw, 4)));
-                }
-                LABEL => {
-                    if label {
-                        return Err(Refusal::DuplicateVolumeLabel.into());
-                    }
-                    label = true;
-                    let count = byte(&raw, 1);
-                    if count > 11 {
-                        return Err(Refusal::VolumeLabel.into());
-                    }
-                    self.label_len = count;
-                    for (i, c) in self.label.iter_mut().enumerate() {
-                        *c = u16_at(&raw, i.saturating_mul(2).saturating_add(2));
-                    }
-                }
-                _ => {}
-            }
-        }
-        self.bitmap = bitmap.ok_or(Refusal::NoBitmap)?;
-        let (upcase, checksum) = upcase.ok_or(Refusal::NoUpcase)?;
-        self.upcase = upcase;
-        self.upcase_checksum = checksum;
-        Ok(())
-    }
-
-    /// The bitmap has a bit for each cluster, lies in the heap, and is one run in the FAT.
-    async fn check_bitmap(&mut self) -> Result<(), Error<D::Error>> {
-        let heap = self.heap();
-        let b = self.bitmap;
-        if b.data_len != u64::from(heap.cluster_count).div_ceil(8) {
-            return Err(Refusal::BitmapLength.into());
-        }
-        if !heap.fits(b.first_cluster, b.data_len, true) {
-            return Err(Refusal::BitmapCluster.into());
-        }
-        let clusters = heap.clusters_for(b.data_len);
-        let mut cluster = b.first_cluster;
-        for i in 1..=clusters {
-            let want =
-                if i == clusters { Next::End } else { Next::Cluster(cluster.saturating_add(1)) };
-            match self.fat_next(cluster).await {
-                Ok(n) if n == want => {}
-                Ok(_) | Err(Error::Refused(Refusal::FatEntry { .. })) => {
-                    return Err(Refusal::BitmapNotContiguous.into())
-                }
-                Err(e) => return Err(e),
-            }
-            cluster = cluster.saturating_add(1);
-        }
-        Ok(())
-    }
-
-    /// The up-case table's checksum and its ASCII range.
-    async fn check_upcase(&mut self) -> Result<(), Error<D::Error>> {
-        let u = self.upcase;
-        if u.data_len == 0 || !u.data_len.is_multiple_of(2) || u.data_len > upcase::MAX_LEN {
-            return Err(Refusal::UpcaseLength.into());
-        }
-        if !self.heap().fits(u.first_cluster, u.data_len, false) {
-            return Err(Refusal::UpcaseCluster.into());
-        }
-        let mut file = File::new(u);
-        let mut check = Check::new();
-        // A part of a sector at a time, each read from the sector cache, keeps the future small.
-        let mut buf = [0u8; 64];
-        loop {
-            let n = file.read(self, &mut buf).await?;
-            if n == 0 {
-                break;
-            }
-            buf.iter().take(n).for_each(|&b| check.feed(b));
-        }
-        Ok(check.finish(self.upcase_checksum)?)
-    }
-
-    /// The clusters of the bitmap, the up-case table and the root are allocated in the bitmap.
-    async fn check_metadata_allocated(&mut self) -> Result<(), Error<D::Error>> {
-        self.allocated(Dir::sized(self.bitmap)).await?;
-        self.allocated(Dir::sized(self.upcase)).await?;
-        // The scan stopped at the root's end-of-directory entry, so the chain may go on past
-        // where it read: it is followed to its end.
-        self.allocated(self.root()).await
-    }
-
-    /// Whether every cluster of `dir` is allocated in the bitmap, read a bitmap or FAT sector
-    /// at a time: a sized directory's, or any extent's, up to its length, through its run or
-    /// its chain; the root's to the end of its chain, which may be no longer than a directory.
-    ///
-    /// # Errors
-    ///
-    /// A device error; [`Refusal::MetadataNotAllocated`] for a cluster free in the bitmap;
-    /// [`Refusal::ChainTooShort`] or [`Refusal::ChainTooLong`]; a FAT entry or cluster outside
-    /// the heap.
-    pub(crate) async fn allocated(&mut self, dir: Dir) -> Result<(), Error<D::Error>> {
-        let clusters = self.heap().clusters_for(dir.len.unwrap_or(MAX_DIRECTORY));
-        let mut cluster = dir.first_cluster;
-        for i in 1..=clusters {
-            if !self.cluster_allocated(cluster).await? {
-                return Err(Refusal::MetadataNotAllocated.into());
-            }
-            if dir.len.is_some() && i == clusters {
-                return Ok(());
-            }
-            cluster = if dir.contiguous {
-                cluster.saturating_add(1)
-            } else {
-                match self.fat_next(cluster).await? {
-                    Next::Cluster(c) => c,
-                    Next::End if dir.len.is_none() => return Ok(()),
-                    Next::End => return Err(Refusal::ChainTooShort.into()),
-                }
-            };
-        }
-        // Only an empty extent, or a root chain longer than a directory, comes here.
-        if dir.len.is_none() {
-            Err(Refusal::ChainTooLong.into())
-        } else {
-            Ok(())
-        }
     }
 
     /// The volume's layout.
     #[must_use]
     pub fn geometry(&self) -> &Geometry {
-        &self.geometry
+        &self.v.geometry
     }
 
     /// The volume label in UTF-16, empty if it has none.
     #[must_use]
     pub fn label(&self) -> &[u16] {
-        self.label.get(..usize::from(self.label_len)).unwrap_or(&[])
+        self.v.label.get(..usize::from(self.v.label_len)).unwrap_or(&[])
     }
 
     /// The allocation bitmap's first cluster and length in bytes. Its clusters are one run.
     #[must_use]
     pub fn bitmap(&self) -> (u32, u64) {
-        (self.bitmap.first_cluster, self.bitmap.data_len)
+        (self.v.bitmap.first_cluster, self.v.bitmap.data_len)
     }
 
     /// The up-case table's first cluster, length in bytes and `TableChecksum`.
     #[must_use]
     pub fn upcase_table(&self) -> (u32, u64, u32) {
-        (self.upcase.first_cluster, self.upcase.data_len, self.upcase_checksum)
+        (self.v.upcase.first_cluster, self.v.upcase.data_len, self.v.upcase_checksum)
     }
 
     /// Gives back the device.
@@ -401,7 +263,7 @@ impl<D: BlockDevice> Volume<D> {
     /// The root directory.
     #[must_use]
     pub fn root(&self) -> Dir {
-        Dir::root(self.geometry.boot.root_cluster)
+        Dir::root(self.v.geometry.boot.root_cluster)
     }
 
     /// Lists a directory's files and directories; see [`Entries`].
@@ -419,13 +281,9 @@ impl<D: BlockDevice> Volume<D> {
     /// [`Refusal`] for a malformed entry set met before the name.
     pub async fn find(&mut self, dir: Dir, name: &str) -> Result<Option<Entry>, Error<D::Error>> {
         check_name(name)?;
-        let mut entries = self.entries(dir);
-        while let Some(e) = entries.next(self).await? {
-            if e.name_is(name.as_bytes()) {
-                return Ok(Some(e));
-            }
-        }
-        Ok(None)
+        let mut find = Find::new(dir, name);
+        self.run(&mut find).await?;
+        Ok(find.found())
     }
 
     /// Finds a path from the root, its names separated by `/`, such as `wrist-rs/Activity`.
@@ -438,16 +296,9 @@ impl<D: BlockDevice> Volume<D> {
         for name in path.split('/') {
             check_name(name)?;
         }
-        let mut dir = self.root();
-        let mut parts = path.split('/').peekable();
-        while let Some(name) = parts.next() {
-            let Some(e) = self.find(dir, name).await? else { return Ok(None) };
-            if parts.peek().is_none() {
-                return Ok(Some(e));
-            }
-            dir = e.dir().ok_or(Error::NotADirectory)?;
-        }
-        Err(Error::InvalidName)
+        let mut find = Find::new(self.root(), path);
+        self.run(&mut find).await?;
+        Ok(find.found())
     }
 
     /// Whether `cluster` is allocated in the bitmap. Reads one bitmap sector.
@@ -456,118 +307,125 @@ impl<D: BlockDevice> Volume<D> {
     ///
     /// A device error, or [`Refusal::FileCluster`] if `cluster` is not a cluster of the heap.
     pub async fn cluster_allocated(&mut self, cluster: u32) -> Result<bool, Error<D::Error>> {
-        if !self.heap().contains(cluster) {
-            return Err(Refusal::FileCluster.into());
-        }
-        let bit = u64::from(cluster.saturating_sub(2));
-        let byte_index = bit >> 3;
-        let lba = self.cluster_lba(self.bitmap.first_cluster).saturating_add(byte_index >> 9);
-        let at = usize::try_from(byte_index & 511).unwrap_or(0);
-        let sector = self.read_sector(lba).await?;
-        Ok(byte(sector, at).checked_shr(u32::try_from(bit & 7).unwrap_or(0)).unwrap_or(0) & 1 != 0)
-    }
-
-    /// This open's number: no other open of any volume has it.
-    pub(crate) fn open_id(&self) -> u32 {
-        self.open_id
-    }
-
-    pub(crate) fn heap(&self) -> Heap {
-        Heap {
-            cluster_count: self.geometry.boot.cluster_count,
-            cluster_bytes_shift: u32::from(self.geometry.boot.cluster_shift).saturating_add(9),
-        }
-    }
-
-    /// The device sector a cluster of the heap starts at. Callers pass clusters already checked
-    /// to be in the heap, whose sectors the geometry checks keep inside the volume.
-    pub(crate) fn cluster_lba(&self, cluster: u32) -> u64 {
-        let b = &self.geometry.boot;
-        let index = u64::from(cluster.saturating_sub(2));
-        self.geometry
-            .start
-            .saturating_add(b.heap_offset.into())
-            .saturating_add(index.checked_shl(b.cluster_shift.into()).unwrap_or(u64::MAX))
-    }
-
-    /// The FAT entry of `cluster`, which must be in the heap.
-    pub(crate) async fn fat_next(&mut self, cluster: u32) -> Result<Next, Error<D::Error>> {
-        let heap = self.heap();
-        let b = self.geometry.boot;
-        let lba = self
-            .geometry
-            .start
-            .saturating_add(b.fat_offset.into())
-            .saturating_add(u64::from(cluster) / 128);
-        let at = usize::try_from(cluster % 128).unwrap_or(0).saturating_mul(4);
-        let value = u32_at(self.read_sector(lba).await?, at);
-        if value == FAT_END {
-            Ok(Next::End)
-        } else if heap.contains(value) {
-            Ok(Next::Cluster(value))
-        } else {
-            Err(Refusal::FatEntry { cluster, value }.into())
-        }
-    }
-
-    /// The allocation bitmap's first device sector. Its clusters are one run, as opening
-    /// checked.
-    pub(crate) fn bitmap_lba(&self) -> u64 {
-        self.cluster_lba(self.bitmap.first_cluster)
-    }
-
-    /// The allocation bitmap's length in bytes.
-    pub(crate) fn bitmap_len(&self) -> u64 {
-        self.bitmap.data_len
-    }
-
-    /// Reads a sector from the device, not the cache: what is on the device now.
-    pub(crate) async fn read_fresh(
-        &mut self,
-        lba: u64,
-    ) -> Result<&[u8; SECTOR_SIZE], Error<D::Error>> {
-        self.sector_lba = None;
-        self.read_sector(lba).await
-    }
-
-    /// The cached sector, if it is `lba`.
-    pub(crate) fn cached(&self, lba: u64) -> Option<&[u8; SECTOR_SIZE]> {
-        (self.sector_lba == Some(lba)).then_some(&self.sector)
-    }
-
-    /// Reads a sector through the one-sector cache.
-    pub(crate) async fn read_sector(
-        &mut self,
-        lba: u64,
-    ) -> Result<&[u8; SECTOR_SIZE], Error<D::Error>> {
-        if self.sector_lba != Some(lba) {
-            self.sector_lba = None;
-            self.device.read(lba, &mut self.sector).await.map_err(Error::Device)?;
-            self.sector_lba = Some(lba);
-        }
-        Ok(&self.sector)
+        let (lba, at, mask) = self.v.geometry.bitmap_bit(self.v.bitmap.first_cluster, cluster)?;
+        let mut bit = Bit { lba, at, mask, allocated: false };
+        self.run::<Error<D::Error>>(&mut bit).await?;
+        Ok(bit.allocated)
     }
 }
 
-impl<D: BlockDeviceWrite> Volume<D> {
-    /// Writes a sector. The cache forgets what it held, so the next read of any sector goes to
-    /// the device.
-    pub(crate) async fn write_sector(
-        &mut self,
-        lba: u64,
-        sector: &[u8; SECTOR_SIZE],
-    ) -> Result<(), D::Error> {
-        self.sector_lba = None;
-        self.device.write(lba, sector).await
+/// Reads one bit of the allocation bitmap.
+struct Bit {
+    lba: Lba,
+    at: usize,
+    mask: u8,
+    allocated: bool,
+}
+
+impl<F> Core<F> for Bit {
+    type W = Infallible;
+
+    fn start(&mut self, _: &Opened) -> Result<Step, F> {
+        Ok(Step::Read(self.lba))
+    }
+
+    fn feed(&mut self, _: &Opened, sector: &Sector) -> Result<Step, F> {
+        self.allocated = byte(sector, self.at) & self.mask != 0;
+        Ok(Step::Done)
+    }
+}
+
+/// How a directory's clusters follow one another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Through {
+    /// A run: each is the one after.
+    Run,
+    /// A chain in the FAT, as long as the directory's length.
+    Chain,
+    /// The root's chain, to its end.
+    Root,
+    /// The root's chain, ended.
+    Ended,
+}
+
+/// Whether every cluster of a directory is allocated in the bitmap, stepped a bitmap or FAT
+/// sector at a time: a sized directory's to its length, through its run or its chain; the
+/// root's to the end of its chain, which may be no longer than a directory.
+#[derive(Debug, Clone)]
+pub(crate) struct Allocated {
+    cluster: u32,
+    /// The clusters left to check: for the root, the most it may still have.
+    left: u64,
+    through: Through,
+    /// The sector asked for is the FAT's, for the cluster after `cluster`.
+    fat: bool,
+}
+
+impl Allocated {
+    pub(crate) fn new(dir: Dir, heap: Heap) -> Self {
+        let through = match (dir.len, dir.contiguous) {
+            (None, _) => Through::Root,
+            (Some(_), true) => Through::Run,
+            (Some(_), false) => Through::Chain,
+        };
+        Allocated {
+            cluster: dir.first_cluster,
+            left: heap.clusters_for(dir.len.unwrap_or(MAX_DIRECTORY)),
+            through,
+            fat: false,
+        }
+    }
+
+    /// The device sector it needs next, or `None` once every cluster is checked.
+    pub(crate) fn need(&self, v: &Opened) -> Result<Option<Lba>, Refusal> {
+        let g = &v.geometry;
+        if self.fat {
+            Ok(Some(g.fat_lba(self.cluster)))
+        } else if self.through == Through::Ended {
+            Ok(None)
+        } else if self.left == 0 {
+            if self.through == Through::Root {
+                Err(Refusal::ChainTooLong)
+            } else {
+                Ok(None)
+            }
+        } else {
+            Ok(Some(g.bitmap_bit(v.bitmap.first_cluster, self.cluster)?.0))
+        }
+    }
+
+    /// Takes the sector it named.
+    pub(crate) fn feed(&mut self, v: &Opened, sector: &Sector) -> Result<(), Refusal> {
+        let g = &v.geometry;
+        if self.fat {
+            self.fat = false;
+            match g.fat_entry(sector, self.cluster)? {
+                Next::Cluster(c) => self.cluster = c,
+                Next::End if self.through == Through::Root => self.through = Through::Ended,
+                Next::End => return Err(Refusal::ChainTooShort),
+            }
+            return Ok(());
+        }
+        let (_, at, mask) = g.bitmap_bit(v.bitmap.first_cluster, self.cluster)?;
+        if byte(sector, at) & mask == 0 {
+            return Err(Refusal::MetadataNotAllocated);
+        }
+        self.left = self.left.saturating_sub(1);
+        match self.through {
+            Through::Run => self.cluster = self.cluster.saturating_add(1),
+            Through::Chain => self.fat = self.left > 0,
+            Through::Root | Through::Ended => self.fat = true,
+        }
+        Ok(())
     }
 }
 
 impl<D> core::fmt::Debug for Volume<D> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Volume")
-            .field("geometry", &self.geometry)
-            .field("bitmap", &self.bitmap)
-            .field("upcase", &self.upcase)
+            .field("geometry", &self.v.geometry)
+            .field("bitmap", &self.v.bitmap)
+            .field("upcase", &self.v.upcase)
             .finish_non_exhaustive()
     }
 }
@@ -616,15 +474,11 @@ pub(crate) mod tests {
             cluster_shift: 0,
             ..Boot::default()
         };
-        let none = Extent { first_cluster: 0, data_len: 0, valid_len: 0, contiguous: true };
+        let mut v = Opened::empty();
+        v.geometry = Geometry { boot, start: 0, checksum: 0 };
         Volume {
             device: Zeros(Vec::new()),
-            geometry: Geometry { boot, start: 0, checksum: 0 },
-            bitmap: none,
-            upcase: none,
-            upcase_checksum: 0,
-            label: [0; 11],
-            label_len: 0,
+            v,
             sector: [0; SECTOR_SIZE],
             sector_lba: None,
             open_id: 0,

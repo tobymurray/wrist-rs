@@ -20,11 +20,13 @@ mod boot;
 mod checksum;
 mod crc;
 mod dir;
+mod drive;
 mod entry;
 mod error;
 mod file;
 mod le;
 mod mbr;
+mod open;
 mod plan;
 mod recover;
 mod target;
@@ -42,7 +44,7 @@ pub use entry::{Entry, Timestamp};
 pub use error::{Error, Refusal};
 pub use file::File;
 pub use mbr::{partition, Partition};
-pub use plan::{EntrySet, Plan, MAX_APPEND_NAME};
+pub use plan::{EntrySet, Plan, MAX_APPEND_LEN, MAX_APPEND_NAME};
 pub use recover::{Damage, Found, Record, Undo, RECORD_LEN};
 pub use target::AppendDir;
 pub use verify::{Verifier, Violation};
@@ -53,11 +55,19 @@ pub use write::{Guard, SectorWrite, Source, TooShort, WriteError, WriteKind};
 /// sectors are this size.
 pub const SECTOR_SIZE: usize = 512;
 
+/// A device sector inside an open volume. Opening refuses a volume that ends past device
+/// sector 2^32 (2 TiB), so one is 32 bits, inside the crate and wherever it names one; the
+/// device's interface, a partition and where a volume is opened keep 64.
+pub(crate) type Lba = u32;
+
+/// [`SECTOR_SIZE`] as a 32-bit count.
+#[allow(clippy::cast_possible_truncation, reason = "512")]
+pub(crate) const SECTOR_BYTES: u32 = SECTOR_SIZE as u32;
+
 /// The storage under a volume: a card, a disk image or a partition of either, read a 512-byte
 /// sector at a time by its logical block address.
 ///
-/// The crate awaits one read at a time and does a bounded amount of work between reads, so a
-/// read that yields to an executor keeps every call short.
+/// The crate awaits one read at a time.
 pub trait BlockDevice {
     /// What a failed read reports.
     type Error;

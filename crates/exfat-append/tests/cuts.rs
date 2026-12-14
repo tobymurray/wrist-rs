@@ -5,6 +5,12 @@
 //! sector outside the plan's may differ, and the only clusters left allocated with no entry
 //! must be the append's own.
 //!
+//! The append runs once, its writes logged. Each cut is a fork of that one run: a copy-on-write
+//! image, the volume before the append shared, the writes before the cut applied one at a time
+//! as the cuts move on, and the torn write over them; recovery then runs on the fork. So the
+//! cuts of an append take time linear in its writes, and every check after a cut looks only at
+//! the sectors written, but for FatFs, which mounts a whole image.
+//!
 //! Some cuts are followed by another writer, FatFs standing in for stock or a PC, writing
 //! files of its own before recovery. Then recovery must write nothing unless it undoes, and
 //! only the undo's sectors; FatFs must read every file, the other writer's too; the new file
@@ -17,11 +23,15 @@
 mod common;
 
 use common::*;
-use exfat_append::{Found, Plan, Record, SectorWrite, Timestamp, WriteKind};
+use exfat_append::{
+    BlockDevice, BlockDeviceWrite, Found, Plan, Record, SectorWrite, Timestamp, Volume, WriteKind,
+    SECTOR_SIZE,
+};
 use fatfs_oracle::FatFs;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 const SECTORS: usize = 8 * 1024;
 const FOLDER: &str = "wrist-rs/Activity";
@@ -133,44 +143,61 @@ fn when() -> Timestamp {
     Timestamp::new(2026, 12, 13, 7, 5, 9).unwrap().with_utc_offset(-300).unwrap()
 }
 
-/// The append's writes, as its guard saw them, in order.
-fn writes(image: &[u8], p: &Plan, data: &[u8]) -> Vec<(u64, [u8; 512])> {
-    let mut v = open_ok(image.to_vec());
-    let mut log = Vec::new();
-    let mut guard = |w: &SectorWrite<'_>| {
-        log.push((w.lba, *w.after));
-        true
-    };
-    block_on(v.append(p, &mut &data[..], &mut guard)).expect("the append succeeds uncut");
-    log
+type Sector = [u8; SECTOR_SIZE];
+
+/// A copy-on-write image: the volume before the append, shared by every fork, and the sectors
+/// written over it since.
+#[derive(Clone)]
+struct Cow {
+    base: Rc<Vec<u8>>,
+    over: BTreeMap<u32, Sector>,
 }
 
-#[derive(Debug, Clone, Copy)]
-enum Cut {
-    /// The first `k` writes went out, then the reset.
-    After(usize),
-    /// The first `k` writes went out, then the `k`th was torn at a byte: the new bytes before
-    /// it and the old after, or the old before and the new after.
-    Torn { k: usize, at: usize, new_first: bool },
+impl Cow {
+    fn new(base: Rc<Vec<u8>>) -> Self {
+        Cow { base, over: BTreeMap::new() }
+    }
+
+    fn base(&self, lba: u32) -> &[u8] {
+        let o = lba as usize * SECTOR_SIZE;
+        &self.base[o..o + SECTOR_SIZE]
+    }
+
+    fn sector(&self, lba: u32) -> &[u8] {
+        self.over.get(&lba).map_or_else(|| self.base(lba), |s| &s[..])
+    }
+
+    fn put(&mut self, lba: u32, s: &Sector) {
+        self.over.insert(lba, *s);
+    }
+
+    /// The whole image, for FatFs and the checker.
+    fn image(&self) -> Vec<u8> {
+        let mut image = self.base.to_vec();
+        for (&lba, s) in &self.over {
+            let o = lba as usize * SECTOR_SIZE;
+            image[o..o + SECTOR_SIZE].copy_from_slice(s);
+        }
+        image
+    }
 }
 
-fn apply(base: &[u8], log: &[(u64, [u8; 512])], cut: Cut) -> Vec<u8> {
-    let mut image = base.to_vec();
-    let (done, torn) = match cut {
-        Cut::After(k) => (k, None),
-        Cut::Torn { k, at, new_first } => (k, Some((at, new_first))),
-    };
-    for (lba, s) in &log[..done] {
-        let o = *lba as usize * 512;
-        image[o..o + 512].copy_from_slice(s);
+impl BlockDevice for Cow {
+    type Error = ();
+
+    #[allow(clippy::unused_async_trait_impl, reason = "in memory")]
+    async fn read(&mut self, lba: u64, sector: &mut Sector) -> Result<(), ()> {
+        sector.copy_from_slice(self.sector(lba.try_into().unwrap()));
+        Ok(())
     }
-    if let Some((at, new_first)) = torn {
-        let (lba, s) = &log[done];
-        let o = *lba as usize * 512;
-        let r = if new_first { 0..at } else { at..512 };
-        image[o + r.start..o + r.end].copy_from_slice(&s[r]);
+}
+
+impl BlockDeviceWrite for Cow {
+    #[allow(clippy::unused_async_trait_impl, reason = "in memory")]
+    async fn write(&mut self, lba: u64, sector: &Sector) -> Result<(), ()> {
+        self.put(lba.try_into().unwrap(), sector);
+        Ok(())
     }
-    image
 }
 
 /// `image` after another writer made `other`'s files, and the files it made. It writes in the
@@ -203,72 +230,135 @@ fn other_writes(
     (fs.image(), made)
 }
 
-fn bit(image: &[u8], bitmap_at: usize, cluster: u32) -> bool {
-    let b = (cluster - 2) as usize;
-    image[bitmap_at + b / 8] & (1 << (b % 8)) != 0
+fn open_cow(dev: Cow) -> Volume<Cow> {
+    block_on(Volume::open_partition(dev, 0)).expect("the volume opens")
 }
 
-/// An append to cut: the volume before it and the files it held, the plan, its record, the
-/// file and the plan's writes.
+/// The append's writes, as its guard saw them, in order: its one run.
+fn writes(base: &Rc<Vec<u8>>, p: &Plan, data: &[u8]) -> Vec<(u32, Sector)> {
+    let mut v = open_cow(Cow::new(base.clone()));
+    let mut log = Vec::new();
+    let mut guard = |w: &SectorWrite<'_>| {
+        log.push((w.lba, *w.after));
+        true
+    };
+    block_on(v.append(p, &mut &data[..], &mut guard)).expect("the append succeeds uncut");
+    log
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Cut {
+    /// The first `k` writes went out, then the reset.
+    After(usize),
+    /// The first `k` writes went out, then the `k`th was torn at a byte: the new bytes before
+    /// it and the old after, or the old before and the new after.
+    Torn { k: usize, at: usize, new_first: bool },
+}
+
+/// The forks of one run: `done` holds the writes before the cut, applied as the cuts move on.
+struct Forks<'a> {
+    log: &'a [(u32, Sector)],
+    done: Cow,
+    k: usize,
+}
+
+impl<'a> Forks<'a> {
+    fn new(base: &Rc<Vec<u8>>, log: &'a [(u32, Sector)]) -> Self {
+        Forks { log, done: Cow::new(base.clone()), k: 0 }
+    }
+
+    /// The image the cut leaves: the first `k` writes, and the torn one.
+    fn cut(&mut self, cut: Cut) -> Cow {
+        let (k, torn) = match cut {
+            Cut::After(k) => (k, None),
+            Cut::Torn { k, at, new_first } => (k, Some((at, new_first))),
+        };
+        assert!(k >= self.k, "cuts move forward");
+        for (lba, s) in &self.log[self.k..k] {
+            self.done.put(*lba, s);
+        }
+        self.k = k;
+        let mut fork = self.done.clone();
+        if let Some((at, new_first)) = torn {
+            let (lba, new) = &self.log[k];
+            let mut s: Sector = fork.sector(*lba).try_into().unwrap();
+            let r = if new_first { 0..at } else { at..SECTOR_SIZE };
+            s[r.clone()].copy_from_slice(&new[r]);
+            fork.put(*lba, &s);
+        }
+        fork
+    }
+}
+
+fn bit(s: &[u8], bit: u32) -> bool {
+    s[(bit / 8) as usize % SECTOR_SIZE] & (1 << (bit % 8)) != 0
+}
+
+/// Whether `cluster`'s bit is set in the image.
+fn allocated(dev: &Cow, bitmap_lba: u32, cluster: u32) -> bool {
+    let b = cluster - 2;
+    bit(dev.sector(bitmap_lba + b / 4096), b)
+}
+
+/// An append to cut: the files the volume held before it, the plan, its record, the file and
+/// the plan's writes.
 struct Subject<'a> {
-    base: &'a [u8],
     files: &'a BTreeMap<String, Vec<u8>>,
     p: &'a Plan,
     record: &'a Record,
     data: &'a [u8],
-    log: &'a [(u64, [u8; 512])],
+    log: &'a [(u32, Sector)],
     seed: u8,
 }
 
-/// Every check after one cut.
+/// Every check after one cut, which left `cut_image`.
 #[allow(clippy::too_many_lines)]
 fn check_cut(
     s: &Subject<'_>,
+    cut_image: &Cow,
     cut: Cut,
     fsck_errors: Option<&[String]>,
     other: Option<&[Other]>,
 ) -> Result<(), TestCaseError> {
-    let Subject { base, files, p, record, data, log, seed } = *s;
-    let cut_image = apply(base, log, cut);
+    let Subject { files, p, record, data, log, seed } = *s;
     let torn_directory = matches!(cut, Cut::Torn { k, .. }
-        if p.write(k as u64).map(|w| w.1) == Some(WriteKind::Directory));
+        if p.write(k as u32).map(|w| w.1) == Some(WriteKind::Directory));
     let (before, made) = match other {
-        Some(o) => other_writes(cut_image.clone(), o, seed, !torn_directory),
+        Some(o) => {
+            let (image, made) = other_writes(cut_image.image(), o, seed, !torn_directory);
+            (Cow::new(Rc::new(image)), made)
+        }
         None => (cut_image.clone(), BTreeMap::new()),
     };
     let mut files = files.clone();
-    files.extend(made.clone());
+    files.extend(made);
     let files = &files;
     // The volume opens under every check the crate makes, before and after recovery.
-    let mut v = open(before.clone()).map_err(|e| TestCaseError::fail(format!("{cut:?}: {e:?}")))?;
+    let mut v = block_on(Volume::open_partition(before.clone(), 0))
+        .map_err(|e| TestCaseError::fail(format!("{cut:?}: {e:?}")))?;
     let g = *v.geometry();
-    let clusters = g.cluster_count();
-    let bitmap_at = ((g.start() + u64::from(g.cluster_heap_offset())) * 512
-        + u64::from(v.bitmap().0 - 2) * u64::from(g.cluster_size())) as usize;
+    let bitmap_lba =
+        g.start() + g.cluster_heap_offset() + (v.bitmap().0 - 2) * (g.cluster_size() / 512);
     let run = p.first_cluster()..p.first_cluster() + p.clusters();
-    let set_bits = run.clone().filter(|&c| bit(&cut_image, bitmap_at, c)).count() as u32;
+    let set_bits = run.clone().filter(|&c| allocated(cut_image, bitmap_lba, c)).count() as u32;
     // Whether the run's first sector holds what the append writes there: it went out whole,
     // or torn where the old bytes were the same.
     let bitmap_writes = p.bitmap_sectors().1 as usize;
-    let o = p.data_sectors().0 as usize * 512;
-    let first_data = cut_image[o..o + 512] == log[bitmap_writes].1;
+    let first_data = cut_image.sector(p.data_sectors().0) == log[bitmap_writes].1;
     let commit = log.len() - 1;
     let (slot, n) = p.slot();
-    let (slot_start, slot_end) = (usize::from(slot) * 32, usize::from(slot + n) * 32);
+    let slot_bytes = usize::from(slot) * 32..usize::from(slot + n) * 32;
+    let slot_now = &cut_image.sector(p.directory_sector())[slot_bytes.clone()];
     // Committed if the commit went out, or was torn where the slot's old and new bytes agree.
-    let o = p.directory_sector() as usize * 512;
     let committed = match cut {
         Cut::After(k) => k == log.len(),
-        Cut::Torn { k, .. } => {
-            k == commit
-                && cut_image[o + slot_start..o + slot_end] == log[commit].1[slot_start..slot_end]
-        }
+        Cut::Torn { k, .. } => k == commit && *slot_now == log[commit].1[slot_bytes.clone()],
     };
 
     let found = block_on(v.recover(record)).unwrap();
     // Recovery only reads.
-    prop_assert!(v.into_device().data == before, "{:?}: recovery wrote", cut);
-    let mut v = open_ok(before.clone());
+    prop_assert!(v.into_device().over == before.over, "{:?}: recovery wrote", cut);
+    let mut v = open_cow(before.clone());
     let mut undone = Vec::new();
     let leaked = match found.clone() {
         Found::Committed(e) => {
@@ -296,50 +386,57 @@ fn check_cut(
         // stay unused but other bytes of them changed, which recovery cannot tell from a set
         // that went out and was moved.
         let all = set_bits == p.clusters();
-        let slot_bytes = &cut_image[o + slot_start..o + slot_end];
-        let unchanged = slot_bytes == &base[o + slot_start..o + slot_end];
-        let in_use = slot_bytes.chunks(32).any(|e| e[0] & 0x80 != 0);
+        let unchanged = *slot_now == cut_image.base(p.directory_sector())[slot_bytes];
+        let in_use = slot_now.chunks(32).any(|e| e[0] & 0x80 != 0);
         let proven = all && first_data && (unchanged || in_use);
         if other.is_none() {
             prop_assert_eq!(leaked, set_bits > 0 && !proven, "{:?} {:?}", cut, found);
         }
     }
-    let image = v.into_device().data;
+    let dev = v.into_device();
     if other.is_some() {
-        return check_after_another_writer(s, cut, &before, image, leaked, &undone, files);
+        return check_after_another_writer(s, cut, &dev, leaked, &undone, files);
     }
 
-    // No sector outside the plan's changed; in the bitmap only the run's bits.
+    // No sector outside the plan's changed, and in the bitmap only the run's bits: only a
+    // written sector can differ.
     let (bitmap, nb) = p.bitmap_sectors();
     let (data_lba, nd) = p.data_sectors();
     let pad = p.padding().map(|(lba, _)| lba);
-    for (s, (b, a)) in base.chunks(512).zip(image.chunks(512)).enumerate() {
-        let s = s as u64;
-        let planned = (bitmap..bitmap + nb).contains(&s)
-            || (data_lba..data_lba + nd).contains(&s)
-            || s == p.directory_sector()
-            || Some(s) == pad;
-        prop_assert!(b == a || planned, "{:?}: sector {} changed", cut, s);
-    }
-    for c in 2..2 + clusters {
-        let (b, a) = (bit(base, bitmap_at, c), bit(&image, bitmap_at, c));
-        if run.contains(&c) {
-            prop_assert!(!b);
-            let want = match leaked {
-                None => Some(true),
-                Some(false) => Some(false),
-                Some(true) => None,
-            };
-            if let Some(want) = want {
-                prop_assert_eq!(a, want, "{:?}: cluster {}", cut, c);
+    for (&lba, after) in &dev.over {
+        let planned = (bitmap..bitmap + nb).contains(&lba)
+            || (data_lba..data_lba + nd).contains(&lba)
+            || lba == p.directory_sector()
+            || Some(lba) == pad;
+        prop_assert!(dev.base(lba) == after || planned, "{:?}: sector {} changed", cut, lba);
+        if !(bitmap..bitmap + nb).contains(&lba) {
+            continue;
+        }
+        for b in 0..4096 {
+            let c = (lba - bitmap_lba) * 4096 + b + 2;
+            if c >= 2 + g.cluster_count() {
+                break;
             }
-        } else {
-            prop_assert_eq!(a, b, "{:?}: cluster {} outside the run", cut, c);
+            let (was, is) = (bit(dev.base(lba), b), bit(after, b));
+            if run.contains(&c) {
+                prop_assert!(!was);
+                let want = match leaked {
+                    None => Some(true),
+                    Some(false) => Some(false),
+                    Some(true) => None,
+                };
+                if let Some(want) = want {
+                    prop_assert_eq!(is, want, "{:?}: cluster {}", cut, c);
+                }
+            } else {
+                prop_assert_eq!(is, was, "{:?}: cluster {} outside the run", cut, c);
+            }
         }
     }
 
     // FatFs mounts it and reads every file it held; the new file is whole or absent.
-    let mut fs = FatFs::with_image(image.clone());
+    let image = dev.image();
+    let mut fs = FatFs::with_image(image);
     prop_assert!(fs.mount().is_ok(), "{:?}: FatFs mounts", cut);
     for (path, want) in files {
         let got = fs.read_file(path, want.len() + 1);
@@ -359,7 +456,7 @@ fn check_cut(
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = format!("cut-{}-{n}.img", std::process::id());
-        if let Some((finished, errors, text)) = fsck(&image, 63, &name) {
+        if let Some((finished, errors, text)) = fsck(&dev.image(), 63, &name) {
             prop_assert!(finished, "{:?}: {}", cut, text);
             prop_assert_eq!(&errors[..], before, "{:?}: {}", cut, text);
         }
@@ -367,7 +464,7 @@ fn check_cut(
     }
 
     // The crate lists the folder: what was there, and the new file if it committed.
-    let mut v = open_ok(image.clone());
+    let mut v = open_cow(dev);
     let dir = find(&mut v, FOLDER).dir().unwrap();
     let mut names: Vec<String> = list(&mut v, dir).unwrap().iter().map(ascii).collect();
     names.sort();
@@ -387,14 +484,14 @@ fn check_cut(
         let again = block_on(v.plan_append(
             &dir,
             p.name(),
-            data.len() as u64,
+            data.len() as u32,
             when(),
             when(),
             &mut &data[..],
         ));
         if let Ok(again) = again {
             block_on(v.append(&again, &mut &data[..], &mut ())).unwrap();
-            let mut fs = FatFs::with_image(v.into_device().data);
+            let mut fs = FatFs::with_image(v.into_device().image());
             fs.mount().unwrap();
             prop_assert_eq!(fs.read_file(&ours, data.len() + 1).unwrap(), data);
         }
@@ -402,32 +499,36 @@ fn check_cut(
     Ok(())
 }
 
-/// The checks after a cut, another writer's files, and recovery, which left `image`.
+/// The checks after a cut, another writer's files, and recovery, which left `dev`: its base
+/// the volume after the other writer, its sectors the undo's.
 fn check_after_another_writer(
     s: &Subject<'_>,
     cut: Cut,
-    before: &[u8],
-    image: Vec<u8>,
+    dev: &Cow,
     leaked: Option<bool>,
-    undone: &[u64],
+    undone: &[u32],
     files: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(), TestCaseError> {
     let (p, data) = (s.p, s.data);
     // Recovery wrote only what its undo lists, and in the bitmap only the run's bits.
-    for (i, (b, a)) in before.chunks(512).zip(image.chunks(512)).enumerate() {
-        prop_assert!(b == a || undone.contains(&(i as u64)), "{:?}: sector {} written", cut, i);
-    }
-    let v = open_ok(image.clone());
+    let mut v = open_cow(dev.clone());
     let g = *v.geometry();
-    let bitmap_at = ((g.start() + u64::from(g.cluster_heap_offset())) * 512
-        + u64::from(v.bitmap().0 - 2) * u64::from(g.cluster_size())) as usize;
+    let bitmap_lba =
+        g.start() + g.cluster_heap_offset() + (v.bitmap().0 - 2) * (g.cluster_size() / 512);
     let run = p.first_cluster()..p.first_cluster() + p.clusters();
-    for c in 2..2 + g.cluster_count() {
-        let (b, a) = (bit(before, bitmap_at, c), bit(&image, bitmap_at, c));
-        if !run.contains(&c) {
-            prop_assert_eq!(a, b, "{:?}: cluster {} outside the run", cut, c);
-        } else if leaked == Some(false) {
-            prop_assert!(!a, "{:?}: cluster {} not freed", cut, c);
+    for (&lba, after) in &dev.over {
+        prop_assert!(dev.base(lba) == after || undone.contains(&lba), "{:?}: {} written", cut, lba);
+        let Some(i) = lba.checked_sub(bitmap_lba) else { continue };
+        for b in 0..4096 {
+            let c = i * 4096 + b + 2;
+            if c < 2 + g.cluster_count() && !run.contains(&c) {
+                prop_assert_eq!(bit(after, b), bit(dev.base(lba), b), "{:?}: cluster {}", cut, c);
+            }
+        }
+    }
+    if leaked == Some(false) {
+        for c in run {
+            prop_assert!(!allocated(dev, bitmap_lba, c), "{:?}: cluster {} not freed", cut, c);
         }
     }
     // FatFs reads every file, the other writer's too, and the new file exactly if committed.
@@ -445,9 +546,8 @@ fn check_after_another_writer(
         }
         Ok(())
     };
-    reads_all(image.clone(), leaked.is_none())?;
+    reads_all(dev.image(), leaked.is_none())?;
     // The crate lists the folder: what FatFs put there, and the new file if it committed.
-    let mut v = open_ok(image);
     let dir = find(&mut v, FOLDER).dir().unwrap();
     let mut names: Vec<String> = list(&mut v, dir).unwrap().iter().map(ascii).collect();
     names.sort();
@@ -461,11 +561,11 @@ fn check_after_another_writer(
     // And the volume takes the append again, if it has room.
     if leaked.is_some() {
         let dir = append_dir(&mut v, FOLDER);
-        let len = data.len() as u64;
+        let len = data.len() as u32;
         let again = block_on(v.plan_append(&dir, p.name(), len, when(), when(), &mut &data[..]));
         if let Ok(again) = again {
             block_on(v.append(&again, &mut &data[..], &mut ())).unwrap();
-            reads_all(v.into_device().data, true)?;
+            reads_all(v.into_device().image(), true)?;
         }
     }
     Ok(())
@@ -482,40 +582,36 @@ fn run_case(case: &Case) -> Result<(), TestCaseError> {
     let mut v = open_ok(base.clone());
     let dir = append_dir(&mut v, FOLDER);
     let Ok(p) =
-        block_on(v.plan_append(&dir, &name, data.len() as u64, when(), when(), &mut &data[..]))
+        block_on(v.plan_append(&dir, &name, data.len() as u32, when(), when(), &mut &data[..]))
     else {
         // A full volume or folder: nothing to cut.
         return Ok(());
     };
     let record = Record::from_bytes(&p.record().to_bytes()).unwrap();
     prop_assert_eq!(record, p.record());
+    let base = Rc::new(base);
     let log = writes(&base, &p, &data);
-    prop_assert_eq!(log.len() as u64, p.writes());
-    let subject = Subject {
-        base: &base,
-        files: &files,
-        p: &p,
-        record: &record,
-        data: &data,
-        log: &log,
-        seed: case.seed,
-    };
-    let mut n = 0usize;
-    let mut check = |cut| {
-        check_cut(&subject, cut, None, None)?;
-        n += 1;
-        if n.is_multiple_of(case.other_every) {
-            check_cut(&subject, cut, None, Some(&case.other))?;
+    prop_assert_eq!(log.len() as u32, p.writes());
+    let subject =
+        Subject { files: &files, p: &p, record: &record, data: &data, log: &log, seed: case.seed };
+    let (slot, n) = p.slot();
+    let mut forks = Forks::new(&base, &log);
+    let mut cuts = 0usize;
+    let mut check = |fork: &Cow, cut| {
+        check_cut(&subject, fork, cut, None, None)?;
+        cuts += 1;
+        if cuts.is_multiple_of(case.other_every) {
+            check_cut(&subject, fork, cut, None, Some(&case.other))?;
         }
         Ok::<_, TestCaseError>(())
     };
     for k in 0..=log.len() {
-        check(Cut::After(k))?;
-    }
-    let (slot, n) = p.slot();
-    for k in 0..log.len() {
+        check(&forks.cut(Cut::After(k)), Cut::After(k))?;
+        if k == log.len() {
+            break;
+        }
         let mut ats = case.tears.to_vec();
-        if p.write(k as u64).map(|w| w.1) == Some(WriteKind::Directory) {
+        if p.write(k as u32).map(|w| w.1) == Some(WriteKind::Directory) {
             // Into, across and past the slot.
             let (s, e) = (usize::from(slot) * 32, usize::from(slot + n) * 32);
             ats.extend(
@@ -526,7 +622,8 @@ fn run_case(case: &Case) -> Result<(), TestCaseError> {
         }
         for at in ats {
             for new_first in [true, false] {
-                check(Cut::Torn { k, at, new_first })?;
+                let cut = Cut::Torn { k, at, new_first };
+                check(&forks.cut(cut), cut)?;
             }
         }
     }
@@ -539,8 +636,11 @@ fn cases(default: u32) -> u32 {
 
 #[test]
 fn a_reset_or_a_torn_write_at_every_write_leaves_a_volume_recovery_makes_whole() {
-    let mut runner =
-        TestRunner::new(Config { cases: cases(6), failure_persistence: None, ..Config::default() });
+    let mut runner = TestRunner::new(Config {
+        cases: cases(32),
+        failure_persistence: None,
+        ..Config::default()
+    });
     runner.run(&case(), |c| run_case(&c)).unwrap();
 }
 
@@ -558,24 +658,28 @@ fn many_more_volumes() {
 /// Cuts and tears an append at every write, at bytes all through each sector.
 fn cut_everywhere(base: &[u8], files: &BTreeMap<String, Vec<u8>>, p: &Plan, data: &[u8]) {
     let record = p.record();
-    let log = writes(base, p, data);
-    let subject = Subject { base, files, p, record: &record, data, log: &log, seed: 0 };
+    let base_rc = Rc::new(base.to_vec());
+    let log = writes(&base_rc, p, data);
+    let subject = Subject { files, p, record: &record, data, log: &log, seed: 0 };
     let before = fsck(base, 63, &format!("cut-base-{}-{}.img", std::process::id(), p.name()));
     let errors = before.map(|(finished, errors, text)| {
         assert!(finished, "{text}");
         errors
     });
+    let mut forks = Forks::new(&base_rc, &log);
     for k in 0..=log.len() {
-        check_cut(&subject, Cut::After(k), errors.as_deref(), None).unwrap();
-    }
-    for k in 0..log.len() {
+        let cut = Cut::After(k);
+        check_cut(&subject, &forks.cut(cut), cut, errors.as_deref(), None).unwrap();
+        if k == log.len() {
+            break;
+        }
         // The checker looks at the volume after each torn directory write too.
-        let directory = p.write(k as u64).map(|w| w.1) == Some(WriteKind::Directory);
+        let directory = p.write(k as u32).map(|w| w.1) == Some(WriteKind::Directory);
         let errors = errors.as_deref().filter(|_| directory);
         for at in [1, 32, 255, 256, 481, 511] {
             for new_first in [true, false] {
                 let cut = Cut::Torn { k, at, new_first };
-                check_cut(&subject, cut, errors, None).unwrap();
+                check_cut(&subject, &forks.cut(cut), cut, errors, None).unwrap();
             }
         }
     }
@@ -605,7 +709,7 @@ fn a_cut_at_every_write_of_an_append_across_two_bitmap_sectors() {
     let mut v = open_ok(base.clone());
     let dir = append_dir(&mut v, FOLDER);
     let p =
-        block_on(v.plan_append(&dir, "g.fit", data.len() as u64, when(), when(), &mut &data[..]))
+        block_on(v.plan_append(&dir, "g.fit", data.len() as u32, when(), when(), &mut &data[..]))
             .unwrap();
     assert_eq!(p.bitmap_sectors().1, 2);
     cut_everywhere(&base, &files, &p, &data);
@@ -627,7 +731,7 @@ fn a_cut_at_every_write_of_an_append_that_pads() {
     let data = pattern(5000, 3);
     let mut v = open_ok(base.clone());
     let dir = append_dir(&mut v, FOLDER);
-    let p = block_on(v.plan_append(&dir, "g", data.len() as u64, when(), when(), &mut &data[..]))
+    let p = block_on(v.plan_append(&dir, "g", data.len() as u32, when(), when(), &mut &data[..]))
         .unwrap();
     assert_eq!(p.padding().map(|p| p.1), Some(15));
     cut_everywhere(&base, &files, &p, &data);

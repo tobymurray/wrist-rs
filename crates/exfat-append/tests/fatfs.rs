@@ -20,12 +20,20 @@ fn a_fresh_stock_volume_opens_with_the_layout_stock_gives_it() {
     assert_eq!(g.volume_length(), 16 * 2048 - 63);
     assert!(g.cluster_count() > 3900);
     assert_eq!(g.volume_flags(), 0);
+    // The FAT holds an entry for each cluster and the two reserved, in whole sectors at least.
+    let fat_entries = u64::from(g.fat_length()) * 512 / 4;
+    assert!(fat_entries >= u64::from(g.cluster_count()) + 2 && g.fat_length() > 1);
+    assert!(g.fat_offset() + g.fat_length() <= g.cluster_heap_offset());
     let (bitmap_first, bitmap_len) = v.bitmap();
     assert_eq!(bitmap_len, u64::from(g.cluster_count()).div_ceil(8));
     assert!(bitmap_first >= 2);
     let (_, upcase_len, _) = v.upcase_table();
     assert!(upcase_len > 0 && upcase_len % 2 == 0);
     assert_eq!(v.label(), []);
+    // Its layout prints, not its sector.
+    let shown = format!("{v:?}");
+    assert!(shown.starts_with("Volume { geometry: ") && shown.ends_with(", .. }"), "{shown}");
+    assert!(shown.contains("upcase"), "{shown}");
 }
 
 #[test]
@@ -76,6 +84,7 @@ fn files_in_the_root_read_back_byte_for_byte() {
         assert_eq!(ascii(e), format!("f{i}.bin"));
         assert!(!e.is_dir());
         assert_eq!(e.len(), n as u64);
+        assert_eq!(e.file().unwrap().is_empty(), n == 0);
         // FatFs writes a file that grows into free clusters as one run.
         assert!(e.is_contiguous() || n == 0, "f{i}");
         for chunk in [1, 7, 512, 4096, 100_000] {
@@ -169,6 +178,17 @@ fn nested_directories_and_paths() {
     assert_eq!(block_on(v.find_path("wrist-rs/Activity/none.fit")).unwrap(), None);
     assert_eq!(block_on(v.find_path("settings.json/x")).map(|_| ()), Err(Error::NotADirectory));
     assert!(fit.dir().is_none() && folder.file().is_none());
+    assert_eq!(folder.dir().unwrap().first_cluster(), folder.first_cluster());
+}
+
+#[test]
+fn a_search_reads_no_further_than_the_end_of_the_directory() {
+    // The root's entries fit its first sector; the rest of its cluster is past its end.
+    let image = stock(16 * MIB, |fs| fs.write_file("a.bin", b"x").unwrap());
+    let opened = open_ok(image.clone()).into_device().reads.get();
+    let mut v = open_ok(image);
+    assert_eq!(block_on(v.find_path("missing.bin")).unwrap(), None);
+    assert!(v.into_device().reads.get() - opened <= 1);
 }
 
 #[test]
@@ -386,4 +406,76 @@ fn device_errors_are_passed_through() {
     let mut short = image.clone();
     short.truncate(64 * 512);
     assert_eq!(open(short).map(|_| ()), Err(Error::Device(MemError::PastEnd)));
+}
+
+/// Polls `f` once, with a waker that does nothing, and drops it: a caller's `select` or timeout
+/// giving up on a call.
+fn poll_once_and_drop<F: core::future::Future>(f: F) -> bool {
+    let mut f = core::pin::pin!(f);
+    let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+    f.as_mut().poll(&mut cx).is_pending()
+}
+
+#[test]
+fn a_listing_or_a_read_dropped_part_way_leaves_it_where_the_last_call_did() {
+    let image = stock(16 * 2048, |fs| {
+        fs.mkdir("d").unwrap();
+        // Sets of twelve entries: a call yields before it has one whole.
+        for i in 0..6 {
+            fs.write_file(&format!("d/{}{i}", "n".repeat(150)), b"x").unwrap();
+        }
+        fs.write_file("big.bin", &pattern(64 * 1024, 7)).unwrap();
+    });
+    let mut v = open_ok(image);
+    let d = find(&mut v, "d").dir().unwrap();
+    let mut entries = v.entries(d);
+    let first = block_on(entries.next(&mut v)).unwrap().unwrap();
+    assert!(poll_once_and_drop(entries.next(&mut v)));
+    let mut names = vec![ascii(&first)];
+    while let Some(e) = block_on(entries.next(&mut v)).unwrap() {
+        names.push(ascii(&e));
+    }
+    assert_eq!(names, (0..6).map(|i| format!("{}{i}", "n".repeat(150))).collect::<Vec<_>>());
+
+    let big = find(&mut v, "big.bin");
+    let mut file = big.file().unwrap();
+    let mut buf = vec![0u8; 8192];
+    assert!(poll_once_and_drop(file.read(&mut v, &mut buf)));
+    assert_eq!(file.position(), 0);
+    assert_eq!(read_all(&mut v, &big, 8192).unwrap(), pattern(64 * 1024, 7));
+    let n = block_on(file.read(&mut v, &mut buf)).unwrap();
+    assert_eq!((n, &buf[..], file.position()), (8192, &pattern(8192, 7)[..], 8192));
+}
+
+#[test]
+fn a_bitmap_followed_by_a_free_cluster_opens() {
+    // Only the bitmap's own clusters are checked as allocated: the up-case table moved to the
+    // heap's end leaves the cluster after the bitmap free.
+    let mut img = Img::new(stock(16 * 2048, |_| {}));
+    let v = open_ok(img.data.clone());
+    let (bitmap, bitmap_len) = v.bitmap();
+    let (upcase, upcase_len, _) = v.upcase_table();
+    let count = v.geometry().cluster_count();
+    drop(v);
+    let cs = img.cluster_size;
+    assert_eq!(u64::from(upcase), u64::from(bitmap) + bitmap_len.div_ceil(cs));
+    let n = upcase_len.div_ceil(cs) as u32;
+    let to = count + 2 - n;
+    let mut c = upcase;
+    for k in 0..n {
+        let (from, dest) = (img.cluster(c), img.cluster(to + k));
+        let bytes = img.data[from..from + cs as usize].to_vec();
+        img.data[dest..dest + cs as usize].copy_from_slice(&bytes);
+        let next = img.fat(c);
+        img.set_fat(c, 0);
+        img.set_bit(c, false);
+        img.set_fat(to + k, if k + 1 == n { 0xFFFF_FFFF } else { to + k + 1 });
+        img.set_bit(to + k, true);
+        c = next;
+    }
+    let at = img.root_entry(0x82);
+    img.put_u32(at + 20, to);
+    let v = open_ok(img.data);
+    assert_eq!(v.upcase_table().0, to);
+    assert!(!block_on(open_ok(v.into_device().data).cluster_allocated(upcase)).unwrap());
 }

@@ -45,6 +45,10 @@ opt-level = "s"
 lto = true
 panic = "abort"
 
+# exfat-append's tests open and recover volumes thousands of times; overflow checks stay on.
+[profile.dev.package.exfat-append]
+opt-level = 1
+
 # cargo-mutants builds with this: the test profile without debug info, which it never reads.
 [profile.mutants]
 inherits = "test"

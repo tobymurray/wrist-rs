@@ -99,7 +99,7 @@ impl Timestamp {
             return None;
         }
         let quarters = i8::try_from(minutes / 15).ok().filter(|q| (-64..64).contains(q))?;
-        Some(Timestamp { utc_offset: 0x80 | (quarters.cast_unsigned() & 0x7F), ..self })
+        Some(Timestamp { utc_offset: quarters.cast_unsigned() | 0x80, ..self })
     }
 
     /// The year, 1980 to 2107.
@@ -740,14 +740,19 @@ pub(crate) mod tests {
         assert_eq!(e.name(), &[0x63, 0x61, 0x66, 0xE9]);
         assert!(!e.name_is(b"cafe"));
         assert_eq!(e.ascii_name(&mut [0; 8]), None);
+        // The first character past ASCII, even given as the same byte.
+        let e = build(&set("a\u{80}", 0, 1, 2, 1, 1)).unwrap();
+        assert!(!e.name_is(&[b'a', 0x80]));
     }
 
     #[test]
     fn a_non_ascii_names_hash_is_not_checked() {
-        let mut s = set("café", 0, 1, 2, 1, 1);
-        s[1][4] ^= 1;
-        fix(&mut s);
-        assert!(build(&s).is_ok());
+        for name in ["café", "a\u{80}"] {
+            let mut s = set(name, 0, 1, 2, 1, 1);
+            s[1][4] ^= 1;
+            fix(&mut s);
+            assert!(build(&s).is_ok(), "{name}");
+        }
     }
 
     #[test]

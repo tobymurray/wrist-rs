@@ -34,11 +34,75 @@ impl<E: fmt::Debug> fmt::Display for Error<E> {
 
 impl<E: fmt::Debug> core::error::Error for Error<E> {}
 
+/// Defines [`Refusal`], [`Refusal::name`] and its `Debug` from one list of its variants, so a
+/// name is always its variant's spelling.
+macro_rules! refusals {
+    (
+        $(#[$attr:meta])*
+        pub enum Refusal {
+            $(
+                $(#[$doc:meta])*
+                $name:ident $(($value:ty))? $({ $($(#[$fdoc:meta])* $field:ident: $ftype:ty),* $(,)? })?
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$attr])*
+        pub enum Refusal {
+            $(
+                $(#[$doc])*
+                $name $(($value))? $({ $($(#[$fdoc])* $field: $ftype),* })?,
+            )*
+        }
+
+        impl Refusal {
+            /// Its variant's name, without the value it carries.
+            #[must_use]
+            pub fn name(&self) -> &'static str {
+                match self {
+                    $(Refusal::$name { .. } => stringify!($name),)*
+                }
+            }
+        }
+
+        /// As a derived `Debug` prints it (`NoBitmap`, `PartitionType(12)`,
+        /// `FatEntry { cluster: 5, value: 0 }`), but from [`Refusal::name`]'s one table of
+        /// names: a derived one formats each variant apart, in more code.
+        impl fmt::Debug for Refusal {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.name())?;
+                match self {
+                    $(
+                        refusals!(@pat $name $(($value))? $({ $($field),* })?; v) => {
+                            refusals!(@show f, v $(($value))? $({ $($field),* })?);
+                        }
+                    )*
+                }
+                Ok(())
+            }
+        }
+    };
+    // A variant's pattern and what `Debug` prints after its name. `$v` comes from the
+    // expansion above, so the pattern binds the name the body uses.
+    (@pat $name:ident ($value:ty); $v:ident) => { Refusal::$name($v) };
+    (@pat $name:ident { $($field:ident),* }; $v:ident) => { Refusal::$name { $($field),* } };
+    (@pat $name:ident; $v:ident) => { Refusal::$name };
+    (@show $f:ident, $v:ident ($value:ty)) => {
+        write!($f, "({})", u32::from(*$v))?
+    };
+    (@show $f:ident, $v:ident { $first:ident $(, $field:ident)* }) => {
+        write!($f, concat!(" {{ ", stringify!($first), ": {}"), $first)?;
+        $(write!($f, concat!(", ", stringify!($field), ": {}"), $field)?;)*
+        $f.write_str(" }")?;
+    };
+    (@show $f:ident, $v:ident) => {};
+}
+
+refusals! {
 /// Why a volume, or a structure in it, was refused. Each check has its own reason.
 ///
 /// Names in `CamelCase` after a reason's subject are the fields of the
 /// [exFAT specification](https://learn.microsoft.com/en-us/windows/win32/fileio/exfat-specification).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Refusal {
     // The master boot record.
@@ -81,7 +145,8 @@ pub enum Refusal {
     PercentInUse(u8),
     /// `PartitionOffset` is neither 0 nor the sector the boot sector was read from.
     PartitionOffset,
-    /// `VolumeLength` is less than 1 MiB, or runs past the end of addressable sectors.
+    /// `VolumeLength` is less than 1 MiB, or the volume runs past device sector 2^32 (2 TiB):
+    /// the crate counts device sectors in 32 bits.
     VolumeLength,
     /// `VolumeLength` is more than the partition the MBR gives the volume.
     VolumeExceedsPartition,
@@ -202,9 +267,41 @@ pub enum Refusal {
     /// also does.
     ChainTooLong,
 }
+}
 
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(self, f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::Refusal;
+    use std::format;
+
+    #[test]
+    fn a_refusal_prints_as_a_derived_debug_would() {
+        assert_eq!(format!("{:?}", Refusal::NoBitmap), "NoBitmap");
+        assert_eq!(format!("{:?}", Refusal::PartitionType(12)), "PartitionType(12)");
+        assert_eq!(format!("{}", Refusal::FileSystemRevision(0x0200)), "FileSystemRevision(512)");
+        assert_eq!(
+            format!("{:?}", Refusal::FatEntry { cluster: 5, value: 0 }),
+            "FatEntry { cluster: 5, value: 0 }"
+        );
+        assert_eq!(Refusal::FatEntry { cluster: 5, value: 0 }.name(), "FatEntry");
+        assert_eq!(Refusal::SecondaryCount(3).name(), "SecondaryCount");
+    }
+
+    #[test]
+    fn an_error_says_what_failed() {
+        use super::Error;
+        assert_eq!(
+            format!("{}", Error::<u8>::Refused(Refusal::NoBitmap)),
+            "volume refused: NoBitmap"
+        );
+        assert_eq!(format!("{}", Error::Device(5u8)), "device read failed: 5");
+        assert_eq!(format!("{}", Error::<u8>::NotADirectory), "not a directory");
     }
 }

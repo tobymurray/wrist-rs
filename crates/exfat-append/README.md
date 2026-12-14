@@ -79,7 +79,8 @@ Directories, the root's included, are read an entry at a time, a set at a time:
 
 Files are read up to `ValidDataLength`, as a run or through the FAT.
 
-Each check that fails has its own [`Refusal`], and a call that refuses reads no further.
+Each check that fails has its own [`Refusal`], and a call that refuses reads no further. A
+refusal prints as its variant would, and [`Refusal::name`] gives the name alone.
 
 ## What it refuses
 
@@ -100,7 +101,7 @@ use exfat_append::{
 // Archive a file of `len` bytes from `source` into a folder made on a PC.
 async fn archive<D: BlockDeviceWrite, S: Source>(
     card: D,
-    len: u64,
+    len: u32,
     source: &mut S,
     kept: Option<Record>,
 ) -> Result<(), WriteError<D::Error, S::Error>> {
@@ -249,9 +250,47 @@ and any refusal of the read side.
 **What the caller decides.** Whether the card's wear allows writing at all, the region of the
 card the volume may lie in, and when to write: the crate knows nothing of the device.
 
+## How it is built
+
+**Cores without I/O.** Each call is a core: a state machine that does no I/O. It names what it
+needs next, a sector read (through the cache, or fresh from the medium), the source's bytes for
+a sector, or a sector write, is fed it, and keeps what it finds. Opening, listing, finding,
+finding an append's folder, reading a file, checking a bit, planning, appending, recovering and
+undoing are each one. Two drivers carry the requests out, awaiting each: one for calls that only
+read, one for calls that write, which also fills a sector from the [`Source`] and shows each
+write to the [`Guard`] just before it goes out. They are the only code that touches the device, and there is one of
+each for every error type, not one for every call. Reads all land in the volume's one-sector
+cache; an append or an undo also has the sector it writes, so that a write's guard sees the
+sector before and after.
+
+**The write order stays one list.** An append's core does not decide what to write next: it
+asks the plan's [`Verifier`], which admits only the next write of [`Plan::write`]'s list, and
+handles each by its kind. Data is filled from the source; a bitmap or directory sector is read
+afresh, built by the verifier from what it held, checked, written and read back; and the run
+reads back before the first directory write. An undo walks its own list the same way.
+
+**Yielding.** Each step of a core does a bounded amount of work, at most one sector's checks:
+a checksum, a CRC, a verifier's comparison, one directory entry, a FAT lookup. The drivers await
+every device read and write and every source fill, but a device or a source may finish without
+yielding and a read the cache serves awaits nothing, so the drivers also yield to the executor
+themselves every few steps, whatever they were. Between two yields a call does at most those
+few steps' work, plus what the device and the source do without yielding.
+
+**Size.** Built for the watch (`thumbv8m.main-none-eabihf`, `opt-level = "z"`, LTO), with a
+device and a source that call out to C, the crate's code is about 10.6 KB for opening a volume,
+12.5 KB with `find_path`, 14.5 KB with listing and reading files, and 30.3 KB for everything:
+finding an append's folder, planning, appending, recovering and undoing as well. Each includes
+1.6 to 1.8 KB of the compiler's `memcpy` and `memset`. A `Volume` over a device of no size is
+664 bytes, most of it its sector; the futures are 1,616 bytes for opening, 808 for `find_path`,
+752 for the next entry, 896 for `append_dir`, 1,040 for `plan_append`, 816 for `append`, 776 for
+`recover` and 792 for `undo`, and an append's holds its sector to write.
+
 ## Limits
 
 - **One write.** It appends files to a directory and writes nothing else, anywhere.
+- **Volumes below 2 TiB of the device**, and appended files of at most [`MAX_APPEND_LEN`]
+  bytes: it counts sectors and an append's bytes in 32 bits. A volume that ends past device
+  sector 2^32 is refused at open, as `VolumeLength`. Files it reads may be of any length.
 - **Names of at most [`MAX_APPEND_NAME`] ASCII characters** for a new file: its set must fit
   one sector. The last may not be a dot or a space, which FatFs and Windows drop.
 - **No growth.** A directory full for the set, or one whose end is in its last sector too near
@@ -263,10 +302,9 @@ card the volume may lie in, and when to write: the crate knows nothing of the de
   their set checksum checked, but not their `NameHash`: that needs the whole up-case table, which
   does not fit the crate's memory budget.
 - **Bounded work.** Every walk has a bound: a chain no longer than the heap or the largest
-  directory, a directory no longer than its length, a file no longer than its clusters. Each
-  sector read is awaited, so under an async executor no call holds it for longer than one
-  sector's checks. Opening a volume reads its boot regions, its root, the up-case table and a
-  few FAT and bitmap sectors.
+  directory, a directory no longer than its length, a file no longer than its clusters. Under
+  an async executor no call holds it for longer than a few steps (above). Opening a volume reads
+  its boot regions, its root, the up-case table and a few FAT and bitmap sectors.
 - **Memory.** A `Volume` holds its device and a one-sector cache. An [`Entry`] holds its name,
   up to 255 UTF-16 code units, and a [`Plan`] the new file's name.
 - **No allocation, no panics**: indexing, arithmetic that could overflow, `unwrap` and `panic!`
@@ -290,9 +328,13 @@ sector outside the plan's changed; and the only bits left set with no entry are 
 own. Every few cuts are checked again after FatFs, standing in for stock or a PC, writes
 random files of its own before recovery: recovery must write nothing unless it undoes, FatFs
 must read the other writer's files too, the new file must be whole exactly when it committed,
-and the append must go through again. `EXFAT_CUT_CASES` sets how many volumes; an ignored test
-runs more. Every byte of every
-bitmap and directory write, changed, is refused by the verifier.
+and the append must go through again. The append runs once and each cut forks it: a
+copy-on-write image with the writes before the cut applied, and the torn one, so an append's
+cuts take time linear in its writes. `EXFAT_CUT_CASES` sets how many volumes; an ignored test
+runs more. Every byte of every bitmap and directory write, changed, is refused by the verifier.
+
+The crate's tests build it with `opt-level = 1` (the workspace's `Cargo.toml`), with its
+overflow checks still on: they run its code through thousands of opens and recoveries.
 
 ## License
 

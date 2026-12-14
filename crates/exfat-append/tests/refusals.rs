@@ -140,14 +140,17 @@ impl BlockDevice for Shifted {
 }
 
 #[test]
-fn a_volume_that_would_run_past_the_last_sector_is_refused() {
+fn a_volume_that_would_run_past_sector_2_to_the_32_is_refused() {
     let mut i = Img::new(formatted(16 * MIB, false, STOCK_AU, |_| {}));
     i.boot_u32(64, 0);
-    let base = u64::MAX - 1000;
-    let r = block_on(Volume::open(Shifted(Mem::new(i.data.clone()), base), base)).map(|_| ());
-    assert_eq!(r, Err(Error::Refused(Refusal::VolumeLength)));
-    // The same volume a little lower opens.
-    let base = u64::MAX - 40_000;
+    let len = 16 * MIB as u64;
+    // Past the end of a 64-bit device, past sector 2^32, and with its main boot region past it.
+    for base in [u64::MAX - 1000, (1 << 32) - len + 1, (1 << 32) - 23, (1 << 32) - 11, 1 << 32] {
+        let r = block_on(Volume::open(Shifted(Mem::new(i.data.clone()), base), base)).map(|_| ());
+        assert_eq!(r, Err(Error::Refused(Refusal::VolumeLength)), "{base}");
+    }
+    // The same volume ending at sector 2^32 opens.
+    let base = (1 << 32) - len;
     assert!(block_on(Volume::open(Shifted(Mem::new(i.data), base), base)).is_ok());
 }
 
@@ -201,6 +204,8 @@ fn the_backup_region_must_copy_the_main_one() {
     let main = i.sector(0);
     i.data[main + 106] = 0x02;
     i.data[main + 112] = 42;
+    let backup = i.sector(12);
+    i.data[backup + 112] = 7;
     let v = open_ok(i.data);
     assert_eq!(v.geometry().volume_flags(), 2);
     assert_eq!(v.geometry().percent_in_use(), 42);
@@ -299,6 +304,12 @@ fn upcase_refusals() {
         }),
         Refusal::DuplicateUpcase
     );
+    // The longest table, every code unit mapped, is a length the crate accepts.
+    let r = refused_with(|i| {
+        let at = i.root_entry(0x82);
+        i.put_u64(at + 24, 128 * 1024);
+    });
+    assert_ne!(r, Refusal::UpcaseLength);
     for len in [0u64, 5791, 128 * 1024 + 2] {
         assert_eq!(
             refused_with(|i| {
@@ -393,6 +404,8 @@ fn label_refusals() {
 fn metadata_must_be_allocated() {
     assert_eq!(refused_with(|i| i.set_bit(i.root, false)), Refusal::MetadataNotAllocated);
     assert_eq!(refused_with(|i| i.set_bit(i.upcase, false)), Refusal::MetadataNotAllocated);
+    // The up-case table's second cluster: its 5836 bytes take two of 4 KiB.
+    assert_eq!(refused_with(|i| i.set_bit(i.upcase + 1, false)), Refusal::MetadataNotAllocated);
     assert_eq!(refused_with(|i| i.set_bit(i.bitmap, false)), Refusal::MetadataNotAllocated);
     // A second root cluster, free in the bitmap.
     let mut i = Img::new(stock(16 * MIB, |fs| {
@@ -482,9 +495,15 @@ fn benign_primaries_are_skipped_after_their_checksum() {
     bad.data[at + 33] ^= 1;
     assert_eq!(refusal(bad.data), Refusal::SetChecksum);
     // Its secondary missing.
-    let mut bad = Img::new(good);
+    let mut bad = Img::new(good.clone());
     bad.data[at + 32] = 0x00;
     assert_eq!(refusal(bad.data), Refusal::TruncatedSet);
+    // In its place a secondary not in use, or a primary in use.
+    for t in [0x40, 0x85] {
+        let mut bad = Img::new(good.clone());
+        bad.data[at + 32] = t;
+        assert_eq!(refusal(bad.data), Refusal::TruncatedSet, "{t:#x}");
+    }
 }
 
 /// The set of a name in cluster `c`.

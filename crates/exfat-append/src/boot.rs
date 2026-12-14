@@ -6,9 +6,9 @@ use crate::{Refusal, SECTOR_SIZE};
 
 /// The boot region is 12 sectors: the boot sector, 8 extended boot sectors, the OEM
 /// parameters, a reserved sector and the checksum sector.
-pub(crate) const REGION: u64 = 12;
+pub(crate) const REGION: u32 = 12;
 /// The checksum sector, the region's last.
-pub(crate) const CHECKSUM_SECTOR: u64 = 11;
+pub(crate) const CHECKSUM_SECTOR: u32 = 11;
 
 const VOLUME_FLAGS: usize = 106;
 const PERCENT_IN_USE: usize = 112;
@@ -189,6 +189,19 @@ pub(crate) mod tests {
     }
 
     type Spoil<'a> = &'a dyn Fn(&mut [u8; 512]);
+
+    #[test]
+    fn the_smallest_volume_with_its_fat_right_after_the_boot_regions_parses() {
+        // 1 MiB, the FAT at sector 24, 200 clusters of 4 KiB filling the rest.
+        let mut s = sector();
+        s[72..80].copy_from_slice(&2048u64.to_le_bytes());
+        set32(&mut s, 80, 24);
+        set32(&mut s, 84, 2);
+        set32(&mut s, 88, 26);
+        set32(&mut s, 92, 200);
+        let b = parse(&s).unwrap();
+        assert_eq!((b.volume_length, b.fat_offset, b.cluster_count), (2048, 24, 200));
+    }
 
     #[test]
     fn parses_a_good_sector() {

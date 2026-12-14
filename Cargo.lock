@@ -376,7 +376,6 @@ name = "exfat-append"
 version = "0.1.0"
 dependencies = [
  "aligned",
- "embassy-futures",
  "exfat-slim",
  "fatfs-oracle",
  "proptest",
