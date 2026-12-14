@@ -54,8 +54,34 @@ pub const PHONE: u8 = b'P';
 
 const KINDS: [u8; 22] = [COMMAND, EVENT, RESET, BOOT, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, PASSKEY, INTERVAL_NOW, DISCONNECT, REFUSE, GAP, START_FAILED, RETRY, SELFTEST, PEER_RETRY, VIEW, PHONE];
 
-/// What a [`Dump`] writes after a checkpoint's records: they stand for records lost before it.
-pub const CHECKPOINT: &str = "checkpoint";
+/// Where a record's line comes from, which the line's last word says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// The live mirror's, unmarked.
+    Live,
+    /// A [`Dump`]'s, of a record the live mirror may have carried before.
+    Dump,
+    /// A [`Dump`]'s checkpoint, standing for records lost before it.
+    Checkpoint,
+}
+
+impl Mark {
+    /// The word a line so marked ends with.
+    #[must_use]
+    pub const fn word(self) -> Option<&'static str> {
+        match self {
+            Self::Live => None,
+            Self::Dump => Some("dump"),
+            Self::Checkpoint => Some("checkpoint"),
+        }
+    }
+
+    /// The mark a line's last word is.
+    #[must_use]
+    pub fn of(word: &str) -> Self {
+        [Self::Dump, Self::Checkpoint].into_iter().find(|m| m.word() == Some(word)).unwrap_or(Self::Live)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
@@ -65,7 +91,7 @@ pub struct Record {
     pub total: u16,
     bytes: [u8; KEPT],
     kept: u8,
-    checkpoint: bool,
+    mark: Mark,
 }
 
 impl Record {
@@ -76,7 +102,7 @@ impl Record {
         let mut b = [0; KEPT];
         b[..kept].copy_from_slice(&bytes[..kept]);
         let total = u16::try_from(bytes.len()).unwrap_or(u16::MAX);
-        Self { ms, kind, total, bytes: b, kept: u8::try_from(kept).unwrap_or(0), checkpoint: false }
+        Self { ms, kind, total, bytes: b, kept: u8::try_from(kept).unwrap_or(0), mark: Mark::Live }
     }
 
     #[must_use]
@@ -84,7 +110,7 @@ impl Record {
         &self.bytes[..usize::from(self.kept)]
     }
 
-    /// `[trace] <ms> <kind> <hex>[ +<bytes not kept>][ checkpoint]`, without the line's end.
+    /// `[trace] <ms> <kind> <hex>[ +<bytes not kept>][ dump| checkpoint]`, without the line's end.
     ///
     /// # Errors
     ///
@@ -101,9 +127,8 @@ impl Record {
         if rest > 0 {
             write!(w, " +{rest}")?;
         }
-        if self.checkpoint {
-            w.write_char(' ')?;
-            w.write_str(CHECKPOINT)?;
+        if let Some(mark) = self.mark.word() {
+            write!(w, " {mark}")?;
         }
         Ok(())
     }
@@ -317,7 +342,7 @@ impl<const N: usize> Ring<N> {
             total: u16::from_le_bytes([header[10], header[11]]),
             bytes,
             kept: u8::try_from(kept).unwrap_or(0),
-            checkpoint: false,
+            mark: Mark::Live,
         };
         Next::Record(record, at + len as u64)
     }
@@ -325,8 +350,8 @@ impl<const N: usize> Ring<N> {
 
 /// A reader's way through a [`Ring`] held ([`Ring::hold`]) from a position: when records before
 /// the oldest kept were lost to it, first what they left of the core's goals, the selftest, its
-/// view and the phone's link, at the oldest's time and marked [`CHECKPOINT`]; then each record up
-/// to the ring's end when it began.
+/// view and the phone's link, at the oldest's time and marked [`Mark::Checkpoint`]; then each record
+/// up to the ring's end when it began, marked [`Mark::Dump`].
 pub struct Dump {
     at: u64,
     end: u64,
@@ -353,14 +378,14 @@ impl Dump {
     /// The next record to write, if any is left.
     pub fn next<const N: usize>(&mut self, ring: &Ring<N>) -> Option<Record> {
         if let Some(r) = self.checkpoint.pop(self.oldest) {
-            return Some(Record { checkpoint: true, ..r });
+            return Some(Record { mark: Mark::Checkpoint, ..r });
         }
         if self.at >= self.end {
             return None;
         }
         let Next::Record(r, after) = ring.next(self.at) else { return None };
         self.at = after;
-        Some(r)
+        Some(Record { mark: Mark::Dump, ..r })
     }
 
     /// Where the next dump should start.

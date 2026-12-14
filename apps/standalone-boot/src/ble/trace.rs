@@ -83,12 +83,13 @@ pub(super) fn kept(kind: u8, p: &[u8]) {
 
 fn push(kind: u8, p: &[u8]) {
     let ms = Instant::now().as_millis();
-    RECORDS.lock(|r| r.borrow_mut().push_kept(ms, kind, p, record::kept(kind, p)));
+    let keep = record::kept(kind, p);
+    RECORDS.lock(|r| r.borrow_mut().push_kept(ms, kind, p, keep));
     #[cfg(feature = "ble-trace")]
     {
         // USB only: mirrored over the air, each line would make the packets that trace the next.
         let mut line = Line::new();
-        let _ = Record::new(ms, kind, p, record::KEPT).write(&mut line);
+        let _ = Record::new(ms, kind, p, keep).write(&mut line);
         line.push(b"\r\n");
         crate::console::usb_only(line.bytes());
     }

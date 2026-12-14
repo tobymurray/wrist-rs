@@ -74,6 +74,12 @@ pub struct Report {
     pub dump_lost: u64,
     /// `ble dump` reads seen.
     pub dumps: u32,
+    /// A dump's lines the core is already past: from before the live mirror's first record, a
+    /// checkpoint's, or what an earlier dump's release wrote.
+    pub dumped_again: u32,
+    /// A dump's lines within the live mirror's records, which the capture tool keeps only when the
+    /// mirror did not carry them: inputs the core missed there.
+    pub mirror_dropped: u32,
     /// The core's goals, view and record of the phone's link each time they changed, as the
     /// watch's recorder writes them: `[trace] <ms> <kind> <hex>`.
     pub kept: Vec<String>,
@@ -132,6 +138,9 @@ impl Report {
         }
         if self.not_kept > 0 {
             out.push(format!("{} records the watch did not keep while dumping: the core missed inputs there", self.not_kept));
+        }
+        if self.mirror_dropped > 0 {
+            out.push(format!("{} records the live mirror dropped: the core missed inputs there", self.mirror_dropped));
         }
         if self.unanswered_snapshots > 0 {
             out.push(format!("{} snapshots the core asked for and the capture never gave", self.unanswered_snapshots));
@@ -266,6 +275,8 @@ struct Replay {
     /// A dump's checkpoint of the watch's core's view and of its phone link, until a record
     /// after it.
     view: Option<(Snapshot, Vec<u8>)>,
+    /// The live mirror's first and last records this boot.
+    live_ms: Option<(u64, u64)>,
     /// Records were lost since the last ([`record::GAP`]): the view and phone link after it say
     /// where the core stood.
     gap: bool,
@@ -374,6 +385,7 @@ impl Replay {
         self.caught_up = false;
         self.epoch_dumps = 0;
         self.view = None;
+        self.live_ms = None;
         self.gap = false;
         self.shadow.observer.report.resets += 1;
         self.push(Who::Line, "-- the watch reset".into());
@@ -464,7 +476,7 @@ impl Replay {
             self.shadow.observer.report.unreadable_records += 1;
             return;
         };
-        let (ms, dir, cut, checkpoint) = (t.ms, t.kind, t.cut, t.checkpoint);
+        let (ms, dir, cut, checkpoint) = (t.ms, t.kind, t.cut, t.checkpoint());
         let bytes = t.packet.unwrap_or_default();
         if matches!(dir, "r" | "l" | "d" | "f" | "y") && !bytes.is_empty() {
             self.shadow.observer.report.unreadable_records += 1;
@@ -575,6 +587,14 @@ impl Replay {
     }
 }
 
+/// The uptime a dump's last line (`[ble] dump next <n> at <s>.<ms>`) says it was printed at.
+fn dumped_at(text: &str) -> Option<u64> {
+    let rest = text.trim().strip_prefix("[ble] dump next ")?;
+    let (_, at) = rest.split_once(" at ")?;
+    let (s, ms) = at.split(',').next()?.split_once('.')?;
+    Some(s.parse::<u64>().ok()? * 1_000 + ms.parse::<u64>().ok()?)
+}
+
 /// The uptime a heartbeat (`[hb] <n>  uptime <s> s ...`) or `uptime` reports, in milliseconds.
 fn uptime_ms(text: &str) -> Option<u64> {
     let text = text.trim();
@@ -590,28 +610,64 @@ fn uptime_ms(text: &str) -> Option<u64> {
 /// A watch reset starts the core again, and the host's clock carries the timeline across it.
 #[must_use]
 pub fn replay(capture: &str) -> Report {
-    let mut r = Replay { shadow: Shadow::new(INFO, boot_goals(), Record::default()), base: Some(0), last_ms: None, transfer: false, usb_update: None, caught_up: false, epoch_dumps: 0, answers_recorded: false, view: None, gap: false };
+    let mut r = Replay { shadow: Shadow::new(INFO, boot_goals(), Record::default()), base: Some(0), last_ms: None, transfer: false, usb_update: None, caught_up: false, epoch_dumps: 0, answers_recorded: false, view: None, live_ms: None, gap: false };
     r.answers_recorded = capture.lines().filter_map(|l| capture::trace(stamped(l).map_or(l, |s| s.text).trim())).any(|t| t.kind == "a" && t.packet.as_deref().and_then(record::decode_answer).is_some());
     // Driven until a start's `m` says otherwise.
     r.shadow.driven(true);
     let mut started = false;
     let mut goals_first = false;
     let mut offset: Option<i64> = None;
+    let mut released = Vec::new();
+    let mut release_seen = Vec::new();
     for line in capture.lines() {
         let (host, text) = stamped(line).map_or((None, line), |s| (i64::try_from(s.ms).ok(), s.text));
         let trace = capture::trace(text.trim());
+        // A dump typed during a live capture: the capture holds its records from before the
+        // mirror's first, and the mirror carried the rest unless it dropped them.
+        if let Some(t) = trace.as_ref().filter(|t| t.dumped()) {
+            // What an earlier dump's release wrote, which the mirror never carries: its gap, and
+            // at its time, once of each kind, what the gap left.
+            let kind = t.kind.bytes().next().unwrap_or_default();
+            let release = r.live_ms.is_some() && (kind == record::GAP || !t.checkpoint() && released.contains(&t.ms) && record::FOLDED.contains(&kind) && !release_seen.contains(&(t.ms, kind)));
+            if release {
+                release_seen.push((t.ms, kind));
+            }
+            let report = &mut r.shadow.observer.report;
+            match r.live_ms {
+                _ if release => report.dumped_again += 1,
+                Some((first, last)) if first <= t.ms && t.ms <= last && !t.checkpoint() => report.mirror_dropped += 1,
+                Some((_, last)) if t.ms <= last => report.dumped_again += 1,
+                _ => {}
+            }
+            if release || r.live_ms.is_some_and(|(_, last)| t.ms <= last) {
+                continue;
+            }
+        }
         let traced = trace.as_ref().map(|t| t.ms);
         // This line on the timeline by the host's clock, which runs on through a reset.
         let now = r.shadow.now().0;
         let by_host = host.zip(offset).and_then(|(h, o)| u64::try_from(h + o).ok()).map_or(now, |t| t.max(now));
         if r.reset_seen(traced, uptime_ms(text)) {
             r.reset(by_host);
+            released.clear();
+        }
+        if let Some(ms) = traced.filter(|_| trace.as_ref().is_some_and(|t| !t.dumped())) {
+            r.live_ms = Some((r.live_ms.map_or(ms, |(first, _)| first), ms));
         }
         if let (Some(ms), None) = (traced, r.base) {
             r.base = Some(by_host.saturating_sub(ms));
             r.shadow.observer.base = by_host.saturating_sub(ms);
         }
-        match (traced, host) {
+        // A dump's lines are printed long after their records; its last line says when.
+        let live = traced.filter(|_| trace.as_ref().is_some_and(|t| !t.dumped())).or_else(|| dumped_at(text));
+        // A dump that refused records wrote its gap at the time its last line says.
+        if let Some(at) = dumped_at(text) {
+            release_seen.clear();
+            if text.contains(" records not kept while dumping") {
+                released.push(at);
+            }
+        }
+        match (live, host) {
             // The watch's clock against the host's, so a host line falls where it happened.
             (Some(ms), Some(h)) => offset = i64::try_from(r.base.unwrap_or_default() + ms).ok().map(|ms| ms - h),
             (None, Some(h)) => {
@@ -629,12 +685,12 @@ pub fn replay(capture: &str) -> Report {
                 started = true;
                 // A dump from the watch's start opens with its bring-up's goals, then the reset:
                 // which it is, the first record after its goals and any checkpoint says.
-                goals_first = trace.as_ref().is_some_and(|t| t.kind == "G" || t.checkpoint);
+                goals_first = trace.as_ref().is_some_and(|t| t.kind == "G" || t.checkpoint());
                 if !goals_first && !trace.as_ref().is_some_and(comes_up) {
                     r.seed();
                 }
             }
-        } else if goals_first && trace.as_ref().is_some_and(|t| !matches!(t.kind, "G" | "v" | "P") && !t.checkpoint) {
+        } else if goals_first && trace.as_ref().is_some_and(|t| !matches!(t.kind, "G" | "v" | "P") && !t.checkpoint()) {
             goals_first = false;
             if !trace.as_ref().is_some_and(comes_up) {
                 r.seed();

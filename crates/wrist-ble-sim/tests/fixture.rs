@@ -399,11 +399,12 @@ fn a_stamp_is_read_as_milliseconds() {
     assert_eq!(ms("99999999999999999999999.000 x"), Some(u64::MAX));
 }
 
-/// The core's view and phone link kept as the watch wrote them; a view that is not one is not.
+/// The core's view and phone link, and a dump's mark, kept as the watch wrote them; a view that
+/// is not one is not.
 #[test]
-fn a_view_and_phone_link_are_kept() {
+fn a_view_phone_link_and_dump_mark_are_kept() {
     let phone = format!("1.000 [trace] 5 P {} checkpoint", "02".repeat(38));
-    for line in ["1.000 [trace] 5 v 0001080101 checkpoint", &phone] {
+    for line in ["1.000 [trace] 5 v 0001080101 checkpoint", &phone, "1.000 [trace] 5 c 0181FC00 dump", "1.000 [trace] 5 r dump", "1.000 [trace] 5 s dump"] {
         assert_eq!(keep(line).as_deref(), Some(line));
     }
     assert_eq!(keep("1.000 [trace] 5 v 09"), None);

@@ -615,3 +615,13 @@ fn a_selftest_holding_the_chip_replays_as_the_cores_lost_read() {
     let without: Vec<&str> = with.iter().copied().filter(|l| !l.contains(" t 0")).collect();
     assert_ne!(replay(&without.join("\n")).disagreements(), Vec::<String>::new());
 }
+
+/// A dump's lines are printed long after their records, so the host's clock is set against the
+/// watch's by the dump's last line, which says when it was printed, and not by its records.
+#[test]
+fn a_console_line_after_a_dump_falls_when_the_dump_was_printed() {
+    let capture = "1.000 [trace] 1000 G 07 dump\n1.000 [trace] 2000 o 01 dump\n1.000 [ble] dump next 30 at 60.000\n2.000 >> usb ble profile battery";
+    let r = replay(capture);
+    let typed = r.timeline.iter().find(|e| e.what.ends_with(">> ble profile battery")).expect("the console's line");
+    assert_eq!(typed.at, 61_000);
+}

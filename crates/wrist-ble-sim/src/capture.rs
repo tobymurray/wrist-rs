@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 
-use wrist_bluenrg2::shadow::record;
+use wrist_bluenrg2::shadow::record::Mark;
 
 /// A capture's line: the host's stamp, then the console's text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,7 +101,7 @@ impl fmt::Display for Command {
     }
 }
 
-/// A `[trace] <ms> <kind> [<hex> [+<more>]] [checkpoint]` line of the driver's.
+/// A `[trace] <ms> <kind> [<hex> [+<more>]] [dump|checkpoint]` line of the driver's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trace<'a> {
     pub ms: u64,
@@ -109,8 +109,21 @@ pub struct Trace<'a> {
     pub packet: Option<Vec<u8>>,
     /// The packet ran past what the trace keeps.
     pub cut: bool,
-    /// A dump's [`record::CHECKPOINT`]: what records it lost left.
-    pub checkpoint: bool,
+    pub mark: Mark,
+}
+
+impl Trace<'_> {
+    /// A dump's line, not the live mirror's.
+    #[must_use]
+    pub fn dumped(&self) -> bool {
+        self.mark != Mark::Live
+    }
+
+    /// A dump's checkpoint: what records it lost left.
+    #[must_use]
+    pub fn checkpoint(&self) -> bool {
+        self.mark == Mark::Checkpoint
+    }
 }
 
 /// The trace line `text` is; `None` for one whose packet is not hex.
@@ -120,7 +133,8 @@ pub fn trace(text: &str) -> Option<Trace<'_>> {
     let mut f = rest.split_whitespace();
     let ms = f.next()?.parse().ok()?;
     let kind = f.next()?;
-    let packet = match f.next().filter(|h| !h.starts_with('+') && *h != record::CHECKPOINT) {
+    let mark = rest.split_whitespace().next_back().map_or(Mark::Live, Mark::of);
+    let packet = match f.next().filter(|h| !h.starts_with('+') && Some(*h) != mark.word()) {
         Some(h) if h.len() % 2 != 0 || !h.bytes().all(|b| b.is_ascii_hexdigit()) => return None,
         Some(h) => Some(
             (0..h.len())
@@ -130,8 +144,7 @@ pub fn trace(text: &str) -> Option<Trace<'_>> {
         ),
         None => None,
     };
-    let checkpoint = rest.split_whitespace().next_back() == Some(record::CHECKPOINT);
-    Some(Trace { ms, kind, packet, cut: rest.contains(" +"), checkpoint })
+    Some(Trace { ms, kind, packet, cut: rest.contains(" +"), mark })
 }
 
 /// Where `text` holds an address: each run of six or more hex bytes, bare or with `:`, `-` or `_`

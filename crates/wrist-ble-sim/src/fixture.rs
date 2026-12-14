@@ -9,7 +9,7 @@ use bluenrg2::vendor::GATT_ATTRIBUTE_MODIFIED;
 use wrist_ble::{BdAddr, Instant};
 use wrist_bluenrg2::shadow::{is_op, record, trace as snapshot};
 
-use crate::capture::{command, scrub_addresses, stamped, trace};
+use crate::capture::{command, scrub_addresses, stamped, trace, Trace};
 
 /// The capture's lines a fixture keeps, each as it keeps it.
 #[must_use]
@@ -42,6 +42,16 @@ pub fn keep(line: &str) -> Option<String> {
         return command(cmd.trim()).map(|c| format!("{stamp} >> usb {c}"));
     }
     let t = trace(text)?;
+    let mut out = kept(stamp, &t)?;
+    if let Some(mark) = t.mark.word() {
+        out.push(' ');
+        out.push_str(mark);
+    }
+    Some(out)
+}
+
+/// A trace line as a fixture keeps it, unmarked.
+fn kept(stamp: &str, t: &Trace<'_>) -> Option<String> {
     if t.kind == "s" && t.packet.is_none() {
         return Some(format!("{stamp} [trace] {} {}", t.ms, t.kind));
     }
@@ -52,9 +62,9 @@ pub fn keep(line: &str) -> Option<String> {
         for (i, b) in t.packet.iter().flatten().enumerate() {
             let _ = write!(out, "{}{b:02X}", if i == 0 { " " } else { "" });
         }
-        return Some(marked(out, t.checkpoint));
+        return Some(out);
     }
-    let packet = t.packet?;
+    let packet = t.packet.clone()?;
     let packet = match t.kind {
         "c" => packet
             .get(1..3)
@@ -77,15 +87,7 @@ pub fn keep(line: &str) -> Option<String> {
     for b in packet {
         let _ = write!(out, "{b:02X}");
     }
-    Some(marked(out, t.checkpoint))
-}
-
-fn marked(mut line: String, checkpoint: bool) -> String {
-    if checkpoint {
-        line.push(' ');
-        line.push_str(record::CHECKPOINT);
-    }
-    line
+    Some(out)
 }
 
 /// The chip's event `p` as a fixture keeps it: a reply to an operation cut after its status, a

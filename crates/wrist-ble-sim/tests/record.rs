@@ -10,7 +10,7 @@ use wrist_ble::{AddrKind, BdAddr, PeerAddr, Slots};
 use wrist_ble::Millis;
 use wrist_ble_sim::capture;
 use wrist_ble_sim::replay::replay;
-use wrist_bluenrg2::shadow::record::{decode_answer, decode_goals, decode_passkey, encode_answer, encode_goals, encode_passkey, Dump, Next, Ring, GOALS_MAX, KEPT};
+use wrist_bluenrg2::shadow::record::{decode_answer, decode_goals, decode_passkey, encode_answer, encode_goals, encode_passkey, Dump, Mark, Next, Ring, GOALS_MAX, KEPT};
 
 fn fixtures() -> Vec<(String, String)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces");
@@ -404,9 +404,9 @@ fn a_wrapped_ring_dumps_the_last_goals_first() {
     assert_eq!(dumped(&ring, 0), [
         "[trace] 4 G 03 checkpoint",
         "[trace] 4 t 01 checkpoint",
-        "[trace] 4 e 04040404040404040404",
-        "[trace] 5 e 05050505050505050505",
-        "[trace] 6 e 06060606060606060606",
+        "[trace] 4 e 04040404040404040404 dump",
+        "[trace] 5 e 05050505050505050505 dump",
+        "[trace] 6 e 06060606060606060606 dump",
     ]);
     let mut dump = Dump::new(&ring, 0);
     while dump.next(&ring).is_some() {}
@@ -417,7 +417,7 @@ fn a_wrapped_ring_dumps_the_last_goals_first() {
     for i in 8..11u8 {
         ring.push(u64::from(i), b'e', &[i; 10]);
     }
-    assert_eq!(dumped(&ring, 0)[..3], ["[trace] 8 G 03 checkpoint", "[trace] 8 t 00 checkpoint", "[trace] 8 e 08080808080808080808"]);
+    assert_eq!(dumped(&ring, 0)[..3], ["[trace] 8 G 03 checkpoint", "[trace] 8 t 00 checkpoint", "[trace] 8 e 08080808080808080808 dump"]);
 }
 
 /// A checkpoint holds the goals the shadow last recorded, whatever timing or radio changed them.
@@ -542,7 +542,7 @@ fn a_dump_inside_a_selftest_replays_as_the_watch_did() {
         ring.push(t.ms, t.kind.as_bytes()[0], &t.packet.unwrap_or_default());
     }
     let dump = dumped(&ring, 0);
-    assert_eq!(dump[..3], ["[trace] 70001 G 07 checkpoint", "[trace] 70001 t 01 checkpoint", "[trace] 70001 c 0181FC00"]);
+    assert_eq!(dump[..3], ["[trace] 70001 G 07 checkpoint", "[trace] 70001 t 01 checkpoint", "[trace] 70001 c 0181FC00 dump"]);
     let r = replay(&dump.join("\n"));
     assert_eq!(r.found, vec![]);
     // One that starts after it is told the selftest is over, which it knew.
@@ -660,12 +660,13 @@ fn a_dump_that_lost_records_since_the_last_replays_as_the_watch_did() {
     }
 }
 
-/// A checkpoint mark, or a count of bytes not kept, on a record that kept none is no packet.
+/// A dump's or a checkpoint's mark, or a count of bytes not kept, on a record that kept none is
+/// no packet.
 #[test]
 fn a_mark_alone_is_no_packet() {
-    for (line, checkpoint) in [("[trace] 5 x checkpoint", true), ("[trace] 5 x +3", false)] {
+    for (line, mark) in [("[trace] 5 x checkpoint", Mark::Checkpoint), ("[trace] 5 r dump", Mark::Dump), ("[trace] 5 x +3", Mark::Live)] {
         let t = capture::trace(line).unwrap();
-        assert_eq!((t.packet, t.checkpoint), (None, checkpoint), "{line}");
+        assert_eq!((t.packet, t.mark), (None, mark), "{line}");
     }
 }
 
@@ -686,7 +687,7 @@ fn a_checkpoint_before_a_bring_up_is_no_start() {
         let t = capture::trace(line).unwrap();
         ring.push(t.ms, t.kind.as_bytes()[0], &t.packet.unwrap_or_default());
     }
-    assert_eq!(dumped(&ring, 0)[..3], ["[trace] 26319 G 06 checkpoint", "[trace] 26319 G 07", "[trace] 26319 r"]);
+    assert_eq!(dumped(&ring, 0)[..3], ["[trace] 26319 G 06 checkpoint", "[trace] 26319 G 07 dump", "[trace] 26319 r dump"]);
 }
 
 
@@ -726,7 +727,9 @@ fn wrapped(lines: &[&str], kept: &[String]) -> Vec<String> {
         push(&mut ring, line);
     }
     let stamp = capture::stamped(lines[lines.len() - 1]).map(|s| s.stamp);
-    dumped(&ring, 0).into_iter().map(|l| stamp.map_or_else(|| l.clone(), |s| format!("{s} {l}"))).collect()
+    let mut dump = dumped(&ring, 0);
+    dump.push(format!("[ble] dump next {} at {}.{:03}", ring.end(), last / 1_000, last % 1_000));
+    dump.into_iter().map(|l| stamp.map_or_else(|| l.clone(), |s| format!("{s} {l}"))).collect()
 }
 
 /// A link's record that is the first after a gap that refused none of the view is no record the
@@ -771,12 +774,153 @@ fn a_wrapped_dump_replays_as_the_watch_did_wherever_it_is_cut() {
             if !dump.iter().any(|l| l.ends_with(" checkpoint")) {
                 continue;
             }
-            phone_across |= dump.iter().any(|l| capture::trace(text_of(l)).is_some_and(|t| t.kind == "P" && t.checkpoint && t.packet.is_some()));
+            phone_across |= dump.iter().any(|l| capture::trace(text_of(l)).is_some_and(|t| t.kind == "P" && t.checkpoint() && t.packet.is_some()));
             let r = replay(&format!("{}\n{}", dump.join("\n"), lines[cut + 1..].join("\n")));
             assert_eq!(r.found, vec![], "{name} cut at {}", lines[cut]);
         }
     }
     assert!(phone_across);
+}
+
+/// A dump typed during a `ble-trace` capture, from a ring that wrapped and one that did not: the
+/// capture tool keeps only the lines the live mirror did not carry, so the capture replays as it
+/// did without the dump, the record the mirror dropped counted as missed.
+#[test]
+fn a_dump_typed_during_a_capture_replays_as_the_capture() {
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces/bluez-cable.log")).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines.len() / 2;
+    let traced: Vec<usize> = (0..at).filter(|&i| capture::trace(text_of(lines[i])).is_some()).collect();
+    let dropped = traced[traced.len() - 2];
+    let carried: Vec<&str> = lines[..at].iter().enumerate().filter(|&(i, _)| i != dropped).map(|(_, &l)| l).collect();
+    let live = replay(&[carried.join("\n"), lines[at..].join("\n")].join("\n"));
+    let stamp = capture::stamped(lines[at]).unwrap().stamp;
+    let before = lines[..at].join("\n");
+    let records: Vec<_> = trace_lines(&before).into_iter().map(|l| capture::trace(l).unwrap()).collect();
+    let fill = |ring: &mut dyn FnMut(u64, u8, &[u8])| {
+        ring(records[0].ms - 1, b'G', &[0x07]);
+        for t in &records {
+            ring(t.ms, t.kind.as_bytes()[0], t.packet.as_deref().unwrap_or_default());
+        }
+    };
+    let (mut whole, mut last) = (Ring::<4096>::NEW, Ring::<256>::NEW);
+    fill(&mut |ms, kind, bytes| whole.push(ms, kind, bytes));
+    fill(&mut |ms, kind, bytes| last.push(ms, kind, bytes));
+    let mirrored: Vec<&str> = carried.iter().map(|&l| text_of(l)).collect();
+    let uptime = records[records.len() - 1].ms;
+    for (dump, wrapped) in [(dumped(&whole, 0), false), (dumped(&last, 0), true)] {
+        assert_eq!(dump.iter().any(|l| l.ends_with(" checkpoint")), wrapped);
+        let mut typed: Vec<String> = dump.iter().filter(|l| !mirrored.contains(&l.trim_end_matches(" dump"))).map(|l| format!("{stamp} {l}")).collect();
+        typed.push(format!("{stamp} [ble] dump next 0 at {}.{:03}", uptime / 1_000, uptime % 1_000));
+        let r = replay(&[carried.join("\n"), typed.join("\n"), lines[at..].join("\n")].join("\n"));
+        assert_eq!((r.found, r.resets, r.mirror_dropped), (live.found.clone(), live.resets, 1), "{wrapped}");
+    }
+}
+
+/// Two dumps typed during a `ble-trace` capture, the first refusing records while it held a full
+/// ring: the second's gap and what its release carried are the mirror's records already, whether
+/// it comes after more of them or at once, or starts past the gap; a record the mirror dropped at
+/// the release's time is still counted, a later dump reads two releases, and without a mirror
+/// the gap is still the core's.
+#[test]
+fn a_dumps_release_read_by_the_next_dump_replays_as_the_capture() {
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces/bluez-cable.log")).unwrap();
+    let mut lines: Vec<&str> = text.lines().collect();
+    let traced: Vec<usize> = (0..lines.len()).filter(|&i| capture::trace(text_of(lines[i])).is_some()).collect();
+    let (a, b, c) = (traced[traced.len() / 3], traced[traced.len() / 3 + 6], traced[traced.len() / 3 + 9]);
+    // The goals the shadow records again among the records refused, which the release carries.
+    let goals = format!("{} [trace] {} G 07", capture::stamped(lines[b - 1]).unwrap().stamp, capture::trace(text_of(lines[b - 1])).unwrap().ms);
+    lines.insert(b, &goals);
+    let (b, c) = (b + 1, c + 1);
+    let live = replay(&lines.join("\n"));
+    let released = capture::trace(text_of(lines[b - 1])).unwrap().ms + 1;
+    let push = |ring: &mut Ring<256>, l: &str| {
+        if let Some(t) = capture::trace(text_of(l)) {
+            ring.push(t.ms, t.kind.as_bytes()[0], &t.packet.unwrap_or_default());
+        }
+    };
+    let mirrored: Vec<&str> = lines.iter().map(|&l| text_of(l)).collect();
+    let typed = |dump: Vec<String>, at: usize, closing: String| {
+        let stamp = capture::stamped(lines[at]).unwrap().stamp;
+        let mut out: Vec<String> = dump.iter().filter(|l| !mirrored.contains(&l.trim_end_matches(" dump"))).map(|l| format!("{stamp} {l}")).collect();
+        out.push(format!("{stamp} [ble] dump next {closing}"));
+        out.join("\n")
+    };
+    let at = format!("at {}.{:03}", released / 1_000, released % 1_000);
+    // The ring's first dump and its release; where the gap went; the ring and the capture to then.
+    let first = |early: Option<&str>, dropped: Option<&str>| {
+        let mut ring = Ring::<256>::NEW;
+        lines[..a].iter().chain(&early).for_each(|l| push(&mut ring, l));
+        ring.hold();
+        let dump = dumped(&ring, 0);
+        let next = ring.end();
+        lines[a..b].iter().for_each(|l| push(&mut ring, l));
+        let gap = ring.end();
+        let refused = ring.release(released);
+        assert!(refused > 0);
+        if let Some(l) = dropped {
+            push(&mut ring, l);
+        }
+        let closing = format!("{next} {at}, {refused} records not kept while dumping");
+        let capture = [lines[..a].join("\n"), typed(dump.clone(), a, closing.clone()), lines[a..b].join("\n")].join("\n");
+        (ring, next, gap, capture, [dump, vec![format!("[ble] dump next {closing}")]].concat(), refused)
+    };
+    let (mut ring, next, gap, before, alone, refused) = first(None, None);
+    let at_once = [before.clone(), typed(dumped(&ring, next), b, format!("{} {at}", ring.end())), lines[b..].join("\n")].join("\n");
+    lines[b..c].iter().for_each(|l| push(&mut ring, l));
+    let later = |ring: &Ring<256>, since: u64, before: &str| [before.to_string(), lines[b..c].join("\n"), typed(dumped(ring, since), c, format!("{} {at}", ring.end())), lines[c..].join("\n")].join("\n");
+    // Read again by a third dump.
+    let again = later(&ring, next, &before).replacen(&lines[c..].join("\n"), &[typed(dumped(&ring, next), c, format!("{} {at}", ring.end())), lines[c..].join("\n")].join("\n"), 1);
+    for capture in [at_once, later(&ring, next, &before), later(&ring, gap + 16, &before), again] {
+        let report = replay(&capture);
+        assert_eq!((report.found, report.mirror_dropped, report.not_kept), (live.found.clone(), 0, 0));
+    }
+    let dropped = format!("[trace] {released} G 06");
+    let (mut ring, next, _, before, _, _) = first(None, Some(&dropped));
+    lines[b..c].iter().for_each(|l| push(&mut ring, l));
+    assert_eq!(replay(&later(&ring, next, &before)).mirror_dropped, 1);
+    // A view the mirror dropped before the hold, read by both dumps, at the time a dump that
+    // refused nothing ended.
+    let ms = capture::trace(text_of(lines[a - 1])).unwrap().ms;
+    let early = format!("[trace] {ms} v 00");
+    let (mut early_ring, early_next, _, early_before, ..) = first(Some(&early), None);
+    lines[b..c].iter().for_each(|l| push(&mut early_ring, l));
+    let early_before = format!("{early_before}\n[ble] dump next {early_next} at {}.{:03}", ms / 1_000, ms % 1_000);
+    assert_eq!(replay(&later(&early_ring, 0, &early_before)).mirror_dropped, 2);
+    // Without a live mirror, the gap is the core's.
+    let alone = [alone, dumped(&ring, next), vec![format!("[ble] dump next {} {at}", ring.end())]].concat();
+    assert_eq!(replay(&alone.join("\n")).not_kept, refused);
+    // A second refusing dump, then a third reading both releases.
+    let (mut ring, next, _, before, _, _) = first(None, None);
+    ring.hold();
+    push(&mut ring, lines[b]);
+    push(&mut ring, &goals);
+    let second = released + 1;
+    let refused = ring.release(second);
+    let closing = format!("[ble] dump next {next} at {}.{:03}, {refused} records not kept while dumping", second / 1_000, second % 1_000);
+    lines[b + 1..c].iter().for_each(|l| push(&mut ring, l));
+    let third = later(&ring, next, &format!("{before}\n{closing}"));
+    let report = replay(&third);
+    assert_eq!((report.found, report.mirror_dropped, report.not_kept), (live.found.clone(), 0, 0));
+    // A dump whose oldest record is the gap: its checkpoint, at the gap's time, holds goals from
+    // before it, the one the mirror dropped.
+    let early = format!("[trace] {} G 05", capture::trace(text_of(lines[a - 1])).unwrap().ms);
+    let (mut ring, _, _, before, ..) = first(Some(&early), None);
+    let mut end = b;
+    while !dumped(&ring, 0).iter().find(|l| !l.ends_with(" checkpoint")).is_some_and(|l| l.contains(" x ")) {
+        push(&mut ring, lines[end]);
+        end += 1;
+    }
+    let capture = [before, lines[b..end].join("\n"), typed(dumped(&ring, 0), end, format!("{} {at}", ring.end())), lines[end..].join("\n")].join("\n");
+    assert_eq!(replay(&capture).mirror_dropped, 1);
+    // A later boot's goals the mirror dropped, at the earlier boot's release time.
+    let (_, _, _, before, ..) = first(None, None);
+    let mut ring = Ring::NEW;
+    let goals = format!("[trace] {released} G 06");
+    let end = (0..lines.len()).find(|&i| capture::trace(text_of(lines[i])).is_some_and(|t| t.ms > released)).unwrap();
+    lines[..end].iter().chain([&goals.as_str()]).chain(&lines[end..c]).for_each(|l| push(&mut ring, l));
+    let boot = [before, lines[b..].join("\n"), lines[..c].join("\n"), typed(dumped(&ring, 0), c, format!("{} {at}", ring.end())), lines[c..].join("\n")].join("\n");
+    assert_eq!(replay(&boot).mirror_dropped, 1);
 }
 
 /// A phone that connects while a dump holds a wrapped ring: the records refused are lost, and the
