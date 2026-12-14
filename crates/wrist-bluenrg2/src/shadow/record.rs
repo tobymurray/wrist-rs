@@ -15,7 +15,7 @@ pub const KEPT: usize = 40;
 pub const NOTIFY_KEPT: usize = 8;
 
 /// A record's header: its length, its time in ms, its kind, and its bytes before cutting.
-const HEADER: usize = 1 + 4 + 1 + 2;
+const HEADER: usize = 1 + 8 + 1 + 2;
 
 /// A command to the chip, an event from it, its reset and the boot that reset asked for, whether
 /// the core drives, a lost read, a snapshot, as `ble-trace` names them.
@@ -52,7 +52,7 @@ const KINDS: [u8; 20] = [COMMAND, EVENT, RESET, BOOT, MODE, LOST, SNAPSHOT, GOAL
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
-    pub ms: u32,
+    pub ms: u64,
     pub kind: u8,
     /// The bytes' length before they were cut to [`KEPT`].
     pub total: u16,
@@ -61,6 +61,16 @@ pub struct Record {
 }
 
 impl Record {
+    /// `bytes` at `ms`, of which only the first `keep` are kept.
+    #[must_use]
+    pub fn new(ms: u64, kind: u8, bytes: &[u8], keep: usize) -> Self {
+        let kept = bytes.len().min(keep).min(KEPT);
+        let mut b = [0; KEPT];
+        b[..kept].copy_from_slice(&bytes[..kept]);
+        let total = u16::try_from(bytes.len()).unwrap_or(u16::MAX);
+        Self { ms, kind, total, bytes: b, kept: u8::try_from(kept).unwrap_or(0) }
+    }
+
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes[..usize::from(self.kept)]
@@ -132,8 +142,8 @@ impl<const N: usize> Ring<N> {
     /// One record of which only the first `keep` bytes are kept.
     #[allow(clippy::cast_possible_truncation)]
     pub fn push_kept(&mut self, ms: u64, kind: u8, bytes: &[u8], keep: usize) {
-        let kept = bytes.len().min(keep).min(KEPT);
-        let len = HEADER + kept;
+        let record = Record::new(ms, kind, bytes, keep);
+        let len = HEADER + record.bytes().len();
         if self.held && self.end + len as u64 - self.start > N as u64 {
             self.refused += 1;
             return;
@@ -145,13 +155,12 @@ impl<const N: usize> Ring<N> {
             }
             self.start += u64::from(self.byte(self.start)).max(1);
         }
-        let total = u16::try_from(bytes.len()).unwrap_or(u16::MAX);
         let mut header = [0; HEADER];
         header[0] = len as u8;
-        header[1..5].copy_from_slice(&(ms as u32).to_le_bytes());
-        header[5] = kind;
-        header[6..8].copy_from_slice(&total.to_le_bytes());
-        for &b in header.iter().chain(&bytes[..kept]) {
+        header[1..9].copy_from_slice(&ms.to_le_bytes());
+        header[9] = kind;
+        header[10..12].copy_from_slice(&record.total.to_le_bytes());
+        for &b in header.iter().chain(record.bytes()) {
             self.buf[(self.end % N as u64) as usize] = b;
             self.end += 1;
         }
@@ -187,7 +196,7 @@ impl<const N: usize> Ring<N> {
             return Next::End;
         }
         let len = usize::from(self.byte(at));
-        let kind = self.byte(at + 5);
+        let kind = self.byte(at + 9);
         if !(HEADER..=HEADER + KEPT).contains(&len) || !KINDS.contains(&kind) || at + len as u64 > self.end {
             return Next::End;
         }
@@ -200,10 +209,12 @@ impl<const N: usize> Ring<N> {
         for (i, b) in bytes.iter_mut().take(kept).enumerate() {
             *b = self.byte(at + (HEADER + i) as u64);
         }
+        let mut ms = [0; 8];
+        ms.copy_from_slice(&header[1..9]);
         let record = Record {
-            ms: u32::from_le_bytes([header[1], header[2], header[3], header[4]]),
+            ms: u64::from_le_bytes(ms),
             kind,
-            total: u16::from_le_bytes([header[6], header[7]]),
+            total: u16::from_le_bytes([header[10], header[11]]),
             bytes,
             kept: u8::try_from(kept).unwrap_or(0),
         };

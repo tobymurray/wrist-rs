@@ -71,14 +71,14 @@ fn a_captures_records_read_back_as_they_were() {
 
 #[test]
 fn a_full_ring_drops_its_oldest_records_and_says_how_much() {
-    let mut ring = Ring::<64>::NEW;
+    let mut ring = Ring::<80>::NEW;
     for i in 0..5u8 {
         ring.push(u64::from(i), b'e', &[i; 10]);
     }
     let (back, lost) = read_all(&ring, 0);
     assert_eq!(back, ["[trace] 2 e 02020202020202020202", "[trace] 3 e 03030303030303030303", "[trace] 4 e 04040404040404040404"]);
-    assert_eq!(lost, 2 * 18);
-    assert_eq!(ring.end(), 5 * 18);
+    assert_eq!(lost, 2 * 22);
+    assert_eq!(ring.end(), 5 * 22);
     assert_eq!(ring.next(ring.end()), Next::End);
 }
 
@@ -97,17 +97,17 @@ fn a_position_inside_a_record_is_read_from_the_next() {
     ring.push(1, b'e', &[0x61; 20]);
     ring.push(2, b'e', &[0x61; 20]);
     assert_eq!(ring.align(0), 0);
-    for at in 1..=28 {
-        assert_eq!(ring.align(at), 28, "{at}");
+    for at in 1..=32 {
+        assert_eq!(ring.align(at), 32, "{at}");
     }
-    for at in 29..=60 {
-        assert_eq!(ring.align(at), 56, "{at}");
+    for at in 33..=68 {
+        assert_eq!(ring.align(at), 64, "{at}");
     }
-    let mut full = Ring::<64>::NEW;
+    let mut full = Ring::<80>::NEW;
     for i in 0..5u8 {
         full.push(u64::from(i), b'e', &[i; 10]);
     }
-    assert_eq!(full.align(0), 2 * 18);
+    assert_eq!(full.align(0), 2 * 22);
 }
 
 #[test]
@@ -188,7 +188,7 @@ fn the_recorders_goal_records_drive_the_core_as_the_commands_did() {
 
 #[test]
 fn records_that_exactly_fill_the_ring_are_all_kept() {
-    let mut ring = Ring::<54>::NEW;
+    let mut ring = Ring::<66>::NEW;
     for i in 0..3u8 {
         ring.push(u64::from(i), b'e', &[i; 10]);
     }
@@ -203,20 +203,20 @@ fn records_that_exactly_fill_the_ring_are_all_kept() {
 #[test]
 fn bytes_that_are_no_whole_record_read_as_the_end() {
     // A length too short, a kind no record has, and a length past the newest byte.
-    for (at_len, at_kind, bytes) in [(4u8, b'e', 0usize), (12, b'Z', 0), (40, b'e', 0)] {
+    for (at_len, at_kind, bytes) in [(4u8, b'e', 0usize), (16, b'Z', 0), (40, b'e', 0)] {
         let mut ring = Ring::<256>::NEW;
         let mut payload = [0u8; 20];
         payload[0] = at_len;
-        payload[5] = at_kind;
+        payload[9] = at_kind;
         ring.push(1, b'e', &payload[..20 - bytes]);
-        assert_eq!(ring.next(8), Next::End, "{at_len} {at_kind}");
+        assert_eq!(ring.next(12), Next::End, "{at_len} {at_kind}");
     }
     let mut ring = Ring::<256>::NEW;
     let mut payload = [0u8; 20];
-    payload[0] = 12;
-    payload[5] = b'e';
+    payload[0] = 16;
+    payload[9] = b'e';
     ring.push(1, b'e', &payload);
-    assert!(matches!(ring.next(8), Next::Record(r, 20) if r.bytes().len() == 4));
+    assert!(matches!(ring.next(12), Next::Record(r, 28) if r.bytes().len() == 4));
 }
 
 #[test]
@@ -224,12 +224,12 @@ fn a_length_longer_than_any_record_is_no_record() {
     let mut ring = Ring::<256>::NEW;
     let mut payload = [0u8; 20];
     payload[0] = 60;
-    payload[5] = b'e';
+    payload[9] = b'e';
     ring.push(1, b'e', &payload);
     for _ in 0..4 {
         ring.push(2, b'e', &[0; 30]);
     }
-    assert_eq!(ring.next(8), Next::End);
+    assert_eq!(ring.next(12), Next::End);
 }
 
 /// A console notification keeps its command's header; every other record its first bytes.
@@ -263,7 +263,7 @@ fn a_dump_that_begins_with_a_scans_goals_is_caught_up() {
 
 #[test]
 fn a_held_ring_keeps_what_it_has_and_counts_what_it_refused() {
-    let mut ring = Ring::<64>::NEW;
+    let mut ring = Ring::<66>::NEW;
     for i in 0..3u8 {
         ring.push(u64::from(i), b'e', &[i; 10]);
     }
@@ -280,7 +280,7 @@ fn a_held_ring_keeps_what_it_has_and_counts_what_it_refused() {
 /// Held, a ring with room for a record, to its last byte, still keeps it.
 #[test]
 fn a_held_ring_with_room_keeps_new_records() {
-    let mut ring = Ring::<54>::NEW;
+    let mut ring = Ring::<66>::NEW;
     ring.hold(true);
     for i in 0..3u8 {
         ring.push(u64::from(i), b'e', &[i; 10]);
@@ -291,7 +291,7 @@ fn a_held_ring_with_room_keeps_new_records() {
 
 #[test]
 fn a_held_ring_past_its_first_records_measures_room_from_its_oldest() {
-    let mut ring = Ring::<62>::NEW;
+    let mut ring = Ring::<78>::NEW;
     for i in 0..4u8 {
         ring.push(u64::from(i), b'e', &[i; 10]);
     }
@@ -359,4 +359,12 @@ fn answer_and_passkey_records_carry_their_digits() {
     assert_eq!(encode_passkey(digits), [0x6C, 0xEE, 0x0D, 0x00]);
     assert_eq!(decode_answer(&encode_answer(digits, false)), Some((digits, false)));
     assert_eq!(decode_passkey(&encode_passkey(digits)), Some(digits));
+}
+
+#[test]
+fn a_record_past_49_days_keeps_its_time() {
+    let fifty_days = 50 * 24 * 3600 * 1000;
+    let mut ring = Ring::<64>::NEW;
+    ring.push(fifty_days, b'e', &[1]);
+    assert_eq!(read_all(&ring, 0).0, [format!("[trace] {fifty_days} e 01")]);
 }

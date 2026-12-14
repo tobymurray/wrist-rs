@@ -88,14 +88,10 @@ pub(super) fn packet(dir: Dir, p: &[u8]) {
     #[cfg(feature = "ble-trace")]
     {
         // USB only: mirrored over the air, each line would make the packets that trace the next.
-        let mut one = Ring::<{ 8 + record::KEPT }>::NEW;
-        one.push(ms, dir.kind(), p);
-        if let Next::Record(r, _) = one.next(0) {
-            let mut line = Line::new();
-            let _ = r.write(&mut line);
-            line.push(b"\r\n");
-            crate::console::usb_only(line.bytes());
-        }
+        let mut line = Line::new();
+        let _ = Record::new(ms, dir.kind(), p, record::KEPT).write(&mut line);
+        line.push(b"\r\n");
+        crate::console::usb_only(line.bytes());
     }
 }
 
