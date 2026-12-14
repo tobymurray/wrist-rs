@@ -230,10 +230,10 @@ card the volume may lie in, and when to write: the crate knows nothing of the de
 **Cores without I/O.** Each call is a core: a state machine that does no I/O. It names what it
 needs next, a sector read (through the cache, or fresh from the medium), the source's bytes for
 a sector, or a sector write, is fed it, and keeps what it finds. Opening, listing, finding,
-reading a file, checking a bit, planning, appending, recovering and undoing are each one. Two
-drivers carry the requests out, awaiting each: one for calls that only read, one for calls that
-write, which also fills a sector from the [`Source`] and shows each write to the [`Guard`]
-just before it goes out. They are the only code that touches the device, and there is one of
+finding an append's folder, reading a file, checking a bit, planning, appending, recovering and
+undoing are each one. Two drivers carry the requests out, awaiting each: one for calls that only
+read, one for calls that write, which also fills a sector from the [`Source`] and shows each
+write to the [`Guard`] just before it goes out. They are the only code that touches the device, and there is one of
 each for every error type, not one for every call. Reads all land in the volume's one-sector
 cache; an append or an undo also has the sector it writes, so that a write's guard sees the
 sector before and after.
@@ -252,13 +252,13 @@ themselves every few steps, whatever they were. Between two yields a call does a
 few steps' work, plus what the device and the source do without yielding.
 
 **Size.** Built for the watch (`thumbv8m.main-none-eabihf`, `opt-level = "z"`, LTO), with a
-device and a source that call out to C, the crate's code is about 10.2 KB for opening a volume,
-11.8 KB with `find_path`, 13.9 KB with listing and reading files, and 27.8 KB for everything:
-planning, appending, recovering and undoing as well. Each includes 1.6 to 1.8 KB of the
-compiler's `memcpy` and `memset`. A `Volume` over a device of no size is 656 bytes, most of it
-its sector; the futures are 1,608 bytes for opening, 808 for `find_path`, 760 for the next
-entry, 1,104 for `plan_append`, 816 for `append`, 760 for `recover` and 784 for `undo`, and an
-append's holds its sector to write.
+device and a source that call out to C, the crate's code is about 10.6 KB for opening a volume,
+12.4 KB with `find_path`, 14.5 KB with listing and reading files, and 29.0 KB for everything:
+finding an append's folder, planning, appending, recovering and undoing as well. Each includes
+1.6 to 1.8 KB of the compiler's `memcpy` and `memset`. A `Volume` over a device of no size is
+664 bytes, most of it its sector; the futures are 1,616 bytes for opening, 808 for `find_path`,
+760 for the next entry, 896 for `append_dir`, 1,032 for `plan_append`, 816 for `append`, 760 for
+`recover` and 784 for `undo`, and an append's holds its sector to write.
 
 ## Limits
 
