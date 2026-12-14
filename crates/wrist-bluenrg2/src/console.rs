@@ -1,12 +1,13 @@
 //! The chip's values as the watch's console words them.
 
-use bluenrg2::{AddrKind, Address, BdAddr, BootReason, PairingReason, PairingStatus};
+use bluenrg2::{AddrKind, Address, BdAddr, BootReason, LeAdvEventKind, PairingReason, PairingStatus};
 use core::fmt::{self, Write as _};
 
-use wrist_ble::Interval;
+use wrist_ble::{Interval, Millis, Slots};
 
 use crate::driver::{Unanswered, REPLY_WITHIN_US};
 use crate::interval_ns;
+use crate::wake::ble::Scan;
 
 /// What a boot reason says of the chip's last start, in a few words.
 #[must_use]
@@ -183,4 +184,83 @@ pub fn parse_address(text: &str) -> Option<Address> {
         bytes[i] = u8::from_str_radix(part, 16).ok()?;
     }
     parts.next().is_none().then_some(Address { kind, addr: BdAddr::new(bytes) })
+}
+
+/// How long `ble scan` runs when not told, in seconds.
+pub const SCAN_DEFAULT_S: u8 = 10;
+/// The longest `ble scan`, in whole seconds: the chip ends a general discovery itself.
+#[allow(clippy::cast_possible_truncation, reason = "a discovery lasts seconds")]
+pub const SCAN_MAX_S: u8 = match crate::CAPABILITIES.discovery_max {
+    Some(Millis(ms)) => (ms / 1_000) as u8,
+    None => u8::MAX,
+};
+
+/// What `ble scan` takes, as [`parse_scan`] reads it.
+///
+/// # Errors
+///
+/// When `w` does.
+pub fn write_scan_usage(w: &mut impl fmt::Write) -> fmt::Result {
+    write!(w, "ble scan [seconds, 1 to {SCAN_MAX_S} [interval ms window ms]]")
+}
+
+/// The words after `ble scan`: its seconds and scan duty; `None` if mistyped.
+#[must_use]
+pub fn parse_scan(text: &str) -> Option<(u8, Option<Scan>)> {
+    let mut words = text.split_whitespace();
+    let seconds = words.next().map(str::parse::<u8>);
+    let ms = |w: Option<&str>| w.and_then(|w| w.parse::<u32>().ok());
+    let duty = match (ms(words.next()), ms(words.next())) {
+        (None, None) => None,
+        // The ranges HCI_LE_Set_Scan_Parameters takes.
+        (Some(i), Some(w)) if (3..=10_240).contains(&i) && (3..=i).contains(&w) => Some(Scan {
+            interval: Slots::from_millis(i).as_u16(),
+            window: Slots::from_millis(w).as_u16(),
+        }),
+        _ => return None,
+    };
+    if words.next().is_some() {
+        return None;
+    }
+    match seconds {
+        None => Some((SCAN_DEFAULT_S, None)),
+        Some(Ok(s)) if (1..=SCAN_MAX_S).contains(&s) => Some((s, duty)),
+        _ => None,
+    }
+}
+
+/// Lines one scan prints.
+pub const SCAN_LINES: usize = 48;
+
+/// The advertisers one scan has printed, one line for each address and kind of report.
+#[derive(Debug)]
+pub struct Seen {
+    keys: [Option<(Address, bool)>; SCAN_LINES],
+    printed: usize,
+}
+
+impl Default for Seen {
+    fn default() -> Self {
+        Self { keys: [None; SCAN_LINES], printed: 0 }
+    }
+}
+
+impl Seen {
+    /// Whether a report from `address` gets a line: the first of its kind from it, with a line
+    /// left to print.
+    pub fn first(&mut self, address: Address, kind: LeAdvEventKind) -> bool {
+        let key = Some((address, matches!(kind, LeAdvEventKind::ScanRsp)));
+        if self.keys.contains(&key) {
+            return false;
+        }
+        let Some(slot) = self.keys.get_mut(self.printed) else { return false };
+        *slot = key;
+        self.printed += 1;
+        true
+    }
+
+    #[must_use]
+    pub fn printed(&self) -> usize {
+        self.printed
+    }
 }

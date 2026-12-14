@@ -199,7 +199,7 @@ proptest! {
                 0 => phone::Event::LinkUp(phone(), peer()),
                 1 => phone::Event::LinkDown(phone()),
                 2 => phone::Event::Encryption(phone(), value % 4 != 0),
-                3 => phone::Event::Pairing(phone(), PairingStep::Numeric(value % 1_000_000)),
+                3 => phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(value))),
                 4 => phone::Event::Pairing(phone(), PairingStep::Failed(None)),
                 5 => phone::Event::BondLost(phone()),
                 6 => phone::Event::Answer(value % 2 == 0),

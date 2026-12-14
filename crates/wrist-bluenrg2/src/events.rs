@@ -3,7 +3,7 @@
 use bluenrg2::{gap_proc, BleStatus, BootReason, Event, PairingStatus, VendorEvent};
 use wrist_ble::{
     AttRef, ChipInfo, ConnHandle, Failure, FailureKind, LeConnRole, LinkParams, LinkStatus, Micros, PairingEvent, PairingStep, ParamRange, Payload,
-    PeerAddr, RadioEvent, Reason, ResetCause, MAX_LINKS,
+    PeerAddr, RadioEvent, Reason, ResetCause, SixDigits, MAX_LINKS,
 };
 
 use crate::client::{self, Piece, MAX_PIECES};
@@ -197,7 +197,7 @@ impl Translator {
                 })
             }
             VendorEvent::EventsLost { .. } => RadioEvent::EventsLost,
-            VendorEvent::NumericComparison { handle, value, .. } => RadioEvent::Pairing(PairingEvent { link: handle, step: PairingStep::Numeric(value) }),
+            VendorEvent::NumericComparison { handle, value, .. } => RadioEvent::Pairing(PairingEvent { link: handle, step: PairingStep::Numeric(SixDigits::from_low_digits(value.get())) }),
             VendorEvent::PassKeyRequest { handle, .. } => RadioEvent::Pairing(PairingEvent { link: handle, step: PairingStep::PasskeyWanted }),
             VendorEvent::PairingComplete { handle, status, reason, .. } => {
                 let step = match status {

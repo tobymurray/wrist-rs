@@ -3,7 +3,7 @@
 
 use core::fmt::{self, Write};
 
-use crate::{Instant, Millis};
+use crate::{Instant, Millis, SixDigits};
 
 use crate::policy::chip::{Chip, FaultCause};
 use crate::policy::goals::MAX_PERIPHERALS;
@@ -41,7 +41,7 @@ pub enum RadioStatus {
 pub enum PhoneStatus {
     Off,
     Fault { cause: FaultCause, retry_at: Instant },
-    Pairing { value: u32, left: Millis },
+    Pairing { value: SixDigits, left: Millis },
     Connected,
     /// Connected, unencrypted and still within the time a bonded phone takes to encrypt, or not
     /// known to be either.
@@ -419,7 +419,7 @@ fn write_phone<W: Write>(w: &mut W, p: PhoneStatus) -> fmt::Result {
     match p {
         PhoneStatus::Off => w.write_str("off"),
         PhoneStatus::Fault { cause: c, .. } => write!(w, "fault({})", cause(c)),
-        PhoneStatus::Pairing { value, left } => write!(w, "pairing({value:06},{}s)", left.0.div_ceil(1_000)),
+        PhoneStatus::Pairing { value, left } => write!(w, "pairing({value},{}s)", left.0.div_ceil(1_000)),
         PhoneStatus::Connected => w.write_str("connected"),
         PhoneStatus::Securing => w.write_str("securing"),
         PhoneStatus::Unsecured { since } => write!(w, "unsecured({}s)", since.0 / 1_000),

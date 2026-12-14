@@ -1,10 +1,10 @@
 //! A declared GATT server as the chip's commands; the watch's own server in the bytes ble.rs sent
 //! when it built each command by hand.
 
-use bluenrg2::permission;
-use wrist_ble::{BluetoothUuid, CharDecl, Permission, Props, ServerAttr, ServiceDecl};
+use bluenrg2::{permission, props};
+use wrist_ble::{BluetoothUuid, CharDecl, Permission, Props, ServerAttr, ServiceDecl, ATT_MAX_VALUE};
 use wrist_bluenrg2::commands::MAX_PARAMS;
-use wrist_bluenrg2::gatt::{add_char, add_service, initial, records, set_value, Handles, Part, MAX_CHARS, MAX_VALUE};
+use wrist_bluenrg2::gatt::{add_char, add_service, initial, records, set_value, Handles, Part, MAX_CHARS};
 use wrist_bluenrg2::wake::ble::server::{device_information, services, CONSOLE, RX, TX};
 
 static DIS: [CharDecl; 3] = device_information(b"0123456789abcdef0123456789abcdef-dirty");
@@ -83,11 +83,11 @@ fn the_console_is_found_by_its_handles() {
 
 #[test]
 fn a_value_fits_one_notification_or_is_refused() {
-    let full = [7u8; MAX_VALUE];
+    let full = [7u8; ATT_MAX_VALUE];
     let c = set_value(0x20, 0x24, &full).unwrap();
     assert_eq!(c.params()[..6], [0x20, 0x00, 0x24, 0x00, 0x00, 244]);
     assert_eq!(&c.params()[6..], &full[..]);
-    assert_eq!(set_value(0x20, 0x24, &[7u8; MAX_VALUE + 1]), None);
+    assert_eq!(set_value(0x20, 0x24, &[7u8; ATT_MAX_VALUE + 1]), None);
     assert_eq!(c.params().len(), MAX_PARAMS, "the longest command fills the buffer exactly");
     assert_eq!(initial(0x20, 0x24, &CONSOLE.chars[0]), None, "RX starts empty");
 }
@@ -106,6 +106,25 @@ fn a_write_asks_for_the_permission_declared_and_a_read_only_open() {
     assert_eq!(security(&decl(Props::READ, Permission::Open)), Some((0x00, 0x00)));
     assert_eq!(security(&decl(Props::READ, Permission::Encrypted)), None);
     assert_eq!(security(&decl(Props::READ.with(Props::WRITE), Permission::Authenticated)), None);
+}
+
+#[test]
+fn a_characteristic_is_declared_no_longer_than_a_value_can_be_set() {
+    let long = |max_len| add_char(1, &CharDecl { max_len, ..decl(Props::NOTIFY, Permission::Open) });
+    assert!(long(244).is_some());
+    assert!(long(245).is_none());
+    assert!(long(u16::MAX).is_none());
+}
+
+#[test]
+fn each_property_is_sent_as_the_chips_bit() {
+    let bits = |p| add_char(1, &decl(p, Permission::Open)).unwrap().params()[7];
+    assert_eq!(bits(Props::READ), props::READ);
+    assert_eq!(bits(Props::WRITE_WITHOUT_RESPONSE), props::WRITE_WITHOUT_RESPONSE);
+    assert_eq!(bits(Props::WRITE), props::WRITE);
+    assert_eq!(bits(Props::NOTIFY), props::NOTIFY);
+    assert_eq!(bits(Props::INDICATE), props::INDICATE);
+    assert_eq!(bits(Props::WRITE.with(Props::NOTIFY)), props::WRITE | props::NOTIFY);
 }
 
 #[test]

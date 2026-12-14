@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use wrist_ble::{AdvParams, CharDecl, ConnHandle, ConnParams, DisconnectReason, LeConnRole, Op, Payload, ServerAttr, ServiceDecl, Slots};
+use wrist_ble::{AdvParams, CharDecl, ConnHandle, ConnParams, DisconnectReason, LeConnRole, Op, Payload, ServerAttr, ServiceDecl, SixDigits, Slots};
 use wrist_bluenrg2::commands::{command, MAX_PARAMS};
 use wrist_bluenrg2::gatt::Handles;
 use wrist_bluenrg2::wake::ble::server::{device_information, services, TX};
@@ -36,7 +36,7 @@ fn op_of(opcode: u16, p: &[u8]) -> Option<Op> {
         0xFC8D => Op::RequestSecurity(link()),
         0xFC95 => Op::AllowRebond(link()),
         0xFCA5 => Op::ConfirmNumeric(link(), p[2] != 0),
-        0xFC88 => Op::Passkey(link(), u32::from_le_bytes([p[2], p[3], p[4], p[5]])),
+        0xFC88 => Op::Passkey(link(), SixDigits::from_low_digits(u32::from_le_bytes([p[2], p[3], p[4], p[5]]))),
         0xFC93 => {
             assert_eq!(p[2], 0x13, "the driver only ever hangs up as the user");
             Op::Disconnect(link(), DisconnectReason::RemoteUserTerminatedConn)
@@ -79,8 +79,37 @@ fn advertising_gives_its_interval_min_then_max() {
 
 #[test]
 fn a_passkey_is_the_link_then_the_key() {
-    let c = command(&Op::Passkey(ConnHandle::new(0x0801), 123_456), NAME, |_| Some(LeConnRole::Peripheral), None).unwrap();
+    let c = command(&Op::Passkey(ConnHandle::new(0x0801), SixDigits::from_low_digits(123_456)), NAME, |_| Some(LeConnRole::Peripheral), None).unwrap();
     assert_eq!((c.opcode, c.params()), (0xFC88, &[0x01, 0x08, 0x40, 0xE2, 0x01, 0x00][..]));
+}
+
+#[test]
+fn six_digits_show_as_six_with_leading_zeros() {
+    let shown = |n| SixDigits::from_low_digits(n).to_string();
+    assert_eq!(shown(0), "000000");
+    assert_eq!(shown(42), "000042");
+    assert_eq!(shown(123_456), "123456");
+    assert_eq!(shown(999_999), "999999");
+    proptest::proptest!(|(n: u32)| {
+        proptest::prop_assert_eq!(SixDigits::from_low_digits(n).to_string(), format!("{:06}", n % 1_000_000));
+    });
+}
+
+#[test]
+fn the_cores_six_digits_are_the_chips() {
+    let agree = |n: u32| {
+        let core = SixDigits::from_low_digits(n).get();
+        assert_eq!(core, bluenrg2::SixDigits::from_low_digits(n).get(), "{n}");
+        assert_eq!(bluenrg2::SixDigits::new(n).map(bluenrg2::SixDigits::get), (core == n).then_some(n), "{n}");
+        core
+    };
+    assert_eq!(agree(999_999), 999_999);
+    assert_eq!(agree(1_000_000), 0);
+    assert_eq!(agree(1_234_567), 234_567);
+    assert_eq!(agree(u32::MAX), 967_295);
+    proptest::proptest!(|(n: u32)| {
+        agree(n);
+    });
 }
 
 #[test]

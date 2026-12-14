@@ -53,7 +53,7 @@ fn phone_encrypted_in_time_is_never_asked() {
 
 #[test]
 fn phone_parameters_wait_out_a_pairing() {
-    let (p, _) = actions(up(0), 500, phone::Event::Pairing(phone(), PairingStep::Numeric(1)));
+    let (p, _) = actions(up(0), 500, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(1))));
     assert!(!p.may_ask_params(t(2_000)));
     let (p, _) = actions(p, 3_000, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert!(p.may_ask_params(t(3_000)));
@@ -61,7 +61,7 @@ fn phone_parameters_wait_out_a_pairing() {
 
 #[test]
 fn phone_numeric_comparison_is_left_to_the_chips_timeout() {
-    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(42)));
+    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(42))));
     let deadline = 1_000 + u64::from(phone::NUMERIC_DEADLINE.0);
     assert_eq!(p.deadline(), Some(t(deadline) + phone::NUMERIC_BACKSTOP));
     let (p, a) = actions(p, deadline, phone::Event::Tick);
@@ -75,7 +75,7 @@ fn phone_numeric_comparison_is_left_to_the_chips_timeout() {
 
 #[test]
 fn phone_numeric_comparison_the_chip_never_ends_is_refused_at_the_backstop() {
-    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(42)));
+    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(42))));
     let backstop = 1_000 + u64::from(phone::NUMERIC_DEADLINE.0 + phone::NUMERIC_BACKSTOP.0);
     let (p, a) = actions(p, backstop - 1, phone::Event::Tick);
     assert_eq!(a, NONE);
@@ -93,14 +93,14 @@ fn phone_numeric_comparison_the_chip_never_ends_is_refused_at_the_backstop() {
 #[test]
 fn phone_numeric_backstop_after_a_lost_bond_tells_it() {
     let (p, _) = actions(up(0), 500, phone::Event::BondLost(phone()));
-    let (p, _) = actions(p, 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(42)));
+    let (p, _) = actions(p, 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(42))));
     let backstop = 1_000 + u64::from(phone::NUMERIC_DEADLINE.0 + phone::NUMERIC_BACKSTOP.0);
     assert_eq!(actions(p, backstop, phone::Event::Tick).1, [Action::ConfirmNumeric(phone(), false), Action::TellBondLost(phone())]);
 }
 
 #[test]
 fn phone_answer_past_the_deadline_is_still_passed_on() {
-    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(42)));
+    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(42))));
     let late = 1_000 + u64::from(phone::NUMERIC_DEADLINE.0) + 1_000;
     let (p, a) = actions(p, late, phone::Event::Answer(false));
     assert_eq!(a, [Action::ConfirmNumeric(phone(), false)]);
@@ -109,7 +109,7 @@ fn phone_answer_past_the_deadline_is_still_passed_on() {
 
 #[test]
 fn phone_answer_is_passed_on_once() {
-    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(42)));
+    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(42))));
     let (p, a) = actions(p, 2_000, phone::Event::Answer(true));
     assert_eq!(a, [Action::ConfirmNumeric(phone(), true)]);
     let (p, a) = actions(p, 2_100, phone::Event::Answer(true));
@@ -120,7 +120,7 @@ fn phone_answer_is_passed_on_once() {
 
 #[test]
 fn phone_pairing_with_no_outcome_fails_after_the_security_managers_timeout() {
-    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(42)));
+    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(42))));
     let (p, _) = actions(p, 2_000, phone::Event::Answer(true));
     assert_eq!(p.deadline(), Some(t(2_000) + phone::PAIRING_OUTCOME));
     let (p, _) = actions(p, 31_999, phone::Event::Tick);
@@ -134,7 +134,7 @@ fn phone_pairing_with_no_outcome_fails_after_the_security_managers_timeout() {
 #[test]
 fn phone_pairing_with_no_outcome_after_a_lost_bond_tells_it() {
     let (p, _) = actions(up(0), 500, phone::Event::BondLost(phone()));
-    let (p, _) = actions(p, 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(42)));
+    let (p, _) = actions(p, 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(42))));
     let (p, _) = actions(p, 2_000, phone::Event::Answer(true));
     let (_, a) = actions(p, 32_000, phone::Event::Tick);
     assert_eq!(a, [Action::TellBondLost(phone())]);
@@ -177,7 +177,7 @@ fn phone_bond_lost_is_told_in_either_order() {
 
 #[test]
 fn phone_comparison_outlasts_a_resync_that_cannot_tell() {
-    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(42)));
+    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(42))));
     let (p, _) = actions(p, 2_000, phone::Event::Resynced(phone(), None));
     assert_eq!(actions(p, 5_000, phone::Event::Answer(true)).1, [Action::ConfirmNumeric(phone(), true)]);
 }
@@ -269,7 +269,7 @@ fn phone_security_request_outcome_is_the_chips_when_it_comes() {
     let (p, _) = actions(p, 6_000, phone::Event::Encryption(phone(), true));
     assert_eq!(p.deadline(), None);
     let (p, _) = actions(up(0), 5_000, phone::Event::Tick);
-    let (p, _) = actions(p, 6_000, phone::Event::Pairing(phone(), PairingStep::Numeric(7)));
+    let (p, _) = actions(p, 6_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(7))));
     assert_eq!(p.deadline(), Some(t(6_000) + phone::NUMERIC_DEADLINE + phone::NUMERIC_BACKSTOP));
 }
 
@@ -299,12 +299,12 @@ fn phone_link_waiting_to_pair_found_unencrypted_is_unchanged() {
     let p = up(0);
     let (q, a) = actions(p, 2_000, phone::Event::Resynced(phone(), Some(false)));
     assert_eq!((q, a), (p, NONE));
-    let (p, _) = actions(p, 3_000, phone::Event::Pairing(phone(), PairingStep::Numeric(7)));
+    let (p, _) = actions(p, 3_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(7))));
     let (q, a) = actions(p, 4_000, phone::Event::Resynced(phone(), Some(false)));
     assert_eq!((q, a), (p, NONE));
     // A pairing started again after one failed is left to finish.
     let (p, _) = actions(p, 34_000, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
-    let (p, _) = actions(p, 35_000, phone::Event::Pairing(phone(), PairingStep::Numeric(8)));
+    let (p, _) = actions(p, 35_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(8))));
     let (q, a) = actions(p, 36_000, phone::Event::Resynced(phone(), Some(false)));
     assert_eq!((q, a), (p, NONE));
 }
@@ -1032,7 +1032,7 @@ fn phone_ignores_another_links_events() {
     for e in [
         phone::Event::Resynced(sensor(), None),
         phone::Event::Resynced(sensor(), Some(true)),
-        phone::Event::Pairing(sensor(), PairingStep::Numeric(1)),
+        phone::Event::Pairing(sensor(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(1))),
         phone::Event::Pairing(sensor(), PairingStep::Failed(None)),
         phone::Event::BondLost(sensor()),
         phone::Event::ParamsChanged(sensor()),

@@ -11,6 +11,8 @@ use inscribed_disc::{Abgr2222, Surface};
 use crate::l10n::Msg;
 
 use wrist_ble::policy::status::{PhoneStatus, Unreachable};
+use wrist_ble::SixDigits;
+use wrist_logic::pages::Pairing;
 use wrist_logic::workout::Refusal;
 
 use crate::glass::peers::{phone_link, Reading, Row, Sensor};
@@ -250,7 +252,8 @@ pub struct Bluetooth {
     /// The phone's link, the radio's state folded in: the page's switch, its state's word and
     /// the rune beside it all come from it, so they never disagree.
     pub phone: PhoneStatus,
-    pub prompt: Option<Prompt>,
+    /// Six digits the wearer is asked about while pairing.
+    pub prompt: Option<(Pairing, SixDigits)>,
     /// The centrals the chip keeps keys for, if read.
     pub bonded: Option<u8>,
     /// A pairing key the watch and a central disagree about: a notice in place of the count.
@@ -266,15 +269,6 @@ pub enum KeyNotice {
     OldKey,
     /// A central lost its key for the watch and failed to pair again.
     LostBond,
-}
-
-/// Six digits the wearer is asked about while pairing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Prompt {
-    /// The central shows a number too: Select if they match.
-    Compare(u32),
-    /// The central asks for this number to be typed.
-    Passkey(u32),
 }
 
 const BT_TITLE: i32 = 66;
@@ -308,47 +302,40 @@ pub fn compose_bluetooth(bt: &Bluetooth, locale: &Locale, faces: &Faces) -> (Gla
     let rune = phone_link(bt.phone).map(|l| l.symbol);
     let state = phone_word(bt.phone);
     let held = matches!(bt.phone, PhoneStatus::Fault { .. });
-    match bt.prompt {
-        Some(Prompt::Compare(value) | Prompt::Passkey(value)) => {
-            b.at(faces.words, TITLE, |l| locale.message(l, Msg::BluetoothTitle));
-            b.at(faces.words, BT_STATE, |l| beside(l, rune, |l| locale.message(l, state)));
-            let mut digits = *b"000000";
-            for (i, d) in digits.iter_mut().rev().enumerate() {
-                *d = b'0' + u8::try_from(value / 10u32.pow(u32::try_from(i).unwrap_or(0)) % 10).unwrap_or(0);
-            }
-            b.at(faces.charge, BT_DIGITS, |l| l.push_verbatim(core::str::from_utf8(&digits).unwrap_or("")));
-            if matches!(bt.prompt, Some(Prompt::Compare(_))) {
-                b.at(faces.id, BT_HINT, |l| locale.message(l, Msg::BluetoothSelectMatches));
-                b.at(faces.id, BT_HINT_2, |l| locale.message(l, Msg::BluetoothBackNoMatch));
-            } else {
-                b.at(faces.id, BT_HINT, |l| locale.message(l, Msg::BluetoothTypePasskey));
-            }
+    if let Some((pairing, value)) = bt.prompt {
+        b.at(faces.words, TITLE, |l| locale.message(l, Msg::BluetoothTitle));
+        b.at(faces.words, BT_STATE, |l| beside(l, rune, |l| locale.message(l, state)));
+        b.at(faces.charge, BT_DIGITS, |l| l.push_verbatim(value.digits().as_str()));
+        if pairing == Pairing::Compare {
+            b.at(faces.id, BT_HINT, |l| locale.message(l, Msg::BluetoothSelectMatches));
+            b.at(faces.id, BT_HINT_2, |l| locale.message(l, Msg::BluetoothBackNoMatch));
+        } else {
+            b.at(faces.id, BT_HINT, |l| locale.message(l, Msg::BluetoothTypePasskey));
         }
-        None => {
-            b.glass.set_switch(match bt.phone {
-                PhoneStatus::Off => Switch::Off,
-                PhoneStatus::Unreachable { reason: Unreachable::Starting, .. } => Switch::Moving,
-                // Held after a fault, the radio is still wanted: Select turns it off.
-                _ => Switch::On,
+    } else {
+        b.glass.set_switch(match bt.phone {
+            PhoneStatus::Off => Switch::Off,
+            PhoneStatus::Unreachable { reason: Unreachable::Starting, .. } => Switch::Moving,
+            // Held after a fault, the radio is still wanted: Select turns it off.
+            _ => Switch::On,
+        });
+        b.at(faces.words, BT_TITLE, |l| locale.message(l, Msg::BluetoothTitle));
+        b.at(faces.words, crate::glass::switch::BELOW, |l| beside(l, rune, |l| locale.message(l, state)));
+        if let Some(at) = bt.retry.filter(|_| held) {
+            b.at(faces.id, BT_BONDED, |l| {
+                locale.message(l, Msg::BluetoothRetry)?;
+                l.push_verbatim(" ")?;
+                locale.time(l, at)
             });
-            b.at(faces.words, BT_TITLE, |l| locale.message(l, Msg::BluetoothTitle));
-            b.at(faces.words, crate::glass::switch::BELOW, |l| beside(l, rune, |l| locale.message(l, state)));
-            if let Some(at) = bt.retry.filter(|_| held) {
-                b.at(faces.id, BT_BONDED, |l| {
-                    locale.message(l, Msg::BluetoothRetry)?;
-                    l.push_verbatim(" ")?;
-                    locale.time(l, at)
-                });
-            } else if let Some(key) = bt.key {
-                b.at(faces.id, BT_BONDED, |l| {
-                    locale.message(l, match key {
-                        KeyNotice::OldKey => Msg::BluetoothOldKey,
-                        KeyNotice::LostBond => Msg::BluetoothLostBond,
-                    })
-                });
-            } else if let Some(n) = bt.bonded {
-                b.at(faces.id, BT_BONDED, |l| locale.message(l, Msg::BluetoothBonded { n: u32::from(n) }));
-            }
+        } else if let Some(key) = bt.key {
+            b.at(faces.id, BT_BONDED, |l| {
+                locale.message(l, match key {
+                    KeyNotice::OldKey => Msg::BluetoothOldKey,
+                    KeyNotice::LostBond => Msg::BluetoothLostBond,
+                })
+            });
+        } else if let Some(n) = bt.bonded {
+            b.at(faces.id, BT_BONDED, |l| locale.message(l, Msg::BluetoothBonded { n: u32::from(n) }));
         }
     }
     (b.glass, b.short)

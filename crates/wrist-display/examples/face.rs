@@ -20,8 +20,9 @@
 //! `-` for any reading draws it unset; a workout's strap is `none` chosen, `off` with the radio,
 //! or a current heart rate.
 
+use wrist_logic::pages::Pairing;
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_workout, render, About, Battery, Bluetooth, Clock, Date, KeyNotice, Prompt,
+    compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_workout, render, About, Battery, Bluetooth, Clock, Date, KeyNotice,
     Recording, Restart, Status, Workout, EN_GB, FACES,
 };
 use wrist_display::glass::peers::Sensor;
@@ -108,7 +109,7 @@ fn main() {
                     "on" => PhoneStatus::Unreachable { reason: Unreachable::Hidden, since },
                     "discoverable" => PhoneStatus::Discoverable { interval_ms: None },
                     "connecting" => PhoneStatus::Securing,
-                    "pairing" => PhoneStatus::Pairing { value: 0, left: since },
+                    "pairing" => PhoneStatus::Pairing { value: wrist_ble::SixDigits::from_low_digits(0), left: since },
                     "secure" => PhoneStatus::Connected,
                     "failed" => PhoneStatus::Fault {
                         cause: wrist_ble::policy::chip::FaultCause::StartFailed,
@@ -118,8 +119,8 @@ fn main() {
                 }
             };
             let prompt = arg(prompt).map(|p| match p.split_once(':') {
-                Some(("compare", v)) => Prompt::Compare(v.parse().expect("six digits")),
-                Some(("passkey", v)) => Prompt::Passkey(v.parse().expect("six digits")),
+                Some(("compare", v)) => (Pairing::Compare, wrist_ble::SixDigits::from_low_digits(v.parse().expect("six digits"))),
+                Some(("passkey", v)) => (Pairing::Passkey, wrist_ble::SixDigits::from_low_digits(v.parse().expect("six digits"))),
                 _ => panic!("compare:NNNNNN or passkey:NNNNNN"),
             });
             let key = match bonded.as_str() {

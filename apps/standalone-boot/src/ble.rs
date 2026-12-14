@@ -77,7 +77,7 @@ use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::Omitted;
 use wrist_ble::{
     Cccd, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
-    ServiceDecl, ATT_MAX_MTU,
+    ServiceDecl, SixDigits, ATT_MAX_MTU,
 };
 use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
 use wrist_ble::policy::invariants::Invariant;
@@ -508,7 +508,7 @@ pub fn command(args: &[u8], uart: Uart) {
         }
         rest if rest == b"scan" || rest.starts_with(b"scan ") => match scan::parse(&rest[4..]) {
             Some(request) => request,
-            None => return uart.write_line(scan::USAGE),
+            None => return scan::usage(uart),
         },
         _ => {
             return uart.write_line(
@@ -645,7 +645,7 @@ async fn write_radio(uart: Uart) {
         Pairing::Passkey => "; TYPE this on the central: ",
         Pairing::Compare => "; COMPARE with the central's number, then `ble yes` or `ble no`: ",
     });
-    write_six_digits(uart, value);
+    let _ = write!(Text(uart), "{value}");
     uart.write_line("");
 }
 
@@ -684,12 +684,9 @@ fn retry_clock() -> Option<wrist_display::l10n::Clock> {
 
 /// What the Bluetooth page shows.
 pub fn page() -> wrist_display::glass::pages::Bluetooth {
-    use wrist_display::glass::pages::{self, Bluetooth, Prompt as Digits};
+    use wrist_display::glass::pages::{self, Bluetooth};
     let phone = page_phone();
-    let prompt = waiting().map(|(pairing, value)| match pairing {
-        Pairing::Passkey => Digits::Passkey(value),
-        Pairing::Compare => Digits::Compare(value),
-    });
+    let prompt = waiting();
     let key = match KEY.lock(Cell::get) {
         KeyNotice::None => None,
         KeyNotice::OldKey(..) => Some(pages::KeyNotice::OldKey),
@@ -744,7 +741,7 @@ pub fn pairing_ends() -> Option<Instant> {
     PROMPT.lock(Cell::get).ends_ms(Instant::now().as_millis()).map(Instant::from_millis)
 }
 
-fn waiting() -> Option<(Pairing, u32)> {
+fn waiting() -> Option<(Pairing, SixDigits)> {
     PROMPT.lock(Cell::get).waiting(Instant::now().as_millis())
 }
 
@@ -1786,7 +1783,7 @@ impl Link<'_> {
             return clear_prompt();
         }
         let key = match self.command(HCI_LE_RAND, &[]).await {
-            Ok(r) if r.len >= 4 => u32::from_le_bytes([r.params[0], r.params[1], r.params[2], r.params[3]]) % 1_000_000,
+            Ok(r) if r.len >= 4 => SixDigits::from_low_digits(u32::from_le_bytes([r.params[0], r.params[1], r.params[2], r.params[3]])),
             _ => {
                 self.uart.write_line("[ble] passkey request but no random number; pairing will fail");
                 return;
@@ -1803,7 +1800,7 @@ impl Link<'_> {
         }
         crate::wake_display();
         self.uart.write_str("[ble] pairing: type this passkey on the central: ");
-        write_six_digits(self.uart, key);
+        let _ = write!(Text(self.uart), "{key}");
         self.uart.write_line("");
         let _ = self.submit(Op::Passkey(link, key)).await;
     }
@@ -2174,6 +2171,7 @@ impl Link<'_> {
             }
             Some(RadioEvent::LinkUp { link, role: LeConnRole::Central, .. }) => return strap_said(self.uart, link, "connected", None),
             Some(RadioEvent::LinkUp { .. }) => return,
+            Some(RadioEvent::Pairing(PairingEvent { step: PairingStep::Numeric(value), link })) if self.is_phone(link) => return self.compare(value),
             Some(RadioEvent::Pairing(PairingEvent { step: PairingStep::LocalKeyMissing, link })) if self.is_phone(link) => {
                 if let Some(peer) = self.peer() {
                     key_notice(|k| k.refused(peer));
@@ -2369,6 +2367,19 @@ impl Link<'_> {
         self.recount_bonds = false;
     }
 
+    /// A numeric comparison on the phone's link.
+    fn compare(&mut self, value: SixDigits) {
+        if !self.room_for_bond() {
+            self.refuse_pairing();
+            return PROMPT.lock(|p| p.set(Prompt::Answered(false)));
+        }
+        PROMPT.lock(|p| p.set(Prompt::Waiting(Pairing::Compare, value, Instant::now().as_millis())));
+        crate::wake_display();
+        self.uart.write_str("[ble] pairing: the central shows a number; if it is ");
+        let _ = write!(Text(self.uart), "{value}");
+        self.uart.write_line(", `ble yes` on the USB console (`ble no` rejects)");
+    }
+
     /// `[ble] data length TX 251 octets in 2120 us, RX 27 octets in 328 us`.
     fn data_length(&self, tx: (u16, Micros), rx: (u16, Micros)) {
         for (label, (octets, time)) in [("[ble] data length TX ", tx), (" us, RX ", rx)] {
@@ -2421,17 +2432,6 @@ impl Link<'_> {
                 self.passkey_for = Some(handle);
                 PROMPT.lock(|p| p.set(Prompt::Asked));
             }
-            VendorEvent::NumericComparison { .. } if !self.room_for_bond() => {
-                self.refuse_pairing();
-                PROMPT.lock(|p| p.set(Prompt::Answered(false)));
-            }
-            VendorEvent::NumericComparison { value, .. } => {
-                PROMPT.lock(|p| p.set(Prompt::Waiting(Pairing::Compare, value, Instant::now().as_millis())));
-                crate::wake_display();
-                self.uart.write_str("[ble] pairing: the central shows a number; if it is ");
-                write_six_digits(self.uart, value);
-                self.uart.write_line(", `ble yes` on the USB console (`ble no` rejects)");
-            }
             // A strap that asks to pair cannot compare a number, so the chip, held to compared
             // pairing for the phone, refuses it; the heart rate needs no encryption, so it is kept.
             VendorEvent::PairingComplete { handle, status, .. } if !self.is_phone(handle) && status.is_success() => {
@@ -2463,8 +2463,9 @@ impl Link<'_> {
                 self.outbox.pool_available();
                 self.console_at = Instant::now();
             }
-            // Nothing to do here: the driver reads these, a strap's for the core.
+            // Nothing to do here: the driver reads these, a strap's for the core, or `handle` took the core's.
             VendorEvent::TxPoolAvailable { .. }
+            | VendorEvent::NumericComparison { .. }
             | VendorEvent::AttributeModified { .. }
             | VendorEvent::BondLost
             | VendorEvent::FindByTypeValueResponse { .. }
@@ -2604,15 +2605,6 @@ fn address_from_uid() -> [u8; 6] {
     let uid = embassy_stm32::uid::uid();
     let w = |i: usize| u32::from_le_bytes([uid[4 * i], uid[4 * i + 1], uid[4 * i + 2], uid[4 * i + 3]]);
     bonds::static_random_address([w(0), w(1), w(2)])
-}
-
-fn write_six_digits(uart: Uart, v: u32) {
-    let v = v % 1_000_000;
-    let mut div = 100_000;
-    while div > 0 {
-        uart.write_u32(v / div % 10);
-        div /= 10;
-    }
 }
 
 fn write_hex(uart: Uart, bytes: &[u8]) {

@@ -158,7 +158,7 @@ fn pairings_on_the_phones_link_are_counted_with_the_last_failure() {
     tally.step(t(0), &pair(PairingStep::Complete), &quiet(), None);
     let up = Input::Radio(RadioEvent::LinkUp { link: phone(), role: LeConnRole::Peripheral, peer: peer(), params: None });
     tally.step(t(0), &up, &with_phone(false), None);
-    for (i, step) in [PairingStep::Numeric(1), PairingStep::Complete, PairingStep::Failed(None), PairingStep::LocalKeyMissing, PairingStep::PeerKeyMissing]
+    for (i, step) in [PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(1)), PairingStep::Complete, PairingStep::Failed(None), PairingStep::LocalKeyMissing, PairingStep::PeerKeyMissing]
         .into_iter()
         .enumerate()
     {

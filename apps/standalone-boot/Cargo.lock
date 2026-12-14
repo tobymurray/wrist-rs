@@ -82,9 +82,9 @@ dependencies = [
 
 [[package]]
 name = "bluenrg2"
-version = "0.1.2"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e59b0d3c17d6966ce429e458ae1deaba09f0abec58b2170268ddbf703f7504f"
+checksum = "4f4a2bbabded804f103c0fc1f7ff9b7ceb4741674cb740730ac6c782a565db80"
 dependencies = [
  "bt-hci",
 ]
@@ -1205,6 +1205,7 @@ name = "wrist-logic"
 version = "0.0.0"
 dependencies = [
  "embedded-hal 1.0.0",
+ "wrist-ble",
 ]
 
 [[package]]

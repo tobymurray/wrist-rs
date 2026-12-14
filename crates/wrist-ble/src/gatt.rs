@@ -25,7 +25,7 @@ pub struct ServerAttr(pub u8);
 
 /// Characteristic properties (Core Vol 3 Part G §3.3.1.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Props(pub u8);
+pub struct Props(u8);
 
 impl Props {
     pub const READ: Self = Self(0x02);
@@ -33,6 +33,12 @@ impl Props {
     pub const WRITE: Self = Self(0x08);
     pub const NOTIFY: Self = Self(0x10);
     pub const INDICATE: Self = Self(0x20);
+
+    /// As a declaration carries them.
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
 
     #[must_use]
     pub const fn with(self, other: Self) -> Self {
