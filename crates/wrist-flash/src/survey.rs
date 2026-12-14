@@ -96,7 +96,7 @@ const fn region<B: Bank>(pages: Pages<B>, name: &'static str) -> Region {
 }
 
 /// Every region the survey reports, in the order it reads them, as [`crate::layout`] names them.
-pub const REGIONS: [Region; 14] = [
+pub const REGIONS: [Region; 10] = [
     region(bank1::LOADER, "loader"),
     region(bank1::ACTIVE, "active"),
     region(bank1::DFU, "dfu"),
@@ -104,11 +104,7 @@ pub const REGIONS: [Region; 14] = [
     region(bank1::UNUSED, "unused"),
     region(bank1::GLYPH_STORE, "glyph store"),
     region(bank2::STOCK_SPILL, "stock spill"),
-    region(bank2::UNERASED_LOW, "unerased"),
-    region(Pages::<crate::layout::Bank2>::page(bank2::SELF_TEST), "self-test"),
-    region(bank2::UNERASED_HIGH, "unerased"),
     region(bank2::RESERVE, "reserve"),
-    region(bank2::STAGING, "staging"),
     region(bank2::SETTINGS, "settings"),
     region(bank2::WORKOUT_LOG, "workout log"),
 ];
@@ -376,23 +372,6 @@ mod tests {
     }
 
     #[test]
-    fn the_installer_reads_these_registers() {
-        let constant = |text: &str, name: &str| -> Vec<u32> {
-            let line = text.lines().find(|l| l.contains(&format!(" {name} "))).unwrap();
-            line.split("0x").skip(1).map(|h| u32::from_str_radix(&h[..h.find(|c: char| !c.is_ascii_hexdigit()).unwrap()], 16).unwrap()).collect()
-        };
-        let service = include_str!("../../../apps/image-installer/Libs/Header/Service.hpp");
-        assert_eq!(constant(service, "kFlashBase"), [FLASH_BASE]);
-        for (name, at) in [("kFlashNssr", offset::NSSR), ("kFlashNscr", offset::NSCR), ("kFlashEccr", offset::ECCR), ("kFlashOpsr", offset::OPSR), ("kFlashOptr", offset::OPTR)] {
-            assert_eq!(constant(service, name), [at], "{name}");
-        }
-        assert_eq!(constant(service, "kFlashWrp[4]"), offset::WRP);
-        let gate = include_str!("../../../apps/image-installer/Libs/Header/IsolationGate.hpp");
-        assert_eq!(constant(gate, "kFlashOptr"), [FLASH_BASE + offset::OPTR]);
-        assert!(gate.contains(&format!("kOptrTzen      = 1u << {};", OPTR_TZEN.trailing_zeros())));
-    }
-
-    #[test]
     fn a_page_is_blank_only_when_every_word_is_erased() {
         let mut page = [u32::MAX; PAGE_WORDS];
         assert!(blank(&page));
@@ -450,10 +429,10 @@ mod tests {
         assert_eq!(region_at(Area::Bank1, 47), None);
         assert_eq!(region_at(Area::Bank1, 48).map(|i| REGIONS[i].name), Some("loader"));
         assert_eq!(region_at(Area::Bank1, 181).map(|i| REGIONS[i].name), Some("state"));
-        assert_eq!(region_at(Area::Bank2, 46).map(|i| REGIONS[i].name), Some("self-test"));
+        assert_eq!(region_at(Area::Bank2, 46).map(|i| REGIONS[i].name), Some("reserve"));
         assert_eq!(region_at(Area::Bank1, 197).map(|i| REGIONS[i].name), Some("unused"));
         assert_eq!(region_at(Area::Bank1, 198).map(|i| REGIONS[i].name), Some("glyph store"));
-        assert_eq!(region_at(Area::Bank2, 195).map(|i| REGIONS[i].name), Some("staging"));
+        assert_eq!(region_at(Area::Bank2, 195).map(|i| REGIONS[i].name), Some("reserve"));
         assert_eq!(region_at(Area::Bank2, 196).map(|i| REGIONS[i].name), Some("settings"));
         assert_eq!(region_at(Area::Bank2, 198).map(|i| REGIONS[i].name), Some("workout log"));
         assert_eq!(region_at(Area::System, 8), None);

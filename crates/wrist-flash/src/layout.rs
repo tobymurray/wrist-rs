@@ -143,20 +143,16 @@ pub mod bank1 {
 
     /// The vendor bootloader; never written.
     pub const BOOTLOADER: Pages<Bank1> = Pages::new(0, 20);
-    /// UNA's shared C library (`HARDWARE.md`); wrist-rs writes only [`RECORD_PAGE`] in it.
+    /// UNA's shared C library (`HARDWARE.md`); never written.
     pub const LIBRARY: Pages<Bank1> = Pages::new(20, 48);
-    /// Blank in the library image UNA publishes (`HARDWARE.md`).
-    pub const LIBRARY_BLANK: Pages<Bank1> = Pages::new(38, 47);
-    /// The installer's outcome record.
-    pub const RECORD_PAGE: u16 = 45;
     pub const LOADER: Pages<Bank1> = Pages::new(48, 52);
     pub const ACTIVE: Pages<Bank1> = Pages::new(52, 116);
     /// One page more than active, for the swap.
     pub const DFU: Pages<Bank1> = Pages::new(116, 181);
     /// embassy-boot's swap and revert state.
     pub const STATE: u16 = 181;
-    /// Never written by wrist-rs: a guard next to the state page, opposite staging's tail and
-    /// settings.
+    /// Never written by wrist-rs: a guard next to the state page, opposite the reserve's tail
+    /// and settings.
     pub const UNUSED: Pages<Bank1> = Pages::new(182, 198);
     /// Language packs, never executed, opposite the workout log.
     pub const GLYPH_STORE: Pages<Bank1> = Pages::new(198, 256);
@@ -166,19 +162,10 @@ pub mod bank1 {
 pub mod bank2 {
     use super::{Bank2, Pages};
 
-    /// The stock kernel's pages in bank 2, as `plan::STOCK_KERNEL_BANK2_PAGES` bounds them.
+    /// The stock kernel's last pages, under stock.
     pub const STOCK_SPILL: Pages<Bank2> = Pages::new(0, 24);
-    /// Never erased by wrist-rs, being opposite the library, either side of the self-test.
-    pub const UNERASED_LOW: Pages<Bank2> = Pages::new(24, 46);
-    pub const UNERASED_HIGH: Pages<Bank2> = Pages::new(47, 48);
-    /// The installer's erase self-test, opposite a blank library page that is not the record,
-    /// so a lost bank select erases only blank flash.
-    pub const SELF_TEST: u16 = 46;
-    /// Unused; a lost bank select here would break the image, never UNA's code.
-    pub const RESERVE: Pages<Bank2> = Pages::new(48, 128);
-    /// The installer's staged image, written under stock, opposite the running stock kernel;
-    /// a stale copy stays after an install.
-    pub const STAGING: Pages<Bank2> = Pages::new(128, 196);
+    /// Never written by wrist-rs.
+    pub const RESERVE: Pages<Bank2> = Pages::new(24, 196);
     /// Opposite unused bank 1 pages, so written at any time.
     pub const SETTINGS: Pages<Bank2> = Pages::new(196, 198);
     /// `wrist-workout`'s log.
@@ -198,28 +185,20 @@ const BANK1: [Pages<Bank1>; 8] = [
 ];
 
 const _: () = assert!(bank1::DFU.len() == bank1::ACTIVE.len() + 1);
-const _: () = assert!(bank1::LIBRARY_BLANK.within(&bank1::LIBRARY));
-const _: () = assert!(Pages::page(bank1::RECORD_PAGE).within(&bank1::LIBRARY_BLANK));
 
 /// Who may erase a bank 2 region, and so what a lost bank select may reach opposite it.
 #[derive(Clone, Copy)]
 enum Erased {
     /// Nobody here.
     Never,
-    /// Under stock only: never UNA's code.
-    SparingUna,
     /// wrist-rs at any time: nothing UNA or wrist-rs keeps.
     SparingBoot,
 }
 
 /// Every bank 2 region, in page order.
-const BANK2: [(Pages<Bank2>, Erased); 8] = [
+const BANK2: [(Pages<Bank2>, Erased); 4] = [
     (bank2::STOCK_SPILL, Erased::Never),
-    (bank2::UNERASED_LOW, Erased::Never),
-    (Pages::page(bank2::SELF_TEST), Erased::SparingUna),
-    (bank2::UNERASED_HIGH, Erased::Never),
-    (bank2::RESERVE, Erased::SparingUna),
-    (bank2::STAGING, Erased::SparingUna),
+    (bank2::RESERVE, Erased::Never),
     (bank2::SETTINGS, Erased::SparingBoot),
     (bank2::WORKOUT_LOG, Erased::SparingBoot),
 ];
@@ -255,7 +234,6 @@ const fn mirror_holds() -> bool {
         let (pages, erased) = BANK2[i];
         let ok = match erased {
             Erased::Never => true,
-            Erased::SparingUna => !mirror_endangers_una(pages),
             Erased::SparingBoot => !mirror_endangers_boot(pages),
         };
         if !ok {
@@ -269,26 +247,13 @@ const fn mirror_holds() -> bool {
 const _: () = assert!(tiles(&BANK1));
 const _: () = assert!(tiles(&bank2_regions()));
 const _: () = assert!(mirror_holds());
-const _: () = assert!(bank2::STAGING.len() == bank1::LOADER.len() + bank1::ACTIVE.len());
 /// The store and the log opposite each other: a cache and data, never code.
 const _: () = assert!(bank1::GLYPH_STORE.opposite().within(&bank2::WORKOUT_LOG));
-
-// The installer's plan, held to these numbers.
-const _: () = assert!(crate::plan::FIRST_KERNEL_PAGE as u16 == bank1::LOADER.start());
-const _: () = assert!(crate::plan::DFU_FIRST_PAGE as u16 == bank1::DFU.start());
-const _: () = assert!(crate::plan::MAX_PAGES as u16 == bank1::LOADER.len() + bank1::ACTIVE.len());
-const _: () = assert!(crate::plan::STAGING_FIRST_PAGE as u16 == bank2::STAGING.start());
-const _: () = assert!(crate::plan::SELF_TEST_PAGE as u16 == bank2::SELF_TEST);
-const _: () = assert!(crate::plan::STOCK_KERNEL_BANK2_PAGES as u16 == bank2::STOCK_SPILL.end());
-const _: () = assert!(crate::plan::PAST_STOCK_END_PAGE as u16 == bank2::UNERASED_HIGH.end());
 
 /// Whether erasing bank 2 `pages` could, with a lost bank select, erase a bank 1 page of UNA's.
 const fn mirror_endangers_una(pages: Pages<Bank2>) -> bool {
     let p = pages.opposite();
-    !(p.disjoint(&bank1::BOOTLOADER)
-        && p.disjoint(&Pages::new(bank1::LIBRARY.start(), bank1::LIBRARY_BLANK.start()))
-        && p.disjoint(&Pages::new(bank1::LIBRARY_BLANK.end(), bank1::LIBRARY.end()))
-        && p.disjoint(&Pages::page(bank1::RECORD_PAGE)))
+    !(p.disjoint(&bank1::BOOTLOADER) && p.disjoint(&bank1::LIBRARY))
 }
 
 /// Whether erasing bank 2 `pages` under wrist-rs could, with a lost bank select, erase a bank 1
@@ -305,27 +270,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_self_test_is_bank_2_page_46() {
-        assert_eq!(bank2::SELF_TEST, 46);
-        assert_eq!(crate::plan::bank2_page_address(crate::plan::SELF_TEST_PAGE), 0x0825_C000);
-        assert_eq!(bank2::STOCK_SPILL.address(bank2::SELF_TEST), 0x0825_C000);
-    }
-
-    #[test]
     fn what_each_bank_2_erase_has_opposite_it() {
         let page = Pages::<Bank2>::page;
         assert!(!mirror_endangers_boot(bank2::WORKOUT_LOG));
         assert!(!mirror_endangers_boot(bank2::SETTINGS));
-        assert!(!mirror_endangers_una(page(bank2::SELF_TEST)));
-        assert!(mirror_endangers_una(page(bank1::RECORD_PAGE)));
         assert!(mirror_endangers_una(page(bank1::LIBRARY.end() - 1)));
         assert!(mirror_endangers_una(bank2::STOCK_SPILL));
-        assert!(mirror_endangers_una(bank2::UNERASED_LOW));
-        assert!(!mirror_endangers_una(bank2::RESERVE));
         assert!(mirror_endangers_boot(bank2::RESERVE));
-        // Written only under stock, but under wrist-rs it would reach the state page.
-        assert!(mirror_endangers_boot(bank2::STAGING));
-        assert!(!mirror_endangers_boot(Pages::new(bank2::STAGING.start(), bank1::STATE)));
+        assert!(!mirror_endangers_boot(Pages::new(bank1::STATE + 1, bank2::RESERVE.end())));
     }
 
     #[test]
