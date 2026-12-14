@@ -85,8 +85,14 @@ Two crates are published on their own, for any project:
   [docs](https://docs.rs/bluenrg2)) builds and decodes the packets of ST's BlueNRG-2
   Bluetooth coprocessor, the watch's radio.
 
+[`exfat-append`](crates/exfat-append), not yet published, reads an exFAT volume over an async
+block device and refuses any volume it does not expect: the read side of the eMMC workout
+archive.
+
 ## License
 
-AGPL-3.0-or-later; see [LICENSE](LICENSE). [`crates/bluenrg2`](crates/bluenrg2) and
-[`crates/fit-encoder`](crates/fit-encoder) are MIT OR Apache-2.0, the vendored Embassy crates
-keep MIT OR Apache-2.0, and the other notices are in [release/NOTICES.md](release/NOTICES.md).
+AGPL-3.0-or-later; see [LICENSE](LICENSE). [`crates/bluenrg2`](crates/bluenrg2),
+[`crates/fit-encoder`](crates/fit-encoder) and [`crates/exfat-append`](crates/exfat-append)
+are MIT OR Apache-2.0, the vendored Embassy crates keep MIT OR Apache-2.0, ChaN's FatFs in
+[`vendor/fatfs-r0.15`](vendor/fatfs-r0.15), built only for host tests, keeps its BSD-style
+licence, and the other notices are in [release/NOTICES.md](release/NOTICES.md).
