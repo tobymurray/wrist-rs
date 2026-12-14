@@ -523,7 +523,8 @@ impl<D: BlockDevice> Volume<D> {
     /// [`WriteError::RootDirectory`]; [`WriteError::InvalidName`];
     /// [`WriteError::EmptyFile`]; [`WriteError::TooLarge`]. Then, as it reads: a device error;
     /// [`Refusal::MetadataNotAllocated`](crate::Refusal::MetadataNotAllocated) for a cluster of
-    /// the directory free in the bitmap; a [`Refusal`](crate::Refusal) for a malformed entry set; [`WriteError::NameExists`];
+    /// the directory free in the bitmap; a [`Refusal`](crate::Refusal) for a malformed entry
+    /// set; [`WriteError::NameExists`];
     /// [`Refusal::EntryAfterEnd`](crate::Refusal::EntryAfterEnd); [`WriteError::NoSlot`];
     /// [`WriteError::NoSpace`]; the source's error.
     pub async fn plan_append<S: Source>(

@@ -66,16 +66,8 @@ impl<D: BlockDeviceWrite> Volume<D> {
     /// Before any write it checks, from fresh reads, that the run's bits are still free and
     /// their bitmap sectors otherwise as planned, that the slot is still unused and its sector
     /// otherwise as planned, that the entries it pads are still unused, and that the source's
-    /// first sector is what it was. Then, in order:
-    ///
-    /// 1. each bitmap sector of the run: read, the run's bits set, written, and read back;
-    /// 2. each sector of the run, from the source, zeros after the file's end;
-    /// 3. each sector of the run read back: the file's bytes must have the CRC they had when
-    ///    written, and the rest must be zero;
-    /// 4. only if the plan pads: the sector holding the end of the directory, its entries from
-    ///    the end on made unused entries that are not the end, written and read back;
-    /// 5. the slot's directory sector: read, the entry set put in the slot, written, and read
-    ///    back. This is the commit: before it the file does not exist, after it it does.
+    /// first sector is what it was. Then it makes the writes [`Plan::write`] lists, in order,
+    /// the run read back before the first directory write.
     ///
     /// Each write is first checked by the plan's [`Verifier`], then shown to `guard`, and only
     /// then made. Every read and write is awaited, so an executor runs between them. The caller
