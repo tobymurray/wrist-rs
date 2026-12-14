@@ -1,6 +1,6 @@
 use crate::{
     AdvData, AttRef, Cccd, ConnHandle, CoreSpecificationVersion, Failure, Instant, LeConnRole, LinkParams, Micros, OpId, Outcome,
-    ParamRange, Payload, PeerAddr, ServerAttr, MAX_LINKS,
+    ParamRange, Payload, PeerAddr, ServerAttr, SixDigits, MAX_LINKS,
 };
 
 /// Everything the radio reports; every chip packet becomes exactly one of these.
@@ -78,8 +78,8 @@ pub struct PairingEvent {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PairingStep {
-    /// Show this six-digit value and answer with [`crate::Op::ConfirmNumeric`].
-    Numeric(u32),
+    /// Show this value and answer with [`crate::Op::ConfirmNumeric`].
+    Numeric(SixDigits),
     /// Answer with [`crate::Op::Passkey`].
     PasskeyWanted,
     /// Keys exchanged; [`RadioEvent::Encryption`] follows.

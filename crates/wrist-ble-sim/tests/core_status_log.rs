@@ -64,12 +64,12 @@ fn the_shape_keeps_what_changes_and_drops_ages() {
     phone_up(&mut state, t(0));
     assert_eq!(status(&state, t(6_000)).shape(), status(&state, t(60_000)).shape());
     assert_ne!(status(&state, t(4_000)).shape(), status(&state, t(6_000)).shape());
-    state.phone = state.phone.step(t(1_000), phone::Event::Pairing(phone(), PairingStep::Numeric(123_456))).0;
+    state.phone = state.phone.step(t(1_000), phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(123_456)))).0;
     assert_eq!(status(&state, t(2_000)).shape(), status(&state, t(20_000)).shape());
     let mut other = state;
     other.phone = ready(t(0)).phone;
     phone_up(&mut other, t(0));
-    other.phone = other.phone.step(t(1_000), phone::Event::Pairing(phone(), PairingStep::Numeric(654_321))).0;
+    other.phone = other.phone.step(t(1_000), phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(654_321)))).0;
     assert_ne!(status(&state, t(2_000)).shape(), status(&other, t(2_000)).shape());
 }
 

@@ -200,7 +200,7 @@ fn phones() -> [PhoneStatus; 9] {
         PhoneStatus::Discoverable { interval_ms: None },
         PhoneStatus::Securing,
         PhoneStatus::Unsecured { since: Millis(9_000) },
-        PhoneStatus::Pairing { value: 1, left: Millis(9_000) },
+        PhoneStatus::Pairing { value: wrist_ble::SixDigits::from_low_digits(1), left: Millis(9_000) },
         PhoneStatus::Connected,
         PhoneStatus::Fault { cause: FaultCause::StartFailed, retry_at: wrist_ble::Instant(0) },
     ]
@@ -489,7 +489,7 @@ fn the_bluetooth_page_stands_its_switch_where_the_radio_is() {
         assert_eq!(glass.switch(), Some(switch), "{phone:?}");
         assert!(texts(&glass).contains(&"2 bonded"));
     }
-    let (glass, _) = compose_bluetooth(&Bluetooth { prompt: Some(Prompt::Compare(1)), ..bt(PhoneStatus::Pairing { value: 1, left: Millis(0) }) }, &EN_GB, &ATKINSON);
+    let (glass, _) = compose_bluetooth(&Bluetooth { prompt: Some(Prompt::Compare(1)), ..bt(PhoneStatus::Pairing { value: wrist_ble::SixDigits::from_low_digits(1), left: Millis(0) }) }, &EN_GB, &ATKINSON);
     assert_eq!(glass.switch(), None);
     assert_eq!(texts(&glass)[3..], ["select: it matches", "back: no match"]);
     let (glass, _) = compose_bluetooth(&Bluetooth { bonded: None, ..bt(PhoneStatus::Off) }, &EN_GB, &ATKINSON);

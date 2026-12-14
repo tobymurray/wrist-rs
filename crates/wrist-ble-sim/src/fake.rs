@@ -8,7 +8,7 @@ use wrist_ble::{
     Activities, AdvParams, AdvReport, AttRef, Bytes, Cccd, Change, ChipInfo, ConnHandle, ConnParams, DiscoverWhat,
     Duration, Failure, FailureKind, Instant, LeConnRole, LinkParams, LinkStatus, Micros, Millis, Op, OpId, OpKind, Outcome, PairingEvent,
     PairingStep, PeerAddr, RadioEvent, ResetCause, ScanParams, SchedKind, Schedule, ServerAttr, ServiceRef, CharRef, Snapshot, Reason,
-    MAX_LINKS,
+    SixDigits, MAX_LINKS,
 };
 use bluenrg2::BleStatus;
 use wrist_ble::conformance::failure_kind;
@@ -1124,7 +1124,7 @@ impl Fake {
         if let Some(link) = self.link_mut(l) {
             link.pairing = true;
         }
-        let value = self.rng.range(0, 999_999);
+        let value = SixDigits::from_low_digits(self.rng.range(0, 999_999));
         self.emit(RadioEvent::Pairing(PairingEvent { link: l, step: PairingStep::Numeric(value) }));
     }
 

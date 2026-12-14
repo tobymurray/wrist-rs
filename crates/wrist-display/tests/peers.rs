@@ -175,7 +175,7 @@ fn repainting_through_the_phones_states_is_the_full_render() {
     let phones = [
         PhoneStatus::Discoverable { interval_ms: Some(995) },
         PhoneStatus::Securing,
-        PhoneStatus::Pairing { value: 1, left: s(30) },
+        PhoneStatus::Pairing { value: wrist_ble::SixDigits::from_low_digits(1), left: s(30) },
         PhoneStatus::Connected,
         PhoneStatus::Unsecured { since: s(12) },
         PhoneStatus::Fault { cause: wrist_ble::policy::chip::FaultCause::StartFailed, retry_at: wrist_ble::Instant(0) },

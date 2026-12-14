@@ -34,7 +34,7 @@ fn phones() -> Vec<(&'static str, PhoneStatus)> {
         ("off", PhoneStatus::Off),
         ("discoverable", PhoneStatus::Discoverable { interval_ms: Some(995) }),
         ("securing", PhoneStatus::Securing),
-        ("pairing", PhoneStatus::Pairing { value: 42_517, left: s(30) }),
+        ("pairing", PhoneStatus::Pairing { value: wrist_ble::SixDigits::from_low_digits(42_517), left: s(30) }),
         ("unsecured", PhoneStatus::Unsecured { since: s(12) }),
         ("connected", PhoneStatus::Connected),
         ("fault", PhoneStatus::Fault { cause: FaultCause::KeptResetting, retry_at: Instant(0) }),

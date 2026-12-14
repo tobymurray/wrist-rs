@@ -260,7 +260,7 @@ impl Model for Phones {
             for e in [
                 phone::Event::LinkDown(link()),
                 phone::Event::Encryption(link(), true),
-                phone::Event::Pairing(link(), PairingStep::Numeric(1)),
+                phone::Event::Pairing(link(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(1))),
                 phone::Event::Pairing(link(), PairingStep::Failed(None)),
                 phone::Event::Pairing(link(), PairingStep::PasskeyWanted),
                 phone::Event::BondLost(link()),

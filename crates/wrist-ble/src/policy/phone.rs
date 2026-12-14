@@ -1,6 +1,6 @@
 //! The phone's link, with this device as the peripheral.
 
-use crate::{ConnHandle, Instant, Millis, PairingStep, PeerAddr};
+use crate::{ConnHandle, Instant, Millis, PairingStep, PeerAddr, SixDigits};
 
 /// A link left unencrypted this long is asked to pair: well past a bonded central's own
 /// encryption start (HARDWARE.md).
@@ -60,7 +60,7 @@ pub enum Security {
     Unsecured,
     /// Until `deadline` the comparison waits for an answer, and the chip's timeout ends it there;
     /// once answered, the outcome.
-    Pairing { value: u32, deadline: Instant, answered: bool },
+    Pairing { value: SixDigits, deadline: Instant, answered: bool },
     Secure,
     /// A resync found the link and the chip could not say whether it is encrypted.
     Unknown,

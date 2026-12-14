@@ -126,7 +126,7 @@ fn a_data_length_change_gives_the_octets_and_the_time_each_way() {
 #[test]
 fn pairing_steps_come_from_the_gap_events() {
     let step = |step| Some(RadioEvent::Pairing(PairingEvent { link: link(), step }));
-    assert_eq!(one(&vendor(0x0409, &[0x01, 0x08, 0x40, 0xE2, 0x01, 0x00])), step(PairingStep::Numeric(123_456)));
+    assert_eq!(one(&vendor(0x0409, &[0x01, 0x08, 0x40, 0xE2, 0x01, 0x00])), step(PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(123_456))));
     assert_eq!(one(&vendor(0x0409, &[0x01, 0x08, 0x40])), Some(RadioEvent::EventsLost));
     assert_eq!(one(&vendor(0x0402, &[0x01, 0x08])), step(PairingStep::PasskeyWanted));
     assert_eq!(one(&vendor(0x0401, &[0x01, 0x08, 0x00, 0x00])), step(PairingStep::Complete));
@@ -136,6 +136,14 @@ fn pairing_steps_come_from_the_gap_events() {
     assert_eq!(one(&vendor(0x0401, &[0x01, 0x08, 0x04, 0x00])), step(PairingStep::PeerKeyMissing));
     assert_eq!(one(&vendor(0x0401, &[0x01, 0x08, 0x05, 0x00])), step(PairingStep::Failed(None)), "encryption not supported");
     assert_eq!(one(&vendor(0x0401, &[0x01, 0x08])), Some(RadioEvent::EventsLost));
+}
+
+#[test]
+fn a_comparison_number_reaches_the_core_as_six_digits() {
+    let mut p = vec![0x01, 0x08];
+    p.extend(1_234_567u32.to_le_bytes());
+    let Some(RadioEvent::Pairing(PairingEvent { step: PairingStep::Numeric(value), .. })) = one(&vendor(0x0409, &p)) else { panic!() };
+    assert_eq!(value.get(), 234_567);
 }
 
 #[test]

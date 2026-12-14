@@ -138,7 +138,7 @@ fn the_deadline_counts_the_pairing_down_each_second() {
     let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
     let link = ConnHandle::new(0x801);
     phone_up(&mut h, 0, link);
-    h.at(500, Input::Radio(RadioEvent::Pairing(PairingEvent { link, step: PairingStep::Numeric(123_456) })));
+    h.at(500, Input::Radio(RadioEvent::Pairing(PairingEvent { link, step: PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(123_456)) })));
     let mut marks = Vec::new();
     for _ in 0..3 {
         let t = h.next().unwrap();

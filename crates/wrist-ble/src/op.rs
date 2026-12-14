@@ -3,25 +3,16 @@ use crate::{
     ServerAttr, ServiceRef,
 };
 
-/// A pairing's six-digit passkey, 0 to 999999 (Core Vol 3 Part H 2.3.5.3).
+/// Six decimal digits, 0 to 999999: a passkey (Core Vol 3 Part H 2.3.5.3), or the number a numeric
+/// comparison shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Passkey(u32);
+pub struct SixDigits(u32);
 
-impl Passkey {
-    /// `None` past 999999.
+impl SixDigits {
+    /// The six least significant digits of `n` (Core Vol 3 Part H 2.2.9).
     #[must_use]
-    pub const fn new(key: u32) -> Option<Self> {
-        if key <= 999_999 {
-            Some(Self(key))
-        } else {
-            None
-        }
-    }
-
-    /// The passkey a random number gives.
-    #[must_use]
-    pub const fn from_random(random: u32) -> Self {
-        Self(random % 1_000_000)
+    pub const fn from_low_digits(n: u32) -> Self {
+        Self(n % 1_000_000)
     }
 
     #[must_use]
@@ -52,7 +43,7 @@ pub enum Op {
     /// Let a peer whose bond the chip lost pair again.
     AllowRebond(ConnHandle),
     ConfirmNumeric(ConnHandle, bool),
-    Passkey(ConnHandle, Passkey),
+    Passkey(ConnHandle, SixDigits),
     Discover(ConnHandle, DiscoverWhat),
     Read(ConnHandle, AttRef),
     Write(ConnHandle, AttRef, Payload),

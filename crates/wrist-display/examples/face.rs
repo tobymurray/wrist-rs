@@ -108,7 +108,7 @@ fn main() {
                     "on" => PhoneStatus::Unreachable { reason: Unreachable::Hidden, since },
                     "discoverable" => PhoneStatus::Discoverable { interval_ms: None },
                     "connecting" => PhoneStatus::Securing,
-                    "pairing" => PhoneStatus::Pairing { value: 0, left: since },
+                    "pairing" => PhoneStatus::Pairing { value: wrist_ble::SixDigits::from_low_digits(0), left: since },
                     "secure" => PhoneStatus::Connected,
                     "failed" => PhoneStatus::Fault {
                         cause: wrist_ble::policy::chip::FaultCause::StartFailed,

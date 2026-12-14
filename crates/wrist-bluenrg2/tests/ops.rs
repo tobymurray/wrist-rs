@@ -80,7 +80,7 @@ fn an_operation_ended_by_an_event_waits_for_it_and_no_other() {
     ops.answered(&Op::Disconnect(link(2), DisconnectReason::RemoteUserTerminatedConn), OK, 0).unwrap();
     ops.saw(&RadioEvent::Params { link: link(2), result: Ok(params) });
     ops.saw(&RadioEvent::Params { link: link(1), result: Ok(params) });
-    ops.saw(&RadioEvent::Pairing(PairingEvent { link: link(1), step: PairingStep::Numeric(123_456) }));
+    ops.saw(&RadioEvent::Pairing(PairingEvent { link: link(1), step: PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(123_456)) }));
     ops.saw(&RadioEvent::LinkDown { link: link(2), reason: Reason(0x16) });
     assert_eq!((ops.ended(), ops.due()), (None, None), "each ended by its own event, which is its report");
 }

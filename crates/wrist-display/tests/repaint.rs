@@ -159,7 +159,7 @@ fn the_bluetooth_page_through_every_state_and_back() {
         PhoneStatus::Unreachable { reason: Unreachable::Hidden, since: Millis(0) },
         PhoneStatus::Discoverable { interval_ms: None },
         PhoneStatus::Securing,
-        PhoneStatus::Pairing { value: 1, left: Millis(0) },
+        PhoneStatus::Pairing { value: wrist_ble::SixDigits::from_low_digits(1), left: Millis(0) },
         PhoneStatus::Connected,
         PhoneStatus::Fault { cause: FaultCause::StartFailed, retry_at: wrist_ble::Instant(0) },
     ];
@@ -167,9 +167,9 @@ fn the_bluetooth_page_through_every_state_and_back() {
         let bt = |phone, prompt, bonded| compose_bluetooth(&Bluetooth { phone, prompt, bonded: Some(bonded), key: None, retry: None }, &EN_GB, faces).0;
         let mut frames: Vec<_> = phones.iter().map(|&p| bt(p, None, 2)).collect();
         frames.extend(phones.iter().rev().map(|&p| bt(p, None, 3)));
-        frames.push(bt(PhoneStatus::Pairing { value: 1, left: Millis(0) }, Some(Prompt::Compare(42_517)), 3));
+        frames.push(bt(PhoneStatus::Pairing { value: wrist_ble::SixDigits::from_low_digits(1), left: Millis(0) }, Some(Prompt::Compare(42_517)), 3));
         frames.push(bt(PhoneStatus::Connected, None, 4));
-        frames.push(bt(PhoneStatus::Pairing { value: 1, left: Millis(0) }, Some(Prompt::Passkey(913_004)), 4));
+        frames.push(bt(PhoneStatus::Pairing { value: wrist_ble::SixDigits::from_low_digits(1), left: Millis(0) }, Some(Prompt::Passkey(913_004)), 4));
         frames.push(bt(PhoneStatus::Off, None, 4));
         frames.push(face(faces, 9, 41, 27, Some(87)));
         walk(faces.name, &frames);

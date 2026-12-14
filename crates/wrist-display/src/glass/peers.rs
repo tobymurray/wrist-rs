@@ -241,7 +241,7 @@ mod tests {
             (PhoneStatus::Unreachable { reason: Unreachable::Busy(Conflict::Scan), since: s(4) }, Some((Hollow, Dim, false))),
             (PhoneStatus::Unreachable { reason: Unreachable::NotConverged, since: s(4) }, Some((Hollow, Dim, false))),
             (PhoneStatus::Securing, Some((Half, Ink, true))),
-            (PhoneStatus::Pairing { value: 1, left: s(30) }, Some((Half, Ink, true))),
+            (PhoneStatus::Pairing { value: wrist_ble::SixDigits::from_low_digits(1), left: s(30) }, Some((Half, Ink, true))),
             (PhoneStatus::Unsecured { since: s(12) }, Some((Half, Ink, true))),
             (PhoneStatus::Connected, Some((Solid, Blue, true))),
             (PhoneStatus::Fault { cause: FaultCause::KeptResetting, retry_at: Instant(0) }, Some((Struck, Amber, true))),

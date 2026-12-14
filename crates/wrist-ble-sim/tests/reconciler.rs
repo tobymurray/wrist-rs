@@ -186,7 +186,7 @@ fn an_ask_is_left_out_by_the_cores_rules() {
     assert_eq!(b.core.omits_ask(b.now, &other), Some(Omitted::NotOpen));
     b.encrypted(1_100);
     assert_eq!((b.core.omits_ask(b.now, &fits), b.core.omits_ask(b.now, &other)), (Some(Omitted::Fits), None));
-    b.at(1_200, Input::Radio(RadioEvent::Pairing(PairingEvent { link: link(), step: PairingStep::Numeric(1) })));
+    b.at(1_200, Input::Radio(RadioEvent::Pairing(PairingEvent { link: link(), step: PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(1)) })));
     assert_eq!(b.core.omits_ask(b.now, &other), Some(Omitted::NotOpen), "pairing");
     let mut b = Bench::new(cable());
     b.phone_up(1_000);
@@ -973,7 +973,7 @@ fn no_wake_is_named_for_an_ask_that_cannot_go() {
     b.accept();
     b.granted(1_500, BATTERY);
     b.params(3_000, OWN);
-    b.at(3_500, Input::Radio(RadioEvent::Pairing(wrist_ble::PairingEvent { link: link(), step: wrist_ble::PairingStep::Numeric(123_456) })));
+    b.at(3_500, Input::Radio(RadioEvent::Pairing(wrist_ble::PairingEvent { link: link(), step: wrist_ble::PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(123_456)) })));
     for ms in [3_000 + u64::from(SETTLE.0), 7_000, 8_000] {
         assert_eq!(tick(&mut b, ms).op, None);
     }

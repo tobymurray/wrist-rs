@@ -76,8 +76,8 @@ use wrist_bluenrg2::console::{self, unanswered, StrapAddress};
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::Omitted;
 use wrist_ble::{
-    Cccd, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Micros, Op, PairingEvent, PairingStep, Passkey, Payload, RadioEvent, ServerTable,
-    ServiceDecl, ATT_MAX_MTU,
+    Cccd, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
+    ServiceDecl, SixDigits, ATT_MAX_MTU,
 };
 use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
 use wrist_ble::policy::invariants::Invariant;
@@ -1786,7 +1786,7 @@ impl Link<'_> {
             return clear_prompt();
         }
         let key = match self.command(HCI_LE_RAND, &[]).await {
-            Ok(r) if r.len >= 4 => Passkey::from_random(u32::from_le_bytes([r.params[0], r.params[1], r.params[2], r.params[3]])),
+            Ok(r) if r.len >= 4 => SixDigits::from_low_digits(u32::from_le_bytes([r.params[0], r.params[1], r.params[2], r.params[3]])),
             _ => {
                 self.uart.write_line("[ble] passkey request but no random number; pairing will fail");
                 return;
