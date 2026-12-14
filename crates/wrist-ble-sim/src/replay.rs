@@ -9,7 +9,7 @@ use wrist_ble::{Fault, Instant, Op, RadioEvent, Snapshot};
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::Tell;
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
-use wrist_ble::policy::phone::Ask;
+use wrist_ble::policy::phone::{Ask, PHONE_SINCE};
 use wrist_ble::policy::{status, State};
 use wrist_bluenrg2::shadow::verdict::{Act, Disagreement};
 use wrist_bluenrg2::shadow::{record, trace, DriverOp, Excuse, Observer, Shadow, Unread, LOST};
@@ -74,6 +74,11 @@ pub struct Report {
     pub dump_lost: u64,
     /// `ble dump` reads seen.
     pub dumps: u32,
+    /// The core's goals, view and record of the phone's link each time they changed, as the
+    /// watch's recorder writes them: `[trace] <ms> <kind> <hex>`.
+    pub kept: Vec<String>,
+    /// The core's goals at the end.
+    pub goals: Option<Goals>,
 }
 
 impl Report {
@@ -146,6 +151,8 @@ fn boot_goals() -> Goals {
 struct Record {
     report: Report,
     last_status: String,
+    /// The timeline's time at the watch's start, which its own records count from.
+    base: u64,
 }
 
 impl Record {
@@ -216,12 +223,30 @@ impl Observer for Record {
         self.report.lost.push(at.0);
     }
 
+    fn kept(&mut self, at: Instant, kind: u8, bytes: &[u8]) {
+        let mut line = format!("[trace] {} {}", at.0 - self.base, char::from(kind));
+        if !bytes.is_empty() {
+            line.push(' ');
+        }
+        let mut bytes = bytes.to_vec();
+        // The phone link's `since`, which its other times count from, on the watch's clock too.
+        if let (record::PHONE, Some(since)) = (kind, bytes.get_mut(PHONE_SINCE)) {
+            let watch = u64::from_le_bytes(<[u8; 8]>::try_from(&*since).unwrap_or_default()) - self.base;
+            since.copy_from_slice(&watch.to_le_bytes());
+        }
+        for b in &bytes {
+            let _ = write!(line, "{b:02X}");
+        }
+        self.report.kept.push(line);
+    }
+
     fn excused(&mut self, at: Instant, act: Act, why: Excuse) {
         self.report.excused.push((at.0, why));
         self.push(at, Who::Driver, format!("{act} alone: {why:?}"));
     }
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct Replay {
     shadow: Shadow<Record>,
     /// Where this epoch's milliseconds start on the timeline: 0 until the watch first resets,
@@ -238,6 +263,12 @@ struct Replay {
     epoch_dumps: u32,
     /// The capture records the answers the watch's core took, so a console `ble yes|no` is not one.
     answers_recorded: bool,
+    /// A dump's checkpoint of the watch's core's view and of its phone link, until a record
+    /// after it.
+    view: Option<(Snapshot, Vec<u8>)>,
+    /// Records were lost since the last ([`record::GAP`]): the view and phone link after it say
+    /// where the core stood.
+    gap: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -271,6 +302,45 @@ impl Replay {
         self.shadow.observer.report.seeded = Some((self.shadow.now().0, Vec::new()));
         self.caught_up = true;
         self.shadow.seed();
+        self.catch_up();
+    }
+
+
+    /// `count` records refused while a dump held the ring.
+    fn lost_since(&mut self, count: u32) {
+        self.shadow.observer.report.not_kept += count;
+        self.gap = true;
+    }
+
+    /// The core's own view or phone link, which its inputs here say again, but after records were
+    /// lost: kept until the core catches up to them.
+    fn view_record(&mut self, at: Instant, kind: &str, bytes: Vec<u8>, checkpoint: bool) {
+        // A link's record after a gap that left no view is a change past it.
+        if !checkpoint && self.view.is_none() && !(self.gap && kind == "v") {
+            return;
+        }
+        let read = match (kind, &mut self.view) {
+            ("v", view) => trace::decode(at, &bytes).map(|s| *view = Some((s, view.take().map(|(_, p)| p).unwrap_or_default()))),
+            (_, Some((_, phone))) => {
+                *phone = bytes;
+                Some(())
+            }
+            (_, None) => None,
+        };
+        if read.is_none() {
+            self.shadow.observer.report.unreadable_records += 1;
+        }
+    }
+
+    /// The core caught up to a checkpoint's view, once its chip is up.
+    fn catch_up(&mut self) {
+        self.gap = false;
+        if self.shadow.state().chip.starting().is_some() {
+            return;
+        }
+        if let Some((view, phone)) = self.view.take() {
+            self.shadow.caught_up(self.shadow.now(), view, &phone);
+        }
     }
 
     /// Whether the watch has reset since this epoch's last trace line: its milliseconds, or the
@@ -303,6 +373,8 @@ impl Replay {
         self.usb_update = None;
         self.caught_up = false;
         self.epoch_dumps = 0;
+        self.view = None;
+        self.gap = false;
         self.shadow.observer.report.resets += 1;
         self.push(Who::Line, "-- the watch reset".into());
         self.shadow.set_goals(self.shadow.now(), boot_goals());
@@ -386,6 +458,7 @@ impl Replay {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one arm a record")]
     fn trace(&mut self, text: &str) {
         let Some(t) = capture::trace(text) else {
             self.shadow.observer.report.unreadable_records += 1;
@@ -400,6 +473,11 @@ impl Replay {
         self.last_ms = Some(ms);
         let at = Instant(self.base.unwrap_or_default() + ms);
         self.shadow.advance(at);
+        // The kinds a checkpoint or a gap carries still say where the core stood; a selftest
+        // outside a gap is an input past them.
+        if !(checkpoint || dir.bytes().next().is_some_and(|k| record::FOLDED.contains(&k) && (self.gap || k != record::SELFTEST))) {
+            self.catch_up();
+        }
         match dir {
             "r" => {
                 self.shadow.resetting();
@@ -427,7 +505,10 @@ impl Replay {
             // The flight recorder's inputs beside the chip's: the core's goals and timing, the
             // radio, the operator's answer, the driver's passkey, ask and hang-up, and `ble selftest` holding the chip.
             "G" => match record::decode_goals(&bytes) {
-                Some(g) => self.shadow.set_goals(at, g),
+                Some(g) => {
+                    self.transfer = g.power == Power::Battery && g.phone.link == Power::Cable;
+                    self.shadow.set_goals(at, g);
+                }
                 None => self.shadow.observer.report.unreadable_records += 1,
             },
             "g" => match bytes.as_slice() {
@@ -469,8 +550,9 @@ impl Replay {
                 &[slot] => self.shadow.retry(at, usize::from(slot)),
                 _ => self.shadow.observer.report.unreadable_records += 1,
             },
+            "v" | "P" => self.view_record(at, dir, bytes, checkpoint),
             "x" => match <[u8; 4]>::try_from(bytes.as_slice()) {
-                Ok(count) => self.shadow.observer.report.not_kept += u32::from_le_bytes(count),
+                Ok(count) => self.lost_since(u32::from_le_bytes(count)),
                 Err(_) => self.shadow.observer.report.unreadable_records += 1,
             },
             "s" => {
@@ -508,7 +590,7 @@ fn uptime_ms(text: &str) -> Option<u64> {
 /// A watch reset starts the core again, and the host's clock carries the timeline across it.
 #[must_use]
 pub fn replay(capture: &str) -> Report {
-    let mut r = Replay { shadow: Shadow::new(INFO, boot_goals(), Record::default()), base: Some(0), last_ms: None, transfer: false, usb_update: None, caught_up: false, epoch_dumps: 0, answers_recorded: false };
+    let mut r = Replay { shadow: Shadow::new(INFO, boot_goals(), Record::default()), base: Some(0), last_ms: None, transfer: false, usb_update: None, caught_up: false, epoch_dumps: 0, answers_recorded: false, view: None, gap: false };
     r.answers_recorded = capture.lines().filter_map(|l| capture::trace(stamped(l).map_or(l, |s| s.text).trim())).any(|t| t.kind == "a" && t.packet.as_deref().and_then(record::decode_answer).is_some());
     // Driven until a start's `m` says otherwise.
     r.shadow.driven(true);
@@ -527,6 +609,7 @@ pub fn replay(capture: &str) -> Report {
         }
         if let (Some(ms), None) = (traced, r.base) {
             r.base = Some(by_host.saturating_sub(ms));
+            r.shadow.observer.base = by_host.saturating_sub(ms);
         }
         match (traced, host) {
             // The watch's clock against the host's, so a host line falls where it happened.
@@ -551,7 +634,7 @@ pub fn replay(capture: &str) -> Report {
                     r.seed();
                 }
             }
-        } else if goals_first && trace.as_ref().is_some_and(|t| t.kind != "G" && !t.checkpoint) {
+        } else if goals_first && trace.as_ref().is_some_and(|t| !matches!(t.kind, "G" | "v" | "P") && !t.checkpoint) {
             goals_first = false;
             if !trace.as_ref().is_some_and(comes_up) {
                 r.seed();
@@ -561,6 +644,7 @@ pub fn replay(capture: &str) -> Report {
     }
     r.unanswered();
     r.shadow.finish();
+    r.shadow.observer.report.goals = Some(r.shadow.goals());
     r.shadow.observer.report
 }
 

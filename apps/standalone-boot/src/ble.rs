@@ -1295,7 +1295,6 @@ impl Link<'_> {
     async fn start(&mut self) -> bool {
         // The straps chosen stay chosen across a start.
         let goals = Goals { peripherals: self.shadow.goals().peripherals, ..shadow_goals() };
-        trace::goals(&goals);
         self.shadow.set_goals(now_ms(), goals);
         // The start this bring-up answers.
         let _ = self.shadow.chip_action();
@@ -1981,7 +1980,6 @@ impl Link<'_> {
     fn want_discoverable(&mut self, on: bool) {
         let g = self.shadow.goals();
         let goals = Goals { phone: PhoneGoal { discoverable: on, ..g.phone }, ..g };
-        trace::goals(&goals);
         self.shadow.set_goals(now_ms(), goals);
     }
 
@@ -2281,7 +2279,6 @@ impl Link<'_> {
         crate::settings::change(|p| p.strap = strap, self.uart).await;
         let g = self.shadow.goals();
         let goals = Goals { peripherals: [want, None, None], ..g };
-        trace::goals(&goals);
         self.shadow.set_goals(now_ms(), goals);
         if want.is_none() {
             self.uart.write_line("[ble] hr: none chosen");
@@ -2719,6 +2716,10 @@ impl Observer for Said {
 
     fn lost(&mut self, _: wrist_ble::Instant) {
         self.said(LOST);
+    }
+
+    fn kept(&mut self, _: wrist_ble::Instant, kind: u8, bytes: &[u8]) {
+        trace::kept(kind, bytes);
     }
 
     fn tell(&mut self, _: wrist_ble::Instant, t: wrist_ble::policy::engine::Tell) {

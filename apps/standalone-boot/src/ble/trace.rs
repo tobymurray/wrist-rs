@@ -26,7 +26,6 @@ pub(super) enum Dir {
     Mode,
     Lost,
     Snapshot,
-    Goals,
     Timing,
     Radio,
     Answer,
@@ -50,7 +49,6 @@ impl Dir {
             Dir::Mode => record::MODE,
             Dir::Lost => record::LOST,
             Dir::Snapshot => record::SNAPSHOT,
-            Dir::Goals => record::GOALS,
             Dir::Timing => record::TIMING,
             Dir::Radio => record::RADIO,
             Dir::Answer => record::ANSWER,
@@ -73,21 +71,24 @@ pub(super) fn snapshot(s: Option<&wrist_ble::Snapshot>) {
     packet(Dir::Snapshot, &bytes[..len]);
 }
 
-/// The goals the core is given.
-pub(super) fn goals(g: &wrist_ble::policy::goals::Goals) {
-    let mut bytes = [0; record::GOALS_MAX];
-    let len = record::encode_goals(g, &mut bytes);
-    packet(Dir::Goals, &bytes[..len]);
+pub(super) fn packet(dir: Dir, p: &[u8]) {
+    push(dir.kind(), p);
 }
 
-pub(super) fn packet(dir: Dir, p: &[u8]) {
+/// The shadow's record of the core's goals, view or phone link ([`record::GOALS`],
+/// [`record::VIEW`], [`record::PHONE`]).
+pub(super) fn kept(kind: u8, p: &[u8]) {
+    push(kind, p);
+}
+
+fn push(kind: u8, p: &[u8]) {
     let ms = Instant::now().as_millis();
-    RECORDS.lock(|r| r.borrow_mut().push_kept(ms, dir.kind(), p, record::kept(dir.kind(), p)));
+    RECORDS.lock(|r| r.borrow_mut().push_kept(ms, kind, p, record::kept(kind, p)));
     #[cfg(feature = "ble-trace")]
     {
         // USB only: mirrored over the air, each line would make the packets that trace the next.
         let mut line = Line::new();
-        let _ = Record::new(ms, dir.kind(), p, record::KEPT).write(&mut line);
+        let _ = Record::new(ms, kind, p, record::KEPT).write(&mut line);
         line.push(b"\r\n");
         crate::console::usb_only(line.bytes());
     }

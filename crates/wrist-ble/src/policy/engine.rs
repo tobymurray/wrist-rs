@@ -10,7 +10,7 @@ use crate::policy::chip::{self, Chip, StartId};
 use crate::policy::goals::{Goals, MAX_PERIPHERALS};
 use crate::policy::invariants::{self, Invariant, REACHABLE_GAP};
 use crate::policy::peripheral::{self, Ctx, Peripheral, Stage, StopReason, Then};
-use crate::policy::phone::{self, Phone, Security, Step, ASK_TO_PAIR_AFTER};
+use crate::policy::phone::{self, Phone, PhoneLink, Security, Step, ASK_TO_PAIR_AFTER, PHONE_LINK_BYTES};
 use crate::policy::plan::{fingerprint, Fingerprint, Menu, Pending, PlanHealth, PlanInput, Planner, Refused, Target, TransitionPlanner, Verdict};
 use crate::policy::transition::Path;
 use crate::policy::tally::{Restart, Tally};
@@ -246,6 +246,9 @@ struct ScanRun {
     /// A scan this core stopped, whose end the chip may still report.
     stop_owed: bool,
 }
+
+/// The bytes [`Core::phone_record`] writes at most.
+pub const PHONE_RECORD: usize = PHONE_LINK_BYTES + 7;
 
 /// The ask of the phone's link for one want.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1034,6 +1037,53 @@ impl<'a> Core<'a> {
             self.counters.busy_spent += 1;
             self.chip(now, chip::Event::BusySpent, out);
         }
+    }
+
+    /// The phone's link as the core holds it ([`PhoneLink::encode`]), then its parameters, 0 while
+    /// unknown, and how its ask stands: that of the present want, whether one is on the air, and
+    /// whether the link answers none; the intervals of the console's want are at
+    /// [`PhoneLink::spare`], 0 without one; empty with no link.
+    pub fn phone_record(&self, out: &mut [u8; PHONE_RECORD]) -> usize {
+        let Phone::Up(l) = self.state.phone else { return 0 };
+        let (link, params) = out.split_at_mut(PHONE_LINK_BYTES);
+        link.copy_from_slice(&l.encode());
+        let held = self.phone_params.map_or([0; 3], |p| [p.interval.as_u16(), p.latency, p.timeout.as_u16()]);
+        for (out, v) in params.as_chunks_mut::<2>().0.iter_mut().zip(held) {
+            *out = v.to_le_bytes();
+        }
+        let ask = self.phone_ask.filter(|a| self.phone_want() == Some(a.want));
+        let on_air = self.pending.iter().chain(self.passed()).any(|p| self.asks_phone(&p.op));
+        if let Some((_, want)) = self.console {
+            for (out, v) in link[l.spare()].as_chunks_mut::<2>().0.iter_mut().zip([want.interval_min(), want.interval_max()]) {
+                *out = v.as_u16().to_le_bytes();
+            }
+        }
+        params[6] = ask.map_or(0, |a| a.asks * 4 + a.stands as u8 + 1) + u8::from(on_air) * 0x10 + u8::from(self.phone_unanswered) * 0x20;
+        PHONE_RECORD
+    }
+
+    /// The phone's link as [`Self::phone_record`] wrote it, taken where the core holds the same
+    /// link; whether it does. `console` makes the console's ask of its intervals.
+    pub fn resume_phone(&mut self, bytes: &[u8], console: impl Fn(u16, u16) -> Option<ConnParams>) -> bool {
+        let Phone::Up(held) = self.state.phone else { return false };
+        let Some(l) = bytes.first_chunk().and_then(|b| PhoneLink::decode(b, held.peer)).filter(|l| l.link == held.link) else { return false };
+        self.state.phone = Phone::Up(l);
+        let ask = bytes.get(PHONE_LINK_BYTES + 6).copied().unwrap_or(0);
+        // The snapshot's ask was made before the link's parameters were known.
+        if ask & 0x10 == 0 {
+            self.end_pending(|op| matches!(*op, Op::UpdateParams(link, _) if link == l.link));
+        }
+        let u16_at = |i: usize| u16::from_le_bytes([bytes[i], bytes[i + 1]]);
+        if bytes.len() == PHONE_RECORD {
+            let [interval, latency, timeout] = [0, 2, 4].map(|i| u16_at(PHONE_LINK_BYTES + i));
+            self.phone_params = (interval != 0).then(|| LinkParams { interval: crate::Interval::from_u16(interval), latency, timeout: crate::Timeout::from_u16(timeout) });
+            self.phone_unanswered = ask & 0x20 != 0;
+            let spare = l.spare().start;
+            self.console = console(u16_at(spare), u16_at(spare + 2)).map(|want| (l.link, want));
+            let stands = [Ask::Asked, Ask::Held, Ask::Refused].get(usize::from(ask & 3).wrapping_sub(1));
+            self.phone_ask = self.phone_want().zip(stands).map(|(want, &stands)| PhoneAsk { want, at: l.params_at, asks: ask >> 2 & 3, stands });
+        }
+        true
     }
 
     fn forget_phone_params(&mut self) {

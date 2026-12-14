@@ -47,8 +47,12 @@ pub const RETRY: u8 = b'y';
 pub const PEER_RETRY: u8 = b'p';
 /// `ble selftest` or a probe takes the chip (1) or gives it back (0): [`crate::shadow::Shadow::testing`].
 pub const SELFTEST: u8 = b't';
+/// The core's own view of the chip, as [`super::trace::encode`] writes a snapshot, and of the
+/// phone's link ([`wrist_ble::policy::engine::Core::phone_record`]), each as it changes.
+pub const VIEW: u8 = b'v';
+pub const PHONE: u8 = b'P';
 
-const KINDS: [u8; 20] = [COMMAND, EVENT, RESET, BOOT, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, PASSKEY, INTERVAL_NOW, DISCONNECT, REFUSE, GAP, START_FAILED, RETRY, SELFTEST, PEER_RETRY];
+const KINDS: [u8; 22] = [COMMAND, EVENT, RESET, BOOT, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, PASSKEY, INTERVAL_NOW, DISCONNECT, REFUSE, GAP, START_FAILED, RETRY, SELFTEST, PEER_RETRY, VIEW, PHONE];
 
 /// What a [`Dump`] writes after a checkpoint's records: they stand for records lost before it.
 pub const CHECKPOINT: &str = "checkpoint";
@@ -114,59 +118,62 @@ pub enum Next {
     End,
 }
 
-/// What records left of the core's goals ([`GOALS`], with the [`RADIO`] and [`TIMING`] after
-/// them) and of a selftest ([`SELFTEST`]), as the shadow takes them; all zero when empty, so a
+/// The kinds whose latest record stands for every one before it, in the order a checkpoint
+/// writes them: the core's goals, a selftest, and the core's view of the chip and of the phone's
+/// link.
+pub const FOLDED: [u8; 4] = [GOALS, SELFTEST, VIEW, PHONE];
+
+/// What records left of each [`FOLDED`] kind, as the shadow takes them; all zero when empty, so a
 /// ring holding one takes no flash.
 #[derive(Clone, Copy)]
-struct State {
-    /// As [`encode_goals`] writes them; none while empty.
-    goals: [u8; GOALS_MAX],
-    goals_len: u8,
-    testing: Testing,
+struct State([Latest; FOLDED.len()]);
+
+/// A kind's latest bytes.
+#[derive(Clone, Copy)]
+struct Latest {
+    bytes: [u8; KEPT],
+    /// One more than their length; none while 0.
+    len: u8,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Testing {
-    Unknown,
-    No,
-    Yes,
+impl Latest {
+    const NONE: Self = Self { bytes: [0; KEPT], len: 0 };
 }
+
+/// The parts of a [`State`] a kind's records set, one bit for each of [`FOLDED`].
+fn part(kind: u8) -> u8 {
+    FOLDED.iter().position(|&k| k == kind).map_or(0, |i| 1 << i)
+}
+
+/// The parts of the core's view: the chip's and the phone link's, each read against the other.
+const VIEW_PARTS: u8 = 0b1100;
+const _: () = assert!(FOLDED[2] == VIEW && FOLDED[3] == PHONE);
 
 impl State {
-    const NONE: Self = Self { goals: [0; GOALS_MAX], goals_len: 0, testing: Testing::Unknown };
+    const NONE: Self = Self([Latest::NONE; FOLDED.len()]);
 
     fn take(&mut self, kind: u8, bytes: &[u8]) {
-        match (kind, bytes) {
-            (GOALS, bytes) => {
-                let len = bytes.len().min(GOALS_MAX);
-                self.goals[..len].copy_from_slice(&bytes[..len]);
-                self.goals_len = u8::try_from(len).unwrap_or(0);
-            }
-            (SELFTEST, &[on]) => self.testing = if on == 1 { Testing::Yes } else { Testing::No },
-            (RADIO, &[on]) => self.set(RADIO_ON, on == 1),
-            (TIMING, &[power, transfer]) => {
-                let power = if power == 1 { Power::Battery } else { Power::Cable };
-                self.set(POWER_BATTERY, power == Power::Battery);
-                self.set(LINK_BATTERY, crate::shadow::phone_link(power, transfer == 1) == Power::Battery);
-            }
-            _ => {}
+        if let Some(latest) = FOLDED.iter().position(|&k| k == kind).and_then(|i| self.0.get_mut(i)) {
+            latest.bytes[..bytes.len()].copy_from_slice(bytes);
+            latest.len = u8::try_from(bytes.len() + 1).unwrap_or(0);
         }
     }
 
-    /// The radio and the timing set only their bits of the goals' first byte ([`encode_goals`]).
-    fn set(&mut self, bit: u8, on: bool) {
-        self.goals[0] = if on { self.goals[0] | bit } else { self.goals[0] & !bit };
+    /// Only the parts ([`part`]) in `parts`.
+    fn only(mut self, parts: u8) -> Self {
+        for (i, latest) in self.0.iter_mut().enumerate() {
+            if parts & (1 << i) == 0 {
+                latest.len = 0;
+            }
+        }
+        self
     }
 
-    /// The next of its records at `ms`, taken from it: the goals, then the selftest.
+    /// The next of its records at `ms`, taken from it, in [`FOLDED`]'s order.
     fn pop(&mut self, ms: u64) -> Option<Record> {
-        if let Some(len) = core::num::NonZeroU8::new(core::mem::take(&mut self.goals_len)) {
-            return Some(Record::new(ms, GOALS, &self.goals[..usize::from(len.get())], KEPT));
-        }
-        match core::mem::replace(&mut self.testing, Testing::Unknown) {
-            Testing::Unknown => None,
-            on => Some(Record::new(ms, SELFTEST, &[u8::from(on == Testing::Yes)], KEPT)),
-        }
+        let (latest, &kind) = self.0.iter_mut().zip(&FOLDED).find(|(l, _)| l.len > 0)?;
+        let len = usize::from(core::mem::take(&mut latest.len)) - 1;
+        Some(Record::new(ms, kind, &latest.bytes[..len], KEPT))
     }
 }
 
@@ -183,13 +190,13 @@ pub struct Ring<const N: usize> {
     checkpoint: State,
     /// What every record so far left, refused ones too.
     latest: State,
-    /// Records of the goals, and of a selftest, were refused while held.
-    refused_state: (bool, bool),
+    /// The parts of a [`State`] ([`part`]) records refused while held set.
+    refused_parts: u8,
 }
 
 impl<const N: usize> Ring<N> {
     #[allow(clippy::large_stack_arrays)]
-    pub const NEW: Self = Self { buf: [0; N], start: 0, end: 0, held: false, refused: 0, checkpoint: State::NONE, latest: State::NONE, refused_state: (false, false) };
+    pub const NEW: Self = Self { buf: [0; N], start: 0, end: 0, held: false, refused: 0, checkpoint: State::NONE, latest: State::NONE, refused_parts: 0 };
 
     /// Hold the records kept, for a reader going through them.
     pub fn hold(&mut self) {
@@ -197,20 +204,18 @@ impl<const N: usize> Ring<N> {
     }
 
     /// Let the records go again at `ms`, writing a [`GAP`] record and what the records refused left
-    /// of the core's goals and the selftest; how many were refused.
+    /// of the goals, the selftest, the view and the phone link; how many were refused.
     pub fn release(&mut self, ms: u64) -> u32 {
         self.held = false;
         let refused = core::mem::take(&mut self.refused);
-        let (goals, testing) = core::mem::take(&mut self.refused_state);
+        let mut parts = core::mem::take(&mut self.refused_parts);
+        // The phone's link is read against the view, so neither goes without the other.
+        if parts & VIEW_PARTS != 0 {
+            parts |= VIEW_PARTS;
+        }
         if refused > 0 {
             self.push(ms, GAP, &refused.to_le_bytes());
-            let mut left = self.latest;
-            if !goals {
-                left.goals_len = 0;
-            }
-            if !testing {
-                left.testing = Testing::Unknown;
-            }
+            let mut left = self.latest.only(parts);
             while let Some(r) = left.pop(ms) {
                 self.push(ms, r.kind, r.bytes());
             }
@@ -237,8 +242,7 @@ impl<const N: usize> Ring<N> {
         let len = HEADER + kept.len();
         if self.held && (self.refused > 0 || self.end + len as u64 - self.start > N as u64) {
             self.refused += 1;
-            self.refused_state.0 |= matches!(kind, GOALS | RADIO | TIMING);
-            self.refused_state.1 |= kind == SELFTEST;
+            self.refused_parts |= part(kind);
             return;
         }
         // Bounded by the ring's size, so a corrupt length cannot hold the task.
@@ -320,9 +324,9 @@ impl<const N: usize> Ring<N> {
 }
 
 /// A reader's way through a [`Ring`] held ([`Ring::hold`]) from a position: when records before
-/// the oldest kept were lost to it, first what they left of the core's goals and the selftest, at
-/// the oldest's time and marked [`CHECKPOINT`]; then each record up to the ring's end when it
-/// began.
+/// the oldest kept were lost to it, first what they left of the core's goals, the selftest, its
+/// view and the phone's link, at the oldest's time and marked [`CHECKPOINT`]; then each record up
+/// to the ring's end when it began.
 pub struct Dump {
     at: u64,
     end: u64,
@@ -371,11 +375,6 @@ impl Dump {
         self.lost
     }
 }
-
-/// The bits of [`encode_goals`]' first byte that the radio and the timing records set.
-const RADIO_ON: u8 = 1;
-const LINK_BATTERY: u8 = 1 << 3;
-const POWER_BATTERY: u8 = 1 << 4;
 
 /// The most bytes [`encode_goals`] writes.
 pub const GOALS_MAX: usize = 1 + SCAN_LEN + 1 + MAX_PERIPHERALS * WANT_LEN;
@@ -485,10 +484,10 @@ pub fn decode_goals(bytes: &[u8]) -> Option<Goals> {
         return None;
     }
     Some(Goals {
-        radio_on: bits & RADIO_ON != 0,
-        phone: PhoneGoal { discoverable: bit(1), pairing_open: bit(2), link: if bits & LINK_BATTERY != 0 { Power::Battery } else { Power::Cable } },
+        radio_on: bit(0),
+        phone: PhoneGoal { discoverable: bit(1), pairing_open: bit(2), link: if bit(3) { Power::Battery } else { Power::Cable } },
         peripherals,
-        power: if bits & POWER_BATTERY != 0 { Power::Battery } else { Power::Cable },
+        power: if bit(4) { Power::Battery } else { Power::Cable },
         workout: bit(5),
         scan,
     })

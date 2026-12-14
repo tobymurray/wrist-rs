@@ -27,6 +27,22 @@ fn trace_lines(text: &str) -> Vec<&str> {
     text.lines().filter_map(|l| l.find("[trace] ").map(|i| l[i..].trim_end())).collect()
 }
 
+/// A capture's records as the watch's recorder writes them: these, and the goals the shadow
+/// records after the timing and radio that change them.
+fn recorded(text: &str) -> Vec<String> {
+    let lines = trace_lines(text);
+    let ms = |l: &str| capture::trace(l).unwrap().ms;
+    let mut goals = replay(text).kept.into_iter().filter(|k| k.contains(" G ") && !lines.contains(&k.as_str())).peekable();
+    let mut out = Vec::new();
+    for &line in &lines {
+        out.push(line.to_string());
+        while let Some(g) = goals.next_if(|g| ms(g) <= ms(line)) {
+            out.push(g);
+        }
+    }
+    out
+}
+
 fn read_all<const N: usize>(ring: &Ring<N>, mut at: u64) -> (Vec<String>, u64) {
     let mut out = Vec::new();
     let mut lost = 0;
@@ -404,17 +420,93 @@ fn a_wrapped_ring_dumps_the_last_goals_first() {
     assert_eq!(dumped(&ring, 0)[..3], ["[trace] 8 G 03 checkpoint", "[trace] 8 t 00 checkpoint", "[trace] 8 e 08080808080808080808"]);
 }
 
-/// The radio and the timing change only their own bits of the goals before them.
+/// A checkpoint holds the goals the shadow last recorded, whatever timing or radio changed them.
 #[test]
-fn a_checkpoint_holds_the_radio_and_timing_after_the_goals() {
+fn a_checkpoint_holds_the_latest_goals() {
     let mut ring = Ring::<66>::NEW;
     ring.push(1, b'G', &[0x07]);
-    ring.push(2, b'o', &[1]);
-    ring.push(3, b'g', &[1, 0]);
+    ring.push(2, b'g', &[1, 0]);
+    ring.push(2, b'G', &[0x1F]);
     for i in 4..7u8 {
         ring.push(u64::from(i), b'e', &[i; 10]);
     }
     assert_eq!(dumped(&ring, 0)[0], "[trace] 4 G 1F checkpoint");
+}
+
+/// The core's view and phone link the lost records left open a dump after the goals; an empty
+/// phone record is no link.
+#[test]
+fn a_checkpoint_holds_the_view_and_phone_link_after_the_goals() {
+    let mut ring = Ring::<88>::NEW;
+    ring.push(1, b'P', &[2; 38]);
+    ring.push(2, b'v', &[0x00, 0x01]);
+    ring.push(3, b'G', &[0x07]);
+    ring.push(4, b'v', &[0x01]);
+    for i in 5..9u8 {
+        ring.push(u64::from(i), b'e', &[i; 10]);
+    }
+    let p = format!("[trace] 5 P {} checkpoint", "02".repeat(38));
+    assert_eq!(dumped(&ring, 0)[..3], ["[trace] 5 G 07 checkpoint".to_string(), "[trace] 5 v 01 checkpoint".into(), p]);
+    ring.push(9, b'P', &[]);
+    for i in 10..14u8 {
+        ring.push(u64::from(i), b'e', &[i; 10]);
+    }
+    assert_eq!(dumped(&ring, 0)[2], "[trace] 10 P checkpoint");
+}
+
+/// A view and phone link refused while dumping are carried past the gap, the last of each, and
+/// either one brings the other.
+#[test]
+fn a_view_and_phone_link_refused_while_dumping_are_carried_past_the_gap() {
+    let mut ring = Ring::<90>::NEW;
+    for i in 1..3u8 {
+        ring.push(u64::from(i), b'e', &[i; 30]);
+    }
+    ring.hold();
+    ring.push(3, b'v', &[0x01]);
+    ring.push(4, b'P', &[2; 38]);
+    ring.push(5, b'v', &[0x00]);
+    assert_eq!(ring.release(6), 3);
+    let (back, _) = read_all(&ring, 0);
+    assert_eq!(back[back.len() - 3..], ["[trace] 6 x 03000000".to_string(), "[trace] 6 v 00".into(), format!("[trace] 6 P {}", "02".repeat(38))]);
+    // The phone link refused alone still goes with the view it is read against.
+    let mut ring = Ring::<120>::NEW;
+    ring.push(1, b'v', &[0x01]);
+    for i in 2..4u8 {
+        ring.push(u64::from(i), b'e', &[i; 30]);
+    }
+    ring.hold();
+    ring.push(4, b'P', &[2; 38]);
+    assert_eq!(ring.release(6), 1);
+    let (back, _) = read_all(&ring, 0);
+    assert_eq!(back[back.len() - 3..], ["[trace] 6 x 01000000".to_string(), "[trace] 6 v 01".into(), format!("[trace] 6 P {}", "02".repeat(38))]);
+}
+
+/// Only the parts the refused records set are carried past the gap; the rest are already kept.
+#[test]
+fn only_what_was_refused_is_carried_past_the_gap() {
+    let phone = format!("[trace] 6 P {}", "02".repeat(38));
+    for (refused, carried) in [
+        ((b'G', &[0x03][..]), vec!["[trace] 6 G 03".to_string()]),
+        ((b't', &[1][..]), vec!["[trace] 6 t 01".to_string()]),
+        ((b'v', &[0x01][..]), vec!["[trace] 6 v 01".to_string(), phone.clone()]),
+        ((b'P', &[2; 38][..]), vec!["[trace] 6 v 00".to_string(), phone.clone()]),
+    ] {
+        let mut ring = Ring::<180>::NEW;
+        ring.push(1, b'G', &[0x07]);
+        ring.push(1, b't', &[0]);
+        ring.push(1, b'v', &[0x00]);
+        ring.push(1, b'P', &[2; 38]);
+        for i in 2..4u8 {
+            ring.push(u64::from(i), b'e', &[i; 30]);
+        }
+        ring.hold();
+        ring.push(4, refused.0, refused.1);
+        assert_eq!(ring.release(6), 1);
+        let (back, _) = read_all(&ring, 0);
+        let gap = back.iter().position(|l| l.contains(" x ")).expect("a gap");
+        assert_eq!(back[gap + 1..], carried, "{}", char::from(refused.0));
+    }
 }
 
 /// A selftest after the fixture's last advertising: it stops and restarts it, then gives the chip
@@ -429,9 +521,10 @@ const SELFTEST: [&str; 7] = [
     "[trace] 70101 s 01",
 ];
 
-/// Battery timing, and the advertising the driver moves to it.
-const BATTERY: [&str; 5] = [
+/// Battery timing, the goals the shadow records for it, and the advertising the driver moves to it.
+const BATTERY: [&str; 6] = [
     "[trace] 75000 g 0100",
+    "[trace] 75000 G 1F",
     "[trace] 75000 c 0181FC00",
     "[trace] 75001 e 040E040181FC00",
     "[trace] 75002 c 0183FC11006406640601000409554E410000000000",
@@ -453,7 +546,7 @@ fn a_dump_inside_a_selftest_replays_as_the_watch_did() {
     let r = replay(&dump.join("\n"));
     assert_eq!(r.found, vec![]);
     // One that starts after it is told the selftest is over, which it knew.
-    let mut ring = Ring::<101>::NEW;
+    let mut ring = Ring::<114>::NEW;
     for line in trace_lines(&fixture).into_iter().chain(SELFTEST).chain(BATTERY) {
         let t = capture::trace(line).unwrap();
         ring.push(t.ms, t.kind.as_bytes()[0], &t.packet.unwrap_or_default());
@@ -501,9 +594,10 @@ fn a_selftest_ended_while_dumping_is_carried_past_the_gap() {
     ring.push(3, b'G', &[0x47, 0, 0, 0, 0, 0, 0, 0, 0]);
     ring.push(4, b'G', &[0x03]);
     ring.push(5, b'o', &[0]);
-    assert_eq!(ring.release(6), 3);
+    ring.push(5, b'G', &[0x02]);
+    assert_eq!(ring.release(6), 4);
     let (back, _) = read_all(&ring, 0);
-    assert_eq!(back[back.len() - 2..], ["[trace] 6 x 03000000", "[trace] 6 G 02"]);
+    assert_eq!(back[back.len() - 2..], ["[trace] 6 x 04000000", "[trace] 6 G 02"]);
 }
 
 
@@ -512,14 +606,14 @@ fn a_selftest_ended_while_dumping_is_carried_past_the_gap() {
 #[test]
 fn a_selftest_ended_while_dumping_replays_as_the_watch_did() {
     let fixture = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces/watch-dump-cable.log")).unwrap();
-    let push = |ring: &mut Ring<232>, line: &str| {
+    let push = |ring: &mut Ring<240>, line: &str| {
         let t = capture::trace(line).unwrap();
         ring.push(t.ms, t.kind.as_bytes()[0], &t.packet.unwrap_or_default());
     };
     // Full at the hold, so the selftest's end is refused, with room after for the gap and what
     // follows.
-    let mut ring = Ring::<232>::NEW;
-    for line in trace_lines(&fixture).into_iter().chain(SELFTEST[..5].iter().copied()) {
+    let mut ring = Ring::<240>::NEW;
+    for line in recorded(&fixture).iter().map(String::as_str).chain(SELFTEST[..5].iter().copied()) {
         push(&mut ring, line);
     }
     let mut lines = dumped(&ring, 0);
@@ -550,7 +644,7 @@ fn a_dump_that_lost_records_since_the_last_replays_as_the_watch_did() {
     // The selftest's end lost with the snapshot that answered it, which the core then waits for.
     for (seen, unanswered) in [(SELFTEST.len(), 0), (5, 1)] {
         let mut ring = Ring::<101>::NEW;
-        for line in trace_lines(&fixture).into_iter().chain(SELFTEST[..seen].iter().copied()) {
+        for line in recorded(&fixture).iter().map(String::as_str).chain(SELFTEST[..seen].iter().copied()) {
             push(&mut ring, line);
         }
         let mut lines = dumped(&ring, 0);
@@ -587,11 +681,155 @@ fn a_checkpoint_before_a_bring_up_is_no_start() {
         assert_eq!((r.found, r.seeded), (vec![], None), "{checkpoint}");
     }
     // As the ring holds it from the second bring-up's goals on.
-    let mut ring = Ring::<1183>::NEW;
-    for line in trace_lines(&fixture) {
+    let mut ring = Ring::<1209>::NEW;
+    for line in recorded(&fixture).iter().map(String::as_str) {
         let t = capture::trace(line).unwrap();
         ring.push(t.ms, t.kind.as_bytes()[0], &t.packet.unwrap_or_default());
     }
     assert_eq!(dumped(&ring, 0)[..3], ["[trace] 26319 G 06 checkpoint", "[trace] 26319 G 07", "[trace] 26319 r"]);
 }
 
+
+/// A line's text without its host stamp.
+fn text_of(line: &str) -> &str {
+    capture::stamped(line).map_or(line, |s| s.text).trim()
+}
+
+/// The watch's ring of a capture cut at its last line, `kept` beside the capture's records, that
+/// holds only the last few: its dump, at the host's time of the cut.
+fn wrapped(lines: &[&str], kept: &[String]) -> Vec<String> {
+    let ms = |l: &str| capture::trace(text_of(l)).map(|t| t.ms);
+    let push = |ring: &mut Ring<52>, l: &str| {
+        let t = capture::trace(text_of(l)).unwrap();
+        ring.push(t.ms, t.kind.as_bytes()[0], &t.packet.unwrap_or_default());
+    };
+    // The goals and a hang-up before the commands they bring at the same time; the core's view
+    // and phone link after the inputs that changed them.
+    let before = |k: &str, at: u64| {
+        let t = capture::trace(k).unwrap();
+        t.ms < at || t.ms == at && matches!(t.kind, "G" | "d")
+    };
+    let mut ring = Ring::NEW;
+    let mut kept = kept.iter().peekable();
+    let mut last = 0;
+    for &line in lines {
+        let Some(at) = ms(line) else { continue };
+        // A watch reset empties the ring.
+        if at < last {
+            ring = Ring::NEW;
+            while kept.next_if(|k| ms(k).unwrap() >= last).is_some() {}
+        }
+        last = at;
+        while let Some(k) = kept.next_if(|k| before(k, at)) {
+            push(&mut ring, k);
+        }
+        push(&mut ring, line);
+    }
+    let stamp = capture::stamped(lines[lines.len() - 1]).map(|s| s.stamp);
+    dumped(&ring, 0).into_iter().map(|l| stamp.map_or_else(|| l.clone(), |s| format!("{s} {l}"))).collect()
+}
+
+/// A link's record that is the first after a gap that refused none of the view is no record the
+/// replay cannot read.
+#[test]
+fn a_links_change_after_a_gap_that_left_no_view_is_read() {
+    let mut ring = Ring::<64>::NEW;
+    ring.push(1_000, b'G', &[7]);
+    ring.push(1_000, b'v', &[0]);
+    ring.hold();
+    for ms in [2_000, 3_000, 4_000] {
+        ring.push(ms, b'e', &[4, 0x0E, 1, 0]);
+    }
+    let held = dumped(&ring, 0);
+    let next = ring.end();
+    assert!(ring.release(4_500) > 0);
+    ring.push(5_000, b'P', &[]);
+    let r = replay(&[held, dumped(&ring, next)].concat().join("\n"));
+    assert!(r.not_kept > 0);
+    assert_eq!(r.unreadable_records, 0);
+}
+
+/// Every capture cut mid-session, its ring wrapped to the last few records, replays as the watch
+/// did: the dump opens with the goals, the core's view and the phone's link the lost ones left.
+#[test]
+fn a_wrapped_dump_replays_as_the_watch_did_wherever_it_is_cut() {
+    let mut phone_across = false;
+    for (name, text) in fixtures() {
+        let lines: Vec<&str> = text.lines().collect();
+        let watch = replay(&text);
+        // What the watch's recorder writes beside these captures' records, and the operator's
+        // hang-up they hold only as the console's line.
+        let mut kept = watch.kept.clone();
+        if watch.resets == 0 {
+            kept.extend(watch.timeline.iter().filter(|e| e.what.ends_with(">> ble disconnect")).map(|e| format!("[trace] {} d", e.at)));
+            kept.sort_by_key(|k| capture::trace(k).unwrap().ms);
+        }
+        let traced: Vec<usize> = (0..lines.len()).filter(|&i| capture::trace(text_of(lines[i])).is_some()).collect();
+        for part in 1..60 {
+            let cut = traced[traced.len() * part / 60];
+            let dump = wrapped(&lines[..=cut], &kept);
+            if !dump.iter().any(|l| l.ends_with(" checkpoint")) {
+                continue;
+            }
+            phone_across |= dump.iter().any(|l| capture::trace(text_of(l)).is_some_and(|t| t.kind == "P" && t.checkpoint && t.packet.is_some()));
+            let r = replay(&format!("{}\n{}", dump.join("\n"), lines[cut + 1..].join("\n")));
+            assert_eq!(r.found, vec![], "{name} cut at {}", lines[cut]);
+        }
+    }
+    assert!(phone_across);
+}
+
+/// A phone that connects while a dump holds a wrapped ring: the records refused are lost, and the
+/// next dump's view and phone link after the gap, and after the selftest it carries, catch the
+/// core up to the link.
+#[test]
+fn a_link_up_lost_to_a_held_ring_is_caught_up_after_the_gap() {
+    let mut gaps = 0;
+    for (name, text) in fixtures() {
+        let watch = replay(&text);
+        if watch.resets > 0 {
+            continue;
+        }
+        let lines: Vec<&str> = text.lines().collect();
+        let mut kept = watch.kept.clone();
+        kept.sort_by_key(|k| capture::trace(k).unwrap().ms);
+        // Each record with the line it came from, the watch's own beside the capture's.
+        let mut records: Vec<(usize, String)> = Vec::new();
+        let mut kept = kept.iter().peekable();
+        for (i, &line) in lines.iter().enumerate() {
+            let Some(t) = capture::trace(text_of(line)) else { continue };
+            while let Some(k) = kept.next_if(|k| capture::trace(k).unwrap().ms < t.ms || k.contains(" G ") && capture::trace(k).unwrap().ms == t.ms) {
+                records.push((i, k.clone()));
+            }
+            records.push((i, text_of(line).to_string()));
+        }
+        let push = |ring: &mut Ring<2048>, l: &str| {
+            let t = capture::trace(l).unwrap();
+            ring.push(t.ms, t.kind.as_bytes()[0], &t.packet.unwrap_or_default());
+        };
+        for up in (1..records.len()).filter(|&j| records[j].1.contains(" e 043E1301")) {
+            let resume = (up + 4).min(records.len() - 1);
+            let mut ring = Ring::<2048>::NEW;
+            records[..up - 1].iter().for_each(|(_, r)| push(&mut ring, r));
+            let first = dumped(&ring, 0);
+            let next = ring.end();
+            ring.hold();
+            records[up - 1..resume].iter().for_each(|(_, r)| push(&mut ring, r));
+            let ms = capture::trace(&records[resume - 1].1).unwrap().ms;
+            // A selftest's end refused too, carried past the gap before the view.
+            push(&mut ring, &format!("[trace] {ms} t 00"));
+            if ring.release(ms) == 0 {
+                continue;
+            }
+            gaps += 1;
+            let stamp = capture::stamped(lines[records[up - 1].0]).unwrap().stamp;
+            let dumps: Vec<String> = first.into_iter().chain(dumped(&ring, next)).map(|l| format!("{stamp} {l}")).collect();
+            let r = replay(&format!("{}\n{}", dumps.join("\n"), lines[records[resume].0..].join("\n")));
+            // Before the gap, the console's answers and hang-ups these captures hold as lines only.
+            let held = capture::trace(&records[up - 1].1).unwrap().ms;
+            let after: Vec<_> = r.found.iter().filter(|d| d.at >= held).collect();
+            assert!(after.is_empty(), "{name}, link up at {}: {after:?}", records[up].1);
+        }
+    }
+    assert!(gaps > 0);
+}

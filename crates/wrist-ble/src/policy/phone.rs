@@ -214,7 +214,89 @@ impl Phone {
     }
 }
 
+/// The bytes [`PhoneLink::encode`] writes.
+pub const PHONE_LINK_BYTES: usize = 32;
+/// Where in them `since` is, on the watch's clock.
+pub const PHONE_SINCE: core::ops::Range<usize> = 4..12;
+/// Where in them a pairing's digits are, 0 outside a pairing.
+const PHONE_DIGITS: core::ops::Range<usize> = 12..16;
+/// Where in them the time the link is asked to pair is, 0 in a pairing.
+const PHONE_ASK_PAIR: core::ops::Range<usize> = 20..24;
+
 impl PhoneLink {
+    /// The link as the core holds it, its times but `since` as milliseconds after it; the peer
+    /// left out.
+    #[must_use]
+    pub fn encode(&self) -> [u8; PHONE_LINK_BYTES] {
+        let (kind, value, deadline, refuse) = match self.security {
+            Security::Unsecured => (0, 0, None, false),
+            Security::Secure => (2, 0, None, false),
+            Security::Unknown => (3, 0, None, false),
+            Security::Pairing { step, deadline } => {
+                let (kind, value, refuse) = match step {
+                    Step::Asking(Ask::Compare(value)) => (1, value.get(), false),
+                    Step::Asking(Ask::Passkey(key)) => (4, key.get(), false),
+                    Step::PasskeyWanted => (5, 0, false),
+                    Step::Awaiting { refuse } => (6, 0, refuse),
+                };
+                (kind, value, Some(deadline), refuse)
+            }
+        };
+        let flags = [refuse, self.params == Params::Open, self.bond_lost, self.pairing_failed, self.told_bond_lost];
+        let mut out = [0; PHONE_LINK_BYTES];
+        let (head, times) = out.split_at_mut(16);
+        let [lo, hi] = self.link.raw().to_le_bytes();
+        let flags = flags.into_iter().rev().fold(0, |bits, f| bits * 2 + u8::from(f));
+        head[..4].copy_from_slice(&[kind, flags, lo, hi]);
+        head[PHONE_SINCE].copy_from_slice(&self.since.0.to_le_bytes());
+        head[PHONE_DIGITS].copy_from_slice(&value.to_le_bytes());
+        // Each time after `since` as one past its milliseconds, so that 0 is none.
+        for (out, t) in times.as_chunks_mut::<4>().0.iter_mut().zip([Some(self.params_at), self.ask_pair, self.asked_pair, deadline]) {
+            let after = t.map_or(0, |t| u32::try_from(t.0.saturating_sub(self.since.0)).map_or(u32::MAX, |ms| ms.saturating_add(1)));
+            *out = after.to_le_bytes();
+        }
+        out
+    }
+
+    /// Where [`Self::encode`] always writes 0 for this link, which [`Self::decode`] does not read.
+    pub(crate) fn spare(&self) -> core::ops::Range<usize> {
+        if matches!(self.security, Security::Pairing { .. }) { PHONE_ASK_PAIR } else { PHONE_DIGITS }
+    }
+
+    /// The link [`Self::encode`] wrote, with `peer`; `None` if `bytes` are not one.
+    #[must_use]
+    pub fn decode(bytes: &[u8; PHONE_LINK_BYTES], peer: PeerAddr) -> Option<Self> {
+        let since = Instant(u64::from_le_bytes(*bytes[4..].first_chunk()?));
+        let word = |i: usize| bytes[i..].first_chunk().map_or(0, |b| u32::from_le_bytes(*b));
+        let at = |i: usize| word(16 + 4 * i).checked_sub(1).map(|ms| Instant(since.0 + u64::from(ms)));
+        let flag = |i: u8| bytes[1] & (1 << i) != 0;
+        let digits = SixDigits::from_low_digits(word(12));
+        let pairing = |step| Some(Security::Pairing { step, deadline: at(3)? });
+        let security = match bytes[0] {
+            0 => Security::Unsecured,
+            1 => pairing(Step::Asking(Ask::Compare(digits)))?,
+            2 => Security::Secure,
+            3 => Security::Unknown,
+            4 => pairing(Step::Asking(Ask::Passkey(digits)))?,
+            5 => pairing(Step::PasskeyWanted)?,
+            6 => pairing(Step::Awaiting { refuse: flag(0) })?,
+            _ => return None,
+        };
+        Some(PhoneLink {
+            link: ConnHandle::new(u16::from_le_bytes([bytes[2], bytes[3]])),
+            peer,
+            since,
+            security,
+            params_at: at(0)?,
+            ask_pair: at(1).filter(|_| !matches!(security, Security::Pairing { .. })),
+            asked_pair: at(2),
+            params: if flag(1) { Params::Open } else { Params::Held },
+            bond_lost: flag(2),
+            pairing_failed: flag(3),
+            told_bond_lost: flag(4),
+        })
+    }
+
     /// Held, and asked to pair if it stays unencrypted.
     fn new(link: ConnHandle, peer: PeerAddr, now: Instant) -> Self {
         PhoneLink {

@@ -20,6 +20,7 @@ struct Log {
     excused: usize,
     snapshots: usize,
     done: Vec<RadioEvent>,
+    kept: Vec<(u8, Vec<u8>)>,
 }
 
 impl Observer for Log {
@@ -39,6 +40,10 @@ impl Observer for Log {
         if let RadioEvent::Done(..) = e {
             self.done.push(*e);
         }
+    }
+
+    fn kept(&mut self, _: Instant, kind: u8, bytes: &[u8]) {
+        self.kept.push((kind, bytes.to_vec()));
     }
 }
 
@@ -661,4 +666,263 @@ fn the_driver_hears_whether_its_answer_or_passkey_was_taken() {
     assert!(s.state().phone.wants_passkey());
     assert!(s.passkey(Instant(1_200), digits));
     assert!(!s.passkey(Instant(1_300), digits), "given already");
+}
+
+/// The core's view of the chip is kept each time it changes, each radio activity in its place:
+/// advertising, its pause for new goals, a scan beside it, then the strap's initiation.
+#[test]
+fn the_cores_view_is_kept_as_it_changes() {
+    use wrist_ble::policy::goals::{ScanGoal, Want};
+    use wrist_ble::policy::profile::HEART_RATE;
+    use wrist_bluenrg2::events::Translator;
+    use wrist_bluenrg2::shadow::{record, trace};
+    let mut s = driving();
+    carry_out(&mut s, 100, Ok(OpId(1)));
+    let scan = ScanGoal { duration: wrist_ble::Millis::secs(5), interval: Slots::from_u16(160), window: Slots::from_u16(96) };
+    let strap = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
+    s.set_goals(Instant(200), Goals { scan: Some(scan), peripherals: [Some(Want { profile: &HEART_RATE, peer: strap, priority: 0 }), None, None], ..goals() });
+    let mut id = 2;
+    for at in [200, 6_000u64] {
+        s.advance(Instant(at));
+        while let Some(op) = s.issue() {
+            let c = wrist_bluenrg2::commands::central(&op, &Translator::new(INFO)).or_else(|| wrist_bluenrg2::commands::command(&op, b"UNA", |_| Some(LeConnRole::Peripheral), None)).expect("a command");
+            s.command(Instant(at + u64::from(id)), c.opcode, c.params());
+            s.submitted(Instant(at + u64::from(id)), Ok(OpId(id)));
+            if !op.kind().ends_with_event() {
+                s.reported(Instant(at + u64::from(id)), RadioEvent::Done(OpId(id), Ok(Outcome::Done)));
+            }
+            id += 1;
+        }
+    }
+    let views: Vec<_> = s.observer.kept.iter().filter(|(kind, _)| *kind == record::VIEW).map(|(_, b)| trace::decode(Instant(0), b).expect("a view")).map(|v| (v.advertising, v.scanning, v.initiating)).collect();
+    let (off, advertising, scanning, initiating) = ((false, false, false), (true, false, false), (true, true, false), (true, false, true));
+    assert_eq!(views, [off, advertising, off, advertising, scanning, advertising, initiating]);
+}
+
+
+/// The driver's action just after records were lost may answer one of the core's the dump no
+/// longer holds, so it is owed nothing; one past that is the driver's alone again.
+#[test]
+fn only_the_drivers_action_just_after_a_loss_is_owed_nothing() {
+    use wrist_bluenrg2::shadow::verdict::NEAR;
+    let mut s = asked();
+    s.caught_up(Instant(1_400), snapshot(Some(link()), false), &[]);
+    s.command(Instant(1_400 + NEAR), SECURITY_REQ, &[0x01, 0x08]);
+    s.command(Instant(3_000), SECURITY_REQ, &[0x01, 0x08]);
+    s.advance(Instant(4_000));
+    let drivers: Vec<_> = s.observer.found.iter().filter(|d| !d.core).map(|d| (d.at, d.act)).collect();
+    assert_eq!(drivers, [(3_000, Act::RequestSecurity)]);
+}
+
+/// A connection update of the phone's link to `interval`.
+fn updated(interval: u8) -> [u8; 13] {
+    [0x04, 0x3E, 0x0A, 0x03, 0x00, 0x01, 0x08, interval, 0x00, 0x00, 0x00, 0xF4, 0x01]
+}
+
+/// A shadow caught up at `at` to the encrypted phone's link as `watch` last recorded it.
+fn caught_up(watch: &Shadow<Log>, at: u64) -> Shadow<Log> {
+    caught_up_with(watch, at, goals())
+}
+
+/// [`caught_up`], to `goals`.
+fn caught_up_with(watch: &Shadow<Log>, at: u64, goals: Goals) -> Shadow<Log> {
+    let (_, phone) = watch.observer.kept.iter().rfind(|(kind, _)| *kind == wrist_bluenrg2::shadow::record::PHONE).expect("a phone record").clone();
+    let mut s = Shadow::new(INFO, goals, Log::default());
+    s.set_goals(Instant(at), goals);
+    assert!(s.seed());
+    let mut view = snapshot(Some(link()), true);
+    view.links[0] = view.links[0].map(|l| LinkStatus { encrypted: Some(true), ..l });
+    s.caught_up(Instant(at), view, &phone);
+    s
+}
+
+fn in_flight(s: &Shadow<Log>) -> Vec<wrist_ble::OpKind> {
+    s.core_in_flight().map(|p| p.op.kind()).collect()
+}
+
+/// A phone's link a dump opens with, its parameters already as wanted, is asked nothing as the core
+/// catches up: no ask holds back what the core does next, and a move off them is asked again.
+#[test]
+fn a_phones_link_caught_up_at_its_want_leaves_no_ask_open() {
+    let mut watch = asked();
+    carry_out(&mut watch, 1_300, Ok(OpId(2)));
+    watch.event(Instant(1_400), ACCEPTED);
+    watch.event(Instant(1_500), &updated(24));
+    let mut s = caught_up(&watch, 2_000);
+    assert_eq!(in_flight(&s), []);
+    let asks = s.counters().reasks;
+    s.event(Instant(10_000), &updated(36));
+    s.advance(Instant(14_000));
+    assert_eq!(in_flight(&s), [wrist_ble::OpKind::UpdateParams]);
+    assert_eq!(s.counters().reasks, asks + 1);
+}
+
+/// An ask on the air when a dump opens is still there once the core catches up.
+#[test]
+fn a_phones_link_caught_up_with_an_ask_on_the_air_holds_it() {
+    let mut watch = asked();
+    carry_out(&mut watch, 1_300, Ok(OpId(2)));
+    assert_eq!(in_flight(&caught_up(&watch, 2_000)), [wrist_ble::OpKind::UpdateParams]);
+}
+
+/// A phone that let an ask time out is asked nothing more once the core catches up.
+#[test]
+fn a_phones_link_caught_up_after_an_unanswered_ask_is_asked_no_more() {
+    const TIMED_OUT: &[u8] = &[0x04, 0xFF, 0x05, 0x01, 0x08, 0x01, 0x08, 0x00];
+    let mut watch = asked();
+    carry_out(&mut watch, 1_300, Ok(OpId(2)));
+    watch.event(Instant(31_300), TIMED_OUT);
+    let mut s = caught_up(&watch, 32_000);
+    s.advance(Instant(90_000));
+    assert_eq!(in_flight(&s), []);
+    assert_eq!(s.counters().reasks, 0);
+}
+
+/// A link holding what the console asked of it is not asked for the menu's once the core catches up.
+#[test]
+fn a_phones_link_caught_up_at_the_consoles_want_is_not_asked_for_the_menus() {
+    let mut watch = asked();
+    carry_out(&mut watch, 1_300, Ok(OpId(2)));
+    watch.event(Instant(1_400), ACCEPTED);
+    watch.event(Instant(1_500), &updated(24));
+    watch.interval_now(Instant(5_000), 80, 80);
+    carry_out(&mut watch, 5_000, Ok(OpId(3)));
+    watch.event(Instant(5_100), ACCEPTED);
+    watch.event(Instant(5_200), &updated(80));
+    let mut s = caught_up(&watch, 6_000);
+    s.advance(Instant(60_000));
+    assert_eq!(in_flight(&s), []);
+    assert_eq!(s.counters().reasks, 0);
+}
+
+/// The want that changed while an ask was on the air is asked once that ask is answered, after the
+/// core catches up too.
+#[test]
+fn a_phones_link_caught_up_with_an_older_wants_ask_on_the_air_asks_the_new_one_after_it() {
+    let mut watch = asked();
+    carry_out(&mut watch, 1_300, Ok(OpId(2)));
+    let battery = Goals { phone: PhoneGoal { link: Power::Battery, ..goals().phone }, power: Power::Battery, ..goals() };
+    watch.set_goals(Instant(1_500), battery);
+    let mut s = caught_up_with(&watch, 2_000, battery);
+    s.event(Instant(3_000), ACCEPTED);
+    watch.event(Instant(3_000), ACCEPTED);
+    let (code, params) = sent(&watch.issue().expect("the new want's ask"));
+    s.command(Instant(3_001), code, &params);
+    s.advance(Instant(4_000));
+    assert_eq!(s.observer.found, []);
+}
+
+/// The console's ask the chip refused is asked again after the core catches up, at the intervals
+/// the console gave.
+#[test]
+fn a_phones_link_caught_up_after_a_refused_console_ask_asks_it_again() {
+    let mut watch = asked();
+    carry_out(&mut watch, 1_300, Ok(OpId(2)));
+    watch.event(Instant(1_400), ACCEPTED);
+    watch.event(Instant(1_500), &updated(24));
+    watch.interval_now(Instant(5_000), 300, 400);
+    let op = watch.issue().expect("the console's ask");
+    let (code, params) = sent(&op);
+    watch.command(Instant(5_000), code, &params);
+    watch.submitted(Instant(5_000), Err(refused(&op, Some(LeConnRole::Peripheral), BleStatus::INSUFFICIENT_RESOURCES)));
+    let s = caught_up(&watch, 5_100);
+    assert_eq!(s.core_in_flight().map(|p| p.op).collect::<Vec<_>>(), [op]);
+    assert_eq!(s.counters().reasks, 1);
+}
+
+/// A watch that lost a read on the phone's link, so knows none of its parameters, and asked again.
+fn asked_with_params_unknown() -> Shadow<Log> {
+    let mut watch = asked();
+    carry_out(&mut watch, 1_300, Ok(OpId(2)));
+    watch.event(Instant(1_400), ACCEPTED);
+    watch.event(Instant(1_500), &updated(24));
+    watch.event(Instant(5_000), CUT);
+    assert!(watch.snapshot_wanted());
+    let mut view = snapshot(Some(link()), false);
+    view.links[0] = view.links[0].map(|l| LinkStatus { encrypted: Some(true), ..l });
+    watch.snapshotted(Instant(5_000), Ok(view));
+    carry_out(&mut watch, 5_000, Ok(OpId(3)));
+    assert_eq!(in_flight(&watch), [wrist_ble::OpKind::UpdateParams]);
+    watch
+}
+
+fn on_battery() -> Goals {
+    Goals { phone: PhoneGoal { link: Power::Battery, ..goals().phone }, power: Power::Battery, ..goals() }
+}
+
+#[test]
+fn an_ask_on_the_air_with_the_links_parameters_unknown_is_caught_up() {
+    let mut watch = asked_with_params_unknown();
+    let mut s = caught_up(&watch, 6_000);
+    assert_eq!(in_flight(&s), [wrist_ble::OpKind::UpdateParams]);
+    for x in [&mut watch, &mut s] {
+        x.set_goals(Instant(7_000), on_battery());
+        x.advance(Instant(10_000));
+    }
+    assert!(!watch.issuing(), "the watch waits for the answer");
+    for x in [&mut watch, &mut s] {
+        x.event(Instant(12_000), ACCEPTED);
+    }
+    let (code, params) = sent(&watch.issue().expect("the new want's ask"));
+    s.command(Instant(12_001), code, &params);
+    s.advance(Instant(20_000));
+    assert_eq!(s.observer.found, []);
+}
+
+#[test]
+fn a_link_that_answers_no_ask_is_caught_up_with_its_parameters_unknown() {
+    const TIMED_OUT: &[u8] = &[0x04, 0xFF, 0x05, 0x01, 0x08, 0x01, 0x08, 0x00];
+    let mut watch = asked_with_params_unknown();
+    watch.event(Instant(35_000), TIMED_OUT);
+    let mut s = caught_up(&watch, 36_000);
+    for x in [&mut watch, &mut s] {
+        x.set_goals(Instant(37_000), on_battery());
+        x.advance(Instant(60_000));
+    }
+    assert!(!watch.issuing());
+    assert_eq!(s.observer.found, []);
+}
+
+#[test]
+fn the_consoles_want_is_caught_up_during_a_pairing() {
+    const NUMERIC: &[u8] = &[0x04, 0xFF, 0x08, 0x09, 0x04, 0x01, 0x08, 0x40, 0xE2, 0x01, 0x00];
+    const PAIRED: &[u8] = &[0x04, 0xFF, 0x06, 0x07, 0x04, 0x01, 0x08, 0x00, 0x00];
+    let mut watch = asked();
+    carry_out(&mut watch, 1_300, Ok(OpId(2)));
+    watch.event(Instant(1_400), ACCEPTED);
+    watch.event(Instant(1_500), &updated(24));
+    watch.interval_now(Instant(5_000), 80, 80);
+    carry_out(&mut watch, 5_000, Ok(OpId(3)));
+    watch.event(Instant(5_100), ACCEPTED);
+    watch.event(Instant(5_200), &updated(80));
+    watch.event(Instant(10_000), NUMERIC);
+    let mut s = caught_up(&watch, 11_000);
+    for x in [&mut watch, &mut s] {
+        x.event(Instant(12_000), PAIRED);
+        x.event(Instant(12_010), ENCRYPTED);
+        x.advance(Instant(60_000));
+    }
+    assert!(!watch.issuing(), "the link is at the console's want");
+    assert_eq!(s.observer.found, []);
+}
+
+/// A want the chip has refused as often as it is asked for is asked for no more once the core
+/// catches up.
+#[test]
+fn a_phones_link_caught_up_with_its_asks_spent_is_asked_no_more() {
+    let mut watch = asked();
+    let mut at = 1_300;
+    while watch.issuing() {
+        let op = watch.issue().expect("an ask");
+        let (code, params) = sent(&op);
+        watch.command(Instant(at), code, &params);
+        watch.submitted(Instant(at), Err(refused(&op, Some(LeConnRole::Peripheral), BleStatus::INSUFFICIENT_RESOURCES)));
+        at += 60_000;
+        watch.advance(Instant(at));
+    }
+    assert!(watch.counters().reasks > 0);
+    let mut s = caught_up(&watch, at);
+    s.advance(Instant(at + 60_000));
+    assert_eq!(in_flight(&s), []);
+    assert_eq!(s.counters().reasks, 0);
 }

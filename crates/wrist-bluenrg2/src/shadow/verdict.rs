@@ -151,6 +151,9 @@ pub struct Verdict {
     driver: Window,
     /// The operator's last hang-up.
     operator: Option<u64>,
+    /// Records lost before this: the driver's actions within [`NEAR`] after may answer the core's
+    /// among them.
+    lost_at: Option<u64>,
 }
 
 impl Default for Verdict {
@@ -162,7 +165,7 @@ impl Default for Verdict {
 impl Verdict {
     #[must_use]
     pub const fn new() -> Self {
-        Self { core: Window::new(true), driver: Window::new(false), operator: None }
+        Self { core: Window::new(true), driver: Window::new(false), operator: None, lost_at: None }
     }
 
     /// When the first action still owed the other side's can be judged.
@@ -188,6 +191,11 @@ impl Verdict {
         self.core.push(Seen { at, act, owed }, found);
     }
 
+    /// Records before `at` were lost.
+    pub fn lost(&mut self, at: u64) {
+        self.lost_at = Some(at);
+    }
+
     /// A disconnect within [`OPERATOR`] after the operator's is owed nothing.
     pub fn driver(&mut self, at: u64, act: Act, found: &mut impl FnMut(Disagreement)) {
         self.driver_acted(at, act, true, found);
@@ -210,7 +218,8 @@ impl Verdict {
         self.advance(at, found);
         let answered = self.core.answer(act);
         let operator = act == Act::Disconnect && self.operator.is_some_and(|t| t <= at && at - t <= OPERATOR);
-        let owed = owed && !answered && !operator;
+        let lost = self.lost_at.is_some_and(|t| t <= at && at - t <= NEAR);
+        let owed = owed && !answered && !operator && !lost;
         self.driver.push(Seen { at, act, owed }, found);
     }
 

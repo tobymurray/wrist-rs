@@ -46,8 +46,8 @@ pub fn keep(line: &str) -> Option<String> {
         return Some(format!("{stamp} [trace] {} {}", t.ms, t.kind));
     }
     // The driver's reset and lost read, and the recorder's timing, radio, answer, passkey,
-    // refusal, ask, hang-up, retry and selftest: no address in any.
-    if matches!(t.kind, "r" | "l" | "g" | "o" | "a" | "k" | "n" | "i" | "d" | "x" | "f" | "y" | "t" | "p") {
+    // refusal, ask, hang-up, retry, selftest and phone link: no address in any.
+    if matches!(t.kind, "r" | "l" | "g" | "o" | "a" | "k" | "n" | "i" | "d" | "x" | "f" | "y" | "t" | "p" | "P") {
         let mut out = format!("{stamp} [trace] {} {}", t.ms, t.kind);
         for (i, b) in t.packet.iter().flatten().enumerate() {
             let _ = write!(out, "{}{b:02X}", if i == 0 { " " } else { "" });
@@ -61,7 +61,7 @@ pub fn keep(line: &str) -> Option<String> {
             .is_some_and(|op| is_op(u16::from_le_bytes([op[0], op[1]])))
             .then_some(packet),
         "e" | "b" => event(packet),
-        "s" => snapshot::decode(Instant(0), &packet).is_some().then_some(packet),
+        "s" | "v" => snapshot::decode(Instant(0), &packet).is_some().then_some(packet),
         "G" => record::decode_goals(&packet).map(|mut g| {
             for w in g.peripherals.iter_mut().flatten() {
                 w.peer.addr = BdAddr::new([0; 6]);

@@ -13,9 +13,9 @@ use wrist_ble::{
     Snapshot, MAX_LINKS,
 };
 use wrist_ble::policy::chip::Action;
-use wrist_ble::policy::engine::{Core, Counters, Input, Omitted, Tell};
+use wrist_ble::policy::engine::{Core, Counters, Input, Omitted, Tell, PHONE_RECORD};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
-use wrist_ble::policy::phone::Ask;
+use wrist_ble::policy::phone::{Ask, Phone, Security};
 use wrist_ble::policy::State;
 use crate::events::Translator;
 use crate::ops::Links;
@@ -169,6 +169,9 @@ pub trait Observer {
     fn excused(&mut self, _at: Instant, _act: Act, _why: Excuse) {}
     /// An answer the core was owed that found no room, so was never given ([`LOST`]).
     fn lost(&mut self, _at: Instant) {}
+    /// The core's goals ([`record::GOALS`]), its view of the chip ([`record::VIEW`]) or its record of
+    /// the phone's link ([`record::PHONE`]), each time it changes.
+    fn kept(&mut self, _at: Instant, _kind: u8, _bytes: &[u8]) {}
 }
 
 impl Observer for () {}
@@ -228,6 +231,8 @@ pub struct Shadow<O> {
     testing: bool,
     /// The selftest reset the chip, and its boot is the selftest's own.
     boot_owed: bool,
+    /// What [`Observer::kept`] was last told of the goals, the view and the phone's link.
+    kept: [([u8; record::KEPT], usize); 3],
     verdict: Verdict,
     pub observer: O,
 }
@@ -260,6 +265,7 @@ impl<O: Observer> Shadow<O> {
             driver_snapshots: false,
             testing: false,
             boot_owed: false,
+            kept: [([0; record::KEPT], 0); 3],
             verdict: Verdict::new(),
             observer,
         }
@@ -536,6 +542,45 @@ impl<O: Observer> Shadow<O> {
         true
     }
 
+    /// The chip as the core holds it, as a snapshot's bytes ([`trace::encode`]): the phone's link,
+    /// encrypted once secure, the central links, and what it advertises, scans and initiates.
+    fn view(&self, out: &mut [u8; trace::SNAPSHOT_MAX]) -> usize {
+        let state = &self.core.state;
+        let radio = &state.radio;
+        let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) };
+        let phone = match state.phone {
+            Phone::Up(l) => Some(LinkStatus { link: l.link, role: LeConnRole::Peripheral, peer, encrypted: match l.security {
+                Security::Secure => Some(true),
+                Security::Unknown => None,
+                Security::Unsecured | Security::Pairing { .. } => Some(false),
+            } }),
+            _ => None,
+        };
+        let centrals = state.centrals.links.iter().flatten().map(|c| LinkStatus { link: c.link, role: LeConnRole::Central, peer, encrypted: None });
+        let mut links = [None; MAX_LINKS];
+        for (slot, l) in links.iter_mut().zip(phone.into_iter().chain(centrals)) {
+            *slot = Some(l);
+        }
+        let s = Snapshot { at: Instant(0), links, advertising: radio.advertising.is_some(), scanning: radio.scanning.is_some(), initiating: radio.initiating.is_some(), anchor: None };
+        trace::encode(&s, out)
+    }
+
+    /// A dump that lost records before `at` opens with the watch's core's `view` of the chip and
+    /// its record of the phone's link ([`Core::phone_record`]): the core is caught up to them, its
+    /// operations then not compared.
+    pub fn caught_up(&mut self, at: Instant, view: Snapshot, phone: &[u8]) {
+        self.advance(at);
+        self.verdict.lost(at.0);
+        self.seeding = true;
+        self.links.resynced(&view.links);
+        self.translator.resynced(&view.links);
+        self.feed(Input::Snapshot(Ok(view)));
+        if self.core.resume_phone(phone, interval_now_ask) {
+            self.feed(Input::Tick);
+        }
+        self.seeding = false;
+    }
+
     /// The clock at `at` with the ticks owed before it dropped, for a record whose earlier lines
     /// have no time of their own; the next input sets the core's next tick again.
     pub fn jump(&mut self, at: Instant) {
@@ -563,6 +608,7 @@ impl<O: Observer> Shadow<O> {
         self.driver_snapshots = false;
         self.testing = false;
         self.boot_owed = false;
+        self.kept = [([0; record::KEPT], 0); 3];
     }
 
     /// The driver reset the chip: while a selftest has it, the boot that follows is the selftest's.
@@ -773,6 +819,20 @@ impl<O: Observer> Shadow<O> {
             };
             len = self.step(input, &mut owed, len);
         }
+        for (i, kind) in [record::GOALS, record::VIEW, record::PHONE].into_iter().enumerate() {
+            let mut bytes = [0; record::KEPT];
+            let n = match kind {
+                record::GOALS => record::encode_goals(&self.goals, bytes.first_chunk_mut().unwrap_or(&mut [0; record::GOALS_MAX])),
+                record::VIEW => self.view(bytes.first_chunk_mut().unwrap_or(&mut [0; trace::SNAPSHOT_MAX])),
+                _ => self.core.phone_record(bytes.first_chunk_mut().unwrap_or(&mut [0; PHONE_RECORD])),
+            };
+            let (kept, len) = &mut self.kept[i];
+            if kept[..*len] != bytes[..n] {
+                *kept = bytes;
+                *len = n;
+                self.observer.kept(self.now, kind, &bytes[..n]);
+            }
+        }
     }
 
     /// The core's step, what it is owed for it pushed on `owed[..len]`; the new length.
@@ -839,4 +899,5 @@ impl<O: Observer> Shadow<O> {
         Snapshot { at: self.now, links, advertising: self.advertising, scanning: false, initiating: false, anchor: None }
     }
 }
+
 

@@ -5,7 +5,7 @@ use wrist_ble::{Activities, Admitted, Change, ConnHandle, ConnParams, Duration, 
 use wrist_ble::policy::chip::{self, Chip, ChipMachine, FaultCause, StartId};
 use wrist_ble::policy::goals::Power;
 use wrist_ble::policy::peripheral::{self as per, Event, Peripheral, Stage, StopReason, Then, GIVE_UP};
-use wrist_ble::policy::phone::{self, Action, Ask, Phone, Security, Step};
+use wrist_ble::policy::phone::{self, Action, Ask, Phone, PhoneLink, Security, Step};
 use wrist_ble::policy::plan::{fingerprint, Conflict, Refused, REFUSED_CAPACITY};
 use wrist_ble::policy::status::PeerState;
 
@@ -1349,4 +1349,51 @@ fn the_radio_coming_up_looks_at_once() {
         let p = p.step(&c, t(60_000), Event::RadioUp);
         assert_eq!((p.stage, p.attempts), (Stage::Seeking { since: t(60_000), quick: 0 }, sought.attempts + 1), "{stage:?}");
     }
+}
+
+/// Every phone link a walk through its events reaches reads back as it was from its record, and
+/// no two share one.
+#[test]
+fn a_phone_link_reads_back_from_its_record() {
+    let link = ConnHandle::new(0x0801);
+    let events = [
+        phone::Event::Tick,
+        phone::Event::Pairing(link, PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(123_456))),
+        phone::Event::Pairing(link, PairingStep::Failed(None)), phone::Event::Pairing(link, PairingStep::Complete),
+        phone::Event::Pairing(link, PairingStep::PasskeyWanted),
+        phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(123_456), true),
+        phone::Event::Passkey(wrist_ble::SixDigits::from_low_digits(654_321)),
+        phone::Event::Refuse,
+        phone::Event::Encryption(link, true),
+        phone::Event::Encryption(link, false),
+        phone::Event::BondLost(link),
+        phone::Event::ParamsChanged(link),
+        phone::Event::Resynced(link, None),
+        phone::Event::SecurityRefused(link),
+    ];
+    let mut links = std::collections::HashMap::new();
+    let mut flags = 0u8;
+    let mut kinds = 0u8;
+    let mut times = [false; 4];
+    let mut seed = 1u32;
+    for walk in 0..200u64 {
+        let mut at = 1_000 + walk * 7_000_000;
+        let mut p = Phone::Discoverable.step(t(at), phone::Event::LinkUp(link, peer())).0;
+        for _ in 0..12 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            at += u64::from(seed >> 16) % 40_000;
+            p = p.step(t(at), events[(seed >> 8) as usize % events.len()]).0;
+            let Phone::Up(l) = p else { break };
+            let bytes = l.encode();
+            assert_eq!(PhoneLink::decode(&bytes, l.peer), Some(l));
+            assert_eq!(*links.entry(bytes).or_insert(l), l);
+            flags |= bytes[1];
+            kinds |= 1 << bytes[0];
+            for (seen, t) in times.iter_mut().zip(bytes[16..].chunks(4)) {
+                *seen |= t != [0; 4];
+            }
+        }
+    }
+    assert_eq!((flags, kinds, times), (0x1F, 0x7F, [true; 4]));
+    assert_eq!(PhoneLink::decode(&[7; 32], peer()), None);
 }

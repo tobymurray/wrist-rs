@@ -8,14 +8,13 @@ pub const SNAPSHOT_MAX: usize = 1 + 4 * MAX_LINKS;
 
 /// `s` in `out`; how many bytes it takes.
 #[must_use]
+#[inline(never)]
 pub fn encode(s: &Snapshot, out: &mut [u8; SNAPSHOT_MAX]) -> usize {
-    out[0] = u8::from(s.advertising) + 2 * u8::from(s.scanning) + 4 * u8::from(s.initiating);
+    out[0] = [s.advertising, s.scanning, s.initiating].into_iter().rev().fold(0, |flags, on| flags * 2 + u8::from(on));
     let mut len = 1;
-    for l in s.links.iter().flatten() {
-        let [lo, hi] = l.link.raw().to_le_bytes();
-        let role = u8::from(l.role == LeConnRole::Peripheral);
-        let encrypted = l.encrypted.map_or(2, u8::from);
-        out[len..len + 4].copy_from_slice(&[lo, hi, role, encrypted]);
+    for (out, &LinkStatus { link, role, encrypted, .. }) in out[1..].as_chunks_mut::<4>().0.iter_mut().zip(s.links.iter().flatten()) {
+        let [lo, hi] = link.raw().to_le_bytes();
+        *out = [lo, hi, u8::from(role == LeConnRole::Peripheral), encrypted.map_or(2, u8::from)];
         len += 4;
     }
     len
