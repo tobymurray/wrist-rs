@@ -253,7 +253,7 @@ few steps' work, plus what the device and the source do without yielding.
 
 **Size.** Built for the watch (`thumbv8m.main-none-eabihf`, `opt-level = "z"`, LTO), with a
 device and a source that call out to C, the crate's code is about 10.2 KB for opening a volume,
-11.8 KB with `find_path`, 13.9 KB with listing and reading files, and 27.5 KB for everything:
+11.8 KB with `find_path`, 13.9 KB with listing and reading files, and 27.8 KB for everything:
 planning, appending, recovering and undoing as well. Each includes 1.6 to 1.8 KB of the
 compiler's `memcpy` and `memset`. A `Volume` over a device of no size is 656 bytes, most of it
 its sector; the futures are 1,608 bytes for opening, 808 for `find_path`, 760 for the next
