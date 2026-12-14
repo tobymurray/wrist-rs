@@ -567,11 +567,14 @@ pub enum FixedPin {
     Pin(Passkey),
 }
 
-/// A six-digit passkey, 0 to 999999 (Core Vol 3 Part H 2.3.5.3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Passkey(u32);
+/// A passkey (Core Vol 3 Part H 2.3.5.3).
+pub type Passkey = SixDigits;
 
-impl Passkey {
+/// Six decimal digits, 0 to 999999: a passkey, or the number a numeric comparison shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SixDigits(u32);
+
+impl SixDigits {
     /// `None` past 999999.
     #[must_use]
     pub const fn new(key: u32) -> Option<Self> {
@@ -580,6 +583,13 @@ impl Passkey {
         } else {
             None
         }
+    }
+
+    /// The six least significant digits of `n`, as a numeric comparison shows its value
+    /// (Core Vol 3 Part H 2.2.9).
+    #[must_use]
+    pub const fn from_low_digits(n: u32) -> Self {
+        Self(n % 1_000_000)
     }
 
     #[must_use]
@@ -1187,7 +1197,8 @@ pub struct Characteristic {
     pub uuid: Uuid,
 }
 
-/// Characteristic properties (Core Vol 3 Part G 3.3.1.1).
+/// Characteristic properties (Core Vol 3 Part G 3.3.1.1): what `ACI_GATT_ADD_CHAR` declares and
+/// what a discovered [`Characteristic`] has.
 pub mod props {
     pub const BROADCAST: u8 = 0x01;
     pub const READ: u8 = 0x02;
