@@ -2,10 +2,10 @@
 """Packs combine-image.py's image as an .ota the bootloader installs from UNA BOOT (HARDWARE.md, "UNA's image header")."""
 import argparse, base64, struct, subprocess, sys, zlib
 
-ORIGIN = 0x08060000
-LOADER_END = ORIGIN + 32 * 1024
-MAX_FILE = 0x08400000 - ORIGIN
-SRAM, SRAM_SPAN = 0x20000000, 0x270000
+LOADER = (0x08060000, 32 * 1024)
+MAX_FILE = 0x08400000 - LOADER[0]
+SP_MIN = 0x20000000
+SP_MAX = 0x2026FFF0
 HEADER = struct.Struct('<IIII44sI')
 UPDATE = 1
 
@@ -62,10 +62,12 @@ def unpack(ota, key, iv):
     return image
 
 
-def require_loader_first(image):
-    sp, reset = struct.unpack_from('<II', image)
-    if sp - SRAM > SRAM_SPAN or not ORIGIN <= reset < LOADER_END or not reset & 1:
-        sys.exit(f'image does not start with the loader (SP {sp:#010x}, reset {reset:#010x})')
+def vectors_ok(data, base, size):
+    """The watch's own check, crates/wrist-flash/src/vectors.rs."""
+    if len(data) < 8:
+        return False
+    sp, reset = struct.unpack_from('<II', data)
+    return SP_MIN <= sp <= SP_MAX and reset & 1 == 1 and base <= reset & ~1 < base + size
 
 
 def main():
@@ -79,7 +81,8 @@ def main():
     if len(version) != 3 or not all(0 <= n < 256 for n in version):
         sys.exit('version must be A.B.C, each below 256')
     image = open(a.image, 'rb').read()
-    require_loader_first(image)
+    if not vectors_ok(image, *LOADER):
+        sys.exit('image does not start with the loader')
     key, iv = keys(open(a.key).read())
     ota = pack(image, key, iv, version)
     if len(ota) > MAX_FILE:

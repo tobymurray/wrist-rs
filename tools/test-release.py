@@ -242,6 +242,7 @@ class Packaging(unittest.TestCase):
         self.assertEqual(tool_constant('wrist-update.py', 'APPLICATION'), (APP, APP_SIZE))
         self.assertEqual(tool_constant('combine-image.py', 'LOADER_SIZE'), LOADER_SIZE)
         self.assertEqual(tool_constant('combine-image.py', 'INSTALLER_MAX'), LOADER_SIZE + APP_SIZE)
+        self.assertEqual(tool_constant('make-ota.py', 'LOADER'), (LOADER, LOADER_SIZE))
 
     def test_the_tools_find_the_console_by_its_usb_id(self):
         import wrist_port
@@ -253,15 +254,16 @@ class Packaging(unittest.TestCase):
         self.assertIn(f'{vid:04x}:{pid:04x}', (r.ROOT/'release/INSTALL.md').read_text())
         self.assertIn(f'{vid:04X}:{pid:04X}', (r.ROOT/'HARDWARE.md').read_text())
 
-    def test_wrist_update_checks_vectors_as_the_watch_does(self):
-        tool = ast.parse((r.ROOT/'tools/wrist-update.py').read_text())
-        scope = {'struct': struct, **{n: tool_constant('wrist-update.py', n) for n in ('SP_MIN', 'SP_MAX')}}
-        exec(compile(ast.Module([n for n in tool.body if getattr(n, 'name', '') == 'vectors_ok'], []), 'wrist-update.py', 'exec'), scope)
-        sp, end = VECTORS['STACK_START'], APP + APP_SIZE
-        for vectors, ok in [((VECTORS['SP_MIN'], APP + 1), True), ((VECTORS['SP_MAX'], APP + 1), True),
-                            ((VECTORS['SP_MIN'] - 1, APP + 1), False), ((VECTORS['SP_MAX'] + 1, APP + 1), False),
-                            ((sp, end - 1), True), ((sp, end + 1), False), ((sp, APP - 1), False), ((sp, APP), False)]:
-            self.assertEqual(scope['vectors_ok'](struct.pack('<II', *vectors), APP, APP_SIZE), ok, [hex(v) for v in vectors])
+    def test_the_tools_check_vectors_as_the_watch_does(self):
+        for name in ('wrist-update.py', 'make-ota.py'):
+            tool = ast.parse((r.ROOT/'tools'/name).read_text())
+            scope = {'struct': struct, **{n: tool_constant(name, n) for n in ('SP_MIN', 'SP_MAX')}}
+            exec(compile(ast.Module([n for n in tool.body if getattr(n, 'name', '') == 'vectors_ok'], []), name, 'exec'), scope)
+            sp, end = VECTORS['STACK_START'], APP + APP_SIZE
+            for vectors, ok in [((VECTORS['SP_MIN'], APP + 1), True), ((VECTORS['SP_MAX'], APP + 1), True),
+                                ((VECTORS['SP_MIN'] - 1, APP + 1), False), ((VECTORS['SP_MAX'] + 1, APP + 1), False),
+                                ((sp, end - 1), True), ((sp, end + 1), False), ((sp, APP - 1), False), ((sp, APP), False)]:
+                self.assertEqual(scope['vectors_ok'](struct.pack('<II', *vectors), APP, APP_SIZE), ok, (name, [hex(v) for v in vectors]))
 
     def test_the_tools_carry_the_images_console_service(self):
         rust = lambda path, name: re.search(rf'const {name}: [^=]+= ([^;]+);', (r.ROOT/path).read_text())[1]

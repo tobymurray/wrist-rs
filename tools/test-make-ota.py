@@ -59,22 +59,6 @@ class Format(unittest.TestCase):
         self.assertEqual(make_ota.keys(pem), (KEY, IV))
 
 
-class Vectors(unittest.TestCase):
-    def table(self, sp, reset):
-        return struct.pack('<II', sp, reset) + bytes(8)
-
-    def test_the_loader_leads(self):
-        make_ota.require_loader_first(self.table(0x2026FFE0, 0x08060201))
-
-    def test_an_application_alone_is_refused(self):
-        with self.assertRaises(SystemExit):
-            make_ota.require_loader_first(self.table(0x2026FFE0, 0x08068201))
-
-    def test_a_stack_outside_sram_is_refused(self):
-        with self.assertRaises(SystemExit):
-            make_ota.require_loader_first(self.table(0x30000000, 0x08060201))
-
-
 @unittest.skipUnless(os.environ.get('UNA_KERNEL_PUBLIC') and os.environ.get('UNA_RELEASE'),
                      'UNA_KERNEL_PUBLIC and UNA_RELEASE not set')
 class UnaRelease(unittest.TestCase):
