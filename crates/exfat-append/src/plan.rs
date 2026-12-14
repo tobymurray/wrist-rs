@@ -551,7 +551,8 @@ impl<D: BlockDevice> Volume<D> {
             .ok()
             .filter(|&c| c <= self.geometry().cluster_count())
             .ok_or(WriteError::TooLarge)?;
-        self.dir_allocated(dir).await?;
+        // The run, of free clusters, is then never one of the directory's own.
+        self.allocated(dir).await?;
         let entries = set_entries(name.len());
         let (pos, pad) = self.find_slot(dir, name, entries).await?;
         let first = self.find_run(clusters).await?;
@@ -640,25 +641,6 @@ impl<D: BlockDevice> Volume<D> {
             }
         }
         search.found().map(|s| (s, None)).ok_or(WriteError::NoSlot)
-    }
-
-    /// Whether every cluster of `dir` is allocated in the bitmap, so that the run, of free
-    /// clusters, can never be one of the directory's own.
-    async fn dir_allocated<S>(&mut self, dir: Dir) -> Result<(), WriteError<D::Error, S>> {
-        let mut cluster = dir.first_cluster;
-        for i in 0..self.heap().clusters_for(dir.len.unwrap_or(0)) {
-            if i > 0 {
-                cluster = if dir.contiguous {
-                    cluster.saturating_add(1)
-                } else {
-                    self.fat_next_in_chain(cluster).await?
-                };
-            }
-            if !self.cluster_allocated(cluster).await? {
-                return Err(Refusal::MetadataNotAllocated.into());
-            }
-        }
-        Ok(())
     }
 
     /// The first run of `clusters` free clusters in the bitmap.

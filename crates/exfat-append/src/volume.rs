@@ -306,41 +306,47 @@ impl<D: BlockDevice> Volume<D> {
 
     /// The clusters of the bitmap, the up-case table and the root are allocated in the bitmap.
     async fn check_metadata_allocated(&mut self) -> Result<(), Error<D::Error>> {
-        let heap = self.heap();
-        for extent in [self.bitmap, self.upcase] {
-            let mut cluster = extent.first_cluster;
-            for i in 0..heap.clusters_for(extent.data_len) {
-                if i > 0 {
-                    cluster = if extent.contiguous {
-                        cluster.saturating_add(1)
-                    } else {
-                        self.fat_next_in_chain(cluster).await?
-                    };
-                }
-                if !self.cluster_allocated(cluster).await? {
-                    return Err(Refusal::MetadataNotAllocated.into());
-                }
-            }
-        }
+        self.allocated(Dir::sized(self.bitmap)).await?;
+        self.allocated(Dir::sized(self.upcase)).await?;
         // The scan stopped at the root's end-of-directory entry, so the chain may go on past
-        // where it read, but no further than a directory may.
-        let mut cluster = self.geometry.boot.root_cluster;
-        for _ in 0..heap.clusters_for(MAX_DIRECTORY) {
+        // where it read: it is followed to its end.
+        self.allocated(self.root()).await
+    }
+
+    /// Whether every cluster of `dir` is allocated in the bitmap, read a bitmap or FAT sector
+    /// at a time: a sized directory's, or any extent's, up to its length, through its run or
+    /// its chain; the root's to the end of its chain, which may be no longer than a directory.
+    ///
+    /// # Errors
+    ///
+    /// A device error; [`Refusal::MetadataNotAllocated`] for a cluster free in the bitmap;
+    /// [`Refusal::ChainTooShort`] or [`Refusal::ChainTooLong`]; a FAT entry or cluster outside
+    /// the heap.
+    pub(crate) async fn allocated(&mut self, dir: Dir) -> Result<(), Error<D::Error>> {
+        let clusters = self.heap().clusters_for(dir.len.unwrap_or(MAX_DIRECTORY));
+        let mut cluster = dir.first_cluster;
+        for i in 1..=clusters {
             if !self.cluster_allocated(cluster).await? {
                 return Err(Refusal::MetadataNotAllocated.into());
             }
-            match self.fat_next(cluster).await? {
-                Next::Cluster(c) => cluster = c,
-                Next::End => return Ok(()),
+            if dir.len.is_some() && i == clusters {
+                return Ok(());
             }
+            cluster = if dir.contiguous {
+                cluster.saturating_add(1)
+            } else {
+                match self.fat_next(cluster).await? {
+                    Next::Cluster(c) => c,
+                    Next::End if dir.len.is_none() => return Ok(()),
+                    Next::End => return Err(Refusal::ChainTooShort.into()),
+                }
+            };
         }
-        Err(Refusal::ChainTooLong.into())
-    }
-
-    pub(crate) async fn fat_next_in_chain(&mut self, cluster: u32) -> Result<u32, Error<D::Error>> {
-        match self.fat_next(cluster).await? {
-            Next::Cluster(c) => Ok(c),
-            Next::End => Err(Refusal::ChainTooShort.into()),
+        // Only an empty extent, or a root chain longer than a directory, comes here.
+        if dir.len.is_none() {
+            Err(Refusal::ChainTooLong.into())
+        } else {
+            Ok(())
         }
     }
 
