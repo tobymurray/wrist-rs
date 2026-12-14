@@ -130,3 +130,42 @@ impl File {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::volume::tests::{vast, VAST_CLUSTERS, VAST_HEAP};
+    use embassy_futures::block_on;
+
+    /// A run over the whole of [`vast`]'s heap.
+    fn run() -> File {
+        let len = u64::from(VAST_CLUSTERS) << 9;
+        File::new(Extent { first_cluster: 2, data_len: len, valid_len: len, contiguous: true })
+    }
+
+    #[test]
+    fn a_runs_cluster_is_its_first_plus_the_index_not_a_step_from_the_last_reached() {
+        let mut v = vast();
+        let mut f = run();
+        // A cluster reached that its index does not match, which no read leaves: a walk from it
+        // lands elsewhere.
+        f.cluster = 1000;
+        f.index = 3;
+        f.seek(10 << 9);
+        assert_eq!(block_on(f.read(&mut v, &mut [0u8; 1])), Ok(1));
+        assert_eq!(v.into_device().0, [VAST_HEAP + 10]);
+    }
+
+    #[test]
+    fn a_read_at_the_end_of_a_vast_run_reads_its_one_sector_at_once() {
+        let mut v = vast();
+        let mut f = run();
+        f.seek(f.len() - 1);
+        let t = std::time::Instant::now();
+        assert_eq!(block_on(f.read(&mut v, &mut [0u8; 1])), Ok(1));
+        let took = t.elapsed();
+        assert_eq!(v.into_device().0, [VAST_HEAP + u64::from(VAST_CLUSTERS) - 1]);
+        // A walk to it is 4.3e9 steps: seconds, at any opt level.
+        assert!(took < std::time::Duration::from_millis(50), "{took:?}");
+    }
+}

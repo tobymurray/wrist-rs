@@ -515,3 +515,50 @@ fn check_name<E>(name: &str) -> Result<(), Error<E>> {
         Err(Error::InvalidName)
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::vec::Vec;
+
+    /// A device of zeros that records each sector read.
+    pub(crate) struct Zeros(pub Vec<u64>);
+
+    impl BlockDevice for Zeros {
+        type Error = ();
+        #[allow(clippy::unused_async_trait_impl, reason = "a sync device, awaited")]
+        async fn read(&mut self, lba: u64, s: &mut [u8; SECTOR_SIZE]) -> Result<(), ()> {
+            self.0.push(lba);
+            s.fill(0);
+            Ok(())
+        }
+    }
+
+    /// The clusters of [`vast`]: 512 bytes each, as many as 32-bit sectors leave room for.
+    pub(crate) const VAST_CLUSTERS: u32 = 0xFFFF_0000;
+    /// Where [`vast`]'s heap starts.
+    pub(crate) const VAST_HEAP: u64 = 0x1000;
+
+    /// A volume over a heap of [`VAST_CLUSTERS`], never opened: no image, no memory.
+    pub(crate) fn vast() -> Volume<Zeros> {
+        let boot = Boot {
+            fat_offset: 0x800,
+            heap_offset: 0x1000,
+            cluster_count: VAST_CLUSTERS,
+            cluster_shift: 0,
+            ..Boot::default()
+        };
+        let none = Extent { first_cluster: 0, data_len: 0, valid_len: 0, contiguous: true };
+        Volume {
+            device: Zeros(Vec::new()),
+            geometry: Geometry { boot, start: 0 },
+            bitmap: none,
+            upcase: none,
+            upcase_checksum: 0,
+            label: [0; 11],
+            label_len: 0,
+            sector: [0; SECTOR_SIZE],
+            sector_lba: None,
+        }
+    }
+}
