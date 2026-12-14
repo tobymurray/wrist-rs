@@ -841,6 +841,17 @@ fn a_folder_on_the_path_with_a_cluster_free_in_the_bitmap_is_refused() {
                     "{path} {contiguous} {c}"
                 );
             }
+            // The folder's chain ending before its length: the walk that checks its bits,
+            // not any listing, is what reads the folder's own chain.
+            if path == FOLDER && !contiguous {
+                let mut img = Img::new(img.data.clone());
+                img.set_fat(first, 0xFFFF_FFFF);
+                let mut v = open_ok(img.data);
+                assert_eq!(
+                    block_on(v.append_dir(FOLDER)),
+                    Err(WriteError::Refused(Refusal::ChainTooShort))
+                );
+            }
         }
     }
 }
