@@ -1,46 +1,25 @@
 //! `ble scan`: a scan the core runs as its goal, each advertiser heard listed.
 
-use bluenrg2::{gap_proc, Address, BleStatus, LeAdvEventKind, Uuid};
+use bluenrg2::{gap_proc, BleStatus, LeAdvEventKind, Uuid};
 use wrist_ble::policy::goals::{Goals, ScanGoal};
 use wrist_ble::policy::plan::Verdict;
 use wrist_ble::{Millis, ScanParams, Slots};
+use wrist_bluenrg2::console::{self, Seen};
 use wrist_bluenrg2::wake::ble::{scan, Scan};
 
-use super::{now_ms, trace, write_address, Link, Request};
+use super::{now_ms, trace, write_address, Link, Request, Text};
 use crate::uart::Uart;
 
-const SCAN_DEFAULT_S: u8 = 10;
-/// The chip ends a general discovery itself soon after (HARDWARE.md).
-const SCAN_MAX_S: u8 = 10;
-
-/// Lines one scan prints; past this, advertisers are only counted.
-const SCAN_LINES: usize = 48;
-
-pub(super) const USAGE: &str = "[ble] usage: ble scan [seconds, 1 to 10 [interval ms window ms]]";
+pub(super) fn usage(uart: Uart) {
+    uart.write_str("[ble] usage: ");
+    let _ = console::write_scan_usage(&mut Text(uart));
+    uart.write_line("");
+}
 
 /// The words after `ble scan`; `None` if mistyped.
 pub(super) fn parse(args: &[u8]) -> Option<Request> {
-    let text = core::str::from_utf8(args).ok()?;
-    let mut words = text.split_whitespace();
-    let seconds = words.next().map(str::parse::<u8>);
-    let ms = |w: Option<&str>| w.and_then(|w| w.parse::<u32>().ok());
-    let duty = match (ms(words.next()), ms(words.next())) {
-        (None, None) => None,
-        // Core Specification: 2.5 ms to 10.24 s, the window no longer than the interval.
-        (Some(i), Some(w)) if (3..=10_240).contains(&i) && (3..=i).contains(&w) => Some(Scan {
-            interval: u16::try_from(i * 8 / 5).unwrap_or(16),
-            window: u16::try_from(w * 8 / 5).unwrap_or(16),
-        }),
-        _ => return None,
-    };
-    if words.next().is_some() {
-        return None;
-    }
-    match seconds {
-        None => Some(Request::Scan(SCAN_DEFAULT_S, None)),
-        Some(Ok(s)) if (1..=SCAN_MAX_S).contains(&s) => Some(Request::Scan(s, duty)),
-        _ => None,
-    }
+    let (seconds, duty) = console::parse_scan(core::str::from_utf8(args).ok()?)?;
+    Some(Request::Scan(seconds, duty))
 }
 
 fn write_uuid(uart: Uart, u: Uuid) {
@@ -85,23 +64,16 @@ fn write_name(uart: Uart, name: &[u8]) {
     uart.write_str("\"");
 }
 
+#[derive(Default)]
 pub(super) struct Scanner {
     /// The chip took the central role at GAP init.
     available: bool,
-    /// A scan runs: lines printed and reports heard.
-    scan: Option<(u32, u32)>,
+    /// A scan runs: the advertisers it printed, and the reports heard.
+    scan: Option<(Seen, u32)>,
     /// The scan wanted last started on the chip.
     began: bool,
     /// The picker asked for the scan wanted, and leaving it stops it.
     pub(super) for_picker: bool,
-    /// The advertisers this scan has printed (address, a scan response).
-    seen: [Option<(Address, bool)>; SCAN_LINES],
-}
-
-impl Default for Scanner {
-    fn default() -> Self {
-        Self { available: false, scan: None, began: false, for_picker: false, seen: [None; SCAN_LINES] }
-    }
 }
 
 impl Scanner {
@@ -114,9 +86,9 @@ impl Scanner {
         self.available
     }
 
-    /// LE Advertising Report while a scan runs: one line per advertiser, up to [`SCAN_LINES`].
+    /// LE Advertising Report while a scan runs: one line per advertiser and kind, as [`Seen`] keeps.
     pub(super) fn advertising(&mut self, data: &[u8], uart: Uart) {
-        let Some((printed, heard)) = self.scan.as_mut() else {
+        let Some((seen, heard)) = self.scan.as_mut() else {
             return;
         };
         let picking = super::picker::is_open();
@@ -126,14 +98,9 @@ impl Scanner {
                 let heart_rate = bluenrg2::ad_uuid16s(r.data).any(|u| u == wrist_ble::profiles::heart_rate::SERVICE);
                 super::picker::heard(r.address, r.rssi, bluenrg2::ad_name(r.data), heart_rate);
             }
-            // One line per advertiser and kind.
-            let key = (r.address, r.kind == LeAdvEventKind::ScanRsp);
-            let at = usize::try_from(*printed).unwrap_or(SCAN_LINES);
-            if at >= SCAN_LINES || self.seen.contains(&Some(key)) {
+            if !seen.first(r.address, r.kind) {
                 continue;
             }
-            self.seen[at] = Some(key);
-            *printed += 1;
             uart.write_str("[ble] seen ");
             write_address(uart, r.address);
             uart.write_str(" ");
@@ -172,12 +139,12 @@ impl Scanner {
     }
 }
 
-fn ended(scan: Option<(u32, u32)>, uart: Uart) {
-    if let Some((printed, heard)) = scan {
+fn ended(scan: Option<(Seen, u32)>, uart: Uart) {
+    if let Some((seen, heard)) = scan {
         uart.write_str("[ble] scan done: ");
         uart.write_u32(heard);
         uart.write_str(" reports, ");
-        uart.write_u32(printed);
+        uart.write_u32(u32::try_from(seen.printed()).unwrap_or(u32::MAX));
         uart.write_line(" printed");
     }
 }
@@ -191,7 +158,6 @@ impl Link<'_> {
         if self.scanner.scan.is_some() || self.shadow.goals().scan.is_some() {
             return self.uart.write_line("[ble] a scan is already running");
         }
-        self.scanner.seen = [None; SCAN_LINES];
         self.scanner.began = false;
         self.scanner.for_picker = false;
         let advertising = self.shadow.state().radio.advertising.map(|a| a.interval_min.as_u16());
@@ -231,7 +197,7 @@ impl Link<'_> {
         match (p, status) {
             (Some(p), Ok(0)) => {
                 // Started again after a stop the plan made, it keeps its counts.
-                self.scanner.scan.get_or_insert((0, 0));
+                self.scanner.scan.get_or_insert((Seen::default(), 0));
                 self.scanner.began = true;
                 let (interval, window) = (p.interval.as_u16(), p.window.as_u16());
                 self.uart.write_str("[ble] scanning for ");

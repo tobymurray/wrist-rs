@@ -119,3 +119,52 @@ fn every_unanswered_command_reads_apart() {
         assert!(!d.is_empty() && !all[..i].contains(d), "{d}");
     }
 }
+
+#[test]
+fn ble_scan_takes_seconds_then_an_interval_and_window_in_ms() {
+    use wrist_bluenrg2::console::parse_scan;
+    use wrist_bluenrg2::wake::ble::Scan;
+    assert_eq!(parse_scan(""), Some((10, None)));
+    assert_eq!(parse_scan(" 5 "), Some((5, None)));
+    assert_eq!(parse_scan("5 100 50"), Some((5, Some(Scan { interval: 160, window: 80 }))));
+    // The Core Specification's ends: 2.5 ms (3 here) and 10.24 s.
+    assert_eq!(parse_scan("1 3 3"), Some((1, Some(Scan { interval: 4, window: 4 }))));
+    assert_eq!(parse_scan("10 10240 10240"), Some((10, Some(Scan { interval: 0x4000, window: 0x4000 }))));
+    for bad in ["0", "11", "x", "-1", "5 100", "5 100 101", "5 2 2", "5 10241 50", "5 100 2", "5 100 50 1", "5 a 50", "256"] {
+        assert_eq!(parse_scan(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn a_scan_prints_each_advertiser_and_kind_once_and_no_more_than_it_has_lines_for() {
+    use bluenrg2::LeAdvEventKind;
+    use wrist_bluenrg2::console::{Seen, SCAN_LINES};
+    let at = |i: usize| Address { kind: AddrKind::RANDOM, addr: BdAddr::new([u8::try_from(i).unwrap(), 0, 0, 0, 0, 0xC0]) };
+    let mut seen = Seen::default();
+    assert!(seen.first(at(0), LeAdvEventKind::AdvInd));
+    assert!(!seen.first(at(0), LeAdvEventKind::AdvInd));
+    assert!(!seen.first(at(0), LeAdvEventKind::AdvNonconnInd), "an advertisement of another type is the same kind");
+    assert!(seen.first(at(0), LeAdvEventKind::ScanRsp));
+    assert!(!seen.first(at(0), LeAdvEventKind::ScanRsp));
+    assert!(seen.first(Address { kind: AddrKind::PUBLIC, ..at(0) }, LeAdvEventKind::AdvInd), "the type is part of the address");
+    for i in 1..SCAN_LINES - 2 {
+        assert!(seen.first(at(i), LeAdvEventKind::AdvInd), "{i}");
+    }
+    assert_eq!(seen.printed(), SCAN_LINES);
+    assert!(!seen.first(at(SCAN_LINES), LeAdvEventKind::AdvInd));
+    // Nothing printed is forgotten to make room, so none prints twice.
+    for i in 0..SCAN_LINES - 2 {
+        assert!(!seen.first(at(i), LeAdvEventKind::AdvInd), "{i}");
+    }
+    assert_eq!(seen.printed(), SCAN_LINES);
+}
+
+#[test]
+fn ble_scan_says_the_longest_it_takes() {
+    use wrist_bluenrg2::console::{parse_scan, write_scan_usage, SCAN_MAX_S};
+    let mut usage = String::new();
+    write_scan_usage(&mut usage).unwrap();
+    assert_eq!(usage, "ble scan [seconds, 1 to 10 [interval ms window ms]]");
+    assert_eq!(parse_scan(&SCAN_MAX_S.to_string()), Some((SCAN_MAX_S, None)));
+    assert_eq!(parse_scan(&(SCAN_MAX_S + 1).to_string()), None);
+}

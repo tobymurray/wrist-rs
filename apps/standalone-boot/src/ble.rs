@@ -508,7 +508,7 @@ pub fn command(args: &[u8], uart: Uart) {
         }
         rest if rest == b"scan" || rest.starts_with(b"scan ") => match scan::parse(&rest[4..]) {
             Some(request) => request,
-            None => return uart.write_line(scan::USAGE),
+            None => return scan::usage(uart),
         },
         _ => {
             return uart.write_line(
