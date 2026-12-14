@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Build the download page from site/ and GitHub's `releases/latest` answer, {} when there is none.
+"""Build the download page from site/ and GitHub's list of releases, newest first.
 
-    tools/build-site.py latest.json _site
+    tools/build-site.py releases.json _site
 """
 import html
 import json
@@ -13,14 +13,24 @@ ROOT = Path(__file__).resolve().parents[1]
 REPO = 'https://github.com/tobymurray/wrist-rs'
 
 
+def user_zip(release):
+    return next((a for a in release.get('assets', [])
+                 if a['name'].endswith('.zip') and not a['name'].endswith('-debug.zip')), None)
+
+
+def firmware(releases):
+    """The newest published firmware release, which fit-encoder's releases never hide, or {}."""
+    return next((r for r in releases if r['tag_name'].startswith('v') and not r['draft'] and not r['prerelease']
+                 and user_zip(r)), {})
+
+
 def fill(release):
-    """The page's {{href}}, {{label}} and {{meta}}, from a release or none."""
-    zips = [a for a in release.get('assets', [])
-            if a['name'].endswith('.zip') and not a['name'].endswith('-debug.zip')]
-    if not zips:
+    """The page's placeholders, from a release or none; the install guide is the release's, to match its download."""
+    asset = user_zip(release)
+    if not asset:
         return {'href': REPO + '/releases', 'label': 'Releases',
-                'meta': 'No release yet. Each one is listed on GitHub with its checksums.'}
-    asset = zips[0]
+                'meta': 'No release yet. Each one is listed on GitHub with its checksums.',
+                'guide': REPO + '/blob/main/release/INSTALL.md'}
     meta = [html.escape(asset['name']), f"{asset['size'] / 1e6:.1f} MB"]
     digest = asset.get('digest') or ''
     if digest.startswith('sha256:') and all(c in '0123456789abcdef' for c in digest[7:]):
@@ -29,12 +39,13 @@ def fill(release):
     meta.append(f'<a href="{REPO}/attestations">provenance</a>')
     return {'href': html.escape(asset['browser_download_url']),
             'label': 'Download ' + html.escape(release['tag_name']),
-            'meta': ' · '.join(meta)}
+            'meta': ' · '.join(meta),
+            'guide': f"{REPO}/blob/{html.escape(release['tag_name'])}/release/INSTALL.md"}
 
 
 def main():
-    latest, out = Path(sys.argv[1]), Path(sys.argv[2])
-    release = json.loads(latest.read_text() or '{}')
+    releases, out = Path(sys.argv[1]), Path(sys.argv[2])
+    release = firmware(json.loads(releases.read_text()))
     page = (ROOT / 'site/index.html').read_text()
     for key, value in fill(release).items():
         page = page.replace('{{' + key + '}}', value)

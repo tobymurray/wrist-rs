@@ -202,6 +202,10 @@ class Packaging(unittest.TestCase):
                          '[h](https://github.com/tobymurray/wrist-rs/blob/abc/HARDWARE.md#stop-modes) '
                          '[s](https://github.com/tobymurray/wrist-rs/blob/abc/tools/extract_pinmap.py) '
                          '[w](https://example.org/a.md) [a](#updating)')
+        self.assertEqual(r.package_links('[g](INSTALL.md#updating) [t](../tools/wrist-time.py) [w](https://example.org) [a](#x)',
+                                         'abc', packaged=False),
+                         '[g](https://github.com/tobymurray/wrist-rs/blob/abc/release/INSTALL.md#updating) '
+                         '[t](https://github.com/tobymurray/wrist-rs/blob/abc/tools/wrist-time.py) [w](https://example.org) [a](#x)')
         root = Path(__file__).resolve().parent.parent
         texts = [r.package_links((root/'release'/src).read_text(), 'abc') for src in r.PACKAGED_DOCS]
         images = r.packaged_images(texts)

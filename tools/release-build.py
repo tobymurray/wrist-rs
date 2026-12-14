@@ -7,7 +7,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-from elftools.elf.elffile import ELFFile
 import re
 import shutil
 import struct
@@ -127,6 +126,7 @@ def validate_image(loader, app, image):
 
 
 def validate_elf(path, address, limit):
+    from elftools.elf.elffile import ELFFile  # Not needed to publish (firmware.yml).
     with path.open('rb') as f:
         elf = ELFFile(f)
         require(elf['e_machine'] == 'EM_ARM', 'not an ARM ELF')
@@ -155,15 +155,17 @@ PACKAGED_TOOLS = ['wrist-update.py', 'wrist-cmd.py', 'wrist-time.py', 'wrist-cra
 REPOSITORY = 'https://github.com/tobymurray/wrist-rs'
 
 
-def package_links(text, commit):
+def package_links(text, commit, packaged=True):
     """A release/ doc's relative links as the zip resolves them: to the packaged docs, tools,
-    images and licence, or else to the source at `commit`."""
+    images and licence, or else, and always when not `packaged`, to the source at `commit`."""
     def target(m):
         link, _, anchor = m[2].partition('#')
         if re.match(r'[a-z]+:', link) or not link:
             return m[0]
         path = os.path.normpath('release/' + link)
-        if path.startswith('release/') and path[len('release/'):] in PACKAGED_DOCS:
+        if not packaged:
+            new = f'{REPOSITORY}/blob/{commit}/{path}'
+        elif path.startswith('release/') and path[len('release/'):] in PACKAGED_DOCS:
             new = PACKAGED_DOCS[path[len('release/'):]]
         elif path.startswith('tools/') and path[len('tools/'):] in PACKAGED_TOOLS:
             new = path
