@@ -9,6 +9,7 @@ use wrist_ble::{Fault, Instant, Op, RadioEvent, Snapshot};
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::Tell;
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
+use wrist_ble::policy::phone::Ask;
 use wrist_ble::policy::{status, State};
 use wrist_bluenrg2::shadow::verdict::{Act, Disagreement};
 use wrist_bluenrg2::shadow::{record, trace, DriverOp, Excuse, Observer, Shadow, Unread, LOST};
@@ -320,7 +321,11 @@ impl Replay {
                 Some(Command::IntervalNow(min, max)) => {
                     self.shadow.interval_now(now, min, max);
                 }
-                Some(Command::Answer(yes)) => self.shadow.answer(now, yes),
+                Some(Command::Answer(yes)) => {
+                    if let Some(Ask::Compare(value)) = self.shadow.state().phone.ask() {
+                        self.shadow.answer(now, value, yes);
+                    }
+                }
                 None => {}
             }
             self.push(Who::Line, format!(">> {cmd}"));
@@ -418,7 +423,7 @@ impl Replay {
             },
             "l" => self.shadow.lost_read(at),
             // The flight recorder's inputs beside the chip's: the core's goals and timing, the
-            // radio, the operator's answer, ask and hang-up, and `ble selftest` holding the chip.
+            // radio, the operator's answer, the driver's passkey, ask and hang-up, and `ble selftest` holding the chip.
             "G" => match record::decode_goals(&bytes) {
                 Some(g) => self.shadow.set_goals(at, g),
                 None => self.shadow.observer.report.unreadable_records += 1,
@@ -434,10 +439,15 @@ impl Replay {
                 &[on @ (0 | 1)] => self.shadow.radio(at, on == 1),
                 _ => self.shadow.observer.report.unreadable_records += 1,
             },
-            "a" => match bytes.as_slice() {
-                &[yes @ (0 | 1)] => self.shadow.answer(at, yes == 1),
-                _ => self.shadow.observer.report.unreadable_records += 1,
+            "a" => match record::decode_answer(&bytes) {
+                Some((value, yes)) => _ = self.shadow.answer(at, value, yes),
+                None => self.shadow.observer.report.unreadable_records += 1,
             },
+            "k" => match record::decode_passkey(&bytes) {
+                Some(key) => _ = self.shadow.passkey(at, key),
+                None => self.shadow.observer.report.unreadable_records += 1,
+            },
+            "n" => self.shadow.refuse_pairing(at),
             "t" => match bytes.as_slice() {
                 &[on @ (0 | 1)] => self.shadow.testing(at, on == 1),
                 _ => self.shadow.observer.report.unreadable_records += 1,

@@ -11,10 +11,10 @@ pub const ASK_TO_PAIR_AFTER: Millis = Millis::secs(5);
 /// comparison at it, with no answer from the watch (HARDWARE.md).
 pub const SMP_TIMEOUT: Millis = Millis::secs(30);
 
-/// A numeric comparison waits this long for the user.
+/// A pairing waits this long for the user: to answer a comparison, or to type the passkey.
 pub const NUMERIC_DEADLINE: Millis = SMP_TIMEOUT;
 
-/// A comparison still open this long past [`NUMERIC_DEADLINE`] lost the chip's outcome, so it is
+/// A pairing with no outcome this long past [`NUMERIC_DEADLINE`] lost the chip's, so it is
 /// refused and counted failed.
 pub const NUMERIC_BACKSTOP: Millis = Millis::secs(30);
 
@@ -58,12 +58,32 @@ pub struct PhoneLink {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Security {
     Unsecured,
-    /// Until `deadline` the comparison waits for an answer, and the chip's timeout ends it there;
-    /// once answered, the outcome.
-    Pairing { value: SixDigits, deadline: Instant, answered: bool },
+    /// `step` until `deadline`.
+    Pairing { step: Step, deadline: Instant },
     Secure,
     /// A resync found the link and the chip could not say whether it is encrypted.
     Unknown,
+}
+
+/// How far a pairing on the phone's link has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Step {
+    /// The user asked, until the chip's timeout.
+    Asking(Ask),
+    /// The driver's passkey yet to come ([`Event::Passkey`]), until the chip's timeout.
+    PasskeyWanted,
+    /// Nothing asked, the outcome due by the deadline; with `refuse`, a comparison left
+    /// unanswered, refused there.
+    Awaiting { refuse: bool },
+}
+
+/// Six digits a pairing asks the user about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Ask {
+    /// Whether the central shows the same.
+    Compare(SixDigits),
+    /// To be typed on the central.
+    Passkey(SixDigits),
 }
 
 /// Whether this device may ask the phone for parameters: only once the link is encrypted, or its
@@ -88,8 +108,12 @@ pub enum Event {
     Resynced(ConnHandle, Option<bool>),
     /// The chip refused the link's security request for good: no outcome will follow.
     SecurityRefused(ConnHandle),
-    /// The user's answer to a numeric comparison.
-    Answer(bool),
+    /// The user's answer to the comparison of these digits.
+    Answer(SixDigits, bool),
+    /// The driver's passkey for the pairing that wants one.
+    Passkey(SixDigits),
+    /// The driver will not let the pairing bond.
+    Refuse,
     Tick,
 }
 
@@ -97,6 +121,7 @@ pub enum Event {
 pub enum Action {
     RequestSecurity(ConnHandle),
     ConfirmNumeric(ConnHandle, bool),
+    Passkey(ConnHandle, SixDigits),
     AllowRebond(ConnHandle),
     /// Tell the user the phone lost its bond: once a link, whichever of the chip's bond-lost
     /// event and the failed pairing came first.
@@ -144,8 +169,7 @@ impl Phone {
     pub fn deadline(&self) -> Option<Instant> {
         let Phone::Up(l) = self else { return None };
         let numeric = match l.security {
-            Security::Pairing { deadline, answered: false, .. } => Some(deadline + NUMERIC_BACKSTOP),
-            Security::Pairing { deadline, answered: true, .. } => Some(deadline),
+            Security::Pairing { deadline, .. } => Some(deadline),
             _ => None,
         };
         [l.ask_pair, l.asked_pair, numeric].into_iter().flatten().min()
@@ -164,6 +188,21 @@ impl Phone {
             Phone::Up(l) => Some(l.params_at + SETTLE),
             _ => None,
         }
+    }
+
+    /// What the phone's pairing asks the user, if anything.
+    #[must_use]
+    pub fn ask(&self) -> Option<Ask> {
+        match self {
+            Phone::Up(PhoneLink { security: Security::Pairing { step: Step::Asking(ask), .. }, .. }) => Some(*ask),
+            _ => None,
+        }
+    }
+
+    /// Whether the phone's pairing waits for the driver's passkey.
+    #[must_use]
+    pub fn wants_passkey(&self) -> bool {
+        matches!(self, Phone::Up(PhoneLink { security: Security::Pairing { step: Step::PasskeyWanted, .. }, .. }))
     }
 
     #[must_use]
@@ -205,6 +244,7 @@ impl PhoneLink {
 
     fn on(&mut self, now: Instant, event: Event, out: &mut Actions) {
         let link = self.link;
+        self.lapse(now);
         match event {
             Event::Encryption(id, on) if id == link => {
                 if on {
@@ -242,12 +282,9 @@ impl PhoneLink {
                 }
             },
             Event::Pairing(id, step) if id == link => match step {
-                PairingStep::Numeric(value) => {
-                    self.security = Security::Pairing { value, deadline: now + NUMERIC_DEADLINE, answered: false };
-                    self.ask_pair = None;
-                    self.asked_pair = None;
-                }
-                PairingStep::Complete | PairingStep::PasskeyWanted => {
+                PairingStep::Numeric(value) => self.pairing(now, Step::Asking(Ask::Compare(value))),
+                PairingStep::PasskeyWanted => self.pairing(now, Step::PasskeyWanted),
+                PairingStep::Complete => {
                     self.ask_pair = None;
                     if self.security == Security::Unsecured {
                         self.asked_pair = Some(now + SECURITY_REQUEST_OUTCOME);
@@ -271,21 +308,28 @@ impl PhoneLink {
             }
             Event::ParamsChanged(id) if id == link => self.params_at = now,
             Event::SecurityRefused(id) if id == link && self.asked_pair.is_some() && self.security == Security::Unsecured => self.fail_pairing(out),
-            Event::Answer(yes) => {
-                if let Security::Pairing { ref mut deadline, answered: ref mut a @ false, .. } = self.security {
-                    *a = true;
-                    *deadline = now + PAIRING_OUTCOME;
-                    out.push(Action::ConfirmNumeric(link, yes));
+            Event::Answer(value, yes) => {
+                if let Security::Pairing { step: Step::Asking(Ask::Compare(asked)), .. } = self.security {
+                    if asked == value {
+                        self.answered(now, yes, out);
+                    }
                 }
             }
+            Event::Passkey(key) => {
+                if let Security::Pairing { step: ref mut step @ Step::PasskeyWanted, .. } = self.security {
+                    *step = Step::Asking(Ask::Passkey(key));
+                    out.push(Action::Passkey(link, key));
+                }
+            }
+            Event::Refuse => self.refuse(now, out),
             Event::Tick => {
-                match self.security {
-                    Security::Pairing { deadline, answered: false, .. } if now >= deadline + NUMERIC_BACKSTOP => {
-                        out.push(Action::ConfirmNumeric(link, false));
+                if let Security::Pairing { step: Step::Awaiting { refuse }, deadline } = self.security {
+                    if now >= deadline {
+                        if refuse {
+                            out.push(Action::ConfirmNumeric(link, false));
+                        }
                         self.fail_pairing(out);
                     }
-                    Security::Pairing { deadline, answered: true, .. } if now >= deadline => self.fail_pairing(out),
-                    _ => {}
                 }
                 if self.asked_pair.is_some_and(|at| now >= at) {
                     self.asked_pair = None;
@@ -301,6 +345,39 @@ impl PhoneLink {
             }
             _ => {}
         }
+    }
+
+    /// The chip's timeout ends what a pairing asks. Unanswered, a comparison is refused only once
+    /// the chip's own outcome is overdue, which a refusal now would race.
+    fn lapse(&mut self, now: Instant) {
+        if let Security::Pairing { step: step @ (Step::Asking(_) | Step::PasskeyWanted), deadline } = self.security {
+            if now >= deadline {
+                let refuse = matches!(step, Step::Asking(Ask::Compare(_)));
+                self.security = Security::Pairing { step: Step::Awaiting { refuse }, deadline: deadline + NUMERIC_BACKSTOP };
+            }
+        }
+    }
+
+    fn refuse(&mut self, now: Instant, out: &mut Actions) {
+        match self.security {
+            Security::Pairing { step: Step::Asking(Ask::Compare(_)), .. } => self.answered(now, false, out),
+            // No passkey: the chip's timeout ends it.
+            Security::Pairing { step: Step::Asking(Ask::Passkey(_)) | Step::PasskeyWanted, deadline } => {
+                self.security = Security::Pairing { step: Step::Awaiting { refuse: false }, deadline: deadline + NUMERIC_BACKSTOP };
+            }
+            _ => {}
+        }
+    }
+
+    fn answered(&mut self, now: Instant, yes: bool, out: &mut Actions) {
+        self.security = Security::Pairing { step: Step::Awaiting { refuse: false }, deadline: now + PAIRING_OUTCOME };
+        out.push(Action::ConfirmNumeric(self.link, yes));
+    }
+
+    fn pairing(&mut self, now: Instant, step: Step) {
+        self.security = Security::Pairing { step, deadline: now + NUMERIC_DEADLINE };
+        self.ask_pair = None;
+        self.asked_pair = None;
     }
 
     fn secure(&mut self) {

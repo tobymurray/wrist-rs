@@ -6,7 +6,7 @@ use common::*;
 use wrist_ble::{Reason, Millis, PairingStep};
 use wrist_ble::policy::chip;
 use wrist_ble::policy::peripheral::{Event, Peripheral, StopReason, GIVE_UP};
-use wrist_ble::policy::phone;
+use wrist_ble::policy::phone::{self, Ask};
 use wrist_ble::policy::plan::{Conflict, Verdict};
 use wrist_ble::policy::profile::{Contact, Reading};
 use wrist_ble::policy::status::{status, PeerState, PhoneStatus, RadioStatus, Unreachable};
@@ -43,17 +43,30 @@ fn phone_pairing_shows_the_value_and_the_time_left() {
     phone_up(&mut state, t(0));
     state.phone = state.phone.step(t(1_000), phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(123_456)))).0;
     let now = t(19_000);
-    assert_eq!(status(&state, now).phone, PhoneStatus::Pairing { value: wrist_ble::SixDigits::from_low_digits(123_456), left: Millis::secs(12) });
+    assert_eq!(status(&state, now).phone, PhoneStatus::Pairing { ask: Some(Ask::Compare(wrist_ble::SixDigits::from_low_digits(123_456))), left: Millis::secs(12) });
     assert_eq!(phone_token(&state, now), "pairing(123456,12s)");
 }
 
 #[test]
-fn phone_pairing_rejected_at_its_deadline_shows_no_time_left() {
+fn phone_pairing_past_its_deadline_asks_nothing() {
     let mut state = ready(t(0));
     phone_up(&mut state, t(0));
     state.phone = state.phone.step(t(1_000), phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(123_456)))).0;
     state.phone = state.phone.step(t(31_000), phone::Event::Tick).0;
-    assert_eq!(status(&state, t(32_000)).phone, PhoneStatus::Pairing { value: wrist_ble::SixDigits::from_low_digits(123_456), left: Millis(0) });
+    assert_eq!(status(&state, t(32_000)).phone, PhoneStatus::Pairing { ask: None, left: Millis(0) });
+}
+
+#[test]
+fn phone_passkey_shows_once_given_and_no_digits_once_a_comparison_is_answered() {
+    let mut state = ready(t(0));
+    phone_up(&mut state, t(0));
+    state.phone = state.phone.step(t(1_000), phone::Event::Pairing(phone(), PairingStep::PasskeyWanted)).0;
+    assert_eq!(phone_token(&state, t(1_000)), "pairing");
+    state.phone = state.phone.step(t(2_000), phone::Event::Passkey(wrist_ble::SixDigits::from_low_digits(42))).0;
+    assert_eq!(phone_token(&state, t(2_000)), "pairing(passkey:000042,29s)");
+    state.phone = state.phone.step(t(1_000), phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(7)))).0;
+    state.phone = state.phone.step(t(2_000), phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(7), true)).0;
+    assert_eq!(status(&state, t(2_000)).phone, PhoneStatus::Pairing { ask: None, left: Millis(0) });
 }
 
 #[test]

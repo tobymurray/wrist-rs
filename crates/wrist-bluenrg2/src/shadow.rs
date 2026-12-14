@@ -9,12 +9,13 @@ pub mod verdict;
 
 use bluenrg2::opcode;
 use wrist_ble::{
-    AddrKind, BdAddr, ChipInfo, ConnHandle, ConnParams, Failure, FailureKind, Fault, Instant, LeConnRole, LinkParams, LinkStatus, Op, OpId, OpKind, Outcome, PeerAddr, RadioEvent, Snapshot,
-    MAX_LINKS,
+    AddrKind, BdAddr, ChipInfo, ConnHandle, ConnParams, Failure, FailureKind, Fault, Instant, LeConnRole, LinkParams, LinkStatus, Op, OpId, OpKind, Outcome, PeerAddr, RadioEvent, SixDigits,
+    Snapshot, MAX_LINKS,
 };
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::{Core, Counters, Input, Omitted, Tell};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
+use wrist_ble::policy::phone::Ask;
 use wrist_ble::policy::State;
 use crate::events::Translator;
 use crate::ops::Links;
@@ -462,10 +463,26 @@ impl<O: Observer> Shadow<O> {
         self.core.phone_params()
     }
 
-    /// `ble yes` or `ble no`.
-    pub fn answer(&mut self, at: Instant, yes: bool) {
+    /// The user's answer to the comparison of `value`; whether the phone's pairing asked it.
+    pub fn answer(&mut self, at: Instant, value: SixDigits, yes: bool) -> bool {
         self.advance(at);
-        self.feed(Input::Answer(yes));
+        let asked = self.state().phone.ask() == Some(Ask::Compare(value));
+        self.feed(Input::Answer(value, yes));
+        asked
+    }
+
+    /// The driver's passkey; whether the phone's pairing wanted it.
+    pub fn passkey(&mut self, at: Instant, key: SixDigits) -> bool {
+        self.advance(at);
+        let wanted = self.state().phone.wants_passkey();
+        self.feed(Input::Passkey(key));
+        wanted
+    }
+
+    /// The driver will not let the phone's pairing bond.
+    pub fn refuse_pairing(&mut self, at: Instant) {
+        self.advance(at);
+        self.feed(Input::RefusePairing);
     }
 
     /// The driver's bring-up stopped short of the chip being up.

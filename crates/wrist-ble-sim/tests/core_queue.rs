@@ -71,8 +71,9 @@ fn a_numeric_answer_survives_a_queue_of_parameter_answers() {
     for link in [0x801, 0x802, 0x803, 0x804] {
         h.peer_request(link);
     }
-    h.hold(Input::Radio(RadioEvent::Pairing(PairingEvent { link: phone(), step: PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(123_456)) })));
-    h.hold(Input::Answer(true));
+    let value = wrist_ble::SixDigits::from_low_digits(123_456);
+    h.hold(Input::Radio(RadioEvent::Pairing(PairingEvent { link: phone(), step: PairingStep::Numeric(value) })));
+    h.hold(Input::Answer(value, true));
     h.release();
     assert!(h.ops.contains(&Op::ConfirmNumeric(phone(), true)), "{:?}", h.ops);
     assert_eq!(h.core.counters.dropped, 0);

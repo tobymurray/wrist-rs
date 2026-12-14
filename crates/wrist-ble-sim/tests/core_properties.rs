@@ -202,7 +202,14 @@ proptest! {
                 3 => phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(value))),
                 4 => phone::Event::Pairing(phone(), PairingStep::Failed(None)),
                 5 => phone::Event::BondLost(phone()),
-                6 => phone::Event::Answer(value % 2 == 0),
+                // The digits asked, mostly.
+                6 => {
+                    let asked = match state.phone.ask() {
+                        Some(phone::Ask::Compare(v)) if value % 3 != 0 => v,
+                        _ => wrist_ble::SixDigits::from_low_digits(value),
+                    };
+                    phone::Event::Answer(asked, value % 2 == 0)
+                }
                 // What a resync found after lost events: encrypted, not, or the chip couldn't say.
                 7 => phone::Event::Resynced(phone(), [Some(true), Some(false), None][(value % 3) as usize]),
                 _ => phone::Event::Tick,

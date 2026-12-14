@@ -5,7 +5,7 @@ use wrist_ble::{Activities, Admitted, Change, ConnHandle, ConnParams, Duration, 
 use wrist_ble::policy::chip::{self, Chip, ChipMachine, FaultCause, StartId};
 use wrist_ble::policy::goals::Power;
 use wrist_ble::policy::peripheral::{self as per, Event, Peripheral, Stage, StopReason, Then, GIVE_UP};
-use wrist_ble::policy::phone::{self, Action, Phone, Security};
+use wrist_ble::policy::phone::{self, Action, Ask, Phone, Security, Step};
 use wrist_ble::policy::plan::{fingerprint, Conflict, Refused, REFUSED_CAPACITY};
 use wrist_ble::policy::status::PeerState;
 
@@ -63,10 +63,11 @@ fn phone_parameters_wait_out_a_pairing() {
 fn phone_numeric_comparison_is_left_to_the_chips_timeout() {
     let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(42))));
     let deadline = 1_000 + u64::from(phone::NUMERIC_DEADLINE.0);
-    assert_eq!(p.deadline(), Some(t(deadline) + phone::NUMERIC_BACKSTOP));
+    assert_eq!(p.deadline(), Some(t(deadline)));
     let (p, a) = actions(p, deadline, phone::Event::Tick);
     assert_eq!(a, NONE);
     assert!(matches!(p, Phone::Up(l) if matches!(l.security, Security::Pairing { .. })));
+    assert_eq!((p.ask(), p.deadline()), (None, Some(t(deadline) + phone::NUMERIC_BACKSTOP)));
     let (p, a) = actions(p, deadline + 2, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert_eq!(a, NONE);
     assert!(matches!(p, Phone::Up(l) if l.security == Security::Unsecured));
@@ -84,7 +85,7 @@ fn phone_numeric_comparison_the_chip_never_ends_is_refused_at_the_backstop() {
     assert!(matches!(p, Phone::Up(l) if l.security == Security::Unsecured));
     assert!(p.may_ask_params(t(backstop)));
     assert_eq!(p.deadline(), None);
-    assert_eq!(actions(p, backstop + 500, phone::Event::Answer(true)).1, NONE);
+    assert_eq!(actions(p, backstop + 500, phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(42), true)).1, NONE);
     // The chip's refusal, late, changes nothing.
     let (q, a) = actions(p, backstop + 600, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert_eq!((q, a), (p, NONE));
@@ -99,20 +100,46 @@ fn phone_numeric_backstop_after_a_lost_bond_tells_it() {
 }
 
 #[test]
-fn phone_answer_past_the_deadline_is_still_passed_on() {
+fn phone_answer_past_the_chips_timeout_is_not_passed_on() {
     let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(42))));
-    let late = 1_000 + u64::from(phone::NUMERIC_DEADLINE.0) + 1_000;
-    let (p, a) = actions(p, late, phone::Event::Answer(false));
+    let deadline = 1_000 + u64::from(phone::NUMERIC_DEADLINE.0);
+    let (p, a) = actions(p, deadline, phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(42), true));
+    assert_eq!(a, NONE);
+    assert_eq!((p.ask(), p.deadline()), (None, Some(t(deadline) + phone::NUMERIC_BACKSTOP)));
+}
+
+/// An answer to other digits, such as a press queued behind a new comparison, is not passed on.
+#[test]
+fn phone_answer_to_other_digits_is_not_passed_on() {
+    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(42))));
+    assert_eq!(actions(p, 2_000, phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(41), true)), (p, NONE));
+}
+
+/// Refused by the driver: a comparison is answered no, a passkey never given.
+#[test]
+fn phone_pairing_refused_asks_nothing() {
+    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(42))));
+    let (p, a) = actions(p, 1_100, phone::Event::Refuse);
     assert_eq!(a, [Action::ConfirmNumeric(phone(), false)]);
-    assert_eq!(p.deadline(), Some(t(late) + phone::PAIRING_OUTCOME));
+    assert_eq!((p.ask(), p.deadline()), (None, Some(t(1_100) + phone::PAIRING_OUTCOME)));
+    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::PasskeyWanted));
+    let (p, a) = actions(p, 1_100, phone::Event::Refuse);
+    assert_eq!(a, NONE);
+    assert!(!p.wants_passkey());
+    assert_eq!(actions(p, 1_200, phone::Event::Passkey(wrist_ble::SixDigits::from_low_digits(42))), (p, NONE));
+    let backstop = t(1_000) + phone::NUMERIC_DEADLINE + phone::NUMERIC_BACKSTOP;
+    assert_eq!(p.deadline(), Some(backstop));
+    let (p, a) = actions(p, backstop.0, phone::Event::Tick);
+    assert_eq!(a, NONE);
+    assert!(matches!(p, Phone::Up(l) if l.security == Security::Unsecured));
 }
 
 #[test]
 fn phone_answer_is_passed_on_once() {
     let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(42))));
-    let (p, a) = actions(p, 2_000, phone::Event::Answer(true));
+    let (p, a) = actions(p, 2_000, phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(42), true));
     assert_eq!(a, [Action::ConfirmNumeric(phone(), true)]);
-    let (p, a) = actions(p, 2_100, phone::Event::Answer(true));
+    let (p, a) = actions(p, 2_100, phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(42), true));
     assert_eq!(a, NONE);
     let (p, _) = actions(p, 2_500, phone::Event::Encryption(phone(), true));
     assert!(matches!(p, Phone::Up(l) if l.security == Security::Secure));
@@ -121,7 +148,7 @@ fn phone_answer_is_passed_on_once() {
 #[test]
 fn phone_pairing_with_no_outcome_fails_after_the_security_managers_timeout() {
     let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(42))));
-    let (p, _) = actions(p, 2_000, phone::Event::Answer(true));
+    let (p, _) = actions(p, 2_000, phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(42), true));
     assert_eq!(p.deadline(), Some(t(2_000) + phone::PAIRING_OUTCOME));
     let (p, _) = actions(p, 31_999, phone::Event::Tick);
     assert!(matches!(p, Phone::Up(l) if matches!(l.security, Security::Pairing { .. })));
@@ -135,7 +162,7 @@ fn phone_pairing_with_no_outcome_fails_after_the_security_managers_timeout() {
 fn phone_pairing_with_no_outcome_after_a_lost_bond_tells_it() {
     let (p, _) = actions(up(0), 500, phone::Event::BondLost(phone()));
     let (p, _) = actions(p, 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(42))));
-    let (p, _) = actions(p, 2_000, phone::Event::Answer(true));
+    let (p, _) = actions(p, 2_000, phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(42), true));
     let (_, a) = actions(p, 32_000, phone::Event::Tick);
     assert_eq!(a, [Action::TellBondLost(phone())]);
 }
@@ -175,11 +202,46 @@ fn phone_bond_lost_is_told_in_either_order() {
     assert_eq!(a, NONE);
 }
 
+/// The driver's passkey goes to the chip once, and only for the pairing that wants one.
+#[test]
+fn phone_passkey_is_given_once_to_the_pairing_that_wants_it() {
+    let key = wrist_ble::SixDigits::from_low_digits(42);
+    let (p, a) = actions(up(0), 1_000, phone::Event::Passkey(key));
+    assert_eq!((p, a), (up(0), NONE), "no pairing wants one");
+    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::PasskeyWanted));
+    let (p, a) = actions(p, 1_200, phone::Event::Passkey(key));
+    assert_eq!(a, [Action::Passkey(phone(), key)]);
+    assert!(matches!(p, Phone::Up(l) if l.security == Security::Pairing { step: Step::Asking(Ask::Passkey(key)), deadline: t(1_000) + phone::NUMERIC_DEADLINE }), "{p:?}");
+    assert_eq!(actions(p, 1_300, phone::Event::Passkey(wrist_ble::SixDigits::from_low_digits(7))), (p, NONE));
+    assert_eq!(actions(p, 1_300, phone::Event::Answer(key, true)), (p, NONE), "a passkey is no comparison");
+    let (compare, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(key)));
+    assert_eq!(actions(compare, 1_200, phone::Event::Passkey(key)), (compare, NONE));
+}
+
+/// A passkey pairing whose outcome is lost fails at the comparison's backstop, with nothing to
+/// answer.
+#[test]
+fn phone_passkey_pairing_with_no_outcome_fails_at_the_backstop() {
+    for given in [false, true] {
+        let (mut p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::PasskeyWanted));
+        if given {
+            p = actions(p, 1_200, phone::Event::Passkey(wrist_ble::SixDigits::from_low_digits(42))).0;
+        }
+        let backstop = 1_000 + u64::from(phone::NUMERIC_DEADLINE.0 + phone::NUMERIC_BACKSTOP.0);
+        assert_eq!(p.deadline(), Some(t(1_000) + phone::NUMERIC_DEADLINE));
+        let (p, a) = actions(p, backstop - 1, phone::Event::Tick);
+        assert!(a.is_empty() && matches!(p, Phone::Up(l) if matches!(l.security, Security::Pairing { .. })));
+        let (p, a) = actions(p, backstop, phone::Event::Tick);
+        assert_eq!(a, NONE);
+        assert!(matches!(p, Phone::Up(l) if l.security == Security::Unsecured));
+    }
+}
+
 #[test]
 fn phone_comparison_outlasts_a_resync_that_cannot_tell() {
     let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(42))));
     let (p, _) = actions(p, 2_000, phone::Event::Resynced(phone(), None));
-    assert_eq!(actions(p, 5_000, phone::Event::Answer(true)).1, [Action::ConfirmNumeric(phone(), true)]);
+    assert_eq!(actions(p, 5_000, phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(42), true)).1, [Action::ConfirmNumeric(phone(), true)]);
 }
 
 #[test]
@@ -270,7 +332,7 @@ fn phone_security_request_outcome_is_the_chips_when_it_comes() {
     assert_eq!(p.deadline(), None);
     let (p, _) = actions(up(0), 5_000, phone::Event::Tick);
     let (p, _) = actions(p, 6_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(7))));
-    assert_eq!(p.deadline(), Some(t(6_000) + phone::NUMERIC_DEADLINE + phone::NUMERIC_BACKSTOP));
+    assert_eq!(p.deadline(), Some(t(6_000) + phone::NUMERIC_DEADLINE));
 }
 
 /// A failure event lost leaves a link unsecured, its ask spent: its deadline ends the wait, and a
@@ -282,7 +344,7 @@ fn phone_link_whose_failure_was_lost_is_not_held_for_life() {
     let (q, a) = actions(p, outcome.0, phone::Event::Tick);
     assert_eq!(a, NONE);
     assert!(q.may_ask_params(outcome));
-    let (p, _) = actions(p, 7_000, phone::Event::Pairing(phone(), PairingStep::PasskeyWanted));
+    let (p, _) = actions(p, 7_000, phone::Event::Pairing(phone(), PairingStep::Complete));
     let (p, a) = actions(p, 20_000, phone::Event::Resynced(phone(), Some(false)));
     assert_eq!(a, NONE);
     assert!(matches!(p, Phone::Up(l) if l.since == t(20_000) && l.security == Security::Unsecured), "{p:?}");
@@ -1053,17 +1115,15 @@ fn phone_link_of_unknown_security_found_unencrypted_is_asked_to_pair_in_time() {
     assert_eq!(actions(p, 34_999, phone::Event::Tick).1, NONE);
 }
 
-/// A pairing the central begins on an unsecured link has until its outcome's deadline; on a
+/// A pairing the central completes on an unsecured link has until its outcome's deadline; on a
 /// secure link a late step sets none.
 #[test]
 fn phone_pairing_the_central_began_waits_for_its_outcome() {
-    for step in [PairingStep::PasskeyWanted, PairingStep::Complete] {
-        let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), step));
-        assert_eq!(p.deadline(), Some(t(1_000) + phone::SECURITY_REQUEST_OUTCOME), "{step:?}");
-        let (secure, _) = actions(up(0), 500, phone::Event::Encryption(phone(), true));
-        let (p, _) = actions(secure, 1_000, phone::Event::Pairing(phone(), step));
-        assert_eq!(p.deadline(), None, "{step:?}");
-    }
+    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Complete));
+    assert_eq!(p.deadline(), Some(t(1_000) + phone::SECURITY_REQUEST_OUTCOME));
+    let (secure, _) = actions(up(0), 500, phone::Event::Encryption(phone(), true));
+    let (p, _) = actions(secure, 1_000, phone::Event::Pairing(phone(), PairingStep::Complete));
+    assert_eq!(p.deadline(), None);
 }
 
 #[test]

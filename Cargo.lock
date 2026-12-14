@@ -1771,6 +1771,8 @@ dependencies = [
  "stateright",
  "wrist-ble",
  "wrist-bluenrg2",
+ "wrist-display",
+ "wrist-logic",
 ]
 
 [[package]]

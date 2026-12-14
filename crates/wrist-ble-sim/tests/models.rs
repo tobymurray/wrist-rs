@@ -265,7 +265,10 @@ impl Model for Phones {
                 phone::Event::Pairing(link(), PairingStep::PasskeyWanted),
                 phone::Event::BondLost(link()),
                 phone::Event::ParamsChanged(link()),
-                phone::Event::Answer(true),
+                phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(1), true),
+                phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(3), true),
+                phone::Event::Refuse,
+                phone::Event::Passkey(wrist_ble::SixDigits::from_low_digits(2)),
                 phone::Event::Resynced(link(), Some(true)),
                 phone::Event::Resynced(link(), Some(false)),
                 phone::Event::Resynced(link(), None),
@@ -310,7 +313,8 @@ impl Model for Phones {
             }
             phone::Event::Resynced(_, None) if n.showing.is_none() => n.encrypted = None,
             phone::Event::Pairing(_, PairingStep::Numeric(_)) => n.showing = Some(now),
-            phone::Event::Pairing(_, PairingStep::Failed(None)) => n.showing = None,
+            // A passkey wanted is a new pairing: the chip wants no answer to the comparison before it.
+            phone::Event::Pairing(_, PairingStep::Failed(None) | PairingStep::PasskeyWanted) => n.showing = None,
             _ => {}
         }
         for a in actions.iter() {
@@ -334,6 +338,9 @@ impl Model for Phones {
             Property::always("the lost bond told at most once a link", |_, s: &PhoneModel| s.told <= 1),
             Property::always("a comparison is answered by its backstop", |_, s: &PhoneModel| {
                 s.showing.is_none_or(|at| s.now.since(at) <= phone::NUMERIC_DEADLINE + phone::NUMERIC_BACKSTOP)
+            }),
+            Property::always("a comparison asks nothing past the chip's timeout", |_, s: &PhoneModel| {
+                !matches!(s.phone.ask(), Some(phone::Ask::Compare(_))) || s.showing.is_some_and(|at| s.now < at + phone::NUMERIC_DEADLINE)
             }),
             Property::always("the machine's link is the radio's", |_, s: &PhoneModel| s.up == matches!(s.phone, Phone::Up(_))),
         ]

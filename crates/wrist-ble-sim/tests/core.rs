@@ -96,7 +96,7 @@ fn the_deadline_announces_securing_turning_unsecured() {
     let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
     let link = ConnHandle::new(0x801);
     phone_up(&mut h, 1_000, link);
-    h.at(1_200, Input::Radio(RadioEvent::Pairing(PairingEvent { link, step: PairingStep::PasskeyWanted })));
+    h.at(1_200, Input::Radio(RadioEvent::Pairing(PairingEvent { link, step: PairingStep::Complete })));
     assert_eq!(status(&h.core.state, h.now).phone, PhoneStatus::Securing);
     let next = h.next().unwrap();
     assert!(next <= Instant(1_000) + ASK_TO_PAIR_AFTER + Millis(1), "{next:?}");
@@ -148,6 +148,49 @@ fn the_deadline_counts_the_pairing_down_each_second() {
     assert_eq!(marks, [1_500, 2_500, 3_500]);
     let PhoneStatus::Pairing { left, .. } = status(&h.core.state, Instant(3_500)).phone else { panic!() };
     assert_eq!(left, Millis(NUMERIC_DEADLINE.0 - 3_000));
+}
+
+/// The driver's passkey reaches the chip as the core's operation.
+#[test]
+fn a_passkey_wanted_is_given_by_the_core() {
+    let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
+    let link = ConnHandle::new(0x801);
+    phone_up(&mut h, 0, link);
+    h.at(1_000, Input::Radio(RadioEvent::Pairing(PairingEvent { link, step: PairingStep::PasskeyWanted })));
+    let key = wrist_ble::SixDigits::from_low_digits(913_004);
+    h.at(1_100, Input::Passkey(key));
+    assert_eq!(h.ops.last(), Some(&Op::Passkey(link, key)));
+}
+
+/// A comparison whose outcome was lost with other events, then found encrypted by the resync:
+/// the page asks nothing, Select is the radio's switch again, and an answer is not passed on.
+#[test]
+fn a_resync_that_finds_the_link_encrypted_ends_the_comparisons_question() {
+    use wrist_display::glass::pages::{compose_bluetooth, Bluetooth, ATKINSON, EN_GB};
+    use wrist_logic::pages::{action, Action, Button, Page, Press};
+    let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
+    let link = ConnHandle::new(0x801);
+    phone_up(&mut h, 0, link);
+    let value = wrist_ble::SixDigits::from_low_digits(42_517);
+    h.at(1_000, Input::Radio(RadioEvent::Pairing(PairingEvent { link, step: PairingStep::Numeric(value) })));
+    let select = Press { button: Button::Select, long: false };
+    let page = |h: &Harness| {
+        let phone = status(&h.core.state, h.now).phone;
+        let (glass, _) = compose_bluetooth(&Bluetooth { phone, bonded: Some(1), key: None, retry: None }, &EN_GB, &ATKINSON);
+        (glass.lines().map(|l| l.text().to_owned()).collect::<Vec<_>>(), action(Page::Bluetooth, select, phone.ask()))
+    };
+    let (asked, press) = page(&h);
+    assert!(asked.iter().any(|t| t == "042517") && asked.iter().any(|t| t == "select: it matches"), "{asked:?}");
+    assert_eq!(press, Some(Action::Compare(value, true)));
+    h.at(2_000, Input::Radio(RadioEvent::EventsLost));
+    h.at(2_000, Input::Snapshot(Ok(snapshot_with(link, Some(true)))));
+    assert_eq!(status(&h.core.state, h.now).phone, PhoneStatus::Connected);
+    let (shown, press) = page(&h);
+    assert!(!shown.iter().any(|t| t == "042517" || t == "select: it matches"), "{shown:?}");
+    assert_eq!(press, Some(Action::ToggleBluetooth));
+    let ops = h.ops.len();
+    h.at(3_000, Input::Answer(value, true));
+    assert_eq!(h.ops[ops..], [], "a stale answer reached the chip");
 }
 
 /// A tap while the link is still being dropped towards a stop is kept until the stop, then acted on.

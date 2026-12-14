@@ -8,7 +8,7 @@
 //!
 //! Security. Pairing is LE Secure Connections with numeric comparison, MITM required: the
 //! central shows a number, `ble` on the USB console shows the same one, and `ble yes`
-//! answers it (`ble no`, or 60 s, rejects). With MITM required no unauthenticated key
+//! answers it (`ble no`, or no answer, rejects). With MITM required no unauthenticated key
 //! exists, so an encrypted link is a bonded central's. The console's RX characteristic asks
 //! the stack for an authenticated, encrypted link, and the watch checks too: nothing written
 //! over a link that is not encrypted is acted on, and the console's output is mirrored only to
@@ -81,7 +81,7 @@ use wrist_ble::{
 };
 use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
 use wrist_ble::policy::invariants::Invariant;
-use wrist_ble::policy::phone::{self, Phone};
+use wrist_ble::policy::phone::{Ask, Phone};
 use wrist_ble::policy::peripheral::Stage;
 use wrist_ble::policy::peripheral::fresh_for;
 use wrist_ble::policy::profile::{Kind, HEART_RATE};
@@ -89,7 +89,7 @@ use wrist_ble::policy::status::{next_change, status, PeerLog, PeerState, PhoneSt
 use wrist_display::glass::peers::{phone_link, Row, Sensor};
 use wrist_ble::policy::tally::Tally;
 use wrist_bluenrg2::shadow::verdict::Disagreement;
-use wrist_bluenrg2::shadow::{Mode, Observer, Recovery, Shadow, Unread, LOST};
+use wrist_bluenrg2::shadow::{record, Mode, Observer, Recovery, Shadow, Unread, LOST};
 use wrist_bluenrg2::bonds::{self, Listing};
 use wrist_bluenrg2::{client, commands};
 use wrist_bluenrg2::driver::{self, Driver, Got, Reply, Unanswered};
@@ -97,7 +97,7 @@ use wrist_bluenrg2::snapshot::{Snap, Snapping};
 use wrist_bluenrg2::start::{Setup, Start, Starting, Step};
 use wrist_bluenrg2::transport::{self, Counts};
 use wrist_logic::cadence::Cadence;
-use wrist_logic::pages::{KeyNotice, Pairing, Prompt};
+use wrist_logic::pages::KeyNotice;
 use wrist_bluenrg2::wake::ble::restart::{self, Boot};
 use wrist_bluenrg2::wake::ble::{server, Lines, Outbox, Power, Radio, Scan, Sink, Write, Writes};
 
@@ -161,8 +161,8 @@ enum Request {
     On,
     Off,
     Version,
-    Yes,
-    No,
+    /// `ble yes|no`, or a press: the answer to the comparison of these digits.
+    Answer(SixDigits, bool),
     Bonds,
     /// `ble status`: the core's status line, now.
     Status,
@@ -294,9 +294,6 @@ static DISCONNECT_FAILURES: AtomicU32 = AtomicU32::new(0);
 static UNKNOWN: AtomicU32 = AtomicU32::new(0);
 static BONDED: AtomicU8 = AtomicU8::new(0);
 static BONDED_READ: AtomicBool = AtomicBool::new(false);
-static PROMPT: Mutex<CriticalSectionRawMutex, Cell<Prompt>> = Mutex::new(Cell::new(Prompt::None));
-// The digits stop as the core gives up on the comparison and refuses it.
-const _: () = assert!(wrist_logic::pages::PROMPT_MS == (phone::NUMERIC_DEADLINE.0 + phone::NUMERIC_BACKSTOP.0) as u64);
 static KEY: Mutex<CriticalSectionRawMutex, Cell<KeyNotice<bluenrg2::Address>>> = Mutex::new(Cell::new(KeyNotice::None));
 /// The address written into the chip, little-endian as the chip holds it.
 static ADDRESS: [AtomicU8; 6] = [const { AtomicU8::new(0) }; 6];
@@ -411,8 +408,10 @@ pub fn command(args: &[u8], uart: Uart) {
         b"on" => Request::On,
         b"off" => Request::Off,
         b"version" => Request::Version,
-        b"yes" => Request::Yes,
-        b"no" => Request::No,
+        b"yes" | b"no" => match pairing() {
+            Some(Ask::Compare(value)) => Request::Answer(value, args == b"yes"),
+            _ => return uart.write_line("[ble] no comparison is waiting"),
+        },
         b"bonds" => Request::Bonds,
         b"status" => Request::Status,
         b"selftest" => Request::Selftest,
@@ -640,10 +639,11 @@ async fn write_radio(uart: Uart) {
         }
         KeyNotice::LostBond => uart.write_str("; the phone lost its key and failed to pair again; pair again from it"),
     }
-    let Some((pairing, value)) = waiting() else { return uart.write_line("") };
-    uart.write_str(match pairing {
-        Pairing::Passkey => "; TYPE this on the central: ",
-        Pairing::Compare => "; COMPARE with the central's number, then `ble yes` or `ble no`: ",
+    let Some(ask) = pairing() else { return uart.write_line("") };
+    let (Ask::Compare(value) | Ask::Passkey(value)) = ask;
+    uart.write_str(match ask {
+        Ask::Passkey(_) => "; TYPE this on the central: ",
+        Ask::Compare(_) => "; COMPARE with the central's number, then `ble yes` or `ble no`: ",
     });
     let _ = write!(Text(uart), "{value}");
     uart.write_line("");
@@ -686,7 +686,6 @@ fn retry_clock() -> Option<wrist_display::l10n::Clock> {
 pub fn page() -> wrist_display::glass::pages::Bluetooth {
     use wrist_display::glass::pages::{self, Bluetooth};
     let phone = page_phone();
-    let prompt = waiting();
     let key = match KEY.lock(Cell::get) {
         KeyNotice::None => None,
         KeyNotice::OldKey(..) => Some(pages::KeyNotice::OldKey),
@@ -694,7 +693,7 @@ pub fn page() -> wrist_display::glass::pages::Bluetooth {
     };
     let retry = matches!(phone, PhoneStatus::Fault { .. }).then(retry_clock).flatten();
     let bonded = BONDED_READ.load(Ordering::Relaxed).then(|| BONDED.load(Ordering::Relaxed));
-    Bluetooth { phone, prompt, bonded, key, retry }
+    Bluetooth { phone, bonded, key, retry }
 }
 
 /// The phone's link for the Bluetooth page: the core's status, or the radio's own state while the core is not running.
@@ -731,18 +730,9 @@ fn key_notice(f: impl FnOnce(&mut KeyNotice<bluenrg2::Address>)) {
     }
 }
 
-/// The pairing whose digits the page shows.
-pub fn pairing() -> Option<Pairing> {
-    waiting().map(|(pairing, _)| pairing)
-}
-
-/// When the page's digits stop waiting, if they are.
-pub fn pairing_ends() -> Option<Instant> {
-    PROMPT.lock(Cell::get).ends_ms(Instant::now().as_millis()).map(Instant::from_millis)
-}
-
-fn waiting() -> Option<(Pairing, SixDigits)> {
-    PROMPT.lock(Cell::get).waiting(Instant::now().as_millis())
+/// The digits the page shows.
+pub fn pairing() -> Option<Ask> {
+    page_phone().ask()
 }
 
 /// The radio off if it is on, starting or held after a fault, on otherwise: twice on a held
@@ -752,20 +742,9 @@ pub fn toggle() {
     let _ = REQUESTS.try_send(if off { Request::On } else { Request::Off });
 }
 
-/// The wearer's answer to the numeric comparison waiting, as `ble yes|no`, taken at once.
-pub fn answer(yes: bool) {
-    if answer_prompt(yes) {
-        WAKE.signal(());
-    }
-}
-
-fn answer_prompt(yes: bool) -> bool {
-    PROMPT.lock(|p| {
-        let mut prompt = p.get();
-        let answered = prompt.answer(yes, Instant::now().as_millis());
-        p.set(prompt);
-        answered
-    })
+/// The wearer's answer to the comparison of `value`, as `ble yes|no`.
+pub fn answer(value: SixDigits, yes: bool) {
+    let _ = REQUESTS.try_send(Request::Answer(value, yes));
 }
 
 #[embassy_executor::task]
@@ -819,7 +798,7 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
                     save_radio(false).await;
                     uart.write_line("[ble] already off");
                 }
-                Request::Yes | Request::No => uart.write_line("[ble] already off"),
+                Request::Answer(..) => uart.write_line("[ble] already off"),
             }
         }
         if !crate::modules::allowed(crate::modules::Slot::Link1) {
@@ -863,7 +842,6 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
         MIRROR.store(false, Ordering::Relaxed);
         ROOM.signal(());
         set_state(STATE_OFF);
-        clear_prompt();
         key_notice(KeyNotice::clear);
         save_radio(false).await;
         uart.write_line("[ble] off: chip held in reset");
@@ -921,7 +899,6 @@ struct Link<'d> {
     /// The last console write, to spot one delivered twice.
     writes: Writes,
     /// Deferred work raised by events, done from the main loop.
-    passkey_for: Option<ConnHandle>,
     recount_bonds: bool,
     /// The bonds read last, to name any the chip drops at a disconnect.
     bonds: Option<Listing>,
@@ -987,7 +964,6 @@ impl<'d> Link<'d> {
             uart,
             flash,
             writes: Writes::default(),
-            passkey_for: None,
             recount_bonds: false,
             bonds: None,
             check_bonds: false,
@@ -1123,8 +1099,7 @@ impl Link<'_> {
         let one = Duration::from_ticks(1);
         let state = State {
             now: tick(Instant::now()),
-            work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.recount_bonds || self.check_bonds || self.resolve_peer || self.passkey_for.is_some() || self.storming() || self.shadow.chip_acting(),
-            confirm_by: PROMPT.lock(Cell::get).owed().map(|(at, _)| tick(Instant::from_millis(at))),
+            work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.recount_bonds || self.check_bonds || self.resolve_peer || self.shadow.state().phone.wants_passkey() || self.storming() || self.shadow.chip_acting(),
             transfer: match &self.transfer {
                 None => Transfer::None,
                 Some(s) if s.started() => Transfer::Started,
@@ -1146,9 +1121,9 @@ impl Link<'_> {
             Request::On => self.uart.write_line("[ble] already on"),
             Request::Off => {}
             Request::Version => self.version().await,
-            Request::Yes | Request::No => {
-                if !answer_prompt(req == Request::Yes) {
-                    self.uart.write_line("[ble] no comparison is waiting");
+            Request::Answer(value, yes) => {
+                if !self.answer(value, yes) {
+                    self.uart.write_line("[ble] that comparison is no longer waiting");
                 }
             }
             Request::Bonds => self.list_bonds(Listed::Asked).await,
@@ -1279,23 +1254,21 @@ impl Link<'_> {
         if core::mem::take(&mut self.check_bonds) {
             self.list_bonds(Listed::Disconnected).await;
         }
-        if let Some(h) = self.passkey_for.take() {
-            self.answer_passkey(h).await;
+        if self.shadow.state().phone.wants_passkey() {
+            self.answer_passkey().await;
         }
-        let now = Instant::now().as_millis();
-        let (prompt, owed) = PROMPT.lock(|p| {
-            let prompt = p.get();
-            let owed = prompt.owed().filter(|&(at, _)| at <= now).map(|(_, yes)| yes);
-            if owed.is_some() {
-                p.set(Prompt::None);
-            }
-            (prompt, owed)
-        });
-        // Unanswered, the digits only stop: the core answers at its own deadline.
-        if let Some(yes) = owed.filter(|&yes| prompt == Prompt::Answered(yes)) {
-            trace::packet(trace::Dir::Answer, &[u8::from(yes)]);
-            self.shadow.answer(now_ms(), yes);
-        }
+    }
+
+    /// The comparison's answer, for the core and the trace; whether it was asked.
+    fn answer(&mut self, value: SixDigits, yes: bool) -> bool {
+        trace::packet(trace::Dir::Answer, &record::encode_answer(value, yes));
+        self.shadow.answer(now_ms(), value, yes)
+    }
+
+    /// The phone's pairing refused, for the core and the trace.
+    fn refuse(&mut self) {
+        trace::packet(trace::Dir::Refuse, &[]);
+        self.shadow.refuse_pairing(now_ms());
     }
 
     #[cfg(feature = "ble-probe")]
@@ -1406,7 +1379,6 @@ impl Link<'_> {
     async fn bring_up(&mut self) {
         self.shown = Some(Radio::Starting);
         self.show();
-        clear_prompt();
         {
             trace::packet(trace::Dir::Reset, &[]);
             trace::packet(trace::Dir::Mode, &[1]);
@@ -1774,35 +1746,24 @@ impl Link<'_> {
         let _ = self.submit(Op::Disconnect(link, DisconnectReason::RemoteUserTerminatedConn)).await;
     }
 
-    /// A random six-digit passkey from the controller's own generator, shown on the console
-    /// for the central to type, and given to the stack.
-    async fn answer_passkey(&mut self, link: ConnHandle) {
+    /// A random six-digit passkey from the controller's own generator, for the core to give the
+    /// stack and show for the central to type.
+    async fn answer_passkey(&mut self) {
         if !self.room_for_bond() {
-            // Unanswered, the pairing times out.
             self.refuse_pairing();
-            return clear_prompt();
+            return self.refuse();
         }
         let key = match self.command(HCI_LE_RAND, &[]).await {
             Ok(r) if r.len >= 4 => SixDigits::from_low_digits(u32::from_le_bytes([r.params[0], r.params[1], r.params[2], r.params[3]])),
             _ => {
                 self.uart.write_line("[ble] passkey request but no random number; pairing will fail");
-                return;
+                return self.refuse();
             }
         };
-        let shown = PROMPT.lock(|p| {
-            let mut prompt = p.get();
-            let shown = prompt.passkey(key, Instant::now().as_millis());
-            p.set(prompt);
-            shown
-        });
-        if !shown {
-            return self.uart.write_line("[ble] passkey ready after its pairing ended; not given");
+        trace::packet(trace::Dir::Passkey, &record::encode_passkey(key));
+        if !self.shadow.passkey(now_ms(), key) {
+            self.uart.write_line("[ble] passkey ready after its pairing ended; not given");
         }
-        crate::wake_display();
-        self.uart.write_str("[ble] pairing: type this passkey on the central: ");
-        let _ = write!(Text(self.uart), "{key}");
-        self.uart.write_line("");
-        let _ = self.submit(Op::Passkey(link, key)).await;
     }
 
     /// Send a command and wait for its Command Complete (or Command Status), handling every
@@ -2022,6 +1983,9 @@ impl Link<'_> {
             if linked.is_some() {
                 self.connected();
             }
+            // What the page shows of the old link, its pairing's digits too, goes with it now.
+            let now = self.shadow.now();
+            shown(&status(self.shadow.state(), now), now);
         }
         if self.encrypted() && !PROVEN.swap(true, Ordering::Relaxed) {
             PROVEN_NOW.signal(());
@@ -2059,7 +2023,11 @@ impl Link<'_> {
         let now = self.shadow.now();
         let s = status(self.shadow.state(), now);
         TALLY.lock(|t| t.set(self.shadow.core_tally()));
+        let was = page_phone().ask();
         shown(&s, now);
+        if let Some(ask) = s.phone.ask().filter(|&a| was != Some(a)) {
+            self.asked(ask);
+        }
         if self.status_log.due(now, &s) {
             write_status_line(self.uart, &s);
         }
@@ -2171,7 +2139,7 @@ impl Link<'_> {
             }
             Some(RadioEvent::LinkUp { link, role: LeConnRole::Central, .. }) => return strap_said(self.uart, link, "connected", None),
             Some(RadioEvent::LinkUp { .. }) => return,
-            Some(RadioEvent::Pairing(PairingEvent { step: PairingStep::Numeric(value), link })) if self.is_phone(link) => return self.compare(value),
+            Some(RadioEvent::Pairing(PairingEvent { step: PairingStep::Numeric(_), link })) if self.is_phone(link) => return self.compare(),
             Some(RadioEvent::Pairing(PairingEvent { step: PairingStep::LocalKeyMissing, link })) if self.is_phone(link) => {
                 if let Some(peer) = self.peer() {
                     key_notice(|k| k.refused(peer));
@@ -2327,13 +2295,12 @@ impl Link<'_> {
         status(self.shadow.state(), self.shadow.now()).phone == PhoneStatus::Connected
     }
 
-    /// The link is gone: the subscription and mirror, a pairing prompt and any transfer with it.
+    /// The link is gone: the subscription and mirror, and any transfer with it.
     fn link_gone(&mut self) {
         self.subscribed = false;
         self.identity = None;
         self.resolve_peer = false;
         self.set_mirror();
-        clear_prompt();
         if let Some(session) = self.transfer.take() {
             crate::update::abort(session);
         }
@@ -2363,21 +2330,26 @@ impl Link<'_> {
         self.outbox = Outbox::default();
         self.mtu = DEFAULT_MTU;
         self.finish_transfer = false;
-        self.passkey_for = None;
         self.recount_bonds = false;
     }
 
-    /// A numeric comparison on the phone's link.
-    fn compare(&mut self, value: SixDigits) {
+    /// A numeric comparison on the phone's link, refused with no room for its bond.
+    fn compare(&mut self) {
         if !self.room_for_bond() {
             self.refuse_pairing();
-            return PROMPT.lock(|p| p.set(Prompt::Answered(false)));
+            self.refuse();
         }
-        PROMPT.lock(|p| p.set(Prompt::Waiting(Pairing::Compare, value, Instant::now().as_millis())));
-        crate::wake_display();
-        self.uart.write_str("[ble] pairing: the central shows a number; if it is ");
+    }
+
+    /// What the phone's pairing asks, on the console.
+    fn asked(&self, ask: Ask) {
+        let (Ask::Compare(value) | Ask::Passkey(value)) = ask;
+        self.uart.write_str(match ask {
+            Ask::Compare(_) => "[ble] pairing: the central shows a number; if it is ",
+            Ask::Passkey(_) => "[ble] pairing: type this passkey on the central: ",
+        });
         let _ = write!(Text(self.uart), "{value}");
-        self.uart.write_line(", `ble yes` on the USB console (`ble no` rejects)");
+        self.uart.write_line(if let Ask::Compare(_) = ask { ", `ble yes` on the USB console (`ble no` rejects)" } else { "" });
     }
 
     /// `[ble] data length TX 251 octets in 2120 us, RX 27 octets in 328 us`.
@@ -2428,10 +2400,6 @@ impl Link<'_> {
             VendorEvent::PassKeyRequest { handle, .. } | VendorEvent::NumericComparison { handle, .. } if !self.is_phone(handle) => {
                 strap_said(self.uart, handle, "asked to pair with a number, which is not answered", None);
             }
-            VendorEvent::PassKeyRequest { handle, .. } => {
-                self.passkey_for = Some(handle);
-                PROMPT.lock(|p| p.set(Prompt::Asked));
-            }
             // A strap that asks to pair cannot compare a number, so the chip, held to compared
             // pairing for the phone, refuses it; the heart rate needs no encryption, so it is kept.
             VendorEvent::PairingComplete { handle, status, .. } if !self.is_phone(handle) && status.is_success() => {
@@ -2440,7 +2408,6 @@ impl Link<'_> {
             }
             VendorEvent::PairingComplete { handle, status, reason, .. } if !self.is_phone(handle) => strap_refused(self.uart, handle, status, reason),
             VendorEvent::PairingComplete { status, reason, .. } => {
-                clear_prompt();
                 if status.is_success() {
                     key_notice(KeyNotice::clear);
                     self.uart.write_line("[ble] paired");
@@ -2508,8 +2475,8 @@ impl Link<'_> {
 }
 
 fn set_state(state: u8) {
-    if state == STATE_OFF {
-        // The core stopped with the radio: its last word on the phone goes with it.
+    if state == STATE_OFF || state == STATE_STARTING {
+        // The core stopped or restarted with the radio: its last word on the phone goes with it.
         PHONE.lock(|p| p.set(PhoneStatus::Off));
     }
     let was = STATE.swap(state, Ordering::Relaxed);
@@ -2566,7 +2533,11 @@ fn shown(s: &CoreStatus, now: wrist_ble::Instant) {
             crate::glass::reading_held();
         }
     }
-    if phone_link(PHONE.lock(|p| p.replace(s.phone))) != phone_link(s.phone) {
+    let was = PHONE.lock(|p| p.replace(s.phone));
+    if was.ask() != s.phone.ask() {
+        // The Bluetooth page is held up while a pairing asks.
+        crate::wake_display();
+    } else if phone_link(was) != phone_link(s.phone) {
         redraw();
     }
     if SENSOR.lock(|p| p.replace(sensor)) != sensor {
@@ -2582,11 +2553,6 @@ fn redraw() {
 
 fn write_address(uart: Uart, a: bluenrg2::Address) {
     uart.write_str(console::address(a).as_str());
-}
-
-fn clear_prompt() {
-    PROMPT.lock(|p| p.set(Prompt::None));
-    crate::wake_display();
 }
 
 /// Why the bonds are read.

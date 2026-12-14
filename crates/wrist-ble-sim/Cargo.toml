@@ -14,6 +14,8 @@ wrist-ble.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 stateright = "0.31.0"
+wrist-display.workspace = true
+wrist-logic = { path = "../wrist-logic" }
 
 [lints]
 workspace = true
