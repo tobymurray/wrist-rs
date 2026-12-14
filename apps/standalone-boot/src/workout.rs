@@ -62,6 +62,7 @@ fn selected(kind: Kind) -> Plan {
 }
 
 /// The GPS state the workout page for `kind` shows, or none for a kind that takes no route.
+#[cfg(feature = "ble")]
 pub fn gps_view(kind: Kind) -> Option<wrist_display::glass::pages::WorkoutGps> {
     use wrist_display::glass::pages::WorkoutGps;
     if !kind.takes_gps() {
@@ -70,9 +71,8 @@ pub fn gps_view(kind: Kind) -> Option<wrist_display::glass::pages::WorkoutGps> {
     Some(match with(|w| w.session.as_ref().map(|s| s.plan.gps())).flatten() {
         Some(true) if crate::gnss::position().is_some() => WorkoutGps::Fixed,
         Some(true) => WorkoutGps::Searching,
-        Some(false) => WorkoutGps::Off,
         None if selected(kind).gps() => WorkoutGps::Selected,
-        None => WorkoutGps::Off,
+        Some(false) | None => WorkoutGps::Off,
     })
 }
 
