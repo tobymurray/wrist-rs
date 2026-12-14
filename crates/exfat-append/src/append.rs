@@ -8,9 +8,9 @@
 //!   here asks the verifier what comes next, and nothing else decides it: the bitmap sectors,
 //!   the run's sectors, the padding, the commit.
 //! - **Nothing is written until the volume is as planned.** Before the first write, fresh reads
-//!   show the run's bits still free and their sectors otherwise unchanged, the slot and the
-//!   padding still unused and their sector otherwise unchanged, and the source's first sector
-//!   unchanged.
+//!   show the run's bits still free and their sectors otherwise unchanged, the slot still
+//!   unused and its sector otherwise unchanged, the padding still unused, and the source's
+//!   first sector unchanged.
 //! - **Every write is built from what it changes.** A bitmap or directory write is read afresh
 //!   just before, built by the verifier from that before-image, checked by it, shown to the
 //!   guard, written, and read back. A data write is the source's bytes, checked by the verifier
@@ -223,10 +223,10 @@ impl<D: BlockDeviceWrite> Volume<D> {
     /// first sector is what it was. Then it makes the writes [`Plan::write`] lists, in order,
     /// the run read back before the first directory write.
     ///
-    /// Each write is first checked by the plan's [`Verifier`], then shown to `guard`, and only
-    /// then made. Every read and write is awaited, so an executor runs between them. The caller
-    /// keeps the plan's [`Record`](crate::Record) from before this call until it returns `Ok`
-    /// and the caller has marked the work done: after any error or reset, run
+    /// Each write is first checked by the plan's [`Verifier`](crate::Verifier), then shown to
+    /// `guard`, and only then made. Every read and write is awaited, so an executor runs between
+    /// them. The caller keeps the plan's [`Record`](crate::Record) from before this call until
+    /// it returns `Ok` and the caller has marked the work done: after any error or reset, run
     /// [`recover`](Volume::recover) with it before the next append.
     ///
     /// # Errors

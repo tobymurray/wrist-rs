@@ -115,7 +115,7 @@ impl File {
             self.fat = true;
             return Ok(Some(v.geometry.fat_lba(self.cluster)));
         }
-        // Less than a cluster, at most 32 MiB.
+        // Less than a cluster, which opening keeps within 32 bits.
         let in_cluster =
             u32::try_from(self.pos & heap.cluster_bytes().saturating_sub(1)).unwrap_or(0);
         Ok(Some(v.geometry.cluster_lba(self.cluster).saturating_add(in_cluster >> 9)))

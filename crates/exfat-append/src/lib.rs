@@ -67,8 +67,7 @@ pub(crate) const SECTOR_BYTES: u32 = SECTOR_SIZE as u32;
 /// The storage under a volume: a card, a disk image or a partition of either, read a 512-byte
 /// sector at a time by its logical block address.
 ///
-/// The crate awaits one read at a time and does a bounded amount of work between reads, so a
-/// read that yields to an executor keeps every call short.
+/// The crate awaits one read at a time.
 pub trait BlockDevice {
     /// What a failed read reports.
     type Error;

@@ -248,8 +248,8 @@ reads back before the first directory write. An undo walks its own list the same
 a checksum, a CRC, a verifier's comparison, one directory entry, a FAT lookup. The drivers await
 every device read and write and every source fill, but a device or a source may finish without
 yielding and a read the cache serves awaits nothing, so the drivers also yield to the executor
-themselves after every eight steps, whatever they were. Between two yields a call does at most
-eight steps' work, plus what the device and the source do without yielding.
+themselves every few steps, whatever they were. Between two yields a call does at most those
+few steps' work, plus what the device and the source do without yielding.
 
 **Size.** Built for the watch (`thumbv8m.main-none-eabihf`, `opt-level = "z"`, LTO), with a
 device and a source that call out to C, the crate's code is about 10.2 KB for opening a volume,
@@ -264,7 +264,7 @@ append's holds its sector to write.
 
 - **One write.** It appends files to a directory and writes nothing else, anywhere.
 - **Volumes below 2 TiB of the device**, and appended files of at most [`MAX_APPEND_LEN`]
-  (1 GiB): it counts sectors and an append's bytes in 32 bits. A volume that ends past device
+  bytes: it counts sectors and an append's bytes in 32 bits. A volume that ends past device
   sector 2^32 is refused at open, as `VolumeLength`. Files it reads may be of any length.
 - **Names of at most [`MAX_APPEND_NAME`] ASCII characters** for a new file: its set must fit
   one sector. The last may not be a dot or a space, which FatFs and Windows drop.
@@ -277,7 +277,7 @@ append's holds its sector to write.
   does not fit the crate's memory budget.
 - **Bounded work.** Every walk has a bound: a chain no longer than the heap or the largest
   directory, a directory no longer than its length, a file no longer than its clusters. Under
-  an async executor no call holds it for longer than eight steps (above). Opening a volume reads
+  an async executor no call holds it for longer than a few steps (above). Opening a volume reads
   its boot regions, its root, the up-case table and a few FAT and bitmap sectors.
 - **Memory.** A `Volume` holds its device and a one-sector cache. An [`Entry`] holds its name,
   up to 255 UTF-16 code units, and a [`Plan`] the new file's name.
@@ -301,7 +301,7 @@ mounts it and reads every file it held byte for byte; the new file is whole or a
 sector outside the plan's changed; and the only bits left set with no entry are the append's
 own. The append runs once and each cut forks it: a copy-on-write image with the writes before
 the cut applied, and the torn one, so an append's cuts take time linear in its writes.
-`EXFAT_CUT_CASES` sets how many volumes, 32 by default; an ignored test runs more. Every byte
+`EXFAT_CUT_CASES` sets how many volumes; an ignored test runs more. Every byte
 of every bitmap and directory write, changed, is refused by the verifier.
 
 The crate's tests build it with `opt-level = 1` (the workspace's `Cargo.toml`), with its
