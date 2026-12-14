@@ -459,30 +459,37 @@ firmware image.
 ### UNA's image header (`.gld` and `.ota`)
 
 A `.gld` (the shipped image on `UNA BOOT`) and an `.ota` (an update) share one format: a
-64-byte header, then the payload. Words are little-endian. Read from 14 files: the
-`UnaWatch-Kernel_1.0.3.gld` on one watch's `UNA BOOT`, and every kernel `.ota` UNA has
-published (1.4.0 to 1.6.2 with their release candidates, each matching its GitHub SHA-256).
+64-byte header, then AES-256-CBC over a 16-byte subheader (length and CRC-32 of the image,
+then two zero words) and the image, zero-padded to 16 bytes, with 16 more when its length
+is 16 past a multiple of 512. Every watch's bootloader takes the same key and IV, which UNA
+publishes. Words are little-endian. [`tools/make-ota.py`](tools/make-ota.py) writes the
+format, and repacking UNA's 1.7.0 `.bin` with it gives UNA's 1.7.0 `.ota` byte for byte.
 
-| Offset | Size | Field | Values seen | Status |
-|---|---|---|---|---|
-| `0x00` | 4 | Header format version | `1` in all 14 | LIKELY |
-| `0x04` | 4 | CRC-32 of the payload | matches in all 14 | CONFIRMED |
-| `0x08` | 4 | Payload length, file size − 64 | matches in all 14 | CONFIRMED |
-| `0x0C` | 4 | Unknown: different in every file, also between a release candidate and its release of the same size. Not a CRC-32 of the payload or header, nor a SHA-256 prefix | e.g. `0xA4980244` (1.0.3), `0xECA1AE9D` (1.6.2) | UNKNOWN |
-| `0x10` | 1 | Unknown | `1` in all 14 | UNKNOWN |
-| `0x11` | 1 | Image type: 2 shipped, 1 update | `2` in the `.gld`, `1` in all 13 `.ota` | LIKELY: one `.gld` seen |
-| `0x12` | 2 | Zero | `0` in all 14 | CONFIRMED |
-| `0x14` | 4 | Version: patch, minor, major, then a zero byte | `03 00 01 00` is 1.0.3 | CONFIRMED |
-| `0x18` | 24 | Version suffix, ASCII, zero-padded | `rc3` in 1.5.0-rc3; empty in releases | CONFIRMED |
-| `0x30` | 4 | Unknown | `3` in all 14 | UNKNOWN |
-| `0x34` | 8 | Reserved | zero in all 14 | CONFIRMED zero |
-| `0x3C` | 4 | CRC-32 of header bytes `0x00`–`0x3B` | matches in all 14 | CONFIRMED |
+| Offset | Size | Field |
+|---|---|---|
+| `0x00` | 4 | Header format version, `1` |
+| `0x04` | 4 | CRC-32 of the payload |
+| `0x08` | 4 | Payload length, file size − 64 |
+| `0x0C` | 4 | CRC-32 of the padded image |
+| `0x10` | 1 | Format version of the fields after it, `1` |
+| `0x11` | 1 | Image type: 1 update (`.ota`), 2 shipped (`.gld`), 4 library and kernel (`.lib`) |
+| `0x12` | 2 | Zero |
+| `0x14` | 4 | Version: patch, minor, major, then a zero byte |
+| `0x18` | 24 | Version suffix, ASCII, zero-padded (`rc3` in 1.5.0-rc3; empty in releases) |
+| `0x30` | 4 | Shared library version: patch, minor, major, then a zero byte (`3`, 0.0.3, from 1.0.3 to 1.7.0) |
+| `0x34` | 8 | Zero |
+| `0x3C` | 4 | CRC-32 of header bytes `0x00`–`0x3B` |
 
-The payload is encrypted: 8.0 bits of entropy per byte and no vector table. Every payload
-length is a multiple of 16 bytes, not of 32, which fits a 16-byte block cipher such as
-AES (LIKELY). Two files of the same size, a release candidate and its release, share only
-1 byte in 256 at the same offsets, as two unrelated ciphertexts would. The CRCs catch a
-damaged copy, not a forged one. A second `.gld`, such as 1.0.2, would confirm byte `0x11`.
+Before it installs, the bootloader checks the size (at most the flash from `0x08060000`, and
+a multiple of 16), the header CRC, that the type matches the file's extension, the payload
+CRC and, while writing, the image CRC. It compares the library version with the installed
+library's only when `0x30` is nonzero, and accepts any kernel version. The CRCs catch a
+damaged copy, not a forged one.
+
+Sources: una-kernel-public `v1.7.0`, `Software/Utilities/Scripts/firmware_packer/`
+(`encrypt_firmware.py`, `post_build.py`), `una-bootloader/Software/Keys/SecurityKeys.pem`,
+and `una-bootloader/Exe/UnaBootloader_0.1.4.hex` read as code for the checks; the stock
+1.6.0, 1.6.2 and 1.7.0 `.ota` decrypted.
 
 ## DMA channels the image uses
 
