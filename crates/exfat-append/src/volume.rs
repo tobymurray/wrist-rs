@@ -31,6 +31,8 @@ pub struct Geometry {
     boot: Boot,
     /// The device sector of the boot sector.
     start: u64,
+    /// The main boot region's checksum.
+    checksum: u32,
 }
 
 impl Geometry {
@@ -86,6 +88,14 @@ impl Geometry {
     #[must_use]
     pub fn serial(&self) -> u32 {
         self.boot.serial
+    }
+
+    /// The main boot region's checksum, as its checksum sector holds it: over its first 11
+    /// sectors, so over the serial number and the whole layout, but not `VolumeFlags` or
+    /// `PercentInUse`, which a writer may change.
+    #[must_use]
+    pub fn boot_checksum(&self) -> u32 {
+        self.checksum
     }
 
     /// `VolumeFlags` from the main boot sector: `VolumeDirty` is 0x02 and `MediaFailure` 0x04.
@@ -158,7 +168,7 @@ impl<D: BlockDevice> Volume<D> {
     ) -> Result<Self, Error<D::Error>> {
         let mut volume = Volume {
             device,
-            geometry: Geometry { boot: Boot::default(), start },
+            geometry: Geometry { boot: Boot::default(), start, checksum: 0 },
             bitmap: Extent { first_cluster: 0, data_len: 0, valid_len: 0, contiguous: true },
             upcase: Extent { first_cluster: 0, data_len: 0, valid_len: 0, contiguous: false },
             upcase_checksum: 0,
@@ -186,6 +196,7 @@ impl<D: BlockDevice> Volume<D> {
             Err(e) => return Err(e),
         }
         volume.geometry.boot = main.0;
+        volume.geometry.checksum = main.1;
         volume.scan_root().await?;
         volume.check_bitmap().await?;
         volume.check_upcase().await?;
@@ -608,7 +619,7 @@ pub(crate) mod tests {
         let none = Extent { first_cluster: 0, data_len: 0, valid_len: 0, contiguous: true };
         Volume {
             device: Zeros(Vec::new()),
-            geometry: Geometry { boot, start: 0 },
+            geometry: Geometry { boot, start: 0, checksum: 0 },
             bitmap: none,
             upcase: none,
             upcase_checksum: 0,

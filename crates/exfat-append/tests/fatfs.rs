@@ -29,6 +29,22 @@ fn a_fresh_stock_volume_opens_with_the_layout_stock_gives_it() {
 }
 
 #[test]
+fn the_boot_checksum_is_the_checksum_sectors_and_covers_the_serial_not_the_flags() {
+    let image = stock(16 * MIB, |_| {});
+    let v = open_ok(image.clone());
+    let sum = v.geometry().boot_checksum();
+    let at = (63 + 11) * 512;
+    assert_eq!(sum.to_le_bytes(), image[at..at + 4]);
+    let mut img = Img::new(image.clone());
+    img.boot_byte(106, 2);
+    img.boot_byte(112, 40);
+    assert_eq!(open_ok(img.data).geometry().boot_checksum(), sum, "flags and percent");
+    let mut img = Img::new(image);
+    img.boot_u32(100, v.geometry().serial() ^ 1);
+    assert_ne!(open_ok(img.data).geometry().boot_checksum(), sum, "serial");
+}
+
+#[test]
 fn an_empty_root_lists_nothing() {
     let mut v = open_ok(stock(16 * MIB, |_| {}));
     let root = v.root();
