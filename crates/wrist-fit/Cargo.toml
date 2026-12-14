@@ -7,7 +7,7 @@ publish.workspace = true
 description = "Renders an activity from the watch's `workout dump` as a FIT file, once the dump's CRC holds"
 
 [dependencies]
-fit-encoder = { version = "0.1.2", features = ["std"] }
+fit-encoder = { version = "0.2.0", features = ["std"] }
 wrist-logic = { path = "../wrist-logic" }
 wrist-workout = { path = "../wrist-workout", features = ["std"] }
 
