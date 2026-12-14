@@ -84,15 +84,8 @@ impl<E, S> Fail<E> for WriteError<E, S> {
     }
 }
 
-/// How many steps a driver takes between yields of its own.
-///
-/// The yield policy, the one place it is decided. Each step's work is bounded: at most one
-/// sector's checks (a checksum, a CRC, a verifier's comparison, one directory entry or a FAT
-/// lookup). A driver awaits every device read and write and every source fill, but a device or
-/// source may finish without yielding, and a read the cache serves awaits nothing at all, so a
-/// driver also yields to the executor itself after every `STEPS_PER_YIELD` steps, whatever
-/// they were. The work between two yields is then at most this many steps, plus what the
-/// device and source do without yielding themselves.
+/// How many steps a driver takes between yields of its own: the yield policy, which the crate
+/// docs' "Yielding" explains.
 pub(crate) const STEPS_PER_YIELD: u8 = 8;
 
 /// Counts a driver's steps, and yields after every [`STEPS_PER_YIELD`].

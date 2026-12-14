@@ -66,7 +66,7 @@ macro_rules! refusals {
 
         /// As a derived `Debug` prints it (`NoBitmap`, `PartitionType(12)`,
         /// `FatEntry { cluster: 5, value: 0 }`), but from [`Refusal::name`]'s one table of
-        /// names: a derived one formats each variant apart, about 2.6 KB more on the watch.
+        /// names: a derived one formats each variant apart, in more code.
         impl fmt::Debug for Refusal {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(self.name())?;
