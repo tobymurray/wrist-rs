@@ -45,14 +45,15 @@ async fn fill<S: Source, E>(
 }
 
 impl<D: BlockDevice> Volume<D> {
-    /// Whether a plan, record or undo made with `serial` and `start` is for this volume.
+    /// Whether a plan or undo made with `serial`, `checksum` and `start` is for this volume.
     pub(crate) fn same_volume<S>(
         &self,
         serial: u32,
+        checksum: u32,
         start: u64,
     ) -> Result<(), WriteError<D::Error, S>> {
         let g = self.geometry();
-        if g.serial() == serial && g.start() == start {
+        if g.serial() == serial && g.boot_checksum() == checksum && g.start() == start {
             Ok(())
         } else {
             Err(WriteError::WrongVolume)
@@ -89,7 +90,7 @@ impl<D: BlockDeviceWrite> Volume<D> {
         guard: &mut G,
     ) -> Result<Appended, WriteError<D::Error, S::Error>> {
         self.writable()?;
-        self.same_volume(plan.serial, plan.volume_start)?;
+        self.same_volume(plan.serial, plan.boot_checksum, plan.volume_start)?;
         let run = plan.run;
         let (_, bitmap_sectors) = run.sectors();
         let (masked, set, _) = self.run_bits(run).await?;

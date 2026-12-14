@@ -52,6 +52,10 @@ fn fixture_on(base: Vec<u8>) -> Fixture {
 }
 
 impl Fixture {
+    fn base_geometry(&self) -> exfat_append::Geometry {
+        *open_ok(self.base.clone()).geometry()
+    }
+
     /// The base with the first `k` writes applied.
     fn after(&self, k: usize) -> Vec<u8> {
         let mut image = self.base.clone();
@@ -75,11 +79,13 @@ fn a_record_round_trips_as_bytes_and_bad_bytes_are_not_one() {
     assert_eq!(b.len(), RECORD_LEN);
     assert_eq!(Record::from_bytes(&b), Some(r));
     assert_eq!((r.first_cluster(), r.clusters()), (f.plan.first_cluster(), 3));
+    assert_eq!(&b[0..4], &f.base_geometry().serial().to_le_bytes());
+    assert_eq!(&b[4..8], &f.base_geometry().boot_checksum().to_le_bytes());
     let mut bad = b;
-    bad[35] = 2;
+    bad[39] = 2;
     assert_eq!(Record::from_bytes(&bad), None);
     let mut bad = b;
-    bad[34] = 2;
+    bad[38] = 2;
     assert_eq!(Record::from_bytes(&bad), None);
 }
 
@@ -88,12 +94,12 @@ fn a_record_that_names_no_place_in_the_volume_is_refused() {
     let f = fixture();
     let b = f.plan.record().to_bytes();
     let spoil: [(usize, &[u8]); 6] = [
-        (8, &0u32.to_le_bytes()),           // no clusters
-        (4, &1u32.to_le_bytes()),           // cluster 1 is not in the heap
-        (4, &0xFFFF_FF00u32.to_le_bytes()), // past the heap
-        (20, &5u64.to_le_bytes()),          // a sector before the heap
-        (33, &[2]),                         // a set of two entries
-        (32, &[14]),                        // a slot of four from entry 14
+        (12, &0u32.to_le_bytes()),          // no clusters
+        (8, &1u32.to_le_bytes()),           // cluster 1 is not in the heap
+        (8, &0xFFFF_FF00u32.to_le_bytes()), // past the heap
+        (24, &5u64.to_le_bytes()),          // a sector before the heap
+        (37, &[2]),                         // a set of two entries
+        (36, &[14]),                        // a slot of four from entry 14
     ];
     for (at, bytes) in spoil {
         let mut bad = b;
@@ -204,6 +210,14 @@ fn an_undo_is_refused_on_another_volume_a_changed_one_or_a_dirty_one() {
     let mut img = Img::new(image.clone());
     img.boot_u32(100, 0x0BAD_F00D);
     assert_eq!(block_on(open_ok(img.data).undo(&undo, &mut ())), Err(WriteError::WrongVolume));
+    // The same serial number, another boot checksum: a byte of the boot code.
+    let mut img = Img::new(image.clone());
+    img.boot_byte(200, 0x5A);
+    assert_eq!(
+        block_on(open_ok(img.data.clone()).undo(&undo, &mut ())),
+        Err(WriteError::WrongVolume)
+    );
+    assert!(matches!(f.found(img.data), Found::OtherVolume));
 
     let mut img = Img::new(image.clone());
     img.boot_byte(106, 2);

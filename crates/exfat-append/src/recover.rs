@@ -14,12 +14,12 @@ use crate::{BlockDevice, BlockDeviceWrite, Volume, SECTOR_SIZE};
 pub(crate) const FILLER: u8 = 0x05;
 
 /// The length of a [`Record`] as bytes.
-pub const RECORD_LEN: usize = 36;
+pub const RECORD_LEN: usize = 40;
 const RECORD_VERSION: u8 = 1;
 
 /// What the caller keeps through an append, in storage that survives a reset, so that
-/// recovery can find and resolve what an interrupted append left: the run, the slot, and
-/// CRCs of what the plan read. From [`Plan::record`](crate::Plan::record).
+/// recovery can find and resolve what an interrupted append left: the volume, the run, the
+/// slot, and CRCs of what the plan read. From [`Plan::record`](crate::Plan::record).
 ///
 /// It is [`RECORD_LEN`] bytes as [`to_bytes`](Self::to_bytes) lays them out. Keep it from before
 /// the append's first write until the append has returned `Ok` and the caller has marked its
@@ -27,6 +27,8 @@ const RECORD_VERSION: u8 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Record {
     pub(crate) serial: u32,
+    /// The main boot region's checksum: with the serial number, which volume.
+    pub(crate) boot_checksum: u32,
     pub(crate) first_cluster: u32,
     pub(crate) clusters: u32,
     /// The CRC-32 of the run's bitmap sectors with the run's bits as 0.
@@ -54,15 +56,28 @@ impl Record {
         self.clusters
     }
 
-    /// The record as bytes, little-endian: the volume's serial number, the run's first
-    /// cluster and length, the bitmap CRC, the first sector's CRC, the directory sector (8
-    /// bytes), the directory CRC, the slot's first entry and length, whether it was blank, and
-    /// a version byte.
+    /// The record as bytes, little-endian, at these offsets:
+    ///
+    /// | Offset | Bytes | Field |
+    /// |---|---|---|
+    /// | 0 | 4 | the volume's serial number |
+    /// | 4 | 4 | the volume's boot checksum |
+    /// | 8 | 4 | the run's first cluster |
+    /// | 12 | 4 | the run's length in clusters |
+    /// | 16 | 4 | the CRC-32 of the run's bitmap sectors, the run's bits as 0 |
+    /// | 20 | 4 | the CRC-32 of the run's first sector as the append writes it |
+    /// | 24 | 8 | the directory sector holding the slot, a device sector |
+    /// | 32 | 4 | the CRC-32 of the directory sector outside the slot |
+    /// | 36 | 1 | the slot's first entry in its sector |
+    /// | 37 | 1 | the slot's length in entries |
+    /// | 38 | 1 | 1 if the slot was all zeros, else 0 |
+    /// | 39 | 1 | the layout's version, 1 |
     #[must_use]
     pub fn to_bytes(&self) -> [u8; RECORD_LEN] {
         let mut b = [0u8; RECORD_LEN];
-        let fields: [&[u8]; 8] = [
+        let fields: [&[u8]; 9] = [
             &self.serial.to_le_bytes(),
+            &self.boot_checksum.to_le_bytes(),
             &self.first_cluster.to_le_bytes(),
             &self.clusters.to_le_bytes(),
             &self.bitmap_crc.to_le_bytes(),
@@ -85,20 +100,21 @@ impl Record {
     #[must_use]
     pub fn from_bytes(b: &[u8; RECORD_LEN]) -> Option<Self> {
         use crate::le::{byte, u32_at, u64_at};
-        if byte(b, 35) != RECORD_VERSION || byte(b, 34) > 1 {
+        if byte(b, 39) != RECORD_VERSION || byte(b, 38) > 1 {
             return None;
         }
         Some(Record {
             serial: u32_at(b, 0),
-            first_cluster: u32_at(b, 4),
-            clusters: u32_at(b, 8),
-            bitmap_crc: u32_at(b, 12),
-            first_sector_crc: u32_at(b, 16),
-            dir_lba: u64_at(b, 20),
-            dir_crc: u32_at(b, 28),
-            slot: byte(b, 32),
-            entries: byte(b, 33),
-            blank: byte(b, 34) == 1,
+            boot_checksum: u32_at(b, 4),
+            first_cluster: u32_at(b, 8),
+            clusters: u32_at(b, 12),
+            bitmap_crc: u32_at(b, 16),
+            first_sector_crc: u32_at(b, 20),
+            dir_lba: u64_at(b, 24),
+            dir_crc: u32_at(b, 32),
+            slot: byte(b, 36),
+            entries: byte(b, 37),
+            blank: byte(b, 38) == 1,
         })
     }
 }
@@ -147,6 +163,7 @@ pub enum Found {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Undo {
     serial: u32,
+    boot_checksum: u32,
     volume_start: u64,
     pub(crate) repair: Option<Slot>,
     dir_crc: u32,
@@ -226,7 +243,8 @@ impl<D: BlockDevice> Volume<D> {
     ///
     /// It decides, in order:
     ///
-    /// 1. a record for another volume (its serial number) is [`Found::OtherVolume`];
+    /// 1. a record for another volume (its serial number or boot checksum) is
+    ///    [`Found::OtherVolume`];
     /// 2. the slot's sector must be as planned outside the slot, and the run's bitmap sectors
     ///    as planned outside the run's bits, or it is [`Found::Damaged`];
     /// 3. a slot holding a valid entry set naming the run is [`Found::Committed`], if every bit
@@ -250,7 +268,7 @@ impl<D: BlockDevice> Volume<D> {
     /// [`WriteError::InvalidRecord`].
     pub async fn recover(&mut self, record: &Record) -> Result<Found, WriteError<D::Error>> {
         let g = *self.geometry();
-        if record.serial != g.serial() {
+        if record.serial != g.serial() || record.boot_checksum != g.boot_checksum() {
             return Ok(Found::OtherVolume);
         }
         let heap = self.heap();
@@ -310,6 +328,7 @@ impl<D: BlockDevice> Volume<D> {
         }
         Ok(Found::Undo(Undo {
             serial: g.serial(),
+            boot_checksum: g.boot_checksum(),
             volume_start: g.start(),
             repair,
             dir_crc: record.dir_crc,
@@ -442,7 +461,7 @@ impl<D: BlockDeviceWrite> Volume<D> {
         guard: &mut G,
     ) -> Result<(), WriteError<D::Error>> {
         self.writable()?;
-        self.same_volume(undo.serial, undo.volume_start)?;
+        self.same_volume(undo.serial, undo.boot_checksum, undo.volume_start)?;
         if let Some(slot) = undo.repair {
             let heap = self.heap();
             let s = self.read_fresh(slot.lba).await?;
@@ -483,6 +502,7 @@ mod tests {
     fn record() -> Record {
         Record {
             serial: 1,
+            boot_checksum: 2,
             first_cluster: 10,
             clusters: 2,
             bitmap_crc: 0,
@@ -527,6 +547,48 @@ mod tests {
             SlotState::Ours(_) => "ours",
             SlotState::Other => "other",
             SlotState::Torn => "torn",
+        }
+    }
+
+    #[test]
+    fn a_record_puts_each_field_at_its_offset_and_reads_back() {
+        let r = Record {
+            serial: 0x0403_0201,
+            boot_checksum: 0x0807_0605,
+            first_cluster: 0x0C0B_0A09,
+            clusters: 0x100F_0E0D,
+            bitmap_crc: 0x1413_1211,
+            first_sector_crc: 0x1817_1615,
+            dir_lba: 0x201F_1E1D_1C1B_1A19,
+            dir_crc: 0x2423_2221,
+            slot: 0x25,
+            entries: 0x26,
+            blank: true,
+        };
+        let b = r.to_bytes();
+        let want: [u8; RECORD_LEN] = core::array::from_fn(|i| match i {
+            38 => 1,
+            39 => RECORD_VERSION,
+            _ => u8::try_from(i + 1).unwrap(),
+        });
+        assert_eq!(b, want);
+        assert_eq!(Record::from_bytes(&b), Some(r));
+        let r = Record { blank: false, ..r };
+        assert_eq!(r.to_bytes()[38], 0);
+        assert_eq!(Record::from_bytes(&r.to_bytes()), Some(r));
+        // The checksum alone tells two records apart.
+        let other = Record { boot_checksum: 0, ..r };
+        assert_eq!(&other.to_bytes()[4..8], &[0; 4]);
+        assert_ne!(Record::from_bytes(&other.to_bytes()), Some(r));
+    }
+
+    #[test]
+    fn bytes_with_another_version_or_a_blank_flag_past_1_are_no_record() {
+        let b = record().to_bytes();
+        for (at, v) in [(39, 0), (39, 2), (38, 2), (38, 0xFF)] {
+            let mut bad = b;
+            bad[at] = v;
+            assert_eq!(Record::from_bytes(&bad), None, "{at}: {v}");
         }
     }
 

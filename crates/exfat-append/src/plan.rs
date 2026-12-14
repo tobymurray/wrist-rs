@@ -320,6 +320,7 @@ impl SlotSearch {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Plan {
     pub(crate) serial: u32,
+    pub(crate) boot_checksum: u32,
     pub(crate) volume_start: u64,
     pub(crate) run: BitRun,
     pub(crate) data_lba: u64,
@@ -463,6 +464,7 @@ impl Plan {
     pub fn record(&self) -> Record {
         Record {
             serial: self.serial,
+            boot_checksum: self.boot_checksum,
             first_cluster: self.run.first,
             clusters: self.run.clusters,
             bitmap_crc: self.bitmap_crc,
@@ -580,6 +582,7 @@ impl<D: BlockDevice> Volume<D> {
         let g = self.geometry();
         Ok(Plan {
             serial: g.serial(),
+            boot_checksum: g.boot_checksum(),
             volume_start: g.start(),
             run,
             data_lba: self.cluster_lba(first),

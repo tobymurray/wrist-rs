@@ -48,7 +48,8 @@ pub enum WriteError<E, S = Infallible> {
     /// The directory has no run of unused entries for the file's entry set inside one sector
     /// and before its end. The crate never grows a directory.
     NoSlot,
-    /// The plan, record or undo is for another volume: its serial number or place differs.
+    /// The plan or undo is for another volume: its serial number, boot checksum or place
+    /// differs.
     WrongVolume,
     /// The volume has changed since the plan was made: a bit of the run is now set, the slot
     /// is now in use, or a sector the plan read differs outside what it will change.
