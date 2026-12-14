@@ -16,7 +16,7 @@ DOCKERFILE_LABEL = 'io.github.tobymurray.wrist-rs.dockerfile-sha256'
 # Inside the container, whose /tmp is new in every run.
 ENVIRONMENT = {'HOME': '/tmp', 'CARGO_HOME': '/tmp/wrist-rs-cargo'}
 SCRIPT = ('umask 022; git config --global --add safe.directory /src; '
-          'git config --global --add safe.directory /sdk; exec python3 tools/release-build.py "$@"')
+          'git config --global --add safe.directory /kernel; exec python3 tools/release-build.py "$@"')
 
 
 def pinned_image(config):
@@ -29,17 +29,17 @@ def pinned_image(config):
     return image
 
 
-def sdk_repository(config):
-    """The GitHub owner/name of toolchain.json's sdk_url."""
-    m = re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?', config['sdk_url'])
+def kernel_repository(config):
+    """The GitHub owner/name of toolchain.json's kernel_url."""
+    m = re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?', config['kernel_url'])
     if not m:
-        raise ValueError(f'release/toolchain.json sdk_url {config["sdk_url"]!r} is not a GitHub repository')
+        raise ValueError(f'release/toolchain.json kernel_url {config["kernel_url"]!r} is not a GitHub repository')
     return m[1]
 
 
-def command(image, sdk, out, recipe_args, container_id, uid, gid, root=ROOT, cargo_home=None):
-    """The `docker run` that builds into `out`, a new directory: the checkout at /src, the SDK
-    read-only at /sdk and `out`'s parent at /stage, as the caller's user so the outputs are theirs.
+def command(image, kernel, out, recipe_args, container_id, uid, gid, root=ROOT, cargo_home=None):
+    """The `docker run` that builds into `out`, a new directory: the checkout at /src, UNA's kernel
+    repository read-only at /kernel and `out`'s parent at /stage, as the caller's user so the outputs are theirs.
     `cargo_home`, a directory kept between builds, is CARGO_HOME, at the same path as a new one
     so that nothing the build records changes; Cargo.lock's checksums and revisions still
     decide what it compiles."""
@@ -47,9 +47,9 @@ def command(image, sdk, out, recipe_args, container_id, uid, gid, root=ROOT, car
     cache = ['-v', f'{cargo_home}:{ENVIRONMENT["CARGO_HOME"]}'] if cargo_home else []
     return ['docker', 'run', '--rm', '--platform', 'linux/amd64', '--user', f'{uid}:{gid}', *env,
             '--workdir', '/src', '--entrypoint', 'bash',
-            '-v', f'{root}:/src', '-v', f'{sdk}:/sdk:ro', '-v', f'{out.parent}:/stage', *cache,
+            '-v', f'{root}:/src', '-v', f'{kernel}:/kernel:ro', '-v', f'{out.parent}:/stage', *cache,
             image, '-c', SCRIPT, '--',
-            '--sdk', '/sdk', '--out', f'/stage/{out.name}', '--container-id', container_id, *recipe_args]
+            '--kernel', '/kernel', '--out', f'/stage/{out.name}', '--container-id', container_id, *recipe_args]
 
 
 def docker(*args, capture=False):
@@ -60,25 +60,25 @@ def docker(*args, capture=False):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--sdk', type=Path, help='an SDK checkout at toolchain.json sdk_commit')
+    ap.add_argument('--kernel', type=Path, help='a una-kernel-public checkout at toolchain.json kernel_commit')
     ap.add_argument('--out', type=Path, help='new directory for the candidate')
     ap.add_argument('--cargo-home', type=Path,
                     help="a directory outside the checkout to keep Cargo's downloads in between builds")
     ap.add_argument('--local-image', action='store_true',
                     help=f'build release/Dockerfile as {LOCAL_IMAGE} and use it; not reproducible against CI')
     ap.add_argument('--pins', action='store_true',
-                    help='print build_image, sdk_repository and sdk_commit as GitHub step outputs')
+                    help='print build_image, kernel_repository and kernel_commit as GitHub step outputs')
     a, recipe_args = ap.parse_known_args()
     config = json.loads((ROOT/'release/toolchain.json').read_text())
     if a.pins:
-        print(f'build_image={pinned_image(config)}\nsdk_repository={sdk_repository(config)}\n'
-              f'sdk_commit={config["sdk_commit"]}')
+        print(f'build_image={pinned_image(config)}\nkernel_repository={kernel_repository(config)}\n'
+              f'kernel_commit={config["kernel_commit"]}')
         return
-    if not a.sdk or not a.out:
-        ap.error('--sdk and --out are required')
-    sdk, out = a.sdk.resolve(), a.out.resolve()
-    if not sdk.is_dir():
-        raise ValueError(f'{sdk} is not a directory: clone the SDK at toolchain.json sdk_commit')
+    if not a.kernel or not a.out:
+        ap.error('--kernel and --out are required')
+    kernel, out = a.kernel.resolve(), a.out.resolve()
+    if not kernel.is_dir():
+        raise ValueError(f'{kernel} is not a directory: clone una-kernel-public at toolchain.json kernel_commit')
     if out.exists():
         raise ValueError(f'{out} exists: use a new directory')
     if ROOT in out.parents:
@@ -104,7 +104,7 @@ def main():
     if cargo_home:
         # Made here, or Docker makes it as root.
         cargo_home.mkdir(parents=True, exist_ok=True)
-    argv = command(image, sdk, out, recipe_args, container_id, os.getuid(), os.getgid(), cargo_home=cargo_home)
+    argv = command(image, kernel, out, recipe_args, container_id, os.getuid(), os.getgid(), cargo_home=cargo_home)
     print('+', *argv, flush=True)
     sys.exit(subprocess.run(argv).returncode)
 

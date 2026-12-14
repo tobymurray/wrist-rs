@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """How the release recipe compiles the binaries, and their build ID; run alone, it prints the ID.
 
-Everything here shapes app.bin, loader.bin, image.bin or the installer, so this file is one
+Everything here shapes app.bin, loader.bin, image.bin or the .ota, so this file is one
 of the build ID's inputs (release/build-inputs.txt); tools/release-build.py checks and
 packages around it.
 """
@@ -14,6 +14,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 APPS = [('wrist-loader', 'loader'), ('standalone-boot', 'app')]
 BUILD_HASH_DIGITS = 12
+# In una-kernel-public, at toolchain.json kernel_commit.
+UNA_KEY = 'una-bootloader/Software/Keys/SecurityKeys.pem'
 
 
 def git(*args, root=ROOT, stdin=None):
@@ -61,13 +63,12 @@ def worktree(root, specs):
     return b'worktree\0' + b''.join((next(blobs) if p in present else b'-') + b' ' + p + b'\0' for p in paths)
 
 
-def environment(base, sdk, build_id, root=ROOT):
+def environment(base, build_id, root=ROOT):
     """The build's environment: no caller's target directory, wrapper or flags, and no
     builder's paths in the binaries."""
     env = dict(base)
     for name in ['CARGO_TARGET_DIR', 'RUSTC_WRAPPER', 'CARGO_ENCODED_RUSTFLAGS']:
         env.pop(name, None)
-    env['UNA_SDK'] = str(sdk)
     # The last commit to change an input, so that a later commit of anything else changes no byte.
     env['SOURCE_DATE_EPOCH'] = git('log', '-1', '--format=%ct', 'HEAD', '--', *inputs(root), root=root).decode().strip()
     env['WRIST_RELEASE_BUILD_ID'] = build_id
@@ -98,17 +99,10 @@ def combine(execute, env, loader, app, image, root=ROOT):
     execute(sys.executable, root/'tools/combine-image.py', loader, app, image, env=env)
 
 
-def build_installer(execute, env, sdk, version, nightly, build, root=ROOT):
-    """Configure and build the installer's .uapp in `build`; returns its path."""
-    appdir = root/'apps/image-installer/App'
-    (appdir.parent/'Output').mkdir(exist_ok=True)
-    flags = f'-fmacro-prefix-map={root}=/src -fmacro-prefix-map={sdk}=/sdk'
-    execute('cmake', '-S', appdir, '-B', build, '-G', 'Unix Makefiles',
-            f'-DBUILD_VERSION={version}', f'-DWRIST_NIGHTLY={nightly}',
-            f'-DCMAKE_C_FLAGS={flags}', f'-DCMAKE_CXX_FLAGS={flags}',
-            f'-DWRIST_RUSTFLAGS=-C relocation-model=pic {env["RUSTFLAGS"]}', env=env)
-    execute('cmake', '--build', build, '--parallel', '2', env=env)
-    return build/f'wrist-rs-installer_{version}.uapp'
+def pack(execute, env, kernel, version, image, ota, root=ROOT):
+    """The .ota of `image`, named in its header by `version`'s A.B.C."""
+    execute(sys.executable, root/'tools/make-ota.py', '--key', kernel/UNA_KEY,
+            '--version', version.split('-')[0], image, ota, env=env)
 
 
 if __name__ == '__main__':

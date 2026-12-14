@@ -29,7 +29,7 @@ Cargo.toml
 Cargo.lock
 # The stable compiler and target, for the image, the loader and wrist-flash.
 rust-toolchain.toml
-# The nightly that builds the installer's wrist-flash, and the UNA SDK's commit.
+# The nightly the build image installs, and the commit of UNA's kernel repository.
 release/toolchain.json
 # The compiler image: the GNU Arm toolchain and CMake.
 release/Dockerfile

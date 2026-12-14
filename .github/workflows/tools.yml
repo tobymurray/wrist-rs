@@ -3,11 +3,13 @@ on:
   pull_request:
     paths:
       - tools/**
+      - release/toolchain.json
       - .github/workflows/tools.yml
   push:
     branches: [main]
     paths:
       - tools/**
+      - release/toolchain.json
       - .github/workflows/tools.yml
 permissions:
   contents: read
@@ -29,11 +31,14 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install the tools' requirements
         run: python -m pip install -r tools/requirements.txt -r tools/requirements-ble.txt
-      # make-ota.py repacks UNA's 1.7.0 kernel and must give UNA's .ota.
+      # make-ota.py repacks UNA's 1.7.0 kernel with the key at release/toolchain.json's pin and must give UNA's .ota.
+      - name: Read the pinned kernel repository
+        id: pins
+        run: python3 tools/release-docker.py --pins | grep '^kernel_' | tee -a "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
-          repository: UNAWatch/una-kernel-public
-          ref: 114fe126a023a1498c81176174b14abc46ce2b02
+          repository: ${{ steps.pins.outputs.kernel_repository }}
+          ref: ${{ steps.pins.outputs.kernel_commit }}
           path: una-kernel-public
           sparse-checkout: una-bootloader/Software/Keys
           persist-credentials: false

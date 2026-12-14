@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -16,9 +17,11 @@ import zipfile
 import zlib
 
 import firmware_build
-import release_notes
 
 ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('make_ota', ROOT/'tools/make-ota.py')
+make_ota = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(make_ota)
 CONFIG = json.loads((ROOT / 'release/toolchain.json').read_text())
 TARGET = CONFIG['target']
 # firmware.yml's publish job checks the same list.
@@ -26,33 +29,26 @@ GATE_FLAGS = ['round_trip_validated', 'license_distribution_approved', 'notices_
               'github_candidate_run_verified']
 
 
-def round_trip_fingerprint(uapp, loader):
-    """SHA-256 of what the stock round trip runs besides the application: the installer's
-    `.uapp` without its version and CRC, and the loader. Equal fingerprints let a release
-    carry an earlier release's round trip (GATE.md, section D)."""
-    unversioned = uapp[:8] + bytes(4) + uapp[12:-4]
-    return hashlib.sha256(unversioned + loader).hexdigest()
+def round_trip_fingerprint(loader, key, iv):
+    """SHA-256 of what the round trip through the bootloader runs besides the application: the
+    loader, packed as the release packs it. Equal fingerprints let a release carry an earlier
+    release's round trip (GATE.md, section D)."""
+    return hashlib.sha256(make_ota.pack(loader, key, iv, (0, 0, 0))).hexdigest()
 
 
-def gate_open(gate, crc, fingerprint, stock):
+def gate_open(gate, crc, fingerprint):
     """Why `gate` does not release the image whose CRC is `crc`; empty when it does. The gate
     tested one image, and the build ID makes a later commit of anything else rebuild it
     byte for byte, so the CRC must be the gate's. The round trip may be an earlier
-    release's, run on the same installer and loader, but on `stock`, the stock version the
-    release notes name."""
+    release's, run on the same loader and packer."""
     reasons = [f'release gate open: {k}' for k in GATE_FLAGS if gate.get(k) is not True]
     if not gate.get('round_trip_fingerprint'):
         reasons.append('no round-trip fingerprint')
     elif gate['round_trip_fingerprint'] != fingerprint:
-        reasons.append(f'installer or loader {fingerprint[:12]} is not the round trip\'s '
+        reasons.append(f'loader or packer {fingerprint[:12]} is not the round trip\'s '
                        f'{gate["round_trip_fingerprint"][:12]}: run GATE.md section D')
     if not gate.get('hardware_install_numbers'):
         reasons.append('the round trip has no numbered hardware evidence')
-    if not gate.get('stock_version'):
-        reasons.append('no stock version validated for the installer')
-    elif gate['stock_version'] != stock:
-        reasons.append(f'the notes name stock {stock}, the round trip ran on {gate["stock_version"]}: '
-                       'run GATE.md section D')
     if not gate.get('image_crc32'):
         reasons.append('no gated image CRC')
     elif gate['image_crc32'] != crc:
@@ -88,16 +84,12 @@ def require_app_versions(version, root=ROOT):
 
 
 def layout():
-    """((loader address, size), (app address, size)) from the linker scripts, checked against MAX_PAGES."""
+    """((loader address, size), (app address, size)) from the linker scripts."""
     text = (ROOT / 'apps/wrist-loader/memory.x').read_text()
     regions = {n: (int(a, 16), int(k) * 1024) for n, a, k in
                re.findall(r'(FLASH|ACTIVE)\s*:\s*ORIGIN = (0x[0-9A-Fa-f]+), LENGTH = (\d+)K', text)}
     loader, app = regions['FLASH'], regions['ACTIVE']
-    plan = (ROOT / 'crates/wrist-flash/src/plan.rs').read_text()
-    pages = int(re.search(r'pub const MAX_PAGES: \w+ = (\d+)', plan)[1])
-    page_size = int(re.search(r'pub const PAGE_SIZE: usize = (\d+)', plan)[1])
     require(loader[0] + loader[1] == app[0], 'noncontiguous linker layout')
-    require(loader[1] + app[1] == pages * page_size, 'installer/linker size mismatch')
     app_text = (ROOT / 'apps/standalone-boot/memory.x').read_text()
     require(f'0x{app[0]:08X}' in app_text and f'LENGTH = {app[1] // 1024}K' in app_text,
             'application linker mismatch')
@@ -134,32 +126,6 @@ def validate_image(loader, app, image):
     return f'{zlib.crc32(image):08X}'
 
 
-# The header's flags, as the SDK's app_merging.py packs them; only a bare utility app passes.
-UAPP_TYPE_UTILITY = 0x01
-
-
-def validate_uapp(data, version):
-    """The installer's .uapp: a utility app with launcher icons, a service and a GUI, and no flag
-    that lets anything but the launcher start it."""
-    require(len(data) >= 52, 'truncated uapp')
-    require(zlib.crc32(data[:-4]) == struct.unpack_from('<I', data, len(data)-4)[0], 'uapp CRC mismatch')
-    appid, ver, abi, service, flags, name, large, small = struct.unpack_from('<QIIII16sII', data)
-    major, minor, patch = map(int, version.split('-')[0].split('.'))
-    require(appid == 0x854CD3EFBD7BA411 and ver == major << 16 | minor << 8 | patch,
-            'uapp identity/version mismatch')
-    require(abi == 3 and flags == UAPP_TYPE_UTILITY and name.rstrip(b'\0') == b'Wrist-rs',
-            'uapp ABI/type mismatch')
-    require(large == 3600 and small == 900, 'uapp icon sizes mismatch')
-    require(any(data[48:48 + large]) and any(data[48 + large:48 + large + small]), 'uapp without icons')
-    # Each process is packed by the SDK's app_packer.py, whose image starts with this magic.
-    first = 48 + large + small
-    gui = len(data) - 4 - first - service
-    require(service > 0 and gui > 0 and data[first:first + 4] == b'UAPP'
-            and data[first + service:first + service + 4] == b'UAPP', 'uapp payload/header mismatch')
-    return {'type': 'Utility', 'libc_abi': '0.0.3', 'service_bytes': service, 'gui_bytes': gui,
-            'crc32': f'{zlib.crc32(data[:-4]):08X}'}
-
-
 def validate_elf(path, address, limit):
     with path.open('rb') as f:
         elf = ELFFile(f)
@@ -173,52 +139,12 @@ def validate_elf(path, address, limit):
         require(all(seg['p_paddr'] + seg['p_filesz'] <= address + limit for seg in flash), 'ELF load overflow')
 
 
-def audit_commit(elf):
-    dis = output('arm-none-eabi-objdump', '-d', str(elf))
-    v = sram_map()
-    functions = re.split(r'(?m)^[0-9a-f]+ <([^>]+)>:\n', dis)
-    bodies = dict(zip(functions[1::2], functions[2::2]))
-    require('wrist_flash_install' in bodies, 'missing RAM commit symbol')
-    pending = ['wrist_flash_install']
-    seen = set()
-    while pending:
-        name = pending.pop()
-        if name in seen:
-            continue
-        seen.add(name)
-        require(name in bodies, 'unresolved commit branch: ' + name)
-        for line in bodies[name].splitlines():
-            # bx lr is the return.
-            m = re.search(r'\s(bx|blx)\s+(\w+)', line)
-            if m and not re.fullmatch(r'[0-9a-f]+', m[2]):
-                require(m[1] == 'bx' and m[2] == 'lr', 'indirect commit branch: ' + line)
-            target = re.search(r'\s(?:b(?:[a-z]{2})?|bl|blx)(?:\.[nw])?\s+([0-9a-f]+) <([^>]+)>', line)
-            if target:
-                require(v['SRAM_START'] <= int(target[1], 16) < v['SRAM_END'], 'commit branch outside RAM: ' + line)
-                child = target[2].split('+')[0]
-                if child != name:
-                    pending.append(child)
-    return dis, sorted(seen)
-
-
-def audit_gui(elf):
-    """The GUI only shows the service's verdict and sends the confirm: no flash code in it."""
-    with elf.open('rb') as f:
-        symbols = ELFFile(f).get_section_by_name('.symtab')
-        require(symbols is not None, 'GUI ELF has no symbol table')
-        flash = sorted({s.name for s in symbols.iter_symbols() if s.name.startswith('wrist_flash')})
-    require(not flash, 'flash code in the GUI: ' + ', '.join(flash))
-
-
 def copy(src, dest):
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dest)
 
 
-# What the installer links from the SDK, besides UNA's own code: coreJSON and libstdc++.
-SDK_LICENSES = ['LICENSE', 'THIRD-PARTY-LICENSES.md', 'ThirdParty/coreJSON/LICENSE']
-
-# The installer's screen draws IncisedText's glyphs, rendered from these fonts under the SIL OFL 1.1.
+# The face draws IncisedText's glyphs, rendered from these fonts under the SIL OFL 1.1.
 FONT_LICENSES = ['OFL-Poppins.txt', 'OFL-AtkinsonHyperlegibleNext.txt']
 
 
@@ -256,20 +182,6 @@ def packaged_images(texts):
     return sorted({m for t in texts for m in re.findall(r'(?:\]\(|src=")(images/[^)"#\s]+)', t)})
 
 
-def collect_licenses(dest, sdk, rust_licenses, gcc):
-    for name in SDK_LICENSES:
-        require((sdk/name).is_file(), 'missing SDK licence: ' + name)
-        copy(sdk/name, dest/'sdk'/name)
-    for name in ['GPL-3.0-or-later.txt', 'GCC-exception-3.1.txt']:
-        found = [d/name for d in rust_licenses if (d/name).is_file()]
-        require(found, 'missing libstdc++ licence: ' + name)
-        copy(found[0], dest/'sdk/libstdc++'/name)
-    require(gcc, 'missing arm-none-eabi-gcc')
-    toolchain = Path(gcc).resolve().parents[1]/'share/doc/gcc-arm-none-eabi/license.txt'
-    require(toolchain.is_file(), 'missing GNU Arm toolchain licence: ' + str(toolchain))
-    copy(toolchain, dest/'gnu-arm-toolchain/license.txt')
-
-
 def package_licenses(base):
     """A Cargo package's licence and notice files, relative to its directory `base`: those at its
     top, and the font licences of a package that ships glyphs, such as incised-text's
@@ -280,8 +192,7 @@ def package_licenses(base):
 
 
 # What ships, per licence tree: its workspace, the packages linked into it and their features.
-LINKED = [('installer', '.', ['wrist-flash', 'wrist-installer-ui'], ['wrist-flash/panic-handler', 'wrist-installer-ui/device']),
-          ('app', 'apps/standalone-boot', ['standalone-boot'], firmware_build.app_features()),
+LINKED = [('app', 'apps/standalone-boot', ['standalone-boot'], firmware_build.app_features()),
           ('loader', 'apps/wrist-loader', ['wrist-loader'], [])]
 
 
@@ -336,13 +247,14 @@ def archive(tree, dest):
                 z.writestr(info, p.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
 
 
-def verify_archive(path, debug=False):
+def verify_archive(path, key, iv, debug=False):
     with zipfile.ZipFile(path) as z:
         names = z.namelist()
         require(len(names) == len(set(names)), 'duplicate ZIP entries')
         require(all(not n.startswith('/') and '..' not in Path(n).parts for n in names), 'unsafe ZIP path')
-        require(not any(Path(n).name == 'ARM_INSTALL' or n.endswith('.ota') for n in names), 'arm file/vendor package')
         manifest = json.loads(z.read('manifest.json'))
+        ota = f'wrist-rs-{manifest["version"]}.ota'
+        require([n for n in names if n.endswith('.ota')] == ([] if debug else [ota]), 'missing or foreign .ota')
         prefix = 'debug/' if debug else 'package/'
         expected = {name[len(prefix):] for name in manifest['files'] if name.startswith(prefix)}
         require(set(names) == expected | {'manifest.json', 'SHA256SUMS'}, 'unexpected or missing archive files')
@@ -354,32 +266,31 @@ def verify_archive(path, debug=False):
             digest, name = line.split('  ', 1)
             require(hashlib.sha256(z.read(name)).hexdigest() == digest, 'archive checksum mismatch')
         if debug:
-            for name in ['app.elf', 'loader.elf', 'app.map', 'loader.map', 'ImageInstallerService.elf',
-                         'ImageInstallerGUI.elf', 'installer-disassembly.txt']:
+            for name in ['app.elf', 'loader.elf', 'app.map', 'loader.map', 'image.bin']:
                 require(name in names, 'missing debug asset: ' + name)
+            image = z.read('image.bin')
+            require(manifest['image_crc32'] == f'{zlib.crc32(image):08X}', 'image CRC mismatch')
         else:
-            first = 'first-install/Apps/ImageInstaller/'
-            crc = validate_image(z.read('loader.bin'), z.read('app.bin'), z.read(first+'image.bin'))
-            require(z.read('INSTALL-CRC.txt').decode() == crc + '\n', 'arm CRC text mismatch')
-            uapp = z.read(first+'wrist-rs-installer_'+manifest['version']+'.uapp')
-            validate_uapp(uapp, manifest['version'])
-            require(manifest['round_trip_fingerprint'] == round_trip_fingerprint(uapp, z.read('loader.bin')),
+            loader, app = z.read('loader.bin'), z.read('app.bin')
+            image = make_ota.unpack(z.read(ota), key, iv)
+            combined = image[:layout()[0][1] + len(app)]
+            crc = validate_image(loader, app, combined)
+            require(image == make_ota.pad(combined), '.ota padding mismatch')
+            require(manifest['image_crc32'] == crc, 'image CRC mismatch')
+            require(manifest['round_trip_fingerprint'] == round_trip_fingerprint(loader, key, iv),
                     'round-trip fingerprint mismatch')
             for name in ['START-HERE.md', 'LICENSE', 'NOTICES.md', 'RELEASE-NOTES.md', 'tools/requirements.txt',
                          'tools/wrist-update.py', 'tools/wrist-cmd.py', 'tools/wrist-time.py', 'tools/wrist-crash.py',
-                         'tools/wrist_port.py', 'tools/wrist-ble.py', 'tools/requirements-ble.txt', 'tools/60-wrist-rs.rules',
-                         'licenses/sdk/libstdc++/GPL-3.0-or-later.txt', 'licenses/sdk/libstdc++/GCC-exception-3.1.txt',
-                         'licenses/gnu-arm-toolchain/license.txt']:
+                         'tools/wrist_port.py', 'tools/wrist-ble.py', 'tools/requirements-ble.txt', 'tools/60-wrist-rs.rules']:
                 require(name in names, 'missing user asset: ' + name)
-            for tree in ['installer', 'app']:
-                for font in FONT_LICENSES:
-                    require(any(re.fullmatch(r'licenses/' + tree + r'/incised-text-[^/]+/Fonts/' + re.escape(font), n)
-                                for n in names), 'missing user asset: the ' + tree + ' tree\'s font licence ' + font)
+            for font in FONT_LICENSES:
+                require(any(re.fullmatch(r'licenses/app/incised-text-[^/]+/Fonts/' + re.escape(font), n)
+                            for n in names), 'missing user asset: the font licence ' + font)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--sdk', type=Path, required=True)
+    ap.add_argument('--kernel', type=Path, required=True, help='una-kernel-public at toolchain.json kernel_commit')
     ap.add_argument('--version', required=True, help='A.B.C[-suffix], each number <=255')
     ap.add_argument('--out', type=Path, required=True, help='new empty staging directory')
     ap.add_argument('--container-id', default='native-uncontainerized')
@@ -388,7 +299,7 @@ def main():
     a = ap.parse_args()
     require(re.fullmatch(r'\d{1,3}\.\d{1,3}\.\d{1,3}(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?', a.version), 'unsafe version')
     require(all(int(x) <= 255 for x in a.version.split('-')[0].split('.')), 'version byte overflow')
-    a.sdk = a.sdk.resolve()
+    a.kernel = a.kernel.resolve()
     a.out = a.out.resolve()
     require(not a.out.exists(), 'output must not exist (never replace versioned bytes)')
     require(a.out != ROOT and ROOT not in a.out.parents, 'stage outside source tree')
@@ -396,15 +307,16 @@ def main():
     commit = output('git', 'rev-parse', 'HEAD')
     dirty = bool(output('git', 'status', '--porcelain', '--untracked-files=normal'))
     require(a.allow_dirty or not dirty, 'release requires clean source tree')
-    require(output('git', 'rev-parse', 'HEAD', cwd=a.sdk) == CONFIG['sdk_commit'], 'wrong SDK revision')
-    require(not output('git', 'status', '--porcelain', cwd=a.sdk), 'dirty SDK')
+    require(output('git', 'rev-parse', 'HEAD', cwd=a.kernel) == CONFIG['kernel_commit'], 'wrong kernel revision')
+    require(not output('git', 'status', '--porcelain', cwd=a.kernel), 'dirty kernel checkout')
+    key, iv = make_ota.keys((a.kernel/firmware_build.UNA_KEY).read_text())
     tags = output('git', 'tag', '--points-at', 'HEAD').splitlines()
     release = not a.allow_dirty and a.version != '0.0.0-candidate.' + commit[:12]
     if release:
         require('v' + a.version in tags, 'version must match a tag on HEAD')
         require_app_versions(a.version)
     build_id = firmware_build.build_id()
-    env = firmware_build.environment(os.environ, a.sdk, build_id)
+    env = firmware_build.environment(os.environ, build_id)
     commands = []
     map_dir = Path('/tmp/wrist-rs-release-maps')
     map_dir.mkdir(exist_ok=True)
@@ -412,7 +324,7 @@ def main():
     map_lock = (map_dir / 'build.lock').open('w')
     fcntl.flock(map_lock, fcntl.LOCK_EX)
     replacements = path_replacements(
-        (ROOT, '/src'), (a.sdk, '/sdk'), (a.out, '/out'),
+        (ROOT, '/src'), (a.kernel, '/kernel'), (a.out, '/out'),
         (os.environ.get('CARGO_HOME'), '$CARGO_HOME'),
         (os.environ.get('RUSTUP_HOME'), '$RUSTUP_HOME'),
         (Path.home(), '$HOME'), (sys.executable, 'python3'))
@@ -447,32 +359,20 @@ def main():
         for features in [[], ['--all-features']]:
             execute('cargo', 'clippy', '--locked', '--release', *features, '--', '-D', 'warnings',
                     cwd=ROOT/'apps'/'standalone-boot', env={k: v for k, v in env.items() if k != 'WRIST_RELEASE_BUILD_ID'})
-    first = user / 'first-install/Apps/ImageInstaller'
-    first.mkdir(parents=True)
-    firmware_build.combine(execute, env, user / 'loader.bin', user / 'app.bin', first / 'image.bin')
-    crc = validate_image((user/'loader.bin').read_bytes(), (user/'app.bin').read_bytes(), (first/'image.bin').read_bytes())
-    (user/'INSTALL-CRC.txt').write_text(crc + '\n')
-    appdir = ROOT / 'apps/image-installer/App'
-    uapp = firmware_build.build_installer(execute, env, a.sdk, a.version, CONFIG['nightly'], a.out / 'installer-build')
-    abi = validate_uapp(uapp.read_bytes(), a.version)
-    copy(uapp, first/uapp.name)
-    for process in ['Service', 'GUI']:
-        copy(appdir/f'build/ImageInstaller{process}.elf', debug/f'ImageInstaller{process}.elf')
-        copy(appdir.parent/f'Output/ImageInstaller{process}.elf.elf.map', debug/f'ImageInstaller{process}.map')
+    image = debug / 'image.bin'
+    firmware_build.combine(execute, env, user / 'loader.bin', user / 'app.bin', image)
+    crc = validate_image((user/'loader.bin').read_bytes(), (user/'app.bin').read_bytes(), image.read_bytes())
+    firmware_build.pack(execute, env, a.kernel, a.version, image, user / f'wrist-rs-{a.version}.ota')
     # Keep build paths out of the published maps.
     for map_file in debug.glob('*.map'):
         map_file.write_text(normalize_paths(map_file.read_text(), replacements))
-    require((debug/'ImageInstallerService.elf').exists(), 'missing installer ELF')
-    dis, commit_functions = audit_commit(debug/'ImageInstallerService.elf')
-    audit_gui(debug/'ImageInstallerGUI.elf')
-    (debug/'installer-disassembly.txt').write_text(normalize_paths(dis, replacements))
     for name in PACKAGED_TOOLS:
         copy(ROOT/'tools'/name, user/'tools'/name)
     for src, dst in PACKAGED_DOCS.items():
         (user/dst).write_text(package_links((ROOT/'release'/src).read_text(), commit))
-    for image in packaged_images((user/dst).read_text() for dst in PACKAGED_DOCS.values()):
-        require((ROOT/'release'/image).is_file(), 'missing image: release/' + image)
-        copy(ROOT/'release'/image, user/image)
+    for picture in packaged_images((user/dst).read_text() for dst in PACKAGED_DOCS.values()):
+        require((ROOT/'release'/picture).is_file(), 'missing image: release/' + picture)
+        copy(ROOT/'release'/picture, user/picture)
     copy(ROOT/'LICENSE', user/'LICENSE')
     licenses = user/'licenses'
     for label, workspace, roots, features in LINKED:
@@ -485,21 +385,18 @@ def main():
             base = Path(pkg['manifest_path']).parent
             for p in package_licenses(base):
                 copy(base/p, licenses/label/(pkg['name']+'-'+pkg['version'])/p)
-    docs = [Path(output('rustc', '+'+compiler, '--print', 'sysroot'))/'share/doc/rust'
-            for compiler in [CONFIG['stable'], CONFIG['nightly']]]
-    collect_licenses(licenses, a.sdk, [doc/'licenses' for doc in docs], shutil.which('arm-none-eabi-gcc'))
-    for compiler, doc in zip([CONFIG['stable'], CONFIG['nightly']], docs):
-        for name in ['COPYRIGHT.html', 'COPYRIGHT-library.html']:
-            if (doc/name).is_file():
-                copy(doc/name, licenses/'rust-toolchain'/compiler/name)
-        if (doc/'licenses').is_dir():
-            for p in (doc/'licenses').rglob('*'):
-                if p.is_file():
-                    copy(p, licenses/'rust-toolchain'/compiler/'licenses'/p.relative_to(doc/'licenses'))
-    require(not list(first.rglob('ARM_INSTALL')), 'arm file in package')
+    compiler = CONFIG['stable']
+    doc = Path(output('rustc', '+'+compiler, '--print', 'sysroot'))/'share/doc/rust'
+    for name in ['COPYRIGHT.html', 'COPYRIGHT-library.html']:
+        if (doc/name).is_file():
+            copy(doc/name, licenses/'rust-toolchain'/compiler/name)
+    if (doc/'licenses').is_dir():
+        for p in (doc/'licenses').rglob('*'):
+            if p.is_file():
+                copy(p, licenses/'rust-toolchain'/compiler/'licenses'/p.relative_to(doc/'licenses'))
     gate = json.loads((ROOT/'release/gate.json').read_text())
-    fingerprint = round_trip_fingerprint(uapp.read_bytes(), (user/'loader.bin').read_bytes())
-    blockers = gate_open(gate, crc, fingerprint, release_notes.stock_version())
+    fingerprint = round_trip_fingerprint((user/'loader.bin').read_bytes(), key, iv)
+    blockers = gate_open(gate, crc, fingerprint)
     for reason in blockers:
         print('Not releasable:', reason)
     require(not release or not blockers, f'v{a.version} is not the gated build: ' + '; '.join(blockers))
@@ -511,17 +408,15 @@ def main():
     manifest = {'schema': 1, 'version': a.version, 'build_id': build_id, 'source_commit': commit, 'tags': tags, 'dirty': dirty,
                 'release_ready': not blockers and not dirty and not a.skip_checks and at_src, 'checkout_at_src': at_src, 'release_gate': gate,
                 'configuration': f'features: {", ".join(firmware_build.app_features()) or "none"}; UNAcore + LS012 + original modules',
-                'toolchain': CONFIG, 'features': {'standalone-boot': firmware_build.app_features(), 'wrist-loader': [], 'wrist-flash': ['panic-handler'], 'wrist-installer-ui': ['device']}, 'container_id': a.container_id, 'checks_skipped': a.skip_checks,
+                'toolchain': CONFIG, 'features': {'standalone-boot': firmware_build.app_features(), 'wrist-loader': []}, 'container_id': a.container_id, 'checks_skipped': a.skip_checks,
                 'tracked_diff_and_recipe_sha256': hashlib.sha256(subprocess.check_output(['git', 'diff', '--binary', 'HEAD']) + (ROOT/'tools/release-build.py').read_bytes() + (ROOT/'tools/firmware_build.py').read_bytes() + (ROOT/'release/toolchain.json').read_bytes()).hexdigest(),
                 'tools': {t: output(*cmd) for t, cmd in {
-                    'rustc': ['rustc', '-Vv'], 'nightly': ['rustc', '+'+CONFIG['nightly'], '-Vv'],
-                    'cargo': ['cargo', '--version'], 'objcopy': ['arm-none-eabi-objcopy', '--version'],
-                    'objdump': ['arm-none-eabi-objdump', '--version'],
-                    'gcc': ['arm-none-eabi-gcc', '--version'], 'cmake': ['cmake', '--version'],
+                    'rustc': ['rustc', '-Vv'], 'cargo': ['cargo', '--version'],
+                    'objcopy': ['arm-none-eabi-objcopy', '--version'], 'openssl': ['openssl', 'version'],
                     'python': [sys.executable, '--version']}.items()},
                 'commands': commands, 'environment': normalize_paths(
                     {k: env[k] for k in ['RUSTFLAGS', 'SOURCE_DATE_EPOCH', 'TZ']}, replacements),
-                'installer': abi, 'ram_commit_functions_checked': commit_functions, 'image_crc32': crc, 'round_trip_fingerprint': fingerprint, 'reproducibility': 'built in toolchain.json build_image' if a.container_id == CONFIG['build_image'] else 'not built in toolchain.json build_image; not expected to match CI',
+                'image_crc32': crc, 'round_trip_fingerprint': fingerprint, 'reproducibility': 'built in toolchain.json build_image' if a.container_id == CONFIG['build_image'] else 'not built in toolchain.json build_image; not expected to match CI',
                 'files': {str(p.relative_to(a.out)): {'bytes': p.stat().st_size, 'sha256': sha(p)}
                           for tree in [user, debug] for p in sorted(tree.rglob('*')) if p.is_file()}}
     for tree in [user, debug]:
@@ -529,7 +424,7 @@ def main():
         (tree/'SHA256SUMS').write_text(''.join(f'{sha(p)}  {p.relative_to(tree).as_posix()}\n' for p in sorted(tree.rglob('*')) if p.is_file() and p.name != 'SHA256SUMS'))
         zip_path = a.out/f'wrist-rs-{a.version}{"-debug" if tree == debug else ""}.zip'
         archive(tree, zip_path)
-        verify_archive(zip_path, debug=tree == debug)
+        verify_archive(zip_path, key, iv, debug=tree == debug)
     (a.out/'SHA256SUMS').write_text(''.join(f'{sha(p)}  {p.name}\n' for p in sorted(a.out.glob('*.zip'))))
     print('Candidate package:', a.out)
 
