@@ -10,6 +10,11 @@ use crate::file::{Extent, File};
 use crate::le::{byte, u16_at, u32_at, u64_at};
 use crate::upcase::{self, Check};
 use crate::{mbr, BlockDevice, BlockDeviceWrite, Error, Refusal, SECTOR_SIZE};
+use core::sync::atomic::{AtomicU32, Ordering};
+
+/// The opens of volumes so far, by every volume of the program: each open takes the next
+/// number, which tells an [`AppendDir`](crate::AppendDir) it made from any other's.
+static OPENS: AtomicU32 = AtomicU32::new(0);
 
 /// What follows a cluster in a FAT chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +117,8 @@ pub struct Volume<D> {
     label_len: u8,
     sector: [u8; SECTOR_SIZE],
     sector_lba: Option<u64>,
+    /// This open's number, from [`OPENS`].
+    open_id: u32,
 }
 
 impl<D: BlockDevice> Volume<D> {
@@ -159,6 +166,7 @@ impl<D: BlockDevice> Volume<D> {
             label_len: 0,
             sector: [0; SECTOR_SIZE],
             sector_lba: None,
+            open_id: OPENS.fetch_add(1, Ordering::Relaxed),
         };
         let main = volume.boot_region(start).await?.ok_or(Refusal::MainBootChecksum)?;
         if main.0.partition_offset != 0 && main.0.partition_offset != start {
@@ -448,6 +456,11 @@ impl<D: BlockDevice> Volume<D> {
         Ok(byte(sector, at).checked_shr(u32::try_from(bit & 7).unwrap_or(0)).unwrap_or(0) & 1 != 0)
     }
 
+    /// This open's number: no other open of any volume has it.
+    pub(crate) fn open_id(&self) -> u32 {
+        self.open_id
+    }
+
     pub(crate) fn heap(&self) -> Heap {
         Heap {
             cluster_count: self.geometry.boot.cluster_count,
@@ -549,7 +562,7 @@ impl<D> core::fmt::Debug for Volume<D> {
 }
 
 /// A name the crate can look up: 1 to 255 ASCII characters, each allowed in a name.
-fn check_name<E>(name: &str) -> Result<(), Error<E>> {
+pub(crate) fn check_name<E>(name: &str) -> Result<(), Error<E>> {
     let ok = !name.is_empty()
         && name.len() <= MAX_NAME
         && name.bytes().all(|b| b.is_ascii() && name_char_allowed(b.into()));
@@ -603,6 +616,7 @@ pub(crate) mod tests {
             label_len: 0,
             sector: [0; SECTOR_SIZE],
             sector_lba: None,
+            open_id: 0,
         }
     }
 }

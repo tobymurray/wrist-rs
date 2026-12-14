@@ -9,6 +9,7 @@ use crate::entry::{
 };
 use crate::le::byte;
 use crate::recover::Record;
+use crate::target::AppendDir;
 use crate::verify::Verifier;
 use crate::write::{Source, WriteError, WriteKind};
 use crate::{BlockDevice, Refusal, Volume, SECTOR_SIZE};
@@ -504,10 +505,11 @@ impl<D: BlockDevice> Volume<D> {
     }
 
     /// Plans appending the file `name` of `len` bytes to `dir`, created and last modified at
-    /// the times given; the last access is the modification. It reads, and writes nothing:
+    /// the times given; the last access is the modification. Every cluster of `dir`, and of
+    /// each directory above it, was allocated when [`Volume::append_dir`] found it, and an
+    /// append takes only clusters free in the bitmap, so the run is never one of theirs. It
+    /// reads, and writes nothing:
     ///
-    /// - the bit of each of the directory's clusters, which must be allocated: the run is of
-    ///   free clusters, so it is then never the directory's own;
     /// - the whole directory, every entry set checked, to see the name is not there and to
     ///   find the first slot: unused entries for the set, inside one sector, none after the
     ///   end of the directory; and no entry after the end in use;
@@ -520,16 +522,14 @@ impl<D: BlockDevice> Volume<D> {
     /// # Errors
     ///
     /// Before anything else: [`WriteError::VolumeDirty`] or [`WriteError::MediaFailure`];
-    /// [`WriteError::RootDirectory`]; [`WriteError::InvalidName`];
+    /// [`WriteError::StaleDirectory`]; [`WriteError::InvalidName`];
     /// [`WriteError::EmptyFile`]; [`WriteError::TooLarge`]. Then, as it reads: a device error;
-    /// [`Refusal::MetadataNotAllocated`](crate::Refusal::MetadataNotAllocated) for a cluster of
-    /// the directory free in the bitmap; a [`Refusal`](crate::Refusal) for a malformed entry
-    /// set; [`WriteError::NameExists`];
+    /// a [`Refusal`](crate::Refusal) for a malformed entry set; [`WriteError::NameExists`];
     /// [`Refusal::EntryAfterEnd`](crate::Refusal::EntryAfterEnd); [`WriteError::NoSlot`];
     /// [`WriteError::NoSpace`]; the source's error.
     pub async fn plan_append<S: Source>(
         &mut self,
-        dir: Dir,
+        dir: &AppendDir,
         name: &str,
         len: u64,
         created: Timestamp,
@@ -537,9 +537,7 @@ impl<D: BlockDevice> Volume<D> {
         source: &mut S,
     ) -> Result<Plan, WriteError<D::Error, S::Error>> {
         self.writable()?;
-        if dir.is_root() {
-            return Err(WriteError::RootDirectory);
-        }
+        let dir = self.target(dir)?;
         if !name_ok(name) {
             return Err(WriteError::InvalidName);
         }
@@ -551,8 +549,6 @@ impl<D: BlockDevice> Volume<D> {
             .ok()
             .filter(|&c| c <= self.geometry().cluster_count())
             .ok_or(WriteError::TooLarge)?;
-        // The run, of free clusters, is then never one of the directory's own.
-        self.allocated(dir).await?;
         let entries = set_entries(name.len());
         let (pos, pad) = self.find_slot(dir, name, entries).await?;
         let first = self.find_run(clusters).await?;

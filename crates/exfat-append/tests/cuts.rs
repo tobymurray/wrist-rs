@@ -302,9 +302,9 @@ fn check_cut(
 
     // And the volume takes the append again.
     if leaked.is_some() {
-        let dir = find(&mut v, FOLDER).dir().unwrap();
+        let dir = append_dir(&mut v, FOLDER);
         let again = block_on(v.plan_append(
-            dir,
+            &dir,
             p.name(),
             data.len() as u64,
             when(),
@@ -330,9 +330,9 @@ fn run_case(case: &Case) -> Result<(), TestCaseError> {
     };
     let data = pattern(case.len, case.seed);
     let mut v = open_ok(base.clone());
-    let dir = find(&mut v, FOLDER).dir().unwrap();
+    let dir = append_dir(&mut v, FOLDER);
     let Ok(p) =
-        block_on(v.plan_append(dir, &name, data.len() as u64, when(), when(), &mut &data[..]))
+        block_on(v.plan_append(&dir, &name, data.len() as u64, when(), when(), &mut &data[..]))
     else {
         // A full volume or folder: nothing to cut.
         return Ok(());
@@ -437,9 +437,9 @@ fn a_cut_at_every_write_of_an_append_across_two_bitmap_sectors() {
     });
     let data = pattern(6 * 512 + 7, 9);
     let mut v = open_ok(base.clone());
-    let dir = find(&mut v, FOLDER).dir().unwrap();
+    let dir = append_dir(&mut v, FOLDER);
     let p =
-        block_on(v.plan_append(dir, "g.fit", data.len() as u64, when(), when(), &mut &data[..]))
+        block_on(v.plan_append(&dir, "g.fit", data.len() as u64, when(), when(), &mut &data[..]))
             .unwrap();
     assert_eq!(p.bitmap_sectors().1, 2);
     cut_everywhere(&base, &files, &p, &data);
@@ -460,8 +460,8 @@ fn a_cut_at_every_write_of_an_append_that_pads() {
     });
     let data = pattern(5000, 3);
     let mut v = open_ok(base.clone());
-    let dir = find(&mut v, FOLDER).dir().unwrap();
-    let p = block_on(v.plan_append(dir, "g", data.len() as u64, when(), when(), &mut &data[..]))
+    let dir = append_dir(&mut v, FOLDER);
+    let p = block_on(v.plan_append(&dir, "g", data.len() as u64, when(), when(), &mut &data[..]))
         .unwrap();
     assert_eq!(p.padding().map(|p| p.1), Some(15));
     cut_everywhere(&base, &files, &p, &data);
@@ -473,8 +473,8 @@ fn recovery_of_a_record_for_another_volume_finds_nothing() {
         build(&Case { au: 4096, ops: vec![], long_name: true, len: 100, seed: 1, tears: [1, 2] });
     let data = pattern(100, 1);
     let mut v = open_ok(base.clone());
-    let dir = find(&mut v, FOLDER).dir().unwrap();
-    let p = block_on(v.plan_append(dir, "a", 100, when(), when(), &mut &data[..])).unwrap();
+    let dir = append_dir(&mut v, FOLDER);
+    let p = block_on(v.plan_append(&dir, "a", 100, when(), when(), &mut &data[..])).unwrap();
     let mut img = Img::new(base);
     img.boot_u32(100, 0xDEAD_BEEF);
     let mut other = open_ok(img.data);

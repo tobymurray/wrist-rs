@@ -39,9 +39,9 @@ fn fixture() -> Fixture {
 fn fixture_on(base: Vec<u8>) -> Fixture {
     let data = pattern(9000, 3);
     let mut v = open_ok(base.clone());
-    let dir = find(&mut v, FOLDER).dir().unwrap();
+    let dir = append_dir(&mut v, FOLDER);
     let plan =
-        block_on(v.plan_append(dir, "new.fit", 9000, when(), when(), &mut &data[..])).unwrap();
+        block_on(v.plan_append(&dir, "new.fit", 9000, when(), when(), &mut &data[..])).unwrap();
     let mut writes = Vec::new();
     let mut guard = |w: &SectorWrite<'_>| {
         writes.push((w.lba, *w.after));
