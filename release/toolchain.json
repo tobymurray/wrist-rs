@@ -4,7 +4,7 @@
   "target": "thumbv8m.main-none-eabihf",
   "app_features": ["ble"],
   "build_image": "ghcr.io/tobymurray/wrist-rs-build@sha256:3bc86097f53c6e27940274617e3b5dbdab7d052ecf92b839907072c6b075ec70",
-  "sdk_url": "https://github.com/UNAWatch/una-sdk",
-  "sdk_tag": "sdk-v1.7.0",
-  "sdk_commit": "f7de9da0151d29b7953c958a17140fc7c60ab913"
+  "kernel_url": "https://github.com/UNAWatch/una-kernel-public",
+  "kernel_tag": "v1.7.0",
+  "kernel_commit": "114fe126a023a1498c81176174b14abc46ce2b02"
 }

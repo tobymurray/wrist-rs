@@ -113,17 +113,19 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           path: source
-      - name: Read the pinned build image and SDK
+      - name: Read the pinned build image and UNA's kernel repository
         id: pins
         run: |
           set -euo pipefail
           python3 source/tools/release-docker.py --pins | tee -a "$GITHUB_OUTPUT"
+      # Only the bootloader's key, which the .ota is packed with.
       - uses: actions/checkout@v7
         with:
-          repository: ${{ steps.pins.outputs.sdk_repository }}
-          ref: ${{ steps.pins.outputs.sdk_commit }}
+          repository: ${{ steps.pins.outputs.kernel_repository }}
+          ref: ${{ steps.pins.outputs.kernel_commit }}
+          sparse-checkout: una-bootloader/Software/Keys
           persist-credentials: false
-          path: sdk
+          path: kernel
       # One cache: the three target directories and Cargo's downloads (CARGO_HOME without bin/
       # or the unpacked sources). Only main saves it, once for each set of inputs, so a pull
       # request reads main's and never pushes it out of the repository's 10 GB. A tag builds
@@ -155,7 +157,7 @@ jobs:
           if [ "$REF_TYPE" = tag ]; then version="${REF_NAME#v}"; fi
           extra=()
           if [ "$EVENT" = pull_request ]; then extra=(--skip-checks); fi
-          python3 source/tools/release-docker.py --sdk "$PWD/sdk" --out "$RUNNER_TEMP/firmware" --version "$version" \
+          python3 source/tools/release-docker.py --kernel "$PWD/kernel" --out "$RUNNER_TEMP/firmware" --version "$version" \
             --cargo-home "$PWD/cargo-home" "${extra[@]}"
       # Incremental state is redone for every change, so it is not kept.
       - name: Trim the build cache
@@ -205,7 +207,6 @@ jobs:
           import json
           g = json.load(open('release/gate.json'))
           assert g['hardware_install_numbers'], 'the round trip has no numbered hardware evidence'
-          assert g['stock_version'], 'no stock version validated for the installer'
           assert g['image_crc32'], 'no gated image CRC'
           assert g['round_trip_fingerprint'], 'no round-trip fingerprint'
           for k in ['round_trip_validated', 'license_distribution_approved', 'notices_reviewed', 'github_candidate_run_verified']:
@@ -238,8 +239,8 @@ jobs:
               assert 'v' + m['version'] == os.environ['RELEASE_TAG']
               # The image the gate installed, which the build ID carries through the gate's commit.
               assert gated and m['image_crc32'] == gated, f"{path.name}: image {m['image_crc32']} is not the gated {gated}"
-              # The installer and loader the round trip ran, perhaps in an earlier release.
-              assert m['round_trip_fingerprint'] == gate['round_trip_fingerprint'], f"{path.name}: installer or loader not the round trip's"
+              # The loader and packer the round trip ran, perhaps in an earlier release.
+              assert m['round_trip_fingerprint'] == gate['round_trip_fingerprint'], f"{path.name}: loader or packer not the round trip's"
           PY
           # List first: authentication/network failures fail closed, not "not found".
           gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name' > /tmp/release-tags

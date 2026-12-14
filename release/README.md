@@ -12,7 +12,8 @@ shows the release's text as it is, and the zip's copy reads the same in any view
 ## The recipe
 
 `python3 tools/release-build.py` is the one build, test and package entry point, used by
-CI and locally. [`toolchain.json`](toolchain.json) pins the compilers, the UNA SDK and, as
+CI and locally. [`toolchain.json`](toolchain.json) pins the compilers, UNA's kernel repository
+(for the bootloader's key, which packs the `.ota`) and, as
 `build_image`, the image every build runs in, by digest; the three
 [`Cargo.lock`](../Cargo.lock) files pin every other input.
 
@@ -68,9 +69,9 @@ and then app.bin, so it is app.bin's CRC continued from the padded loader's:
 With Docker, on Linux or macOS:
 
 ```sh
-read -r url commit < <(python3 -c 'import json; c = json.load(open("release/toolchain.json")); print(c["sdk_url"], c["sdk_commit"])')
-git clone "$url" /tmp/wrist-sdk && git -C /tmp/wrist-sdk checkout "$commit"
-python3 tools/release-docker.py --sdk /tmp/wrist-sdk --out /tmp/wrist-stage/candidate \
+read -r url commit < <(python3 -c 'import json; c = json.load(open("release/toolchain.json")); print(c["kernel_url"], c["kernel_commit"])')
+git clone "$url" /tmp/una-kernel && git -C /tmp/una-kernel checkout "$commit"
+python3 tools/release-docker.py --kernel /tmp/una-kernel --out /tmp/wrist-stage/candidate \
   --version 0.0.0-local --allow-dirty
 ```
 
@@ -83,11 +84,11 @@ CI candidate, check out its commit cleanly and pass its version,
 
 `--local-image` builds [`Dockerfile`](Dockerfile) as `wrist-rs-build:local` and uses that
 instead, for working on the image. Its builds are not expected to match CI's, and their
-manifest says so. Natively, with the same rustup toolchains, the GNU Arm tools, CMake 3.21
-or newer, make, Python 3.10 or newer, `pyelftools` and Pillow, the binaries differ from CI's too:
+manifest says so. Natively, with the same rustup toolchain, the GNU Arm tools' `objcopy`,
+`openssl`, Python 3.10 or newer and `pyelftools`, the binaries differ from CI's too:
 
 ```sh
-python3 tools/release-build.py --sdk /tmp/wrist-sdk --version 0.0.0-local \
+python3 tools/release-build.py --kernel /tmp/una-kernel --version 0.0.0-local \
   --allow-dirty --out /tmp/wrist-candidate
 python3 tools/test-release.py
 ```
@@ -98,11 +99,11 @@ build is never release-ready.
 
 ## What it produces
 
-`wrist-rs-VERSION.zip` is what a user downloads, and `wrist-rs-VERSION-debug.zip` keeps the
-ELFs, maps and dependency metadata for diagnosing that build; `verify_archive` in
-[`tools/release-build.py`](../tools/release-build.py) checks what each holds. The recipe's checks on sizes, addresses,
-the installer's header and its RAM-only commit path are static guards, not proof of what
-the hardware does. Checksums catch corruption; an attestation shows which workflow and
+`wrist-rs-VERSION.zip` is what a user downloads, with `wrist-rs-VERSION.ota` in it, and
+`wrist-rs-VERSION-debug.zip` keeps the ELFs, maps, `image.bin` and dependency metadata for
+diagnosing that build; `verify_archive` in
+[`tools/release-build.py`](../tools/release-build.py) checks what each holds. The recipe's checks on sizes, addresses
+and the `.ota`'s contents are static guards, not proof of what the hardware does. Checksums catch corruption; an attestation shows which workflow and
 commit built a zip, not that it is safe.
 
 ## Reproducibility
@@ -117,7 +118,7 @@ image, however closely its pins narrow it.
 
 A build also fetches what the image does not hold: the crates in the lock files, the
 Embassy commit in [`apps/standalone-boot/Cargo.lock`](../apps/standalone-boot/Cargo.lock),
-and the UNA SDK at `sdk_commit`.
+and UNA's kernel repository at `kernel_commit`.
 
 ## Moving the image forward
 
@@ -149,20 +150,21 @@ Two inputs live in other accounts, and each has a way to keep it:
   changes only when copied to: a bump puts upstream's new tag and digest in `FROM`, and
   the toolchain's path in `GNU_TOOLS`, and runs the copy on that branch before the image
   is published.
-- **The UNA SDK** at `sdk_commit`, from `sdk_url`. A fork under `tobymurray` keeps that
-  commit fetchable; CI checks out `sdk_url`, so pointing it at the fork moves every build.
+- **UNA's kernel repository** at `kernel_commit`, from `kernel_url`. A fork under
+  `tobymurray` keeps that commit fetchable; CI checks out `kernel_url`, so pointing it at the
+  fork moves every build.
 
 To switch to both:
 
 1. Run the build image workflow with `mirror_base`.
 2. In the package settings of `stm32cubeide` and `wrist-rs-build`, make both public and
    link them to this repository.
-3. Fork `UNAWatch/una-sdk` to `tobymurray/una-sdk`, with all branches, and check that
-   `sdk_commit` and the `sdk_tag` tag are in it.
+3. Fork `UNAWatch/una-kernel-public` to `tobymurray/una-kernel-public`, with all branches,
+   and check that `kernel_commit` and the `kernel_tag` tag are in it.
 4. On one branch, change the unnamed `FROM` in [`Dockerfile`](Dockerfile) to
-   `ghcr.io/tobymurray/stm32cubeide:<tag>@<the same digest>`, set `sdk_url` in
-   [`toolchain.json`](toolchain.json) to `https://github.com/tobymurray/una-sdk`, and
-   pin the image that branch publishes, as above. The new pin and `sdk_url` are both in
+   `ghcr.io/tobymurray/stm32cubeide:<tag>@<the same digest>`, set `kernel_url` in
+   [`toolchain.json`](toolchain.json) to `https://github.com/tobymurray/una-kernel-public`, and
+   pin the image that branch publishes, as above. The new pin and `kernel_url` are both in
    `toolchain.json`, a build-ID input, so one gate covers the change.
 
 ## GitHub

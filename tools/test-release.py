@@ -18,12 +18,16 @@ import zlib
 import zipfile
 import warnings
 
+sys.path.insert(0, str(Path(__file__).parent))
+import release_notes  # noqa: E402
+
 spec = importlib.util.spec_from_file_location('release_build', Path(__file__).with_name('release-build.py'))
 r = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
 
 (LOADER, LOADER_SIZE), (APP, APP_SIZE) = r.layout()
 VECTORS = r.sram_map()
+KEY, IV = bytes(range(32)), bytes(range(16))
 
 
 def raw(addr, size=64, sp=VECTORS['STACK_START']):
@@ -36,14 +40,6 @@ def tool_constant(tool, name):
         if isinstance(node, ast.Assign) and [t.id for t in node.targets if isinstance(t, ast.Name)] == [name]:
             return eval(compile(ast.Expression(node.value), tool, 'eval'), {})
     raise KeyError(f'{tool}: {name}')
-
-
-def uapp(version=0x010203, flags=0x01, icons=b'\x41', gui=16):
-    """A utility .uapp: header, 60x60 and 30x30 icons, an 8-byte service, then the GUI."""
-    b = struct.pack('<QIIII16sII', 0x854CD3EFBD7BA411, version, 3, 8, flags,
-                    b'Wrist-rs', 3600, 900) + icons * 3600 + icons * 900 + b'UAPP' + bytes(4) \
-        + (b'UAPP' + bytes(gui - 4) if gui else b'')
-    return b + struct.pack('<I', zlib.crc32(b))
 
 
 class Packaging(unittest.TestCase):
@@ -77,31 +73,6 @@ class Packaging(unittest.TestCase):
             with self.assertRaises(ValueError, msg=hex(sp)):
                 r.validate_image(l, bad, l + b'\xff' * (LOADER_SIZE-len(l)) + bad)
 
-    def test_uapp_identity_crc_header_and_abi(self):
-        self.assertEqual(r.validate_uapp(uapp(), '1.2.3')['libc_abi'], '0.0.3')
-        self.assertEqual(r.validate_uapp(uapp(), '1.2.3')['gui_bytes'], 16)
-        for bad in [b'', uapp()[:-1], uapp()[:-4]+bytes(4), uapp(0x010204)]:
-            with self.assertRaises(ValueError):
-                r.validate_uapp(bad, '1.2.3')
-        for offset in [0, 12, 16, 20, 40, 44]:
-            b = bytearray(uapp()[:-4]); b[offset] ^= 1
-            with self.assertRaises(ValueError):
-                r.validate_uapp(bytes(b)+struct.pack('<I', zlib.crc32(b)), '1.2.3')
-
-    def test_uapp_is_a_utility_only_the_launcher_starts(self):
-        # A glance, the glance bit, autostart and the other types are all refused.
-        for flags in [0x02, 0x22, 0x21, 0x09, 0x00, 0x03]:
-            with self.assertRaises(ValueError, msg=hex(flags)):
-                r.validate_uapp(uapp(flags=flags), '1.2.3')
-        # A utility app needs its GUI and its launcher icons.
-        for bad in [uapp(gui=0), uapp(icons=b'\0')]:
-            with self.assertRaises(ValueError):
-                r.validate_uapp(bad, '1.2.3')
-        # The service's size has to land on the GUI's magic.
-        b = bytearray(uapp()[:-4]); b[-16] ^= 1
-        with self.assertRaises(ValueError):
-            r.validate_uapp(bytes(b) + struct.pack('<I', zlib.crc32(b)), '1.2.3')
-
     def test_combine_refuses_missing_empty_and_oversize(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -115,38 +86,50 @@ class Packaging(unittest.TestCase):
             self.assertNotEqual(subprocess.run([sys.executable, str(r.ROOT/'tools/combine-image.py'),
                 str(d/'l'), str(d/'a'), str(d/'out')], capture_output=True).returncode, 0)
 
-    def test_archive_rejects_arm_paths_and_missing_manifest(self):
+    def test_archive_rejects_unsafe_paths_and_missing_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for names in [['ARM_INSTALL'], ['../escape'], ['app.bin'], ['vendor.ota'], ['manifest.json', 'manifest.json']]:
+            for names in [['../escape'], ['app.bin'], ['manifest.json', 'manifest.json']]:
                 path = Path(tmp)/'bad.zip'
                 with warnings.catch_warnings(), zipfile.ZipFile(path, 'w') as z:
                     warnings.simplefilter('ignore', UserWarning)
                     for name in names:
                         z.writestr(name, b'{}')
                 with self.assertRaises((ValueError, KeyError)):
-                    r.verify_archive(path)
+                    r.verify_archive(path, KEY, IV)
 
-    def test_licenses_cover_what_is_linked(self):
+    def package(self, d, ota=None, extra=()):
+        """A user zip of a minimal image, with `ota` in place of the .ota of it if given."""
+        tree = d/'package'
+        l, a = raw(LOADER), raw(APP)
+        image = l + b'\xff' * (LOADER_SIZE-len(l)) + a
+        files = {'loader.bin': l, 'app.bin': a,
+                 'wrist-rs-1.2.3.ota': r.make_ota.pack(image, KEY, IV, (1, 2, 3)) if ota is None else ota,
+                 **{n: b'x' for n in ['START-HERE.md', 'LICENSE', 'NOTICES.md', 'RELEASE-NOTES.md', *extra]},
+                 **{'tools/' + n: b'x' for n in r.PACKAGED_TOOLS},
+                 **{f'licenses/app/incised-text-0.1.0/Fonts/{f}': b'x' for f in r.FONT_LICENSES}}
+        for name, data in files.items():
+            (tree/name).parent.mkdir(parents=True, exist_ok=True)
+            (tree/name).write_bytes(data)
+        manifest = {'version': '1.2.3', 'image_crc32': f'{zlib.crc32(image):08X}',
+                    'round_trip_fingerprint': r.round_trip_fingerprint(l, KEY, IV),
+                    'files': {'package/' + p.relative_to(tree).as_posix(): {'bytes': p.stat().st_size, 'sha256': r.sha(p)}
+                              for p in sorted(tree.rglob('*')) if p.is_file()}}
+        (tree/'manifest.json').write_text(json.dumps(manifest))
+        (tree/'SHA256SUMS').write_text(''.join(f'{r.sha(p)}  {p.relative_to(tree).as_posix()}\n'
+                                               for p in sorted(tree.rglob('*')) if p.is_file()))
+        r.archive(tree, d/'wrist-rs-1.2.3.zip')
+        return d/'wrist-rs-1.2.3.zip'
+
+    def test_archive_carries_the_ota_of_its_image(self):
         with tempfile.TemporaryDirectory() as tmp:
-            d = Path(tmp)
-            for name in r.SDK_LICENSES + ['ThirdParty/touchgfx/LICENSE.txt',
-                                          'ThirdParty/touchgfx/framework/include/touchgfx/canvas_widget_renderer/license.txt']:
-                (d/'sdk'/name).parent.mkdir(parents=True, exist_ok=True); (d/'sdk'/name).write_text(name)
-            (d/'rust').mkdir()
-            for name in ['GPL-3.0-or-later.txt', 'GCC-exception-3.1.txt']:
-                (d/'rust'/name).write_text(name)
-            gcc = d/'arm/bin/arm-none-eabi-gcc'
-            (d/'arm/share/doc/gcc-arm-none-eabi').mkdir(parents=True); gcc.parent.mkdir()
-            gcc.write_text(''); (d/'arm/share/doc/gcc-arm-none-eabi/license.txt').write_text('gcc')
-            r.collect_licenses(d/'out', d/'sdk', [d/'missing', d/'rust'], str(gcc))
-            self.assertEqual(sorted(p.relative_to(d/'out').as_posix() for p in (d/'out').rglob('*') if p.is_file()), [
-                'gnu-arm-toolchain/license.txt', 'sdk/LICENSE', 'sdk/THIRD-PARTY-LICENSES.md',
-                'sdk/ThirdParty/coreJSON/LICENSE', 'sdk/libstdc++/GCC-exception-3.1.txt',
-                'sdk/libstdc++/GPL-3.0-or-later.txt'])
-            for args in [(d/'sdk', [d/'missing'], str(gcc)), (d/'sdk', [d/'rust'], None),
-                         (d/'sdk', [d/'rust'], str(d/'rust/MIT.txt')), (d/'rust', [d/'rust'], str(gcc))]:
-                with self.assertRaises(ValueError):
-                    r.collect_licenses(d/'again', *args)
+            r.verify_archive(self.package(Path(tmp)), KEY, IV)
+        l, a = raw(LOADER), raw(APP + 8)
+        other = r.make_ota.pack(l + b'\xff' * (LOADER_SIZE-len(l)) + a, KEY, IV, (1, 2, 3))
+        for ota, extra in [(other, ()), (b'', ()), (None, ['UnaWatch-Kernel_1.7.0.ota'])]:
+            with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
+                r.verify_archive(self.package(Path(tmp), ota, extra), KEY, IV)
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
+            r.verify_archive(self.package(Path(tmp)), bytes(32), IV)
 
     def test_package_licenses_include_font_licences(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -175,7 +158,7 @@ class Packaging(unittest.TestCase):
         with self.assertRaises(ValueError):
             r.linked_packages(metadata, ['used'])
 
-    def test_the_installer_and_the_image_ship_their_font_licences(self):
+    def test_the_image_ships_its_font_licences(self):
         for label, workspace, roots, features in r.LINKED:
             if label == 'loader':
                 continue
@@ -222,9 +205,7 @@ class Packaging(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         texts = [r.package_links((root/'release'/src).read_text(), 'abc') for src in r.PACKAGED_DOCS]
         images = r.packaged_images(texts)
-        screens = ['checking', 'hold', 'installing', 'no-image', 'ready', 'refused']
-        self.assertEqual(images, [f'images/installer-{s}.png' for s in screens]
-                         + ['images/stock-to-wrist-rs.svg', 'images/wrist-rs-to-stock.svg'])
+        self.assertEqual(images, ['images/install-ota.svg'])
         for image in images:
             self.assertTrue((root/'release'/image).is_file(), image)
         packaged = set(r.PACKAGED_DOCS.values()) | {'LICENSE'} | {'tools/' + t for t in r.PACKAGED_TOOLS} | set(images)
@@ -242,6 +223,7 @@ class Packaging(unittest.TestCase):
         self.assertEqual(tool_constant('wrist-update.py', 'APPLICATION'), (APP, APP_SIZE))
         self.assertEqual(tool_constant('combine-image.py', 'LOADER_SIZE'), LOADER_SIZE)
         self.assertEqual(tool_constant('combine-image.py', 'INSTALLER_MAX'), LOADER_SIZE + APP_SIZE)
+        self.assertEqual(tool_constant('make-ota.py', 'LOADER'), (LOADER, LOADER_SIZE))
 
     def test_the_tools_find_the_console_by_its_usb_id(self):
         import wrist_port
@@ -253,15 +235,16 @@ class Packaging(unittest.TestCase):
         self.assertIn(f'{vid:04x}:{pid:04x}', (r.ROOT/'release/INSTALL.md').read_text())
         self.assertIn(f'{vid:04X}:{pid:04X}', (r.ROOT/'HARDWARE.md').read_text())
 
-    def test_wrist_update_checks_vectors_as_the_watch_does(self):
-        tool = ast.parse((r.ROOT/'tools/wrist-update.py').read_text())
-        scope = {'struct': struct, **{n: tool_constant('wrist-update.py', n) for n in ('SP_MIN', 'SP_MAX')}}
-        exec(compile(ast.Module([n for n in tool.body if getattr(n, 'name', '') == 'vectors_ok'], []), 'wrist-update.py', 'exec'), scope)
-        sp, end = VECTORS['STACK_START'], APP + APP_SIZE
-        for vectors, ok in [((VECTORS['SP_MIN'], APP + 1), True), ((VECTORS['SP_MAX'], APP + 1), True),
-                            ((VECTORS['SP_MIN'] - 1, APP + 1), False), ((VECTORS['SP_MAX'] + 1, APP + 1), False),
-                            ((sp, end - 1), True), ((sp, end + 1), False), ((sp, APP - 1), False), ((sp, APP), False)]:
-            self.assertEqual(scope['vectors_ok'](struct.pack('<II', *vectors), APP, APP_SIZE), ok, [hex(v) for v in vectors])
+    def test_the_tools_check_vectors_as_the_watch_does(self):
+        for name in ('wrist-update.py', 'make-ota.py'):
+            tool = ast.parse((r.ROOT/'tools'/name).read_text())
+            scope = {'struct': struct, **{n: tool_constant(name, n) for n in ('SP_MIN', 'SP_MAX')}}
+            exec(compile(ast.Module([n for n in tool.body if getattr(n, 'name', '') == 'vectors_ok'], []), name, 'exec'), scope)
+            sp, end = VECTORS['STACK_START'], APP + APP_SIZE
+            for vectors, ok in [((VECTORS['SP_MIN'], APP + 1), True), ((VECTORS['SP_MAX'], APP + 1), True),
+                                ((VECTORS['SP_MIN'] - 1, APP + 1), False), ((VECTORS['SP_MAX'] + 1, APP + 1), False),
+                                ((sp, end - 1), True), ((sp, end + 1), False), ((sp, APP - 1), False), ((sp, APP), False)]:
+                self.assertEqual(scope['vectors_ok'](struct.pack('<II', *vectors), APP, APP_SIZE), ok, (name, [hex(v) for v in vectors]))
 
     def test_the_tools_carry_the_images_console_service(self):
         rust = lambda path, name: re.search(rf'const {name}: [^=]+= ([^;]+);', (r.ROOT/path).read_text())[1]
@@ -344,7 +327,7 @@ class BuildId(unittest.TestCase):
         git(self.d, 'commit', '-qam', name, when=when)
 
     def epoch(self):
-        return r.firmware_build.environment({}, '/sdk', '', self.d)['SOURCE_DATE_EPOCH']
+        return r.firmware_build.environment({}, '', self.d)['SOURCE_DATE_EPOCH']
 
     def test_other_commits_keep_it(self):
         base = r.firmware_build.build_id(self.d)
@@ -437,11 +420,11 @@ class BuildImage(unittest.TestCase):
 
     def test_toolchain_json(self):
         self.assertEqual(r.CONFIG['build_image'].split('@')[0], 'ghcr.io/tobymurray/wrist-rs-build')
-        self.assertEqual(self.d.sdk_repository(r.CONFIG), 'UNAWatch/una-sdk')
-        self.assertEqual(self.d.sdk_repository({'sdk_url': 'https://github.com/tobymurray/una-sdk.git'}),
-                         'tobymurray/una-sdk')
+        self.assertEqual(self.d.kernel_repository(r.CONFIG), 'UNAWatch/una-kernel-public')
+        self.assertEqual(self.d.kernel_repository({'kernel_url': 'https://github.com/tobymurray/una-kernel-public.git'}),
+                         'tobymurray/una-kernel-public')
         with self.assertRaises(ValueError):
-            self.d.sdk_repository({'sdk_url': 'https://example.org/una-sdk'})
+            self.d.kernel_repository({'kernel_url': 'https://example.org/una-kernel-public'})
         dockerfile = (r.ROOT/'release/Dockerfile').read_text()
         for pin in [f'--default-toolchain {r.CONFIG["stable"]} ', f'--target {r.CONFIG["target"]}',
                     f'toolchain install {r.CONFIG["nightly"]} ']:
@@ -464,27 +447,27 @@ class BuildImage(unittest.TestCase):
             self.assertIn('toolchain.yml', pins.stderr)
             self.assertEqual(pins.stdout, '')
         else:
-            self.assertEqual(pins.stdout.splitlines(), [f'build_image={image}', 'sdk_repository=UNAWatch/una-sdk',
-                                                        f'sdk_commit={r.CONFIG["sdk_commit"]}'])
+            self.assertEqual(pins.stdout.splitlines(), [f'build_image={image}', 'kernel_repository=UNAWatch/una-kernel-public',
+                                                        f'kernel_commit={r.CONFIG["kernel_commit"]}'])
 
     def test_ci_runs_the_local_command(self):
         workflow = (r.ROOT/'.github/workflows/firmware.yml').read_text()
         self.assertNotIn('docker ', workflow)
         self.assertIn('release-docker.py --pins', workflow)
-        self.assertIn('release-docker.py --sdk "$PWD/sdk" --out "$RUNNER_TEMP/firmware" --version "$version" \\\n'
+        self.assertIn('release-docker.py --kernel "$PWD/kernel" --out "$RUNNER_TEMP/firmware" --version "$version" \\\n'
                       '            --cargo-home "$PWD/cargo-home" "${extra[@]}"\n', workflow)
         # Only a pull request leaves the checks to the workflow's own jobs.
         self.assertIn('if [ "$EVENT" = pull_request ]; then extra=(--skip-checks); fi\n', workflow)
         image = 'ghcr.io/tobymurray/wrist-rs-build@sha256:' + 'ab' * 32
-        argv = self.d.command(image, Path('/w/sdk'), Path('/runner/temp/firmware'), ['--version', '1.2.3'],
+        argv = self.d.command(image, Path('/w/kernel'), Path('/runner/temp/firmware'), ['--version', '1.2.3'],
                               image, 1001, 118, root=Path('/w/source'))
         self.assertEqual(argv, [
             'docker', 'run', '--rm', '--platform', 'linux/amd64', '--user', '1001:118',
             '--env', 'HOME=/tmp', '--env', 'CARGO_HOME=/tmp/wrist-rs-cargo', '--workdir', '/src', '--entrypoint', 'bash',
-            '-v', '/w/source:/src', '-v', '/w/sdk:/sdk:ro', '-v', '/runner/temp:/stage', image, '-c', self.d.SCRIPT, '--',
-            '--sdk', '/sdk', '--out', '/stage/firmware', '--container-id', image, '--version', '1.2.3'])
+            '-v', '/w/source:/src', '-v', '/w/kernel:/kernel:ro', '-v', '/runner/temp:/stage', image, '-c', self.d.SCRIPT, '--',
+            '--kernel', '/kernel', '--out', '/stage/firmware', '--container-id', image, '--version', '1.2.3'])
         # A kept CARGO_HOME is mounted where a new one would be, so the recorded paths are the same.
-        kept = self.d.command(image, Path('/w/sdk'), Path('/runner/temp/firmware'), ['--version', '1.2.3'],
+        kept = self.d.command(image, Path('/w/kernel'), Path('/runner/temp/firmware'), ['--version', '1.2.3'],
                               image, 1001, 118, root=Path('/w/source'), cargo_home=Path('/w/cargo-home'))
         self.assertEqual(kept, argv[:argv.index(image)] + ['-v', '/w/cargo-home:/tmp/wrist-rs-cargo']
                          + argv[argv.index(image):])
@@ -493,7 +476,7 @@ class BuildImage(unittest.TestCase):
 
     def test_paths_remapped(self):
         flags = r.firmware_build.environment({'CARGO_HOME': '/tmp/wrist-rs-cargo', 'RUSTUP_HOME': '/opt/rustup'},
-                                             '/sdk', 'x')['RUSTFLAGS'].split()
+                                             'x')['RUSTFLAGS'].split()
         self.assertEqual(flags, [f'--remap-path-prefix={Path.home()}=/builder', '--remap-path-prefix=/tmp/wrist-rs-cargo=/cargo_home',
                                  '--remap-path-prefix=/opt/rustup=/rustup_home', f'--remap-path-prefix={r.ROOT}=/src'])
 
@@ -508,47 +491,39 @@ class GatedImage(unittest.TestCase):
 
     def test_recipe(self):
         fp = 'f' * 64
-        stock = GATE['stock_version']
-        self.assertEqual(r.gate_open(GATE, '0A1B2C3D', fp, stock), [])
-        self.assertEqual(r.gate_open(GATE, '0A1B2C3E', fp, stock), ['image CRC 0A1B2C3E is not the gated 0A1B2C3D'])
+        self.assertEqual(r.gate_open(GATE, '0A1B2C3D', fp), [])
+        self.assertEqual(r.gate_open(GATE, '0A1B2C3E', fp), ['image CRC 0A1B2C3E is not the gated 0A1B2C3D'])
         for crc in ['', None]:
-            self.assertEqual(r.gate_open(dict(GATE, image_crc32=crc), '0A1B2C3D', fp, stock), ['no gated image CRC'])
-        self.assertTrue(r.gate_open(dict(GATE, notices_reviewed=False), '0A1B2C3D', fp, stock))
-        self.assertEqual(len(r.gate_open(GATE, '0A1B2C3D', 'e' * 64, stock)), 1)
-        self.assertEqual(r.gate_open(dict(GATE, round_trip_fingerprint=''), '0A1B2C3D', fp, stock),
+            self.assertEqual(r.gate_open(dict(GATE, image_crc32=crc), '0A1B2C3D', fp), ['no gated image CRC'])
+        self.assertTrue(r.gate_open(dict(GATE, notices_reviewed=False), '0A1B2C3D', fp))
+        self.assertEqual(len(r.gate_open(GATE, '0A1B2C3D', 'e' * 64)), 1)
+        self.assertEqual(r.gate_open(dict(GATE, round_trip_fingerprint=''), '0A1B2C3D', fp),
                          ['no round-trip fingerprint'])
-        # The same installer and loader, but notes naming a stock version the round trip never ran on.
-        self.assertEqual(r.gate_open(GATE, '0A1B2C3D', fp, '1.7.0'),
-                         ['the notes name stock 1.7.0, the round trip ran on 1.6.1: run GATE.md section D'])
-        self.assertEqual(r.gate_open(GATE, '0A1B2C3D', fp, None),
-                         ['the notes name stock None, the round trip ran on 1.6.1: run GATE.md section D'])
-        self.assertEqual(r.gate_open(dict(GATE, stock_version=''), '0A1B2C3D', fp, stock),
-                         ['no stock version validated for the installer'])
         gate = json.loads((r.ROOT/'release/gate.json').read_text())
         self.assertIn('image_crc32', gate)
         self.assertEqual(len(gate['round_trip_fingerprint']), 64)
 
     def test_the_notes_stock_version(self):
-        self.assertRegex(r.release_notes.stock_version() or '', r'^\d+\.\d+\.\d+$')
+        self.assertRegex(release_notes.stock_version() or '', r'^\d+\.\d+\.\d+$')
         with tempfile.TemporaryDirectory() as d:
             (Path(d)/'release').mkdir()
             notes = Path(d)/'release/NOTES.md'
             notes.write_text('# wrist-rs 9.9.9\n\n| | |\n|---|---|\n| **Stock firmware** | **1.7.0** only. |\n')
-            self.assertEqual(r.release_notes.stock_version(Path(d)), '1.7.0')
+            self.assertEqual(release_notes.stock_version(Path(d)), '1.7.0')
             notes.write_text('# wrist-rs 9.9.9\n')
-            self.assertIsNone(r.release_notes.stock_version(Path(d)))
+            self.assertIsNone(release_notes.stock_version(Path(d)))
 
-    def test_the_installer_build_names_the_pinned_sdk(self):
-        cmake = (r.ROOT/'apps/image-installer/App/CMakeLists.txt').read_text()
-        self.assertEqual(re.findall(r'sdk-v[0-9.]+', cmake), [r.CONFIG['sdk_tag']])
-
-    def test_round_trip_fingerprint_ignores_only_the_version(self):
+    def test_round_trip_fingerprint_names_the_loader_and_the_packing(self):
         loader = raw(LOADER)
-        fp = r.round_trip_fingerprint(uapp(0x010203), loader)
-        self.assertEqual(r.round_trip_fingerprint(uapp(0x000200), loader), fp)
-        self.assertNotEqual(r.round_trip_fingerprint(uapp(0x010203), loader + b'\0'), fp)
-        changed = bytearray(uapp(0x010203)); changed[60] ^= 1
-        self.assertNotEqual(r.round_trip_fingerprint(bytes(changed), loader), fp)
+        fp = r.round_trip_fingerprint(loader, KEY, IV)
+        self.assertEqual(r.round_trip_fingerprint(loader, KEY, IV), fp)
+        self.assertNotEqual(r.round_trip_fingerprint(loader + b'\0', KEY, IV), fp)
+        self.assertNotEqual(r.round_trip_fingerprint(loader, bytes(32), IV), fp)
+        # A packer that pads differently changes it too.
+        long = raw(LOADER, 528)
+        packed = r.round_trip_fingerprint(long, KEY, IV)
+        with mock.patch.object(r.make_ota, 'pad', lambda image: image + bytes(-len(image) % 16)):
+            self.assertNotEqual(r.round_trip_fingerprint(long, KEY, IV), packed)
 
     def publish(self, gate, crc, fingerprint='f' * 64):
         """Run firmware.yml's publish checks on one archive built with `crc`; True when they pass."""

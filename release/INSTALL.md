@@ -1,30 +1,24 @@
 # Start here
 
 This guide puts wrist-rs on a watch running stock firmware, updates it, and takes the watch
-back to stock. The [release notes](NOTES.md) say which stock version it needs and what is new.
+back to stock. The [release notes](NOTES.md) say what is new.
 
 ## Before you start
 
 You need:
 
-- A UNA Watch with its original modules and LS012 display, running **the stock firmware
-  version the [release notes](NOTES.md) name**, charged above 50 %.
+- A UNA Watch with its original modules and LS012 display, charged above 50 %: the
+  bootloader refuses to install on a low battery.
 - A USB-C **data** cable, and a Linux or macOS computer with Python 3.10 or newer.
-- That stock version's `.ota` file, for the way back (below).
-
-**Run the installer only on the stock version the release notes name**, not even its dry
-run on another version: the dry run already erases and programs a page of flash that other
-versions may use. Putting that version over a newer stock firmware through the recovery
-below has not been tried.
+- The stock firmware's `.ota`, for the way back (below).
 
 Back up the whole of the watch's USB drive, and export what the stock apps can: going back
 to stock is not promised to keep your data.
 
-Download the `.ota` **before installing**: from UNA's
-[releases](https://github.com/UNAWatch/una-sdk/releases), the one for the version the
-watch runs now. From 1.7.0 on, UNA's [kernel releases](https://github.com/UNAWatch/una-kernel-public/releases)
-carry the same file. Check its SHA-256 against the one that page shows, and stop if any
-digit differs:
+Download the stock `.ota` **before installing**: from UNA's
+[kernel releases](https://github.com/UNAWatch/una-kernel-public/releases), or their
+[earlier releases](https://github.com/UNAWatch/una-sdk/releases). Check its SHA-256 against
+the one that page shows, and stop if any digit differs:
 
 ```sh
 sha256sum UnaWatch-Kernel_VERSION.ota        # macOS: shasum -a 256 UnaWatch-Kernel_VERSION.ota
@@ -35,66 +29,36 @@ Check the download too: in the folder holding the zips and `SHA256SUMS`,
 the extracted package. `gh attestation verify wrist-rs-VERSION.zip --repo
 tobymurray/wrist-rs` shows which workflow and commit built it.
 
+## Installing an `.ota`
+
+wrist-rs and the stock firmware both install through the watch's bootloader, from a file
+copied to its drive. Each install replaces whatever firmware the watch runs, and wrist-rs's
+settings and recordings with it.
+
+<img src="images/install-ota.svg" width="600" alt="Installing an .ota: hold Select until the USB screen, 10 to 16 s, copy the .ota to UNA BOOT, unplug and choose Continue">
+
+1. Hold **Select** until the bootloader's USB screen, then let go: from wrist-rs, at about
+   7 seconds the watch counts down from 3 (letting go then cancels), and at 10 it buzzes and
+   shows **Restarting**; keep holding until the USB screen follows. From stock, or from a
+   watch that does not respond, it takes about 16 seconds, when the watch's power resets.
+   Connect the data cable: a drive called **`UNA BOOT`** appears.
+2. Remove any `.ota` already in the root of `UNA BOOT`. Copy the one to install there,
+   eject the drive safely, and unplug the cable: the menu takes **Continue** only once it is
+   out. Choose **Continue**, on battery. If the drive does not appear, try the hold again
+   with a cable and port you know carry data. If the file is refused, check its SHA-256
+   again.
+
+The 16-second hold, which resets the watch's power, clears its clock and zone; the
+3-second way from wrist-rs keeps them. **Factory Reset** is not this: it returns the watch
+to its original firmware, losing every release since. Do not use it for recovery.
+
 ## Stock to wrist-rs
 
-<img src="images/stock-to-wrist-rs.svg" width="720" alt="From the stock firmware to wrist-rs: open Wrist-rs, its dry run reads Checking, then the image CRC; hold Select 3 s; Installing; wrist-rs">
-
-1. Connect the data cable. Stock firmware shows the watch's storage as a USB drive (not
-   `UNA BOOT`, which is the recovery's drive).
-2. In `Apps/ImageInstaller/` on the watch, back up and then remove any older installer,
-   `Install_*.uapp` or `wrist-rs-installer_*.uapp`, and any `ARM_INSTALL` and old logs.
-   Copy the **Wrist-rs** app, the package's `first-install/Apps/ImageInstaller/`,
-   into it: exactly `wrist-rs-installer_VERSION.uapp` and `image.bin`. Neither `app.bin`
-   nor `image.bin` is an `.ota`. From the extracted package, with `WATCH` set to where the
-   watch's drive is mounted:
-
-   ```sh
-   WATCH="/run/media/$USER/<drive>"    # macOS: WATCH="/Volumes/<drive>"
-   mkdir -p "$WATCH/Apps/ImageInstaller"
-   cp first-install/Apps/ImageInstaller/* "$WATCH/Apps/ImageInstaller/"
-   ls "$WATCH/Apps/ImageInstaller"
-   ```
-
-3. Eject the drive safely, unplug, and restart the watch: stock finds a newly copied app
-   only when it starts. Then open **Wrist-rs** from the launcher, on battery. It
-   reads `Checking` while it runs its dry run, which checks the image and tests flash
-   without replacing anything. A passing dry run shows eight hex digits, the wrist-rs
-   image's CRC-32, and "Dry run passed": they should be the digits in `INSTALL-CRC.txt`.
-   Anything else is a refusal
-   ([`apps/image-installer/README.md`](../apps/image-installer/README.md), "What the
-   screen says"). **Back** leaves without installing.
-
-   <img src="images/installer-checking.png" width="160" alt="Checking: reading the wrist-rs image and testing flash, nothing is replaced">
-   <img src="images/installer-ready.png" width="160" alt="The dry run passed: the wrist-rs image's CRC-32 in large digits, to compare with INSTALL-CRC.txt; Select lit amber">
-   <img src="images/installer-no-image.png" width="160" alt="A refusal: No image, the wrist-rs image.bin is missing, empty or unreadable">
-4. Plug in and copy `Apps/ImageInstaller/install.log` to your computer. Check it against
-   `manifest.json`: the CRC and size, a plan within bank 1 pages 48 to 115, staging in
-   bank 2 pages 128 to 195, `past stock` with `0 of 23 not blank`, a successful unlock
-   test and flash test, and `dry run passed`. `Stock N` on the watch, or `past stock` with
-   more than 0, means the stock firmware is larger than this installer allows: it is not the
-   version the release notes name, and nothing was attempted.
-   If the log is missing, anything mismatches, or it refused: stop, remove the installer's
-   files from the watch, and keep the logs.
-5. Only once the dry run is right: eject, unplug, and open **Wrist-rs** again. It
-   runs the dry run again, and installs only from a dry run that passes in the same run. When it
-   shows the CRC from `INSTALL-CRC.txt`, **press and hold Select**, which the screen
-   marks in amber. The screen reads "Hold
-   to install" and counts 3, 2, 1 while a ring fills; keep holding until it reads
-   `Installing`, after 3 seconds. **The hold is the decision.** Letting go early cancels
-   it.
-
-   <img src="images/installer-hold.png" width="160" alt="Hold to install wrist-rs: the countdown at 2 over the CRC, the ring a little under half round">
-6. The screen reads `Installing` for some seconds while it stages the image, then the watch
-   restarts into wrist-rs. Do not interrupt its power. `Refused -N` means the stock
-   firmware was not replaced: plug in, save `install.log` and `stage.log`, and stop. If no
-   face appears after a few minutes, go back to stock (below).
-
-   <img src="images/installer-installing.png" width="160" alt="Installing: replacing the stock firmware with wrist-rs, do not interrupt power">
-   <img src="images/installer-refused.png" width="160" alt="Refused -3: stock is unchanged, keep install.log and stage.log">
-7. Plug the cable back in. wrist-rs is a serial console, not a USB drive. Set up the tools
-   (next), run `.venv/bin/python tools/wrist-cmd.py "boot;version"` until `boot` says
-   **`state boot`**, check that the build is `manifest.json`'s `build_id`, and set the
-   time.
+Install the package's `wrist-rs-VERSION.ota` as above. The watch restarts into wrist-rs.
+Plug the cable back in: wrist-rs is a serial console, not a USB drive. Set up the tools
+(next), run `.venv/bin/python tools/wrist-cmd.py "boot;version"` until `boot` says
+**`state boot`**, check that the build is `manifest.json`'s `build_id`, and set the time.
+If no face appears after a few minutes, go back to stock (below).
 
 ## The tools
 
@@ -216,23 +180,5 @@ advertising, so the watch can't find it until the app lets go.
 
 ## Back to stock, and out of any failure
 
-<img src="images/wrist-rs-to-stock.svg" width="600" alt="From wrist-rs back to the stock firmware: hold Select until the USB screen, 10 to 16 s, copy the .ota to UNA BOOT, unplug and choose Continue">
-
-1. Have the checked `.ota` and your backup ready. Hold **Select** until the bootloader's
-   USB screen, then let go: from wrist-rs, at about 7 seconds the watch counts down from 3
-   (letting go then cancels), and at 10 it buzzes and shows **Restarting**; keep holding
-   until the USB screen follows. From stock, or from a watch
-   that does not respond, it takes about 16 seconds, when the watch's power resets.
-   Connect the data cable: a drive called **`UNA BOOT`** appears.
-2. Copy the `.ota` to the root of `UNA BOOT`, eject it safely, and unplug the cable: the
-   menu takes **Continue** only once it is out. Choose **Continue**, which installs the file
-   it finds, on battery. If the drive does not appear, try the hold again with a cable and
-   port you know carry data. If the file is refused, check its source, size and SHA-256
-   again.
-3. Stock starts and reports its version. Compare apps, settings and data with your backup.
-   The installer's files can stay in `Apps/ImageInstaller/`: it does nothing until it is
-   opened and the hold confirms it.
-
-The 16-second hold, which resets the watch's power, clears its clock and zone; the
-3-second way from wrist-rs keeps them. **Factory Reset** is not this: it returns the watch
-to its original firmware, losing every release since. Do not use it for recovery.
+Install the stock `.ota` as above, from any state the watch is in. Stock starts and reports
+its version. Compare apps, settings and data with your backup.
