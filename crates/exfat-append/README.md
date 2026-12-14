@@ -114,11 +114,10 @@ async fn archive<D: BlockDeviceWrite, S: Source>(
             _ => {}
         }
     }
-    let Some(folder) = volume.find_path("wrist-rs/Activity").await? else { return Ok(()) };
-    let Some(dir) = folder.dir() else { return Ok(()) };
+    let dir = volume.append_dir("wrist-rs/Activity").await.map_err(WriteError::widen)?;
     let at = Timestamp::new(2026, 12, 1, 9, 30, 0).and_then(|t| t.with_utc_offset(-300));
     let Some(at) = at else { return Ok(()) };
-    let plan = volume.plan_append(dir, "2026-12-01-09-30-00.fit", len, at, at, source).await?;
+    let plan = volume.plan_append(&dir, "2026-12-01-09-30-00.fit", len, at, at, source).await?;
     let _keep_through_a_reset: [u8; RECORD_LEN] = plan.record().to_bytes();
     volume.append(&plan, source, &mut ()).await?;
     Ok(())
@@ -129,18 +128,31 @@ async fn archive<D: BlockDeviceWrite, S: Source>(
 directory the caller names; [`Volume::append`] carries the plan out. There is no delete,
 rename, growth, new directory, or any other write.
 
+**The folder.** The caller names the directory by its path from the root, and
+[`Volume::append_dir`] finds it: each name on the path must be there and be a directory, and
+every cluster of each, the folder's own included, must be allocated in the bitmap, read through
+its run or its chain. The root is refused; opening checked its clusters. What it returns is an
+[`AppendDir`], which only a volume makes, and which [`Volume::plan_append`] takes only on the
+open of the volume that made it: one from another volume, or from an earlier open of this one,
+is refused. Since an append takes only clusters free in the bitmap, its run is then never a
+cluster of the folder or of any folder above it.
+
+**What it trusts.** The crate checks the folder and every folder on its path, but trusts the
+allocation bitmap for every other cluster. A corrupt bitmap that marks another file's cluster
+free can let a run land on it, and the append overwrites that file. Finding that needs a check
+of the whole volume, every file's clusters against the bitmap, which is the caller's to make,
+on a PC or in an occasional full walk; the crate does not make one for each append.
+
 **What it writes, and what never.** An append writes the allocation bitmap's sectors holding
 the run's bits (only those bits change), the run's sectors, and one directory sector (only the
 slot's entries change), plus, at most, one more sector of the same directory (below). It never
 writes the MBR, the boot regions (so never `VolumeDirty` or `PercentInUse`), the FAT (the new
-file is `NoFatChain`), the up-case table or the root directory: appending to the root is
-refused.
+file is `NoFatChain`), the up-case table or the root directory: there is no [`AppendDir`] for
+the root.
 
-**The plan.** Planning only reads: the bit of each of the directory's clusters, which must be
-allocated, so that the run, of free clusters, is never the directory's own; the whole
-directory, every entry set checked, for the name (compared without case) and for a slot, and
-no entry after its end in use; the bitmap from its start to the first run of free clusters
-long enough; and the source's first sector. The slot is the first run of unused entries that
+**The plan.** Planning only reads: the whole directory, every entry set checked, for the name
+(compared without case) and for a slot, and no entry after its end in use; the bitmap from its
+start to the first run of free clusters long enough; and the source's first sector. The slot is the first run of unused entries that
 holds the entry set inside one 512-byte sector, none of them after the end of the directory,
 so the set is written in one sector write. If the end of the directory is too near its
 sector's end for the set, the slot is the start of the next sector, and the entries from the
@@ -201,11 +213,13 @@ the append left and returns a [`Found`]:
 What it will write is an [`Undo`], carried out by [`Volume::undo`] with its own verifier, read
 back. Recovery is safe to run again: after its undo it finds nothing left to do.
 
-**Refusals.** Each its own [`WriteError`]: a volume with `VolumeDirty` or `MediaFailure` set
-(read, never written), the root directory, an invalid or too long name, a name already there,
-an entry in use after the directory's end,
-an empty file, a file larger than the volume, no free run long enough, no slot, a plan on
-another or a changed volume, a source that changed, and any refusal of the read side.
+**Refusals.** Each its own [`WriteError`]: a path that names the root, or a name on it that
+is invalid, not there or not a directory, or a directory on it with a cluster free in the
+bitmap; a folder found by another volume or an earlier open; a volume with `VolumeDirty` or
+`MediaFailure` set (read, never written), an invalid or too long name, a name already there,
+an entry in use after the directory's end, an empty file, a file larger than the volume, no
+free run long enough, no slot, a plan on another or a changed volume, a source that changed,
+and any refusal of the read side.
 
 **What the caller decides.** Whether the card's wear allows writing at all, the region of the
 card the volume may lie in, and when to write: the crate knows nothing of the device.

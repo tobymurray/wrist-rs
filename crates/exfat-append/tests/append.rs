@@ -7,8 +7,8 @@ mod common;
 
 use common::*;
 use exfat_append::{
-    Appended, BlockDevice, Dir, Plan, Refusal, SectorWrite, Source, Timestamp, Volume, WriteError,
-    WriteKind, MAX_APPEND_NAME, SECTOR_SIZE,
+    AppendDir, Appended, BlockDevice, Dir, Plan, Refusal, SectorWrite, Source, Timestamp, Volume,
+    WriteError, WriteKind, MAX_APPEND_NAME, SECTOR_SIZE,
 };
 use fatfs_oracle::FatFs;
 use std::convert::Infallible;
@@ -46,13 +46,21 @@ where
     block_on(v.find_path(FOLDER)).unwrap().unwrap().dir().unwrap()
 }
 
+/// The folder, found for appends.
+fn target<D: BlockDevice>(v: &mut Volume<D>) -> AppendDir
+where
+    D::Error: std::fmt::Debug,
+{
+    block_on(v.append_dir(FOLDER)).unwrap()
+}
+
 fn plan(
     v: &mut Volume<Mem>,
     name: &str,
     data: &[u8],
 ) -> Result<Plan, WriteError<MemError, exfat_append::TooShort>> {
-    let dir = folder(v);
-    block_on(v.plan_append(dir, name, data.len() as u64, when(), later(), &mut &data[..]))
+    let dir = target(v);
+    block_on(v.plan_append(&dir, name, data.len() as u64, when(), later(), &mut &data[..]))
 }
 
 /// Appends `data` as `name` to the folder and gives back the image, the plan and the result.
@@ -284,9 +292,9 @@ fn a_file_larger_than_any_buffer_is_streamed_a_sector_at_a_time() {
     for au in [512u32, 4096, 32 * 1024] {
         let len = 700_001u64;
         let mut v = open_ok(volume(au));
-        let dir = folder(&mut v);
+        let dir = target(&mut v);
         let mut src = Streamed { len, seed: 3, asked: Vec::new() };
-        let p = block_on(v.plan_append(dir, "big.fit", len, when(), when(), &mut src)).unwrap();
+        let p = block_on(v.plan_append(&dir, "big.fit", len, when(), when(), &mut src)).unwrap();
         assert_eq!(src.asked, [(0, 512)]);
         src.asked.clear();
         let done = block_on(v.append(&p, &mut src, &mut ())).unwrap();
@@ -505,12 +513,10 @@ fn every_refusal_before_any_write() {
     let data = pattern(3000, 1);
     let name = "2026-12-01-09-30-00.fit";
     let mut v = open_ok(base.clone());
-    let dir = folder(&mut v);
-    let root = v.root();
-    let go = |v: &mut Volume<Mem>, dir: Dir, name: &str, len: u64| {
+    let dir = &target(&mut v);
+    let go = |v: &mut Volume<Mem>, dir: &AppendDir, name: &str, len: u64| {
         block_on(v.plan_append(dir, name, len, when(), when(), &mut &data[..])).map(|_| ())
     };
-    assert_eq!(go(&mut v, root, name, 3000), Err(WriteError::RootDirectory));
     let long = "n".repeat(MAX_APPEND_NAME + 1);
     for bad in ["", "a/b", "caf\u{e9}.fit", "a:b", "a*", "a\u{1}", long.as_str(), ".", "a.fit."] {
         assert_eq!(go(&mut v, dir, bad, 3000), Err(WriteError::InvalidName), "{bad:?}");
@@ -543,7 +549,7 @@ fn every_refusal_before_any_write() {
         img.boot_byte(106, flag);
         let mut v = open_ok(img.data);
         assert!(block_on(v.find_path(FOLDER)).unwrap().is_some());
-        let dir = folder(&mut v);
+        let dir = &target(&mut v);
         assert_eq!(go(&mut v, dir, name, 3000), Err(why));
     }
 
@@ -553,7 +559,7 @@ fn every_refusal_before_any_write() {
     let at = img.entry_in(f, 0x85).unwrap();
     img.data[at + 40] ^= 1;
     let mut v = open_ok(img.data);
-    let dir = folder(&mut v);
+    let dir = &target(&mut v);
     assert_eq!(go(&mut v, dir, name, 3000), Err(WriteError::Refused(Refusal::SetChecksum)));
 
     // An entry in use after the folder's end, even its last, which the commit could bring into
@@ -563,7 +569,7 @@ fn every_refusal_before_any_write() {
         let mut img = base.clone();
         img[last] = ty;
         let mut v = open_ok(img);
-        let dir = folder(&mut v);
+        let dir = &target(&mut v);
         assert_eq!(go(&mut v, dir, name, 3000), why, "{ty:#x}");
     }
 }
@@ -594,13 +600,14 @@ fn a_non_ascii_name_with_the_same_hash_counts_as_a_clash() {
     // An ASCII name of the same length and hash clashes: the crate cannot compare the names
     // without the whole up-case table, so it takes the safe side.
     assert_eq!(hash_of("m685hyyw"), stored);
-    let r = block_on(v.plan_append(dir, "m685hyyw", 1, when(), when(), &mut &b"x"[..]));
+    let dir = target(&mut v);
+    let r = block_on(v.plan_append(&dir, "m685hyyw", 1, when(), when(), &mut &b"x"[..]));
     assert_eq!(r.map(|_| ()), Err(WriteError::NameExists));
     // The same hash at another length does not, nor another hash at the same length, nor an
     // ASCII name whose hash and length match another ASCII name: those compare as names.
     assert_eq!(hash_of("tfygiqgu"), hash_of("sz0d00mz"));
     for name in ["m685hyyw0", "cafe.fit", "m685hyyx", "tfygiqgu"] {
-        let r = block_on(v.plan_append(dir, name, 1, when(), when(), &mut &b"x"[..]));
+        let r = block_on(v.plan_append(&dir, name, 1, when(), when(), &mut &b"x"[..]));
         assert!(r.is_ok(), "{name}: {r:?}");
     }
 }
@@ -682,9 +689,9 @@ impl BlockDevice for ReadOnly {
 #[test]
 fn a_dry_run_plans_over_a_device_that_cannot_write() {
     let mut v = block_on(Volume::open_partition(ReadOnly(Mem::new(volume(4096))), 0)).unwrap();
-    let dir = folder(&mut v);
+    let dir = target(&mut v);
     let p =
-        block_on(v.plan_append(dir, "dry.fit", 9000, when(), when(), &mut &pattern(9000, 0)[..]))
+        block_on(v.plan_append(&dir, "dry.fit", 9000, when(), when(), &mut &pattern(9000, 0)[..]))
             .unwrap();
     assert_eq!(p.clusters(), 3);
     assert_eq!(p.name(), "dry.fit");
@@ -767,9 +774,34 @@ fn fsck_exfat_finds_nothing_new_after_appends() {
 }
 
 #[test]
-fn a_folder_whose_clusters_are_free_in_the_bitmap_is_refused() {
-    // Two folders grown together, one cluster each in turn: the archive's folder is a chain of
-    // two clusters. Then one grown alone, of empty files: a run of two.
+fn a_folder_is_found_for_appends_only_through_directories_that_are_there() {
+    let mut v = open_ok(volume(4096));
+    let found = target(&mut v);
+    assert_eq!(found.dir(), folder(&mut v));
+    // Names compare without case, as exFAT's do.
+    assert_eq!(block_on(v.append_dir("WRIST-RS/activity")), Ok(found));
+    assert_eq!(block_on(v.append_dir("Apps")).unwrap().dir(), find(&mut v, "Apps").dir().unwrap());
+    let go = |v: &mut Volume<Mem>, path: &str| block_on(v.append_dir(path)).map(|_| ());
+    assert_eq!(go(&mut v, ""), Err(WriteError::RootDirectory));
+    let long = "n".repeat(256);
+    for bad in ["/", "/wrist-rs", "wrist-rs/", "wrist-rs//Activity", "a:b", "caf\u{e9}", &long] {
+        assert_eq!(go(&mut v, bad), Err(WriteError::InvalidName), "{bad:?}");
+    }
+    // A bad name anywhere is refused before anything is read: the first name is not there.
+    assert_eq!(go(&mut v, "nope/a*"), Err(WriteError::InvalidName));
+    for missing in ["nope", "wrist-rs/nope", "nope/Activity", "wrist-rs/Activity/nope"] {
+        assert_eq!(go(&mut v, missing), Err(WriteError::NotFound), "{missing}");
+    }
+    for file in ["settings.json", "settings.json/x", "wrist-rs/Activity/2026-11-30-08-00-00.fit"] {
+        assert_eq!(go(&mut v, file), Err(WriteError::NotADirectory), "{file}");
+    }
+}
+
+#[test]
+fn a_folder_on_the_path_with_a_cluster_free_in_the_bitmap_is_refused() {
+    // Three folders grown together, one cluster each in turn: the archive's folder and its
+    // parent are chains of two clusters. Then the two grown alone, of empty files: runs of
+    // two.
     let chained = formatted(16 * MIB, true, 4096, |fs| {
         fs.mkdir("wrist-rs").unwrap();
         fs.mkdir(FOLDER).unwrap();
@@ -777,10 +809,14 @@ fn a_folder_whose_clusters_are_free_in_the_bitmap_is_refused() {
         for i in 0..50 {
             fs.write_file(&format!("{FOLDER}/f{i:02}"), b"x").unwrap();
             fs.write_file(&format!("other/o{i:02}"), b"x").unwrap();
+            fs.write_file(&format!("wrist-rs/p{i:02}"), b"x").unwrap();
         }
     });
     let run = formatted(16 * MIB, true, 4096, |fs| {
         fs.mkdir("wrist-rs").unwrap();
+        for i in 0..50 {
+            fs.write_file(&format!("wrist-rs/p{i:02}"), b"").unwrap();
+        }
         fs.mkdir(FOLDER).unwrap();
         for i in 0..50 {
             fs.write_file(&format!("{FOLDER}/f{i:02}"), b"").unwrap();
@@ -788,21 +824,83 @@ fn a_folder_whose_clusters_are_free_in_the_bitmap_is_refused() {
     });
     for (image, contiguous) in [(chained, false), (run, true)] {
         let mut v = open_ok(image.clone());
-        let e = find(&mut v, FOLDER);
-        assert_eq!((e.is_contiguous(), e.data_len()), (contiguous, 8192));
         assert!(plan(&mut v, "new.fit", b"data").is_ok());
         let img = Img::new(image);
-        let first = e.first_cluster();
-        let second = if contiguous { first + 1 } else { img.fat(first) };
-        for c in [first, second] {
-            let mut img = Img::new(img.data.clone());
-            img.set_bit(c, false);
-            let mut v = open_ok(img.data);
-            assert_eq!(
-                plan(&mut v, "new.fit", b"data").map(|_| ()),
-                Err(WriteError::Refused(Refusal::MetadataNotAllocated)),
-                "{contiguous} {c}"
-            );
+        for path in ["wrist-rs", FOLDER] {
+            let e = find(&mut v, path);
+            assert_eq!((e.is_contiguous(), e.data_len()), (contiguous, 8192), "{path}");
+            let first = e.first_cluster();
+            let second = if contiguous { first + 1 } else { img.fat(first) };
+            for c in [first, second] {
+                let mut img = Img::new(img.data.clone());
+                img.set_bit(c, false);
+                let mut v = open_ok(img.data);
+                assert_eq!(
+                    block_on(v.append_dir(FOLDER)),
+                    Err(WriteError::Refused(Refusal::MetadataNotAllocated)),
+                    "{path} {contiguous} {c}"
+                );
+            }
         }
+    }
+}
+
+#[test]
+fn a_run_never_lands_on_the_folders_parent_free_in_the_bitmap() {
+    // The parent's only cluster is the first free one once its bit is cleared, so a run of
+    // one cluster would be it: the file's data would overwrite the parent's entries. The
+    // folder's own clusters are allocated, so checking only them let the append go ahead.
+    let image = stock(16 * MIB, |fs| {
+        fs.mkdir("wrist-rs").unwrap();
+        fs.mkdir(FOLDER).unwrap();
+        fs.mkdir("other").unwrap();
+    });
+    let (parent, own) = {
+        let mut v = open_ok(image.clone());
+        (find(&mut v, "wrist-rs").first_cluster(), find(&mut v, FOLDER).first_cluster())
+    };
+    let mut img = Img::new(image);
+    img.set_bit(parent, false);
+    let mut v = open_ok(img.data);
+    let first_free = (2..u32::MAX).find(|&c| !block_on(v.cluster_allocated(c)).unwrap()).unwrap();
+    assert_eq!(first_free, parent);
+    assert!(block_on(v.cluster_allocated(own)).unwrap());
+    assert_eq!(
+        block_on(v.append_dir(FOLDER)),
+        Err(WriteError::Refused(Refusal::MetadataNotAllocated))
+    );
+    // A folder elsewhere is found, and its run lands on the parent: the crate trusts the
+    // bitmap for every cluster but its folder's and those of the folders on its path.
+    let other = block_on(v.append_dir("other")).unwrap();
+    let data = pattern(3000, 1);
+    let p = block_on(v.plan_append(&other, "a.fit", 3000, when(), when(), &mut &data[..]));
+    assert_eq!(p.unwrap().first_cluster(), parent);
+}
+
+#[test]
+fn a_folder_found_by_another_volume_or_an_earlier_open_is_refused() {
+    let base = volume(4096);
+    let data = pattern(3000, 1);
+    let go = |v: &mut Volume<Mem>, dir: &AppendDir| {
+        block_on(v.plan_append(dir, "a.fit", 3000, when(), when(), &mut &data[..])).map(|_| ())
+    };
+    let mut v = open_ok(base.clone());
+    let dir = target(&mut v);
+    assert_eq!(go(&mut v, &dir), Ok(()));
+    // The same volume opened again, from the same device or another copy of it.
+    let mut again = open_ok(v.into_device().data);
+    assert_eq!(go(&mut again, &dir), Err(WriteError::StaleDirectory));
+    let mut copy = open_ok(base.clone());
+    assert_eq!(go(&mut copy, &dir), Err(WriteError::StaleDirectory));
+    // Another volume, with another serial number.
+    let mut img = Img::new(base);
+    img.boot_u32(100, 0x1234_5678);
+    let mut other = open_ok(img.data);
+    assert_eq!(go(&mut other, &dir), Err(WriteError::StaleDirectory));
+    // Each takes its own.
+    for v in [&mut again, &mut copy, &mut other] {
+        let own = target(v);
+        assert_ne!(own, dir);
+        assert_eq!(go(v, &own), Ok(()));
     }
 }

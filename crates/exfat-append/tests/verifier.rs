@@ -35,9 +35,9 @@ fn fixture(au: u32, pad: bool) -> Fixture {
     });
     let data = pattern(3 * au as usize + 5, 2);
     let mut v = open_ok(base.clone());
-    let dir = find(&mut v, FOLDER).dir().unwrap();
+    let dir = append_dir(&mut v, FOLDER);
     let plan =
-        block_on(v.plan_append(dir, "new.fit", data.len() as u64, when(), when(), &mut &data[..]))
+        block_on(v.plan_append(&dir, "new.fit", data.len() as u64, when(), when(), &mut &data[..]))
             .unwrap();
     assert_eq!(plan.padding().is_some(), pad);
     let mut image = base.clone();

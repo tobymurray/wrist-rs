@@ -20,16 +20,21 @@ pub enum WriteError<E, S = Infallible> {
     /// The name is empty, longer than [`MAX_APPEND_NAME`](crate::MAX_APPEND_NAME), not ASCII,
     /// holds a character exFAT does not allow in a name, or ends in a dot or a space.
     InvalidName,
-    /// A path goes through an entry that is not a directory.
+    /// A path goes through an entry that is not a directory, or names one.
     NotADirectory,
+    /// A path names something not in its directory.
+    NotFound,
     /// The volume's `VolumeDirty` flag is set: something else left it mid-change, and only a
     /// checker should touch it. The crate reads such a volume but never writes it.
     VolumeDirty,
     /// The volume's `MediaFailure` flag is set: the medium has reported failures. The crate
     /// reads such a volume but never writes it.
     MediaFailure,
-    /// The directory is the root, which the crate never writes.
+    /// The path names the root directory, which the crate never writes.
     RootDirectory,
+    /// The [`AppendDir`](crate::AppendDir) was found by another volume, or by an earlier open
+    /// of this one: find it again.
+    StaleDirectory,
     /// The directory already holds the name, compared without case as exFAT compares names. A
     /// name in other scripts with the same length and `NameHash` counts as a clash too, since
     /// the crate cannot up-case it to compare.
@@ -83,9 +88,11 @@ impl<E> WriteError<E, Infallible> {
             WriteError::Refused(r) => WriteError::Refused(r),
             WriteError::InvalidName => WriteError::InvalidName,
             WriteError::NotADirectory => WriteError::NotADirectory,
+            WriteError::NotFound => WriteError::NotFound,
             WriteError::VolumeDirty => WriteError::VolumeDirty,
             WriteError::MediaFailure => WriteError::MediaFailure,
             WriteError::RootDirectory => WriteError::RootDirectory,
+            WriteError::StaleDirectory => WriteError::StaleDirectory,
             WriteError::NameExists => WriteError::NameExists,
             WriteError::EmptyFile => WriteError::EmptyFile,
             WriteError::TooLarge => WriteError::TooLarge,
@@ -236,14 +243,16 @@ mod tests {
 
     #[test]
     fn a_recovery_error_widens_to_the_same_error() {
-        let all: [WriteError<u8>; 19] = [
+        let all: [WriteError<u8>; 21] = [
             WriteError::Device(7),
             WriteError::Refused(Refusal::SetChecksum),
             WriteError::InvalidName,
             WriteError::NotADirectory,
+            WriteError::NotFound,
             WriteError::VolumeDirty,
             WriteError::MediaFailure,
             WriteError::RootDirectory,
+            WriteError::StaleDirectory,
             WriteError::NameExists,
             WriteError::EmptyFile,
             WriteError::TooLarge,

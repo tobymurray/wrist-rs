@@ -132,6 +132,11 @@ pub fn read_all(v: &mut Volume<Mem>, e: &Entry, chunk: usize) -> Result<Vec<u8>,
     }
 }
 
+/// The folder at `path`, found for appends.
+pub fn append_dir(v: &mut Volume<Mem>, path: &str) -> exfat_append::AppendDir {
+    block_on(v.append_dir(path)).unwrap_or_else(|e| panic!("{path} found for appends: {e:?}"))
+}
+
 pub fn find(v: &mut Volume<Mem>, path: &str) -> Entry {
     block_on(v.find_path(path)).expect("lookup").unwrap_or_else(|| panic!("{path} found"))
 }
