@@ -1,14 +1,16 @@
 # exfat-append
 
 Reads an exFAT volume over an async block device, checking every structure it reads and
-refusing any volume it does not expect. `no_std`, no allocation, no panics, and a bounded
-amount of work between sector reads.
+refusing any volume it does not expect, and appends files to a directory in it, which is the
+only thing it writes. `no_std`, no allocation, no panics, and a bounded amount of work between
+sector reads and writes.
 
-It is the read side of a narrow exFAT writer for a volume that another system owns: one whose
-loss would cost someone their data, and which that system may wipe if it fails to mount. So
-before anything is written, the volume must be exactly what the specification and the crate
-expect, and every structure a later write depends on must check out. The write side, which
-will only append contiguous files to a directory, is not here yet.
+It is a narrow exFAT writer for a volume that another system owns: one whose loss would cost
+someone their data, and which that system may wipe if it fails to mount. So before anything is
+written, the volume must be exactly what the specification and the crate expect, and every
+structure the write depends on must check out. The one write is a new file, appended as one
+contiguous run of clusters to an existing directory, in an order that leaves the volume
+consistent after a reset at any point, with each sector write checked before it goes out.
 
 ```rust,no_run
 use exfat_append::{BlockDevice, Error, Volume};
@@ -36,7 +38,8 @@ async fn list<D: BlockDevice>(card: D) -> Result<(), Error<D::Error>> {
 A device implements [`BlockDevice`]: read the 512-byte sector at a logical block address. The
 crate knows nothing else about the storage: a partition at a fixed offset of a larger device,
 or one region of a card, is the device's to map. `&mut D` is a device too, so a volume can
-borrow one.
+borrow one. Only the write side needs [`BlockDeviceWrite`], which adds a sector write: a volume
+over a device that only reads can plan an append, but never make one.
 
 ## What it reads and checks
 
@@ -87,9 +90,175 @@ know, an entry set that is malformed or truncated, a chain that leaves the heap,
 early. It reads volumes whose `VolumeDirty` or `MediaFailure` flag is set; they are in
 [`Geometry::volume_flags`] for the caller to judge.
 
+## Appending a file
+
+```rust,no_run
+use exfat_append::{
+    BlockDeviceWrite, Found, Record, Source, Timestamp, Volume, WriteError, RECORD_LEN,
+};
+
+// Archive a file of `len` bytes from `source` into a folder made on a PC.
+async fn archive<D: BlockDeviceWrite, S: Source>(
+    card: D,
+    len: u64,
+    source: &mut S,
+    kept: Option<Record>,
+) -> Result<(), WriteError<D::Error, S::Error>> {
+    let mut volume = Volume::open_partition(card, 0).await?;
+    // First resolve whatever an earlier, interrupted append left.
+    if let Some(record) = kept {
+        match volume.recover(&record).await.map_err(WriteError::widen)? {
+            Found::Undo(undo) => volume.undo(&undo, &mut ()).await.map_err(WriteError::widen)?,
+            // Stop appending: a person has to look.
+            Found::Damaged(_) => return Ok(()),
+            _ => {}
+        }
+    }
+    let dir = volume.append_dir("wrist-rs/Activity").await.map_err(WriteError::widen)?;
+    let at = Timestamp::new(2026, 12, 1, 9, 30, 0).and_then(|t| t.with_utc_offset(-300));
+    let Some(at) = at else { return Ok(()) };
+    let plan = volume.plan_append(&dir, "2026-12-01-09-30-00.fit", len, at, at, source).await?;
+    let _keep_through_a_reset: [u8; RECORD_LEN] = plan.record().to_bytes();
+    volume.append(&plan, source, &mut ()).await?;
+    Ok(())
+}
+```
+
+**One operation.** [`Volume::plan_append`] plans a new file of `L` bytes, named in ASCII, in a
+directory the caller names; [`Volume::append`] carries the plan out. There is no delete,
+rename, growth, new directory, or any other write.
+
+**The folder.** The caller names the directory by its path from the root, and
+[`Volume::append_dir`] finds it: each name on the path must be there and be a directory, and
+every cluster of each, the folder's own included, must be allocated in the bitmap, read through
+its run or its chain. The root is refused; opening checked its clusters. What it returns is an
+[`AppendDir`], which only a volume makes, and which [`Volume::plan_append`] takes only on the
+open of the volume that made it: one from another volume, or from an earlier open of this one,
+is refused. Since an append takes only clusters free in the bitmap, its run is then never a
+cluster of the folder or of any folder above it.
+
+**What it trusts.** The crate checks the folder and every folder on its path, but trusts the
+allocation bitmap for every other cluster. A corrupt bitmap that marks another file's cluster
+free can let a run land on it, and the append overwrites that file. Finding that needs a check
+of the whole volume, every file's clusters against the bitmap, which is the caller's to make,
+on a PC or in an occasional full walk; the crate does not make one for each append.
+
+**What it writes, and what never.** An append writes the allocation bitmap's sectors holding
+the run's bits (only those bits change), the run's sectors, and one directory sector (only the
+slot's entries change), plus, at most, one more sector of the same directory (below). It never
+writes the MBR, the boot regions (so never `VolumeDirty` or `PercentInUse`), the FAT (the new
+file is `NoFatChain`), the up-case table or the root directory: there is no [`AppendDir`] for
+the root.
+
+**The plan.** Planning only reads: the whole directory, every entry set checked, for the name
+(compared without case) and for a slot, and no entry after its end in use; the bitmap from its
+start to the first run of free clusters long enough; and the source's first sector. The slot is the first run of unused entries that
+holds the entry set inside one 512-byte sector, none of them after the end of the directory,
+so the set is written in one sector write. If the end of the directory is too near its
+sector's end for the set, the slot is the start of the next sector, and the entries from the
+end to the sector's end are first rewritten as unused entries that are not the end (type 0x05,
+the type of a deleted file's entry): the padding write. The directory never grows. The entry
+set is a File entry (archive attribute; created, modified and last-accessed times, the last
+access being the modification, each with its UTC offset in quarter hours), a Stream Extension
+(`AllocationPossible` and `NoFatChain`, `ValidDataLength` = `DataLength` = `L`, the run's
+first cluster, the name's `NameHash`) and the File Name entries, with its `SetChecksum`.
+
+**The order.** [`Plan::write`] lists the sector writes in the order [`Volume::append`] makes
+them:
+
+1. the bitmap's sectors holding the run's bits, each read just before, the run's bits set, and
+   read back;
+2. the run's sectors, the file's bytes from the caller's [`Source`] a sector at a time (so a
+   file never has to fit in memory), zeros after its end;
+3. the run read back: the file's CRC-32 as read must match what was written, and the tail be
+   zero;
+4. the padding write, if the plan has one, read back;
+5. the slot's directory sector, read just before, the entry set put into the slot: the
+   commit, read back. Before it the file does not exist; after it, it does.
+
+Before the first write it checks, from fresh reads, that the run's bits are still free and
+their sectors otherwise as planned, the slot still unused and its sector otherwise as planned,
+the padding still unused, and the source's first sector unchanged. Every read and write is
+awaited.
+
+**The verifier and the guard.** Every write is first checked by the plan's [`Verifier`], the
+generic part of a write guard. Given what the sector held just before, it admits only the
+plan's next write, and only: a data sector of the planned run; a bitmap sector where only the
+run's bits change, from 0 to 1, every other byte identical; a directory sector where only the
+slot's entries change, each unused before, to exactly the planned entry set (or, for the
+padding, to unused entries), every other byte identical. Anything else is a [`Violation`] and
+the write does not go out. The write is then shown to the caller's [`Guard`], which can refuse
+it. A board adds its own limits there, or runs its own `Verifier` from below, wrapping its
+block device: [`Plan::verifier`] needs only the plan, and [`Verifier::next_write`] says
+whether the next write needs a before-image.
+
+**Recovery.** The caller keeps the plan's [`Record`] ([`RECORD_LEN`], 46 bytes: the volume's
+serial number and boot checksum, the run, the slot, the new file's `NameHash`, and CRCs of what
+the plan read) somewhere that survives a reset, from before the append's first write until the
+append returns `Ok` and the caller has marked its work done, and stores it so that a reset
+leaves all of it or none. After a reset or an error, [`Volume::recover`] reads the run's bitmap
+sectors, the folder's bit, the run's first sector if every bit of the run is set, and the
+slot's sector, and decides on what it finds, in this order:
+
+1. a record whose serial number or boot checksum is not the volume's is `OtherVolume`. The
+   checksum covers the serial number and the whole layout, so a volume formatted again with
+   the same serial number but another layout is another volume. Everything else in the record
+   counts from the volume's start, so the same volume found at another start is the same;
+2. a folder whose cluster holding the slot is free is gone (formatted again with the same
+   boot region byte for byte, or deleted): `NotCommitted`;
+3. a slot holding a valid entry set that names the run and the new file's name, every bit of
+   the run set and the run's first sector what the append writes there, is `Committed`,
+   whatever else has changed in the directory sector or the bitmap since. The same set over
+   another first sector is another writer's file that took the run and the slot after a reset
+   before the bitmap write: `NotCommitted`. The set with bits of its run clear is `Damaged`;
+4. a slot holding entries in use that make no valid set, each of the type the commit writes in
+   its place, as a torn commit leaves, is rewritten as unused entries if the rest of its
+   sector is as planned, and is `Damaged` if not: FatFs and the crate refuse the folder until
+   a checker on a PC mends it. Another writer's set that runs into the slot, or on past it, is
+   left;
+5. the run's bits are freed only if every one is set, the rest of their bitmap sectors is as
+   planned, the run's first sector holds what the append writes there, **and** the slot's
+   sector shows the commit never went out: the slot torn, or exactly as planned, and the rest
+   of the sector as planned. The append sets the bits before it writes the data, so the bits
+   and the first sector prove the run its own; the slot's sector proves no set names it, not
+   even the append's own set moved, renamed or grown by another writer since. Anything less,
+   and the bits stay set: a leak. So does a commit torn inside its entries but not across a
+   type byte, which leaves them unused and not as planned. Recovery never frees a cluster it
+   cannot prove its own and unnamed; a checker on a PC can free a leak;
+6. what 4 and 5 will write is an [`Undo`], carried out by [`Volume::undo`] with its own
+   verifier, each write read back; if they write nothing, it is `NotCommitted`, with `leaked`
+   if any of the run's bits are set.
+
+So recovery writes a sector only if every byte of it outside what the append changes is as
+the plan read it, and the undo checks that again, from fresh reads, before its first write.
+`Damaged` is for an inconsistency on the volume whoever made it, and recovery writes nothing.
+When recovery cannot tell, it writes nothing and says `NotCommitted`: the caller, which keeps
+its work until recovery or an append says it is archived, plans again, and the worst left
+behind is a leak, or a second copy of a file another writer has since renamed, moved or
+changed (or a name already there, which [`Volume::plan_append`] refuses). Recovery is safe to
+run again: after an undo that finished it finds nothing left to do.
+
+**Refusals.** Each its own [`WriteError`]: a path that names the root, or a name on it that
+is invalid, not there or not a directory, or a directory on it with a cluster free in the
+bitmap; a folder found by another volume or an earlier open; a volume with `VolumeDirty` or
+`MediaFailure` set (read, never written), an invalid or too long name, a name already there,
+an entry in use after the directory's end, an empty file, a file larger than the volume, no
+free run long enough, no slot, a plan on another or a changed volume, a source that changed,
+and any refusal of the read side.
+
+**What the caller decides.** Whether the card's wear allows writing at all, the region of the
+card the volume may lie in, and when to write: the crate knows nothing of the device.
+
 ## Limits
 
-- **Read-only.** It writes nothing, anywhere.
+- **One write.** It appends files to a directory and writes nothing else, anywhere.
+- **Names of at most [`MAX_APPEND_NAME`] ASCII characters** for a new file: its set must fit
+  one sector. The last may not be a dot or a space, which FatFs and Windows drop.
+- **No growth.** A directory full for the set, or one whose end is in its last sector too near
+  the end, has no slot.
+- **Crash safety assumes** a sector write is either made or torn (new bytes and old). A sector
+  of garbage in a bitmap sector or the slot's sector is left as it is, the append's part of it
+  too: the run's bits leak, and a torn slot in a garbled directory sector is `Damaged`.
 - **Lookup by ASCII name only**, compared without case. Names in other scripts are listed, and
   their set checksum checked, but not their `NameHash`: that needs the whole up-case table, which
   does not fit the crate's memory budget.
@@ -99,7 +268,7 @@ early. It reads volumes whose `VolumeDirty` or `MediaFailure` flag is set; they 
   sector's checks. Opening a volume reads its boot regions, its root, the up-case table and a
   few FAT and bitmap sectors.
 - **Memory.** A `Volume` holds its device and a one-sector cache. An [`Entry`] holds its name,
-  up to 255 UTF-16 code units.
+  up to 255 UTF-16 code units, and a [`Plan`] the new file's name.
 - **No allocation, no panics**: indexing, arithmetic that could overflow, `unwrap` and `panic!`
   are denied by lints outside tests, and malformed images are fuzzed in its tests.
 
@@ -110,6 +279,20 @@ and populate them with files and directories through it, as a PC would. Images f
 `mkexfatfs` are fixtures. Every check has a test that trips it, and property tests corrupt
 images at random and require each open, listing and read to end, with a result or a refusal,
 within a bounded number of sector reads.
+
+Appended files are read back by the crate, by FatFs, and by `exfat-slim`, an independent
+reader; FatFs then writes files of its own and the appended ones still read the same.
+`fsck.exfat` (exfat-utils), where it is installed, finds nothing new after appends. Property
+tests cut an append on random FatFs volumes after each of its writes, and tear each write
+(new bytes then old, and old then new), then recover, and require: the volume opens; FatFs
+mounts it and reads every file it held byte for byte; the new file is whole or absent; no
+sector outside the plan's changed; and the only bits left set with no entry are the append's
+own. Every few cuts are checked again after FatFs, standing in for stock or a PC, writes
+random files of its own before recovery: recovery must write nothing unless it undoes, FatFs
+must read the other writer's files too, the new file must be whole exactly when it committed,
+and the append must go through again. `EXFAT_CUT_CASES` sets how many volumes; an ignored test
+runs more. Every byte of every
+bitmap and directory write, changed, is refused by the verifier.
 
 ## License
 

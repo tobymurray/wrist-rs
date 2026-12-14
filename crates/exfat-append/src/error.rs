@@ -140,8 +140,8 @@ pub enum Refusal {
     DuplicateVolumeLabel,
     /// The volume label entry's `CharacterCount` is more than 11.
     VolumeLabel,
-    /// A cluster of the allocation bitmap, the up-case table or the root directory is free in
-    /// the allocation bitmap.
+    /// A cluster of the allocation bitmap, the up-case table or the root directory, or of a
+    /// directory on the path to an append's, is free in the allocation bitmap.
     MetadataNotAllocated,
 
     // Directories and their entry sets.
@@ -183,6 +183,9 @@ pub enum Refusal {
     /// A directory's `DataLength` is zero, not whole clusters, more than 256 MiB, or not equal
     /// to its `ValidDataLength`.
     DirectoryLength,
+    /// An entry after a directory's end-of-directory entry is in use. Checked before an append,
+    /// whose commit could make it part of the directory.
+    EntryAfterEnd,
 
     // The FAT.
     /// A FAT entry in a chain is neither the next cluster of the heap nor the end of the

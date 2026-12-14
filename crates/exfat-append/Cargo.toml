@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
-description = "Read an exFAT volume over an async block device, checking every structure it touches and refusing any volume it does not expect. no_std, no allocation, bounded work between sector reads"
+description = "Read an exFAT volume over an async block device, refusing any volume it does not expect, and append contiguous files to a directory in a crash-safe order, every sector write verified first. no_std, no allocation, bounded work between sector reads and writes"
 repository = "https://github.com/tobymurray/wrist-rs"
 readme = "README.md"
 keywords = ["exfat", "filesystem", "embedded", "async", "sd"]
@@ -14,7 +14,9 @@ publish = false
 [dependencies]
 
 [dev-dependencies]
+aligned = "0.4.2"
 embassy-futures = "0.1.2"
+exfat-slim = { version = "0.7.0", features = ["alloc"] }
 fatfs-oracle = { path = "fatfs-oracle" }
 proptest.workspace = true
 
