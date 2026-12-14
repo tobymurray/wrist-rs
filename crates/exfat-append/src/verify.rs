@@ -1,9 +1,10 @@
 //! The verifier: the generic part of a write guard. It admits each sector write of a plan, in
 //! order, only if it changes what the plan says it changes and nothing else.
 
+use crate::entry::Heap;
 use crate::entry::ENTRY_SIZE;
 use crate::plan::{BitRun, Plan, Slot};
-use crate::recover::{Undo, FILLER};
+use crate::recover::{torn, Undo, FILLER};
 use crate::write::WriteKind;
 use crate::SECTOR_SIZE;
 
@@ -43,6 +44,9 @@ pub enum Violation {
         /// The entry's index in the sector.
         entry: u8,
     },
+    /// The slot an undo frees is not torn: its entries make a valid set, or are not ones a
+    /// torn commit leaves.
+    NotTorn,
     /// The slot does not become the entry set the plan builds, or the padding or a torn slot
     /// does not become the unused entries the plan or undo writes.
     SlotContent {
@@ -67,7 +71,7 @@ enum Change<'a> {
     /// The padding's entries: from unused to unused entries that are not the end.
     Pad(Slot),
     /// A torn slot's entries: to unused entries.
-    Free(Slot),
+    Free(Slot, Heap),
 }
 
 /// Checks each sector write of an append's [`Plan`] or a recovery's [`Undo`] before it goes
@@ -135,18 +139,18 @@ impl<'a> Verifier<'a> {
                     _ => Change::Commit(p.slot, p),
                 })
             }
-            (WriteKind::Directory, Program::Undo(u)) => u.repair.map(Change::Free),
+            (WriteKind::Directory, Program::Undo(u)) => u.repair.map(|s| Change::Free(s, u.heap)),
         }
     }
 
     /// Builds in `after` what the next bitmap or directory write must hold, from what its
     /// sector holds now, after checking that `before` is as the write needs it: the run's bits
-    /// free to allocate or set to release, the slot or padding unused.
+    /// free to allocate or set to release, the slot or padding unused, a slot to free torn.
     ///
     /// # Errors
     ///
-    /// [`Violation::RunBits`] or [`Violation::SlotInUse`] for a `before` the write cannot
-    /// start from, and [`Violation::Finished`] if the next write is data or there is none.
+    /// [`Violation::RunBits`], [`Violation::SlotInUse`] or [`Violation::NotTorn`] for a
+    /// `before` the write cannot start from, and [`Violation::Finished`] if the next write is data or there is none.
     pub(crate) fn build(
         &self,
         before: &[u8; SECTOR_SIZE],
@@ -156,6 +160,11 @@ impl<'a> Verifier<'a> {
         if let Change::Commit(slot, _) | Change::Pad(slot) = change {
             if let Some(entry) = slot.first_in_use(before) {
                 return Err(Violation::SlotInUse { entry });
+            }
+        }
+        if let Change::Free(slot, heap) = change {
+            if !torn(before, slot, heap) {
+                return Err(Violation::NotTorn);
             }
         }
         *after = *before;
@@ -178,7 +187,7 @@ impl<'a> Verifier<'a> {
                     }
                 }
             }
-            Change::Pad(slot) | Change::Free(slot) => free_slot(slot, after),
+            Change::Pad(slot) | Change::Free(slot, _) => free_slot(slot, after),
         }
         Ok(())
     }
@@ -212,12 +221,12 @@ impl<'a> Verifier<'a> {
                         Violation::OtherBits { at: at(k) }
                     }
                     Change::Bits { .. } => Violation::RunBits { at: at(k) },
-                    Change::Commit(slot, _) | Change::Pad(slot) | Change::Free(slot)
+                    Change::Commit(slot, _) | Change::Pad(slot) | Change::Free(slot, _)
                         if slot.range().contains(&k) =>
                     {
                         Violation::SlotContent { at: at(k) }
                     }
-                    Change::Commit(..) | Change::Pad(_) | Change::Free(_) => {
+                    Change::Commit(..) | Change::Pad(_) | Change::Free(..) => {
                         Violation::OutsideSlot { at: at(k) }
                     }
                 });

@@ -189,8 +189,9 @@ the append left and returns a [`Found`]:
   planned outside the run's bits, or it is `Damaged`, and recovery writes nothing: a torn write
   may have damaged someone else's entries or bits, or something else has written there since;
 - a slot holding a valid entry set naming the run is `Committed`;
-- a slot holding entries in use that make no valid set, which only a torn commit leaves, is
-  rewritten as unused entries;
+- a slot holding entries in use that make no valid set, each of the type the commit writes in
+  its place, as a torn commit leaves, is rewritten as unused entries; another writer's set
+  that runs into the slot, or on past it, is left;
 - the run's bits are freed only if every one is set **and** the run's first sector holds what
   the append writes there, whose CRC the record keeps. The append sets the bits before it writes
   the data, so this proves the run its own. Bits partly set, or set over another first sector,

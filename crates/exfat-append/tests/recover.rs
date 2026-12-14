@@ -7,8 +7,8 @@ mod common;
 
 use common::*;
 use exfat_append::{
-    BlockDevice, BlockDeviceWrite, Damage, Found, Plan, Record, SectorWrite, Timestamp, Volume,
-    WriteError, RECORD_LEN,
+    BlockDevice, BlockDeviceWrite, Damage, Found, Plan, Record, SectorWrite, Timestamp, Violation,
+    Volume, WriteError, WriteKind, RECORD_LEN,
 };
 use fatfs_oracle::FatFs;
 
@@ -27,12 +27,16 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let base = stock(16 * MIB, |fs| {
+    fixture_on(stock(16 * MIB, |fs| {
         fs.mkdir("wrist-rs").unwrap();
         fs.mkdir(FOLDER).unwrap();
         fs.write_file("keep.bin", &pattern(20_000, 1)).unwrap();
         fs.write_file(&format!("{FOLDER}/old.fit"), &pattern(3000, 2)).unwrap();
-    });
+    }))
+}
+
+/// An append of `new.fit` to the folder of `base`, its writes kept.
+fn fixture_on(base: Vec<u8>) -> Fixture {
     let data = pattern(9000, 3);
     let mut v = open_ok(base.clone());
     let dir = find(&mut v, FOLDER).dir().unwrap();
@@ -311,4 +315,77 @@ fn an_undo_leaves_a_slot_that_holds_a_whole_set_since_recovery() {
     let mut v = open_ok(image.clone());
     assert_eq!(block_on(v.undo(&undo, &mut ())), Err(WriteError::Changed));
     assert_eq!(v.into_device().data, image);
+}
+
+/// The folder holding a file for each of `files`, its name that many characters long.
+fn folder_of(files: &[usize]) -> Vec<u8> {
+    stock(16 * MIB, |fs| {
+        fs.mkdir("wrist-rs").unwrap();
+        fs.mkdir(FOLDER).unwrap();
+        for (i, &n) in files.iter().enumerate() {
+            fs.write_file(&format!("{FOLDER}/{i}{}", "x".repeat(n - 1)), b"x").unwrap();
+        }
+    })
+}
+
+/// What recovery and its undo leave of the image after the append was cut before its directory
+/// writes and a PC then made the empty file `name` in the folder.
+fn a_pc_file_after_a_cut(f: &Fixture, name: &str) -> Vec<u8> {
+    let directory_writes = if f.plan.padding().is_some() { 2 } else { 1 };
+    let mut fs = FatFs::with_image(f.after(f.writes.len() - directory_writes));
+    fs.mount().unwrap();
+    fs.write_file(&format!("{FOLDER}/{name}"), b"").unwrap();
+    fs.unmount().unwrap();
+    let image = fs.image();
+    drop(fs);
+    let Found::Undo(undo) = f.found(image.clone()) else { panic!("an undo of the run") };
+    assert!(!undo.repairs_slot(), "the PC's entries are not a torn commit");
+    let mut v = open_ok(image);
+    block_on(v.undo(&undo, &mut ())).unwrap();
+    v.into_device().data
+}
+
+fn lists(image: Vec<u8>, name: &str) -> bool {
+    let mut v = open_ok(image);
+    let d = find(&mut v, FOLDER).dir().unwrap();
+    list(&mut v, d).unwrap().iter().any(|e| ascii(e) == name)
+}
+
+#[test]
+fn a_set_another_writer_ran_into_the_slot_from_the_sector_before_is_left() {
+    // Five sets of three: the end is the first sector's last entry, so the slot is the next
+    // sector's start, padded first. The PC's set takes that entry and the slot's first two.
+    let f = fixture_on(folder_of(&[5; 5]));
+    assert!(f.plan.slot().0 == 0 && f.plan.padding().is_some());
+    let image = a_pc_file_after_a_cut(&f, "pc.fit");
+    assert!(lists(image, "pc.fit"));
+}
+
+#[test]
+fn a_set_another_writer_ran_from_the_slot_on_past_it_is_left() {
+    // Three sets of three and one of four: the slot is the first sector's last three entries.
+    // The PC's set of five takes them and the next sector's first two.
+    let f = fixture_on(folder_of(&[5, 5, 5, 16]));
+    assert_eq!(f.plan.slot(), (13, 3));
+    let long = "a-name-well-over-thirty-characters-long.fit";
+    let image = a_pc_file_after_a_cut(&f, long);
+    assert!(lists(image, long));
+}
+
+#[test]
+fn the_undos_verifier_refuses_to_free_a_slot_that_is_no_longer_torn() {
+    let f = fixture();
+    let mut image = f.after(f.writes.len() - 1);
+    let (lba, commit) = f.writes.last().unwrap();
+    let o = *lba as usize * 512;
+    let at = usize::from(f.plan.slot().0) * 32 + 40;
+    image[o..o + at].copy_from_slice(&commit[..at]);
+    let Found::Undo(undo) = f.found(image.clone()) else { panic!("an undo") };
+    let torn: [u8; 512] = image[o..o + 512].try_into().unwrap();
+    let mut v = open_ok(image);
+    block_on(v.undo(&undo, &mut ())).unwrap();
+    let freed: [u8; 512] = v.into_device().data[o..o + 512].try_into().unwrap();
+    // A board's guard from below, shown the slot written whole since.
+    assert_eq!(undo.verifier().check(*lba, Some(commit), &freed), Err(Violation::NotTorn));
+    assert_eq!(undo.verifier().check(*lba, Some(&torn), &freed), Ok(WriteKind::Directory));
 }
