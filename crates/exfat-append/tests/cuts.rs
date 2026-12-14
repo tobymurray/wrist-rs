@@ -291,11 +291,17 @@ fn check_cut(
     };
     if let Some(leaked) = leaked {
         prop_assert!(!committed, "{:?}: {:?}", cut, found);
-        // A leak only where recovery cannot prove the clusters its own: bits partly set, or all
-        // set before the data's first sector went out.
+        // A leak only where recovery cannot prove the clusters its own: bits partly set, all
+        // set before the data's first sector went out, or a commit torn so that its entries
+        // stay unused but other bytes of them changed, which recovery cannot tell from a set
+        // that went out and was moved.
         let all = set_bits == p.clusters();
+        let slot_bytes = &cut_image[o + slot_start..o + slot_end];
+        let unchanged = slot_bytes == &base[o + slot_start..o + slot_end];
+        let in_use = slot_bytes.chunks(32).any(|e| e[0] & 0x80 != 0);
+        let proven = all && first_data && (unchanged || in_use);
         if other.is_none() {
-            prop_assert_eq!(leaked, set_bits > 0 && !(all && first_data), "{:?} {:?}", cut, found);
+            prop_assert_eq!(leaked, set_bits > 0 && !proven, "{:?} {:?}", cut, found);
         }
     }
     let image = v.into_device().data;

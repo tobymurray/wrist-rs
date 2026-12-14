@@ -2,7 +2,7 @@
 //! only what can be proven its own.
 
 use crate::crc::{crc32, Crc32};
-use crate::entry::{Builder, Entry, Heap, Raw, ENTRY_SIZE, FILE, NAME, STREAM};
+use crate::entry::{name_hash, Builder, Entry, Heap, Raw, ENTRY_SIZE, FILE, NAME, STREAM};
 use crate::plan::{BitRun, Slot, PER_SECTOR};
 use crate::verify::Verifier;
 use crate::write::{Guard, WriteError, WriteKind};
@@ -14,7 +14,7 @@ use crate::{BlockDevice, BlockDeviceWrite, Volume, SECTOR_SIZE};
 pub(crate) const FILLER: u8 = 0x05;
 
 /// The length of a [`Record`] as bytes.
-pub const RECORD_LEN: usize = 40;
+pub const RECORD_LEN: usize = 46;
 const RECORD_VERSION: u8 = 1;
 
 /// What the caller keeps through an append, in storage that survives a reset, so that
@@ -23,7 +23,9 @@ const RECORD_VERSION: u8 = 1;
 ///
 /// It is [`RECORD_LEN`] bytes as [`to_bytes`](Self::to_bytes) lays them out. Keep it from before
 /// the append's first write until the append has returned `Ok` and the caller has marked its
-/// work done, or until [`recover`](Volume::recover) has resolved it.
+/// work done, or until [`recover`](Volume::recover) has resolved it. Store it so that a reset
+/// leaves the whole of it or none: bytes of two records, torn together, can name another
+/// append's committed run in a slot planned since.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Record {
     pub(crate) serial: u32,
@@ -35,9 +37,14 @@ pub struct Record {
     pub(crate) bitmap_crc: u32,
     /// The CRC-32 of the run's first sector as the append writes it.
     pub(crate) first_sector_crc: u32,
-    pub(crate) dir_lba: u64,
+    /// The directory sector holding the slot, from the volume's start.
+    pub(crate) dir_sector: u64,
     /// The CRC-32 of the directory sector's bytes outside the slot.
     pub(crate) dir_crc: u32,
+    /// The CRC-32 of the slot's bytes as planned, unused.
+    pub(crate) slot_crc: u32,
+    /// The new file's `NameHash`.
+    pub(crate) name_hash: u16,
     pub(crate) slot: u8,
     pub(crate) entries: u8,
     pub(crate) blank: bool,
@@ -66,24 +73,28 @@ impl Record {
     /// | 12 | 4 | the run's length in clusters |
     /// | 16 | 4 | the CRC-32 of the run's bitmap sectors, the run's bits as 0 |
     /// | 20 | 4 | the CRC-32 of the run's first sector as the append writes it |
-    /// | 24 | 8 | the directory sector holding the slot, a device sector |
+    /// | 24 | 8 | the directory sector holding the slot, from the volume's start |
     /// | 32 | 4 | the CRC-32 of the directory sector outside the slot |
-    /// | 36 | 1 | the slot's first entry in its sector |
-    /// | 37 | 1 | the slot's length in entries |
-    /// | 38 | 1 | 1 if the slot was all zeros, else 0 |
-    /// | 39 | 1 | the layout's version, 1 |
+    /// | 36 | 4 | the CRC-32 of the slot as planned |
+    /// | 40 | 2 | the new file's `NameHash` |
+    /// | 42 | 1 | the slot's first entry in its sector |
+    /// | 43 | 1 | the slot's length in entries |
+    /// | 44 | 1 | 1 if the slot was all zeros, else 0 |
+    /// | 45 | 1 | the layout's version, 1 |
     #[must_use]
     pub fn to_bytes(&self) -> [u8; RECORD_LEN] {
         let mut b = [0u8; RECORD_LEN];
-        let fields: [&[u8]; 9] = [
+        let fields: [&[u8]; 11] = [
             &self.serial.to_le_bytes(),
             &self.boot_checksum.to_le_bytes(),
             &self.first_cluster.to_le_bytes(),
             &self.clusters.to_le_bytes(),
             &self.bitmap_crc.to_le_bytes(),
             &self.first_sector_crc.to_le_bytes(),
-            &self.dir_lba.to_le_bytes(),
+            &self.dir_sector.to_le_bytes(),
             &self.dir_crc.to_le_bytes(),
+            &self.slot_crc.to_le_bytes(),
+            &self.name_hash.to_le_bytes(),
             &[self.slot, self.entries, u8::from(self.blank), RECORD_VERSION],
         ];
         let mut at = 0usize;
@@ -99,8 +110,8 @@ impl Record {
     /// A record from [`to_bytes`](Self::to_bytes)'s bytes, or `None` if they are not one.
     #[must_use]
     pub fn from_bytes(b: &[u8; RECORD_LEN]) -> Option<Self> {
-        use crate::le::{byte, u32_at, u64_at};
-        if byte(b, 39) != RECORD_VERSION || byte(b, 38) > 1 {
+        use crate::le::{byte, u16_at, u32_at, u64_at};
+        if byte(b, 45) != RECORD_VERSION || byte(b, 44) > 1 {
             return None;
         }
         Some(Record {
@@ -110,11 +121,13 @@ impl Record {
             clusters: u32_at(b, 12),
             bitmap_crc: u32_at(b, 16),
             first_sector_crc: u32_at(b, 20),
-            dir_lba: u64_at(b, 24),
+            dir_sector: u64_at(b, 24),
             dir_crc: u32_at(b, 32),
-            slot: byte(b, 36),
-            entries: byte(b, 37),
-            blank: byte(b, 38) == 1,
+            slot_crc: u32_at(b, 36),
+            name_hash: u16_at(b, 40),
+            slot: byte(b, 42),
+            entries: byte(b, 43),
+            blank: byte(b, 44) == 1,
         })
     }
 }
@@ -127,6 +140,10 @@ pub enum Damage {
     /// The slot holds the append's entry set, in an allocated folder, but not every cluster of
     /// its run is allocated: another writer may since have taken one of them.
     Unallocated,
+    /// The slot holds entries a torn commit leaves, but its sector has changed outside the
+    /// slot since the plan, so recovery cannot prove them the append's to free. FatFs and the
+    /// crate refuse the folder until a checker on a PC mends it.
+    TornSlot,
 }
 
 /// What recovery found an interrupted append left.
@@ -164,8 +181,11 @@ pub struct Undo {
     serial: u32,
     boot_checksum: u32,
     volume_start: u64,
+    /// The slot, and whether to repair it.
+    slot: Slot,
     pub(crate) repair: Option<Slot>,
     dir_crc: u32,
+    slot_crc: u32,
     pub(crate) release: Option<BitRun>,
     bitmap_crc: u32,
     leaked: bool,
@@ -237,8 +257,8 @@ enum SlotState {
 
 impl<D: BlockDevice> Volume<D> {
     /// Finds what the append whose [`Record`] this is left, and what, if anything, undoes it.
-    /// It only reads: the run's bitmap sectors, the folder's bit, the slot's directory sector
-    /// and the run's first sector.
+    /// It only reads: the run's bitmap sectors, the folder's bit, the run's first sector if
+    /// every bit of the run is set, and the slot's directory sector.
     ///
     /// It decides on what it reads, in order:
     ///
@@ -246,22 +266,24 @@ impl<D: BlockDevice> Volume<D> {
     ///    [`Found::OtherVolume`];
     /// 2. a folder whose cluster holding the slot is free is gone, the volume formatted again
     ///    or the folder deleted: [`Found::NotCommitted`];
-    /// 3. a slot holding a valid entry set that names the run is [`Found::Committed`] if every
-    ///    bit of the run is set and the run's first sector is what the append writes there,
-    ///    whatever else in the directory sector or the bitmap has changed since the plan. If
-    ///    that sector is not, the set is another writer's file that took the run and the slot
-    ///    after a reset before the append's bitmap write: [`Found::NotCommitted`]. If not
-    ///    every bit is set, it is [`Found::Damaged`];
+    /// 3. a slot holding a valid entry set that names the run and the new file's name is
+    ///    [`Found::Committed`] if every bit of the run is set and the run's first sector is
+    ///    what the append writes there, whatever else in the directory sector or the bitmap
+    ///    has changed since the plan. Over another first sector, the set is another writer's
+    ///    file that took the run and the slot after a reset before the append's bitmap write:
+    ///    [`Found::NotCommitted`]. If not every bit is set, it is [`Found::Damaged`];
     /// 4. a slot holding entries in use that make no valid set, each of the type the commit
     ///    writes in its place, as a torn write of the commit leaves, is repaired, back to
-    ///    unused entries, only if the rest of its sector is as planned. Entries of another
-    ///    writer's set that runs into the slot or on past it are left;
+    ///    unused entries, if the rest of its sector is as planned, and is [`Found::Damaged`]
+    ///    if not. Entries of another writer's set that runs into the slot or on past it are
+    ///    left;
     /// 5. the run's bits are freed only if every one is set, the rest of their bitmap sectors
-    ///    is as planned, **and** the run's first sector is what the append writes there, which
-    ///    proves the run its own: the append sets the bits before it writes the data, and
-    ///    nothing else writes those bytes there. Bits partly set, set over another first
-    ///    sector, or in bitmap sectors changed since, are left: a leak, never a cluster freed
-    ///    that may be another's;
+    ///    is as planned, the run's first sector is what the append writes there, **and** the
+    ///    slot's sector shows the commit never went out: the slot torn or exactly as planned,
+    ///    the rest of the sector as planned. The append sets the bits before it writes the
+    ///    data, so the first three prove the run its own; the last proves no set names it,
+    ///    not the append's own set either, moved, renamed or grown by another writer since.
+    ///    Anything less leaves the bits set: a leak, never a cluster freed that may be named;
     /// 6. whatever 4 and 5 write is an [`Found::Undo`]; if they write nothing, it is
     ///    [`Found::NotCommitted`].
     ///
@@ -269,7 +291,8 @@ impl<D: BlockDevice> Volume<D> {
     /// since, by a torn write or by another writer, is left as it is.
     ///
     /// Run it with the record before the next append, after any reset or error during an
-    /// append. It is safe to run again: after its undo it finds nothing left to do.
+    /// append. It is safe to run again: after an undo that finished it finds nothing left to
+    /// do.
     ///
     /// # Errors
     ///
@@ -283,10 +306,11 @@ impl<D: BlockDevice> Volume<D> {
         let heap = self.heap();
         let heap_start = self.cluster_lba(2);
         let heap_end = self.cluster_lba(g.cluster_count().saturating_add(2));
+        let dir_lba = g.start().checked_add(record.dir_sector);
         let run_bytes = u64::from(record.clusters).checked_shl(heap.cluster_bytes_shift);
         let valid = record.clusters > 0
             && run_bytes.is_some_and(|b| heap.fits(record.first_cluster, b, true))
-            && (heap_start..heap_end).contains(&record.dir_lba)
+            && dir_lba.is_some_and(|l| (heap_start..heap_end).contains(&l))
             && (3..=PER_SECTOR).contains(&record.entries)
             && u16::from(record.slot).saturating_add(record.entries.into()) <= PER_SECTOR.into();
         if !valid {
@@ -298,51 +322,43 @@ impl<D: BlockDevice> Volume<D> {
             clusters: record.clusters,
         };
         let slot = Slot {
-            lba: record.dir_lba,
+            lba: dir_lba.unwrap_or(0),
             index: record.slot,
             entries: record.entries,
             blank: record.blank,
         };
 
         let (masked, set, clear) = self.run_bits(run).await?;
-        let folder = BitRun { first: folder_cluster(record, heap_start, heap), clusters: 1, ..run };
+        let folder =
+            BitRun { first: folder_cluster(slot.lba, heap_start, heap), clusters: 1, ..run };
         let (_, folder, _) = self.run_bits(folder).await?;
+        // The first sector only matters with every bit set: to a commit and to a release.
+        let first_ours = clear == 0
+            && crc32(self.read_fresh(self.cluster_lba(run.first)).await?)
+                == record.first_sector_crc;
         let sector = self.read_fresh(slot.lba).await?;
         let seen = Seen {
             folder: folder == 1,
             set,
             clear,
             bits_as_planned: masked == record.bitmap_crc,
+            first_ours,
             dir_as_planned: slot.outside_crc(sector) == record.dir_crc,
+            slot_as_planned: slot.crc(sector) == record.slot_crc,
         };
-        let (repair, release, leaked) =
-            match judge(slot_state(sector, slot, record, heap), slot, seen) {
-                Judged::Found(found) => return Ok(found),
-                Judged::Confirm(e) => {
-                    let first = crc32(self.read_fresh(self.cluster_lba(run.first)).await?);
-                    return Ok(if first == record.first_sector_crc {
-                        Found::Committed(e)
-                    } else {
-                        Found::NotCommitted { leaked: false }
-                    });
-                }
-                Judged::Leave { repair, leaked } => (repair, None, leaked),
-                Judged::Prove { repair } => {
-                    let first = crc32(self.read_fresh(self.cluster_lba(run.first)).await?);
-                    let ours = first == record.first_sector_crc;
-                    (repair, ours.then_some(run), !ours)
-                }
-            };
-        if repair.is_none() && release.is_none() {
-            return Ok(Found::NotCommitted { leaked });
-        }
+        let (repair, release, leaked) = match judge(slot_state(sector, slot, record, heap), seen) {
+            Judged::Found(found) => return Ok(found),
+            Judged::Undo { repair, release, leaked } => (repair, release, leaked),
+        };
         Ok(Found::Undo(Undo {
             serial: g.serial(),
             boot_checksum: g.boot_checksum(),
             volume_start: g.start(),
-            repair,
+            slot,
+            repair: repair.then_some(slot),
             dir_crc: record.dir_crc,
-            release,
+            slot_crc: record.slot_crc,
+            release: release.then_some(run),
             bitmap_crc: record.bitmap_crc,
             leaked,
             heap,
@@ -370,15 +386,15 @@ impl<D: BlockDevice> Volume<D> {
     }
 }
 
-/// The cluster of the folder that holds the record's slot. The record is checked first: its
-/// sector is in the heap.
-fn folder_cluster(record: &Record, heap_start: u64, heap: Heap) -> u32 {
+/// The cluster of the folder that holds the directory sector `lba`, which is in the heap.
+fn folder_cluster(lba: u64, heap_start: u64, heap: Heap) -> u32 {
     let shift = heap.cluster_bytes_shift.saturating_sub(9);
-    let index = record.dir_lba.saturating_sub(heap_start).checked_shr(shift).unwrap_or(0);
+    let index = lba.saturating_sub(heap_start).checked_shr(shift).unwrap_or(0);
     u32::try_from(index).unwrap_or(u32::MAX).saturating_add(2)
 }
 
-/// What recovery read afresh, past the slot itself.
+/// What recovery read afresh, past what the slot holds.
+#[allow(clippy::struct_excessive_bools, reason = "each answers one check")]
 #[derive(Debug, Clone, Copy)]
 struct Seen {
     /// Whether the folder's cluster holding the slot is allocated.
@@ -388,46 +404,63 @@ struct Seen {
     clear: u32,
     /// Whether the run's bitmap sectors are as planned outside the run's bits.
     bits_as_planned: bool,
+    /// Whether every bit of the run is set and the run's first sector is what the append
+    /// writes there.
+    first_ours: bool,
     /// Whether the slot's sector is as planned outside the slot.
     dir_as_planned: bool,
+    /// Whether the slot's bytes are as planned.
+    slot_as_planned: bool,
 }
 
-/// What recovery makes of what it read, before the run's first sector.
+/// What recovery decides.
 #[allow(clippy::large_enum_variant, reason = "made and matched once")]
 #[derive(Debug)]
 enum Judged {
-    /// It is found.
     Found(Found),
-    /// The slot holds a valid set naming the run, whose bits are all set: committed if the
-    /// run's first sector is what the append writes there, else another writer's file.
-    Confirm(Entry),
-    /// Repair the slot if `repair`, free none of the run: some of its bits are set if
-    /// `leaked`.
-    Leave { repair: Option<Slot>, leaked: bool },
-    /// Repair the slot if `repair`; the run's bits are all set and the rest of their sectors
-    /// as planned, so free them if the run's first sector proves them the append's own.
-    Prove { repair: Option<Slot> },
+    /// Repair the slot, free the run, or both; `leaked` if some of the run's bits stay set.
+    Undo {
+        repair: bool,
+        release: bool,
+        leaked: bool,
+    },
 }
 
 /// Recovery's decision, in the order [`Volume::recover`] gives it, from what the slot holds
 /// and what else it read.
-fn judge(state: SlotState, slot: Slot, seen: Seen) -> Judged {
+fn judge(state: SlotState, seen: Seen) -> Judged {
     let leaked = seen.set != 0;
     if !seen.folder {
         return Judged::Found(Found::NotCommitted { leaked });
     }
     let all_set = seen.clear == 0;
-    let torn = match state {
-        SlotState::Ours(e) if all_set => return Judged::Confirm(e),
+    let repair = match state {
+        SlotState::Ours(e) if all_set => {
+            return Judged::Found(if seen.first_ours {
+                Found::Committed(e)
+            } else {
+                Found::NotCommitted { leaked: false }
+            })
+        }
         SlotState::Ours(_) => return Judged::Found(Found::Damaged(Damage::Unallocated)),
+        SlotState::Torn if !seen.dir_as_planned => {
+            return Judged::Found(Found::Damaged(Damage::TornSlot))
+        }
         SlotState::Torn => true,
         SlotState::Free | SlotState::Other => false,
     };
-    let repair = (torn && seen.dir_as_planned).then_some(slot);
-    if leaked && all_set && seen.bits_as_planned {
-        Judged::Prove { repair }
+    // The run is the append's and no set names it: the commit never went out (the slot as
+    // planned, or torn), and nothing else in its sector moved or took it.
+    let release = all_set
+        && seen.first_ours
+        && seen.bits_as_planned
+        && seen.dir_as_planned
+        && (repair || seen.slot_as_planned);
+    let leaked = leaked && !release;
+    if repair || release {
+        Judged::Undo { repair, release, leaked }
     } else {
-        Judged::Leave { repair, leaked }
+        Judged::Found(Found::NotCommitted { leaked })
     }
 }
 
@@ -441,6 +474,7 @@ fn slot_state(sector: &[u8; SECTOR_SIZE], slot: Slot, record: &Record, heap: Hea
         return if torn_commit(sector, slot) { SlotState::Torn } else { SlotState::Other };
     };
     let ours = entry.first_cluster() == record.first_cluster
+        && name_hash(entry.name().iter().copied()) == record.name_hash
         && entry.is_contiguous()
         && !entry.is_dir()
         && heap.clusters_for(entry.data_len()) == u64::from(record.clusters);
@@ -533,13 +567,14 @@ impl<D: BlockDeviceWrite> Volume<D> {
     ) -> Result<(), WriteError<D::Error>> {
         self.writable()?;
         self.same_volume(undo.serial, undo.boot_checksum, undo.volume_start)?;
-        if let Some(slot) = undo.repair {
-            let heap = self.heap();
-            let s = self.read_fresh(slot.lba).await?;
-            // The slot is still as recovery found it: torn, around what the plan read.
-            if slot.outside_crc(s) != undo.dir_crc || !torn(s, slot, heap) {
-                return Err(WriteError::Changed);
-            }
+        let (slot, heap) = (undo.slot, self.heap());
+        let s = self.read_fresh(slot.lba).await?;
+        // The slot's sector is still as recovery found it: as planned around the slot, and the
+        // slot torn if it repairs it, else as planned.
+        let in_slot =
+            if undo.repair.is_some() { torn(s, slot, heap) } else { slot.crc(s) == undo.slot_crc };
+        if slot.outside_crc(s) != undo.dir_crc || !in_slot {
+            return Err(WriteError::Changed);
         }
         if let Some(run) = undo.release {
             let (masked, _, clear) = self.run_bits(run).await?;
@@ -578,8 +613,10 @@ mod tests {
             clusters: 2,
             bitmap_crc: 0,
             first_sector_crc: 0,
-            dir_lba: 100,
+            dir_sector: 100,
             dir_crc: 0,
+            slot_crc: 0,
+            name_hash: name_hash(b"a.fit".iter().map(|&b| u16::from(b))),
             slot: 4,
             entries: 4,
             blank: false,
@@ -630,22 +667,24 @@ mod tests {
             clusters: 0x100F_0E0D,
             bitmap_crc: 0x1413_1211,
             first_sector_crc: 0x1817_1615,
-            dir_lba: 0x201F_1E1D_1C1B_1A19,
+            dir_sector: 0x201F_1E1D_1C1B_1A19,
             dir_crc: 0x2423_2221,
-            slot: 0x25,
-            entries: 0x26,
+            slot_crc: 0x2827_2625,
+            name_hash: 0x2A29,
+            slot: 0x2B,
+            entries: 0x2C,
             blank: true,
         };
         let b = r.to_bytes();
         let want: [u8; RECORD_LEN] = core::array::from_fn(|i| match i {
-            38 => 1,
-            39 => RECORD_VERSION,
+            44 => 1,
+            45 => RECORD_VERSION,
             _ => u8::try_from(i + 1).unwrap(),
         });
         assert_eq!(b, want);
         assert_eq!(Record::from_bytes(&b), Some(r));
         let r = Record { blank: false, ..r };
-        assert_eq!(r.to_bytes()[38], 0);
+        assert_eq!(r.to_bytes()[44], 0);
         assert_eq!(Record::from_bytes(&r.to_bytes()), Some(r));
         // The checksum alone tells two records apart.
         let other = Record { boot_checksum: 0, ..r };
@@ -656,7 +695,7 @@ mod tests {
     #[test]
     fn bytes_with_another_version_or_a_blank_flag_past_1_are_no_record() {
         let b = record().to_bytes();
-        for (at, v) in [(39, 0), (39, 2), (38, 2), (38, 0xFF)] {
+        for (at, v) in [(45, 0), (45, 2), (44, 2), (44, 0xFF)] {
             let mut bad = b;
             bad[at] = v;
             assert_eq!(Record::from_bytes(&bad), None, "{at}: {v}");
@@ -671,6 +710,12 @@ mod tests {
         // Each of the run's properties alone, wrong, makes it another's.
         assert_eq!(state(&sector(10, 5000, 1, none)), "other", "not at the start");
         assert_eq!(state(&sector(11, 5000, 0, none)), "other", "first cluster");
+        let renamed = |r: &mut [Raw]| {
+            r[2][2] = b'b';
+            let h = name_hash(b"b.fit".iter().map(|&b| u16::from(b)));
+            r[1][4..6].copy_from_slice(&h.to_le_bytes());
+        };
+        assert_eq!(state(&sector(10, 5000, 0, renamed)), "other", "another name");
         assert_eq!(state(&sector(10, 9000, 0, none)), "other", "length");
         assert_eq!(state(&sector(10, 4096, 0, none)), "other", "length");
         let chained = |r: &mut [Raw]| r[1][1] = 0x01;

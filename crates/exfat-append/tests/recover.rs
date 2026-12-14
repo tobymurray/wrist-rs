@@ -129,10 +129,10 @@ fn a_record_round_trips_as_bytes_and_bad_bytes_are_not_one() {
     assert_eq!(&b[0..4], &f.base_geometry().serial().to_le_bytes());
     assert_eq!(&b[4..8], &f.base_geometry().boot_checksum().to_le_bytes());
     let mut bad = b;
-    bad[39] = 2;
+    bad[45] = 2;
     assert_eq!(Record::from_bytes(&bad), None);
     let mut bad = b;
-    bad[38] = 2;
+    bad[44] = 2;
     assert_eq!(Record::from_bytes(&bad), None);
 }
 
@@ -140,13 +140,14 @@ fn a_record_round_trips_as_bytes_and_bad_bytes_are_not_one() {
 fn a_record_that_names_no_place_in_the_volume_is_refused() {
     let f = fixture();
     let b = f.plan.record().to_bytes();
-    let spoil: [(usize, &[u8]); 6] = [
+    let spoil: [(usize, &[u8]); 7] = [
         (12, &0u32.to_le_bytes()),          // no clusters
         (8, &1u32.to_le_bytes()),           // cluster 1 is not in the heap
         (8, &0xFFFF_FF00u32.to_le_bytes()), // past the heap
         (24, &5u64.to_le_bytes()),          // a sector before the heap
-        (37, &[2]),                         // a set of two entries
-        (36, &[14]),                        // a slot of four from entry 14
+        (24, &u64::MAX.to_le_bytes()),      // past the device's end
+        (43, &[2]),                         // a set of two entries
+        (42, &[14]),                        // a slot of four from entry 14
     ];
     for (at, bytes) in spoil {
         let mut bad = b;
@@ -171,30 +172,75 @@ fn a_run_whose_bitmap_sector_changed_outside_it_is_leaked_and_nothing_is_written
 }
 
 #[test]
-fn a_directory_sector_changed_outside_the_slot_still_lets_a_proven_run_be_freed() {
+fn a_run_whose_directory_sector_changed_outside_the_slot_is_leaked_and_nothing_is_written() {
     let f = fixture();
     let mut image = f.after(f.writes.len() - 1);
     let dir = f.plan.directory_sector() as usize * 512;
-    // The old file's name, in the same sector, garbled.
+    // The old file's name, in the same sector, changed.
     image[dir + 70] ^= 0x20;
-    let Found::Undo(undo) = f.found_unwritten(&image) else { panic!("an undo") };
-    // The slot is free, so there is nothing to repair; the run's own sectors prove it.
-    assert!(!undo.repairs_slot());
-    assert_eq!(undo.releases(), Some((f.plan.first_cluster(), 3)));
-    let mut v = open_ok(image);
-    block_on(v.undo(&undo, &mut ())).unwrap();
-    let after = v.into_device().data;
-    let (bitmap, n) = f.plan.bitmap_sectors();
-    let r = bitmap as usize * 512..(bitmap + n) as usize * 512;
-    assert_eq!(&after[r.clone()], &f.base[r]);
-    assert_eq!(&after[dir..dir + 512], &image_dir(&f, dir), "the directory sector left");
+    assert!(matches!(f.found_unwritten(&image), Found::NotCommitted { leaked: true }));
 }
 
-/// The directory sector of the fixture cut before its commit, its old file's name garbled.
-fn image_dir(f: &Fixture, dir: usize) -> Vec<u8> {
-    let mut image = f.after(f.writes.len() - 1);
-    image[dir + 70] ^= 0x20;
-    image[dir..dir + 512].to_vec()
+#[test]
+fn a_committed_file_another_writer_renamed_or_moved_keeps_its_run() {
+    let f = fixture();
+    let committed = f.after(f.writes.len());
+    let (new, long) = (format!("{FOLDER}/new.fit"), format!("{FOLDER}/a-much-longer-name.fit"));
+    // FatFs writes the set anew and marks the old entries unused, in the same sector or in
+    // another folder; the run's bitmap sector and its first sector are as the append left them.
+    for to in [long.as_str(), "wrist-rs/moved.fit"] {
+        let image = fatfs_writes(committed.clone(), |fs| fs.rename(&new, to).unwrap());
+        let (bitmap, _) = f.plan.bitmap_sectors();
+        let b = bitmap as usize * 512;
+        assert_eq!(image[b..b + 512], committed[b..b + 512], "{to}");
+        // The slot no longer holds the commit, but its entries are not as planned either:
+        // the run may be named elsewhere, so it is left allocated.
+        assert!(matches!(f.found_unwritten(&image), Found::NotCommitted { leaked: true }), "{to}");
+        // So archiving again takes another run, and the moved file reads whole.
+        f.append_again(image, &[(to, f.data.clone())]);
+    }
+}
+
+#[test]
+fn a_committed_file_another_writer_grew_keeps_its_run() {
+    // The clusters after the run are taken, so the growth goes to another bitmap sector.
+    let f = fixture_on(stock(64 * MIB, |fs| {
+        fs.mkdir("wrist-rs").unwrap();
+        fs.mkdir(FOLDER).unwrap();
+        fs.write_file(&format!("{FOLDER}/old.fit"), &pattern(3000, 2)).unwrap();
+        fs.write_file("hole.bin", &pattern(9000, 1)).unwrap();
+        fs.write_file("filler.bin", &pattern(20 << 20, 6)).unwrap();
+        fs.unlink("hole.bin").unwrap();
+    }));
+    let committed = f.after(f.writes.len());
+    let grown = [f.data.clone(), pattern(6000, 7)].concat();
+    let image = fatfs_writes(committed.clone(), |fs| {
+        let path = format!("{FOLDER}/new.fit");
+        fs.open(0, &path, fatfs_oracle::OPEN_APPEND | fatfs_oracle::WRITE).unwrap();
+        fs.write(0, &grown[9000..]).unwrap();
+        fs.close(0).unwrap();
+    });
+    let (bitmap, _) = f.plan.bitmap_sectors();
+    let b = bitmap as usize * 512;
+    assert_eq!(image[b..b + 512], committed[b..b + 512], "the run's bitmap sector unchanged");
+    // The slot holds a set over the run's first cluster, of another length: not the commit,
+    // and not freed.
+    assert!(matches!(f.found_unwritten(&image), Found::NotCommitted { leaked: true }));
+    let mut fs = FatFs::with_image(image);
+    fs.mount().unwrap();
+    assert_eq!(fs.read_file(&format!("{FOLDER}/new.fit"), 1 << 20).unwrap(), grown);
+}
+
+#[test]
+fn a_committed_set_in_a_folder_whose_cluster_is_free_is_not_the_commit() {
+    let f = fixture();
+    let mut img = Img::new(f.after(f.writes.len()));
+    let mut v = open_ok(img.data.clone());
+    let folder = find(&mut v, FOLDER).first_cluster();
+    assert_ne!(folder, f.plan.first_cluster());
+    img.set_bit(folder, false);
+    // The set and every bit of its run are there, but the folder is not.
+    assert!(matches!(f.found_unwritten(&img.data), Found::NotCommitted { leaked: true }));
 }
 
 #[test]
@@ -240,9 +286,62 @@ fn another_writers_file_that_took_the_slot_and_the_run_is_not_the_commit() {
     let dir = f.plan.directory_sector() as usize * 512;
     let slot = usize::from(f.plan.slot().0) * 32;
     assert_eq!(image[dir + slot], 0x85, "and the slot");
-    // It names the run, its bits all set, but its first sector is not the append's.
-    assert!(matches!(f.found_unwritten(&image), Found::NotCommitted { leaked: false }));
+    // It names the run, its bits all set, but neither its name nor its first sector is the
+    // append's; and the slot is not as planned, so the run is not freed.
+    assert!(matches!(f.found_unwritten(&image), Found::NotCommitted { leaked: true }));
     f.append_again(image, &[(&format!("{FOLDER}/pc.fit"), pc)]);
+}
+
+#[test]
+fn another_writers_file_allocated_over_the_appends_own_bytes_is_not_the_commit() {
+    let f = fixture();
+    // Cut before the commit, and undone: the run is free again, the file's bytes still in it.
+    let image = f.after(f.writes.len() - 1);
+    let Found::Undo(undo) = f.found(image.clone()) else { panic!("an undo") };
+    let mut v = open_ok(image);
+    block_on(v.undo(&undo, &mut ())).unwrap();
+    // Planned again, the same run, slot and first sector, and cut before its first write.
+    let dir = append_dir(&mut v, FOLDER);
+    let data = &f.data;
+    let again =
+        block_on(v.plan_append(&dir, "new.fit", 9000, when(), when(), &mut &data[..])).unwrap();
+    assert_eq!(again.first_cluster(), f.plan.first_cluster());
+    // A PC allocates a file of the same length there without writing it: the run's first
+    // sector still holds the append's bytes.
+    let image = fatfs_writes(v.into_device().data, |fs| {
+        let path = format!("{FOLDER}/pc.bin");
+        fs.open(0, &path, fatfs_oracle::CREATE_ALWAYS | fatfs_oracle::WRITE).unwrap();
+        fs.expand(0, 9000).unwrap();
+        fs.close(0).unwrap();
+    });
+    let mut v = open_ok(image.clone());
+    assert_eq!(find(&mut v, &format!("{FOLDER}/pc.bin")).first_cluster(), again.first_cluster());
+    let found = block_on(v.recover(&again.record())).unwrap();
+    assert!(matches!(found, Found::NotCommitted { leaked: true }), "{found:?}");
+    assert_eq!(v.into_device().data, image);
+}
+
+#[test]
+fn a_record_finds_its_volume_at_another_start() {
+    // A volume with no partition table, whose PartitionOffset is 0, so it may lie anywhere.
+    let base = formatted(16 * MIB, false, STOCK_AU, |fs| {
+        fs.mkdir("wrist-rs").unwrap();
+        fs.mkdir(FOLDER).unwrap();
+        fs.write_file(&format!("{FOLDER}/old.fit"), &pattern(3000, 2)).unwrap();
+    });
+    let data = pattern(9000, 3);
+    let mut v = block_on(Volume::open(Mem::new(base), 0)).unwrap();
+    let dir = append_dir(&mut v, FOLDER);
+    let plan =
+        block_on(v.plan_append(&dir, "new.fit", 9000, when(), when(), &mut &data[..])).unwrap();
+    block_on(v.append(&plan, &mut &data[..], &mut ())).unwrap();
+    // The same bytes 100 sectors further on.
+    let moved = [vec![0; 100 * 512], v.into_device().data].concat();
+    let mut v = block_on(Volume::open(Mem::new(moved), 100)).unwrap();
+    let Found::Committed(e) = block_on(v.recover(&plan.record())).unwrap() else {
+        panic!("committed")
+    };
+    assert_eq!(read_all(&mut v, &e, 4096).unwrap(), data);
 }
 
 #[test]
@@ -294,20 +393,18 @@ fn a_torn_commit_with_nothing_else_changed_is_undone_whole() {
 }
 
 #[test]
-fn a_torn_commit_beside_another_writers_change_in_its_sector_is_left_unwritten() {
+fn a_torn_commit_beside_another_writers_change_in_its_sector_is_damage_and_left_unwritten() {
     let f = fixture();
     // The other writer finds the old file before the torn slot, and grows it.
     let image = fatfs_writes(torn_commit(&f), grow_old);
     let dir = f.plan.directory_sector() as usize * 512;
     assert_ne!(image[dir..dir + 512], torn_commit(&f)[dir..dir + 512], "same sector");
-    assert!(matches!(f.found_unwritten(&image), Found::NotCommitted { leaked: true }));
-    // Only the directory sector changed around the slot: the run is still proven its own, so
-    // its bits are freed, and the torn slot is left.
+    assert!(matches!(f.found_unwritten(&image), Found::Damaged(Damage::TornSlot)));
+    // Only the directory sector changed around the slot, the run's bitmap sector as planned:
+    // the same.
     let mut image = torn_commit(&f);
     image[dir + 70] ^= 0x20;
-    let Found::Undo(undo) = f.found_unwritten(&image) else { panic!("an undo") };
-    assert!(!undo.repairs_slot());
-    assert_eq!(undo.releases(), Some((f.plan.first_cluster(), 3)));
+    assert!(matches!(f.found_unwritten(&image), Found::Damaged(Damage::TornSlot)));
 }
 
 #[test]
@@ -432,6 +529,16 @@ fn an_undo_is_refused_on_another_volume_a_changed_one_or_a_dirty_one() {
     assert_eq!(block_on(v.undo(&undo, &mut ())), Err(WriteError::Changed));
     assert_eq!(v.into_device().data, img.data);
 
+    // The slot, or its sector around it, changed since recovery: a set may name the run now.
+    let dir = f.plan.directory_sector() as usize * 512;
+    for at in [usize::from(f.plan.slot().0) * 32, 70] {
+        let mut changed = image.clone();
+        changed[dir + at] ^= 0x01;
+        let mut v = open_ok(changed.clone());
+        assert_eq!(block_on(v.undo(&undo, &mut ())), Err(WriteError::Changed), "{at}");
+        assert_eq!(v.into_device().data, changed);
+    }
+
     // A guard that refuses stops it before the write.
     let mut v = open_ok(image.clone());
     let (lba, _) = undo.write(0).unwrap();
@@ -542,8 +649,8 @@ fn folder_of(files: &[usize]) -> Vec<u8> {
     })
 }
 
-/// What recovery and its undo leave of the image after the append was cut before its directory
-/// writes and a PC then made the empty file `name` in the folder.
+/// The image after the append was cut before its directory writes and a PC then made the empty
+/// file `name` in the folder, which recovery leaves as it is.
 fn a_pc_file_after_a_cut(f: &Fixture, name: &str) -> Vec<u8> {
     let directory_writes = if f.plan.padding().is_some() { 2 } else { 1 };
     let mut fs = FatFs::with_image(f.after(f.writes.len() - directory_writes));
@@ -552,11 +659,10 @@ fn a_pc_file_after_a_cut(f: &Fixture, name: &str) -> Vec<u8> {
     fs.unmount().unwrap();
     let image = fs.image();
     drop(fs);
-    let Found::Undo(undo) = f.found(image.clone()) else { panic!("an undo of the run") };
-    assert!(!undo.repairs_slot(), "the PC's entries are not a torn commit");
-    let mut v = open_ok(image);
-    block_on(v.undo(&undo, &mut ())).unwrap();
-    v.into_device().data
+    // The PC's entries are not a torn commit, and the slot is no longer as planned, so the run
+    // stays allocated.
+    assert!(matches!(f.found_unwritten(&image), Found::NotCommitted { leaked: true }));
+    image
 }
 
 fn lists(image: Vec<u8>, name: &str) -> bool {

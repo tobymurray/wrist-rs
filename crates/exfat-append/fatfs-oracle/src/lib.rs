@@ -32,6 +32,7 @@ extern "C" {
     fn oracle_unmount() -> c_int;
     fn oracle_mkdir(path: *const c_char) -> c_int;
     fn oracle_unlink(path: *const c_char) -> c_int;
+    fn oracle_rename(from: *const c_char, to: *const c_char) -> c_int;
     fn oracle_setlabel(label: *const c_char) -> c_int;
     fn oracle_open(slot: c_int, path: *const c_char, mode: u8) -> c_int;
     fn oracle_close(slot: c_int) -> c_int;
@@ -140,6 +141,17 @@ impl FatFs {
         let p = c(path);
         // SAFETY: as above.
         fr(unsafe { oracle_unlink(p.as_ptr()) })
+    }
+
+    /// `f_rename`: a new name, a new folder, or both.
+    ///
+    /// # Errors
+    ///
+    /// FatFs's result.
+    pub fn rename(&mut self, from: &str, to: &str) -> Result<(), Fr> {
+        let (f, t) = (c(from), c(to));
+        // SAFETY: as above.
+        fr(unsafe { oracle_rename(f.as_ptr(), t.as_ptr()) })
     }
 
     /// `f_setlabel`.

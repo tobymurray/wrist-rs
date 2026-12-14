@@ -122,6 +122,11 @@ impl Slot {
         Some(u8::try_from(i).unwrap_or(0).saturating_add(self.index))
     }
 
+    /// The CRC-32 of the slot's bytes in a sector.
+    pub(crate) fn crc(self, sector: &[u8; SECTOR_SIZE]) -> u32 {
+        crate::crc::crc32(sector.get(self.range()).unwrap_or(&[]))
+    }
+
     /// The CRC-32 of a sector's bytes outside the slot.
     pub(crate) fn outside_crc(self, sector: &[u8; SECTOR_SIZE]) -> u32 {
         let r = self.range();
@@ -337,6 +342,8 @@ pub struct Plan {
     modified: Timestamp,
     pub(crate) bitmap_crc: u32,
     pub(crate) dir_crc: u32,
+    /// The CRC-32 of the slot's bytes, unused, as planned.
+    pub(crate) slot_crc: u32,
     pub(crate) first_sector_crc: u32,
 }
 
@@ -469,8 +476,10 @@ impl Plan {
             clusters: self.run.clusters,
             bitmap_crc: self.bitmap_crc,
             first_sector_crc: self.first_sector_crc,
-            dir_lba: self.slot.lba,
+            dir_sector: self.slot.lba.saturating_sub(self.volume_start),
             dir_crc: self.dir_crc,
+            slot_crc: self.slot_crc,
+            name_hash: name_hash(self.name().bytes().map(u16::from)),
             slot: self.slot.index,
             entries: self.slot.entries,
             blank: self.slot.blank,
@@ -569,7 +578,7 @@ impl<D: BlockDevice> Volume<D> {
         let mut slot = Slot { lba: pos.lba, index: pos.index, entries, blank: false };
         let sector = self.read_sector(slot.lba).await?;
         slot.blank = sector.get(slot.range()).is_some_and(|s| s.iter().all(|&b| b == 0));
-        let dir_crc = slot.outside_crc(sector);
+        let (dir_crc, slot_crc) = (slot.outside_crc(sector), slot.crc(sector));
         let mut first_sector = [0u8; SECTOR_SIZE];
         let first_bytes = usize::try_from(len).unwrap_or(SECTOR_SIZE).min(SECTOR_SIZE);
         if let Some(buf) = first_sector.get_mut(..first_bytes) {
@@ -597,6 +606,7 @@ impl<D: BlockDevice> Volume<D> {
             modified,
             bitmap_crc: crc.value(),
             dir_crc,
+            slot_crc,
             first_sector_crc: crate::crc::crc32(&first_sector),
         })
     }
