@@ -463,7 +463,8 @@ A `.gld` (the shipped image on `UNA BOOT`) and an `.ota` (an update) share one f
 then two zero words) and the image, zero-padded to 16 bytes, with 16 more when its length
 is 16 past a multiple of 512. Every watch's bootloader takes the same key and IV, which UNA
 publishes. Words are little-endian. [`tools/make-ota.py`](tools/make-ota.py) writes the
-format, and repacking UNA's 1.7.0 `.bin` with it gives UNA's 1.7.0 `.ota` byte for byte.
+format, and its `pack`, given UNA's 1.7.0 `.bin` and library version, gives UNA's 1.7.0
+`.ota` byte for byte.
 
 | Offset | Size | Field |
 |---|---|---|
@@ -482,9 +483,11 @@ format, and repacking UNA's 1.7.0 `.bin` with it gives UNA's 1.7.0 `.ota` byte f
 
 Before it installs, the bootloader checks the size (at most the flash from `0x08060000`, and
 a multiple of 16), the header CRC, that the type matches the file's extension, the payload
-CRC and, while writing, the image CRC. It compares the library version with the installed
+CRC and, while writing, the image CRC. It compares the payload CRC only once it has read as
+many bytes as `0x08` gives, so a file cut short skips that check; whether the image CRC
+then stops the install is not known. It compares the library version with the installed
 library's only when `0x30` is nonzero, and accepts any kernel version. The CRCs catch a
-damaged copy, not a forged one.
+corrupted copy, not a forged one.
 
 Sources: una-kernel-public `v1.7.0`, `Software/Utilities/Scripts/firmware_packer/`
 (`encrypt_firmware.py`, `post_build.py`), `una-bootloader/Software/Keys/SecurityKeys.pem`,
