@@ -340,7 +340,7 @@ impl Entry {
 }
 
 /// What the volume's geometry says about clusters, for checking an extent.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Heap {
     pub cluster_count: u32,
     /// log2 of the cluster's size in bytes.

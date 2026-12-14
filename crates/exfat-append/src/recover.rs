@@ -2,7 +2,7 @@
 //! only what can be proven its own.
 
 use crate::crc::{crc32, Crc32};
-use crate::entry::{Builder, Entry, Raw, ENTRY_SIZE, FILE};
+use crate::entry::{Builder, Entry, Heap, Raw, ENTRY_SIZE, FILE, NAME, STREAM};
 use crate::plan::{BitRun, Slot, PER_SECTOR};
 use crate::verify::Verifier;
 use crate::write::{Guard, WriteError, WriteKind};
@@ -153,6 +153,7 @@ pub struct Undo {
     pub(crate) release: Option<BitRun>,
     bitmap_crc: u32,
     leaked: bool,
+    pub(crate) heap: Heap,
 }
 
 impl Undo {
@@ -211,9 +212,10 @@ enum SlotState {
     Free,
     /// A valid entry set naming the run.
     Ours(Entry),
-    /// A valid entry set that is not the append's: something else used the slot.
+    /// A valid entry set that is not the append's, or entries in use that a torn commit
+    /// cannot leave: something else used the slot.
     Other,
-    /// Entries in use that make no valid set: a torn write.
+    /// Entries in use that make no valid set, and that a torn commit can leave.
     Torn,
 }
 
@@ -229,8 +231,10 @@ impl<D: BlockDevice> Volume<D> {
     ///    as planned outside the run's bits, or it is [`Found::Damaged`];
     /// 3. a slot holding a valid entry set naming the run is [`Found::Committed`], if every bit
     ///    of the run is set;
-    /// 4. a slot holding entries in use that make no valid set, which only a torn write of the
-    ///    commit leaves, is repaired: back to unused entries;
+    /// 4. a slot holding entries in use that make no valid set, each of the type the commit
+    ///    writes in its place, as a torn write of the commit leaves, is repaired: back to unused
+    ///    entries. Entries of another writer's set that runs into the slot or on past it are
+    ///    left;
     /// 5. the run's bits are freed only if every one is set **and** the run's first sector is
     ///    what the append writes there, which proves the run its own: the append sets the bits
     ///    before it writes the data, and nothing else writes those bytes there. Bits that are
@@ -312,6 +316,7 @@ impl<D: BlockDevice> Volume<D> {
             release,
             bitmap_crc: record.bitmap_crc,
             leaked,
+            heap,
         }))
     }
 
@@ -337,17 +342,14 @@ impl<D: BlockDevice> Volume<D> {
 }
 
 /// What the slot of `sector` holds.
-fn slot_state(
-    sector: &[u8; SECTOR_SIZE],
-    slot: Slot,
-    record: &Record,
-    heap: crate::entry::Heap,
-) -> SlotState {
+fn slot_state(sector: &[u8; SECTOR_SIZE], slot: Slot, record: &Record, heap: Heap) -> SlotState {
     if slot.first_in_use(sector).is_none() {
         return SlotState::Free;
     }
     // A valid set anywhere in the slot is something's; only entries that make none are torn.
-    let Some((i, entry)) = valid_set(sector, slot, heap) else { return SlotState::Torn };
+    let Some((i, entry)) = valid_set(sector, slot, heap) else {
+        return if torn_commit(sector, slot) { SlotState::Torn } else { SlotState::Other };
+    };
     let ours = entry.first_cluster() == record.first_cluster
         && entry.is_contiguous()
         && !entry.is_dir()
@@ -359,18 +361,43 @@ fn slot_state(
     }
 }
 
-/// Whether the slot of `sector` is torn: entries in use that make no valid set.
-fn torn(sector: &[u8; SECTOR_SIZE], slot: Slot, heap: crate::entry::Heap) -> bool {
-    slot.first_in_use(sector).is_some() && valid_set(sector, slot, heap).is_none()
+/// Whether the slot of `sector` is torn: entries in use that make no valid set, and that a
+/// torn commit can leave.
+pub(crate) fn torn(sector: &[u8; SECTOR_SIZE], slot: Slot, heap: Heap) -> bool {
+    slot.first_in_use(sector).is_some()
+        && valid_set(sector, slot, heap).is_none()
+        && torn_commit(sector, slot)
+}
+
+/// Whether the entries in use in the slot of `sector` are ones a commit torn in two can leave:
+/// each of the type the commit writes in its place, and a file entry that counts other than the
+/// slot's secondaries only alone, its count torn away. Another writer's set that runs into the
+/// slot, or on past it, is not.
+fn torn_commit(sector: &[u8; SECTOR_SIZE], slot: Slot) -> bool {
+    let bytes = sector.get(slot.range()).unwrap_or(&[]);
+    let (entries, _) = bytes.as_chunks::<ENTRY_SIZE>();
+    let in_use = |e: &Raw| e[0] & 0x80 != 0;
+    let types = entries.iter().enumerate().all(|(j, e)| {
+        !in_use(e)
+            || e[0]
+                == match j {
+                    0 => FILE,
+                    1 => STREAM,
+                    _ => NAME,
+                }
+    });
+    let count = match entries.split_first() {
+        Some((first, rest)) if in_use(first) => {
+            usize::from(first[1]) == rest.len() || !rest.iter().any(in_use)
+        }
+        _ => true,
+    };
+    types && count
 }
 
 /// The first valid entry set in the slot of `sector`, and the index in the slot of its first
 /// entry.
-fn valid_set(
-    sector: &[u8; SECTOR_SIZE],
-    slot: Slot,
-    heap: crate::entry::Heap,
-) -> Option<(usize, Entry)> {
+fn valid_set(sector: &[u8; SECTOR_SIZE], slot: Slot, heap: Heap) -> Option<(usize, Entry)> {
     let bytes = sector.get(slot.range()).unwrap_or(&[]);
     let (entries, _) = bytes.as_chunks::<ENTRY_SIZE>();
     entries.iter().enumerate().find_map(|(i, e)| {
@@ -382,7 +409,7 @@ fn valid_set(
 }
 
 /// The entry set at the start of `entries`, if it is a valid one wholly inside them.
-fn parse_set(entries: &[Raw], heap: crate::entry::Heap) -> Option<Entry> {
+fn parse_set(entries: &[Raw], heap: Heap) -> Option<Entry> {
     let (primary, rest) = entries.split_first()?;
     let mut b = Builder::new(primary).ok()?;
     for e in rest {
@@ -491,7 +518,11 @@ mod tests {
     }
 
     fn state(s: &[u8; SECTOR_SIZE]) -> &'static str {
-        match slot_state(s, slot(), &record(), HEAP) {
+        state_in(slot(), s)
+    }
+
+    fn state_in(slot: Slot, s: &[u8; SECTOR_SIZE]) -> &'static str {
+        match slot_state(s, slot, &record(), HEAP) {
             SlotState::Free => "free",
             SlotState::Ours(_) => "ours",
             SlotState::Other => "other",
@@ -518,12 +549,29 @@ mod tests {
         };
         assert_eq!(state(&sector(10, 8192, 0, none)), "ours");
         assert_eq!(state(&sector(10, 8192, 0, dir)), "other", "a directory");
-        // In use, but no valid set: torn.
-        let mut torn = sector(10, 5000, 0, none);
+    }
+
+    #[test]
+    fn only_entries_a_torn_commit_leaves_are_torn() {
+        // A slot of three, the set's length: what the commit writes, torn, is torn.
+        let three = Slot { entries: 3, ..slot() };
+        let mut torn = sector(10, 5000, 0, |_| {});
         torn[4 * ENTRY_SIZE + 2] ^= 1;
-        assert_eq!(state(&torn), "torn");
+        assert_eq!(state_in(three, &torn), "torn", "its checksum torn");
         let mut half = [0u8; SECTOR_SIZE];
-        half[5 * ENTRY_SIZE] = 0xC0;
-        assert_eq!(state(&half), "torn");
+        half[5 * ENTRY_SIZE] = STREAM;
+        assert_eq!(state_in(three, &half), "torn", "its file entry still unused");
+        let mut lone = [0u8; SECTOR_SIZE];
+        lone[4 * ENTRY_SIZE] = FILE;
+        lone[4 * ENTRY_SIZE + 1] = 7;
+        assert_eq!(state_in(three, &lone), "torn", "its count torn away");
+        // Another writer's entries: a set longer than the slot, one that spills into it, or
+        // one that starts inside it, is not.
+        assert_eq!(state(&torn), "other", "a count other than the slot's");
+        for (at, t) in [(0, NAME), (0, STREAM), (1, FILE), (2, STREAM)] {
+            let mut s = [0u8; SECTOR_SIZE];
+            s[(4 + at) * ENTRY_SIZE] = t;
+            assert_eq!(state_in(three, &s), "other", "{t:#x} at {at}");
+        }
     }
 }
