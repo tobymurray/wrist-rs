@@ -81,9 +81,11 @@ impl<const N: usize> fmt::Debug for Bytes<N> {
 
 /// The ATT MTU a [`Payload`] is sized for.
 pub const ATT_MAX_MTU: usize = 247;
-/// An attribute value: the largest [`ATT_MAX_MTU`] carries after the opcode and handle (Core
-/// Vol 3 Part F §3.2.9).
-pub type Payload = Bytes<{ ATT_MAX_MTU - 3 }>;
+/// The longest attribute value [`ATT_MAX_MTU`] carries, after the opcode and handle (Core Vol 3
+/// Part F §3.2.9).
+pub const ATT_MAX_VALUE: usize = ATT_MAX_MTU - 3;
+/// An attribute value.
+pub type Payload = Bytes<ATT_MAX_VALUE>;
 
 /// Legacy advertising or scan response data (Core Vol 6 Part B §2.3).
 pub type AdvData = Bytes<31>;

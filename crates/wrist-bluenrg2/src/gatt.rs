@@ -1,12 +1,9 @@
 //! A declared GATT server as the chip's commands, and the handles the chip gives it.
 
 use bluenrg2::{enc_key_size, evt_mask, opcode, permission, service_type, uuid_type, value_length};
-use wrist_ble::{BluetoothUuid, Cccd, CharDecl, ConnHandle, Payload, Permission, Props, RadioEvent, ServerAttr, ServerTable, ServiceDecl, ATT_MAX_MTU};
+use wrist_ble::{BluetoothUuid, Cccd, CharDecl, ConnHandle, Payload, Permission, Props, RadioEvent, ServerAttr, ServerTable, ServiceDecl, ATT_MAX_VALUE};
 
 use crate::commands::Command;
-
-/// The longest value set here: what a notification at the largest MTU carries.
-pub const MAX_VALUE: usize = ATT_MAX_MTU - 3;
 
 /// The most characteristics a server here holds.
 pub const MAX_CHARS: usize = 16;
@@ -51,12 +48,13 @@ pub fn add_service(s: &ServiceDecl) -> Option<Command> {
 
 /// `ACI_GATT_ADD_CHAR` for `c` in the service at `service`, its value variable up to its length
 /// and every write reported; `None` for a readable characteristic that is not open, since no
-/// command here sets a read permission.
+/// command here sets a read permission, or for a length past [`ATT_MAX_VALUE`], which [`set_value`]
+/// would refuse.
 #[must_use]
 pub fn add_char(service: u16, c: &CharDecl) -> Option<Command> {
     let (kind, bytes, n) = uuid(&c.uuid);
     let bytes = &bytes[..n];
-    if c.props.has(Props::READ) && c.permission != Permission::Open {
+    if (c.props.has(Props::READ) && c.permission != Permission::Open) || usize::from(c.max_len) > ATT_MAX_VALUE {
         return None;
     }
     let security = match c.permission {
@@ -73,17 +71,17 @@ pub fn add_char(service: u16, c: &CharDecl) -> Option<Command> {
             &[kind],
             bytes,
             &c.max_len.to_le_bytes(),
-            &[c.props.0, security, events, enc_key_size::MIN, value_length::VARIABLE],
+            &[c.props.bits(), security, events, enc_key_size::MIN, value_length::VARIABLE],
         ],
     )
 }
 
 /// `ACI_GATT_UPDATE_CHAR_VALUE`: the characteristic at `char` in the service at `service` holds
 /// `value` from its start, and a subscribed peer is notified; `None` for a value longer than
-/// [`MAX_VALUE`].
+/// [`ATT_MAX_VALUE`].
 #[must_use]
 pub fn set_value(service: u16, char: u16, value: &[u8]) -> Option<Command> {
-    let len = u8::try_from(value.len()).ok().filter(|&l| usize::from(l) <= MAX_VALUE)?;
+    let len = u8::try_from(value.len()).ok().filter(|&l| usize::from(l) <= ATT_MAX_VALUE)?;
     Command::new(opcode::ACI_GATT_UPDATE_CHAR_VALUE, &[&service.to_le_bytes(), &char.to_le_bytes(), &[0, len], value])
 }
 

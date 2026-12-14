@@ -17,7 +17,7 @@ pub const MAX_NAME: usize = 31 - 3 - 3 - 2;
 
 /// The longest parameters a command here writes: `ACI_GATT_UPDATE_CHAR_VALUE` with the longest
 /// value after its handles, offset and length.
-pub const MAX_PARAMS: usize = 6 + gatt::MAX_VALUE;
+pub const MAX_PARAMS: usize = 6 + wrist_ble::ATT_MAX_VALUE;
 
 /// One command: its opcode and its parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,13 +1,12 @@
 //! The watch's GATT server: Device Information, and the console in the Nordic UART Service's shape.
 
 use wrist_ble::bt_hci::uuid::BluetoothUuid128;
-use wrist_ble::{BluetoothUuid, CharDecl, Permission, Props, ServerAttr, ServiceDecl, ATT_MAX_MTU};
+use wrist_ble::{BluetoothUuid, CharDecl, Permission, Props, ServerAttr, ServiceDecl};
 
 /// The longest Device Information string kept.
 const MAX_STRING: usize = 32;
 
-/// The console's characteristics hold what one notification at the largest MTU carries.
-pub const CONSOLE_VALUE_LEN: usize = ATT_MAX_MTU - 3;
+pub const CONSOLE_VALUE_LEN: usize = wrist_ble::ATT_MAX_VALUE;
 #[allow(clippy::cast_possible_truncation, reason = "under one MTU")]
 const CONSOLE_MAX_LEN: u16 = CONSOLE_VALUE_LEN as u16;
 
