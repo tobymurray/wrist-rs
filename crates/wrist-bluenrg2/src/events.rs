@@ -197,7 +197,7 @@ impl Translator {
                 })
             }
             VendorEvent::EventsLost { .. } => RadioEvent::EventsLost,
-            VendorEvent::NumericComparison { handle, value, .. } => RadioEvent::Pairing(PairingEvent { link: handle, step: PairingStep::Numeric(value) }),
+            VendorEvent::NumericComparison { handle, value, .. } => RadioEvent::Pairing(PairingEvent { link: handle, step: PairingStep::Numeric(value.get()) }),
             VendorEvent::PassKeyRequest { handle, .. } => RadioEvent::Pairing(PairingEvent { link: handle, step: PairingStep::PasskeyWanted }),
             VendorEvent::PairingComplete { handle, status, reason, .. } => {
                 let step = match status {

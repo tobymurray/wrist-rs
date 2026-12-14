@@ -2426,10 +2426,10 @@ impl Link<'_> {
                 PROMPT.lock(|p| p.set(Prompt::Answered(false)));
             }
             VendorEvent::NumericComparison { value, .. } => {
-                PROMPT.lock(|p| p.set(Prompt::Waiting(Pairing::Compare, value, Instant::now().as_millis())));
+                PROMPT.lock(|p| p.set(Prompt::Waiting(Pairing::Compare, value.get(), Instant::now().as_millis())));
                 crate::wake_display();
                 self.uart.write_str("[ble] pairing: the central shows a number; if it is ");
-                write_six_digits(self.uart, value);
+                write_six_digits(self.uart, value.get());
                 self.uart.write_line(", `ble yes` on the USB console (`ble no` rejects)");
             }
             // A strap that asks to pair cannot compare a number, so the chip, held to compared
@@ -2607,7 +2607,7 @@ fn address_from_uid() -> [u8; 6] {
 }
 
 fn write_six_digits(uart: Uart, v: u32) {
-    let _ = write!(Text(uart), "{:06}", v % 1_000_000);
+    let _ = write!(Text(uart), "{v:06}");
 }
 
 fn write_hex(uart: Uart, bytes: &[u8]) {
