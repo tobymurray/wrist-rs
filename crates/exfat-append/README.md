@@ -106,9 +106,10 @@ early. It reads volumes whose `VolumeDirty` or `MediaFailure` flag is set; they 
 ## Tests
 
 The tests format images with ChaN's FatFs R0.15, built on the host from the author's release,
-and populate them with files and directories through it, as a PC would. Images from `mkexfatfs` are fixtures. Every check has a
-test that trips it, and property tests corrupt images at random and require each open, listing
-and read to end, with a result or a refusal, within a bounded number of sector reads.
+and populate them with files and directories through it, as a PC would. Images from
+`mkexfatfs` are fixtures. Every check has a test that trips it, and property tests corrupt
+images at random and require each open, listing and read to end, with a result or a refusal,
+within a bounded number of sector reads.
 
 ## License
 
