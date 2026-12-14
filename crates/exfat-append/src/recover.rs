@@ -119,18 +119,13 @@ impl Record {
     }
 }
 
-/// Something recovery found that it cannot explain, so it writes nothing. The caller should
-/// stop appending and tell the owner: a checker on a PC, or a person, has to look.
+/// An inconsistency on the volume, whoever made it, so recovery writes nothing. The caller
+/// should stop appending and tell the owner: a checker on a PC, or a person, has to look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Damage {
-    /// The run's bitmap sectors differ outside the run's bits from what the plan read: a torn
-    /// write may have changed another file's bits, or something else has written there since.
-    Bitmap,
-    /// The directory sector differs outside the slot from what the plan read: a torn write
-    /// may have damaged other entries in it, or something else has written there since.
-    Directory,
-    /// The slot holds the append's entry set, but not every cluster of its run is allocated.
+    /// The slot holds the append's entry set, in an allocated folder, but not every cluster of
+    /// its run is allocated: another writer may since have taken one of them.
     Unallocated,
 }
 
@@ -143,18 +138,21 @@ pub enum Found {
     /// The append committed: the file is in the directory and its run allocated. Read it back
     /// if the caller's work needs that, then mark the work done.
     Committed(Entry),
-    /// The append did not commit, and there is nothing to undo. If `leaked`, some or all of the
-    /// run's bits are set though no entry names them, and recovery cannot prove the clusters
-    /// are the append's own (the bits are torn, or the run's first sector is not what the
-    /// append writes there), so it leaves them: a checker on a PC can free them. Plan again.
+    /// The append is not in the folder, and recovery writes nothing: there is nothing of it
+    /// left, or nothing it can prove its own, or something else has written around it since.
+    /// Forget the record and plan again. If `leaked`, some of the run's bits are set though no
+    /// entry in the slot names them, and recovery cannot prove the clusters the append's own
+    /// (the bits are torn, the run's first sector is not what the append writes there, or
+    /// their bitmap sectors changed since the plan), so it leaves them: a leak a checker on a
+    /// PC can free, or clusters another writer has taken since.
     NotCommitted {
-        /// Whether clusters of the run stay allocated with no entry.
+        /// Whether clusters of the run stay allocated with no entry in the slot.
         leaked: bool,
     },
     /// The append did not commit and left something recovery can prove its own: carry out
     /// the [`Undo`] with [`Volume::undo`], then plan again.
     Undo(Undo),
-    /// Something recovery cannot explain; it writes nothing.
+    /// An inconsistency, whoever made it; recovery writes nothing.
     Damaged(Damage),
 }
 
@@ -238,26 +236,33 @@ enum SlotState {
 
 impl<D: BlockDevice> Volume<D> {
     /// Finds what the append whose [`Record`] this is left, and what, if anything, undoes it.
-    /// It only reads: the slot's directory sector, the run's bitmap sectors and the run's first
-    /// sector.
+    /// It only reads: the run's bitmap sectors, the folder's bit, the slot's directory sector
+    /// and the run's first sector.
     ///
-    /// It decides, in order:
+    /// It decides on what it reads, in order:
     ///
-    /// 1. a record for another volume (its serial number or boot checksum) is
+    /// 1. a record whose serial number or boot checksum is not the volume's is
     ///    [`Found::OtherVolume`];
-    /// 2. the slot's sector must be as planned outside the slot, and the run's bitmap sectors
-    ///    as planned outside the run's bits, or it is [`Found::Damaged`];
-    /// 3. a slot holding a valid entry set naming the run is [`Found::Committed`], if every bit
-    ///    of the run is set;
+    /// 2. a folder whose cluster holding the slot is free is gone, the volume formatted again
+    ///    or the folder deleted: [`Found::NotCommitted`];
+    /// 3. a slot holding a valid entry set that names the run is [`Found::Committed`] if every
+    ///    bit of the run is set, and [`Found::Damaged`] if not, whatever else in the directory
+    ///    sector or the bitmap has changed since the plan;
     /// 4. a slot holding entries in use that make no valid set, each of the type the commit
-    ///    writes in its place, as a torn write of the commit leaves, is repaired: back to unused
-    ///    entries. Entries of another writer's set that runs into the slot or on past it are
-    ///    left;
-    /// 5. the run's bits are freed only if every one is set **and** the run's first sector is
-    ///    what the append writes there, which proves the run its own: the append sets the bits
-    ///    before it writes the data, and nothing else writes those bytes there. Bits that are
-    ///    partly set, or set over another first sector, are left: a leak, never a cluster
-    ///    freed that may be another's.
+    ///    writes in its place, as a torn write of the commit leaves, is repaired, back to
+    ///    unused entries, only if the rest of its sector is as planned. Entries of another
+    ///    writer's set that runs into the slot or on past it are left;
+    /// 5. the run's bits are freed only if every one is set, the rest of their bitmap sectors
+    ///    is as planned, **and** the run's first sector is what the append writes there, which
+    ///    proves the run its own: the append sets the bits before it writes the data, and
+    ///    nothing else writes those bytes there. Bits partly set, set over another first
+    ///    sector, or in bitmap sectors changed since, are left: a leak, never a cluster freed
+    ///    that may be another's;
+    /// 6. whatever 4 and 5 write is an [`Found::Undo`]; if they write nothing, it is
+    ///    [`Found::NotCommitted`].
+    ///
+    /// So it writes only a sector whose every other byte is as the plan read it: one changed
+    /// since, by a torn write or by another writer, is left as it is.
     ///
     /// Run it with the record before the next append, after any reset or error during an
     /// append. It is safe to run again: after its undo it finds nothing left to do.
@@ -295,34 +300,27 @@ impl<D: BlockDevice> Volume<D> {
             blank: record.blank,
         };
 
-        let sector = self.read_fresh(slot.lba).await?;
-        if slot.outside_crc(sector) != record.dir_crc {
-            return Ok(Found::Damaged(Damage::Directory));
-        }
-        let state = slot_state(sector, slot, record, heap);
         let (masked, set, clear) = self.run_bits(run).await?;
-        if masked != record.bitmap_crc {
-            return Ok(Found::Damaged(Damage::Bitmap));
-        }
-        let all_set = clear == 0;
-        let repair = match state {
-            SlotState::Ours(e) if all_set => return Ok(Found::Committed(e)),
-            SlotState::Ours(_) => return Ok(Found::Damaged(Damage::Unallocated)),
-            SlotState::Torn => Some(slot),
-            SlotState::Free | SlotState::Other => None,
+        let folder = BitRun { first: folder_cluster(record, heap_start, heap), clusters: 1, ..run };
+        let (_, folder, _) = self.run_bits(folder).await?;
+        let sector = self.read_fresh(slot.lba).await?;
+        let seen = Seen {
+            folder: folder == 1,
+            set,
+            clear,
+            bits_as_planned: masked == record.bitmap_crc,
+            dir_as_planned: slot.outside_crc(sector) == record.dir_crc,
         };
-        let (release, leaked) = if set == 0 {
-            (None, false)
-        } else if all_set {
-            let first = crc32(self.read_fresh(self.cluster_lba(run.first)).await?);
-            if first == record.first_sector_crc {
-                (Some(run), false)
-            } else {
-                (None, true)
-            }
-        } else {
-            (None, true)
-        };
+        let (repair, release, leaked) =
+            match judge(slot_state(sector, slot, record, heap), slot, seen) {
+                Judged::Found(found) => return Ok(found),
+                Judged::Leave { repair, leaked } => (repair, None, leaked),
+                Judged::Prove { repair } => {
+                    let first = crc32(self.read_fresh(self.cluster_lba(run.first)).await?);
+                    let ours = first == record.first_sector_crc;
+                    (repair, ours.then_some(run), !ours)
+                }
+            };
         if repair.is_none() && release.is_none() {
             return Ok(Found::NotCommitted { leaked });
         }
@@ -357,6 +355,64 @@ impl<D: BlockDevice> Volume<D> {
             }
         }
         Ok((crc.value(), set, clear))
+    }
+}
+
+/// The cluster of the folder that holds the record's slot. The record is checked first: its
+/// sector is in the heap.
+fn folder_cluster(record: &Record, heap_start: u64, heap: Heap) -> u32 {
+    let shift = heap.cluster_bytes_shift.saturating_sub(9);
+    let index = record.dir_lba.saturating_sub(heap_start).checked_shr(shift).unwrap_or(0);
+    u32::try_from(index).unwrap_or(u32::MAX).saturating_add(2)
+}
+
+/// What recovery read afresh, past the slot itself.
+#[derive(Debug, Clone, Copy)]
+struct Seen {
+    /// Whether the folder's cluster holding the slot is allocated.
+    folder: bool,
+    /// The run's bits set and clear.
+    set: u32,
+    clear: u32,
+    /// Whether the run's bitmap sectors are as planned outside the run's bits.
+    bits_as_planned: bool,
+    /// Whether the slot's sector is as planned outside the slot.
+    dir_as_planned: bool,
+}
+
+/// What recovery makes of what it read, before the run's first sector.
+#[allow(clippy::large_enum_variant, reason = "made and matched once")]
+#[derive(Debug)]
+enum Judged {
+    /// It is found.
+    Found(Found),
+    /// Repair the slot if `repair`, free none of the run: some of its bits are set if
+    /// `leaked`.
+    Leave { repair: Option<Slot>, leaked: bool },
+    /// Repair the slot if `repair`; the run's bits are all set and the rest of their sectors
+    /// as planned, so free them if the run's first sector proves them the append's own.
+    Prove { repair: Option<Slot> },
+}
+
+/// Recovery's decision, in the order [`Volume::recover`] gives it, from what the slot holds
+/// and what else it read.
+fn judge(state: SlotState, slot: Slot, seen: Seen) -> Judged {
+    let leaked = seen.set != 0;
+    if !seen.folder {
+        return Judged::Found(Found::NotCommitted { leaked });
+    }
+    let all_set = seen.clear == 0;
+    let torn = match state {
+        SlotState::Ours(e) if all_set => return Judged::Found(Found::Committed(e)),
+        SlotState::Ours(_) => return Judged::Found(Found::Damaged(Damage::Unallocated)),
+        SlotState::Torn => true,
+        SlotState::Free | SlotState::Other => false,
+    };
+    let repair = (torn && seen.dir_as_planned).then_some(slot);
+    if leaked && all_set && seen.bits_as_planned {
+        Judged::Prove { repair }
+    } else {
+        Judged::Leave { repair, leaked }
     }
 }
 
