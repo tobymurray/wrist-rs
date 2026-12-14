@@ -1,7 +1,7 @@
 //! The verdict, told each side's actions as they come.
 
 use proptest::prelude::*;
-use wrist_ble::{AdvParams, ConnHandle, ConnParams, DisconnectReason, Op, OpKind, Slots};
+use wrist_ble::{AdvParams, ConnHandle, ConnParams, DisconnectReason, Op, OpKind, Passkey, Slots};
 use wrist_bluenrg2::shadow::verdict::{Act, Disagreement, Verdict, NEAR, OPERATOR};
 use wrist_bluenrg2::shadow::DriverOp;
 
@@ -235,7 +235,7 @@ fn side() -> impl Strategy<Value = Side> {
         Just(Side::Core(Op::RequestSecurity(link))),
         Just(Side::Core(Op::AllowRebond(link))),
         Just(Side::Core(Op::Disconnect(link, DisconnectReason::RemoteUserTerminatedConn))),
-        Just(Side::Core(Op::Passkey(link, 0))),
+        Just(Side::Core(Op::Passkey(link, Passkey::new(0).unwrap()))),
         Just(Side::Driver(DriverOp::Advertise(160, 160))),
         Just(Side::Driver(DriverOp::StopAdvertising)),
         (0..asks.len() + 1).prop_map(move |i| Side::Driver(asks.get(i).map_or(DriverOp::AskParams(80, 160, 0), |a| DriverOp::AskParams(a.0, a.1, a.2)))),

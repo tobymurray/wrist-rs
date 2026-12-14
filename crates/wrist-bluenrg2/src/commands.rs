@@ -103,7 +103,7 @@ pub fn command(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnR
         Op::RequestSecurity(l) => Command::new(opcode::ACI_GAP_SLAVE_SECURITY_REQ, &[&h(l)]),
         Op::AllowRebond(l) => Command::new(opcode::ACI_GAP_ALLOW_REBOND, &[&h(l)]),
         Op::ConfirmNumeric(l, yes) => Command::new(opcode::ACI_GAP_NUMERIC_COMPARISON_CONFIRM, &[&h(l), &[u8::from(*yes)]]),
-        Op::Passkey(l, key) => Command::new(opcode::ACI_GAP_PASS_KEY_RESP, &[&h(l), &key.to_le_bytes()]),
+        Op::Passkey(l, key) => Command::new(opcode::ACI_GAP_PASS_KEY_RESP, &[&h(l), &key.get().to_le_bytes()]),
         // ST doesn't list 0x29 for `ACI_GAP_TERMINATE`, a BR/EDR reason no link here ends with.
         Op::Disconnect(_, DisconnectReason::PairingWithUnitKeyNotSupported) => None,
         Op::Disconnect(l, reason) => Command::new(opcode::ACI_GAP_TERMINATE, &[&h(l), &[*reason as u8]]),

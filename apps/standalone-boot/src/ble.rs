@@ -76,7 +76,7 @@ use wrist_bluenrg2::console::{self, unanswered, StrapAddress};
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::Omitted;
 use wrist_ble::{
-    Cccd, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
+    Cccd, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Micros, Op, PairingEvent, PairingStep, Passkey, Payload, RadioEvent, ServerTable,
     ServiceDecl, ATT_MAX_MTU,
 };
 use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
@@ -1786,7 +1786,7 @@ impl Link<'_> {
             return clear_prompt();
         }
         let key = match self.command(HCI_LE_RAND, &[]).await {
-            Ok(r) if r.len >= 4 => u32::from_le_bytes([r.params[0], r.params[1], r.params[2], r.params[3]]) % 1_000_000,
+            Ok(r) if r.len >= 4 => Passkey::from_random(u32::from_le_bytes([r.params[0], r.params[1], r.params[2], r.params[3]])),
             _ => {
                 self.uart.write_line("[ble] passkey request but no random number; pairing will fail");
                 return;
@@ -1794,7 +1794,7 @@ impl Link<'_> {
         };
         let shown = PROMPT.lock(|p| {
             let mut prompt = p.get();
-            let shown = prompt.passkey(key, Instant::now().as_millis());
+            let shown = prompt.passkey(key.get(), Instant::now().as_millis());
             p.set(prompt);
             shown
         });
@@ -1803,7 +1803,7 @@ impl Link<'_> {
         }
         crate::wake_display();
         self.uart.write_str("[ble] pairing: type this passkey on the central: ");
-        write_six_digits(self.uart, key);
+        write_six_digits(self.uart, key.get());
         self.uart.write_line("");
         let _ = self.submit(Op::Passkey(link, key)).await;
     }
@@ -2607,12 +2607,7 @@ fn address_from_uid() -> [u8; 6] {
 }
 
 fn write_six_digits(uart: Uart, v: u32) {
-    let v = v % 1_000_000;
-    let mut div = 100_000;
-    while div > 0 {
-        uart.write_u32(v / div % 10);
-        div /= 10;
-    }
+    let _ = write!(Text(uart), "{:06}", v % 1_000_000);
 }
 
 fn write_hex(uart: Uart, bytes: &[u8]) {

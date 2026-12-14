@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use wrist_ble::{AdvParams, CharDecl, ConnHandle, ConnParams, DisconnectReason, LeConnRole, Op, Payload, ServerAttr, ServiceDecl, Slots};
+use wrist_ble::{AdvParams, CharDecl, ConnHandle, ConnParams, DisconnectReason, LeConnRole, Op, Passkey, Payload, ServerAttr, ServiceDecl, Slots};
 use wrist_bluenrg2::commands::{command, MAX_PARAMS};
 use wrist_bluenrg2::gatt::Handles;
 use wrist_bluenrg2::wake::ble::server::{device_information, services, TX};
@@ -36,7 +36,7 @@ fn op_of(opcode: u16, p: &[u8]) -> Option<Op> {
         0xFC8D => Op::RequestSecurity(link()),
         0xFC95 => Op::AllowRebond(link()),
         0xFCA5 => Op::ConfirmNumeric(link(), p[2] != 0),
-        0xFC88 => Op::Passkey(link(), u32::from_le_bytes([p[2], p[3], p[4], p[5]])),
+        0xFC88 => Op::Passkey(link(), Passkey::new(u32::from_le_bytes([p[2], p[3], p[4], p[5]])).unwrap()),
         0xFC93 => {
             assert_eq!(p[2], 0x13, "the driver only ever hangs up as the user");
             Op::Disconnect(link(), DisconnectReason::RemoteUserTerminatedConn)
@@ -79,8 +79,16 @@ fn advertising_gives_its_interval_min_then_max() {
 
 #[test]
 fn a_passkey_is_the_link_then_the_key() {
-    let c = command(&Op::Passkey(ConnHandle::new(0x0801), 123_456), NAME, |_| Some(LeConnRole::Peripheral), None).unwrap();
+    let c = command(&Op::Passkey(ConnHandle::new(0x0801), Passkey::new(123_456).unwrap()), NAME, |_| Some(LeConnRole::Peripheral), None).unwrap();
     assert_eq!((c.opcode, c.params()), (0xFC88, &[0x01, 0x08, 0x40, 0xE2, 0x01, 0x00][..]));
+}
+
+#[test]
+fn a_passkey_has_six_digits() {
+    assert_eq!(Passkey::new(999_999).map(Passkey::get), Some(999_999));
+    assert!(Passkey::new(1_000_000).is_none());
+    assert_eq!(Passkey::from_random(1_234_567).get(), 234_567);
+    assert_eq!(Passkey::from_random(u32::MAX).get(), 967_295);
 }
 
 #[test]

@@ -3,6 +3,33 @@ use crate::{
     ServerAttr, ServiceRef,
 };
 
+/// A pairing's six-digit passkey, 0 to 999999 (Core Vol 3 Part H 2.3.5.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Passkey(u32);
+
+impl Passkey {
+    /// `None` past 999999.
+    #[must_use]
+    pub const fn new(key: u32) -> Option<Self> {
+        if key <= 999_999 {
+            Some(Self(key))
+        } else {
+            None
+        }
+    }
+
+    /// The passkey a random number gives.
+    #[must_use]
+    pub const fn from_random(random: u32) -> Self {
+        Self(random % 1_000_000)
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
 /// One thing the core asks of the radio, ending in [`crate::RadioEvent::Done`] or in the typed
 /// event [`OpKind::ends_with_event`] names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,7 +52,7 @@ pub enum Op {
     /// Let a peer whose bond the chip lost pair again.
     AllowRebond(ConnHandle),
     ConfirmNumeric(ConnHandle, bool),
-    Passkey(ConnHandle, u32),
+    Passkey(ConnHandle, Passkey),
     Discover(ConnHandle, DiscoverWhat),
     Read(ConnHandle, AttRef),
     Write(ConnHandle, AttRef, Payload),
