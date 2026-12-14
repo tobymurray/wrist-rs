@@ -12,9 +12,7 @@ and steps aside whenever you want the stock firmware back.
 > contact UNA support about problems with it; [open an issue](https://github.com/tobymurray/wrist-rs/issues)
 > here instead.
 
-Installing replaces the watch's kernel, at your own risk. The installer runs only on the
-stock firmware version named at the top of the [release notes](release/NOTES.md); a newer
-stock version is not supported until they name it.
+Installing replaces the watch's kernel, at your own risk.
 
 **[Download](https://tobymurray.github.io/wrist-rs/)** ·
 [Releases](https://github.com/tobymurray/wrist-rs/releases) ·

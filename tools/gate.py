@@ -35,16 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 
 import firmware_build  # noqa: E402
-from release_notes import stock_version as notes_stock  # noqa: E402
 import wrist_port  # noqa: E402
-
-
-def plan_pages(root=ROOT):
-    """(first page, last page) bank 1 may hold, from wrist-flash's plan."""
-    plan = (root / 'crates/wrist-flash/src/plan.rs').read_text()
-    first = int(re.search(r'FIRST_KERNEL_PAGE: \w+ = (\d+)', plan)[1])
-    pages = int(re.search(r'pub const MAX_PAGES: \w+ = (\d+)', plan)[1])
-    return first, first + pages - 1
 
 
 def page_cycle(features, root=ROOT):
@@ -54,18 +45,6 @@ def page_cycle(features, root=ROOT):
     which = 'ALL' if 'ble' in features else 'WITHOUT_BLUETOOTH'
     listed = re.search(rf'pub const {which}: \[Self; \d+\] = \[([^\]]*)\];', pages)[1]
     return [name.lower() for name in re.findall(r'Self::(\w+)', listed)]
-
-
-def record_page(root=ROOT):
-    """The bank 1 page the installer keeps its outcome record in, from wrist-flash's layout."""
-    layout = (root / 'crates/wrist-flash/src/layout.rs').read_text()
-    return int(re.search(r'pub const RECORD_PAGE: \w+ = (\d+)', layout)[1])
-
-
-def unlock_passed(root=ROOT):
-    """What the installer's unlock self-test returns when both unlocks pass, from wrist-flash's commit."""
-    commit = (root / 'crates/wrist-flash/src/commit.rs').read_text()
-    return sum(1 << int(n) for n in re.findall(r'pub const UNLOCK_\w+: i32 = 1 << (\d+);', commit))
 
 
 def mmio_bits(root=ROOT):
@@ -94,44 +73,6 @@ def park_checks(report, bits=None):
             (has('ICACHE_CR', bits['ICACHE_CR_EN']), 'ICACHE_CR_EN set'),
             (clear('RCC_AHB1ENR', 'BKPSRAMEN'), 'RCC_AHB1ENR_BKPSRAMEN clear'),
             (clear('RCC_AHB2ENR1', 'SDMMC1EN'), 'RCC_AHB2ENR1_SDMMC1EN clear')]
-
-
-def check_install_log(text, crc, size, pages=None):
-    """(passed, what) for each thing INSTALL.md step 4 asks of install.log."""
-    first, last = plan_pages() if pages is None else pages
-    found = lambda pattern: re.search(pattern, text, re.M)
-    plan = found(r'^first page : (\d+) \(bank 1\)\s*\npages\s*: (\d+)')
-    checks = [
-        (bool(found(rf'^image\s*: image\.bin, {size} bytes')), f'image.bin, {size} bytes'),
-        (bool(found(rf'^crc32\s*: {crc}\b')), f'CRC {crc}'),
-        (bool(found(r'^plan code\s*: 0\b')), 'plan code 0'),
-        (bool(plan) and int(plan[1]) == first and int(plan[1]) + int(plan[2]) - 1 <= last,
-         f'a plan within bank 1 pages {first} to {last}'),
-        (bool(found(r'^staging\s*: bank 2 pages 128-195')), 'staging in bank 2 pages 128 to 195'),
-        (bool(found(r'^past stock : bank 2 pages 24-45 and 47, 0 of 23 not blank')),
-         'bank 2 pages 24 to 47 blank but the self-test\'s'),
-        (bool(found(rf'^unlock test: {unlock_passed()}\b')), 'unlock and re-unlock'),
-        (not found(r'refus|MISMATCH|FOREIGN DATA'), 'no refusal'),
-        (bool(found(r'^dry run passed')), 'dry run passed'),
-    ]
-    return checks
-
-
-def survey_checks(text):
-    """Before step 13, `flash survey`'s two `unerased` lines: bank 2 pages 24-45 and 47 blank,
-    as step 14's past-stock check needs. Not blank there is this watch's history, not the stock
-    version: step 14 would refuse with `Stock N`."""
-    lines = re.findall(r'^\[flash\] bank2 (24-45|47) unerased: (\d+) of \d+ not blank', text, re.M)
-    return [(any(at == pages and int(n) == 0 for at, n in lines), f'flash survey: bank 2 {pages} unerased, 0 not blank')
-            for pages in ('24-45', '47')]
-
-
-def witness_checks(text, crc, page=None):
-    """Step 17: the last install's outcome record, for this CRC."""
-    page = record_page() if page is None else page
-    return [(bool(re.search(r'OUTCOME 1: erase\+program\+verify all SUCCEEDED', text)), 'outcome 1 recorded'),
-            (bool(re.search(rf'image crc\s*: {crc}\b', text)), f'outcome record for {crc}'),
-            (bool(re.search(rf'witness page \(bank 1, {page}\): ours', text)), 'witness page ours')]
 
 
 def wake_rate(power, before):
@@ -260,18 +201,27 @@ def writable(path):
         return False
 
 
-def ota_problem(ota, stock):
+def ota_problem(ota):
     """Why `--ota` cannot serve section D, or None."""
     if ota is None:
-        return 'section D runs: pass --ota with the stock .ota the release notes name'
+        return 'section D runs: pass --ota with a stock .ota'
     if not ota.is_file():
         return f'--ota {ota} not found'
-    if f'_{stock}.ota' not in ota.name:
-        return f'{ota.name} is not stock {stock}, which the release notes name'
+    if ota.suffix != '.ota':
+        return f'{ota.name} is not an .ota'
+    if not ota.name.startswith('UnaWatch-Kernel_'):
+        return f'{ota.name} is not a stock .ota, UnaWatch-Kernel_VERSION.ota'
     return None
 
 
-# Step 13 and 17's two holds of Select: they do different things, and each says what it is for.
+def damaged(ota):
+    """`ota` with one byte of its payload changed, which the bootloader's payload CRC refuses."""
+    data = bytearray(ota)
+    data[64 + (len(data) - 64) // 2] ^= 1
+    return bytes(data)
+
+
+# The holds of Select in section D: they do different things, and each says what it is for.
 POWER_RESET = ('the power reset, which clears the clock and the zone (step 16 checks it): unplug the cable, '
                'hold Select about 16 s, until the screen blanks and the watch restarts by itself, then let go; '
                'wrist-rs starts, its face reading `set time`')
@@ -280,6 +230,8 @@ INTO_BOOTLOADER = ('into the bootloader, to put stock back: plug the cable in, t
                    'screen titled Bootloader '
                    'appears, and let go there '
                    '(held on to 16 s it resets the power instead)')
+FROM_STOCK = ('into the bootloader from stock: plug the cable in, then hold Select about 16 s, until the screen '
+              'titled Bootloader appears, and let go there')
 
 
 def volumes():
@@ -325,7 +277,6 @@ class Gate:
         self.results = []
         self.installs = []
         self.before = ''
-        self.drive14 = self.drive17 = None
         # Whether this run's step 13 reset the watch's power, which clears the zone.
         self.power_reset = False
 
@@ -510,22 +461,15 @@ class Gate:
             f.extractall(self.pkg)
         gate = json.loads((ROOT / 'release/gate.json').read_text())
         fp = manifest.get('round_trip_fingerprint')
-        # gate.json keeps the last round trip's stock version until this one passes.
-        self.stock = notes_stock()
-        if not self.stock:
-            sys.exit('release/NOTES.md names no stock version')
-        self.round_trip = (a.round_trip or fp != gate.get('round_trip_fingerprint')
-                           or self.stock != gate.get('stock_version'))
+        self.round_trip = a.round_trip or fp != gate.get('round_trip_fingerprint')
         self.log(f'  round-trip fingerprint {fp}; gate.json has {gate.get("round_trip_fingerprint")} '
-                 f'from {gate.get("round_trip_release")} on stock {gate.get("stock_version")}; '
-                 f'the notes name stock {self.stock}: section D '
-                 + ('runs' if self.round_trip else 'carries over'))
+                 f'from {gate.get("round_trip_release")}: section D ' + ('runs' if self.round_trip else 'carries over'))
         # Step 2.
         if self.round_trip and chosen & set(range(13, 19)):
-            if problem := ota_problem(a.ota, self.stock):
+            if problem := ota_problem(a.ota):
                 sys.exit(problem)
             self.log(f'  {a.ota.name}: SHA-256 {hashlib.sha256(a.ota.read_bytes()).hexdigest()}')
-            self.ask(2, f'is that the SHA-256 INSTALL.md says to check for stock {self.stock}?')
+            self.ask(2, 'is that the SHA-256 UNA\'s release page shows for it?')
         pct = charge(self.cmd('', 12, until='soc ')) if wrist_port.find(a.port) else None
         if pct is None:
             self.ask(2, 'is the watch charged above 50 %?')
@@ -555,6 +499,9 @@ class Gate:
         self.save(f'step{step}-update-{int(time.time())}.txt', out)
         return rc == 0 and ('done: state boot' in out or '--no-reset' in flags and '[update] ok' in out)
 
+    def candidate_ota(self):
+        return self.pkg / f'wrist-rs-{self.m["version"]}.ota'
+
     def app_crc(self):
         """The CRC-32 of the candidate's app.bin, which the image prints as `crc` in `version`."""
         return f'{zlib.crc32((self.pkg / "app.bin").read_bytes()):08X}'
@@ -576,8 +523,8 @@ class Gate:
             self.log(f'    before the gate, from the previous image: {crash[0]}; cleared')
             self.save('step4-crash-before.txt', before)
         self.cmd('power sleep clear-crash', 2)
-        app, image = self.pkg / 'app.bin', self.pkg / 'first-install/Apps/ImageInstaller/image.bin'
-        for flags, what in [((app, '--loader'), 'app.bin as a loader'), ((image,), 'image.bin as an application')]:
+        app, ota = self.pkg / 'app.bin', self.candidate_ota()
+        for flags, what in [((app, '--loader'), 'app.bin as a loader'), ((ota,), 'the .ota as an application')]:
             t0 = time.time()
             rc, out = self.tool('wrist-update.py', *flags)
             self.check(4, rc != 0 and time.time() - t0 < 15 and 'sent' not in out, f'refuses {what} at once, sending nothing')
@@ -821,96 +768,57 @@ class Gate:
         self.do(12, 'hold Back until the watch restarts again (the loader puts the previous image back), then plug in')
         self.version_is(12, self.m['build_id'])
 
-    def to_stock(self, step):
-        """Into the bootloader, and the stock .ota through UNA BOOT."""
-        self.do(step, INTO_BOOTLOADER)
+    def install_ota(self, step, ota, name=None):
+        """`ota` through UNA BOOT, the only .ota in its root, as `name`; the watch is in the bootloader."""
         boot = self.drive(step, lambda v: v.name == 'UNA BOOT', 'UNA BOOT')
         if not boot:
             sys.exit('no UNA BOOT drive')
-        _, error = retry(lambda: shutil.copy2(self.a.ota, boot / self.a.ota.name), 10)
+        for old in boot.glob('*.ota'):
+            self.log(f'  removed {old.name} from UNA BOOT')
+            old.unlink()
+        name = name or ota.name
+        _, error = retry(lambda: shutil.copy2(ota, boot / name), 10)
         if error:
-            sys.exit(f'step {step}: could not copy {self.a.ota.name} to {boot}: {error}')
-        self.check(step, hashlib.sha256((boot / self.a.ota.name).read_bytes()).digest()
-                   == hashlib.sha256(self.a.ota.read_bytes()).digest(), f'{self.a.ota.name} copied to UNA BOOT')
+            sys.exit(f'step {step}: could not copy {name} to {boot}: {error}')
+        self.check(step, hashlib.sha256((boot / name).read_bytes()).digest()
+                   == hashlib.sha256(ota.read_bytes()).digest(), f'{name} copied to UNA BOOT')
         self.eject(step, boot)
         self.do(step, 'unplug the cable and choose Continue')
-        self.ask(step, f'stock started and reports {self.stock}?')
 
-    def dry_run(self, step):
-        self.do(step, 'connect the cable to stock')
-        drive = self.drive(step, lambda v: v.name != 'UNA BOOT' and (v / 'Apps').is_dir(), "the watch's drive")
-        if not drive:
-            sys.exit('no stock drive')
-        folder = drive / 'Apps/ImageInstaller'
-        folder.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(folder, self.out / f'step{step}-backup-ImageInstaller', dirs_exist_ok=True)
-        for p in folder.iterdir():
-            if p.is_file() and (p.name in ('ARM_INSTALL', 'image.bin') or p.suffix in ('.uapp', '.log', '.prev')):
-                p.unlink()
-        for p in (self.pkg / 'first-install/Apps/ImageInstaller').iterdir():
-            shutil.copy2(p, folder / p.name)
-        self.log(f'  {folder}: ' + ', '.join(sorted(p.name for p in folder.iterdir())))
-        self.eject(step, drive)
-        self.do(step, 'unplug and restart the watch, then open the launcher on battery')
-        crc = self.m['image_crc32']
-        self.ask(step, 'the launcher lists Wrist-rs?')
-        self.do(step, 'open Wrist-rs and wait for Checking to end')
-        self.ask(step, f'the screen shows {crc} and "Dry run passed"?')
-        self.do(step, 'press Back to leave, then plug the cable in')
-        drive = self.drive(step, lambda v: (v / 'Apps/ImageInstaller/install.log').is_file(),
-                           "the watch's drive, with install.log")
-        log = (drive / 'Apps/ImageInstaller/install.log').read_text(errors='replace')
-        self.save(f'step{step}-install.log', log)
-        size = (self.pkg / 'first-install/Apps/ImageInstaller/image.bin').stat().st_size
-        for ok, what in check_install_log(log, crc, size):
-            self.check(step, ok, 'install.log: ' + what)
-        return drive, log
+    def to_stock(self, step):
+        """Into the bootloader, and the stock .ota through UNA BOOT."""
+        self.do(step, INTO_BOOTLOADER)
+        self.install_ota(step, self.a.ota)
+        self.ask(step, 'stock started and reports its version?')
 
-    def install(self, step, drive):
-        drive = drive or self.drive(step, lambda v: (v / 'Apps/ImageInstaller').is_dir(), "the watch's drive")
-        self.eject(step, drive)
-        crc = self.m['image_crc32']
-        self.do(step, f'unplug, open Wrist-rs, and once it shows {crc}, hold Select until it reads Installing')
-        shown = input(f'\n>>> step {step}: how many seconds did Installing stay on screen? ').strip()
-        self.log(f'  step {step}: Installing on screen {shown} s')
+    def from_stock(self, step):
+        """Into the bootloader from stock, and the candidate's .ota through UNA BOOT."""
+        self.do(step, FROM_STOCK)
+        self.install_ota(step, self.candidate_ota())
         self.do(step, 'plug the cable back in once wrist-rs shows its face')
-        self.installed(step, 'the candidate from stock, with Wrist-rs\'s hold', self.version_is(step, self.m['build_id']))
+        self.installed(step, 'the candidate from stock, through the bootloader', self.version_is(step, self.m['build_id']))
 
     def step13(self):
-        text = self.cmd('flash survey', 60, until='workout log', then=0.5)
-        self.save('step13-flash-survey.txt', text)
-        if not all([self.check(13, ok, what) for ok, what in survey_checks(text)]):
-            if input('\n>>> step 13: step 14 will refuse with `Stock N`; go to stock anyway? [y/n] ').strip().lower() != 'y':
-                sys.exit('step 13: bank 2 pages 24-47 are not blank; stopped before going to stock')
         self.do(13, POWER_RESET)
         self.power_reset = self.ask(13, 'did the screen blank and the watch restart by itself (the power reset)?')
         self.to_stock(13)
 
     def step14(self):
-        self.drive14, _ = self.dry_run(14)
+        bad = self.out / 'damaged.ota'
+        bad.write_bytes(damaged(self.candidate_ota().read_bytes()))
+        self.do(14, FROM_STOCK)
+        self.install_ota(14, bad, name=self.candidate_ota().name)
+        self.ask(14, 'the bootloader refused the file, and installed nothing?')
+        note = input('\n>>> step 14: what did the bootloader show (Enter for nothing)? ').strip()
+        self.log(f'  step 14: the bootloader showed: {note or "nothing noted"}')
 
     def step15(self):
-        drive = self.drive14 or self.drive(15, lambda v: (v / 'Apps/ImageInstaller').is_dir(), "the watch's drive")
-        self.eject(15, drive)
-        crc = self.m['image_crc32']
-        self.do(15, f'unplug, and open Wrist-rs until it shows {crc}')
-        for what in ['click Select once',
-                     'hold Select for about two seconds and let go',
-                     'hold Select, and press Back during the countdown',
-                     # The launcher opens an app on release, so the press starts once it is open.
-                     'press Back to leave; open Wrist-rs again, press Select while it reads Checking, '
-                     'and keep holding until the ready screen appears']:
-            self.do(15, what)
-            self.ask(15, f'it did not install: the screen is back to {crc} and "Hold Select to install"?')
-        note = input('\n>>> step 15: anything else a 3 s hold of Select brought up (Enter for nothing)? ').strip()
-        self.log(f'  step 15: other things a 3 s hold brings up: {note or "nothing"}')
-        self.do(15, 'press Back to leave, and plug the cable in')
-        self.drive14 = self.drive(15, lambda v: v.name != 'UNA BOOT' and (v / 'Apps/ImageInstaller').is_dir(),
-                                 "the watch's drive")
-        self.check(15, bool(self.drive14), 'still stock: its drive is back')
+        self.do(15, 'still in the bootloader, plug the cable in')
+        self.install_ota(15, self.candidate_ota())
+        self.do(15, 'plug the cable back in once wrist-rs shows its face')
+        self.installed(15, 'the candidate from the bootloader, after a refused copy', self.version_is(15, self.m['build_id']))
 
     def step16(self):
-        self.install(16, self.drive14)
         text = self.cmd('time', 3)
         self.save('step16-time-after-hold.txt', text)
         if self.power_reset:
@@ -923,14 +831,9 @@ class Gate:
 
     def step17(self):
         self.to_stock(17)
-        self.drive17, log = self.dry_run(17)
-        for ok, what in witness_checks(log, self.m['image_crc32']):
-            self.check(17, ok, 'install.log: ' + what)
-        staging = re.search(r'^staging.*$', log, re.M)
-        self.log('  staging as the recovery left it: ' + (staging[0] if staging else '?'))
 
     def step18(self):
-        self.install(18, self.drive17)
+        self.from_stock(18)
 
     def ble(self, *args, timeout=180):
         return self.tool('wrist-ble.py', *args, timeout=timeout)

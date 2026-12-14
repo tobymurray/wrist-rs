@@ -18,9 +18,6 @@ import zlib
 import zipfile
 import warnings
 
-sys.path.insert(0, str(Path(__file__).parent))
-import release_notes  # noqa: E402
-
 spec = importlib.util.spec_from_file_location('release_build', Path(__file__).with_name('release-build.py'))
 r = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
@@ -485,7 +482,7 @@ class BuildImage(unittest.TestCase):
                                  '--remap-path-prefix=/opt/rustup=/rustup_home', f'--remap-path-prefix={r.ROOT}=/src'])
 
 
-GATE = {'stock_version': '1.6.1', 'hardware_install_numbers': [1], 'round_trip_validated': True,
+GATE = {'hardware_install_numbers': [1], 'round_trip_validated': True,
         'license_distribution_approved': True, 'notices_reviewed': True, 'github_candidate_run_verified': True,
         'image_crc32': '0A1B2C3D', 'round_trip_release': '1.2.2', 'round_trip_fingerprint': 'f' * 64}
 
@@ -506,16 +503,6 @@ class GatedImage(unittest.TestCase):
         gate = json.loads((r.ROOT/'release/gate.json').read_text())
         self.assertIn('image_crc32', gate)
         self.assertEqual(len(gate['round_trip_fingerprint']), 64)
-
-    def test_the_notes_stock_version(self):
-        self.assertRegex(release_notes.stock_version() or '', r'^\d+\.\d+\.\d+$')
-        with tempfile.TemporaryDirectory() as d:
-            (Path(d)/'release').mkdir()
-            notes = Path(d)/'release/NOTES.md'
-            notes.write_text('# wrist-rs 9.9.9\n\n| | |\n|---|---|\n| **Stock firmware** | **1.7.0** only. |\n')
-            self.assertEqual(release_notes.stock_version(Path(d)), '1.7.0')
-            notes.write_text('# wrist-rs 9.9.9\n')
-            self.assertIsNone(release_notes.stock_version(Path(d)))
 
     def test_round_trip_fingerprint_names_the_loader_and_the_packing(self):
         loader = raw(LOADER)
@@ -559,51 +546,21 @@ spec = importlib.util.spec_from_file_location('gate', Path(__file__).with_name('
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
 
-DRY_RUN = """una-rs image-installer
-image      : image.bin, 164788 bytes
-crc32      : 28E7EE86
-target     : 08060000
-plan code  : 0
-first page : 48 (bank 1)
-pages      : 21
-padded len : 164800
-quadwords  : 10300
-staging    : bank 2 pages 128-195, 0 of 68 not blank now
-past stock : bank 2 pages 24-45 and 47, 0 of 23 not blank
-unlock test: 3 (unlock OK, re-unlock OK)
-flash test : 0000003F (passed)
-dry run passed; installs only on the confirm on screen
-
--- flash forensics --
-  image crc  : 28E7EE86
-  OUTCOME 1: erase+program+verify all SUCCEEDED
-witness page (bank 1, 45): ours
-"""
-
-
 class GateScript(unittest.TestCase):
-    """tools/gate.py's reading of install.log and power."""
+    """tools/gate.py's reading of the watch's output, and its drive work."""
 
-    def failed(self, log, crc='28E7EE86', size=164788):
-        return [what for ok, what in gate.check_install_log(log, crc, size) if not ok]
-
-    def test_a_good_dry_run(self):
-        self.assertEqual(gate.plan_pages(), (48, 115))
-        self.assertEqual(gate.record_page(), 45)
+    def test_page_cycle(self):
         self.assertEqual(gate.page_cycle(['ble']), ['face', 'battery', 'bluetooth', 'sensor', 'system', 'about'])
         self.assertEqual(gate.page_cycle([]), ['face', 'battery', 'system', 'about'])
-        self.assertEqual(gate.unlock_passed(), 3)
-        self.assertEqual(self.failed(DRY_RUN), [])
-        self.assertTrue(all(ok for ok, _ in gate.witness_checks(DRY_RUN, '28E7EE86')))
 
-    def test_the_survey_before_stock(self):
-        line = '[flash] bank2 {} unerased: {} of {} not blank, 0 ECC, crc 0x00000000'
-        blank = '\n'.join([line.format('24-45', 0, 22), '[flash] bank2 46 self-test: 1 of 1 not blank, 0 ECC, crc 0x0',
-                           line.format('47', 0, 1)])
-        self.assertTrue(all(ok for ok, _ in gate.survey_checks(blank)))
-        written = blank.replace('24-45 unerased: 0', '24-45 unerased: 1')
-        self.assertEqual([ok for ok, _ in gate.survey_checks(written)], [False, True])
-        self.assertEqual([ok for ok, _ in gate.survey_checks('')], [False, False])
+    def test_a_damaged_copy_fails_the_payload_crc(self):
+        l, a = raw(LOADER), raw(APP)
+        ota = r.make_ota.pack(l + b'\xff' * (LOADER_SIZE-len(l)) + a, KEY, IV, (1, 2, 3))
+        bad = gate.damaged(ota)
+        self.assertEqual(len(bad), len(ota))
+        self.assertEqual(bad[:64], ota[:64])
+        with self.assertRaisesRegex(ValueError, 'payload CRC'):
+            r.make_ota.unpack(bad, KEY, IV)
 
     def test_only_the_watchs_drive_is_mounted(self):
         def disk(tran, *parts):
@@ -619,23 +576,6 @@ class GateScript(unittest.TestCase):
         self.assertEqual(gate.unmounted_parts(tree), [
             ('/dev/sda1', 'UNA WATCH', True), ('/dev/sdb1', 'UNA BOOT', True),
             ('/dev/sdc1', 'BACKUP', False), ('/dev/nvme0n1p1', 'UNA WATCH', False)])
-
-    def test_what_install_md_refuses(self):
-        self.assertEqual(self.failed(DRY_RUN, crc='28E7EE87'), ['CRC 28E7EE87'])
-        self.assertEqual(self.failed(DRY_RUN, size=1), ['image.bin, 1 bytes'])
-        self.assertEqual(self.failed(DRY_RUN.replace('pages      : 21', 'pages      : 69')),
-                         ['a plan within bank 1 pages 48 to 115'])
-        self.assertEqual(self.failed(DRY_RUN.replace('dry run passed; installs only on the confirm on screen',
-                                                     'refused: firmware isolates apps (2)')),
-                         ['no refusal', 'dry run passed'])
-        self.assertEqual(self.failed(DRY_RUN.replace('unlock test: 3', 'unlock test: 1')), ['unlock and re-unlock'])
-        too_large = ('una-rs image-installer\npast stock : bank 2 pages 24-45 and 47, 2 of 23 not blank\n'
-                     'refused: the stock firmware is larger than the installer allows, nothing attempted\n')
-        self.assertIn("bank 2 pages 24 to 47 blank but the self-test's", self.failed(too_large))
-        self.assertIn('no refusal', self.failed(too_large))
-        self.assertEqual(self.failed(DRY_RUN.replace('0 of 23 not blank', '1 of 23 not blank')),
-                         ["bank 2 pages 24 to 47 blank but the self-test's"])
-        self.assertFalse(all(ok for ok, _ in gate.witness_checks(DRY_RUN, '00000000')))
 
     def test_version_names_the_build_and_the_app_bin(self):
         with tempfile.TemporaryDirectory() as d:
@@ -789,42 +729,67 @@ class GateScript(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             ota = Path(d)/'UnaWatch-Kernel_1.7.0.ota'
             ota.write_bytes(b'ota')
-            self.assertIsNone(gate.ota_problem(ota, '1.7.0'))
-            self.assertIn('pass --ota', gate.ota_problem(None, '1.7.0'))
+            self.assertIsNone(gate.ota_problem(ota))
+            self.assertIn('pass --ota', gate.ota_problem(None))
             gone = Path(d)/'deleted'/ota.name
-            self.assertEqual(gate.ota_problem(gone, '1.7.0'), f'--ota {gone} not found')
-            self.assertIn('is not stock 1.6.2', gate.ota_problem(ota, '1.6.2'))
+            self.assertEqual(gate.ota_problem(gone), f'--ota {gone} not found')
+            gld = Path(d)/'UnaWatch-Kernel_1.0.3.gld'
+            gld.write_bytes(b'gld')
+            self.assertIn('is not an .ota', gate.ota_problem(gld))
+            candidate = Path(d)/'wrist-rs-1.2.3.ota'
+            candidate.write_bytes(b'ota')
+            self.assertIn('is not a stock .ota', gate.ota_problem(candidate))
+
+    def round_trip(self, d):
+        """A Gate whose UNA BOOT is `d`/UNA BOOT, holding a stale .ota and a .gld, recording what it asks."""
+        boot = Path(d)/'UNA BOOT'
+        boot.mkdir()
+        (boot/'old.ota').write_bytes(b'old')
+        (boot/'UnaWatch-Kernel_1.0.2.gld').write_bytes(b'gld')
+        stock = Path(d)/'UnaWatch-Kernel_1.7.0.ota'
+        stock.write_bytes(b'stock')
+        g = gate.Gate(argparse.Namespace(ota=stock))
+        g.m, g.pkg, g.out = {'version': '1.2.3', 'build_id': 'b'}, Path(d), Path(d)
+        (Path(d)/'wrist-rs-1.2.3.ota').write_bytes(bytes(64) + b'payload' * 9)
+        asked, installs = [], []
+        g.log = g.save = lambda *a: None
+        g.do = lambda step, what: asked.append(what)
+        g.ask = lambda step, what: asked.append(what) or True
+        g.check = lambda step, ok, what: ok
+        g.drive = lambda step, want, what: boot
+        g.eject = lambda step, path: None
+        g.version_is = lambda step, build: True
+        g.installed = lambda step, what, ok: installs.append(step)
+        return g, boot, asked, installs
 
     def test_steps_13_and_17_ask_only_for_their_holds(self):
         with tempfile.TemporaryDirectory() as d:
-            boot = Path(d)/'UNA BOOT'
-            boot.mkdir()
-            ota = Path(d)/'UnaWatch-Kernel_1.7.0.ota'
-            ota.write_bytes(b'ota')
-            g = gate.Gate(argparse.Namespace(ota=ota))
-            g.stock = '1.7.0'
-            asked = []
-            g.log = lambda text: None
-            g.do = lambda step, what: asked.append((step, what))
-            g.ask = lambda step, what: asked.append((step, what)) or True
-            g.check = lambda step, ok, what: ok
-            g.drive = lambda step, want, what: boot
-            g.eject = lambda step, path: None
-            surveyed = []
-            g.cmd = lambda commands, *a, **k: surveyed.append(commands) or (
-                '[flash] bank2 24-45 unerased: 0 of 22 not blank, 0 ECC, crc 0x0\n'
-                '[flash] bank2 47 unerased: 0 of 1 not blank, 0 ECC, crc 0x0')
-            g.save = lambda name, text: None
+            g, boot, asked, _ = self.round_trip(d)
             g.step13()
-            self.assertEqual(surveyed, ['flash survey'])
             self.assertTrue(g.power_reset)
-            self.assertEqual(asked[0][1], gate.POWER_RESET)
-            self.assertIn(gate.INTO_BOOTLOADER, [w for _, w in asked])
-            self.assertEqual((boot/ota.name).read_bytes(), b'ota')
+            self.assertEqual(asked[0], gate.POWER_RESET)
+            self.assertIn(gate.INTO_BOOTLOADER, asked)
+            self.assertEqual(sorted(p.name for p in boot.iterdir()), ['UnaWatch-Kernel_1.0.2.gld', 'UnaWatch-Kernel_1.7.0.ota'])
             asked.clear()
             g.to_stock(17)
-            self.assertNotIn(gate.POWER_RESET, [w for _, w in asked])
-            self.assertIn(gate.INTO_BOOTLOADER, [w for _, w in asked])
+            self.assertNotIn(gate.POWER_RESET, asked)
+            self.assertIn(gate.INTO_BOOTLOADER, asked)
+
+    def test_steps_14_and_15_install_the_candidate_after_a_damaged_copy(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch('builtins.input', return_value=''):
+            g, boot, asked, installs = self.round_trip(d)
+            candidate = g.candidate_ota().read_bytes()
+            g.step14()
+            self.assertIn(gate.FROM_STOCK, asked)
+            [copied] = boot.glob('*.ota')
+            self.assertEqual(copied.name, 'wrist-rs-1.2.3.ota')
+            self.assertEqual(copied.read_bytes(), gate.damaged(candidate))
+            self.assertEqual(installs, [])
+            g.step15()
+            self.assertEqual([p.read_bytes() for p in boot.glob('*.ota')], [candidate])
+            self.assertEqual(installs, [15])
+            g.step18()
+            self.assertEqual(installs, [15, 18])
 
     def test_step_21_soaks_off_the_cable_before_it_goes_back_in(self):
         g = gate.Gate(argparse.Namespace())

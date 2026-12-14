@@ -25,8 +25,7 @@ sections in the order below: A, C, D when it runs, E, then B.
 
 1. Beside the zips, `sha256sum -c SHA256SUMS` (macOS: `shasum -a 256 -c SHA256SUMS`).
    Note `build_id`, `image_crc32` and `round_trip_fingerprint` from `manifest.json`.
-2. Download the stock `.ota` of the version the release notes name and check it as
-   INSTALL.md says. Charge the watch above 50 %, and set its clock with
+2. Download a stock `.ota` and check it as INSTALL.md says. Charge the watch above 50 %, and set its clock with
    `.venv/bin/python tools/wrist-time.py`, so step 5 can tell it survived the updates.
 3. Build a second copy of the image that names itself `gate-test` in place of the build
    ID, for step 12, with the release's features, `app_features` in
@@ -44,7 +43,7 @@ The watch runs an earlier wrist-rs.
 
 4. First `cmd "power sleep"`: note a `[crash]` line other than `no retained failure`, whose
    `build` names the image that wrote it, then `cmd "power sleep clear-crash"`. Then the refusals: `.venv/bin/python tools/wrist-update.py --loader app.bin` and
-   `.venv/bin/python tools/wrist-update.py first-install/Apps/ImageInstaller/image.bin` each
+   `.venv/bin/python tools/wrist-update.py wrist-rs-VERSION.ota` each
    exit at once with one line and send nothing. Then `.venv/bin/python tools/wrist-update.py
    app.bin`. Expect `[update] ok`, a restart and `state boot`. `cmd "boot;version"`:
    `state boot`, and the build is `build_id`. Once more, pulling
@@ -99,43 +98,31 @@ The watch runs an earlier wrist-rs.
     back. Plug in. `cmd version` shows `build_id`, not `gate-test`, and `boot` shows `state
     boot`.
 
-### D. Stock and back: the full-size installer's round trip
+### D. Stock and back, through the bootloader
 
-Run this section when the candidate's `round_trip_fingerprint` is not `gate.json`'s, when
-the stock version changes, or when INSTALL.md's "Stock to wrist-rs" or "Back to stock"
-changes. Otherwise the round trip of `round_trip_release` stands: the installer and loader
-are byte for byte the ones it ran, and the recipe holds the image to the installer's plan.
+Run this section when the candidate's `round_trip_fingerprint` is not `gate.json`'s, or
+when INSTALL.md's "Installing an `.ota`" changes. Otherwise the round trip of
+`round_trip_release` stands: the loader, and how the recipe packs it, are the ones it ran.
 
-13. First `cmd "flash survey"`: both `unerased` lines (bank 2 24-45 and 47) read `0 of N not
-    blank`. If not, step 14 will refuse with `Stock N` for this watch's history, not for the
-    stock version: stop and decide before going to stock.
-    Then back to that stock version, in two holds of Select that do different things. First the
-    power reset, which clears the clock and the zone for step 16 to check: unplug, hold
-    Select about 16 s, until the screen blanks and the watch restarts by itself, then let
-    go; wrist-rs starts, its face reading `set time`. Then into the bootloader, as in
-    INSTALL.md ("Back to stock"): with the cable in, hold Select through the countdown
-    from 7 s and the buzz and Restarting screen at about 10 s, until the screen titled Bootloader appears, and let go there; held on to 16 s, it resets the power again.
-    Copy the `.ota` to `UNA BOOT`, eject it, unplug and choose Continue. Stock starts and
-    reports it. A run that starts at step 14 skips step 16's zone check.
-14. The dry run: INSTALL.md steps 1 to 4, with every check there passing. The launcher
-    lists **Wrist-rs**, and the screen shows `INSTALL-CRC.txt`'s digits. `install.log` has
-    `past stock : bank 2 pages 24-45 and 47, 0 of 23 not blank`, read before anything wrote
-    flash, and `-- erase self-test on scratch page 46 (0x0825C000) --` with every step ok.
-    A screen reading `Stock N` instead is the installer refusing a stock kernel larger than it allows.
-15. The confirm's refusals, each from a passing dry run: a click of Select; Select held for
-    about two seconds and let go; Select held with Back pressed during the countdown; and
-    Select pressed during `Checking` and held until the ready screen appears (the launcher
-    opens an app on release, so a hold cannot start there).
-    None of them installs: the screen goes back to the CRC and "Hold Select to install", and
-    the watch stays on stock. Note anything else a 3 s hold of Select brings up.
-16. Install: INSTALL.md steps 5 to 7. Note how long `Installing` stays on screen. The
-    watch comes up in wrist-rs: `cmd "boot;version"` says `state boot` and the build.
-    Set the time first, since step 13's power reset cleared it, then repeat steps 5 and 6.
+13. Back to stock, in two holds of Select that do different things. First the power reset,
+    which clears the clock and the zone for step 16 to check: unplug, hold Select about
+    16 s, until the screen blanks and the watch restarts by itself, then let go; wrist-rs
+    starts, its face reading `set time`. Then into the bootloader, as in INSTALL.md
+    ("Installing an `.ota`"): with the cable in, hold Select through the countdown from 7 s
+    and the buzz and Restarting screen at about 10 s, until the screen titled Bootloader
+    appears, and let go there; held on to 16 s, it resets the power again. Install the stock
+    `.ota`. Stock starts and reports its version. A run that starts at step 14 skips step
+    16's zone check.
+14. From stock, into the bootloader (Select held about 16 s), and a copy of the candidate's
+    `.ota` with one byte of its payload changed, under the candidate's name: the bootloader
+    refuses it and installs nothing. Note what it shows.
+15. Still in the bootloader, the candidate's `.ota` itself: the watch comes up in wrist-rs,
+    and `cmd "boot;version"` says `state boot` and the build.
+16. Set the time first, since step 13's power reset cleared it, then repeat steps 5 and 6.
 17. Back to stock again through the bootloader, as in step 13's second hold, with no power
-    reset: nothing after it checks the clock. Then a dry run: `install.log` shows the last
-    install's outcome record for this CRC in the witness page, the right first page and
-    count, and the staging area as the recovery left it.
-18. Install the same candidate again, as in step 16: wrist-rs, `state boot`, the build.
+    reset: nothing after it checks the clock.
+18. From stock, the candidate's `.ota` again, as in step 14 but unchanged: wrist-rs,
+    `state boot`, the build.
 
 ### E. Bluetooth
 
@@ -197,14 +184,14 @@ rest is unplugging, waiting and plugging back in.
 25. In [`gate.json`](gate.json): the install numbers, `image_crc32` as step 1 noted it, and
     `round_trip_validated` true only if steps 4 to 12 and 19 to 22 passed, and 13 to 18 when
     they ran.
-    After a round trip: `stock_version` as the version it used, `round_trip_release` as this
-    version and `round_trip_fingerprint` as step 1 noted it.
-26. In [NOTES.md](NOTES.md): which stock version this release needs.
+    After a round trip: `round_trip_release` as this version and `round_trip_fingerprint` as
+    step 1 noted it.
 
 ## Owner decisions
 
 - **`license_distribution_approved`**: wrist-rs is AGPL-3.0-or-later, and each release's
-  source, at the commit in its manifest, stays public.
+  source, at the commit in its manifest, stays public. The `.ota` is encrypted with the key
+  UNA publishes for its bootloader ([NOTICES.md](NOTICES.md)).
 - **`notices_reviewed`**: the open items in [NOTICES.md](NOTICES.md).
 - **`github_candidate_run_verified`**: the candidate's CI run passed, and its archive
   hashes, attestation and downloads check out without private access.
@@ -216,12 +203,11 @@ then run the firmware workflow on the tag with `publish` set.
 
 The tag's image is the gated one byte for byte: the build ID hashes only what goes into the
 binaries ([`build-inputs.txt`](build-inputs.txt)), and `gate.json`, the docs and the
-release notes are not among it, so the tag's commit rebuilds the same `loader.bin`,
-`app.bin` and `image.bin`, with the same CRC; the installer's `.uapp` also carries the
-version it is built as. The recipe and the publish job refuse a release whose `image_crc32`
-is not `gate.json`'s, and the recipe one whose notes name a stock version other than
-`gate.json`'s `stock_version`, the one its round trip ran on. A commit after the gate that changes an input changes the image, and
-the gate runs again on the new candidate.
+release notes are not among it, so the tag's commit rebuilds the same `loader.bin` and
+`app.bin`, with the same CRC; the `.ota` also carries the version it is built as. The recipe
+and the publish job refuse a release whose `image_crc32` is not `gate.json`'s. A commit
+after the gate that changes an input changes the image, and the gate runs again on the new
+candidate.
 
 A loader change is validated on its own, recovery included: the loader has no second
 slot.
