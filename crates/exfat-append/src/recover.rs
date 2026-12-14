@@ -139,7 +139,8 @@ pub enum Found {
     /// if the caller's work needs that, then mark the work done.
     Committed(Entry),
     /// The append is not in the folder, and recovery writes nothing: there is nothing of it
-    /// left, or nothing it can prove its own, or something else has written around it since.
+    /// left, or nothing it can prove its own, or something else has written around it or
+    /// over it since.
     /// Forget the record and plan again. If `leaked`, some of the run's bits are set though no
     /// entry in the slot names them, and recovery cannot prove the clusters the append's own
     /// (the bits are torn, the run's first sector is not what the append writes there, or
@@ -246,8 +247,11 @@ impl<D: BlockDevice> Volume<D> {
     /// 2. a folder whose cluster holding the slot is free is gone, the volume formatted again
     ///    or the folder deleted: [`Found::NotCommitted`];
     /// 3. a slot holding a valid entry set that names the run is [`Found::Committed`] if every
-    ///    bit of the run is set, and [`Found::Damaged`] if not, whatever else in the directory
-    ///    sector or the bitmap has changed since the plan;
+    ///    bit of the run is set and the run's first sector is what the append writes there,
+    ///    whatever else in the directory sector or the bitmap has changed since the plan. If
+    ///    that sector is not, the set is another writer's file that took the run and the slot
+    ///    after a reset before the append's bitmap write: [`Found::NotCommitted`]. If not
+    ///    every bit is set, it is [`Found::Damaged`];
     /// 4. a slot holding entries in use that make no valid set, each of the type the commit
     ///    writes in its place, as a torn write of the commit leaves, is repaired, back to
     ///    unused entries, only if the rest of its sector is as planned. Entries of another
@@ -314,6 +318,14 @@ impl<D: BlockDevice> Volume<D> {
         let (repair, release, leaked) =
             match judge(slot_state(sector, slot, record, heap), slot, seen) {
                 Judged::Found(found) => return Ok(found),
+                Judged::Confirm(e) => {
+                    let first = crc32(self.read_fresh(self.cluster_lba(run.first)).await?);
+                    return Ok(if first == record.first_sector_crc {
+                        Found::Committed(e)
+                    } else {
+                        Found::NotCommitted { leaked: false }
+                    });
+                }
                 Judged::Leave { repair, leaked } => (repair, None, leaked),
                 Judged::Prove { repair } => {
                     let first = crc32(self.read_fresh(self.cluster_lba(run.first)).await?);
@@ -386,6 +398,9 @@ struct Seen {
 enum Judged {
     /// It is found.
     Found(Found),
+    /// The slot holds a valid set naming the run, whose bits are all set: committed if the
+    /// run's first sector is what the append writes there, else another writer's file.
+    Confirm(Entry),
     /// Repair the slot if `repair`, free none of the run: some of its bits are set if
     /// `leaked`.
     Leave { repair: Option<Slot>, leaked: bool },
@@ -403,7 +418,7 @@ fn judge(state: SlotState, slot: Slot, seen: Seen) -> Judged {
     }
     let all_set = seen.clear == 0;
     let torn = match state {
-        SlotState::Ours(e) if all_set => return Judged::Found(Found::Committed(e)),
+        SlotState::Ours(e) if all_set => return Judged::Confirm(e),
         SlotState::Ours(_) => return Judged::Found(Found::Damaged(Damage::Unallocated)),
         SlotState::Torn => true,
         SlotState::Free | SlotState::Other => false,
