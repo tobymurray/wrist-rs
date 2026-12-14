@@ -1,15 +1,9 @@
 #!/usr/bin/env python3
-"""Packs combine-image.py's image as an .ota, which the watch's bootloader installs from UNA BOOT.
-
-The format is UNA's (una-kernel-public, firmware_packer/encrypt_firmware.py): a 64-byte header,
-then AES-256-CBC over a 16-byte subheader and the image. The key is UNA's published
-SecurityKeys.pem, read from the caller's copy.
-"""
+"""Packs combine-image.py's image as an .ota the bootloader installs from UNA BOOT (HARDWARE.md, "UNA's image header")."""
 import argparse, base64, struct, subprocess, sys, zlib
 
 ORIGIN = 0x08060000
 LOADER_END = ORIGIN + 32 * 1024
-# The bootloader writes from ORIGIN to the end of bank 2 and refuses a larger file.
 MAX_FILE = 0x08400000 - ORIGIN
 SRAM, SRAM_SPAN = 0x20000000, 0x270000
 HEADER = struct.Struct('<IIII44sI')
@@ -34,14 +28,12 @@ def aes(data, key, iv, decrypt=False):
 
 def pad(image):
     image += bytes(-len(image) % 16)
-    # Bootloaders up to 0.1.1 check the CRC early on a size of 16 + a multiple of 512.
     if (len(image) - 16) % 512 == 0:
         image += bytes(16)
     return image
 
 
 def pack(image, key, iv, version, libc=(0, 0, 0)):
-    """libc (0, 0, 0) skips the bootloader's check of the installed shared library."""
     image = pad(image)
     crc = zlib.crc32(image)
     payload = aes(struct.pack('<IIII', len(image), crc, 0, 0) + image, key, iv)
@@ -53,7 +45,7 @@ def pack(image, key, iv, version, libc=(0, 0, 0)):
 
 
 def unpack(ota, key, iv):
-    """The image an .ota carries, after every check the bootloader makes of the file."""
+    """The padded image; ValueError for any CRC, length or type that does not match."""
     fmt, payload_crc, length, crc, user, header_crc = HEADER.unpack_from(ota)
     payload = ota[HEADER.size:]
     if zlib.crc32(ota[:HEADER.size - 4]) != header_crc:
@@ -70,8 +62,7 @@ def unpack(ota, key, iv):
     return image
 
 
-def check_vectors(image):
-    """The loader's vector table must lead: the bootloader jumps through it."""
+def require_loader_first(image):
     sp, reset = struct.unpack_from('<II', image)
     if sp - SRAM > SRAM_SPAN or not ORIGIN <= reset < LOADER_END or not reset & 1:
         sys.exit(f'image does not start with the loader (SP {sp:#010x}, reset {reset:#010x})')
@@ -88,7 +79,7 @@ def main():
     if len(version) != 3 or not all(0 <= n < 256 for n in version):
         sys.exit('version must be A.B.C, each below 256')
     image = open(a.image, 'rb').read()
-    check_vectors(image)
+    require_loader_first(image)
     key, iv = keys(open(a.key).read())
     ota = pack(image, key, iv, version)
     if len(ota) > MAX_FILE:

@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Host tests for make-ota.py.
-
-With UNA_KERNEL_PUBLIC set to a una-kernel-public checkout and UNA_RELEASE to a folder holding
-a release's UnaWatch-Kernel-A.B.C.bin and UnaWatch-Kernel_A.B.C.ota, it also repacks that
-release and expects UNA's .ota byte for byte.
-"""
+"""Host tests for make-ota.py; with UNA_KERNEL_PUBLIC (a una-kernel-public checkout) and UNA_RELEASE (a folder holding a release's UnaWatch-Kernel-A.B.C.bin and UnaWatch-Kernel_A.B.C.ota) set, it also repacks that release."""
 import importlib.util
 import os
 from pathlib import Path
@@ -40,7 +35,7 @@ class Format(unittest.TestCase):
         self.assertEqual((fmt, length), (1, len(ota) - 64))
         self.assertEqual(crc, zlib.crc32(make_ota.pad(b'\x01' * 100)))
         self.assertEqual(user[:8], bytes([1, 1, 0, 0, 2, 6, 0, 0]))
-        self.assertEqual(user[8:], bytes(36), 'no suffix, and libc 0 so the bootloader skips its check')
+        self.assertEqual(user[8:], bytes(36), 'no suffix, libc 0')
         self.assertEqual(header_crc, zlib.crc32(ota[:60]))
 
     def test_unpack_returns_the_padded_image(self):
@@ -69,15 +64,15 @@ class Vectors(unittest.TestCase):
         return struct.pack('<II', sp, reset) + bytes(8)
 
     def test_the_loader_leads(self):
-        make_ota.check_vectors(self.table(0x2026FFE0, 0x08060201))
+        make_ota.require_loader_first(self.table(0x2026FFE0, 0x08060201))
 
     def test_an_application_alone_is_refused(self):
         with self.assertRaises(SystemExit):
-            make_ota.check_vectors(self.table(0x2026FFE0, 0x08068201))
+            make_ota.require_loader_first(self.table(0x2026FFE0, 0x08068201))
 
     def test_a_stack_outside_sram_is_refused(self):
         with self.assertRaises(SystemExit):
-            make_ota.check_vectors(self.table(0x30000000, 0x08060201))
+            make_ota.require_loader_first(self.table(0x30000000, 0x08060201))
 
 
 @unittest.skipUnless(os.environ.get('UNA_KERNEL_PUBLIC') and os.environ.get('UNA_RELEASE'),
