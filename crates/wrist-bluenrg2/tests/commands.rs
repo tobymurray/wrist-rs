@@ -84,6 +84,18 @@ fn a_passkey_is_the_link_then_the_key() {
 }
 
 #[test]
+fn six_digits_show_as_six_with_leading_zeros() {
+    let shown = |n| SixDigits::from_low_digits(n).to_string();
+    assert_eq!(shown(0), "000000");
+    assert_eq!(shown(42), "000042");
+    assert_eq!(shown(123_456), "123456");
+    assert_eq!(shown(999_999), "999999");
+    proptest::proptest!(|(n: u32)| {
+        proptest::prop_assert_eq!(SixDigits::from_low_digits(n).to_string(), format!("{:06}", n % 1_000_000));
+    });
+}
+
+#[test]
 fn the_cores_six_digits_are_the_chips() {
     let agree = |n: u32| {
         let core = SixDigits::from_low_digits(n).get();

@@ -1,5 +1,7 @@
 //! Which page is on the glass, and where each press moves it.
 
+use wrist_ble::SixDigits;
+
 /// A button, by what the case calls it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -126,7 +128,9 @@ pub enum Action {
 /// The six digits a pairing puts on the Bluetooth page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pairing {
+    /// The central asks for these digits to be typed.
     Passkey,
+    /// The central shows a number too: Select if they match.
     Compare,
 }
 
@@ -142,14 +146,14 @@ pub enum Prompt {
     /// A passkey asked for, its digits yet to come.
     Asked,
     /// Since the image's millisecond given.
-    Waiting(Pairing, u32, u64),
+    Waiting(Pairing, SixDigits, u64),
     /// A comparison answered; the radio has yet to pass it on.
     Answered(bool),
 }
 
 impl Prompt {
     /// The passkey's digits, if the pairing that asked for them has not ended since.
-    pub fn passkey(&mut self, value: u32, now_ms: u64) -> bool {
+    pub fn passkey(&mut self, value: SixDigits, now_ms: u64) -> bool {
         let asked = *self == Self::Asked;
         if asked {
             *self = Self::Waiting(Pairing::Passkey, value, now_ms);
@@ -159,7 +163,7 @@ impl Prompt {
 
     /// The pairing still waiting for the wearer at `now_ms`, and its digits.
     #[must_use]
-    pub const fn waiting(self, now_ms: u64) -> Option<(Pairing, u32)> {
+    pub const fn waiting(self, now_ms: u64) -> Option<(Pairing, SixDigits)> {
         match (self, self.ends_ms(now_ms)) {
             (Self::Waiting(pairing, value, _), Some(_)) => Some((pairing, value)),
             _ => None,
@@ -570,22 +574,22 @@ mod tests {
 
     #[test]
     fn an_answered_comparison_waits_no_longer() {
-        let mut prompt = Prompt::Waiting(Pairing::Compare, 123_456, 0);
-        assert_eq!(prompt.waiting(0), Some((Pairing::Compare, 123_456)));
+        let mut prompt = Prompt::Waiting(Pairing::Compare, SixDigits::from_low_digits(123_456), 0);
+        assert_eq!(prompt.waiting(0), Some((Pairing::Compare, SixDigits::from_low_digits(123_456))));
         assert_eq!(prompt.owed(), Some((PROMPT_MS, false)));
         assert!(prompt.answer(true, 0));
         assert_eq!((prompt.waiting(0), prompt.owed(), prompt.ends_ms(0)), (None, Some((0, true)), None));
         assert!(!prompt.answer(false, 0));
         assert_eq!(prompt.owed(), Some((0, true)));
-        let mut passkey = Prompt::Waiting(Pairing::Passkey, 1, 0);
+        let mut passkey = Prompt::Waiting(Pairing::Passkey, SixDigits::from_low_digits(1), 0);
         assert!(!passkey.answer(true, 0));
-        assert_eq!((passkey.waiting(0), passkey.owed()), (Some((Pairing::Passkey, 1)), None));
+        assert_eq!((passkey.waiting(0), passkey.owed()), (Some((Pairing::Passkey, SixDigits::from_low_digits(1))), None));
         assert!(!Prompt::None.answer(true, 0));
     }
 
     #[test]
     fn a_comparison_answered_after_its_digits_stop_is_not() {
-        let mut prompt = Prompt::Waiting(Pairing::Compare, 7, 1_000);
+        let mut prompt = Prompt::Waiting(Pairing::Compare, SixDigits::from_low_digits(7), 1_000);
         assert!(!prompt.answer(true, 1_000 + PROMPT_MS));
         assert_eq!(prompt.owed(), Some((1_000 + PROMPT_MS, false)));
         assert!(prompt.answer(true, 1_000 + PROMPT_MS - 1));
@@ -595,21 +599,21 @@ mod tests {
     fn a_passkey_arriving_after_its_pairing_ended_is_not_shown() {
         let mut prompt = Prompt::Asked;
         assert_eq!((prompt.waiting(0), prompt.ends_ms(0)), (None, None));
-        assert!(prompt.passkey(42, 5));
-        assert_eq!(prompt.waiting(5), Some((Pairing::Passkey, 42)));
+        assert!(prompt.passkey(SixDigits::from_low_digits(42), 5));
+        assert_eq!(prompt.waiting(5), Some((Pairing::Passkey, SixDigits::from_low_digits(42))));
         let mut ended = Prompt::None;
-        assert!(!ended.passkey(42, 5));
+        assert!(!ended.passkey(SixDigits::from_low_digits(42), 5));
         assert_eq!(ended, Prompt::None);
-        let mut compared = Prompt::Waiting(Pairing::Compare, 7, 0);
-        assert!(!compared.passkey(42, 5));
-        assert_eq!(compared.waiting(5), Some((Pairing::Compare, 7)));
+        let mut compared = Prompt::Waiting(Pairing::Compare, SixDigits::from_low_digits(7), 0);
+        assert!(!compared.passkey(SixDigits::from_low_digits(42), 5));
+        assert_eq!(compared.waiting(5), Some((Pairing::Compare, SixDigits::from_low_digits(7))));
     }
 
     #[test]
     fn a_prompt_whose_end_never_came_stops_waiting() {
         for pairing in [Pairing::Passkey, Pairing::Compare] {
-            let prompt = Prompt::Waiting(pairing, 1, 1_000);
-            assert_eq!(prompt.waiting(1_000 + PROMPT_MS - 1), Some((pairing, 1)));
+            let prompt = Prompt::Waiting(pairing, SixDigits::from_low_digits(1), 1_000);
+            assert_eq!(prompt.waiting(1_000 + PROMPT_MS - 1), Some((pairing, SixDigits::from_low_digits(1))));
             assert_eq!(prompt.waiting(1_000 + PROMPT_MS), None);
             assert_eq!(prompt.ends_ms(1_000 + PROMPT_MS - 1), Some(1_000 + PROMPT_MS));
         }

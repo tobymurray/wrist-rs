@@ -419,7 +419,7 @@ fn write_phone<W: Write>(w: &mut W, p: PhoneStatus) -> fmt::Result {
     match p {
         PhoneStatus::Off => w.write_str("off"),
         PhoneStatus::Fault { cause: c, .. } => write!(w, "fault({})", cause(c)),
-        PhoneStatus::Pairing { value, left } => write!(w, "pairing({:06},{}s)", value.get(), left.0.div_ceil(1_000)),
+        PhoneStatus::Pairing { value, left } => write!(w, "pairing({value},{}s)", left.0.div_ceil(1_000)),
         PhoneStatus::Connected => w.write_str("connected"),
         PhoneStatus::Securing => w.write_str("securing"),
         PhoneStatus::Unsecured { since } => write!(w, "unsecured({}s)", since.0 / 1_000),

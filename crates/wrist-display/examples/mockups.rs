@@ -14,8 +14,9 @@ use wrist_ble::policy::plan::{Conflict, PlanHealth};
 use wrist_ble::policy::profile::Kind;
 use wrist_ble::policy::status::{PeerState, PeerStatus, PhoneStatus, RadioStatus, Status as Core, Unreachable};
 use wrist_ble::{Instant, Millis};
+use wrist_logic::pages::Pairing;
 use wrist_display::glass::pages::{
-    compose, compose_bluetooth, compose_sensor, render, Bluetooth, Clock, Date, Prompt, Status, EN_GB, FACES,
+    compose, compose_bluetooth, compose_sensor, render, Bluetooth, Clock, Date, Status, EN_GB, FACES,
 };
 use wrist_display::glass::peers::{Row, Sensor};
 use wrist_display::glass::text::Glass;
@@ -109,7 +110,7 @@ fn main() {
     };
     for (name, phone) in phones() {
         save(format!("face-{name}"), &face(&core(phone, None)));
-        let prompt = matches!(phone, PhoneStatus::Pairing { .. }).then_some(Prompt::Compare(42_517));
+        let prompt = matches!(phone, PhoneStatus::Pairing { .. }).then_some((Pairing::Compare, wrist_ble::SixDigits::from_low_digits(42_517)));
         let retry = matches!(phone, PhoneStatus::Fault { .. }).then_some(Clock { h: 14, m: 5, s: 0 });
         let bt = Bluetooth { phone, prompt, bonded: Some(3), key: None, retry };
         save(format!("bluetooth-{name}"), &checked(compose_bluetooth(&bt, &EN_GB, FACES)));

@@ -1841,6 +1841,7 @@ version = "0.0.0"
 dependencies = [
  "embedded-hal",
  "proptest",
+ "wrist-ble",
 ]
 
 [[package]]

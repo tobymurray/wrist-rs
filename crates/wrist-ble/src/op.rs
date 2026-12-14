@@ -19,6 +19,37 @@ impl SixDigits {
     pub const fn get(self) -> u32 {
         self.0
     }
+
+    #[must_use]
+    pub const fn digits(self) -> Digits {
+        let mut out = [b'0'; 6];
+        let (mut n, mut i) = (self.0, 6);
+        while i > 0 {
+            i -= 1;
+            #[allow(clippy::cast_possible_truncation, reason = "one decimal digit")]
+            let d = (n % 10) as u8;
+            out[i] = b'0' + d;
+            n /= 10;
+        }
+        Digits(out)
+    }
+}
+
+/// [`SixDigits`] as shown: six ASCII digits, leading zeros kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Digits([u8; 6]);
+
+impl Digits {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.0).unwrap_or("")
+    }
+}
+
+impl core::fmt::Display for SixDigits {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.digits().as_str())
+    }
 }
 
 /// One thing the core asks of the radio, ending in [`crate::RadioEvent::Done`] or in the typed
