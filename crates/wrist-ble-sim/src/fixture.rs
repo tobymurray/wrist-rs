@@ -52,7 +52,7 @@ pub fn keep(line: &str) -> Option<String> {
         for (i, b) in t.packet.iter().flatten().enumerate() {
             let _ = write!(out, "{}{b:02X}", if i == 0 { " " } else { "" });
         }
-        return Some(out);
+        return Some(marked(out, t.checkpoint));
     }
     let packet = t.packet?;
     let packet = match t.kind {
@@ -77,7 +77,15 @@ pub fn keep(line: &str) -> Option<String> {
     for b in packet {
         let _ = write!(out, "{b:02X}");
     }
-    Some(out)
+    Some(marked(out, t.checkpoint))
+}
+
+fn marked(mut line: String, checkpoint: bool) -> String {
+    if checkpoint {
+        line.push(' ');
+        line.push_str(record::CHECKPOINT);
+    }
+    line
 }
 
 /// The chip's event `p` as a fixture keeps it: a reply to an operation cut after its status, a

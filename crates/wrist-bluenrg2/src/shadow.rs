@@ -570,6 +570,12 @@ impl<O: Observer> Shadow<O> {
         self.boot_owed = self.testing;
     }
 
+    /// Whether the driver's selftest or a probe has the chip.
+    #[must_use]
+    pub fn testing_now(&self) -> bool {
+        self.testing
+    }
+
     /// The driver's selftest or a probe takes the chip at `at`, its commands then compared with
     /// nothing and only links told to the core, or gives it back with a lost read.
     pub fn testing(&mut self, at: Instant, on: bool) {

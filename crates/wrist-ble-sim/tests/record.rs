@@ -10,7 +10,7 @@ use wrist_ble::{AddrKind, BdAddr, PeerAddr, Slots};
 use wrist_ble::Millis;
 use wrist_ble_sim::capture;
 use wrist_ble_sim::replay::replay;
-use wrist_bluenrg2::shadow::record::{decode_answer, decode_goals, decode_passkey, encode_answer, encode_goals, encode_passkey, Next, Ring, GOALS_MAX, KEPT};
+use wrist_bluenrg2::shadow::record::{decode_answer, decode_goals, decode_passkey, encode_answer, encode_goals, encode_passkey, Dump, Next, Ring, GOALS_MAX, KEPT};
 
 fn fixtures() -> Vec<(String, String)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces");
@@ -267,12 +267,13 @@ fn a_held_ring_keeps_what_it_has_and_counts_what_it_refused() {
     for i in 0..3u8 {
         ring.push(u64::from(i), b'e', &[i; 10]);
     }
-    assert_eq!(ring.hold(true), 0);
+    ring.hold();
     ring.push(3, b'e', &[3; 10]);
     ring.push(4, b'e', &[4; 10]);
     let (back, lost) = read_all(&ring, 0);
     assert_eq!((back.len(), lost), (3, 0));
-    assert_eq!(ring.hold(false), 2);
+    assert_eq!(ring.release(4), 2);
+    assert_eq!(read_all(&ring, 0).0.last().map(String::as_str), Some("[trace] 4 x 02000000"));
     ring.push(5, b'e', &[5; 10]);
     assert_eq!(read_all(&ring, 0).0.last().map(String::as_str), Some("[trace] 5 e 05050505050505050505"));
 }
@@ -281,12 +282,13 @@ fn a_held_ring_keeps_what_it_has_and_counts_what_it_refused() {
 #[test]
 fn a_held_ring_with_room_keeps_new_records() {
     let mut ring = Ring::<66>::NEW;
-    ring.hold(true);
+    ring.hold();
     for i in 0..3u8 {
         ring.push(u64::from(i), b'e', &[i; 10]);
     }
     assert_eq!(read_all(&ring, 0).0.len(), 3);
-    assert_eq!(ring.hold(false), 0);
+    assert_eq!(ring.release(3), 0);
+    assert_eq!(read_all(&ring, 0).0.len(), 3);
 }
 
 #[test]
@@ -295,10 +297,10 @@ fn a_held_ring_past_its_first_records_measures_room_from_its_oldest() {
     for i in 0..4u8 {
         ring.push(u64::from(i), b'e', &[i; 10]);
     }
-    ring.hold(true);
+    ring.hold();
     ring.push(9, b'r', &[]);
     assert_eq!(read_all(&ring, 0).0.last().map(String::as_str), Some("[trace] 9 r"));
-    assert_eq!(ring.hold(false), 0);
+    assert_eq!(ring.release(9), 0);
 }
 
 /// Records the watch did not keep while dumping are reported beside the verdicts.
@@ -361,6 +363,107 @@ fn answer_and_passkey_records_carry_their_digits() {
     assert_eq!(decode_passkey(&encode_passkey(digits)), Some(digits));
 }
 
+fn dumped<const N: usize>(ring: &Ring<N>, since: u64) -> Vec<String> {
+    let mut dump = Dump::new(ring, since);
+    std::iter::from_fn(|| dump.next(ring))
+        .map(|r| {
+            let mut s = String::new();
+            r.write(&mut s).unwrap();
+            s
+        })
+        .collect()
+}
+
+/// A dump that lost the records holding the core's goals and a selftest's start opens with them,
+/// at its oldest record's time.
+#[test]
+fn a_wrapped_ring_dumps_the_last_goals_first() {
+    let mut ring = Ring::<66>::NEW;
+    ring.push(1, b'G', &[0x07]);
+    ring.push(2, b'G', &[0x03]);
+    ring.push(3, b't', &[1]);
+    for i in 4..7u8 {
+        ring.push(u64::from(i), b'e', &[i; 10]);
+    }
+    assert_eq!(dumped(&ring, 0), [
+        "[trace] 4 G 03 checkpoint",
+        "[trace] 4 t 01 checkpoint",
+        "[trace] 4 e 04040404040404040404",
+        "[trace] 5 e 05050505050505050505",
+        "[trace] 6 e 06060606060606060606",
+    ]);
+    let mut dump = Dump::new(&ring, 0);
+    while dump.next(&ring).is_some() {}
+    assert_eq!((dump.at(), dump.lost()), (ring.end(), ring.align(0)));
+    // A reader that lost nothing needs none; a selftest over before the oldest is said to be over.
+    assert_eq!(dumped(&ring, ring.align(0)).len(), 3);
+    ring.push(7, b't', &[0]);
+    for i in 8..11u8 {
+        ring.push(u64::from(i), b'e', &[i; 10]);
+    }
+    assert_eq!(dumped(&ring, 0)[..3], ["[trace] 8 G 03 checkpoint", "[trace] 8 t 00 checkpoint", "[trace] 8 e 08080808080808080808"]);
+}
+
+/// The radio and the timing change only their own bits of the goals before them.
+#[test]
+fn a_checkpoint_holds_the_radio_and_timing_after_the_goals() {
+    let mut ring = Ring::<66>::NEW;
+    ring.push(1, b'G', &[0x07]);
+    ring.push(2, b'o', &[1]);
+    ring.push(3, b'g', &[1, 0]);
+    for i in 4..7u8 {
+        ring.push(u64::from(i), b'e', &[i; 10]);
+    }
+    assert_eq!(dumped(&ring, 0)[0], "[trace] 4 G 1F checkpoint");
+}
+
+/// A selftest after the fixture's last advertising: it stops and restarts it, then gives the chip
+/// back and the driver takes a snapshot.
+const SELFTEST: [&str; 7] = [
+    "[trace] 70000 t 01",
+    "[trace] 70001 c 0181FC00",
+    "[trace] 70002 e 040E040181FC00",
+    "[trace] 70003 c 0183FC1100A000A00001000409554E410000000000",
+    "[trace] 70005 e 040E040183FC00",
+    "[trace] 70100 t 00",
+    "[trace] 70101 s 01",
+];
+
+/// Battery timing, and the advertising the driver moves to it.
+const BATTERY: [&str; 5] = [
+    "[trace] 75000 g 0100",
+    "[trace] 75000 c 0181FC00",
+    "[trace] 75001 e 040E040181FC00",
+    "[trace] 75002 c 0183FC11006406640601000409554E410000000000",
+    "[trace] 75004 e 040E040183FC00",
+];
+
+/// A dump that starts inside a selftest replays the selftest's commands as its own, not the core's.
+#[test]
+fn a_dump_inside_a_selftest_replays_as_the_watch_did() {
+    let fixture = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces/watch-dump-cable.log")).unwrap();
+    // Room for the selftest's own records only.
+    let mut ring = Ring::<113>::NEW;
+    for line in trace_lines(&fixture).into_iter().chain(SELFTEST) {
+        let t = capture::trace(line).unwrap();
+        ring.push(t.ms, t.kind.as_bytes()[0], &t.packet.unwrap_or_default());
+    }
+    let dump = dumped(&ring, 0);
+    assert_eq!(dump[..3], ["[trace] 70001 G 07 checkpoint", "[trace] 70001 t 01 checkpoint", "[trace] 70001 c 0181FC00"]);
+    let r = replay(&dump.join("\n"));
+    assert_eq!(r.found, vec![]);
+    // One that starts after it is told the selftest is over, which it knew.
+    let mut ring = Ring::<101>::NEW;
+    for line in trace_lines(&fixture).into_iter().chain(SELFTEST).chain(BATTERY) {
+        let t = capture::trace(line).unwrap();
+        ring.push(t.ms, t.kind.as_bytes()[0], &t.packet.unwrap_or_default());
+    }
+    let dump = dumped(&ring, 0);
+    assert_eq!(dump[..2], ["[trace] 75000 G 07 checkpoint", "[trace] 75000 t 00 checkpoint"]);
+    let r = replay(&dump.join("\n"));
+    assert_eq!((r.found, r.unanswered_snapshots), (vec![], 0));
+}
+
 #[test]
 fn a_record_past_49_days_keeps_its_time() {
     let fifty_days = 50 * 24 * 3600 * 1000;
@@ -368,3 +471,127 @@ fn a_record_past_49_days_keeps_its_time() {
     ring.push(fifty_days, b'e', &[1]);
     assert_eq!(read_all(&ring, 0).0, [format!("[trace] {fifty_days} e 01")]);
 }
+
+/// The goals and selftest records refused while a dump held the ring follow its gap record.
+#[test]
+fn a_selftest_ended_while_dumping_is_carried_past_the_gap() {
+    let mut ring = Ring::<66>::NEW;
+    for i in 0..3u8 {
+        ring.push(u64::from(i), b'e', &[i; 10]);
+    }
+    ring.hold();
+    let end = ring.end();
+    assert_eq!((ring.release(3), ring.end()), (0, end));
+    ring.hold();
+    ring.push(3, b'G', &[0x07]);
+    ring.push(4, b't', &[1]);
+    ring.push(5, b'G', &[0x03]);
+    ring.push(6, b't', &[0]);
+    ring.push(7, b'e', &[7; 10]);
+    assert_eq!(ring.release(8), 5);
+    let (back, _) = read_all(&ring, 0);
+    assert_eq!(back[back.len() - 3..], ["[trace] 8 x 05000000", "[trace] 8 G 03", "[trace] 8 t 00"]);
+    // Nothing after a refused record is kept until the ring is let go, so nothing overtakes it.
+    let mut ring = Ring::<93>::NEW;
+    for i in 0..3u8 {
+        ring.push(u64::from(i), b'e', &[i; 10]);
+    }
+    ring.push(2, b't', &[0]);
+    ring.hold();
+    ring.push(3, b'G', &[0x47, 0, 0, 0, 0, 0, 0, 0, 0]);
+    ring.push(4, b'G', &[0x03]);
+    ring.push(5, b'o', &[0]);
+    assert_eq!(ring.release(6), 3);
+    let (back, _) = read_all(&ring, 0);
+    assert_eq!(back[back.len() - 2..], ["[trace] 6 x 03000000", "[trace] 6 G 02"]);
+}
+
+
+/// A selftest that ended while a dump held the ring, its end refused, is over for the next dump's
+/// replay too.
+#[test]
+fn a_selftest_ended_while_dumping_replays_as_the_watch_did() {
+    let fixture = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces/watch-dump-cable.log")).unwrap();
+    let push = |ring: &mut Ring<232>, line: &str| {
+        let t = capture::trace(line).unwrap();
+        ring.push(t.ms, t.kind.as_bytes()[0], &t.packet.unwrap_or_default());
+    };
+    // Full at the hold, so the selftest's end is refused, with room after for the gap and what
+    // follows.
+    let mut ring = Ring::<232>::NEW;
+    for line in trace_lines(&fixture).into_iter().chain(SELFTEST[..5].iter().copied()) {
+        push(&mut ring, line);
+    }
+    let mut lines = dumped(&ring, 0);
+    let next = ring.end();
+    ring.hold();
+    for line in &SELFTEST[5..] {
+        push(&mut ring, line);
+    }
+    assert_eq!(ring.release(70_200), 2);
+    for line in BATTERY {
+        push(&mut ring, line);
+    }
+    lines.extend(dumped(&ring, next));
+    let r = replay(&lines.join("\n"));
+    assert_eq!((r.found, r.not_kept), (vec![], 2));
+}
+
+
+/// A dump from where the last ended, which lost records since, is moved to the goals they left,
+/// and told of a selftest's end only if it saw the start and not the end.
+#[test]
+fn a_dump_that_lost_records_since_the_last_replays_as_the_watch_did() {
+    let fixture = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces/watch-dump-cable.log")).unwrap();
+    let push = |ring: &mut Ring<101>, line: &str| {
+        let t = capture::trace(line).unwrap();
+        ring.push(t.ms, t.kind.as_bytes()[0], &t.packet.unwrap_or_default());
+    };
+    // The selftest's end lost with the snapshot that answered it, which the core then waits for.
+    for (seen, unanswered) in [(SELFTEST.len(), 0), (5, 1)] {
+        let mut ring = Ring::<101>::NEW;
+        for line in trace_lines(&fixture).into_iter().chain(SELFTEST[..seen].iter().copied()) {
+            push(&mut ring, line);
+        }
+        let mut lines = dumped(&ring, 0);
+        let next = ring.end();
+        for line in SELFTEST[seen..].iter().copied().chain(BATTERY).chain(["[trace] 76000 g 0100"]) {
+            push(&mut ring, line);
+        }
+        let second = dumped(&ring, next);
+        assert_eq!(second[..2], ["[trace] 75000 G 1F checkpoint", "[trace] 75000 t 00 checkpoint"], "{seen}");
+        lines.extend(second);
+        let r = replay(&lines.join("\n"));
+        assert_eq!((r.found, r.unanswered_snapshots), (vec![], unanswered), "{seen}");
+    }
+}
+
+/// A checkpoint mark, or a count of bytes not kept, on a record that kept none is no packet.
+#[test]
+fn a_mark_alone_is_no_packet() {
+    for (line, checkpoint) in [("[trace] 5 x checkpoint", true), ("[trace] 5 x +3", false)] {
+        let t = capture::trace(line).unwrap();
+        assert_eq!((t.packet, t.checkpoint), (None, checkpoint), "{line}");
+    }
+}
+
+/// A dump whose oldest record is a bring-up's goals, after a checkpoint, replays that bring-up.
+#[test]
+fn a_checkpoint_before_a_bring_up_is_no_start() {
+    let fixture = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces/watch-dump-cable.log")).unwrap();
+    let bring_up = trace_lines(&fixture)[10..].join("\n");
+    assert!(bring_up.starts_with("[trace] 26319 G 07\n[trace] 26319 r"));
+    // The radio off, and on as a chip that restarted by itself leaves it.
+    for checkpoint in ["G 06", "G 07"] {
+        let r = replay(&format!("[trace] 26319 {checkpoint} checkpoint\n{bring_up}"));
+        assert_eq!((r.found, r.seeded), (vec![], None), "{checkpoint}");
+    }
+    // As the ring holds it from the second bring-up's goals on.
+    let mut ring = Ring::<1183>::NEW;
+    for line in trace_lines(&fixture) {
+        let t = capture::trace(line).unwrap();
+        ring.push(t.ms, t.kind.as_bytes()[0], &t.packet.unwrap_or_default());
+    }
+    assert_eq!(dumped(&ring, 0)[..3], ["[trace] 26319 G 06 checkpoint", "[trace] 26319 G 07", "[trace] 26319 r"]);
+}
+

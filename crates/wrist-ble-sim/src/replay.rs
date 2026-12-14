@@ -391,7 +391,7 @@ impl Replay {
             self.shadow.observer.report.unreadable_records += 1;
             return;
         };
-        let (ms, dir, cut) = (t.ms, t.kind, t.cut);
+        let (ms, dir, cut, checkpoint) = (t.ms, t.kind, t.cut, t.checkpoint);
         let bytes = t.packet.unwrap_or_default();
         if matches!(dir, "r" | "l" | "d" | "f" | "y") && !bytes.is_empty() {
             self.shadow.observer.report.unreadable_records += 1;
@@ -450,8 +450,10 @@ impl Replay {
                 None => self.shadow.observer.report.unreadable_records += 1,
             },
             "n" => self.shadow.refuse_pairing(at),
-            "t" => match bytes.as_slice() {
-                &[on @ (0 | 1)] => self.shadow.testing(at, on == 1),
+            "t" => match *bytes.as_slice() {
+                // A checkpoint says where a selftest stood, which this reader may know already.
+                [on @ (0 | 1)] if checkpoint && self.shadow.testing_now() == (on == 1) => {}
+                [on @ (0 | 1)] => self.shadow.testing(at, on == 1),
                 _ => self.shadow.observer.report.unreadable_records += 1,
             },
             "i" => match bytes.as_slice() {
@@ -543,13 +545,13 @@ pub fn replay(capture: &str) -> Report {
                 r.shadow.set_goals(Instant(ms), goals);
                 started = true;
                 // A dump from the watch's start opens with its bring-up's goals, then the reset:
-                // which it is, the record after a first `G` says.
-                goals_first = trace.as_ref().is_some_and(|t| t.kind == "G");
+                // which it is, the first record after its goals and any checkpoint says.
+                goals_first = trace.as_ref().is_some_and(|t| t.kind == "G" || t.checkpoint);
                 if !goals_first && !trace.as_ref().is_some_and(comes_up) {
                     r.seed();
                 }
             }
-        } else if goals_first && traced.is_some() {
+        } else if goals_first && trace.as_ref().is_some_and(|t| t.kind != "G" && !t.checkpoint) {
             goals_first = false;
             if !trace.as_ref().is_some_and(comes_up) {
                 r.seed();

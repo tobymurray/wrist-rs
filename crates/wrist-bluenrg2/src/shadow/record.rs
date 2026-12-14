@@ -50,6 +50,9 @@ pub const SELFTEST: u8 = b't';
 
 const KINDS: [u8; 20] = [COMMAND, EVENT, RESET, BOOT, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, PASSKEY, INTERVAL_NOW, DISCONNECT, REFUSE, GAP, START_FAILED, RETRY, SELFTEST, PEER_RETRY];
 
+/// What a [`Dump`] writes after a checkpoint's records: they stand for records lost before it.
+pub const CHECKPOINT: &str = "checkpoint";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
     pub ms: u64,
@@ -58,6 +61,7 @@ pub struct Record {
     pub total: u16,
     bytes: [u8; KEPT],
     kept: u8,
+    checkpoint: bool,
 }
 
 impl Record {
@@ -68,7 +72,7 @@ impl Record {
         let mut b = [0; KEPT];
         b[..kept].copy_from_slice(&bytes[..kept]);
         let total = u16::try_from(bytes.len()).unwrap_or(u16::MAX);
-        Self { ms, kind, total, bytes: b, kept: u8::try_from(kept).unwrap_or(0) }
+        Self { ms, kind, total, bytes: b, kept: u8::try_from(kept).unwrap_or(0), checkpoint: false }
     }
 
     #[must_use]
@@ -76,7 +80,7 @@ impl Record {
         &self.bytes[..usize::from(self.kept)]
     }
 
-    /// `[trace] <ms> <kind> <hex>[ +<bytes not kept>]`, without the line's end.
+    /// `[trace] <ms> <kind> <hex>[ +<bytes not kept>][ checkpoint]`, without the line's end.
     ///
     /// # Errors
     ///
@@ -93,6 +97,10 @@ impl Record {
         if rest > 0 {
             write!(w, " +{rest}")?;
         }
+        if self.checkpoint {
+            w.write_char(' ')?;
+            w.write_str(CHECKPOINT)?;
+        }
         Ok(())
     }
 }
@@ -106,26 +114,108 @@ pub enum Next {
     End,
 }
 
+/// What records left of the core's goals ([`GOALS`], with the [`RADIO`] and [`TIMING`] after
+/// them) and of a selftest ([`SELFTEST`]), as the shadow takes them; all zero when empty, so a
+/// ring holding one takes no flash.
+#[derive(Clone, Copy)]
+struct State {
+    /// As [`encode_goals`] writes them; none while empty.
+    goals: [u8; GOALS_MAX],
+    goals_len: u8,
+    testing: Testing,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Testing {
+    Unknown,
+    No,
+    Yes,
+}
+
+impl State {
+    const NONE: Self = Self { goals: [0; GOALS_MAX], goals_len: 0, testing: Testing::Unknown };
+
+    fn take(&mut self, kind: u8, bytes: &[u8]) {
+        match (kind, bytes) {
+            (GOALS, bytes) => {
+                let len = bytes.len().min(GOALS_MAX);
+                self.goals[..len].copy_from_slice(&bytes[..len]);
+                self.goals_len = u8::try_from(len).unwrap_or(0);
+            }
+            (SELFTEST, &[on]) => self.testing = if on == 1 { Testing::Yes } else { Testing::No },
+            (RADIO, &[on]) => self.set(RADIO_ON, on == 1),
+            (TIMING, &[power, transfer]) => {
+                let power = if power == 1 { Power::Battery } else { Power::Cable };
+                self.set(POWER_BATTERY, power == Power::Battery);
+                self.set(LINK_BATTERY, crate::shadow::phone_link(power, transfer == 1) == Power::Battery);
+            }
+            _ => {}
+        }
+    }
+
+    /// The radio and the timing set only their bits of the goals' first byte ([`encode_goals`]).
+    fn set(&mut self, bit: u8, on: bool) {
+        self.goals[0] = if on { self.goals[0] | bit } else { self.goals[0] & !bit };
+    }
+
+    /// The next of its records at `ms`, taken from it: the goals, then the selftest.
+    fn pop(&mut self, ms: u64) -> Option<Record> {
+        if let Some(len) = core::num::NonZeroU8::new(core::mem::take(&mut self.goals_len)) {
+            return Some(Record::new(ms, GOALS, &self.goals[..usize::from(len.get())], KEPT));
+        }
+        match core::mem::replace(&mut self.testing, Testing::Unknown) {
+            Testing::Unknown => None,
+            on => Some(Record::new(ms, SELFTEST, &[u8::from(on == Testing::Yes)], KEPT)),
+        }
+    }
+}
+
 /// The newest records that fit in `N` bytes, each at its byte position from boot.
 pub struct Ring<const N: usize> {
     buf: [u8; N],
     start: u64,
     end: u64,
-    /// Held while a reader goes through it: a record that would push out an older one is not
-    /// kept, and counted.
+    /// Held while a reader goes through it: a record that would push out an older one, and every
+    /// one after it, is not kept, and counted.
     held: bool,
     refused: u32,
+    /// What the records pushed out left, for a reader that starts after them.
+    checkpoint: State,
+    /// What every record so far left, refused ones too.
+    latest: State,
+    /// Records of the goals, and of a selftest, were refused while held.
+    refused_state: (bool, bool),
 }
 
 impl<const N: usize> Ring<N> {
     #[allow(clippy::large_stack_arrays)]
-    pub const NEW: Self = Self { buf: [0; N], start: 0, end: 0, held: false, refused: 0 };
+    pub const NEW: Self = Self { buf: [0; N], start: 0, end: 0, held: false, refused: 0, checkpoint: State::NONE, latest: State::NONE, refused_state: (false, false) };
 
-    /// Hold the records kept, for a reader going through them, or let them go again; how many
-    /// records were not kept while held.
-    pub fn hold(&mut self, held: bool) -> u32 {
-        self.held = held;
-        core::mem::take(&mut self.refused)
+    /// Hold the records kept, for a reader going through them.
+    pub fn hold(&mut self) {
+        self.held = true;
+    }
+
+    /// Let the records go again at `ms`, writing a [`GAP`] record and what the records refused left
+    /// of the core's goals and the selftest; how many were refused.
+    pub fn release(&mut self, ms: u64) -> u32 {
+        self.held = false;
+        let refused = core::mem::take(&mut self.refused);
+        let (goals, testing) = core::mem::take(&mut self.refused_state);
+        if refused > 0 {
+            self.push(ms, GAP, &refused.to_le_bytes());
+            let mut left = self.latest;
+            if !goals {
+                left.goals_len = 0;
+            }
+            if !testing {
+                left.testing = Testing::Unknown;
+            }
+            while let Some(r) = left.pop(ms) {
+                self.push(ms, r.kind, r.bytes());
+            }
+        }
+        refused
     }
 
     /// Where the next record will be written.
@@ -142,10 +232,13 @@ impl<const N: usize> Ring<N> {
     /// One record of which only the first `keep` bytes are kept.
     #[allow(clippy::cast_possible_truncation)]
     pub fn push_kept(&mut self, ms: u64, kind: u8, bytes: &[u8], keep: usize) {
-        let record = Record::new(ms, kind, bytes, keep);
-        let len = HEADER + record.bytes().len();
-        if self.held && self.end + len as u64 - self.start > N as u64 {
+        let kept = &bytes[..bytes.len().min(keep).min(KEPT)];
+        self.latest.take(kind, kept);
+        let len = HEADER + kept.len();
+        if self.held && (self.refused > 0 || self.end + len as u64 - self.start > N as u64) {
             self.refused += 1;
+            self.refused_state.0 |= matches!(kind, GOALS | RADIO | TIMING);
+            self.refused_state.1 |= kind == SELFTEST;
             return;
         }
         // Bounded by the ring's size, so a corrupt length cannot hold the task.
@@ -153,14 +246,17 @@ impl<const N: usize> Ring<N> {
             if self.end + len as u64 - self.start <= N as u64 {
                 break;
             }
+            if let Next::Record(r, _) = self.next(self.start) {
+                self.checkpoint.take(r.kind, r.bytes());
+            }
             self.start += u64::from(self.byte(self.start)).max(1);
         }
         let mut header = [0; HEADER];
         header[0] = len as u8;
         header[1..9].copy_from_slice(&ms.to_le_bytes());
         header[9] = kind;
-        header[10..12].copy_from_slice(&record.total.to_le_bytes());
-        for &b in header.iter().chain(record.bytes()) {
+        header[10..12].copy_from_slice(&u16::try_from(bytes.len()).unwrap_or(u16::MAX).to_le_bytes());
+        for &b in header.iter().chain(kept) {
             self.buf[(self.end % N as u64) as usize] = b;
             self.end += 1;
         }
@@ -217,10 +313,69 @@ impl<const N: usize> Ring<N> {
             total: u16::from_le_bytes([header[10], header[11]]),
             bytes,
             kept: u8::try_from(kept).unwrap_or(0),
+            checkpoint: false,
         };
         Next::Record(record, at + len as u64)
     }
 }
+
+/// A reader's way through a [`Ring`] held ([`Ring::hold`]) from a position: when records before
+/// the oldest kept were lost to it, first what they left of the core's goals and the selftest, at
+/// the oldest's time and marked [`CHECKPOINT`]; then each record up to the ring's end when it
+/// began.
+pub struct Dump {
+    at: u64,
+    end: u64,
+    lost: u64,
+    checkpoint: State,
+    /// The oldest record's time.
+    oldest: u64,
+}
+
+impl Dump {
+    /// From `since`, or from the oldest record kept when `since` is past the ring's end.
+    #[must_use]
+    pub fn new<const N: usize>(ring: &Ring<N>, since: u64) -> Self {
+        let since = if since > ring.end { 0 } else { since };
+        let at = ring.align(since);
+        let lost = ring.start.saturating_sub(since);
+        let (checkpoint, oldest) = match ring.next(at) {
+            Next::Record(r, _) if lost > 0 => (ring.checkpoint, r.ms),
+            _ => (State::NONE, 0),
+        };
+        Self { at, end: ring.end, lost, checkpoint, oldest }
+    }
+
+    /// The next record to write, if any is left.
+    pub fn next<const N: usize>(&mut self, ring: &Ring<N>) -> Option<Record> {
+        if let Some(r) = self.checkpoint.pop(self.oldest) {
+            return Some(Record { checkpoint: true, ..r });
+        }
+        if self.at >= self.end {
+            return None;
+        }
+        let Next::Record(r, after) = ring.next(self.at) else { return None };
+        self.at = after;
+        Some(r)
+    }
+
+    /// Where the next dump should start.
+    #[must_use]
+    pub fn at(&self) -> u64 {
+        self.at
+    }
+
+    /// The bytes lost to this dump.
+    #[must_use]
+    pub fn lost(&self) -> u64 {
+        self.lost
+    }
+}
+
+/// The bits of [`encode_goals`]' first byte that the radio and the timing records set.
+const RADIO_ON: u8 = 1;
+const LINK_BATTERY: u8 = 1 << 3;
+const POWER_BATTERY: u8 = 1 << 4;
 
 /// The most bytes [`encode_goals`] writes.
 pub const GOALS_MAX: usize = 1 + SCAN_LEN + 1 + MAX_PERIPHERALS * WANT_LEN;
@@ -330,10 +485,10 @@ pub fn decode_goals(bytes: &[u8]) -> Option<Goals> {
         return None;
     }
     Some(Goals {
-        radio_on: bit(0),
-        phone: PhoneGoal { discoverable: bit(1), pairing_open: bit(2), link: if bit(3) { Power::Battery } else { Power::Cable } },
+        radio_on: bits & RADIO_ON != 0,
+        phone: PhoneGoal { discoverable: bit(1), pairing_open: bit(2), link: if bits & LINK_BATTERY != 0 { Power::Battery } else { Power::Cable } },
         peripherals,
-        power: if bit(4) { Power::Battery } else { Power::Cable },
+        power: if bits & POWER_BATTERY != 0 { Power::Battery } else { Power::Cable },
         workout: bit(5),
         scan,
     })

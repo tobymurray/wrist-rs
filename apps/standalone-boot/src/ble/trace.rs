@@ -8,7 +8,7 @@ use core::fmt::Write;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_time::Instant;
-use wrist_bluenrg2::shadow::record::{self, Next, Record, Ring};
+use wrist_bluenrg2::shadow::record::{self, Dump, Record, Ring};
 
 use crate::uart::Uart;
 
@@ -34,7 +34,6 @@ pub(super) enum Dir {
     Refuse,
     IntervalNow,
     Disconnect,
-    Gap,
     StartFailed,
     Retry,
     Selftest,
@@ -59,7 +58,6 @@ impl Dir {
             Dir::Refuse => record::REFUSE,
             Dir::IntervalNow => record::INTERVAL_NOW,
             Dir::Disconnect => record::DISCONNECT,
-            Dir::Gap => record::GAP,
             Dir::StartFailed => record::START_FAILED,
             Dir::Retry => record::RETRY,
             Dir::Selftest => record::SELFTEST,
@@ -105,41 +103,21 @@ pub async fn dump(args: &[u8], uart: Uart) {
         Some(n) => n.trim().parse::<u64>().ok(),
         None => None,
     };
-    let Some(mut at) = since else {
+    let Some(since) = since else {
         return uart.write_line("[ble] usage: ble dump [since <n>]");
     };
-    RECORDS.lock(|r| r.borrow_mut().hold(true));
-    let end = RECORDS.lock(|r| r.borrow().end());
-    if at > end {
-        at = 0;
-    }
-    let mut lost = RECORDS.lock(|r| {
-        let r = r.borrow();
-        let from = r.align(at);
-        let lost = r.align(0).saturating_sub(at);
-        at = from;
-        lost
+    let mut dump = RECORDS.lock(|r| {
+        let mut r = r.borrow_mut();
+        r.hold();
+        Dump::new(&r, since)
     });
     let mut dropped = 0;
-    while at < end {
-        let next = RECORDS.lock(|r| r.borrow().next(at));
-        match next {
-            Next::Record(r, after) => {
-                dropped += write_record(uart, &r).await;
-                at = after;
-            }
-            Next::Lost(from) => {
-                lost += from - at;
-                at = from;
-            }
-            Next::End => break,
-        }
-    }
-    let refused = RECORDS.lock(|r| r.borrow_mut().hold(false));
-    if refused > 0 {
-        packet(Dir::Gap, &refused.to_le_bytes());
+    while let Some(r) = RECORDS.lock(|r| dump.next(&r.borrow())) {
+        dropped += write_record(uart, &r).await;
     }
     let ms = Instant::now().as_millis();
+    let refused = RECORDS.lock(|r| r.borrow_mut().release(ms));
+    let (at, lost) = (dump.at(), dump.lost());
     let mut line = Line::new();
     let _ = write!(line, "[ble] dump next {at} at {}.{:03}", ms / 1000, ms % 1000);
     if lost > 0 {
