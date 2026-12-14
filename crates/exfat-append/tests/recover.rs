@@ -226,6 +226,26 @@ fn a_commit_is_found_after_another_writer_allocates_in_its_bitmap_sector() {
 }
 
 #[test]
+fn another_writers_file_that_took_the_slot_and_the_run_is_not_the_commit() {
+    let f = fixture();
+    // Cut before any write; then a PC's file of the same length class takes the first free
+    // run and the first free entries, which are the append's.
+    let pc = pattern(8500, 6);
+    let image = fatfs_writes(f.after(0), |fs| {
+        fs.write_file(&format!("{FOLDER}/pc.fit"), &pc).unwrap();
+    });
+    let mut v = open_ok(image.clone());
+    let e = find(&mut v, &format!("{FOLDER}/pc.fit"));
+    assert_eq!(e.first_cluster(), f.plan.first_cluster(), "the PC's file took the run");
+    let dir = f.plan.directory_sector() as usize * 512;
+    let slot = usize::from(f.plan.slot().0) * 32;
+    assert_eq!(image[dir + slot], 0x85, "and the slot");
+    // It names the run, its bits all set, but its first sector is not the append's.
+    assert!(matches!(f.found_unwritten(&image), Found::NotCommitted { leaked: false }));
+    f.append_again(image, &[(&format!("{FOLDER}/pc.fit"), pc)]);
+}
+
+#[test]
 fn an_append_cut_before_its_commit_is_forgotten_after_another_writer_and_made_again() {
     let f = fixture();
     let keep = ("keep.bin", pattern(20_000, 1));
