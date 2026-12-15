@@ -12,9 +12,8 @@ use embassy_time::{Instant, Timer};
 use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, Kind, WallClock, CARDIO, KINDS, SQUASH};
 use wrist_workout::{DropUnarchived, Ending, Error, Log, Scanned, Summary};
 
-use wrist_display::glass::pages::Recording;
-use wrist_display::l10n::Msg;
-use wrist_logic::pages::Press;
+use wrist_display::glass::pages::{Recording, WorkoutTitle};
+use wrist_logic::pages::{Press, RecordingPage};
 use wrist_logic::workout::{refusal, start_check, Act, Page, Pressed, Refusal};
 
 use crate::bank2::{Fault, Region, WORKOUT_LOG};
@@ -116,10 +115,10 @@ pub fn unmount() -> bool {
 }
 
 /// The kind a workout page records.
-const fn kind_of(page: wrist_logic::pages::Page) -> &'static Kind {
+const fn kind_of(page: RecordingPage) -> &'static Kind {
     match page {
-        wrist_logic::pages::Page::Squash => &SQUASH,
-        _ => &CARDIO,
+        RecordingPage::Cardio => &CARDIO,
+        RecordingPage::Squash => &SQUASH,
     }
 }
 
@@ -169,7 +168,7 @@ fn room_left(kind: &Kind) -> Option<u32> {
 
 /// `press`, made at `made_ms`, on the workout page `page`: what it did, the act it asked for
 /// handed on.
-pub fn press(uart: Uart, press: Press, made_ms: u64, page: wrist_logic::pages::Page) -> Pressed {
+pub fn press(uart: Uart, press: Press, made_ms: u64, page: RecordingPage) -> Pressed {
     let kind = kind_of(page);
     let start = start_check(room_left(kind), clock_set());
     let pressed = on_page(|p, id| p.press(press, id, made_ms, start));
@@ -202,10 +201,10 @@ fn clock_set() -> bool {
 /// What the workout page `page_up` shows at `now_ms`, its title (the recording's kind, while one
 /// is), and when it next changes by itself: the recording's next second, or "Stop?" or a start's
 /// warning timing out.
-pub fn view(now_ms: u64, page_up: wrist_logic::pages::Page) -> (Recording, Msg, Option<u64>) {
+pub fn view(now_ms: u64, page_up: RecordingPage) -> (Recording, WorkoutTitle, Option<u64>) {
     let kind = with(|w| w.session.as_ref().map(|s| s.kind)).flatten().unwrap_or(kind_of(page_up));
     let (recording, next) = view_of(now_ms, kind);
-    let title = if *kind == SQUASH { Msg::WorkoutSquashTitle } else { Msg::WorkoutTitle };
+    let title = if *kind == SQUASH { WorkoutTitle::Squash } else { WorkoutTitle::Cardio };
     (recording, title, next)
 }
 
@@ -341,14 +340,30 @@ pub async fn command(args: &[u8], uart: Uart) {
         b"list" => list(uart).await,
         b"dump" => dump(uart).await,
         rest => {
-            let kind = rest.strip_prefix(b"start ").map(|w| KINDS.iter().find(|k| k.word.as_bytes() == w.trim_ascii()));
+            let kind = rest.strip_prefix(b"start ").and_then(|word| {
+                let word = word.trim_ascii();
+                KINDS.iter().find(|kind| kind.word.as_bytes() == word)
+            });
             match (kind, rest.strip_prefix(b"mark ").and_then(|id| core::str::from_utf8(id).ok()?.trim().parse().ok())) {
-                (Some(Some(kind)), _) => start(uart, kind).await,
+                (Some(kind), _) => start(uart, kind).await,
                 (_, Some(id)) => mark(uart, id).await,
-                _ => uart.write_line("[workout] usage: workout [start [cardio|squash]|stop|lap|list|dump|mark <id>]"),
+                _ => write_usage(uart),
             }
         }
     }
+}
+
+/// The workout commands and the kinds accepted by a named start.
+pub fn write_usage(uart: Uart) {
+    let mut out = uart.lines();
+    out.write_str("[workout] usage: workout [start [");
+    for (index, kind) in KINDS.iter().enumerate() {
+        if index != 0 {
+            out.write_str("|");
+        }
+        out.write_str(kind.word);
+    }
+    out.write_line("]|stop|lap|list|dump|mark <id>]");
 }
 
 fn not_mounted(uart: Uart) {
@@ -659,7 +674,7 @@ fn write_summary(uart: Uart, s: &Summary) {
     uart.write_str("[workout] ");
     uart.write_u32(h.id);
     uart.write_str(" ");
-    uart.write_str(Kind::of(h, KINDS).map_or("activity", |k| k.word));
+    uart.write_str(Kind::label(h));
     uart.write_str(": ");
     rtc::write_civil(uart, rtc::civil_of_seconds(local_start(h.start_utc, h.zone_quarters)));
     match h.zone_quarters {

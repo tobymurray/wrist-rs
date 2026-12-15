@@ -1,5 +1,5 @@
 use wrist_logic::workout::Refusal;
-use wrist_display::glass::pages::{compose, compose_workout, Recording, Status, Workout, ATKINSON, EN_GB, FACES, POPPINS};
+use wrist_display::glass::pages::{compose, compose_workout, Recording, Status, Workout, WorkoutTitle, ATKINSON, EN_GB, FACES, POPPINS};
 use wrist_display::glass::peers::{Reading, Sensor};
 use wrist_display::glass::symbols::{symbol, Mark, Shape, Symbol, RECORDING};
 use wrist_display::glass::text::{Placed, Tint};
@@ -34,13 +34,16 @@ fn ready_shows_the_strap_the_room_and_select() {
 fn the_squash_page_is_the_workout_page_titled_squash() {
     for recording in [READY, Recording::Warning { left: 4 }, Recording::Running { elapsed_s: 3_725, laps: 2, confirm: false }, Recording::Running { elapsed_s: 5, laps: 0, confirm: true }] {
         let w = Workout::of(&live(72, None), recording);
-        let mut want = texts(&w);
+        let cardio = texts(&w);
+        let mut want = cardio.clone();
         for t in &mut want {
             if t == "WORKOUT" {
                 *t = "SQUASH".into();
             }
         }
-        assert_eq!(texts(&w.titled(Msg::WorkoutSquashTitle)), want, "{recording:?}");
+        let squash = w.titled(WorkoutTitle::Squash);
+        assert_eq!(texts(&squash), want, "{recording:?}");
+        assert_eq!(texts(&squash.titled(WorkoutTitle::Cardio)), cardio, "{recording:?}");
     }
 }
 

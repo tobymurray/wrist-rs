@@ -23,7 +23,7 @@
 use wrist_ble::policy::phone::Ask;
 use wrist_display::glass::pages::{
     compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_workout, render, About, Battery, Bluetooth, Clock, Date, KeyNotice,
-    Recording, Restart, Status, Workout, EN_GB, FACES,
+    Recording, Restart, Status, Workout, WorkoutTitle, EN_GB, FACES,
 };
 use wrist_display::glass::peers::Sensor;
 use wrist_display::glass::symbols::{Mark, Shape, Symbol};
@@ -41,9 +41,9 @@ fn arg(s: &str) -> Option<&str> {
 fn strap(s: &str, recording: Recording) -> Workout {
     match s {
         "none" => Workout::of(&Sensor::NONE, recording),
-        "off" => Workout { title: Msg::WorkoutTitle, symbol: None, bpm: None, state: Some(Msg::SensorRadioOff), recording },
+        "off" => Workout { title: WorkoutTitle::Cardio, symbol: None, bpm: None, state: Some(Msg::SensorRadioOff), recording },
         bpm => Workout {
-            title: Msg::WorkoutTitle,
+            title: WorkoutTitle::Cardio,
             symbol: Some(Symbol { shape: Shape::Heart, mark: Mark::Solid, tint: Tint::Ink }),
             bpm: Some(bpm.parse().expect("none, off or a heart rate")),
             state: None,

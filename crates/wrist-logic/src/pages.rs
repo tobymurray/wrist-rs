@@ -92,6 +92,13 @@ pub enum Page {
     Picker,
 }
 
+/// The kind a workout page starts when there is no active recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordingPage {
+    Cardio,
+    Squash,
+}
+
 impl Page {
     pub const ALL: [Self; 7] = [Self::Face, Self::Battery, Self::Bluetooth, Self::Sensor, Self::Workout, Self::Squash, Self::About];
     /// An image without Bluetooth's.
@@ -111,10 +118,20 @@ impl Page {
         }
     }
 
+    /// The kind this page starts, if it has workout controls.
+    #[must_use]
+    pub const fn recording_kind(self) -> Option<RecordingPage> {
+        match self {
+            Self::Workout => Some(RecordingPage::Cardio),
+            Self::Squash => Some(RecordingPage::Squash),
+            Self::Face | Self::Battery | Self::Bluetooth | Self::Sensor | Self::About | Self::Picker => None,
+        }
+    }
+
     /// A workout page: one that starts, laps and stops a recording.
     #[must_use]
     pub const fn records(self) -> bool {
-        matches!(self, Self::Workout | Self::Squash)
+        self.recording_kind().is_some()
     }
 }
 
@@ -209,9 +226,9 @@ impl Page {
     pub const fn wait_ms(self, pairing: Option<Ask>, recording: bool) -> Option<u64> {
         match (self, pairing) {
             (Self::Face, _) | (Self::Bluetooth, Some(_)) => None,
-            (Self::Workout | Self::Squash, _) if recording => None,
             (Self::Battery | Self::Bluetooth | Self::About, _) => Some(GLANCE_MS),
-            (Self::Sensor | Self::Picker | Self::Workout | Self::Squash, _) => Some(WORK_MS),
+            (page, _) if page.records() && recording => None,
+            _ => Some(WORK_MS),
         }
     }
 }
@@ -607,8 +624,13 @@ mod tests {
     #[test]
     fn the_workout_pages_stay_while_recording() {
         for page in Page::ALL.into_iter().chain([Page::Picker]) {
-            assert_eq!(page.records(), matches!(page, Page::Workout | Page::Squash), "{page:?}");
-            if !page.records() {
+            let kind = match page {
+                Page::Workout => Some(RecordingPage::Cardio),
+                Page::Squash => Some(RecordingPage::Squash),
+                _ => None,
+            };
+            assert_eq!(page.recording_kind(), kind, "{page:?}");
+            if kind.is_none() {
                 assert_eq!(page.wait_ms(None, true), page.wait_ms(None, false), "{page:?}");
             }
         }

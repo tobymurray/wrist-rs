@@ -575,7 +575,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
     match cmd.strip_suffix(b" ").unwrap_or(cmd) {
         b"help" | b"?" => {
             uart.write_line(
-                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM|on|off|test|wake-test <s>] power [gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select> [long] modules [force view|link1] haptic [tap|restart|alarm|stop] flash survey|ecc-test|log-test workout [start|stop|lap|list|dump|mark <id>] staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
+                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM|on|off|test|wake-test <s>] power [gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select> [long] modules [force view|link1] haptic [tap|restart|alarm|stop] flash survey|ecc-test|log-test workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
             );
             uart.pace().await;
             uart.write_line("[usb]   boot: the loader's state word; update: stream a new application (tools/wrist-update.py)");
@@ -598,7 +598,8 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             uart.write_line("[usb]   flash survey: which pages hold anything or raise ECC errors, a CRC per region, and the flash controller's status; never writes flash");
             uart.write_line("[usb]   flash ecc-test: reads ST's 1-bit and 2-bit ECC test words; the NMI must catch the second");
             uart.write_line("[usb]   flash log-test: erases each workout log page, programs and reads back a quad-word, and erases it again, emptying the log; not while a workout is recorded");
-            uart.write_line("[usb]   workout: a cardio workout's heart rate from the strap, once a second, into the log in flash; bare, the one being recorded or how long one records before one not archived is dropped");
+            crate::workout::write_usage(uart);
+            uart.write_line("[usb]   workout: records heart rate once a second into flash; start without a kind records cardio; bare workout shows the current recording or how much recording time is left");
             uart.write_line("[usb]   workout list: the stored activities, about how many more fit before the log drops its oldest not archived, and any it dropped; mark <id>: archived, so dropping it loses nothing; dump: the log's quad-words, which tools/wrist-fit.py saves an activity from");
             uart.pace().await;
             #[cfg(feature = "ble")]
