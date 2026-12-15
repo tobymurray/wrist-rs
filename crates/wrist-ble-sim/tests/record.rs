@@ -699,8 +699,13 @@ fn text_of(line: &str) -> &str {
 /// The watch's ring of a capture cut at its last line, `kept` beside the capture's records, that
 /// holds only the last few: its dump, at the host's time of the cut.
 fn wrapped(lines: &[&str], kept: &[String]) -> Vec<String> {
+    wrapped_in::<52>(lines, kept)
+}
+
+/// [`wrapped`], in a ring of `N` bytes.
+fn wrapped_in<const N: usize>(lines: &[&str], kept: &[String]) -> Vec<String> {
     let ms = |l: &str| capture::trace(text_of(l)).map(|t| t.ms);
-    let push = |ring: &mut Ring<52>, l: &str| {
+    let push = |ring: &mut Ring<N>, l: &str| {
         let t = capture::trace(text_of(l)).unwrap();
         ring.push(t.ms, t.kind.as_bytes()[0], &t.packet.unwrap_or_default());
     };
@@ -780,6 +785,36 @@ fn a_wrapped_dump_replays_as_the_watch_did_wherever_it_is_cut() {
         }
     }
     assert!(phone_across);
+}
+
+/// A dump whose oldest record is inside the chip's bring-up, the reset that began it lost, replays
+/// the bring-up as the watch did rather than as a chip already up.
+#[test]
+fn a_dump_that_opens_inside_a_bring_up_replays_as_the_watch_did() {
+    let mut inside = 0;
+    for (name, text) in fixtures() {
+        let watch = replay(&text);
+        if watch.resets > 0 {
+            continue;
+        }
+        let lines: Vec<&str> = text.lines().collect();
+        let kind = |l: &str| capture::trace(text_of(l)).map(|t| t.kind.to_string());
+        for start in (0..lines.len()).filter(|&i| kind(lines[i]).as_deref() == Some("r")) {
+            let Some(boot) = (start..lines.len()).find(|&i| kind(lines[i]).as_deref() == Some("b")) else { continue };
+            for cut in boot..(boot + 4).min(lines.len()) {
+                for dump in [wrapped_in::<64>(&lines[..=cut], &watch.kept), wrapped_in::<96>(&lines[..=cut], &watch.kept)] {
+                    let first = dump.iter().find_map(|l| capture::trace(text_of(l)).filter(|t| !t.checkpoint()).map(|t| t.kind.to_string()));
+                    if !dump.iter().any(|l| l.ends_with(" checkpoint")) || !matches!(first.as_deref(), Some("m" | "b")) {
+                        continue;
+                    }
+                    inside += 1;
+                    let r = replay(&format!("{}\n{}", dump.join("\n"), lines[cut + 1..].join("\n")));
+                    assert_eq!(r.found, vec![], "{name} cut at {}: {dump:?}", lines[cut]);
+                }
+            }
+        }
+    }
+    assert!(inside > 0);
 }
 
 /// Dumps alone, the first boot's whole and the next one's wrapped and cut anywhere, replay the

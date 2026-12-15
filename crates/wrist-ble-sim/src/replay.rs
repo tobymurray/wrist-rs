@@ -716,10 +716,11 @@ pub fn replay(capture: &str) -> Report {
     r.shadow.observer.report
 }
 
-/// Whether a trace line is the driver resetting the chip or the chip's ready.
+/// Whether a trace line is the driver resetting the chip, its mode for the start that reset
+/// begins, or the chip's ready.
 fn comes_up(t: &capture::Trace<'_>) -> bool {
     let started = |p: &[u8]| {
         matches!(bluenrg2::parse(p), bluenrg2::Event::Vendor(bluenrg2::VendorEvent::BlueInitialized { reason: Some(bluenrg2::BootReason::STARTED), .. }))
     };
-    t.kind == "r" || (matches!(t.kind, "e" | "b") && t.packet.as_deref().is_some_and(started))
+    matches!(t.kind, "r" | "m") || (matches!(t.kind, "e" | "b") && t.packet.as_deref().is_some_and(started))
 }
