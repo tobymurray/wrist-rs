@@ -238,10 +238,8 @@ impl Observer for Record {
             line.push(' ');
         }
         let mut bytes = bytes.to_vec();
-        // The phone link's `since`, which its other times count from, on the watch's clock too.
-        if let (record::PHONE, Some(since)) = (kind, bytes.get_mut(PHONE_SINCE)) {
-            let watch = u64::from_le_bytes(<[u8; 8]>::try_from(&*since).unwrap_or_default()) - self.base;
-            since.copy_from_slice(&watch.to_le_bytes());
+        if kind == record::PHONE {
+            since_by(&mut bytes, |since| since - self.base);
         }
         for b in &bytes {
             let _ = write!(line, "{b:02X}");
@@ -349,7 +347,9 @@ impl Replay {
         if self.shadow.state().chip.starting().is_some() {
             return;
         }
-        if let Some((view, phone)) = self.view.take() {
+        if let Some((view, mut phone)) = self.view.take() {
+            let base = self.base.unwrap_or_default();
+            since_by(&mut phone, |since| since + base);
             self.shadow.caught_up(self.shadow.now(), view, &phone);
         }
     }
@@ -587,6 +587,15 @@ impl Replay {
     }
 }
 
+/// A phone link record's `since`, which its other times count from, moved by `to` from the
+/// watch's clock to the replay's or back.
+fn since_by(record: &mut [u8], to: impl Fn(u64) -> u64) {
+    if let Some(since) = record.get_mut(PHONE_SINCE) {
+        let at = to(u64::from_le_bytes(<[u8; 8]>::try_from(&*since).unwrap_or_default()));
+        since.copy_from_slice(&at.to_le_bytes());
+    }
+}
+
 /// The uptime a dump's last line (`[ble] dump next <n> at <s>.<ms>`) says it was printed at.
 fn dumped_at(text: &str) -> Option<u64> {
     let rest = text.trim().strip_prefix("[ble] dump next ")?;
@@ -655,6 +664,8 @@ pub fn replay(capture: &str) -> Report {
             r.live_ms = Some((r.live_ms.map_or(ms, |(first, _)| first), ms));
         }
         if let (Some(ms), None) = (traced, r.base) {
+            // A dump of the new boot may open past its start, as a capture's first lines may.
+            started = !trace.as_ref().is_some_and(capture::Trace::dumped);
             r.base = Some(by_host.saturating_sub(ms));
             r.shadow.observer.base = by_host.saturating_sub(ms);
         }
@@ -679,9 +690,10 @@ pub fn replay(capture: &str) -> Report {
         }
         if !started {
             if let Some(ms) = traced {
-                r.shadow.jump(Instant(ms));
+                let at = Instant(r.base.unwrap_or_default() + ms);
+                r.shadow.jump(at);
                 let goals = r.shadow.goals();
-                r.shadow.set_goals(Instant(ms), goals);
+                r.shadow.set_goals(at, goals);
                 started = true;
                 // A dump from the watch's start opens with its bring-up's goals, then the reset:
                 // which it is, the first record after its goals and any checkpoint says.

@@ -782,6 +782,41 @@ fn a_wrapped_dump_replays_as_the_watch_did_wherever_it_is_cut() {
     assert!(phone_across);
 }
 
+/// Dumps alone, the first boot's whole and the next one's wrapped and cut anywhere, replay the
+/// next boot as the watch did: it starts from its checkpoint as the first boot would, whether the
+/// reset is seen on the dump or on a heartbeat before it.
+#[test]
+fn a_wrapped_dump_after_a_watch_reset_replays_as_the_watch_did() {
+    let mut cuts = 0;
+    for (name, text) in fixtures() {
+        let watch = replay(&text);
+        if watch.resets == 0 {
+            continue;
+        }
+        let lines: Vec<&str> = text.lines().collect();
+        let traced: Vec<usize> = (0..lines.len()).filter(|&i| capture::trace(text_of(lines[i])).is_some()).collect();
+        let ms = |i: usize| capture::trace(text_of(lines[i])).unwrap().ms;
+        let Some(boot) = traced.windows(2).filter(|w| ms(w[1]) < ms(w[0])).map(|w| w[1]).next_back() else { continue };
+        let after: Vec<usize> = traced.iter().copied().filter(|&i| i > boot).collect();
+        for part in 1..20 {
+            let cut = after[after.len() * part / 20];
+            let dump = wrapped(&lines[..=cut], &watch.kept);
+            if !dump.iter().any(|l| l.ends_with(" checkpoint")) {
+                continue;
+            }
+            cuts += 1;
+            let first: Vec<String> = lines[..boot].iter().map(|&l| if capture::trace(text_of(l)).is_some() { format!("{l} dump") } else { l.to_string() }).collect();
+            let whole = replay(&[first.join("\n"), lines[boot..].join("\n")].join("\n"));
+            let hb = format!("{} [hb] 1  uptime 1 s  buttons 0  dropped 0", capture::stamped(lines[boot]).unwrap().stamp);
+            for seen in [None, Some(&hb)] {
+                let r = replay(&[first.join("\n")].into_iter().chain(seen.cloned()).chain([dump.join("\n"), lines[cut + 1..].join("\n")]).collect::<Vec<_>>().join("\n"));
+                assert_eq!(r.found, whole.found, "{name} cut at {}, reset seen on {seen:?}", lines[cut]);
+            }
+        }
+    }
+    assert!(cuts > 0);
+}
+
 /// A dump typed during a `ble-trace` capture, from a ring that wrapped and one that did not: the
 /// capture tool keeps only the lines the live mirror did not carry, so the capture replays as it
 /// did without the dump, the record the mirror dropped counted as missed.
