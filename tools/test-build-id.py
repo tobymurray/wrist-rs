@@ -19,13 +19,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'tools'))
 import firmware_build  # noqa: E402
 
-ELF = 'target/thumbv8m.main-none-eabihf/release/standalone-boot'
+TARGET = 'target/thumbv8m.main-none-eabihf'
+ELF = f'{TARGET}/release/standalone-boot'
 
 
-def build(app, *features, env=None):
+def build(app, *features, env=None, profile='release'):
     """The image's ELF with `features`, and the environment build.rs gave it."""
     args = ['--features', ','.join(features)] if features else []
-    out = subprocess.run(['cargo', 'build', '--locked', '--release', '--message-format=json', *args],
+    out = subprocess.run(['cargo', 'build', '--locked', '--profile', profile, '--message-format=json', *args],
                          cwd=app, env=env, capture_output=True, text=True)
     if out.returncode:
         raise subprocess.CalledProcessError(out.returncode, args, out.stdout, out.stderr)
@@ -34,7 +35,7 @@ def build(app, *features, env=None):
         m = json.loads(line)
         if m.get('reason') == 'build-script-executed' and m['package_id'].find('standalone-boot') >= 0:
             found = dict(m['env'])
-    return (app/ELF).read_bytes(), found
+    return (app/TARGET/profile/'standalone-boot').read_bytes(), found
 
 
 def variant(features, pinned, recipe=False):
@@ -77,6 +78,18 @@ class BuildId(unittest.TestCase):
         # The same build again: the same ID and bytes.
         again, env = build(self.app, 'ble', env=self.env)
         self.assertEqual(seen.get(env['WRIST_BUILD_ID']), again)
+
+    def test_a_profile_that_inherits_release_has_its_own_id(self):
+        _, release = build(self.app, 'ble', env=self.env)
+        elf, probe = build(self.app, 'ble', env=self.env, profile='probe')
+        self.assertEqual(probe['WRIST_BUILD_VARIANT'], variant(['ble'], self.pinned).replace('local', 'profile-probe.local'))
+        self.assertNotEqual(probe['WRIST_BUILD_ID'], release['WRIST_BUILD_ID'])
+        self.assertIn(probe['WRIST_BUILD_ID'].encode(), elf)
+        # And so has each override of it in the environment.
+        for name in ['CARGO_PROFILE_PROBE_OVERFLOW_CHECKS', 'CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS']:
+            _, checked = build(self.app, env=dict(self.env, **{name: 'true'}), profile='probe')
+            _, plain = build(self.app, env=self.env, profile='probe')
+            self.assertNotEqual(checked['WRIST_BUILD_ID'], plain['WRIST_BUILD_ID'], name)
 
     def test_the_release_id_is_for_the_recipe_s_features_only(self):
         env = dict(self.env, WRIST_RELEASE_BUILD_ID='gate-test')
