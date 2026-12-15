@@ -236,6 +236,8 @@ struct Replay {
     /// This epoch began with the chip already up, and the core caught up; and its dumps so far.
     caught_up: bool,
     epoch_dumps: u32,
+    /// The capture records the answers the watch's core took, so a console `ble yes|no` is not one.
+    answers_recorded: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -321,12 +323,12 @@ impl Replay {
                 Some(Command::IntervalNow(min, max)) => {
                     self.shadow.interval_now(now, min, max);
                 }
-                Some(Command::Answer(yes)) => {
+                Some(Command::Answer(yes)) if !self.answers_recorded => {
                     if let Some(Ask::Compare(value)) = self.shadow.state().phone.ask() {
                         self.shadow.answer(now, value, yes);
                     }
                 }
-                None => {}
+                Some(Command::Answer(_)) | None => {}
             }
             self.push(Who::Line, format!(">> {cmd}"));
         } else if let Some(update) = text.strip_prefix("[update] ") {
@@ -504,7 +506,8 @@ fn uptime_ms(text: &str) -> Option<u64> {
 /// A watch reset starts the core again, and the host's clock carries the timeline across it.
 #[must_use]
 pub fn replay(capture: &str) -> Report {
-    let mut r = Replay { shadow: Shadow::new(INFO, boot_goals(), Record::default()), base: Some(0), last_ms: None, transfer: false, usb_update: None, caught_up: false, epoch_dumps: 0 };
+    let mut r = Replay { shadow: Shadow::new(INFO, boot_goals(), Record::default()), base: Some(0), last_ms: None, transfer: false, usb_update: None, caught_up: false, epoch_dumps: 0, answers_recorded: false };
+    r.answers_recorded = capture.lines().filter_map(|l| capture::trace(stamped(l).map_or(l, |s| s.text).trim())).any(|t| t.kind == "a" && t.packet.as_deref().and_then(record::decode_answer).is_some());
     // Driven until a start's `m` says otherwise.
     r.shadow.driven(true);
     let mut started = false;

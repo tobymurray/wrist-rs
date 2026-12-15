@@ -180,6 +180,23 @@ fn a_recorded_refusal_refuses_the_comparison_as_captured_and_as_cut() {
     }
 }
 
+/// Where the watch recorded the answers its core took, a console `ble yes` is not one: here the
+/// line came before the comparison's timeout and the watch's core took it after.
+#[test]
+fn a_console_answer_counts_only_where_the_watch_recorded_none() {
+    let numeric_then = |more: &[&str]| {
+        let mut lines: Vec<String> = fixture("bluez-cable.log").lines().take(16).map(str::to_string).collect();
+        lines.push("11.814 [trace] 669052 e 04FF08090401086CEE0D00".into());
+        lines.extend(more.iter().map(ToString::to_string));
+        lines.join("\n")
+    };
+    let confirmed = |c: &str| replay(c).core_ops.iter().any(|(_, op)| matches!(op, Op::ConfirmNumeric(_, true)));
+    let late = ["40.800 [trace] 699000 g 0000", "40.850 >> usb ble yes", "40.900 [trace] 699060 a 6CEE0D0001", "45.000 == done"];
+    assert!(!confirmed(&numeric_then(&late)), "the console line answered before the watch did");
+    assert!(confirmed(&numeric_then(&["12.000 >> usb ble yes", "13.000 == done"])), "a capture with no answers recorded");
+    assert!(confirmed(&numeric_then(&["12.000 >> usb ble yes", "12.100 [trace] 669400 a 01", "13.000 == done"])), "an older image's answer, unreadable");
+}
+
 /// A record of the watch's own the replay cannot read is no event of the chip's.
 #[test]
 fn a_record_the_replay_cannot_read_is_not_the_chips() {
