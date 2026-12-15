@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- `command_status`, the Command Status event the chip answers a command with.
+
 ## 0.2.0
 
 Breaking: `VendorEvent::NumericComparison`'s `value` is a `SixDigits`, not a `u32`. A value
