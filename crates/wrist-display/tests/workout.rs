@@ -29,6 +29,21 @@ fn ready_shows_the_strap_the_room_and_select() {
     assert_eq!(texts(&Workout::of(&Sensor::NONE, Recording::Ready { room_s: None, refused: None })), ["WORKOUT", "none chosen", "Select starts"]);
 }
 
+/// The squash page is the workout page under its own title.
+#[test]
+fn the_squash_page_is_the_workout_page_titled_squash() {
+    for recording in [READY, Recording::Warning { left: 4 }, Recording::Running { elapsed_s: 3_725, laps: 2, confirm: false }, Recording::Running { elapsed_s: 5, laps: 0, confirm: true }] {
+        let w = Workout::of(&live(72, None), recording);
+        let mut want = texts(&w);
+        for t in &mut want {
+            if t == "WORKOUT" {
+                *t = "SQUASH".into();
+            }
+        }
+        assert_eq!(texts(&w.titled(Msg::WorkoutSquashTitle)), want, "{recording:?}");
+    }
+}
+
 /// A reading no longer current is not a heart rate: the strap's state, or that there is none.
 #[test]
 fn a_stale_reading_is_no_heart_rate() {

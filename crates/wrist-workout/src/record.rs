@@ -25,8 +25,16 @@ pub const CARDIO: Kind = Kind {
     word: "cardio",
 };
 
+/// Heart rate alone, as FIT's racket and squash.
+pub const SQUASH: Kind = Kind {
+    sport: Sport::RACKET.get(),
+    sub_sport: SubSport::SQUASH.get(),
+    channels: Channels::HEART_RATE,
+    word: "squash",
+};
+
 /// Every kind the watch records.
-pub const KINDS: &[Kind] = &[CARDIO];
+pub const KINDS: &[Kind] = &[CARDIO, SQUASH];
 
 impl Kind {
     /// A start of this kind at `utc`, in the zone `zone_quarters` east.
@@ -256,6 +264,7 @@ mod tests {
             assert!(leg.check().is_ok(), "{}", k.word);
         }
         assert_eq!((CARDIO.sport, CARDIO.sub_sport), (10, 26));
+        assert_eq!((SQUASH.sport, SQUASH.sub_sport), (64, 94));
     }
 
     #[test]
@@ -280,6 +289,9 @@ mod tests {
             zone_quarters: None,
         };
         assert_eq!(Kind::of(&header, KINDS), Some(&CARDIO));
+        let squash = Header { sport: 64, sub_sport: 94, ..header };
+        assert_eq!(Kind::of(&squash, KINDS), Some(&SQUASH));
+        assert_eq!(SQUASH.start(7, None), Start { sport: 64, sub_sport: 94, zone_quarters: None, ..start });
         for other in [
             Header { sport: 1, ..header },
             Header { sub_sport: 0, ..header },

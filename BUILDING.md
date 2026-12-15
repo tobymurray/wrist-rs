@@ -121,7 +121,8 @@ Stop anything else holding the port first. After an update, wait until `boot` sa
 build's release zip, `manifest.json` or image. The UNA Dev Tool hears the image's UART as well, under the conditions in
 [HARDWARE.md](HARDWARE.md#debug-and-boot).
 
-`workout list` on the console numbers the stored workouts. `tools/wrist-fit.py N` saves one
+`workout list` on the console numbers the stored workouts and names each one's kind, cardio or
+squash; `workout start squash` starts a squash recording, as Select on the squash page does. `tools/wrist-fit.py N` saves one
 as a FIT file, rendered on this machine by `cargo run -p wrist-fit` from the log the watch sends,
 and marks it archived once the file is whole. A full log drops its oldest workouts, archived or
 not; once only a few more fit before one not archived goes, Select on the workout page warns

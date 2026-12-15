@@ -41,8 +41,9 @@ fn arg(s: &str) -> Option<&str> {
 fn strap(s: &str, recording: Recording) -> Workout {
     match s {
         "none" => Workout::of(&Sensor::NONE, recording),
-        "off" => Workout { symbol: None, bpm: None, state: Some(Msg::SensorRadioOff), recording },
+        "off" => Workout { title: Msg::WorkoutTitle, symbol: None, bpm: None, state: Some(Msg::SensorRadioOff), recording },
         bpm => Workout {
+            title: Msg::WorkoutTitle,
             symbol: Some(Symbol { shape: Shape::Heart, mark: Mark::Solid, tint: Tint::Ink }),
             bpm: Some(bpm.parse().expect("none, off or a heart rate")),
             state: None,

@@ -425,6 +425,8 @@ pub fn compose_sensor(sensor: &Sensor, locale: &Locale, faces: &Faces) -> (Glass
 /// What the workout page shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Workout {
+    /// The page's title: what kind of workout it records.
+    pub title: Msg,
     /// The strap's symbol as the face's row shows it.
     pub symbol: Option<Symbol>,
     /// The strap's current heart rate.
@@ -452,7 +454,13 @@ impl Workout {
     #[must_use]
     pub fn of(sensor: &Sensor, recording: Recording) -> Self {
         let bpm = sensor.reading.filter(|r| r.stale_s.is_none()).map(|r| r.value);
-        Self { symbol: sensor.symbol, bpm, state: sensor.state, recording }
+        Self { title: Msg::WorkoutTitle, symbol: sensor.symbol, bpm, state: sensor.state, recording }
+    }
+
+    /// The same page under `title`.
+    #[must_use]
+    pub const fn titled(self, title: Msg) -> Self {
+        Self { title, ..self }
     }
 }
 
@@ -476,7 +484,7 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
     if let Some(symbol) = w.symbol {
         b.at(faces.words, SENSOR_SYMBOL, |l| push_symbol(l, symbol));
     }
-    b.at(faces.words, TITLE, |l| locale.message(l, Msg::WorkoutTitle));
+    b.at(faces.words, TITLE, |l| locale.message(l, w.title));
     // While recording the symbol alone says what the strap is doing, as on the face.
     let heart = |state: Option<Msg>| {
         move |l: &mut Line| match (w.bpm, state) {

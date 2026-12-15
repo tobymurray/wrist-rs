@@ -730,7 +730,7 @@ pub fn to_face() {
 /// Leaving `page`: the workout page's state cleared; other than by its own buttons (an alarm, a
 /// pairing, its wait ending), the picker closed, its scan stopped.
 fn left_page(page: Page) {
-    if page == Page::Workout {
+    if page.records() {
         workout::page_left();
     }
     #[cfg(feature = "ble")]
@@ -1071,10 +1071,11 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
         wake_display();
         return;
     }
-    if NAV.lock(|n| n.get().page()) == Page::Workout && workout::press(uart, press, made_ms) != wrist_logic::workout::Pressed::Pages {
+    let up = NAV.lock(|n| n.get().page());
+    if up.records() && workout::press(uart, press, made_ms, up) != wrist_logic::workout::Pressed::Pages {
         NAV.lock(|n| {
             let mut nav = n.get();
-            nav.show(Page::Workout, now_ms());
+            nav.show(up, now_ms());
             n.set(nav);
         });
         wake_display();
@@ -1088,7 +1089,7 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
         n.set(nav);
         (moved, before, nav.page(), action)
     });
-    if moved && before == Page::Workout {
+    if moved && before.records() {
         left_page(before);
     }
     if let Some(action) = action {
@@ -1151,7 +1152,7 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
             show_page(held);
         }
         let page = nav_now().0;
-        let (recording_view, next_second) = workout_view(page);
+        let (recording_view, title, next_second) = workout_view(page);
         let reading_due = if power::on_battery() { new_minute } else { Instant::now() >= next_reading };
         // A page opened on battery would otherwise show a reading up to a minute old.
         if reading_due || (page == Page::Battery && shown_page != Page::Battery) {
@@ -1164,7 +1165,7 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
         let restart = restart_screen();
         if let Some(panel) = panel.as_mut() {
             let t0 = Instant::now();
-            let (composed, short) = compose_page(page, soc_pct, cell_mv, recording_view, restart);
+            let (composed, short) = compose_page(page, soc_pct, cell_mv, (recording_view, title), restart);
             glass::note_max(&glass::MAX_COMPOSE_US, elapsed_us(t0));
             embassy_futures::yield_now().await;
             show(panel, fb, scenes, uart, &mut drawn, (&composed, short)).await;
@@ -1248,17 +1249,17 @@ fn act(action: Action) {
     let _ = action;
 }
 
-/// What the workout page shows now, while it is up, and when it next changes by itself: the
-/// recording's next second, or the stop's question or a start's warning timing out.
-fn workout_view(page: Page) -> (pages::Recording, Option<u64>) {
-    if page != Page::Workout {
-        return (pages::Recording::Ready { room_s: None, refused: None }, None);
+/// What a workout page shows now, while one is up, its title, and when it next changes by itself:
+/// the recording's next second, or the stop's question or a start's warning timing out.
+fn workout_view(page: Page) -> (pages::Recording, wrist_display::l10n::Msg, Option<u64>) {
+    if !page.records() {
+        return (pages::Recording::Ready { room_s: None, refused: None }, wrist_display::l10n::Msg::WorkoutTitle, None);
     }
-    workout::view(now_ms())
+    workout::view(now_ms(), page)
 }
 
 /// The page, or the reset's screen or the console's stress screen in its place.
-fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, recording: pages::Recording, restart: Option<pages::Restart>) -> (Glass, pages::Short) {
+fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, (recording, title): (pages::Recording, wrist_display::l10n::Msg), restart: Option<pages::Restart>) -> (Glass, pages::Short) {
     if let Some(r) = restart {
         return pages::compose_restart(r, &pages::EN_GB, pages::FACES);
     }
@@ -1284,10 +1285,10 @@ fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, recording
         #[cfg(feature = "ble")]
         Page::Picker => pages::compose_picker(&ble::picker::view(), locale, pages::FACES),
         #[cfg(feature = "ble")]
-        Page::Workout => pages::compose_workout(&pages::Workout::of(&ble::sensor(), recording), locale, pages::FACES),
+        Page::Workout | Page::Squash => pages::compose_workout(&pages::Workout::of(&ble::sensor(), recording).titled(title), locale, pages::FACES),
         #[cfg(not(feature = "ble"))]
-        Page::Bluetooth | Page::Sensor | Page::Picker | Page::Workout => {
-            let _ = recording;
+        Page::Bluetooth | Page::Sensor | Page::Picker | Page::Workout | Page::Squash => {
+            let _ = (recording, title);
             pages::compose(&glass::status(soc_pct), locale, pages::FACES)
         }
         Page::About => pages::compose_about(

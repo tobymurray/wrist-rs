@@ -84,6 +84,8 @@ pub enum Page {
     Sensor,
     /// A workout: starting one, or the one being recorded.
     Workout,
+    /// The workout page for a game of squash: its recording is squash's.
+    Squash,
     /// The version and the build ID.
     About,
     /// Choosing the sensor: from the sensor page's Select, not on the way of Up and Down.
@@ -91,7 +93,7 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 6] = [Self::Face, Self::Battery, Self::Bluetooth, Self::Sensor, Self::Workout, Self::About];
+    pub const ALL: [Self; 7] = [Self::Face, Self::Battery, Self::Bluetooth, Self::Sensor, Self::Workout, Self::Squash, Self::About];
     /// An image without Bluetooth's.
     pub const WITHOUT_BLUETOOTH: [Self; 3] = [Self::Face, Self::Battery, Self::About];
 
@@ -103,9 +105,16 @@ impl Page {
             Self::Bluetooth => "bluetooth",
             Self::Sensor => "sensor",
             Self::Workout => "workout",
+            Self::Squash => "squash",
             Self::About => "about",
             Self::Picker => "picker",
         }
+    }
+
+    /// A workout page: one that starts, laps and stops a recording.
+    #[must_use]
+    pub const fn records(self) -> bool {
+        matches!(self, Self::Workout | Self::Squash)
     }
 }
 
@@ -195,14 +204,14 @@ const _: () = assert!(GLANCE_MS < WORK_MS);
 impl Page {
     /// How long this page stays without a press while `pairing` waits and a workout is
     /// `recording` or not, `None` for as long as it likes: the face always, the Bluetooth page
-    /// through a pairing's digits and the workout page through a recording.
+    /// through a pairing's digits and a workout page through a recording.
     #[must_use]
     pub const fn wait_ms(self, pairing: Option<Ask>, recording: bool) -> Option<u64> {
         match (self, pairing) {
             (Self::Face, _) | (Self::Bluetooth, Some(_)) => None,
-            (Self::Workout, _) if recording => None,
+            (Self::Workout | Self::Squash, _) if recording => None,
             (Self::Battery | Self::Bluetooth | Self::About, _) => Some(GLANCE_MS),
-            (Self::Sensor | Self::Picker | Self::Workout, _) => Some(WORK_MS),
+            (Self::Sensor | Self::Picker | Self::Workout | Self::Squash, _) => Some(WORK_MS),
         }
     }
 }
@@ -371,7 +380,7 @@ mod tests {
     #[test]
     fn every_short_press_from_every_page() {
         use Button::{Back, Down, Select, Up};
-        use Page::{About, Battery, Bluetooth, Face, Sensor, Workout};
+        use Page::{About, Battery, Bluetooth, Face, Sensor, Squash, Workout};
         for (pages, table) in [
             (
                 &Page::WITHOUT_BLUETOOTH[..],
@@ -396,8 +405,10 @@ mod tests {
                     (Sensor, Up, Bluetooth),
                     (Sensor, Down, Workout),
                     (Workout, Up, Sensor),
-                    (Workout, Down, About),
-                    (About, Up, Workout),
+                    (Workout, Down, Squash),
+                    (Squash, Up, Workout),
+                    (Squash, Down, About),
+                    (About, Up, Squash),
                     (About, Down, Face),
                 ][..],
             ),
@@ -417,7 +428,7 @@ mod tests {
     /// Each page names itself, no two alike.
     #[test]
     fn every_page_has_its_own_name() {
-        let pages = [Page::Face, Page::Battery, Page::Bluetooth, Page::Sensor, Page::Workout, Page::About, Page::Picker];
+        let pages = [Page::Face, Page::Battery, Page::Bluetooth, Page::Sensor, Page::Workout, Page::Squash, Page::About, Page::Picker];
         let names: std::collections::BTreeSet<_> = pages.iter().map(|p| p.name()).collect();
         assert_eq!(names.len(), pages.len());
         assert_eq!(Page::Picker.name(), "picker");
@@ -538,7 +549,7 @@ mod tests {
             for page in [Page::Battery, Page::About] {
                 assert_eq!(page.wait_ms(pairing, false), Some(GLANCE_MS), "{page:?}");
             }
-            for page in [Page::Sensor, Page::Picker, Page::Workout] {
+            for page in [Page::Sensor, Page::Picker, Page::Workout, Page::Squash] {
                 assert_eq!(page.wait_ms(pairing, false), Some(WORK_MS), "{page:?}");
             }
         }
@@ -591,22 +602,25 @@ mod tests {
         assert_eq!(nav.tick(60_000 + WORK_MS, None, false), Some(Page::Sensor));
     }
 
-    /// A recording keeps the workout page up, and only that page; once it ends the page's usual
+    /// A recording keeps a workout page up, and only those pages; once it ends the page's usual
     /// wait runs from the last press.
     #[test]
-    fn the_workout_page_stays_while_recording() {
+    fn the_workout_pages_stay_while_recording() {
         for page in Page::ALL.into_iter().chain([Page::Picker]) {
-            if page != Page::Workout {
+            assert_eq!(page.records(), matches!(page, Page::Workout | Page::Squash), "{page:?}");
+            if !page.records() {
                 assert_eq!(page.wait_ms(None, true), page.wait_ms(None, false), "{page:?}");
             }
         }
-        let mut nav = Nav::with(&Page::ALL);
-        assert!(nav.show(Page::Workout, 1_000));
-        assert_eq!(nav.deadline_ms(None, true), None);
-        assert_eq!(nav.tick(u64::MAX, None, true), None);
-        assert_eq!(nav.tick(1_000 + WORK_MS - 1, None, false), None);
-        assert_eq!(nav.tick(1_000 + WORK_MS, None, false), Some(Page::Workout));
-        assert!(!Nav::new().show(Page::Workout, 0), "not in an image without Bluetooth");
+        for page in [Page::Workout, Page::Squash] {
+            let mut nav = Nav::with(&Page::ALL);
+            assert!(nav.show(page, 1_000));
+            assert_eq!(nav.deadline_ms(None, true), None);
+            assert_eq!(nav.tick(u64::MAX, None, true), None);
+            assert_eq!(nav.tick(1_000 + WORK_MS - 1, None, false), None);
+            assert_eq!(nav.tick(1_000 + WORK_MS, None, false), Some(page));
+            assert!(!Nav::new().show(page, 0), "not in an image without Bluetooth");
+        }
     }
 
     #[test]
