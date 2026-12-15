@@ -12,7 +12,7 @@ use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, MAX_PERIPHERALS};
 use wrist_ble::policy::phone::{Ask, PHONE_SINCE};
 use wrist_ble::policy::{status, State};
 use wrist_bluenrg2::shadow::verdict::{Act, Disagreement};
-use wrist_bluenrg2::shadow::{record, trace, DriverOp, Excuse, Observer, Shadow, Unread, LOST};
+use wrist_bluenrg2::shadow::{is_op, record, trace, DriverOp, Excuse, Observer, Shadow, Unread, LOST};
 use wrist_bluenrg2::INFO;
 
 use crate::capture::{self, command, stamped, Command, Profile};
@@ -171,6 +171,8 @@ impl Record {
 }
 
 impl Observer for Record {
+    const RECORD: bool = true;
+
     fn event(&mut self, at: Instant, e: &RadioEvent) {
         self.push(at, Who::Event, format!("{e:?}"));
     }
@@ -606,6 +608,16 @@ fn since_by(kind: u8, record: &mut [u8], to: impl Fn(u64) -> u64) {
     }
 }
 
+/// Whether `line` is the chip's reply to one of the driver's operations, which a capture holds
+/// only from the driver that traced them.
+fn replies(line: &str) -> bool {
+    let text = stamped(line).map_or(line, |s| s.text);
+    capture::trace(text.trim()).and_then(|t| t.packet.filter(|_| t.kind == "e")).is_some_and(|p| match bluenrg2::parse(&p) {
+        bluenrg2::Event::CommandStatus { cmd_opcode, .. } | bluenrg2::Event::CommandComplete { cmd_opcode, .. } => is_op(cmd_opcode),
+        _ => false,
+    })
+}
+
 /// The uptime a dump's last line (`[ble] dump next <n> at <s>.<ms>`) says it was printed at.
 fn dumped_at(text: &str) -> Option<u64> {
     let rest = text.trim().strip_prefix("[ble] dump next ")?;
@@ -633,6 +645,9 @@ pub fn replay(capture: &str) -> Report {
     r.answers_recorded = capture.lines().filter_map(|l| capture::trace(stamped(l).map_or(l, |s| s.text).trim())).any(|t| t.kind == "a" && t.packet.as_deref().and_then(record::decode_answer).is_some());
     // Driven until a start's `m` says otherwise.
     r.shadow.driven(true);
+    if capture.lines().any(replies) {
+        r.shadow.replies();
+    }
     let mut started = false;
     let mut goals_first = false;
     let mut offset: Option<i64> = None;
