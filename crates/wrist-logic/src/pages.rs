@@ -86,6 +86,8 @@ pub enum Page {
     Workout,
     /// The workout page for a game of squash: its recording is squash's.
     Squash,
+    /// The workout page for volleyball.
+    Volleyball,
     /// The version and the build ID.
     About,
     /// Choosing the sensor: from the sensor page's Select, not on the way of Up and Down.
@@ -97,10 +99,11 @@ pub enum Page {
 pub enum RecordingPage {
     Cardio,
     Squash,
+    Volleyball,
 }
 
 impl Page {
-    pub const ALL: [Self; 7] = [Self::Face, Self::Battery, Self::Bluetooth, Self::Sensor, Self::Workout, Self::Squash, Self::About];
+    pub const ALL: [Self; 8] = [Self::Face, Self::Battery, Self::Bluetooth, Self::Sensor, Self::Workout, Self::Squash, Self::Volleyball, Self::About];
     /// An image without Bluetooth's.
     pub const WITHOUT_BLUETOOTH: [Self; 3] = [Self::Face, Self::Battery, Self::About];
 
@@ -113,6 +116,7 @@ impl Page {
             Self::Sensor => "sensor",
             Self::Workout => "workout",
             Self::Squash => "squash",
+            Self::Volleyball => "volleyball",
             Self::About => "about",
             Self::Picker => "picker",
         }
@@ -124,6 +128,7 @@ impl Page {
         match self {
             Self::Workout => Some(RecordingPage::Cardio),
             Self::Squash => Some(RecordingPage::Squash),
+            Self::Volleyball => Some(RecordingPage::Volleyball),
             Self::Face | Self::Battery | Self::Bluetooth | Self::Sensor | Self::About | Self::Picker => None,
         }
     }
@@ -397,7 +402,7 @@ mod tests {
     #[test]
     fn every_short_press_from_every_page() {
         use Button::{Back, Down, Select, Up};
-        use Page::{About, Battery, Bluetooth, Face, Sensor, Squash, Workout};
+        use Page::{About, Battery, Bluetooth, Face, Sensor, Squash, Volleyball, Workout};
         for (pages, table) in [
             (
                 &Page::WITHOUT_BLUETOOTH[..],
@@ -424,8 +429,10 @@ mod tests {
                     (Workout, Up, Sensor),
                     (Workout, Down, Squash),
                     (Squash, Up, Workout),
-                    (Squash, Down, About),
-                    (About, Up, Squash),
+                    (Squash, Down, Volleyball),
+                    (Volleyball, Up, Squash),
+                    (Volleyball, Down, About),
+                    (About, Up, Volleyball),
                     (About, Down, Face),
                 ][..],
             ),
@@ -445,9 +452,8 @@ mod tests {
     /// Each page names itself, no two alike.
     #[test]
     fn every_page_has_its_own_name() {
-        let pages = [Page::Face, Page::Battery, Page::Bluetooth, Page::Sensor, Page::Workout, Page::Squash, Page::About, Page::Picker];
-        let names: std::collections::BTreeSet<_> = pages.iter().map(|p| p.name()).collect();
-        assert_eq!(names.len(), pages.len());
+        let names: std::collections::BTreeSet<_> = Page::ALL.into_iter().chain([Page::Picker]).map(Page::name).collect();
+        assert_eq!(names.len(), Page::ALL.len() + 1);
         assert_eq!(Page::Picker.name(), "picker");
     }
 
@@ -566,7 +572,7 @@ mod tests {
             for page in [Page::Battery, Page::About] {
                 assert_eq!(page.wait_ms(pairing, false), Some(GLANCE_MS), "{page:?}");
             }
-            for page in [Page::Sensor, Page::Picker, Page::Workout, Page::Squash] {
+            for page in [Page::Sensor, Page::Picker, Page::Workout, Page::Squash, Page::Volleyball] {
                 assert_eq!(page.wait_ms(pairing, false), Some(WORK_MS), "{page:?}");
             }
         }
@@ -627,6 +633,7 @@ mod tests {
             let kind = match page {
                 Page::Workout => Some(RecordingPage::Cardio),
                 Page::Squash => Some(RecordingPage::Squash),
+                Page::Volleyball => Some(RecordingPage::Volleyball),
                 _ => None,
             };
             assert_eq!(page.recording_kind(), kind, "{page:?}");
@@ -634,7 +641,7 @@ mod tests {
                 assert_eq!(page.wait_ms(None, true), page.wait_ms(None, false), "{page:?}");
             }
         }
-        for page in [Page::Workout, Page::Squash] {
+        for page in [Page::Workout, Page::Squash, Page::Volleyball] {
             let mut nav = Nav::with(&Page::ALL);
             assert!(nav.show(page, 1_000));
             assert_eq!(nav.deadline_ms(None, true), None);

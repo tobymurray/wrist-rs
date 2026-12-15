@@ -29,21 +29,19 @@ fn ready_shows_the_strap_the_room_and_select() {
     assert_eq!(texts(&Workout::of(&Sensor::NONE, Recording::Ready { room_s: None, refused: None })), ["WORKOUT", "none chosen", "Select starts"]);
 }
 
-/// The squash page is the workout page under its own title.
+/// The sport pages share the workout layout and change its title.
 #[test]
-fn the_squash_page_is_the_workout_page_titled_squash() {
+fn the_sport_pages_share_the_workout_layout() {
     for recording in [READY, Recording::Warning { left: 4 }, Recording::Running { elapsed_s: 3_725, laps: 2, confirm: false }, Recording::Running { elapsed_s: 5, laps: 0, confirm: true }] {
         let w = Workout::of(&live(72, None), recording);
         let cardio = texts(&w);
-        let mut want = cardio.clone();
-        for t in &mut want {
-            if t == "WORKOUT" {
-                *t = "SQUASH".into();
-            }
+        for (title, heading) in [(WorkoutTitle::Squash, "SQUASH"), (WorkoutTitle::Volleyball, "VOLLEYBALL")] {
+            let mut want = cardio.clone();
+            want[1] = heading.into();
+            let sport = w.titled(title);
+            assert_eq!(texts(&sport), want, "{recording:?}");
+            assert_eq!(texts(&sport.titled(WorkoutTitle::Cardio)), cardio, "{recording:?}");
         }
-        let squash = w.titled(WorkoutTitle::Squash);
-        assert_eq!(texts(&squash), want, "{recording:?}");
-        assert_eq!(texts(&squash.titled(WorkoutTitle::Cardio)), cardio, "{recording:?}");
     }
 }
 

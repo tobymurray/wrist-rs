@@ -5,7 +5,7 @@ use wrist_workout::dump::Tally;
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::{QUAD, QUADS_PER_PAGE};
-use wrist_workout::record::CARDIO;
+use wrist_workout::record::{CARDIO, VOLLEYBALL};
 use wrist_workout::{DropUnarchived, Flash, Log, Start, MAX_PAGES};
 
 const START_UTC: u32 = 1_765_405_223;
@@ -52,6 +52,19 @@ fn a_dump_renders_byte_for_byte_as_the_watch_would() {
     let (got, summary) = wrist_fit::render(&mut parsed, 1, 60).unwrap();
     assert_eq!(got, want);
     assert_eq!(wrist_fit::file_name(&summary), "2025-12-10-1720-cardio-1.fit");
+}
+
+#[test]
+fn a_volleyball_dump_exports_with_the_sport_in_its_name() {
+    let (mut log, _) = Log::mount(FakeFlash::new(4, 7), DropUnarchived::Refuse).unwrap();
+    let id = log.start(VOLLEYBALL.start(START_UTC, Some(-20))).unwrap();
+    log.heart_rate(0, Some(125)).unwrap();
+    log.stop(1).unwrap();
+
+    let mut parsed = wrist_fit::parse(&dump(log.flash(), None)).unwrap();
+    let (_, summary) = wrist_fit::render(&mut parsed, id, 60).unwrap();
+    assert_eq!((summary.header.sport, summary.header.sub_sport), (75, 0));
+    assert_eq!(wrist_fit::file_name(&summary), "2025-12-10-1720-volleyball-1.fit");
 }
 
 #[test]

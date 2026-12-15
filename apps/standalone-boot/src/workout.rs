@@ -9,7 +9,7 @@ use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMu
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
-use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, Kind, WallClock, CARDIO, KINDS, SQUASH};
+use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, Kind, WallClock, CARDIO, KINDS, SQUASH, VOLLEYBALL};
 use wrist_workout::{DropUnarchived, Ending, Error, Log, Scanned, Summary};
 
 use wrist_display::glass::pages::{Recording, WorkoutTitle};
@@ -119,6 +119,7 @@ const fn kind_of(page: RecordingPage) -> &'static Kind {
     match page {
         RecordingPage::Cardio => &CARDIO,
         RecordingPage::Squash => &SQUASH,
+        RecordingPage::Volleyball => &VOLLEYBALL,
     }
 }
 
@@ -204,7 +205,11 @@ fn clock_set() -> bool {
 pub fn view(now_ms: u64, page_up: RecordingPage) -> (Recording, WorkoutTitle, Option<u64>) {
     let kind = with(|w| w.session.as_ref().map(|s| s.kind)).flatten().unwrap_or(kind_of(page_up));
     let (recording, next) = view_of(now_ms, kind);
-    let title = if *kind == SQUASH { WorkoutTitle::Squash } else { WorkoutTitle::Cardio };
+    let title = match *kind {
+        SQUASH => WorkoutTitle::Squash,
+        VOLLEYBALL => WorkoutTitle::Volleyball,
+        _ => WorkoutTitle::Cardio,
+    };
     (recording, title, next)
 }
 

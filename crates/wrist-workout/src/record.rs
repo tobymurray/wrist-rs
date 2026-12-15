@@ -33,8 +33,16 @@ pub const SQUASH: Kind = Kind {
     word: "squash",
 };
 
+/// Heart rate alone, as FIT's volleyball with the generic sub-sport.
+pub const VOLLEYBALL: Kind = Kind {
+    sport: Sport::VOLLEYBALL.get(),
+    sub_sport: SubSport::GENERIC.get(),
+    channels: Channels::HEART_RATE,
+    word: "volleyball",
+};
+
 /// Every kind the watch records.
-pub const KINDS: &[Kind] = &[CARDIO, SQUASH];
+pub const KINDS: &[Kind] = &[CARDIO, SQUASH, VOLLEYBALL];
 
 impl Kind {
     /// A start of this kind at `utc`, in the zone `zone_quarters` east.
@@ -271,6 +279,7 @@ mod tests {
         }
         assert_eq!((CARDIO.sport, CARDIO.sub_sport), (10, 26));
         assert_eq!((SQUASH.sport, SQUASH.sub_sport), (64, 94));
+        assert_eq!((VOLLEYBALL.sport, VOLLEYBALL.sub_sport), (75, 0));
     }
 
     #[test]

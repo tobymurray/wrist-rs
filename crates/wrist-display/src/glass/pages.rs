@@ -427,6 +427,7 @@ pub fn compose_sensor(sensor: &Sensor, locale: &Locale, faces: &Faces) -> (Glass
 pub enum WorkoutTitle {
     Cardio,
     Squash,
+    Volleyball,
 }
 
 impl WorkoutTitle {
@@ -434,6 +435,7 @@ impl WorkoutTitle {
         match self {
             Self::Cardio => Msg::WorkoutTitle,
             Self::Squash => Msg::WorkoutSquashTitle,
+            Self::Volleyball => Msg::WorkoutVolleyballTitle,
         }
     }
 }
