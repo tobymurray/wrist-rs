@@ -1,6 +1,6 @@
 //! Repainting the columns that changed leaves the frame a full render draws, whatever was there.
 
-use wrist_logic::pages::Pairing;
+use wrist_ble::policy::phone::Ask;
 use wrist_display::glass::pages::{
     compose, compose_about, compose_battery, compose_bluetooth, render, repaint, About, Battery, Bluetooth, Clock, Date, Faces,
     Status, ATKINSON, BUILT_IN, EN_GB, POPPINS,
@@ -160,18 +160,18 @@ fn the_bluetooth_page_through_every_state_and_back() {
         PhoneStatus::Unreachable { reason: Unreachable::Hidden, since: Millis(0) },
         PhoneStatus::Discoverable { interval_ms: None },
         PhoneStatus::Securing,
-        PhoneStatus::Pairing { value: wrist_ble::SixDigits::from_low_digits(1), left: Millis(0) },
+        PhoneStatus::Pairing { ask: None, left: Millis(0) },
         PhoneStatus::Connected,
         PhoneStatus::Fault { cause: FaultCause::StartFailed, retry_at: wrist_ble::Instant(0) },
     ];
     for faces in FAMILIES {
-        let bt = |phone, prompt, bonded| compose_bluetooth(&Bluetooth { phone, prompt, bonded: Some(bonded), key: None, retry: None }, &EN_GB, faces).0;
-        let mut frames: Vec<_> = phones.iter().map(|&p| bt(p, None, 2)).collect();
-        frames.extend(phones.iter().rev().map(|&p| bt(p, None, 3)));
-        frames.push(bt(PhoneStatus::Pairing { value: wrist_ble::SixDigits::from_low_digits(1), left: Millis(0) }, Some((Pairing::Compare, wrist_ble::SixDigits::from_low_digits(42_517))), 3));
-        frames.push(bt(PhoneStatus::Connected, None, 4));
-        frames.push(bt(PhoneStatus::Pairing { value: wrist_ble::SixDigits::from_low_digits(1), left: Millis(0) }, Some((Pairing::Passkey, wrist_ble::SixDigits::from_low_digits(913_004))), 4));
-        frames.push(bt(PhoneStatus::Off, None, 4));
+        let bt = |phone, bonded| compose_bluetooth(&Bluetooth { phone, bonded: Some(bonded), key: None, retry: None }, &EN_GB, faces).0;
+        let mut frames: Vec<_> = phones.iter().map(|&p| bt(p, 2)).collect();
+        frames.extend(phones.iter().rev().map(|&p| bt(p, 3)));
+        frames.push(bt(PhoneStatus::Pairing { ask: Some(Ask::Compare(wrist_ble::SixDigits::from_low_digits(42_517))), left: Millis(0) }, 3));
+        frames.push(bt(PhoneStatus::Connected, 4));
+        frames.push(bt(PhoneStatus::Pairing { ask: Some(Ask::Passkey(wrist_ble::SixDigits::from_low_digits(913_004))), left: Millis(0) }, 4));
+        frames.push(bt(PhoneStatus::Off, 4));
         frames.push(face(faces, 9, 41, 27, Some(87)));
         walk(faces.name, &frames);
     }

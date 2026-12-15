@@ -6,6 +6,7 @@ use wrist_ble::{Change, Millis, ResetCause, SchedKind};
 use wrist_ble::policy::chip::{Chip, FaultCause};
 use wrist_ble::policy::engine::Input;
 use wrist_ble::policy::goals::{Goals, Power};
+use wrist_ble::policy::phone::Ask;
 use wrist_ble_sim::peers::{Keys, Os, Phone};
 use wrist_ble_sim::sim::{on, Sim};
 
@@ -78,7 +79,11 @@ fn run(s: &mut Sim, script: &[(u32, Act)]) {
                 s.fake.unknown(0x0C99);
                 unknown += 1;
             }
-            Act::Answer(yes) => s.input(Input::Answer(yes)),
+            Act::Answer(yes) => {
+                if let Some(Ask::Compare(value)) = s.core.state.phone.ask() {
+                    s.input(Input::Answer(value, yes));
+                }
+            }
             Act::Diverge(units) => s.fake.diverge(Box::new(move |_, c| match c {
                 Change::Advertise(Some(p)) if p.interval_min.as_u16() == units => Some(SchedKind::LengthFailed),
                 _ => None,

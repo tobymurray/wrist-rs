@@ -10,9 +10,8 @@ use inscribed_disc::{Abgr2222, Surface};
 
 use crate::l10n::Msg;
 
+use wrist_ble::policy::phone::Ask;
 use wrist_ble::policy::status::{PhoneStatus, Unreachable};
-use wrist_ble::SixDigits;
-use wrist_logic::pages::Pairing;
 use wrist_logic::workout::Refusal;
 
 use crate::glass::peers::{phone_link, Reading, Row, Sensor};
@@ -249,11 +248,9 @@ pub fn compose_about(a: &About<'_>, locale: &Locale, faces: &Faces) -> (Glass, S
 /// What the Bluetooth page shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bluetooth {
-    /// The phone's link, the radio's state folded in: the page's switch, its state's word and
-    /// the rune beside it all come from it, so they never disagree.
+    /// The phone's link, the radio's state folded in: the page's switch or a pairing's digits,
+    /// its state's word and the rune beside it all come from it, so they never disagree.
     pub phone: PhoneStatus,
-    /// Six digits the wearer is asked about while pairing.
-    pub prompt: Option<(Pairing, SixDigits)>,
     /// The centrals the chip keeps keys for, if read.
     pub bonded: Option<u8>,
     /// A pairing key the watch and a central disagree about: a notice in place of the count.
@@ -302,11 +299,12 @@ pub fn compose_bluetooth(bt: &Bluetooth, locale: &Locale, faces: &Faces) -> (Gla
     let rune = phone_link(bt.phone).map(|l| l.symbol);
     let state = phone_word(bt.phone);
     let held = matches!(bt.phone, PhoneStatus::Fault { .. });
-    if let Some((pairing, value)) = bt.prompt {
+    if let Some(ask) = bt.phone.ask() {
+        let (Ask::Compare(value) | Ask::Passkey(value)) = ask;
         b.at(faces.words, TITLE, |l| locale.message(l, Msg::BluetoothTitle));
         b.at(faces.words, BT_STATE, |l| beside(l, rune, |l| locale.message(l, state)));
         b.at(faces.charge, BT_DIGITS, |l| l.push_verbatim(value.digits().as_str()));
-        if pairing == Pairing::Compare {
+        if let Ask::Compare(_) = ask {
             b.at(faces.id, BT_HINT, |l| locale.message(l, Msg::BluetoothSelectMatches));
             b.at(faces.id, BT_HINT_2, |l| locale.message(l, Msg::BluetoothBackNoMatch));
         } else {

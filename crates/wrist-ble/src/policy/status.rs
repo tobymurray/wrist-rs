@@ -3,13 +3,13 @@
 
 use core::fmt::{self, Write};
 
-use crate::{Instant, Millis, SixDigits};
+use crate::{Instant, Millis};
 
 use crate::policy::chip::{Chip, FaultCause};
 use crate::policy::goals::MAX_PERIPHERALS;
 use crate::policy::invariants::REACHABLE_GAP;
 use crate::policy::peripheral::{fresh_for, Peripheral, Stage, StopReason, Then};
-use crate::policy::phone::{Phone, Security, ASK_TO_PAIR_AFTER};
+use crate::policy::phone::{Ask, Phone, Security, Step, ASK_TO_PAIR_AFTER};
 use crate::policy::plan::{Conflict, PlanHealth, Verdict};
 use crate::policy::profile::{Contact, Kind, Profile, Silence};
 use crate::policy::State;
@@ -41,7 +41,8 @@ pub enum RadioStatus {
 pub enum PhoneStatus {
     Off,
     Fault { cause: FaultCause, retry_at: Instant },
-    Pairing { value: SixDigits, left: Millis },
+    /// What the user is asked, if anything, and until the chip's timeout ends the pairing.
+    Pairing { ask: Option<Ask>, left: Millis },
     Connected,
     /// Connected, unencrypted and still within the time a bonded phone takes to encrypt, or not
     /// known to be either.
@@ -50,6 +51,17 @@ pub enum PhoneStatus {
     /// `None` within a planned gap in advertising.
     Discoverable { interval_ms: Option<u32> },
     Unreachable { reason: Unreachable, since: Millis },
+}
+
+impl PhoneStatus {
+    /// The six digits the user is asked about, if any.
+    #[must_use]
+    pub const fn ask(self) -> Option<Ask> {
+        match self {
+            PhoneStatus::Pairing { ask, .. } => ask,
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,8 +130,8 @@ fn phone_status(state: &State, now: Instant) -> PhoneStatus {
         Chip::Starting { since } => PhoneStatus::Unreachable { reason: Unreachable::Starting, since: now.since(since) },
         Chip::Ready(_) => match state.phone {
             Phone::Up(l) => match l.security {
-                Security::Pairing { value, answered: true, .. } => PhoneStatus::Pairing { value, left: Millis(0) },
-                Security::Pairing { value, deadline, .. } => PhoneStatus::Pairing { value, left: deadline.since(now) },
+                Security::Pairing { step: Step::Asking(ask), deadline } => PhoneStatus::Pairing { ask: Some(ask), left: deadline.since(now) },
+                Security::Pairing { .. } => PhoneStatus::Pairing { ask: None, left: Millis(0) },
                 Security::Secure => PhoneStatus::Connected,
                 Security::Unsecured if now.since(l.since) > ASK_TO_PAIR_AFTER => PhoneStatus::Unsecured { since: now.since(l.since) },
                 Security::Unsecured | Security::Unknown => PhoneStatus::Securing,
@@ -258,7 +270,7 @@ impl Status {
     #[must_use]
     pub fn shape(&self) -> Self {
         let phone = match self.phone {
-            PhoneStatus::Pairing { value, .. } => PhoneStatus::Pairing { value, left: Millis(0) },
+            PhoneStatus::Pairing { ask, .. } => PhoneStatus::Pairing { ask, left: Millis(0) },
             PhoneStatus::Unsecured { .. } => PhoneStatus::Unsecured { since: Millis(0) },
             PhoneStatus::Unreachable { reason, .. } => PhoneStatus::Unreachable { reason, since: Millis(0) },
             p => p,
@@ -419,7 +431,9 @@ fn write_phone<W: Write>(w: &mut W, p: PhoneStatus) -> fmt::Result {
     match p {
         PhoneStatus::Off => w.write_str("off"),
         PhoneStatus::Fault { cause: c, .. } => write!(w, "fault({})", cause(c)),
-        PhoneStatus::Pairing { value, left } => write!(w, "pairing({value},{}s)", left.0.div_ceil(1_000)),
+        PhoneStatus::Pairing { ask: Some(Ask::Compare(value)), left } => write!(w, "pairing({value},{}s)", left.0.div_ceil(1_000)),
+        PhoneStatus::Pairing { ask: Some(Ask::Passkey(value)), left } => write!(w, "pairing(passkey:{value},{}s)", left.0.div_ceil(1_000)),
+        PhoneStatus::Pairing { ask: None, .. } => w.write_str("pairing"),
         PhoneStatus::Connected => w.write_str("connected"),
         PhoneStatus::Securing => w.write_str("securing"),
         PhoneStatus::Unsecured { since } => write!(w, "unsecured({}s)", since.0 / 1_000),

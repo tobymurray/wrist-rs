@@ -641,3 +641,24 @@ fn a_boot_while_the_core_starts_restarts_it_if_asked_and_fails_it_if_not() {
         }
     }
 }
+
+/// The driver learns whether the core took an answer or a passkey: only for the pairing asking.
+#[test]
+fn the_driver_hears_whether_its_answer_or_passkey_was_taken() {
+    let digits = wrist_ble::SixDigits::from_low_digits(913_004);
+    let mut s = driving();
+    carry_out(&mut s, 100, Ok(OpId(1)));
+    s.event(Instant(1_000), PHONE);
+    s.event(Instant(1_100), &[0x04, 0xFF, 0x08, 0x09, 0x04, 0x01, 0x08, 0x6C, 0xEE, 0x0D, 0x00]);
+    assert!(!s.answer(Instant(1_200), wrist_ble::SixDigits::from_low_digits(913_005), true), "other digits");
+    assert!(s.answer(Instant(1_300), digits, true));
+    assert!(!s.answer(Instant(1_400), digits, true), "answered already");
+    let mut s = driving();
+    carry_out(&mut s, 100, Ok(OpId(1)));
+    s.event(Instant(1_000), PHONE);
+    assert!(!s.passkey(Instant(1_050), digits), "no pairing wants one");
+    s.event(Instant(1_100), &[0x04, 0xFF, 0x04, 0x02, 0x04, 0x01, 0x08]);
+    assert!(s.state().phone.wants_passkey());
+    assert!(s.passkey(Instant(1_200), digits));
+    assert!(!s.passkey(Instant(1_300), digits), "given already");
+}

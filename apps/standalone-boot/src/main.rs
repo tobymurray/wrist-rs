@@ -59,7 +59,7 @@ use wrist_flash::vectors::{HANDOFF_POP, SRAM_END, SRAM_START};
 use wrist_board::{light, pins};
 use wrist_logic::cadence::Cadence;
 use wrist_logic::buttons::{Buttons, Sampled, SAMPLE_MS};
-use wrist_logic::pages::{Action, Button, Nav, Page, Pairing, Press};
+use wrist_logic::pages::{Action, Button, Nav, Page, Press};
 
 use crate::mmio::{
     enable_clock, gpio, modify32, read32, write32, DBGMCU_IDCODE, FLASH_ACR, FLASH_OPTR, GPIOC_BASE, GPIO_BSRR, GPIO_IDR, GPIO_MODER, GPIO_OSPEEDR,
@@ -1147,8 +1147,6 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
                 power.service(bus).await;
             }
         }
-        // Before the frame, so digits drawn in it still get their wake.
-        let pairing_ends = pairing_ends();
         if let Some(held) = wrist_logic::pages::held(pairing(), alarm::ringing()) {
             show_page(held);
         }
@@ -1182,9 +1180,6 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
         let mut due = Instant::now() + until_next_minute();
         if let (_, Some(back_to_face)) = nav_now() {
             due = due.min(back_to_face);
-        }
-        if let Some(ends) = pairing_ends {
-            due = due.min(ends);
         }
         if let Some(at) = next_second {
             due = due.min(Instant::from_millis(at));
@@ -1228,16 +1223,9 @@ fn apply_zone_change(uart: Uart) {
 }
 
 /// The pairing whose digits the Bluetooth page shows.
-fn pairing() -> Option<Pairing> {
+fn pairing() -> Option<wrist_ble::policy::phone::Ask> {
     #[cfg(feature = "ble")]
     return ble::pairing();
-    #[cfg(not(feature = "ble"))]
-    None
-}
-
-fn pairing_ends() -> Option<Instant> {
-    #[cfg(feature = "ble")]
-    return ble::pairing_ends();
     #[cfg(not(feature = "ble"))]
     None
 }
@@ -1246,7 +1234,7 @@ fn act(action: Action) {
     #[cfg(feature = "ble")]
     match action {
         Action::ToggleBluetooth => ble::toggle(),
-        Action::Compare(yes) => ble::answer(yes),
+        Action::Compare(value, yes) => ble::answer(value, yes),
         Action::OpenPicker => ble::picker::open(),
         Action::Move(by) => ble::picker::step(by),
         Action::Pick => {

@@ -10,7 +10,7 @@ use wrist_ble::{AddrKind, BdAddr, PeerAddr, Slots};
 use wrist_ble::Millis;
 use wrist_ble_sim::capture;
 use wrist_ble_sim::replay::replay;
-use wrist_bluenrg2::shadow::record::{decode_goals, encode_goals, Next, Ring, GOALS_MAX, KEPT};
+use wrist_bluenrg2::shadow::record::{decode_answer, decode_goals, decode_passkey, encode_answer, encode_goals, encode_passkey, Next, Ring, GOALS_MAX, KEPT};
 
 fn fixtures() -> Vec<(String, String)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces");
@@ -349,4 +349,14 @@ fn a_later_boots_dump_loss_is_reported() {
     let capture = format!("{late}[trace] 100 r\n[ble] dump next 18751 at 70.000, 4096 bytes lost\n");
     let r = replay(&capture);
     assert_eq!((r.resets, r.dump_lost), (1, 4096));
+}
+
+/// An answer's and a passkey's records: the digits little-endian, the answer's yes after them.
+#[test]
+fn answer_and_passkey_records_carry_their_digits() {
+    let digits = wrist_ble::SixDigits::from_low_digits(913_004);
+    assert_eq!(encode_answer(digits, true), [0x6C, 0xEE, 0x0D, 0x00, 1]);
+    assert_eq!(encode_passkey(digits), [0x6C, 0xEE, 0x0D, 0x00]);
+    assert_eq!(decode_answer(&encode_answer(digits, false)), Some((digits, false)));
+    assert_eq!(decode_passkey(&encode_passkey(digits)), Some(digits));
 }

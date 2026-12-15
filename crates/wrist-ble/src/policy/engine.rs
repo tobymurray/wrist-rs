@@ -3,14 +3,14 @@
 use crate::{
     Activities, Admitted, Capabilities, Cccd, CentralSlot, Change, CharRef, ChipInfo, ConnHandle, ConnParams, DisconnectReason, DiscoverWhat, Failure,
     FailureKind, Fault, Instant, LeConnRole, LinkParams, Micros, Millis, Op, OpId, OpKind, Outcome, PairingStep, PeerAddr, RadioEvent, ResetCause,
-    ScanParams, Schedule, ServiceRef, Snapshot, Reason,
+    ScanParams, Schedule, ServiceRef, SixDigits, Snapshot, Reason,
 };
 
 use crate::policy::chip::{self, Chip, StartId};
 use crate::policy::goals::{Goals, MAX_PERIPHERALS};
 use crate::policy::invariants::{self, Invariant, REACHABLE_GAP};
 use crate::policy::peripheral::{self, Ctx, Peripheral, Stage, StopReason, Then};
-use crate::policy::phone::{self, Phone, Security, ASK_TO_PAIR_AFTER};
+use crate::policy::phone::{self, Phone, Security, Step, ASK_TO_PAIR_AFTER};
 use crate::policy::plan::{fingerprint, Fingerprint, Menu, Pending, PlanHealth, PlanInput, Planner, Refused, Target, TransitionPlanner, Verdict};
 use crate::policy::transition::Path;
 use crate::policy::tally::{Restart, Tally};
@@ -27,8 +27,12 @@ pub enum Input {
     Started(StartId, Result<ChipInfo, Fault>),
     /// The snapshot the last step asked for.
     Snapshot(Result<Snapshot, Fault>),
-    /// The user's answer to a numeric comparison.
-    Answer(bool),
+    /// The user's answer to the phone's comparison of these digits.
+    Answer(SixDigits, bool),
+    /// The driver's passkey for the phone's pairing that wants one.
+    Passkey(SixDigits),
+    /// The driver will not let the phone's pairing bond.
+    RefusePairing,
     /// The user asked to try a stopped peripheral again.
     Retry(usize),
     /// The user asked for the radio again after a fault.
@@ -450,7 +454,9 @@ impl<'a> Core<'a> {
             },
             Input::Started(..) => {}
             Input::Snapshot(r) => self.resync(now, r),
-            Input::Answer(yes) => self.phone(now, phone::Event::Answer(yes), &mut out),
+            Input::Answer(value, yes) => self.phone(now, phone::Event::Answer(value, yes), &mut out),
+            Input::Passkey(key) => self.phone(now, phone::Event::Passkey(key), &mut out),
+            Input::RefusePairing => self.phone(now, phone::Event::Refuse, &mut out),
             Input::Retry(i) => {
                 if let Some(r) = self.retry.get_mut(i) {
                     *r = true;
@@ -649,6 +655,7 @@ impl<'a> Core<'a> {
             match a {
                 phone::Action::RequestSecurity(l) => self.enqueue(Op::RequestSecurity(l)),
                 phone::Action::ConfirmNumeric(l, yes) => self.enqueue(Op::ConfirmNumeric(l, yes)),
+                phone::Action::Passkey(l, key) => self.enqueue(Op::Passkey(l, key)),
                 phone::Action::AllowRebond(l) => self.enqueue(Op::AllowRebond(l)),
                 phone::Action::TellBondLost(l) => out.tell(Tell::BondLost(l)),
                 phone::Action::TellOldKey(l) => out.tell(Tell::OldKey(l)),
@@ -1690,11 +1697,11 @@ impl<'a> Core<'a> {
         match self.state.phone {
             Phone::Up(l) => match l.security {
                 Security::Unsecured => Some(l.since + ASK_TO_PAIR_AFTER + Millis(1)).filter(|&t| t > now),
-                Security::Pairing { deadline, .. } => {
+                Security::Pairing { step: Step::Asking(_), deadline } => {
                     let left = deadline.since(now).0;
                     (left > 0).then(|| deadline - Millis((left.div_ceil(1_000) - 1) * 1_000))
                 }
-                Security::Secure | Security::Unknown => None,
+                Security::Pairing { .. } | Security::Secure | Security::Unknown => None,
             },
             Phone::Discoverable | Phone::Off if !self.state.radio.advertising.is_some_and(|a| a.connectable) => {
                 Some(self.state.silent_since + REACHABLE_GAP + Millis(1)).filter(|&t| t > now)

@@ -5,7 +5,7 @@ use core::fmt::{self, Write};
 
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal, Want, MAX_PERIPHERALS};
 use wrist_ble::policy::profile::{self, Kind, Machine};
-use wrist_ble::{AddrKind, BdAddr, Millis, PeerAddr, Slots};
+use wrist_ble::{AddrKind, BdAddr, Millis, PeerAddr, SixDigits, Slots};
 
 /// The most of a record's bytes kept; the rest is only counted.
 pub const KEPT: usize = 40;
@@ -27,13 +27,16 @@ pub const MODE: u8 = b'm';
 pub const LOST: u8 = b'l';
 pub const SNAPSHOT: u8 = b's';
 /// The core's goals ([`encode_goals`]), its timing (power, transfer), the radio on or off, the
-/// comparison's answer, `ble interval now` (min, max), and `ble disconnect`.
+/// comparison's answer ([`encode_answer`]), the driver's passkey ([`encode_passkey`]),
+/// `ble interval now` (min, max), `ble disconnect`, and the phone's pairing refused.
 pub const GOALS: u8 = b'G';
 pub const TIMING: u8 = b'g';
 pub const RADIO: u8 = b'o';
 pub const ANSWER: u8 = b'a';
+pub const PASSKEY: u8 = b'k';
 pub const INTERVAL_NOW: u8 = b'i';
 pub const DISCONNECT: u8 = b'd';
+pub const REFUSE: u8 = b'n';
 /// Records the ring refused while a dump read it, and how many: the core's inputs are not
 /// whole across it.
 pub const GAP: u8 = b'x';
@@ -45,7 +48,7 @@ pub const PEER_RETRY: u8 = b'p';
 /// `ble selftest` or a probe takes the chip (1) or gives it back (0): [`crate::shadow::Shadow::testing`].
 pub const SELFTEST: u8 = b't';
 
-const KINDS: [u8; 18] = [COMMAND, EVENT, RESET, BOOT, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, INTERVAL_NOW, DISCONNECT, GAP, START_FAILED, RETRY, SELFTEST, PEER_RETRY];
+const KINDS: [u8; 20] = [COMMAND, EVENT, RESET, BOOT, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, PASSKEY, INTERVAL_NOW, DISCONNECT, REFUSE, GAP, START_FAILED, RETRY, SELFTEST, PEER_RETRY];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
@@ -216,6 +219,38 @@ const _: () = assert!(GOALS_MAX <= KEPT);
 const SCAN_LEN: usize = 8;
 /// A wanted peripheral: its slot, its kind, its address's type and the address, its priority.
 const WANT_LEN: usize = 1 + 1 + 1 + 6 + 1;
+
+/// The digits answered, then yes (1) or no (0).
+#[must_use]
+pub fn encode_answer(value: SixDigits, yes: bool) -> [u8; 5] {
+    let [a, b, c, d] = value.get().to_le_bytes();
+    [a, b, c, d, u8::from(yes)]
+}
+
+/// The answer [`encode_answer`] wrote; `None` if `bytes` are not one.
+#[must_use]
+pub fn decode_answer(bytes: &[u8]) -> Option<(SixDigits, bool)> {
+    match *bytes {
+        [a, b, c, d, yes @ (0 | 1)] => Some((digits([a, b, c, d])?, yes == 1)),
+        _ => None,
+    }
+}
+
+#[must_use]
+pub fn encode_passkey(key: SixDigits) -> [u8; 4] {
+    key.get().to_le_bytes()
+}
+
+/// The passkey [`encode_passkey`] wrote; `None` if `bytes` are not one.
+#[must_use]
+pub fn decode_passkey(bytes: &[u8]) -> Option<SixDigits> {
+    digits(bytes.try_into().ok()?)
+}
+
+fn digits(bytes: [u8; 4]) -> Option<SixDigits> {
+    let n = u32::from_le_bytes(bytes);
+    (n < 1_000_000).then(|| SixDigits::from_low_digits(n))
+}
 
 /// The goals the app gives the core: radio, discoverable, pairing open, the phone's link and the
 /// power on battery, and workout as bits, a scan if one is wanted ([`SCAN_LEN`]), and the

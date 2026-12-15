@@ -1,5 +1,6 @@
 //! Which page is on the glass, and where each press moves it.
 
+use wrist_ble::policy::phone::Ask;
 use wrist_ble::SixDigits;
 
 /// A button, by what the case calls it.
@@ -113,8 +114,8 @@ impl Page {
 pub enum Action {
     /// Turn the radio on, or off.
     ToggleBluetooth,
-    /// Answer the numeric comparison waiting: the phone shows the same number, or not.
-    Compare(bool),
+    /// Answer the comparison of these digits: the phone shows the same, or not.
+    Compare(SixDigits, bool),
     /// Open the picker, its scan starting.
     OpenPicker,
     /// The picker's cursor this many rows on.
@@ -125,87 +126,12 @@ pub enum Action {
     LeavePicker,
 }
 
-/// The six digits a pairing puts on the Bluetooth page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pairing {
-    /// The central asks for these digits to be typed.
-    Passkey,
-    /// The central shows a number too: Select if they match.
-    Compare,
-}
-
-/// How long a pairing's digits wait for the wearer: as long as the radio's core waits for a
-/// comparison's outcome, past the Security Manager's own timeout.
-pub const PROMPT_MS: u64 = 60_000;
-
-/// A pairing's six digits, from the radio's prompt until the wearer answers or the pairing ends.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Prompt {
-    #[default]
-    None,
-    /// A passkey asked for, its digits yet to come.
-    Asked,
-    /// Since the image's millisecond given.
-    Waiting(Pairing, SixDigits, u64),
-    /// A comparison answered; the radio has yet to pass it on.
-    Answered(bool),
-}
-
-impl Prompt {
-    /// The passkey's digits, if the pairing that asked for them has not ended since.
-    pub fn passkey(&mut self, value: SixDigits, now_ms: u64) -> bool {
-        let asked = *self == Self::Asked;
-        if asked {
-            *self = Self::Waiting(Pairing::Passkey, value, now_ms);
-        }
-        asked
-    }
-
-    /// The pairing still waiting for the wearer at `now_ms`, and its digits.
-    #[must_use]
-    pub const fn waiting(self, now_ms: u64) -> Option<(Pairing, SixDigits)> {
-        match (self, self.ends_ms(now_ms)) {
-            (Self::Waiting(pairing, value, _), Some(_)) => Some((pairing, value)),
-            _ => None,
-        }
-    }
-
-    /// When the digits still waiting at `now_ms` stop.
-    #[must_use]
-    pub const fn ends_ms(self, now_ms: u64) -> Option<u64> {
-        match self {
-            Self::Waiting(_, _, since) if now_ms < since.saturating_add(PROMPT_MS) => Some(since.saturating_add(PROMPT_MS)),
-            _ => None,
-        }
-    }
-
-    /// Answer the comparison waiting at `now_ms`; false when none is.
-    pub fn answer(&mut self, yes: bool, now_ms: u64) -> bool {
-        let waiting = matches!(self.waiting(now_ms), Some((Pairing::Compare, _)));
-        if waiting {
-            *self = Self::Answered(yes);
-        }
-        waiting
-    }
-
-    /// When the radio owes the chip the comparison's answer, and the answer: the wearer's, or
-    /// no once the digits stop waiting.
-    #[must_use]
-    pub const fn owed(self) -> Option<(u64, bool)> {
-        match self {
-            Self::Waiting(Pairing::Compare, _, since) => Some((since.saturating_add(PROMPT_MS), false)),
-            Self::Answered(yes) => Some((0, yes)),
-            _ => None,
-        }
-    }
-}
-
 /// The action `press` takes on `page` while `pairing`, if any.
 #[must_use]
-pub const fn action(page: Page, press: Press, pairing: Option<Pairing>) -> Option<Action> {
+pub const fn action(page: Page, press: Press, pairing: Option<Ask>) -> Option<Action> {
     match (page, press.button, press.long, pairing) {
-        (Page::Bluetooth, Button::Select, false, Some(Pairing::Compare)) => Some(Action::Compare(true)),
-        (Page::Bluetooth, Button::Back, false, Some(Pairing::Compare)) => Some(Action::Compare(false)),
+        (Page::Bluetooth, Button::Select, false, Some(Ask::Compare(value))) => Some(Action::Compare(value, true)),
+        (Page::Bluetooth, Button::Back, false, Some(Ask::Compare(value))) => Some(Action::Compare(value, false)),
         (Page::Bluetooth, Button::Select, false, None) => Some(Action::ToggleBluetooth),
         (Page::Sensor, Button::Select, false, _) => Some(Action::OpenPicker),
         (Page::Picker, Button::Up, false, _) => Some(Action::Move(-1)),
@@ -252,7 +178,7 @@ impl<A: Copy + PartialEq> KeyNotice<A> {
 /// The page a waiting `pairing` holds up: none while an alarm rings, so the ring's face is seen
 /// and the first press stops it.
 #[must_use]
-pub const fn held(pairing: Option<Pairing>, ringing: bool) -> Option<Page> {
+pub const fn held(pairing: Option<Ask>, ringing: bool) -> Option<Page> {
     match (pairing, ringing) {
         (Some(_), false) => Some(Page::Bluetooth),
         _ => None,
@@ -271,7 +197,7 @@ impl Page {
     /// `recording` or not, `None` for as long as it likes: the face always, the Bluetooth page
     /// through a pairing's digits and the workout page through a recording.
     #[must_use]
-    pub const fn wait_ms(self, pairing: Option<Pairing>, recording: bool) -> Option<u64> {
+    pub const fn wait_ms(self, pairing: Option<Ask>, recording: bool) -> Option<u64> {
         match (self, pairing) {
             (Self::Face, _) | (Self::Bluetooth, Some(_)) => None,
             (Self::Workout, _) if recording => None,
@@ -371,7 +297,7 @@ impl Nav {
     /// When [`Nav::tick`] next has something to do while `pairing` waits and a workout is
     /// `recording` or not: `None` while the page stays ([`Page::wait_ms`]).
     #[must_use]
-    pub const fn deadline_ms(&self, pairing: Option<Pairing>, recording: bool) -> Option<u64> {
+    pub const fn deadline_ms(&self, pairing: Option<Ask>, recording: bool) -> Option<u64> {
         match self.page.wait_ms(pairing, recording) {
             Some(wait) => Some(self.pressed_at_ms.saturating_add(wait)),
             None => None,
@@ -379,7 +305,7 @@ impl Nav {
     }
 
     /// Back to the face once the page's wait has passed: the page left, if it was.
-    pub fn tick(&mut self, now_ms: u64, pairing: Option<Pairing>, recording: bool) -> Option<Page> {
+    pub fn tick(&mut self, now_ms: u64, pairing: Option<Ask>, recording: bool) -> Option<Page> {
         match self.deadline_ms(pairing, recording) {
             Some(due) if now_ms >= due => Some(core::mem::replace(&mut self.page, Page::Face)),
             _ => None,
@@ -390,6 +316,10 @@ impl Nav {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DIGITS: SixDigits = SixDigits::from_low_digits(1);
+    const COMPARE: Ask = Ask::Compare(DIGITS);
+    const PASSKEY: Ask = Ask::Passkey(DIGITS);
 
     const fn short(button: Button) -> Press {
         Press { button, long: false }
@@ -550,11 +480,11 @@ mod tests {
     fn select_on_the_bluetooth_page_switches_the_radio_or_answers_the_comparison() {
         let select = short(Button::Select);
         let held = Press { button: Button::Select, long: true };
-        let compare = Some(Pairing::Compare);
+        let compare = Some(COMPARE);
         assert_eq!(action(Page::Bluetooth, select, None), Some(Action::ToggleBluetooth));
         assert_eq!(action(Page::Bluetooth, held, None), None);
-        assert_eq!(action(Page::Bluetooth, select, compare), Some(Action::Compare(true)));
-        assert_eq!(action(Page::Bluetooth, short(Button::Back), compare), Some(Action::Compare(false)));
+        assert_eq!(action(Page::Bluetooth, select, compare), Some(Action::Compare(DIGITS, true)));
+        assert_eq!(action(Page::Bluetooth, short(Button::Back), compare), Some(Action::Compare(DIGITS, false)));
         assert_eq!(action(Page::Bluetooth, short(Button::Back), None), None);
         for button in Button::ALL {
             assert_eq!(action(Page::Bluetooth, Press { button, long: true }, compare), None);
@@ -573,60 +503,13 @@ mod tests {
     }
 
     #[test]
-    fn an_answered_comparison_waits_no_longer() {
-        let mut prompt = Prompt::Waiting(Pairing::Compare, SixDigits::from_low_digits(123_456), 0);
-        assert_eq!(prompt.waiting(0), Some((Pairing::Compare, SixDigits::from_low_digits(123_456))));
-        assert_eq!(prompt.owed(), Some((PROMPT_MS, false)));
-        assert!(prompt.answer(true, 0));
-        assert_eq!((prompt.waiting(0), prompt.owed(), prompt.ends_ms(0)), (None, Some((0, true)), None));
-        assert!(!prompt.answer(false, 0));
-        assert_eq!(prompt.owed(), Some((0, true)));
-        let mut passkey = Prompt::Waiting(Pairing::Passkey, SixDigits::from_low_digits(1), 0);
-        assert!(!passkey.answer(true, 0));
-        assert_eq!((passkey.waiting(0), passkey.owed()), (Some((Pairing::Passkey, SixDigits::from_low_digits(1))), None));
-        assert!(!Prompt::None.answer(true, 0));
-    }
-
-    #[test]
-    fn a_comparison_answered_after_its_digits_stop_is_not() {
-        let mut prompt = Prompt::Waiting(Pairing::Compare, SixDigits::from_low_digits(7), 1_000);
-        assert!(!prompt.answer(true, 1_000 + PROMPT_MS));
-        assert_eq!(prompt.owed(), Some((1_000 + PROMPT_MS, false)));
-        assert!(prompt.answer(true, 1_000 + PROMPT_MS - 1));
-    }
-
-    #[test]
-    fn a_passkey_arriving_after_its_pairing_ended_is_not_shown() {
-        let mut prompt = Prompt::Asked;
-        assert_eq!((prompt.waiting(0), prompt.ends_ms(0)), (None, None));
-        assert!(prompt.passkey(SixDigits::from_low_digits(42), 5));
-        assert_eq!(prompt.waiting(5), Some((Pairing::Passkey, SixDigits::from_low_digits(42))));
-        let mut ended = Prompt::None;
-        assert!(!ended.passkey(SixDigits::from_low_digits(42), 5));
-        assert_eq!(ended, Prompt::None);
-        let mut compared = Prompt::Waiting(Pairing::Compare, SixDigits::from_low_digits(7), 0);
-        assert!(!compared.passkey(SixDigits::from_low_digits(42), 5));
-        assert_eq!(compared.waiting(5), Some((Pairing::Compare, SixDigits::from_low_digits(7))));
-    }
-
-    #[test]
-    fn a_prompt_whose_end_never_came_stops_waiting() {
-        for pairing in [Pairing::Passkey, Pairing::Compare] {
-            let prompt = Prompt::Waiting(pairing, SixDigits::from_low_digits(1), 1_000);
-            assert_eq!(prompt.waiting(1_000 + PROMPT_MS - 1), Some((pairing, SixDigits::from_low_digits(1))));
-            assert_eq!(prompt.waiting(1_000 + PROMPT_MS), None);
-            assert_eq!(prompt.ends_ms(1_000 + PROMPT_MS - 1), Some(1_000 + PROMPT_MS));
-        }
-    }
-
-    #[test]
     fn select_during_passkey_entry_leaves_the_radio_alone() {
-        assert_eq!(action(Page::Bluetooth, short(Button::Select), Some(Pairing::Passkey)), None);
+        assert_eq!(action(Page::Bluetooth, short(Button::Select), Some(PASSKEY)), None);
     }
 
     #[test]
     fn a_ring_is_seen_before_a_pairing() {
-        for pairing in [Pairing::Passkey, Pairing::Compare] {
+        for pairing in [PASSKEY, COMPARE] {
             assert_eq!(held(Some(pairing), false), Some(Page::Bluetooth));
             assert_eq!(held(Some(pairing), true), None);
         }
@@ -650,7 +533,7 @@ mod tests {
     /// search; the face never; the Bluetooth page not while a pairing's digits wait.
     #[test]
     fn each_page_waits_as_long_as_it_is_used() {
-        for pairing in [None, Some(Pairing::Passkey), Some(Pairing::Compare)] {
+        for pairing in [None, Some(PASSKEY), Some(COMPARE)] {
             assert_eq!(Page::Face.wait_ms(pairing, false), None);
             for page in [Page::Battery, Page::About] {
                 assert_eq!(page.wait_ms(pairing, false), Some(GLANCE_MS), "{page:?}");
@@ -660,15 +543,15 @@ mod tests {
             }
         }
         assert_eq!(Page::Bluetooth.wait_ms(None, false), Some(GLANCE_MS));
-        assert_eq!(Page::Bluetooth.wait_ms(Some(Pairing::Passkey), false), None);
-        assert_eq!(Page::Bluetooth.wait_ms(Some(Pairing::Compare), false), None);
+        assert_eq!(Page::Bluetooth.wait_ms(Some(PASSKEY), false), None);
+        assert_eq!(Page::Bluetooth.wait_ms(Some(COMPARE), false), None);
     }
 
     /// A pairing's digits keep the Bluetooth page up however long they wait; once they go, the
     /// page's usual wait runs from the last time it was shown or pressed.
     #[test]
     fn the_bluetooth_page_stays_through_a_pairing_then_waits_as_usual() {
-        for pairing in [Pairing::Passkey, Pairing::Compare] {
+        for pairing in [PASSKEY, COMPARE] {
             let mut nav = Nav::with(&Page::ALL);
             assert!(nav.show(Page::Bluetooth, 1_000));
             assert_eq!(nav.deadline_ms(Some(pairing), false), None);

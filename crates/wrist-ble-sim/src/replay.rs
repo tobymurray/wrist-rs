@@ -9,6 +9,7 @@ use wrist_ble::{Fault, Instant, Op, RadioEvent, Snapshot};
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::Tell;
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
+use wrist_ble::policy::phone::Ask;
 use wrist_ble::policy::{status, State};
 use wrist_bluenrg2::shadow::verdict::{Act, Disagreement};
 use wrist_bluenrg2::shadow::{record, trace, DriverOp, Excuse, Observer, Shadow, Unread, LOST};
@@ -235,6 +236,8 @@ struct Replay {
     /// This epoch began with the chip already up, and the core caught up; and its dumps so far.
     caught_up: bool,
     epoch_dumps: u32,
+    /// The capture records the answers the watch's core took, so a console `ble yes|no` is not one.
+    answers_recorded: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -320,8 +323,12 @@ impl Replay {
                 Some(Command::IntervalNow(min, max)) => {
                     self.shadow.interval_now(now, min, max);
                 }
-                Some(Command::Answer(yes)) => self.shadow.answer(now, yes),
-                None => {}
+                Some(Command::Answer(yes)) if !self.answers_recorded => {
+                    if let Some(Ask::Compare(value)) = self.shadow.state().phone.ask() {
+                        self.shadow.answer(now, value, yes);
+                    }
+                }
+                Some(Command::Answer(_)) | None => {}
             }
             self.push(Who::Line, format!(">> {cmd}"));
         } else if let Some(update) = text.strip_prefix("[update] ") {
@@ -418,7 +425,7 @@ impl Replay {
             },
             "l" => self.shadow.lost_read(at),
             // The flight recorder's inputs beside the chip's: the core's goals and timing, the
-            // radio, the operator's answer, ask and hang-up, and `ble selftest` holding the chip.
+            // radio, the operator's answer, the driver's passkey, ask and hang-up, and `ble selftest` holding the chip.
             "G" => match record::decode_goals(&bytes) {
                 Some(g) => self.shadow.set_goals(at, g),
                 None => self.shadow.observer.report.unreadable_records += 1,
@@ -434,10 +441,15 @@ impl Replay {
                 &[on @ (0 | 1)] => self.shadow.radio(at, on == 1),
                 _ => self.shadow.observer.report.unreadable_records += 1,
             },
-            "a" => match bytes.as_slice() {
-                &[yes @ (0 | 1)] => self.shadow.answer(at, yes == 1),
-                _ => self.shadow.observer.report.unreadable_records += 1,
+            "a" => match record::decode_answer(&bytes) {
+                Some((value, yes)) => _ = self.shadow.answer(at, value, yes),
+                None => self.shadow.observer.report.unreadable_records += 1,
             },
+            "k" => match record::decode_passkey(&bytes) {
+                Some(key) => _ = self.shadow.passkey(at, key),
+                None => self.shadow.observer.report.unreadable_records += 1,
+            },
+            "n" => self.shadow.refuse_pairing(at),
             "t" => match bytes.as_slice() {
                 &[on @ (0 | 1)] => self.shadow.testing(at, on == 1),
                 _ => self.shadow.observer.report.unreadable_records += 1,
@@ -494,7 +506,8 @@ fn uptime_ms(text: &str) -> Option<u64> {
 /// A watch reset starts the core again, and the host's clock carries the timeline across it.
 #[must_use]
 pub fn replay(capture: &str) -> Report {
-    let mut r = Replay { shadow: Shadow::new(INFO, boot_goals(), Record::default()), base: Some(0), last_ms: None, transfer: false, usb_update: None, caught_up: false, epoch_dumps: 0 };
+    let mut r = Replay { shadow: Shadow::new(INFO, boot_goals(), Record::default()), base: Some(0), last_ms: None, transfer: false, usb_update: None, caught_up: false, epoch_dumps: 0, answers_recorded: false };
+    r.answers_recorded = capture.lines().filter_map(|l| capture::trace(stamped(l).map_or(l, |s| s.text).trim())).any(|t| t.kind == "a" && t.packet.as_deref().and_then(record::decode_answer).is_some());
     // Driven until a start's `m` says otherwise.
     r.shadow.driven(true);
     let mut started = false;

@@ -11,7 +11,6 @@ fn idle() -> State {
     State {
         now: NOW,
         work: false,
-        confirm_by: None,
         transfer: Transfer::None,
         console: None,
         abandon_at: None,
@@ -35,14 +34,8 @@ fn idle_and_advertising_waits_for_events_only() {
 
 #[test]
 fn work_left_by_an_event_runs_on_the_next_pass() {
-    let s = State { work: true, confirm_by: Some(61_000), ..idle() };
+    let s = State { work: true, abandon_at: Some(61_000), ..idle() };
     assert_eq!(due(&s), Some(NOW));
-}
-
-#[test]
-fn a_comparison_is_rejected_at_its_timeout() {
-    let s = State { confirm_by: Some(61_000), ..idle() };
-    assert_eq!(due(&s), Some(61_000));
 }
 
 #[test]
@@ -59,7 +52,7 @@ fn console_output_is_paced_and_quiet_during_a_transfer() {
 
 #[test]
 fn the_earliest_wins() {
-    let s = State { confirm_by: Some(61_000), console: Some(Console { pending: true, next_at: 1_010 }), ..idle() };
+    let s = State { abandon_at: Some(61_000), console: Some(Console { pending: true, next_at: 1_010 }), ..idle() };
     assert_eq!(due(&s), Some(1_010));
 }
 

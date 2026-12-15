@@ -151,10 +151,56 @@ fn each_event_the_core_could_not_read_is_a_disagreement_of_its_own() {
     assert_eq!(r.disagreements(), ["5: an answer owed to the core found no room", "9: an answer owed to the core found no room"]);
 }
 
+/// The driver's passkey, recorded, is handed to the core, which gives it to the chip.
+#[test]
+fn a_recorded_passkey_is_given_by_the_core() {
+    let capture = cable_with(&["04FF0402040108"]).replacen("\n17.234 == ", "\n11.900 [trace] 669100 k 6CEE0D00\n17.234 == ", 1);
+    let r = replay(&capture);
+    let key = wrist_ble::SixDigits::from_low_digits(913_004);
+    assert!(r.core_ops.iter().any(|(_, op)| matches!(op, Op::Passkey(_, k) if *k == key)), "{:?}", r.core_ops);
+}
+
+/// A recorded answer reaches the chip only for the digits it answers.
+#[test]
+fn a_recorded_answer_is_given_for_its_digits() {
+    for (answer, given) in [("6CEE0D0001", true), ("6DEE0D0001", false)] {
+        let capture = cable_with(&["04FF08090401086CEE0D00"]).replacen("\n17.234 == ", &format!("\n11.900 [trace] 669100 a {answer}\n17.234 == "), 1);
+        let r = replay(&capture);
+        assert_eq!(r.core_ops.iter().any(|(_, op)| matches!(op, Op::ConfirmNumeric(_, true))), given, "{answer}: {:?}", r.core_ops);
+    }
+}
+
+/// The driver's refusal, recorded, refuses the comparison, in the capture and in a fixture cut from it.
+#[test]
+fn a_recorded_refusal_refuses_the_comparison_as_captured_and_as_cut() {
+    let capture = cable_with(&["04FF08090401086CEE0D00"]).replacen("\n17.234 == ", "\n11.900 [trace] 669100 n\n17.234 == ", 1);
+    for c in [capture.clone(), wrist_ble_sim::fixture::fixture(&capture)] {
+        let r = replay(&c);
+        assert!(r.core_ops.iter().any(|(at, op)| *at < 669_200 && matches!(op, Op::ConfirmNumeric(_, false))), "{:?}", r.core_ops);
+    }
+}
+
+/// Where the watch recorded the answers its core took, a console `ble yes` is not one: here the
+/// line came before the comparison's timeout and the watch's core took it after.
+#[test]
+fn a_console_answer_counts_only_where_the_watch_recorded_none() {
+    let numeric_then = |more: &[&str]| {
+        let mut lines: Vec<String> = fixture("bluez-cable.log").lines().take(16).map(str::to_string).collect();
+        lines.push("11.814 [trace] 669052 e 04FF08090401086CEE0D00".into());
+        lines.extend(more.iter().map(ToString::to_string));
+        lines.join("\n")
+    };
+    let confirmed = |c: &str| replay(c).core_ops.iter().any(|(_, op)| matches!(op, Op::ConfirmNumeric(_, true)));
+    let late = ["40.800 [trace] 699000 g 0000", "40.850 >> usb ble yes", "40.900 [trace] 699060 a 6CEE0D0001", "45.000 == done"];
+    assert!(!confirmed(&numeric_then(&late)), "the console line answered before the watch did");
+    assert!(confirmed(&numeric_then(&["12.000 >> usb ble yes", "13.000 == done"])), "a capture with no answers recorded");
+    assert!(confirmed(&numeric_then(&["12.000 >> usb ble yes", "12.100 [trace] 669400 a 01", "13.000 == done"])), "an older image's answer, unreadable");
+}
+
 /// A record of the watch's own the replay cannot read is no event of the chip's.
 #[test]
 fn a_record_the_replay_cannot_read_is_not_the_chips() {
-    let records = ["p 0102", "g 0102", "g 010203", "o 02", "o 0001", "a 02", "t 02", "i 010203", "G", "x 01", "m 02", "m"];
+    let records = ["p 0102", "g 0102", "g 010203", "o 02", "o 0001", "a 02", "a 01", "a 40420F0001", "k 010203", "k 40420F00", "t 02", "i 010203", "G", "x 01", "m 02", "m"];
     let more = ["r 01", "l 01", "d 01", "f 01", "y 01", "c 01", "z 01", "o 0", "o 0G"];
     for record in records.into_iter().chain(more) {
         let capture = fixture("bluez-cable.log").replacen("\n17.234 == ", &format!("\n11.900 [trace] 669100 {record}\n17.234 == "), 1);

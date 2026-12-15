@@ -42,9 +42,6 @@ pub mod ble {
         pub now: u64,
         /// Work an event or request left for the loop: do it on the next pass.
         pub work: bool,
-        /// A numeric comparison's digits stop at this tick, unless the console answers first
-        /// (which signals).
-        pub confirm_by: Option<u64>,
         pub transfer: Transfer,
         /// `None` with no central subscribed to the console over an encrypted link.
         pub console: Option<Console>,
@@ -59,7 +56,7 @@ pub mod ble {
         let now = s.now;
         let quiet = s.transfer == Transfer::Started;
         let console = s.console.and_then(|c| (c.pending && !quiet).then_some(c.next_at.max(now)));
-        earliest([s.work.then_some(now), s.confirm_by, console, s.abandon_at])
+        earliest([s.work.then_some(now), console, s.abandon_at])
     }
 
     /// Where the watch's power comes from, as the radio sees it.

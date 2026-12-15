@@ -20,7 +20,7 @@
 //! `-` for any reading draws it unset; a workout's strap is `none` chosen, `off` with the radio,
 //! or a current heart rate.
 
-use wrist_logic::pages::Pairing;
+use wrist_ble::policy::phone::Ask;
 use wrist_display::glass::pages::{
     compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_workout, render, About, Battery, Bluetooth, Clock, Date, KeyNotice,
     Recording, Restart, Status, Workout, EN_GB, FACES,
@@ -100,6 +100,11 @@ fn main() {
         }
         [page, version, build, _] if page == "about" => compose_about(&About { version, build, crc: None }, &EN_GB, FACES),
         [page, link, prompt, bonded, _] if page == "bluetooth" => {
+            let ask = arg(prompt).map(|p| match p.split_once(':') {
+                Some(("compare", v)) => Ask::Compare(wrist_ble::SixDigits::from_low_digits(v.parse().expect("six digits"))),
+                Some(("passkey", v)) => Ask::Passkey(wrist_ble::SixDigits::from_low_digits(v.parse().expect("six digits"))),
+                _ => panic!("compare:NNNNNN or passkey:NNNNNN"),
+            });
             let phone = {
                 use wrist_ble::policy::status::{PhoneStatus, Unreachable};
                 let since = wrist_ble::Millis(0);
@@ -109,7 +114,7 @@ fn main() {
                     "on" => PhoneStatus::Unreachable { reason: Unreachable::Hidden, since },
                     "discoverable" => PhoneStatus::Discoverable { interval_ms: None },
                     "connecting" => PhoneStatus::Securing,
-                    "pairing" => PhoneStatus::Pairing { value: wrist_ble::SixDigits::from_low_digits(0), left: since },
+                    "pairing" => PhoneStatus::Pairing { ask, left: since },
                     "secure" => PhoneStatus::Connected,
                     "failed" => PhoneStatus::Fault {
                         cause: wrist_ble::policy::chip::FaultCause::StartFailed,
@@ -118,11 +123,6 @@ fn main() {
                     _ => panic!("off, starting, on, discoverable, connecting, pairing, secure or failed"),
                 }
             };
-            let prompt = arg(prompt).map(|p| match p.split_once(':') {
-                Some(("compare", v)) => (Pairing::Compare, wrist_ble::SixDigits::from_low_digits(v.parse().expect("six digits"))),
-                Some(("passkey", v)) => (Pairing::Passkey, wrist_ble::SixDigits::from_low_digits(v.parse().expect("six digits"))),
-                _ => panic!("compare:NNNNNN or passkey:NNNNNN"),
-            });
             let key = match bonded.as_str() {
                 "old-key" => Some(KeyNotice::OldKey),
                 "lost-bond" => Some(KeyNotice::LostBond),
@@ -134,7 +134,7 @@ fn main() {
                 wrist_display::l10n::Clock { h: h.parse().expect("hours"), m: m.parse().expect("minutes"), s: 0 }
             });
             let bonded = arg(bonded).filter(|_| key.is_none() && retry.is_none()).map(|n| n.parse().expect("a count"));
-            compose_bluetooth(&Bluetooth { phone, prompt, bonded, key, retry }, &EN_GB, FACES)
+            compose_bluetooth(&Bluetooth { phone, bonded, key, retry }, &EN_GB, FACES)
         }
         [time, date, soc, _] | [time, date, soc, _, _] => {
             let nums = |s: &str, sep| -> Vec<u16> { s.split(sep).map(|n| n.parse().expect("a number")).collect() };
