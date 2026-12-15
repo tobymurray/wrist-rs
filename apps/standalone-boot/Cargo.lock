@@ -583,9 +583,9 @@ checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
 
 [[package]]
 name = "fit-encoder"
-version = "0.1.2"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57d7531b049fa36ce33b31fba859dbd26525aea47c068a1f9abb3f4e90079b1b"
+checksum = "248e6ab9b1d0705f21ce73d744448e5dcbf9e198ae70365d4d2e644c7a52a70d"
 dependencies = [
  "critical-section",
 ]
