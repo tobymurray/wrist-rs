@@ -630,6 +630,14 @@ const COMMAND_HEADER_LEN: usize = 4;
 /// The longest packet [`command`] writes.
 pub const MAX_COMMAND: usize = COMMAND_HEADER_LEN + u8::MAX as usize;
 
+/// The Command Status event the chip answers `opcode` with, `status` given and room for one more
+/// command.
+#[must_use]
+pub const fn command_status(opcode: u16, status: BleStatus) -> [u8; 7] {
+    let [lo, hi] = opcode.to_le_bytes();
+    [packet::EVENT, event_code::COMMAND_STATUS, 4, status.0, 1, lo, hi]
+}
+
 /// The length the packet at the start of `p` gives in its header, which may run past the end of
 /// `p`; `None` unless `p` starts with a whole event or ACL header.
 #[must_use]

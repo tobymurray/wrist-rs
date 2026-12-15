@@ -3,10 +3,10 @@
 mod common;
 
 use bluenrg2::{
-    ad_name, ad_uuid128s, ad_uuid16s, bonded_devices, command, conn_handle, header_sizes,
-    packet_len, packet_whole, reports, vendor, AddrKind, Address, BdAddr, BleStatus, ConnHandle,
-    Duration, EncryptionEnabledLevel, LeAdvEventKind, LeConnRole, PairingReason, PairingStatus,
-    SecurityLevel,
+    ad_name, ad_uuid128s, ad_uuid16s, bonded_devices, command, command_status, conn_handle,
+    header_sizes, packet_len, packet_whole, reports, vendor, AddrKind, Address, BdAddr, BleStatus,
+    ConnHandle, Duration, EncryptionEnabledLevel, LeAdvEventKind, LeConnRole, PairingReason,
+    PairingStatus, SecurityLevel,
 };
 use common::{parse, Ev, Timing, Vn};
 
@@ -260,6 +260,7 @@ fn command_complete_and_status() {
     // A refusal: Command Disallowed.
     let p = [0x04, 0x0F, 0x04, 0x0C, 0x01, 0x9E, 0xFC];
     assert_eq!(parse(&p), Ev::CommandStatus { cmd_opcode: 0xFC9E, status: BleStatus::new(0x0C) });
+    assert_eq!(command_status(0xFC9E, BleStatus::COMMAND_DISALLOWED), p);
     // Without the whole opcode, or a Command Status without its status.
     let short = shortened(&[0x04, 0x0E, 0x05, 0x01, 0x06, 0xFD, 0x00, 0xAA], 2);
     assert_eq!(parse(&short), Ev::Malformed(&short));
