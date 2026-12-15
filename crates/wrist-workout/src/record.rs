@@ -291,7 +291,10 @@ mod tests {
         assert_eq!(Kind::of(&header, KINDS), Some(&CARDIO));
         let squash = Header { sport: 64, sub_sport: 94, ..header };
         assert_eq!(Kind::of(&squash, KINDS), Some(&SQUASH));
-        assert_eq!(SQUASH.start(7, None), Start { sport: 64, sub_sport: 94, zone_quarters: None, ..start });
+        assert_eq!(
+            SQUASH.start(7, None),
+            Start { sport: 64, sub_sport: 94, zone_quarters: None, ..start }
+        );
         for other in [
             Header { sport: 1, ..header },
             Header { sub_sport: 0, ..header },
