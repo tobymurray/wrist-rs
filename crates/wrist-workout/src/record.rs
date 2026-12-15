@@ -79,6 +79,12 @@ impl Kind {
             (k.sport, k.sub_sport, k.channels) == (header.sport, header.sub_sport, header.channels)
         })
     }
+
+    /// The stored activity's label, including activities outside the watch's catalog.
+    #[must_use]
+    pub fn label(header: &Header) -> &'static str {
+        Self::of(header, KINDS).map_or("activity", |kind| kind.word)
+    }
 }
 
 /// What a start and its stop take of [`crate::Log::headroom`].
@@ -289,8 +295,10 @@ mod tests {
             zone_quarters: None,
         };
         assert_eq!(Kind::of(&header, KINDS), Some(&CARDIO));
+        assert_eq!(Kind::label(&header), "cardio");
         let squash = Header { sport: 64, sub_sport: 94, ..header };
         assert_eq!(Kind::of(&squash, KINDS), Some(&SQUASH));
+        assert_eq!(Kind::label(&squash), "squash");
         assert_eq!(
             SQUASH.start(7, None),
             Start { sport: 64, sub_sport: 94, zone_quarters: None, ..start }
@@ -301,6 +309,7 @@ mod tests {
             Header { channels: Channels::from_bits(3), ..header },
         ] {
             assert_eq!(Kind::of(&other, KINDS), None, "{other:?}");
+            assert_eq!(Kind::label(&other), "activity", "{other:?}");
         }
         assert_eq!(CARDIO.room(5), seconds_of_room(5, Channels::HEART_RATE));
     }
