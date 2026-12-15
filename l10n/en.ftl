@@ -156,6 +156,8 @@ picker-select-chooses = Select chooses
 workout-title = WORKOUT
 # The squash page's title: the workout page for a game of squash.
 workout-squash-title = SQUASH
+# The volleyball page's title.
+workout-volleyball-title = VOLLEYBALL
 # The strap's heart rate, in beats per minute.
 workout-bpm = { $bpm } bpm
 # No heart rate from the strap now, and nothing to say about the strap.

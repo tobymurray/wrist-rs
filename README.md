@@ -25,9 +25,10 @@ stock version is not supported until they name it.
 ## What it does
 
 - Shows the time, the day and date, and the battery's charge.
-- Lights the face when you press a button; Up and Down step to the battery, Bluetooth, sensor, workout, squash and about pages.
-  Left alone, a page goes back to the face within seconds; the sensor, workout and squash pages and the strap list
-  within minutes, the Bluetooth page not while a pairing waits on it, and the workout and squash pages not while they record.
+- Lights the face when you press a button. Up and Down step to the battery, Bluetooth, sensor,
+  workout, squash, volleyball and about pages. The battery, Bluetooth and about pages return
+  to the face within seconds. The sensor and recording pages and the strap list stay up for
+  minutes. A pairing keeps the Bluetooth page up, and an active recording keeps any recording page up.
 - One daily alarm, set from the console or with `tools/wrist-time.py --alarm HH:MM`. It
   buzzes, lights the face and shows `ALARM` until any button or a minute stops it, follows
   daylight saving, says `MISSED` if the watch was down at its time, and survives restarts and
@@ -51,9 +52,10 @@ stock version is not supported until they name it.
   through when the radio stops after a fault. The Bluetooth page shows the same rune beside its
   state, and grey at rest, when the face shows none.
 - Records a workout's heart rate from the strap into flash, started with Select on the
-  workout page, lapped with Select, and stopped by holding Select and pressing it again; the face marks a recording with a dot,
-  and [`tools/wrist-fit.py`](tools/wrist-fit.py) saves a workout as a FIT file. The squash page is the same page,
-  its recordings squash in FIT (racket, squash) rather than cardio training.
+  Workout, Squash, or Volleyball page, lapped with Select, and stopped by holding Select and
+  pressing it again. The face marks a recording with a dot, and
+  [`tools/wrist-fit.py`](tools/wrist-fit.py) saves a workout as a FIT file. FIT records the
+  three workout kinds as cardio training, squash under racket, and volleyball with the generic sub-sport.
 - Never writes UNA's bootloader or shared library, so the stock firmware is always one recovery
   away. The installer records its outcome in a page the library leaves blank.
 

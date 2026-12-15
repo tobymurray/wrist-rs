@@ -9,7 +9,7 @@ use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMu
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
-use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, Kind, WallClock, CARDIO, KINDS, SQUASH};
+use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, Kind, WallClock};
 use wrist_workout::{DropUnarchived, Ending, Error, Log, Scanned, Summary};
 
 use wrist_display::glass::pages::{Recording, WorkoutTitle};
@@ -22,7 +22,7 @@ use crate::uart::Uart;
 
 struct Session {
     id: u32,
-    kind: &'static Kind,
+    kind: Kind,
     cadence: Cadence,
     clock: WallClock,
     /// The zone at the start, in minutes east, for while the clock has none.
@@ -44,7 +44,7 @@ static CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 /// A start or a lap a workout page asked for, with the kind its page records, done by the
 /// recorder as the console's commands do it.
-static ASKED: Channel<CriticalSectionRawMutex, (Act, &'static Kind), 2> = Channel::new();
+static ASKED: Channel<CriticalSectionRawMutex, (Act, Kind), 2> = Channel::new();
 
 /// The recording the page's "Stop?" was confirmed for: never dropped, however busy the recorder.
 static STOPPING: Signal<CriticalSectionRawMutex, u32> = Signal::new();
@@ -115,16 +115,17 @@ pub fn unmount() -> bool {
 }
 
 /// The kind a workout page records.
-const fn kind_of(page: RecordingPage) -> &'static Kind {
+const fn kind_of(page: RecordingPage) -> Kind {
     match page {
-        RecordingPage::Cardio => &CARDIO,
-        RecordingPage::Squash => &SQUASH,
+        RecordingPage::Cardio => Kind::Cardio,
+        RecordingPage::Squash => Kind::Squash,
+        RecordingPage::Volleyball => Kind::Volleyball,
     }
 }
 
 /// Hands the recorder what the page asked for, a start of `kind`; false while its queue is full,
 /// which a stop never is.
-fn ask(act: Act, kind: &'static Kind) -> bool {
+fn ask(act: Act, kind: Kind) -> bool {
     match act {
         Act::Stop(id) => {
             STOPPING.signal(id);
@@ -162,8 +163,8 @@ pub fn page_left() {
 
 /// Workouts of `kind`, the mean size of the newest few, that fit before the log drops one not yet
 /// archived, while none is being recorded.
-fn room_left(kind: &Kind) -> Option<u32> {
-    with(|w| w.log.room_left(kind)).flatten()
+fn room_left(kind: Kind) -> Option<u32> {
+    with(|w| w.log.room_left(&kind)).flatten()
 }
 
 /// `press`, made at `made_ms`, on the workout page `page`: what it did, the act it asked for
@@ -204,11 +205,15 @@ fn clock_set() -> bool {
 pub fn view(now_ms: u64, page_up: RecordingPage) -> (Recording, WorkoutTitle, Option<u64>) {
     let kind = with(|w| w.session.as_ref().map(|s| s.kind)).flatten().unwrap_or(kind_of(page_up));
     let (recording, next) = view_of(now_ms, kind);
-    let title = if *kind == SQUASH { WorkoutTitle::Squash } else { WorkoutTitle::Cardio };
+    let title = match kind {
+        Kind::Cardio => WorkoutTitle::Cardio,
+        Kind::Squash => WorkoutTitle::Squash,
+        Kind::Volleyball => WorkoutTitle::Volleyball,
+    };
     (recording, title, next)
 }
 
-fn view_of(now_ms: u64, kind: &Kind) -> (Recording, Option<u64>) {
+fn view_of(now_ms: u64, kind: Kind) -> (Recording, Option<u64>) {
     let page = on_page(|p, id| {
         *p = p.following(id);
         *p
@@ -334,16 +339,13 @@ fn end(w: &mut Workout, uart: Uart, why: Error<Fault>, now: u64) {
 pub async fn command(args: &[u8], uart: Uart) {
     match args.trim_ascii() {
         b"" => status(uart).await,
-        b"start" => start(uart, &CARDIO).await,
+        b"start" => start(uart, Kind::Cardio).await,
         b"stop" => stop(uart, None).await,
         b"lap" => lap(uart).await,
         b"list" => list(uart).await,
         b"dump" => dump(uart).await,
         rest => {
-            let kind = rest.strip_prefix(b"start ").and_then(|word| {
-                let word = word.trim_ascii();
-                KINDS.iter().find(|kind| kind.word.as_bytes() == word)
-            });
+            let kind = rest.strip_prefix(b"start ").and_then(|word| Kind::from_word(word.trim_ascii()));
             match (kind, rest.strip_prefix(b"mark ").and_then(|id| core::str::from_utf8(id).ok()?.trim().parse().ok())) {
                 (Some(kind), _) => start(uart, kind).await,
                 (_, Some(id)) => mark(uart, id).await,
@@ -357,11 +359,11 @@ pub async fn command(args: &[u8], uart: Uart) {
 pub fn write_usage(uart: Uart) {
     let mut out = uart.lines();
     out.write_str("[workout] usage: workout [start [");
-    for (index, kind) in KINDS.iter().enumerate() {
+    for (index, kind) in Kind::ALL.into_iter().enumerate() {
         if index != 0 {
             out.write_str("|");
         }
-        out.write_str(kind.word);
+        out.write_str(kind.word());
     }
     out.write_line("]|stop|lap|list|dump|mark <id>]");
 }
@@ -372,7 +374,7 @@ fn not_mounted(uart: Uart) {
 
 /// Seconds a start of `kind` records before the log drops one not archived, or the activity being
 /// recorded.
-fn room(kind: &Kind) -> Option<Result<u32, u32>> {
+fn room(kind: Kind) -> Option<Result<u32, u32>> {
     with(|w| match &w.session {
         Some(s) => Err(s.id),
         None => Ok(kind.room(w.log.headroom())),
@@ -405,7 +407,7 @@ async fn status(uart: Uart) {
         }
         Some(None) => {
             embassy_futures::yield_now().await;
-            if let Some(Ok(seconds)) = room(&CARDIO) {
+            if let Some(Ok(seconds)) = room(Kind::Cardio) {
                 uart.write_str("[workout] not recording; room for ");
                 uart.write_u32(seconds);
                 uart.write_line(" s before one not archived is dropped");
@@ -415,7 +417,7 @@ async fn status(uart: Uart) {
 }
 
 /// Starts a workout of `kind`, or says why not; a workout page, if up, shows why.
-async fn start(uart: Uart, kind: &'static Kind) {
+async fn start(uart: Uart, kind: Kind) {
     let refused = try_start(uart, kind).await;
     if crate::page_up().records() {
         on_page(|p, id| p.tried(id, refused));
@@ -423,7 +425,7 @@ async fn start(uart: Uart, kind: &'static Kind) {
     crate::wake_display();
 }
 
-async fn try_start(uart: Uart, kind: &'static Kind) -> Option<Refusal> {
+async fn try_start(uart: Uart, kind: Kind) -> Option<Refusal> {
     let mounted = match room(kind) {
         None => false,
         Some(Err(id)) => {
@@ -466,7 +468,7 @@ async fn try_start(uart: Uart, kind: &'static Kind) -> Option<Refusal> {
             uart.write_str("[workout] ");
             uart.write_u32(id);
             uart.write_str(" (");
-            uart.write_str(kind.word);
+            uart.write_str(kind.word());
             uart.write_str(") started at ");
             rtc::write_civil(uart, local);
             match zone {
@@ -628,7 +630,7 @@ async fn list(uart: Uart) {
         uart.write_u32(shown);
         uart.write_str(" listed");
     }
-    if let Some(left) = room_left(&CARDIO) {
+    if let Some(left) = room_left(Kind::Cardio) {
         uart.write_str("; room for about ");
         uart.write_u32(left);
         uart.write_str(" more before one not archived is dropped");

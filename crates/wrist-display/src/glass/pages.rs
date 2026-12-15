@@ -427,15 +427,7 @@ pub fn compose_sensor(sensor: &Sensor, locale: &Locale, faces: &Faces) -> (Glass
 pub enum WorkoutTitle {
     Cardio,
     Squash,
-}
-
-impl WorkoutTitle {
-    const fn message(self) -> Msg {
-        match self {
-            Self::Cardio => Msg::WorkoutTitle,
-            Self::Squash => Msg::WorkoutSquashTitle,
-        }
-    }
+    Volleyball,
 }
 
 /// What the workout page shows.
@@ -500,7 +492,12 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
     if let Some(symbol) = w.symbol {
         b.at(faces.words, SENSOR_SYMBOL, |l| push_symbol(l, symbol));
     }
-    b.at(faces.words, TITLE, |l| locale.message(l, w.title.message()));
+    let title = match w.title {
+        WorkoutTitle::Cardio => Msg::WorkoutTitle,
+        WorkoutTitle::Squash => Msg::WorkoutSquashTitle,
+        WorkoutTitle::Volleyball => Msg::WorkoutVolleyballTitle,
+    };
+    b.at(faces.words, TITLE, |l| locale.message(l, title));
     // While recording the symbol alone says what the strap is doing, as on the face.
     let heart = |state: Option<Msg>| {
         move |l: &mut Line| match (w.bpm, state) {
