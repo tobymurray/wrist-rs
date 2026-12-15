@@ -23,8 +23,9 @@ pub fn fixture(capture: &str) -> String {
 
 /// `line` as a fixture keeps it: chip resets, whether the core drives, the driver's lost reads,
 /// snapshots and operations, the chip's events less what [`event`] drops, the console commands
-/// the replay acts on, the core's view, goals and links with their sensors' addresses zeroed, and
-/// scenario marks and `[update]` lines with their addresses replaced.
+/// the replay acts on, the core's view, goals and links with their sensors' addresses zeroed, the
+/// mirror's count of lines it dropped, and scenario marks and `[update]` lines with their addresses
+/// replaced.
 #[must_use]
 pub fn keep(line: &str) -> Option<String> {
     // A `ble dump` line has no host stamp: the watch's own milliseconds stand in for it.
@@ -36,6 +37,9 @@ pub fn keep(line: &str) -> Option<String> {
         dumped = format!("{}.{:03}", t.ms / 1000, t.ms % 1000);
         (dumped.as_str(), line.trim())
     };
+    if text.starts_with("[ble] trace lines dropped ") {
+        return Some(format!("{stamp} {text}"));
+    }
     if text.starts_with("== ") || text.starts_with("[update] ") {
         return Some(format!("{stamp} {}", scrub_addresses(text)));
     }

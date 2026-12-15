@@ -626,3 +626,12 @@ fn a_console_line_after_a_dump_falls_when_the_dump_was_printed() {
     let typed = r.timeline.iter().find(|e| e.what.ends_with(">> ble profile battery")).expect("the console's line");
     assert_eq!(typed.at, 61_000);
 }
+
+/// Lines the mirror dropped before the host had the console again after a reset are the new
+/// boot's lost head, not inputs the core missed.
+#[test]
+fn a_mirrors_dropped_lines_after_a_reset_are_the_new_boots_head() {
+    let (first, then) = (on_battery(), fixture("mac-cable.log"));
+    let notice = replay(&after_a_reset(&first, &["[ble] trace lines dropped 7"], &then, 60_000));
+    assert_eq!((notice.resets, notice.mirror_dropped), (1, replay(&after_a_reset(&first, &[], &then, 60_000)).mirror_dropped));
+}
