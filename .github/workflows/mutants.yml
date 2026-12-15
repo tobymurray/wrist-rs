@@ -42,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           git diff "$BASE"...HEAD > "$RUNNER_TEMP/diff"
-          cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p bluenrg2 -p fit-encoder -p wrist-ble -p wrist-bluenrg2 -p wrist-ble-sim -p wrist-logic --timeout 300 --shard "$SHARD" --sharding round-robin -o "$RUNNER_TEMP"
+          cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p bluenrg2 -p fit-encoder -p wrist-ble -p wrist-bluenrg2 -p wrist-ble-sim -p wrist-logic --test-workspace=true --timeout 300 --shard "$SHARD" --sharding round-robin -o "$RUNNER_TEMP"
       # The workout log's own tests judge it: with every package's, its mutants would take the hour.
       - name: Mutate the workout log's changed lines
         env:
