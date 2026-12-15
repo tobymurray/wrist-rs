@@ -706,7 +706,7 @@ fn the_cores_view_is_kept_as_it_changes() {
 fn only_the_drivers_action_just_after_a_loss_is_owed_nothing() {
     use wrist_bluenrg2::shadow::verdict::NEAR;
     let mut s = asked();
-    s.caught_up(Instant(1_400), snapshot(Some(link()), false), &[]);
+    s.caught_up(Instant(1_400), snapshot(Some(link()), false), &[], []);
     s.command(Instant(1_400 + NEAR), SECURITY_REQ, &[0x01, 0x08]);
     s.command(Instant(3_000), SECURITY_REQ, &[0x01, 0x08]);
     s.advance(Instant(4_000));
@@ -732,7 +732,7 @@ fn caught_up_with(watch: &Shadow<Log>, at: u64, goals: Goals) -> Shadow<Log> {
     assert!(s.seed());
     let mut view = snapshot(Some(link()), true);
     view.links[0] = view.links[0].map(|l| LinkStatus { encrypted: Some(true), ..l });
-    s.caught_up(Instant(at), view, &phone);
+    s.caught_up(Instant(at), view, &phone, []);
     s
 }
 

@@ -89,6 +89,11 @@ pub struct Menu {
     pub phone: &'static [Choice<ConnParams>],
 }
 
+/// The first of `menu`'s links for `power`.
+pub(crate) fn pick(menu: &[Choice<ConnParams>], power: Power) -> Option<ConnParams> {
+    menu.iter().find(|c| c.when.power.is_none_or(|p| p == power)).map(|c| c.params)
+}
+
 pub struct PlanInput<'a> {
     pub goals: &'a Goals,
     pub state: &'a State,
@@ -234,7 +239,7 @@ fn placed(s: &State) -> (Placed, [bool; MAX_PERIPHERALS]) {
 fn wanted(input: &PlanInput<'_>, from: &Placed, held: [bool; MAX_PERIPHERALS]) -> [Option<ConnParams>; MAX_PERIPHERALS] {
     let state = input.state;
     let power = input.goals.power;
-    let pick = |menu: &[Choice<ConnParams>]| menu.iter().find(|c| c.when.power.is_none_or(|p| p == power)).map(|c| c.params);
+    let pick = |menu| pick(menu, power);
     let mut out = [None; MAX_PERIPHERALS];
     for (slot, peer) in state.peers.iter().enumerate() {
         let Some(peer) = peer else { continue };

@@ -6,6 +6,7 @@ use bluenrg2::event_code::{COMMAND_COMPLETE, COMMAND_STATUS, LE_META, VENDOR};
 use bluenrg2::le_subevent::{ADVERTISING_REPORT, CONNECTION_COMPLETE, ENHANCED_CONNECTION_COMPLETE};
 use bluenrg2::packet::EVENT;
 use bluenrg2::vendor::GATT_ATTRIBUTE_MODIFIED;
+use wrist_ble::policy::engine::CENTRAL_ADDR;
 use wrist_ble::{BdAddr, Instant};
 use wrist_bluenrg2::shadow::{is_op, record, trace as snapshot};
 
@@ -22,8 +23,8 @@ pub fn fixture(capture: &str) -> String {
 
 /// `line` as a fixture keeps it: chip resets, whether the core drives, the driver's lost reads,
 /// snapshots and operations, the chip's events less what [`event`] drops, the console commands
-/// the replay acts on, goals with their sensors' addresses zeroed, and scenario marks and
-/// `[update]` lines with their addresses replaced.
+/// the replay acts on, the core's view, goals and links with their sensors' addresses zeroed, and
+/// scenario marks and `[update]` lines with their addresses replaced.
 #[must_use]
 pub fn keep(line: &str) -> Option<String> {
     // A `ble dump` line has no host stamp: the watch's own milliseconds stand in for it.
@@ -52,7 +53,7 @@ pub fn keep(line: &str) -> Option<String> {
 
 /// A trace line as a fixture keeps it, unmarked.
 fn kept(stamp: &str, t: &Trace<'_>) -> Option<String> {
-    if t.kind == "s" && t.packet.is_none() {
+    if matches!(t.kind, "s" | "C" | "D" | "E") && t.packet.is_none() {
         return Some(format!("{stamp} [trace] {} {}", t.ms, t.kind));
     }
     // The driver's reset and lost read, and the recorder's timing, radio, answer, passkey,
@@ -81,6 +82,12 @@ fn kept(stamp: &str, t: &Trace<'_>) -> Option<String> {
             out[..n].to_vec()
         }),
         "m" => matches!(packet[..], [0 | 1]).then_some(packet),
+        // A peripheral's link: its address zeroed, as the goals' is.
+        "C" | "D" | "E" => {
+            let mut packet = packet;
+            packet.get_mut(CENTRAL_ADDR)?.fill(0);
+            Some(packet)
+        }
         _ => None,
     }?;
     let mut out = format!("{stamp} [trace] {} {} ", t.ms, t.kind);

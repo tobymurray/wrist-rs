@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use wrist_ble::{Fault, Instant, Op, RadioEvent, Snapshot};
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::Tell;
-use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
+use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, MAX_PERIPHERALS};
 use wrist_ble::policy::phone::{Ask, PHONE_SINCE};
 use wrist_ble::policy::{status, State};
 use wrist_bluenrg2::shadow::verdict::{Act, Disagreement};
@@ -80,8 +80,8 @@ pub struct Report {
     /// A dump's lines within the live mirror's records, which the capture tool keeps only when the
     /// mirror did not carry them: inputs the core missed there.
     pub mirror_dropped: u32,
-    /// The core's goals, view and record of the phone's link each time they changed, as the
-    /// watch's recorder writes them: `[trace] <ms> <kind> <hex>`.
+    /// The core's goals, view and records of its links each time they changed, as the watch's
+    /// recorder writes them: `[trace] <ms> <kind> <hex>`.
     pub kept: Vec<String>,
     /// The core's goals at the end.
     pub goals: Option<Goals>,
@@ -238,9 +238,7 @@ impl Observer for Record {
             line.push(' ');
         }
         let mut bytes = bytes.to_vec();
-        if kind == record::PHONE {
-            since_by(&mut bytes, |since| since - self.base);
-        }
+        since_by(kind, &mut bytes, |since| since - self.base);
         for b in &bytes {
             let _ = write!(line, "{b:02X}");
         }
@@ -270,13 +268,13 @@ struct Replay {
     epoch_dumps: u32,
     /// The capture records the answers the watch's core took, so a console `ble yes|no` is not one.
     answers_recorded: bool,
-    /// A dump's checkpoint of the watch's core's view and of its phone link, until a record
-    /// after it.
-    view: Option<(Snapshot, Vec<u8>)>,
+    /// A dump's checkpoint of the watch's core's view, of its phone link and of each peripheral's,
+    /// until a record after it.
+    view: Option<View>,
     /// The live mirror's first and last records this boot.
     live_ms: Option<(u64, u64)>,
-    /// Records were lost since the last ([`record::GAP`]): the view and phone link after it say
-    /// where the core stood.
+    /// Records were lost since the last ([`record::GAP`]): the view and links after it say where
+    /// the core stood.
     gap: bool,
 }
 
@@ -321,19 +319,23 @@ impl Replay {
         self.gap = true;
     }
 
-    /// The core's own view or phone link, which its inputs here say again, but after records were
-    /// lost: kept until the core catches up to them.
+    /// The core's own view or a link's record, which its inputs here say again, but after records
+    /// were lost: kept until the core catches up to them.
     fn view_record(&mut self, at: Instant, kind: &str, bytes: Vec<u8>, checkpoint: bool) {
         // A link's record after a gap that left no view is a change past it.
         if !checkpoint && self.view.is_none() && !(self.gap && kind == "v") {
             return;
         }
         let read = match (kind, &mut self.view) {
-            ("v", view) => trace::decode(at, &bytes).map(|s| *view = Some((s, view.take().map(|(_, p)| p).unwrap_or_default()))),
-            (_, Some((_, phone))) => {
-                *phone = bytes;
+            ("v", view) => trace::decode(at, &bytes).map(|snapshot| {
+                let (phone, centrals) = view.take().map_or_else(Default::default, |v| (v.phone, v.centrals));
+                *view = Some(View { snapshot, phone, centrals });
+            }),
+            ("P", Some(view)) => {
+                view.phone = bytes;
                 Some(())
             }
+            (_, Some(view)) => record::CENTRALS.iter().position(|k| kind.as_bytes() == [*k]).map(|i| view.centrals[i] = bytes),
             (_, None) => None,
         };
         if read.is_none() {
@@ -347,10 +349,10 @@ impl Replay {
         if self.shadow.state().chip.starting().is_some() {
             return;
         }
-        if let Some((view, mut phone)) = self.view.take() {
+        if let Some(mut view) = self.view.take() {
             let base = self.base.unwrap_or_default();
-            since_by(&mut phone, |since| since + base);
-            self.shadow.caught_up(self.shadow.now(), view, &phone);
+            since_by(record::PHONE, &mut view.phone, |since| since + base);
+            self.shadow.caught_up(self.shadow.now(), view.snapshot, &view.phone, view.centrals.iter().map(Vec::as_slice));
         }
     }
 
@@ -562,7 +564,7 @@ impl Replay {
                 &[slot] => self.shadow.retry(at, usize::from(slot)),
                 _ => self.shadow.observer.report.unreadable_records += 1,
             },
-            "v" | "P" => self.view_record(at, dir, bytes, checkpoint),
+            "v" | "P" | "C" | "D" | "E" => self.view_record(at, dir, bytes, checkpoint),
             "x" => match <[u8; 4]>::try_from(bytes.as_slice()) {
                 Ok(count) => self.lost_since(u32::from_le_bytes(count)),
                 Err(_) => self.shadow.observer.report.unreadable_records += 1,
@@ -587,12 +589,20 @@ impl Replay {
     }
 }
 
-/// A phone link record's `since`, which its other times count from, moved by `to` from the
-/// watch's clock to the replay's or back.
-fn since_by(record: &mut [u8], to: impl Fn(u64) -> u64) {
-    if let Some(since) = record.get_mut(PHONE_SINCE) {
-        let at = to(u64::from_le_bytes(<[u8; 8]>::try_from(&*since).unwrap_or_default()));
-        since.copy_from_slice(&at.to_le_bytes());
+/// What a checkpoint says the watch's core held: its view of the chip, and its records of the
+/// phone's link and of each peripheral's.
+struct View {
+    snapshot: Snapshot,
+    phone: Vec<u8>,
+    centrals: [Vec<u8>; MAX_PERIPHERALS],
+}
+
+/// The phone's link record's `since` on the watch's clock, which its other times count from, moved
+/// by `to` to the replay's clock or back.
+fn since_by(kind: u8, record: &mut [u8], to: impl Fn(u64) -> u64) {
+    if let Some(time) = record.get_mut(PHONE_SINCE).filter(|_| kind == record::PHONE) {
+        let at = to(u64::from_le_bytes(<[u8; 8]>::try_from(&*time).unwrap_or_default()));
+        time.copy_from_slice(&at.to_le_bytes());
     }
 }
 
@@ -702,7 +712,7 @@ pub fn replay(capture: &str) -> Report {
                     r.seed();
                 }
             }
-        } else if goals_first && trace.as_ref().is_some_and(|t| !matches!(t.kind, "G" | "v" | "P") && !t.checkpoint()) {
+        } else if goals_first && trace.as_ref().is_some_and(|t| !matches!(t.kind, "G" | "v" | "P" | "C" | "D" | "E") && !t.checkpoint()) {
             goals_first = false;
             if !trace.as_ref().is_some_and(comes_up) {
                 r.seed();

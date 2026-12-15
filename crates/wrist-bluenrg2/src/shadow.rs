@@ -13,8 +13,8 @@ use wrist_ble::{
     Snapshot, MAX_LINKS,
 };
 use wrist_ble::policy::chip::Action;
-use wrist_ble::policy::engine::{Core, Counters, Input, Omitted, Tell, PHONE_RECORD};
-use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
+use wrist_ble::policy::engine::{Core, Counters, Input, Omitted, Tell, CENTRAL_RECORD, PHONE_RECORD};
+use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, MAX_PERIPHERALS};
 use wrist_ble::policy::phone::{Ask, Phone, Security};
 use wrist_ble::policy::State;
 use crate::events::Translator;
@@ -170,7 +170,7 @@ pub trait Observer {
     /// An answer the core was owed that found no room, so was never given ([`LOST`]).
     fn lost(&mut self, _at: Instant) {}
     /// The core's goals ([`record::GOALS`]), its view of the chip ([`record::VIEW`]) or its record of
-    /// the phone's link ([`record::PHONE`]), each time it changes.
+    /// a link ([`record::PHONE`], [`record::CENTRALS`]), each time it changes.
     fn kept(&mut self, _at: Instant, _kind: u8, _bytes: &[u8]) {}
 }
 
@@ -231,11 +231,16 @@ pub struct Shadow<O> {
     testing: bool,
     /// The selftest reset the chip, and its boot is the selftest's own.
     boot_owed: bool,
-    /// What [`Observer::kept`] was last told of the goals, the view and the phone's link.
-    kept: [([u8; record::KEPT], usize); 3],
+    /// What [`Observer::kept`] was last told of the goals, the view and the links, in
+    /// [`record::FOLDED`]'s order less the selftest.
+    kept: [([u8; record::KEPT], usize); KEPT_KINDS],
     verdict: Verdict,
     pub observer: O,
 }
+
+/// The records the shadow keeps as they change: the goals, the view, the phone's link and each
+/// slot's peripheral link.
+const KEPT_KINDS: usize = 3 + MAX_PERIPHERALS;
 
 impl<O: Observer> Shadow<O> {
     /// A core told nothing yet, at the clock's start, that will want `goals` once told them.
@@ -265,7 +270,7 @@ impl<O: Observer> Shadow<O> {
             driver_snapshots: false,
             testing: false,
             boot_owed: false,
-            kept: [([0; record::KEPT], 0); 3],
+            kept: [([0; record::KEPT], 0); KEPT_KINDS],
             verdict: Verdict::new(),
             observer,
         }
@@ -542,38 +547,20 @@ impl<O: Observer> Shadow<O> {
         true
     }
 
-    /// The chip as the core holds it, as a snapshot's bytes ([`trace::encode`]): the phone's link,
-    /// encrypted once secure, the central links, and what it advertises, scans and initiates.
-    fn view(&self, out: &mut [u8; trace::SNAPSHOT_MAX]) -> usize {
-        let state = &self.core.state;
-        let radio = &state.radio;
-        let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) };
-        let phone = match state.phone {
-            Phone::Up(l) => Some(LinkStatus { link: l.link, role: LeConnRole::Peripheral, peer, encrypted: match l.security {
-                Security::Secure => Some(true),
-                Security::Unknown => None,
-                Security::Unsecured | Security::Pairing { .. } => Some(false),
-            } }),
-            _ => None,
-        };
-        let centrals = state.centrals.links.iter().flatten().map(|c| LinkStatus { link: c.link, role: LeConnRole::Central, peer, encrypted: None });
-        let mut links = [None; MAX_LINKS];
-        for (slot, l) in links.iter_mut().zip(phone.into_iter().chain(centrals)) {
-            *slot = Some(l);
-        }
-        let s = Snapshot { at: Instant(0), links, advertising: radio.advertising.is_some(), scanning: radio.scanning.is_some(), initiating: radio.initiating.is_some(), anchor: None };
-        trace::encode(&s, out)
-    }
 
-    /// A dump that lost records before `at` opens with the watch's core's `view` of the chip and
-    /// its record of the phone's link ([`Core::phone_record`]): the core is caught up to them, its
-    /// operations then not compared.
-    pub fn caught_up(&mut self, at: Instant, view: Snapshot, phone: &[u8]) {
+    /// A dump that lost records before `at` opens with the watch's core's `view` of the chip, its
+    /// record of the phone's link ([`Core::phone_record`]) and of each peripheral's
+    /// ([`Core::central_record`]): the core is caught up to them, its operations then not compared.
+    pub fn caught_up<'b>(&mut self, at: Instant, view: Snapshot, phone: &[u8], centrals: impl IntoIterator<Item = &'b [u8]>) {
         self.advance(at);
         self.verdict.lost(at.0);
         self.seeding = true;
         self.links.resynced(&view.links);
         self.translator.resynced(&view.links);
+        // Before the view, which shows their links without their peers.
+        for (i, c) in centrals.into_iter().enumerate() {
+            self.core.resume_central(self.now, i, c);
+        }
         self.feed(Input::Snapshot(Ok(view)));
         if self.core.resume_phone(phone, interval_now_ask) {
             self.feed(Input::Tick);
@@ -608,7 +595,7 @@ impl<O: Observer> Shadow<O> {
         self.driver_snapshots = false;
         self.testing = false;
         self.boot_owed = false;
-        self.kept = [([0; record::KEPT], 0); 3];
+        self.kept = [([0; record::KEPT], 0); KEPT_KINDS];
     }
 
     /// The driver reset the chip: while a selftest has it, the boot that follows is the selftest's.
@@ -819,16 +806,12 @@ impl<O: Observer> Shadow<O> {
             };
             len = self.step(input, &mut owed, len);
         }
-        for (i, kind) in [record::GOALS, record::VIEW, record::PHONE].into_iter().enumerate() {
-            let mut bytes = [0; record::KEPT];
-            let n = match kind {
-                record::GOALS => record::encode_goals(&self.goals, bytes.first_chunk_mut().unwrap_or(&mut [0; record::GOALS_MAX])),
-                record::VIEW => self.view(bytes.first_chunk_mut().unwrap_or(&mut [0; trace::SNAPSHOT_MAX])),
-                _ => self.core.phone_record(bytes.first_chunk_mut().unwrap_or(&mut [0; PHONE_RECORD])),
-            };
-            let (kept, len) = &mut self.kept[i];
+        for (i, (kept, len)) in self.kept.iter_mut().enumerate() {
+            let mut bytes = [0; CENTRAL_RECORD];
+            let (kind, n) = kept_record(&self.core, &self.goals, i, &mut bytes);
+            let n = n.min(record::KEPT);
             if kept[..*len] != bytes[..n] {
-                *kept = bytes;
+                kept.copy_from_slice(&bytes[..record::KEPT]);
                 *len = n;
                 self.observer.kept(self.now, kind, &bytes[..n]);
             }
@@ -900,4 +883,36 @@ impl<O: Observer> Shadow<O> {
     }
 }
 
+/// The chip as the core holds it, as a snapshot's bytes ([`trace::encode`]): the phone's link,
+/// encrypted once secure, the central links, and what it advertises, scans and initiates.
+fn view(core: &Core, out: &mut [u8; trace::SNAPSHOT_MAX]) -> usize {
+    let state = &core.state;
+    let radio = &state.radio;
+    let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) };
+    let phone = match state.phone {
+        Phone::Up(l) => Some(LinkStatus { link: l.link, role: LeConnRole::Peripheral, peer, encrypted: match l.security {
+            Security::Secure => Some(true),
+            Security::Unknown => None,
+            Security::Unsecured | Security::Pairing { .. } => Some(false),
+        } }),
+        _ => None,
+    };
+    let centrals = state.centrals.links.iter().flatten().map(|c| LinkStatus { link: c.link, role: LeConnRole::Central, peer, encrypted: None });
+    let mut links = [None; MAX_LINKS];
+    for (slot, l) in links.iter_mut().zip(phone.into_iter().chain(centrals)) {
+        *slot = Some(l);
+    }
+    let s = Snapshot { at: Instant(0), links, advertising: radio.advertising.is_some(), scanning: radio.scanning.is_some(), initiating: radio.initiating.is_some(), anchor: None };
+    trace::encode(&s, out)
+}
 
+/// The `i`th of the records the shadow keeps as they change, in `out`: its kind and length.
+#[inline(never)]
+pub fn kept_record(core: &Core, goals: &Goals, i: usize, out: &mut [u8; CENTRAL_RECORD]) -> (u8, usize) {
+    match i {
+        0 => (record::GOALS, record::encode_goals(goals, out.first_chunk_mut().unwrap_or(&mut [0; record::GOALS_MAX]))),
+        1 => (record::VIEW, view(core, out.first_chunk_mut().unwrap_or(&mut [0; trace::SNAPSHOT_MAX]))),
+        2 => (record::PHONE, core.phone_record(out.first_chunk_mut().unwrap_or(&mut [0; PHONE_RECORD]))),
+        _ => (record::CENTRALS[i - 3], core.central_record(i - 3, out)),
+    }
+}

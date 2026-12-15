@@ -51,8 +51,13 @@ pub const SELFTEST: u8 = b't';
 /// phone's link ([`wrist_ble::policy::engine::Core::phone_record`]), each as it changes.
 pub const VIEW: u8 = b'v';
 pub const PHONE: u8 = b'P';
+/// Each slot's wanted peripheral's link ([`wrist_ble::policy::engine::Core::central_record`]).
+pub const CENTRALS: [u8; MAX_PERIPHERALS] = *b"CDE";
 
-const KINDS: [u8; 22] = [COMMAND, EVENT, RESET, BOOT, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, PASSKEY, INTERVAL_NOW, DISCONNECT, REFUSE, GAP, START_FAILED, RETRY, SELFTEST, PEER_RETRY, VIEW, PHONE];
+const KINDS: [u8; 25] = [
+    COMMAND, EVENT, RESET, BOOT, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, PASSKEY, INTERVAL_NOW, DISCONNECT, REFUSE, GAP, START_FAILED, RETRY, SELFTEST, PEER_RETRY, VIEW, PHONE,
+    CENTRALS[0], CENTRALS[1], CENTRALS[2],
+];
 
 /// Where a record's line comes from, which the line's last word says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,9 +149,9 @@ pub enum Next {
 }
 
 /// The kinds whose latest record stands for every one before it, in the order a checkpoint
-/// writes them: the core's goals, a selftest, and the core's view of the chip and of the phone's
-/// link.
-pub const FOLDED: [u8; 4] = [GOALS, SELFTEST, VIEW, PHONE];
+/// writes them: the core's goals, a selftest, and the core's view of the chip, of the phone's
+/// link and of each peripheral's, one for each slot.
+pub const FOLDED: [u8; 4 + MAX_PERIPHERALS] = [GOALS, SELFTEST, VIEW, PHONE, CENTRALS[0], CENTRALS[1], CENTRALS[2]];
 
 /// What records left of each [`FOLDED`] kind, as the shadow takes them; all zero when empty, so a
 /// ring holding one takes no flash.
@@ -170,8 +175,8 @@ fn part(kind: u8) -> u8 {
     FOLDED.iter().position(|&k| k == kind).map_or(0, |i| 1 << i)
 }
 
-/// The parts of the core's view: the chip's and the phone link's, each read against the other.
-const VIEW_PARTS: u8 = 0b1100;
+/// The parts of the core's view: the chip's and the links', each read against the others.
+const VIEW_PARTS: u8 = 0b111_1100;
 const _: () = assert!(FOLDED[2] == VIEW && FOLDED[3] == PHONE);
 
 impl State {
@@ -229,12 +234,12 @@ impl<const N: usize> Ring<N> {
     }
 
     /// Let the records go again at `ms`, writing a [`GAP`] record and what the records refused left
-    /// of the goals, the selftest, the view and the phone link; how many were refused.
+    /// of each [`FOLDED`] kind; how many were refused.
     pub fn release(&mut self, ms: u64) -> u32 {
         self.held = false;
         let refused = core::mem::take(&mut self.refused);
         let mut parts = core::mem::take(&mut self.refused_parts);
-        // The phone's link is read against the view, so neither goes without the other.
+        // The links are read against the view, so none goes without the others.
         if parts & VIEW_PARTS != 0 {
             parts |= VIEW_PARTS;
         }
@@ -349,9 +354,9 @@ impl<const N: usize> Ring<N> {
 }
 
 /// A reader's way through a [`Ring`] held ([`Ring::hold`]) from a position: when records before
-/// the oldest kept were lost to it, first what they left of the core's goals, the selftest, its
-/// view and the phone's link, at the oldest's time and marked [`Mark::Checkpoint`]; then each record
-/// up to the ring's end when it began, marked [`Mark::Dump`].
+/// the oldest kept were lost to it, first what they left of each [`FOLDED`] kind, at the oldest's
+/// time and marked [`Mark::Checkpoint`]; then each record up to the ring's end when it began,
+/// marked [`Mark::Dump`].
 pub struct Dump {
     at: u64,
     end: u64,

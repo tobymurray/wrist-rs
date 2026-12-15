@@ -5,7 +5,7 @@ use wrist_ble::{
     LinkParams, LinkStatus, Op, ParamRange, OpId, OpKind, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, SchedKind, ServiceRef, Snapshot,
     ScanParams, Slots, MAX_LINKS,
 };
-use wrist_ble::policy::engine::{Core, Input, CONNECT_BUDGET, CONNECT_REFILL};
+use wrist_ble::policy::engine::{Core, Input, CENTRAL_RECORD, CONNECT_BUDGET, CONNECT_REFILL};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal, Want};
 use wrist_ble::policy::plan::Verdict;
 use wrist_ble::policy::peripheral::{attempt_window, Phase, Stage, StopReason, Then, GIVE_UP};
@@ -637,6 +637,129 @@ fn a_central_link_a_snapshot_holds_is_kept() {
     assert!(b.core.state.centrals.link(link()).is_some());
     assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
     assert_eq!(b.core.counters.audit_mismatches, mismatches);
+}
+
+/// A live strap's record, taken by a core that is still seeking it, keeps it live through a
+/// snapshot that shows its link without the peer: nothing set up again, re-timed or closed.
+#[test]
+fn a_strap_resumed_from_its_record_stays_live() {
+    let mut watch = Bench::live(Power::Battery);
+    watch.run_to(5_000);
+    watch.reading(70);
+    watch.run_to(6_000);
+    let mut record = [0; CENTRAL_RECORD];
+    let n = watch.core.central_record(0, &mut record);
+    let mut b = Bench::new(Power::Battery, &HEART_RATE);
+    b.now = watch.now;
+    let before = b.ops.len();
+    let connect = |b: &Bench| b.core.pending().into_iter().chain(b.core.passed()).any(|p| p.op.kind() == OpKind::Connect);
+    assert!(connect(&b));
+    assert!(b.core.resume_central(b.now, 0, &record[..n]));
+    assert!(!connect(&b));
+    assert_eq!(b.core.state.peers[0].map(|p| p.machine.heard_at), Some(b.now));
+    let mut again = [0; CENTRAL_RECORD];
+    assert_eq!(b.core.central_record(0, &mut again), n);
+    assert_eq!(again[..n], record[..n]);
+    let unknown = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) };
+    b.snapshot(&[LinkStatus { link: link(), role: LeConnRole::Central, peer: unknown, encrypted: None }], false);
+    for s in 7..70 {
+        b.reading(72);
+        b.run_to(s * 1_000);
+    }
+    assert!(matches!(b.stage(), Stage::Live { link: l, .. } if l == link()), "{:?}", b.stage());
+    assert_eq!(b.core.state.peers[0].and_then(|p| p.machine.last).map(|(_, r)| r.value), Some(72));
+    assert_eq!(b.ops[before..].iter().filter(|(_, op)| matches!(op, Op::Connect(..) | Op::Discover(..) | Op::Subscribe(..) | Op::UpdateParams(..) | Op::Disconnect(..))).count(), 0, "{:?}", &b.ops[before..]);
+}
+
+static TWO: Profile = Profile { subscribe: &[BluetoothUuid::from_u16(0x2A37), BluetoothUuid::from_u16(0x2A38)], ..HEART_RATE };
+static THREE: Profile = Profile { subscribe: &[BluetoothUuid::from_u16(0x2A37), BluetoothUuid::from_u16(0x2A38), BluetoothUuid::from_u16(0x2A39)], ..HEART_RATE };
+
+/// A strap's record holds two characteristics, as a flight record keeps them, and resumes them;
+/// a strap with more has none.
+#[test]
+fn a_strap_with_more_characteristics_than_a_record_holds_has_none() {
+    for (profile, kept) in [(&TWO, true), (&THREE, false)] {
+        let mut b = Bench::linked(Power::Battery, profile);
+        b.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Service(Some(SERVICE))));
+        let mut at = 0x12;
+        while !matches!(b.stage(), Stage::Live { .. }) {
+            if b.open.iter().any(|(_, op)| matches!(op, Op::Subscribe(..))) {
+                b.end(|op| matches!(op, Op::Subscribe(..)), Ok(Outcome::Done));
+            } else {
+                b.end(|op| matches!(op, Op::Discover(..)), Ok(Outcome::Characteristic(Some(CharRef { value: AttRef(at), cccd: Some(AttRef(at + 1)) }))));
+                at += 2;
+            }
+        }
+        let mut record = [0; CENTRAL_RECORD];
+        let n = b.core.central_record(0, &mut record);
+        assert_eq!(n, if kept { 21 } else { 0 });
+        if kept {
+            let mut resumed = Bench::new(Power::Battery, profile);
+            assert!(!resumed.core.resume_central(resumed.now, 0, &[&record[..n], &[0; 4]].concat()));
+            assert!(!resumed.core.resume_central(resumed.now, 0, &record[..n - 1]));
+            assert!(resumed.core.resume_central(resumed.now, 0, &record[..n]));
+            let mut again = [0; CENTRAL_RECORD];
+            assert_eq!(resumed.core.central_record(0, &mut again), n);
+            assert_eq!(again[..n], record[..n]);
+        }
+    }
+}
+
+/// A strap's readings leave its record as it was, so they take none of the flight recorder's room
+/// beside their own.
+#[test]
+fn a_straps_readings_leave_its_record_as_it_was() {
+    let mut b = Bench::live(Power::Battery);
+    let mut was = [0; CENTRAL_RECORD];
+    let n = b.core.central_record(0, &mut was);
+    assert!(n > 0);
+    for s in 1..10 {
+        b.run_to(b.now.0 + 1_000);
+        b.reading(60 + s);
+        let mut record = [0; CENTRAL_RECORD];
+        assert_eq!((b.core.central_record(0, &mut record), record), (n, was));
+    }
+}
+
+/// A fixture keeps a strap's record as the core writes it but for its address, zeroed as the goals'
+/// is.
+#[test]
+fn a_fixture_keeps_a_straps_record_without_its_address() {
+    let b = Bench::live(Power::Battery);
+    let mut record = [0; CENTRAL_RECORD];
+    let n = b.core.central_record(0, &mut record);
+    let line = |record: &[u8]| {
+        let hex = record.iter().fold(String::new(), |s, b| s + &format!("{b:02X}"));
+        format!("1.000 [trace] 5 C {hex} checkpoint")
+    };
+    let addr = strap().addr;
+    let mut at = record[..n].windows(6).enumerate().filter(|(_, w)| *w == addr.raw()).map(|(i, _)| i);
+    let (i, None) = (at.next().expect("the address"), at.next()) else { panic!("the address twice") };
+    let was = line(&record[..n]);
+    record[i..i + 6].fill(0);
+    assert_eq!(wrist_ble_sim::fixture::keep(&was), Some(line(&record[..n])));
+}
+
+/// The shadow keeps each slot's link as that slot's kind.
+#[test]
+fn a_strap_is_kept_as_its_slots_kind() {
+    let watch = Bench::live(Power::Battery);
+    let mut out = [0; CENTRAL_RECORD];
+    let kept = wrist_bluenrg2::shadow::kept_record(&watch.core, watch.core.goals(), 3, &mut out);
+    let n = watch.core.central_record(0, &mut [0; CENTRAL_RECORD]);
+    assert_eq!(kept, (wrist_bluenrg2::shadow::record::CENTRALS[0], n));
+    assert!(n > 0);
+    assert_eq!(wrist_bluenrg2::shadow::kept_record(&watch.core, watch.core.goals(), 4, &mut out), (wrist_bluenrg2::shadow::record::CENTRALS[1], 0));
+}
+
+/// A peripheral not live has an empty record, which resumes nothing.
+#[test]
+fn a_strap_not_live_has_no_record_to_resume() {
+    let b = Bench::linked(Power::Battery, &HEART_RATE);
+    let mut record = [0; CENTRAL_RECORD];
+    assert_eq!(b.core.central_record(0, &mut record), 0);
+    let mut b = Bench::new(Power::Battery, &HEART_RATE);
+    assert!(!b.core.resume_central(b.now, 0, &[]));
 }
 
 #[test]

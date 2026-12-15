@@ -409,3 +409,10 @@ fn a_view_phone_link_and_dump_mark_are_kept() {
     }
     assert_eq!(keep("1.000 [trace] 5 v 09"), None);
 }
+
+/// A peripheral's empty link, its slot cleared, kept as it is; one too short for an address is not.
+#[test]
+fn a_peripheral_links_end_is_kept() {
+    assert_eq!(keep("1.000 [trace] 5 C").as_deref(), Some("1.000 [trace] 5 C"));
+    assert_eq!(keep("1.000 [trace] 5 E 0002"), None);
+}

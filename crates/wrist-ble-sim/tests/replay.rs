@@ -22,8 +22,9 @@ fn traces() -> Vec<(String, String)> {
     all
 }
 
-/// Where the core is known to act otherwise than the driver did, by fixture.
-const KNOWN: &[(&str, &[&str])] = &[];
+/// Where the replay is known to differ from the watch, by fixture: the H10's dump refused records
+/// while it held the ring, and says so.
+const KNOWN: &[(&str, &[&str])] = &[("watch-dump-h10.log", &["1 records the watch did not keep while dumping: the core missed inputs there"])];
 
 #[test]
 fn the_core_acts_where_and_as_the_driver_did() {

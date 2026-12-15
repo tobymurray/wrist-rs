@@ -64,11 +64,13 @@ fn read_all<const N: usize>(ring: &Ring<N>, mut at: u64) -> (Vec<String>, u64) {
     panic!("no end to the ring");
 }
 
-/// Every capture's records, kept and read back, are the lines the capture held.
+/// Every capture's records, kept and read back, are the lines the capture held, less what marks
+/// a dump's.
 #[test]
 fn a_captures_records_read_back_as_they_were() {
     for (name, text) in fixtures() {
-        let lines = trace_lines(&text);
+        let lines: Vec<&str> =
+            trace_lines(&text).into_iter().filter(|l| !capture::trace(l).is_some_and(|t| t.checkpoint())).map(|l| l.strip_suffix(" dump").unwrap_or(l)).collect();
         let mut ring = Ring::<{ 1 << 20 }>::NEW;
         for line in &lines {
             let t = capture::trace(line).unwrap_or_else(|| panic!("{name}: {line}"));
@@ -454,6 +456,27 @@ fn a_checkpoint_holds_the_view_and_phone_link_after_the_goals() {
     assert_eq!(dumped(&ring, 0)[2], "[trace] 10 P checkpoint");
 }
 
+/// Each slot's peripheral link the lost records left opens a dump after the view, the latest of
+/// each; an empty one is no link.
+#[test]
+fn a_checkpoint_holds_each_peripheral_link_after_the_view() {
+    let mut ring = Ring::<120>::NEW;
+    ring.push(1, b'D', &[4; 33]);
+    ring.push(2, b'C', &[1; 33]);
+    ring.push(3, b'v', &[0x01]);
+    ring.push(4, b'C', &[3; 33]);
+    for i in 5..10u8 {
+        ring.push(u64::from(i), b'e', &[i; 10]);
+    }
+    let link = |at: u64, kind: char, b: &str| format!("[trace] {at} {kind} {} checkpoint", b.repeat(33));
+    assert_eq!(dumped(&ring, 0)[..3], ["[trace] 5 v 01 checkpoint".to_string(), link(5, 'C', "03"), link(5, 'D', "04")]);
+    ring.push(10, b'C', &[]);
+    for i in 11..17u8 {
+        ring.push(u64::from(i), b'e', &[i; 10]);
+    }
+    assert_eq!(dumped(&ring, 0)[1..3], ["[trace] 12 C checkpoint".to_string(), link(12, 'D', "04")]);
+}
+
 /// A view and phone link refused while dumping are carried past the gap, the last of each, and
 /// either one brings the other.
 #[test]
@@ -751,17 +774,21 @@ fn a_links_change_after_a_gap_that_left_no_view_is_read() {
     let held = dumped(&ring, 0);
     let next = ring.end();
     assert!(ring.release(4_500) > 0);
-    ring.push(5_000, b'P', &[]);
+    for kind in *b"PCDE" {
+        ring.push(5_000, kind, &[]);
+    }
     let r = replay(&[held, dumped(&ring, next)].concat().join("\n"));
     assert!(r.not_kept > 0);
     assert_eq!(r.unreadable_records, 0);
 }
 
 /// Every capture cut mid-session, its ring wrapped to the last few records, replays as the watch
-/// did: the dump opens with the goals, the core's view and the phone's link the lost ones left.
+/// did: the dump opens with the goals, the core's view and the phone's and strap's links the lost
+/// ones left.
 #[test]
 fn a_wrapped_dump_replays_as_the_watch_did_wherever_it_is_cut() {
     let mut phone_across = false;
+    let mut strap_across = false;
     for (name, text) in fixtures() {
         let lines: Vec<&str> = text.lines().collect();
         let watch = replay(&text);
@@ -779,12 +806,15 @@ fn a_wrapped_dump_replays_as_the_watch_did_wherever_it_is_cut() {
             if !dump.iter().any(|l| l.ends_with(" checkpoint")) {
                 continue;
             }
-            phone_across |= dump.iter().any(|l| capture::trace(text_of(l)).is_some_and(|t| t.kind == "P" && t.checkpoint() && t.packet.is_some()));
-            let r = replay(&format!("{}\n{}", dump.join("\n"), lines[cut + 1..].join("\n")));
+            let across = |kind: &str| dump.iter().any(|l| capture::trace(text_of(l)).is_some_and(|t| t.kind == kind && t.checkpoint() && t.packet.is_some()));
+            phone_across |= across("P");
+            strap_across |= across("C");
+            let text = format!("{}\n{}", dump.join("\n"), lines[cut + 1..].join("\n"));
+            let r = replay(&text);
             assert_eq!(r.found, vec![], "{name} cut at {}", lines[cut]);
         }
     }
-    assert!(phone_across);
+    assert!(phone_across && strap_across);
 }
 
 /// A dump whose oldest record is inside the chip's bring-up, the reset that began it lost, replays
