@@ -6,7 +6,7 @@ use wrist_logic::time::civil_of_seconds;
 use wrist_workout::dump::{Parsed, Tally};
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::{QUAD, QUADS_PER_PAGE};
-use wrist_workout::record::{local_start, Kind, KINDS};
+use wrist_workout::record::{local_start, Kind};
 use wrist_workout::{Flash, Summary, Unreadable, MAX_PAGES};
 
 /// The log's pages as dumped, as many as the end line says: erased where the dump has nothing;
@@ -121,6 +121,6 @@ pub fn software_version(reported: &str) -> Option<u16> {
 #[must_use]
 pub fn file_name(s: &Summary) -> String {
     let c = civil_of_seconds(local_start(s.header.start_utc, s.header.zone_quarters));
-    let sport = Kind::of(&s.header, KINDS).map_or("activity", |k| k.word);
+    let sport = Kind::label(&s.header);
     format!("{:04}-{:02}-{:02}-{:02}{:02}-{sport}-{}.fit", c.year, c.month, c.day, c.hour, c.minute, s.header.id)
 }

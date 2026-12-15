@@ -2541,8 +2541,10 @@ fn shown(s: &CoreStatus, now: wrist_ble::Instant) {
         redraw();
     }
     if SENSOR.lock(|p| p.replace(sensor)) != sensor {
-        crate::redraw(wrist_logic::pages::Page::Sensor);
-        crate::redraw(wrist_logic::pages::Page::Workout);
+        let page = crate::page_up();
+        if page == wrist_logic::pages::Page::Sensor || page.records() {
+            crate::wake_display();
+        }
     }
 }
 

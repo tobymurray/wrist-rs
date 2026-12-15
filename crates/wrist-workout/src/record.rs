@@ -25,8 +25,16 @@ pub const CARDIO: Kind = Kind {
     word: "cardio",
 };
 
+/// Heart rate alone, as FIT's racket and squash.
+pub const SQUASH: Kind = Kind {
+    sport: Sport::RACKET.get(),
+    sub_sport: SubSport::SQUASH.get(),
+    channels: Channels::HEART_RATE,
+    word: "squash",
+};
+
 /// Every kind the watch records.
-pub const KINDS: &[Kind] = &[CARDIO];
+pub const KINDS: &[Kind] = &[CARDIO, SQUASH];
 
 impl Kind {
     /// A start of this kind at `utc`, in the zone `zone_quarters` east.
@@ -70,6 +78,12 @@ impl Kind {
         kinds.iter().find(|k| {
             (k.sport, k.sub_sport, k.channels) == (header.sport, header.sub_sport, header.channels)
         })
+    }
+
+    /// The stored activity's label, including activities outside the watch's catalog.
+    #[must_use]
+    pub fn label(header: &Header) -> &'static str {
+        Self::of(header, KINDS).map_or("activity", |kind| kind.word)
     }
 }
 
@@ -256,6 +270,7 @@ mod tests {
             assert!(leg.check().is_ok(), "{}", k.word);
         }
         assert_eq!((CARDIO.sport, CARDIO.sub_sport), (10, 26));
+        assert_eq!((SQUASH.sport, SQUASH.sub_sport), (64, 94));
     }
 
     #[test]
@@ -280,12 +295,21 @@ mod tests {
             zone_quarters: None,
         };
         assert_eq!(Kind::of(&header, KINDS), Some(&CARDIO));
+        assert_eq!(Kind::label(&header), "cardio");
+        let squash = Header { sport: 64, sub_sport: 94, ..header };
+        assert_eq!(Kind::of(&squash, KINDS), Some(&SQUASH));
+        assert_eq!(Kind::label(&squash), "squash");
+        assert_eq!(
+            SQUASH.start(7, None),
+            Start { sport: 64, sub_sport: 94, zone_quarters: None, ..start }
+        );
         for other in [
             Header { sport: 1, ..header },
             Header { sub_sport: 0, ..header },
             Header { channels: Channels::from_bits(3), ..header },
         ] {
             assert_eq!(Kind::of(&other, KINDS), None, "{other:?}");
+            assert_eq!(Kind::label(&other), "activity", "{other:?}");
         }
         assert_eq!(CARDIO.room(5), seconds_of_room(5, Channels::HEART_RATE));
     }
