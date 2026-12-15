@@ -11,7 +11,7 @@ use proptest::prelude::*;
 use rustyfit::profile::{mesgdef, typedef};
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{fit_size, write_fit, Anchor, Creator, FitOptions, RenderError};
-use wrist_workout::record::VOLLEYBALL;
+use wrist_workout::record::Kind;
 use wrist_workout::{Channels, DropUnarchived, Error, Flash, Log, Start, Summary};
 
 const ALLOW: DropUnarchived = DropUnarchived::Allow;
@@ -125,7 +125,7 @@ fn of_kind<'a>(recs: &'a [FitDataRecord], kind: &str) -> Vec<BTreeMap<String, &'
 #[test]
 fn a_volleyball_recording_has_a_volleyball_fit_session() {
     let (mut log, _) = Log::mount(FakeFlash::new(4, 7), ALLOW).unwrap();
-    let id = log.start(VOLLEYBALL.start(START_UTC, None)).unwrap();
+    let id = log.start(Kind::Volleyball.start(START_UTC, None)).unwrap();
     log.heart_rate(0, Some(125)).unwrap();
     log.stop(1).unwrap();
 

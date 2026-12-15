@@ -5,7 +5,7 @@ use wrist_workout::dump::Tally;
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::{QUAD, QUADS_PER_PAGE};
-use wrist_workout::record::{CARDIO, VOLLEYBALL};
+use wrist_workout::record::Kind;
 use wrist_workout::{DropUnarchived, Flash, Log, Start, MAX_PAGES};
 
 const START_UTC: u32 = 1_765_405_223;
@@ -28,7 +28,7 @@ fn dump(f: &mut FakeFlash, recording: Option<u32>) -> String {
 /// Two activities, the first stopped with a lap and the second still recording.
 fn log() -> Log<FakeFlash> {
     let (mut log, _) = Log::mount(FakeFlash::new(4, 7), DropUnarchived::Refuse).unwrap();
-    let start = CARDIO.start(START_UTC, Some(-20));
+    let start = Kind::Cardio.start(START_UTC, Some(-20));
     log.start(start).unwrap();
     for s in 0..100 {
         log.heart_rate(s, (s % 7 != 3).then_some(120 + (s % 40) as u8)).unwrap();
@@ -57,7 +57,7 @@ fn a_dump_renders_byte_for_byte_as_the_watch_would() {
 #[test]
 fn a_volleyball_dump_exports_with_the_sport_in_its_name() {
     let (mut log, _) = Log::mount(FakeFlash::new(4, 7), DropUnarchived::Refuse).unwrap();
-    let id = log.start(VOLLEYBALL.start(START_UTC, Some(-20))).unwrap();
+    let id = log.start(Kind::Volleyball.start(START_UTC, Some(-20))).unwrap();
     log.heart_rate(0, Some(125)).unwrap();
     log.stop(1).unwrap();
 
@@ -70,7 +70,7 @@ fn a_volleyball_dump_exports_with_the_sport_in_its_name() {
 #[test]
 fn activities_started_in_one_minute_have_a_file_each() {
     let (mut log, _) = Log::mount(FakeFlash::new(4, 7), DropUnarchived::Refuse).unwrap();
-    let start = CARDIO.start(START_UTC, Some(-20));
+    let start = Kind::Cardio.start(START_UTC, Some(-20));
     log.start(start).unwrap();
     log.stop(5).unwrap();
     log.start(Start { utc: START_UTC + 9, ..start }).unwrap();

@@ -13,7 +13,7 @@ use wrist_workout::format::{
     Entry, Marker, Quad, ENTRIES_PER_PAGE, QUAD, QUADS_PER_PAGE, RETIRE_MARKS,
 };
 use wrist_workout::read::{self, Event};
-use wrist_workout::record::{Recent, CARDIO, RECENT};
+use wrist_workout::record::{Kind, Recent, RECENT};
 use wrist_workout::{
     Channels, DropUnarchived, Ending, Error, Flash, Header, Log, Scanned, Start, Summary,
     MAX_PAGES, NO_READING,
@@ -1058,7 +1058,7 @@ fn listed_room(log: &mut Log<FakeFlash>) -> u32 {
         recent.push(s.bytes / QUAD as u32, s.at.page);
     }
     let headroom = log.headroom();
-    recent.room_left(headroom, CARDIO.typical())
+    recent.room_left(headroom, Kind::Cardio.typical())
 }
 
 /// The log keeps the newest workouts' sizes as it records them, crossing pages, and as mount
@@ -1066,15 +1066,15 @@ fn listed_room(log: &mut Log<FakeFlash>) -> u32 {
 #[test]
 fn the_room_left_follows_the_newest_workouts_sizes() {
     let mut log = mount(FakeFlash::new(4, 1));
-    let empty = log.headroom() / CARDIO.typical();
-    assert_eq!(log.room_left(&CARDIO), Some(empty));
+    let empty = log.headroom() / Kind::Cardio.typical();
+    assert_eq!(log.room_left(&Kind::Cardio), Some(empty));
     for seconds in [30, 6_000, 300, 1_000, 90] {
         log.start(START).unwrap();
-        assert_eq!(log.room_left(&CARDIO), None, "while recording");
+        assert_eq!(log.room_left(&Kind::Cardio), None, "while recording");
         log.heart_rate(0, Some(90)).unwrap();
         log.stop(1).unwrap();
         workout(&mut log, seconds);
-        assert_eq!(log.room_left(&CARDIO), Some(listed_room(&mut log)), "{seconds} s");
+        assert_eq!(log.room_left(&Kind::Cardio), Some(listed_room(&mut log)), "{seconds} s");
     }
     log.start(START).unwrap();
     for t in 0..500 {
@@ -1084,11 +1084,11 @@ fn the_room_left_follows_the_newest_workouts_sizes() {
     f.power_cycle();
     let (mut log, recovery) = Log::mount(f, ALLOW).unwrap();
     assert!(recovery.close.is_some());
-    let left = log.room_left(&CARDIO);
+    let left = log.room_left(&Kind::Cardio);
     assert_eq!(left, Some(listed_room(&mut log)), "the closed one counted with its close");
     assert_ne!(left, Some(empty));
     let mut again = mount(log.into_inner());
-    assert_eq!(again.room_left(&CARDIO), left);
+    assert_eq!(again.room_left(&Kind::Cardio), left);
 }
 
 /// A workout the log drops leaves the newest sizes as mounting again finds them.
@@ -1105,10 +1105,10 @@ fn the_room_left_forgets_the_workouts_the_log_drops() {
     }
     log.mark_archived(id).unwrap();
     assert!(list(&mut log).len() < RECENT, "the newest no longer all kept");
-    let left = log.room_left(&CARDIO);
+    let left = log.room_left(&Kind::Cardio);
     assert_eq!(left, Some(listed_room(&mut log)));
     let mut again = mount(log.into_inner());
-    assert_eq!(again.room_left(&CARDIO), left);
+    assert_eq!(again.room_left(&Kind::Cardio), left);
 }
 
 #[test]

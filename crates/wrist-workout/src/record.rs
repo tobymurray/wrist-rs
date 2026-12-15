@@ -7,52 +7,69 @@ use fit_encoder::{Sport, SubSport};
 use crate::format::{Channels, Header, NO_READING};
 use crate::Start;
 
-/// A kind of workout: what FIT calls it, what each second records, and the word a file name
-/// gives it.
+/// A workout the watch can start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Kind {
-    pub sport: u8,
-    pub sub_sport: u8,
-    pub channels: Channels,
-    pub word: &'static str,
+pub enum Kind {
+    Cardio,
+    Squash,
+    Volleyball,
 }
 
-/// Heart rate alone, as FIT's training and cardio training.
-pub const CARDIO: Kind = Kind {
-    sport: Sport::TRAINING.get(),
-    sub_sport: SubSport::CARDIO_TRAINING.get(),
-    channels: Channels::HEART_RATE,
-    word: "cardio",
-};
-
-/// Heart rate alone, as FIT's racket and squash.
-pub const SQUASH: Kind = Kind {
-    sport: Sport::RACKET.get(),
-    sub_sport: SubSport::SQUASH.get(),
-    channels: Channels::HEART_RATE,
-    word: "squash",
-};
-
-/// Heart rate alone, as FIT's volleyball with the generic sub-sport.
-pub const VOLLEYBALL: Kind = Kind {
-    sport: Sport::VOLLEYBALL.get(),
-    sub_sport: SubSport::GENERIC.get(),
-    channels: Channels::HEART_RATE,
-    word: "volleyball",
-};
-
-/// Every kind the watch records.
-pub const KINDS: &[Kind] = &[CARDIO, SQUASH, VOLLEYBALL];
+struct Profile {
+    sport: Sport,
+    sub_sport: SubSport,
+    channels: Channels,
+    word: &'static str,
+}
 
 impl Kind {
+    /// Every kind the watch records, in console help order.
+    pub const ALL: [Self; 3] = [Self::Cardio, Self::Squash, Self::Volleyball];
+
+    const fn profile(self) -> Profile {
+        match self {
+            Self::Cardio => Profile {
+                sport: Sport::TRAINING,
+                sub_sport: SubSport::CARDIO_TRAINING,
+                channels: Channels::HEART_RATE,
+                word: "cardio",
+            },
+            Self::Squash => Profile {
+                sport: Sport::RACKET,
+                sub_sport: SubSport::SQUASH,
+                channels: Channels::HEART_RATE,
+                word: "squash",
+            },
+            Self::Volleyball => Profile {
+                sport: Sport::VOLLEYBALL,
+                sub_sport: SubSport::GENERIC,
+                channels: Channels::HEART_RATE,
+                word: "volleyball",
+            },
+        }
+    }
+
+    /// The word used in console commands and filenames.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        self.profile().word
+    }
+
+    /// The workout kind named by a console command.
+    #[must_use]
+    pub fn from_word(word: &[u8]) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.word().as_bytes() == word)
+    }
+
     /// A start of this kind at `utc`, in the zone `zone_quarters` east.
     #[must_use]
-    pub const fn start(&self, utc: u32, zone_quarters: Option<i8>) -> Start {
+    pub const fn start(self, utc: u32, zone_quarters: Option<i8>) -> Start {
+        let profile = self.profile();
         Start {
             utc,
-            sport: self.sport,
-            sub_sport: self.sub_sport,
-            channels: self.channels,
+            sport: profile.sport.get(),
+            sub_sport: profile.sub_sport.get(),
+            channels: profile.channels,
             zone_quarters,
         }
     }
@@ -60,15 +77,15 @@ impl Kind {
     /// Seconds of this kind that `headroom` entries ([`crate::Log::headroom`]) hold once a start
     /// and its stop are placed.
     #[must_use]
-    pub fn room(&self, headroom: u32) -> u32 {
-        seconds_of_room(headroom, self.channels)
+    pub fn room(self, headroom: u32) -> u32 {
+        seconds_of_room(headroom, self.profile().channels)
     }
 
     /// Entries of [`crate::Log::headroom`] that `seconds` of this kind take with a start and its
     /// stop: none for channels this crate cannot record.
     #[must_use]
-    pub fn entries(&self, seconds: u32) -> u32 {
-        match self.channels.frames_per_quad().map(u32::from) {
+    pub fn entries(self, seconds: u32) -> u32 {
+        match self.profile().channels.frames_per_quad().map(u32::from) {
             Some(per_quad @ 1..) => seconds.div_ceil(per_quad).saturating_add(START_AND_STOP),
             _ => 0,
         }
@@ -76,22 +93,24 @@ impl Kind {
 
     /// Entries a workout of this kind takes until the log holds one to size: an hour's.
     #[must_use]
-    pub fn typical(&self) -> u32 {
+    pub fn typical(self) -> u32 {
         self.entries(TYPICAL_SECONDS)
     }
 
-    /// The kind in `kinds` an activity's `header` records.
+    /// The watch's workout kind matching a stored header, if known.
     #[must_use]
-    pub fn of<'a>(header: &Header, kinds: &'a [Kind]) -> Option<&'a Kind> {
-        kinds.iter().find(|k| {
-            (k.sport, k.sub_sport, k.channels) == (header.sport, header.sub_sport, header.channels)
+    pub fn of(header: &Header) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| {
+            let profile = kind.profile();
+            (profile.sport.get(), profile.sub_sport.get(), profile.channels)
+                == (header.sport, header.sub_sport, header.channels)
         })
     }
 
     /// The stored activity's label, including activities outside the watch's catalog.
     #[must_use]
     pub fn label(header: &Header) -> &'static str {
-        Self::of(header, KINDS).map_or("activity", |kind| kind.word)
+        Self::of(header).map_or("activity", Self::word)
     }
 }
 
@@ -273,28 +292,48 @@ mod tests {
 
     #[test]
     fn each_kind_is_a_sport_and_sub_sport_fit_takes() {
-        for k in KINDS {
-            let leg = fit_encoder::Leg::new(Sport::new(k.sport), SubSport::new(k.sub_sport));
-            assert!(leg.check().is_ok(), "{}", k.word);
+        for kind in Kind::ALL {
+            let profile = kind.profile();
+            let leg = fit_encoder::Leg::new(profile.sport, profile.sub_sport);
+            assert!(leg.check().is_ok(), "{}", kind.word());
         }
-        assert_eq!((CARDIO.sport, CARDIO.sub_sport), (10, 26));
-        assert_eq!((SQUASH.sport, SQUASH.sub_sport), (64, 94));
-        assert_eq!((VOLLEYBALL.sport, VOLLEYBALL.sub_sport), (75, 0));
     }
 
     #[test]
-    fn a_kind_starts_and_is_found_again_from_its_header() {
-        let start = CARDIO.start(7, Some(-20));
-        assert_eq!(
-            start,
-            Start {
-                utc: 7,
-                sport: 10,
-                sub_sport: 26,
-                channels: Channels::HEART_RATE,
-                zone_quarters: Some(-20)
-            }
-        );
+    fn each_kind_round_trips_through_its_word_and_header() {
+        for (kind, word, sport, sub_sport) in [
+            (Kind::Cardio, "cardio", 10, 26),
+            (Kind::Squash, "squash", 64, 94),
+            (Kind::Volleyball, "volleyball", 75, 0),
+        ] {
+            assert_eq!(Kind::from_word(word.as_bytes()), Some(kind));
+            let start = kind.start(7, Some(-20));
+            assert_eq!(
+                start,
+                Start {
+                    utc: 7,
+                    sport,
+                    sub_sport,
+                    channels: Channels::HEART_RATE,
+                    zone_quarters: Some(-20),
+                }
+            );
+            let header = Header {
+                id: 1,
+                start_utc: start.utc,
+                sport: start.sport,
+                sub_sport: start.sub_sport,
+                channels: start.channels,
+                zone_quarters: start.zone_quarters,
+            };
+            assert_eq!(Kind::of(&header), Some(kind));
+            assert_eq!(Kind::label(&header), word);
+        }
+        assert_eq!(Kind::from_word(b"rowing"), None);
+    }
+
+    #[test]
+    fn a_header_outside_the_catalog_has_a_generic_label() {
         let header = Header {
             id: 1,
             start_utc: 7,
@@ -303,44 +342,34 @@ mod tests {
             channels: Channels::HEART_RATE,
             zone_quarters: None,
         };
-        assert_eq!(Kind::of(&header, KINDS), Some(&CARDIO));
-        assert_eq!(Kind::label(&header), "cardio");
-        let squash = Header { sport: 64, sub_sport: 94, ..header };
-        assert_eq!(Kind::of(&squash, KINDS), Some(&SQUASH));
-        assert_eq!(Kind::label(&squash), "squash");
-        assert_eq!(
-            SQUASH.start(7, None),
-            Start { sport: 64, sub_sport: 94, zone_quarters: None, ..start }
-        );
         for other in [
             Header { sport: 1, ..header },
             Header { sub_sport: 0, ..header },
             Header { channels: Channels::from_bits(3), ..header },
         ] {
-            assert_eq!(Kind::of(&other, KINDS), None, "{other:?}");
+            assert_eq!(Kind::of(&other), None, "{other:?}");
             assert_eq!(Kind::label(&other), "activity", "{other:?}");
         }
-        assert_eq!(CARDIO.room(5), seconds_of_room(5, Channels::HEART_RATE));
     }
 
     /// An hour of heart rate takes the quad-words its seconds fill, the last partly, and a start's
     /// and stop's; the room of what it takes holds that hour.
     #[test]
     fn entries_are_the_room_a_recording_takes() {
-        assert_eq!(CARDIO.entries(0), 4);
-        assert_eq!(CARDIO.entries(1), 5);
-        assert_eq!(CARDIO.entries(11), 5);
-        assert_eq!(CARDIO.entries(12), 6);
-        assert_eq!(CARDIO.entries(3600), 328 + 4);
-        assert_eq!(CARDIO.room(CARDIO.entries(3600)), 3608);
-        assert_eq!(CARDIO.entries(u32::MAX), u32::MAX.div_ceil(11) + 4);
-        let unknown = Kind { channels: Channels::from_bits(0x8000), ..CARDIO };
-        assert_eq!(unknown.entries(3600), 0);
+        let kind = Kind::Cardio;
+        assert_eq!(kind.room(5), seconds_of_room(5, Channels::HEART_RATE));
+        assert_eq!(kind.entries(0), 4);
+        assert_eq!(kind.entries(1), 5);
+        assert_eq!(kind.entries(11), 5);
+        assert_eq!(kind.entries(12), 6);
+        assert_eq!(kind.entries(3600), 328 + 4);
+        assert_eq!(kind.room(kind.entries(3600)), 3608);
+        assert_eq!(kind.entries(u32::MAX), u32::MAX.div_ceil(11) + 4);
     }
 
     #[test]
     fn a_typical_workout_is_an_hour() {
-        assert_eq!(CARDIO.typical(), CARDIO.entries(3600));
+        assert_eq!(Kind::Cardio.typical(), Kind::Cardio.entries(3600));
     }
 
     #[test]
