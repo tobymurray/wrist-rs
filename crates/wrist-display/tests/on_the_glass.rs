@@ -402,7 +402,7 @@ fn the_pages_read_right() {
             assert_eq!(glass.lines().nth(1).unwrap().font.face.px, faces.charge.face.px);
         }
         let (glass, _) = compose_restart(Restart::Now, &EN_GB, faces);
-        assert_eq!(texts(&glass), ["Restarting", "keep holding Select", "for USB mode"]);
+        assert_eq!(texts(&glass), ["Restarting", "for USB mode, hold", "top-right"]);
         let (glass, _) = compose_about(&About { version: "0.1.0", build: "5784ec72019b-dirty", crc: None }, &EN_GB, faces);
         assert_eq!(texts(&glass), ["ABOUT", "wrist-rs", "0.1.0", "5784EC72019B", "DIRTY"]);
         let (glass, _) = compose_about(&About { version: "0.1.0", build: "gate-test", crc: None }, &EN_GB, faces);
