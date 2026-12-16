@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use embassy_stm32::rcc::{StopMode, WakeGuard};
 use embassy_time::{Duration, Instant, Timer};
 use wrist_display::panel::dma::{self, Builder, Bus, Frame, Memory};
-use wrist_display::panel::{timing, GCK_EDGES, LINES};
+use wrist_display::panel::{timing, Rotation, GCK_EDGES, LINES};
 
 use crate::busy::CORE_MHZ;
 use crate::lcd::{Cost, BCK, BSP, GEN, INTB};
@@ -284,7 +284,7 @@ unsafe fn frame_memory() -> Memory<'static> {
 }
 
 /// One frame; `Err` if the hardware did not make it as built, after which `lcd.rs` writes it.
-pub async fn scan(fb: Option<&[u8]>, dirty: &[bool; LINES]) -> Result<(u32, Cost), ()> {
+pub async fn scan(fb: Option<&[u8]>, dirty: &[bool; LINES], rotation: Rotation) -> Result<(u32, Cost), ()> {
     let bus = bus();
     let mut cost = Cost::default();
     let mut step = crate::busy::cycles();
@@ -309,7 +309,7 @@ pub async fn scan(fb: Option<&[u8]>, dirty: &[bool; LINES]) -> Result<(u32, Cost
     let mut groups = 0;
     while groups < dma::GROUPS {
         let to = (groups + per_yield).min(dma::GROUPS);
-        masked[0] += timed(&mut || dma::fill(mem.data, fb, dirty, groups..to));
+        masked[0] += timed(&mut || dma::fill(mem.data, fb, dirty, groups..to, rotation));
         groups = to;
         cost.end_step(step);
         embassy_futures::yield_now().await;

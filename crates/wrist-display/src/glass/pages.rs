@@ -9,6 +9,7 @@ use incised_text::faces;
 use inscribed_disc::{Abgr2222, Surface};
 
 use crate::l10n::Msg;
+use crate::panel::Rotation;
 
 use wrist_ble::policy::phone::Ask;
 use wrist_ble::policy::status::{PhoneStatus, Unreachable};
@@ -564,9 +565,10 @@ const RESTART_LET_GO: i32 = 182;
 const RESTARTING: i32 = 112;
 const RESTARTING_HINT: [i32; 2] = [158, 182];
 
-/// The whole screen as a held button counts down to its reset, and as the reset comes.
+/// The whole screen as a held button counts down to its reset, and as the reset comes, the
+/// panel turned by `rotation`.
 #[must_use]
-pub fn compose_restart(r: Restart, locale: &Locale, faces: &Faces) -> (Glass, Short) {
+pub fn compose_restart(r: Restart, rotation: Rotation, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
     match r {
         Restart::In(s) => {
@@ -576,7 +578,11 @@ pub fn compose_restart(r: Restart, locale: &Locale, faces: &Faces) -> (Glass, Sh
         }
         Restart::Now => {
             b.at(faces.words, RESTARTING, |l| locale.message(l, Msg::Restarting));
-            b.wrapped(faces.id, RESTARTING_HINT, |l| locale.message(l, Msg::RestartingKeepHolding));
+            let hint = match rotation {
+                Rotation::Upright => Msg::RestartingKeepHolding,
+                Rotation::Half => Msg::RestartingKeepHoldingTurned,
+            };
+            b.wrapped(faces.id, RESTARTING_HINT, |l| locale.message(l, hint));
         }
     }
     (b.glass, b.short)
