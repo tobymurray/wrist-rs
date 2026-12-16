@@ -584,7 +584,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             uart.write_line("[usb]   time zone: minutes east of UTC, then up to two changes as UTC seconds since 1970 and the new offset");
             uart.write_line("[usb]   alarm: one a day at a local HH:MM, rung on the face and the motor; on and off keep the time; test rings it now; wake-test times RTC alarm A's interrupt");
             uart.write_line("[usb]   report: the full report (clocks, RTC, USB registers and log), written in pieces");
-            uart.write_line("[usb]   reset: software reset; hold Select through it for the bootloader's USB mode");
+            uart.write_line("[usb]   reset: software reset; hold SW2 (top-right, the power button) through it for the bootloader's USB mode");
             uart.write_line("[usb]   log since <n>: the console's output kept in RAM from position n, each line after the uptime it began at; ends with the next read's n");
             uart.pace().await;
             uart.write_line("[usb]   power: the input, the last stretch on battery, sleep counters, the retained crash record");

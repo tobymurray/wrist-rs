@@ -448,10 +448,10 @@ fn main() -> ! {
     let executor = EXECUTOR.init(Executor::new());
     executor.run(|spawner| {
         let buttons = ButtonLines {
-            up: ExtiInput::new(p.PD4, p.EXTI4, Pull::Up, ExtiIrqs),
-            down: ExtiInput::new(p.PA5, p.EXTI5, Pull::Up, ExtiIrqs),
-            back: ExtiInput::new(p.PD8, p.EXTI8, Pull::Up, ExtiIrqs),
-            select: ExtiInput::new(p.PD15, p.EXTI15, Pull::None, ExtiIrqs),
+            sw1: ExtiInput::new(p.PD4, p.EXTI4, Pull::Up, ExtiIrqs),
+            sw3: ExtiInput::new(p.PA5, p.EXTI5, Pull::Up, ExtiIrqs),
+            sw4: ExtiInput::new(p.PD8, p.EXTI8, Pull::Up, ExtiIrqs),
+            sw2: ExtiInput::new(p.PD15, p.EXTI15, Pull::None, ExtiIrqs),
         };
         // Open-drain from the PMIC and the USB-PD controller, with no pull-up on the board.
         let pwr_int = ExtiInput::new(p.PG7, p.EXTI7, Pull::Up, ExtiIrqs);
@@ -682,25 +682,24 @@ bind_interrupts!(struct ExtiIrqs {
 });
 
 struct ButtonLines {
-    up: ExtiInput<'static, Async>,
-    down: ExtiInput<'static, Async>,
-    back: ExtiInput<'static, Async>,
-    select: ExtiInput<'static, Async>,
+    sw1: ExtiInput<'static, Async>,
+    sw3: ExtiInput<'static, Async>,
+    sw4: ExtiInput<'static, Async>,
+    sw2: ExtiInput<'static, Async>,
 }
 
 impl ButtonLines {
     async fn any_press(&mut self) {
         select4(
-            self.up.wait_for_falling_edge(),
-            self.down.wait_for_falling_edge(),
-            self.back.wait_for_falling_edge(),
-            self.select.wait_for_falling_edge(),
+            self.sw1.wait_for_falling_edge(),
+            self.sw3.wait_for_falling_edge(),
+            self.sw4.wait_for_falling_edge(),
+            self.sw2.wait_for_falling_edge(),
         )
         .await;
     }
 }
 
-/// Short presses, and the button edges that woke the button task, for `power`.
 /// How the watch is worn: what each button means. Not kept across a reset yet.
 static WEAR: AtomicU8 = AtomicU8::new(WearOrientation::LeftWrist.to_u8());
 
@@ -712,6 +711,7 @@ pub fn set_wear(wear: WearOrientation) {
     WEAR.store(wear.to_u8(), Ordering::Relaxed);
 }
 
+/// Short presses, and the button edges that woke the button task, for `power`.
 static PRESSES: AtomicU32 = AtomicU32::new(0);
 static PRESS_EDGES: AtomicU32 = AtomicU32::new(0);
 /// Presses from the console's `press`, counted apart so a battery stretch's figures are real.
@@ -820,8 +820,6 @@ pub fn nav_now() -> (Page, Option<Instant>) {
     }
     now
 }
-
-const _: () = assert!(BUTTONS.len() == PhysicalButton::ALL.len());
 
 /// The `[button]` line of `power`: a battery stretch's wake rate depends on how often the
 /// face was lit.
@@ -956,9 +954,9 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
                         uart.write_str(" ");
                     }
                 }
-                uart.write_line(
-                    "-- resetting into the bootloader (keep holding Select for its USB mode)",
-                );
+                uart.write_str("-- resetting into the bootloader (keep holding ");
+                uart.write_str(PhysicalButton::POWER.label());
+                uart.write_line(" for its USB mode)");
                 let announced = announce_restart().await;
                 write_announced(uart, announced);
                 uart.flush();
@@ -1893,14 +1891,26 @@ fn light_pin(on: bool) {
     }
 }
 
-/// (port, pin, `PUPDR`), in [`PhysicalButton::ALL`]'s order; Select's pin is driven, so it has no
-/// pull (`HARDWARE.md`, "Power and reset domain").
-const BUTTONS: [(u32, u32, u32); 4] = {
-    const fn button(pin: wrist_board::Pin, pull: u32) -> (u32, u32, u32) {
+/// (port, pin, `PUPDR`) of each button, at its [`PhysicalButton::index`]; `SW2`'s pin is driven
+/// by the level shifter, so it has no pull (`HARDWARE.md`, "Power and reset domain").
+const BUTTONS: [(u32, u32, u32); PhysicalButton::ALL.len()] = {
+    const fn button(b: PhysicalButton) -> (u32, u32, u32) {
+        let (pin, pull) = match b {
+            PhysicalButton::TopLeft => (pins::SW1, 0b01),
+            PhysicalButton::BottomLeft => (pins::SW3, 0b01),
+            PhysicalButton::BottomRight => (pins::SW4, 0b01),
+            PhysicalButton::TopRight => (pins::PWR_ON_1V8_L, 0b00),
+        };
         let (base, number) = gpio(pin);
         (base, number, pull)
     }
-    [button(pins::SW1, 0b01), button(pins::SW3, 0b01), button(pins::SW4, 0b01), button(pins::PWR_ON_1V8_L, 0b00)]
+    let mut table = [(0, 0, 0); PhysicalButton::ALL.len()];
+    let mut i = 0;
+    while i < table.len() {
+        table[PhysicalButton::ALL[i].index()] = button(PhysicalButton::ALL[i]);
+        i += 1;
+    }
+    table
 };
 const LIGHT: (u32, u32) = gpio(light::PIN);
 const _: () = assert!(matches!(light::PIN.port, wrist_board::Port::F));

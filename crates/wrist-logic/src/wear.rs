@@ -15,6 +15,9 @@ impl PhysicalButton {
     /// In the order of the image's button table, its pins: `SW1` (PD4), `SW3` (PA5), `SW4` (PD8),
     /// and `SW2` (PD15, the PMIC's power button).
     pub const ALL: [Self; 4] = [Self::TopLeft, Self::BottomLeft, Self::BottomRight, Self::TopRight];
+    /// The PMIC's power button, `SW2`: the one the bootloader looks for to enter its USB mode,
+    /// whatever it means as worn.
+    pub const POWER: Self = Self::TopRight;
 
     /// From the image's button index.
     #[must_use]

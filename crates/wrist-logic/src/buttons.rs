@@ -1,7 +1,7 @@
 //! The buttons, sampled while one is down: a press on release, a long press while still held,
 //! and the hold that counts down to a reset into the bootloader.
 
-use crate::pages::Press;
+use crate::pages::{LogicalButton, Press};
 use crate::wear::{PhysicalButton, WearOrientation};
 
 /// How often the buttons are sampled while one is down.
@@ -96,8 +96,9 @@ impl Buttons {
             }
         }
         if released != 0 && phase == Phase::Pressing {
-            self.given_after = down_for.get(released.trailing_zeros() as usize).copied().unwrap_or(0);
-            return press(released, false, wear);
+            let Some(button) = chosen(released, wear) else { return Sampled::Nothing };
+            self.given_after = down_for[button.index()];
+            return Sampled::Press(Press { button: wear.map(button), long: false });
         }
         if self.held_for >= RESET_SAMPLES {
             return Sampled::Reset;
@@ -109,24 +110,21 @@ impl Buttons {
         if self.held_for >= LONG_SAMPLES && self.phase == Phase::Pressing {
             self.phase = Phase::Long;
             self.given_after = 0;
-            return press(deliberate, true, wear);
+            return chosen(deliberate, wear).map_or(Sampled::Nothing, |b| Sampled::Press(Press { button: wear.map(b), long: true }));
         }
         Sampled::Nothing
     }
 }
 
-/// The single place a button becomes what it means.
-fn press(buttons: u32, long: bool, wear: WearOrientation) -> Sampled {
-    match PhysicalButton::from_index(buttons.trailing_zeros() as usize) {
-        Some(button) => Sampled::Press(Press { button: wear.map(button), long }),
-        None => Sampled::Nothing,
-    }
+/// Of the buttons in `buttons`, the one a chord counts as: by what they mean worn as `wear`, in
+/// [`LogicalButton::ALL`]'s order, so the same chord means the same however the watch is worn.
+fn chosen(buttons: u32, wear: WearOrientation) -> Option<PhysicalButton> {
+    LogicalButton::ALL.into_iter().map(|role| wear.button_for(role)).find(|b| buttons & (1 << b.index()) != 0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pages::LogicalButton;
     use crate::wear::WearOrientation::{self, Inverted180, LeftWrist, RightWristMirrored};
 
     const TOP_RIGHT: u32 = 1 << 3;
@@ -270,6 +268,22 @@ mod tests {
                 assert_eq!(seen.len(), 5, "{wear:?} {button:?}: the long press and three steps, then the reset");
                 assert_eq!(seen[1..], [Sampled::Countdown(3), Sampled::Countdown(2), Sampled::Countdown(1), Sampled::Reset], "{wear:?} {button:?}");
             }
+        }
+    }
+
+    /// A chord let go in one sample, or held to a long press, counts as the same role in every
+    /// orientation: Back over Select, as before orientations.
+    #[test]
+    fn a_chord_means_the_same_role_however_the_watch_is_worn() {
+        for wear in WearOrientation::ALL {
+            let bits = [LogicalButton::Back, LogicalButton::Select].map(|r| 1 << wear.button_for(r).index());
+            let chord = bits[0] | bits[1];
+            let mut b = armed();
+            assert_eq!(hold(&mut b, chord, 3).len(), 0);
+            assert_eq!(b.sample(0, wear), Sampled::Press(Press { button: LogicalButton::Back, long: false }), "{wear:?}");
+            assert_eq!(b.pressed_ms_ago(), 3 * SAMPLE_MS, "{wear:?}");
+            let long: Vec<_> = (0..LONG_SAMPLES).map(|_| b.sample(chord, wear)).filter(|s| *s != Sampled::Nothing).collect();
+            assert_eq!(long, [Sampled::Press(Press { button: LogicalButton::Back, long: true })], "{wear:?}");
         }
     }
 }
