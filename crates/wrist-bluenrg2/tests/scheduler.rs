@@ -388,3 +388,46 @@ fn the_three_answers_agree() {
     assert_eq!(anchor_reading(&roomier), Some(reading(100_000, 15_000)));
     assert!(Scheduler.admit(&roomier, &Change::Advertise(Some(adv(792)))).is_ok());
 }
+
+#[test]
+fn connectable_advertising_requires_a_peripheral_slot() {
+    let limited = SchedKind::Excluded(Exclusion::NoConnectableAdvertisingWithoutPeripheralSlot);
+    let connectable = Change::Advertise(Some(adv(160)));
+    let broadcast = Change::Advertise(Some(AdvParams { connectable: false, ..adv(160) }));
+    for peripheral in [0, 1] {
+        let activity = Activities { peripheral, ..Activities::IDLE };
+        assert_eq!(Scheduler.admit(&activity, &connectable), Ok(Admitted::AS_ASKED));
+        assert_eq!(Scheduler.admit(&activity, &Change::PeripheralUp), Ok(Admitted::AS_ASKED));
+    }
+    let limit = Activities { peripheral: 2, ..Activities::IDLE };
+    let mut full = Activities { peripheral: 1, ..Activities::IDLE };
+    for _ in 0..7 {
+        full = connect(&full, link(105.0, 105.0, 4)).unwrap();
+    }
+    for activity in [limit, full] {
+        assert_eq!(Scheduler.admit(&activity, &connectable), Err(limited));
+        assert_eq!(Scheduler.admit(&activity, &broadcast), Ok(Admitted::AS_ASKED));
+        assert_eq!(Scheduler.admit(&activity, &Change::PeripheralUp), Err(SchedKind::NoSlot));
+    }
+    assert_eq!(native(limited), 0x0C);
+}
+
+#[test]
+fn the_first_wide_range_uses_the_advertising_anchor_when_one_exists() {
+    let params = link(30.0, 200.0, 4);
+    for (advertising, interval) in [(None, 115.0), (Some(adv(1636)), 171.25)] {
+        let start = Activities { advertising, ..Activities::IDLE };
+        let linked = connect(&start, params).unwrap();
+        assert_eq!(interval_ms(linked.central[0].unwrap()), interval);
+    }
+}
+
+#[test]
+fn retiming_a_lone_link_beside_advertising_keeps_its_anchor() {
+    let linked = connect(&Activities::IDLE, link(35.0, 35.0, 4)).unwrap();
+    let retimed = linked
+        .walk(&Scheduler, &[Change::Advertise(Some(adv(1560))), Change::Retime { slot: 0, params: link(490.0, 490.0, 4) }])
+        .unwrap();
+    assert_eq!(anchor(&retimed), Some(35 * MS));
+    assert_eq!(interval_ms(retimed.central[0].unwrap()), 490.0);
+}

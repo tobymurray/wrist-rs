@@ -66,6 +66,7 @@ pub struct GattLimits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Exclusion {
     NoAdvertiseWhileInitiating,
+    NoConnectableAdvertisingWithoutPeripheralSlot,
     NoScanWhileInitiating,
     NoInitiateWhileScanning,
     NoInitiateWhileInitiating,
