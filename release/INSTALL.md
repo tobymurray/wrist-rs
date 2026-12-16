@@ -147,7 +147,8 @@ and asks whether the Mac shows the same. Do either to pair again after the Mac f
 
 On Android, pair **UNA** in Bluetooth settings, then connect from a BLE app. In nRF Connect,
 open **Bonded**, find **UNA**, and choose **Connect with autoConnect** from the menu beside
-**Connect**. If console output stops after reconnecting, open **Nordic UART Service** and
+**Connect**. After turning Bluetooth back on, tap **Connect** again if the app stays
+disconnected. If console output stops after reconnecting, open **Nordic UART Service** and
 toggle notifications on the **TX Characteristic**.
 
 If a computer finds nothing and the watch was ever paired with UNA's phone app, force-stop the
