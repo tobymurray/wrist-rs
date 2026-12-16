@@ -251,10 +251,10 @@ pub enum Msg {
     RestartingIn,
     /// `let go to cancel`
     RestartingLetGo,
-    // The whole screen as the reset comes, and how to reach the bootloader's USB mode.
+    // The whole screen as the reset comes, naming `PhysicalButton::POWER` by where it sits.
     /// `Restarting`
     Restarting,
-    /// `keep holding Select for USB mode`
+    /// `for USB mode, hold top-right`
     RestartingKeepHolding,
 }
 
@@ -557,7 +557,7 @@ pub static EN_GB: Locale = Locale {
         // restarting
         &[Piece::Text("Restarting")],
         // restarting-keep-holding
-        &[Piece::Text("keep holding Select for USB mode")],
+        &[Piece::Text("for USB mode, hold top-right")],
     ],
     weekdays: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
     months: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec"],

@@ -233,8 +233,7 @@ def charge(text):
 def press(button, then):
     """A real short press of `button` in the console's log, then `then`: an injected one
     says so, and does not count."""
-    label = {'Up': 'SW1/Up', 'Down': 'SW3/Down', 'Back': 'SW4/Back', 'Select': 'SW2/Select'}[button]
-    return rf'\[button\] short press {label}[\s\S]*?{re.escape(then)}'
+    return rf'\[button\] short press {button}:[\s\S]*?{re.escape(then)}'
 
 
 def retry(action, timeout, interval=0.5, now=time.monotonic, sleep=time.sleep):
@@ -751,7 +750,7 @@ class Gate:
         time.sleep(1)
         self.check(8, '[alarm] ringing' in text()[mark:], '`alarm test` rings')
         self.ask(8, 'the face lit and showing ALARM, and the motor buzzing?')
-        expect(r'\[alarm\] dismissed by short press SW3/Down after \d+ s; face lit for 3 s, page unchanged'
+        expect(r'\[alarm\] dismissed by short press Down after \d+ s; face lit for 3 s, page unchanged'
                r'[\s\S]*?\[haptic\] alarm stopped after \d+ ms', 'a short press of Down: the ring and the motor stop')
         self.do(8, 'hold Back until the watch restarts, then let go')
         stop.set()

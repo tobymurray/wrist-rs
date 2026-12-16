@@ -12,4 +12,5 @@ pub mod pages;
 pub mod picker;
 pub mod power;
 pub mod time;
+pub mod wear;
 pub mod workout;

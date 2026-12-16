@@ -82,7 +82,7 @@ The watch runs an earlier wrist-rs.
    returns to the face from any page. Left on the
    battery page, the face comes back within 10 s. The alarm, worn: `cmd "alarm test"` rings
    it, `[alarm] ringing`, the face lit and showing `ALARM`, the motor buzzing; a short press
-   of Down stops both, `[alarm] dismissed by short press SW3/Down after … s; face lit for 3
+   of Down stops both, `[alarm] dismissed by short press Down after … s; face lit for 3
    s, page unchanged` and `[haptic] alarm stopped after … ms`. Hold Back until the watch restarts, then
    let go: it comes back to the face with the time still right, and `report`'s `RCC_CSR`
    at handoff names `PIN`, with no `IWDG` or `WWDG` (`SFT` reads set too, as at 0.3.0's and

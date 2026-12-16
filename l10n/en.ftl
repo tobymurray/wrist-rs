@@ -194,6 +194,6 @@ workout-select-starts-anyway = select: start
 # the seconds left drawn large below it; letting go stops it.
 restarting-in = Restarting in
 restarting-let-go = let go to cancel
-# The whole screen as the reset comes, and how to reach the bootloader's USB mode.
+# The whole screen as the reset comes, naming `PhysicalButton::POWER` by where it sits.
 restarting = Restarting
-restarting-keep-holding = keep holding Select for USB mode
+restarting-keep-holding = for USB mode, hold top-right

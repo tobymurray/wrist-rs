@@ -575,7 +575,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
     match cmd.strip_suffix(b" ").unwrap_or(cmd) {
         b"help" | b"?" => {
             uart.write_line(
-                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM|on|off|test|wake-test <s>] power [gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select> [long] modules [force view|link1] haptic [tap|restart|alarm|stop] flash survey|ecc-test|log-test workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
+                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM|on|off|test|wake-test <s>] power [gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select>|pin <tl|bl|tr|br> [long] wear [left|mirrored|inverted] modules [force view|link1] haptic [tap|restart|alarm|stop] flash survey|ecc-test|log-test workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
             );
             uart.pace().await;
             uart.write_line("[usb]   boot: the loader's state word; update: stream a new application (tools/wrist-update.py)");
@@ -584,7 +584,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             uart.write_line("[usb]   time zone: minutes east of UTC, then up to two changes as UTC seconds since 1970 and the new offset");
             uart.write_line("[usb]   alarm: one a day at a local HH:MM, rung on the face and the motor; on and off keep the time; test rings it now; wake-test times RTC alarm A's interrupt");
             uart.write_line("[usb]   report: the full report (clocks, RTC, USB registers and log), written in pieces");
-            uart.write_line("[usb]   reset: software reset; hold Select through it for the bootloader's USB mode");
+            uart.write_line("[usb]   reset: software reset; hold SW2 (top-right, the power button) through it for the bootloader's USB mode");
             uart.write_line("[usb]   log since <n>: the console's output kept in RAM from position n, each line after the uptime it began at; ends with the next read's n");
             uart.pace().await;
             uart.write_line("[usb]   power: the input, the last stretch on battery, sleep counters, the retained crash record");
@@ -676,6 +676,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
         }
         b"ping" => uart.write_line("[usb] pong"),
         rest if rest == b"press" || rest.starts_with(b"press ") => press(&rest[5..], uart),
+        rest if rest == b"wear" || rest.starts_with(b"wear ") => wear(&rest[4..], uart),
         rest if rest.trim_ascii_end() == b"page" => crate::glass::write_page(uart).await,
         rest if rest.starts_with(b"page restarting") => crate::restart_preview(&rest[15..], uart).await,
         rest if rest.starts_with(b"page ") => crate::glass::command(&rest[4..], uart),
@@ -704,11 +705,16 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
     }
 }
 
-/// `press <up|down|back|select> [long]`: a press for the button task, counted apart from real
-/// ones. A long press is past a short one; nothing here can stand in for a hold.
+/// `press <up|down|back|select>|pin <tl|bl|tr|br> [long]`: an injected press, by role or by
+/// position as worn now, counted apart from real ones and never a hold.
 fn press(args: &[u8], uart: Uart) {
+    use wrist_logic::pages::LogicalButton;
+    use wrist_logic::wear::PhysicalButton;
     let mut words = core::str::from_utf8(args).unwrap_or("").split_whitespace();
-    let button = words.next().and_then(wrist_logic::pages::Button::parse);
+    let button = match words.next() {
+        Some("pin") => words.next().and_then(PhysicalButton::parse).map(|b| crate::wear().map(b)),
+        word => word.and_then(LogicalButton::parse),
+    };
     let long = match words.next() {
         None => Some(false),
         Some("long") => Some(true),
@@ -720,6 +726,30 @@ fn press(args: &[u8], uart: Uart) {
                 uart.write_line("[button] not injected: the queue is full");
             }
         }
-        _ => uart.write_line("[button] usage: press <up|down|back|select> [long]"),
+        _ => uart.write_line("[button] usage: press <up|down|back|select>|pin <tl|bl|tr|br> [long]"),
     }
+}
+
+/// `wear [left|mirrored|inverted]`: how the watch is worn, and what each button means.
+fn wear(args: &[u8], uart: Uart) {
+    use wrist_logic::pages::LogicalButton;
+    use wrist_logic::wear::WearOrientation;
+    match core::str::from_utf8(args).unwrap_or("").trim() {
+        "" => {}
+        word => match WearOrientation::parse(word) {
+            Some(w) => crate::set_wear(w),
+            None => return uart.write_line("[wear] usage: wear [left|mirrored|inverted]"),
+        },
+    }
+    let w = crate::wear();
+    uart.write_str("[wear] ");
+    uart.write_str(w.name());
+    uart.write_str(":");
+    for logical in LogicalButton::ALL {
+        uart.write_str(" ");
+        uart.write_str(logical.name());
+        uart.write_str("=");
+        uart.write_str(w.button_for(logical).label());
+    }
+    uart.write_line("");
 }

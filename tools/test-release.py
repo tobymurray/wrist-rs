@@ -674,12 +674,12 @@ class GateScript(unittest.TestCase):
                          ["PWR_CR2 holds mmio.rs's SRAM bits"])
 
     def test_presses(self):
-        log = ('[button] short press SW3/Down: face lit for 3 s\n[page] battery\n'
-               "[button] short press SW4/Back: the console's light off\n")
+        log = ('[button] short press Down: face lit for 3 s\n[page] battery\n'
+               "[button] short press Back: the console's light off\n")
         self.assertRegex(log, gate.press('Down', '[page] battery'))
         self.assertRegex(log, gate.press('Back', "the console's light off"))
         self.assertNotRegex(log, gate.press('Up', '[page] battery'))
-        self.assertNotRegex('[button] injected short press SW3/Down: face lit for 3 s\n[page] battery\n',
+        self.assertNotRegex('[button] injected short press Down: face lit for 3 s\n[page] battery\n',
                             gate.press('Down', '[page] battery'))
 
     def test_steps(self):
