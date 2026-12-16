@@ -245,11 +245,11 @@ fn excluded(e: Exclusion) -> Result<(), SchedKind> {
 fn room_for_link(a: &Activities, role: LeConnRole) -> bool {
     let centrals = a.centrals();
     let peripherals = usize::from(a.peripheral);
-    let role_has_room = match role {
-        LeConnRole::Central => centrals < usize::from(CAPABILITIES.max_central),
-        LeConnRole::Peripheral => peripherals < usize::from(CAPABILITIES.max_peripheral),
+    let (role_links, role_limit) = match role {
+        LeConnRole::Central => (centrals, CAPABILITIES.max_central),
+        LeConnRole::Peripheral => (peripherals, CAPABILITIES.max_peripheral),
     };
-    role_has_room && centrals + peripherals < usize::from(CAPABILITIES.max_links)
+    role_links < usize::from(role_limit) && centrals + peripherals < usize::from(CAPABILITIES.max_links)
 }
 
 /// The time the slots in `a` take from each period, each with the guard after it; `except` a
