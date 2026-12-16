@@ -26,7 +26,7 @@ use bluenrg2::BleStatus;
 
 use wrist_ble::{
     Activities, AdvParams, Admitted, Anchor, Capabilities, CentralSlot, Change, ChipInfo, ConnParams, CoreSpecificationVersion, Duration, Exclusion,
-    GattLimits, Interval, Micros, Millis, OpKind, ParamAnswer, RoleSet, SchedKind, Schedule, ScanParams, Slots, MAX_LINKS,
+    GattLimits, Interval, LeConnRole, Micros, Millis, OpKind, ParamAnswer, RoleSet, SchedKind, Schedule, ScanParams, Slots, MAX_LINKS,
 };
 
 /// The chip as `ble version` reads it on the watch (HARDWARE.md).
@@ -175,7 +175,7 @@ impl Schedule for Scheduler {
                 if a.initiating.is_some() {
                     excluded(Exclusion::NoAdvertiseWhileInitiating)?;
                 }
-                if p.connectable && !room_for_peripheral(a) {
+                if p.connectable && !room_for_link(a, LeConnRole::Peripheral) {
                     excluded(Exclusion::NoConnectableAdvertisingWithoutPeripheralSlot)?;
                 }
                 let rest = Activities { advertising: None, ..*a };
@@ -208,14 +208,14 @@ impl Schedule for Scheduler {
                 if a.scanning.is_some() {
                     excluded(Exclusion::NoInitiateWhileScanning)?;
                 }
-                if !room_for_central(a) {
+                if !room_for_link(a, LeConnRole::Central) {
                     return Err(SchedKind::NoSlot);
                 }
                 join(a, &p, None)
             }
             Change::Connected => {
                 let p = a.initiating.ok_or(SchedKind::NoSlot)?;
-                if !room_for_central(a) {
+                if !room_for_link(a, LeConnRole::Central) {
                     return Err(SchedKind::NoSlot);
                 }
                 join(a, &p, None)
@@ -226,7 +226,7 @@ impl Schedule for Scheduler {
                 join(a, &params, Some(i))
             }
             Change::PeripheralUp => {
-                if !room_for_peripheral(a) {
+                if !room_for_link(a, LeConnRole::Peripheral) {
                     return Err(SchedKind::NoSlot);
                 }
                 Ok(Admitted::AS_ASKED)
@@ -242,15 +242,14 @@ fn excluded(e: Exclusion) -> Result<(), SchedKind> {
     Ok(())
 }
 
-fn room_for_peripheral(a: &Activities) -> bool {
-    let caps = &CAPABILITIES;
-    a.peripheral < caps.max_peripheral && a.centrals() + usize::from(a.peripheral) < usize::from(caps.max_links)
-}
-
-fn room_for_central(a: &Activities) -> bool {
-    let caps = &CAPABILITIES;
-    let links = usize::from(caps.max_links.saturating_sub(a.peripheral));
-    usize::from(caps.max_central).min(links) > a.centrals()
+fn room_for_link(a: &Activities, role: LeConnRole) -> bool {
+    let centrals = a.centrals();
+    let peripherals = usize::from(a.peripheral);
+    let role_has_room = match role {
+        LeConnRole::Central => centrals < usize::from(CAPABILITIES.max_central),
+        LeConnRole::Peripheral => peripherals < usize::from(CAPABILITIES.max_peripheral),
+    };
+    role_has_room && centrals + peripherals < usize::from(CAPABILITIES.max_links)
 }
 
 /// The time the slots in `a` take from each period, each with the guard after it; `except` a
