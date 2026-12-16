@@ -59,7 +59,8 @@ use wrist_flash::vectors::{HANDOFF_POP, SRAM_END, SRAM_START};
 use wrist_board::{light, pins};
 use wrist_logic::cadence::Cadence;
 use wrist_logic::buttons::{Buttons, Sampled, SAMPLE_MS};
-use wrist_logic::pages::{Action, Button, Nav, Page, Press};
+use wrist_logic::pages::{Action, Nav, Page, Press};
+use wrist_logic::wear::{PhysicalButton, WearOrientation};
 
 use crate::mmio::{
     enable_clock, gpio, modify32, read32, write32, DBGMCU_IDCODE, FLASH_ACR, FLASH_OPTR, GPIOC_BASE, GPIO_BSRR, GPIO_IDR, GPIO_MODER, GPIO_OSPEEDR,
@@ -700,6 +701,17 @@ impl ButtonLines {
 }
 
 /// Short presses, and the button edges that woke the button task, for `power`.
+/// How the watch is worn: what each button means. Not kept across a reset yet.
+static WEAR: AtomicU8 = AtomicU8::new(WearOrientation::LeftWrist.to_u8());
+
+pub fn wear() -> WearOrientation {
+    WearOrientation::from_u8(WEAR.load(Ordering::Relaxed))
+}
+
+pub fn set_wear(wear: WearOrientation) {
+    WEAR.store(wear.to_u8(), Ordering::Relaxed);
+}
+
 static PRESSES: AtomicU32 = AtomicU32::new(0);
 static PRESS_EDGES: AtomicU32 = AtomicU32::new(0);
 /// Presses from the console's `press`, counted apart so a battery stretch's figures are real.
@@ -809,7 +821,7 @@ pub fn nav_now() -> (Page, Option<Instant>) {
     now
 }
 
-const _: () = assert!(BUTTONS.len() == Button::ALL.len());
+const _: () = assert!(BUTTONS.len() == PhysicalButton::ALL.len());
 
 /// The `[button]` line of `power`: a battery stretch's wake rate depends on how often the
 /// face was lit.
@@ -912,7 +924,7 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
         watchdog::refresh();
         let down = buttons_down();
         let was_held = buttons.held();
-        match buttons.sample(down) {
+        match buttons.sample(down, wear()) {
             Sampled::Nothing => {}
             Sampled::Press(press) => {
                 if !press.long {
@@ -938,7 +950,7 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
                 Uart::retry();
                 uart.write_line("");
                 uart.write_str("[step] button held: ");
-                for button in Button::ALL {
+                for button in PhysicalButton::ALL {
                     if down & (1 << button.index()) != 0 {
                         uart.write_str(button.label());
                         uart.write_str(" ");
@@ -1061,7 +1073,7 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
     }
     // Back on the chosen sensor's page returns to the picker's list.
     #[cfg(feature = "ble")]
-    if !press.long && press.button == Button::Back && NAV.lock(|n| n.get().page()) == Page::Picker && ble::picker::back() {
+    if !press.long && press.button == wrist_logic::pages::LogicalButton::Back && NAV.lock(|n| n.get().page()) == Page::Picker && ble::picker::back() {
         // Its wait starts again, as any other press on the picker's would.
         NAV.lock(|n| {
             let mut nav = n.get();
@@ -1537,7 +1549,7 @@ fn report_reset_cause(uart: Uart, csr: u32) {
 
 fn report_buttons(uart: Uart) {
     uart.write_str("    buttons : ");
-    for ((base, pin, _), button) in BUTTONS.into_iter().zip(Button::ALL) {
+    for ((base, pin, _), button) in BUTTONS.into_iter().zip(PhysicalButton::ALL) {
         uart.write_str(button.label());
         uart.write_str(if unsafe { read32(base + GPIO_IDR) } & (1 << pin) == 0 {
             "=DOWN "
@@ -1881,7 +1893,7 @@ fn light_pin(on: bool) {
     }
 }
 
-/// (port, pin, `PUPDR`), in [`Button::ALL`]'s order; Select's pin is driven, so it has no
+/// (port, pin, `PUPDR`), in [`PhysicalButton::ALL`]'s order; Select's pin is driven, so it has no
 /// pull (`HARDWARE.md`, "Power and reset domain").
 const BUTTONS: [(u32, u32, u32); 4] = {
     const fn button(pin: wrist_board::Pin, pull: u32) -> (u32, u32, u32) {

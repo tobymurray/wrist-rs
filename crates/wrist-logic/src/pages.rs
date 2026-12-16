@@ -3,35 +3,18 @@
 use wrist_ble::policy::phone::Ask;
 use wrist_ble::SixDigits;
 
-/// A button, by what the case calls it.
+/// A button by what it does: which of the case's buttons means it depends on how the watch is
+/// worn ([`crate::wear::WearOrientation`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Button {
+pub enum LogicalButton {
     Up,
     Down,
     Back,
     Select,
 }
 
-impl Button {
-    /// In the order of the image's button table: Up/`SW1`, Down/`SW3`, Back/`SW4`,
-    /// Select/`SW2`.
+impl LogicalButton {
     pub const ALL: [Self; 4] = [Self::Up, Self::Down, Self::Back, Self::Select];
-
-    /// From the image's button index.
-    #[must_use]
-    pub const fn from_index(i: usize) -> Option<Self> {
-        if i < Self::ALL.len() {
-            Some(Self::ALL[i])
-        } else {
-            None
-        }
-    }
-
-    /// The image's button index.
-    #[must_use]
-    pub const fn index(self) -> usize {
-        self as usize
-    }
 
     /// Lower case, as the console takes it.
     #[must_use]
@@ -44,14 +27,14 @@ impl Button {
         }
     }
 
-    /// The switch and the name, for the console's log.
+    /// Capitalised, for the console's log.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Up => "SW1/Up",
-            Self::Down => "SW3/Down",
-            Self::Back => "SW4/Back",
-            Self::Select => "SW2/Select",
+            Self::Up => "Up",
+            Self::Down => "Down",
+            Self::Back => "Back",
+            Self::Select => "Select",
         }
     }
 
@@ -66,7 +49,7 @@ impl Button {
 /// ([`crate::buttons`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Press {
-    pub button: Button,
+    pub button: LogicalButton,
     pub long: bool,
 }
 
@@ -161,14 +144,14 @@ pub enum Action {
 #[must_use]
 pub const fn action(page: Page, press: Press, pairing: Option<Ask>) -> Option<Action> {
     match (page, press.button, press.long, pairing) {
-        (Page::Bluetooth, Button::Select, false, Some(Ask::Compare(value))) => Some(Action::Compare(value, true)),
-        (Page::Bluetooth, Button::Back, false, Some(Ask::Compare(value))) => Some(Action::Compare(value, false)),
-        (Page::Bluetooth, Button::Select, false, None) => Some(Action::ToggleBluetooth),
-        (Page::Sensor, Button::Select, false, _) => Some(Action::OpenPicker),
-        (Page::Picker, Button::Up, false, _) => Some(Action::Move(-1)),
-        (Page::Picker, Button::Down, false, _) => Some(Action::Move(1)),
-        (Page::Picker, Button::Select, false, _) => Some(Action::Pick),
-        (Page::Picker, Button::Back, false, _) => Some(Action::LeavePicker),
+        (Page::Bluetooth, LogicalButton::Select, false, Some(Ask::Compare(value))) => Some(Action::Compare(value, true)),
+        (Page::Bluetooth, LogicalButton::Back, false, Some(Ask::Compare(value))) => Some(Action::Compare(value, false)),
+        (Page::Bluetooth, LogicalButton::Select, false, None) => Some(Action::ToggleBluetooth),
+        (Page::Sensor, LogicalButton::Select, false, _) => Some(Action::OpenPicker),
+        (Page::Picker, LogicalButton::Up, false, _) => Some(Action::Move(-1)),
+        (Page::Picker, LogicalButton::Down, false, _) => Some(Action::Move(1)),
+        (Page::Picker, LogicalButton::Select, false, _) => Some(Action::Pick),
+        (Page::Picker, LogicalButton::Back, false, _) => Some(Action::LeavePicker),
         _ => None,
     }
 }
@@ -280,15 +263,15 @@ impl Nav {
         }
         match (page, press.button) {
             // The picker's Select leaves only once a row is taken ([`Nav::show`]).
-            (Page::Sensor, Button::Select) | (Page::Picker, Button::Up | Button::Down | Button::Select) => return Page::Picker,
-            (Page::Picker, Button::Back) => return Page::Sensor,
+            (Page::Sensor, LogicalButton::Select) | (Page::Picker, LogicalButton::Up | LogicalButton::Down | LogicalButton::Select) => return Page::Picker,
+            (Page::Picker, LogicalButton::Back) => return Page::Sensor,
             _ => {}
         }
         match press.button {
-            Button::Down => self.step(page, 1),
-            Button::Up => self.step(page, self.pages.len() - 1),
-            Button::Back => Page::Face,
-            Button::Select => page,
+            LogicalButton::Down => self.step(page, 1),
+            LogicalButton::Up => self.step(page, self.pages.len() - 1),
+            LogicalButton::Back => Page::Face,
+            LogicalButton::Select => page,
         }
     }
 
@@ -352,7 +335,7 @@ mod tests {
     const COMPARE: Ask = Ask::Compare(DIGITS);
     const PASSKEY: Ask = Ask::Passkey(DIGITS);
 
-    const fn short(button: Button) -> Press {
+    const fn short(button: LogicalButton) -> Press {
         Press { button, long: false }
     }
 
@@ -385,23 +368,20 @@ mod tests {
     }
 
     #[test]
-    fn buttons_round_trip_by_index_and_name() {
-        for (i, b) in Button::ALL.into_iter().enumerate() {
-            assert_eq!(Button::from_index(i), Some(b));
-            assert_eq!(b.index(), i);
-            assert_eq!(Button::parse(b.name()), Some(b));
-            assert!(b.label().ends_with(b.name().get(1..).unwrap()));
+    fn buttons_round_trip_by_name() {
+        for b in LogicalButton::ALL {
+            assert_eq!(LogicalButton::parse(b.name()), Some(b));
+            assert!(b.label().eq_ignore_ascii_case(b.name()));
         }
-        assert_eq!(Button::from_index(4), None);
-        assert_eq!(Button::parse("Up"), Some(Button::Up));
-        assert_eq!(Button::parse("SELECT"), Some(Button::Select));
-        assert_eq!(Button::parse("u"), None);
-        assert_eq!(Button::parse(""), None);
+        assert_eq!(LogicalButton::parse("Up"), Some(LogicalButton::Up));
+        assert_eq!(LogicalButton::parse("SELECT"), Some(LogicalButton::Select));
+        assert_eq!(LogicalButton::parse("u"), None);
+        assert_eq!(LogicalButton::parse(""), None);
     }
 
     #[test]
     fn every_short_press_from_every_page() {
-        use Button::{Back, Down, Select, Up};
+        use LogicalButton::{Back, Down, Select, Up};
         use Page::{About, Battery, Bluetooth, Face, Sensor, Squash, Volleyball, Workout};
         for (pages, table) in [
             (
@@ -461,7 +441,7 @@ mod tests {
     /// row and Back leaves for the sensor page; it waits as long as the sensor page.
     #[test]
     fn the_picker_opens_from_the_sensor_page_and_keeps_its_buttons() {
-        use Button::{Back, Down, Select, Up};
+        use LogicalButton::{Back, Down, Select, Up};
         let mut nav = Nav::with(&Page::ALL);
         for (button, does) in [(Up, Action::Move(-1)), (Down, Action::Move(1)), (Select, Action::Pick), (Back, Action::LeavePicker)] {
             assert_eq!(action(Page::Picker, short(button), None), Some(does));
@@ -481,16 +461,16 @@ mod tests {
     #[test]
     fn a_page_the_image_lacks_steps_to_the_face() {
         let nav = Nav::new();
-        assert_eq!(nav.next(Page::Bluetooth, short(Button::Down)), Page::Face);
-        assert_eq!(nav.next(Page::Bluetooth, short(Button::Up)), Page::Face);
-        assert_eq!(nav.next(Page::Sensor, short(Button::Down)), Page::Face);
+        assert_eq!(nav.next(Page::Bluetooth, short(LogicalButton::Down)), Page::Face);
+        assert_eq!(nav.next(Page::Bluetooth, short(LogicalButton::Up)), Page::Face);
+        assert_eq!(nav.next(Page::Sensor, short(LogicalButton::Down)), Page::Face);
     }
 
     #[test]
     fn long_presses_move_nothing() {
         let nav = Nav::with(&Page::ALL);
         for page in Page::ALL {
-            for button in Button::ALL {
+            for button in LogicalButton::ALL {
                 assert_eq!(nav.next(page, Press { button, long: true }), page);
             }
         }
@@ -503,7 +483,7 @@ mod tests {
             let mut seen = [false; Page::ALL.len()];
             for t in 0..pages.len() as u64 {
                 seen[nav.page() as usize] = true;
-                nav.press(short(Button::Down), t);
+                nav.press(short(LogicalButton::Down), t);
             }
             assert_eq!(seen.iter().filter(|&&s| s).count(), pages.len());
             assert_eq!(nav.page(), Page::Face);
@@ -512,33 +492,33 @@ mod tests {
 
     #[test]
     fn select_on_the_bluetooth_page_switches_the_radio_or_answers_the_comparison() {
-        let select = short(Button::Select);
-        let held = Press { button: Button::Select, long: true };
+        let select = short(LogicalButton::Select);
+        let held = Press { button: LogicalButton::Select, long: true };
         let compare = Some(COMPARE);
         assert_eq!(action(Page::Bluetooth, select, None), Some(Action::ToggleBluetooth));
         assert_eq!(action(Page::Bluetooth, held, None), None);
         assert_eq!(action(Page::Bluetooth, select, compare), Some(Action::Compare(DIGITS, true)));
-        assert_eq!(action(Page::Bluetooth, short(Button::Back), compare), Some(Action::Compare(DIGITS, false)));
-        assert_eq!(action(Page::Bluetooth, short(Button::Back), None), None);
-        for button in Button::ALL {
+        assert_eq!(action(Page::Bluetooth, short(LogicalButton::Back), compare), Some(Action::Compare(DIGITS, false)));
+        assert_eq!(action(Page::Bluetooth, short(LogicalButton::Back), None), None);
+        for button in LogicalButton::ALL {
             assert_eq!(action(Page::Bluetooth, Press { button, long: true }, compare), None);
         }
         for page in [Page::Face, Page::Battery, Page::About] {
             for pairing in [None, compare] {
-                for button in Button::ALL {
+                for button in LogicalButton::ALL {
                     assert_eq!(action(page, short(button), pairing), None);
                 }
                 assert_eq!(action(page, held, pairing), None);
             }
         }
-        for button in [Button::Up, Button::Down] {
+        for button in [LogicalButton::Up, LogicalButton::Down] {
             assert_eq!(action(Page::Bluetooth, short(button), compare), None);
         }
     }
 
     #[test]
     fn select_during_passkey_entry_leaves_the_radio_alone() {
-        assert_eq!(action(Page::Bluetooth, short(Button::Select), Some(PASSKEY)), None);
+        assert_eq!(action(Page::Bluetooth, short(LogicalButton::Select), Some(PASSKEY)), None);
     }
 
     #[test]
@@ -602,10 +582,10 @@ mod tests {
     fn a_page_times_out_to_the_face_and_a_press_restarts_the_wait() {
         let mut nav = Nav::new();
         assert_eq!(nav.deadline_ms(None, false), None);
-        assert!(nav.press(short(Button::Down), 1_000));
+        assert!(nav.press(short(LogicalButton::Down), 1_000));
         assert_eq!(nav.deadline_ms(None, false), Some(1_000 + GLANCE_MS));
         assert_eq!(nav.tick(1_000 + GLANCE_MS - 1, None, false), None);
-        assert!(!nav.press(short(Button::Select), 5_000));
+        assert!(!nav.press(short(LogicalButton::Select), 5_000));
         assert_eq!(nav.tick(1_000 + GLANCE_MS, None, false), None);
         assert_eq!(nav.page(), Page::Battery);
         assert_eq!(nav.tick(5_000 + GLANCE_MS, None, false), Some(Page::Battery));
@@ -620,7 +600,7 @@ mod tests {
         let mut nav = Nav::with(&Page::ALL);
         assert!(nav.show(Page::Sensor, 0));
         assert_eq!(nav.tick(GLANCE_MS, None, false), None);
-        assert!(!nav.press(Press { button: Button::Down, long: true }, 60_000));
+        assert!(!nav.press(Press { button: LogicalButton::Down, long: true }, 60_000));
         assert_eq!(nav.tick(WORK_MS, None, false), None);
         assert_eq!(nav.tick(60_000 + WORK_MS, None, false), Some(Page::Sensor));
     }
@@ -655,9 +635,9 @@ mod tests {
     #[test]
     fn the_face_never_times_out_and_the_deadline_saturates() {
         let mut nav = Nav::new();
-        assert!(!nav.press(short(Button::Back), 0));
+        assert!(!nav.press(short(LogicalButton::Back), 0));
         assert_eq!(nav.tick(u64::MAX, None, false), None);
-        nav.press(short(Button::Up), u64::MAX - 1);
+        nav.press(short(LogicalButton::Up), u64::MAX - 1);
         assert_eq!(nav.deadline_ms(None, false), Some(u64::MAX));
         assert_eq!(nav.tick(u64::MAX, None, false), Some(Page::About));
     }

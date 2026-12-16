@@ -2,7 +2,7 @@
 //! a start gives once the log has room for only a few more, and the stop it asks the wearer to
 //! confirm, each tied to the recording it was asked of.
 
-use crate::pages::{Button, Press};
+use crate::pages::{LogicalButton, Press};
 
 /// How long the stop's confirmation or a start's warning waits for Select, once the Select that
 /// asked is let go, before it is taken as no.
@@ -211,7 +211,7 @@ impl Page {
     /// fewer than [`WARN_BELOW`]; a refused start is asked for all the same, for the recorder to
     /// say why.
     pub fn press(&mut self, press: Press, recording: Option<u32>, now_ms: u64, start: Result<u32, Refusal>) -> Pressed {
-        let select = press.button == Button::Select;
+        let select = press.button == LogicalButton::Select;
         *self = self.following(recording);
         match self {
             Self::Running { id, asked } => {
@@ -258,32 +258,32 @@ mod tests {
     /// Room for few enough that a start warns first.
     const LITTLE: Result<u32, Refusal> = Ok(4);
 
-    const fn short(button: Button) -> Press {
+    const fn short(button: LogicalButton) -> Press {
         Press { button, long: false }
     }
 
-    const fn long(button: Button) -> Press {
+    const fn long(button: LogicalButton) -> Press {
         Press { button, long: true }
     }
 
     fn asked_at(at: u64) -> Page {
         let mut p = Page::new();
-        assert_eq!(p.press(long(Button::Select), ID, at, ROOM), Pressed::Kept(None));
+        assert_eq!(p.press(long(LogicalButton::Select), ID, at, ROOM), Pressed::Kept(None));
         p
     }
 
     #[test]
     fn select_starts_or_laps_and_other_buttons_move_between_pages() {
         let mut p = Page::new();
-        assert_eq!(p.press(short(Button::Select), None, 0, ROOM), Pressed::Kept(Some(Act::Start)));
-        assert_eq!(p.press(short(Button::Select), ID, 0, ROOM), Pressed::Kept(Some(Act::Lap)));
-        for button in [Button::Up, Button::Down, Button::Back] {
+        assert_eq!(p.press(short(LogicalButton::Select), None, 0, ROOM), Pressed::Kept(Some(Act::Start)));
+        assert_eq!(p.press(short(LogicalButton::Select), ID, 0, ROOM), Pressed::Kept(Some(Act::Lap)));
+        for button in [LogicalButton::Up, LogicalButton::Down, LogicalButton::Back] {
             for recording in [None, ID] {
                 assert_eq!(p.press(short(button), recording, 0, ROOM), Pressed::Pages, "{button:?}");
                 assert_eq!(p.press(long(button), recording, 0, ROOM), Pressed::Pages, "{button:?}");
             }
         }
-        assert_eq!(p.press(long(Button::Select), None, 0, ROOM), Pressed::Pages, "nothing to stop");
+        assert_eq!(p.press(long(LogicalButton::Select), None, 0, ROOM), Pressed::Pages, "nothing to stop");
         assert!(!p.asking(0, None));
     }
 
@@ -297,7 +297,7 @@ mod tests {
         assert_eq!(p.ends_ms(), Some(3_000 + CONFIRM_MS));
         p.released(5_000);
         assert_eq!(p.ends_ms(), Some(3_000 + CONFIRM_MS), "only the first release starts the wait");
-        assert_eq!(p.press(short(Button::Select), ID, 3_000 + 9_000, ROOM), Pressed::Kept(Some(Act::Stop(7))));
+        assert_eq!(p.press(short(LogicalButton::Select), ID, 3_000 + 9_000, ROOM), Pressed::Kept(Some(Act::Stop(7))));
         assert!(!p.asking(3_000 + 9_000, ID));
         assert_eq!(p.ends_ms(), None);
     }
@@ -310,7 +310,7 @@ mod tests {
             let mut p = asked_at(1_000);
             p.released(3_000);
             assert_eq!(p.asking(3_000 + after, ID), act == Act::Stop(7), "{after}");
-            assert_eq!(p.press(short(Button::Select), ID, 3_000 + after, ROOM), Pressed::Kept(Some(act)), "{after}");
+            assert_eq!(p.press(short(LogicalButton::Select), ID, 3_000 + after, ROOM), Pressed::Kept(Some(act)), "{after}");
         }
     }
 
@@ -326,11 +326,11 @@ mod tests {
         assert_eq!(p.lit_until_ms(61_000, ID), Some(61_000 + CONFIRM_MS));
         assert_eq!(p.lit_until_ms(61_000 + CONFIRM_MS - 1, ID), Some(61_000 + CONFIRM_MS));
         assert_eq!(p.lit_until_ms(61_000 + CONFIRM_MS, ID), None, "timed out");
-        p.press(long(Button::Select), ID, 62_000, ROOM);
-        p.press(short(Button::Back), ID, 62_500, ROOM);
+        p.press(long(LogicalButton::Select), ID, 62_000, ROOM);
+        p.press(short(LogicalButton::Back), ID, 62_500, ROOM);
         assert_eq!(p.lit_until_ms(62_500, ID), None, "cancelled");
-        p.press(long(Button::Select), ID, 63_000, ROOM);
-        p.press(short(Button::Select), ID, 63_500, ROOM);
+        p.press(long(LogicalButton::Select), ID, 63_000, ROOM);
+        p.press(short(LogicalButton::Select), ID, 63_500, ROOM);
         assert_eq!(p.lit_until_ms(63_500, ID), None, "confirmed");
     }
 
@@ -340,14 +340,14 @@ mod tests {
         p.released(0);
         assert!(!p.asking(0, ID));
         assert_eq!(p.ends_ms(), None);
-        assert_eq!(p.press(short(Button::Select), ID, 1, ROOM), Pressed::Kept(Some(Act::Lap)));
+        assert_eq!(p.press(short(LogicalButton::Select), ID, 1, ROOM), Pressed::Kept(Some(Act::Lap)));
     }
 
     /// Back, any other button, or Select held past a long press takes "Stop?" away and does
     /// nothing else, the page staying.
     #[test]
     fn any_other_press_cancels_and_stays() {
-        for press in [short(Button::Back), short(Button::Up), short(Button::Down), long(Button::Back), long(Button::Up), long(Button::Down), long(Button::Select)] {
+        for press in [short(LogicalButton::Back), short(LogicalButton::Up), short(LogicalButton::Down), long(LogicalButton::Back), long(LogicalButton::Up), long(LogicalButton::Down), long(LogicalButton::Select)] {
             for released in [false, true] {
                 let mut p = asked_at(0);
                 if released {
@@ -355,7 +355,7 @@ mod tests {
                 }
                 assert_eq!(p.press(press, ID, 10, ROOM), Pressed::Kept(None), "{press:?}");
                 assert!(!p.asking(10, ID), "{press:?}");
-                assert_eq!(p.press(short(Button::Select), ID, 20, ROOM), Pressed::Kept(Some(Act::Lap)), "{press:?}: asked afresh");
+                assert_eq!(p.press(short(LogicalButton::Select), ID, 20, ROOM), Pressed::Kept(Some(Act::Lap)), "{press:?}: asked afresh");
             }
         }
     }
@@ -366,7 +366,7 @@ mod tests {
         p.released(500);
         assert!(p.asking(500 + CONFIRM_MS - 1, ID));
         assert!(!p.asking(500 + CONFIRM_MS, ID));
-        assert_eq!(p.press(short(Button::Select), ID, 500 + CONFIRM_MS, ROOM), Pressed::Kept(Some(Act::Lap)));
+        assert_eq!(p.press(short(LogicalButton::Select), ID, 500 + CONFIRM_MS, ROOM), Pressed::Kept(Some(Act::Lap)));
     }
 
     /// A recording that ended while asked, by the console or a full log, leaves nothing to confirm.
@@ -378,7 +378,7 @@ mod tests {
                 p.released(1);
             }
             assert!(!p.asking(1, None));
-            assert_eq!(p.press(short(Button::Select), None, 1, ROOM), Pressed::Kept(Some(Act::Start)));
+            assert_eq!(p.press(short(LogicalButton::Select), None, 1, ROOM), Pressed::Kept(Some(Act::Start)));
         }
     }
 
@@ -392,7 +392,7 @@ mod tests {
         let next = Some(8);
         assert!(!p.asking(4_000, next), "started again at 3.5 s");
         assert_eq!(p.lit_until_ms(4_000, next), None);
-        assert_eq!(p.press(short(Button::Select), next, 5_000, ROOM), Pressed::Kept(Some(Act::Lap)));
+        assert_eq!(p.press(short(LogicalButton::Select), next, 5_000, ROOM), Pressed::Kept(Some(Act::Lap)));
     }
 
     #[test]
@@ -434,7 +434,7 @@ mod tests {
 
     fn warned_at(at: u64) -> Page {
         let mut p = Page::new();
-        assert_eq!(p.press(short(Button::Select), None, at, LITTLE), Pressed::Kept(None));
+        assert_eq!(p.press(short(LogicalButton::Select), None, at, LITTLE), Pressed::Kept(None));
         p
     }
 
@@ -446,11 +446,11 @@ mod tests {
         assert_eq!(p.warning(1_000, None), Some(4));
         assert!(!p.asking(1_000, None));
         assert_eq!(p.ends_ms(), Some(1_000 + CONFIRM_MS));
-        assert_eq!(p.press(short(Button::Select), None, 1_000 + CONFIRM_MS - 1, LITTLE), Pressed::Kept(Some(Act::Start)));
+        assert_eq!(p.press(short(LogicalButton::Select), None, 1_000 + CONFIRM_MS - 1, LITTLE), Pressed::Kept(Some(Act::Start)));
         assert_eq!(p.warning(1_000 + CONFIRM_MS - 1, None), None, "answered");
         assert_eq!(p.ends_ms(), None);
         let mut q = Page::new();
-        assert_eq!(q.press(short(Button::Select), None, 0, ROOM), Pressed::Kept(Some(Act::Start)));
+        assert_eq!(q.press(short(LogicalButton::Select), None, 0, ROOM), Pressed::Kept(Some(Act::Start)));
         assert_eq!(q.warning(0, None), None);
     }
 
@@ -461,7 +461,7 @@ mod tests {
         assert_eq!(p.warning(CONFIRM_MS - 1, None), Some(4));
         assert_eq!(p.warning(CONFIRM_MS, None), None);
         assert_eq!(p.lit_until_ms(CONFIRM_MS, None), None);
-        assert_eq!(p.press(short(Button::Select), None, CONFIRM_MS, LITTLE), Pressed::Kept(None));
+        assert_eq!(p.press(short(LogicalButton::Select), None, CONFIRM_MS, LITTLE), Pressed::Kept(None));
         assert_eq!(p.warning(CONFIRM_MS, None), Some(4), "warned afresh");
         assert_eq!(p.ends_ms(), Some(2 * CONFIRM_MS));
     }
@@ -469,11 +469,11 @@ mod tests {
     /// Any other press takes the warning away and stays; the next Select warns again.
     #[test]
     fn any_other_press_cancels_the_warning_and_stays() {
-        for press in [short(Button::Back), short(Button::Up), short(Button::Down), long(Button::Back), long(Button::Up), long(Button::Down), long(Button::Select)] {
+        for press in [short(LogicalButton::Back), short(LogicalButton::Up), short(LogicalButton::Down), long(LogicalButton::Back), long(LogicalButton::Up), long(LogicalButton::Down), long(LogicalButton::Select)] {
             let mut p = warned_at(0);
             assert_eq!(p.press(press, None, 10, LITTLE), Pressed::Kept(None), "{press:?}");
             assert_eq!(p.warning(10, None), None, "{press:?}");
-            assert_eq!(p.press(short(Button::Select), None, 20, LITTLE), Pressed::Kept(None), "{press:?}: warned afresh");
+            assert_eq!(p.press(short(LogicalButton::Select), None, 20, LITTLE), Pressed::Kept(None), "{press:?}: warned afresh");
         }
     }
 
@@ -514,7 +514,7 @@ mod tests {
         let mut p = warned_at(0);
         let roomier = Ok(WARN_BELOW + 2);
         assert_eq!(p.warning(5_000, None), Some(4));
-        assert_eq!(p.press(short(Button::Select), None, 5_000, roomier), Pressed::Kept(Some(Act::Start)));
+        assert_eq!(p.press(short(LogicalButton::Select), None, 5_000, roomier), Pressed::Kept(Some(Act::Start)));
         assert_eq!(p.warning(5_000, None), None);
     }
 
@@ -524,13 +524,13 @@ mod tests {
     fn a_page_never_warns_with_room_or_a_refusal() {
         for start in [Ok(WARN_BELOW), Ok(WARN_BELOW + 1), Ok(u32::MAX), Err(Refusal::Clock), Err(Refusal::Log)] {
             let mut p = Page::new();
-            assert_eq!(p.press(short(Button::Select), None, 0, start), Pressed::Kept(Some(Act::Start)), "{start:?}");
+            assert_eq!(p.press(short(LogicalButton::Select), None, 0, start), Pressed::Kept(Some(Act::Start)), "{start:?}");
             assert_eq!(p.warning(0, None), None, "{start:?}");
             assert_eq!(p.lit_until_ms(0, None), None, "{start:?}");
         }
         for left in 0..WARN_BELOW {
             let mut p = Page::new();
-            assert_eq!(p.press(short(Button::Select), None, 0, Ok(left)), Pressed::Kept(None), "{left}");
+            assert_eq!(p.press(short(LogicalButton::Select), None, 0, Ok(left)), Pressed::Kept(None), "{left}");
             assert_eq!(p.warning(0, None), Some(left));
         }
     }

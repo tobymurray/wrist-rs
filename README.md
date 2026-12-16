@@ -29,6 +29,10 @@ stock version is not supported until they name it.
   workout, squash, volleyball and about pages. The battery, Bluetooth and about pages return
   to the face within seconds. The sensor and recording pages and the strap list stay up for
   minutes. A pairing keeps the Bluetooth page up, and an active recording keeps any recording page up.
+- For wearing on the right wrist, the console's `wear mirrored` swaps the buttons' sides, and
+  `wear inverted` swaps both sides and ends for a watch worn upside down. Holding any button
+  still resets into the bootloader whatever the wear. The setting is lost at a restart, and the
+  picture doesn't turn yet.
 - One daily alarm, set from the console or with `tools/wrist-time.py --alarm HH:MM`. It
   buzzes, lights the face and shows `ALARM` until any button or a minute stops it, follows
   daylight saving, says `MISSED` if the watch was down at its time, and survives restarts and

@@ -57,6 +57,7 @@ Checked independently against the STM32U5A5 datasheet's alternate-function table
 | `SENSORBODY_SCK/MISO/MOSI` | PG9, PG10, PD6 | SPI3 (found unconfigured on the watch) | CONFIRMED |
 | `SDIO_D0..D3/CK/CMD` | PC8–PC11, PC12, PD2 | SDMMC1 | CONFIRMED |
 | `SW1`, `SW3`, `SW4` | PD4, PA5, PD8 | buttons, labelled **Up, Down, Back** on the case (MEASURED, pressed one at a time); SW2 is the PMIC power button, seen at PD15 as `PWR_ON_1V8_L` | CONFIRMED |
+| Button positions, the watch upright | — | `SW1` (Up) top-left, `SW3` (Down) bottom-left, `SW2` (Select) top-right, `SW4` (Back) bottom-right: `wrist_logic::wear::PhysicalButton` | CONFIRMED by the owner on the watch, 2026-12-16 |
 | `DEBUG_TX` | PC4 | USART3_TX, **AF7** | CONFIRMED — derived from ST's CubeMX GPIO database (`GPIO-STM32U59x_gpio_v1_0_Modes.xml`): PC4 offers `USART3_TX` as `AF7_USART3`, `I2C6_SMBA` as AF2, `OCTOSPIM_P1_IO7` as AF10; PC5 offers `USART3_RX` as AF7. Re-read in DS13543 Rev 3 Table 28: the PC4 row is `-, -, I2C6_SMBA, -, -, -, -, USART3_TX` across AF0–AF7. |
 | `DAM_DETECT` | PB15 | plain GPIO output; **enables the SBU switch that carries `DEBUG_TX` (and, on Rev 3.1, `RST_L`) to the USB-C connector** | CONFIRMED, sheet 6 (see "Debug and boot") |
 | `USB_D_N/P` | PA11, PA12 | USB | CONFIRMED |
