@@ -52,6 +52,7 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     op_deadline,
     exclusions: &[
         Exclusion::NoAdvertiseWhileInitiating,
+        Exclusion::NoConnectableAdvertisingWithoutPeripheralSlot,
         Exclusion::NoInitiateWhileInitiating,
         Exclusion::NoScanWhileInitiating,
         Exclusion::NoInitiateWhileScanning,
@@ -174,6 +175,9 @@ impl Schedule for Scheduler {
                 if a.initiating.is_some() {
                     excluded(Exclusion::NoAdvertiseWhileInitiating)?;
                 }
+                if p.connectable && !room_for_peripheral(a) {
+                    excluded(Exclusion::NoConnectableAdvertisingWithoutPeripheralSlot)?;
+                }
                 let rest = Activities { advertising: None, ..*a };
                 let Some(base) = time_base(&rest) else {
                     return Ok(Admitted::AS_ASKED);
@@ -222,8 +226,7 @@ impl Schedule for Scheduler {
                 join(a, &params, Some(i))
             }
             Change::PeripheralUp => {
-                let links = a.centrals() + usize::from(a.peripheral);
-                if a.peripheral >= caps.max_peripheral || links >= usize::from(caps.max_links) {
+                if !room_for_peripheral(a) {
                     return Err(SchedKind::NoSlot);
                 }
                 Ok(Admitted::AS_ASKED)
@@ -237,6 +240,11 @@ fn excluded(e: Exclusion) -> Result<(), SchedKind> {
         return Err(SchedKind::Excluded(e));
     }
     Ok(())
+}
+
+fn room_for_peripheral(a: &Activities) -> bool {
+    let caps = &CAPABILITIES;
+    a.peripheral < caps.max_peripheral && a.centrals() + usize::from(a.peripheral) < usize::from(caps.max_links)
 }
 
 fn room_for_central(a: &Activities) -> bool {
