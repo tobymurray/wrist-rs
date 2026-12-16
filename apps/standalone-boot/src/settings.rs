@@ -38,6 +38,7 @@ pub fn mount(uart: Uart) {
         Some(a) => rtc::set_alarm(a),
         None => rtc::clear_alarm(),
     }
+    crate::set_wear(store.value().wear);
     STORE.lock(|s| s.replace(Some(store)));
 }
 

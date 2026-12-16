@@ -676,7 +676,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
         }
         b"ping" => uart.write_line("[usb] pong"),
         rest if rest == b"press" || rest.starts_with(b"press ") => press(&rest[5..], uart),
-        rest if rest == b"wear" || rest.starts_with(b"wear ") => wear(&rest[4..], uart),
+        rest if rest == b"wear" || rest.starts_with(b"wear ") => wear(&rest[4..], uart).await,
         rest if rest.trim_ascii_end() == b"page" => crate::glass::write_page(uart).await,
         rest if rest.starts_with(b"page restarting") => crate::restart_preview(&rest[15..], uart).await,
         rest if rest.starts_with(b"page ") => crate::glass::command(&rest[4..], uart),
@@ -731,13 +731,16 @@ fn press(args: &[u8], uart: Uart) {
 }
 
 /// `wear [left|mirrored|inverted]`: how the watch is worn, and what each button means.
-fn wear(args: &[u8], uart: Uart) {
+async fn wear(args: &[u8], uart: Uart) {
     use wrist_logic::pages::LogicalButton;
     use wrist_logic::wear::WearOrientation;
     match core::str::from_utf8(args).unwrap_or("").trim() {
         "" => {}
         word => match WearOrientation::parse(word) {
-            Some(w) => crate::set_wear(w),
+            Some(w) => {
+                crate::set_wear(w);
+                crate::settings::change(|p| p.wear = w, uart).await;
+            }
             None => return uart.write_line("[wear] usage: wear [left|mirrored|inverted]"),
         },
     }

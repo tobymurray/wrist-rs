@@ -23,14 +23,17 @@ Integers are little endian.
 | 24 | 1 | Alarm present: 0/1 |
 | 25 | 1 | Alarm enabled: 0/1 |
 | 26 | 2 | Alarm minute, 0–1439; zero when absent |
-| 28 | 4 | Zero |
+| 28 | 1 | Wear, `WearOrientation::to_u8`: 0 left wrist, 1 mirrored, 2 inverted |
+| 29 | 3 | Zero |
 | 32 | 8 | `SETDONE!` |
 | 40 | 4 | CRC-32/ISO-HDLC over bytes 0–31 (`wrist_flash::plan::crc32`) |
 | 44 | 4 | Complement of the CRC |
 
 The last quad-word is programmed last, then the whole record is read back. A record is used
 only when its envelope, CRC and every field are canonical. Another version is not a record:
-change `VERSION` with the format, and a watch with the old one starts from defaults.
+change `VERSION` with the format, and a watch with the old one starts from defaults. A field
+that reads as its default when zero, as the wear does, extends the format without a new
+version: older records read the same, and older firmware refuses a record that sets it.
 
 ## Recovery and writes
 
