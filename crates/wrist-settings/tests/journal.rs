@@ -1,6 +1,7 @@
 use wrist_flash::nor::fake::{FakeError, FakeFlash, Tear};
 use wrist_flash::plan::crc32;
 use wrist_logic::time::alarm::{Alarm, Found};
+use wrist_logic::wear::WearOrientation;
 use wrist_settings::{AlarmPreference, Error, Preferences, Store, Strap, RECORD_QUADS, SLOTS};
 
 const QUADS: usize = RECORD_QUADS as usize;
@@ -21,6 +22,7 @@ fn preference(n: u16) -> Preferences {
         radio: n.is_multiple_of(2),
         strap: Some(Strap { addr: [1, 2, 3, 4, 5, 6], random: true }),
         alarm: Some(AlarmPreference { at: n % 1440, on: true }),
+        wear: WearOrientation::LeftWrist,
     }
 }
 
@@ -171,7 +173,7 @@ fn invalid_fields_with_valid_crc_are_rejected() {
     let mut f = FakeFlash::new(2, 1);
     let mut s = recover(&mut f);
     save(&mut s, &mut f, preference(1)).unwrap();
-    for (offset, byte) in [(16, 2), (17, 3), (24, 2), (25, 2), (27, 255), (28, 1), (31, 1)] {
+    for (offset, byte) in [(16, 2), (17, 3), (24, 2), (25, 2), (27, 255), (28, 3), (29, 1), (31, 1)] {
         let mut bad = f.clone();
         rewrite(&mut bad, 0, 0, |b| b[offset] = byte);
         assert_eq!(recover(&mut bad).damaged(), 1, "byte {offset}");
@@ -182,6 +184,33 @@ fn invalid_fields_with_valid_crc_are_rejected() {
             ..preference(1)
         })
         .is_err());
+}
+
+#[test]
+fn every_wear_survives_a_restart_and_only_a_change_writes() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    for wear in WearOrientation::ALL.into_iter().rev() {
+        let p = Preferences { wear, ..preference(1) };
+        save(&mut s, &mut f, p).unwrap();
+        let ops = f.ops();
+        save(&mut s, &mut f, p).unwrap();
+        assert_eq!(f.ops(), ops, "{wear:?}");
+        s = recover(&mut f);
+        assert_eq!(s.value(), p);
+    }
+}
+
+#[test]
+fn a_record_from_before_the_wear_reads_as_the_left_wrist() {
+    let mut f = FakeFlash::new(2, 1);
+    let mut s = recover(&mut f);
+    save(&mut s, &mut f, Preferences { wear: WearOrientation::Inverted180, ..preference(7) })
+        .unwrap();
+    rewrite(&mut f, 0, 0, |b| b[28] = 0);
+    let got = recover(&mut f);
+    assert_eq!(got.damaged(), 0);
+    assert_eq!(got.value(), preference(7));
 }
 
 #[test]

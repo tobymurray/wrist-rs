@@ -135,8 +135,9 @@ so holds still need a hand, and `power` counts these presses apart from real one
 `press pin <tl|bl|tr|br> [long]` presses a button by where it sits on the case instead, and
 gives whatever that button means for the current wear. `wear [left|mirrored|inverted]` shows
 or sets the wear (left wrist, right wrist with the sides swapped, or turned half a turn), and
-lists the button each role is on. The wear goes back to `left` at a restart, and only the
-buttons follow it, not the picture. A hold resets into the bootloader whatever the wear.
+lists the button each role is on. A new wear is saved with the settings and kept across
+restarts, and only the buttons follow it, not the picture. A hold resets into the bootloader
+whatever the wear.
 `page dump`
 writes the frame last drawn, one run-length row a line, and
 [`tools/wrist-frame.py`](tools/wrist-frame.py) makes it a PNG. To compare it with the host's

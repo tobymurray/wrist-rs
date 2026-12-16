@@ -4,6 +4,7 @@
 use wrist_flash::nor::{Flash, QUADS_PER_PAGE};
 use wrist_flash::plan::crc32;
 use wrist_logic::time::alarm::{Alarm, DAY};
+use wrist_logic::wear::WearOrientation;
 
 pub const VERSION: u32 = 2;
 pub const RECORD_QUADS: u16 = 3;
@@ -47,6 +48,7 @@ pub struct Preferences {
     pub radio: bool,
     pub strap: Option<Strap>,
     pub alarm: Option<AlarmPreference>,
+    pub wear: WearOrientation,
 }
 
 impl Preferences {
@@ -73,6 +75,7 @@ fn payload(p: Preferences) -> Option<[u8; PAYLOAD]> {
         b[9] = u8::from(a.on);
         b[10..12].copy_from_slice(&a.at.to_le_bytes());
     }
+    b[12] = p.wear.to_u8();
     Some(b)
 }
 
@@ -83,7 +86,7 @@ fn decode_payload(b: &[u8; PAYLOAD]) -> Option<Preferences> {
     };
     let alarm = (b[8] != 0)
         .then(|| AlarmPreference { at: u16::from_le_bytes([b[10], b[11]]), on: b[9] == 1 });
-    let p = Preferences { radio: b[0] == 1, strap, alarm };
+    let p = Preferences { radio: b[0] == 1, strap, alarm, wear: WearOrientation::from_u8(b[12]) };
     // Only the canonical encoding of a value is a record.
     (payload(p)? == *b).then_some(p)
 }
