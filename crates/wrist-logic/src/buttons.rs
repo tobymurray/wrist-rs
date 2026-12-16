@@ -74,10 +74,8 @@ impl Buttons {
         self.held != 0
     }
 
-    /// `down`, a bit for each button by its index ([`PhysicalButton::index`]), as sampled now. A
-    /// press is given as what its button means worn as `wear`; the hold to the reset counts the
-    /// buttons themselves, whatever they mean, so the way back to the bootloader never depends on
-    /// a setting.
+    /// `down` has a bit at each button's [`PhysicalButton::index`]; a press comes out as what its
+    /// button means worn as `wear`, but the hold to the reset counts the buttons themselves.
     pub fn sample(&mut self, down: u32, wear: WearOrientation) -> Sampled {
         let all = (1u32 << PhysicalButton::ALL.len()) - 1;
         self.seen_up |= !down & all;
@@ -116,8 +114,7 @@ impl Buttons {
     }
 }
 
-/// Of the buttons in `buttons`, the one a chord counts as: by what they mean worn as `wear`, in
-/// [`LogicalButton::ALL`]'s order, so the same chord means the same however the watch is worn.
+/// The button a chord counts as: the first of [`LogicalButton::ALL`]'s roles among `buttons`.
 fn chosen(buttons: u32, wear: WearOrientation) -> Option<PhysicalButton> {
     LogicalButton::ALL.into_iter().map(|role| wear.button_for(role)).find(|b| buttons & (1 << b.index()) != 0)
 }
@@ -235,8 +232,6 @@ mod tests {
         assert_eq!(hold(&mut b, TOP_RIGHT, LONG_SAMPLES), [Sampled::Press(Press { button: LogicalButton::Select, long: true })]);
     }
 
-    /// Each button's press comes out as what it means in the orientation of that sample, short
-    /// or long.
     #[test]
     fn a_press_means_what_its_button_does_worn_that_way() {
         for wear in WearOrientation::ALL {
@@ -257,7 +252,6 @@ mod tests {
         assert_eq!(b.sample(0, RightWristMirrored), Sampled::Press(Press { button: LogicalButton::Up, long: false }));
     }
 
-    /// Any button held resets in any orientation, after the same countdown.
     #[test]
     fn the_hold_to_the_reset_is_the_same_however_the_watch_is_worn() {
         for wear in WearOrientation::ALL {
@@ -271,8 +265,7 @@ mod tests {
         }
     }
 
-    /// A chord let go in one sample, or held to a long press, counts as the same role in every
-    /// orientation: Back over Select, as before orientations.
+    /// Back wins over Select whichever of their pins is lower.
     #[test]
     fn a_chord_means_the_same_role_however_the_watch_is_worn() {
         for wear in WearOrientation::ALL {

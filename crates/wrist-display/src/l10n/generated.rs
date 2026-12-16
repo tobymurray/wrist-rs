@@ -251,7 +251,7 @@ pub enum Msg {
     RestartingIn,
     /// `let go to cancel`
     RestartingLetGo,
-    // The whole screen as the reset comes, and how to reach the bootloader's USB mode: the button that sits top right as the picture is drawn (SW2), whatever it means as worn. Any button held starts the reset; only that one keeps the bootloader in USB mode.
+    // The whole screen as the reset comes, naming `PhysicalButton::POWER` by where it sits.
     /// `Restarting`
     Restarting,
     /// `for USB mode, hold top-right`

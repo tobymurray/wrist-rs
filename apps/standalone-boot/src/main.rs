@@ -700,7 +700,7 @@ impl ButtonLines {
     }
 }
 
-/// How the watch is worn: what each button means. Not kept across a reset yet.
+/// How the watch is worn: what each button means.
 static WEAR: AtomicU8 = AtomicU8::new(WearOrientation::LeftWrist.to_u8());
 
 pub fn wear() -> WearOrientation {
@@ -1891,8 +1891,8 @@ fn light_pin(on: bool) {
     }
 }
 
-/// (port, pin, `PUPDR`) of each button, at its [`PhysicalButton::index`]; `SW2`'s pin is driven
-/// by the level shifter, so it has no pull (`HARDWARE.md`, "Power and reset domain").
+/// (port, pin, `PUPDR`) of each button at its [`PhysicalButton::index`]; `SW2` has no pull
+/// (`HARDWARE.md`, "Power and reset domain").
 const BUTTONS: [(u32, u32, u32); PhysicalButton::ALL.len()] = {
     const fn button(b: PhysicalButton) -> (u32, u32, u32) {
         let (pin, pull) = match b {

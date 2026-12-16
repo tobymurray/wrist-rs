@@ -705,9 +705,8 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
     }
 }
 
-/// `press <up|down|back|select> [long]`: a press for the button task, counted apart from real
-/// ones; `press pin <tl|bl|tr|br> [long]`: the press that button gives worn as the watch is now.
-/// A long press is past a short one; nothing here can stand in for a hold.
+/// `press <up|down|back|select>|pin <tl|bl|tr|br> [long]`: an injected press, by role or by
+/// position as worn now, counted apart from real ones and never a hold.
 fn press(args: &[u8], uart: Uart) {
     use wrist_logic::pages::LogicalButton;
     use wrist_logic::wear::PhysicalButton;

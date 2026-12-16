@@ -12,11 +12,8 @@ pub enum PhysicalButton {
 }
 
 impl PhysicalButton {
-    /// In the order of the image's button table, its pins: `SW1` (PD4), `SW3` (PA5), `SW4` (PD8),
-    /// and `SW2` (PD15, the PMIC's power button).
     pub const ALL: [Self; 4] = [Self::TopLeft, Self::BottomLeft, Self::BottomRight, Self::TopRight];
-    /// The PMIC's power button, `SW2`: the one the bootloader looks for to enter its USB mode,
-    /// whatever it means as worn.
+    /// `SW2`, the button the bootloader's USB mode needs (`HARDWARE.md`, "Power and reset domain").
     pub const POWER: Self = Self::TopRight;
 
     /// From the image's button index.
@@ -152,8 +149,7 @@ mod tests {
     use PhysicalButton::{BottomLeft, BottomRight, TopLeft, TopRight};
     use WearOrientation::{Inverted180, LeftWrist, RightWristMirrored};
 
-    /// Each orientation's table, as the case's buttons read top-left, bottom-left, top-right,
-    /// bottom-right.
+    /// Each orientation's roles for top-left, bottom-left, top-right and bottom-right.
     const TABLES: [(WearOrientation, [LogicalButton; 4]); 3] = [
         (LeftWrist, [Up, Down, Select, Back]),
         (RightWristMirrored, [Select, Back, Up, Down]),
@@ -180,8 +176,6 @@ mod tests {
         }
     }
 
-    /// The default is the image's table before orientations: the button at each index keeps its
-    /// role.
     #[test]
     fn worn_on_the_left_each_index_keeps_its_role() {
         for i in 0..4 {
@@ -193,8 +187,6 @@ mod tests {
         assert_eq!(WearOrientation::default(), LeftWrist);
     }
 
-    /// Mirrored swaps the sides and keeps the rows; inverted swaps both, so doing it twice from
-    /// any orientation's table is that table.
     #[test]
     fn mirrored_swaps_sides_and_inverted_swaps_both_axes() {
         let side = |b| match b {
