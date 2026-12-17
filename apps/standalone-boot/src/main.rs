@@ -709,10 +709,8 @@ pub fn wear() -> WearOrientation {
 }
 
 pub fn set_wear(wear: WearOrientation) {
-    let was = WearOrientation::from_u8(WEAR.swap(wear.to_u8(), Ordering::Relaxed));
-    if Rotation::of(was) != Rotation::of(wear) {
-        wake_display();
-    }
+    WEAR.store(wear.to_u8(), Ordering::Relaxed);
+    wake_display();
 }
 
 /// Short presses, and the button edges that woke the button task, for `power`.
@@ -1179,8 +1177,9 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
         }
         let restart = restart_screen();
         // A new turn rewrites every line.
-        if Rotation::of(wear()) != rotation {
-            rotation = Rotation::of(wear());
+        let now_turned = Rotation::of(wear());
+        if now_turned != rotation {
+            rotation = now_turned;
             drawn = None;
         }
         if let Some(panel) = panel.as_mut() {

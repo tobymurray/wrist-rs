@@ -20,7 +20,7 @@ use wrist_display::glass::symbols::{Mark, Shape};
 use wrist_display::glass::text::{Glass, Placed};
 use wrist_display::glass::{ring, HEIGHT, MARGIN, RING_INSET, RING_STROKE, WIDTH};
 use wrist_display::panel::Rotation;
-use wrist_logic::wear::WearOrientation;
+use wrist_logic::wear::{PhysicalButton, WearOrientation};
 use wrist_logic::workout::Refusal;
 
 const W: usize = WIDTH as usize;
@@ -406,8 +406,12 @@ fn the_pages_read_right() {
                 assert_eq!(glass.lines().nth(1).unwrap().font.face.px, faces.charge.face.px);
             }
         }
-        // The power button, top-right on the case, is where the drawn picture shows it.
-        for (wear, corner) in [(WearOrientation::LeftWrist, "top-right"), (WearOrientation::RightWristMirrored, "top-right"), (WearOrientation::Inverted180, "bottom-left")] {
+        for wear in WearOrientation::ALL {
+            let corner = match wear.as_drawn(PhysicalButton::POWER) {
+                PhysicalButton::TopRight => "top-right",
+                PhysicalButton::BottomLeft => "bottom-left",
+                other => panic!("{wear:?}: no hint names {other:?}"),
+            };
             let (glass, short) = compose_restart(Restart::Now, Rotation::of(wear), &EN_GB, faces);
             assert_eq!(texts(&glass), ["Restarting", "for USB mode, hold", corner], "{wear:?}");
             assert_eq!(short, 0, "{wear:?}");

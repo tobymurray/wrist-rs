@@ -26,7 +26,7 @@ use super::{
 use crate::panel::minimum::{
     GCK_KEPT, THH_GCK, THS_BSP, THS_GSP, THS_INTB, THW_BCK, THW_GCK, THW_GEN, TH_RGB, TLS_BSP, TLS_GSP, TS_RGB,
 };
-use crate::panel::{word, Rotation, BCK_LABELS, DATA_MASK, GCK_EDGES, LAST_LINE_EDGE, LINES, PAIRS, PIXELS};
+use crate::panel::{line_words, word, Rotation, BCK_LABELS, DATA_MASK, GCK_EDGES, LAST_LINE_EDGE, LINES, PAIRS, PIXELS};
 
 const D_AT: u32 = 0x201A_0000;
 const E_AT: u32 = 0x201B_0000;
@@ -514,15 +514,11 @@ fn latch([gck, bck, gen, bsp, data]: [&[Change]; 5], end: u64, flag: &mut impl F
 pub fn reference(fb: Option<&[u8]>, dirty: &[bool; LINES], rotation: Rotation) -> Latched {
     let mut out = Latched::new();
     for line in (0..LINES).filter(|&l| dirty[l]) {
-        let x = rotation.line(line);
-        for plane in [1, 0] {
+        let planes = line_words(fb, line, rotation);
+        for plane in [1u32, 0] {
             let mut words = [0u16; LATCHED];
-            if let Some(fb) = fb.filter(|fb| fb.len() == LINES * PIXELS) {
-                for (pair, w) in words.iter_mut().take(PAIRS).enumerate() {
-                    let (o, e) = rotation.rows(pair);
-                    let (odd, even) = (fb[o * LINES + x], fb[e * LINES + x]);
-                    *w = (word(odd, even, plane) & DATA_MASK) as u16;
-                }
+            for (w, &bus) in words.iter_mut().zip(&planes[plane as usize]) {
+                *w = (bus & DATA_MASK) as u16;
             }
             out.insert((line, plane), words);
         }

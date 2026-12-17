@@ -6,7 +6,7 @@ pub mod dma;
 pub const LINES: usize = 240;
 /// Pixels a line holds.
 pub const PIXELS: usize = 240;
-/// Pixel pairs a line shifts in, top pair first.
+/// Pixel pairs a line shifts in.
 pub const PAIRS: usize = PIXELS / 2;
 /// `GCK` half-periods a frame: two a line, one before and two after.
 #[allow(clippy::cast_possible_truncation)]
@@ -73,6 +73,25 @@ impl Rotation {
 }
 
 /// A cycle counter, and code run with interrupts masked.
+/// Gate line `line`'s words for its two planes, LSB then MSB, from the `LINES * PIXELS` frame `fb`
+/// turned by `rotation`: its pairs, then black for the last `BCK` labels, which latch too
+/// (`HARDWARE.md`); all black without a frame.
+#[must_use]
+pub fn line_words(fb: Option<&[u8]>, line: usize, rotation: Rotation) -> [[u32; PAIRS + 1]; 2] {
+    let mut words = [[BLACK; PAIRS + 1]; 2];
+    let x = rotation.line(line);
+    if let Some(fb) = fb.filter(|fb| fb.len() == LINES * PIXELS) {
+        let [lsb, msb] = &mut words;
+        for (pair, (lsb, msb)) in lsb.iter_mut().zip(msb.iter_mut()).take(PAIRS).enumerate() {
+            let (o, e) = rotation.rows(pair);
+            let (odd, even) = (fb[o * LINES + x], fb[e * LINES + x]);
+            *lsb = word(odd, even, 0);
+            *msb = word(odd, even, 1);
+        }
+    }
+    words
+}
+
 pub trait Clock {
     fn cycles(&mut self) -> u32;
     fn masked<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R;

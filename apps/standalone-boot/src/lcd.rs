@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use embassy_time::{Duration, Instant, Timer};
 use wrist_board::pins;
 use wrist_display::panel::dma::cycles;
-use wrist_display::panel::{timing, Clock, Pace, Rotation, GCK_EDGES, LAST_LINE_EDGE};
+use wrist_display::panel::{line_words, timing, Clock, Pace, Rotation, GCK_EDGES, LAST_LINE_EDGE};
 use wrist_display::vcom::{Mode, Rate};
 
 use crate::uart::Uart;
@@ -38,6 +38,7 @@ pub const WIDTH: u32 = wrist_display::glass::WIDTH;
 pub const HEIGHT: u32 = wrist_display::glass::HEIGHT;
 const LINES: usize = wrist_display::panel::LINES;
 const PAIRS: usize = wrist_display::panel::PAIRS;
+const _: () = assert!(WIDTH as usize == LINES && HEIGHT as usize == wrist_display::panel::PIXELS);
 /// Kept lines fast-forwarded between yields.
 const FAST_RUN: u32 = 32;
 const INTB_HIGH: Duration = Duration::from_millis(timing::INTB_HIGH_MS as u64);
@@ -216,24 +217,6 @@ fn set(pin: (u32, u32), high: bool) {
 #[inline(always)]
 fn put_data(word: u32) {
     unsafe { write32(GPIOE_BASE + GPIO_BSRR, word) };
-}
-
-/// Gate line `line`'s port E words, LSB plane then MSB: its pairs, then a black pair for the
-/// last `BCK` labels, which latch too (`HARDWARE.md`).
-fn line_words(fb: Option<&[u8]>, line: usize, rotation: Rotation) -> [[u32; PAIRS + 1]; 2] {
-    let mut words = [[wrist_display::panel::BLACK; PAIRS + 1]; 2];
-    let w = WIDTH as usize;
-    let x = rotation.line(line);
-    if let Some(fb) = fb.filter(|fb| x < w && fb.len() == w * HEIGHT as usize) {
-        let [lsb, msb] = &mut words;
-        for (pair, (lsb, msb)) in lsb.iter_mut().zip(msb.iter_mut()).take(PAIRS).enumerate() {
-            let (o, e) = rotation.rows(pair);
-            let (odd, even) = (fb[o * w + x], fb[e * w + x]);
-            *lsb = wrist_display::panel::word(odd, even, 0);
-            *msb = wrist_display::panel::word(odd, even, 1);
-        }
-    }
-    words
 }
 
 /// One plane of a line, timed as Figure 6-3-3.
