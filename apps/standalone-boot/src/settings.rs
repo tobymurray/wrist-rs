@@ -1,10 +1,12 @@
 //! Durable preferences; the backup domain keeps the alarm's live flags.
 use core::cell::RefCell;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use embassy_sync::blocking_mutex::{raw::ThreadModeRawMutex, Mutex as BlockingMutex};
 use embassy_sync::mutex::Mutex;
 use embassy_sync::signal::Signal;
 use wrist_logic::time::alarm::minute_of_day;
+use wrist_logic::wear::WearOrientation;
 use wrist_settings::{AlarmPreference, Error, Preferences, Store};
 
 use crate::{bank2::SETTINGS, rtc, uart::Uart};
@@ -39,7 +41,7 @@ pub fn mount(uart: Uart) {
         Some(a) => rtc::set_alarm(a),
         None => rtc::clear_alarm(),
     }
-    crate::set_wear(store.value().wear);
+    apply(store.value().wear);
     STORE.lock(|s| s.replace(Some(store)));
 }
 
@@ -91,10 +93,24 @@ fn failure(uart: Uart, e: Error<crate::bank2::Fault>) {
     uart.write_line("");
 }
 
+/// How the watch is worn now, set only through [`wear`] and at mount.
+static WEAR: AtomicU8 = AtomicU8::new(WearOrientation::LeftWrist.to_u8());
 static WEAR_CHANGED: Signal<ThreadModeRawMutex, ()> = Signal::new();
 
-/// The wear as it is when [`saves`] next runs is saved: a press cannot wait for flash.
-pub fn save_wear() {
+#[must_use]
+pub fn worn() -> WearOrientation {
+    WearOrientation::from_u8(WEAR.load(Ordering::Relaxed))
+}
+
+fn apply(w: WearOrientation) {
+    WEAR.store(w.to_u8(), Ordering::Relaxed);
+    crate::wake_display();
+}
+
+/// Wears the watch `w` at once; [`saves`] stores the wear as it stands when it writes, so the
+/// last change is the one kept.
+pub fn wear(w: WearOrientation) {
+    apply(w);
     WEAR_CHANGED.signal(());
 }
 
@@ -103,7 +119,7 @@ pub async fn saves() -> ! {
     let uart = Uart::best_effort();
     loop {
         WEAR_CHANGED.wait().await;
-        change(|p| p.wear = crate::wear(), uart).await;
+        change(|p| p.wear = worn(), uart).await;
     }
 }
 

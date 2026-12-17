@@ -61,7 +61,7 @@ use wrist_board::{light, pins};
 use wrist_logic::cadence::Cadence;
 use wrist_logic::buttons::{Buttons, Sampled, SAMPLE_MS};
 use wrist_logic::pages::{Action, Nav, Page, Press};
-use wrist_logic::wear::{PhysicalButton, WearOrientation};
+use wrist_logic::wear::PhysicalButton;
 
 use crate::mmio::{
     enable_clock, gpio, modify32, read32, write32, DBGMCU_IDCODE, FLASH_ACR, FLASH_OPTR, GPIOC_BASE, GPIO_BSRR, GPIO_IDR, GPIO_MODER, GPIO_OSPEEDR,
@@ -702,17 +702,6 @@ impl ButtonLines {
     }
 }
 
-/// How the watch is worn: what each button means.
-static WEAR: AtomicU8 = AtomicU8::new(WearOrientation::LeftWrist.to_u8());
-
-pub fn wear() -> WearOrientation {
-    WearOrientation::from_u8(WEAR.load(Ordering::Relaxed))
-}
-
-pub fn set_wear(wear: WearOrientation) {
-    WEAR.store(wear.to_u8(), Ordering::Relaxed);
-    wake_display();
-}
 
 /// Short presses, and the button edges that woke the button task, for `power`.
 static PRESSES: AtomicU32 = AtomicU32::new(0);
@@ -925,7 +914,7 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
         watchdog::refresh();
         let down = buttons_down();
         let was_held = buttons.held();
-        match buttons.sample(down, wear()) {
+        match buttons.sample(down, settings::worn()) {
             Sampled::Nothing => {}
             Sampled::Press(press) => {
                 if !press.long {
@@ -1178,7 +1167,7 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
         }
         let restart = restart_screen();
         // A new turn rewrites every line.
-        let now_turned = Rotation::of(wear());
+        let now_turned = Rotation::of(settings::worn());
         if now_turned != rotation {
             rotation = now_turned;
             drawn = None;
@@ -1277,9 +1266,8 @@ fn act(uart: Uart, action: Action) {
 
 /// The system page's Select: the next wear at once, saved after.
 fn next_wear(uart: Uart) {
-    let w = wear().next();
-    set_wear(w);
-    settings::save_wear();
+    let w = settings::worn().next();
+    settings::wear(w);
     uart.write_str("[wear] ");
     uart.write_str(w.name());
     uart.write_str(" from the system page: select=");
@@ -1313,7 +1301,7 @@ fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: 
         (Page::Sensor, _) => pages::compose_sensor(&ble::sensor(), locale, pages::FACES),
         #[cfg(feature = "ble")]
         (Page::Picker, _) => pages::compose_picker(&ble::picker::view(), locale, pages::FACES),
-        (Page::System, _) => pages::compose_system(wear(), locale, pages::FACES),
+        (Page::System, _) => pages::compose_system(settings::worn(), locale, pages::FACES),
         (Page::About, _) => pages::compose_about(
             &pages::About {
                 version: version::VERSION,
