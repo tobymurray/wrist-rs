@@ -6,7 +6,7 @@ pub mod dma;
 pub const LINES: usize = 240;
 /// Pixels a line holds.
 pub const PIXELS: usize = 240;
-/// Pixel pairs a line shifts in, top pair first.
+/// Pixel pairs a line shifts in.
 pub const PAIRS: usize = PIXELS / 2;
 /// `GCK` half-periods a frame: two a line, one before and two after.
 #[allow(clippy::cast_possible_truncation)]
@@ -29,13 +29,69 @@ pub const fn word(odd: u8, even: u8, plane: u32) -> u32 {
     set | ((!set & DATA_MASK) << 16)
 }
 
-/// The gate line that writes screen column `x`.
-#[must_use]
-pub const fn line(x: usize) -> usize {
-    LINES - 1 - x
+/// How the picture is turned on the panel (`HARDWARE.md`, "Orientation as worn").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rotation {
+    #[default]
+    Upright,
+    Half,
+}
+
+impl Rotation {
+    #[must_use]
+    pub const fn of(wear: wrist_logic::wear::WearOrientation) -> Self {
+        if wear.rotated() {
+            Self::Half
+        } else {
+            Self::Upright
+        }
+    }
+
+    /// The gate line that writes screen column `x`, and the column gate line `x` writes.
+    #[must_use]
+    pub const fn line(self, x: usize) -> usize {
+        match self {
+            Self::Upright => LINES - 1 - x,
+            Self::Half => x,
+        }
+    }
+
+    /// The screen rows pixel pair `pair` of a line writes, its odd pixel's first.
+    #[must_use]
+    pub const fn rows(self, pair: usize) -> (usize, usize) {
+        match self {
+            Self::Upright => (2 * pair, 2 * pair + 1),
+            Self::Half => (PIXELS - 1 - 2 * pair, PIXELS - 2 - 2 * pair),
+        }
+    }
+
+    /// The gate lines that write the screen columns marked in `columns`.
+    #[must_use]
+    pub fn lines(self, columns: &[bool; LINES]) -> [bool; LINES] {
+        core::array::from_fn(|line| columns[self.line(line)])
+    }
 }
 
 /// A cycle counter, and code run with interrupts masked.
+/// Gate line `line`'s words for its two planes, LSB then MSB, from the `LINES * PIXELS` frame `fb`
+/// turned by `rotation`: its pairs, then black for the last `BCK` labels, which latch too
+/// (`HARDWARE.md`); all black without a frame.
+#[must_use]
+pub fn line_words(fb: Option<&[u8]>, line: usize, rotation: Rotation) -> [[u32; PAIRS + 1]; 2] {
+    let mut words = [[BLACK; PAIRS + 1]; 2];
+    let x = rotation.line(line);
+    if let Some(fb) = fb.filter(|fb| fb.len() == LINES * PIXELS) {
+        let [lsb, msb] = &mut words;
+        for (pair, (lsb, msb)) in lsb.iter_mut().zip(msb.iter_mut()).take(PAIRS).enumerate() {
+            let (o, e) = rotation.rows(pair);
+            let (odd, even) = (fb[o * LINES + x], fb[e * LINES + x]);
+            *lsb = word(odd, even, 0);
+            *msb = word(odd, even, 1);
+        }
+    }
+    words
+}
+
 pub trait Clock {
     fn cycles(&mut self) -> u32;
     fn masked<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R;
@@ -250,7 +306,44 @@ mod tests {
 
     #[test]
     fn line_zero_is_the_right_edge() {
-        assert_eq!(line(LINES - 1), 0);
-        assert_eq!(line(0), LINES - 1);
+        assert_eq!(Rotation::Upright.line(LINES - 1), 0);
+        assert_eq!(Rotation::Upright.line(0), LINES - 1);
+        assert_eq!(Rotation::Upright.rows(0), (0, 1));
+    }
+
+    /// The screen pixel `(column, row)` that gate line `line` writes at pixel `i`, 0 the top.
+    fn pixel(r: Rotation, line: usize, i: usize) -> (usize, usize) {
+        let (odd, even) = r.rows(i / 2);
+        (r.line(line), if i.is_multiple_of(2) { odd } else { even })
+    }
+
+    #[test]
+    fn a_half_turn_is_an_involution_that_swaps_opposite_corners() {
+        for r in [Rotation::Upright, Rotation::Half] {
+            for x in 0..LINES {
+                assert_eq!(r.line(r.line(x)), x, "{r:?}");
+            }
+        }
+        for line in 0..LINES {
+            for i in 0..PIXELS {
+                let (x, y) = pixel(Rotation::Upright, line, i);
+                assert_eq!(pixel(Rotation::Half, line, i), (LINES - 1 - x, PIXELS - 1 - y));
+            }
+        }
+        let (right, bottom) = (LINES - 1, PIXELS - 1);
+        assert_eq!(pixel(Rotation::Upright, 0, 0), (right, 0), "the panel's first pixel is top-right");
+        assert_eq!(pixel(Rotation::Half, 0, 0), (0, bottom), "and bottom-left turned");
+        assert_eq!(pixel(Rotation::Half, right, bottom), (right, 0));
+        let mut columns = [false; LINES];
+        columns[3] = true;
+        assert!(Rotation::Half.lines(&columns)[3] && Rotation::Upright.lines(&columns)[LINES - 4]);
+    }
+
+    #[test]
+    fn only_the_inverted_wear_turns_the_picture() {
+        use wrist_logic::wear::WearOrientation;
+        for wear in WearOrientation::ALL {
+            assert_eq!(Rotation::of(wear) == Rotation::Half, wear.rotated(), "{wear:?}");
+        }
     }
 }

@@ -125,6 +125,19 @@ impl WearOrientation {
         matches!(self, Self::Inverted180)
     }
 
+    /// Where `button` sits in the picture as drawn for this wear.
+    #[must_use]
+    pub const fn as_drawn(self, button: PhysicalButton) -> PhysicalButton {
+        use PhysicalButton::{BottomLeft, BottomRight, TopLeft, TopRight};
+        match (self.rotated(), button) {
+            (false, b) => b,
+            (true, TopLeft) => BottomRight,
+            (true, BottomRight) => TopLeft,
+            (true, BottomLeft) => TopRight,
+            (true, TopRight) => BottomLeft,
+        }
+    }
+
     /// A byte to keep it in.
     #[must_use]
     pub const fn to_u8(self) -> u8 {
@@ -195,15 +208,12 @@ mod tests {
             BottomLeft => BottomRight,
             BottomRight => BottomLeft,
         };
-        let half_turn = |b| match b {
-            TopLeft => BottomRight,
-            BottomRight => TopLeft,
-            BottomLeft => TopRight,
-            TopRight => BottomLeft,
-        };
         for b in PhysicalButton::ALL {
             assert_eq!(RightWristMirrored.map(side(b)), LeftWrist.map(b), "{b:?}");
-            assert_eq!(Inverted180.map(half_turn(b)), LeftWrist.map(b), "{b:?}");
+            assert_eq!(Inverted180.map(Inverted180.as_drawn(b)), LeftWrist.map(b), "{b:?}");
+            assert_eq!(Inverted180.as_drawn(Inverted180.as_drawn(b)), b, "{b:?}");
+            assert_eq!(LeftWrist.as_drawn(b), b);
+            assert_eq!(RightWristMirrored.as_drawn(b), b);
         }
         assert!(Inverted180.rotated() && !LeftWrist.rotated() && !RightWristMirrored.rotated());
     }

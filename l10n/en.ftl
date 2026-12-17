@@ -194,6 +194,8 @@ workout-select-starts-anyway = select: start
 # the seconds left drawn large below it; letting go stops it.
 restarting-in = Restarting in
 restarting-let-go = let go to cancel
-# The whole screen as the reset comes, naming `PhysicalButton::POWER` by where it sits.
+# The whole screen as the reset comes, naming `PhysicalButton::POWER` by where it sits in the
+# picture: upright, then turned half a turn for a watch worn upside down.
 restarting = Restarting
 restarting-keep-holding = for USB mode, hold top-right
+restarting-keep-holding-turned = for USB mode, hold bottom-left

@@ -3,7 +3,7 @@
 //! and TIM3's stop.
 
 use crate::panel::minimum::{THH_GCK, THS_BSP, THW_BCK, THW_GCK, THW_GEN, TH_RGB, TLS_BSP, TS_RGB};
-use crate::panel::{timing, BCK_LABELS, GCK_EDGES, LAST_LINE_EDGE, LINES, PAIRS, PIXELS};
+use crate::panel::{timing, Rotation, BCK_LABELS, GCK_EDGES, LAST_LINE_EDGE, LINES, PAIRS, PIXELS};
 
 /// TIM1's and TIM3's clock.
 pub const TIMER_HZ: u32 = 48_000_000;
@@ -217,25 +217,35 @@ const fn run_at(line: usize, msb: bool) -> usize {
 /// Four-column groups [`fill`] works through.
 pub const GROUPS: usize = LINES / 4;
 
-/// Writes the runs of every line in `dirty` from `fb`, for the four-column groups in `groups`;
-/// a clean line in a group gets a run too, which no list reads.
-pub fn fill(data: &mut [u16; DATA_HALFWORDS], fb: Option<&[u8]>, dirty: &[bool; LINES], groups: core::ops::Range<usize>) {
+/// Writes the runs of every line in `dirty` from `fb` turned by `rotation`, for the four-column
+/// groups in `groups`; a clean line in a group gets a run too, which no list reads.
+pub fn fill(data: &mut [u16; DATA_HALFWORDS], fb: Option<&[u8]>, dirty: &[bool; LINES], groups: core::ops::Range<usize>, rotation: Rotation) {
+    match rotation {
+        Rotation::Upright => fill_turned::<false>(data, fb, dirty, groups),
+        Rotation::Half => fill_turned::<true>(data, fb, dirty, groups),
+    }
+}
+
+/// [`fill`] with the turn fixed, so every offset is a constant.
+fn fill_turned<const HALF: bool>(data: &mut [u16; DATA_HALFWORDS], fb: Option<&[u8]>, dirty: &[bool; LINES], groups: core::ops::Range<usize>) {
+    let rotation = if HALF { Rotation::Half } else { Rotation::Upright };
     let w = LINES;
     let fb = fb.filter(|fb| fb.len() == w * PIXELS);
     for group in groups.map(|g| 4 * g) {
-        // Columns `group` to `group + 3` are gate lines `top` down to `top - 3`, whose eight
-        // runs lie together from the lowest line's.
-        let top = LINES - 1 - group;
-        if !(top - 3..=top).any(|l| dirty[l]) {
+        // Columns `group` to `group + 3` are four adjacent gate lines, whose eight runs lie
+        // together from the lowest line's.
+        let first = rotation.line(group).min(rotation.line(group + 3));
+        if !(first..first + 4).any(|l| dirty[l]) {
             continue;
         }
-        let base = run_at(top - 3, true);
+        let base = run_at(first, true);
         let Ok(runs) = <&mut [u16; 8 * RUN]>::try_from(&mut data[base..base + 8 * RUN]) else { continue };
         match fb {
             Some(fb) => {
                 for (pair, rows) in fb.chunks_exact(2 * w).enumerate() {
                     let word = |at: usize| rows[at..at + 4].try_into().map_or(0, u32::from_le_bytes);
-                    let (odd, even) = (word(group), word(w + group));
+                    let (upper, lower) = (word(group), word(w + group));
+                    let (odd, even, at) = if HALF { (lower, upper, PAIRS - 1 - pair) } else { (upper, lower, pair) };
                     for (shift, plane) in [(1, 0), (0, 1)] {
                         let (o, e) = ((odd >> shift) & 0x1515_1515, (even >> shift) & 0x1515_1515);
                         let low = (o & 0x00FF_00FF) | ((e & 0x00FF_00FF) << 8);
@@ -243,7 +253,8 @@ pub fn fill(data: &mut [u16; DATA_HALFWORDS], fb: Option<&[u8]>, dirty: &[bool; 
                         #[allow(clippy::cast_possible_truncation)]
                         let columns = [low as u16, high as u16, (low >> 16) as u16, (high >> 16) as u16];
                         for (j, v) in columns.into_iter().enumerate() {
-                            runs[(2 * (3 - j) + plane) * RUN + 4 + pair] = v;
+                            let slot = if HALF { j } else { 3 - j };
+                            runs[(2 * slot + plane) * RUN + 4 + at] = v;
                         }
                     }
                 }
@@ -456,8 +467,8 @@ impl<'a> Builder<'a> {
 ///
 /// # Errors
 /// [`Full`] if a list ran out of room.
-pub fn build(bus: Bus, mem: Memory<'_>, fb: Option<&[u8]>, dirty: &[bool; LINES]) -> Result<Frame, Full> {
-    fill(mem.data, fb, dirty, 0..GROUPS);
+pub fn build(bus: Bus, mem: Memory<'_>, fb: Option<&[u8]>, dirty: &[bool; LINES], rotation: Rotation) -> Result<Frame, Full> {
+    fill(mem.data, fb, dirty, 0..GROUPS, rotation);
     let mut b = Builder::new(bus, mem);
     b.head(dirty);
     for edge in 3..=GCK_EDGES {

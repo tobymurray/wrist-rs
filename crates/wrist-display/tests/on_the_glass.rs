@@ -19,6 +19,8 @@ use wrist_display::glass::peers::{Row, Sensor};
 use wrist_display::glass::symbols::{Mark, Shape};
 use wrist_display::glass::text::{Glass, Placed};
 use wrist_display::glass::{ring, HEIGHT, MARGIN, RING_INSET, RING_STROKE, WIDTH};
+use wrist_display::panel::Rotation;
+use wrist_logic::wear::{PhysicalButton, WearOrientation};
 use wrist_logic::workout::Refusal;
 
 const W: usize = WIDTH as usize;
@@ -114,8 +116,9 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
         all.push((format!("about-{name}"), compose_about(&a, &EN_GB, faces)));
     }
     for (name, r) in [("restart-in-3", Restart::In(3)), ("restart-in-max", Restart::In(u8::MAX)), ("restart-now", Restart::Now)] {
-        all.push((name.to_owned(), compose_restart(r, &EN_GB, faces)));
+        all.push((name.to_owned(), compose_restart(r, Rotation::Upright, &EN_GB, faces)));
     }
+    all.push(("restart-now-turned".to_owned(), compose_restart(Restart::Now, Rotation::Half, &EN_GB, faces)));
     for (name, state) in peer_states() {
         for (phone_name, phone) in [("connected", PhoneStatus::Connected), ("discoverable", PhoneStatus::Discoverable { interval_ms: Some(995) })] {
             let core = core(phone, Some(state));
@@ -397,12 +400,22 @@ fn the_pages_read_right() {
         assert_eq!(texts(&glass), ["ABOUT", "wrist-rs", "0.1.0", "5784EC72019B"]);
         assert_eq!(glass.lines().nth(3).unwrap().font.face.px, faces.id.face.px);
         for s in [3, 2, 1] {
-            let (glass, _) = compose_restart(Restart::In(s), &EN_GB, faces);
-            assert_eq!(texts(&glass), ["Restarting in", &s.to_string(), "let go to cancel"]);
-            assert_eq!(glass.lines().nth(1).unwrap().font.face.px, faces.charge.face.px);
+            for rotation in [Rotation::Upright, Rotation::Half] {
+                let (glass, _) = compose_restart(Restart::In(s), rotation, &EN_GB, faces);
+                assert_eq!(texts(&glass), ["Restarting in", &s.to_string(), "let go to cancel"]);
+                assert_eq!(glass.lines().nth(1).unwrap().font.face.px, faces.charge.face.px);
+            }
         }
-        let (glass, _) = compose_restart(Restart::Now, &EN_GB, faces);
-        assert_eq!(texts(&glass), ["Restarting", "for USB mode, hold", "top-right"]);
+        for wear in WearOrientation::ALL {
+            let corner = match wear.as_drawn(PhysicalButton::POWER) {
+                PhysicalButton::TopRight => "top-right",
+                PhysicalButton::BottomLeft => "bottom-left",
+                other => panic!("{wear:?}: no hint names {other:?}"),
+            };
+            let (glass, short) = compose_restart(Restart::Now, Rotation::of(wear), &EN_GB, faces);
+            assert_eq!(texts(&glass), ["Restarting", "for USB mode, hold", corner], "{wear:?}");
+            assert_eq!(short, 0, "{wear:?}");
+        }
         let (glass, _) = compose_about(&About { version: "0.1.0", build: "5784ec72019b-dirty", crc: None }, &EN_GB, faces);
         assert_eq!(texts(&glass), ["ABOUT", "wrist-rs", "0.1.0", "5784EC72019B", "DIRTY"]);
         let (glass, _) = compose_about(&About { version: "0.1.0", build: "gate-test", crc: None }, &EN_GB, faces);

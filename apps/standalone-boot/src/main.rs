@@ -55,6 +55,7 @@ use embassy_sync::signal::Signal;
 use wrist_display::glass::pages;
 use wrist_display::glass::scene::Scene;
 use wrist_display::glass::text::Glass;
+use wrist_display::panel::Rotation;
 use wrist_flash::vectors::{HANDOFF_POP, SRAM_END, SRAM_START};
 use wrist_board::{light, pins};
 use wrist_logic::cadence::Cadence;
@@ -709,6 +710,7 @@ pub fn wear() -> WearOrientation {
 
 pub fn set_wear(wear: WearOrientation) {
     WEAR.store(wear.to_u8(), Ordering::Relaxed);
+    wake_display();
 }
 
 /// Short presses, and the button edges that woke the button task, for `power`.
@@ -1135,6 +1137,7 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
     let mut shown_page = Page::Face;
     // `None` forces the next frame.
     let mut drawn: Option<Glass> = None;
+    let mut rotation = Rotation::Upright;
     loop {
         // Reset before reading the state it announces, so a request during this pass is not lost.
         DISPLAY_WAKE.reset();
@@ -1173,12 +1176,18 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
             }
         }
         let restart = restart_screen();
+        // A new turn rewrites every line.
+        let now_turned = Rotation::of(wear());
+        if now_turned != rotation {
+            rotation = now_turned;
+            drawn = None;
+        }
         if let Some(panel) = panel.as_mut() {
             let t0 = Instant::now();
-            let (composed, short) = compose_page(page, soc_pct, cell_mv, workout_view, restart);
+            let (composed, short) = compose_page(page, soc_pct, cell_mv, workout_view, restart, rotation);
             glass::note_max(&glass::MAX_COMPOSE_US, elapsed_us(t0));
             embassy_futures::yield_now().await;
-            show(panel, fb, scenes, uart, &mut drawn, (&composed, short)).await;
+            show(panel, fb, scenes, uart, &mut drawn, (&composed, short), rotation).await;
             if restart.is_some() { RESTART_SHOWN.signal(()) }
         }
         shown_page = page;
@@ -1260,9 +1269,9 @@ fn act(action: Action) {
 }
 
 /// The page, or the reset's screen or the console's stress screen in its place.
-fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: Option<(pages::Recording, pages::WorkoutTitle, Option<u64>)>, restart: Option<pages::Restart>) -> (Glass, pages::Short) {
+fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: Option<(pages::Recording, pages::WorkoutTitle, Option<u64>)>, restart: Option<pages::Restart>, rotation: Rotation) -> (Glass, pages::Short) {
     if let Some(r) = restart {
-        return pages::compose_restart(r, &pages::EN_GB, pages::FACES);
+        return pages::compose_restart(r, rotation, &pages::EN_GB, pages::FACES);
     }
     if let Some((kind, step, _)) = glass::stress() {
         return wrist_display::glass::stress::compose_stress(kind, step, pages::FACES);
@@ -1307,6 +1316,7 @@ async fn show(
     uart: Uart,
     drawn: &mut Option<Glass>,
     (composed, short): (&Glass, pages::Short),
+    rotation: Rotation,
 ) {
     if drawn.as_ref() == Some(composed) {
         glass::UNCHANGED.fetch_add(1, Ordering::Relaxed);
@@ -1340,7 +1350,7 @@ async fn show(
         embassy_futures::yield_now().await;
     }
     let start = glass::now_ms();
-    let (columns, write) = panel.write_frame(fb, &changed).await;
+    let (columns, write) = panel.write_frame(fb, &changed, rotation).await;
     cost.write = glass::Step { total: write.busy, longest: write.longest };
     let ms = glass::now_ms().saturating_sub(start);
     scenes.swap(0, 1);

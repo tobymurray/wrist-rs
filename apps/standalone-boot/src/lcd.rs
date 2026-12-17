@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use embassy_time::{Duration, Instant, Timer};
 use wrist_board::pins;
 use wrist_display::panel::dma::cycles;
-use wrist_display::panel::{timing, Clock, Pace, GCK_EDGES, LAST_LINE_EDGE};
+use wrist_display::panel::{line_words, timing, Clock, Pace, Rotation, GCK_EDGES, LAST_LINE_EDGE};
 use wrist_display::vcom::{Mode, Rate};
 
 use crate::uart::Uart;
@@ -38,6 +38,7 @@ pub const WIDTH: u32 = wrist_display::glass::WIDTH;
 pub const HEIGHT: u32 = wrist_display::glass::HEIGHT;
 const LINES: usize = wrist_display::panel::LINES;
 const PAIRS: usize = wrist_display::panel::PAIRS;
+const _: () = assert!(WIDTH as usize == LINES && HEIGHT as usize == wrist_display::panel::PIXELS);
 /// Kept lines fast-forwarded between yields.
 const FAST_RUN: u32 = 32;
 const INTB_HIGH: Duration = Duration::from_millis(timing::INTB_HIGH_MS as u64);
@@ -218,22 +219,6 @@ fn put_data(word: u32) {
     unsafe { write32(GPIOE_BASE + GPIO_BSRR, word) };
 }
 
-/// Screen column `x`'s port E words, LSB plane then MSB: its pairs top first, then a black pair
-/// for the last `BCK` labels, which latch too (`HARDWARE.md`).
-fn line_words(fb: Option<&[u8]>, x: usize) -> [[u32; PAIRS + 1]; 2] {
-    let mut words = [[wrist_display::panel::BLACK; PAIRS + 1]; 2];
-    let w = WIDTH as usize;
-    if let Some(fb) = fb.filter(|fb| x < w && fb.len() == w * HEIGHT as usize) {
-        let [lsb, msb] = &mut words;
-        for ((rows, lsb), msb) in fb.chunks_exact(2 * w).zip(lsb.iter_mut()).zip(msb.iter_mut()) {
-            let (odd, even) = (rows[x], rows[w + x]);
-            *lsb = wrist_display::panel::word(odd, even, 0);
-            *msb = wrist_display::panel::word(odd, even, 1);
-        }
-    }
-    words
-}
-
 /// One plane of a line, timed as Figure 6-3-3.
 fn write_line(words: &[u32; PAIRS + 1]) {
     let (hold, setup) = (cycles(timing::DATA_HOLD), cycles(timing::DATA_SETUP));
@@ -302,25 +287,25 @@ impl Lcd {
 
     /// The all-black frame Figure 6-2 asks for before `VCOM`, then `VCOM`.
     pub async fn start(&mut self) {
-        let _ = self.scan(None, &[true; LINES]).await;
+        let _ = self.scan(None, &[true; LINES], Rotation::Upright).await;
         unsafe { start_vcom() };
     }
 
-    /// Writes the screen columns of `fb` marked in `columns`; how many, and what it cost.
-    pub async fn write_frame(&mut self, fb: &[u8], columns: &[bool; LINES]) -> (u32, Cost) {
-        let lines = core::array::from_fn(|line| columns[LINES - 1 - line]);
-        self.scan(Some(fb), &lines).await
+    /// Writes the screen columns of `fb` marked in `columns`, the picture turned by `rotation`;
+    /// how many, and what it cost.
+    pub async fn write_frame(&mut self, fb: &[u8], columns: &[bool; LINES], rotation: Rotation) -> (u32, Cost) {
+        self.scan(Some(fb), &rotation.lines(columns), rotation).await
     }
 
     /// One frame (Figure 6-3-2, or 6-5-4 for a partial one); a line not in `dirty` is
     /// fast-forwarded without `GEN` and keeps its pixels.
-    async fn scan(&mut self, fb: Option<&[u8]>, dirty: &[bool; LINES]) -> (u32, Cost) {
+    async fn scan(&mut self, fb: Option<&[u8]>, dirty: &[bool; LINES], rotation: Rotation) -> (u32, Cost) {
         let mut cost = Cost::default();
         if !dirty.contains(&true) {
             return (0, cost);
         }
         if crate::panel_dma::usable() {
-            if let Ok(done) = crate::panel_dma::scan(fb, dirty).await {
+            if let Ok(done) = crate::panel_dma::scan(fb, dirty, rotation).await {
                 return done;
             }
         }
@@ -346,7 +331,7 @@ impl Lcd {
                 // The MSB plane, on the even edge, comes first.
                 let plane = usize::from(edge % 2 == 0);
                 if plane == 1 {
-                    words = line_words(fb, LINES - 1 - line);
+                    words = line_words(fb, line, rotation);
                     written += 1;
                 }
                 write_line(&words[plane]);

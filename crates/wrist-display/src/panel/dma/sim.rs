@@ -26,7 +26,7 @@ use super::{
 use crate::panel::minimum::{
     GCK_KEPT, THH_GCK, THS_BSP, THS_GSP, THS_INTB, THW_BCK, THW_GCK, THW_GEN, TH_RGB, TLS_BSP, TLS_GSP, TS_RGB,
 };
-use crate::panel::{word, BCK_LABELS, DATA_MASK, GCK_EDGES, LAST_LINE_EDGE, LINES, PAIRS, PIXELS};
+use crate::panel::{line_words, word, Rotation, BCK_LABELS, DATA_MASK, GCK_EDGES, LAST_LINE_EDGE, LINES, PAIRS, PIXELS};
 
 const D_AT: u32 = 0x201A_0000;
 const E_AT: u32 = 0x201B_0000;
@@ -511,17 +511,14 @@ fn latch([gck, bck, gen, bsp, data]: [&[Change]; 5], end: u64, flag: &mut impl F
 }
 
 /// What `lcd.rs`'s bit-banged driver latches: each written line's planes, black past pair 119.
-pub fn reference(fb: Option<&[u8]>, dirty: &[bool; LINES]) -> Latched {
+pub fn reference(fb: Option<&[u8]>, dirty: &[bool; LINES], rotation: Rotation) -> Latched {
     let mut out = Latched::new();
     for line in (0..LINES).filter(|&l| dirty[l]) {
-        let x = LINES - 1 - line;
-        for plane in [1, 0] {
+        let planes = line_words(fb, line, rotation);
+        for plane in [1u32, 0] {
             let mut words = [0u16; LATCHED];
-            if let Some(fb) = fb.filter(|fb| fb.len() == LINES * PIXELS) {
-                for (pair, w) in words.iter_mut().take(PAIRS).enumerate() {
-                    let (odd, even) = (fb[2 * pair * LINES + x], fb[(2 * pair + 1) * LINES + x]);
-                    *w = (word(odd, even, plane) & DATA_MASK) as u16;
-                }
+            for (w, &bus) in words.iter_mut().zip(&planes[plane as usize]) {
+                *w = (bus & DATA_MASK) as u16;
             }
             out.insert((line, plane), words);
         }
@@ -534,7 +531,7 @@ pub struct Program {
     pub mem: Mem,
 }
 
-pub fn program(bus: Bus, fb: Option<&[u8]>, dirty: &[bool; LINES]) -> Program {
+pub fn program(bus: Bus, fb: Option<&[u8]>, dirty: &[bool; LINES], rotation: Rotation) -> Program {
     let mut d: Box<[u32; D_WORDS]> = vec![0xDEAD_BEEF; D_WORDS].into_boxed_slice().try_into().unwrap();
     let mut e: Box<[u32; E_WORDS]> = vec![0xDEAD_BEEF; E_WORDS].into_boxed_slice().try_into().unwrap();
     let mut table: Box<[u16; TABLE_HALFWORDS]> = vec![0xBEEF; TABLE_HALFWORDS].into_boxed_slice().try_into().unwrap();
@@ -549,7 +546,7 @@ pub fn program(bus: Bus, fb: Option<&[u8]>, dirty: &[bool; LINES]) -> Program {
         data: &mut data,
         data_at: DATA_AT,
     };
-    crate::panel::dma::fill(mem.data, fb, dirty, 0..crate::panel::dma::GROUPS);
+    crate::panel::dma::fill(mem.data, fb, dirty, 0..crate::panel::dma::GROUPS, rotation);
     let mut b = crate::panel::dma::Builder::new(bus, mem);
     b.head(dirty);
     for edge in 3..=GCK_EDGES {
@@ -627,11 +624,15 @@ mod tests {
     }
 
     fn checked(bus: Bus, lat: Latency, fb: Option<&[u8]>, dirty: &[bool; LINES]) -> Run {
-        let p = program(bus, fb, dirty);
+        turned(bus, lat, fb, dirty, Rotation::Upright)
+    }
+
+    fn turned(bus: Bus, lat: Latency, fb: Option<&[u8]>, dirty: &[bool; LINES], rotation: Rotation) -> Run {
+        let p = program(bus, fb, dirty, rotation);
         let frame = p.frame;
         let out = run(&setup(bus, lat, p));
         assert!(out.broken.is_empty(), "{bus:?}: {:?}", &out.broken[..out.broken.len().min(8)]);
-        let want = reference(fb, dirty);
+        let want = reference(fb, dirty, rotation);
         assert_eq!(out.latched.len(), want.len());
         for (k, v) in &want {
             assert_eq!(out.latched.get(k), Some(v), "line {} plane {}", k.0, k.1);
@@ -657,18 +658,18 @@ mod tests {
     fn a_lost_request_fails_the_frame() {
         let fb = random_fb(6);
         let dirty = pattern(|l| l % 4 != 3);
-        let p = program(BUS, Some(&fb), &dirty);
+        let p = program(BUS, Some(&fb), &dirty, Rotation::Upright);
         let frame = p.frame;
         let out = run(&setup(BUS, LATENCY, p));
         assert!(out.broken.is_empty() && accepted(&frame, &out), "{:?} {:?}", out.left, out.broken);
         // `D`'s in a quiet stretch: one in a run of compares makes a `BCK` edge the counts catch.
         for (channel, at) in [(0, 0), (0, frame.ticks as usize / 2), (1, 0), (1, 100)] {
-            let mut s = setup(BUS, LATENCY, program(BUS, Some(&fb), &dirty));
+            let mut s = setup(BUS, LATENCY, program(BUS, Some(&fb), &dirty, Rotation::Upright));
             s.lost = Some((channel, at));
             let out = run(&s);
             assert_eq!((out.rises, out.pulses), (frame.rises, frame.pulses), "channel {channel} at {at}");
             assert!(!out.broken.iter().any(|b| b.ends_with("at the end")), "channel {channel} at {at}");
-            assert_ne!(out.latched, reference(Some(&fb), &dirty), "channel {channel} at {at}");
+            assert_ne!(out.latched, reference(Some(&fb), &dirty, Rotation::Upright), "channel {channel} at {at}");
             assert!(!accepted(&frame, &out), "channel {channel} at {at}: {:?}", out.left);
         }
     }
@@ -722,7 +723,7 @@ mod tests {
         let mut r = Lcg(3);
         let dirty: [bool; LINES] = core::array::from_fn(|_| r.next().is_multiple_of(3));
         let mut data: Box<[u16; DATA_HALFWORDS]> = vec![0xAAAA_u16; DATA_HALFWORDS].into_boxed_slice().try_into().unwrap();
-        fill(&mut data, Some(&fb), &dirty, 0..crate::panel::dma::GROUPS);
+        fill(&mut data, Some(&fb), &dirty, 0..crate::panel::dma::GROUPS, Rotation::Upright);
         for line in (0..LINES).filter(|&l| dirty[l]) {
             let x = LINES - 1 - line;
             for (plane, at) in [(1, 2 * line * RUN), (0, (2 * line + 1) * RUN)] {
@@ -750,7 +751,7 @@ mod tests {
         ];
         for (bus, lat) in cases {
             assert!(!keeps(&bus, &lat), "{bus:?} {lat:?}");
-            let out = run(&setup(bus, lat, program(bus, Some(&fb), &dirty)));
+            let out = run(&setup(bus, lat, program(bus, Some(&fb), &dirty, Rotation::Upright)));
             assert!(!out.broken.is_empty(), "{bus:?} {lat:?}");
         }
     }
@@ -759,7 +760,7 @@ mod tests {
     fn the_lists_hold_any_frame() {
         for dirty in [pattern(|_| true), pattern(|l| l % 2 == 0), pattern(|l| l % 3 == 1), pattern(|_| false)] {
             for bus in [BUS, Bus::new(24, 17), Bus::new(48, 30)] {
-                program(bus, None, &dirty);
+                program(bus, None, &dirty, Rotation::Upright);
             }
         }
     }
@@ -771,6 +772,51 @@ mod tests {
         for bus in [Bus::new(24, 17), Bus::new(22, 16)] {
             assert!(keeps(&bus, &lat), "{bus:?}");
             checked(bus, lat, Some(&fb), &pattern(|l| l % 5 != 0));
+        }
+    }
+
+    /// `fb` turned half a turn.
+    fn half_turn(fb: &[u8]) -> Vec<u8> {
+        fb.iter().rev().copied().collect()
+    }
+
+    #[test]
+    fn a_turned_frame_latches_the_picture_mirrored_on_both_axes() {
+        let fb = random_fb(11);
+        let mut r = Lcg(13);
+        for dirty in [pattern(|_| true), pattern(|l| (100..140).contains(&l)), pattern(|l| l < 3 || l == LINES - 1), core::array::from_fn(|_| r.next() % 100 < 20)] {
+            let upright = checked(BUS, LATENCY, Some(&fb), &dirty).latched;
+            let turned = turned(BUS, LATENCY, Some(&half_turn(&fb)), &dirty, Rotation::Half).latched;
+            assert_eq!(turned, upright, "the same gate lines and pairs");
+        }
+        // A column marked in screen space reaches the gate line that draws it in either turn.
+        let mut columns = [false; LINES];
+        columns[5] = true;
+        for rotation in [Rotation::Upright, Rotation::Half] {
+            let run = turned(BUS, LATENCY, Some(&fb), &rotation.lines(&columns), rotation);
+            let lines: Vec<usize> = run.latched.keys().map(|k| k.0).collect();
+            assert_eq!(lines, [rotation.line(5); 2], "{rotation:?}");
+        }
+    }
+
+    #[test]
+    fn fill_matches_word_for_every_column_turned() {
+        let fb = random_fb(10);
+        let mut r = Lcg(4);
+        let dirty: [bool; LINES] = core::array::from_fn(|_| r.next().is_multiple_of(3));
+        let mut data: Box<[u16; DATA_HALFWORDS]> = vec![0xAAAA_u16; DATA_HALFWORDS].into_boxed_slice().try_into().unwrap();
+        fill(&mut data, Some(&fb), &dirty, 0..crate::panel::dma::GROUPS, Rotation::Half);
+        for line in (0..LINES).filter(|&l| dirty[l]) {
+            for (plane, at) in [(1, 2 * line * RUN), (0, (2 * line + 1) * RUN)] {
+                let run = &data[at..at + RUN];
+                assert_eq!(&run[..4], &[0; 4]);
+                assert_eq!(run[RUN - 1], 0, "the black word stays after the last pair");
+                for pair in 0..PAIRS {
+                    // Gate line `line` draws screen column `line`, bottom first.
+                    let (odd, even) = (fb[(PIXELS - 1 - 2 * pair) * LINES + line], fb[(PIXELS - 2 - 2 * pair) * LINES + line]);
+                    assert_eq!(u32::from(run[4 + pair]), word(odd, even, plane) & DATA_MASK);
+                }
+            }
         }
     }
 

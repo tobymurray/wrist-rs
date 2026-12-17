@@ -3,7 +3,7 @@
 use crate::l10n::{DatePiece, Locale, Piece, Plural, TimePiece};
 
 /// How many messages there are.
-pub const MESSAGES: usize = 93;
+pub const MESSAGES: usize = 94;
 
 /// Every message, in `l10n/en.ftl`'s order, with its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,11 +251,13 @@ pub enum Msg {
     RestartingIn,
     /// `let go to cancel`
     RestartingLetGo,
-    // The whole screen as the reset comes, naming `PhysicalButton::POWER` by where it sits.
+    // The whole screen as the reset comes, naming `PhysicalButton::POWER` by where it sits in the picture: upright, then turned half a turn for a watch worn upside down.
     /// `Restarting`
     Restarting,
     /// `for USB mode, hold top-right`
     RestartingKeepHolding,
+    /// `for USB mode, hold bottom-left`
+    RestartingKeepHoldingTurned,
 }
 
 impl Msg {
@@ -356,6 +358,7 @@ impl Msg {
             Self::RestartingLetGo => (90, [0, 0]),
             Self::Restarting => (91, [0, 0]),
             Self::RestartingKeepHolding => (92, [0, 0]),
+            Self::RestartingKeepHoldingTurned => (93, [0, 0]),
         }
     }
 }
@@ -558,6 +561,8 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("Restarting")],
         // restarting-keep-holding
         &[Piece::Text("for USB mode, hold top-right")],
+        // restarting-keep-holding-turned
+        &[Piece::Text("for USB mode, hold bottom-left")],
     ],
     weekdays: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
     months: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec"],

@@ -296,7 +296,7 @@ pub fn dump_wanted() -> bool {
 }
 
 /// `fb` to the console only, in the format `tools/wrist-frame.py` reads; `started`: the panel, so
-/// the buffer holds what it shows.
+/// the buffer holds the picture drawn, before any turn.
 pub async fn dump(fb: &[u8], started: bool) {
     let uart = Uart::best_effort();
     if !started {
