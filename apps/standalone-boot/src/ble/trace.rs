@@ -4,6 +4,8 @@
 
 use core::cell::RefCell;
 use core::fmt::Write;
+#[cfg(feature = "ble-trace")]
+use core::sync::atomic::Ordering;
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
@@ -88,12 +90,28 @@ fn push(kind: u8, p: &[u8]) {
     #[cfg(feature = "ble-trace")]
     {
         // USB only: mirrored over the air, each line would make the packets that trace the next.
+        let dropped = DROPPED.load(Ordering::Relaxed);
+        if dropped > 0 {
+            let mut line = Line::new();
+            let _ = write!(line, "[ble] trace lines dropped {dropped}\r\n");
+            if !crate::console::usb_only(line.bytes()) {
+                DROPPED.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            DROPPED.fetch_sub(dropped, Ordering::Relaxed);
+        }
         let mut line = Line::new();
         let _ = Record::new(ms, kind, p, keep).write(&mut line);
         line.push(b"\r\n");
-        crate::console::usb_only(line.bytes());
+        if !crate::console::usb_only(line.bytes()) {
+            DROPPED.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
+
+/// Trace lines the USB host has not had since it was last told how many.
+#[cfg(feature = "ble-trace")]
+static DROPPED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// `ble dump [since <n>]`: the records from position `n` (0, the oldest kept), at the mirror's
 /// pace, unrecorded themselves, then `[ble] dump next <n> at <uptime>`. The records are held

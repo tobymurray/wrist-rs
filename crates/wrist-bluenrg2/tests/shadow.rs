@@ -19,6 +19,8 @@ struct Log {
 }
 
 impl Observer for Log {
+    const RECORD: bool = true;
+
     fn driver(&mut self, at: Instant, op: DriverOp, name: &'static str, _: &[u8]) {
         self.drivers.push((at.0, op, name));
     }
@@ -622,4 +624,213 @@ fn a_sensors_hang_up_leaves_the_phones_link() {
     s.event(Instant(400), CUT);
     let n = s.observer.snapshots.last().expect("no snapshot");
     assert_eq!(n.links[0].map(|l| l.link.raw()), Some(0x0801));
+}
+
+/// A refusal in the reply to the driver's command is the core's operation refused, as the driver
+/// answers it, not taken and then failed; a reply that takes it answers it then.
+#[test]
+fn a_refusal_in_the_commands_reply_is_the_operation_refused() {
+    let battery = Goals { power: Power::Battery, phone: PhoneGoal { link: Power::Battery, ..goals().phone }, ..goals() };
+    for (reply, refused) in [(vec![0x04, 0x0E, 0x04, 0x01, 0x81, 0xFC, 0x0C], 1), (command_status(0x0C, 0xFC81), 1), (vec![0x04, 0x0E, 0x04, 0x01, 0x81, 0xFC, 0x00], 0)] {
+        let mut s = up();
+        s.replies();
+        s.set_goals(Instant(1_000), battery);
+        assert_eq!(s.observer.ops.last(), Some(&(1_000, Op::Advertise(None))));
+        let asked = s.observer.ops.len();
+        s.command(Instant(1_001), 0xFC81, &[]);
+        assert_eq!(s.observer.ops.len(), asked, "nothing more asked before the reply");
+        s.event(Instant(1_002), &reply);
+        assert_eq!((s.counters().refused, s.counters().divergences, s.counters().failed), (refused, refused, 0), "{reply:02x?}");
+    }
+}
+
+/// The cancel of an initiation, whose opcode ends a scan, answers no operation asked with it:
+/// each one's own command and reply do.
+#[test]
+fn a_cancel_answers_no_operation_asked_with_it() {
+    use wrist_ble::policy::goals::{ScanGoal, Want};
+    use wrist_ble::policy::profile::HEART_RATE;
+    use wrist_ble::{Millis, Slots};
+    let strap = Goals { peripherals: [Some(Want { profile: &HEART_RATE, peer: PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) }, priority: 0 }), None, None], ..goals() };
+    let scan = Goals { scan: Some(ScanGoal { duration: Millis(3000), interval: Slots::from_u16(64), window: Slots::from_u16(48) }), ..strap };
+    let reply = |code: u16, status: u8| {
+        let [lo, hi] = code.to_le_bytes();
+        vec![0x04, 0x0E, 0x04, 0x01, lo, hi, status]
+    };
+    // The scan's interval begins with the cancel's procedure code.
+    let scanned: [(u16, &[u8]); 1] = [(0xFC97, &[0x40, 0x00, 0x30, 0x00, 0x01, 0x01])];
+    let advertised: [(u16, &[u8]); 2] = [(0xFC81, &[]), (0xFC83, &[0x00, 0xA0, 0x00, 0xA0, 0x00])];
+    for (then, commands, cancel, status, refused) in [(scan, &scanned[..], 0x0C, 0x00, 0), (scan, &scanned[..], 0x00, 0x0C, 1), (goals(), &advertised[..], 0x00, 0x0C, 1)] {
+        let mut s = up();
+        s.replies();
+        s.set_goals(Instant(1_000), strap);
+        for t in (1_100..6_000).step_by(100) {
+            s.advance(Instant(t));
+        }
+        s.set_goals(Instant(6_000), then);
+        assert!(s.observer.ops.iter().rev().nth(1).is_some_and(|(_, op)| *op == Op::CancelConnect), "{:?}", s.observer.ops);
+        s.command(Instant(6_001), 0xFC9D, &[0x40]);
+        s.event(Instant(6_002), &reply(0xFC9D, cancel));
+        for (i, &(code, params)) in commands.iter().enumerate() {
+            let at = 6_003 + 2 * i as u64;
+            s.command(Instant(at), code, params);
+            s.event(Instant(at + 1), &reply(code, if i + 1 == commands.len() { status } else { 0 }));
+        }
+        assert_eq!((s.counters().refused, s.counters().divergences), (refused, refused), "{then:?}, cancel {cancel:#x}, then {status:#x}");
+    }
+}
+
+/// A second command after the one whose reply went unrecorded takes the operation as sent.
+#[test]
+fn a_command_after_an_unanswered_one_takes_it() {
+    let battery = Goals { power: Power::Battery, phone: PhoneGoal { link: Power::Battery, ..goals().phone }, ..goals() };
+    let mut s = up();
+    s.replies();
+    s.set_goals(Instant(1_000), battery);
+    let asked = s.observer.ops.len();
+    s.command(Instant(1_001), 0xFC81, &[]);
+    assert_eq!(s.observer.ops.len(), asked);
+    s.command(Instant(1_002), 0xFC81, &[]);
+    assert_eq!(s.observer.ops.len(), asked + 1, "{:?}", s.observer.ops);
+}
+
+/// The chip's events between a command and its reply leave the operation waiting for the reply;
+/// another command's reply, or the time past the reply's, takes it as sent.
+#[test]
+fn only_a_reply_or_its_time_answers_a_held_operation() {
+    let battery = Goals { power: Power::Battery, phone: PhoneGoal { link: Power::Battery, ..goals().phone }, ..goals() };
+    let completed = [0x04, 0x13, 0x05, 0x01, 0x01, 0x08, 0x01, 0x00];
+    let held = || {
+        let mut s = up();
+        s.replies();
+        s.set_goals(Instant(1_000), battery);
+        (s.observer.ops.len(), s)
+    };
+    let (asked, mut s) = held();
+    s.command(Instant(1_001), 0xFC81, &[]);
+    s.event(Instant(1_002), &completed);
+    assert_eq!(s.observer.ops.len(), asked, "an event in between");
+    s.event(Instant(1_003), &[0x04, 0x0E, 0x04, 0x01, 0x81, 0xFC, 0x0C]);
+    assert_eq!(s.counters().refused, 1);
+    let (asked, mut s) = held();
+    s.command(Instant(1_001), 0xFC81, &[]);
+    s.event(Instant(1_002), REPLY);
+    assert_eq!((s.observer.ops.len(), s.counters().refused), (asked + 1, 0), "another command's reply");
+    let (asked, mut s) = held();
+    s.advance(Instant(1_300));
+    assert_eq!(s.observer.ops.len(), asked);
+    s.advance(Instant(1_301));
+    assert_eq!(s.observer.ops.len(), asked + 1, "past the reply's time");
+}
+
+/// The reply to a command for another link answers nothing the core asked of its own.
+#[test]
+fn a_reply_for_another_link_leaves_the_operation_waiting() {
+    let mut s = up();
+    s.replies();
+    s.event(Instant(200), PHONE);
+    s.event(Instant(300), ENCRYPTED);
+    assert_eq!(asks(&s.observer).len(), 1, "{:?}", s.observer.ops);
+    s.command(Instant(301), 0xFD81, &[0x02, 0x08, 80, 0, 160, 0, 4, 0, 0x58, 0x02]);
+    s.event(Instant(302), &command_status(0x12, 0xFD81));
+    assert_eq!(s.counters().refused, 0);
+    s.command(Instant(303), 0xFD81, &[0x01, 0x08, 80, 0, 160, 0, 4, 0, 0x58, 0x02]);
+    s.event(Instant(304), &command_status(0x12, 0xFD81));
+    assert_eq!(s.counters().refused, 1);
+}
+
+/// A security request whose command the record lost waits for its own end, not for one that came
+/// before it was asked.
+#[test]
+fn a_request_with_no_command_is_not_ended_by_what_came_before_it() {
+    let mut s = up();
+    s.replies();
+    s.event(Instant(200), PHONE);
+    s.event(Instant(300), ENCRYPTED);
+    s.event(Instant(400), &disconnected(0x0801));
+    s.event(Instant(10_200), PHONE);
+    s.advance(Instant(15_200));
+    assert_eq!(s.observer.ops.last().map(|(t, op)| (*t, op.kind())), Some((15_200, OpKind::RequestSecurity)));
+    let before = s.counters().timed_out;
+    s.advance(Instant(16_000));
+    s.advance(Instant(60_000));
+    assert_eq!(s.counters().timed_out, before + 1);
+}
+
+/// An operation whose end came ahead of its command's reply ends at the reply, as the driver's
+/// does, and the core goes on to its next at once; another link's event ends nothing.
+#[test]
+fn an_end_ahead_of_the_reply_ends_the_operation_at_the_reply() {
+    use wrist_ble::policy::goals::Want;
+    use wrist_ble::policy::profile::HEART_RATE;
+    let other_encrypted = [0x04, 0x08, 0x04, 0x00, 0x02, 0x08, 0x01];
+    let pair = |early: &[&[u8]], events: &[&[u8]]| {
+        let mut s = up();
+        s.replies();
+        s.event(Instant(200), PHONE);
+        s.advance(Instant(5_200));
+        assert_eq!(s.observer.ops.last(), Some(&(5_200, Op::RequestSecurity(ConnHandle::new(0x0801)))));
+        for e in early {
+            s.event(Instant(5_200), e);
+        }
+        s.command(Instant(5_201), 0xFC8D, &[0x01, 0x08]);
+        let asked = s.observer.ops.len();
+        for e in events {
+            s.event(Instant(5_202), e);
+        }
+        assert_eq!(s.observer.ops.len(), asked, "before the reply");
+        s.event(Instant(5_203), &command_status(0, 0xFC8D));
+        let next = s.observer.ops.get(asked).map(|(t, op)| (*t, op.kind()));
+        s.advance(Instant(60_000));
+        (next, s.counters().timed_out, s.counters().failed)
+    };
+    assert_eq!(pair(&[], &[ENCRYPTED]), (Some((5_203, OpKind::UpdateParams)), 0, 0));
+    assert_eq!(pair(&[], &[&disconnected(0x0801)]), (Some((5_203, OpKind::Advertise)), 0, 1));
+    assert_eq!(pair(&[], &[ENCRYPTED, &disconnected(0x0801)]), (Some((5_203, OpKind::Advertise)), 0, 1), "secured, then gone");
+    assert_eq!(pair(&[], &[&other_encrypted]), (None, 1, 0));
+    assert_eq!(pair(&[ENCRYPTED], &[]), (None, 1, 0), "secured before its command");
+
+    let mut s = up();
+    s.replies();
+    for at in [200, 10_200] {
+        s.event(Instant(at), PHONE);
+        s.advance(Instant(at + 5_000));
+        assert_eq!(s.observer.ops.last().map(|(t, op)| (*t, op.kind())), Some((at + 5_000, OpKind::RequestSecurity)));
+        s.command(Instant(at + 5_001), 0xFC8D, &[0x01, 0x08]);
+        if at == 200 {
+            s.event(Instant(5_202), ENCRYPTED);
+        }
+        s.event(Instant(at + 5_003), &command_status(0, 0xFC8D));
+        if at == 200 {
+            s.event(Instant(5_204), &disconnected(0x0801));
+        }
+    }
+    let before = s.counters().timed_out;
+    s.advance(Instant(60_000));
+    assert_eq!(s.counters().timed_out, before + 1, "the first one's end is not the second's");
+
+    let mut s = up();
+    s.replies();
+    s.event(Instant(200), PHONE);
+    s.event(Instant(300), ENCRYPTED);
+    s.command(Instant(301), 0xFD81, &[0x01, 0x08, 80, 0, 160, 0, 4, 0, 0x58, 0x02]);
+    s.event(Instant(302), &disconnected(0x0801));
+    s.event(Instant(303), &command_status(0, 0xFD81));
+    assert_eq!(s.observer.ops.last().map(|(t, op)| (*t, op.kind())), Some((303, OpKind::Advertise)));
+
+    let strap = Goals { peripherals: [Some(Want { profile: &HEART_RATE, peer: PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) }, priority: 0 }), None, None], ..goals() };
+    let mut s = up();
+    s.set_goals(Instant(1_000), strap);
+    s.replies();
+    s.event(Instant(1_500), SENSOR);
+    assert_eq!(s.observer.ops.last().map(|(t, op)| (*t, op.kind())), Some((1_500, OpKind::Disconnect)), "{:?}", s.observer.ops);
+    let asked = s.observer.ops.len();
+    s.command(Instant(1_501), 0xFC93, &[0x02, 0x08, 0x13]);
+    s.event(Instant(1_502), &disconnected(0x0802));
+    s.event(Instant(1_503), &command_status(0, 0xFC93));
+    for t in (1_600..20_000).step_by(100) {
+        s.advance(Instant(t));
+    }
+    assert_eq!(s.observer.ops.get(asked).map(|(t, op)| (*t, op.kind())), Some((11_502, OpKind::Connect)), "{:?}", s.observer.ops);
+    assert_eq!((s.counters().timed_out, s.counters().failed), (0, 0));
 }

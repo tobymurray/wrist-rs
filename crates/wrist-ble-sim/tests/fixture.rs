@@ -416,3 +416,60 @@ fn a_peripheral_links_end_is_kept() {
     assert_eq!(keep("1.000 [trace] 5 C").as_deref(), Some("1.000 [trace] 5 C"));
     assert_eq!(keep("1.000 [trace] 5 E 0002"), None);
 }
+
+/// The mirror's word of lines it dropped is kept, and reported as inputs the core missed.
+#[test]
+fn a_mirrors_dropped_lines_are_kept_and_reported() {
+    let capture = read("captures/cable.log");
+    let mut lines: Vec<&str> = capture.lines().collect();
+    let at = lines.len() / 2;
+    let stamp = stamped(lines[at]).map_or("0.000", |s| s.stamp).to_string();
+    let notice = format!("{stamp} [ble] trace lines dropped 3");
+    lines.insert(at, &notice);
+    let dropped = lines.join("\n");
+    assert!(fixture(&dropped).contains("[ble] trace lines dropped 3"));
+    let r = replay(&fixture(&dropped));
+    assert_eq!(r.mirror_dropped, replay(&fixture(&capture)).mirror_dropped + 3);
+    assert!(r.disagreements().iter().any(|d| d.starts_with("3 records the live mirror dropped")), "{:?}", r.disagreements());
+}
+
+/// Lines the mirror dropped before its first are the capture's lost head, and lines a dump gives
+/// back are the ones it said it dropped, counted once.
+#[test]
+fn a_mirrors_dropped_lines_are_counted_once_and_only_in_the_capture() {
+    let capture = fixture(&read("captures/cable.log"));
+    let stamp = |l: &str| stamped(l).map_or("0.000", |s| s.stamp).to_string();
+    let head = format!("{} [ble] trace lines dropped 4321\n{capture}", stamp(capture.lines().next().unwrap_or_default()));
+    assert_eq!(replay(&head).mirror_dropped, replay(&capture).mirror_dropped);
+    let lines: Vec<&str> = capture.lines().collect();
+    let live: Vec<usize> = (0..lines.len()).filter(|&i| stamped(lines[i]).is_some_and(|s| s.text.starts_with("[trace] ") && !s.text.ends_with(" dump"))).collect();
+    let dropped = &live[live.len() / 2..live.len() / 2 + 3];
+    let mut out: Vec<String> = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        if i == live[live.len() / 2 + 3] {
+            out.push(format!("{} [ble] trace lines dropped 3", stamp(l)));
+        }
+        if !dropped.contains(&i) {
+            out.push((*l).to_string());
+        }
+    }
+    let last = stamp(lines[live[live.len() - 1]]);
+    out.extend(dropped.iter().filter_map(|&i| stamped(lines[i])).map(|s| format!("{last} {} dump", s.text.trim_end())));
+    assert_eq!(replay(&out.join("\n")).mirror_dropped, replay(&capture).mirror_dropped + 3);
+    let tail = &live[live.len() - 3..];
+    let mut out: Vec<String> = (0..lines.len()).filter(|i| !tail.contains(i)).map(|i| lines[i].to_string()).collect();
+    let end = stamp(lines[lines.len() - 1]);
+    out.extend(tail.iter().filter_map(|&i| stamped(lines[i])).map(|s| format!("{end} {} dump", s.text.trim_end())));
+    out.push(format!("{end} [ble] trace lines dropped 3"));
+    out.push(format!("{end} [trace] {} e 0413050101080100", stamped(lines[tail[2]]).and_then(|s| wrist_ble_sim::capture::trace(s.text)).map_or(0, |t| t.ms + 1)));
+    assert_eq!(replay(&out.join("\n")).mirror_dropped, replay(&capture).mirror_dropped);
+    // A dump before the notice, of a line in the same millisecond as the mirror's last.
+    let ms = |l: &str| stamped(l).and_then(|s| wrist_ble_sim::capture::trace(s.text)).map(|t| t.ms);
+    let j = (0..live.len() - 1).find(|&j| ms(lines[live[j]]) == ms(lines[live[j + 1]])).expect("two records in one millisecond");
+    let (carried, missing) = (live[j], live[j + 1]);
+    let mut out: Vec<String> = lines[..=carried].iter().map(|l| (*l).to_string()).collect();
+    out.push(format!("{} {} dump", stamp(lines[carried]), stamped(lines[missing]).map_or("", |s| s.text.trim_end())));
+    out.push(format!("{} [ble] trace lines dropped 1", stamp(lines[carried])));
+    out.push(format!("{} [trace] {} e 0413050101080100", stamp(lines[carried]), ms(lines[carried]).unwrap_or_default() + 1));
+    assert_eq!(replay(&out.join("\n")).mirror_dropped, replay(&lines[..=carried].join("\n")).mirror_dropped + 1);
+}

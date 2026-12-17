@@ -74,6 +74,18 @@ fn driver_op(opcode: u16) -> Option<(OpKind, &'static str)> {
     })
 }
 
+/// The kinds of the core's operations that are one of the driver's commands ([`driver_op`]).
+const COMMANDED: [OpKind; 8] = [
+    OpKind::Advertise,
+    OpKind::UpdateParams,
+    OpKind::RequestSecurity,
+    OpKind::AllowRebond,
+    OpKind::ConfirmNumeric,
+    OpKind::Passkey,
+    OpKind::Disconnect,
+    OpKind::Scan,
+];
+
 /// The power source whose timing the phone's link takes: the cable's during a transfer.
 #[must_use]
 pub const fn phone_link(power: Power, transfer: bool) -> Power {
@@ -88,7 +100,8 @@ fn accepted_update(packet: &[u8]) -> bool {
 /// Who carries out the core's operations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
-    /// Nobody: each is taken as the driver's command, done at once or refused as that command was.
+    /// Nobody: each is taken as the driver's command, done at once or answered as that command was
+    /// ([`Shadow::replies`]).
     #[default]
     Shadow,
     /// The driver: each is handed out ([`Shadow::issue`]) and answered with the driver's own
@@ -149,6 +162,9 @@ impl core::fmt::Display for Unread {
 
 /// Told what the shadow does, for a caller that keeps a record of it.
 pub trait Observer {
+    /// The shadow reads a record, rather than running beside the driver that drives the core: only
+    /// then does it hold the core's operations for the chip's replies ([`Shadow::replies`]).
+    const RECORD: bool = false;
     /// A packet from the chip, as the core is told it.
     fn event(&mut self, _at: Instant, _e: &RadioEvent) {}
     /// A packet from the chip the core could not read, outside `ble selftest`.
@@ -210,6 +226,11 @@ pub struct Shadow<O> {
     asked_update: Option<OpId>,
     /// The core's latest operation that waits for an event to end it.
     awaiting: Option<(OpId, Op)>,
+    /// The core's operation that the reply to the driver's command answers, as it answers the
+    /// driver's: when the core asked it, and whether the driver has sent its command.
+    held: Option<(OpId, Op, Instant, bool)>,
+    /// The record carries the chip's replies to the driver's operations ([`Self::replies`]).
+    replied: bool,
     /// The driver's latest command that is an operation, and the handle its parameters begin with.
     sent: Option<(u16, u16)>,
     /// The driver's latest ask for parameters.
@@ -259,6 +280,8 @@ impl<O: Observer> Shadow<O> {
             encrypted: false,
             asked_update: None,
             awaiting: None,
+            held: None,
+            replied: false,
             sent: None,
             asked: None,
             advertising: false,
@@ -294,6 +317,7 @@ impl<O: Observer> Shadow<O> {
         // What the shadow answers for, which a driven core never leaves.
         self.asked_update = None;
         self.awaiting = None;
+        self.held = None;
         self.asked = None;
         true
     }
@@ -348,6 +372,12 @@ impl<O: Observer> Shadow<O> {
     pub fn submitted(&mut self, at: Instant, r: Result<OpId, Failure>) {
         self.advance(at);
         self.feed(Input::Submitted(r));
+    }
+
+    /// The record carries the chip's reply to each of the driver's operations, which then answers
+    /// the core's as it answered the driver's; without, each is taken at once.
+    pub fn replies(&mut self) {
+        self.replied = true;
     }
 
     /// Whether the driver of a record drove the core from its last start, so that the snapshots
@@ -422,6 +452,9 @@ impl<O: Observer> Shadow<O> {
             self.feed(Input::Tick);
         }
         self.now = Instant(self.now.0.max(at.0));
+        if self.held().is_some_and(|(_, _, asked, _)| self.now.0 > asked.0 + crate::shadow::verdict::NEAR) {
+            self.release(Ok(()));
+        }
         let Self { verdict, observer, .. } = self;
         verdict.advance(self.now.0, &mut |d| observer.disagreed(d));
     }
@@ -586,6 +619,7 @@ impl<O: Observer> Shadow<O> {
         self.encrypted = false;
         self.asked_update = None;
         self.awaiting = None;
+        self.held = None;
         self.sent = None;
         self.asked = None;
         self.advertising = false;
@@ -631,6 +665,18 @@ impl<O: Observer> Shadow<O> {
         let u16_at = |i: usize| params.get(i..i + 2).map_or(0, |v| u16::from_le_bytes([v[0], v[1]]));
         self.sent = driver_op(code).map(|_| (code, u16_at(0)));
         let Some((kind, name)) = driver_op(code) else { return };
+        // An initiation's cancel ends no scan: the core's cancel was taken at once.
+        let cancel = code == opcode::ACI_GAP_TERMINATE_GAP_PROC && params.first() == Some(&bluenrg2::gap_proc::DIRECT_CONNECTION);
+        // The driver went on without the core's operation, or with no reply recorded to its
+        // command: taken as sent.
+        if !cancel && self.held().is_some_and(|(_, op, _, sent)| sent || op.kind() != kind) {
+            self.release(Ok(()));
+        }
+        let handle = u16_at(0);
+        if let Some(held) = self.held.as_mut().filter(|(_, op, ..)| O::RECORD && !cancel && op.kind() == kind && op.link().is_none_or(|l| l.raw() == handle)) {
+            held.3 = true;
+            self.links.sending();
+        }
         let op = match (kind, name) {
             // Advertising type, then interval min and max (0.625 ms).
             (OpKind::Advertise, "advertise") => DriverOp::Advertise(u16_at(1), u16_at(3)),
@@ -712,7 +758,7 @@ impl<O: Observer> Shadow<O> {
     fn packet(&mut self, at: Instant, packet: &[u8], asked: bool) {
         self.advance(at);
         if !self.testing {
-            self.refusal(packet);
+            self.reply(packet);
         }
         if accepted_update(packet) {
             if let Some(id) = self.asked_update.take() {
@@ -754,16 +800,53 @@ impl<O: Observer> Shadow<O> {
         }
     }
 
-    /// The chip's refusal of the driver's command, read as the driver reads it, given to the core
-    /// as its own answer where the core waits on the same operation and its link has not gone.
-    fn refusal(&mut self, packet: &[u8]) {
-        let (bluenrg2::Event::CommandStatus { cmd_opcode: code, status, .. } | bluenrg2::Event::CommandComplete { cmd_opcode: code, status: Some(status), .. }) =
+    /// The core's operation held for the chip's reply, only ever where the shadow reads a record.
+    fn held(&self) -> Option<(OpId, Op, Instant, bool)> {
+        self.held.filter(|_| O::RECORD)
+    }
+
+    /// The core's held operation answered: accepted, then done unless an event still to come ends
+    /// it, or refused.
+    fn release(&mut self, r: Result<(), Failure>) {
+        let Some((id, op, ..)) = self.held.take() else { return };
+        let Err(f) = r else {
+            let end = self.links.taken(&op);
+            if end.is_none() {
+                self.awaiting = Some((id, op));
+            }
+            self.feed(Input::Submitted(Ok(id)));
+            if let Some(end) = end {
+                self.feed(Input::Radio(RadioEvent::Done(id, end)));
+            }
+            return;
+        };
+        self.feed(Input::Submitted(Err(f)));
+    }
+
+    /// The chip's reply to the driver's command, read as the driver reads it: the answer to the
+    /// core's held operation of the same kind, or a refusal given to the core as its own answer
+    /// where the core waits on the same operation and its link has not gone.
+    fn reply(&mut self, packet: &[u8]) {
+        let (bluenrg2::Event::CommandStatus { cmd_opcode, status, .. } | bluenrg2::Event::CommandComplete { cmd_opcode, status: Some(status), .. }) =
             bluenrg2::parse(packet)
         else {
             return;
         };
-        let Some((sent, handle)) = self.sent.filter(|&(c, _)| c == code && !status.is_success()) else { return };
+        let Some((sent, handle)) = self.sent.filter(|&(c, _)| c == cmd_opcode) else {
+            // Another command's reply past the held operation's, which went unrecorded: taken.
+            if self.held().is_some_and(|(.., sent)| sent) {
+                self.release(Ok(()));
+            }
+            return;
+        };
         let Some((kind, _)) = driver_op(sent) else { return };
+        if let Some((_, op, _, true)) = self.held().filter(|(_, op, ..)| op.kind() == kind) {
+            let r = if status.is_success() { Ok(()) } else { Err(self.links.refused(&op, status)) };
+            return self.release(r);
+        }
+        if status.is_success() {
+            return;
+        }
         if let Some((link, ask)) = self.asked.filter(|_| kind == OpKind::UpdateParams) {
             let op = Op::UpdateParams(ConnHandle::new(link), ask);
             if self.links.refused(&op, status).kind == FailureKind::Busy {
@@ -846,6 +929,11 @@ impl<O: Observer> Shadow<O> {
             let id = OpId(self.ids);
             if op.kind() == OpKind::UpdateParams {
                 self.asked_update = Some(id);
+            }
+            if O::RECORD && self.replied && !self.seeding && COMMANDED.contains(&op.kind()) {
+                self.links.sending();
+                self.held = Some((id, op, self.now, false));
+                return self.owe(&mut answers, owed, len);
             }
             if op.kind().ends_with_event() {
                 self.awaiting = Some((id, op));

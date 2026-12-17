@@ -405,8 +405,9 @@ fn a_security_requests_end_before_its_answer_ends_it() {
     assert_eq!(ops.answered(&Op::RequestSecurity(link(1)), OK, 9), Ok(OpId(3)));
     assert_eq!(ops.ended(), None, "from before the command");
     ops.sending();
-    ops.saw(&RadioEvent::Pairing(PairingEvent { link: link(3), step: PairingStep::TimedOut }));
-    ops.saw(&RadioEvent::Pairing(PairingEvent { link: link(3), step: PairingStep::TimedOut }));
+    for _ in 0..MAX_LINKS {
+        ops.saw(&RadioEvent::Pairing(PairingEvent { link: link(3), step: PairingStep::TimedOut }));
+    }
     ops.saw(&encrypted(link(4)));
     for (id, l) in [(4, 3), (5, 4)] {
         assert_eq!(ops.answered(&Op::RequestSecurity(link(l)), OK, 9), Ok(OpId(id)));

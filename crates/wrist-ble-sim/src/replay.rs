@@ -12,7 +12,7 @@ use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, MAX_PERIPHERALS};
 use wrist_ble::policy::phone::{Ask, PHONE_SINCE};
 use wrist_ble::policy::{status, State};
 use wrist_bluenrg2::shadow::verdict::{Act, Disagreement};
-use wrist_bluenrg2::shadow::{record, trace, DriverOp, Excuse, Observer, Shadow, Unread, LOST};
+use wrist_bluenrg2::shadow::{is_op, record, trace, DriverOp, Excuse, Observer, Shadow, Unread, LOST};
 use wrist_bluenrg2::INFO;
 
 use crate::capture::{self, command, stamped, Command, Profile};
@@ -78,7 +78,8 @@ pub struct Report {
     /// checkpoint's, or what an earlier dump's release wrote.
     pub dumped_again: u32,
     /// A dump's lines within the live mirror's records, which the capture tool keeps only when the
-    /// mirror did not carry them: inputs the core missed there.
+    /// mirror did not carry them, and the lines the mirror says it dropped: inputs the core missed
+    /// there.
     pub mirror_dropped: u32,
     /// The core's goals, view and records of its links each time they changed, as the watch's
     /// recorder writes them: `[trace] <ms> <kind> <hex>`.
@@ -171,6 +172,8 @@ impl Record {
 }
 
 impl Observer for Record {
+    const RECORD: bool = true;
+
     fn event(&mut self, at: Instant, e: &RadioEvent) {
         self.push(at, Who::Event, format!("{e:?}"));
     }
@@ -273,6 +276,11 @@ struct Replay {
     view: Option<View>,
     /// The live mirror's first and last records this boot.
     live_ms: Option<(u64, u64)>,
+    /// Lines the mirror says it dropped before its next line, less a dump's lines it has not yet
+    /// said it dropped.
+    told: i64,
+    /// Lines the mirror said it dropped this boot that no dump has given back.
+    noticed: u32,
     /// Records were lost since the last ([`record::GAP`]): the view and links after it say where
     /// the core stood.
     gap: bool,
@@ -388,6 +396,7 @@ impl Replay {
         self.epoch_dumps = 0;
         self.view = None;
         self.live_ms = None;
+        self.noticed = 0;
         self.gap = false;
         self.shadow.observer.report.resets += 1;
         self.push(Who::Line, "-- the watch reset".into());
@@ -419,6 +428,9 @@ impl Replay {
             self.push(Who::Line, format!(">> {cmd}"));
         } else if let Some(update) = text.strip_prefix("[update] ") {
             self.update_line(update);
+            self.push(Who::Line, text.to_string());
+        } else if let Some(n) = text.strip_prefix("[ble] trace lines dropped ").and_then(|n| n.parse::<u32>().ok()) {
+            self.told += i64::from(n);
             self.push(Who::Line, text.to_string());
         } else if let Some(rest) = text.strip_prefix("[ble] dump next ") {
             // The first dump of a boot the replay caught up from: its lost head is caught up from,
@@ -606,6 +618,16 @@ fn since_by(kind: u8, record: &mut [u8], to: impl Fn(u64) -> u64) {
     }
 }
 
+/// Whether `line` is the chip's reply to one of the driver's operations, which a capture holds
+/// only from the driver that traced them.
+fn replies(line: &str) -> bool {
+    let text = stamped(line).map_or(line, |s| s.text);
+    capture::trace(text.trim()).and_then(|t| t.packet.filter(|_| t.kind == "e")).is_some_and(|p| match bluenrg2::parse(&p) {
+        bluenrg2::Event::CommandStatus { cmd_opcode, .. } | bluenrg2::Event::CommandComplete { cmd_opcode, .. } => is_op(cmd_opcode),
+        _ => false,
+    })
+}
+
 /// The uptime a dump's last line (`[ble] dump next <n> at <s>.<ms>`) says it was printed at.
 fn dumped_at(text: &str) -> Option<u64> {
     let rest = text.trim().strip_prefix("[ble] dump next ")?;
@@ -629,10 +651,13 @@ fn uptime_ms(text: &str) -> Option<u64> {
 /// A watch reset starts the core again, and the host's clock carries the timeline across it.
 #[must_use]
 pub fn replay(capture: &str) -> Report {
-    let mut r = Replay { shadow: Shadow::new(INFO, boot_goals(), Record::default()), base: Some(0), last_ms: None, transfer: false, usb_update: None, caught_up: false, epoch_dumps: 0, answers_recorded: false, view: None, live_ms: None, gap: false };
+    let mut r = Replay { shadow: Shadow::new(INFO, boot_goals(), Record::default()), base: Some(0), last_ms: None, transfer: false, usb_update: None, caught_up: false, epoch_dumps: 0, answers_recorded: false, view: None, live_ms: None, told: 0, noticed: 0, gap: false };
     r.answers_recorded = capture.lines().filter_map(|l| capture::trace(stamped(l).map_or(l, |s| s.text).trim())).any(|t| t.kind == "a" && t.packet.as_deref().and_then(record::decode_answer).is_some());
     // Driven until a start's `m` says otherwise.
     r.shadow.driven(true);
+    if capture.lines().any(replies) {
+        r.shadow.replies();
+    }
     let mut started = false;
     let mut goals_first = false;
     let mut offset: Option<i64> = None;
@@ -654,8 +679,16 @@ pub fn replay(capture: &str) -> Report {
             let report = &mut r.shadow.observer.report;
             match r.live_ms {
                 _ if release => report.dumped_again += 1,
-                Some((first, last)) if first <= t.ms && t.ms <= last && !t.checkpoint() => report.mirror_dropped += 1,
+                Some((first, last)) if first <= t.ms && t.ms <= last && !t.checkpoint() => {
+                    if let Some(left) = r.noticed.checked_sub(1) {
+                        r.noticed = left;
+                    } else {
+                        report.mirror_dropped += 1;
+                        r.told -= 1;
+                    }
+                }
                 Some((_, last)) if t.ms <= last => report.dumped_again += 1,
+                Some(_) if !t.checkpoint() => r.told -= 1,
                 _ => {}
             }
             if release || r.live_ms.is_some_and(|(_, last)| t.ms <= last) {
@@ -671,6 +704,12 @@ pub fn replay(capture: &str) -> Report {
             released.clear();
         }
         if let Some(ms) = traced.filter(|_| trace.as_ref().is_some_and(|t| !t.dumped())) {
+            // Lines dropped before the mirror's first this boot are the capture's lost head.
+            let told = u32::try_from(core::mem::take(&mut r.told)).unwrap_or(0);
+            if r.live_ms.is_some() {
+                r.shadow.observer.report.mirror_dropped += told;
+                r.noticed += told;
+            }
             r.live_ms = Some((r.live_ms.map_or(ms, |(first, _)| first), ms));
         }
         if let (Some(ms), None) = (traced, r.base) {

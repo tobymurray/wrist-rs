@@ -30,27 +30,48 @@ pub struct Ops {
     /// An ending found no room: the next report says events were lost.
     lost: bool,
     links: Links,
-    /// Links whose encryption changed, or whose pairing moved on, since the last command went out:
-    /// a security request answered now has already ended.
-    secured: [Option<ConnHandle>; MAX_LINKS],
 }
 
 impl Default for Ops {
     fn default() -> Self {
-        Self { pending: [None; MAX_PENDING], next: 0, ended: [None; MAX_ENDED], lost: false, links: Links::default(), secured: [None; MAX_LINKS] }
+        Self { pending: [None; MAX_PENDING], next: 0, ended: [None; MAX_ENDED], lost: false, links: Links::default() }
     }
 }
 
-/// What the chip's events have shown of each link: whether it went down, and the role it is held in.
+/// What the chip's events have shown of each link: whether it went down, the role it is held in,
+/// and whether it was secured since the last command.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Links {
     /// Links seen going down and not up since, oldest first; let go when events are lost.
     down: [Option<ConnHandle>; MAX_LINKS],
     /// Links the watch holds as peripheral: an ask on one ends with the central's L2CAP answer.
     peripheral: [Option<ConnHandle>; MAX_LINKS],
+    /// Links whose encryption changed, or whose pairing moved on, since the last command went out:
+    /// a security request answered now has already ended.
+    secured: [Option<ConnHandle>; MAX_LINKS],
 }
 
 impl Links {
+    /// A command goes out: what came before it ended nothing it asks.
+    pub fn sending(&mut self) {
+        self.secured = [None; MAX_LINKS];
+    }
+
+    /// How `op`, its command accepted, has already ended: at once, or by an event ahead of the
+    /// reply; `None` while an event still to come ends it.
+    #[must_use]
+    pub fn taken(&self, op: &Op) -> Option<Result<Outcome, Failure>> {
+        let kind = op.kind();
+        let on = |links: &[Option<ConnHandle>]| op.link().is_some_and(|l| links.contains(&Some(l)));
+        if !kind.ends_with_event() && Gathered::of(op).is_none() {
+            return Some(Ok(Outcome::Done));
+        }
+        if on(&self.down) {
+            return Some(if kind == OpKind::Disconnect { Ok(Outcome::Done) } else { Err(Failure { kind: FailureKind::NotConnected, native: 0 }) });
+        }
+        (kind == OpKind::RequestSecurity && on(&self.secured)).then_some(Ok(Outcome::Done))
+    }
+
     pub fn saw(&mut self, event: &RadioEvent) {
         match *event {
             RadioEvent::Ready(_) | RadioEvent::ChipReset(_) => self.peripheral = [None; MAX_LINKS],
@@ -76,6 +97,11 @@ impl Links {
                         self.down.rotate_left(1);
                         self.down[MAX_LINKS - 1] = Some(link);
                     }
+                }
+            }
+            RadioEvent::Encryption { link, .. } | RadioEvent::Pairing(PairingEvent { link, .. }) if !self.secured.contains(&Some(link)) => {
+                if let Some(free) = self.secured.iter_mut().find(|s| s.is_none()) {
+                    *free = Some(link);
                 }
             }
             _ => {}
@@ -176,24 +202,16 @@ impl Ops {
         if !status.is_success() {
             return Err(self.links.refused(op, status));
         }
-        let down = op.link().is_some_and(|l| self.links.down(l));
         let kind = op.kind();
         if kind == OpKind::CancelConnect {
             self.settle(|p| p.kind == OpKind::Connect, None);
         }
         let id = OpId(self.next);
-        let gathered = Gathered::of(op);
-        let waits = kind.ends_with_event() || gathered.is_some();
-        let secured = kind == OpKind::RequestSecurity && op.link().is_some_and(|l| self.secured.contains(&Some(l)));
-        if waits && down {
-            self.end(id, if kind == OpKind::Disconnect { Ok(Outcome::Done) } else { Err(Failure { kind: FailureKind::NotConnected, native: 0 }) });
-        } else if secured {
-            self.end(id, Ok(Outcome::Done));
-        } else if waits {
-            let slot = self.pending.iter_mut().find(|p| p.is_none()).ok_or(Failure { kind: FailureKind::NoResources, native: 0 })?;
-            *slot = Some(Pending { id, kind, link: op.link(), deadline, gathered });
+        if let Some(end) = self.links.taken(op) {
+            self.end(id, end);
         } else {
-            self.end(id, Ok(Outcome::Done));
+            let slot = self.pending.iter_mut().find(|p| p.is_none()).ok_or(Failure { kind: FailureKind::NoResources, native: 0 })?;
+            *slot = Some(Pending { id, kind, link: op.link(), deadline, gathered: Gathered::of(op) });
         }
         self.next = self.next.wrapping_add(1);
         Ok(id)
@@ -223,19 +241,14 @@ impl Ops {
             }
             RadioEvent::Encryption { link, .. } | RadioEvent::Pairing(PairingEvent { link, .. }) => {
                 self.settle(|p| p.kind == OpKind::RequestSecurity && p.link == Some(link), None);
-                if !self.secured.contains(&Some(link)) {
-                    if let Some(free) = self.secured.iter_mut().find(|s| s.is_none()) {
-                        *free = Some(link);
-                    }
-                }
             }
             _ => {}
         }
     }
 
-    /// A command goes out: what came before it ended nothing it asks.
+    /// [`Links::sending`].
     pub fn sending(&mut self) {
-        self.secured = [None; MAX_LINKS];
+        self.links.sending();
     }
 
     /// The oldest parameter ask on `link`, taken.
