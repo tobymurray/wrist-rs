@@ -8,8 +8,10 @@ use crate::format::{Channels, Header, NO_READING};
 use crate::Start;
 
 /// A workout the watch can start.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
+    /// The first of [`Kind::ALL`].
+    #[default]
     Cardio,
     Squash,
     Volleyball,
@@ -28,7 +30,7 @@ impl Kind {
 
     /// The kind after this one in [`Kind::ALL`], wrapping.
     #[must_use]
-    pub const fn next(self) -> Self {
+    pub fn next(self) -> Self {
         match self {
             Self::Cardio => Self::Squash,
             Self::Squash => Self::Volleyball,
@@ -38,7 +40,7 @@ impl Kind {
 
     /// The kind before this one in [`Kind::ALL`], wrapping.
     #[must_use]
-    pub const fn previous(self) -> Self {
+    pub fn previous(self) -> Self {
         match self {
             Self::Cardio => Self::Volleyball,
             Self::Squash => Self::Cardio,
@@ -321,7 +323,8 @@ mod tests {
 
     #[test]
     fn next_walks_every_kind_and_previous_undoes_it() {
-        let mut kind = Kind::ALL[0];
+        assert_eq!(Kind::default(), Kind::ALL[0]);
+        let mut kind = Kind::default();
         for expected in Kind::ALL {
             assert_eq!(kind, expected);
             assert_eq!(kind.next().previous(), kind);
