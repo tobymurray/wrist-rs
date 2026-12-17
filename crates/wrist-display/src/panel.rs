@@ -29,8 +29,7 @@ pub const fn word(odd: u8, even: u8, plane: u32) -> u32 {
     set | ((!set & DATA_MASK) << 16)
 }
 
-/// How the picture is turned on the panel, which is mounted with gate line 0 at the right edge
-/// and pair 0 at the top (`HARDWARE.md`).
+/// How the picture is turned on the panel (`HARDWARE.md`, "Orientation as worn").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Rotation {
     #[default]
