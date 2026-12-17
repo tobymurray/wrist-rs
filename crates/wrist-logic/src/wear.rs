@@ -103,6 +103,12 @@ impl WearOrientation {
         found
     }
 
+    /// The wear after this one in [`WearOrientation::ALL`], the first again after the last.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+
     /// As the console takes it.
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -136,6 +142,12 @@ impl WearOrientation {
             (true, BottomLeft) => TopRight,
             (true, TopRight) => BottomLeft,
         }
+    }
+
+    /// Where the button that means `logical` sits in the picture as drawn for this wear.
+    #[must_use]
+    pub fn drawn_for(self, logical: LogicalButton) -> PhysicalButton {
+        self.as_drawn(self.button_for(logical))
     }
 
     /// A byte to keep it in.
@@ -216,6 +228,31 @@ mod tests {
             assert_eq!(RightWristMirrored.as_drawn(b), b);
         }
         assert!(Inverted180.rotated() && !LeftWrist.rotated() && !RightWristMirrored.rotated());
+    }
+
+    #[test]
+    fn next_visits_every_wear_and_comes_back() {
+        let mut wear = LeftWrist;
+        let mut seen = Vec::new();
+        for _ in WearOrientation::ALL {
+            seen.push(wear);
+            wear = wear.next();
+        }
+        assert_eq!(seen, WearOrientation::ALL);
+        assert_eq!(wear, LeftWrist);
+    }
+
+    /// Select is drawn top-right on the left wrist and turned, top-left on the right wrist.
+    #[test]
+    fn select_is_drawn_where_the_wear_puts_it() {
+        for (wear, corner) in [(LeftWrist, TopRight), (RightWristMirrored, TopLeft), (Inverted180, TopRight)] {
+            assert_eq!(wear.drawn_for(Select), corner, "{wear:?}");
+        }
+        for wear in WearOrientation::ALL {
+            for logical in LogicalButton::ALL {
+                assert_eq!(wear.as_drawn(wear.drawn_for(logical)), wear.button_for(logical), "{wear:?} {logical:?}");
+            }
+        }
     }
 
     #[test]

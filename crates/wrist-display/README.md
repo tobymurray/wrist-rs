@@ -22,7 +22,7 @@ kind of line. `text` places lines on the disc, each character in its `Tint`: the
 Bluetooth's blue or amber. `symbols` draws the glyph row's symbols, and `peers` decides them from
 Bluetooth's status, once for the face and the pages that explain them (`phone_link`: the phone's
 rune, its fill, colour, and whether it is news enough for the face). `pages` composes the face from a `Status` and
-the battery and about pages from theirs, `scene` lays a glass out once so a frame repaints only
+the battery, system and about pages from theirs, `scene` lays a glass out once so a frame repaints only
 the columns that changed, `stress` composes the screens the console's `page stress` puts in
 place of a page to work the drawing hard, and `dump` codes a frame for the console's `page
 dump`. Which page is up is [`wrist_logic::pages`](../wrist-logic/src/pages.rs)'.

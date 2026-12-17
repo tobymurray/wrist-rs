@@ -135,8 +135,8 @@ so holds still need a hand, and `power` counts these presses apart from real one
 `press pin <tl|bl|tr|br> [long]` presses a button by where it sits on the case instead, and
 gives whatever that button means for the current wear. `wear [left|mirrored|inverted]` shows
 or sets the wear (left wrist, right wrist with the sides swapped, or turned half a turn), and
-lists the button each role is on. A new wear is saved with the settings and kept across
-restarts. `wear inverted` also turns the picture half a turn. A hold resets into the bootloader
+lists the button each role is on, as Select on the system page cycles it. A new wear is saved
+with the settings and kept across restarts. `wear inverted` also turns the picture half a turn. A hold resets into the bootloader
 whatever the wear.
 `page dump`
 writes the frame last drawn, upright whatever the wear, one run-length row a line, and

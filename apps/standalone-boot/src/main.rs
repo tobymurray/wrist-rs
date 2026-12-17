@@ -466,6 +466,7 @@ fn main() -> ! {
         spawn(spawner, "haptic", haptic::serve().unwrap());
         spawn(spawner, "alarm", alarm::run().unwrap());
         spawn(spawner, "workout", workout::record().unwrap());
+        spawn(spawner, "settings", settings::saves().unwrap());
         if let Some(pins) = usb {
             spawn(spawner, "usb", console::service(pins, flash).unwrap());
         }
@@ -1105,7 +1106,7 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
         left_page(before);
     }
     if let Some(action) = action {
-        act(action);
+        act(uart, action);
         wake_display();
     }
     if moved {
@@ -1250,22 +1251,39 @@ fn pairing() -> Option<wrist_ble::policy::phone::Ask> {
     None
 }
 
-fn act(action: Action) {
-    #[cfg(feature = "ble")]
+fn act(uart: Uart, action: Action) {
     match action {
+        Action::NextWear => next_wear(uart),
+        #[cfg(feature = "ble")]
         Action::ToggleBluetooth => ble::toggle(),
+        #[cfg(feature = "ble")]
         Action::Compare(value, yes) => ble::answer(value, yes),
+        #[cfg(feature = "ble")]
         Action::OpenPicker => ble::picker::open(),
+        #[cfg(feature = "ble")]
         Action::Move(by) => ble::picker::step(by),
+        #[cfg(feature = "ble")]
         Action::Pick => {
             if ble::picker::pick() {
                 show_page(Page::Sensor);
             }
         }
+        #[cfg(feature = "ble")]
         Action::LeavePicker => ble::picker::close(),
+        #[cfg(not(feature = "ble"))]
+        _ => {}
     }
-    #[cfg(not(feature = "ble"))]
-    let _ = action;
+}
+
+/// The system page's Select: the next wear at once, saved after.
+fn next_wear(uart: Uart) {
+    let w = wear().next();
+    set_wear(w);
+    settings::save_wear();
+    uart.write_str("[wear] ");
+    uart.write_str(w.name());
+    uart.write_str(" from the system page: select=");
+    uart.write_line(w.button_for(wrist_logic::pages::LogicalButton::Select).label());
 }
 
 /// The page, or the reset's screen or the console's stress screen in its place.
@@ -1295,6 +1313,7 @@ fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: 
         (Page::Sensor, _) => pages::compose_sensor(&ble::sensor(), locale, pages::FACES),
         #[cfg(feature = "ble")]
         (Page::Picker, _) => pages::compose_picker(&ble::picker::view(), locale, pages::FACES),
+        (Page::System, _) => pages::compose_system(wear(), locale, pages::FACES),
         (Page::About, _) => pages::compose_about(
             &pages::About {
                 version: version::VERSION,

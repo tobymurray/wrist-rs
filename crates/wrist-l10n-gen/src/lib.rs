@@ -472,7 +472,7 @@ pub fn generate(root: &Path) -> Result<String, String> {
     out.push_str("}\n\n");
     out.push_str("impl Msg {\n");
     out.push_str("    /// Its row in [`Locale::messages`], and its arguments as [`Piece::Arg`] numbers them.\n");
-    writeln!(out, "    #[must_use]\n    pub const fn parts(self) -> (usize, [u32; {max_args}]) {{\n        match self {{").unwrap();
+    writeln!(out, "    #[must_use]\n    #[allow(clippy::too_many_lines, reason = \"one arm a message\")]\n    pub const fn parts(self) -> (usize, [u32; {max_args}]) {{\n        match self {{").unwrap();
     for (row, id) in source.order.iter().enumerate() {
         // Bound afresh, since a variable may be a name clippy disallows.
         let fields: Vec<String> = vars[id].iter().enumerate().map(|(i, v)| format!("{}: a{i}", field(v))).collect();

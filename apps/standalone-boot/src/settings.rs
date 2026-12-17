@@ -3,6 +3,7 @@ use core::cell::RefCell;
 
 use embassy_sync::blocking_mutex::{raw::ThreadModeRawMutex, Mutex as BlockingMutex};
 use embassy_sync::mutex::Mutex;
+use embassy_sync::signal::Signal;
 use wrist_logic::time::alarm::minute_of_day;
 use wrist_settings::{AlarmPreference, Error, Preferences, Store};
 
@@ -88,6 +89,22 @@ fn failure(uart: Uart, e: Error<crate::bank2::Fault>) {
         Error::Verify => uart.write_str("did not read back"),
     }
     uart.write_line("");
+}
+
+static WEAR_CHANGED: Signal<ThreadModeRawMutex, ()> = Signal::new();
+
+/// The wear as it is when [`saves`] next runs is saved: a press cannot wait for flash.
+pub fn save_wear() {
+    WEAR_CHANGED.signal(());
+}
+
+#[embassy_executor::task]
+pub async fn saves() -> ! {
+    let uart = Uart::best_effort();
+    loop {
+        WEAR_CHANGED.wait().await;
+        change(|p| p.wear = crate::wear(), uart).await;
+    }
 }
 
 /// Sets the alarm live against the clock as it reads after the save's yields, saved or not.

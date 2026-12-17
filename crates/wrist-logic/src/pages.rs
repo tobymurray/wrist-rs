@@ -71,6 +71,8 @@ pub enum Page {
     Squash,
     /// The workout page for volleyball.
     Volleyball,
+    /// How the watch is worn, and the button that changes it.
+    System,
     /// The version and the build ID.
     About,
     /// Choosing the sensor: from the sensor page's Select, not on the way of Up and Down.
@@ -86,9 +88,9 @@ pub enum RecordingPage {
 }
 
 impl Page {
-    pub const ALL: [Self; 8] = [Self::Face, Self::Battery, Self::Bluetooth, Self::Sensor, Self::Workout, Self::Squash, Self::Volleyball, Self::About];
+    pub const ALL: [Self; 9] = [Self::Face, Self::Battery, Self::Bluetooth, Self::Sensor, Self::Workout, Self::Squash, Self::Volleyball, Self::System, Self::About];
     /// An image without Bluetooth's.
-    pub const WITHOUT_BLUETOOTH: [Self; 3] = [Self::Face, Self::Battery, Self::About];
+    pub const WITHOUT_BLUETOOTH: [Self; 4] = [Self::Face, Self::Battery, Self::System, Self::About];
 
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -100,6 +102,7 @@ impl Page {
             Self::Workout => "workout",
             Self::Squash => "squash",
             Self::Volleyball => "volleyball",
+            Self::System => "system",
             Self::About => "about",
             Self::Picker => "picker",
         }
@@ -112,7 +115,7 @@ impl Page {
             Self::Workout => Some(RecordingPage::Cardio),
             Self::Squash => Some(RecordingPage::Squash),
             Self::Volleyball => Some(RecordingPage::Volleyball),
-            Self::Face | Self::Battery | Self::Bluetooth | Self::Sensor | Self::About | Self::Picker => None,
+            Self::Face | Self::Battery | Self::Bluetooth | Self::Sensor | Self::System | Self::About | Self::Picker => None,
         }
     }
 
@@ -138,6 +141,8 @@ pub enum Action {
     Pick,
     /// Leave the picker, choosing nothing.
     LeavePicker,
+    /// Wear the watch the next way ([`crate::wear::WearOrientation::next`]).
+    NextWear,
 }
 
 /// The action `press` takes on `page` while `pairing`, if any.
@@ -152,6 +157,7 @@ pub const fn action(page: Page, press: Press, pairing: Option<Ask>) -> Option<Ac
         (Page::Picker, LogicalButton::Down, false, _) => Some(Action::Move(1)),
         (Page::Picker, LogicalButton::Select, false, _) => Some(Action::Pick),
         (Page::Picker, LogicalButton::Back, false, _) => Some(Action::LeavePicker),
+        (Page::System, LogicalButton::Select, false, _) => Some(Action::NextWear),
         _ => None,
     }
 }
@@ -199,7 +205,7 @@ pub const fn held(pairing: Option<Ask>, ringing: bool) -> Option<Page> {
     }
 }
 
-/// How long a page glanced at stays without a press: the battery, Bluetooth and about pages.
+/// How long a page glanced at stays without a press: the battery, Bluetooth, system and about pages.
 pub const GLANCE_MS: u64 = 10_000;
 /// How long a page worked at stays without a press: the sensor, picker and workout pages,
 /// outlasting a strap search watched from them (`wrist_ble::policy::peripheral::GIVE_UP`).
@@ -214,7 +220,7 @@ impl Page {
     pub const fn wait_ms(self, pairing: Option<Ask>, recording: bool) -> Option<u64> {
         match (self, pairing) {
             (Self::Face, _) | (Self::Bluetooth, Some(_)) => None,
-            (Self::Battery | Self::Bluetooth | Self::About, _) => Some(GLANCE_MS),
+            (Self::Battery | Self::Bluetooth | Self::System | Self::About, _) => Some(GLANCE_MS),
             (page, _) if page.records() && recording => None,
             _ => Some(WORK_MS),
         }
@@ -382,7 +388,7 @@ mod tests {
     #[test]
     fn every_short_press_from_every_page() {
         use LogicalButton::{Back, Down, Select, Up};
-        use Page::{About, Battery, Bluetooth, Face, Sensor, Squash, Volleyball, Workout};
+        use Page::{About, Battery, Bluetooth, Face, Sensor, Squash, System, Volleyball, Workout};
         for (pages, table) in [
             (
                 &Page::WITHOUT_BLUETOOTH[..],
@@ -390,8 +396,10 @@ mod tests {
                     (Face, Up, About),
                     (Face, Down, Battery),
                     (Battery, Up, Face),
-                    (Battery, Down, About),
-                    (About, Up, Battery),
+                    (Battery, Down, System),
+                    (System, Up, Battery),
+                    (System, Down, About),
+                    (About, Up, System),
                     (About, Down, Face),
                 ][..],
             ),
@@ -411,8 +419,10 @@ mod tests {
                     (Squash, Up, Workout),
                     (Squash, Down, Volleyball),
                     (Volleyball, Up, Squash),
-                    (Volleyball, Down, About),
-                    (About, Up, Volleyball),
+                    (Volleyball, Down, System),
+                    (System, Up, Volleyball),
+                    (System, Down, About),
+                    (About, Up, System),
                     (About, Down, Face),
                 ][..],
             ),
@@ -516,6 +526,26 @@ mod tests {
         }
     }
 
+    /// Select on the system page wears the watch the next way and stays there; no other press acts.
+    #[test]
+    fn select_on_the_system_page_changes_the_wear_and_stays() {
+        for pages in [&Page::WITHOUT_BLUETOOTH[..], &Page::ALL[..]] {
+            let mut nav = Nav::with(pages);
+            assert!(nav.show(Page::System, 1_000));
+            assert!(!nav.press(short(LogicalButton::Select), 2_000));
+            assert_eq!((nav.page(), nav.deadline_ms(None, false)), (Page::System, Some(2_000 + GLANCE_MS)));
+        }
+        for pairing in [None, Some(COMPARE)] {
+            assert_eq!(action(Page::System, short(LogicalButton::Select), pairing), Some(Action::NextWear));
+            for button in LogicalButton::ALL {
+                assert_eq!(action(Page::System, Press { button, long: true }, pairing), None);
+                if button != LogicalButton::Select {
+                    assert_eq!(action(Page::System, short(button), pairing), None);
+                }
+            }
+        }
+    }
+
     #[test]
     fn select_during_passkey_entry_leaves_the_radio_alone() {
         assert_eq!(action(Page::Bluetooth, short(LogicalButton::Select), Some(PASSKEY)), None);
@@ -549,7 +579,7 @@ mod tests {
     fn each_page_waits_as_long_as_it_is_used() {
         for pairing in [None, Some(PASSKEY), Some(COMPARE)] {
             assert_eq!(Page::Face.wait_ms(pairing, false), None);
-            for page in [Page::Battery, Page::About] {
+            for page in [Page::Battery, Page::System, Page::About] {
                 assert_eq!(page.wait_ms(pairing, false), Some(GLANCE_MS), "{page:?}");
             }
             for page in [Page::Sensor, Page::Picker, Page::Workout, Page::Squash, Page::Volleyball] {
