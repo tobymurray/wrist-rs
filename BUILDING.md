@@ -32,7 +32,8 @@ and `ble probe security` sends the phone's unencrypted link another security req
 stop` sends `ACI_GAP_SET_NON_DISCOVERABLE` twice in a row. `ble probe refuse <status>` and `ble
 probe refuse scan <status>` answer the core's next command, or the next scan's start, with that
 status without sending it, and `ble probe lose link` gives the core the next connection as a lost
-read.
+read. Build a `ble-probe` image with `--profile probe` in place of `--release`, which may not fit
+in flash; it goes into `target/…/probe`.
 
 The console's `version` prints the image's version, build ID and CRC:
 

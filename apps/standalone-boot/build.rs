@@ -7,16 +7,16 @@ use std::process::{Command, Stdio};
 /// tools/test-release.py checks.
 const TARGET: &str = "thumbv8m.main-none-eabihf";
 const OPT_LEVEL: &str = "z";
-/// The environment's profile overrides that the variant names.
+/// The settings of the environment's profile overrides that the variant names.
 const PROFILE_ENV: [&str; 8] = [
-    "CARGO_PROFILE_RELEASE_OPT_LEVEL",
-    "CARGO_PROFILE_RELEASE_LTO",
-    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
-    "CARGO_PROFILE_RELEASE_PANIC",
-    "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS",
-    "CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS",
-    "CARGO_PROFILE_RELEASE_STRIP",
-    "CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL",
+    "OPT_LEVEL",
+    "LTO",
+    "CODEGEN_UNITS",
+    "PANIC",
+    "DEBUG_ASSERTIONS",
+    "OVERFLOW_CHECKS",
+    "STRIP",
+    "BUILD_OVERRIDE_OPT_LEVEL",
 ];
 
 fn main() {
@@ -74,10 +74,21 @@ impl Variant {
         } else if var("OPT_LEVEL") != OPT_LEVEL {
             v.add(&format!("opt-{}", var("OPT_LEVEL")), &format!("opt-level {}", var("OPT_LEVEL")));
         }
-        let overrides: Vec<_> = PROFILE_ENV
+        // A profile that inherits release is `release` to PROFILE, and itself only in OUT_DIR.
+        let out = var("OUT_DIR");
+        let profile = Path::new(&out).ancestors().nth(3).and_then(Path::file_name).unwrap_or_default().to_string_lossy();
+        if var("PROFILE") == "release" && profile != "release" {
+            v.add(&format!("profile-{profile}"), &format!("profile {profile}"));
+        }
+        // It takes release's overrides beside its own; dev's directory is `debug`.
+        let own = if profile == "debug" { "DEV".into() } else { profile.to_uppercase().replace('-', "_") };
+        let mut profiles = vec!["RELEASE".to_string(), own];
+        profiles.dedup();
+        let overrides: Vec<_> = profiles
             .iter()
+            .flat_map(|p| PROFILE_ENV.map(|setting| format!("CARGO_PROFILE_{p}_{setting}")))
             .inspect(|name| println!("cargo::rerun-if-env-changed={name}"))
-            .filter_map(|name| env::var(name).ok().map(|value| format!("{name}={value}")))
+            .filter_map(|name| env::var(&name).ok().map(|value| format!("{name}={value}")))
             .collect();
         if !overrides.is_empty() {
             v.add("profile", &overrides.join(" "));
@@ -111,7 +122,6 @@ impl Variant {
             v.add("rustflags", &format!("rustflags {}", flags.join(" ")));
         }
         if !recipe {
-            let out = var("OUT_DIR");
             let target = Path::new(&out).ancestors().nth(5).map(|p| p.display().to_string()).unwrap_or_default();
             let home = env::var("CARGO_HOME").unwrap_or_else(|_| format!("{}/.cargo", var("HOME")));
             v.add("local", &format!("paths {} {target} {home}", manifest.display()));

@@ -10,8 +10,8 @@ use crate::policy::chip::{self, Chip, StartId};
 use crate::policy::goals::{Goals, MAX_PERIPHERALS};
 use crate::policy::invariants::{self, Invariant, REACHABLE_GAP};
 use crate::policy::peripheral::{self, Ctx, Peripheral, Stage, StopReason, Then};
-use crate::policy::phone::{self, Phone, Security, Step, ASK_TO_PAIR_AFTER};
-use crate::policy::plan::{fingerprint, Fingerprint, Menu, Pending, PlanHealth, PlanInput, Planner, Refused, Target, TransitionPlanner, Verdict};
+use crate::policy::phone::{self, Phone, PhoneLink, Security, Step, ASK_TO_PAIR_AFTER, PHONE_LINK_BYTES};
+use crate::policy::plan::{self, fingerprint, Fingerprint, Menu, Pending, PlanHealth, PlanInput, Planner, Refused, Target, TransitionPlanner, Verdict};
 use crate::policy::transition::Path;
 use crate::policy::tally::{Restart, Tally};
 use crate::policy::{CentralLink, Centrals, Initiation, Peer, State};
@@ -246,6 +246,19 @@ struct ScanRun {
     /// A scan this core stopped, whose end the chip may still report.
     stop_owed: bool,
 }
+
+/// The bytes [`Core::phone_record`] writes at most.
+pub const PHONE_RECORD: usize = PHONE_LINK_BYTES + 7;
+
+/// The bytes [`Core::central_record`] writes before the characteristics.
+const CENTRAL_HEAD: usize = 13;
+/// Where in them the peer's address is.
+pub const CENTRAL_ADDR: core::ops::Range<usize> = 3..9;
+/// The characteristics [`Core::central_record`] holds at most, so that a flight record keeps it
+/// whole.
+const CENTRAL_CHARS: usize = 2;
+/// The room [`Core::central_record`] is given.
+pub const CENTRAL_RECORD: usize = 48;
 
 /// The ask of the phone's link for one want.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -561,7 +574,7 @@ impl<'a> Core<'a> {
         let was = self.goals;
         self.goals = g;
         // The console's ask ends where the menu's own ask changes.
-        if self.menu_want(&was) != self.menu_want(&g) {
+        if plan::pick(self.menu.phone, was.phone.link) != plan::pick(self.menu.phone, g.phone.link) {
             self.console = None;
         }
         if was.power != g.power || was.phone != g.phone || was.radio_on != g.radio_on {
@@ -1036,6 +1049,122 @@ impl<'a> Core<'a> {
         }
     }
 
+    /// The phone's link as the core holds it ([`PhoneLink::encode`]), then its parameters, 0 while
+    /// unknown, and how its ask stands: that of the present want, whether one is on the air, and
+    /// whether the link answers none; the intervals of the console's want are at
+    /// [`PhoneLink::spare`], 0 without one; empty with no link.
+    #[inline(never)]
+    pub fn phone_record(&self, out: &mut [u8; PHONE_RECORD]) -> usize {
+        let Phone::Up(l) = self.state.phone else { return 0 };
+        let (link, params) = out.split_at_mut(PHONE_LINK_BYTES);
+        link.copy_from_slice(&l.encode());
+        let held = self.phone_params.map_or([0; 3], |p| [p.interval.as_u16(), p.latency, p.timeout.as_u16()]);
+        for (out, v) in params.as_chunks_mut::<2>().0.iter_mut().zip(held) {
+            *out = v.to_le_bytes();
+        }
+        let ask = self.phone_ask.filter(|a| self.phone_want() == Some(a.want));
+        let on_air = self.pending.iter().chain(self.passed()).any(|p| self.asks_phone(&p.op));
+        if let Some((_, want)) = self.console {
+            for (out, v) in link[l.spare()].as_chunks_mut::<2>().0.iter_mut().zip([want.interval_min(), want.interval_max()]) {
+                *out = v.as_u16().to_le_bytes();
+            }
+        }
+        params[6] = ask.map_or(0, |a| a.asks * 4 + a.stands as u8 + 1) + u8::from(on_air) * 0x10 + u8::from(self.phone_unanswered) * 0x20;
+        PHONE_RECORD
+    }
+
+    /// Peripheral `i`'s link while it is live: the link, the peer's address kind and address, the
+    /// service, and each characteristic's value and configuration (0 for none); empty otherwise,
+    /// as it is with more characteristics than fit. Its last reading is left out, so that readings
+    /// do not change it.
+    #[inline(never)]
+    pub fn central_record(&self, i: usize, out: &mut [u8; CENTRAL_RECORD]) -> usize {
+        let Some((Some(p), g)) = self.state.peers.get(i).zip(self.gatt.get(i)) else { return 0 };
+        let (Stage::Live { link, .. }, Some(service)) = (p.machine.stage, g.service) else { return 0 };
+        let (chars, more) = g.chars.split_at(CENTRAL_CHARS);
+        if more.iter().any(Option::is_some) {
+            return 0;
+        }
+        let mut le = crate::policy::Le { out, len: 0 };
+        le.put(u64::from(link.raw()), 2);
+        le.put(u64::from(p.want.peer.kind.as_raw()), 1);
+        for &b in p.want.peer.addr.raw() {
+            le.put(u64::from(b), 1);
+        }
+        le.put(u64::from(service.start.0), 2);
+        le.put(u64::from(service.end.0), 2);
+        for c in chars.iter().flatten() {
+            le.put(u64::from(c.value.0), 2);
+            le.put(u64::from(c.cccd.map_or(0, |a| a.0)), 2);
+        }
+        le.len
+    }
+
+    /// Peripheral `i`'s link as [`Self::central_record`] wrote it, taken as a link the core never
+    /// heard come up, live and heard at `now`, at the live timing it asks for, where the goals
+    /// want that peer there; whether it was taken. A strap quiet at a wrap is dropped later here
+    /// than on the watch.
+    pub fn resume_central(&mut self, now: Instant, i: usize, bytes: &[u8]) -> bool {
+        let Some((head, chars)) = bytes.split_at_checked(CENTRAL_HEAD) else { return false };
+        let addr = head[CENTRAL_ADDR].first_chunk().copied().unwrap_or_default();
+        let peer = PeerAddr { kind: crate::AddrKind::new(head[2]), addr: crate::BdAddr::new(addr) };
+        if !self.state.peers.get(i).copied().flatten().is_some_and(|p| p.want.peer == peer) {
+            return false;
+        }
+        let (chars, rest) = chars.as_chunks::<4>();
+        if !rest.is_empty() || chars.len() > CENTRAL_CHARS {
+            return false;
+        }
+        let u16_at = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+        let link = ConnHandle::new(u16_at(head, 0));
+        if self.state.centrals.link(link).is_none() {
+            self.end_pending(|op| op.kind() == OpKind::Connect);
+            self.connected(link, peer, None);
+        }
+        if self.state.centrals.link(link).is_none() {
+            return false;
+        }
+        if let Some(params) = plan::pick(self.menu.live, self.goals.power) {
+            self.retimed(link, params);
+        }
+        let mut found = [None; MAX_SUBSCRIBE];
+        for (out, c) in found.iter_mut().zip(chars) {
+            *out = Some(CharRef { value: crate::AttRef(u16_at(c, 0)), cccd: Some(u16_at(c, 2)).filter(|&a| a != 0).map(crate::AttRef) });
+        }
+        let service = ServiceRef { start: crate::AttRef(u16_at(head, 9)), end: crate::AttRef(u16_at(head, 11)) };
+        #[allow(clippy::cast_possible_truncation)]
+        let subscribed = chars.len() as u8;
+        self.gatt[i] = Gatt { link: Some(link), service: Some(service), chars: found, subscribed, busy: false, secure_asked: false };
+        if let Some(p) = self.state.peers[i].as_mut() {
+            p.machine.resume(now, link);
+        }
+        true
+    }
+
+    /// The phone's link as [`Self::phone_record`] wrote it, taken where the core holds the same
+    /// link; whether it does. `console` makes the console's ask of its intervals.
+    pub fn resume_phone(&mut self, bytes: &[u8], console: impl Fn(u16, u16) -> Option<ConnParams>) -> bool {
+        let Phone::Up(held) = self.state.phone else { return false };
+        let Some(l) = bytes.first_chunk().and_then(|b| PhoneLink::decode(b, held.peer)).filter(|l| l.link == held.link) else { return false };
+        self.state.phone = Phone::Up(l);
+        let ask = bytes.get(PHONE_LINK_BYTES + 6).copied().unwrap_or(0);
+        // The snapshot's ask was made before the link's parameters were known.
+        if ask & 0x10 == 0 {
+            self.end_pending(|op| matches!(*op, Op::UpdateParams(link, _) if link == l.link));
+        }
+        let u16_at = |i: usize| u16::from_le_bytes([bytes[i], bytes[i + 1]]);
+        if bytes.len() == PHONE_RECORD {
+            let [interval, latency, timeout] = [0, 2, 4].map(|i| u16_at(PHONE_LINK_BYTES + i));
+            self.phone_params = (interval != 0).then(|| LinkParams { interval: crate::Interval::from_u16(interval), latency, timeout: crate::Timeout::from_u16(timeout) });
+            self.phone_unanswered = ask & 0x20 != 0;
+            let spare = l.spare().start;
+            self.console = console(u16_at(spare), u16_at(spare + 2)).map(|want| (l.link, want));
+            let stands = [Ask::Asked, Ask::Held, Ask::Refused].get(usize::from(ask & 3).wrapping_sub(1));
+            self.phone_ask = self.phone_want().zip(stands).map(|(want, &stands)| PhoneAsk { want, at: l.params_at, asks: ask >> 2 & 3, stands });
+        }
+        true
+    }
+
     fn forget_phone_params(&mut self) {
         self.phone_params = None;
         self.phone_ask = None;
@@ -1395,6 +1524,16 @@ impl<'a> Core<'a> {
         self.state.centrals.link(l).map(|c| Change::Retime { slot: c.slot, params })
     }
 
+    /// Central link `l` at `params`, as the scheduler sees it.
+    fn retimed(&mut self, l: ConnHandle, params: ConnParams) {
+        if let Some(c) = self.state.centrals.link(l).copied() {
+            self.apply(Change::Retime { slot: c.slot, params });
+            if let Some(c) = self.state.centrals.links.iter_mut().flatten().find(|c| c.link == l) {
+                c.params = params;
+            }
+        }
+    }
+
     /// The peripheral holding `link`, if one does.
     fn peer_of(&self, link: ConnHandle) -> Option<usize> {
         self.state.peers.iter().position(|p| p.is_some_and(|p| p.machine.link() == Some(link)))
@@ -1418,14 +1557,7 @@ impl<'a> Core<'a> {
                 }
                 self.end_pending(|op| op.kind() == OpKind::Connect);
             }
-            Op::UpdateParams(l, params) => {
-                if let Some(c) = self.state.centrals.link(l).copied() {
-                    self.apply(Change::Retime { slot: c.slot, params });
-                    if let Some(c) = self.state.centrals.links.iter_mut().flatten().find(|c| c.link == l) {
-                        c.params = params;
-                    }
-                }
-            }
+            Op::UpdateParams(l, params) => self.retimed(l, params),
             // A stop taken has stopped advertising, its outcome heard or not.
             Op::Advertise(None) => self.set_advertising(now, None),
             Op::Discover(l, _) | Op::Subscribe(l, ..) | Op::Read(l, _) | Op::Write(l, ..) => {
@@ -1643,13 +1775,8 @@ impl<'a> Core<'a> {
     pub fn phone_want(&self) -> Option<ConnParams> {
         match self.console {
             Some((_, p)) => Some(p),
-            None => self.menu_want(&self.goals),
+            None => plan::pick(self.menu.phone, self.goals.phone.link),
         }
-    }
-
-    /// The menu's ask of the phone for `goals`.
-    fn menu_want(&self, goals: &Goals) -> Option<ConnParams> {
-        Some(self.menu.phone.iter().find(|c| c.when.power.is_none_or(|p| p == goals.phone.link))?.params)
     }
 
     fn phone_fits(&self, want: &ConnParams) -> bool {

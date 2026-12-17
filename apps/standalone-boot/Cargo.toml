@@ -87,3 +87,14 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.fit-encoder]
 opt-level = 3
+
+# For the `ble-probe` images: smaller than a release.
+[profile.probe]
+inherits = "release"
+# The least level whose frames hold the executor no longer than a release's.
+[profile.probe.package.wrist-display]
+opt-level = 2
+[profile.probe.package.wrist-workout]
+opt-level = "z"
+[profile.probe.package.fit-encoder]
+opt-level = "z"

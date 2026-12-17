@@ -25,9 +25,28 @@ TX = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'
 RX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e'
 
 
+class Mirror:
+    """The records the live mirror carried, so a `ble dump` typed during the capture adds only
+    those it never did."""
+
+    def __init__(self):
+        self.carried = set()
+
+    def keep(self, line):
+        words = line.split()
+        if words[:1] != ['[trace]']:
+            return True
+        if words[-1] == 'dump':
+            return ' '.join(words[:-1]) not in self.carried
+        if words[-1] != 'checkpoint':
+            self.carried.add(' '.join(words))
+        return True
+
+
 class Run:
     def __init__(self, out):
         self.out = out
+        self.mirror = Mirror()
         self.con = wrist_port.open_console()
         self.t0 = time.time()
         threading.Thread(target=self.read, daemon=True).start()
@@ -42,7 +61,9 @@ class Run:
             buf += self.con.read(4096)
             while b'\n' in buf:
                 line, buf = buf.split(b'\n', 1)
-                self.log(line.decode('utf-8', 'replace').rstrip())
+                text = line.decode('utf-8', 'replace').rstrip()
+                if self.mirror.keep(text):
+                    self.log(text)
 
     def usb(self, command):
         self.log(f'>> usb {command}')

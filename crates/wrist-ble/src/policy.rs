@@ -104,3 +104,23 @@ impl State {
         centrals: Centrals::NONE,
     };
 }
+
+/// Little-endian values written one after another, each as many bytes as asked; what does not
+/// fit is dropped.
+pub(crate) struct Le<'a> {
+    pub out: &'a mut [u8],
+    pub len: usize,
+}
+
+impl Le<'_> {
+    #[inline(never)]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn put(&mut self, value: u64, bytes: usize) {
+        for i in 0..bytes {
+            if let Some(b) = self.out.get_mut(self.len) {
+                *b = (value >> (8 * i)) as u8;
+            }
+            self.len += 1;
+        }
+    }
+}

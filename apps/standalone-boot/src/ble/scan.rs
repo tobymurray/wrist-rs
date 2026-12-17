@@ -7,7 +7,7 @@ use wrist_ble::{Millis, ScanParams, Slots};
 use wrist_bluenrg2::console::{self, Seen};
 use wrist_bluenrg2::wake::ble::{scan, Scan};
 
-use super::{now_ms, trace, write_address, Link, Request, Text};
+use super::{now_ms, write_address, Link, Request, Text};
 use crate::uart::Uart;
 
 pub(super) fn usage(uart: Uart) {
@@ -168,7 +168,6 @@ impl Link<'_> {
 
     fn set_scan(&mut self, scan: Option<ScanGoal>) {
         let goals = Goals { scan, ..self.shadow.goals() };
-        trace::goals(&goals);
         self.shadow.set_goals(now_ms(), goals);
     }
 

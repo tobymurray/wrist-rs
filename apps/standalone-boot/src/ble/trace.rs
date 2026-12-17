@@ -8,7 +8,7 @@ use core::fmt::Write;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_time::Instant;
-use wrist_bluenrg2::shadow::record::{self, Next, Record, Ring};
+use wrist_bluenrg2::shadow::record::{self, Dump, Record, Ring};
 
 use crate::uart::Uart;
 
@@ -26,7 +26,6 @@ pub(super) enum Dir {
     Mode,
     Lost,
     Snapshot,
-    Goals,
     Timing,
     Radio,
     Answer,
@@ -34,7 +33,6 @@ pub(super) enum Dir {
     Refuse,
     IntervalNow,
     Disconnect,
-    Gap,
     StartFailed,
     Retry,
     Selftest,
@@ -51,7 +49,6 @@ impl Dir {
             Dir::Mode => record::MODE,
             Dir::Lost => record::LOST,
             Dir::Snapshot => record::SNAPSHOT,
-            Dir::Goals => record::GOALS,
             Dir::Timing => record::TIMING,
             Dir::Radio => record::RADIO,
             Dir::Answer => record::ANSWER,
@@ -59,7 +56,6 @@ impl Dir {
             Dir::Refuse => record::REFUSE,
             Dir::IntervalNow => record::INTERVAL_NOW,
             Dir::Disconnect => record::DISCONNECT,
-            Dir::Gap => record::GAP,
             Dir::StartFailed => record::START_FAILED,
             Dir::Retry => record::RETRY,
             Dir::Selftest => record::SELFTEST,
@@ -75,27 +71,27 @@ pub(super) fn snapshot(s: Option<&wrist_ble::Snapshot>) {
     packet(Dir::Snapshot, &bytes[..len]);
 }
 
-/// The goals the core is given.
-pub(super) fn goals(g: &wrist_ble::policy::goals::Goals) {
-    let mut bytes = [0; record::GOALS_MAX];
-    let len = record::encode_goals(g, &mut bytes);
-    packet(Dir::Goals, &bytes[..len]);
+pub(super) fn packet(dir: Dir, p: &[u8]) {
+    push(dir.kind(), p);
 }
 
-pub(super) fn packet(dir: Dir, p: &[u8]) {
+/// The shadow's record of the core's goals, view or a link ([`record::GOALS`], [`record::VIEW`],
+/// [`record::PHONE`], [`record::CENTRALS`]).
+pub(super) fn kept(kind: u8, p: &[u8]) {
+    push(kind, p);
+}
+
+fn push(kind: u8, p: &[u8]) {
     let ms = Instant::now().as_millis();
-    RECORDS.lock(|r| r.borrow_mut().push_kept(ms, dir.kind(), p, record::kept(dir.kind(), p)));
+    let keep = record::kept(kind, p);
+    RECORDS.lock(|r| r.borrow_mut().push_kept(ms, kind, p, keep));
     #[cfg(feature = "ble-trace")]
     {
         // USB only: mirrored over the air, each line would make the packets that trace the next.
-        let mut one = Ring::<{ 8 + record::KEPT }>::NEW;
-        one.push(ms, dir.kind(), p);
-        if let Next::Record(r, _) = one.next(0) {
-            let mut line = Line::new();
-            let _ = r.write(&mut line);
-            line.push(b"\r\n");
-            crate::console::usb_only(line.bytes());
-        }
+        let mut line = Line::new();
+        let _ = Record::new(ms, kind, p, keep).write(&mut line);
+        line.push(b"\r\n");
+        crate::console::usb_only(line.bytes());
     }
 }
 
@@ -109,41 +105,21 @@ pub async fn dump(args: &[u8], uart: Uart) {
         Some(n) => n.trim().parse::<u64>().ok(),
         None => None,
     };
-    let Some(mut at) = since else {
+    let Some(since) = since else {
         return uart.write_line("[ble] usage: ble dump [since <n>]");
     };
-    RECORDS.lock(|r| r.borrow_mut().hold(true));
-    let end = RECORDS.lock(|r| r.borrow().end());
-    if at > end {
-        at = 0;
-    }
-    let mut lost = RECORDS.lock(|r| {
-        let r = r.borrow();
-        let from = r.align(at);
-        let lost = r.align(0).saturating_sub(at);
-        at = from;
-        lost
+    let mut dump = RECORDS.lock(|r| {
+        let mut r = r.borrow_mut();
+        r.hold();
+        Dump::new(&r, since)
     });
     let mut dropped = 0;
-    while at < end {
-        let next = RECORDS.lock(|r| r.borrow().next(at));
-        match next {
-            Next::Record(r, after) => {
-                dropped += write_record(uart, &r).await;
-                at = after;
-            }
-            Next::Lost(from) => {
-                lost += from - at;
-                at = from;
-            }
-            Next::End => break,
-        }
-    }
-    let refused = RECORDS.lock(|r| r.borrow_mut().hold(false));
-    if refused > 0 {
-        packet(Dir::Gap, &refused.to_le_bytes());
+    while let Some(r) = RECORDS.lock(|r| dump.next(&r.borrow())) {
+        dropped += write_record(uart, &r).await;
     }
     let ms = Instant::now().as_millis();
+    let refused = RECORDS.lock(|r| r.borrow_mut().release(ms));
+    let (at, lost) = (dump.at(), dump.lost());
     let mut line = Line::new();
     let _ = write!(line, "[ble] dump next {at} at {}.{:03}", ms / 1000, ms % 1000);
     if lost > 0 {

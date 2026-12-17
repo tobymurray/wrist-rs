@@ -1295,7 +1295,6 @@ impl Link<'_> {
     async fn start(&mut self) -> bool {
         // The straps chosen stay chosen across a start.
         let goals = Goals { peripherals: self.shadow.goals().peripherals, ..shadow_goals() };
-        trace::goals(&goals);
         self.shadow.set_goals(now_ms(), goals);
         // The start this bring-up answers.
         let _ = self.shadow.chip_action();
@@ -1776,19 +1775,28 @@ impl Link<'_> {
         if self.chip.restarted() {
             return Err(Unanswered::Restarted);
         }
-        #[cfg(feature = "ble-probe")]
-        if opcode == bluenrg2::opcode::ACI_GAP_START_GENERAL_DISCOVERY_PROC {
-            if let Some(status) = self.refuse_scan.take() {
-                self.shadow.command(now_ms(), opcode, params);
-                return Ok(Reply { status: bluenrg2::BleStatus::new(status), params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 });
-            }
-        }
         self.shadow.command(now_ms(), opcode, params);
         self.chip.send(opcode, params).await?;
         while self.chip.awaiting().await {
             self.packets().await;
         }
         self.chip.reply()
+    }
+
+    /// A probe's answer to a command it keeps from the chip, traced and shadowed as if the chip
+    /// had sent it.
+    #[cfg(feature = "ble-probe")]
+    fn refused(&mut self, opcode: u16, params: &[u8], status: u8) -> Reply {
+        let mut packet = [0u8; bluenrg2::MAX_COMMAND];
+        if let Some(n) = bluenrg2::command(opcode, &[params], &mut packet) {
+            trace::packet(trace::Dir::ToChip, &packet[..n]);
+        }
+        self.shadow.command(now_ms(), opcode, params);
+        let status = bluenrg2::BleStatus::new(status);
+        let answer = bluenrg2::command_status(opcode, status);
+        trace::packet(trace::Dir::FromChip, &answer);
+        self.shadow.event(now_ms(), &answer);
+        Reply { status, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 }
     }
 
     /// `op` sent as its command, the driver told how it was answered.
@@ -1858,9 +1866,11 @@ impl Link<'_> {
             return Err(Unanswered::Restarted);
         }
         #[cfg(feature = "ble-probe")]
-        if let Some(status) = self.refuse_next.take() {
-            self.shadow.command(now_ms(), opcode, params);
-            return Ok(Reply { status: bluenrg2::BleStatus::new(status), params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 });
+        {
+            let scan = opcode == bluenrg2::opcode::ACI_GAP_START_GENERAL_DISCOVERY_PROC;
+            if let Some(status) = self.refuse_next.take().or_else(|| self.refuse_scan.take_if(|_| scan)) {
+                return Ok(self.refused(opcode, params, status));
+            }
         }
         self.shadow.command(now_ms(), opcode, params);
         self.chip.send(opcode, params).await?;
@@ -1967,7 +1977,6 @@ impl Link<'_> {
     fn want_discoverable(&mut self, on: bool) {
         let g = self.shadow.goals();
         let goals = Goals { phone: PhoneGoal { discoverable: on, ..g.phone }, ..g };
-        trace::goals(&goals);
         self.shadow.set_goals(now_ms(), goals);
     }
 
@@ -2267,7 +2276,6 @@ impl Link<'_> {
         crate::settings::change(|p| p.strap = strap, self.uart).await;
         let g = self.shadow.goals();
         let goals = Goals { peripherals: [want, None, None], ..g };
-        trace::goals(&goals);
         self.shadow.set_goals(now_ms(), goals);
         if want.is_none() {
             self.uart.write_line("[ble] hr: none chosen");
@@ -2705,6 +2713,10 @@ impl Observer for Said {
 
     fn lost(&mut self, _: wrist_ble::Instant) {
         self.said(LOST);
+    }
+
+    fn kept(&mut self, _: wrist_ble::Instant, kind: u8, bytes: &[u8]) {
+        trace::kept(kind, bytes);
     }
 
     fn tell(&mut self, _: wrist_ble::Instant, t: wrist_ble::policy::engine::Tell) {
