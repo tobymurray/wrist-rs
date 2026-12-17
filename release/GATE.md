@@ -79,8 +79,9 @@ The watch runs an earlier wrist-rs.
    for 3 s. Pages: from the face, Down shows the battery (the charge, the voltage, `input
    USB`), Down again Bluetooth (`off`; in an image with `ble`), on past the other pages to
    system (`left wrist`), Down again about (the version and `build_id` in upper case), and
-   Down again the face; Up goes the other way, and Back returns to the face from any page. Left on the
-   battery page, the face comes back within 10 s. The alarm, worn: `cmd "alarm test"` rings
+   Down again the face; Up goes the other way, and Back returns to the face from any page. In an
+   image with `ble`, Select on the face opens the sport list (`[page] sports`), and Back leaves
+   it for the face. Left on the battery page, the face comes back within 10 s. The alarm, worn: `cmd "alarm test"` rings
    it, `[alarm] ringing`, the face lit and showing `ALARM`, the motor buzzing; a short press
    of Down stops both, `[alarm] dismissed by short press Down after … s; face lit for 3
    s, page unchanged` and `[haptic] alarm stopped after … ms`. Hold Back until the watch restarts, then

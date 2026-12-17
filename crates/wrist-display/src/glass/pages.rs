@@ -13,7 +13,7 @@ use crate::panel::Rotation;
 
 use wrist_ble::policy::phone::Ask;
 use wrist_ble::policy::status::{PhoneStatus, Unreachable};
-use wrist_logic::pages::LogicalButton;
+use wrist_logic::pages::{LogicalButton, RecordingPage, SPORT_ROWS};
 use wrist_logic::wear::{PhysicalButton, WearOrientation};
 use wrist_logic::workout::Refusal;
 
@@ -453,19 +453,21 @@ pub fn compose_sensor(sensor: &Sensor, locale: &Locale, faces: &Faces) -> (Glass
     (b.glass, b.short)
 }
 
-/// The kind named at the top of a workout page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WorkoutTitle {
-    Cardio,
-    Squash,
-    Volleyball,
+/// A sport's name: its workout page's title and its row in the sport picker.
+#[must_use]
+pub const fn sport_title(sport: RecordingPage) -> Msg {
+    match sport {
+        RecordingPage::Cardio => Msg::WorkoutTitle,
+        RecordingPage::Squash => Msg::WorkoutSquashTitle,
+        RecordingPage::Volleyball => Msg::WorkoutVolleyballTitle,
+    }
 }
 
 /// What the workout page shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Workout {
     /// The kind being recorded, or the kind this page starts while idle.
-    pub title: WorkoutTitle,
+    pub title: RecordingPage,
     /// The strap's symbol as the face's row shows it.
     pub symbol: Option<Symbol>,
     /// The strap's current heart rate.
@@ -493,12 +495,12 @@ impl Workout {
     #[must_use]
     pub fn of(sensor: &Sensor, recording: Recording) -> Self {
         let bpm = sensor.reading.filter(|r| r.stale_s.is_none()).map(|r| r.value);
-        Self { title: WorkoutTitle::Cardio, symbol: sensor.symbol, bpm, state: sensor.state, recording }
+        Self { title: RecordingPage::Cardio, symbol: sensor.symbol, bpm, state: sensor.state, recording }
     }
 
     /// The same page under `title`.
     #[must_use]
-    pub const fn titled(self, title: WorkoutTitle) -> Self {
+    pub const fn titled(self, title: RecordingPage) -> Self {
         Self { title, ..self }
     }
 }
@@ -523,11 +525,7 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
     if let Some(symbol) = w.symbol {
         b.at(faces.words, SENSOR_SYMBOL, |l| push_symbol(l, symbol));
     }
-    let title = match w.title {
-        WorkoutTitle::Cardio => Msg::WorkoutTitle,
-        WorkoutTitle::Squash => Msg::WorkoutSquashTitle,
-        WorkoutTitle::Volleyball => Msg::WorkoutVolleyballTitle,
-    };
+    let title = sport_title(w.title);
     b.at(faces.words, TITLE, |l| locale.message(l, title));
     // While recording the symbol alone says what the strap is doing, as on the face.
     let heart = |state: Option<Msg>| {
@@ -762,6 +760,22 @@ pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Sho
         PickerScan::Off => Msg::PickerLookAgain,
     };
     b.at(faces.id, PICKER_HINT, |l| locale.message(l, hint));
+    (b.glass, b.short)
+}
+
+const _: () = assert!(SPORT_ROWS == PICKER_ROWS);
+
+/// The sports `rows` gives, top to bottom, the middle one under the cursor, on the sensor picker's
+/// lines.
+#[must_use]
+pub fn compose_sports(rows: &[Option<RecordingPage>; SPORT_ROWS], locale: &Locale, faces: &Faces) -> (Glass, Short) {
+    let mut b = Builder::new();
+    b.at(faces.words, TITLE, |l| locale.message(l, Msg::SportsTitle));
+    for (i, (row, baseline)) in rows.iter().zip(PICKER_ROW).enumerate() {
+        let Some(sport) = *row else { continue };
+        cursor_row(&mut b, faces, baseline, i == SPORT_ROWS / 2, |l| locale.message(l, sport_title(sport)));
+    }
+    b.at(faces.id, PICKER_HINT, |l| locale.message(l, Msg::PickerSelectChooses));
     (b.glass, b.short)
 }
 

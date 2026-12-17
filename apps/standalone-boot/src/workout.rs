@@ -12,7 +12,7 @@ use embassy_time::{Instant, Timer};
 use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, Kind, WallClock};
 use wrist_workout::{DropUnarchived, Ending, Error, Log, Scanned, Summary};
 
-use wrist_display::glass::pages::{Recording, WorkoutTitle};
+use wrist_display::glass::pages::Recording;
 use wrist_logic::pages::{Press, RecordingPage};
 use wrist_logic::workout::{refusal, start_check, Act, Page, Pressed, Refusal};
 
@@ -145,6 +145,15 @@ pub fn recording() -> bool {
     recording_id().is_some()
 }
 
+/// The workout page of the kind being recorded.
+pub fn recording_page() -> Option<RecordingPage> {
+    with(|w| w.session.as_ref().map(|s| page_of(s.kind))).flatten()
+}
+
+fn page_of(kind: Kind) -> RecordingPage {
+    RecordingPage::ALL.into_iter().find(|&p| kind_of(p) == kind).unwrap_or(RecordingPage::Cardio)
+}
+
 /// `f` on the page's state, with the recording it follows.
 fn on_page<R>(f: impl FnOnce(&mut Page, Option<u32>) -> R) -> R {
     let id = recording_id();
@@ -202,14 +211,9 @@ fn clock_set() -> bool {
 /// What the workout page `page_up` shows at `now_ms`, its title (the recording's kind, while one
 /// is), and when it next changes by itself: the recording's next second, or "Stop?" or a start's
 /// warning timing out.
-pub fn view(now_ms: u64, page_up: RecordingPage) -> (Recording, WorkoutTitle, Option<u64>) {
-    let kind = with(|w| w.session.as_ref().map(|s| s.kind)).flatten().unwrap_or(kind_of(page_up));
-    let (recording, next) = view_of(now_ms, kind);
-    let title = match kind {
-        Kind::Cardio => WorkoutTitle::Cardio,
-        Kind::Squash => WorkoutTitle::Squash,
-        Kind::Volleyball => WorkoutTitle::Volleyball,
-    };
+pub fn view(now_ms: u64, page_up: RecordingPage) -> (Recording, RecordingPage, Option<u64>) {
+    let title = recording_page().unwrap_or(page_up);
+    let (recording, next) = view_of(now_ms, kind_of(title));
     (recording, title, next)
 }
 

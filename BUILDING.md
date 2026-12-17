@@ -123,7 +123,8 @@ build's release zip, `manifest.json` or image. The UNA Dev Tool hears the image'
 
 `workout list` on the console numbers the stored workouts and labels them cardio, squash, or
 volleyball. `workout start squash` and `workout start volleyball` start those workouts,
-as Select on the corresponding page does. `tools/wrist-fit.py N` saves one as a FIT file,
+as Select on the sport's workout page does, opened from the sport list on the face's Select.
+`tools/wrist-fit.py N` saves one as a FIT file,
 rendered on this machine by `cargo run -p wrist-fit` from the log the watch sends,
 and marks it archived once the file is whole. A full log drops its oldest workouts, archived or
 not; once only a few more fit before one not archived goes, Select on the workout page warns

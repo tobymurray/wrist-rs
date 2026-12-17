@@ -162,8 +162,13 @@ picker-try-again = try again
 picker-forget = forget it
 # Under that page's rows.
 picker-back-to-list = Back: the list
-# Under the list: what Select does.
+# Under the list, and the sport picker's: what Select does.
 picker-select-chooses = Select chooses
+
+## Choosing a sport, from the face's Select
+
+# The sport picker's title, in capitals like the pages' titles; its rows are the workout pages' titles.
+sports-title = SPORT
 
 ## A workout
 

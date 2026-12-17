@@ -736,6 +736,10 @@ class Gate:
                  + [('Up', page) for page in cycle[:0:-1][:2]] + [('Back', 'face')])
         for button, page in moves:
             short(button, f'[page] {page}')
+        if 'sensor' in cycle:
+            # The sport picker is off the cycle: Select opens it from the face, Back leaves it.
+            for button, page in [('Select', 'sports'), ('Back', 'face')]:
+                short(button, f'[page] {page}')
         cargo = (ROOT / 'apps/standalone-boot/Cargo.toml').read_text()
         version = re.search(r'(?m)^version\s*=\s*"([^"]*)"', cargo)[1]
         for button, page, seen in [('Down', 'battery', 'the charge, the voltage and input USB'),

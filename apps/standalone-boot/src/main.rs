@@ -1083,13 +1083,14 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
         wake_display();
         return;
     }
-    let (moved, before, page, action) = NAV.lock(|n| {
+    let recording = workout::recording_page();
+    let (moved, before, page, sport, action) = NAV.lock(|n| {
         let mut nav = n.get();
         let before = nav.page();
         let action = wrist_logic::pages::action(before, press, pairing());
-        let moved = nav.press(press, now_ms());
+        let moved = nav.press(press, now_ms(), recording);
         n.set(nav);
-        (moved, before, nav.page(), action)
+        (moved, before, nav.page(), nav.sport().sport(), action)
     });
     if moved && before.records() {
         left_page(before);
@@ -1100,7 +1101,12 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
     }
     if moved {
         uart.write_str("[page] ");
-        uart.write_line(page.name());
+        uart.write_str(page.name());
+        if page == Page::SportPicker {
+            uart.write_str(", on ");
+            uart.write_str(sport.page().name());
+        }
+        uart.write_line("");
         wake_display();
     }
 }
@@ -1275,7 +1281,7 @@ fn next_wear(uart: Uart) {
 }
 
 /// The page, or the reset's screen or the console's stress screen in its place.
-fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: Option<(pages::Recording, pages::WorkoutTitle, Option<u64>)>, restart: Option<pages::Restart>, rotation: Rotation) -> (Glass, pages::Short) {
+fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: Option<(pages::Recording, wrist_logic::pages::RecordingPage, Option<u64>)>, restart: Option<pages::Restart>, rotation: Rotation) -> (Glass, pages::Short) {
     if let Some(r) = restart {
         return pages::compose_restart(r, rotation, &pages::EN_GB, pages::FACES);
     }
@@ -1301,6 +1307,8 @@ fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: 
         (Page::Sensor, _) => pages::compose_sensor(&ble::sensor(), locale, pages::FACES),
         #[cfg(feature = "ble")]
         (Page::Picker, _) => pages::compose_picker(&ble::picker::view(), locale, pages::FACES),
+        #[cfg(feature = "ble")]
+        (Page::SportPicker, _) => pages::compose_sports(&NAV.lock(|n| n.get().sport()).rows(), locale, pages::FACES),
         (Page::System, _) => pages::compose_system(settings::worn(), locale, pages::FACES),
         (Page::About, _) => pages::compose_about(
             &pages::About {
