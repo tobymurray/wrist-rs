@@ -277,8 +277,8 @@ pub const fn held(pairing: Option<Ask>, ringing: bool) -> Option<Page> {
 
 /// How long a page glanced at stays without a press.
 pub const GLANCE_MS: u64 = 10_000;
-/// How long a page worked at stays without a press: the sensor, sensor picker and workout pages,
-/// outlasting a strap search watched from them (`wrist_ble::policy::peripheral::GIVE_UP`).
+/// How long a page worked at stays without a press, outlasting a strap search watched from it
+/// (`wrist_ble::policy::peripheral::GIVE_UP`).
 pub const WORK_MS: u64 = 600_000;
 const _: () = assert!(GLANCE_MS < WORK_MS);
 
@@ -390,8 +390,8 @@ impl Nav {
         self.index(page.needs()).is_some()
     }
 
-    /// Apply `press` at `now_ms` while `recording` that kind, if any; true when the page or the
-    /// sport picker's cursor changed. Every press restarts the timeout.
+    /// Apply `press` at `now_ms` while `recording` that kind, if any, restarting the timeout; true
+    /// when the page or the sport picker's cursor changed.
     pub fn press(&mut self, press: Press, now_ms: u64, recording: Option<RecordingPage>) -> bool {
         self.pressed_at_ms = now_ms;
         let before = (self.page, self.sport);
@@ -558,7 +558,6 @@ mod tests {
         assert_eq!(Page::SportPicker.name(), "sports");
     }
 
-    /// Each sport's page records that sport, and only the sport pages record.
     #[test]
     fn each_sport_has_its_own_workout_page() {
         for sport in RecordingPage::ALL {
@@ -569,8 +568,6 @@ mod tests {
         assert!(Page::ALL.iter().all(|p| !p.records() && p.needs() == *p));
     }
 
-    /// Down walks every sport and comes back to the first, Up undoes it, and the rows always show
-    /// the sport under the cursor in the middle between its neighbours.
     #[test]
     fn the_sport_cursor_wraps_with_its_neighbours_around_it() {
         let first = SportCursor::default();
@@ -588,9 +585,6 @@ mod tests {
         assert_eq!(first.previous().sport(), RecordingPage::ALL[RecordingPage::ALL.len() - 1]);
     }
 
-    /// Select on the face opens the sport picker; there Up and Down move its cursor and stay, Select
-    /// opens the sport's workout page and Back goes home; it goes in a glance's time, and the
-    /// cursor is where it was left when it opens again.
     #[test]
     fn the_sport_picker_opens_from_the_face_and_opens_a_sport() {
         use LogicalButton::{Back, Down, Select, Up};
@@ -623,8 +617,6 @@ mod tests {
         }
     }
 
-    /// While a workout records, Select on the face or the sport picker goes to its page, never
-    /// the picker or another sport's.
     #[test]
     fn select_goes_to_the_recording_while_one_runs() {
         let select = short(LogicalButton::Select);
@@ -641,8 +633,6 @@ mod tests {
         }
     }
 
-    /// An image without the sensor page has no sport picker or workout pages: Select leaves the
-    /// face alone.
     #[test]
     fn an_image_without_the_sensor_page_has_no_sports() {
         let mut nav = Nav::new();
@@ -655,7 +645,6 @@ mod tests {
         }
     }
 
-    /// Up and Down off the workout pages, which are off their way, go to the face.
     #[test]
     fn up_and_down_from_a_workout_page_go_to_the_face() {
         let nav = Nav::with(&Page::ALL);
