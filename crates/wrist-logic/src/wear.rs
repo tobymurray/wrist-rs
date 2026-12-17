@@ -242,7 +242,6 @@ mod tests {
         assert_eq!(wear, LeftWrist);
     }
 
-    /// Select is drawn top-right on the left wrist and turned, top-left on the right wrist.
     #[test]
     fn select_is_drawn_where_the_wear_puts_it() {
         for (wear, corner) in [(LeftWrist, TopRight), (RightWristMirrored, TopLeft), (Inverted180, TopRight)] {

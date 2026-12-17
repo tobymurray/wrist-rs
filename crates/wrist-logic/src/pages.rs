@@ -205,7 +205,7 @@ pub const fn held(pairing: Option<Ask>, ringing: bool) -> Option<Page> {
     }
 }
 
-/// How long a page glanced at stays without a press: the battery, Bluetooth, system and about pages.
+/// How long a page glanced at stays without a press.
 pub const GLANCE_MS: u64 = 10_000;
 /// How long a page worked at stays without a press: the sensor, picker and workout pages,
 /// outlasting a strap search watched from them (`wrist_ble::policy::peripheral::GIVE_UP`).
