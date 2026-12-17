@@ -1844,6 +1844,7 @@ dependencies = [
  "embedded-hal",
  "proptest",
  "wrist-ble",
+ "wrist-workout",
 ]
 
 [[package]]

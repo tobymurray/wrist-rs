@@ -26,6 +26,26 @@ impl Kind {
     /// Every kind the watch records, in console help order.
     pub const ALL: [Self; 3] = [Self::Cardio, Self::Squash, Self::Volleyball];
 
+    /// The kind after this one in [`Kind::ALL`], wrapping.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Cardio => Self::Squash,
+            Self::Squash => Self::Volleyball,
+            Self::Volleyball => Self::Cardio,
+        }
+    }
+
+    /// The kind before this one in [`Kind::ALL`], wrapping.
+    #[must_use]
+    pub const fn previous(self) -> Self {
+        match self {
+            Self::Cardio => Self::Volleyball,
+            Self::Squash => Self::Cardio,
+            Self::Volleyball => Self::Squash,
+        }
+    }
+
     const fn profile(self) -> Profile {
         match self {
             Self::Cardio => Profile {
@@ -297,6 +317,17 @@ mod tests {
             let leg = fit_encoder::Leg::new(profile.sport, profile.sub_sport);
             assert!(leg.check().is_ok(), "{}", kind.word());
         }
+    }
+
+    #[test]
+    fn next_walks_every_kind_and_previous_undoes_it() {
+        let mut kind = Kind::ALL[0];
+        for expected in Kind::ALL {
+            assert_eq!(kind, expected);
+            assert_eq!(kind.next().previous(), kind);
+            kind = kind.next();
+        }
+        assert_eq!(kind, Kind::ALL[0]);
     }
 
     #[test]

@@ -9,6 +9,7 @@ description = "The retained failure record, module EEPROM, haptic patterns, butt
 [dependencies]
 embedded-hal.workspace = true
 wrist-ble.workspace = true
+wrist-workout.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

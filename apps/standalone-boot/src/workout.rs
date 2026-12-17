@@ -13,7 +13,7 @@ use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, Kind, W
 use wrist_workout::{DropUnarchived, Ending, Error, Log, Scanned, Summary};
 
 use wrist_display::glass::pages::Recording;
-use wrist_logic::pages::{Press, RecordingPage};
+use wrist_logic::pages::Press;
 use wrist_logic::workout::{refusal, start_check, Act, Page, Pressed, Refusal};
 
 use crate::bank2::{Fault, Region, WORKOUT_LOG};
@@ -114,15 +114,6 @@ pub fn unmount() -> bool {
     })
 }
 
-/// The kind a workout page records.
-const fn kind_of(page: RecordingPage) -> Kind {
-    match page {
-        RecordingPage::Cardio => Kind::Cardio,
-        RecordingPage::Squash => Kind::Squash,
-        RecordingPage::Volleyball => Kind::Volleyball,
-    }
-}
-
 /// Hands the recorder what the page asked for, a start of `kind`; false while its queue is full,
 /// which a stop never is.
 fn ask(act: Act, kind: Kind) -> bool {
@@ -140,18 +131,9 @@ fn recording_id() -> Option<u32> {
     with(|w| w.session.as_ref().map(|s| s.id)).flatten()
 }
 
-/// A workout being recorded.
-pub fn recording() -> bool {
-    recording_id().is_some()
-}
-
-/// The workout page of the kind being recorded.
-pub fn recording_page() -> Option<RecordingPage> {
-    with(|w| w.session.as_ref().map(|s| page_of(s.kind))).flatten()
-}
-
-fn page_of(kind: Kind) -> RecordingPage {
-    RecordingPage::ALL.into_iter().find(|&p| kind_of(p) == kind).unwrap_or(RecordingPage::Cardio)
+/// The kind of workout being recorded, if one is.
+pub fn recording() -> Option<Kind> {
+    with(|w| w.session.as_ref().map(|s| s.kind)).flatten()
 }
 
 /// `f` on the page's state, with the recording it follows.
@@ -176,10 +158,9 @@ fn room_left(kind: Kind) -> Option<u32> {
     with(|w| w.log.room_left(&kind)).flatten()
 }
 
-/// `press`, made at `made_ms`, on the workout page `page`: what it did, the act it asked for
+/// `press`, made at `made_ms`, on the workout page for `kind`: what it did, the act it asked for
 /// handed on.
-pub fn press(uart: Uart, press: Press, made_ms: u64, page: RecordingPage) -> Pressed {
-    let kind = kind_of(page);
+pub fn press(uart: Uart, press: Press, made_ms: u64, kind: Kind) -> Pressed {
     let start = start_check(room_left(kind), clock_set());
     let pressed = on_page(|p, id| p.press(press, id, made_ms, start));
     if let Pressed::Kept(Some(act)) = pressed {
@@ -208,16 +189,9 @@ fn clock_set() -> bool {
     rtc::now_civil().is_some_and(|local| utc_of(rtc::seconds_of(local), rtc::zone().map_or(0, |z| z.offset)) >= 0)
 }
 
-/// What the workout page `page_up` shows at `now_ms`, its title (the recording's kind, while one
-/// is), and when it next changes by itself: the recording's next second, or "Stop?" or a start's
-/// warning timing out.
-pub fn view(now_ms: u64, page_up: RecordingPage) -> (Recording, RecordingPage, Option<u64>) {
-    let title = recording_page().unwrap_or(page_up);
-    let (recording, next) = view_of(now_ms, kind_of(title));
-    (recording, title, next)
-}
-
-fn view_of(now_ms: u64, kind: Kind) -> (Recording, Option<u64>) {
+/// What the workout page for `kind` shows at `now_ms`, and when it next changes by itself: the
+/// recording's next second, or "Stop?" or a start's warning timing out.
+pub fn view(now_ms: u64, kind: Kind) -> (Recording, Option<u64>) {
     let page = on_page(|p, id| {
         *p = p.following(id);
         *p

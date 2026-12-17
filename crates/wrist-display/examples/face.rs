@@ -35,7 +35,7 @@ use wrist_display::l10n::Msg;
 use wrist_display::panel::Rotation;
 use wrist_display::glass::stress::{compose_stress, Stress};
 use wrist_display::glass::{HEIGHT, WIDTH};
-use wrist_logic::pages::{RecordingPage, SportCursor};
+use wrist_logic::pages::Kind;
 use wrist_logic::wear::WearOrientation;
 use wrist_logic::workout::Refusal;
 
@@ -47,9 +47,9 @@ fn arg(s: &str) -> Option<&str> {
 fn strap(s: &str, recording: Recording) -> Workout {
     match s {
         "none" => Workout::of(&Sensor::NONE, recording),
-        "off" => Workout { title: RecordingPage::Cardio, symbol: None, bpm: None, state: Some(Msg::SensorRadioOff), recording },
+        "off" => Workout { title: Kind::Cardio, symbol: None, bpm: None, state: Some(Msg::SensorRadioOff), recording },
         bpm => Workout {
-            title: RecordingPage::Cardio,
+            title: Kind::Cardio,
             symbol: Some(Symbol { shape: Shape::Heart, mark: Mark::Solid, tint: Tint::Ink }),
             bpm: Some(bpm.parse().expect("none, off or a heart rate")),
             state: None,
@@ -88,7 +88,7 @@ fn usage() -> ! {
     eprintln!("       face workout ready none|off|BPM ROOM-S|- full|clock|log|- OUT.raw");
     eprintln!("       face workout running none|off|BPM ELAPSED-S LAPS OUT.raw");
     eprintln!("       face workout stop none|off|BPM OUT.raw");
-    eprintln!("       face sports workout|squash|volleyball OUT.raw   (the sport under the cursor)");
+    eprintln!("       face sports cardio|squash|volleyball OUT.raw     (the sport under the cursor)");
     eprintln!("       face restart now|turned|SECONDS OUT.raw");
     eprintln!("       face stress KIND STEP OUT.raw");
     std::process::exit(2);
@@ -124,8 +124,8 @@ fn main() {
             compose_restart(r, rotation, &EN_GB, FACES)
         }
         [page, sport, _] if page == "sports" => {
-            let sport = RecordingPage::ALL.into_iter().find(|s| s.page().name() == sport).expect("workout, squash or volleyball");
-            compose_sports(&SportCursor::on(sport).rows(), &EN_GB, FACES)
+            let sport = Kind::from_word(sport.as_bytes()).expect("cardio, squash or volleyball");
+            compose_sports(sport, &EN_GB, FACES)
         }
         [page, wear, _] if page == "system" => {
             compose_system(WearOrientation::parse(wear).expect("left, mirrored or inverted"), &EN_GB, FACES)

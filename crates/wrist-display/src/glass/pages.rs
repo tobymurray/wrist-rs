@@ -13,7 +13,7 @@ use crate::panel::Rotation;
 
 use wrist_ble::policy::phone::Ask;
 use wrist_ble::policy::status::{PhoneStatus, Unreachable};
-use wrist_logic::pages::{LogicalButton, RecordingPage, SPORT_ROWS};
+use wrist_logic::pages::{Kind, LogicalButton};
 use wrist_logic::wear::{PhysicalButton, WearOrientation};
 use wrist_logic::workout::Refusal;
 
@@ -455,11 +455,11 @@ pub fn compose_sensor(sensor: &Sensor, locale: &Locale, faces: &Faces) -> (Glass
 
 /// A sport's name: its workout page's title and its row in the sport picker.
 #[must_use]
-pub const fn sport_title(sport: RecordingPage) -> Msg {
+pub const fn sport_title(sport: Kind) -> Msg {
     match sport {
-        RecordingPage::Cardio => Msg::WorkoutTitle,
-        RecordingPage::Squash => Msg::WorkoutSquashTitle,
-        RecordingPage::Volleyball => Msg::WorkoutVolleyballTitle,
+        Kind::Cardio => Msg::WorkoutTitle,
+        Kind::Squash => Msg::WorkoutSquashTitle,
+        Kind::Volleyball => Msg::WorkoutVolleyballTitle,
     }
 }
 
@@ -467,7 +467,7 @@ pub const fn sport_title(sport: RecordingPage) -> Msg {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Workout {
     /// The kind being recorded, or the kind this page starts while idle.
-    pub title: RecordingPage,
+    pub title: Kind,
     /// The strap's symbol as the face's row shows it.
     pub symbol: Option<Symbol>,
     /// The strap's current heart rate.
@@ -495,12 +495,12 @@ impl Workout {
     #[must_use]
     pub fn of(sensor: &Sensor, recording: Recording) -> Self {
         let bpm = sensor.reading.filter(|r| r.stale_s.is_none()).map(|r| r.value);
-        Self { title: RecordingPage::Cardio, symbol: sensor.symbol, bpm, state: sensor.state, recording }
+        Self { title: Kind::Cardio, symbol: sensor.symbol, bpm, state: sensor.state, recording }
     }
 
     /// The same page under `title`.
     #[must_use]
-    pub const fn titled(self, title: RecordingPage) -> Self {
+    pub const fn titled(self, title: Kind) -> Self {
         Self { title, ..self }
     }
 }
@@ -763,17 +763,15 @@ pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Sho
     (b.glass, b.short)
 }
 
-const _: () = assert!(SPORT_ROWS == PICKER_ROWS);
-
-/// The sports `rows` gives, top to bottom, the middle one under the cursor, on the sensor picker's
-/// lines.
+/// `sport` under the cursor between the sports before and after it, wrapping, on the sensor
+/// picker's lines.
 #[must_use]
-pub fn compose_sports(rows: &[Option<RecordingPage>; SPORT_ROWS], locale: &Locale, faces: &Faces) -> (Glass, Short) {
+pub fn compose_sports(sport: Kind, locale: &Locale, faces: &Faces) -> (Glass, Short) {
+    const _: () = assert!(Kind::ALL.len() >= PICKER_ROWS, "a neighbour would repeat a sport");
     let mut b = Builder::new();
     b.at(faces.words, TITLE, |l| locale.message(l, Msg::SportsTitle));
-    for (i, (row, baseline)) in rows.iter().zip(PICKER_ROW).enumerate() {
-        let Some(sport) = *row else { continue };
-        cursor_row(&mut b, faces, baseline, i == SPORT_ROWS / 2, |l| locale.message(l, sport_title(sport)));
+    for (row, baseline) in [sport.previous(), sport, sport.next()].into_iter().zip(PICKER_ROW) {
+        cursor_row(&mut b, faces, baseline, row == sport, |l| locale.message(l, sport_title(row)));
     }
     b.at(faces.id, PICKER_HINT, |l| locale.message(l, Msg::PickerSelectChooses));
     (b.glass, b.short)

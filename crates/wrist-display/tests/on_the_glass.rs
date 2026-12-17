@@ -20,7 +20,7 @@ use wrist_display::glass::symbols::{Mark, Shape};
 use wrist_display::glass::text::{Glass, Placed};
 use wrist_display::glass::{ring, HEIGHT, MARGIN, RING_INSET, RING_STROKE, WIDTH};
 use wrist_display::panel::Rotation;
-use wrist_logic::pages::{RecordingPage, SportCursor};
+use wrist_logic::pages::Kind as Sport;
 use wrist_logic::wear::{PhysicalButton, WearOrientation};
 use wrist_logic::workout::Refusal;
 
@@ -119,8 +119,8 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
     for wear in WearOrientation::ALL {
         all.push((format!("system-{}", wear.name()), compose_system(wear, &EN_GB, faces)));
     }
-    for sport in RecordingPage::ALL {
-        all.push((format!("sports-{}", sport.page().name()), compose_sports(&SportCursor::on(sport).rows(), &EN_GB, faces)));
+    for sport in Sport::ALL {
+        all.push((format!("sports-{}", sport.word()), compose_sports(sport, &EN_GB, faces)));
     }
     for (name, r) in [("restart-in-3", Restart::In(3)), ("restart-in-max", Restart::In(u8::MAX)), ("restart-now", Restart::Now)] {
         all.push((name.to_owned(), compose_restart(r, Rotation::Upright, &EN_GB, faces)));
@@ -434,11 +434,11 @@ fn the_pages_read_right() {
             assert_eq!(short, 0, "{wear:?}");
         }
         for (sport, rows) in [
-            (RecordingPage::Cardio, ["VOLLEYBALL", "> WORKOUT", "SQUASH"]),
-            (RecordingPage::Squash, ["WORKOUT", "> SQUASH", "VOLLEYBALL"]),
-            (RecordingPage::Volleyball, ["SQUASH", "> VOLLEYBALL", "WORKOUT"]),
+            (Sport::Cardio, ["VOLLEYBALL", "> WORKOUT", "SQUASH"]),
+            (Sport::Squash, ["WORKOUT", "> SQUASH", "VOLLEYBALL"]),
+            (Sport::Volleyball, ["SQUASH", "> VOLLEYBALL", "WORKOUT"]),
         ] {
-            let (glass, short) = compose_sports(&SportCursor::on(sport).rows(), &EN_GB, faces);
+            let (glass, short) = compose_sports(sport, &EN_GB, faces);
             assert_eq!(texts(&glass), [&["SPORT"][..], &rows, &["Select chooses"]].concat(), "{sport:?}");
             assert_eq!(short, 0, "{sport:?}");
             let px: Vec<_> = glass.lines().map(|l| l.font.face.px).collect();

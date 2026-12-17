@@ -70,7 +70,7 @@ fn the_consoles_words_and_codes_read_back() {
 }
 
 fn page() -> impl Strategy<Value = Page> {
-    prop::sample::select(vec![Page::Face, Page::Battery, Page::Bluetooth, Page::Sensor, Page::System, Page::About, Page::Picker, Page::SportPicker, Page::Squash])
+    prop::sample::select(vec![Page::Face, Page::Battery, Page::Bluetooth, Page::Sensor, Page::System, Page::About, Page::Picker, Page::SportPicker, Page::Workout])
 }
 
 fn now() -> impl Strategy<Value = Now> {

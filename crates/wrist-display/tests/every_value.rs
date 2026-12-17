@@ -4,7 +4,7 @@
 use wrist_display::glass::pages::{compose, compose_about, compose_battery, compose_sports, compose_system, About, Battery, Clock, Date, Faces, Short, Status, ATKINSON, BUILT_IN, POPPINS};
 use wrist_display::glass::peers::Row;
 use wrist_display::glass::text::{Glass, Placed};
-use wrist_logic::pages::{RecordingPage, SportCursor};
+use wrist_logic::pages::Kind;
 use wrist_logic::wear::WearOrientation;
 
 const FAMILIES: [&Faces; 2] = [&POPPINS, &ATKINSON];
@@ -119,8 +119,8 @@ fn every_wear_fits_the_system_page() {
 #[test]
 fn every_sport_fits_the_sport_picker() {
     for (faces, l) in FAMILIES.iter().flat_map(|f| BUILT_IN.iter().map(move |l| (f, l))) {
-        for sport in RecordingPage::ALL {
-            whole(&format!("{} {} {sport:?}", faces.name, l.tag), compose_sports(&SportCursor::on(sport).rows(), l, faces));
+        for sport in Kind::ALL {
+            whole(&format!("{} {} {sport:?}", faces.name, l.tag), compose_sports(sport, l, faces));
         }
     }
 }

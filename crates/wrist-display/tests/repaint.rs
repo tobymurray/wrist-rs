@@ -6,7 +6,7 @@ use wrist_display::glass::pages::{
     Status, ATKINSON, BUILT_IN, EN_GB, POPPINS,
 };
 use wrist_display::glass::scene::Scene;
-use wrist_logic::pages::{RecordingPage, SportCursor};
+use wrist_logic::pages::Kind;
 use wrist_logic::wear::WearOrientation;
 use wrist_display::glass::stress::{compose_stress, Stress};
 use wrist_display::glass::text::{strips, Glass, Line};
@@ -95,8 +95,8 @@ fn between_every_page_and_locale() {
             for wear in WearOrientation::ALL {
                 frames.push(compose_system(wear, l, faces).0);
             }
-            for sport in RecordingPage::ALL {
-                frames.push(compose_sports(&SportCursor::on(sport).rows(), l, faces).0);
+            for sport in Kind::ALL {
+                frames.push(compose_sports(sport, l, faces).0);
             }
             frames.push(compose_about(&About { version: "0.2.0", build: "5784ec72019b-dirty", crc: None }, l, faces).0);
             frames.push(compose_about(&About { version: "100.100.100", build: "a-name-longer-than-1", crc: None }, l, faces).0);

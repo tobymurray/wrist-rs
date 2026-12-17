@@ -218,13 +218,13 @@ pub enum Msg {
     // The sport picker's title, in capitals like the pages' titles; its rows are the workout pages' titles.
     /// `SPORT`
     SportsTitle,
-    // The page's title, in capitals like the other pages' titles.
+    // The page's title for a cardio workout, in capitals like the other pages' titles.
     /// `WORKOUT`
     WorkoutTitle,
-    // The squash page's title: the workout page for a game of squash.
+    // The page's title for a game of squash.
     /// `SQUASH`
     WorkoutSquashTitle,
-    // The volleyball page's title.
+    // The page's title for volleyball.
     /// `VOLLEYBALL`
     WorkoutVolleyballTitle,
     // The strap's heart rate, in beats per minute.
