@@ -3,7 +3,7 @@
 use crate::l10n::{DatePiece, Locale, Piece, Plural, TimePiece};
 
 /// How many messages there are.
-pub const MESSAGES: usize = 102;
+pub const MESSAGES: usize = 103;
 
 /// Every message, in `l10n/en.ftl`'s order, with its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,16 +212,19 @@ pub enum Msg {
     // Under that page's rows.
     /// `Back: the list`
     PickerBackToList,
-    // Under the list: what Select does.
+    // Under the list, and the sport picker's: what Select does.
     /// `Select chooses`
     PickerSelectChooses,
-    // The page's title, in capitals like the other pages' titles.
+    // The sport picker's title, in capitals like the pages' titles; its rows are the workout pages' titles.
+    /// `SPORT`
+    SportsTitle,
+    // The page's title for a cardio workout, in capitals like the other pages' titles.
     /// `WORKOUT`
     WorkoutTitle,
-    // The squash page's title: the workout page for a game of squash.
+    // The page's title for a game of squash.
     /// `SQUASH`
     WorkoutSquashTitle,
-    // The volleyball page's title.
+    // The page's title for volleyball.
     /// `VOLLEYBALL`
     WorkoutVolleyballTitle,
     // The strap's heart rate, in beats per minute.
@@ -363,30 +366,31 @@ impl Msg {
             Self::PickerForget => (75, [0, 0]),
             Self::PickerBackToList => (76, [0, 0]),
             Self::PickerSelectChooses => (77, [0, 0]),
-            Self::WorkoutTitle => (78, [0, 0]),
-            Self::WorkoutSquashTitle => (79, [0, 0]),
-            Self::WorkoutVolleyballTitle => (80, [0, 0]),
-            Self::WorkoutBpm { bpm: a0 } => (81, [a0, 0]),
-            Self::WorkoutNoHeartRate => (82, [0, 0]),
-            Self::WorkoutRoom { h: a0, m: a1 } => (83, [a0, a1]),
-            Self::WorkoutSelectStarts => (84, [0, 0]),
-            Self::WorkoutSetClock => (85, [0, 0]),
-            Self::WorkoutLogFailed => (86, [0, 0]),
-            Self::WorkoutLaps { n: a0 } => (87, [a0, 0]),
-            Self::WorkoutHoldToStop => (88, [0, 0]),
-            Self::WorkoutStop => (89, [0, 0]),
-            Self::WorkoutSelectStops => (90, [0, 0]),
-            Self::WorkoutBackKeepsGoing => (91, [0, 0]),
-            Self::WorkoutRoomFor { n: a0 } => (92, [a0, 0]),
-            Self::WorkoutRoomNone => (93, [0, 0]),
-            Self::WorkoutOldestLost => (94, [0, 0]),
-            Self::WorkoutOldestNotUploadedLost => (95, [0, 0]),
-            Self::WorkoutSelectStartsAnyway => (96, [0, 0]),
-            Self::RestartingIn => (97, [0, 0]),
-            Self::RestartingLetGo => (98, [0, 0]),
-            Self::Restarting => (99, [0, 0]),
-            Self::RestartingKeepHolding => (100, [0, 0]),
-            Self::RestartingKeepHoldingTurned => (101, [0, 0]),
+            Self::SportsTitle => (78, [0, 0]),
+            Self::WorkoutTitle => (79, [0, 0]),
+            Self::WorkoutSquashTitle => (80, [0, 0]),
+            Self::WorkoutVolleyballTitle => (81, [0, 0]),
+            Self::WorkoutBpm { bpm: a0 } => (82, [a0, 0]),
+            Self::WorkoutNoHeartRate => (83, [0, 0]),
+            Self::WorkoutRoom { h: a0, m: a1 } => (84, [a0, a1]),
+            Self::WorkoutSelectStarts => (85, [0, 0]),
+            Self::WorkoutSetClock => (86, [0, 0]),
+            Self::WorkoutLogFailed => (87, [0, 0]),
+            Self::WorkoutLaps { n: a0 } => (88, [a0, 0]),
+            Self::WorkoutHoldToStop => (89, [0, 0]),
+            Self::WorkoutStop => (90, [0, 0]),
+            Self::WorkoutSelectStops => (91, [0, 0]),
+            Self::WorkoutBackKeepsGoing => (92, [0, 0]),
+            Self::WorkoutRoomFor { n: a0 } => (93, [a0, 0]),
+            Self::WorkoutRoomNone => (94, [0, 0]),
+            Self::WorkoutOldestLost => (95, [0, 0]),
+            Self::WorkoutOldestNotUploadedLost => (96, [0, 0]),
+            Self::WorkoutSelectStartsAnyway => (97, [0, 0]),
+            Self::RestartingIn => (98, [0, 0]),
+            Self::RestartingLetGo => (99, [0, 0]),
+            Self::Restarting => (100, [0, 0]),
+            Self::RestartingKeepHolding => (101, [0, 0]),
+            Self::RestartingKeepHoldingTurned => (102, [0, 0]),
         }
     }
 }
@@ -559,6 +563,8 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("Back: the list")],
         // picker-select-chooses
         &[Piece::Text("Select chooses")],
+        // sports-title
+        &[Piece::Text("SPORT")],
         // workout-title
         &[Piece::Text("WORKOUT")],
         // workout-squash-title

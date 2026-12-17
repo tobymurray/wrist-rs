@@ -162,16 +162,21 @@ picker-try-again = try again
 picker-forget = forget it
 # Under that page's rows.
 picker-back-to-list = Back: the list
-# Under the list: what Select does.
+# Under the list, and the sport picker's: what Select does.
 picker-select-chooses = Select chooses
+
+## Choosing a sport, from the face's Select
+
+# The sport picker's title, in capitals like the pages' titles; its rows are the workout pages' titles.
+sports-title = SPORT
 
 ## A workout
 
-# The page's title, in capitals like the other pages' titles.
+# The page's title for a cardio workout, in capitals like the other pages' titles.
 workout-title = WORKOUT
-# The squash page's title: the workout page for a game of squash.
+# The page's title for a game of squash.
 workout-squash-title = SQUASH
-# The volleyball page's title.
+# The page's title for volleyball.
 workout-volleyball-title = VOLLEYBALL
 # The strap's heart rate, in beats per minute.
 workout-bpm = { $bpm } bpm

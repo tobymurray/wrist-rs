@@ -8,8 +8,10 @@ use crate::format::{Channels, Header, NO_READING};
 use crate::Start;
 
 /// A workout the watch can start.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
+    /// The first of [`Kind::ALL`].
+    #[default]
     Cardio,
     Squash,
     Volleyball,
@@ -25,6 +27,26 @@ struct Profile {
 impl Kind {
     /// Every kind the watch records, in console help order.
     pub const ALL: [Self; 3] = [Self::Cardio, Self::Squash, Self::Volleyball];
+
+    /// The kind after this one in [`Kind::ALL`], wrapping.
+    #[must_use]
+    pub fn next(self) -> Self {
+        match self {
+            Self::Cardio => Self::Squash,
+            Self::Squash => Self::Volleyball,
+            Self::Volleyball => Self::Cardio,
+        }
+    }
+
+    /// The kind before this one in [`Kind::ALL`], wrapping.
+    #[must_use]
+    pub fn previous(self) -> Self {
+        match self {
+            Self::Cardio => Self::Volleyball,
+            Self::Squash => Self::Cardio,
+            Self::Volleyball => Self::Squash,
+        }
+    }
 
     const fn profile(self) -> Profile {
         match self {
@@ -297,6 +319,18 @@ mod tests {
             let leg = fit_encoder::Leg::new(profile.sport, profile.sub_sport);
             assert!(leg.check().is_ok(), "{}", kind.word());
         }
+    }
+
+    #[test]
+    fn next_walks_every_kind_and_previous_undoes_it() {
+        assert_eq!(Kind::default(), Kind::ALL[0]);
+        let mut kind = Kind::default();
+        for expected in Kind::ALL {
+            assert_eq!(kind, expected);
+            assert_eq!(kind.next().previous(), kind);
+            kind = kind.next();
+        }
+        assert_eq!(kind, Kind::ALL[0]);
     }
 
     #[test]

@@ -26,9 +26,12 @@ stock version is not supported until they name it.
 
 - Shows the time, the day and date, and the battery's charge.
 - Lights the face when you press a button. Up and Down step to the battery, Bluetooth, sensor,
-  workout, squash, volleyball, system and about pages. The battery, Bluetooth, system and about
-  pages return to the face within seconds. The sensor and recording pages and the strap list
-  stay up for minutes. A pairing keeps the Bluetooth page up, and an active recording keeps any recording page up.
+  system and about pages. Select on the face lists the sports, the one under the cursor in
+  the middle; Up and Down scroll, Select opens that sport's workout page, and Back returns to
+  the face. While a workout records, Select on the face goes straight to it. The battery,
+  Bluetooth, system and about pages and the sport list return to the face within seconds. The
+  sensor and workout pages and the strap list stay up for minutes. A pairing keeps the
+  Bluetooth page up, and an active recording keeps any workout page up.
 - Can be worn on either wrist. Select on the system page changes the wear from the left wrist
   to the right, with the buttons' sides swapped, then upside down, with both sides and ends
   swapped and the picture turned half a turn, then back. Each change moves Select, so the page
@@ -58,7 +61,7 @@ stock version is not supported until they name it.
   through when the radio stops after a fault. The Bluetooth page shows the same rune beside its
   state, and grey at rest, when the face shows none.
 - Records a workout's heart rate from the strap into flash, started with Select on the
-  Workout, Squash, or Volleyball page, lapped with Select, and stopped by holding Select and
+  sport's workout page, lapped with Select, and stopped by holding Select and
   pressing it again. The face marks a recording with a dot, and
   [`tools/wrist-fit.py`](tools/wrist-fit.py) saves a workout as a FIT file. FIT records the
   three workout kinds as cardio training, squash under racket, and volleyball with the generic sub-sport.

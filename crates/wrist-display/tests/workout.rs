@@ -1,5 +1,6 @@
+use wrist_logic::pages::Kind;
 use wrist_logic::workout::Refusal;
-use wrist_display::glass::pages::{compose, compose_workout, Recording, Status, Workout, WorkoutTitle, ATKINSON, EN_GB, FACES, POPPINS};
+use wrist_display::glass::pages::{compose, compose_workout, Recording, Status, Workout, ATKINSON, EN_GB, FACES, POPPINS};
 use wrist_display::glass::peers::{Reading, Sensor};
 use wrist_display::glass::symbols::{symbol, Mark, Shape, Symbol, RECORDING};
 use wrist_display::glass::text::{Placed, Tint};
@@ -35,12 +36,12 @@ fn the_sport_pages_share_the_workout_layout() {
     for recording in [READY, Recording::Warning { left: 4 }, Recording::Running { elapsed_s: 3_725, laps: 2, confirm: false }, Recording::Running { elapsed_s: 5, laps: 0, confirm: true }] {
         let w = Workout::of(&live(72, None), recording);
         let cardio = texts(&w);
-        for (title, heading) in [(WorkoutTitle::Squash, "SQUASH"), (WorkoutTitle::Volleyball, "VOLLEYBALL")] {
+        for (title, heading) in [(Kind::Squash, "SQUASH"), (Kind::Volleyball, "VOLLEYBALL")] {
             let mut want = cardio.clone();
             want[1] = heading.into();
             let sport = w.titled(title);
             assert_eq!(texts(&sport), want, "{recording:?}");
-            assert_eq!(texts(&sport.titled(WorkoutTitle::Cardio)), cardio, "{recording:?}");
+            assert_eq!(texts(&sport.titled(Kind::Cardio)), cardio, "{recording:?}");
         }
     }
 }

@@ -777,7 +777,7 @@ pub fn reading_cadence() -> Cadence {
         ms: now_ms(),
         page: NAV.lock(|n| n.get().page()),
         on_battery: power::on_battery(),
-        workout: workout::recording(),
+        workout: workout::recording().is_some(),
         looked_at_ms: LOOKED.lock(Cell::get),
     };
     glass::reading_choice().cadence(&now)
@@ -808,7 +808,10 @@ pub fn nav_now() -> (Page, Option<Instant>) {
     });
     if let Some(left) = left {
         left_page(left);
-        Uart::best_effort().write_line("[page] face, timed out");
+        let uart = Uart::best_effort();
+        uart.write_str("[page] ");
+        uart.write_str(now.0.name());
+        uart.write_line(if now.0 == Page::Face { ", timed out" } else { ", the recording's" });
     }
     now
 }
@@ -1074,7 +1077,8 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
         return;
     }
     let up = NAV.lock(|n| n.get().page());
-    if up.recording_kind().is_some_and(|kind| workout::press(uart, press, made_ms, kind) != wrist_logic::workout::Pressed::Pages) {
+    let recording = workout::recording();
+    if up.records() && workout::press(uart, press, made_ms, NAV.lock(|n| n.get().workout_sport(recording))) != wrist_logic::workout::Pressed::Pages {
         NAV.lock(|n| {
             let mut nav = n.get();
             nav.show(up, now_ms());
@@ -1083,13 +1087,13 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
         wake_display();
         return;
     }
-    let (moved, before, page, action) = NAV.lock(|n| {
+    let (moved, before, page, sport, action) = NAV.lock(|n| {
         let mut nav = n.get();
         let before = nav.page();
         let action = wrist_logic::pages::action(before, press, pairing());
-        let moved = nav.press(press, now_ms());
+        let moved = nav.press(press, now_ms(), recording);
         n.set(nav);
-        (moved, before, nav.page(), action)
+        (moved, before, nav.page(), nav.sport(), action)
     });
     if moved && before.records() {
         left_page(before);
@@ -1100,7 +1104,12 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
     }
     if moved {
         uart.write_str("[page] ");
-        uart.write_line(page.name());
+        uart.write_str(page.name());
+        if page == Page::SportPicker {
+            uart.write_str(", on ");
+            uart.write_str(sport.word());
+        }
+        uart.write_line("");
         wake_display();
     }
 }
@@ -1155,7 +1164,7 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
             show_page(held);
         }
         let page = nav_now().0;
-        let workout_view = page.recording_kind().map(|kind| workout::view(now_ms(), kind));
+        let workout_view = page.records().then(workout_view);
         let reading_due = if power::on_battery() { new_minute } else { Instant::now() >= next_reading };
         // A page opened on battery would otherwise show a reading up to a minute old.
         if reading_due || (page == Page::Battery && shown_page != Page::Battery) {
@@ -1274,8 +1283,15 @@ fn next_wear(uart: Uart) {
     uart.write_line(w.button_for(wrist_logic::pages::LogicalButton::Select).label());
 }
 
+/// What the workout page shows, the sport it is for, and when it next changes by itself.
+fn workout_view() -> (pages::Recording, wrist_logic::pages::Kind, Option<u64>) {
+    let sport = NAV.lock(|n| n.get().workout_sport(workout::recording()));
+    let (recording, next) = workout::view(now_ms(), sport);
+    (recording, sport, next)
+}
+
 /// The page, or the reset's screen or the console's stress screen in its place.
-fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: Option<(pages::Recording, pages::WorkoutTitle, Option<u64>)>, restart: Option<pages::Restart>, rotation: Rotation) -> (Glass, pages::Short) {
+fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: Option<(pages::Recording, wrist_logic::pages::Kind, Option<u64>)>, restart: Option<pages::Restart>, rotation: Rotation) -> (Glass, pages::Short) {
     if let Some(r) = restart {
         return pages::compose_restart(r, rotation, &pages::EN_GB, pages::FACES);
     }
@@ -1301,6 +1317,8 @@ fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: 
         (Page::Sensor, _) => pages::compose_sensor(&ble::sensor(), locale, pages::FACES),
         #[cfg(feature = "ble")]
         (Page::Picker, _) => pages::compose_picker(&ble::picker::view(), locale, pages::FACES),
+        #[cfg(feature = "ble")]
+        (Page::SportPicker, _) => pages::compose_sports(NAV.lock(|n| n.get().sport()), locale, pages::FACES),
         (Page::System, _) => pages::compose_system(settings::worn(), locale, pages::FACES),
         (Page::About, _) => pages::compose_about(
             &pages::About {

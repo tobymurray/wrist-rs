@@ -1206,6 +1206,7 @@ version = "0.0.0"
 dependencies = [
  "embedded-hal 1.0.0",
  "wrist-ble",
+ "wrist-workout",
 ]
 
 [[package]]

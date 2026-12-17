@@ -2,6 +2,7 @@
 
 use wrist_ble::policy::phone::Ask;
 use wrist_ble::SixDigits;
+pub use wrist_workout::record::Kind;
 
 /// A button by what it does: which of the case's buttons means it depends on how the watch is
 /// worn ([`crate::wear::WearOrientation`]).
@@ -65,30 +66,20 @@ pub enum Page {
     Bluetooth,
     /// The sensor the radio reads, such as a heart-rate strap: its reading or what it is doing.
     Sensor,
-    /// A workout: starting one, or the one being recorded.
+    /// A workout: starting one of the sport chosen, or the one being recorded ([`Nav::workout_sport`]).
     Workout,
-    /// The workout page for a game of squash: its recording is squash's.
-    Squash,
-    /// The workout page for volleyball.
-    Volleyball,
     /// How the watch is worn, and the button that changes it.
     System,
     /// The version and the build ID.
     About,
     /// Choosing the sensor: from the sensor page's Select, not on the way of Up and Down.
     Picker,
-}
-
-/// The kind a workout page starts when there is no active recording.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RecordingPage {
-    Cardio,
-    Squash,
-    Volleyball,
+    /// Choosing a sport to record: from the face's Select, not on the way of Up and Down.
+    SportPicker,
 }
 
 impl Page {
-    pub const ALL: [Self; 9] = [Self::Face, Self::Battery, Self::Bluetooth, Self::Sensor, Self::Workout, Self::Squash, Self::Volleyball, Self::System, Self::About];
+    pub const ALL: [Self; 6] = [Self::Face, Self::Battery, Self::Bluetooth, Self::Sensor, Self::System, Self::About];
     /// An image without Bluetooth's.
     pub const WITHOUT_BLUETOOTH: [Self; 4] = [Self::Face, Self::Battery, Self::System, Self::About];
 
@@ -100,29 +91,27 @@ impl Page {
             Self::Bluetooth => "bluetooth",
             Self::Sensor => "sensor",
             Self::Workout => "workout",
-            Self::Squash => "squash",
-            Self::Volleyball => "volleyball",
             Self::System => "system",
             Self::About => "about",
             Self::Picker => "picker",
+            Self::SportPicker => "sports",
         }
     }
 
-    /// The kind this page starts, if it has workout controls.
+    /// The page on Up and Down's way an image needs for this one: the sensor page for those that
+    /// use its strap.
     #[must_use]
-    pub const fn recording_kind(self) -> Option<RecordingPage> {
+    pub const fn needs(self) -> Self {
         match self {
-            Self::Workout => Some(RecordingPage::Cardio),
-            Self::Squash => Some(RecordingPage::Squash),
-            Self::Volleyball => Some(RecordingPage::Volleyball),
-            Self::Face | Self::Battery | Self::Bluetooth | Self::Sensor | Self::System | Self::About | Self::Picker => None,
+            Self::Picker | Self::SportPicker | Self::Workout => Self::Sensor,
+            page => page,
         }
     }
 
     /// A workout page: one that starts, laps and stops a recording.
     #[must_use]
     pub const fn records(self) -> bool {
-        self.recording_kind().is_some()
+        matches!(self, Self::Workout)
     }
 }
 
@@ -207,8 +196,8 @@ pub const fn held(pairing: Option<Ask>, ringing: bool) -> Option<Page> {
 
 /// How long a page glanced at stays without a press.
 pub const GLANCE_MS: u64 = 10_000;
-/// How long a page worked at stays without a press: the sensor, picker and workout pages,
-/// outlasting a strap search watched from them (`wrist_ble::policy::peripheral::GIVE_UP`).
+/// How long a page worked at stays without a press, outlasting a strap search watched from it
+/// (`wrist_ble::policy::peripheral::GIVE_UP`).
 pub const WORK_MS: u64 = 600_000;
 const _: () = assert!(GLANCE_MS < WORK_MS);
 
@@ -217,11 +206,11 @@ impl Page {
     /// `recording` or not, `None` for as long as it likes: the face always, the Bluetooth page
     /// through a pairing's digits and a workout page through a recording.
     #[must_use]
-    pub const fn wait_ms(self, pairing: Option<Ask>, recording: bool) -> Option<u64> {
+    pub const fn wait_ms(self, pairing: Option<Ask>, recording: Option<Kind>) -> Option<u64> {
         match (self, pairing) {
             (Self::Face, _) | (Self::Bluetooth, Some(_)) => None,
-            (Self::Battery | Self::Bluetooth | Self::System | Self::About, _) => Some(GLANCE_MS),
-            (page, _) if page.records() && recording => None,
+            (Self::Battery | Self::Bluetooth | Self::System | Self::About | Self::SportPicker, _) => Some(GLANCE_MS),
+            (page, _) if page.records() && recording.is_some() => None,
             _ => Some(WORK_MS),
         }
     }
@@ -235,6 +224,7 @@ pub struct Nav {
     pressed_at_ms: u64,
     /// The image's pages, in the order Down visits them, the face first.
     pages: &'static [Page],
+    sport: Kind,
 }
 
 impl Default for Nav {
@@ -253,7 +243,7 @@ impl Nav {
     /// On the face, among `pages`.
     #[must_use]
     pub const fn with(pages: &'static [Page]) -> Self {
-        Self { page: Page::Face, pressed_at_ms: 0, pages }
+        Self { page: Page::Face, pressed_at_ms: 0, pages, sport: Kind::ALL[0] }
     }
 
     #[must_use]
@@ -261,9 +251,26 @@ impl Nav {
         self.page
     }
 
-    /// The page `press` leads to from `page`.
+    /// The sport picker's cursor: the sport its Select opens the workout page for.
     #[must_use]
-    pub const fn next(&self, page: Page, press: Press) -> Page {
+    pub const fn sport(&self) -> Kind {
+        self.sport
+    }
+
+    /// The sport the workout page is for while `recording` that kind, if any: the recording's,
+    /// else the one the picker chose.
+    #[must_use]
+    pub const fn workout_sport(&self, recording: Option<Kind>) -> Kind {
+        match recording {
+            Some(kind) => kind,
+            None => self.sport,
+        }
+    }
+
+    /// The page `press` leads to from `page` while `recording` that kind, if any: Select on the
+    /// face goes to the recording rather than the sport picker.
+    #[must_use]
+    pub const fn next(&self, page: Page, press: Press, recording: Option<Kind>) -> Page {
         if press.long {
             return page;
         }
@@ -271,6 +278,13 @@ impl Nav {
             // The picker's Select leaves only once a row is taken ([`Nav::show`]).
             (Page::Sensor, LogicalButton::Select) | (Page::Picker, LogicalButton::Up | LogicalButton::Down | LogicalButton::Select) => return Page::Picker,
             (Page::Picker, LogicalButton::Back) => return Page::Sensor,
+            (Page::Face | Page::SportPicker, LogicalButton::Select) if self.has(Page::SportPicker) => {
+                return match (recording, page) {
+                    (None, Page::Face) => Page::SportPicker,
+                    _ => Page::Workout,
+                };
+            }
+            (Page::SportPicker, LogicalButton::Up | LogicalButton::Down) => return Page::SportPicker,
             _ => {}
         }
         match press.button {
@@ -281,31 +295,50 @@ impl Nav {
         }
     }
 
-    /// `by` pages on from `page`, wrapping; the face for a page this image lacks.
+    /// `by` pages on from `page`, wrapping; the face for a page off Up and Down's way.
     const fn step(&self, page: Page, by: usize) -> Page {
+        match self.index(page) {
+            Some(i) => self.pages[(i + by) % self.pages.len()],
+            None => Page::Face,
+        }
+    }
+
+    const fn index(&self, page: Page) -> Option<usize> {
         let mut i = 0;
         while i < self.pages.len() {
             if self.pages[i] as u8 == page as u8 {
-                return self.pages[(i + by) % self.pages.len()];
+                return Some(i);
             }
             i += 1;
         }
-        Page::Face
+        None
     }
 
-    /// Apply `press` at `now_ms`; true when the page changed. Every press restarts the
-    /// timeout.
-    pub fn press(&mut self, press: Press, now_ms: u64) -> bool {
+    /// This image can show `page`.
+    const fn has(&self, page: Page) -> bool {
+        self.index(page.needs()).is_some()
+    }
+
+    /// Apply `press` at `now_ms` while `recording` that kind, if any, restarting the timeout; true
+    /// when the page or the sport picker's cursor changed.
+    pub fn press(&mut self, press: Press, now_ms: u64, recording: Option<Kind>) -> bool {
         self.pressed_at_ms = now_ms;
-        let before = self.page;
-        self.page = self.next(before, press);
-        self.page != before
+        let before = (self.page, self.sport);
+        if self.page == Page::SportPicker && !press.long {
+            match press.button {
+                LogicalButton::Up => self.sport = self.sport.previous(),
+                LogicalButton::Down => self.sport = self.sport.next(),
+                LogicalButton::Back | LogicalButton::Select => {}
+            }
+        }
+        self.page = self.next(self.page, press, recording);
+        (self.page, self.sport) != before
     }
 
     /// Bring up `page` as if pressed to at `now_ms`, if this image has it; true when the page
     /// changed.
     pub fn show(&mut self, page: Page, now_ms: u64) -> bool {
-        if !self.pages.contains(&page) {
+        if !self.has(page) {
             return false;
         }
         self.pressed_at_ms = now_ms;
@@ -317,15 +350,20 @@ impl Nav {
     /// When [`Nav::tick`] next has something to do while `pairing` waits and a workout is
     /// `recording` or not: `None` while the page stays ([`Page::wait_ms`]).
     #[must_use]
-    pub const fn deadline_ms(&self, pairing: Option<Ask>, recording: bool) -> Option<u64> {
+    pub const fn deadline_ms(&self, pairing: Option<Ask>, recording: Option<Kind>) -> Option<u64> {
         match self.page.wait_ms(pairing, recording) {
             Some(wait) => Some(self.pressed_at_ms.saturating_add(wait)),
             None => None,
         }
     }
 
-    /// Back to the face once the page's wait has passed: the page left, if it was.
-    pub fn tick(&mut self, now_ms: u64, pairing: Option<Ask>, recording: bool) -> Option<Page> {
+    /// Back to the face once the page's wait has passed, or from the sport picker to the workout
+    /// page once `recording`: the page left, if it was.
+    pub fn tick(&mut self, now_ms: u64, pairing: Option<Ask>, recording: Option<Kind>) -> Option<Page> {
+        if self.page == Page::SportPicker && recording.is_some() {
+            self.pressed_at_ms = now_ms;
+            return Some(core::mem::replace(&mut self.page, Page::Workout));
+        }
         match self.deadline_ms(pairing, recording) {
             Some(due) if now_ms >= due => Some(core::mem::replace(&mut self.page, Page::Face)),
             _ => None,
@@ -388,7 +426,7 @@ mod tests {
     #[test]
     fn every_short_press_from_every_page() {
         use LogicalButton::{Back, Down, Select, Up};
-        use Page::{About, Battery, Bluetooth, Face, Sensor, Squash, System, Volleyball, Workout};
+        use Page::{About, Battery, Bluetooth, Face, Sensor, SportPicker, System};
         for (pages, table) in [
             (
                 &Page::WITHOUT_BLUETOOTH[..],
@@ -413,14 +451,8 @@ mod tests {
                     (Bluetooth, Up, Battery),
                     (Bluetooth, Down, Sensor),
                     (Sensor, Up, Bluetooth),
-                    (Sensor, Down, Workout),
-                    (Workout, Up, Sensor),
-                    (Workout, Down, Squash),
-                    (Squash, Up, Workout),
-                    (Squash, Down, Volleyball),
-                    (Volleyball, Up, Squash),
-                    (Volleyball, Down, System),
-                    (System, Up, Volleyball),
+                    (Sensor, Down, System),
+                    (System, Up, Sensor),
                     (System, Down, About),
                     (About, Up, System),
                     (About, Down, Face),
@@ -430,21 +462,116 @@ mod tests {
             let nav = Nav { pages, ..Nav::new() };
             assert_eq!(table.len(), pages.len() * 2);
             for &(from, button, to) in table {
-                assert_eq!(nav.next(from, short(button)), to, "{from:?} + {button:?}");
+                assert_eq!(nav.next(from, short(button), None), to, "{from:?} + {button:?}");
             }
             for &from in pages {
-                assert_eq!(nav.next(from, short(Back)), Face);
-                assert_eq!(nav.next(from, short(Select)), if from == Sensor { Page::Picker } else { from });
+                assert_eq!(nav.next(from, short(Back), None), Face);
+                let selected = match from {
+                    Sensor => Page::Picker,
+                    Face if pages.contains(&Sensor) => SportPicker,
+                    _ => from,
+                };
+                assert_eq!(nav.next(from, short(Select), None), selected, "{from:?}");
             }
         }
+    }
+
+    /// The pages off Up and Down's way.
+    const OFF_THE_WAY: [Page; 3] = [Page::Picker, Page::SportPicker, Page::Workout];
+
+    fn every_page() -> impl Iterator<Item = Page> {
+        Page::ALL.into_iter().chain(OFF_THE_WAY)
     }
 
     /// Each page names itself, no two alike.
     #[test]
     fn every_page_has_its_own_name() {
-        let names: std::collections::BTreeSet<_> = Page::ALL.into_iter().chain([Page::Picker]).map(Page::name).collect();
-        assert_eq!(names.len(), Page::ALL.len() + 1);
+        let names: std::collections::BTreeSet<_> = every_page().map(Page::name).collect();
+        assert_eq!(names.len(), Page::ALL.len() + OFF_THE_WAY.len());
         assert_eq!(Page::Picker.name(), "picker");
+        assert_eq!(Page::SportPicker.name(), "sports");
+    }
+
+    #[test]
+    fn only_the_workout_page_records() {
+        assert_eq!(every_page().filter(|p| p.records()).collect::<Vec<_>>(), [Page::Workout]);
+        assert_eq!(Page::Workout.needs(), Page::Sensor);
+        assert!(Page::ALL.iter().all(|p| !p.records() && p.needs() == *p));
+    }
+
+    #[test]
+    fn the_sport_picker_opens_from_the_face_and_opens_a_sport() {
+        use LogicalButton::{Back, Down, Select, Up};
+        for sport in Kind::ALL {
+            let mut nav = Nav::with(&Page::ALL);
+            assert!(nav.press(short(Select), 1_000, None));
+            assert_eq!((nav.page(), nav.deadline_ms(None, None)), (Page::SportPicker, Some(1_000 + GLANCE_MS)));
+            while nav.sport() != sport {
+                assert!(nav.press(short(Down), 2_000, None));
+                assert_eq!(nav.page(), Page::SportPicker);
+            }
+            assert!(nav.press(short(Up), 2_000, None));
+            assert_eq!(nav.sport(), sport.previous());
+            assert!(nav.press(short(Down), 3_000, None));
+            assert_eq!(nav.deadline_ms(None, None), Some(3_000 + GLANCE_MS));
+            for button in LogicalButton::ALL {
+                assert!(!nav.press(Press { button, long: true }, 3_000, None));
+                assert_eq!(action(Page::SportPicker, short(button), None), None);
+            }
+            assert!(nav.press(short(Select), 4_000, None));
+            assert_eq!((nav.page(), nav.workout_sport(None)), (Page::Workout, sport));
+            assert!(nav.press(short(Back), 5_000, None));
+            assert!(nav.press(short(Select), 6_000, None));
+            assert_eq!((nav.page(), nav.sport()), (Page::SportPicker, sport));
+            assert!(nav.press(short(Back), 7_000, None));
+            assert_eq!(nav.page(), Page::Face);
+            assert!(nav.press(short(Select), 8_000, None));
+            assert_eq!(nav.tick(8_000 + GLANCE_MS - 1, None, None), None);
+            assert_eq!(nav.tick(8_000 + GLANCE_MS, None, None), Some(Page::SportPicker));
+            assert_eq!(nav.page(), Page::Face);
+        }
+    }
+
+    #[test]
+    fn select_goes_to_the_recording_while_one_runs() {
+        let select = short(LogicalButton::Select);
+        for recording in Kind::ALL {
+            let mut nav = Nav::with(&Page::ALL);
+            assert!(nav.press(select, 0, Some(recording)));
+            assert_eq!((nav.page(), nav.workout_sport(Some(recording))), (Page::Workout, recording));
+            for sport in Kind::ALL {
+                assert_eq!(Nav { sport, ..nav }.workout_sport(Some(recording)), recording);
+            }
+        }
+    }
+
+    #[test]
+    fn a_recording_begun_under_the_sport_picker_takes_its_place() {
+        let mut nav = Nav::with(&Page::ALL);
+        assert!(nav.press(short(LogicalButton::Select), 1_000, None));
+        assert_eq!(nav.tick(2_000, None, None), None);
+        assert_eq!(nav.tick(2_000, None, Some(Kind::Squash)), Some(Page::SportPicker));
+        assert_eq!((nav.page(), nav.deadline_ms(None, Some(Kind::Squash))), (Page::Workout, None));
+    }
+
+    #[test]
+    fn an_image_without_the_sensor_page_has_no_sports() {
+        let mut nav = Nav::new();
+        for recording in [None, Some(Kind::Squash)] {
+            assert!(!nav.press(short(LogicalButton::Select), 0, recording));
+            assert_eq!(nav.page(), Page::Face);
+        }
+        for page in OFF_THE_WAY {
+            assert!(!nav.show(page, 0), "{page:?}");
+        }
+    }
+
+    #[test]
+    fn up_and_down_from_the_workout_page_go_to_the_face() {
+        let nav = Nav::with(&Page::ALL);
+        for button in [LogicalButton::Up, LogicalButton::Down] {
+            assert_eq!(nav.next(Page::Workout, short(button), None), Page::Face);
+        }
     }
 
     /// Select on the sensor page opens the picker; there Up and Down move its cursor, Select takes a
@@ -456,32 +583,34 @@ mod tests {
         for (button, does) in [(Up, Action::Move(-1)), (Down, Action::Move(1)), (Select, Action::Pick), (Back, Action::LeavePicker)] {
             assert_eq!(action(Page::Picker, short(button), None), Some(does));
             let to = if button == Back { Page::Sensor } else { Page::Picker };
-            assert_eq!(nav.next(Page::Picker, short(button)), to, "{button:?}");
+            assert_eq!(nav.next(Page::Picker, short(button), None), to, "{button:?}");
         }
         assert_eq!(action(Page::Sensor, short(Select), None), Some(Action::OpenPicker));
         assert_eq!(action(Page::Sensor, Press { button: Select, long: true }, None), None);
         assert!(nav.show(Page::Sensor, 0));
-        assert!(nav.press(short(Select), 1_000));
-        assert_eq!((nav.page(), nav.deadline_ms(None, false)), (Page::Picker, Some(1_000 + WORK_MS)));
-        assert_eq!(nav.tick(1_000 + WORK_MS - 1, None, false), None);
-        assert_eq!(nav.tick(1_000 + WORK_MS, None, false), Some(Page::Picker));
+        assert!(nav.press(short(Select), 1_000, None));
+        assert_eq!((nav.page(), nav.deadline_ms(None, None)), (Page::Picker, Some(1_000 + WORK_MS)));
+        assert_eq!(nav.tick(1_000 + WORK_MS - 1, None, None), None);
+        assert_eq!(nav.tick(1_000 + WORK_MS, None, None), Some(Page::Picker));
         assert_eq!(nav.page(), Page::Face);
     }
 
     #[test]
     fn a_page_the_image_lacks_steps_to_the_face() {
         let nav = Nav::new();
-        assert_eq!(nav.next(Page::Bluetooth, short(LogicalButton::Down)), Page::Face);
-        assert_eq!(nav.next(Page::Bluetooth, short(LogicalButton::Up)), Page::Face);
-        assert_eq!(nav.next(Page::Sensor, short(LogicalButton::Down)), Page::Face);
+        assert_eq!(nav.next(Page::Bluetooth, short(LogicalButton::Down), None), Page::Face);
+        assert_eq!(nav.next(Page::Bluetooth, short(LogicalButton::Up), None), Page::Face);
+        assert_eq!(nav.next(Page::Sensor, short(LogicalButton::Down), None), Page::Face);
     }
 
     #[test]
     fn long_presses_move_nothing() {
         let nav = Nav::with(&Page::ALL);
-        for page in Page::ALL {
+        for page in every_page() {
             for button in LogicalButton::ALL {
-                assert_eq!(nav.next(page, Press { button, long: true }), page);
+                for recording in [None, Some(Kind::Cardio)] {
+                    assert_eq!(nav.next(page, Press { button, long: true }, recording), page);
+                }
             }
         }
     }
@@ -490,12 +619,12 @@ mod tests {
     fn down_visits_every_page_and_comes_home() {
         for pages in [&Page::WITHOUT_BLUETOOTH[..], &Page::ALL[..]] {
             let mut nav = Nav::with(pages);
-            let mut seen = [false; Page::ALL.len()];
+            let mut seen = std::collections::BTreeSet::new();
             for t in 0..pages.len() as u64 {
-                seen[nav.page() as usize] = true;
-                nav.press(short(LogicalButton::Down), t);
+                seen.insert(nav.page().name());
+                nav.press(short(LogicalButton::Down), t, None);
             }
-            assert_eq!(seen.iter().filter(|&&s| s).count(), pages.len());
+            assert_eq!(seen.len(), pages.len());
             assert_eq!(nav.page(), Page::Face);
         }
     }
@@ -532,8 +661,8 @@ mod tests {
         for pages in [&Page::WITHOUT_BLUETOOTH[..], &Page::ALL[..]] {
             let mut nav = Nav::with(pages);
             assert!(nav.show(Page::System, 1_000));
-            assert!(!nav.press(short(LogicalButton::Select), 2_000));
-            assert_eq!((nav.page(), nav.deadline_ms(None, false)), (Page::System, Some(2_000 + GLANCE_MS)));
+            assert!(!nav.press(short(LogicalButton::Select), 2_000, None));
+            assert_eq!((nav.page(), nav.deadline_ms(None, None)), (Page::System, Some(2_000 + GLANCE_MS)));
         }
         for pairing in [None, Some(COMPARE)] {
             assert_eq!(action(Page::System, short(LogicalButton::Select), pairing), Some(Action::NextWear));
@@ -565,12 +694,12 @@ mod tests {
     fn a_page_shown_restarts_the_wait_and_one_the_image_lacks_is_not_shown() {
         let mut nav = Nav::with(&Page::ALL);
         assert!(nav.show(Page::Bluetooth, 2_000));
-        assert_eq!((nav.page(), nav.deadline_ms(None, false)), (Page::Bluetooth, Some(2_000 + GLANCE_MS)));
+        assert_eq!((nav.page(), nav.deadline_ms(None, None)), (Page::Bluetooth, Some(2_000 + GLANCE_MS)));
         assert!(!nav.show(Page::Bluetooth, 3_000));
-        assert_eq!(nav.deadline_ms(None, false), Some(3_000 + GLANCE_MS));
+        assert_eq!(nav.deadline_ms(None, None), Some(3_000 + GLANCE_MS));
         let mut without = Nav::new();
         assert!(!without.show(Page::Bluetooth, 2_000));
-        assert_eq!((without.page(), without.deadline_ms(None, false)), (Page::Face, None));
+        assert_eq!((without.page(), without.deadline_ms(None, None)), (Page::Face, None));
     }
 
     /// Glanced at, a page goes in seconds; worked at, in minutes, long enough to watch a strap's
@@ -578,17 +707,17 @@ mod tests {
     #[test]
     fn each_page_waits_as_long_as_it_is_used() {
         for pairing in [None, Some(PASSKEY), Some(COMPARE)] {
-            assert_eq!(Page::Face.wait_ms(pairing, false), None);
-            for page in [Page::Battery, Page::System, Page::About] {
-                assert_eq!(page.wait_ms(pairing, false), Some(GLANCE_MS), "{page:?}");
+            assert_eq!(Page::Face.wait_ms(pairing, None), None);
+            for page in [Page::Battery, Page::System, Page::About, Page::SportPicker] {
+                assert_eq!(page.wait_ms(pairing, None), Some(GLANCE_MS), "{page:?}");
             }
-            for page in [Page::Sensor, Page::Picker, Page::Workout, Page::Squash, Page::Volleyball] {
-                assert_eq!(page.wait_ms(pairing, false), Some(WORK_MS), "{page:?}");
+            for page in [Page::Sensor, Page::Picker, Page::Workout] {
+                assert_eq!(page.wait_ms(pairing, None), Some(WORK_MS), "{page:?}");
             }
         }
-        assert_eq!(Page::Bluetooth.wait_ms(None, false), Some(GLANCE_MS));
-        assert_eq!(Page::Bluetooth.wait_ms(Some(PASSKEY), false), None);
-        assert_eq!(Page::Bluetooth.wait_ms(Some(COMPARE), false), None);
+        assert_eq!(Page::Bluetooth.wait_ms(None, None), Some(GLANCE_MS));
+        assert_eq!(Page::Bluetooth.wait_ms(Some(PASSKEY), None), None);
+        assert_eq!(Page::Bluetooth.wait_ms(Some(COMPARE), None), None);
     }
 
     /// A pairing's digits keep the Bluetooth page up however long they wait; once they go, the
@@ -598,30 +727,30 @@ mod tests {
         for pairing in [PASSKEY, COMPARE] {
             let mut nav = Nav::with(&Page::ALL);
             assert!(nav.show(Page::Bluetooth, 1_000));
-            assert_eq!(nav.deadline_ms(Some(pairing), false), None);
-            assert_eq!(nav.tick(u64::MAX, Some(pairing), false), None);
+            assert_eq!(nav.deadline_ms(Some(pairing), None), None);
+            assert_eq!(nav.tick(u64::MAX, Some(pairing), None), None);
             assert_eq!(nav.page(), Page::Bluetooth);
             // Held up while the digits wait, the page is shown again on each pass.
             assert!(!nav.show(Page::Bluetooth, 50_000));
-            assert_eq!(nav.tick(50_000 + GLANCE_MS - 1, None, false), None);
-            assert_eq!(nav.tick(50_000 + GLANCE_MS, None, false), Some(Page::Bluetooth));
+            assert_eq!(nav.tick(50_000 + GLANCE_MS - 1, None, None), None);
+            assert_eq!(nav.tick(50_000 + GLANCE_MS, None, None), Some(Page::Bluetooth));
         }
     }
 
     #[test]
     fn a_page_times_out_to_the_face_and_a_press_restarts_the_wait() {
         let mut nav = Nav::new();
-        assert_eq!(nav.deadline_ms(None, false), None);
-        assert!(nav.press(short(LogicalButton::Down), 1_000));
-        assert_eq!(nav.deadline_ms(None, false), Some(1_000 + GLANCE_MS));
-        assert_eq!(nav.tick(1_000 + GLANCE_MS - 1, None, false), None);
-        assert!(!nav.press(short(LogicalButton::Select), 5_000));
-        assert_eq!(nav.tick(1_000 + GLANCE_MS, None, false), None);
+        assert_eq!(nav.deadline_ms(None, None), None);
+        assert!(nav.press(short(LogicalButton::Down), 1_000, None));
+        assert_eq!(nav.deadline_ms(None, None), Some(1_000 + GLANCE_MS));
+        assert_eq!(nav.tick(1_000 + GLANCE_MS - 1, None, None), None);
+        assert!(!nav.press(short(LogicalButton::Select), 5_000, None));
+        assert_eq!(nav.tick(1_000 + GLANCE_MS, None, None), None);
         assert_eq!(nav.page(), Page::Battery);
-        assert_eq!(nav.tick(5_000 + GLANCE_MS, None, false), Some(Page::Battery));
+        assert_eq!(nav.tick(5_000 + GLANCE_MS, None, None), Some(Page::Battery));
         assert_eq!(nav.page(), Page::Face);
-        assert_eq!(nav.deadline_ms(None, false), None);
-        assert_eq!(nav.tick(u64::MAX, None, false), None);
+        assert_eq!(nav.deadline_ms(None, None), None);
+        assert_eq!(nav.tick(u64::MAX, None, None), None);
     }
 
     /// The sensor page outlasts a glance and goes once its own wait has passed; a press restarts it.
@@ -629,46 +758,35 @@ mod tests {
     fn the_sensor_page_waits_minutes_and_a_press_restarts_the_wait() {
         let mut nav = Nav::with(&Page::ALL);
         assert!(nav.show(Page::Sensor, 0));
-        assert_eq!(nav.tick(GLANCE_MS, None, false), None);
-        assert!(!nav.press(Press { button: LogicalButton::Down, long: true }, 60_000));
-        assert_eq!(nav.tick(WORK_MS, None, false), None);
-        assert_eq!(nav.tick(60_000 + WORK_MS, None, false), Some(Page::Sensor));
+        assert_eq!(nav.tick(GLANCE_MS, None, None), None);
+        assert!(!nav.press(Press { button: LogicalButton::Down, long: true }, 60_000, None));
+        assert_eq!(nav.tick(WORK_MS, None, None), None);
+        assert_eq!(nav.tick(60_000 + WORK_MS, None, None), Some(Page::Sensor));
     }
 
-    /// A recording keeps a workout page up, and only those pages; once it ends the page's usual
+    /// A recording keeps the workout page up, and only that page; once it ends the page's usual
     /// wait runs from the last press.
     #[test]
-    fn the_workout_pages_stay_while_recording() {
-        for page in Page::ALL.into_iter().chain([Page::Picker]) {
-            let kind = match page {
-                Page::Workout => Some(RecordingPage::Cardio),
-                Page::Squash => Some(RecordingPage::Squash),
-                Page::Volleyball => Some(RecordingPage::Volleyball),
-                _ => None,
-            };
-            assert_eq!(page.recording_kind(), kind, "{page:?}");
-            if kind.is_none() {
-                assert_eq!(page.wait_ms(None, true), page.wait_ms(None, false), "{page:?}");
-            }
+    fn the_workout_page_stays_while_recording() {
+        for page in every_page().filter(|p| !p.records()) {
+            assert_eq!(page.wait_ms(None, Some(Kind::Cardio)), page.wait_ms(None, None), "{page:?}");
         }
-        for page in [Page::Workout, Page::Squash, Page::Volleyball] {
-            let mut nav = Nav::with(&Page::ALL);
-            assert!(nav.show(page, 1_000));
-            assert_eq!(nav.deadline_ms(None, true), None);
-            assert_eq!(nav.tick(u64::MAX, None, true), None);
-            assert_eq!(nav.tick(1_000 + WORK_MS - 1, None, false), None);
-            assert_eq!(nav.tick(1_000 + WORK_MS, None, false), Some(page));
-            assert!(!Nav::new().show(page, 0), "not in an image without Bluetooth");
-        }
+        let mut nav = Nav::with(&Page::ALL);
+        assert!(nav.show(Page::Workout, 1_000));
+        assert_eq!(nav.deadline_ms(None, Some(Kind::Cardio)), None);
+        assert_eq!(nav.tick(u64::MAX, None, Some(Kind::Cardio)), None);
+        assert_eq!(nav.tick(1_000 + WORK_MS - 1, None, None), None);
+        assert_eq!(nav.tick(1_000 + WORK_MS, None, None), Some(Page::Workout));
+        assert!(!Nav::new().show(Page::Workout, 0), "not in an image without Bluetooth");
     }
 
     #[test]
     fn the_face_never_times_out_and_the_deadline_saturates() {
         let mut nav = Nav::new();
-        assert!(!nav.press(short(LogicalButton::Back), 0));
-        assert_eq!(nav.tick(u64::MAX, None, false), None);
-        nav.press(short(LogicalButton::Up), u64::MAX - 1);
-        assert_eq!(nav.deadline_ms(None, false), Some(u64::MAX));
-        assert_eq!(nav.tick(u64::MAX, None, false), Some(Page::About));
+        assert!(!nav.press(short(LogicalButton::Back), 0, None));
+        assert_eq!(nav.tick(u64::MAX, None, None), None);
+        nav.press(short(LogicalButton::Up), u64::MAX - 1, None);
+        assert_eq!(nav.deadline_ms(None, None), Some(u64::MAX));
+        assert_eq!(nav.tick(u64::MAX, None, None), Some(Page::About));
     }
 }
