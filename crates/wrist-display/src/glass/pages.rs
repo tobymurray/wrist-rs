@@ -13,6 +13,8 @@ use crate::panel::Rotation;
 
 use wrist_ble::policy::phone::Ask;
 use wrist_ble::policy::status::{PhoneStatus, Unreachable};
+use wrist_logic::pages::LogicalButton;
+use wrist_logic::wear::{PhysicalButton, WearOrientation};
 use wrist_logic::workout::Refusal;
 
 use crate::glass::peers::{phone_link, Reading, Row, Sensor};
@@ -243,6 +245,34 @@ pub fn compose_about(a: &About<'_>, locale: &Locale, faces: &Faces) -> (Glass, S
         let at = if rest.is_empty() { ABOUT_SUFFIX } else { ABOUT_CRC };
         b.at(faces.id, at, |l| l.push_verbatim(core::str::from_utf8(&text).unwrap_or("")));
     }
+    (b.glass, b.short)
+}
+
+const SYSTEM_WEAR: i32 = 117;
+const SYSTEM_CHANGE: [i32; 2] = [152, 176];
+
+/// How the watch is worn, and under it the corner of the picture whose button, Select, changes it.
+#[must_use]
+pub fn compose_system(wear: WearOrientation, locale: &Locale, faces: &Faces) -> (Glass, Short) {
+    let mut b = Builder::new();
+    b.at(faces.words, TITLE, |l| locale.message(l, Msg::SystemTitle));
+    b.at(faces.words, SYSTEM_WEAR, |l| {
+        locale.message(
+            l,
+            match wear {
+                WearOrientation::LeftWrist => Msg::SystemWearLeft,
+                WearOrientation::RightWristMirrored => Msg::SystemWearRight,
+                WearOrientation::Inverted180 => Msg::SystemWearInverted,
+            },
+        )
+    });
+    let change = match wear.drawn_for(LogicalButton::Select) {
+        PhysicalButton::TopLeft => Msg::SystemChangeTopLeft,
+        PhysicalButton::TopRight => Msg::SystemChangeTopRight,
+        PhysicalButton::BottomLeft => Msg::SystemChangeBottomLeft,
+        PhysicalButton::BottomRight => Msg::SystemChangeBottomRight,
+    };
+    b.wrapped(faces.id, SYSTEM_CHANGE, |l| locale.message(l, change));
     (b.glass, b.short)
 }
 

@@ -4,7 +4,7 @@ use inscribed_disc::audit::off_glass;
 use inscribed_disc::{Abgr2222, Clip, Surface};
 use wrist_ble::policy::phone::Ask;
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, compose_picker, compose_restart, compose_sensor, compose_workout, render, About, Battery, Bluetooth, Clock, Date, Faces, KeyNotice, Label, Picker,
+    compose, compose_about, compose_battery, compose_bluetooth, compose_picker, compose_restart, compose_sensor, compose_system, compose_workout, render, About, Battery, Bluetooth, Clock, Date, Faces, KeyNotice, Label, Picker,
     ChosenPage, PickerRow, PickerScan, Recording, Restart, Short, Status, Workout,
     ATKINSON, EN_GB,
     POPPINS,
@@ -88,7 +88,7 @@ fn typical() -> Status {
     }
 }
 
-/// Every page at its extremes in both typefaces: the face's cases, then the battery and about pages'.
+/// Every page at its extremes in both typefaces: the face's cases, then the other pages'.
 fn every_page() -> Vec<(String, (Glass, Short))> {
     FAMILIES.iter().flat_map(|f| pages(f).into_iter().map(|(name, g)| (format!("{}/{name}", f.name), g))).collect()
 }
@@ -114,6 +114,9 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
     ];
     for (name, a) in abouts {
         all.push((format!("about-{name}"), compose_about(&a, &EN_GB, faces)));
+    }
+    for wear in WearOrientation::ALL {
+        all.push((format!("system-{}", wear.name()), compose_system(wear, &EN_GB, faces)));
     }
     for (name, r) in [("restart-in-3", Restart::In(3)), ("restart-in-max", Restart::In(u8::MAX)), ("restart-now", Restart::Now)] {
         all.push((name.to_owned(), compose_restart(r, Rotation::Upright, &EN_GB, faces)));
@@ -414,6 +417,16 @@ fn the_pages_read_right() {
             };
             let (glass, short) = compose_restart(Restart::Now, Rotation::of(wear), &EN_GB, faces);
             assert_eq!(texts(&glass), ["Restarting", "for USB mode, hold", corner], "{wear:?}");
+            assert_eq!(short, 0, "{wear:?}");
+        }
+        for (wear, words, corner) in [
+            (WearOrientation::LeftWrist, "left wrist", "top-right"),
+            (WearOrientation::RightWristMirrored, "right wrist", "top-left"),
+            (WearOrientation::Inverted180, "upside down", "top-right"),
+        ] {
+            let (glass, short) = compose_system(wear, &EN_GB, faces);
+            let hint = texts(&glass)[2..].join(" ");
+            assert_eq!((&texts(&glass)[..2], hint.as_str()), (&["SYSTEM", words][..], format!("press {corner} to change").as_str()), "{wear:?}");
             assert_eq!(short, 0, "{wear:?}");
         }
         let (glass, _) = compose_about(&About { version: "0.1.0", build: "5784ec72019b-dirty", crc: None }, &EN_GB, faces);

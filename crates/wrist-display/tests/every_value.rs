@@ -1,9 +1,10 @@
 //! Every value each slot can hold fits it, to the pixel, in every built-in locale and both
 //! typefaces, without touching another line, so no locale's data or translation can cut a line.
 
-use wrist_display::glass::pages::{compose, compose_about, compose_battery, About, Battery, Clock, Date, Faces, Short, Status, ATKINSON, BUILT_IN, POPPINS};
+use wrist_display::glass::pages::{compose, compose_about, compose_battery, compose_system, About, Battery, Clock, Date, Faces, Short, Status, ATKINSON, BUILT_IN, POPPINS};
 use wrist_display::glass::peers::Row;
 use wrist_display::glass::text::{Glass, Placed};
+use wrist_logic::wear::WearOrientation;
 
 const FAMILIES: [&Faces; 2] = [&POPPINS, &ATKINSON];
 
@@ -101,6 +102,15 @@ fn every_reading_fits_the_battery_page() {
                     whole(&format!("{} {} {mv} mV", faces.name, l.tag), (glass, short));
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn every_wear_fits_the_system_page() {
+    for (faces, l) in FAMILIES.iter().flat_map(|f| BUILT_IN.iter().map(move |l| (f, l))) {
+        for wear in WearOrientation::ALL {
+            whole(&format!("{} {} {}", faces.name, l.tag, wear.name()), compose_system(wear, l, faces));
         }
     }
 }

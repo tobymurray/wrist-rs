@@ -676,7 +676,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
         }
         b"ping" => uart.write_line("[usb] pong"),
         rest if rest == b"press" || rest.starts_with(b"press ") => press(&rest[5..], uart),
-        rest if rest == b"wear" || rest.starts_with(b"wear ") => wear(&rest[4..], uart).await,
+        rest if rest == b"wear" || rest.starts_with(b"wear ") => wear(&rest[4..], uart),
         rest if rest.trim_ascii_end() == b"page" => crate::glass::write_page(uart).await,
         rest if rest.starts_with(b"page restarting") => crate::restart_preview(&rest[15..], uart).await,
         rest if rest.starts_with(b"page ") => crate::glass::command(&rest[4..], uart),
@@ -712,7 +712,7 @@ fn press(args: &[u8], uart: Uart) {
     use wrist_logic::wear::PhysicalButton;
     let mut words = core::str::from_utf8(args).unwrap_or("").split_whitespace();
     let button = match words.next() {
-        Some("pin") => words.next().and_then(PhysicalButton::parse).map(|b| crate::wear().map(b)),
+        Some("pin") => words.next().and_then(PhysicalButton::parse).map(|b| crate::settings::worn().map(b)),
         word => word.and_then(LogicalButton::parse),
     };
     let long = match words.next() {
@@ -731,20 +731,17 @@ fn press(args: &[u8], uart: Uart) {
 }
 
 /// `wear [left|mirrored|inverted]`: how the watch is worn, and what each button means.
-async fn wear(args: &[u8], uart: Uart) {
+fn wear(args: &[u8], uart: Uart) {
     use wrist_logic::pages::LogicalButton;
     use wrist_logic::wear::WearOrientation;
     match core::str::from_utf8(args).unwrap_or("").trim() {
         "" => {}
         word => match WearOrientation::parse(word) {
-            Some(w) => {
-                crate::set_wear(w);
-                crate::settings::change(|p| p.wear = w, uart).await;
-            }
+            Some(w) => crate::settings::wear(w),
             None => return uart.write_line("[wear] usage: wear [left|mirrored|inverted]"),
         },
     }
-    let w = crate::wear();
+    let w = crate::settings::worn();
     uart.write_str("[wear] ");
     uart.write_str(w.name());
     uart.write_str(":");

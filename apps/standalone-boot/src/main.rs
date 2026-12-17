@@ -61,7 +61,7 @@ use wrist_board::{light, pins};
 use wrist_logic::cadence::Cadence;
 use wrist_logic::buttons::{Buttons, Sampled, SAMPLE_MS};
 use wrist_logic::pages::{Action, Nav, Page, Press};
-use wrist_logic::wear::{PhysicalButton, WearOrientation};
+use wrist_logic::wear::PhysicalButton;
 
 use crate::mmio::{
     enable_clock, gpio, modify32, read32, write32, DBGMCU_IDCODE, FLASH_ACR, FLASH_OPTR, GPIOC_BASE, GPIO_BSRR, GPIO_IDR, GPIO_MODER, GPIO_OSPEEDR,
@@ -466,6 +466,7 @@ fn main() -> ! {
         spawn(spawner, "haptic", haptic::serve().unwrap());
         spawn(spawner, "alarm", alarm::run().unwrap());
         spawn(spawner, "workout", workout::record().unwrap());
+        spawn(spawner, "settings", settings::saves().unwrap());
         if let Some(pins) = usb {
             spawn(spawner, "usb", console::service(pins, flash).unwrap());
         }
@@ -701,17 +702,6 @@ impl ButtonLines {
     }
 }
 
-/// How the watch is worn: what each button means.
-static WEAR: AtomicU8 = AtomicU8::new(WearOrientation::LeftWrist.to_u8());
-
-pub fn wear() -> WearOrientation {
-    WearOrientation::from_u8(WEAR.load(Ordering::Relaxed))
-}
-
-pub fn set_wear(wear: WearOrientation) {
-    WEAR.store(wear.to_u8(), Ordering::Relaxed);
-    wake_display();
-}
 
 /// Short presses, and the button edges that woke the button task, for `power`.
 static PRESSES: AtomicU32 = AtomicU32::new(0);
@@ -924,7 +914,7 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
         watchdog::refresh();
         let down = buttons_down();
         let was_held = buttons.held();
-        match buttons.sample(down, wear()) {
+        match buttons.sample(down, settings::worn()) {
             Sampled::Nothing => {}
             Sampled::Press(press) => {
                 if !press.long {
@@ -1105,7 +1095,7 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
         left_page(before);
     }
     if let Some(action) = action {
-        act(action);
+        act(uart, action);
         wake_display();
     }
     if moved {
@@ -1177,7 +1167,7 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
         }
         let restart = restart_screen();
         // A new turn rewrites every line.
-        let now_turned = Rotation::of(wear());
+        let now_turned = Rotation::of(settings::worn());
         if now_turned != rotation {
             rotation = now_turned;
             drawn = None;
@@ -1250,22 +1240,38 @@ fn pairing() -> Option<wrist_ble::policy::phone::Ask> {
     None
 }
 
-fn act(action: Action) {
-    #[cfg(feature = "ble")]
+fn act(uart: Uart, action: Action) {
     match action {
+        Action::NextWear => next_wear(uart),
+        #[cfg(feature = "ble")]
         Action::ToggleBluetooth => ble::toggle(),
+        #[cfg(feature = "ble")]
         Action::Compare(value, yes) => ble::answer(value, yes),
+        #[cfg(feature = "ble")]
         Action::OpenPicker => ble::picker::open(),
+        #[cfg(feature = "ble")]
         Action::Move(by) => ble::picker::step(by),
+        #[cfg(feature = "ble")]
         Action::Pick => {
             if ble::picker::pick() {
                 show_page(Page::Sensor);
             }
         }
+        #[cfg(feature = "ble")]
         Action::LeavePicker => ble::picker::close(),
+        #[cfg(not(feature = "ble"))]
+        _ => {}
     }
-    #[cfg(not(feature = "ble"))]
-    let _ = action;
+}
+
+/// The system page's Select: the next wear at once, saved after.
+fn next_wear(uart: Uart) {
+    let w = settings::worn().next();
+    settings::wear(w);
+    uart.write_str("[wear] ");
+    uart.write_str(w.name());
+    uart.write_str(" from the system page: select=");
+    uart.write_line(w.button_for(wrist_logic::pages::LogicalButton::Select).label());
 }
 
 /// The page, or the reset's screen or the console's stress screen in its place.
@@ -1295,6 +1301,7 @@ fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: 
         (Page::Sensor, _) => pages::compose_sensor(&ble::sensor(), locale, pages::FACES),
         #[cfg(feature = "ble")]
         (Page::Picker, _) => pages::compose_picker(&ble::picker::view(), locale, pages::FACES),
+        (Page::System, _) => pages::compose_system(settings::worn(), locale, pages::FACES),
         (Page::About, _) => pages::compose_about(
             &pages::About {
                 version: version::VERSION,

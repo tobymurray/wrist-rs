@@ -4,6 +4,7 @@
 //!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 07:00 face.raw
 //!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 recording face.raw
 //!     cargo run -p wrist-display --example face -- battery 100 4405 usb battery.raw
+//!     cargo run -p wrist-display --example face -- system mirrored system.raw
 //!     cargo run -p wrist-display --example face -- about 0.1.0 5784ec72019b about.raw
 //!     cargo run -p wrist-display --example face -- bluetooth pairing compare:042517 2 bt.raw
 //!     cargo run -p wrist-display --example face -- bluetooth discoverable - old-key bt.raw
@@ -23,7 +24,7 @@
 
 use wrist_ble::policy::phone::Ask;
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_workout, render, About, Battery, Bluetooth, Clock, Date, KeyNotice,
+    compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_system, compose_workout, render, About, Battery, Bluetooth, Clock, Date, KeyNotice,
     Recording, Restart, Status, Workout, WorkoutTitle, EN_GB, FACES,
 };
 use wrist_display::glass::peers::Sensor;
@@ -33,6 +34,7 @@ use wrist_display::l10n::Msg;
 use wrist_display::panel::Rotation;
 use wrist_display::glass::stress::{compose_stress, Stress};
 use wrist_display::glass::{HEIGHT, WIDTH};
+use wrist_logic::wear::WearOrientation;
 use wrist_logic::workout::Refusal;
 
 fn arg(s: &str) -> Option<&str> {
@@ -76,6 +78,19 @@ fn workout(form: &[String]) -> Workout {
     }
 }
 
+fn usage() -> ! {
+    eprintln!("usage: face HH:MM YYYY-MM-DD PERCENT [ALARM-HH:MM|see-bluetooth] [recording] OUT.raw");
+    eprintln!("       face battery PERCENT MV usb|cell OUT.raw");
+    eprintln!("       face system left|mirrored|inverted OUT.raw");
+    eprintln!("       face about VERSION BUILD OUT.raw   ('-' for unset)");
+    eprintln!("       face workout ready none|off|BPM ROOM-S|- full|clock|log|- OUT.raw");
+    eprintln!("       face workout running none|off|BPM ELAPSED-S LAPS OUT.raw");
+    eprintln!("       face workout stop none|off|BPM OUT.raw");
+    eprintln!("       face restart now|turned|SECONDS OUT.raw");
+    eprintln!("       face stress KIND STEP OUT.raw");
+    std::process::exit(2);
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let recording = args.first().is_some_and(|a| a != "workout") && args.iter().any(|a| a == "recording");
@@ -104,6 +119,9 @@ fn main() {
                 s => (Restart::In(s.parse().expect("now, turned or seconds")), Rotation::Upright),
             };
             compose_restart(r, rotation, &EN_GB, FACES)
+        }
+        [page, wear, _] if page == "system" => {
+            compose_system(WearOrientation::parse(wear).expect("left, mirrored or inverted"), &EN_GB, FACES)
         }
         [page, version, build, _] if page == "about" => compose_about(&About { version, build, crc: None }, &EN_GB, FACES),
         [page, link, prompt, bonded, _] if page == "bluetooth" => {
@@ -162,17 +180,7 @@ fn main() {
             });
             compose(&Status { clock, date, soc_pct, alarm, ringing: false, missed: false, see_bluetooth, row: wrist_display::glass::peers::Row::default(), recording }, &EN_GB, FACES)
         }
-        _ => {
-            eprintln!("usage: face HH:MM YYYY-MM-DD PERCENT [ALARM-HH:MM|see-bluetooth] [recording] OUT.raw");
-            eprintln!("       face battery PERCENT MV usb|cell OUT.raw");
-            eprintln!("       face about VERSION BUILD OUT.raw   ('-' for unset)");
-            eprintln!("       face workout ready none|off|BPM ROOM-S|- full|clock|log|- OUT.raw");
-            eprintln!("       face workout running none|off|BPM ELAPSED-S LAPS OUT.raw");
-            eprintln!("       face workout stop none|off|BPM OUT.raw");
-            eprintln!("       face restart now|turned|SECONDS OUT.raw");
-            eprintln!("       face stress KIND STEP OUT.raw");
-            std::process::exit(2);
-        }
+        _ => usage(),
     };
     assert!(stress || short == 0, "a line did not fit");
     let mut fb = vec![0u8; (WIDTH * HEIGHT) as usize];

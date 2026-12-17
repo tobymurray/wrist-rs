@@ -2,10 +2,11 @@
 
 use wrist_ble::policy::phone::Ask;
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, render, repaint, About, Battery, Bluetooth, Clock, Date, Faces,
+    compose, compose_about, compose_battery, compose_bluetooth, compose_system, render, repaint, About, Battery, Bluetooth, Clock, Date, Faces,
     Status, ATKINSON, BUILT_IN, EN_GB, POPPINS,
 };
 use wrist_display::glass::scene::Scene;
+use wrist_logic::wear::WearOrientation;
 use wrist_display::glass::stress::{compose_stress, Stress};
 use wrist_display::glass::text::{strips, Glass, Line};
 use wrist_display::glass::{HEIGHT, WIDTH};
@@ -90,6 +91,9 @@ fn between_every_page_and_locale() {
             frames.push(compose(&Status { clock: Some(Clock { h: 23, m: 59, s: 0 }), date: Some(Date { year: 2026, month: 9, day: 30 }), soc_pct: Some(100), ..Status::default() }, l, faces).0);
             frames.push(compose_battery(&Battery { soc_pct: Some(5), cell_mv: Some(3412), external: Some(true) }, l, faces).0);
             frames.push(compose_battery(&Battery::default(), l, faces).0);
+            for wear in WearOrientation::ALL {
+                frames.push(compose_system(wear, l, faces).0);
+            }
             frames.push(compose_about(&About { version: "0.2.0", build: "5784ec72019b-dirty", crc: None }, l, faces).0);
             frames.push(compose_about(&About { version: "100.100.100", build: "a-name-longer-than-1", crc: None }, l, faces).0);
         }

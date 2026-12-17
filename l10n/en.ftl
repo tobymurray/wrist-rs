@@ -34,6 +34,21 @@ battery-input-usb = input USB
 battery-input-cell = input cell
 battery-input-unknown = input ?
 
+## System
+
+# The page's title, in capitals like the other pages'.
+system-title = SYSTEM
+# How the watch is worn: on the left wrist, on the right wrist with the buttons' sides swapped,
+# or upside down with the picture turned.
+system-wear-left = left wrist
+system-wear-right = right wrist
+system-wear-inverted = upside down
+# Under the wear: the corner of the picture whose button changes it, which moves with each change.
+system-change-top-left = press top-left to change
+system-change-top-right = press top-right to change
+system-change-bottom-left = press bottom-left to change
+system-change-bottom-right = press bottom-right to change
+
 ## About
 
 about-title = ABOUT
