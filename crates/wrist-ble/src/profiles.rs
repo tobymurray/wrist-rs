@@ -161,15 +161,16 @@ pub mod revolutions {
     /// reads as stopped.
     pub const STALL: Millis = Millis::secs(4);
 
-    /// A faster pair is a jump in the total, not turning.
-    pub const MAX_RPM: u32 = 2000;
-
     /// Turns one running total of one link into a rate; a new link takes a new one.
     #[derive(Clone, Copy, Debug)]
     pub struct Estimator {
         max: u32,
         ticks_per_s: u32,
+        max_rpm: u32,
         anchor: Option<Anchor>,
+        /// Whether a measurement [`STALL`] after the anchor showed no revolution, so the next pair
+        /// spans a stop if its event time can hold one.
+        stopped: bool,
         last: Turning,
     }
 
@@ -201,9 +202,10 @@ pub mod revolutions {
     }
 
     impl Estimator {
-        /// A total that wraps after `max`, with event times in `1 / ticks_per_s` s.
-        pub(super) const fn new(max: u32, ticks_per_s: u32) -> Self {
-            Self { max, ticks_per_s, anchor: None, last: Turning::Unknown }
+        /// A total that wraps after `max`, with event times in `1 / ticks_per_s` s, where a pair
+        /// faster than `max_rpm` is a jump in the total.
+        pub(super) const fn new(max: u32, ticks_per_s: u32, max_rpm: u32) -> Self {
+            Self { max, ticks_per_s, max_rpm, anchor: None, stopped: false, last: Turning::Unknown }
         }
 
         pub fn update(&mut self, revolutions: u32, last_event: u16, now: Instant) -> Turning {
@@ -213,6 +215,9 @@ pub mod revolutions {
             };
             let revs = revolutions.wrapping_sub(a.revolutions) & self.max;
             if revs == 0 {
+                if now.since(a.at) >= STALL {
+                    self.stopped = true;
+                }
                 return self.at(now);
             }
             let ticks = last_event.wrapping_sub(a.last_event);
@@ -223,12 +228,16 @@ pub mod revolutions {
             }
             self.anchor = Some(Anchor { revolutions, last_event, at: now, timed: true });
             let gap = now.since(a.at);
+            let stopped = core::mem::take(&mut self.stopped);
             let rate = Rate { revolutions: revs, ticks, ticks_per_s: self.ticks_per_s };
             self.last = if !a.timed {
                 if gap >= STALL { Turning::Stopped } else { Turning::Unknown }
-            } else if gap.0 >= self.wrap_ms() / 2 || rate.slower_than(STALL) {
+            } else if gap.0 >= self.wrap_ms() / 2
+                || rate.slower_than(STALL)
+                || (stopped && Rate { revolutions: 1, ..rate }.slower_than(STALL))
+            {
                 Turning::Stopped
-            } else if rate.scaled(60) > u64::from(MAX_RPM) {
+            } else if rate.scaled(60) > u64::from(self.max_rpm) {
                 Turning::Unknown
             } else {
                 Turning::Rate(rate)
@@ -323,6 +332,11 @@ pub mod csc {
 
     const TICKS_PER_S: u32 = 1024;
 
+    /// A faster crank is a jump in its total, not pedalling.
+    const CRANK_MAX_RPM: u32 = 2000;
+    /// A speed sensor may time a trainer's roller, as small as 94 mm, rather than a wheel.
+    const WHEEL_MAX_RPM: u32 = 15_000;
+
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Wheel {
         /// A running total.
@@ -342,13 +356,13 @@ pub mod csc {
     /// An estimator for [`Crank`] data.
     #[must_use]
     pub const fn crank_estimator() -> Estimator {
-        Estimator::new(u16::MAX as u32, TICKS_PER_S)
+        Estimator::new(u16::MAX as u32, TICKS_PER_S, CRANK_MAX_RPM)
     }
 
     /// An estimator for [`Wheel`] data.
     #[must_use]
     pub const fn wheel_estimator() -> Estimator {
-        Estimator::new(u32::MAX, TICKS_PER_S)
+        Estimator::new(u32::MAX, TICKS_PER_S, WHEEL_MAX_RPM)
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

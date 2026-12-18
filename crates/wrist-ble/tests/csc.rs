@@ -204,3 +204,88 @@ fn a_jump_or_a_wheel_rolled_back_gives_no_rate() {
     let Turning::Rate(r) = w.update(60_001, 5632, ms(5500)) else { panic!() };
     assert_eq!(r.mm_per_s(2105), 2105);
 }
+
+#[test]
+fn one_revolution_in_exactly_the_stall_is_turning() {
+    let mut e = crank_estimator();
+    crank(&mut e, 0, &[(10, 0)]);
+    assert_eq!(e.update(11, 4096, ms(4000)), Turning::Stopped);
+    assert_eq!(rpm(e.update(12, 8192, ms(8000))), Some(15));
+    assert_eq!(e.update(13, 12_289, ms(12_000)), Turning::Stopped);
+}
+
+#[test]
+fn a_coast_ended_by_two_revolutions_at_once_is_a_stop() {
+    let mut e = crank_estimator();
+    crank(&mut e, 0, &[(10, 0), (11, 683), (12, 1366)]);
+    // Coasting with the crank still, then two revolutions in one measurement: averaged over
+    // the coast they read 22 rpm.
+    assert_eq!(crank(&mut e, 3, &[(12, 1366); 4]), Turning::Stopped);
+    assert_eq!(crank(&mut e, 7, &[(14, 7066)]), Turning::Stopped);
+    assert_eq!(rpm(crank(&mut e, 8, &[(16, 8432)])), Some(90));
+}
+
+#[test]
+fn a_late_measurement_is_no_stop_when_its_revolution_was_not() {
+    let mut e = crank_estimator();
+    e.update(10, 0, ms(0));
+    e.update(11, 3413, ms(3500));
+    assert_eq!(rpm(e.update(12, 6826, ms(7000))), Some(18));
+    // A measurement taken before the next revolution ended, delivered late.
+    assert_eq!(e.update(12, 6826, ms(11_000)), Turning::Stopped);
+    assert_eq!(rpm(e.update(13, 10_240, ms(11_100))), Some(18));
+    // Two revolutions in one measurement, long after the stop.
+    assert_eq!(rpm(e.update(15, 17_066, ms(17_900))), Some(18));
+}
+
+#[test]
+fn a_late_measurement_then_two_revolutions_is_no_stop() {
+    let mut e = crank_estimator();
+    e.update(10, 0, ms(0));
+    e.update(11, 1536, ms(1600));
+    assert_eq!(rpm(e.update(12, 3072, ms(3100))), Some(40));
+    // A measurement delayed past the stall, then two revolutions in 3 s: no room for a stop.
+    assert_eq!(e.update(12, 3072, ms(7150)), Turning::Stopped);
+    assert_eq!(rpm(e.update(14, 6144, ms(7160))), Some(40));
+}
+
+#[test]
+fn a_slow_crank_with_lost_measurements_is_no_stop() {
+    let mut e = crank_estimator();
+    e.update(10, 0, ms(0));
+    e.update(11, 3072, ms(3100));
+    assert_eq!(rpm(e.update(12, 6144, ms(6100))), Some(20));
+    e.update(12, 6144, ms(7100));
+    // 20 rpm, with the measurements after 7 s lost.
+    assert_eq!(rpm(e.update(14, 12_288, ms(12_100))), Some(20));
+}
+
+#[test]
+fn a_pair_whose_event_time_may_have_wrapped_is_no_rate() {
+    let mut e = crank_estimator();
+    // A revolution that ended at 8 s, received at 40 s.
+    e.update(100, 0, ms(0));
+    e.update(101, 8192, ms(40_000));
+    // Two revolutions 64.5 s of event time later, received 32.5 s on: wrapped, they read 240 rpm.
+    assert!(!matches!(e.update(103, 8704, ms(72_500)), Turning::Rate(_)));
+}
+
+#[test]
+fn a_crank_faster_than_any_rider_is_a_jump() {
+    let mut e = crank_estimator();
+    e.update(0, 0, ms(0));
+    e.update(100, 3072, ms(3000));
+    // 100 revolutions in 3 s is 2000 rpm; one more is a jump.
+    assert_eq!(rpm(e.update(200, 6144, ms(6000))), Some(2000));
+    assert_eq!(e.update(301, 9216, ms(9000)), Turning::Unknown);
+}
+
+#[test]
+fn a_trainer_roller_gives_a_speed() {
+    // A 94 mm roller turning 88 times a second, 5280 rpm.
+    let mut w = wheel_estimator();
+    w.update(0, 0, ms(0));
+    w.update(88, 1024, ms(1000));
+    let Turning::Rate(r) = w.update(176, 2048, ms(2000)) else { panic!() };
+    assert_eq!(r.mm_per_s(94), 8272);
+}
