@@ -1,0 +1,22 @@
+[package]
+name = "wrist-sync-proto"
+version = "0.0.0"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+publish.workspace = true
+description = "The phone-to-watch sync protocol of wrist-rs: protobuf messages, the frames that carry them over BLE, and test vectors for other clients. no_std, no allocation"
+
+[dependencies]
+heapless = { version = "0.9", default-features = false }
+micropb = { version = "0.8", default-features = false, features = ["encode", "decode", "container-heapless-0-9", "nesting-limit"] }
+
+[dev-dependencies]
+micropb-gen = "0.8"
+prost = "0.14"
+prost-reflect = { version = "0.16", features = ["serde"] }
+protox = "0.10"
+proptest = { version = "1.11.0", default-features = false, features = ["std"] }
+serde_json = "1"
+
+[lints]
+workspace = true

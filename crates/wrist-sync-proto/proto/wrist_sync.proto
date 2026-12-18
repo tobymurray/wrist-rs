@@ -1,0 +1,83 @@
+// The messages a phone and a wrist-rs watch exchange over the sync service.
+//
+// Rules that keep old and new peers talking:
+// - Field and oneof numbers are never reused or renumbered; a removed field is `reserved`.
+// - A peer ignores fields it does not know. A watch answers a request it does not know with
+//   `Error { code: UNSUPPORTED }`.
+// - Features are discovered from `HelloReply`, never from a firmware version.
+
+syntax = "proto3";
+
+package wrist.sync.v1;
+
+// Phone to watch, one per message on the control characteristic.
+message ToWatch {
+  // Chosen by the phone and echoed in the answer's `reply_to`. Not 0.
+  uint32 id = 1;
+
+  oneof request {
+    Hello hello = 2;
+    Ping ping = 3;
+  }
+}
+
+// Watch to phone, one per message on the events characteristic.
+message FromWatch {
+  // The `id` of the request this answers; 0 for an event the watch sends unasked.
+  uint32 reply_to = 1;
+
+  oneof body {
+    HelloReply hello = 2;
+    Pong pong = 3;
+    Error error = 15;
+  }
+}
+
+// The first request on every connection.
+message Hello {
+  // The client's name and version, for the watch's log, such as "Gadgetbridge" and "0.89.0".
+  string client = 1;
+  string client_version = 2;
+  // The protocol versions the client speaks, inclusive.
+  uint32 protocol_min = 3;
+  uint32 protocol_max = 4;
+}
+
+message HelloReply {
+  // The protocol version chosen for this connection.
+  uint32 protocol = 1;
+  // The firmware's version, such as "0.7.0".
+  string firmware = 2;
+  // The `ToWatch.request` field numbers this watch answers.
+  repeated uint32 requests = 3;
+  // The `FromWatch.body` field numbers this watch may send unasked.
+  repeated uint32 events = 4;
+  Limits limits = 5;
+}
+
+message Limits {
+  // The longest encoded `ToWatch` the watch takes, in bytes.
+  uint32 max_message = 1;
+}
+
+message Ping {}
+
+message Pong {}
+
+message Error {
+  ErrorCode code = 1;
+}
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  // The request is not one this watch answers.
+  UNSUPPORTED = 1;
+  // The request did not decode, or broke a rule of its message.
+  MALFORMED = 2;
+  // No protocol version both peers speak.
+  PROTOCOL = 3;
+  // A request other than `Hello` came before `Hello`.
+  NO_HELLO = 4;
+  // The watch cannot take it now; the same request may be sent again later.
+  BUSY = 5;
+}

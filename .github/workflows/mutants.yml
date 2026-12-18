@@ -11,6 +11,7 @@ on:
       - crates/wrist-display/**
       - crates/wrist-logic/src/console.rs
       - crates/wrist-logic/src/gnss.rs
+      - crates/wrist-sync-proto/**
       - crates/wrist-workout/**
       - .github/workflows/mutants.yml
 permissions:

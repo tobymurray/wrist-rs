@@ -1,0 +1,97 @@
+use std::path::Path;
+
+use micropb::{DecodeError, MessageEncode};
+use prost_reflect::{DescriptorPool, DynamicMessage};
+use wrist_sync_proto::{
+    decode, encode, ErrorCode, FromWatch, FromWatch_, Hello, ToWatch, ToWatch_, TooShort,
+};
+
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+}
+
+fn pool() -> DescriptorPool {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fdset =
+        protox::compile([root.join("proto/wrist_sync.proto")], [root.join("proto")]).unwrap();
+    DescriptorPool::from_file_descriptor_set(fdset).unwrap()
+}
+
+fn reencoded<M: micropb::MessageDecode + MessageEncode + Default>(bytes: &[u8]) -> Vec<u8> {
+    let message: M = decode(bytes).unwrap();
+    let mut out = vec![0; bytes.len() + 16];
+    let n = encode(&message, &mut out).unwrap();
+    out.truncate(n);
+    out
+}
+
+#[test]
+fn vectors_agree_with_the_schema_and_with_this_crate() {
+    let pool = pool();
+    let file: serde_json::Value =
+        serde_json::from_str(include_str!("../vectors/messages.json")).unwrap();
+    for case in file["messages"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let ty = case["type"].as_str().unwrap();
+        let bytes = hex(case["hex"].as_str().unwrap());
+
+        let desc = pool.get_message_by_name(ty).unwrap();
+        let from_bytes = DynamicMessage::decode(desc.clone(), bytes.as_slice()).unwrap();
+        let from_json = DynamicMessage::deserialize(desc, &case["json"]).unwrap();
+        assert_eq!(from_bytes, from_json, "{name}: hex and json differ");
+
+        let again = match ty {
+            "wrist.sync.v1.ToWatch" => reencoded::<ToWatch>(&bytes),
+            "wrist.sync.v1.FromWatch" => reencoded::<FromWatch>(&bytes),
+            _ => panic!("{name}: unknown type {ty}"),
+        };
+        assert_eq!(again, bytes, "{name}: this crate encodes it differently");
+    }
+}
+
+#[test]
+fn hello_decodes_to_its_fields() {
+    let message: ToWatch =
+        decode(&hex("0801121a0a0c4761646765746272696467651206302e38392e3018012001")).unwrap();
+    assert_eq!(message.id, 1);
+    let Some(ToWatch_::Request::Hello(hello)) = message.request else { panic!("{message:?}") };
+    assert_eq!((hello.client.as_str(), hello.client_version.as_str()), ("Gadgetbridge", "0.89.0"));
+    assert_eq!((hello.protocol_min, hello.protocol_max), (1, 1));
+}
+
+#[test]
+fn an_unknown_request_keeps_its_id_and_has_no_request() {
+    // id 3, then field 99 (length-delimited) holding "x": a request from a newer client.
+    let message: ToWatch = decode(&[0x08, 0x03, 0x9A, 0x06, 0x01, b'x']).unwrap();
+    assert_eq!(message, ToWatch { id: 3, request: None });
+}
+
+#[test]
+fn an_error_names_its_code() {
+    let message: FromWatch = decode(&hex("08037a020801")).unwrap();
+    let Some(FromWatch_::Body::Error(error)) = message.body else { panic!("{message:?}") };
+    assert_eq!(error.code, ErrorCode::Unsupported);
+}
+
+#[test]
+fn a_string_past_its_field_is_refused() {
+    let mut bytes = vec![0x0A, 33];
+    bytes.extend_from_slice(&[b'a'; 33]);
+    assert_eq!(decode::<Hello>(&bytes), Err(DecodeError::Capacity));
+}
+
+#[test]
+fn encode_refuses_a_short_buffer() {
+    let message =
+        ToWatch { id: 2, request: Some(ToWatch_::Request::Ping(wrist_sync_proto::Ping {})) };
+    let mut out = [0; 3];
+    assert_eq!(encode(&message, &mut out), Err(TooShort));
+    let mut out = [0; 4];
+    assert_eq!(encode(&message, &mut out), Ok(4));
+    assert_eq!(out, [0x08, 0x02, 0x1A, 0x00]);
+}
+
+#[test]
+fn every_request_fits_a_bounded_buffer() {
+    assert!(matches!(ToWatch::MAX_SIZE, Ok(n) if n <= 256), "{:?}", ToWatch::MAX_SIZE);
+}

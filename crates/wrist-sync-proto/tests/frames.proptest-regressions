@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7ae02abb79f720757391e84fa9ed92924c8fdf21b83207b349f3405774007582 # shrinks to message = [], room = 6, first_seq = 0, cuts = [], doubles = [true]
+cc 6aff115b7eb9f8176af23a8feeedc8aedc58cf83d975e78f7c979988849039f5 # shrinks to message = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 202, 64, 66, 45, 160, 124, 57, 240, 164, 151, 37, 248, 37], room = 13, first_seq = 33731, cuts = [true, true, false, false, false, false, true, true, false, false, false, false, false, false, false, false, true, true, false, true, false, true, true, false, true, true, true, true, false, true, false, true, true, false, false, false, false, true, true, true, false, false, true, false, true, false, false, true, false, true, false, true, false], doubles = [true, false, true, true, false, true, false, true, true, false, true, false, true, true, true, false, true, false, true, true, false, true, true, true, true, true, false, false]

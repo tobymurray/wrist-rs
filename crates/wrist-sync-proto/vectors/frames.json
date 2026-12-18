@@ -1,0 +1,42 @@
+{
+  "about": "Frames (see src/frame.rs). `send`: a message split into frames of at most `room` bytes, numbered from `first_seq`. `receive`: writes given in order to a receiver holding messages of up to `capacity` bytes, and what it gives back.",
+  "send": [
+    { "name": "one frame", "first_seq": 0, "room": 20, "message": "08021a00", "frames": ["000000040008021a00"] },
+    { "name": "split, wrapping seq", "first_seq": 65535, "room": 8, "message": "0102030405060708",
+      "frames": ["ffff010300010203", "0000030300040506", "01000202000708"] },
+    { "name": "empty message", "first_seq": 5, "room": 6, "message": "", "frames": ["0500000000"] }
+  ],
+  "receive": [
+    { "name": "one message", "capacity": 16, "writes": ["000000040008021a00"], "out": [{ "message": "08021a00" }] },
+    { "name": "two frames in one write", "capacity": 16, "writes": ["0000000100aa0100000100bb"],
+      "out": [{ "message": "aa" }, { "message": "bb" }] },
+    { "name": "a write delivered twice", "capacity": 16, "writes": ["0000000100aa", "0000000100aa"],
+      "out": [{ "message": "aa" }, { "dropped": "repeat", "seq": 0 }] },
+    { "name": "an older frame after a newer", "capacity": 16, "writes": ["0500000100aa", "0300000100bb", "0600000100cc"],
+      "out": [{ "message": "aa" }, { "dropped": "repeat", "seq": 3 }, { "message": "cc" }] },
+    { "name": "seq wraps", "capacity": 16, "writes": ["ffff000100aa", "0000000100bb"],
+      "out": [{ "message": "aa" }, { "message": "bb" }] },
+    { "name": "split, its middle delivered twice", "capacity": 16,
+      "writes": ["ffff010300010203", "0000030300040506", "0000030300040506", "01000202000708"],
+      "out": [{ "dropped": "repeat", "seq": 0 }, { "message": "0102030405060708" }] },
+    { "name": "len past the write", "capacity": 16, "writes": ["0000000500aa"], "out": [{ "dropped": "truncated" }] },
+    { "name": "shorter than a header", "capacity": 16, "writes": ["0000000100aa0100"],
+      "out": [{ "message": "aa" }, { "dropped": "truncated" }] },
+    { "name": "a reserved flag", "capacity": 16, "writes": ["0000040100aa0100000100bb"],
+      "out": [{ "dropped": "flags", "seq": 0 }, { "message": "bb" }] },
+    { "name": "a continuation of nothing", "capacity": 16, "writes": ["0000020100aa"], "out": [{ "dropped": "orphan", "seq": 0 }] },
+    { "name": "a new message before the last ended", "capacity": 16, "writes": ["0000010100aa", "0100000100bb"],
+      "out": [{ "dropped": "unfinished", "seq": 0 }, { "message": "bb" }] },
+    { "name": "a frame lost", "capacity": 16, "writes": ["0000010100aa", "0200020100bb"],
+      "out": [{ "dropped": "unfinished", "seq": 0 }, { "dropped": "orphan", "seq": 2 }] },
+    { "name": "one frame longer than the receiver holds", "capacity": 16,
+      "writes": ["0000001100dddddddddddddddddddddddddddddddddd0100000100cc"],
+      "out": [{ "dropped": "too_long", "seq": 0 }, { "message": "cc" }] },
+    { "name": "longer than the receiver holds", "capacity": 16,
+      "writes": ["0000010a00aaaaaaaaaaaaaaaaaaaa", "0100030a00bbbbbbbbbbbbbbbbbbbb", "0200020100aa", "0300000100cc"],
+      "out": [{ "dropped": "too_long", "seq": 1 }, { "message": "cc" }] },
+    { "name": "a frame lost while dropping a long message", "capacity": 16,
+      "writes": ["0000010a00aaaaaaaaaaaaaaaaaaaa", "0100030a00bbbbbbbbbbbbbbbbbbbb", "0300020100aa"],
+      "out": [{ "dropped": "too_long", "seq": 1 }, { "dropped": "orphan", "seq": 3 }] }
+  ]
+}

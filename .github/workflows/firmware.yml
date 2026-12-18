@@ -64,6 +64,7 @@ jobs:
       - run: |
           cargo fmt -p bluenrg2 --check
           cargo fmt -p fit-encoder --check
+          cargo fmt -p wrist-sync-proto --check
           cargo fmt -p wrist-workout --check
           cargo fmt --manifest-path crates/bluenrg2/fuzz/Cargo.toml --check
       # Published for no_std targets: the watch's, and two without compare-and-swap.
@@ -76,6 +77,7 @@ jobs:
           cargo build --locked -p fit-encoder --target thumbv6m-none-eabi
           cargo build --locked -p fit-encoder --target thumbv6m-none-eabi --features async
           cargo build --locked -p fit-encoder --target riscv32i-unknown-none-elf
+          cargo build --locked -p wrist-sync-proto --target thumbv8m.main-none-eabihf
       # By path: the workspace also holds the published bluenrg2.
       - run: |
           set -euo pipefail
