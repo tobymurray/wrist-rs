@@ -157,36 +157,38 @@ pub mod heart_rate {
 pub mod revolutions {
     use crate::{Instant, Millis};
 
-    /// No revolution for this long is a stop; a pair further apart is never taken as a rate,
-    /// which keeps every pair well inside one wrap of a 16-bit event time.
+    /// No revolution for this long is a stop, so anything slower than one revolution in it
+    /// reads as stopped.
     pub const STALL: Millis = Millis::secs(4);
 
-    /// One running total, fed every measurement of one link.
+    /// A faster pair is a jump in the total, not turning.
+    pub const MAX_RPM: u32 = 2000;
+
+    /// Turns one running total of one link into a rate; a new link takes a new one.
     #[derive(Clone, Copy, Debug)]
-    pub struct Counter {
+    pub struct Estimator {
         max: u32,
         ticks_per_s: u32,
         anchor: Option<Anchor>,
-        held: Option<Rate>,
+        last: Turning,
     }
 
     #[derive(Clone, Copy, Debug)]
     struct Anchor {
         revolutions: u32,
         last_event: u16,
-        /// When the total last moved, or was first seen.
+        /// When a revolution was last seen to end, or the total first seen.
         at: Instant,
-        /// Whether `last_event` is a revolution seen to end here, rather than one from before
-        /// the first measurement, whose age is unknown.
+        /// Whether `last_event` is a revolution seen to end, rather than one from before the
+        /// first measurement, whose age is unknown.
         timed: bool,
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Turning {
         Rate(Rate),
-        /// No revolution for [`STALL`].
         Stopped,
-        /// Not yet two revolutions seen to end.
+        /// No rate yet, or the total jumped.
         Unknown,
     }
 
@@ -198,67 +200,85 @@ pub mod revolutions {
         ticks_per_s: u32,
     }
 
-    impl Counter {
+    impl Estimator {
         /// A total that wraps after `max`, with event times in `1 / ticks_per_s` s.
-        #[must_use]
-        pub const fn new(max: u32, ticks_per_s: u32) -> Self {
-            Self { max, ticks_per_s, anchor: None, held: None }
+        pub(super) const fn new(max: u32, ticks_per_s: u32) -> Self {
+            Self { max, ticks_per_s, anchor: None, last: Turning::Unknown }
         }
 
-        /// Between revolutions, the last rate until [`STALL`].
         pub fn update(&mut self, revolutions: u32, last_event: u16, now: Instant) -> Turning {
             let Some(a) = self.anchor else {
                 self.anchor = Some(Anchor { revolutions, last_event, at: now, timed: false });
-                return Turning::Unknown;
+                return self.at(now);
             };
             let revs = revolutions.wrapping_sub(a.revolutions) & self.max;
+            if revs == 0 {
+                return self.at(now);
+            }
             let ticks = last_event.wrapping_sub(a.last_event);
-            let quiet = now.since(a.at) >= STALL;
-            if revs == 0 || ticks == 0 {
-                if quiet {
-                    self.held = None;
-                    return Turning::Stopped;
-                }
-                return self.held.map_or(Turning::Unknown, Turning::Rate);
+            if ticks == 0 {
+                // A total set with no revolution: count on from the new one.
+                self.anchor = Some(Anchor { revolutions, ..a });
+                return self.at(now);
             }
             self.anchor = Some(Anchor { revolutions, last_event, at: now, timed: true });
-            self.held = None;
-            if quiet {
-                return Turning::Stopped;
-            }
-            if !a.timed {
-                return Turning::Unknown;
-            }
+            let gap = now.since(a.at);
             let rate = Rate { revolutions: revs, ticks, ticks_per_s: self.ticks_per_s };
-            self.held = Some(rate);
-            Turning::Rate(rate)
+            self.last = if !a.timed {
+                if gap >= STALL { Turning::Stopped } else { Turning::Unknown }
+            } else if gap.0 >= self.wrap_ms() / 2 || rate.slower_than(STALL) {
+                Turning::Stopped
+            } else if rate.scaled(60) > u64::from(MAX_RPM) {
+                Turning::Unknown
+            } else {
+                Turning::Rate(rate)
+            };
+            self.last
+        }
+
+        /// The answer at `now`, which turns to a stop when no revolution ends for [`STALL`].
+        #[must_use]
+        pub fn at(&self, now: Instant) -> Turning {
+            match self.anchor {
+                None => Turning::Unknown,
+                Some(a) if now.since(a.at) >= STALL => Turning::Stopped,
+                Some(_) => self.last,
+            }
+        }
+
+        fn wrap_ms(&self) -> u32 {
+            0x1_0000 * 1000 / self.ticks_per_s
         }
     }
 
     impl Rate {
-        /// `None` when out of range.
         #[must_use]
-        pub fn rpm(self) -> Option<u16> {
-            u16::try_from(self.per_s_times(60)).ok()
+        pub fn rpm(self) -> u16 {
+            u16::try_from(self.scaled(60)).unwrap_or(u16::MAX)
         }
 
-        /// `None` when out of range.
         #[must_use]
-        pub fn mm_per_s(self, circumference_mm: u32) -> Option<u32> {
-            u32::try_from(self.per_s_times(u64::from(circumference_mm))).ok()
+        pub fn mm_per_s(self, circumference_mm: u32) -> u32 {
+            u32::try_from(self.scaled(u64::from(circumference_mm))).unwrap_or(u32::MAX)
         }
 
-        fn per_s_times(self, k: u64) -> u64 {
+        /// Revolutions a second times `k`, rounded.
+        fn scaled(self, k: u64) -> u64 {
             let n = u64::from(self.revolutions) * k * u64::from(self.ticks_per_s);
             let d = u64::from(self.ticks);
             (n + d / 2) / d
+        }
+
+        fn slower_than(self, period: Millis) -> bool {
+            u64::from(self.revolutions) * u64::from(period.0) * u64::from(self.ticks_per_s)
+                < u64::from(self.ticks) * 1000
         }
     }
 }
 
 /// The Cycling Speed and Cadence Service (CSCS 1.0).
 pub mod csc {
-    use super::revolutions::Counter;
+    use super::revolutions::Estimator;
 
     pub const SERVICE: u16 = 0x1816;
     pub const MEASUREMENT: u16 = 0x2A5B;
@@ -319,16 +339,16 @@ pub mod csc {
         pub last_event: u16,
     }
 
-    /// A counter for [`Crank`] data.
+    /// An estimator for [`Crank`] data.
     #[must_use]
-    pub const fn crank_counter() -> Counter {
-        Counter::new(u16::MAX as u32, TICKS_PER_S)
+    pub const fn crank_estimator() -> Estimator {
+        Estimator::new(u16::MAX as u32, TICKS_PER_S)
     }
 
-    /// A counter for [`Wheel`] data.
+    /// An estimator for [`Wheel`] data.
     #[must_use]
-    pub const fn wheel_counter() -> Counter {
-        Counter::new(u32::MAX, TICKS_PER_S)
+    pub const fn wheel_estimator() -> Estimator {
+        Estimator::new(u32::MAX, TICKS_PER_S)
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
