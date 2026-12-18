@@ -542,7 +542,7 @@ impl<F: Flash> Log<F> {
     ///
     /// See [`Log::sample`].
     pub fn heart_rate(&mut self, elapsed: u32, bpm: Option<u8>) -> Result<(), Error<F::Error>> {
-        self.record(elapsed, Sample { heart_rate: bpm, position: None })
+        self.record(elapsed, Sample { heart_rate: bpm, ..Sample::default() })
     }
 
     /// Records `sample` for the second at `elapsed`, as much of it as the activity's channels

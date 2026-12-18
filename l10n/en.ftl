@@ -150,6 +150,7 @@ sensor-busy-hint = it carries on after
 
 # The picker's title, in capitals like the pages' titles.
 picker-title = CHOOSE
+picker-rower-title = CHOOSE PM5
 # While its scan runs, under the sensors heard so far.
 picker-looking = looking
 # The scan over, none heard; and what Select does then.
@@ -178,6 +179,16 @@ workout-title = WORKOUT
 workout-squash-title = SQUASH
 # The page's title for volleyball.
 workout-volleyball-title = VOLLEYBALL
+workout-rowing-title = INDOOR ROWING
+workout-rowing-room-low = Little room
+workout-rowing-stops-when-full = stops when full
+workout-connect-rower = connect rower
+workout-rower-connected = PM5 connected
+workout-rower-connecting = Connecting PM5
+workout-rower-wait = please wait
+workout-rower-back = Back: keep going
+workout-rower-failed = PM5 unavailable
+workout-rower-retry = Select: retry
 # The strap's heart rate, in beats per minute.
 workout-bpm = { $bpm } bpm
 # No heart rate from the strap now, and nothing to say about the strap.
@@ -191,6 +202,7 @@ workout-select-starts = Select starts
 # changes it; broken over two lines at a space.
 workout-gps-off = GPS off, hold Select for on
 workout-gps-on = GPS on, hold Select for off
+workout-select-connects = Select: connect
 # In its place after a start was refused: the clock not set, or the log not working.
 workout-set-clock = set the clock
 workout-log-failed = log failed

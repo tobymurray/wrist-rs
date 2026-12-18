@@ -401,7 +401,7 @@ fn unknown_channels_are_not_rendered() {
         start_utc: START_UTC,
         sport: 4,
         sub_sport: 26,
-        channels: Channels::from_bits(2),
+        channels: Channels::from_bits(8),
         zone_quarters: None,
     };
     let ring = f.pages();

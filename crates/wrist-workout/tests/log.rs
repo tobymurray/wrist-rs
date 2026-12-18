@@ -170,7 +170,7 @@ fn calls_out_of_turn_are_refused() {
     let mut log = mount(FakeFlash::new(2, 1));
     assert_eq!(log.heart_rate(0, Some(1)), Err(Error::NotRecording));
     assert_eq!(log.stop(0), Err(Error::NotRecording));
-    let bad = Start { channels: Channels::from_bits(2), ..START };
+    let bad = Start { channels: Channels::from_bits(8), ..START };
     assert_eq!(log.start(bad), Err(Error::Unsupported));
     assert_eq!(log.start(Start { zone_quarters: Some(i8::MIN), ..START }), Err(Error::Unsupported));
     assert_eq!(log.start(Start { sport: 255, ..START }), Err(Error::Unsupported));
@@ -1981,7 +1981,7 @@ fn samples_a_failed_program_leaves_are_held_for_the_next() {
 /// Channels this crate does not know: a partial quad-word's seconds count, a full one's do not.
 #[test]
 fn a_full_quad_word_of_unknown_channels_counts_no_seconds() {
-    let unknown = Header { channels: Channels::from_bits(2), ..header(1) };
+    let unknown = Header { channels: Channels::from_bits(8), ..header(1) };
     let read = |last: [Entry; 2]| {
         let mut f = FakeFlash::new(2, 1);
         handmade(&mut f, 0, 1, None, &[Entry::Activity(unknown), last[0], last[1]]);

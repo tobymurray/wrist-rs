@@ -110,6 +110,8 @@ pub const fn phone_link(p: PhoneStatus) -> Option<Link> {
 
 /// A wanted peripheral's symbol, on the face's row and its page alike.
 const fn peer_symbol(p: &PeerStatus) -> Option<Symbol> {
+    // A PM5's stroke rate is no heart rate, so it shows no heart.
+    if matches!(p.kind, Kind::Concept2) { return None; }
     match peer_mark(p.state) {
         Some(mark) => Some(Symbol { shape: shape(p.kind), mark, tint: Tint::Ink }),
         None => None,
@@ -164,12 +166,12 @@ impl Sensor {
     /// The page for `core`'s first wanted peripheral, or that the radio is off or held.
     #[must_use]
     pub fn of(core: &Core) -> Self {
-        let Some(p) = core.peers.iter().flatten().find(|p| p.state != PeerState::Off) else {
+        let Some(p) = core.peers.iter().flatten().find(|p| p.state != PeerState::Off && p.kind != Kind::Concept2) else {
             return Self::NONE;
         };
         let title = match p.kind {
             Kind::HeartRate => Msg::SensorTitleHeartRate,
-            Kind::Ftms(_) | Kind::Csc | Kind::Cps => Msg::SensorTitle,
+            Kind::Ftms(_) | Kind::Csc | Kind::Cps | Kind::Concept2 => Msg::SensorTitle,
         };
         match core.radio {
             RadioStatus::Off => return Self { title, reading: None, unit: None, state: Some(Msg::SensorRadioOff), hint: None, symbol: None },
@@ -180,7 +182,7 @@ impl Sensor {
         }
         let unit = match p.kind {
             Kind::HeartRate => Some(Msg::SensorUnitBpm),
-            Kind::Ftms(_) | Kind::Csc | Kind::Cps => None,
+            Kind::Ftms(_) | Kind::Csc | Kind::Cps | Kind::Concept2 => None,
         };
         let (state, hint) = words(p.state);
         Self { title, reading: reading(p.state), unit, state, hint: hint.or(Some(Msg::SensorSelectChanges)), symbol: peer_symbol(p) }

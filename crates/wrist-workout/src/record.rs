@@ -5,7 +5,7 @@
 use fit_encoder::{Sport, SubSport};
 
 use crate::format::{Channels, Header, NO_READING};
-use crate::Start;
+use crate::{DropUnarchived, Start};
 
 /// A workout the watch can start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -15,6 +15,7 @@ pub enum Kind {
     Cardio,
     Squash,
     Volleyball,
+    Rowing,
 }
 
 struct Profile {
@@ -22,11 +23,13 @@ struct Profile {
     sub_sport: SubSport,
     channels: Channels,
     word: &'static str,
+    /// Whether a start of this kind may drop an activity not yet archived.
+    drop_unarchived: DropUnarchived,
 }
 
 impl Kind {
     /// Every kind the watch records, in console help order.
-    pub const ALL: [Self; 3] = [Self::Cardio, Self::Squash, Self::Volleyball];
+    pub const ALL: [Self; 4] = [Self::Cardio, Self::Squash, Self::Volleyball, Self::Rowing];
 
     /// The kind after this one in [`Kind::ALL`], wrapping.
     #[must_use]
@@ -34,7 +37,8 @@ impl Kind {
         match self {
             Self::Cardio => Self::Squash,
             Self::Squash => Self::Volleyball,
-            Self::Volleyball => Self::Cardio,
+            Self::Volleyball => Self::Rowing,
+            Self::Rowing => Self::Cardio,
         }
     }
 
@@ -42,9 +46,10 @@ impl Kind {
     #[must_use]
     pub fn previous(self) -> Self {
         match self {
-            Self::Cardio => Self::Volleyball,
+            Self::Cardio => Self::Rowing,
             Self::Squash => Self::Cardio,
             Self::Volleyball => Self::Squash,
+            Self::Rowing => Self::Volleyball,
         }
     }
 
@@ -55,18 +60,28 @@ impl Kind {
                 sub_sport: SubSport::CARDIO_TRAINING,
                 channels: Channels::HEART_RATE,
                 word: "cardio",
+                drop_unarchived: DropUnarchived::Allow,
             },
             Self::Squash => Profile {
                 sport: Sport::RACKET,
                 sub_sport: SubSport::SQUASH,
                 channels: Channels::HEART_RATE,
                 word: "squash",
+                drop_unarchived: DropUnarchived::Allow,
             },
             Self::Volleyball => Profile {
                 sport: Sport::VOLLEYBALL,
                 sub_sport: SubSport::GENERIC,
                 channels: Channels::HEART_RATE,
                 word: "volleyball",
+                drop_unarchived: DropUnarchived::Allow,
+            },
+            Self::Rowing => Profile {
+                sport: Sport::ROWING,
+                sub_sport: SubSport::INDOOR_ROWING,
+                channels: Channels::HEART_RATE.and(Channels::ROWER),
+                word: "rowing",
+                drop_unarchived: DropUnarchived::Refuse,
             },
         }
     }
@@ -75,6 +90,19 @@ impl Kind {
     #[must_use]
     pub const fn word(self) -> &'static str {
         self.profile().word
+    }
+
+    /// Whether a recording of this kind may drop an activity not yet archived
+    /// ([`crate::Log::set_drop_unarchived`] before its start).
+    #[must_use]
+    pub const fn drop_unarchived(self) -> DropUnarchived {
+        self.profile().drop_unarchived
+    }
+
+    /// Whether this kind records a rower ([`Channels::ROWER`]).
+    #[must_use]
+    pub const fn records_rower(self) -> bool {
+        self.profile().channels.has(Channels::ROWER)
     }
 
     /// The workout kind named by a console command.
@@ -393,23 +421,28 @@ mod tests {
     }
 
     #[test]
+    fn only_rowing_records_a_rower_and_keeps_unarchived_activities() {
+        for kind in Kind::ALL {
+            let rowing = kind == Kind::Rowing;
+            assert_eq!(kind.records_rower(), rowing, "{kind:?}");
+            let policy = if rowing { DropUnarchived::Refuse } else { DropUnarchived::Allow };
+            assert_eq!(kind.drop_unarchived(), policy, "{kind:?}");
+        }
+    }
+
+    #[test]
     fn each_kind_round_trips_through_its_word_and_header() {
-        for (kind, word, sport, sub_sport) in [
-            (Kind::Cardio, "cardio", 10, 26),
-            (Kind::Squash, "squash", 64, 94),
-            (Kind::Volleyball, "volleyball", 75, 0),
+        for (kind, word, sport, sub_sport, channels) in [
+            (Kind::Cardio, "cardio", 10, 26, Channels::HEART_RATE),
+            (Kind::Squash, "squash", 64, 94, Channels::HEART_RATE),
+            (Kind::Volleyball, "volleyball", 75, 0, Channels::HEART_RATE),
+            (Kind::Rowing, "rowing", 15, 14, Channels::HEART_RATE.and(Channels::ROWER)),
         ] {
             assert_eq!(Kind::from_word(word.as_bytes()), Some(kind));
             let start = Plan::from(kind).start(7, Some(-20));
             assert_eq!(
                 start,
-                Start {
-                    utc: 7,
-                    sport,
-                    sub_sport,
-                    channels: Channels::HEART_RATE,
-                    zone_quarters: Some(-20),
-                }
+                Start { utc: 7, sport, sub_sport, channels, zone_quarters: Some(-20) }
             );
             let header = Header {
                 id: 1,
@@ -422,7 +455,7 @@ mod tests {
             assert_eq!(Kind::of(&header), Some(kind));
             assert_eq!(Kind::label(&header), word);
         }
-        assert_eq!(Kind::from_word(b"rowing"), None);
+        assert_eq!(Kind::from_word(b"unknown"), None);
     }
 
     #[test]

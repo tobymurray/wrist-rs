@@ -95,8 +95,7 @@ impl Scanner {
         for r in bluenrg2::reports(data) {
             *heard += 1;
             if picking {
-                let heart_rate = bluenrg2::ad_uuid16s(r.data).any(|u| u == wrist_ble::profiles::heart_rate::SERVICE);
-                super::picker::heard(r.address, r.rssi, bluenrg2::ad_name(r.data), heart_rate);
+                super::picker::heard(r.address, r.rssi, r.data);
             }
             if !seen.first(r.address, r.kind) {
                 continue;
