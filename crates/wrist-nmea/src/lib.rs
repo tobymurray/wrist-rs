@@ -326,6 +326,63 @@ impl Fix {
     /// The position at `now_ms`, if one came within [`FIX_MAX_AGE_MS`].
     #[must_use]
     pub fn position(&self, now_ms: u64) -> Option<(i32, i32)> {
-        self.last.filter(|&(_, at)| now_ms.saturating_sub(at) <= FIX_MAX_AGE_MS).map(|(at, _)| at)
+        self.current(now_ms).map(|(position, _)| position)
+    }
+
+    /// The position at `now_ms` and when it came.
+    fn current(&self, now_ms: u64) -> Option<((i32, i32), u64)> {
+        self.last.filter(|&(_, at)| now_ms.saturating_sub(at) <= FIX_MAX_AGE_MS)
+    }
+}
+
+/// Takes each position a [`Fix`] holds once, so that a missed update is a gap and never the
+/// same point again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Taker {
+    taken: Option<u64>,
+}
+
+impl Taker {
+    /// `fix`'s position at `now_ms`, unless it was taken already.
+    pub fn take(&mut self, fix: &Fix, now_ms: u64) -> Option<(i32, i32)> {
+        let (position, at) = fix.current(now_ms).filter(|&(_, at)| self.taken != Some(at))?;
+        self.taken = Some(at);
+        Some(position)
+    }
+}
+
+/// The longest line [`Lines`] keeps; NMEA 0183 allows 82 bytes.
+pub const LINE_MAX: usize = 128;
+
+/// Bytes from the receiver, cut into lines; a line longer than [`LINE_MAX`] is dropped whole.
+#[derive(Clone, Copy, Debug)]
+pub struct Lines {
+    line: [u8; LINE_MAX],
+    len: usize,
+    overflow: bool,
+}
+
+impl Default for Lines {
+    fn default() -> Self {
+        Self { line: [0; LINE_MAX], len: 0, overflow: false }
+    }
+}
+
+impl Lines {
+    /// `byte` taken in: the line it ends, if it ends one that is neither empty nor too long.
+    pub fn push(&mut self, byte: u8) -> Option<&[u8]> {
+        if byte == b'\n' {
+            let len = core::mem::take(&mut self.len);
+            let whole = !core::mem::take(&mut self.overflow) && len != 0;
+            return whole.then(|| self.line.get(..len)).flatten();
+        }
+        match self.line.get_mut(self.len) {
+            Some(slot) => {
+                *slot = byte;
+                self.len = self.len.saturating_add(1);
+            }
+            None => self.overflow = true,
+        }
+        None
     }
 }

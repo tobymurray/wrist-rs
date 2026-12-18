@@ -13,7 +13,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
-use wrist_nmea::Fix;
+use wrist_nmea::{Fix, Lines, Taker};
 
 use crate::uart::Uart;
 
@@ -105,6 +105,12 @@ pub fn position() -> Option<(i32, i32)> {
     POWERED.load(Ordering::Relaxed).then(|| FIX.lock(|f| f.get().position(now))).flatten()
 }
 
+/// The current fix, only while powered, unless `taker` took it already.
+pub fn take(taker: &mut Taker) -> Option<(i32, i32)> {
+    let now = Instant::now().as_millis();
+    POWERED.load(Ordering::Relaxed).then(|| FIX.lock(|f| taker.take(&f.get(), now))).flatten()
+}
+
 /// Own the module for the life of the image, powering it during GPS cardio.
 #[embassy_executor::task]
 pub async fn run(mut pins: Pins) -> ! {
@@ -148,9 +154,7 @@ pub async fn run(mut pins: Pins) -> ! {
 
 /// Read and decode until the workout ends.
 async fn serve(rx: &mut UartRx<'_, Async>) {
-    let mut line = [0u8; 128];
-    let mut len = 0;
-    let mut overflow = false;
+    let mut lines = Lines::default();
     let mut chunk = [0u8; 1024];
     while crate::workout::recording_route() {
         match select(CONTROL_CHANGED.wait(), rx.read_until_idle(&mut chunk)).await {
@@ -158,18 +162,9 @@ async fn serve(rx: &mut UartRx<'_, Async>) {
             Either::Second(Err(_)) => Timer::after_millis(50).await,
             Either::Second(Ok(n)) => {
                 BYTES.fetch_add(u32::try_from(n).unwrap_or(0), Ordering::Relaxed);
-                for &byte in &chunk[..n] {
-                    if byte == b'\n' {
-                        if !overflow && len != 0 {
-                            consume(&line[..len]);
-                        }
-                        len = 0;
-                        overflow = false;
-                    } else if len < line.len() {
-                        line[len] = byte;
-                        len += 1;
-                    } else {
-                        overflow = true;
+                for &byte in chunk.get(..n).unwrap_or_default() {
+                    if let Some(line) = lines.push(byte) {
+                        consume(line);
                     }
                 }
             }

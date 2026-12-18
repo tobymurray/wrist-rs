@@ -1,6 +1,6 @@
 //! Sentences decoded to the integers the watch keeps.
 
-use wrist_nmea::{checksum, parse, Error, Fix, Sentence, FIX_MAX_AGE_MS};
+use wrist_nmea::{checksum, parse, Error, Fix, Lines, Sentence, Taker, FIX_MAX_AGE_MS, LINE_MAX};
 
 #[test]
 fn the_classic_gga_decodes() {
@@ -93,4 +93,54 @@ fn a_fix_holds_until_it_ages_or_a_sentence_says_it_is_lost() {
     fix.note(&fixed, at);
     fix.note(&sentence(b"GNGGA,000000.000,,,,,0,00,,,M,,M,,"), at);
     assert_eq!((fix.position(at), fix.quality), (None, 0), "no fix in GGA");
+}
+
+fn gga_at(second: u32, lat_minutes_e3: u32) -> Sentence {
+    let body = format!("GNGGA,1606{second:02},4807.{lat_minutes_e3:03},N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,");
+    sentence(body.as_bytes())
+}
+
+/// The receiver skipped updates just after its first fix: a recording that samples each second
+/// stores every fix once, and a gap where an update was missed, never the last fix again.
+#[test]
+fn each_fix_is_taken_once_and_a_missed_update_is_a_gap() {
+    let mut fix = Fix::default();
+    let mut taker = Taker::default();
+    let mut stored = Vec::new();
+    // Fixes come 900 ms into seconds 0, 1, 3 and 6; the watch samples on each whole second.
+    for second in 1..8u64 {
+        let came = second - 1;
+        if [0, 1, 3, 6].contains(&came) {
+            fix.note(&gga_at(u32::try_from(came).unwrap(), u32::try_from(came).unwrap()), came * 1000 + 900);
+        }
+        let now = second * 1000;
+        if second == 3 {
+            assert!(fix.position(now).is_some(), "still current for the page");
+        }
+        stored.push(taker.take(&fix, now).map(|(lat, _)| lat));
+    }
+    let lat = |m: i32| Some(480_000_000 + (7_000 + m) * 10_000 / 60);
+    assert_eq!(stored, [lat(0), lat(1), None, lat(3), None, None, lat(6)]);
+}
+
+#[test]
+fn lines_are_cut_at_newlines_and_a_long_one_is_dropped() {
+    let mut lines = Lines::default();
+    let mut got = Vec::new();
+    let long = vec![b'x'; LINE_MAX + 1];
+    for chunk in [&b"$A*00\r\n\n$B"[..], &b"C*00\r\n"[..], &long, &b"\n$D*00\n"[..]] {
+        for &byte in chunk {
+            if let Some(line) = lines.push(byte) {
+                got.push(line.to_vec());
+            }
+        }
+    }
+    assert_eq!(got, [b"$A*00\r".to_vec(), b"$BC*00\r".to_vec(), b"$D*00".to_vec()]);
+    let exact = [b'y'; LINE_MAX];
+    let mut lines = Lines::default();
+    let mut last = None;
+    for &byte in exact.iter().chain(b"\n") {
+        last = lines.push(byte).map(<[u8]>::len);
+    }
+    assert_eq!(last, Some(LINE_MAX));
 }

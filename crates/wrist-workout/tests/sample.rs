@@ -1,4 +1,5 @@
 use fit_encoder::Sink;
+use fitparser::profile::MesgNum;
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::Channels;
@@ -51,7 +52,7 @@ fn gps_survives_remount_and_exports_positions_and_hr_with_gaps() {
         .0;
         let messages = fitparser::from_bytes(&data).unwrap();
         let records: Vec<_> =
-            messages.iter().filter(|m| m.kind() == fitparser::profile::MesgNum::Record).collect();
+            messages.iter().filter(|m| m.kind() == MesgNum::Record).collect();
         if activity == old {
             assert_eq!(records.len(), 1);
             continue;
@@ -98,4 +99,38 @@ fn a_frame_is_its_channels_widths_and_unknown_channels_hold_none() {
         assert_eq!(unknown.frames_per_quad(), None, "{unknown:?}");
         assert_eq!(Sample::default().encode(unknown), None, "{unknown:?}");
     }
+}
+
+/// A route north in steps of a thousandth of a degree, about 111 m each, one missed: the
+/// distance spans the gap and the summary carries the total.
+#[test]
+fn a_route_exports_its_distance_into_records_and_the_summary() {
+    let (mut log, _) = Log::mount(FakeFlash::new(4, 1), DropUnarchived::Refuse).unwrap();
+    let id = log.start(Plan::new(Kind::Cardio, true).start(1_764_590_500, None)).unwrap();
+    let north = |thousandths: i32| Some((450_000_000 + thousandths * 10_000, -750_000_000));
+    for (second, position) in [north(0), north(1), None, north(3)].into_iter().enumerate() {
+        log.record(u32::try_from(second).unwrap(), Sample { heart_rate: Some(140), position }).unwrap();
+    }
+    log.stop(4).unwrap();
+    let data = write_fit(log.flash(), id, &FitOptions::new(Creator::una_watch(60)), Bytes::default()).unwrap().0;
+    let messages = fitparser::from_bytes(&data).unwrap();
+    let metres = |kind, name: &str| -> Vec<f64> {
+        messages
+            .iter()
+            .filter(|m| m.kind() == kind)
+            .filter_map(|m| m.fields().iter().find(|f| f.name() == name))
+            .map(|f| match *f.value() {
+                fitparser::Value::Float64(x) => x,
+                ref v => panic!("not a scaled value: {v:?}"),
+            })
+            .collect()
+    };
+    let step = 111.195;
+    let near = |got: &[f64], want: &[f64]| {
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.02), "{got:?} against {want:?}");
+    };
+    near(&metres(MesgNum::Record, "distance"), &[0.0, step, 3.0 * step]);
+    near(&metres(MesgNum::Lap, "total_distance"), &[3.0 * step]);
+    near(&metres(MesgNum::Session, "total_distance"), &[3.0 * step]);
 }

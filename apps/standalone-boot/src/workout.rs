@@ -11,6 +11,7 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, Kind, Plan, WallClock};
+use wrist_nmea::Taker;
 use wrist_workout::sample::Sample;
 use wrist_workout::{DropUnarchived, Ending, Error, Log, Scanned, Summary};
 
@@ -31,6 +32,8 @@ struct Session {
     zone_minutes: i32,
     started_ms: u64,
     laps: u32,
+    /// The fixes already recorded.
+    fixes: Taker,
 }
 
 struct Workout {
@@ -296,7 +299,7 @@ fn sample(uart: Uart) {
     with(|w| {
         let Some(s) = w.session.as_mut() else { return };
         let Some(second) = s.cadence.due(now) else { return };
-        match w.log.record(second, Sample { heart_rate: bpm, position: crate::gnss::position() }) {
+        match w.log.record(second, Sample { heart_rate: bpm, position: crate::gnss::take(&mut s.fixes) }) {
             // A marker placed at the second the tick had not reached yet.
             Ok(()) | Err(Error::TimeWentBack) => {}
             Err(e @ (Error::Full | Error::Unsupported)) => end(w, uart, e, now),
@@ -465,7 +468,7 @@ async fn try_start(uart: Uart, plan: Plan) -> Option<Refusal> {
     let started = with(|w| {
         let id = w.log.start(plan.start(start_utc, zone.and_then(zone_quarters)))?;
         let clock = WallClock::new(utc, now);
-        w.session = Some(Session { id, plan, cadence: Cadence::new(now), clock, zone_minutes: zone.unwrap_or(0), started_ms: now, laps: 0 });
+        w.session = Some(Session { id, plan, cadence: Cadence::new(now), clock, zone_minutes: zone.unwrap_or(0), started_ms: now, laps: 0, fixes: Taker::default() });
         Ok(id)
     });
     match started {
