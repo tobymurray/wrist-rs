@@ -218,8 +218,8 @@ pub fn page_left() {
     PAGE.lock(|p| p.set(Page::new()));
 }
 
-/// Workouts of `plan`, the mean size of the newest few, that fit before the log drops one not yet
-/// archived, while none is being recorded.
+/// Workouts of `plan`, each as long as the mean of the newest few, that fit before the log drops
+/// one not yet archived, while none is being recorded.
 fn room_left(plan: Plan) -> Option<u32> {
     with(|w| w.log.room_left(plan)).flatten()
 }
@@ -420,7 +420,7 @@ fn follow_clock(uart: Uart) {
                 write_i64(uart, i64::from(delta));
                 uart.write_line(" s");
             }
-            Err(e @ (Error::Full | Error::Unsupported)) => end(w, uart, e, now),
+            Err(e @ (Error::Full | Error::Unarchived | Error::Unsupported)) => end(w, uart, e, now),
             Err(e) => {
                 write_error(uart, "[workout] a clock step", e);
                 uart.write_line("");
@@ -582,7 +582,6 @@ async fn try_start(uart: Uart, plan: Plan) -> Option<Refusal> {
         let utc = utc_of(rtc::seconds_of(local), zone.unwrap_or(0));
         Some((local, utc, u32::try_from(utc).ok()?))
     });
-    // The PM5's reading at the start, which the row's distance counts from.
     let row = rowing(now);
     let rower = plan.kind().records_rower().then(|| shown_rower().fresh(row.is_some()));
     let (true, Some((local, utc, start_utc)), None) = (mounted, clock, rower.and_then(RowerState::refusal)) else {
@@ -648,7 +647,7 @@ fn refused(uart: Uart, mounted: bool, clock_set: bool, rower: Option<RowerState>
         Some(Refusal::Rower(RowerState::RadioOff)) => uart.write_line("[workout] not started: Bluetooth is off (`ble on`)"),
         Some(Refusal::Rower(RowerState::Connecting | RowerState::Connected)) => uart.write_line("[workout] not started: the PM5 has sent no fresh status yet"),
         Some(Refusal::Rower(RowerState::Failed)) => uart.write_line("[workout] not started: the PM5 stopped answering (`ble pm5 retry`)"),
-        // The log, not [`refusal`], refuses for an activity not archived.
+        // The log, not `refusal`, refuses for an activity not archived.
         Some(Refusal::Log | Refusal::Unarchived) | None => not_mounted(uart),
     }
     why
@@ -794,7 +793,7 @@ async fn list(uart: Uart) {
     if let Some(left) = room_left(Kind::Cardio.into()) {
         uart.write_str("; room for about ");
         uart.write_u32(left);
-        uart.write_str(" more before one not archived is dropped");
+        uart.write_str(" more cardio before one not archived is dropped");
     }
     let dropped = with(|w| w.log.dropped_unarchived()).unwrap_or(0);
     if dropped > 0 {

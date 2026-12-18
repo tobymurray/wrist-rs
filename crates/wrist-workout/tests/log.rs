@@ -1051,14 +1051,14 @@ fn mount_reports_where_it_closed() {
     assert_eq!(third.close, None, "closed already");
 }
 
-/// The room left as the newest sizes a list reads give it.
+/// The room left as the newest lengths a list reads give it.
 fn listed_room(log: &mut Log<FakeFlash>) -> u32 {
     let mut recent = Recent::new();
     for s in list(log) {
-        recent.push(s.bytes / QUAD as u32, s.at.page);
+        recent.push(s.duration, s.at.page);
     }
     let headroom = log.headroom();
-    recent.room_left(headroom, Plan::from(Kind::Cardio).typical())
+    recent.room_left(headroom, Plan::from(Kind::Cardio))
 }
 
 /// The log keeps the newest workouts' sizes as it records them, crossing pages, and as mount
@@ -1109,6 +1109,34 @@ fn the_room_left_forgets_the_workouts_the_log_drops() {
     assert_eq!(left, Some(listed_room(&mut log)));
     let mut again = mount(log.into_inner());
     assert_eq!(again.room_left(Kind::Cardio.into()), left);
+}
+
+/// After hour-long cardio workouts, a row that keeps them fits only as many hours as its start
+/// counted.
+#[test]
+fn the_room_left_counts_a_row_in_its_own_seconds() {
+    let mut log = mount(FakeFlash::new(8, 1));
+    for _ in 0..6 {
+        workout(&mut log, 3_600);
+    }
+    let rowing = Plan::from(Kind::Rowing);
+    let left = log.room_left(rowing).unwrap();
+    log.set_drop_unarchived(REFUSE).unwrap();
+    log.start(rowing.start(START.utc, None)).unwrap();
+    let mut rowed = 0;
+    while log
+        .record(
+            rowed,
+            wrist_workout::sample::Sample { heart_rate: Some(130), ..Default::default() },
+        )
+        .is_ok()
+    {
+        rowed += 1;
+    }
+    assert!(
+        (3_600 * left..3_600 * (left + 1)).contains(&rowed),
+        "{rowed} s rowed, {left} hours counted"
+    );
 }
 
 #[test]

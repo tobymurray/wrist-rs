@@ -712,7 +712,7 @@ pub struct Recovery {
     /// means the next entry needs a new page.
     pub(crate) next: Option<Loc>,
     pub(crate) head_seq: Option<u32>,
-    /// The sizes, in quad-words, of the newest activities that ended.
+    /// The lengths of the newest activities that ended.
     pub(crate) recent: Recent,
 }
 
@@ -732,7 +732,7 @@ pub fn recover<F: Flash>(f: &mut F) -> Recovery {
         max_id = Some(max_id.map_or(s.header.id, |m| m.max(s.header.id)));
         last = Some(*s);
         if s.ending != Ending::Open {
-            recent.push(s.bytes / 16, s.at.page);
+            recent.push(s.duration, s.at.page);
         }
     });
     let next_id = next_id(max_id.max(ring.continued));

@@ -18,7 +18,8 @@ const PICKER_SCAN_S: u8 = 10;
 const BARE_ADDRESS: usize = "0A:1B:2C:3D:4E:5F".len();
 
 /// The picker while it is open, and what it looks for.
-static PICKER: Mutex<CriticalSectionRawMutex, RefCell<Maybe<(Target, Picker<Address>)>>> = Mutex::new(RefCell::new(Maybe::Empty));
+type Open = Maybe<(Target, Picker<Address>)>;
+static PICKER: Mutex<CriticalSectionRawMutex, RefCell<Open>> = Mutex::new(RefCell::new(Maybe::Empty));
 
 /// Each target's sensor last chosen here and its name, by [`Target::slot`], so the picker can name it
 /// while linked and silent.

@@ -2,27 +2,26 @@
 //! console alike.
 
 use core::cell::{Cell, RefCell};
-use core::fmt::Write;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 
 use wrist_ble::policy::peripheral::Stage;
-use wrist_ble::policy::status::{status, PeerState, RadioStatus};
+use wrist_ble::policy::status::{status, PeerState};
+use wrist_logic::maybe::Maybe;
 use wrist_logic::pages::Target;
 use wrist_logic::workout::RowerState;
 use wrist_ble::profiles::concept2::{Measurement, Sample, Stream};
 use wrist_ble::{ConnHandle, PeerAddr};
 
-use super::{now_ms, trace, write_address, write_hex, write_peer_line, Hr, Link, Text};
+use super::{now_ms, trace, write_address, write_peer_line, Hr, Link};
 
 /// The goals' peripheral slot the PM5 is wanted in.
 const SLOT: usize = Target::Rower.slot();
 static SHOWN: Mutex<CriticalSectionRawMutex, Cell<RowerState>> = Mutex::new(Cell::new(RowerState::Unselected));
-static STREAM: Mutex<CriticalSectionRawMutex, RefCell<(Option<ConnHandle>, Stream)>> =
-    Mutex::new(RefCell::new((None, Stream::EMPTY)));
+static STREAM: Mutex<CriticalSectionRawMutex, RefCell<Maybe<(ConnHandle, Stream)>>> = Mutex::new(RefCell::new(Maybe::Empty));
 
 pub(crate) fn sample(now_ms: u64) -> Option<Sample> {
-    STREAM.lock(|s| s.borrow().1.sample(now_ms))
+    STREAM.lock(|s| s.borrow().as_ref().and_then(|(_, stream)| stream.sample(now_ms)))
 }
 
 /// The PM5 as the core last reported it, before the freshness of its status is weighed
@@ -40,7 +39,7 @@ fn show(next: RowerState) {
 pub(super) fn publish(status: &super::CoreStatus, at_ms: u64) {
     let peer = status.peers[SLOT];
     let stopped = peer.is_some_and(|p| matches!(p.state, PeerState::Stopped(_) | PeerState::Incompatible));
-    show(RowerState::of(peer.is_some(), status.radio != RadioStatus::Off, stopped).fresh(sample(at_ms).is_some()));
+    show(RowerState::of(peer.is_some(), !wrist_display::glass::peers::radio_down(status), stopped).fresh(sample(at_ms).is_some()));
 }
 
 pub(crate) fn retry() -> bool {
@@ -50,7 +49,7 @@ pub(crate) fn retry() -> bool {
 }
 
 pub(super) fn clear() {
-    STREAM.lock(|s| *s.borrow_mut() = (None, Stream::EMPTY));
+    STREAM.lock(|s| *s.borrow_mut() = Maybe::Empty);
 }
 
 /// The radio off: a PM5 chosen stays chosen.
@@ -64,8 +63,8 @@ pub(super) fn off() {
 pub(super) fn disconnected(link: ConnHandle) {
     STREAM.lock(|s| {
         let mut s = s.borrow_mut();
-        if s.0 == Some(link) {
-            *s = (None, Stream::EMPTY);
+        if s.as_ref().is_some_and(|&(l, _)| l == link) {
+            *s = Maybe::Empty;
         }
     });
 }
@@ -87,6 +86,9 @@ impl Link<'_> {
             Hr::Want(a) => Some(Target::Rower.want(PeerAddr { kind: a.kind, addr: a.addr })),
         };
         let mut goals = self.shadow.goals();
+        if crate::workout::recording().is_some_and(wrist_workout::record::Kind::records_rower) && goals.peripherals[SLOT].map(|w| w.peer) != want.map(|w| w.peer) {
+            return self.uart.write_line("[pm5] not changed: a row is being recorded (`workout stop` ends it)");
+        }
         show(if want.is_some() { RowerState::Connecting } else { RowerState::Unselected });
         clear();
         goals.peripherals[SLOT] = want;
@@ -116,35 +118,9 @@ impl Link<'_> {
         let Some(measurement) = Measurement::decode(bytes) else { return };
         STREAM.lock(|s| {
             let mut s = s.borrow_mut();
-            s.0 = Some(link);
-            s.1.observe(now_ms().0, measurement);
+            let mut stream = s.take().map_or(Stream::EMPTY, |(_, stream)| stream);
+            stream.observe(now_ms().0, measurement);
+            *s = Maybe::Full((link, stream));
         });
-        let mut text = Text(self.uart);
-        match measurement {
-            Measurement::Status { elapsed_cs, distance_dm, workout_state, rowing_state, drag } => {
-                let _ = write!(text, "[pm5] time {}.{:02} s distance {}.{} m workout {workout_state} rowing {rowing_state} drag {drag}", elapsed_cs / 100, elapsed_cs % 100, distance_dm / 10, distance_dm % 10);
-            }
-            Measurement::Pace {
-                elapsed_cs,
-                speed_mm_s,
-                strokes_min,
-                heart_rate,
-                pace_cs,
-                average_watts,
-            } => {
-                let _ = write!(text, "[pm5] at {}.{:02} s stroke rate {strokes_min}/min pace {}.{:02} s/500m speed {speed_mm_s} mm/s average {average_watts} W HR {heart_rate:?}", elapsed_cs / 100, elapsed_cs % 100, pace_cs / 100, pace_cs % 100);
-            }
-            Measurement::Stroke { elapsed_cs, watts, count } => {
-                let _ = write!(
-                    text,
-                    "[pm5] at {}.{:02} s stroke {count} power {watts} W",
-                    elapsed_cs / 100,
-                    elapsed_cs % 100
-                );
-            }
-        }
-        self.uart.write_str(" raw ");
-        write_hex(self.uart, bytes);
-        self.uart.write_line("");
     }
 }
