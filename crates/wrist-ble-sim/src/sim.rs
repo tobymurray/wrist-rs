@@ -13,6 +13,7 @@ use wrist_bluenrg2::{Scheduler, CAPABILITIES};
 use crate::checks::Checks;
 use crate::fake::Fake;
 use wrist_bluenrg2::shadow::menu::MENU;
+use wrist_bluenrg2::wake::ble::server::Subscription;
 
 /// Steps at one instant beyond which the core is spinning.
 const SPIN: u32 = 200;
@@ -26,6 +27,8 @@ pub struct Sim {
     pub core: Core<'static>,
     pub fake: Fake,
     pub checks: Checks,
+    /// The console's subscription, followed as the firmware follows it.
+    pub console: Subscription,
     /// Everything the core said beyond the status.
     pub tells: Vec<(Instant, Tell)>,
     /// Every snapshot answered with a fault.
@@ -54,6 +57,7 @@ impl Sim {
             core: Core::new(&CAPABILITIES, &Scheduler, &MENU),
             fake: Fake::new(seed),
             checks: Checks::default(),
+            console: Subscription::default(),
             tells: Vec::new(),
             snapshots_fail: false,
             starting: None,
@@ -129,6 +133,7 @@ impl Sim {
                             (e, starting) => {
                                 self.starting = starting;
                                 self.feed(Input::Radio(e));
+                                self.console.saw(&self.core.state, &e);
                             }
                         }
                     }
@@ -159,6 +164,16 @@ impl Sim {
         self.next = out.next;
         self.check();
         self.act(&out);
+        if let Some(link) = self.console.due(&self.core.state) {
+            let cccd = self.fake.read_console_config(link);
+            self.console.read(&self.core.state, link, cccd);
+        }
+    }
+
+    /// Whether the console's output goes to the phone.
+    #[must_use]
+    pub fn console_attached(&self) -> bool {
+        self.console.mirror(&self.core.state)
     }
 
     fn act(&mut self, out: &Outputs) {

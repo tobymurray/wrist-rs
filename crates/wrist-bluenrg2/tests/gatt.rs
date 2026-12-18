@@ -2,9 +2,10 @@
 //! when it built each command by hand.
 
 use bluenrg2::{permission, props};
-use wrist_ble::{BluetoothUuid, CharDecl, Permission, Props, ServerAttr, ServiceDecl, ATT_MAX_VALUE};
+use wrist_ble::{BluetoothUuid, Cccd, ConnHandle, CharDecl, Permission, Props, ServerAttr, ServiceDecl, ATT_MAX_VALUE};
+use bluenrg2::hal::LinkStatus;
 use wrist_bluenrg2::commands::MAX_PARAMS;
-use wrist_bluenrg2::gatt::{add_char, add_service, initial, records, set_value, Handles, Part, MAX_CHARS};
+use wrist_bluenrg2::gatt::{add_char, add_service, config_read, initial, read_config, records, set_value, Handles, Part, MAX_CHARS};
 use wrist_bluenrg2::wake::ble::server::{device_information, services, CONSOLE, RX, TX};
 
 static DIS: [CharDecl; 3] = device_information(b"0123456789abcdef0123456789abcdef-dirty");
@@ -79,6 +80,45 @@ fn the_console_is_found_by_its_handles() {
     assert_eq!(h.find(0x21), None, "a declaration is neither");
     assert_eq!(h.find(0x12), Some((ServerAttr(0), Part::Value)));
     assert_eq!(h.get(ServerAttr(5)), None);
+}
+
+#[test]
+fn txs_configuration_descriptor_is_read_back_from_the_chip() {
+    let (_, h) = commands();
+    assert_eq!(h.config(TX), Some(0x26));
+    assert_eq!(h.config(RX), None, "RX has no configuration descriptor");
+    assert_eq!(h.config(ServerAttr(5)), None);
+    let (phone, other) = (ConnHandle::new(0x0804), ConnHandle::new(0x0805));
+    let c = read_config(&h, TX, &links(&[(other, 0x02), (phone, 0x02)]), phone).unwrap();
+    assert_eq!((c.opcode, c.params()), (0xFD2A, &[0x26, 0x00, 0x02, 0x00, 0x02, 0x00][..]), "the second link's two bytes");
+    let c = read_config(&h, TX, &links(&[(phone, 0x05)]), phone).unwrap();
+    assert_eq!(c.params()[2..4], [0x00, 0x00]);
+    assert!(read_config(&h, TX, &links(&[(other, 0x02)]), phone).is_none(), "a link not among them");
+    assert!(read_config(&h, TX, &links(&[(phone, 0x01)]), phone).is_none(), "nor one not connected");
+    assert!(read_config(&h, RX, &links(&[(phone, 0x02)]), phone).is_none());
+}
+
+/// The links of an `ACI_HAL_GET_LINK_STATUS` reply holding `held`, each link's handle and state, the
+/// rest idle.
+fn links(held: &[(ConnHandle, u8)]) -> LinkStatus {
+    let mut states = [0u8; 8];
+    let mut handles = [0xFFFFu16; 8];
+    for (i, &(link, state)) in held.iter().enumerate() {
+        states[i] = state;
+        handles[i] = link.raw();
+    }
+    let reply: Vec<u8> = states.iter().copied().chain(handles.iter().flat_map(|h| h.to_le_bytes())).collect();
+    LinkStatus::decode(&reply).unwrap()
+}
+
+#[test]
+fn a_configuration_read_back_is_the_descriptors_two_bytes() {
+    assert_eq!(config_read(&[16, 0, 2, 0, 0x01, 0x00]), Some(Cccd::Notify));
+    assert_eq!(config_read(&[16, 0, 2, 0, 0x00, 0x00]), Some(Cccd::Off));
+    assert_eq!(config_read(&[16, 0, 2, 0, 0x02, 0x00]), Some(Cccd::Indicate));
+    assert_eq!(config_read(&[16, 0, 1, 0, 0x01]), None, "one byte is no descriptor");
+    assert_eq!(config_read(&[16, 0, 4, 0, 0x01, 0x00, 0x00, 0x00]), None, "nor are four");
+    assert_eq!(config_read(&[16, 0]), None);
 }
 
 #[test]

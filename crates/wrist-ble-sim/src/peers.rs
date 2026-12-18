@@ -50,7 +50,7 @@ pub struct Phone {
     pub asks: Answers,
     /// With `Keys::PhoneLost`: the chip reports the lost bond before the failed pairing.
     pub bond_lost_first: bool,
-    /// Subscribes to the console once encrypted.
+    /// Subscribes to the console once encrypted, unless its bond holds the subscription already.
     pub console: bool,
 }
 

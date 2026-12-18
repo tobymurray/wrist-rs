@@ -76,7 +76,7 @@ use wrist_bluenrg2::console::{self, unanswered, StrapAddress};
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::Omitted;
 use wrist_ble::{
-    Cccd, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
+    CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
     ServiceDecl, SixDigits, ATT_MAX_MTU,
 };
 use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
@@ -92,7 +92,7 @@ use wrist_ble::policy::Holder;
 use wrist_bluenrg2::shadow::verdict::Disagreement;
 use wrist_bluenrg2::shadow::{record, Mode, Observer, Recovery, Shadow, Unread, LOST};
 use wrist_bluenrg2::bonds::{self, Listing};
-use wrist_bluenrg2::{client, commands};
+use wrist_bluenrg2::{client, commands, gatt};
 use wrist_bluenrg2::driver::{self, Driver, Got, Reply, Unanswered};
 use wrist_bluenrg2::snapshot::{Snap, Snapping};
 use wrist_bluenrg2::start::{Setup, Start, Starting, Step};
@@ -912,8 +912,7 @@ struct Link<'d> {
     line: Line,
     /// The negotiated ATT MTU; notifications carry `mtu - 3`.
     mtu: usize,
-    /// The central wrote TX's CCCD on: the mirror runs while the link is encrypted too.
-    subscribed: bool,
+    subscription: server::Subscription,
     /// The core's phone link as this driver last followed it.
     linked: Option<ConnHandle>,
     /// An image arriving through RX, and when its last bytes came.
@@ -972,7 +971,7 @@ impl<'d> Link<'d> {
             identity: None,
             line: ([0; 192], 0),
             mtu: DEFAULT_MTU,
-            subscribed: false,
+            subscription: server::Subscription::default(),
             linked: None,
             transfer: None,
             last_data: Instant::from_ticks(0),
@@ -1100,7 +1099,7 @@ impl Link<'_> {
         let one = Duration::from_ticks(1);
         let state = State {
             now: tick(Instant::now()),
-            work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.recount_bonds || self.check_bonds || self.resolve_peer || self.shadow.state().phone.wants_passkey() || self.storming() || self.shadow.chip_acting(),
+            work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.recount_bonds || self.check_bonds || self.resolve_peer || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || self.shadow.state().phone.wants_passkey() || self.storming() || self.shadow.chip_acting(),
             transfer: match &self.transfer {
                 None => Transfer::None,
                 Some(s) if s.started() => Transfer::Started,
@@ -1248,6 +1247,9 @@ impl Link<'_> {
         }
         if core::mem::take(&mut self.resolve_peer) {
             self.resolve_peer().await;
+        }
+        if let Some(link) = self.subscription.due(self.shadow.state()) {
+            self.read_subscription(link).await;
         }
         if core::mem::take(&mut self.recount_bonds) {
             self.list_bonds(Listed::Paired).await;
@@ -1490,7 +1492,7 @@ impl Link<'_> {
 
     /// The mirror runs while a central is subscribed over an encrypted link.
     fn set_mirror(&mut self) {
-        let on = self.subscribed && self.encrypted();
+        let on = self.subscription.mirror(self.shadow.state());
         if on != MIRROR.swap(on, Ordering::Relaxed) {
             self.outbox.clear();
             clear_out();
@@ -1638,6 +1640,30 @@ impl Link<'_> {
     /// while they are unread.
     fn room_for_bond(&self) -> bool {
         self.bonds.is_some_and(|b| b.room_for(self.peer()) || self.identity.is_some_and(|i| b.room_for(Some(i))))
+    }
+
+    /// Reads back the subscription the chip restored from the bond on the phone's encrypted link.
+    async fn read_subscription(&mut self, link: ConnHandle) {
+        let read = match self.read_config(link).await {
+            Ok(r) if r.status.is_success() => gatt::config_read(&r.params[..r.len]).ok_or("not a descriptor's value"),
+            Ok(_) => Err("refused"),
+            Err(why) => Err(why),
+        };
+        if let Err(why) = read {
+            self.uart.write_str("[ble] the console's subscription could not be read: ");
+            self.uart.write_line(why);
+        }
+        self.subscription.read(self.shadow.state(), link, read.ok());
+        self.set_mirror();
+    }
+
+    /// `link`'s part of TX's configuration descriptor, found among the chip's links.
+    async fn read_config(&mut self, link: ConnHandle) -> Result<Reply, &'static str> {
+        let r = self.command(bluenrg2::opcode::ACI_HAL_GET_LINK_STATUS, &[]).await?;
+        let links = bluenrg2::hal::LinkStatus::decode(&r.params[..r.len]).filter(|_| r.status.is_success()).ok_or("the links could not be read")?;
+        let Some(h) = self.chip.server() else { return Err("no server") };
+        let c = gatt::read_config(h, server::TX, &links, link).ok_or("the link is not among the chip's")?;
+        self.command(c.opcode, c.params()).await
     }
 
     /// The bond whose key resolves the linked central's private address, if any, so that its
@@ -2130,12 +2156,16 @@ impl Link<'_> {
     fn lost_read(&mut self) {
         trace::packet(trace::Dir::Lost, &[]);
         self.shadow.reported(now_ms(), RadioEvent::EventsLost);
+        self.subscription.saw(self.shadow.state(), &RadioEvent::EventsLost);
     }
 
     /// One packet from the chip: capture a reply, act on an event.
     fn handle(&mut self, p: &[u8], event: Option<RadioEvent>) {
         #[cfg(feature = "ble-probe")]
         self.update_seen.saw(self.matrix_handle, p);
+        if let Some(e) = &event {
+            self.subscription.saw(self.shadow.state(), e);
+        }
         match event {
             Some(RadioEvent::DataLength { link, tx, rx, tx_time, rx_time }) if self.is_phone(link) => return self.data_length((tx, tx_time), (rx, rx_time)),
             // The console is the phone's: a strap's writes and subscriptions go no further.
@@ -2143,10 +2173,7 @@ impl Link<'_> {
                 return strap_said(self.uart, link, "used the console's service, which is the phone's; ignored", None);
             }
             Some(RadioEvent::ServerWrite { attr: server::RX, offset, more, data, .. }) => return self.console_write(offset != 0 || more, data.as_slice()),
-            Some(RadioEvent::ServerSubscribe { attr: server::TX, cccd, .. }) => {
-                self.subscribed = cccd == Cccd::Notify;
-                return self.set_mirror();
-            }
+            Some(RadioEvent::ServerSubscribe { attr: server::TX, .. }) => return self.set_mirror(),
             Some(RadioEvent::LinkUp { link, role: LeConnRole::Central, .. }) => return strap_said(self.uart, link, "connected", None),
             Some(RadioEvent::LinkUp { .. }) => return,
             Some(RadioEvent::Pairing(PairingEvent { step: PairingStep::Numeric(_), link })) if self.is_phone(link) => return self.compare(),
@@ -2232,7 +2259,6 @@ impl Link<'_> {
     fn connected(&mut self) {
         self.identity = None;
         self.resolve_peer = self.peer().is_some_and(bonds::resolvable);
-        self.subscribed = false;
         self.set_mirror();
         self.outbox = Outbox::default();
         // No request here: one crossing the central's own encryption start ended a
@@ -2323,7 +2349,6 @@ impl Link<'_> {
 
     /// The link is gone: the subscription and mirror, and any transfer with it.
     fn link_gone(&mut self) {
-        self.subscribed = false;
         self.identity = None;
         self.resolve_peer = false;
         self.set_mirror();

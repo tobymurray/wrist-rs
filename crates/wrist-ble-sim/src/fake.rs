@@ -92,6 +92,8 @@ struct Link {
     /// An update this device asked for has been applied.
     granted: bool,
     subscribed: bool,
+    /// A phone's link: the console's TX subscribed.
+    console: bool,
     pairing: bool,
 }
 
@@ -158,6 +160,8 @@ struct PhoneState {
     wants: bool,
     link: Option<ConnHandle>,
     gone: bool,
+    /// The bond holds TX subscribed, restored on each encrypted link with no event (HARDWARE.md).
+    console: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -420,7 +424,7 @@ impl Fake {
     /// A phone wanting to connect; it connects at the next advertising event.
     pub fn phone_arrives(&mut self, phone: Phone) -> usize {
         let i = self.phones.iter().position(|p| p.phone.addr == phone.addr).unwrap_or_else(|| {
-            self.phones.push(PhoneState { phone, wants: false, link: None, gone: false });
+            self.phones.push(PhoneState { phone, wants: false, link: None, gone: false, console: false });
             self.phones.len() - 1
         });
         let p = &mut self.phones[i];
@@ -453,6 +457,19 @@ impl Fake {
         if let Some(l) = self.phones[i].link.and_then(|h| self.link(h)) {
             self.after(Millis(u32::from(l.params.timeout.as_u16()) * 10), Do::Lost(l.handle, Reason::CONN_TIMEOUT));
         }
+    }
+
+    /// The phone turns the console's notifications off.
+    pub fn phone_unsubscribes(&mut self, i: usize) {
+        if let Some(l) = self.phones.get(i).and_then(|p| p.link) {
+            self.console(l, Cccd::Off);
+        }
+    }
+
+    /// TX's configuration descriptor on `link`, as `ACI_GATT_READ_HANDLE_VALUE` reads it.
+    #[must_use]
+    pub fn read_console_config(&self, link: ConnHandle) -> Option<Cccd> {
+        self.link(link).map(|l| if l.console { Cccd::Notify } else { Cccd::Off })
     }
 
     pub fn sensor_on(&mut self, sensor: Sensor) -> usize {
@@ -917,11 +934,7 @@ impl Fake {
                     self.emit(RadioEvent::Mtu(l, CAPABILITIES.gatt.mtu));
                 }
             }
-            Do::ConsoleOn(l) => {
-                if self.link(l).is_some() {
-                    self.emit(RadioEvent::ServerSubscribe { link: l, attr: CONSOLE, cccd: Cccd::Notify });
-                }
-            }
+            Do::ConsoleOn(l) => self.console(l, Cccd::Notify),
             Do::PeerBurst(l) => {
                 let Some(link) = self.link_mut(l) else { return };
                 link.back = Some(link.params.interval.as_u16());
@@ -1043,6 +1056,7 @@ impl Fake {
                 link.pairing = false;
                 if let Some(Peer::Phone(i)) = self.link(l).map(|k| k.peer) {
                     self.phones[i].phone.keys = Keys::Bonded;
+                    self.phones[i].console = false;
                 }
                 self.later(20, 60, Do::EncryptStart(l));
             }
@@ -1113,6 +1127,18 @@ impl Fake {
         }
     }
 
+    /// The phone on `l` writes TX's configuration descriptor, kept in its bond.
+    fn console(&mut self, l: ConnHandle, cccd: Cccd) {
+        let Some(link) = self.link_mut(l) else { return };
+        link.console = cccd == Cccd::Notify;
+        if let Peer::Phone(i) = link.peer {
+            if self.phones[i].phone.keys == Keys::Bonded {
+                self.phones[i].console = cccd == Cccd::Notify;
+            }
+        }
+        self.emit(RadioEvent::ServerSubscribe { link: l, attr: CONSOLE, cccd });
+    }
+
     fn pair_request(&mut self, l: ConnHandle) {
         let Some(link) = self.link(l) else { return };
         if link.pairing || link.encrypted {
@@ -1128,6 +1154,7 @@ impl Fake {
             let gap = self.rng.range(5, 2_000);
             self.after(ms(gap), Do::Emit(b));
             self.phones[i].phone.keys = Keys::None;
+            self.phones[i].console = false;
             self.end_security(l);
             return;
         }
@@ -1167,8 +1194,12 @@ impl Fake {
         }
         self.emit(RadioEvent::Encryption { link: l, on: Ok(true) });
         if let Peer::Phone(i) = peer {
+            let kept = self.phones[i].console;
+            if let Some(link) = self.link_mut(l) {
+                link.console = kept;
+            }
             self.later(30, 100, Do::Mtu(l));
-            if self.phones[i].phone.console {
+            if self.phones[i].phone.console && !kept {
                 self.later(300, 450, Do::ConsoleOn(l));
             }
         }
@@ -1304,6 +1335,7 @@ impl Fake {
             back: None,
             granted: false,
             subscribed: false,
+            console: false,
             pairing: false,
         });
         Some(handle)
@@ -1452,7 +1484,7 @@ mod tests {
     #[should_panic(expected = "refused PeripheralDown")]
     fn a_peripheral_link_the_state_never_held_is_caught_as_it_goes() {
         let mut f = Fake::new(1);
-        f.phones.push(PhoneState { phone: Phone::new(Os::Linux, 1), wants: false, link: None, gone: false });
+        f.phones.push(PhoneState { phone: Phone::new(Os::Linux, 1), wants: false, link: None, gone: false, console: false });
         let h = up(&mut f, LeConnRole::Peripheral, Peer::Phone(0), None);
         f.link_down(h, Reason::CONN_TIMEOUT);
     }

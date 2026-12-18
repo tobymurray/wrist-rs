@@ -1,5 +1,6 @@
 //! A declared GATT server as the chip's commands, and the handles the chip gives it.
 
+use bluenrg2::hal::LinkStatus;
 use bluenrg2::{enc_key_size, evt_mask, opcode, permission, service_type, uuid_type, value_length};
 use wrist_ble::{BluetoothUuid, Cccd, CharDecl, ConnHandle, Payload, Permission, Props, RadioEvent, ServerAttr, ServerTable, ServiceDecl, ATT_MAX_VALUE};
 
@@ -150,6 +151,13 @@ impl Handles {
         self.chars[..self.len].get(usize::from(attr.0)).map(|&(s, d, _)| (s, d))
     }
 
+    /// The handle of `attr`'s configuration descriptor; `None` for one without.
+    #[must_use]
+    pub fn config(&self, attr: ServerAttr) -> Option<u16> {
+        let &(_, decl, config) = self.chars[..self.len].get(usize::from(attr.0))?;
+        config.then(|| decl.checked_add(2)).flatten()
+    }
+
     /// The characteristic a handle the chip reports belongs to, and which part of it.
     #[must_use]
     pub fn find(&self, handle: u16) -> Option<(ServerAttr, Part)> {
@@ -174,6 +182,22 @@ impl Handles {
             Part::Config => RadioEvent::ServerSubscribe { link, attr, cccd: cccd(data) },
         })
     }
+}
+
+/// `ACI_GATT_READ_HANDLE_VALUE` of `link`'s two bytes of `attr`'s configuration descriptor, placed
+/// as `link` is among `links`; `None` for an attribute without one or a link not among them.
+#[must_use]
+pub fn read_config(server: &Handles, attr: ServerAttr, links: &LinkStatus, link: ConnHandle) -> Option<Command> {
+    let handle = server.config(attr)?;
+    let index = links.index(link.raw())?;
+    let offset = u16::try_from(2 * index).ok()?;
+    Command::new(opcode::ACI_GATT_READ_HANDLE_VALUE, &[&handle.to_le_bytes(), &offset.to_le_bytes(), &2u16.to_le_bytes()])
+}
+
+/// The configuration in the reply to [`read_config`]; `None` for a reply without its two bytes.
+#[must_use]
+pub fn config_read(params: &[u8]) -> Option<Cccd> {
+    bluenrg2::handle_value(params).filter(|v| v.len() == 2).map(cccd)
 }
 
 /// A configuration descriptor's value (Core Vol 3 Part G §3.3.3.3), notifications first when both are on.
