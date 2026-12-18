@@ -5,13 +5,13 @@ use wrist_ble::{
     LinkParams, LinkStatus, Op, ParamRange, OpId, OpKind, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, SchedKind, ServiceRef, Snapshot,
     ScanParams, Slots, MAX_LINKS,
 };
-use wrist_ble::policy::engine::{Core, Input, CENTRAL_RECORD, CONNECT_BUDGET, CONNECT_REFILL};
+use wrist_ble::policy::engine::{Core, Input, CENTRAL_RECORD, CONNECT_BUDGET, CONNECT_REFILL, REFUSALS};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal, Want};
 use wrist_ble::policy::plan::Verdict;
 use wrist_ble::policy::peripheral::{attempt_window, Phase, Stage, StopReason, Then, GIVE_UP};
 use wrist_ble::policy::phone::SETTLE;
 use wrist_ble::policy::profile::{Profile, SecurityNeed, Silence, HEART_RATE};
-use wrist_bluenrg2::shadow::menu::MENU;
+use wrist_bluenrg2::shadow::menu::{interval_now_ask, MENU};
 use wrist_bluenrg2::{Scheduler, CAPABILITIES, INFO};
 
 static HR_ENCRYPTED: Profile = Profile { security: SecurityNeed::Encrypted, ..HEART_RATE };
@@ -335,7 +335,7 @@ fn a_strap_pairing_that_fails_stops_it() {
 #[test]
 fn a_security_request_refused_for_good_fails_the_pairing_and_one_refused_busy_is_asked_again() {
     let mut b = Bench::new(Power::Battery, &HR_ENCRYPTED);
-    b.refuse = Some(failure(FailureKind::Security));
+    b.refuse = Some(failure(FailureKind::Spent));
     b.connected();
     assert_eq!(b.stage(), Stage::Dropping { link: link(), then: Then::Stop(StopReason::PairingFailed) });
 
@@ -456,7 +456,7 @@ fn a_retime_the_peer_refuses_holds_the_link_as_it_is() {
     assert_eq!(b.last(), Some(Op::UpdateParams(link(), live())));
     b.open.retain(|(_, op)| !matches!(op, Op::UpdateParams(..)));
     b.event(RadioEvent::Params { link: link(), result: Err(failure(FailureKind::PeerRejected)) });
-    assert!(b.core.state.centrals.link(link()).is_some_and(|c| c.held));
+    assert!(b.core.state.centrals.link(link()).is_some_and(|c| c.asks == wrist_ble::policy::Asks::Closed));
     b.run_to(120_000);
     assert_eq!(b.count(|op| matches!(op, Op::UpdateParams(l, _) if *l == link())), 1, "{:?}", b.ops);
 }
@@ -467,7 +467,7 @@ fn a_retime_that_lands_ends_its_ask_and_holds_nothing() {
     b.open.retain(|(_, op)| !matches!(op, Op::UpdateParams(..)));
     let p = LinkParams { interval: live().interval_max(), latency: 0, timeout: live().timeout() };
     b.event(RadioEvent::Params { link: link(), result: Ok(p) });
-    assert!(b.core.state.centrals.link(link()).is_some_and(|c| !c.held));
+    assert!(b.core.state.centrals.link(link()).is_some_and(|c| c.asks == wrist_ble::policy::Asks::OPEN));
     assert_eq!(b.core.pending().map(|p| p.op), None);
 }
 
@@ -1024,6 +1024,140 @@ fn a_central_links_refused_update_leaves_the_phones_asks_alone() {
         assert!(b.refuse.is_none() && b.ops.iter().rev().any(|(_, op)| matches!(op, Op::UpdateParams(l, _) if *l == link())), "the strap's update refused: {:?}", b.ops);
         assert_eq!(b.core.counters.reasks, 0, "{kind:?}: {:?}", b.ops);
     }
+}
+
+/// A strap's link whose re-times the chip keeps refusing is kept as it is; the phone's link, its
+/// asks and the chip go on.
+#[test]
+fn refusals_on_a_straps_link_hold_that_link_alone() {
+    let mut b = Bench::live_as(Power::Battery, &IDLE);
+    let landed = LinkParams { interval: live().interval_max(), latency: live().latency(), timeout: live().timeout() };
+    b.event(RadioEvent::Params { link: link(), result: Ok(landed) });
+    b.open.retain(|(_, op)| !matches!(op, Op::UpdateParams(..)));
+    phone_up(&mut b);
+    b.event(RadioEvent::Encryption { link: phone_link(), on: Ok(true) });
+    b.run_to(b.now.0 + 2_000);
+    let want = b.core.phone_want().expect("a want");
+    b.event(RadioEvent::ParamsAnswered { link: phone_link(), accepted: true });
+    b.open.retain(|(_, op)| !matches!(op, Op::UpdateParams(..)));
+    b.event(RadioEvent::Params { link: phone_link(), result: Ok(LinkParams { interval: want.interval_max(), latency: want.latency(), timeout: want.timeout() }) });
+    if let Some(c) = b.core.state.centrals.links.iter_mut().flatten().find(|c| c.link == link()) {
+        c.params = connecting();
+    }
+    let retimes = |b: &Bench| b.count(|op| matches!(op, Op::UpdateParams(l, _) if *l == link()));
+    let before = retimes(&b);
+    let until = b.now.0 + 600_000;
+    while b.now.0 < until {
+        b.refuse = Some(Failure { kind: FailureKind::Unknown, native: 0x41 });
+        b.run_to(b.now.0 + 500);
+    }
+    assert_eq!(retimes(&b) - before, usize::from(REFUSALS), "{:?}", b.ops);
+    assert_eq!(b.core.counters.resets, 0);
+    assert_eq!(b.core.state.phone.link(), Some(phone_link()));
+    assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
+    b.refuse = None;
+    b.feed(Input::IntervalNow(interval_now_ask(8, 8).expect("an ask")));
+    assert_eq!(b.last(), Some(Op::UpdateParams(phone_link(), interval_now_ask(8, 8).expect("an ask"))));
+}
+
+/// Commands the chip never answers are the chip's failing, whatever link they were for: after
+/// [`REFUSALS`] running on a strap's link, the chip is restarted.
+#[test]
+fn commands_the_chip_never_answers_on_one_link_restart_it() {
+    let mut b = Bench::live_as(Power::Battery, &IDLE);
+    let landed = LinkParams { interval: live().interval_max(), latency: live().latency(), timeout: live().timeout() };
+    b.event(RadioEvent::Params { link: link(), result: Ok(landed) });
+    b.open.retain(|(_, op)| !matches!(op, Op::UpdateParams(..)));
+    if let Some(c) = b.core.state.centrals.links.iter_mut().flatten().find(|c| c.link == link()) {
+        c.params = connecting();
+    }
+    let retimes = |b: &Bench| b.count(|op| matches!(op, Op::UpdateParams(l, _) if *l == link()));
+    let before = retimes(&b);
+    while b.core.counters.resets == 0 && b.now.0 < 600_000 {
+        b.refuse = Some(Failure { kind: FailureKind::Timeout, native: 0 });
+        b.run_to(b.now.0 + 500);
+    }
+    assert_eq!(b.core.counters.resets, 1, "{:?}", b.ops);
+    assert_eq!(retimes(&b) - before, usize::from(REFUSALS));
+}
+
+/// A strap that keeps asking for parameters the chip will not let the core answer is the strap's
+/// doing: the chip is not restarted under the phone's link.
+#[test]
+fn refused_answers_to_a_straps_requests_leave_the_chip_alone() {
+    let mut b = Bench::live_as(Power::Battery, &IDLE);
+    let landed = LinkParams { interval: live().interval_max(), latency: live().latency(), timeout: live().timeout() };
+    b.event(RadioEvent::Params { link: link(), result: Ok(landed) });
+    b.open.retain(|(_, op)| !matches!(op, Op::UpdateParams(..)));
+    let range = ParamRange { interval_min: Duration::from_u16(12), interval_max: Duration::from_u16(24), latency: 0, timeout: Duration::from_u16(600) };
+    for _ in 0..=REFUSALS {
+        b.refuse = Some(Failure { kind: FailureKind::Unknown, native: 0x12 });
+        b.event(RadioEvent::PeerParamRequest { link: link(), range });
+        b.run_to(b.now.0 + 30_000);
+    }
+    assert_eq!(b.count(|op| matches!(op, Op::AnswerParamRequest(..))), usize::from(REFUSALS) + 1, "{:?}", b.ops);
+    assert_eq!(b.core.counters.resets, 0);
+}
+
+/// A re-time the chip takes ends the refusals running: the link's count starts again.
+#[test]
+fn a_retime_taken_starts_the_links_refusals_again() {
+    let mut b = Bench::live_as(Power::Battery, &IDLE);
+    let landed = LinkParams { interval: live().interval_max(), latency: live().latency(), timeout: live().timeout() };
+    b.event(RadioEvent::Params { link: link(), result: Ok(landed) });
+    b.open.retain(|(_, op)| !matches!(op, Op::UpdateParams(..)));
+    let retimes = |b: &Bench| b.count(|op| matches!(op, Op::UpdateParams(l, _) if *l == link()));
+    let retime = |b: &mut Bench, refuse: bool| {
+        if let Some(c) = b.core.state.centrals.links.iter_mut().flatten().find(|c| c.link == link()) {
+            c.params = connecting();
+        }
+        let before = retimes(b);
+        let until = b.now.0 + 120_000;
+        while retimes(b) == before && b.now.0 < until {
+            b.refuse = refuse.then_some(Failure { kind: FailureKind::Unknown, native: 0x1F });
+            b.run_to(b.now.0 + 500);
+        }
+        b.refuse = None;
+        retimes(b) > before
+    };
+    for _ in 1..REFUSALS {
+        assert!(retime(&mut b, true));
+    }
+    assert!(retime(&mut b, false), "taken");
+    b.event(RadioEvent::Params { link: link(), result: Ok(landed) });
+    b.open.retain(|(_, op)| !matches!(op, Op::UpdateParams(..)));
+    for _ in 1..REFUSALS {
+        assert!(retime(&mut b, true));
+    }
+    assert!(retime(&mut b, false), "still open: {:?}", b.ops);
+}
+
+/// A strap whose service discovery the chip refuses on every link is dropped and sought again by
+/// its own machine: the chip is not restarted under the phone's link.
+#[test]
+fn refused_discoveries_on_a_straps_links_leave_the_chip_alone() {
+    let mut b = Bench::new(Power::Battery, &HEART_RATE);
+    phone_up(&mut b);
+    b.event(RadioEvent::Encryption { link: phone_link(), on: Ok(true) });
+    let mut links = 0;
+    while b.count(|op| matches!(op, Op::Discover(..))) <= usize::from(REFUSALS) && b.now.0 < 600_000 {
+        match b.stage() {
+            Stage::Seeking { .. } if b.open.iter().any(|(_, op)| matches!(op, Op::Connect(..))) => {
+                links += 1;
+                b.refuse = Some(Failure { kind: FailureKind::Unknown, native: 0x1F });
+                b.connected();
+            }
+            Stage::Linked { .. } => b.refuse = Some(Failure { kind: FailureKind::Unknown, native: 0x1F }),
+            Stage::Dropping { .. } => b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Reason::REMOTE_USER_TERMINATED_CONN }),
+            _ => {}
+        }
+        b.run_to(b.now.0 + 500);
+    }
+    assert_eq!(b.count(|op| matches!(op, Op::Discover(..))), usize::from(REFUSALS) + 1, "{:?}", b.ops);
+    assert_eq!(b.core.counters.refused, u32::from(REFUSALS) + 1);
+    assert!(links > usize::from(REFUSALS));
+    assert_eq!(b.core.counters.resets, 0);
+    assert_eq!(b.core.state.phone.link(), Some(phone_link()));
 }
 
 /// A phone encrypted, its link as wanted: nothing else wakes the core when the link settles.

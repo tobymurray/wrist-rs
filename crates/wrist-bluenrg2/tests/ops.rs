@@ -296,10 +296,23 @@ fn on_a_central_link_command_disallowed_and_not_allowed_are_busy() {
 fn a_security_request_refused_for_an_unknown_connection_can_never_succeed() {
     let mut ops = Ops::default();
     let request = Op::RequestSecurity(link(1));
-    assert_eq!(ops.answered(&request, BleStatus::STATUS_UNKNOWN_CONNECTION_ID, 9), Err(Failure { kind: FailureKind::Security, native: 0x40 }));
+    assert_eq!(ops.answered(&request, BleStatus::STATUS_UNKNOWN_CONNECTION_ID, 9), Err(Failure { kind: FailureKind::Spent, native: 0x40 }));
     let phone = Some(LeConnRole::Peripheral);
     assert_eq!(refused(&ask(link(1)), phone, BleStatus::STATUS_UNKNOWN_CONNECTION_ID), refusal(BleStatus::STATUS_UNKNOWN_CONNECTION_ID));
     assert_eq!(refused(&request, phone, BleStatus::COMMAND_DISALLOWED).kind, FailureKind::ModeExclusion);
+}
+
+/// After its L2CAP timeout on a link the chip refuses every interval ask there `INVALID_PARAMS`
+/// (HARDWARE.md); on a central link the code is an ordinary refusal.
+#[test]
+fn a_phones_interval_ask_refused_invalid_params_can_never_succeed() {
+    let mut ops = Ops::default();
+    up(&mut ops, link(1), LeConnRole::Peripheral);
+    up(&mut ops, link(2), LeConnRole::Central);
+    assert_eq!(ops.answered(&ask(link(1)), BleStatus::INVALID_PARAMS, 9), Err(Failure { kind: FailureKind::Spent, native: 0x42 }));
+    assert_eq!(ops.answered(&ask(link(2)), BleStatus::INVALID_PARAMS, 9), Err(refusal(BleStatus::INVALID_PARAMS)));
+    assert_eq!(refusal(BleStatus::INVALID_PARAMS).kind, FailureKind::Unknown);
+    assert_eq!(refused(&Op::RequestSecurity(link(1)), Some(LeConnRole::Peripheral), BleStatus::INVALID_PARAMS), refusal(BleStatus::INVALID_PARAMS));
 }
 
 #[test]
@@ -309,10 +322,10 @@ fn a_refusal_on_a_link_already_down_is_not_connected_whatever_the_code() {
     let request = Op::RequestSecurity(link(1));
     assert_eq!(ops.answered(&request, BleStatus::STATUS_UNKNOWN_CONNECTION_ID, 9), Err(Failure { kind: FailureKind::NotConnected, native: 0x40 }), "not refused for good");
     assert_eq!(ops.answered(&ask(link(1)), BleStatus::NOT_ALLOWED, 9), Err(Failure { kind: FailureKind::NotConnected, native: 0x46 }));
-    assert_eq!(ops.answered(&Op::RequestSecurity(link(2)), BleStatus::STATUS_UNKNOWN_CONNECTION_ID, 9).map_err(|f| f.kind), Err(FailureKind::Security), "another link's refusal keeps its kind");
+    assert_eq!(ops.answered(&Op::RequestSecurity(link(2)), BleStatus::STATUS_UNKNOWN_CONNECTION_ID, 9).map_err(|f| f.kind), Err(FailureKind::Spent), "another link's refusal keeps its kind");
     assert_eq!(ops.answered(&Op::Advertise(Some(ADV)), BleStatus::COMMAND_DISALLOWED, 9).map_err(|f| f.kind), Err(FailureKind::ModeExclusion), "and so does one on no link");
     up(&mut ops, link(1), LeConnRole::Peripheral);
-    assert_eq!(ops.answered(&request, BleStatus::STATUS_UNKNOWN_CONNECTION_ID, 9).map_err(|f| f.kind), Err(FailureKind::Security), "made again, the link's refusal is the chip's");
+    assert_eq!(ops.answered(&request, BleStatus::STATUS_UNKNOWN_CONNECTION_ID, 9).map_err(|f| f.kind), Err(FailureKind::Spent), "made again, the link's refusal is the chip's");
     assert_eq!(ops.ended(), None, "a refusal ends nothing");
 }
 

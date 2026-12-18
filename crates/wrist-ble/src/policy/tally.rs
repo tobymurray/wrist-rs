@@ -7,7 +7,7 @@ use crate::policy::engine::Input;
 use crate::policy::invariants::Invariant;
 use crate::policy::phone::{Phone, Security};
 use crate::policy::status::{status, PhoneStatus, Unreachable};
-use crate::policy::State;
+use crate::policy::{Holder, State};
 use crate::{
     ConnHandle, Failure, FailureKind, Instant, Millis, Op, PairingEvent, PairingStep, PeerAddr, RadioEvent, ResetCause, SchedKind,
 };
@@ -135,6 +135,9 @@ pub struct Tally {
     pub last_pairing_failure: Option<(Option<PeerAddr>, PairingStep)>,
     /// Phone links a resync found gone, whose end the core was never told.
     pub vanished: u32,
+    /// Parameter requests the peer never answered, as the chip's L2CAP timeout says: on the
+    /// phone's link, then on the straps'.
+    pub unanswered: [u32; 2],
     /// The phone link's failures to encrypt, by the chip's reason.
     pub encryption_failures: Counts<u8, 4>,
     /// Ends of the phone link within [`EARLY_END`] of its encrypting, by reason.
@@ -167,6 +170,7 @@ impl Tally {
         encryption_failures: Counts::NEW,
         early_ends: Counts::NEW,
         vanished: 0,
+        unanswered: [0; 2],
         restarts: Counts::NEW,
         alarms: Counts::NEW,
         commands_peak: 0,
@@ -254,6 +258,11 @@ impl Tally {
                 PairingStep::Numeric(_) | PairingStep::PasskeyWanted => {}
             },
             RadioEvent::Encryption { link, on: Err(reason) } if self.phone == Some(link) => self.encryption_failures.add(reason.0),
+            RadioEvent::ParamsUnanswered { link } => match state.holder(link) {
+                Some(Holder::Phone(_)) => self.unanswered[0] += 1,
+                Some(Holder::Strap(_)) => self.unanswered[1] += 1,
+                None => {}
+            },
             _ => {}
         }
     }
@@ -282,6 +291,9 @@ impl Tally {
         self.hang_ups.write(w, |w, r| write!(w, "{r:02X}"))?;
         if self.vanished > 0 {
             write!(w, "; phone links found gone by a resync {}", self.vanished)?;
+        }
+        if self.unanswered != [0; 2] {
+            write!(w, "; interval requests never answered: phone {}, straps {}", self.unanswered[0], self.unanswered[1])?;
         }
         write!(w, "; pairings and bonded reconnects ok {}, pairings failed", self.pairings_ok)?;
         self.pairing_failures.write(w, write_step)?;
@@ -335,7 +347,7 @@ fn write_kind<W: Write>(w: &mut W, k: FailureKind) -> fmt::Result {
         FailureKind::PeerRejected => "peer-rejected",
         FailureKind::NoResources => "no-resources",
         FailureKind::Timeout => "timeout",
-        FailureKind::Security => "security",
+        FailureKind::Spent => "spent",
         FailureKind::NotEstablished => "not-established",
         FailureKind::Unknown => "unknown",
     })

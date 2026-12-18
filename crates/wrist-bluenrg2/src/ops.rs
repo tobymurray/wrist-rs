@@ -162,16 +162,18 @@ pub fn refusal(status: BleStatus) -> Failure {
 }
 
 /// `op`'s refusal, its link `held_as`: as [`refusal`] reads it, but an interval ask refused
-/// `NOT_ALLOWED` is busy, a security request refused for an unknown connection is for good
-/// (HARDWARE.md), and on a central link `COMMAND_DISALLOWED` and `NOT_ALLOWED` are busy (UNA's
-/// `AccessoryLink`).
+/// `NOT_ALLOWED` is busy, a security request refused for an unknown connection and a peripheral's
+/// interval ask refused `INVALID_PARAMS` are for good (HARDWARE.md), and on a central link
+/// `COMMAND_DISALLOWED` and `NOT_ALLOWED` are busy (UNA's `AccessoryLink`).
 #[must_use]
 pub fn refused(op: &Op, held_as: Option<LeConnRole>, status: BleStatus) -> Failure {
     let kind = match (op.kind(), held_as, status) {
         (OpKind::UpdateParams, _, BleStatus::NOT_ALLOWED) | (_, Some(LeConnRole::Central), BleStatus::COMMAND_DISALLOWED | BleStatus::NOT_ALLOWED) => {
             FailureKind::Busy
         }
-        (OpKind::RequestSecurity, _, BleStatus::STATUS_UNKNOWN_CONNECTION_ID) => FailureKind::Security,
+        (OpKind::RequestSecurity, _, BleStatus::STATUS_UNKNOWN_CONNECTION_ID) | (OpKind::UpdateParams, Some(LeConnRole::Peripheral), BleStatus::INVALID_PARAMS) => {
+            FailureKind::Spent
+        }
         _ => return refusal(status),
     };
     Failure { kind, native: u16::from(status.into_inner()) }

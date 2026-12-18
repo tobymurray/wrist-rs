@@ -12,7 +12,7 @@ use crate::policy::peripheral::{Stage, StopReason};
 use crate::policy::phone::Phone;
 
 use crate::policy::goals::{Goals, Power, MAX_PERIPHERALS};
-use crate::policy::State;
+use crate::policy::{Asks, State};
 
 /// What the planner decided for one goal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -223,7 +223,7 @@ fn placed(s: &State) -> (Placed, [bool; MAX_PERIPHERALS]) {
     for (k, p) in s.peers.iter().enumerate() {
         let Some(c) = p.and_then(|p| p.machine.link()).and_then(|l| s.centrals.link(l)) else { continue };
         from.links[k] = Some(Link { slot: c.slot, params: c.params });
-        held[k] = c.held;
+        held[k] = c.asks == Asks::Closed;
     }
     from.initiating = s.centrals.initiating.and_then(|i| {
         let p = s.peers.get(i.slot).copied().flatten()?;

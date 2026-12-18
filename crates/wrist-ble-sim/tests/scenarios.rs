@@ -114,6 +114,19 @@ fn a_phone_that_never_answers_the_ask() {
     assert_eq!(s.status().phone, PhoneStatus::Connected);
 }
 
+/// The same with the chip's timeout lost: the ask expires, the chip refuses the next, and the link
+/// is asked nothing more.
+#[test]
+fn a_phone_that_never_answers_the_ask_its_timeout_lost() {
+    let mut s = Sim::started(4, on(Power::Battery));
+    s.fake.lose_timeouts();
+    s.fake.phone_arrives(Phone { asks: Answers::Ignores, ..Phone::new(Os::Linux, 1) });
+    s.run_for(Millis::mins(10));
+    assert_eq!(submitted(&s, |op| matches!(op, Op::UpdateParams(..))).len(), 2, "the expired ask, then the one refused");
+    assert_eq!((s.core.counters.timed_out, s.core.counters.refused, s.core.counters.resets), (1, 1, 0));
+    assert_eq!(s.status().phone, PhoneStatus::Connected);
+}
+
 /// A refusal the model did not predict is tried once in that configuration, and the next option
 /// takes its place.
 #[test]

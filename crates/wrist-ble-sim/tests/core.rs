@@ -607,7 +607,7 @@ fn a_secure_link_a_resync_finds_unencrypted_is_held_and_asked_to_pair() {
 #[test]
 fn a_security_request_refused_for_good_fails_the_pairing_at_once() {
     let link = ConnHandle::new(0x801);
-    let never = wrist_ble::Failure { kind: wrist_ble::FailureKind::Security, native: 0x40 };
+    let never = wrist_ble::Failure { kind: wrist_ble::FailureKind::Spent, native: 0x40 };
     let busy = wrist_ble::Failure { kind: wrist_ble::FailureKind::Busy, native: 0x0C };
     for (refusal, fails) in [(Input::Submitted(Err(never)), true), (Input::Submitted(Err(busy)), false), (Input::Radio(RadioEvent::Done(OpId(900), Err(never))), true)] {
         let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });

@@ -14,7 +14,7 @@ use crate::policy::phone::{self, Phone, PhoneLink, Security, Step, ASK_TO_PAIR_A
 use crate::policy::plan::{self, fingerprint, Fingerprint, Menu, Pending, PlanHealth, PlanInput, Planner, Refused, Target, TransitionPlanner, Verdict};
 use crate::policy::transition::Path;
 use crate::policy::tally::{Restart, Tally};
-use crate::policy::{CentralLink, Centrals, Initiation, Peer, State};
+use crate::policy::{Asks, CentralLink, Centrals, Initiation, Peer, State};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Input {
@@ -70,8 +70,7 @@ pub enum Omitted {
     Fits,
     /// The console's ask, which the core has made already.
     Asked,
-    /// The chip gave up on an ask of this link and refuses any other there (HARDWARE.md).
-    Unanswered,
+    Closed,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -136,7 +135,8 @@ struct Backoff {
     refused: u8,
 }
 
-/// Refusals of one kind running, none of them busy, before the chip is restarted.
+/// Refusals of one kind running, none of them busy, before the chip is restarted; of one link's
+/// asks, before it is asked nothing more.
 pub const REFUSALS: u8 = 6;
 
 const KINDS: usize = 17;
@@ -180,8 +180,7 @@ pub struct Core<'a> {
     /// The phone link's parameters, and where the ask of it for the want stands.
     phone_params: Option<LinkParams>,
     phone_ask: Option<PhoneAsk>,
-    /// The chip gave up on an ask of the phone's link, which it then refuses any other.
-    phone_unanswered: bool,
+    phone_asks: Asks,
     /// An ask refused busy waits until this for the central's answer to the one before
     /// (HARDWARE.md).
     phone_busy_until: Option<Instant>,
@@ -356,7 +355,7 @@ impl core::fmt::Debug for Core<'_> {
             .field("backoff", &self.backoff)
             .field("phone_params", &self.phone_params)
             .field("phone_ask", &self.phone_ask)
-            .field("phone_unanswered", &self.phone_unanswered)
+            .field("phone_asks", &self.phone_asks)
             .field("phone_busy_until", &self.phone_busy_until)
             .field("console", &self.console)
             .field("busy", &self.busy)
@@ -404,7 +403,7 @@ impl<'a> Core<'a> {
             backoff: [Backoff::default(); KINDS],
             phone_params: None,
             phone_ask: None,
-            phone_unanswered: false,
+            phone_asks: Asks::OPEN,
             phone_busy_until: None,
             console: None,
             busy: Bucket::FULL,
@@ -827,7 +826,7 @@ impl<'a> Core<'a> {
     fn unanswered(&mut self, now: Instant, link: ConnHandle) {
         if self.state.phone.link() == Some(link) {
             self.phone_busy_until = None;
-            self.phone_unanswered = true;
+            self.phone_asks = Asks::Closed;
         }
         self.time_out(now, |p| p.op.kind() == OpKind::UpdateParams && p.op.link() == Some(link));
     }
@@ -855,7 +854,7 @@ impl<'a> Core<'a> {
                 self.counters.update_failures += 1;
                 // The peer refused the central's update: the link stays as it is.
                 if let Some(c) = self.state.centrals.links.iter_mut().flatten().find(|c| c.link == link) {
-                    c.held = true;
+                    c.asks = Asks::Closed;
                 }
             }
         }
@@ -884,7 +883,7 @@ impl<'a> Core<'a> {
             return;
         }
         if !link_went {
-            self.procedure_done(now, &p.op, r);
+            let _ = self.procedure_done(now, &p.op, r);
         }
         match r {
             Ok(_) => {
@@ -901,7 +900,7 @@ impl<'a> Core<'a> {
                 if f.kind == FailureKind::Timeout {
                     self.counters.timed_out += 1;
                 }
-                self.security_refused(now, &p.op, f, out);
+                self.spent(now, &p.op, f, out);
                 if !self.hold_busy_ask(now, &p.op, f) {
                     if !link_went {
                         self.tally.failure(f);
@@ -928,6 +927,9 @@ impl<'a> Core<'a> {
             Ok(id) => {
                 self.last_refused = None;
                 self.backoff[kind_index(op.kind())].refused = 0;
+                if let Some(asks) = asked(&op).and_then(|l| self.asks(l)) {
+                    *asks = asks.taken();
+                }
                 let p = Pending { id, op, deadline: now + (self.caps.op_deadline)(op.kind()) };
                 if self.pending.is_some() || beside(op.kind()) {
                     if let Some(slot) = self.passed.iter_mut().find(|s| s.is_none()) {
@@ -942,9 +944,7 @@ impl<'a> Core<'a> {
             Err(f) => {
                 self.counters.refused += 1;
                 // Refused busy, untaken or for want of buffers, a procedure is asked again after the backoff.
-                if !self.asked_link_went && !matches!(f.kind, FailureKind::Busy | FailureKind::NotTaken | FailureKind::NoResources) {
-                    self.procedure_done(now, &op, Err(f));
-                }
+                let peer_told = !self.asked_link_went && !matches!(f.kind, FailureKind::Busy | FailureKind::NotTaken | FailureKind::NoResources) && self.procedure_done(now, &op, Err(f));
                 // A stop refused for want of a scan finds it already over; refused otherwise, the
                 // chip is asked whether it scans.
                 if op == Op::Scan(None) && f.kind == FailureKind::ModeExclusion {
@@ -980,18 +980,25 @@ impl<'a> Core<'a> {
                         self.busy = self.busy.take(now);
                     }
                     self.end_ask(&op);
-                    self.security_refused(now, &op, f, out);
+                    self.spent(now, &op, f, out);
                     if !self.hold_busy_ask(now, &op, f) {
                         if !self.asked_link_went {
                             self.tally.failure(f);
                         }
                         self.back_off(now, op.kind());
                     }
-                    if !matches!(f.kind, FailureKind::Busy | FailureKind::NotTaken | FailureKind::NoResources | FailureKind::NotConnected | FailureKind::Security) {
-                        let b = &mut self.backoff[kind_index(op.kind())];
-                        b.refused += 1;
-                        if b.refused == REFUSALS {
-                            self.chip(now, chip::Event::BaselineRefused, out);
+                    if !matches!(f.kind, FailureKind::Busy | FailureKind::NotTaken | FailureKind::NoResources | FailureKind::NotConnected) {
+                        let link = asked(&op);
+                        // A command the chip never answered is the chip's to bound; a refusal a
+                        // peripheral's machine was told of is its own, and an answer's the peer's.
+                        if f.kind == FailureKind::Timeout || link.is_none() && !peer_told && !answers(op.kind()) && f.kind != FailureKind::Spent {
+                            let b = &mut self.backoff[kind_index(op.kind())];
+                            b.refused += 1;
+                            if b.refused == REFUSALS {
+                                self.chip(now, chip::Event::BaselineRefused, out);
+                            }
+                        } else if let Some(asks) = link.filter(|_| f.kind != FailureKind::Spent).and_then(|l| self.asks(l)) {
+                            *asks = asks.refused();
                         }
                     }
                 }
@@ -999,11 +1006,18 @@ impl<'a> Core<'a> {
         }
     }
 
-    /// A security request the chip can never act on fails the pairing it asked for at once, since
-    /// no outcome follows (HARDWARE.md).
-    fn security_refused(&mut self, now: Instant, op: &Op, f: Failure, out: &mut Outputs) {
-        if let (Op::RequestSecurity(link), FailureKind::Security) = (*op, f.kind) {
-            self.phone(now, phone::Event::SecurityRefused(link), out);
+    /// A procedure the chip refuses on its link until the link goes: a security request fails the
+    /// pairing it asked for at once, since no outcome follows, and the link is asked no more
+    /// parameters (HARDWARE.md).
+    fn spent(&mut self, now: Instant, op: &Op, f: Failure, out: &mut Outputs) {
+        match (*op, f.kind) {
+            (Op::RequestSecurity(link), FailureKind::Spent) => self.phone(now, phone::Event::SecurityRefused(link), out),
+            (Op::UpdateParams(link, _), FailureKind::Spent) => {
+                if let Some(asks) = self.asks(link) {
+                    *asks = Asks::Closed;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1051,7 +1065,7 @@ impl<'a> Core<'a> {
 
     /// The phone's link as the core holds it ([`PhoneLink::encode`]), then its parameters, 0 while
     /// unknown, and how its ask stands: that of the present want, whether one is on the air, and
-    /// whether the link answers none; the intervals of the console's want are at
+    /// whether the link is asked nothing more; the intervals of the console's want are at
     /// [`PhoneLink::spare`], 0 without one; empty with no link.
     #[inline(never)]
     pub fn phone_record(&self, out: &mut [u8; PHONE_RECORD]) -> usize {
@@ -1069,7 +1083,7 @@ impl<'a> Core<'a> {
                 *out = v.as_u16().to_le_bytes();
             }
         }
-        params[6] = ask.map_or(0, |a| a.asks * 4 + a.stands as u8 + 1) + u8::from(on_air) * 0x10 + u8::from(self.phone_unanswered) * 0x20;
+        params[6] = ask.map_or(0, |a| a.asks * 4 + a.stands as u8 + 1) + u8::from(on_air) * 0x10 + u8::from(self.phone_asks == Asks::Closed) * 0x20;
         PHONE_RECORD
     }
 
@@ -1156,7 +1170,7 @@ impl<'a> Core<'a> {
         if bytes.len() == PHONE_RECORD {
             let [interval, latency, timeout] = [0, 2, 4].map(|i| u16_at(PHONE_LINK_BYTES + i));
             self.phone_params = (interval != 0).then(|| LinkParams { interval: crate::Interval::from_u16(interval), latency, timeout: crate::Timeout::from_u16(timeout) });
-            self.phone_unanswered = ask & 0x20 != 0;
+            self.phone_asks = if ask & 0x20 == 0 { Asks::OPEN } else { Asks::Closed };
             let spare = l.spare().start;
             self.console = console(u16_at(spare), u16_at(spare + 2)).map(|want| (l.link, want));
             let stands = [Ask::Asked, Ask::Held, Ask::Refused].get(usize::from(ask & 3).wrapping_sub(1));
@@ -1168,7 +1182,7 @@ impl<'a> Core<'a> {
     fn forget_phone_params(&mut self) {
         self.phone_params = None;
         self.phone_ask = None;
-        self.phone_unanswered = false;
+        self.phone_asks = Asks::OPEN;
         self.phone_busy_until = None;
     }
 
@@ -1183,11 +1197,11 @@ impl<'a> Core<'a> {
         let found = s.links.iter().flatten().find(|l| l.role == LeConnRole::Peripheral);
         let phone = found.map(|l| l.link);
         let mut mismatch = phone != self.state.phone.link();
-        // An update, or the answer to the console's ask, may be among the lost events; a timeout
-        // the chip gave there stands while the link does.
-        let unanswered = self.phone_unanswered && !mismatch;
+        // An update, or the answer to the console's ask, may be among the lost events; how the
+        // link takes asks stands while it does.
+        let asks = if mismatch { Asks::OPEN } else { self.phone_asks };
         self.forget_phone_params();
-        self.phone_unanswered = unanswered;
+        self.phone_asks = asks;
         self.console = None;
         if mismatch {
             if let Some(l) = self.state.phone.link() {
@@ -1295,7 +1309,7 @@ impl<'a> Core<'a> {
             self.initiation_ended(now, Some(FailureKind::Timeout));
         }
         if !link_went {
-            self.procedure_done(now, &p.op, Err(Failure { kind: FailureKind::Timeout, native: 0 }));
+            let _ = self.procedure_done(now, &p.op, Err(Failure { kind: FailureKind::Timeout, native: 0 }));
         }
         self.counters.timed_out += 1;
         if !link_went {
@@ -1626,7 +1640,7 @@ impl<'a> Core<'a> {
         self.state.radio = next;
         let Ok(slot) = u8::try_from(slot) else { return };
         if let Some(free) = self.state.centrals.links.iter_mut().find(|c| c.is_none()) {
-            *free = Some(CentralLink { link, peer, slot, params, granted, held: false });
+            *free = Some(CentralLink { link, peer, slot, params, granted, asks: Asks::OPEN });
         }
     }
 
@@ -1638,7 +1652,7 @@ impl<'a> Core<'a> {
         let Ok(slot) = u8::try_from(free) else { return };
         self.state.radio.central[free] = Some(CentralSlot { interval: params.interval_max(), latency: params.latency(), ce_len: params.ce_len(), offset: Micros(0) });
         if let Some(entry) = self.state.centrals.links.iter_mut().find(|c| c.is_none()) {
-            *entry = Some(CentralLink { link, peer, slot, params, granted: None, held: false });
+            *entry = Some(CentralLink { link, peer, slot, params, granted: None, asks: Asks::OPEN });
         }
     }
 
@@ -1665,14 +1679,14 @@ impl<'a> Core<'a> {
         true
     }
 
-    /// A procedure setting up a peripheral's link ended: the machine told how.
-    fn procedure_done(&mut self, now: Instant, op: &Op, result: Result<Outcome, Failure>) {
-        let Some(link) = op.link() else { return };
-        let Some(slot) = self.peer_of(link) else { return };
-        let Some(peer) = self.state.peers[slot] else { return };
+    /// Tells a peripheral's machine how a procedure setting up its link ended; whether one was told.
+    fn procedure_done(&mut self, now: Instant, op: &Op, result: Result<Outcome, Failure>) -> bool {
+        let Some(link) = op.link() else { return false };
+        let Some(slot) = self.peer_of(link) else { return false };
+        let Some(peer) = self.state.peers[slot] else { return false };
         let gatt = &mut self.gatt[slot];
         if gatt.link != Some(link) {
-            return;
+            return false;
         }
         gatt.busy = false;
         let profile = peer.want.profile;
@@ -1684,7 +1698,7 @@ impl<'a> Core<'a> {
             }
             // A characteristic, then its descriptor if the chip did not find both at once.
             (Op::Discover(_, DiscoverWhat::Characteristic(..) | DiscoverWhat::Cccd(..)), Ok(Outcome::Characteristic(Some(found)))) => {
-                let Some(next) = gatt.chars.iter().position(|c| c.is_none_or(|c| c.cccd.is_none())) else { return };
+                let Some(next) = gatt.chars.iter().position(|c| c.is_none_or(|c| c.cccd.is_none())) else { return false };
                 gatt.chars[next] = Some(found);
                 (found.cccd.is_some() && next + 1 >= wanted).then_some(peripheral::Event::Discovered(true))
             }
@@ -1694,7 +1708,7 @@ impl<'a> Core<'a> {
                 (usize::from(gatt.subscribed) >= wanted).then_some(peripheral::Event::Subscribed(true))
             }
             (Op::Subscribe(..), Err(f)) if f.kind != FailureKind::Timeout => Some(peripheral::Event::Subscribed(false)),
-            (Op::RequestSecurity(_), Err(f)) if f.kind == FailureKind::Security => Some(peripheral::Event::Secured(false)),
+            (Op::RequestSecurity(_), Err(f)) if f.kind == FailureKind::Spent => Some(peripheral::Event::Secured(false)),
             (Op::Discover(..) | Op::Subscribe(..) | Op::Read(..) | Op::Write(..) | Op::RequestSecurity(_), Err(_)) => Some(peripheral::Event::ProcedureFailed),
             _ => None,
         };
@@ -1705,6 +1719,15 @@ impl<'a> Core<'a> {
                 self.peer_step(now, slot, peripheral::Event::Subscribed(true));
             }
         }
+        event.is_some()
+    }
+
+    /// How `link` takes asks, the phone's or a central one.
+    fn asks(&mut self, link: ConnHandle) -> Option<&mut Asks> {
+        if self.state.phone.link() == Some(link) {
+            return Some(&mut self.phone_asks);
+        }
+        self.state.centrals.links.iter_mut().flatten().find(|c| c.link == link).map(|c| &mut c.asks)
     }
 
     /// Whether `op` asks the phone's link for new parameters.
@@ -1720,7 +1743,7 @@ impl<'a> Core<'a> {
     /// Ask the phone for the menu's parameters once a link, if its own do not already fit.
     fn phone_ask(&mut self, now: Instant) -> Option<Op> {
         let link = self.state.phone.link()?;
-        if self.phone_unanswered || !self.state.phone.may_ask_params(now) || !self.ready_for(now, OpKind::UpdateParams) || self.phone_busy_until.is_some_and(|t| now < t) {
+        if self.phone_asks == Asks::Closed || !self.state.phone.may_ask_params(now) || !self.ready_for(now, OpKind::UpdateParams) || self.phone_busy_until.is_some_and(|t| now < t) {
             return None;
         }
         if matches!(self.state.phone, Phone::Up(l) if matches!(l.security, Security::Pairing { .. })) {
@@ -1756,8 +1779,8 @@ impl<'a> Core<'a> {
         if self.phone_fits(ask) {
             return Some(Omitted::Fits);
         }
-        if self.phone_unanswered {
-            return Some(Omitted::Unanswered);
+        if self.phone_asks == Asks::Closed {
+            return Some(Omitted::Closed);
         }
         let same = |w: ConnParams| (w.interval_min, w.interval_max, w.latency, w.timeout) == (ask.interval_min, ask.interval_max, ask.latency, ask.timeout);
         let on_air = self.pending.is_some_and(|p| matches!(p.op, Op::UpdateParams(_, w) if same(w)));
@@ -1874,6 +1897,14 @@ impl Bucket {
             _ => Some(now),
         };
         Self { tokens: tokens.saturating_sub(1), since }
+    }
+}
+
+/// The link `op` asks for new parameters, if it asks one.
+fn asked(op: &Op) -> Option<ConnHandle> {
+    match *op {
+        Op::UpdateParams(l, _) => Some(l),
+        _ => None,
     }
 }
 
