@@ -152,15 +152,8 @@ pub mod heart_rate {
     }
 }
 
-/// The Cycling Speed and Cadence Service (CSCS 1.0): service 0x1816, CSC Measurement 0x2A5B
-/// (notified), CSC Feature 0x2A5C (read), Sensor Location 0x2A5D (read). The SC Control Point
-/// (0x2A55) resets the wheel count and sets the location; nothing here needs it.
-///
-/// A sensor sends running totals, not rates: each part of a measurement is a revolution count
-/// and the time of the last revolution, in 1/1024 s. A rate comes from two measurements, by
-/// [`Crank::rpm_since`] or [`Wheel::mm_per_s_since`]. Both counts and times wrap, and a time
-/// wraps every 64 s, so two measurements further apart than that give a wrong rate: start
-/// again after a gap that long.
+/// The Cycling Speed and Cadence Service (CSCS 1.0), whose measurements carry running totals,
+/// so a rate comes from two: [`Crank::rpm_since`], [`Wheel::mm_per_s_since`].
 pub mod csc {
     pub const SERVICE: u16 = 0x1816;
     pub const MEASUREMENT: u16 = 0x2A5B;
@@ -168,14 +161,14 @@ pub mod csc {
     pub const SENSOR_LOCATION: u16 = 0x2A5D;
     pub const CONTROL_POINT: u16 = 0x2A55;
 
-    /// CSC Feature bits (a 16-bit value): which parts this sensor's measurements carry.
+    /// Which parts a sensor's measurements carry.
     pub mod feature {
         pub const WHEEL: u16 = 0x0001;
         pub const CRANK: u16 = 0x0002;
         pub const MULTIPLE_LOCATIONS: u16 = 0x0004;
     }
 
-    /// Sensor Location values (the GATT assigned numbers, shared with RSC and Cycling Power).
+    /// Sensor Location values (GATT Assigned Numbers).
     pub mod location {
         pub const OTHER: u8 = 0;
         pub const TOP_OF_SHOE: u8 = 1;
@@ -196,38 +189,34 @@ pub mod csc {
         pub const CHAIN_RING: u8 = 16;
     }
 
-    /// The longest measurement: flags, wheel (4 + 2), crank (2 + 2).
-    pub const MAX_LEN: usize = 1 + 6 + 4;
+    const WHEEL_LEN: usize = 6;
+    const CRANK_LEN: usize = 4;
+    pub const MAX_LEN: usize = 1 + WHEEL_LEN + CRANK_LEN;
 
     const FLAG_WHEEL: u8 = 0x01;
     const FLAG_CRANK: u8 = 0x02;
 
-    /// Event times tick at 1024 a second.
     const TICKS_PER_S: u64 = 1024;
 
-    /// Wheel revolution data.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Wheel {
-        /// Cumulative wheel revolutions.
+        /// A running total.
         pub revolutions: u32,
         /// When the last revolution ended, in 1/1024 s.
         pub last_event: u16,
     }
 
-    /// Crank revolution data.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Crank {
-        /// Cumulative crank revolutions.
+        /// A running total.
         pub revolutions: u16,
         /// When the last revolution ended, in 1/1024 s.
         pub last_event: u16,
     }
 
     impl Wheel {
-        /// Speed in millimetres a second from `earlier` to `self`, for a wheel of
-        /// `circumference_mm`, rounded. `None` when no revolution has ended since: the same
-        /// event time, or a count that did not move. A wheel that has stopped sends that until
-        /// it turns again, so the caller times out to zero.
+        /// `None` when no revolution has ended since `earlier`, as a stopped wheel sends, or
+        /// the speed is out of range; measurements more than 64 s apart give a wrong speed.
         #[must_use]
         pub fn mm_per_s_since(self, earlier: Self, circumference_mm: u32) -> Option<u32> {
             let revs = self.revolutions.wrapping_sub(earlier.revolutions);
@@ -241,10 +230,8 @@ pub mod csc {
     }
 
     impl Crank {
-        /// Cadence in revolutions a minute from `earlier` to `self`, rounded. `None` when no
-        /// revolution has ended since: the same event time, or a count that did not move. A
-        /// crank that has stopped sends that until it turns again, so the caller times out to
-        /// zero.
+        /// `None` when no revolution has ended since `earlier`, as a stopped crank sends, or
+        /// the cadence is out of range; measurements more than 64 s apart give a wrong cadence.
         #[must_use]
         pub fn rpm_since(self, earlier: Self) -> Option<u16> {
             let revs = self.revolutions.wrapping_sub(earlier.revolutions);
@@ -260,7 +247,6 @@ pub mod csc {
         (n + d / 2) / d
     }
 
-    /// One CSC Measurement: wheel data, crank data, either or both.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Measurement {
         pub wheel: Option<Wheel>,
@@ -268,9 +254,7 @@ pub mod csc {
     }
 
     impl Measurement {
-        /// A notification's bytes: flags, then wheel data if flagged, then crank data if
-        /// flagged. A value too short for what its flags promise is refused; bytes past them
-        /// are ignored, for fields a later revision may add.
+        /// `None` when shorter than its flags promise; bytes past them are ignored.
         #[must_use]
         pub fn decode(b: &[u8]) -> Option<Self> {
             let (&flags, mut rest) = b.split_first()?;
@@ -292,10 +276,11 @@ pub mod csc {
             Some(Self { wheel, crank })
         }
 
-        /// The measurement as a notification. Returns its length, 0 if `out` is shorter than
-        /// it; [`MAX_LEN`] always fits.
+        /// Returns the length written, or 0 when `out` is too short; [`MAX_LEN`] always fits.
         pub fn encode(&self, out: &mut [u8]) -> usize {
-            let len = 1 + if self.wheel.is_some() { 6 } else { 0 } + if self.crank.is_some() { 4 } else { 0 };
+            let len = 1
+                + if self.wheel.is_some() { WHEEL_LEN } else { 0 }
+                + if self.crank.is_some() { CRANK_LEN } else { 0 };
             if out.len() < len {
                 return 0;
             }
@@ -305,13 +290,13 @@ pub mod csc {
                 flags |= FLAG_WHEEL;
                 out[n..n + 4].copy_from_slice(&w.revolutions.to_le_bytes());
                 out[n + 4..n + 6].copy_from_slice(&w.last_event.to_le_bytes());
-                n += 6;
+                n += WHEEL_LEN;
             }
             if let Some(c) = self.crank {
                 flags |= FLAG_CRANK;
                 out[n..n + 2].copy_from_slice(&c.revolutions.to_le_bytes());
                 out[n + 2..n + 4].copy_from_slice(&c.last_event.to_le_bytes());
-                n += 4;
+                n += CRANK_LEN;
             }
             out[0] = flags;
             n

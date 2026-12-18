@@ -77,7 +77,7 @@ fn no_new_revolution_gives_no_cadence() {
 
 #[test]
 fn speed_from_two_measurements() {
-    // A 2105 mm wheel (700x25c), 4 revolutions in 1 s: 8420 mm/s, 30.3 km/h.
+    // A 2105 mm wheel, 4 revolutions in 1 s: 8420 mm/s.
     let a = Wheel { revolutions: 100, last_event: 0 };
     assert_eq!(Wheel { revolutions: 104, last_event: 1024 }.mm_per_s_since(a, 2105), Some(8420));
     // Across the count's wrap, 3 revolutions in 0.5 s.
