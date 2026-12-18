@@ -15,7 +15,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use wrist_logic::debrief::Receiver;
 use wrist_logic::time::backup::Reference;
-use wrist_nmea::{Aiding, Command, Degrees, Fix, Lines, Sentence, Taker, Want};
+use wrist_nmea::{Aiding, Command, Degrees, Due, Fix, Kind, Lines, Sentence, Taker, Told, Want};
 
 use crate::uart::Uart;
 
@@ -169,8 +169,11 @@ async fn serve(tx: &mut UartTx<'_, Async>, rx: &mut UartRx<'_, Async>) {
                 }
             }
         }
-        while let Some(want) = aiding.due() {
-            aid(uart, tx, want, kept);
+        while let Some(due) = aiding.due() {
+            match due {
+                Due::Trim => trim(tx),
+                Due::Aid(want) => aid(uart, tx, want, kept),
+            }
         }
     }
 }
@@ -179,12 +182,16 @@ async fn serve(tx: &mut UartTx<'_, Async>, rx: &mut UartRx<'_, Async>) {
 /// when it moves to another hundredth of a degree.
 #[inline(never)]
 fn take_in(uart: Uart, sentence: &Sentence, aiding: &mut Aiding, kept: &mut Option<Reference>) {
-    if let Some((command, result)) = aiding.note(sentence) {
-        uart.write_str("[gps] PAIR");
-        uart.write_u32(u32::from(command));
-        uart.write_str(" answered ");
-        uart.write_u32(u32::from(result));
-        uart.write_line("");
+    match aiding.note(sentence) {
+        Some(Told::Answer { command, result }) => {
+            uart.write_str("[gps] PAIR");
+            uart.write_u32(u32::from(command));
+            uart.write_str(" answered ");
+            uart.write_u32(u32::from(result));
+            uart.write_line("");
+        }
+        Some(Told::Trimmed) => uart.write_line("[gps] sentences not read: off"),
+        None => {}
     }
     if let Some((lat, lon)) = match sentence {
         Sentence::Gga(gga) => gga.position(),
@@ -195,6 +202,14 @@ fn take_in(uart: Uart, sentence: &Sentence, aiding: &mut Aiding, kept: &mut Opti
             crate::rtc::set_reference(r);
             *kept = Some(r);
         }
+    }
+}
+
+/// Turns off the sentences the watch does not read; their acknowledgements say whether they are.
+#[inline(never)]
+fn trim(tx: &mut UartTx<'_, Async>) {
+    for kind in Kind::UNREAD {
+        let _ = tx.blocking_write(Command::rate(kind, 0).bytes());
     }
 }
 

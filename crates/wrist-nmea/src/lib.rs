@@ -66,10 +66,6 @@ pub struct Rmc {
 pub enum Sentence {
     Gga(Gga),
     Rmc(Rmc),
-    /// `$--GSV`: satellites in view.
-    Gsv {
-        in_view: u8,
-    },
     /// `$PAIR010`: the receiver asks for aiding.
     Wants(Want),
     /// `$PAIR001`: the receiver's answer to a command, 0 for done.
@@ -125,12 +121,6 @@ pub fn parse(line: &[u8]) -> Result<Sentence, Error> {
     match &kind {
         b"GGA" => Ok(Sentence::Gga(parse_gga(&mut fields)?)),
         b"RMC" => Ok(Sentence::Rmc(parse_rmc(&mut fields)?)),
-        b"GSV" => {
-            fields.next(); // total messages
-            fields.next(); // this message
-            let in_view = fields.next().and_then(num_u32).ok_or(Error::Field)?;
-            Ok(Sentence::Gsv { in_view: u8::try_from(in_view).unwrap_or(u8::MAX) })
-        }
         _ => Ok(Sentence::Other { talker, kind }),
     }
 }
@@ -339,6 +329,40 @@ pub fn checksum(body: &[u8]) -> u8 {
     body.iter().fold(0u8, |acc, b| acc ^ b)
 }
 
+/// The standard sentences, as `$PAIR062` numbers them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Gga = 0,
+    Gll = 1,
+    Gsa = 2,
+    Gsv = 3,
+    Rmc = 4,
+    Vtg = 5,
+    Zda = 6,
+}
+
+impl Kind {
+    pub const ALL: [Self; 7] = [Self::Gga, Self::Gll, Self::Gsa, Self::Gsv, Self::Rmc, Self::Vtg, Self::Zda];
+
+    /// The sentences [`Fix`] does not read.
+    pub const UNREAD: [Self; Self::ALL.len() - Fix::READS.len()] = {
+        let mut unread = [Self::Gga; Self::ALL.len() - Fix::READS.len()];
+        let (mut i, mut n) = (0, 0);
+        while i < Self::ALL.len() {
+            let mut r = 0;
+            while r < Fix::READS.len() && Fix::READS[r] as u8 != Self::ALL[i] as u8 {
+                r += 1;
+            }
+            if r == Fix::READS.len() {
+                unread[n] = Self::ALL[i];
+                n += 1;
+            }
+            i += 1;
+        }
+        unread
+    };
+}
+
 /// How long a position stays current with no newer one, so that a missed update leaves a gap
 /// rather than the same point again.
 pub const FIX_MAX_AGE_MS: u64 = 1200;
@@ -360,6 +384,9 @@ pub struct Fix {
 impl Fix {
     /// Nothing heard yet.
     pub const NONE: Self = Self { quality: 0, sats: 0, hdop_x10: None, last: None };
+
+    /// The sentences [`Fix::note`] reads.
+    pub const READS: [Kind; 2] = [Kind::Gga, Kind::Rmc];
 
     /// `sentence`, arrived at `now_ms`, taken in.
     pub fn note(&mut self, sentence: &Sentence, now_ms: u64) {
@@ -470,6 +497,7 @@ impl Lines {
 pub mod pair {
     /// Powers the receiver's GNSS on; its acknowledgement says the receiver takes aiding.
     pub const POWER_ON: u16 = 2;
+    pub const RATE: u16 = 62;
     pub const TIME: u16 = 590;
     pub const LOCATION: u16 = 600;
 }
@@ -495,10 +523,32 @@ impl Want {
 enum Stage {
     #[default]
     Off,
+    /// On, with the sentences not read still to turn off.
     On,
+    /// Those sentences turned off, the acknowledgements still to come, and whether all so far
+    /// were done.
+    Trimmed { waiting: usize, ok: bool },
 }
 
-/// The aiding the receiver asked for, sent once it says it is on.
+/// A step of [`Aiding`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Due {
+    /// Turn off each of [`Kind::UNREAD`].
+    Trim,
+    Aid(Want),
+}
+
+/// What [`Aiding::note`] finds worth telling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Told {
+    /// A command's acknowledgement: a failure, or how the receiver took aiding.
+    Answer { command: u16, result: u8 },
+    /// Every sentence not read is off.
+    Trimmed,
+}
+
+/// What the receiver is sent once it says it is on: the sentences the watch does not read
+/// turned off, then the aiding it asked for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Aiding {
     stage: Stage,
@@ -507,30 +557,44 @@ pub struct Aiding {
 }
 
 impl Aiding {
-    /// `sentence` taken in; an acknowledgement worth telling is returned: a failure, or how the
-    /// receiver took aiding.
-    pub fn note(&mut self, sentence: &Sentence) -> Option<(u16, u8)> {
-        match *sentence {
-            Sentence::Wants(want) => self.pending[want as usize] = true,
-            Sentence::Ack { command: pair::POWER_ON, result: 0 } => self.stage = Stage::On,
-            Sentence::Ack { command, result }
-                if result != PROCESSING && (result != 0 || Want::ALL.iter().any(|w| w.command() == command)) =>
-            {
-                return Some((command, result));
+    /// `sentence` taken in, and what it says worth telling.
+    pub fn note(&mut self, sentence: &Sentence) -> Option<Told> {
+        let (command, result) = match *sentence {
+            Sentence::Wants(want) => {
+                self.pending[want as usize] = true;
+                return None;
+            }
+            Sentence::Ack { command, result } if result != PROCESSING => (command, result),
+            _ => return None,
+        };
+        match (command, &mut self.stage) {
+            (pair::POWER_ON, stage @ Stage::Off) if result == 0 => *stage = Stage::On,
+            (pair::RATE, Stage::Trimmed { waiting: waiting @ 1.., ok }) => {
+                *waiting -= 1;
+                *ok &= result == 0;
+                if *waiting == 0 && *ok {
+                    return Some(Told::Trimmed);
+                }
             }
             _ => {}
         }
-        None
+        (result != 0 || Want::ALL.iter().any(|w| w.command() == command)).then_some(Told::Answer { command, result })
     }
 
-    /// The next aiding to send now, once each.
-    pub fn due(&mut self) -> Option<Want> {
-        if self.stage == Stage::Off {
-            return None;
+    /// The next step to take now, once each.
+    pub fn due(&mut self) -> Option<Due> {
+        match self.stage {
+            Stage::Off => None,
+            Stage::On => {
+                self.stage = Stage::Trimmed { waiting: Kind::UNREAD.len(), ok: true };
+                Some(Due::Trim)
+            }
+            Stage::Trimmed { .. } => {
+                let i = self.pending.iter().position(|&p| p)?;
+                self.pending[i] = false;
+                Some(Due::Aid(Want::ALL[i]))
+            }
         }
-        let i = self.pending.iter().position(|&p| p)?;
-        self.pending[i] = false;
-        Some(Want::ALL[i])
     }
 }
 
@@ -582,6 +646,12 @@ impl Command {
         let sum = checksum(c.buf.get(1..c.len).unwrap_or_default());
         let _ = write!(c, "*{sum:02X}\r\n");
         c
+    }
+
+    /// `$PAIR062`: sentences of `kind` once every `every` fixes, 0 for never.
+    #[must_use]
+    pub fn rate(kind: Kind, every: u8) -> Self {
+        Self::new(pair::RATE, format_args!(",{},{every}", kind as u8))
     }
 
     /// `$PAIR590`: the UTC date and time, `(year, month, day, hour, minute, second)`.
