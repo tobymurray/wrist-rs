@@ -25,6 +25,7 @@
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
+pub mod addresses;
 pub mod hal;
 mod vendor_event;
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2
+
+- `addresses`, the device addresses written in a line of text, as ranges to scrub before a
+  capture is shared.
+
 ## 0.2.1
 
 - `command_status`, the Command Status event the chip answers a command with.
