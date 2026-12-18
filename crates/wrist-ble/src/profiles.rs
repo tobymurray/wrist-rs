@@ -152,9 +152,114 @@ pub mod heart_rate {
     }
 }
 
-/// The Cycling Speed and Cadence Service (CSCS 1.0), whose measurements carry running totals,
-/// so a rate comes from two: [`Crank::rpm_since`], [`Wheel::mm_per_s_since`].
+/// Rates from the running revolution totals that cycling sensors send, each with the time its
+/// last revolution ended.
+pub mod revolutions {
+    use crate::{Instant, Millis};
+
+    /// No revolution for this long is a stop; a pair further apart is never taken as a rate,
+    /// which keeps every pair well inside one wrap of a 16-bit event time.
+    pub const STALL: Millis = Millis::secs(4);
+
+    /// One running total, fed every measurement of one link.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Counter {
+        max: u32,
+        ticks_per_s: u32,
+        anchor: Option<Anchor>,
+        held: Option<Rate>,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct Anchor {
+        revolutions: u32,
+        last_event: u16,
+        /// When the total last moved, or was first seen.
+        at: Instant,
+        /// Whether `last_event` is a revolution seen to end here, rather than one from before
+        /// the first measurement, whose age is unknown.
+        timed: bool,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Turning {
+        Rate(Rate),
+        /// No revolution for [`STALL`].
+        Stopped,
+        /// Not yet two revolutions seen to end.
+        Unknown,
+    }
+
+    /// Revolutions over the event time they took.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Rate {
+        revolutions: u32,
+        ticks: u16,
+        ticks_per_s: u32,
+    }
+
+    impl Counter {
+        /// A total that wraps after `max`, with event times in `1 / ticks_per_s` s.
+        #[must_use]
+        pub const fn new(max: u32, ticks_per_s: u32) -> Self {
+            Self { max, ticks_per_s, anchor: None, held: None }
+        }
+
+        /// Between revolutions, the last rate until [`STALL`].
+        pub fn update(&mut self, revolutions: u32, last_event: u16, now: Instant) -> Turning {
+            let Some(a) = self.anchor else {
+                self.anchor = Some(Anchor { revolutions, last_event, at: now, timed: false });
+                return Turning::Unknown;
+            };
+            let revs = revolutions.wrapping_sub(a.revolutions) & self.max;
+            let ticks = last_event.wrapping_sub(a.last_event);
+            let quiet = now.since(a.at) >= STALL;
+            if revs == 0 || ticks == 0 {
+                if quiet {
+                    self.held = None;
+                    return Turning::Stopped;
+                }
+                return self.held.map_or(Turning::Unknown, Turning::Rate);
+            }
+            self.anchor = Some(Anchor { revolutions, last_event, at: now, timed: true });
+            self.held = None;
+            if quiet {
+                return Turning::Stopped;
+            }
+            if !a.timed {
+                return Turning::Unknown;
+            }
+            let rate = Rate { revolutions: revs, ticks, ticks_per_s: self.ticks_per_s };
+            self.held = Some(rate);
+            Turning::Rate(rate)
+        }
+    }
+
+    impl Rate {
+        /// `None` when out of range.
+        #[must_use]
+        pub fn rpm(self) -> Option<u16> {
+            u16::try_from(self.per_s_times(60)).ok()
+        }
+
+        /// `None` when out of range.
+        #[must_use]
+        pub fn mm_per_s(self, circumference_mm: u32) -> Option<u32> {
+            u32::try_from(self.per_s_times(u64::from(circumference_mm))).ok()
+        }
+
+        fn per_s_times(self, k: u64) -> u64 {
+            let n = u64::from(self.revolutions) * k * u64::from(self.ticks_per_s);
+            let d = u64::from(self.ticks);
+            (n + d / 2) / d
+        }
+    }
+}
+
+/// The Cycling Speed and Cadence Service (CSCS 1.0).
 pub mod csc {
+    use super::revolutions::Counter;
+
     pub const SERVICE: u16 = 0x1816;
     pub const MEASUREMENT: u16 = 0x2A5B;
     pub const FEATURE: u16 = 0x2A5C;
@@ -196,7 +301,7 @@ pub mod csc {
     const FLAG_WHEEL: u8 = 0x01;
     const FLAG_CRANK: u8 = 0x02;
 
-    const TICKS_PER_S: u64 = 1024;
+    const TICKS_PER_S: u32 = 1024;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Wheel {
@@ -214,37 +319,16 @@ pub mod csc {
         pub last_event: u16,
     }
 
-    impl Wheel {
-        /// `None` when no revolution has ended since `earlier`, as a stopped wheel sends, or
-        /// the speed is out of range; measurements more than 64 s apart give a wrong speed.
-        #[must_use]
-        pub fn mm_per_s_since(self, earlier: Self, circumference_mm: u32) -> Option<u32> {
-            let revs = self.revolutions.wrapping_sub(earlier.revolutions);
-            let ticks = self.last_event.wrapping_sub(earlier.last_event);
-            if revs == 0 || ticks == 0 {
-                return None;
-            }
-            let mm = u64::from(revs) * u64::from(circumference_mm) * TICKS_PER_S;
-            u32::try_from(div_round(mm, u64::from(ticks))).ok()
-        }
+    /// A counter for [`Crank`] data.
+    #[must_use]
+    pub const fn crank_counter() -> Counter {
+        Counter::new(u16::MAX as u32, TICKS_PER_S)
     }
 
-    impl Crank {
-        /// `None` when no revolution has ended since `earlier`, as a stopped crank sends, or
-        /// the cadence is out of range; measurements more than 64 s apart give a wrong cadence.
-        #[must_use]
-        pub fn rpm_since(self, earlier: Self) -> Option<u16> {
-            let revs = self.revolutions.wrapping_sub(earlier.revolutions);
-            let ticks = self.last_event.wrapping_sub(earlier.last_event);
-            if revs == 0 || ticks == 0 {
-                return None;
-            }
-            u16::try_from(div_round(u64::from(revs) * 60 * TICKS_PER_S, u64::from(ticks))).ok()
-        }
-    }
-
-    const fn div_round(n: u64, d: u64) -> u64 {
-        (n + d / 2) / d
+    /// A counter for [`Wheel`] data.
+    #[must_use]
+    pub const fn wheel_counter() -> Counter {
+        Counter::new(u32::MAX, TICKS_PER_S)
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
