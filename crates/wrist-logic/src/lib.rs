@@ -8,6 +8,7 @@ pub mod console;
 pub mod crash;
 pub mod eeprom;
 pub mod haptic;
+pub mod maybe;
 pub mod pages;
 pub mod picker;
 pub mod power;

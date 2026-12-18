@@ -9,6 +9,7 @@ use embassy_stm32::mode::Mode;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_time::Instant;
+use wrist_logic::maybe::Maybe;
 use wrist_logic::eeprom::info::{judge, Record, Verdict, RECORD_BYTES};
 use wrist_logic::eeprom::Eeprom;
 
@@ -65,9 +66,7 @@ struct Found {
     took_us: u32,
 }
 
-static FOUND: Mutex<CriticalSectionRawMutex, RefCell<[Found; 3]>> = Mutex::new(RefCell::new(
-    [Found { verdict: Verdict::Unread, read: Err("not read yet"), took_us: 0 }; 3],
-));
+static FOUND: Mutex<CriticalSectionRawMutex, RefCell<[Maybe<Found>; 3]>> = Mutex::new(RefCell::new([Maybe::Empty; 3]));
 static VIEW_FORCED: AtomicBool = AtomicBool::new(false);
 static LINK1_FORCED: AtomicBool = AtomicBool::new(false);
 
@@ -82,6 +81,8 @@ fn forced(slot: Slot) -> bool {
 
 fn found(slot: Slot) -> Found {
     FOUND.lock(|f| f.borrow()[slot as usize])
+        .get()
+        .unwrap_or(Found { verdict: Verdict::Unread, read: Err("not read yet"), took_us: 0 })
 }
 
 pub fn read_at_boot<M: Mode>(slot: Slot, bus: &mut I2c<'static, M, Master>, uart: Uart) {
@@ -92,7 +93,7 @@ pub fn read_at_boot<M: Mode>(slot: Slot, bus: &mut I2c<'static, M, Master>, uart
         (Err(e), _) | (_, Err(e)) => (Verdict::Unread, Err(error_word(e))),
     };
     let took_us = u32::try_from(t.elapsed().as_micros()).unwrap_or(u32::MAX);
-    FOUND.lock(|f| f.borrow_mut()[slot as usize] = Found { verdict, read, took_us });
+    FOUND.lock(|f| f.borrow_mut()[slot as usize] = Maybe::Full(Found { verdict, read, took_us }));
     write_slot(uart, slot);
 }
 

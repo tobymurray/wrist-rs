@@ -5,14 +5,15 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use embassy_sync::blocking_mutex::{raw::ThreadModeRawMutex, Mutex as BlockingMutex};
 use embassy_sync::mutex::Mutex;
 use embassy_sync::signal::Signal;
+use wrist_logic::maybe::Maybe;
 use wrist_logic::time::alarm::minute_of_day;
 use wrist_logic::wear::WearOrientation;
 use wrist_settings::{AlarmPreference, Error, Preferences, Store};
 
 use crate::{bank2::SETTINGS, rtc, uart::Uart};
 
-static STORE: BlockingMutex<ThreadModeRawMutex, RefCell<Option<Store>>> =
-    BlockingMutex::new(RefCell::new(None));
+static STORE: BlockingMutex<ThreadModeRawMutex, RefCell<Maybe<Store>>> =
+    BlockingMutex::new(RefCell::new(Maybe::Empty));
 // Serialises whole transactions across yields.
 static WRITER: Mutex<ThreadModeRawMutex, ()> = Mutex::new(());
 
@@ -42,7 +43,7 @@ pub fn mount(uart: Uart) {
         None => rtc::clear_alarm(),
     }
     apply(store.value().wear);
-    STORE.lock(|s| s.replace(Some(store)));
+    STORE.lock(|s| s.replace(Maybe::Full(store)));
 }
 
 #[must_use]

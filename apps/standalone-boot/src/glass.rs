@@ -11,6 +11,7 @@ use wrist_display::glass::dump::{self, MAX_ROW_CODE, MAX_ROW_HEX};
 use wrist_display::glass::pages::{Clock, Date, Status};
 use wrist_display::glass::stress::Stress;
 use wrist_display::glass::text::Glass;
+use wrist_logic::maybe::Maybe;
 use wrist_logic::cadence::{Cadence, Choice};
 
 use crate::uart::{Lines, Uart};
@@ -49,7 +50,7 @@ pub fn cost(c: Cost) {
     COST.lock(|s| *s.borrow_mut() = c);
 }
 
-static SHOWN: Mutex<CriticalSectionRawMutex, RefCell<Option<Glass>>> = Mutex::new(RefCell::new(None));
+static SHOWN: Mutex<CriticalSectionRawMutex, RefCell<Maybe<Glass>>> = Mutex::new(RefCell::new(Maybe::Empty));
 
 pub static FRAMES: AtomicU32 = AtomicU32::new(0);
 pub static UNCHANGED: AtomicU32 = AtomicU32::new(0);
@@ -104,7 +105,7 @@ fn see_bluetooth() -> bool {
 }
 
 pub fn shown(glass: &Glass) {
-    SHOWN.lock(|s| *s.borrow_mut() = Some(*glass));
+    SHOWN.lock(|s| *s.borrow_mut() = Maybe::Full(*glass));
 }
 
 pub fn note_max(max: &AtomicU32, v: u32) {
@@ -399,7 +400,7 @@ pub async fn write_page(uart: Uart) {
     }
     uart.write_line("");
     uart.pace().await;
-    match SHOWN.lock(|s| *s.borrow()) {
+    match SHOWN.lock(|s| *s.borrow()).get() {
         None => uart.write_line("[glass] nothing sent to the panel yet"),
         Some(glass) => {
             uart.write_line("[glass] on the glass:");

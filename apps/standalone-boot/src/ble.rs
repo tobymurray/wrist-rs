@@ -97,6 +97,7 @@ use wrist_bluenrg2::driver::{self, Driver, Got, Reply, Unanswered};
 use wrist_bluenrg2::snapshot::{Snap, Snapping};
 use wrist_bluenrg2::start::{Setup, Start, Starting, Step};
 use wrist_bluenrg2::transport::{self, Counts};
+use wrist_logic::maybe::Maybe;
 use wrist_logic::cadence::Cadence;
 use wrist_logic::pages::KeyNotice;
 use wrist_bluenrg2::wake::ble::restart::{self, Boot};
@@ -551,7 +552,7 @@ pub async fn write_status(uart: Uart) {
 
 /// What went wrong and how often, as the core judged it.
 pub fn write_counts(uart: Uart) {
-    let _ = TALLY.lock(Cell::get).write_line(&mut Text(uart), now_ms());
+    let _ = TALLY.lock(Cell::get).get().unwrap_or(Tally::NEW).write_line(&mut Text(uart), now_ms());
     uart.write_line("");
 }
 
@@ -2058,7 +2059,7 @@ impl Link<'_> {
         self.show();
         let now = self.shadow.now();
         let s = status(self.shadow.state(), now);
-        TALLY.lock(|t| t.set(self.shadow.core_tally()));
+        TALLY.lock(|t| t.set(Maybe::Full(self.shadow.core_tally())));
         let was = page_phone().ask();
         shown(&s, now);
         if let Some(ask) = s.phone.ask().filter(|&a| was != Some(a)) {
@@ -2637,7 +2638,7 @@ fn write_hex(uart: Uart, bytes: &[u8]) {
 
 
 /// The core's tally, as the ble task last copied it.
-static TALLY: Mutex<CriticalSectionRawMutex, Cell<Tally>> = Mutex::new(Cell::new(Tally::NEW));
+static TALLY: Mutex<CriticalSectionRawMutex, Cell<Maybe<Tally>>> = Mutex::new(Cell::new(Maybe::Empty));
 
 struct Text(Uart);
 

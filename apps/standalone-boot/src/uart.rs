@@ -8,6 +8,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 
 use wrist_logic::console::Held;
+use wrist_logic::maybe::Maybe;
 
 use crate::mmio::{
     enable_clock, gpio, modify32, read32, write32, GPIOC_BASE, GPIO_AFRL, GPIO_MODER, GPIO_OSPEEDR,
@@ -88,7 +89,7 @@ impl Ring {
 }
 
 static TRACK_SLEEP: AtomicBool = AtomicBool::new(false);
-static TX_GUARD: Mutex<CriticalSectionRawMutex, RefCell<Option<embassy_stm32::rcc::WakeGuard>>> = Mutex::new(RefCell::new(None));
+static TX_GUARD: Mutex<CriticalSectionRawMutex, RefCell<Maybe<embassy_stm32::rcc::WakeGuard>>> = Mutex::new(RefCell::new(Maybe::Empty));
 pub fn track_sleep() { TRACK_SLEEP.store(true, Ordering::Relaxed); Uart::arm(); }
 
 static TX: Mutex<CriticalSectionRawMutex, RefCell<Ring>> = Mutex::new(RefCell::new(Ring::new()));
@@ -103,7 +104,7 @@ pub unsafe extern "C" fn USART3() {
     let cr1 = read32(USART3_BASE + USART_CR1);
     if cr1 & USART_CR1_TCIE != 0 && read32(USART3_BASE + USART_ISR) & USART_ISR_TC != 0 {
         modify32(USART3_BASE + USART_CR1, USART_CR1_TCIE, 0);
-        TX_GUARD.lock(|g| *g.borrow_mut() = None);
+        TX_GUARD.lock(|g| *g.borrow_mut() = Maybe::Empty);
     }
     if cr1 & USART_CR1_TXFNFIE == 0 { return; }
     loop {
@@ -199,7 +200,7 @@ impl Uart {
             if TRACK_SLEEP.load(Ordering::Relaxed) {
                 TX_GUARD.lock(|g| {
                     let mut g = g.borrow_mut();
-                    if g.is_none() { *g = Some(embassy_stm32::rcc::WakeGuard::new(embassy_stm32::rcc::StopMode::Stop1)); }
+                    if g.as_ref().is_none() { *g = Maybe::Full(embassy_stm32::rcc::WakeGuard::new(embassy_stm32::rcc::StopMode::Stop1)); }
                 });
             }
             unsafe { modify32(USART3_BASE + USART_CR1, USART_CR1_TCIE, USART_CR1_TXFNFIE) };
