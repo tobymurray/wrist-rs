@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 use std::fmt;
-use std::ops::Range;
 
 use wrist_bluenrg2::shadow::record::Mark;
 
@@ -147,40 +146,12 @@ pub fn trace(text: &str) -> Option<Trace<'_>> {
     Some(Trace { ms, kind, packet, cut: rest.contains(" +"), mark })
 }
 
-/// Where `text` holds an address: each run of six or more hex bytes, bare or with `:`, `-` or `_`
-/// between, and no hex digit either side.
-fn addresses(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
-    let b = text.as_bytes();
-    let hex = move |i: usize| b.get(i).is_some_and(u8::is_ascii_hexdigit);
-    let pair = move |i: usize| hex(i) && hex(i + 1);
-    let ends = move |i: usize| {
-        std::iter::successors(pair(i).then_some(i + 2), move |&j| {
-            let k = if matches!(b.get(j), Some(b':' | b'-' | b'_')) { j + 1 } else { j };
-            pair(k).then_some(k + 2)
-        })
-    };
-    let mut from = 0;
-    (0..b.len()).filter_map(move |i| {
-        if i < from || (i > 0 && hex(i - 1)) {
-            return None;
-        }
-        let end = ends(i).skip(5).filter(|&e| !hex(e)).last()?;
-        from = end;
-        Some(i..end)
-    })
-}
-
-#[must_use]
-pub fn holds_address(text: &str) -> bool {
-    addresses(text).next().is_some()
-}
-
-/// `text` with each address ([`holds_address`]) replaced.
+/// `text` with each address ([`bluenrg2::addresses::in_text`]) replaced.
 #[must_use]
 pub fn scrub_addresses(text: &str) -> Cow<'_, str> {
     let mut out = String::new();
     let mut copied = 0;
-    for r in addresses(text) {
+    for r in bluenrg2::addresses::in_text(text) {
         out.push_str(&text[copied..r.start]);
         out.push_str("<address>");
         copied = r.end;
@@ -197,6 +168,6 @@ pub fn scrub_addresses(text: &str) -> Cow<'_, str> {
 pub fn first_address(capture: &str) -> Option<&str> {
     capture.lines().find(|line| {
         let text = stamped(line).map_or(*line, |s| s.text).trim();
-        trace(text).is_none() && holds_address(text)
+        trace(text).is_none() && bluenrg2::addresses::holds(text)
     })
 }

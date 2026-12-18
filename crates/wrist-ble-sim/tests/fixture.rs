@@ -2,7 +2,8 @@
 
 use std::path::Path;
 
-use wrist_ble_sim::capture::{command, first_address, holds_address, scrub_addresses, stamped, Command, Profile};
+use bluenrg2::addresses::holds;
+use wrist_ble_sim::capture::{command, first_address, scrub_addresses, stamped, Command, Profile};
 use wrist_ble::policy::goals::{Goals, Want};
 use wrist_ble::policy::profile::{self, Kind};
 use wrist_ble::{AddrKind, BdAddr, PeerAddr};
@@ -70,11 +71,11 @@ fn no_line_holds_an_address() {
 fn an_address_on_any_line_is_found_as_the_cut_finds_it() {
     for line in ["1.000 [ble] bonded C2:3D:4E:5F:60:71", "1.000 >> usb ble forget C23D4E5F6071", "[ble] phone c2-3d-4e-5f-60-71 up"] {
         assert_eq!(first_address(&format!("1.000 == start\n{line}\n")), Some(line));
-        assert!(holds_address(line) && scrub_addresses(line) != line);
+        assert!(holds(line) && scrub_addresses(line) != line);
     }
     for line in ["1.000 [pwr] CHG_STATUS F0 C0 55", "C2::3D:4E:5F:60:71"] {
         assert_eq!(first_address(line), None);
-        assert!(!holds_address(line) && scrub_addresses(line) == line);
+        assert!(!holds(line) && scrub_addresses(line) == line);
     }
     assert_eq!(first_address("1.000 [trace] 32285 e 043E1301000108010000000000000018000000480001"), None);
 }
@@ -110,7 +111,6 @@ fn only_a_run_of_whole_bytes_is_an_address() {
         "C2:3D:4E:5F:60",
         "C2:3D:4E:5F:60:7",
         "C2::3D:4E:5F:60:71",
-        "C2 3D 4E 5F 60 71",
     ] {
         let line = format!("1.000 == {mark}");
         assert_eq!(keep(&line).as_deref(), Some(&*line), "{mark}");
@@ -119,6 +119,7 @@ fn only_a_run_of_whole_bytes_is_an_address() {
         ("x C2:3D:4E:5F:60:71:82y", "x <address>y"),
         ("C2:3D:4E:5F:60:71 then 0102030405060708", "<address> then <address>"),
         ("é0102030405060708é", "é<address>é"),
+        ("C2 3D 4E 5F 60 71", "<address>"),
     ] {
         assert_eq!(
             keep(&format!("1.000 == {mark}")),
