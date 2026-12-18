@@ -2,7 +2,8 @@
 //! showed it.
 
 use wrist_ble::{Change, Instant, Millis, Op, ParamRange, ResetCause, SchedKind, Duration};
-use wrist_ble::policy::engine::Tell;
+use wrist_ble::policy::engine::{Input, Tell};
+use wrist_ble::policy::phone::Ask;
 use wrist_ble::policy::goals::{Goals, Power, Want};
 use wrist_ble::policy::profile::{Profile, SecurityNeed, HEART_RATE};
 use wrist_ble::policy::status::{PeerState, PhoneStatus};
@@ -65,6 +66,80 @@ fn macos_service_changed() {
         }
         assert_eq!(s.core.counters.mic_failures, 0);
         assert_eq!(submitted(&s, |op| matches!(op, Op::UpdateParams(..))).len(), 5, "seed {seed}");
+    }
+}
+
+fn subscribed_then(seed: u64, between: impl Fn(&mut Sim)) -> Sim {
+    let mut s = Sim::started(seed, on(Power::Cable));
+    s.fake.phone_arrives(Phone::new(Os::Android, 1));
+    s.run_for(Millis::secs(5));
+    assert!(s.console_attached(), "seed {seed}");
+    between(&mut s);
+    s.run_for(Millis::secs(15));
+    assert_eq!(s.status().phone, PhoneStatus::Connected, "seed {seed}");
+    s
+}
+
+fn hang_up_and_return(s: &mut Sim, phone: Phone) {
+    s.fake.phone_leaves(0);
+    s.run_for(Millis::secs(2));
+    assert!(!s.console_attached());
+    s.fake.phone_arrives(phone);
+}
+
+#[test]
+fn a_bonded_phone_reconnecting_without_subscribing_gets_the_console_its_bond_holds() {
+    for seed in 0..10 {
+        let back = |s: &mut Sim| hang_up_and_return(s, Phone::new(Os::Android, 1));
+        assert!(subscribed_then(seed, back).console_attached(), "seed {seed}");
+    }
+}
+
+#[test]
+fn a_bonded_phone_gets_the_console_its_bond_holds_after_a_chip_restart() {
+    for seed in 0..10 {
+        let reset = |s: &mut Sim| s.fake.reset(ResetCause::Watchdog);
+        let reboot = |s: &mut Sim| s.fake.reboot(ResetCause::PowerOn);
+        assert!(subscribed_then(seed, reset).console_attached(), "seed {seed}");
+        assert!(subscribed_then(seed, reboot).console_attached(), "seed {seed}");
+    }
+}
+
+#[test]
+fn a_bond_holding_notifications_off_gives_no_console() {
+    for seed in 0..10 {
+        let unsubscribed = |s: &mut Sim| {
+            s.fake.phone_unsubscribes(0);
+            s.run_for(Millis::secs(1));
+            assert!(!s.console_attached());
+            hang_up_and_return(s, Phone { console: false, ..Phone::new(Os::Android, 1) });
+        };
+        assert!(!subscribed_then(seed, unsubscribed).console_attached(), "seed {seed}");
+        let mut s = Sim::started(seed, on(Power::Cable));
+        s.fake.phone_arrives(Phone { console: false, ..Phone::new(Os::Android, 1) });
+        s.run_for(Millis::secs(5));
+        s.fake.phone_leaves(0);
+        s.run_for(Millis::secs(2));
+        s.fake.phone_arrives(Phone { console: false, ..Phone::new(Os::Android, 1) });
+        s.run_for(Millis::secs(5));
+        assert_eq!(s.status().phone, PhoneStatus::Connected, "seed {seed}");
+        assert!(!s.console_attached(), "seed {seed}");
+    }
+}
+
+#[test]
+fn another_central_or_a_new_bond_does_not_inherit_a_subscription() {
+    for seed in 0..10 {
+        let other = |s: &mut Sim| hang_up_and_return(s, Phone { console: false, ..Phone::new(Os::Android, 2) });
+        assert!(!subscribed_then(seed, other).console_attached(), "seed {seed}");
+        // Both sides forgot the bond, and the phone pairs again.
+        let s = subscribed_then(seed, |s| {
+            hang_up_and_return(s, Phone { keys: Keys::None, console: false, ..Phone::new(Os::Android, 1) });
+            s.run_for(Millis::secs(8));
+            let Some(Ask::Compare(value)) = s.status().phone.ask() else { panic!("no comparison asked: {:?} {}\n{}", s.status().phone, s.line(), s.report()) };
+            s.input(Input::Answer(value, true));
+        });
+        assert!(!s.console_attached(), "seed {seed}");
     }
 }
 

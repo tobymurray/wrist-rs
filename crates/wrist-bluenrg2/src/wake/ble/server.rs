@@ -1,7 +1,9 @@
 //! The watch's GATT server: Device Information, and the console in the Nordic UART Service's shape.
 
 use wrist_ble::bt_hci::uuid::BluetoothUuid128;
-use wrist_ble::{BluetoothUuid, CharDecl, Permission, Props, ServerAttr, ServiceDecl};
+use wrist_ble::policy::phone::{Phone, PhoneLink, Security};
+use wrist_ble::policy::State;
+use wrist_ble::{BluetoothUuid, Cccd, CharDecl, ConnHandle, Instant, Permission, Props, RadioEvent, ServerAttr, ServiceDecl};
 
 /// The longest Device Information string kept.
 const MAX_STRING: usize = 32;
@@ -59,3 +61,92 @@ pub const fn services(device_information: &'static [CharDecl; 3]) -> [ServiceDec
 /// RX and TX in the table [`services`] gives.
 pub const RX: ServerAttr = ServerAttr(3);
 pub const TX: ServerAttr = ServerAttr(4);
+
+/// Whether the phone's link is subscribed to TX: by its own write, or by its bond's, read back once
+/// the link is encrypted (HARDWARE.md).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Subscription {
+    /// The phone's link and when it came up, as a restarted chip gives its handles again.
+    link: Option<(ConnHandle, Instant)>,
+    on: bool,
+    read: Read,
+}
+
+/// The read-back of TX's descriptor on the followed link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Read {
+    /// Wanted, after this many reads that failed.
+    Due(u8),
+    Asked(u8),
+    Done,
+}
+
+impl Default for Read {
+    fn default() -> Self {
+        Self::Due(0)
+    }
+}
+
+/// Reads of the descriptor on one link before its subscription is left as written.
+const READS: u8 = 3;
+
+impl Subscription {
+    fn follow(&mut self, state: &State) -> Option<ConnHandle> {
+        let link = match state.phone {
+            Phone::Up(l) => Some((l.link, l.since)),
+            Phone::Off | Phone::Discoverable => None,
+        };
+        if link != self.link {
+            *self = Self { link, ..Self::default() };
+        }
+        link.map(|(l, _)| l)
+    }
+
+    /// `event`, after `state` took it: a write of TX's descriptor on the phone's link, or events
+    /// lost, among them perhaps such a write, so the descriptor is read again.
+    pub fn saw(&mut self, state: &State, event: &RadioEvent) {
+        let phone = self.follow(state);
+        match *event {
+            RadioEvent::ServerSubscribe { link, attr: TX, cccd } if phone == Some(link) => {
+                self.on = cccd == Cccd::Notify;
+                if let Read::Asked(_) = self.read {
+                    self.read = Read::Done;
+                }
+            }
+            RadioEvent::EventsLost => self.read = Read::Due(0),
+            _ => {}
+        }
+    }
+
+    /// The link whose descriptor to read now: the phone's, encrypted, until a read answers.
+    pub fn due(&mut self, state: &State) -> Option<ConnHandle> {
+        let link = self.follow(state).filter(|_| encrypted(state))?;
+        let Read::Due(failed) = self.read else { return None };
+        self.read = Read::Asked(failed);
+        Some(link)
+    }
+
+    /// What the read asked for on `link` answered: the descriptor, or `None` for none.
+    pub fn read(&mut self, state: &State, link: ConnHandle, cccd: Option<Cccd>) {
+        let Read::Asked(failed) = self.read else { return };
+        if self.follow(state) != Some(link) {
+            return;
+        }
+        match cccd {
+            Some(c) => (self.on, self.read) = (c == Cccd::Notify, Read::Done),
+            None if failed + 1 < READS => self.read = Read::Due(failed + 1),
+            None => self.read = Read::Done,
+        }
+    }
+
+    /// Whether the console's output goes to the phone: subscribed over an encrypted link.
+    #[must_use]
+    pub fn mirror(&self, state: &State) -> bool {
+        let mut now = *self;
+        now.follow(state).is_some() && now.on && encrypted(state)
+    }
+}
+
+fn encrypted(state: &State) -> bool {
+    matches!(state.phone, Phone::Up(PhoneLink { security: Security::Secure, .. }))
+}

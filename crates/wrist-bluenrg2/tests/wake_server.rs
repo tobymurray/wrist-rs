@@ -1,7 +1,10 @@
 //! The watch's GATT server: the console where RX and TX say it is, and each service named.
 
-use wrist_ble::{CharDecl, ServerTable, ServiceDecl};
-use wrist_bluenrg2::wake::ble::server::{device_information, services, CONSOLE, RX, TX};
+use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
+use wrist_ble::{Cccd, CharDecl, ConnHandle, Instant, RadioEvent, ServerTable, ServiceDecl};
+use wrist_bluenrg2::shadow::Shadow;
+use wrist_bluenrg2::wake::ble::server::{device_information, services, Subscription, CONSOLE, RX, TX};
+use wrist_bluenrg2::INFO;
 
 static DIS: [CharDecl; 3] = device_information(b"0123456789ab");
 static SERVICES: [ServiceDecl; 2] = services(&DIS);
@@ -16,4 +19,164 @@ fn rx_and_tx_are_the_consoles_characteristics_in_the_table() {
 #[test]
 fn each_service_has_the_name_a_failed_start_gives_it() {
     assert_eq!(SERVICES.map(|s| s.name), ["Device Information", "console"]);
+}
+
+const BOOTED: &[u8] = &[0x04, 0xFF, 0x03, 0x01, 0x00, 0x01];
+
+fn connected(handle: u8) -> [u8; 22] {
+    [0x04, 0x3E, 0x13, 0x01, 0x00, handle, 0x08, 0x01, 0x00, 0, 0, 0, 0, 0, 0, 0x24, 0x00, 0x00, 0x00, 0xF4, 0x01, 0x00]
+}
+
+fn encrypted(handle: u8) -> [u8; 7] {
+    [0x04, 0x08, 0x04, 0x00, handle, 0x08, 0x01]
+}
+
+fn disconnected(handle: u8) -> [u8; 7] {
+    [0x04, 0x05, 0x04, 0x00, handle, 0x08, 0x13]
+}
+
+fn up() -> Shadow<()> {
+    let goals = Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true, link: Power::Cable }, power: Power::Cable, ..Goals::OFF };
+    let mut s = Shadow::new(INFO, goals, ());
+    s.set_goals(Instant(0), goals);
+    s.boot(Instant(100), BOOTED);
+    s.command(Instant(100), 0xFC83, &[0x00, 0xA0, 0x00, 0xA0, 0x00]);
+    s
+}
+
+
+#[test]
+fn the_descriptor_is_read_once_each_encrypted_link() {
+    let (first, second) = (ConnHandle::new(0x0801), ConnHandle::new(0x0802));
+    let (mut s, mut sub) = (up(), Subscription::default());
+    s.event(Instant(200), &connected(0x01));
+    assert_eq!(sub.due(s.state()), None, "not before encryption");
+    s.event(Instant(300), &encrypted(0x01));
+    assert_eq!(sub.due(s.state()), Some(first));
+    assert_eq!(sub.due(s.state()), None);
+    s.event(Instant(400), &disconnected(0x01));
+    s.event(Instant(500), &connected(0x02));
+    s.event(Instant(600), &encrypted(0x02));
+    assert_eq!(sub.due(s.state()), Some(second));
+}
+
+fn subscribe(link: ConnHandle, cccd: Cccd) -> RadioEvent {
+    RadioEvent::ServerSubscribe { link, attr: TX, cccd }
+}
+
+#[test]
+fn the_console_is_the_encrypted_phone_links_subscription_by_write_or_bond() {
+    let (first, second) = (ConnHandle::new(0x0801), ConnHandle::new(0x0802));
+    let (mut s, mut sub) = (up(), Subscription::default());
+    s.event(Instant(200), &connected(0x01));
+    sub.saw(s.state(), &subscribe(first, Cccd::Notify));
+    assert!(!sub.mirror(s.state()), "subscribed, not yet encrypted");
+    s.event(Instant(300), &encrypted(0x01));
+    assert!(sub.mirror(s.state()));
+    sub.saw(s.state(), &subscribe(first, Cccd::Off));
+    assert!(!sub.mirror(s.state()));
+    sub.saw(s.state(), &subscribe(second, Cccd::Notify));
+    assert!(!sub.mirror(s.state()), "another link's write");
+    sub.saw(s.state(), &RadioEvent::ServerSubscribe { link: first, attr: RX, cccd: Cccd::Notify });
+    assert!(!sub.mirror(s.state()), "another attribute's");
+    sub.read(s.state(), first, Some(Cccd::Notify));
+    assert!(!sub.mirror(s.state()), "a read not asked for");
+    assert_eq!(sub.due(s.state()), Some(first));
+    sub.read(s.state(), second, Some(Cccd::Notify));
+    assert!(!sub.mirror(s.state()), "another link's descriptor");
+    sub.read(s.state(), first, Some(Cccd::Notify));
+    assert!(sub.mirror(s.state()), "the bond's");
+    s.event(Instant(400), &disconnected(0x01));
+    assert!(!sub.mirror(s.state()));
+    s.event(Instant(500), &connected(0x02));
+    s.event(Instant(600), &encrypted(0x02));
+    assert_eq!(sub.due(s.state()), Some(second));
+    sub.read(s.state(), first, Some(Cccd::Notify));
+    assert!(!sub.mirror(s.state()), "an old link's read is not the new link's");
+}
+
+#[test]
+fn a_read_that_fails_is_asked_again_a_few_times() {
+    let link = ConnHandle::new(0x0801);
+    let (mut s, mut sub) = (up(), Subscription::default());
+    s.event(Instant(200), &connected(0x01));
+    s.event(Instant(300), &encrypted(0x01));
+    for _ in 0..2 {
+        assert_eq!(sub.due(s.state()), Some(link));
+        assert_eq!(sub.due(s.state()), None, "one read at a time");
+        sub.read(s.state(), link, None);
+    }
+    assert_eq!(sub.due(s.state()), Some(link));
+    sub.read(s.state(), link, Some(Cccd::Notify));
+    assert!(sub.mirror(s.state()));
+    assert_eq!(sub.due(s.state()), None);
+
+    s.event(Instant(400), &disconnected(0x01));
+    s.event(Instant(500), &connected(0x02));
+    s.event(Instant(600), &encrypted(0x02));
+    let link = ConnHandle::new(0x0802);
+    for _ in 0..3 {
+        assert_eq!(sub.due(s.state()), Some(link));
+        sub.read(s.state(), link, None);
+    }
+    assert_eq!(sub.due(s.state()), None, "a chip that never answers is not asked for ever");
+}
+
+#[test]
+fn events_lost_have_the_descriptor_read_again() {
+    let link = ConnHandle::new(0x0801);
+    let (mut s, mut sub) = (up(), Subscription::default());
+    s.event(Instant(200), &connected(0x01));
+    s.event(Instant(300), &encrypted(0x01));
+    assert_eq!(sub.due(s.state()), Some(link));
+    sub.read(s.state(), link, Some(Cccd::Off));
+    assert_eq!(sub.due(s.state()), None);
+    sub.saw(s.state(), &RadioEvent::EventsLost);
+    assert_eq!(sub.due(s.state()), Some(link), "a write may have been among them");
+    sub.read(s.state(), link, Some(Cccd::Notify));
+    assert!(sub.mirror(s.state()));
+}
+
+/// A chip that restarts gives its first link the first handle again: that link is a new one.
+#[test]
+fn a_link_on_a_handle_given_again_after_a_restart_is_new() {
+    let first = ConnHandle::new(0x0801);
+    let (mut s, mut sub) = (up(), Subscription::default());
+    s.event(Instant(200), &connected(0x01));
+    s.event(Instant(300), &encrypted(0x01));
+    assert_eq!(sub.due(s.state()), Some(first));
+    sub.read(s.state(), first, Some(Cccd::Notify));
+    assert!(sub.mirror(s.state()));
+    s.boot(Instant(1_000), &[0x04, 0xFF, 0x03, 0x01, 0x00, 0x05]);
+    s.event(Instant(2_000), &connected(0x01));
+    s.event(Instant(2_100), &encrypted(0x01));
+    assert!(!sub.mirror(s.state()));
+    assert_eq!(sub.due(s.state()), Some(first));
+}
+
+/// A write handed out after the read's reply, in the same drain, is newer than the read.
+#[test]
+fn a_write_after_the_reads_reply_outlives_the_read() {
+    let link = ConnHandle::new(0x0801);
+    for (write, bond) in [(Cccd::Notify, Cccd::Off), (Cccd::Off, Cccd::Notify)] {
+        let (mut s, mut sub) = (up(), Subscription::default());
+        s.event(Instant(200), &connected(0x01));
+        s.event(Instant(300), &encrypted(0x01));
+        assert_eq!(sub.due(s.state()), Some(link));
+        sub.saw(s.state(), &subscribe(link, write));
+        sub.read(s.state(), link, Some(bond));
+        assert_eq!(sub.mirror(s.state()), write == Cccd::Notify, "the phone last wrote {write:?}");
+    }
+}
+
+#[test]
+fn events_lost_while_the_read_is_asked_have_it_read_again() {
+    let link = ConnHandle::new(0x0801);
+    let (mut s, mut sub) = (up(), Subscription::default());
+    s.event(Instant(200), &connected(0x01));
+    s.event(Instant(300), &encrypted(0x01));
+    assert_eq!(sub.due(s.state()), Some(link));
+    sub.saw(s.state(), &RadioEvent::EventsLost);
+    sub.read(s.state(), link, Some(Cccd::Off));
+    assert_eq!(sub.due(s.state()), Some(link), "a write may have been among them");
 }

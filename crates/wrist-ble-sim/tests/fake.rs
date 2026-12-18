@@ -768,6 +768,36 @@ fn a_reset_takes_every_link_and_operation_with_it() {
     assert_eq!(f.phone_link(), None);
 }
 
+#[test]
+fn a_bonded_phones_subscription_comes_back_from_the_bond_with_no_event() {
+    let mut f = ready(13);
+    f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+    f.phone_arrives(Phone::new(Os::Android, 1));
+    assert!(kinds(&run(&mut f, 3_000)).contains(&"subscribed"));
+    let back = |f: &mut Fake, at: u64, phone: Phone| {
+        f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+        f.phone_arrives(phone);
+        let events = run(f, at + 3_000);
+        (link_up(&events).1, kinds(&events).contains(&"subscribed"))
+    };
+    f.phone_leaves(0);
+    run(&mut f, 4_000);
+    let (link, wrote) = back(&mut f, 4_000, Phone::new(Os::Android, 1));
+    assert!(!wrote);
+    assert_eq!(f.read_console_config(link), Some(Cccd::Notify));
+    f.reboot(ResetCause::PowerOn);
+    run(&mut f, 17_000);
+    let (link, wrote) = back(&mut f, 17_000, Phone::new(Os::Android, 1));
+    assert!(!wrote, "after a restart");
+    assert_eq!(f.read_console_config(link), Some(Cccd::Notify), "after a restart");
+    f.phone_unsubscribes(0);
+    assert_eq!(f.read_console_config(link), Some(Cccd::Off), "its own write");
+    f.phone_leaves(0);
+    run(&mut f, 21_000);
+    let (link, _) = back(&mut f, 21_000, Phone { console: false, ..Phone::new(Os::Android, 1) });
+    assert_eq!(f.read_console_config(link), Some(Cccd::Off));
+}
+
 /// A chip that has booted again gives its first link the first handle again (HARDWARE.md).
 #[test]
 fn a_rebooted_chip_counts_its_links_afresh() {
