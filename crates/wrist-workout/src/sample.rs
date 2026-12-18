@@ -9,7 +9,7 @@ pub struct Sample {
     pub position: Option<(i32, i32)>,
 }
 
-/// A frame as [`Sample::encode`] lays it out: its first [`Frame::len`] bytes.
+/// A frame as [`Sample::encode`] lays it out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Frame {
     bytes: [u8; SAMPLE_BYTES],

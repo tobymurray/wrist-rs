@@ -287,8 +287,8 @@ pub fn checksum(body: &[u8]) -> u8 {
     body.iter().fold(0u8, |acc, b| acc ^ b)
 }
 
-/// How long a position stays current with no newer one: past one second, so that a missed
-/// update leaves a gap rather than the same point again.
+/// How long a position stays current with no newer one, so that a missed update leaves a gap
+/// rather than the same point again.
 pub const FIX_MAX_AGE_MS: u64 = 1200;
 
 /// What the receiver's sentences have said: the last position while it holds, and the
@@ -299,15 +299,13 @@ pub struct Fix {
     pub quality: u8,
     /// Satellites the last GGA used.
     pub sats: u8,
-    /// Satellites the last GSV saw.
-    pub in_view: u8,
     /// The position and when it came.
     last: Option<((i32, i32), u64)>,
 }
 
 impl Fix {
     /// Nothing heard yet.
-    pub const NONE: Self = Self { quality: 0, sats: 0, in_view: 0, last: None };
+    pub const NONE: Self = Self { quality: 0, sats: 0, last: None };
 
     /// `sentence`, arrived at `now_ms`, taken in.
     pub fn note(&mut self, sentence: &Sentence, now_ms: u64) {
@@ -321,7 +319,6 @@ impl Fix {
                 };
             }
             Sentence::Rmc(rmc) if !rmc.valid => self.last = None,
-            Sentence::Gsv { in_view } => self.in_view = *in_view,
             _ => {}
         }
     }

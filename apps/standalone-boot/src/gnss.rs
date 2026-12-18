@@ -5,7 +5,7 @@ use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embassy_futures::select::{select, Either};
-use embassy_stm32::gpio::{Level, Output, Speed};
+use embassy_stm32::gpio::Output;
 use embassy_stm32::usart::{self, Uart as DmaUart, UartRx};
 use embassy_stm32::{bind_interrupts, peripherals, Peri};
 use embassy_stm32::{dma, mode::Async};
@@ -28,8 +28,8 @@ pub struct Pins {
     pub usart: Peri<'static, peripherals::USART2>,
     pub tx: Peri<'static, peripherals::PA2>,
     pub rx: Peri<'static, peripherals::PA3>,
-    pub en: Peri<'static, peripherals::PG5>,
-    pub wake: Peri<'static, peripherals::PD1>,
+    pub en: Output<'static>,
+    pub wake: Output<'static>,
     pub tx_dma: Peri<'static, peripherals::GPDMA1_CH4>,
     pub rx_dma: Peri<'static, peripherals::GPDMA1_CH5>,
 }
@@ -70,8 +70,6 @@ pub fn write_status(uart: Uart) {
     uart.write_u32(u32::from(fix.quality));
     uart.write_str(", sats used ");
     uart.write_u32(u32::from(fix.sats));
-    uart.write_str(" in view ");
-    uart.write_u32(u32::from(fix.in_view));
     if let Some((lat, lon)) = position() {
         uart.write_str(", lat ");
         write_e7(uart, lat);
@@ -110,13 +108,7 @@ pub fn position() -> Option<(i32, i32)> {
 /// Own the module for the life of the image, powering it during GPS cardio.
 #[embassy_executor::task]
 pub async fn run(mut pins: Pins) -> ! {
-    // Before any pin is touched: a refused slot leaves `GNSS_EN` alone.
-    while !crate::modules::allowed(crate::modules::Slot::Link2) {
-        Timer::after_secs(1).await;
-    }
     let uart = Uart::best_effort();
-    let mut en = Output::new(pins.en, Level::Low, Speed::Low);
-    let mut wake = Output::new(pins.wake, Level::Low, Speed::Low);
     loop {
         while !crate::workout::recording_route() {
             CONTROL_CHANGED.wait().await;
@@ -137,15 +129,15 @@ pub async fn run(mut pins: Pins) -> ! {
             continue;
         };
         let (tx, mut rx) = serial.split();
-        wake.set_high();
-        en.set_high();
+        pins.wake.set_high();
+        pins.en.set_high();
         POWERED.store(true, Ordering::Relaxed);
         uart.write_str("[gps] on: GNSS_EN high; USART2 DMA-until-idle RX at ");
         uart.write_u32(DEFAULT_BAUD);
         uart.write_line("");
         serve(&mut rx).await;
-        en.set_low();
-        wake.set_low();
+        pins.en.set_low();
+        pins.wake.set_low();
         POWERED.store(false, Ordering::Relaxed);
         FIX.lock(|f| f.set(Fix::NONE));
         drop(rx);

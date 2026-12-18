@@ -93,6 +93,4 @@ fn a_fix_holds_until_it_ages_or_a_sentence_says_it_is_lost() {
     fix.note(&fixed, at);
     fix.note(&sentence(b"GNGGA,000000.000,,,,,0,00,,,M,,M,,"), at);
     assert_eq!((fix.position(at), fix.quality), (None, 0), "no fix in GGA");
-    fix.note(&sentence(b"GPGSV,3,1,11,03,03,111,00"), at);
-    assert_eq!(fix.in_view, 11);
 }

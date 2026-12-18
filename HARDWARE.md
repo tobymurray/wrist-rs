@@ -684,7 +684,7 @@ watchdog reset.
 
 ## What the image turns off
 
-At boot ([`apps/standalone-boot/src/park.rs`](apps/standalone-boot/src/park.rs)); **MEASURED** in place by the report, the current it saves not yet:
+At boot ([`apps/standalone-boot/src/park.rs`](apps/standalone-boot/src/park.rs), and `main` for the GNSS lines); **MEASURED** in place by the report, the current it saves not yet:
 
 - **The eMMC.** The bootloader hands over with it powered and SDMMC1 clocked (about 3 mA,
   above). SDMMC1 is powered off and its clock gated, its six lines set to analog so the
@@ -693,7 +693,8 @@ At boot ([`apps/standalone-boot/src/park.rs`](apps/standalone-boot/src/park.rs))
   `WAKE_HOST_TO_GNSS` (PD1), `SENSORBODY_RST_L` (PF13) and the body slot's CS (PG12),
   `ALTIMETER_EN` (PG0), `HAPTIC_RST_N` (PF2), `BUZZER_EN1/2` (PB9, PD5). Each is a
   core-board enable or a slot's active-low reset, so low is safe whatever module is fitted.
-  The image raises PF2 only while a pattern plays or the console's probe runs ("Haptics").
+  The image raises PF2 only while a pattern plays or the console's probe runs ("Haptics"),
+  and the GNSS lines only while a workout records a route.
   The BMI270 and BMM350 sit on the GNSS module's own supply whatever `GNSS_EN` says; each
   gets a soft reset (`CMD` 0x7E = 0xB6) into suspend, only when the slot's EEPROM names the
   expected module.

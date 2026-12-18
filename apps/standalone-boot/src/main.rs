@@ -39,7 +39,7 @@ use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use cortex_m_rt::{entry, exception, ExceptionFrame};
 use embassy_stm32::executor::Executor;
 use embassy_stm32::exti::{self, ExtiInput};
-use embassy_stm32::gpio::Pull;
+use embassy_stm32::gpio::{Level, Output, Pull, Speed};
 use embassy_stm32::i2c::{self, I2c};
 use embassy_stm32::mode::Async;
 use embassy_stm32::{bind_interrupts, dma};
@@ -436,6 +436,8 @@ fn main() -> ! {
         buzzer_en1: p.PB9,
         buzzer_en2: p.PD5,
     };
+    let gnss_en = Output::new(p.PG5, Level::Low, Speed::Low);
+    let gnss_wake = Output::new(p.PD1, Level::Low, Speed::Low);
     let sensors = modules::allowed(modules::Slot::Link2).then_some(&mut sensor_bus);
     park::park(parked, sensors, uart);
     drop(sensor_bus);
@@ -467,7 +469,7 @@ fn main() -> ! {
         spawn(spawner, "workout", workout::record().unwrap());
         spawn(spawner, "settings", settings::saves().unwrap());
         spawn(spawner, "gnss", gnss::run(gnss::Pins {
-            usart: p.USART2, tx: p.PA2, rx: p.PA3, en: p.PG5, wake: p.PD1,
+            usart: p.USART2, tx: p.PA2, rx: p.PA3, en: gnss_en, wake: gnss_wake,
             tx_dma: p.GPDMA1_CH4, rx_dma: p.GPDMA1_CH5,
         }).unwrap());
         if let Some(pins) = usb {

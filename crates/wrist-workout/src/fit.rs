@@ -148,7 +148,8 @@ fn device<'a>(c: &Creator<'a>) -> Device<'a> {
 }
 
 /// Writes the activity's messages: the start, a session of its sport, a record for each
-/// second with a heart rate (a strap's 0, no contact, is left out like no reading), the timer
+/// second with a heart rate or a position (a strap's 0, no contact, is left out like no
+/// reading), the timer
 /// stopping and starting with each pause, its laps, and the end.
 fn emit<F: Flash>(
     f: &mut F,
