@@ -2,7 +2,6 @@
 
 | | |
 |---|---|
-| **Stock firmware** | **1.7.0** only. The installer runs on no other version. |
 | **Watch** | UNA Watch |
 | **Install guide** | [INSTALL.md](INSTALL.md) |
 
