@@ -105,6 +105,9 @@ pub mod opcode {
     /// handle, characteristic handle, update type ([`super::update_type`]), the value's whole
     /// length, offset, length (one byte), value.
     pub const ACI_GATT_UPDATE_CHAR_VALUE_EXT: u16 = 0xFD2C;
+    /// A local attribute's value by handle, offset and length ([`super::handle_value`]); a client
+    /// configuration descriptor's holds two bytes per link, as [`super::hal::LinkStatus::index`] places it.
+    pub const ACI_GATT_READ_HANDLE_VALUE: u16 = 0xFD2A;
     // GATT client procedures, on a connection in either role.
     pub const ACI_GATT_DISC_ALL_PRIMARY_SERVICES: u16 = 0xFD12;
     pub const ACI_GATT_DISC_PRIMARY_SERVICE_BY_UUID: u16 = 0xFD13;
@@ -1035,6 +1038,16 @@ pub fn bonded_devices(params: &[u8]) -> impl Iterator<Item = Address> + '_ {
         let [kind, a0, a1, a2, a3, a4, a5] = *e;
         Address { kind: AddrKind::new(kind & 0x01), addr: BdAddr([a0, a1, a2, a3, a4, a5]) }
     })
+}
+
+/// The value in an `ACI_GATT_READ_HANDLE_VALUE` reply; `None` for a reply too short for the length
+/// it gives.
+#[must_use]
+pub fn handle_value(params: &[u8]) -> Option<&[u8]> {
+    let [_, _, lo, hi, value @ ..] = params else {
+        return None;
+    };
+    value.get(..usize::from(u16::from_le_bytes([*lo, *hi])))
 }
 
 /// `ACI_GAP_GET_SECURITY_LEVEL`'s return parameters (ST's `bluenrg1_types.h`).
