@@ -1,10 +1,4 @@
-//! NMEA 0183, the subset a watch needs, decoded without floats or allocation.
-//!
-//! A sentence is `$` + talker (2) + kind (3) + fields + `*` + checksum (2 hex
-//! digits); the checksum is the XOR of every byte between `$` and `*`. Only
-//! sentences whose checksum verifies are decoded. Coordinates come as
-//! `ddmm.mmmm`; they are returned in units of 1e-7 degrees so that a `i32`
-//! holds them exactly and sign carries the hemisphere.
+//! NMEA 0183 sentences, checksum-verified and decoded to integers without floats or allocation.
 
 #![no_std]
 
@@ -28,7 +22,7 @@ pub struct Gga {
     pub lat_e7: Option<i32>,
     /// Longitude in 1e-7 degrees, east positive.
     pub lon_e7: Option<i32>,
-    /// 0 none, 1 GPS, 2 differential, 6 estimated; others per the talker.
+    /// The fix quality indicator, 0 for no fix.
     pub quality: u8,
     /// Satellites used in the fix.
     pub sats: u8,
@@ -59,7 +53,7 @@ pub struct Rmc {
 pub enum Sentence {
     Gga(Gga),
     Rmc(Rmc),
-    /// `$--GSV`: satellites in view, from the first field after the counts.
+    /// `$--GSV`: satellites in view.
     Gsv {
         in_view: u8,
     },
@@ -287,7 +281,7 @@ fn parse_rmc(fields: &mut Fields<'_>) -> Result<Rmc, Error> {
     })
 }
 
-/// The checksum a sentence body needs, for the host tools and the tests.
+/// The checksum a sentence body needs.
 #[must_use]
 pub fn checksum(body: &[u8]) -> u8 {
     body.iter().fold(0u8, |acc, b| acc ^ b)

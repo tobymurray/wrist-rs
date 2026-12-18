@@ -1,5 +1,4 @@
-//! Real sentences, the classic examples from the NMEA references, decoded to
-//! the integers the watch keeps.
+//! Sentences decoded to the integers the watch keeps.
 
 use wrist_nmea::{checksum, parse, Error, Sentence};
 

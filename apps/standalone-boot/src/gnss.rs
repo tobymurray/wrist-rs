@@ -1,25 +1,5 @@
-//! The Airoha AG3335M GNSS module in the Sensor 2 slot: powered on request,
-//! read over USART2, decoded by `wrist-nmea`, reported on the UART.
-//!
-//! Pins, from the module's schematic (`UNAlink_AG3335M` Rev 1.4, sheet 1)
-//! laid over the slot's nets (`HARDWARE.md`, "Sensor 2"): the module's
-//! connector pin 5 `GNSS_EN` is the slot's `RST_L`, **PG5**; pin 7
-//! `RXD_HOST_TO_GNSS` is the slot's `TX_INT0`, **PA2** (`USART2_TX`); pin 9
-//! `TXD_GNSS_TO_HOST` is `RX_INT1`, **PA3** (`USART2_RX`); pin 4
-//! `WAKE_HOST_TO_GNSS` is the slot's `SCK`, **PD1**; pin 1
-//! `WAKE_GNSS_TO_HOST` is `MOSI`, **PC3**; pin 10 `IMU_INT` is `INT2`,
-//! **PA1**. The slot-pin numbering is the one the BLE module's schematic
-//! names explicitly (its pins 9 and 10 are `SENSOR1_RX_INT1` and
-//! `SENSOR1_INT2`), so the mapping is inferred, and the first power-on is
-//! where it gets checked.
-//!
-//! `GNSS_EN` reaches the chip's enable and, through its `EXT_PWR_EN`, the
-//! module's own 1.8 V LDO; so one pin high is the whole power-on. The chip
-//! then boots in two stages (measured 2026-10-16): the boot ROM prints its
-//! register banner at 115200 ("Leaving the BROM"), then the second-stage
-//! bootloader logs at 921600 ("Jump to addr 0x8013000") and the firmware it
-//! jumps to emits one NMEA sentence set per second (16 sentences, ~440 bytes)
-//! at 921600 8N1.
+//! The AG3335M GNSS module in the Sensor 2 slot (`HARDWARE.md`, "Module connector pinout"),
+//! powered while a GPS workout wants it and read as NMEA over USART2.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
@@ -68,8 +48,10 @@ static SENTENCES_OK: AtomicU32 = AtomicU32::new(0);
 static SENTENCES_BAD: AtomicU32 = AtomicU32::new(0);
 static BYTES: AtomicU32 = AtomicU32::new(0);
 static POWERED: AtomicBool = AtomicBool::new(false);
-/// Uptime of the last valid position; stale fixes are omitted from recordings.
-static FIX_AT_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// Uptime of the last valid position.
+static FIX_AT_MS: AtomicU32 = AtomicU32::new(0);
+/// The oldest fix [`position`] still reports.
+const FIX_MAX_AGE_MS: u64 = 2000;
 
 pub fn set_wanted(on: bool) {
     WANTED.store(on, Ordering::Relaxed);
@@ -151,12 +133,12 @@ fn note(sentence: &Sentence) {
     }
 }
 
-/// The last fix, only while powered and at most two seconds old.
+/// The last fix, only while powered and no older than [`FIX_MAX_AGE_MS`].
 pub fn position() -> Option<(i32, i32)> {
     (POWERED.load(Ordering::Relaxed)
         && HAVE_POSITION.load(Ordering::Relaxed)
         && Instant::now().as_millis().saturating_sub(u64::from(FIX_AT_MS.load(Ordering::Relaxed)))
-            <= 2000)
+            <= FIX_MAX_AGE_MS)
         .then(|| {
             (
                 LAT_E7.load(Ordering::Relaxed).cast_signed(),
@@ -206,7 +188,6 @@ pub async fn run(mut pins: Pins) -> ! {
         wake.set_low();
         POWERED.store(false, Ordering::Relaxed);
         HAVE_POSITION.store(false, Ordering::Relaxed);
-        // Dropping both halves stops DMA and releases the UART's Stop lock.
         drop(rx);
         drop(tx);
         uart.write_line("[gps] off (GNSS_EN low; UART/DMA released)");

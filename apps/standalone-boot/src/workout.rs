@@ -1,4 +1,4 @@
-//! The workout log, mounted at boot, and the workout being recorded into it: heart rate once a
+//! The workout log, mounted at boot, and the workout being recorded into it: a sample once a
 //! second while one is, and nothing at all while none is.
 
 use core::sync::atomic::{AtomicBool, Ordering};
