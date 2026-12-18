@@ -351,7 +351,7 @@ impl Taker {
     }
 }
 
-/// The longest line [`Lines`] keeps; NMEA 0183 allows 82 bytes.
+/// The longest line [`Lines`] keeps.
 pub const LINE_MAX: usize = 128;
 
 /// Bytes from the receiver, cut into lines; a line longer than [`LINE_MAX`] is dropped whole.
