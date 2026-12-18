@@ -1,4 +1,4 @@
-use wrist_logic::power::{gauge_unsettled, hibernating, tte_seconds, BatteryRun};
+use wrist_logic::power::{gauge_unsettled, hibernating, tte_seconds, BatteryRun, BatteryRuns, RUNS_KEPT};
 
 #[test]
 fn a_run_averages_the_readings_it_had() {
@@ -60,4 +60,50 @@ fn only_an_awake_gauge_ending_the_charge_at_5_ma_is_settled() {
     // EnHib clear but HibScalar left.
     assert!(gauge_unsettled(0x0007, 0x0020));
     assert!(gauge_unsettled(0, 0x0059));
+}
+
+#[test]
+fn a_mark_ends_the_stretch_on_battery_and_starts_another() {
+    let mut runs = BatteryRuns::NEW;
+    assert!(!runs.mark(1_000), "nothing to mark on the cable");
+    assert_eq!((runs.current(1_000), runs.finished()), (None, &[][..]));
+    runs.reading(1_000, Some(-5), None, None, None);
+    runs.input(true, 10_000);
+    runs.reading(70_000, Some(-100), Some(990), None, None);
+    assert!(runs.mark(100_000));
+    runs.reading(160_000, Some(-300), Some(980), None, None);
+    runs.input(true, 170_000);
+    let now = runs.current(200_000).unwrap();
+    assert_eq!((now.seconds(), now.mean_ua(), now.first_soc_x10), (100, Some(-300), Some(980)));
+    runs.input(false, 220_000);
+    assert_eq!(runs.current(230_000), None);
+    let [gps, idle] = runs.finished() else { panic!("{:?}", runs.finished()) };
+    assert_eq!((gps.seconds(), gps.mean_ua(), gps.last_ms()), (120, Some(-300), 220_000));
+    assert_eq!((idle.seconds(), idle.mean_ua(), idle.last_ms()), (90, Some(-100), 100_000));
+}
+
+#[test]
+fn only_the_newest_finished_stretches_are_kept() {
+    let mut runs = BatteryRuns::NEW;
+    runs.input(true, 0);
+    for at in 1..=5u64 {
+        runs.reading(at * 1_000 - 1, Some(-1), None, None, None);
+        runs.mark(at * 1_000);
+    }
+    let ends: Vec<u64> = runs.finished().iter().map(BatteryRun::last_ms).collect();
+    assert_eq!(ends.len(), RUNS_KEPT);
+    assert_eq!(ends, [5_000, 4_000, 3_000]);
+}
+
+#[test]
+fn a_stretch_without_a_reading_takes_no_slot() {
+    let mut runs = BatteryRuns::NEW;
+    runs.input(true, 0);
+    runs.reading(60_000, Some(-5_000), None, None, None);
+    runs.input(false, 70_000);
+    runs.input(true, 80_000);
+    assert!(runs.mark(90_000));
+    runs.input(false, 95_000);
+    let ends: Vec<u64> = runs.finished().iter().map(BatteryRun::last_ms).collect();
+    assert_eq!(ends, [70_000]);
 }

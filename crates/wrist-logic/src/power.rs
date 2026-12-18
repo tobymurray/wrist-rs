@@ -66,6 +66,8 @@ pub mod max17262 {
 
 use core::fmt;
 
+use crate::maybe::Maybe;
+
 use max17262::{
     COMMAND, DESIGN_CAP, FSTAT, FSTAT_DNR, HIB_CFG, ICHG_TERM, MODEL_CFG, MODEL_CFG_REFRESH, SOFT_WAKEUP, STATUS, STATUS_POR,
     V_EMPTY,
@@ -232,6 +234,12 @@ impl BatteryRun {
         (self.last_ms - self.start_ms) / 1000
     }
 
+    /// When it last reached, in milliseconds since boot.
+    #[must_use]
+    pub const fn last_ms(&self) -> u64 {
+        self.last_ms
+    }
+
     /// The mean current and how many readings it is over.
     #[must_use]
     pub const fn mean(&self) -> impl fmt::Display + '_ {
@@ -272,6 +280,75 @@ pub struct Charge {
 
 impl Charge {
     pub const UNKNOWN: Self = Self { soc_x10: None, mv: None };
+}
+
+/// Stretches on battery kept by [`BatteryRuns`] once finished.
+pub const RUNS_KEPT: usize = 3;
+
+/// The stretch on battery in progress, from the cable coming out or a mark, and the last few
+/// finished, newest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatteryRuns {
+    /// Empty off battery.
+    now: Maybe<BatteryRun>,
+    finished: [BatteryRun; RUNS_KEPT],
+    kept: usize,
+}
+
+impl BatteryRuns {
+    pub const NEW: Self = Self { now: Maybe::Empty, finished: [BatteryRun::new(0); RUNS_KEPT], kept: 0 };
+
+    /// The input is battery, or not, from `now_ms`.
+    pub fn input(&mut self, on_battery: bool, now_ms: u64) {
+        if !on_battery {
+            if let Some(run) = self.now.take() {
+                self.finish(run, now_ms);
+            }
+        } else if self.now.as_ref().is_none() {
+            self.now = Maybe::Full(BatteryRun::new(now_ms));
+        }
+    }
+
+    /// Ends the stretch in progress at `now_ms` and starts another; false off battery.
+    pub fn mark(&mut self, now_ms: u64) -> bool {
+        let Some(run) = self.now.take() else { return false };
+        self.finish(run, now_ms);
+        self.now = Maybe::Full(BatteryRun::new(now_ms));
+        true
+    }
+
+    fn finish(&mut self, mut run: BatteryRun, now_ms: u64) {
+        // A stretch without a reading would push out one that has readings.
+        if run.samples() == 0 {
+            return;
+        }
+        run.end(now_ms);
+        self.finished.copy_within(..RUNS_KEPT - 1, 1);
+        self.finished[0] = run;
+        self.kept = (self.kept + 1).min(RUNS_KEPT);
+    }
+
+    /// A gauge reading, for the stretch in progress.
+    pub fn reading(&mut self, now_ms: u64, avg_ua: Option<i32>, soc_x10: Option<u16>, tte_s: Option<u32>, hib: Option<bool>) {
+        if let Some(run) = self.now.as_mut() {
+            run.reading(now_ms, avg_ua, soc_x10, tte_s, hib);
+        }
+    }
+
+    /// The stretch in progress, brought up to `now_ms`.
+    #[must_use]
+    pub fn current(&self, now_ms: u64) -> Option<BatteryRun> {
+        self.now.get().map(|mut run| {
+            run.end(now_ms);
+            run
+        })
+    }
+
+    /// The stretches finished with a reading, newest first.
+    #[must_use]
+    pub fn finished(&self) -> &[BatteryRun] {
+        &self.finished[..self.kept]
+    }
 }
 
 /// Whether the MAX17262 is in hibernate, from its `Status2` (`Hib`, bit 1; ADI UG6597).
