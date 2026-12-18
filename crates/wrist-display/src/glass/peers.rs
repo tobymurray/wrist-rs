@@ -66,7 +66,8 @@ impl Row {
 }
 
 /// Off, or held after a fault: nothing is looked for, whatever the peripherals' states say.
-const fn radio_down(core: &Core) -> bool {
+#[must_use]
+pub const fn radio_down(core: &Core) -> bool {
     matches!(core.radio, RadioStatus::Off | RadioStatus::Fault(_))
 }
 

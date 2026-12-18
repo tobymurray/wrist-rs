@@ -241,7 +241,7 @@ impl<F: Flash> Log<F> {
                 }
                 _ => None,
             };
-            log.ended();
+            log.ended(open.duration);
         }
         Ok((log, recovery))
     }
@@ -324,14 +324,14 @@ impl<F: Flash> Log<F> {
         room
     }
 
-    /// Workouts of `plan` that [`Log::headroom`] holds, each the mean size of the newest that
+    /// Workouts of `plan` that [`Log::headroom`] holds, each as long as the mean of the newest that
     /// ended ([`Recent::room_left`]), or `None` while one is being recorded. It reads no flash.
     pub fn room_left(&mut self, plan: Plan) -> Option<u32> {
         if self.rec.is_some() {
             return None;
         }
         let headroom = self.headroom();
-        Some(self.recent.room_left(headroom, plan.typical()))
+        Some(self.recent.room_left(headroom, plan))
     }
 
     /// Marks activity `id` archived, as [`Log::mark_archived_at`] does, finding it by reading
@@ -746,7 +746,7 @@ impl<F: Flash> Log<F> {
             }
         }
         let placed = self.place(Entry::Marker { marker: Marker::Stop, elapsed }, false, 1);
-        self.ended();
+        self.ended(elapsed);
         match (flushed, placed) {
             (_, Ok(())) => Ok(()),
             // Out of room only because the flash failed.
@@ -755,10 +755,10 @@ impl<F: Flash> Log<F> {
         }
     }
 
-    /// The recording over, its size the newest of [`Log::room_left`]'s.
-    fn ended(&mut self) {
+    /// The recording over at `elapsed`, its length the newest of [`Log::room_left`]'s.
+    fn ended(&mut self, elapsed: u32) {
         if let Some(r) = self.rec.take() {
-            self.recent.push(r.quads, r.first_page);
+            self.recent.push(elapsed, r.first_page);
         }
     }
 

@@ -827,6 +827,7 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
         }
         if !crate::modules::allowed(crate::modules::Slot::Link1) {
             uart.write_line("[ble] not started: link1 holds another module (`modules force link1` allows it)");
+            picker::ended(true);
             on = false;
             continue;
         }
