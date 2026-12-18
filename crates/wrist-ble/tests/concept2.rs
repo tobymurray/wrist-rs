@@ -187,6 +187,7 @@ fn repeated_status_time_keeps_current_pace_and_power() {
     assert_eq!(
         stream.sample(2000),
         Some(Sample {
+            elapsed_cs: 600,
             distance_dm: 20,
             speed_mm_s: Some(4000),
             strokes_min: Some(24),
@@ -216,6 +217,7 @@ fn pace_and_power_require_both_recent_reception_and_matching_workout_time() {
         assert_eq!(
             stream.sample(now),
             Some(Sample {
+                elapsed_cs: 10_000,
                 distance_dm: 100,
                 speed_mm_s: valid.then_some(4000),
                 strokes_min: valid.then_some(24),
@@ -234,6 +236,7 @@ fn pace_and_power_require_both_recent_reception_and_matching_workout_time() {
         assert_eq!(
             stream.sample(now),
             Some(Sample {
+                elapsed_cs: 10_000,
                 distance_dm: 100,
                 speed_mm_s: pace_valid.then_some(4000),
                 strokes_min: pace_valid.then_some(24),

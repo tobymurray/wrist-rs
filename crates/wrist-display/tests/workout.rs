@@ -26,22 +26,22 @@ const READY: Recording = Recording::Ready { room_s: Some(6 * 3600 + 7 * 60 + 59)
 #[test]
 fn indoor_rowing_is_named_before_start_and_through_lap_and_stop_controls() {
     for state in [READY, Recording::Running { elapsed_s: 35, laps: 1, confirm: false, route: None }, Recording::Running { elapsed_s: 35, laps: 1, confirm: true, route: None }] {
-        let w = Workout::of(&Sensor::NONE, state).rowing(RowerState::Unselected);
+        let w = Workout::of(&Sensor::NONE, state).titled(Kind::Rowing).with_rower(Some(RowerState::Unselected));
         assert_eq!(texts(&w)[0], "INDOOR ROWING");
         for faces in [&ATKINSON, &POPPINS] {
             let (_, short) = compose_workout(&w, &EN_GB, faces);
             assert_eq!(short, 0);
         }
     }
-    assert_eq!(texts(&Workout::of(&Sensor::NONE, Recording::Warning { left: 0 }).rowing(RowerState::Unselected)), ["INDOOR ROWING", "Little room", "stops when full", "select: start"]);
+    assert_eq!(texts(&Workout::of(&Sensor::NONE, Recording::Warning { left: 0 }).titled(Kind::Rowing).with_rower(Some(RowerState::Unselected))), ["INDOOR ROWING", "Little room", "stops when full", "select: start"]);
 }
 
 #[test]
 fn rowing_ready_shows_the_pm5_instead_of_a_missing_heart_rate_strap() {
     let looking = Sensor { state: Some(Msg::SensorFinding), symbol: Some(HEART), ..Sensor::NONE };
-    let w = Workout::of(&looking, READY).rowing(RowerState::Connected);
+    let w = Workout::of(&looking, READY).titled(Kind::Rowing).with_rower(Some(RowerState::Connected));
     assert_eq!(texts(&w), ["INDOOR ROWING", "PM5 connected", "6 h 7 min left", "Select starts"]);
-    let missing = w.rowing(RowerState::Unselected);
+    let missing = w.titled(Kind::Rowing).with_rower(Some(RowerState::Unselected));
     assert_eq!(texts(&missing)[1], "connect rower");
     assert!(texts(&missing).iter().any(|s| s == "Select: connect"));
     for faces in [&ATKINSON, &POPPINS] {
@@ -59,7 +59,7 @@ fn rowing_connection_progress_and_retry_are_visible_in_both_fonts() {
             (RowerState::Connected, "PM5 connected", "Select starts"),
             (RowerState::Failed, "PM5 unavailable", "Select: retry"),
         ] {
-            let w = Workout::of(&Sensor::NONE, READY).rowing(state);
+            let w = Workout::of(&Sensor::NONE, READY).titled(Kind::Rowing).with_rower(Some(state));
             let (glass, short) = compose_workout(&w, &EN_GB, faces);
             assert_eq!(short, 0, "{}: {state:?}", faces.name);
             let text = glass.lines().map(Placed::text).collect::<Vec<_>>().join(" ");
@@ -87,7 +87,7 @@ fn running_rowing_shows_connection_loss_even_with_a_held_heart_rate() {
                 (RowerState::Connected, if bpm.is_some() { "150 bpm" } else { "PM5 connected" }),
             ] {
                 let mut w = Workout::of(&Sensor::NONE, Recording::Running { elapsed_s: 35, laps: 1, confirm: false, route: None })
-                    .rowing(state);
+                    .titled(Kind::Rowing).with_rower(Some(state));
                 w.bpm = bpm;
                 let (glass, short) = compose_workout(&w, &EN_GB, faces);
                 assert_eq!(short, 0, "{}: {state:?}, {bpm:?}", faces.name);
@@ -142,7 +142,7 @@ fn a_stale_reading_is_no_heart_rate() {
 /// A refused start says why in amber where Select's hint was.
 #[test]
 fn a_refused_start_says_why() {
-    for (refused, why) in [(Refusal::Clock, "set the clock"), (Refusal::Log, "log failed"), (Refusal::Rower, "connect rower"), (Refusal::RowerWaiting, "please wait"), (Refusal::RowerFailed, "Select: retry")] {
+    for (refused, why) in [(Refusal::Clock, "set the clock"), (Refusal::Log, "log failed"), (Refusal::Unarchived, "upload first"), (Refusal::Rower(RowerState::Unselected), "Select: connect"), (Refusal::Rower(RowerState::RadioOff), "Select: connect"), (Refusal::Rower(RowerState::Connecting), "please wait"), (Refusal::Rower(RowerState::Failed), "Select: retry")] {
         let w = Workout::of(&Sensor::NONE, Recording::Ready { room_s: Some(540), refused: Some(refused), route: None });
         let (glass, _) = compose_workout(&w, &EN_GB, FACES);
         let last = glass.lines().find(|l| l.text() == why).unwrap();

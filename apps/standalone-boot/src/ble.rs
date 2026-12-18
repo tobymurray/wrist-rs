@@ -129,7 +129,7 @@ pub struct Pins {
 }
 
 /// The goals' peripheral slot the heart-rate strap is wanted in.
-const STRAP_SLOT: usize = picker::slot(wrist_logic::pages::Target::HeartRate);
+const STRAP_SLOT: usize = wrist_logic::pages::Target::HeartRate.slot();
 
 /// A transfer with no bytes for this long is abandoned, as over USB.
 const TRANSFER_IDLE: Duration = Duration::from_secs(5);
@@ -413,7 +413,7 @@ fn power() -> Power {
 #[allow(clippy::too_many_lines, reason = "one arm a command")]
 pub fn command(args: &[u8], uart: Uart) {
     let request = match args {
-        rest if rest == b"pm5" || rest.starts_with(b"pm5 ") => match pm5::parse(&rest[3..], uart) {
+        rest if rest == b"pm5" || rest.starts_with(b"pm5 ") => match sensor_command(&rest[3..], uart, "ble pm5") {
             Some(request) => Request::Pm5(request),
             None => return,
         },
@@ -538,19 +538,32 @@ fn queue(request: Request, uart: Uart) {
 
 /// `hr <address>|off|retry`, or `hr` alone: the heart-rate strap.
 pub fn hr(args: &[u8], uart: Uart) {
-    let hr = match args.trim_ascii() {
+    if let Some(hr) = sensor_command(args, uart, "hr") {
+        queue(Request::Hr(hr), uart);
+    }
+}
+
+/// `command`'s arguments, the sensor's address or `off`, `retry` or nothing; `None` once it
+/// has said why they are not.
+fn sensor_command(args: &[u8], uart: Uart, command: &str) -> Option<Hr> {
+    Some(match args.trim_ascii() {
         b"" => Hr::Show,
         b"off" => Hr::Off,
         b"retry" => Hr::Retry,
         rest => match core::str::from_utf8(rest).map_err(|_| StrapAddress::Unreadable).and_then(wrist_bluenrg2::console::parse_strap) {
             Ok(addr) => Hr::Want(addr),
-            Err(StrapAddress::EitherType) => {
-                return uart.write_line("[ble] hr: that address can be public or random: add (random) as `ble scan` prints it, or (public)")
+            Err(why) => {
+                let (before, after) = match why {
+                    StrapAddress::EitherType => ("[ble] ", ": that address can be public or random: add (random) as `ble scan` prints it, or (public)"),
+                    StrapAddress::Unreadable => ("[ble] usage: ", " [<address>[ (random)| (public)]|off|retry]"),
+                };
+                uart.write_str(before);
+                uart.write_str(command);
+                uart.write_line(after);
+                return None;
             }
-            Err(StrapAddress::Unreadable) => return uart.write_line("[ble] usage: hr [<address>[ (random)| (public)]|off|retry]"),
         },
-    };
-    queue(Request::Hr(hr), uart);
+    })
 }
 
 /// `ble`: the radio and its counters, then what went wrong and how often.
@@ -2328,8 +2341,10 @@ impl Link<'_> {
     }
 
     /// The strap has stopped, the only time a retry acts.
-    fn strap_stopped(&self) -> bool {
-        matches!(self.shadow.state().peers[STRAP_SLOT].map(|p| p.machine.stage), Some(Stage::Stopped(_)))
+    /// Whether the core stopped looking for the sensor wanted in `slot`, which only a retry
+    /// undoes.
+    fn stopped(&self, slot: usize) -> bool {
+        matches!(self.shadow.state().peers[slot].map(|p| p.machine.stage), Some(Stage::Stopped(_)))
     }
 
     /// `hr`: the heart-rate strap chosen, let go, tried again, or shown.
@@ -2337,14 +2352,14 @@ impl Link<'_> {
         let want = match hr {
             Hr::Show => return self.show_hr(),
             Hr::Retry => {
-                if !self.strap_stopped() {
+                if !self.stopped(STRAP_SLOT) {
                     return self.uart.write_line("[ble] hr: not stopped, so nothing to retry");
                 }
                 trace::packet(trace::Dir::PeerRetry, &[u8::try_from(STRAP_SLOT).unwrap_or(u8::MAX)]);
                 return self.shadow.retry(now_ms(), STRAP_SLOT);
             }
             Hr::Off => None,
-            Hr::Want(a) => Some(goals::Want { profile: &HEART_RATE, peer: wrist_ble::PeerAddr { kind: a.kind, addr: a.addr }, priority: 0 }),
+            Hr::Want(a) => Some(wrist_logic::pages::Target::HeartRate.want(wrist_ble::PeerAddr { kind: a.kind, addr: a.addr })),
         };
         let strap = want.and_then(|w| keep_strap(w.peer));
         crate::settings::change(|p| p.strap = strap, self.uart).await;
@@ -2745,7 +2760,7 @@ fn keep_strap(peer: wrist_ble::PeerAddr) -> Option<wrist_settings::Strap> {
 fn kept_strap() -> Option<goals::Want> {
     let s = crate::settings::preferences().strap?;
     let kind = if s.random { AddrKind::RANDOM } else { AddrKind::PUBLIC };
-    Some(goals::Want { profile: &HEART_RATE, peer: wrist_ble::PeerAddr { kind, addr: BdAddr::new(s.addr) }, priority: 0 })
+    Some(wrist_logic::pages::Target::HeartRate.want(wrist_ble::PeerAddr { kind, addr: BdAddr::new(s.addr) }))
 }
 
 /// What this driver works toward, as the shadow's core takes it: the radio on, the phone always

@@ -206,6 +206,8 @@ workout-select-connects = Select: connect
 # In its place after a start was refused: the clock not set, or the log not working.
 workout-set-clock = set the clock
 workout-log-failed = log failed
+# In its place after a start was refused because it would drop a workout not yet uploaded.
+workout-upload-first = upload first
 # During a workout: the laps marked so far.
 workout-laps = { $n ->
     [one] { $n } lap

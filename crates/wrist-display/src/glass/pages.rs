@@ -543,22 +543,23 @@ impl Workout {
         Self { title: Kind::Cardio, rower: None, symbol: sensor.symbol, bpm, state: sensor.state, recording }
     }
 
-    /// The same page under `title`, a sport that records no PM5.
+    /// The same page under `title`.
     #[must_use]
     pub const fn titled(self, title: Kind) -> Self {
-        Self { title, rower: None, ..self }
+        Self { title, ..self }
     }
 
-    /// The same page for indoor rowing, recording from `rower`.
+    /// The same page with the PM5 its sport records from, if it records one.
     #[must_use]
-    pub const fn rowing(self, rower: RowerState) -> Self {
-        Self { title: Kind::Rowing, rower: Some(rower), ..self }
+    pub const fn with_rower(self, rower: Option<RowerState>) -> Self {
+        Self { rower, ..self }
     }
 }
 
 fn rower_message(state: RowerState) -> Msg {
     match state {
         RowerState::Unselected => Msg::WorkoutConnectRower,
+        RowerState::RadioOff => Msg::SensorRadioOff,
         RowerState::Connecting => Msg::WorkoutRowerConnecting,
         RowerState::Connected => Msg::WorkoutRowerConnected,
         RowerState::Failed => Msg::WorkoutRowerFailed,
@@ -567,7 +568,7 @@ fn rower_message(state: RowerState) -> Msg {
 
 fn rower_hint(state: RowerState) -> Msg {
     match state {
-        RowerState::Unselected => Msg::WorkoutSelectConnects,
+        RowerState::Unselected | RowerState::RadioOff => Msg::WorkoutSelectConnects,
         RowerState::Connecting => Msg::WorkoutRowerWait,
         RowerState::Connected => Msg::WorkoutSelectStarts,
         RowerState::Failed => Msg::WorkoutRowerRetry,
@@ -608,11 +609,14 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
         (None, None) => {}
     }
     let title = sport_title(w.title);
-    b.at(if rowing { faces.id } else { faces.words }, TITLE, |l| locale.message(l, title));
+    let mut line = Line::new();
+    let font = if locale.message(&mut line, title).is_ok() && fits(&faces.words, TITLE, &line) { faces.words } else { faces.id };
+    b.at(font, TITLE, |l| locale.message(l, title));
+    let keeps_unarchived = w.title.keeps_unarchived();
     // While recording the symbol alone says what the strap is doing, as on the face.
     let heart = |state: Option<Msg>| {
         move |l: &mut Line| match (w.bpm, state, rower) {
-            (_, _, Some(rower @ (RowerState::Unselected | RowerState::Connecting | RowerState::Failed))) => locale.message(l, rower_message(rower)),
+            (_, _, Some(rower @ (RowerState::Unselected | RowerState::RadioOff | RowerState::Connecting | RowerState::Failed))) => locale.message(l, rower_message(rower)),
             (None, _, Some(RowerState::Connected)) => locale.message(l, Msg::WorkoutRowerConnected),
             (Some(bpm), _, _) => locale.message(l, Msg::WorkoutBpm { bpm: u32::from(bpm) }),
             (None, Some(state), None) => locale.message(l, state),
@@ -643,22 +647,21 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
                 Some(why) => l.tinted(Tint::Amber, |l| {
                     locale.message(l, match why {
                         Refusal::Clock => Msg::WorkoutSetClock,
-                        Refusal::Rower => Msg::WorkoutConnectRower,
-                        Refusal::RowerWaiting => Msg::WorkoutRowerWait,
-                        Refusal::RowerFailed => Msg::WorkoutRowerRetry,
+                        Refusal::Rower(state) => rower_hint(state),
                         Refusal::Log => Msg::WorkoutLogFailed,
+                        Refusal::Unarchived => Msg::WorkoutUploadFirst,
                     })
                 }),
             });
         }
         Recording::Warning { left } => {
             b.at(faces.words, WORKOUT_STOP, |l| match left {
-                0 if rowing => locale.message(l, Msg::WorkoutRowingRoomLow),
+                0 if keeps_unarchived => locale.message(l, Msg::WorkoutRowingRoomLow),
                 0 => locale.message(l, Msg::WorkoutRoomNone),
                 n => locale.message(l, Msg::WorkoutRoomFor { n }),
             });
             b.wrapped(faces.id, WORKOUT_ANSWER, |l| {
-                l.tinted(Tint::Amber, |l| locale.message(l, if rowing { Msg::WorkoutRowingStopsWhenFull } else if left == 0 { Msg::WorkoutOldestNotUploadedLost } else { Msg::WorkoutOldestLost }))
+                l.tinted(Tint::Amber, |l| locale.message(l, if keeps_unarchived { Msg::WorkoutRowingStopsWhenFull } else if left == 0 { Msg::WorkoutOldestNotUploadedLost } else { Msg::WorkoutOldestLost }))
             });
             b.at(faces.id, WORKOUT_HOLD, |l| locale.message(l, Msg::WorkoutSelectStartsAnyway));
         }

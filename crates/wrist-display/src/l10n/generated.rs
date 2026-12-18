@@ -3,7 +3,7 @@
 use crate::l10n::{DatePiece, Locale, Piece, Plural, TimePiece};
 
 /// How many messages there are.
-pub const MESSAGES: usize = 125;
+pub const MESSAGES: usize = 126;
 
 /// Every message, in `l10n/en.ftl`'s order, with its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,6 +273,9 @@ pub enum Msg {
     WorkoutSetClock,
     /// `log failed`
     WorkoutLogFailed,
+    // In its place after a start was refused because it would drop a workout not yet uploaded.
+    /// `upload first`
+    WorkoutUploadFirst,
     // During a workout: the laps marked so far.
     /// `{$n} laps`
     WorkoutLaps { n: u32 },
@@ -440,29 +443,30 @@ impl Msg {
             Self::WorkoutSelectConnects => (99, [0, 0, 0]),
             Self::WorkoutSetClock => (100, [0, 0, 0]),
             Self::WorkoutLogFailed => (101, [0, 0, 0]),
-            Self::WorkoutLaps { n: a0 } => (102, [a0, 0, 0]),
-            Self::WorkoutHoldToStop => (103, [0, 0, 0]),
-            Self::WorkoutGpsStarting => (104, [0, 0, 0]),
-            Self::WorkoutGpsSearching { m: a0, s: a1 } => (105, [a0, a1, 0]),
-            Self::WorkoutGpsSearchingHours { h: a0, m: a1, s: a2 } => (106, [a0, a1, a2]),
-            Self::WorkoutGpsFix { sats: a0 } => (107, [a0, 0, 0]),
-            Self::WorkoutGpsFixUncounted => (108, [0, 0, 0]),
-            Self::WorkoutGpsLost { m: a0, s: a1 } => (109, [a0, a1, 0]),
-            Self::WorkoutGpsLostHours { h: a0, m: a1, s: a2 } => (110, [a0, a1, a2]),
-            Self::WorkoutGpsNotAnswering => (111, [0, 0, 0]),
-            Self::WorkoutStop => (112, [0, 0, 0]),
-            Self::WorkoutSelectStops => (113, [0, 0, 0]),
-            Self::WorkoutBackKeepsGoing => (114, [0, 0, 0]),
-            Self::WorkoutRoomFor { n: a0 } => (115, [a0, 0, 0]),
-            Self::WorkoutRoomNone => (116, [0, 0, 0]),
-            Self::WorkoutOldestLost => (117, [0, 0, 0]),
-            Self::WorkoutOldestNotUploadedLost => (118, [0, 0, 0]),
-            Self::WorkoutSelectStartsAnyway => (119, [0, 0, 0]),
-            Self::RestartingIn => (120, [0, 0, 0]),
-            Self::RestartingLetGo => (121, [0, 0, 0]),
-            Self::Restarting => (122, [0, 0, 0]),
-            Self::RestartingKeepHolding => (123, [0, 0, 0]),
-            Self::RestartingKeepHoldingTurned => (124, [0, 0, 0]),
+            Self::WorkoutUploadFirst => (102, [0, 0, 0]),
+            Self::WorkoutLaps { n: a0 } => (103, [a0, 0, 0]),
+            Self::WorkoutHoldToStop => (104, [0, 0, 0]),
+            Self::WorkoutGpsStarting => (105, [0, 0, 0]),
+            Self::WorkoutGpsSearching { m: a0, s: a1 } => (106, [a0, a1, 0]),
+            Self::WorkoutGpsSearchingHours { h: a0, m: a1, s: a2 } => (107, [a0, a1, a2]),
+            Self::WorkoutGpsFix { sats: a0 } => (108, [a0, 0, 0]),
+            Self::WorkoutGpsFixUncounted => (109, [0, 0, 0]),
+            Self::WorkoutGpsLost { m: a0, s: a1 } => (110, [a0, a1, 0]),
+            Self::WorkoutGpsLostHours { h: a0, m: a1, s: a2 } => (111, [a0, a1, a2]),
+            Self::WorkoutGpsNotAnswering => (112, [0, 0, 0]),
+            Self::WorkoutStop => (113, [0, 0, 0]),
+            Self::WorkoutSelectStops => (114, [0, 0, 0]),
+            Self::WorkoutBackKeepsGoing => (115, [0, 0, 0]),
+            Self::WorkoutRoomFor { n: a0 } => (116, [a0, 0, 0]),
+            Self::WorkoutRoomNone => (117, [0, 0, 0]),
+            Self::WorkoutOldestLost => (118, [0, 0, 0]),
+            Self::WorkoutOldestNotUploadedLost => (119, [0, 0, 0]),
+            Self::WorkoutSelectStartsAnyway => (120, [0, 0, 0]),
+            Self::RestartingIn => (121, [0, 0, 0]),
+            Self::RestartingLetGo => (122, [0, 0, 0]),
+            Self::Restarting => (123, [0, 0, 0]),
+            Self::RestartingKeepHolding => (124, [0, 0, 0]),
+            Self::RestartingKeepHoldingTurned => (125, [0, 0, 0]),
         }
     }
 }
@@ -683,6 +687,8 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("set the clock")],
         // workout-log-failed
         &[Piece::Text("log failed")],
+        // workout-upload-first
+        &[Piece::Text("upload first")],
         // workout-laps
         &[Piece::Select { arg: 0, cases: &[(Plural::One, &[Piece::Arg(0), Piece::Text(" lap")])], other: &[Piece::Arg(0), Piece::Text(" laps")] }],
         // workout-hold-to-stop
