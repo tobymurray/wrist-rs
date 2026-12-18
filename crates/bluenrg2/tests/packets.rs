@@ -4,9 +4,9 @@ mod common;
 
 use bluenrg2::{
     ad_name, ad_uuid128s, ad_uuid16s, bonded_devices, command, command_status, conn_handle,
-    header_sizes, packet_len, packet_whole, reports, vendor, AddrKind, Address, BdAddr, BleStatus,
-    ConnHandle, Duration, EncryptionEnabledLevel, LeAdvEventKind, LeConnRole, PairingReason,
-    PairingStatus, SecurityLevel,
+    handle_value, header_sizes, packet_len, packet_whole, reports, vendor, AddrKind, Address,
+    BdAddr, BleStatus, ConnHandle, Duration, EncryptionEnabledLevel, LeAdvEventKind, LeConnRole,
+    PairingReason, PairingStatus, SecurityLevel,
 };
 use common::{parse, Ev, Timing, Vn};
 
@@ -963,6 +963,16 @@ fn a_handle_above_0x0eff_is_malformed() {
         let p = vendor_event(code, &[&h[..], rest].concat());
         assert_eq!(parse(&p), Ev::Malformed(&p), "{code:#06x}");
     }
+}
+
+#[test]
+fn a_handle_value_reply_gives_the_value_it_returned() {
+    // A configuration descriptor's two bytes, notifications on: whole length, length returned, value.
+    assert_eq!(handle_value(&[2, 0, 2, 0, 0x01, 0x00]), Some(&[0x01, 0x00][..]));
+    assert_eq!(handle_value(&[8, 0, 2, 0, 0x01, 0x00, 0xAA]), Some(&[0x01, 0x00][..]));
+    assert_eq!(handle_value(&[0, 0, 0, 0]), Some(&[][..]));
+    assert_eq!(handle_value(&[2, 0, 2, 0, 0x01]), None);
+    assert_eq!(handle_value(&[2, 0, 2]), None);
 }
 
 #[test]

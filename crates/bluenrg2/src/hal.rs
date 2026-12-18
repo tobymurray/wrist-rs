@@ -106,4 +106,13 @@ impl LinkStatus {
         }
         Some(s)
     }
+
+    /// Where the connection `handle` is among the links.
+    #[must_use]
+    pub fn index(&self, handle: u16) -> Option<usize> {
+        (0..LINKS).find(|&i| {
+            matches!(self.link_status[i], link_status::PERIPHERAL | link_status::CENTRAL)
+                && self.link_connection_handle[i] == handle
+        })
+    }
 }

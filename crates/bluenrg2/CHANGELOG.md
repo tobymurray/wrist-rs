@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3
+
+- `opcode::ACI_GATT_READ_HANDLE_VALUE`, a local attribute's value, and `handle_value`, the value
+  in its reply. A client configuration descriptor reads as two bytes for each link.
+- `hal::LinkStatus::index`, where a connection is among the links.
+
 ## 0.2.2
 
 - `addresses`, the device addresses written in a line of text, as ranges to scrub before a
