@@ -68,7 +68,7 @@ Installing replaces the watch's kernel, at your own risk.
   GPS cardio adds the route to the FIT file and powers the receiver down when the session ends.
   From the console, use `workout start gps` to opt in and `gps` to check the receiver.
 - Never writes UNA's bootloader or shared library, so the stock firmware is always one recovery
-  away. The installer records its outcome in a page the library leaves blank.
+  away.
 
 It runs on the watch's STM32U5A5, is built on [Embassy](https://embassy.dev), and needs the
 original modules and LS012 display.

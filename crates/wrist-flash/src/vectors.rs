@@ -2,7 +2,6 @@
 //! SRAM that the vendor bootloader, the loader and the image share (HARDWARE.md, "Boot handoff").
 
 use crate::layout::{bank1, Bank1, Pages};
-use crate::plan::KERNEL_BASE;
 
 /// SRAM1 to SRAM5, contiguous.
 pub const SRAM_START: u32 = 0x2000_0000;
@@ -56,8 +55,6 @@ impl Target {
         vectors_ok(image, self.base(), self.size())
     }
 }
-
-const _: () = assert!(Target::Loader.base() == KERNEL_BASE);
 
 /// The initial SP is one the bootloader can hand over, and the reset vector is Thumb and inside
 /// `base..base + size`.

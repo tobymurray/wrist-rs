@@ -6,7 +6,7 @@
 - An `objcopy`: the `llvm-tools` rustup component, `arm-none-eabi-objcopy`, or
   `cargo objcopy` from `cargo-binutils`.
 - Python 3 with [`tools/requirements.txt`](tools/requirements.txt), for the host tools.
-- For the stock installer and the release zip: Docker and the UNA SDK, as
+- For the release zip: Docker and UNA's kernel repository, as
   [release/README.md](release/README.md#build-locally) describes.
 
 ## The image
@@ -91,8 +91,7 @@ cargo clippy --release
 
 `python3 tools/test-release.py`, which needs `pyelftools`, tests the release recipe, and
 `cargo test -p wrist-display --features preview` renders the face to PNGs under
-`target/tmp/wrist-display/`. `cargo run -p wrist-installer-ui --features preview --example
-screens -- release/images` redraws the installer's screens that the install guide shows.
+`target/tmp/wrist-display/`.
 
 After editing [`l10n/`](l10n), `cargo run -p wrist-l10n-gen` regenerates the messages
 and locale tables; `cargo test --workspace` fails until it has been run.

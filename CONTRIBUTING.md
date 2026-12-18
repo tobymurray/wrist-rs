@@ -5,9 +5,8 @@ it.
 
 ## Rules
 
-- Never modify UNA's bootloader or shared library. The image writes only its own partitions, and
-  the installer only the pages [apps/wrist-loader/LAYOUT.md](apps/wrist-loader/LAYOUT.md)
-  gives it.
+- Never modify UNA's bootloader or shared library. The image writes only its own partitions
+  ([apps/wrist-loader/LAYOUT.md](apps/wrist-loader/LAYOUT.md)).
 - Keep the way back: the button-hold reset into the bootloader, Select's hard reset, and
   recovery through `UNA BOOT`. A change to how flash is written repeats the recovery steps
   of [release/GATE.md](release/GATE.md).
@@ -39,7 +38,6 @@ changes and `actionlint` when a workflow does.
 |---|---|
 | [`apps/standalone-boot`](apps/standalone-boot) | The firmware |
 | [`apps/wrist-loader`](apps/wrist-loader) | The A/B loader in front of it |
-| [`apps/image-installer`](apps/image-installer) | The stock-firmware app that installs both the first time |
 | `crates/` | Host-tested logic |
 | [`l10n/`](l10n) | Every word the face's pages show, and the locales they carry |
 | `vendor/` | Embassy's STM32 HAL, with our patches |

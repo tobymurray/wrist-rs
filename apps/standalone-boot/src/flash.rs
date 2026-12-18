@@ -13,9 +13,8 @@ use embassy_stm32::flash::Error;
 use embassy_time::Instant;
 use wrist_flash::nor::Flash as _;
 use wrist_flash::{
-    plan::{
-        bank1_page_address, bank2_page_address, crc32_continue, FIRST_KERNEL_PAGE, PAGE_SIZE, PAGE_SIZE_U32, QUADWORD,
-    },
+    layout::{bank1, Bank1, Bank2, Pages},
+    plan::{crc32_continue, PAGE_SIZE, PAGE_SIZE_U32, QUADWORD},
     previous::Refusal,
     survey::{
         arm, blank, catches, ecc, eccr_clearing_both, eccr_clearing_double, offset, read_trusted, region_at, Area,
@@ -124,11 +123,11 @@ fn ecc_test(uart: Uart) {
 ///
 /// # Errors
 /// While another read holds the catch, or if an ECC error latched.
-pub fn copy_bank1_page(page: u8, to: &mut [u8]) -> Result<(), Refusal> {
+pub fn copy_bank1_page(page: u16, to: &mut [u8]) -> Result<(), Refusal> {
     let fresh = invalidate_icache();
     let read = caught(arm(Area::Bank1, u32::from(page)), || {
         // SAFETY: one page of memory-mapped flash, read only.
-        to.copy_from_slice(unsafe { core::slice::from_raw_parts(bank1_page_address(page) as *const u8, PAGE_SIZE) });
+        to.copy_from_slice(unsafe { core::slice::from_raw_parts(Pages::<Bank1>::page(page).base() as *const u8, PAGE_SIZE) });
     })
     .ok_or(Refusal::Busy)?;
     if fresh && read.trusted() {
@@ -183,7 +182,7 @@ pub fn read_bank2_quad(page: u16, quad: u16) -> Option<[u8; QUADWORD]> {
 }
 
 fn read_bank2(page: u16, quad: u16) -> ([u8; QUADWORD], Option<Caught>) {
-    let at = bank2_page_address(u8::try_from(page).unwrap_or(u8::MAX)) as usize + usize::from(quad) * QUADWORD;
+    let at = Pages::<Bank2>::page(page).base() as usize + usize::from(quad) * QUADWORD;
     let mut q = 0u128;
     let c = caught(arm(Area::Bank2, u32::from(page)), || {
         // SAFETY: an aligned quad-word of memory-mapped flash inside the page, read only.
@@ -370,7 +369,7 @@ pub async fn survey(uart: Uart) {
     // A cached line would not be read from flash again, nor raise its error again.
     invalidate_icache();
     let caught_before = CAUGHT.load(Relaxed);
-    let first = u16::from(FIRST_KERNEL_PAGE);
+    let first = bank1::LIBRARY.end();
     let (mut bank1, mut bank2) = (Map::default(), Map::default());
     let mut crcs = [0; REGIONS.len()];
     for (area, map, from) in [(Area::Bank1, &mut bank1, first), (Area::Bank2, &mut bank2, 0)] {
@@ -380,8 +379,7 @@ pub async fn survey(uart: Uart) {
             if region.is_some_and(|i| REGIONS[i].pages.start == page) {
                 crc = 0xFFFF_FFFF;
             }
-            let p = u8::try_from(page).unwrap_or(u8::MAX);
-            let address = if area == Area::Bank1 { bank1_page_address(p) } else { bank2_page_address(p) };
+            let address = if area == Area::Bank1 { Pages::<Bank1>::page(page).base() } else { Pages::<Bank2>::page(page).base() };
             let (is_blank, raised) = read_page(area, page, address, &mut crc).await;
             if !is_blank {
                 map.set(usize::from(page));
@@ -434,7 +432,7 @@ fn read_quad(page: u16, quad: u16) -> ([u8; QUADWORD], bool) {
 async fn log_page_blank(page: u16) -> (bool, bool) {
     invalidate_icache();
     let mut crc = 0;
-    read_page(Area::Bank2, page, bank2_page_address(u8::try_from(page).unwrap_or(u8::MAX)), &mut crc).await
+    read_page(Area::Bank2, page, Pages::<Bank2>::page(page).base(), &mut crc).await
 }
 
 pub fn write_fault(uart: Uart, what: &str, f: crate::bank2::Fault) {

@@ -225,7 +225,7 @@ mod tests {
         let a = image(300_000, 1);
         let stock = image(ACTIVE_SIZE, 9);
         let pages = a.len().div_ceil(PAGE_SIZE);
-        // As `plan::plan` erases: only the pages the image needs.
+        // As the stock-firmware installer erased: only the pages the image needed.
         let mut s = Slots::installed(&stock);
         s.active[..pages * PAGE_SIZE].fill(ERASED);
         s.active[..a.len()].copy_from_slice(&a);

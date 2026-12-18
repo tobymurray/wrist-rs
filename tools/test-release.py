@@ -223,7 +223,7 @@ class Packaging(unittest.TestCase):
         self.assertEqual(tool_constant('wrist-update.py', 'LOADER'), (LOADER, LOADER_SIZE))
         self.assertEqual(tool_constant('wrist-update.py', 'APPLICATION'), (APP, APP_SIZE))
         self.assertEqual(tool_constant('combine-image.py', 'LOADER_SIZE'), LOADER_SIZE)
-        self.assertEqual(tool_constant('combine-image.py', 'INSTALLER_MAX'), LOADER_SIZE + APP_SIZE)
+        self.assertEqual(tool_constant('combine-image.py', 'IMAGE_MAX'), LOADER_SIZE + APP_SIZE)
         self.assertEqual(tool_constant('make-ota.py', 'LOADER'), (LOADER, LOADER_SIZE))
 
     def test_the_tools_find_the_console_by_its_usb_id(self):

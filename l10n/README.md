@@ -1,7 +1,7 @@
 # The watch's words
 
 Everything the face's pages show in words is a message here: `wrist_display::glass` takes
-words only as messages. The installer's screens are outside it.
+words only as messages.
 
 | File | What |
 |---|---|

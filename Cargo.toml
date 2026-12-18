@@ -10,7 +10,6 @@ members = [
     "crates/wrist-display",
     "crates/wrist-fit",
     "crates/wrist-flash",
-    "crates/wrist-installer-ui",
     "crates/wrist-l10n-gen",
     "crates/wrist-logic",
     "crates/wrist-settings",

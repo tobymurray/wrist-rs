@@ -4,11 +4,9 @@ version = "0.0.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Writes a standalone image into the kernel partition, behind a C interface for the installer app, and the glyph store's pages, write plans, commit records and boot checks"
+description = "The flash layout, the image checks, the glyph store's pages and the NOR flash a store writes"
 
 [features]
-# For the installer's static library, which must supply the panic handler.
-panic-handler = []
 # A NOR flash in memory that tears writes and erases on demand, for tests here and elsewhere.
 fake = ["std"]
 std = []

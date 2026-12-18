@@ -30,7 +30,7 @@ def mismatch(data, loader):
     as_loader = vectors_ok(data, *LOADER)
     as_app = vectors_ok(data, *APPLICATION)
     if as_loader and len(data) > LOADER[1]:
-        return "this is the combined installer image, not an application or a loader; pick app.bin, or loader.bin with --loader"
+        return "this is the combined image, not an application or a loader; pick app.bin, or loader.bin with --loader"
     if as_loader if loader else as_app:
         return None
     if as_loader:
