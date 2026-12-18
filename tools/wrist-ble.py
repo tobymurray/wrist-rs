@@ -146,15 +146,15 @@ async def find(name, timeout=15, adapter=None, scans=2):
     return None
 
 
-async def attach(client, con):
-    """Subscribe to TX and ping (`wrist_port.air_attach`); False, said why, when nothing answers."""
+async def attach(client, con, pairing=False):
+    """Subscribe to TX and ping (`wrist_port.air_attach`); False, said why, when nothing answers, pointing at
+    --pair unless `pairing`, where an unanswered write is the pairing's first step."""
     why = await wrist_port.air_attach(client, con)
-    if why and why != "no answer":
+    if why and (pairing or why != "no answer"):
         print(f"-- {why}", flush=True)
-    if why and "TimeoutError" in why:
-        print("-- the write timed out: run again (or --pair, if this host is not bonded)", flush=True)
-    elif why:
-        print("-- no answer over the air: is this host bonded? (--pair)", flush=True)
+    if why and not pairing:
+        print("-- the write timed out: run again (or --pair, if this host is not bonded)" if "TimeoutError" in why
+              else "-- no answer over the air: is this host bonded? (--pair)", flush=True)
     return why is None
 
 
@@ -320,7 +320,7 @@ async def pair_by_hand(name, port, watch_answer="ask", ask=read_answer, adapter=
         since = len(usb.lines)
         async with BleakClient(device, timeout=20, **on(adapter)) as client:
             print("-- connected; the console needs a bond, so the host should now ask to pair", flush=True)
-            attached = asyncio.ensure_future(attach(client, con))
+            attached = asyncio.ensure_future(attach(client, con, pairing=True))
             end = time.time() + timeout
             number = None
             # A first write that failed may still have started the pairing: its number can come after.

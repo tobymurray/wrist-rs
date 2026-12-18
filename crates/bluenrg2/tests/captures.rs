@@ -95,6 +95,7 @@ fn kept(event: &[u8]) -> Option<(u8, &'static [(usize, usize)])> {
     match (event[1], event.get(3)) {
         (0x05 | 0x08, _) | (0x3E, Some(0x14)) => Some((4, &[])),
         (0x30, _) => Some((3, &[])),
+        (0x59, _) => Some((5, &[])),
         (0x3E, Some(0x01)) => Some((19, &[(5, 11)])),
         (0x3E, Some(0x03)) => Some((10, &[])),
         (0x3E, Some(0x04)) => Some((12, &[])),
@@ -175,10 +176,11 @@ fn a_first_field_that_is_not_a_time_is_refused() {
 
 #[test]
 fn every_kind_the_scrub_keeps_passes_at_its_length() {
-    let kinds: [&[u8]; 12] = [
+    let kinds: [&[u8]; 13] = [
         &[0x05, 4],
         &[0x08, 4],
         &[0x30, 3],
+        &[0x59, 5],
         &[0x3E, 19, 0x01],
         &[0x3E, 10, 0x03],
         &[0x3E, 12, 0x04],

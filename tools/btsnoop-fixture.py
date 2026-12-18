@@ -6,19 +6,16 @@
 
 import argparse
 import collections
-import struct
 import sys
 
-MONITOR = 2001  # btmon -w
-H4 = 1002  # Android's btsnoop_hci.log
-MONITOR_EVENT = 3
-H4_EVENT = 4
+import btsnoop
 
 # Event code -> its parameter length, and the byte ranges of the parameters that hold an address.
 KEEP = {
     0x05: (4, []),  # Disconnection Complete
     0x08: (4, []),  # Encryption Change
     0x30: (3, []),  # Encryption Key Refresh Complete
+    0x59: (5, []),  # Encryption Change v2
 }
 # LE Meta subevent -> its parameter length, and the byte ranges after the subevent code that hold an address.
 KEEP_LE = {
@@ -34,20 +31,20 @@ KEEP_LE = {
 }
 
 
-def events(data):
-    """(µs, event bytes after the packet type) for every HCI event in the capture."""
-    magic, _, link = struct.unpack('>8sII', data[:16])
-    if magic != b'btsnoop\0' or link not in (MONITOR, H4):
-        sys.exit(f'not a btmon or H4 btsnoop capture (link type {link})')
-    i = 16
-    while i + 24 <= len(data):
-        _, length, flags, _, ts = struct.unpack('>IIIIq', data[i:i + 24])
-        packet = data[i + 24:i + 24 + length]
-        i += 24 + length
-        if link == MONITOR and flags & 0xFFFF == MONITOR_EVENT:
-            yield ts, packet
-        elif link == H4 and packet[:1] == bytes([H4_EVENT]):
-            yield ts, packet[1:]
+def events(data, index=None):
+    """(µs, event bytes) for every HCI event of controller `index`, which a capture of more than one needs lest
+    their handles merge."""
+    try:
+        found = [(i, ts, p) for i, opcode, ts, p in btsnoop.records(data) if opcode == btsnoop.MONITOR_EVENT]
+    except btsnoop.NotACapture as e:
+        sys.exit(str(e))
+    indices = sorted({i for i, _, _ in found})
+    held = ", ".join(f"hci{i}" for i in indices)
+    if index is None and len(indices) > 1:
+        sys.exit(f'events from controllers {held}: choose one with --index')
+    if index is not None and index not in indices:
+        sys.exit(f'no events from hci{index}; the capture holds {held}')
+    return [(ts, p) for i, ts, p in found if index is None or i == index]
 
 
 def torn(event):
@@ -76,20 +73,28 @@ def scrub(event):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('capture')
+    parser.add_argument('--index', type=int, help='the controller, as btmon numbers it (hci1 is 1)')
     args = parser.parse_args()
     with open(args.capture, 'rb') as f:
         data = f.read()
     first = None
+    ms = 0
+    back = 0
     dropped = collections.Counter()
-    for ts, event in events(data):
+    for ts, event in events(data, args.index):
         kept = scrub(event)
         if kept is None:
             dropped['torn' if torn(event) else f'3e/{event[2]:02x}' if event[0] == 0x3E and len(event) > 2 else f'{event[0]:02x}'] += 1
             continue
         first = ts if first is None else first
-        print(f'{(ts - first) // 1000} {kept.hex()}')
+        # The host's clock can step back mid-capture; a fixture's times never do.
+        back += (ts - first) // 1000 < ms
+        ms = max(ms, (ts - first) // 1000)
+        print(f'{ms} {kept.hex()}')
     for code, n in sorted(dropped.items()):
         print(f'dropped {n} event(s) {code}', file=sys.stderr)
+    if back:
+        print(f'the clock stepped back before {back} event(s); each keeps the time of the one before', file=sys.stderr)
 
 
 if __name__ == '__main__':

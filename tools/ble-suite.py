@@ -68,6 +68,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 
 import serial  # noqa: E402
 
+import btsnoop  # noqa: E402
 import wrist_port  # noqa: E402
 
 
@@ -745,47 +746,34 @@ def unheld(before, after, lines):
     return refused[1] - refused[0] - sum('[ble] interval request held' in l for _, l in lines)
 
 
-def failed_to_establish(path):
-    """Disconnection Complete events with reason 0x3E in a btmon capture: connections that failed to establish."""
-    data = Path(path).read_bytes()
-    if data[:8] != b'btsnoop\0' or int.from_bytes(data[12:16], 'big') != 2001:
+def read_capture(path):
+    """The records of a btsnoop capture (`btsnoop.records`), or None if it isn't one."""
+    try:
+        return list(btsnoop.records(Path(path).read_bytes()))
+    except btsnoop.NotACapture:
         return None
-    count, at = 0, 16
-    while at + 24 <= len(data):
-        length = int.from_bytes(data[at + 4:at + 8], 'big')
-        opcode = int.from_bytes(data[at + 8:at + 12], 'big') & 0xFFFF
-        event = data[at + 24:at + 24 + length]
-        at += 24 + length
-        if opcode == 3 and len(event) >= 6 and event[0] == 0x05 and event[2] == 0 and event[5] == 0x3E:
-            count += 1
-    return count
 
 
-MONITOR_EVENT, MONITOR_ACL_TX, MONITOR_ACL_RX = 3, 4, 5
+def failed_to_establish(held):
+    """Disconnection Complete events with reason 0x3E on every link of a `read_capture`: connections that failed to
+    establish."""
+    found = capture_counts(held)
+    return None if found is None else sum(kinds.get('hang-ups', {}).get('3E', 0) for kinds in found.values())
+
+
 L2CAP_SIGNALLING = 0x0005
 PARAM_UPDATE_REQUEST, PARAM_UPDATE_RESPONSE = 0x12, 0x13
-
-
-def records(data):
-    """(controller index, opcode, packet) of each record in a btmon capture."""
-    at = 16
-    while at + 24 <= len(data):
-        length = int.from_bytes(data[at + 4:at + 8], 'big')
-        flags = int.from_bytes(data[at + 8:at + 12], 'big')
-        yield flags >> 16, flags & 0xFFFF, data[at + 24:at + 24 + length]
-        at += 24 + length
 
 
 def address(raw):
     return ':'.join(f'{b:02X}' for b in reversed(raw))
 
 
-def capture_counts(path, watch=None):
-    """What a btmon capture says of the links with `watch` (an address; every link's, without one), per controller:
+def capture_counts(held, watch=None):
+    """What a `read_capture` says of the links with `watch` (an address; every link's, without one), per controller:
     hang-ups by reason, failed connection updates and encryption changes by status, and the L2CAP connection
-    parameter requests each side sent with the answers they got. None if it isn't a btmon capture."""
-    data = Path(path).read_bytes()
-    if data[:8] != b'btsnoop\0' or int.from_bytes(data[12:16], 'big') != 2001:
+    parameter requests each side sent with the answers they got. None for no capture."""
+    if held is None:
         return None
     peers, found = {}, {}
 
@@ -795,8 +783,8 @@ def capture_counts(path, watch=None):
     def bump(index, kind, key):
         tally = found.setdefault(f'hci{index}', {}).setdefault(kind, {})
         tally[key] = tally.get(key, 0) + 1
-    for index, opcode, p in records(data):
-        if opcode == MONITOR_EVENT and len(p) >= 2:
+    for index, opcode, _, p in held:
+        if opcode == btsnoop.MONITOR_EVENT and len(p) >= 2:
             code = p[0]
             if code == 0x3E and len(p) >= 14 and p[2] in (0x01, 0x0A) and p[3] == 0:
                 peers[(index, int.from_bytes(p[4:6], 'little') & 0x0FFF)] = address(p[8:14])
@@ -811,13 +799,13 @@ def capture_counts(path, watch=None):
             elif code in (0x08, 0x30, 0x59) and len(p) >= 5 and p[2] != 0 \
                     and ours(index, int.from_bytes(p[3:5], 'little') & 0x0FFF):
                 bump(index, 'encryption failed', f'{p[2]:02X}')
-        elif opcode in (MONITOR_ACL_TX, MONITOR_ACL_RX) and len(p) >= 12:
+        elif opcode in (btsnoop.MONITOR_ACL_TX, btsnoop.MONITOR_ACL_RX) and len(p) >= 12:
             word = int.from_bytes(p[0:2], 'little')
             # A first or only fragment, on the signalling channel; its command whole within it.
             if (word >> 12) & 0x3 == 0x1 or int.from_bytes(p[6:8], 'little') != L2CAP_SIGNALLING \
                     or not ours(index, word & 0x0FFF):
                 continue
-            side = 'host' if opcode == MONITOR_ACL_TX else 'peer'
+            side = 'host' if opcode == btsnoop.MONITOR_ACL_TX else 'peer'
             if p[8] == PARAM_UPDATE_REQUEST:
                 bump(index, 'parameter requests', f'from the {side}')
             elif p[8] == PARAM_UPDATE_RESPONSE and len(p) >= 14:
@@ -1692,10 +1680,11 @@ async def run(a, out, result):
                 pass
             path = out / 'btmon.btsnoop'
             lived = died is None
-            count = failed_to_establish(path) if lived and path.is_file() and path.stat().st_size else None
+            held = read_capture(path) if lived and path.is_file() and path.stat().st_size else None
+            count = failed_to_establish(held)
             result['failed_to_establish'] = count
             if count is not None:
-                result['capture_counts'] = capture_counts(path, watch_address(result))
+                result['capture_counts'] = capture_counts(held, watch_address(result))
             result['capture'] = 'ok' if lived and count is not None else 'failed'
             if result['capture'] == 'failed':
                 print(f'-- btmon capture failed{"" if lived else f" (btmon exited {died} during the run)"}; '
