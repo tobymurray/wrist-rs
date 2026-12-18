@@ -300,6 +300,8 @@ const REFUSED_BEFORE_SEND: &[&str] = &[
     "a transfer is already in progress",
     "this image is not marked booted yet; wait for [boot] marked, then retry",
     "state partition unreadable",
+    "longer than the staging buffer",
+    "the loader is of another flash layout; install the .ota",
 ];
 
 impl Replay {

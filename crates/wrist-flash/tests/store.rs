@@ -61,9 +61,9 @@ fn every_plan_stays_on_blank_store_pages_and_never_mirrors_the_boot_path() {
                 }
                 for page in pages {
                     assert_eq!(map[page.index()], Page::Blank);
-                    // Never UNA's code, a partition or the state, and opposite only the log.
+                    // Never UNA's code, a partition or the state, and never opposite dfu.
                     let p = u16::from(page.pnb());
-                    assert!(bank1::GLYPH_STORE.contains(p) && bank2::WORKOUT_LOG.contains(p));
+                    assert!(bank1::GLYPH_STORE.contains(p) && !bank2::DFU.contains(p) && !bank2::GUARD.contains(p));
                 }
             }
             Err(e) => {

@@ -11,5 +11,10 @@ description = "The flash layout, the image checks, the glyph store's pages and t
 fake = ["std"]
 std = []
 
+[dev-dependencies]
+# The loader's and the application's versions (apps/*/Cargo.toml).
+embassy-boot = "0.7.0"
+embedded-storage = "0.3.1"
+
 [lints]
 workspace = true

@@ -22,24 +22,31 @@ use embassy_usb::class::cdc_acm::device::Receiver;
 
 use crate::console::Usb;
 use crate::mmio::{
-    modify32, PWR_CR2, PWR_CR2_SRAM3_1_TO_8,
+    modify32, PWR_CR2, PWR_CR2_SRAM3_1_TO_8, PWR_CR4, PWR_CR4_SRAM3_9_TO_13,
 };
 use crate::uart::Uart;
 use crate::watchdog;
 
-pub type FlashMutex = Mutex<NoopRawMutex, RefCell<Bank1Region<'static, Blocking>>>;
+/// Bank 1, which holds the state and the loader, and dfu in bank 2.
+pub struct FlashMutex {
+    bank1: Mutex<NoopRawMutex, RefCell<Bank1Region<'static, Blocking>>>,
+    dfu: Mutex<NoopRawMutex, RefCell<crate::bank2::Dfu>>,
+}
 
 static FLASH: StaticCell<FlashMutex> = StaticCell::new();
 
 pub fn init(flash: Peri<'static, FLASH>) -> &'static FlashMutex {
     let layout = Flash::new_blocking(flash, Config::default()).into_blocking_regions();
     crate::bank2::init(layout.bank2_region);
-    FLASH.init(Mutex::new(RefCell::new(layout.bank1_region)))
+    FLASH.init(FlashMutex {
+        bank1: Mutex::new(RefCell::new(layout.bank1_region)),
+        dfu: Mutex::new(RefCell::new(crate::bank2::Dfu)),
+    })
 }
 
 pub fn state_name(flash: &'static FlashMutex) -> &'static str {
     let mut aligned = AlignedBuffer([0; WRITE_SIZE]);
-    let config = FirmwareUpdaterConfig::from_linkerfile_blocking(flash, flash);
+    let config = FirmwareUpdaterConfig::from_linkerfile_blocking(&flash.dfu, &flash.bank1);
     let mut state = BlockingFirmwareState::from_config(config, &mut aligned.0);
     match state.get_state() {
         Ok(State::Boot) => "boot",
@@ -53,24 +60,37 @@ pub fn state_name(flash: &'static FlashMutex) -> &'static str {
 /// Swapped in by an update and not yet marked booted.
 pub fn just_updated(flash: &'static FlashMutex) -> bool {
     let mut aligned = AlignedBuffer([0; WRITE_SIZE]);
-    let config = FirmwareUpdaterConfig::from_linkerfile_blocking(flash, flash);
+    let config = FirmwareUpdaterConfig::from_linkerfile_blocking(&flash.dfu, &flash.bank1);
     let mut state = BlockingFirmwareState::from_config(config, &mut aligned.0);
     matches!(state.get_state(), Ok(State::Swap))
 }
 
+/// Whether the loader that started this image keeps dfu and state where this image does.
+fn loader_shares_the_layout() -> bool {
+    use wrist_flash::vectors::{MAILBOX_MAGIC, MAILBOX_TAG};
+    unsafe { crate::mmio::read32(MAILBOX_MAGIC) == MAILBOX_TAG }
+}
+
+const OTHER_LAYOUT: &str = "the loader is of another flash layout; install the .ota";
+
 /// Returns the state it replaces.
-pub fn mark_booted(flash: &'static FlashMutex) -> Result<&'static str, ()> {
+pub fn mark_booted(flash: &'static FlashMutex) -> Result<&'static str, &'static str> {
+    if !loader_shares_the_layout() {
+        return Err(OTHER_LAYOUT);
+    }
     let was = state_name(flash);
     let mut aligned = AlignedBuffer([0; WRITE_SIZE]);
-    let config = FirmwareUpdaterConfig::from_linkerfile_blocking(flash, flash);
+    let config = FirmwareUpdaterConfig::from_linkerfile_blocking(&flash.dfu, &flash.bank1);
     let mut state = BlockingFirmwareState::from_config(config, &mut aligned.0);
-    state.mark_booted().map(|()| was).map_err(|_| ())
+    state.mark_booted().map(|()| was).map_err(|_| "state partition write failed")
 }
 
 /// The whole image arrives here before flash is touched, so receiving and flashing never overlap:
-/// SRAM3's first eight pages, outside the linker's RAM and kept through Stop only for a transfer.
+/// SRAM3, outside the linker's RAM and kept through Stop only for a transfer. An image longer
+/// than this is refused, though the slot would hold it.
 const STAGING: usize = 0x200D_0000;
-const STAGING_SIZE: usize = 512 * 1024;
+const STAGING_SIZE: usize = 832 * 1024;
+const _: () = assert!(STAGING + STAGING_SIZE <= crate::panel_dma::D_AT as usize);
 static STAGING_BUSY: AtomicBool = AtomicBool::new(false);
 
 fn staging() -> &'static [u8] {
@@ -117,9 +137,11 @@ pub fn begin(
     len: usize,
     crc: u32,
 ) -> Result<Session, &'static str> {
-    const _: () = assert!(Target::Application.size() as usize <= STAGING_SIZE);
     if len == 0 || len > target.size() as usize {
         return Err("length out of range for this target");
+    }
+    if len > STAGING_SIZE {
+        return Err("longer than the staging buffer");
     }
     claim_staging()?;
     let uart = Uart::best_effort();
@@ -239,20 +261,29 @@ fn claim_staging() -> Result<(), &'static str> {
     if STAGING_BUSY.swap(true, Ordering::Acquire) {
         return Err("a transfer is already in progress");
     }
-    unsafe { modify32(PWR_CR2, PWR_CR2_SRAM3_1_TO_8, 0) };
+    unsafe {
+        modify32(PWR_CR2, PWR_CR2_SRAM3_1_TO_8, 0);
+        modify32(PWR_CR4, PWR_CR4_SRAM3_9_TO_13, 0);
+    }
     Ok(())
 }
 
 fn release() {
     if crate::park::on_smps() {
-        unsafe { modify32(PWR_CR2, 0, PWR_CR2_SRAM3_1_TO_8) };
+        unsafe {
+            modify32(PWR_CR2, 0, PWR_CR2_SRAM3_1_TO_8);
+            modify32(PWR_CR4, 0, PWR_CR4_SRAM3_9_TO_13);
+        }
     }
     STAGING_BUSY.store(false, Ordering::Release);
 }
 
 pub fn app_update_allowed(flash: &'static FlashMutex) -> Result<(), &'static str> {
+    if !loader_shares_the_layout() {
+        return Err(OTHER_LAYOUT);
+    }
     let mut aligned = AlignedBuffer([0; WRITE_SIZE]);
-    let config = FirmwareUpdaterConfig::from_linkerfile_blocking(flash, flash);
+    let config = FirmwareUpdaterConfig::from_linkerfile_blocking(&flash.dfu, &flash.bank1);
     let mut updater = BlockingFirmwareUpdater::new(config, &mut aligned.0);
     match updater.get_state() {
         Ok(State::Boot) => Ok(()),
@@ -340,7 +371,7 @@ fn write_loader(flash: &'static FlashMutex, image: &[u8], crc: u32) -> Result<()
     const CHUNK: usize = 2048;
     let mut chunk = [0u8; CHUNK];
     let end = LOADER_OFFSET + u32::try_from(LOADER_SIZE).unwrap_or(0);
-    flash.lock(|cell| {
+    flash.bank1.lock(|cell| {
         let mut region = cell.borrow_mut();
         watchdog::refresh();
         region
@@ -382,7 +413,7 @@ fn write_loader(flash: &'static FlashMutex, image: &[u8], crc: u32) -> Result<()
 fn write_and_mark(flash: &'static FlashMutex, image: &[u8], crc: u32) -> Result<(), &'static str> {
     const CHUNK: usize = 2048;
     let mut aligned = AlignedBuffer([0; WRITE_SIZE]);
-    let config = FirmwareUpdaterConfig::from_linkerfile_blocking(flash, flash);
+    let config = FirmwareUpdaterConfig::from_linkerfile_blocking(&flash.dfu, &flash.bank1);
     let mut updater = BlockingFirmwareUpdater::new(config, &mut aligned.0);
     watchdog::refresh();
     updater.prepare_update().map_err(|_| "DFU erase failed")?;
@@ -447,25 +478,35 @@ async fn revert(flash: &'static FlashMutex) -> Result<(), &'static str> {
 }
 
 async fn revert_staged(flash: &'static FlashMutex) -> Result<(), &'static str> {
-    use wrist_flash::layout::bank1::DFU;
+    use wrist_flash::layout::{bank2, Bank2};
     use wrist_flash::plan::PAGE_SIZE;
     use wrist_flash::previous::{at_running_len, image_in, replaced, used_after, Refusal};
     let refuse = Refusal::as_str;
     let staging = unsafe { core::slice::from_raw_parts_mut(STAGING as *mut u8, STAGING_SIZE) };
-    let (first, pages) = (DFU.start(), DFU.len());
+    let dfu = bank2::DFU;
+    let (first, pages) = (dfu.start(), dfu.len());
+    // What of the slot past its first page the staging buffer holds.
+    let held = (pages - 1).min(u16::try_from(STAGING_SIZE / PAGE_SIZE).unwrap_or(0));
     // Flash, read while nothing writes it: the write below comes from the copy in RAM.
-    crate::flash::copy_bank1_page(first, &mut staging[..PAGE_SIZE]).map_err(refuse)?;
+    crate::flash::copy_page::<Bank2>(first, &mut staging[..PAGE_SIZE]).map_err(refuse)?;
     let active = unsafe { core::slice::from_raw_parts(Target::Application.base() as *const u8, PAGE_SIZE) };
     replaced(&staging[..PAGE_SIZE], active).map_err(refuse)?;
     let mut used = 0;
-    for n in 1..pages {
+    for n in 1..=held {
         let at = usize::from(n - 1) * PAGE_SIZE;
         let piece = &mut staging[at..at + PAGE_SIZE];
-        crate::flash::copy_bank1_page(first + n, piece).map_err(refuse)?;
+        crate::flash::copy_page::<Bank2>(first + n, piece).map_err(refuse)?;
         used = used_after(used, at, piece);
         embassy_futures::yield_now().await;
     }
-    let slot = &staging[..usize::from(pages - 1) * PAGE_SIZE];
+    for n in held + 1..pages {
+        match crate::flash::bank2_page_blank(first + n).await {
+            (true, false) => {}
+            (_, true) => return Err(refuse(Refusal::Unreadable)),
+            (false, false) => return Err("the image this one replaced is longer than the staging buffer"),
+        }
+    }
+    let slot = &staging[..usize::from(held) * PAGE_SIZE];
     let image = image_in(slot, used).map_err(refuse)?;
     let same = at_running_len(slot, crate::version::image().len());
     if crate::version::crc() == Some(crc32_yielding(same).await) {

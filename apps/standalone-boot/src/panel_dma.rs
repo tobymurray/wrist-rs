@@ -122,7 +122,7 @@ const _: () = {
 };
 
 /// SRAM5's first pages, outside `memory.x`'s RAM.
-const D_AT: u32 = 0x201A_0000;
+pub const D_AT: u32 = 0x201A_0000;
 const E_AT: u32 = 0x201B_0000;
 const TABLE_AT: u32 = 0x201B_C000;
 const DATA_AT: u32 = 0x201C_0000;

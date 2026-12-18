@@ -1,7 +1,7 @@
 //! Whether a file sent over the console is an image for the slot it is going to, and the top of
 //! SRAM that the vendor bootloader, the loader and the image share (HARDWARE.md, "Boot handoff").
 
-use crate::layout::{bank1, Bank1, Pages};
+use crate::layout::{bank1, bank2, Bank, Bank1, Pages};
 
 /// SRAM1 to SRAM5, contiguous.
 pub const SRAM_START: u32 = 0x2000_0000;
@@ -15,7 +15,19 @@ pub const SP_MAX: u32 = SRAM_END - HANDOFF_POP;
 /// The loader's mailbox: [`MAILBOX_TAG`], then `RCC_BDCR` as the loader found it.
 pub const MAILBOX_MAGIC: u32 = SRAM_END - 16;
 pub const MAILBOX_BDCR: u32 = SRAM_END - 12;
-pub const MAILBOX_TAG: u32 = u32::from_be_bytes(*b"LDCR");
+/// `LD`, then a fold of where the loader keeps active, dfu and state: an image knows a loader that
+/// looks for them elsewhere, and moving any of them changes the tag.
+pub const MAILBOX_TAG: u32 = layout_tag(bank1::ACTIVE, bank1::STATE, bank2::DFU);
+/// Not the tag of a loader from before dfu moved to bank 2.
+const _: () = assert!(MAILBOX_TAG != u32::from_be_bytes(*b"LDCR"));
+
+const fn layout_tag<D: Bank>(active: Pages<Bank1>, state: u16, dfu: Pages<D>) -> u32 {
+    const fn mix(h: u32, word: u32) -> u32 {
+        (h ^ word).wrapping_mul(0x0100_0193)
+    }
+    let h = mix(mix(mix(mix(mix(0x811C_9DC5, active.base()), active.size()), Pages::<Bank1>::page(state).base()), dfu.base()), dfu.size());
+    u32::from_be_bytes(*b"LD\0\0") | ((h ^ (h >> 16)) & 0xFFFF)
+}
 
 /// The retained failure record's words, either side of the mailbox (HARDWARE.md, "Retained
 /// failure record").
@@ -96,7 +108,18 @@ mod tests {
             Target::Loader.base() + Target::Loader.size(),
             Target::Application.base()
         );
-        assert_eq!(Target::Application.size(), 512 * 1024);
+        assert_eq!(Target::Application.size(), 1016 * 1024);
+    }
+
+    #[test]
+    fn the_mailbox_tag_moves_with_the_layout() {
+        let bank1_dfu = layout_tag(Pages::new(52, 116), 181, Pages::<Bank1>::new(116, 181));
+        let state_moved = layout_tag(bank1::ACTIVE, bank1::STATE + 1, bank2::DFU);
+        let dfu_moved = layout_tag(bank1::ACTIVE, bank1::STATE, Pages::<crate::layout::Bank2>::new(49, 177));
+        for other in [bank1_dfu, state_moved, dfu_moved] {
+            assert_ne!(other, MAILBOX_TAG);
+            assert_eq!(other >> 16, MAILBOX_TAG >> 16);
+        }
     }
 
     #[test]

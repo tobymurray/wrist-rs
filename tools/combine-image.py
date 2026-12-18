@@ -4,7 +4,7 @@ import sys, zlib
 
 LOADER_SIZE = 32 * 1024
 # The loader and the active slot.
-IMAGE_MAX = 68 * 8192
+IMAGE_MAX = 131 * 8192
 
 def main(loader_path, app_path, out_path):
     loader = open(loader_path, 'rb').read()

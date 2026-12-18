@@ -13,7 +13,7 @@ use embassy_stm32::flash::Error;
 use embassy_time::Instant;
 use wrist_flash::nor::Flash as _;
 use wrist_flash::{
-    layout::{bank1, Bank1, Bank2, Pages},
+    layout::{bank1, Bank, Bank1, Bank2, Pages},
     plan::{crc32_continue, PAGE_SIZE, PAGE_SIZE_U32, QUADWORD},
     previous::Refusal,
     survey::{
@@ -123,11 +123,11 @@ fn ecc_test(uart: Uart) {
 ///
 /// # Errors
 /// While another read holds the catch, or if an ECC error latched.
-pub fn copy_bank1_page(page: u16, to: &mut [u8]) -> Result<(), Refusal> {
+pub fn copy_page<B: Bank>(page: u16, to: &mut [u8]) -> Result<(), Refusal> {
     let fresh = invalidate_icache();
-    let read = caught(arm(Area::Bank1, u32::from(page)), || {
+    let read = caught(arm(B::AREA, u32::from(page)), || {
         // SAFETY: one page of memory-mapped flash, read only.
-        to.copy_from_slice(unsafe { core::slice::from_raw_parts(Pages::<Bank1>::page(page).base() as *const u8, PAGE_SIZE) });
+        to.copy_from_slice(unsafe { core::slice::from_raw_parts(Pages::<B>::page(page).base() as *const u8, PAGE_SIZE) });
     })
     .ok_or(Refusal::Busy)?;
     if fresh && read.trusted() {
@@ -429,7 +429,7 @@ fn read_quad(page: u16, quad: u16) -> ([u8; QUADWORD], bool) {
 }
 
 /// Bank 2 page `page` read whole: whether it is blank, and whether the read raised an ECC error.
-async fn log_page_blank(page: u16) -> (bool, bool) {
+pub async fn bank2_page_blank(page: u16) -> (bool, bool) {
     invalidate_icache();
     let mut crc = 0;
     read_page(Area::Bank2, page, Pages::<Bank2>::page(page).base(), &mut crc).await
@@ -464,7 +464,7 @@ pub async fn log_test(uart: Uart) {
         let Some(bank2) = log.bank_page(page) else { break };
         uart.write_str("[flash] log page ");
         uart.write_u32(u32::from(bank2));
-        let (was_blank, ecc_before) = log_page_blank(bank2).await;
+        let (was_blank, ecc_before) = bank2_page_blank(bank2).await;
         uart.write_str(if was_blank { ": blank" } else { ": held data" });
         let mut ok = !ecc_before;
         if ecc_before {
@@ -474,7 +474,7 @@ pub async fn log_test(uart: Uart) {
         let started = Instant::now();
         let erased = log.erase(page);
         let took = started.elapsed().as_micros();
-        let (blank, ecc_erased) = log_page_blank(bank2).await;
+        let (blank, ecc_erased) = bank2_page_blank(bank2).await;
         match erased {
             Ok(()) => {
                 uart.write_str("; erase ");
@@ -503,7 +503,7 @@ pub async fn log_test(uart: Uart) {
         uart.write_str(if same { ", read back" } else { ", READ BACK WRONG" });
 
         let erased = log.erase(page);
-        let (blank, ecc_erased) = log_page_blank(bank2).await;
+        let (blank, ecc_erased) = bank2_page_blank(bank2).await;
         if let Err(f) = erased {
             write_fault(uart, "; erase again", f);
         }
