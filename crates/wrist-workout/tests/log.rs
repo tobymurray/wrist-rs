@@ -13,7 +13,7 @@ use wrist_workout::format::{
     Entry, Marker, Quad, ENTRIES_PER_PAGE, QUAD, QUADS_PER_PAGE, RETIRE_MARKS,
 };
 use wrist_workout::read::{self, Event};
-use wrist_workout::record::{Kind, Recent, RECENT};
+use wrist_workout::record::{Kind, Plan, Recent, RECENT};
 use wrist_workout::{
     Channels, DropUnarchived, Ending, Error, Flash, Header, Log, Scanned, Start, Summary,
     MAX_PAGES, NO_READING,
@@ -1058,7 +1058,7 @@ fn listed_room(log: &mut Log<FakeFlash>) -> u32 {
         recent.push(s.bytes / QUAD as u32, s.at.page);
     }
     let headroom = log.headroom();
-    recent.room_left(headroom, Kind::Cardio.typical())
+    recent.room_left(headroom, Plan::from(Kind::Cardio).typical())
 }
 
 /// The log keeps the newest workouts' sizes as it records them, crossing pages, and as mount
@@ -1066,7 +1066,7 @@ fn listed_room(log: &mut Log<FakeFlash>) -> u32 {
 #[test]
 fn the_room_left_follows_the_newest_workouts_sizes() {
     let mut log = mount(FakeFlash::new(4, 1));
-    let empty = log.headroom() / Kind::Cardio.typical();
+    let empty = log.headroom() / Plan::from(Kind::Cardio).typical();
     assert_eq!(log.room_left(Kind::Cardio.into()), Some(empty));
     for seconds in [30, 6_000, 300, 1_000, 90] {
         log.start(START).unwrap();

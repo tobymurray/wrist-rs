@@ -11,10 +11,11 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, Kind, Plan, WallClock};
+use wrist_workout::sample::Sample;
 use wrist_workout::{DropUnarchived, Ending, Error, Log, Scanned, Summary};
 
-use wrist_display::glass::pages::Recording;
-use wrist_logic::pages::{LogicalButton, Press};
+use wrist_display::glass::pages::{Recording, Route};
+use wrist_logic::pages::Press;
 use wrist_logic::workout::{refusal, start_check, Act, Page, Pressed, Refusal};
 
 use crate::bank2::{Fault, Region, WORKOUT_LOG};
@@ -56,24 +57,26 @@ static PAGE: Mutex<CriticalSectionRawMutex, Cell<Page>> = Mutex::new(Cell::new(P
 /// GPS opt-in for the next start from a workout page whose kind takes a route; off at boot.
 static GPS_SELECTED: AtomicBool = AtomicBool::new(false);
 
-/// What a start from the workout page for `kind` records.
-fn selected(kind: Kind) -> Plan {
-    Plan::new(kind, GPS_SELECTED.load(Ordering::Relaxed))
+/// Whether the workout page for `kind` offers a route: the kind takes one and the watch has the
+/// receiver.
+fn offers_route(kind: Kind) -> bool {
+    kind.takes_gps() && crate::gnss::available()
 }
 
-/// The GPS state the workout page for `kind` shows, or none for a kind that takes no route.
-#[cfg(feature = "ble")]
-pub fn gps_view(kind: Kind) -> Option<wrist_display::glass::pages::WorkoutGps> {
-    use wrist_display::glass::pages::WorkoutGps;
-    if !kind.takes_gps() {
-        return None;
-    }
-    Some(match with(|w| w.session.as_ref().map(|s| s.plan.gps())).flatten() {
-        Some(true) if crate::gnss::position().is_some() => WorkoutGps::Fixed,
-        Some(true) => WorkoutGps::Searching,
-        None if selected(kind).gps() => WorkoutGps::Selected,
-        Some(false) | None => WorkoutGps::Off,
-    })
+/// What a start from the workout page for `kind` records.
+fn selected(kind: Kind) -> Plan {
+    Plan::new(kind, offers_route(kind) && GPS_SELECTED.load(Ordering::Relaxed))
+}
+
+/// Whether the workout being recorded records a route.
+pub fn recording_route() -> bool {
+    with(|w| w.session.as_ref().is_some_and(|s| s.plan.gps())).unwrap_or(false)
+}
+
+/// A recording started or ended, for the recorder and the receiver.
+fn changed() {
+    CHANGED.signal(());
+    crate::gnss::wake();
 }
 
 /// How many of the newest activities `workout list` shows.
@@ -146,6 +149,10 @@ fn ask(act: Act, plan: Plan) -> bool {
             STOPPING.signal(id);
             true
         }
+        Act::Route => {
+            GPS_SELECTED.fetch_xor(true, Ordering::Relaxed);
+            true
+        }
         Act::Start | Act::Lap => ASKED.try_send((act, plan)).is_ok(),
     }
 }
@@ -187,11 +194,7 @@ fn room_left(plan: Plan) -> Option<u32> {
 pub fn press(uart: Uart, press: Press, made_ms: u64, kind: Kind) -> Pressed {
     let plan = selected(kind);
     let start = start_check(room_left(plan), clock_set());
-    let pressed = on_page(|p, id| p.press(press, id, made_ms, start));
-    if pressed == Pressed::Pages && press.button == LogicalButton::Select && press.long && kind.takes_gps() && recording().is_none() {
-        GPS_SELECTED.store(!plan.gps(), Ordering::Relaxed);
-        return Pressed::Kept(None);
-    }
+    let pressed = on_page(|p, id| p.press(press, id, made_ms, start, offers_route(kind)));
     if let Pressed::Kept(Some(act)) = pressed {
         if !ask(act, plan) {
             uart.write_line("[workout] the page's press dropped: the recorder is busy");
@@ -228,21 +231,25 @@ pub fn view(now_ms: u64, kind: Kind) -> (Recording, Option<u64>) {
     if let Some(left) = page.warning(now_ms, None) {
         return (Recording::Warning { left }, page.ends_ms());
     }
-    let shown = with(|w| match &w.session {
-        Some(s) => {
+    let shown = with(|w| {
+        if let Some(s) = &w.session {
             let elapsed_s = s.cadence.elapsed(now_ms);
             let next = s.started_ms.saturating_add(u64::from(elapsed_s).saturating_add(1) * 1_000);
             let asking = page.asking(now_ms, Some(s.id));
             let next = page.ends_ms().filter(|_| asking).map_or(next, |ends| ends.min(next));
-            (Recording::Running { elapsed_s, laps: s.laps, confirm: asking }, Some(next))
+            let route = s.plan.gps().then(|| if crate::gnss::position().is_some() { Route::Fixed } else { Route::Searching });
+            (Recording::Running { elapsed_s, laps: s.laps, confirm: asking, route }, Some(next))
+        } else {
+            let plan = selected(kind);
+            let route = offers_route(kind).then_some(plan.gps());
+            (Recording::Ready { room_s: Some(plan.room(w.log.headroom())), refused: None, route }, None)
         }
-        None => (Recording::Ready { room_s: Some(selected(kind).room(w.log.headroom())), refused: None }, None),
     })
-    .unwrap_or((Recording::Ready { room_s: None, refused: None }, None));
+    .unwrap_or((Recording::Ready { room_s: None, refused: None, route: None }, None));
     match shown {
-        (Recording::Ready { room_s, .. }, next) => {
+        (Recording::Ready { room_s, route, .. }, next) => {
             let refused = page.shown(refusal(room_s.is_some(), clock_set()));
-            (Recording::Ready { room_s, refused }, next)
+            (Recording::Ready { room_s, refused, route }, next)
         }
         running => running,
     }
@@ -274,7 +281,7 @@ pub async fn record() -> ! {
             Either4::Third((Act::Start, plan)) => start(uart, plan).await,
             Either4::Third((Act::Lap, _)) => lap(uart).await,
             Either4::Third((Act::Stop(id), _)) | Either4::Fourth(id) => stop(uart, Some(id)).await,
-            Either4::First(()) | Either4::Second(()) => {}
+            Either4::First(()) | Either4::Second(()) | Either4::Third((Act::Route, _)) => {}
         }
         sample(uart);
         embassy_futures::yield_now().await;
@@ -289,13 +296,7 @@ fn sample(uart: Uart) {
     with(|w| {
         let Some(s) = w.session.as_mut() else { return };
         let Some(second) = s.cadence.due(now) else { return };
-        let result = if s.plan.gps() {
-            let frame = wrist_workout::gps::Frame { heart_rate: bpm, position: crate::gnss::position() };
-            w.log.sample(second, &frame.encode())
-        } else {
-            w.log.heart_rate(second, bpm)
-        };
-        match result {
+        match w.log.record(second, Sample { heart_rate: bpm, position: crate::gnss::position() }) {
             // A marker placed at the second the tick had not reached yet.
             Ok(()) | Err(Error::TimeWentBack) => {}
             Err(e @ (Error::Full | Error::Unsupported)) => end(w, uart, e, now),
@@ -337,9 +338,8 @@ fn follow_clock(uart: Uart) {
 /// Stops the recording the log refused, and says why.
 fn end(w: &mut Workout, uart: Uart, why: Error<Fault>, now: u64) {
     let Some(s) = w.session.take() else { return };
-    crate::gnss::set_wanted(false);
     let stopped = w.log.stop(s.cadence.elapsed(now));
-    CHANGED.signal(());
+    changed();
     crate::wake_display();
     uart.write_str("[workout] ");
     uart.write_u32(s.id);
@@ -354,6 +354,7 @@ pub async fn command(args: &[u8], uart: Uart) {
     match args.trim_ascii() {
         b"" => status(uart).await,
         b"start" => start(uart, Kind::Cardio.into()).await,
+        b"start gps" if !crate::gnss::available() => uart.write_line("[workout] not started: no GPS module"),
         b"start gps" => start(uart, Plan::new(Kind::Cardio, true)).await,
         b"stop" => stop(uart, None).await,
         b"lap" => lap(uart).await,
@@ -465,7 +466,6 @@ async fn try_start(uart: Uart, plan: Plan) -> Option<Refusal> {
         let id = w.log.start(plan.start(start_utc, zone.and_then(zone_quarters)))?;
         let clock = WallClock::new(utc, now);
         w.session = Some(Session { id, plan, cadence: Cadence::new(now), clock, zone_minutes: zone.unwrap_or(0), started_ms: now, laps: 0 });
-        crate::gnss::set_wanted(plan.gps());
         Ok(id)
     });
     match started {
@@ -479,7 +479,7 @@ async fn try_start(uart: Uart, plan: Plan) -> Option<Refusal> {
             Some(Refusal::Log)
         }
         Some(Ok(id)) => {
-            CHANGED.signal(());
+            changed();
             crate::wake_display();
             uart.write_str("[workout] ");
             uart.write_u32(id);
@@ -523,7 +523,6 @@ async fn stop(uart: Uart, only: Option<u32>) {
     let now = now_ms();
     let stopped = with(|w| {
         let s = w.session.take_if(|s| only.is_none_or(|id| s.id == id))?;
-        crate::gnss::set_wanted(false);
         let elapsed = s.cadence.elapsed(now);
         Some((s.id, elapsed, w.log.stop(elapsed)))
     });
@@ -531,7 +530,7 @@ async fn stop(uart: Uart, only: Option<u32>) {
         None => not_mounted(uart),
         Some(None) => uart.write_line("[workout] not recording"),
         Some(Some((id, elapsed, result))) => {
-            CHANGED.signal(());
+            changed();
             crate::wake_display();
             uart.write_str("[workout] ");
             uart.write_u32(id);

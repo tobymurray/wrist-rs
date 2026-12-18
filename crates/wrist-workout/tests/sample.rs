@@ -1,7 +1,8 @@
 use fit_encoder::Sink;
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
-use wrist_workout::gps::Frame;
+use wrist_workout::format::Channels;
+use wrist_workout::sample::Sample;
 use wrist_workout::record::{Kind, Plan};
 use wrist_workout::{DropUnarchived, Log};
 
@@ -21,20 +22,21 @@ impl Sink for Bytes {
 #[test]
 fn gps_survives_remount_and_exports_positions_and_hr_with_gaps() {
     let (mut log, _) = Log::mount(FakeFlash::new(4, 1), DropUnarchived::Refuse).unwrap();
-    let old = log.start(Kind::Cardio.start(1_764_590_400, Some(-20))).unwrap();
+    let old = log.start(Plan::from(Kind::Cardio).start(1_764_590_400, Some(-20))).unwrap();
     log.heart_rate(0, Some(120)).unwrap();
     log.stop(1).unwrap();
     let id = log.start(Plan::new(Kind::Cardio, true).start(1_764_590_500, Some(-20))).unwrap();
     let frames = [
-        Frame { heart_rate: Some(150), position: Some((450_000_000, -750_000_000)) },
-        Frame::default(),
-        Frame { heart_rate: Some(151), position: None },
-        Frame { heart_rate: None, position: Some((-450_001_000, 750_001_000)) },
+        Sample { heart_rate: Some(150), position: Some((450_000_000, -750_000_000)) },
+        Sample::default(),
+        Sample { heart_rate: Some(151), position: None },
+        Sample { heart_rate: None, position: Some((-450_001_000, 750_001_000)) },
     ];
-    for (second, frame) in frames.iter().enumerate() {
-        let bytes = frame.encode();
-        assert_eq!(Frame::decode(&bytes), Some(*frame));
-        log.sample(u32::try_from(second).unwrap(), &bytes).unwrap();
+    let route = Plan::new(Kind::Cardio, true).channels();
+    for (second, sample) in frames.iter().enumerate() {
+        let frame = sample.encode(route).unwrap();
+        assert_eq!(Sample::decode(route, frame.bytes()), Some(*sample));
+        log.record(u32::try_from(second).unwrap(), *sample).unwrap();
     }
     log.stop(4).unwrap();
     let (mut log, _) = Log::mount(log.into_inner(), DropUnarchived::Refuse).unwrap();
@@ -68,11 +70,32 @@ fn gps_survives_remount_and_exports_positions_and_hr_with_gaps() {
 
 #[test]
 fn invalid_coordinates_and_truncated_frames_never_become_positions() {
+    let route = Plan::new(Kind::Cardio, true).channels();
     for position in [None, Some((i32::MAX, 0)), Some((0, i32::MIN))] {
-        let bytes = Frame { position, heart_rate: None }.encode();
-        assert_eq!(Frame::decode(&bytes).unwrap().position, None);
-        for len in 0..9 {
-            assert!(Frame::decode(&bytes[..len]).is_none());
+        let frame = Sample { position, heart_rate: None }.encode(route).unwrap();
+        let bytes = frame.bytes();
+        assert_eq!(Sample::decode(route, bytes).unwrap().position, None);
+        for len in 0..bytes.len() {
+            assert!(Sample::decode(route, &bytes[..len]).is_none());
         }
+    }
+}
+
+#[test]
+fn heart_rate_alone_stores_no_position_and_a_strap_zero_is_no_reading() {
+    let sample = Sample { heart_rate: Some(0), position: Some((1, 2)) };
+    let frame = sample.encode(Channels::HEART_RATE).unwrap();
+    assert_eq!(frame.bytes(), [0]);
+    assert_eq!(Sample::decode(Channels::HEART_RATE, frame.bytes()), Some(Sample::default()));
+}
+
+#[test]
+fn a_frame_is_its_channels_widths_and_unknown_channels_hold_none() {
+    let route = Channels::HEART_RATE.and(Channels::POSITION);
+    assert_eq!((Channels::HEART_RATE.frame_len(), Channels::HEART_RATE.frames_per_quad()), (Some(1), Some(11)));
+    assert_eq!((route.frame_len(), route.frames_per_quad()), (Some(9), Some(1)));
+    for unknown in [Channels::from_bits(0), Channels::from_bits(2), route.and(Channels::from_bits(8))] {
+        assert_eq!(unknown.frames_per_quad(), None, "{unknown:?}");
+        assert_eq!(Sample::default().encode(unknown), None, "{unknown:?}");
     }
 }

@@ -105,6 +105,11 @@ fn error_word(e: Error) -> &'static str {
     }
 }
 
+/// Whether `slot`'s EEPROM names the module it expects.
+pub fn expected(slot: Slot) -> bool {
+    found(slot).verdict == Verdict::Expected
+}
+
 pub fn allowed(slot: Slot) -> bool {
     !found(slot).verdict.refuses() || forced(slot)
 }

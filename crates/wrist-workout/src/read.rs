@@ -6,9 +6,10 @@ use core::ops::ControlFlow;
 use crate::flash::Flash;
 use crate::format::{
     Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
-    NO_READING, QUAD, QUADS_PER_PAGE, RETIRE_LAST,
+    QUAD, QUADS_PER_PAGE, RETIRE_LAST,
 };
 use crate::record::Recent;
+use crate::sample::Sample;
 
 /// Where a quad-word is: its page in the log's region and its index in the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -501,7 +502,7 @@ impl Decoder {
             let elapsed = self.cursor;
             self.cursor = self.cursor.saturating_add(1);
             self.samples = self.samples.saturating_add(1);
-            if let Some(&hr) = frame.first().filter(|&&b| b != NO_READING && b != 0) {
+            if let Some(hr) = Sample::decode(self.header.channels, frame).and_then(|s| s.heart_rate) {
                 self.readings = self.readings.saturating_add(1);
                 self.hr_sum = self.hr_sum.saturating_add(u64::from(hr));
                 self.hr_max = self.hr_max.max(hr);

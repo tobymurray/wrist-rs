@@ -1,6 +1,6 @@
 //! Sentences decoded to the integers the watch keeps.
 
-use wrist_nmea::{checksum, parse, Error, Sentence};
+use wrist_nmea::{checksum, parse, Error, Fix, Sentence, FIX_MAX_AGE_MS};
 
 #[test]
 fn the_classic_gga_decodes() {
@@ -71,4 +71,28 @@ fn unknown_kinds_still_verify() {
     let body = b"PAIR001,020,0";
     let line = format!("${}*{:02X}", std::str::from_utf8(body).unwrap(), checksum(body));
     assert_eq!(parse(line.as_bytes()).unwrap(), Sentence::Other { talker: *b"PA", kind: *b"IR0" });
+}
+
+fn sentence(body: &[u8]) -> Sentence {
+    let line = format!("${}*{:02X}", std::str::from_utf8(body).unwrap(), checksum(body));
+    parse(line.as_bytes()).unwrap()
+}
+
+#[test]
+fn a_fix_holds_until_it_ages_or_a_sentence_says_it_is_lost() {
+    let fixed = sentence(b"GNGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,");
+    let mut fix = Fix::default();
+    assert_eq!(fix.position(0), None);
+    let at = 60 * 24 * 3_600_000;
+    fix.note(&fixed, at);
+    assert_eq!((fix.quality, fix.sats), (1, 8));
+    assert_eq!(fix.position(at + FIX_MAX_AGE_MS), Some((481_173_000, 115_166_666)));
+    assert_eq!(fix.position(at + FIX_MAX_AGE_MS + 1), None, "too old");
+    fix.note(&sentence(b"GNRMC,123520,V,,,,,,,230394,,,N"), at);
+    assert_eq!(fix.position(at), None, "a void RMC loses it");
+    fix.note(&fixed, at);
+    fix.note(&sentence(b"GNGGA,000000.000,,,,,0,00,,,M,,M,,"), at);
+    assert_eq!((fix.position(at), fix.quality), (None, 0), "no fix in GGA");
+    fix.note(&sentence(b"GPGSV,3,1,11,03,03,111,00"), at);
+    assert_eq!(fix.in_view, 11);
 }

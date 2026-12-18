@@ -1304,13 +1304,7 @@ fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: 
     let locale = &pages::EN_GB;
     match (page, workout) {
         #[cfg(feature = "ble")]
-        (_, Some((recording, title, _))) => {
-            let shown = pages::Workout::of(&ble::sensor(), recording).titled(title);
-            match workout::gps_view(title) {
-                Some(gps) => pages::compose_workout_with_gps(&shown, gps, locale, pages::FACES),
-                None => pages::compose_workout(&shown, locale, pages::FACES),
-            }
-        }
+        (_, Some((recording, title, _))) => pages::compose_workout(&pages::Workout::of(&ble::sensor(), recording).titled(title), locale, pages::FACES),
         (Page::Battery, _) => pages::compose_battery(
             &pages::Battery {
                 soc_pct,

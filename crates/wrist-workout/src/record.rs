@@ -89,42 +89,10 @@ impl Kind {
         matches!(self, Self::Cardio)
     }
 
-    /// A start of this kind at `utc`, in the zone `zone_quarters` east, without a route.
-    #[must_use]
-    pub const fn start(self, utc: u32, zone_quarters: Option<i8>) -> Start {
-        Plan::new(self, false).start(utc, zone_quarters)
-    }
-
-    /// Seconds of this kind, without a route, that `headroom` entries ([`crate::Log::headroom`])
-    /// hold once a start and its stop are placed.
-    #[must_use]
-    pub fn room(self, headroom: u32) -> u32 {
-        Plan::new(self, false).room(headroom)
-    }
-
-    /// Entries of [`crate::Log::headroom`] that `seconds` of this kind, without a route, take
-    /// with a start and its stop.
-    #[must_use]
-    pub fn entries(self, seconds: u32) -> u32 {
-        Plan::new(self, false).entries(seconds)
-    }
-
-    /// Entries a workout of this kind, without a route, takes until the log holds one to size:
-    /// an hour's.
-    #[must_use]
-    pub fn typical(self) -> u32 {
-        Plan::new(self, false).typical()
-    }
-
     /// The watch's workout kind matching a stored header, if known.
     #[must_use]
     pub fn of(header: &Header) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| {
-            let profile = kind.profile();
-            (profile.sport.get(), profile.sub_sport.get()) == (header.sport, header.sub_sport)
-                && (header.channels == profile.channels
-                    || (kind.takes_gps() && header.channels == Channels::GPS))
-        })
+        Plan::of(header).map(Plan::kind)
     }
 
     /// The stored activity's label, including activities outside the watch's catalog.
@@ -164,7 +132,7 @@ impl Plan {
     #[must_use]
     pub const fn channels(self) -> Channels {
         if self.gps {
-            Channels::GPS
+            self.kind.profile().channels.and(Channels::POSITION)
         } else {
             self.kind.profile().channels
         }
@@ -204,6 +172,17 @@ impl Plan {
     #[must_use]
     pub fn typical(self) -> u32 {
         self.entries(TYPICAL_SECONDS)
+    }
+}
+
+impl Plan {
+    /// The plan a stored header was started with, if the watch's.
+    #[must_use]
+    pub fn of(header: &Header) -> Option<Self> {
+        Kind::ALL.into_iter().flat_map(|kind| [Self::new(kind, false), Self::new(kind, true)]).find(|plan| {
+            let start = plan.start(header.start_utc, header.zone_quarters);
+            (start.sport, start.sub_sport, start.channels) == (header.sport, header.sub_sport, header.channels)
+        })
     }
 }
 
@@ -418,7 +397,7 @@ mod tests {
             (Kind::Volleyball, "volleyball", 75, 0),
         ] {
             assert_eq!(Kind::from_word(word.as_bytes()), Some(kind));
-            let start = kind.start(7, Some(-20));
+            let start = Plan::from(kind).start(7, Some(-20));
             assert_eq!(
                 start,
                 Start {
@@ -467,7 +446,7 @@ mod tests {
     /// and stop's; the room of what it takes holds that hour.
     #[test]
     fn entries_are_the_room_a_recording_takes() {
-        let kind = Kind::Cardio;
+        let kind = Plan::from(Kind::Cardio);
         assert_eq!(kind.room(5), seconds_of_room(5, Channels::HEART_RATE));
         assert_eq!(kind.entries(0), 4);
         assert_eq!(kind.entries(1), 5);
@@ -496,19 +475,21 @@ mod tests {
                 channels: start.channels,
                 zone_quarters: start.zone_quarters,
             };
+            assert_eq!(Plan::of(&header), Some(plan), "{kind:?}");
             assert_eq!(Kind::of(&header), Some(kind), "{kind:?}");
         }
         let route = Plan::new(Kind::Cardio, true);
-        assert_eq!(route.channels(), Channels::GPS);
-        assert!(route.typical() > Kind::Cardio.typical());
-        assert!(route.room(1_000) < Kind::Cardio.room(1_000));
-        let squash = Kind::Squash.start(7, None);
+        assert_eq!(route.channels(), Channels::HEART_RATE.and(Channels::POSITION));
+        let plain = Plan::from(Kind::Cardio);
+        assert!(route.typical() > plain.typical());
+        assert!(route.room(1_000) < plain.room(1_000));
+        let squash = Plan::from(Kind::Squash).start(7, None);
         let header = Header {
             id: 1,
             start_utc: 7,
             sport: squash.sport,
             sub_sport: squash.sub_sport,
-            channels: Channels::GPS,
+            channels: Channels::HEART_RATE.and(Channels::POSITION),
             zone_quarters: None,
         };
         assert_eq!(Kind::of(&header), None, "squash never records a route");
@@ -516,7 +497,8 @@ mod tests {
 
     #[test]
     fn a_typical_workout_is_an_hour() {
-        assert_eq!(Kind::Cardio.typical(), Kind::Cardio.entries(3600));
+        let plan = Plan::from(Kind::Cardio);
+        assert_eq!(plan.typical(), plan.entries(3600));
     }
 
     #[test]

@@ -80,7 +80,7 @@ pub fn parse(line: &[u8]) -> Result<Sentence, Error> {
     }
     let body = &line[1..star];
     let want = hex_byte(line[star + 1], line[star + 2]).ok_or(Error::Framing)?;
-    let got = body.iter().fold(0u8, |acc, b| acc ^ b);
+    let got = checksum(body);
     if got != want {
         return Err(Error::Checksum);
     }
@@ -285,4 +285,50 @@ fn parse_rmc(fields: &mut Fields<'_>) -> Result<Rmc, Error> {
 #[must_use]
 pub fn checksum(body: &[u8]) -> u8 {
     body.iter().fold(0u8, |acc, b| acc ^ b)
+}
+
+/// How long a position stays current with no newer one: past one second, so that a missed
+/// update leaves a gap rather than the same point again.
+pub const FIX_MAX_AGE_MS: u64 = 1200;
+
+/// What the receiver's sentences have said: the last position while it holds, and the
+/// satellites.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fix {
+    /// The last GGA's fix quality, 0 for none.
+    pub quality: u8,
+    /// Satellites the last GGA used.
+    pub sats: u8,
+    /// Satellites the last GSV saw.
+    pub in_view: u8,
+    /// The position and when it came.
+    last: Option<((i32, i32), u64)>,
+}
+
+impl Fix {
+    /// Nothing heard yet.
+    pub const NONE: Self = Self { quality: 0, sats: 0, in_view: 0, last: None };
+
+    /// `sentence`, arrived at `now_ms`, taken in.
+    pub fn note(&mut self, sentence: &Sentence, now_ms: u64) {
+        match sentence {
+            Sentence::Gga(gga) => {
+                self.quality = gga.quality;
+                self.sats = gga.sats;
+                self.last = match (gga.quality, gga.lat_e7, gga.lon_e7) {
+                    (1.., Some(lat), Some(lon)) => Some(((lat, lon), now_ms)),
+                    _ => None,
+                };
+            }
+            Sentence::Rmc(rmc) if !rmc.valid => self.last = None,
+            Sentence::Gsv { in_view } => self.in_view = *in_view,
+            _ => {}
+        }
+    }
+
+    /// The position at `now_ms`, if one came within [`FIX_MAX_AGE_MS`].
+    #[must_use]
+    pub fn position(&self, now_ms: u64) -> Option<(i32, i32)> {
+        self.last.filter(|&(_, at)| now_ms.saturating_sub(at) <= FIX_MAX_AGE_MS).map(|(at, _)| at)
+    }
 }

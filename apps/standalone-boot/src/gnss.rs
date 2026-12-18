@@ -1,7 +1,8 @@
 //! The AG3335M GNSS module in the Sensor 2 slot (`HARDWARE.md`, "Module connector pinout"),
 //! powered while a GPS workout wants it and read as NMEA over USART2.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use core::cell::Cell;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embassy_futures::select::{select, Either};
 use embassy_stm32::gpio::{Level, Output, Speed};
@@ -9,9 +10,10 @@ use embassy_stm32::usart::{self, Uart as DmaUart, UartRx};
 use embassy_stm32::{bind_interrupts, peripherals, Peri};
 use embassy_stm32::{dma, mode::Async};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
-use wrist_nmea::Sentence;
+use wrist_nmea::Fix;
 
 use crate::uart::Uart;
 
@@ -32,37 +34,30 @@ pub struct Pins {
     pub rx_dma: Peri<'static, peripherals::GPDMA1_CH5>,
 }
 
-/// A GPS cardio session owns the receiver while it runs.
-static WANTED: AtomicBool = AtomicBool::new(false);
+/// A recording started or ended: the receiver follows whether one records a route.
 static CONTROL_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 const DEFAULT_BAUD: u32 = 921_600;
 
-/// What the last sentences said, for the status line and the glass.
-static QUALITY: AtomicU8 = AtomicU8::new(0);
-static SATS: AtomicU8 = AtomicU8::new(0);
-static IN_VIEW: AtomicU8 = AtomicU8::new(0);
-static LAT_E7: AtomicU32 = AtomicU32::new(0);
-static LON_E7: AtomicU32 = AtomicU32::new(0);
-static HAVE_POSITION: AtomicBool = AtomicBool::new(false);
+/// What the sentences since power-on said.
+static FIX: Mutex<CriticalSectionRawMutex, Cell<Fix>> = Mutex::new(Cell::new(Fix::NONE));
 static SENTENCES_OK: AtomicU32 = AtomicU32::new(0);
 static SENTENCES_BAD: AtomicU32 = AtomicU32::new(0);
 static BYTES: AtomicU32 = AtomicU32::new(0);
 static POWERED: AtomicBool = AtomicBool::new(false);
-/// Uptime of the last valid position.
-static FIX_AT_MS: AtomicU32 = AtomicU32::new(0);
-/// The oldest fix [`position`] still reports.
-const FIX_MAX_AGE_MS: u64 = 2000;
 
-pub fn set_wanted(on: bool) {
-    WANTED.store(on, Ordering::Relaxed);
-    if !on {
-        HAVE_POSITION.store(false, Ordering::Relaxed);
-    }
+/// Whether the Sensor 2 slot holds the receiver, by its EEPROM.
+pub fn available() -> bool {
+    crate::modules::expected(crate::modules::Slot::Link2)
+}
+
+/// Looks again at whether a recording wants the receiver.
+pub fn wake() {
     CONTROL_CHANGED.signal(());
 }
 
 /// The status line: power, counts, and the last fix.
 pub fn write_status(uart: Uart) {
+    let fix = FIX.lock(Cell::get);
     uart.write_str("[gps] ");
     uart.write_str(if POWERED.load(Ordering::Relaxed) { "on" } else { "off" });
     uart.write_str(", bytes ");
@@ -72,11 +67,11 @@ pub fn write_status(uart: Uart) {
     uart.write_str(" bad ");
     uart.write_u32(SENTENCES_BAD.load(Ordering::Relaxed));
     uart.write_str(", quality ");
-    uart.write_u32(u32::from(QUALITY.load(Ordering::Relaxed)));
+    uart.write_u32(u32::from(fix.quality));
     uart.write_str(", sats used ");
-    uart.write_u32(u32::from(SATS.load(Ordering::Relaxed)));
+    uart.write_u32(u32::from(fix.sats));
     uart.write_str(" in view ");
-    uart.write_u32(u32::from(IN_VIEW.load(Ordering::Relaxed)));
+    uart.write_u32(u32::from(fix.in_view));
     if let Some((lat, lon)) = position() {
         uart.write_str(", lat ");
         write_e7(uart, lat);
@@ -106,45 +101,10 @@ fn write_e7(uart: Uart, v: i32) {
     }
 }
 
-fn note(sentence: &Sentence) {
-    match sentence {
-        Sentence::Gga(gga) => {
-            QUALITY.store(gga.quality, Ordering::Relaxed);
-            SATS.store(gga.sats, Ordering::Relaxed);
-            if gga.quality == 0 {
-                HAVE_POSITION.store(false, Ordering::Relaxed);
-            } else if let (Some(lat), Some(lon)) = (gga.lat_e7, gga.lon_e7) {
-                LAT_E7.store(lat.cast_unsigned(), Ordering::Relaxed);
-                LON_E7.store(lon.cast_unsigned(), Ordering::Relaxed);
-                FIX_AT_MS.store(
-                    u32::try_from(Instant::now().as_millis()).unwrap_or(u32::MAX),
-                    Ordering::Relaxed,
-                );
-                HAVE_POSITION.store(true, Ordering::Relaxed);
-            } else {
-                HAVE_POSITION.store(false, Ordering::Relaxed);
-            }
-        }
-        Sentence::Rmc(rmc) if !rmc.valid => {
-            HAVE_POSITION.store(false, Ordering::Relaxed);
-        }
-        Sentence::Gsv { in_view } => IN_VIEW.store(*in_view, Ordering::Relaxed),
-        _ => {}
-    }
-}
-
-/// The last fix, only while powered and no older than [`FIX_MAX_AGE_MS`].
+/// The current fix, only while powered.
 pub fn position() -> Option<(i32, i32)> {
-    (POWERED.load(Ordering::Relaxed)
-        && HAVE_POSITION.load(Ordering::Relaxed)
-        && Instant::now().as_millis().saturating_sub(u64::from(FIX_AT_MS.load(Ordering::Relaxed)))
-            <= FIX_MAX_AGE_MS)
-        .then(|| {
-            (
-                LAT_E7.load(Ordering::Relaxed).cast_signed(),
-                LON_E7.load(Ordering::Relaxed).cast_signed(),
-            )
-        })
+    let now = Instant::now().as_millis();
+    POWERED.load(Ordering::Relaxed).then(|| FIX.lock(|f| f.get().position(now))).flatten()
 }
 
 /// Own the module for the life of the image, powering it during GPS cardio.
@@ -158,7 +118,7 @@ pub async fn run(mut pins: Pins) -> ! {
     let mut en = Output::new(pins.en, Level::Low, Speed::Low);
     let mut wake = Output::new(pins.wake, Level::Low, Speed::Low);
     loop {
-        while !WANTED.load(Ordering::Relaxed) {
+        while !crate::workout::recording_route() {
             CONTROL_CHANGED.wait().await;
         }
         let mut config = usart::Config::default();
@@ -173,7 +133,7 @@ pub async fn run(mut pins: Pins) -> ! {
             config,
         ) else {
             uart.write_line("[gps] USART2 refused its configuration");
-            WANTED.store(false, Ordering::Relaxed);
+            CONTROL_CHANGED.wait().await;
             continue;
         };
         let (tx, mut rx) = serial.split();
@@ -187,7 +147,7 @@ pub async fn run(mut pins: Pins) -> ! {
         en.set_low();
         wake.set_low();
         POWERED.store(false, Ordering::Relaxed);
-        HAVE_POSITION.store(false, Ordering::Relaxed);
+        FIX.lock(|f| f.set(Fix::NONE));
         drop(rx);
         drop(tx);
         uart.write_line("[gps] off (GNSS_EN low; UART/DMA released)");
@@ -200,7 +160,7 @@ async fn serve(rx: &mut UartRx<'_, Async>) {
     let mut len = 0;
     let mut overflow = false;
     let mut chunk = [0u8; 1024];
-    while WANTED.load(Ordering::Relaxed) {
+    while crate::workout::recording_route() {
         match select(CONTROL_CHANGED.wait(), rx.read_until_idle(&mut chunk)).await {
             Either::First(()) => {}
             Either::Second(Err(_)) => Timer::after_millis(50).await,
@@ -229,7 +189,12 @@ fn consume(line: &[u8]) {
     match wrist_nmea::parse(line) {
         Ok(sentence) => {
             SENTENCES_OK.fetch_add(1, Ordering::Relaxed);
-            note(&sentence);
+            let now = Instant::now().as_millis();
+            FIX.lock(|f| {
+                let mut fix = f.get();
+                fix.note(&sentence, now);
+                f.set(fix);
+            });
         }
         Err(_) => {
             SENTENCES_BAD.fetch_add(1, Ordering::Relaxed);

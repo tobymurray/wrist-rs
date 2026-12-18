@@ -7,13 +7,14 @@ use crate::flash::Flash;
 use crate::format::ENTRIES_PER_PAGE;
 use crate::format::{
     Channels, Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY,
-    NO_READING, QUAD, RETIRE_LAST, RETIRE_MARKS, SAMPLE_BYTES, SAMPLE_TIME_LIMIT,
+    QUAD, RETIRE_LAST, RETIRE_MARKS, SAMPLE_BYTES, SAMPLE_TIME_LIMIT,
 };
 use crate::read::{
     self, page_state, read_quad, Ending, Lister, Loc, PageState, Recovery, Ring, Step, Summary,
     Walker,
 };
 use crate::record::{Plan, Recent};
+use crate::sample::Sample;
 
 /// The most pages a log may have: it keeps a count for each.
 pub const MAX_PAGES: u16 = 64;
@@ -105,6 +106,7 @@ pub struct Durable {
 struct Recording {
     id: u32,
     first_page: u16,
+    channels: Channels,
     frame_len: u8,
     per_quad: u8,
     cursor: u32,
@@ -124,6 +126,7 @@ impl Recording {
         Self {
             id,
             first_page,
+            channels: Channels::HEART_RATE,
             frame_len: 1,
             per_quad: 1,
             cursor: 0,
@@ -518,6 +521,7 @@ impl<F: Flash> Log<F> {
         self.rec = Some(Recording {
             id,
             first_page,
+            channels: start.channels,
             frame_len,
             per_quad,
             cursor: 0,
@@ -538,7 +542,19 @@ impl<F: Flash> Log<F> {
     ///
     /// See [`Log::sample`].
     pub fn heart_rate(&mut self, elapsed: u32, bpm: Option<u8>) -> Result<(), Error<F::Error>> {
-        self.sample(elapsed, &[bpm.unwrap_or(NO_READING)])
+        self.record(elapsed, Sample { heart_rate: bpm, position: None })
+    }
+
+    /// Records `sample` for the second at `elapsed`, as much of it as the activity's channels
+    /// hold.
+    ///
+    /// # Errors
+    ///
+    /// See [`Log::sample`].
+    pub fn record(&mut self, elapsed: u32, sample: Sample) -> Result<(), Error<F::Error>> {
+        let r = self.rec.ok_or(Error::NotRecording)?;
+        let frame = sample.encode(r.channels).ok_or(Error::Unsupported)?;
+        self.sample(elapsed, frame.bytes())
     }
 
     /// Records one second's frame at `elapsed` seconds since the start. A second after the last

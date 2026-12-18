@@ -6,7 +6,7 @@ use fit_encoder::{
 };
 
 use crate::flash::Flash;
-use crate::format::NO_READING;
+use crate::sample::Sample;
 use crate::read::{self, Event, Summary};
 
 // UNA's identity for activity files: UNA's SDK, `Libs/Header/SDK/Fit/FitProfile.hpp`.
@@ -165,27 +165,20 @@ fn emit<F: Flash>(
                 w.session(anchor, Sport::new(h.sport), SubSport::new(h.sub_sport))?;
             }
             Event::Sample { elapsed, frame } => {
-                if plan.summary.header.channels == crate::format::Channels::GPS {
-                    if let Some(gps) = crate::gps::Frame::decode(frame) {
-                        let mut record = Record::new(at(elapsed)?);
-                        let bpm = gps.heart_rate.filter(|&b| b != 0);
-                        if let Some(bpm) = bpm {
-                            record = record.heart_rate(bpm);
-                        }
-                        if let Some((lat, lon)) = gps.position {
-                            if let Some(position) = fit_encoder::Position::from_degrees(
-                                f64::from(lat) / 1e7,
-                                f64::from(lon) / 1e7,
-                            ) {
-                                record = record.position(position);
-                            }
-                        }
-                        if bpm.is_some() || gps.position.is_some() {
-                            w.record(&record)?;
-                        }
+                if let Some(sample) = Sample::decode(plan.summary.header.channels, frame) {
+                    let mut record = Record::new(at(elapsed)?);
+                    if let Some(bpm) = sample.heart_rate {
+                        record = record.heart_rate(bpm);
                     }
-                } else if let Some(&bpm) = frame.first().filter(|&&b| b != NO_READING && b != 0) {
-                    w.record(&Record::new(at(elapsed)?).heart_rate(bpm))?;
+                    let position = sample.position.and_then(|(lat, lon)| {
+                        fit_encoder::Position::from_degrees(f64::from(lat) / 1e7, f64::from(lon) / 1e7)
+                    });
+                    if let Some(position) = position {
+                        record = record.position(position);
+                    }
+                    if sample.heart_rate.is_some() || position.is_some() {
+                        w.record(&record)?;
+                    }
                 }
             }
             Event::Pause(t) => w.pause(at(t)?)?,
