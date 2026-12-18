@@ -311,11 +311,11 @@ class Judgements(unittest.TestCase):
         with tempfile.NamedTemporaryFile() as f:
             f.write(capture)
             f.flush()
-            self.assertEqual(suite.failed_to_establish(f.name), 2)
+            self.assertEqual(suite.failed_to_establish(suite.read_capture(f.name)), 2)
             f.seek(0)
             f.write(b'not a capture')
             f.flush()
-            self.assertIsNone(suite.failed_to_establish(f.name))
+            self.assertIsNone(suite.failed_to_establish(suite.read_capture(f.name)))
 
     def test_a_capture_counts_the_watch_s_links_alone(self):
         def record(opcode, packet, index=0):
@@ -344,8 +344,8 @@ class Judgements(unittest.TestCase):
         with tempfile.NamedTemporaryFile() as f:
             f.write(capture)
             f.flush()
-            found = suite.capture_counts(f.name, 'D9:5B:7A:EB:29:82')
-            everyone = suite.capture_counts(f.name)
+            found = suite.capture_counts(suite.read_capture(f.name), 'D9:5B:7A:EB:29:82')
+            everyone = suite.capture_counts(suite.read_capture(f.name))
         self.assertEqual(found, {
             'hci0': {'parameter requests': {'from the peer': 1, 'rejected by the host': 1},
                      'connection updates failed': {'3B': 1}, 'encryption failed': {'06': 1}, 'hang-ups': {'13': 1}},
@@ -482,6 +482,26 @@ class Judgements(unittest.TestCase):
             ok = asyncio.run(suite.run(suite_args(scenarios=['update'], image=Path(f.name)), Path(d), result))
         f.close()
         self.assertTrue(ok, result.get('preflight'))
+
+    def test_a_capture_that_lived_is_counted(self):
+        def record(packet):
+            return struct.pack('>IIIIq', len(packet), len(packet), 3, 0, 0) + packet
+
+        class Living(Quiet):
+            def capture(self, path):
+                path.write_bytes(b'btsnoop\0' + struct.pack('>II', 1, 2001) + record(bytes([0x05, 4, 0, 0x40, 0, 0x3E])))
+                return subprocess.Popen(['sleep', '30'])
+
+        async def console(s, usb, phone, build, a):
+            s.check(True, 'ran')
+        result = {'scenarios': []}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(suite, 'host', Living), \
+                mock.patch.object(suite.wrist_port, 'find', return_value='/dev/watch'), \
+                mock.patch.object(suite, 'Usb', lambda port, path: Console({})), \
+                mock.patch.object(suite, 'snapshot', lambda usb: asyncio.sleep(0, snap('b'))), \
+                mock.patch.object(suite, 'console', console), mock.patch('sys.stdout', io.StringIO()):
+            asyncio.run(suite.run(suite_args(btmon=True), Path(d), result))
+        self.assertEqual((result['capture'], result['failed_to_establish']), ('ok', 1))
 
     def test_a_failed_capture_is_said_and_fails_the_run(self):
         with tempfile.TemporaryDirectory() as d, fake_sudo(d, 'echo "sudo: a password is required" >&2; exit 1\n'), \

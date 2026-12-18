@@ -206,7 +206,7 @@ class ByHand(unittest.TestCase):
         port = Port({'ble': ['[ble] advertising as UNA, timing cable'], 'ble yes': ['[ble] paired'],
                      'ble bonds': ['[ble] bonded devices: 1 80:D1:CE:10:81:FD']})
 
-        async def attach(_client, _con):
+        async def attach(_client, _con, pairing):
             port.say("[ble] pairing: the central shows a number; if it is 012345, `ble yes` on the USB console")
             while 'ble yes' not in port.sent:
                 await asyncio.sleep(0.01)
@@ -222,7 +222,7 @@ class ByHand(unittest.TestCase):
         port = Port({'ble': ['[ble] advertising as UNA, timing cable'],
                      'ble no': ['[ble] pairing failed: status 02 (1 timeout, 2 failed, 3/4 LTK missing), reason 0C']})
 
-        async def attach(_client, _con):
+        async def attach(_client, _con, pairing):
             port.say("[ble] pairing: the central shows a number; if it is 999999, `ble yes` on the USB console")
             while 'ble no' not in port.sent:
                 await asyncio.sleep(0.01)
@@ -290,6 +290,44 @@ class ByHand(unittest.TestCase):
         code, out = self.pair_for_real(port, write)
         self.assertEqual(code, 0, out)
 
+    def test_pair_by_hand_says_nothing_about_bonding_before_the_number(self):
+        port = Port({'ble': ['[ble] advertising as UNA, timing cable'], 'ble yes': ['[ble] paired'],
+                     'ble bonds': ['[ble] bonded devices: 1']})
+
+        async def write(notify, data):
+            if 'ble yes' not in port.sent:
+                port.say("[ble] pairing: the central shows a number; if it is 012345, `ble yes` on the USB console")
+                raise RuntimeError('Insufficient authentication')
+            notify(None, b'[usb] pong\n')
+        code, out = self.pair_for_real(port, write)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('bonded?', out)
+        self.assertNotIn('--pair', out)
+
+    def test_pair_by_hand_says_the_console_did_not_answer(self):
+        port = Port({'ble': ['[ble] advertising as UNA, timing cable'], 'ble bonds': ['[ble] bonded devices: 1']})
+
+        async def write(notify, data):
+            pass
+        from unittest import mock
+        with mock.patch.object(wrist_ble.wrist_port, 'air_attach', lambda _client, _con: asyncio.sleep(0, 'no answer')):
+            code, out = self.pair_for_real(port, write)
+        self.assertEqual(code, 1, out)
+        self.assertIn('no answer', out)
+
+    def test_an_unanswered_link_outside_pairing_points_at_pair(self):
+        class Client:
+            async def start_notify(self, _uuid, _callback):
+                pass
+
+            async def write_gatt_char(self, _uuid, _data, response):
+                raise RuntimeError('Insufficient authentication')
+        from unittest import mock
+        import io
+        with mock.patch('sys.stdout', io.StringIO()) as out:
+            self.assertFalse(asyncio.run(wrist_ble.attach(Client(), wrist_ble.Console())))
+        self.assertIn('is this host bonded? (--pair)', out.getvalue())
+
     def test_the_operator_is_asked_in_a_thread_of_its_own(self):
         import threading
         seen = []
@@ -316,7 +354,7 @@ class ByHand(unittest.TestCase):
     def test_already_bonded_needs_no_number(self):
         port = Port({'ble': ['[ble] advertising as UNA, timing cable'], 'ble bonds': ['[ble] bonded devices: 1']})
 
-        async def attach(_client, _con):
+        async def attach(_client, _con, pairing):
             return True
         code, asked, out = self.pair(port, attach)
         self.assertEqual((code, asked), (0, []))
@@ -325,7 +363,7 @@ class ByHand(unittest.TestCase):
     def test_a_radio_that_is_off_is_said_and_nothing_connects(self):
         port = Port({'ble': ['[ble] off']})
 
-        async def attach(_client, _con):
+        async def attach(_client, _con, pairing):
             raise AssertionError('connected')
         code, _, out = self.pair(port, attach)
         self.assertEqual(code, 1)
