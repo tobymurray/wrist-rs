@@ -151,3 +151,271 @@ pub mod heart_rate {
         (rr as u32 * 1000 + 512) / 1024
     }
 }
+
+/// Rates from the running revolution totals that cycling sensors send, each with the time its
+/// last revolution ended.
+pub mod revolutions {
+    use crate::{Instant, Millis};
+
+    /// No revolution for this long is a stop, so anything slower than one revolution in it
+    /// reads as stopped.
+    pub const STALL: Millis = Millis::secs(4);
+
+    /// Turns one running total of one link into a rate; a new link takes a new one.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Estimator {
+        max: u32,
+        ticks_per_s: u32,
+        max_rpm: u32,
+        anchor: Option<Anchor>,
+        /// Whether a measurement [`STALL`] after the anchor showed no revolution, so the next pair
+        /// spans a stop if its event time can hold one.
+        stopped: bool,
+        last: Turning,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct Anchor {
+        revolutions: u32,
+        last_event: u16,
+        /// When a revolution was last seen to end, or the total first seen.
+        at: Instant,
+        /// Whether `last_event` is a revolution seen to end, rather than one from before the
+        /// first measurement, whose age is unknown.
+        timed: bool,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Turning {
+        Rate(Rate),
+        Stopped,
+        /// No rate yet, or the total jumped.
+        Unknown,
+    }
+
+    /// Revolutions over the event time they took.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Rate {
+        revolutions: u32,
+        ticks: u16,
+        ticks_per_s: u32,
+    }
+
+    impl Estimator {
+        /// A total that wraps after `max`, with event times in `1 / ticks_per_s` s, where a pair
+        /// faster than `max_rpm` is a jump in the total.
+        pub(super) const fn new(max: u32, ticks_per_s: u32, max_rpm: u32) -> Self {
+            Self { max, ticks_per_s, max_rpm, anchor: None, stopped: false, last: Turning::Unknown }
+        }
+
+        pub fn update(&mut self, revolutions: u32, last_event: u16, now: Instant) -> Turning {
+            let Some(a) = self.anchor else {
+                self.anchor = Some(Anchor { revolutions, last_event, at: now, timed: false });
+                return self.at(now);
+            };
+            let revs = revolutions.wrapping_sub(a.revolutions) & self.max;
+            if revs == 0 {
+                if now.since(a.at) >= STALL {
+                    self.stopped = true;
+                }
+                return self.at(now);
+            }
+            let ticks = last_event.wrapping_sub(a.last_event);
+            if ticks == 0 {
+                // A total set with no revolution: count on from the new one.
+                self.anchor = Some(Anchor { revolutions, ..a });
+                return self.at(now);
+            }
+            self.anchor = Some(Anchor { revolutions, last_event, at: now, timed: true });
+            let gap = now.since(a.at);
+            let stopped = core::mem::take(&mut self.stopped);
+            let rate = Rate { revolutions: revs, ticks, ticks_per_s: self.ticks_per_s };
+            self.last = if !a.timed {
+                if gap >= STALL { Turning::Stopped } else { Turning::Unknown }
+            } else if gap.0 >= self.wrap_ms() / 2
+                || rate.slower_than(STALL)
+                || (stopped && Rate { revolutions: 1, ..rate }.slower_than(STALL))
+            {
+                Turning::Stopped
+            } else if rate.scaled(60) > u64::from(self.max_rpm) {
+                Turning::Unknown
+            } else {
+                Turning::Rate(rate)
+            };
+            self.last
+        }
+
+        /// The answer at `now`, which turns to a stop when no revolution ends for [`STALL`].
+        #[must_use]
+        pub fn at(&self, now: Instant) -> Turning {
+            match self.anchor {
+                None => Turning::Unknown,
+                Some(a) if now.since(a.at) >= STALL => Turning::Stopped,
+                Some(_) => self.last,
+            }
+        }
+
+        fn wrap_ms(&self) -> u32 {
+            0x1_0000 * 1000 / self.ticks_per_s
+        }
+    }
+
+    impl Rate {
+        #[must_use]
+        pub fn rpm(self) -> u16 {
+            u16::try_from(self.scaled(60)).unwrap_or(u16::MAX)
+        }
+
+        #[must_use]
+        pub fn mm_per_s(self, circumference_mm: u32) -> u32 {
+            u32::try_from(self.scaled(u64::from(circumference_mm))).unwrap_or(u32::MAX)
+        }
+
+        /// Revolutions a second times `k`, rounded.
+        fn scaled(self, k: u64) -> u64 {
+            let n = u64::from(self.revolutions) * k * u64::from(self.ticks_per_s);
+            let d = u64::from(self.ticks);
+            (n + d / 2) / d
+        }
+
+        fn slower_than(self, period: Millis) -> bool {
+            u64::from(self.revolutions) * u64::from(period.0) * u64::from(self.ticks_per_s)
+                < u64::from(self.ticks) * 1000
+        }
+    }
+}
+
+/// The Cycling Speed and Cadence Service (CSCS 1.0).
+pub mod csc {
+    use super::revolutions::Estimator;
+
+    pub const SERVICE: u16 = 0x1816;
+    pub const MEASUREMENT: u16 = 0x2A5B;
+    pub const FEATURE: u16 = 0x2A5C;
+    pub const SENSOR_LOCATION: u16 = 0x2A5D;
+    pub const CONTROL_POINT: u16 = 0x2A55;
+
+    /// Which parts a sensor's measurements carry.
+    pub mod feature {
+        pub const WHEEL: u16 = 0x0001;
+        pub const CRANK: u16 = 0x0002;
+        pub const MULTIPLE_LOCATIONS: u16 = 0x0004;
+    }
+
+    /// Sensor Location values (GATT Assigned Numbers).
+    pub mod location {
+        pub const OTHER: u8 = 0;
+        pub const TOP_OF_SHOE: u8 = 1;
+        pub const IN_SHOE: u8 = 2;
+        pub const HIP: u8 = 3;
+        pub const FRONT_WHEEL: u8 = 4;
+        pub const LEFT_CRANK: u8 = 5;
+        pub const RIGHT_CRANK: u8 = 6;
+        pub const LEFT_PEDAL: u8 = 7;
+        pub const RIGHT_PEDAL: u8 = 8;
+        pub const FRONT_HUB: u8 = 9;
+        pub const REAR_DROPOUT: u8 = 10;
+        pub const CHAINSTAY: u8 = 11;
+        pub const REAR_WHEEL: u8 = 12;
+        pub const REAR_HUB: u8 = 13;
+        pub const CHEST: u8 = 14;
+        pub const SPIDER: u8 = 15;
+        pub const CHAIN_RING: u8 = 16;
+    }
+
+    const WHEEL_LEN: usize = 6;
+    const CRANK_LEN: usize = 4;
+    pub const MAX_LEN: usize = 1 + WHEEL_LEN + CRANK_LEN;
+
+    const FLAG_WHEEL: u8 = 0x01;
+    const FLAG_CRANK: u8 = 0x02;
+
+    const TICKS_PER_S: u32 = 1024;
+
+    /// A faster crank is a jump in its total, not pedalling.
+    const CRANK_MAX_RPM: u32 = 2000;
+    /// A speed sensor may time a trainer's roller rather than a wheel.
+    const WHEEL_MAX_RPM: u32 = 15_000;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Wheel {
+        /// A running total.
+        pub revolutions: u32,
+        /// When the last revolution ended, in 1/1024 s.
+        pub last_event: u16,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Crank {
+        /// A running total.
+        pub revolutions: u16,
+        /// When the last revolution ended, in 1/1024 s.
+        pub last_event: u16,
+    }
+
+    #[must_use]
+    pub const fn crank_estimator() -> Estimator {
+        Estimator::new(u16::MAX as u32, TICKS_PER_S, CRANK_MAX_RPM)
+    }
+
+    #[must_use]
+    pub const fn wheel_estimator() -> Estimator {
+        Estimator::new(u32::MAX, TICKS_PER_S, WHEEL_MAX_RPM)
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Measurement {
+        pub wheel: Option<Wheel>,
+        pub crank: Option<Crank>,
+    }
+
+    impl Measurement {
+        /// `None` when shorter than its flags promise; bytes past them are ignored.
+        #[must_use]
+        pub fn decode(b: &[u8]) -> Option<Self> {
+            let (&flags, mut rest) = b.split_first()?;
+            let wheel = if flags & FLAG_WHEEL != 0 {
+                let (revs, r) = rest.split_first_chunk::<4>()?;
+                let (time, r) = r.split_first_chunk::<2>()?;
+                rest = r;
+                Some(Wheel { revolutions: u32::from_le_bytes(*revs), last_event: u16::from_le_bytes(*time) })
+            } else {
+                None
+            };
+            let crank = if flags & FLAG_CRANK != 0 {
+                let (revs, r) = rest.split_first_chunk::<2>()?;
+                let (time, _) = r.split_first_chunk::<2>()?;
+                Some(Crank { revolutions: u16::from_le_bytes(*revs), last_event: u16::from_le_bytes(*time) })
+            } else {
+                None
+            };
+            Some(Self { wheel, crank })
+        }
+
+        /// Returns the length written, or 0 when `out` is too short; [`MAX_LEN`] always fits.
+        pub fn encode(&self, out: &mut [u8]) -> usize {
+            let len = 1
+                + if self.wheel.is_some() { WHEEL_LEN } else { 0 }
+                + if self.crank.is_some() { CRANK_LEN } else { 0 };
+            if out.len() < len {
+                return 0;
+            }
+            let mut flags = 0;
+            let mut n = 1;
+            if let Some(w) = self.wheel {
+                flags |= FLAG_WHEEL;
+                out[n..n + 4].copy_from_slice(&w.revolutions.to_le_bytes());
+                out[n + 4..n + 6].copy_from_slice(&w.last_event.to_le_bytes());
+                n += WHEEL_LEN;
+            }
+            if let Some(c) = self.crank {
+                flags |= FLAG_CRANK;
+                out[n..n + 2].copy_from_slice(&c.revolutions.to_le_bytes());
+                out[n + 2..n + 4].copy_from_slice(&c.last_event.to_le_bytes());
+                n += CRANK_LEN;
+            }
+            out[0] = flags;
+            n
+        }
+    }
+}
