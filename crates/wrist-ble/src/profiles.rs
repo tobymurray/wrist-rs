@@ -334,7 +334,7 @@ pub mod csc {
 
     /// A faster crank is a jump in its total, not pedalling.
     const CRANK_MAX_RPM: u32 = 2000;
-    /// A speed sensor may time a trainer's roller, as small as 94 mm, rather than a wheel.
+    /// A speed sensor may time a trainer's roller rather than a wheel.
     const WHEEL_MAX_RPM: u32 = 15_000;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -353,13 +353,11 @@ pub mod csc {
         pub last_event: u16,
     }
 
-    /// An estimator for [`Crank`] data.
     #[must_use]
     pub const fn crank_estimator() -> Estimator {
         Estimator::new(u16::MAX as u32, TICKS_PER_S, CRANK_MAX_RPM)
     }
 
-    /// An estimator for [`Wheel`] data.
     #[must_use]
     pub const fn wheel_estimator() -> Estimator {
         Estimator::new(u32::MAX, TICKS_PER_S, WHEEL_MAX_RPM)
