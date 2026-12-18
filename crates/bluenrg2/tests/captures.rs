@@ -106,22 +106,9 @@ fn kept(event: &[u8]) -> Option<(u8, &'static [(usize, usize)])> {
     }
 }
 
-/// Whether a comment could hold an address.
-fn holds_address(comment: &str) -> bool {
-    let b = comment.as_bytes();
-    let separated = b.windows(17).any(|w| {
-        w.chunks(3).all(|c| {
-            c[0].is_ascii_hexdigit()
-                && c[1].is_ascii_hexdigit()
-                && c.get(2).is_none_or(|&s| s == b':' || s == b'-')
-        })
-    });
-    separated || b.split(|c| !c.is_ascii_hexdigit()).any(|run| run.len() >= 12)
-}
-
 fn check(name: &str, capture: &str) {
     for comment in capture.lines().filter(|l| l.starts_with('#')) {
-        assert!(!holds_address(comment), "{name}: an address in {comment}");
+        assert!(!bluenrg2::addresses::holds(comment), "{name}: an address in {comment}");
     }
     for p in decode(capture) {
         assert_eq!(usize::from(p[2]), p.len() - 3, "{name}: bytes beyond the event in {p:02x?}");
@@ -136,9 +123,16 @@ fn check(name: &str, capture: &str) {
 
 #[test]
 fn captures_hold_no_keys_and_no_addresses() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/captures");
+    check_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/captures"));
+}
+
+/// Every capture in `dir`; a hidden file is no capture.
+fn check_dir(dir: &std::path::Path) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
+        if path.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b".")) {
+            continue;
+        }
         check(&path.display().to_string(), &std::fs::read_to_string(&path).unwrap());
     }
 }
@@ -210,4 +204,14 @@ fn every_kind_the_scrub_keeps_passes_at_its_length() {
 #[should_panic(expected = "bytes beyond")]
 fn bytes_past_an_event_are_refused() {
     check("t", "0 050400010e16ff\n");
+}
+
+#[test]
+fn a_hidden_file_beside_the_captures_is_not_read() {
+    let dir = std::env::temp_dir().join(format!("captures-hidden-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(".DS_Store"), [0u8, 1, 0xFF]).unwrap();
+    std::fs::write(dir.join("one.hex"), "0 050400010e16\n").unwrap();
+    check_dir(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
