@@ -82,7 +82,7 @@ fn the_cardio_and_rowing_pages_and_their_controls_repaint_cleanly() {
     for faces in FAMILIES {
         let mut frames = Vec::new();
         for rowing in [false, true, false] {
-            let titled = |w: Workout, rower| if rowing { w.rowing(rower) } else { w };
+            let titled = |w: Workout, rower| if rowing { w.titled(Kind::Rowing).with_rower(Some(rower)) } else { w };
             for rower in [RowerState::Unselected, RowerState::Connecting, RowerState::Failed, RowerState::Connecting, RowerState::Connected] {
                 let workout = titled(Workout::of(&sensor, Recording::Ready { room_s: Some(28_600), refused: None, route: None }), rower);
                 frames.push(compose_workout(&workout, &EN_GB, faces).0);

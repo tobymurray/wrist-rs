@@ -20,15 +20,7 @@ const BARE_ADDRESS: usize = "0A:1B:2C:3D:4E:5F".len();
 type Open = Option<(Target, Picker<Address>)>;
 static PICKER: Mutex<CriticalSectionRawMutex, RefCell<Open>> = Mutex::new(RefCell::new(None));
 
-/// The goals' peripheral slot a target's sensor is wanted in.
-pub(super) const fn slot(target: Target) -> usize {
-    match target {
-        Target::HeartRate => 0,
-        Target::Rower => 1,
-    }
-}
-
-/// Each target's sensor last chosen here and its name, by [`slot`], so the picker can name it
+/// Each target's sensor last chosen here and its name, by [`Target::slot`], so the picker can name it
 /// while linked and silent.
 type Chosen = [Option<(Address, Name)>; 2];
 static CHOSEN: Mutex<CriticalSectionRawMutex, RefCell<Chosen>> = Mutex::new(RefCell::new([None; 2]));
@@ -73,12 +65,12 @@ pub fn pick() -> Option<Page> {
     let hr = match choice {
         Some(Choice::Sensor(a)) => {
             let name = rows.iter().flatten().find_map(|&Row::Sensor { address, name, .. }| (address == a).then_some(name));
-            CHOSEN.lock(|c| c.borrow_mut()[slot(target)] = Some((a, name.unwrap_or_default())));
+            CHOSEN.lock(|c| c.borrow_mut()[target.slot()] = Some((a, name.unwrap_or_default())));
             Hr::Want(a)
         }
         Some(Choice::TryAgain) => Hr::Retry,
         Some(Choice::Forget) => {
-            CHOSEN.lock(|c| c.borrow_mut()[slot(target)] = None);
+            CHOSEN.lock(|c| c.borrow_mut()[target.slot()] = None);
             Hr::Off
         }
         Some(Choice::ChosenPage) => {
@@ -132,10 +124,7 @@ pub(super) fn radio_off() {
 pub(super) fn heard(address: Address, rssi: i8, data: &[u8]) {
     let Some(target) = target() else { return };
     let name = bluenrg2::ad_name(data);
-    let wanted = match target {
-        Target::HeartRate => bluenrg2::ad_uuid16s(data).any(|u| u == wrist_ble::profiles::heart_rate::SERVICE),
-        Target::Rower => wrist_ble::profiles::concept2::advertised(name, bluenrg2::ad_uuid128s(data).copied()),
-    };
+    let wanted = target.advertised(name, bluenrg2::ad_uuid16s(data), bluenrg2::ad_uuid128s(data));
     changing(|p| p.heard(address, rssi, name, wanted));
 }
 
@@ -183,14 +172,14 @@ impl Link<'_> {
     /// feeds it instead.
     pub(super) fn picker_scan(&mut self) {
         let Some(target) = target() else { return };
-        let slot = slot(target);
+        let slot = target.slot();
         let chosen = self.shadow.goals().peripherals[slot].map(|w| {
             let a = Address { kind: w.peer.kind, addr: w.peer.addr };
             // The name it was chosen by here; none if `hr` on the console chose it.
             let name = CHOSEN.lock(|c| c.borrow()[slot].filter(|&(c, _)| c == a).map(|(_, n)| n)).unwrap_or_default();
             (a, name)
         });
-        let stopped = matches!(self.shadow.state().peers[slot].map(|p| p.machine.stage), Some(wrist_ble::policy::peripheral::Stage::Stopped(_)));
+        let stopped = self.stopped(slot);
         PICKER.lock(|p| {
             if let Some((_, p)) = p.borrow_mut().as_mut() {
                 *p = Picker::open(chosen, stopped);

@@ -99,6 +99,13 @@ impl Kind {
         self.profile().drop_unarchived
     }
 
+    /// Whether a start of this kind stops a recording rather than drop an activity not yet
+    /// archived.
+    #[must_use]
+    pub const fn keeps_unarchived(self) -> bool {
+        matches!(self.drop_unarchived(), DropUnarchived::Refuse)
+    }
+
     /// Whether this kind records a rower ([`Channels::ROWER`]).
     #[must_use]
     pub const fn records_rower(self) -> bool {
@@ -427,6 +434,7 @@ mod tests {
             assert_eq!(kind.records_rower(), rowing, "{kind:?}");
             let policy = if rowing { DropUnarchived::Refuse } else { DropUnarchived::Allow };
             assert_eq!(kind.drop_unarchived(), policy, "{kind:?}");
+            assert_eq!(kind.keeps_unarchived(), rowing, "{kind:?}");
         }
     }
 

@@ -93,6 +93,8 @@ pub struct Stream {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sample {
+    /// The PM5's time into its piece, in hundredths of a second, as its status gave it.
+    pub elapsed_cs: u32,
     pub distance_dm: u32,
     pub speed_mm_s: Option<u16>,
     pub strokes_min: Option<u8>,
@@ -132,6 +134,7 @@ impl Stream {
             return None;
         }
         let mut sample = Sample {
+            elapsed_cs,
             distance_dm,
             speed_mm_s: None,
             strokes_min: None,

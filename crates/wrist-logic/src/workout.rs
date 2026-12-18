@@ -2,7 +2,7 @@
 //! a start gives once the log has room for only a few more, and the stop it asks the wearer to
 //! confirm, each tied to the recording it was asked of.
 
-use crate::pages::{LogicalButton, Press};
+use crate::pages::{LogicalButton, Press, Target};
 
 /// How long the stop's confirmation or a start's warning waits for Select, once the Select that
 /// asked is let go, before it is taken as no.
@@ -20,8 +20,6 @@ pub const fn warns(left: u32) -> bool {
 /// What the page asks of the recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
-    /// Find a PM5 before starting indoor rowing.
-    Connect,
     /// Retry the PM5 already selected, without opening another scan.
     RetryRower,
     Start,
@@ -39,21 +37,21 @@ pub enum Pressed {
     Pages,
     /// Kept by the page, the pages staying put, and the act it asks for, if any.
     Kept(Option<Act>),
+    /// Left for the picker of this target, to choose the sensor a start needs.
+    Opens(Target),
 }
 
 /// Why a start is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// An indoor rowing start with no PM5 chosen.
-    Rower,
-    /// A selected PM5 is still connecting or waiting for fresh status.
-    RowerWaiting,
-    /// The selected PM5 stopped trying; Select retries it.
-    RowerFailed,
+    /// The PM5 an indoor rowing start needs, as it stands: never [`RowerState::Connected`].
+    Rower(RowerState),
     /// The clock is not set.
     Clock,
     /// The log is not mounted, or failed the start.
     Log,
+    /// The start would drop an activity not yet archived, which this kind keeps.
+    Unarchived,
 }
 
 /// The PM5 connection, independent of whether an activity is recording.
@@ -62,6 +60,8 @@ pub enum RowerState {
     /// None chosen.
     #[default]
     Unselected,
+    /// Chosen, with the radio off.
+    RadioOff,
     /// Chosen, and not yet sending fresh status.
     Connecting,
     /// Sending fresh status.
@@ -71,22 +71,31 @@ pub enum RowerState {
 }
 
 impl RowerState {
+    /// Before the freshness of its status is weighed ([`RowerState::fresh`]).
     #[must_use]
-    pub const fn of(selected: bool, stopped: bool, fresh: bool) -> Self {
+    pub const fn of(selected: bool, radio_on: bool, stopped: bool) -> Self {
         if !selected { Self::Unselected }
+        else if !radio_on { Self::RadioOff }
         else if stopped { Self::Failed }
-        else if fresh { Self::Connected }
         else { Self::Connecting }
+    }
+
+    /// This state with the PM5's status `fresh` or not: connected only while it is.
+    #[must_use]
+    pub const fn fresh(self, fresh: bool) -> Self {
+        match self {
+            Self::Connected | Self::Connecting if fresh => Self::Connected,
+            Self::Connected => Self::Connecting,
+            state => state,
+        }
     }
 
     /// Why a start that needs this rower is refused, if it is.
     #[must_use]
     pub const fn refusal(self) -> Option<Refusal> {
         match self {
-            Self::Unselected => Some(Refusal::Rower),
-            Self::Connecting => Some(Refusal::RowerWaiting),
             Self::Connected => None,
-            Self::Failed => Some(Refusal::RowerFailed),
+            state => Some(Refusal::Rower(state)),
         }
     }
 }
@@ -128,6 +137,8 @@ pub enum Tried {
     Refused,
     /// The log failed it.
     LogFailed,
+    /// The log would have dropped an activity not yet archived.
+    Unarchived,
 }
 
 /// The stop's confirmation.
@@ -193,6 +204,10 @@ impl Page {
                 Some(r) => Some(r),
                 None => Some(Refusal::Log),
             },
+            Self::Ready { tried: Tried::Unarchived, .. } => match now {
+                Some(r) => Some(r),
+                None => Some(Refusal::Unarchived),
+            },
             Self::Ready { tried: Tried::No, .. } | Self::Running { .. } => None,
         }
     }
@@ -201,7 +216,8 @@ impl Page {
     pub fn tried(&mut self, recording: Option<u32>, why: Option<Refusal>) {
         *self = match (self.following(recording), why) {
             (Self::Ready { .. }, Some(Refusal::Log)) => Self::Ready { tried: Tried::LogFailed, warned: None },
-            (Self::Ready { .. }, Some(Refusal::Clock | Refusal::Rower | Refusal::RowerWaiting | Refusal::RowerFailed)) => {
+            (Self::Ready { .. }, Some(Refusal::Unarchived)) => Self::Ready { tried: Tried::Unarchived, warned: None },
+            (Self::Ready { .. }, Some(Refusal::Clock | Refusal::Rower(_))) => {
                 Self::Ready { tried: Tried::Refused, warned: None }
             }
             (page, _) => page,
@@ -289,9 +305,9 @@ impl Page {
                     return Pressed::Kept((select && !press.long).then_some(Act::Start));
                 }
                 match (select, press.long, start) {
-                    (true, false, Err(Refusal::RowerWaiting)) => Pressed::Kept(None),
-                    (true, false, Err(Refusal::RowerFailed)) => Pressed::Kept(Some(Act::RetryRower)),
-                    (true, false, Err(Refusal::Rower)) => Pressed::Kept(Some(Act::Connect)),
+                    (true, false, Err(Refusal::Rower(RowerState::Connecting))) => Pressed::Kept(None),
+                    (true, false, Err(Refusal::Rower(RowerState::Failed))) => Pressed::Kept(Some(Act::RetryRower)),
+                    (true, false, Err(Refusal::Rower(_))) => Pressed::Opens(Target::Rower),
                     (true, false, Ok(left)) if warns(left) => {
                         *warned = Some((now_ms, left));
                         Pressed::Kept(None)
@@ -365,10 +381,12 @@ mod tests {
     #[test]
     fn missing_rower_opens_connection_picker_but_a_running_row_keeps_its_controls() {
         let mut page = Page::new();
-        assert_eq!(page.press(short(LogicalButton::Select), None, 0, Err(Refusal::Rower), false), Pressed::Kept(Some(Act::Connect)));
+        for state in [RowerState::Unselected, RowerState::RadioOff] {
+            assert_eq!(page.press(short(LogicalButton::Select), None, 0, Err(Refusal::Rower(state)), false), Pressed::Opens(Target::Rower));
+        }
         assert_eq!(page.warning(0, None), None);
-        assert_eq!(page.press(short(LogicalButton::Select), ID, 1, Err(Refusal::Rower), false), Pressed::Kept(Some(Act::Lap)));
-        assert_eq!(page.press(long(LogicalButton::Select), ID, 2, Err(Refusal::Rower), false), Pressed::Kept(None));
+        assert_eq!(page.press(short(LogicalButton::Select), ID, 1, Err(Refusal::Rower(RowerState::Unselected)), false), Pressed::Kept(Some(Act::Lap)));
+        assert_eq!(page.press(long(LogicalButton::Select), ID, 2, Err(Refusal::Rower(RowerState::Unselected)), false), Pressed::Kept(None));
         assert!(page.asking(2, ID));
     }
 
@@ -376,11 +394,11 @@ mod tests {
     fn pending_connection_does_not_start_or_rescan_and_failure_retries_the_selection() {
         let mut page = Page::new();
         for now in [0, 100, 1_000, 10_000] {
-            assert_eq!(page.press(short(LogicalButton::Select), None, now, Err(Refusal::RowerWaiting), false), Pressed::Kept(None));
+            assert_eq!(page.press(short(LogicalButton::Select), None, now, Err(Refusal::Rower(RowerState::Connecting)), false), Pressed::Kept(None));
         }
-        assert_eq!(page.press(short(LogicalButton::Select), None, 11_000, Err(Refusal::RowerFailed), false), Pressed::Kept(Some(Act::RetryRower)));
+        assert_eq!(page.press(short(LogicalButton::Select), None, 11_000, Err(Refusal::Rower(RowerState::Failed)), false), Pressed::Kept(Some(Act::RetryRower)));
         assert_eq!(page.press(short(LogicalButton::Select), None, 12_000, ROOM, false), Pressed::Kept(Some(Act::Start)));
-        for why in [Refusal::RowerWaiting, Refusal::RowerFailed] {
+        for why in [Refusal::Rower(RowerState::Connecting), Refusal::Rower(RowerState::Failed)] {
             assert_eq!(page.press(short(LogicalButton::Select), ID, 13_000, Err(why), false), Pressed::Kept(Some(Act::Lap)));
             assert_eq!(page.press(long(LogicalButton::Select), ID, 14_000, Err(why), false), Pressed::Kept(None));
             assert_eq!(page.press(short(LogicalButton::Select), ID, 15_000, Err(why), false), Pressed::Kept(Some(Act::Stop(7))));
@@ -389,29 +407,45 @@ mod tests {
 
     #[test]
     fn rower_state_requires_fresh_data_and_reports_a_stopped_connection() {
-        assert_eq!(RowerState::of(false, false, false), RowerState::Unselected);
-        assert_eq!(RowerState::of(false, false, true), RowerState::Unselected);
-        assert_eq!(RowerState::of(true, false, false), RowerState::Connecting);
-        assert_eq!(RowerState::of(true, false, true), RowerState::Connected);
+        for (radio_on, stopped) in [(false, false), (true, true), (true, false)] {
+            assert_eq!(RowerState::of(false, radio_on, stopped), RowerState::Unselected);
+        }
+        assert_eq!(RowerState::of(true, false, true), RowerState::RadioOff);
+        assert_eq!(RowerState::of(true, true, false), RowerState::Connecting);
         assert_eq!(RowerState::of(true, true, true), RowerState::Failed);
-        assert_eq!(RowerState::Unselected.refusal(), Some(Refusal::Rower));
-        assert_eq!(RowerState::Connecting.refusal(), Some(Refusal::RowerWaiting));
+        for state in [RowerState::Unselected, RowerState::RadioOff, RowerState::Connecting, RowerState::Failed] {
+            assert_eq!(state.refusal(), Some(Refusal::Rower(state)));
+            assert_eq!(state.fresh(true), if state == RowerState::Connecting { RowerState::Connected } else { state });
+            assert_eq!(state.fresh(false), state);
+        }
+        assert_eq!(RowerState::Connected.fresh(false), RowerState::Connecting);
+        assert_eq!(RowerState::Connected.fresh(true), RowerState::Connected);
         assert_eq!(RowerState::Connected.refusal(), None);
-        assert_eq!(RowerState::Failed.refusal(), Some(Refusal::RowerFailed));
     }
 
     /// The log and the clock refuse first; only then does the rower, and only for a kind that
     /// records one.
     #[test]
     fn a_start_checks_the_log_the_clock_then_the_rower() {
-        use RowerState::{Connected, Connecting, Failed, Unselected};
-        for rower in [None, Some(Unselected), Some(Connecting), Some(Connected), Some(Failed)] {
+        use RowerState::{Connected, Connecting, Failed, RadioOff, Unselected};
+        for rower in [None, Some(Unselected), Some(RadioOff), Some(Connecting), Some(Connected), Some(Failed)] {
             assert_eq!(start_check(None, true, rower), Err(Refusal::Log));
             assert_eq!(start_check(Some(9), false, rower), Err(Refusal::Clock));
             assert_eq!(start_check(Some(9), true, rower), rower.and_then(RowerState::refusal).map_or(Ok(9), Err));
             assert_eq!(refusal(true, true, rower), start_check(Some(0), true, rower).err());
         }
         assert_eq!(start_check(Some(9), true, None), Ok(9), "a kind without a rower needs none");
+    }
+
+    /// A start the log refused for an activity not yet archived stays shown as that until the
+    /// page's refusal changes.
+    #[test]
+    fn a_start_refused_for_an_unarchived_activity_says_so() {
+        let mut p = Page::new();
+        p.tried(None, Some(Refusal::Unarchived));
+        assert_eq!(p.shown(None), Some(Refusal::Unarchived));
+        assert_eq!(p.shown(Some(Refusal::Clock)), Some(Refusal::Clock));
+        assert_eq!(p.following(Some(1)).following(None).shown(None), None);
     }
 
     #[test]

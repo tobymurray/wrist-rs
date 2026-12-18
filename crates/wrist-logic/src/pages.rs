@@ -1,7 +1,9 @@
 //! Which page is on the glass, and where each press moves it.
 
 use wrist_ble::policy::phone::Ask;
-use wrist_ble::SixDigits;
+use wrist_ble::policy::goals::Want;
+use wrist_ble::policy::profile::{CONCEPT2, HEART_RATE};
+use wrist_ble::{PeerAddr, SixDigits};
 pub use wrist_workout::record::Kind;
 
 /// A button by what it does: which of the case's buttons means it depends on how the watch is
@@ -97,6 +99,32 @@ impl Target {
             Self::Rower => Page::Workout,
         }
     }
+
+    /// The goals' peripheral slot this target's sensor is wanted in.
+    #[must_use]
+    pub const fn slot(self) -> usize {
+        match self {
+            Self::HeartRate => 0,
+            Self::Rower => 1,
+        }
+    }
+
+    /// The core's want for `peer` as this target's sensor.
+    #[must_use]
+    pub const fn want(self, peer: PeerAddr) -> Want {
+        match self {
+            Self::HeartRate => Want { profile: &HEART_RATE, peer, priority: 0 },
+            Self::Rower => Want { profile: &CONCEPT2, peer, priority: 1 },
+        }
+    }
+
+    /// Whether an advertiser named `name`, advertising these services, is this target's sensor.
+    pub fn advertised<'a>(self, name: Option<&[u8]>, mut uuids16: impl Iterator<Item = u16>, uuids128: impl Iterator<Item = &'a [u8; 16]>) -> bool {
+        match self {
+            Self::HeartRate => uuids16.any(|u| u == wrist_ble::profiles::heart_rate::SERVICE),
+            Self::Rower => wrist_ble::profiles::concept2::advertised(name, uuids128.copied()),
+        }
+    }
 }
 
 impl Page {
@@ -175,7 +203,7 @@ pub enum Action {
 #[must_use]
 pub const fn action(page: Page, press: Press, pairing: Option<Ask>, sport: Kind) -> Option<Action> {
     match (page, press.button, press.long, pairing) {
-        (Page::Workout, LogicalButton::Back, true, _) if matches!(sport, Kind::Rowing) => Some(Action::OpenPicker(Target::Rower)),
+        (Page::Workout, LogicalButton::Back, true, _) if sport.records_rower() => Some(Action::OpenPicker(Target::Rower)),
         (Page::Bluetooth, LogicalButton::Select, false, Some(Ask::Compare(value))) => Some(Action::Compare(value, true)),
         (Page::Bluetooth, LogicalButton::Back, false, Some(Ask::Compare(value))) => Some(Action::Compare(value, false)),
         (Page::Bluetooth, LogicalButton::Select, false, None) => Some(Action::ToggleBluetooth),
@@ -662,6 +690,22 @@ mod tests {
         }
         assert!(Nav::with(&Page::ALL).show(rower, 0), "shown when Select asks to connect");
         assert!(!Nav::new().show(rower, 0), "no picker without the sensor page");
+    }
+
+    /// Each target's sensor has its own slot and is wanted under its own profile, the strap first.
+    #[test]
+    fn each_target_wants_its_own_sensor_in_its_own_slot() {
+        use wrist_ble::policy::profile::Kind as Profile;
+        let peer = PeerAddr { kind: wrist_ble::AddrKind::RANDOM, addr: wrist_ble::BdAddr::new([1, 2, 3, 4, 5, 6]) };
+        let (strap, rower) = (Target::HeartRate.want(peer), Target::Rower.want(peer));
+        assert_ne!(Target::HeartRate.slot(), Target::Rower.slot());
+        assert_eq!((strap.profile.kind, rower.profile.kind), (Profile::HeartRate, Profile::Concept2));
+        assert!(strap.priority < rower.priority);
+        let heart_rate = wrist_ble::profiles::heart_rate::SERVICE;
+        assert!(Target::HeartRate.advertised(None, [heart_rate].into_iter(), [].iter()));
+        assert!(!Target::Rower.advertised(None, [heart_rate].into_iter(), [].iter()));
+        assert!(Target::Rower.advertised(Some(b"PM5 430000001"), [].into_iter(), [].iter()));
+        assert!(!Target::HeartRate.advertised(Some(b"PM5 430000001"), [].into_iter(), [].iter()));
     }
 
     #[test]

@@ -87,14 +87,24 @@ fn a_row_tells_missing_values_from_idle_and_keeps_full_distance() {
 }
 
 #[test]
-fn distance_starts_at_zero_and_survives_counter_reset_without_double_counting() {
-    let mut distance = Distance::new(1178);
-    assert_eq!(distance.update(1178), 0);
-    assert_eq!(distance.update(1200), 220);
-    assert_eq!(distance.update(1200), 220);
-    assert_eq!(distance.update(0), 220);
-    assert_eq!(distance.update(30), 520);
-    assert_eq!(distance.update(30), 520);
+fn distance_starts_at_zero_and_counts_a_restarted_piece_once() {
+    let mut distance = Distance::new(1178, 6_000);
+    assert_eq!(distance.update(1178, 6_000), 0);
+    assert_eq!(distance.update(1200, 6_100), 220);
+    assert_eq!(distance.update(1200, 6_200), 220);
+    assert_eq!(distance.update(0, 0), 220);
+    assert_eq!(distance.update(30, 100), 520);
+    assert_eq!(distance.update(30, 200), 520);
+}
+
+/// A piece restarted while no reading came, and rowed past where the last one ended, counts from
+/// its start rather than from that last reading.
+#[test]
+fn a_piece_restarted_in_a_gap_counts_all_its_distance() {
+    let mut distance = Distance::new(0, 0);
+    assert_eq!(distance.update(12_000, 30_000), 120_000);
+    assert_eq!(distance.update(15_000, 20_000), 270_000);
+    assert_eq!(distance.update(15_100, 20_100), 271_000);
 }
 
 #[derive(Default)]

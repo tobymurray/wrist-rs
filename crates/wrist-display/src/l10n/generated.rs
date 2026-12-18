@@ -3,7 +3,7 @@
 use crate::l10n::{DatePiece, Locale, Piece, Plural, TimePiece};
 
 /// How many messages there are.
-pub const MESSAGES: usize = 117;
+pub const MESSAGES: usize = 118;
 
 /// Every message, in `l10n/en.ftl`'s order, with its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,6 +272,9 @@ pub enum Msg {
     WorkoutSetClock,
     /// `log failed`
     WorkoutLogFailed,
+    // In its place after a start was refused because it would drop a workout not yet uploaded.
+    /// `upload first`
+    WorkoutUploadFirst,
     // During a workout: the laps marked so far.
     /// `{$n} laps`
     WorkoutLaps { n: u32 },
@@ -418,21 +421,22 @@ impl Msg {
             Self::WorkoutSelectConnects => (99, [0, 0]),
             Self::WorkoutSetClock => (100, [0, 0]),
             Self::WorkoutLogFailed => (101, [0, 0]),
-            Self::WorkoutLaps { n: a0 } => (102, [a0, 0]),
-            Self::WorkoutHoldToStop => (103, [0, 0]),
-            Self::WorkoutStop => (104, [0, 0]),
-            Self::WorkoutSelectStops => (105, [0, 0]),
-            Self::WorkoutBackKeepsGoing => (106, [0, 0]),
-            Self::WorkoutRoomFor { n: a0 } => (107, [a0, 0]),
-            Self::WorkoutRoomNone => (108, [0, 0]),
-            Self::WorkoutOldestLost => (109, [0, 0]),
-            Self::WorkoutOldestNotUploadedLost => (110, [0, 0]),
-            Self::WorkoutSelectStartsAnyway => (111, [0, 0]),
-            Self::RestartingIn => (112, [0, 0]),
-            Self::RestartingLetGo => (113, [0, 0]),
-            Self::Restarting => (114, [0, 0]),
-            Self::RestartingKeepHolding => (115, [0, 0]),
-            Self::RestartingKeepHoldingTurned => (116, [0, 0]),
+            Self::WorkoutUploadFirst => (102, [0, 0]),
+            Self::WorkoutLaps { n: a0 } => (103, [a0, 0]),
+            Self::WorkoutHoldToStop => (104, [0, 0]),
+            Self::WorkoutStop => (105, [0, 0]),
+            Self::WorkoutSelectStops => (106, [0, 0]),
+            Self::WorkoutBackKeepsGoing => (107, [0, 0]),
+            Self::WorkoutRoomFor { n: a0 } => (108, [a0, 0]),
+            Self::WorkoutRoomNone => (109, [0, 0]),
+            Self::WorkoutOldestLost => (110, [0, 0]),
+            Self::WorkoutOldestNotUploadedLost => (111, [0, 0]),
+            Self::WorkoutSelectStartsAnyway => (112, [0, 0]),
+            Self::RestartingIn => (113, [0, 0]),
+            Self::RestartingLetGo => (114, [0, 0]),
+            Self::Restarting => (115, [0, 0]),
+            Self::RestartingKeepHolding => (116, [0, 0]),
+            Self::RestartingKeepHoldingTurned => (117, [0, 0]),
         }
     }
 }
@@ -653,6 +657,8 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("set the clock")],
         // workout-log-failed
         &[Piece::Text("log failed")],
+        // workout-upload-first
+        &[Piece::Text("upload first")],
         // workout-laps
         &[Piece::Select { arg: 0, cases: &[(Plural::One, &[Piece::Arg(0), Piece::Text(" lap")])], other: &[Piece::Arg(0), Piece::Text(" laps")] }],
         // workout-hold-to-stop

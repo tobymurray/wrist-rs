@@ -1086,10 +1086,15 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
     let up = NAV.lock(|n| n.get().page());
     let recording = workout::recording();
     let sport = NAV.lock(|n| n.get().workout_sport(recording));
-    let workout_press = if up.records() { workout::press(uart, press, made_ms, sport) } else { wrist_logic::workout::Pressed::Pages };
-    if workout_press != wrist_logic::workout::Pressed::Pages {
-        // Rowing's Select with no PM5 chosen has opened its picker.
-        let next = if workout_press == wrist_logic::workout::Pressed::Kept(Some(wrist_logic::workout::Act::Connect)) { Page::Picker(wrist_logic::pages::Target::Rower) } else { up };
+    let next = match up.records().then(|| workout::press(uart, press, made_ms, sport)) {
+        None | Some(wrist_logic::workout::Pressed::Pages) => None,
+        Some(wrist_logic::workout::Pressed::Kept(_)) => Some(up),
+        Some(wrist_logic::workout::Pressed::Opens(target)) => {
+            act(uart, Action::OpenPicker(target));
+            Some(Page::Picker(target))
+        }
+    };
+    if let Some(next) = next {
         NAV.lock(|n| {
             let mut nav = n.get();
             nav.show(next, now_ms());
@@ -1316,9 +1321,8 @@ fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: 
     match (page, workout) {
         #[cfg(feature = "ble")]
         (_, Some((recording, sport, rower, _))) => {
-            let workout = pages::Workout::of(&ble::sensor(), recording);
-            let workout = rower.map_or(workout.titled(sport), |rower| workout.rowing(rower));
-            pages::compose_workout(&workout, locale, pages::FACES)
+            let workout = pages::Workout { bpm: workout::heart_rate(now_ms(), sport).map(u16::from), ..pages::Workout::of(&ble::sensor(), recording) };
+            pages::compose_workout(&workout.titled(sport).with_rower(rower), locale, pages::FACES)
         }
         (Page::Battery, _) => pages::compose_battery(
             &pages::Battery {

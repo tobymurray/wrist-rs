@@ -12,9 +12,9 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, Kind, Plan, WallClock};
 use wrist_nmea::Taker;
-#[cfg(feature = "ble")]
+use wrist_ble::profiles::concept2::Sample as RowingSample;
 use wrist_workout::rowing::Distance;
-use wrist_workout::sample::Sample;
+use wrist_workout::sample::{Rower, Sample};
 use wrist_workout::{DropUnarchived, Ending, Error, Log, Scanned, Summary};
 
 use wrist_display::glass::pages::{Recording, Route};
@@ -28,8 +28,8 @@ use crate::uart::Uart;
 struct Session {
     id: u32,
     plan: Plan,
-    #[cfg(feature = "ble")]
-    distance: Distance,
+    /// Indoor rowing's distance, counted from the PM5's reading at the start.
+    rower: Option<Distance>,
     cadence: Cadence,
     clock: WallClock,
     /// The zone at the start, in minutes east, for while the clock has none.
@@ -158,11 +158,6 @@ fn ask(act: Act, plan: Plan) -> bool {
             #[cfg(not(feature = "ble"))]
             false
         }
-        Act::Connect => {
-            #[cfg(feature = "ble")]
-            crate::ble::picker::open(wrist_logic::pages::Target::Rower);
-            true
-        }
         Act::Stop(id) => {
             STOPPING.signal(id);
             true
@@ -188,11 +183,17 @@ pub fn recording() -> Option<Kind> {
 /// The PM5 a start of `kind` records from, as it stands now; [`None`] for a kind that records
 /// none.
 fn rower(kind: Kind) -> Option<RowerState> {
-    #[cfg(feature = "ble")]
-    let state = crate::ble::pm5::state(now_ms());
-    #[cfg(not(feature = "ble"))]
-    let state = RowerState::Unselected;
-    kind.records_rower().then_some(state)
+    kind.records_rower().then(|| shown_rower().fresh(rowing(now_ms()).is_some()))
+}
+
+#[cfg(feature = "ble")]
+fn shown_rower() -> RowerState {
+    crate::ble::pm5::shown()
+}
+
+#[cfg(not(feature = "ble"))]
+fn shown_rower() -> RowerState {
+    RowerState::Unselected
 }
 
 /// `f` on the page's state, with the recording it follows.
@@ -290,18 +291,29 @@ fn view_of(now_ms: u64, kind: Kind) -> (Recording, Option<u64>) {
 }
 
 #[cfg(feature = "ble")]
-fn heart_rate(now_ms: u64) -> Option<u8> {
+fn strap(now_ms: u64) -> Option<u8> {
     crate::ble::heart_rate(now_ms)
 }
 
 #[cfg(not(feature = "ble"))]
-fn heart_rate(_: u64) -> Option<u8> {
+fn strap(_: u64) -> Option<u8> {
     None
 }
 
 #[cfg(feature = "ble")]
-fn rowing(now_ms: u64) -> Option<wrist_ble::profiles::concept2::Sample> {
+fn rowing(now_ms: u64) -> Option<RowingSample> {
     crate::ble::pm5::sample(now_ms)
+}
+
+#[cfg(not(feature = "ble"))]
+fn rowing(_: u64) -> Option<RowingSample> {
+    None
+}
+
+/// The heart rate a workout of `kind` records and shows at `now_ms`: the strap's, or else for
+/// indoor rowing the PM5's.
+pub fn heart_rate(now_ms: u64, kind: Kind) -> Option<u8> {
+    strap(now_ms).or_else(|| rowing(now_ms).filter(|_| kind.records_rower()).and_then(|row| row.heart_rate))
 }
 
 /// Samples each second while a workout is recorded, and waits on [`CHANGED`] alone while none is.
@@ -320,7 +332,7 @@ pub async fn record() -> ! {
             Either4::Third((Act::Start, plan)) => start(uart, plan).await,
             Either4::Third((Act::Lap, _)) => lap(uart).await,
             Either4::Third((Act::Stop(id), _)) | Either4::Fourth(id) => stop(uart, Some(id)).await,
-            Either4::First(()) | Either4::Second(()) | Either4::Third((Act::Route | Act::Connect | Act::RetryRower, _)) => {}
+            Either4::First(()) | Either4::Second(()) | Either4::Third((Act::Route | Act::RetryRower, _)) => {}
         }
         sample(uart);
         embassy_futures::yield_now().await;
@@ -331,25 +343,20 @@ pub async fn record() -> ! {
 /// Records the second that has ended, if one has and it is not recorded yet.
 fn sample(uart: Uart) {
     let now = now_ms();
-    let bpm = heart_rate(now);
+    let row = rowing(now);
     with(|w| {
         let Some(s) = w.session.as_mut() else { return };
         let Some(second) = s.cadence.due(now) else { return };
-        let sample = Sample { heart_rate: bpm, position: crate::gnss::take(&mut s.fixes), ..Sample::default() };
-        #[cfg(feature = "ble")]
-        let sample = match rowing(now).filter(|_| s.plan.kind().records_rower()) {
-            Some(row) => Sample {
-                heart_rate: bpm.or(row.heart_rate),
-                rower: wrist_workout::sample::Rower {
-                    distance_cm: Some(s.distance.update(row.distance_dm)),
-                    speed_mm_s: row.speed_mm_s,
-                    watts: row.watts,
-                    strokes_min: row.strokes_min,
-                },
-                ..sample
+        let rower = match (s.rower.as_mut(), row) {
+            (Some(distance), Some(row)) => Rower {
+                distance_cm: Some(distance.update(row.distance_dm, row.elapsed_cs)),
+                speed_mm_s: row.speed_mm_s,
+                watts: row.watts,
+                strokes_min: row.strokes_min,
             },
-            None => sample,
+            _ => Rower::default(),
         };
+        let sample = Sample { heart_rate: heart_rate(now, s.plan.kind()), rower, position: crate::gnss::take(&mut s.fixes) };
         match w.log.record(second, sample) {
             // A marker placed at the second the tick had not reached yet.
             Ok(()) | Err(Error::TimeWentBack) => {}
@@ -453,7 +460,7 @@ fn room(plan: Plan) -> Option<Result<u32, u32>> {
 
 async fn status(uart: Uart) {
     let now = now_ms();
-    let bpm = heart_rate(now);
+    let bpm = heart_rate(now, recording().unwrap_or_default());
     let recording = with(|w| {
         w.session.as_ref().map(|s| (s.id, s.cadence.elapsed(now), w.log.durable().unwrap_or_default().samples, w.log.buffered()))
     });
@@ -513,16 +520,9 @@ async fn try_start(uart: Uart, plan: Plan) -> Option<Refusal> {
         let utc = utc_of(rtc::seconds_of(local), zone.unwrap_or(0));
         Some((local, utc, u32::try_from(utc).ok()?))
     });
-    // The PM5's distance at the start, which the row's distance counts from.
-    #[cfg(feature = "ble")]
-    let baseline_dm = rowing(now).map(|row| row.distance_dm);
-    #[cfg(not(feature = "ble"))]
-    let baseline_dm: Option<u32> = None;
-    // Ready a moment ago and gone stale since: as if still connecting.
-    let rower = match rower(plan.kind()) {
-        Some(RowerState::Connected) if baseline_dm.is_none() => Some(RowerState::Connecting),
-        rower => rower,
-    };
+    // The PM5's reading at the start, which the row's distance counts from.
+    let row = rowing(now);
+    let rower = plan.kind().records_rower().then(|| shown_rower().fresh(row.is_some()));
     let (true, Some((local, utc, start_utc)), None) = (mounted, clock, rower.and_then(RowerState::refusal)) else {
         return refused(uart, mounted, clock.is_some(), rower);
     };
@@ -533,8 +533,7 @@ async fn try_start(uart: Uart, plan: Plan) -> Option<Refusal> {
         w.session = Some(Session {
             id,
             plan,
-            #[cfg(feature = "ble")]
-            distance: Distance::new(baseline_dm.unwrap_or_default()),
+            rower: row.filter(|_| plan.kind().records_rower()).map(|row| Distance::new(row.distance_dm, row.elapsed_cs)),
             cadence: Cadence::new(now),
             clock,
             zone_minutes: zone.unwrap_or(0),
@@ -552,7 +551,7 @@ async fn try_start(uart: Uart, plan: Plan) -> Option<Refusal> {
         Some(Err(e)) => {
             write_error(uart, "[workout] not started", e);
             uart.write_line("");
-            Some(Refusal::Log)
+            Some(if matches!(e, Error::Unarchived) { Refusal::Unarchived } else { Refusal::Log })
         }
         Some(Ok(id)) => {
             changed();
@@ -582,10 +581,12 @@ fn refused(uart: Uart, mounted: bool, clock_set: bool, rower: Option<RowerState>
     let why = refusal(mounted, clock_set, rower);
     match why {
         Some(Refusal::Clock) => uart.write_line("[workout] not started: the clock is not set (`time set`)"),
-        Some(Refusal::Rower) => uart.write_line("[workout] not started: no PM5 chosen (`ble pm5 <address> (random)`, or Select on rowing's workout page)"),
-        Some(Refusal::RowerWaiting) => uart.write_line("[workout] not started: the PM5 has sent no fresh status yet"),
-        Some(Refusal::RowerFailed) => uart.write_line("[workout] not started: the PM5 stopped answering (`ble pm5 retry`)"),
-        Some(Refusal::Log) | None => not_mounted(uart),
+        Some(Refusal::Rower(RowerState::Unselected)) => uart.write_line("[workout] not started: no PM5 chosen (`ble pm5 <address> (random)`, or Select on rowing's workout page)"),
+        Some(Refusal::Rower(RowerState::RadioOff)) => uart.write_line("[workout] not started: Bluetooth is off (`ble on`)"),
+        Some(Refusal::Rower(RowerState::Connecting | RowerState::Connected)) => uart.write_line("[workout] not started: the PM5 has sent no fresh status yet"),
+        Some(Refusal::Rower(RowerState::Failed)) => uart.write_line("[workout] not started: the PM5 stopped answering (`ble pm5 retry`)"),
+        // The log, not [`refusal`], refuses for an activity not archived.
+        Some(Refusal::Log | Refusal::Unarchived) | None => not_mounted(uart),
     }
     why
 }
