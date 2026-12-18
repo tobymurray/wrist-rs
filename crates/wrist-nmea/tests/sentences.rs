@@ -68,7 +68,7 @@ fn a_bad_checksum_is_refused_and_so_is_bad_framing() {
 
 #[test]
 fn unknown_kinds_still_verify() {
-    let body = b"PAIR001,020,0";
+    let body = b"PAIR011,001";
     let line = format!("${}*{:02X}", std::str::from_utf8(body).unwrap(), checksum(body));
     assert_eq!(parse(line.as_bytes()).unwrap(), Sentence::Other { talker: *b"PA", kind: *b"IR0" });
 }

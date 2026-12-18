@@ -52,7 +52,7 @@ const SRC_LSE: u8 = 1;
 const SRC_LSI: u8 = 2;
 
 pub use wrist_logic::time::alarm::Alarm;
-use wrist_logic::time::backup::{self, Flags};
+use wrist_logic::time::backup::{self, Flags, Reference};
 pub use wrist_logic::time::zone::{Change, Zone};
 pub use wrist_logic::time::{civil_of_seconds, parse_civil, seconds_of, Civil};
 
@@ -476,6 +476,22 @@ pub fn note_set(source: Source, local: Civil) {
 pub fn last_set() -> Option<(Source, Civil)> {
     let source = Source::from_u8(Flags::decode(bkp(backup::FLAGS))?.source)?;
     Some((source, civil_of_seconds(i64::from(bkp(backup::LAST_SET_AT)))))
+}
+
+/// The receiver's last position, if one is kept.
+#[must_use]
+pub fn reference() -> Option<Reference> {
+    Reference::decode(bkp(backup::REFERENCE))
+}
+
+pub fn set_reference(r: Reference) {
+    set_bkp(backup::REFERENCE, r.encode());
+}
+
+/// The time in UTC, `None` unless the calendar and its zone are set.
+#[must_use]
+pub fn utc_now() -> Option<Civil> {
+    Some(civil_of_seconds(wrist_workout::record::utc_of(seconds_of(now_civil()?), zone()?.offset)))
 }
 
 fn zone_words() -> [u32; 5] {
