@@ -1191,7 +1191,7 @@ fn the_planner_advertises_beside_a_central_with_the_options_for_it() {
     let mut state = with_peer(state, &wrist_ble::policy::profile::HEART_RATE, live);
     let params = ConnParams::new(SLOT.interval.as_u16(), SLOT.interval.as_u16(), SLOT.latency, 400, SLOT.ce_len.as_u16()).unwrap();
     state.radio.central[0] = Some(SLOT);
-    state.centrals.links[0] = Some(wrist_ble::policy::CentralLink { link, peer: peer(), slot: 0, params, granted: None, held: false });
+    state.centrals.links[0] = Some(wrist_ble::policy::CentralLink { link, peer: peer(), slot: 0, params, granted: None, asks: wrist_ble::policy::Asks::OPEN });
     let goals = wrist_ble::policy::goals::Goals { peripherals: [state.peers[0].map(|p| p.want), None, None], ..goals };
     assert_eq!(plan(&state, &goals).activities.advertising, Some(BESIDE[1].params));
 }

@@ -105,7 +105,7 @@ fn steps(t: &Target) -> Vec<Change> {
 fn linked(mut state: State, params: ConnParams) -> State {
     let link = ConnHandle::new(0x0802);
     state.radio.central[0] = Some(slot(params));
-    state.centrals.links[0] = Some(CentralLink { link, peer: peer(), slot: 0, params, granted: None, held: false });
+    state.centrals.links[0] = Some(CentralLink { link, peer: peer(), slot: 0, params, granted: None, asks: wrist_ble::policy::Asks::OPEN });
     state
 }
 
@@ -151,7 +151,7 @@ fn a_strap_setting_up_keeps_its_link_and_one_delivering_is_retimed() {
     assert_eq!(t.path.first_for(), Some(0));
     // Held at what it has once its peer refused an update.
     if let Some(c) = s.centrals.links[0].as_mut() {
-        c.held = true;
+        c.asks = wrist_ble::policy::Asks::Closed;
     }
     assert_eq!(steps(&plan(&s, &Slots::default())), []);
 }

@@ -88,6 +88,7 @@ use wrist_ble::policy::profile::{Kind, HEART_RATE};
 use wrist_ble::policy::status::{next_change, status, PeerLog, PeerState, PhoneStatus, Status as CoreStatus, StatusLog};
 use wrist_display::glass::peers::{phone_link, Row, Sensor};
 use wrist_ble::policy::tally::Tally;
+use wrist_ble::policy::Holder;
 use wrist_bluenrg2::shadow::verdict::Disagreement;
 use wrist_bluenrg2::shadow::{record, Mode, Observer, Recovery, Shadow, Unread, LOST};
 use wrist_bluenrg2::bonds::{self, Listing};
@@ -1145,8 +1146,8 @@ impl Link<'_> {
                     let [a, b] = min.to_le_bytes();
                     let [c, d] = max.to_le_bytes();
                     trace::packet(trace::Dir::IntervalNow, &[a, b, c, d]);
-                    if self.shadow.interval_now(now_ms(), min, max) == Some(Omitted::Unanswered) {
-                        self.uart.write_line("[ble] interval now: the chip takes no more requests on this link, the central having left one unanswered");
+                    if self.shadow.interval_now(now_ms(), min, max) == Some(Omitted::Closed) {
+                        self.uart.write_line("[ble] interval now: the chip takes no more requests on this link");
                     }
                 } else {
                     self.uart.write_line("[ble] interval now: not connected");
@@ -2248,6 +2249,23 @@ impl Link<'_> {
         }
     }
 
+    /// `[ble] phone 0x0801 (random address) never answered the interval request: …`, for the
+    /// chip's L2CAP timeout on `link`.
+    fn never_answered(&self, link: ConnHandle) {
+        let peer = self.shadow.state().holder(link).map(|h| match h {
+            Holder::Phone(p) => ("phone", p),
+            Holder::Strap(p) => ("strap", p),
+        });
+        self.uart.write_str("[ble] ");
+        self.uart.write_str(peer.map_or("link", |(who, _)| who));
+        self.uart.write_str(" 0x");
+        link.raw().to_be_bytes().into_iter().for_each(|b| self.uart.write_hex8(b));
+        if let Some((_, p)) = peer {
+            self.uart.write_str(if p.kind.as_raw() & 0x01 != 0 { " (random address)" } else { " (public address)" });
+        }
+        self.uart.write_line(" never answered the interval request: the chip gave up waiting");
+    }
+
     /// Whether `link` is the phone's, as the driver holds it.
     fn is_phone(&self, link: ConnHandle) -> bool {
         self.chip.translator().held_as(link) == Some(LeConnRole::Peripheral)
@@ -2452,7 +2470,7 @@ impl Link<'_> {
             | VendorEvent::GattProcTimeout { .. }
             | VendorEvent::Notification { .. }
             | VendorEvent::L2capUpdateRequest { .. } => {}
-            VendorEvent::L2capProcTimeout { .. } => self.uart.write_line("[ble] the central never answered the interval request: the chip gave up waiting"),
+            VendorEvent::L2capProcTimeout { handle, .. } => self.never_answered(handle),
             VendorEvent::L2capUpdateResponse { accepted, .. } => {
                 if !accepted {
                     UPDATES_REFUSED.fetch_add(1, Ordering::Relaxed);

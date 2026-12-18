@@ -275,7 +275,7 @@ fn after_the_chips_timeout_the_link_is_asked_nothing_more() {
     assert_eq!(b.run_to(600_000), []);
     let now = interval_now_ask(8, 8).unwrap();
     assert_eq!(b.at(600_001, Input::IntervalNow(now)).op, None);
-    assert_eq!(b.core.omits_ask(b.now, &now), Some(Omitted::Unanswered));
+    assert_eq!(b.core.omits_ask(b.now, &now), Some(Omitted::Closed));
     b.at(600_100, Input::Radio(RadioEvent::LinkDown { link: link(), reason: Reason::REMOTE_USER_TERMINATED_CONN }));
     b.run_to(601_000);
     b.phone_up(602_000);
@@ -296,7 +296,7 @@ fn a_resync_keeps_the_link_closed_to_asks_after_the_chips_timeout() {
     links[0] = Some(wrist_ble::LinkStatus { link: link(), role: LeConnRole::Peripheral, peer: phone(), encrypted: Some(true) });
     assert_eq!(b.at(32_001, Input::Snapshot(Ok(Snapshot { at: Instant(32_001), links, advertising: false, scanning: false, initiating: false, anchor: None }))).op, None);
     assert_eq!(b.run_to(600_000), []);
-    assert_eq!(b.core.omits_ask(b.now, &interval_now_ask(8, 8).unwrap()), Some(Omitted::Unanswered));
+    assert_eq!(b.core.omits_ask(b.now, &interval_now_ask(8, 8).unwrap()), Some(Omitted::Closed));
 }
 
 /// A resync that finds another link in the phone's place asks it.
@@ -323,6 +323,40 @@ fn an_ask_refused_busy_is_not_asked_once_the_chip_gives_up_on_the_one_before() {
     let out = b.at(29_000, Input::Radio(RadioEvent::ParamsUnanswered { link: link() }));
     assert_eq!(out.op, None);
     assert_eq!(b.run_to(120_000), []);
+}
+
+/// The chip refuses every ask of a link once it has given up on one there (HARDWARE.md): the first
+/// such refusal closes the link to asks, its timeout seen or not.
+#[test]
+fn a_refusal_for_good_closes_the_link_at_once() {
+    let mut b = asked_on_battery();
+    assert!(b.asked.take().is_some());
+    b.feed(Input::Submitted(Err(Failure { kind: FailureKind::Spent, native: 0x42 })));
+    assert_eq!(b.run_to(600_000), []);
+    assert_eq!(b.core.omits_ask(b.now, &interval_now_ask(8, 8).unwrap()), Some(Omitted::Closed));
+}
+
+/// The same refusal ending an ask the chip took, as a replay of the watch's trace may see it.
+#[test]
+fn a_refusal_for_good_after_the_ask_was_taken_closes_the_link() {
+    let mut b = asked_on_battery();
+    let id = b.accept();
+    b.at(1_400, Input::Radio(RadioEvent::Done(id, Err(Failure { kind: FailureKind::Spent, native: 0x42 }))));
+    assert_eq!(b.run_to(600_000), []);
+    assert_eq!(b.core.omits_ask(b.now, &interval_now_ask(8, 8).unwrap()), Some(Omitted::Closed));
+}
+
+/// Any other refusal after an expired ask is one of the link's refusals running: it is asked again.
+#[test]
+fn another_refusal_after_an_expired_ask_leaves_the_link_open() {
+    let mut b = asked_on_battery();
+    b.accept();
+    b.tick_until_asked(60_000);
+    assert!(b.asked.take().is_some());
+    assert_eq!(b.core.counters.timed_out, 1);
+    b.feed(Input::Submitted(Err(Failure { kind: FailureKind::Unknown, native: 0x41 })));
+    b.tick_until_asked(120_000);
+    assert!(matches!(b.asked, Some(Op::UpdateParams(l, _)) if l == link()), "{:?}", b.asked);
 }
 
 /// The central's answer ends the ask; a refusal counts as a failed update.
@@ -1033,7 +1067,7 @@ fn answers_past_an_operation_wait_for_room_to_follow_them() {
 fn an_answer_that_passed_is_followed_to_its_outcome() {
     let (mut b, id) = answer_passed();
     let failed = b.core.counters.failed;
-    b.at(6_200, Input::Radio(RadioEvent::Done(id, Err(Failure { kind: FailureKind::Security, native: 0x5A }))));
+    b.at(6_200, Input::Radio(RadioEvent::Done(id, Err(Failure { kind: FailureKind::Spent, native: 0x5A }))));
     assert_eq!(b.core.counters.failed, failed + 1);
     assert_eq!(b.core.passed().count(), 0);
     assert_eq!(b.core.pending().map(|p| p.op), Some(Op::RequestSecurity(link())), "the request on air is not its outcome's");

@@ -52,6 +52,25 @@ fn nothing_counted_says_so() {
     );
 }
 
+/// Interval requests the peer never answered are counted by peer: the phone's, a strap's, and
+/// none for a link the core does not hold.
+#[test]
+fn interval_requests_never_answered_are_counted_by_peer() {
+    let strap = wrist_ble::ConnHandle::new(0x0802);
+    let mut state = with_phone(true);
+    let params = wrist_ble::ConnParams::new(40, 40, 0, 400, 4).unwrap();
+    let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
+    state.centrals.links[0] = Some(wrist_ble::policy::CentralLink { link: strap, peer, slot: 0, params, granted: None, asks: wrist_ble::policy::Asks::OPEN });
+    let mut tally = Tally::NEW;
+    tally.step(t(0), &Input::Tick, &state, None);
+    assert!(!line(&tally, 0).contains("never answered"));
+    for link in [phone(), strap, strap, wrist_ble::ConnHandle::new(0x0803)] {
+        tally.step(t(100), &Input::Radio(RadioEvent::ParamsUnanswered { link }), &state, None);
+    }
+    assert_eq!(tally.unanswered, [1, 2]);
+    assert!(line(&tally, 200).contains("; interval requests never answered: phone 1, straps 2; "), "{}", line(&tally, 200));
+}
+
 #[test]
 fn failures_are_counted_by_kind_and_code() {
     let mut tally = Tally::NEW;

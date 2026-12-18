@@ -16,6 +16,7 @@ pub mod transition;
 use crate::{Activities, ConnHandle, ConnParams, Instant, LinkParams, PeerAddr, MAX_LINKS};
 
 use crate::policy::chip::ChipMachine;
+use crate::policy::engine::REFUSALS;
 use crate::policy::goals::{Want, MAX_PERIPHERALS};
 use crate::policy::peripheral::Peripheral;
 use crate::policy::phone::Phone;
@@ -67,8 +68,35 @@ pub struct CentralLink {
     pub params: ConnParams,
     /// What the chip last reported the link runs, if it has.
     pub granted: Option<LinkParams>,
-    /// The peer refused an update: the link is kept as it is until it goes.
-    pub held: bool,
+    pub asks: Asks,
+}
+
+/// How a link takes this device's asks for new parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asks {
+    /// Asked as wanted, with the chip's refusals running since it last took one.
+    Open { refused: u8 },
+    /// Asked nothing more until the link goes.
+    Closed,
+}
+
+impl Asks {
+    pub const OPEN: Self = Self::Open { refused: 0 };
+
+    /// The chip took one.
+    #[must_use]
+    pub fn taken(self) -> Self {
+        if self == Self::Closed { self } else { Self::OPEN }
+    }
+
+    /// The chip refused one, not busy: closed at [`REFUSALS`] running.
+    #[must_use]
+    pub fn refused(self) -> Self {
+        match self {
+            Self::Open { refused } if refused + 1 < REFUSALS => Self::Open { refused: refused + 1 },
+            _ => Self::Closed,
+        }
+    }
 }
 
 impl Centrals {
@@ -91,7 +119,22 @@ pub struct Peer {
     pub machine: Peripheral,
 }
 
+/// The peer at the other end of a link the core holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holder {
+    Phone(PeerAddr),
+    Strap(PeerAddr),
+}
+
 impl State {
+    #[must_use]
+    pub fn holder(&self, link: ConnHandle) -> Option<Holder> {
+        match self.phone {
+            Phone::Up(l) if l.link == link => Some(Holder::Phone(l.peer)),
+            _ => self.centrals.link(link).map(|c| Holder::Strap(c.peer)),
+        }
+    }
+
     pub const OFF: Self = Self {
         chip: ChipMachine::OFF,
         phone: Phone::Off,

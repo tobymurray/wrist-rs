@@ -225,9 +225,9 @@ pub enum FailureKind {
     NoResources,
     /// No outcome by the driver's deadline.
     Timeout,
-    /// The Security Manager cannot act on the link, as on a security request after its timeout
-    /// there (HARDWARE.md): no outcome follows.
-    Security,
+    /// Refused on this link until it goes, as a security request or a parameter ask after the
+    /// chip's timeout of one there (HARDWARE.md): no outcome follows.
+    Spent,
     /// The link failed as it was being set up (HCI 0x3E).
     NotEstablished,
     Unknown,

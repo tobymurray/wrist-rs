@@ -215,6 +215,7 @@ pub struct Fake {
     divergences: Vec<Divergence>,
     /// Events dropped from here on until this many have gone.
     lose: usize,
+    lose_timeouts: bool,
     pub notes: Vec<(Instant, Note)>,
 }
 
@@ -281,6 +282,7 @@ impl Fake {
             initiating: None,
             divergences: Vec::new(),
             lose: 0,
+            lose_timeouts: false,
             notes: Vec::new(),
         }
     }
@@ -399,6 +401,11 @@ impl Fake {
     /// The next `n` events are lost; the chip says so in the place of each.
     pub fn lose_events(&mut self, n: usize) {
         self.lose = n;
+    }
+
+    /// Every timeout the chip gives on a request the central never answers is lost.
+    pub fn lose_timeouts(&mut self) {
+        self.lose_timeouts = true;
     }
 
     /// A packet the driver does not know.
@@ -962,6 +969,9 @@ impl Fake {
                 link.asking = None;
                 link.updating = None;
                 link.unanswered = true;
+                if self.lose_timeouts {
+                    self.lose = self.lose.max(1);
+                }
                 self.emit(RadioEvent::ParamsUnanswered { link: l });
                 self.end(id);
             }
