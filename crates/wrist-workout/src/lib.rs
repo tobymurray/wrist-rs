@@ -92,10 +92,10 @@ pub use wrist_flash::nor::fake;
 pub mod fit;
 pub use wrist_flash::nor as flash;
 pub mod format;
-pub mod sample;
 mod log;
 pub mod read;
 pub mod record;
+pub mod sample;
 
 pub use flash::{Flash, Unreadable};
 pub use format::{Channels, Header, NO_READING};

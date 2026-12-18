@@ -6,8 +6,8 @@ use fit_encoder::{
 };
 
 use crate::flash::Flash;
-use crate::sample::Sample;
 use crate::read::{self, Event, Summary};
+use crate::sample::Sample;
 
 // UNA's identity for activity files: UNA's SDK, `Libs/Header/SDK/Fit/FitProfile.hpp`.
 
@@ -187,7 +187,10 @@ fn emit<F: Flash>(
                         record = record.heart_rate(bpm);
                     }
                     let position = sample.position.and_then(|(lat, lon)| {
-                        fit_encoder::Position::from_degrees(f64::from(lat) / 1e7, f64::from(lon) / 1e7)
+                        fit_encoder::Position::from_degrees(
+                            f64::from(lat) / 1e7,
+                            f64::from(lon) / 1e7,
+                        )
                     });
                     if let (Some(position), Some(here)) = (position, sample.position) {
                         let step = last_position.map_or(0.0, |from| metres_between(from, here));

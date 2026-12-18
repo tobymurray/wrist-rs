@@ -179,10 +179,13 @@ impl Plan {
     /// The plan a stored header was started with, if the watch's.
     #[must_use]
     pub fn of(header: &Header) -> Option<Self> {
-        Kind::ALL.into_iter().flat_map(|kind| [Self::new(kind, false), Self::new(kind, true)]).find(|plan| {
-            let start = plan.start(header.start_utc, header.zone_quarters);
-            (start.sport, start.sub_sport, start.channels) == (header.sport, header.sub_sport, header.channels)
-        })
+        Kind::ALL.into_iter().flat_map(|kind| [Self::new(kind, false), Self::new(kind, true)]).find(
+            |plan| {
+                let start = plan.start(header.start_utc, header.zone_quarters);
+                (start.sport, start.sub_sport, start.channels)
+                    == (header.sport, header.sub_sport, header.channels)
+            },
+        )
     }
 }
 
