@@ -95,6 +95,7 @@ pub mod format;
 mod log;
 pub mod read;
 pub mod record;
+pub mod sample;
 
 pub use flash::{Flash, Unreadable};
 pub use format::{Channels, Header, NO_READING};

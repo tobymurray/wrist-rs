@@ -481,13 +481,21 @@ pub struct Workout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recording {
     /// None is: the seconds one records before the log drops one not archived, if the log is
-    /// there, and why a start tried from the page is refused.
-    Ready { room_s: Option<u32>, refused: Option<Refusal> },
+    /// there, why a start tried from the page is refused, and whether the next records a route,
+    /// if the page offers one.
+    Ready { room_s: Option<u32>, refused: Option<Refusal>, route: Option<bool> },
     /// None is, and a start warned that the log has room for about `left` more before it drops
     /// one not yet archived.
     Warning { left: u32 },
-    /// Since the start, and the stop's confirmation asked.
-    Running { elapsed_s: u32, laps: u32, confirm: bool },
+    /// Since the start, the stop's confirmation asked, and the receiver, if it records a route.
+    Running { elapsed_s: u32, laps: u32, confirm: bool, route: Option<Route> },
+}
+
+/// The receiver during a workout recording a route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Searching,
+    Fixed,
 }
 
 impl Workout {
@@ -508,6 +516,7 @@ impl Workout {
 const WORKOUT_HEART: [i32; 2] = [115, 143];
 const WORKOUT_ROOM: i32 = 172;
 const WORKOUT_HINT: i32 = 198;
+const WORKOUT_GPS_HINT: i32 = 214;
 const WORKOUT_ELAPSED: i32 = 130;
 const WORKOUT_HEART_RUNNING: i32 = 162;
 const WORKOUT_LAPS: i32 = 188;
@@ -522,8 +531,18 @@ const WORKOUT_ANSWER: [i32; 2] = [158, 182];
 #[must_use]
 pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
-    if let Some(symbol) = w.symbol {
-        b.at(faces.words, SENSOR_SYMBOL, |l| push_symbol(l, symbol));
+    let pin = match w.recording {
+        Recording::Running { route: Some(Route::Searching), .. } => Some(Mark::Hollow),
+        Recording::Running { route: Some(Route::Fixed), .. } => Some(Mark::Solid),
+        _ => None,
+    };
+    match (pin, w.symbol) {
+        (Some(mark), strap) => {
+            let pin = Symbol { shape: Shape::Gps, mark, tint: Tint::Ink };
+            b.at(faces.words, SENSOR_SYMBOL, |l| beside(l, strap, |l| push_symbol(l, pin)));
+        }
+        (None, Some(symbol)) => b.at(faces.words, SENSOR_SYMBOL, |l| push_symbol(l, symbol)),
+        (None, None) => {}
     }
     let title = sport_title(w.title);
     b.at(faces.words, TITLE, |l| locale.message(l, title));
@@ -536,10 +555,13 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
         }
     };
     match w.recording {
-        Recording::Ready { room_s, refused } => {
+        Recording::Ready { room_s, refused, route } => {
             b.wrapped(faces.words, WORKOUT_HEART, heart(w.state));
             if let Some(s) = room_s {
                 b.at(faces.id, WORKOUT_ROOM, |l| locale.message(l, Msg::WorkoutRoom { h: s / 3600, m: s / 60 % 60 }));
+            }
+            if let Some(on) = route {
+                b.at(faces.id, WORKOUT_GPS_HINT, |l| locale.message(l, if on { Msg::WorkoutGpsOn } else { Msg::WorkoutGpsOff }));
             }
             b.at(faces.id, WORKOUT_HINT, |l| match refused {
                 None => locale.message(l, Msg::WorkoutSelectStarts),
@@ -566,7 +588,7 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
             b.at(faces.id, WORKOUT_ANSWER[0], |l| locale.message(l, Msg::WorkoutSelectStops));
             b.at(faces.id, WORKOUT_ANSWER[1], |l| locale.message(l, Msg::WorkoutBackKeepsGoing));
         }
-        Recording::Running { elapsed_s, laps, confirm: false } => {
+        Recording::Running { elapsed_s, laps, confirm: false, .. } => {
             let mut line = Line::new();
             let font = if push_elapsed(&mut line, elapsed_s).is_ok() && fits(&faces.charge, WORKOUT_ELAPSED, &line) { faces.charge } else { faces.words };
             b.at(font, WORKOUT_ELAPSED, |l| push_elapsed(l, elapsed_s));

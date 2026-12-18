@@ -187,14 +187,14 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
 /// The workout page's extremes: every refusal, the widest room and recording, the stop's
 /// question, and a start's warnings.
 fn workouts() -> Vec<(String, Recording)> {
-    let mut all = vec![("ready-unmounted".to_owned(), Recording::Ready { room_s: None, refused: None })];
+    let mut all = vec![("ready-unmounted".to_owned(), Recording::Ready { room_s: None, refused: None, route: None })];
     for refused in [None, Some(Refusal::Clock), Some(Refusal::Log)] {
-        all.push((format!("ready-{refused:?}"), Recording::Ready { room_s: Some(99 * 3600 + 59 * 60), refused }));
+        all.push((format!("ready-{refused:?}"), Recording::Ready { room_s: Some(99 * 3600 + 59 * 60), refused, route: None }));
     }
     for (elapsed_s, laps) in [(0, 0), (1, 1), (99 * 3600 + 59 * 60 + 59, 9_999)] {
-        all.push((format!("running-{elapsed_s}-{laps}"), Recording::Running { elapsed_s, laps, confirm: false }));
+        all.push((format!("running-{elapsed_s}-{laps}"), Recording::Running { elapsed_s, laps, confirm: false, route: None }));
     }
-    all.push(("confirm".to_owned(), Recording::Running { elapsed_s: 1, laps: 1, confirm: true }));
+    all.push(("confirm".to_owned(), Recording::Running { elapsed_s: 1, laps: 1, confirm: true, route: None }));
     for left in [0, 4, 888] {
         all.push((format!("warning-{left}"), Recording::Warning { left }));
     }

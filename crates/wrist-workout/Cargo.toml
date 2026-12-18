@@ -12,6 +12,7 @@ std = []
 
 [dependencies]
 fit-encoder = "0.2.0"
+libm = "0.2"
 wrist-flash = { path = "../wrist-flash" }
 
 [dev-dependencies]

@@ -65,6 +65,10 @@ stock version is not supported until they name it.
   pressing it again. The face marks a recording with a dot, and
   [`tools/wrist-fit.py`](tools/wrist-fit.py) saves a workout as a FIT file. FIT records the
   three workout kinds as cardio training, squash under racket, and volleyball with the generic sub-sport.
+  On watches with the GPS module, hold Select on the idle cardio workout page to toggle GPS, then tap
+  Select to start. A hollow pin means searching and a solid pin means the watch has a fix.
+  GPS cardio adds the route to the FIT file and powers the receiver down when the session ends.
+  From the console, use `workout start gps` to opt in and `gps` to check the receiver.
 - Never writes UNA's bootloader or shared library, so the stock firmware is always one recovery
   away. The installer records its outcome in a page the library leaves blank.
 

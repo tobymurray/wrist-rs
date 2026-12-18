@@ -6,8 +6,8 @@ use fit_encoder::{
 };
 
 use crate::flash::Flash;
-use crate::format::NO_READING;
 use crate::read::{self, Event, Summary};
+use crate::sample::Sample;
 
 // UNA's identity for activity files: UNA's SDK, `Libs/Header/SDK/Fit/FitProfile.hpp`.
 
@@ -147,8 +147,23 @@ fn device<'a>(c: &Creator<'a>) -> Device<'a> {
     d
 }
 
+/// The Earth's mean radius (IUGG).
+const EARTH_RADIUS_M: f64 = 6_371_008.8;
+
+/// The great-circle distance between two positions in 1e-7 degrees.
+fn metres_between(from: (i32, i32), to: (i32, i32)) -> f64 {
+    let radians = |e7: i32| (f64::from(e7) * 1e-7).to_radians();
+    let (lat0, lat1) = (radians(from.0), radians(to.0));
+    let half_lat = (lat1 - lat0) / 2.0;
+    let half_lon = (radians(to.1) - radians(from.1)) / 2.0;
+    let (sin_lat, sin_lon) = (libm::sin(half_lat), libm::sin(half_lon));
+    let h = sin_lat * sin_lat + libm::cos(lat0) * libm::cos(lat1) * sin_lon * sin_lon;
+    2.0 * EARTH_RADIUS_M * libm::asin(libm::sqrt(h.min(1.0)))
+}
+
 /// Writes the activity's messages: the start, a session of its sport, a record for each
-/// second with a heart rate (a strap's 0, no contact, is left out like no reading), the timer
+/// second with a heart rate or a position (a strap's 0, no contact, is left out like no
+/// reading) and with it the distance from the last position, the timer
 /// stopping and starting with each pause, its laps, and the end.
 fn emit<F: Flash>(
     f: &mut F,
@@ -158,6 +173,7 @@ fn emit<F: Flash>(
 ) -> Result<(), RenderError> {
     let anchor = plan.anchor;
     let at = |elapsed: u32| anchor.checked_add(elapsed).ok_or(RenderError::NoDate);
+    let mut last_position = None;
     let found = read::events(f, plan.summary.at, |event| -> Result<(), RenderError> {
         match event {
             Event::Start(h) => {
@@ -165,8 +181,25 @@ fn emit<F: Flash>(
                 w.session(anchor, Sport::new(h.sport), SubSport::new(h.sub_sport))?;
             }
             Event::Sample { elapsed, frame } => {
-                if let Some(&bpm) = frame.first().filter(|&&b| b != NO_READING && b != 0) {
-                    w.record(&Record::new(at(elapsed)?).heart_rate(bpm))?;
+                if let Some(sample) = Sample::decode(plan.summary.header.channels, frame) {
+                    let mut record = Record::new(at(elapsed)?);
+                    if let Some(bpm) = sample.heart_rate {
+                        record = record.heart_rate(bpm);
+                    }
+                    let position = sample.position.and_then(|(lat, lon)| {
+                        fit_encoder::Position::from_degrees(
+                            f64::from(lat) / 1e7,
+                            f64::from(lon) / 1e7,
+                        )
+                    });
+                    if let (Some(position), Some(here)) = (position, sample.position) {
+                        let step = last_position.map_or(0.0, |from| metres_between(from, here));
+                        record = record.position(position).distance_advanced_meters(step);
+                        last_position = Some(here);
+                    }
+                    if sample.heart_rate.is_some() || position.is_some() {
+                        w.record(&record)?;
+                    }
                 }
             }
             Event::Pause(t) => w.pause(at(t)?)?,

@@ -68,14 +68,14 @@ fn workout(form: &[String]) -> Workout {
                 _ => panic!("clock or log"),
             });
             let room_s = arg(room).map(|r| r.parse().expect("seconds"));
-            strap(s, Recording::Ready { room_s, refused })
+            strap(s, Recording::Ready { room_s, refused, route: None })
         }
         [running, s, elapsed, laps] if running == "running" => {
-            let running = Recording::Running { elapsed_s: elapsed.parse().expect("seconds"), laps: laps.parse().expect("laps"), confirm: false };
+            let running = Recording::Running { elapsed_s: elapsed.parse().expect("seconds"), laps: laps.parse().expect("laps"), confirm: false, route: None };
             strap(s, running)
         }
         [warning, s, left] if warning == "warning" => strap(s, Recording::Warning { left: left.parse().expect("workouts") }),
-        [stop, s] if stop == "stop" => strap(s, Recording::Running { elapsed_s: 0, laps: 0, confirm: true }),
+        [stop, s] if stop == "stop" => strap(s, Recording::Running { elapsed_s: 0, laps: 0, confirm: true, route: None }),
         _ => panic!("ready, warning, running or stop, and its values"),
     }
 }

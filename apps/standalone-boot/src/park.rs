@@ -25,8 +25,6 @@ use crate::uart::Uart;
 /// The lines held low.
 pub struct Pins {
     pub emmc_en: Peri<'static, peripherals::PD10>,
-    pub gnss_en: Peri<'static, peripherals::PG5>,
-    pub gnss_wake: Peri<'static, peripherals::PD1>,
     /// With the `ble` feature, `ble.rs` holds it instead.
     #[cfg(not(feature = "ble"))]
     pub ble_rst: Peri<'static, peripherals::PA8>,
@@ -87,8 +85,6 @@ pub fn park(pins: Pins, sensor_bus: Option<&mut I2c<'static, Blocking, Master>>,
         }
     }
     hold_low(pins.emmc_en);
-    hold_low(pins.gnss_en);
-    hold_low(pins.gnss_wake);
     #[cfg(not(feature = "ble"))]
     hold_low(pins.ble_rst);
     hold_low(pins.body_rst);

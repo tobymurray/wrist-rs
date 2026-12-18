@@ -1848,6 +1848,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrist-nmea"
+version = "0.0.0"
+
+[[package]]
 name = "wrist-settings"
 version = "0.0.0"
 dependencies = [
@@ -1861,6 +1865,7 @@ version = "0.0.0"
 dependencies = [
  "fit-encoder 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "fitparser",
+ "libm",
  "proptest",
  "rustyfit",
  "wrist-flash",

@@ -96,7 +96,8 @@ and **`BLE_BOOT_SPI_IRQ` is `TX_INT0` (PA9)**. On the GNSS module: **`GNSS_EN` i
 is `RX_INT1` (**PA3**, `USART2_RX`), `WAKE_HOST_TO_GNSS` is `SCK` (PD1), `WAKE_GNSS_TO_HOST`
 is `MOSI` (PC3), `MAG_INT` is `MISO` (PC2), `RTC_EINT` is `CS` (PB12), `IMU_INT` is `INT2`
 (PA1). `GNSS_EN` goes to the AG3335M's enable and, via the chip's `EXT_PWR_EN`, switches
-the module's own 1.8 V LDO.
+the module's own 1.8 V LDO. **MEASURED**: with PG5 and PD1 high the receiver sends NMEA on PA3 at 921600 8N1, and
+the first fix from power-on, with no aiding, outdoors, came 2 min 4 s later (2026-12-17, one run).
 
 The IMU and magnetometer are on the GNSS module, so a watch without that module has no
 IMU. GNSS talks UART, not I2C; the I2C pair on that module reaches the IMU,
@@ -684,7 +685,7 @@ watchdog reset.
 
 ## What the image turns off
 
-At boot ([`apps/standalone-boot/src/park.rs`](apps/standalone-boot/src/park.rs)); **MEASURED** in place by the report, the current it saves not yet:
+At boot ([`apps/standalone-boot/src/park.rs`](apps/standalone-boot/src/park.rs), and `main` for the GNSS lines); **MEASURED** in place by the report, the current it saves not yet:
 
 - **The eMMC.** The bootloader hands over with it powered and SDMMC1 clocked (about 3 mA,
   above). SDMMC1 is powered off and its clock gated, its six lines set to analog so the
@@ -693,7 +694,8 @@ At boot ([`apps/standalone-boot/src/park.rs`](apps/standalone-boot/src/park.rs))
   `WAKE_HOST_TO_GNSS` (PD1), `SENSORBODY_RST_L` (PF13) and the body slot's CS (PG12),
   `ALTIMETER_EN` (PG0), `HAPTIC_RST_N` (PF2), `BUZZER_EN1/2` (PB9, PD5). Each is a
   core-board enable or a slot's active-low reset, so low is safe whatever module is fitted.
-  The image raises PF2 only while a pattern plays or the console's probe runs ("Haptics").
+  The image raises PF2 only while a pattern plays or the console's probe runs ("Haptics"),
+  and the GNSS lines only while a workout records a route.
   The BMI270 and BMM350 sit on the GNSS module's own supply whatever `GNSS_EN` says; each
   gets a soft reset (`CMD` 0x7E = 0xB6) into suspend, only when the slot's EEPROM names the
   expected module.

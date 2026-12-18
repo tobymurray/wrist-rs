@@ -77,6 +77,12 @@ pub struct Channels(u16);
 impl Channels {
     /// Heart rate: one byte, beats a minute, [`NO_READING`] when none arrived that second.
     pub const HEART_RATE: Self = Self(1);
+    /// Latitude then longitude, each a little-endian `i32` of 1e-7 degrees, [`NO_POSITION`] for
+    /// both without a fix.
+    pub const POSITION: Self = Self(4);
+
+    /// Each channel this crate knows, with its bytes in a frame, in bit order.
+    const WIDTHS: [(Self, u8); 2] = [(Self::HEART_RATE, 1), (Self::POSITION, 8)];
 
     /// Channels from their bits, including any this crate does not know.
     #[must_use]
@@ -90,21 +96,47 @@ impl Channels {
         self.0
     }
 
+    /// These channels and `other`'s.
+    #[must_use]
+    pub const fn and(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Whether every channel of `other` is among these.
+    #[must_use]
+    pub const fn has(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
     /// The bytes of one second, or `None` with a channel this crate does not know or none.
     #[must_use]
     pub const fn frame_len(self) -> Option<u8> {
-        match self.0 {
-            1 => Some(1),
-            _ => None,
+        let mut rest = self.0;
+        let mut len: u8 = 0;
+        let mut widths: &[(Self, u8)] = &Self::WIDTHS;
+        while let Some((&(channel, width), tail)) = widths.split_first() {
+            if rest & channel.0 != 0 {
+                rest &= !channel.0;
+                len = len.saturating_add(width);
+            }
+            widths = tail;
+        }
+        if rest != 0 || len == 0 {
+            None
+        } else {
+            Some(len)
         }
     }
 
-    /// Seconds one quad-word of samples holds.
+    /// Seconds one quad-word of samples holds, or `None` for a frame that does not fit one.
     #[must_use]
     pub const fn frames_per_quad(self) -> Option<u8> {
         match self.frame_len() {
             #[allow(clippy::cast_possible_truncation, reason = "SAMPLE_BYTES fits a u8")]
-            Some(len) => (SAMPLE_BYTES as u8).checked_div(len),
+            Some(len) => match (SAMPLE_BYTES as u8).checked_div(len) {
+                Some(0) | None => None,
+                fit => fit,
+            },
             None => None,
         }
     }
@@ -113,6 +145,18 @@ impl Channels {
 /// A heart rate byte for a second with no reading: no strap, no contact or nothing received.
 /// Distinct from 0, which is what the strap sent.
 pub const NO_READING: u8 = 0xFF;
+
+/// Both coordinates of a second with no fix.
+pub const NO_POSITION: i32 = i32::MAX;
+
+/// A stored heart rate byte as a reading: neither [`NO_READING`] nor a strap's 0 for no contact.
+#[must_use]
+pub const fn reading(byte: u8) -> Option<u8> {
+    match byte {
+        NO_READING | 0 => None,
+        bpm => Some(bpm),
+    }
+}
 
 /// What an activity's header holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
