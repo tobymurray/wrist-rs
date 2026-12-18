@@ -599,7 +599,9 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             uart.write_line("[usb]   flash ecc-test: reads ST's 1-bit and 2-bit ECC test words; the NMI must catch the second");
             uart.write_line("[usb]   flash log-test: erases each workout log page, programs and reads back a quad-word, and erases it again, emptying the log; not while a workout is recorded");
             crate::workout::write_usage(uart);
-            uart.write_line("[usb]   workout: records heart rate once a second into flash; start without a kind records cardio; bare workout shows the current recording or how much recording time is left");
+            uart.write_line("[usb]   workout: one sample a second into flash; start without a kind records cardio, start rowing needs a PM5 (`ble pm5`) and stops rather than drop an activity not archived; bare workout shows the current recording or how much recording time is left");
+            #[cfg(feature = "ble")]
+            uart.write_line("[usb]   ble pm5 [<address> (random)|<address> (public)|off|retry]: connect a Concept2 PM5; bare, its status. Choose Connect on the PM5 first. Its address is not saved across resets");
             uart.write_line("[usb]   workout list: the stored activities, about how many more fit before the log drops its oldest not archived, and any it dropped; mark <id>: archived, so dropping it loses nothing; dump: the log's quad-words, which tools/wrist-fit.py saves an activity from");
             uart.pace().await;
             #[cfg(feature = "ble")]

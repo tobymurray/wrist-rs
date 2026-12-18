@@ -64,7 +64,9 @@ stock version is not supported until they name it.
   sport's workout page, lapped with Select, and stopped by holding Select and
   pressing it again. The face marks a recording with a dot, and
   [`tools/wrist-fit.py`](tools/wrist-fit.py) saves a workout as a FIT file. FIT records the
-  three workout kinds as cardio training, squash under racket, and volleyball with the generic sub-sport.
+  workout kinds as cardio training, squash under racket, volleyball with the generic sub-sport,
+  and indoor rowing. A row also records distance, speed, stroke rate and power from a Concept2
+  PM5 chosen on its workout page; [BUILDING.md](BUILDING.md#on-the-watch) explains the controls.
   On watches with the GPS module, hold Select on the idle cardio workout page to toggle GPS, then tap
   Select to start. A hollow pin means searching and a solid pin means the watch has a fix.
   GPS cardio adds the route to the FIT file and powers the receiver down when the session ends.

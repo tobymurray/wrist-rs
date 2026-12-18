@@ -2,6 +2,25 @@ use wrist_display::glass::pages::{compose_picker, ChosenPage, Label, Picker, Pic
 use wrist_display::glass::symbols::{symbol, Mark, Shape};
 use wrist_display::glass::text::{Placed, Tint};
 
+#[test]
+fn pm5_picker_names_the_rower_without_a_heart_rate_symbol() {
+    use wrist_display::glass::pages::{ATKINSON, POPPINS};
+    let row = PickerRow::Sensor { label: Label::new("PM5 431337826 Row"), chosen: true };
+    for faces in [&ATKINSON, &POPPINS] {
+        let p = Picker { target: wrist_logic::pages::Target::Rower, ..Picker::window(&[row], 0, PickerScan::Done) };
+        let (glass, short) = compose_picker(&p, &EN_GB, faces);
+        assert_eq!(short, 0);
+        let text: Vec<_> = glass.lines().map(Placed::text).collect();
+        assert_eq!(text[0], "CHOOSE PM5");
+        assert_eq!(text[1].trim_start_matches('>').trim_start(), "PM5 431337826 Row");
+        assert_eq!(text[2], "Select chooses");
+        let p = Picker { page: Some(ChosenPage { label: Label::new("PM5 431337826 Row"), try_again: true, selected: 0 }), ..p };
+        let (glass, short) = compose_picker(&p, &EN_GB, faces);
+        assert_eq!(short, 0);
+        assert_eq!(glass.lines().next().unwrap().text(), "CHOOSE PM5");
+    }
+}
+
 fn row(n: u8) -> PickerRow {
     PickerRow::Sensor { label: Label::new(&format!("strap {n}")), chosen: false }
 }

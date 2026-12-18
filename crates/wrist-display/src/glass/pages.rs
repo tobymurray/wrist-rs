@@ -13,9 +13,9 @@ use crate::panel::Rotation;
 
 use wrist_ble::policy::phone::Ask;
 use wrist_ble::policy::status::{PhoneStatus, Unreachable};
-use wrist_logic::pages::{Kind, LogicalButton};
+use wrist_logic::pages::{Kind, LogicalButton, Target};
 use wrist_logic::wear::{PhysicalButton, WearOrientation};
-use wrist_logic::workout::Refusal;
+use wrist_logic::workout::{Refusal, RowerState};
 
 use crate::glass::peers::{phone_link, Reading, Row, Sensor};
 use crate::glass::symbols::{symbol, Mark, Shape, Symbol, RECORDING};
@@ -460,6 +460,7 @@ pub const fn sport_title(sport: Kind) -> Msg {
         Kind::Cardio => Msg::WorkoutTitle,
         Kind::Squash => Msg::WorkoutSquashTitle,
         Kind::Volleyball => Msg::WorkoutVolleyballTitle,
+        Kind::Rowing => Msg::WorkoutRowingTitle,
     }
 }
 
@@ -468,6 +469,8 @@ pub const fn sport_title(sport: Kind) -> Msg {
 pub struct Workout {
     /// The kind being recorded, or the kind this page starts while idle.
     pub title: Kind,
+    /// The PM5 indoor rowing records from; `None` for the other sports.
+    pub rower: Option<RowerState>,
     /// The strap's symbol as the face's row shows it.
     pub symbol: Option<Symbol>,
     /// The strap's current heart rate.
@@ -503,13 +506,37 @@ impl Workout {
     #[must_use]
     pub fn of(sensor: &Sensor, recording: Recording) -> Self {
         let bpm = sensor.reading.filter(|r| r.stale_s.is_none()).map(|r| r.value);
-        Self { title: Kind::Cardio, symbol: sensor.symbol, bpm, state: sensor.state, recording }
+        Self { title: Kind::Cardio, rower: None, symbol: sensor.symbol, bpm, state: sensor.state, recording }
     }
 
-    /// The same page under `title`.
+    /// The same page under `title`, a sport that records no PM5.
     #[must_use]
     pub const fn titled(self, title: Kind) -> Self {
-        Self { title, ..self }
+        Self { title, rower: None, ..self }
+    }
+
+    /// The same page for indoor rowing, recording from `rower`.
+    #[must_use]
+    pub const fn rowing(self, rower: RowerState) -> Self {
+        Self { title: Kind::Rowing, rower: Some(rower), ..self }
+    }
+}
+
+fn rower_message(state: RowerState) -> Msg {
+    match state {
+        RowerState::Unselected => Msg::WorkoutConnectRower,
+        RowerState::Connecting => Msg::WorkoutRowerConnecting,
+        RowerState::Connected => Msg::WorkoutRowerConnected,
+        RowerState::Failed => Msg::WorkoutRowerFailed,
+    }
+}
+
+fn rower_hint(state: RowerState) -> Msg {
+    match state {
+        RowerState::Unselected => Msg::WorkoutSelectConnects,
+        RowerState::Connecting => Msg::WorkoutRowerWait,
+        RowerState::Connected => Msg::WorkoutSelectStarts,
+        RowerState::Failed => Msg::WorkoutRowerRetry,
     }
 }
 
@@ -531,12 +558,15 @@ const WORKOUT_ANSWER: [i32; 2] = [158, 182];
 #[must_use]
 pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
+    // Indoor rowing names its PM5 where the strap's symbol and state would be.
+    let rower = w.rower;
+    let rowing = rower.is_some();
     let pin = match w.recording {
         Recording::Running { route: Some(Route::Searching), .. } => Some(Mark::Hollow),
         Recording::Running { route: Some(Route::Fixed), .. } => Some(Mark::Solid),
         _ => None,
     };
-    match (pin, w.symbol) {
+    match (pin, w.symbol.filter(|_| !rowing)) {
         (Some(mark), strap) => {
             let pin = Symbol { shape: Shape::Gps, mark, tint: Tint::Ink };
             b.at(faces.words, SENSOR_SYMBOL, |l| beside(l, strap, |l| push_symbol(l, pin)));
@@ -545,18 +575,26 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
         (None, None) => {}
     }
     let title = sport_title(w.title);
-    b.at(faces.words, TITLE, |l| locale.message(l, title));
+    b.at(if rowing { faces.id } else { faces.words }, TITLE, |l| locale.message(l, title));
     // While recording the symbol alone says what the strap is doing, as on the face.
     let heart = |state: Option<Msg>| {
-        move |l: &mut Line| match (w.bpm, state) {
-            (Some(bpm), _) => locale.message(l, Msg::WorkoutBpm { bpm: u32::from(bpm) }),
-            (None, Some(state)) => locale.message(l, state),
-            (None, None) => locale.message(l, Msg::WorkoutNoHeartRate),
+        move |l: &mut Line| match (w.bpm, state, rower) {
+            (_, _, Some(rower @ (RowerState::Unselected | RowerState::Connecting | RowerState::Failed))) => locale.message(l, rower_message(rower)),
+            (None, _, Some(RowerState::Connected)) => locale.message(l, Msg::WorkoutRowerConnected),
+            (Some(bpm), _, _) => locale.message(l, Msg::WorkoutBpm { bpm: u32::from(bpm) }),
+            (None, Some(state), None) => locale.message(l, state),
+            (None, None, None) => locale.message(l, Msg::WorkoutNoHeartRate),
         }
     };
     match w.recording {
         Recording::Ready { room_s, refused, route } => {
-            b.wrapped(faces.words, WORKOUT_HEART, heart(w.state));
+            match rower {
+                Some(rower) => b.wrapped(faces.words, WORKOUT_HEART, |l| locale.message(l, rower_message(rower))),
+                None => b.wrapped(faces.words, WORKOUT_HEART, heart(w.state)),
+            }
+            if rower == Some(RowerState::Connecting) {
+                b.at(faces.id, WORKOUT_HEART[1], |l| locale.message(l, Msg::WorkoutRowerBack));
+            }
             if let Some(s) = room_s {
                 b.at(faces.id, WORKOUT_ROOM, |l| locale.message(l, Msg::WorkoutRoom { h: s / 3600, m: s / 60 % 60 }));
             }
@@ -564,10 +602,13 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
                 b.at(faces.id, WORKOUT_GPS_HINT, |l| locale.message(l, if on { Msg::WorkoutGpsOn } else { Msg::WorkoutGpsOff }));
             }
             b.at(faces.id, WORKOUT_HINT, |l| match refused {
-                None => locale.message(l, Msg::WorkoutSelectStarts),
+                None => locale.message(l, rower.map_or(Msg::WorkoutSelectStarts, rower_hint)),
                 Some(why) => l.tinted(Tint::Amber, |l| {
                     locale.message(l, match why {
                         Refusal::Clock => Msg::WorkoutSetClock,
+                        Refusal::Rower => Msg::WorkoutConnectRower,
+                        Refusal::RowerWaiting => Msg::WorkoutRowerWait,
+                        Refusal::RowerFailed => Msg::WorkoutRowerRetry,
                         Refusal::Log => Msg::WorkoutLogFailed,
                     })
                 }),
@@ -575,11 +616,12 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
         }
         Recording::Warning { left } => {
             b.at(faces.words, WORKOUT_STOP, |l| match left {
+                0 if rowing => locale.message(l, Msg::WorkoutRowingRoomLow),
                 0 => locale.message(l, Msg::WorkoutRoomNone),
                 n => locale.message(l, Msg::WorkoutRoomFor { n }),
             });
             b.wrapped(faces.id, WORKOUT_ANSWER, |l| {
-                l.tinted(Tint::Amber, |l| locale.message(l, if left == 0 { Msg::WorkoutOldestNotUploadedLost } else { Msg::WorkoutOldestLost }))
+                l.tinted(Tint::Amber, |l| locale.message(l, if rowing { Msg::WorkoutRowingStopsWhenFull } else if left == 0 { Msg::WorkoutOldestNotUploadedLost } else { Msg::WorkoutOldestLost }))
             });
             b.at(faces.id, WORKOUT_HOLD, |l| locale.message(l, Msg::WorkoutSelectStartsAnyway));
         }
@@ -592,7 +634,11 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
             let mut line = Line::new();
             let font = if push_elapsed(&mut line, elapsed_s).is_ok() && fits(&faces.charge, WORKOUT_ELAPSED, &line) { faces.charge } else { faces.words };
             b.at(font, WORKOUT_ELAPSED, |l| push_elapsed(l, elapsed_s));
-            b.at(faces.words, WORKOUT_HEART_RUNNING, heart(None));
+            let heart_font = match (rower, w.bpm) {
+                (Some(RowerState::Connected), Some(_)) | (None, _) => faces.words,
+                (Some(_), _) => faces.id,
+            };
+            b.at(heart_font, WORKOUT_HEART_RUNNING, heart(None));
             b.at(faces.id, WORKOUT_LAPS, |l| locale.message(l, Msg::WorkoutLaps { n: laps }));
             b.at(faces.id, WORKOUT_HOLD, |l| locale.message(l, Msg::WorkoutHoldToStop));
         }
@@ -715,6 +761,7 @@ pub const PICKER_ROWS: usize = 3;
 /// What the picker shows: the rows around the cursor, and its scan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Picker {
+    pub target: Target,
     pub rows: [Option<PickerRow>; PICKER_ROWS],
     /// The row under the cursor, among `rows`.
     pub selected: usize,
@@ -732,7 +779,7 @@ impl Picker {
         for (row, r) in rows.iter_mut().zip(all.iter().skip(start)) {
             *row = Some(*r);
         }
-        Self { rows, selected: selected.saturating_sub(start), scan, page: None }
+        Self { target: Target::HeartRate, rows, selected: selected.saturating_sub(start), scan, page: None }
     }
 }
 
@@ -745,7 +792,7 @@ const PICKER_HINT: i32 = 190;
 pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
     if let Some(page) = p.page {
-        b.at(faces.words, TITLE, |l| locale.message(l, Msg::SensorTitleHeartRate));
+        b.at(faces.words, TITLE, |l| locale.message(l, match p.target { Target::HeartRate => Msg::SensorTitleHeartRate, Target::Rower => Msg::PickerRowerTitle }));
         // Its whole name: the page is only ever the chosen one's, so it needs no symbol.
         b.at(faces.id, PICKER_ROW[0], |l| l.push_verbatim(page.label.as_str()));
         let rows: &[ChosenRow] = if page.try_again { &[ChosenRow::TryAgain, ChosenRow::Forget] } else { &[ChosenRow::Forget] };
@@ -759,7 +806,7 @@ pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Sho
         b.at(faces.id, PICKER_HINT, |l| locale.message(l, Msg::PickerBackToList));
         return (b.glass, b.short);
     }
-    b.at(faces.words, TITLE, |l| locale.message(l, Msg::PickerTitle));
+    b.at(faces.words, TITLE, |l| locale.message(l, match p.target { Target::HeartRate => Msg::PickerTitle, Target::Rower => Msg::PickerRowerTitle }));
     if p.rows.iter().all(Option::is_none) {
         let (state, hint) = match p.scan {
             PickerScan::Looking => (Msg::PickerLooking, None),
@@ -774,7 +821,7 @@ pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Sho
     }
     for (i, (row, baseline)) in p.rows.iter().zip(PICKER_ROW).enumerate() {
         let Some(PickerRow::Sensor { label, chosen }) = *row else { continue };
-        cursor_row(&mut b, faces, baseline, i == p.selected, |l| if chosen { chosen_label(l, label) } else { l.push_verbatim(label.as_str()) });
+        cursor_row(&mut b, faces, baseline, i == p.selected, |l| if chosen && p.target == Target::HeartRate { chosen_label(l, label) } else { l.push_verbatim(label.as_str()) });
     }
     let hint = match p.scan {
         PickerScan::Looking => Msg::PickerLooking,

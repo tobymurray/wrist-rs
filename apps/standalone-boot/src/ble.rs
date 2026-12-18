@@ -45,6 +45,7 @@ mod probe;
 pub(crate) mod trace;
 mod scan;
 mod selftest;
+pub(crate) mod pm5;
 
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU8, Ordering};
@@ -123,6 +124,9 @@ pub struct Pins {
     pub tx_dma: Peri<'static, peripherals::GPDMA1_CH2>,
     pub rx_dma: Peri<'static, peripherals::GPDMA1_CH3>,
 }
+
+/// The goals' peripheral slot the heart-rate strap is wanted in.
+const STRAP: usize = picker::slot(wrist_logic::pages::Target::HeartRate);
 
 /// A transfer with no bytes for this long is abandoned, as over USB.
 const TRANSFER_IDLE: Duration = Duration::from_secs(5);
@@ -225,6 +229,7 @@ enum Request {
     ProbeSecurity,
     /// `hr <address>|off|retry`, or `hr` alone.
     Hr(Hr),
+    Pm5(Hr),
 }
 
 /// What `hr` asks of the heart-rate strap.
@@ -405,6 +410,10 @@ fn power() -> Power {
 #[allow(clippy::too_many_lines, reason = "one arm a command")]
 pub fn command(args: &[u8], uart: Uart) {
     let request = match args {
+        rest if rest == b"pm5" || rest.starts_with(b"pm5 ") => match pm5::parse(&rest[3..], uart) {
+            Some(request) => Request::Pm5(request),
+            None => return,
+        },
         b"on" => Request::On,
         b"off" => Request::Off,
         b"version" => Request::Version,
@@ -771,9 +780,11 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
                 | Request::Disconnect
                 | Request::IntervalNow(..)
                 | Request::Scan(..)
-                | Request::Hr(_) => {
+                | Request::Hr(_)
+                | Request::Pm5(_) => {
                     uart.write_line("[ble] off; `ble on` starts it");
                 }
+                Request::PickerScan if picker::target() == Some(wrist_logic::pages::Target::Rower) => on = true,
                 Request::PickerScan => picker::ended(true),
                 Request::PickerClosed => {}
                 #[cfg(feature = "ble-probe")]
@@ -1035,6 +1046,11 @@ impl Link<'_> {
                 return false;
             }
             WAKE.reset();
+            let mut desired = self.shadow.goals();
+            if desired.workout != crate::workout::recording().is_some() {
+                desired.workout = !desired.workout;
+                self.shadow.set_goals(now_ms(), desired);
+            }
             self.shadow.advance(now_ms());
             // What the driver ended or let expire since the last drain.
             self.packets().await;
@@ -1072,6 +1088,7 @@ impl Link<'_> {
             };
             match select4(REQUESTS.receive(), self.chip.wait_pending(), timer, select(WAKE.wait(), power_changed)).await {
                 Either4::First(Request::Off) => {
+                    pm5::off();
                     if let Some(session) = self.transfer.take() {
                         crate::update::abort(session);
                     }
@@ -1176,6 +1193,7 @@ impl Link<'_> {
             #[cfg(feature = "ble-probe")]
             Request::ProbeSecurity => self.ask_to_pair().await,
             Request::Hr(hr) => self.hr(hr).await,
+            Request::Pm5(request) => self.pm5_request(request),
             #[cfg(feature = "ble-probe")]
             Request::ProbeRefuse(status) => {
                 self.refuse_next = Some(status);
@@ -1299,7 +1317,9 @@ impl Link<'_> {
         // The start this bring-up answers.
         let _ = self.shadow.chip_action();
         self.bring_up().await;
-        self.recover().await
+        let started = self.recover().await;
+        if started && picker::is_open() { self.picker_scan(); }
+        started
     }
 
     /// The radio off as the shadow's core takes it, everything it still holds judged, and a
@@ -1314,6 +1334,7 @@ impl Link<'_> {
     /// Bring the chip up again after a bring-up that stopped short or a restart of its own, as
     /// the core asks, until it is up or the core gives up on it; whether it is up.
     async fn recover(&mut self) -> bool {
+        pm5::clear();
         loop {
             let recovery = self.shadow.recover(now_ms(), self.shown.is_some(), self.chip.restarted());
             if let Recovery::Start { failed: true } | Recovery::GaveUp { failed: true } = recovery {
@@ -2133,9 +2154,16 @@ impl Link<'_> {
 
     /// One packet from the chip: capture a reply, act on an event.
     fn handle(&mut self, p: &[u8], event: Option<RadioEvent>) {
+        if let Some(RadioEvent::LinkDown { link, .. }) = event {
+            pm5::disconnected(link);
+        }
         #[cfg(feature = "ble-probe")]
         self.update_seen.saw(self.matrix_handle, p);
         match event {
+            Some(RadioEvent::Notification { link, data, .. }) => {
+                self.pm5_notification(link, data.as_slice());
+                return;
+            }
             Some(RadioEvent::DataLength { link, tx, rx, tx_time, rx_time }) if self.is_phone(link) => return self.data_length((tx, tx_time), (rx, rx_time)),
             // The console is the phone's: a strap's writes and subscriptions go no further.
             Some(RadioEvent::ServerWrite { link, .. } | RadioEvent::ServerSubscribe { link, .. }) if !self.is_phone(link) => {
@@ -2255,7 +2283,7 @@ impl Link<'_> {
 
     /// The strap has stopped, the only time a retry acts.
     fn strap_stopped(&self) -> bool {
-        matches!(self.shadow.state().peers[0].map(|p| p.machine.stage), Some(Stage::Stopped(_)))
+        matches!(self.shadow.state().peers[STRAP].map(|p| p.machine.stage), Some(Stage::Stopped(_)))
     }
 
     /// `hr`: the heart-rate strap chosen, let go, tried again, or shown.
@@ -2266,16 +2294,16 @@ impl Link<'_> {
                 if !self.strap_stopped() {
                     return self.uart.write_line("[ble] hr: not stopped, so nothing to retry");
                 }
-                trace::packet(trace::Dir::PeerRetry, &[0]);
-                return self.shadow.retry(now_ms(), 0);
+                trace::packet(trace::Dir::PeerRetry, &[u8::try_from(STRAP).unwrap_or(u8::MAX)]);
+                return self.shadow.retry(now_ms(), STRAP);
             }
             Hr::Off => None,
             Hr::Want(a) => Some(goals::Want { profile: &HEART_RATE, peer: wrist_ble::PeerAddr { kind: a.kind, addr: a.addr }, priority: 0 }),
         };
         let strap = want.and_then(|w| keep_strap(w.peer));
         crate::settings::change(|p| p.strap = strap, self.uart).await;
-        let g = self.shadow.goals();
-        let goals = Goals { peripherals: [want, None, None], ..g };
+        let mut goals = self.shadow.goals();
+        goals.peripherals[STRAP] = want;
         self.shadow.set_goals(now_ms(), goals);
         if want.is_none() {
             self.uart.write_line("[ble] hr: none chosen");
@@ -2287,13 +2315,13 @@ impl Link<'_> {
 
     /// `hr` alone: the strap chosen, its status and its reading.
     fn show_hr(&self) {
-        let Some(peer) = self.shadow.goals().peripherals[0] else {
+        let Some(peer) = self.shadow.goals().peripherals[STRAP] else {
             return self.uart.write_line("[ble] hr: none chosen; `hr <address>` chooses one (`ble scan` lists them)");
         };
         self.uart.write_str("[ble] hr strap ");
         write_address(self.uart, bluenrg2::Address { kind: peer.peer.kind, addr: peer.peer.addr });
         self.uart.write_line("");
-        if let Some(p) = status(self.shadow.state(), self.shadow.now()).peers[0] {
+        if let Some(p) = status(self.shadow.state(), self.shadow.now()).peers[STRAP] {
             write_peer_line(self.uart, &p);
         }
     }
@@ -2525,6 +2553,7 @@ pub fn heart_rate(now_ms: u64) -> Option<u8> {
 /// what it shows has changed; a new number alone on the face waits for its next redraw unless
 /// the reading's cadence is every second.
 fn shown(s: &CoreStatus, now: wrist_ble::Instant) {
+    pm5::publish(s, now.0);
     let reading = s.peers.iter().flatten().find(|p| p.kind == Kind::HeartRate).and_then(|p| match p.state {
         PeerState::Live { value, age, .. } | PeerState::Unstable { value: Some(value), age, .. } => {
             Some((now.0.saturating_sub(u64::from(age.0)), value))

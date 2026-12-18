@@ -3,7 +3,7 @@
 use crate::l10n::{DatePiece, Locale, Piece, Plural, TimePiece};
 
 /// How many messages there are.
-pub const MESSAGES: usize = 105;
+pub const MESSAGES: usize = 117;
 
 /// Every message, in `l10n/en.ftl`'s order, with its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +193,8 @@ pub enum Msg {
     // The picker's title, in capitals like the pages' titles.
     /// `CHOOSE`
     PickerTitle,
+    /// `CHOOSE PM5`
+    PickerRowerTitle,
     // While its scan runs, under the sensors heard so far.
     /// `looking`
     PickerLooking,
@@ -227,6 +229,26 @@ pub enum Msg {
     // The page's title for volleyball.
     /// `VOLLEYBALL`
     WorkoutVolleyballTitle,
+    /// `INDOOR ROWING`
+    WorkoutRowingTitle,
+    /// `Little room`
+    WorkoutRowingRoomLow,
+    /// `stops when full`
+    WorkoutRowingStopsWhenFull,
+    /// `connect rower`
+    WorkoutConnectRower,
+    /// `PM5 connected`
+    WorkoutRowerConnected,
+    /// `Connecting PM5`
+    WorkoutRowerConnecting,
+    /// `please wait`
+    WorkoutRowerWait,
+    /// `Back: keep going`
+    WorkoutRowerBack,
+    /// `PM5 unavailable`
+    WorkoutRowerFailed,
+    /// `Select: retry`
+    WorkoutRowerRetry,
     // The strap's heart rate, in beats per minute.
     /// `{$bpm} bpm`
     WorkoutBpm { bpm: u32 },
@@ -243,6 +265,8 @@ pub enum Msg {
     WorkoutGpsOff,
     /// `GPS on: hold`
     WorkoutGpsOn,
+    /// `Select: connect`
+    WorkoutSelectConnects,
     // In its place after a start was refused: the clock not set, or the log not working.
     /// `set the clock`
     WorkoutSetClock,
@@ -362,41 +386,53 @@ impl Msg {
             Self::SensorBusy => (67, [0, 0]),
             Self::SensorBusyHint => (68, [0, 0]),
             Self::PickerTitle => (69, [0, 0]),
-            Self::PickerLooking => (70, [0, 0]),
-            Self::PickerNoneFound => (71, [0, 0]),
-            Self::PickerLookAgain => (72, [0, 0]),
-            Self::PickerRefused => (73, [0, 0]),
-            Self::PickerTryAgain => (74, [0, 0]),
-            Self::PickerForget => (75, [0, 0]),
-            Self::PickerBackToList => (76, [0, 0]),
-            Self::PickerSelectChooses => (77, [0, 0]),
-            Self::SportsTitle => (78, [0, 0]),
-            Self::WorkoutTitle => (79, [0, 0]),
-            Self::WorkoutSquashTitle => (80, [0, 0]),
-            Self::WorkoutVolleyballTitle => (81, [0, 0]),
-            Self::WorkoutBpm { bpm: a0 } => (82, [a0, 0]),
-            Self::WorkoutNoHeartRate => (83, [0, 0]),
-            Self::WorkoutRoom { h: a0, m: a1 } => (84, [a0, a1]),
-            Self::WorkoutSelectStarts => (85, [0, 0]),
-            Self::WorkoutGpsOff => (86, [0, 0]),
-            Self::WorkoutGpsOn => (87, [0, 0]),
-            Self::WorkoutSetClock => (88, [0, 0]),
-            Self::WorkoutLogFailed => (89, [0, 0]),
-            Self::WorkoutLaps { n: a0 } => (90, [a0, 0]),
-            Self::WorkoutHoldToStop => (91, [0, 0]),
-            Self::WorkoutStop => (92, [0, 0]),
-            Self::WorkoutSelectStops => (93, [0, 0]),
-            Self::WorkoutBackKeepsGoing => (94, [0, 0]),
-            Self::WorkoutRoomFor { n: a0 } => (95, [a0, 0]),
-            Self::WorkoutRoomNone => (96, [0, 0]),
-            Self::WorkoutOldestLost => (97, [0, 0]),
-            Self::WorkoutOldestNotUploadedLost => (98, [0, 0]),
-            Self::WorkoutSelectStartsAnyway => (99, [0, 0]),
-            Self::RestartingIn => (100, [0, 0]),
-            Self::RestartingLetGo => (101, [0, 0]),
-            Self::Restarting => (102, [0, 0]),
-            Self::RestartingKeepHolding => (103, [0, 0]),
-            Self::RestartingKeepHoldingTurned => (104, [0, 0]),
+            Self::PickerRowerTitle => (70, [0, 0]),
+            Self::PickerLooking => (71, [0, 0]),
+            Self::PickerNoneFound => (72, [0, 0]),
+            Self::PickerLookAgain => (73, [0, 0]),
+            Self::PickerRefused => (74, [0, 0]),
+            Self::PickerTryAgain => (75, [0, 0]),
+            Self::PickerForget => (76, [0, 0]),
+            Self::PickerBackToList => (77, [0, 0]),
+            Self::PickerSelectChooses => (78, [0, 0]),
+            Self::SportsTitle => (79, [0, 0]),
+            Self::WorkoutTitle => (80, [0, 0]),
+            Self::WorkoutSquashTitle => (81, [0, 0]),
+            Self::WorkoutVolleyballTitle => (82, [0, 0]),
+            Self::WorkoutRowingTitle => (83, [0, 0]),
+            Self::WorkoutRowingRoomLow => (84, [0, 0]),
+            Self::WorkoutRowingStopsWhenFull => (85, [0, 0]),
+            Self::WorkoutConnectRower => (86, [0, 0]),
+            Self::WorkoutRowerConnected => (87, [0, 0]),
+            Self::WorkoutRowerConnecting => (88, [0, 0]),
+            Self::WorkoutRowerWait => (89, [0, 0]),
+            Self::WorkoutRowerBack => (90, [0, 0]),
+            Self::WorkoutRowerFailed => (91, [0, 0]),
+            Self::WorkoutRowerRetry => (92, [0, 0]),
+            Self::WorkoutBpm { bpm: a0 } => (93, [a0, 0]),
+            Self::WorkoutNoHeartRate => (94, [0, 0]),
+            Self::WorkoutRoom { h: a0, m: a1 } => (95, [a0, a1]),
+            Self::WorkoutSelectStarts => (96, [0, 0]),
+            Self::WorkoutGpsOff => (97, [0, 0]),
+            Self::WorkoutGpsOn => (98, [0, 0]),
+            Self::WorkoutSelectConnects => (99, [0, 0]),
+            Self::WorkoutSetClock => (100, [0, 0]),
+            Self::WorkoutLogFailed => (101, [0, 0]),
+            Self::WorkoutLaps { n: a0 } => (102, [a0, 0]),
+            Self::WorkoutHoldToStop => (103, [0, 0]),
+            Self::WorkoutStop => (104, [0, 0]),
+            Self::WorkoutSelectStops => (105, [0, 0]),
+            Self::WorkoutBackKeepsGoing => (106, [0, 0]),
+            Self::WorkoutRoomFor { n: a0 } => (107, [a0, 0]),
+            Self::WorkoutRoomNone => (108, [0, 0]),
+            Self::WorkoutOldestLost => (109, [0, 0]),
+            Self::WorkoutOldestNotUploadedLost => (110, [0, 0]),
+            Self::WorkoutSelectStartsAnyway => (111, [0, 0]),
+            Self::RestartingIn => (112, [0, 0]),
+            Self::RestartingLetGo => (113, [0, 0]),
+            Self::Restarting => (114, [0, 0]),
+            Self::RestartingKeepHolding => (115, [0, 0]),
+            Self::RestartingKeepHoldingTurned => (116, [0, 0]),
         }
     }
 }
@@ -553,6 +589,8 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("it carries on after")],
         // picker-title
         &[Piece::Text("CHOOSE")],
+        // picker-rower-title
+        &[Piece::Text("CHOOSE PM5")],
         // picker-looking
         &[Piece::Text("looking")],
         // picker-none-found
@@ -577,6 +615,26 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("SQUASH")],
         // workout-volleyball-title
         &[Piece::Text("VOLLEYBALL")],
+        // workout-rowing-title
+        &[Piece::Text("INDOOR ROWING")],
+        // workout-rowing-room-low
+        &[Piece::Text("Little room")],
+        // workout-rowing-stops-when-full
+        &[Piece::Text("stops when full")],
+        // workout-connect-rower
+        &[Piece::Text("connect rower")],
+        // workout-rower-connected
+        &[Piece::Text("PM5 connected")],
+        // workout-rower-connecting
+        &[Piece::Text("Connecting PM5")],
+        // workout-rower-wait
+        &[Piece::Text("please wait")],
+        // workout-rower-back
+        &[Piece::Text("Back: keep going")],
+        // workout-rower-failed
+        &[Piece::Text("PM5 unavailable")],
+        // workout-rower-retry
+        &[Piece::Text("Select: retry")],
         // workout-bpm
         &[Piece::Arg(0), Piece::Text(" bpm")],
         // workout-no-heart-rate
@@ -589,6 +647,8 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("GPS off: hold")],
         // workout-gps-on
         &[Piece::Text("GPS on: hold")],
+        // workout-select-connects
+        &[Piece::Text("Select: connect")],
         // workout-set-clock
         &[Piece::Text("set the clock")],
         // workout-log-failed

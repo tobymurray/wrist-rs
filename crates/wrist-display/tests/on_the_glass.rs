@@ -434,15 +434,17 @@ fn the_pages_read_right() {
             assert_eq!(short, 0, "{wear:?}");
         }
         for (sport, rows) in [
-            (Sport::Cardio, ["VOLLEYBALL", "> WORKOUT", "SQUASH"]),
+            (Sport::Cardio, ["INDOOR ROWING", "> WORKOUT", "SQUASH"]),
             (Sport::Squash, ["WORKOUT", "> SQUASH", "VOLLEYBALL"]),
-            (Sport::Volleyball, ["SQUASH", "> VOLLEYBALL", "WORKOUT"]),
+            (Sport::Volleyball, ["SQUASH", "> VOLLEYBALL", "INDOOR ROWING"]),
+            (Sport::Rowing, ["VOLLEYBALL", "> INDOOR ROWING", "WORKOUT"]),
         ] {
             let (glass, short) = compose_sports(sport, &EN_GB, faces);
             assert_eq!(texts(&glass), [&["SPORT"][..], &rows, &["Select chooses"]].concat(), "{sport:?}");
             assert_eq!(short, 0, "{sport:?}");
             let px: Vec<_> = glass.lines().map(|l| l.font.face.px).collect();
-            assert_eq!(px[1..4], [faces.id.face.px, faces.words.face.px, faces.id.face.px], "{sport:?}: the middle row the larger");
+            let middle = if sport == Sport::Rowing { faces.id } else { faces.words };
+            assert_eq!(px[1..4], [faces.id.face.px, middle.face.px, faces.id.face.px], "{sport:?}: the middle row the larger where it fits");
         }
         let (glass, _) = compose_about(&About { version: "0.1.0", build: "5784ec72019b-dirty", crc: None }, &EN_GB, faces);
         assert_eq!(texts(&glass), ["ABOUT", "wrist-rs", "0.1.0", "5784EC72019B", "DIRTY"]);

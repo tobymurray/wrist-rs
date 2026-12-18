@@ -1,6 +1,6 @@
 use proptest::prelude::*;
 use wrist_logic::cadence::{Cadence, Choice, Now, LOOK_MS};
-use wrist_logic::pages::Page;
+use wrist_logic::pages::{Page, Target};
 
 use Cadence::{EverySecond, WithTheMinute};
 
@@ -34,7 +34,7 @@ fn the_cable_a_workout_and_the_sensor_page_redraw_every_second() {
 
 #[test]
 fn pages_without_the_reading_follow_the_minute_on_battery() {
-    for page in [Page::Battery, Page::Bluetooth, Page::System, Page::About, Page::Picker, Page::SportPicker] {
+    for page in [Page::Battery, Page::Bluetooth, Page::System, Page::About, Page::Picker(Target::HeartRate), Page::Picker(Target::Rower), Page::SportPicker] {
         assert_eq!(Now { page, ..face(0, None) }.cadence(), WithTheMinute, "{page:?}");
     }
 }
@@ -70,7 +70,7 @@ fn the_consoles_words_and_codes_read_back() {
 }
 
 fn page() -> impl Strategy<Value = Page> {
-    prop::sample::select(vec![Page::Face, Page::Battery, Page::Bluetooth, Page::Sensor, Page::System, Page::About, Page::Picker, Page::SportPicker, Page::Workout])
+    prop::sample::select(vec![Page::Face, Page::Battery, Page::Bluetooth, Page::Sensor, Page::System, Page::About, Page::Picker(Target::HeartRate), Page::Picker(Target::Rower), Page::SportPicker, Page::Workout])
 }
 
 fn now() -> impl Strategy<Value = Now> {
