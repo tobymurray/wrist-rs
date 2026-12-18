@@ -3,7 +3,7 @@
 Upstream: https://github.com/embassy-rs/embassy/tree/cf9beb7173159ce1b60dadb9be11583c20c7949a/embassy-stm32
 License: MIT OR Apache-2.0 (included).
 
-Sibling path dependencies are removed; the app pins Embassy's other crates to the same
+Sibling path dependencies are removed; the app and the loader pin Embassy's other crates to the same
 revision. Remove this copy once upstream has all of these, or equivalents:
 
 - **LPTIM4 time driver (U5).** Upstream's `time-driver-lptim4` does not build on U5, whose

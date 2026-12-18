@@ -11,6 +11,7 @@ use cortex_m::peripheral::{NVIC, SCB, SYST};
 use cortex_m_rt::{entry, exception};
 use embassy_boot_stm32::{BootLoader, BootLoaderConfig};
 use embassy_stm32::flash::{Flash, BANK1_REGION};
+use embassy_stm32::pac::PWR;
 use embassy_stm32::pac::gpio::vals::{Moder, Ot};
 use embassy_stm32::pac::rcc::vals::Rtcsel;
 use embassy_stm32::pac::{GPIOF, ICACHE, RCC};
@@ -70,10 +71,13 @@ fn main() -> ! {
         write_volatile(MAILBOX_MAGIC as *mut u32, MAILBOX_TAG);
         write_volatile(MAILBOX_BDCR as *mut u32, RCC.bdcr().read().0);
     }
+    // `init` resets SYSCFG only if its clock is off, and the vendor bootloader may leave it on.
+    RCC.apb3rstr().modify(|w| w.set_syscfgrst(true));
+    RCC.apb3rstr().modify(|w| w.set_syscfgrst(false));
     let mut config = embassy_stm32::Config::default();
     config.rcc.ls = ls_config_as_found();
     let p = embassy_stm32::init(config);
-    let layout = Flash::new_blocking(p.FLASH).into_blocking_regions();
+    let layout = Flash::new_blocking(p.FLASH, embassy_stm32::flash::Config::default()).into_blocking_regions();
     let bank1 = Mutex::new(RefCell::new(layout.bank1_region));
     let bank2 = Mutex::new(RefCell::new(layout.bank2_region));
     let config = BootLoaderConfig::from_linkerfile_blocking(&bank1, &bank2, &bank1);
@@ -87,14 +91,17 @@ fn main() -> ! {
 /// nor waits on an LSE start.
 fn ls_config_as_found() -> LsConfig {
     let bdcr = RCC.bdcr().read();
+    // Embassy writes it to `PWR_BDCR1.BREN`.
+    RCC.ahb3enr().modify(|w| w.set_pwren(true));
+    let enable_backup_sram = PWR.bdcr1().read().bren();
     if bdcr.lseon()
         && bdcr.lserdy()
         && bdcr.lsebyp()
-        && bdcr.rtcsel() == Rtcsel::LSE
+        && bdcr.rtcsel() == Rtcsel::Lse
         && bdcr.rtcen()
     {
         LsConfig {
-            rtc: RtcClockSource::LSE,
+            rtc: RtcClockSource::Lse,
             lsi: false,
             lse: Some(LseConfig {
                 frequency: Hertz(32_768),
@@ -103,9 +110,10 @@ fn ls_config_as_found() -> LsConfig {
                 // because `LSERDY` is set.
                 peripherals_clocked: bdcr.lsesysen(),
             }),
+            enable_backup_sram,
         }
     } else {
-        LsConfig::off()
+        LsConfig { enable_backup_sram, ..LsConfig::off() }
     }
 }
 
@@ -115,8 +123,8 @@ const _: () = assert!(matches!(light::PIN.port, Port::F));
 fn signal_and_reset() -> ! {
     let n = usize::from(light::PIN.number);
     RCC.ahb2enr1().modify(|w| w.set_gpiofen(true));
-    GPIOF.otyper().modify(|w| w.set_ot(n, if light::OPEN_DRAIN { Ot::OPEN_DRAIN } else { Ot::PUSH_PULL }));
-    GPIOF.moder().modify(|w| w.set_moder(n, Moder::OUTPUT));
+    GPIOF.otyper().modify(|w| w.set_ot(n, if light::OPEN_DRAIN { Ot::OpenDrain } else { Ot::PushPull }));
+    GPIOF.moder().modify(|w| w.set_moder(n, Moder::Output));
     for _ in 0..10 {
         GPIOF.bsrr().write(|w| if light::ACTIVE_LOW { w.set_br(n, true) } else { w.set_bs(n, true) });
         cortex_m::asm::delay(200_000);
