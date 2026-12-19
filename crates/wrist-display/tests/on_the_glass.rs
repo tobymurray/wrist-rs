@@ -4,7 +4,7 @@ use inscribed_disc::audit::off_glass;
 use inscribed_disc::{Abgr2222, Clip, Surface};
 use wrist_ble::policy::phone::Ask;
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, compose_picker, compose_restart, compose_sensor, compose_sports, compose_system, compose_workout, render, About, Battery, Bluetooth, Clock, Date, Faces, KeyNotice, Label, Picker,
+    compose, compose_about, compose_battery, compose_bluetooth, compose_bluetooth_settling, compose_picker, compose_restart, compose_sensor, compose_sports, compose_system, compose_workout, render, About, Battery, Bluetooth, Clock, Date, Faces, KeyNotice, Label, Picker,
     ChosenPage, PickerRow, PickerScan, Recording, Restart, Short, Status, Workout,
     ATKINSON, EN_GB,
     POPPINS,
@@ -179,6 +179,7 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
             let retry = Some(wrist_display::l10n::Clock { h: 23, m: 59, s: 0 });
             let bt = Bluetooth { phone, bonded: Some(u8::MAX), key, retry };
             all.push((format!("bluetooth-{phone:?}{suffix}"), compose_bluetooth(&bt, &EN_GB, faces)));
+            all.push((format!("bluetooth-settling-{phone:?}{suffix}"), compose_bluetooth_settling(&bt, &EN_GB, faces)));
         }
     }
     all
@@ -540,6 +541,30 @@ fn the_bluetooth_page_stands_its_switch_where_the_radio_is() {
     for (key, words) in [(KeyNotice::OldKey, "forget & pair"), (KeyNotice::LostBond, "pair again")] {
         let (glass, _) = compose_bluetooth(&Bluetooth { key: Some(key), ..bt(PhoneStatus::Discoverable { interval_ms: None }) }, &EN_GB, &ATKINSON);
         assert_eq!(texts(&glass)[1..], [format!("{rune} discoverable").as_str(), words]);
+    }
+}
+
+/// A comparison just gone, the page says so where its switch stands and is otherwise as ever;
+/// one asked again shows as ever.
+#[test]
+fn the_bluetooth_page_says_the_pairing_is_over_in_its_switchs_place() {
+    let asked = PhoneStatus::Pairing { ask: Some(Ask::Compare(wrist_ble::SixDigits::from_low_digits(1))), left: Millis(0) };
+    for phone in phones().into_iter().chain([asked]) {
+        let bt = Bluetooth { phone, bonded: Some(2), key: None, retry: None };
+        let ((settling, _), (settled, _)) = (compose_bluetooth_settling(&bt, &EN_GB, &ATKINSON), compose_bluetooth(&bt, &EN_GB, &ATKINSON));
+        assert_eq!(settling.switch(), None, "{phone:?}");
+        assert_eq!(settled.switch().is_some(), phone.ask().is_none(), "{phone:?}");
+        let mut want = texts(&settled);
+        if phone.ask().is_none() {
+            want.insert(1, "pairing over");
+            for faces in FAMILIES {
+                let (glass, short) = compose_bluetooth_settling(&bt, &EN_GB, faces);
+                let ink = glass.lines().nth(1).unwrap().ink_rows();
+                let rows = wrist_display::glass::switch::ROWS;
+                assert!(short == 0 && rows.start <= ink.start && ink.end <= rows.end, "{phone:?}: {ink:?}, {short:#b}");
+            }
+        }
+        assert_eq!(texts(&settling), want, "{phone:?}");
     }
 }
 

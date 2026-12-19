@@ -48,7 +48,7 @@ use embassy_stm32::time::Hertz;
 use embassy_stm32::{peripherals, Peri};
 use embassy_time::{Duration, Instant, Timer};
 use static_cell::{ConstStaticCell, StaticCell};
-use embassy_futures::select::{select3, select4, Either3};
+use embassy_futures::select::{select3, select4, Either4};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::channel::Channel;
@@ -805,12 +805,16 @@ pub fn redraw(page: Page) {
 pub fn nav_now() -> (Page, Option<Instant>) {
     let pairing = pairing();
     let recording = workout::recording();
-    let (left, now) = NAV.lock(|n| {
+    let (left, now, light) = NAV.lock(|n| {
         let mut nav = n.get();
+        let comparing = nav.comparing();
         let left = nav.tick(now_ms(), pairing, recording);
         n.set(nav);
-        (left, (nav.page(), nav.deadline_ms(pairing, recording).map(Instant::from_millis)))
+        (left, (nav.page(), nav.deadline_ms(pairing, recording).map(Instant::from_millis)), nav.comparing() != comparing)
     });
+    if light {
+        LIGHT_WAKE.signal(());
+    }
     if let Some(left) = left {
         left_page(left);
         let uart = Uart::best_effort();
@@ -819,6 +823,13 @@ pub fn nav_now() -> (Page, Option<Instant>) {
         uart.write_line(if now.0 == Page::Face { ", timed out" } else { ", the recording's" });
     }
     now
+}
+
+/// When the page up next changes by itself, read without moving it ([`nav_now`] does): the pass
+/// woken then draws the change.
+fn nav_due() -> Option<Instant> {
+    let (pairing, recording) = (pairing(), workout::recording());
+    NAV.lock(|n| n.get().deadline_ms(pairing, recording)).map(Instant::from_millis)
 }
 
 /// The `[button]` line of `power`: a battery stretch's wake rate depends on how often the
@@ -918,6 +929,7 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
     let mut light_until: Option<Instant> = None;
     // The light's end while "Stop?" holds it.
     let mut stop_lit: Option<Instant> = None;
+    let mut compare_lit = false;
     loop {
         watchdog::refresh();
         let down = buttons_down();
@@ -928,7 +940,7 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
                 if !press.long {
                     PRESSES.fetch_add(1, Ordering::Relaxed);
                 }
-                on_press(uart, press, now_ms().saturating_sub(buttons.pressed_ms_ago()), false, &mut light_until);
+                on_press(uart, press, now_ms().saturating_sub(buttons.pressed_ms_ago()), false, &mut light_until, compare_lit);
             }
             Sampled::Countdown(left) => {
                 backlight(true);
@@ -966,13 +978,14 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
         // Injected presses never touch the hold count, so they cannot reach the reset.
         while let Ok(press) = PRESS_IN.try_receive() {
             INJECTED.fetch_add(1, Ordering::Relaxed);
-            on_press(uart, press, now_ms(), true, &mut light_until);
+            on_press(uart, press, now_ms(), true, &mut light_until, compare_lit);
             stop_released();
         }
         if was_held && !buttons.held() {
             stop_released();
         }
         stop_light(uart, &mut light_until, &mut stop_lit);
+        compare_light(uart, &mut light_until, &mut compare_lit);
         if light_until.is_some_and(|off| Instant::now() >= off) {
             // A ring keeps the light it turned on.
             if !alarm::ringing() {
@@ -987,13 +1000,36 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
         } else {
             let feed = Instant::now() + FEED;
             let until = light_until.map_or(feed, |off| off.min(feed));
-            match select3(lines.any_press(), Timer::at(until), PRESS_IN.ready_to_receive()).await {
-                Either3::First(()) => {
+            match select4(lines.any_press(), Timer::at(until), PRESS_IN.ready_to_receive(), LIGHT_WAKE.wait()).await {
+                Either4::First(()) => {
                     PRESS_EDGES.fetch_add(1, Ordering::Relaxed);
                 }
-                Either3::Second(()) | Either3::Third(()) => {}
+                Either4::Second(()) | Either4::Third(()) | Either4::Fourth(()) => {}
             }
         }
+    }
+}
+
+/// A comparison's digits came up or went with no press: the button task has the light to hold or
+/// let go ([`compare_light`]).
+static LIGHT_WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// How long a press lights the face.
+const LIT_FOR: Duration = Duration::from_secs(3);
+
+/// The face lit for as long as a comparison's digits are up ([`Nav::comparing`]), then for as long
+/// as a press lights it.
+fn compare_light(uart: Uart, light_until: &mut Option<Instant>, held: &mut bool) {
+    if NAV.lock(|n| n.get().comparing()) {
+        if !*held {
+            uart.write_line("[light] held on: a comparison's digits are up");
+        }
+        backlight(true);
+        *light_until = None;
+        *held = true;
+    } else if core::mem::take(held) {
+        *light_until = Some(Instant::now() + LIT_FOR);
+        uart.write_line("[light] the comparison over: off in 3 s");
     }
 }
 
@@ -1033,9 +1069,9 @@ fn stop_light(uart: Uart, light_until: &mut Option<Instant>, stop_lit: &mut Opti
 }
 
 /// What a debounced press does: a ring stopped and nothing else, or a missed alarm seen, the light,
-/// and the pages' move; `made_ms`: when the press was made ([`Buttons::pressed_ms_ago`]).
-fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until: &mut Option<Instant>) {
-    const LIT_FOR: Duration = Duration::from_secs(3);
+/// and the pages' move; `made_ms`: when the press was made ([`Buttons::pressed_ms_ago`]);
+/// `compare_lit`: the light is a comparison's ([`compare_light`]), not the console's to turn off.
+fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until: &mut Option<Instant>, compare_lit: bool) {
     looked();
     if RESTART.swap(0, Ordering::Relaxed) != 0 {
         *light_until = Some(Instant::now() + LIT_FOR);
@@ -1061,7 +1097,9 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
     uart.write_str(press.button.label());
     if press.long {
         uart.write_line(": no light");
-    } else if light_until.is_none() && lcd::light_on() {
+    } else if NAV.lock(|n| n.get().comparing()) {
+        uart.write_line(": lit by the comparison");
+    } else if light_until.is_none() && lcd::light_on() && !compare_lit {
         backlight(false);
         uart.write_line(": the console's light off");
     } else {
@@ -1069,9 +1107,11 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
         *light_until = Some(Instant::now() + LIT_FOR);
         uart.write_line(": face lit for 3 s");
     }
+    let (now, pairing, recording) = (now_ms(), pairing(), workout::recording());
+    let up = NAV.lock(|n| n.get().at(now, pairing, recording));
     // Back on the chosen sensor's page returns to the picker's list.
     #[cfg(feature = "ble")]
-    if !press.long && press.button == wrist_logic::pages::LogicalButton::Back && NAV.lock(|n| n.get().page()) == Page::Picker && ble::picker::back() {
+    if !press.long && press.button == wrist_logic::pages::LogicalButton::Back && up == Page::Picker && ble::picker::back() {
         // Its wait starts again, as any other press on the picker's would.
         NAV.lock(|n| {
             let mut nav = n.get();
@@ -1081,8 +1121,6 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
         wake_display();
         return;
     }
-    let up = NAV.lock(|n| n.get().page());
-    let recording = workout::recording();
     if up.records() && workout::press(uart, press, made_ms, NAV.lock(|n| n.get().workout_sport(recording))) != wrist_logic::workout::Pressed::Pages {
         NAV.lock(|n| {
             let mut nav = n.get();
@@ -1092,22 +1130,23 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
         wake_display();
         return;
     }
-    let (moved, before, page, sport, action) = NAV.lock(|n| {
+    let (pressed, page, sport) = NAV.lock(|n| {
         let mut nav = n.get();
-        let before = nav.page();
-        let action = wrist_logic::pages::action(before, press, pairing());
-        let moved = nav.press(press, now_ms(), recording);
+        let pressed = nav.pressed(press, made_ms, now, pairing, recording);
         n.set(nav);
-        (moved, before, nav.page(), nav.sport(), action)
+        (pressed, nav.page(), nav.sport())
     });
-    if moved && before.records() {
-        left_page(before);
+    if let Some(left) = pressed.left {
+        left_page(left);
     }
-    if let Some(action) = action {
+    if pressed.moved && up.records() {
+        left_page(up);
+    }
+    if let Some(action) = pressed.action {
         act(uart, action);
         wake_display();
     }
-    if moved {
+    if pressed.moved {
         uart.write_str("[page] ");
         uart.write_str(page.name());
         if page == Page::SportPicker {
@@ -1202,8 +1241,8 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
         // Asleep until the minute turns, unless USB, the input line or a request needs it sooner.
         let line_low = pwr_int.is_low();
         let mut due = Instant::now() + until_next_minute();
-        if let (_, Some(back_to_face)) = nav_now() {
-            due = due.min(back_to_face);
+        if let Some(change) = nav_due() {
+            due = due.min(change);
         }
         if let Some((_, _, Some(at))) = workout_view {
             due = due.min(Instant::from_millis(at));
@@ -1316,6 +1355,8 @@ fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: 
             locale,
             pages::FACES,
         ),
+        #[cfg(feature = "ble")]
+        (Page::Bluetooth, _) if NAV.lock(|n| n.get().settling(now_ms())) => pages::compose_bluetooth_settling(&ble::page(), locale, pages::FACES),
         #[cfg(feature = "ble")]
         (Page::Bluetooth, _) => pages::compose_bluetooth(&ble::page(), locale, pages::FACES),
         #[cfg(feature = "ble")]

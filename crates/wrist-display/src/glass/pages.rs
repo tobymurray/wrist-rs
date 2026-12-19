@@ -302,6 +302,8 @@ pub enum KeyNotice {
 const BT_TITLE: i32 = 66;
 const BT_BONDED: i32 = crate::glass::switch::BELOW + 26;
 const BT_STATE: i32 = 104;
+/// Within the switch's rows.
+const BT_OVER: i32 = 124;
 const BT_DIGITS: i32 = 150;
 const BT_HINT: i32 = 176;
 const BT_HINT_2: i32 = 198;
@@ -326,6 +328,17 @@ pub const fn phone_word(phone: PhoneStatus) -> Msg {
 /// with them instead.
 #[must_use]
 pub fn compose_bluetooth(bt: &Bluetooth, locale: &Locale, faces: &Faces) -> (Glass, Short) {
+    bluetooth(bt, true, locale, faces)
+}
+
+/// The Bluetooth page while Select is not yet the radio's switch
+/// ([`wrist_logic::pages::Nav::settling`]): in the switch's place, that the pairing is over.
+#[must_use]
+pub fn compose_bluetooth_settling(bt: &Bluetooth, locale: &Locale, faces: &Faces) -> (Glass, Short) {
+    bluetooth(bt, false, locale, faces)
+}
+
+fn bluetooth(bt: &Bluetooth, switch: bool, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
     let rune = phone_link(bt.phone).map(|l| l.symbol);
     let state = phone_word(bt.phone);
@@ -342,13 +355,18 @@ pub fn compose_bluetooth(bt: &Bluetooth, locale: &Locale, faces: &Faces) -> (Gla
             b.at(faces.id, BT_HINT, |l| locale.message(l, Msg::BluetoothTypePasskey));
         }
     } else {
-        b.glass.set_switch(match bt.phone {
-            PhoneStatus::Off => Switch::Off,
-            PhoneStatus::Unreachable { reason: Unreachable::Starting, .. } => Switch::Moving,
-            // Held after a fault, the radio is still wanted: Select turns it off.
-            _ => Switch::On,
-        });
+        if switch {
+            b.glass.set_switch(match bt.phone {
+                PhoneStatus::Off => Switch::Off,
+                PhoneStatus::Unreachable { reason: Unreachable::Starting, .. } => Switch::Moving,
+                // Held after a fault, the radio is still wanted: Select turns it off.
+                _ => Switch::On,
+            });
+        }
         b.at(faces.words, BT_TITLE, |l| locale.message(l, Msg::BluetoothTitle));
+        if !switch {
+            b.at(faces.words, BT_OVER, |l| locale.message(l, Msg::BluetoothPairingOver));
+        }
         b.at(faces.words, crate::glass::switch::BELOW, |l| beside(l, rune, |l| locale.message(l, state)));
         if let Some(at) = bt.retry.filter(|_| held) {
             b.at(faces.id, BT_BONDED, |l| {

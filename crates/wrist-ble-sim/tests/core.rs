@@ -193,6 +193,57 @@ fn a_resync_that_finds_the_link_encrypted_ends_the_comparisons_question() {
     assert_eq!(h.ops[ops..], [], "a stale answer reached the chip");
 }
 
+/// However a comparison ends, the light is held while its digits are up and let go when they
+/// go; then the Bluetooth page says the pairing is over where its switch stands, and Select
+/// throws none, until it has settled; the page's word for the link is the core's throughout.
+#[test]
+fn a_comparison_that_ends_leaves_the_switch_alone_until_it_settles() {
+    use wrist_display::glass::pages::{compose_bluetooth, compose_bluetooth_settling, Bluetooth, ATKINSON, EN_GB};
+    use wrist_logic::pages::{Action, LogicalButton, Nav, Page, Press, READ_MS, SETTLE_MS};
+    let link = ConnHandle::new(0x801);
+    let value = wrist_ble::SixDigits::from_low_digits(42_517);
+    let select = Press { button: LogicalButton::Select, long: false };
+    let pairing = |step| Input::Radio(RadioEvent::Pairing(PairingEvent { link, step }));
+    let unanswered = 1_000 + u64::from(NUMERIC_DEADLINE.0) + 1;
+    for (ending, at, input, word) in [
+        ("it matches", 1_001 + READ_MS, Input::Answer(value, true), "pairing"),
+        ("no match", 1_001 + READ_MS, Input::Answer(value, false), "pairing"),
+        ("the phone gives up", 15_000, pairing(PairingStep::Failed(None)), "connecting"),
+        ("the chip times out", 15_000, pairing(PairingStep::TimedOut), "connecting"),
+        ("the link drops", 15_000, Input::Radio(RadioEvent::LinkDown { link, reason: Reason(0x13) }), "discoverable"),
+        ("no answer", unanswered, Input::Tick, "pairing"),
+    ] {
+        let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
+        phone_up(&mut h, 0, link);
+        h.at(1_000, pairing(PairingStep::Numeric(value)));
+        let phone = |h: &Harness| status(&h.core.state, h.now).phone;
+        let mut nav = Nav::with(&Page::ALL);
+        // As the display does as a pairing asks, and not again before it ends.
+        nav.show(Page::Bluetooth, 1_000);
+        nav.tick(1_000, phone(&h).ask(), None);
+        assert!(nav.comparing(), "{ending}");
+        if let Input::Answer(..) = input {
+            assert_eq!(nav.pressed(select, at - 1, at - 1, phone(&h).ask(), None).action, Some(Action::Compare(value, true)), "{ending}");
+        }
+
+        h.at(at, input);
+        assert_eq!(phone(&h).ask(), None, "{ending}");
+        assert_eq!(nav.tick(at, None, None), None, "{ending}");
+        assert!(!nav.comparing() && nav.settling(at) && nav.page() == Page::Bluetooth, "{ending}");
+        let (glass, _) = compose_bluetooth_settling(&Bluetooth { phone: phone(&h), bonded: Some(1), key: None, retry: None }, &EN_GB, &ATKINSON);
+        let texts: Vec<_> = glass.lines().map(|l| l.text().to_owned()).collect();
+        assert_eq!(glass.switch(), None, "{ending}");
+        assert!(texts[1] == "pairing over" && texts[2].ends_with(word) && texts[3] == "1 bonded" && texts.len() == 4, "{ending}: {texts:?}");
+        assert_eq!(nav.pressed(select, at + SETTLE_MS - 1, at + SETTLE_MS - 1, None, None).action, None, "{ending}");
+
+        h.at(at + SETTLE_MS, Input::Tick);
+        assert!(!nav.settling(at + SETTLE_MS), "{ending}");
+        let (glass, _) = compose_bluetooth(&Bluetooth { phone: phone(&h), bonded: Some(1), key: None, retry: None }, &EN_GB, &ATKINSON);
+        assert!(glass.switch().is_some(), "{ending}");
+        assert_eq!(nav.pressed(select, at + SETTLE_MS, at + SETTLE_MS, phone(&h).ask(), None).action, Some(Action::ToggleBluetooth), "{ending}");
+    }
+}
+
 /// A tap while the link is still being dropped towards a stop is kept until the stop, then acted on.
 #[test]
 fn tap_to_retry_works_while_the_link_drops() {
