@@ -187,8 +187,10 @@ workout-no-heart-rate = no heart rate
 workout-room = { $h } h { $m } min left
 # Before a workout: what Select does.
 workout-select-starts = Select starts
-workout-gps-off = GPS off: hold
-workout-gps-on = GPS on: hold
+# Before a workout that can record a route: whether the next will, and that holding Select
+# changes it; broken over two lines at a space.
+workout-gps-off = GPS off, hold Select for on
+workout-gps-on = GPS on, hold Select for off
 # In its place after a start was refused: the clock not set, or the log not working.
 workout-set-clock = set the clock
 workout-log-failed = log failed
@@ -199,6 +201,23 @@ workout-laps = { $n ->
 }
 # During a workout: how to stop it.
 workout-hold-to-stop = hold to stop
+# During a workout that records a route, under its time: the receiver powered and not yet heard.
+workout-gps-starting = GPS starting
+# Heard, and no fix yet: the minutes and seconds since it was powered; past an hour, the hours
+# too, as the time above it has them, in a shorter word so that the line fits.
+workout-gps-searching = GPS searching { $m }:{ NUMBER($s, minimumIntegerDigits: 2) }
+workout-gps-searching-hours = GPS search { $h }:{ NUMBER($m, minimumIntegerDigits: 2) }:{ NUMBER($s, minimumIntegerDigits: 2) }
+# A current fix, and the satellites it used; or a fix whose satellites the receiver did not say.
+workout-gps-fix = GPS fix, { $sats ->
+    [one] { $sats } satellite
+   *[other] { $sats } satellites
+}
+workout-gps-fix-uncounted = GPS fix
+# A fix lost: the minutes and seconds since its last position; past an hour, the hours too.
+workout-gps-lost = GPS lost { $m }:{ NUMBER($s, minimumIntegerDigits: 2) }
+workout-gps-lost-hours = GPS lost { $h }:{ NUMBER($m, minimumIntegerDigits: 2) }:{ NUMBER($s, minimumIntegerDigits: 2) }
+# Powered for a while and nothing heard from it.
+workout-gps-not-answering = GPS not answering
 # After Select is held: the question, and what Select and Back answer, in lower case like the
 # Bluetooth page's answers.
 workout-stop = Stop?

@@ -22,6 +22,8 @@ pub enum Piece {
     Text(&'static str),
     /// The message's argument at this index, in order of first appearance in the English.
     Arg(u8),
+    /// The same, in at least two digits.
+    TwoDigits(u8),
     /// The pieces of the first case whose category the argument's number has, else `other`.
     Select { arg: u8, cases: &'static [(Plural, &'static [Piece])], other: &'static [Piece] },
 }
@@ -136,6 +138,14 @@ impl Locale {
                         sink.number(*n)?;
                     }
                 }
+                Piece::TwoDigits(i) => {
+                    if let Some(&n) = args.get(usize::from(*i)) {
+                        match u8::try_from(n) {
+                            Ok(n) if n < 100 => sink.two_digits(n)?,
+                            _ => sink.number(n)?,
+                        }
+                    }
+                }
                 Piece::Select { arg, cases, other } => {
                     let category = args.get(usize::from(*arg)).map_or(Plural::Other, |n| (self.plural)(*n));
                     let chosen = cases.iter().find(|(c, _)| *c == category).map_or(*other, |(_, p)| *p);
@@ -241,6 +251,19 @@ mod tests {
         assert_eq!(say(&[1, 23]), "23: 1 step");
         assert_eq!(say(&[3, 23]), "23: 3 steps (few)");
         assert_eq!(say(&[5, 23]), "23: 5 steps");
+    }
+
+    #[test]
+    fn two_digits_pad_a_number_under_a_hundred_and_keep_a_larger_whole() {
+        let say = |args: &[u32]| {
+            let mut t = Text::default();
+            STEPS.pieces(&mut t, &[Piece::TwoDigits(0), Piece::TwoDigits(1)], args).unwrap();
+            t.0
+        };
+        assert_eq!(say(&[0, 7]), "0007");
+        assert_eq!(say(&[99, 100]), "99100");
+        assert_eq!(say(&[256, 0]), "25600");
+        assert_eq!(say(&[]), "");
     }
 
     #[test]

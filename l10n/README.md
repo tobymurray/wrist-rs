@@ -36,9 +36,11 @@ steps-today = { $steps ->
   literals such as `{ "{" }`. A term comes before anything that uses it.
 - Ids and variables are lower-case words joined by `-`; no id is `self`, and no variable is a
   Rust keyword.
+- A number in at least two digits, `{ NUMBER($s, minimumIntegerDigits: 2) }`.
 - A selector on a number, `{ $n -> ... }` or `{ NUMBER($n) -> ... }`, whose keys are CLDR
   plural categories (`zero`, `one`, `two`, `few`, `many`) and whose default is `*[other]`.
-- No attributes, functions or number options; the generator names the message it refuses.
+- No attributes, and no other functions or number options; the generator names the message it
+  refuses.
 
 Each message is a `Msg` variant whose fields are its variables, all whole numbers; a
 translation has every message and uses only the English message's variables.

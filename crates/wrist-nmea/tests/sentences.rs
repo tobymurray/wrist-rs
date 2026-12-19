@@ -82,7 +82,7 @@ fn sentence(body: &[u8]) -> Sentence {
 fn a_fix_holds_until_it_ages_or_a_sentence_says_it_is_lost() {
     let fixed = sentence(b"GNGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,");
     let mut fix = Fix::default();
-    assert_eq!(fix.position(0), None);
+    assert_eq!((fix.position(0), fix.fixed_at()), (None, None));
     let at = 60 * 24 * 3_600_000;
     fix.note(&fixed, at);
     assert_eq!((fix.quality, fix.sats, fix.hdop_x10), (1, 8, Some(9)));
@@ -90,9 +90,13 @@ fn a_fix_holds_until_it_ages_or_a_sentence_says_it_is_lost() {
     assert_eq!(fix.position(at + FIX_MAX_AGE_MS + 1), None, "too old");
     fix.note(&sentence(b"GNRMC,123520,V,,,,,,,230394,,,N"), at);
     assert_eq!(fix.position(at), None, "a void RMC loses it");
-    fix.note(&fixed, at);
-    fix.note(&sentence(b"GNGGA,000000.000,,,,,0,00,,,M,,M,,"), at);
-    assert_eq!((fix.position(at), fix.quality, fix.hdop_x10), (None, 0, None), "no fix in GGA");
+    assert_eq!((fix.fixed_at(), fix.last_at()), (Some(at), None), "when the lost fix came is kept");
+    fix.note(&fixed, at + 1);
+    assert_eq!(fix.last_at(), Some(at + 1));
+    assert_eq!((fix.position(at + 1 + FIX_MAX_AGE_MS + 1), fix.last_at()), (None, Some(at + 1)), "held, though too old for the log");
+    fix.note(&sentence(b"GNGGA,000000.000,,,,,0,00,,,M,,M,,"), at + 2);
+    assert_eq!((fix.position(at + 2), fix.quality, fix.hdop_x10), (None, 0, None), "no fix in GGA");
+    assert_eq!((fix.fixed_at(), fix.last_at()), (Some(at + 1), None));
 }
 
 fn gga_at(second: u32, lat_minutes_e3: u32) -> Sentence {

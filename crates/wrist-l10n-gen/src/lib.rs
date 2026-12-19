@@ -52,6 +52,7 @@ fn read(path: &Path) -> Result<String, String> {
 enum Piece {
     Text(String),
     Arg(u8),
+    TwoDigits(u8),
     Select { arg: u8, cases: Vec<(String, Vec<Piece>)>, other: Vec<Piece> },
 }
 
@@ -134,6 +135,14 @@ impl Compiler<'_> {
         match inline {
             ast::InlineExpression::StringLiteral { value } => Ok(vec![Piece::Text(self.unescape(value)?)]),
             ast::InlineExpression::VariableReference { id } => Ok(vec![Piece::Arg(self.var(id.name)?)]),
+            ast::InlineExpression::FunctionReference { id, arguments } if id.name == "NUMBER" => match (arguments.positional.as_slice(), arguments.named.as_slice()) {
+                ([ast::InlineExpression::VariableReference { id }], [ast::NamedArgument { name, value: ast::InlineExpression::NumberLiteral { value: "2" } }])
+                    if name.name == "minimumIntegerDigits" =>
+                {
+                    Ok(vec![Piece::TwoDigits(self.var(id.name)?)])
+                }
+                _ => Err(self.err("NUMBER in text takes one $variable and minimumIntegerDigits: 2")),
+            },
             ast::InlineExpression::TermReference { id, attribute: None, arguments: None } => {
                 self.terms.get(id.name).cloned().ok_or_else(|| self.err(&format!("no term `-{}`", id.name)))
             }
@@ -418,6 +427,7 @@ fn pieces_code(pieces: &[Piece]) -> String {
         .map(|p| match p {
             Piece::Text(t) => format!("Piece::Text({t:?})"),
             Piece::Arg(i) => format!("Piece::Arg({i})"),
+            Piece::TwoDigits(i) => format!("Piece::TwoDigits({i})"),
             Piece::Select { arg, cases, other } => {
                 let cases: Vec<String> = cases
                     .iter()
@@ -435,7 +445,7 @@ fn text_of(pieces: &[Piece], vars: &[String]) -> String {
         .iter()
         .map(|p| match p {
             Piece::Text(t) => t.clone(),
-            Piece::Arg(i) => format!("{{${}}}", vars[usize::from(*i)]),
+            Piece::Arg(i) | Piece::TwoDigits(i) => format!("{{${}}}", vars[usize::from(*i)]),
             Piece::Select { other, .. } => text_of(other, vars),
         })
         .collect()
@@ -567,6 +577,12 @@ mod tests {
     }
 
     #[test]
+    fn a_number_in_two_digits_compiles() {
+        let c = compile("m = { $m }:{ NUMBER($s, minimumIntegerDigits: 2) }\n").unwrap();
+        assert_eq!(c.messages["m"].0, [Piece::Arg(0), Piece::Text(":".into()), Piece::TwoDigits(1)]);
+    }
+
+    #[test]
     fn string_literals_are_unescaped() {
         let c = compile("m = a{ \"\\u0041\" }b{ \"\\U01F600\" }{ \"\\\"\\\\\" }\n").unwrap();
         assert_eq!(c.messages["m"].0, [Piece::Text("aAb\u{1F600}\"\\".into())]);
@@ -646,7 +662,11 @@ mod tests {
             ("m = { -missing }\n", "no term"),
             ("-a = { -b }\n-b = b\n", "term `-a`: no term `-b`"),
             ("m = a\n    .attr = b\n", "attributes"),
-            ("m = { NUMBER($n, minimumFractionDigits: 2) }\n", "only text"),
+            ("m = { NUMBER($n, minimumFractionDigits: 2) }\n", "minimumIntegerDigits: 2"),
+            ("m = { NUMBER($n, minimumIntegerDigits: 3) }\n", "minimumIntegerDigits: 2"),
+            ("m = { NUMBER($n) }\n", "minimumIntegerDigits: 2"),
+            ("m = { NUMBER(\"a\", minimumIntegerDigits: 2) }\n", "minimumIntegerDigits: 2"),
+            ("m = { FOO($n) }\n", "only text"),
             ("a--b = x\n", "lower-case words"),
             ("A-b = x\n", "lower-case words"),
             ("self = x\n", "not `self`"),

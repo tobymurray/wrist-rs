@@ -3,6 +3,7 @@
 //!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 face.raw
 //!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 07:00 face.raw
 //!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 recording face.raw
+//!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 recording gps:fix:8 face.raw
 //!     cargo run -p wrist-display --example face -- battery 100 4405 usb battery.raw
 //!     cargo run -p wrist-display --example face -- system mirrored system.raw
 //!     cargo run -p wrist-display --example face -- about 0.1.0 5784ec72019b about.raw
@@ -11,8 +12,10 @@
 //!     cargo run -p wrist-display --example face -- bluetooth discoverable - lost-bond bt.raw
 //!     cargo run -p wrist-display --example face -- workout ready none 22044 - workout.raw
 //!     cargo run -p wrist-display --example face -- workout ready 72 540 clock workout.raw
+//!     cargo run -p wrist-display --example face -- workout ready 72 540 - gps:on workout.raw
 //!     cargo run -p wrist-display --example face -- workout warning 72 3 workout.raw
 //!     cargo run -p wrist-display --example face -- workout running 72 125 2 workout.raw
+//!     cargo run -p wrist-display --example face -- workout running 72 125 2 gps:searching:83 workout.raw
 //!     cargo run -p wrist-display --example face -- workout stop 72 workout.raw
 //!     cargo run -p wrist-display --example face -- sports squash sports.raw
 //!     cargo run -p wrist-display --example face -- restart 3 restart.raw
@@ -21,7 +24,8 @@
 //!     cargo run -p wrist-display --example face -- stress churn 7 stress.raw
 //!
 //! `-` for any reading draws it unset; a workout's strap is `none` chosen, `off` with the radio,
-//! or a current heart rate.
+//! or a current heart rate; the receiver is `gps:starting`, `gps:searching:SECONDS`,
+//! `gps:fix:SATELLITES` (0 for unsaid), `gps:lost:SECONDS` or `gps:silent`.
 
 use wrist_ble::policy::phone::Ask;
 use wrist_display::glass::pages::{
@@ -35,12 +39,27 @@ use wrist_display::l10n::Msg;
 use wrist_display::panel::Rotation;
 use wrist_display::glass::stress::{compose_stress, Stress};
 use wrist_display::glass::{HEIGHT, WIDTH};
+use wrist_logic::gnss::State as Gnss;
 use wrist_logic::pages::Kind;
 use wrist_logic::wear::WearOrientation;
 use wrist_logic::workout::Refusal;
 
 fn arg(s: &str) -> Option<&str> {
     (s != "-").then_some(s)
+}
+
+/// The receiver from `gps:STATE`.
+fn gnss(arg: &str) -> Option<Gnss> {
+    let state = arg.strip_prefix("gps:")?;
+    let (what, n) = state.split_once(':').map_or((state, None), |(w, n)| (w, Some(n.parse().expect("a number"))));
+    Some(match (what, n) {
+        ("starting", None) => Gnss::Starting,
+        ("searching", Some(s)) => Gnss::Searching { s },
+        ("fix", Some(sats)) => Gnss::Fixed { sats: core::num::NonZeroU8::new(u8::try_from(sats).expect("satellites")) },
+        ("lost", Some(s)) => Gnss::Lost { s },
+        ("silent", None) => Gnss::Silent,
+        _ => panic!("gps:starting, gps:searching:S, gps:fix:SATS, gps:lost:S or gps:silent"),
+    })
 }
 
 /// The strap as the workout page shows it.
@@ -61,17 +80,23 @@ fn strap(s: &str, recording: Recording) -> Workout {
 /// The workout page's arguments, before the output path.
 fn workout(form: &[String]) -> Workout {
     match form {
-        [ready, s, room, refused] if ready == "ready" => {
+        [ready, s, room, refused, route @ ..] if ready == "ready" && route.len() <= 1 => {
             let refused = arg(refused).map(|r| match r {
                 "clock" => Refusal::Clock,
                 "log" => Refusal::Log,
                 _ => panic!("clock or log"),
             });
             let room_s = arg(room).map(|r| r.parse().expect("seconds"));
-            strap(s, Recording::Ready { room_s, refused, route: None })
+            let route = route.first().map(|r| match r.as_str() {
+                "gps:on" => true,
+                "gps:off" => false,
+                _ => panic!("gps:on or gps:off"),
+            });
+            strap(s, Recording::Ready { room_s, refused, route })
         }
-        [running, s, elapsed, laps] if running == "running" => {
-            let running = Recording::Running { elapsed_s: elapsed.parse().expect("seconds"), laps: laps.parse().expect("laps"), confirm: false, route: None };
+        [running, s, elapsed, laps, route @ ..] if running == "running" && route.len() <= 1 => {
+            let route = route.first().map(|r| gnss(r).expect("gps:STATE"));
+            let running = Recording::Running { elapsed_s: elapsed.parse().expect("seconds"), laps: laps.parse().expect("laps"), confirm: false, route };
             strap(s, running)
         }
         [warning, s, left] if warning == "warning" => strap(s, Recording::Warning { left: left.parse().expect("workouts") }),
@@ -81,12 +106,12 @@ fn workout(form: &[String]) -> Workout {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: face HH:MM YYYY-MM-DD PERCENT [ALARM-HH:MM|see-bluetooth] [recording] OUT.raw");
+    eprintln!("usage: face HH:MM YYYY-MM-DD PERCENT [ALARM-HH:MM|see-bluetooth] [recording [gps:STATE]] OUT.raw");
     eprintln!("       face battery PERCENT MV usb|cell OUT.raw");
     eprintln!("       face system left|mirrored|inverted OUT.raw");
     eprintln!("       face about VERSION BUILD OUT.raw   ('-' for unset)");
-    eprintln!("       face workout ready none|off|BPM ROOM-S|- full|clock|log|- OUT.raw");
-    eprintln!("       face workout running none|off|BPM ELAPSED-S LAPS OUT.raw");
+    eprintln!("       face workout ready none|off|BPM ROOM-S|- full|clock|log|- [gps:on|gps:off] OUT.raw");
+    eprintln!("       face workout running none|off|BPM ELAPSED-S LAPS [gps:STATE] OUT.raw");
     eprintln!("       face workout stop none|off|BPM OUT.raw");
     eprintln!("       face sports cardio|squash|volleyball OUT.raw     (the sport under the cursor)");
     eprintln!("       face restart now|turned|SECONDS OUT.raw");
@@ -97,7 +122,8 @@ fn usage() -> ! {
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let recording = args.first().is_some_and(|a| a != "workout") && args.iter().any(|a| a == "recording");
-    args.retain(|a| !recording || a != "recording");
+    let route = args.iter().filter(|_| recording).find_map(|a| gnss(a));
+    args.retain(|a| !recording || (a != "recording" && !a.starts_with("gps:")));
     let stress = matches!(args.first().map(String::as_str), Some("stress"));
     let (glass, short) = match args.as_slice() {
         [page, kind, step, _] if page == "stress" => compose_stress(
@@ -185,7 +211,7 @@ fn main() {
                 let t = nums(t, ':');
                 Clock { h: byte(t[0]), m: byte(t[1]), s: 0 }
             });
-            compose(&Status { clock, date, soc_pct, alarm, ringing: false, missed: false, see_bluetooth, row: wrist_display::glass::peers::Row::default(), recording }, &EN_GB, FACES)
+            compose(&Status { clock, date, soc_pct, alarm, ringing: false, missed: false, see_bluetooth, row: wrist_display::glass::peers::Row::default(), recording, route }, &EN_GB, FACES)
         }
         _ => usage(),
     };
