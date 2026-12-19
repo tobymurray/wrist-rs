@@ -49,10 +49,10 @@ fn no_fix_leaves_coordinates_absent_and_quality_zero() {
 }
 
 #[test]
-fn gsv_reports_satellites_in_view() {
+fn a_gsv_still_verifies() {
     let body = b"GPGSV,3,1,11,03,03,111,00,04,15,270,00,06,01,010,00,13,06,292,00";
     let line = format!("${}*{:02X}", std::str::from_utf8(body).unwrap(), checksum(body));
-    assert_eq!(parse(line.as_bytes()).unwrap(), Sentence::Gsv { in_view: 11 });
+    assert_eq!(parse(line.as_bytes()).unwrap(), Sentence::Other { talker: *b"GP", kind: *b"GSV" });
 }
 
 #[test]

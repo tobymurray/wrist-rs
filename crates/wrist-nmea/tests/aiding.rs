@@ -1,6 +1,6 @@
 //! The receiver's requests for aiding at power-on, and the commands that answer them.
 
-use wrist_nmea::{checksum, parse, pair, Aiding, Command, Degrees, Sentence, Want};
+use wrist_nmea::{checksum, parse, pair, Aiding, Command, Degrees, Due, Fix, Kind, Sentence, Told, Want};
 
 fn line(body: &str) -> Vec<u8> {
     format!("${body}*{:02X}\r\n", checksum(body.as_bytes())).into_bytes()
@@ -30,20 +30,68 @@ fn requests_and_acknowledgements_decode() {
 }
 
 #[test]
-fn aiding_asked_for_is_sent_once_the_receiver_is_on() {
+fn the_sentences_are_trimmed_and_aiding_asked_for_sent_once_the_receiver_is_on() {
     let mut aiding = Aiding::default();
     let mut sent = Vec::new();
     for body in POWER_ON {
         assert_eq!(aiding.note(&parse(&line(body)).unwrap()), None, "{body}");
-        while let Some(want) = aiding.due() {
-            sent.push((body, want));
+        while let Some(due) = aiding.due() {
+            sent.push((body, due));
         }
     }
-    assert_eq!(sent, [("PAIR001,002,0", Want::Time), ("PAIR001,002,0", Want::Location)]);
-    aiding.note(&parse(&line("PAIR001,002,0")).unwrap());
+    let on = "PAIR001,002,0";
+    assert_eq!(sent, [(on, Due::Trim), (on, Due::Aid(Want::Time)), (on, Due::Aid(Want::Location))]);
+    aiding.note(&parse(&line(on)).unwrap());
     assert_eq!(aiding.due(), None, "each once");
     aiding.note(&Sentence::Wants(Want::Location));
-    assert_eq!(aiding.due(), Some(Want::Location), "asked again once on");
+    assert_eq!(aiding.due(), Some(Due::Aid(Want::Location)), "asked again once on");
+}
+
+/// A receiver on, its sentences trimmed.
+fn trimmed() -> Aiding {
+    let mut aiding = Aiding::default();
+    aiding.note(&Sentence::Ack { command: pair::POWER_ON, result: 0 });
+    assert_eq!(aiding.due(), Some(Due::Trim));
+    aiding
+}
+
+#[test]
+fn the_trim_is_told_once_every_rate_is_acknowledged_done() {
+    let mut aiding = trimmed();
+    let rate = |result| Sentence::Ack { command: pair::RATE, result };
+    let unread = Kind::UNREAD.len();
+    for _ in 1..unread {
+        assert_eq!(aiding.note(&rate(1)), None, "still processing");
+        assert_eq!(aiding.note(&rate(0)), None);
+    }
+    assert_eq!(aiding.note(&rate(0)), Some(Told::Trimmed));
+    assert_eq!(aiding.note(&rate(0)), None, "told once");
+
+    let mut aiding = trimmed();
+    assert_eq!(aiding.note(&rate(2)), Some(Told::Answer { command: pair::RATE, result: 2 }));
+    for _ in 1..unread {
+        assert_eq!(aiding.note(&rate(0)), None, "not all done");
+    }
+}
+
+#[test]
+fn only_the_sentences_the_fix_reads_stay_on() {
+    for (i, kind) in Kind::ALL.into_iter().enumerate() {
+        assert_eq!(kind as usize, i);
+    }
+    assert_eq!(Kind::UNREAD, [Kind::Gll, Kind::Gsa, Kind::Gsv, Kind::Vtg, Kind::Zda]);
+    assert_eq!(Fix::READS, [Kind::Gga, Kind::Rmc]);
+    for body in [
+        "GPGLL,4916.45,N,12311.12,W,225444,A",
+        "GNGSA,A,3,04,05,,09,12,,,24,,,,,2.5,1.3,2.1",
+        "GPGSV,3,1,11,03,03,111,00,04,15,270,00,06,01,010,00,13,06,292,00",
+        "GPVTG,054.7,T,034.4,M,005.5,N,010.2,K",
+        "GPZDA,201530.00,04,07,2002,00,00",
+    ] {
+        let mut fix = Fix::NONE;
+        fix.note(&parse(&line(body)).unwrap(), 0);
+        assert_eq!(fix, Fix::NONE, "{body} is not read");
+    }
 }
 
 #[test]
@@ -68,15 +116,19 @@ fn a_failed_power_on_sends_nothing() {
 fn a_failure_and_the_answers_to_aiding_are_told() {
     let mut aiding = Aiding::default();
     let mut told = |body: &str| aiding.note(&parse(&line(body)).unwrap());
+    let answer = |command, result| Some(Told::Answer { command, result });
     assert_eq!(told("PAIR001,590,1"), None, "still processing");
-    assert_eq!(told("PAIR001,590,0"), Some((590, 0)));
-    assert_eq!(told("PAIR001,600,4"), Some((600, 4)));
+    assert_eq!(told("PAIR001,590,0"), answer(590, 0));
+    assert_eq!(told("PAIR001,600,4"), answer(600, 4));
     assert_eq!(told("PAIR001,021,0"), None);
-    assert_eq!(told("PAIR001,021,3"), Some((21, 3)));
+    assert_eq!(told("PAIR001,021,3"), answer(21, 3));
+    assert_eq!(told("PAIR001,062,0"), None, "a rate not asked for");
 }
 
 #[test]
 fn the_commands_are_framed_and_checksummed() {
+    assert!(Command::rate(Kind::Gga, 3).bytes().ends_with(b"$PAIR062,0,3*3D\r\n"), "the specification's example");
+    assert_eq!(Command::rate(Kind::Zda, 0).bytes(), line("PAIR062,6,0"));
     let time = Command::time((2026, 12, 7, 9, 5, 58));
     assert_eq!(time.bytes(), line("PAIR590,2026,12,07,09,05,58"));
     let location = Command::location(454_215_296, -756_971_931, 10_000);
