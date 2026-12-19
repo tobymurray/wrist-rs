@@ -1,0 +1,15 @@
+[package]
+name = "fatfs-oracle"
+version = "0.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "ChaN's FatFs R0.15, the stock firmware's exFAT code, built on the host over an in-memory disk image: a test oracle for exfat-append. Tests only"
+build = "build.rs"
+links = "fatfs"
+
+[build-dependencies]
+cc = "1.2"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
