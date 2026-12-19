@@ -42,6 +42,9 @@ revision. Remove this copy once upstream has all of these, or equivalents:
   and each wait in Sleep when no Stop mode is allowed, with the Stop refcounts, and its end.
 - **`rcc::reconfigure(config, now, &mut rcc)`** makes `config` what every Stop exit
   restores, without `rcc::reinit`'s reset of the time driver.
+- **Erase read-back (flash v4).** `start_erase` reads `CR` back and panics unless it holds
+  the page and bank asked for, before it sets `STRT`, so a lost bank select cannot erase
+  the same page of the other bank.
 
 ## Merged upstream
 

@@ -120,6 +120,21 @@ pub(super) unsafe fn start_erase(sector: &FlashSector, _config: &Config, interru
         w.set_eopie(interrupt);
         w.set_errie(interrupt);
     });
+    // The page and bank the erase will take, read back before it starts.
+    let cr = regs::cr().read();
+    assert!(cr.per() && u32::from(cr.pnb()) == sector.index_in_bank);
+    #[cfg(any(
+        flash_v4_l4,
+        flash_v4_l4p,
+        flash_v4_g0x0,
+        flash_v4_g0x1,
+        flash_v4_g4c3,
+        flash_v4_l5,
+        flash_v4_u5,
+        flash_v4_u3,
+        flash_v4_wba
+    ))]
+    assert!(cr.bker() == (sector.bank == FlashBank::Bank2));
     regs::cr().modify(|w| w.set_strt(true));
     fence(Ordering::SeqCst);
 }
