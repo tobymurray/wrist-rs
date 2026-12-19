@@ -36,6 +36,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 
 import firmware_build  # noqa: E402
 import wrist_port  # noqa: E402
+import wrist_pwr  # noqa: E402
 
 
 def page_cycle(features, root=ROOT):
@@ -163,12 +164,6 @@ def alarm_rang(before, after, at):
     return [(bool(re.search(rf'^\[alarm\] {at} on, spent by its last ring ', after, re.M)), f'alarm {at} spent by its ring'),
             (None not in count and count[1] > count[0], f'RTC interrupts this boot {count[0]} before, {count[1]} after'),
             ('[crash] no retained failure' in after, 'no panic or fault retained after the ring')]
-
-
-def charge(text):
-    """The charge in percent from a `[pwr]` line, or None."""
-    m = re.search(r'^\[pwr\] .*\bsoc ([\d.]+)%', text, re.M)
-    return float(m[1]) if m else None
 
 
 def press(button, then):
@@ -470,7 +465,7 @@ class Gate:
                 sys.exit(problem)
             self.log(f'  {a.ota.name}: SHA-256 {hashlib.sha256(a.ota.read_bytes()).hexdigest()}')
             self.ask(2, 'is that the SHA-256 UNA\'s release page shows for it?')
-        pct = charge(self.cmd('', 12, until='soc ')) if wrist_port.find(a.port) else None
+        pct = wrist_pwr.charge(self.cmd('', 12, until='soc ')) if wrist_port.find(a.port) else None
         if pct is None:
             self.ask(2, 'is the watch charged above 50 %?')
         else:

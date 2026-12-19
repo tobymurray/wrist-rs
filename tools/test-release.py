@@ -446,6 +446,11 @@ class BuildImage(unittest.TestCase):
             self.assertIn(pin, dockerfile)
         self.assertRegex(dockerfile, r'(?m)^FROM \S+@sha256:[0-9a-f]{64}$')
 
+    def test_the_checkout_builds_with_the_recipe_s_compiler(self):
+        pinned = (r.ROOT/'rust-toolchain.toml').read_text()
+        self.assertEqual(re.findall(r'(?m)^channel = "([^"]+)"$', pinned), [r.CONFIG['stable']])
+        self.assertEqual(re.findall(r'(?m)^targets = \["([^"]+)"\]$', pinned), [r.CONFIG['target']])
+
     def test_placeholder_refused(self):
         digest = 'ghcr.io/tobymurray/wrist-rs-build@sha256:' + '0123456789abcdef' * 4
         self.assertEqual(self.d.pinned_image({'build_image': digest}), digest)
@@ -710,9 +715,9 @@ class GateScript(unittest.TestCase):
 
     def test_charge(self):
         line = '[hb] 12  uptime 13 s\n[pwr] 4407 mV  soc 100.0%  30 C  now -1406 uA  avg 468 uA  rails all good\n'
-        self.assertEqual(gate.charge(line), 100.0)
-        self.assertEqual(gate.charge(line.replace('100.0%', '42.5%')), 42.5)
-        self.assertIsNone(gate.charge('[power] input external (USB)\n'))
+        self.assertEqual(gate.wrist_pwr.charge(line), 100.0)
+        self.assertEqual(gate.wrist_pwr.charge(line.replace('100.0%', '42.5%')), 42.5)
+        self.assertIsNone(gate.wrist_pwr.charge('[power] input external (USB)\n'))
 
     def test_retry_waits_for_a_mount_to_take_a_write(self):
         clock = [0.0]
@@ -805,7 +810,8 @@ class GateScript(unittest.TestCase):
             g.step18()
             self.assertEqual(installs, [15, 18])
 
-    def test_step_21_soaks_off_the_cable_before_it_goes_back_in(self):
+    def step21(self, soak=(0, '  gauge: 30 readings over 0.5 h, mean AvgCurrent -900 uA\n\nPASSED; see out')):
+        """Step 21 with every tool answering as a pass, but ble-suite.py as `soak`: (what was done in order, logged)."""
         g = gate.Gate(argparse.Namespace())
         g.m, g.pkg, g.out = {'build_id': 'b'}, Path('pkg'), Path('out')
         order, logged = [], []
@@ -815,10 +821,14 @@ class GateScript(unittest.TestCase):
         g.do = lambda step, what: order.append(what)
         g.version_is = lambda *a: True
         g.cmd = lambda *a, **k: '[ble] advertising as UNA'
-        replies = {'wrist-ble.py': '[boot] state boot\nbuild b\nkept: state boot', 'wrist-time.py': '[rtc] set\nthe watch is +0.01 s from',
-                   'ble-suite.py': '  gauge: 30 readings over 0.5 h, mean AvgCurrent -900 uA\n\nPASSED; see out'}
-        g.tool = lambda *a, **k: order.append(a) or (0, replies[a[0]])
+        replies = {'wrist-ble.py': (0, '[boot] state boot\nbuild b\nkept: state boot'),
+                   'wrist-time.py': (0, '[rtc] set\nthe watch is +0.01 s from'), 'ble-suite.py': soak}
+        g.tool = lambda *a, **k: order.append((*a, k)) or replies[a[0]]
         g.step21()
+        return order, logged
+
+    def test_step_21_soaks_off_the_cable_before_it_goes_back_in(self):
+        order, logged = self.step21()
         unplug, soak, plug = (next(i for i, o in enumerate(order) if want(o)) for want in (
             lambda o: o == 'unplug the cable', lambda o: o[0] == 'ble-suite.py', lambda o: o == 'plug the cable back in'))
         self.assertLess(unplug, soak)
@@ -827,6 +837,15 @@ class GateScript(unittest.TestCase):
         self.assertIn(('check', True, '30 min soak off the cable, over the air alone: PASSED'), order)
         self.assertIn('    gauge: 30 readings over 0.5 h, mean AvgCurrent -900 uA', logged)
         self.assertEqual(gate.soak_gauge('no such line'), 'gauge: no reading')
+
+    def test_step_21_runs_the_soak_gate_md_gives_and_takes_its_exit_code(self):
+        ran = next(o for o in self.step21()[0] if o[0] == 'ble-suite.py')
+        flags = ['--air', '--scenarios', 'console,soak', '--soak-minutes', '30', '--gap', '120']
+        self.assertEqual([str(a) for a in ran[1:-1]], flags + ['--out', str(Path('out/step21-soak'))])
+        self.assertEqual(ran[-1], {'timeout': 45 * 60})
+        self.assertIn(f'tools/ble-suite.py {" ".join(flags)}` ends `PASSED`', ' '.join((r.ROOT/'release/GATE.md').read_text().split()))
+        for soak in [(1, '\nPASSED; see out'), (-9, '\nPASSED; see out'), (0, '\nFAILED; see out'), (0, '')]:
+            self.assertIn(('check', False, '30 min soak off the cable, over the air alone: PASSED'), self.step21(soak)[0], soak)
 
     def test_radio_on_asks_for_the_radio_only_when_it_is_off(self):
         g = gate.Gate(argparse.Namespace())
