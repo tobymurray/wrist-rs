@@ -1205,7 +1205,7 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
         if let (_, Some(back_to_face)) = nav_now() {
             due = due.min(back_to_face);
         }
-        if let Some((_, _, Some(at))) = workout_view {
+        for at in [workout_view.and_then(|(_, _, at)| at), gnss::next_change(Instant::now().as_millis())].into_iter().flatten() {
             due = due.min(Instant::from_millis(at));
         }
         if !power::on_battery() {

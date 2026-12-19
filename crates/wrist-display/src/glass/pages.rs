@@ -13,6 +13,7 @@ use crate::panel::Rotation;
 
 use wrist_ble::policy::phone::Ask;
 use wrist_ble::policy::status::{PhoneStatus, Unreachable};
+use wrist_logic::gnss::State as Gnss;
 use wrist_logic::pages::{Kind, LogicalButton};
 use wrist_logic::wear::{PhysicalButton, WearOrientation};
 use wrist_logic::workout::Refusal;
@@ -52,6 +53,8 @@ pub struct Status {
     pub row: Row,
     /// A workout being recorded: its mark at the top.
     pub recording: bool,
+    /// The receiver while the recording records a route: its pin beside the mark.
+    pub route: Option<Gnss>,
 }
 
 /// One typeface's font for each kind of line.
@@ -144,7 +147,16 @@ const FACE_ALARM: i32 = 205;
 pub fn compose(status: &Status, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
     if status.recording {
-        b.at(faces.words, FACE_MARK, |l| l.push_verbatim(RECORDING.encode_utf8(&mut [0; 4])));
+        b.at(faces.words, FACE_MARK, |l| {
+            l.push_verbatim(RECORDING.encode_utf8(&mut [0; 4]))?;
+            match status.route {
+                Some(state) => {
+                    l.push_verbatim(" ")?;
+                    push_symbol(l, pin(state))
+                }
+                None => Ok(()),
+            }
+        });
     }
     if !status.row.is_empty() {
         b.at(faces.words, FACE_ROW, |l| push_row(l, locale, &status.row));
@@ -488,14 +500,36 @@ pub enum Recording {
     /// one not yet archived.
     Warning { left: u32 },
     /// Since the start, the stop's confirmation asked, and the receiver, if it records a route.
-    Running { elapsed_s: u32, laps: u32, confirm: bool, route: Option<Route> },
+    Running { elapsed_s: u32, laps: u32, confirm: bool, route: Option<Gnss> },
 }
 
-/// The receiver during a workout recording a route.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route {
-    Searching,
-    Fixed,
+/// The receiver's pin: hollow until a fix, solid with one, amber once lost or not answering.
+const fn pin(state: Gnss) -> Symbol {
+    let (mark, tint) = match state {
+        Gnss::Starting | Gnss::Searching { .. } => (Mark::Hollow, Tint::Ink),
+        Gnss::Fixed { .. } => (Mark::Solid, Tint::Ink),
+        Gnss::Lost { .. } | Gnss::Silent => (Mark::Hollow, Tint::Amber),
+    };
+    Symbol { shape: Shape::Gps, mark, tint }
+}
+
+/// The receiver in words, amber until it has a fix.
+fn push_gnss(line: &mut Line, locale: &Locale, state: Gnss) -> Result<(), Overflow> {
+    let (msg, tint) = match state {
+        Gnss::Starting => (Msg::WorkoutGpsStarting, Tint::Amber),
+        Gnss::Searching { s } => match hms(s) {
+            [0, m, s] => (Msg::WorkoutGpsSearching { m, s }, Tint::Amber),
+            [h, m, s] => (Msg::WorkoutGpsSearchingHours { h, m, s }, Tint::Amber),
+        },
+        Gnss::Fixed { sats: Some(sats) } => (Msg::WorkoutGpsFix { sats: u32::from(sats.get()) }, Tint::Ink),
+        Gnss::Fixed { sats: None } => (Msg::WorkoutGpsFixUncounted, Tint::Ink),
+        Gnss::Lost { s } => match hms(s) {
+            [0, m, s] => (Msg::WorkoutGpsLost { m, s }, Tint::Amber),
+            [h, m, s] => (Msg::WorkoutGpsLostHours { h, m, s }, Tint::Amber),
+        },
+        Gnss::Silent => (Msg::WorkoutGpsNotAnswering, Tint::Amber),
+    };
+    line.tinted(tint, |l| locale.message(l, msg))
 }
 
 impl Workout {
@@ -516,31 +550,30 @@ impl Workout {
 const WORKOUT_HEART: [i32; 2] = [115, 143];
 const WORKOUT_ROOM: i32 = 172;
 const WORKOUT_HINT: i32 = 198;
-const WORKOUT_GPS_HINT: i32 = 214;
+/// While the next can record a route: the heart rate, the room, the route's hint and Select's.
+const WORKOUT_READY_ROUTE: ([i32; 2], i32, [i32; 2], i32) = ([106, 134], 157, [174, 194], 214);
 const WORKOUT_ELAPSED: i32 = 130;
 const WORKOUT_HEART_RUNNING: i32 = 162;
 const WORKOUT_LAPS: i32 = 188;
 const WORKOUT_HOLD: i32 = 210;
+/// While a route records: the time, the receiver, the heart rate, the laps and how to stop.
+const WORKOUT_ROUTE: [i32; 5] = [120, 142, 170, 192, 212];
 const WORKOUT_STOP: i32 = 124;
 const WORKOUT_ANSWER: [i32; 2] = [158, 182];
 
 /// The strap's symbol over the title; before a workout the strap, the room for one and what
 /// Select does or why it did not, or once Select warned, the room for more; during one the time
-/// since it started, the heart rate, the laps and how to stop it; once Select is held, the stop's
-/// question.
+/// since it started, the receiver if it records a route, the heart rate, the laps and how to stop
+/// it; once Select is held, the stop's question.
 #[must_use]
 pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
     let pin = match w.recording {
-        Recording::Running { route: Some(Route::Searching), .. } => Some(Mark::Hollow),
-        Recording::Running { route: Some(Route::Fixed), .. } => Some(Mark::Solid),
+        Recording::Running { route: Some(state), .. } => Some(pin(state)),
         _ => None,
     };
     match (pin, w.symbol) {
-        (Some(mark), strap) => {
-            let pin = Symbol { shape: Shape::Gps, mark, tint: Tint::Ink };
-            b.at(faces.words, SENSOR_SYMBOL, |l| beside(l, strap, |l| push_symbol(l, pin)));
-        }
+        (Some(pin), strap) => b.at(faces.words, SENSOR_SYMBOL, |l| beside(l, strap, |l| push_symbol(l, pin))),
         (None, Some(symbol)) => b.at(faces.words, SENSOR_SYMBOL, |l| push_symbol(l, symbol)),
         (None, None) => {}
     }
@@ -556,14 +589,18 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
     };
     match w.recording {
         Recording::Ready { room_s, refused, route } => {
-            b.wrapped(faces.words, WORKOUT_HEART, heart(w.state));
+            let (heart_at, room_at, gps_at, hint_at) = match route {
+                Some(_) => WORKOUT_READY_ROUTE,
+                None => (WORKOUT_HEART, WORKOUT_ROOM, [0; 2], WORKOUT_HINT),
+            };
+            b.wrapped(faces.words, heart_at, heart(w.state));
             if let Some(s) = room_s {
-                b.at(faces.id, WORKOUT_ROOM, |l| locale.message(l, Msg::WorkoutRoom { h: s / 3600, m: s / 60 % 60 }));
+                b.at(faces.id, room_at, |l| locale.message(l, Msg::WorkoutRoom { h: s / 3600, m: s / 60 % 60 }));
             }
             if let Some(on) = route {
-                b.at(faces.id, WORKOUT_GPS_HINT, |l| locale.message(l, if on { Msg::WorkoutGpsOn } else { Msg::WorkoutGpsOff }));
+                b.wrapped(faces.id, gps_at, |l| locale.message(l, if on { Msg::WorkoutGpsOn } else { Msg::WorkoutGpsOff }));
             }
-            b.at(faces.id, WORKOUT_HINT, |l| match refused {
+            b.at(faces.id, hint_at, |l| match refused {
                 None => locale.message(l, Msg::WorkoutSelectStarts),
                 Some(why) => l.tinted(Tint::Amber, |l| {
                     locale.message(l, match why {
@@ -588,13 +625,20 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
             b.at(faces.id, WORKOUT_ANSWER[0], |l| locale.message(l, Msg::WorkoutSelectStops));
             b.at(faces.id, WORKOUT_ANSWER[1], |l| locale.message(l, Msg::WorkoutBackKeepsGoing));
         }
-        Recording::Running { elapsed_s, laps, confirm: false, .. } => {
+        Recording::Running { elapsed_s, laps, confirm: false, route } => {
+            let [elapsed, gnss, heart_at, laps_at, hold] = match route {
+                Some(_) => WORKOUT_ROUTE,
+                None => [WORKOUT_ELAPSED, 0, WORKOUT_HEART_RUNNING, WORKOUT_LAPS, WORKOUT_HOLD],
+            };
             let mut line = Line::new();
-            let font = if push_elapsed(&mut line, elapsed_s).is_ok() && fits(&faces.charge, WORKOUT_ELAPSED, &line) { faces.charge } else { faces.words };
-            b.at(font, WORKOUT_ELAPSED, |l| push_elapsed(l, elapsed_s));
-            b.at(faces.words, WORKOUT_HEART_RUNNING, heart(None));
-            b.at(faces.id, WORKOUT_LAPS, |l| locale.message(l, Msg::WorkoutLaps { n: laps }));
-            b.at(faces.id, WORKOUT_HOLD, |l| locale.message(l, Msg::WorkoutHoldToStop));
+            let font = if push_elapsed(&mut line, elapsed_s).is_ok() && fits(&faces.charge, elapsed, &line) { faces.charge } else { faces.words };
+            b.at(font, elapsed, |l| push_elapsed(l, elapsed_s));
+            if let Some(state) = route {
+                b.at(faces.id, gnss, |l| push_gnss(l, locale, state));
+            }
+            b.at(faces.words, heart_at, heart(None));
+            b.at(faces.id, laps_at, |l| locale.message(l, Msg::WorkoutLaps { n: laps }));
+            b.at(faces.id, hold, |l| locale.message(l, Msg::WorkoutHoldToStop));
         }
     }
     (b.glass, b.short)
@@ -638,11 +682,17 @@ pub fn compose_restart(r: Restart, rotation: Rotation, locale: &Locale, faces: &
     (b.glass, b.short)
 }
 
+/// Seconds as hours, minutes and seconds.
+const fn hms(s: u32) -> [u32; 3] {
+    [s / 3600, s / 60 % 60, s % 60]
+}
+
 /// `h:mm:ss`, in figures so a digit that stays keeps its place.
 fn push_elapsed(line: &mut Line, s: u32) -> Result<(), Overflow> {
     use crate::l10n::Sink;
-    line.number(s / 3600)?;
-    for v in [s / 60 % 60, s % 60] {
+    let [h, m, s] = hms(s);
+    line.number(h)?;
+    for v in [m, s] {
         line.text(":")?;
         line.two_digits(u8::try_from(v).unwrap_or(0))?;
     }

@@ -1,5 +1,7 @@
 #![allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
 
+use core::num::NonZeroU8;
+
 use inscribed_disc::audit::off_glass;
 use inscribed_disc::{Abgr2222, Clip, Surface};
 use wrist_ble::policy::phone::Ask;
@@ -22,6 +24,7 @@ use wrist_display::glass::{ring, HEIGHT, MARGIN, RING_INSET, RING_STROKE, WIDTH}
 use wrist_display::panel::Rotation;
 use wrist_logic::pages::Kind as Sport;
 use wrist_logic::wear::{PhysicalButton, WearOrientation};
+use wrist_logic::gnss::State as Gnss;
 use wrist_logic::workout::Refusal;
 
 const W: usize = WIDTH as usize;
@@ -45,6 +48,7 @@ fn cases() -> Vec<(&'static str, Status)> {
                 see_bluetooth: false,
                 row: Row::default(),
                 recording: true,
+                route: Some(Gnss::Lost { s: u32::MAX }),
             },
         ),
         (
@@ -59,6 +63,7 @@ fn cases() -> Vec<(&'static str, Status)> {
                 see_bluetooth: false,
                 row: Row::default(),
                 recording: false,
+                route: None,
             },
         ),
         ("none", Status::default()),
@@ -77,6 +82,8 @@ fn cases() -> Vec<(&'static str, Status)> {
         ("missed", Status { alarm: Some(Clock { h: 7, m: 0, s: 0 }), missed: true, ..typical() }),
         ("see-bluetooth", Status { alarm: Some(Clock { h: 23, m: 59, s: 0 }), missed: true, see_bluetooth: true, ..typical() }),
         ("recording", Status { recording: true, ..typical() }),
+        ("recording-starting", Status { recording: true, route: Some(Gnss::Starting), ..typical() }),
+        ("recording-fixed", Status { recording: true, route: Some(Gnss::Fixed { sats: NonZeroU8::new(12) }), ..typical() }),
     ]
 }
 
@@ -184,6 +191,26 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
     all
 }
 
+/// The longest recording the pages are drawn for.
+const LONGEST_S: u32 = 99 * 3600 + 59 * 60 + 59;
+
+/// Each receiver state at its narrowest and widest, its times widest under an hour and at the
+/// longest recording.
+fn gnss_extremes() -> [Gnss; 10] {
+    [
+        Gnss::Starting,
+        Gnss::Searching { s: 0 },
+        Gnss::Searching { s: 3_599 },
+        Gnss::Searching { s: LONGEST_S },
+        Gnss::Fixed { sats: None },
+        Gnss::Fixed { sats: NonZeroU8::new(1) },
+        Gnss::Fixed { sats: NonZeroU8::new(u8::MAX) },
+        Gnss::Lost { s: 3_599 },
+        Gnss::Lost { s: LONGEST_S },
+        Gnss::Silent,
+    ]
+}
+
 /// The workout page's extremes: every refusal, the widest room and recording, the stop's
 /// question, and a start's warnings.
 fn workouts() -> Vec<(String, Recording)> {
@@ -191,10 +218,22 @@ fn workouts() -> Vec<(String, Recording)> {
     for refused in [None, Some(Refusal::Clock), Some(Refusal::Log)] {
         all.push((format!("ready-{refused:?}"), Recording::Ready { room_s: Some(99 * 3600 + 59 * 60), refused, route: None }));
     }
-    for (elapsed_s, laps) in [(0, 0), (1, 1), (99 * 3600 + 59 * 60 + 59, 9_999)] {
+    for (elapsed_s, laps) in [(0, 0), (1, 1), (LONGEST_S, 9_999)] {
         all.push((format!("running-{elapsed_s}-{laps}"), Recording::Running { elapsed_s, laps, confirm: false, route: None }));
     }
+    for route in gnss_extremes() {
+        for (elapsed_s, laps) in [(0, 0), (LONGEST_S, 9_999)] {
+            all.push((format!("running-{elapsed_s}-{laps}-{route:?}"), Recording::Running { elapsed_s, laps, confirm: false, route: Some(route) }));
+        }
+    }
     all.push(("confirm".to_owned(), Recording::Running { elapsed_s: 1, laps: 1, confirm: true, route: None }));
+    all.push(("confirm-route".to_owned(), Recording::Running { elapsed_s: 1, laps: 1, confirm: true, route: Some(Gnss::Fixed { sats: NonZeroU8::new(8) }) }));
+    for route in [false, true] {
+        for refused in [None, Some(Refusal::Clock), Some(Refusal::Log)] {
+            all.push((format!("ready-route-{route}-{refused:?}"), Recording::Ready { room_s: Some(99 * 3600 + 59 * 60), refused, route: Some(route) }));
+        }
+        all.push((format!("ready-route-{route}-unmounted"), Recording::Ready { room_s: None, refused: None, route: Some(route) }));
+    }
     for left in [0, 4, 888] {
         all.push((format!("warning-{left}"), Recording::Warning { left }));
     }
