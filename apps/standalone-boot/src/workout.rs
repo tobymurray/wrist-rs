@@ -11,6 +11,8 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, Kind, Plan, WallClock};
+use wrist_logic::debrief::{Debrief, Second, Strap};
+use wrist_logic::power::Charge;
 use wrist_nmea::Taker;
 use wrist_workout::sample::Sample;
 use wrist_workout::{DropUnarchived, Ending, Error, Log, Scanned, Summary};
@@ -40,6 +42,9 @@ struct Session {
 struct Workout {
     log: Log<Region>,
     session: Option<Session>,
+    /// The workout being recorded or the last one since boot, by id, fed only the seconds the log
+    /// took.
+    debrief: Maybe<(u32, Debrief)>,
 }
 
 /// Locked only around calls that never await.
@@ -125,7 +130,7 @@ pub fn mount(uart: Uart, label: &str) {
                     }
                 }
             }
-            WORKOUT.lock(|w| w.replace(Maybe::Full(Workout { log, session: None })));
+            WORKOUT.lock(|w| w.replace(Maybe::Full(Workout { log, session: None, debrief: Maybe::Empty })));
         }
     }
     uart.write_str(" (");
@@ -269,6 +274,25 @@ fn heart_rate(_: u64) -> Option<u8> {
     None
 }
 
+#[cfg(feature = "ble")]
+fn strap() -> Strap {
+    crate::ble::strap()
+}
+
+#[cfg(not(feature = "ble"))]
+fn strap() -> Strap {
+    Strap::Off
+}
+
+/// A gauge reading, for the workout being recorded.
+pub fn reading(avg_ua: Option<i32>, charge: Charge, on_battery: bool) {
+    with(|w| {
+        if let (Some(_), Some((_, d))) = (&w.session, w.debrief.as_mut()) {
+            d.reading(avg_ua, charge, on_battery);
+        }
+    });
+}
+
 /// Samples each second while a workout is recorded, and waits on [`CHANGED`] alone while none is.
 #[embassy_executor::task]
 pub async fn record() -> ! {
@@ -297,12 +321,19 @@ pub async fn record() -> ! {
 fn sample(uart: Uart) {
     let now = now_ms();
     let bpm = heart_rate(now);
+    let strap = strap();
     with(|w| {
         let Some(s) = w.session.as_mut() else { return };
         let Some(second) = s.cadence.due(now) else { return };
-        match w.log.record(second, Sample { heart_rate: bpm, position: crate::gnss::take(&mut s.fixes) }) {
+        let receiver = crate::gnss::take(&mut s.fixes);
+        match w.log.record(second, Sample { heart_rate: bpm, position: receiver.and_then(|r| r.taken.position()) }) {
+            Ok(()) => {
+                if let Some((_, d)) = w.debrief.as_mut() {
+                    d.second(&Second { now_ms: now, receiver, strap, heart_rate: bpm.is_some() });
+                }
+            }
             // A marker placed at the second the tick had not reached yet.
-            Ok(()) | Err(Error::TimeWentBack) => {}
+            Err(Error::TimeWentBack) => {}
             Err(e @ (Error::Full | Error::Unsupported)) => end(w, uart, e, now),
             Err(e) => {
                 write_error(uart, "[workout] a sample", e);
@@ -352,6 +383,33 @@ fn end(w: &mut Workout, uart: Uart, why: Error<Fault>, now: u64) {
         write_error(uart, "; its stop failed", e);
     }
     uart.write_line("");
+    if let Some((id, d)) = w.debrief.as_ref() {
+        write_debrief(uart, *id, d);
+    }
+}
+
+/// The debrief of the workout being recorded or the last one, if any.
+fn write_kept(uart: Uart) {
+    if let Some(Some((id, d))) = with(|w| w.debrief.get()) {
+        write_debrief(uart, id, &d);
+    }
+}
+
+fn write_debrief(uart: Uart, id: u32, d: &Debrief) {
+    use core::fmt::Write as _;
+    let line = |what: &dyn core::fmt::Display| {
+        let mut out = uart.lines();
+        out.write_str("[workout] ");
+        out.write_u32(id);
+        out.write_str(": ");
+        let _ = write!(out, "{what}");
+        out.write_line("");
+    };
+    line(&d.battery());
+    if d.had_receiver() {
+        line(&d.receiver());
+    }
+    line(&d.strap());
 }
 
 pub async fn command(args: &[u8], uart: Uart) {
@@ -424,6 +482,7 @@ async fn status(uart: Uart) {
                 None => uart.write_str("none fresh"),
             }
             uart.write_line("");
+            write_kept(uart);
         }
         Some(None) => {
             embassy_futures::yield_now().await;
@@ -432,6 +491,7 @@ async fn status(uart: Uart) {
                 uart.write_u32(seconds);
                 uart.write_line(" s before one not archived is dropped");
             }
+            write_kept(uart);
         }
     }
 }
@@ -470,6 +530,7 @@ async fn try_start(uart: Uart, plan: Plan) -> Option<Refusal> {
         let id = w.log.start(plan.start(start_utc, zone.and_then(zone_quarters)))?;
         let clock = WallClock::new(utc, now);
         w.session = Some(Session { id, plan, cadence: Cadence::new(now), clock, zone_minutes: zone.unwrap_or(0), started_ms: now, laps: 0, fixes: Taker::default() });
+        w.debrief = Maybe::Full((id, Debrief::new(now, crate::power::charge())));
         Ok(id)
     });
     match started {
@@ -545,6 +606,7 @@ async fn stop(uart: Uart, only: Option<u32>) {
                 write_error(uart, ", its stop failed", e);
             }
             uart.write_line("");
+            write_kept(uart);
         }
     }
 }

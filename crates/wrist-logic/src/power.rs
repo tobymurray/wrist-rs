@@ -64,6 +64,8 @@ pub mod max17262 {
     pub const SOFT_WAKEUP: u16 = 0x0090;
 }
 
+use core::fmt;
+
 use max17262::{
     COMMAND, DESIGN_CAP, FSTAT, FSTAT_DNR, HIB_CFG, ICHG_TERM, MODEL_CFG, MODEL_CFG_REFRESH, SOFT_WAKEUP, STATUS, STATUS_POR,
     V_EMPTY,
@@ -229,6 +231,47 @@ impl BatteryRun {
     pub const fn seconds(&self) -> u64 {
         (self.last_ms - self.start_ms) / 1000
     }
+
+    /// The mean current and how many readings it is over.
+    #[must_use]
+    pub const fn mean(&self) -> impl fmt::Display + '_ {
+        Mean(self)
+    }
+}
+
+struct Mean<'a>(&'a BatteryRun);
+
+impl fmt::Display for Mean<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0.mean_ua() {
+            Some(ua) => {
+                let sign = if ua < 0 { "-" } else { "" };
+                write!(f, "{sign}{} uA over {} readings", ua.unsigned_abs(), self.0.samples)
+            }
+            None => f.write_str("-- (no reading on battery)"),
+        }
+    }
+}
+
+/// A value in tenths, written `12.3`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tenths(pub u32);
+
+impl fmt::Display for Tenths {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.0 / 10, self.0 % 10)
+    }
+}
+
+/// The battery as the gauge last read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Charge {
+    pub soc_x10: Option<u16>,
+    pub mv: Option<u32>,
+}
+
+impl Charge {
+    pub const UNKNOWN: Self = Self { soc_x10: None, mv: None };
 }
 
 /// Whether the MAX17262 is in hibernate, from its `Status2` (`Hib`, bit 1; ADI UG6597).

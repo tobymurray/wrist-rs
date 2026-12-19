@@ -1,0 +1,246 @@
+//! What a workout cost the battery and how the receiver and the strap did, a second at a time.
+
+use core::fmt;
+
+use wrist_ble::policy::status::PeerState;
+use wrist_nmea::Taken;
+
+use crate::power::{BatteryRun, Charge, Tenths};
+
+/// The heart-rate strap during one second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Strap {
+    /// None chosen, or given up on.
+    Off,
+    Searching,
+    Connected,
+}
+
+impl Strap {
+    /// The strap's state as the radio reports it, `None` for no strap.
+    #[must_use]
+    pub const fn of(state: Option<PeerState>) -> Self {
+        match state {
+            Some(s) if s.connected() => Self::Connected,
+            Some(
+                PeerState::Finding { .. } | PeerState::Connecting | PeerState::Reconnecting { .. },
+            ) => Self::Searching,
+            _ => Self::Off,
+        }
+    }
+}
+
+/// The receiver during one second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Receiver {
+    /// When it was powered on, in milliseconds since boot.
+    pub on_since_ms: u64,
+    pub taken: Taken,
+    /// Satellites the last GGA used, and its HDOP in tenths.
+    pub sats: u8,
+    pub hdop_x10: Option<u16>,
+    /// Sentences since it was powered on.
+    pub sentences_ok: u32,
+    pub sentences_bad: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Second {
+    pub now_ms: u64,
+    /// `None` while the receiver is off.
+    pub receiver: Option<Receiver>,
+    pub strap: Strap,
+    pub heart_rate: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Debrief {
+    /// From the start to the last second recorded, and the gauge's readings on battery while recording.
+    battery: BatteryRun,
+    pub start: Charge,
+    pub end: Charge,
+    receiver_s: u32,
+    first_fix_s: Option<u32>,
+    fresh: u32,
+    again: u32,
+    none: u32,
+    sats: Option<(u8, u8)>,
+    sats_sum: u32,
+    hdop_max: Option<u16>,
+    hdop_sum: u32,
+    hdop_n: u32,
+    sentences_ok: u32,
+    sentences_bad: u32,
+    connected: u32,
+    silent: u32,
+    searching: u32,
+}
+
+impl Debrief {
+    /// A workout started at `now_ms` with the battery at `charge`.
+    #[must_use]
+    pub const fn new(now_ms: u64, charge: Charge) -> Self {
+        Self {
+            battery: BatteryRun::new(now_ms),
+            start: charge,
+            end: charge,
+            receiver_s: 0,
+            first_fix_s: None,
+            fresh: 0,
+            again: 0,
+            none: 0,
+            sats: None,
+            sats_sum: 0,
+            hdop_max: None,
+            hdop_sum: 0,
+            hdop_n: 0,
+            sentences_ok: 0,
+            sentences_bad: 0,
+            connected: 0,
+            silent: 0,
+            searching: 0,
+        }
+    }
+
+    /// A gauge reading, its current counted only on battery; a `None` is left out.
+    pub fn reading(&mut self, avg_ua: Option<i32>, charge: Charge, on_battery: bool) {
+        // Only a recorded second moves the end.
+        self.battery.reading(0, avg_ua.filter(|_| on_battery), charge.soc_x10, None, None);
+        self.end.soc_x10 = charge.soc_x10.or(self.end.soc_x10);
+        self.end.mv = charge.mv.or(self.end.mv);
+    }
+
+    pub fn second(&mut self, s: &Second) {
+        self.battery.end(s.now_ms);
+        match s.strap {
+            Strap::Connected => {
+                self.connected += 1;
+                self.silent += u32::from(!s.heart_rate);
+            }
+            Strap::Searching => self.searching += 1,
+            Strap::Off => {}
+        }
+        let Some(r) = s.receiver else { return };
+        self.receiver_s += 1;
+        self.sentences_ok = r.sentences_ok;
+        self.sentences_bad = r.sentences_bad;
+        match r.taken {
+            Taken::New(_) => {
+                self.fresh += 1;
+                if self.first_fix_s.is_none() {
+                    self.first_fix_s = Some(
+                        u32::try_from(s.now_ms.saturating_sub(r.on_since_ms) / 1000)
+                            .unwrap_or(u32::MAX),
+                    );
+                }
+                self.sats = Some(
+                    self.sats.map_or((r.sats, r.sats), |(lo, hi)| (lo.min(r.sats), hi.max(r.sats))),
+                );
+                self.sats_sum += u32::from(r.sats);
+                if let Some(h) = r.hdop_x10 {
+                    self.hdop_max = Some(self.hdop_max.map_or(h, |m| m.max(h)));
+                    self.hdop_sum += u32::from(h);
+                    self.hdop_n += 1;
+                }
+            }
+            Taken::Again => self.again += 1,
+            Taken::Nothing => self.none += 1,
+        }
+    }
+
+    /// The gauge's mean current over the workout's readings on battery.
+    #[must_use]
+    pub fn mean_ua(&self) -> Option<i32> {
+        self.battery.mean_ua()
+    }
+
+    /// From the start to the last second recorded.
+    #[must_use]
+    pub const fn seconds(&self) -> u64 {
+        self.battery.seconds()
+    }
+
+    /// Whether the receiver was on for any second.
+    #[must_use]
+    pub const fn had_receiver(&self) -> bool {
+        self.receiver_s > 0
+    }
+
+    #[must_use]
+    pub const fn battery(&self) -> impl fmt::Display + '_ {
+        BatteryLine(self)
+    }
+
+    #[must_use]
+    pub const fn receiver(&self) -> impl fmt::Display + '_ {
+        ReceiverLine(self)
+    }
+
+    #[must_use]
+    pub const fn strap(&self) -> impl fmt::Display + '_ {
+        StrapLine(self)
+    }
+}
+
+struct BatteryLine<'a>(&'a Debrief);
+struct ReceiverLine<'a>(&'a Debrief);
+struct StrapLine<'a>(&'a Debrief);
+
+fn charge(f: &mut fmt::Formatter<'_>, c: Charge) -> fmt::Result {
+    match c.soc_x10 {
+        Some(soc) => write!(f, "{}", Tenths(soc.into()))?,
+        None => f.write_str("--")?,
+    }
+    f.write_str(" % ")?;
+    match c.mv {
+        Some(mv) => write!(f, "{mv} mV"),
+        None => f.write_str("-- mV"),
+    }
+}
+
+impl fmt::Display for BatteryLine<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let d = self.0;
+        write!(f, "{} s; battery ", d.seconds())?;
+        charge(f, d.start)?;
+        f.write_str(" to ")?;
+        charge(f, d.end)?;
+        write!(f, ", mean {}", d.battery.mean())
+    }
+}
+
+impl fmt::Display for ReceiverLine<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let d = self.0;
+        write!(f, "receiver on {} s, first fix ", d.receiver_s)?;
+        match d.first_fix_s {
+            Some(s) => write!(f, "after {s} s")?,
+            None => f.write_str("never")?,
+        }
+        write!(
+            f,
+            "; seconds with a fix {}, the same fix again {}, none {}",
+            d.fresh, d.again, d.none
+        )?;
+        if let Some((lo, hi)) = d.sats {
+            f.write_str("; sats used ")?;
+            write!(f, "{} to {}, mean ", u32::from(lo), u32::from(hi))?;
+            write!(f, "{}", Tenths(d.sats_sum * 10 / d.fresh.max(1)))?;
+        }
+        if let Some(max) = d.hdop_max {
+            write!(f, "; HDOP mean {}, max {}", Tenths(d.hdop_sum / d.hdop_n.max(1)), Tenths(max.into()))?;
+        }
+        write!(f, "; sentences ok {} bad {}", d.sentences_ok, d.sentences_bad)
+    }
+}
+
+impl fmt::Display for StrapLine<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let d = self.0;
+        write!(
+            f,
+            "strap connected {} s, {} of them with no heart rate; searching {} s",
+            d.connected, d.silent, d.searching
+        )
+    }
+}

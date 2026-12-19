@@ -6,6 +6,7 @@ pub mod buttons;
 pub mod cadence;
 pub mod console;
 pub mod crash;
+pub mod debrief;
 pub mod eeprom;
 pub mod haptic;
 pub mod maybe;

@@ -1,13 +1,14 @@
 //! Whether a cable is in (`HARDWARE.md`, "Power-source detection"), and what a stretch on battery
 //! cost.
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
+use core::fmt::Write as _;
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::watch::{Receiver, Watch};
 use wrist_logic::maybe::Maybe;
-use wrist_logic::power::{BatteryRun, StopInput};
+use wrist_logic::power::{BatteryRun, Charge, StopInput, Tenths};
 use embassy_time::{Duration, Instant};
 
 use crate::mmio::{gpio, read32, write32, GPIO_BSRR, GPIO_IDR, PWR_CR1, PWR_CR1_ULPMEN};
@@ -40,6 +41,8 @@ static CHANGES: Watch<CriticalSectionRawMutex, u8, 3> = Watch::new();
 /// The stretch on battery in progress, and the last one finished.
 type Runs = (Maybe<BatteryRun>, Maybe<BatteryRun>);
 static RUNS: Mutex<CriticalSectionRawMutex, RefCell<Runs>> = Mutex::new(RefCell::new((Maybe::Empty, Maybe::Empty)));
+
+static CHARGE: Mutex<CriticalSectionRawMutex, Cell<Charge>> = Mutex::new(Cell::new(Charge::UNKNOWN));
 
 static STOP_INPUT: Mutex<CriticalSectionRawMutex, RefCell<StopInput>> = Mutex::new(RefCell::new(StopInput::new()));
 
@@ -165,17 +168,27 @@ impl Sampler {
 
 pub fn note_reading(s: &pmic::Snapshot) {
     let now = Instant::now().as_millis();
+    let avg_ua = s.avg_current_raw.map(pmic::current_ua);
+    let soc_x10 = s.soc_raw.map(|raw| u16::try_from(pmic::soc_tenths(raw)).unwrap_or(1000));
     RUNS.lock(|r| {
         if let Some(run) = r.borrow_mut().0.as_mut() {
             run.reading(
                 now,
-                s.avg_current_raw.map(pmic::current_ua),
-                s.soc_raw.map(|raw| u16::try_from(pmic::soc_tenths(raw)).unwrap_or(1000)),
+                avg_ua,
+                soc_x10,
                 s.tte_raw.and_then(wrist_logic::power::tte_seconds),
                 s.status2.map(wrist_logic::power::hibernating),
             );
         }
     });
+    let charge = Charge { soc_x10, mv: s.vcell_raw.map(pmic::vcell_mv) };
+    CHARGE.lock(|c| c.set(charge));
+    crate::workout::reading(avg_ua, charge, on_battery());
+}
+
+/// The battery as the gauge last read it.
+pub fn charge() -> Charge {
+    CHARGE.lock(Cell::get)
 }
 
 pub async fn command(args: &[u8], uart: Uart) {
@@ -242,24 +255,9 @@ fn write_run(uart: Uart, label: &str, run: &BatteryRun) {
     uart.write_str(label);
     write_duration(uart, s);
     uart.write_str(", mean ");
-    match run.mean_ua() {
-        Some(ua) => {
-            if ua < 0 {
-                uart.write_str("-");
-            }
-            uart.write_u32(ua.unsigned_abs());
-            uart.write_str(" uA over ");
-            uart.write_u32(run.samples());
-            uart.write_str(" readings");
-        }
-        None => uart.write_str("-- (no reading)"),
-    }
+    let _ = write!(uart.lines(), "{}", run.mean());
     if let (Some(a), Some(b)) = (run.first_soc_x10, run.last_soc_x10) {
-        uart.write_str(", charge ");
-        write_tenths(uart, a);
-        uart.write_str(" % to ");
-        write_tenths(uart, b);
-        uart.write_str(" %");
+        let _ = write!(uart.lines(), ", charge {} % to {} %", Tenths(a.into()), Tenths(b.into()));
     }
     uart.write_str(", the gauge's time to empty ");
     match run.last_tte_s {
@@ -291,11 +289,6 @@ fn write_duration(uart: Uart, s: u64) {
     }
 }
 
-fn write_tenths(uart: Uart, v: u16) {
-    uart.write_u32(u32::from(v / 10));
-    uart.write_str(".");
-    uart.write_u32(u32::from(v % 10));
-}
 
 fn line_low() -> bool {
     let idr = unsafe { read32(PWR_INT_L.0 + GPIO_IDR) };

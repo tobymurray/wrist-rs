@@ -299,13 +299,15 @@ pub struct Fix {
     pub quality: u8,
     /// Satellites the last GGA used.
     pub sats: u8,
+    /// The last GGA's horizontal dilution of precision, in tenths.
+    pub hdop_x10: Option<u16>,
     /// The position and when it came.
     last: Option<((i32, i32), u64)>,
 }
 
 impl Fix {
     /// Nothing heard yet.
-    pub const NONE: Self = Self { quality: 0, sats: 0, last: None };
+    pub const NONE: Self = Self { quality: 0, sats: 0, hdop_x10: None, last: None };
 
     /// `sentence`, arrived at `now_ms`, taken in.
     pub fn note(&mut self, sentence: &Sentence, now_ms: u64) {
@@ -313,6 +315,7 @@ impl Fix {
             Sentence::Gga(gga) => {
                 self.quality = gga.quality;
                 self.sats = gga.sats;
+                self.hdop_x10 = gga.hdop_x10;
                 self.last = match (gga.quality, gga.lat_e7, gga.lon_e7) {
                     (1.., Some(lat), Some(lon)) => Some(((lat, lon), now_ms)),
                     _ => None,
@@ -335,6 +338,28 @@ impl Fix {
     }
 }
 
+/// What [`Taker::take`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// A position not taken before.
+    New((i32, i32)),
+    /// Only the position taken last time: the receiver missed an update.
+    Again,
+    /// No current position.
+    Nothing,
+}
+
+impl Taken {
+    /// The position to record, if any.
+    #[must_use]
+    pub const fn position(self) -> Option<(i32, i32)> {
+        match self {
+            Self::New(position) => Some(position),
+            Self::Again | Self::Nothing => None,
+        }
+    }
+}
+
 /// Takes each position a [`Fix`] holds once, so that a missed update is a gap and never the
 /// same point again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -344,10 +369,15 @@ pub struct Taker {
 
 impl Taker {
     /// `fix`'s position at `now_ms`, unless it was taken already.
-    pub fn take(&mut self, fix: &Fix, now_ms: u64) -> Option<(i32, i32)> {
-        let (position, at) = fix.current(now_ms).filter(|&(_, at)| self.taken != Some(at))?;
-        self.taken = Some(at);
-        Some(position)
+    pub fn take(&mut self, fix: &Fix, now_ms: u64) -> Taken {
+        match fix.current(now_ms) {
+            None => Taken::Nothing,
+            Some((_, at)) if self.taken == Some(at) => Taken::Again,
+            Some((position, at)) => {
+                self.taken = Some(at);
+                Taken::New(position)
+            }
+        }
     }
 }
 

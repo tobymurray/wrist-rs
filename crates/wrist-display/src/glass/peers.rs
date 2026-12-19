@@ -121,10 +121,10 @@ const fn peer_symbol(p: &PeerStatus) -> Option<Symbol> {
 pub const fn peer_mark(s: PeerState) -> Option<Mark> {
     Some(match s {
         PeerState::Off => return None,
+        s if s.connected() => Mark::Solid,
         PeerState::Finding { .. } | PeerState::Reconnecting { .. } => Mark::Hollow,
         PeerState::Connecting | PeerState::Rechecking { .. } => Mark::Half,
-        PeerState::Live { .. } | PeerState::Unstable { .. } | PeerState::Idle | PeerState::NoContact | PeerState::Quiet { .. } => Mark::Solid,
-        PeerState::Stopped(_) | PeerState::Incompatible => Mark::Struck,
+        _ => Mark::Struck,
     })
 }
 
