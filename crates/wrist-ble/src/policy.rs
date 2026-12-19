@@ -19,14 +19,14 @@ use crate::policy::chip::ChipMachine;
 use crate::policy::engine::REFUSALS;
 use crate::policy::goals::{Want, MAX_PERIPHERALS};
 use crate::policy::peripheral::Peripheral;
-use crate::policy::phone::Phone;
+use crate::policy::phone::Phones;
 use crate::policy::plan::{PlanHealth, Verdict};
 
 /// Everything the core knows, which [`status::status`] describes.
 #[derive(Clone, Copy, Debug)]
 pub struct State {
     pub chip: ChipMachine,
-    pub phone: Phone,
+    pub phones: Phones,
     pub phone_verdict: Verdict,
     /// What the radio runs, as its events last reported it.
     pub radio: Activities,
@@ -45,7 +45,7 @@ pub struct Centrals {
     /// Every central link, wanted or not, with the slot its time base gave it.
     pub links: [Option<CentralLink>; MAX_LINKS],
     pub initiating: Option<Initiation>,
-    /// The phone's link is settling, so no central link starts (I6).
+    /// A phone's link is settling, so no central link starts (I6).
     pub settling: bool,
     /// Each peripheral's connections spent for now (I2): none of its links starts.
     pub paced: [bool; MAX_PERIPHERALS],
@@ -129,15 +129,15 @@ pub enum Holder {
 impl State {
     #[must_use]
     pub fn holder(&self, link: ConnHandle) -> Option<Holder> {
-        match self.phone {
-            Phone::Up(l) if l.link == link => Some(Holder::Phone(l.peer)),
-            _ => self.centrals.link(link).map(|c| Holder::Strap(c.peer)),
+        match self.phones.held(link) {
+            Some(l) => Some(Holder::Phone(l.peer)),
+            None => self.centrals.link(link).map(|c| Holder::Strap(c.peer)),
         }
     }
 
     pub const OFF: Self = Self {
         chip: ChipMachine::OFF,
-        phone: Phone::Off,
+        phones: Phones::OFF,
         phone_verdict: Verdict::NotWanted,
         radio: Activities::IDLE,
         silent_since: Instant(0),

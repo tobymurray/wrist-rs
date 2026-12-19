@@ -474,3 +474,12 @@ fn a_mirrors_dropped_lines_are_counted_once_and_only_in_the_capture() {
     out.push(format!("{} [trace] {} e 0413050101080100", stamp(lines[carried]), ms(lines[carried]).unwrap_or_default() + 1));
     assert_eq!(replay(&out.join("\n")).mirror_dropped, replay(&lines[..=carried].join("\n")).mirror_dropped + 1);
 }
+
+/// Each slot's phone link record is kept, whichever slot.
+#[test]
+fn every_phone_slots_record_is_kept() {
+    for kind in wrist_bluenrg2::shadow::record::PHONES {
+        let line = format!("[trace] 5000 {} 0201", char::from(kind));
+        assert_eq!(keep(&line), Some(format!("5.000 {line}")));
+    }
+}

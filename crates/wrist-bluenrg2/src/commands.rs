@@ -15,9 +15,8 @@ const ACI_GAP_SEND_PAIRING_REQ: u16 = 0xFC9F;
 /// The longest complete local name the chip's advertisement holds beside its flags and TX power (PM0257 Table 43).
 pub const MAX_NAME: usize = 31 - 3 - 3 - 2;
 
-/// The longest parameters a command here writes: `ACI_GATT_UPDATE_CHAR_VALUE` with the longest
-/// value after its handles, offset and length.
-pub const MAX_PARAMS: usize = 6 + wrist_ble::ATT_MAX_VALUE;
+/// The longest parameters a command carries: their length is one byte (Core Vol 4 Part E §5.4.1).
+pub const MAX_PARAMS: usize = 255;
 
 /// One command: its opcode and its parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +55,8 @@ impl Command {
 /// holding each link in the role `role` gives it and serving `server`. `None` for an operation no
 /// command here carries out: [`central`]'s, and advertising that
 /// takes no connection; for a name longer than [`MAX_NAME`]; for a notification of a
-/// characteristic `server` lacks; and for a disconnect reason ST does not list.
+/// characteristic `server` lacks, or of a value longer than [`gatt::NOTIFY_MAX_VALUE`]; and for a
+/// disconnect reason ST does not list.
 pub fn command(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnRole>, server: Option<&Handles>) -> Option<Command> {
     let h = |l: &ConnHandle| l.raw().to_le_bytes();
     match op {
@@ -107,9 +107,9 @@ pub fn command(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnR
         // ST doesn't list 0x29 for `ACI_GAP_TERMINATE`, a BR/EDR reason no link here ends with.
         Op::Disconnect(_, DisconnectReason::PairingWithUnitKeyNotSupported) => None,
         Op::Disconnect(l, reason) => Command::new(opcode::ACI_GAP_TERMINATE, &[&h(l), &[*reason as u8]]),
-        Op::Notify(_, attr, value) => {
+        Op::Notify(l, attr, value) => {
             let (service, declaration) = server?.get(*attr)?;
-            gatt::set_value(service, declaration, value.as_slice())
+            gatt::notify(*l, service, declaration, value.as_slice())
         }
         _ => None,
     }

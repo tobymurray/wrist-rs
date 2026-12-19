@@ -5,7 +5,7 @@ use core::fmt::{self, Write};
 use crate::policy::chip;
 use crate::policy::engine::Input;
 use crate::policy::invariants::Invariant;
-use crate::policy::phone::{Phone, Security};
+use crate::policy::phone::{Security, Slot, MAX_PHONES};
 use crate::policy::status::{status, PhoneStatus, Unreachable};
 use crate::policy::{Holder, State};
 use crate::{
@@ -156,8 +156,8 @@ pub struct Tally {
     /// Hidden at the last step: an unreachable spell after it starts then, not where advertising
     /// stopped.
     hidden: bool,
-    phone: Option<ConnHandle>,
-    secure_since: Option<Instant>,
+    /// Each phone's link as the last step left it, by its slot, and since when it has been secure.
+    phones: [Option<(ConnHandle, Option<Instant>)>; MAX_PHONES],
 }
 
 impl Tally {
@@ -179,8 +179,7 @@ impl Tally {
         unreachable: Spell { from: None, worst: Millis(0) },
         drift: Spell { from: None, worst: Millis(0) },
         hidden: false,
-        phone: None,
-        secure_since: None,
+        phones: [None; MAX_PHONES],
     };
 
     /// An operation the core counts as refused or failed.
@@ -212,19 +211,20 @@ impl Tally {
         if let Input::Radio(e) = *input {
             self.event(now, e, state);
         }
-        let link = state.phone.link();
         if asked.is_some() {
             self.ask(now);
         }
-        if matches!(input, Input::Snapshot(_)) && self.phone.is_some() && link != self.phone {
-            self.vanished += 1;
+        for (was, slot) in self.phones.iter_mut().zip(Slot::ALL) {
+            let l = state.phones.at(slot);
+            let link = l.map(|l| l.link);
+            let before = was.filter(|&(w, _)| Some(w) == link);
+            if matches!(input, Input::Snapshot(_)) && was.is_some() && before.is_none() {
+                self.vanished += 1;
+            }
+            let secure = l.is_some_and(|l| l.security == Security::Secure);
+            let since = before.and_then(|(_, since)| since).or(Some(now)).filter(|_| secure);
+            *was = link.map(|link| (link, since));
         }
-        if link != self.phone {
-            self.phone = link;
-            self.secure_since = None;
-        }
-        let secure = matches!(state.phone, Phone::Up(l) if l.security == Security::Secure);
-        self.secure_since = if secure { self.secure_since.or(Some(now)) } else { None };
         let (unreachable, hidden) = match status(state, now).phone {
             PhoneStatus::Unreachable { reason: Unreachable::Hidden, .. } => (None, true),
             PhoneStatus::Unreachable { since, .. } => (Some(if self.hidden { now } else { now - since }), false),
@@ -235,29 +235,27 @@ impl Tally {
         self.drift.track(now, state.drift_since);
     }
 
-    /// The core's phone link as it stood before this step's event.
+    /// The core's phone links as they stood before this step's event.
     fn event(&mut self, now: Instant, e: RadioEvent, state: &State) {
+        let phone = |link: ConnHandle| self.phones.iter().flatten().find(|&&(l, _)| l == link).copied();
         match e {
-            RadioEvent::LinkDown { link, reason } if self.phone == Some(link) => {
+            RadioEvent::LinkDown { link, reason } => {
+                let Some((_, secure_since)) = phone(link) else { return };
                 let reason = reason.0;
                 self.hang_ups.add(reason);
-                if self.secure_since.is_some_and(|at| now.since(at) <= EARLY_END) {
+                if secure_since.is_some_and(|at| now.since(at) <= EARLY_END) {
                     self.early_ends.add(reason);
                 }
             }
-            RadioEvent::Pairing(PairingEvent { link, step }) if self.phone == Some(link) => match step {
+            RadioEvent::Pairing(PairingEvent { link, step }) if phone(link).is_some() => match step {
                 PairingStep::Complete => self.pairings_ok += 1,
                 PairingStep::Failed(_) | PairingStep::TimedOut | PairingStep::LocalKeyMissing | PairingStep::PeerKeyMissing => {
                     self.pairing_failures.add(step);
-                    let peer = match state.phone {
-                        Phone::Up(l) => Some(l.peer),
-                        Phone::Off | Phone::Discoverable => None,
-                    };
-                    self.last_pairing_failure = Some((peer, step));
+                    self.last_pairing_failure = Some((state.phones.held(link).map(|l| l.peer), step));
                 }
                 PairingStep::Numeric(_) | PairingStep::PasskeyWanted => {}
             },
-            RadioEvent::Encryption { link, on: Err(reason) } if self.phone == Some(link) => self.encryption_failures.add(reason.0),
+            RadioEvent::Encryption { link, on: Err(reason) } if phone(link).is_some() => self.encryption_failures.add(reason.0),
             RadioEvent::ParamsUnanswered { link } => match state.holder(link) {
                 Some(Holder::Phone(_)) => self.unanswered[0] += 1,
                 Some(Holder::Strap(_)) => self.unanswered[1] += 1,

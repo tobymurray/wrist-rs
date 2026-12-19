@@ -5,17 +5,21 @@ use wrist_ble::{Activities, Admitted, Change, ConnHandle, ConnParams, Duration, 
 use wrist_ble::policy::chip::{self, Chip, ChipMachine, FaultCause, StartId};
 use wrist_ble::policy::goals::Power;
 use wrist_ble::policy::peripheral::{self as per, Event, Peripheral, Stage, StopReason, Then, GIVE_UP};
-use wrist_ble::policy::phone::{self, Action, Ask, Phone, PhoneLink, Security, Step};
+use wrist_ble::policy::phone::{self, Action, Ask, Phones, PhoneLink, Security, Step};
 use wrist_ble::policy::plan::{fingerprint, Conflict, Refused, REFUSED_CAPACITY};
 use wrist_ble::policy::status::PeerState;
 
 const NONE: Vec<Action> = Vec::new();
 
-fn up(at: u64) -> Phone {
-    Phone::Discoverable.step(t(at), phone::Event::LinkUp(phone(), peer())).0
+fn discoverable() -> Phones {
+    Phones::OFF.step(t(0), phone::Event::RadioOn).0
 }
 
-fn actions(p: Phone, at: u64, e: phone::Event) -> (Phone, Vec<Action>) {
+fn up(at: u64) -> Phones {
+    discoverable().step(t(at), phone::Event::LinkUp(phone(), peer())).0
+}
+
+fn actions(p: Phones, at: u64, e: phone::Event) -> (Phones, Vec<Action>) {
     let (p, a) = p.step(t(at), e);
     (p, a.iter().collect())
 }
@@ -37,26 +41,26 @@ fn phone_asks_an_unencrypted_link_to_pair_once() {
 #[test]
 fn phone_parameters_wait_for_encryption() {
     let p = up(0);
-    assert!(!p.may_ask_params(t(1_500)));
+    assert!(!p.first().is_some_and(PhoneLink::may_ask_params));
     let (p, _) = actions(p, 5_000, phone::Event::Tick);
-    assert!(!p.may_ask_params(t(60_000)));
+    assert!(!p.first().is_some_and(PhoneLink::may_ask_params));
     let (p, _) = actions(p, 60_000, phone::Event::Encryption(phone(), true));
-    assert!(p.may_ask_params(t(60_000)));
+    assert!(p.first().is_some_and(PhoneLink::may_ask_params));
 }
 
 #[test]
 fn phone_encrypted_in_time_is_never_asked() {
     let (p, _) = actions(up(0), 800, phone::Event::Encryption(phone(), true));
-    assert!(p.may_ask_params(t(800)));
+    assert!(p.first().is_some_and(PhoneLink::may_ask_params));
     assert_eq!(actions(p, 6_000, phone::Event::Tick).1, NONE);
 }
 
 #[test]
 fn phone_parameters_wait_out_a_pairing() {
     let (p, _) = actions(up(0), 500, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(1))));
-    assert!(!p.may_ask_params(t(2_000)));
+    assert!(!p.first().is_some_and(PhoneLink::may_ask_params));
     let (p, _) = actions(p, 3_000, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
-    assert!(p.may_ask_params(t(3_000)));
+    assert!(p.first().is_some_and(PhoneLink::may_ask_params));
 }
 
 #[test]
@@ -66,12 +70,12 @@ fn phone_numeric_comparison_is_left_to_the_chips_timeout() {
     assert_eq!(p.deadline(), Some(t(deadline)));
     let (p, a) = actions(p, deadline, phone::Event::Tick);
     assert_eq!(a, NONE);
-    assert!(matches!(p, Phone::Up(l) if matches!(l.security, Security::Pairing { .. })));
+    assert!(matches!(p.first(), Some(l) if matches!(l.security, Security::Pairing { .. })));
     assert_eq!((p.ask(), p.deadline()), (None, Some(t(deadline) + phone::NUMERIC_BACKSTOP)));
     let (p, a) = actions(p, deadline + 2, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert_eq!(a, NONE);
-    assert!(matches!(p, Phone::Up(l) if l.security == Security::Unsecured));
-    assert!(p.may_ask_params(t(deadline + 2)));
+    assert!(matches!(p.first(), Some(l) if l.security == Security::Unsecured));
+    assert!(p.first().is_some_and(PhoneLink::may_ask_params));
 }
 
 #[test]
@@ -82,8 +86,8 @@ fn phone_numeric_comparison_the_chip_never_ends_is_refused_at_the_backstop() {
     assert_eq!(a, NONE);
     let (p, a) = actions(p, backstop, phone::Event::Tick);
     assert_eq!(a, [Action::ConfirmNumeric(phone(), false)]);
-    assert!(matches!(p, Phone::Up(l) if l.security == Security::Unsecured));
-    assert!(p.may_ask_params(t(backstop)));
+    assert!(matches!(p.first(), Some(l) if l.security == Security::Unsecured));
+    assert!(p.first().is_some_and(PhoneLink::may_ask_params));
     assert_eq!(p.deadline(), None);
     assert_eq!(actions(p, backstop + 500, phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(42), true)).1, NONE);
     // The chip's refusal, late, changes nothing.
@@ -119,19 +123,19 @@ fn phone_answer_to_other_digits_is_not_passed_on() {
 #[test]
 fn phone_pairing_refused_asks_nothing() {
     let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(42))));
-    let (p, a) = actions(p, 1_100, phone::Event::Refuse);
+    let (p, a) = actions(p, 1_100, phone::Event::Refuse(phone()));
     assert_eq!(a, [Action::ConfirmNumeric(phone(), false)]);
     assert_eq!((p.ask(), p.deadline()), (None, Some(t(1_100) + phone::PAIRING_OUTCOME)));
     let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::PasskeyWanted));
-    let (p, a) = actions(p, 1_100, phone::Event::Refuse);
+    let (p, a) = actions(p, 1_100, phone::Event::Refuse(phone()));
     assert_eq!(a, NONE);
-    assert!(!p.wants_passkey());
-    assert_eq!(actions(p, 1_200, phone::Event::Passkey(wrist_ble::SixDigits::from_low_digits(42))), (p, NONE));
+    assert!(p.wants_passkey().is_none());
+    assert_eq!(actions(p, 1_200, phone::Event::Passkey(phone(), wrist_ble::SixDigits::from_low_digits(42))), (p, NONE));
     let backstop = t(1_000) + phone::NUMERIC_DEADLINE + phone::NUMERIC_BACKSTOP;
     assert_eq!(p.deadline(), Some(backstop));
     let (p, a) = actions(p, backstop.0, phone::Event::Tick);
     assert_eq!(a, NONE);
-    assert!(matches!(p, Phone::Up(l) if l.security == Security::Unsecured));
+    assert!(matches!(p.first(), Some(l) if l.security == Security::Unsecured));
 }
 
 #[test]
@@ -142,7 +146,7 @@ fn phone_answer_is_passed_on_once() {
     let (p, a) = actions(p, 2_100, phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(42), true));
     assert_eq!(a, NONE);
     let (p, _) = actions(p, 2_500, phone::Event::Encryption(phone(), true));
-    assert!(matches!(p, Phone::Up(l) if l.security == Security::Secure));
+    assert!(matches!(p.first(), Some(l) if l.security == Security::Secure));
 }
 
 #[test]
@@ -151,11 +155,11 @@ fn phone_pairing_with_no_outcome_fails_after_the_security_managers_timeout() {
     let (p, _) = actions(p, 2_000, phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(42), true));
     assert_eq!(p.deadline(), Some(t(2_000) + phone::PAIRING_OUTCOME));
     let (p, _) = actions(p, 31_999, phone::Event::Tick);
-    assert!(matches!(p, Phone::Up(l) if matches!(l.security, Security::Pairing { .. })));
+    assert!(matches!(p.first(), Some(l) if matches!(l.security, Security::Pairing { .. })));
     let (p, a) = actions(p, 32_000, phone::Event::Tick);
     assert_eq!(a, NONE);
-    assert!(matches!(p, Phone::Up(l) if l.security == Security::Unsecured));
-    assert!(p.may_ask_params(t(32_000)));
+    assert!(matches!(p.first(), Some(l) if l.security == Security::Unsecured));
+    assert!(p.first().is_some_and(PhoneLink::may_ask_params));
 }
 
 #[test]
@@ -172,8 +176,8 @@ fn phone_pairing_with_no_outcome_after_a_lost_bond_tells_it() {
 fn phone_offering_a_key_this_device_lost_is_told_to_forget_it() {
     let (p, a) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::LocalKeyMissing));
     assert_eq!(a, [Action::TellOldKey(phone())]);
-    assert!(matches!(p, Phone::Up(l) if l.security == Security::Unsecured));
-    assert!(p.may_ask_params(t(1_000)), "as any failed pairing");
+    assert!(matches!(p.first(), Some(l) if l.security == Security::Unsecured));
+    assert!(p.first().is_some_and(PhoneLink::may_ask_params), "as any failed pairing");
 }
 
 /// The phone lost this device's key: its bond is lost, told at once, with no rebond to allow
@@ -182,7 +186,7 @@ fn phone_offering_a_key_this_device_lost_is_told_to_forget_it() {
 fn phone_missing_its_key_has_lost_its_bond() {
     let (p, a) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::PeerKeyMissing));
     assert_eq!(a, [Action::TellBondLost(phone())]);
-    assert!(p.may_ask_params(t(1_000)));
+    assert!(p.first().is_some_and(PhoneLink::may_ask_params));
     let (_, a) = actions(p, 2_000, phone::Event::BondLost(phone()));
     assert_eq!(a, [Action::AllowRebond(phone())], "told once");
 }
@@ -206,16 +210,16 @@ fn phone_bond_lost_is_told_in_either_order() {
 #[test]
 fn phone_passkey_is_given_once_to_the_pairing_that_wants_it() {
     let key = wrist_ble::SixDigits::from_low_digits(42);
-    let (p, a) = actions(up(0), 1_000, phone::Event::Passkey(key));
+    let (p, a) = actions(up(0), 1_000, phone::Event::Passkey(phone(), key));
     assert_eq!((p, a), (up(0), NONE), "no pairing wants one");
     let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::PasskeyWanted));
-    let (p, a) = actions(p, 1_200, phone::Event::Passkey(key));
+    let (p, a) = actions(p, 1_200, phone::Event::Passkey(phone(), key));
     assert_eq!(a, [Action::Passkey(phone(), key)]);
-    assert!(matches!(p, Phone::Up(l) if l.security == Security::Pairing { step: Step::Asking(Ask::Passkey(key)), deadline: t(1_000) + phone::NUMERIC_DEADLINE }), "{p:?}");
-    assert_eq!(actions(p, 1_300, phone::Event::Passkey(wrist_ble::SixDigits::from_low_digits(7))), (p, NONE));
+    assert!(matches!(p.first(), Some(l) if l.security == Security::Pairing { step: Step::Asking(Ask::Passkey(key)), deadline: t(1_000) + phone::NUMERIC_DEADLINE }), "{p:?}");
+    assert_eq!(actions(p, 1_300, phone::Event::Passkey(phone(), wrist_ble::SixDigits::from_low_digits(7))), (p, NONE));
     assert_eq!(actions(p, 1_300, phone::Event::Answer(key, true)), (p, NONE), "a passkey is no comparison");
     let (compare, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(key)));
-    assert_eq!(actions(compare, 1_200, phone::Event::Passkey(key)), (compare, NONE));
+    assert_eq!(actions(compare, 1_200, phone::Event::Passkey(phone(), key)), (compare, NONE));
 }
 
 /// A passkey pairing whose outcome is lost fails at the comparison's backstop, with nothing to
@@ -225,15 +229,15 @@ fn phone_passkey_pairing_with_no_outcome_fails_at_the_backstop() {
     for given in [false, true] {
         let (mut p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::PasskeyWanted));
         if given {
-            p = actions(p, 1_200, phone::Event::Passkey(wrist_ble::SixDigits::from_low_digits(42))).0;
+            p = actions(p, 1_200, phone::Event::Passkey(phone(), wrist_ble::SixDigits::from_low_digits(42))).0;
         }
         let backstop = 1_000 + u64::from(phone::NUMERIC_DEADLINE.0 + phone::NUMERIC_BACKSTOP.0);
         assert_eq!(p.deadline(), Some(t(1_000) + phone::NUMERIC_DEADLINE));
         let (p, a) = actions(p, backstop - 1, phone::Event::Tick);
-        assert!(a.is_empty() && matches!(p, Phone::Up(l) if matches!(l.security, Security::Pairing { .. })));
+        assert!(a.is_empty() && matches!(p.first(), Some(l) if matches!(l.security, Security::Pairing { .. })));
         let (p, a) = actions(p, backstop, phone::Event::Tick);
         assert_eq!(a, NONE);
-        assert!(matches!(p, Phone::Up(l) if l.security == Security::Unsecured));
+        assert!(matches!(p.first(), Some(l) if l.security == Security::Unsecured));
     }
 }
 
@@ -251,9 +255,9 @@ fn phone_link_found_unencrypted_after_encryption_starts_afresh() {
     assert_eq!(a, [Action::TellBondLost(phone())]);
     let (p, _) = actions(p, 300, phone::Event::Encryption(phone(), true));
     let (p, _) = actions(p, 100_000, phone::Event::Resynced(phone(), Some(false)));
-    assert!(matches!(p, Phone::Up(l) if l.since == t(100_000) && l.security == Security::Unsecured), "{p:?}");
-    assert!(!p.may_ask_params(t(100_000)));
-    assert_eq!((p.deadline(), p.settled_at()), (Some(t(105_000)), Some(t(103_000))));
+    assert!(matches!(p.first(), Some(l) if l.since == t(100_000) && l.security == Security::Unsecured), "{p:?}");
+    assert!(!p.first().is_some_and(PhoneLink::may_ask_params));
+    assert_eq!((p.deadline(), p.first().map(PhoneLink::settled_at)), (Some(t(105_000)), Some(t(103_000))));
     let (p, a) = actions(p, 101_000, phone::Event::BondLost(phone()));
     assert_eq!(a, [Action::AllowRebond(phone())]);
     assert_eq!(actions(p, 102_000, phone::Event::Pairing(phone(), PairingStep::Failed(None))).1, [Action::TellBondLost(phone())]);
@@ -266,9 +270,9 @@ fn phone_link_whose_pairing_failed_found_unencrypted_is_held_again() {
     let (p, _) = actions(up(0), 100, phone::Event::BondLost(phone()));
     let (p, a) = actions(p, 30_000, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert_eq!(a, [Action::TellBondLost(phone())]);
-    assert!(p.may_ask_params(t(30_000)));
+    assert!(p.first().is_some_and(PhoneLink::may_ask_params));
     let (p, _) = actions(p, 40_000, phone::Event::Resynced(phone(), Some(false)));
-    assert!(!p.may_ask_params(t(40_000)));
+    assert!(!p.first().is_some_and(PhoneLink::may_ask_params));
     assert_eq!(p.deadline(), Some(t(45_000)));
     let (p, a) = actions(p, 45_000, phone::Event::Tick);
     assert_eq!(a, [Action::RequestSecurity(phone())]);
@@ -277,7 +281,7 @@ fn phone_link_whose_pairing_failed_found_unencrypted_is_held_again() {
     assert_eq!(a, [Action::AllowRebond(phone())]);
     let (p, a) = actions(p, 75_000, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert_eq!(a, NONE, "told once");
-    assert!(p.may_ask_params(t(75_000)));
+    assert!(p.first().is_some_and(PhoneLink::may_ask_params));
 }
 
 /// A remade link's security request may go unanswered with no outcome from the chip, after an
@@ -293,10 +297,10 @@ fn phone_link_remade_after_a_failed_pairing_is_not_held_for_life() {
     assert_eq!(p.deadline(), Some(outcome));
     let (p, a) = actions(p, outcome.0 - 1, phone::Event::Tick);
     assert_eq!(a, NONE);
-    assert!(!p.may_ask_params(t(outcome.0 - 1)));
+    assert!(!p.first().is_some_and(PhoneLink::may_ask_params));
     let (p, a) = actions(p, outcome.0, phone::Event::Tick);
     assert_eq!(a, NONE, "its lost bond told once");
-    assert!(p.may_ask_params(outcome));
+    assert!(p.first().is_some_and(PhoneLink::may_ask_params));
     assert_eq!(p.deadline(), None);
 }
 
@@ -308,7 +312,7 @@ fn phone_security_request_refused_for_good_fails_the_pairing_at_once() {
     assert_eq!(a, [Action::RequestSecurity(phone())]);
     let (p, a) = actions(p, 5_010, phone::Event::SecurityRefused(phone()));
     assert_eq!(a, [Action::TellBondLost(phone())]);
-    assert!(p.may_ask_params(t(5_010)));
+    assert!(p.first().is_some_and(PhoneLink::may_ask_params));
     assert_eq!(p.deadline(), None);
     let p = up(0);
     assert_eq!(actions(p, 1_000, phone::Event::SecurityRefused(phone())), (p, NONE), "nothing asked yet");
@@ -325,7 +329,7 @@ fn phone_security_request_outcome_is_the_chips_when_it_comes() {
     assert!(phone::SECURITY_REQUEST_OUTCOME > Millis::secs(30));
     let (p, a) = actions(p, 35_000, phone::Event::Pairing(phone(), PairingStep::Failed(None)));
     assert_eq!(a, NONE);
-    assert!(p.may_ask_params(t(35_000)));
+    assert!(p.first().is_some_and(PhoneLink::may_ask_params));
     assert_eq!(p.deadline(), None);
     let (p, _) = actions(up(0), 5_000, phone::Event::Tick);
     let (p, _) = actions(p, 6_000, phone::Event::Encryption(phone(), true));
@@ -343,16 +347,16 @@ fn phone_link_whose_failure_was_lost_is_not_held_for_life() {
     let outcome = t(5_000) + phone::SECURITY_REQUEST_OUTCOME;
     let (q, a) = actions(p, outcome.0, phone::Event::Tick);
     assert_eq!(a, NONE);
-    assert!(q.may_ask_params(outcome));
+    assert!(q.first().is_some_and(PhoneLink::may_ask_params));
     let (p, _) = actions(p, 7_000, phone::Event::Pairing(phone(), PairingStep::Complete));
     let (p, a) = actions(p, 20_000, phone::Event::Resynced(phone(), Some(false)));
     assert_eq!(a, NONE);
-    assert!(matches!(p, Phone::Up(l) if l.since == t(20_000) && l.security == Security::Unsecured), "{p:?}");
-    assert!(!p.may_ask_params(t(20_000)));
+    assert!(matches!(p.first(), Some(l) if l.since == t(20_000) && l.security == Security::Unsecured), "{p:?}");
+    assert!(!p.first().is_some_and(PhoneLink::may_ask_params));
     let (p, a) = actions(p, 25_000, phone::Event::Tick);
     assert_eq!(a, [Action::RequestSecurity(phone())]);
     let (p, _) = actions(p, 25_000 + u64::from(phone::SECURITY_REQUEST_OUTCOME.0), phone::Event::Tick);
-    assert!(p.may_ask_params(t(25_000) + phone::SECURITY_REQUEST_OUTCOME));
+    assert!(p.first().is_some_and(PhoneLink::may_ask_params));
 }
 
 /// An unencrypted link still waiting on its pairing is the link it was, so a resync changes nothing.
@@ -374,9 +378,9 @@ fn phone_link_waiting_to_pair_found_unencrypted_is_unchanged() {
 #[test]
 fn phone_settles_after_connecting_and_each_update() {
     let p = up(0);
-    assert_eq!(p.settled_at(), Some(t(3_000)));
+    assert_eq!(p.first().map(PhoneLink::settled_at), Some(t(3_000)));
     let (p, _) = actions(p, 1_900, phone::Event::ParamsChanged(phone()));
-    assert_eq!(p.settled_at(), Some(t(4_900)));
+    assert_eq!(p.first().map(PhoneLink::settled_at), Some(t(4_900)));
 }
 
 #[test]
@@ -386,7 +390,7 @@ fn phone_ignores_another_link() {
     assert_eq!(p, q);
     let (q, _) = actions(p, 100, phone::Event::Encryption(sensor(), true));
     assert_eq!(p, q);
-    assert_eq!(p.step(t(200), phone::Event::LinkDown(phone())).0, Phone::Discoverable);
+    assert_eq!(p.step(t(200), phone::Event::LinkDown(phone())).0, discoverable());
 }
 
 /// The `n`th start since the radio went on, each named by the next id.
@@ -1110,7 +1114,7 @@ fn phone_link_of_unknown_security_found_unencrypted_is_asked_to_pair_in_time() {
     let (p, _) = actions(up(0), 20_000, phone::Event::Resynced(phone(), None));
     assert_eq!(p.deadline(), None);
     let (p, _) = actions(p, 30_000, phone::Event::Encryption(phone(), false));
-    assert!(!p.may_ask_params(t(30_000)));
+    assert!(!p.first().is_some_and(PhoneLink::may_ask_params));
     assert_eq!(p.deadline(), Some(t(30_000) + phone::ASK_TO_PAIR_AFTER));
     assert_eq!(actions(p, 34_999, phone::Event::Tick).1, NONE);
 }
@@ -1362,8 +1366,8 @@ fn a_phone_link_reads_back_from_its_record() {
         phone::Event::Pairing(link, PairingStep::Failed(None)), phone::Event::Pairing(link, PairingStep::Complete),
         phone::Event::Pairing(link, PairingStep::PasskeyWanted),
         phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(123_456), true),
-        phone::Event::Passkey(wrist_ble::SixDigits::from_low_digits(654_321)),
-        phone::Event::Refuse,
+        phone::Event::Passkey(link, wrist_ble::SixDigits::from_low_digits(654_321)),
+        phone::Event::Refuse(link),
         phone::Event::Encryption(link, true),
         phone::Event::Encryption(link, false),
         phone::Event::BondLost(link),
@@ -1378,12 +1382,12 @@ fn a_phone_link_reads_back_from_its_record() {
     let mut seed = 1u32;
     for walk in 0..200u64 {
         let mut at = 1_000 + walk * 7_000_000;
-        let mut p = Phone::Discoverable.step(t(at), phone::Event::LinkUp(link, peer())).0;
+        let mut p = discoverable().step(t(at), phone::Event::LinkUp(link, peer())).0;
         for _ in 0..12 {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             at += u64::from(seed >> 16) % 40_000;
             p = p.step(t(at), events[(seed >> 8) as usize % events.len()]).0;
-            let Phone::Up(l) = p else { break };
+            let Some(&l) = p.first() else { break };
             let bytes = l.encode();
             assert_eq!(PhoneLink::decode(&bytes, l.peer), Some(l));
             assert_eq!(*links.entry(bytes).or_insert(l), l);

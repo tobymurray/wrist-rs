@@ -15,7 +15,7 @@ use wrist_ble::{
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::{Core, Counters, Input, Omitted, Tell, CENTRAL_RECORD, PHONE_RECORD};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, MAX_PERIPHERALS};
-use wrist_ble::policy::phone::{Ask, Phone, Security};
+use wrist_ble::policy::phone::{Ask, Security, Slot, Step, MAX_PHONES};
 use wrist_ble::policy::State;
 use crate::events::Translator;
 use crate::ops::Links;
@@ -186,7 +186,7 @@ pub trait Observer {
     /// An answer the core was owed that found no room, so was never given ([`LOST`]).
     fn lost(&mut self, _at: Instant) {}
     /// The core's goals ([`record::GOALS`]), its view of the chip ([`record::VIEW`]) or its record of
-    /// a link ([`record::PHONE`], [`record::CENTRALS`]), each time it changes.
+    /// a link ([`record::PHONES`], [`record::CENTRALS`]), each time it changes.
     fn kept(&mut self, _at: Instant, _kind: u8, _bytes: &[u8]) {}
 }
 
@@ -219,9 +219,8 @@ pub struct Shadow<O> {
     now: Instant,
     next: Option<Instant>,
     ids: u16,
-    phone: Option<ConnHandle>,
-    /// The phone's link has been seen encrypted, which it stays until it ends.
-    encrypted: bool,
+    /// Each phone's link, and whether it has been seen encrypted, which it stays until it ends.
+    phones: [Option<(ConnHandle, bool)>; MAX_LINKS],
     /// The core's parameter request on air, which the central's answer ends.
     asked_update: Option<OpId>,
     /// The core's latest operation that waits for an event to end it.
@@ -261,7 +260,7 @@ pub struct Shadow<O> {
 
 /// The records the shadow keeps as they change: the goals, the view, the phone's link and each
 /// slot's peripheral link.
-const KEPT_KINDS: usize = 3 + MAX_PERIPHERALS;
+const KEPT_KINDS: usize = MAX_PHONES + MAX_PERIPHERALS + 2;
 
 impl<O: Observer> Shadow<O> {
     /// A core told nothing yet, at the clock's start, that will want `goals` once told them.
@@ -276,8 +275,7 @@ impl<O: Observer> Shadow<O> {
             now: Instant(0),
             next: None,
             ids: 0,
-            phone: None,
-            encrypted: false,
+            phones: [None; MAX_LINKS],
             asked_update: None,
             awaiting: None,
             held: None,
@@ -492,41 +490,47 @@ impl<O: Observer> Shadow<O> {
         self.advance(at);
         let ask = interval_now_ask(min, max)?;
         self.feed(Input::IntervalNow(ask));
-        self.core.omits_ask(self.now, &ask)
+        self.core.omits_ask(self.state().phones.first()?.link, &ask)
     }
 
-    /// What the core wants of the phone's link.
+    /// What the core wants of the phone link held longest.
     #[must_use]
     pub fn phone_want(&self) -> Option<ConnParams> {
-        self.core.phone_want()
+        self.core.phone_want(self.state().phones.first()?.link)
     }
 
-    /// The phone link's parameters as the core holds them.
+    /// The slot `link` holds as a phone's, or left at the chip's last event ([`Core::phone_slot`]).
     #[must_use]
-    pub fn phone_params(&self) -> Option<LinkParams> {
-        self.core.phone_params()
+    pub fn phone_slot(&self, link: ConnHandle) -> Option<Slot> {
+        self.core.phone_slot(link)
     }
 
-    /// The user's answer to the comparison of `value`; whether the phone's pairing asked it.
+    /// The parameters of the phone's link `link` as the core holds them.
+    #[must_use]
+    pub fn phone_params(&self, link: ConnHandle) -> Option<LinkParams> {
+        self.core.phone_params(link)
+    }
+
+    /// The user's answer to the comparison of `value`; whether a pairing asked it.
     pub fn answer(&mut self, at: Instant, value: SixDigits, yes: bool) -> bool {
         self.advance(at);
-        let asked = self.state().phone.ask() == Some(Ask::Compare(value));
+        let asked = self.state().phones.links().any(|l| l.ask() == Some(Ask::Compare(value)));
         self.feed(Input::Answer(value, yes));
         asked
     }
 
-    /// The driver's passkey; whether the phone's pairing wanted it.
-    pub fn passkey(&mut self, at: Instant, key: SixDigits) -> bool {
+    /// The driver's passkey for `link`; whether its pairing wanted it.
+    pub fn passkey(&mut self, at: Instant, link: ConnHandle, key: SixDigits) -> bool {
         self.advance(at);
-        let wanted = self.state().phone.wants_passkey();
-        self.feed(Input::Passkey(key));
+        let wanted = self.state().phones.held(link).is_some_and(|l| matches!(l.security, Security::Pairing { step: Step::PasskeyWanted, .. }));
+        self.feed(Input::Passkey(link, key));
         wanted
     }
 
-    /// The driver will not let the phone's pairing bond.
-    pub fn refuse_pairing(&mut self, at: Instant) {
+    /// The driver will not let `link`'s pairing bond.
+    pub fn refuse_pairing(&mut self, at: Instant, link: ConnHandle) {
         self.advance(at);
-        self.feed(Input::RefusePairing);
+        self.feed(Input::RefusePairing(link));
     }
 
     /// The driver's bring-up stopped short of the chip being up.
@@ -582,9 +586,10 @@ impl<O: Observer> Shadow<O> {
 
 
     /// A dump that lost records before `at` opens with the watch's core's `view` of the chip, its
-    /// record of the phone's link ([`Core::phone_record`]) and of each peripheral's
-    /// ([`Core::central_record`]): the core is caught up to them, its operations then not compared.
-    pub fn caught_up<'b>(&mut self, at: Instant, view: Snapshot, phone: &[u8], centrals: impl IntoIterator<Item = &'b [u8]>) {
+    /// record of each phone slot's link ([`Core::phone_record`]), in slot order, and of each
+    /// peripheral's ([`Core::central_record`]): the core is caught up to them, its operations then
+    /// not compared.
+    pub fn caught_up<'b>(&mut self, at: Instant, view: Snapshot, phones: impl IntoIterator<Item = &'b [u8]>, centrals: impl IntoIterator<Item = &'b [u8]>) {
         self.advance(at);
         self.verdict.lost(at.0);
         self.seeding = true;
@@ -595,7 +600,11 @@ impl<O: Observer> Shadow<O> {
             self.core.resume_central(self.now, i, c);
         }
         self.feed(Input::Snapshot(Ok(view)));
-        if self.core.resume_phone(phone, interval_now_ask) {
+        let mut resumed = false;
+        for (slot, phone) in Slot::ALL.into_iter().zip(phones) {
+            resumed |= self.core.resume_phone(slot, phone, interval_now_ask);
+        }
+        if resumed {
             self.feed(Input::Tick);
         }
         self.seeding = false;
@@ -615,8 +624,7 @@ impl<O: Observer> Shadow<O> {
         self.jump(at);
         self.core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
         self.translator = Translator::new(self.info);
-        self.phone = None;
-        self.encrypted = false;
+        self.phones = [None; MAX_LINKS];
         self.asked_update = None;
         self.awaiting = None;
         self.held = None;
@@ -708,7 +716,7 @@ impl<O: Observer> Shadow<O> {
             _ => None,
         };
         self.asked = ask.map(|a| (u16_at(0), a));
-        let excuse = ask.and_then(|a| self.core.omits_ask(self.now, &a));
+        let excuse = ask.and_then(|a| self.core.omits_ask(ConnHandle::new(u16_at(0)), &a));
         if let Some(act) = Act::of_driver(op) {
             let Self { verdict, observer, .. } = self;
             match excuse {
@@ -778,14 +786,16 @@ impl<O: Observer> Shadow<O> {
         }
         match e {
             RadioEvent::LinkUp { link, role: LeConnRole::Peripheral, .. } => {
-                self.phone = Some(link);
-                self.encrypted = false;
+                self.phones.iter_mut().filter(|p| p.is_some_and(|(l, _)| l == link)).for_each(|p| *p = None);
+                if let Some(free) = self.phones.iter_mut().find(|p| p.is_none()) {
+                    *free = Some((link, false));
+                }
                 self.advertising = false;
             }
-            RadioEvent::LinkDown { link, .. } if self.phone == Some(link) => self.phone = None,
-            RadioEvent::Encryption { link, on: Ok(true) } if self.phone == Some(link) => self.encrypted = true,
+            RadioEvent::LinkDown { link, .. } => self.phones.iter_mut().filter(|p| p.is_some_and(|(l, _)| l == link)).for_each(|p| *p = None),
+            RadioEvent::Encryption { link, on: Ok(true) } => self.phones.iter_mut().flatten().filter(|(l, _)| *l == link).for_each(|(_, encrypted)| *encrypted = true),
             RadioEvent::Ready(_) => {
-                self.phone = None;
+                self.phones = [None; MAX_LINKS];
                 self.advertising = false;
             }
             _ => {}
@@ -958,36 +968,33 @@ impl<O: Observer> Shadow<O> {
         len
     }
 
-    /// The chip as the driver's commands and the chip's events have left it, the phone's link
+    /// The chip as the driver's commands and the chip's events have left it, each phone's link
     /// encrypted once seen so and otherwise unknown, since the lost events may have held it; in
     /// [`Mode::Shadow`], as a driven core's is the driver's.
     fn snapshot(&self) -> Snapshot {
         let mut links = [None; MAX_LINKS];
-        if let Some(link) = self.phone {
-            let encrypted = self.encrypted.then_some(true);
-            links[0] = Some(LinkStatus { link, role: LeConnRole::Peripheral, peer: PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([0; 6]) }, encrypted });
+        for (out, &(link, encrypted)) in links.iter_mut().zip(self.phones.iter().flatten()) {
+            let encrypted = encrypted.then_some(true);
+            *out = Some(LinkStatus { link, role: LeConnRole::Peripheral, peer: PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([0; 6]) }, encrypted });
         }
         Snapshot { at: self.now, links, advertising: self.advertising, scanning: false, initiating: false, anchor: None }
     }
 }
 
-/// The chip as the core holds it, as a snapshot's bytes ([`trace::encode`]): the phone's link,
+/// The chip as the core holds it, as a snapshot's bytes ([`trace::encode`]): each phone's link,
 /// encrypted once secure, the central links, and what it advertises, scans and initiates.
 fn view(core: &Core, out: &mut [u8; trace::SNAPSHOT_MAX]) -> usize {
     let state = &core.state;
     let radio = &state.radio;
     let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) };
-    let phone = match state.phone {
-        Phone::Up(l) => Some(LinkStatus { link: l.link, role: LeConnRole::Peripheral, peer, encrypted: match l.security {
-            Security::Secure => Some(true),
-            Security::Unknown => None,
-            Security::Unsecured | Security::Pairing { .. } => Some(false),
-        } }),
-        _ => None,
-    };
+    let phones = state.phones.links().map(|l| LinkStatus { link: l.link, role: LeConnRole::Peripheral, peer, encrypted: match l.security {
+        Security::Secure => Some(true),
+        Security::Unknown => None,
+        Security::Unsecured | Security::Pairing { .. } => Some(false),
+    } });
     let centrals = state.centrals.links.iter().flatten().map(|c| LinkStatus { link: c.link, role: LeConnRole::Central, peer, encrypted: None });
     let mut links = [None; MAX_LINKS];
-    for (slot, l) in links.iter_mut().zip(phone.into_iter().chain(centrals)) {
+    for (slot, l) in links.iter_mut().zip(phones.chain(centrals)) {
         *slot = Some(l);
     }
     let s = Snapshot { at: Instant(0), links, advertising: radio.advertising.is_some(), scanning: radio.scanning.is_some(), initiating: radio.initiating.is_some(), anchor: None };
@@ -1000,7 +1007,9 @@ pub fn kept_record(core: &Core, goals: &Goals, i: usize, out: &mut [u8; CENTRAL_
     match i {
         0 => (record::GOALS, record::encode_goals(goals, out.first_chunk_mut().unwrap_or(&mut [0; record::GOALS_MAX]))),
         1 => (record::VIEW, view(core, out.first_chunk_mut().unwrap_or(&mut [0; trace::SNAPSHOT_MAX]))),
-        2 => (record::PHONE, core.phone_record(out.first_chunk_mut().unwrap_or(&mut [0; PHONE_RECORD]))),
-        _ => (record::CENTRALS[i - 3], core.central_record(i - 3, out)),
+        _ => match Slot::ALL.get(i - 2) {
+            Some(&slot) => (record::PHONES[slot.index()], core.phone_record(slot, out.first_chunk_mut().unwrap_or(&mut [0; PHONE_RECORD]))),
+            None => (record::CENTRALS[i - 2 - MAX_PHONES], core.central_record(i - 2 - MAX_PHONES, out)),
+        },
     }
 }

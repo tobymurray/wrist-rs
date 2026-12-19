@@ -13,7 +13,10 @@ use wrist_ble_sim::sim::{on, Sim};
 #[derive(Clone, Copy, Debug)]
 enum Act {
     Arrive(Os, Keys, bool),
+    /// A second phone connects at once beside a link that is up.
+    Join(Os, Keys),
     Leave,
+    LeaveOther,
     Vanish,
     Power(Power),
     Transfer(bool),
@@ -35,8 +38,10 @@ fn act() -> impl Strategy<Value = Act> {
     let power = prop_oneof![Just(Power::Cable), Just(Power::Battery)];
     let cause = prop_oneof![Just(ResetCause::PowerOn), Just(ResetCause::Watchdog), Just(ResetCause::Brownout), Just(ResetCause::Updater)];
     prop_oneof![
-        6 => (os, keys, any::<bool>()).prop_map(|(o, k, f)| Act::Arrive(o, k, f)),
+        6 => (os.clone(), keys.clone(), any::<bool>()).prop_map(|(o, k, f)| Act::Arrive(o, k, f)),
+        3 => (os, keys).prop_map(|(o, k)| Act::Join(o, k)),
         4 => Just(Act::Leave),
+        2 => Just(Act::LeaveOther),
         1 => Just(Act::Vanish),
         4 => power.prop_map(Act::Power),
         1 => any::<bool>().prop_map(Act::Transfer),
@@ -66,7 +71,11 @@ fn run(s: &mut Sim, script: &[(u32, Act)]) {
             Act::Arrive(os, keys, first) => {
                 s.fake.phone_arrives(Phone { keys, bond_lost_first: first, ..Phone::new(os, 1) });
             }
+            Act::Join(os, keys) => {
+                s.fake.phone_joins(Phone { keys, ..Phone::new(os, 2) });
+            }
             Act::Leave => s.fake.phone_leaves(0),
+            Act::LeaveOther => s.fake.phone_leaves(1),
             Act::Vanish => s.fake.phone_vanishes(0),
             Act::Power(p) => s.power(p),
             Act::Transfer(t) => s.timing(g.power, t),
@@ -80,7 +89,7 @@ fn run(s: &mut Sim, script: &[(u32, Act)]) {
                 unknown += 1;
             }
             Act::Answer(yes) => {
-                if let Some(Ask::Compare(value)) = s.core.state.phone.ask() {
+                if let Some(Ask::Compare(value)) = s.core.state.phones.ask() {
                     s.input(Input::Answer(value, yes));
                 }
             }
@@ -142,8 +151,11 @@ fn the_invariants_hold_over_hours() {
             Act::Arrive(Os::Linux, Keys::Bonded, true),
             Act::Arrive(Os::Mac, Keys::Bonded, true),
             Act::Arrive(Os::Android, Keys::None, false),
+            Act::Join(Os::Android, Keys::Bonded),
+            Act::Join(Os::Mac, Keys::None),
             Act::Leave,
             Act::Leave,
+            Act::LeaveOther,
             Act::Power(Power::Cable),
             Act::Power(Power::Battery),
             Act::Answer(true),

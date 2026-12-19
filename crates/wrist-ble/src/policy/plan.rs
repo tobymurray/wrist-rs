@@ -9,7 +9,6 @@ use crate::policy::transition::{transition, Link, Path, Placed, Plan, Rules};
 
 use crate::policy::chip::Chip;
 use crate::policy::peripheral::{Stage, StopReason};
-use crate::policy::phone::Phone;
 
 use crate::policy::goals::{Goals, Power, MAX_PERIPHERALS};
 use crate::policy::{Asks, State};
@@ -155,7 +154,7 @@ impl Planner for TransitionPlanner {
             Stage::Stopped(r) => matches!(r, StopReason::RadioBusy(_)),
             _ => true,
         }));
-        let advertises = !matches!(s.phone, Phone::Up(_)) && g.phone.discoverable;
+        let advertises = !s.phones.any() && g.phone.discoverable;
         let conflict = if advertises { Conflict::Phone } else { Conflict::Refused };
         let found = |target: &mut Target, links: &[Option<ConnParams>; MAX_PERIPHERALS], scan: Option<ScanParams>, chosen: [bool; MAX_PERIPHERALS], hidden: bool| {
             let Some(((path, end), phone)) = attempt(i, &from, (links, scan), chosen, &rules, hidden) else { return false };
@@ -204,7 +203,7 @@ impl Planner for TransitionPlanner {
         }
         // Not even reachability alone.
         target.activities.advertising = None;
-        target.phone = if matches!(s.phone, Phone::Up(_)) {
+        target.phone = if s.phones.any() {
             Verdict::Fits
         } else if g.phone.discoverable {
             Verdict::Busy(Conflict::Refused)
@@ -272,7 +271,7 @@ fn attempt(
 ) -> Option<((Path, Placed), Verdict)> {
     let (g, s) = (i.goals, i.state);
     let to = |advertising| Plan { advertising, scanning, links: *links };
-    let phone = matches!(s.phone, Phone::Up(_));
+    let phone = s.phones.any();
     if phone || !g.phone.discoverable || hidden {
         // Stopping is the safe baseline, which is never quarantined.
         let verdict = match (phone, hidden) {
