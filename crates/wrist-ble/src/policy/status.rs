@@ -99,6 +99,23 @@ pub enum PeerState {
     Incompatible,
 }
 
+impl PeerState {
+    /// Whether the link to the peripheral is up, whatever its readings.
+    #[must_use]
+    pub const fn connected(self) -> bool {
+        match self {
+            Self::Live { .. } | Self::Unstable { .. } | Self::Idle | Self::NoContact | Self::Quiet { .. } => true,
+            Self::Off
+            | Self::Finding { .. }
+            | Self::Connecting
+            | Self::Reconnecting { .. }
+            | Self::Rechecking { .. }
+            | Self::Stopped(_)
+            | Self::Incompatible => false,
+        }
+    }
+}
+
 #[must_use]
 pub fn status(state: &State, now: Instant) -> Status {
     let mut peers = [None; MAX_PERIPHERALS];

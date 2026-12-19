@@ -13,6 +13,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
+use wrist_logic::debrief::Receiver;
 use wrist_nmea::{Fix, Lines, Taker};
 
 use crate::uart::Uart;
@@ -44,6 +45,7 @@ static SENTENCES_OK: AtomicU32 = AtomicU32::new(0);
 static SENTENCES_BAD: AtomicU32 = AtomicU32::new(0);
 static BYTES: AtomicU32 = AtomicU32::new(0);
 static POWERED: AtomicBool = AtomicBool::new(false);
+static POWERED_AT_MS: Mutex<CriticalSectionRawMutex, Cell<u64>> = Mutex::new(Cell::new(0));
 
 /// Whether the Sensor 2 slot holds the receiver, by its EEPROM.
 pub fn available() -> bool {
@@ -105,10 +107,20 @@ pub fn position() -> Option<(i32, i32)> {
     POWERED.load(Ordering::Relaxed).then(|| FIX.lock(|f| f.get().position(now))).flatten()
 }
 
-/// The current fix, only while powered, unless `taker` took it already.
-pub fn take(taker: &mut Taker) -> Option<(i32, i32)> {
+/// The receiver this second, `None` while it is off; `taker` takes the fix.
+pub fn take(taker: &mut Taker) -> Option<Receiver> {
     let now = Instant::now().as_millis();
-    POWERED.load(Ordering::Relaxed).then(|| FIX.lock(|f| taker.take(&f.get(), now))).flatten()
+    POWERED.load(Ordering::Relaxed).then(|| {
+        let fix = FIX.lock(Cell::get);
+        Receiver {
+            on_since_ms: POWERED_AT_MS.lock(Cell::get),
+            taken: taker.take(&fix, now),
+            sats: fix.sats,
+            hdop_x10: fix.hdop_x10,
+            sentences_ok: SENTENCES_OK.load(Ordering::Relaxed),
+            sentences_bad: SENTENCES_BAD.load(Ordering::Relaxed),
+        }
+    })
 }
 
 /// Own the module for the life of the image, powering it during GPS cardio.
@@ -137,6 +149,10 @@ pub async fn run(mut pins: Pins) -> ! {
         let (tx, mut rx) = serial.split();
         pins.wake.set_high();
         pins.en.set_high();
+        for count in [&SENTENCES_OK, &SENTENCES_BAD, &BYTES] {
+            count.store(0, Ordering::Relaxed);
+        }
+        POWERED_AT_MS.lock(|at| at.set(Instant::now().as_millis()));
         POWERED.store(true, Ordering::Relaxed);
         uart.write_str("[gps] on: GNSS_EN high; USART2 DMA-until-idle RX at ");
         uart.write_u32(DEFAULT_BAUD);

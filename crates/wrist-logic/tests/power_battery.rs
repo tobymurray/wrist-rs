@@ -4,11 +4,13 @@ use wrist_logic::power::{gauge_unsettled, hibernating, tte_seconds, BatteryRun};
 fn a_run_averages_the_readings_it_had() {
     let mut run = BatteryRun::new(1_000);
     assert_eq!(run.mean_ua(), None);
+    assert_eq!(run.mean().to_string(), "-- (no reading on battery)");
     run.reading(61_000, Some(-150), Some(921), Some(3_600_000), Some(true));
     run.reading(121_000, None, None, None, None);
     run.reading(181_000, Some(-90), Some(919), Some(3_500_000), Some(false));
     assert_eq!(run.mean_ua(), Some(-120));
     assert_eq!(run.samples(), 2);
+    assert_eq!(run.mean().to_string(), "-120 uA over 2 readings");
     assert_eq!(run.seconds(), 180);
     assert_eq!((run.first_soc_x10, run.last_soc_x10), (Some(921), Some(919)));
     assert_eq!(run.last_tte_s, Some(3_500_000));

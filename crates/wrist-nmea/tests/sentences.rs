@@ -1,6 +1,6 @@
 //! Sentences decoded to the integers the watch keeps.
 
-use wrist_nmea::{checksum, parse, Error, Fix, Lines, Sentence, Taker, FIX_MAX_AGE_MS, LINE_MAX};
+use wrist_nmea::{checksum, parse, Error, Fix, Lines, Sentence, Taken, Taker, FIX_MAX_AGE_MS, LINE_MAX};
 
 #[test]
 fn the_classic_gga_decodes() {
@@ -85,14 +85,14 @@ fn a_fix_holds_until_it_ages_or_a_sentence_says_it_is_lost() {
     assert_eq!(fix.position(0), None);
     let at = 60 * 24 * 3_600_000;
     fix.note(&fixed, at);
-    assert_eq!((fix.quality, fix.sats), (1, 8));
+    assert_eq!((fix.quality, fix.sats, fix.hdop_x10), (1, 8, Some(9)));
     assert_eq!(fix.position(at + FIX_MAX_AGE_MS), Some((481_173_000, 115_166_666)));
     assert_eq!(fix.position(at + FIX_MAX_AGE_MS + 1), None, "too old");
     fix.note(&sentence(b"GNRMC,123520,V,,,,,,,230394,,,N"), at);
     assert_eq!(fix.position(at), None, "a void RMC loses it");
     fix.note(&fixed, at);
     fix.note(&sentence(b"GNGGA,000000.000,,,,,0,00,,,M,,M,,"), at);
-    assert_eq!((fix.position(at), fix.quality), (None, 0), "no fix in GGA");
+    assert_eq!((fix.position(at), fix.quality, fix.hdop_x10), (None, 0, None), "no fix in GGA");
 }
 
 fn gga_at(second: u32, lat_minutes_e3: u32) -> Sentence {
@@ -106,7 +106,7 @@ fn gga_at(second: u32, lat_minutes_e3: u32) -> Sentence {
 fn each_fix_is_taken_once_and_a_missed_update_is_a_gap() {
     let mut fix = Fix::default();
     let mut taker = Taker::default();
-    let mut stored = Vec::new();
+    let mut seconds = Vec::new();
     // Fixes come 900 ms into seconds 0, 1, 3 and 6; the watch samples on each whole second.
     for second in 1..8u64 {
         let came = second - 1;
@@ -117,10 +117,12 @@ fn each_fix_is_taken_once_and_a_missed_update_is_a_gap() {
         if second == 3 {
             assert!(fix.position(now).is_some(), "still current for the page");
         }
-        stored.push(taker.take(&fix, now).map(|(lat, _)| lat));
+        seconds.push(taker.take(&fix, now));
     }
-    let lat = |m: i32| Some(480_000_000 + (7_000 + m) * 10_000 / 60);
-    assert_eq!(stored, [lat(0), lat(1), None, lat(3), None, None, lat(6)]);
+    let new = |m: i32| Taken::New((480_000_000 + (7_000 + m) * 10_000 / 60, 115_166_666));
+    let stored = [new(0), new(1), Taken::Again, new(3), Taken::Again, Taken::Nothing, new(6)];
+    assert_eq!(seconds, stored, "a missed update is told from no fix at all");
+    assert_eq!(seconds.iter().filter_map(|t| t.position()).count(), 4);
 }
 
 #[test]

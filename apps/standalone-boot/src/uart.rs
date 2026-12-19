@@ -516,6 +516,13 @@ impl Lines {
     }
 }
 
+impl core::fmt::Write for Lines {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        self.push(s.as_bytes());
+        Ok(())
+    }
+}
+
 impl Drop for Lines {
     fn drop(&mut self) {
         self.flush();

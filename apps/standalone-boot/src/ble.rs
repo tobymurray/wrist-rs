@@ -73,6 +73,7 @@ use bluenrg2::{
 };
 use core::fmt::Write as _;
 use wrist_bluenrg2::console::{self, unanswered, StrapAddress};
+use wrist_logic::debrief::Strap;
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::Omitted;
 use wrist_ble::{
@@ -2559,6 +2560,13 @@ pub fn sensor() -> Sensor {
 /// The strap's latest heart rate, and when it came in milliseconds since boot.
 static HEART_RATE_READ: Mutex<CriticalSectionRawMutex, Cell<Option<(u64, u16)>>> = Mutex::new(Cell::new(None));
 
+/// The strap as the radio last reported it, for a workout's debrief.
+static STRAP: Mutex<CriticalSectionRawMutex, Cell<Strap>> = Mutex::new(Cell::new(Strap::Off));
+
+pub fn strap() -> Strap {
+    STRAP.lock(Cell::get)
+}
+
 /// The strap's heart rate for a workout's sample at `now_ms`, if a fresh reading came.
 pub fn heart_rate(now_ms: u64) -> Option<u8> {
     let fresh = u64::from(fresh_for(&HEART_RATE).0);
@@ -2569,7 +2577,9 @@ pub fn heart_rate(now_ms: u64) -> Option<u8> {
 /// what it shows has changed; a new number alone on the face waits for its next redraw unless
 /// the reading's cadence is every second.
 fn shown(s: &CoreStatus, now: wrist_ble::Instant) {
-    let reading = s.peers.iter().flatten().find(|p| p.kind == Kind::HeartRate).and_then(|p| match p.state {
+    let strap = s.peers.iter().flatten().find(|p| p.kind == Kind::HeartRate);
+    STRAP.lock(|c| c.set(Strap::of(strap.map(|p| p.state))));
+    let reading = strap.and_then(|p| match p.state {
         PeerState::Live { value, age, .. } | PeerState::Unstable { value: Some(value), age, .. } => {
             Some((now.0.saturating_sub(u64::from(age.0)), value))
         }
