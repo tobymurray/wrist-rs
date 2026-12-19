@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embassy_futures::select::{select, Either};
 use embassy_stm32::gpio::Output;
-use embassy_stm32::usart::{self, Uart as DmaUart, UartRx};
+use embassy_stm32::usart::{self, Uart as DmaUart, UartRx, UartTx};
 use embassy_stm32::{bind_interrupts, peripherals, Peri};
 use embassy_stm32::{dma, mode::Async};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -14,7 +14,8 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use wrist_logic::debrief::Receiver;
-use wrist_nmea::{Fix, Lines, Taker};
+use wrist_logic::time::backup::Reference;
+use wrist_nmea::{Aiding, Command, Degrees, Fix, Lines, Sentence, Taker, Want};
 
 use crate::uart::Uart;
 
@@ -38,6 +39,8 @@ pub struct Pins {
 /// A recording started or ended: the receiver follows whether one records a route.
 static CONTROL_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 const DEFAULT_BAUD: u32 = 921_600;
+/// The accuracy claimed for the stored position, which is rounded and may be old.
+const REFERENCE_ACCURACY_M: u32 = 10_000;
 
 /// What the sentences since power-on said.
 static FIX: Mutex<CriticalSectionRawMutex, Cell<Fix>> = Mutex::new(Cell::new(Fix::NONE));
@@ -73,32 +76,10 @@ pub fn write_status(uart: Uart) {
     uart.write_str(", sats used ");
     uart.write_u32(u32::from(fix.sats));
     if let Some((lat, lon)) = position() {
-        uart.write_str(", lat ");
-        write_e7(uart, lat);
-        uart.write_str(" lon ");
-        write_e7(uart, lon);
+        use core::fmt::Write as _;
+        let _ = write!(uart.lines(), ", lat {} lon {}", Degrees(lat), Degrees(lon));
     }
     uart.write_line("");
-}
-
-/// `dd.ddddddd` with sign.
-fn write_e7(uart: Uart, v: i32) {
-    if v < 0 {
-        uart.write_str("-");
-    }
-    let a = v.unsigned_abs();
-    uart.write_u32(a / 10_000_000);
-    uart.write_str(".");
-    let frac = a % 10_000_000;
-    let mut digits = [0u8; 7];
-    let mut rest = frac;
-    for d in digits.iter_mut().rev() {
-        *d = b'0' + u8::try_from(rest % 10).unwrap_or(0);
-        rest /= 10;
-    }
-    for d in digits {
-        uart.write_byte(d);
-    }
 }
 
 /// The current fix, only while powered.
@@ -146,7 +127,7 @@ pub async fn run(mut pins: Pins) -> ! {
             CONTROL_CHANGED.wait().await;
             continue;
         };
-        let (tx, mut rx) = serial.split();
+        let (mut tx, mut rx) = serial.split();
         pins.wake.set_high();
         pins.en.set_high();
         for count in [&SENTENCES_OK, &SENTENCES_BAD, &BYTES] {
@@ -157,7 +138,7 @@ pub async fn run(mut pins: Pins) -> ! {
         uart.write_str("[gps] on: GNSS_EN high; USART2 DMA-until-idle RX at ");
         uart.write_u32(DEFAULT_BAUD);
         uart.write_line("");
-        serve(&mut rx).await;
+        serve(&mut tx, &mut rx).await;
         pins.en.set_low();
         pins.wake.set_low();
         POWERED.store(false, Ordering::Relaxed);
@@ -168,10 +149,13 @@ pub async fn run(mut pins: Pins) -> ! {
     }
 }
 
-/// Read and decode until the workout ends.
-async fn serve(rx: &mut UartRx<'_, Async>) {
+/// Read and decode until the workout ends, answering the receiver's requests for aiding.
+async fn serve(tx: &mut UartTx<'_, Async>, rx: &mut UartRx<'_, Async>) {
+    let uart = Uart::best_effort();
     let mut lines = Lines::default();
     let mut chunk = [0u8; 1024];
+    let mut aiding = Aiding::default();
+    let mut kept = crate::rtc::reference();
     while crate::workout::recording_route() {
         match select(CONTROL_CHANGED.wait(), rx.read_until_idle(&mut chunk)).await {
             Either::First(()) => {}
@@ -179,28 +163,72 @@ async fn serve(rx: &mut UartRx<'_, Async>) {
             Either::Second(Ok(n)) => {
                 BYTES.fetch_add(u32::try_from(n).unwrap_or(0), Ordering::Relaxed);
                 for &byte in chunk.get(..n).unwrap_or_default() {
-                    if let Some(line) = lines.push(byte) {
-                        consume(line);
+                    if let Some(sentence) = lines.push(byte).and_then(consume) {
+                        take_in(uart, &sentence, &mut aiding, &mut kept);
                     }
                 }
             }
         }
+        while let Some(want) = aiding.due() {
+            aid(uart, tx, want, kept);
+        }
     }
 }
 
-fn consume(line: &[u8]) {
-    match wrist_nmea::parse(line) {
-        Ok(sentence) => {
-            SENTENCES_OK.fetch_add(1, Ordering::Relaxed);
-            let now = Instant::now().as_millis();
-            FIX.lock(|f| {
-                let mut fix = f.get();
-                fix.note(&sentence, now);
-                f.set(fix);
-            });
-        }
-        Err(_) => {
-            SENTENCES_BAD.fetch_add(1, Ordering::Relaxed);
+/// Notes the receiver's requests and answers, and keeps a fix's position in the backup domain
+/// when it moves to another hundredth of a degree.
+#[inline(never)]
+fn take_in(uart: Uart, sentence: &Sentence, aiding: &mut Aiding, kept: &mut Option<Reference>) {
+    if let Some((command, result)) = aiding.note(sentence) {
+        uart.write_str("[gps] PAIR");
+        uart.write_u32(u32::from(command));
+        uart.write_str(" answered ");
+        uart.write_u32(u32::from(result));
+        uart.write_line("");
+    }
+    if let Some((lat, lon)) = match sentence {
+        Sentence::Gga(gga) => gga.position(),
+        _ => None,
+    } {
+        let r = Reference::of(lat, lon);
+        if *kept != Some(r) {
+            crate::rtc::set_reference(r);
+            *kept = Some(r);
         }
     }
+}
+
+/// Sends the aiding the receiver asked for, if the watch knows it.
+#[inline(never)]
+fn aid(uart: Uart, tx: &mut UartTx<'_, Async>, want: Want, kept: Option<Reference>) {
+    let command = match want {
+        Want::Time => crate::rtc::utc_now().map(|t| Command::time((t.year, t.month, t.day, t.hour, t.minute, t.second))),
+        Want::Location => kept.map(|r| {
+            let (lat, lon) = r.e7();
+            Command::location(lat, lon, REFERENCE_ACCURACY_M)
+        }),
+    };
+    uart.write_str(if want == Want::Time { "[gps] aiding: time " } else { "[gps] aiding: position " });
+    uart.write_line(match command {
+        Some(c) => {
+            let _ = tx.blocking_write(c.bytes());
+            "sent"
+        }
+        None => "unknown",
+    });
+}
+
+fn consume(line: &[u8]) -> Option<Sentence> {
+    let Ok(sentence) = wrist_nmea::parse(line) else {
+        SENTENCES_BAD.fetch_add(1, Ordering::Relaxed);
+        return None;
+    };
+    SENTENCES_OK.fetch_add(1, Ordering::Relaxed);
+    let now = Instant::now().as_millis();
+    FIX.lock(|f| {
+        let mut fix = f.get();
+        fix.note(&sentence, now);
+        f.set(fix);
+    });
+    Some(sentence)
 }

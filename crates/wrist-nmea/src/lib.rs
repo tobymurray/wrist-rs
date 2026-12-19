@@ -2,6 +2,8 @@
 
 #![no_std]
 
+use core::fmt;
+
 /// What [`parse`] can refuse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -32,6 +34,17 @@ pub struct Gga {
     pub alt_cm: Option<i32>,
 }
 
+impl Gga {
+    /// Its position, if it has a fix.
+    #[must_use]
+    pub const fn position(&self) -> Option<(i32, i32)> {
+        match (self.quality, self.lat_e7, self.lon_e7) {
+            (1.., Some(lat), Some(lon)) => Some((lat, lon)),
+            _ => None,
+        }
+    }
+}
+
 /// `$--RMC`: the recommended minimum, with date, speed and course.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rmc {
@@ -57,11 +70,25 @@ pub enum Sentence {
     Gsv {
         in_view: u8,
     },
+    /// `$PAIR010`: the receiver asks for aiding.
+    Wants(Want),
+    /// `$PAIR001`: the receiver's answer to a command, 0 for done.
+    Ack {
+        command: u16,
+        result: u8,
+    },
     /// Anything else that verified; its talker and kind.
     Other {
         talker: [u8; 2],
         kind: [u8; 3],
     },
+}
+
+/// Aiding the receiver asks for at power-on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Want {
+    Time,
+    Location,
 }
 
 /// Check the framing and checksum, then decode what is known.
@@ -87,6 +114,11 @@ pub fn parse(line: &[u8]) -> Result<Sentence, Error> {
     if body.len() < 5 {
         return Err(Error::Framing);
     }
+    if let Some(pair) = body.strip_prefix(b"PAIR") {
+        if let Some(sentence) = parse_pair(pair)? {
+            return Ok(sentence);
+        }
+    }
     let talker = [body[0], body[1]];
     let kind = [body[2], body[3], body[4]];
     let mut fields = Fields::new(&body[5..]);
@@ -101,6 +133,26 @@ pub fn parse(line: &[u8]) -> Result<Sentence, Error> {
         }
         _ => Ok(Sentence::Other { talker, kind }),
     }
+}
+
+/// The Airoha `PAIR` sentences the watch acts on, after `PAIR`; `None` for any other.
+fn parse_pair(pair: &[u8]) -> Result<Option<Sentence>, Error> {
+    let (Some(id), rest) = (pair.get(..3), pair.get(3..).unwrap_or_default()) else { return Ok(None) };
+    let mut fields = Fields::new(rest);
+    let mut number = || fields.next().and_then(num_u32).ok_or(Error::Field);
+    Ok(match id {
+        b"010" => match number() {
+            Ok(1) => Some(Sentence::Wants(Want::Time)),
+            Ok(2) => Some(Sentence::Wants(Want::Location)),
+            _ => None,
+        },
+        b"001" => {
+            let command = u16::try_from(number()?).map_err(|_| Error::Field)?;
+            let result = u8::try_from(number()?).map_err(|_| Error::Field)?;
+            Some(Sentence::Ack { command, result })
+        }
+        _ => None,
+    })
 }
 
 fn trim_line(mut line: &[u8]) -> &[u8] {
@@ -316,10 +368,7 @@ impl Fix {
                 self.quality = gga.quality;
                 self.sats = gga.sats;
                 self.hdop_x10 = gga.hdop_x10;
-                self.last = match (gga.quality, gga.lat_e7, gga.lon_e7) {
-                    (1.., Some(lat), Some(lon)) => Some(((lat, lon), now_ms)),
-                    _ => None,
-                };
+                self.last = gga.position().map(|position| (position, now_ms));
             }
             Sentence::Rmc(rmc) if !rmc.valid => self.last = None,
             _ => {}
@@ -414,5 +463,143 @@ impl Lines {
             None => self.overflow = true,
         }
         None
+    }
+}
+
+/// `$PAIR` command numbers: those [`Command`] sends, and the one [`Aiding`] waits on.
+pub mod pair {
+    /// Powers the receiver's GNSS on; its acknowledgement says the receiver takes aiding.
+    pub const POWER_ON: u16 = 2;
+    pub const TIME: u16 = 590;
+    pub const LOCATION: u16 = 600;
+}
+
+/// `$PAIR001`'s result while the receiver is still carrying the command out.
+const PROCESSING: u8 = 1;
+
+impl Want {
+    /// Every request, in the order [`Aiding::due`] answers them.
+    pub const ALL: [Self; 2] = [Self::Time, Self::Location];
+
+    /// The command that answers it.
+    #[must_use]
+    pub const fn command(self) -> u16 {
+        match self {
+            Self::Time => pair::TIME,
+            Self::Location => pair::LOCATION,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Stage {
+    #[default]
+    Off,
+    On,
+}
+
+/// The aiding the receiver asked for, sent once it says it is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Aiding {
+    stage: Stage,
+    /// Asked for and not sent yet, in [`Want::ALL`]'s order.
+    pending: [bool; Want::ALL.len()],
+}
+
+impl Aiding {
+    /// `sentence` taken in; an acknowledgement worth telling is returned: a failure, or how the
+    /// receiver took aiding.
+    pub fn note(&mut self, sentence: &Sentence) -> Option<(u16, u8)> {
+        match *sentence {
+            Sentence::Wants(want) => self.pending[want as usize] = true,
+            Sentence::Ack { command: pair::POWER_ON, result: 0 } => self.stage = Stage::On,
+            Sentence::Ack { command, result }
+                if result != PROCESSING && (result != 0 || Want::ALL.iter().any(|w| w.command() == command)) =>
+            {
+                return Some((command, result));
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// The next aiding to send now, once each.
+    pub fn due(&mut self) -> Option<Want> {
+        if self.stage == Stage::Off {
+            return None;
+        }
+        let i = self.pending.iter().position(|&p| p)?;
+        self.pending[i] = false;
+        Some(Want::ALL[i])
+    }
+}
+
+/// A position in 1e-7 degrees, written in decimal degrees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Degrees(pub i32);
+
+impl fmt::Display for Degrees {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let sign = if self.0 < 0 { "-" } else { "" };
+        let a = self.0.unsigned_abs();
+        write!(f, "{sign}{}.{:07}", a / 10_000_000, a % 10_000_000)
+    }
+}
+
+/// The longest command [`Command`] builds.
+pub const COMMAND_MAX: usize = 96;
+
+/// A `$PAIR` command to the receiver, checksummed and ended.
+#[derive(Clone, Copy, Debug)]
+pub struct Command {
+    buf: [u8; COMMAND_MAX],
+    len: usize,
+}
+
+impl fmt::Write for Command {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let end = self.len + s.len();
+        self.buf.get_mut(self.len..end).ok_or(fmt::Error)?.copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+
+    /// Only ever a fill digit or space, so ASCII alone.
+    fn write_char(&mut self, c: char) -> fmt::Result {
+        let byte = u8::try_from(c).ok().filter(u8::is_ascii).ok_or(fmt::Error)?;
+        *self.buf.get_mut(self.len).ok_or(fmt::Error)? = byte;
+        self.len += 1;
+        Ok(())
+    }
+}
+
+impl Command {
+    /// `$PAIR<id>` with `fields` after it, checksummed and ended.
+    fn new(id: u16, fields: fmt::Arguments<'_>) -> Self {
+        use fmt::Write as _;
+        let mut c = Self { buf: [0; COMMAND_MAX], len: 0 };
+        let _ = write!(c, "$PAIR{id:03}{fields}");
+        let sum = checksum(c.buf.get(1..c.len).unwrap_or_default());
+        let _ = write!(c, "*{sum:02X}\r\n");
+        c
+    }
+
+    /// `$PAIR590`: the UTC date and time, `(year, month, day, hour, minute, second)`.
+    #[must_use]
+    pub fn time(utc: (u16, u8, u8, u8, u8, u8)) -> Self {
+        let (year, month, day, hour, minute, second) = utc;
+        Self::new(pair::TIME, format_args!(",{year:04},{month:02},{day:02},{hour:02},{minute:02},{second:02}"))
+    }
+
+    /// `$PAIR600`: a reference position in 1e-7 degrees, `accuracy_m` either way, height unknown.
+    #[must_use]
+    pub fn location(lat_e7: i32, lon_e7: i32, accuracy_m: u32) -> Self {
+        let (lat, lon, a) = (Degrees(lat_e7), Degrees(lon_e7), accuracy_m);
+        Self::new(pair::LOCATION, format_args!(",{lat},{lon},0.0,{a}.0,{a}.0,0,{a}.0"))
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        self.buf.get(..self.len).unwrap_or_default()
     }
 }
