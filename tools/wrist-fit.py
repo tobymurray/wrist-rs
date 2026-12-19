@@ -71,6 +71,7 @@ def main():
     wrist_port.add_link_arguments(ap)
     ap.add_argument('--out', default='.', help='the folder to save it in (default: here)')
     ap.add_argument('--keep', action='store_true', help='leave it unarchived on the watch')
+    ap.add_argument('--dump-out', help='also save the complete raw workout log to this file')
     ap.add_argument('id', type=int, help='the activity, as `workout list` numbers it')
     args = ap.parse_args()
     out = Path(args.out).resolve()
@@ -84,6 +85,8 @@ def main():
             sys.exit('the watch did not say its version')
         link.send('workout dump')
         dump = read_dump(link)
+        if args.dump_out:
+            Path(args.dump_out).write_text(dump)
         with tempfile.NamedTemporaryFile('w', suffix='.txt') as f:
             f.write(dump)
             f.flush()

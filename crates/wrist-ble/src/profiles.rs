@@ -1,5 +1,6 @@
-//! Standard Bluetooth sensor profiles as bytes, from the Bluetooth SIG's published GATT
-//! specifications, without a radio.
+//! Sensor profiles as bytes, from their published GATT specifications, without a radio.
+
+pub mod concept2;
 
 /// The Heart Rate Service (HRS 1.0): service 0x180D, Heart Rate Measurement 0x2A37
 /// (notified), Body Sensor Location 0x2A38 (read).

@@ -743,7 +743,7 @@ fn left_page(page: Page) {
         workout::page_left();
     }
     #[cfg(feature = "ble")]
-    if page == Page::Picker {
+    if matches!(page, Page::Picker(_)) {
         ble::picker::close();
     }
     #[cfg(not(feature = "ble"))]
@@ -1071,31 +1071,42 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
     }
     // Back on the chosen sensor's page returns to the picker's list.
     #[cfg(feature = "ble")]
-    if !press.long && press.button == wrist_logic::pages::LogicalButton::Back && NAV.lock(|n| n.get().page()) == Page::Picker && ble::picker::back() {
-        // Its wait starts again, as any other press on the picker's would.
-        NAV.lock(|n| {
-            let mut nav = n.get();
-            nav.show(Page::Picker, now_ms());
-            n.set(nav);
-        });
-        wake_display();
-        return;
+    if let (false, wrist_logic::pages::LogicalButton::Back, picker @ Page::Picker(_)) = (press.long, press.button, NAV.lock(|n| n.get().page())) {
+        if ble::picker::back() {
+            // Its wait starts again, as any other press on the picker's would.
+            NAV.lock(|n| {
+                let mut nav = n.get();
+                nav.show(picker, now_ms());
+                n.set(nav);
+            });
+            wake_display();
+            return;
+        }
     }
     let up = NAV.lock(|n| n.get().page());
     let recording = workout::recording();
-    if up.records() && workout::press(uart, press, made_ms, NAV.lock(|n| n.get().workout_sport(recording))) != wrist_logic::workout::Pressed::Pages {
+    let sport = NAV.lock(|n| n.get().workout_sport(recording));
+    let next = match up.records().then(|| workout::press(uart, press, made_ms, sport)) {
+        None | Some(wrist_logic::workout::Pressed::Pages) => None,
+        Some(wrist_logic::workout::Pressed::Kept(_)) => Some(up),
+        Some(wrist_logic::workout::Pressed::Opens(target)) => {
+            act(uart, Action::OpenPicker(target));
+            Some(Page::Picker(target))
+        }
+    };
+    if let Some(next) = next {
         NAV.lock(|n| {
             let mut nav = n.get();
-            nav.show(up, now_ms());
+            nav.show(next, now_ms());
             n.set(nav);
         });
         wake_display();
         return;
     }
-    let (moved, before, page, sport, action) = NAV.lock(|n| {
+    let (moved, before, page, picked, action) = NAV.lock(|n| {
         let mut nav = n.get();
         let before = nav.page();
-        let action = wrist_logic::pages::action(before, press, pairing());
+        let action = wrist_logic::pages::action(before, press, pairing(), sport);
         let moved = nav.press(press, now_ms(), recording);
         n.set(nav);
         (moved, before, nav.page(), nav.sport(), action)
@@ -1112,7 +1123,7 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
         uart.write_str(page.name());
         if page == Page::SportPicker {
             uart.write_str(", on ");
-            uart.write_str(sport.word());
+            uart.write_str(picked.word());
         }
         uart.write_line("");
         wake_display();
@@ -1205,7 +1216,7 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
         if let (_, Some(back_to_face)) = nav_now() {
             due = due.min(back_to_face);
         }
-        if let Some((_, _, Some(at))) = workout_view {
+        if let Some((_, _, _, Some(at))) = workout_view {
             due = due.min(Instant::from_millis(at));
         }
         if !power::on_battery() {
@@ -1262,13 +1273,13 @@ fn act(uart: Uart, action: Action) {
         #[cfg(feature = "ble")]
         Action::Compare(value, yes) => ble::answer(value, yes),
         #[cfg(feature = "ble")]
-        Action::OpenPicker => ble::picker::open(),
+        Action::OpenPicker(target) => ble::picker::open(target),
         #[cfg(feature = "ble")]
         Action::Move(by) => ble::picker::step(by),
         #[cfg(feature = "ble")]
         Action::Pick => {
-            if ble::picker::pick() {
-                show_page(Page::Sensor);
+            if let Some(page) = ble::picker::pick() {
+                show_page(page);
             }
         }
         #[cfg(feature = "ble")]
@@ -1288,15 +1299,18 @@ fn next_wear(uart: Uart) {
     uart.write_line(w.button_for(wrist_logic::pages::LogicalButton::Select).label());
 }
 
-/// What the workout page shows, the sport it is for, and when it next changes by itself.
-fn workout_view() -> (pages::Recording, wrist_logic::pages::Kind, Option<u64>) {
+/// What the workout page shows, the sport it is for, the PM5 for indoor rowing, and when it next
+/// changes by itself.
+type WorkoutView = (pages::Recording, wrist_logic::pages::Kind, Option<wrist_logic::workout::RowerState>, Option<u64>);
+
+fn workout_view() -> WorkoutView {
     let sport = NAV.lock(|n| n.get().workout_sport(workout::recording()));
-    let (recording, next) = workout::view(now_ms(), sport);
-    (recording, sport, next)
+    let (recording, rower, next) = workout::view(now_ms(), sport);
+    (recording, sport, rower, next)
 }
 
 /// The page, or the reset's screen or the console's stress screen in its place.
-fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: Option<(pages::Recording, wrist_logic::pages::Kind, Option<u64>)>, restart: Option<pages::Restart>, rotation: Rotation) -> (Glass, pages::Short) {
+fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: Option<WorkoutView>, restart: Option<pages::Restart>, rotation: Rotation) -> (Glass, pages::Short) {
     if let Some(r) = restart {
         return pages::compose_restart(r, rotation, &pages::EN_GB, pages::FACES);
     }
@@ -1306,7 +1320,10 @@ fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: 
     let locale = &pages::EN_GB;
     match (page, workout) {
         #[cfg(feature = "ble")]
-        (_, Some((recording, title, _))) => pages::compose_workout(&pages::Workout::of(&ble::sensor(), recording).titled(title), locale, pages::FACES),
+        (_, Some((recording, sport, rower, _))) => {
+            let workout = pages::Workout { bpm: workout::heart_rate(now_ms(), sport).map(u16::from), ..pages::Workout::of(&ble::sensor(), recording) };
+            pages::compose_workout(&workout.titled(sport).with_rower(rower), locale, pages::FACES)
+        }
         (Page::Battery, _) => pages::compose_battery(
             &pages::Battery {
                 soc_pct,
@@ -1321,7 +1338,7 @@ fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: 
         #[cfg(feature = "ble")]
         (Page::Sensor, _) => pages::compose_sensor(&ble::sensor(), locale, pages::FACES),
         #[cfg(feature = "ble")]
-        (Page::Picker, _) => pages::compose_picker(&ble::picker::view(), locale, pages::FACES),
+        (Page::Picker(_), _) => pages::compose_picker(&ble::picker::view(), locale, pages::FACES),
         #[cfg(feature = "ble")]
         (Page::SportPicker, _) => pages::compose_sports(NAV.lock(|n| n.get().sport()), locale, pages::FACES),
         (Page::System, _) => pages::compose_system(settings::worn(), locale, pages::FACES),

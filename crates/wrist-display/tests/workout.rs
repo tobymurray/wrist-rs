@@ -1,5 +1,5 @@
 use wrist_logic::pages::Kind;
-use wrist_logic::workout::Refusal;
+use wrist_logic::workout::{Refusal, RowerState};
 use wrist_display::glass::pages::{compose, compose_workout, Recording, Status, Workout, ATKINSON, EN_GB, FACES, POPPINS};
 use wrist_display::glass::peers::{Reading, Sensor};
 use wrist_display::glass::symbols::{symbol, Mark, Shape, Symbol, RECORDING};
@@ -19,6 +19,86 @@ fn live(value: u16, stale_s: Option<u32>) -> Sensor {
 }
 
 const READY: Recording = Recording::Ready { room_s: Some(6 * 3600 + 7 * 60 + 59), refused: None, route: None };
+
+#[test]
+fn indoor_rowing_is_named_before_start_and_through_lap_and_stop_controls() {
+    for state in [READY, Recording::Running { elapsed_s: 35, laps: 1, confirm: false, route: None }, Recording::Running { elapsed_s: 35, laps: 1, confirm: true, route: None }] {
+        let w = Workout::of(&Sensor::NONE, state).titled(Kind::Rowing).with_rower(Some(RowerState::Unselected));
+        assert_eq!(texts(&w)[0], "INDOOR ROWING");
+        for faces in [&ATKINSON, &POPPINS] {
+            let (_, short) = compose_workout(&w, &EN_GB, faces);
+            assert_eq!(short, 0);
+        }
+    }
+    assert_eq!(texts(&Workout::of(&Sensor::NONE, Recording::Warning { left: 0 }).titled(Kind::Rowing).with_rower(Some(RowerState::Unselected))), ["INDOOR ROWING", "Little room", "stops when full", "select: start"]);
+}
+
+#[test]
+fn rowing_ready_shows_the_pm5_instead_of_a_missing_heart_rate_strap() {
+    let looking = Sensor { state: Some(Msg::SensorFinding), symbol: Some(HEART), ..Sensor::NONE };
+    let w = Workout::of(&looking, READY).titled(Kind::Rowing).with_rower(Some(RowerState::Connected));
+    assert_eq!(texts(&w), ["INDOOR ROWING", "PM5 connected", "6 h 7 min left", "Select starts"]);
+    let missing = w.titled(Kind::Rowing).with_rower(Some(RowerState::Unselected));
+    assert_eq!(texts(&missing)[1], "connect rower");
+    assert!(texts(&missing).iter().any(|s| s == "Select: connect"));
+    for faces in [&ATKINSON, &POPPINS] {
+        let (_, short) = compose_workout(&w, &EN_GB, faces);
+        assert_eq!(short, 0);
+    }
+}
+
+#[test]
+fn rowing_connection_progress_and_retry_are_visible_in_both_fonts() {
+    for faces in [&ATKINSON, &POPPINS] {
+        for (state, label, hint) in [
+            (RowerState::Unselected, "connect rower", "Select: connect"),
+            (RowerState::Connecting, "Connecting PM5", "please wait"),
+            (RowerState::Connected, "PM5 connected", "Select starts"),
+            (RowerState::Failed, "PM5 unavailable", "Select: retry"),
+        ] {
+            let w = Workout::of(&Sensor::NONE, READY).titled(Kind::Rowing).with_rower(Some(state));
+            let (glass, short) = compose_workout(&w, &EN_GB, faces);
+            assert_eq!(short, 0, "{}: {state:?}", faces.name);
+            let text = glass.lines().map(Placed::text).collect::<Vec<_>>().join(" ");
+            assert!(text.contains(label) && text.contains(hint), "{text}");
+            assert_eq!(text.contains("Back: keep going"), state == RowerState::Connecting);
+            for confirm in [false, true] {
+                let running = Workout { recording: Recording::Running { elapsed_s: 15, laps: 1, confirm, route: None }, ..w };
+                let (_, short) = compose_workout(&running, &EN_GB, faces);
+                assert_eq!(short, 0, "{}: running {state:?}, confirm {confirm}", faces.name);
+            }
+            let rows: Vec<_> = glass.lines().map(Placed::ink_rows).collect();
+            assert!(rows.windows(2).all(|r| r[0].end <= r[1].start), "{}: {state:?} {rows:?}", faces.name);
+        }
+    }
+}
+
+#[test]
+fn running_rowing_shows_connection_loss_even_with_a_held_heart_rate() {
+    for faces in [&ATKINSON, &POPPINS] {
+        for bpm in [None, Some(150)] {
+            for (state, label) in [
+                (RowerState::Unselected, "connect rower"),
+                (RowerState::Connecting, "Connecting PM5"),
+                (RowerState::Failed, "PM5 unavailable"),
+                (RowerState::Connected, if bpm.is_some() { "150 bpm" } else { "PM5 connected" }),
+            ] {
+                let mut w = Workout::of(&Sensor::NONE, Recording::Running { elapsed_s: 35, laps: 1, confirm: false, route: None })
+                    .titled(Kind::Rowing).with_rower(Some(state));
+                w.bpm = bpm;
+                let (glass, short) = compose_workout(&w, &EN_GB, faces);
+                assert_eq!(short, 0, "{}: {state:?}, {bpm:?}", faces.name);
+                let lines: Vec<_> = glass.lines().collect();
+                assert_eq!(lines.iter().map(|l| l.text()).collect::<Vec<_>>(),
+                    ["INDOOR ROWING", "0:00:35", label, "1 lap", "hold to stop"]);
+                let expected_font = if state == RowerState::Connected && bpm.is_some() { faces.words } else { faces.id };
+                assert_eq!(lines[2].font.face.px, expected_font.face.px, "{}: {state:?}, {bpm:?}", faces.name);
+                let rows: Vec<_> = lines.iter().map(|l| l.ink_rows()).collect();
+                assert!(rows.windows(2).all(|r| r[0].end <= r[1].start), "{}: {state:?}, {bpm:?} {rows:?}", faces.name);
+            }
+        }
+    }
+}
 
 /// Before a workout: the strap's symbol over the title, its heart rate, the room left in whole
 /// minutes and what Select does.
@@ -59,10 +139,10 @@ fn a_stale_reading_is_no_heart_rate() {
 /// A refused start says why in amber where Select's hint was.
 #[test]
 fn a_refused_start_says_why() {
-    for (refused, why) in [(Refusal::Clock, "set the clock"), (Refusal::Log, "log failed")] {
+    for (refused, why) in [(Refusal::Clock, "set the clock"), (Refusal::Log, "log failed"), (Refusal::Unarchived, "upload first"), (Refusal::Rower(RowerState::Unselected), "Select: connect"), (Refusal::Rower(RowerState::RadioOff), "Select: connect"), (Refusal::Rower(RowerState::Connecting), "please wait"), (Refusal::Rower(RowerState::Failed), "Select: retry")] {
         let w = Workout::of(&Sensor::NONE, Recording::Ready { room_s: Some(540), refused: Some(refused), route: None });
         let (glass, _) = compose_workout(&w, &EN_GB, FACES);
-        let last = glass.lines().last().unwrap();
+        let last = glass.lines().find(|l| l.text() == why).unwrap();
         assert_eq!(last.text(), why);
         assert!(last.glyphs().all(|g| g.tint == Tint::Amber), "{why}");
         assert_eq!(texts(&w)[2], "0 h 9 min left");
@@ -79,6 +159,19 @@ fn running_shows_the_time_the_heart_rate_and_the_laps() {
     let finding = Sensor { state: Some(Msg::SensorFinding), ..Sensor::NONE };
     assert_eq!(texts(&Workout::of(&finding, running(59, 1))), ["WORKOUT", "0:00:59", "no heart rate", "1 lap", "hold to stop"]);
     assert_eq!(texts(&Workout::of(&Sensor::NONE, running(36_000, 0)))[1..3], ["10:00:00", "no heart rate"]);
+}
+
+#[test]
+fn cardio_readings_keep_the_body_font_with_or_without_a_heart_rate() {
+    for faces in [&ATKINSON, &POPPINS] {
+        for (sensor, label) in [(live(142, None), "142 bpm"), (Sensor::NONE, "no heart rate")] {
+            let w = Workout::of(&sensor, Recording::Running { elapsed_s: 35, laps: 1, confirm: false, route: None });
+            let (glass, short) = compose_workout(&w, &EN_GB, faces);
+            assert_eq!(short, 0);
+            let reading = glass.lines().find(|l| l.text() == label).unwrap();
+            assert_eq!(reading.font.face.px, faces.words.face.px, "{}: {label}", faces.name);
+        }
+    }
 }
 
 /// An elapsed time fits whole, in both typefaces, with or without the strap's symbol, whatever

@@ -723,3 +723,89 @@ On battery ([`apps/standalone-boot/src/power.rs`](apps/standalone-boot/src/power
 
 What stays on is what the face needs: the panel and its light, the buttons, I2C1 to the
 PMIC, gauge and USB-PD controller, the RTC and LPTIM1, LPTIM3 and LPTIM4 on the LSE, the IWDG, and SWD.
+
+## Concept2 PM5 rowing recording on USB
+
+Installs 703–704 (2026-12-12), local `workout/concept2` on the experimental settings base:
+703 build `29e00032ec46-dirty`, image CRC `903F4FCE`, 506,304 bytes; 704 build
+`0d726081ea48-dirty`, CRC `D29AE3E1`, 507,184 bytes; both kept (`state boot`).
+
+The log remains bank 2 pages 198–255, ring 58. Channels `0x0003` add rowing to the existing
+heart-rate byte: distance in centimetres (u32), speed in mm/s (u16), power in watts (u16)
+and strokes/min (u8), ten bytes per second, with each field's all-ones value missing.
+The initial 11 cardio activities were still listed. Their complete raw dump and FIT files
+were saved with valid CRCs, then activities 16–23 marked archived. Rowing headroom rose
+from 93 s to 28,707 s; the screen showed `7 h 58 min left`.
+
+On 704 the owner used real Select presses to start activity 26, mark a lap, then hold
+Select and confirm Stop. The screen read back `INDOOR ROWING` and `PM5 connected`, with
+the strap's missing status kept off the rowing page. Activity 26 stopped at 89 s, with
+89 samples and one lap marker. Its 1,682-byte FIT file passed CRC checks and an independent
+fitparser decode: sport rowing / sub-sport indoor rowing, 89 records, 97 m total distance,
+two FIT laps (the marked lap and the final one), maximum power 125 W. Records include
+missing data, idle zeros, and moving speed, cadence and power. The owner reported about
+35 seconds of rowing, with a lap after 17 seconds; the watch timer includes setup and rest.
+The last completed sample had 97 m. The PM5 had reported 98.3 m just before watch Stop
+and subsequently 104.3 m: the recorder does not append later updates to a stopped activity.
+
+The final readback listed 12 activities (15–26), 26 stopped and unarchived, and 28,614 s
+remaining (`7 h 56 min left`); the PM5 remained connected. The raw dump ended with 29,336
+quad-words, CRC `A2391B9D`, ring 58, no recording. No battery, interval-workout, reconnect
+or PM5-history-import claim follows from this run.
+
+
+## Cardio/rowing choice and PM5 picker (2026-12-12/13)
+
+Rowing install 705 (`8A554CCC`) recorded Cardio 27 and indoor rowing 28 through injected
+watch-button start/lap/stop events with the PM5 connected. Both kinds exported with the
+correct FIT sports; Cardio had no fresh HR and rowing was an idle six-second test.
+
+Installs 706–708 integrate the current settings implementation, rebased on fetched
+`origin/main` `f4c656a2`. Install 708, source `4996ce36`, build `f41072b2063b`, CRC
+`4A95F91C`, 509,568 bytes, was kept (`state boot`). The watch-button test opened CHOOSE PM5
+from Indoor rowing and automatically started Bluetooth when off. Install 707 had scanned
+without displaying the picker; 708 fixes that navigation route, with a host regression.
+The original rowing activity 26 still read back all 89 samples. Real PM5 advertisements
+named `PM5 431337826 Row` and listed discovery UUID CE060000 in a separate scan response.
+The final picker connection/recording check was completed on install 710 below.
+The earlier real moving-row metrics and physical start/lap/stop are evidenced by 704 above.
+
+Cardio and rowing use the same generic recorder/log, bank 2 pages 198–255, ring 58 and
+free-space pool. A mixed Cardio/Rowing/Cardio remount/export test verifies this. Rowing's
+larger frames change the estimate in hours, without reserving a separate storage area.
+The settings format and its pages 196–197 are unchanged from the merged settings build.
+
+
+## PM5 connection feedback and complete watch verification (2026-12-13)
+
+Install 709 reinstalled the current build on fetched `origin/main` `f4c656a2`. Physical
+selection exposed a UI gap: the watch still offered to connect while it was already
+trying, so another Select could open a scan and interrupt the attempt. The PM5 eventually
+connected, but no new activity was recorded during that first attempt.
+
+Install 710, source `41b0f62a`, build `46a88216092f`, CRC `1D3C23B0`, 510,184 bytes,
+was kept (`state boot`). The page now distinguishes unselected, connecting, connected
+with fresh status, and failed. During connection it shows `Connecting PM5`, `please wait`
+and `Back: keep going`; Select does not start or rescan. After failure Select retries the
+selected PM5; while idle, holding Back opens the PM5 picker.
+
+The owner selected the PM5 using physical watch buttons, woke the monitor, and live
+status/pace/stroke notifications arrived. Physical Select started rowing activity 29,
+marked one lap at watch elapsed 49 s, then hold/release/Select stopped it at 101 s. The
+owner reported PM5 17 s / 54 m at the first segment and 31 s / 100 m at the end; final
+received PM5 totals were 31.31 s / 100.2 m. Its 1,826-byte FIT passed CRC and independent
+FIT decoding: indoor rowing, 100.2 m, two laps, 99 record messages and maximum power
+169 W, with missing data omitted and idle speed/cadence/power zero. The log holds 101
+sample frames; two all-missing frames yield no FIT record. The 101 s FIT timer is manual
+watch elapsed time including pauses, distinct from PM5 active rowing time.
+
+With the PM5 still linked, the owner switched to Cardio, started activity 30, marked a
+lap at 10 s and stopped at 19 s. Its 343-byte FIT independently decoded as training /
+cardio training with two laps. No HR strap was present, so it has no HR record messages.
+Both activities exported from one shared 58-page log. After Cardio, re-exported rowing
+29 was byte-identical; original rowing 26 was also byte-identical with its 89 samples.
+Final button-event checks reached both sport screens, opened the PM5 picker with held
+Back, returned without losing the PM5 link, and left Cardio idle with recording stopped.
+Full workspace tests, workspace Clippy and embedded Clippy with/without BLE passed.
+All checks were on USB; battery operation, automatic reconnect after an established-link
+loss, intervals and persisted PM5 selection are not established by this run.

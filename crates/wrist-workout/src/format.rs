@@ -77,12 +77,15 @@ pub struct Channels(u16);
 impl Channels {
     /// Heart rate: one byte, beats a minute, [`NO_READING`] when none arrived that second.
     pub const HEART_RATE: Self = Self(1);
+    /// A rower's measurements: distance in centimetres (`u32`), speed in mm/s (`u16`), power in
+    /// watts (`u16`) and strokes a minute (`u8`), little-endian, each all ones when missing.
+    pub const ROWER: Self = Self(2);
     /// Latitude then longitude, each a little-endian `i32` of 1e-7 degrees, [`NO_POSITION`] for
     /// both without a fix.
     pub const POSITION: Self = Self(4);
 
     /// Each channel this crate knows, with its bytes in a frame, in bit order.
-    const WIDTHS: [(Self, u8); 2] = [(Self::HEART_RATE, 1), (Self::POSITION, 8)];
+    const WIDTHS: [(Self, u8); 3] = [(Self::HEART_RATE, 1), (Self::ROWER, 9), (Self::POSITION, 8)];
 
     /// Channels from their bits, including any this crate does not know.
     #[must_use]
@@ -517,7 +520,9 @@ mod tests {
         assert_eq!(Channels::HEART_RATE.frame_len(), Some(1));
         assert_eq!(Channels::HEART_RATE.frames_per_quad(), Some(11));
         assert_eq!(Channels::from_bits(0).frame_len(), None);
-        assert_eq!(Channels::from_bits(3).frames_per_quad(), None);
+        assert_eq!(Channels::HEART_RATE.and(Channels::ROWER).frame_len(), Some(10));
+        assert_eq!(Channels::HEART_RATE.and(Channels::ROWER).frames_per_quad(), Some(1));
+        assert_eq!(Channels::from_bits(8).frames_per_quad(), None);
         assert_eq!(Channels::from_bits(2).bits(), 2);
     }
 

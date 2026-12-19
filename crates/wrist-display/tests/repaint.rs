@@ -71,6 +71,38 @@ fn every_minute_of_a_day() {
 }
 
 #[test]
+fn the_cardio_and_rowing_pages_and_their_controls_repaint_cleanly() {
+    use wrist_display::glass::pages::{compose_workout, Recording, Workout};
+    use wrist_display::glass::peers::Sensor;
+    use wrist_display::glass::symbols::{Mark, Shape, Symbol};
+    use wrist_display::glass::text::Tint;
+    use wrist_display::l10n::Msg;
+    use wrist_logic::workout::RowerState;
+    let sensor = Sensor { symbol: Some(Symbol { shape: Shape::Heart, mark: Mark::Solid, tint: Tint::Ink }), state: Some(Msg::SensorFinding), ..Sensor::NONE };
+    for faces in FAMILIES {
+        let mut frames = Vec::new();
+        for rowing in [false, true, false] {
+            let titled = |w: Workout, rower| if rowing { w.titled(Kind::Rowing).with_rower(Some(rower)) } else { w };
+            for rower in [RowerState::Unselected, RowerState::Connecting, RowerState::Failed, RowerState::Connecting, RowerState::Connected] {
+                let workout = titled(Workout::of(&sensor, Recording::Ready { room_s: Some(28_600), refused: None, route: None }), rower);
+                frames.push(compose_workout(&workout, &EN_GB, faces).0);
+            }
+            for recording in [
+                Recording::Ready { room_s: Some(28_600), refused: None, route: None },
+                Recording::Running { elapsed_s: 3, laps: 0, confirm: false, route: None },
+                Recording::Running { elapsed_s: 4, laps: 1, confirm: false, route: None },
+                Recording::Running { elapsed_s: 5, laps: 1, confirm: true, route: None },
+                Recording::Ready { room_s: Some(28_590), refused: None, route: None },
+            ] {
+                let workout = titled(Workout::of(&sensor, recording), RowerState::Connected);
+                frames.push(compose_workout(&workout, &EN_GB, faces).0);
+            }
+        }
+        walk(faces.name, &frames);
+    }
+}
+
+#[test]
 fn every_charge_up_and_down() {
     for faces in FAMILIES {
         let up = (0..=u8::MAX).map(|p| face(faces, 9, 41, 27, Some(p)));

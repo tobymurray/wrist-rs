@@ -22,6 +22,7 @@ pub struct Profile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     HeartRate,
+    Concept2,
     Ftms(Machine),
     Csc,
     Cps,
@@ -40,6 +41,7 @@ impl Kind {
     pub const fn key(self) -> &'static str {
         match self {
             Kind::HeartRate => "hr",
+            Kind::Concept2 => "pm5",
             Kind::Ftms(Machine::Rower) => "rower",
             Kind::Ftms(Machine::IndoorBike) => "bike",
             Kind::Ftms(Machine::Treadmill) => "treadmill",
@@ -91,6 +93,7 @@ pub enum Contact {
 pub fn of(kind: Kind) -> Option<&'static Profile> {
     match kind {
         Kind::HeartRate => Some(&HEART_RATE),
+        Kind::Concept2 => Some(&CONCEPT2),
         Kind::Ftms(_) | Kind::Csc | Kind::Cps => None,
     }
 }
@@ -109,6 +112,25 @@ pub static HEART_RATE: Profile = Profile {
     stale: Millis::secs(30),
     parse: heart_rate,
 };
+
+/// Concept2's multiplexed rowing stream, read as its stroke rate.
+pub static CONCEPT2: Profile = Profile {
+    kind: Kind::Concept2,
+    service: crate::profiles::concept2::SERVICE,
+    subscribe: &[crate::profiles::concept2::MULTIPLEXED],
+    security: SecurityNeed::None,
+    cadence: Cadence::Every(Millis::secs(1)),
+    silence: Silence::Idle,
+    unit: "strokes/min",
+    quiet: Millis::secs(5),
+    stale: Millis::secs(30),
+    parse: concept2,
+};
+
+fn concept2(data: &[u8]) -> Option<Reading> {
+    let crate::profiles::concept2::Measurement::Pace { strokes_min, .. } = crate::profiles::concept2::Measurement::decode(data)? else { return None };
+    Some(Reading { value: u16::from(strokes_min), contact: Contact::Unsupported })
+}
 
 /// The rate and skin contact of one measurement; the energy and RR intervals are not readings.
 fn heart_rate(data: &[u8]) -> Option<Reading> {
