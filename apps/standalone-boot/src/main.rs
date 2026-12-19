@@ -1516,8 +1516,9 @@ async fn heartbeat(flash: &'static update::FlashMutex) -> ! {
                         uart.write_str(was);
                         uart.write_line(via);
                     }
-                    Err(()) => {
-                        uart.write_line("[boot] could not mark booted: state partition write failed");
+                    Err(why) => {
+                        uart.write_str("[boot] could not mark booted: ");
+                        uart.write_line(why);
                     }
                 }
                 update::KEPT.store(true, core::sync::atomic::Ordering::Release);

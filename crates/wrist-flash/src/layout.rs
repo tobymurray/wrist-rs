@@ -146,62 +146,102 @@ pub mod bank1 {
     /// UNA's shared C library (`HARDWARE.md`); never written.
     pub const LIBRARY: Pages<Bank1> = Pages::new(20, 48);
     pub const LOADER: Pages<Bank1> = Pages::new(48, 52);
-    pub const ACTIVE: Pages<Bank1> = Pages::new(52, 116);
-    /// One page more than active, for the swap.
-    pub const DFU: Pages<Bank1> = Pages::new(116, 181);
+    /// As many pages as one state page can count through a swap and a revert.
+    pub const ACTIVE: Pages<Bank1> = Pages::new(52, 179);
     /// embassy-boot's swap and revert state.
-    pub const STATE: u16 = 181;
-    /// Never written by wrist-rs: a guard next to the state page, opposite the reserve's tail
-    /// and settings.
-    pub const UNUSED: Pages<Bank1> = Pages::new(182, 198);
-    /// Language packs, never executed, opposite the workout log.
+    pub const STATE: u16 = 179;
+    /// Never written by wrist-rs.
+    pub const UNUSED: Pages<Bank1> = Pages::new(180, 198);
+    /// Language packs, never executed.
     pub const GLYPH_STORE: Pages<Bank1> = Pages::new(198, 256);
 }
 
-/// Bank 2: nothing here is part of an update.
 pub mod bank2 {
     use super::{Bank2, Pages};
 
     /// The stock kernel's last pages, under stock.
     pub const STOCK_SPILL: Pages<Bank2> = Pages::new(0, 24);
-    /// Never written by wrist-rs.
-    pub const RESERVE: Pages<Bank2> = Pages::new(24, 196);
-    /// Opposite unused bank 1 pages, so written at any time.
-    pub const SETTINGS: Pages<Bank2> = Pages::new(196, 198);
+    /// Never written by wrist-rs, being opposite the library.
+    pub const RESERVE: Pages<Bank2> = Pages::new(24, 48);
+    /// The next application, and after a swap the one it replaced: one page more than active.
+    pub const DFU: Pages<Bank2> = Pages::new(48, 176);
+    /// Never written, being opposite active's last pages and the state.
+    pub const GUARD: Pages<Bank2> = Pages::new(176, 180);
+    pub const SETTINGS: Pages<Bank2> = Pages::new(180, 182);
     /// `wrist-workout`'s log.
-    pub const WORKOUT_LOG: Pages<Bank2> = Pages::new(198, 256);
+    pub const WORKOUT_LOG: Pages<Bank2> = Pages::new(182, 246);
+    /// Never written.
+    pub const SPARE: Pages<Bank2> = Pages::new(246, 256);
 }
 
 /// Every bank 1 region, in page order.
-const BANK1: [Pages<Bank1>; 8] = [
+const BANK1: [Pages<Bank1>; 7] = [
     bank1::BOOTLOADER,
     bank1::LIBRARY,
     bank1::LOADER,
     bank1::ACTIVE,
-    bank1::DFU,
     Pages::page(bank1::STATE),
     bank1::UNUSED,
     bank1::GLYPH_STORE,
 ];
 
-const _: () = assert!(bank1::DFU.len() == bank1::ACTIVE.len() + 1);
-
-/// Who may erase a bank 2 region, and so what a lost bank select may reach opposite it.
-#[derive(Clone, Copy)]
-enum Erased {
-    /// Nobody here.
-    Never,
-    /// wrist-rs at any time: nothing UNA or wrist-rs keeps.
-    SparingBoot,
-}
+const _: () = assert!(bank2::DFU.len() == bank1::ACTIVE.len() + 1);
+/// embassy-boot's `assert_partitions`: two words, then four a page, each a quad-word.
+const _: () = assert!(2 + 4 * bank1::ACTIVE.len() as usize <= crate::plan::PAGE_SIZE / crate::plan::QUADWORD);
 
 /// Every bank 2 region, in page order.
-const BANK2: [(Pages<Bank2>, Erased); 4] = [
-    (bank2::STOCK_SPILL, Erased::Never),
-    (bank2::RESERVE, Erased::Never),
-    (bank2::SETTINGS, Erased::SparingBoot),
-    (bank2::WORKOUT_LOG, Erased::SparingBoot),
+const BANK2: [Pages<Bank2>; 7] = [
+    bank2::STOCK_SPILL,
+    bank2::RESERVE,
+    bank2::DFU,
+    bank2::GUARD,
+    bank2::SETTINGS,
+    bank2::WORKOUT_LOG,
+    bank2::SPARE,
 ];
+
+/// Pages whose erase, should it lose its bank select, reaches nothing UNA or wrist-rs keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AtAnyTime;
+
+/// Pages erased only while an update is written or swapped, opposite the loader and active,
+/// never UNA's code or the state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByAnUpdate;
+
+/// A bank 2 region wrist-rs erases, and when. Only this module makes one, so these are all there
+/// are, and a front end that erases at any time cannot be handed dfu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Erasable<When>(Pages<Bank2>, PhantomData<When>);
+
+impl Erasable<AtAnyTime> {
+    pub const SETTINGS: Self = Self::at_any_time(bank2::SETTINGS);
+    pub const WORKOUT_LOG: Self = Self::at_any_time(bank2::WORKOUT_LOG);
+
+    const fn at_any_time(pages: Pages<Bank2>) -> Self {
+        assert!(!mirror_endangers_boot(pages));
+        Self(pages, PhantomData)
+    }
+}
+
+impl Erasable<ByAnUpdate> {
+    pub const DFU: Self = Self::by_an_update(bank2::DFU);
+
+    const fn by_an_update(pages: Pages<Bank2>) -> Self {
+        assert!(!mirror_endangers_una(pages) && pages.opposite().disjoint(&Pages::page(bank1::STATE)));
+        Self(pages, PhantomData)
+    }
+}
+
+impl<When> Erasable<When> {
+    #[must_use]
+    pub const fn pages(&self) -> Pages<Bank2> {
+        self.0
+    }
+}
+
+const _: [Erasable<AtAnyTime>; 2] = [Erasable::SETTINGS, Erasable::WORKOUT_LOG];
+const _: Erasable<ByAnUpdate> = Erasable::DFU;
 
 /// Whether the regions cover the bank, each page once.
 const fn tiles<B: Bank>(regions: &[Pages<B>]) -> bool {
@@ -217,38 +257,8 @@ const fn tiles<B: Bank>(regions: &[Pages<B>]) -> bool {
     next == PAGES_PER_BANK
 }
 
-const fn bank2_regions() -> [Pages<Bank2>; BANK2.len()] {
-    let mut out = [bank2::STOCK_SPILL; BANK2.len()];
-    let mut i = 0;
-    while i < BANK2.len() {
-        out[i] = BANK2[i].0;
-        i += 1;
-    }
-    out
-}
-
-/// Whether no bank 2 region's erase can reach what its eraser must spare.
-const fn mirror_holds() -> bool {
-    let mut i = 0;
-    while i < BANK2.len() {
-        let (pages, erased) = BANK2[i];
-        let ok = match erased {
-            Erased::Never => true,
-            Erased::SparingBoot => !mirror_endangers_boot(pages),
-        };
-        if !ok {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
 const _: () = assert!(tiles(&BANK1));
-const _: () = assert!(tiles(&bank2_regions()));
-const _: () = assert!(mirror_holds());
-/// The store and the log opposite each other: a cache and data, never code.
-const _: () = assert!(bank1::GLYPH_STORE.opposite().within(&bank2::WORKOUT_LOG));
+const _: () = assert!(tiles(&BANK2));
 
 /// Whether erasing bank 2 `pages` could, with a lost bank select, erase a bank 1 page of UNA's.
 const fn mirror_endangers_una(pages: Pages<Bank2>) -> bool {
@@ -258,8 +268,7 @@ const fn mirror_endangers_una(pages: Pages<Bank2>) -> bool {
 
 /// Whether erasing bank 2 `pages` under wrist-rs could, with a lost bank select, erase a bank 1
 /// page that UNA or wrist-rs keeps.
-#[must_use]
-pub const fn mirror_endangers_boot(pages: Pages<Bank2>) -> bool {
+const fn mirror_endangers_boot(pages: Pages<Bank2>) -> bool {
     let p = pages.opposite();
     mirror_endangers_una(pages)
         || !(p.disjoint(&bank1::LOADER) && p.disjoint(&bank1::ACTIVE) && p.disjoint(&Pages::page(bank1::STATE)))
@@ -276,8 +285,10 @@ mod tests {
         assert!(!mirror_endangers_boot(bank2::SETTINGS));
         assert!(mirror_endangers_una(page(bank1::LIBRARY.end() - 1)));
         assert!(mirror_endangers_una(bank2::STOCK_SPILL));
-        assert!(mirror_endangers_boot(bank2::RESERVE));
-        assert!(!mirror_endangers_boot(Pages::new(bank1::STATE + 1, bank2::RESERVE.end())));
+        assert!(mirror_endangers_una(bank2::RESERVE));
+        assert!(mirror_endangers_boot(bank2::DFU) && !mirror_endangers_una(bank2::DFU));
+        assert!(mirror_endangers_boot(bank2::GUARD));
+        assert!(!mirror_endangers_boot(bank2::SPARE));
     }
 
     #[test]
@@ -285,10 +296,10 @@ mod tests {
         let log = bank2::WORKOUT_LOG;
         let mapped: Vec<u16> = (0..=u16::MAX).filter_map(|i| log.nth(i)).collect();
         assert_eq!(mapped, log.range().collect::<Vec<_>>());
-        assert_eq!(log.nth(0), Some(198));
+        assert_eq!(log.nth(0), Some(182));
         assert_eq!(log.nth(log.len()), None);
-        assert!(log.contains(198) && log.contains(255) && !log.contains(197));
-        assert_eq!((log.base(), log.size()), (0x0838_C000, 58 * 8192));
+        assert!(log.contains(182) && log.contains(245) && !log.contains(181) && !log.contains(246));
+        assert_eq!((log.base(), log.size()), (0x0836_C000, 64 * 8192));
         assert_eq!(bank1::GLYPH_STORE.base(), 0x0818_C000);
         assert_eq!(log.area(), Area::Bank2);
         assert_eq!(bank1::GLYPH_STORE.area(), Area::Bank1);
@@ -325,11 +336,11 @@ mod tests {
             rows.extend(ranges);
         }
         rows.sort_by_key(|r| r.start);
-        assert_eq!(rows, bank2_regions().map(|p| p.range()));
+        assert_eq!(rows, BANK2.map(|p| p.range()));
     }
 
     /// LAYOUT.md's names for [`BANK1`].
-    const BANK1_NAMES: [&str; 8] = ["bootloader", "library", "loader", "active", "dfu", "state", "unused", "glyph store"];
+    const BANK1_NAMES: [&str; 7] = ["bootloader", "library", "loader", "active", "state", "unused", "glyph store"];
 
     #[test]
     fn layout_md_names_what_each_bank_2_region_has_opposite_it() {
@@ -361,8 +372,8 @@ mod tests {
         assert_eq!(rows, want);
     }
 
-    /// `name : ORIGIN = 0x..., LENGTH = nK` as a page range.
-    fn region(memory_x: &str, name: &str) -> Range<u16> {
+    /// `name : ORIGIN = 0x..., LENGTH = nK` as a page range of the bank at `base`.
+    fn region(memory_x: &str, name: &str, base: u32) -> Range<u16> {
         let line = memory_x
             .lines()
             .find(|l| l.split(':').next().is_some_and(|n| n.trim() == name))
@@ -372,7 +383,7 @@ mod tests {
         let origin = u32::from_str_radix(origin.trim(), 16).unwrap();
         let length: u32 = length.parse().unwrap();
         assert_eq!(origin & 0x1FFF, 0, "{name} is not page-aligned");
-        let first = u16::try_from((origin - BANK1_BASE) / 8192).unwrap();
+        let first = u16::try_from((origin - base) / 8192).unwrap();
         first..first + u16::try_from(length * 1024 / 8192).unwrap()
     }
 
@@ -382,10 +393,16 @@ mod tests {
         let loader = std::fs::read_to_string(format!("{root}wrist-loader/memory.x")).unwrap();
         let app = std::fs::read_to_string(format!("{root}standalone-boot/memory.x")).unwrap();
         for (text, own, active) in [(&loader, "FLASH", "ACTIVE"), (&app, "LOADER", "FLASH")] {
-            assert_eq!(region(text, own), bank1::LOADER.range());
-            assert_eq!(region(text, active), bank1::ACTIVE.range());
-            assert_eq!(region(text, "DFU"), bank1::DFU.range());
-            assert_eq!(region(text, "BOOTLOADER_STATE"), Pages::<Bank1>::page(bank1::STATE).range());
+            assert_eq!(region(text, own, BANK1_BASE), bank1::LOADER.range());
+            assert_eq!(region(text, active, BANK1_BASE), bank1::ACTIVE.range());
+            assert_eq!(region(text, "DFU", BANK2_BASE), bank2::DFU.range());
+            assert_eq!(region(text, "BOOTLOADER_STATE", BANK1_BASE), Pages::<Bank1>::page(bank1::STATE).range());
+            // embassy-boot takes each partition's symbols as offsets into its own bank.
+            assert!(text.contains("__bootloader_dfu_start"));
+            for line in text.lines().filter(|l| l.starts_with("__bootloader_")) {
+                let base = if line.contains("_dfu_") { "0x08200000" } else { "0x08000000" };
+                assert!(line.trim_end().ends_with(&format!("- {base};")), "{line}");
+            }
         }
     }
 }

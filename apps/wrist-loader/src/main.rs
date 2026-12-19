@@ -74,8 +74,9 @@ fn main() -> ! {
     config.rcc.ls = ls_config_as_found();
     let p = embassy_stm32::init(config);
     let layout = Flash::new_blocking(p.FLASH).into_blocking_regions();
-    let flash = Mutex::new(RefCell::new(layout.bank1_region));
-    let config = BootLoaderConfig::from_linkerfile_blocking(&flash, &flash, &flash);
+    let bank1 = Mutex::new(RefCell::new(layout.bank1_region));
+    let bank2 = Mutex::new(RefCell::new(layout.bank2_region));
+    let config = BootLoaderConfig::from_linkerfile_blocking(&bank1, &bank2, &bank1);
     let active_offset = config.active.offset();
     // 2048: a divisor of the 8 KiB page and a multiple of the 16-byte write.
     let loader = BootLoader::prepare::<_, _, _, 2048>(config);

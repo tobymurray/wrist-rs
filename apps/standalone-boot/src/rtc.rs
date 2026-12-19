@@ -309,7 +309,7 @@ pub fn write_clocks(uart: Uart) -> Snapshot {
             read32(MAILBOX_BDCR)
         });
     } else {
-        uart.write_line("  (no loader mailbox: a loader too old to leave one)");
+        uart.write_line("  (no loader mailbox: a loader of another flash layout)");
     }
     let bdcr = unsafe { read32(RCC_BDCR) };
     uart.write_reg("  RCC_BDCR  = ", bdcr);

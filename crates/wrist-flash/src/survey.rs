@@ -96,17 +96,19 @@ const fn region<B: Bank>(pages: Pages<B>, name: &'static str) -> Region {
 }
 
 /// Every region the survey reports, in the order it reads them, as [`crate::layout`] names them.
-pub const REGIONS: [Region; 10] = [
+pub const REGIONS: [Region; 12] = [
     region(bank1::LOADER, "loader"),
     region(bank1::ACTIVE, "active"),
-    region(bank1::DFU, "dfu"),
     region(Pages::<crate::layout::Bank1>::page(bank1::STATE), "state"),
     region(bank1::UNUSED, "unused"),
     region(bank1::GLYPH_STORE, "glyph store"),
     region(bank2::STOCK_SPILL, "stock spill"),
     region(bank2::RESERVE, "reserve"),
+    region(bank2::DFU, "dfu"),
+    region(bank2::GUARD, "guard"),
     region(bank2::SETTINGS, "settings"),
     region(bank2::WORKOUT_LOG, "workout log"),
+    region(bank2::SPARE, "spare"),
 ];
 
 /// The index in [`REGIONS`] of the region `page` of `area` lies in.
@@ -428,13 +430,17 @@ mod tests {
     fn region_at_finds_each_page_s_region() {
         assert_eq!(region_at(Area::Bank1, 47), None);
         assert_eq!(region_at(Area::Bank1, 48).map(|i| REGIONS[i].name), Some("loader"));
-        assert_eq!(region_at(Area::Bank1, 181).map(|i| REGIONS[i].name), Some("state"));
+        assert_eq!(region_at(Area::Bank1, 178).map(|i| REGIONS[i].name), Some("active"));
+        assert_eq!(region_at(Area::Bank1, 179).map(|i| REGIONS[i].name), Some("state"));
         assert_eq!(region_at(Area::Bank2, 46).map(|i| REGIONS[i].name), Some("reserve"));
         assert_eq!(region_at(Area::Bank1, 197).map(|i| REGIONS[i].name), Some("unused"));
         assert_eq!(region_at(Area::Bank1, 198).map(|i| REGIONS[i].name), Some("glyph store"));
-        assert_eq!(region_at(Area::Bank2, 195).map(|i| REGIONS[i].name), Some("reserve"));
-        assert_eq!(region_at(Area::Bank2, 196).map(|i| REGIONS[i].name), Some("settings"));
-        assert_eq!(region_at(Area::Bank2, 198).map(|i| REGIONS[i].name), Some("workout log"));
+        assert_eq!(region_at(Area::Bank2, 48).map(|i| REGIONS[i].name), Some("dfu"));
+        assert_eq!(region_at(Area::Bank2, 175).map(|i| REGIONS[i].name), Some("dfu"));
+        assert_eq!(region_at(Area::Bank2, 179).map(|i| REGIONS[i].name), Some("guard"));
+        assert_eq!(region_at(Area::Bank2, 180).map(|i| REGIONS[i].name), Some("settings"));
+        assert_eq!(region_at(Area::Bank2, 182).map(|i| REGIONS[i].name), Some("workout log"));
+        assert_eq!(region_at(Area::Bank2, 246).map(|i| REGIONS[i].name), Some("spare"));
         assert_eq!(region_at(Area::System, 8), None);
     }
 

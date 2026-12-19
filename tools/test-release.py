@@ -216,8 +216,16 @@ class Packaging(unittest.TestCase):
                     self.assertIn(link, packaged, f'{src}: {link}')
 
     def test_maximum_layout(self):
-        l, a = raw(LOADER, LOADER_SIZE), raw(APP, APP_SIZE)
+        l, a = raw(LOADER, LOADER_SIZE), raw(APP, min(APP_SIZE, r.staging_size()))
         r.validate_image(l, a, l+a)
+
+    def test_an_app_the_watch_cannot_stage_is_not_released(self):
+        """INSTALL.md's update path stages the whole image in RAM first (update.rs, STAGING_SIZE)."""
+        staging = r.staging_size()
+        self.assertLess(staging, APP_SIZE)
+        l, a = raw(LOADER, LOADER_SIZE), raw(APP, staging + 8192)
+        with self.assertRaises(ValueError):
+            r.validate_image(l, a, l+a)
 
     def test_the_tools_use_the_linker_layout(self):
         self.assertEqual(tool_constant('wrist-update.py', 'LOADER'), (LOADER, LOADER_SIZE))

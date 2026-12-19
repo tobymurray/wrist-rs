@@ -4,7 +4,7 @@ version = "0.6.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 publish = false
-description = "The stage-two loader at the UNA kernel base: embassy-boot over bank 1, so the application updates itself in place"
+description = "The stage-two loader at the UNA kernel base: embassy-boot over both banks, so the application updates itself in place"
 
 # Its own workspace: it only links for the watch.
 [workspace]

@@ -951,6 +951,7 @@ dependencies = [
  "embassy-sync",
  "embassy-time",
  "embassy-usb",
+ "embedded-storage",
  "log",
  "static_cell",
  "wrist-ble",

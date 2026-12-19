@@ -1,15 +1,14 @@
 //! `update revert`: the image the last kept update replaced, where `BootLoader::swap` leaves it.
 
-use crate::layout::bank1;
+use crate::layout::bank2;
 use crate::plan::PAGE_SIZE;
 use crate::vectors::Target;
 
-pub const DFU_BASE: u32 = bank1::DFU.base();
-pub const DFU_SIZE: usize = bank1::DFU.size() as usize;
+pub const DFU_BASE: u32 = bank2::DFU.base();
+pub const DFU_SIZE: usize = bank2::DFU.size() as usize;
 
 const ACTIVE_SIZE: usize = Target::Application.size() as usize;
 const _: () = assert!(DFU_SIZE == ACTIVE_SIZE + PAGE_SIZE);
-const _: () = assert!(DFU_BASE == Target::Application.base() + Target::Application.size());
 
 /// What flash reads as once erased.
 pub const ERASED: u8 = 0xFF;

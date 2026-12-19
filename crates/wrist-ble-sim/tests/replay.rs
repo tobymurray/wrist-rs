@@ -376,6 +376,19 @@ fn a_refused_usb_update_does_not_hide_a_later_transfer() {
     assert_eq!(replay(&lines.join("\n")).disagreements(), Vec::<String>::new());
 }
 
+/// Each start the firmware refuses before its `send` line clears the console's update.
+#[test]
+fn every_refusal_before_send_clears_the_usb_update() {
+    let capture = fixture("bluez-update-on-battery.log");
+    for why in ["longer than the staging buffer", "the loader is of another flash layout; install the .ota"] {
+        let mut lines: Vec<&str> = capture.lines().collect();
+        lines.insert(1, "2500.000 >> usb update 345624 FE7A7220");
+        let refusal = format!("2500.050 [update] error: {why}");
+        lines.insert(2, &refusal);
+        assert_eq!(replay(&lines.join("\n")).disagreements(), Vec::<String>::new(), "{why}");
+    }
+}
+
 /// A profile changed during a transfer keeps the transfer's timing: the replay's goal for it is
 /// the transfer, not the profile alone.
 #[test]
