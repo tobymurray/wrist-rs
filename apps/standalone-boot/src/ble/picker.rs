@@ -6,6 +6,7 @@ use bluenrg2::Address;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use wrist_display::glass::pages::{ChosenPage, Label, Picker as View, PickerRow, PickerScan};
+use wrist_logic::maybe::Maybe;
 use wrist_logic::pages::Page;
 use wrist_logic::picker::{Choice, ChosenRow, Name, Picker, Row, Scan, POOL};
 
@@ -17,7 +18,7 @@ const PICKER_SCAN_S: u8 = 10;
 const BARE_ADDRESS: usize = "0A:1B:2C:3D:4E:5F".len();
 
 /// The picker while it is open.
-static PICKER: Mutex<CriticalSectionRawMutex, RefCell<Option<Picker<Address>>>> = Mutex::new(RefCell::new(None));
+static PICKER: Mutex<CriticalSectionRawMutex, RefCell<Maybe<Picker<Address>>>> = Mutex::new(RefCell::new(Maybe::Empty));
 
 /// The strap last chosen here and the name it was chosen by, so the picker can name it while it
 /// is linked and silent.
@@ -41,7 +42,7 @@ fn changing(f: impl FnOnce(&mut Picker<Address>)) {
 
 /// The sensor page's Select: the picker open and its scan asked for.
 pub fn open() {
-    PICKER.lock(|p| *p.borrow_mut() = Some(Picker::open(None, false)));
+    PICKER.lock(|p| *p.borrow_mut() = Maybe::Full(Picker::open(None, false)));
     if REQUESTS.try_send(Request::PickerScan).is_err() {
         ended(true);
     }
@@ -114,7 +115,7 @@ pub(super) fn heard(address: Address, rssi: i8, name: Option<&[u8]>, heart_rate:
 }
 
 pub(super) fn is_open() -> bool {
-    PICKER.lock(|p| p.borrow().is_some())
+    PICKER.lock(|p| p.borrow().as_ref().is_some())
 }
 
 /// What the picker page shows; looking, before the BLE task has the picker's scan.

@@ -6,6 +6,7 @@ use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::watch::{Receiver, Watch};
+use wrist_logic::maybe::Maybe;
 use wrist_logic::power::{BatteryRun, StopInput};
 use embassy_time::{Duration, Instant};
 
@@ -37,8 +38,8 @@ static INPUT: AtomicU8 = AtomicU8::new(UNKNOWN);
 static CHANGES: Watch<CriticalSectionRawMutex, u8, 3> = Watch::new();
 
 /// The stretch on battery in progress, and the last one finished.
-type Runs = (Option<BatteryRun>, Option<BatteryRun>);
-static RUNS: Mutex<CriticalSectionRawMutex, RefCell<Runs>> = Mutex::new(RefCell::new((None, None)));
+type Runs = (Maybe<BatteryRun>, Maybe<BatteryRun>);
+static RUNS: Mutex<CriticalSectionRawMutex, RefCell<Runs>> = Mutex::new(RefCell::new((Maybe::Empty, Maybe::Empty)));
 
 static STOP_INPUT: Mutex<CriticalSectionRawMutex, RefCell<StopInput>> = Mutex::new(RefCell::new(StopInput::new()));
 
@@ -151,10 +152,10 @@ impl Sampler {
             RUNS.lock(|r| {
                 let mut r = r.borrow_mut();
                 if code == BATTERY {
-                    r.0 = Some(BatteryRun::new(now));
+                    r.0 = Maybe::Full(BatteryRun::new(now));
                 } else if let Some(mut run) = r.0.take() {
                     run.end(now);
-                    r.1 = Some(run);
+                    r.1 = Maybe::Full(run);
                 }
             });
             CHANGES.sender().send(code);
@@ -216,11 +217,11 @@ pub async fn command(args: &[u8], uart: Uart) {
     uart.write_line("");
     uart.pace().await;
     let (now, last) = RUNS.lock(|r| *r.borrow());
-    if let Some(mut run) = now {
+    if let Some(mut run) = now.get() {
         run.end(Instant::now().as_millis());
         write_run(uart, "[power] on battery now: ", &run);
     }
-    match last {
+    match last.get() {
         None => uart.write_line("[power] no stretch on battery finished since boot"),
         Some(run) => write_run(uart, "[power] last on battery: ", &run),
     }

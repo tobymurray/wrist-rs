@@ -21,13 +21,13 @@ const TASKS: usize = 12;
 #[derive(Clone, Copy)]
 struct Task {
     id: u32,
-    name: &'static str,
+    name: Option<&'static str>,
     polls: u32,
     cycles: u32,
     longest: u32,
 }
 
-const NONE: Task = Task { id: 0, name: "?", polls: 0, cycles: 0, longest: 0 };
+const NONE: Task = Task { id: 0, name: None, polls: 0, cycles: 0, longest: 0 };
 
 struct Book {
     tasks: [Task; TASKS],
@@ -36,7 +36,7 @@ struct Book {
     awake: u32,
     wakes: u32,
     longest: u32,
-    longest_task: &'static str,
+    longest_task: Option<&'static str>,
     longest_at_ms: u32,
 }
 
@@ -47,7 +47,7 @@ static BOOK: Mutex<CriticalSectionRawMutex, RefCell<Book>> = Mutex::new(RefCell:
     awake: 0,
     wakes: 0,
     longest: 0,
-    longest_task: "",
+    longest_task: None,
     longest_at_ms: 0,
 }));
 
@@ -73,7 +73,7 @@ pub fn name(id: TaskId, name: &'static str) {
         let mut b = b.borrow_mut();
         if let Some(t) = b.tasks.iter_mut().find(|t| t.id == id || t.id == 0) {
             t.id = id;
-            t.name = name;
+            t.name = Some(name);
         }
     });
 }
@@ -116,7 +116,7 @@ impl Trace for Hooks {
         BOOK.lock(|b| {
             let mut b = b.borrow_mut();
             let took = now.wrapping_sub(b.begun);
-            let mut name = "?";
+            let mut name = None;
             if let Some(t) = b.tasks.iter_mut().find(|t| t.id == task || t.id == 0) {
                 t.id = task;
                 t.polls = t.polls.wrapping_add(1);
@@ -174,7 +174,7 @@ pub async fn write(uart: &mut Lines) {
     uart.write_str(" wakes; longest poll ");
     uart.write_u32(us(longest));
     uart.write_str(" us by ");
-    uart.write_str(longest_task);
+    uart.write_str(longest_task.unwrap_or("?"));
     uart.write_str(" at ");
     uart.write_u32(at);
     uart.write_line(" ms");
@@ -185,7 +185,7 @@ pub async fn write(uart: &mut Lines) {
             uart.pace().await;
         }
         uart.write_str(" ");
-        uart.write_str(t.name);
+        uart.write_str(t.name.unwrap_or("?"));
         uart.write_str(" ");
         uart.write_u32(t.polls);
         uart.write_str("/");

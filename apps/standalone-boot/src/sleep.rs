@@ -5,6 +5,7 @@ use embassy_stm32::low_power::{set_stop_observer, StopEvent};
 use embassy_stm32::rcc::{StopMode, WakeGuard};
 use embassy_sync::blocking_mutex::{raw::CriticalSectionRawMutex, Mutex};
 use embassy_time::Instant;
+use wrist_logic::maybe::Maybe;
 use crate::busy::CORE_MHZ;
 use crate::uart::Uart;
 
@@ -15,7 +16,7 @@ const LPMS_STOP2: u8 = 2;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
 static INPUT: AtomicU8 = AtomicU8::new(UNKNOWN);
-static BLOCK: Mutex<CriticalSectionRawMutex, RefCell<Option<WakeGuard>>> = Mutex::new(RefCell::new(None));
+static BLOCK: Mutex<CriticalSectionRawMutex, RefCell<Maybe<WakeGuard>>> = Mutex::new(RefCell::new(Maybe::Empty));
 static STOP1: AtomicU32 = AtomicU32::new(0);
 static STOP2: AtomicU32 = AtomicU32::new(0);
 static STOP_TICKS: AtomicU32 = AtomicU32::new(0);
@@ -39,8 +40,8 @@ fn policy() {
     BLOCK.lock(|b| {
         let mut b = b.borrow_mut();
         if !enabled() || INPUT.load(Ordering::Relaxed) != BATTERY {
-            if b.is_none() { *b = Some(WakeGuard::new(StopMode::Stop1)); }
-        } else { *b = None; }
+            if b.as_ref().is_none() { *b = Maybe::Full(WakeGuard::new(StopMode::Stop1)); }
+        } else { *b = Maybe::Empty; }
     });
 }
 pub fn init() { set_stop_observer(on_stop); policy(); }

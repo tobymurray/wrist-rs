@@ -868,5 +868,19 @@ class GateScript(unittest.TestCase):
                 self.assertEqual(order[:2], first)
 
 
+class DataCheck(unittest.TestCase):
+    def test_an_unlisted_static_and_a_stale_entry_fail(self):
+        spec = importlib.util.spec_from_file_location('check_data', Path(__file__).with_name('check-data.py'))
+        c = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(c)
+        listed = set(c.ALLOWED)
+        self.assertEqual(c.check(listed), [])
+        stale = next(iter(listed))
+        problems = c.check(listed - {stale} | {'standalone_boot::NEW'})
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(problems[0].startswith('standalone_boot::NEW: in .data'))
+        self.assertTrue(problems[1].startswith(f'{stale}: listed'))
+
+
 if __name__ == '__main__':
     unittest.main()

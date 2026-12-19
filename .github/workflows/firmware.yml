@@ -49,7 +49,7 @@ jobs:
         run: |
           set -euo pipefail
           rustup toolchain install "$(jq -r .stable release/toolchain.json)" --profile minimal \
-            --component clippy,rustfmt \
+            --component clippy,rustfmt,llvm-tools \
             --target thumbv8m.main-none-eabihf,thumbv6m-none-eabi,riscv32i-unknown-none-elf
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install pyelftools==0.32
@@ -98,6 +98,13 @@ jobs:
           cargo clippy --locked --release ${features:+--features "$features"} -- -D warnings
           cargo clippy --locked --release -- -D warnings
           cargo clippy --locked --release --all-features -- -D warnings
+      # A static that starts empty costs no flash in .bss.
+      - working-directory: apps/standalone-boot
+        run: |
+          set -euo pipefail
+          features=$(jq -r '.app_features | join(",")' ../../release/toolchain.json)
+          cargo build --locked --release ${features:+--features "$features"}
+          python3 ../../tools/check-data.py
       # Here, where Cargo has already fetched the apps' crates for its metadata.
       - run: '"$RUNNER_TEMP/venv/bin/python" tools/test-release.py'
   build:

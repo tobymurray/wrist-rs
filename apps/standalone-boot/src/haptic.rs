@@ -12,6 +12,7 @@ use embassy_sync::mutex::MutexGuard;
 use embassy_sync::signal::Signal;
 use embassy_time::{with_timeout, Duration, Instant, Timer};
 pub use wrist_logic::haptic::Pattern;
+use wrist_logic::maybe::Maybe;
 use wrist_logic::haptic::{reg, Ending, Pulse, Status, BRING_UP};
 
 use crate::mmio::{gpio, read32, write32, GPIOF_BASE, GPIO_BSRR, GPIO_IDR, GPIO_MODER};
@@ -69,10 +70,10 @@ impl Request {
 }
 
 /// What [`serve`] is running, from before PF2 rises until after it falls.
-static RUNNING: Mutex<CriticalSectionRawMutex, Cell<Option<Request>>> = Mutex::new(Cell::new(None));
+static RUNNING: Mutex<CriticalSectionRawMutex, Cell<Maybe<Request>>> = Mutex::new(Cell::new(Maybe::Empty));
 
 fn running() -> Option<Request> {
-    RUNNING.lock(Cell::get)
+    RUNNING.lock(Cell::get).get()
 }
 
 fn is_playing() -> bool {
@@ -108,7 +109,7 @@ struct Record {
     /// Read once per bring-up, while the first pulse drives.
     vbat: Option<u8>,
     status: Option<u8>,
-    last_error: Option<(Pattern, Fault)>,
+    last_error: Maybe<(Pattern, Fault)>,
     at_s: u32,
 }
 
@@ -117,7 +118,7 @@ static RECORD: Mutex<CriticalSectionRawMutex, Cell<Record>> = Mutex::new(Cell::n
     readback: [None; BRING_UP.len()],
     vbat: None,
     status: None,
-    last_error: None,
+    last_error: Maybe::Empty,
     at_s: 0,
 }));
 static PLAYED: AtomicU32 = AtomicU32::new(0);
@@ -149,7 +150,7 @@ fn i2c_error(e: Error) -> &'static str {
     }
 }
 
-type Shared = MutexGuard<'static, CriticalSectionRawMutex, Option<AsyncBus>>;
+type Shared = MutexGuard<'static, CriticalSectionRawMutex, Maybe<AsyncBus>>;
 
 /// I2C1 for one transfer, or PF2 low and a [`BUSY`] fault once it is held past
 /// [`BUS_WAIT`].
@@ -289,13 +290,13 @@ fn ms_since(t: Instant) -> u32 {
 fn begin(request: Request) {
     STOP.reset();
     HALTED.store(false, Ordering::Relaxed);
-    RUNNING.lock(|r| r.set(Some(request)));
+    RUNNING.lock(|r| r.set(Maybe::Full(request)));
 }
 
 /// The chip back in reset, whatever happened.
 fn end() {
     hold_reset(true);
-    RUNNING.lock(|r| r.set(None));
+    RUNNING.lock(|r| r.set(Maybe::Empty));
 }
 
 /// Plays `pattern` to its end or until [`stop`], puts the chip back in reset, and
@@ -316,7 +317,7 @@ async fn play(pattern: Pattern) {
     };
     if let (Ending::Failed, Some(fault)) = (ending, fault) {
         FAILED.fetch_add(1, Ordering::Relaxed);
-        record(|r| r.last_error = Some((pattern, fault)));
+        record(|r| r.last_error = Maybe::Full((pattern, fault)));
         uart.write_str(" not played: ");
         uart.write_str(fault.step);
         uart.write_str(": ");
@@ -359,7 +360,7 @@ pub fn start(pattern: Pattern) {
 
 /// Nothing asked for and nothing playing.
 pub fn idle() -> bool {
-    !REQUEST.signaled() && RUNNING.lock(Cell::get).is_none()
+    !REQUEST.signaled() && running().is_none()
 }
 
 /// Stops the motor at once from any task, by PF2 rather than the bus, and drops a
@@ -500,7 +501,7 @@ fn write_summary(uart: Uart) {
     lines.write_u32(r.at_s);
     lines.write_line(" s");
     lines.write_str("[haptic] last error: ");
-    match r.last_error {
+    match r.last_error.get() {
         None => lines.write_line("none"),
         Some((pattern, fault)) => {
             lines.write_str(pattern.name());

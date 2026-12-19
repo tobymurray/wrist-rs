@@ -8,6 +8,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::mutex::Mutex as AsyncMutex;
 
+use wrist_logic::maybe::Maybe;
 use wrist_logic::power::max17262::{self, HIB_CFG};
 use wrist_logic::power::{pca9420, Unit, GAUGE_RESTORE, GAUGE_SETTLE};
 
@@ -17,12 +18,12 @@ use crate::uart::Lines;
 pub type AsyncBus = I2c<'static, Async, Master>;
 
 /// I2C1 once the executor runs, shared by its async users.
-pub static BUS: AsyncMutex<CriticalSectionRawMutex, Option<AsyncBus>> = AsyncMutex::new(None);
+pub static BUS: AsyncMutex<CriticalSectionRawMutex, Maybe<AsyncBus>> = AsyncMutex::new(Maybe::Empty);
 
 /// Before the executor starts, so nothing else holds the lock.
 pub fn share(bus: AsyncBus) {
     if let Ok(mut shared) = BUS.try_lock() {
-        *shared = Some(bus);
+        *shared = Maybe::Full(bus);
     }
 }
 
@@ -189,13 +190,13 @@ pub async fn snapshot(bus: &mut AsyncBus, full: bool) -> Snapshot {
     let s = assemble(&v, diag, full);
     if full {
         let now = embassy_time::Instant::now().as_secs();
-        LAST_FULL.lock(|l| l.set(Some((now, s))));
+        LAST_FULL.lock(|l| l.set(Maybe::Full((now, s))));
     }
     s
 }
 
 /// The last full reading, and the uptime in seconds it was taken at.
-static LAST_FULL: Mutex<CriticalSectionRawMutex, Cell<Option<(u64, Snapshot)>>> = Mutex::new(Cell::new(None));
+static LAST_FULL: Mutex<CriticalSectionRawMutex, Cell<Maybe<(u64, Snapshot)>>> = Mutex::new(Cell::new(Maybe::Empty));
 
 fn hex_or_dashes(uart: &mut Lines, v: Option<u8>) {
     match v {
@@ -461,7 +462,7 @@ pub fn write_gauge(uart: &mut Lines, s: &Snapshot) {
 
 /// The gauge's registers from the last full reading.
 pub async fn write_last_gauge(uart: &mut Lines) {
-    let Some((at, s)) = LAST_FULL.lock(Cell::get) else {
+    let Some((at, s)) = LAST_FULL.lock(Cell::get).get() else {
         return uart.write_line("[gauge] no full reading yet");
     };
     uart.write_str("[gauge] from the full reading ");

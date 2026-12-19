@@ -16,6 +16,7 @@ use wrist_workout::sample::Sample;
 use wrist_workout::{DropUnarchived, Ending, Error, Log, Scanned, Summary};
 
 use wrist_display::glass::pages::{Recording, Route};
+use wrist_logic::maybe::Maybe;
 use wrist_logic::pages::Press;
 use wrist_logic::workout::{refusal, start_check, Act, Page, Pressed, Refusal};
 
@@ -42,7 +43,7 @@ struct Workout {
 }
 
 /// Locked only around calls that never await.
-static WORKOUT: Mutex<ThreadModeRawMutex, RefCell<Option<Workout>>> = Mutex::new(RefCell::new(None));
+static WORKOUT: Mutex<ThreadModeRawMutex, RefCell<Maybe<Workout>>> = Mutex::new(RefCell::new(Maybe::Empty));
 
 /// A recording started or ended.
 static CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
@@ -124,7 +125,7 @@ pub fn mount(uart: Uart, label: &str) {
                     }
                 }
             }
-            WORKOUT.lock(|w| w.replace(Some(Workout { log, session: None })));
+            WORKOUT.lock(|w| w.replace(Maybe::Full(Workout { log, session: None })));
         }
     }
     uart.write_str(" (");
@@ -139,7 +140,7 @@ pub fn unmount() -> bool {
         if w.as_ref().is_some_and(|w| w.session.is_some()) {
             return false;
         }
-        *w = None;
+        *w = Maybe::Empty;
         true
     })
 }
