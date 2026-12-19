@@ -1,4 +1,4 @@
-//! The phone's link, with this device as the peripheral.
+//! The links centrals hold, with this device as the peripheral of each.
 
 use crate::{ConnHandle, Instant, Millis, PairingStep, PeerAddr, SixDigits};
 
@@ -25,17 +25,32 @@ pub const PAIRING_OUTCOME: Millis = SMP_TIMEOUT;
 /// an unanswered one, which a link whose earlier pairing timed out never gets (HARDWARE.md).
 pub const SECURITY_REQUEST_OUTCOME: Millis = Millis::secs(35);
 
-/// No central start this soon after the phone connects or its parameters change.
+/// No central start this soon after a phone connects or its parameters change.
 pub const SETTLE: Millis = Millis::secs(3);
 
+/// The most centrals linked at once.
+pub const MAX_PHONES: usize = 2;
+
+/// One of the places a central's link is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Slot(u8);
+
+impl Slot {
+    pub const ALL: [Self; MAX_PHONES] = [Self(0), Self(1)];
+
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// Every central's link, each in its slot from when it comes up until it goes. Which link is a
+/// phone's, and which phone's, is answered here and nowhere else.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Phone {
-    /// The radio is off.
-    #[default]
-    Off,
-    /// No phone link.
-    Discoverable,
-    Up(PhoneLink),
+pub struct Phones {
+    /// The radio is on.
+    on: bool,
+    slots: [Option<PhoneLink>; MAX_PHONES],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -65,7 +80,7 @@ pub enum Security {
     Unknown,
 }
 
-/// How far a pairing on the phone's link has come.
+/// How far a pairing on a link has come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Step {
     /// The user asked, until the chip's timeout.
@@ -86,7 +101,7 @@ pub enum Ask {
     Passkey(SixDigits),
 }
 
-/// Whether this device may ask the phone for parameters: only once the link is encrypted, or its
+/// Whether this device may ask the central for parameters: only once the link is encrypted, or its
 /// pairing has failed, since an ask at connect or across a re-pair can end the link (HARDWARE.md).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Params {
@@ -110,10 +125,10 @@ pub enum Event {
     SecurityRefused(ConnHandle),
     /// The user's answer to the comparison of these digits.
     Answer(SixDigits, bool),
-    /// The driver's passkey for the pairing that wants one.
-    Passkey(SixDigits),
-    /// The driver will not let the pairing bond.
-    Refuse,
+    /// The driver's passkey for the link's pairing that wants one.
+    Passkey(ConnHandle, SixDigits),
+    /// The driver will not let the link's pairing bond.
+    Refuse(ConnHandle),
     Tick,
 }
 
@@ -130,87 +145,132 @@ pub enum Action {
     TellOldKey(ConnHandle),
 }
 
-/// At most two actions from one step.
+/// At most two actions from one step of each link.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Actions([Option<Action>; 2]);
+pub struct Actions([[Option<Action>; 2]; MAX_PHONES]);
 
 impl Actions {
     fn push(&mut self, a: Action) {
-        if let Some(slot) = self.0.iter_mut().find(|s| s.is_none()) {
+        if let Some(slot) = self.0.as_flattened_mut().iter_mut().find(|s| s.is_none()) {
             *slot = Some(a);
         }
     }
 
     pub fn iter(&self) -> impl Iterator<Item = Action> + '_ {
-        self.0.iter().flatten().copied()
+        self.0.as_flattened().iter().flatten().copied()
     }
 }
 
-impl Phone {
+impl Phones {
+    pub const OFF: Self = Self { on: false, slots: [None; MAX_PHONES] };
+
+    /// A link that comes up takes the first free slot, and none when both are held. An answer
+    /// names its digits, not its link, and goes to the first link asking them.
     #[must_use]
-    pub fn step(self, now: Instant, event: Event) -> (Self, Actions) {
+    pub fn step(mut self, now: Instant, event: Event) -> (Self, Actions) {
         let mut out = Actions::default();
-        let next = match (self, event) {
-            (_, Event::RadioOff) => Phone::Off,
-            (Phone::Off, Event::RadioOn) => Phone::Discoverable,
-            (Phone::Discoverable, Event::LinkUp(link, peer)) => Phone::Up(PhoneLink::new(link, peer, now)),
-            (Phone::Up(l), Event::LinkDown(id)) if l.link == id => Phone::Discoverable,
-            (Phone::Up(mut l), e) => {
-                l.on(now, e, &mut out);
-                Phone::Up(l)
+        match event {
+            Event::RadioOff => return (Self::OFF, out),
+            Event::RadioOn => self.on = true,
+            Event::LinkDown(link) => self.slots.iter_mut().filter(|s| s.is_some_and(|l| l.link == link)).for_each(|s| *s = None),
+            _ => {}
+        }
+        let to_one = matches!(event, Event::Answer(..));
+        let mut taken = false;
+        for l in self.slots.iter_mut().flatten() {
+            // Lapsed first, so that a link takes the event only by what the event does to it.
+            l.lapse(now);
+            if taken && to_one {
+                continue;
             }
-            (p, _) => p,
-        };
-        (next, out)
+            let was = (*l, out);
+            l.on(now, event, &mut out);
+            taken = (*l, out) != was;
+        }
+        if let Event::LinkUp(link, peer) = event {
+            if self.on && self.slot(link).is_none() {
+                if let Some(free) = self.slots.iter_mut().find(|s| s.is_none()) {
+                    *free = Some(PhoneLink::new(link, peer, now));
+                }
+            }
+        }
+        (self, out)
     }
 
-    /// When the machine next acts by time alone.
+    /// When a link's machine next acts by time alone.
     #[must_use]
     pub fn deadline(&self) -> Option<Instant> {
-        let Phone::Up(l) = self else { return None };
-        let numeric = match l.security {
-            Security::Pairing { deadline, .. } => Some(deadline),
-            _ => None,
-        };
-        [l.ask_pair, l.asked_pair, numeric].into_iter().flatten().min()
+        self.links().filter_map(PhoneLink::deadline).min()
     }
 
-    /// Whether this device may ask the phone for new parameters now.
+    /// The slot `link` is held in.
     #[must_use]
-    pub fn may_ask_params(&self, _now: Instant) -> bool {
-        matches!(self, Phone::Up(l) if l.params == Params::Open)
+    pub fn slot(&self, link: ConnHandle) -> Option<Slot> {
+        Slot::ALL.into_iter().find(|&s| self.at(s).is_some_and(|l| l.link == link))
     }
 
-    /// No central start before this.
     #[must_use]
-    pub fn settled_at(&self) -> Option<Instant> {
-        match self {
-            Phone::Up(l) => Some(l.params_at + SETTLE),
-            _ => None,
-        }
+    pub fn at(&self, slot: Slot) -> Option<&PhoneLink> {
+        self.slots[slot.index()].as_ref()
     }
 
-    /// What the phone's pairing asks the user, if anything.
+    #[must_use]
+    pub fn held(&self, link: ConnHandle) -> Option<&PhoneLink> {
+        self.links().find(|l| l.link == link)
+    }
+
+    /// The links held, in slot order.
+    pub fn links(&self) -> impl Iterator<Item = &PhoneLink> {
+        self.slots.iter().flatten()
+    }
+
+    /// The links held, each with its slot.
+    pub fn slots(&self) -> impl Iterator<Item = (Slot, &PhoneLink)> {
+        Slot::ALL.into_iter().filter_map(|s| Some(s).zip(self.at(s)))
+    }
+
+    /// `link` in place of the one `slot` holds.
+    #[must_use]
+    pub fn resumed(mut self, slot: Slot, link: PhoneLink) -> Self {
+        self.slots[slot.index()] = Some(link);
+        self
+    }
+
+    /// The links of slots `a` and `b` exchanged.
+    #[must_use]
+    pub(crate) fn swapped(mut self, a: Slot, b: Slot) -> Self {
+        self.slots.swap(a.index(), b.index());
+        self
+    }
+
+    #[must_use]
+    pub fn any(&self) -> bool {
+        self.links().next().is_some()
+    }
+
+    /// The link held longest, which the console and a command that names no link are for.
+    #[must_use]
+    pub fn first(&self) -> Option<&PhoneLink> {
+        self.links().min_by_key(|l| l.since)
+    }
+
+    /// The link the chip's bond-lost event, which names none, is about: the one whose security
+    /// request is out, as only a request draws the event (HARDWARE.md), else the newest.
+    #[must_use]
+    pub fn bond_lost(&self) -> Option<ConnHandle> {
+        self.links().max_by_key(|l| (l.asked_pair.is_some(), l.since)).map(|l| l.link)
+    }
+
+    /// What a pairing asks the user, if any does: the first link's that asks.
     #[must_use]
     pub fn ask(&self) -> Option<Ask> {
-        match self {
-            Phone::Up(PhoneLink { security: Security::Pairing { step: Step::Asking(ask), .. }, .. }) => Some(*ask),
-            _ => None,
-        }
+        self.links().find_map(PhoneLink::ask)
     }
 
-    /// Whether the phone's pairing waits for the driver's passkey.
+    /// The link whose pairing waits for the driver's passkey, if one does.
     #[must_use]
-    pub fn wants_passkey(&self) -> bool {
-        matches!(self, Phone::Up(PhoneLink { security: Security::Pairing { step: Step::PasskeyWanted, .. }, .. }))
-    }
-
-    #[must_use]
-    pub fn link(&self) -> Option<ConnHandle> {
-        match self {
-            Phone::Up(l) => Some(l.link),
-            _ => None,
-        }
+    pub fn wants_passkey(&self) -> Option<&PhoneLink> {
+        self.links().find(|l| matches!(l.security, Security::Pairing { step: Step::PasskeyWanted, .. }))
     }
 }
 
@@ -224,6 +284,35 @@ const PHONE_DIGITS: core::ops::Range<usize> = 12..16;
 const PHONE_ASK_PAIR: core::ops::Range<usize> = 20..24;
 
 impl PhoneLink {
+    fn deadline(&self) -> Option<Instant> {
+        let numeric = match self.security {
+            Security::Pairing { deadline, .. } => Some(deadline),
+            _ => None,
+        };
+        [self.ask_pair, self.asked_pair, numeric].into_iter().flatten().min()
+    }
+
+    /// Whether this device may ask the link for new parameters now.
+    #[must_use]
+    pub fn may_ask_params(&self) -> bool {
+        self.params == Params::Open
+    }
+
+    /// No central start before this.
+    #[must_use]
+    pub fn settled_at(&self) -> Instant {
+        self.params_at + SETTLE
+    }
+
+    /// What the link's pairing asks the user, if anything.
+    #[must_use]
+    pub fn ask(&self) -> Option<Ask> {
+        match self.security {
+            Security::Pairing { step: Step::Asking(ask), .. } => Some(ask),
+            _ => None,
+        }
+    }
+
     /// The link as the core holds it, its times but `since` as milliseconds after it; the peer
     /// left out.
     #[must_use]
@@ -397,13 +486,13 @@ impl PhoneLink {
                     }
                 }
             }
-            Event::Passkey(key) => {
+            Event::Passkey(id, key) if id == link => {
                 if let Security::Pairing { step: ref mut step @ Step::PasskeyWanted, .. } = self.security {
                     *step = Step::Asking(Ask::Passkey(key));
                     out.push(Action::Passkey(link, key));
                 }
             }
-            Event::Refuse => self.refuse(now, out),
+            Event::Refuse(id) if id == link => self.refuse(now, out),
             Event::Tick => {
                 if let Security::Pairing { step: Step::Awaiting { refuse }, deadline } = self.security {
                     if now >= deadline {

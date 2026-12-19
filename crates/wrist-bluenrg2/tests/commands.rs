@@ -152,17 +152,33 @@ fn served() -> Handles {
     h
 }
 
+/// The chip's plain update of a value notifies every central subscribed to it (HARDWARE.md): a
+/// notification is for one link, so its command names it.
 #[test]
-fn a_notification_sets_the_characteristics_value_as_ble_rs_did() {
+fn a_notification_names_the_one_link_it_is_for() {
     let h = served();
-    let value = [b'x'; 244];
-    let op = Op::Notify(ConnHandle::new(0x0801), TX, Payload::new(&value).unwrap());
-    let c = command(&op, NAME, |_| Some(LeConnRole::Peripheral), Some(&h)).unwrap();
-    assert_eq!((c.opcode, &c.params()[..6]), (0xFD06, &[0x13, 0x00, 0x16, 0x00, 0x00, 244][..]));
-    assert_eq!(&c.params()[6..], &value[..]);
-    assert_eq!(c.params().len(), MAX_PARAMS, "the longest command fills the buffer exactly");
+    let value = [b'x'; 243];
+    for link in [0x0801u16, 0x0802] {
+        let op = Op::Notify(ConnHandle::new(link), TX, Payload::new(&value).unwrap());
+        let c = command(&op, NAME, |_| Some(LeConnRole::Peripheral), Some(&h)).unwrap();
+        let [lo, hi] = link.to_le_bytes();
+        // The link, the service, the characteristic, a notification, the value's length, its
+        // offset and the length sent.
+        assert_eq!((c.opcode, &c.params()[..12]), (0xFD2C, &[lo, hi, 0x13, 0x00, 0x16, 0x00, 0x01, 243, 0, 0, 0, 243][..]));
+        assert_eq!(&c.params()[12..], &value[..]);
+        assert_eq!(c.params().len(), MAX_PARAMS, "the longest command fills the buffer exactly");
+    }
     let empty = Op::Notify(ConnHandle::new(0x0801), TX, Payload::EMPTY);
-    assert_eq!(command(&empty, NAME, |_| None, Some(&h)).unwrap().params(), [0x13, 0x00, 0x16, 0x00, 0x00, 0]);
+    assert_eq!(command(&empty, NAME, |_| None, Some(&h)).unwrap().params(), [0x01, 0x08, 0x13, 0x00, 0x16, 0x00, 0x01, 0, 0, 0, 0, 0]);
+}
+
+/// A value longer than one command carries is refused, not cut.
+#[test]
+fn a_notification_longer_than_its_command_carries_is_refused() {
+    let h = served();
+    let op = |len| Op::Notify(ConnHandle::new(0x0801), TX, Payload::new(&[b'x'; 244][..len]).unwrap());
+    assert!(command(&op(243), NAME, |_| None, Some(&h)).is_some());
+    assert_eq!(command(&op(244), NAME, |_| None, Some(&h)), None);
 }
 
 #[test]

@@ -254,13 +254,13 @@ fn a_length_longer_than_any_record_is_no_record() {
 #[test]
 fn a_console_notification_keeps_only_its_header() {
     use wrist_bluenrg2::shadow::record::{kept, NOTIFY_KEPT};
-    let notify = [0x01, 0x06, 0xFD, 0x20, 0x13, 0x00, 0x16, 0x00, 0x00, 0x1E, b'[', b'b'];
+    let notify = [0x01, 0x2C, 0xFD, 0x20, 0x01, 0x08, 0x13, 0x00, 0x16, 0x00, 0x01, 0x14, 0x00, 0x00, 0x00, 0x14, b'[', b'b'];
     assert_eq!(kept(b'c', &notify), NOTIFY_KEPT);
     assert_eq!(kept(b'e', &notify), KEPT);
     assert_eq!(kept(b'c', &[0x01, 0x83, 0xFC, 0x00]), KEPT);
     let mut ring = Ring::<256>::NEW;
     ring.push_kept(5, b'c', &notify, kept(b'c', &notify));
-    assert_eq!(read_all(&ring, 0).0, ["[trace] 5 c 0106FD2013001600 +4"]);
+    assert_eq!(read_all(&ring, 0).0, ["[trace] 5 c 012CFD20010813001600 +8"]);
 }
 
 /// A dump that begins mid-session with a scan's goals is no start: the core catches up as for any
@@ -371,14 +371,16 @@ fn a_later_boots_dump_loss_is_reported() {
     assert_eq!((r.resets, r.dump_lost), (1, 4096));
 }
 
-/// An answer's and a passkey's records: the digits little-endian, the answer's yes after them.
+/// An answer's and a passkey's records: the digits little-endian, the answer's yes after them, the
+/// passkey's link before them.
 #[test]
 fn answer_and_passkey_records_carry_their_digits() {
     let digits = wrist_ble::SixDigits::from_low_digits(913_004);
     assert_eq!(encode_answer(digits, true), [0x6C, 0xEE, 0x0D, 0x00, 1]);
-    assert_eq!(encode_passkey(digits), [0x6C, 0xEE, 0x0D, 0x00]);
+    let link = wrist_ble::ConnHandle::new(0x0801);
+    assert_eq!(encode_passkey(link, digits), [0x01, 0x08, 0x6C, 0xEE, 0x0D, 0x00]);
     assert_eq!(decode_answer(&encode_answer(digits, false)), Some((digits, false)));
-    assert_eq!(decode_passkey(&encode_passkey(digits)), Some(digits));
+    assert_eq!(decode_passkey(&encode_passkey(link, digits)), Some((link, digits)));
 }
 
 fn dumped<const N: usize>(ring: &Ring<N>, since: u64) -> Vec<String> {
@@ -764,22 +766,25 @@ fn wrapped_in<const N: usize>(lines: &[&str], kept: &[String]) -> Vec<String> {
 /// replay cannot read.
 #[test]
 fn a_links_change_after_a_gap_that_left_no_view_is_read() {
-    let mut ring = Ring::<64>::NEW;
-    ring.push(1_000, b'G', &[7]);
-    ring.push(1_000, b'v', &[0]);
-    ring.hold();
-    for ms in [2_000, 3_000, 4_000] {
-        ring.push(ms, b'e', &[4, 0x0E, 1, 0]);
+    use wrist_bluenrg2::shadow::record::{CENTRALS, PHONES};
+    for phone in PHONES {
+        let mut ring = Ring::<64>::NEW;
+        ring.push(1_000, b'G', &[7]);
+        ring.push(1_000, b'v', &[0]);
+        ring.hold();
+        for ms in [2_000, 3_000, 4_000] {
+            ring.push(ms, b'e', &[4, 0x0E, 1, 0]);
+        }
+        let held = dumped(&ring, 0);
+        let next = ring.end();
+        assert!(ring.release(4_500) > 0);
+        for kind in [phone].into_iter().chain(CENTRALS) {
+            ring.push(5_000, kind, &[]);
+        }
+        let r = replay(&[held, dumped(&ring, next)].concat().join("\n"));
+        assert!(r.not_kept > 0);
+        assert_eq!(r.unreadable_records, 0, "{}", char::from(phone));
     }
-    let held = dumped(&ring, 0);
-    let next = ring.end();
-    assert!(ring.release(4_500) > 0);
-    for kind in *b"PCDE" {
-        ring.push(5_000, kind, &[]);
-    }
-    let r = replay(&[held, dumped(&ring, next)].concat().join("\n"));
-    assert!(r.not_kept > 0);
-    assert_eq!(r.unreadable_records, 0);
 }
 
 /// Every capture cut mid-session, its ring wrapped to the last few records, replays as the watch

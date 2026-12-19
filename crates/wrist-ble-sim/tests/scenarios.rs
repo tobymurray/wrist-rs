@@ -517,3 +517,32 @@ fn straps_that_keep_hanging_up_leave_a_healthy_one_its_turn() {
         }
     }
 }
+
+/// The chip holds two centrals (HARDWARE.md). The second is linked beside the first, the console
+/// stays the first's until it leaves and is then the second's, and the watch advertises again
+/// only once both have gone.
+#[test]
+fn a_second_phone_connects_while_the_first_is_up() {
+    for seed in 0..10 {
+        let mut s = Sim::started(seed, on(Power::Cable));
+        s.fake.phone_arrives(Phone::new(Os::Android, 1));
+        s.run_for(Millis::secs(5));
+        assert!(s.console_attached(), "seed {seed}");
+        let second = s.fake.phone_joins(Phone::new(Os::Linux, 2));
+        s.run_for(Millis::secs(10));
+        assert_eq!(s.status().links, [Some(PhoneStatus::Connected); 2], "seed {seed}\n{}", s.report());
+        assert!(s.line().starts_with("[ble] status phone=connected+connected "), "seed {seed}: {}", s.line());
+        assert!(s.console_attached(), "seed {seed}");
+        let (first, joined) = (s.fake.link_of(0).expect("the first"), s.fake.link_of(second).expect("the second"));
+        s.fake.phone_leaves(0);
+        s.run_for(Millis::secs(30));
+        assert_eq!(s.status().phone, PhoneStatus::Connected, "seed {seed}");
+        assert_eq!((s.core.state.phones.slot(first), s.core.state.phones.first().map(|l| l.link)), (None, Some(joined)), "seed {seed}");
+        assert!(s.fake.advertising().is_none(), "seed {seed}: advertising beside a link no slot was freed for");
+        assert!(s.console_attached(), "seed {seed}: the second's own subscription");
+        s.fake.phone_leaves(second);
+        s.run_for(Millis::secs(5));
+        assert!(matches!(s.status().phone, PhoneStatus::Discoverable { .. }), "seed {seed}: {}", s.line());
+        assert!(s.fake.advertising().is_some(), "seed {seed}");
+    }
+}

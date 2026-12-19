@@ -25,13 +25,14 @@ pub struct Aside {
     pub connect_ended: Option<bluenrg2::BleStatus>,
 }
 
-/// The chip's packets as the core's events, keeping what ST's events leave out: the link a
-/// central holds, for the bond-lost event, and the local server's handles, for a write.
+/// The chip's packets as the core's events, keeping what ST's events leave out: the links
+/// centrals hold, for their roles, and the local server's handles, for a write.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Translator {
     /// The chip's identity once a start has read it; until then a boot is a reset from power-on.
     pub info: Option<ChipInfo>,
-    phone: Option<ConnHandle>,
+    /// The links centrals hold.
+    phones: [Option<ConnHandle>; MAX_LINKS],
     server: Option<Handles>,
     /// The links this device holds as the central.
     centrals: [Option<ConnHandle>; MAX_LINKS],
@@ -47,7 +48,7 @@ impl Translator {
     pub const fn new(info: ChipInfo) -> Self {
         Self {
             info: Some(info),
-            phone: None,
+            phones: [None; MAX_LINKS],
             server: None,
             centrals: [None; MAX_LINKS],
             requests: [None; MAX_LINKS],
@@ -64,7 +65,10 @@ impl Translator {
 
     /// A snapshot found only `links`, in the roles it gives them.
     pub fn resynced(&mut self, links: &[Option<LinkStatus>]) {
-        self.phone = links.iter().flatten().find(|l| l.role == LeConnRole::Peripheral).map(|l| l.link);
+        self.phones = [None; MAX_LINKS];
+        for (slot, l) in self.phones.iter_mut().zip(links.iter().flatten().filter(|l| l.role == LeConnRole::Peripheral)) {
+            *slot = Some(l.link);
+        }
         self.centrals = [None; MAX_LINKS];
         for (slot, l) in self.centrals.iter_mut().zip(links.iter().flatten().filter(|l| l.role == LeConnRole::Central)) {
             *slot = Some(l.link);
@@ -78,7 +82,7 @@ impl Translator {
     /// The role this device holds `link` in, of the links it has seen come up.
     #[must_use]
     pub fn role(&self, link: ConnHandle) -> Option<LeConnRole> {
-        if self.phone == Some(link) {
+        if self.phones.contains(&Some(link)) {
             Some(LeConnRole::Peripheral)
         } else if self.centrals.contains(&Some(link)) {
             Some(LeConnRole::Central)
@@ -99,7 +103,7 @@ impl Translator {
     }
 
     fn forget(&mut self, link: ConnHandle) {
-        for c in &mut self.centrals {
+        for c in self.phones.iter_mut().chain(&mut self.centrals) {
             if *c == Some(link) {
                 *c = None;
             }
@@ -129,9 +133,8 @@ impl Translator {
             Event::LeConnectionComplete { handle: link, role, peer, timing, .. } => {
                 self.forget(link);
                 self.gone = self.gone.filter(|&(l, _)| l != link);
-                if role == LeConnRole::Peripheral {
-                    self.phone = Some(link);
-                } else if let Some(free) = self.centrals.iter_mut().find(|c| c.is_none()) {
+                let held = if role == LeConnRole::Peripheral { &mut self.phones } else { &mut self.centrals };
+                if let Some(free) = held.iter_mut().find(|c| c.is_none()) {
                     *free = Some(link);
                 }
                 let params = timing.map(|t| LinkParams { interval: t.conn_interval, latency: t.peripheral_latency, timeout: t.supervision_timeout });
@@ -150,9 +153,6 @@ impl Translator {
             }
             Event::DisconnectionComplete { handle: link, status: BleStatus::SUCCESS, reason, .. } => {
                 self.gone = self.role(link).map(|role| (link, role));
-                if self.phone == Some(link) {
-                    self.phone = None;
-                }
                 self.forget(link);
                 RadioEvent::LinkDown { link, reason: Reason(reason.into_inner()) }
             }
@@ -181,7 +181,7 @@ impl Translator {
         Some(match e {
             // Whatever the reason, the chip's links are gone; `wrist_ble::Radio::start` consumes a start's own boot.
             VendorEvent::BlueInitialized { reason, .. } => {
-                self.phone = None;
+                self.phones = [None; MAX_LINKS];
                 self.server = None;
                 self.centrals = [None; MAX_LINKS];
                 self.requests = [None; MAX_LINKS];
@@ -209,7 +209,7 @@ impl Translator {
                 };
                 RadioEvent::Pairing(PairingEvent { link: handle, step })
             }
-            VendorEvent::BondLost => RadioEvent::BondLost(self.phone?),
+            VendorEvent::BondLost => RadioEvent::BondLost,
             VendorEvent::ExchangeMtuResponse { handle, server_mtu, .. } => RadioEvent::Mtu(handle, server_mtu),
             VendorEvent::AttributeModified { handle, attr, offset, more, data, .. } => self.server.as_ref()?.written(handle, attr, offset, more, data)?,
             VendorEvent::L2capUpdateResponse { handle, accepted, .. } => RadioEvent::ParamsAnswered { link: handle, accepted },
