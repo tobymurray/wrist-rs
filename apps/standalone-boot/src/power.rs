@@ -7,8 +7,7 @@ use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::watch::{Receiver, Watch};
-use wrist_logic::maybe::Maybe;
-use wrist_logic::power::{BatteryRun, Charge, StopInput, Tenths};
+use wrist_logic::power::{BatteryRun, BatteryRuns, Charge, StopInput, Tenths};
 use embassy_time::{Duration, Instant};
 
 use crate::mmio::{gpio, read32, write32, GPIO_BSRR, GPIO_IDR, PWR_CR1, PWR_CR1_ULPMEN};
@@ -38,9 +37,7 @@ static INPUT: AtomicU8 = AtomicU8::new(UNKNOWN);
 /// The heartbeat, the USB console and the radio each take one.
 static CHANGES: Watch<CriticalSectionRawMutex, u8, 3> = Watch::new();
 
-/// The stretch on battery in progress, and the last one finished.
-type Runs = (Maybe<BatteryRun>, Maybe<BatteryRun>);
-static RUNS: Mutex<CriticalSectionRawMutex, RefCell<Runs>> = Mutex::new(RefCell::new((Maybe::Empty, Maybe::Empty)));
+static RUNS: Mutex<CriticalSectionRawMutex, RefCell<BatteryRuns>> = Mutex::new(RefCell::new(BatteryRuns::NEW));
 
 static CHARGE: Mutex<CriticalSectionRawMutex, Cell<Charge>> = Mutex::new(Cell::new(Charge::UNKNOWN));
 
@@ -151,16 +148,7 @@ impl Sampler {
             // `HARDWARE.md`, "What the image turns off".
             let bsrr = if code == BATTERY { 1 << (DAM_DETECT.1 + 16) } else { 1 << DAM_DETECT.1 };
             unsafe { write32(DAM_DETECT.0 + GPIO_BSRR, bsrr) };
-            let now = Instant::now().as_millis();
-            RUNS.lock(|r| {
-                let mut r = r.borrow_mut();
-                if code == BATTERY {
-                    r.0 = Maybe::Full(BatteryRun::new(now));
-                } else if let Some(mut run) = r.0.take() {
-                    run.end(now);
-                    r.1 = Maybe::Full(run);
-                }
-            });
+            RUNS.lock(|r| r.borrow_mut().input(code == BATTERY, Instant::now().as_millis()));
             CHANGES.sender().send(code);
         }
     }
@@ -171,15 +159,13 @@ pub fn note_reading(s: &pmic::Snapshot) {
     let avg_ua = s.avg_current_raw.map(pmic::current_ua);
     let soc_x10 = s.soc_raw.map(|raw| u16::try_from(pmic::soc_tenths(raw)).unwrap_or(1000));
     RUNS.lock(|r| {
-        if let Some(run) = r.borrow_mut().0.as_mut() {
-            run.reading(
-                now,
-                avg_ua,
-                soc_x10,
-                s.tte_raw.and_then(wrist_logic::power::tte_seconds),
-                s.status2.map(wrist_logic::power::hibernating),
-            );
-        }
+        r.borrow_mut().reading(
+            now,
+            avg_ua,
+            soc_x10,
+            s.tte_raw.and_then(wrist_logic::power::tte_seconds),
+            s.status2.map(wrist_logic::power::hibernating),
+        );
     });
     let charge = Charge { soc_x10, mv: s.vcell_raw.map(pmic::vcell_mv) };
     CHARGE.lock(|c| c.set(charge));
@@ -199,8 +185,12 @@ pub async fn command(args: &[u8], uart: Uart) {
     if text == "gauge" {
         return pmic::write_last_gauge(&mut uart.lines()).await;
     }
+    if text == "mark" {
+        let marked = RUNS.lock(|r| r.borrow_mut().mark(Instant::now().as_millis()));
+        return uart.write_line(if marked { "[power] a new stretch on battery from now" } else { "[power] not on battery" });
+    }
     if !text.is_empty() {
-        return uart.write_line("[power] usage: power | power gauge | power sleep [on|off|status|clear-crash]");
+        return uart.write_line("[power] usage: power | power mark | power gauge | power sleep [on|off|status|clear-crash]");
     }
     uart.write_str("[power] input ");
     uart.write_line(match external_input() {
@@ -229,14 +219,23 @@ pub async fn command(args: &[u8], uart: Uart) {
     }
     uart.write_line("");
     uart.pace().await;
-    let (now, last) = RUNS.lock(|r| *r.borrow());
-    if let Some(mut run) = now.get() {
-        run.end(Instant::now().as_millis());
+    let runs = RUNS.lock(|r| *r.borrow());
+    let now = Instant::now().as_millis();
+    if let Some(run) = runs.current(now) {
         write_run(uart, "[power] on battery now: ", &run);
     }
-    match last.get() {
-        None => uart.write_line("[power] no stretch on battery finished since boot"),
-        Some(run) => write_run(uart, "[power] last on battery: ", &run),
+    if runs.finished().is_empty() {
+        uart.write_line("[power] no stretch on battery finished since boot");
+    }
+    for (i, run) in runs.finished().iter().enumerate() {
+        if i == 0 {
+            write_run(uart, "[power] last on battery: ", run);
+        } else {
+            uart.write_str("[power] earlier on battery, until ");
+            write_duration(uart, (now - run.last_ms()) / 1000);
+            write_run(uart, " ago: ", run);
+        }
+        uart.pace().await;
     }
     let cr1 = unsafe { read32(PWR_CR1) };
     uart.write_str("[power] PWR_CR1 ");
