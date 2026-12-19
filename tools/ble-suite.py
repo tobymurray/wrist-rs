@@ -38,7 +38,10 @@ are reported, not judged.
 --air needs no cable, so the watch sleeps as it does on battery: commands go over a link, and the
 watch's own lines come from its log (`log since`), read whenever a link attaches. A hang-up's
 reason is read on the next link, a last one closing each scenario. The soak runs no latency probe
-then, and every soak records the fuel gauge's figures.
+then, and every soak records the fuel gauge's figures and, from `power`, the stretch on battery.
+
+A reconnect is given longer from connected to encrypted on battery timing, as `ble` gives it at the scenario's start;
+--encrypt-limit sets another.
 """
 import argparse
 import asyncio
@@ -70,6 +73,7 @@ import serial  # noqa: E402
 
 import btsnoop  # noqa: E402
 import wrist_port  # noqa: E402
+import wrist_pwr  # noqa: E402
 
 
 def load(tool):
@@ -826,18 +830,38 @@ def spread(values):
 
 
 async def hang_up(usb, mark, timeout=8):
-    """The watch's reason for the hang-up after `mark`; over the air alone, None until a later link
-    reads it (`Air.settle`), when `reason` gives it."""
-    if isinstance(usb, Air):
-        return None
+    """On the cable, the watch's reason for the hang-up after `mark`; over the air, `HangUps` reads it."""
     _, line = await usb.wait(HANG_UP.pattern, mark, timeout)
     return HANG_UP.search(line)[1] if line else None
 
 
-async def reasons(usb, marks):
-    """Over the air alone, each mark's hang-up reason, read once the last link is over."""
-    await usb.settle()
-    return [usb.hang_up(m) for m in marks]
+class HangUps:
+    """Cycles waiting on the watch's reason for hanging up, judged by `judge(*cycle, reason)` as soon as it is known:
+    at once on the cable, and over the air alone once a later link has read it from the log, so a run stopped
+    part-way keeps those."""
+
+    def __init__(self, usb, judge):
+        self.usb, self.judge, self.waiting = usb, judge, []
+
+    async def ended(self, mark, *cycle):
+        if isinstance(self.usb, Air):
+            self.waiting.append((mark, cycle))
+        else:
+            self.judge(*cycle, await hang_up(self.usb, mark))
+
+    def read(self):
+        for mark, cycle in list(self.waiting):
+            if (reason := self.usb.hang_up(mark)) is not None:
+                self.waiting.remove((mark, cycle))
+                self.judge(*cycle, reason)
+
+    async def finish(self):
+        """A link of its own to read the last hang-up, then every cycle left judged, without a reason if none came."""
+        if self.waiting:
+            await self.usb.settle()
+        waiting, self.waiting = self.waiting, []
+        for mark, cycle in waiting:
+            self.judge(*cycle, self.usb.hang_up(mark))
 
 
 # -- scenarios --
@@ -860,10 +884,11 @@ def heard(lines, name='HR-SIM', service='180D'):
     return {a: rssi[a] for a in sorted(names & services)}
 
 async def console(s, usb, phone, build, a):
-    marks = []
+    hang_ups = HangUps(usb, lambda i, reason: s.check(reason == '13', f'session {i}: the watch saw a clean hang-up (reason {reason})'))
     for i in range(1, a.sessions + 1):
         mark = usb.mark()
         link = await phone.connect()
+        hang_ups.read()
         if not s.check(link, f'session {i}: attached over the air'):
             continue
         s.check(await link.command('ping', r'\bpong\b'), f'session {i}: ping answered')
@@ -872,48 +897,64 @@ async def console(s, usb, phone, build, a):
         s.check(await link.command('ble status', r'\[ble\] status phone=connected peers=- radio=ok plan=ok '),
                 f'session {i}: the core\'s status line says connected')
         await link.close()
-        marks.append((i, mark, await hang_up(usb, mark)))
-    found = await reasons(usb, [m for _, m, _ in marks]) if isinstance(usb, Air) else [r for *_, r in marks]
-    for (i, _, _), reason in zip(marks, found):
-        s.check(reason == '13', f'session {i}: the watch saw a clean hang-up (reason {reason})')
+        await hang_ups.ended(mark, i)
+    await hang_ups.finish()
+
+
+# On battery timing BlueZ reopens a bonded link at the slow interval the watch last asked for, and encryption waits on it.
+ENCRYPT_S = {'cable': 2.0, 'battery': 15.0}
+TIMING = re.compile(r', timing (cable|battery)\b')
+
+
+def encrypt_bound(status):
+    """The seconds a reconnect may take from connected to encrypted on the timing a `ble` line gives, or None."""
+    m = TIMING.search(status or '')
+    return ENCRYPT_S[m[1]] if m else None
 
 
 async def reconnect(s, usb, phone, build, a):
-    times, failures, cycles = [], [], []
+    air = isinstance(usb, Air)
+    times, failures, marks = [], [], {}
+    limit = a.encrypt_limit
+    if limit is None:
+        # Asked here, not once a run: a scenario before this one may have restarted the watch or held another timing.
+        status = await usb.ask('ble', STATUS, 5)
+        limit = encrypt_bound(status)
+    s.data['encrypt_limit_s'] = limit
+    if limit is None:
+        s.check(False, f'`ble` gives the timing the watch is on ({status})')
+        return
 
-    def judge(i, pong, mark, nxt, reason):
-        lines = [(t, l) for t, l in usb.since(mark) if nxt is None or t < nxt]
+    def judge(i, pong, reason):
+        nxt = marks.get(i + 1) if air else None
+        lines = [(t, l) for t, l in usb.since(marks[i]) if nxt is None or t < nxt]
         connected = next((t for t, l in lines if CONNECTED.search(l)), None)
         encrypted = next((t for t, l in lines if '[ble] link encrypted' in l), None)
         bad = [l for _, l in lines if re.search(r'pairing failed|encryption off|lost its bond', l)]
         took = round(encrypted - connected, 3) if connected and encrypted else None
-        ok = pong and took is not None and took <= a.encrypt_limit and reason == '13' and not bad
+        ok = pong and took is not None and took <= limit and reason == '13' and not bad
         print(f'  {i}: {"ok" if ok else "FAILED"}, pong {pong}, connected to encrypted {took} s, reason {reason}'
               + (f', {bad}' if bad else ''), flush=True)
         if took is not None:
             times.append(took)
         if not ok:
             failures.append(i)
+        # As each ends, so a run stopped part-way keeps them.
+        s.data.update(judged=s.data.get('judged', 0) + 1, connected_to_encrypted_s=spread(times), failed=sorted(failures))
 
-    air = isinstance(usb, Air)
+    hang_ups = HangUps(usb, judge)
     for i in range(1, a.reconnects + 1):
-        mark = usb.mark()
+        marks[i] = usb.mark()
         link = await phone.connect()
+        hang_ups.read()
         pong = bool(link) and bool(await link.command('ping', r'\bpong\b'))
         if link:
             await link.close()
-        if air:
-            await hang_up(usb, mark)
-            cycles.append((i, pong, mark))
-        else:
-            judge(i, pong, mark, None, await hang_up(usb, mark))
-    if air:
-        found = await reasons(usb, [m for _, _, m in cycles])
-        for k, ((i, pong, mark), reason) in enumerate(zip(cycles, found)):
-            judge(i, pong, mark, cycles[k + 1][2] if k + 1 < len(cycles) else None, reason)
-    s.data['connected_to_encrypted_s'] = spread(times)
-    s.data['failed'] = failures
-    s.check(a.reconnects > 0 and not failures, f'{a.reconnects} reconnects, each: ping answered, encrypted within {a.encrypt_limit} s, '
+        await hang_ups.ended(marks[i], i, pong)
+    await hang_ups.finish()
+    failures.sort()
+    s.data.update(connected_to_encrypted_s=spread(times), failed=failures)
+    s.check(a.reconnects > 0 and not failures, f'{a.reconnects} reconnects, each: ping answered, encrypted within {limit} s, '
             f'reason 13, no pairing failure (failed: {failures or "none"}; connected to encrypted {spread(times)})')
 
 
@@ -986,13 +1027,16 @@ async def soak(s, usb, phone, build, a):
     if not air:
         await page(usb)
     end = time.time() + a.soak_minutes * 60
-    cycles, failures, readings, later = 0, [], [], []
+    cycles, failures, readings = 0, [], []
 
     def judge(cycle, answered, reason):
         ok = answered and reason == '13'
         print(f'  cycle {cycle}: {"ok" if ok else "FAILED"}, answered {answered}, reason {reason}', flush=True)
         if not ok:
             failures.append(cycle)
+        s.data['failed'] = sorted(failures)
+
+    hang_ups = HangUps(usb, judge)
 
     async def pager():
         armed = 0
@@ -1008,8 +1052,10 @@ async def soak(s, usb, phone, build, a):
         nonlocal cycles
         while time.time() < end - a.hold:
             cycles += 1
+            s.data['cycles'] = cycles
             mark = usb.mark()
             link = await phone.connect()
+            hang_ups.read()
             answered = bool(link) and await traffic(link, a.hold, usb)
             if link:
                 try:
@@ -1018,16 +1064,13 @@ async def soak(s, usb, phone, build, a):
                     print(f'-- close: {e!r}', flush=True)
             if air:
                 print(f'  cycle {cycles}: answered {answered}; its hang-up is read later', flush=True)
-                later.append((cycles, answered, mark))
-            else:
-                judge(cycles, answered, await hang_up(usb, mark))
+            await hang_ups.ended(mark, cycles, answered)
             await asyncio.sleep(a.gap)
 
     await asyncio.gather(*([] if air else [pager()]), phone_cycles())
-    if air:
-        for (cycle, answered, _), reason in zip(later, await reasons(usb, [m for _, _, m in later])):
-            judge(cycle, answered, reason)
-    else:
+    await hang_ups.finish()
+    failures.sort()
+    if not air:
         readings.append(await page(usb))
     after = await usb.ask('ble', STATUS, 3) or ''
     counts_after = await usb.ask('ble', COUNTS, 3) or ''
@@ -1063,9 +1106,12 @@ async def soak(s, usb, phone, build, a):
         s.check(got and worst <= 5.0 and over == 0, f'executor late by at most {worst} ms over {len(got)} `page` readings, '
                 f'over 5 ms {over} times')
         s.check(None not in up and up[1] > up[0] and not closed, f'no reset: uptime {up[0]} to {up[1]} s, console never closed')
+    # Last: its many lines are not the soak's to lose.
+    s.data['on_battery'] = await stretches(usb)
+    for line in ['`power` was not answered'] if s.data['on_battery'] is None else s.data['on_battery']:
+        print(f'  {line}', flush=True)
 
 
-PWR = re.compile(r'^\[pwr\] .*?\bsoc (\d+\.\d)%.*?\bavg (-?\d+) uA')
 REP_CAP = re.compile(r'\bRepCap [0-9A-F]{4} (-?\d+\.\d+) mAh')
 CAVEAT = ('the gauge reads in 156.25 uA steps with an offset of about 1 mA either way: '
           'these figures show only faults of a milliamp or more')
@@ -1074,12 +1120,13 @@ CAVEAT = ('the gauge reads in 156.25 uA steps with an offset of about 1 mA eithe
 def gauge(lines):
     """The fuel gauge's figures over `lines`: its AvgCurrent readings' mean, and the charge and the
     remaining capacity (`RepCap`, in each full reading) at either end; None without a reading."""
-    pwr = [(t, float(m[1]), int(m[2])) for t, l in lines if (m := PWR.search(l))]
+    pwr = [(t, *r) for t, l in lines if (r := wrist_pwr.read(l))]
     caps = [(t, float(m[1])) for t, l in lines if (m := REP_CAP.search(l))]
     if not pwr:
         return None
+    avg = [r[2] for r in pwr if r[2] is not None]
     figures = {'readings': len(pwr), 'hours': round((pwr[-1][0] - pwr[0][0]) / 3600, 3),
-               'mean_avg_current_ua': round(statistics.mean(r[2] for r in pwr)),
+               'mean_avg_current_ua': round(statistics.mean(avg)) if avg else None,
                'soc_first': pwr[0][1], 'soc_last': pwr[-1][1], 'soc_drop': round(pwr[0][1] - pwr[-1][1], 1),
                'caveat': CAVEAT}
     if len(caps) >= 2:
@@ -1089,10 +1136,23 @@ def gauge(lines):
     return figures
 
 
+STRETCH = re.compile(r'^\[power\] (?:on battery now|last on battery): ')
+
+
+async def stretches(usb):
+    """`power`'s lines for the stretch on battery in progress and the last one finished, which a restart forgets;
+    None if it was not answered."""
+    # By position: over the air a mark is this computer's time, and the watch's clock may have fallen behind it.
+    start = len(usb.lines)
+    if not await usb.ask('power', r'^\[power\] (last on battery: |no stretch on battery finished)', 5):
+        return None
+    return [l for _, l in usb.lines[start:] if STRETCH.search(l)]
+
+
 def said(figures):
     if not figures:
         return 'no reading'
-    text = (f'{figures["readings"]} readings over {figures["hours"]} h, mean AvgCurrent {figures["mean_avg_current_ua"]} uA, '
+    text = (f'{figures["readings"]} readings over {figures["hours"]} h, mean AvgCurrent {figures["mean_avg_current_ua"] if figures["mean_avg_current_ua"] is not None else "--"} uA, '
             f'charge {figures["soc_first"]} % to {figures["soc_last"]} %')
     if 'rep_cap_drop_mah' in figures:
         text += (f', RepCap {figures["rep_cap_first_mah"]} to {figures["rep_cap_last_mah"]} mAh '
@@ -1347,9 +1407,11 @@ async def strap_beside_phone(s, usb, phone, build, a):
         if not (await c.start() and await c.live()):
             return
         samples = []
+        hang_ups = HangUps(usb, lambda i, reason: s.check(reason == '13', f'session {i}: a clean hang-up (reason {reason})'))
         for i in range(1, a.sessions + 1):
             mark = usb.mark()
             link = await phone.connect()
+            hang_ups.read()
             if not s.check(link, f'session {i}: the phone attached'):
                 continue
             s.check(await link.command('ping', r'\bpong\b'), f'session {i}: ping answered')
@@ -1357,8 +1419,9 @@ async def strap_beside_phone(s, usb, phone, build, a):
             s.check(line and 'phone=connected peers=hr:live(' in line, f'session {i}: the phone connected, the strap live ({line})')
             s.check(await traffic(link, a.hold, usb), f'session {i}: console traffic answered for {a.hold} s')
             await link.close()
-            s.check(await hang_up(usb, mark) == '13', f'session {i}: a clean hang-up')
+            await hang_ups.ended(mark, i)
             samples += await hr_samples(usb, 6)
+        await hang_ups.finish()
         s.data['live_share'] = live_through(s, samples, 'between the phone\'s sessions')
 
 
@@ -1710,13 +1773,13 @@ async def run(a, out, result):
 CRITERIA = {
     'console': '{a.sessions} bonded sessions over the air, each: `ping` gives pong, `version` the build under test, '
                '`ble` "connected, encrypted"; the watch logs reason 13 at each hang-up',
-    'reconnect': '{a.reconnects} bonded reconnects, each: ping answered, `link encrypted` within {a.encrypt_limit} s '
-                 'of `connected` on the watch, reason 13, no pairing failure or lost bond',
+    'reconnect': '{a.reconnects} bonded reconnects, each: ping answered, `link encrypted` within the bound for the timing `ble` '
+                 'gives (or --encrypt-limit) of `connected` on the watch, reason 13, no pairing failure or lost bond',
     'lateness': '`page lag {a.lag_seconds}` with console traffic over the air, the probe running throughout: '
                 'executor late by at most 5.0 ms, over 5 ms 0 times',
     'soak': '{a.soak_minutes} min of a phone connecting for {a.hold} s of console traffic and leaving for {a.gap} s: '
             'every cycle answered with reason 13, `ble` counters unchanged, executor at most 5.0 ms late (on the cable) '
-            'or a gauge reading every minute (off it), no reset; the gauge\'s figures recorded',
+            'or a gauge reading every minute (off it), no reset; the gauge\'s figures and `power`\'s stretch on battery recorded',
     'update': 'an application update over the air reaches `state boot`, no revert, the same build after it, '
               'radio back on',
     'scan': 'a strap simulated on {a.strap} advertising: `ble scan {a.scan_seconds}` hears HR-SIM with 0x180D, '
@@ -1753,7 +1816,9 @@ def main():
     ap.add_argument('--name', default='UNA', help='the advertised name')
     ap.add_argument('--sessions', type=int, default=3)
     ap.add_argument('--reconnects', type=int, default=30)
-    ap.add_argument('--encrypt-limit', type=float, default=2.0, help='seconds from connected to encrypted')
+    ap.add_argument('--encrypt-limit', type=float,
+                    help=f'seconds from connected to encrypted; by default {ENCRYPT_S["cable"]:g} on cable timing, '
+                         f'{ENCRYPT_S["battery"]:g} on battery timing, as `ble` gives it')
     ap.add_argument('--lag-seconds', type=int, default=60)
     ap.add_argument('--soak-minutes', type=float, default=30)
     ap.add_argument('--hold', type=float, default=30, help='seconds each soak connection stays')

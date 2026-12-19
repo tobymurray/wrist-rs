@@ -887,6 +887,22 @@ class Watch:
                      + (f', {self.dropped} lines dropped on the way' if self.dropped else ''))
 
 
+class Answering(Watch):
+    """A `Watch` that answers the commands in `replies` with their lines."""
+
+    def __init__(self, replies, reasons=()):
+        super().__init__(reasons)
+        self.replies = replies
+
+    async def send(self, client, text):
+        if text not in self.replies:
+            return await super().send(client, text)
+        self.sent.append(text)
+        reply = self.replies[text]
+        for line in (reply() if callable(reply) else reply):
+            self.say(line)
+
+
 class WatchLink:
     def __init__(self, watch):
         self.watch = watch
@@ -1065,6 +1081,186 @@ class AirAlone(unittest.TestCase):
                 asyncio.run(suite.console(s, air, suite.AirPhone(air, phone), 'b', argparse.Namespace(sessions=2)))
         self.assertEqual([c['passed'] for c in s.checks if 'hang-up' in c['what']], [False, True])
 
+    def reconnects(self, watch, n, stop_at=None, limit=2.0, encrypting=0):
+        """A reconnect scenario over the air, each link taking `encrypting` s of everyone's clock to encrypt."""
+        real, ahead = time.time, [0]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(suite.wrist_ble, 'send', watch.send), \
+                mock.patch('time.time', lambda: real() + ahead[0]):
+            air, phone = self.air(watch, d)
+
+            async def connect():
+                phone.links += 1
+                watch.say('[ble] connected')
+                ahead[0] += encrypting
+                watch.say('[ble] link encrypted')
+                return WatchLink(watch)
+            phone.connect = connect
+
+            class Stopped(suite.AirPhone):
+                async def connect(self):
+                    if phone.links + 1 == stop_at:
+                        raise asyncio.CancelledError()
+                    return await super().connect()
+            s = suite.Scenario('reconnect', '')
+            try:
+                with mock.patch('sys.stdout', io.StringIO()):
+                    asyncio.run(suite.reconnect(s, air, Stopped(air, phone), 'b', argparse.Namespace(reconnects=n, encrypt_limit=limit)))
+            except asyncio.CancelledError:
+                self.assertIsNotNone(stop_at)
+        return s, phone
+
+    def bound(self, timing, limit=None, encrypting=0):
+        """A reconnect scenario over the air against a watch whose `ble` reports `timing`."""
+        watch = Answering({'ble': [f'[ble] connected, encrypted, timing {timing}, address 0, bonded 1']})
+        return self.reconnects(watch, 3, limit=limit, encrypting=encrypting)[0]
+
+    def test_air_reconnect_bound_is_battery(self):
+        for took in (7.6, 13.9):
+            s = self.bound('battery', encrypting=took)
+            self.assertTrue(s.passed, took)
+            self.assertEqual(s.data['encrypt_limit_s'], 15.0)
+        self.assertEqual(self.bound('battery', encrypting=16).data['failed'], [1, 2, 3])
+        self.assertEqual(self.bound('battery (forced)').data['encrypt_limit_s'], 15.0)
+        # Off the cable but on a charger, or held there by an earlier `ble profile cable`.
+        for timing in ('cable', 'cable (forced)'):
+            s = self.bound(timing, encrypting=7.6)
+            self.assertEqual((s.data['encrypt_limit_s'], s.data['failed']), (2.0, [1, 2, 3]))
+        self.assertTrue(self.bound('cable', limit=8, encrypting=7.6).passed)
+        self.assertEqual(self.bound('battery', limit=0.0).data['encrypt_limit_s'], 0.0)
+
+        def gone():
+            raise OSError('no link')
+        for watch in (Answering({'ble': gone}), Answering({'ble': ['[ble] off (chip in reset)']})):
+            s, phone = self.reconnects(watch, 3, limit=None)
+            self.assertEqual((s.data, phone.links, [c['passed'] for c in s.checks]), ({'encrypt_limit_s': None}, 1, [False]))
+
+    def test_the_bound_is_the_watch_s_unless_encrypt_limit_is_given(self):
+        found = []
+
+        async def nothing(a, out, result):
+            found.append(a.encrypt_limit)
+            return True
+        for argv in ([], ['--encrypt-limit', '4']):
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(suite, 'run', nothing), \
+                    mock.patch.object(sys, 'argv', ['ble-suite.py', '--out', f'{d}/run', *argv]), \
+                    mock.patch('sys.stdout', io.StringIO()), self.assertRaises(SystemExit):
+                suite.main()
+        self.assertEqual(found, [None, 4.0])
+
+    def test_air_reconnect_waits_for_a_hang_up_the_next_link_could_not_read(self):
+        class Deaf(Watch):
+            reads = 0
+
+            async def send(self, client, text):
+                self.reads += text.startswith('log since')
+                if self.reads == 2 and text.startswith('log since'):
+                    raise OSError('no answer')
+                return await super().send(client, text)
+        s, _ = self.reconnects(Deaf(), 3)
+        self.assertEqual((s.data['judged'], s.data['failed']), (3, []))
+
+    def test_air_reconnect_cycles_judged_as_they_end(self):
+        s, _ = self.reconnects(Watch(reasons=['13', '08']), 5, stop_at=4)
+        self.assertEqual((s.data.get('judged'), s.data.get('failed')), (2, [2]))
+        self.assertEqual(s.checks, [])
+
+    def test_air_reconnect_judges_a_hang_up_the_watch_never_said_at_the_end(self):
+        s, phone = self.reconnects(Watch(reasons=['13', '08', None, '13']), 4)
+        self.assertEqual(s.data['failed'], [2, 3])
+        self.assertEqual(phone.links, 5)
+        self.assertFalse(s.passed)
+        s, _ = self.reconnects(Watch(reasons=['13', None, '08', '13']), 4)
+        self.assertIn('failed: [2, 3]', s.checks[0]['what'])
+        self.assertTrue(self.reconnects(Watch(), 3)[0].passed)
+
+    def soak(self, reasons=(), stop_at=None, before_power=lambda watch: None):
+        ups = itertools.count(100, 50)
+        status = '[ble] connected, encrypted, timing battery, address 0, bonded 1, events 9'
+
+        def power():
+            before_power(watch)
+            return ['[power] input battery',
+                    '[power] on battery now: 31 min, mean -826 uA over 31 readings, charge 80.0 % to 79.5 %',
+                    '[power] no stretch on battery finished since boot', '[power] PWR_CR1 00000000: ULPMEN clear']
+        watch = Answering({'ble': [status, '[ble] counts: failures none; chip restarts none'],
+                           'uptime': lambda: [f'[usb] uptime {next(ups)} s'], 'power': power}, reasons)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(suite.wrist_ble, 'send', watch.send):
+            air, phone = self.air(watch, d)
+            s = suite.Scenario('soak', '')
+
+            class Stopped(suite.AirPhone):
+                async def connect(self):
+                    if phone.links + 1 == stop_at:
+                        raise asyncio.CancelledError()
+                    return await super().connect()
+            try:
+                with mock.patch('sys.stdout', io.StringIO()) as out:
+                    asyncio.run(suite.soak(s, air, Stopped(air, phone), 'b',
+                                           argparse.Namespace(soak_minutes=0.05 if stop_at else 0.01, hold=0, gap=0.1)))
+            except asyncio.CancelledError:
+                self.assertIsNotNone(stop_at)
+            self.printed = out.getvalue()
+        return s, watch
+
+    def test_a_soak_stopped_part_way_keeps_the_cycles_judged(self):
+        # Links: the soak's own, cycles 1 to 3, then the stop as cycle 4 connects.
+        s, _ = self.soak(reasons=['13', '13', '08'], stop_at=5)
+        self.assertEqual((s.data.get('cycles'), s.data.get('failed')), (4, [2]))
+
+    def test_a_soak_over_the_air_judges_each_cycle_from_the_log(self):
+        s, _ = self.soak()
+        self.assertTrue(s.passed, s.checks)
+        self.assertGreater(s.data['cycles'], 2)
+        # The first link is the soak's own, for its questions before the cycles.
+        s, _ = self.soak(reasons=['13', '13', '08'])
+        self.assertEqual(s.data['failed'], [2])
+        self.assertEqual([c['passed'] for c in s.checks], [False, True, True, True, True])
+        # A hang-up the watch never said is judged last, and recorded in its place.
+        s, _ = self.soak(reasons=['13', None, '08'])
+        self.assertEqual(s.data['failed'], [1, 2])
+        self.assertIn('failed: [1, 2]', s.checks[0]['what'])
+
+    def test_a_soak_reads_the_stretch_on_battery_from_power_at_its_end(self):
+        s, watch = self.soak()
+        self.assertEqual([t for t in watch.sent if not t.startswith('log since')][-1], 'power')
+        stretch = ['[power] on battery now: 31 min, mean -826 uA over 31 readings, charge 80.0 % to 79.5 %']
+        self.assertEqual(s.data['on_battery'], stretch)
+
+        def behind(watch):
+            watch.t0 += 1
+        self.assertEqual(self.soak(before_power=behind)[0].data['on_battery'], stretch)
+
+        def gone(watch):
+            raise OSError('no link')
+        s, _ = self.soak(before_power=gone)
+        self.assertIsNone(s.data['on_battery'])
+        self.assertIn('`power` was not answered', self.printed)
+
+    def test_the_strap_s_phone_sessions_read_their_hang_ups_over_the_air(self):
+        class Chosen:
+            def __init__(self, s, usb, a):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def start(self):
+                return True
+
+            live = start
+        watch = Watch(reasons=['13', '08'])
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(suite.wrist_ble, 'send', watch.send), \
+                mock.patch.object(suite, 'Chosen', Chosen), mock.patch.object(suite, 'hr_samples', mock.AsyncMock(return_value=[])), \
+                mock.patch('sys.stdout', io.StringIO()):
+            air, phone = self.air(watch, d)
+            s = suite.Scenario('strap_beside_phone', '')
+            asyncio.run(suite.strap_beside_phone(s, air, suite.AirPhone(air, phone), 'b', argparse.Namespace(sessions=2, hold=0)))
+        self.assertEqual([(c['passed'], c['what'][-11:]) for c in s.checks if 'hang-up' in c['what']],
+                         [(True, '(reason 13)'), (False, '(reason 08)')])
+
     def test_a_revert_is_read_before_it_is_judged(self):
         watch = Watch()
         watch.say('[boot] marked booted')
@@ -1121,6 +1317,14 @@ class AirAlone(unittest.TestCase):
         self.assertEqual((figures['rep_cap_drop_mah'], figures['rep_cap_drop_ua']), (0.5, 500))
         self.assertIn('156.25 uA', suite.said(figures))
         self.assertIsNone(suite.gauge(lines[2:3]))
+
+    def test_the_gauge_reads_the_charge_as_the_gate_does(self):
+        unread = '[pwr] 3880 mV  soc 79.5%  25 C  now --  avg --  rails all good'
+        figures = suite.gauge([(0, unread)])
+        self.assertEqual(figures and (figures['readings'], figures['soc_last'], figures['mean_avg_current_ua']), (1, 79.5, None))
+        gate = load('gate')
+        self.assertIs(gate.wrist_pwr, suite.wrist_pwr)
+        self.assertEqual(gate.wrist_pwr.charge(unread), 79.5)
 
 
 def load(name):
