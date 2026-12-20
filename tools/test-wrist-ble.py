@@ -136,6 +136,9 @@ class PairingAnswers(unittest.TestCase):
         self.assertEqual(answers('no', 'yes', 123456, 123456), ('ble yes', 'no'))
         self.assertEqual(answers('yes', 'no', 123456, None), ('ble no', 'yes'))
 
+    def test_the_watch_s_yes_can_be_its_own_button(self):
+        self.assertEqual(answers('yes', 'select', 1, None), ('press select', 'yes'))
+
     def test_the_watch_can_be_told_nothing_and_the_host_can_stall_or_cancel(self):
         self.assertEqual(answers('never', 'none', 1, 1), (None, 'never'))
         self.assertEqual(answers('cancel', 'yes', 1, None), ('ble yes', 'cancel'))
@@ -370,16 +373,19 @@ class ByHand(unittest.TestCase):
         self.assertIn('not advertising: [ble] off', out)
 
 
-def fake_dbus(paired):
-    """dbus_fast as `pair` uses it, BlueZ holding a watch `paired` or not; the calls made, in order."""
+def fake_dbus(paired, shown=None):
+    """dbus_fast as `pair` uses it, BlueZ holding a watch `paired` or not; the calls made, in order.
+    With `shown`, pairing asks the agent to confirm that number."""
     import sys
     import types
-    calls = []
+    calls, agents = [], []
 
     class Interface:
         def __getattr__(self, name):
             async def call(*args):
                 calls.append(name)
+                if name == 'call_pair' and shown is not None:
+                    await agents[0].RequestConfirmation('/org/bluez/hci0/dev_X', shown)
                 return types.SimpleNamespace(value=paired)
             return call
 
@@ -396,8 +402,8 @@ def fake_dbus(paired):
         async def call(self, _message):
             pass
 
-        def export(self, _path, _agent):
-            pass
+        def export(self, _path, agent):
+            agents.append(agent)
 
         async def introspect(self, *_args):
             pass
@@ -436,7 +442,7 @@ class PairOnBlueZ(unittest.TestCase):
     def tearDown(self):
         self.dir.cleanup()
 
-    def pair(self, paired, host, watch, commands=None, port=None):
+    def pair(self, paired, host, watch, commands=None, port=None, shown=None, **more):
         import io
         import types
         found = []
@@ -444,12 +450,99 @@ class PairOnBlueZ(unittest.TestCase):
         async def find(_name, timeout=15, adapter=None):
             found.append(adapter)
             return types.SimpleNamespace(details={'path': '/org/bluez/hci0/dev_X'}, address='C2:3D:4E:5F:60:71')
-        dbus, calls = fake_dbus(paired)
+        dbus, calls = fake_dbus(paired, shown)
         with dbus, unittest.mock.patch.object(wrist_ble, 'find', find), \
                 unittest.mock.patch.object(wrist_ble.wrist_port, 'open_console', lambda _port: port), \
                 unittest.mock.patch('sys.stdout', io.StringIO()) as out:
-            code = asyncio.run(wrist_ble.pair('UNA', None, host, watch, commands=commands, adapter='hci1'))
+            code = asyncio.run(wrist_ble.pair('UNA', None, host, watch, commands=commands, adapter='hci1', **more))
         return code, found, calls, out.getvalue()
+
+    def switched(self, settle):
+        """A pairing answered by the watch's Select, the host's answer kept back, then --switch: against a
+        watch whose Select is the radio's switch again `settle` seconds after the pairing ends."""
+        import time
+        watch = self
+
+        class Watch(Port):
+            on, ended = True, None
+
+            def write(self, data):
+                command = data.decode().strip()
+                if command == 'press select':
+                    self.say('[button] injected short press Select: face lit for 3 s')
+                if command == 'press select' and self.ended is None:
+                    watch.answered = time.time()
+                elif command == 'press select' and time.time() >= self.ended + settle:
+                    self.on = not self.on
+                    self.say(f'[ble] status phone=off peers=- radio={"ok" if self.on else "off"} plan=ok drift=0s')
+                elif command == 'ble on':
+                    self.on = True
+                if command != 'ble':
+                    self.answers['ble'] = ['[ble] connected, timing cable' if self.on else '[ble] off (chip in reset)']
+                super().write(data)
+        port = Watch({'ble': ["[ble] connected; COMPARE with the central's number, then `ble yes` or `ble no`: 042517"]})
+        real = wrist_ble.switch_check
+
+        async def check(command, mark):
+            watch.accepted = port.ended = time.time()
+            return await real(command, mark)
+        with unittest.mock.patch.object(wrist_ble, 'READ_S', 0.05), unittest.mock.patch.object(wrist_ble, 'SETTLED_S', 1.5), \
+                unittest.mock.patch.object(wrist_ble, 'switch_check', check):
+            code, _, _, out = self.pair(False, 'yes', 'select', port=port, shown=42517, host_delay=1.0, switch=True)
+        return code, port, out
+
+    def test_select_just_after_a_pairing_must_not_switch_the_radio_off(self):
+        code, port, out = self.switched(1.0)
+        self.assertEqual(code, 0, out)
+        # The watch's answer takes half a second to send; the host's comes its delay after that.
+        self.assertGreaterEqual(self.accepted - self.answered, 1.4)
+        self.assertEqual(port.sent.count('press select'), 3)
+        self.assertEqual(port.sent[-1], 'ble bonds')
+        self.assertIn('ble on', port.sent)
+        self.assertTrue(port.on)
+        self.assertIn('the radio is still on', out)
+        self.assertIn('the radio is off', out)
+
+    def test_a_watch_whose_switch_is_back_before_the_pairing_ends_fails(self):
+        code, port, out = self.switched(0.0)
+        self.assertEqual(code, 1, out)
+        self.assertIn('did not stay on: FAILED', out)
+        self.assertNotIn('bonded and trusted', out)
+        self.assertTrue(port.on)
+
+    def test_a_watch_whose_switch_never_comes_back_fails(self):
+        code, port, out = self.switched(60.0)
+        self.assertEqual(code, 1, out)
+        self.assertIn('did not go off: FAILED', out)
+        self.assertNotIn('the radio is off', out)
+
+    def test_a_watch_that_says_nothing_has_not_switched_off_and_is_switched_back_on(self):
+        pressed, on, off = '[button] injected short press Select', '[ble] connected, timing cable', '[ble] off (chip in reset)'
+        for replies, verdict in (([pressed, on, pressed, off], True), ([pressed, on, pressed, ''], False),
+                                 ([pressed, on, '', off], False), (['', on, pressed, off], False),
+                                 ([pressed, '', pressed, off], False)):
+            sent = []
+
+            async def command(text, _seconds):
+                sent.append(text)
+                return replies[len(sent) - 1] if len(sent) <= len(replies) else ''
+            with unittest.mock.patch.object(wrist_ble, 'SETTLED_S', 0.0):
+                self.assertIs(asyncio.run(wrist_ble.switch_check(command, lambda _text: None)), verdict)
+            self.assertEqual(sent[-1], 'ble on')
+        sent = []
+
+        async def broken(text, _seconds):
+            sent.append(text)
+            if len(sent) == 2:
+                raise OSError('the port went')
+            return ''
+        with self.assertRaises(OSError):
+            asyncio.run(wrist_ble.switch_check(broken, lambda _text: None))
+        self.assertEqual(sent[-1], 'ble on')
+
+    def test_the_switch_is_checked_only_on_a_fresh_pairing(self):
+        code, _, _, out = self.pair(True, 'match', 'match', switch=True)
+        self.assertEqual(code, 1, out)
 
     def test_answers_meant_to_be_given_are_not_passed_by_an_existing_bond(self):
         reader = session_spec().Commands(self.commands)

@@ -2641,8 +2641,9 @@ fn shown(s: &CoreStatus, now: wrist_ble::Instant) {
         }
     }
     let was = PHONE.lock(|p| p.replace(s.phone));
-    if was.ask() != s.phone.ask() {
-        // The Bluetooth page is held up while a pairing asks.
+    if wrist_logic::pages::Pairing::of(was) != wrist_logic::pages::Pairing::of(s.phone) {
+        // The Bluetooth page is held up while a pairing asks, and its switch held back until a
+        // compared one ends.
         crate::wake_display();
     } else if phone_link(was) != phone_link(s.phone) {
         redraw();
