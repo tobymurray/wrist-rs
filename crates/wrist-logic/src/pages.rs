@@ -1,7 +1,9 @@
 //! Which page is on the glass, and where each press moves it.
 
 use wrist_ble::policy::phone::Ask;
-use wrist_ble::SixDigits;
+use wrist_ble::policy::goals::Want;
+use wrist_ble::policy::profile::{CONCEPT2, HEART_RATE};
+use wrist_ble::{PeerAddr, SixDigits};
 pub use wrist_workout::record::Kind;
 
 /// A button by what it does: which of the case's buttons means it depends on how the watch is
@@ -72,10 +74,57 @@ pub enum Page {
     System,
     /// The version and the build ID.
     About,
-    /// Choosing the sensor: from the sensor page's Select, not on the way of Up and Down.
-    Picker,
+    /// Choosing a sensor of `Target`'s kind: opened from its page ([`Target::page`]), not on the
+    /// way of Up and Down.
+    Picker(Target),
     /// Choosing a sport to record: from the face's Select, not on the way of Up and Down.
     SportPicker,
+}
+
+/// What the picker looks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// A heart-rate strap.
+    HeartRate,
+    /// A Concept2 PM5, for indoor rowing.
+    Rower,
+}
+
+impl Target {
+    /// The page the picker for this target is opened from and leaves for.
+    #[must_use]
+    pub const fn page(self) -> Page {
+        match self {
+            Self::HeartRate => Page::Sensor,
+            Self::Rower => Page::Workout,
+        }
+    }
+
+    /// The goals' peripheral slot this target's sensor is wanted in.
+    #[must_use]
+    pub const fn slot(self) -> usize {
+        match self {
+            Self::HeartRate => 0,
+            Self::Rower => 1,
+        }
+    }
+
+    /// The core's want for `peer` as this target's sensor.
+    #[must_use]
+    pub const fn want(self, peer: PeerAddr) -> Want {
+        match self {
+            Self::HeartRate => Want { profile: &HEART_RATE, peer, priority: 0 },
+            Self::Rower => Want { profile: &CONCEPT2, peer, priority: 1 },
+        }
+    }
+
+    /// Whether an advertiser named `name`, advertising these services, is this target's sensor.
+    pub fn advertised<'a>(self, name: Option<&[u8]>, mut uuids16: impl Iterator<Item = u16>, uuids128: impl Iterator<Item = &'a [u8; 16]>) -> bool {
+        match self {
+            Self::HeartRate => uuids16.any(|u| u == wrist_ble::profiles::heart_rate::SERVICE),
+            Self::Rower => wrist_ble::profiles::concept2::advertised(name, uuids128.copied()),
+        }
+    }
 }
 
 impl Page {
@@ -93,7 +142,7 @@ impl Page {
             Self::Workout => "workout",
             Self::System => "system",
             Self::About => "about",
-            Self::Picker => "picker",
+            Self::Picker(_) => "picker",
             Self::SportPicker => "sports",
         }
     }
@@ -103,8 +152,23 @@ impl Page {
     #[must_use]
     pub const fn needs(self) -> Self {
         match self {
-            Self::Picker | Self::SportPicker | Self::Workout => Self::Sensor,
+            Self::Picker(_) | Self::SportPicker | Self::Workout => Self::Sensor,
             page => page,
+        }
+    }
+
+    /// The page as a number, for comparing pages in a const fn; every picker is one page here.
+    const fn code(self) -> u8 {
+        match self {
+            Self::Face => 0,
+            Self::Battery => 1,
+            Self::Bluetooth => 2,
+            Self::Sensor => 3,
+            Self::Workout => 4,
+            Self::System => 5,
+            Self::About => 6,
+            Self::Picker(_) => 7,
+            Self::SportPicker => 8,
         }
     }
 
@@ -122,8 +186,8 @@ pub enum Action {
     ToggleBluetooth,
     /// Answer the comparison of these digits: the phone shows the same, or not.
     Compare(SixDigits, bool),
-    /// Open the picker, its scan starting.
-    OpenPicker,
+    /// Open the picker for this target, its scan starting.
+    OpenPicker(Target),
     /// The picker's cursor this many rows on.
     Move(i8),
     /// Take the row under the picker's cursor.
@@ -134,18 +198,20 @@ pub enum Action {
     NextWear,
 }
 
-/// The action `press` takes on `page` while `pairing`, if any.
+/// The action `press` takes on `page` while `pairing`, if any, and the workout page is for `sport`
+/// ([`Nav::workout_sport`]).
 #[must_use]
-pub const fn action(page: Page, press: Press, pairing: Option<Ask>) -> Option<Action> {
+pub const fn action(page: Page, press: Press, pairing: Option<Ask>, sport: Kind) -> Option<Action> {
     match (page, press.button, press.long, pairing) {
+        (Page::Workout, LogicalButton::Back, true, _) if sport.records_rower() => Some(Action::OpenPicker(Target::Rower)),
         (Page::Bluetooth, LogicalButton::Select, false, Some(Ask::Compare(value))) => Some(Action::Compare(value, true)),
         (Page::Bluetooth, LogicalButton::Back, false, Some(Ask::Compare(value))) => Some(Action::Compare(value, false)),
         (Page::Bluetooth, LogicalButton::Select, false, None) => Some(Action::ToggleBluetooth),
-        (Page::Sensor, LogicalButton::Select, false, _) => Some(Action::OpenPicker),
-        (Page::Picker, LogicalButton::Up, false, _) => Some(Action::Move(-1)),
-        (Page::Picker, LogicalButton::Down, false, _) => Some(Action::Move(1)),
-        (Page::Picker, LogicalButton::Select, false, _) => Some(Action::Pick),
-        (Page::Picker, LogicalButton::Back, false, _) => Some(Action::LeavePicker),
+        (Page::Sensor, LogicalButton::Select, false, _) => Some(Action::OpenPicker(Target::HeartRate)),
+        (Page::Picker(_), LogicalButton::Up, false, _) => Some(Action::Move(-1)),
+        (Page::Picker(_), LogicalButton::Down, false, _) => Some(Action::Move(1)),
+        (Page::Picker(_), LogicalButton::Select, false, _) => Some(Action::Pick),
+        (Page::Picker(_), LogicalButton::Back, false, _) => Some(Action::LeavePicker),
         (Page::System, LogicalButton::Select, false, _) => Some(Action::NextWear),
         _ => None,
     }
@@ -271,13 +337,16 @@ impl Nav {
     /// face goes to the recording rather than the sport picker.
     #[must_use]
     pub const fn next(&self, page: Page, press: Press, recording: Option<Kind>) -> Page {
+        if let Some(Action::OpenPicker(target)) = action(page, press, None, self.workout_sport(recording)) {
+            return Page::Picker(target);
+        }
         if press.long {
             return page;
         }
         match (page, press.button) {
             // The picker's Select leaves only once a row is taken ([`Nav::show`]).
-            (Page::Sensor, LogicalButton::Select) | (Page::Picker, LogicalButton::Up | LogicalButton::Down | LogicalButton::Select) => return Page::Picker,
-            (Page::Picker, LogicalButton::Back) => return Page::Sensor,
+            (Page::Picker(_), LogicalButton::Up | LogicalButton::Down | LogicalButton::Select) => return page,
+            (Page::Picker(target), LogicalButton::Back) => return target.page(),
             (Page::Face | Page::SportPicker, LogicalButton::Select) if self.has(Page::SportPicker) => {
                 return match (recording, page) {
                     (None, Page::Face) => Page::SportPicker,
@@ -306,7 +375,7 @@ impl Nav {
     const fn index(&self, page: Page) -> Option<usize> {
         let mut i = 0;
         while i < self.pages.len() {
-            if self.pages[i] as u8 == page as u8 {
+            if self.pages[i].code() == page.code() {
                 return Some(i);
             }
             i += 1;
@@ -467,7 +536,7 @@ mod tests {
             for &from in pages {
                 assert_eq!(nav.next(from, short(Back), None), Face);
                 let selected = match from {
-                    Sensor => Page::Picker,
+                    Sensor => Page::Picker(Target::HeartRate),
                     Face if pages.contains(&Sensor) => SportPicker,
                     _ => from,
                 };
@@ -477,7 +546,7 @@ mod tests {
     }
 
     /// The pages off Up and Down's way.
-    const OFF_THE_WAY: [Page; 3] = [Page::Picker, Page::SportPicker, Page::Workout];
+    const OFF_THE_WAY: [Page; 4] = [Page::Picker(Target::HeartRate), Page::Picker(Target::Rower), Page::SportPicker, Page::Workout];
 
     fn every_page() -> impl Iterator<Item = Page> {
         Page::ALL.into_iter().chain(OFF_THE_WAY)
@@ -487,8 +556,9 @@ mod tests {
     #[test]
     fn every_page_has_its_own_name() {
         let names: std::collections::BTreeSet<_> = every_page().map(Page::name).collect();
-        assert_eq!(names.len(), Page::ALL.len() + OFF_THE_WAY.len());
-        assert_eq!(Page::Picker.name(), "picker");
+        // Both pickers are the one picker page.
+        assert_eq!(names.len(), Page::ALL.len() + OFF_THE_WAY.len() - 1);
+        assert_eq!(Page::Picker(Target::Rower).name(), "picker");
         assert_eq!(Page::SportPicker.name(), "sports");
     }
 
@@ -516,7 +586,7 @@ mod tests {
             assert_eq!(nav.deadline_ms(None, None), Some(3_000 + GLANCE_MS));
             for button in LogicalButton::ALL {
                 assert!(!nav.press(Press { button, long: true }, 3_000, None));
-                assert_eq!(action(Page::SportPicker, short(button), None), None);
+                assert_eq!(action(Page::SportPicker, short(button), None, Kind::Cardio), None);
             }
             assert!(nav.press(short(Select), 4_000, None));
             assert_eq!((nav.page(), nav.workout_sport(None)), (Page::Workout, sport));
@@ -580,19 +650,62 @@ mod tests {
     fn the_picker_opens_from_the_sensor_page_and_keeps_its_buttons() {
         use LogicalButton::{Back, Down, Select, Up};
         let mut nav = Nav::with(&Page::ALL);
+        let picker = Page::Picker(Target::HeartRate);
         for (button, does) in [(Up, Action::Move(-1)), (Down, Action::Move(1)), (Select, Action::Pick), (Back, Action::LeavePicker)] {
-            assert_eq!(action(Page::Picker, short(button), None), Some(does));
-            let to = if button == Back { Page::Sensor } else { Page::Picker };
-            assert_eq!(nav.next(Page::Picker, short(button), None), to, "{button:?}");
+            assert_eq!(action(picker, short(button), None, Kind::Cardio), Some(does));
+            let to = if button == Back { Page::Sensor } else { picker };
+            assert_eq!(nav.next(picker, short(button), None), to, "{button:?}");
         }
-        assert_eq!(action(Page::Sensor, short(Select), None), Some(Action::OpenPicker));
-        assert_eq!(action(Page::Sensor, Press { button: Select, long: true }, None), None);
+        assert_eq!(action(Page::Sensor, short(Select), None, Kind::Cardio), Some(Action::OpenPicker(Target::HeartRate)));
+        assert_eq!(action(Page::Sensor, Press { button: Select, long: true }, None, Kind::Cardio), None);
         assert!(nav.show(Page::Sensor, 0));
         assert!(nav.press(short(Select), 1_000, None));
-        assert_eq!((nav.page(), nav.deadline_ms(None, None)), (Page::Picker, Some(1_000 + WORK_MS)));
+        assert_eq!((nav.page(), nav.deadline_ms(None, None)), (picker, Some(1_000 + WORK_MS)));
         assert_eq!(nav.tick(1_000 + WORK_MS - 1, None, None), None);
-        assert_eq!(nav.tick(1_000 + WORK_MS, None, None), Some(Page::Picker));
+        assert_eq!(nav.tick(1_000 + WORK_MS, None, None), Some(picker));
         assert_eq!(nav.page(), Page::Face);
+    }
+
+    /// A long Back on the workout page for rowing, recording or not, opens the PM5 picker, whose
+    /// Back returns to the workout page; for no other sport, and on no other page, does it.
+    #[test]
+    fn the_rower_picker_opens_from_the_rowing_workout_and_leaves_for_it() {
+        let rower = Page::Picker(Target::Rower);
+        let long_back = Press { button: LogicalButton::Back, long: true };
+        for recording in [None, Some(Kind::Rowing)] {
+            let mut nav = Nav::with(&Page::ALL);
+            nav.sport = Kind::Rowing;
+            assert!(nav.show(Page::Workout, 0));
+            assert_eq!(action(Page::Workout, long_back, None, Kind::Rowing), Some(Action::OpenPicker(Target::Rower)));
+            assert!(nav.press(long_back, 1_000, recording));
+            assert_eq!((nav.page(), nav.deadline_ms(None, recording)), (rower, Some(1_000 + WORK_MS)));
+            assert!(nav.press(short(LogicalButton::Back), 2_000, recording));
+            assert_eq!(nav.page(), Page::Workout);
+        }
+        for sport in Kind::ALL.into_iter().filter(|&k| k != Kind::Rowing) {
+            assert_eq!(action(Page::Workout, long_back, None, sport), None, "{sport:?}");
+        }
+        for page in every_page().filter(|&p| p != Page::Workout) {
+            assert_eq!(action(page, long_back, None, Kind::Rowing), None, "{page:?}");
+        }
+        assert!(Nav::with(&Page::ALL).show(rower, 0), "shown when Select asks to connect");
+        assert!(!Nav::new().show(rower, 0), "no picker without the sensor page");
+    }
+
+    /// Each target's sensor has its own slot and is wanted under its own profile, the strap first.
+    #[test]
+    fn each_target_wants_its_own_sensor_in_its_own_slot() {
+        use wrist_ble::policy::profile::Kind as Profile;
+        let peer = PeerAddr { kind: wrist_ble::AddrKind::RANDOM, addr: wrist_ble::BdAddr::new([1, 2, 3, 4, 5, 6]) };
+        let (strap, rower) = (Target::HeartRate.want(peer), Target::Rower.want(peer));
+        assert_ne!(Target::HeartRate.slot(), Target::Rower.slot());
+        assert_eq!((strap.profile.kind, rower.profile.kind), (Profile::HeartRate, Profile::Concept2));
+        assert!(strap.priority < rower.priority);
+        let heart_rate = wrist_ble::profiles::heart_rate::SERVICE;
+        assert!(Target::HeartRate.advertised(None, [heart_rate].into_iter(), [].iter()));
+        assert!(!Target::Rower.advertised(None, [heart_rate].into_iter(), [].iter()));
+        assert!(Target::Rower.advertised(Some(b"PM5 430000001"), [].into_iter(), [].iter()));
+        assert!(!Target::HeartRate.advertised(Some(b"PM5 430000001"), [].into_iter(), [].iter()));
     }
 
     #[test]
@@ -634,24 +747,24 @@ mod tests {
         let select = short(LogicalButton::Select);
         let held = Press { button: LogicalButton::Select, long: true };
         let compare = Some(COMPARE);
-        assert_eq!(action(Page::Bluetooth, select, None), Some(Action::ToggleBluetooth));
-        assert_eq!(action(Page::Bluetooth, held, None), None);
-        assert_eq!(action(Page::Bluetooth, select, compare), Some(Action::Compare(DIGITS, true)));
-        assert_eq!(action(Page::Bluetooth, short(LogicalButton::Back), compare), Some(Action::Compare(DIGITS, false)));
-        assert_eq!(action(Page::Bluetooth, short(LogicalButton::Back), None), None);
+        assert_eq!(action(Page::Bluetooth, select, None, Kind::Cardio), Some(Action::ToggleBluetooth));
+        assert_eq!(action(Page::Bluetooth, held, None, Kind::Cardio), None);
+        assert_eq!(action(Page::Bluetooth, select, compare, Kind::Cardio), Some(Action::Compare(DIGITS, true)));
+        assert_eq!(action(Page::Bluetooth, short(LogicalButton::Back), compare, Kind::Cardio), Some(Action::Compare(DIGITS, false)));
+        assert_eq!(action(Page::Bluetooth, short(LogicalButton::Back), None, Kind::Cardio), None);
         for button in LogicalButton::ALL {
-            assert_eq!(action(Page::Bluetooth, Press { button, long: true }, compare), None);
+            assert_eq!(action(Page::Bluetooth, Press { button, long: true }, compare, Kind::Cardio), None);
         }
         for page in [Page::Face, Page::Battery, Page::About] {
             for pairing in [None, compare] {
                 for button in LogicalButton::ALL {
-                    assert_eq!(action(page, short(button), pairing), None);
+                    assert_eq!(action(page, short(button), pairing, Kind::Cardio), None);
                 }
-                assert_eq!(action(page, held, pairing), None);
+                assert_eq!(action(page, held, pairing, Kind::Cardio), None);
             }
         }
         for button in [LogicalButton::Up, LogicalButton::Down] {
-            assert_eq!(action(Page::Bluetooth, short(button), compare), None);
+            assert_eq!(action(Page::Bluetooth, short(button), compare, Kind::Cardio), None);
         }
     }
 
@@ -665,11 +778,11 @@ mod tests {
             assert_eq!((nav.page(), nav.deadline_ms(None, None)), (Page::System, Some(2_000 + GLANCE_MS)));
         }
         for pairing in [None, Some(COMPARE)] {
-            assert_eq!(action(Page::System, short(LogicalButton::Select), pairing), Some(Action::NextWear));
+            assert_eq!(action(Page::System, short(LogicalButton::Select), pairing, Kind::Cardio), Some(Action::NextWear));
             for button in LogicalButton::ALL {
-                assert_eq!(action(Page::System, Press { button, long: true }, pairing), None);
+                assert_eq!(action(Page::System, Press { button, long: true }, pairing, Kind::Cardio), None);
                 if button != LogicalButton::Select {
-                    assert_eq!(action(Page::System, short(button), pairing), None);
+                    assert_eq!(action(Page::System, short(button), pairing, Kind::Cardio), None);
                 }
             }
         }
@@ -677,7 +790,7 @@ mod tests {
 
     #[test]
     fn select_during_passkey_entry_leaves_the_radio_alone() {
-        assert_eq!(action(Page::Bluetooth, short(LogicalButton::Select), Some(PASSKEY)), None);
+        assert_eq!(action(Page::Bluetooth, short(LogicalButton::Select), Some(PASSKEY), Kind::Cardio), None);
     }
 
     #[test]
@@ -711,7 +824,7 @@ mod tests {
             for page in [Page::Battery, Page::System, Page::About, Page::SportPicker] {
                 assert_eq!(page.wait_ms(pairing, None), Some(GLANCE_MS), "{page:?}");
             }
-            for page in [Page::Sensor, Page::Picker, Page::Workout] {
+            for page in [Page::Sensor, Page::Picker(Target::HeartRate), Page::Picker(Target::Rower), Page::Workout] {
                 assert_eq!(page.wait_ms(pairing, None), Some(WORK_MS), "{page:?}");
             }
         }

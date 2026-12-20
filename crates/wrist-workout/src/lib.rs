@@ -95,6 +95,7 @@ pub mod format;
 mod log;
 pub mod read;
 pub mod record;
+pub mod rowing;
 pub mod sample;
 
 pub use flash::{Flash, Unreadable};

@@ -66,9 +66,10 @@ fn gnss(arg: &str) -> Option<Gnss> {
 fn strap(s: &str, recording: Recording) -> Workout {
     match s {
         "none" => Workout::of(&Sensor::NONE, recording),
-        "off" => Workout { title: Kind::Cardio, symbol: None, bpm: None, state: Some(Msg::SensorRadioOff), recording },
+        "off" => Workout { title: Kind::Cardio, rower: None, symbol: None, bpm: None, state: Some(Msg::SensorRadioOff), recording },
         bpm => Workout {
             title: Kind::Cardio,
+            rower: None,
             symbol: Some(Symbol { shape: Shape::Heart, mark: Mark::Solid, tint: Tint::Ink }),
             bpm: Some(bpm.parse().expect("none, off or a heart rate")),
             state: None,

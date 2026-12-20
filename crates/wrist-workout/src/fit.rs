@@ -7,7 +7,7 @@ use fit_encoder::{
 
 use crate::flash::Flash;
 use crate::read::{self, Event, Summary};
-use crate::sample::Sample;
+use crate::sample::{Rower, Sample};
 
 // UNA's identity for activity files: UNA's SDK, `Libs/Header/SDK/Fit/FitProfile.hpp`.
 
@@ -197,7 +197,23 @@ fn emit<F: Flash>(
                         record = record.position(position).distance_advanced_meters(step);
                         last_position = Some(here);
                     }
-                    if sample.heart_rate.is_some() || position.is_some() {
+                    let rower = sample.rower;
+                    if let Some(cm) = rower.distance_cm {
+                        record = record.distance_meters(f64::from(cm) / 100.0);
+                    }
+                    if let Some(speed) = rower.speed_mm_s {
+                        record = record.speed_meters_per_second(f64::from(speed) / 1000.0);
+                    }
+                    if let Some(watts) = rower.watts {
+                        record = record.power_watts(watts);
+                    }
+                    if let Some(rate) = rower.strokes_min {
+                        record = record.cadence_rpm(rate);
+                    }
+                    if sample.heart_rate.is_some()
+                        || position.is_some()
+                        || rower != Rower::default()
+                    {
                         w.record(&record)?;
                     }
                 }

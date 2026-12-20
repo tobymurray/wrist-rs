@@ -5,7 +5,7 @@
 use fit_encoder::{Sport, SubSport};
 
 use crate::format::{Channels, Header, NO_READING};
-use crate::Start;
+use crate::{DropUnarchived, Start};
 
 /// A workout the watch can start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -15,6 +15,7 @@ pub enum Kind {
     Cardio,
     Squash,
     Volleyball,
+    Rowing,
 }
 
 struct Profile {
@@ -22,11 +23,13 @@ struct Profile {
     sub_sport: SubSport,
     channels: Channels,
     word: &'static str,
+    /// Whether a start of this kind may drop an activity not yet archived.
+    drop_unarchived: DropUnarchived,
 }
 
 impl Kind {
     /// Every kind the watch records, in console help order.
-    pub const ALL: [Self; 3] = [Self::Cardio, Self::Squash, Self::Volleyball];
+    pub const ALL: [Self; 4] = [Self::Cardio, Self::Squash, Self::Volleyball, Self::Rowing];
 
     /// The kind after this one in [`Kind::ALL`], wrapping.
     #[must_use]
@@ -34,7 +37,8 @@ impl Kind {
         match self {
             Self::Cardio => Self::Squash,
             Self::Squash => Self::Volleyball,
-            Self::Volleyball => Self::Cardio,
+            Self::Volleyball => Self::Rowing,
+            Self::Rowing => Self::Cardio,
         }
     }
 
@@ -42,9 +46,10 @@ impl Kind {
     #[must_use]
     pub fn previous(self) -> Self {
         match self {
-            Self::Cardio => Self::Volleyball,
+            Self::Cardio => Self::Rowing,
             Self::Squash => Self::Cardio,
             Self::Volleyball => Self::Squash,
+            Self::Rowing => Self::Volleyball,
         }
     }
 
@@ -55,18 +60,28 @@ impl Kind {
                 sub_sport: SubSport::CARDIO_TRAINING,
                 channels: Channels::HEART_RATE,
                 word: "cardio",
+                drop_unarchived: DropUnarchived::Allow,
             },
             Self::Squash => Profile {
                 sport: Sport::RACKET,
                 sub_sport: SubSport::SQUASH,
                 channels: Channels::HEART_RATE,
                 word: "squash",
+                drop_unarchived: DropUnarchived::Allow,
             },
             Self::Volleyball => Profile {
                 sport: Sport::VOLLEYBALL,
                 sub_sport: SubSport::GENERIC,
                 channels: Channels::HEART_RATE,
                 word: "volleyball",
+                drop_unarchived: DropUnarchived::Allow,
+            },
+            Self::Rowing => Profile {
+                sport: Sport::ROWING,
+                sub_sport: SubSport::INDOOR_ROWING,
+                channels: Channels::HEART_RATE.and(Channels::ROWER),
+                word: "rowing",
+                drop_unarchived: DropUnarchived::Refuse,
             },
         }
     }
@@ -75,6 +90,26 @@ impl Kind {
     #[must_use]
     pub const fn word(self) -> &'static str {
         self.profile().word
+    }
+
+    /// Whether a recording of this kind may drop an activity not yet archived
+    /// ([`crate::Log::set_drop_unarchived`] before its start).
+    #[must_use]
+    pub const fn drop_unarchived(self) -> DropUnarchived {
+        self.profile().drop_unarchived
+    }
+
+    /// Whether a start of this kind stops a recording rather than drop an activity not yet
+    /// archived.
+    #[must_use]
+    pub const fn keeps_unarchived(self) -> bool {
+        matches!(self.drop_unarchived(), DropUnarchived::Refuse)
+    }
+
+    /// Whether this kind records a rower ([`Channels::ROWER`]).
+    #[must_use]
+    pub const fn records_rower(self) -> bool {
+        self.profile().channels.has(Channels::ROWER)
     }
 
     /// The workout kind named by a console command.
@@ -203,8 +238,7 @@ const TYPICAL_SECONDS: u32 = 3600;
 /// The newest workouts whose sizes judge the room left.
 pub const RECENT: usize = 4;
 
-/// The sizes of the newest workouts, in whatever unit their room is counted, and the page each
-/// starts on.
+/// The lengths in seconds of the newest workouts, and the page each starts on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Recent {
     sizes: [(u32, u16); RECENT],
@@ -217,12 +251,12 @@ impl Recent {
         Self { sizes: [(0, 0); RECENT], kept: 0 }
     }
 
-    /// A workout newer than those kept, `size` in size and starting on `page`: the oldest kept
+    /// A workout newer than those kept, `seconds` long and starting on `page`: the oldest kept
     /// goes once there are [`RECENT`].
-    pub fn push(&mut self, size: u32, page: u16) {
+    pub fn push(&mut self, seconds: u32, page: u16) {
         self.sizes.rotate_left(1);
         if let Some(newest) = self.sizes.last_mut() {
-            *newest = (size, page);
+            *newest = (seconds, page);
         }
         self.kept = self.kept.saturating_add(1).min(RECENT);
     }
@@ -242,19 +276,19 @@ impl Recent {
         self.sizes.get(RECENT.saturating_sub(self.kept)..).unwrap_or_default()
     }
 
-    /// Workouts that `room` holds, each the mean of those kept rounded up, or `typical` with
-    /// none kept.
+    /// Workouts of `plan` that `room` entries hold, each as long as the mean of those kept
+    /// rounded up, or [`Plan::typical`] with none kept.
     #[must_use]
-    pub fn room_left(&self, room: u32, typical: u32) -> u32 {
+    pub fn room_left(&self, room: u32, plan: Plan) -> u32 {
         let kept = self.kept();
-        let mean = match u64::try_from(kept.len()) {
+        let size = match u64::try_from(kept.len()) {
             Ok(n @ 1..) => {
                 let sum: u64 = kept.iter().map(|&(s, _)| u64::from(s)).sum();
-                u32::try_from(sum.div_ceil(n)).unwrap_or(u32::MAX)
+                plan.entries(u32::try_from(sum.div_ceil(n)).unwrap_or(u32::MAX))
             }
-            _ => typical,
+            _ => plan.typical(),
         };
-        room.checked_div(mean).unwrap_or(u32::MAX)
+        room.checked_div(size).unwrap_or(u32::MAX)
     }
 }
 
@@ -393,23 +427,29 @@ mod tests {
     }
 
     #[test]
+    fn only_rowing_records_a_rower_and_keeps_unarchived_activities() {
+        for kind in Kind::ALL {
+            let rowing = kind == Kind::Rowing;
+            assert_eq!(kind.records_rower(), rowing, "{kind:?}");
+            let policy = if rowing { DropUnarchived::Refuse } else { DropUnarchived::Allow };
+            assert_eq!(kind.drop_unarchived(), policy, "{kind:?}");
+            assert_eq!(kind.keeps_unarchived(), rowing, "{kind:?}");
+        }
+    }
+
+    #[test]
     fn each_kind_round_trips_through_its_word_and_header() {
-        for (kind, word, sport, sub_sport) in [
-            (Kind::Cardio, "cardio", 10, 26),
-            (Kind::Squash, "squash", 64, 94),
-            (Kind::Volleyball, "volleyball", 75, 0),
+        for (kind, word, sport, sub_sport, channels) in [
+            (Kind::Cardio, "cardio", 10, 26, Channels::HEART_RATE),
+            (Kind::Squash, "squash", 64, 94, Channels::HEART_RATE),
+            (Kind::Volleyball, "volleyball", 75, 0, Channels::HEART_RATE),
+            (Kind::Rowing, "rowing", 15, 14, Channels::HEART_RATE.and(Channels::ROWER)),
         ] {
             assert_eq!(Kind::from_word(word.as_bytes()), Some(kind));
             let start = Plan::from(kind).start(7, Some(-20));
             assert_eq!(
                 start,
-                Start {
-                    utc: 7,
-                    sport,
-                    sub_sport,
-                    channels: Channels::HEART_RATE,
-                    zone_quarters: Some(-20),
-                }
+                Start { utc: 7, sport, sub_sport, channels, zone_quarters: Some(-20) }
             );
             let header = Header {
                 id: 1,
@@ -422,7 +462,7 @@ mod tests {
             assert_eq!(Kind::of(&header), Some(kind));
             assert_eq!(Kind::label(&header), word);
         }
-        assert_eq!(Kind::from_word(b"rowing"), None);
+        assert_eq!(Kind::from_word(b"unknown"), None);
     }
 
     #[test]
@@ -506,50 +546,76 @@ mod tests {
 
     #[test]
     fn the_room_left_is_the_room_over_the_newest_workouts_mean() {
+        let plan = Plan::from(Kind::Cardio);
         let mut r = Recent::new();
-        assert_eq!(r.room_left(1_000, 300), 3, "none kept: the typical size");
-        assert_eq!(r.room_left(1_000, 0), u32::MAX);
-        r.push(100, 0);
-        assert_eq!(r.room_left(1_000, 300), 10);
-        r.push(201, 0);
-        assert_eq!(r.room_left(1_000, 300), 6, "a mean of 150.5 rounded up");
-        assert_eq!(r.room_left(150, 300), 0);
-        assert_eq!(r.room_left(151, 300), 1);
+        assert_eq!(r.room_left(1_000, plan), 1_000 / plan.typical(), "none kept: the typical size");
+        r.push(110, 0);
+        assert_eq!(plan.entries(110), 14);
+        assert_eq!(r.room_left(1_000, plan), 71);
+        r.push(221, 0);
+        assert_eq!(
+            r.room_left(1_000, plan),
+            1_000 / plan.entries(166),
+            "a mean of 165.5 rounded up"
+        );
+        assert_eq!(r.room_left(plan.entries(166) - 1, plan), 0);
+        assert_eq!(r.room_left(plan.entries(166), plan), 1);
         for _ in 0..RECENT {
-            r.push(50, 0);
+            r.push(55, 0);
         }
-        assert_eq!(r.room_left(1_000, 300), 20, "the oldest gone");
-        r.push(250, 0);
-        assert_eq!(r.room_left(1_000, 300), 10, "the newest kept: 50, 50, 50 and 250");
-        r.push(0, 0);
-        r.push(0, 0);
-        r.push(0, 0);
-        r.push(0, 0);
-        assert_eq!(r.room_left(1_000, 300), u32::MAX, "workouts of no size");
+        assert_eq!(r.room_left(1_000, plan), 1_000 / plan.entries(55), "the oldest gone");
+        r.push(275, 0);
+        assert_eq!(
+            r.room_left(1_000, plan),
+            1_000 / plan.entries(110),
+            "the newest kept: 55, 55, 55 and 275"
+        );
+        for _ in 0..RECENT {
+            r.push(0, 0);
+        }
+        assert_eq!(r.room_left(1_000, plan), 1_000 / START_AND_STOP, "workouts of no length");
         r.push(u32::MAX, 0);
         r.push(u32::MAX, 0);
-        assert_eq!(r.room_left(u32::MAX, 300), 1, "the sum does not overflow");
+        assert_eq!(
+            r.room_left(u32::MAX, plan),
+            u32::MAX / plan.entries(u32::MAX.div_ceil(2)),
+            "the sum does not overflow"
+        );
+    }
+
+    /// The same history holds fewer workouts of a plan whose seconds take more room.
+    #[test]
+    fn the_room_left_sizes_the_newest_workouts_as_the_plan_records() {
+        let mut r = Recent::new();
+        for _ in 0..RECENT {
+            r.push(3_600, 0);
+        }
+        let (cardio, rowing) = (Plan::from(Kind::Cardio), Plan::from(Kind::Rowing));
+        assert_eq!(r.room_left(2_030, cardio), 6);
+        assert_eq!(r.room_left(2_030, rowing), 0);
+        assert_eq!(r.room_left(3_604 * 5, rowing), 5);
     }
 
     #[test]
     fn a_dropped_page_forgets_the_workouts_starting_there() {
+        let plan = Plan::from(Kind::Rowing);
         let mut r = Recent::new();
-        for (size, page) in [(100, 1), (200, 2), (300, 1), (400, 3)] {
-            r.push(size, page);
+        for (seconds, page) in [(100, 1), (200, 2), (300, 1), (400, 3)] {
+            r.push(seconds, page);
         }
         r.forget(1);
-        assert_eq!(r.room_left(3_000, 0), 10, "200 and 400 kept, in order");
+        assert_eq!(r.room_left(3_040, plan), 10, "200 and 400 kept, in order");
         r.push(600, 4);
         r.push(800, 5);
-        assert_eq!(r.room_left(5_000, 0), 10, "room for the newest again: 200, 400, 600, 800");
+        assert_eq!(r.room_left(5_040, plan), 10, "room for the newest again: 200, 400, 600, 800");
         r.push(1_000, 6);
-        assert_eq!(r.room_left(7_000, 0), 10, "200 the oldest kept: 400, 600, 800, 1000");
+        assert_eq!(r.room_left(7_040, plan), 10, "200 the oldest kept: 400, 600, 800, 1000");
         r.forget(9);
-        assert_eq!(r.room_left(7_000, 0), 10, "none there");
+        assert_eq!(r.room_left(7_040, plan), 10, "none there");
         for page in [3, 4, 5, 6] {
             r.forget(page);
         }
-        assert_eq!(r.room_left(3_000, 300), 10, "none kept: the typical size");
+        assert_eq!(r.room_left(plan.typical() * 10, plan), 10, "none kept: the typical size");
     }
 
     #[test]

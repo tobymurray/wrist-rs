@@ -1,4 +1,4 @@
-//! The strap picker on the watch: its scan, what the scan hears, and what Select chooses.
+//! The heart-rate or PM5 picker on the watch: its scan, what the scan hears, and what Select chooses.
 
 use core::cell::RefCell;
 
@@ -7,7 +7,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use wrist_display::glass::pages::{ChosenPage, Label, Picker as View, PickerRow, PickerScan};
 use wrist_logic::maybe::Maybe;
-use wrist_logic::pages::Page;
+use wrist_logic::pages::{Page, Target};
 use wrist_logic::picker::{Choice, ChosenRow, Name, Picker, Row, Scan, POOL};
 
 use super::{Hr, Link, Request, REQUESTS};
@@ -17,32 +17,39 @@ const PICKER_SCAN_S: u8 = 10;
 /// An address as the console writes it, without its type.
 const BARE_ADDRESS: usize = "0A:1B:2C:3D:4E:5F".len();
 
-/// The picker while it is open.
-static PICKER: Mutex<CriticalSectionRawMutex, RefCell<Maybe<Picker<Address>>>> = Mutex::new(RefCell::new(Maybe::Empty));
+/// The picker while it is open, and what it looks for.
+type Open = Maybe<(Target, Picker<Address>)>;
+static PICKER: Mutex<CriticalSectionRawMutex, RefCell<Open>> = Mutex::new(RefCell::new(Maybe::Empty));
 
-/// The strap last chosen here and the name it was chosen by, so the picker can name it while it
-/// is linked and silent.
-static CHOSEN: Mutex<CriticalSectionRawMutex, RefCell<Option<(Address, Name)>>> = Mutex::new(RefCell::new(None));
+/// Each target's sensor last chosen here and its name, by [`Target::slot`], so the picker can name it
+/// while linked and silent.
+type Chosen = [Option<(Address, Name)>; 2];
+static CHOSEN: Mutex<CriticalSectionRawMutex, RefCell<Chosen>> = Mutex::new(RefCell::new([None; 2]));
 
-fn with<R>(f: impl FnOnce(&mut Picker<Address>) -> R) -> Option<R> {
-    PICKER.lock(|p| p.borrow_mut().as_mut().map(f))
+/// What the open picker looks for.
+pub(super) fn target() -> Option<Target> {
+    PICKER.lock(|p| p.borrow().as_ref().map(|&(target, _)| target))
+}
+
+fn with<R>(f: impl FnOnce(Target, &mut Picker<Address>) -> R) -> Option<R> {
+    PICKER.lock(|p| p.borrow_mut().as_mut().map(|(target, picker)| f(*target, picker)))
 }
 
 /// `f` on the open picker, the page redrawn if what it shows changed.
 fn changing(f: impl FnOnce(&mut Picker<Address>)) {
-    let changed = with(|p| {
-        let before = view_of(p);
+    let changed = with(|target, p| {
+        let before = view_of(target, p);
         f(p);
-        view_of(p) != before
+        (view_of(target, p) != before).then_some(target)
     });
-    if changed == Some(true) {
-        crate::redraw(Page::Picker);
+    if let Some(Some(target)) = changed {
+        crate::redraw(Page::Picker(target));
     }
 }
 
-/// The sensor page's Select: the picker open and its scan asked for.
-pub fn open() {
-    PICKER.lock(|p| *p.borrow_mut() = Maybe::Full(Picker::open(None, false)));
+/// The picker open for `target`, from its page, and its scan asked for.
+pub fn open(target: Target) {
+    PICKER.lock(|p| *p.borrow_mut() = Maybe::Full((target, Picker::open(None, false))));
     if REQUESTS.try_send(Request::PickerScan).is_err() {
         ended(true);
     }
@@ -53,36 +60,41 @@ pub fn step(by: i8) {
     changing(|p| p.step(isize::from(by)));
 }
 
-/// Select on the picker: true when a row was taken and the picker left for the sensor page.
-pub fn pick() -> bool {
-    let Some((choice, rows)) = with(|p| (p.pick(), p.rows())) else {
-        return true;
-    };
+/// Select on the picker: the target's page to leave for, once a row was taken.
+pub fn pick() -> Option<Page> {
+    let (target, choice, rows) = with(|target, p| (target, p.pick(), p.rows()))?;
     let hr = match choice {
         Some(Choice::Sensor(a)) => {
             let name = rows.iter().flatten().find_map(|&Row::Sensor { address, name, .. }| (address == a).then_some(name));
-            CHOSEN.lock(|c| *c.borrow_mut() = Some((a, name.unwrap_or_default())));
+            CHOSEN.lock(|c| c.borrow_mut()[target.slot()] = Some((a, name.unwrap_or_default())));
             Hr::Want(a)
         }
         Some(Choice::TryAgain) => Hr::Retry,
         Some(Choice::Forget) => {
-            CHOSEN.lock(|c| *c.borrow_mut() = None);
+            CHOSEN.lock(|c| c.borrow_mut()[target.slot()] = None);
             Hr::Off
         }
         Some(Choice::ChosenPage) => {
-            crate::redraw(Page::Picker);
-            return false;
+            crate::redraw(Page::Picker(target));
+            return None;
         }
         Some(Choice::LookAgain) => {
-            open();
-            crate::redraw(Page::Picker);
-            return false;
+            open(target);
+            crate::redraw(Page::Picker(target));
+            return None;
         }
-        None => return false,
+        None => return None,
     };
+    let request = match target {
+        Target::HeartRate => Request::Hr(hr),
+        Target::Rower => Request::Pm5(hr),
+    };
+    if REQUESTS.try_send(request).is_err() {
+        ended(true);
+        return None;
+    }
     close();
-    let _ = REQUESTS.try_send(Request::Hr(hr));
-    true
+    Some(target.page())
 }
 
 /// Back on the picker: true when it only left the chosen sensor's page for the list.
@@ -109,21 +121,24 @@ pub(super) fn radio_off() {
     changing(Picker::radio_off);
 }
 
-/// A report heard by the scan, if the picker is open.
-pub(super) fn heard(address: Address, rssi: i8, name: Option<&[u8]>, heart_rate: bool) {
-    changing(|p| p.heard(address, rssi, name, heart_rate));
+/// A report heard by the scan, its advertising `data`, if the picker is open.
+pub(super) fn heard(address: Address, rssi: i8, data: &[u8]) {
+    let Some(target) = target() else { return };
+    let name = bluenrg2::ad_name(data);
+    let wanted = target.advertised(name, bluenrg2::ad_uuid16s(data), bluenrg2::ad_uuid128s(data));
+    changing(|p| p.heard(address, rssi, name, wanted));
 }
 
 pub(super) fn is_open() -> bool {
-    PICKER.lock(|p| p.borrow().as_ref().is_some())
+    target().is_some()
 }
 
 /// What the picker page shows; looking, before the BLE task has the picker's scan.
 pub fn view() -> View {
-    with(|p| view_of(p)).unwrap_or(View::window(&[], 0, PickerScan::Looking))
+    with(|target, p| view_of(target, p)).unwrap_or(View::window(&[], 0, PickerScan::Looking))
 }
 
-fn view_of(p: &Picker<Address>) -> View {
+fn view_of(target: Target, p: &Picker<Address>) -> View {
     let label_of = |address: Address, name: Name| {
         let text = wrist_bluenrg2::console::address(address);
         Label::new(if name.is_empty() { text.as_str().get(..BARE_ADDRESS).unwrap_or("") } else { name.as_str() })
@@ -150,25 +165,28 @@ fn view_of(p: &Picker<Address>) -> View {
         try_again: p.chosen_rows().contains(&ChosenRow::TryAgain),
         selected: p.chosen_rows().iter().position(|&r| r == at).unwrap_or(0),
     });
-    View { page, ..View::window(&rows[..n], p.selected(), scan) }
+    View { target, page, ..View::window(&rows[..n], p.selected(), scan) }
 }
 
 impl Link<'_> {
-    /// The picker's scan, the strap chosen now marked; a scan already running feeds it instead.
+    /// The picker's scan, the sensor chosen now for its target marked; a scan already running
+    /// feeds it instead.
     pub(super) fn picker_scan(&mut self) {
-        let chosen = self.shadow.goals().peripherals[0].map(|w| {
+        let Some(target) = target() else { return };
+        let slot = target.slot();
+        let chosen = self.shadow.goals().peripherals[slot].map(|w| {
             let a = Address { kind: w.peer.kind, addr: w.peer.addr };
             // The name it was chosen by here; none if `hr` on the console chose it.
-            let name = CHOSEN.lock(|c| c.borrow().filter(|&(c, _)| c == a).map(|(_, n)| n)).unwrap_or_default();
+            let name = CHOSEN.lock(|c| c.borrow()[slot].filter(|&(c, _)| c == a).map(|(_, n)| n)).unwrap_or_default();
             (a, name)
         });
-        let stopped = self.strap_stopped();
+        let stopped = self.stopped(slot);
         PICKER.lock(|p| {
-            if let Some(p) = p.borrow_mut().as_mut() {
+            if let Some((_, p)) = p.borrow_mut().as_mut() {
                 *p = Picker::open(chosen, stopped);
             }
         });
-        crate::redraw(Page::Picker);
+        crate::redraw(Page::Picker(target));
         if self.shadow.goals().scan.is_none() {
             self.scan_request(PICKER_SCAN_S, None);
             self.scanner.for_picker = self.shadow.goals().scan.is_some();

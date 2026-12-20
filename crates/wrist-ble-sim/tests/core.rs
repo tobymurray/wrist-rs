@@ -167,7 +167,7 @@ fn a_passkey_wanted_is_given_by_the_core() {
 #[test]
 fn a_resync_that_finds_the_link_encrypted_ends_the_comparisons_question() {
     use wrist_display::glass::pages::{compose_bluetooth, Bluetooth, ATKINSON, EN_GB};
-    use wrist_logic::pages::{action, Action, LogicalButton, Page, Press};
+    use wrist_logic::pages::{action, Action, Kind, LogicalButton, Page, Press};
     let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
     let link = ConnHandle::new(0x801);
     phone_up(&mut h, 0, link);
@@ -177,7 +177,7 @@ fn a_resync_that_finds_the_link_encrypted_ends_the_comparisons_question() {
     let page = |h: &Harness| {
         let phone = status(&h.core.state, h.now).phone;
         let (glass, _) = compose_bluetooth(&Bluetooth { phone, bonded: Some(1), key: None, retry: None }, &EN_GB, &ATKINSON);
-        (glass.lines().map(|l| l.text().to_owned()).collect::<Vec<_>>(), action(Page::Bluetooth, select, phone.ask()))
+        (glass.lines().map(|l| l.text().to_owned()).collect::<Vec<_>>(), action(Page::Bluetooth, select, phone.ask(), Kind::default()))
     };
     let (asked, press) = page(&h);
     assert!(asked.iter().any(|t| t == "042517") && asked.iter().any(|t| t == "select: it matches"), "{asked:?}");

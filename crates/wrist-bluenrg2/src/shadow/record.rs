@@ -523,7 +523,7 @@ pub fn decode_goals(bytes: &[u8]) -> Option<Goals> {
     })
 }
 
-const KIND_CODES: [Kind; 6] = [Kind::HeartRate, Kind::Ftms(Machine::Rower), Kind::Ftms(Machine::IndoorBike), Kind::Ftms(Machine::Treadmill), Kind::Csc, Kind::Cps];
+const KIND_CODES: [Kind; 7] = [Kind::HeartRate, Kind::Ftms(Machine::Rower), Kind::Ftms(Machine::IndoorBike), Kind::Ftms(Machine::Treadmill), Kind::Csc, Kind::Cps, Kind::Concept2];
 
 fn kind_code(kind: Kind) -> u8 {
     KIND_CODES.iter().position(|&k| k == kind).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX)
