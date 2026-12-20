@@ -145,16 +145,6 @@ fn the_drivers_command_that_is_the_cores_agrees() {
     assert_eq!(s.observer.found, []);
 }
 
-#[test]
-fn an_operation_the_driver_never_sends_is_the_cores_alone() {
-    let mut s = asked();
-    let op = s.issue().expect("the ask");
-    s.advance(Instant(2_000));
-    assert_eq!(s.observer.found.len(), 1, "{:?}", s.observer.found);
-    assert!(s.observer.found[0].core);
-    assert_eq!(Act::of_core(&op), Some(s.observer.found[0].act));
-}
-
 /// No excuse while driving: the menu's ask on a link that fits it is a command the core didn't
 /// ask for, and so is a security request on an encrypted link.
 #[test]
@@ -925,4 +915,61 @@ fn a_phones_link_caught_up_with_its_asks_spent_is_asked_no_more() {
     s.advance(Instant(at + 60_000));
     assert_eq!(in_flight(&s), []);
     assert_eq!(s.counters().reasks, 0);
+}
+
+/// The phone's link up and encrypted while advertising: the core's ask waits to be handed out.
+fn ask_waiting() -> Shadow<Log> {
+    let mut s = driving();
+    carry_out(&mut s, 100, Ok(OpId(1)));
+    s.event(Instant(1_000), PHONE);
+    s.event(Instant(1_300), ENCRYPTED);
+    assert!(s.issuing());
+    s
+}
+
+fn judged(mut s: Shadow<Log>) -> Vec<Disagreement> {
+    s.advance(Instant(9_000));
+    s.finish();
+    s.observer.found
+}
+
+#[test]
+fn the_cores_ask_carried_out_while_a_probe_has_the_chip_is_no_disagreement() {
+    let mut s = ask_waiting();
+    s.testing(Instant(1_305), true);
+    assert!(matches!(carry_out(&mut s, 1_310, Ok(OpId(2))), Op::UpdateParams(..)));
+    assert_eq!(judged(s), []);
+}
+
+#[test]
+fn the_cores_ask_carried_out_after_a_probe_or_a_slow_pass_is_no_disagreement() {
+    let mut s = ask_waiting();
+    s.testing(Instant(1_305), true);
+    s.testing(Instant(2_500), false);
+    assert!(matches!(carry_out(&mut s, 2_510, Ok(OpId(2))), Op::UpdateParams(..)));
+    assert_eq!(judged(s), []);
+    let mut s = ask_waiting();
+    carry_out(&mut s, 2_000, Ok(OpId(2)));
+    assert_eq!(judged(s), []);
+}
+
+#[test]
+fn an_operation_the_driver_never_sends_is_the_cores_alone() {
+    let mut s = ask_waiting();
+    let op = s.issue().expect("the ask");
+    s.submitted(Instant(1_310), Err(wrist_ble::Failure { kind: wrist_ble::FailureKind::Unknown, native: 0 }));
+    let Op::UpdateParams(_, p) = op else { panic!("{op:?}") };
+    let ask = Act::Ask(p.interval_min().as_u16(), p.interval_max().as_u16(), p.latency());
+    assert_eq!(judged(s), [Disagreement { at: 1_310, core: true, act: ask }]);
+}
+
+#[test]
+fn a_command_of_the_drivers_own_leaves_the_cores_handed_operation_waiting_for_its_own() {
+    let mut s = ask_waiting();
+    let op = s.issue().expect("the ask");
+    s.command(Instant(1_310), SECURITY_REQ, &0x0801u16.to_le_bytes());
+    let (code, params) = sent(&op);
+    s.command(Instant(2_000), code, &params);
+    s.submitted(Instant(2_000), Ok(OpId(2)));
+    assert_eq!(judged(s), [Disagreement { at: 1_310, core: false, act: Act::RequestSecurity }]);
 }
