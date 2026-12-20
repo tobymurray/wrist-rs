@@ -10,7 +10,7 @@ fn texts(pieces: &'static [Piece], out: &mut Vec<&'static str>) {
     for p in pieces {
         match p {
             Piece::Text(t) => out.push(t),
-            Piece::Arg(_) => {}
+            Piece::Arg(_) | Piece::TwoDigits(_) => {}
             Piece::Select { cases, other, .. } => {
                 for (_, case) in *cases {
                     texts(case, out);

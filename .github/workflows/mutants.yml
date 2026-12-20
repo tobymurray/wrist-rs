@@ -10,6 +10,7 @@ on:
       - crates/wrist-ble-sim/**
       - crates/wrist-display/**
       - crates/wrist-logic/src/console.rs
+      - crates/wrist-logic/src/gnss.rs
       - crates/wrist-workout/**
       - .github/workflows/mutants.yml
 permissions:

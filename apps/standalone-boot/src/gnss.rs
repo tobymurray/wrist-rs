@@ -14,6 +14,7 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use wrist_logic::debrief::Receiver;
+use wrist_logic::gnss::{Heard, State};
 use wrist_logic::time::backup::Reference;
 use wrist_nmea::{Aiding, Command, Degrees, Due, Fix, Kind, Lines, Sentence, Taker, Told, Want};
 
@@ -49,6 +50,7 @@ static SENTENCES_BAD: AtomicU32 = AtomicU32::new(0);
 static BYTES: AtomicU32 = AtomicU32::new(0);
 static POWERED: AtomicBool = AtomicBool::new(false);
 static POWERED_AT_MS: Mutex<CriticalSectionRawMutex, Cell<u64>> = Mutex::new(Cell::new(0));
+static LAST_HEARD_MS: Mutex<CriticalSectionRawMutex, Cell<Option<u64>>> = Mutex::new(Cell::new(None));
 
 /// Whether the Sensor 2 slot holds the receiver, by its EEPROM.
 pub fn available() -> bool {
@@ -86,6 +88,25 @@ pub fn write_status(uart: Uart) {
 pub fn position() -> Option<(i32, i32)> {
     let now = Instant::now().as_millis();
     POWERED.load(Ordering::Relaxed).then(|| FIX.lock(|f| f.get().position(now))).flatten()
+}
+
+/// What the receiver has done since power-on, `None` while it is off.
+fn heard() -> Option<Heard> {
+    POWERED.load(Ordering::Relaxed).then(|| Heard {
+        on_since_ms: POWERED_AT_MS.lock(Cell::get),
+        last_heard_ms: LAST_HEARD_MS.lock(Cell::get),
+        fix: FIX.lock(Cell::get),
+    })
+}
+
+/// The receiver's state at `now_ms`, `Starting` before it is powered.
+pub fn state(now_ms: u64) -> State {
+    heard().map_or(State::Starting, |h| h.state(now_ms))
+}
+
+/// When the receiver's state changes unless it is heard first.
+pub fn next_change(now_ms: u64) -> Option<u64> {
+    heard().and_then(|h| h.next_change(now_ms))
 }
 
 /// The receiver this second, `None` while it is off; `taker` takes the fix.
@@ -133,6 +154,7 @@ pub async fn run(mut pins: Pins) -> ! {
         for count in [&SENTENCES_OK, &SENTENCES_BAD, &BYTES] {
             count.store(0, Ordering::Relaxed);
         }
+        LAST_HEARD_MS.lock(|at| at.set(None));
         POWERED_AT_MS.lock(|at| at.set(Instant::now().as_millis()));
         POWERED.store(true, Ordering::Relaxed);
         uart.write_str("[gps] on: GNSS_EN high; USART2 DMA-until-idle RX at ");
@@ -161,11 +183,17 @@ async fn serve(tx: &mut UartTx<'_, Async>, rx: &mut UartRx<'_, Async>) {
             Either::First(()) => {}
             Either::Second(Err(_)) => Timer::after_millis(50).await,
             Either::Second(Ok(n)) => {
+                let now = Instant::now().as_millis();
+                let before = core::mem::discriminant(&state(now));
                 BYTES.fetch_add(u32::try_from(n).unwrap_or(0), Ordering::Relaxed);
                 for &byte in chunk.get(..n).unwrap_or_default() {
                     if let Some(sentence) = lines.push(byte).and_then(consume) {
                         take_in(uart, &sentence, &mut aiding, &mut kept);
                     }
+                }
+                // The display wakes itself for the changes time makes, not for those a sentence makes.
+                if core::mem::discriminant(&state(now)) != before {
+                    crate::wake_display();
                 }
             }
         }
@@ -234,12 +262,13 @@ fn aid(uart: Uart, tx: &mut UartTx<'_, Async>, want: Want, kept: Option<Referenc
 }
 
 fn consume(line: &[u8]) -> Option<Sentence> {
+    let now = Instant::now().as_millis();
+    LAST_HEARD_MS.lock(|at| at.set(Some(now)));
     let Ok(sentence) = wrist_nmea::parse(line) else {
         SENTENCES_BAD.fetch_add(1, Ordering::Relaxed);
         return None;
     };
     SENTENCES_OK.fetch_add(1, Ordering::Relaxed);
-    let now = Instant::now().as_millis();
     FIX.lock(|f| {
         let mut fix = f.get();
         fix.note(&sentence, now);

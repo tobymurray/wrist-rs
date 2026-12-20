@@ -87,6 +87,7 @@ pub fn status(soc_pct: Option<u8>) -> Status {
         see_bluetooth: see_bluetooth(),
         row: row(),
         recording: crate::workout::recording().is_some(),
+        route: crate::workout::recording_route().then(|| crate::gnss::state(Instant::now().as_millis())),
     }
 }
 

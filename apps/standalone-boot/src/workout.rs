@@ -17,7 +17,7 @@ use wrist_nmea::Taker;
 use wrist_workout::sample::Sample;
 use wrist_workout::{DropUnarchived, Ending, Error, Log, Scanned, Summary};
 
-use wrist_display::glass::pages::{Recording, Route};
+use wrist_display::glass::pages::Recording;
 use wrist_logic::maybe::Maybe;
 use wrist_logic::pages::Press;
 use wrist_logic::workout::{refusal, start_check, Act, Page, Pressed, Refusal};
@@ -246,7 +246,7 @@ pub fn view(now_ms: u64, kind: Kind) -> (Recording, Option<u64>) {
             let next = s.started_ms.saturating_add(u64::from(elapsed_s).saturating_add(1) * 1_000);
             let asking = page.asking(now_ms, Some(s.id));
             let next = page.ends_ms().filter(|_| asking).map_or(next, |ends| ends.min(next));
-            let route = s.plan.gps().then(|| if crate::gnss::position().is_some() { Route::Fixed } else { Route::Searching });
+            let route = s.plan.gps().then(|| crate::gnss::state(now_ms));
             (Recording::Running { elapsed_s, laps: s.laps, confirm: asking, route }, Some(next))
         } else {
             let plan = selected(kind);
