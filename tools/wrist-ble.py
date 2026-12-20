@@ -22,7 +22,9 @@ no program sees the Mac's number, --pair holds the USB console, connects so that
 pair, shows the watch's number as it comes and asks the operator whether the Mac shows the same:
 the answer goes to the watch, and the operator clicks the Mac's own dialog. For tests,
 --host-answer and --watch-answer give either side's answer (yes, no, none for the watch,
-never or cancel for the host), and --command-file sends the watch's into a logger's command file
+never or cancel for the host; select is the watch's yes by its own button), --host-delay keeps
+the host's back, as a person at a dialog does, --switch then checks that Select just after the
+pairing is not the radio's switch, and --command-file sends the watch's into a logger's command file
 (as `tools/wrist-session.py` reads it) with each step as a `== host` mark.
 
 The service is Nordic-UART-shaped: RX (we write, with response) 6E400002-..., TX (it
@@ -195,14 +197,51 @@ def usb_command(s, text, seconds=1.0):
     return buf.decode("utf-8", "replace")
 
 
+SELECT = "press select"
+# What the watch says of a press of Select it acted on.
+PRESSED = "short press Select"
+# A press is the watch's yes only once its digits have been up a moment.
+READ_S = 1.0
+# How long after a pairing ends Select on the Bluetooth page is the radio's switch again, with room.
+SETTLED_S = 3.0
+
+
 def pairing_answers(host_answer, watch_answer, shown, theirs):
-    """What to send the watch (`ble yes`, `ble no` or None) and what the host's agent does (`yes`,
-    `no`, `never` or `cancel`) once BlueZ shows `shown`. `match` answers by comparing it with the
-    watch's own number, `theirs` (None when unknown)."""
+    """What to send the watch (`ble yes`, `ble no`, a press of Select or None) and what the host's
+    agent does (`yes`, `no`, `never` or `cancel`) once BlueZ shows `shown`. `match` answers by
+    comparing it with the watch's own number, `theirs` (None when unknown)."""
     agree = theirs is not None and theirs == shown
     watch = {"match": "yes" if agree else "no", "none": None}.get(watch_answer, watch_answer)
     host = {"match": "yes" if agree else "no"}.get(host_answer, host_answer)
-    return (f"ble {watch}" if watch else None), host
+    return (SELECT if watch == "select" else f"ble {watch}" if watch else None), host
+
+
+def radio_on(status):
+    """Whether `ble`'s answer says the radio is on."""
+    return not radio_off(status) and ("advertising" in status or "connected" in status)
+
+
+def radio_off(status):
+    """Whether the watch says the radio is off: silence says nothing."""
+    return "[ble] off" in status or "radio=off" in status
+
+
+async def switch_check(command, mark):
+    """With a pairing just ended and the Bluetooth page up: a Select now is one meant for the
+    pairing and must leave the radio on, and one `SETTLED_S` later is the switch. `command` sends
+    the watch a line and returns what it says in the seconds given. The radio is left on."""
+    ended = time.time()
+    try:
+        early = await command(SELECT, 0.2) + await command("ble", 0.5)
+        kept = PRESSED in early and radio_on(early)
+        mark(f"Select just after the pairing: the radio {'is still on' if kept else 'did not stay on: FAILED'}")
+        await asyncio.sleep(max(0.0, ended + SETTLED_S - time.time()))
+        late = await command(SELECT, 0.2) + await command("ble", 0.5)
+        switched = PRESSED in late and radio_off(late)
+        mark(f"Select {SETTLED_S:g} s after it: the radio {'is off' if switched else 'did not go off: FAILED'}")
+    finally:
+        await command("ble on", 0.5)
+    return kept and switched
 
 
 class UsbLines:
@@ -377,7 +416,8 @@ def read_by_a_session(path):
         return False
 
 
-async def pair(name, port, host_answer="match", watch_answer="match", commands=None, hold=0.0, adapter=None):
+async def pair(name, port, host_answer="match", watch_answer="match", commands=None, hold=0.0, adapter=None,
+               host_delay=0.0, switch=False):
     """Pair through BlueZ with an agent of our own. The watch's half goes over USB or, with
     `commands`, into a logger's command file, where every step is also written as a `== host` mark."""
     from dbus_fast import BusType, DBusError, Message, Variant
@@ -440,7 +480,12 @@ async def pair(name, port, host_answer="match", watch_answer="match", commands=N
                 mark(f"the watch shows {theirs if theirs is None else f'{theirs:06d}'}")
             watch, host = pairing_answers(host_answer, watch_answer, passkey, theirs)
             if watch:
+                if watch == SELECT:
+                    await asyncio.sleep(READ_S)
                 await tell_watch(watch)
+            if host_delay:
+                mark(f"the host waits {host_delay:g} s")
+                await asyncio.sleep(host_delay)
             mark(f"the host answers {host}")
             if host == "no":
                 raise DBusError("org.bluez.Error.Rejected", "refused")
@@ -514,7 +559,7 @@ async def pair(name, port, host_answer="match", watch_answer="match", commands=N
             return False
     try:
         if (await props.call_get("org.bluez.Device1", "Paired")).value:
-            if (host_answer, watch_answer) == ("match", "match"):
+            if (host_answer, watch_answer) == ("match", "match") and not switch:
                 print("-- already paired; remove the watch from this host's devices first to pair again", flush=True)
                 return 0
             mark(f"already paired, so no answer was given (host: {host_answer}, watch: {watch_answer}); "
@@ -523,9 +568,9 @@ async def pair(name, port, host_answer="match", watch_answer="match", commands=N
         mark(f"pairing with {device.address} (host: {host_answer}, watch: {watch_answer})")
         try:
             await asyncio.wait_for(dev.call_pair(), 90)
+            ok = not switch or await switch_check(lambda text, s: loop.run_in_executor(None, usb_command, usb, text, s), mark)
             await props.call_set("org.bluez.Device1", "Trusted", Variant("b", True))
-            mark("paired, bonded and trusted")
-            ok = True
+            mark("paired, bonded and trusted" if ok else "paired and bonded, but --switch failed")
         except (DBusError, asyncio.TimeoutError) as e:
             mark(f"pairing failed: {e!r}")
             ok = False
@@ -554,8 +599,14 @@ async def main():
     ap.add_argument("--port", help="the watch's USB console, for --pair")
     ap.add_argument("--host-answer", choices=["match", "yes", "no", "never", "cancel"], default="match",
                     help="--pair: the host's answer to the number (match: yes when it is the watch's)")
-    ap.add_argument("--watch-answer", choices=["match", "yes", "no", "none"], default="match",
-                    help="--pair: what to send the watch when the number shows (none: nothing)")
+    ap.add_argument("--watch-answer", choices=["match", "yes", "no", "none", "select"], default="match",
+                    help="--pair: what to send the watch when the number shows (none: nothing; select: a press of "
+                         "Select, BlueZ)")
+    ap.add_argument("--host-delay", type=float, default=0.0,
+                    help="--pair: seconds the host's answer waits after the watch's (BlueZ)")
+    ap.add_argument("--switch", action="store_true",
+                    help="--pair: Select just after the pairing must leave the radio on, and 3 s later switch it off; "
+                         "it is left on (BlueZ, over --port)")
     ap.add_argument("--command-file", help="--pair: a logger's command file for the watch's answers and the marks, "
                                        "in place of the USB console")
     ap.add_argument("--hold", type=float, default=0.0, help="--pair: seconds to keep the link after pairing")
@@ -570,15 +621,20 @@ async def main():
     args = ap.parse_args()
 
     if args.pair and not sys.platform.startswith("linux"):
-        if args.command_file or args.host_answer != "match":
-            ap.error("on this host the operator answers the host's dialog: --command-file and --host-answer are BlueZ's")
+        if args.command_file or args.host_answer != "match" or args.host_delay or args.switch or args.watch_answer == "select":
+            ap.error("on this host the operator answers the host's dialog: --command-file, --host-answer, --host-delay, "
+                     "--switch and --watch-answer select are BlueZ's")
         answer = "ask" if args.watch_answer == "match" else args.watch_answer
         return await pair_by_hand(args.name, args.port, answer, adapter=args.adapter)
     if args.pair:
         if args.command_file and "match" in (args.host_answer, args.watch_answer):
             ap.error("--command-file can't read the watch's number: give --host-answer and --watch-answer")
+        if not 0 <= args.host_delay <= 20:
+            ap.error("--host-delay is 0 to 20 s: the watch gives a pairing 30 s")
+        if args.switch and args.command_file:
+            ap.error("--switch reads the watch's answers: give --port, not --command-file")
         return await pair(args.name, args.port, args.host_answer, args.watch_answer, args.command_file, args.hold,
-                          args.adapter)
+                          args.adapter, args.host_delay, args.switch)
     if args.revert and args.update:
         ap.error("--revert and --update are two different updates: give one")
     return await run(args.name, args.commands, args.update, args.listen, not args.no_reset,

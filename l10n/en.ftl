@@ -75,6 +75,9 @@ bluetooth-bonded = { $n } bonded
 # number, Back if it doesn't.
 bluetooth-select-matches = select: it matches
 bluetooth-back-no-match = back: no match
+# In the switch's place for a moment after a comparison ends, however it ended: Select is not
+# yet the switch.
+bluetooth-pairing-over = pairing over
 # During passkey entry, under the six digits: type them on the phone.
 bluetooth-type-passkey = type on the phone
 # On the Bluetooth page, for a phone or computer refused for a pairing key the watch no longer has.
