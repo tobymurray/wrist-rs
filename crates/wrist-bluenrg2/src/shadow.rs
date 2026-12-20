@@ -239,8 +239,13 @@ pub struct Shadow<O> {
     /// The core is being told of a chip that was up before it was.
     seeding: bool,
     mode: Mode,
-    /// The core's operation for the driver to carry out, in [`Mode::Drive`].
-    issue: Option<Op>,
+    /// The core's operation for the driver to carry out, in [`Mode::Drive`], and whether it is
+    /// judged: not while seeding.
+    issue: Option<(Op, bool)>,
+    /// The core's operation handed out, judged as the driver carries it out ([`Self::command`]),
+    /// or alone at its answer if no command came ([`Self::submitted`]): one moment for both, so
+    /// a selftest or probe taking the chip, or a slow pass, cannot judge one side without the other.
+    handed: Option<Act>,
     /// The core's last word on the chip, in [`Mode::Drive`].
     chip_action: Option<Action>,
     /// The core asked for a snapshot, for the driver to take in [`Mode::Drive`].
@@ -288,6 +293,7 @@ impl<O: Observer> Shadow<O> {
             seeding: false,
             mode: Mode::Shadow,
             issue: None,
+            handed: None,
             chip_action: None,
             snapshot_wanted: false,
             driver_snapshots: false,
@@ -312,6 +318,7 @@ impl<O: Observer> Shadow<O> {
         }
         self.mode = mode;
         self.issue = None;
+        self.handed = None;
         self.chip_action = None;
         self.snapshot_wanted = false;
         // What the shadow answers for, which a driven core never leaves.
@@ -325,7 +332,9 @@ impl<O: Observer> Shadow<O> {
     /// The operation the core asked for, for the driver to carry out and answer with
     /// [`Self::submitted`]; the core asks for no other until then.
     pub fn issue(&mut self) -> Option<Op> {
-        self.issue.take()
+        let (op, judged) = self.issue.take()?;
+        self.handed = Act::of_core(&op).filter(|_| judged);
+        Some(op)
     }
 
     /// Whether an operation waits for [`Self::issue`].
@@ -371,6 +380,10 @@ impl<O: Observer> Shadow<O> {
     /// The driver's answer to the operation [`Self::issue`] handed out.
     pub fn submitted(&mut self, at: Instant, r: Result<OpId, Failure>) {
         self.advance(at);
+        if let Some(act) = self.handed.take().filter(|_| !self.testing) {
+            let Self { verdict, observer, .. } = self;
+            verdict.core(self.now.0, act, &mut |d| observer.disagreed(d));
+        }
         self.feed(Input::Submitted(r));
     }
 
@@ -624,6 +637,7 @@ impl<O: Observer> Shadow<O> {
         self.asked = None;
         self.advertising = false;
         self.issue = None;
+        self.handed = None;
         self.chip_action = None;
         self.snapshot_wanted = false;
         self.driver_snapshots = false;
@@ -689,7 +703,10 @@ impl<O: Observer> Shadow<O> {
         };
         if self.mode == Mode::Drive {
             if let Some(act) = Act::of_driver(op) {
-                let Self { verdict, observer, .. } = self;
+                let Self { verdict, observer, handed, .. } = self;
+                if let Some(core) = handed.take_if(|h| *h == act) {
+                    verdict.core(self.now.0, core, &mut |d| observer.disagreed(d));
+                }
                 verdict.driver(self.now.0, act, &mut |d| observer.disagreed(d));
             }
             self.observer.driver(self.now, op, name, params);
@@ -917,12 +934,14 @@ impl<O: Observer> Shadow<O> {
         let mut answers = [Some(Owed::Stepped), out.snapshot.then_some(Owed::Snapshot), None, None];
         if let Some(op) = out.op {
             self.observer.op(self.now, &op, self.seeding);
-            if let (false, Some(act)) = (self.seeding, Act::of_core(&op)) {
+            // A driven operation is judged where it is carried out; a shadowed one here, but not
+            // while a selftest or probe has the chip, whose commands are compared with nothing.
+            if let (Mode::Shadow, false, false, Some(act)) = (self.mode, self.seeding, self.testing, Act::of_core(&op)) {
                 let Self { verdict, observer, .. } = self;
                 verdict.core(self.now.0, act, &mut |d| observer.disagreed(d));
             }
             if self.mode == Mode::Drive {
-                self.issue = Some(op);
+                self.issue = Some((op, !self.seeding));
                 return self.owe(&mut answers, owed, len);
             }
             self.ids = self.ids.wrapping_add(1);
