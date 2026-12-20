@@ -3,12 +3,18 @@
 
 use core::cell::{Cell, RefCell};
 use core::fmt::Write as _;
-use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use embassy_futures::select::select3;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
+use embassy_sync::signal::Signal;
 use embassy_sync::watch::{Receiver, Watch};
-use wrist_logic::power::{BatteryRun, BatteryRuns, Charge, InputSampling, StopInput, Tenths};
-use embassy_time::{Duration, Instant};
+use wrist_logic::maybe::Maybe;
+use wrist_logic::power::{
+    BatteryRun, BatteryRuns, Cancel, Charge, InputSampling, Profile, ProfileAct, ProfileState, Recorded, StopInput,
+    Stretch, Tenths, PROFILE_MINUTES,
+};
+use embassy_time::{Duration, Instant, Timer};
 
 use crate::mmio::{gpio, read32, write32, Named, GPIO_BSRR, GPIO_IDR, PWR_CR1, PWR_SVMCR};
 use crate::{pmic, uart::Uart};
@@ -34,17 +40,24 @@ const EXTERNAL: u8 = 2;
 
 static INPUT: AtomicU8 = AtomicU8::new(UNKNOWN);
 
-/// The heartbeat, the USB console and the radio each take one.
-static CHANGES: Watch<CriticalSectionRawMutex, u8, 3> = Watch::new();
+static CHANGES: Watch<CriticalSectionRawMutex, u8, 4> = Watch::new();
 
 static RUNS: Mutex<CriticalSectionRawMutex, RefCell<BatteryRuns>> = Mutex::new(RefCell::new(BatteryRuns::NEW));
 
 static CHARGE: Mutex<CriticalSectionRawMutex, Cell<Charge>> = Mutex::new(Cell::new(Charge::UNKNOWN));
 
+static PROFILE: Mutex<CriticalSectionRawMutex, Cell<Maybe<Profile>>> = Mutex::new(Cell::new(Maybe::Empty));
+
+/// `power profile stop` was typed.
+static PROFILE_STOP: AtomicBool = AtomicBool::new(false);
+
+/// A profile was armed or asked to stop, or a workout started or ended while one runs.
+static PROFILE_KICK: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
 static STOP_INPUT: Mutex<CriticalSectionRawMutex, RefCell<StopInput>> = Mutex::new(RefCell::new(StopInput::new()));
 
 /// `None` once every receiver is handed out.
-pub type Changes = Option<Receiver<'static, CriticalSectionRawMutex, u8, 3>>;
+pub type Changes = Option<Receiver<'static, CriticalSectionRawMutex, u8, 4>>;
 
 /// `None` while neither chip has answered.
 pub fn external_input() -> Option<bool> {
@@ -171,7 +184,7 @@ pub fn note_reading(s: &pmic::Snapshot) {
     let now = Instant::now().as_millis();
     let avg_ua = s.avg_current_raw.map(pmic::current_ua);
     let soc_x10 = s.soc_raw.map(|raw| u16::try_from(pmic::soc_tenths(raw)).unwrap_or(1000));
-    let counts = RUNS.lock(|r| {
+    let settled = RUNS.lock(|r| {
         r.borrow_mut().reading(
             now,
             avg_ua,
@@ -182,7 +195,19 @@ pub fn note_reading(s: &pmic::Snapshot) {
     });
     let charge = Charge { soc_x10, mv: s.vcell_raw.map(pmic::vcell_mv) };
     CHARGE.lock(|c| c.set(charge));
-    crate::workout::reading(avg_ua, charge, counts);
+    crate::workout::reading(avg_ua, charge, settled);
+}
+
+/// A workout started or ended: a running profile is stepped at once.
+pub fn workout_changed() {
+    if PROFILE.lock(|c| c.get()).get().is_some_and(|p| matches!(p.state(), ProfileState::Running { .. })) {
+        PROFILE_KICK.signal(());
+    }
+}
+
+/// The run a workout starting at `now_ms` counts the battery over.
+pub fn run_from(now_ms: u64) -> BatteryRun {
+    RUNS.lock(|r| r.borrow().run_from(now_ms))
 }
 
 /// The battery as the gauge last read it.
@@ -199,11 +224,16 @@ pub async fn command(args: &[u8], uart: Uart) {
         return pmic::write_last_gauge(&mut uart.lines()).await;
     }
     if text == "mark" {
-        let marked = RUNS.lock(|r| r.borrow_mut().mark(Instant::now().as_millis()));
+        let marked = RUNS.lock(|r| r.borrow_mut().mark(Instant::now().as_millis(), None));
         return uart.write_line(if marked { "[power] a new stretch on battery from now" } else { "[power] not on battery" });
     }
+    if let Some(rest) = text.strip_prefix("profile") {
+        return profile_command(rest.trim(), uart);
+    }
     if !text.is_empty() {
-        return uart.write_line("[power] usage: power | power mark | power gauge | power sleep [on|off|status|clear-crash]");
+        return uart.write_line(
+            "[power] usage: power | power mark | power profile [minutes|stop] | power gauge | power sleep [on|off|status|clear-crash]",
+        );
     }
     uart.write_str("[power] input ");
     uart.write_line(match external_input() {
@@ -234,6 +264,11 @@ pub async fn command(args: &[u8], uart: Uart) {
     uart.pace().await;
     let runs = RUNS.lock(|r| *r.borrow());
     let now = Instant::now().as_millis();
+    if let Some(p) = PROFILE.lock(|c| c.get()).get() {
+        uart.write_str("[power] profile: ");
+        write_profile(uart, &p, Some(now));
+        uart.write_line("");
+    }
     if let Some(run) = runs.current(now) {
         write_run(uart, "[power] on battery now: ", &run);
     }
@@ -272,6 +307,11 @@ fn write_run(uart: Uart, label: &str, run: &BatteryRun) {
     let s = run.seconds();
     uart.write_str(label);
     write_duration(uart, s);
+    if let Some(stretch) = run.label() {
+        uart.write_str(" (");
+        uart.write_str(stretch.word());
+        uart.write_str(")");
+    }
     uart.write_str(", mean ");
     let _ = write!(uart.lines(), "{}", run.mean());
     if let (Some(a), Some(b)) = (run.first_soc_x10, run.last_soc_x10) {
@@ -307,6 +347,180 @@ pub fn write_duration(uart: Uart, s: u64) {
     }
 }
 
+/// `power profile [minutes|stop]`.
+fn profile_command(args: &str, uart: Uart) {
+    let active = PROFILE.lock(|c| c.get()).get().is_some_and(|p| p.active());
+    if args == "stop" {
+        if !active {
+            return uart.write_line("[power] no profile armed or running");
+        }
+        PROFILE_STOP.store(true, Ordering::Relaxed);
+        PROFILE_KICK.signal(());
+        return uart.write_line("[power] profile stopping");
+    }
+    let minutes = if args.is_empty() { Some(10) } else { args.parse::<u32>().ok().filter(|m| PROFILE_MINUTES.contains(m)) };
+    let Some(minutes) = minutes else {
+        uart.write_str("[power] usage: power profile [minutes, ");
+        uart.write_u32(*PROFILE_MINUTES.start());
+        uart.write_str(" to ");
+        uart.write_u32(*PROFILE_MINUTES.end());
+        return uart.write_line("; 10 by default|stop]");
+    };
+    if active {
+        return uart.write_line("[power] a profile is armed or running already; `power profile stop` first");
+    }
+    PROFILE.lock(|p| p.set(Maybe::Full(Profile::new(minutes))));
+    PROFILE_KICK.signal(());
+    uart.write_str("[power] profile armed: ");
+    write_stretches(uart);
+    uart.write_str(" ");
+    uart.write_u32(minutes);
+    uart.write_line(
+        " min each, marked, on the face, from when the cable comes out; the cable going back in or a workout not the profile's cancels it",
+    );
+}
+
+fn write_stretches(uart: Uart) {
+    uart.write_str(Stretch::Idle.word());
+    uart.write_str(", ");
+    uart.write_str(Stretch::Workout.word());
+    uart.write_str(" and ");
+    uart.write_str(Stretch::Gps.word());
+}
+
+/// Where `p` is; with `now`, how long its stretch has left.
+fn write_profile(uart: Uart, p: &Profile, now: Option<u64>) {
+    match p.state() {
+        ProfileState::Armed => {
+            uart.write_str("armed, waiting for the cable to come out, then ");
+            write_stretches(uart);
+            uart.write_str(" ");
+            uart.write_u32(p.minutes());
+            uart.write_str(" min each");
+        }
+        ProfileState::Running { stretch, .. } => {
+            uart.write_str(stretch.word());
+            match (now, p.due_ms()) {
+                (Some(now), Some(due)) => {
+                    let left = due.saturating_sub(now) / 1000;
+                    uart.write_str(", ");
+                    uart.write_u32(u32::try_from(left / 60).unwrap_or(u32::MAX));
+                    uart.write_str(" min ");
+                    uart.write_u32(u32::try_from(left % 60).unwrap_or(0));
+                    uart.write_str(" s left of ");
+                }
+                _ => uart.write_str(" for "),
+            }
+            uart.write_u32(p.minutes());
+            uart.write_str(" min");
+        }
+        ProfileState::Done => uart.write_str("done"),
+        ProfileState::Cancelled { cause, during } => {
+            uart.write_str("cancelled");
+            if let Some(stretch) = during {
+                uart.write_str(" during ");
+                uart.write_str(stretch.word());
+            }
+            uart.write_str(match cause {
+                Cancel::Cable => ": the cable went in",
+                Cancel::InputLost => ": neither chip told the input",
+                Cancel::Command => " by `power profile stop`",
+                Cancel::Recording => ": a workout the profile did not start was recording",
+                Cancel::NotStarted => ": its workout did not start",
+                Cancel::Ended => ": its workout ended before the stretch did",
+                Cancel::Route => ": its workout's route was not the stretch's",
+            });
+        }
+    }
+}
+
+async fn profile_act(uart: Uart, act: ProfileAct) {
+    match act {
+        ProfileAct::Mark(label) => {
+            let marked = RUNS.lock(|r| r.borrow_mut().mark(Instant::now().as_millis(), label));
+            if marked {
+                uart.write_str("[power] a new stretch on battery from now");
+                if let Some(stretch) = label {
+                    uart.write_str(" (");
+                    uart.write_str(stretch.word());
+                    uart.write_str(")");
+                }
+                uart.write_line("");
+            }
+        }
+        ProfileAct::Face => {
+            crate::to_face();
+            crate::wake_display();
+        }
+        ProfileAct::Start { gps } => {
+            let id = crate::workout::start_cardio(uart, gps).await;
+            PROFILE.lock(|cell| {
+                if let Some(mut p) = cell.get().get() {
+                    p.started(id);
+                    cell.set(Maybe::Full(p));
+                }
+            });
+        }
+        ProfileAct::Stop(id) => crate::workout::stop_recording(uart, id).await,
+    }
+}
+
+fn recorded() -> Option<Recorded> {
+    crate::workout::recorded().map(|(id, route)| Recorded { id, route })
+}
+
+/// Runs an armed profile: each step when its time comes, the input changes, a workout starts or
+/// ends, it is stopped, or its acts have just run.
+#[embassy_executor::task]
+pub async fn profile() -> ! {
+    let uart = Uart::best_effort();
+    let mut changes = changes();
+    loop {
+        let stop = PROFILE_STOP.swap(false, Ordering::Relaxed);
+        let now = Instant::now().as_millis();
+        let recording = recorded();
+        let stepped = PROFILE.lock(|cell| {
+            let mut p = cell.get().get()?;
+            let before = p.state();
+            let acts = if stop { p.stop(recording) } else { p.step(now, external_input().map(|e| !e), recording) };
+            cell.set(Maybe::Full(p));
+            (p.state() != before).then_some((p, acts))
+        });
+        if let Some((p, acts)) = stepped {
+            uart.write_str("[power] profile at ");
+            if let Some(c) = crate::rtc::now_civil() {
+                crate::rtc::write_civil(uart, c);
+                uart.write_str(", ");
+            }
+            uart.write_str("uptime ");
+            uart.write_u32(u32::try_from(now / 1000).unwrap_or(u32::MAX));
+            uart.write_str(" s: ");
+            write_profile(uart, &p, None);
+            uart.write_line("");
+            for &act in acts.iter() {
+                profile_act(uart, act).await;
+            }
+            // Stepped again at once, so a refused start cancels its stretch before any wait.
+            continue;
+        }
+        let due = PROFILE.lock(|cell| cell.get().get().and_then(|p| p.due_ms()));
+        let timer = async {
+            match due {
+                Some(at) => Timer::at(Instant::from_millis(at)).await,
+                None => core::future::pending().await,
+            }
+        };
+        let change = async {
+            match changes.as_mut() {
+                Some(rx) => {
+                    rx.changed().await;
+                }
+                None => Timer::after_secs(5).await,
+            }
+        };
+        select3(timer, change, PROFILE_KICK.wait()).await;
+    }
+}
 
 fn line_low() -> bool {
     let idr = unsafe { read32(PWR_INT_L.0 + GPIO_IDR) };

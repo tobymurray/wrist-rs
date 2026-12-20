@@ -52,6 +52,7 @@ tasks! {
     disk
     #[cfg(feature = "emmc-write")]
     archive
+    profile
     gnss
     usb
     console

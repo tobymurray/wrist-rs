@@ -78,11 +78,11 @@ pub struct Debrief {
 }
 
 impl Debrief {
-    /// A workout started at `now_ms` with the battery at `charge`.
+    /// A workout started with `battery`, from [`crate::power::BatteryRuns::run_from`], at `charge`.
     #[must_use]
-    pub const fn new(now_ms: u64, charge: Charge) -> Self {
+    pub const fn new(battery: BatteryRun, charge: Charge) -> Self {
         Self {
-            battery: BatteryRun::new(now_ms),
+            battery,
             start: charge,
             end: charge,
             receiver_s: 0,
@@ -103,10 +103,14 @@ impl Debrief {
         }
     }
 
-    /// A gauge reading, its current counted only on battery; a `None` is left out.
-    pub fn reading(&mut self, avg_ua: Option<i32>, charge: Charge, on_battery: bool) {
+    /// A gauge reading, its current counted only with `settled`, from
+    /// [`crate::power::BatteryRuns::reading`]; a `None` current is left out.
+    pub fn reading(&mut self, avg_ua: Option<i32>, charge: Charge, settled: Option<u64>) {
+        // A workout leaving out a current started in a stretch settled by then, so one settled later
+        // began after the start and none of its currents reach back past it.
+        self.battery.after_mark &= settled.is_some_and(|at| at <= self.battery.start_ms);
         // Only a recorded second moves the end.
-        self.battery.reading(0, avg_ua.filter(|_| on_battery), charge.soc_x10, None, None);
+        self.battery.reading(0, avg_ua.filter(|_| settled.is_some()), charge.soc_x10, None, None);
         self.end.soc_x10 = charge.soc_x10.or(self.end.soc_x10);
         self.end.mv = charge.mv.or(self.end.mv);
     }
