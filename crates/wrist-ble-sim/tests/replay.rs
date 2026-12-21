@@ -155,7 +155,7 @@ fn each_event_the_core_could_not_read_is_a_disagreement_of_its_own() {
 /// The driver's passkey, recorded, is handed to the core, which gives it to the chip.
 #[test]
 fn a_recorded_passkey_is_given_by_the_core() {
-    let capture = cable_with(&["04FF0402040108"]).replacen("\n17.234 == ", "\n11.900 [trace] 669100 k 6CEE0D00\n17.234 == ", 1);
+    let capture = cable_with(&["04FF0402040108"]).replacen("\n17.234 == ", "\n11.900 [trace] 669100 k 01086CEE0D00\n17.234 == ", 1);
     let r = replay(&capture);
     let key = wrist_ble::SixDigits::from_low_digits(913_004);
     assert!(r.core_ops.iter().any(|(_, op)| matches!(op, Op::Passkey(_, k) if *k == key)), "{:?}", r.core_ops);
@@ -174,7 +174,7 @@ fn a_recorded_answer_is_given_for_its_digits() {
 /// The driver's refusal, recorded, refuses the comparison, in the capture and in a fixture cut from it.
 #[test]
 fn a_recorded_refusal_refuses_the_comparison_as_captured_and_as_cut() {
-    let capture = cable_with(&["04FF08090401086CEE0D00"]).replacen("\n17.234 == ", "\n11.900 [trace] 669100 n\n17.234 == ", 1);
+    let capture = cable_with(&["04FF08090401086CEE0D00"]).replacen("\n17.234 == ", "\n11.900 [trace] 669100 n 0108\n17.234 == ", 1);
     for c in [capture.clone(), wrist_ble_sim::fixture::fixture(&capture)] {
         let r = replay(&c);
         assert!(r.core_ops.iter().any(|(at, op)| *at < 669_200 && matches!(op, Op::ConfirmNumeric(_, false))), "{:?}", r.core_ops);
@@ -201,7 +201,7 @@ fn a_console_answer_counts_only_where_the_watch_recorded_none() {
 /// A record of the watch's own the replay cannot read is no event of the chip's.
 #[test]
 fn a_record_the_replay_cannot_read_is_not_the_chips() {
-    let records = ["p 0102", "g 0102", "g 010203", "o 02", "o 0001", "a 02", "a 01", "a 40420F0001", "k 010203", "k 40420F00", "t 02", "i 010203", "G", "x 01", "m 02", "m"];
+    let records = ["p 0102", "g 0102", "g 010203", "o 02", "o 0001", "a 02", "a 01", "a 40420F0001", "k 010203", "k 01086CEE0D00FF", "k 0108", "k 010840420F00", "k 6CEE0D00", "n", "n 01", "n FFFF", "t 02", "i 010203", "G", "x 01", "m 02", "m"];
     let more = ["r 01", "l 01", "d 01", "f 01", "y 01", "c 01", "z 01", "o 0", "o 0G"];
     for record in records.into_iter().chain(more) {
         let capture = fixture("bluez-cable.log").replacen("\n17.234 == ", &format!("\n11.900 [trace] 669100 {record}\n17.234 == "), 1);

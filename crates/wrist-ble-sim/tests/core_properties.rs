@@ -8,7 +8,7 @@ use common::*;
 use proptest::prelude::*;
 use wrist_ble::{FailureKind, Instant, Millis, PairingStep, Reason};
 use wrist_ble::policy::peripheral::{fresh_for, Ctx, Event, Peripheral, Stage, StopReason, Then, GIVE_UP};
-use wrist_ble::policy::phone::{self, Phone, Security};
+use wrist_ble::policy::phone::{self, PhoneLink, Security};
 use wrist_ble::policy::plan::Conflict;
 use wrist_ble::policy::profile::{Contact, Profile, Reading};
 use wrist_ble::policy::status::{peer_state, status, PeerState, PhoneStatus, HIDE_AFTER};
@@ -204,7 +204,7 @@ proptest! {
                 5 => phone::Event::BondLost(phone()),
                 // The digits asked, mostly.
                 6 => {
-                    let asked = match state.phone.ask() {
+                    let asked = match state.phones.ask() {
                         Some(phone::Ask::Compare(v)) if value % 3 != 0 => v,
                         _ => wrist_ble::SixDigits::from_low_digits(value),
                     };
@@ -214,27 +214,27 @@ proptest! {
                 7 => phone::Event::Resynced(phone(), [Some(true), Some(false), None][(value % 3) as usize]),
                 _ => phone::Event::Tick,
             };
-            state.phone = state.phone.step(now, e).0;
-            if state.phone.deadline().is_some_and(|due| due <= now) {
-                state.phone = state.phone.step(now, phone::Event::Tick).0;
-                prop_assert!(state.phone.deadline().is_none_or(|d| d > now), "stuck {:?}", state.phone);
+            state.phones = state.phones.step(now, e).0;
+            if state.phones.deadline().is_some_and(|due| due <= now) {
+                state.phones = state.phones.step(now, phone::Event::Tick).0;
+                prop_assert!(state.phones.deadline().is_none_or(|d| d > now), "stuck {:?}", state.phones);
             }
             let s = status(&state, now).phone;
             if s == PhoneStatus::Connected {
-                prop_assert!(matches!(state.phone, Phone::Up(l) if l.security == Security::Secure), "{s:?}");
+                prop_assert!(matches!(state.phones.first(), Some(l) if l.security == Security::Secure), "{s:?}");
             }
             if matches!(s, PhoneStatus::Pairing { .. }) {
-                prop_assert!(matches!(state.phone, Phone::Up(l) if matches!(l.security, Security::Pairing { .. })), "{s:?}");
+                prop_assert!(matches!(state.phones.first(), Some(l) if matches!(l.security, Security::Pairing { .. })), "{s:?}");
             }
-            if matches!(state.phone, Phone::Up(_)) {
+            if state.phones.any() {
                 prop_assert!(!matches!(s, PhoneStatus::Discoverable { .. } | PhoneStatus::Unreachable { .. }), "{s:?}");
             }
-            if matches!(state.phone, Phone::Up(l) if l.security == Security::Unknown) {
-                prop_assert!(!state.phone.may_ask_params(now), "{:?}", state.phone);
+            if matches!(state.phones.first(), Some(l) if l.security == Security::Unknown) {
+                prop_assert!(!state.phones.first().is_some_and(PhoneLink::may_ask_params), "{:?}", state.phones);
             }
             // Held unsecured, a link is waiting on something that will end the wait.
-            if matches!(state.phone, Phone::Up(l) if l.security == Security::Unsecured) && !state.phone.may_ask_params(now) {
-                prop_assert!(state.phone.deadline().is_some(), "held for life: {:?}", state.phone);
+            if matches!(state.phones.first(), Some(l) if l.security == Security::Unsecured) && !state.phones.first().is_some_and(PhoneLink::may_ask_params) {
+                prop_assert!(state.phones.deadline().is_some(), "held for life: {:?}", state.phones);
             }
         }
     }

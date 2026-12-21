@@ -179,7 +179,7 @@ impl Bench {
 fn silent(silent_since: Instant) -> State {
     let mut s = State::OFF;
     s.chip.state = Chip::Ready(INFO);
-    s.phone = phone::Phone::Discoverable;
+    s.phones = phone::Phones::OFF.step(Instant(0), phone::Event::RadioOn).0;
     s.silent_since = silent_since;
     s
 }
@@ -538,10 +538,11 @@ fn connected_with_no_link_on_air_may_not_last_more_than_a_second() {
 fn securing() -> Sim {
     let mut s = phone_up();
     let now = s.now;
-    if let phone::Phone::Up(l) = &mut s.core.state.phone {
-        l.security = Security::Unsecured;
-        l.since = now;
-    }
+    let phones = s.core.state.phones;
+    let (slot, &(mut l)) = phones.slots().next().expect("a phone link");
+    l.security = Security::Unsecured;
+    l.since = now;
+    s.core.state.phones = phones.resumed(slot, l);
     assert_eq!(s.status().phone, wrist_ble::policy::status::PhoneStatus::Securing);
     s
 }

@@ -4,7 +4,7 @@ use wrist_ble::{AddrKind, AdvParams, BdAddr, BluetoothUuid, Capabilities, ConnHa
 use wrist_ble::policy::chip::{self, ChipMachine};
 use wrist_ble::policy::goals::{Power, Want};
 use wrist_ble::policy::peripheral::{Ctx, Event, Peripheral};
-use wrist_ble::policy::phone::{self, Phone};
+use wrist_ble::policy::phone::{self, Phones};
 use wrist_ble::policy::plan::Verdict;
 use wrist_ble::policy::profile::{Cadence, Contact, Kind, Profile, Reading, SecurityNeed, Silence};
 use wrist_ble::policy::status::{status, PeerState};
@@ -115,7 +115,7 @@ pub fn ready_chip(at: Instant) -> ChipMachine {
 pub fn ready(at: Instant) -> State {
     State {
         chip: ready_chip(at),
-        phone: Phone::Off.step(at, phone::Event::RadioOn).0,
+        phones: Phones::OFF.step(at, phone::Event::RadioOn).0,
         phone_verdict: Verdict::Fits,
         silent_since: at,
         ..State::OFF
@@ -123,7 +123,7 @@ pub fn ready(at: Instant) -> State {
 }
 
 pub fn phone_up(state: &mut State, at: Instant) {
-    state.phone = state.phone.step(at, phone::Event::LinkUp(phone(), peer())).0;
+    state.phones = state.phones.step(at, phone::Event::LinkUp(phone(), peer())).0;
 }
 
 pub fn with_peer(mut state: State, profile: &'static Profile, machine: Peripheral) -> State {

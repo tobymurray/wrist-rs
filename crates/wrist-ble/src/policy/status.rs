@@ -9,7 +9,7 @@ use crate::policy::chip::{Chip, FaultCause};
 use crate::policy::goals::MAX_PERIPHERALS;
 use crate::policy::invariants::REACHABLE_GAP;
 use crate::policy::peripheral::{fresh_for, Peripheral, Stage, StopReason, Then};
-use crate::policy::phone::{Ask, Phone, Security, Step, ASK_TO_PAIR_AFTER};
+use crate::policy::phone::{Ask, PhoneLink, Security, Slot, Step, ASK_TO_PAIR_AFTER, MAX_PHONES};
 use crate::policy::plan::{Conflict, PlanHealth, Verdict};
 use crate::policy::profile::{Contact, Kind, Profile, Silence};
 use crate::policy::State;
@@ -23,7 +23,10 @@ pub const HIDE_AFTER: Millis = Millis::secs(30);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status {
     pub radio: RadioStatus,
+    /// The phones as one: [`Self::links`]' most telling while any is linked.
     pub phone: PhoneStatus,
+    /// Each phone's link, by its slot.
+    pub links: [Option<PhoneStatus>; MAX_PHONES],
     pub peers: [Option<PeerStatus>; MAX_PERIPHERALS],
     pub plan: PlanHealth,
     pub drift: Millis,
@@ -134,6 +137,7 @@ pub fn status(state: &State, now: Instant) -> Status {
             Chip::Fault { cause, .. } => RadioStatus::Fault(cause),
         },
         phone: phone_status(state, now),
+        links: Slot::ALL.map(|s| state.phones.at(s).filter(|_| matches!(state.chip.state, Chip::Ready(_))).map(|l| link_status(l, now))),
         peers,
         plan: state.plan,
         drift: state.drift_since.map_or(Millis(0), |at| now.since(at)),
@@ -145,15 +149,10 @@ fn phone_status(state: &State, now: Instant) -> PhoneStatus {
         Chip::Off => PhoneStatus::Off,
         Chip::Fault { cause, retry_at } => PhoneStatus::Fault { cause, retry_at },
         Chip::Starting { since } => PhoneStatus::Unreachable { reason: Unreachable::Starting, since: now.since(since) },
-        Chip::Ready(_) => match state.phone {
-            Phone::Up(l) => match l.security {
-                Security::Pairing { step: Step::Asking(ask), deadline } => PhoneStatus::Pairing { ask: Some(ask), left: deadline.since(now) },
-                Security::Pairing { .. } => PhoneStatus::Pairing { ask: None, left: Millis(0) },
-                Security::Secure => PhoneStatus::Connected,
-                Security::Unsecured if now.since(l.since) > ASK_TO_PAIR_AFTER => PhoneStatus::Unsecured { since: now.since(l.since) },
-                Security::Unsecured | Security::Unknown => PhoneStatus::Securing,
-            },
-            Phone::Off | Phone::Discoverable => match state.radio.advertising {
+        // Of two as telling, the earlier slot's, as `Phones::ask` puts its question first.
+        Chip::Ready(_) => match state.phones.links().map(|l| link_status(l, now)).min_by_key(|l| core::cmp::Reverse(telling(l))) {
+            Some(link) => link,
+            None => match state.radio.advertising {
                 Some(a) if a.connectable => PhoneStatus::Discoverable { interval_ms: Some(a.interval_min.as_millis()) },
                 _ if now.since(state.silent_since) <= REACHABLE_GAP => PhoneStatus::Discoverable { interval_ms: None },
                 _ => PhoneStatus::Unreachable {
@@ -166,6 +165,28 @@ fn phone_status(state: &State, now: Instant) -> PhoneStatus {
                 },
             },
         },
+    }
+}
+
+fn link_status(l: &PhoneLink, now: Instant) -> PhoneStatus {
+    match l.security {
+        Security::Pairing { step: Step::Asking(ask), deadline } => PhoneStatus::Pairing { ask: Some(ask), left: deadline.since(now) },
+        Security::Pairing { .. } => PhoneStatus::Pairing { ask: None, left: Millis(0) },
+        Security::Secure => PhoneStatus::Connected,
+        Security::Unsecured if now.since(l.since) > ASK_TO_PAIR_AFTER => PhoneStatus::Unsecured { since: now.since(l.since) },
+        Security::Unsecured | Security::Unknown => PhoneStatus::Securing,
+    }
+}
+
+/// How much a link's status tells the wearer beside another's: a question asked of them first,
+/// then a phone connected.
+fn telling(link: &PhoneStatus) -> u8 {
+    match link {
+        PhoneStatus::Pairing { ask: Some(_), .. } => 4,
+        PhoneStatus::Connected => 3,
+        PhoneStatus::Pairing { ask: None, .. } => 2,
+        PhoneStatus::Unsecured { .. } => 1,
+        _ => 0,
     }
 }
 
@@ -216,14 +237,22 @@ fn live_state(p: &Peripheral, profile: &Profile, since: Instant, now: Instant) -
 }
 
 impl Status {
-    /// The console's machine line, `[ble] status phone=… peers=… radio=… plan=… drift=…s`.
+    /// The console's machine line, `[ble] status phone=… peers=… radio=… plan=… drift=…s`, with two
+    /// phones linked each one's status, `phone=…+…`.
     ///
     /// # Errors
     ///
     /// Only those of `w`.
     pub fn write_line<W: Write>(&self, w: &mut W) -> fmt::Result {
         w.write_str("[ble] status phone=")?;
-        write_phone(w, self.phone)?;
+        match self.links {
+            [Some(a), Some(b)] => {
+                write_phone(w, a)?;
+                w.write_char('+')?;
+                write_phone(w, b)?;
+            }
+            _ => write_phone(w, self.phone)?,
+        }
         w.write_str(" peers=")?;
         let mut any = false;
         for (i, p) in self.peers.iter().enumerate() {
@@ -266,15 +295,10 @@ pub const LOG_GAP: Millis = Millis::secs(1);
 #[must_use]
 pub fn next_change(state: &State, now: Instant) -> Option<Instant> {
     let after = |at: Instant| Some(at + Millis(1)).filter(|&t| t > now);
-    let phone = match (state.chip.state, state.phone) {
-        (Chip::Ready(_), Phone::Up(l)) if matches!(l.security, Security::Unsecured | Security::Unknown) => {
-            after(l.since + ASK_TO_PAIR_AFTER)
-        }
-        (Chip::Ready(_), Phone::Off | Phone::Discoverable)
-            if !matches!(state.radio.advertising, Some(a) if a.connectable) =>
-        {
-            after(state.silent_since + REACHABLE_GAP)
-        }
+    let securing = |l: &PhoneLink| matches!(l.security, Security::Unsecured | Security::Unknown).then(|| after(l.since + ASK_TO_PAIR_AFTER)).flatten();
+    let phone = match state.chip.state {
+        Chip::Ready(_) if state.phones.any() => state.phones.links().filter_map(securing).min(),
+        Chip::Ready(_) if !matches!(state.radio.advertising, Some(a) if a.connectable) => after(state.silent_since + REACHABLE_GAP),
         _ => None,
     };
     let peers = state.peers.iter().flatten().any(|p| matches!(p.machine.stage, Stage::Live { .. })).then(|| now + LOG_GAP);
@@ -286,14 +310,14 @@ impl Status {
     /// change of.
     #[must_use]
     pub fn shape(&self) -> Self {
-        let phone = match self.phone {
+        let shape = |phone| match phone {
             PhoneStatus::Pairing { ask, .. } => PhoneStatus::Pairing { ask, left: Millis(0) },
             PhoneStatus::Unsecured { .. } => PhoneStatus::Unsecured { since: Millis(0) },
             PhoneStatus::Unreachable { reason, .. } => PhoneStatus::Unreachable { reason, since: Millis(0) },
             p => p,
         };
         let peers = self.peers.map(|p| p.map(PeerStatus::shape));
-        Self { phone, peers, drift: Millis(0), ..*self }
+        Self { phone: shape(self.phone), links: self.links.map(|l| l.map(shape)), peers, drift: Millis(0), ..*self }
     }
 }
 

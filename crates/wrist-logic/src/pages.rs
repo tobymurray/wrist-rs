@@ -1,7 +1,7 @@
 //! Which page is on the glass, and where each press moves it.
 
 use wrist_ble::policy::goals::Want;
-use wrist_ble::policy::phone::{Ask, NUMERIC_BACKSTOP, NUMERIC_DEADLINE};
+use wrist_ble::policy::phone::{Ask, Slot, MAX_PHONES, NUMERIC_BACKSTOP, NUMERIC_DEADLINE};
 use wrist_ble::policy::profile::{CONCEPT2, HEART_RATE};
 use wrist_ble::policy::status::PhoneStatus;
 use wrist_ble::{PeerAddr, SixDigits};
@@ -320,6 +320,53 @@ impl From<Option<Ask>> for Pairing {
     }
 }
 
+/// Each phone's link's pairing, by its slot. The wearer is asked one question at a time, the
+/// earliest slot's; a compared pairing is followed to its end on its own link, whatever another
+/// does meanwhile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pairings([Pairing; MAX_PHONES]);
+
+impl Pairings {
+    pub const NONE: Self = Self([Pairing::None; MAX_PHONES]);
+
+    #[must_use]
+    pub fn of(links: [Option<PhoneStatus>; MAX_PHONES]) -> Self {
+        Self(links.map(|link| link.map_or(Pairing::None, Pairing::of)))
+    }
+
+    /// The question put to the wearer, if any, and whose: the earliest slot's that asks, as the
+    /// phones' merged status shows it.
+    #[must_use]
+    pub fn asked(self) -> Option<(Slot, Ask)> {
+        Slot::ALL.into_iter().find_map(|slot| self.at(slot).ask().map(|ask| (slot, ask)))
+    }
+
+    /// What the wearer is asked, if anything.
+    #[must_use]
+    pub fn ask(self) -> Option<Ask> {
+        self.asked().map(|(_, ask)| ask)
+    }
+
+    const fn at(self, slot: Slot) -> Pairing {
+        self.0[slot.index()]
+    }
+}
+
+/// One link's pairing, in the first slot.
+impl From<Pairing> for Pairings {
+    fn from(pairing: Pairing) -> Self {
+        let mut out = Self::NONE;
+        out.0[0] = pairing;
+        out
+    }
+}
+
+impl From<Option<Ask>> for Pairings {
+    fn from(ask: Option<Ask>) -> Self {
+        Pairing::from(ask).into()
+    }
+}
+
 /// How long after a compared pairing ends Select on the Bluetooth page is not yet the radio's
 /// switch: a press meant for the pairing may still be on the way.
 pub const SETTLE_MS: u64 = 2_000;
@@ -341,14 +388,14 @@ pub enum Withheld {
 /// covers a press already on its way when they appeared, however long it is held.
 pub const READ_MS: u64 = 500;
 
-/// A pairing's comparison, as the pages last saw it.
+/// A pairing's comparison, as the pages last saw it, and the slot of the link it pairs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Comparison {
     None,
     /// These digits, drawn on its page since then in the image's milliseconds.
-    Asking(SixDigits, u64),
+    Asking(Slot, SixDigits, u64),
     /// Its question gone and its pairing still under way, since then.
-    Answered(u64),
+    Answered(Slot, u64),
     /// Its pairing over since then, in the image's milliseconds.
     Gone(u64),
 }
@@ -402,7 +449,7 @@ impl Nav {
     #[must_use]
     pub const fn to_face(self) -> Self {
         let comparison = match self.comparison {
-            Comparison::Asking(_, since) => Comparison::Answered(since),
+            Comparison::Asking(slot, _, since) => Comparison::Answered(slot, since),
             kept => kept,
         };
         Self { comparison, ..Self::with(self.pages) }
@@ -484,17 +531,15 @@ impl Nav {
         self.index(page.needs()).is_some()
     }
 
-    /// Apply `press`, made at `made_ms` and given at `now_ms`, while `pairing` waits and a workout
+    /// Apply `press`, made at `made_ms` and given at `now_ms`, while `pairings` wait and a workout
     /// is `recording` or not. A page whose wait has passed is left first, so the press goes to
     /// the face. A comparison takes a yes only from a press made once its digits had been on the
     /// glass for [`READ_MS`], however long it was then held, and one whose pairing is not yet
     /// over and settled leaves the radio's switch alone ([`Nav::withheld`]).
-    pub fn pressed(&mut self, press: Press, made_ms: u64, now_ms: u64, pairing: impl Into<Pairing>, recording: Option<Kind>) -> Pressed {
-        let pairing = pairing.into();
-        if !matches!(pairing, Pairing::Asking(Ask::Compare(_))) {
-            self.gone(now_ms, pairing);
-        }
-        let pairing = pairing.ask();
+    pub fn pressed(&mut self, press: Press, made_ms: u64, now_ms: u64, pairings: impl Into<Pairings>, recording: Option<Kind>) -> Pressed {
+        let pairings = pairings.into();
+        self.gone(now_ms, pairings);
+        let pairing = pairings.ask();
         let before = (self.page, self.sport);
         let left = self.time_out(now_ms, pairing, recording);
         let action = match action(self.page, press, pairing, self.workout_sport(recording)) {
@@ -538,28 +583,33 @@ impl Nav {
         self.page != before
     }
 
-    /// Whether `pairing` compares, which digits and since when, noted at `now_ms` by the pass
-    /// that draws them ([`Nav::tick`]).
-    fn see(&mut self, now_ms: u64, pairing: Pairing) {
-        match (pairing, self.comparison) {
+    /// Whether `pairings` ask a comparison, which link's, which digits and since when, noted at
+    /// `now_ms` by the pass that draws them ([`Nav::tick`]).
+    fn see(&mut self, now_ms: u64, pairings: Pairings) {
+        self.gone(now_ms, pairings);
+        match (pairings.asked(), self.comparison) {
             // Its digits are on the glass only once its page is up.
-            (Pairing::Asking(Ask::Compare(_)), _) if !matches!(self.page, Page::Bluetooth) => {}
-            (Pairing::Asking(Ask::Compare(digits)), Comparison::Asking(asked, _)) if digits == asked => {}
-            (Pairing::Asking(Ask::Compare(digits)), _) => self.comparison = Comparison::Asking(digits, now_ms),
-            _ => self.gone(now_ms, pairing),
+            (Some((_, Ask::Compare(_))), _) if !matches!(self.page, Page::Bluetooth) => {}
+            (Some((slot, Ask::Compare(digits))), Comparison::Asking(at, asked, _)) if (slot, digits) == (at, asked) => {}
+            (Some((slot, Ask::Compare(digits))), _) => self.comparison = Comparison::Asking(slot, digits, now_ms),
+            _ => {}
         }
     }
 
-    /// The comparison no longer asked, noted at `now_ms`: its `pairing` still under way, or over.
-    fn gone(&mut self, now_ms: u64, pairing: Pairing) {
-        let over = match (self.comparison, pairing) {
-            (Comparison::Asking(..) | Comparison::Answered(_), Pairing::None) => true,
-            (Comparison::Asking(..), _) => {
-                self.comparison = Comparison::Answered(now_ms);
-                false
-            }
-            (Comparison::Answered(since), _) => now_ms >= since.saturating_add(FINISH_MS),
-            _ => false,
+    /// The comparison no longer asked, noted at `now_ms`: its link's pairing in `pairings` still
+    /// under way, or over. Nothing while that link asks a comparison, which [`Nav::see`] reads.
+    fn gone(&mut self, now_ms: u64, pairings: Pairings) {
+        let over = match self.comparison {
+            Comparison::Asking(slot, ..) | Comparison::Answered(slot, _) => match (self.comparison, pairings.at(slot)) {
+                (_, Pairing::Asking(Ask::Compare(_))) => false,
+                (_, Pairing::None) => true,
+                (Comparison::Answered(_, since), _) => now_ms >= since.saturating_add(FINISH_MS),
+                _ => {
+                    self.comparison = Comparison::Answered(slot, now_ms);
+                    false
+                }
+            },
+            Comparison::None | Comparison::Gone(_) => false,
         };
         if over {
             // It held the page, however long since the last press: the wait starts now.
@@ -575,7 +625,7 @@ impl Nav {
     #[must_use]
     pub const fn withheld(&self, now_ms: u64) -> Option<Withheld> {
         match self.comparison {
-            Comparison::Answered(_) => Some(Withheld::Finishing),
+            Comparison::Answered(..) => Some(Withheld::Finishing),
             Comparison::Gone(_) if self.settling(now_ms) => Some(Withheld::Over),
             _ => None,
         }
@@ -589,7 +639,7 @@ impl Nav {
 
     /// `digits` had been on the glass for [`READ_MS`] at `made_ms`.
     fn read(&self, digits: SixDigits, made_ms: u64) -> bool {
-        matches!(self.comparison, Comparison::Asking(asked, since) if asked == digits && made_ms >= since.saturating_add(READ_MS))
+        matches!(self.comparison, Comparison::Asking(_, asked, since) if asked == digits && made_ms >= since.saturating_add(READ_MS))
     }
 
     /// A compared pairing ended less than [`SETTLE_MS`] before `now_ms`: the Bluetooth page shows no
@@ -604,7 +654,7 @@ impl Nav {
     const fn wait_ends_ms(&self, pairing: Option<Ask>, recording: Option<Kind>) -> Option<u64> {
         match (self.page.wait_ms(pairing, recording), self.page, self.comparison) {
             // The page stays for the end of a pairing whose comparison was on it.
-            (_, Page::Bluetooth, Comparison::Answered(_)) | (None, ..) => None,
+            (_, Page::Bluetooth, Comparison::Answered(..)) | (None, ..) => None,
             // Nobody pressed at the comparison that brought the page up: it goes as its switch
             // would come back, live to a press in the dark.
             (Some(_), Page::Bluetooth, Comparison::Gone(at)) if self.unpressed => Some(at.saturating_add(SETTLE_MS)),
@@ -618,7 +668,7 @@ impl Nav {
     pub fn deadline_ms(&self, pairing: Option<Ask>, recording: Option<Kind>) -> Option<u64> {
         let switch = match (self.page, self.comparison) {
             (Page::Bluetooth, Comparison::Gone(at)) => Some(at.saturating_add(SETTLE_MS)),
-            (Page::Bluetooth, Comparison::Answered(since)) => Some(since.saturating_add(FINISH_MS)),
+            (Page::Bluetooth, Comparison::Answered(_, since)) => Some(since.saturating_add(FINISH_MS)),
             _ => None,
         };
         self.wait_ends_ms(pairing, recording).into_iter().chain(switch).min()
@@ -641,10 +691,10 @@ impl Nav {
 
     /// Back to the face once the page's wait has passed, or from the sport picker to the workout
     /// page once `recording`: the page left, if it was.
-    pub fn tick(&mut self, now_ms: u64, pairing: impl Into<Pairing>, recording: Option<Kind>) -> Option<Page> {
-        let pairing = pairing.into();
-        self.see(now_ms, pairing);
-        let pairing = pairing.ask();
+    pub fn tick(&mut self, now_ms: u64, pairings: impl Into<Pairings>, recording: Option<Kind>) -> Option<Page> {
+        let pairings = pairings.into();
+        self.see(now_ms, pairings);
+        let pairing = pairings.ask();
         if self.page == Page::SportPicker && recording.is_some() {
             self.pressed_at_ms = now_ms;
             return Some(core::mem::replace(&mut self.page, Page::Workout));

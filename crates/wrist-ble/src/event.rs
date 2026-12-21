@@ -27,8 +27,8 @@ pub enum RadioEvent {
     /// Encrypted or not, or the chip's reason it failed to encrypt.
     Encryption { link: ConnHandle, on: Result<bool, Reason> },
     Pairing(PairingEvent),
-    /// The peer has no bond for a link the chip had bonded keys for.
-    BondLost(ConnHandle),
+    /// A central has no bond the chip had keys for; the chip does not say which link.
+    BondLost,
     Mtu(ConnHandle, u16),
     /// The largest link-layer payload each way, in octets and in time on air (Core Vol 6 Part B
     /// §4.5.10).

@@ -14,7 +14,7 @@ use super::{now_ms, trace, Link, Text, SERVER};
 
 impl Link<'_> {
     pub(super) async fn selftest(&mut self) {
-        let refused = if self.shadow.state().phone.link().is_some() {
+        let refused = if self.shadow.state().phones.any() {
             Some("needs no link; end it first")
         } else if self.shadow.goals().scan.is_some() || self.transfer.is_some() {
             Some("a scan or an update is running; try after it")

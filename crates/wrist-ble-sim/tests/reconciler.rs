@@ -181,13 +181,13 @@ fn an_ask_is_left_out_by_the_cores_rules() {
     let fits = ConnParams::new(OPENED.interval.as_u16(), OPENED.interval.as_u16(), OPENED.latency, OPENED.timeout.as_u16(), 4).unwrap();
     let other = ConnParams::new(OPENED.interval.as_u16(), OPENED.interval.as_u16(), OPENED.latency + 1, OPENED.timeout.as_u16(), 4).unwrap();
     let mut b = Bench::new(battery());
-    assert_eq!(b.core.omits_ask(b.now, &fits), None, "no link");
+    assert_eq!(b.core.omits_ask(link(), &fits), None, "no link");
     b.phone_up(1_000);
-    assert_eq!(b.core.omits_ask(b.now, &other), Some(Omitted::NotOpen));
+    assert_eq!(b.core.omits_ask(link(), &other), Some(Omitted::NotOpen));
     b.encrypted(1_100);
-    assert_eq!((b.core.omits_ask(b.now, &fits), b.core.omits_ask(b.now, &other)), (Some(Omitted::Fits), None));
+    assert_eq!((b.core.omits_ask(link(), &fits), b.core.omits_ask(link(), &other)), (Some(Omitted::Fits), None));
     b.at(1_200, Input::Radio(RadioEvent::Pairing(PairingEvent { link: link(), step: PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(1)) })));
-    assert_eq!(b.core.omits_ask(b.now, &other), Some(Omitted::NotOpen), "pairing");
+    assert_eq!(b.core.omits_ask(link(), &other), Some(Omitted::NotOpen), "pairing");
     let mut b = Bench::new(cable());
     b.phone_up(1_000);
     b.encrypted(1_100);
@@ -195,22 +195,22 @@ fn an_ask_is_left_out_by_the_cores_rules() {
     assert_eq!(b.at(1_150, Input::IntervalNow(now)).op, Some(Op::UpdateParams(link(), now)));
     b.accept();
     let driver = ConnParams::new(6, 6, 0, 500, 1).unwrap();
-    assert_eq!(b.core.omits_ask(b.now, &driver), Some(Omitted::Asked), "the core's own ask, made");
+    assert_eq!(b.core.omits_ask(link(), &driver), Some(Omitted::Asked), "the core's own ask, made");
     b.at(1_180, Input::Radio(RadioEvent::ParamsAnswered { link: link(), accepted: false }));
-    assert_eq!(b.core.omits_ask(b.now, &driver), Some(Omitted::Asked), "refused, the same ask again");
+    assert_eq!(b.core.omits_ask(link(), &driver), Some(Omitted::Asked), "refused, the same ask again");
     let mut b = Bench::new(cable());
     b.phone_up(1_000);
     b.encrypted(1_100);
     assert!(b.at(1_150, Input::IntervalNow(now)).op.is_some());
     b.refuse(FailureKind::ModeExclusion);
     assert_eq!(b.at(1_160, Input::IntervalNow(interval_now_ask(8, 8).unwrap())).op, None, "backing off");
-    assert_eq!(b.core.omits_ask(b.now, &driver), None, "a want since replaced");
+    assert_eq!(b.core.omits_ask(link(), &driver), None, "a want since replaced");
     let mut b = Bench::new(battery());
     b.phone_up(1_000);
     let Some(Op::UpdateParams(_, menu)) = b.encrypted(1_100).op else { panic!("the menu's ask") };
     b.accept();
     b.at(1_180, Input::Radio(RadioEvent::ParamsAnswered { link: link(), accepted: false }));
-    assert_eq!(b.core.omits_ask(b.now, &menu), None, "the menu's ask, which only the console's is excused");
+    assert_eq!(b.core.omits_ask(link(), &menu), None, "the menu's ask, which only the console's is excused");
 }
 
 /// An ask refused before it reached the air is asked again once the backoff ends.
@@ -275,7 +275,7 @@ fn after_the_chips_timeout_the_link_is_asked_nothing_more() {
     assert_eq!(b.run_to(600_000), []);
     let now = interval_now_ask(8, 8).unwrap();
     assert_eq!(b.at(600_001, Input::IntervalNow(now)).op, None);
-    assert_eq!(b.core.omits_ask(b.now, &now), Some(Omitted::Closed));
+    assert_eq!(b.core.omits_ask(link(), &now), Some(Omitted::Closed));
     b.at(600_100, Input::Radio(RadioEvent::LinkDown { link: link(), reason: Reason::REMOTE_USER_TERMINATED_CONN }));
     b.run_to(601_000);
     b.phone_up(602_000);
@@ -296,7 +296,7 @@ fn a_resync_keeps_the_link_closed_to_asks_after_the_chips_timeout() {
     links[0] = Some(wrist_ble::LinkStatus { link: link(), role: LeConnRole::Peripheral, peer: phone(), encrypted: Some(true) });
     assert_eq!(b.at(32_001, Input::Snapshot(Ok(Snapshot { at: Instant(32_001), links, advertising: false, scanning: false, initiating: false, anchor: None }))).op, None);
     assert_eq!(b.run_to(600_000), []);
-    assert_eq!(b.core.omits_ask(b.now, &interval_now_ask(8, 8).unwrap()), Some(Omitted::Closed));
+    assert_eq!(b.core.omits_ask(link(), &interval_now_ask(8, 8).unwrap()), Some(Omitted::Closed));
 }
 
 /// A resync that finds another link in the phone's place asks it.
@@ -333,7 +333,7 @@ fn a_refusal_for_good_closes_the_link_at_once() {
     assert!(b.asked.take().is_some());
     b.feed(Input::Submitted(Err(Failure { kind: FailureKind::Spent, native: 0x42 })));
     assert_eq!(b.run_to(600_000), []);
-    assert_eq!(b.core.omits_ask(b.now, &interval_now_ask(8, 8).unwrap()), Some(Omitted::Closed));
+    assert_eq!(b.core.omits_ask(link(), &interval_now_ask(8, 8).unwrap()), Some(Omitted::Closed));
 }
 
 /// The same refusal ending an ask the chip took, as a replay of the watch's trace may see it.
@@ -343,7 +343,7 @@ fn a_refusal_for_good_after_the_ask_was_taken_closes_the_link() {
     let id = b.accept();
     b.at(1_400, Input::Radio(RadioEvent::Done(id, Err(Failure { kind: FailureKind::Spent, native: 0x42 }))));
     assert_eq!(b.run_to(600_000), []);
-    assert_eq!(b.core.omits_ask(b.now, &interval_now_ask(8, 8).unwrap()), Some(Omitted::Closed));
+    assert_eq!(b.core.omits_ask(link(), &interval_now_ask(8, 8).unwrap()), Some(Omitted::Closed));
 }
 
 /// Any other refusal after an expired ask is one of the link's refusals running: it is asked again.
@@ -550,7 +550,7 @@ fn an_answer_passes_a_pending_security_request() {
     let out = b.at(6_000, Input::Tick);
     assert_eq!(out.op, Some(Op::RequestSecurity(link())), "{out:?}");
     b.accept();
-    let out = b.at(6_100, Input::Radio(RadioEvent::BondLost(link())));
+    let out = b.at(6_100, Input::Radio(RadioEvent::BondLost));
     assert_eq!(out.op, Some(Op::AllowRebond(link())), "{out:?}");
     b.accept();
     let out = b.at(6_400, Input::Radio(RadioEvent::Encryption { link: link(), on: Ok(true) }));
@@ -642,7 +642,7 @@ fn a_chip_that_stays_busy_is_restarted_under_the_phones_link() {
     }
     assert_eq!(restarted, 1, "{:?}", b.core.counters);
     assert_eq!(b.core.counters.busy_spent, 1);
-    assert_eq!(b.core.state.phone.link(), None);
+    assert_eq!(b.core.state.phones.first().map(|l| l.link), None);
 }
 
 /// Busy refusals slower than the refill stay within the budget.
@@ -730,7 +730,7 @@ fn the_consoles_ask_with_no_link_is_ignored() {
     b.phone_up(1_000);
     b.encrypted(1_300);
     assert_eq!(asks(&b.run_to(60_000)), 0, "30 ms fits the cable's ask");
-    assert_eq!(b.core.phone_want(), Some(MENU.phone[0].params));
+    assert_eq!(b.core.phone_want(link()), Some(MENU.phone[0].params));
 }
 
 /// The console's ask waits for encryption as the menu's does.
@@ -780,15 +780,15 @@ fn the_consoles_ask_ends_with_its_link_or_the_menus_ask() {
     b.at(2_000, Input::IntervalNow(now));
     b.accept();
     b.at(3_000, Input::Goals(Goals { power: Power::Battery, ..cable() }));
-    assert_eq!(b.core.phone_want(), Some(now), "a transfer on the battery");
+    assert_eq!(b.core.phone_want(link()), Some(now), "a transfer on the battery");
     b.at(4_000, Input::Goals(battery()));
-    assert_eq!(b.core.phone_want(), Some(MENU.phone[1].params), "the battery");
+    assert_eq!(b.core.phone_want(link()), Some(MENU.phone[1].params), "the battery");
     b.at(5_000, Input::IntervalNow(now));
-    assert_eq!(b.core.phone_want(), Some(now));
+    assert_eq!(b.core.phone_want(link()), Some(now));
     b.at(6_000, Input::Radio(RadioEvent::LinkDown { link: link(), reason: Reason::REMOTE_USER_TERMINATED_CONN }));
-    assert_eq!(b.core.phone_want(), Some(MENU.phone[1].params), "the link ended");
+    assert_eq!(b.core.phone_want(link()), Some(MENU.phone[1].params), "the link ended");
     b.phone_up(7_000);
-    assert_eq!(b.core.phone_want(), Some(MENU.phone[1].params), "nor the next link");
+    assert_eq!(b.core.phone_want(link()), Some(MENU.phone[1].params), "nor the next link");
 }
 
 /// A snapshot can't show that the link on the phone's handle is the one the console asked for, so
@@ -807,9 +807,9 @@ fn the_consoles_ask_ends_with_a_resync() {
     let now = interval_now_ask(12, 12).unwrap();
     for (at, encrypted) in [(2_000, true), (5_000, false)] {
         b.at(at, Input::IntervalNow(now));
-        assert_eq!(b.core.phone_want(), Some(now));
+        assert_eq!(b.core.phone_want(link()), Some(now));
         resync(&mut b, at + 1_000, encrypted);
-        assert_eq!(b.core.phone_want(), Some(MENU.phone[0].params), "found encrypted: {encrypted}");
+        assert_eq!(b.core.phone_want(link()), Some(MENU.phone[0].params), "found encrypted: {encrypted}");
     }
 }
 
@@ -1032,7 +1032,7 @@ fn answer_passed() -> (Bench, OpId) {
     b.phone_up(1_000);
     assert_eq!(b.at(6_000, Input::Tick).op, Some(Op::RequestSecurity(link())));
     b.accept();
-    let out = b.at(6_100, Input::Radio(RadioEvent::BondLost(link())));
+    let out = b.at(6_100, Input::Radio(RadioEvent::BondLost));
     assert_eq!(out.op, Some(Op::AllowRebond(link())), "{out:?}");
     let id = b.accept();
     assert_eq!(b.core.passed().map(|p| p.op).collect::<Vec<_>>(), [Op::AllowRebond(link())]);
@@ -1131,7 +1131,7 @@ fn a_refusal_while_the_parameters_are_unknown_is_asked_again() {
     }
     assert_eq!(asked, usize::from(ASKS_PER_WANT));
     assert_eq!(b.core.counters.reasks, u32::from(ASKS_PER_WANT) - 1);
-    assert_eq!(b.core.phone_params(), None);
+    assert_eq!(b.core.phone_params(link()), None);
 
     let mut b = asked_on_battery();
     b.accept();

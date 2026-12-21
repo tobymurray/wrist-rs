@@ -78,7 +78,7 @@ pub(super) fn packet(dir: Dir, p: &[u8]) {
 }
 
 /// The shadow's record of the core's goals, view or a link ([`record::GOALS`], [`record::VIEW`],
-/// [`record::PHONE`], [`record::CENTRALS`]).
+/// [`record::PHONES`], [`record::CENTRALS`]).
 pub(super) fn kept(kind: u8, p: &[u8]) {
     push(kind, p);
 }

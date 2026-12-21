@@ -7,7 +7,7 @@ use wrist_ble::{
 use wrist_ble::policy::engine::{Core, Input, Outputs};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, Want};
 use wrist_ble::policy::peripheral::{Stage, StopReason, GIVE_UP};
-use wrist_ble::policy::phone::{Phone, ASK_TO_PAIR_AFTER, NUMERIC_DEADLINE, PAIRING_OUTCOME};
+use wrist_ble::policy::phone::{PhoneLink, ASK_TO_PAIR_AFTER, NUMERIC_DEADLINE, PAIRING_OUTCOME};
 use wrist_ble::policy::profile::{Cadence, Contact, Kind, Profile, Reading, SecurityNeed, Silence};
 use wrist_ble::policy::status::{status, PeerState, PhoneStatus};
 use wrist_bluenrg2::INFO;
@@ -158,7 +158,7 @@ fn a_passkey_wanted_is_given_by_the_core() {
     phone_up(&mut h, 0, link);
     h.at(1_000, Input::Radio(RadioEvent::Pairing(PairingEvent { link, step: PairingStep::PasskeyWanted })));
     let key = wrist_ble::SixDigits::from_low_digits(913_004);
-    h.at(1_100, Input::Passkey(key));
+    h.at(1_100, Input::Passkey(link, key));
     assert_eq!(h.ops.last(), Some(&Op::Passkey(link, key)));
 }
 
@@ -204,8 +204,9 @@ impl Pages {
         Self { nav: wrist_logic::pages::Nav::with(&wrist_logic::pages::Page::ALL) }
     }
 
-    fn pairing(h: &Harness) -> wrist_logic::pages::Pairing {
-        wrist_logic::pages::Pairing::of(status(&h.core.state, h.now).phone)
+    /// Each link's pairing, as the firmware gives the pages it.
+    fn pairing(h: &Harness) -> wrist_logic::pages::Pairings {
+        wrist_logic::pages::Pairings::of(status(&h.core.state, h.now).links)
     }
 
     /// The display's pass at the harness's time: the Bluetooth page's lines, and whether it has
@@ -239,7 +240,7 @@ impl Pages {
     fn yes(&mut self, h: &mut Harness, ms: u64, value: wrist_ble::SixDigits) {
         assert_eq!(self.select(h, ms), Some(wrist_logic::pages::Action::Compare(value, true)));
         h.at(ms, Input::Answer(value, true));
-        assert_eq!(Self::pairing(h), wrist_logic::pages::Pairing::Waiting);
+        assert_eq!(Self::pairing(h), wrist_logic::pages::Pairing::Waiting.into());
         let (lines, switch) = self.pass(h);
         assert!(!switch && lines.len() == 3 && lines[1].ends_with("pairing"), "{lines:?}");
     }
@@ -337,6 +338,57 @@ fn a_compared_pairing_leaves_the_switch_alone_until_it_has_ended_and_settled() {
         let (lines, switch) = pages.pass(&h);
         assert!(switch && lines.len() == 3, "{ending}: {lines:?}");
         assert_eq!(pages.select(&mut h, ends + SETTLE_MS), Some(Action::ToggleBluetooth), "{ending}");
+    }
+}
+
+/// A pairing compared on one link, the other phone's link already up: the switch is withheld
+/// until that pairing ends, however the other link reads meanwhile, and whichever slot it is in.
+#[test]
+fn another_phones_link_neither_ends_nor_prolongs_a_compared_pairings_hold() {
+    use wrist_logic::pages::{Action, Withheld, READ_MS, SETTLE_MS};
+    let (first, second) = (ConnHandle::new(0x801), ConnHandle::new(0x802));
+    let (theirs, ours) = (wrist_ble::SixDigits::from_low_digits(111_111), wrist_ble::SixDigits::from_low_digits(42_517));
+    let numeric = |link, value| Input::Radio(RadioEvent::Pairing(PairingEvent { link, step: PairingStep::Numeric(value) }));
+    // Each: the other link, up first and secure or answered at the console and still pairing;
+    // and whether the compared link is the first or the second.
+    for (other, secure, compared_second) in [(first, true, true), (second, true, false), (first, false, true), (second, false, false)] {
+        let pairing = if compared_second { second } else { first };
+        let case = format!("other secure {secure}, compared in the {} slot", if compared_second { "second" } else { "first" });
+        let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
+        let mut pages = Pages::new();
+        for (ms, link) in [(0, first), (200, second)] {
+            phone_up(&mut h, ms, link);
+            if link != other {
+                continue;
+            }
+            if secure {
+                h.at(ms + 100, Input::Radio(RadioEvent::Encryption { link, on: Ok(true) }));
+            } else {
+                h.at(ms + 50, numeric(link, theirs));
+                h.at(ms + 100, Input::Answer(theirs, true));
+            }
+        }
+        h.at(1_000, numeric(pairing, ours));
+        let (_, switch) = pages.pass(&h);
+        assert!(!switch && pages.nav.comparing(), "{case}");
+        let yes = 1_000 + READ_MS;
+        assert_eq!(pages.select(&mut h, yes), Some(Action::Compare(ours, true)), "{case}");
+        h.at(yes, Input::Answer(ours, true));
+        for after in [1_000, SETTLE_MS + 1_000] {
+            h.at(yes + after, Input::Tick);
+            let (_, switch) = pages.pass(&h);
+            assert_eq!((pages.nav.withheld(yes + after), switch), (Some(Withheld::Finishing), false), "{case}, {after} ms after the yes");
+            assert_eq!(pages.select(&mut h, yes + after), None, "{case}");
+        }
+        // Ours ends, failed, while the other's link still reads as it did.
+        let ends = yes + 3_500;
+        h.at(ends, Input::Radio(RadioEvent::Pairing(PairingEvent { link: pairing, step: PairingStep::Failed(None) })));
+        let (_, switch) = pages.pass(&h);
+        assert_eq!((pages.nav.withheld(ends), switch), (Some(Withheld::Over), false), "{case}");
+        h.at(ends + SETTLE_MS, Input::Tick);
+        let (_, switch) = pages.pass(&h);
+        assert!(switch, "{case}");
+        assert_eq!(pages.select(&mut h, ends + SETTLE_MS), Some(Action::ToggleBluetooth), "{case}");
     }
 }
 
@@ -620,7 +672,7 @@ fn a_phone_link_without_its_timing_is_up_and_asked_for_its_parameters() {
     let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
     let link = ConnHandle::new(0x801);
     h.at(1_000, Input::Radio(RadioEvent::LinkUp { link, role: LeConnRole::Peripheral, peer: phone_addr(), params: None }));
-    assert_eq!(h.core.state.phone.link(), Some(link));
+    assert_eq!(h.core.state.phones.first().map(|l| l.link), Some(link));
     h.at(1_500, Input::Radio(RadioEvent::Encryption { link, on: Ok(true) }));
     assert!(matches!(h.ops.last(), Some(Op::UpdateParams(l, _)) if *l == link), "{:?}", h.ops);
 }
@@ -657,7 +709,7 @@ fn a_resync_finds_the_phone_link_and_its_peer() {
     let new = ConnHandle::new(0x802);
     h.at(10_000, Input::Radio(RadioEvent::EventsLost));
     h.at(10_000, Input::Snapshot(Ok(snapshot_with(new, Some(false)))));
-    let Phone::Up(l) = h.core.state.phone else { panic!("{:?}", h.core.state.phone) };
+    let Some(&l) = h.core.state.phones.first() else { panic!("{:?}", h.core.state.phones) };
     assert_eq!((l.link, l.peer), (new, phone_addr()));
 }
 
@@ -678,7 +730,7 @@ fn a_central_links_ask_ends_with_its_update() {
     s.links[0] = s.links[0].map(|l| wrist_ble::LinkStatus { role: LeConnRole::Central, ..l });
     s.links[1] = s.links[0].map(|l| wrist_ble::LinkStatus { link: other, ..l });
     h.at(2_000, Input::Snapshot(Ok(s)));
-    assert_eq!(h.core.state.phone.link(), None);
+    assert_eq!(h.core.state.phones.first().map(|l| l.link), None);
     assert!(asked(&h));
     h.at(2_100, Input::Radio(RadioEvent::Params { link: other, result: Ok(PHONE) }));
     assert!(asked(&h));
@@ -775,7 +827,7 @@ fn a_security_request_refused_for_good_fails_the_pairing_at_once() {
             r => r,
         };
         h.core.step(now + Millis(10), refusal);
-        let open = h.core.state.phone.may_ask_params(now + Millis(10));
+        let open = h.core.state.phones.first().is_some_and(PhoneLink::may_ask_params);
         assert_eq!(open, fails, "{refusal:?}");
     }
 }
@@ -845,7 +897,7 @@ fn a_chip_starting_again_unasked_is_a_reset_that_takes_the_link() {
     phone_up(&mut h, 1_000, link);
     let out = h.at(2_000, Input::Radio(RadioEvent::Ready(INFO)));
     assert!(matches!(out.chip, Some(wrist_ble::policy::chip::Action::Start(_))), "{out:?}");
-    assert_eq!(h.core.state.phone.link(), None);
+    assert_eq!(h.core.state.phones.first().map(|l| l.link), None);
     assert_eq!(h.core.counters.resets, 1);
     h.ops.clear();
     h.at(2_500, started(&h.core));
@@ -930,7 +982,7 @@ fn a_snapshot_taken_after_the_events_it_holds_agrees_with_them() {
     h.at(10_001, Input::Radio(RadioEvent::LinkDown { link, reason: Reason(0x13) }));
     let before = h.ops.len();
     h.at(10_002, Input::Snapshot(Ok(none)));
-    assert_eq!(h.core.state.phone.link(), None);
+    assert_eq!(h.core.state.phones.first().map(|l| l.link), None);
     run_to(&mut h, 12_000);
     assert!(h.ops[before..].iter().any(|op| matches!(op, Op::Advertise(Some(_)))), "{:?}", h.ops);
     assert!(h.core.state.radio.advertising.is_some());
@@ -943,7 +995,7 @@ fn a_snapshot_taken_after_the_events_it_holds_agrees_with_them() {
     let before = h.ops.len();
     h.at(10_002, Input::Snapshot(Ok(snapshot_with(link, Some(false)))));
     run_to(&mut h, 12_000);
-    assert_eq!(h.core.state.phone.link(), Some(link));
+    assert_eq!(h.core.state.phones.first().map(|l| l.link), Some(link));
     assert!(!h.ops[before..].iter().any(|op| matches!(op, Op::Advertise(_))), "{:?}", h.ops);
     assert_eq!(h.core.counters.audit_mismatches, 0);
 }

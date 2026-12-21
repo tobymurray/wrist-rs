@@ -2,7 +2,7 @@
 
 use wrist_ble::{AddrKind, BdAddr, ConnHandle, Instant, LeConnRole, LinkStatus, Op, OpKind, PeerAddr, Snapshot, MAX_LINKS};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
-use wrist_ble::policy::phone::{Phone, Security};
+use wrist_ble::policy::phone::{PhoneLink, Security};
 use wrist_ble::policy::State;
 use wrist_bluenrg2::shadow::verdict::Disagreement;
 use wrist_bluenrg2::shadow::{trace, DriverOp, Observer, Shadow};
@@ -250,7 +250,21 @@ fn a_snapshot_says_the_phones_link_is_encrypted_once_seen_so() {
     assert_eq!(seen, [(300, None), (500, Some(true)), (800, None)]);
     s.event(Instant(900), ENCRYPTED);
     s.event(Instant(1_000), CUT);
-    assert!(matches!(s.state().phone, Phone::Up(l) if l.security == Security::Secure), "{:?}", s.state().phone);
+    assert!(matches!(s.state().phones.first(), Some(l) if l.security == Security::Secure), "{:?}", s.state().phones);
+}
+
+/// A second central's link coming up leaves the first's in the snapshot, each encrypted as seen.
+#[test]
+fn a_snapshot_holds_each_centrals_link() {
+    const SECOND: &[u8] = &[0x04, 0x3E, 0x13, 0x01, 0x00, 0x03, 0x08, 0x01, 0x00, 0, 0, 0, 0, 0, 0, 0x24, 0x00, 0x00, 0x00, 0xF4, 0x01, 0x00];
+    let mut s = up();
+    s.event(Instant(200), PHONE);
+    s.event(Instant(300), ENCRYPTED);
+    s.event(Instant(400), SECOND);
+    s.event(Instant(500), CUT);
+    let n = s.observer.snapshots.last().expect("no snapshot");
+    let links: Vec<_> = n.links.iter().flatten().map(|l| (l.link.raw(), l.encrypted)).collect();
+    assert_eq!(links, [(0x0801, Some(true)), (0x0803, None)]);
 }
 
 /// Encryption Change names the link it is for (Core 6.0 Vol 4 Part E §7.7.8), so a sensor's says
@@ -337,19 +351,19 @@ fn the_drivers_refusal_is_the_cores_own_answer() {
     for (status, fails) in [(0x40, true), (0x0C, false), (0x00, false)] {
         let mut s = asked_to_pair();
         s.event(Instant(5_201), &command_status(status, 0xFC8D));
-        assert_eq!(s.state().phone.may_ask_params(Instant(5_201)), fails, "status {status:02x}");
+        assert_eq!(s.state().phones.first().is_some_and(PhoneLink::may_ask_params), fails, "status {status:02x}");
     }
     let mut s = asked_to_pair();
     s.command(Instant(5_201), 0xFC8D, &[0x02, 0x08]);
     s.event(Instant(5_202), &command_status(0x40, 0xFC8D));
-    assert!(!s.state().phone.may_ask_params(Instant(5_202)), "another link's request");
+    assert!(!s.state().phones.first().is_some_and(PhoneLink::may_ask_params), "another link's request");
     let mut s = asked_to_pair();
     s.event(Instant(5_201), &command_status(0x40, 0xFC81));
-    assert!(!s.state().phone.may_ask_params(Instant(5_201)), "another command's reply");
+    assert!(!s.state().phones.first().is_some_and(PhoneLink::may_ask_params), "another command's reply");
     let mut s = asked_to_pair();
     s.command(Instant(5_201), 0xFD81, &[0x01, 0x08, 80, 0, 160, 0, 4, 0, 0x58, 0x02]);
     s.event(Instant(5_202), &command_status(0x40, 0xFD81));
-    assert!(!s.state().phone.may_ask_params(Instant(5_202)), "another kind of command on the link");
+    assert!(!s.state().phones.first().is_some_and(PhoneLink::may_ask_params), "another kind of command on the link");
     assert!(s.observer.found.is_empty(), "{:?}", s.observer.found);
 }
 
@@ -381,7 +395,7 @@ fn a_link_back_up_inside_a_lost_read_is_not_down() {
     assert_eq!(s.observer.ops.last(), Some(&(5_410, Op::RequestSecurity(ConnHandle::new(0x0801)))));
     s.command(Instant(5_410), 0xFC8D, &[0x01, 0x08]);
     s.event(Instant(5_411), &command_status(0x40, 0xFC8D));
-    assert!(s.state().phone.may_ask_params(Instant(5_411)));
+    assert!(s.state().phones.first().is_some_and(PhoneLink::may_ask_params));
 }
 
 /// `ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_REQ`'s parameters for the phone's link.
@@ -534,7 +548,7 @@ fn after_a_drivers_lost_read_the_snapshots_are_the_drivers() {
     assert_eq!(s.observer.snapshots, []);
     assert!(s.take_snapshot());
     s.snapshotted(Instant(210), Ok(drivers_snapshot(210)));
-    assert_eq!(s.state().phone.link(), Some(ConnHandle::new(0x0801)));
+    assert_eq!(s.state().phones.first().map(|l| l.link), Some(ConnHandle::new(0x0801)));
     assert_eq!(s.state().radio.advertising, None);
     s.event(Instant(300), CUT);
     assert_eq!(s.observer.snapshots.len(), 1);
@@ -557,7 +571,7 @@ fn a_driven_record_takes_the_drivers_snapshots() {
     assert_eq!(s.observer.snapshots, []);
     assert!(s.take_snapshot());
     s.snapshotted(Instant(210), Ok(drivers_snapshot(210)));
-    assert_eq!(s.state().phone.link(), Some(ConnHandle::new(0x0801)));
+    assert_eq!(s.state().phones.first().map(|l| l.link), Some(ConnHandle::new(0x0801)));
     s.driven(false);
     s.event(Instant(300), CUT);
     assert_eq!(s.observer.snapshots.len(), 2);

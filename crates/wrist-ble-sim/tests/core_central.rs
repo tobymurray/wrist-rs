@@ -9,7 +9,7 @@ use wrist_ble::policy::engine::{Core, Input, CENTRAL_RECORD, CONNECT_BUDGET, CON
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal, Want};
 use wrist_ble::policy::plan::Verdict;
 use wrist_ble::policy::peripheral::{attempt_window, Phase, Stage, StopReason, Then, GIVE_UP};
-use wrist_ble::policy::phone::SETTLE;
+use wrist_ble::policy::phone::{PhoneLink, MAX_PHONES, SETTLE};
 use wrist_ble::policy::profile::{Profile, SecurityNeed, Silence, HEART_RATE};
 use wrist_bluenrg2::shadow::menu::{interval_now_ask, MENU};
 use wrist_bluenrg2::{Scheduler, CAPABILITIES, INFO};
@@ -315,7 +315,7 @@ fn an_encrypted_profile_is_secured_once_before_discovery() {
     assert!(matches!(b.stage(), Stage::Linked { phase: Phase::Securing, .. }), "{:?}", b.stage());
     b.event(RadioEvent::Encryption { link: link(), on: Ok(true) });
     assert!(matches!(b.last(), Some(Op::Discover(_, DiscoverWhat::Service(_)))), "{:?}", b.ops);
-    assert_eq!(b.core.state.phone.link(), None, "the strap's encryption is not the phone's");
+    assert_eq!(b.core.state.phones.first().map(|l| l.link), None, "the strap's encryption is not the phone's");
 }
 
 #[test]
@@ -745,11 +745,11 @@ fn a_fixture_keeps_a_straps_record_without_its_address() {
 fn a_strap_is_kept_as_its_slots_kind() {
     let watch = Bench::live(Power::Battery);
     let mut out = [0; CENTRAL_RECORD];
-    let kept = wrist_bluenrg2::shadow::kept_record(&watch.core, watch.core.goals(), 3, &mut out);
+    let kept = wrist_bluenrg2::shadow::kept_record(&watch.core, watch.core.goals(), 2 + MAX_PHONES, &mut out);
     let n = watch.core.central_record(0, &mut [0; CENTRAL_RECORD]);
     assert_eq!(kept, (wrist_bluenrg2::shadow::record::CENTRALS[0], n));
     assert!(n > 0);
-    assert_eq!(wrist_bluenrg2::shadow::kept_record(&watch.core, watch.core.goals(), 4, &mut out), (wrist_bluenrg2::shadow::record::CENTRALS[1], 0));
+    assert_eq!(wrist_bluenrg2::shadow::kept_record(&watch.core, watch.core.goals(), 3 + MAX_PHONES, &mut out), (wrist_bluenrg2::shadow::record::CENTRALS[1], 0));
 }
 
 /// A peripheral not live has an empty record, which resumes nothing.
@@ -1013,7 +1013,7 @@ fn a_central_links_refused_update_leaves_the_phones_asks_alone() {
         b.open.retain(|(_, op)| !matches!(op, Op::UpdateParams(l, _) if *l == phone_link()));
         // 7.5 ms, outside every ask of the phone.
         let p = LinkParams { interval: Duration::from_u16(6), latency: 0, timeout: Duration::from_u16(500) };
-        assert!(b.core.phone_want().is_some_and(|w| w.interval_min().as_u16() > 6));
+        assert!(b.core.phone_want(phone_link()).is_some_and(|w| w.interval_min().as_u16() > 6));
         b.event(RadioEvent::Params { link: phone_link(), result: Ok(p) });
         // The strap's link re-timed again, refused.
         if let Some(c) = b.core.state.centrals.links.iter_mut().flatten().next() {
@@ -1037,7 +1037,7 @@ fn refusals_on_a_straps_link_hold_that_link_alone() {
     phone_up(&mut b);
     b.event(RadioEvent::Encryption { link: phone_link(), on: Ok(true) });
     b.run_to(b.now.0 + 2_000);
-    let want = b.core.phone_want().expect("a want");
+    let want = b.core.phone_want(phone_link()).expect("a want");
     b.event(RadioEvent::ParamsAnswered { link: phone_link(), accepted: true });
     b.open.retain(|(_, op)| !matches!(op, Op::UpdateParams(..)));
     b.event(RadioEvent::Params { link: phone_link(), result: Ok(LinkParams { interval: want.interval_max(), latency: want.latency(), timeout: want.timeout() }) });
@@ -1053,7 +1053,7 @@ fn refusals_on_a_straps_link_hold_that_link_alone() {
     }
     assert_eq!(retimes(&b) - before, usize::from(REFUSALS), "{:?}", b.ops);
     assert_eq!(b.core.counters.resets, 0);
-    assert_eq!(b.core.state.phone.link(), Some(phone_link()));
+    assert_eq!(b.core.state.phones.first().map(|l| l.link), Some(phone_link()));
     assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
     b.refuse = None;
     b.feed(Input::IntervalNow(interval_now_ask(8, 8).expect("an ask")));
@@ -1157,7 +1157,7 @@ fn refused_discoveries_on_a_straps_links_leave_the_chip_alone() {
     assert_eq!(b.core.counters.refused, u32::from(REFUSALS) + 1);
     assert!(links > usize::from(REFUSALS));
     assert_eq!(b.core.counters.resets, 0);
-    assert_eq!(b.core.state.phone.link(), Some(phone_link()));
+    assert_eq!(b.core.state.phones.first().map(|l| l.link), Some(phone_link()));
 }
 
 /// A phone encrypted, its link as wanted: nothing else wakes the core when the link settles.
@@ -1166,14 +1166,14 @@ fn the_core_wakes_when_the_phone_has_settled() {
     let mut b = Bench { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
     b.feed(Input::Goals(Goals { radio_on: true, power: Power::Battery, ..Goals::OFF }));
     b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
-    let want = b.core.phone_want().expect("an ask of the phone");
+    let want = b.core.phone_want(phone_link()).expect("an ask of the phone");
     let peer = PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([7, 7, 7, 7, 7, 0xC0]) };
     let params = LinkParams { interval: want.interval_max(), latency: want.latency(), timeout: want.timeout() };
     b.event(RadioEvent::LinkUp { link: phone_link(), role: LeConnRole::Peripheral, peer, params: Some(params) });
     b.event(RadioEvent::Encryption { link: phone_link(), on: Ok(true) });
     b.event(RadioEvent::Pairing(PairingEvent { link: phone_link(), step: PairingStep::Complete }));
     b.want(&HEART_RATE);
-    let settled = b.core.state.phone.settled_at().expect("linked");
+    let settled = b.core.state.phones.first().map(PhoneLink::settled_at).expect("linked");
     while let Some(n) = b.next.filter(|&n| n <= settled) {
         assert!(n > b.now, "the core asks to wake now, again: {n:?}");
         b.now = n;

@@ -4,7 +4,6 @@
 use bluenrg2::{permission, props};
 use wrist_ble::{BluetoothUuid, Cccd, ConnHandle, CharDecl, Permission, Props, ServerAttr, ServiceDecl, ATT_MAX_VALUE};
 use bluenrg2::hal::LinkStatus;
-use wrist_bluenrg2::commands::MAX_PARAMS;
 use wrist_bluenrg2::gatt::{add_char, add_service, config_read, initial, read_config, records, set_value, Handles, Part, MAX_CHARS};
 use wrist_bluenrg2::wake::ble::server::{device_information, services, CONSOLE, RX, TX};
 
@@ -122,13 +121,12 @@ fn a_configuration_read_back_is_the_descriptors_two_bytes() {
 }
 
 #[test]
-fn a_value_fits_one_notification_or_is_refused() {
+fn a_value_fits_one_attribute_or_is_refused() {
     let full = [7u8; ATT_MAX_VALUE];
     let c = set_value(0x20, 0x24, &full).unwrap();
     assert_eq!(c.params()[..6], [0x20, 0x00, 0x24, 0x00, 0x00, 244]);
     assert_eq!(&c.params()[6..], &full[..]);
     assert_eq!(set_value(0x20, 0x24, &[7u8; ATT_MAX_VALUE + 1]), None);
-    assert_eq!(c.params().len(), MAX_PARAMS, "the longest command fills the buffer exactly");
     assert_eq!(initial(0x20, 0x24, &CONSOLE.chars[0]), None, "RX starts empty");
 }
 

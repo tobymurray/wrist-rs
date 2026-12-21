@@ -316,7 +316,7 @@ fn a_storm_on_one_link_still_alarms() {
         told.extend(alarms(&outs));
         ms += 500;
     }
-    assert_eq!(b.core.state.phone.link(), Some(link));
+    assert_eq!(b.core.state.phones.first().map(|l| l.link), Some(link));
     assert_eq!(told, [Invariant::BoundedEffort], "peak {} at {ms}", b.core.tally.commands_peak);
 }
 

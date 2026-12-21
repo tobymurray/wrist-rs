@@ -238,7 +238,7 @@ impl Link<'_> {
         self.read(Probe::Firmware).await;
         self.read(Probe::Updater).await;
         if connected() {
-            let p = self.shadow.phone_params();
+            let p = self.console_link().and_then(|l| self.shadow.phone_params(l));
             return self.read_anchor(Beside::Link { interval: p.map_or(0, |p| p.interval.as_u16()), latency: p.map_or(0, |p| p.latency) }).await;
         }
         self.testing(true);
@@ -415,7 +415,7 @@ impl Link<'_> {
 
     /// `ACI_GAP_TERMINATE` with `reason`, and the chip's status.
     pub(super) async fn probe_drop(&mut self, reason: u8) {
-        let Some(link) = self.shadow.state().phone.link() else {
+        let Some(link) = self.console_link() else {
             return self.uart.write_line("[ble] probe drop: not connected");
         };
         let h = link.raw().to_le_bytes();
@@ -450,7 +450,7 @@ impl Link<'_> {
             return self.uart.write_line("[ble] probe matrix: the core has an operation in flight; try again");
         }
         let newest = |l: &ConnHandle| self.chip.translator().role(*l) == Some(LeConnRole::Peripheral);
-        let Some(link) = self.shadow.state().phone.link().filter(newest) else {
+        let Some(link) = self.console_link().filter(newest).filter(|_| self.shadow.state().phones.links().count() == 1) else {
             return self.uart.write_line("[ble] probe matrix: the core's link is not the newest; one central only");
         };
         self.matrix_handle = link.raw();
@@ -494,7 +494,7 @@ impl Link<'_> {
         };
         self.events_for(HOLD_MS, |_| !connected()).await;
         let second = self.anchor_reply().await;
-        let link_up = self.shadow.state().phone.link().is_some_and(|l| l.raw() == self.matrix_handle);
+        let link_up = self.console_link().is_some_and(|l| l.raw() == self.matrix_handle);
         write(self.uart, Matrix { cell, update, advertising, anchors: [params(first.as_ref()), params(second.as_ref())], link_up });
         if advertising == Some(0) {
             let _ = self.command(ACI_GAP_SET_NON_DISCOVERABLE, &[]).await;

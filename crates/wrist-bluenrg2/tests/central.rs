@@ -401,3 +401,19 @@ fn a_link_is_held_as_its_role_until_the_next_one_goes_and_a_resync_names_them() 
     assert!(t.request(strap()).is_some());
     assert!(t.request(ConnHandle::new(0x0809)).is_none());
 }
+
+/// The chip holds two centrals: each link is a peripheral's until its own end.
+#[test]
+fn each_of_two_centrals_links_is_a_peripherals() {
+    use wrist_ble::LeConnRole::Peripheral;
+    let (first, second) = (phone(), ConnHandle::new(0x0803));
+    let mut t = Translator::new(INFO);
+    t.event(&connection(first, 1));
+    t.event(&connection(second, 1));
+    assert_eq!((t.role(first), t.role(second)), (Some(Peripheral), Some(Peripheral)));
+    t.event(&hci(0x05, &[0x00, 0x03, 0x08, 0x13]));
+    assert_eq!((t.role(first), t.role(second), t.held_as(second)), (Some(Peripheral), None, Some(Peripheral)));
+    t.event(&connection(second, 1));
+    t.event(&hci(0x05, &[0x00, 0x01, 0x08, 0x13]));
+    assert_eq!((t.role(first), t.role(second)), (None, Some(Peripheral)));
+}

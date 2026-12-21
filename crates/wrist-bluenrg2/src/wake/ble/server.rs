@@ -1,7 +1,7 @@
 //! The watch's GATT server: Device Information, and the console in the Nordic UART Service's shape.
 
 use wrist_ble::bt_hci::uuid::BluetoothUuid128;
-use wrist_ble::policy::phone::{Phone, PhoneLink, Security};
+use wrist_ble::policy::phone::{PhoneLink, Security};
 use wrist_ble::policy::State;
 use wrist_ble::{BluetoothUuid, Cccd, CharDecl, ConnHandle, Instant, Permission, Props, RadioEvent, ServerAttr, ServiceDecl};
 
@@ -11,6 +11,9 @@ const MAX_STRING: usize = 32;
 pub const CONSOLE_VALUE_LEN: usize = wrist_ble::ATT_MAX_VALUE;
 #[allow(clippy::cast_possible_truncation, reason = "under one MTU")]
 const CONSOLE_MAX_LEN: u16 = CONSOLE_VALUE_LEN as u16;
+/// The most of the console's output one notification carries.
+pub const CONSOLE_NOTIFY_LEN: usize = crate::gatt::NOTIFY_MAX_VALUE;
+const _: () = assert!(CONSOLE_NOTIFY_LEN <= CONSOLE_VALUE_LEN);
 
 /// `6E40000x-B5A3-F393-E0A9-E50E24DCCA9E`, little-endian, with `x` = `last`.
 const fn nus(last: u8) -> BluetoothUuid {
@@ -62,11 +65,12 @@ pub const fn services(device_information: &'static [CharDecl; 3]) -> [ServiceDec
 pub const RX: ServerAttr = ServerAttr(3);
 pub const TX: ServerAttr = ServerAttr(4);
 
-/// Whether the phone's link is subscribed to TX: by its own write, or by its bond's, read back once
-/// the link is encrypted (HARDWARE.md).
+/// Whether the console's link is subscribed to TX: by its own write, or by its bond's, read back
+/// once the link is encrypted (HARDWARE.md). The console is one, and the phone link held longest
+/// has it ([`wrist_ble::policy::phone::Phones::first`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Subscription {
-    /// The phone's link and when it came up, as a restarted chip gives its handles again.
+    /// The console's link and when it came up, as a restarted chip gives its handles again.
     link: Option<(ConnHandle, Instant)>,
     on: bool,
     read: Read,
@@ -92,17 +96,14 @@ const READS: u8 = 3;
 
 impl Subscription {
     fn follow(&mut self, state: &State) -> Option<ConnHandle> {
-        let link = match state.phone {
-            Phone::Up(l) => Some((l.link, l.since)),
-            Phone::Off | Phone::Discoverable => None,
-        };
+        let link = state.phones.first().map(|l| (l.link, l.since));
         if link != self.link {
             *self = Self { link, ..Self::default() };
         }
         link.map(|(l, _)| l)
     }
 
-    /// `event`, after `state` took it: a write of TX's descriptor on the phone's link, or events
+    /// `event`, after `state` took it: a write of TX's descriptor on the console's link, or events
     /// lost, among them perhaps such a write, so the descriptor is read again.
     pub fn saw(&mut self, state: &State, event: &RadioEvent) {
         let phone = self.follow(state);
@@ -118,7 +119,7 @@ impl Subscription {
         }
     }
 
-    /// The link whose descriptor to read now: the phone's, encrypted, until a read answers.
+    /// The link whose descriptor to read now: the console's, encrypted, until a read answers.
     pub fn due(&mut self, state: &State) -> Option<ConnHandle> {
         let link = self.follow(state).filter(|_| encrypted(state))?;
         let Read::Due(failed) = self.read else { return None };
@@ -139,7 +140,7 @@ impl Subscription {
         }
     }
 
-    /// Whether the console's output goes to the phone: subscribed over an encrypted link.
+    /// Whether the console's output goes to its link: subscribed over an encrypted link.
     #[must_use]
     pub fn mirror(&self, state: &State) -> bool {
         let mut now = *self;
@@ -148,5 +149,5 @@ impl Subscription {
 }
 
 fn encrypted(state: &State) -> bool {
-    matches!(state.phone, Phone::Up(PhoneLink { security: Security::Secure, .. }))
+    matches!(state.phones.first(), Some(PhoneLink { security: Security::Secure, .. }))
 }
