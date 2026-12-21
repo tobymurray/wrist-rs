@@ -28,7 +28,9 @@ pub struct Checks {
     /// Since when the status has contradicted the truth, by what it claims.
     wrong_since: Option<(Instant, &'static str)>,
     disturbed: Instant,
+    /// When the latest of the phones' links on air came up, and how many there are.
     phone_up: Option<Instant>,
+    phones: usize,
     /// The state as the last step left it, and when.
     before: Option<(State, Instant)>,
 }
@@ -107,12 +109,13 @@ impl Checks {
         if self.commands.len() > COMMANDS_PER_MINUTE as usize {
             return Err(format!("bounded effort: {} commands in a minute", self.commands.len()));
         }
-        let phone = fake.phone_link();
-        match (phone, self.phone_up) {
-            (Some(_), None) => self.phone_up = Some(now),
-            (None, Some(_)) => self.phone_up = None,
-            _ => {}
+        let phones = fake.phone_links().count();
+        if phones > self.phones {
+            self.phone_up = Some(now);
+        } else if phones == 0 {
+            self.phone_up = None;
         }
+        self.phones = phones;
         if let Some(p) = core.pending().into_iter().chain(core.passed()).find(|p| now > p.deadline + Millis(1_000)) {
             return Err(format!("nothing silent: {:?} past its deadline", p.op));
         }
@@ -169,7 +172,7 @@ impl Checks {
     fn truthful(&mut self, core: &Core<'_>, fake: &Fake, now: Instant) -> Result<(), String> {
         let s = status(&core.state, now);
         let wrong = match s.phone {
-            PhoneStatus::Connected if fake.phone_link().is_none_or(|(_, enc)| !enc) => Some("connected"),
+            PhoneStatus::Connected if !fake.phone_links().any(|(_, enc)| enc) => Some("connected"),
             PhoneStatus::Securing | PhoneStatus::Unsecured { .. } | PhoneStatus::Pairing { .. } if fake.phone_link().is_none() => Some("a phone link"),
             PhoneStatus::Discoverable { interval_ms: Some(_) } if fake.advertising().is_none() || fake.phone_link().is_some() => Some("discoverable"),
             PhoneStatus::Unreachable { .. } if matches!(core.state.chip.state, Chip::Ready(_)) && (fake.advertising().is_some() || fake.phone_link().is_some()) => {

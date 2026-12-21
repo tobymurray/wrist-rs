@@ -289,7 +289,7 @@ fn peer_states() -> Vec<(&'static str, PeerState)> {
 fn core(phone: PhoneStatus, peer: Option<PeerState>) -> CoreStatus {
     let mut peers = [None; 3];
     peers[0] = peer.map(|state| PeerStatus { kind: Kind::HeartRate, unit: "bpm", state });
-    CoreStatus { radio: if phone == PhoneStatus::Off { RadioStatus::Off } else { RadioStatus::Ok }, phone, peers, plan: PlanHealth::Ok, drift: Millis(0) }
+    CoreStatus { radio: if phone == PhoneStatus::Off { RadioStatus::Off } else { RadioStatus::Ok }, phone, links: [None; 2], peers, plan: PlanHealth::Ok, drift: Millis(0) }
 }
 
 fn text_frame(glass: &Glass, clip: Clip) -> Vec<u8> {

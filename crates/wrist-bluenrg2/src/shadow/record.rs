@@ -4,15 +4,16 @@
 use core::fmt::{self, Write};
 
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal, Want, MAX_PERIPHERALS};
+use wrist_ble::policy::phone::MAX_PHONES;
 use wrist_ble::policy::profile::{self, Kind, Machine};
-use wrist_ble::{AddrKind, BdAddr, Millis, PeerAddr, SixDigits, Slots};
+use wrist_ble::{AddrKind, BdAddr, ConnHandle, Millis, PeerAddr, SixDigits, Slots};
 
 /// The most of a record's bytes kept; the rest is only counted.
 pub const KEPT: usize = 40;
 
-/// The bytes kept of a console notification: its command's header, handle and offset. The core
+/// The bytes kept of a console notification: its command's header, link and handles. The core
 /// reads no more of it, and the console's own traffic would otherwise fill the ring.
-pub const NOTIFY_KEPT: usize = 8;
+pub const NOTIFY_KEPT: usize = 10;
 
 /// A record's header: its length, its time in ms, its kind, and its bytes before cutting.
 const HEADER: usize = 1 + 8 + 1 + 2;
@@ -28,7 +29,7 @@ pub const LOST: u8 = b'l';
 pub const SNAPSHOT: u8 = b's';
 /// The core's goals ([`encode_goals`]), its timing (power, transfer), the radio on or off, the
 /// comparison's answer ([`encode_answer`]), the driver's passkey ([`encode_passkey`]),
-/// `ble interval now` (min, max), `ble disconnect`, and the phone's pairing refused.
+/// `ble interval now` (min, max), `ble disconnect`, and a link's pairing refused ([`encode_link`]).
 pub const GOALS: u8 = b'G';
 pub const TIMING: u8 = b'g';
 pub const RADIO: u8 = b'o';
@@ -47,15 +48,15 @@ pub const RETRY: u8 = b'y';
 pub const PEER_RETRY: u8 = b'p';
 /// `ble selftest` or a probe takes the chip (1) or gives it back (0): [`crate::shadow::Shadow::testing`].
 pub const SELFTEST: u8 = b't';
-/// The core's own view of the chip, as [`super::trace::encode`] writes a snapshot, and of the
-/// phone's link ([`wrist_ble::policy::engine::Core::phone_record`]), each as it changes.
+/// The core's own view of the chip, as [`super::trace::encode`] writes a snapshot, and of each
+/// slot's phone link ([`wrist_ble::policy::engine::Core::phone_record`]), each as it changes.
 pub const VIEW: u8 = b'v';
-pub const PHONE: u8 = b'P';
+pub const PHONES: [u8; MAX_PHONES] = *b"PQ";
 /// Each slot's wanted peripheral's link ([`wrist_ble::policy::engine::Core::central_record`]).
 pub const CENTRALS: [u8; MAX_PERIPHERALS] = *b"CDE";
 
-const KINDS: [u8; 25] = [
-    COMMAND, EVENT, RESET, BOOT, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, PASSKEY, INTERVAL_NOW, DISCONNECT, REFUSE, GAP, START_FAILED, RETRY, SELFTEST, PEER_RETRY, VIEW, PHONE,
+const KINDS: [u8; 26] = [
+    COMMAND, EVENT, RESET, BOOT, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, PASSKEY, INTERVAL_NOW, DISCONNECT, REFUSE, GAP, START_FAILED, RETRY, SELFTEST, PEER_RETRY, VIEW, PHONES[0], PHONES[1],
     CENTRALS[0], CENTRALS[1], CENTRALS[2],
 ];
 
@@ -149,9 +150,9 @@ pub enum Next {
 }
 
 /// The kinds whose latest record stands for every one before it, in the order a checkpoint
-/// writes them: the core's goals, a selftest, and the core's view of the chip, of the phone's
+/// writes them: the core's goals, a selftest, and the core's view of the chip, of each phone's
 /// link and of each peripheral's, one for each slot.
-pub const FOLDED: [u8; 4 + MAX_PERIPHERALS] = [GOALS, SELFTEST, VIEW, PHONE, CENTRALS[0], CENTRALS[1], CENTRALS[2]];
+pub const FOLDED: [u8; 3 + MAX_PHONES + MAX_PERIPHERALS] = [GOALS, SELFTEST, VIEW, PHONES[0], PHONES[1], CENTRALS[0], CENTRALS[1], CENTRALS[2]];
 
 /// What records left of each [`FOLDED`] kind, as the shadow takes them; all zero when empty, so a
 /// ring holding one takes no flash.
@@ -176,8 +177,8 @@ fn part(kind: u8) -> u8 {
 }
 
 /// The parts of the core's view: the chip's and the links', each read against the others.
-const VIEW_PARTS: u8 = 0b111_1100;
-const _: () = assert!(FOLDED[2] == VIEW && FOLDED[3] == PHONE);
+const VIEW_PARTS: u8 = 0b1111_1100;
+const _: () = assert!(FOLDED[2] == VIEW && FOLDED.len() == 8);
 
 impl State {
     const NONE: Self = Self([Latest::NONE; FOLDED.len()]);
@@ -431,15 +432,40 @@ pub fn decode_answer(bytes: &[u8]) -> Option<(SixDigits, bool)> {
     }
 }
 
+/// The link, then the passkey for its pairing.
 #[must_use]
-pub fn encode_passkey(key: SixDigits) -> [u8; 4] {
-    key.get().to_le_bytes()
+pub fn encode_passkey(link: ConnHandle, key: SixDigits) -> [u8; 6] {
+    let mut out = [0; 6];
+    out[..2].copy_from_slice(&encode_link(link));
+    out[2..].copy_from_slice(&key.get().to_le_bytes());
+    out
 }
 
-/// The passkey [`encode_passkey`] wrote; `None` if `bytes` are not one.
+/// The link and passkey [`encode_passkey`] wrote; `None` if `bytes` are not one.
 #[must_use]
-pub fn decode_passkey(bytes: &[u8]) -> Option<SixDigits> {
-    digits(bytes.try_into().ok()?)
+pub fn decode_passkey(bytes: &[u8]) -> Option<(ConnHandle, SixDigits)> {
+    let (link, key) = bytes.split_first_chunk::<2>()?;
+    Some((decode_link(link)?, digits(key.try_into().ok()?)?))
+}
+
+#[must_use]
+pub fn encode_link(link: ConnHandle) -> [u8; 2] {
+    link.raw().to_le_bytes()
+}
+
+/// The link [`encode_link`] wrote; `None` if `bytes` are not one.
+#[must_use]
+pub fn decode_link(bytes: &[u8]) -> Option<ConnHandle> {
+    let raw = u16::from_le_bytes(bytes.try_into().ok()?);
+    // Core Vol 4 Part E §5.4.2: a handle is at most 0x0EFF.
+    (raw <= 0x0EFF).then(|| ConnHandle::new(raw))
+}
+
+/// Whether records of `kind` are part of the core's view: the chip's, a phone link's or a
+/// peripheral's.
+#[must_use]
+pub fn of_view(kind: u8) -> bool {
+    part(kind) & VIEW_PARTS != 0
 }
 
 fn digits(bytes: [u8; 4]) -> Option<SixDigits> {
@@ -536,7 +562,7 @@ fn kind_of(code: u8) -> Option<Kind> {
 /// How many bytes of a record of `kind` to keep: a console notification's header only.
 #[must_use]
 pub fn kept(kind: u8, bytes: &[u8]) -> usize {
-    let notify = kind == COMMAND && bytes.get(1..3) == Some(&bluenrg2::opcode::ACI_GATT_UPDATE_CHAR_VALUE.to_le_bytes()[..]);
+    let notify = kind == COMMAND && bytes.get(1..3) == Some(&bluenrg2::opcode::ACI_GATT_UPDATE_CHAR_VALUE_EXT.to_le_bytes()[..]);
     if notify {
         NOTIFY_KEPT
     } else {

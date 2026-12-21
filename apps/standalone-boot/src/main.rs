@@ -1296,12 +1296,12 @@ fn apply_zone_change(uart: Uart) {
     }
 }
 
-/// The phone's pairing, from the status the Bluetooth page shows.
-fn pairing() -> wrist_logic::pages::Pairing {
+/// Each phone's link's pairing.
+fn pairing() -> wrist_logic::pages::Pairings {
     #[cfg(feature = "ble")]
-    return wrist_logic::pages::Pairing::of(ble::page().phone);
+    return ble::pairings();
     #[cfg(not(feature = "ble"))]
-    wrist_logic::pages::Pairing::None
+    wrist_logic::pages::Pairings::NONE
 }
 
 fn act(uart: Uart, action: Action) {

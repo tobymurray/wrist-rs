@@ -50,6 +50,8 @@ pub enum Note {
     CentralInUpdate(ConnHandle),
     /// The chip's answer to a peer's parameter request went on air as a refusal.
     RejectedOnAir(ConnHandle),
+    /// A notification went on air to the link, which was subscribed.
+    Notified(ConnHandle),
     LinkDown { link: ConnHandle, reason: Reason },
     Reset,
     Unpredicted(Change),
@@ -105,6 +107,8 @@ enum Do {
     Done(OpId, Result<Outcome, Failure>),
     Deadline(OpId),
     Emit(RadioEvent),
+    /// The chip's bond-lost event, which names no link, for `link` while it is up.
+    BondLost(ConnHandle),
     PhoneConnects(usize),
     EncryptStart(ConnHandle),
     EncryptDone(ConnHandle),
@@ -315,7 +319,18 @@ impl Fake {
 
     #[must_use]
     pub fn phone_link(&self) -> Option<(ConnHandle, bool)> {
-        self.links.iter().flatten().find(|l| l.role == LeConnRole::Peripheral).map(|l| (l.handle, l.encrypted))
+        self.phone_links().next()
+    }
+
+    /// Each phone's link, and whether it is encrypted.
+    pub fn phone_links(&self) -> impl Iterator<Item = (ConnHandle, bool)> + '_ {
+        self.links.iter().flatten().filter(|l| l.role == LeConnRole::Peripheral).map(|l| (l.handle, l.encrypted))
+    }
+
+    /// The link of the phone [`Self::phone_arrives`] or [`Self::phone_joins`] gave as `i`.
+    #[must_use]
+    pub fn link_of(&self, i: usize) -> Option<ConnHandle> {
+        self.phones.get(i)?.link
     }
 
     /// Whether `link` has encryption under way on air.
@@ -432,6 +447,17 @@ impl Fake {
         p.wants = true;
         p.gone = false;
         self.try_phone(i);
+        i
+    }
+
+    /// A phone that connects now beside a phone's link that is up, as to advertising the chip was
+    /// given beside it, which the core does not ask for; with no link up it arrives.
+    pub fn phone_joins(&mut self, phone: Phone) -> usize {
+        let beside = self.phone_link().is_some();
+        let i = self.phone_arrives(phone);
+        if beside {
+            self.connect(i);
+        }
         i
     }
 
@@ -609,6 +635,11 @@ impl Fake {
             Op::RequestSecurity(l) => self.request_security(op, l),
             Op::AllowRebond(_) | Op::Passkey(..) | Op::Bonds(_) | Op::Notify(..) => {
                 let id = self.accept(op);
+                if let Op::Notify(l, ..) = op {
+                    if self.link(l).is_some_and(|l| l.console) {
+                        self.notes.push((self.now, Note::Notified(l)));
+                    }
+                }
                 let outcome = if let Op::Bonds(_) = op { Outcome::Bonds(u8::from(self.phones.iter().any(|p| p.phone.keys == Keys::Bonded))) } else { Outcome::Done };
                 self.done_after(id, ms(1), Ok(outcome));
                 Ok(id)
@@ -889,9 +920,14 @@ impl Fake {
                     self.emit(RadioEvent::Done(id, Err(failure(FailureKind::Timeout, 0xFF))));
                 }
             }
+            Do::BondLost(l) => {
+                if self.link(l).is_some() {
+                    self.emit(RadioEvent::BondLost);
+                }
+            }
             Do::Emit(e) => {
                 let link = match e {
-                    RadioEvent::DataLength { link, .. } | RadioEvent::BondLost(link) | RadioEvent::Pairing(PairingEvent { link, .. }) => Some(link),
+                    RadioEvent::DataLength { link, .. } | RadioEvent::Pairing(PairingEvent { link, .. }) => Some(link),
                     _ => None,
                 };
                 // Nothing is reported on a link after it is down.
@@ -1097,6 +1133,12 @@ impl Fake {
         if !p.wants || p.link.is_some() || p.gone || self.power != Power::Ready || self.advertising().is_none() {
             return;
         }
+        self.connect(i);
+    }
+
+    /// The link of a phone that wants one and has none comes up, the chip up.
+    fn connect(&mut self, i: usize) {
+        let p = self.phones[i];
         if Scheduler.admit(self.acts.get(), &Change::PeripheralUp).is_err() {
             return;
         }
@@ -1147,12 +1189,15 @@ impl Fake {
         let Peer::Phone(i) = link.peer else { return };
         let phone = self.phones[i].phone;
         if phone.keys == Keys::PhoneLost {
-            let lost = RadioEvent::BondLost(l);
             let failed = RadioEvent::Pairing(PairingEvent { link: l, step: PairingStep::Failed(None) });
-            let (a, b) = if phone.bond_lost_first { (lost, failed) } else { (failed, lost) };
-            self.emit(a);
             let gap = self.rng.range(5, 2_000);
-            self.after(ms(gap), Do::Emit(b));
+            if phone.bond_lost_first {
+                self.emit(RadioEvent::BondLost);
+                self.after(ms(gap), Do::Emit(failed));
+            } else {
+                self.emit(failed);
+                self.after(ms(gap), Do::BondLost(l));
+            }
             self.phones[i].phone.keys = Keys::None;
             self.phones[i].console = false;
             self.end_security(l);

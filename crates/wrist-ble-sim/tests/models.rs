@@ -5,7 +5,7 @@ use wrist_ble::{AddrKind, BdAddr, BluetoothUuid, ConnHandle, FailureKind, Instan
 use wrist_ble::policy::chip::{self, Chip, ChipMachine, RESETS_PER_HOUR, RETRY_PROVEN};
 use wrist_ble::policy::goals::Power;
 use wrist_ble::policy::peripheral::{self, Ctx, Event as E, Peripheral, Stage, GIVE_UP};
-use wrist_ble::policy::phone::{self, Phone, Security};
+use wrist_ble::policy::phone::{self, PhoneLink, Security};
 use wrist_ble::policy::plan::Conflict;
 use wrist_ble::policy::profile::{Cadence, Contact, Kind, Profile, Reading, SecurityNeed, Silence};
 use wrist_ble::policy::status::{peer_state, PeerState};
@@ -218,7 +218,7 @@ fn every_peripheral_in_a_workout_ends_live_or_stopped() {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct PhoneModel {
-    phone: Phone,
+    phone: phone::Phones,
     now: Instant,
     acts: u8,
     up: bool,
@@ -244,7 +244,7 @@ impl Model for Phones {
     type Action = PhoneAct;
 
     fn init_states(&self) -> Vec<PhoneModel> {
-        let phone = Phone::Off.step(Instant(0), phone::Event::RadioOn).0;
+        let phone = phone::Phones::OFF.step(Instant(0), phone::Event::RadioOn).0;
         vec![PhoneModel { phone, now: Instant(0), acts: 0, up: false, encrypted: Some(false), told: 0, showing: None }]
     }
 
@@ -267,8 +267,8 @@ impl Model for Phones {
                 phone::Event::ParamsChanged(link()),
                 phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(1), true),
                 phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(3), true),
-                phone::Event::Refuse,
-                phone::Event::Passkey(wrist_ble::SixDigits::from_low_digits(2)),
+                phone::Event::Refuse(link()),
+                phone::Event::Passkey(link(), wrist_ble::SixDigits::from_low_digits(2)),
                 phone::Event::Resynced(link(), Some(true)),
                 phone::Event::Resynced(link(), Some(false)),
                 phone::Event::Resynced(link(), None),
@@ -330,10 +330,10 @@ impl Model for Phones {
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
             Property::always("secure only on an encrypted link", |_, s: &PhoneModel| {
-                !matches!(s.phone, Phone::Up(l) if l.security == Security::Secure) || (s.up && s.encrypted == Some(true))
+                !matches!(s.phone.first(), Some(l) if l.security == Security::Secure) || (s.up && s.encrypted == Some(true))
             }),
             Property::always("a link of unknown security is not asked for parameters", |_, s: &PhoneModel| {
-                !matches!(s.phone, Phone::Up(l) if l.security == Security::Unknown) || !s.phone.may_ask_params(s.now)
+                !matches!(s.phone.first(), Some(l) if l.security == Security::Unknown) || !s.phone.first().is_some_and(PhoneLink::may_ask_params)
             }),
             Property::always("the lost bond told at most once a link", |_, s: &PhoneModel| s.told <= 1),
             Property::always("a comparison is answered by its backstop", |_, s: &PhoneModel| {
@@ -342,7 +342,7 @@ impl Model for Phones {
             Property::always("a comparison asks nothing past the chip's timeout", |_, s: &PhoneModel| {
                 !matches!(s.phone.ask(), Some(phone::Ask::Compare(_))) || s.showing.is_some_and(|at| s.now < at + phone::NUMERIC_DEADLINE)
             }),
-            Property::always("the machine's link is the radio's", |_, s: &PhoneModel| s.up == matches!(s.phone, Phone::Up(_))),
+            Property::always("the machine's link is the radio's", |_, s: &PhoneModel| s.up == s.phone.any()),
         ]
     }
 }

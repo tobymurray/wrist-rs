@@ -180,3 +180,26 @@ fn events_lost_while_the_read_is_asked_have_it_read_again() {
     sub.read(s.state(), link, Some(Cccd::Off));
     assert_eq!(sub.due(s.state()), Some(link), "a write may have been among them");
 }
+
+/// The console is one central's, the one linked longest: another's write of the descriptor is not
+/// its subscription, and when the first leaves the console is the other's, as the chip holds it.
+#[test]
+fn the_console_is_the_central_linked_longest_and_the_next_ones_when_it_leaves() {
+    let (first, second) = (ConnHandle::new(0x0801), ConnHandle::new(0x0802));
+    let (mut s, mut sub) = (up(), Subscription::default());
+    s.event(Instant(200), &connected(0x01));
+    s.event(Instant(300), &encrypted(0x01));
+    s.event(Instant(400), &connected(0x02));
+    s.event(Instant(500), &encrypted(0x02));
+    assert_eq!(sub.due(s.state()), Some(first));
+    sub.read(s.state(), first, Some(Cccd::Notify));
+    assert!(sub.mirror(s.state()));
+    sub.saw(s.state(), &subscribe(second, Cccd::Off));
+    assert!(sub.mirror(s.state()), "the second central's write");
+    assert_eq!(sub.due(s.state()), None);
+    s.event(Instant(600), &disconnected(0x01));
+    assert!(!sub.mirror(s.state()), "the first central's subscription went with its link");
+    assert_eq!(sub.due(s.state()), Some(second));
+    sub.read(s.state(), second, Some(Cccd::Notify));
+    assert!(sub.mirror(s.state()));
+}

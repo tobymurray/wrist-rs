@@ -126,7 +126,7 @@ pub mod ble {
                 Chip::Off => Self::Off,
                 Chip::Starting { .. } => Self::Starting,
                 Chip::Fault { .. } => Self::Failed,
-                Chip::Ready(_) if state.phone.link().is_some() => Self::Connected,
+                Chip::Ready(_) if state.phones.any() => Self::Connected,
                 Chip::Ready(_) if state.radio.advertising.is_some() => Self::Advertising,
                 Chip::Ready(_) => Self::Idle,
             }

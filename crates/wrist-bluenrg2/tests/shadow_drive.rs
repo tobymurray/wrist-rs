@@ -8,7 +8,7 @@ use wrist_ble::{
 };
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
-use wrist_ble::policy::phone::{Phone, Security, ASK_TO_PAIR_AFTER};
+use wrist_ble::policy::phone::{PhoneLink, Security, ASK_TO_PAIR_AFTER};
 use wrist_bluenrg2::shadow::verdict::{Act, Disagreement};
 use wrist_bluenrg2::shadow::{Excuse, Mode, Observer, Shadow};
 use wrist_bluenrg2::ops::refused;
@@ -133,7 +133,7 @@ fn only_an_operations_end_is_taken_from_the_drivers_reports() {
     let op = carry_out(&mut s, 100, Ok(OpId(1)));
     assert!(matches!(op, Op::Advertise(Some(_))));
     s.reported(Instant(200), RadioEvent::LinkUp { link: link(), role: wrist_ble::LeConnRole::Peripheral, peer: wrist_ble::PeerAddr { kind: wrist_ble::AddrKind::RANDOM, addr: wrist_ble::BdAddr::new([0; 6]) }, params: None });
-    assert_eq!(s.state().phone, Phone::Discoverable, "the chip's events come as packets");
+    assert!(!s.state().phones.any(), "the chip's events come as packets");
 }
 
 #[test]
@@ -172,7 +172,7 @@ fn a_refusal_in_the_stream_is_not_a_second_answer() {
     let (code, params) = sent(&op);
     s.command(Instant(1_310), code, &params);
     s.event(Instant(1_311), &command_status(0x64, L2CAP_UPDATE_REQ));
-    assert!(s.state().phone.link().is_some());
+    assert!(s.state().phones.first().map(|l| l.link).is_some());
     s.submitted(Instant(1_311), Ok(OpId(2)));
     s.advance(Instant(20_000));
     assert_eq!(s.issue(), None, "still on air: the chip's packet was not taken as its end");
@@ -220,8 +220,8 @@ fn a_security_request_refused_for_good_fails_the_pairing_at_once() {
     let (code, params) = sent(&op);
     s.command(Instant(6_002), code, &params);
     s.submitted(Instant(6_002), Err(refused(&op, Some(LeConnRole::Peripheral), BleStatus::STATUS_UNKNOWN_CONNECTION_ID)));
-    assert!(matches!(s.state().phone, Phone::Up(l) if l.security == Security::Unsecured));
-    assert!(s.state().phone.may_ask_params(Instant(6_002)));
+    assert!(matches!(s.state().phones.first(), Some(l) if l.security == Security::Unsecured));
+    assert!(s.state().phones.first().is_some_and(PhoneLink::may_ask_params));
     assert!(matches!(s.issue(), Some(Op::UpdateParams(l, _)) if l == link()));
 }
 
@@ -274,7 +274,7 @@ fn lost_events_are_resynced_from_the_drivers_snapshot() {
     s.snapshotted(Instant(2_100), Ok(snapshot(Some(link()), false)));
     assert!(!s.snapshot_wanted());
     assert_eq!(s.observer.snapshots, 1);
-    assert_eq!(s.state().phone.link(), Some(link()));
+    assert_eq!(s.state().phones.first().map(|l| l.link), Some(link()));
 }
 
 /// The chip's state as the driver read it: `phone` up as a peripheral link, `advertising` or not.
@@ -295,7 +295,7 @@ fn a_link_lost_with_the_drivers_dropped_read_is_found_and_its_end_readvertised()
     assert!(s.take_snapshot());
     s.snapshotted(Instant(1_010), Ok(snapshot(Some(link()), false)));
     assert_eq!(s.state().radio.advertising, None);
-    assert_eq!(s.state().phone.link(), Some(link()));
+    assert_eq!(s.state().phones.first().map(|l| l.link), Some(link()));
     s.event(Instant(5_000), DOWN);
     assert!(matches!(s.issue(), Some(Op::Advertise(Some(_)))));
 }
@@ -363,7 +363,7 @@ fn the_radio_shown_is_the_cores_record() {
 #[test]
 fn the_phones_parameters_are_its_links_alone() {
     let mut s = asked();
-    let interval = |s: &Shadow<Log>| s.phone_params().map(|p| (p.interval.as_u16(), p.latency));
+    let interval = |s: &Shadow<Log>| s.phone_params(link()).map(|p| (p.interval.as_u16(), p.latency));
     assert_eq!(interval(&s), Some((0x24, 0)));
     // A central link, 0x0802, and its update to 100 ms, latency 4.
     let central = [&[0x04, 0x3E, 0x13, 0x01, 0x00, 0x02, 0x08, 0x00, 0x00][..], &[1, 2, 3, 4, 5, 6, 0x50, 0x00, 0x00, 0x00, 0xF4, 0x01, 0x00]].concat();
@@ -475,7 +475,7 @@ fn a_link_reaches_the_core_while_a_selftest_has_the_chip() {
     carry_out(&mut s, 100, Ok(OpId(1)));
     s.testing(Instant(1_000), true);
     s.event(Instant(1_100), PHONE);
-    assert_eq!(s.state().phone.link(), Some(link()));
+    assert_eq!(s.state().phones.first().map(|l| l.link), Some(link()));
 }
 
 /// The chip restarting by itself while a selftest has it is the core's to answer with a start.
@@ -651,11 +651,13 @@ fn the_driver_hears_whether_its_answer_or_passkey_was_taken() {
     let mut s = driving();
     carry_out(&mut s, 100, Ok(OpId(1)));
     s.event(Instant(1_000), PHONE);
-    assert!(!s.passkey(Instant(1_050), digits), "no pairing wants one");
+    let link = ConnHandle::new(0x0801);
+    assert!(!s.passkey(Instant(1_050), link, digits), "no pairing wants one");
     s.event(Instant(1_100), &[0x04, 0xFF, 0x04, 0x02, 0x04, 0x01, 0x08]);
-    assert!(s.state().phone.wants_passkey());
-    assert!(s.passkey(Instant(1_200), digits));
-    assert!(!s.passkey(Instant(1_300), digits), "given already");
+    assert!(s.state().phones.wants_passkey().is_some());
+    assert!(!s.passkey(Instant(1_150), ConnHandle::new(0x0802), digits), "not that link's");
+    assert!(s.passkey(Instant(1_200), link, digits));
+    assert!(!s.passkey(Instant(1_300), link, digits), "given already");
 }
 
 /// The core's view of the chip is kept each time it changes, each radio activity in its place:
@@ -696,7 +698,7 @@ fn the_cores_view_is_kept_as_it_changes() {
 fn only_the_drivers_action_just_after_a_loss_is_owed_nothing() {
     use wrist_bluenrg2::shadow::verdict::NEAR;
     let mut s = asked();
-    s.caught_up(Instant(1_400), snapshot(Some(link()), false), &[], []);
+    s.caught_up(Instant(1_400), snapshot(Some(link()), false), [], []);
     s.command(Instant(1_400 + NEAR), SECURITY_REQ, &[0x01, 0x08]);
     s.command(Instant(3_000), SECURITY_REQ, &[0x01, 0x08]);
     s.advance(Instant(4_000));
@@ -709,6 +711,11 @@ fn updated(interval: u8) -> [u8; 13] {
     [0x04, 0x3E, 0x0A, 0x03, 0x00, 0x01, 0x08, interval, 0x00, 0x00, 0x00, 0xF4, 0x01]
 }
 
+/// The first phone's link as `s` last recorded it.
+fn phone_record(s: &Shadow<Log>) -> Vec<u8> {
+    s.observer.kept.iter().rfind(|(kind, _)| *kind == wrist_bluenrg2::shadow::record::PHONES[0]).expect("a phone record").1.clone()
+}
+
 /// A shadow caught up at `at` to the encrypted phone's link as `watch` last recorded it.
 fn caught_up(watch: &Shadow<Log>, at: u64) -> Shadow<Log> {
     caught_up_with(watch, at, goals())
@@ -716,13 +723,13 @@ fn caught_up(watch: &Shadow<Log>, at: u64) -> Shadow<Log> {
 
 /// [`caught_up`], to `goals`.
 fn caught_up_with(watch: &Shadow<Log>, at: u64, goals: Goals) -> Shadow<Log> {
-    let (_, phone) = watch.observer.kept.iter().rfind(|(kind, _)| *kind == wrist_bluenrg2::shadow::record::PHONE).expect("a phone record").clone();
+    let phone = phone_record(watch);
     let mut s = Shadow::new(INFO, goals, Log::default());
     s.set_goals(Instant(at), goals);
     assert!(s.seed());
     let mut view = snapshot(Some(link()), true);
     view.links[0] = view.links[0].map(|l| LinkStatus { encrypted: Some(true), ..l });
-    s.caught_up(Instant(at), view, &phone, []);
+    s.caught_up(Instant(at), view, [phone.as_slice()], []);
     s
 }
 
@@ -740,6 +747,7 @@ fn a_phones_link_caught_up_at_its_want_leaves_no_ask_open() {
     watch.event(Instant(1_500), &updated(24));
     let mut s = caught_up(&watch, 2_000);
     assert_eq!(in_flight(&s), []);
+    assert_eq!(phone_record(&s), phone_record(&watch), "the ask as the watch held it");
     let asks = s.counters().reasks;
     s.event(Instant(10_000), &updated(36));
     s.advance(Instant(14_000));
@@ -972,4 +980,60 @@ fn a_command_of_the_drivers_own_leaves_the_cores_handed_operation_waiting_for_it
     s.command(Instant(2_000), code, &params);
     s.submitted(Instant(2_000), Ok(OpId(2)));
     assert_eq!(judged(s), [Disagreement { at: 1_310, core: false, act: Act::RequestSecurity }]);
+}
+
+/// Each phone's link has a record of its own, and a core caught up to both holds both; lost
+/// events leave the snapshot the shadow makes with both links.
+#[test]
+fn two_phones_links_are_each_recorded_and_caught_up() {
+    use wrist_bluenrg2::shadow::record::PHONES;
+    const SECOND: &[u8] = &[0x04, 0x3E, 0x13, 0x01, 0x00, 0x02, 0x08, 0x01, 0x00, 0, 0, 0, 0, 0, 0, 0x24, 0x00, 0x00, 0x00, 0xF4, 0x01, 0x00];
+    let second = ConnHandle::new(0x0802);
+    let mut watch = asked();
+    watch.event(Instant(2_000), SECOND);
+    watch.event(Instant(2_300), &[0x04, 0x08, 0x04, 0x00, 0x02, 0x08, 0x01]);
+    let slots = [link(), second].map(|l| watch.phone_slot(l).expect("a slot"));
+    assert_ne!(slots[0], slots[1]);
+    let record = |kind| watch.observer.kept.iter().rfind(|(k, _)| *k == kind).expect("a phone record").1.clone();
+    let records = PHONES.map(record);
+    assert_eq!(records.each_ref().map(|r| u16::from_le_bytes([r[2], r[3]])), [0x0801, 0x0802]);
+
+    let mut s = Shadow::new(INFO, goals(), Log::default());
+    s.set_goals(Instant(3_000), goals());
+    assert!(s.seed());
+    let mut view = snapshot(Some(link()), false);
+    view.links[1] = view.links[0].map(|l| LinkStatus { link: second, ..l });
+    view.links = view.links.map(|l| l.map(|l| LinkStatus { encrypted: Some(true), ..l }));
+    s.caught_up(Instant(3_000), view, records.iter().map(Vec::as_slice), []);
+    let held = |s: &Shadow<Log>| s.state().phones.slots().map(|(slot, l)| (slot, l.link, l.since, l.security)).collect::<Vec<_>>();
+    assert_eq!(held(&s), held(&watch));
+    assert_eq!(held(&s).len(), 2);
+}
+
+/// The first of two centrals left, so the watch records the other in the second slot alone: a core
+/// caught up to that holds it there too, and records it as the watch does.
+#[test]
+fn a_link_alone_in_the_second_slot_is_caught_up_there() {
+    use wrist_bluenrg2::shadow::record::PHONES;
+    const SECOND: &[u8] = &[0x04, 0x3E, 0x13, 0x01, 0x00, 0x02, 0x08, 0x01, 0x00, 0, 0, 0, 0, 0, 0, 0x24, 0x00, 0x00, 0x00, 0xF4, 0x01, 0x00];
+    let second = ConnHandle::new(0x0802);
+    let mut watch = asked();
+    watch.event(Instant(2_000), SECOND);
+    watch.event(Instant(2_300), &[0x04, 0x08, 0x04, 0x00, 0x02, 0x08, 0x01]);
+    watch.event(Instant(2_600), &[0x04, 0x05, 0x04, 0x00, 0x01, 0x08, 0x13]);
+    let records = |s: &Shadow<Log>| PHONES.map(|kind| s.observer.kept.iter().rfind(|(k, _)| *k == kind).map(|(_, b)| b.clone()).unwrap_or_default());
+    let recorded = records(&watch);
+    assert!(recorded[0].is_empty() && !recorded[1].is_empty());
+
+    let mut s = Shadow::new(INFO, goals(), Log::default());
+    s.set_goals(Instant(3_000), goals());
+    assert!(s.seed());
+    let mut view = snapshot(Some(second), false);
+    view.links[0] = view.links[0].map(|l| LinkStatus { encrypted: Some(true), ..l });
+    s.caught_up(Instant(3_000), view, recorded.iter().map(Vec::as_slice), []);
+    let held = |s: &Shadow<Log>| s.state().phones.slots().map(|(slot, l)| (slot, l.link, l.since, l.security)).collect::<Vec<_>>();
+    assert_eq!(held(&s), held(&watch));
+    assert_eq!(held(&s).len(), 1);
+    assert_eq!(records(&s).map(|r| r.is_empty()), [true, false]);
+    assert_eq!(s.phone_params(second), watch.phone_params(second));
 }

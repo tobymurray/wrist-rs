@@ -9,7 +9,7 @@ use wrist_ble::{Fault, Instant, Op, RadioEvent, Snapshot};
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::Tell;
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, MAX_PERIPHERALS};
-use wrist_ble::policy::phone::{Ask, PHONE_SINCE};
+use wrist_ble::policy::phone::{Ask, MAX_PHONES, PHONE_SINCE};
 use wrist_ble::policy::{status, State};
 use wrist_bluenrg2::shadow::verdict::{Act, Disagreement};
 use wrist_bluenrg2::shadow::{is_op, record, trace, DriverOp, Excuse, Observer, Shadow, Unread, LOST};
@@ -338,14 +338,14 @@ impl Replay {
         }
         let read = match (kind, &mut self.view) {
             ("v", view) => trace::decode(at, &bytes).map(|snapshot| {
-                let (phone, centrals) = view.take().map_or_else(Default::default, |v| (v.phone, v.centrals));
-                *view = Some(View { snapshot, phone, centrals });
+                let (phones, centrals) = view.take().map_or_else(Default::default, |v| (v.phones, v.centrals));
+                *view = Some(View { snapshot, phones, centrals });
             }),
-            ("P", Some(view)) => {
-                view.phone = bytes;
-                Some(())
+            (_, Some(view)) => {
+                let slot = |kinds: &[u8]| kinds.iter().position(|k| kind.as_bytes() == [*k]);
+                let kept = slot(&record::PHONES).map(|i| &mut view.phones[i]).or_else(|| slot(&record::CENTRALS).map(|i| &mut view.centrals[i]));
+                kept.map(|k| *k = bytes)
             }
-            (_, Some(view)) => record::CENTRALS.iter().position(|k| kind.as_bytes() == [*k]).map(|i| view.centrals[i] = bytes),
             (_, None) => None,
         };
         if read.is_none() {
@@ -361,8 +361,10 @@ impl Replay {
         }
         if let Some(mut view) = self.view.take() {
             let base = self.base.unwrap_or_default();
-            since_by(record::PHONE, &mut view.phone, |since| since + base);
-            self.shadow.caught_up(self.shadow.now(), view.snapshot, &view.phone, view.centrals.iter().map(Vec::as_slice));
+            for (kind, phone) in record::PHONES.into_iter().zip(&mut view.phones) {
+                since_by(kind, phone, |since| since + base);
+            }
+            self.shadow.caught_up(self.shadow.now(), view.snapshot, view.phones.iter().map(Vec::as_slice), view.centrals.iter().map(Vec::as_slice));
         }
     }
 
@@ -421,7 +423,7 @@ impl Replay {
                     self.shadow.interval_now(now, min, max);
                 }
                 Some(Command::Answer(yes)) if !self.answers_recorded => {
-                    if let Some(Ask::Compare(value)) = self.shadow.state().phone.ask() {
+                    if let Some(Ask::Compare(value)) = self.shadow.state().phones.ask() {
                         self.shadow.answer(now, value, yes);
                     }
                 }
@@ -555,10 +557,13 @@ impl Replay {
                 None => self.shadow.observer.report.unreadable_records += 1,
             },
             "k" => match record::decode_passkey(&bytes) {
-                Some(key) => _ = self.shadow.passkey(at, key),
+                Some((link, key)) => _ = self.shadow.passkey(at, link, key),
                 None => self.shadow.observer.report.unreadable_records += 1,
             },
-            "n" => self.shadow.refuse_pairing(at),
+            "n" => match record::decode_link(&bytes) {
+                Some(link) => self.shadow.refuse_pairing(at, link),
+                None => self.shadow.observer.report.unreadable_records += 1,
+            },
             "t" => match *bytes.as_slice() {
                 // A checkpoint says where a selftest stood, which this reader may know already.
                 [on @ (0 | 1)] if checkpoint && self.shadow.testing_now() == (on == 1) => {}
@@ -578,7 +583,7 @@ impl Replay {
                 &[slot] => self.shadow.retry(at, usize::from(slot)),
                 _ => self.shadow.observer.report.unreadable_records += 1,
             },
-            "v" | "P" | "C" | "D" | "E" => self.view_record(at, dir, bytes, checkpoint),
+            k if of_view(k) => self.view_record(at, dir, bytes, checkpoint),
             "x" => match <[u8; 4]>::try_from(bytes.as_slice()) {
                 Ok(count) => self.lost_since(u32::from_le_bytes(count)),
                 Err(_) => self.shadow.observer.report.unreadable_records += 1,
@@ -603,18 +608,18 @@ impl Replay {
     }
 }
 
-/// What a checkpoint says the watch's core held: its view of the chip, and its records of the
+/// What a checkpoint says the watch's core held: its view of the chip, and its records of each
 /// phone's link and of each peripheral's.
 struct View {
     snapshot: Snapshot,
-    phone: Vec<u8>,
+    phones: [Vec<u8>; MAX_PHONES],
     centrals: [Vec<u8>; MAX_PERIPHERALS],
 }
 
-/// The phone's link record's `since` on the watch's clock, which its other times count from, moved
+/// A phone's link record's `since` on the watch's clock, which its other times count from, moved
 /// by `to` to the replay's clock or back.
 fn since_by(kind: u8, record: &mut [u8], to: impl Fn(u64) -> u64) {
-    if let Some(time) = record.get_mut(PHONE_SINCE).filter(|_| kind == record::PHONE) {
+    if let Some(time) = record.get_mut(PHONE_SINCE).filter(|_| record::PHONES.contains(&kind)) {
         let at = to(u64::from_le_bytes(<[u8; 8]>::try_from(&*time).unwrap_or_default()));
         time.copy_from_slice(&at.to_le_bytes());
     }
@@ -753,7 +758,7 @@ pub fn replay(capture: &str) -> Report {
                     r.seed();
                 }
             }
-        } else if goals_first && trace.as_ref().is_some_and(|t| !matches!(t.kind, "G" | "v" | "P" | "C" | "D" | "E") && !t.checkpoint()) {
+        } else if goals_first && trace.as_ref().is_some_and(|t| t.kind != "G" && !of_view(t.kind) && !t.checkpoint()) {
             goals_first = false;
             if !trace.as_ref().is_some_and(comes_up) {
                 r.seed();
@@ -774,4 +779,9 @@ fn comes_up(t: &capture::Trace<'_>) -> bool {
         matches!(bluenrg2::parse(p), bluenrg2::Event::Vendor(bluenrg2::VendorEvent::BlueInitialized { reason: Some(bluenrg2::BootReason::STARTED), .. }))
     };
     matches!(t.kind, "r" | "m") || (matches!(t.kind, "e" | "b") && t.packet.as_deref().is_some_and(started))
+}
+
+/// Whether a trace line of `kind` is part of the core's view ([`record::of_view`]).
+fn of_view(kind: &str) -> bool {
+    matches!(kind.as_bytes(), &[k] if record::of_view(k))
 }

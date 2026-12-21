@@ -41,7 +41,7 @@ fn phone_fault_once_the_reset_budget_is_spent() {
 fn phone_pairing_shows_the_value_and_the_time_left() {
     let mut state = ready(t(0));
     phone_up(&mut state, t(0));
-    state.phone = state.phone.step(t(1_000), phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(123_456)))).0;
+    state.phones = state.phones.step(t(1_000), phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(123_456)))).0;
     let now = t(19_000);
     assert_eq!(status(&state, now).phone, PhoneStatus::Pairing { ask: Some(Ask::Compare(wrist_ble::SixDigits::from_low_digits(123_456))), left: Millis::secs(12) });
     assert_eq!(phone_token(&state, now), "pairing(123456,12s)");
@@ -51,8 +51,8 @@ fn phone_pairing_shows_the_value_and_the_time_left() {
 fn phone_pairing_past_its_deadline_asks_nothing() {
     let mut state = ready(t(0));
     phone_up(&mut state, t(0));
-    state.phone = state.phone.step(t(1_000), phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(123_456)))).0;
-    state.phone = state.phone.step(t(31_000), phone::Event::Tick).0;
+    state.phones = state.phones.step(t(1_000), phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(123_456)))).0;
+    state.phones = state.phones.step(t(31_000), phone::Event::Tick).0;
     assert_eq!(status(&state, t(32_000)).phone, PhoneStatus::Pairing { ask: None, left: Millis(0) });
 }
 
@@ -60,12 +60,12 @@ fn phone_pairing_past_its_deadline_asks_nothing() {
 fn phone_passkey_shows_once_given_and_no_digits_once_a_comparison_is_answered() {
     let mut state = ready(t(0));
     phone_up(&mut state, t(0));
-    state.phone = state.phone.step(t(1_000), phone::Event::Pairing(phone(), PairingStep::PasskeyWanted)).0;
+    state.phones = state.phones.step(t(1_000), phone::Event::Pairing(phone(), PairingStep::PasskeyWanted)).0;
     assert_eq!(phone_token(&state, t(1_000)), "pairing");
-    state.phone = state.phone.step(t(2_000), phone::Event::Passkey(wrist_ble::SixDigits::from_low_digits(42))).0;
+    state.phones = state.phones.step(t(2_000), phone::Event::Passkey(phone(), wrist_ble::SixDigits::from_low_digits(42))).0;
     assert_eq!(phone_token(&state, t(2_000)), "pairing(passkey:000042,29s)");
-    state.phone = state.phone.step(t(1_000), phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(7)))).0;
-    state.phone = state.phone.step(t(2_000), phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(7), true)).0;
+    state.phones = state.phones.step(t(1_000), phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(7)))).0;
+    state.phones = state.phones.step(t(2_000), phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(7), true)).0;
     assert_eq!(status(&state, t(2_000)).phone, PhoneStatus::Pairing { ask: None, left: Millis(0) });
 }
 
@@ -73,7 +73,7 @@ fn phone_passkey_shows_once_given_and_no_digits_once_a_comparison_is_answered() 
 fn phone_connected_only_when_encrypted() {
     let mut state = ready(t(0));
     phone_up(&mut state, t(0));
-    state.phone = state.phone.step(t(800), phone::Event::Encryption(phone(), true)).0;
+    state.phones = state.phones.step(t(800), phone::Event::Encryption(phone(), true)).0;
     assert_eq!(status(&state, t(900)).phone, PhoneStatus::Connected);
     assert_eq!(phone_token(&state, t(900)), "connected");
 }
@@ -330,7 +330,7 @@ fn the_whole_line() {
     let c = ctx(&HR);
     let mut state = hr(live(&c, t(0)).step(&c, t(1_000), bpm(72)));
     phone_up(&mut state, t(0));
-    state.phone = state.phone.step(t(500), phone::Event::Encryption(phone(), true)).0;
+    state.phones = state.phones.step(t(500), phone::Event::Encryption(phone(), true)).0;
     let rower = wrist_ble::policy::profile::Profile { kind: wrist_ble::policy::profile::Kind::Ftms(wrist_ble::policy::profile::Machine::Rower), ..HR };
     let rower: &'static _ = Box::leak(Box::new(rower));
     let lost = live(&c, t(0)).step(&c, t(500), Event::LinkDown(sensor(), Reason::CONN_TIMEOUT));

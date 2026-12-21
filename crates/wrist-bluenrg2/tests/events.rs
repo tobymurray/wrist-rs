@@ -146,24 +146,14 @@ fn a_comparison_number_reaches_the_core_as_six_digits() {
     assert_eq!(value.get(), 234_567);
 }
 
+/// The chip's bond-lost event names no link, so none is guessed here: the core places it.
 #[test]
-fn a_lost_bond_names_the_link_a_central_holds() {
+fn a_lost_bond_is_passed_on_whatever_the_links() {
     let mut t = Translator::new(INFO);
     let lost = vendor(0x0405, &[]);
-    assert_eq!(event(&mut t, &lost), None);
-    event(&mut t, &connection(0x00));
-    assert_eq!(event(&mut t, &lost), None, "a link the watch leads holds no phone");
+    assert_eq!(event(&mut t, &lost), Some(RadioEvent::BondLost));
     event(&mut t, &connection(0x01));
-    assert_eq!(event(&mut t, &lost), Some(RadioEvent::BondLost(link())));
-    event(&mut t, &hci(0x05, &[0x00, 0x02, 0x08, 0x13]));
-    assert_eq!(event(&mut t, &lost), Some(RadioEvent::BondLost(link())), "another link going leaves the phone's");
-    event(&mut t, &hci(0x05, &[0x00, 0x01, 0x08, 0x13]));
-    assert_eq!(event(&mut t, &lost), None);
-    for reason in [0x01, 0x02] {
-        event(&mut t, &connection(0x01));
-        event(&mut t, &vendor(0x0001, &[reason]));
-        assert_eq!(event(&mut t, &lost), None, "a chip that started again (reason {reason}) holds no phone");
-    }
+    assert_eq!(event(&mut t, &lost), Some(RadioEvent::BondLost));
 }
 
 #[test]

@@ -126,7 +126,7 @@ impl S {
             Some("a parameter ask while encryption is pending (I5)")
         } else if c.record(self.now).commands > COMMANDS_PER_MINUTE {
             Some("more commands in a minute than I2 allows")
-        } else if !self.unsynced && c.state.phone.link().is_some() != self.radio.phone && matches!(c.state.chip.state, Chip::Ready(_)) && self.start.is_none() {
+        } else if !self.unsynced && c.state.phones.first().map(|l| l.link).is_some() != self.radio.phone && matches!(c.state.chip.state, Chip::Ready(_)) && self.start.is_none() {
             Some("the core's phone link is not the radio's")
         } else {
             None
@@ -346,12 +346,12 @@ impl Model for Reconciler {
             Act::Complete(i) => n.complete(i)?,
             Act::Turned(i) => {
                 n.radio.on_air[i] = None;
-                if n.core.phone_params().is_none() {
+                if n.core.phone_params(phone()).is_none() {
                     n.turned_unknown = Some(n.core.counters.reasks);
                 }
                 n.feed(Input::Radio(RadioEvent::ParamsAnswered { link: phone(), accepted: false }));
             }
-            Act::BondLost => n.feed(Input::Radio(RadioEvent::BondLost(phone()))),
+            Act::BondLost => n.feed(Input::Radio(RadioEvent::BondLost)),
             Act::Fail(i) => {
                 let (id, op) = n.radio.on_air[i].take()?;
                 // A start that failed leaves nothing advertising, unless something replaced it.
@@ -413,7 +413,7 @@ impl Model for Reconciler {
         vec![
             Property::always("the core keeps its promises at every step", |_, s: &S| s.broke.is_none()),
             Property::always("converged by the horizon, once the radio behaves (I3)", |_, s: &S| s.now < HORIZON || s.converged()),
-            Property::sometimes("a phone link asked for its parameters", |_, s: &S| s.radio.phone && s.core.phone_params().is_some()),
+            Property::sometimes("a phone link asked for its parameters", |_, s: &S| s.radio.phone && s.core.phone_params(phone()).is_some()),
             Property::sometimes("an answer followed past the operation on air", |_, s: &S| s.core.passed().next().is_some()),
             Property::sometimes("a refusal with the parameters unknown asked again", |_, s: &S| s.turned_unknown.is_some_and(|r| s.core.counters.reasks > r)),
             Property::sometimes("every fault allowed", |m: &Reconciler, s: &S| s.faults == m.faults),

@@ -1,10 +1,10 @@
 //! A declared GATT server as the chip's commands, and the handles the chip gives it.
 
 use bluenrg2::hal::LinkStatus;
-use bluenrg2::{enc_key_size, evt_mask, opcode, permission, service_type, uuid_type, value_length};
+use bluenrg2::{enc_key_size, evt_mask, opcode, permission, service_type, update_type, uuid_type, value_length};
 use wrist_ble::{BluetoothUuid, Cccd, CharDecl, ConnHandle, Payload, Permission, Props, RadioEvent, ServerAttr, ServerTable, ServiceDecl, ATT_MAX_VALUE};
 
-use crate::commands::Command;
+use crate::commands::{Command, MAX_PARAMS};
 
 /// The most characteristics a server here holds.
 pub const MAX_CHARS: usize = 16;
@@ -84,6 +84,22 @@ pub fn add_char(service: u16, c: &CharDecl) -> Option<Command> {
 pub fn set_value(service: u16, char: u16, value: &[u8]) -> Option<Command> {
     let len = u8::try_from(value.len()).ok().filter(|&l| usize::from(l) <= ATT_MAX_VALUE)?;
     Command::new(opcode::ACI_GATT_UPDATE_CHAR_VALUE, &[&service.to_le_bytes(), &char.to_le_bytes(), &[0, len], value])
+}
+
+/// The longest value [`notify`] carries: `ACI_GATT_UPDATE_CHAR_VALUE_EXT`'s parameters, at most
+/// [`MAX_PARAMS`], less what comes before the value.
+pub const NOTIFY_MAX_VALUE: usize = MAX_PARAMS - 12;
+
+/// `ACI_GATT_UPDATE_CHAR_VALUE_EXT`: the characteristic at `char` in the service at `service`
+/// holds `value` from its start, and `link` alone is notified of it, if subscribed; `None` for a
+/// value longer than [`NOTIFY_MAX_VALUE`].
+#[must_use]
+pub fn notify(link: ConnHandle, service: u16, char: u16, value: &[u8]) -> Option<Command> {
+    let len = u8::try_from(value.len()).ok().filter(|&l| usize::from(l) <= NOTIFY_MAX_VALUE)?;
+    Command::new(
+        opcode::ACI_GATT_UPDATE_CHAR_VALUE_EXT,
+        &[&link.raw().to_le_bytes(), &service.to_le_bytes(), &char.to_le_bytes(), &[update_type::NOTIFICATION], &u16::from(len).to_le_bytes(), &[0, 0, len], value],
+    )
 }
 
 /// [`set_value`] with what `c` holds from the start, cut to its length; `None` for none.

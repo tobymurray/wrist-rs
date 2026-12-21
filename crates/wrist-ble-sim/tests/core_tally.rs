@@ -27,7 +27,7 @@ fn with_phone(secure: bool) -> State {
     let mut s = quiet();
     phone_up(&mut s, t(0));
     if secure {
-        s.phone = s.phone.step(t(0), phone::Event::Encryption(phone(), true)).0;
+        s.phones = s.phones.step(t(0), phone::Event::Encryption(phone(), true)).0;
     }
     s
 }
@@ -377,7 +377,7 @@ fn a_link_swapped_by_a_resync_starts_afresh() {
     tally.step(t(100), &Input::Tick, &with_phone(true), None);
     let mut swapped = quiet();
     let found = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0xAA, 0, 0, 0, 0, 0]) };
-    swapped.phone = swapped.phone.step(t(200), phone::Event::LinkUp(sensor(), found)).0;
+    swapped.phones = swapped.phones.step(t(200), phone::Event::LinkUp(sensor(), found)).0;
     tally.step(t(200), &Input::Tick, &swapped, None);
     let failed = Input::Radio(RadioEvent::Pairing(PairingEvent { link: sensor(), step: PairingStep::Failed(None) }));
     tally.step(t(300), &failed, &swapped, None);

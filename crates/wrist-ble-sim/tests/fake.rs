@@ -52,7 +52,7 @@ fn kinds(events: &[(Instant, RadioEvent)]) -> Vec<&'static str> {
             RadioEvent::LinkDown { .. } => "disconnected",
             RadioEvent::Done(..) => "done",
             RadioEvent::Params { .. } => "params",
-            RadioEvent::BondLost(_) => "bond-lost",
+            RadioEvent::BondLost => "bond-lost",
             _ => "other",
         })
         .collect()
@@ -929,9 +929,13 @@ fn nothing_is_reported_on_a_link_after_it_is_down() {
             let mut f = ready(seed);
             f.submit(Op::Advertise(Some(ADV_100))).unwrap();
             let i = f.phone_arrives(Phone { keys, bond_lost_first, ..Phone::new(Os::Android, 2) });
+            let mut up = None;
             let (_, link) = until(&mut f, |e| match e {
-                RadioEvent::LinkUp { link, .. } if keys == Keys::Bonded => Some(*link),
-                RadioEvent::BondLost(link) => Some(*link),
+                RadioEvent::LinkUp { link, .. } => {
+                    up = Some(*link);
+                    up.filter(|_| keys == Keys::Bonded)
+                }
+                RadioEvent::BondLost => up,
                 RadioEvent::Pairing(p) if p.step == PairingStep::Failed(None) => Some(p.link),
                 _ => None,
             });
@@ -942,7 +946,9 @@ fn nothing_is_reported_on_a_link_after_it_is_down() {
             let after: Vec<_> = events[down + 1..]
                 .iter()
                 .filter(|(_, e)| match e {
-                    RadioEvent::DataLength { link: l, .. } | RadioEvent::BondLost(l) => *l == link,
+                    RadioEvent::DataLength { link: l, .. } => *l == link,
+                    // The one central's.
+                    RadioEvent::BondLost => true,
                     RadioEvent::Pairing(p) => p.link == link,
                     _ => false,
                 })
@@ -1028,4 +1034,23 @@ fn a_comparison_refused_fails_the_pairing() {
     f.submit(Op::ConfirmNumeric(link, false)).unwrap();
     let steps: Vec<_> = run(&mut f, 12_000).into_iter().filter_map(|(_, e)| if let RadioEvent::Pairing(p) = e { Some(p.step) } else { None }).collect();
     assert_eq!(steps, [PairingStep::Failed(None)]);
+}
+
+/// A notification goes to the link its operation names, and to no other central subscribed.
+#[test]
+fn a_notification_reaches_only_the_central_it_names() {
+    let mut f = ready(1);
+    f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+    f.phone_arrives(Phone::new(Os::Android, 1));
+    run(&mut f, 3_000);
+    let second = f.phone_joins(Phone::new(Os::Android, 2));
+    run(&mut f, 6_000);
+    let [a, b] = [0, second].map(|i| f.link_of(i).expect("linked"));
+    assert_eq!([a, b].map(|l| f.read_console_config(l)), [Some(Cccd::Notify); 2]);
+    let notified = |f: &Fake| f.notes.iter().filter_map(|&(_, n)| if let Note::Notified(l) = n { Some(l) } else { None }).collect::<Vec<_>>();
+    f.submit(Op::Notify(a, CONSOLE, wrist_ble::Payload::new(b"to one").unwrap())).unwrap();
+    assert_eq!(notified(&f), [a]);
+    f.phone_unsubscribes(second);
+    f.submit(Op::Notify(b, CONSOLE, wrist_ble::Payload::new(b"to none").unwrap())).unwrap();
+    assert_eq!(notified(&f), [a], "a central that unsubscribed");
 }
