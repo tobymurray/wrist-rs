@@ -24,8 +24,11 @@ pub enum Power {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PhoneGoal {
+    /// A phone's connection is wanted: the core advertises for it, to whoever
+    /// [`crate::policy::pairing::Pairing`] admits.
     pub discoverable: bool,
-    pub pairing_open: bool,
+    /// A second phone's is wanted beside the first's link.
+    pub beside: bool,
     /// The power source whose timing the link is asked for: the cable's during a transfer.
     pub link: Power,
 }
@@ -50,7 +53,7 @@ pub struct ScanGoal {
 impl Goals {
     pub const OFF: Self = Self {
         radio_on: false,
-        phone: PhoneGoal { discoverable: true, pairing_open: false, link: Power::Battery },
+        phone: PhoneGoal { discoverable: true, beside: false, link: Power::Battery },
         peripherals: [None; MAX_PERIPHERALS],
         scan: None,
         power: Power::Battery,

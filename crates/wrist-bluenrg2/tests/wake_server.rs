@@ -36,7 +36,7 @@ fn disconnected(handle: u8) -> [u8; 7] {
 }
 
 fn up() -> Shadow<()> {
-    let goals = Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true, link: Power::Cable }, power: Power::Cable, ..Goals::OFF };
+    let goals = Goals { radio_on: true, phone: PhoneGoal { discoverable: true, beside: false, link: Power::Cable }, power: Power::Cable, ..Goals::OFF };
     let mut s = Shadow::new(INFO, goals, ());
     s.set_goals(Instant(0), goals);
     s.boot(Instant(100), BOOTED);

@@ -388,3 +388,28 @@ fn a_lost_bond_is_the_link_asked_to_pair() {
     h.radio(later + 200, RadioEvent::BondLost);
     assert_eq!(h.ops.first(), Some(&Op::AllowRebond(first())), "{:?}", h.ops);
 }
+
+/// A link whose own pairing has just completed awaits its encryption, not a rebond: the event is
+/// about the link the watch's security request went to, though the other came up after it.
+#[test]
+fn a_lost_bond_is_not_the_link_whose_pairing_just_completed() {
+    let mut h = Harness::new();
+    h.up(1_000, first(), 1);
+    h.run_to(1_000 + u64::from(ASK_TO_PAIR_AFTER.0) + 1_000);
+    assert!(h.ops.contains(&Op::RequestSecurity(first())), "{:?}", h.ops);
+    let later = h.now.0 + 1_000;
+    h.up(later, second(), 2);
+    h.radio(later + 100, RadioEvent::Pairing(PairingEvent { link: second(), step: PairingStep::Complete }));
+    h.ops.clear();
+    h.radio(later + 200, RadioEvent::BondLost);
+    assert_eq!(h.ops.first(), Some(&Op::AllowRebond(first())), "{:?}", h.ops);
+    // Asked to pair in its turn, the newer link is the one a later event is about.
+    let mut h = Harness::new();
+    h.up(1_000, first(), 1);
+    h.up(2_000, second(), 2);
+    h.run_to(2_000 + u64::from(ASK_TO_PAIR_AFTER.0) + 1_000);
+    assert!(h.ops.contains(&Op::RequestSecurity(first())) && h.ops.contains(&Op::RequestSecurity(second())), "{:?}", h.ops);
+    h.ops.clear();
+    h.radio(h.now.0 + 100, RadioEvent::BondLost);
+    assert_eq!(h.ops.first(), Some(&Op::AllowRebond(second())), "{:?}", h.ops);
+}

@@ -10,6 +10,8 @@
 //!     cargo run -p wrist-display --example face -- bluetooth pairing compare:042517 2 bt.raw
 //!     cargo run -p wrist-display --example face -- bluetooth discoverable - old-key bt.raw
 //!     cargo run -p wrist-display --example face -- bluetooth discoverable - lost-bond bt.raw
+//!     cargo run -p wrist-display --example face -- bluetooth bonded-only - 2 bt.raw
+//!     cargo run -p wrist-display --example face -- bluetooth secure - pair-by:14:32 bt.raw
 //!     cargo run -p wrist-display --example face -- workout ready none 22044 - workout.raw
 //!     cargo run -p wrist-display --example face -- workout ready 72 540 clock workout.raw
 //!     cargo run -p wrist-display --example face -- workout ready 72 540 - gps:on workout.raw
@@ -29,7 +31,7 @@
 
 use wrist_ble::policy::phone::Ask;
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_sports, compose_system, compose_workout, render, About, Battery, Bluetooth, Clock, Date, KeyNotice,
+    compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_sports, compose_system, compose_workout, render, About, Battery, Bluetooth, Clock, Date, KeyNotice, Admission,
     Recording, Restart, Status, Workout, EN_GB, FACES,
 };
 use wrist_display::glass::peers::Sensor;
@@ -120,6 +122,55 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
+/// `HH:MM` as a time of day.
+fn hours_minutes(t: &str) -> wrist_display::l10n::Clock {
+    let (h, m) = t.split_once(':').expect("HH:MM");
+    wrist_display::l10n::Clock { h: h.parse().expect("hours"), m: m.parse().expect("minutes"), s: 0 }
+}
+
+/// The Bluetooth page for the link's word, the prompt and the bonded count or notice.
+fn bluetooth(link: &str, prompt: &str, bonded: &str) -> (wrist_display::glass::text::Glass, wrist_display::glass::pages::Short) {
+    let ask = arg(prompt).map(|p| match p.split_once(':') {
+        Some(("compare", v)) => Ask::Compare(wrist_ble::SixDigits::from_low_digits(v.parse().expect("six digits"))),
+        Some(("passkey", v)) => Ask::Passkey(wrist_ble::SixDigits::from_low_digits(v.parse().expect("six digits"))),
+        _ => panic!("compare:NNNNNN or passkey:NNNNNN"),
+    });
+    let phone = {
+        use wrist_ble::policy::status::{PhoneStatus, Unreachable};
+        let since = wrist_ble::Millis(0);
+        match link {
+            "off" => PhoneStatus::Off,
+            "starting" => PhoneStatus::Unreachable { reason: Unreachable::Starting, since },
+            "on" => PhoneStatus::Unreachable { reason: Unreachable::Hidden, since },
+            "discoverable" | "bonded-only" => PhoneStatus::Discoverable { interval_ms: None },
+            "connecting" => PhoneStatus::Securing,
+            "pairing" => PhoneStatus::Pairing { ask, left: since },
+            "secure" => PhoneStatus::Connected,
+            "failed" => PhoneStatus::Fault {
+                cause: wrist_ble::policy::chip::FaultCause::StartFailed,
+                retry_at: wrist_ble::Instant(0),
+            },
+            _ => panic!("off, starting, on, discoverable, bonded-only, connecting, pairing, secure or failed"),
+        }
+    };
+    let key = match bonded {
+        "old-key" => Some(KeyNotice::OldKey),
+        "lost-bond" => Some(KeyNotice::LostBond),
+        _ => None,
+    };
+    // A held radio's retry, `retry:HH:MM`, in place of the count.
+    let retry = bonded.strip_prefix("retry:").map(hours_minutes);
+    // The wearer's pairing window, `pair-by:HH:MM`, in place of the count.
+    let by = bonded.strip_prefix("pair-by:").map(hours_minutes);
+    let pairing = match by {
+        Some(by) => Admission::Until(Some(by)),
+        None if link == "bonded-only" => Admission::Locked,
+        None => Admission::Open,
+    };
+    let bonded = arg(bonded).filter(|_| key.is_none() && retry.is_none() && by.is_none()).map(|n| n.parse().expect("a count"));
+    compose_bluetooth(&Bluetooth { phone, bonded, key, retry, pairing }, &EN_GB, FACES)
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let recording = args.first().is_some_and(|a| a != "workout") && args.iter().any(|a| a == "recording");
@@ -158,43 +209,7 @@ fn main() {
             compose_system(WearOrientation::parse(wear).expect("left, mirrored or inverted"), &EN_GB, FACES)
         }
         [page, version, build, _] if page == "about" => compose_about(&About { version, build, crc: None }, &EN_GB, FACES),
-        [page, link, prompt, bonded, _] if page == "bluetooth" => {
-            let ask = arg(prompt).map(|p| match p.split_once(':') {
-                Some(("compare", v)) => Ask::Compare(wrist_ble::SixDigits::from_low_digits(v.parse().expect("six digits"))),
-                Some(("passkey", v)) => Ask::Passkey(wrist_ble::SixDigits::from_low_digits(v.parse().expect("six digits"))),
-                _ => panic!("compare:NNNNNN or passkey:NNNNNN"),
-            });
-            let phone = {
-                use wrist_ble::policy::status::{PhoneStatus, Unreachable};
-                let since = wrist_ble::Millis(0);
-                match link.as_str() {
-                    "off" => PhoneStatus::Off,
-                    "starting" => PhoneStatus::Unreachable { reason: Unreachable::Starting, since },
-                    "on" => PhoneStatus::Unreachable { reason: Unreachable::Hidden, since },
-                    "discoverable" => PhoneStatus::Discoverable { interval_ms: None },
-                    "connecting" => PhoneStatus::Securing,
-                    "pairing" => PhoneStatus::Pairing { ask, left: since },
-                    "secure" => PhoneStatus::Connected,
-                    "failed" => PhoneStatus::Fault {
-                        cause: wrist_ble::policy::chip::FaultCause::StartFailed,
-                        retry_at: wrist_ble::Instant(0),
-                    },
-                    _ => panic!("off, starting, on, discoverable, connecting, pairing, secure or failed"),
-                }
-            };
-            let key = match bonded.as_str() {
-                "old-key" => Some(KeyNotice::OldKey),
-                "lost-bond" => Some(KeyNotice::LostBond),
-                _ => None,
-            };
-            // A held radio's retry, `retry:HH:MM`, in place of the count.
-            let retry = bonded.strip_prefix("retry:").map(|t| {
-                let (h, m) = t.split_once(':').expect("retry:HH:MM");
-                wrist_display::l10n::Clock { h: h.parse().expect("hours"), m: m.parse().expect("minutes"), s: 0 }
-            });
-            let bonded = arg(bonded).filter(|_| key.is_none() && retry.is_none()).map(|n| n.parse().expect("a count"));
-            compose_bluetooth(&Bluetooth { phone, bonded, key, retry }, &EN_GB, FACES)
-        }
+        [page, link, prompt, bonded, _] if page == "bluetooth" => bluetooth(link, prompt, bonded),
         [time, date, soc, _] | [time, date, soc, _, _] => {
             let nums = |s: &str, sep| -> Vec<u16> { s.split(sep).map(|n| n.parse().expect("a number")).collect() };
             let byte = |n: u16| u8::try_from(n).expect("a field under 256");

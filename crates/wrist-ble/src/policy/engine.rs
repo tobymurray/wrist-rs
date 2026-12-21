@@ -1,7 +1,7 @@
 //! The core in one step: inputs in, at most one operation out, with the time it must next run.
 
 use crate::{
-    Activities, Admitted, Capabilities, Cccd, CentralSlot, Change, CharRef, ChipInfo, ConnHandle, ConnParams, DisconnectReason, DiscoverWhat, Failure,
+    Activities, Admits, Admitted, AdvParams, BondOp, Capabilities, Cccd, CentralSlot, Change, CharRef, ChipInfo, ConnHandle, ConnParams, DisconnectReason, DiscoverWhat, Failure,
     FailureKind, Fault, Instant, LeConnRole, LinkParams, Micros, Millis, Op, OpId, OpKind, Outcome, PairingStep, PeerAddr, RadioEvent, ResetCause,
     ScanParams, Schedule, ServiceRef, SixDigits, Snapshot, Reason,
 };
@@ -43,6 +43,10 @@ pub enum Input {
     /// The console's ask of the phone link held longest (`ble interval now`), in place of the menu's
     /// until that link ends, a resync finds it, or the menu's ask changes; ignored with no phone link.
     IntervalNow(ConnParams),
+    /// The wearer opens pairing to centrals with no bond, or closes it.
+    Pairing(bool),
+    /// How many bonds the chip keeps, told whenever the driver reads them otherwise than it last did.
+    Bonds { kept: u8 },
     Tick,
 }
 
@@ -205,6 +209,17 @@ pub struct Core<'a> {
     connects: [Pace; MAX_PERIPHERALS],
     scan: ScanRun,
     own: Own,
+    whitelist: Whitelist,
+}
+
+/// The chip's list of the centrals [`Admits::Bonded`] advertising takes, against its bonds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Whitelist {
+    /// The bonds have changed since it was made, or the chip restarted.
+    Stale,
+    /// Being made from the bonds as they stood when it was asked.
+    Making,
+    Made,
 }
 
 /// One phone link's parameters and the asks of it.
@@ -401,6 +416,7 @@ impl core::fmt::Debug for Core<'_> {
             .field("connects", &self.connects)
             .field("scan", &self.scan)
             .field("own", &self.own)
+            .field("whitelist", &self.whitelist)
             .finish_non_exhaustive()
     }
 }
@@ -448,6 +464,7 @@ impl<'a> Core<'a> {
             connects: [Pace::FULL; MAX_PERIPHERALS],
             scan: ScanRun::default(),
             own: Own { asked: false, advertise: false },
+            whitelist: Whitelist::Stale,
         }
     }
 
@@ -509,6 +526,11 @@ impl<'a> Core<'a> {
                 if let Some(l) = self.state.phones.first() {
                     self.console = Some((l.link, p));
                 }
+            }
+            Input::Pairing(open) => self.state.pairing = if open { self.state.pairing.opened(now) } else { self.state.pairing.closed() },
+            Input::Bonds { kept } => {
+                self.whitelist = Whitelist::Stale;
+                self.state.pairing = self.state.pairing.with_bonds(kept);
             }
             Input::Tick => {
                 self.chip(now, chip::Event::Tick, &mut out);
@@ -679,6 +701,7 @@ impl<'a> Core<'a> {
         self.snapshot_retry = None;
         self.snapshot_failures = 0;
         self.advertising_unknown = false;
+        self.whitelist = Whitelist::Stale;
         self.state.silent_since = now;
         self.refused.clear();
         self.last_refused = None;
@@ -719,6 +742,21 @@ impl<'a> Core<'a> {
                 self.queue[i] = Some(op);
             }
             None => self.counters.dropped += 1,
+        }
+    }
+
+    /// A step of a link's pairing; a phone's completing ends the wearer's window, which is for one.
+    fn pairing_step(&mut self, now: Instant, p: crate::PairingEvent, out: &mut Outputs) {
+        self.secured(p.link);
+        match self.peer_of(p.link) {
+            Some(i) if matches!(p.step, PairingStep::Failed(_) | PairingStep::TimedOut) => self.peer_step(now, i, peripheral::Event::Secured(false)),
+            Some(_) => {}
+            None => {
+                if p.step == PairingStep::Complete {
+                    self.state.pairing = self.state.pairing.closed();
+                }
+                self.phone(now, phone::Event::Pairing(p.link, p.step), out);
+            }
         }
     }
 
@@ -786,14 +824,7 @@ impl<'a> Core<'a> {
                     None => self.phone(now, phone::Event::Encryption(link, on), out),
                 }
             }
-            RadioEvent::Pairing(p) => {
-                self.secured(p.link);
-                match self.peer_of(p.link) {
-                    Some(i) if matches!(p.step, PairingStep::Failed(_) | PairingStep::TimedOut) => self.peer_step(now, i, peripheral::Event::Secured(false)),
-                    Some(_) => {}
-                    None => self.phone(now, phone::Event::Pairing(p.link, p.step), out),
-                }
-            }
+            RadioEvent::Pairing(p) => self.pairing_step(now, p, out),
             RadioEvent::BondLost => self.state.phones.bond_lost().into_iter().for_each(|link| self.phone(now, phone::Event::BondLost(link), out)),
             // A request the link already meets is accepted as it runs; any other would re-time it.
             RadioEvent::PeerParamRequest { link, range } => {
@@ -925,6 +956,9 @@ impl<'a> Core<'a> {
                 if let Op::Advertise(a) = p.op {
                     self.advertising_unknown = false;
                     self.set_advertising(now, a);
+                }
+                if p.op == Op::Bonds(BondOp::Admit) && self.whitelist == Whitelist::Making {
+                    self.whitelist = Whitelist::Made;
                 }
             }
             Err(f) => {
@@ -1219,6 +1253,9 @@ impl<'a> Core<'a> {
         };
         self.snapshot_retry = None;
         self.snapshot_failures = 0;
+        // The whitelist's making may be among the lost events.
+        self.whitelist = Whitelist::Stale;
+        self.end_pending(|op| *op == Op::Bonds(BondOp::Admit));
         let gone = |l: ConnHandle| !s.links.iter().flatten().any(|k| k.link == l);
         let mut mismatch = false;
         // An update, or the answer to the console's ask, may be among the lost events.
@@ -1485,9 +1522,23 @@ impl<'a> Core<'a> {
         if let Some(link) = orphan.filter(|_| self.ready_for(now, OpKind::Disconnect)) {
             return Some(Op::Disconnect(link, DisconnectReason::RemoteUserTerminatedConn));
         }
+        // The chip takes no change to its whitelist while advertising filters by it (Core
+        // Specification Vol 4 Part E §7.8.16), so that stops first, and none starts until the list
+        // is made.
+        let filters = |a: Option<AdvParams>| a.is_some_and(|a| a.admits == Admits::Bonded);
+        let stale = self.whitelist != Whitelist::Made;
+        if stale && filters(self.state.radio.advertising) && self.ready_for(now, OpKind::Advertise) {
+            return Some(Op::Advertise(None));
+        }
         // One step of the plan at a time, the plan made again from what each leaves running.
         let whose = self.target.path.first_for();
-        if let Some(op) = self.target.path.first().and_then(|c| self.op_of(&c, whose)).filter(|op| self.ready_for(now, op.kind())) {
+        let first = self.target.path.first();
+        if stale && matches!(first, Some(Change::Advertise(a)) if filters(a)) {
+            if self.ready_for(now, OpKind::Bonds) {
+                self.whitelist = Whitelist::Making;
+                return Some(Op::Bonds(BondOp::Admit));
+            }
+        } else if let Some(op) = first.and_then(|c| self.op_of(&c, whose)).filter(|op| self.ready_for(now, op.kind())) {
             if let Op::Connect(..) = op {
                 self.asked_for = whose;
                 if let Some(k) = whose {
@@ -1878,7 +1929,7 @@ impl<'a> Core<'a> {
         };
         let paced = self.state.peers.iter().zip(&self.connects).filter(|(p, _)| p.is_some_and(|p| seeking(&p))).filter_map(|(_, c)| c.next(now));
         let scan_end = self.scan.since.zip(self.goals.scan).map(|(t, g)| t + g.duration).filter(|&t| t > now && !self.scan.over);
-        let marks = [self.state.chip.deadline(self.caps), self.state.phones.deadline(), pending, self.phone_mark(now), reask, busy, self.snapshot_retry, settle, scan_end];
+        let marks = [self.state.chip.deadline(self.caps), self.state.phones.deadline(), self.state.pairing.until(now), pending, self.phone_mark(now), reask, busy, self.snapshot_retry, settle, scan_end];
         marks.into_iter().flatten().chain(peers).chain(backoff).chain(paced).min()
     }
 

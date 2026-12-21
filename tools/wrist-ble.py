@@ -14,7 +14,9 @@ watch by its advertised name (--name, default UNA); the watch takes one central 
 
 The console answers only a bonded central over an encrypted link. BlueZ keeps the watch's
 GATT table for a bonded watch; after a build that changes the table, remove the watch from
-this host (`bluetoothctl remove <address>`) and pair again. --pair (Linux, BlueZ)
+this host (`bluetoothctl remove <address>`) and pair again. A watch that keeps a bond takes no
+other central until pairing is opened, so --pair first sends `ble pairing open` on its console,
+and `ble pairing close` if the pairing fails; the new bond closes it otherwise. --pair (Linux, BlueZ)
 registers a D-Bus agent that displays and confirms, asks BlueZ to pair, and when BlueZ asks
 whether the number matches, reads the watch's own number from its USB console (`ble`), sends
 `ble yes` there if they agree, and accepts. No button on the watch is pressed. On macOS, where
@@ -345,6 +347,7 @@ async def pair_by_hand(name, port, watch_answer="ask", ask=read_answer, adapter=
     watch's number as the watch says it, and send the watch the operator's answer (`watch_answer` "ask"), or
     `yes`, `no`, or nothing ("none")."""
     usb = UsbLines(wrist_port.open_console(port))
+    opened = paired = False
     try:
         since = len(usb.lines)
         usb.send("ble")
@@ -352,6 +355,8 @@ async def pair_by_hand(name, port, watch_answer="ask", ask=read_answer, adapter=
         if not status or not re.match(r"\[ble\] (advertising|connected)", status):
             print(f"-- the watch's radio is not advertising: {status}", flush=True)
             return 1
+        usb.send("ble pairing open")
+        opened = True
         device = await find(name, adapter=adapter)
         if device is None:
             return NOT_FOUND
@@ -392,11 +397,14 @@ async def pair_by_hand(name, port, watch_answer="ask", ask=read_answer, adapter=
                 ok = await answered(pinged(client, con))
             if ok:
                 print("-- the console answered over the bonded link", flush=True)
+        paired = ok and outcome == "[ble] paired"
         since = len(usb.lines)
         usb.send("ble bonds")
         print(f"-- {await usb.wait(r'bonded devices', since, 3)}", flush=True)
-        return 0 if ok and outcome == "[ble] paired" else 1
+        return 0 if paired else 1
     finally:
+        if opened and not paired:
+            usb.send("ble pairing close")
         usb.close()
 
 
@@ -450,6 +458,10 @@ async def pair(name, port, host_answer="match", watch_answer="match", commands=N
                 f.write(text + "\n")
         else:
             await loop.run_in_executor(None, usb_command, usb, text, 0.5)
+
+    async def pairing_window(state):
+        if commands or usb is not None:
+            await tell_watch(f"ble pairing {state}")
 
     async def watch_number():
         if usb is None:
@@ -527,8 +539,12 @@ async def pair(name, port, host_answer="match", watch_answer="match", commands=N
         if "advertising" not in status and "connected" not in status:
             print(f"-- the watch's radio is not advertising: {status.strip()}", flush=True)
             return 1
+    # Opened before the search, so the window covers finding the watch as well as pairing.
+    await pairing_window("open")
+    paired = False
     device = await find(name, adapter=adapter)
     if device is None:
+        await pairing_window("close")
         return NOT_FOUND
     path = device.details["path"]
     bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
@@ -570,6 +586,7 @@ async def pair(name, port, host_answer="match", watch_answer="match", commands=N
             await asyncio.wait_for(dev.call_pair(), 90)
             ok = not switch or await switch_check(lambda text, s: loop.run_in_executor(None, usb_command, usb, text, s), mark)
             await props.call_set("org.bluez.Device1", "Trusted", Variant("b", True))
+            paired = ok
             mark("paired, bonded and trusted" if ok else "paired and bonded, but --switch failed")
         except (DBusError, asyncio.TimeoutError) as e:
             mark(f"pairing failed: {e!r}")
@@ -586,6 +603,8 @@ async def pair(name, port, host_answer="match", watch_answer="match", commands=N
     finally:
         never.set()
         await manager.call_unregister_agent(agent_path)
+        if not paired:
+            await pairing_window("close")
         bus.disconnect()
 
 

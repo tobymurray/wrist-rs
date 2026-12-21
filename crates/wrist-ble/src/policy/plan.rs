@@ -110,19 +110,22 @@ pub trait Planner {
     fn plan(&self, input: &PlanInput<'_>) -> Target;
 }
 
-/// Plans each wanted peripheral's central link from its machine's stage, and the phone's
-/// advertising as the first menu option a [`transition`] reaches beside them.
+/// Plans each wanted peripheral's central link from its machine's stage, and the phones'
+/// advertising as the first menu option a [`transition`] reaches beside them, for whoever
+/// [`crate::policy::pairing::Pairing::admits`] says: with no phone linked, and beside one's link
+/// while the goals want a second and the chip has room for its link.
 ///
 /// A scan wanted runs beside them, in place of any initiation, and does not start while the
 /// phone's link settles.
 ///
 /// When no transition reaches that, the plan gives way, in this order:
-/// 1. an initiation still waiting for its peer is cancelled, so that advertising can start, and
+/// 1. beside a phone's link, advertising, since the watch is reached already;
+/// 2. an initiation still waiting for its peer is cancelled, so that advertising can start, and
 ///    started again beside it on the next plan;
-/// 2. links are kept at the interval they have rather than re-timed;
-/// 3. the scan, told it is busy;
-/// 4. in a workout, the phone gives way: advertising stops, shown as busy with a peripheral;
-/// 5. peripherals give way, the least important first, each told it is busy; outside a workout
+/// 3. links are kept at the interval they have rather than re-timed;
+/// 4. the scan, told it is busy;
+/// 5. in a workout, the phone gives way: advertising stops, shown as busy with a peripheral;
+/// 6. peripherals give way, the least important first, each told it is busy; outside a workout
 ///    the watch stays reachable before any peripheral is kept.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TransitionPlanner;
@@ -154,8 +157,8 @@ impl Planner for TransitionPlanner {
             Stage::Stopped(r) => matches!(r, StopReason::RadioBusy(_)),
             _ => true,
         }));
-        let advertises = !s.phones.any() && g.phone.discoverable;
-        let conflict = if advertises { Conflict::Phone } else { Conflict::Refused };
+        let advertises = advertises(i);
+        let conflict = if advertises && !s.phones.any() { Conflict::Phone } else { Conflict::Refused };
         let found = |target: &mut Target, links: &[Option<ConnParams>; MAX_PERIPHERALS], scan: Option<ScanParams>, chosen: [bool; MAX_PERIPHERALS], hidden: bool| {
             let Some(((path, end), phone)) = attempt(i, &from, (links, scan), chosen, &rules, hidden) else { return false };
             target.path = path;
@@ -166,29 +169,34 @@ impl Planner for TransitionPlanner {
         if found(&mut target, &links, scan, chosen, false) {
             return target;
         }
-        // 1. An initiation still waiting for its peer.
+        // 1. Advertising beside a phone's link.
+        let hidden = advertises && s.phones.any();
+        if hidden && found(&mut target, &links, scan, chosen, true) {
+            return target;
+        }
+        // 2. An initiation still waiting for its peer.
         if let Some(k) = from.initiating.filter(|&k| links[k].is_some()) {
             links[k] = None;
-            if found(&mut target, &links, scan, chosen, false) {
+            if found(&mut target, &links, scan, chosen, hidden) {
                 return target;
             }
         }
-        // 2. Links kept at the interval they have.
+        // 3. Links kept at the interval they have.
         let kept = keep(&from, links);
         if kept != links {
             links = kept;
-            if found(&mut target, &links, scan, chosen, false) {
+            if found(&mut target, &links, scan, chosen, hidden) {
                 return target;
             }
         }
-        // 3. The scan.
+        // 4. The scan.
         if scan.take().is_some() {
             target.scan = Verdict::Busy(if links.iter().any(Option::is_some) { Conflict::Peripheral } else { conflict });
-            if found(&mut target, &links, scan, chosen, false) {
+            if found(&mut target, &links, scan, chosen, hidden) {
                 return target;
             }
         }
-        // 4 and 5. In a workout the phone, then each peripheral, the least important first.
+        // 5 and 6. In a workout the phone, then each peripheral, the least important first.
         for _ in 0..MAX_PERIPHERALS {
             if g.workout && advertises && links.iter().any(Option::is_some) && found(&mut target, &links, scan, chosen, true) {
                 return target;
@@ -197,7 +205,7 @@ impl Planner for TransitionPlanner {
             links[k] = None;
             chosen[k] = false;
             target.peripherals[k] = Verdict::Busy(conflict);
-            if found(&mut target, &links, scan, chosen, false) {
+            if found(&mut target, &links, scan, chosen, hidden) {
                 return target;
             }
         }
@@ -212,6 +220,12 @@ impl Planner for TransitionPlanner {
         };
         target
     }
+}
+
+/// Whether the goals want advertising for a phone.
+fn advertises(i: &PlanInput<'_>) -> bool {
+    let g = i.goals.phone;
+    g.discoverable && (g.beside || !i.state.phones.any())
 }
 
 /// What runs, with each peripheral's link and initiation placed, and whether the peer refused to
@@ -272,7 +286,7 @@ fn attempt(
     let (g, s) = (i.goals, i.state);
     let to = |advertising| Plan { advertising, scanning, links: *links };
     let phone = s.phones.any();
-    if phone || !g.phone.discoverable || hidden {
+    if !advertises(i) || hidden {
         // Stopping is the safe baseline, which is never quarantined.
         let verdict = match (phone, hidden) {
             (true, _) => Verdict::Fits,
@@ -283,7 +297,9 @@ fn attempt(
     }
     // Links no peripheral holds are closed on the way, so advertising need not fit beside them.
     let beside_central = links.iter().any(Option::is_some) || chosen.iter().any(|&c| c);
-    i.menu.advertising.iter().filter(|c| c.when.matches(g.power, beside_central, false)).find_map(|c| transition(from, &to(Some(c.params)), rules)).map(|f| (f, Verdict::Fits))
+    let admits = s.pairing.admits(i.now);
+    let rules = Rules { reachable: !phone, ..*rules };
+    i.menu.advertising.iter().filter(|c| c.when.matches(g.power, beside_central, false)).find_map(|c| transition(from, &to(Some(AdvParams { admits, ..c.params })), &rules)).map(|f| (f, Verdict::Fits))
 }
 
 /// `links` with each link that runs kept at the interval it has.

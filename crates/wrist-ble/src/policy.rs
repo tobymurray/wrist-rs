@@ -5,6 +5,7 @@ pub mod chip;
 pub mod engine;
 pub mod goals;
 pub mod invariants;
+pub mod pairing;
 pub mod peripheral;
 pub mod phone;
 pub mod plan;
@@ -18,6 +19,7 @@ use crate::{Activities, ConnHandle, ConnParams, Instant, LinkParams, PeerAddr, M
 use crate::policy::chip::ChipMachine;
 use crate::policy::engine::REFUSALS;
 use crate::policy::goals::{Want, MAX_PERIPHERALS};
+use crate::policy::pairing::Pairing;
 use crate::policy::peripheral::Peripheral;
 use crate::policy::phone::Phones;
 use crate::policy::plan::{PlanHealth, Verdict};
@@ -27,6 +29,7 @@ use crate::policy::plan::{PlanHealth, Verdict};
 pub struct State {
     pub chip: ChipMachine,
     pub phones: Phones,
+    pub pairing: Pairing,
     pub phone_verdict: Verdict,
     /// What the radio runs, as its events last reported it.
     pub radio: Activities,
@@ -138,6 +141,7 @@ impl State {
     pub const OFF: Self = Self {
         chip: ChipMachine::OFF,
         phones: Phones::OFF,
+        pairing: Pairing::UNREAD,
         phone_verdict: Verdict::NotWanted,
         radio: Activities::IDLE,
         silent_since: Instant(0),

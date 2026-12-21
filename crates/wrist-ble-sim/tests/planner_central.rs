@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use wrist_ble::policy::goals::{Goals, Want};
+use wrist_ble::policy::goals::{Goals, PhoneGoal, Want};
 use wrist_ble::policy::peripheral::{Peripheral, Stage, StopReason};
 use wrist_ble::policy::plan::{fingerprint, Choice, Conflict, Menu, PlanInput, Planner, Refused, Target, TransitionPlanner, Verdict, When};
 use wrist_ble::policy::profile::HEART_RATE;
@@ -13,8 +13,8 @@ use wrist_ble::{
     Schedule,
 };
 
-const ALONE: AdvParams = AdvParams { interval_min: Duration::from_u16(1_592), interval_max: Duration::from_u16(1_592), connectable: true };
-const BESIDE: AdvParams = AdvParams { interval_min: Duration::from_u16(3_992), interval_max: Duration::from_u16(3_992), connectable: true };
+const ALONE: AdvParams = AdvParams { interval_min: Duration::from_u16(1_592), interval_max: Duration::from_u16(1_592), connectable: true, admits: wrist_ble::Admits::Anyone };
+const BESIDE: AdvParams = AdvParams { interval_min: Duration::from_u16(3_992), interval_max: Duration::from_u16(3_992), connectable: true, admits: wrist_ble::Admits::Anyone };
 const CONNECTING: ConnParams = ConnParams::new(40, 40, 0, 400, 4).unwrap();
 const LIVE: ConnParams = ConnParams::new(400, 400, 0, 600, 4).unwrap();
 
@@ -246,6 +246,11 @@ fn with_the_phone_linked_a_peripheral_that_cannot_fit_is_refused_not_the_phones(
     phone_up(&mut s, t(0));
     let t = plan(&s, &Slots { centrals: Some(0), alone: false });
     assert_eq!((t.phone, t.peripherals[0]), (Verdict::Fits, Verdict::Busy(Conflict::Refused)));
+    // Nor a second phone's, were one wanted beside the first.
+    let g = goals_for(&s);
+    let beside = Goals { phone: PhoneGoal { beside: true, ..g.phone }, ..g };
+    let t = plan_with(&s, &beside, &Slots { centrals: Some(0), alone: false }, &Refused::EMPTY);
+    assert_eq!((t.phone, t.peripherals[0]), (Verdict::Fits, Verdict::Busy(Conflict::Refused)));
 }
 
 #[test]
@@ -312,4 +317,26 @@ fn an_initiation_cancelled_to_no_avail_still_gives_way() {
 
 fn t(ms: u64) -> Instant {
     Instant(ms)
+}
+
+/// Beside a phone's link the watch is reached already, so advertising for a second may stop and
+/// start again however long the chip takes; with no phone linked that gap is not allowed.
+#[test]
+fn beside_a_phones_link_advertising_may_stop_to_change() {
+    fn slow(k: wrist_ble::OpKind) -> wrist_ble::Millis {
+        wrist_ble::Millis((CAPS.op_deadline)(k).0 + wrist_ble::policy::invariants::REACHABLE_GAP.0)
+    }
+    let caps = wrist_ble::Capabilities { op_deadline: slow, ..*CAPS };
+    let odd = AdvParams { interval_min: Duration::from_u16(800), interval_max: Duration::from_u16(800), ..ALONE };
+    let plan = |s: &State| {
+        let g = Goals { radio_on: true, phone: PhoneGoal { beside: true, ..Goals::OFF.phone }, ..Goals::OFF };
+        TransitionPlanner.plan(&PlanInput { goals: &g, state: s, caps: &caps, schedule: &Slots::default(), menu: &MENU, refused: &Refused::EMPTY, now: t(0), scan: None })
+    };
+    let mut s = ready(t(0));
+    s.radio.advertising = Some(odd);
+    assert!(!steps(&plan(&s)).iter().any(|c| matches!(c, Change::Advertise(Some(_)))), "{:?}", steps(&plan(&s)));
+    phone_up(&mut s, t(0));
+    let wanted = plan(&s);
+    assert!(matches!(steps(&wanted)[..], [Change::Advertise(None), Change::Advertise(Some(a))] if a != odd), "{:?}", steps(&wanted));
+    assert_eq!(wanted.phone, Verdict::Fits);
 }

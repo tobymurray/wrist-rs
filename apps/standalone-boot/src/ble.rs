@@ -78,7 +78,7 @@ use wrist_logic::debrief::Strap;
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::Omitted;
 use wrist_ble::{
-    CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
+    Admits, BondOp, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
     ServiceDecl, SixDigits, ATT_MAX_MTU,
 };
 use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
@@ -87,7 +87,7 @@ use wrist_ble::policy::phone::{Ask, PhoneLink, Security, Slot, MAX_PHONES};
 use wrist_ble::policy::peripheral::Stage;
 use wrist_ble::policy::peripheral::fresh_for;
 use wrist_ble::policy::profile::{Kind, HEART_RATE};
-use wrist_ble::policy::status::{next_change, status, PeerLog, PeerState, PhoneStatus, Status as CoreStatus, StatusLog};
+use wrist_ble::policy::status::{next_change, status, Admission, PeerLog, PeerState, PhoneStatus, Status as CoreStatus, StatusLog};
 use wrist_display::glass::peers::{phone_link, Row, Sensor};
 use wrist_ble::policy::tally::Tally;
 use wrist_ble::policy::Holder;
@@ -171,6 +171,8 @@ enum Request {
     /// `ble yes|no`, or a press: the answer to the comparison of these digits.
     Answer(SixDigits, bool),
     Bonds,
+    /// `ble pairing open|close`, or a long press: pairing opened to centrals with no bond, or closed.
+    Pairing(bool),
     /// `ble status`: the core's status line, now.
     Status,
     /// `ble selftest`: the conformance cases that need no peer, against the driver.
@@ -409,7 +411,7 @@ fn power() -> Power {
     }
 }
 
-/// `ble on|off|version|yes|no|bonds|status|forget [address]|disconnect|profile auto|cable|battery|interval now <min> <max>|scan [s [interval window]]`.
+/// `ble on|off|version|yes|no|bonds|pairing open|close|status|forget [address]|disconnect|profile auto|cable|battery|interval now <min> <max>|scan [s [interval window]]`.
 #[allow(clippy::too_many_lines, reason = "one arm a command")]
 pub fn command(args: &[u8], uart: Uart) {
     let request = match args {
@@ -425,6 +427,8 @@ pub fn command(args: &[u8], uart: Uart) {
             _ => return uart.write_line("[ble] no comparison is waiting"),
         },
         b"bonds" => Request::Bonds,
+        b"pairing open" => Request::Pairing(true),
+        b"pairing close" => Request::Pairing(false),
         b"status" => Request::Status,
         b"selftest" => Request::Selftest,
         b"forget" => Request::Forget,
@@ -523,7 +527,7 @@ pub fn command(args: &[u8], uart: Uart) {
         },
         _ => {
             return uart.write_line(
-                "[ble] usage: ble [on|off|version|yes|no|bonds|status|selftest|forget [address]|disconnect|profile auto|cable|battery|interval now <min> <max>|scan [s [interval window]]]",
+                "[ble] usage: ble [on|off|version|yes|no|bonds|pairing open|close|status|selftest|forget [address]|disconnect|profile auto|cable|battery|interval now <min> <max>|scan [s [interval window]]]",
             )
         }
     };
@@ -586,6 +590,7 @@ async fn write_radio(uart: Uart) {
         STATE_OFF => "off (chip in reset)",
         STATE_STARTING => "starting",
         STATE_IDLE => "up, not advertising",
+        STATE_ADVERTISING if PAIRING.load(Ordering::Relaxed) == PAIRING_LOCKED => "advertising as UNA to bonded centrals",
         STATE_ADVERTISING => "advertising as UNA",
         STATE_CONNECTED => "connected",
         _ => "failed to start (see the log; `ble on` retries)",
@@ -692,6 +697,11 @@ fn fail_starts(arg: &[u8], uart: Uart) {
 
 /// When the core, having given up on the chip, tries it again, in seconds of uptime; 0 for none.
 static RETRY_AT_S: AtomicU32 = AtomicU32::new(0);
+/// The core's answer to whether a central with no bond may pair: [`PAIRING_LOCKED`],
+/// [`PAIRING_OPEN`], or the second since boot the wearer's window ends.
+static PAIRING: AtomicU32 = AtomicU32::new(PAIRING_LOCKED);
+const PAIRING_LOCKED: u32 = 0;
+const PAIRING_OPEN: u32 = u32::MAX;
 
 /// The face's pointer to the Bluetooth page: a pairing key notice, or the radio held after a fault.
 pub fn see_page() -> bool {
@@ -700,7 +710,11 @@ pub fn see_page() -> bool {
 
 /// The local time the core tries the chip again, while it is held after a fault.
 fn retry_clock() -> Option<wrist_display::l10n::Clock> {
-    let at = RETRY_AT_S.load(Ordering::Relaxed);
+    clock_at(RETRY_AT_S.load(Ordering::Relaxed))
+}
+
+/// The local time at second `at` since boot, if it is yet to come and the clock is set.
+fn clock_at(at: u32) -> Option<wrist_display::l10n::Clock> {
     let now = crate::rtc::now_civil()?;
     let wait = u64::from(at).checked_sub(Instant::now().as_secs()).filter(|_| at > 0)?;
     let s = (u64::from(now.hour) * 3600 + u64::from(now.minute) * 60 + u64::from(now.second) + wait) % 86_400;
@@ -718,7 +732,12 @@ pub fn page() -> wrist_display::glass::pages::Bluetooth {
     };
     let retry = matches!(phone, PhoneStatus::Fault { .. }).then(retry_clock).flatten();
     let bonded = BONDED_READ.load(Ordering::Relaxed).then(|| BONDED.load(Ordering::Relaxed));
-    Bluetooth { phone, bonded, key, retry }
+    let pairing = match PAIRING.load(Ordering::Relaxed) {
+        PAIRING_LOCKED => pages::Admission::Locked,
+        PAIRING_OPEN => pages::Admission::Open,
+        at => pages::Admission::Until(clock_at(at)),
+    };
+    Bluetooth { phone, bonded, key, retry, pairing }
 }
 
 /// The phone's link for the Bluetooth page: the core's status, or the radio's own state while the core is not running.
@@ -776,9 +795,64 @@ pub fn toggle() {
     let _ = REQUESTS.try_send(if off { Request::On } else { Request::Off });
 }
 
+/// Pairing opened to centrals with no bond, or closed if the wearer's window is open, as
+/// `ble pairing open|close`.
+pub fn toggle_pairing() {
+    let window = !matches!(PAIRING.load(Ordering::Relaxed), PAIRING_LOCKED | PAIRING_OPEN);
+    let _ = REQUESTS.try_send(Request::Pairing(!window));
+}
+
 /// The wearer's answer to the comparison of `value`, as `ble yes|no`.
 pub fn answer(value: SixDigits, yes: bool) {
     let _ = REQUESTS.try_send(Request::Answer(value, yes));
+}
+
+/// `request` while the radio is off: true when it turns the radio on.
+async fn off_request(uart: Uart, request: Request) -> bool {
+    match request {
+        Request::On => return true,
+        Request::Status => write_status_line(uart, &status(&wrist_ble::policy::State::OFF, now_ms())),
+        Request::Version
+        | Request::Bonds
+        | Request::Pairing(_)
+        | Request::Selftest
+        | Request::Forget
+        | Request::ForgetOne(..)
+        | Request::Disconnect
+        | Request::IntervalNow(..)
+        | Request::Scan(..)
+        | Request::Hr(_)
+        | Request::Pm5(_) => {
+            uart.write_line("[ble] off; `ble on` starts it");
+        }
+        Request::PickerScan if picker::target() == Some(wrist_logic::pages::Target::Rower) => return true,
+        Request::PickerScan => picker::ended(true),
+        Request::PickerClosed => {}
+        #[cfg(feature = "ble-probe")]
+        Request::Probe
+        | Request::ProbeMatrix(_)
+        | Request::ProbeLinkLayer(_)
+        | Request::ProbeGatt(_)
+        | Request::Restart(_)
+        | Request::ProbeAdvertising
+        | Request::ProbeStop
+        | Request::ProbeDrop(_)
+        | Request::ProbeSnapshot
+        | Request::ProbeSecurity
+        | Request::ProbeRefuse(_)
+        | Request::ProbeRefuseScan(_)
+        | Request::ProbeLoseLink
+        | Request::ProbeAlarm => {
+            uart.write_line("[ble] off; `ble on` starts it");
+        }
+        Request::Off => {
+            set_state(STATE_OFF);
+            save_radio(false).await;
+            uart.write_line("[ble] already off");
+        }
+        Request::Answer(..) => uart.write_line("[ble] already off"),
+    }
+    false
 }
 
 #[embassy_executor::task]
@@ -794,48 +868,7 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
     let shadow = shadow(uart);
     loop {
         while !on {
-            match REQUESTS.receive().await {
-                Request::On => on = true,
-                Request::Status => write_status_line(uart, &status(&wrist_ble::policy::State::OFF, now_ms())),
-                Request::Version
-                | Request::Bonds
-                | Request::Selftest
-                | Request::Forget
-                | Request::ForgetOne(..)
-                | Request::Disconnect
-                | Request::IntervalNow(..)
-                | Request::Scan(..)
-                | Request::Hr(_)
-                | Request::Pm5(_) => {
-                    uart.write_line("[ble] off; `ble on` starts it");
-                }
-                Request::PickerScan if picker::target() == Some(wrist_logic::pages::Target::Rower) => on = true,
-                Request::PickerScan => picker::ended(true),
-                Request::PickerClosed => {}
-                #[cfg(feature = "ble-probe")]
-                Request::Probe
-                | Request::ProbeMatrix(_)
-                | Request::ProbeLinkLayer(_)
-                | Request::ProbeGatt(_)
-                | Request::Restart(_)
-                | Request::ProbeAdvertising
-                | Request::ProbeStop
-                | Request::ProbeDrop(_)
-                | Request::ProbeSnapshot
-                | Request::ProbeSecurity
-                | Request::ProbeRefuse(_)
-                | Request::ProbeRefuseScan(_)
-                | Request::ProbeLoseLink
-                | Request::ProbeAlarm => {
-                    uart.write_line("[ble] off; `ble on` starts it");
-                }
-                Request::Off => {
-                    set_state(STATE_OFF);
-                    save_radio(false).await;
-                    uart.write_line("[ble] already off");
-                }
-                Request::Answer(..) => uart.write_line("[ble] already off"),
-            }
+            on = off_request(uart, REQUESTS.receive().await).await;
         }
         if !crate::modules::allowed(crate::modules::Slot::Link1) {
             uart.write_line("[ble] not started: link1 holds another module (`modules force link1` allows it)");
@@ -967,6 +1000,8 @@ struct Link<'d> {
     recount_bonds: bool,
     /// The bonds read last, to name any the chip drops at a disconnect.
     bonds: Option<Listing>,
+    /// The bonds the core was told last.
+    told: Option<Listing>,
     /// A disconnect since the bonds were read last.
     check_bonds: bool,
     /// The core's phone links as this driver last followed them, by their slots.
@@ -1026,6 +1061,7 @@ impl<'d> Link<'d> {
             writes: Writes::default(),
             recount_bonds: false,
             bonds: None,
+            told: None,
             check_bonds: false,
             centrals: [None; MAX_PHONES],
             line: ([0; 192], 0),
@@ -1191,12 +1227,14 @@ impl Link<'_> {
                 }
             }
             Request::Bonds => self.list_bonds(Listed::Asked).await,
+            Request::Pairing(open) => self.pairing(open),
             Request::Status => write_status_line(self.uart, &status(self.shadow.state(), self.shadow.now())),
             Request::Selftest => self.selftest().await,
             Request::Forget => {
                 if self.command(ACI_GAP_CLEAR_SECURITY_DB, &[]).await.is_ok() {
                     BONDED.store(0, Ordering::Relaxed);
                     self.bonds = Some(Listing::EMPTY);
+                    self.tell_bonds(Listing::EMPTY);
                     redraw();
                     self.uart.write_line("[ble] bond database cleared; forget the watch on the central too");
                     for link in self.centrals.map(|c| c.map(|c| c.link)).into_iter().flatten() {
@@ -1335,6 +1373,30 @@ impl Link<'_> {
     fn answer(&mut self, value: SixDigits, yes: bool) -> bool {
         trace::packet(trace::Dir::Answer, &record::encode_answer(value, yes));
         self.shadow.answer(now_ms(), value, yes)
+    }
+
+    /// The wearer opens pairing or closes it; the reply is the core's answer, which bonds decide too.
+    fn pairing(&mut self, open: bool) {
+        trace::packet(trace::Dir::Pairing, &[u8::from(open)]);
+        self.shadow.pairing(now_ms(), open);
+        self.show();
+        match status(self.shadow.state(), self.shadow.now()).pairing {
+            Admission::Locked => self.uart.write_line("[ble] pairing closed: only bonded centrals may connect"),
+            Admission::Open { left: None } => self.uart.write_line("[ble] pairing open: no bond is kept, so any central may connect and pair"),
+            Admission::Open { left: Some(left) } => {
+                let _ = writeln!(Text(self.uart), "[ble] pairing open for {} s: a central with no bond may connect and pair", left.0 / 1_000);
+            }
+        }
+    }
+
+    /// The bonds the chip keeps, for the core and the trace, where they differ from those told last.
+    fn tell_bonds(&mut self, bonds: Listing) {
+        if self.told == Some(bonds) {
+            return;
+        }
+        self.told = Some(bonds);
+        trace::packet(trace::Dir::Bonds, &[bonds.count()]);
+        self.shadow.bonds(now_ms(), bonds.count());
     }
 
     /// `link`'s pairing refused, for the core and the trace.
@@ -1682,6 +1744,7 @@ impl Link<'_> {
         let before = BONDED_READ.load(Ordering::Relaxed).then(|| BONDED.load(Ordering::Relaxed));
         BONDED.store(params[0], Ordering::Relaxed);
         BONDED_READ.store(true, Ordering::Relaxed);
+        self.tell_bonds(now);
         redraw();
         for bond in listed_before.iter().flat_map(|b| b.dropped(&now)) {
             self.uart.write_str("[ble] the chip dropped the bond of ");
@@ -1959,8 +2022,30 @@ impl Link<'_> {
             self.shadow.submitted(now_ms(), taken);
             self.show();
             self.issued(&op, reply.as_ref().map(|r| r.status.into_inner()).map_err(|why| unanswered(*why)), taken);
+            if let (Op::Advertise(Some(a)), Ok(_)) = (op, taken) {
+                if a.admits == Admits::Bonded {
+                    self.name_on_air().await;
+                }
+            }
             // The rest of the drain the reply came in, and what the driver ended meanwhile.
             self.packets().await;
+        }
+    }
+
+    /// Advertising that admits only bonded centrals carries no data: the name is added after it,
+    /// for the hosts that look for the watch by name.
+    async fn name_on_air(&mut self) {
+        let Some(c) = commands::name_on_air(DEVICE_NAME) else { return };
+        let status = self.answered(c.opcode, c.params()).await.map(|r| r.status.into_inner());
+        self.uart.write_str("[ble] name on air: ");
+        match status {
+            Ok(0) => self.uart.write_line("ok"),
+            Ok(s) => {
+                self.uart.write_str("refused ");
+                write_hex(self.uart, &[s]);
+                self.uart.write_line("");
+            }
+            Err(why) => self.uart.write_line(unanswered(why)),
         }
     }
 
@@ -1992,7 +2077,10 @@ impl Link<'_> {
     fn issued(&mut self, op: &Op, status: Result<u8, &'static str>, taken: Result<wrist_ble::OpId, Failure>) {
         match (*op, status) {
             (Op::Advertise(Some(a)), Ok(0)) => {
-                self.uart.write_str("[ble] advertising as UNA every ");
+                self.uart.write_str(match a.admits {
+                    Admits::Anyone => "[ble] advertising as UNA every ",
+                    Admits::Bonded => "[ble] advertising as UNA to bonded centrals every ",
+                });
                 self.uart.write_u32(u32::from(a.interval_min.as_u16()) * 625 / 1000);
                 self.uart.write_line(" ms");
             }
@@ -2038,6 +2126,16 @@ impl Link<'_> {
             }
             (Op::Scan(p), status) => self.scan_issued(p, status),
             (Op::ConfirmNumeric(_, yes), Ok(0)) => self.uart.write_line(if yes { "[ble] comparison confirmed" } else { "[ble] comparison rejected" }),
+            (Op::Bonds(BondOp::Admit), Ok(0)) => self.uart.write_line("[ble] taking bonded centrals only"),
+            (Op::Bonds(BondOp::Admit), Ok(s)) => {
+                self.uart.write_str("[ble] whitelist refused, status ");
+                self.uart.write_hex8(s);
+                self.uart.write_line("");
+            }
+            (Op::Bonds(BondOp::Admit), Err(why)) => {
+                self.uart.write_str("[ble] whitelist: ");
+                self.uart.write_line(why);
+            }
             (Op::ConfirmNumeric(..), Ok(s)) => {
                 self.uart.write_str("[ble] comparison answer refused, status ");
                 self.uart.write_hex8(s);
@@ -2629,6 +2727,9 @@ fn set_state(state: u8) {
         // The core stopped or restarted with the radio: its last word on the phone goes with it.
         PHONE.lock(|p| p.set(PhoneStatus::Off));
     }
+    if matches!(state, STATE_OFF | STATE_STARTING | STATE_FAILED) {
+        PAIRING.store(PAIRING_LOCKED, Ordering::Relaxed);
+    }
     let was = STATE.swap(state, Ordering::Relaxed);
     if was != state {
         redraw();
@@ -2694,6 +2795,14 @@ fn shown(s: &CoreStatus, now: wrist_ble::Instant) {
         } else if crate::page_up() == wrist_logic::pages::Page::Face {
             crate::glass::reading_held();
         }
+    }
+    let pairing = match s.pairing {
+        Admission::Locked => PAIRING_LOCKED,
+        Admission::Open { left: None } => PAIRING_OPEN,
+        Admission::Open { left: Some(left) } => u32::try_from((now + left).0 / 1_000).unwrap_or(PAIRING_OPEN - 1).clamp(1, PAIRING_OPEN - 1),
+    };
+    if PAIRING.swap(pairing, Ordering::Relaxed) != pairing {
+        redraw();
     }
     let was = PHONE.lock(|p| p.replace(s.phone));
     let pairings = wrist_logic::pages::Pairings::of(s.links);
@@ -2825,7 +2934,7 @@ fn kept_strap() -> Option<goals::Want> {
 /// welcome, the timing the power source asks for.
 fn shadow_goals() -> Goals {
     let power = shadow_power();
-    Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true, link: power }, power, ..Goals::OFF }
+    Goals { radio_on: true, phone: PhoneGoal { discoverable: true, beside: true, link: power }, power, ..Goals::OFF }
 }
 
 /// Out of line, as built in the task it would widen the task's stack frame, at every poll, by

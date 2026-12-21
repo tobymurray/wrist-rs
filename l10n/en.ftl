@@ -69,8 +69,14 @@ bluetooth-connecting = connecting
 bluetooth-pairing = pairing
 bluetooth-secure = secure link
 bluetooth-failed = failed
+# In place of "discoverable" while only phones and computers already paired can connect.
+bluetooth-bonded-only = bonded only
 # How many phones and computers the watch keeps pairing keys for.
 bluetooth-bonded = { $n } bonded
+# In its place while a new phone or computer can pair, as a long press of Select allows for a few
+# minutes: before the time of day that ends, or alone when the clock is not set.
+bluetooth-pair-by = pair by
+bluetooth-pairing-open = pairing open
 # During a numeric comparison, under the six digits: Select if the phone shows the same
 # number, Back if it doesn't.
 bluetooth-select-matches = select: it matches

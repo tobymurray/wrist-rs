@@ -185,6 +185,9 @@ pub enum BondOp {
     List,
     Forget(PeerAddr),
     ForgetAll,
+    /// The bonds as they stand made the centrals [`crate::Admits::Bonded`] advertising takes, in
+    /// place of those it took before.
+    Admit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

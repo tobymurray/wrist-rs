@@ -153,7 +153,7 @@ impl Report {
 /// The goals the watch boots with: the radio on, the phone welcome, and `ble profile auto` on
 /// the console's cable, which is cable timing.
 fn boot_goals() -> Goals {
-    Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true, link: Power::Cable }, power: Power::Cable, ..Goals::OFF }
+    Goals { radio_on: true, phone: PhoneGoal { discoverable: true, beside: false, link: Power::Cable }, power: Power::Cable, ..Goals::OFF }
 }
 
 /// The replay's timeline and tally, kept as the shadow goes.
@@ -563,6 +563,14 @@ impl Replay {
             "n" => match record::decode_link(&bytes) {
                 Some(link) => self.shadow.refuse_pairing(at, link),
                 None => self.shadow.observer.report.unreadable_records += 1,
+            },
+            "w" => match bytes.as_slice() {
+                &[open @ (0 | 1)] => self.shadow.pairing(at, open == 1),
+                _ => self.shadow.observer.report.unreadable_records += 1,
+            },
+            "B" => match bytes.as_slice() {
+                &[kept] => self.shadow.bonds(at, kept),
+                _ => self.shadow.observer.report.unreadable_records += 1,
             },
             "t" => match *bytes.as_slice() {
                 // A checkpoint says where a selftest stood, which this reader may know already.

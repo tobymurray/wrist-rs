@@ -63,7 +63,7 @@ fn kept(stamp: &str, t: &Trace<'_>) -> Option<String> {
     // The driver's reset and lost read, and the recorder's timing, radio, answer, passkey,
     // refusal, ask, hang-up, retry, selftest and phone link: no address in any.
     let phone = record::PHONES.iter().any(|k| t.kind.as_bytes() == [*k]);
-    if phone || matches!(t.kind, "r" | "l" | "g" | "o" | "a" | "k" | "n" | "i" | "d" | "x" | "f" | "y" | "t" | "p") {
+    if phone || matches!(t.kind, "r" | "l" | "g" | "o" | "a" | "k" | "n" | "w" | "B" | "i" | "d" | "x" | "f" | "y" | "t" | "p") {
         let mut out = format!("{stamp} [trace] {} {}", t.ms, t.kind);
         for (i, b) in t.packet.iter().flatten().enumerate() {
             let _ = write!(out, "{}{b:02X}", if i == 0 { " " } else { "" });

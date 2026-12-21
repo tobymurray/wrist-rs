@@ -20,7 +20,7 @@ const H: usize = HEIGHT as usize;
 fn core(phone: PhoneStatus, state: Option<PeerState>) -> Core {
     let mut peers = [None; MAX_PERIPHERALS];
     peers[0] = state.map(|state| PeerStatus { kind: Kind::HeartRate, unit: "bpm", state });
-    Core { radio: if phone == PhoneStatus::Off { RadioStatus::Off } else { RadioStatus::Ok }, phone, links: [None; 2], peers, plan: PlanHealth::Ok, drift: Millis(0) }
+    Core { radio: if phone == PhoneStatus::Off { RadioStatus::Off } else { RadioStatus::Ok }, phone, links: [None; 2], peers, plan: PlanHealth::Ok, drift: Millis(0), pairing: wrist_ble::policy::status::Admission::Locked }
 }
 
 fn face(faces: &Faces, phone: PhoneStatus, state: Option<PeerState>) -> (Glass, Short) {
@@ -319,7 +319,7 @@ fn a_quiet_straps_age_is_redrawn_for_under_half_a_minute() {
     let page = |p: &Peripheral, now: Instant| {
         let mut peers = [None; MAX_PERIPHERALS];
         peers[0] = Some(PeerStatus { kind: Kind::HeartRate, unit: "bpm", state: peer_state(p, &HEART_RATE, now) });
-        Sensor::of(&Core { radio: RadioStatus::Ok, phone: PhoneStatus::Connected, peers, links: [None; 2], plan: PlanHealth::Ok, drift: Millis(0) })
+        Sensor::of(&Core { radio: RadioStatus::Ok, phone: PhoneStatus::Connected, peers, links: [None; 2], plan: PlanHealth::Ok, drift: Millis(0), pairing: wrist_ble::policy::status::Admission::Locked })
     };
     let quiet_from = 60_000;
     let (mut shown, mut redraws, mut ages) = (page(&p, Instant(0)), 0, Vec::new());

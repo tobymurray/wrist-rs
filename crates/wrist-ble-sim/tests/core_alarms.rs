@@ -109,7 +109,7 @@ impl Bench {
 }
 
 fn goals(discoverable: bool) -> Goals {
-    Goals { radio_on: true, phone: PhoneGoal { discoverable, pairing_open: true, link: Power::Cable }, power: Power::Cable, ..Goals::OFF }
+    Goals { radio_on: true, phone: PhoneGoal { discoverable, beside: false, link: Power::Cable }, power: Power::Cable, ..Goals::OFF }
 }
 
 fn alarms(outs: &[Outputs]) -> Vec<Invariant> {

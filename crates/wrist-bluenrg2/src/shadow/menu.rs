@@ -12,7 +12,7 @@ const CABLE: Timing = timing(wake::Power::Cable);
 const BATTERY: Timing = timing(wake::Power::Battery);
 
 const fn adv(ms_x8: u16) -> AdvParams {
-    AdvParams { interval_min: Duration::from_u16(ms_x8), interval_max: Duration::from_u16(ms_x8), connectable: true }
+    AdvParams { interval_min: Duration::from_u16(ms_x8), interval_max: Duration::from_u16(ms_x8), connectable: true, admits: wrist_ble::Admits::Anyone }
 }
 
 /// A link as the core asks for it; `None` for one the Core Specification doesn't allow.

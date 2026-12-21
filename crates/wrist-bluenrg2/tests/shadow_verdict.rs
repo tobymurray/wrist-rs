@@ -56,7 +56,7 @@ fn ask(min: u16, max: u16, latency: u16) -> Op {
 }
 
 fn advertise() -> Op {
-    Op::Advertise(Some(AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), connectable: true }))
+    Op::Advertise(Some(AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), connectable: true, admits: wrist_ble::Admits::Anyone }))
 }
 
 #[test]

@@ -114,7 +114,7 @@ fn advertising_stopped_while_the_status_says_discoverable() {
 #[should_panic(expected = "converges")]
 fn advertising_retimed() {
     let mut s = Sim::started(1, on(Power::Battery));
-    let fast = AdvParams { interval_min: Duration::from_u16(160), interval_max: Duration::from_u16(160), connectable: true };
+    let fast = AdvParams { interval_min: Duration::from_u16(160), interval_max: Duration::from_u16(160), connectable: true, admits: wrist_ble::Admits::Anyone };
     // The chip takes a new interval only after a stop (HARDWARE.md).
     s.fake.submit(Op::Advertise(None)).unwrap();
     s.fake.submit(Op::Advertise(Some(fast))).unwrap();
@@ -210,7 +210,7 @@ fn the_status_may_not_change_class_more_than_a_second_before_the_core_runs() {
 fn a_status_that_holds_its_class_may_wait_any_time_for_the_core() {
     let mut c = Checks::default();
     let mut st = silent(Instant(0));
-    st.radio.advertising = Some(AdvParams { interval_min: Duration::from_u16(160), interval_max: Duration::from_u16(160), connectable: true });
+    st.radio.advertising = Some(AdvParams { interval_min: Duration::from_u16(160), interval_max: Duration::from_u16(160), connectable: true, admits: wrist_ble::Admits::Anyone });
     c.before(&st, Instant(0)).unwrap();
     c.before(&st, Instant(0) + Millis::mins(60)).unwrap();
 }
@@ -296,7 +296,7 @@ fn ask() -> Op {
 #[test]
 fn a_phone_links_own_commands_are_not_the_minutes() {
     commands_after_its_own(ask(), 1, COMMANDS_PER_MINUTE).unwrap();
-    let advertise = Op::Advertise(Some(AdvParams { interval_min: Duration::from_u16(1592), interval_max: Duration::from_u16(1592), connectable: true }));
+    let advertise = Op::Advertise(Some(AdvParams { interval_min: Duration::from_u16(1592), interval_max: Duration::from_u16(1592), connectable: true, admits: wrist_ble::Admits::Anyone }));
     commands_after_its_own(advertise, 1, COMMANDS_PER_MINUTE).unwrap();
 }
 
@@ -334,7 +334,7 @@ fn a_phone_link_on_air_makes_nothing_its_own() {
     }
     let t = t.max(b.s.fake.now());
     b.c.disturbed(t);
-    let advertise = Op::Advertise(Some(AdvParams { interval_min: Duration::from_u16(1592), interval_max: Duration::from_u16(1592), connectable: true }));
+    let advertise = Op::Advertise(Some(AdvParams { interval_min: Duration::from_u16(1592), interval_max: Duration::from_u16(1592), connectable: true, admits: wrist_ble::Admits::Anyone }));
     for op in [Op::UpdateParams(link, ConnParams::new(24, 24, 0, 400, 4).unwrap()), advertise].into_iter().chain([Op::Advertise(None); COMMANDS_PER_MINUTE as usize - 1]) {
         b.s.fake.notes.push((t, Note::Submitted { op, accepted: true }));
     }
@@ -477,7 +477,7 @@ fn a_gap_no_longer_counts_once_it_is_a_window_old() {
 /// Advertising re-timed on air behind the core's back, checked `still` after the last disturbance.
 fn retimed(still: Millis) -> Result<(), String> {
     let mut b = Bench::new();
-    let fast = AdvParams { interval_min: Duration::from_u16(160), interval_max: Duration::from_u16(160), connectable: true };
+    let fast = AdvParams { interval_min: Duration::from_u16(160), interval_max: Duration::from_u16(160), connectable: true, admits: wrist_ble::Admits::Anyone };
     b.s.fake.submit(Op::Advertise(None)).unwrap();
     b.s.fake.submit(Op::Advertise(Some(fast))).unwrap();
     let t = b.at(0);

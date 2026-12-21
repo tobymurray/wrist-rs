@@ -181,6 +181,36 @@ fn a_recorded_refusal_refuses_the_comparison_as_captured_and_as_cut() {
     }
 }
 
+/// The bonds the driver read and the wearer's window, recorded, decide whether the advertising
+/// that follows takes bonded centrals only, in the capture and in a fixture cut from it.
+#[test]
+fn recorded_bonds_and_pairing_decide_who_may_pair() {
+    let with = |records: &[&str]| {
+        let capture = cable_with(&["04FF08090401086CEE0D00"]);
+        let up = capture.lines().find(|l| l.ends_with(" e 04FF06000801080000")).unwrap();
+        let stamp = up.strip_suffix("e 04FF06000801080000").unwrap();
+        let lines: Vec<String> = records.iter().map(|r| format!("{stamp}{r}")).chain([up.to_string()]).collect();
+        capture.replacen(up, &lines.join("\n"), 1)
+    };
+    for (records, locked) in [(&["B 01"][..], true), (&["B 00"], false), (&["B 01", "w 01"], false), (&["B 01", "w 01", "w 00"], true), (&["B 01", "w 01", "B 02"], false)] {
+        let capture = with(records);
+        // The records go in just before the link comes up, so the advertising after them is judged.
+        let up: u64 = capture.lines().find(|l| l.ends_with(" e 04FF06000801080000")).and_then(|l| l.split_whitespace().nth(2)?.parse().ok()).unwrap();
+        for c in [capture.clone(), wrist_ble_sim::fixture::fixture(&capture)] {
+            let r = replay(&c);
+            let next = r.core_ops.iter().find_map(|&(at, op)| match op {
+                Op::Advertise(Some(a)) if at >= up => Some(a.admits),
+                _ => None,
+            });
+            assert_eq!(next, Some(if locked { wrist_ble::Admits::Bonded } else { wrist_ble::Admits::Anyone }), "{records:?}: {:?}", r.core_ops);
+            assert_eq!(r.unreadable_records, 0, "{records:?}");
+        }
+    }
+    for bad in ["B", "B 0100", "w 02", "w", "w 0100"] {
+        assert_eq!(replay(&with(&[bad])).unreadable_records, 1, "{bad}");
+    }
+}
+
 /// Where the watch recorded the answers its core took, a console `ble yes` is not one: here the
 /// line came before the comparison's timeout and the watch's core took it after.
 #[test]

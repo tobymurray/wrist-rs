@@ -11,7 +11,7 @@ use wrist_bluenrg2::shadow::menu::MENU;
 use wrist_bluenrg2::{Scheduler, CAPABILITIES};
 
 fn adv(units: u16) -> AdvParams {
-    AdvParams { interval_min: Duration::from_u16(units), interval_max: Duration::from_u16(units), connectable: true }
+    AdvParams { interval_min: Duration::from_u16(units), interval_max: Duration::from_u16(units), connectable: true, admits: wrist_ble::Admits::Anyone }
 }
 
 /// 100 ms, 500 ms and 1 s.

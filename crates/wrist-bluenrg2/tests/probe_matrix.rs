@@ -81,7 +81,7 @@ fn another_links_update_is_not_the_cells() {
 
 fn adv(ms: u16) -> AdvParams {
     let units = Duration::from_u16(ms * 8 / 5);
-    AdvParams { interval_min: units, interval_max: units, connectable: true }
+    AdvParams { interval_min: units, interval_max: units, connectable: true, admits: wrist_ble::Admits::Anyone }
 }
 
 /// The anchor period and free slot as a cell's line gives them, `n` the reading after the first

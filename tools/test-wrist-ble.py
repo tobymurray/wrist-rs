@@ -178,7 +178,7 @@ class Port:
 class ByHand(unittest.TestCase):
     """macOS: the operator compares the numbers; the tool answers the watch."""
 
-    def pair(self, port, attach, answer='ask', reply='y'):
+    def pair(self, port, attach, answer='ask', reply='y', found=True):
         from unittest import mock
         import io
         asked = []
@@ -194,7 +194,7 @@ class ByHand(unittest.TestCase):
                 return False
 
         async def find(_name, timeout=15, adapter=None):
-            return object()
+            return object() if found else None
 
         def ask(prompt):
             asked.append(prompt)
@@ -217,7 +217,7 @@ class ByHand(unittest.TestCase):
         code, asked, out = self.pair(port, attach)
         self.assertEqual(code, 0)
         self.assertEqual(asked, ['   Does the host show 012345? [y/n] '])
-        self.assertEqual(port.sent, ['ble', 'ble yes', 'ble bonds'])
+        self.assertEqual(port.sent, ['ble', 'ble pairing open', 'ble yes', 'ble bonds'])
         self.assertIn("The watch's number is 012345", out)
         self.assertIn('bonded devices: 1', out)
 
@@ -233,6 +233,17 @@ class ByHand(unittest.TestCase):
         code, _, out = self.pair(port, attach, reply='n')
         self.assertEqual(code, 1)
         self.assertIn('pairing failed', out)
+        self.assertEqual(port.sent[:3], ['ble', 'ble pairing open', 'ble no'])
+        self.assertIn('ble pairing close', port.sent, 'a failed pairing leaves pairing open')
+
+    def test_pairing_opened_is_closed_on_every_way_out_short_of_a_pairing(self):
+        async def bonded(_client, _con, pairing):
+            return True
+        for found, code in ((False, wrist_ble.NOT_FOUND), (True, 0)):
+            port = Port({'ble': ['[ble] advertising as UNA, timing cable']})
+            self.assertEqual(self.pair(port, bonded, found=found)[0], code)
+            self.assertEqual(port.sent[:2], ['ble', 'ble pairing open'])
+            self.assertIn('ble pairing close', port.sent, f'found: {found}')
 
     def pair_for_real(self, port, write):
         """With the real `attach`, a client that notifies as bleak's CoreBluetooth backend does."""
@@ -442,14 +453,14 @@ class PairOnBlueZ(unittest.TestCase):
     def tearDown(self):
         self.dir.cleanup()
 
-    def pair(self, paired, host, watch, commands=None, port=None, shown=None, **more):
+    def pair(self, paired, host, watch, commands=None, port=None, shown=None, named=lambda: True, **more):
         import io
         import types
         found = []
 
         async def find(_name, timeout=15, adapter=None):
             found.append(adapter)
-            return types.SimpleNamespace(details={'path': '/org/bluez/hci0/dev_X'}, address='C2:3D:4E:5F:60:71')
+            return types.SimpleNamespace(details={'path': '/org/bluez/hci0/dev_X'}, address='C2:3D:4E:5F:60:71') if named() else None
         dbus, calls = fake_dbus(paired, shown)
         with dbus, unittest.mock.patch.object(wrist_ble, 'find', find), \
                 unittest.mock.patch.object(wrist_ble.wrist_port, 'open_console', lambda _port: port), \
@@ -540,6 +551,36 @@ class PairOnBlueZ(unittest.TestCase):
             asyncio.run(wrist_ble.switch_check(broken, lambda _text: None))
         self.assertEqual(sent[-1], 'ble on')
 
+    def test_pairing_is_opened_on_the_watch_before_the_host_pairs_and_closed_if_it_fails(self):
+        for host, code, sent in (('yes', 0, ['ble pairing open']), ('no', 1, ['ble pairing open', 'ble pairing close'])):
+            self.commands.write_text('')
+            reader = session_spec().Commands(self.commands)
+            try:
+                got, _, _, out = self.pair(False, host, 'none', commands=str(self.commands), shown=42517)
+            finally:
+                reader.held.close()
+            lines = self.commands.read_text().splitlines()
+            self.assertEqual((got, [l for l in lines if not l.startswith('== ')]), (code, sent), out)
+            self.assertLess(lines.index('ble pairing open'), next(i for i, l in enumerate(lines) if 'pairing with' in l))
+
+    def test_pairing_is_open_before_the_watch_is_looked_for(self):
+        reader = session_spec().Commands(self.commands)
+        try:
+            got = self.pair(False, 'yes', 'none', commands=str(self.commands), shown=42517,
+                            named=lambda: 'ble pairing open' in self.commands.read_text().splitlines())
+        finally:
+            reader.held.close()
+        self.assertEqual(got[0], 0, got[3])
+
+    def test_pairing_opened_for_a_watch_never_found_is_closed(self):
+        reader = session_spec().Commands(self.commands)
+        try:
+            got = self.pair(False, 'yes', 'none', commands=str(self.commands), named=lambda: False)
+        finally:
+            reader.held.close()
+        lines = [l for l in self.commands.read_text().splitlines() if not l.startswith('== ')]
+        self.assertEqual((got[0], lines), (wrist_ble.NOT_FOUND, ['ble pairing open', 'ble pairing close']))
+
     def test_the_switch_is_checked_only_on_a_fresh_pairing(self):
         code, _, _, out = self.pair(True, 'match', 'match', switch=True)
         self.assertEqual(code, 1, out)
@@ -552,7 +593,7 @@ class PairOnBlueZ(unittest.TestCase):
             reader.held.close()
         self.assertEqual(code, 1)
         self.assertNotIn('call_pair', calls)
-        self.assertRegex(self.commands.read_text(), r'^== host already paired, so no answer was given \(host: no, watch: yes\)')
+        self.assertRegex(self.commands.read_text(), r'(?m)^== host already paired, so no answer was given \(host: no, watch: yes\)')
 
     def test_matching_answers_find_an_existing_bond_enough(self):
         port = Port({'ble': ['[ble] advertising as UNA, timing cable']})

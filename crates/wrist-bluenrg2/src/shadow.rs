@@ -59,7 +59,7 @@ pub fn is_op(opcode: u16) -> bool {
 /// The driver's command as the operation it carries out, for the commands that are one.
 fn driver_op(opcode: u16) -> Option<(OpKind, &'static str)> {
     Some(match opcode {
-        opcode::ACI_GAP_SET_DISCOVERABLE => (OpKind::Advertise, "advertise"),
+        opcode::ACI_GAP_SET_DISCOVERABLE | crate::commands::ACI_GAP_SET_UNDIRECTED_CONNECTABLE => (OpKind::Advertise, "advertise"),
         opcode::ACI_GAP_SET_NON_DISCOVERABLE => (OpKind::Advertise, "stop advertising"),
         opcode::ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_REQ => (OpKind::UpdateParams, "ask the central for parameters"),
         opcode::ACI_GAP_START_CONNECTION_UPDATE => (OpKind::UpdateParams, "set a peripheral's parameters"),
@@ -546,6 +546,18 @@ impl<O: Observer> Shadow<O> {
         self.feed(Input::RefusePairing(link));
     }
 
+    /// The wearer opens pairing to centrals with no bond, or closes it.
+    pub fn pairing(&mut self, at: Instant, open: bool) {
+        self.advance(at);
+        self.feed(Input::Pairing(open));
+    }
+
+    /// How many bonds the chip keeps, as the driver read them otherwise than it last did.
+    pub fn bonds(&mut self, at: Instant, kept: u8) {
+        self.advance(at);
+        self.feed(Input::Bonds { kept });
+    }
+
     /// The driver's bring-up stopped short of the chip being up.
     pub fn start_failed(&mut self, at: Instant) {
         self.advance(at);
@@ -700,8 +712,11 @@ impl<O: Observer> Shadow<O> {
             self.links.sending();
         }
         let op = match (kind, name) {
-            // Advertising type, then interval min and max (0.625 ms).
-            (OpKind::Advertise, "advertise") => DriverOp::Advertise(u16_at(1), u16_at(3)),
+            // Interval min and max (0.625 ms), after the advertising type where the command has one.
+            (OpKind::Advertise, "advertise") => {
+                let at = usize::from(code == opcode::ACI_GAP_SET_DISCOVERABLE);
+                DriverOp::Advertise(u16_at(at), u16_at(at + 2))
+            }
             (OpKind::Advertise, _) => DriverOp::StopAdvertising,
             // Handle, then interval min and max (1.25 ms), latency, timeout (10 ms).
             (OpKind::UpdateParams, _) => DriverOp::AskParams(u16_at(2), u16_at(4), u16_at(6)),

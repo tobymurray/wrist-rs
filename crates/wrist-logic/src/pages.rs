@@ -185,6 +185,8 @@ impl Page {
 pub enum Action {
     /// Turn the radio on, or off.
     ToggleBluetooth,
+    /// Open pairing to phones and computers with no bond, or close it.
+    TogglePairing,
     /// Answer the comparison of these digits: the phone shows the same, or not.
     Compare(SixDigits, bool),
     /// Open the picker for this target, its scan starting.
@@ -208,6 +210,7 @@ pub const fn action(page: Page, press: Press, pairing: Option<Ask>, sport: Kind)
         (Page::Bluetooth, LogicalButton::Select, false, Some(Ask::Compare(value))) => Some(Action::Compare(value, true)),
         (Page::Bluetooth, LogicalButton::Back, false, Some(Ask::Compare(value))) => Some(Action::Compare(value, false)),
         (Page::Bluetooth, LogicalButton::Select, false, None) => Some(Action::ToggleBluetooth),
+        (Page::Bluetooth, LogicalButton::Select, true, None) => Some(Action::TogglePairing),
         (Page::Sensor, LogicalButton::Select, false, _) => Some(Action::OpenPicker(Target::HeartRate)),
         (Page::Picker(_), LogicalButton::Up, false, _) => Some(Action::Move(-1)),
         (Page::Picker(_), LogicalButton::Down, false, _) => Some(Action::Move(1)),
@@ -535,7 +538,7 @@ impl Nav {
     /// is `recording` or not. A page whose wait has passed is left first, so the press goes to
     /// the face. A comparison takes a yes only from a press made once its digits had been on the
     /// glass for [`READ_MS`], however long it was then held, and one whose pairing is not yet
-    /// over and settled leaves the radio's switch alone ([`Nav::withheld`]).
+    /// over and settled leaves the radio's switch and the pairing window alone ([`Nav::withheld`]).
     pub fn pressed(&mut self, press: Press, made_ms: u64, now_ms: u64, pairings: impl Into<Pairings>, recording: Option<Kind>) -> Pressed {
         let pairings = pairings.into();
         self.gone(now_ms, pairings);
@@ -543,7 +546,8 @@ impl Nav {
         let before = (self.page, self.sport);
         let left = self.time_out(now_ms, pairing, recording);
         let action = match action(self.page, press, pairing, self.workout_sport(recording)) {
-            Some(Action::ToggleBluetooth) if self.withheld(now_ms).is_some() => None,
+            // Short or held, a Select there may still be meant for the digits.
+            Some(_) if self.page == Page::Bluetooth && press.button == LogicalButton::Select && pairing.is_none() && self.withheld(now_ms).is_some() => None,
             Some(Action::Compare(digits, true)) if !self.read(digits, made_ms) => None,
             action => action,
         };
@@ -1011,12 +1015,12 @@ mod tests {
     }
 
     #[test]
-    fn select_on_the_bluetooth_page_switches_the_radio_or_answers_the_comparison() {
+    fn select_on_the_bluetooth_page_switches_the_radio_opens_pairing_or_answers_the_comparison() {
         let select = short(LogicalButton::Select);
         let held = Press { button: LogicalButton::Select, long: true };
         let compare = Some(COMPARE);
         assert_eq!(action(Page::Bluetooth, select, None, Kind::Cardio), Some(Action::ToggleBluetooth));
-        assert_eq!(action(Page::Bluetooth, held, None, Kind::Cardio), None);
+        assert_eq!(action(Page::Bluetooth, held, None, Kind::Cardio), Some(Action::TogglePairing));
         assert_eq!(action(Page::Bluetooth, select, compare, Kind::Cardio), Some(Action::Compare(DIGITS, true)));
         assert_eq!(action(Page::Bluetooth, short(LogicalButton::Back), compare, Kind::Cardio), Some(Action::Compare(DIGITS, false)));
         assert_eq!(action(Page::Bluetooth, short(LogicalButton::Back), None, Kind::Cardio), None);
@@ -1125,6 +1129,20 @@ mod tests {
         let mut nav = compared();
         assert_eq!(nav.pressed(select, 3_000, 3_000, None, None), UNMOVED);
         assert_eq!(nav.pressed(select, 3_000 + SETTLE_MS - 1, 3_000 + SETTLE_MS - 1, None, None), UNMOVED);
+    }
+
+    /// A held Select meant for a comparison, landing late, opens no pairing window until that
+    /// pairing has ended and settled.
+    #[test]
+    fn a_held_select_opens_no_pairing_until_a_compared_pairing_has_settled() {
+        let held = Press { button: LogicalButton::Select, long: true };
+        let mut nav = compared();
+        yes(&mut nav, 2_000);
+        assert_eq!(nav.pressed(held, 3_000, 3_000, Pairing::Waiting, None), UNMOVED);
+        assert_eq!(nav.tick(4_000, None, None), None);
+        assert_eq!(nav.pressed(held, 4_000, 4_000, None, None), UNMOVED);
+        assert_eq!(nav.pressed(held, 4_000 + SETTLE_MS - 1, 4_000 + SETTLE_MS - 1, None, None), UNMOVED);
+        assert_eq!(nav.pressed(held, 4_000 + SETTLE_MS, 4_000 + SETTLE_MS, None, None).action, Some(Action::TogglePairing));
     }
 
     /// Answered, a pairing is the other device's to finish, in seconds or most of a minute: the

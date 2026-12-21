@@ -183,6 +183,17 @@ pub struct AdvParams {
     pub interval_min: Slots,
     pub interval_max: Slots,
     pub connectable: bool,
+    /// Whose connection connectable advertising takes; the planner's choice, whatever a menu says.
+    pub admits: Admits,
+}
+
+/// Whose connection connectable advertising takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Admits {
+    /// Any central's, which finds this device by its name: one with no bond can connect and pair.
+    Anyone,
+    /// Only a bonded central's, which knows this device already: the chip answers no other.
+    Bonded,
 }
 
 /// A scan; it ends with [`RadioEvent::ScanDone`].

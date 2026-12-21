@@ -845,7 +845,7 @@ class Gate:
         text = self.cmd('ble', 2)
         if '[ble] off' in text:
             self.do(step, 'the radio is off: from the face, press Down to the Bluetooth page, then Select')
-            text = self.ble_state('advertising as UNA')
+            text = self.ble_state('[ble] advertising')
         return self.check(step, bool(re.search(r'^\[ble\] (advertising|connected)', text, re.M)), 'the radio is on')
 
     def step19(self):
@@ -853,10 +853,10 @@ class Gate:
         self.do(19, 'from the face, press Down to the Bluetooth page, then Select')
         # A bonded computer nearby, such as this one, may connect at once.
         self.ask(19, 'the page reads discoverable, or connecting or secure link if a bonded computer connected?')
-        self.check(19, '[ble] advertising as UNA' in self.ble_state('advertising as UNA'), 'advertising as UNA')
+        self.check(19, '[ble] advertising' in self.ble_state('[ble] advertising'), 'advertising')
         self.cmd('reset', 2)
         self.booted()
-        self.check(19, '[ble] advertising as UNA' in self.ble_state('advertising as UNA'), 'still advertising after a restart')
+        self.check(19, '[ble] advertising' in self.ble_state('[ble] advertising'), 'still advertising after a restart')
 
     def step20(self):
         self.radio_on(20)

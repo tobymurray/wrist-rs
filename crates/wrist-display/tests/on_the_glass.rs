@@ -6,7 +6,7 @@ use inscribed_disc::audit::off_glass;
 use inscribed_disc::{Abgr2222, Clip, Surface};
 use wrist_ble::policy::phone::Ask;
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, compose_bluetooth_withheld, compose_picker, compose_restart, compose_sensor, compose_sports, compose_system, compose_workout, render, About, Battery, Bluetooth, Clock, Date, Faces, KeyNotice, Label, Picker,
+    compose, compose_about, compose_battery, compose_bluetooth, compose_bluetooth_withheld, compose_picker, compose_restart, compose_sensor, compose_sports, compose_system, compose_workout, render, About, Battery, Bluetooth, Clock, Date, Faces, Admission, KeyNotice, Label, Picker,
     ChosenPage, PickerRow, PickerScan, Recording, Restart, Short, Status, Workout,
     ATKINSON, EN_GB,
     POPPINS,
@@ -184,12 +184,16 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
     let asked = [Ask::Compare(wrist_ble::SixDigits::from_low_digits(888_888)), Ask::Passkey(wrist_ble::SixDigits::from_low_digits(0))].map(|a| PhoneStatus::Pairing { ask: Some(a), left: Millis(9_000) });
     for phone in phones().into_iter().chain(asked) {
         for (key, suffix) in [(None, ""), (Some(KeyNotice::OldKey), "-old-key"), (Some(KeyNotice::LostBond), "-lost-bond")] {
-            let retry = Some(wrist_display::l10n::Clock { h: 23, m: 59, s: 0 });
-            let bt = Bluetooth { phone, bonded: Some(u8::MAX), key, retry };
+            let retry = Some(LATE);
+            let bt = Bluetooth { phone, bonded: Some(u8::MAX), key, retry, pairing: Admission::Open };
             all.push((format!("bluetooth-{phone:?}{suffix}"), compose_bluetooth(&bt, &EN_GB, faces)));
             for why in [Withheld::Finishing, Withheld::Over] {
                 all.push((format!("bluetooth-{why:?}-{phone:?}{suffix}"), compose_bluetooth_withheld(&bt, why, &EN_GB, faces)));
             }
+        }
+        for (pairing, suffix) in [(Admission::Locked, "locked"), (Admission::Until(Some(LATE)), "pair-by"), (Admission::Until(None), "pairing-open")] {
+            let bt = Bluetooth { phone, bonded: Some(u8::MAX), key: None, retry: None, pairing };
+            all.push((format!("bluetooth-{phone:?}-{suffix}"), compose_bluetooth(&bt, &EN_GB, faces)));
         }
     }
     all
@@ -214,6 +218,8 @@ fn gnss_extremes() -> [Gnss; 10] {
         Gnss::Silent,
     ]
 }
+
+const LATE: wrist_display::l10n::Clock = wrist_display::l10n::Clock { h: 23, m: 59, s: 0 };
 
 /// The workout page's extremes: every refusal, the widest room and recording, the stop's
 /// question, and a start's warnings.
@@ -289,7 +295,7 @@ fn peer_states() -> Vec<(&'static str, PeerState)> {
 fn core(phone: PhoneStatus, peer: Option<PeerState>) -> CoreStatus {
     let mut peers = [None; 3];
     peers[0] = peer.map(|state| PeerStatus { kind: Kind::HeartRate, unit: "bpm", state });
-    CoreStatus { radio: if phone == PhoneStatus::Off { RadioStatus::Off } else { RadioStatus::Ok }, phone, links: [None; 2], peers, plan: PlanHealth::Ok, drift: Millis(0) }
+    CoreStatus { radio: if phone == PhoneStatus::Off { RadioStatus::Off } else { RadioStatus::Ok }, phone, links: [None; 2], peers, plan: PlanHealth::Ok, drift: Millis(0), pairing: wrist_ble::policy::status::Admission::Locked }
 }
 
 fn text_frame(glass: &Glass, clip: Clip) -> Vec<u8> {
@@ -557,7 +563,7 @@ fn previews() {
 fn the_bluetooth_page_shows_six_digits_with_leading_zeros() {
     for ask in [Ask::Compare(wrist_ble::SixDigits::from_low_digits(42)), Ask::Passkey(wrist_ble::SixDigits::from_low_digits(42))] {
         let phone = PhoneStatus::Pairing { ask: Some(ask), left: Millis(0) };
-        let (glass, _) = compose_bluetooth(&Bluetooth { phone, bonded: Some(1), key: None, retry: None }, &EN_GB, &ATKINSON);
+        let (glass, _) = compose_bluetooth(&Bluetooth { phone, bonded: Some(1), key: None, retry: None, pairing: Admission::Open }, &EN_GB, &ATKINSON);
         assert!(texts(&glass).contains(&"000042"), "{:?}", texts(&glass));
     }
 }
@@ -565,7 +571,7 @@ fn the_bluetooth_page_shows_six_digits_with_leading_zeros() {
 #[test]
 fn the_bluetooth_page_stands_its_switch_where_the_radio_is() {
     use wrist_display::glass::switch::Switch;
-    let bt = |phone| Bluetooth { phone, bonded: Some(2), key: None, retry: None };
+    let bt = |phone| Bluetooth { phone, bonded: Some(2), key: None, retry: None, pairing: Admission::Open };
     for phone in phones() {
         let switch = match phone {
             PhoneStatus::Off => Switch::Off,
@@ -594,7 +600,7 @@ fn the_bluetooth_page_stands_its_switch_where_the_radio_is() {
 fn the_bluetooth_page_says_the_pairing_is_over_in_its_switchs_place() {
     let asked = PhoneStatus::Pairing { ask: Some(Ask::Compare(wrist_ble::SixDigits::from_low_digits(1))), left: Millis(0) };
     for phone in phones().into_iter().chain([asked]) {
-        let bt = Bluetooth { phone, bonded: Some(2), key: None, retry: None };
+        let bt = Bluetooth { phone, bonded: Some(2), key: None, retry: None, pairing: Admission::Open };
         let ((settling, _), (settled, _)) = (compose_bluetooth_withheld(&bt, Withheld::Over, &EN_GB, &ATKINSON), compose_bluetooth(&bt, &EN_GB, &ATKINSON));
         assert_eq!(settling.switch(), None, "{phone:?}");
         assert_eq!(settled.switch().is_some(), phone.ask().is_none(), "{phone:?}");
@@ -621,7 +627,7 @@ fn the_bluetooth_page_names_the_phones_link() {
     use wrist_display::glass::peers::phone_link;
     let words = ["off", "starting", "on", "discoverable", "connecting", "connecting", "pairing", "secure link", "failed"];
     for (phone, word) in phones().into_iter().zip(words) {
-        let (glass, _) = compose_bluetooth(&Bluetooth { phone, bonded: None, key: None, retry: None }, &EN_GB, &ATKINSON);
+        let (glass, _) = compose_bluetooth(&Bluetooth { phone, bonded: None, key: None, retry: None, pairing: Admission::Open }, &EN_GB, &ATKINSON);
         let want = phone_link(phone).map_or(word.to_owned(), |l| format!("{} {word}", l.symbol.char()));
         assert_eq!(texts(&glass)[1], want, "{phone:?}");
     }
@@ -661,7 +667,7 @@ fn the_backdrop_painted_box_by_box_is_the_backdrop() {
 fn the_bluetooth_page_says_when_a_held_radio_is_tried_again() {
     let at = wrist_display::l10n::Clock { h: 14, m: 5, s: 0 };
     let held = PhoneStatus::Fault { cause: FaultCause::StartFailed, retry_at: wrist_ble::Instant(0) };
-    let bt = Bluetooth { phone: held, bonded: Some(2), key: None, retry: Some(at) };
+    let bt = Bluetooth { phone: held, bonded: Some(2), key: None, retry: Some(at), pairing: Admission::Open };
     let (glass, _) = compose_bluetooth(&bt, &EN_GB, &ATKINSON);
     let shown = texts(&glass);
     assert!(shown.iter().any(|t| t.ends_with(" failed")), "{shown:?}");
@@ -671,6 +677,35 @@ fn the_bluetooth_page_says_when_a_held_radio_is_tried_again() {
     assert!(texts(&glass).contains(&"2 bonded"));
     let (glass, _) = compose_bluetooth(&Bluetooth { phone: PhoneStatus::Discoverable { interval_ms: None }, ..bt }, &EN_GB, &ATKINSON);
     assert!(texts(&glass).contains(&"2 bonded"), "only a held radio has a retry");
+}
+
+/// Advertising to bonded centrals alone is not called discoverable, and a pairing window the
+/// wearer opened says when it ends in place of the count, whatever the link; a held radio's retry
+/// and a key's notice come before it.
+#[test]
+fn the_bluetooth_page_says_who_can_pair() {
+    let by = wrist_display::l10n::Clock { h: 14, m: 32, s: 0 };
+    let advertising = PhoneStatus::Discoverable { interval_ms: None };
+    let shown = |bt: Bluetooth| texts(&compose_bluetooth(&bt, &EN_GB, &ATKINSON).0).into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let bt = |phone, pairing| Bluetooth { phone, bonded: Some(2), key: None, retry: None, pairing };
+    let has = |shown: &[String], end: &str| shown.iter().any(|t| t.ends_with(end));
+    let locked = shown(bt(advertising, Admission::Locked));
+    assert!(has(&locked, " bonded only") && has(&locked, "2 bonded") && !has(&locked, "discoverable"), "{locked:?}");
+    let open = shown(bt(advertising, Admission::Open));
+    assert!(has(&open, " discoverable") && has(&open, "2 bonded") && !has(&open, "bonded only"), "{open:?}");
+    for phone in [advertising, PhoneStatus::Connected] {
+        let window = shown(bt(phone, Admission::Until(Some(by))));
+        assert!(window.iter().any(|t| t.starts_with("pair by ") && t.contains("14") && t.contains("32")), "{window:?}");
+        assert!(!has(&window, "2 bonded") && !has(&window, "bonded only"), "{window:?}");
+    }
+    let unset = shown(bt(PhoneStatus::Connected, Admission::Until(None)));
+    assert!(unset.contains(&"pairing open".to_owned()) && !has(&unset, "2 bonded"), "{unset:?}");
+    assert!(has(&shown(bt(PhoneStatus::Connected, Admission::Locked)), "secure link"), "a link's word is its own");
+    let held = PhoneStatus::Fault { cause: FaultCause::StartFailed, retry_at: wrist_ble::Instant(0) };
+    let retried = shown(Bluetooth { retry: Some(by), ..bt(held, Admission::Until(Some(by))) });
+    assert!(retried.iter().any(|t| t.starts_with("retry")) && !retried.iter().any(|t| t.starts_with("pair by")), "{retried:?}");
+    let noticed = shown(Bluetooth { key: Some(KeyNotice::LostBond), ..bt(advertising, Admission::Until(Some(by))) });
+    assert!(noticed.contains(&"pair again".to_owned()) && !noticed.iter().any(|t| t.starts_with("pair by")), "{noticed:?}");
 }
 
 /// The Bluetooth page draws the rune the face draws, in its colour, beside the radio's state; at
@@ -690,7 +725,7 @@ fn the_bluetooth_page_explains_the_faces_rune() {
             if on_face {
                 assert_eq!(first(&face, 0), shown, "{phone:?}");
             }
-            let bt = Bluetooth { phone, bonded: Some(2), key: None, retry: None };
+            let bt = Bluetooth { phone, bonded: Some(2), key: None, retry: None, pairing: Admission::Open };
             let (page, _) = compose_bluetooth(&bt, &EN_GB, faces);
             assert_eq!(first(&page, 1).filter(|_| shown.is_some()), shown, "{phone:?}");
             if let PhoneStatus::Pairing { left, .. } = phone {

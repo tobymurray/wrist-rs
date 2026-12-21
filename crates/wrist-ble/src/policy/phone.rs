@@ -53,6 +53,15 @@ pub struct Phones {
     slots: [Option<PhoneLink>; MAX_PHONES],
 }
 
+/// What the outcome a link awaits is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Asked {
+    /// The watch's security request.
+    Request,
+    /// A pairing that completed, its encryption to follow.
+    Pairing,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PhoneLink {
     pub link: ConnHandle,
@@ -62,8 +71,8 @@ pub struct PhoneLink {
     /// When the link's parameters last changed, or when it connected.
     pub params_at: Instant,
     ask_pair: Option<Instant>,
-    /// When a security request, or a pairing the central began, with no outcome yet has failed.
-    asked_pair: Option<Instant>,
+    /// What outcome the link awaits, and when it has failed with none.
+    asked_pair: Option<(Asked, Instant)>,
     params: Params,
     bond_lost: bool,
     pairing_failed: bool,
@@ -255,10 +264,11 @@ impl Phones {
     }
 
     /// The link the chip's bond-lost event, which names none, is about: the one whose security
-    /// request is out, as only a request draws the event (HARDWARE.md), else the newest.
+    /// request is out, as only a central answering one draws the event (HARDWARE.md), the latest
+    /// asked of two, as a central answers within milliseconds; else the newest.
     #[must_use]
     pub fn bond_lost(&self) -> Option<ConnHandle> {
-        self.links().max_by_key(|l| (l.asked_pair.is_some(), l.since)).map(|l| l.link)
+        self.links().max_by_key(|l| (l.asked_pair.filter(|&(asked, _)| asked == Asked::Request).map(|(_, at)| at), l.since)).map(|l| l.link)
     }
 
     /// What a pairing asks the user, if any does: the first link's that asks.
@@ -289,7 +299,7 @@ impl PhoneLink {
             Security::Pairing { deadline, .. } => Some(deadline),
             _ => None,
         };
-        [self.ask_pair, self.asked_pair, numeric].into_iter().flatten().min()
+        [self.ask_pair, self.asked_pair.map(|(_, at)| at), numeric].into_iter().flatten().min()
     }
 
     /// Whether this device may ask the link for new parameters now.
@@ -331,7 +341,7 @@ impl PhoneLink {
                 (kind, value, Some(deadline), refuse)
             }
         };
-        let flags = [refuse, self.params == Params::Open, self.bond_lost, self.pairing_failed, self.told_bond_lost];
+        let flags = [refuse, self.params == Params::Open, self.bond_lost, self.pairing_failed, self.told_bond_lost, matches!(self.asked_pair, Some((Asked::Pairing, _)))];
         let mut out = [0; PHONE_LINK_BYTES];
         let (head, times) = out.split_at_mut(16);
         let [lo, hi] = self.link.raw().to_le_bytes();
@@ -340,7 +350,7 @@ impl PhoneLink {
         head[PHONE_SINCE].copy_from_slice(&self.since.0.to_le_bytes());
         head[PHONE_DIGITS].copy_from_slice(&value.to_le_bytes());
         // Each time after `since` as one past its milliseconds, so that 0 is none.
-        for (out, t) in times.as_chunks_mut::<4>().0.iter_mut().zip([Some(self.params_at), self.ask_pair, self.asked_pair, deadline]) {
+        for (out, t) in times.as_chunks_mut::<4>().0.iter_mut().zip([Some(self.params_at), self.ask_pair, self.asked_pair.map(|(_, at)| at), deadline]) {
             let after = t.map_or(0, |t| u32::try_from(t.0.saturating_sub(self.since.0)).map_or(u32::MAX, |ms| ms.saturating_add(1)));
             *out = after.to_le_bytes();
         }
@@ -378,7 +388,7 @@ impl PhoneLink {
             security,
             params_at: at(0)?,
             ask_pair: at(1).filter(|_| !matches!(security, Security::Pairing { .. })),
-            asked_pair: at(2),
+            asked_pair: at(2).map(|at| (if flag(5) { Asked::Pairing } else { Asked::Request }, at)),
             params: if flag(1) { Params::Open } else { Params::Held },
             bond_lost: flag(2),
             pairing_failed: flag(3),
@@ -458,7 +468,7 @@ impl PhoneLink {
                 PairingStep::Complete => {
                     self.ask_pair = None;
                     if self.security == Security::Unsecured {
-                        self.asked_pair = Some(now + SECURITY_REQUEST_OUTCOME);
+                        self.asked_pair = Some((Asked::Pairing, now + SECURITY_REQUEST_OUTCOME));
                     }
                 }
                 PairingStep::Failed(_) | PairingStep::TimedOut => self.fail_pairing(out),
@@ -478,7 +488,9 @@ impl PhoneLink {
                 self.tell_bond_lost(out);
             }
             Event::ParamsChanged(id) if id == link => self.params_at = now,
-            Event::SecurityRefused(id) if id == link && self.asked_pair.is_some() && self.security == Security::Unsecured => self.fail_pairing(out),
+            Event::SecurityRefused(id) if id == link && matches!(self.asked_pair, Some((Asked::Request, _))) && self.security == Security::Unsecured => {
+                self.fail_pairing(out);
+            }
             Event::Answer(value, yes) => {
                 if let Security::Pairing { step: Step::Asking(Ask::Compare(asked)), .. } = self.security {
                     if asked == value {
@@ -502,7 +514,7 @@ impl PhoneLink {
                         self.fail_pairing(out);
                     }
                 }
-                if self.asked_pair.is_some_and(|at| now >= at) {
+                if self.asked_pair.is_some_and(|(_, at)| now >= at) {
                     self.asked_pair = None;
                     if self.security == Security::Unsecured {
                         self.fail_pairing(out);
@@ -510,7 +522,7 @@ impl PhoneLink {
                 }
                 if self.ask_pair.is_some_and(|at| now >= at) {
                     self.ask_pair = None;
-                    self.asked_pair = Some(now + SECURITY_REQUEST_OUTCOME);
+                    self.asked_pair = Some((Asked::Request, now + SECURITY_REQUEST_OUTCOME));
                     out.push(Action::RequestSecurity(link));
                 }
             }

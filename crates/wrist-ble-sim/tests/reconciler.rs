@@ -558,7 +558,7 @@ fn an_answer_passes_a_pending_security_request() {
 }
 
 fn stop_advertising() -> Goals {
-    Goals { phone: PhoneGoal { discoverable: false, pairing_open: false, ..battery().phone }, ..battery() }
+    Goals { phone: PhoneGoal { discoverable: false, ..battery().phone }, ..battery() }
 }
 
 /// I2: a chip that says busy to everything, or takes nothing, is restarted once its budget is

@@ -130,20 +130,25 @@ when INSTALL.md's "Installing an `.ota`" changes. Otherwise the round trip of
 installed, on a computer with Bluetooth on.
 
 19. `cmd ble` reads `off (chip in reset)`, as the radio was left. From the face, Down to the
-    Bluetooth page, then Select: the page reads `discoverable`, or `connecting` or `secure link`
-    when a bonded computer nearby reconnects at once (BlueZ does), and `cmd ble` `advertising as
-    UNA`. `cmd reset`: once it is back, `cmd ble` reads `advertising as UNA` again.
+    Bluetooth page, then Select: the page reads `discoverable` (`bonded only` on a watch that
+    keeps a bond), or `connecting` or `secure link` when a bonded computer nearby reconnects at
+    once (BlueZ does), and `cmd ble` `advertising as UNA` (`advertising as UNA to bonded
+    centrals` on a watch that keeps a bond). `cmd reset`: once it is back, `cmd ble` reads the
+    same again.
 20. `ble ping` answers `pong`. If this computer isn't bonded yet: on Linux, `ble --pair`
-    first; on macOS, the ping itself starts a pairing, and the Bluetooth page shows six
-    digits to confirm with Select. `cmd "ble bonds"` lists at least one.
+    first, which opens pairing on the watch itself; on macOS, on a watch that keeps another
+    computer's bond, `cmd "ble pairing open"` (or hold Select on the Bluetooth page) first, then
+    the ping starts a pairing, and the Bluetooth page shows six digits to confirm with Select.
+    `cmd "ble bonds"` lists at least one.
     Then pair afresh, the computer's answer coming seconds after the watch's. On Linux,
     with the watch removed from this computer's devices (`bluetoothctl remove`): `ble --pair
     --watch-answer select --host-answer yes --host-delay 4 --switch` prints `the radio is
     still on` for a Select just after the pairing and `the radio is off` for one 3 s later,
-    and ends `paired, bonded and trusted`. On macOS, with the watch forgotten there: `ble
-    ping`, Select on the watch's digits, and the Mac's dialog left a few seconds; the page
-    reads `pairing` with no switch until the dialog is accepted, then `pairing over`, and
-    a Select then leaves `cmd ble` reading `connected` or `advertising`.
+    and ends `paired, bonded and trusted`. On macOS, with the watch forgotten there and
+    `cmd "ble pairing open"` sent: `ble ping`, Select on the watch's digits, and the Mac's
+    dialog left a few seconds; the page reads `pairing` with no switch until the dialog is
+    accepted, then `pairing over`, and a Select then leaves `cmd ble` reading `connected` or
+    `advertising`.
 21. `ble "boot;version"` answers `state boot` and the build. `.venv/bin/python
     tools/wrist-time.py --ble` prints `[rtc] set` and reads the clock back within 0.25 s.
     Unplug, then `ble --update app.bin`: it ends `kept: state boot`. Still unplugged, the

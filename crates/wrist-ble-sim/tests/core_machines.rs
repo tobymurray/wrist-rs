@@ -1159,7 +1159,7 @@ fn a_refused_scan_is_the_same_from_any_scan() {
 #[test]
 fn neighbouring_intervals_have_their_own_fingerprints() {
     let at = |units: u16| {
-        let p = wrist_ble::AdvParams { interval_min: Duration::from_u16(units), interval_max: Duration::from_u16(units), connectable: true };
+        let p = wrist_ble::AdvParams { interval_min: Duration::from_u16(units), interval_max: Duration::from_u16(units), connectable: true, admits: wrist_ble::Admits::Anyone };
         fingerprint(&Activities::IDLE, &Change::Advertise(Some(p)))
     };
     let all: std::collections::BTreeSet<_> = (1_584..1_600).map(|u| at(u).0).collect();
@@ -1169,7 +1169,7 @@ fn neighbouring_intervals_have_their_own_fingerprints() {
 static BESIDE: [wrist_ble::policy::plan::Choice<wrist_ble::AdvParams>; 2] = [
     wrist_ble::policy::plan::Choice { params: ADV_995, when: wrist_ble::policy::plan::When { power: None, beside_central: Some(false), idle: None }, cost_ua: 10 },
     wrist_ble::policy::plan::Choice {
-        params: wrist_ble::AdvParams { interval_min: Duration::from_u16(3_992), interval_max: Duration::from_u16(3_992), connectable: true },
+        params: wrist_ble::AdvParams { interval_min: Duration::from_u16(3_992), interval_max: Duration::from_u16(3_992), connectable: true, admits: wrist_ble::Admits::Anyone },
         when: wrist_ble::policy::plan::When { power: None, beside_central: None, idle: None },
         cost_ua: 5,
     },
@@ -1225,7 +1225,7 @@ fn the_planner_holds_its_starts_to_the_reachable_gap() {
     let target = TransitionPlanner.plan(&PlanInput { goals: &goals, state: &state, caps: &caps, schedule: &Careless, menu: &ADVERTISING, refused: &Refused::EMPTY, now: t(0), scan: None });
     assert_eq!((target.phone, target.activities.advertising), (Verdict::Busy(Conflict::Refused), None));
     assert_eq!(plan(&state, &goals).phone, Verdict::Fits);
-    let hidden = wrist_ble::policy::goals::Goals { phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, pairing_open: false, ..goals.phone }, ..goals };
+    let hidden = wrist_ble::policy::goals::Goals { phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, ..goals.phone }, ..goals };
     let mut quiet = state;
     quiet.radio.advertising = Some(wrist_ble::AdvParams { connectable: false, ..ADV_995 });
     let target = TransitionPlanner.plan(&PlanInput { goals: &hidden, state: &quiet, caps: &caps, schedule: &Careless, menu: &ADVERTISING, refused: &Refused::EMPTY, now: t(0), scan: None });
@@ -1398,6 +1398,6 @@ fn a_phone_link_reads_back_from_its_record() {
             }
         }
     }
-    assert_eq!((flags, kinds, times), (0x1F, 0x7F, [true; 4]));
+    assert_eq!((flags, kinds, times), (0x3F, 0x7F, [true; 4]));
     assert_eq!(PhoneLink::decode(&[7; 32], peer()), None);
 }

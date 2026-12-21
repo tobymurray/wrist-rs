@@ -1,0 +1,392 @@
+//! Who may connect and pair: the lock on new centrals, the wearer's window, and the whitelist
+//! kept to the bonds, `Core::step` driven input by input.
+
+use wrist_ble::policy::engine::{Core, Input};
+use wrist_ble::policy::goals::{Goals, PhoneGoal};
+use wrist_ble::policy::pairing::PAIRING_WINDOW;
+use wrist_ble::policy::phone::Ask;
+use wrist_ble::policy::status::{status, Admission, PhoneStatus};
+use wrist_ble::{
+    AddrKind, Admits, BdAddr, BondOp, ConnHandle, Duration, Failure, FailureKind, Instant, LeConnRole, LinkParams, LinkStatus, Millis, Op, OpId,
+    OpKind, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, Reason, ResetCause, SixDigits, Snapshot,
+};
+use wrist_bluenrg2::shadow::menu::MENU;
+use wrist_bluenrg2::{Scheduler, CAPABILITIES, INFO};
+
+/// As the menu asks of a phone on battery, so that no ask of the link holds the radio.
+const PARAMS: LinkParams = LinkParams { interval: Duration::from_u16(100), latency: 4, timeout: Duration::from_u16(600) };
+const ADMIT: Op = Op::Bonds(BondOp::Admit);
+
+fn first() -> ConnHandle {
+    ConnHandle::new(0x801)
+}
+
+fn second() -> ConnHandle {
+    ConnHandle::new(0x802)
+}
+
+fn peer(n: u8) -> PeerAddr {
+    PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([n, 9, 9, 9, 9, 0xC0]) }
+}
+
+/// Answers every operation as accepted at once, and advertising and the whitelist as done; a
+/// whitelist is refused while `refuse` is set.
+struct Harness {
+    core: Core<'static>,
+    now: Instant,
+    ops: Vec<Op>,
+    next_id: u16,
+    refuse: bool,
+}
+
+impl Harness {
+    /// The chip up, a second phone wanted beside the first, the bonds yet unread.
+    fn new() -> Self {
+        let mut h = Self { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), next_id: 1, refuse: false };
+        h.step(Input::Goals(Goals { radio_on: true, phone: PhoneGoal { beside: true, ..Goals::OFF.phone }, ..Goals::OFF }));
+        h.start();
+        h
+    }
+
+    /// Up with `bonds` read, what that took forgotten.
+    fn bonded(bonds: u8) -> Self {
+        let mut h = Self::new();
+        h.at(100, Input::Bonds { kept: bonds });
+        h.ops.clear();
+        h
+    }
+
+    fn start(&mut self) {
+        let id = self.core.state.chip.starting().expect("a start in flight");
+        self.step(Input::Started(id, Ok(INFO)));
+    }
+
+    fn step(&mut self, input: Input) {
+        let out = self.core.step(self.now, input);
+        if let Some(a) = out.chip {
+            assert!(matches!(a, wrist_ble::policy::chip::Action::Start(_)), "{a:?}");
+        }
+        if let Some(op) = out.op {
+            self.ops.push(op);
+            if self.refuse && op == ADMIT {
+                return self.step(Input::Submitted(Err(Failure { kind: FailureKind::Unknown, native: 0x0C })));
+            }
+            let id = OpId(self.next_id);
+            self.next_id += 1;
+            self.step(Input::Submitted(Ok(id)));
+            if matches!(op.kind(), OpKind::Advertise | OpKind::Bonds) {
+                self.step(Input::Radio(RadioEvent::Done(id, Ok(Outcome::Done))));
+            }
+        }
+    }
+
+    fn at(&mut self, ms: u64, input: Input) {
+        self.now = Instant(ms);
+        self.step(input);
+    }
+
+    fn radio(&mut self, ms: u64, e: RadioEvent) {
+        self.at(ms, Input::Radio(e));
+    }
+
+    /// The core's timers run to `ms`.
+    fn run_to(&mut self, ms: u64) {
+        while let Some(next) = self.core.step(self.now, Input::Tick).next.filter(|n| n.0 <= ms && *n > self.now) {
+            self.at(next.0, Input::Tick);
+        }
+        self.at(ms, Input::Tick);
+    }
+
+    fn up(&mut self, ms: u64, link: ConnHandle, n: u8) {
+        self.radio(ms, RadioEvent::LinkUp { link, role: LeConnRole::Peripheral, peer: peer(n), params: Some(PARAMS) });
+    }
+
+    fn encrypted(&mut self, ms: u64, link: ConnHandle) {
+        self.radio(ms, RadioEvent::Encryption { link, on: Ok(true) });
+    }
+
+    fn down(&mut self, ms: u64, link: ConnHandle) {
+        self.radio(ms, RadioEvent::LinkDown { link, reason: Reason::REMOTE_USER_TERMINATED_CONN });
+    }
+
+    fn pairing(&self) -> Admission {
+        status(&self.core.state, self.now).pairing
+    }
+
+    /// Whom the advertising the core's record has admits.
+    fn admits(&self) -> Option<Admits> {
+        self.core.state.radio.advertising.filter(|a| a.connectable).map(|a| a.admits)
+    }
+
+    fn line(&self) -> String {
+        let mut s = String::new();
+        status(&self.core.state, self.now).write_line(&mut s).unwrap();
+        s
+    }
+
+    /// The operations since they were last taken: advertising for whom, its stop, the whitelist,
+    /// and the rest by kind.
+    fn took(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.ops)
+            .into_iter()
+            .map(|op| match op {
+                Op::Advertise(Some(a)) => format!("advertise {:?}", a.admits).to_lowercase(),
+                Op::Advertise(None) => "stop".into(),
+                ADMIT => "whitelist".into(),
+                op => format!("{:?}", op.kind()),
+            })
+            .collect()
+    }
+}
+
+/// Unread, the bonds are taken to be none, and a watch that keeps none is found by any central.
+#[test]
+fn with_no_bond_any_central_is_taken() {
+    let mut h = Harness::new();
+    assert_eq!((h.took(), h.admits(), h.pairing()), (vec!["advertise anyone".to_owned()], Some(Admits::Anyone), Admission::Open { left: None }));
+    h.at(100, Input::Bonds { kept: 0 });
+    h.run_to(600_000);
+    assert_eq!((h.took(), h.admits(), h.pairing()), (vec![], Some(Admits::Anyone), Admission::Open { left: None }));
+    assert!(h.line().ends_with(" pairing=open"), "{}", h.line());
+}
+
+/// A watch that keeps a bond rests locked: the whitelist is made of its bonds before advertising
+/// filters by it, and the status says so.
+#[test]
+fn with_a_bond_only_bonded_centrals_are_taken() {
+    let mut h = Harness::new();
+    h.ops.clear();
+    h.at(100, Input::Bonds { kept: 1 });
+    assert_eq!(h.took(), ["stop", "whitelist", "advertise bonded"]);
+    assert_eq!((h.admits(), h.pairing()), (Some(Admits::Bonded), Admission::Locked));
+    assert!(matches!(status(&h.core.state, h.now).phone, PhoneStatus::Discoverable { interval_ms: Some(_) }));
+    assert!(h.line().ends_with(" pairing=locked"), "{}", h.line());
+    h.run_to(600_000);
+    assert_eq!((h.took(), h.admits()), (vec![], Some(Admits::Bonded)), "locked is where it rests");
+}
+
+/// The wearer opens pairing: any central is taken for the window and no longer, the core waking
+/// itself to close it, with the whitelist as it was.
+#[test]
+fn the_wearer_opens_pairing_for_the_window() {
+    let mut h = Harness::bonded(1);
+    let opened = 10_000;
+    h.at(opened, Input::Pairing(true));
+    assert_eq!(h.took(), ["stop", "advertise anyone"]);
+    assert_eq!(h.pairing(), Admission::Open { left: Some(PAIRING_WINDOW) });
+    assert!(h.line().ends_with(" pairing=open(180s)"), "{}", h.line());
+    let until = opened + u64::from(PAIRING_WINDOW.0);
+    assert_eq!(h.core.step(h.now, Input::Tick).next, Some(Instant(until)), "the window's end is the core's own alarm");
+    let shape = |h: &Harness, ms| status(&h.core.state, Instant(ms)).shape();
+    assert_eq!(shape(&h, opened), shape(&h, until - 1), "the time left is no change of state");
+    assert_ne!(shape(&h, opened), shape(&h, until));
+    h.run_to(until - 1);
+    assert_eq!((h.took(), h.admits(), h.pairing()), (vec![], Some(Admits::Anyone), Admission::Open { left: Some(Millis(1)) }));
+    h.run_to(until);
+    assert_eq!(h.took(), ["stop", "advertise bonded"], "the bonds as they were, so the whitelist as it was");
+    assert_eq!((h.admits(), h.pairing()), (Some(Admits::Bonded), Admission::Locked));
+    h.run_to(until + 600_000);
+    assert_eq!(h.took(), [] as [&str; 0]);
+}
+
+#[test]
+fn the_wearer_closes_pairing() {
+    let mut h = Harness::bonded(1);
+    h.at(10_000, Input::Pairing(true));
+    h.ops.clear();
+    h.at(20_000, Input::Pairing(false));
+    assert_eq!((h.took(), h.pairing()), (vec!["stop".to_owned(), "advertise bonded".to_owned()], Admission::Locked));
+    // With no bond there is nothing to close, nor to open: no window, so no end to show.
+    let mut h = Harness::bonded(0);
+    h.at(10_000, Input::Pairing(false));
+    assert_eq!((h.took(), h.pairing()), (vec![], Admission::Open { left: None }));
+    h.at(20_000, Input::Pairing(true));
+    assert_eq!((h.took(), h.pairing()), (vec![], Admission::Open { left: None }));
+    // A bond read later, a strap's, finds no window waiting.
+    h.at(30_000, Input::Bonds { kept: 1 });
+    assert_eq!(h.pairing(), Admission::Locked);
+    // A window open as the last bond goes has no end to show: the watch is open without it.
+    h.at(40_000, Input::Pairing(true));
+    h.at(50_000, Input::Bonds { kept: 0 });
+    assert_eq!(h.pairing(), Admission::Open { left: None });
+}
+
+/// The window is for one phone's pairing: it closes as that pairing completes, whatever the
+/// bonds then read, so a phone pairing again from an address already bonded closes it too; and
+/// the whitelist then takes the bonds in. Bonds read without a phone's pairing, one forgotten or a
+/// strap's, leave the window open.
+#[test]
+fn a_phones_pairing_closes_pairing() {
+    let mut h = Harness::bonded(2);
+    h.at(10_000, Input::Pairing(true));
+    h.ops.clear();
+    h.at(20_000, Input::Bonds { kept: 1 });
+    assert_eq!((h.took(), h.pairing()), (vec![], Admission::Open { left: Some(Millis(170_000)) }), "a bond forgotten");
+    h.at(25_000, Input::Bonds { kept: 2 });
+    assert_eq!((h.took(), h.pairing()), (vec![], Admission::Open { left: Some(Millis(165_000)) }), "a strap's bond");
+    h.up(30_000, first(), 1);
+    h.ops.clear();
+    h.radio(30_500, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::Complete }));
+    assert_eq!(h.pairing(), Admission::Locked, "the bonds unchanged");
+    assert_eq!(h.took(), ["stop", "whitelist", "advertise bonded"]);
+    h.run_to(600_000);
+    assert_eq!(h.took(), [] as [&str; 0], "the window's end is no longer an alarm");
+}
+
+/// The first central to bond locks a watch that had none.
+#[test]
+fn the_first_bond_locks_the_watch() {
+    let mut h = Harness::bonded(0);
+    h.at(10_000, Input::Bonds { kept: 1 });
+    assert_eq!((h.took(), h.pairing()), (vec!["stop".to_owned(), "whitelist".to_owned(), "advertise bonded".to_owned()], Admission::Locked));
+    // And forgetting the last opens it, with no whitelist to make.
+    h.at(20_000, Input::Bonds { kept: 0 });
+    assert_eq!((h.took(), h.pairing()), (vec!["stop".to_owned(), "advertise anyone".to_owned()], Admission::Open { left: None }));
+}
+
+/// The chip takes no change to its whitelist under advertising that filters by it: a change in
+/// the bonds stops that first, and it starts again on the list made anew.
+#[test]
+fn the_whitelist_follows_the_bonds() {
+    let mut h = Harness::bonded(2);
+    h.at(10_000, Input::Bonds { kept: 1 });
+    assert_eq!(h.took(), ["stop", "whitelist", "advertise bonded"], "a bond forgotten");
+    h.at(20_000, Input::Bonds { kept: 2 });
+    assert_eq!(h.took(), ["stop", "whitelist", "advertise bonded"], "a bond made");
+    // Under advertising that does not filter, the list is made when next it is wanted.
+    h.at(30_000, Input::Pairing(true));
+    h.at(31_000, Input::Bonds { kept: 1 });
+    assert_eq!(h.took(), ["stop", "advertise anyone"]);
+    h.at(32_000, Input::Pairing(false));
+    assert_eq!(h.took(), ["stop", "whitelist", "advertise bonded"]);
+}
+
+/// A chip that restarts has lost its whitelist, and lost events may hide what became of it: it
+/// is made again before advertising filters by it.
+#[test]
+fn the_whitelist_is_made_again_after_a_restart_and_a_resync() {
+    let mut h = Harness::bonded(1);
+    h.radio(10_000, RadioEvent::ChipReset(ResetCause::Watchdog));
+    h.start();
+    assert_eq!(h.took(), ["whitelist", "advertise bonded"], "the bonds are the core's to remember across it");
+    h.radio(20_000, RadioEvent::EventsLost);
+    let advertising = Snapshot { at: h.now, links: [None; wrist_ble::MAX_LINKS], advertising: true, scanning: false, initiating: false, anchor: None };
+    h.step(Input::Snapshot(Ok(advertising)));
+    assert_eq!(h.took(), ["stop", "whitelist", "advertise bonded"]);
+}
+
+/// A whitelist the chip refuses is asked again after the backoff, nothing filtered starts
+/// without it, and the wearer can still open pairing, which needs none.
+#[test]
+fn a_refused_whitelist_starts_nothing_that_filters_by_it() {
+    let mut h = Harness::new();
+    h.ops.clear();
+    h.refuse = true;
+    h.at(100, Input::Bonds { kept: 1 });
+    assert_eq!(h.took(), ["stop", "whitelist"]);
+    h.run_to(1_000);
+    assert_eq!(h.admits(), None);
+    h.at(1_000, Input::Pairing(true));
+    assert!(h.took().ends_with(&["advertise anyone".to_owned()]), "open, no list is needed");
+    h.at(2_000, Input::Pairing(false));
+    h.refuse = false;
+    h.run_to(60_000);
+    let took = h.took();
+    assert_eq!(took.last().map(String::as_str), Some("advertise bonded"), "{took:?}");
+    assert_eq!(took.iter().position(|op| op == "advertise bonded").map(|i| took[i - 1].as_str()), Some("whitelist"), "{took:?}");
+}
+
+/// With one phone linked and its slot free the watch advertises for a second, and with both
+/// linked for none; to bonded centrals while locked, to any while pairing is open.
+#[test]
+fn advertising_resumes_with_one_phone_up_and_stops_at_two() {
+    for (bonds, admits, word) in [(0, Admits::Anyone, "advertise anyone"), (1, Admits::Bonded, "advertise bonded")] {
+        let mut h = Harness::bonded(bonds);
+        h.up(1_000, first(), 1);
+        assert_eq!(h.took(), [word], "{bonds} bonded: beside the first");
+        assert_eq!(h.admits(), Some(admits));
+        h.encrypted(1_200, first());
+        h.ops.clear();
+        h.up(2_000, second(), 2);
+        h.encrypted(2_200, second());
+        h.run_to(60_000);
+        assert!(!h.took().iter().any(|op| op.starts_with("advertise")), "{bonds} bonded: no third is advertised for");
+        assert_eq!((h.admits(), h.core.state.radio.peripheral), (None, 2));
+        h.down(61_000, second());
+        assert_eq!((h.took(), h.admits()), (vec![word.to_owned()], Some(admits)), "{bonds} bonded: a slot is free again");
+        h.down(62_000, first());
+        assert_eq!((h.took(), h.admits()), (vec![], Some(admits)), "{bonds} bonded: and goes on as the last leaves");
+    }
+}
+
+/// The window opens and closes beside a held link as it does alone.
+#[test]
+fn pairing_opens_beside_a_held_link() {
+    let mut h = Harness::bonded(1);
+    h.up(1_000, first(), 1);
+    h.encrypted(1_200, first());
+    h.ops.clear();
+    h.at(10_000, Input::Pairing(true));
+    assert_eq!((h.took(), h.admits()), (vec!["stop".to_owned(), "advertise anyone".to_owned()], Some(Admits::Anyone)));
+    assert!(h.line().starts_with("[ble] status phone=connected ") && h.line().ends_with(" pairing=open(180s)"), "{}", h.line());
+    h.up(11_000, second(), 2);
+    h.radio(11_500, RadioEvent::Pairing(PairingEvent { link: second(), step: PairingStep::Complete }));
+    assert_eq!(h.pairing(), Admission::Locked);
+    h.at(12_000, Input::Bonds { kept: 2 });
+    h.down(13_000, second());
+    assert_eq!(h.took(), ["whitelist", "advertise bonded"], "the new bond is in the list before it filters");
+}
+
+/// A goal for one phone at a time advertises beside no link.
+#[test]
+fn one_phone_at_a_time_advertises_beside_none() {
+    let mut h = Harness::bonded(1);
+    h.step(Input::Goals(Goals { radio_on: true, ..Goals::OFF }));
+    h.up(1_000, first(), 1);
+    h.encrypted(1_200, first());
+    h.run_to(60_000);
+    assert!(!h.took().iter().any(|op| op.starts_with("advertise")));
+    assert_eq!(h.admits(), None);
+}
+
+/// Closed pairing keeps strangers from connecting, not a linked central from pairing: one let in
+/// by its bond that has lost its key, or whose link came while pairing was open, is asked about
+/// as ever, closed or open, the wearer's answer the guard; nothing is refused for them.
+#[test]
+fn a_linked_central_pairs_while_closed_the_wearer_asked() {
+    let digits = SixDigits::from_low_digits(123_456);
+    let asks = |h: &mut Harness| {
+        h.up(20_000, first(), 1);
+        h.ops.clear();
+        h.radio(20_500, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::Numeric(digits) }));
+        (h.ops.clone(), status(&h.core.state, h.now).phone.ask())
+    };
+    let harness = |case| {
+        let mut h = Harness::bonded(u8::from(case != "unbonded"));
+        if case == "opened" {
+            h.at(10_000, Input::Pairing(true));
+        }
+        h
+    };
+    for case in ["closed", "opened", "unbonded"] {
+        assert_eq!(asks(&mut harness(case)), (vec![], Some(Ask::Compare(digits))), "{case}");
+        let mut h = harness(case);
+        h.up(20_000, first(), 1);
+        h.radio(20_500, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::PasskeyWanted }));
+        assert_eq!(h.core.state.phones.wants_passkey().map(|l| l.link), Some(first()), "{case}: a passkey");
+    }
+}
+
+/// A resync finds the links as the chip holds them and leaves who may pair as it was.
+#[test]
+fn a_resync_leaves_the_window_open() {
+    let mut h = Harness::bonded(1);
+    h.at(10_000, Input::Pairing(true));
+    h.radio(20_000, RadioEvent::EventsLost);
+    let link = LinkStatus { link: first(), role: LeConnRole::Peripheral, peer: peer(1), encrypted: Some(true) };
+    let mut links = [None; wrist_ble::MAX_LINKS];
+    links[0] = Some(link);
+    h.step(Input::Snapshot(Ok(Snapshot { at: h.now, links, advertising: false, scanning: false, initiating: false, anchor: None })));
+    assert_eq!(h.pairing(), Admission::Open { left: Some(Millis(170_000)) });
+    assert_eq!(h.admits(), Some(Admits::Anyone), "advertised again beside the link found");
+}
