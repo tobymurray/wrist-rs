@@ -21,7 +21,7 @@ fn phone_token(state: &State, now: wrist_ble::Instant) -> String {
 fn phone_off_when_the_radio_is_off() {
     let s = status(&State::OFF, t(0));
     assert_eq!((s.phone, s.radio), (PhoneStatus::Off, RadioStatus::Off));
-    assert_eq!(line(&State::OFF, t(0)), "[ble] status phone=off peers=- radio=off plan=ok drift=0s");
+    assert_eq!(line(&State::OFF, t(0)), "[ble] status phone=off peers=- radio=off plan=ok drift=0s pairing=locked");
 }
 
 #[test]
@@ -335,7 +335,7 @@ fn the_whole_line() {
     let rower: &'static _ = Box::leak(Box::new(rower));
     let lost = live(&c, t(0)).step(&c, t(500), Event::LinkDown(sensor(), Reason::CONN_TIMEOUT));
     state.peers[1] = Some(wrist_ble::policy::Peer { want: wrist_ble::policy::goals::Want { profile: rower, peer: peer(), priority: 1 }, machine: lost });
-    assert_eq!(line(&state, t(1_800)), "[ble] status phone=connected peers=hr:live(72bpm,0.8s) rower:reconnecting(1s) radio=ok plan=ok drift=0s");
+    assert_eq!(line(&state, t(1_800)), "[ble] status phone=connected peers=hr:live(72bpm,0.8s) rower:reconnecting(1s) radio=ok plan=ok drift=0s pairing=open");
 }
 
 #[test]

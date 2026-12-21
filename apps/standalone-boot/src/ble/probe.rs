@@ -406,7 +406,7 @@ impl Link<'_> {
     /// `Op::Advertise`'s command at `interval`; the chip's status.
     async fn discoverable(&mut self, interval: u16) -> Result<u8, &'static str> {
         let slots = wrist_ble::Slots::from_u16(interval);
-        let op = wrist_ble::Op::Advertise(Some(wrist_ble::AdvParams { interval_min: slots, interval_max: slots, connectable: true }));
+        let op = wrist_ble::Op::Advertise(Some(wrist_ble::AdvParams { interval_min: slots, interval_max: slots, connectable: true, admits: wrist_ble::Admits::Anyone }));
         let Some(c) = wrist_bluenrg2::commands::command(&op, DEVICE_NAME, |_| None, None) else {
             return Err("not sent: no command carries it out");
         };

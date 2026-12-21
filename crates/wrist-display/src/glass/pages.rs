@@ -300,6 +300,17 @@ pub struct Bluetooth {
     pub key: Option<KeyNotice>,
     /// The radio held after a fault: when it is tried again by itself, if the clock is set.
     pub retry: Option<Clock>,
+    pub pairing: Admission,
+}
+
+/// Whether a phone or computer with no bond can connect and pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    Locked,
+    /// While there is no bond.
+    Open,
+    /// As the wearer opened it, until this time of day if the clock is set.
+    Until(Option<Clock>),
 }
 
 /// What the Bluetooth page says about a pairing key the watch and a central disagree about.
@@ -322,11 +333,12 @@ const BT_HINT_2: i32 = 198;
 
 /// The word for the phone's link on the Bluetooth page, beside its rune.
 #[must_use]
-pub const fn phone_word(phone: PhoneStatus) -> Msg {
+pub const fn phone_word(phone: PhoneStatus, pairing: Admission) -> Msg {
     match phone {
         PhoneStatus::Off => Msg::BluetoothOff,
         PhoneStatus::Unreachable { reason: Unreachable::Starting, .. } => Msg::BluetoothStarting,
         PhoneStatus::Unreachable { .. } => Msg::BluetoothOn,
+        PhoneStatus::Discoverable { .. } if matches!(pairing, Admission::Locked) => Msg::BluetoothBondedOnly,
         PhoneStatus::Discoverable { .. } => Msg::BluetoothDiscoverable,
         PhoneStatus::Securing | PhoneStatus::Unsecured { .. } => Msg::BluetoothConnecting,
         PhoneStatus::Pairing { .. } => Msg::BluetoothPairing,
@@ -336,7 +348,7 @@ pub const fn phone_word(phone: PhoneStatus) -> Msg {
 }
 
 /// A switch for the radio, the phone's link under it in a word beside its rune as the face shows
-/// it (or would, at rest) and the centrals bonded; while pairing, the six digits and what to do
+/// it (or would, at rest) and the centrals bonded, or until when a new one can pair; while pairing, the six digits and what to do
 /// with them instead.
 #[must_use]
 pub fn compose_bluetooth(bt: &Bluetooth, locale: &Locale, faces: &Faces) -> (Glass, Short) {
@@ -354,7 +366,7 @@ pub fn compose_bluetooth_withheld(bt: &Bluetooth, why: Withheld, locale: &Locale
 fn bluetooth(bt: &Bluetooth, withheld: Option<Withheld>, locale: &Locale, faces: &Faces) -> (Glass, Short) {
     let mut b = Builder::new();
     let rune = phone_link(bt.phone).map(|l| l.symbol);
-    let state = phone_word(bt.phone);
+    let state = phone_word(bt.phone, bt.pairing);
     let held = matches!(bt.phone, PhoneStatus::Fault { .. });
     if let Some(ask) = bt.phone.ask() {
         let (Ask::Compare(value) | Ask::Passkey(value)) = ask;
@@ -393,6 +405,15 @@ fn bluetooth(bt: &Bluetooth, withheld: Option<Withheld>, locale: &Locale, faces:
                     KeyNotice::OldKey => Msg::BluetoothOldKey,
                     KeyNotice::LostBond => Msg::BluetoothLostBond,
                 })
+            });
+        } else if let Admission::Until(by) = bt.pairing {
+            b.at(faces.id, BT_BONDED, |l| match by {
+                Some(by) => {
+                    locale.message(l, Msg::BluetoothPairBy)?;
+                    l.push_verbatim(" ")?;
+                    locale.time(l, by)
+                }
+                None => locale.message(l, Msg::BluetoothPairingOpen),
             });
         } else if let Some(n) = bt.bonded {
             b.at(faces.id, BT_BONDED, |l| locale.message(l, Msg::BluetoothBonded { n: u32::from(n) }));

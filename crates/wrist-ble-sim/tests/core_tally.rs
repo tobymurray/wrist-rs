@@ -242,7 +242,7 @@ fn drift_is_measured_to_now_and_kept_at_its_worst() {
 
 fn core_with_phone() -> Core<'static> {
     let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
-    let g = Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true, link: Power::Battery }, power: Power::Battery, ..Goals::OFF };
+    let g = Goals { radio_on: true, phone: PhoneGoal { discoverable: true, beside: false, link: Power::Battery }, power: Power::Battery, ..Goals::OFF };
     core.step(t(0), Input::Goals(g));
     let start = core.state.chip.starting().expect("a start");
     assert!(matches!(core.step(t(0), Input::Started(start, Ok(INFO))).op, Some(Op::Advertise(_))));
@@ -681,7 +681,7 @@ fn the_advertising_after_the_cores_own_restart_is_the_minutes() {
 /// Hidden while the chip restarts, a link's end leaves no credit for advertising once visible.
 #[test]
 fn hiding_while_the_chip_restarts_leaves_no_credit() {
-    let hidden = Goals { phone: PhoneGoal { discoverable: false, pairing_open: false, ..wrist_ble_sim::sim::on(Power::Cable).phone }, ..wrist_ble_sim::sim::on(Power::Cable) };
+    let hidden = Goals { phone: PhoneGoal { discoverable: false, ..wrist_ble_sim::sim::on(Power::Cable).phone }, ..wrist_ble_sim::sim::on(Power::Cable) };
     let mut d = Driven::new(Power::Cable);
     d.linked(100_000, MAC);
     d.hold = true;
@@ -697,7 +697,7 @@ fn hiding_while_the_chip_restarts_leaves_no_credit() {
 /// A link that ends with nothing to advertise after it leaves no credit for advertising later.
 #[test]
 fn a_link_ended_while_hidden_leaves_no_credit_for_later_advertising() {
-    let hidden = Goals { phone: PhoneGoal { discoverable: false, pairing_open: false, ..wrist_ble_sim::sim::on(Power::Cable).phone }, ..wrist_ble_sim::sim::on(Power::Cable) };
+    let hidden = Goals { phone: PhoneGoal { discoverable: false, ..wrist_ble_sim::sim::on(Power::Cable).phone }, ..wrist_ble_sim::sim::on(Power::Cable) };
     let mut d = Driven::new(Power::Cable);
     d.linked(100_000, LINUX);
     d.at(105_000, Input::Goals(hidden));

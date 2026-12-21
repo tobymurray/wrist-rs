@@ -205,7 +205,7 @@ fn the_bluetooth_page_through_every_state_and_back() {
         PhoneStatus::Fault { cause: FaultCause::StartFailed, retry_at: wrist_ble::Instant(0) },
     ];
     for faces in FAMILIES {
-        let bt = |phone, bonded| compose_bluetooth(&Bluetooth { phone, bonded: Some(bonded), key: None, retry: None }, &EN_GB, faces).0;
+        let bt = |phone, bonded| compose_bluetooth(&Bluetooth { phone, bonded: Some(bonded), key: None, retry: None, pairing: wrist_display::glass::pages::Admission::Open }, &EN_GB, faces).0;
         let mut frames: Vec<_> = phones.iter().map(|&p| bt(p, 2)).collect();
         frames.extend(phones.iter().rev().map(|&p| bt(p, 3)));
         frames.push(bt(PhoneStatus::Pairing { ask: Some(Ask::Compare(wrist_ble::SixDigits::from_low_digits(42_517))), left: Millis(0) }, 3));

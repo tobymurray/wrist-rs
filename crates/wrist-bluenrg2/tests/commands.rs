@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use wrist_ble::{AdvParams, CharDecl, ConnHandle, ConnParams, DisconnectReason, LeConnRole, Op, Payload, ServerAttr, ServiceDecl, SixDigits, Slots};
+use wrist_ble::{Admits, AdvParams, BondOp, CharDecl, ConnHandle, ConnParams, DisconnectReason, LeConnRole, Op, Payload, ServerAttr, ServiceDecl, SixDigits, Slots};
 use wrist_bluenrg2::commands::{command, MAX_PARAMS};
 use wrist_bluenrg2::gatt::Handles;
 use wrist_bluenrg2::wake::ble::server::{device_information, services, TX};
@@ -26,6 +26,7 @@ fn op_of(opcode: u16, p: &[u8]) -> Option<Op> {
                 interval_min: Slots::from_u16(u16_at(p, 1)),
                 interval_max: Slots::from_u16(u16_at(p, 3)),
                 connectable: true,
+                admits: Admits::Anyone,
             }))
         }
         0xFC81 => Op::Advertise(None),
@@ -72,9 +73,37 @@ fn every_command_the_driver_sent_is_what_its_operation_encodes_to() {
 
 #[test]
 fn advertising_gives_its_interval_min_then_max() {
-    let range = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(1636), connectable: true };
+    let range = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(1636), connectable: true, admits: Admits::Anyone };
     let c = command(&Op::Advertise(Some(range)), NAME, |_| Some(LeConnRole::Peripheral), None).unwrap();
     assert_eq!(c.params()[..5], [0x00, 0xA0, 0x00, 0x64, 0x06]);
+}
+
+/// As `ACI_GAP_SET_UNDIRECTED_CONNECTABLE` took it on the watch: the intervals, the static random
+/// address, the whitelist for scan and connection requests, and no name.
+#[test]
+fn advertising_to_bonded_centrals_filters_by_the_whitelist() {
+    let bonded = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(1636), connectable: true, admits: Admits::Bonded };
+    let c = command(&Op::Advertise(Some(bonded)), NAME, |_| Some(LeConnRole::Peripheral), None).unwrap();
+    assert_eq!((c.opcode, c.params()), (0xFC8C, &[0xA0, 0x00, 0x64, 0x06, 0x01, 0x03][..]));
+    let anyone = command(&Op::Advertise(Some(AdvParams { admits: Admits::Anyone, ..bonded })), NAME, |_| Some(LeConnRole::Peripheral), None).unwrap();
+    assert_eq!((anyone.opcode, anyone.params()[5..7].to_vec()), (0xFC83, vec![0x01, 0x00]), "discoverable, unfiltered");
+}
+
+/// As `ACI_GAP_UPDATE_ADV_DATA` took it on the watch after the filtered start: the data's length,
+/// then the name as the complete local name, which hosts then saw.
+#[test]
+fn the_name_goes_on_air_after_advertising_that_carries_none() {
+    let c = wrist_bluenrg2::commands::name_on_air(b"UNA").unwrap();
+    assert_eq!((c.opcode, c.params()), (0xFC8E, &[0x05, 0x04, 0x09, b'U', b'N', b'A'][..]));
+    let longest = [b'x'; wrist_bluenrg2::commands::MAX_NAME];
+    assert_eq!(wrist_bluenrg2::commands::name_on_air(&longest).map(|c| c.params().len()), Some(longest.len() + 3));
+    assert!(wrist_bluenrg2::commands::name_on_air(&[b'x'; wrist_bluenrg2::commands::MAX_NAME + 1]).is_none());
+}
+
+#[test]
+fn the_whitelist_is_made_from_the_bonds_by_one_command() {
+    let c = command(&Op::Bonds(BondOp::Admit), NAME, |_| None, None).unwrap();
+    assert_eq!((c.opcode, c.params()), (0xFC92, &[][..]));
 }
 
 #[test]
@@ -122,7 +151,7 @@ fn a_disconnect_says_why() {
 fn what_no_command_here_carries_out_is_none() {
     let link = ConnHandle::new(0x0801);
     let params = ConnParams::new(12, 24, 0, 500, 4).unwrap();
-    let quiet = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), connectable: false };
+    let quiet = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), connectable: false, admits: wrist_ble::Admits::Anyone };
     assert_eq!(command(&Op::Advertise(Some(quiet)), NAME, |_| Some(LeConnRole::Peripheral), None), None);
     assert_eq!(command(&Op::UpdateParams(link, params), NAME, |_| None, None), None);
     assert_eq!(command(&Op::Scan(None), NAME, |_| Some(LeConnRole::Peripheral), None), None);

@@ -1164,7 +1164,7 @@ async def radio_back(usb, attempts):
     """Whether `ble` reports advertising or a link within `attempts` asks: the radio is idle for a moment after
     the update's hang-up."""
     for _ in range(attempts):
-        if await usb.ask('ble', r'\[ble\] (advertising as \S+|connected), ', 1):
+        if await usb.ask('ble', r'\[ble\] (advertising [^,]+|connected), ', 1):
             return True
     return False
 

@@ -61,7 +61,7 @@ fn disconnected(handle: u16) -> Vec<u8> {
 }
 
 fn goals() -> Goals {
-    Goals { radio_on: true, phone: PhoneGoal { discoverable: true, pairing_open: true, link: Power::Cable }, power: Power::Cable, ..Goals::OFF }
+    Goals { radio_on: true, phone: PhoneGoal { discoverable: true, beside: false, link: Power::Cable }, power: Power::Cable, ..Goals::OFF }
 }
 
 /// Up and advertising at 100 ms, the driver's advertising beside the core's.

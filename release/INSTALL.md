@@ -124,6 +124,15 @@ The radio is off until you turn it on. Press Down from the face until the page r
 **BLUETOOTH**, then Select: it reads `discoverable` while it waits for a computer. Select
 again turns it off, and the choice survives restarts and updates.
 
+Once a computer has paired, the page reads `bonded only`: the watch answers the computers it
+has paired with and no others, and more than one can be connected at once. To pair another, hold
+Select on the page, or send `ble pairing open` on the console
+(`.venv/bin/python tools/wrist-cmd.py "ble pairing open"` with the cable in). The page then reads
+`discoverable` and `pair by` a time a few minutes on; until then, or until a computer pairs, any
+computer can connect. Holding Select again, or `ble pairing close`, ends it sooner.
+A paired computer that forgot the watch but still connects to it pairs again without this:
+the watch shows its digits as ever.
+
 From Linux, with the cable in, pairing needs no button on the watch: the tool reads the
 watch's number over the cable and confirms it.
 

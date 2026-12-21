@@ -1,7 +1,7 @@
 //! The core's operations as BlueNRG-2 commands.
 
 use bluenrg2::{ad, adv_filter_policy, adv_type, filter_duplicates, gap_proc, opcode, uuid_type, AddrKind};
-use wrist_ble::{BluetoothUuid, Cccd, ConnHandle, DisconnectReason, DiscoverWhat, LeConnRole, Op};
+use wrist_ble::{Admits, BluetoothUuid, BondOp, Cccd, ConnHandle, DisconnectReason, DiscoverWhat, LeConnRole, Op};
 
 use crate::events::Translator;
 use crate::gatt::{self, Handles};
@@ -11,6 +11,30 @@ pub const CONNECT_SCAN: (u16, u16) = (80, 40);
 
 /// The central's pairing request: handle, force rebond (ST's `bluenrg1_gap_aci.h`).
 const ACI_GAP_SEND_PAIRING_REQ: u16 = 0xFC9F;
+
+/// Connectable advertising with no data, so no name until [`name_on_air`] adds it: interval min
+/// and max, own address type, filter policy (ST's `bluenrg1_gap_aci.h`). `ACI_GAP_SET_DISCOVERABLE` refuses a filter
+/// (HARDWARE.md).
+pub const ACI_GAP_SET_UNDIRECTED_CONNECTABLE: u16 = 0xFC8C;
+
+/// Advertising data added to what the chip advertises, or put in place of the same AD type's:
+/// its length, then the data (ST's `bluenrg1_gap_aci.h`).
+pub const ACI_GAP_UPDATE_ADV_DATA: u16 = 0xFC8E;
+
+/// The command that puts `name` on air as the complete local name, after advertising that
+/// carries none; `None` for a name longer than [`MAX_NAME`].
+#[must_use]
+pub fn name_on_air(name: &[u8]) -> Option<Command> {
+    let ad_len = u8::try_from(name.len() + 1).ok().filter(|_| name.len() <= MAX_NAME)?;
+    Command::new(ACI_GAP_UPDATE_ADV_DATA, &[&[ad_len + 1, ad_len, ad::NAME_COMPLETE], name])
+}
+
+/// Scan and connection requests taken only from the whitelist (Core Vol 4 Part E §7.8.5).
+const WHITELIST_ONLY: u8 = 0x03;
+
+/// The bonded centrals' addresses put in the chip's whitelist; no parameters (ST's
+/// `bluenrg1_gap_aci.h`).
+pub const ACI_GAP_CONFIGURE_WHITELIST: u16 = 0xFC92;
 
 /// The longest complete local name the chip's advertisement holds beside its flags and TX power (PM0257 Table 43).
 pub const MAX_NAME: usize = 31 - 3 - 3 - 2;
@@ -60,6 +84,11 @@ impl Command {
 pub fn command(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnRole>, server: Option<&Handles>) -> Option<Command> {
     let h = |l: &ConnHandle| l.raw().to_le_bytes();
     match op {
+        Op::Advertise(Some(p)) if p.connectable && p.admits == Admits::Bonded => Command::new(
+            ACI_GAP_SET_UNDIRECTED_CONNECTABLE,
+            &[&p.interval_min.as_u16().to_le_bytes(), &p.interval_max.as_u16().to_le_bytes(), &[AddrKind::RANDOM.as_raw(), WHITELIST_ONLY]],
+        ),
+        Op::Bonds(BondOp::Admit) => Command::new(ACI_GAP_CONFIGURE_WHITELIST, &[]),
         Op::Advertise(Some(p)) if p.connectable && name.len() <= MAX_NAME => {
             let name_len = u8::try_from(name.len() + 1).ok()?;
             // Interval min and max, own address type, filter policy, the name as AD data, no

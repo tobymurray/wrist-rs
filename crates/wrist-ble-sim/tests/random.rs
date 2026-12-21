@@ -22,6 +22,8 @@ enum Act {
     Transfer(bool),
     Discoverable(bool),
     Radio(bool),
+    /// The wearer opens pairing, or closes it.
+    Pairing(bool),
     Reset,
     /// The chip restarts by itself and comes back up unasked, the updater among the reasons.
     Reboot(ResetCause),
@@ -47,6 +49,7 @@ fn act() -> impl Strategy<Value = Act> {
         1 => any::<bool>().prop_map(Act::Transfer),
         1 => any::<bool>().prop_map(Act::Discoverable),
         1 => any::<bool>().prop_map(Act::Radio),
+        2 => any::<bool>().prop_map(Act::Pairing),
         1 => Just(Act::Reset),
         1 => cause.prop_map(Act::Reboot),
         1 => (1..4usize).prop_map(Act::LoseEvents),
@@ -81,6 +84,7 @@ fn run(s: &mut Sim, script: &[(u32, Act)]) {
             Act::Transfer(t) => s.timing(g.power, t),
             Act::Discoverable(d) => s.goals(Goals { phone: wrist_ble::policy::goals::PhoneGoal { discoverable: d, ..g.phone }, ..g }),
             Act::Radio(r) => s.goals(Goals { radio_on: r, ..g }),
+            Act::Pairing(open) => s.input(Input::Pairing(open)),
             Act::Reset => s.fake.reset(ResetCause::Crash),
             Act::Reboot(cause) => s.fake.reboot(cause),
             Act::LoseEvents(n) => s.fake.lose_events(n),

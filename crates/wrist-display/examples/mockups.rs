@@ -52,7 +52,7 @@ fn core(phone: PhoneStatus, strap: Option<PeerState>) -> Core {
         PhoneStatus::Fault { cause, .. } => RadioStatus::Fault(cause),
         _ => RadioStatus::Ok,
     };
-    Core { radio, phone, peers, plan: PlanHealth::Ok, drift: Millis(0) }
+    Core { radio, phone, peers, plan: PlanHealth::Ok, drift: Millis(0), pairing: wrist_ble::policy::status::Admission::Locked }
 }
 
 fn face(core: &Core) -> Glass {

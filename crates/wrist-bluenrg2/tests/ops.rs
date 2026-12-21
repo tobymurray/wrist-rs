@@ -16,7 +16,7 @@ fn link(n: u16) -> ConnHandle {
     ConnHandle::new(0x0800 + n)
 }
 
-const ADV: AdvParams = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), connectable: true };
+const ADV: AdvParams = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), connectable: true, admits: wrist_ble::Admits::Anyone };
 
 fn ask(l: ConnHandle) -> Op {
     let params = ConnParams::new(12, 24, 0, 500, 4).unwrap();

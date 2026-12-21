@@ -1310,6 +1310,8 @@ fn act(uart: Uart, action: Action) {
         #[cfg(feature = "ble")]
         Action::ToggleBluetooth => ble::toggle(),
         #[cfg(feature = "ble")]
+        Action::TogglePairing => ble::toggle_pairing(),
+        #[cfg(feature = "ble")]
         Action::Compare(value, yes) => ble::answer(value, yes),
         #[cfg(feature = "ble")]
         Action::OpenPicker(target) => ble::picker::open(target),

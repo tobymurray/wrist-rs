@@ -6,7 +6,7 @@ use wrist_bluenrg2::{anchor, anchor_reading, native, Scheduler};
 const MS: u64 = 1_000_000;
 
 fn adv(units: u16) -> AdvParams {
-    AdvParams { interval_min: Duration::from_u16(units), interval_max: Duration::from_u16(units), connectable: true }
+    AdvParams { interval_min: Duration::from_u16(units), interval_max: Duration::from_u16(units), connectable: true, admits: wrist_ble::Admits::Anyone }
 }
 
 /// An interval range in ms, quarters of a ms allowed; connection event length in 0.625 ms units.

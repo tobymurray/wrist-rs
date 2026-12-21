@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use wrist_ble::{Fault, Instant, Millis, RadioEvent};
+use wrist_ble::{Admits, Fault, Instant, Millis, PeerAddr, RadioEvent};
 use wrist_ble::policy::chip::{Action, StartId};
 use wrist_ble::policy::engine::{Core, Input, Outputs, Tell};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
@@ -37,6 +37,9 @@ pub struct Sim {
     /// `Radio::start` returns it, and any other is a boot nobody asked for.
     starting: Option<StartId>,
     next: Option<Instant>,
+    /// The bonds the core was last told, and whom its advertising then admitted.
+    bonds: Option<Vec<PeerAddr>>,
+    admits: Admits,
     spins: (Instant, u32),
     trace: VecDeque<String>,
     transfer: bool,
@@ -62,6 +65,8 @@ impl Sim {
             snapshots_fail: false,
             starting: None,
             next: None,
+            bonds: None,
+            admits: Admits::Anyone,
             spins: (Instant(0), 0),
             trace: VecDeque::new(),
             transfer: false,
@@ -115,6 +120,7 @@ impl Sim {
 
     pub fn run_until(&mut self, until: Instant) {
         loop {
+            self.tell_bonds();
             let core = self.next.filter(|&t| t <= until);
             let fake = self.fake.next_at().filter(|&t| t <= until);
             match (core, fake) {
@@ -148,6 +154,27 @@ impl Sim {
         self.check();
     }
 
+    /// The chip's bonds told to the core as they change, as the firmware reads them at each start,
+    /// after a pairing, as a link ends and as it forgets one.
+    fn tell_bonds(&mut self) {
+        let bonded: Vec<PeerAddr> = self.fake.bonded().collect();
+        if self.fake.ready() && self.bonds.as_ref() != Some(&bonded) {
+            let kept = self.fake.bonds();
+            self.bonds = Some(bonded);
+            self.checks.disturbed(self.now);
+            self.feed(Input::Bonds { kept });
+        }
+    }
+
+    /// A change in whom advertising admits changes the plan, as a change of goals does.
+    fn admission(&mut self) {
+        let admits = self.core.state.pairing.admits(self.now);
+        if self.admits != admits {
+            self.admits = admits;
+            self.checks.disturbed(self.now);
+        }
+    }
+
     fn feed(&mut self, input: Input) {
         if self.spins.0 == self.now {
             self.spins.1 += 1;
@@ -155,6 +182,7 @@ impl Sim {
         } else {
             self.spins = (self.now, 0);
         }
+        self.admission();
         if let Err(e) = self.checks.before(&self.core.state, self.now) {
             panic!("seed {}: {e}\n{}", self.seed, self.report());
         }
@@ -162,6 +190,7 @@ impl Sim {
         let out = self.core.step(self.now, input);
         self.log(format!("{:>9} {input:?} -> {}", self.now.0, brief(&out)));
         self.next = out.next;
+        self.admission();
         self.check();
         self.act(&out);
         if let Some(link) = self.console.due(&self.core.state) {

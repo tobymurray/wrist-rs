@@ -219,13 +219,14 @@ mod tests {
     use super::*;
     use wrist_ble::policy::chip::FaultCause;
     use wrist_ble::policy::plan::{Conflict, PlanHealth};
+    use wrist_ble::policy::status::Admission;
     use wrist_ble::policy::status::Unreachable;
     use wrist_ble::{Instant, Millis};
 
     fn core(phone: PhoneStatus, peers: [Option<PeerState>; MAX_PERIPHERALS]) -> Core {
         let peers = peers.map(|p| p.map(|state| PeerStatus { kind: Kind::HeartRate, unit: "bpm", state }));
         let radio = if phone == PhoneStatus::Off { RadioStatus::Off } else { RadioStatus::Ok };
-        Core { radio, phone, peers, links: [None; 2], plan: PlanHealth::Ok, drift: Millis(0) }
+        Core { radio, phone, peers, links: [None; 2], plan: PlanHealth::Ok, drift: Millis(0), pairing: Admission::Locked }
     }
 
     /// The phone's rune: on the face only while it is news, blue linked, white on its way, amber

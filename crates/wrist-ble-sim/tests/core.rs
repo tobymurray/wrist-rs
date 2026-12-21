@@ -176,7 +176,7 @@ fn a_resync_that_finds_the_link_encrypted_ends_the_comparisons_question() {
     let select = Press { button: LogicalButton::Select, long: false };
     let page = |h: &Harness| {
         let phone = status(&h.core.state, h.now).phone;
-        let (glass, _) = compose_bluetooth(&Bluetooth { phone, bonded: Some(1), key: None, retry: None }, &EN_GB, &ATKINSON);
+        let (glass, _) = compose_bluetooth(&Bluetooth { phone, bonded: Some(1), key: None, retry: None, pairing: wrist_display::glass::pages::Admission::Open }, &EN_GB, &ATKINSON);
         (glass.lines().map(|l| l.text().to_owned()).collect::<Vec<_>>(), action(Page::Bluetooth, select, phone.ask(), Kind::default()))
     };
     let (asked, press) = page(&h);
@@ -220,7 +220,7 @@ impl Pages {
         }
         self.nav.tick(h.now.0, pairing, None);
         assert_eq!(self.nav.page(), Page::Bluetooth);
-        let bt = Bluetooth { phone: status(&h.core.state, h.now).phone, bonded: Some(1), key: None, retry: None };
+        let bt = Bluetooth { phone: status(&h.core.state, h.now).phone, bonded: Some(1), key: None, retry: None, pairing: wrist_display::glass::pages::Admission::Open };
         let (glass, _) = match self.nav.withheld(h.now.0) {
             Some(why) => compose_bluetooth_withheld(&bt, why, &EN_GB, &ATKINSON),
             None => compose_bluetooth(&bt, &EN_GB, &ATKINSON),
@@ -562,7 +562,7 @@ fn a_link_or_a_snapshot_settles_the_stop_for_unrecorded_advertising() {
 
 #[test]
 fn a_refused_stop_after_a_snapshot_finds_the_recorded_advertising_is_a_divergence() {
-    let hidden = Goals { radio_on: true, phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, pairing_open: false, ..Goals::OFF.phone }, ..Goals::OFF };
+    let hidden = Goals { radio_on: true, phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, ..Goals::OFF.phone }, ..Goals::OFF };
     let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
     core.step(Instant(0), Input::Goals(Goals { radio_on: true, ..Goals::OFF }));
     core.step(Instant(0), started(&core));
@@ -581,7 +581,7 @@ fn a_refused_stop_after_a_snapshot_finds_the_recorded_advertising_is_a_divergenc
 
 #[test]
 fn advertising_a_snapshot_finds_unrecorded_is_stopped() {
-    let goals = Goals { radio_on: true, phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, pairing_open: false, ..Goals::OFF.phone }, ..Goals::OFF };
+    let goals = Goals { radio_on: true, phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, ..Goals::OFF.phone }, ..Goals::OFF };
     let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
     core.step(Instant(0), Input::Goals(goals));
     assert_eq!(core.step(Instant(0), started(&core)).op, None);
@@ -612,7 +612,7 @@ fn advertising() -> Core<'static> {
 /// (HARDWARE.md) no divergence, however often.
 #[test]
 fn a_stop_refused_after_the_phone_connected_is_no_divergence() {
-    let hidden = Goals { radio_on: true, phone: PhoneGoal { discoverable: false, pairing_open: false, ..Goals::OFF.phone }, ..Goals::OFF };
+    let hidden = Goals { radio_on: true, phone: PhoneGoal { discoverable: false, ..Goals::OFF.phone }, ..Goals::OFF };
     let mut core = advertising();
     let mut id = 1;
     for n in 0..8u16 {
@@ -839,7 +839,7 @@ fn a_refusal_the_plan_cannot_avoid_sends_the_chip_to_its_baseline() {
     core.step(Instant(0), started(&core));
     core.step(Instant(0), Input::Submitted(Ok(OpId(1))));
     core.step(Instant(1), done(1));
-    let hidden = Goals { radio_on: true, phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, pairing_open: false, ..Goals::OFF.phone }, ..Goals::OFF };
+    let hidden = Goals { radio_on: true, phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, ..Goals::OFF.phone }, ..Goals::OFF };
     let out = core.step(Instant(1_000), Input::Goals(hidden));
     assert_eq!(out.op, Some(Op::Advertise(None)));
     let refused = wrist_ble::Failure { kind: wrist_ble::FailureKind::ModeExclusion, native: 0x0C };
@@ -853,7 +853,7 @@ fn a_refusal_the_plan_cannot_avoid_sends_the_chip_to_its_baseline() {
 fn a_refusal_the_retry_gets_past_is_not_held_against_a_later_one() {
     let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
     let shown = Goals { radio_on: true, ..Goals::OFF };
-    let hidden = Goals { radio_on: true, phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, pairing_open: false, ..Goals::OFF.phone }, ..Goals::OFF };
+    let hidden = Goals { radio_on: true, phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, ..Goals::OFF.phone }, ..Goals::OFF };
     let refused = wrist_ble::Failure { kind: wrist_ble::FailureKind::ModeExclusion, native: 0x0C };
     core.step(Instant(0), Input::Goals(shown));
     core.step(Instant(0), started(&core));

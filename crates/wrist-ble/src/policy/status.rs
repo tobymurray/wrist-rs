@@ -30,6 +30,16 @@ pub struct Status {
     pub peers: [Option<PeerStatus>; MAX_PERIPHERALS],
     pub plan: PlanHealth,
     pub drift: Millis,
+    pub pairing: Admission,
+}
+
+/// Whether a central with no bond may connect and pair ([`crate::policy::pairing::Pairing`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    /// Only bonded centrals are taken.
+    Locked,
+    /// For this long yet as the wearer opened it; with no end while the chip keeps no bond.
+    Open { left: Option<Millis> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +61,8 @@ pub enum PhoneStatus {
     /// known to be either.
     Securing,
     Unsecured { since: Millis },
-    /// `None` within a planned gap in advertising.
+    /// Advertising for a connection, to whoever [`Status::pairing`] admits; `None` within a
+    /// planned gap in advertising.
     Discoverable { interval_ms: Option<u32> },
     Unreachable { reason: Unreachable, since: Millis },
 }
@@ -141,6 +152,11 @@ pub fn status(state: &State, now: Instant) -> Status {
         peers,
         plan: state.plan,
         drift: state.drift_since.map_or(Millis(0), |at| now.since(at)),
+        // Nobody connects to a chip that is not up.
+        pairing: match state.chip.state {
+            Chip::Ready(_) if state.pairing.open(now) => Admission::Open { left: state.pairing.until(now).map(|t| t.since(now)) },
+            _ => Admission::Locked,
+        },
     }
 }
 
@@ -237,7 +253,7 @@ fn live_state(p: &Peripheral, profile: &Profile, since: Instant, now: Instant) -
 }
 
 impl Status {
-    /// The console's machine line, `[ble] status phone=… peers=… radio=… plan=… drift=…s`, with two
+    /// The console's machine line, `[ble] status phone=… peers=… radio=… plan=… drift=…s pairing=…`, with two
     /// phones linked each one's status, `phone=…+…`.
     ///
     /// # Errors
@@ -284,7 +300,12 @@ impl Status {
             PlanHealth::Ok => w.write_str("ok")?,
             PlanHealth::Infeasible(c) => write!(w, "infeasible({})", conflict(c))?,
         }
-        write!(w, " drift={}s", self.drift.0 / 1_000)
+        write!(w, " drift={}s pairing=", self.drift.0 / 1_000)?;
+        match self.pairing {
+            Admission::Locked => w.write_str("locked"),
+            Admission::Open { left: None } => w.write_str("open"),
+            Admission::Open { left: Some(left) } => write!(w, "open({}s)", left.0 / 1_000),
+        }
     }
 }
 
@@ -302,7 +323,7 @@ pub fn next_change(state: &State, now: Instant) -> Option<Instant> {
         _ => None,
     };
     let peers = state.peers.iter().flatten().any(|p| matches!(p.machine.stage, Stage::Live { .. })).then(|| now + LOG_GAP);
-    [phone, peers].into_iter().flatten().min()
+    [phone, peers, state.pairing.until(now)].into_iter().flatten().min()
 }
 
 impl Status {
@@ -317,7 +338,11 @@ impl Status {
             p => p,
         };
         let peers = self.peers.map(|p| p.map(PeerStatus::shape));
-        Self { phone: shape(self.phone), links: self.links.map(|l| l.map(shape)), peers, drift: Millis(0), ..*self }
+        let pairing = match self.pairing {
+            Admission::Open { left: Some(_) } => Admission::Open { left: Some(Millis(0)) },
+            p => p,
+        };
+        Self { phone: shape(self.phone), links: self.links.map(|l| l.map(shape)), peers, drift: Millis(0), pairing, ..*self }
     }
 }
 

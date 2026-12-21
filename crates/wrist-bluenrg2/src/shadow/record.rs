@@ -38,6 +38,10 @@ pub const PASSKEY: u8 = b'k';
 pub const INTERVAL_NOW: u8 = b'i';
 pub const DISCONNECT: u8 = b'd';
 pub const REFUSE: u8 = b'n';
+/// Pairing opened (1) or closed (0) by the wearer, and how many bonds the driver read the chip
+/// keeps.
+pub const PAIRING: u8 = b'w';
+pub const BONDS: u8 = b'B';
 /// Records the ring refused while a dump read it, and how many: the core's inputs are not
 /// whole across it.
 pub const GAP: u8 = b'x';
@@ -55,8 +59,8 @@ pub const PHONES: [u8; MAX_PHONES] = *b"PQ";
 /// Each slot's wanted peripheral's link ([`wrist_ble::policy::engine::Core::central_record`]).
 pub const CENTRALS: [u8; MAX_PERIPHERALS] = *b"CDE";
 
-const KINDS: [u8; 26] = [
-    COMMAND, EVENT, RESET, BOOT, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, PASSKEY, INTERVAL_NOW, DISCONNECT, REFUSE, GAP, START_FAILED, RETRY, SELFTEST, PEER_RETRY, VIEW, PHONES[0], PHONES[1],
+const KINDS: [u8; 28] = [
+    COMMAND, EVENT, RESET, BOOT, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, PASSKEY, INTERVAL_NOW, DISCONNECT, REFUSE, PAIRING, BONDS, GAP, START_FAILED, RETRY, SELFTEST, PEER_RETRY, VIEW, PHONES[0], PHONES[1],
     CENTRALS[0], CENTRALS[1], CENTRALS[2],
 ];
 
@@ -473,13 +477,14 @@ fn digits(bytes: [u8; 4]) -> Option<SixDigits> {
     (n < 1_000_000).then(|| SixDigits::from_low_digits(n))
 }
 
-/// The goals the app gives the core: radio, discoverable, pairing open, the phone's link and the
+/// The goals the app gives the core: radio, discoverable, no second phone beside the first (as a
+/// watch that held one at a time set its third bit, always), the phone's link and the
 /// power on battery, and workout as bits, a scan if one is wanted ([`SCAN_LEN`]), and the
 /// peripherals wanted, if any, as their count and each in [`WANT_LEN`].
 #[must_use]
 pub fn encode_goals(g: &Goals, out: &mut [u8; GOALS_MAX]) -> usize {
     let wanted = g.peripherals.iter().filter(|w| w.is_some()).count();
-    let bits = [g.radio_on, g.phone.discoverable, g.phone.pairing_open, g.phone.link == Power::Battery, g.power == Power::Battery, g.workout, g.scan.is_some(), wanted > 0];
+    let bits = [g.radio_on, g.phone.discoverable, !g.phone.beside, g.phone.link == Power::Battery, g.power == Power::Battery, g.workout, g.scan.is_some(), wanted > 0];
     out[0] = bits.iter().enumerate().map(|(i, &b)| u8::from(b) << i).sum();
     let mut n = 1;
     if let Some(s) = g.scan {
@@ -541,7 +546,7 @@ pub fn decode_goals(bytes: &[u8]) -> Option<Goals> {
     }
     Some(Goals {
         radio_on: bit(0),
-        phone: PhoneGoal { discoverable: bit(1), pairing_open: bit(2), link: if bit(3) { Power::Battery } else { Power::Cable } },
+        phone: PhoneGoal { discoverable: bit(1), beside: !bit(2), link: if bit(3) { Power::Battery } else { Power::Cable } },
         peripherals,
         power: if bit(4) { Power::Battery } else { Power::Cable },
         workout: bit(5),

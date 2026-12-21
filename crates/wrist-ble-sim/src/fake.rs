@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
 use wrist_ble::{
-    Activities, AdvParams, AdvReport, AttRef, Bytes, Cccd, Change, ChipInfo, ConnHandle, ConnParams, DiscoverWhat,
+    Activities, Admits, AdvParams, AdvReport, AttRef, BondOp, Bytes, Cccd, Change, ChipInfo, ConnHandle, ConnParams, DiscoverWhat,
     Duration, Failure, FailureKind, Instant, LeConnRole, LinkParams, LinkStatus, Micros, Millis, Op, OpId, OpKind, Outcome, PairingEvent,
     PairingStep, PeerAddr, RadioEvent, ResetCause, ScanParams, SchedKind, Schedule, ServerAttr, ServiceRef, CharRef, Snapshot, Reason,
     SixDigits, MAX_LINKS,
@@ -224,6 +224,8 @@ pub struct Fake {
     /// Events dropped from here on until this many have gone.
     lose: usize,
     lose_timeouts: bool,
+    /// The centrals advertising that filters takes: the bonds as they stood when it was last made.
+    whitelist: Vec<PeerAddr>,
     pub notes: Vec<(Instant, Note)>,
 }
 
@@ -291,6 +293,7 @@ impl Fake {
             divergences: Vec::new(),
             lose: 0,
             lose_timeouts: false,
+            whitelist: Vec::new(),
             notes: Vec::new(),
         }
     }
@@ -309,6 +312,22 @@ impl Fake {
     #[must_use]
     pub fn ready(&self) -> bool {
         self.power == Power::Ready
+    }
+
+    /// The centrals the chip keeps a bond with.
+    #[must_use]
+    pub fn bonds(&self) -> u8 {
+        u8::try_from(self.bonded().count()).unwrap_or(u8::MAX)
+    }
+
+    /// The addresses of the centrals the chip keeps a bond with, in the order it lists them.
+    pub fn bonded(&self) -> impl Iterator<Item = PeerAddr> + '_ {
+        self.phones.iter().filter(|p| matches!(p.phone.keys, Keys::Bonded | Keys::PhoneLost)).map(|p| p.phone.addr)
+    }
+
+    /// Whether advertising on air would take `addr`'s connection.
+    fn admits(&self, addr: PeerAddr) -> bool {
+        self.advertising().is_some_and(|a| a.admits == Admits::Anyone || self.whitelist.contains(&addr))
     }
 
     /// Connectable advertising on air.
@@ -633,6 +652,18 @@ impl Fake {
                 Ok(id)
             }
             Op::RequestSecurity(l) => self.request_security(op, l),
+            // The whitelist cannot change while advertising filters by it (Core Vol 4 Part E
+            // §7.8.16), and the command fails with no bond to list (ST's `bluenrg1_gap_aci.h`);
+            // with which status is unread.
+            Op::Bonds(BondOp::Admit) => {
+                if self.acts.get().advertising.is_some_and(|a| a.admits == Admits::Bonded) || self.bonds() == 0 {
+                    return Err(refused(&op, None, BleStatus::COMMAND_DISALLOWED));
+                }
+                self.whitelist = self.bonded().collect();
+                let id = self.accept(op);
+                self.done_after(id, ms(1), Ok(Outcome::Done));
+                Ok(id)
+            }
             Op::AllowRebond(_) | Op::Passkey(..) | Op::Bonds(_) | Op::Notify(..) => {
                 let id = self.accept(op);
                 if let Op::Notify(l, ..) = op {
@@ -1121,7 +1152,7 @@ impl Fake {
         if !p.wants || p.link.is_some() || p.gone || self.power != Power::Ready {
             return;
         }
-        if let Some(adv) = self.advertising() {
+        if let Some(adv) = self.advertising().filter(|_| self.admits(p.phone.addr)) {
             let period = u32::try_from(adv_period(&adv) / 1_000_000).unwrap_or(1_000);
             let at = self.rng.range(1, period);
             self.after(ms(at), Do::PhoneConnects(i));
@@ -1133,7 +1164,9 @@ impl Fake {
         if !p.wants || p.link.is_some() || p.gone || self.power != Power::Ready || self.advertising().is_none() {
             return;
         }
-        self.connect(i);
+        if self.admits(p.phone.addr) {
+            self.connect(i);
+        }
     }
 
     /// The link of a phone that wants one and has none comes up, the chip up.
@@ -1431,6 +1464,7 @@ impl Fake {
         self.agenda.clear();
         self.out.clear();
         self.initiating = None;
+        self.whitelist.clear();
         self.scan_gen += 1;
         for p in &mut self.phones {
             p.link = None;

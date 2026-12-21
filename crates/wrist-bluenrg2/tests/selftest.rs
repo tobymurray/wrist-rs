@@ -16,7 +16,7 @@ static DIS: [CharDecl; 3] = device_information(b"selftest");
 static SERVICES: [ServiceDecl; 2] = services(&DIS);
 static SERVER: ServerTable = ServerTable { services: &SERVICES };
 
-const RESTORE: AdvParams = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), connectable: true };
+const RESTORE: AdvParams = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), connectable: true, admits: wrist_ble::Admits::Anyone };
 
 /// The chip's end of the initiation.
 const DIRECT_DONE: &[u8] = &[0x04, 0xFF, 0x05, 0x07, 0x04, 0x40, 0x00, 0x00];
@@ -324,7 +324,7 @@ fn the_tables_handles_are_those_measured_on_the_watch() {
 
 #[test]
 fn a_fractional_interval_is_named_to_the_tenth() {
-    let p = AdvParams { interval_min: Slots::from_u16(1636), interval_max: Slots::from_u16(1636), connectable: true };
+    let p = AdvParams { interval_min: Slots::from_u16(1636), interval_max: Slots::from_u16(1636), connectable: true, admits: wrist_ble::Admits::Anyone };
     assert_eq!(Case::Advertising(p).to_string(), "advertising every 1022.5 ms");
 }
 
