@@ -9,12 +9,14 @@ use wrist_ble::policy::plan::{fingerprint, Choice, Conflict, Menu, PlanInput, Pl
 use wrist_ble::policy::profile::HEART_RATE;
 use wrist_ble::policy::{CentralLink, State};
 use wrist_ble::{
-    Activities, AddrKind, AdvParams, Admitted, BdAddr, CentralSlot, Change, ConnHandle, ConnParams, Duration, Instant, Micros, PeerAddr, SchedKind,
+    Activities, AddrKind, AdvInterval, AdvParams, Admitted, BdAddr, CentralSlot, Change, ConnHandle, ConnParams, Duration, Instant, Micros, PeerAddr, SchedKind,
     Schedule,
 };
 
-const ALONE: AdvParams = AdvParams { interval_min: Duration::from_u16(1_592), interval_max: Duration::from_u16(1_592), connectable: true, admits: wrist_ble::Admits::Anyone };
-const BESIDE: AdvParams = AdvParams { interval_min: Duration::from_u16(3_992), interval_max: Duration::from_u16(3_992), connectable: true, admits: wrist_ble::Admits::Anyone };
+const ALONE_EVERY: AdvInterval = AdvInterval { min: Duration::from_u16(1_592), max: Duration::from_u16(1_592) };
+const BESIDE_EVERY: AdvInterval = AdvInterval { min: Duration::from_u16(3_992), max: Duration::from_u16(3_992) };
+const ALONE: AdvParams = ALONE_EVERY.admitting(wrist_ble::Admits::Anyone);
+const BESIDE: AdvParams = BESIDE_EVERY.admitting(wrist_ble::Admits::Anyone);
 const CONNECTING: ConnParams = ConnParams::new(40, 40, 0, 400, 4).unwrap();
 const LIVE: ConnParams = ConnParams::new(400, 400, 0, 600, 4).unwrap();
 
@@ -22,9 +24,9 @@ const fn any() -> When {
     When { power: None, beside_central: None, idle: None }
 }
 
-static ADVERTISING: [Choice<AdvParams>; 2] = [
-    Choice { params: ALONE, when: When { power: None, beside_central: Some(false), idle: None }, cost_ua: 10 },
-    Choice { params: BESIDE, when: any(), cost_ua: 5 },
+static ADVERTISING: [Choice<AdvInterval>; 2] = [
+    Choice { params: ALONE_EVERY, when: When { power: None, beside_central: Some(false), idle: None }, cost_ua: 10 },
+    Choice { params: BESIDE_EVERY, when: any(), cost_ua: 5 },
 ];
 static CONNECTING_MENU: [Choice<ConnParams>; 1] = [Choice { params: CONNECTING, when: any(), cost_ua: 60 }];
 const LIVE_CABLE: ConnParams = ConnParams::new(200, 200, 0, 600, 4).unwrap();

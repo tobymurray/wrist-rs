@@ -249,6 +249,11 @@ fn option(from: usize) -> Option<usize> {
     (from..a.len()).find(|&i| !a[..i].iter().any(|c| c.params == a[i].params))
 }
 
+/// The menu's advertising option `i`, as the planner offers it to any central.
+fn offered(i: usize) -> AdvParams {
+    MENU.advertising[i].params.admitting(wrist_ble::Admits::Anyone)
+}
+
 /// The link the refusal's initiation asks for: the menu's while connecting.
 fn connecting() -> ConnParams {
     MENU.connecting[0].params
@@ -312,7 +317,7 @@ impl<'a> Selftest<'a> {
             Stage::Start => Step::Start,
             Stage::Version => Step::Command(Command::fixed(HCI_READ_LOCAL_VERSION, [])),
             Stage::Build => Step::Command(Command::fixed(ACI_HAL_GET_FW_BUILD_NUMBER, [])),
-            Stage::Advertise(i) => advertise(Some(MENU.advertising[i].params)),
+            Stage::Advertise(i) => advertise(Some(offered(i))),
             Stage::Stop(_) | Stage::UndoStop => advertise(None),
             Stage::Initiate => Step::Command(initiation(&connecting())),
             Stage::Refuse | Stage::Restart | Stage::UndoRestore => advertise(Some(self.restore)),
@@ -358,7 +363,7 @@ impl<'a> Selftest<'a> {
     fn case(&self) -> Case {
         match self.stage {
             Stage::Start | Stage::Version | Stage::Build | Stage::Idle => Case::Start,
-            Stage::Advertise(i) | Stage::Read(i) | Stage::Stop(i) => Case::Advertising(MENU.advertising[i].params),
+            Stage::Advertise(i) | Stage::Read(i) | Stage::Stop(i) => Case::Advertising(offered(i)),
             Stage::Stopped => Case::Stop,
             Stage::Initiate | Stage::Initiating | Stage::Refuse | Stage::Cancel | Stage::Cancelled | Stage::Ended => Case::Refusal,
             Stage::Restart | Stage::Restarted | Stage::UndoCancel | Stage::UndoCancelled | Stage::UndoStop | Stage::UndoRestore | Stage::Over => Case::Restart,
@@ -432,9 +437,9 @@ impl<'a> Selftest<'a> {
                     Err(Why::Handles)
                 }
             }
-            (Stage::Advertise(i), Answer::Settled(r)) => model(&Activities::IDLE, &Change::Advertise(Some(MENU.advertising[i].params)), r),
-            (Stage::Read(i), Answer::Snapshot(s)) => read(s, &advertising(MENU.advertising[i].params)),
-            (Stage::Stop(i), Answer::Settled(r)) => model(&advertising(MENU.advertising[i].params), &Change::Advertise(None), r),
+            (Stage::Advertise(i), Answer::Settled(r)) => model(&Activities::IDLE, &Change::Advertise(Some(offered(i))), r),
+            (Stage::Read(i), Answer::Snapshot(s)) => read(s, &advertising(offered(i))),
+            (Stage::Stop(i), Answer::Settled(r)) => model(&advertising(offered(i)), &Change::Advertise(None), r),
             (Stage::Stopped | Stage::Ended, Answer::Snapshot(s)) => read(s, &Activities::IDLE),
             (Stage::Initiate, Answer::Replied(r)) => {
                 self.initiated = true;

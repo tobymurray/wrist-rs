@@ -222,7 +222,7 @@ const fn kind(c: &Change) -> Option<OpKind> {
 }
 
 fn connectable(a: &Activities) -> bool {
-    a.advertising.is_some_and(|a| a.connectable)
+    a.advertising.is_some_and(|a| a.connectable())
 }
 
 struct Search<'a, 'r> {

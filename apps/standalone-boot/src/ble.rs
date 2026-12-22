@@ -277,6 +277,8 @@ const STATE_ADVERTISING: u8 = Radio::Advertising as u8;
 const STATE_CONNECTED: u8 = Radio::Connected as u8;
 const STATE_FAILED: u8 = Radio::Failed as u8;
 static STATE: AtomicU8 = AtomicU8::new(STATE_OFF);
+/// The core's record has advertising that filters by the whitelist.
+static FILTERS: AtomicBool = AtomicBool::new(false);
 /// An encrypted link was up at some point this boot: a way to send the next image.
 static PROVEN: AtomicBool = AtomicBool::new(false);
 static TRANSPORT: Counts = Counts::new();
@@ -590,7 +592,7 @@ async fn write_radio(uart: Uart) {
         STATE_OFF => "off (chip in reset)",
         STATE_STARTING => "starting",
         STATE_IDLE => "up, not advertising",
-        STATE_ADVERTISING if PAIRING.load(Ordering::Relaxed) == PAIRING_LOCKED => "advertising as UNA to bonded centrals",
+        STATE_ADVERTISING if FILTERS.load(Ordering::Relaxed) => "advertising as UNA to bonded centrals",
         STATE_ADVERTISING => "advertising as UNA",
         STATE_CONNECTED => "connected",
         _ => "failed to start (see the log; `ble on` retries)",
@@ -715,8 +717,17 @@ fn retry_clock() -> Option<wrist_display::l10n::Clock> {
 
 /// The local time at second `at` since boot, if it is yet to come and the clock is set.
 fn clock_at(at: u32) -> Option<wrist_display::l10n::Clock> {
+    secs_until(at).and_then(clock_after)
+}
+
+/// The seconds until second `at` since boot, if it is yet to come.
+fn secs_until(at: u32) -> Option<u64> {
+    u64::from(at).checked_sub(Instant::now().as_secs()).filter(|_| at > 0)
+}
+
+/// The local time `wait` seconds from now, if the clock is set.
+fn clock_after(wait: u64) -> Option<wrist_display::l10n::Clock> {
     let now = crate::rtc::now_civil()?;
-    let wait = u64::from(at).checked_sub(Instant::now().as_secs()).filter(|_| at > 0)?;
     let s = (u64::from(now.hour) * 3600 + u64::from(now.minute) * 60 + u64::from(now.second) + wait) % 86_400;
     Some(wrist_display::l10n::Clock { h: u8::try_from(s / 3600).ok()?, m: u8::try_from(s / 60 % 60).ok()?, s: 0 })
 }
@@ -732,10 +743,10 @@ pub fn page() -> wrist_display::glass::pages::Bluetooth {
     };
     let retry = matches!(phone, PhoneStatus::Fault { .. }).then(retry_clock).flatten();
     let bonded = BONDED_READ.load(Ordering::Relaxed).then(|| BONDED.load(Ordering::Relaxed));
-    let pairing = match PAIRING.load(Ordering::Relaxed) {
-        PAIRING_LOCKED => pages::Admission::Locked,
-        PAIRING_OPEN => pages::Admission::Open,
-        at => pages::Admission::Until(clock_at(at)),
+    let pairing = match (PAIRING.load(Ordering::Relaxed), window_left()) {
+        (PAIRING_OPEN, _) => pages::Admission::Open,
+        (_, Some(wait)) => pages::Admission::Until(clock_after(wait).map_or(pages::WindowEnd::ClockUnset, pages::WindowEnd::At)),
+        _ => pages::Admission::Locked,
     };
     Bluetooth { phone, bonded, key, retry, pairing }
 }
@@ -798,8 +809,15 @@ pub fn toggle() {
 /// Pairing opened to centrals with no bond, or closed if the wearer's window is open, as
 /// `ble pairing open|close`.
 pub fn toggle_pairing() {
-    let window = !matches!(PAIRING.load(Ordering::Relaxed), PAIRING_LOCKED | PAIRING_OPEN);
-    let _ = REQUESTS.try_send(Request::Pairing(!window));
+    let _ = REQUESTS.try_send(Request::Pairing(window_left().is_none()));
+}
+
+/// The seconds left in the wearer's window, while one is open: one past its end is over.
+fn window_left() -> Option<u64> {
+    match PAIRING.load(Ordering::Relaxed) {
+        PAIRING_LOCKED | PAIRING_OPEN => None,
+        at => secs_until(at),
+    }
 }
 
 /// The wearer's answer to the comparison of `value`, as `ble yes|no`.
@@ -2052,7 +2070,7 @@ impl Link<'_> {
             self.show();
             self.issued(&op, reply.as_ref().map(|r| r.status.into_inner()).map_err(|why| unanswered(*why)), taken);
             if let (Op::Advertise(Some(a)), Ok(_)) = (op, taken) {
-                if a.admits == Admits::Bonded {
+                if a.filters() {
                     self.name_on_air().await;
                 }
             }
@@ -2107,8 +2125,9 @@ impl Link<'_> {
         match (*op, status) {
             (Op::Advertise(Some(a)), Ok(0)) => {
                 self.uart.write_str(match a.admits {
-                    Admits::Anyone => "[ble] advertising as UNA every ",
-                    Admits::Bonded => "[ble] advertising as UNA to bonded centrals every ",
+                    Some(Admits::Anyone) => "[ble] advertising as UNA every ",
+                    Some(Admits::Bonded) => "[ble] advertising as UNA to bonded centrals every ",
+                    None => "[ble] advertising, taking no connection, every ",
                 });
                 self.uart.write_u32(u32::from(a.interval_min.as_u16()) * 625 / 1000);
                 self.uart.write_line(" ms");
@@ -2243,6 +2262,7 @@ impl Link<'_> {
             PROVEN_NOW.signal(());
         }
         self.set_mirror();
+        FILTERS.store(self.shadow.state().radio.advertising.is_some_and(|a| a.filters()), Ordering::Relaxed);
         set_state(self.shown.unwrap_or_else(|| Radio::of(self.shadow.state())) as u8);
         let params = console.and_then(|l| self.shadow.phone_params(l));
         INTERVAL.store(params.map_or(0, |p| p.interval.as_u16()), Ordering::Relaxed);

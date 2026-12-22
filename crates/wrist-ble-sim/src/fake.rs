@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
 use wrist_ble::{
-    Activities, Admits, AdvParams, AdvReport, AttRef, BondOp, Bytes, Cccd, Change, ChipInfo, ConnHandle, ConnParams, DiscoverWhat,
+    Activities, AdvParams, AdvReport, AttRef, BondOp, Bytes, Cccd, Change, ChipInfo, ConnHandle, ConnParams, DiscoverWhat,
     Duration, Failure, FailureKind, Instant, LeConnRole, LinkParams, LinkStatus, Micros, Millis, Op, OpId, OpKind, Outcome, PairingEvent,
     PairingStep, PeerAddr, RadioEvent, ResetCause, ScanParams, SchedKind, Schedule, ServerAttr, ServiceRef, CharRef, Snapshot, Reason,
     SixDigits, MAX_LINKS,
@@ -327,13 +327,13 @@ impl Fake {
 
     /// Whether advertising on air would take `addr`'s connection.
     fn admits(&self, addr: PeerAddr) -> bool {
-        self.advertising().is_some_and(|a| a.admits == Admits::Anyone || self.whitelist.contains(&addr))
+        self.advertising().is_some_and(|a| !a.filters() || self.whitelist.contains(&addr))
     }
 
     /// Connectable advertising on air.
     #[must_use]
     pub fn advertising(&self) -> Option<AdvParams> {
-        self.acts.get().advertising.filter(|a| a.connectable)
+        self.acts.get().advertising.filter(AdvParams::connectable)
     }
 
     #[must_use]
@@ -656,7 +656,7 @@ impl Fake {
             // §7.8.16), and the command fails with no bond to list (ST's `bluenrg1_gap_aci.h`);
             // with which status is unread.
             Op::Bonds(BondOp::Admit) => {
-                if self.acts.get().advertising.is_some_and(|a| a.admits == Admits::Bonded) || self.bonds() == 0 {
+                if self.acts.get().advertising.is_some_and(|a| a.filters()) || self.bonds() == 0 {
                     return Err(refused(&op, None, BleStatus::COMMAND_DISALLOWED));
                 }
                 self.whitelist = self.bonded().collect();

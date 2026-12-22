@@ -3,7 +3,7 @@
 
 use core::hash::{Hash, Hasher};
 
-use crate::{Activities, Admits, AdvParams, Capabilities, Change, ConnParams, Instant, Op, OpId, ScanParams, Schedule};
+use crate::{Activities, Admits, AdvInterval, Capabilities, Change, ConnParams, Instant, Op, OpId, ScanParams, Schedule};
 
 use crate::policy::transition::{transition, Link, Path, Placed, Plan, Rules};
 
@@ -79,7 +79,7 @@ impl When {
 /// The driver's options for each activity, most preferred first.
 #[derive(Clone, Copy, Debug)]
 pub struct Menu {
-    pub advertising: &'static [Choice<AdvParams>],
+    pub advertising: &'static [Choice<AdvInterval>],
     /// A central link while it connects and discovers.
     pub connecting: &'static [Choice<ConnParams>],
     /// A central link once it delivers readings.
@@ -300,7 +300,7 @@ fn attempt(
     // The wearer waits on a window they opened, so it advertises as on the cable, battery or not.
     let power = if s.pairing.until(i.now).is_some() { Power::Cable } else { g.power };
     let rules = Rules { reachable: !phone, ..*rules };
-    i.menu.advertising.iter().filter(|c| c.when.matches(power, beside_central, false)).find_map(|c| transition(from, &to(Some(AdvParams { admits, ..c.params })), &rules)).map(|f| (f, Verdict::Fits))
+    i.menu.advertising.iter().filter(|c| c.when.matches(power, beside_central, false)).find_map(|c| transition(from, &to(Some(c.params.admitting(admits))), &rules)).map(|f| (f, Verdict::Fits))
 }
 
 /// `links` with each link that runs kept at the interval it has.

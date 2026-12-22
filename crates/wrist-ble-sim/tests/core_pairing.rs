@@ -116,7 +116,7 @@ impl Harness {
 
     /// Whom the advertising the core's record has admits.
     fn admits(&self) -> Option<Admits> {
-        self.core.state.radio.advertising.filter(|a| a.connectable).map(|a| a.admits)
+        self.core.state.radio.advertising.and_then(|a| a.admits)
     }
 
     fn line(&self) -> String {
@@ -131,7 +131,7 @@ impl Harness {
         std::mem::take(&mut self.ops)
             .into_iter()
             .map(|op| match op {
-                Op::Advertise(Some(a)) => format!("advertise {:?}", a.admits).to_lowercase(),
+                Op::Advertise(Some(a)) => format!("advertise {:?}", a.admits.expect("connectable")).to_lowercase(),
                 Op::Advertise(None) => "stop".into(),
                 ADMIT => "whitelist".into(),
                 op => format!("{:?}", op.kind()),

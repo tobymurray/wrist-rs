@@ -351,7 +351,7 @@ fn phone_securing_turns_unsecured_just_past_the_ask_to_pair_time() {
 #[test]
 fn phone_unreachable_while_advertising_unconnectably() {
     let mut state = ready(t(0));
-    state.radio.advertising = Some(wrist_ble::AdvParams { connectable: false, ..ADV_995 });
+    state.radio.advertising = Some(wrist_ble::AdvParams { admits: None, ..ADV_995 });
     assert_eq!(phone_token(&state, t(2_000)), "discoverable");
     assert_eq!(phone_token(&state, t(4_000)), "unreachable(not-converged,4s)");
 }

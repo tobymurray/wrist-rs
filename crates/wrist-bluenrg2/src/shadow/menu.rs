@@ -3,7 +3,7 @@
 //! What the phone is asked for, and the cable's advertising, come from the driver's policy
 //! ([`crate::wake::ble::timing`]), so the two can't drift apart.
 
-use wrist_ble::{AdvParams, ConnParams, Duration};
+use wrist_ble::{AdvInterval, ConnParams, Duration};
 use wrist_ble::policy::goals::Power;
 use wrist_ble::policy::plan::{Choice, Menu, When};
 use crate::wake::ble::{self as wake, timing, Timing};
@@ -11,8 +11,8 @@ use crate::wake::ble::{self as wake, timing, Timing};
 const CABLE: Timing = timing(wake::Power::Cable);
 const BATTERY: Timing = timing(wake::Power::Battery);
 
-const fn adv(ms_x8: u16) -> AdvParams {
-    AdvParams { interval_min: Duration::from_u16(ms_x8), interval_max: Duration::from_u16(ms_x8), connectable: true, admits: wrist_ble::Admits::Anyone }
+const fn adv(ms_x8: u16) -> AdvInterval {
+    AdvInterval { min: Duration::from_u16(ms_x8), max: Duration::from_u16(ms_x8) }
 }
 
 /// A link as the core asks for it; `None` for one the Core Specification doesn't allow.

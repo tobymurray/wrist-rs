@@ -11,7 +11,7 @@ use wrist_bluenrg2::shadow::menu::MENU;
 use wrist_bluenrg2::{Scheduler, CAPABILITIES};
 
 fn adv(units: u16) -> AdvParams {
-    AdvParams { interval_min: Duration::from_u16(units), interval_max: Duration::from_u16(units), connectable: true, admits: wrist_ble::Admits::Anyone }
+    AdvParams { interval_min: Duration::from_u16(units), interval_max: Duration::from_u16(units), admits: Some(wrist_ble::Admits::Anyone) }
 }
 
 /// 100 ms, 500 ms and 1 s.
@@ -267,7 +267,7 @@ impl Situation {
         if self.phone != PhoneAt::Away {
             return vec![Plan { advertising: None, scanning: None, links }];
         }
-        MENU.advertising.iter().filter(|c| c.when.matches(self.power, beside, self.idle)).map(|c| Plan { advertising: Some(c.params), scanning: None, links }).collect()
+        MENU.advertising.iter().filter(|c| c.when.matches(self.power, beside, self.idle)).map(|c| Plan { advertising: Some(c.params.admitting(wrist_ble::Admits::Anyone)), scanning: None, links }).collect()
     }
 
     /// What the planner aims for when nothing stands in the way.
@@ -289,7 +289,7 @@ fn gap(from: &Activities, path: &Path) -> u32 {
     let mut at = *from;
     let mut gap = 0;
     for c in path.iter() {
-        if !at.advertising.is_some_and(|a| a.connectable) {
+        if !at.advertising.is_some_and(|a| a.connectable()) {
             gap += match c {
                 Change::Advertise(_) => (CAPABILITIES.op_deadline)(OpKind::Advertise).0,
                 Change::Initiate(_) => (CAPABILITIES.op_deadline)(OpKind::Connect).0,

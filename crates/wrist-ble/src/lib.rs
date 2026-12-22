@@ -182,9 +182,36 @@ impl ParamRange {
 pub struct AdvParams {
     pub interval_min: Slots,
     pub interval_max: Slots,
-    pub connectable: bool,
-    /// Whose connection connectable advertising takes; the planner's choice, whatever a menu says.
-    pub admits: Admits,
+    /// Whose connection the advertising takes; `None` for advertising that takes none.
+    pub admits: Option<Admits>,
+}
+
+impl AdvParams {
+    #[must_use]
+    pub const fn connectable(&self) -> bool {
+        self.admits.is_some()
+    }
+
+    /// Whether the chip's whitelist decides who may connect.
+    #[must_use]
+    pub const fn filters(&self) -> bool {
+        matches!(self.admits, Some(Admits::Bonded))
+    }
+}
+
+/// How often advertising goes out, as a menu offers it; whom it admits is the planner's choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AdvInterval {
+    pub min: Slots,
+    pub max: Slots,
+}
+
+impl AdvInterval {
+    /// Advertising at this interval that takes `admits`' connections.
+    #[must_use]
+    pub const fn admitting(self, admits: Admits) -> AdvParams {
+        AdvParams { interval_min: self.min, interval_max: self.max, admits: Some(admits) }
+    }
 }
 
 /// Whose connection connectable advertising takes.

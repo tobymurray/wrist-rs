@@ -175,7 +175,7 @@ impl Schedule for Scheduler {
                 if a.initiating.is_some() {
                     excluded(Exclusion::NoAdvertiseWhileInitiating)?;
                 }
-                if p.connectable && !room_for_link(a, LeConnRole::Peripheral) {
+                if p.connectable() && !room_for_link(a, LeConnRole::Peripheral) {
                     excluded(Exclusion::NoConnectableAdvertisingWithoutPeripheralSlot)?;
                 }
                 let rest = Activities { advertising: None, ..*a };

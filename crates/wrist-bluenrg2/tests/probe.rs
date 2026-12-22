@@ -100,7 +100,7 @@ fn the_model_reads_the_anchor_the_chip_reported() {
             "idle" => Activities::IDLE,
             "advertising" => {
                 let units = u16::try_from(us("adv_interval_us") / 625).unwrap();
-                let adv = AdvParams { interval_min: Duration::from_u16(units), interval_max: Duration::from_u16(units), connectable: true, admits: wrist_ble::Admits::Anyone };
+                let adv = AdvParams { interval_min: Duration::from_u16(units), interval_max: Duration::from_u16(units), admits: Some(wrist_ble::Admits::Anyone) };
                 Activities { advertising: Some(adv), ..Activities::IDLE }
             }
             "link" => Activities { peripheral: 1, ..Activities::IDLE },

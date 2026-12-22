@@ -1,7 +1,7 @@
 //! The core's operations as BlueNRG-2 commands.
 
 use bluenrg2::{ad, adv_filter_policy, adv_type, filter_duplicates, gap_proc, opcode, uuid_type, AddrKind};
-use wrist_ble::{Admits, BluetoothUuid, BondOp, Cccd, ConnHandle, DisconnectReason, DiscoverWhat, LeConnRole, Op};
+use wrist_ble::{BluetoothUuid, BondOp, Cccd, ConnHandle, DisconnectReason, DiscoverWhat, LeConnRole, Op};
 
 use crate::events::Translator;
 use crate::gatt::{self, Handles};
@@ -84,12 +84,12 @@ impl Command {
 pub fn command(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnRole>, server: Option<&Handles>) -> Option<Command> {
     let h = |l: &ConnHandle| l.raw().to_le_bytes();
     match op {
-        Op::Advertise(Some(p)) if p.connectable && p.admits == Admits::Bonded => Command::new(
+        Op::Advertise(Some(p)) if p.filters() => Command::new(
             ACI_GAP_SET_UNDIRECTED_CONNECTABLE,
             &[&p.interval_min.as_u16().to_le_bytes(), &p.interval_max.as_u16().to_le_bytes(), &[AddrKind::RANDOM.as_raw(), WHITELIST_ONLY]],
         ),
         Op::Bonds(BondOp::Admit) => Command::new(ACI_GAP_CONFIGURE_WHITELIST, &[]),
-        Op::Advertise(Some(p)) if p.connectable && name.len() <= MAX_NAME => {
+        Op::Advertise(Some(p)) if p.connectable() && name.len() <= MAX_NAME => {
             let name_len = u8::try_from(name.len() + 1).ok()?;
             // Interval min and max, own address type, filter policy, the name as AD data, no
             // service UUIDs, no slave connection interval.

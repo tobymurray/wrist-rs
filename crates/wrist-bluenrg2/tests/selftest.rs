@@ -16,7 +16,7 @@ static DIS: [CharDecl; 3] = device_information(b"selftest");
 static SERVICES: [ServiceDecl; 2] = services(&DIS);
 static SERVER: ServerTable = ServerTable { services: &SERVICES };
 
-const RESTORE: AdvParams = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), connectable: true, admits: wrist_ble::Admits::Anyone };
+const RESTORE: AdvParams = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), admits: Some(wrist_ble::Admits::Anyone) };
 
 /// The chip's end of the initiation.
 const DIRECT_DONE: &[u8] = &[0x04, 0xFF, 0x05, 0x07, 0x04, 0x40, 0x00, 0x00];
@@ -184,7 +184,7 @@ fn a_chip_as_the_model_has_it_passes_every_case_and_is_left_advertising_as_found
     assert_eq!(chip.advertising, Some(RESTORE));
     assert!(!chip.initiating);
     // Each interval on the menu once, then the refusal's and the restart's at the one found.
-    let mut menu: Vec<u16> = MENU.advertising.iter().map(|c| c.params.interval_min.as_u16()).collect();
+    let mut menu: Vec<u16> = MENU.advertising.iter().map(|c| c.params.min.as_u16()).collect();
     menu.dedup();
     assert_eq!(advertised(&chip), [&menu[..], &[160, 160]].concat());
     assert_eq!(Outcome::Pass(10).to_string(), "pass: 10 cases");
@@ -194,7 +194,7 @@ fn a_chip_as_the_model_has_it_passes_every_case_and_is_left_advertising_as_found
 fn an_anchor_off_the_models_fails_the_first_interval_and_the_advertising_is_put_back() {
     let mut chip = Chip { anchor_off: 625, ..Chip::default() };
     let o = run(&mut chip);
-    let first = MENU.advertising[0].params;
+    let first = MENU.advertising[0].params.admitting(wrist_ble::Admits::Anyone);
     let model = anchor_reading(&Activities { advertising: Some(first), ..Activities::IDLE });
     let read = model.map(|m| Anchor { period: Micros(m.period.0 + 625), ..m });
     assert_eq!(o, Outcome::Fail(Case::Advertising(first), Why::Anchor { read, model }));
@@ -324,7 +324,7 @@ fn the_tables_handles_are_those_measured_on_the_watch() {
 
 #[test]
 fn a_fractional_interval_is_named_to_the_tenth() {
-    let p = AdvParams { interval_min: Slots::from_u16(1636), interval_max: Slots::from_u16(1636), connectable: true, admits: wrist_ble::Admits::Anyone };
+    let p = AdvParams { interval_min: Slots::from_u16(1636), interval_max: Slots::from_u16(1636), admits: Some(wrist_ble::Admits::Anyone) };
     assert_eq!(Case::Advertising(p).to_string(), "advertising every 1022.5 ms");
 }
 
@@ -333,7 +333,7 @@ fn advertising_refused_where_the_model_admits_it_fails_the_interval() {
     let mut chip = Chip { refuse_advertising: Some(0x46), ..Chip::default() };
     let o = run(&mut chip);
     let Outcome::Fail(Case::Advertising(p), Why::Model(Classified::Unpredicted(f))) = o else { panic!("{o:?}") };
-    assert_eq!((p, f.native), (MENU.advertising[0].params, 0x46));
+    assert_eq!((p, f.native), (MENU.advertising[0].params.admitting(wrist_ble::Admits::Anyone), 0x46));
     assert_eq!(o.to_string(), "fail: advertising every 100 ms: refused 46, which the model admits");
 }
 

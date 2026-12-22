@@ -187,7 +187,7 @@ fn failed_reads_of_the_bonds_close_the_watch_until_a_read_succeeds() {
     assert_eq!((s.fake.advertising(), s.bond_reads_fail), (None, 0), "{}", s.report());
     assert!(s.line().ends_with(" pairing=locked"), "{}", s.line());
     s.run_for(Millis::secs(2));
-    assert_eq!(s.fake.advertising().map(|a| a.admits), Some(wrist_ble::Admits::Anyone), "{}", s.report());
+    assert_eq!(s.fake.advertising().and_then(|a| a.admits), Some(wrist_ble::Admits::Anyone), "{}", s.report());
     assert!(s.line().ends_with(" pairing=open"), "{}", s.line());
     s.run_for(Millis::mins(2));
 }
