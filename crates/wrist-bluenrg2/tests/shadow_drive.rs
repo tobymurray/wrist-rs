@@ -1038,3 +1038,35 @@ fn a_link_alone_in_the_second_slot_is_caught_up_there() {
     assert_eq!(records(&s).map(|r| r.is_empty()), [true, false]);
     assert_eq!(s.phone_params(second), watch.phone_params(second));
 }
+
+/// A driven connection that fails on its own ends at the driver's report of it, never at the
+/// chip's packet as a second answer.
+#[test]
+fn a_failed_initiation_in_the_stream_is_not_a_second_answer() {
+    use wrist_ble::policy::goals::Want;
+    use wrist_ble::policy::profile::HEART_RATE;
+    let mut s = Shadow::new(INFO, Goals::OFF, Log::default());
+    assert!(s.set_mode(Mode::Drive));
+    let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
+    s.set_goals(Instant(0), Goals { radio_on: true, peripherals: [Some(Want { profile: &HEART_RATE, peer, priority: 0 }), None, None], ..Goals::OFF });
+    assert!(matches!(s.chip_action(), Some(Action::Start(_))));
+    s.boot(Instant(100), BOOTED);
+    let mut id = 0;
+    let connect = loop {
+        id += 1;
+        let op = s.issue().expect("an operation to carry out");
+        let c = wrist_bluenrg2::commands::command_for(&op, b"UNA", &wrist_bluenrg2::events::Translator::new(INFO)).expect("a command");
+        s.command(Instant(101), c.opcode, c.params());
+        s.submitted(Instant(101), Ok(OpId(id)));
+        if matches!(op, Op::Connect(..)) {
+            break OpId(id);
+        }
+        s.reported(Instant(101), RadioEvent::Done(OpId(id), Ok(Outcome::Done)));
+        assert!(id < 10, "no connection asked");
+    };
+    // LE Connection Complete, 0x3E: none formed.
+    s.event(Instant(200), &[0x04, 0x3E, 0x13, 0x01, 0x3E, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert!(s.core_in_flight().any(|p| p.id == connect), "the driver's to report");
+    s.reported(Instant(200), RadioEvent::Done(connect, Err(wrist_bluenrg2::ops::refusal(BleStatus::CONNECTION_FAILED_TO_ESTABLISH))));
+    assert!(!s.core_in_flight().any(|p| p.id == connect));
+}

@@ -7,7 +7,7 @@ pub mod record;
 pub mod trace;
 pub mod verdict;
 
-use bluenrg2::opcode;
+use bluenrg2::{gap_proc, opcode};
 use wrist_ble::{
     AddrKind, BdAddr, ChipInfo, ConnHandle, ConnParams, Failure, FailureKind, Fault, Instant, LeConnRole, LinkParams, LinkStatus, Lost, Op, OpId, OpKind, Outcome, PeerAddr, RadioEvent, SixDigits,
     Snapshot, MAX_LINKS,
@@ -50,15 +50,23 @@ impl DriverOp {
     }
 }
 
-/// The kind of the core's operation the driver's command `opcode` carries out, for the commands
-/// that are one.
+/// The kind of the core's operation the driver's command `opcode` with `params` carries out, for
+/// the commands that are one.
 #[must_use]
-pub fn driver_kind(opcode: u16) -> Option<OpKind> {
-    driver_op(opcode).map(|(kind, _)| kind)
+pub fn driver_kind(opcode: u16, params: &[u8]) -> Option<OpKind> {
+    driver_op(opcode, params).map(|(kind, _)| kind)
+}
+
+/// Whether the chip's reply to `opcode` answers one of the core's operations, which a reply's
+/// opcode alone says: `ACI_GAP_TERMINATE_GAP_PROC` is one whichever procedure it ends, and every
+/// other command is one or not whatever its parameters.
+#[must_use]
+pub fn replies_to_op(opcode: u16) -> bool {
+    driver_op(opcode, &[gap_proc::GENERAL_DISCOVERY]).is_some()
 }
 
 /// The driver's command as the operation it carries out, for the commands that are one.
-fn driver_op(opcode: u16) -> Option<(OpKind, &'static str)> {
+fn driver_op(opcode: u16, params: &[u8]) -> Option<(OpKind, &'static str)> {
     Some(match opcode {
         opcode::ACI_GAP_SET_DISCOVERABLE | crate::commands::ACI_GAP_SET_UNDIRECTED_CONNECTABLE => (OpKind::Advertise, "advertise"),
         opcode::ACI_GAP_SET_NON_DISCOVERABLE => (OpKind::Advertise, "stop advertising"),
@@ -72,13 +80,19 @@ fn driver_op(opcode: u16) -> Option<(OpKind, &'static str)> {
         opcode::ACI_GAP_TERMINATE => (OpKind::Disconnect, "disconnect"),
         crate::commands::ACI_GAP_CONFIGURE_WHITELIST => (OpKind::Bonds, "take the bonded centrals"),
         opcode::ACI_GAP_START_GENERAL_DISCOVERY_PROC => (OpKind::Scan, "scan"),
-        opcode::ACI_GAP_TERMINATE_GAP_PROC => (OpKind::Scan, "end the scan"),
+        opcode::ACI_GAP_CREATE_CONNECTION => (OpKind::Connect, "connect"),
+        // The procedure it ends is its parameter.
+        opcode::ACI_GAP_TERMINATE_GAP_PROC => match params.first().copied() {
+            Some(gap_proc::GENERAL_DISCOVERY) => (OpKind::Scan, "end the scan"),
+            Some(gap_proc::DIRECT_CONNECTION) => (OpKind::CancelConnect, "cancel the connection"),
+            _ => return None,
+        },
         _ => return None,
     })
 }
 
 /// The kinds of the core's operations that are one of the driver's commands ([`driver_op`]).
-const COMMANDED: [OpKind; 9] = [
+const COMMANDED: [OpKind; 11] = [
     OpKind::Advertise,
     OpKind::Bonds,
     OpKind::UpdateParams,
@@ -88,6 +102,8 @@ const COMMANDED: [OpKind; 9] = [
     OpKind::Passkey,
     OpKind::Disconnect,
     OpKind::Scan,
+    OpKind::Connect,
+    OpKind::CancelConnect,
 ];
 
 /// The power source whose timing the phone's link takes: the cable's during a transfer.
@@ -236,8 +252,9 @@ pub struct Shadow<O> {
     held: Option<(OpId, Op, Instant, bool)>,
     /// The record carries the chip's replies to the driver's operations ([`Self::replies`]).
     replied: bool,
-    /// The driver's latest command that is an operation, and the handle its parameters begin with.
-    sent: Option<(u16, u16)>,
+    /// The driver's latest command that is an operation: its opcode, the kind of operation it
+    /// carries out, and the handle its parameters begin with.
+    sent: Option<(u16, OpKind, u16)>,
     /// The driver's latest ask for parameters.
     asked: Option<(u16, ConnParams)>,
     advertising: bool,
@@ -728,17 +745,18 @@ impl<O: Observer> Shadow<O> {
             return;
         }
         let u16_at = |i: usize| params.get(i..i + 2).map_or(0, |v| u16::from_le_bytes([v[0], v[1]]));
-        self.sent = driver_op(code).map(|_| (code, u16_at(0)));
-        let Some((kind, name)) = driver_op(code) else { return };
-        // An initiation's cancel ends no scan: the core's cancel was taken at once.
-        let cancel = code == opcode::ACI_GAP_TERMINATE_GAP_PROC && params.first() == Some(&bluenrg2::gap_proc::DIRECT_CONNECTION);
+        let Some((kind, name)) = driver_op(code, params) else {
+            self.sent = None;
+            return;
+        };
+        self.sent = Some((code, kind, u16_at(0)));
         // The driver went on without the core's operation, or with no reply recorded to its
         // command: taken as sent.
-        if !cancel && self.held().is_some_and(|(_, op, _, sent)| sent || op.kind() != kind) {
+        if self.held().is_some_and(|(_, op, _, sent)| sent || op.kind() != kind) {
             self.release(Ok(()));
         }
         let handle = u16_at(0);
-        if let Some(held) = self.held.as_mut().filter(|(_, op, ..)| O::RECORD && !cancel && op.kind() == kind && op.link().is_none_or(|l| l.raw() == handle)) {
+        if let Some(held) = self.held.as_mut().filter(|(_, op, ..)| O::RECORD && op.kind() == kind && op.link().is_none_or(|l| l.raw() == handle)) {
             held.3 = true;
             self.links.sending();
         }
@@ -836,7 +854,17 @@ impl<O: Observer> Shadow<O> {
                 self.feed(Input::Radio(RadioEvent::Done(id, Ok(Outcome::Done))));
             }
         }
-        let Some(e) = self.translator.event(packet) else { return };
+        let e = self.translator.event(packet);
+        // An initiation that failed on its own ends a shadowed core's; a cancelled one is its
+        // cancel's to end, and a driven core's is the driver's to report.
+        let ended = self.translator.aside().connect_ended.filter(|&s| self.mode == Mode::Shadow && !s.is_success() && s != bluenrg2::BleStatus::UNKNOWN_CONNECTION_ID);
+        if let Some(status) = ended {
+            let connect = self.core_in_flight().find(|p| p.op.kind() == OpKind::Connect).map(|p| (p.id, p.op));
+            if let Some((id, op)) = connect {
+                self.feed(Input::Radio(RadioEvent::Done(id, Err(self.links.refused(&op, status)))));
+            }
+        }
+        let Some(e) = e else { return };
         self.links.saw(&e);
         if matches!(e, RadioEvent::Ready(_) | RadioEvent::ChipReset(_)) && core::mem::take(&mut self.boot_owed) {
             return;
@@ -905,14 +933,13 @@ impl<O: Observer> Shadow<O> {
         else {
             return;
         };
-        let Some((sent, handle)) = self.sent.filter(|&(c, _)| c == cmd_opcode) else {
+        let Some((_, kind, handle)) = self.sent.filter(|&(c, ..)| c == cmd_opcode) else {
             // Another command's reply past the held operation's, which went unrecorded: taken.
             if self.held().is_some_and(|(.., sent)| sent) {
                 self.release(Ok(()));
             }
             return;
         };
-        let Some((kind, _)) = driver_op(sent) else { return };
         if let Some((_, op, _, true)) = self.held().filter(|(_, op, ..)| op.kind() == kind) {
             let r = if status.is_success() { Ok(()) } else { Err(self.links.refused(&op, status)) };
             return self.release(r);

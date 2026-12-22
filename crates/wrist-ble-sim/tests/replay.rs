@@ -750,3 +750,15 @@ fn a_mirrors_dropped_lines_after_a_reset_are_the_new_boots_head() {
     let notice = replay(&after_a_reset(&first, &["[ble] trace lines dropped 7"], &then, 60_000));
     assert_eq!((notice.resets, notice.mirror_dropped), (1, replay(&after_a_reset(&first, &[], &then, 60_000)).mirror_dropped));
 }
+
+/// A dump taken while a strap is sought: each initiation and each cancel of one tallied on both
+/// sides, and the cancels not taken for a scan's end.
+#[test]
+fn a_sought_strap_is_tallied_as_its_connects_and_cancels() {
+    let r = replay(&fixture("watch-dump-strap-sought.log"));
+    for kind in ["Connect", "CancelConnect"] {
+        let (driver, core) = r.tally.get(kind).copied().unwrap_or_default();
+        assert!(driver > 0 && driver == core, "{kind}: driver {driver}, core {core}\n{}", r.render(false));
+    }
+    assert_eq!(r.tally.get("Scan"), None, "{}", r.render(false));
+}

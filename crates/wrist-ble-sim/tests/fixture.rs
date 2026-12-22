@@ -483,3 +483,14 @@ fn every_phone_slots_record_is_kept() {
         assert_eq!(keep(&line), Some(format!("5.000 {line}")));
     }
 }
+
+/// An initiation and the cancel of one are kept, the initiation's peer zeroed as the goals' is.
+#[test]
+fn an_initiations_peer_is_zeroed() {
+    assert_eq!(
+        keep("5.345 [trace] 5345 c 019CFC185000280000320C721A9EA001280028000000900104000400 dump").as_deref(),
+        Some("5.345 [trace] 5345 c 019CFC18500028000000000000000001280028000000900104000400 dump")
+    );
+    assert_eq!(keep("15.353 [trace] 15353 c 019DFC0140").as_deref(), Some("15.353 [trace] 15353 c 019DFC0140"));
+    assert_eq!(keep("15.353 [trace] 15353 c 019DFC0101"), None, "no procedure the core ends");
+}

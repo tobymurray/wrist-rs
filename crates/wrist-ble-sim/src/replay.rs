@@ -12,7 +12,7 @@ use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, MAX_PERIPHERALS};
 use wrist_ble::policy::phone::{Ask, MAX_PHONES, PHONE_SINCE};
 use wrist_ble::policy::{status, State};
 use wrist_bluenrg2::shadow::verdict::{Act, Disagreement};
-use wrist_bluenrg2::shadow::{driver_kind, record, trace, DriverOp, Excuse, Observer, Shadow, Unread, LOST};
+use wrist_bluenrg2::shadow::{record, replies_to_op, trace, DriverOp, Excuse, Observer, Shadow, Unread, LOST};
 use wrist_bluenrg2::INFO;
 
 use crate::capture::{self, command, stamped, Command, Profile};
@@ -647,7 +647,7 @@ fn since_by(kind: u8, record: &mut [u8], to: impl Fn(u64) -> u64) {
 fn replies(line: &str) -> bool {
     let text = stamped(line).map_or(line, |s| s.text);
     capture::trace(text.trim()).and_then(|t| t.packet.filter(|_| t.kind == "e")).is_some_and(|p| match bluenrg2::parse(&p) {
-        bluenrg2::Event::CommandStatus { cmd_opcode, .. } | bluenrg2::Event::CommandComplete { cmd_opcode, .. } => driver_kind(cmd_opcode).is_some(),
+        bluenrg2::Event::CommandStatus { cmd_opcode, .. } | bluenrg2::Event::CommandComplete { cmd_opcode, .. } => replies_to_op(cmd_opcode),
         _ => false,
     })
 }

@@ -9,6 +9,9 @@ use crate::gatt::{self, Handles};
 /// The scan an initiation runs while it looks for its peer.
 const CONNECT_SCAN: ScanDuty = ScanDuty::new(80, 40).unwrap();
 
+/// Where the peer's address is in `ACI_GAP_CREATE_CONNECTION`'s parameters.
+pub const CONNECT_PEER: core::ops::Range<usize> = 5..11;
+
 /// The central's pairing request: handle, force rebond (ST's `bluenrg1_gap_aci.h`).
 pub const ACI_GAP_SEND_PAIRING_REQ: u16 = 0xFC9F;
 
