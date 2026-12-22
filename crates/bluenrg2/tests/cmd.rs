@@ -6,7 +6,7 @@ use bluenrg2::bt_hci::{FromHciBytes, WriteHci};
 use bluenrg2::cmd::*;
 use bluenrg2::hal::{AnchorPeriod, FirmwareDetails, LinkStatus};
 use bluenrg2::{
-    command, evt_mask, gap_role, opcode, permission, props, AddrKind, Address,
+    access, command, evt_mask, gap_role, opcode, permission, props, AddrKind, Address,
     AuthenticationRequirement, BdAddr, BleStatus, ConnHandle, DisconnectReason, Duration, FixedPin,
     IdentityAddress, KeySizes, Opcode, Passkey, SecureConnections, SecurityLevel, Uuid,
     MAX_COMMAND,
@@ -86,6 +86,31 @@ fn hal_commands() {
 }
 
 #[test]
+fn updater_commands() {
+    use opcode as op;
+    sync::<_, ()>(&AciHalUpdaterReboot::new(), op::ACI_HAL_UPDATER_REBOOT, &[]);
+    sync::<_, u8>(&AciHalGetUpdaterBufsize::new(), op::ACI_HAL_GET_UPDATER_BUFSIZE, &[]);
+    sync::<_, ()>(&AciHalUpdaterEraseBlueFlag::new(), op::ACI_HAL_UPDATER_ERASE_BLUE_FLAG, &[]);
+    sync::<_, ()>(&AciHalUpdaterResetBlueFlag::new(), op::ACI_HAL_UPDATER_RESET_BLUE_FLAG, &[]);
+    sync::<_, ()>(
+        &AciHalUpdaterEraseSector::new(0x1004_0800),
+        op::ACI_HAL_UPDATER_ERASE_SECTOR,
+        &[0x00, 0x08, 0x04, 0x10],
+    );
+    sync::<_, ()>(
+        &AciHalUpdaterProgDataBlk::new(0x1004_0800, Block::new(&[0xAA, 0xBB]).unwrap()),
+        op::ACI_HAL_UPDATER_PROG_DATA_BLK,
+        &[0x00, 0x08, 0x04, 0x10, 2, 0, 0xAA, 0xBB],
+    );
+    sync::<_, u32>(
+        &AciHalUpdaterCalcCrc::new(0x1004_0800, 3),
+        op::ACI_HAL_UPDATER_CALC_CRC,
+        &[0x00, 0x08, 0x04, 0x10, 3],
+    );
+    sync::<_, u8>(&AciHalUpdaterHwVersion::new(), op::ACI_HAL_UPDATER_HW_VERSION, &[]);
+}
+
+#[test]
 fn gap_setup_and_advertising_commands() {
     use opcode as op;
     sync::<_, ()>(&AciGapSetNonDiscoverable::new(), op::ACI_GAP_SET_NON_DISCOVERABLE, &[]);
@@ -144,6 +169,12 @@ fn gap_setup_and_advertising_commands() {
         op::ACI_GAP_INIT,
         &[5, 2, 8],
     );
+    sync::<_, ()>(
+        &AciGapUpdateAdvData::new(value(&[3, 0x09, b'h', b'i'])),
+        op::ACI_GAP_UPDATE_ADV_DATA,
+        &[4, 3, 0x09, b'h', b'i'],
+    );
+    sync::<_, ()>(&AciGapDeleteAdType::new(0x09), op::ACI_GAP_DELETE_AD_TYPE, &[0x09]);
 }
 
 #[test]
@@ -258,6 +289,57 @@ fn gatt_server_commands() {
 }
 
 #[test]
+fn descriptor_commands() {
+    use opcode as op;
+    let descriptor = |uuid| {
+        AciGattAddCharDesc::new(
+            0x0102,
+            0x0304,
+            uuid,
+            8,
+            value(&[0xAA, 0xBB]),
+            0x04,
+            access::READ | access::WRITE,
+            evt_mask::READ_PERMIT,
+            7,
+            true,
+        )
+    };
+    sync::<_, u16>(
+        &descriptor(Uuid::U16(0x2908)),
+        op::ACI_GATT_ADD_CHAR_DESC,
+        &[2, 1, 4, 3, 1, 0x08, 0x29, 8, 2, 0xAA, 0xBB, 0x04, 0x03, 0x04, 7, 1],
+    );
+    sync::<_, u16>(
+        &descriptor(Uuid::U128(UUID128)),
+        op::ACI_GATT_ADD_CHAR_DESC,
+        &[&[2, 1, 4, 3, 2], &UUID128[..], &[8, 2, 0xAA, 0xBB, 0x04, 0x03, 0x04, 7, 1]].concat(),
+    );
+    sync::<_, ()>(
+        &AciGattSetDescValue::new(0x0102, 0x0304, 0x0506, 0x0708, value(&[0xAA])),
+        op::ACI_GATT_SET_DESC_VALUE,
+        &[2, 1, 4, 3, 6, 5, 8, 7, 1, 0xAA],
+    );
+}
+
+#[test]
+fn permit_commands() {
+    use opcode as op;
+    sync::<_, ()>(
+        &AciGattWriteResp::new(link(), 0x0102, WriteAnswer::Allow, value(&[0xAA, 0xBB])),
+        op::ACI_GATT_WRITE_RESP,
+        &[1, 8, 2, 1, 0, 0, 2, 0xAA, 0xBB],
+    );
+    sync::<_, ()>(
+        &AciGattWriteResp::new(link(), 0x0102, WriteAnswer::Refuse(0x80), value(&[0xAA])),
+        op::ACI_GATT_WRITE_RESP,
+        &[1, 8, 2, 1, 1, 0x80, 1, 0xAA],
+    );
+    sync::<_, ()>(&AciGattAllowRead::new(link()), op::ACI_GATT_ALLOW_READ, &[1, 8]);
+    sync::<_, ()>(&AciGattDenyRead::new(link(), 0x08), op::ACI_GATT_DENY_READ, &[1, 8, 0x08]);
+}
+
+#[test]
 fn gatt_client_commands() {
     use opcode as op;
     status(
@@ -336,6 +418,15 @@ fn the_longest_values_fill_the_packet() {
     }
     let bytes = [0xA5; 255];
     fills(&bytes, |v| AciHalWriteConfigData::new(0, v));
+    fills(&bytes, |v| {
+        AciGattAddCharDesc::new(1, 2, Uuid::U128(UUID128), 227, v, 0, 0, 0, 7, false)
+    });
+    fills(&bytes, |v| AciGattSetDescValue::new(1, 2, 3, 0, v));
+    fills(&bytes, |v| AciGattWriteResp::new(link(), 1, WriteAnswer::Allow, v));
+    assert_eq!(Block::new(&bytes[..=Block::MAX]), None);
+    let block = Block::new(&bytes[..Block::MAX]).unwrap();
+    assert_eq!(block.get().len(), Block::MAX);
+    assert_eq!(WriteHci::size(AciHalUpdaterProgDataBlk::new(0, block).params()), 255);
     fills(&bytes, |v| AciGattUpdateCharValue::new(1, 2, 0, v));
     fills(&bytes, |v| AciGattUpdateCharValueExt::new(link(), 1, 2, 1, 0, 0, v));
     fills(&bytes, |v| AciGattWriteCharValue::new(link(), 1, v));

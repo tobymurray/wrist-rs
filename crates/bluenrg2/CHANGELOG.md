@@ -8,6 +8,10 @@
 - `Event::from_params` and `VendorEvent::from_params`, the event in the parameters bt-hci's
   `EventPacket` holds.
 - `header_answered`, whether the chip gave an answer to a header or nothing drives the line.
+- Commands for advertising data (`ACI_GAP_UPDATE_ADV_DATA`, `ACI_GAP_DELETE_AD_TYPE`), descriptors
+  (`ACI_GATT_ADD_CHAR_DESC`, `ACI_GATT_SET_DESC_VALUE`), the answers to a permit request
+  (`ACI_GATT_WRITE_RESP`, `ACI_GATT_ALLOW_READ`, `ACI_GATT_DENY_READ`) and the updater, by opcode
+  and in `cmd`; `HCI_LE_SET_SCAN_RESPONSE_DATA`'s opcode.
 - Hardware Error, Number Of Completed Packets and LE Long Term Key Request decode, as do ST's
   `GATT_WRITE_PERMIT_REQ`, `GATT_READ_PERMIT_REQ`, `GATT_READ_MULTI_PERMIT_REQ` and
   `GATT_PREPARE_WRITE_PERMIT_REQ`; `evt_mask` holds the bits that ask for these four. They came

@@ -3,8 +3,9 @@
 //!
 //! A [`SyncCmd`] is answered with a Command Complete and returns what it carries; an [`AsyncCmd`]
 //! with a Command Status, its result in later events. The standard HCI commands are bt-hci's own.
-//! `ACI_GAP_GET_BONDED_DEVICES` and `ACI_GATT_READ_HANDLE_VALUE` have none here: their replies
-//! vary in length, which a `SyncCmd`'s can't. Send those with [`command`](crate::command).
+//! `ACI_GAP_GET_BONDED_DEVICES`, `ACI_GATT_READ_HANDLE_VALUE` and `ACI_HAL_UPDATER_READ_DATA_BLK`
+//! have none here: their replies vary in length, which a `SyncCmd`'s can't. Send those with
+//! [`command`](crate::command).
 //!
 //! A refusal arrives as bt-hci's `Error`, which names ST's codes from 0x40 wrongly or not at all;
 //! [`BleStatus`] converts from it. bt-hci's `ExternalController` panics on a reply longer than the
@@ -77,6 +78,41 @@ impl<'a, const MAX: usize> Value<'a, MAX> {
     }
 }
 
+/// Bytes for [`AciHalUpdaterProgDataBlk`], which counts them in two bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Block<'a>(&'a [u8]);
+
+impl<'a> Block<'a> {
+    /// The most the command has room for; the chip may take less
+    /// ([`AciHalGetUpdaterBufsize`]).
+    pub const MAX: usize = 249;
+
+    /// `None` past [`Self::MAX`] bytes.
+    #[must_use]
+    pub const fn new(data: &'a [u8]) -> Option<Self> {
+        if data.len() <= Self::MAX {
+            Some(Self(data))
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn get(self) -> &'a [u8] {
+        self.0
+    }
+}
+
+/// The answer to a request to write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum WriteAnswer {
+    Allow,
+    /// With an ATT error for the client: 0x80 to 0x9F an application's, 0xE0 to 0xFF a profile's.
+    Refuse(u8),
+}
+
 /// The most bytes a parameter takes.
 trait Longest {
     const MAX: usize;
@@ -91,6 +127,7 @@ macro_rules! longest {
 longest! {
     [] u8: 1,
     [] u16: 2,
+    [] u32: 4,
     [] bool: 1,
     [<const US: u32>] Duration<US>: 2,
     [] ConnHandle: 2,
@@ -221,6 +258,11 @@ const fn count(value: &[u8]) -> u8 {
 }
 
 write_parts!([<const MAX: usize>] Value<'_, MAX>: 1 + MAX, |v| &[count(v.0)], v.0);
+write_parts!([] Block<'_>: 2 + Block::MAX, |b| &[count(b.0), 0], b.0);
+write_parts!([] WriteAnswer: 2, |a| &match a {
+    WriteAnswer::Allow => [0x00, 0x00],
+    WriteAnswer::Refuse(error) => [0x01, *error],
+});
 write_parts!([] Uuid: 17, |u| &u.typed().0[..u.typed().1]);
 write_parts!([] AuthenticationRequirement: 12, |a| &a.params());
 write_parts!([] Passkey: 4, |p| &p.get().to_le_bytes());
@@ -482,6 +524,46 @@ aci! {
     /// [`opcode::ACI_UPDATER_START`]: reboots the chip into its updater.
     AciUpdaterStart = ACI_UPDATER_START (())
 }
+aci! {
+    /// `ACI_HAL_UPDATER_REBOOT`: out of the updater, if the firmware is marked valid.
+    AciHalUpdaterReboot = ACI_HAL_UPDATER_REBOOT (())
+}
+aci! {
+    /// `ACI_HAL_GET_UPDATER_BUFSIZE`: the longest [`Block`] the updater takes.
+    AciHalGetUpdaterBufsize = ACI_HAL_GET_UPDATER_BUFSIZE (u8)
+}
+aci! {
+    /// [`opcode::ACI_HAL_UPDATER_ERASE_BLUE_FLAG`]: marks the firmware invalid. The chip then starts
+    /// only its updater, until [`AciHalUpdaterResetBlueFlag`].
+    AciHalUpdaterEraseBlueFlag = ACI_HAL_UPDATER_ERASE_BLUE_FLAG (())
+}
+aci! {
+    /// [`opcode::ACI_HAL_UPDATER_RESET_BLUE_FLAG`]: marks the firmware valid.
+    AciHalUpdaterResetBlueFlag = ACI_HAL_UPDATER_RESET_BLUE_FLAG (())
+}
+aci! {
+    /// `ACI_HAL_UPDATER_ERASE_SECTOR`: erases the 2 KB sector at an address.
+    AciHalUpdaterEraseSector = ACI_HAL_UPDATER_ERASE_SECTOR(u32) (())
+}
+aci! {
+    /// `ACI_HAL_UPDATER_PROG_DATA_BLK`: writes flash.
+    AciHalUpdaterProgDataBlk<'a> = ACI_HAL_UPDATER_PROG_DATA_BLK AciHalUpdaterProgDataBlkParams {
+        address: u32,
+        data: Block<'a>,
+    } (())
+}
+aci! {
+    /// `ACI_HAL_UPDATER_CALC_CRC`: the CRC32 of flash.
+    AciHalUpdaterCalcCrc = ACI_HAL_UPDATER_CALC_CRC AciHalUpdaterCalcCrcParams {
+        address: u32,
+        /// Of 2 KB each.
+        sectors: u8,
+    } (u32)
+}
+aci! {
+    /// `ACI_HAL_UPDATER_HW_VERSION`.
+    AciHalUpdaterHwVersion = ACI_HAL_UPDATER_HW_VERSION (u8)
+}
 
 aci! {
     /// `ACI_GAP_SET_NON_DISCOVERABLE`: stops advertising.
@@ -535,6 +617,17 @@ aci! {
 aci! {
     /// `ACI_GAP_SLAVE_SECURITY_REQ`: asks the central to encrypt.
     AciGapSlaveSecurityReq = ACI_GAP_SLAVE_SECURITY_REQ(ConnHandle) (status)
+}
+aci! {
+    /// [`opcode::ACI_GAP_UPDATE_ADV_DATA`], with a whole structure: length, AD type
+    /// ([`ad`](crate::ad)), value.
+    AciGapUpdateAdvData<'a> = ACI_GAP_UPDATE_ADV_DATA AciGapUpdateAdvDataParams {
+        data: Value<'a, 31>,
+    } (())
+}
+aci! {
+    /// [`opcode::ACI_GAP_DELETE_AD_TYPE`], with one of [`ad`](crate::ad).
+    AciGapDeleteAdType = ACI_GAP_DELETE_AD_TYPE(u8) (())
 }
 aci! {
     /// `ACI_GAP_GET_SECURITY_LEVEL`.
@@ -644,6 +737,63 @@ aci! {
         /// Whether the value's length varies ([`value_length`](crate::value_length)).
         variable_length: bool,
     } (u16)
+}
+aci! {
+    /// `ACI_GATT_ADD_CHAR_DESC`, which returns the descriptor's handle.
+    AciGattAddCharDesc<'a> = ACI_GATT_ADD_CHAR_DESC AciGattAddCharDescParams {
+        service: u16,
+        /// The characteristic's declaration.
+        characteristic: u16,
+        uuid: Uuid,
+        /// The value's longest length, in bytes.
+        value_max_len: u8,
+        value: Value<'a, 227>,
+        /// A bitmask of [`permission`](crate::permission).
+        permissions: u8,
+        /// A bitmask of [`access`](crate::access).
+        access: u8,
+        /// A bitmask of [`evt_mask`](crate::evt_mask).
+        evt_mask: u8,
+        /// Within [`enc_key_size`](crate::enc_key_size).
+        enc_key_size: u8,
+        /// Whether the value's length varies ([`value_length`](crate::value_length)).
+        variable_length: bool,
+    } (u16)
+}
+aci! {
+    /// `ACI_GATT_SET_DESC_VALUE`.
+    AciGattSetDescValue<'a> = ACI_GATT_SET_DESC_VALUE AciGattSetDescValueParams {
+        service: u16,
+        /// The characteristic's declaration.
+        characteristic: u16,
+        descriptor: u16,
+        offset: u16,
+        value: Value<'a, 246>,
+    } (())
+}
+aci! {
+    /// `ACI_GATT_WRITE_RESP`: the answer to `GATT_WRITE_PERMIT_REQ` or
+    /// `GATT_PREPARE_WRITE_PERMIT_REQ`.
+    AciGattWriteResp<'a> = ACI_GATT_WRITE_RESP AciGattWriteRespParams {
+        handle: ConnHandle,
+        attr: u16,
+        answer: WriteAnswer,
+        /// The request's data.
+        value: Value<'a, 248>,
+    } (())
+}
+aci! {
+    /// `ACI_GATT_ALLOW_READ`: an answer to `GATT_READ_PERMIT_REQ` or `GATT_READ_MULTI_PERMIT_REQ`,
+    /// due within 30 s.
+    AciGattAllowRead = ACI_GATT_ALLOW_READ(ConnHandle) (())
+}
+aci! {
+    /// `ACI_GATT_DENY_READ`: the other answer to them.
+    AciGattDenyRead = ACI_GATT_DENY_READ AciGattDenyReadParams {
+        handle: ConnHandle,
+        /// The ATT error for the client: 0x08, or 0x80 to 0x9F for an application's.
+        error: u8,
+    } (())
 }
 aci! {
     /// `ACI_GATT_UPDATE_CHAR_VALUE`: sets a value, and sends it to every subscribed peer.
