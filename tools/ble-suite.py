@@ -374,6 +374,8 @@ class Usb:
 LOG_SINCE = re.compile(r'^\[log\] since (\d+)')
 LOG_NEXT = re.compile(r'^\[log\] next (\d+) at (\d+\.\d{3})(?:, (\d+) bytes lost)?(?:, (\d+) lines dropped on the way)?')
 LOG_LINE = re.compile(r'^(\d+\.\d{3}) (.*)$')
+# What the watch puts in the console's stream where output over the air may be missing.
+OUTPUT_LOST = '[ble] console: output lost here'
 
 
 class LogAnswer(NamedTuple):
@@ -398,7 +400,13 @@ def read_log(lines):
             # Live lines from other tasks can land between the kept ones; they come again next read.
             said = [line for line in lines[start + 1:j] if LOG_LINE.match(line)]
             kept = [(float(k[1]), k[2]) for k in map(LOG_LINE.match, said)]
-            return LogAnswer(kept, said, int(m[1]), float(m[2]), int(m[3] or 0), int(m[4] or 0), 'restarted' in lines[start])
+            restarted, next_, lost, dropped = 'restarted' in lines[start], int(m[1]), int(m[3] or 0), int(m[4] or 0)
+            # The watch's count leaves out a notification lost after it queued the lines. The output lost
+            # may be live lines alone, and then the answer still has every byte.
+            asked = 0 if restarted else int(LOG_SINCE.match(lines[start])[1])
+            if asked + lost + sum(len(line.encode()) + 1 for line in said) < next_:
+                dropped = max(dropped, lines[start:j].count(OUTPUT_LOST))
+            return LogAnswer(kept, said, next_, float(m[2]), lost, dropped, restarted)
     return None
 
 

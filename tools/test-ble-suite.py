@@ -1022,6 +1022,37 @@ class AirAlone(unittest.TestCase):
         self.assertTrue(again.restarted)
         self.assertEqual([suite.quiet(l) for l in lines + ['[usb] pong']], [True, True, True, True, False])
 
+    def test_a_notification_lost_from_an_answer_counts_as_lines_dropped(self):
+        mark = '[ble] console: output lost here'
+        self.assertEqual(suite.read_log(['[log] since 0', '0.000 a', mark, '0.000 c', '[log] next 24 at 1.000']).dropped, 1)
+        self.assertEqual(suite.read_log(['[log] since 0', '0.000 a', '0.0', mark, '0.000 c', '[log] next 24 at 1.000, 2 lines dropped on the way']).dropped, 2)
+        # Live lines alone lost: the answer has every byte.
+        self.assertEqual(suite.read_log(['[log] since 0', '0.000 a', mark, '0.000 b', '[log] next 16 at 1.000']).dropped, 0)
+        self.assertEqual(suite.read_log(['[log] since 0', '0.000 b', mark, '[log] next 24 at 1.000, 16 bytes lost']).dropped, 0)
+        self.assertEqual(suite.read_log(['[log] since 40: past the end, so from the start (the watch restarted)', '0.000 a', mark,
+                                         '[log] next 16 at 1.000']).dropped, 1)
+
+    def test_a_notification_lost_is_not_a_restart(self):
+        watch = Watch()
+        watch.say('[boot] state boot')
+        lose = []
+
+        async def send(client, text):
+            await watch.send(client, text)
+            if lose:
+                lines = client.link.con.lines
+                first = next(i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith('[log] since')) + 1
+                lines[first:first + 1] = [lines[first][:4], '[ble] console: output lost here']
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(suite.wrist_ble, 'send', send), \
+                mock.patch('sys.stdout', io.StringIO()):
+            air, _ = self.air(watch, d)
+            asyncio.run(air.attach())
+            watch.say('[pwr] 3900 mV')
+            lose.append(True)
+            asyncio.run(air.sync())
+            self.assertEqual((air.restarts, air.dropped), (0, 1))
+
     def test_the_log_resumes_where_it_ended_and_a_restart_is_seen(self):
         watch = Watch()
         watch.say('[boot] marked booted')
