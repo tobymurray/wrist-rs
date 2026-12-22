@@ -1501,11 +1501,27 @@ impl<'a> Core<'a> {
         };
     }
 
+    /// Each stopped peripheral asked for again is sought again, one still being dropped towards its
+    /// stop once it has stopped; called before the plan, which is made from the stages.
+    fn retries(&mut self, now: Instant) {
+        for i in 0..MAX_PERIPHERALS {
+            match self.state.peers[i].map(|p| p.machine.stage) {
+                Some(Stage::Dropping { then: Then::Stop(_), .. }) => {}
+                stage => {
+                    if core::mem::take(&mut self.retry[i]) && matches!(stage, Some(Stage::Stopped(_))) {
+                        self.peer_step(now, i, peripheral::Event::Retry);
+                    }
+                }
+            }
+        }
+    }
+
     fn reconcile(&mut self, now: Instant, out: &mut Outputs) {
         if self.snapshot && matches!(self.state.chip.state, Chip::Ready(_)) {
             self.snapshot = false;
             out.snapshot = true;
         }
+        self.retries(now);
         self.plan(now);
         if matches!(self.state.chip.state, Chip::Ready(_)) && self.target.phone == Verdict::Busy(crate::policy::plan::Conflict::Refused) {
             self.chip(now, chip::Event::BaselineRefused, out);
@@ -1520,16 +1536,6 @@ impl<'a> Core<'a> {
                 }
                 (Verdict::Fits, Stage::Stopped(StopReason::RadioBusy(_))) => self.peer_step(now, i, peripheral::Event::Free),
                 _ => {}
-            }
-            if self.retry[i] {
-                match self.state.peers[i].map(|p| p.machine.stage) {
-                    Some(Stage::Stopped(_)) => {
-                        self.retry[i] = false;
-                        self.peer_step(now, i, peripheral::Event::Retry);
-                    }
-                    Some(Stage::Dropping { then: Then::Stop(_), .. }) => {}
-                    _ => self.retry[i] = false,
-                }
             }
         }
         let drift = self.target.activities.advertising != self.state.radio.advertising;

@@ -418,6 +418,30 @@ fn tap_to_retry_works_while_the_link_drops() {
     assert_eq!(machine(&h).stage, Stage::Stopped(StopReason::NotFound));
 }
 
+/// A retry's step asks for what choosing the strap asks: advertising that fits beside it, then the
+/// connection.
+#[test]
+fn a_retried_strap_is_sought_at_once_as_a_chosen_one_is() {
+    for power in [Power::Cable, Power::Battery] {
+        let alone = Goals { radio_on: true, power, ..Goals::OFF };
+        let mut h = Harness::new(alone);
+        h.ops.clear();
+        h.at(1_000, Input::Goals(Goals { peripherals: [Some(Want { profile: &HR, peer: strap(), priority: 0 }), None, None], ..alone }));
+        let chosen = std::mem::take(&mut h.ops);
+        assert!(matches!(chosen.last(), Some(Op::Connect(..))), "{chosen:?}");
+        // Its attempts fail until it is given up.
+        let stopped = 1_000 + u64::from(GIVE_UP.0);
+        while h.now < Instant(stopped) {
+            let next = h.next().unwrap();
+            h.at(next.0, Input::Tick);
+        }
+        assert_eq!(h.core.state.peers[0].unwrap().machine.stage, Stage::Stopped(StopReason::NotFound));
+        h.ops.clear();
+        h.at(stopped + 1_000, Input::Retry(0));
+        assert_eq!(h.ops, chosen, "{power:?}");
+    }
+}
+
 #[test]
 fn a_peers_parameter_request_is_refused_and_said_so() {
     let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
