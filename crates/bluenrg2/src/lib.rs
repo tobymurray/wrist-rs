@@ -26,6 +26,7 @@
 struct ReadmeDoctests;
 
 pub mod addresses;
+pub mod cmd;
 pub mod hal;
 #[cfg(feature = "spi")]
 pub mod spi;
@@ -1128,6 +1129,7 @@ pub fn handle_value(params: &[u8]) -> Option<&[u8]> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
+#[repr(C)]
 pub struct SecurityLevel {
     /// LE security mode 1 (encryption) or 2 (data signing).
     pub security_mode: u8,

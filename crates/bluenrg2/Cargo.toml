@@ -19,7 +19,6 @@ spi = [
     "dep:embassy-sync",
     "dep:embedded-hal",
     "dep:embedded-hal-async",
-    "dep:embedded-io",
 ]
 
 [dependencies]
@@ -30,7 +29,8 @@ embassy-futures = { version = "0.1.2", optional = true }
 embassy-sync = { version = ">=0.7, <0.9", optional = true }
 embedded-hal = { version = "1.0.0", optional = true }
 embedded-hal-async = { version = "1.0.0", optional = true }
-embedded-io = { version = "0.7.1", optional = true }
+embedded-io = "0.7.1"
+embedded-io-async = "0.7.0"
 
 [package.metadata.docs.rs]
 all-features = true
@@ -40,7 +40,6 @@ bluenrg2 = { path = ".", features = ["spi"] }
 # bt-hci's `ExternalController` needs one to link.
 critical-section = { version = "1.2.0", features = ["std"] }
 embassy-futures = "0.1.2"
-embedded-io = "0.7.1"
 proptest = { version = "1.11.0", default-features = false, features = ["std"] }
 
 [lints.clippy]

@@ -1,0 +1,650 @@
+//! ST's commands as bt-hci commands, for a bt-hci `ExternalController` to send and match to
+//! their replies. Layouts from ST's `bluenrg1_types.h`.
+//!
+//! A [`SyncCmd`] is answered with a Command Complete and returns what it carries; an [`AsyncCmd`]
+//! with a Command Status, its result in later events. The standard HCI commands are bt-hci's own.
+//! `ACI_GAP_GET_BONDED_DEVICES` and `ACI_GATT_READ_HANDLE_VALUE` have none here: their replies
+//! vary in length, which a `SyncCmd`'s can't. Send those with [`command`](crate::command).
+//!
+//! A refusal arrives as bt-hci's `Error`, which names ST's codes from 0x40 wrongly or not at all;
+//! [`BleStatus`] converts from it. bt-hci's `ExternalController` panics on a reply longer than the
+//! command's return type.
+//!
+//! ```
+//! use bluenrg2::bt_hci::cmd::{Cmd, Error, SyncCmd};
+//! use bluenrg2::bt_hci::controller::ControllerCmdSync;
+//! use bluenrg2::cmd::{AciGattAddService, AciGattInit};
+//! use bluenrg2::{service_type, BleStatus, Uuid};
+//!
+//! /// The handle of a primary Heart Rate service of up to four attributes.
+//! async fn heart_rate<C>(chip: &C) -> Result<u16, BleStatus>
+//! where
+//!     C: ControllerCmdSync<AciGattInit> + ControllerCmdSync<AciGattAddService>,
+//! {
+//!     let refused = |e| match e {
+//!         Error::Hci(e) => BleStatus::from(e),
+//!         Error::Io(_) => BleStatus::HARDWARE_FAILURE,
+//!     };
+//!     AciGattInit::new().exec(chip).await.map_err(refused)?;
+//!     let service = AciGattAddService::new(Uuid::U16(0x180D), service_type::PRIMARY, 4);
+//!     service.exec(chip).await.map_err(refused)
+//! }
+//! ```
+
+use bt_hci::cmd::{AsyncCmd, Cmd, Opcode, SyncCmd};
+use bt_hci::transport::{PacketKind, PacketToController};
+use bt_hci::{FixedSizeValue, FromHciBytesError, WriteHci};
+
+use crate::hal::{AnchorPeriod, FirmwareDetails, LinkStatus};
+use crate::{
+    opcode, uuid_type, AddrKind, AuthenticationRequirement, BdAddr, BleStatus, ConnHandle,
+    Duration, Passkey, SecurityLevel, Uuid,
+};
+
+/// bt-hci's error holds the status whole, ST's codes too.
+impl From<bt_hci::param::Error> for BleStatus {
+    fn from(e: bt_hci::param::Error) -> Self {
+        Self::new(e.to_status().into_inner())
+    }
+}
+
+/// Bytes a command carries behind their count, at most `MAX` of them, so that the command's
+/// parameters fit their one-byte length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Value<'a, const MAX: usize>(&'a [u8]);
+
+impl<'a, const MAX: usize> Value<'a, MAX> {
+    pub const EMPTY: Self = Self(&[]);
+
+    /// `None` past `MAX` bytes.
+    #[must_use]
+    pub const fn new(value: &'a [u8]) -> Option<Self> {
+        const { assert!(MAX <= u8::MAX as usize) };
+        if value.len() <= MAX {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn get(self) -> &'a [u8] {
+        self.0
+    }
+}
+
+/// `WriteHci` from the bytes `$bytes` gives, in order.
+macro_rules! write_parts {
+    ([$($generics:tt)*] $ty:ty, |$self:ident| $($part:expr),+) => {
+        impl $($generics)* WriteHci for $ty {
+            fn size(&self) -> usize {
+                let $self = self;
+                0 $(+ $part.len())+
+            }
+
+            fn write_hci<W: embedded_io::Write>(&self, mut writer: W) -> Result<(), W::Error> {
+                let $self = self;
+                $(writer.write_all($part)?;)+
+                Ok(())
+            }
+
+            async fn write_hci_async<W: embedded_io_async::Write>(
+                &self,
+                mut writer: W,
+            ) -> Result<(), W::Error> {
+                let $self = self;
+                $(writer.write_all($part).await?;)+
+                Ok(())
+            }
+        }
+    };
+}
+
+// The count fits: `new` holds it under `MAX`.
+#[allow(clippy::cast_possible_truncation)]
+const fn count(value: &[u8]) -> u8 {
+    value.len() as u8
+}
+
+write_parts!([<const MAX: usize>] Value<'_, MAX>, |v| &[count(v.0)], v.0);
+write_parts!([] Uuid, |u| &u.typed().0[..u.typed().1]);
+write_parts!([] AuthenticationRequirement, |a| &a.params());
+write_parts!([] Passkey, |p| &p.get().to_le_bytes());
+
+impl Uuid {
+    /// As ST's commands take a UUID, its [`uuid_type`] first, and the length of that.
+    fn typed(&self) -> ([u8; 17], usize) {
+        let mut out = [0; 17];
+        let len = match self {
+            Self::U16(uuid) => {
+                out[0] = uuid_type::U16;
+                out[1..3].copy_from_slice(&uuid.to_le_bytes());
+                3
+            }
+            Self::U128(uuid) => {
+                out[0] = uuid_type::U128;
+                out[1..].copy_from_slice(uuid);
+                17
+            }
+        };
+        (out, len)
+    }
+}
+
+/// A reply bt-hci copies out of the packet whole.
+macro_rules! reply {
+    ($ty:ty { $($field:ty),+ }) => {
+        // No padding, and any bytes are a value.
+        const _: () = assert!(size_of::<$ty>() == 0 $(+ size_of::<$field>())+);
+        // SAFETY: `repr(C)`, integers and arrays of integers only, and unpadded by the assertion.
+        unsafe impl FixedSizeValue for $ty {
+            fn is_valid(_: &[u8]) -> bool {
+                true
+            }
+        }
+    };
+}
+
+/// The handles `ACI_GAP_INIT` gives the GAP service it adds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(C)]
+#[non_exhaustive]
+pub struct GapHandles {
+    pub service: u16,
+    pub device_name: u16,
+    pub appearance: u16,
+}
+
+reply!(GapHandles { u16, u16, u16 });
+reply!(FirmwareDetails { [u8; 3], u8, u16, [u8; 3], u8, u16, u16 });
+reply!(AnchorPeriod { u32, u32 });
+reply!(LinkStatus { [u8; 8], [u16; 8] });
+reply!(SecurityLevel { u8, u8 });
+
+/// A command: its struct, its parameters' and how it is answered.
+macro_rules! aci {
+    (
+        $(#[$doc:meta])*
+        $name:ident = $opcode:ident $answer:tt
+    ) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        pub struct $name(());
+
+        impl $name {
+            #[must_use]
+            pub const fn new() -> Self {
+                Self(())
+            }
+        }
+
+        aci!(@impl [] $name, (), $opcode, $answer);
+    };
+    (
+        $(#[$doc:meta])*
+        $name:ident = $opcode:ident($params:ty) $answer:tt
+    ) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        pub struct $name($params);
+
+        impl $name {
+            #[must_use]
+            pub const fn new(params: $params) -> Self {
+                Self(params)
+            }
+        }
+
+        aci!(@impl [] $name, $params, $opcode, $answer);
+    };
+    (
+        $(#[$doc:meta])*
+        $name:ident $(<$l:lifetime>)? = $opcode:ident $params:ident {
+            $($(#[$field_doc:meta])* $field:ident: $ty:ty,)+
+        } $answer:tt
+    ) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        pub struct $name $(<$l>)? ($params $(<$l>)?);
+
+        #[doc = concat!("[`", stringify!($name), "`]'s parameters, in ST's order.")]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        pub struct $params $(<$l>)? {
+            $($(#[$field_doc])* pub $field: $ty,)+
+        }
+
+        impl $(<$l>)? $name $(<$l>)? {
+            #[allow(clippy::too_many_arguments)]
+            #[must_use]
+            pub const fn new($($field: $ty),+) -> Self {
+                Self($params { $($field),+ })
+            }
+        }
+
+        impl $(<$l>)? From<$params $(<$l>)?> for $name $(<$l>)? {
+            fn from(params: $params $(<$l>)?) -> Self {
+                Self(params)
+            }
+        }
+
+        impl $(<$l>)? WriteHci for $params $(<$l>)? {
+            fn size(&self) -> usize {
+                0 $(+ self.$field.size())+
+            }
+
+            fn write_hci<W: embedded_io::Write>(&self, mut writer: W) -> Result<(), W::Error> {
+                $(self.$field.write_hci(&mut writer)?;)+
+                Ok(())
+            }
+
+            async fn write_hci_async<W: embedded_io_async::Write>(
+                &self,
+                mut writer: W,
+            ) -> Result<(), W::Error> {
+                $(self.$field.write_hci_async(&mut writer).await?;)+
+                Ok(())
+            }
+        }
+
+        aci!(@impl [$(<$l>)?] $name $(<$l>)?, $params $(<$l>)?, $opcode, $answer);
+    };
+    (@impl [$($generics:tt)*] $name:ty, $params:ty, $opcode:ident, $answer:tt) => {
+        impl $($generics)* Cmd for $name {
+            const OPCODE: Opcode = Opcode(opcode::$opcode);
+            type Params = $params;
+
+            fn params(&self) -> &$params {
+                &self.0
+            }
+        }
+
+        impl $($generics)* WriteHci for $name {
+            fn size(&self) -> usize {
+                3 + WriteHci::size(&self.0)
+            }
+
+            fn write_hci<W: embedded_io::Write>(&self, mut writer: W) -> Result<(), W::Error> {
+                writer.write_all(&self.header())?;
+                WriteHci::write_hci(&self.0, writer)
+            }
+
+            async fn write_hci_async<W: embedded_io_async::Write>(
+                &self,
+                mut writer: W,
+            ) -> Result<(), W::Error> {
+                writer.write_all(&self.header()).await?;
+                WriteHci::write_hci_async(&self.0, writer).await
+            }
+        }
+
+        impl $($generics)* PacketToController for $name {
+            const KIND: PacketKind = PacketKind::Cmd;
+
+            fn size(&self) -> usize {
+                WriteHci::size(self)
+            }
+
+            fn write_hci<W: embedded_io::Write>(&self, writer: W) -> Result<(), W::Error> {
+                WriteHci::write_hci(self, writer)
+            }
+
+            async fn write_hci_async<W: embedded_io_async::Write>(
+                &self,
+                writer: W,
+            ) -> Result<(), W::Error> {
+                WriteHci::write_hci_async(self, writer).await
+            }
+        }
+
+        aci!(@answer [$($generics)*] $name, $answer);
+    };
+    (@answer [$($generics:tt)*] $name:ty, (status)) => {
+        impl $($generics)* AsyncCmd for $name {}
+    };
+    (@answer [$($generics:tt)*] $name:ty, ($ret:ty)) => {
+        impl $($generics)* SyncCmd for $name {
+            type Return = $ret;
+            type Handle = ();
+            type ReturnBuf = [u8; size_of::<$ret>()];
+
+            fn param_handle(&self) {}
+
+            fn return_handle(_: &[u8]) -> Result<(), FromHciBytesError> {
+                Ok(())
+            }
+        }
+    };
+}
+
+aci! {
+    /// `ACI_HAL_GET_FW_BUILD_NUMBER`.
+    AciHalGetFwBuildNumber = ACI_HAL_GET_FW_BUILD_NUMBER (u16)
+}
+aci! {
+    /// `ACI_HAL_GET_FIRMWARE_DETAILS`.
+    AciHalGetFirmwareDetails = ACI_HAL_GET_FIRMWARE_DETAILS (FirmwareDetails)
+}
+aci! {
+    /// `ACI_HAL_WRITE_CONFIG_DATA`.
+    AciHalWriteConfigData<'a> = ACI_HAL_WRITE_CONFIG_DATA AciHalWriteConfigDataParams {
+        /// One of [`config`](crate::config).
+        offset: u8,
+        value: Value<'a, 253>,
+    } (())
+}
+aci! {
+    /// `ACI_HAL_SET_TX_POWER_LEVEL`.
+    AciHalSetTxPowerLevel = ACI_HAL_SET_TX_POWER_LEVEL AciHalSetTxPowerLevelParams {
+        high_power: bool,
+        /// 0 to 7.
+        pa_level: u8,
+    } (())
+}
+aci! {
+    /// `ACI_HAL_GET_LINK_STATUS`.
+    AciHalGetLinkStatus = ACI_HAL_GET_LINK_STATUS (LinkStatus)
+}
+aci! {
+    /// `ACI_HAL_GET_ANCHOR_PERIOD`.
+    AciHalGetAnchorPeriod = ACI_HAL_GET_ANCHOR_PERIOD (AnchorPeriod)
+}
+aci! {
+    /// `ACI_HAL_GET_UPDATER_VERSION`.
+    AciHalGetUpdaterVersion = ACI_HAL_GET_UPDATER_VERSION (u8)
+}
+aci! {
+    /// [`opcode::ACI_UPDATER_START`]: reboots the chip into its updater.
+    AciUpdaterStart = ACI_UPDATER_START (())
+}
+
+aci! {
+    /// `ACI_GAP_SET_NON_DISCOVERABLE`: stops advertising.
+    AciGapSetNonDiscoverable = ACI_GAP_SET_NON_DISCOVERABLE (())
+}
+aci! {
+    /// `ACI_GAP_SET_DISCOVERABLE`: starts advertising.
+    AciGapSetDiscoverable<'a> = ACI_GAP_SET_DISCOVERABLE AciGapSetDiscoverableParams {
+        /// One of [`adv_type`](crate::adv_type).
+        adv_type: u8,
+        adv_interval_min: Duration,
+        adv_interval_max: Duration,
+        own_addr_kind: AddrKind,
+        /// One of [`adv_filter_policy`](crate::adv_filter_policy).
+        filter_policy: u8,
+        /// The name's AD type ([`ad`](crate::ad)), then the name; or empty.
+        local_name: Value<'a, 31>,
+        /// The UUID list's AD type, then the UUIDs; or empty.
+        service_uuids: Value<'a, 31>,
+        /// The connection interval range to advertise; 0 for neither.
+        conn_interval_min: Duration<1_250>,
+        conn_interval_max: Duration<1_250>,
+    } (())
+}
+aci! {
+    /// `ACI_GAP_SET_IO_CAPABILITY`, one of [`io_capability`](crate::io_capability).
+    AciGapSetIoCapability = ACI_GAP_SET_IO_CAPABILITY(u8) (())
+}
+aci! {
+    /// `ACI_GAP_SET_AUTHENTICATION_REQUIREMENT`.
+    AciGapSetAuthenticationRequirement
+        = ACI_GAP_SET_AUTHENTICATION_REQUIREMENT(AuthenticationRequirement) (())
+}
+aci! {
+    /// `ACI_GAP_PASS_KEY_RESP`: the answer to `GAP_PASS_KEY_REQ`.
+    AciGapPassKeyResp = ACI_GAP_PASS_KEY_RESP AciGapPassKeyRespParams {
+        handle: ConnHandle,
+        pass_key: Passkey,
+    } (())
+}
+aci! {
+    /// `ACI_GAP_INIT`: adds the GAP service.
+    AciGapInit = ACI_GAP_INIT AciGapInitParams {
+        /// A bitmask of [`gap_role`](crate::gap_role).
+        role: u8,
+        /// One of [`privacy`](crate::privacy).
+        privacy: u8,
+        /// The device name's longest value, in bytes.
+        device_name_len: u8,
+    } (GapHandles)
+}
+aci! {
+    /// `ACI_GAP_SLAVE_SECURITY_REQ`: asks the central to encrypt.
+    AciGapSlaveSecurityReq = ACI_GAP_SLAVE_SECURITY_REQ(ConnHandle) (status)
+}
+aci! {
+    /// `ACI_GAP_GET_SECURITY_LEVEL`.
+    AciGapGetSecurityLevel = ACI_GAP_GET_SECURITY_LEVEL(ConnHandle) (SecurityLevel)
+}
+aci! {
+    /// `ACI_GAP_TERMINATE`: ends a link.
+    AciGapTerminate = ACI_GAP_TERMINATE AciGapTerminateParams {
+        handle: ConnHandle,
+        /// An HCI error code, such as [`BleStatus::TERMINATED_REMOTE_USER`].
+        reason: u8,
+    } (status)
+}
+aci! {
+    /// `ACI_GAP_CLEAR_SECURITY_DB`: forgets every bond.
+    AciGapClearSecurityDb = ACI_GAP_CLEAR_SECURITY_DB (())
+}
+aci! {
+    /// `ACI_GAP_ALLOW_REBOND`: the answer to `GAP_BOND_LOST`.
+    AciGapAllowRebond = ACI_GAP_ALLOW_REBOND(ConnHandle) (())
+}
+aci! {
+    /// `ACI_GAP_START_GENERAL_DISCOVERY_PROC`: scans, until `GAP_PROC_COMPLETE`.
+    AciGapStartGeneralDiscoveryProc
+        = ACI_GAP_START_GENERAL_DISCOVERY_PROC AciGapStartGeneralDiscoveryProcParams {
+        scan_interval: Duration,
+        scan_window: Duration,
+        own_addr_kind: AddrKind,
+        filter_duplicates: bool,
+    } (status)
+}
+aci! {
+    /// `ACI_GAP_CREATE_CONNECTION`: connects to a peripheral.
+    AciGapCreateConnection = ACI_GAP_CREATE_CONNECTION AciGapCreateConnectionParams {
+        scan_interval: Duration,
+        scan_window: Duration,
+        peer_addr_kind: AddrKind,
+        peer_addr: BdAddr,
+        own_addr_kind: AddrKind,
+        conn_interval_min: Duration<1_250>,
+        conn_interval_max: Duration<1_250>,
+        /// Connection events the peripheral may skip.
+        latency: u16,
+        supervision_timeout: Duration<10_000>,
+        ce_length_min: Duration,
+        ce_length_max: Duration,
+    } (status)
+}
+aci! {
+    /// `ACI_GAP_TERMINATE_GAP_PROC`: ends one of [`gap_proc`](crate::gap_proc).
+    AciGapTerminateGapProc = ACI_GAP_TERMINATE_GAP_PROC(u8) (())
+}
+aci! {
+    /// `ACI_GAP_START_CONNECTION_UPDATE`: as the central, new parameters for a link.
+    AciGapStartConnectionUpdate
+        = ACI_GAP_START_CONNECTION_UPDATE AciGapStartConnectionUpdateParams {
+        handle: ConnHandle,
+        conn_interval_min: Duration<1_250>,
+        conn_interval_max: Duration<1_250>,
+        /// Connection events the peripheral may skip.
+        latency: u16,
+        supervision_timeout: Duration<10_000>,
+        ce_length_min: Duration,
+        ce_length_max: Duration,
+    } (status)
+}
+aci! {
+    /// `ACI_GAP_NUMERIC_COMPARISON_VALUE_CONFIRM_YESNO`: the answer to
+    /// `GAP_NUMERIC_COMPARISON_VALUE`.
+    AciGapNumericComparisonConfirm
+        = ACI_GAP_NUMERIC_COMPARISON_CONFIRM AciGapNumericComparisonConfirmParams {
+        handle: ConnHandle,
+        same: bool,
+    } (())
+}
+aci! {
+    /// `ACI_GAP_REMOVE_BONDED_DEVICE`: forgets one bond, by its identity address.
+    AciGapRemoveBondedDevice = ACI_GAP_REMOVE_BONDED_DEVICE AciGapRemoveBondedDeviceParams {
+        peer_addr_kind: AddrKind,
+        peer_addr: BdAddr,
+    } (())
+}
+
+aci! {
+    /// `ACI_GATT_INIT`: adds the GATT service.
+    AciGattInit = ACI_GATT_INIT (())
+}
+aci! {
+    /// `ACI_GATT_ADD_SERVICE`, which returns the service's handle.
+    AciGattAddService = ACI_GATT_ADD_SERVICE AciGattAddServiceParams {
+        uuid: Uuid,
+        /// One of [`service_type`](crate::service_type).
+        service_type: u8,
+        /// Room for the service's attributes, its declaration among them.
+        max_attribute_records: u8,
+    } (u16)
+}
+aci! {
+    /// `ACI_GATT_ADD_CHAR`, which returns the declaration's handle; the value's is the next.
+    AciGattAddChar = ACI_GATT_ADD_CHAR AciGattAddCharParams {
+        service: u16,
+        uuid: Uuid,
+        /// The value's longest length, in bytes.
+        value_len: u16,
+        /// A bitmask of [`props`](crate::props).
+        properties: u8,
+        /// A bitmask of [`permission`](crate::permission).
+        permissions: u8,
+        /// A bitmask of [`evt_mask`](crate::evt_mask).
+        evt_mask: u8,
+        /// Within [`enc_key_size`](crate::enc_key_size).
+        enc_key_size: u8,
+        /// Whether the value's length varies ([`value_length`](crate::value_length)).
+        variable_length: bool,
+    } (u16)
+}
+aci! {
+    /// `ACI_GATT_UPDATE_CHAR_VALUE`: sets a value, and sends it to every subscribed peer.
+    AciGattUpdateCharValue<'a> = ACI_GATT_UPDATE_CHAR_VALUE AciGattUpdateCharValueParams {
+        service: u16,
+        /// The characteristic's declaration.
+        characteristic: u16,
+        offset: u8,
+        value: Value<'a, 249>,
+    } (())
+}
+aci! {
+    /// `ACI_GATT_UPDATE_CHAR_VALUE_EXT` ([`opcode::ACI_GATT_UPDATE_CHAR_VALUE_EXT`]).
+    AciGattUpdateCharValueExt<'a>
+        = ACI_GATT_UPDATE_CHAR_VALUE_EXT AciGattUpdateCharValueExtParams {
+        /// The link to notify.
+        handle: ConnHandle,
+        service: u16,
+        /// The characteristic's declaration.
+        characteristic: u16,
+        /// One of [`update_type`](crate::update_type).
+        update_type: u8,
+        /// The whole value's length.
+        value_len: u16,
+        offset: u16,
+        value: Value<'a, 243>,
+    } (())
+}
+aci! {
+    /// `ACI_GATT_DISC_ALL_PRIMARY_SERVICES`.
+    AciGattDiscAllPrimaryServices = ACI_GATT_DISC_ALL_PRIMARY_SERVICES(ConnHandle) (status)
+}
+aci! {
+    /// `ACI_GATT_DISC_PRIMARY_SERVICE_BY_UUID`.
+    AciGattDiscPrimaryServiceByUuid
+        = ACI_GATT_DISC_PRIMARY_SERVICE_BY_UUID AciGattDiscPrimaryServiceByUuidParams {
+        handle: ConnHandle,
+        uuid: Uuid,
+    } (status)
+}
+aci! {
+    /// `ACI_GATT_DISC_ALL_CHAR_OF_SERVICE`.
+    AciGattDiscAllCharOfService
+        = ACI_GATT_DISC_ALL_CHAR_OF_SERVICE AciGattDiscAllCharOfServiceParams {
+        handle: ConnHandle,
+        start: u16,
+        end: u16,
+    } (status)
+}
+aci! {
+    /// `ACI_GATT_DISC_ALL_CHAR_DESC`: the descriptors after a characteristic's value.
+    AciGattDiscAllCharDesc = ACI_GATT_DISC_ALL_CHAR_DESC AciGattDiscAllCharDescParams {
+        handle: ConnHandle,
+        /// The characteristic's value.
+        value: u16,
+        end: u16,
+    } (status)
+}
+aci! {
+    /// `ACI_GATT_READ_CHAR_VALUE`.
+    AciGattReadCharValue = ACI_GATT_READ_CHAR_VALUE AciGattReadCharValueParams {
+        handle: ConnHandle,
+        attr: u16,
+    } (status)
+}
+aci! {
+    /// `ACI_GATT_WRITE_CHAR_VALUE`.
+    AciGattWriteCharValue<'a> = ACI_GATT_WRITE_CHAR_VALUE AciGattWriteCharValueParams {
+        handle: ConnHandle,
+        attr: u16,
+        value: Value<'a, 250>,
+    } (status)
+}
+aci! {
+    /// `ACI_GATT_WRITE_CHAR_DESC`.
+    AciGattWriteCharDesc<'a> = ACI_GATT_WRITE_CHAR_DESC AciGattWriteCharDescParams {
+        handle: ConnHandle,
+        attr: u16,
+        value: Value<'a, 250>,
+    } (status)
+}
+aci! {
+    /// `ACI_GATT_CONFIRM_INDICATION`: the answer to `GATT_INDICATION`.
+    AciGattConfirmIndication = ACI_GATT_CONFIRM_INDICATION(ConnHandle) (())
+}
+
+aci! {
+    /// `ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_REQ`: as the peripheral, asks the central for new
+    /// parameters.
+    AciL2capConnectionParameterUpdateReq
+        = ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_REQ AciL2capConnectionParameterUpdateReqParams {
+        handle: ConnHandle,
+        conn_interval_min: Duration<1_250>,
+        conn_interval_max: Duration<1_250>,
+        /// Connection events the peripheral may skip.
+        latency: u16,
+        supervision_timeout: Duration<10_000>,
+    } (status)
+}
+aci! {
+    /// `ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_RESP`: as the central, the answer to
+    /// `L2CAP_CONNECTION_UPDATE_REQ`; accepted, the chip updates the link to these parameters.
+    AciL2capConnectionParameterUpdateResp
+        = ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_RESP AciL2capConnectionParameterUpdateRespParams {
+        handle: ConnHandle,
+        conn_interval_min: Duration<1_250>,
+        conn_interval_max: Duration<1_250>,
+        /// Connection events the peripheral may skip.
+        latency: u16,
+        supervision_timeout: Duration<10_000>,
+        ce_length_min: Duration,
+        ce_length_max: Duration,
+        /// The request's.
+        identifier: u8,
+        accept: bool,
+    } (())
+}

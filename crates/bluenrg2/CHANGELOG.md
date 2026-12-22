@@ -8,6 +8,9 @@
 - `Event::from_params` and `VendorEvent::from_params`, the event in the parameters bt-hci's
   `EventPacket` holds.
 - `header_answered`, whether the chip gave an answer to a header or nothing drives the line.
+- `cmd`: ST's commands as bt-hci commands, which its `ExternalController` sends and matches to
+  their replies, with their parameters and return parameters typed.
+- `BleStatus` converts from bt-hci's `Error`, which misnames ST's codes.
 - `num_hci_cmd_pkts`, the commands the chip will take, on `Event::CommandComplete` and
   `Event::CommandStatus`; and bt-hci's `Opcode` at the crate root.
 - `defmt::Format` for the crate's types, behind the `defmt` feature.

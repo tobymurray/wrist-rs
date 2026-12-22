@@ -6,6 +6,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
+#[repr(C)]
 pub struct FirmwareDetails {
     /// The network-coprocessor (DTM) application: major, minor, patch.
     pub dtm_version: [u8; 3],
@@ -46,6 +47,7 @@ impl FirmwareDetails {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
+#[repr(C)]
 pub struct AnchorPeriod {
     pub anchor_period: u32,
     /// The longest slot a new link could still be given.
@@ -90,6 +92,7 @@ pub mod link_status {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
+#[repr(C)]
 pub struct LinkStatus {
     pub link_status: [u8; LINKS],
     /// A connection handle only where the link's state is [`link_status::PERIPHERAL`] or
