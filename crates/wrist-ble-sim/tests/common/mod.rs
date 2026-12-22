@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use wrist_ble::{AddrKind, AdvParams, BdAddr, BluetoothUuid, Capabilities, ConnHandle, Duration, Instant, Millis, PeerAddr};
+use wrist_ble::{AddrKind, AdvParams, BdAddr, BluetoothUuid, Capabilities, ConnHandle, Instant, Millis, PeerAddr};
 use wrist_ble::policy::chip::{self, ChipMachine};
 use wrist_ble::policy::goals::{Power, Want};
 use wrist_ble::policy::peripheral::{Ctx, Event, Peripheral};
@@ -53,7 +53,7 @@ pub fn sensor() -> ConnHandle {
     ConnHandle::new(1)
 }
 /// About once a second, in 0.625 ms units.
-pub const ADV_995: AdvParams = AdvParams { interval_min: Duration::from_u16(1592), interval_max: Duration::from_u16(1592), admits: Some(wrist_ble::Admits::Anyone) };
+pub const ADV_995: AdvParams = AdvParams { interval: wrist_ble::AdvInterval::new(1592, 1592).unwrap(), admits: Some(wrist_ble::Admits::Anyone) };
 
 pub const fn t(ms: u64) -> Instant {
     Instant(ms)

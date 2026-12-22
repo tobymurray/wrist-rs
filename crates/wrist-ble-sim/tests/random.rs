@@ -98,7 +98,7 @@ fn run(s: &mut Sim, script: &[(u32, Act)]) {
                 }
             }
             Act::Diverge(units) => s.fake.diverge(Box::new(move |_, c| match c {
-                Change::Advertise(Some(p)) if p.interval_min.as_u16() == units => Some(SchedKind::LengthFailed),
+                Change::Advertise(Some(p)) if p.interval.min().as_u16() == units => Some(SchedKind::LengthFailed),
                 _ => None,
             })),
         }

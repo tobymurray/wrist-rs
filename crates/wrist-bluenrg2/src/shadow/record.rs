@@ -6,7 +6,7 @@ use core::fmt::{self, Write};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal, Want, MAX_PERIPHERALS};
 use wrist_ble::policy::phone::MAX_PHONES;
 use wrist_ble::policy::profile::{self, Kind, Machine};
-use wrist_ble::{AddrKind, BdAddr, ConnHandle, Millis, PeerAddr, SixDigits, Slots};
+use wrist_ble::{AddrKind, BdAddr, ConnHandle, Millis, PeerAddr, ScanDuty, SixDigits};
 
 /// The most of a record's bytes kept; the rest is only counted.
 pub const KEPT: usize = 40;
@@ -490,8 +490,8 @@ pub fn encode_goals(g: &Goals, out: &mut [u8; GOALS_MAX]) -> usize {
     let mut n = 1;
     if let Some(s) = g.scan {
         out[n..n + 4].copy_from_slice(&s.duration.0.to_le_bytes());
-        out[n + 4..n + 6].copy_from_slice(&s.interval.as_u16().to_le_bytes());
-        out[n + 6..n + 8].copy_from_slice(&s.window.as_u16().to_le_bytes());
+        out[n + 4..n + 6].copy_from_slice(&s.duty.interval().as_u16().to_le_bytes());
+        out[n + 6..n + 8].copy_from_slice(&s.duty.window().as_u16().to_le_bytes());
         n += SCAN_LEN;
     }
     if wanted > 0 {
@@ -523,11 +523,7 @@ pub fn decode_goals(bytes: &[u8]) -> Option<Goals> {
     let scan = if bit(6) {
         let s = take(SCAN_LEN)?;
         let u16_at = |i: usize| u16::from_le_bytes([s[i], s[i + 1]]);
-        Some(ScanGoal {
-            duration: Millis(u32::from_le_bytes([s[0], s[1], s[2], s[3]])),
-            interval: Slots::from_u16(u16_at(4)),
-            window: Slots::from_u16(u16_at(6)),
-        })
+        Some(ScanGoal { duration: Millis(u32::from_le_bytes([s[0], s[1], s[2], s[3]])), duty: ScanDuty::new(u16_at(4), u16_at(6))? })
     } else {
         None
     };

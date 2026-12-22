@@ -3,6 +3,7 @@
 use wrist_bluenrg2::wake::ble::{due, scan, timing, Console, Power, State, Transfer};
 use wrist_bluenrg2::driver::Unanswered;
 use wrist_bluenrg2::wake::ble::{Outbox, LOST, RESENDS};
+use wrist_ble::AdvInterval;
 use wrist_bluenrg2::wake::earliest;
 
 const NOW: u64 = 1_000;
@@ -62,23 +63,14 @@ fn a_quiet_transfer_is_abandoned_on_time() {
     assert_eq!(due(&s), Some(6_000));
 }
 
-/// The phone's link is checked where the menu builds it.
-#[test]
-fn every_advertising_interval_is_inside_the_specification() {
-    for power in [Power::Cable, Power::Battery] {
-        let t = timing(power);
-        assert!((32..=16_384).contains(&t.advertise), "{t:?}");
-    }
-}
-
 #[test]
 fn battery_is_slow_and_a_cable_is_fast() {
     let idle = timing(Power::Battery);
     let cable = timing(Power::Cable);
-    assert!(idle.advertise >= 1_600, "about a second on battery");
+    assert!(idle.advertise.min().as_u16() >= 1_600, "about a second on battery");
     // An idle link wakes the radio at most about once a second.
     assert!(u32::from(idle.interval_min) * 125 / 100 * (1 + u32::from(idle.latency)) >= 500);
-    assert!(cable.advertise <= 160 && cable.interval_max <= 24 && cable.latency == 0);
+    assert!(cable.advertise.max().as_u16() <= 160 && cable.interval_max <= 24 && cable.latency == 0);
 }
 
 #[test]
@@ -496,16 +488,12 @@ fn a_held_chunk_is_dropped_at_a_clear_and_a_whole_line_gets_no_blank_one() {
 /// period that paces it, at every interval the watch advertises at.
 #[test]
 fn an_asked_for_scan_listens_through_each_advertising_period() {
-    let periods = [Power::Cable, Power::Battery].map(|p| timing(p).advertise);
-    for i in periods.into_iter().chain([792]) {
-        let s = scan(Some(i));
-        assert_eq!((s.interval, s.window), (i, i - i / 10), "{i}");
+    let periods = [Power::Cable, Power::Battery].map(|p| timing(p).advertise.min().as_u16());
+    for i in periods.into_iter().chain([792, 0x20, 0x4000]) {
+        let s = scan(AdvInterval::new(i, i));
+        assert_eq!((s.interval().as_u16(), s.window().as_u16()), (i, i - i / 10), "{i}");
     }
     assert_eq!(scan(None), scan(Some(timing(Power::Battery).advertise)));
-    for s in [scan(None), scan(Some(4)), scan(Some(0x4000))] {
-        // Core Specification limits: 2.5 ms to 10.24 s, window no longer than interval.
-        assert!((4..=0x4000).contains(&s.interval) && (4..=s.interval).contains(&s.window), "{s:?}");
-    }
 }
 
 #[test]

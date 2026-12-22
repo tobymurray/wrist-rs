@@ -3,7 +3,7 @@
 use bluenrg2::BleStatus;
 use bluenrg2::opcode::{ACI_GAP_CREATE_CONNECTION, ACI_GAP_TERMINATE_GAP_PROC, ACI_HAL_GET_FW_BUILD_NUMBER, HCI_READ_LOCAL_VERSION};
 use wrist_ble::conformance::Classified;
-use wrist_ble::{Activities, AdvParams, Anchor, CharDecl, Exclusion, Micros, Op, SchedKind, ServiceDecl, Slots, Snapshot, ServerTable, MAX_LINKS};
+use wrist_ble::{Activities, AdvParams, Anchor, CharDecl, Exclusion, Micros, Op, SchedKind, ServiceDecl, Snapshot, ServerTable, MAX_LINKS};
 use wrist_bluenrg2::driver::Reply;
 use wrist_bluenrg2::gatt::{Handles, FIRST_HANDLE};
 use wrist_bluenrg2::ops::refused;
@@ -16,7 +16,7 @@ static DIS: [CharDecl; 3] = device_information(b"selftest");
 static SERVICES: [ServiceDecl; 2] = services(&DIS);
 static SERVER: ServerTable = ServerTable { services: &SERVICES };
 
-const RESTORE: AdvParams = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), admits: Some(wrist_ble::Admits::Anyone) };
+const RESTORE: AdvParams = AdvParams { interval: wrist_ble::AdvInterval::new(160, 160).unwrap(), admits: Some(wrist_ble::Admits::Anyone) };
 
 /// The chip's end of the initiation.
 const DIRECT_DONE: &[u8] = &[0x04, 0xFF, 0x05, 0x07, 0x04, 0x40, 0x00, 0x00];
@@ -172,7 +172,7 @@ fn run(chip: &mut Chip) -> Outcome {
 }
 
 fn advertised(chip: &Chip) -> Vec<u16> {
-    chip.steps.iter().filter_map(|s| if let Step::Op(Op::Advertise(Some(p))) = s { Some(p.interval_min.as_u16()) } else { None }).collect()
+    chip.steps.iter().filter_map(|s| if let Step::Op(Op::Advertise(Some(p))) = s { Some(p.interval.min().as_u16()) } else { None }).collect()
 }
 
 #[test]
@@ -184,7 +184,7 @@ fn a_chip_as_the_model_has_it_passes_every_case_and_is_left_advertising_as_found
     assert_eq!(chip.advertising, Some(RESTORE));
     assert!(!chip.initiating);
     // Each interval on the menu once, then the refusal's and the restart's at the one found.
-    let mut menu: Vec<u16> = MENU.advertising.iter().map(|c| c.params.min.as_u16()).collect();
+    let mut menu: Vec<u16> = MENU.advertising.iter().map(|c| c.params.min().as_u16()).collect();
     menu.dedup();
     assert_eq!(advertised(&chip), [&menu[..], &[160, 160]].concat());
     assert_eq!(Outcome::Pass(10).to_string(), "pass: 10 cases");
@@ -324,7 +324,7 @@ fn the_tables_handles_are_those_measured_on_the_watch() {
 
 #[test]
 fn a_fractional_interval_is_named_to_the_tenth() {
-    let p = AdvParams { interval_min: Slots::from_u16(1636), interval_max: Slots::from_u16(1636), admits: Some(wrist_ble::Admits::Anyone) };
+    let p = AdvParams { interval: wrist_ble::AdvInterval::new(1636, 1636).unwrap(), admits: Some(wrist_ble::Admits::Anyone) };
     assert_eq!(Case::Advertising(p).to_string(), "advertising every 1022.5 ms");
 }
 

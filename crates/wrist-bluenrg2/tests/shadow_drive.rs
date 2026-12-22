@@ -116,7 +116,7 @@ fn the_cores_operation_waits_for_the_driver_and_its_answer() {
     assert!(s.issuing());
     s.advance(Instant(200));
     let op = s.issue().expect("advertising");
-    assert!(matches!(op, Op::Advertise(Some(AdvParams { interval_min, .. })) if interval_min == Slots::from_u16(160)), "{op:?}");
+    assert!(matches!(op, Op::Advertise(Some(AdvParams { interval, .. })) if interval.min() == Slots::from_u16(160)), "{op:?}");
     assert_eq!(s.issue(), None, "handed out once");
     s.advance(Instant(5_000));
     assert_eq!(s.issue(), None, "nothing more before its answer");
@@ -671,7 +671,7 @@ fn the_cores_view_is_kept_as_it_changes() {
     use wrist_bluenrg2::shadow::{record, trace};
     let mut s = driving();
     carry_out(&mut s, 100, Ok(OpId(1)));
-    let scan = ScanGoal { duration: wrist_ble::Millis::secs(5), interval: Slots::from_u16(160), window: Slots::from_u16(96) };
+    let scan = ScanGoal { duration: wrist_ble::Millis::secs(5), duty: wrist_ble::ScanDuty::new(160, 96).unwrap() };
     let strap = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
     s.set_goals(Instant(200), Goals { scan: Some(scan), peripherals: [Some(Want { profile: &HEART_RATE, peer: strap, priority: 0 }), None, None], ..goals() });
     let mut id = 2;

@@ -664,9 +664,9 @@ fn a_refusal_in_the_commands_reply_is_the_operation_refused() {
 fn a_cancel_answers_no_operation_asked_with_it() {
     use wrist_ble::policy::goals::{ScanGoal, Want};
     use wrist_ble::policy::profile::HEART_RATE;
-    use wrist_ble::{Millis, Slots};
+    use wrist_ble::Millis;
     let strap = Goals { peripherals: [Some(Want { profile: &HEART_RATE, peer: PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) }, priority: 0 }), None, None], ..goals() };
-    let scan = Goals { scan: Some(ScanGoal { duration: Millis(3000), interval: Slots::from_u16(64), window: Slots::from_u16(48) }), ..strap };
+    let scan = Goals { scan: Some(ScanGoal { duration: Millis(3000), duty: wrist_ble::ScanDuty::new(64, 48).unwrap() }), ..strap };
     let reply = |code: u16, status: u8| {
         let [lo, hi] = code.to_le_bytes();
         vec![0x04, 0x0E, 0x04, 0x01, lo, hi, status]

@@ -176,7 +176,7 @@ fn phone_status(state: &State, now: Instant) -> PhoneStatus {
         Chip::Ready(_) => match state.phones.links().map(|l| link_status(l, now)).min_by_key(|l| core::cmp::Reverse(telling(l))) {
             Some(link) => link,
             None => match state.radio.advertising {
-                Some(a) if a.connectable() => PhoneStatus::Discoverable { interval_ms: Some(a.interval_min.as_millis()) },
+                Some(a) if a.connectable() => PhoneStatus::Discoverable { interval_ms: Some(a.interval.min().as_millis()) },
                 _ if now.since(state.silent_since) <= REACHABLE_GAP => PhoneStatus::Discoverable { interval_ms: None },
                 _ => PhoneStatus::Unreachable {
                     reason: match state.phone_verdict {

@@ -123,14 +123,15 @@ fn every_unanswered_command_reads_apart() {
 #[test]
 fn ble_scan_takes_seconds_then_an_interval_and_window_in_ms() {
     use wrist_bluenrg2::console::parse_scan;
-    use wrist_bluenrg2::wake::ble::Scan;
+    use wrist_ble::ScanDuty;
+    let duty = |interval, window| ScanDuty::new(interval, window);
     assert_eq!(parse_scan(""), Some((10, None)));
     assert_eq!(parse_scan(" 5 "), Some((5, None)));
-    assert_eq!(parse_scan("5 100 50"), Some((5, Some(Scan { interval: 160, window: 80 }))));
+    assert_eq!(parse_scan("5 100 50"), Some((5, duty(160, 80))));
     // The Core Specification's ends: 2.5 ms (3 here) and 10.24 s.
-    assert_eq!(parse_scan("1 3 3"), Some((1, Some(Scan { interval: 4, window: 4 }))));
-    assert_eq!(parse_scan("10 10240 10240"), Some((10, Some(Scan { interval: 0x4000, window: 0x4000 }))));
-    for bad in ["0", "11", "x", "-1", "5 100", "5 100 101", "5 2 2", "5 10241 50", "5 100 2", "5 100 50 1", "5 a 50", "256"] {
+    assert_eq!(parse_scan("1 3 3"), Some((1, duty(4, 4))));
+    assert_eq!(parse_scan("10 10240 10240"), Some((10, duty(0x4000, 0x4000))));
+    for bad in ["0", "11", "x", "-1", "5 100", "5 100 101", "5 2 2", "5 10241 50", "5 100 2", "5 100 50 1", "5 a 50", "256", "5 4294967295 50"] {
         assert_eq!(parse_scan(bad), None, "{bad:?}");
     }
 }

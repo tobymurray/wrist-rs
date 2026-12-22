@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use wrist_ble::{Admits, AdvParams, BondOp, CharDecl, ConnHandle, ConnParams, DisconnectReason, LeConnRole, Op, Payload, ServerAttr, ServiceDecl, SixDigits, Slots};
+use wrist_ble::{Admits, AdvInterval, AdvParams, BondOp, CharDecl, ConnHandle, ConnParams, DisconnectReason, LeConnRole, Op, Payload, ServerAttr, ServiceDecl, SixDigits};
 use wrist_bluenrg2::commands::{command, MAX_PARAMS};
 use wrist_bluenrg2::gatt::Handles;
 use wrist_bluenrg2::wake::ble::server::{device_information, services, TX};
@@ -22,11 +22,7 @@ fn op_of(opcode: u16, p: &[u8]) -> Option<Op> {
     Some(match opcode {
         0xFC83 => {
             assert_eq!(&p[9..9 + NAME.len()], NAME);
-            Op::Advertise(Some(AdvParams {
-                interval_min: Slots::from_u16(u16_at(p, 1)),
-                interval_max: Slots::from_u16(u16_at(p, 3)),
-                admits: Some(Admits::Anyone),
-            }))
+            Op::Advertise(Some(AdvInterval::new(u16_at(p, 1), u16_at(p, 3)).unwrap().admitting(Admits::Anyone)))
         }
         0xFC81 => Op::Advertise(None),
         0xFD81 => Op::UpdateParams(
@@ -72,7 +68,7 @@ fn every_command_the_driver_sent_is_what_its_operation_encodes_to() {
 
 #[test]
 fn advertising_gives_its_interval_min_then_max() {
-    let range = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(1636), admits: Some(Admits::Anyone) };
+    let range = AdvParams { interval: wrist_ble::AdvInterval::new(160, 1636).unwrap(), admits: Some(Admits::Anyone) };
     let c = command(&Op::Advertise(Some(range)), NAME, |_| Some(LeConnRole::Peripheral), None).unwrap();
     assert_eq!(c.params()[..5], [0x00, 0xA0, 0x00, 0x64, 0x06]);
 }
@@ -81,7 +77,7 @@ fn advertising_gives_its_interval_min_then_max() {
 /// address, the whitelist for scan and connection requests, and no name.
 #[test]
 fn advertising_to_bonded_centrals_filters_by_the_whitelist() {
-    let bonded = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(1636), admits: Some(Admits::Bonded) };
+    let bonded = AdvParams { interval: wrist_ble::AdvInterval::new(160, 1636).unwrap(), admits: Some(Admits::Bonded) };
     let c = command(&Op::Advertise(Some(bonded)), NAME, |_| Some(LeConnRole::Peripheral), None).unwrap();
     assert_eq!((c.opcode, c.params()), (0xFC8C, &[0xA0, 0x00, 0x64, 0x06, 0x01, 0x03][..]));
     let anyone = command(&Op::Advertise(Some(AdvParams { admits: Some(Admits::Anyone), ..bonded })), NAME, |_| Some(LeConnRole::Peripheral), None).unwrap();
@@ -92,7 +88,7 @@ fn advertising_to_bonded_centrals_filters_by_the_whitelist() {
 /// decides who: only advertising to bonded centrals filters.
 #[test]
 fn only_advertising_to_bonded_centrals_filters() {
-    let at = |admits| AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), admits };
+    let at = |admits| AdvParams { interval: wrist_ble::AdvInterval::new(160, 160).unwrap(), admits };
     let read = |a: AdvParams| (a.connectable(), a.filters());
     assert_eq!([None, Some(Admits::Anyone), Some(Admits::Bonded)].map(|w| read(at(w))), [(false, false), (true, false), (true, true)]);
 }
@@ -159,7 +155,7 @@ fn a_disconnect_says_why() {
 fn what_no_command_here_carries_out_is_none() {
     let link = ConnHandle::new(0x0801);
     let params = ConnParams::new(12, 24, 0, 500, 4).unwrap();
-    let quiet = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), admits: None };
+    let quiet = AdvParams { interval: wrist_ble::AdvInterval::new(160, 160).unwrap(), admits: None };
     assert_eq!(command(&Op::Advertise(Some(quiet)), NAME, |_| Some(LeConnRole::Peripheral), None), None);
     assert_eq!(command(&Op::UpdateParams(link, params), NAME, |_| None, None), None);
     assert_eq!(command(&Op::Scan(None), NAME, |_| Some(LeConnRole::Peripheral), None), None);
@@ -247,8 +243,8 @@ fn the_shadow_reads_each_compared_operations_command_as_its_kind() {
     let mut t = Translator::new(wrist_bluenrg2::INFO);
     t.resynced(&[held(phone, LeConnRole::Peripheral), held(strap, LeConnRole::Central), None, None, None]);
     let params = ConnParams::new(12, 24, 0, 500, 4).unwrap();
-    let adv = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), admits: Some(Admits::Anyone) };
-    let scan = ScanParams { interval: Slots::from_u16(80), window: Slots::from_u16(40), active: true, duration: Millis(5_000) };
+    let adv = AdvParams { interval: wrist_ble::AdvInterval::new(160, 160).unwrap(), admits: Some(Admits::Anyone) };
+    let scan = ScanParams { duty: wrist_ble::ScanDuty::new(80, 40).unwrap(), active: true, duration: Millis(5_000) };
     let samples = |kind: OpKind| -> Vec<Op> {
         match kind {
             OpKind::Advertise => vec![Op::Advertise(Some(adv)), Op::Advertise(Some(AdvParams { admits: Some(Admits::Bonded), ..adv })), Op::Advertise(None)],

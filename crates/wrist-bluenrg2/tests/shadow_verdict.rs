@@ -1,7 +1,7 @@
 //! The verdict, told each side's actions as they come.
 
 use proptest::prelude::*;
-use wrist_ble::{AdvParams, ConnHandle, ConnParams, DisconnectReason, Op, OpKind, SixDigits, Slots};
+use wrist_ble::{AdvParams, ConnHandle, ConnParams, DisconnectReason, Op, OpKind, SixDigits};
 use wrist_bluenrg2::shadow::verdict::{Act, Disagreement, Verdict, NEAR, OPERATOR};
 use wrist_bluenrg2::shadow::DriverOp;
 
@@ -56,7 +56,7 @@ fn ask(min: u16, max: u16, latency: u16) -> Op {
 }
 
 fn advertise() -> Op {
-    Op::Advertise(Some(AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), admits: Some(wrist_ble::Admits::Anyone) }))
+    Op::Advertise(Some(AdvParams { interval: wrist_ble::AdvInterval::new(160, 160).unwrap(), admits: Some(wrist_ble::Admits::Anyone) }))
 }
 
 #[test]

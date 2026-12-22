@@ -364,7 +364,7 @@ impl Link<'_> {
     /// The interval the core's record advertises at, else its plan's, else the menu's first.
     fn advertising_interval(&self) -> u16 {
         let core = self.shadow.state().radio.advertising.or(self.shadow.target().activities.advertising);
-        core.map_or(MENU.advertising[0].params.min, |a| a.interval_min).as_u16()
+        core.map_or(MENU.advertising[0].params, |a| a.interval).min().as_u16()
     }
 
     /// Advertising at `interval`; whether the chip took it.
@@ -405,8 +405,10 @@ impl Link<'_> {
 
     /// `Op::Advertise`'s command at `interval`; the chip's status.
     async fn discoverable(&mut self, interval: u16) -> Result<u8, &'static str> {
-        let slots = wrist_ble::Slots::from_u16(interval);
-        let op = wrist_ble::Op::Advertise(Some(wrist_ble::AdvParams { interval_min: slots, interval_max: slots, admits: Some(wrist_ble::Admits::Anyone) }));
+        let Some(interval) = wrist_ble::AdvInterval::new(interval, interval) else {
+            return Err("not sent: an interval Bluetooth doesn't allow");
+        };
+        let op = wrist_ble::Op::Advertise(Some(interval.admitting(wrist_ble::Admits::Anyone)));
         let Some(c) = wrist_bluenrg2::commands::command(&op, DEVICE_NAME, |_| None, None) else {
             return Err("not sent: no command carries it out");
         };

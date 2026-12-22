@@ -67,8 +67,7 @@ fn the_core_advertises_at_the_drivers_interval() {
             let start = core.state.chip.starting().expect("a start in flight");
             run(&mut core, &mut ops, 0, Input::Started(start, Ok(INFO)));
             let Some(Op::Advertise(Some(a))) = ops.first() else { panic!("{ops:?}") };
-            let want = timing(wake_power).advertise;
-            assert_eq!((a.interval_min.as_u16(), a.interval_max.as_u16()), (want, want), "{power:?}, timed {timed:?}");
+            assert_eq!(a.interval, timing(wake_power).advertise, "{power:?}, timed {timed:?}");
         }
     }
 }

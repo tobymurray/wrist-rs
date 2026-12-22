@@ -2,7 +2,7 @@
 
 use wrist_ble::{
     AddrKind, AdvParams, BdAddr, BluetoothUuid, ConnHandle, ConnParams, DisconnectReason, DiscoverWhat, Failure, FailureKind, Interval,
-    LeConnRole, LinkParams, LinkStatus, Op, OpId, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, ResetCause, SchedKind, Slots, Reason,
+    LeConnRole, LinkParams, LinkStatus, Op, OpId, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, ResetCause, SchedKind, Reason,
     Timeout, MAX_LINKS,
 };
 use wrist_ble::Lost;
@@ -17,7 +17,7 @@ fn link(n: u16) -> ConnHandle {
     ConnHandle::new(0x0800 + n)
 }
 
-const ADV: AdvParams = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), admits: Some(wrist_ble::Admits::Anyone) };
+const ADV: AdvParams = AdvParams { interval: wrist_ble::AdvInterval::new(160, 160).unwrap(), admits: Some(wrist_ble::Admits::Anyone) };
 
 fn ask(l: ConnHandle) -> Op {
     let params = ConnParams::new(12, 24, 0, 500, 4).unwrap();

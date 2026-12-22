@@ -14,8 +14,8 @@ use wrist_ble_sim::now;
 use wrist_bluenrg2::Scheduler;
 use wrist_ble_sim::peers::{Answers, Keys, Os, Phone, Sensor};
 
-const ADV_100: AdvParams = AdvParams { interval_min: Duration::from_u16(160), interval_max: Duration::from_u16(160), admits: Some(wrist_ble::Admits::Anyone) };
-const ADV_995: AdvParams = AdvParams { interval_min: Duration::from_u16(1592), interval_max: Duration::from_u16(1592), admits: Some(wrist_ble::Admits::Anyone) };
+const ADV_100: AdvParams = AdvParams { interval: wrist_ble::AdvInterval::new(160, 160).unwrap(), admits: Some(wrist_ble::Admits::Anyone) };
+const ADV_995: AdvParams = AdvParams { interval: wrist_ble::AdvInterval::new(1592, 1592).unwrap(), admits: Some(wrist_ble::Admits::Anyone) };
 
 fn conn(units: u16) -> ConnParams {
     range(units, units)
@@ -235,7 +235,7 @@ fn a_refusal_carries_the_chips_code() {
     f.sensor_on(Sensor::strap(1));
     f.submit(Op::Connect(Sensor::strap(1).addr, conn(28))).unwrap();
     run(&mut f, 2_000);
-    let r = f.submit(Op::Advertise(Some(AdvParams { interval_min: Duration::from_u16(1636), interval_max: Duration::from_u16(1636), admits: Some(wrist_ble::Admits::Anyone) })));
+    let r = f.submit(Op::Advertise(Some(AdvParams { interval: wrist_ble::AdvInterval::new(1636, 1636).unwrap(), admits: Some(wrist_ble::Admits::Anyone) })));
     assert_eq!(r.map_err(|e| (e.kind, e.native)), Err((FailureKind::Schedule(SchedKind::IntervalTooLarge), 0x85)));
 }
 
@@ -348,7 +348,7 @@ fn every_refusal_reads_as_the_driver_reads_the_chips_code() {
     assert_eq!((again, again.kind), (refused(&ask, Some(LeConnRole::Central), BleStatus::COMMAND_DISALLOWED), FailureKind::Busy), "a central's second update");
 }
 
-const SCAN_30: ScanParams = ScanParams { interval: Duration::from_u16(160), window: Duration::from_u16(32), active: false, duration: Millis::secs(30) };
+const SCAN_30: ScanParams = ScanParams { duty: wrist_ble::ScanDuty::new(160, 32).unwrap(), active: false, duration: Millis::secs(30) };
 
 /// The events after the first `ScanDone`.
 fn after_scan_done(events: &[(Instant, RadioEvent)]) -> Option<&[(Instant, RadioEvent)]> {
@@ -907,7 +907,7 @@ fn advertising_is_checked_against_a_pending_retime() {
     let mut f = ready(17);
     let l = connect_link(&mut f, Sensor::strap(1), 400);
     f.submit(Op::UpdateParams(l, conn(24))).unwrap();
-    let r = f.submit(Op::Advertise(Some(AdvParams { interval_min: Duration::from_u16(792), interval_max: Duration::from_u16(792), admits: Some(wrist_ble::Admits::Anyone) })));
+    let r = f.submit(Op::Advertise(Some(AdvParams { interval: wrist_ble::AdvInterval::new(792, 792).unwrap(), admits: Some(wrist_ble::Admits::Anyone) })));
     assert_eq!(r.map_err(|e| (e.kind, e.native)), Err((FailureKind::Schedule(SchedKind::IntervalTooLarge), 0x85)));
 }
 

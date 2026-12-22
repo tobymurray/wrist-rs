@@ -146,7 +146,7 @@ fn another_central_or_a_new_bond_does_not_inherit_a_subscription() {
 #[test]
 fn back_to_cable_after_battery() {
     let mut s = Sim::started(3, on(Power::Cable));
-    let ms = |s: &Sim| s.fake.advertising().map(|a| a.interval_min.as_u16());
+    let ms = |s: &Sim| s.fake.advertising().map(|a| a.interval.min().as_u16());
     assert_eq!(ms(&s), Some(160));
     for (i, power) in [Power::Battery, Power::Cable, Power::Battery, Power::Cable].into_iter().enumerate() {
         if i == 1 {
@@ -207,10 +207,10 @@ fn a_phone_that_never_answers_the_ask_its_timeout_lost() {
 #[test]
 fn unpredicted_refusal_is_quarantined() {
     let mut s = Sim::new(5);
-    s.fake.diverge(Box::new(|_, c| matches!(c, Change::Advertise(Some(p)) if p.interval_min.as_u16() == 1636).then_some(SchedKind::LengthFailed)));
+    s.fake.diverge(Box::new(|_, c| matches!(c, Change::Advertise(Some(p)) if p.interval.min().as_u16() == 1636).then_some(SchedKind::LengthFailed)));
     s.goals(on(Power::Battery));
     s.run_for(Millis::mins(10));
-    assert_eq!(s.fake.advertising().map(|a| a.interval_min.as_u16()), Some(1592));
+    assert_eq!(s.fake.advertising().map(|a| a.interval.min().as_u16()), Some(1592));
     assert!(s.line().contains("phone=discoverable(995ms)"), "{}", s.line());
     assert_eq!(s.core.counters.divergences, 1);
     assert!(s.tells.iter().any(|(_, t)| *t == Tell::Divergence { kind: wrist_ble::OpKind::Advertise, native: 0x86 }));

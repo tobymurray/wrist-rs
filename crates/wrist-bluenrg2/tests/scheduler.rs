@@ -1,12 +1,12 @@
 //! The allocator against PM0257's own example and the refusals it predicts.
 
-use wrist_ble::{Activities, AdvParams, Admitted, Anchor, CentralSlot, Change, ConnParams, Duration, Exclusion, Micros, Millis, ScanParams, SchedKind, Schedule};
+use wrist_ble::{Activities, AdvParams, Admitted, Anchor, CentralSlot, Change, ConnParams, Exclusion, Micros, Millis, ScanParams, SchedKind, Schedule};
 use wrist_bluenrg2::{anchor, anchor_reading, native, Scheduler};
 
 const MS: u64 = 1_000_000;
 
 fn adv(units: u16) -> AdvParams {
-    AdvParams { interval_min: Duration::from_u16(units), interval_max: Duration::from_u16(units), admits: Some(wrist_ble::Admits::Anyone) }
+    AdvParams { interval: wrist_ble::AdvInterval::new(units, units).unwrap(), admits: Some(wrist_ble::Admits::Anyone) }
 }
 
 /// An interval range in ms, quarters of a ms allowed; connection event length in 0.625 ms units.
@@ -174,7 +174,7 @@ fn links_beyond_the_chips_count_are_refused() {
 }
 
 fn scan(units: u16) -> ScanParams {
-    ScanParams { interval: Duration::from_u16(units), window: Duration::from_u16(units), active: false, duration: Millis::secs(5) }
+    ScanParams { duty: wrist_ble::ScanDuty::new(units, units).unwrap(), active: false, duration: Millis::secs(5) }
 }
 
 #[test]
@@ -307,7 +307,7 @@ fn a_period_off_the_interval_grid_is_never_a_links_interval() {
 }
 
 fn duty(interval: u16, window: u16) -> ScanParams {
-    ScanParams { interval: Duration::from_u16(interval), window: Duration::from_u16(window), ..scan(interval) }
+    ScanParams { duty: wrist_ble::ScanDuty::new(interval, window).unwrap(), ..scan(interval) }
 }
 
 fn reading(period_us: u32, free_us: u32) -> Anchor {

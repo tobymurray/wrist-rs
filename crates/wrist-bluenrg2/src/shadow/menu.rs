@@ -3,7 +3,7 @@
 //! What the phone is asked for, and the cable's advertising, come from the driver's policy
 //! ([`crate::wake::ble::timing`]), so the two can't drift apart.
 
-use wrist_ble::{AdvInterval, ConnParams, Duration};
+use wrist_ble::{AdvInterval, ConnParams};
 use wrist_ble::policy::goals::Power;
 use wrist_ble::policy::plan::{Choice, Menu, When};
 use crate::wake::ble::{self as wake, timing, Timing};
@@ -11,8 +11,8 @@ use crate::wake::ble::{self as wake, timing, Timing};
 const CABLE: Timing = timing(wake::Power::Cable);
 const BATTERY: Timing = timing(wake::Power::Battery);
 
-const fn adv(ms_x8: u16) -> AdvInterval {
-    AdvInterval { min: Duration::from_u16(ms_x8), max: Duration::from_u16(ms_x8) }
+const fn adv(slots: u16) -> AdvInterval {
+    AdvInterval::new(slots, slots).unwrap()
 }
 
 /// A link as the core asks for it; `None` for one the Core Specification doesn't allow.
@@ -40,9 +40,9 @@ const fn when(power: Option<Power>, beside_central: Option<bool>, idle: Option<b
 /// (PM0257 §4.3, guidelines 2b and 4b), so `BATTERY.advertise` is offered only without one.
 pub const MENU: Menu = Menu {
     advertising: &[
-        Choice { params: adv(CABLE.advertise), when: when(Some(Power::Cable), Some(false), Some(false)), cost_ua: 150 },
+        Choice { params: CABLE.advertise, when: when(Some(Power::Cable), Some(false), Some(false)), cost_ua: 150 },
         Choice { params: adv(792), when: when(Some(Power::Cable), None, None), cost_ua: 30 },
-        Choice { params: adv(BATTERY.advertise), when: when(Some(Power::Battery), Some(false), Some(false)), cost_ua: 14 },
+        Choice { params: BATTERY.advertise, when: when(Some(Power::Battery), Some(false), Some(false)), cost_ua: 14 },
         Choice { params: adv(1592), when: when(None, None, Some(false)), cost_ua: 15 },
         Choice { params: adv(3992), when: when(None, None, None), cost_ua: 6 },
     ],

@@ -9,12 +9,12 @@ use wrist_ble::policy::plan::{fingerprint, Choice, Conflict, Menu, PlanInput, Pl
 use wrist_ble::policy::profile::HEART_RATE;
 use wrist_ble::policy::{CentralLink, State};
 use wrist_ble::{
-    Activities, AddrKind, AdvInterval, AdvParams, Admitted, BdAddr, CentralSlot, Change, ConnHandle, ConnParams, Duration, Instant, Micros, PeerAddr, SchedKind,
+    Activities, AddrKind, AdvInterval, AdvParams, Admitted, BdAddr, CentralSlot, Change, ConnHandle, ConnParams, Instant, Micros, PeerAddr, SchedKind,
     Schedule,
 };
 
-const ALONE_EVERY: AdvInterval = AdvInterval { min: Duration::from_u16(1_592), max: Duration::from_u16(1_592) };
-const BESIDE_EVERY: AdvInterval = AdvInterval { min: Duration::from_u16(3_992), max: Duration::from_u16(3_992) };
+const ALONE_EVERY: AdvInterval = AdvInterval::new(1_592, 1_592).unwrap();
+const BESIDE_EVERY: AdvInterval = AdvInterval::new(3_992, 3_992).unwrap();
 const ALONE: AdvParams = ALONE_EVERY.admitting(wrist_ble::Admits::Anyone);
 const BESIDE: AdvParams = BESIDE_EVERY.admitting(wrist_ble::Admits::Anyone);
 const CONNECTING: ConnParams = ConnParams::new(40, 40, 0, 400, 4).unwrap();
@@ -335,7 +335,7 @@ fn beside_a_phones_link_advertising_may_stop_to_change() {
         wrist_ble::Millis((CAPS.op_deadline)(k).0 + wrist_ble::policy::invariants::REACHABLE_GAP.0)
     }
     let caps = wrist_ble::Capabilities { op_deadline: slow, ..*CAPS };
-    let odd = AdvParams { interval_min: Duration::from_u16(800), interval_max: Duration::from_u16(800), ..ALONE };
+    let odd = AdvParams { interval: wrist_ble::AdvInterval::new(800, 800).unwrap(), ..ALONE };
     let plan = |s: &State| {
         let g = Goals { radio_on: true, phone: PhoneGoal { beside: true, ..Goals::OFF.phone }, ..Goals::OFF };
         TransitionPlanner.plan(&PlanInput { goals: &g, state: s, caps: &caps, schedule: &Slots::default(), menu: &MENU, refused: &Refused::EMPTY, now: t(0), scan: None })
