@@ -1775,9 +1775,8 @@ impl Link<'_> {
         self.tell_bonds(now);
         redraw();
         for bond in listed_before.iter().flat_map(|b| b.dropped(&now)) {
-            self.uart.write_str("[ble] the chip dropped the bond of ");
-            write_address(self.uart, bond);
-            self.uart.write_line(", its store full; pair it again");
+            let _ = write!(Text(self.uart), "[ble] {}", console::dropped(bond));
+            self.uart.write_line("");
         }
         if why == Listed::Disconnected && listed_before == Some(now) {
             return;

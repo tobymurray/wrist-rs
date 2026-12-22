@@ -5,6 +5,7 @@ use core::fmt::{self, Write as _};
 
 use wrist_ble::{Interval, Millis, ScanDuty};
 
+use crate::bonds::Dropped;
 use crate::driver::{Unanswered, REPLY_WITHIN_US};
 use crate::interval_ns;
 
@@ -98,6 +99,24 @@ impl fmt::Write for AddressText {
 impl fmt::Display for AddressText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+/// A bond the chip dropped, and why, as a line without its end.
+#[must_use]
+pub const fn dropped(bond: Dropped) -> DroppedText {
+    DroppedText(bond)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DroppedText(Dropped);
+
+impl fmt::Display for DroppedText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Dropped::Replaced { bond, by } => write!(f, "the bond of {} was replaced by that of {}, the same address with the other type", address(bond), address(by)),
+            Dropped::ForRoom(bond) => write!(f, "the chip dropped the bond of {}, its store full; pair it again", address(bond)),
+        }
     }
 }
 

@@ -65,9 +65,21 @@ impl Listing {
     }
 
     /// The bonds listed here that `after` no longer lists.
-    pub fn dropped<'a>(&'a self, after: &'a Listing) -> impl Iterator<Item = Address> + 'a {
-        bonded_devices(self.params()).filter(move |&bond| !listed(after.params(), bond))
+    pub fn dropped<'a>(&'a self, after: &'a Listing) -> impl Iterator<Item = Dropped> + 'a {
+        bonded_devices(self.params())
+            .filter(move |&bond| !listed(after.params(), bond))
+            .map(move |bond| after.bond_at(bond.addr).map_or(Dropped::ForRoom(bond), |by| Dropped::Replaced { bond, by }))
     }
+}
+
+/// A bond the chip no longer lists, and why it went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dropped {
+    /// `by` has its address bytes with the other type, and the chip keeps one bond per six bytes
+    /// (HARDWARE.md).
+    Replaced { bond: Address, by: Address },
+    /// The store was full.
+    ForRoom(Address),
 }
 
 /// `ACI_GAP_RESOLVE_PRIVATE_ADDR`: the identity address, without its type, of the bond whose key
