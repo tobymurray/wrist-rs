@@ -44,9 +44,22 @@ pub enum RadioEvent {
     ServerSubscribe { link: ConnHandle, attr: ServerAttr, cccd: Cccd },
     Report(AdvReport),
     ScanDone,
-    /// The chip dropped events: the core's view may be wrong until a [`Snapshot`].
-    EventsLost,
+    /// Events dropped: the core's view may be wrong until a [`Snapshot`].
+    EventsLost(Lost),
     Unknown { raw_code: u16 },
+}
+
+/// Why [`RadioEvent::EventsLost`] events were lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Lost {
+    /// The chip said it dropped them.
+    Chip,
+    /// The driver dropped them.
+    Driver,
+    /// A packet from the chip that no decoder can read.
+    Malformed,
+    /// A peer's value too long for a [`Payload`].
+    TooLong,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -1,7 +1,7 @@
 //! The operations the chip has taken: their ids, their deadlines, and what ends each.
 
 use bluenrg2::BleStatus;
-use wrist_ble::{ConnHandle, Failure, FailureKind, LeConnRole, LinkStatus, Op, OpId, OpKind, Outcome, PairingEvent, RadioEvent, SchedKind, MAX_LINKS};
+use wrist_ble::{ConnHandle, Failure, FailureKind, LeConnRole, LinkStatus, Lost, Op, OpId, OpKind, Outcome, PairingEvent, RadioEvent, SchedKind, MAX_LINKS};
 
 use crate::client::{Gathered, Piece};
 use crate::driver::Unanswered;
@@ -75,7 +75,7 @@ impl Links {
     pub fn saw(&mut self, event: &RadioEvent) {
         match *event {
             RadioEvent::Ready(_) | RadioEvent::ChipReset(_) => self.peripheral = [None; MAX_LINKS],
-            RadioEvent::EventsLost => self.down = [None; MAX_LINKS],
+            RadioEvent::EventsLost(_) => self.down = [None; MAX_LINKS],
             RadioEvent::LinkUp { link, role, .. } => {
                 self.forget_role(link);
                 if role == LeConnRole::Peripheral {
@@ -309,7 +309,7 @@ impl Ops {
     /// The next ending to report.
     pub fn ended(&mut self) -> Option<RadioEvent> {
         if core::mem::take(&mut self.lost) {
-            return Some(RadioEvent::EventsLost);
+            return Some(RadioEvent::EventsLost(Lost::Driver));
         }
         let (id, r) = self.ended[0].take()?;
         self.ended.rotate_left(1);

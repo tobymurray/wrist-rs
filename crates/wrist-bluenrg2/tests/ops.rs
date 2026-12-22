@@ -5,6 +5,7 @@ use wrist_ble::{
     LeConnRole, LinkParams, LinkStatus, Op, OpId, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, ResetCause, SchedKind, Slots, Reason,
     Timeout, MAX_LINKS,
 };
+use wrist_ble::Lost;
 use bluenrg2::BleStatus;
 use wrist_bluenrg2::driver::Unanswered;
 use wrist_bluenrg2::ops::{refusal, refused, unanswered, Ops, MAX_PENDING};
@@ -158,7 +159,7 @@ fn endings_past_what_the_queue_holds_are_lost_and_said_to_be() {
     for _ in 0..17 {
         ops.answered(&Op::Advertise(None), OK, 0).unwrap();
     }
-    assert_eq!(ops.ended(), Some(RadioEvent::EventsLost));
+    assert_eq!(ops.ended(), Some(RadioEvent::EventsLost(Lost::Driver)));
     assert_eq!(ops.ended(), Some(done(0)), "the oldest first");
 }
 
@@ -175,7 +176,7 @@ fn an_operation_taken_on_a_link_already_down_is_ended_at_once() {
     ops.saw(&RadioEvent::LinkUp { link: link(1), role: LeConnRole::Peripheral, peer, params: None });
     ops.answered(&ask(link(1)), OK, 9).unwrap();
     ops.saw(&RadioEvent::LinkDown { link: link(2), reason: Reason(0x13) });
-    ops.saw(&RadioEvent::EventsLost);
+    ops.saw(&RadioEvent::EventsLost(Lost::Driver));
     ops.answered(&ask(link(2)), OK, 9).unwrap();
     assert_eq!((ops.ended(), ops.due()), (None, Some(9)), "made again, the link holds an ask; after a loss, nothing is known to be down");
 }

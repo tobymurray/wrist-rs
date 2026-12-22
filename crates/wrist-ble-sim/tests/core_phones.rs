@@ -1,6 +1,7 @@
 //! Two centrals linked at once, `Core::step` driven input by input.
 
 use wrist_ble::policy::engine::{Core, Input};
+use wrist_ble::Lost;
 use wrist_ble::policy::goals::Goals;
 use wrist_ble::policy::phone::{Phones, ASK_TO_PAIR_AFTER};
 use wrist_ble::policy::status::{status, PhoneStatus};
@@ -225,13 +226,13 @@ fn a_resync_holds_each_central_the_chip_does() {
     };
     let mut h = Harness::new();
     h.up(1_000, first(), 1);
-    h.radio(2_000, RadioEvent::EventsLost);
+    h.radio(2_000, RadioEvent::EventsLost(Lost::Chip));
     h.at(2_000, snapshot([link(first(), 1, true), link(second(), 2, false)]));
     assert_eq!(h.core.state.holder(second()), Some(Holder::Phone(peer(2))));
     assert_eq!(h.core.state.radio.peripheral, 2);
     assert!(h.line().starts_with("[ble] status phone=connected+securing peers="), "{}", h.line());
     h.ops.clear();
-    h.radio(3_000, RadioEvent::EventsLost);
+    h.radio(3_000, RadioEvent::EventsLost(Lost::Chip));
     h.at(3_000, snapshot([link(second(), 2, true), None]));
     assert_eq!((h.core.state.holder(first()), h.core.state.holder(second())), (None, Some(Holder::Phone(peer(2)))));
     assert_eq!(h.core.state.radio.peripheral, 1);

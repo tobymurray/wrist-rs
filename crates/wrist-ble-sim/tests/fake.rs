@@ -4,6 +4,7 @@ use wrist_ble::{
     Activities, AdvParams, Cccd, Change, CharRef, ConnHandle, ConnParams, DiscoverWhat, Duration, FailureKind, Instant, LeConnRole, LinkParams, Millis, Op, Outcome,
     PairingStep, ParamRange, RadioEvent, Radio, ResetCause, ScanParams, SchedKind, ServerTable, Reason,
 };
+use wrist_ble::Lost;
 use std::path::Path;
 
 use bluenrg2::{BleStatus, Event};
@@ -845,7 +846,7 @@ fn lost_events_are_reported_and_the_snapshot_tells_the_truth() {
     f.phone_arrives(Phone::new(Os::Linux, 1));
     let events = run(&mut f, 5_000);
     assert_eq!(kinds(&events)[..1], ["other"]);
-    assert_eq!(events[0].1, RadioEvent::EventsLost);
+    assert_eq!(events[0].1, RadioEvent::EventsLost(Lost::Chip));
     let snap = f.snapshot();
     assert_eq!(snap.links.iter().flatten().filter(|l| l.role == LeConnRole::Peripheral).count(), 1);
     assert!(!snap.advertising);

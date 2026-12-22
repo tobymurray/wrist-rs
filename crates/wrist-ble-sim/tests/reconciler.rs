@@ -5,6 +5,7 @@ use wrist_ble::{
     AddrKind, BdAddr, ConnHandle, Duration, Failure, FailureKind, Instant, LeConnRole, LinkParams, Op, OpId, Outcome, PeerAddr,
     RadioEvent, Snapshot, Reason, MAX_LINKS,
 };
+use wrist_ble::Lost;
 use wrist_ble::policy::engine::{Core, Input, Omitted, Outputs, ASKS_PER_WANT, BUSY_BUDGET};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::policy::phone::SETTLE;
@@ -291,7 +292,7 @@ fn a_resync_keeps_the_link_closed_to_asks_after_the_chips_timeout() {
     let mut b = asked_on_battery();
     b.accept();
     b.at(31_000, Input::Radio(RadioEvent::ParamsUnanswered { link: link() }));
-    assert!(b.at(32_000, Input::Radio(RadioEvent::EventsLost)).snapshot);
+    assert!(b.at(32_000, Input::Radio(RadioEvent::EventsLost(Lost::Chip))).snapshot);
     let mut links = [None; MAX_LINKS];
     links[0] = Some(wrist_ble::LinkStatus { link: link(), role: LeConnRole::Peripheral, peer: phone(), encrypted: Some(true) });
     assert_eq!(b.at(32_001, Input::Snapshot(Ok(Snapshot { at: Instant(32_001), links, advertising: false, scanning: false, initiating: false, anchor: None }))).op, None);
@@ -305,7 +306,7 @@ fn a_resync_onto_another_link_asks_it_after_the_chips_timeout_on_the_last() {
     let mut b = asked_on_battery();
     b.accept();
     b.at(31_000, Input::Radio(RadioEvent::ParamsUnanswered { link: link() }));
-    assert!(b.at(32_000, Input::Radio(RadioEvent::EventsLost)).snapshot);
+    assert!(b.at(32_000, Input::Radio(RadioEvent::EventsLost(Lost::Chip))).snapshot);
     let other = ConnHandle::new(0x802);
     let mut links = [None; MAX_LINKS];
     links[0] = Some(wrist_ble::LinkStatus { link: other, role: LeConnRole::Peripheral, peer: phone(), encrypted: Some(true) });
@@ -615,7 +616,7 @@ fn a_link_a_resync_finds_again_is_judged_afresh() {
     b.phone_up(1_000);
     let out = b.at(1_300, Input::Radio(RadioEvent::Encryption { link: link(), on: Ok(true) }));
     assert_eq!(out.op, None, "30 ms fits the cable's ask: {out:?}");
-    let out = b.at(2_000, Input::Radio(RadioEvent::EventsLost));
+    let out = b.at(2_000, Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     assert!(out.snapshot);
     let mut links = [None; MAX_LINKS];
     links[0] = Some(wrist_ble::LinkStatus { link: link(), role: LeConnRole::Peripheral, peer: phone(), encrypted: Some(true) });
@@ -796,7 +797,7 @@ fn the_consoles_ask_ends_with_its_link_or_the_menus_ask() {
 #[test]
 fn the_consoles_ask_ends_with_a_resync() {
     let resync = |b: &mut Bench, ms: u64, encrypted: bool| {
-        b.at(ms, Input::Radio(RadioEvent::EventsLost));
+        b.at(ms, Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
         let mut links = [None; MAX_LINKS];
         links[0] = Some(wrist_ble::LinkStatus { link: link(), role: LeConnRole::Peripheral, peer: phone(), encrypted: Some(encrypted) });
         b.at(ms + 1, Input::Snapshot(Ok(Snapshot { at: Instant(ms + 1), links, advertising: false, scanning: false, initiating: false, anchor: None })))
@@ -1111,7 +1112,7 @@ fn a_refusal_while_the_parameters_are_unknown_is_asked_again() {
     let mut b = Bench::new(cable());
     b.phone_up(1_000);
     assert_eq!(b.encrypted(1_300).op, None, "30 ms fits the cable's ask");
-    assert!(b.at(2_000, Input::Radio(RadioEvent::EventsLost)).snapshot);
+    assert!(b.at(2_000, Input::Radio(RadioEvent::EventsLost(Lost::Chip))).snapshot);
     let mut links = [None; MAX_LINKS];
     links[0] = Some(wrist_ble::LinkStatus { link: link(), role: LeConnRole::Peripheral, peer: phone(), encrypted: Some(true) });
     let out = b.at(2_001, Input::Snapshot(Ok(Snapshot { at: Instant(2_001), links, advertising: false, scanning: false, initiating: false, anchor: None })));
@@ -1147,7 +1148,7 @@ fn a_fit_after_a_refusal_waits_the_settle_when_the_phone_moves_off() {
     let mut b = Bench::new(cable());
     b.phone_up(1_000);
     assert_eq!(b.encrypted(1_300).op, None);
-    assert!(b.at(2_000, Input::Radio(RadioEvent::EventsLost)).snapshot);
+    assert!(b.at(2_000, Input::Radio(RadioEvent::EventsLost(Lost::Chip))).snapshot);
     let mut links = [None; MAX_LINKS];
     links[0] = Some(wrist_ble::LinkStatus { link: link(), role: LeConnRole::Peripheral, peer: phone(), encrypted: Some(true) });
     let out = b.at(2_001, Input::Snapshot(Ok(Snapshot { at: Instant(2_001), links, advertising: false, scanning: false, initiating: false, anchor: None })));
@@ -1185,7 +1186,7 @@ fn a_refusal_ends_with_its_want() {
     let mut b = Bench::new(battery());
     b.phone_up_at(1_000, BATTERY);
     assert_eq!(b.encrypted(1_300).op, None);
-    assert!(b.at(2_000, Input::Radio(RadioEvent::EventsLost)).snapshot);
+    assert!(b.at(2_000, Input::Radio(RadioEvent::EventsLost(Lost::Chip))).snapshot);
     let mut links = [None; MAX_LINKS];
     links[0] = Some(wrist_ble::LinkStatus { link: link(), role: LeConnRole::Peripheral, peer: phone(), encrypted: Some(true) });
     b.at(2_001, Input::Snapshot(Ok(Snapshot { at: Instant(2_001), links, advertising: false, scanning: false, initiating: false, anchor: None })));

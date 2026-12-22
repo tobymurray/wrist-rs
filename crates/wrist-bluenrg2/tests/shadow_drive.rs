@@ -6,6 +6,7 @@ use wrist_ble::{
     AddrKind, AdvParams, BdAddr, ConnHandle, Fault, Instant, LeConnRole, LinkStatus, Op, OpId, Outcome, PeerAddr, RadioEvent,
     Slots, Snapshot, MAX_LINKS,
 };
+use wrist_ble::Lost;
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::policy::phone::{PhoneLink, Security, ASK_TO_PAIR_AFTER};
@@ -291,7 +292,7 @@ fn a_link_lost_with_the_drivers_dropped_read_is_found_and_its_end_readvertised()
     let mut s = driving();
     carry_out(&mut s, 100, Ok(OpId(1)));
     assert!(s.state().radio.advertising.is_some());
-    s.reported(Instant(1_000), RadioEvent::EventsLost);
+    s.reported(Instant(1_000), RadioEvent::EventsLost(Lost::Driver));
     assert!(s.take_snapshot());
     s.snapshotted(Instant(1_010), Ok(snapshot(Some(link()), false)));
     assert_eq!(s.state().radio.advertising, None);
@@ -305,9 +306,9 @@ fn a_link_lost_with_the_drivers_dropped_read_is_found_and_its_end_readvertised()
 fn a_snapshot_asked_for_while_one_is_taken_is_taken_after_it() {
     let mut s = driving();
     carry_out(&mut s, 100, Ok(OpId(1)));
-    s.reported(Instant(1_000), RadioEvent::EventsLost);
+    s.reported(Instant(1_000), RadioEvent::EventsLost(Lost::Driver));
     assert!(s.take_snapshot());
-    s.reported(Instant(1_005), RadioEvent::EventsLost);
+    s.reported(Instant(1_005), RadioEvent::EventsLost(Lost::Driver));
     s.snapshotted(Instant(1_010), Ok(snapshot(None, true)));
     assert!(s.take_snapshot());
 }
@@ -317,7 +318,7 @@ fn a_snapshot_asked_for_while_one_is_taken_is_taken_after_it() {
 fn a_failed_snapshot_changes_nothing() {
     let mut s = driving();
     carry_out(&mut s, 100, Ok(OpId(1)));
-    s.reported(Instant(1_000), RadioEvent::EventsLost);
+    s.reported(Instant(1_000), RadioEvent::EventsLost(Lost::Driver));
     assert!(s.take_snapshot());
     s.snapshotted(Instant(1_010), Err(Fault::Silent));
     assert!(!s.snapshot_wanted());
@@ -333,7 +334,7 @@ fn a_shadow_takes_no_lost_read_of_the_drivers() {
     let mut s = Shadow::new(INFO, Goals::OFF, Log::default());
     s.set_goals(Instant(0), goals());
     s.boot(Instant(100), BOOTED);
-    s.reported(Instant(1_000), RadioEvent::EventsLost);
+    s.reported(Instant(1_000), RadioEvent::EventsLost(Lost::Driver));
     assert_eq!(s.observer.snapshots, 0);
     assert!(!s.snapshot_wanted());
 }
@@ -447,7 +448,7 @@ fn a_selftest_holding_the_chip_is_not_the_cores_and_ends_in_a_snapshot() {
     s.command(Instant(1_010), start.0, &start.1);
     s.command(Instant(1_020), SECURITY_REQ, &[0x01, 0x08]);
     s.reported(Instant(1_020), RadioEvent::Done(OpId(7), Ok(Outcome::Done)));
-    s.reported(Instant(1_020), RadioEvent::EventsLost);
+    s.reported(Instant(1_020), RadioEvent::EventsLost(Lost::Driver));
     // The selftest's own start, and its initiation ended with Unknown Connection Identifier.
     s.resetting();
     s.boot(Instant(1_500), BOOTED);

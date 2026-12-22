@@ -6,7 +6,7 @@ use std::collections::{BinaryHeap, VecDeque};
 
 use wrist_ble::{
     Activities, AdvParams, AdvReport, AttRef, BondOp, Bytes, Cccd, Change, ChipInfo, ConnHandle, ConnParams, DiscoverWhat,
-    Duration, Failure, FailureKind, Instant, LeConnRole, LinkParams, LinkStatus, Micros, Millis, Op, OpId, OpKind, Outcome, PairingEvent,
+    Duration, Failure, FailureKind, Instant, LeConnRole, LinkParams, LinkStatus, Lost, Micros, Millis, Op, OpId, OpKind, Outcome, PairingEvent,
     PairingStep, PeerAddr, RadioEvent, ResetCause, ScanParams, SchedKind, Schedule, ServerAttr, ServiceRef, CharRef, Snapshot, Reason,
     SixDigits, MAX_LINKS,
 };
@@ -1474,7 +1474,7 @@ impl Fake {
     fn emit(&mut self, e: RadioEvent) {
         if self.lose > 0 {
             self.lose -= 1;
-            self.out.push_back((self.now, RadioEvent::EventsLost));
+            self.out.push_back((self.now, RadioEvent::EventsLost(Lost::Chip)));
             return;
         }
         self.out.push_back((self.now, e));

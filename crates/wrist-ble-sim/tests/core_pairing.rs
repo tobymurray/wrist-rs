@@ -2,6 +2,7 @@
 //! kept to the bonds, `Core::step` driven input by input.
 
 use wrist_ble::policy::engine::{Core, Input};
+use wrist_ble::Lost;
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Want};
 use wrist_ble::policy::profile::HEART_RATE;
 use wrist_ble::policy::pairing::PAIRING_WINDOW;
@@ -311,7 +312,7 @@ fn the_whitelist_is_made_again_after_a_restart_and_a_resync() {
     h.radio(10_000, RadioEvent::ChipReset(ResetCause::Watchdog));
     h.start();
     assert_eq!(h.took(), ["whitelist", "advertise bonded"], "the bonds are the core's to remember across it");
-    h.radio(20_000, RadioEvent::EventsLost);
+    h.radio(20_000, RadioEvent::EventsLost(Lost::Chip));
     let advertising = Snapshot { at: h.now, links: [None; wrist_ble::MAX_LINKS], advertising: true, scanning: false, initiating: false, anchor: None };
     h.step(Input::Snapshot(Ok(advertising)));
     assert_eq!(h.took(), ["stop", "whitelist", "advertise bonded"]);
@@ -479,7 +480,7 @@ fn a_linked_central_pairs_while_closed_the_wearer_asked() {
 fn a_resync_leaves_the_window_open() {
     let mut h = Harness::bonded(1);
     h.at(10_000, Input::Pairing(true));
-    h.radio(20_000, RadioEvent::EventsLost);
+    h.radio(20_000, RadioEvent::EventsLost(Lost::Chip));
     let link = LinkStatus { link: first(), role: LeConnRole::Peripheral, peer: peer(1), encrypted: Some(true) };
     let mut links = [None; wrist_ble::MAX_LINKS];
     links[0] = Some(link);

@@ -9,7 +9,7 @@ pub mod verdict;
 
 use bluenrg2::opcode;
 use wrist_ble::{
-    AddrKind, BdAddr, ChipInfo, ConnHandle, ConnParams, Failure, FailureKind, Fault, Instant, LeConnRole, LinkParams, LinkStatus, Op, OpId, OpKind, Outcome, PeerAddr, RadioEvent, SixDigits,
+    AddrKind, BdAddr, ChipInfo, ConnHandle, ConnParams, Failure, FailureKind, Fault, Instant, LeConnRole, LinkParams, LinkStatus, Lost, Op, OpId, OpKind, Outcome, PeerAddr, RadioEvent, SixDigits,
     Snapshot, MAX_LINKS,
 };
 use wrist_ble::policy::chip::Action;
@@ -144,12 +144,15 @@ pub enum Unread {
 }
 
 impl Unread {
-    /// Whether the core, told `e` for `packet`, could not read it.
+    /// Whether the core, told `e`, could not read the packet it came from.
     #[must_use]
-    pub fn of(packet: &[u8], e: &RadioEvent) -> Option<Self> {
+    pub const fn of(e: &RadioEvent) -> Option<Self> {
         match *e {
             RadioEvent::Unknown { raw_code } => Some(Self::Unknown(raw_code)),
-            RadioEvent::EventsLost if matches!(bluenrg2::parse(packet), bluenrg2::Event::Malformed(_)) => Some(Self::Malformed),
+            RadioEvent::EventsLost(why) => match why {
+                Lost::Malformed => Some(Self::Malformed),
+                Lost::Chip | Lost::Driver | Lost::TooLong => None,
+            },
             _ => None,
         }
     }
@@ -405,15 +408,16 @@ impl<O: Observer> Shadow<O> {
     pub fn lost_read(&mut self, at: Instant) {
         self.advance(at);
         self.driver_snapshots = true;
-        self.links.saw(&RadioEvent::EventsLost);
-        self.observer.event(self.now, &RadioEvent::EventsLost);
-        self.feed(Input::Radio(RadioEvent::EventsLost));
+        let e = RadioEvent::EventsLost(Lost::Driver);
+        self.links.saw(&e);
+        self.observer.event(self.now, &e);
+        self.feed(Input::Radio(e));
     }
 
     /// What the driver itself reports, an operation's end or packets it dropped, taken in
     /// [`Mode::Drive`] only, as the shadow's own operations have ids of their own.
     pub fn reported(&mut self, at: Instant, e: RadioEvent) {
-        if let (Mode::Drive, false, RadioEvent::Done(..) | RadioEvent::EventsLost) = (self.mode, self.testing, e) {
+        if let (Mode::Drive, false, RadioEvent::Done(..) | RadioEvent::EventsLost(_)) = (self.mode, self.testing, e) {
             self.advance(at);
             self.observer.event(self.now, &e);
             self.feed(Input::Radio(e));
@@ -837,10 +841,10 @@ impl<O: Observer> Shadow<O> {
         if matches!(e, RadioEvent::Ready(_) | RadioEvent::ChipReset(_)) && core::mem::take(&mut self.boot_owed) {
             return;
         }
-        if self.testing && matches!(e, RadioEvent::Unknown { .. } | RadioEvent::EventsLost) {
+        if self.testing && matches!(e, RadioEvent::Unknown { .. } | RadioEvent::EventsLost(_)) {
             return;
         }
-        if let Some(what) = Unread::of(packet, &e) {
+        if let Some(what) = Unread::of(&e) {
             self.observer.unread(self.now, what);
         }
         match e {
