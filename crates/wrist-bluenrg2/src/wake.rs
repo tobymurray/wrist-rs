@@ -179,12 +179,9 @@ pub mod ble {
         }
 
         /// Takes console output; how many lines it lost for want of room.
-        pub fn feed(&mut self, mut bytes: &[u8], sink: &mut impl Sink) -> u32 {
+        pub fn feed(&mut self, bytes: &[u8], sink: &mut impl Sink) -> u32 {
             let mut lost = 0;
-            while !bytes.is_empty() {
-                let end = bytes.iter().position(|&b| b == b'\n').map_or(bytes.len(), |i| i + 1);
-                let (mut piece, rest) = bytes.split_at(end);
-                bytes = rest;
+            for mut piece in bytes.split_inclusive(|&b| b == b'\n') {
                 let ends = piece.last() == Some(&b'\n');
                 while !self.dropping && !piece.is_empty() {
                     if self.len == N && !self.put(sink) {

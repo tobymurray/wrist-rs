@@ -1,5 +1,7 @@
 //! A console command's output, held while it runs and let out a line at a time.
 
+use core::fmt;
+
 /// Room a line let out into a slow sink leaves for output that cannot wait.
 pub const HEADROOM: usize = 2048;
 
@@ -79,8 +81,7 @@ impl<const N: usize> Held<N> {
     /// `\n`, else all that is held.
     #[must_use]
     pub fn next_len(&self) -> usize {
-        let rest = &self.buf[self.out..self.len];
-        rest.iter().position(|&b| b == b'\n').map_or(rest.len(), |i| i + 1)
+        line_len(&self.buf[self.out..self.len])
     }
 
     /// Copies out what is held up to and including its next `\n`, at most `piece.len()` bytes;
@@ -88,7 +89,7 @@ impl<const N: usize> Held<N> {
     pub fn take(&mut self, piece: &mut [u8]) -> (usize, bool) {
         let rest = &self.buf[self.out..self.len];
         let rest = &rest[..rest.len().min(piece.len())];
-        let n = rest.iter().position(|&b| b == b'\n').map_or(rest.len(), |i| i + 1);
+        let n = line_len(rest);
         piece[..n].copy_from_slice(&rest[..n]);
         self.out += n;
         if self.out == self.len {
@@ -96,6 +97,12 @@ impl<const N: usize> Held<N> {
         }
         (n, self.len > 0)
     }
+}
+
+/// How much of `bytes` is its first line: up to and including its first `\n`, or all of it when
+/// it has none.
+fn line_len(bytes: &[u8]) -> usize {
+    bytes.iter().position(|&b| b == b'\n').map_or(bytes.len(), |i| i + 1)
 }
 
 /// How much of `bytes` is whole lines: up to and including its last `\n`, or all of it when it
@@ -174,26 +181,45 @@ impl Cut {
 /// The furthest [`Log::read`] looks for the end of a line it lost the start of.
 pub const SKIP_MAX: u64 = 512;
 
-/// `seconds.millis `, its digits in 32-bit arithmetic: the watch has no 64-bit divide.
-fn stamp(now_ms: u64, out: &mut [u8; 16]) -> &[u8] {
+/// An uptime as `seconds.millis`, its digits in 32-bit arithmetic: the watch has no 64-bit divide.
+#[must_use]
+pub fn uptime(now_ms: u64) -> Uptime {
     let digit = |v: u32| b'0' + u8::try_from(v % 10).unwrap_or(0);
     let (mut s, mut ms) = (u32::try_from(now_ms / 1000).unwrap_or(u32::MAX), u32::try_from(now_ms % 1000).unwrap_or(0));
-    let mut i = 15;
-    out[i] = b' ';
+    let mut text = [b'.'; 14];
+    let mut i = text.len();
     for _ in 0..3 {
         i -= 1;
-        out[i] = digit(ms);
+        text[i] = digit(ms);
         ms /= 10;
     }
     i -= 1;
-    out[i] = b'.';
     loop {
         i -= 1;
-        out[i] = digit(s);
+        text[i] = digit(s);
         s /= 10;
         if s == 0 {
-            return &out[i..];
+            return Uptime { text, from: i };
         }
+    }
+}
+
+/// What [`uptime`] writes.
+#[derive(Clone, Copy, Debug)]
+pub struct Uptime {
+    text: [u8; 14],
+    from: usize,
+}
+
+impl Uptime {
+    fn bytes(&self) -> &[u8] {
+        &self.text[self.from..]
+    }
+}
+
+impl fmt::Display for Uptime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(core::str::from_utf8(self.bytes()).unwrap_or("?"))
     }
 }
 
@@ -258,7 +284,8 @@ impl<const N: usize> Log<N> {
         for run in bytes.split_inclusive(|&b| b == b'\n') {
             for part in run.split(|&b| b == b'\r').filter(|p| !p.is_empty()) {
                 if !self.mid_line {
-                    self.push_all(stamp(now_ms, &mut [0; 16]));
+                    self.push_all(uptime(now_ms).bytes());
+                    self.push_all(b" ");
                 }
                 self.push_all(part);
                 self.mid_line = part.last() != Some(&b'\n');
@@ -295,5 +322,102 @@ impl<const N: usize> Log<N> {
         }
         let len = if from + (n as u64) < until { whole_lines(&out[..n]) } else { n };
         Read { from, len }
+    }
+}
+
+/// The position `log` or `ble dump` starts from: 0 for nothing after it, `n` for `since <n>`, and
+/// `None` for anything else.
+#[must_use]
+pub fn since(args: &[u8]) -> Option<u64> {
+    let text = core::str::from_utf8(args).unwrap_or("").trim();
+    if text.is_empty() {
+        return Some(0);
+    }
+    text.strip_prefix("since")?.trim().parse().ok()
+}
+
+/// `log since <n>`'s answer: what a [`Log`] keeps from `n` to its last line end as it was asked,
+/// between the lines [`Replay::head`] and [`Replay::tail`].
+pub struct Replay {
+    asked: u64,
+    at: u64,
+    end: u64,
+    lost: u64,
+    mid_line: bool,
+}
+
+/// A piece of a [`Replay`], and where it falls in its line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub len: usize,
+    pub starts_line: bool,
+    pub ends_line: bool,
+}
+
+impl Replay {
+    /// From the start when `asked` is past the end, as after a restart.
+    #[must_use]
+    pub fn new<const N: usize>(log: &Log<N>, asked: u64) -> Self {
+        let end = log.line_end();
+        Self { asked, at: if asked > end { 0 } else { asked }, end, lost: 0, mid_line: false }
+    }
+
+    /// Copies the next piece to the start of `out`; `None` once all of it has gone.
+    pub fn next<const N: usize>(&mut self, log: &Log<N>, out: &mut [u8]) -> Option<Piece> {
+        if self.at >= self.end {
+            return None;
+        }
+        let r = log.read(self.at, self.end, out);
+        self.lost += r.from.saturating_sub(self.at);
+        self.at = r.from + r.len as u64;
+        let last = out[..r.len].last()?;
+        let starts_line = !self.mid_line;
+        self.mid_line = *last != b'\n';
+        Some(Piece { len: r.len, starts_line, ends_line: !self.mid_line })
+    }
+
+    /// The answer's first line, without its end.
+    #[must_use]
+    pub fn head(&self) -> impl fmt::Display {
+        Head { asked: self.asked, restarted: self.asked > self.end }
+    }
+
+    /// The answer's last line, without its end: the position to ask from next, the uptime now, the
+    /// bytes overwritten before they were read, and the lines the caller saw `dropped`.
+    #[must_use]
+    pub fn tail(&self, now_ms: u64, dropped: u32) -> impl fmt::Display {
+        Tail { next: self.end, at: uptime(now_ms), lost: self.lost, dropped }
+    }
+}
+
+struct Head {
+    asked: u64,
+    restarted: bool,
+}
+
+impl fmt::Display for Head {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[log] since {}", self.asked)?;
+        f.write_str(if self.restarted { ": past the end, so from the start (the watch restarted)" } else { "" })
+    }
+}
+
+struct Tail {
+    next: u64,
+    at: Uptime,
+    lost: u64,
+    dropped: u32,
+}
+
+impl fmt::Display for Tail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[log] next {} at {}", self.next, self.at)?;
+        if self.lost > 0 {
+            write!(f, ", {} bytes lost", self.lost)?;
+        }
+        if self.dropped > 0 {
+            write!(f, ", {} lines dropped on the way", self.dropped)?;
+        }
+        Ok(())
     }
 }

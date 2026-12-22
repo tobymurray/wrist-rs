@@ -118,13 +118,7 @@ static DROPPED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::n
 /// pace, unrecorded themselves, then `[ble] dump next <n> at <uptime>`. The records are held
 /// while they go out, so the dump's own notifications cannot push them out.
 pub async fn dump(args: &[u8], uart: Uart) {
-    let text = core::str::from_utf8(args).unwrap_or("").trim();
-    let since = match text.strip_prefix("since") {
-        _ if text.is_empty() => Some(0),
-        Some(n) => n.trim().parse::<u64>().ok(),
-        None => None,
-    };
-    let Some(since) = since else {
+    let Some(since) = wrist_logic::console::since(args) else {
         return uart.write_line("[ble] usage: ble dump [since <n>]");
     };
     let mut dump = RECORDS.lock(|r| {
@@ -140,7 +134,7 @@ pub async fn dump(args: &[u8], uart: Uart) {
     let refused = RECORDS.lock(|r| r.borrow_mut().release(ms));
     let (at, lost) = (dump.at(), dump.lost());
     let mut line = Line::new();
-    let _ = write!(line, "[ble] dump next {at} at {}.{:03}", ms / 1000, ms % 1000);
+    let _ = write!(line, "[ble] dump next {at} at {}", wrist_logic::console::uptime(ms));
     if lost > 0 {
         let _ = write!(line, ", {lost} bytes lost");
     }

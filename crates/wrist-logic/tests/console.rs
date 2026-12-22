@@ -1,4 +1,4 @@
-use wrist_logic::console::{room, Held, Log, Outlet, Read, HEADROOM, STALL_MS};
+use wrist_logic::console::{room, since, uptime, Held, Log, Outlet, Piece, Read, Replay, HEADROOM, STALL_MS};
 
 /// Each release as the console's task makes it: pieces up to a line's end.
 fn releases<const N: usize>(held: &mut Held<N>, piece: usize) -> Vec<Vec<u8>> {
@@ -123,9 +123,12 @@ fn long_output_beside_a_report(paced: bool) -> usize {
         assert!(held.hold(&line));
     }
     let mut piece = [0u8; 4096];
+    let mut taken = 0;
     for event in 0..100 {
         while held.whole_line() && (!paced || room(Mirror::CAPACITY - mirror.used, Mirror::CAPACITY, held.next_len())) {
             let (n, _) = held.take(&mut piece);
+            taken += 1;
+            assert!(taken <= output.len(), "more came out than was held");
             mirror.put(n);
         }
         if event == 1 {
@@ -346,4 +349,99 @@ fn a_host_reading_slowly_never_counts_as_stopped() {
         now += 10 * STALL_MS;
         assert!(!outlet.stopped(now), "an idle pipe is not a stopped host");
     }
+}
+
+/// `log since <asked>`'s whole answer in pieces of at most `piece` bytes, `between` run on the log
+/// after each piece, as other tasks write while a piece goes out.
+fn answer<const N: usize>(log: &mut Log<N>, asked: u64, piece: usize, mut between: impl FnMut(&mut Log<N>)) -> (String, Vec<Piece>) {
+    let mut replay = Replay::new(log, asked);
+    let mut out = format!("{}\n", replay.head());
+    let (mut buf, mut pieces) = (vec![0; piece], Vec::new());
+    while let Some(p) = replay.next(log, &mut buf) {
+        assert!(pieces.len() < N, "the replay never ended");
+        out += core::str::from_utf8(&buf[..p.len]).unwrap();
+        pieces.push(p);
+        between(log);
+    }
+    (out + &replay.tail(61_005, 0).to_string(), pieces)
+}
+
+#[test]
+fn a_replay_ends_at_the_last_line_end_when_it_was_asked() {
+    let mut log = Log::<256>::new();
+    log.record(1_000, b"one\r\ntwo\r\nhalf");
+    let (text, pieces) = answer(&mut log, 0, 64, |log| log.record(2_000, b" more\r\n"));
+    assert_eq!(text, "[log] since 0\n1.000 one\n1.000 two\n[log] next 20 at 61.005");
+    assert_eq!(pieces, [Piece { len: 20, starts_line: true, ends_line: true }]);
+    let (text, _) = answer(&mut log, 20, 64, |_| ());
+    assert_eq!(text, "[log] since 20\n1.000 half more\n[log] next 36 at 61.005");
+    let (text, pieces) = answer(&mut log, 36, 64, |_| ());
+    assert_eq!((text.as_str(), pieces.len()), ("[log] since 36\n[log] next 36 at 61.005", 0));
+}
+
+#[test]
+fn a_replay_asked_past_the_end_starts_over_and_says_so() {
+    let mut log = Log::<64>::new();
+    log.record(0, b"new boot\n");
+    let (text, _) = answer(&mut log, 16, 64, |_| ());
+    assert_eq!(text, "[log] since 16: past the end, so from the start (the watch restarted)\n0.000 new boot\n[log] next 15 at 61.005");
+}
+
+#[test]
+fn a_line_longer_than_a_piece_says_where_it_starts_and_ends() {
+    let mut log = Log::<256>::new();
+    log.record(0, b"abcdefghijklmnop\nq\n");
+    let (text, pieces) = answer(&mut log, 0, 10, |_| ());
+    assert_eq!(text, "[log] since 0\n0.000 abcdefghijklmnop\n0.000 q\n[log] next 31 at 61.005");
+    let at = |len, starts_line, ends_line| Piece { len, starts_line, ends_line };
+    assert_eq!(pieces, [at(10, true, false), at(10, false, false), at(3, false, true), at(8, true, true)]);
+}
+
+#[test]
+fn a_replay_counts_what_was_overwritten_before_it_was_read() {
+    let mut log = Log::<32>::new();
+    for c in *b"abcdef" {
+        log.record(0, &[c, b'\n']);
+    }
+    let (text, _) = answer(&mut log, 0, 8, |_| ());
+    assert_eq!(text, "[log] since 0\n0.000 d\n0.000 e\n0.000 f\n[log] next 48 at 61.005, 24 bytes lost");
+    let mut grown = false;
+    let (text, _) = answer(&mut log, 16, 8, |log| {
+        if !core::mem::replace(&mut grown, true) {
+            log.record(0, b"g\nh\n");
+        }
+    });
+    assert_eq!(text, "[log] since 16\n0.000 c\n0.000 f\n[log] next 48 at 61.005, 16 bytes lost");
+    grown = false;
+    let (text, _) = answer(&mut log, 32, 8, |log| {
+        if !core::mem::replace(&mut grown, true) {
+            log.record(0, &[b'z'; 60]);
+            log.record(0, b"\n");
+        }
+    });
+    assert_eq!(text, "[log] since 32\n0.000 e\n[log] next 64 at 61.005, 24 bytes lost", "the rest gone meanwhile");
+}
+
+#[test]
+fn a_replay_names_the_lines_dropped_on_the_way() {
+    let replay = Replay::new(&Log::<32>::new(), 0);
+    assert_eq!(replay.tail(16_500, 3).to_string(), "[log] next 0 at 16.500, 3 lines dropped on the way");
+}
+
+#[test]
+fn a_position_is_asked_for_with_since_or_not_at_all() {
+    assert_eq!(since(b""), Some(0));
+    assert_eq!(since(b"  "), Some(0));
+    assert_eq!(since(b"since 97"), Some(97));
+    assert_eq!(since(b" since  18446744073709551615 "), Some(u64::MAX));
+    for bad in [&b"since"[..], b"since x", b"since -1", b"97", b"until 97"] {
+        assert_eq!(since(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn an_uptime_reads_as_seconds_and_three_digits() {
+    let text = |ms| uptime(ms).to_string();
+    assert_eq!([0, 7, 1_050, 61_005].map(text), ["0.000", "0.007", "1.050", "61.005"]);
+    assert_eq!(text(u64::from(u32::MAX) * 1000 + 999), "4294967295.999");
 }
