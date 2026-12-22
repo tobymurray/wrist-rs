@@ -558,6 +558,18 @@ impl<O: Observer> Shadow<O> {
         self.feed(Input::Bonds { kept });
     }
 
+    /// The driver's read of the bonds failed.
+    pub fn bonds_unread(&mut self, at: Instant) {
+        self.advance(at);
+        self.feed(Input::BondsUnread);
+    }
+
+    /// Whether the driver should read the bonds now ([`Core::bonds_due`]).
+    #[must_use]
+    pub fn bonds_due(&self) -> bool {
+        self.core.bonds_due(self.now)
+    }
+
     /// The driver's bring-up stopped short of the chip being up.
     pub fn start_failed(&mut self, at: Instant) {
         self.advance(at);

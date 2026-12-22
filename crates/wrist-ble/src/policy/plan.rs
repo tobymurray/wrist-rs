@@ -3,7 +3,7 @@
 
 use core::hash::{Hash, Hasher};
 
-use crate::{Activities, AdvParams, Capabilities, Change, ConnParams, Instant, Op, OpId, ScanParams, Schedule};
+use crate::{Activities, Admits, AdvParams, Capabilities, Change, ConnParams, Instant, Op, OpId, ScanParams, Schedule};
 
 use crate::policy::transition::{transition, Link, Path, Placed, Plan, Rules};
 
@@ -157,7 +157,7 @@ impl Planner for TransitionPlanner {
             Stage::Stopped(r) => matches!(r, StopReason::RadioBusy(_)),
             _ => true,
         }));
-        let advertises = advertises(i);
+        let advertises = advertises(i).is_some();
         let conflict = if advertises && !s.phones.any() { Conflict::Phone } else { Conflict::Refused };
         let found = |target: &mut Target, links: &[Option<ConnParams>; MAX_PERIPHERALS], scan: Option<ScanParams>, chosen: [bool; MAX_PERIPHERALS], hidden: bool| {
             let Some(((path, end), phone)) = attempt(i, &from, (links, scan), chosen, &rules, hidden) else { return false };
@@ -222,10 +222,10 @@ impl Planner for TransitionPlanner {
     }
 }
 
-/// Whether the goals want advertising for a phone.
-fn advertises(i: &PlanInput<'_>) -> bool {
+/// Whom advertising for a phone takes, if the goals want it and pairing takes anyone.
+fn advertises(i: &PlanInput<'_>) -> Option<Admits> {
     let g = i.goals.phone;
-    g.discoverable && (g.beside || !i.state.phones.any())
+    i.state.pairing.admits(i.now).filter(|_| g.discoverable && (g.beside || !i.state.phones.any()))
 }
 
 /// What runs, with each peripheral's link and initiation placed, and whether the peer refused to
@@ -286,7 +286,7 @@ fn attempt(
     let (g, s) = (i.goals, i.state);
     let to = |advertising| Plan { advertising, scanning, links: *links };
     let phone = s.phones.any();
-    if !advertises(i) || hidden {
+    let (Some(admits), false) = (advertises(i), hidden) else {
         // Stopping is the safe baseline, which is never quarantined.
         let verdict = match (phone, hidden) {
             (true, _) => Verdict::Fits,
@@ -294,10 +294,9 @@ fn attempt(
             (false, false) => Verdict::NotWanted,
         };
         return transition(from, &to(None), &Rules { reachable: false, ..*rules }).map(|f| (f, verdict));
-    }
+    };
     // Links no peripheral holds are closed on the way, so advertising need not fit beside them.
     let beside_central = links.iter().any(Option::is_some) || chosen.iter().any(|&c| c);
-    let admits = s.pairing.admits(i.now);
     // The wearer waits on a window they opened, so it advertises as on the cable, battery or not.
     let power = if s.pairing.until(i.now).is_some() { Power::Cable } else { g.power };
     let rules = Rules { reachable: !phone, ..*rules };

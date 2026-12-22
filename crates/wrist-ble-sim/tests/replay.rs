@@ -206,7 +206,13 @@ fn recorded_bonds_and_pairing_decide_who_may_pair() {
             assert_eq!(r.unreadable_records, 0, "{records:?}");
         }
     }
-    for bad in ["B", "B 0100", "w 02", "w", "w 0100"] {
+    // A read that failed closes the watch: nothing after it takes a connection.
+    let capture = with(&["B"]);
+    let at: u64 = capture.lines().find(|l| l.ends_with(" B")).and_then(|l| l.split_whitespace().nth(2)?.parse().ok()).unwrap();
+    let r = replay(&capture);
+    assert!(!r.core_ops.iter().any(|&(t, op)| t >= at && matches!(op, Op::Advertise(Some(a)) if a.connectable)), "{:?}", r.core_ops);
+    assert_eq!(r.unreadable_records, 0);
+    for bad in ["B 0100", "w 02", "w", "w 0100"] {
         assert_eq!(replay(&with(&[bad])).unreadable_records, 1, "{bad}");
     }
 }

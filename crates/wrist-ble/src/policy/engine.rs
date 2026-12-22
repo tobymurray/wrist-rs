@@ -47,6 +47,8 @@ pub enum Input {
     Pairing(bool),
     /// How many bonds the chip keeps, told whenever the driver reads them otherwise than it last did.
     Bonds { kept: u8 },
+    /// The driver's read of the bonds failed; [`Core::bonds_due`] says when to read them again.
+    BondsUnread,
     Tick,
 }
 
@@ -139,6 +141,18 @@ struct Backoff {
     refused: u8,
 }
 
+impl Backoff {
+    fn failed(&mut self, now: Instant) {
+        let wait = Millis(1_000 << self.failures.min(5));
+        self.failures = self.failures.saturating_add(1);
+        self.until = Some(now + wait);
+    }
+
+    fn ready(&self, now: Instant) -> bool {
+        self.until.is_none_or(|t| now >= t)
+    }
+}
+
 /// Refusals of one kind running, none of them busy, before the chip is restarted; of one link's
 /// asks, before it is asked nothing more.
 pub const REFUSALS: u8 = 6;
@@ -181,6 +195,8 @@ pub struct Core<'a> {
     passed: [Option<(Pending, bool)>; QUEUE],
     queue: [Option<Op>; QUEUE],
     backoff: [Backoff; KINDS],
+    /// The driver's reads of the bonds that failed since one last succeeded.
+    bonds_read: Backoff,
     /// What is kept of each phone's link beside its machine, by its slot.
     held: [Held; MAX_PHONES],
     /// The phone link the radio's last event ended, and the slot it left.
@@ -401,6 +417,7 @@ impl core::fmt::Debug for Core<'_> {
             .field("passed", &self.passed)
             .field("queue", &self.queue)
             .field("backoff", &self.backoff)
+            .field("bonds_read", &self.bonds_read)
             .field("held", &self.held)
             .field("console", &self.console)
             .field("busy", &self.busy)
@@ -446,6 +463,7 @@ impl<'a> Core<'a> {
             passed: [None; QUEUE],
             queue: [None; QUEUE],
             backoff: [Backoff::default(); KINDS],
+            bonds_read: Backoff::default(),
             held: [Held::NEW; MAX_PHONES],
             ended: None,
             console: None,
@@ -466,6 +484,14 @@ impl<'a> Core<'a> {
             own: Own { asked: false, advertise: false },
             whitelist: Whitelist::Stale,
         }
+    }
+
+    /// Whether the driver should read the bonds now, before it issues the core's next operation: no
+    /// read has succeeded since the chip started or the last failed, the chip is up, and the
+    /// backoff after a failed read has run out.
+    #[must_use]
+    pub fn bonds_due(&self, now: Instant) -> bool {
+        !self.state.pairing.read() && matches!(self.state.chip.state, Chip::Ready(_)) && self.bonds_read.ready(now)
     }
 
     /// What the planner last asked the radio for.
@@ -504,6 +530,7 @@ impl<'a> Core<'a> {
                 Ok(info) => {
                     self.state.chip = self.state.chip.step(self.caps, now, chip::Event::Ready(info)).0;
                     self.forget_radio(now);
+                    self.state.pairing = self.state.pairing.restarted();
                     self.state.phones = self.state.phones.step(now, phone::Event::RadioOn).0;
                     self.settled_since = now;
                     self.peers(now, peripheral::Event::RadioUp);
@@ -531,6 +558,11 @@ impl<'a> Core<'a> {
             Input::Bonds { kept } => {
                 self.whitelist = Whitelist::Stale;
                 self.state.pairing = self.state.pairing.with_bonds(kept);
+                self.bonds_read = Backoff::default();
+            }
+            Input::BondsUnread => {
+                self.state.pairing = self.state.pairing.unreadable();
+                self.bonds_read.failed(now);
             }
             Input::Tick => {
                 self.chip(now, chip::Event::Tick, &mut out);
@@ -1107,10 +1139,7 @@ impl<'a> Core<'a> {
     }
 
     fn back_off(&mut self, now: Instant, kind: OpKind) {
-        let b = &mut self.backoff[kind_index(kind)];
-        let wait = Millis(1_000 << b.failures.min(5));
-        b.failures = b.failures.saturating_add(1);
-        b.until = Some(now + wait);
+        self.backoff[kind_index(kind)].failed(now);
     }
 
     /// A chip that keeps saying busy is restarted, ending every link, the phones' too; the chip's
@@ -1490,7 +1519,7 @@ impl<'a> Core<'a> {
     }
 
     fn ready_for(&self, now: Instant, kind: OpKind) -> bool {
-        self.backoff[kind_index(kind)].until.is_none_or(|t| now >= t)
+        self.backoff[kind_index(kind)].ready(now)
     }
 
     /// The first queued operation `may` admits, taken from the queue.
@@ -1916,7 +1945,8 @@ impl<'a> Core<'a> {
             let ctx = Ctx { profile: p.want.profile, peer: p.want.peer, power: goals.power, workout: goals.workout, radio };
             p.machine.deadline(&ctx, now)
         });
-        let backoff = self.backoff.iter().filter_map(|b| b.until).filter(|&t| t > now);
+        let bonds_read = (!self.state.pairing.read()).then_some(self.bonds_read);
+        let backoff = self.backoff.iter().chain(&bonds_read).filter_map(|b| b.until).filter(|&t| t > now);
         let pending = self.pending.iter().chain(self.passed()).map(|p| p.deadline + GRACE).min();
         let reask = self.phones().filter_map(|(l, h)| reask_at(l, h)).filter(|&t| t > now).min();
         let busy = self.phones().filter_map(|(_, h)| h.busy_until).filter(|&t| t > now).min();

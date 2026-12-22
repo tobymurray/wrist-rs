@@ -432,3 +432,104 @@ fn a_resync_leaves_the_window_open() {
     assert_eq!(h.pairing(), Admission::Open { left: Some(Millis(170_000)) });
     assert_eq!(h.admits(), Some(Admits::Anyone), "advertised again beside the link found");
 }
+
+/// A failed read of the bonds closes the watch, which may keep one: nothing takes a connection,
+/// no whitelist is made of bonds that may not exist, and the read is asked again after the
+/// backoff, waking the core, until one succeeds.
+#[test]
+fn a_failed_read_of_the_bonds_closes_the_watch_until_one_succeeds() {
+    for (kept, then) in [(0, vec!["advertise anyone"]), (1, vec!["whitelist", "advertise bonded"])] {
+        let mut h = Harness::new();
+        assert!(h.core.bonds_due(h.now), "the chip up, the bonds unread");
+        h.ops.clear();
+        h.at(100, Input::BondsUnread);
+        assert_eq!((h.took(), h.admits(), h.pairing()), (vec!["stop".to_owned()], None, Admission::Locked));
+        assert!(!h.core.bonds_due(h.now));
+        assert_eq!(h.core.step(h.now, Input::Tick).next, Some(Instant(1_100)), "the backoff's end is an alarm");
+        h.run_to(1_099);
+        assert!(!h.core.bonds_due(h.now));
+        h.run_to(1_100);
+        assert!(h.core.bonds_due(h.now));
+        h.at(1_100, Input::BondsUnread);
+        assert_eq!(h.core.step(h.now, Input::Tick).next, Some(Instant(3_100)), "doubled");
+        h.run_to(600_000);
+        assert_eq!((h.took(), h.admits()), (vec![], None), "{kept}: closed while unread");
+        assert!(h.core.bonds_due(h.now));
+        h.at(600_000, Input::Bonds { kept });
+        assert_eq!(h.took(), then, "{kept}");
+        assert!(!h.core.bonds_due(h.now));
+        assert_eq!(h.core.step(h.now, Input::Tick).next, None, "{kept}: no read is asked again");
+    }
+}
+
+/// The wearer can still let a central in while the bonds are unreadable: the window opens, and
+/// closes again to nothing.
+#[test]
+fn the_wearer_opens_pairing_while_the_bonds_are_unreadable() {
+    let mut h = Harness::new();
+    h.at(100, Input::BondsUnread);
+    h.ops.clear();
+    h.at(10_000, Input::Pairing(true));
+    assert_eq!((h.took(), h.admits(), h.pairing()), (vec!["advertise anyone".to_owned()], Some(Admits::Anyone), Admission::Open { left: Some(PAIRING_WINDOW) }));
+    h.at(20_000, Input::Pairing(false));
+    assert_eq!((h.took(), h.admits(), h.pairing()), (vec!["stop".to_owned()], None, Admission::Locked));
+}
+
+/// A read that fails after one succeeded leaves the count standing, and is asked again after the
+/// backoff: a phone's pairing on a watch that kept no bond locks it once a read succeeds.
+#[test]
+fn a_failed_read_after_a_good_one_is_asked_again() {
+    let mut h = Harness::bonded(1);
+    h.at(10_000, Input::BondsUnread);
+    assert_eq!((h.took(), h.admits(), h.pairing()), (vec![], Some(Admits::Bonded), Admission::Locked));
+    assert!(!h.core.bonds_due(h.now));
+    assert_eq!(h.core.step(h.now, Input::Tick).next, Some(Instant(11_000)));
+    let mut h = Harness::bonded(0);
+    h.up(10_000, first(), 1);
+    h.radio(10_500, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::Complete }));
+    h.ops.clear();
+    h.at(11_000, Input::BondsUnread);
+    assert_eq!((h.took(), h.admits(), h.pairing()), (vec![], Some(Admits::Anyone), Admission::Open { left: None }), "the count stands");
+    h.run_to(12_000);
+    assert!(h.core.bonds_due(h.now));
+    h.at(12_000, Input::Bonds { kept: 1 });
+    assert_eq!((h.took(), h.admits(), h.pairing()), (vec!["stop".to_owned(), "whitelist".to_owned(), "advertise bonded".to_owned()], Some(Admits::Bonded), Admission::Locked));
+    assert!(!h.core.bonds_due(Instant(600_000)), "no read is asked again");
+    // A read that succeeds within the backoff leaves no alarm for it.
+    let mut h = Harness::new();
+    h.at(100, Input::BondsUnread);
+    h.at(500, Input::Bonds { kept: 0 });
+    assert_eq!(h.core.step(h.now, Input::Tick).next, None);
+}
+
+/// Each start of the chip asks for the bonds again, the count read before standing meanwhile, and
+/// a read that fails then backs off afresh.
+#[test]
+fn each_start_asks_for_the_bonds_again() {
+    let mut h = Harness::new();
+    h.at(100, Input::BondsUnread);
+    h.at(1_100, Input::BondsUnread);
+    h.at(3_100, Input::Bonds { kept: 1 });
+    assert!(!h.core.bonds_due(h.now));
+    h.radio(10_000, RadioEvent::ChipReset(ResetCause::Watchdog));
+    h.start();
+    assert!(h.core.bonds_due(h.now));
+    assert_eq!(h.admits(), Some(Admits::Bonded), "the count stands");
+    h.at(10_100, Input::BondsUnread);
+    assert_eq!((h.admits(), h.pairing()), (Some(Admits::Bonded), Admission::Locked));
+    assert_eq!(h.core.step(h.now, Input::Tick).next, Some(Instant(11_100)), "the backoff starts again");
+    h.at(11_100, Input::Bonds { kept: 1 });
+    assert!(!h.core.bonds_due(h.now));
+}
+
+/// The bonds are read once the chip is up, not before.
+#[test]
+fn the_bonds_are_due_once_the_chip_is_up() {
+    let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
+    assert!(!core.bonds_due(Instant(0)));
+    let _ = core.step(Instant(0), Input::Goals(Goals { radio_on: true, ..Goals::OFF }));
+    assert!(!core.bonds_due(Instant(0)), "starting");
+    let id = core.state.chip.starting().unwrap();
+    let _ = core.step(Instant(0), Input::Started(id, Ok(INFO)));
+    assert!(core.bonds_due(Instant(0)));
+}

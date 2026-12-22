@@ -39,7 +39,7 @@ pub const INTERVAL_NOW: u8 = b'i';
 pub const DISCONNECT: u8 = b'd';
 pub const REFUSE: u8 = b'n';
 /// Pairing opened (1) or closed (0) by the wearer, and how many bonds the driver read the chip
-/// keeps.
+/// keeps, with no count for a read that failed.
 pub const PAIRING: u8 = b'w';
 pub const BONDS: u8 = b'B';
 /// Records the ring refused while a dump read it, and how many: the core's inputs are not
