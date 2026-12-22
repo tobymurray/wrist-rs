@@ -1,7 +1,7 @@
 //! The core's operations as BlueNRG-2 commands.
 
 use bluenrg2::{ad, adv_filter_policy, adv_type, filter_duplicates, gap_proc, opcode, uuid_type, AddrKind};
-use wrist_ble::{BluetoothUuid, BondOp, Cccd, ConnHandle, DisconnectReason, DiscoverWhat, LeConnRole, Op, ScanDuty};
+use wrist_ble::{BluetoothUuid, BondOp, Cccd, ConnHandle, DisconnectReason, DiscoverWhat, LeConnRole, Op, OpKind, ScanDuty};
 
 use crate::events::Translator;
 use crate::gatt::{self, Handles};
@@ -45,6 +45,192 @@ pub const MAX_NAME: usize = 31 - 3 - 3 - 2;
 /// The longest parameters a command carries: their length is one byte (Core Vol 4 Part E §5.4.1).
 pub const MAX_PARAMS: usize = 255;
 
+/// A driver command that carries out one of the core's operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Carrier {
+    Advertise,
+    AdvertiseToBonded,
+    StopAdvertising,
+    Scan,
+    EndScan,
+    Connect,
+    CancelConnect,
+    Disconnect,
+    AskParams,
+    SetParams,
+    AnswerParams,
+    AskSecurity,
+    Pair,
+    AllowRebond,
+    Confirm,
+    Passkey,
+    DiscoverService,
+    DiscoverCharacteristics,
+    DiscoverDescriptors,
+    Subscribe,
+    Read,
+    Write,
+    AdmitBonds,
+}
+
+impl Carrier {
+    pub const ALL: [Self; 23] = [
+        Self::Advertise,
+        Self::AdvertiseToBonded,
+        Self::StopAdvertising,
+        Self::Scan,
+        Self::EndScan,
+        Self::Connect,
+        Self::CancelConnect,
+        Self::Disconnect,
+        Self::AskParams,
+        Self::SetParams,
+        Self::AnswerParams,
+        Self::AskSecurity,
+        Self::Pair,
+        Self::AllowRebond,
+        Self::Confirm,
+        Self::Passkey,
+        Self::DiscoverService,
+        Self::DiscoverCharacteristics,
+        Self::DiscoverDescriptors,
+        Self::Subscribe,
+        Self::Read,
+        Self::Write,
+        Self::AdmitBonds,
+    ];
+
+    /// The command's opcode, and the procedure its first parameter names where the opcode ends
+    /// either of two.
+    #[must_use]
+    pub const fn opcode(self) -> (u16, Option<u8>) {
+        match self {
+            Self::Advertise => (opcode::ACI_GAP_SET_DISCOVERABLE, None),
+            Self::AdvertiseToBonded => (ACI_GAP_SET_UNDIRECTED_CONNECTABLE, None),
+            Self::StopAdvertising => (opcode::ACI_GAP_SET_NON_DISCOVERABLE, None),
+            Self::Scan => (opcode::ACI_GAP_START_GENERAL_DISCOVERY_PROC, None),
+            Self::EndScan => (opcode::ACI_GAP_TERMINATE_GAP_PROC, Some(gap_proc::GENERAL_DISCOVERY)),
+            Self::Connect => (opcode::ACI_GAP_CREATE_CONNECTION, None),
+            Self::CancelConnect => (opcode::ACI_GAP_TERMINATE_GAP_PROC, Some(gap_proc::DIRECT_CONNECTION)),
+            Self::Disconnect => (opcode::ACI_GAP_TERMINATE, None),
+            Self::AskParams => (opcode::ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_REQ, None),
+            Self::SetParams => (opcode::ACI_GAP_START_CONNECTION_UPDATE, None),
+            Self::AnswerParams => (opcode::ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_RESP, None),
+            Self::AskSecurity => (opcode::ACI_GAP_SLAVE_SECURITY_REQ, None),
+            Self::Pair => (ACI_GAP_SEND_PAIRING_REQ, None),
+            Self::AllowRebond => (opcode::ACI_GAP_ALLOW_REBOND, None),
+            Self::Confirm => (opcode::ACI_GAP_NUMERIC_COMPARISON_CONFIRM, None),
+            Self::Passkey => (opcode::ACI_GAP_PASS_KEY_RESP, None),
+            Self::DiscoverService => (opcode::ACI_GATT_DISC_PRIMARY_SERVICE_BY_UUID, None),
+            Self::DiscoverCharacteristics => (opcode::ACI_GATT_DISC_ALL_CHAR_OF_SERVICE, None),
+            Self::DiscoverDescriptors => (opcode::ACI_GATT_DISC_ALL_CHAR_DESC, None),
+            Self::Subscribe => (opcode::ACI_GATT_WRITE_CHAR_DESC, None),
+            Self::Read => (opcode::ACI_GATT_READ_CHAR_VALUE, None),
+            Self::Write => (opcode::ACI_GATT_WRITE_CHAR_VALUE, None),
+            Self::AdmitBonds => (ACI_GAP_CONFIGURE_WHITELIST, None),
+        }
+    }
+
+    #[must_use]
+    pub const fn kind(self) -> OpKind {
+        match self {
+            Self::Advertise | Self::AdvertiseToBonded | Self::StopAdvertising => OpKind::Advertise,
+            Self::Scan | Self::EndScan => OpKind::Scan,
+            Self::Connect => OpKind::Connect,
+            Self::CancelConnect => OpKind::CancelConnect,
+            Self::Disconnect => OpKind::Disconnect,
+            Self::AskParams | Self::SetParams => OpKind::UpdateParams,
+            Self::AnswerParams => OpKind::AnswerParamRequest,
+            Self::AskSecurity | Self::Pair => OpKind::RequestSecurity,
+            Self::AllowRebond => OpKind::AllowRebond,
+            Self::Confirm => OpKind::ConfirmNumeric,
+            Self::Passkey => OpKind::Passkey,
+            Self::DiscoverService | Self::DiscoverCharacteristics | Self::DiscoverDescriptors => OpKind::Discover,
+            Self::Subscribe => OpKind::Subscribe,
+            Self::Read => OpKind::Read,
+            Self::Write => OpKind::Write,
+            Self::AdmitBonds => OpKind::Bonds,
+        }
+    }
+
+    /// What the command does, in words.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Advertise | Self::AdvertiseToBonded => "advertise",
+            Self::StopAdvertising => "stop advertising",
+            Self::Scan => "scan",
+            Self::EndScan => "end the scan",
+            Self::Connect => "connect",
+            Self::CancelConnect => "cancel the connection",
+            Self::Disconnect => "disconnect",
+            Self::AskParams => "ask the central for parameters",
+            Self::SetParams => "set a peripheral's parameters",
+            Self::AnswerParams => "answer a peripheral's parameter request",
+            Self::AskSecurity => "ask the central to pair",
+            Self::Pair => "ask a peripheral to pair",
+            Self::AllowRebond => "allow a rebond",
+            Self::Confirm => "answer the comparison",
+            Self::Passkey => "answer with a passkey",
+            Self::DiscoverService => "discover a service",
+            Self::DiscoverCharacteristics => "discover a service's characteristics",
+            Self::DiscoverDescriptors => "discover a characteristic's descriptors",
+            Self::Subscribe => "subscribe",
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::AdmitBonds => "take the bonded centrals",
+        }
+    }
+
+    /// The carrier of the command `opcode` with `params`; `None` for a command that carries out
+    /// none of the core's operations.
+    #[must_use]
+    pub fn of(opcode: u16, params: &[u8]) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| {
+            let (code, procedure) = c.opcode();
+            code == opcode && procedure.is_none_or(|p| params.first() == Some(&p))
+        })
+    }
+
+    /// Whether the chip's reply to `opcode`, which carries no parameters, answers a carrier.
+    #[must_use]
+    pub fn replies(opcode: u16) -> bool {
+        Self::ALL.into_iter().any(|c| c.opcode().0 == opcode)
+    }
+}
+
+mod carried {
+    use super::{Carrier, Command};
+
+    /// A command a [`Carrier`] built.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Carried(Command);
+
+    impl Carrier {
+        /// The command with `parts` as its parameters, after the procedure it names.
+        pub(super) fn command(self, parts: &[&[u8]]) -> Option<Carried> {
+            let (code, procedure) = self.opcode();
+            parts.iter().try_fold(Command::new(code, &[procedure.as_slice()])?, |c, part| c.then(part)).map(Carried)
+        }
+    }
+
+    impl core::ops::Deref for Carried {
+        type Target = Command;
+
+        fn deref(&self) -> &Command {
+            &self.0
+        }
+    }
+
+    impl From<Carried> for Command {
+        fn from(c: Carried) -> Self {
+            c.0
+        }
+    }
+}
+
+pub use carried::Carried;
+
 /// One command: its opcode and its parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Command {
@@ -68,13 +254,16 @@ impl Command {
     }
 
     pub(crate) fn new(opcode: u16, parts: &[&[u8]]) -> Option<Self> {
-        let mut c = Self { opcode, params: [0; MAX_PARAMS], len: 0 };
-        for part in parts {
-            let end = c.len.checked_add(part.len()).filter(|&e| e <= MAX_PARAMS)?;
-            c.params[c.len..end].copy_from_slice(part);
-            c.len = end;
-        }
-        Some(c)
+        let c = Self { opcode, params: [0; MAX_PARAMS], len: 0 };
+        parts.iter().try_fold(c, |c, part| c.then(part))
+    }
+
+    /// The command with `part` after its parameters; `None` past [`MAX_PARAMS`].
+    fn then(mut self, part: &[u8]) -> Option<Self> {
+        let end = self.len.checked_add(part.len()).filter(|&e| e <= MAX_PARAMS)?;
+        self.params[self.len..end].copy_from_slice(part);
+        self.len = end;
+        Some(self)
     }
 }
 
@@ -85,19 +274,28 @@ impl Command {
 /// characteristic `server` lacks, or of a value longer than [`gatt::NOTIFY_MAX_VALUE`]; and for a
 /// disconnect reason ST does not list.
 pub fn command(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnRole>, server: Option<&Handles>) -> Option<Command> {
+    match op {
+        Op::Notify(l, attr, value) => {
+            let (service, declaration) = server?.get(*attr)?;
+            gatt::notify(*l, service, declaration, value.as_slice())
+        }
+        _ => carried(op, name, role).map(Command::from),
+    }
+}
+
+/// [`command`] for an operation a [`Carrier`] carries out.
+fn carried(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnRole>) -> Option<Carried> {
     let h = |l: &ConnHandle| l.raw().to_le_bytes();
     match op {
-        Op::Advertise(Some(p)) if p.filters() => Command::new(
-            ACI_GAP_SET_UNDIRECTED_CONNECTABLE,
+        Op::Advertise(Some(p)) if p.filters() => Carrier::AdvertiseToBonded.command(
             &[&p.interval.min().as_u16().to_le_bytes(), &p.interval.max().as_u16().to_le_bytes(), &[AddrKind::RANDOM.as_raw(), WHITELIST_ONLY]],
         ),
-        Op::Bonds(BondOp::Admit) => Command::new(ACI_GAP_CONFIGURE_WHITELIST, &[]),
+        Op::Bonds(BondOp::Admit) => Carrier::AdmitBonds.command(&[]),
         Op::Advertise(Some(p)) if p.connectable() && name.len() <= MAX_NAME => {
             let name_len = u8::try_from(name.len() + 1).ok()?;
             // Interval min and max, own address type, filter policy, the name as AD data, no
             // service UUIDs, no slave connection interval.
-            Command::new(
-                opcode::ACI_GAP_SET_DISCOVERABLE,
+            Carrier::Advertise.command(
                 &[
                     &[adv_type::ADV_IND],
                     &p.interval.min().as_u16().to_le_bytes(),
@@ -108,9 +306,8 @@ pub fn command(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnR
                 ],
             )
         }
-        Op::Advertise(None) => Command::new(opcode::ACI_GAP_SET_NON_DISCOVERABLE, &[]),
-        Op::UpdateParams(l, p) if role(*l) == Some(LeConnRole::Peripheral) => Command::new(
-            opcode::ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_REQ,
+        Op::Advertise(None) => Carrier::StopAdvertising.command(&[]),
+        Op::UpdateParams(l, p) if role(*l) == Some(LeConnRole::Peripheral) => Carrier::AskParams.command(
             &[
                 &h(l),
                 &p.interval_min().as_u16().to_le_bytes(),
@@ -120,8 +317,7 @@ pub fn command(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnR
             ],
         ),
         // `ce_len` as both the least and the most.
-        Op::UpdateParams(l, p) if role(*l) == Some(LeConnRole::Central) => Command::new(
-            opcode::ACI_GAP_START_CONNECTION_UPDATE,
+        Op::UpdateParams(l, p) if role(*l) == Some(LeConnRole::Central) => Carrier::SetParams.command(
             &[
                 &h(l),
                 &p.interval_min().as_u16().to_le_bytes(),
@@ -132,17 +328,13 @@ pub fn command(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnR
                 &p.ce_len().as_u16().to_le_bytes(),
             ],
         ),
-        Op::RequestSecurity(l) => Command::new(opcode::ACI_GAP_SLAVE_SECURITY_REQ, &[&h(l)]),
-        Op::AllowRebond(l) => Command::new(opcode::ACI_GAP_ALLOW_REBOND, &[&h(l)]),
-        Op::ConfirmNumeric(l, yes) => Command::new(opcode::ACI_GAP_NUMERIC_COMPARISON_CONFIRM, &[&h(l), &[u8::from(*yes)]]),
-        Op::Passkey(l, key) => Command::new(opcode::ACI_GAP_PASS_KEY_RESP, &[&h(l), &key.get().to_le_bytes()]),
+        Op::RequestSecurity(l) => Carrier::AskSecurity.command(&[&h(l)]),
+        Op::AllowRebond(l) => Carrier::AllowRebond.command(&[&h(l)]),
+        Op::ConfirmNumeric(l, yes) => Carrier::Confirm.command(&[&h(l), &[u8::from(*yes)]]),
+        Op::Passkey(l, key) => Carrier::Passkey.command(&[&h(l), &key.get().to_le_bytes()]),
         // ST doesn't list 0x29 for `ACI_GAP_TERMINATE`, a BR/EDR reason no link here ends with.
         Op::Disconnect(_, DisconnectReason::PairingWithUnitKeyNotSupported) => None,
-        Op::Disconnect(l, reason) => Command::new(opcode::ACI_GAP_TERMINATE, &[&h(l), &[*reason as u8]]),
-        Op::Notify(l, attr, value) => {
-            let (service, declaration) = server?.get(*attr)?;
-            gatt::notify(*l, service, declaration, value.as_slice())
-        }
+        Op::Disconnect(l, reason) => Carrier::Disconnect.command(&[&h(l), &[*reason as u8]]),
         _ => None,
     }
 }
@@ -152,18 +344,17 @@ pub fn command(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnR
 /// a resync found, held as the peripheral.
 #[must_use]
 pub fn command_for(op: &Op, name: &[u8], t: &Translator) -> Option<Command> {
-    central(op, t).or_else(|| command(op, name, |l| t.role(l).or(Some(LeConnRole::Peripheral)), t.server()))
+    central(op, t).map(Command::from).or_else(|| command(op, name, |l| t.role(l).or(Some(LeConnRole::Peripheral)), t.server()))
 }
 
 /// The command for an operation only a central sends; `None` for any other, for one on a
 /// link not held as central, and for an answer to no request.
 #[must_use]
-pub fn central(op: &Op, t: &Translator) -> Option<Command> {
+pub fn central(op: &Op, t: &Translator) -> Option<Carried> {
     let handle = |l: &ConnHandle| l.raw().to_le_bytes();
     let central = |l: &ConnHandle| t.role(*l) == Some(LeConnRole::Central);
     match op {
-        Op::Connect(peer, p) => Command::new(
-            opcode::ACI_GAP_CREATE_CONNECTION,
+        Op::Connect(peer, p) => Carrier::Connect.command(
             &[
                 &CONNECT_SCAN.interval().as_u16().to_le_bytes(),
                 &CONNECT_SCAN.window().as_u16().to_le_bytes(),
@@ -179,14 +370,13 @@ pub fn central(op: &Op, t: &Translator) -> Option<Command> {
                 &p.ce_len().as_u16().to_le_bytes(),
             ],
         ),
-        Op::CancelConnect => Command::new(opcode::ACI_GAP_TERMINATE_GAP_PROC, &[&[gap_proc::DIRECT_CONNECTION]]),
+        Op::CancelConnect => Carrier::CancelConnect.command(&[]),
         // Own address type (`bonds::static_random_address`).
-        Op::Scan(Some(p)) => Command::new(
-            opcode::ACI_GAP_START_GENERAL_DISCOVERY_PROC,
+        Op::Scan(Some(p)) => Carrier::Scan.command(
             &[&p.duty.interval().as_u16().to_le_bytes(), &p.duty.window().as_u16().to_le_bytes(), &[AddrKind::RANDOM.as_raw(), filter_duplicates::ENABLED]],
         ),
-        Op::Scan(None) => Command::new(opcode::ACI_GAP_TERMINATE_GAP_PROC, &[&[gap_proc::GENERAL_DISCOVERY]]),
-        Op::RequestSecurity(l) if central(l) => Command::new(ACI_GAP_SEND_PAIRING_REQ, &[&handle(l), &[0]]),
+        Op::Scan(None) => Carrier::EndScan.command(&[]),
+        Op::RequestSecurity(l) if central(l) => Carrier::Pair.command(&[&handle(l), &[0]]),
         // Accepted, the chip updates the link to the parameters given: the link's own.
         Op::AnswerParamRequest(l, kept) => {
             let r = t.request(*l)?;
@@ -194,8 +384,7 @@ pub fn central(op: &Op, t: &Translator) -> Option<Command> {
                 Some(p) => (p.interval, p.interval, p.latency, p.timeout),
                 None => (r.range.interval_min, r.range.interval_max, r.range.latency, r.range.timeout),
             };
-            Command::new(
-                opcode::ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_RESP,
+            Carrier::AnswerParams.command(
                 &[
                     &handle(l),
                     &min.as_u16().to_le_bytes(),
@@ -210,13 +399,13 @@ pub fn central(op: &Op, t: &Translator) -> Option<Command> {
         }
         Op::Discover(l, DiscoverWhat::Service(uuid)) if central(l) => {
             let (kind, bytes, n) = uuid_bytes(uuid);
-            Command::new(opcode::ACI_GATT_DISC_PRIMARY_SERVICE_BY_UUID, &[&handle(l), &[kind], &bytes[..n]])
+            Carrier::DiscoverService.command(&[&handle(l), &[kind], &bytes[..n]])
         }
         Op::Discover(l, DiscoverWhat::Characteristic(s, _)) if central(l) => {
-            Command::new(opcode::ACI_GATT_DISC_ALL_CHAR_OF_SERVICE, &[&handle(l), &s.start.0.to_le_bytes(), &s.end.0.to_le_bytes()])
+            Carrier::DiscoverCharacteristics.command(&[&handle(l), &s.start.0.to_le_bytes(), &s.end.0.to_le_bytes()])
         }
         Op::Discover(l, DiscoverWhat::Cccd(s, c)) if central(l) => {
-            Command::new(opcode::ACI_GATT_DISC_ALL_CHAR_DESC, &[&handle(l), &c.value.0.to_le_bytes(), &s.end.0.to_le_bytes()])
+            Carrier::DiscoverDescriptors.command(&[&handle(l), &c.value.0.to_le_bytes(), &s.end.0.to_le_bytes()])
         }
         Op::Subscribe(l, c, cccd) if central(l) => {
             let value: u16 = match cccd {
@@ -224,12 +413,12 @@ pub fn central(op: &Op, t: &Translator) -> Option<Command> {
                 Cccd::Notify => 1,
                 Cccd::Indicate => 2,
             };
-            Command::new(opcode::ACI_GATT_WRITE_CHAR_DESC, &[&handle(l), &c.cccd?.0.to_le_bytes(), &[2], &value.to_le_bytes()])
+            Carrier::Subscribe.command(&[&handle(l), &c.cccd?.0.to_le_bytes(), &[2], &value.to_le_bytes()])
         }
-        Op::Read(l, a) if central(l) => Command::new(opcode::ACI_GATT_READ_CHAR_VALUE, &[&handle(l), &a.0.to_le_bytes()]),
+        Op::Read(l, a) if central(l) => Carrier::Read.command(&[&handle(l), &a.0.to_le_bytes()]),
         Op::Write(l, a, value) if central(l) => {
             let len = u8::try_from(value.as_slice().len()).ok()?;
-            Command::new(opcode::ACI_GATT_WRITE_CHAR_VALUE, &[&handle(l), &a.0.to_le_bytes(), &[len], value.as_slice()])
+            Carrier::Write.command(&[&handle(l), &a.0.to_le_bytes(), &[len], value.as_slice()])
         }
         _ => None,
     }

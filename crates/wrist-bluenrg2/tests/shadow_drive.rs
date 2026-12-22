@@ -678,7 +678,7 @@ fn the_cores_view_is_kept_as_it_changes() {
     for at in [200, 6_000u64] {
         s.advance(Instant(at));
         while let Some(op) = s.issue() {
-            let c = wrist_bluenrg2::commands::central(&op, &Translator::new(INFO)).or_else(|| wrist_bluenrg2::commands::command(&op, b"UNA", |_| Some(LeConnRole::Peripheral), None)).expect("a command");
+            let c = wrist_bluenrg2::commands::central(&op, &Translator::new(INFO)).map(Into::into).or_else(|| wrist_bluenrg2::commands::command(&op, b"UNA", |_| Some(LeConnRole::Peripheral), None)).expect("a command");
             s.command(Instant(at + u64::from(id)), c.opcode, c.params());
             s.submitted(Instant(at + u64::from(id)), Ok(OpId(id)));
             if !op.kind().ends_with_event() {

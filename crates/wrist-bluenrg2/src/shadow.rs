@@ -7,7 +7,6 @@ pub mod record;
 pub mod trace;
 pub mod verdict;
 
-use bluenrg2::{gap_proc, opcode};
 use wrist_ble::{
     AddrKind, BdAddr, ChipInfo, ConnHandle, ConnParams, Failure, FailureKind, Fault, Instant, LeConnRole, LinkParams, LinkStatus, Lost, Op, OpId, OpKind, Outcome, PeerAddr, RadioEvent, SixDigits,
     Snapshot, MAX_LINKS,
@@ -17,6 +16,7 @@ use wrist_ble::policy::engine::{Core, Counters, Input, Omitted, Tell, CENTRAL_RE
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, MAX_PERIPHERALS};
 use wrist_ble::policy::phone::{Ask, Security, Slot, Step, MAX_PHONES};
 use wrist_ble::policy::State;
+use crate::commands::Carrier;
 use crate::events::Translator;
 use crate::ops::Links;
 use crate::{Scheduler, CAPABILITIES};
@@ -39,6 +39,23 @@ pub enum DriverOp {
 }
 
 impl DriverOp {
+    /// The command `carrier` with `params` as the comparison reads it.
+    #[must_use]
+    pub fn of(carrier: Carrier, params: &[u8]) -> Self {
+        let u16_at = |i: usize| params.get(i..i + 2).map_or(0, |v| u16::from_le_bytes([v[0], v[1]]));
+        match carrier {
+            // Interval min and max (0.625 ms), after the advertising type where the command has one.
+            Carrier::Advertise => Self::Advertise(u16_at(1), u16_at(3)),
+            Carrier::AdvertiseToBonded => Self::Advertise(u16_at(0), u16_at(2)),
+            Carrier::StopAdvertising => Self::StopAdvertising,
+            // Handle, then interval min and max (1.25 ms), latency.
+            Carrier::AskParams | Carrier::SetParams => Self::AskParams(u16_at(2), u16_at(4), u16_at(6)),
+            // Handle, then 1 to confirm.
+            Carrier::Confirm => Self::Confirm(params.get(2) == Some(&1)),
+            _ => Self::Other(carrier.kind()),
+        }
+    }
+
     #[must_use]
     pub fn kind(self) -> OpKind {
         match self {
@@ -50,61 +67,25 @@ impl DriverOp {
     }
 }
 
-/// The kind of the core's operation the driver's command `opcode` with `params` carries out, for
-/// the commands that are one.
-#[must_use]
-pub fn driver_kind(opcode: u16, params: &[u8]) -> Option<OpKind> {
-    driver_op(opcode, params).map(|(kind, _)| kind)
+/// Whether the core's operation of `kind` waits for the reply to the command that carries it out,
+/// unlike a procedure the driver gathers from later events, the answer to a peripheral's request
+/// sent while another operation waits, or one no command carries.
+const fn answered_by_reply(kind: OpKind) -> bool {
+    match kind {
+        OpKind::Advertise
+        | OpKind::Scan
+        | OpKind::Connect
+        | OpKind::CancelConnect
+        | OpKind::Disconnect
+        | OpKind::UpdateParams
+        | OpKind::RequestSecurity
+        | OpKind::AllowRebond
+        | OpKind::ConfirmNumeric
+        | OpKind::Passkey
+        | OpKind::Bonds => true,
+        OpKind::Discover | OpKind::Read | OpKind::Write | OpKind::Subscribe | OpKind::AnswerParamRequest | OpKind::Notify => false,
+    }
 }
-
-/// Whether the chip's reply to `opcode` answers one of the core's operations, which a reply's
-/// opcode alone says: `ACI_GAP_TERMINATE_GAP_PROC` is one whichever procedure it ends, and every
-/// other command is one or not whatever its parameters.
-#[must_use]
-pub fn replies_to_op(opcode: u16) -> bool {
-    driver_op(opcode, &[gap_proc::GENERAL_DISCOVERY]).is_some()
-}
-
-/// The driver's command as the operation it carries out, for the commands that are one.
-fn driver_op(opcode: u16, params: &[u8]) -> Option<(OpKind, &'static str)> {
-    Some(match opcode {
-        opcode::ACI_GAP_SET_DISCOVERABLE | crate::commands::ACI_GAP_SET_UNDIRECTED_CONNECTABLE => (OpKind::Advertise, "advertise"),
-        opcode::ACI_GAP_SET_NON_DISCOVERABLE => (OpKind::Advertise, "stop advertising"),
-        opcode::ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_REQ => (OpKind::UpdateParams, "ask the central for parameters"),
-        opcode::ACI_GAP_START_CONNECTION_UPDATE => (OpKind::UpdateParams, "set a peripheral's parameters"),
-        opcode::ACI_GAP_SLAVE_SECURITY_REQ => (OpKind::RequestSecurity, "ask the central to pair"),
-        crate::commands::ACI_GAP_SEND_PAIRING_REQ => (OpKind::RequestSecurity, "ask a peripheral to pair"),
-        opcode::ACI_GAP_ALLOW_REBOND => (OpKind::AllowRebond, "allow a rebond"),
-        opcode::ACI_GAP_NUMERIC_COMPARISON_CONFIRM => (OpKind::ConfirmNumeric, "answer the comparison"),
-        opcode::ACI_GAP_PASS_KEY_RESP => (OpKind::Passkey, "answer with a passkey"),
-        opcode::ACI_GAP_TERMINATE => (OpKind::Disconnect, "disconnect"),
-        crate::commands::ACI_GAP_CONFIGURE_WHITELIST => (OpKind::Bonds, "take the bonded centrals"),
-        opcode::ACI_GAP_START_GENERAL_DISCOVERY_PROC => (OpKind::Scan, "scan"),
-        opcode::ACI_GAP_CREATE_CONNECTION => (OpKind::Connect, "connect"),
-        // The procedure it ends is its parameter.
-        opcode::ACI_GAP_TERMINATE_GAP_PROC => match params.first().copied() {
-            Some(gap_proc::GENERAL_DISCOVERY) => (OpKind::Scan, "end the scan"),
-            Some(gap_proc::DIRECT_CONNECTION) => (OpKind::CancelConnect, "cancel the connection"),
-            _ => return None,
-        },
-        _ => return None,
-    })
-}
-
-/// The kinds of the core's operations that are one of the driver's commands ([`driver_op`]).
-const COMMANDED: [OpKind; 11] = [
-    OpKind::Advertise,
-    OpKind::Bonds,
-    OpKind::UpdateParams,
-    OpKind::RequestSecurity,
-    OpKind::AllowRebond,
-    OpKind::ConfirmNumeric,
-    OpKind::Passkey,
-    OpKind::Disconnect,
-    OpKind::Scan,
-    OpKind::Connect,
-    OpKind::CancelConnect,
-];
 
 /// The power source whose timing the phone's link takes: the cable's during a transfer.
 #[must_use]
@@ -252,9 +233,9 @@ pub struct Shadow<O> {
     held: Option<(OpId, Op, Instant, bool)>,
     /// The record carries the chip's replies to the driver's operations ([`Self::replies`]).
     replied: bool,
-    /// The driver's latest command that is an operation: its opcode, the kind of operation it
-    /// carries out, and the handle its parameters begin with.
-    sent: Option<(u16, OpKind, u16)>,
+    /// The driver's latest command the core's held operation could be, and the handle its
+    /// parameters begin with.
+    sent: Option<(Carrier, u16)>,
     /// The driver's latest ask for parameters.
     asked: Option<(u16, ConnParams)>,
     advertising: bool,
@@ -745,14 +726,16 @@ impl<O: Observer> Shadow<O> {
             return;
         }
         let u16_at = |i: usize| params.get(i..i + 2).map_or(0, |v| u16::from_le_bytes([v[0], v[1]]));
-        let Some((kind, name)) = driver_op(code, params) else {
+        let Some(carrier) = Carrier::of(code, params) else {
             self.sent = None;
             return;
         };
-        self.sent = Some((code, kind, u16_at(0)));
+        let kind = carrier.kind();
+        // A command no operation waits on answers none that does.
+        self.sent = answered_by_reply(kind).then_some((carrier, u16_at(0)));
         // The driver went on without the core's operation, or with no reply recorded to its
         // command: taken as sent.
-        if self.held().is_some_and(|(_, op, _, sent)| sent || op.kind() != kind) {
+        if self.sent.is_some() && self.held().is_some_and(|(_, op, _, sent)| sent || op.kind() != kind) {
             self.release(Ok(()));
         }
         let handle = u16_at(0);
@@ -760,19 +743,7 @@ impl<O: Observer> Shadow<O> {
             held.3 = true;
             self.links.sending();
         }
-        let op = match (kind, name) {
-            // Interval min and max (0.625 ms), after the advertising type where the command has one.
-            (OpKind::Advertise, "advertise") => {
-                let at = usize::from(code == opcode::ACI_GAP_SET_DISCOVERABLE);
-                DriverOp::Advertise(u16_at(at), u16_at(at + 2))
-            }
-            (OpKind::Advertise, _) => DriverOp::StopAdvertising,
-            // Handle, then interval min and max (1.25 ms), latency, timeout (10 ms).
-            (OpKind::UpdateParams, _) => DriverOp::AskParams(u16_at(2), u16_at(4), u16_at(6)),
-            // Handle, then 1 to confirm.
-            (OpKind::ConfirmNumeric, _) => DriverOp::Confirm(params.get(2) == Some(&1)),
-            _ => DriverOp::Other(kind),
-        };
+        let op = DriverOp::of(carrier, params);
         if self.mode == Mode::Drive {
             if let Some(act) = Act::of_driver(op) {
                 let Self { verdict, observer, handed, .. } = self;
@@ -781,18 +752,19 @@ impl<O: Observer> Shadow<O> {
                 }
                 verdict.driver(self.now.0, act, &mut |d| observer.disagreed(d));
             }
-            self.observer.driver(self.now, op, name, params);
+            self.observer.driver(self.now, op, carrier.name(), params);
             return;
         }
         // An ask the menu never makes is taken as the console's `ble interval now`, over USB or
         // over the air.
-        if let (DriverOp::AskParams(min, max, latency), "ask the central for parameters") = (op, name) {
+        if let (DriverOp::AskParams(min, max, latency), Carrier::AskParams) = (op, carrier) {
             let menu = MENU.phone.iter().any(|c| (c.params.interval_min().as_u16(), c.params.interval_max().as_u16(), c.params.latency()) == (min, max, latency));
             if let Some(ask) = interval_now_ask(min, max).filter(|_| !menu) {
                 self.feed(Input::IntervalNow(ask));
             }
         }
         let ask = match op {
+            // The timeout (10 ms) follows the latency.
             DriverOp::AskParams(min, max, latency) => link(min, max, latency, u16_at(8)),
             _ => None,
         };
@@ -808,14 +780,10 @@ impl<O: Observer> Shadow<O> {
                 None => verdict.driver(self.now.0, act, &mut |d| observer.disagreed(d)),
             }
         }
-        self.observer.driver(self.now, op, name, params);
-        self.advertised(name);
-    }
-
-    fn advertised(&mut self, name: &str) {
-        match name {
-            "advertise" => self.advertising = true,
-            "stop advertising" => self.advertising = false,
+        self.observer.driver(self.now, op, carrier.name(), params);
+        match op {
+            DriverOp::Advertise(..) => self.advertising = true,
+            DriverOp::StopAdvertising => self.advertising = false,
             _ => {}
         }
     }
@@ -933,7 +901,7 @@ impl<O: Observer> Shadow<O> {
         else {
             return;
         };
-        let Some((_, kind, handle)) = self.sent.filter(|&(c, ..)| c == cmd_opcode) else {
+        let Some((kind, handle)) = self.sent.filter(|(c, _)| c.opcode().0 == cmd_opcode).map(|(c, h)| (c.kind(), h)) else {
             // Another command's reply past the held operation's, which went unrecorded: taken.
             if self.held().is_some_and(|(.., sent)| sent) {
                 self.release(Ok(()));
@@ -1032,7 +1000,7 @@ impl<O: Observer> Shadow<O> {
             if op.kind() == OpKind::UpdateParams {
                 self.asked_update = Some(id);
             }
-            if O::RECORD && self.replied && !self.seeding && COMMANDED.contains(&op.kind()) {
+            if O::RECORD && self.replied && !self.seeding && answered_by_reply(op.kind()) {
                 self.links.sending();
                 self.held = Some((id, op, self.now, false));
                 return self.owe(&mut answers, owed, len);
