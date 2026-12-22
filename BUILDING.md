@@ -180,8 +180,9 @@ puts it back. That choice, the chosen strap and the alarm are kept in flash
 ([wrist-settings](crates/wrist-settings/README.md)); a power reset clears the clock and the
 zone. The console answers over the air only to a
 bonded computer, over an encrypted link, and takes application updates but never the
-loader. On battery the radio advertises about once a second and keeps an idle link slow;
-`ble profile battery|cable|auto` forces one timing for testing.
+loader. On battery the radio advertises about once a second, or as on the cable while
+pairing is open, and keeps an idle link slow; `ble profile battery|cable|auto` forces one
+timing for testing.
 
 From Linux, with the watch also on USB, pairing needs no button: the tool confirms the
 watch's number over the USB console.
