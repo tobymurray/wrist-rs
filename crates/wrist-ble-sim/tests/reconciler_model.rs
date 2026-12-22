@@ -291,7 +291,7 @@ impl Model for Reconciler {
             if s.may_fault(*self) {
                 out.push(Act::PhoneDown);
             }
-        } else if s.radio.advertising.is_some_and(|a| a.connectable) {
+        } else if s.radio.advertising.is_some_and(|a| a.connectable()) {
             out.push(Act::PhoneUp);
         }
         if s.may_fault(*self) {

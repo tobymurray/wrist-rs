@@ -1,7 +1,7 @@
 //! The core in one step: inputs in, at most one operation out, with the time it must next run.
 
 use crate::{
-    Activities, Admits, Admitted, AdvParams, BondOp, Capabilities, Cccd, CentralSlot, Change, CharRef, ChipInfo, ConnHandle, ConnParams, DisconnectReason, DiscoverWhat, Failure,
+    Activities, Admitted, AdvParams, BondOp, Capabilities, Cccd, CentralSlot, Change, CharRef, ChipInfo, ConnHandle, ConnParams, DisconnectReason, DiscoverWhat, Failure,
     FailureKind, Fault, Instant, LeConnRole, LinkParams, Micros, Millis, Op, OpId, OpKind, Outcome, PairingStep, PeerAddr, RadioEvent, ResetCause,
     ScanParams, Schedule, ServiceRef, SixDigits, Snapshot, Reason,
 };
@@ -1013,9 +1013,9 @@ impl<'a> Core<'a> {
     }
 
     fn set_advertising(&mut self, now: Instant, a: Option<crate::AdvParams>) {
-        let was = self.state.radio.advertising.is_some_and(|a| a.connectable);
+        let was = self.state.radio.advertising.is_some_and(|a| a.connectable());
         self.state.radio.advertising = a;
-        if was && !a.is_some_and(|a| a.connectable) {
+        if was && !a.is_some_and(|a| a.connectable()) {
             self.state.silent_since = now;
         }
     }
@@ -1554,7 +1554,7 @@ impl<'a> Core<'a> {
         // The chip takes no change to its whitelist while advertising filters by it (Core
         // Specification Vol 4 Part E §7.8.16), so that stops first, and none starts until the list
         // is made.
-        let filters = |a: Option<AdvParams>| a.is_some_and(|a| a.admits == Admits::Bonded);
+        let filters = |a: Option<AdvParams>| a.is_some_and(|a| a.filters());
         let stale = self.whitelist != Whitelist::Made;
         if stale && filters(self.state.radio.advertising) && self.ready_for(now, OpKind::Advertise) {
             return Some(Op::Advertise(None));
@@ -1978,7 +1978,7 @@ impl<'a> Core<'a> {
         };
         if self.state.phones.any() {
             self.state.phones.links().filter_map(link).min()
-        } else if !self.state.radio.advertising.is_some_and(|a| a.connectable) {
+        } else if !self.state.radio.advertising.is_some_and(|a| a.connectable()) {
             Some(self.state.silent_since + REACHABLE_GAP + Millis(1)).filter(|&t| t > now)
         } else {
             None

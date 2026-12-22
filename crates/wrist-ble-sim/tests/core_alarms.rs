@@ -47,7 +47,7 @@ fn unreachable_counts_from_the_goals_change_after_hiding() {
 
 #[test]
 fn unreachable_needs_every_condition() {
-    let unconnectable = AdvParams { connectable: false, ..ADV_995 };
+    let unconnectable = AdvParams { admits: None, ..ADV_995 };
     let fine = [
         Record { ready: false, ..record() },
         Record { radio_on: false, ..record() },

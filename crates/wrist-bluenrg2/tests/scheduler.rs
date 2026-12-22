@@ -6,7 +6,7 @@ use wrist_bluenrg2::{anchor, anchor_reading, native, Scheduler};
 const MS: u64 = 1_000_000;
 
 fn adv(units: u16) -> AdvParams {
-    AdvParams { interval_min: Duration::from_u16(units), interval_max: Duration::from_u16(units), connectable: true, admits: wrist_ble::Admits::Anyone }
+    AdvParams { interval_min: Duration::from_u16(units), interval_max: Duration::from_u16(units), admits: Some(wrist_ble::Admits::Anyone) }
 }
 
 /// An interval range in ms, quarters of a ms allowed; connection event length in 0.625 ms units.
@@ -393,7 +393,7 @@ fn the_three_answers_agree() {
 fn connectable_advertising_requires_a_peripheral_slot() {
     let limited = SchedKind::Excluded(Exclusion::NoConnectableAdvertisingWithoutPeripheralSlot);
     let connectable = Change::Advertise(Some(adv(160)));
-    let broadcast = Change::Advertise(Some(AdvParams { connectable: false, ..adv(160) }));
+    let broadcast = Change::Advertise(Some(AdvParams { admits: None, ..adv(160) }));
     for peripheral in [0, 1] {
         let activity = Activities { peripheral, ..Activities::IDLE };
         assert_eq!(Scheduler.admit(&activity, &connectable), Ok(Admitted::AS_ASKED));

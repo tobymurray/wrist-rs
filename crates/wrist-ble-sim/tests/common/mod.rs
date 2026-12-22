@@ -53,7 +53,7 @@ pub fn sensor() -> ConnHandle {
     ConnHandle::new(1)
 }
 /// About once a second, in 0.625 ms units.
-pub const ADV_995: AdvParams = AdvParams { interval_min: Duration::from_u16(1592), interval_max: Duration::from_u16(1592), connectable: true, admits: wrist_ble::Admits::Anyone };
+pub const ADV_995: AdvParams = AdvParams { interval_min: Duration::from_u16(1592), interval_max: Duration::from_u16(1592), admits: Some(wrist_ble::Admits::Anyone) };
 
 pub const fn t(ms: u64) -> Instant {
     Instant(ms)

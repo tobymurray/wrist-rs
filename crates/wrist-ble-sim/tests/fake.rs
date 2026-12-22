@@ -13,8 +13,8 @@ use wrist_ble_sim::now;
 use wrist_bluenrg2::Scheduler;
 use wrist_ble_sim::peers::{Answers, Keys, Os, Phone, Sensor};
 
-const ADV_100: AdvParams = AdvParams { interval_min: Duration::from_u16(160), interval_max: Duration::from_u16(160), connectable: true, admits: wrist_ble::Admits::Anyone };
-const ADV_995: AdvParams = AdvParams { interval_min: Duration::from_u16(1592), interval_max: Duration::from_u16(1592), connectable: true, admits: wrist_ble::Admits::Anyone };
+const ADV_100: AdvParams = AdvParams { interval_min: Duration::from_u16(160), interval_max: Duration::from_u16(160), admits: Some(wrist_ble::Admits::Anyone) };
+const ADV_995: AdvParams = AdvParams { interval_min: Duration::from_u16(1592), interval_max: Duration::from_u16(1592), admits: Some(wrist_ble::Admits::Anyone) };
 
 fn conn(units: u16) -> ConnParams {
     range(units, units)
@@ -234,7 +234,7 @@ fn a_refusal_carries_the_chips_code() {
     f.sensor_on(Sensor::strap(1));
     f.submit(Op::Connect(Sensor::strap(1).addr, conn(28))).unwrap();
     run(&mut f, 2_000);
-    let r = f.submit(Op::Advertise(Some(AdvParams { interval_min: Duration::from_u16(1636), interval_max: Duration::from_u16(1636), connectable: true, admits: wrist_ble::Admits::Anyone })));
+    let r = f.submit(Op::Advertise(Some(AdvParams { interval_min: Duration::from_u16(1636), interval_max: Duration::from_u16(1636), admits: Some(wrist_ble::Admits::Anyone) })));
     assert_eq!(r.map_err(|e| (e.kind, e.native)), Err((FailureKind::Schedule(SchedKind::IntervalTooLarge), 0x85)));
 }
 
@@ -906,7 +906,7 @@ fn advertising_is_checked_against_a_pending_retime() {
     let mut f = ready(17);
     let l = connect_link(&mut f, Sensor::strap(1), 400);
     f.submit(Op::UpdateParams(l, conn(24))).unwrap();
-    let r = f.submit(Op::Advertise(Some(AdvParams { interval_min: Duration::from_u16(792), interval_max: Duration::from_u16(792), connectable: true, admits: wrist_ble::Admits::Anyone })));
+    let r = f.submit(Op::Advertise(Some(AdvParams { interval_min: Duration::from_u16(792), interval_max: Duration::from_u16(792), admits: Some(wrist_ble::Admits::Anyone) })));
     assert_eq!(r.map_err(|e| (e.kind, e.native)), Err((FailureKind::Schedule(SchedKind::IntervalTooLarge), 0x85)));
 }
 
@@ -1060,7 +1060,7 @@ fn a_notification_reaches_only_the_central_it_names() {
 #[test]
 fn filtered_advertising_answers_only_the_bonds_the_whitelist_was_made_from() {
     let admit = Op::Bonds(wrist_ble::BondOp::Admit);
-    let filtered = AdvParams { admits: wrist_ble::Admits::Bonded, ..ADV_100 };
+    let filtered = AdvParams { admits: Some(wrist_ble::Admits::Bonded), ..ADV_100 };
     let refused = |r: Result<wrist_ble::OpId, wrist_ble::Failure>| r.err().map(|f| f.native);
     let disallowed = Some(u16::from(BleStatus::COMMAND_DISALLOWED.into_inner()));
     let mut f = ready(1);

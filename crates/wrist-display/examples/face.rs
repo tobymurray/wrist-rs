@@ -31,7 +31,7 @@
 
 use wrist_ble::policy::phone::Ask;
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_sports, compose_system, compose_workout, render, About, Battery, Bluetooth, Clock, Date, KeyNotice, Admission,
+    compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_sports, compose_system, compose_workout, render, About, Battery, Bluetooth, Clock, Date, KeyNotice, Admission, WindowEnd,
     Recording, Restart, Status, Workout, EN_GB, FACES,
 };
 use wrist_display::glass::peers::Sensor;
@@ -163,7 +163,7 @@ fn bluetooth(link: &str, prompt: &str, bonded: &str) -> (wrist_display::glass::t
     // The wearer's pairing window, `pair-by:HH:MM`, in place of the count.
     let by = bonded.strip_prefix("pair-by:").map(hours_minutes);
     let pairing = match by {
-        Some(by) => Admission::Until(Some(by)),
+        Some(by) => Admission::Until(WindowEnd::At(by)),
         None if link == "bonded-only" => Admission::Locked,
         None => Admission::Open,
     };

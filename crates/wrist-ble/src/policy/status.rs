@@ -169,7 +169,7 @@ fn phone_status(state: &State, now: Instant) -> PhoneStatus {
         Chip::Ready(_) => match state.phones.links().map(|l| link_status(l, now)).min_by_key(|l| core::cmp::Reverse(telling(l))) {
             Some(link) => link,
             None => match state.radio.advertising {
-                Some(a) if a.connectable => PhoneStatus::Discoverable { interval_ms: Some(a.interval_min.as_millis()) },
+                Some(a) if a.connectable() => PhoneStatus::Discoverable { interval_ms: Some(a.interval_min.as_millis()) },
                 _ if now.since(state.silent_since) <= REACHABLE_GAP => PhoneStatus::Discoverable { interval_ms: None },
                 _ => PhoneStatus::Unreachable {
                     reason: match state.phone_verdict {
@@ -319,7 +319,7 @@ pub fn next_change(state: &State, now: Instant) -> Option<Instant> {
     let securing = |l: &PhoneLink| matches!(l.security, Security::Unsecured | Security::Unknown).then(|| after(l.since + ASK_TO_PAIR_AFTER)).flatten();
     let phone = match state.chip.state {
         Chip::Ready(_) if state.phones.any() => state.phones.links().filter_map(securing).min(),
-        Chip::Ready(_) if !matches!(state.radio.advertising, Some(a) if a.connectable) => after(state.silent_since + REACHABLE_GAP),
+        Chip::Ready(_) if !matches!(state.radio.advertising, Some(a) if a.connectable()) => after(state.silent_since + REACHABLE_GAP),
         _ => None,
     };
     let peers = state.peers.iter().flatten().any(|p| matches!(p.machine.stage, Stage::Live { .. })).then(|| now + LOG_GAP);

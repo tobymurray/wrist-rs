@@ -309,8 +309,16 @@ pub enum Admission {
     Locked,
     /// While there is no bond.
     Open,
-    /// As the wearer opened it, until this time of day if the clock is set.
-    Until(Option<Clock>),
+    /// As the wearer opened it, until it ends.
+    Until(WindowEnd),
+}
+
+/// When the wearer's pairing window ends, as the page can tell it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowEnd {
+    At(Clock),
+    /// The watch's clock is not set, so the page can't name the time.
+    ClockUnset,
 }
 
 /// What the Bluetooth page says about a pairing key the watch and a central disagree about.
@@ -408,12 +416,12 @@ fn bluetooth(bt: &Bluetooth, withheld: Option<Withheld>, locale: &Locale, faces:
             });
         } else if let Admission::Until(by) = bt.pairing {
             b.at(faces.id, BT_BONDED, |l| match by {
-                Some(by) => {
+                WindowEnd::At(by) => {
                     locale.message(l, Msg::BluetoothPairBy)?;
                     l.push_verbatim(" ")?;
                     locale.time(l, by)
                 }
-                None => locale.message(l, Msg::BluetoothPairingOpen),
+                WindowEnd::ClockUnset => locale.message(l, Msg::BluetoothPairingOpen),
             });
         } else if let Some(n) = bt.bonded {
             b.at(faces.id, BT_BONDED, |l| locale.message(l, Msg::BluetoothBonded { n: u32::from(n) }));

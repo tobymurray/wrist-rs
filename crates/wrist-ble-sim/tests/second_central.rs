@@ -17,7 +17,7 @@ fn started(seed: u64) -> Sim {
 }
 
 fn admits(s: &Sim) -> Option<Admits> {
-    s.fake.advertising().map(|a| a.admits)
+    s.fake.advertising().and_then(|a| a.admits)
 }
 
 fn links(s: &Sim) -> usize {

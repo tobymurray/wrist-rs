@@ -1159,17 +1159,17 @@ fn a_refused_scan_is_the_same_from_any_scan() {
 #[test]
 fn neighbouring_intervals_have_their_own_fingerprints() {
     let at = |units: u16| {
-        let p = wrist_ble::AdvParams { interval_min: Duration::from_u16(units), interval_max: Duration::from_u16(units), connectable: true, admits: wrist_ble::Admits::Anyone };
+        let p = wrist_ble::AdvParams { interval_min: Duration::from_u16(units), interval_max: Duration::from_u16(units), admits: Some(wrist_ble::Admits::Anyone) };
         fingerprint(&Activities::IDLE, &Change::Advertise(Some(p)))
     };
     let all: std::collections::BTreeSet<_> = (1_584..1_600).map(|u| at(u).0).collect();
     assert_eq!(all.len(), 16);
 }
 
-static BESIDE: [wrist_ble::policy::plan::Choice<wrist_ble::AdvParams>; 2] = [
-    wrist_ble::policy::plan::Choice { params: ADV_995, when: wrist_ble::policy::plan::When { power: None, beside_central: Some(false), idle: None }, cost_ua: 10 },
+static BESIDE: [wrist_ble::policy::plan::Choice<wrist_ble::AdvInterval>; 2] = [
+    wrist_ble::policy::plan::Choice { params: wrist_ble::AdvInterval { min: ADV_995.interval_min, max: ADV_995.interval_max }, when: wrist_ble::policy::plan::When { power: None, beside_central: Some(false), idle: None }, cost_ua: 10 },
     wrist_ble::policy::plan::Choice {
-        params: wrist_ble::AdvParams { interval_min: Duration::from_u16(3_992), interval_max: Duration::from_u16(3_992), connectable: true, admits: wrist_ble::Admits::Anyone },
+        params: wrist_ble::AdvInterval { min: Duration::from_u16(3_992), max: Duration::from_u16(3_992) },
         when: wrist_ble::policy::plan::When { power: None, beside_central: None, idle: None },
         cost_ua: 5,
     },
@@ -1197,7 +1197,7 @@ fn the_planner_advertises_beside_a_central_with_the_options_for_it() {
     state.radio.central[0] = Some(SLOT);
     state.centrals.links[0] = Some(wrist_ble::policy::CentralLink { link, peer: peer(), slot: 0, params, granted: None, asks: wrist_ble::policy::Asks::OPEN });
     let goals = wrist_ble::policy::goals::Goals { peripherals: [state.peers[0].map(|p| p.want), None, None], ..goals };
-    assert_eq!(plan(&state, &goals).activities.advertising, Some(BESIDE[1].params));
+    assert_eq!(plan(&state, &goals).activities.advertising, Some(BESIDE[1].params.admitting(wrist_ble::Admits::Anyone)));
 }
 
 /// A central link no peripheral holds is closed before advertising starts, so advertising need
@@ -1227,7 +1227,7 @@ fn the_planner_holds_its_starts_to_the_reachable_gap() {
     assert_eq!(plan(&state, &goals).phone, Verdict::Fits);
     let hidden = wrist_ble::policy::goals::Goals { phone: wrist_ble::policy::goals::PhoneGoal { discoverable: false, ..goals.phone }, ..goals };
     let mut quiet = state;
-    quiet.radio.advertising = Some(wrist_ble::AdvParams { connectable: false, ..ADV_995 });
+    quiet.radio.advertising = Some(wrist_ble::AdvParams { admits: None, ..ADV_995 });
     let target = TransitionPlanner.plan(&PlanInput { goals: &hidden, state: &quiet, caps: &caps, schedule: &Careless, menu: &ADVERTISING, refused: &Refused::EMPTY, now: t(0), scan: None });
     assert_eq!(target.path.first(), Some(wrist_ble::Change::Advertise(None)), "a stop is never held to it");
 }

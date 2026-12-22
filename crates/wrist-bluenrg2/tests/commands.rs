@@ -25,8 +25,7 @@ fn op_of(opcode: u16, p: &[u8]) -> Option<Op> {
             Op::Advertise(Some(AdvParams {
                 interval_min: Slots::from_u16(u16_at(p, 1)),
                 interval_max: Slots::from_u16(u16_at(p, 3)),
-                connectable: true,
-                admits: Admits::Anyone,
+                admits: Some(Admits::Anyone),
             }))
         }
         0xFC81 => Op::Advertise(None),
@@ -73,7 +72,7 @@ fn every_command_the_driver_sent_is_what_its_operation_encodes_to() {
 
 #[test]
 fn advertising_gives_its_interval_min_then_max() {
-    let range = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(1636), connectable: true, admits: Admits::Anyone };
+    let range = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(1636), admits: Some(Admits::Anyone) };
     let c = command(&Op::Advertise(Some(range)), NAME, |_| Some(LeConnRole::Peripheral), None).unwrap();
     assert_eq!(c.params()[..5], [0x00, 0xA0, 0x00, 0x64, 0x06]);
 }
@@ -82,11 +81,20 @@ fn advertising_gives_its_interval_min_then_max() {
 /// address, the whitelist for scan and connection requests, and no name.
 #[test]
 fn advertising_to_bonded_centrals_filters_by_the_whitelist() {
-    let bonded = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(1636), connectable: true, admits: Admits::Bonded };
+    let bonded = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(1636), admits: Some(Admits::Bonded) };
     let c = command(&Op::Advertise(Some(bonded)), NAME, |_| Some(LeConnRole::Peripheral), None).unwrap();
     assert_eq!((c.opcode, c.params()), (0xFC8C, &[0xA0, 0x00, 0x64, 0x06, 0x01, 0x03][..]));
-    let anyone = command(&Op::Advertise(Some(AdvParams { admits: Admits::Anyone, ..bonded })), NAME, |_| Some(LeConnRole::Peripheral), None).unwrap();
+    let anyone = command(&Op::Advertise(Some(AdvParams { admits: Some(Admits::Anyone), ..bonded })), NAME, |_| Some(LeConnRole::Peripheral), None).unwrap();
     assert_eq!((anyone.opcode, anyone.params()[5..7].to_vec()), (0xFC83, vec![0x01, 0x00]), "discoverable, unfiltered");
+}
+
+/// Whom advertising admits says both whether it takes a connection and whether the whitelist
+/// decides who: only advertising to bonded centrals filters.
+#[test]
+fn only_advertising_to_bonded_centrals_filters() {
+    let at = |admits| AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), admits };
+    let read = |a: AdvParams| (a.connectable(), a.filters());
+    assert_eq!([None, Some(Admits::Anyone), Some(Admits::Bonded)].map(|w| read(at(w))), [(false, false), (true, false), (true, true)]);
 }
 
 /// As `ACI_GAP_UPDATE_ADV_DATA` took it on the watch after the filtered start: the data's length,
@@ -151,13 +159,13 @@ fn a_disconnect_says_why() {
 fn what_no_command_here_carries_out_is_none() {
     let link = ConnHandle::new(0x0801);
     let params = ConnParams::new(12, 24, 0, 500, 4).unwrap();
-    let quiet = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), connectable: false, admits: wrist_ble::Admits::Anyone };
+    let quiet = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), admits: None };
     assert_eq!(command(&Op::Advertise(Some(quiet)), NAME, |_| Some(LeConnRole::Peripheral), None), None);
     assert_eq!(command(&Op::UpdateParams(link, params), NAME, |_| None, None), None);
     assert_eq!(command(&Op::Scan(None), NAME, |_| Some(LeConnRole::Peripheral), None), None);
     assert_eq!(command(&Op::Disconnect(link, DisconnectReason::PairingWithUnitKeyNotSupported), NAME, |_| None, None), None);
     let long = [b'x'; 32];
-    let open = AdvParams { connectable: true, ..quiet };
+    let open = AdvParams { admits: Some(wrist_ble::Admits::Anyone), ..quiet };
     assert_eq!(command(&Op::Advertise(Some(open)), &long, |_| Some(LeConnRole::Peripheral), None), None);
     // The advertisement holds 23 bytes of name beside the chip's flags and TX power (PM0257 Table 43).
     let c = command(&Op::Advertise(Some(open)), &long[..23], |_| Some(LeConnRole::Peripheral), None).unwrap();

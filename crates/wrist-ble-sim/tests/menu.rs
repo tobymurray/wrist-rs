@@ -11,11 +11,11 @@ fn central(a: &Activities, p: ConnParams) -> Activities {
 #[test]
 fn the_menu_fits_the_chips_scheduler() {
     for choice in MENU.advertising.iter().filter(|c| c.when.beside_central != Some(false)) {
-        let with_adv = Activities { advertising: Some(choice.params), ..Activities::IDLE };
+        let with_adv = Activities { advertising: Some(choice.params.admitting(wrist_ble::Admits::Anyone)), ..Activities::IDLE };
         for link in MENU.connecting.iter().chain(MENU.live) {
             assert!(central(&with_adv, link.params).central[0].is_some());
             let b = central(&Activities::IDLE, link.params);
-            assert!(Scheduler.admit(&b, &Change::Advertise(Some(choice.params))).is_ok(), "{choice:?} beside {link:?}");
+            assert!(Scheduler.admit(&b, &Change::Advertise(Some(choice.params.admitting(wrist_ble::Admits::Anyone)))).is_ok(), "{choice:?} beside {link:?}");
         }
         let connecting = central(&with_adv, MENU.connecting[0].params);
         for live in MENU.live {

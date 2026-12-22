@@ -65,7 +65,7 @@ impl Record {
     /// whichever came later, so time hidden on purpose is not counted.
     #[must_use]
     pub fn unreachable_from(&self) -> Option<Instant> {
-        let connectable = |a: Option<AdvParams>| a.is_some_and(|a| a.connectable);
+        let connectable = |a: Option<AdvParams>| a.is_some_and(|a| a.connectable());
         let owed = self.ready && self.radio_on && !self.phone_linked && connectable(self.planned) && !connectable(self.observed);
         owed.then(|| self.silent_since.max(self.settled_since) + REACHABLE_ALARM)
     }
