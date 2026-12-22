@@ -182,9 +182,15 @@ fn no_link_starts_while_the_phone_settles_but_one_under_way_connects() {
 #[test]
 fn an_initiation_that_keeps_advertising_from_starting_is_cancelled() {
     // Advertising stopped, the strap's initiation running: waiting for it would leave the watch
-    // unreachable for the attempt's deadline, so it is cancelled and advertising starts.
+    // unreachable for the attempt's deadline, so it is cancelled, advertising starts and the
+    // attempt is placed again.
     let s = initiating(with_strap(seeking()), peer());
     let target = plan(&s, &Slots::default());
+    let again = [Change::Initiate(Some(CONNECTING)), Change::Connected];
+    assert_eq!(steps(&target), [&[Change::Initiate(None), Change::Advertise(Some(BESIDE))][..], &again].concat());
+    assert_eq!((target.phone, target.peripherals[0]), (Verdict::Fits, Verdict::Fits));
+    // Where the attempt does not fit beside the advertising, it waits for the next plan.
+    let target = plan(&s, &Slots { alone: true, ..Slots::default() });
     assert_eq!(steps(&target), [Change::Initiate(None), Change::Advertise(Some(BESIDE))]);
     assert_eq!((target.phone, target.peripherals[0]), (Verdict::Fits, Verdict::Fits));
     // With the phone linked there is no advertising to wait for.

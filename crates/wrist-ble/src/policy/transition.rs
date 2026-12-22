@@ -125,7 +125,7 @@ pub struct Rules<'a> {
 /// [`SEARCH_BUDGET`] has them all.
 #[must_use]
 pub fn transition(from: &Placed, to: &Plan, rules: &Rules<'_>) -> Option<(Path, Placed)> {
-    let (steps, n) = steps(from, to);
+    let (steps, n) = steps(from, to, rules.schedule);
     let steps = &steps[..n];
     if rules.settling && steps.iter().flatten().any(|s| matches!(s.change, Change::Initiate(Some(_)))) {
         return None;
@@ -144,10 +144,11 @@ struct Step {
     link: Option<usize>,
 }
 
-/// The steps a transition is made of, in the order tried first: stops, re-times, opens, starts.
-/// An initiation already running for a peripheral that wants its link is left to connect; one
-/// for a peripheral that no longer does, or for none, is cancelled.
-fn steps(from: &Placed, to: &Plan) -> ([Option<Step>; MAX_STEPS], usize) {
+/// The steps a transition is made of, in the order tried first: stops, advertising's start,
+/// re-times, opens, the scan's start, so that advertising waits on no peer. An initiation running
+/// for a peripheral that wants its link is left to connect unless the chip will not start
+/// advertising beside it; any other is cancelled.
+fn steps(from: &Placed, to: &Plan, schedule: &dyn Schedule) -> ([Option<Step>; MAX_STEPS], usize) {
     let mut out = [None; MAX_STEPS];
     let mut n = 0;
     let mut add = |change: Change, after: Option<usize>, link: Option<usize>| {
@@ -156,7 +157,10 @@ fn steps(from: &Placed, to: &Plan) -> ([Option<Step>; MAX_STEPS], usize) {
         n - 1
     };
     let running = from.activities.initiating.is_some();
-    let kept = from.initiating.filter(|&i| running && from.links[i].is_none() && to.links.get(i).copied().flatten().is_some());
+    let advertising = from.activities.advertising != to.advertising;
+    let start_adv = to.advertising.filter(|_| advertising);
+    let blocks = |p| schedule.admit(&from.activities, &Change::Advertise(Some(p))).is_err();
+    let kept = from.initiating.filter(|&i| running && from.links[i].is_none() && to.links.get(i).copied().flatten().is_some() && !start_adv.is_some_and(blocks));
     let cancel = (running && kept.is_none()).then(|| add(Change::Initiate(None), None, from.initiating));
     // A central link no peripheral holds is closed: the safe baseline has none.
     for (slot, c) in from.activities.central.iter().enumerate() {
@@ -170,10 +174,12 @@ fn steps(from: &Placed, to: &Plan) -> ([Option<Step>; MAX_STEPS], usize) {
             add(Change::Close { slot: l.slot }, None, Some(i));
         }
     }
-    let advertising = from.activities.advertising != to.advertising;
     let stop_adv = (advertising && from.activities.advertising.is_some()).then(|| add(Change::Advertise(None), None, None));
     let scanning = from.activities.scanning != to.scanning;
     let stop_scan = (scanning && from.activities.scanning.is_some()).then(|| add(Change::Scan(None), None, None));
+    if let Some(p) = start_adv {
+        add(Change::Advertise(Some(p)), stop_adv, None);
+    }
     for (i, (had, want)) in from.links.iter().zip(&to.links).enumerate() {
         match (had, want) {
             (Some(l), Some(p)) if l.params != *p => {
@@ -188,9 +194,6 @@ fn steps(from: &Placed, to: &Plan) -> ([Option<Step>; MAX_STEPS], usize) {
             }
             _ => {}
         }
-    }
-    if let (true, Some(p)) = (advertising, to.advertising) {
-        add(Change::Advertise(Some(p)), stop_adv, None);
     }
     if let (true, Some(p)) = (scanning, to.scanning) {
         add(Change::Scan(Some(p)), stop_scan, None);

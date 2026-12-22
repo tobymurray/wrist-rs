@@ -2,7 +2,8 @@
 //! kept to the bonds, `Core::step` driven input by input.
 
 use wrist_ble::policy::engine::{Core, Input};
-use wrist_ble::policy::goals::{Goals, PhoneGoal};
+use wrist_ble::policy::goals::{Goals, PhoneGoal, Want};
+use wrist_ble::policy::profile::HEART_RATE;
 use wrist_ble::policy::pairing::PAIRING_WINDOW;
 use wrist_ble::policy::phone::Ask;
 use wrist_ble::policy::status::{status, Admission, PhoneStatus};
@@ -74,7 +75,7 @@ impl Harness {
             let id = OpId(self.next_id);
             self.next_id += 1;
             self.step(Input::Submitted(Ok(id)));
-            if matches!(op.kind(), OpKind::Advertise | OpKind::Bonds) {
+            if matches!(op.kind(), OpKind::Advertise | OpKind::Bonds | OpKind::CancelConnect) {
                 self.step(Input::Radio(RadioEvent::Done(id, Ok(Outcome::Done))));
             }
         }
@@ -187,6 +188,47 @@ fn the_wearer_opens_pairing_for_the_window() {
     assert_eq!((h.admits(), h.pairing()), (Some(Admits::Bonded), Admission::Locked));
     h.run_to(until + 600_000);
     assert_eq!(h.took(), [] as [&str; 0]);
+}
+
+/// On battery the watch advertises slowly, but a window the wearer opened advertises as on the
+/// cable, until it closes, by its end or a phone's pairing. A watch open only because it keeps no
+/// bond was asked nothing, so it stays slow.
+#[test]
+fn a_window_the_wearer_opened_advertises_fast() {
+    let interval = |h: &Harness| h.core.state.radio.advertising.map(|a| a.interval_min.as_u16());
+    let (slow, fast) = (Some(1636), Some(160));
+    let mut h = Harness::bonded(1);
+    h.run_to(1_000);
+    assert_eq!(interval(&h), slow, "locked, on battery");
+    h.at(10_000, Input::Pairing(true));
+    assert_eq!(interval(&h), fast, "open");
+    let until = 10_000 + u64::from(PAIRING_WINDOW.0);
+    h.run_to(until - 1);
+    assert_eq!(interval(&h), fast, "to the window's end");
+    h.run_to(until);
+    assert_eq!(interval(&h), slow, "and no longer");
+    h.at(until + 1_000, Input::Pairing(true));
+    h.up(until + 2_000, first(), 1);
+    h.radio(until + 2_500, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::Complete }));
+    h.encrypted(until + 2_600, first());
+    h.run_to(until + 3_000);
+    assert_eq!(interval(&h), slow, "a phone's pairing closed it");
+    let mut h = Harness::bonded(0);
+    h.at(10_000, Input::Pairing(true));
+    assert_eq!(interval(&h), slow, "no bond: nothing was opened");
+    let mut h = Harness::bonded(1);
+    let strap = Want { profile: &HEART_RATE, peer: peer(7), priority: 0 };
+    h.at(1_000, Input::Goals(Goals { peripherals: [Some(strap), None, None], ..*h.core.goals() }));
+    h.run_to(2_000);
+    let (slow, fast) = (Some(1592), Some(792));
+    assert_eq!(interval(&h), slow, "beside a strap, locked");
+    h.ops.clear();
+    h.at(10_000, Input::Pairing(true));
+    let retimed = ["CancelConnect", "stop", "advertise anyone", "Connect"];
+    assert_eq!((h.took(), interval(&h)), (retimed.map(String::from).to_vec(), fast), "beside a strap being sought, open at once");
+    h.at(20_000, Input::Pairing(false));
+    let retimed = ["CancelConnect", "stop", "advertise bonded", "Connect"];
+    assert_eq!((h.took(), interval(&h)), (retimed.map(String::from).to_vec(), slow), "and closed at once");
 }
 
 #[test]

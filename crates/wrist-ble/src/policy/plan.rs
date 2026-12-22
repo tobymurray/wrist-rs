@@ -298,8 +298,10 @@ fn attempt(
     // Links no peripheral holds are closed on the way, so advertising need not fit beside them.
     let beside_central = links.iter().any(Option::is_some) || chosen.iter().any(|&c| c);
     let admits = s.pairing.admits(i.now);
+    // The wearer waits on a window they opened, so it advertises as on the cable, battery or not.
+    let power = if s.pairing.until(i.now).is_some() { Power::Cable } else { g.power };
     let rules = Rules { reachable: !phone, ..*rules };
-    i.menu.advertising.iter().filter(|c| c.when.matches(g.power, beside_central, false)).find_map(|c| transition(from, &to(Some(AdvParams { admits, ..c.params })), &rules)).map(|f| (f, Verdict::Fits))
+    i.menu.advertising.iter().filter(|c| c.when.matches(power, beside_central, false)).find_map(|c| transition(from, &to(Some(AdvParams { admits, ..c.params })), &rules)).map(|f| (f, Verdict::Fits))
 }
 
 /// `links` with each link that runs kept at the interval it has.

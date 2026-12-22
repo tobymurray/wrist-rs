@@ -86,7 +86,7 @@ fn a_scan_is_stopped_before_it_starts_again() {
 }
 
 /// A link cannot join 100 ms advertising, and advertising cannot start while the chip initiates:
-/// with no phone linked (I1) advertising comes back before the link opens, with one after it.
+/// advertising comes back before the link opens, phone linked or not, so that it waits on no peer.
 #[test]
 fn a_link_beside_advertising_keeps_the_watch_reachable() {
     let from = advertising(Some(FAST));
@@ -98,7 +98,7 @@ fn a_link_beside_advertising_keeps_the_watch_reachable() {
     assert_eq!(steps(&path), [stop, start, open[0], open[1]]);
     assert_eq!(end.links[0].map(|l| (l.slot, l.params)), Some((0, connecting())));
     let (path, _) = transition(&from, &plan, &rules(&Refused::EMPTY, false)).unwrap();
-    assert_eq!(steps(&path), [stop, open[0], open[1], start]);
+    assert_eq!(steps(&path), [stop, start, open[0], open[1]]);
     assert!(Scheduler.admit(&from.activities, &open[0]).is_err(), "the test's premise");
 }
 
@@ -385,6 +385,39 @@ fn an_initiation_running_for_the_peripheral_that_wants_the_link_is_left_to_conne
     assert_eq!(steps(&path), [Change::Connected]);
     assert_eq!(path.first_for(), Some(0));
     assert_eq!((end.initiating, end.links[0].map(|l| l.params)), (None, Some(connecting())));
+}
+
+/// Advertising that starts does not wait on the peer: the attempt is placed again after it. One
+/// that stops is no reason to.
+#[test]
+fn advertising_started_beside_an_initiation_does_not_wait_on_its_peer() {
+    let r = rules(&Refused::EMPTY, false);
+    let (path, end) = transition(&initiating_for(Some(0)), &Plan { advertising: Some(adv(SLOW)), ..linking(0) }, &r).unwrap();
+    let again = [Change::Initiate(Some(connecting())), Change::Connected];
+    assert_eq!(steps(&path), [&[Change::Initiate(None), Change::Advertise(None), Change::Advertise(Some(adv(SLOW)))][..], &again].concat());
+    assert_eq!(end.activities.advertising, Some(adv(SLOW)));
+    let (path, _) = transition(&initiating_for(Some(0)), &Plan { advertising: None, ..linking(0) }, &r).unwrap();
+    assert_eq!(steps(&path), [Change::Advertise(None), Change::Connected]);
+}
+
+/// The chip's scheduler, but for advertising, which it starts beside an initiation.
+struct AdvertisesBesideAnInitiation;
+
+impl Schedule for AdvertisesBesideAnInitiation {
+    fn admit(&self, a: &Activities, change: &Change) -> Result<Admitted, SchedKind> {
+        match change {
+            Change::Advertise(Some(_)) => Scheduler.admit(&Activities { initiating: None, ..*a }, change),
+            _ => Scheduler.admit(a, change),
+        }
+    }
+}
+
+/// A chip that advertises beside an initiation has it left to connect.
+#[test]
+fn an_initiation_advertising_can_start_beside_is_left_to_connect() {
+    let r = Rules { schedule: &AdvertisesBesideAnInitiation, ..rules(&Refused::EMPTY, false) };
+    let (path, _) = transition(&initiating_for(Some(0)), &Plan { advertising: Some(adv(SLOW)), ..linking(0) }, &r).unwrap();
+    assert_eq!(steps(&path), [Change::Advertise(None), Change::Advertise(Some(adv(SLOW))), Change::Connected]);
 }
 
 #[test]
