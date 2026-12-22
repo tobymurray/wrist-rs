@@ -3,7 +3,8 @@
 //! `ACI_HAL_GET_LINK_STATUS`. Layouts from ST's `bluenrg1_types.h`.
 
 /// `ACI_HAL_GET_FIRMWARE_DETAILS`'s return parameters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
 pub struct FirmwareDetails {
     /// The network-coprocessor (DTM) application: major, minor, patch.
@@ -42,7 +43,8 @@ impl FirmwareDetails {
 }
 
 /// `ACI_HAL_GET_ANCHOR_PERIOD`'s return parameters, each in 0.625 ms slots.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
 pub struct AnchorPeriod {
     pub anchor_period: u32,
@@ -85,7 +87,8 @@ pub mod link_status {
 }
 
 /// `ACI_HAL_GET_LINK_STATUS`'s return parameters: each link's state, then a handle for each.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
 pub struct LinkStatus {
     pub link_status: [u8; LINKS],

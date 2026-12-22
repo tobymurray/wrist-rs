@@ -258,17 +258,24 @@ mod reference {
         // Unchecked, for `parse` above to judge.
         let handle_at = |i: usize| ConnHandle::from_hci_bytes(&p[i..]).unwrap().0;
         match p {
-            [EVENT, ev::COMMAND_COMPLETE, _, _num, 0, 0, return_param_bytes @ ..] => {
-                Ev::CommandComplete { cmd_opcode: 0, status: None, return_param_bytes }
-            }
-            [EVENT, ev::COMMAND_COMPLETE, _, _num, lo, hi, status, return_param_bytes @ ..] => {
+            [EVENT, ev::COMMAND_COMPLETE, _, num, 0, 0, return_param_bytes @ ..] => {
                 Ev::CommandComplete {
+                    num_hci_cmd_pkts: *num,
+                    cmd_opcode: 0,
+                    status: None,
+                    return_param_bytes,
+                }
+            }
+            [EVENT, ev::COMMAND_COMPLETE, _, num, lo, hi, status, return_param_bytes @ ..] => {
+                Ev::CommandComplete {
+                    num_hci_cmd_pkts: *num,
                     cmd_opcode: u16::from_le_bytes([*lo, *hi]),
                     status: Some(BleStatus::new(*status)),
                     return_param_bytes,
                 }
             }
-            [EVENT, ev::COMMAND_STATUS, _, status, _num, lo, hi, ..] => Ev::CommandStatus {
+            [EVENT, ev::COMMAND_STATUS, _, status, num, lo, hi, ..] => Ev::CommandStatus {
+                num_hci_cmd_pkts: *num,
                 cmd_opcode: u16::from_le_bytes([*lo, *hi]),
                 status: BleStatus::new(*status),
             },

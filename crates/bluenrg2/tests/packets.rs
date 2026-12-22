@@ -244,10 +244,11 @@ fn shortened(p: &[u8], n: usize) -> Vec<u8> {
 
 #[test]
 fn command_complete_and_status() {
-    let p = [0x04, 0x0E, 0x05, 0x01, 0x06, 0xFD, 0x00, 0xAA];
+    let p = [0x04, 0x0E, 0x05, 0x02, 0x06, 0xFD, 0x00, 0xAA];
     assert_eq!(
         parse(&p),
         Ev::CommandComplete {
+            num_hci_cmd_pkts: 2,
             cmd_opcode: 0xFD06,
             status: Some(BleStatus::SUCCESS),
             return_param_bytes: &[0xAA]
@@ -257,6 +258,7 @@ fn command_complete_and_status() {
     assert_eq!(
         parse(&p),
         Ev::CommandComplete {
+            num_hci_cmd_pkts: 1,
             cmd_opcode: 0x1001,
             status: Some(BleStatus::SUCCESS),
             return_param_bytes: &[]
@@ -266,21 +268,37 @@ fn command_complete_and_status() {
     let p = [0x04, 0x0E, 0x03, 0x01, 0x00, 0x00];
     assert_eq!(
         parse(&p),
-        Ev::CommandComplete { cmd_opcode: 0x0000, status: None, return_param_bytes: &[] }
+        Ev::CommandComplete {
+            num_hci_cmd_pkts: 1,
+            cmd_opcode: 0x0000,
+            status: None,
+            return_param_bytes: &[]
+        }
     );
     let p = [0x04, 0x0E, 0x04, 0x01, 0x00, 0x00, 0x00];
     assert_eq!(
         parse(&p),
-        Ev::CommandComplete { cmd_opcode: 0x0000, status: None, return_param_bytes: &[0x00] }
+        Ev::CommandComplete {
+            num_hci_cmd_pkts: 1,
+            cmd_opcode: 0x0000,
+            status: None,
+            return_param_bytes: &[0x00]
+        }
     );
     // Any other opcode without its status.
     let p = [0x04, 0x0E, 0x03, 0x01, 0x01, 0x10];
     assert_eq!(parse(&p), Ev::Malformed(&p));
-    let p = [0x04, 0x0F, 0x04, 0x00, 0x01, 0x13, 0xFD];
-    assert_eq!(parse(&p), Ev::CommandStatus { cmd_opcode: 0xFD13, status: BleStatus::SUCCESS });
+    let p = [0x04, 0x0F, 0x04, 0x00, 0x00, 0x13, 0xFD];
+    assert_eq!(
+        parse(&p),
+        Ev::CommandStatus { num_hci_cmd_pkts: 0, cmd_opcode: 0xFD13, status: BleStatus::SUCCESS }
+    );
     // A refusal: Command Disallowed.
     let p = [0x04, 0x0F, 0x04, 0x0C, 0x01, 0x9E, 0xFC];
-    assert_eq!(parse(&p), Ev::CommandStatus { cmd_opcode: 0xFC9E, status: BleStatus::new(0x0C) });
+    assert_eq!(
+        parse(&p),
+        Ev::CommandStatus { num_hci_cmd_pkts: 1, cmd_opcode: 0xFC9E, status: BleStatus::new(0x0C) }
+    );
     assert_eq!(command_status(0xFC9E, BleStatus::COMMAND_DISALLOWED), p);
     // Without the whole opcode, or a Command Status without its status.
     let short = shortened(&[0x04, 0x0E, 0x05, 0x01, 0x06, 0xFD, 0x00, 0xAA], 2);

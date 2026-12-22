@@ -25,11 +25,13 @@ impl From<ConnTiming> for Timing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ev<'a> {
     CommandComplete {
+        num_hci_cmd_pkts: u8,
         cmd_opcode: u16,
         status: Option<BleStatus>,
         return_param_bytes: &'a [u8],
     },
     CommandStatus {
+        num_hci_cmd_pkts: u8,
         cmd_opcode: u16,
         status: BleStatus,
     },
@@ -95,10 +97,12 @@ pub enum Ev<'a> {
 /// Every field of `e`.
 pub fn ev(e: Event<'_>) -> Ev<'_> {
     match e {
-        Event::CommandComplete { cmd_opcode, status, return_param_bytes, .. } => {
-            Ev::CommandComplete { cmd_opcode, status, return_param_bytes }
+        Event::CommandComplete {
+            num_hci_cmd_pkts, cmd_opcode, status, return_param_bytes, ..
+        } => Ev::CommandComplete { num_hci_cmd_pkts, cmd_opcode, status, return_param_bytes },
+        Event::CommandStatus { num_hci_cmd_pkts, cmd_opcode, status, .. } => {
+            Ev::CommandStatus { num_hci_cmd_pkts, cmd_opcode, status }
         }
-        Event::CommandStatus { cmd_opcode, status, .. } => Ev::CommandStatus { cmd_opcode, status },
         Event::LeConnectionComplete { handle, role, peer, timing, .. } => {
             Ev::LeConnectionComplete { handle, role, peer, timing: timing.map(Timing::from) }
         }
