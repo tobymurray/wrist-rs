@@ -38,8 +38,8 @@ pub const PASSKEY: u8 = b'k';
 pub const INTERVAL_NOW: u8 = b'i';
 pub const DISCONNECT: u8 = b'd';
 pub const REFUSE: u8 = b'n';
-/// Pairing opened (1) or closed (0) by the wearer, and how many bonds the driver read the chip
-/// keeps, with no count for a read that failed.
+/// The core's whitelist and pairing window ([`wrist_ble::policy::engine::Core::pairing_record`]),
+/// and how many bonds the driver read the chip keeps, with no count for a read that failed.
 pub const PAIRING: u8 = b'w';
 pub const BONDS: u8 = b'B';
 /// Records the ring refused while a dump read it, and how many: the core's inputs are not
@@ -59,7 +59,8 @@ pub const PHONES: [u8; MAX_PHONES] = *b"PQ";
 /// Each slot's wanted peripheral's link ([`wrist_ble::policy::engine::Core::central_record`]).
 pub const CENTRALS: [u8; MAX_PERIPHERALS] = *b"CDE";
 
-const KINDS: [u8; 28] = [
+/// Every kind of record, as [`Ring::next`] reads them.
+pub const KINDS: [u8; 28] = [
     COMMAND, EVENT, RESET, BOOT, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, PASSKEY, INTERVAL_NOW, DISCONNECT, REFUSE, PAIRING, BONDS, GAP, START_FAILED, RETRY, SELFTEST, PEER_RETRY, VIEW, PHONES[0], PHONES[1],
     CENTRALS[0], CENTRALS[1], CENTRALS[2],
 ];
@@ -154,9 +155,10 @@ pub enum Next {
 }
 
 /// The kinds whose latest record stands for every one before it, in the order a checkpoint
-/// writes them: the core's goals, a selftest, and the core's view of the chip, of each phone's
-/// link and of each peripheral's, one for each slot.
-pub const FOLDED: [u8; 3 + MAX_PHONES + MAX_PERIPHERALS] = [GOALS, SELFTEST, VIEW, PHONES[0], PHONES[1], CENTRALS[0], CENTRALS[1], CENTRALS[2]];
+/// writes them: the core's goals, a selftest, the core's view of the chip, of each phone's
+/// link and of each peripheral's, one for each slot, then the bonds, and the whitelist and pairing
+/// window kept against them.
+pub const FOLDED: [u8; 5 + MAX_PHONES + MAX_PERIPHERALS] = [GOALS, SELFTEST, VIEW, PHONES[0], PHONES[1], CENTRALS[0], CENTRALS[1], CENTRALS[2], BONDS, PAIRING];
 
 /// What records left of each [`FOLDED`] kind, as the shadow takes them; all zero when empty, so a
 /// ring holding one takes no flash.
@@ -176,13 +178,13 @@ impl Latest {
 }
 
 /// The parts of a [`State`] a kind's records set, one bit for each of [`FOLDED`].
-fn part(kind: u8) -> u8 {
+fn part(kind: u8) -> u16 {
     FOLDED.iter().position(|&k| k == kind).map_or(0, |i| 1 << i)
 }
 
 /// The parts of the core's view: the chip's and the links', each read against the others.
-const VIEW_PARTS: u8 = 0b1111_1100;
-const _: () = assert!(FOLDED[2] == VIEW && FOLDED.len() == 8);
+const VIEW_PARTS: u16 = 0b00_1111_1100;
+const _: () = assert!(FOLDED[2] == VIEW && FOLDED[7] == CENTRALS[2] && FOLDED.len() == 10);
 
 impl State {
     const NONE: Self = Self([Latest::NONE; FOLDED.len()]);
@@ -195,7 +197,7 @@ impl State {
     }
 
     /// Only the parts ([`part`]) in `parts`.
-    fn only(mut self, parts: u8) -> Self {
+    fn only(mut self, parts: u16) -> Self {
         for (i, latest) in self.0.iter_mut().enumerate() {
             if parts & (1 << i) == 0 {
                 latest.len = 0;
@@ -226,7 +228,7 @@ pub struct Ring<const N: usize> {
     /// What every record so far left, refused ones too.
     latest: State,
     /// The parts of a [`State`] ([`part`]) records refused while held set.
-    refused_parts: u8,
+    refused_parts: u16,
 }
 
 impl<const N: usize> Ring<N> {
@@ -477,14 +479,13 @@ fn digits(bytes: [u8; 4]) -> Option<SixDigits> {
     (n < 1_000_000).then(|| SixDigits::from_low_digits(n))
 }
 
-/// The goals the app gives the core: radio, discoverable, no second phone beside the first (as a
-/// watch that held one at a time set its third bit, always), the phone's link and the
-/// power on battery, and workout as bits, a scan if one is wanted ([`SCAN_LEN`]), and the
-/// peripherals wanted, if any, as their count and each in [`WANT_LEN`].
+/// The goals the app gives the core: radio, discoverable, a second phone beside the first, the
+/// phone's link and the power on battery, and workout as bits, a scan if one is wanted
+/// ([`SCAN_LEN`]), and the peripherals wanted, if any, as their count and each in [`WANT_LEN`].
 #[must_use]
 pub fn encode_goals(g: &Goals, out: &mut [u8; GOALS_MAX]) -> usize {
     let wanted = g.peripherals.iter().filter(|w| w.is_some()).count();
-    let bits = [g.radio_on, g.phone.discoverable, !g.phone.beside, g.phone.link == Power::Battery, g.power == Power::Battery, g.workout, g.scan.is_some(), wanted > 0];
+    let bits = [g.radio_on, g.phone.discoverable, g.phone.beside, g.phone.link == Power::Battery, g.power == Power::Battery, g.workout, g.scan.is_some(), wanted > 0];
     out[0] = bits.iter().enumerate().map(|(i, &b)| u8::from(b) << i).sum();
     let mut n = 1;
     if let Some(s) = g.scan {
@@ -546,7 +547,7 @@ pub fn decode_goals(bytes: &[u8]) -> Option<Goals> {
     }
     Some(Goals {
         radio_on: bit(0),
-        phone: PhoneGoal { discoverable: bit(1), beside: !bit(2), link: if bit(3) { Power::Battery } else { Power::Cable } },
+        phone: PhoneGoal { discoverable: bit(1), beside: bit(2), link: if bit(3) { Power::Battery } else { Power::Cable } },
         peripherals,
         power: if bit(4) { Power::Battery } else { Power::Cable },
         workout: bit(5),

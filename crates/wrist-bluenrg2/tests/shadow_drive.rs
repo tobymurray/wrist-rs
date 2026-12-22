@@ -698,7 +698,7 @@ fn the_cores_view_is_kept_as_it_changes() {
 fn only_the_drivers_action_just_after_a_loss_is_owed_nothing() {
     use wrist_bluenrg2::shadow::verdict::NEAR;
     let mut s = asked();
-    s.caught_up(Instant(1_400), snapshot(Some(link()), false), [], []);
+    s.caught_up(Instant(1_400), snapshot(Some(link()), false), [], [], None);
     s.command(Instant(1_400 + NEAR), SECURITY_REQ, &[0x01, 0x08]);
     s.command(Instant(3_000), SECURITY_REQ, &[0x01, 0x08]);
     s.advance(Instant(4_000));
@@ -729,7 +729,7 @@ fn caught_up_with(watch: &Shadow<Log>, at: u64, goals: Goals) -> Shadow<Log> {
     assert!(s.seed());
     let mut view = snapshot(Some(link()), true);
     view.links[0] = view.links[0].map(|l| LinkStatus { encrypted: Some(true), ..l });
-    s.caught_up(Instant(at), view, [phone.as_slice()], []);
+    s.caught_up(Instant(at), view, [phone.as_slice()], [], None);
     s
 }
 
@@ -1004,7 +1004,7 @@ fn two_phones_links_are_each_recorded_and_caught_up() {
     let mut view = snapshot(Some(link()), false);
     view.links[1] = view.links[0].map(|l| LinkStatus { link: second, ..l });
     view.links = view.links.map(|l| l.map(|l| LinkStatus { encrypted: Some(true), ..l }));
-    s.caught_up(Instant(3_000), view, records.iter().map(Vec::as_slice), []);
+    s.caught_up(Instant(3_000), view, records.iter().map(Vec::as_slice), [], None);
     let held = |s: &Shadow<Log>| s.state().phones.slots().map(|(slot, l)| (slot, l.link, l.since, l.security)).collect::<Vec<_>>();
     assert_eq!(held(&s), held(&watch));
     assert_eq!(held(&s).len(), 2);
@@ -1030,7 +1030,7 @@ fn a_link_alone_in_the_second_slot_is_caught_up_there() {
     assert!(s.seed());
     let mut view = snapshot(Some(second), false);
     view.links[0] = view.links[0].map(|l| LinkStatus { encrypted: Some(true), ..l });
-    s.caught_up(Instant(3_000), view, recorded.iter().map(Vec::as_slice), []);
+    s.caught_up(Instant(3_000), view, recorded.iter().map(Vec::as_slice), [], None);
     let held = |s: &Shadow<Log>| s.state().phones.slots().map(|(slot, l)| (slot, l.link, l.since, l.security)).collect::<Vec<_>>();
     assert_eq!(held(&s), held(&watch));
     assert_eq!(held(&s).len(), 1);

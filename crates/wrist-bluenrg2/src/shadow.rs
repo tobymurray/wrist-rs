@@ -13,7 +13,7 @@ use wrist_ble::{
     Snapshot, MAX_LINKS,
 };
 use wrist_ble::policy::chip::Action;
-use wrist_ble::policy::engine::{Core, Counters, Input, Omitted, Tell, CENTRAL_RECORD, PHONE_RECORD};
+use wrist_ble::policy::engine::{Core, Counters, Input, Omitted, Tell, CENTRAL_RECORD, PAIRING_RECORD, PHONE_RECORD};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, MAX_PERIPHERALS};
 use wrist_ble::policy::phone::{Ask, Security, Slot, Step, MAX_PHONES};
 use wrist_ble::policy::State;
@@ -50,10 +50,11 @@ impl DriverOp {
     }
 }
 
-/// Whether the driver's command `opcode` is one of the core's operations.
+/// The kind of the core's operation the driver's command `opcode` carries out, for the commands
+/// that are one.
 #[must_use]
-pub fn is_op(opcode: u16) -> bool {
-    driver_op(opcode).is_some()
+pub fn driver_kind(opcode: u16) -> Option<OpKind> {
+    driver_op(opcode).map(|(kind, _)| kind)
 }
 
 /// The driver's command as the operation it carries out, for the commands that are one.
@@ -64,10 +65,12 @@ fn driver_op(opcode: u16) -> Option<(OpKind, &'static str)> {
         opcode::ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_REQ => (OpKind::UpdateParams, "ask the central for parameters"),
         opcode::ACI_GAP_START_CONNECTION_UPDATE => (OpKind::UpdateParams, "set a peripheral's parameters"),
         opcode::ACI_GAP_SLAVE_SECURITY_REQ => (OpKind::RequestSecurity, "ask the central to pair"),
+        crate::commands::ACI_GAP_SEND_PAIRING_REQ => (OpKind::RequestSecurity, "ask a peripheral to pair"),
         opcode::ACI_GAP_ALLOW_REBOND => (OpKind::AllowRebond, "allow a rebond"),
         opcode::ACI_GAP_NUMERIC_COMPARISON_CONFIRM => (OpKind::ConfirmNumeric, "answer the comparison"),
         opcode::ACI_GAP_PASS_KEY_RESP => (OpKind::Passkey, "answer with a passkey"),
         opcode::ACI_GAP_TERMINATE => (OpKind::Disconnect, "disconnect"),
+        crate::commands::ACI_GAP_CONFIGURE_WHITELIST => (OpKind::Bonds, "take the bonded centrals"),
         opcode::ACI_GAP_START_GENERAL_DISCOVERY_PROC => (OpKind::Scan, "scan"),
         opcode::ACI_GAP_TERMINATE_GAP_PROC => (OpKind::Scan, "end the scan"),
         _ => return None,
@@ -75,8 +78,9 @@ fn driver_op(opcode: u16) -> Option<(OpKind, &'static str)> {
 }
 
 /// The kinds of the core's operations that are one of the driver's commands ([`driver_op`]).
-const COMMANDED: [OpKind; 8] = [
+const COMMANDED: [OpKind; 9] = [
     OpKind::Advertise,
+    OpKind::Bonds,
     OpKind::UpdateParams,
     OpKind::RequestSecurity,
     OpKind::AllowRebond,
@@ -185,8 +189,7 @@ pub trait Observer {
     fn excused(&mut self, _at: Instant, _act: Act, _why: Excuse) {}
     /// An answer the core was owed that found no room, so was never given ([`LOST`]).
     fn lost(&mut self, _at: Instant) {}
-    /// The core's goals ([`record::GOALS`]), its view of the chip ([`record::VIEW`]) or its record of
-    /// a link ([`record::PHONES`], [`record::CENTRALS`]), each time it changes.
+    /// One of the core's records [`kept_record`] gives, each time it changes.
     fn kept(&mut self, _at: Instant, _kind: u8, _bytes: &[u8]) {}
 }
 
@@ -256,16 +259,15 @@ pub struct Shadow<O> {
     testing: bool,
     /// The selftest reset the chip, and its boot is the selftest's own.
     boot_owed: bool,
-    /// What [`Observer::kept`] was last told of the goals, the view and the links, in
-    /// [`record::FOLDED`]'s order less the selftest.
+    /// What [`Observer::kept`] was last told of each record [`kept_record`] gives.
     kept: [([u8; record::KEPT], usize); KEPT_KINDS],
     verdict: Verdict,
     pub observer: O,
 }
 
-/// The records the shadow keeps as they change: the goals, the view, the phone's link and each
-/// slot's peripheral link.
-const KEPT_KINDS: usize = MAX_PHONES + MAX_PERIPHERALS + 2;
+/// The records the shadow keeps as they change: the goals, the view, each phone slot's link, each
+/// peripheral slot's link, and the whitelist and pairing window.
+const KEPT_KINDS: usize = MAX_PHONES + MAX_PERIPHERALS + 3;
 
 impl<O: Observer> Shadow<O> {
     /// A core told nothing yet, at the clock's start, that will want `goals` once told them.
@@ -552,6 +554,17 @@ impl<O: Observer> Shadow<O> {
         self.feed(Input::Pairing(open));
     }
 
+    /// The core's whitelist and pairing window as its record of them ([`record::PAIRING`]) left
+    /// them; whether it could be read.
+    pub fn resume_pairing(&mut self, at: Instant, bytes: &[u8]) -> bool {
+        self.advance(at);
+        let read = self.core.resume_pairing(bytes);
+        if read {
+            self.feed(Input::Tick);
+        }
+        read
+    }
+
     /// How many bonds the chip keeps, as the driver read them otherwise than it last did.
     pub fn bonds(&mut self, at: Instant, kept: u8) {
         self.advance(at);
@@ -623,10 +636,11 @@ impl<O: Observer> Shadow<O> {
 
 
     /// A dump that lost records before `at` opens with the watch's core's `view` of the chip, its
-    /// record of each phone slot's link ([`Core::phone_record`]), in slot order, and of each
-    /// peripheral's ([`Core::central_record`]): the core is caught up to them, its operations then
-    /// not compared.
-    pub fn caught_up<'b>(&mut self, at: Instant, view: Snapshot, phones: impl IntoIterator<Item = &'b [u8]>, centrals: impl IntoIterator<Item = &'b [u8]>) {
+    /// record of each phone slot's link ([`Core::phone_record`]), in slot order, of each
+    /// peripheral's ([`Core::central_record`]) and of its whitelist and pairing window
+    /// ([`Core::pairing_record`]) if the dump holds one: the core is caught up to them, its
+    /// operations then not compared.
+    pub fn caught_up<'b>(&mut self, at: Instant, view: Snapshot, phones: impl IntoIterator<Item = &'b [u8]>, centrals: impl IntoIterator<Item = &'b [u8]>, pairing: Option<&[u8]>) {
         self.advance(at);
         self.verdict.lost(at.0);
         self.seeding = true;
@@ -637,7 +651,8 @@ impl<O: Observer> Shadow<O> {
             self.core.resume_central(self.now, i, c);
         }
         self.feed(Input::Snapshot(Ok(view)));
-        let mut resumed = false;
+        // After the view, which takes the whitelist as needing making again.
+        let mut resumed = pairing.is_some_and(|p| self.core.resume_pairing(p));
         for (slot, phone) in Slot::ALL.into_iter().zip(phones) {
             resumed |= self.core.resume_phone(slot, phone, interval_now_ask);
         }
@@ -1053,6 +1068,7 @@ pub fn kept_record(core: &Core, goals: &Goals, i: usize, out: &mut [u8; CENTRAL_
     match i {
         0 => (record::GOALS, record::encode_goals(goals, out.first_chunk_mut().unwrap_or(&mut [0; record::GOALS_MAX]))),
         1 => (record::VIEW, view(core, out.first_chunk_mut().unwrap_or(&mut [0; trace::SNAPSHOT_MAX]))),
+        _ if i == KEPT_KINDS - 1 => (record::PAIRING, core.pairing_record(out.first_chunk_mut().unwrap_or(&mut [0; PAIRING_RECORD]))),
         _ => match Slot::ALL.get(i - 2) {
             Some(&slot) => (record::PHONES[slot.index()], core.phone_record(slot, out.first_chunk_mut().unwrap_or(&mut [0; PHONE_RECORD]))),
             None => (record::CENTRALS[i - 2 - MAX_PHONES], core.central_record(i - 2 - MAX_PHONES, out)),

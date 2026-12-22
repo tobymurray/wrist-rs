@@ -8,7 +8,7 @@ use bluenrg2::packet::EVENT;
 use bluenrg2::vendor::GATT_ATTRIBUTE_MODIFIED;
 use wrist_ble::policy::engine::CENTRAL_ADDR;
 use wrist_ble::{BdAddr, Instant};
-use wrist_bluenrg2::shadow::{is_op, record, trace as snapshot};
+use wrist_bluenrg2::shadow::{driver_kind, record, trace as snapshot};
 
 use crate::capture::{command, scrub_addresses, stamped, trace, Trace};
 
@@ -74,7 +74,7 @@ fn kept(stamp: &str, t: &Trace<'_>) -> Option<String> {
     let packet = match t.kind {
         "c" => packet
             .get(1..3)
-            .is_some_and(|op| is_op(u16::from_le_bytes([op[0], op[1]])))
+            .is_some_and(|op| driver_kind(u16::from_le_bytes([op[0], op[1]])).is_some())
             .then_some(packet),
         "e" | "b" => event(packet),
         "s" | "v" => snapshot::decode(Instant(0), &packet).is_some().then_some(packet),
@@ -113,7 +113,7 @@ fn event(mut p: Vec<u8>) -> Option<Vec<u8>> {
     match p[1] {
         COMMAND_COMPLETE | COMMAND_STATUS => {
             // Complete: ncmd, opcode, status; Status: status, ncmd, opcode.
-            if p.len() < 7 || !is_op(if p[1] == COMMAND_COMPLETE { u16_at(4) } else { u16_at(5) }) {
+            if p.len() < 7 || driver_kind(if p[1] == COMMAND_COMPLETE { u16_at(4) } else { u16_at(5) }).is_none() {
                 return None;
             }
             p.truncate(7);

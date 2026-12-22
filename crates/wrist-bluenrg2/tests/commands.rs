@@ -232,3 +232,59 @@ fn a_central_retimes_its_link_with_the_event_length_as_both_bounds() {
     let c = command(&Op::UpdateParams(link, params), NAME, |_| Some(LeConnRole::Central), None).unwrap();
     assert_eq!((c.opcode, c.params()), (0xFC9E, &[0x01, 0x08, 12, 0, 24, 0, 2, 0, 0xF4, 0x01, 6, 0, 6, 0][..]));
 }
+
+/// The core's operation of each kind the shadow compares, as the driver sends it on a phone's link
+/// and on a peripheral's, is one the shadow reads back as that kind; a new kind is ruled on here.
+#[test]
+fn the_shadow_reads_each_compared_operations_command_as_its_kind() {
+    use wrist_ble::{AddrKind, BdAddr, LinkStatus, Millis, OpKind, PeerAddr, ScanParams};
+    use wrist_bluenrg2::commands::command_for;
+    use wrist_bluenrg2::events::Translator;
+    use wrist_bluenrg2::shadow::driver_kind;
+    let (phone, strap) = (ConnHandle::new(0x0801), ConnHandle::new(0x0802));
+    let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
+    let held = |link, role| Some(LinkStatus { link, role, peer, encrypted: None });
+    let mut t = Translator::new(wrist_bluenrg2::INFO);
+    t.resynced(&[held(phone, LeConnRole::Peripheral), held(strap, LeConnRole::Central), None, None, None]);
+    let params = ConnParams::new(12, 24, 0, 500, 4).unwrap();
+    let adv = AdvParams { interval_min: Slots::from_u16(160), interval_max: Slots::from_u16(160), admits: Some(Admits::Anyone) };
+    let scan = ScanParams { interval: Slots::from_u16(80), window: Slots::from_u16(40), active: true, duration: Millis(5_000) };
+    let samples = |kind: OpKind| -> Vec<Op> {
+        match kind {
+            OpKind::Advertise => vec![Op::Advertise(Some(adv)), Op::Advertise(Some(AdvParams { admits: Some(Admits::Bonded), ..adv })), Op::Advertise(None)],
+            OpKind::Scan => vec![Op::Scan(Some(scan)), Op::Scan(None)],
+            OpKind::Disconnect => [phone, strap].map(|l| Op::Disconnect(l, DisconnectReason::RemoteUserTerminatedConn)).to_vec(),
+            OpKind::UpdateParams => [phone, strap].map(|l| Op::UpdateParams(l, params)).to_vec(),
+            OpKind::RequestSecurity => [phone, strap].map(Op::RequestSecurity).to_vec(),
+            OpKind::AllowRebond => vec![Op::AllowRebond(phone)],
+            OpKind::ConfirmNumeric => vec![Op::ConfirmNumeric(phone, true)],
+            OpKind::Passkey => vec![Op::Passkey(phone, SixDigits::from_low_digits(123_456))],
+            OpKind::Bonds => vec![Op::Bonds(BondOp::Admit)],
+            // A peripheral's connection and its attributes, which the shadow does not compare.
+            OpKind::Connect | OpKind::CancelConnect | OpKind::AnswerParamRequest | OpKind::Discover | OpKind::Read | OpKind::Write | OpKind::Subscribe | OpKind::Notify => vec![],
+        }
+    };
+    let kinds = [
+        OpKind::Advertise,
+        OpKind::Scan,
+        OpKind::Connect,
+        OpKind::CancelConnect,
+        OpKind::Disconnect,
+        OpKind::UpdateParams,
+        OpKind::AnswerParamRequest,
+        OpKind::RequestSecurity,
+        OpKind::AllowRebond,
+        OpKind::ConfirmNumeric,
+        OpKind::Passkey,
+        OpKind::Discover,
+        OpKind::Read,
+        OpKind::Write,
+        OpKind::Subscribe,
+        OpKind::Notify,
+        OpKind::Bonds,
+    ];
+    for op in kinds.into_iter().flat_map(samples) {
+        let c = command_for(&op, NAME, &t).unwrap_or_else(|| panic!("nothing for {op:?}"));
+        assert_eq!(driver_kind(c.opcode), Some(op.kind()), "{op:?} as {:04X}", c.opcode);
+    }
+}

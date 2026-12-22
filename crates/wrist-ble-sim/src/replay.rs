@@ -7,12 +7,12 @@ use std::fmt::Write as _;
 
 use wrist_ble::{Fault, Instant, Op, RadioEvent, Snapshot};
 use wrist_ble::policy::chip::Action;
-use wrist_ble::policy::engine::Tell;
+use wrist_ble::policy::engine::{Tell, PAIRING_UNTIL};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, MAX_PERIPHERALS};
 use wrist_ble::policy::phone::{Ask, MAX_PHONES, PHONE_SINCE};
 use wrist_ble::policy::{status, State};
 use wrist_bluenrg2::shadow::verdict::{Act, Disagreement};
-use wrist_bluenrg2::shadow::{is_op, record, trace, DriverOp, Excuse, Observer, Shadow, Unread, LOST};
+use wrist_bluenrg2::shadow::{driver_kind, record, trace, DriverOp, Excuse, Observer, Shadow, Unread, LOST};
 use wrist_bluenrg2::INFO;
 
 use crate::capture::{self, command, stamped, Command, Profile};
@@ -81,8 +81,8 @@ pub struct Report {
     /// mirror did not carry them, and the lines the mirror says it dropped: inputs the core missed
     /// there.
     pub mirror_dropped: u32,
-    /// The core's goals, view and records of its links each time they changed, as the watch's
-    /// recorder writes them: `[trace] <ms> <kind> <hex>`.
+    /// The core's records ([`wrist_bluenrg2::shadow::kept_record`]) each time they changed, as the
+    /// watch's recorder writes them: `[trace] <ms> <kind> <hex>`.
     pub kept: Vec<String>,
     /// The core's goals at the end.
     pub goals: Option<Goals>,
@@ -150,8 +150,8 @@ impl Report {
     }
 }
 
-/// The goals the watch boots with: the radio on, the phone welcome, and `ble profile auto` on
-/// the console's cable, which is cable timing.
+/// The goals a capture that records none of its own is taken to boot with: the radio on, one
+/// phone welcome at a time, and `ble profile auto` on the console's cable, which is cable timing.
 fn boot_goals() -> Goals {
     Goals { radio_on: true, phone: PhoneGoal { discoverable: true, beside: false, link: Power::Cable }, power: Power::Cable, ..Goals::OFF }
 }
@@ -338,8 +338,8 @@ impl Replay {
         }
         let read = match (kind, &mut self.view) {
             ("v", view) => trace::decode(at, &bytes).map(|snapshot| {
-                let (phones, centrals) = view.take().map_or_else(Default::default, |v| (v.phones, v.centrals));
-                *view = Some(View { snapshot, phones, centrals });
+                let (phones, centrals, pairing) = view.take().map_or_else(Default::default, |v| (v.phones, v.centrals, v.pairing));
+                *view = Some(View { snapshot, phones, centrals, pairing });
             }),
             (_, Some(view)) => {
                 let slot = |kinds: &[u8]| kinds.iter().position(|k| kind.as_bytes() == [*k]);
@@ -364,7 +364,7 @@ impl Replay {
             for (kind, phone) in record::PHONES.into_iter().zip(&mut view.phones) {
                 since_by(kind, phone, |since| since + base);
             }
-            self.shadow.caught_up(self.shadow.now(), view.snapshot, view.phones.iter().map(Vec::as_slice), view.centrals.iter().map(Vec::as_slice));
+            self.shadow.caught_up(self.shadow.now(), view.snapshot, view.phones.iter().map(Vec::as_slice), view.centrals.iter().map(Vec::as_slice), view.pairing.as_deref());
         }
     }
 
@@ -564,10 +564,16 @@ impl Replay {
                 Some(link) => self.shadow.refuse_pairing(at, link),
                 None => self.shadow.observer.report.unreadable_records += 1,
             },
-            "w" => match bytes.as_slice() {
-                &[open @ (0 | 1)] => self.shadow.pairing(at, open == 1),
-                _ => self.shadow.observer.report.unreadable_records += 1,
-            },
+            "w" => {
+                let mut bytes = bytes;
+                since_by(record::PAIRING, &mut bytes, |until| until.saturating_add(self.base.unwrap_or_default()));
+                // Taken after a view still to be caught up to, which forgets the whitelist.
+                if let Some(view) = &mut self.view {
+                    view.pairing = Some(bytes);
+                } else if !self.shadow.resume_pairing(at, &bytes) {
+                    self.shadow.observer.report.unreadable_records += 1;
+                }
+            }
             "B" => match bytes.as_slice() {
                 &[kept] => self.shadow.bonds(at, kept),
                 [] => self.shadow.bonds_unread(at),
@@ -617,18 +623,20 @@ impl Replay {
     }
 }
 
-/// What a checkpoint says the watch's core held: its view of the chip, and its records of each
-/// phone's link and of each peripheral's.
+/// What a checkpoint says the watch's core held: its view of the chip, its records of each
+/// phone's link and of each peripheral's, and of its whitelist and pairing window if it holds one.
 struct View {
     snapshot: Snapshot,
     phones: [Vec<u8>; MAX_PHONES],
     centrals: [Vec<u8>; MAX_PERIPHERALS],
+    pairing: Option<Vec<u8>>,
 }
 
-/// A phone's link record's `since` on the watch's clock, which its other times count from, moved
-/// by `to` to the replay's clock or back.
+/// A phone's link record's `since`, which its other times count from, or the pairing window's
+/// end, on the watch's clock, moved by `to` to the replay's clock or back.
 fn since_by(kind: u8, record: &mut [u8], to: impl Fn(u64) -> u64) {
-    if let Some(time) = record.get_mut(PHONE_SINCE).filter(|_| record::PHONES.contains(&kind)) {
+    let at = if kind == record::PAIRING { Some(PAIRING_UNTIL) } else { record::PHONES.contains(&kind).then_some(PHONE_SINCE) };
+    if let Some(time) = at.and_then(|at| record.get_mut(at)) {
         let at = to(u64::from_le_bytes(<[u8; 8]>::try_from(&*time).unwrap_or_default()));
         time.copy_from_slice(&at.to_le_bytes());
     }
@@ -639,7 +647,7 @@ fn since_by(kind: u8, record: &mut [u8], to: impl Fn(u64) -> u64) {
 fn replies(line: &str) -> bool {
     let text = stamped(line).map_or(line, |s| s.text);
     capture::trace(text.trim()).and_then(|t| t.packet.filter(|_| t.kind == "e")).is_some_and(|p| match bluenrg2::parse(&p) {
-        bluenrg2::Event::CommandStatus { cmd_opcode, .. } | bluenrg2::Event::CommandComplete { cmd_opcode, .. } => is_op(cmd_opcode),
+        bluenrg2::Event::CommandStatus { cmd_opcode, .. } | bluenrg2::Event::CommandComplete { cmd_opcode, .. } => driver_kind(cmd_opcode).is_some(),
         _ => false,
     })
 }
