@@ -59,6 +59,7 @@ import sys
 import threading
 import time
 import traceback
+from typing import NamedTuple
 import zlib
 
 try:
@@ -330,6 +331,14 @@ class Usb:
     def since(self, mark):
         return self.lines[mark:]
 
+    async def boot_log(self):
+        """The log from the start of the boot running now, or None."""
+        mark = self.mark()
+        self.send('log since 0')
+        if (await self.wait(LOG_NEXT.pattern, mark, 60))[1] is None:
+            return None
+        return read_log([l for _, l in self.since(mark)])
+
     def send(self, text):
         if FORBIDDEN.match(text):
             raise RuntimeError('the suite never runs `ble forget`')
@@ -365,22 +374,31 @@ class Usb:
 LOG_SINCE = re.compile(r'^\[log\] since (\d+)')
 LOG_NEXT = re.compile(r'^\[log\] next (\d+) at (\d+\.\d{3})(?:, (\d+) bytes lost)?(?:, (\d+) lines dropped on the way)?')
 LOG_LINE = re.compile(r'^(\d+\.\d{3}) (.*)$')
-# Seconds an answer may take on the way; a restart puts the watch's clock back by the uptime it had.
-RESTART_LAG = 5
+
+
+class LogAnswer(NamedTuple):
+    """A whole `log since` answer: its lines as (uptime s, text) and as said, stamps and all, the next position,
+    the uptime at its end, bytes lost, lines of it dropped on the way, whether the watch said it restarted."""
+    lines: list
+    said: list
+    next: int
+    now: float
+    lost: int
+    dropped: int
+    restarted: bool
 
 
 def read_log(lines):
-    """The last whole `log since` answer in `lines`: (its lines as (uptime s, text), the next position,
-    the uptime at its end, bytes lost, lines of it dropped on the way, whether the watch restarted),
-    or None before its end."""
+    """The last whole `log since` answer in `lines`, or None before its end."""
     start = next((i for i in range(len(lines) - 1, -1, -1) if LOG_SINCE.match(lines[i])), None)
     if start is None:
         return None
     for j in range(start + 1, len(lines)):
         if m := LOG_NEXT.match(lines[j]):
             # Live lines from other tasks can land between the kept ones; they come again next read.
-            kept = [(float(k[1]), k[2]) for line in lines[start + 1:j] if (k := LOG_LINE.match(line))]
-            return kept, int(m[1]), float(m[2]), int(m[3] or 0), int(m[4] or 0), 'restarted' in lines[start]
+            said = [line for line in lines[start + 1:j] if LOG_LINE.match(line)]
+            kept = [(float(k[1]), k[2]) for k in map(LOG_LINE.match, said)]
+            return LogAnswer(kept, said, int(m[1]), float(m[2]), int(m[3] or 0), int(m[4] or 0), 'restarted' in lines[start])
     return None
 
 
@@ -390,7 +408,8 @@ class Air:
 
     def __init__(self, phone, path):
         self.phone, self.link = phone, None
-        self.lines, self.at, self.offset, self.uptime = [], 0, None, 0
+        # `tail`: the last line read, as said, while it is the last the log kept before `at`.
+        self.lines, self.at, self.tail, self.offset, self.uptime = [], 0, None, None, 0
         self.restarts, self.lost, self.dropped = 0, 0, 0
         self.log = open(path, 'a')
 
@@ -431,32 +450,54 @@ class Air:
         await self.attach()
         await self.detach()
 
-    async def sync(self, timeout=60):
+    async def read(self, since, timeout=60):
+        """The log's answer from position `since` over the link in hand, or None."""
         if not self._up():
-            return False
+            return None
         con = self.link.con
         start = len(con.lines)
         try:
-            await wrist_ble.send(self.link.client, f'log since {self.at}')
+            await wrist_ble.send(self.link.client, f'log since {since}')
         except Exception as e:
             print(f'-- log: {e!r}', flush=True)
-            return False
+            return None
         end = time.time() + timeout
         while not (got := read_log(con.lines[start:])):
             if time.time() >= end:
                 print('-- log: no end to the answer', flush=True)
-                return False
+                return None
             await asyncio.sleep(0.05)
-        kept, self.at, now, lost, dropped, restarted = got
-        self.dropped += dropped
-        offset = time.time() - now
-        if not restarted and self.offset is not None and offset - self.offset > max(RESTART_LAG, self.uptime / 2):
-            # Positions began again at 0 and have since passed the last read's: read from 0.
-            self.restarts += 1
-            print('-- log: the watch restarted', flush=True)
-            self.at, self.offset = 0, None
-            return await self.sync(timeout)
-        self.uptime = now
+        return got
+
+    async def boot_log(self):
+        """The log from the start of the boot running now, or None."""
+        return await self.read(0) if await self.attach() else None
+
+    async def sync(self, timeout=60):
+        # From the start of the last line read: the same boot says it again, stamp and all, then fills `at` to the end.
+        since = self.at - len(self.tail.encode()) - 1 if self.tail else self.at
+        if not (got := await self.read(since, timeout)):
+            return False
+        self.dropped += got.dropped
+        lines, said, restarted = got.lines, got.said, got.restarted
+        if not restarted:
+            again = said[:1] == [self.tail]
+            whole = again and self.at + sum(len(line.encode()) + 1 for line in said[1:]) == got.next
+            if again:
+                lines, said = lines[1:], said[1:]
+            # Bytes lost or lines dropped can take the last line read; the uptime still never goes back.
+            if (self.tail and not whole and not got.lost and not got.dropped) or got.now < self.uptime:
+                self.restarts += 1
+                print('-- log: the watch restarted', flush=True)
+                self.at, self.tail, self.offset, self.uptime = 0, None, None, 0
+                return await self.sync(timeout)
+        # Lines dropped on the way may include the last: the next read asks from the end.
+        same = self.tail if got.next == self.at and not restarted else None
+        self.tail = None if got.dropped else said[-1] if said else same
+        # Lost bytes before `at` were read last time.
+        lost = got.lost if restarted else max(0, got.lost - (self.at - since))
+        self.at, self.uptime = got.next, got.now
+        offset = time.time() - got.now
         # What the first read finds gone was never this run's.
         if self.offset is not None:
             self.lost += lost
@@ -465,7 +506,7 @@ class Air:
             print('-- log: the watch restarted', flush=True)
         # The smallest is the answer that waited least on the way.
         self.offset = offset if restarted or self.offset is None else min(self.offset, offset)
-        for s, text in kept:
+        for s, text in lines:
             self.lines.append((s + self.offset, text))
             self._note(text, s + self.offset)
         return True
@@ -1169,9 +1210,17 @@ async def radio_back(usb, attempts):
     return False
 
 
+KEPT = re.compile(r'^\[boot\] marked booted; state was swap\b')
+
+
+def kept_itself(log):
+    """Whether `log`, a boot's `log since 0`, says that boot marked itself booted from `swap`: an update's first,
+    with no revert before it and no other boot after it."""
+    return log is not None and any(KEPT.match(text) for _, text in log.lines)
+
+
 async def update(s, usb, phone, build, a):
     t0 = time.time()
-    mark = usb.mark()
     code = await phone.update(a.update_image)
     took = round(time.time() - t0, 1)
     if code == wrist_ble.NOT_FOUND:
@@ -1181,8 +1230,13 @@ async def update(s, usb, phone, build, a):
     s.data['seconds_to_state_boot'] = took
     s.check(code == 0, f'the update over the air reached `state boot` ({took} s)')
     s.check(await usb.ask('version', rf'build {re.escape(build)}(?: |$)', 10), f'the watch runs build {build} after it')
-    after = [l for _, l in usb.since(mark)]
-    s.check(after and not [l for l in after if 'revert' in l], 'the loader never reverted')
+    # The log of the boot running now, not the lines heard since the update: they can miss a revert's.
+    log = await usb.boot_log()
+    gaps = ['no answer to `log since 0`'] if log is None else [f'{log.lost} bytes lost from its start'] * bool(log.lost) + \
+        [f'{log.dropped} lines dropped on the way'] * bool(log.dropped)
+    why = f' ({", ".join(gaps)})' if gaps else ''
+    s.check(kept_itself(log), 'the update kept itself: this boot\'s log has `marked booted; state was swap`, so the loader '
+            f'never reverted and the watch has not restarted since{why}')
     s.check(await radio_back(usb, 10), 'the radio is back on after the reset')
     if a.profile:
         s.check(await usb.ask(f'ble profile {a.profile}', r'\[ble\] timing', 5), f'`ble profile {a.profile}` held again')
