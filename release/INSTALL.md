@@ -127,9 +127,10 @@ again turns it off, and the choice survives restarts and updates.
 Once a computer has paired, the page reads `bonded only`: the watch answers the computers it
 has paired with and no others, and more than one can be connected at once. To pair another, hold
 Select on the page, or send `ble pairing open` on the console
-(`.venv/bin/python tools/wrist-cmd.py "ble pairing open"` with the cable in). The page then reads
-`discoverable` and `pair by` a time a few minutes on; until then, or until a computer pairs, any
-computer can connect. Holding Select again, or `ble pairing close`, ends it sooner.
+(`.venv/bin/python tools/wrist-cmd.py "ble pairing open"` with the cable in). The page then shows
+`pair by` a time a few minutes on, under `discoverable`, or under the link's word, such as
+`secure link`, while a computer is connected. Until then, or until a computer pairs, any computer
+can connect. Holding Select again, or `ble pairing close`, ends it sooner.
 A paired computer that forgot the watch but still connects to it pairs again without this:
 the watch shows its digits as ever.
 

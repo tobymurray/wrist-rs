@@ -48,7 +48,9 @@ Installing replaces the watch's kernel, at your own risk.
 - Turns off everything the face doesn't use, and sleeps on battery.
 - The console, updates and the clock (`wrist-time.py --ble`) over Bluetooth, for a computer it is
   bonded to. The radio stays off until you turn it on, on the Bluetooth page, which also confirms
-  a pairing ([INSTALL.md](release/INSTALL.md#bluetooth)). The console's `ble scan` lists the
+  a pairing ([INSTALL.md](release/INSTALL.md#bluetooth)). Once the watch keeps a bond, only
+  bonded computers can connect; holding Select on the Bluetooth page, or `ble pairing open` on the
+  console, lets a new one pair for a few minutes. The console's `ble scan` lists the
   Bluetooth LE devices around it, and `ble selftest` checks the radio against its driver's model
   with no device connected. A Bluetooth heart-rate strap, chosen from a list with Select on the
   sensor page or by `hr <address>` (as `ble scan` prints it) on the console, stays connected and
