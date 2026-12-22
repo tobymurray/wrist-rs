@@ -10,7 +10,7 @@ use crate::gatt::{self, Handles};
 pub const CONNECT_SCAN: (u16, u16) = (80, 40);
 
 /// The central's pairing request: handle, force rebond (ST's `bluenrg1_gap_aci.h`).
-const ACI_GAP_SEND_PAIRING_REQ: u16 = 0xFC9F;
+pub const ACI_GAP_SEND_PAIRING_REQ: u16 = 0xFC9F;
 
 /// Connectable advertising with no data, so no name until [`name_on_air`] adds it: interval min
 /// and max, own address type, filter policy (ST's `bluenrg1_gap_aci.h`). `ACI_GAP_SET_DISCOVERABLE` refuses a filter

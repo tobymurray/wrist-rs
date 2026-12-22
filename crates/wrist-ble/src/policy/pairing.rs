@@ -67,6 +67,18 @@ impl Pairing {
         matches!(self.bonds, Bonds::Kept(_))
     }
 
+    /// When the wearer's window ends or ended, until it is closed.
+    #[must_use]
+    pub(crate) const fn ends(&self) -> Option<Instant> {
+        self.until
+    }
+
+    /// The window as a record of it left it, to end at `until`, whatever the bonds.
+    #[must_use]
+    pub(crate) fn resumed(self, until: Option<Instant>) -> Self {
+        Self { until, ..self }
+    }
+
     #[must_use]
     pub(crate) fn opened(self, now: Instant) -> Self {
         let until = if self.bondless() { self.until } else { Some(now + PAIRING_WINDOW) };

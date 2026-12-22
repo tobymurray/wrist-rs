@@ -364,7 +364,7 @@ fn a_trace_line_the_replay_cannot_read_is_dropped() {
 #[test]
 fn a_dumped_line_is_stamped_with_the_watchs_time() {
     assert_eq!(keep("[trace] 5 r").as_deref(), Some("0.005 [trace] 5 r"));
-    assert_eq!(keep("[trace] 12345 G 07").as_deref(), Some("12.345 [trace] 12345 G 07"));
+    assert_eq!(keep("[trace] 12345 G 03").as_deref(), Some("12.345 [trace] 12345 G 03"));
     assert_eq!(keep("[trace] 12345 g 0100").as_deref(), Some("12.345 [trace] 12345 g 0100"));
     assert_eq!(keep("[ble] dump next 4973"), None);
 }

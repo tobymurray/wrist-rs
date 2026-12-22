@@ -183,38 +183,104 @@ fn a_recorded_refusal_refuses_the_comparison_as_captured_and_as_cut() {
 
 /// The bonds the driver read and the wearer's window, recorded, decide whether the advertising
 /// that follows takes bonded centrals only, in the capture and in a fixture cut from it.
+/// `bluez-cable.log` with a comparison asked once the phone's link is up, and `records` just
+/// before the link comes up, so the advertising after them is judged.
+fn cable_recording(records: &[&str]) -> String {
+    let capture = cable_with(&["04FF08090401086CEE0D00"]);
+    let up = capture.lines().find(|l| l.ends_with(" e 04FF06000801080000")).unwrap();
+    let stamp = up.strip_suffix("e 04FF06000801080000").unwrap();
+    let lines: Vec<String> = records.iter().map(|r| format!("{stamp}{r}")).chain([up.to_string()]).collect();
+    capture.replacen(up, &lines.join("\n"), 1)
+}
+
+/// The window as the shadow records it, ending at `ms` on the watch's clock, no whitelist made.
+fn window(ms: u64) -> String {
+    ms.to_le_bytes().iter().fold(String::from("w 00"), |mut s, b| {
+        let _ = write!(s, "{b:02X}");
+        s
+    })
+}
+
+/// The advertising the core asks for first at or after `at`: whom it admits.
+fn admits_from(r: &Report, at: u64) -> Option<wrist_ble::Admits> {
+    r.core_ops.iter().find_map(|&(t, op)| match op {
+        Op::Advertise(Some(a)) if t >= at => a.admits,
+        _ => None,
+    })
+}
+
 #[test]
 fn recorded_bonds_and_pairing_decide_who_may_pair() {
-    let with = |records: &[&str]| {
-        let capture = cable_with(&["04FF08090401086CEE0D00"]);
-        let up = capture.lines().find(|l| l.ends_with(" e 04FF06000801080000")).unwrap();
-        let stamp = up.strip_suffix("e 04FF06000801080000").unwrap();
-        let lines: Vec<String> = records.iter().map(|r| format!("{stamp}{r}")).chain([up.to_string()]).collect();
-        capture.replacen(up, &lines.join("\n"), 1)
-    };
-    for (records, locked) in [(&["B 01"][..], true), (&["B 00"], false), (&["B 01", "w 01"], false), (&["B 01", "w 01", "w 00"], true), (&["B 01", "w 01", "B 02"], false)] {
-        let capture = with(records);
-        // The records go in just before the link comes up, so the advertising after them is judged.
+    let (open, ended) = (window(669_051 + 180_000), window(669_051));
+    for (records, locked) in [
+        (&["B 01"][..], true),
+        (&["B 00"], false),
+        (&["B 01", &open], false),
+        (&["B 01", &open, "w"], true),
+        (&["B 01", &open, "B 02"], false),
+        (&["B 01", &ended], true),
+        (&["B 01", "w 01"], true),
+    ] {
+        let capture = cable_recording(records);
         let up: u64 = capture.lines().find(|l| l.ends_with(" e 04FF06000801080000")).and_then(|l| l.split_whitespace().nth(2)?.parse().ok()).unwrap();
         for c in [capture.clone(), wrist_ble_sim::fixture::fixture(&capture)] {
             let r = replay(&c);
-            let next = r.core_ops.iter().find_map(|&(at, op)| match op {
-                Op::Advertise(Some(a)) if at >= up => a.admits,
-                _ => None,
-            });
-            assert_eq!(next, Some(if locked { wrist_ble::Admits::Bonded } else { wrist_ble::Admits::Anyone }), "{records:?}: {:?}", r.core_ops);
+            assert_eq!(admits_from(&r, up), Some(if locked { wrist_ble::Admits::Bonded } else { wrist_ble::Admits::Anyone }), "{records:?}: {:?}", r.core_ops);
             assert_eq!(r.unreadable_records, 0, "{records:?}");
         }
     }
     // A read that failed closes the watch: nothing after it takes a connection.
-    let capture = with(&["B"]);
+    let capture = cable_recording(&["B"]);
     let at: u64 = capture.lines().find(|l| l.ends_with(" B")).and_then(|l| l.split_whitespace().nth(2)?.parse().ok()).unwrap();
     let r = replay(&capture);
     assert!(!r.core_ops.iter().any(|&(t, op)| t >= at && matches!(op, Op::Advertise(Some(a)) if a.connectable())), "{:?}", r.core_ops);
     assert_eq!(r.unreadable_records, 0);
-    for bad in ["B 0100", "w 02", "w", "w 0100"] {
-        assert_eq!(replay(&with(&[bad])).unreadable_records, 1, "{bad}");
+    for bad in ["B 0100", "w 02", "w 0100", "w 0000000000000000", "w 020000000000000000", "w 00000000000000000000"] {
+        assert_eq!(replay(&cable_recording(&[bad])).unreadable_records, 1, "{bad}");
     }
+    // A window past any clock is read, and never ends.
+    let r = replay(&after_a_reset(&on_battery(), &[], &cable_recording(&["B 01", "w 00FFFFFFFFFFFFFFFF"]), 60_000));
+    assert_eq!(r.unreadable_records, 0);
+}
+
+/// A window recorded alone opens the watch at its moment, not at the next record.
+#[test]
+fn a_recorded_window_opens_the_watch_at_once() {
+    let text = fixture("bluez-cable.log").replacen("5.207 [trace] 662405 c ", "5.206 [trace] 662380 B 01\n5.207 [trace] 662405 c ", 1);
+    let text = text.replacen("42.703 == ", &format!("40.000 [trace] 697000 {}\n42.703 == ", window(697_000 + 180_000)), 1);
+    let r = replay(&text);
+    assert_eq!(admits_from(&r, 694_944), Some(wrist_ble::Admits::Bonded), "{:?}", r.core_ops);
+    assert!(r.core_ops.contains(&(697_000, Op::Advertise(None))), "{:?}", r.core_ops);
+    assert_eq!(admits_from(&r, 697_000), Some(wrist_ble::Admits::Anyone), "{:?}", r.core_ops);
+}
+
+/// The driver's whitelist command is the core's `Bonds` operation, tallied on both sides.
+#[test]
+fn the_drivers_whitelist_is_the_cores_bonds_operation() {
+    // Up to the radio's restart, after which the chip takes the list again.
+    let capture = cable_recording(&["B 01"]);
+    let capture = &capture[..capture.find("== radio off while connected").unwrap()];
+    let advertise = capture.lines().find(|l| l.contains(" 694944 c ")).unwrap();
+    let stamp = advertise.split(" c ").next().unwrap();
+    let whitelist = format!("{stamp} c 0192FC00\n{stamp} e 040E040192FC00\n{advertise}");
+    let r = replay(&capture.replacen(advertise, &whitelist, 1));
+    assert_eq!(r.tally.get("Bonds"), Some(&(1, 1)), "{}", r.render(false));
+    assert!(r.driver_ops.iter().any(|&(at, op)| at == 694_944 && op == DriverOp::Other(OpKind::Bonds)));
+}
+
+/// A window recorded after a reset ends where the watch's did, on the watch's own clock, and the
+/// replay records it as the watch did.
+#[test]
+fn a_recorded_window_ends_on_the_watchs_clock() {
+    let until = 669_051 + 180_000;
+    let then = cable_recording(&["B 01", &window(until)]);
+    let r = replay(&after_a_reset(&on_battery(), &[], &then, 60_000));
+    assert_eq!(r.resets, 1);
+    let reset = r.timeline.iter().position(|e| e.what == "-- the watch reset").unwrap();
+    let up = r.timeline[reset..].iter().find(|e| e.what.contains("LinkUp")).map(|e| e.at).unwrap();
+    assert_eq!(admits_from(&r, up), Some(wrist_ble::Admits::Anyone), "{:?}", r.core_ops);
+    let windows: Vec<&str> = r.kept.iter().filter_map(|k| k.split_once(" w ").map(|(_, w)| w)).filter(|w| w.len() > 2).collect();
+    assert_eq!(windows, [&window(until)[2..]]);
 }
 
 /// Where the watch recorded the answers its core took, a console `ble yes` is not one: here the
@@ -670,7 +736,7 @@ fn a_selftest_holding_the_chip_replays_as_the_cores_lost_read() {
 /// watch's by the dump's last line, which says when it was printed, and not by its records.
 #[test]
 fn a_console_line_after_a_dump_falls_when_the_dump_was_printed() {
-    let capture = "1.000 [trace] 1000 G 07 dump\n1.000 [trace] 2000 o 01 dump\n1.000 [ble] dump next 30 at 60.000\n2.000 >> usb ble profile battery";
+    let capture = "1.000 [trace] 1000 G 03 dump\n1.000 [trace] 2000 o 01 dump\n1.000 [ble] dump next 30 at 60.000\n2.000 >> usb ble profile battery";
     let r = replay(capture);
     let typed = r.timeline.iter().find(|e| e.what.ends_with(">> ble profile battery")).expect("the console's line");
     assert_eq!(typed.at, 61_000);

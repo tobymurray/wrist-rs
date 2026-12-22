@@ -338,6 +338,61 @@ fn a_refused_whitelist_starts_nothing_that_filters_by_it() {
     assert_eq!(took.iter().position(|op| op == "advertise bonded").map(|i| took[i - 1].as_str()), Some("whitelist"), "{took:?}");
 }
 
+/// The core's record of its pairing: whether the whitelist is made, then the window's end while
+/// it is open or ended.
+fn pairing_record(h: &Harness) -> Vec<u8> {
+    let mut out = [0; wrist_ble::policy::engine::PAIRING_RECORD];
+    let n = h.core.pairing_record(&mut out);
+    out[..n].to_vec()
+}
+
+/// The window's end at `ms` after whether the whitelist is made, as the record holds them.
+fn made_until(made: u8, ms: u64) -> Vec<u8> {
+    [[made].as_slice(), &ms.to_le_bytes()].concat()
+}
+
+#[test]
+fn the_pairing_record_holds_the_whitelist_and_the_window() {
+    assert_eq!(pairing_record(&Harness::new()), [0u8; 0], "no list, no window");
+    let mut h = Harness::bonded(1);
+    assert_eq!(pairing_record(&h), [1]);
+    h.at(10_000, Input::Pairing(true));
+    assert_eq!(pairing_record(&h), made_until(1, 10_000 + u64::from(PAIRING_WINDOW.0)));
+    h.run_to(10_000 + u64::from(PAIRING_WINDOW.0) + 1);
+    assert_eq!(pairing_record(&h), made_until(1, 10_000 + u64::from(PAIRING_WINDOW.0)), "ended, not closed");
+    h.refuse = true;
+    h.at(200_000, Input::Bonds { kept: 2 });
+    assert_eq!(pairing_record(&h), made_until(0, 10_000 + u64::from(PAIRING_WINDOW.0)));
+}
+
+/// A core that read the record back, as a dump's catch-up does, has the window it held and a
+/// whitelist made; one not made is made as it would be. A record it cannot read changes nothing.
+#[test]
+fn a_pairing_record_read_back_restores_the_window_and_a_made_whitelist() {
+    let mut h = Harness::new();
+    h.refuse = true;
+    h.at(100, Input::Bonds { kept: 1 });
+    assert_eq!((pairing_record(&h), h.admits()), (vec![], None));
+    for unread in [&[2][..], &[0, 0], &[1; 8], &[1; 10], &made_until(2, 0)] {
+        assert!(!h.core.resume_pairing(unread), "{unread:?}");
+    }
+    assert!(h.core.resume_pairing(&[0]));
+    h.ops.clear();
+    h.run_to(1_000);
+    assert_eq!((h.took().contains(&"advertise bonded".to_owned()), h.admits()), (false, None), "not made, so asked again");
+    assert!(h.core.resume_pairing(&made_until(1, 500)));
+    h.ops.clear();
+    h.at(1_100, Input::Tick);
+    assert_eq!((h.took(), h.admits(), h.pairing()), (vec!["advertise bonded".to_owned()], Some(Admits::Bonded), Admission::Locked), "made: no list asked");
+    assert_eq!(pairing_record(&h), made_until(1, 500));
+    assert!(h.core.resume_pairing(&made_until(0, 90_000)));
+    h.at(1_200, Input::Tick);
+    assert_eq!((h.admits(), h.pairing()), (Some(Admits::Anyone), Admission::Open { left: Some(Millis(88_800)) }));
+    assert_eq!(pairing_record(&h), made_until(1, 90_000), "a made list is kept");
+    assert!(h.core.resume_pairing(&[]));
+    assert_eq!(pairing_record(&h), [1]);
+}
+
 /// With one phone linked and its slot free the watch advertises for a second, and with both
 /// linked for none; to bonded centrals while locked, to any while pairing is open.
 #[test]

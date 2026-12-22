@@ -33,7 +33,6 @@ pub(super) enum Dir {
     Answer,
     Passkey,
     Refuse,
-    Pairing,
     Bonds,
     IntervalNow,
     Disconnect,
@@ -58,7 +57,6 @@ impl Dir {
             Dir::Answer => record::ANSWER,
             Dir::Passkey => record::PASSKEY,
             Dir::Refuse => record::REFUSE,
-            Dir::Pairing => record::PAIRING,
             Dir::Bonds => record::BONDS,
             Dir::IntervalNow => record::INTERVAL_NOW,
             Dir::Disconnect => record::DISCONNECT,
@@ -81,8 +79,7 @@ pub(super) fn packet(dir: Dir, p: &[u8]) {
     push(dir.kind(), p);
 }
 
-/// The shadow's record of the core's goals, view or a link ([`record::GOALS`], [`record::VIEW`],
-/// [`record::PHONES`], [`record::CENTRALS`]).
+/// One of the shadow's records of the core ([`wrist_bluenrg2::shadow::kept_record`]).
 pub(super) fn kept(kind: u8, p: &[u8]) {
     push(kind, p);
 }

@@ -1398,7 +1398,6 @@ impl Link<'_> {
 
     /// The wearer opens pairing or closes it; the reply is the core's answer, which bonds decide too.
     fn pairing(&mut self, open: bool) {
-        trace::packet(trace::Dir::Pairing, &[u8::from(open)]);
         self.shadow.pairing(now_ms(), open);
         self.show();
         // A pairing is refused while the chip's bonds are unread (`room_for_bond`).

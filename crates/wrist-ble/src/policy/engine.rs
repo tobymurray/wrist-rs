@@ -323,6 +323,11 @@ const CENTRAL_CHARS: usize = 2;
 /// The room [`Core::central_record`] is given.
 pub const CENTRAL_RECORD: usize = 48;
 
+/// The bytes [`Core::pairing_record`] writes at most.
+pub const PAIRING_RECORD: usize = 9;
+/// Where in them the window's end is.
+pub const PAIRING_UNTIL: core::ops::Range<usize> = 1..9;
+
 /// The ask of a phone's link for one want.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PhoneAsk {
@@ -1174,6 +1179,37 @@ impl<'a> Core<'a> {
         }
         params[6] = ask.map_or(0, |a| a.asks * 4 + a.stands as u8 + 1) + u8::from(on_air) * 0x10 + u8::from(h.asks == Asks::Closed) * 0x20;
         PHONE_RECORD
+    }
+
+    /// Whether the chip's whitelist is made, then when the wearer's pairing window ends or ended,
+    /// until it is closed ([`PAIRING_UNTIL`]); empty with neither.
+    pub fn pairing_record(&self, out: &mut [u8; PAIRING_RECORD]) -> usize {
+        let made = self.whitelist == Whitelist::Made;
+        out[0] = u8::from(made);
+        let Some(until) = self.state.pairing.ends() else { return usize::from(made) };
+        out[PAIRING_UNTIL].copy_from_slice(&until.0.to_le_bytes());
+        PAIRING_RECORD
+    }
+
+    /// The window as [`Self::pairing_record`] wrote it, and the whitelist if it was made, which a
+    /// view of the chip taken since forgets; whether the record could be read.
+    pub fn resume_pairing(&mut self, bytes: &[u8]) -> bool {
+        let until = match bytes.get(PAIRING_UNTIL).map(<[u8; 8]>::try_from) {
+            Some(Ok(t)) if bytes.len() == PAIRING_RECORD => Some(Instant(u64::from_le_bytes(t))),
+            None if bytes.len() <= 1 => None,
+            _ => return false,
+        };
+        let made = match bytes.first() {
+            None | Some(0) => false,
+            Some(1) => true,
+            Some(_) => return false,
+        };
+        // Only a list made is restored: one not yet made is being made, or will be, here too.
+        if made {
+            self.whitelist = Whitelist::Made;
+        }
+        self.state.pairing = self.state.pairing.resumed(until);
+        true
     }
 
     /// Peripheral `i`'s link while it is live: the link, the peer's address kind and address, the
