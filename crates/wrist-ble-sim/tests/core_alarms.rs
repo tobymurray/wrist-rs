@@ -7,7 +7,7 @@ use wrist_ble::policy::chip::Action;
 use wrist_ble::Lost;
 use wrist_ble::policy::engine::{Core, Input, Outputs, Tell, REFUSALS};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
-use wrist_ble::policy::invariants::{Invariant, Record, COMMANDS_PER_MINUTE, REACHABLE_ALARM};
+use wrist_ble::policy::invariants::{Invariant, Record, Watched, COMMANDS_PER_MINUTE, REACHABLE_ALARM};
 use wrist_ble::{Failure, FailureKind};
 use wrist_ble::{
     AdvParams, ConnHandle, Duration, LeConnRole, LinkParams, LinkStatus, Millis, Op, OpId, OpKind, Outcome, PairingEvent, PairingStep, RadioEvent,
@@ -34,8 +34,8 @@ fn unreachable_alarms_once_the_phone_cannot_find_the_watch_for_long_enough() {
     let r = record();
     let at = t(1_000) + REACHABLE_ALARM;
     assert_eq!(r.unreachable_from(), Some(at));
-    assert!(!r.broken(Invariant::Reachable, at - Millis(1), false));
-    assert!(r.broken(Invariant::Reachable, at, false));
+    assert!(!r.broken(Watched::Reachable, at - Millis(1), false));
+    assert!(r.broken(Watched::Reachable, at, false));
 }
 
 /// Hidden on purpose, then discoverable: the gap counts from the change, not from when
@@ -68,10 +68,9 @@ fn unreachable_needs_every_condition() {
 fn too_many_operations_is_its_own_alarm() {
     let late = t(1_000_000);
     let quiet = Record { phone_linked: true, planned: None, ..record() };
-    assert!(!Record { commands: COMMANDS_PER_MINUTE, ..quiet }.broken(Invariant::BoundedEffort, late, false));
-    assert!(Record { commands: COMMANDS_PER_MINUTE + 1, ..quiet }.broken(Invariant::BoundedEffort, late, false));
-    assert!(!quiet.broken(Invariant::Reachable, late, false));
-    assert!(!record().broken(Invariant::Converges, late, true), "I3 is not watched");
+    assert!(!Record { commands: COMMANDS_PER_MINUTE, ..quiet }.broken(Watched::BoundedEffort, late, false));
+    assert!(Record { commands: COMMANDS_PER_MINUTE + 1, ..quiet }.broken(Watched::BoundedEffort, late, false));
+    assert!(!quiet.broken(Watched::Reachable, late, false));
 }
 
 struct Bench {
@@ -113,7 +112,7 @@ fn goals(discoverable: bool) -> Goals {
     Goals { radio_on: true, phone: PhoneGoal { discoverable, beside: false, link: Power::Cable }, power: Power::Cable, ..Goals::OFF }
 }
 
-fn alarms(outs: &[Outputs]) -> Vec<Invariant> {
+fn alarms(outs: &[Outputs]) -> Vec<Watched> {
     outs.iter().flat_map(|o| o.tell).flatten().filter_map(|t| if let Tell::Alarm(i) = t { Some(i) } else { None }).collect()
 }
 
@@ -131,7 +130,7 @@ fn an_operation_storm_alarms_once_and_nothing_more() {
         resyncs += outs.iter().filter(|o| o.snapshot).count();
         ms += 500;
     }
-    assert_eq!(told, [Invariant::BoundedEffort], "peak {} at {ms}", b.core.tally.commands_peak);
+    assert_eq!(told, [Watched::BoundedEffort], "peak {} at {ms}", b.core.tally.commands_peak);
     assert_eq!(resyncs, 0);
     // Each second for a minute, the breach lasting: no restart, no second alarm or resync.
     for at in (ms..ms + 60_000).step_by(1_000) {
@@ -140,7 +139,7 @@ fn an_operation_storm_alarms_once_and_nothing_more() {
         resyncs += outs.iter().filter(|o| o.snapshot).count();
         assert!(!outs.iter().any(|o| matches!(o.chip, Some(Action::Start(_)))), "a restart at {at}");
     }
-    assert_eq!(told, [Invariant::BoundedEffort]);
+    assert_eq!(told, [Watched::BoundedEffort]);
     assert_eq!(resyncs, 0);
     assert_eq!(b.core.tally.restarts.total(), 0);
 }
@@ -197,7 +196,7 @@ fn too_many_operations_ends_only_well_under_the_limit() {
     for _ in 0..=COMMANDS_PER_MINUTE {
         b.core.tally.step(t(1_000), &Input::Tick, &b.core.state, Some(Op::CancelConnect));
     }
-    assert_eq!(alarms(&b.step(1_000, Input::Tick)), [Invariant::BoundedEffort]);
+    assert_eq!(alarms(&b.step(1_000, Input::Tick)), [Watched::BoundedEffort]);
     // At the limit, then just under the end mark: the same alarm, not told again.
     for ms in [61_000, 61_500] {
         for _ in 0..COMMANDS_PER_MINUTE - ALARM_HYSTERESIS {
@@ -211,7 +210,7 @@ fn too_many_operations_ends_only_well_under_the_limit() {
     for _ in 0..=COMMANDS_PER_MINUTE {
         b.core.tally.step(t(201_000), &Input::Tick, &b.core.state, Some(Op::CancelConnect));
     }
-    assert_eq!(alarms(&b.step(201_000, Input::Tick)), [Invariant::BoundedEffort]);
+    assert_eq!(alarms(&b.step(201_000, Input::Tick)), [Watched::BoundedEffort]);
 }
 
 /// Another invariant breaking while one is broken is told too.
@@ -225,7 +224,7 @@ fn a_second_invariant_is_told_while_the_first_lasts() {
     b.core.state.radio.advertising = None;
     b.core.state.silent_since = t(5_000);
     let out = b.core.step(t(20_000), Input::Tick);
-    assert_eq!(alarms(&[out]), [Invariant::BoundedEffort, Invariant::Reachable]);
+    assert_eq!(alarms(&[out]), [Watched::BoundedEffort, Watched::Reachable]);
 }
 
 /// Told, too many operations lasts down to the end mark; untold, only over the limit counts.
@@ -234,11 +233,11 @@ fn too_many_operations_ends_at_its_mark() {
     use wrist_ble::policy::invariants::ALARM_HYSTERESIS;
     let at = |commands| Record { commands, phone_linked: true, planned: None, ..record() };
     let mark = COMMANDS_PER_MINUTE - ALARM_HYSTERESIS;
-    assert!(at(mark + 1).broken(Invariant::BoundedEffort, t(0), true));
-    assert!(!at(mark).broken(Invariant::BoundedEffort, t(0), true));
-    assert!(!at(mark + 1).broken(Invariant::BoundedEffort, t(0), false));
-    assert!(at(COMMANDS_PER_MINUTE + 1).broken(Invariant::BoundedEffort, t(0), false));
-    assert!(!at(COMMANDS_PER_MINUTE).broken(Invariant::BoundedEffort, t(0), false));
+    assert!(at(mark + 1).broken(Watched::BoundedEffort, t(0), true));
+    assert!(!at(mark).broken(Watched::BoundedEffort, t(0), true));
+    assert!(!at(mark + 1).broken(Watched::BoundedEffort, t(0), false));
+    assert!(at(COMMANDS_PER_MINUTE + 1).broken(Watched::BoundedEffort, t(0), false));
+    assert!(!at(COMMANDS_PER_MINUTE).broken(Watched::BoundedEffort, t(0), false));
 }
 
 /// An alarm whose tell finds both slots taken is told at the next step, and counted once.
@@ -256,7 +255,7 @@ fn an_alarm_crowded_out_of_its_step_is_told_at_the_next() {
     if told.len() < 2 {
         told.extend(alarms(&[b.core.step(t(20_001), Input::Tick)]));
     }
-    assert_eq!(told, [Invariant::BoundedEffort, Invariant::Reachable]);
+    assert_eq!(told, [Watched::BoundedEffort, Watched::Reachable]);
     assert_eq!(b.core.tally.alarms.total(), 2);
 }
 
@@ -269,7 +268,7 @@ fn the_operation_over_the_limit_alarms_in_its_own_step() {
     }
     let out = b.core.step(t(60_999), Input::Goals(goals(false)));
     assert!(out.op.is_some());
-    assert_eq!(alarms(&[out]), [Invariant::BoundedEffort]);
+    assert_eq!(alarms(&[out]), [Watched::BoundedEffort]);
 }
 
 /// One bonded Mac link, from coming up at `ms` to going down.
@@ -318,7 +317,7 @@ fn a_storm_on_one_link_still_alarms() {
         ms += 500;
     }
     assert_eq!(b.core.state.phones.first().map(|l| l.link), Some(link));
-    assert_eq!(told, [Invariant::BoundedEffort], "peak {} at {ms}", b.core.tally.commands_peak);
+    assert_eq!(told, [Watched::BoundedEffort], "peak {} at {ms}", b.core.tally.commands_peak);
 }
 
 #[test]
@@ -340,7 +339,7 @@ fn a_resync_flapping_the_link_still_alarms() {
         outs.extend(b.step(ms + 50, Input::Tick));
         told.extend(alarms(&outs));
     }
-    assert_eq!(told, [Invariant::BoundedEffort]);
+    assert_eq!(told, [Watched::BoundedEffort]);
 }
 
 /// A chip that refuses advertising for ever, not busy, is restarted once the refusals run out,

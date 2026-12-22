@@ -1,4 +1,5 @@
 //! What went wrong and how often, kept as the core judges it, for the console.
+#![warn(clippy::wildcard_enum_match_arm)]
 
 use core::fmt::{self, Write};
 
@@ -77,16 +78,17 @@ pub enum Restart {
 }
 
 impl Restart {
-    /// Why, from the event that restarted a chip starting or up: only a reset, a failed start, a
-    /// refused baseline or a deadline does.
+    /// Why, from the event that restarted a chip starting or up; `None` for an event that never
+    /// restarts one.
     #[must_use]
-    pub fn of(e: chip::Event) -> Self {
+    pub const fn of(e: chip::Event) -> Option<Self> {
         match e {
-            chip::Event::Reset(c) => Self::Reset(c),
-            chip::Event::StartFailed => Self::StartFailed,
-            chip::Event::BaselineRefused => Self::BaselineRefused,
-            chip::Event::BusySpent => Self::Busy,
-            _ => Self::Deadline,
+            chip::Event::Reset(c) => Some(Self::Reset(c)),
+            chip::Event::StartFailed => Some(Self::StartFailed),
+            chip::Event::BaselineRefused => Some(Self::BaselineRefused),
+            chip::Event::BusySpent => Some(Self::Busy),
+            chip::Event::Tick => Some(Self::Deadline),
+            chip::Event::RadioOn | chip::Event::RadioOff | chip::Event::Ready(_) | chip::Event::Retry => None,
         }
     }
 }
@@ -228,7 +230,13 @@ impl Tally {
         let (unreachable, hidden) = match status(state, now).phone {
             PhoneStatus::Unreachable { reason: Unreachable::Hidden, .. } => (None, true),
             PhoneStatus::Unreachable { since, .. } => (Some(if self.hidden { now } else { now - since }), false),
-            _ => (None, false),
+            PhoneStatus::Off
+            | PhoneStatus::Fault { .. }
+            | PhoneStatus::Pairing { .. }
+            | PhoneStatus::Connected
+            | PhoneStatus::Securing
+            | PhoneStatus::Unsecured { .. }
+            | PhoneStatus::Discoverable { .. } => (None, false),
         };
         self.hidden = hidden;
         self.unreachable.track(now, unreachable);
@@ -261,7 +269,26 @@ impl Tally {
                 Some(Holder::Strap(_)) => self.unanswered[1] += 1,
                 None => {}
             },
-            _ => {}
+            // Pairing and encryption count only on a phone's link, and encryption only when it fails.
+            RadioEvent::Pairing(_)
+            | RadioEvent::Encryption { .. }
+            | RadioEvent::Ready(_)
+            | RadioEvent::ChipReset(_)
+            | RadioEvent::Done(..)
+            | RadioEvent::LinkUp { .. }
+            | RadioEvent::Params { .. }
+            | RadioEvent::ParamsAnswered { .. }
+            | RadioEvent::BondLost
+            | RadioEvent::Mtu(..)
+            | RadioEvent::DataLength { .. }
+            | RadioEvent::PeerParamRequest { .. }
+            | RadioEvent::Notification { .. }
+            | RadioEvent::ServerWrite { .. }
+            | RadioEvent::ServerSubscribe { .. }
+            | RadioEvent::Report(_)
+            | RadioEvent::ScanDone
+            | RadioEvent::EventsLost(_)
+            | RadioEvent::Unknown { .. } => {}
         }
     }
 
@@ -357,7 +384,8 @@ fn write_step<W: Write>(w: &mut W, s: PairingStep) -> fmt::Result {
         PairingStep::PeerKeyMissing => w.write_str("peer-key-missing"),
         PairingStep::TimedOut => w.write_str("timeout"),
         PairingStep::Failed(Some(r)) => write!(w, "failed/{:02X}", r.0),
-        _ => w.write_str("failed"),
+        // Only failures are counted.
+        PairingStep::Failed(None) | PairingStep::Numeric(_) | PairingStep::PasskeyWanted | PairingStep::Complete => w.write_str("failed"),
     }
 }
 

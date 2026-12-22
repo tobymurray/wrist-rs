@@ -1,4 +1,5 @@
 //! The core in one step: inputs in, at most one operation out, with the time it must next run.
+#![warn(clippy::wildcard_enum_match_arm)]
 
 use crate::{
     Activities, Admitted, AdvParams, BondOp, Capabilities, Cccd, CentralSlot, Change, CharRef, ChipInfo, ConnHandle, ConnParams, DisconnectReason, DiscoverWhat, Failure,
@@ -8,7 +9,7 @@ use crate::{
 
 use crate::policy::chip::{self, Chip, StartId};
 use crate::policy::goals::{Goals, MAX_PERIPHERALS};
-use crate::policy::invariants::{self, Invariant, REACHABLE_GAP};
+use crate::policy::invariants::{self, Watched, REACHABLE_GAP};
 use crate::policy::peripheral::{self, Ctx, Peripheral, Stage, StopReason, Then};
 use crate::policy::phone::{self, PhoneLink, Security, Slot, Step, ASK_TO_PAIR_AFTER, MAX_PHONES, PHONE_LINK_BYTES};
 use crate::policy::plan::{self, fingerprint, Fingerprint, Menu, Pending, PlanHealth, PlanInput, Planner, Refused, Target, TransitionPlanner, Verdict};
@@ -64,7 +65,7 @@ pub enum Tell {
     /// A peer's request for new parameters was refused.
     RefusedPeerRequest(ConnHandle),
     /// An invariant broke ([`invariants::WATCHED`]).
-    Alarm(Invariant),
+    Alarm(Watched),
 }
 
 /// Why the core asks the phone for nothing.
@@ -630,7 +631,7 @@ impl<'a> Core<'a> {
             let broken = record.broken(watched, now, *told);
             // Told when its tell finds a slot; this step's others may have taken both.
             if broken && !*told && out.try_tell(Tell::Alarm(watched)) {
-                self.tally.alarm(watched);
+                self.tally.alarm(watched.into());
                 *told = true;
             }
             *told &= broken;
@@ -706,7 +707,9 @@ impl<'a> Core<'a> {
             // hourly retry, start a chip that was off or given up on.
             if matches!(a, chip::Action::Start(_)) && matches!(was, Chip::Starting { .. } | Chip::Ready(_)) {
                 self.counters.resets += 1;
-                self.tally.restart(Restart::of(e));
+                if let Some(why) = Restart::of(e) {
+                    self.tally.restart(why);
+                }
             }
             self.forget_radio(now);
             out.chip = Some(a);
@@ -1494,7 +1497,7 @@ impl<'a> Core<'a> {
         self.state.phone_verdict = self.target.phone;
         self.state.plan = match self.target.phone {
             Verdict::Busy(c) => PlanHealth::Infeasible(c),
-            _ => PlanHealth::Ok,
+            Verdict::NotWanted | Verdict::Fits => PlanHealth::Ok,
         };
     }
 
@@ -1734,7 +1737,15 @@ impl<'a> Core<'a> {
                     None => self.scan.stop_owed = running,
                 }
             }
-            _ => {}
+            // Advertising taken is applied when its outcome is heard.
+            Op::Advertise(Some(_))
+            | Op::Disconnect(..)
+            | Op::AnswerParamRequest(..)
+            | Op::AllowRebond(_)
+            | Op::ConfirmNumeric(..)
+            | Op::Passkey(..)
+            | Op::Notify(..)
+            | Op::Bonds(_) => {}
         }
     }
 
@@ -1851,7 +1862,22 @@ impl<'a> Core<'a> {
             (Op::Subscribe(..), Err(f)) if f.kind != FailureKind::Timeout => Some(peripheral::Event::Subscribed(false)),
             (Op::RequestSecurity(_), Err(f)) if f.kind == FailureKind::Spent => Some(peripheral::Event::Secured(false)),
             (Op::Discover(..) | Op::Subscribe(..) | Op::Read(..) | Op::Write(..) | Op::RequestSecurity(_), Err(_)) => Some(peripheral::Event::ProcedureFailed),
-            _ => None,
+            (Op::Read(..) | Op::Write(..) | Op::RequestSecurity(_), Ok(_))
+            | (
+                Op::Advertise(_)
+                | Op::Scan(_)
+                | Op::Connect(..)
+                | Op::CancelConnect
+                | Op::Disconnect(..)
+                | Op::UpdateParams(..)
+                | Op::AnswerParamRequest(..)
+                | Op::AllowRebond(_)
+                | Op::ConfirmNumeric(..)
+                | Op::Passkey(..)
+                | Op::Notify(..)
+                | Op::Bonds(_),
+                _,
+            ) => None,
         };
         if let Some(event) = event {
             self.peer_step(now, slot, event);
@@ -2072,7 +2098,22 @@ fn reask_at(l: &PhoneLink, h: &Held) -> Option<Instant> {
 fn asked(op: &Op) -> Option<ConnHandle> {
     match *op {
         Op::UpdateParams(l, _) => Some(l),
-        _ => None,
+        Op::Advertise(_)
+        | Op::Scan(_)
+        | Op::Connect(..)
+        | Op::CancelConnect
+        | Op::Disconnect(..)
+        | Op::AnswerParamRequest(..)
+        | Op::RequestSecurity(_)
+        | Op::AllowRebond(_)
+        | Op::ConfirmNumeric(..)
+        | Op::Passkey(..)
+        | Op::Discover(..)
+        | Op::Read(..)
+        | Op::Write(..)
+        | Op::Subscribe(..)
+        | Op::Notify(..)
+        | Op::Bonds(_) => None,
     }
 }
 
@@ -2082,7 +2123,20 @@ fn change_of(op: &Op) -> Option<Change> {
         Op::Advertise(p) => Some(Change::Advertise(p)),
         Op::Scan(p) => Some(Change::Scan(p)),
         Op::Connect(_, p) => Some(Change::Initiate(Some(p))),
-        _ => None,
+        Op::CancelConnect
+        | Op::Disconnect(..)
+        | Op::UpdateParams(..)
+        | Op::AnswerParamRequest(..)
+        | Op::RequestSecurity(_)
+        | Op::AllowRebond(_)
+        | Op::ConfirmNumeric(..)
+        | Op::Passkey(..)
+        | Op::Discover(..)
+        | Op::Read(..)
+        | Op::Write(..)
+        | Op::Subscribe(..)
+        | Op::Notify(..)
+        | Op::Bonds(_) => None,
     }
 }
 

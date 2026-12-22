@@ -294,13 +294,32 @@ fn a_restart_is_counted_where_the_core_counts_it() {
     assert_eq!((core.counters.resets, core.tally.restarts.total()), (1, 1));
 }
 
+/// Every event that restarts a chip starting or up is named, and no other is.
 #[test]
 fn restarts_are_named_by_what_the_core_was_told() {
-    use wrist_ble::policy::chip::Event;
-    assert_eq!(Restart::of(Event::Reset(ResetCause::Crash)), Restart::Reset(ResetCause::Crash));
-    assert_eq!(Restart::of(Event::StartFailed), Restart::StartFailed);
-    assert_eq!(Restart::of(Event::BaselineRefused), Restart::BaselineRefused);
-    assert_eq!(Restart::of(Event::Tick), Restart::Deadline);
+    use wrist_ble::policy::chip::{ChipMachine, Event};
+    assert_eq!(Restart::of(Event::Reset(ResetCause::Crash)), Some(Restart::Reset(ResetCause::Crash)));
+    assert_eq!(Restart::of(Event::StartFailed), Some(Restart::StartFailed));
+    assert_eq!(Restart::of(Event::BaselineRefused), Some(Restart::BaselineRefused));
+    assert_eq!(Restart::of(Event::Tick), Some(Restart::Deadline));
+    let starting = ChipMachine::OFF.step(CAPS, t(0), Event::RadioOn).0;
+    let ready = starting.step(CAPS, t(0), Event::Ready(INFO)).0;
+    let late = t(0) + CAPS.start_within;
+    let events = [
+        Event::RadioOn,
+        Event::RadioOff,
+        Event::Ready(INFO),
+        Event::Reset(ResetCause::Crash),
+        Event::StartFailed,
+        Event::BaselineRefused,
+        Event::BusySpent,
+        Event::Retry,
+        Event::Tick,
+    ];
+    for e in events {
+        let restarts = [starting, ready].iter().any(|c| matches!(c.step(CAPS, late, e).1, Some(Action::Start(_))));
+        assert_eq!(Restart::of(e).is_some(), restarts, "{e:?}");
+    }
 }
 
 /// The peak can show I2 broken: more operations than I2 allows are told apart.
@@ -465,7 +484,7 @@ fn a_phone_link_a_resync_finds_gone_is_counted() {
 #[test]
 fn a_busy_restart_is_named() {
     use wrist_ble::policy::chip::Event;
-    assert_eq!(Restart::of(Event::BusySpent), Restart::Busy);
+    assert_eq!(Restart::of(Event::BusySpent), Some(Restart::Busy));
     let mut tally = Tally::NEW;
     tally.restart(Restart::Busy);
     assert!(line(&tally, 0).contains("; chip restarts busy x1; "));
