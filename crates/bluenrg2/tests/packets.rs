@@ -4,8 +4,8 @@ mod common;
 
 use bluenrg2::{
     ad_name, ad_uuid128s, ad_uuid16s, bonded_devices, command, command_status, conn_handle,
-    handle_value, header_answered, header_sizes, packet_len, packet_whole, reports, vendor,
-    AddrKind, Address, BdAddr, BleStatus, ConnHandle, Duration, EncryptionEnabledLevel,
+    handle_value, hardware_error, header_answered, header_sizes, packet_len, packet_whole, reports,
+    vendor, AddrKind, Address, BdAddr, BleStatus, ConnHandle, Duration, EncryptionEnabledLevel,
     LeAdvEventKind, LeConnRole, PairingReason, PairingStatus, SecurityLevel,
 };
 use common::{parse, Ev, Timing, Vn};
@@ -549,16 +549,56 @@ fn events_the_crate_does_not_decode_are_named() {
             Ev::LeUnknown { subevent_code: sub }
         );
     }
-    // Hardware Error, Number Of Completed Packets, Data Buffer Overflow.
-    for code in [0x10, 0x13, 0x1A] {
-        assert_eq!(parse(&hci_event(code, &[0x00, 0x01, 0x08])), Ev::Unknown { code });
-        assert_eq!(parse(&hci_event(code, &[])), Ev::Unknown { code });
-    }
+    // Data Buffer Overflow.
+    let code = 0x1A;
+    assert_eq!(parse(&hci_event(code, &[0x00, 0x01, 0x08])), Ev::Unknown { code });
+    assert_eq!(parse(&hci_event(code, &[])), Ev::Unknown { code });
     // A vendor event this crate does not decode, by its code.
     assert_eq!(
-        parse(&vendor_event(0x0C13, &[0x01, 0x08])),
-        Ev::Vendor(Vn::Unknown { code: 0x0C13, params: &[0x01, 0x08] })
+        parse(&vendor_event(0x0C1D, &[0x01, 0x08])),
+        Ev::Vendor(Vn::Unknown { code: 0x0C1D, params: &[0x01, 0x08] })
     );
+}
+
+#[test]
+fn a_hardware_error_carries_its_code() {
+    let e = hci_event(0x10, &[hardware_error::TIMER_OVERRUN]);
+    assert_eq!(parse(&e), Ev::HardwareError { code: 0x02 });
+    let p = hci_event(0x10, &[]);
+    assert_eq!(parse(&p), Ev::Malformed(&p));
+}
+
+#[test]
+fn completed_packets_are_counted_per_link() {
+    let other = ConnHandle::new(0x0802);
+    let p = hci_event(0x13, &[2, 0x01, 0x08, 0x03, 0x00, 0x02, 0x08, 0x02, 0x01]);
+    let completed = vec![(link(), 3), (other, 0x0102)];
+    assert_eq!(parse(&p), Ev::NumberOfCompletedPackets { completed });
+    let one = hci_event(0x13, &[1, 0x01, 0x08, 0x03, 0x00, 0x02, 0x08, 0x02, 0x01]);
+    assert_eq!(parse(&one), Ev::NumberOfCompletedPackets { completed: vec![(link(), 3)] });
+    let none = hci_event(0x13, &[0]);
+    assert_eq!(parse(&none), Ev::NumberOfCompletedPackets { completed: vec![] });
+    for n in [0, 1, 8] {
+        let short = shortened(&p, n);
+        assert_eq!(parse(&short), Ev::Malformed(&short), "{n}");
+    }
+    let no_link = hci_event(0x13, &[2, 0x01, 0x08, 0x03, 0x00, 0x00, 0x0F, 0x02, 0x01]);
+    assert_eq!(parse(&no_link), Ev::Malformed(&no_link));
+}
+
+#[test]
+fn a_key_request_names_the_key_by_random_number_and_diversifier() {
+    let p = le_event(0x05, &[0x01, 0x08, 1, 2, 3, 4, 5, 6, 7, 8, 0x34, 0x12]);
+    assert_eq!(
+        parse(&p),
+        Ev::LeLongTermKeyRequest {
+            handle: link(),
+            random_number: [1, 2, 3, 4, 5, 6, 7, 8],
+            encrypted_diversifier: 0x1234
+        }
+    );
+    let short = shortened(&p, 12);
+    assert_eq!(parse(&short), Ev::Malformed(&short));
 }
 
 #[test]
@@ -978,7 +1018,8 @@ fn a_status_below_0x40_is_named_as_hci_names_it_and_from_0x40_as_st_does() {
 #[test]
 fn a_handle_above_0x0eff_is_malformed() {
     let h = [0x00, 0x0F];
-    let events: [&[u8]; 6] = [
+    let events: [&[u8]; 7] = [
+        &[0x04, 0x3E, 0x0D, 0x05, h[0], h[1], 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
         &[0x04, 0x05, 0x04, 0x00, h[0], h[1], 0x13],
         &[0x04, 0x08, 0x04, 0x00, h[0], h[1], 0x01],
         &[
@@ -998,6 +1039,10 @@ fn a_handle_above_0x0eff_is_malformed() {
         (vendor::L2CAP_CONNECTION_UPDATE_REQ, &[1, 10, 0, 6, 0, 12, 0, 0, 0, 0xF4, 0x01]),
         (vendor::GATT_ATTRIBUTE_MODIFIED, &[0x1C, 0, 0, 0, 0, 0]),
         (vendor::GATT_PROC_COMPLETE, &[0]),
+        (vendor::GATT_WRITE_PERMIT_REQ, &[0x1C, 0, 0]),
+        (vendor::GATT_READ_PERMIT_REQ, &[0x1C, 0, 0, 0]),
+        (vendor::GATT_READ_MULTI_PERMIT_REQ, &[0]),
+        (vendor::GATT_PREPARE_WRITE_PERMIT_REQ, &[0x1C, 0, 0, 0, 0]),
     ] {
         let p = vendor_event(code, &[&h[..], rest].concat());
         assert_eq!(parse(&p), Ev::Malformed(&p), "{code:#06x}");

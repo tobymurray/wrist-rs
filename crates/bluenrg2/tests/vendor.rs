@@ -372,12 +372,43 @@ fn handle_ranges_stop_at_their_count_or_the_events_end() {
 }
 
 #[test]
+fn a_permit_request_names_the_attribute_and_what_is_asked() {
+    let handle = link();
+    whole_and_short(
+        0x0C13,
+        &[0x01, 0x08, 0x12, 0x01, 2, 0xAA, 0xBB, 0xCC],
+        5,
+        Vn::WritePermitRequest { handle, attr: 0x0112, data: &[0xAA, 0xBB] },
+    );
+    whole_and_short(
+        0x0C14,
+        &[0x01, 0x08, 0x12, 0x01, 0x03, 0x02],
+        6,
+        Vn::ReadPermitRequest { handle, attr: 0x0112, offset: 0x0203 },
+    );
+    whole_and_short(
+        0x0C15,
+        &[0x01, 0x08, 2, 0x12, 0x01, 0x13, 0x02, 0x14, 0x03],
+        3,
+        Vn::ReadMultiPermitRequest { handle, attrs: vec![0x0112, 0x0213] },
+    );
+    let cut = decode(0x0C15, &[0x01, 0x08, 2, 0x12, 0x01, 0x13]);
+    assert_eq!(cut, Some(Vn::ReadMultiPermitRequest { handle, attrs: vec![0x0112] }));
+    whole_and_short(
+        0x0C18,
+        &[0x01, 0x08, 0x12, 0x01, 0x03, 0x02, 1, 0xAA, 0xBB],
+        7,
+        Vn::PrepareWritePermitRequest { handle, attr: 0x0112, offset: 0x0203, data: &[0xAA] },
+    );
+}
+
+#[test]
 fn a_code_this_crate_does_not_decode_keeps_its_bytes() {
     assert_eq!(
-        decode(0x0C13, &[0x01, 0x08, 0xAA]),
-        Some(Vn::Unknown { code: 0x0C13, params: &[0x01, 0x08, 0xAA] })
+        decode(0x0C1D, &[0x01, 0x08, 0xAA]),
+        Some(Vn::Unknown { code: 0x0C1D, params: &[0x01, 0x08, 0xAA] })
     );
-    assert_eq!(decode(0x0C13, &[]), Some(Vn::Unknown { code: 0x0C13, params: &[] }));
+    assert_eq!(decode(0x0C1D, &[]), Some(Vn::Unknown { code: 0x0C1D, params: &[] }));
 }
 
 #[test]
@@ -408,12 +439,16 @@ fn every_event_names_the_code_it_came_with() {
         vendor::GATT_ERROR_RESP,
         vendor::GATT_TX_POOL_AVAILABLE,
         vendor::GATT_SERVER_CONFIRMATION,
-        0x0C13,
+        vendor::GATT_WRITE_PERMIT_REQ,
+        vendor::GATT_READ_PERMIT_REQ,
+        vendor::GATT_READ_MULTI_PERMIT_REQ,
+        vendor::GATT_PREPARE_WRITE_PERMIT_REQ,
+        0x0C1D,
     ];
     for code in codes {
         let e = event(code, &[0x01, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
         assert_eq!(e.code(), code, "{e:?}");
-        assert!(!matches!(e, VendorEvent::Unknown { .. }) || code == 0x0C13, "{e:?}");
+        assert!(!matches!(e, VendorEvent::Unknown { .. }) || code == 0x0C1D, "{e:?}");
     }
 }
 

@@ -40,7 +40,9 @@ pub use bt_hci::param::{
     LeAdvEventKind, LeConnRole,
 };
 
-pub use vendor_event::{Characteristics, Descriptors, HandleRanges, Services, VendorEvent};
+pub use vendor_event::{
+    Characteristics, Descriptors, HandleRanges, Handles, Services, VendorEvent,
+};
 
 use bt_hci::data::AclPacket;
 use bt_hci::param::Status;
@@ -229,8 +231,12 @@ pub mod vendor {
     pub const GATT_NOTIFICATION: u16 = 0x0C0F;
     pub const GATT_PROC_COMPLETE: u16 = 0x0C10;
     pub const GATT_ERROR_RESP: u16 = 0x0C11;
+    pub const GATT_WRITE_PERMIT_REQ: u16 = 0x0C13;
+    pub const GATT_READ_PERMIT_REQ: u16 = 0x0C14;
+    pub const GATT_READ_MULTI_PERMIT_REQ: u16 = 0x0C15;
     pub const GATT_TX_POOL_AVAILABLE: u16 = 0x0C16;
     pub const GATT_SERVER_CONFIRMATION: u16 = 0x0C17;
+    pub const GATT_PREPARE_WRITE_PERMIT_REQ: u16 = 0x0C18;
 }
 
 /// Why the chip says it started: `ACI_BLUE_INITIALIZED`'s reason code (ST's `bluenrg1_events.h`).
@@ -448,6 +454,10 @@ pub mod service_type {
 pub mod evt_mask {
     pub const NONE: u8 = 0x00;
     pub const ATTRIBUTE_WRITE: u8 = 0x01;
+    /// The stack asks before each write ([`super::VendorEvent::WritePermitRequest`]).
+    pub const WRITE_PERMIT: u8 = 0x02;
+    /// The stack asks before each read ([`super::VendorEvent::ReadPermitRequest`]).
+    pub const READ_PERMIT: u8 = 0x04;
 }
 
 /// Encryption key size bounds, in bytes (Core Vol 3 Part H 2.3.4).
@@ -506,9 +516,18 @@ pub mod event_code {
     pub const ENCRYPTION_CHANGE: u8 = 0x08;
     pub const COMMAND_COMPLETE: u8 = 0x0E;
     pub const COMMAND_STATUS: u8 = 0x0F;
+    pub const HARDWARE_ERROR: u8 = 0x10;
+    pub const NUMBER_OF_COMPLETED_PACKETS: u8 = 0x13;
     pub const ENCRYPTION_KEY_REFRESH_COMPLETE: u8 = 0x30;
     pub const LE_META: u8 = 0x3E;
     pub const VENDOR: u8 = 0xFF;
+}
+
+/// Hardware Error's codes (ST's `bluenrg1_events.h`).
+pub mod hardware_error {
+    pub const RADIO_STATE: u8 = 0x01;
+    pub const TIMER_OVERRUN: u8 = 0x02;
+    pub const INTERNAL_QUEUE_OVERFLOW: u8 = 0x03;
 }
 
 /// LE Meta subevent codes (Core Vol 4 Part E 7.7.65).
@@ -516,6 +535,7 @@ pub mod le_subevent {
     pub const CONNECTION_COMPLETE: u8 = 0x01;
     pub const ADVERTISING_REPORT: u8 = 0x02;
     pub const CONNECTION_UPDATE_COMPLETE: u8 = 0x03;
+    pub const LONG_TERM_KEY_REQUEST: u8 = 0x05;
     pub const DATA_LENGTH_CHANGE: u8 = 0x07;
     pub const ENHANCED_CONNECTION_COMPLETE: u8 = 0x0A;
 }
@@ -748,6 +768,13 @@ pub enum Event<'a> {
         cmd_opcode: u16,
         status: BleStatus,
     },
+    /// Hardware Error (7.7.16), by its code ([`hardware_error`]); ST recommends resetting the chip
+    /// after one.
+    #[non_exhaustive]
+    HardwareError { code: u8 },
+    /// Number Of Completed Packets (7.7.19): ACL data the chip has sent, its buffers free again.
+    #[non_exhaustive]
+    NumberOfCompletedPackets { completed: CompletedPackets<'a> },
     /// LE (Enhanced) Connection Complete (7.7.65.1, 7.7.65.10) with success: the handle, the
     /// local device's role, the peer, and the timing when the packet carries it.
     #[non_exhaustive]
@@ -782,6 +809,9 @@ pub enum Event<'a> {
     /// other than success a refresh that failed.
     #[non_exhaustive]
     EncryptionKeyRefresh { handle: ConnHandle, status: BleStatus },
+    /// LE Long Term Key Request (7.7.65.5): the central encrypts the link with the key these name.
+    #[non_exhaustive]
+    LeLongTermKeyRequest { handle: ConnHandle, random_number: [u8; 8], encrypted_diversifier: u16 },
     /// LE Data Length Change (7.7.65.7): the largest payload each way, in octets and in microseconds on air.
     #[non_exhaustive]
     LeDataLengthChange {
@@ -901,6 +931,12 @@ fn standard(code: u8, params: &[u8]) -> Option<Event<'_>> {
                 status: ble(e.status),
             }
         }
+        ev::HARDWARE_ERROR => {
+            Event::HardwareError { code: first::<hci::HardwareError>(params)?.hardware_code }
+        }
+        ev::NUMBER_OF_COMPLETED_PACKETS => {
+            Event::NumberOfCompletedPackets { completed: CompletedPackets::new(params)? }
+        }
         ev::DISCONNECTION_COMPLETE => {
             let e: hci::DisconnectionComplete = first(params)?;
             Event::DisconnectionComplete {
@@ -957,6 +993,14 @@ fn le_meta(params: &[u8]) -> Option<Event<'_>> {
                 }
             }
         }
+        sub::LONG_TERM_KEY_REQUEST => {
+            let e: le::LeLongTermKeyRequest = first(params)?;
+            Event::LeLongTermKeyRequest {
+                handle: conn_handle(e.handle.raw())?,
+                random_number: e.random_number,
+                encrypted_diversifier: e.encrypted_diversifier,
+            }
+        }
         sub::DATA_LENGTH_CHANGE => {
             let e: le::LeDataLengthChange = first(params)?;
             Event::LeDataLengthChange {
@@ -1007,6 +1051,28 @@ fn connection_complete(code: u8, params: &[u8]) -> Option<Event<'_>> {
             supervision_timeout,
         }),
     })
+}
+
+/// The links in a Number Of Completed Packets, each with the packets it completed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct CompletedPackets<'a>(&'a [[u8; 4]]);
+
+impl<'a> CompletedPackets<'a> {
+    /// `None` when the event is short of its count, or names a handle no link has.
+    fn new(params: &'a [u8]) -> Option<Self> {
+        let (&count, entries) = params.split_first()?;
+        let entries = entries.as_chunks().0.get(..usize::from(count))?;
+        entries.iter().all(|e| Self::entry(*e).is_some()).then_some(Self(entries))
+    }
+
+    fn entry([h0, h1, n0, n1]: [u8; 4]) -> Option<(ConnHandle, u16)> {
+        Some((conn_handle(u16::from_le_bytes([h0, h1]))?, u16::from_le_bytes([n0, n1])))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (ConnHandle, u16)> + 'a {
+        self.0.iter().filter_map(|e| Self::entry(*e))
+    }
 }
 
 /// One advertising report: what kind, who, the advertising data and the signal.
@@ -1344,6 +1410,13 @@ mod tests {
                 return_param_bytes: _,
             }
             | Event::CommandStatus { num_hci_cmd_pkts: _, cmd_opcode: _, status: _ }
+            | Event::HardwareError { code: _ }
+            | Event::NumberOfCompletedPackets { completed: _ }
+            | Event::LeLongTermKeyRequest {
+                handle: _,
+                random_number: _,
+                encrypted_diversifier: _,
+            }
             | Event::LeConnectionComplete { handle: _, role: _, peer: _, timing: _ }
             | Event::LeConnectionFailed { status: _ }
             | Event::LeConnectionUpdateComplete {
@@ -1399,6 +1472,10 @@ mod tests {
                 | V::Notification { handle: _, attr: _, value: _ }
                 | V::GattProcComplete { handle: _, status: _ }
                 | V::GattErrorResponse { handle: _, request_opcode: _, attr: _, error: _ }
+                | V::WritePermitRequest { handle: _, attr: _, data: _ }
+                | V::ReadPermitRequest { handle: _, attr: _, offset: _ }
+                | V::ReadMultiPermitRequest { handle: _, attrs: _ }
+                | V::PrepareWritePermitRequest { handle: _, attr: _, offset: _, data: _ }
                 | V::TxPoolAvailable { handle: _, available: _ }
                 | V::ServerConfirmation { handle: _ }
                 | V::Unknown { code: _, params: _ } => {}
