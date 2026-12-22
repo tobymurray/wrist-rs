@@ -108,7 +108,15 @@ pub enum VendorEvent<'a> {
     Unknown { code: u16, params: &'a [u8] },
 }
 
-impl VendorEvent<'_> {
+impl<'a> VendorEvent<'a> {
+    /// The event in a vendor event's parameters, the bytes after the packet's length, as bt-hci's
+    /// `EventPacket` holds them in `data`; `None` when they do not fit its layout.
+    #[must_use]
+    pub fn from_params(params: &'a [u8]) -> Option<Self> {
+        let (code, params) = params.split_first_chunk()?;
+        decode(u16::from_le_bytes(*code), params)
+    }
+
     /// The vendor event code ([`vendor`]) the event came with.
     #[must_use]
     pub fn code(&self) -> u16 {
@@ -145,7 +153,7 @@ impl VendorEvent<'_> {
 }
 
 /// The vendor event `code` names; `None` when the parameters do not fit its layout.
-pub(crate) fn decode(code: u16, p: &[u8]) -> Option<VendorEvent<'_>> {
+fn decode(code: u16, p: &[u8]) -> Option<VendorEvent<'_>> {
     use vendor as v;
     use VendorEvent as E;
     let byte = |i: usize| p.get(i).copied();

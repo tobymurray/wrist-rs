@@ -2,8 +2,9 @@
 
 The packets of ST's BlueNRG-2 Bluetooth Low Energy network coprocessor, as bytes: HCI and ACI
 command packets, the SPI header's fields, and HCI and ST vendor events decoded. `no_std`, no
-allocation, and no SPI bus or link state; bring your own driver. The crate documentation
-describes the SPI exchange, after ST's X-CUBE-BLE2.
+allocation, and no link state. Bring your own SPI driver, or enable the `spi` feature for
+`spi::SpiTransport`, a [`bt-hci`](https://crates.io/crates/bt-hci) `Transport` over
+`embedded-hal-async`. The crate documentation describes the SPI exchange, after ST's X-CUBE-BLE2.
 
 ```rust
 use bluenrg2::{
@@ -43,7 +44,7 @@ assert!(rest.is_empty());
 ```
 
 The `opcode` module and the value modules beside it name a subset of the ACI; `command` builds
-any opcode. Standard events decode through [`bt-hci`](https://crates.io/crates/bt-hci).
+any opcode. Standard events decode through `bt-hci`.
 `addresses` finds device addresses written in text, to keep them out of a shared capture.
 
 Layouts follow:

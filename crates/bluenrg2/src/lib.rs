@@ -1,4 +1,4 @@
-//! The BlueNRG-2's packets as bytes, without the SPI bus or the link's state.
+//! The BlueNRG-2's packets as bytes, without the link's state.
 //!
 //! ST's network-coprocessor firmware speaks HCI with ST's vendor commands (OGF 0x3F, the ACI) and
 //! vendor events (event code 0xFF with a 16-bit code). This crate holds the numbers from ST's
@@ -8,9 +8,9 @@
 //!
 //! # The SPI exchange
 //!
-//! The bus is yours to drive; ST's X-CUBE-BLE2 `hci_tl_interface.c` (`HCI_TL_SPI_Send`,
-//! `HCI_TL_SPI_Receive`) is the reference. With CS low, the host clocks a five-byte header out
-//! while the chip clocks its answer in ([`header_sizes`]).
+//! The bus is yours to drive, or `spi::SpiTransport`'s with the `spi` feature; ST's X-CUBE-BLE2
+//! `hci_tl_interface.c` (`HCI_TL_SPI_Send`, `HCI_TL_SPI_Receive`) is the reference. With CS low,
+//! the host clocks a five-byte header out while the chip clocks its answer in ([`header_sizes`]).
 //!
 //! - **Write**: CS low, then wait for IRQ to rise; exchange [`HEADER_WRITE`]; unless the room the
 //!   chip answers holds the whole packet, CS high and start again; clock the packet out; CS high;
@@ -27,6 +27,8 @@ struct ReadmeDoctests;
 
 pub mod addresses;
 pub mod hal;
+#[cfg(feature = "spi")]
+pub mod spi;
 mod vendor_event;
 
 pub use bt_hci;
@@ -847,10 +849,7 @@ fn standard(code: u8, params: &[u8]) -> Option<Event<'_>> {
             }
         }
         ev::LE_META => le_meta(params)?,
-        ev::VENDOR => {
-            let (code, params) = u16::from_hci_bytes(params).ok()?;
-            Event::Vendor(vendor_event::decode(code, params)?)
-        }
+        ev::VENDOR => Event::Vendor(VendorEvent::from_params(params)?),
         code => Event::Unknown { code },
     })
 }

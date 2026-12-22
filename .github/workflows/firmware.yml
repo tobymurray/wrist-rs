@@ -76,6 +76,17 @@ jobs:
           cargo build --locked -p fit-encoder --target thumbv6m-none-eabi
           cargo build --locked -p fit-encoder --target thumbv6m-none-eabi --features async
           cargo build --locked -p fit-encoder --target riscv32i-unknown-none-elf
+      # By path: the workspace also holds the published bluenrg2, which wrist-bluenrg2 uses.
+      - run: |
+          set -euo pipefail
+          for target in thumbv8m.main-none-eabihf thumbv6m-none-eabi; do
+            cargo build --locked --manifest-path crates/bluenrg2/Cargo.toml --target "$target"
+            cargo build --locked --manifest-path crates/bluenrg2/Cargo.toml --target "$target" --all-features
+          done
+          msrv=$(cargo metadata --locked --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "bluenrg2") | .rust_version')
+          rustup toolchain install "$msrv" --profile minimal
+          cargo "+$msrv" check --locked --manifest-path crates/bluenrg2/Cargo.toml --all-features
       # And for the oldest Rust its rust-version claims.
       - run: |
           set -euo pipefail
