@@ -33,13 +33,15 @@ pub struct Sim {
     pub tells: Vec<(Instant, Tell)>,
     /// Every snapshot answered with a fault.
     pub snapshots_fail: bool,
+    /// Reads of the bonds still to fail.
+    pub bond_reads_fail: u32,
     /// The start the fake is booting for: its ready answers the start, as a driver's
     /// `Radio::start` returns it, and any other is a boot nobody asked for.
     starting: Option<StartId>,
     next: Option<Instant>,
     /// The bonds the core was last told, and whom its advertising then admitted.
     bonds: Option<Vec<PeerAddr>>,
-    admits: Admits,
+    admits: Option<Admits>,
     spins: (Instant, u32),
     trace: VecDeque<String>,
     transfer: bool,
@@ -63,10 +65,11 @@ impl Sim {
             console: Subscription::default(),
             tells: Vec::new(),
             snapshots_fail: false,
+            bond_reads_fail: 0,
             starting: None,
             next: None,
             bonds: None,
-            admits: Admits::Anyone,
+            admits: None,
             spins: (Instant(0), 0),
             trace: VecDeque::new(),
             transfer: false,
@@ -155,10 +158,17 @@ impl Sim {
     }
 
     /// The chip's bonds told to the core as they change, as the firmware reads them at each start,
-    /// after a pairing, as a link ends and as it forgets one.
+    /// after a pairing, as a link ends and as it forgets one; until a read succeeds, read again as
+    /// the core asks, and a read that fails told as one.
     fn tell_bonds(&mut self) {
         let bonded: Vec<PeerAddr> = self.fake.bonded().collect();
-        if self.fake.ready() && self.bonds.as_ref() != Some(&bonded) {
+        let due = self.core.bonds_due(self.now);
+        if self.fake.ready() && (due || self.bonds.as_ref().is_some_and(|b| *b != bonded)) {
+            if self.bond_reads_fail > 0 {
+                self.bond_reads_fail -= 1;
+                self.feed(Input::BondsUnread);
+                return;
+            }
             let kept = self.fake.bonds();
             self.bonds = Some(bonded);
             self.checks.disturbed(self.now);

@@ -848,3 +848,18 @@ fn an_end_ahead_of_the_reply_ends_the_operation_at_the_reply() {
     assert_eq!(s.observer.ops.get(asked).map(|(t, op)| (*t, op.kind())), Some((11_502, OpKind::Connect)), "{:?}", s.observer.ops);
     assert_eq!((s.counters().timed_out, s.counters().failed), (0, 0));
 }
+
+/// The driver reads the bonds while the core asks for them: at once with the chip up, after the
+/// backoff when a read failed, and no more once one succeeds.
+#[test]
+fn the_driver_reads_the_bonds_as_the_core_asks() {
+    let mut s = up();
+    assert!(s.bonds_due());
+    s.bonds_unread(Instant(200));
+    assert!(!s.bonds_due());
+    assert!(!s.state().pairing.open(s.now()), "closed while unread");
+    s.advance(Instant(1_200));
+    assert!(s.bonds_due());
+    s.bonds(Instant(1_200), 0);
+    assert!(!s.bonds_due());
+}

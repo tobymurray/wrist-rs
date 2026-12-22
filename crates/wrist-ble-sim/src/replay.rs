@@ -570,6 +570,7 @@ impl Replay {
             },
             "B" => match bytes.as_slice() {
                 &[kept] => self.shadow.bonds(at, kept),
+                [] => self.shadow.bonds_unread(at),
                 _ => self.shadow.observer.report.unreadable_records += 1,
             },
             "t" => match *bytes.as_slice() {

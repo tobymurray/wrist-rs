@@ -175,3 +175,19 @@ fn a_start_whose_outcome_is_lost_with_no_snapshot_leaves_the_core_at_the_chips()
         assert_eq!(s.core.counters.resets, 0, "{case}\n{}", s.report());
     }
 }
+
+/// Reads of the bonds that fail keep the watch closed, advertising nothing, and the firmware
+/// reads again as the core's backoff runs out, until one succeeds.
+#[test]
+fn failed_reads_of_the_bonds_close_the_watch_until_a_read_succeeds() {
+    let mut s = Sim::new(1);
+    s.bond_reads_fail = 3;
+    s.goals(on(Power::Battery));
+    s.run_for(Millis::secs(6));
+    assert_eq!((s.fake.advertising(), s.bond_reads_fail), (None, 0), "{}", s.report());
+    assert!(s.line().ends_with(" pairing=locked"), "{}", s.line());
+    s.run_for(Millis::secs(2));
+    assert_eq!(s.fake.advertising().map(|a| a.admits), Some(wrist_ble::Admits::Anyone), "{}", s.report());
+    assert!(s.line().ends_with(" pairing=open"), "{}", s.line());
+    s.run_for(Millis::mins(2));
+}

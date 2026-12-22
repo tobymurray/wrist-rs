@@ -1358,6 +1358,9 @@ impl Link<'_> {
         if let Some(link) = self.subscription.due(self.shadow.state()) {
             self.read_subscription(link).await;
         }
+        if self.shadow.bonds_due() {
+            self.list_bonds(Listed::Asked).await;
+        }
         if core::mem::take(&mut self.recount_bonds) {
             self.list_bonds(Listed::Paired).await;
         }
@@ -1380,8 +1383,14 @@ impl Link<'_> {
         trace::packet(trace::Dir::Pairing, &[u8::from(open)]);
         self.shadow.pairing(now_ms(), open);
         self.show();
+        // A pairing is refused while the chip's bonds are unread (`room_for_bond`).
+        let unread = self.bonds.is_none();
         match status(self.shadow.state(), self.shadow.now()).pairing {
+            Admission::Locked if self.shadow.state().pairing.admits(self.shadow.now()).is_none() => {
+                self.uart.write_line("[ble] pairing closed: the bonds could not be read, so no central may connect");
+            }
             Admission::Locked => self.uart.write_line("[ble] pairing closed: only bonded centrals may connect"),
+            Admission::Open { .. } if unread => self.uart.write_line("[ble] pairing open: a central may connect, but none may pair until the bonds are read"),
             Admission::Open { left: None } => self.uart.write_line("[ble] pairing open: no bond is kept, so any central may connect and pair"),
             Admission::Open { left: Some(left) } => {
                 let _ = writeln!(Text(self.uart), "[ble] pairing open for {} s: a central with no bond may connect and pair", left.0 / 1_000);
@@ -1389,9 +1398,10 @@ impl Link<'_> {
         }
     }
 
-    /// The bonds the chip keeps, for the core and the trace, where they differ from those told last.
+    /// The bonds the chip keeps, for the core and the trace, where they differ from those told last
+    /// or the core has none.
     fn tell_bonds(&mut self, bonds: Listing) {
-        if self.told == Some(bonds) {
+        if self.told == Some(bonds) && self.shadow.state().pairing.read() {
             return;
         }
         self.told = Some(bonds);
@@ -1734,10 +1744,11 @@ impl Link<'_> {
     /// The bonds as the chip lists them now, printed unless a disconnect changed nothing; any the
     /// chip dropped since the last read is named.
     async fn list_bonds(&mut self, why: Listed) {
-        let Ok(r) = self.command(ACI_GAP_GET_BONDED_DEVICES, &[]).await else { return };
-        if !r.status.is_success() || r.len < 1 {
-            return;
-        }
+        let r = match self.command(ACI_GAP_GET_BONDED_DEVICES, &[]).await {
+            Ok(r) if r.status.is_success() && r.len >= 1 => r,
+            Ok(r) => return self.bonds_unread("the chip refused, status ", Some(r.status.into_inner())),
+            Err(why) => return self.bonds_unread(why, None),
+        };
         let params = &r.params[..r.len.min(r.params.len())];
         let now = Listing::new(params);
         let listed_before = self.bonds.replace(now);
@@ -1770,6 +1781,24 @@ impl Link<'_> {
         if why == Listed::Paired && self.centrals.iter().flatten().any(|c| bonds::bond_kept(params, before, c.peer, c.identity)) {
             self.uart.write_line("[ble] bonded");
         }
+    }
+
+    /// A read of the bonds that failed, for the core, the trace (a bonds record with no count) and
+    /// the console.
+    fn bonds_unread(&mut self, why: &str, status: Option<u8>) {
+        trace::packet(trace::Dir::Bonds, &[]);
+        self.shadow.bonds_unread(now_ms());
+        self.uart.write_str("[ble] the bonds could not be read: ");
+        self.uart.write_str(why);
+        if let Some(status) = status {
+            self.uart.write_hex8(status);
+        }
+        let closed = self.shadow.state().pairing.admits(self.shadow.now()).is_none();
+        self.uart.write_line(match (self.bonds.is_some(), closed) {
+            (true, _) => "; those read before stand",
+            (false, false) => "; until they are, no central may pair",
+            (false, true) => "; until they are, no central may pair, and none may connect unless pairing is opened",
+        });
     }
 
     /// Whether a pairing with the central on `link` keeps the bonds within [`bonds::MOST`]; no

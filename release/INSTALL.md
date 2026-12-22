@@ -131,6 +131,9 @@ Select on the page, or send `ble pairing open` on the console
 `pair by` a time a few minutes on, under `discoverable`, or under the link's word, such as
 `secure link`, while a computer is connected. Until then, or until a computer pairs, any computer
 can connect. Holding Select again, or `ble pairing close`, ends it sooner.
+If the watch can't read which computers it has paired with, the console says so and it pairs
+none until it reads them, trying again by itself. Until the first read, none can connect either;
+opening pairing lets one already paired in meanwhile.
 A paired computer that forgot the watch but still connects to it pairs again without this:
 the watch shows its digits as ever.
 

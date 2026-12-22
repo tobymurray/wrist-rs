@@ -124,11 +124,12 @@ impl Checks {
         self.truthful(core, fake, now)
     }
 
-    /// With the radio on, ready and wanted discoverable, and no phone link, the watch
-    /// advertises, but for short planned gaps.
+    /// With the radio on, ready and wanted discoverable, no phone link, and someone to admit, the
+    /// watch advertises, but for short planned gaps.
     fn reachable(&mut self, core: &Core<'_>, fake: &Fake, now: Instant) -> Result<(), String> {
         let g = core.goals();
-        let owed = g.radio_on && g.phone.discoverable && fake.ready() && fake.phone_link().is_none() && core.state.plan == PlanHealth::Ok;
+        let admits = core.state.pairing.admits(now).is_some();
+        let owed = g.radio_on && g.phone.discoverable && admits && fake.ready() && fake.phone_link().is_none() && core.state.plan == PlanHealth::Ok;
         let gap = owed && fake.advertising().is_none();
         let open = matches!(self.gaps.back(), Some((_, None)));
         if gap && !open {

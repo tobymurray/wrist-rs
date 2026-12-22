@@ -9,39 +9,67 @@ pub const PAIRING_WINDOW: Millis = Millis::secs(180);
 
 /// At rest only bonded centrals are taken. The wearer opens pairing for [`PAIRING_WINDOW`], a
 /// phone's pairing completing closes it, and a chip that keeps no bond is open, or the first
-/// central could never pair: the wearer has nothing to open on it. Until the driver has read the
-/// bonds there are taken to be none: the chip makes no whitelist without a bond, so only a chip
-/// known to keep one is closed.
+/// central could never pair: the wearer has nothing to open on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Pairing {
-    /// The bonds the chip keeps, as the driver last read them.
-    bonds: Option<u8>,
+    bonds: Bonds,
     until: Option<Instant>,
 }
 
+/// The bonds the chip keeps, as far as the driver has read them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Bonds {
+    /// None read yet, taken to be none: a chip that keeps none is pairable from its start.
+    Unread,
+    /// A read failed and none has succeeded: the chip may keep a bond, so the watch takes no
+    /// central unless the wearer opens pairing, and makes no whitelist, which the chip refuses
+    /// without a bond.
+    Unreadable,
+    Kept(u8),
+    /// As a read gave them before the chip started again or a later read failed: they stand
+    /// until a read succeeds.
+    Stale(u8),
+}
+
 impl Pairing {
-    pub const UNREAD: Self = Self { bonds: None, until: None };
+    pub const UNREAD: Self = Self { bonds: Bonds::Unread, until: None };
+
+    /// Whether there is no bond to keep strangers from: then the watch is open without a window.
+    fn bondless(&self) -> bool {
+        matches!(self.bonds, Bonds::Unread | Bonds::Kept(0) | Bonds::Stale(0))
+    }
 
     #[must_use]
     pub fn open(&self, now: Instant) -> bool {
-        self.bonds.is_none_or(|n| n == 0) || self.until(now).is_some()
+        self.bondless() || self.until(now).is_some()
     }
 
-    /// When the wearer's window ends, while it is open and a bond makes it matter.
+    /// When the wearer's window ends, while it is open and a bond may make it matter.
     #[must_use]
     pub fn until(&self, now: Instant) -> Option<Instant> {
-        self.until.filter(|&t| now < t && self.bonds.is_some_and(|n| n > 0))
+        self.until.filter(|&t| now < t && !self.bondless())
     }
 
-    /// Whose connection advertising takes at `now`.
+    /// Whose connection advertising takes at `now`: `None` while closed with the bonds unreadable,
+    /// when no advertising takes a connection.
     #[must_use]
-    pub fn admits(&self, now: Instant) -> Admits {
-        if self.open(now) { Admits::Anyone } else { Admits::Bonded }
+    pub fn admits(&self, now: Instant) -> Option<Admits> {
+        match self.bonds {
+            _ if self.open(now) => Some(Admits::Anyone),
+            Bonds::Unreadable => None,
+            Bonds::Unread | Bonds::Kept(_) | Bonds::Stale(_) => Some(Admits::Bonded),
+        }
+    }
+
+    /// Whether a read of the bonds has succeeded since the chip started, and none failed after it.
+    #[must_use]
+    pub fn read(&self) -> bool {
+        matches!(self.bonds, Bonds::Kept(_))
     }
 
     #[must_use]
     pub(crate) fn opened(self, now: Instant) -> Self {
-        let until = if self.bonds.is_some_and(|n| n > 0) { Some(now + PAIRING_WINDOW) } else { self.until };
+        let until = if self.bondless() { self.until } else { Some(now + PAIRING_WINDOW) };
         Self { until, ..self }
     }
 
@@ -53,6 +81,26 @@ impl Pairing {
     /// The chip keeps `bonds`.
     #[must_use]
     pub(crate) fn with_bonds(self, bonds: u8) -> Self {
-        Self { bonds: Some(bonds), ..self }
+        Self { bonds: Bonds::Kept(bonds), ..self }
+    }
+
+    /// A read of the bonds failed; one that succeeded before still stands.
+    #[must_use]
+    pub(crate) fn unreadable(self) -> Self {
+        let bonds = match self.bonds {
+            Bonds::Kept(n) | Bonds::Stale(n) => Bonds::Stale(n),
+            Bonds::Unread | Bonds::Unreadable => Bonds::Unreadable,
+        };
+        Self { bonds, ..self }
+    }
+
+    /// The chip started again: its bonds are read again, the count read before standing meanwhile.
+    #[must_use]
+    pub(crate) fn restarted(self) -> Self {
+        let bonds = match self.bonds {
+            Bonds::Kept(n) => Bonds::Stale(n),
+            b => b,
+        };
+        Self { bonds, ..self }
     }
 }
