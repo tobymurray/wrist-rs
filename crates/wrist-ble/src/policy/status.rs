@@ -136,7 +136,7 @@ impl PeerState {
         }
     }
 
-    /// Whether the search has stopped, as [`Stage::stopped`] has it: the only time a retry acts.
+    /// Whether the search has stopped, as [`Stage::stopped`] has it.
     #[must_use]
     pub const fn stopped(self) -> bool {
         matches!(self, Self::Stopped(_) | Self::Incompatible)

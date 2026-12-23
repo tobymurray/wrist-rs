@@ -2560,8 +2560,7 @@ impl Link<'_> {
         self.shadow.phone_slot(link).is_some()
     }
 
-    /// Whether the core has stopped looking for the sensor wanted in `slot`, the only time a
-    /// retry acts.
+    /// Whether the search for the sensor wanted in `slot` has stopped, as `Stage::stopped` has it.
     fn stopped(&self, slot: usize) -> bool {
         self.shadow.state().peers[slot].and_then(|p| p.machine.stage.stopped()).is_some()
     }

@@ -179,7 +179,6 @@ proptest! {
                 p = p.step(&c, now, e);
                 check(&p, profile, now)?;
             }
-            // A retry acts exactly when the search is stopped.
             prop_assert_eq!(p.step(&c, now, Event::Retry) != p, p.stage.stopped().is_some(), "{:?}", p);
         }
     }
