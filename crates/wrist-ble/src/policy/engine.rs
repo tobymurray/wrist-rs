@@ -778,7 +778,8 @@ impl<'a> Core<'a> {
         }
     }
 
-    /// A step of a link's pairing; a phone's new one completing ends the wearer's window, which is for one.
+    /// A step of a link's pairing; a phone's new pairing completing ends the wearer's window, which
+    /// is for one.
     fn pairing_step(&mut self, now: Instant, p: crate::PairingEvent, out: &mut Outputs) {
         self.secured(p.link);
         match self.peer_of(p.link) {

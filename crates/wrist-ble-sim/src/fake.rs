@@ -1268,8 +1268,7 @@ impl Fake {
             link.encrypted = true;
         }
         self.end_security(l);
-        // With kept keys the chip says a pairing completed before it says encrypted; a new one's
-        // completes once its keys are exchanged over the encrypted link (HARDWARE.md).
+        // In the chip's order for each (HARDWARE.md, `GAP_PAIRING_COMPLETE`).
         let bonded = matches!(peer, Peer::Phone(i) if self.phones[i].phone.keys == Keys::Bonded);
         let paired = RadioEvent::Pairing(PairingEvent { link: l, step: PairingStep::Complete });
         if bonded && !new_keys {

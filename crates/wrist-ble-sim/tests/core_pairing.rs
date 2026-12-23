@@ -278,8 +278,7 @@ fn a_phones_pairing_closes_pairing() {
 }
 
 /// A bonded central encrypting with the keys it kept leaves the window open for the phone it was
-/// opened for, though the chip says a pairing completed. A pairing the wearer is asked about closes
-/// it, whichever of its completing and its encryption comes first.
+/// opened for, whose own pairing closes it.
 #[test]
 fn a_bonded_central_coming_back_leaves_pairing_open() {
     let mut h = Harness::bonded(1);

@@ -228,8 +228,8 @@ impl Phones {
         self.links().find(|l| l.link == link)
     }
 
-    /// Whether a pairing completing on `link` now is a new one. The chip says the same of a bonded
-    /// central encrypting with the keys it kept, but before the link is encrypted (HARDWARE.md).
+    /// Whether a pairing completing on `link` now is a new one, not kept keys used again
+    /// (HARDWARE.md, `GAP_PAIRING_COMPLETE`).
     #[must_use]
     pub fn pairs_anew(&self, link: ConnHandle) -> bool {
         self.held(link).is_some_and(|l| matches!(l.security, Security::Pairing { .. } | Security::Secure))
