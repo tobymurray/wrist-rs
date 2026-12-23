@@ -1632,7 +1632,7 @@ impl Link<'_> {
 
     /// Battery Level to the charge [`battery`] was given.
     async fn battery_tick(&mut self) {
-        let Some(level) = BATTERY.lock(|b| b.get()) else { return };
+        let Some(level) = BATTERY.lock(|b| b.get()).filter(|_| !self.outbox.waits_for_pool()) else { return };
         let transfer = self.transfer();
         let Some(c) = self.chip.server().and_then(|h| self.battery.update(level, h, transfer)) else { return };
         if self.exchange(c.opcode, c.params()).await.is_ok_and(|r| r.status.is_success()) {
@@ -2427,20 +2427,21 @@ impl Link<'_> {
         #[warn(clippy::wildcard_enum_match_arm)]
         if let Some(e) = event {
             self.subscription.saw(self.shadow.state(), &e);
+            // The console is the phone's, and one central's at a time, the one linked longest.
+            if let Some(link) = server::console_use(&e) {
+                if !self.is_phone(link) {
+                    return strap_said(self.uart, link, "used the console's service, which is the phone's; ignored", None);
+                }
+                if self.console_link() != Some(link) {
+                    return self.uart.write_line("[ble] a second central used the console, which the first holds; ignored");
+                }
+            }
             match e {
                 RadioEvent::Notification { link, data, .. } => {
                     self.pm5_notification(link, data.as_slice());
                     return;
                 }
                 RadioEvent::DataLength { link, tx, rx, tx_time, rx_time } if self.is_phone(link) => return self.data_length((tx, tx_time), (rx, rx_time)),
-                // The console is the phone's: a strap's writes and subscriptions go no further.
-                RadioEvent::ServerWrite { link, .. } | RadioEvent::ServerSubscribe { link, .. } if !self.is_phone(link) => {
-                    return strap_said(self.uart, link, "used the console's service, which is the phone's; ignored", None);
-                }
-                // And one central's at a time, the one linked longest.
-                RadioEvent::ServerWrite { link, .. } | RadioEvent::ServerSubscribe { link, .. } if self.console_link() != Some(link) => {
-                    return self.uart.write_line("[ble] a second central used the console, which the first holds; ignored");
-                }
                 RadioEvent::ServerWrite { attr: server::RX, offset, more, data, .. } => return self.console_write(offset != 0 || more, data.as_slice()),
                 RadioEvent::ServerSubscribe { attr: server::TX, .. } => return self.set_mirror(),
                 RadioEvent::LinkUp { link, role: LeConnRole::Central, .. } => return strap_said(self.uart, link, "connected", None),

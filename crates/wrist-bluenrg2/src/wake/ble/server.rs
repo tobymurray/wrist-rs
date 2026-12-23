@@ -85,6 +85,15 @@ pub const RX: ServerAttr = ServerAttr(3);
 pub const TX: ServerAttr = ServerAttr(4);
 pub const BATTERY_LEVEL: ServerAttr = ServerAttr(5);
 
+/// The link that wrote to RX or subscribed to TX in `event`.
+#[must_use]
+pub fn console_use(event: &RadioEvent) -> Option<ConnHandle> {
+    match *event {
+        RadioEvent::ServerWrite { link, attr: RX, .. } | RadioEvent::ServerSubscribe { link, attr: TX, .. } => Some(link),
+        _ => None,
+    }
+}
+
 /// What the chip's Battery Level holds since its server was built: `None` for its empty start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Battery {

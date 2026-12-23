@@ -7,7 +7,7 @@ use wrist_ble::{Cccd, CharDecl, ConnHandle, Instant, RadioEvent, ServerTable, Se
 use wrist_bluenrg2::shadow::Shadow;
 use gatt_values::battery::Level;
 use wrist_bluenrg2::gatt::{Handles, FIRST_HANDLE};
-use wrist_bluenrg2::wake::ble::server::{device_information, services, Battery, Subscription, BATTERY, BATTERY_LEVEL, CONSOLE, RX, TX};
+use wrist_bluenrg2::wake::ble::server::{device_information, services, console_use, Battery, Subscription, BATTERY, BATTERY_LEVEL, CONSOLE, RX, TX};
 use wrist_bluenrg2::wake::ble::Transfer;
 use wrist_bluenrg2::INFO;
 
@@ -58,6 +58,17 @@ fn battery_level_waits_while_image_bytes_arrive() {
 #[test]
 fn battery_level_needs_the_server() {
     assert_eq!(Battery::default().update(level(57), &Handles::default(), Transfer::None), None);
+}
+
+#[test]
+fn the_console_is_used_by_writing_rx_or_subscribing_to_tx_and_not_by_the_battery() {
+    let link = ConnHandle::new(0x0801);
+    let write = |attr| RadioEvent::ServerWrite { link, attr, offset: 0, more: false, data: wrist_ble::Payload::new(b"x").unwrap() };
+    let subscribe = |attr| RadioEvent::ServerSubscribe { link, attr, cccd: Cccd::Notify };
+    assert_eq!(console_use(&write(RX)), Some(link));
+    assert_eq!(console_use(&subscribe(TX)), Some(link));
+    assert_eq!(console_use(&subscribe(BATTERY_LEVEL)), None);
+    assert_eq!(console_use(&write(BATTERY_LEVEL)), None);
 }
 
 #[test]
