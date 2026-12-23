@@ -167,6 +167,7 @@ longest! {
     [] DisconnectReason: 1,
     [] ServiceHandle: 2,
     [] CharHandle: 2,
+    [] DescHandle: 2,
 }
 
 /// `WriteHci` from the bytes `$part`s give, in order, `$max` at the most.
@@ -391,6 +392,24 @@ impl CharHandle {
     }
 }
 
+/// A descriptor of the chip's own server, by its attribute handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(transparent)]
+pub struct DescHandle(u16);
+
+impl DescHandle {
+    #[must_use]
+    pub const fn new(handle: u16) -> Self {
+        Self(handle)
+    }
+
+    #[must_use]
+    pub const fn raw(self) -> u16 {
+        self.0
+    }
+}
+
 /// The handles `ACI_GAP_INIT` gives the GAP service it adds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -404,6 +423,7 @@ pub struct GapHandles {
 
 reply!(ServiceHandle { u16 });
 reply!(CharHandle { u16 });
+reply!(DescHandle { u16 });
 reply!(GapHandles { ServiceHandle, CharHandle, CharHandle });
 reply!(FirmwareDetails { [u8; 3], u8, u16, [u8; 3], u8, u16, u16 });
 reply!(AnchorPeriod { u32, u32 });
@@ -825,7 +845,7 @@ aci! {
     } (CharHandle)
 }
 aci! {
-    /// `ACI_GATT_ADD_CHAR_DESC`, which returns the descriptor's handle.
+    /// `ACI_GATT_ADD_CHAR_DESC`.
     AciGattAddCharDesc<'a> = ACI_GATT_ADD_CHAR_DESC AciGattAddCharDescParams {
         service: ServiceHandle,
         characteristic: CharHandle,
@@ -840,14 +860,14 @@ aci! {
         enc_key_size: u8,
         /// Whether the value's length varies ([`value_length`](crate::value_length)).
         variable_length: bool,
-    } (u16)
+    } (DescHandle)
 }
 aci! {
     /// `ACI_GATT_SET_DESC_VALUE`.
     AciGattSetDescValue<'a> = ACI_GATT_SET_DESC_VALUE AciGattSetDescValueParams {
         service: ServiceHandle,
         characteristic: CharHandle,
-        descriptor: u16,
+        descriptor: DescHandle,
         offset: u16,
         value: Value<'a, 246>,
     } (())

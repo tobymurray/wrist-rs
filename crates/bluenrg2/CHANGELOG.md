@@ -18,8 +18,9 @@
   `GATT_PREPARE_WRITE_PERMIT_REQ`; `evt_mask` holds the bits that ask for these four. They came
   as `Unknown` or `LeUnknown` before.
 - `cmd`: ST's commands as bt-hci commands, which its `ExternalController` sends and matches to
-  their replies, with their parameters and return parameters typed. `ServiceHandle` and `CharHandle`
-  are the chip's own services and characteristics; `CharHandle::value` is the handle of its value.
+  their replies, with their parameters and return parameters typed. `ServiceHandle`,
+  `CharHandle` and `DescHandle` are the chip's own services, characteristics and descriptors;
+  `CharHandle::value` is the handle of its value.
 - `BleStatus` converts from bt-hci's `Error`, which misnames ST's codes.
 - `num_hci_cmd_pkts`, the commands the chip will take, on `Event::CommandComplete` and
   `Event::CommandStatus`; and bt-hci's `Opcode` at the crate root.

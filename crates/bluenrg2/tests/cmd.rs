@@ -307,18 +307,18 @@ fn descriptor_commands() {
             true,
         )
     };
-    sync::<_, u16>(
+    sync::<_, DescHandle>(
         &descriptor(Uuid::U16(0x2908)),
         op::ACI_GATT_ADD_CHAR_DESC,
         &[2, 1, 4, 3, 1, 0x08, 0x29, 8, 2, 0xAA, 0xBB, 0x04, 0x03, 0x04, 7, 1],
     );
-    sync::<_, u16>(
+    sync::<_, DescHandle>(
         &descriptor(Uuid::U128(UUID128)),
         op::ACI_GATT_ADD_CHAR_DESC,
         &[&[2, 1, 4, 3, 2], &UUID128[..], &[8, 2, 0xAA, 0xBB, 0x04, 0x03, 0x04, 7, 1]].concat(),
     );
     sync::<_, ()>(
-        &AciGattSetDescValue::new(SERVICE, CHAR, 0x0506, 0x0708, value(&[0xAA])),
+        &AciGattSetDescValue::new(SERVICE, CHAR, DescHandle::new(0x0506), 0x0708, value(&[0xAA])),
         op::ACI_GATT_SET_DESC_VALUE,
         &[2, 1, 4, 3, 6, 5, 8, 7, 1, 0xAA],
     );
@@ -434,7 +434,7 @@ fn the_longest_values_fill_the_packet() {
             false,
         )
     });
-    fills(&bytes, |v| AciGattSetDescValue::new(SERVICE, CHAR, 3, 0, v));
+    fills(&bytes, |v| AciGattSetDescValue::new(SERVICE, CHAR, DescHandle::new(3), 0, v));
     fills(&bytes, |v| AciGattWriteResp::new(link(), 1, WriteAnswer::Allow, v));
     assert_eq!(Block::new(&bytes[..=Block::MAX]), None);
     let block = Block::new(&bytes[..Block::MAX]).unwrap();
@@ -481,6 +481,7 @@ fn replies_are_read_as_their_decoders_do() {
         (0x0201, 0x0403, 0x0404)
     );
     assert_eq!(reply::<GapHandles>(&p[..5]), None);
+    assert_eq!(reply::<DescHandle>(&p[..2]).unwrap().raw(), 0x0201);
 }
 
 #[test]
