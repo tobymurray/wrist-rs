@@ -7,7 +7,7 @@ use core::mem::discriminant;
 use common::*;
 use proptest::prelude::*;
 use wrist_ble::{FailureKind, Instant, Millis, PairingStep, Reason};
-use wrist_ble::policy::peripheral::{fresh_for, Ctx, Event, Peripheral, Stage, StopReason, Then, GIVE_UP};
+use wrist_ble::policy::peripheral::{fresh_for, Ctx, Event, Peripheral, Stage, StopReason, GIVE_UP};
 use wrist_ble::policy::phone::{self, PhoneLink, Security};
 use wrist_ble::policy::plan::Conflict;
 use wrist_ble::policy::profile::{Contact, Profile, Reading};
@@ -44,10 +44,7 @@ fn steps(len: usize) -> impl Strategy<Value = Vec<Step>> {
 
 fn check(p: &Peripheral, profile: &Profile, now: Instant) -> Result<(), TestCaseError> {
     let s = peer_state(p, profile, now);
-    let stopped = match p.stage {
-        Stage::Stopped(r) | Stage::Dropping { then: Then::Stop(r), .. } => Some(r),
-        _ => None,
-    };
+    let stopped = p.stage.stopped();
     match s {
         PeerState::Live { current, age, .. } | PeerState::Unstable { current, age, value: Some(_) } => {
             prop_assert!(!current || age <= fresh_for(profile), "{s:?} at {now:?}");
@@ -62,10 +59,11 @@ fn check(p: &Peripheral, profile: &Profile, now: Instant) -> Result<(), TestCase
     if matches!(s, PeerState::Live { .. } | PeerState::Unstable { .. } | PeerState::Idle | PeerState::NoContact | PeerState::Quiet { .. }) {
         prop_assert!(matches!(p.stage, Stage::Live { .. }), "{s:?} from {p:?}");
     }
+    prop_assert_eq!(s.stopped(), stopped.is_some(), "{:?} from {:?}", s, p);
     match stopped {
         Some(StopReason::Incompatible) => prop_assert_eq!(s, PeerState::Incompatible),
         Some(r) => prop_assert_eq!(s, PeerState::Stopped(r)),
-        None => prop_assert!(!matches!(s, PeerState::Stopped(_) | PeerState::Incompatible), "{s:?} from {p:?}"),
+        None => {}
     }
     if p.stage == Stage::Off {
         prop_assert_eq!(s, PeerState::Off);
@@ -99,7 +97,7 @@ fn event(step: Step, p: &Peripheral, readings: bool) -> Option<Event> {
         _ if roll < 3 => Event::Unwant,
         Stage::Off => Event::Want,
         Stage::Stopped(StopReason::RadioBusy(_)) if roll < 50 => Event::Free,
-        Stage::Stopped(_) if roll < 10 => Event::Retry,
+        _ if p.stage.stopped().is_some() && roll < 10 => Event::Retry,
         Stage::Seeking { .. } if roll < 40 => Event::LinkUp(link),
         Stage::Seeking { .. } if roll < 60 => Event::ConnectFailed([FailureKind::NotEstablished, FailureKind::Timeout][usize::from(pick % 2)]),
         Stage::Linked { .. } if roll < 10 => Event::LinkDown(link, reason),
@@ -181,6 +179,8 @@ proptest! {
                 p = p.step(&c, now, e);
                 check(&p, profile, now)?;
             }
+            // A retry acts exactly when the search is stopped.
+            prop_assert_eq!(p.step(&c, now, Event::Retry) != p, p.stage.stopped().is_some(), "{:?}", p);
         }
     }
 

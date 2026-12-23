@@ -420,6 +420,33 @@ fn tap_to_retry_works_while_the_link_drops() {
     assert_eq!(machine(&h).stage, Stage::Stopped(StopReason::NotFound));
 }
 
+/// While a stopped strap's link is still going down, the core, the status and the picker all call
+/// it stopped: `try again` is offered, the retry is taken, and the strap is sought once, when the
+/// link is down.
+#[test]
+fn a_strap_dropping_towards_a_stop_is_stopped_to_all_and_retried_once() {
+    use wrist_logic::picker::{ChosenRow, Name, Picker};
+    let goals = Goals { radio_on: true, peripherals: [Some(Want { profile: &HR, peer: strap(), priority: 0 }), None, None], ..Goals::OFF };
+    let mut h = Harness::new(goals);
+    let link = ConnHandle::new(0x804);
+    h.at(1_000, Input::Radio(RadioEvent::LinkUp { link, role: LeConnRole::Central, peer: strap(), params: Some(PHONE) }));
+    let give_up = u64::from(GIVE_UP.0) + 10;
+    h.at(give_up, Input::Tick);
+    let stage = h.core.state.peers[0].unwrap().machine.stage;
+    assert!(matches!(stage, Stage::Dropping { link: l, .. } if l == link), "{stage:?}");
+    assert_eq!(stage.stopped(), Some(StopReason::KeptDropping));
+    assert_eq!(status(&h.core.state, h.now).peers[0].unwrap().state, PeerState::Stopped(StopReason::KeptDropping));
+    let picker = Picker::open(Some((0u8, Name::default())), stage.stopped().is_some());
+    assert!(picker.chosen_rows().contains(&ChosenRow::TryAgain));
+    h.ops.clear();
+    h.at(give_up + 100, Input::Retry(0));
+    assert_eq!(h.core.state.peers[0].unwrap().machine.stage.stopped(), None);
+    assert!(!h.ops.iter().any(|o| matches!(o, Op::Connect(..))), "sought before the link is down: {:?}", h.ops);
+    h.at(give_up + 200, Input::Radio(RadioEvent::LinkDown { link, reason: Reason::CONN_TERMINATED_BY_LOCAL_HOST }));
+    assert_eq!(h.ops.iter().filter(|o| matches!(o, Op::Connect(..))).count(), 1, "{:?}", h.ops);
+    assert!(matches!(h.core.state.peers[0].unwrap().machine.stage, Stage::Seeking { .. }));
+}
+
 #[test]
 fn a_retried_strap_is_sought_at_once_as_a_chosen_one_is() {
     for power in [Power::Cable, Power::Battery] {
