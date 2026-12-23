@@ -33,7 +33,7 @@ fn level(percent: u8) -> Level {
     Level::new(percent).unwrap()
 }
 
-fn battery_update(b: &Battery, percent: u8, transfer: Transfer) -> Option<(u16, Vec<u8>)> {
+fn battery_update(b: Battery, percent: u8, transfer: Transfer) -> Option<(u16, Vec<u8>)> {
     let h = Handles::expected(&ServerTable { services: &SERVICES }, FIRST_HANDLE).unwrap();
     b.update(level(percent), &h, transfer).map(|c| (c.opcode, c.params().to_vec()))
 }
@@ -42,17 +42,17 @@ fn battery_update(b: &Battery, percent: u8, transfer: Transfer) -> Option<(u16, 
 fn battery_level_is_written_until_the_chip_takes_it() {
     let mut b = Battery::default();
     let write = |percent| Some((0xFD06, vec![25, 0, 26, 0, 0, 1, percent]));
-    assert_eq!(battery_update(&b, 57, Transfer::None), write(57), "the chip starts empty");
-    assert_eq!(battery_update(&b, 57, Transfer::None), write(57), "a write not taken is written again");
+    assert_eq!(battery_update(b, 57, Transfer::None), write(57), "the chip starts empty");
+    assert_eq!(battery_update(b, 57, Transfer::None), write(57), "a write not taken is written again");
     b.took(level(57));
-    assert_eq!(battery_update(&b, 57, Transfer::None), None);
-    assert_eq!(battery_update(&b, 56, Transfer::None), write(56));
+    assert_eq!(battery_update(b, 57, Transfer::None), None);
+    assert_eq!(battery_update(b, 56, Transfer::None), write(56));
 }
 
 #[test]
 fn battery_level_waits_through_an_image_transfer() {
-    assert_eq!(battery_update(&Battery::default(), 57, Transfer::Claimed), None);
-    assert_eq!(battery_update(&Battery::default(), 57, Transfer::Started), None);
+    assert_eq!(battery_update(Battery::default(), 57, Transfer::Claimed), None);
+    assert_eq!(battery_update(Battery::default(), 57, Transfer::Started), None);
 }
 
 #[test]
