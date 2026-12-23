@@ -10,10 +10,13 @@
 //! `EventKind::Vendor`; [`Event::from_params`](crate::Event::from_params) decodes any of them. It
 //! completes commands only while something polls its `read`.
 //!
-//! A command whose write fails, or whose `exec` is dropped, before its packet is all out gets no
+//! A command whose write fails, or whose `exec` is dropped, before its packet starts gets no
 //! reply, and bt-hci would wait for one before sending another. The next read then returns a
-//! Command Status for opcode 0, which `ExternalController` takes as leave to go on. A reply lost to
-//! an error or to a dropped read leaves its command waiting; bt-hci's `Reset` ends that.
+//! Command Status for opcode 0, which `ExternalController` takes as leave to go on, unless another
+//! command is still unanswered. Once a packet starts, the chip may have it, and its reply is waited
+//! for. One that never comes, or is lost to an error or a dropped read, holds up every later
+//! command: drop the `exec` waiting for it (with one slot, those behind it too), then send bt-hci's
+//! `Reset`.
 //!
 //! The chip runs its own host, and takes the commands of ST's ACI. This transport carries ACL
 //! data both ways, but does not make the chip a plain controller for a host on the MCU.
@@ -35,6 +38,7 @@ use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::digital::Wait;
 use embedded_hal_async::spi::SpiBus;
 
+use crate::event_code::{COMMAND_COMPLETE, COMMAND_STATUS};
 use crate::{
     command_status, header_answered, header_sizes, packet, packet_len, BleStatus, HEADER_READ,
     HEADER_WRITE, MAX_COMMAND,
@@ -113,7 +117,10 @@ impl<E> From<ReadHciError<Infallible>> for Error<E> {
 
 /// The chip over an SPI bus of its own, its chip select, its IRQ line and a delay.
 ///
-/// One task reads while others write: a read waiting for the chip gives the bus up to a write.
+/// One task reads while another writes: a read waiting for the chip gives the bus up to a write, and
+/// gets it back when none is under way, so a loop of writes needs a delay. Writes waiting in several
+/// tasks keep the CPU awake until the bus is free.
+///
 /// Dropping a read or a write midway leaves chip select high; the packets of a transfer cut off
 /// that way are lost, those of a finished one stay for the next read.
 pub struct SpiTransport<B, C, I, D> {
@@ -122,6 +129,8 @@ pub struct SpiTransport<B, C, I, D> {
     writes: Cell<usize>,
     /// A command did not go out, and the next read says so.
     unsent: Cell<bool>,
+    /// A command went out, and no reply has been read since.
+    owed: Cell<bool>,
     /// The read, waiting for `writes` or `unsent` to change.
     reader: RefCell<WakerRegistration>,
 }
@@ -155,6 +164,7 @@ where
             chip: Mutex::new(Chip { bus, cs, irq, delay, buf: [0; READ_MAX], at: 0, end: 0 }),
             writes: Cell::new(0),
             unsent: Cell::new(false),
+            owed: Cell::new(false),
             reader: RefCell::new(WakerRegistration::new()),
         })
     }
@@ -183,7 +193,8 @@ where
 struct Writing<'a> {
     writes: &'a Cell<usize>,
     unsent: &'a Cell<bool>,
-    /// A command, not all of it clocked out yet.
+    owed: &'a Cell<bool>,
+    /// A command, its packet not started.
     waiting: Cell<bool>,
     reader: &'a RefCell<WakerRegistration>,
 }
@@ -195,8 +206,16 @@ impl<'a> Writing<'a> {
         Self {
             writes: &t.writes,
             unsent: &t.unsent,
+            owed: &t.owed,
             waiting: Cell::new(command),
             reader: &t.reader,
+        }
+    }
+
+    /// The packet starts: from here the chip may have it.
+    fn starts(&self) {
+        if self.waiting.replace(false) {
+            self.owed.set(true);
         }
     }
 }
@@ -253,11 +272,10 @@ where
         bus.flush().await.map_err(Error::Spi)
     }
 
-    /// Clears `waiting` once all of `data` is out.
     async fn write(
         &mut self,
         data: &mut [u8],
-        waiting: &Cell<bool>,
+        writing: &Writing<'_>,
     ) -> Result<(), Error<B::Error>> {
         for _ in 0..WRITE_TRIES {
             let taken = {
@@ -269,8 +287,8 @@ where
                 Self::transfer(&mut self.bus, &mut header).await?;
                 let taken = header_answered(&header) && header_sizes(&header).0 >= data.len();
                 if taken {
+                    writing.starts();
                     Self::transfer(&mut self.bus, data).await?;
-                    waiting.set(false);
                 }
                 taken
             };
@@ -353,12 +371,16 @@ where
     async fn read<'a, P: PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, Self::Error> {
         loop {
             self.writing(false).await;
-            if self.unsent.take() {
+            if matches!((self.unsent.take(), self.owed.get()), (true, false)) {
                 return given(&command_status(0, BleStatus::SUCCESS), rx);
             }
             let mut chip = self.chip.lock().await;
             if let Some(p) = chip.next() {
-                return given(p?, rx);
+                let p = p?;
+                if matches!(p, [packet::EVENT, COMMAND_COMPLETE | COMMAND_STATUS, ..]) {
+                    self.owed.set(false);
+                }
+                return given(p, rx);
             }
             if let Either::First(r) = select(chip.irq.wait_for_high(), self.writing(true)).await {
                 r.map_err(|_| Error::Pin)?;
@@ -374,6 +396,6 @@ where
         let size = tx.size();
         let data = data.get_mut(..size).ok_or(Error::TooLong)?;
         tx.write_hci(&mut data[..]).map_err(|_| Error::TooLong)?;
-        self.chip.lock().await.write(data, &writing.waiting).await
+        self.chip.lock().await.write(data, &writing).await
     }
 }

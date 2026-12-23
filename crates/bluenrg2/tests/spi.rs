@@ -1,14 +1,15 @@
 //! [`SpiTransport`] against a chip played by its bus and pins, after the sequence in ST's
 //! `hci_tl_interface.c`.
 
+#![cfg(feature = "spi")]
 // The transport never calls these methods of the traits it takes.
 #![allow(clippy::unused_async_trait_impl)]
 
 use core::convert::Infallible;
 use core::future::{poll_fn, Future};
-use core::pin::pin;
+use core::pin::{pin, Pin};
 use core::task::{Context, Poll, Waker};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -40,6 +41,8 @@ struct Chip {
     clocked: Vec<u8>,
     /// What a read is given, read by read.
     reads: VecDeque<Vec<u8>>,
+    /// A packet's transfer began, whether or not the chip got it.
+    begun: bool,
     /// The packets written.
     written: Vec<Vec<u8>>,
     /// The replies queued by the packet written with them.
@@ -153,8 +156,13 @@ impl SpiBus for Bus {
         unreachable!()
     }
     async fn transfer_in_place(&mut self, data: &mut [u8]) -> Result<(), Broken> {
+        {
+            let mut chip = self.0.borrow_mut();
+            chip.begun |= chip.clocked.first() == Some(&0x0A);
+        }
         yield_now().await;
         self.0.borrow_mut().clock(data);
+        yield_now().await;
         Ok(())
     }
     async fn flush(&mut self) -> Result<(), Broken> {
@@ -422,11 +430,29 @@ fn a_command_that_does_not_go_out_leaves_the_next_free() {
     idle(&c);
 }
 
-/// Dropped at each await in turn, a command frees the next one at once if it did not go out, and
-/// with its reply if it did.
+const OTHER_ADDRESS: &[u8] = &[0x04, 0x0E, 0x0A, 0x01, 0x09, 0x10, 0x00, 7, 8, 9, 10, 11, 12];
+
+/// Polls all of `tasks` until none has more to do.
+fn settle(tasks: &mut [Pin<&mut dyn Future<Output = ()>>]) {
+    let mut cx = Context::from_waker(Waker::noop());
+    for _ in 0..300 {
+        for t in &mut *tasks {
+            assert!(t.as_mut().poll(&mut cx).is_pending());
+        }
+    }
+}
+
+/// `f`, then nothing more, its output in `out`.
+async fn into<T>(out: &Cell<Option<T>>, f: impl Future<Output = T>) {
+    out.set(Some(f.await));
+    core::future::pending::<()>().await;
+}
+
+/// Dropped at each await in turn, a command frees the next one at once if its packet did not
+/// start, and with its reply if the chip may have it.
 #[test]
 fn a_dropped_command_leaves_the_next_free() {
-    let mut went_out = [false; 2];
+    let mut seen = Vec::new();
     for polls in 1..12 {
         let (t, c) = transport(Chip::default());
         let controller: ExternalController<_, 4> = ExternalController::new(t);
@@ -435,8 +461,8 @@ fn a_dropped_command_leaves_the_next_free() {
         // The read waits on the chip, the bus its own.
         assert!(read.as_mut().poll(&mut cx).is_pending());
         {
-            let reset = Reset::new();
-            let mut first = pin!(reset.exec(&controller));
+            let first = ReadBdAddr::new();
+            let mut first = pin!(first.exec(&controller));
             for _ in 0..polls {
                 assert!(first.as_mut().poll(&mut cx).is_pending());
                 if polls > 1 {
@@ -444,30 +470,106 @@ fn a_dropped_command_leaves_the_next_free() {
                 }
             }
         }
-        let sent = c.borrow().written.len();
-        went_out[sent] = true;
-        if sent == 0 {
-            c.borrow_mut().replies.push_back(ADDRESS.to_vec());
+        let (begun, whole) = (c.borrow().begun, c.borrow().written.len());
+        seen.push((begun, whole));
+        let address = Cell::new(None);
+        let second = ReadBdAddr::new();
+        let mut second = pin!(into(&address, second.exec(&controller)));
+        settle(&mut [second.as_mut(), read.as_mut()]);
+        assert_eq!(c.borrow().written.len(), whole + usize::from(!begun), "after {polls} polls");
+        if begun {
+            // The first one's reply is not the second's.
+            c.borrow_mut().reads.push_back(ADDRESS.to_vec());
+            settle(&mut [second.as_mut(), read.as_mut()]);
+            assert_eq!(c.borrow().written.len(), whole + 1, "after {polls} polls");
+            assert!(address.take().is_none(), "after {polls} polls");
         }
-        let next = ReadBdAddr::new();
-        let mut next = pin!(next.exec(&controller));
-        for _ in 0..200 {
-            assert!(read.as_mut().poll(&mut cx).is_pending());
-            if next.as_mut().poll(&mut cx).is_ready() {
-                assert_eq!(sent, 0, "sent before the first one's reply, after {polls} polls");
-                break;
-            }
-        }
-        if sent == 1 {
-            assert_eq!(c.borrow().written.len(), 1, "after {polls} polls");
-            c.borrow_mut().replies.push_back(ADDRESS.to_vec());
-            c.borrow_mut().reads.push_back(RESET_DONE.to_vec());
-            let Either::First(done) = block_on(select(next, read)) else { unreachable!() };
-            done.unwrap();
-        }
-        assert_eq!(c.borrow().written.len(), sent + 1, "after {polls} polls");
+        c.borrow_mut().reads.push_back(OTHER_ADDRESS.to_vec());
+        settle(&mut [second.as_mut(), read.as_mut()]);
+        assert_eq!(
+            address.take().unwrap().unwrap().into_inner(),
+            [7, 8, 9, 10, 11, 12],
+            "after {polls} polls"
+        );
     }
-    assert_eq!(went_out, [true; 2]);
+    // Not started, cut off, and out.
+    seen.dedup();
+    assert_eq!(seen, [(false, 0), (true, 0), (true, 1)]);
+}
+
+/// `Reset` goes out without a credit, so one that fails has none to give back.
+#[test]
+fn a_reset_that_does_not_go_out_frees_nothing_beside_a_command() {
+    let (t, c) = transport(Chip::default());
+    let controller: ExternalController<_, 4> = ExternalController::new(t);
+    let mut read = pin!(reading(&controller));
+    {
+        let first = ReadBdAddr::new();
+        let mut first = pin!(async {
+            first.exec(&controller).await.unwrap();
+        });
+        settle(&mut [first.as_mut(), read.as_mut()]);
+    }
+    c.borrow_mut().deaf = true;
+    let address = Cell::new(None);
+    let mut commands = pin!(into(&address, async {
+        Reset::new().exec(&controller).await.unwrap_err();
+        c.borrow_mut().deaf = false;
+        ReadBdAddr::new().exec(&controller).await.unwrap()
+    }));
+    settle(&mut [commands.as_mut(), read.as_mut()]);
+    assert_eq!(c.borrow().written.len(), 1);
+    c.borrow_mut().reads.push_back(ADDRESS.to_vec());
+    settle(&mut [commands.as_mut(), read.as_mut()]);
+    assert_eq!(c.borrow().written.len(), 2);
+    assert!(address.take().is_none());
+}
+
+/// Nor does the command before it, once the `Reset` is out.
+#[test]
+fn a_command_that_fails_before_a_reset_frees_nothing_beside_it() {
+    let (t, c) = transport(Chip { deaf: true, ..Chip::default() });
+    let controller: ExternalController<_, 4> = ExternalController::new(t);
+    let mut reset = pin!(async {
+        ReadBdAddr::new().exec(&controller).await.unwrap_err();
+        c.borrow_mut().deaf = false;
+        Reset::new().exec(&controller).await.unwrap();
+        core::future::pending::<()>().await;
+    });
+    let mut other = pin!(async {
+        ReadBdAddr::new().exec(&controller).await.unwrap();
+        core::future::pending::<()>().await;
+    });
+    let mut read = pin!(reading(&controller));
+    settle(&mut [reset.as_mut(), other.as_mut(), read.as_mut()]);
+    assert_eq!(c.borrow().written, [[0x01, 0x03, 0x0C, 0x00]]);
+    c.borrow_mut().reads.push_back(RESET_DONE.to_vec());
+    settle(&mut [reset.as_mut(), other.as_mut(), read.as_mut()]);
+    assert_eq!(c.borrow().written.len(), 2);
+}
+
+/// Any reply settles the command before it; another event does not.
+#[test]
+fn a_command_that_does_not_go_out_is_told_once_the_last_is_answered() {
+    let status = [0x04, 0x0F, 0x04, 0x00, 0x01, 0x8D, 0xFC];
+    for reply in [ADDRESS, &status] {
+        let (t, c) = transport(reads(&[]));
+        block_on(t.write(&ReadBdAddr::new())).unwrap();
+        let does_not_go_out = || {
+            c.borrow_mut().deaf = true;
+            assert_eq!(block_on(t.write(&Reset::new())), Err(Error::NotReady));
+        };
+        for _ in 0..2 {
+            does_not_go_out();
+            c.borrow_mut().reads.push_back(BOOTED.to_vec());
+            assert_eq!(block_on(vendor(&t)).unwrap(), &BOOTED[3..]);
+        }
+        c.borrow_mut().reads.push_back(reply.to_vec());
+        let mut rx = [0; 259];
+        block_on(t.read::<ControllerToHostPacket<'_>>(&mut rx)).unwrap();
+        does_not_go_out();
+        unsent(&t);
+    }
 }
 
 #[test]
@@ -534,6 +636,10 @@ fn acl_data_goes_both_ways() {
     assert_eq!(p.data(), [7, 8, 9]);
     block_on(t.write(&p)).unwrap();
     assert_eq!(c.borrow().written, [acl]);
+    // It has no reply to wait for.
+    c.borrow_mut().deaf = true;
+    assert_eq!(block_on(t.write(&Reset::new())), Err(Error::NotReady));
+    unsent(&t);
 }
 
 /// The longest read the transport takes, and the packets in it whole.
@@ -573,7 +679,7 @@ fn a_dropped_call_leaves_the_bus_free() {
             }
         }
         idle_after_drop(&c);
-        if polls > 0 && c.borrow().written.is_empty() {
+        if polls > 0 && !c.borrow().begun {
             unsent(&t);
         }
         c.borrow_mut().reads.push_back(NOTIFIED.to_vec());
