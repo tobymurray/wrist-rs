@@ -1,6 +1,7 @@
 //! Calendar arithmetic on the RTC's local time.
 
 pub mod alarm;
+pub mod alarms;
 pub mod backup;
 pub mod zone;
 
