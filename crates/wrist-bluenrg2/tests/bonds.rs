@@ -1,7 +1,7 @@
 //! The watch's pairing and address, and the bond list read for `ble forget` and after a pairing.
 
 use bluenrg2::{AddrKind, Address, BdAddr};
-use wrist_bluenrg2::bonds::{another_bond, bond_kept, forget, resolvable, static_random_address, Forget, Listing, MOST, PAIRING};
+use wrist_bluenrg2::bonds::{another_bond, bond_kept, forget, resolvable, static_random_address, Dropped, Forget, Listing, MOST, PAIRING};
 use wrist_bluenrg2::console::{address, parse_address};
 
 #[test]
@@ -120,11 +120,65 @@ fn a_pairing_that_would_make_a_fifth_bond_is_refused() {
 fn a_listing_names_the_bonds_the_next_one_dropped() {
     let before = Listing::new(&reply(&[1, 2, 3, 4, 5, 6]));
     let after = Listing::new(&reply(&[3, 4, 5, 6]));
-    assert_eq!(before.dropped(&after).collect::<Vec<_>>(), [central(1), central(2)]);
+    assert_eq!(before.dropped(&after).collect::<Vec<_>>(), [Dropped::ForRoom(central(1)), Dropped::ForRoom(central(2))]);
     assert_eq!(after.dropped(&before).count(), 0, "a bond added drops nothing");
     assert_eq!(before.dropped(&before).count(), 0);
     assert_eq!(before.dropped(&Listing::EMPTY).count(), 6);
     assert_eq!(Listing::EMPTY.dropped(&before).count(), 0);
+}
+
+/// Listings read from the watch (HARDWARE.md, one bond per six address bytes).
+#[test]
+fn a_bond_whose_bytes_a_new_one_has_was_replaced_not_dropped_for_room() {
+    let read = |bonds: &[&str]| {
+        let mut r = vec![u8::try_from(bonds.len()).unwrap()];
+        for a in bonds.iter().map(|b| parse_address(b).unwrap()) {
+            r.push(a.kind.as_raw());
+            r.extend(a.addr.raw());
+        }
+        Listing::new(&r)
+    };
+    for (before, after, said) in [
+        (
+            &["AC:12:03:D7:FC:5C", "FC:41:16:BE:19:E5 (public)", "A0:AD:9F:7A:03:1C"][..],
+            &["AC:12:03:D7:FC:5C", "FC:41:16:BE:19:E5 (public)", "A0:AD:9F:7A:03:1C (random)"][..],
+            "the bond of A0:AD:9F:7A:03:1C was replaced by that of A0:AD:9F:7A:03:1C (random), the same address with the other type",
+        ),
+        (
+            &["AC:12:03:D7:FC:5C", "FC:41:16:BE:19:E5 (public)"],
+            &["AC:12:03:D7:FC:5C", "FC:41:16:BE:19:E5 (random)"],
+            "the bond of FC:41:16:BE:19:E5 (public) was replaced by that of FC:41:16:BE:19:E5 (random), the same address with the other type",
+        ),
+        (
+            &["AC:12:03:D7:FC:5C", "A0:AD:9F:7A:03:1C (random)"],
+            &["AC:12:03:D7:FC:5C", "A0:AD:9F:7A:03:1C"],
+            "the bond of A0:AD:9F:7A:03:1C (random) was replaced by that of A0:AD:9F:7A:03:1C, the same address with the other type",
+        ),
+    ] {
+        let lines: Vec<_> = read(before).dropped(&read(after)).map(|b| b.to_string()).collect();
+        assert_eq!(lines, [said]);
+    }
+}
+
+#[test]
+fn an_overflow_beside_a_replacement_names_each_for_what_it_was() {
+    let twin = Address { kind: AddrKind::PUBLIC, ..central(4) };
+    let mut after = reply(&[3, 5, 6]);
+    after[0] = 4;
+    after.push(0);
+    after.extend(twin.addr.raw());
+    let before = Listing::new(&reply(&[1, 2, 3, 4, 5, 6]));
+    let gone: Vec<_> = before.dropped(&Listing::new(&after)).collect();
+    assert_eq!(gone, [Dropped::ForRoom(central(1)), Dropped::ForRoom(central(2)), Dropped::Replaced { bond: central(4), by: twin }]);
+    assert_eq!(gone[0].to_string(), "the chip dropped the bond of C0:B0:4D:00:00:01 (random), its store full; pair it again");
+}
+
+#[test]
+fn a_bond_gone_from_a_store_with_room_was_not_dropped_for_room() {
+    let gone = |before: &[u8], after: &[u8]| Listing::new(&reply(before)).dropped(&Listing::new(&reply(after))).collect::<Vec<_>>();
+    assert_eq!(gone(&[1, 2, 3, 4], &[2, 3, 4]), [Dropped::Unexplained(central(1))]);
+    assert_eq!(gone(&[1, 2, 3, 4, 5], &[2, 3, 4, 5]), [Dropped::ForRoom(central(1))]);
+    assert_eq!(gone(&[1], &[])[0].to_string(), "the bond of C0:B0:4D:00:00:01 (random) is gone from the chip");
 }
 
 #[test]

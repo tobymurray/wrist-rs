@@ -1758,8 +1758,8 @@ impl Link<'_> {
         self.uart.write_line("");
     }
 
-    /// The bonds as the chip lists them now, printed unless a disconnect changed nothing; any the
-    /// chip dropped since the last read is named.
+    /// The bonds as the chip lists them now, printed unless a disconnect changed nothing; any
+    /// gone since the last read is named, with why.
     async fn list_bonds(&mut self, why: Listed) {
         let r = match self.command(ACI_GAP_GET_BONDED_DEVICES, &[]).await {
             Ok(r) if r.status.is_success() && r.len >= 1 => r,
@@ -1775,9 +1775,8 @@ impl Link<'_> {
         self.tell_bonds(now);
         redraw();
         for bond in listed_before.iter().flat_map(|b| b.dropped(&now)) {
-            self.uart.write_str("[ble] the chip dropped the bond of ");
-            write_address(self.uart, bond);
-            self.uart.write_line(", its store full; pair it again");
+            let _ = write!(Text(self.uart), "[ble] {bond}");
+            self.uart.write_line("");
         }
         if why == Listed::Disconnected && listed_before == Some(now) {
             return;
