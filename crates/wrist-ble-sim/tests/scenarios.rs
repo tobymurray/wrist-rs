@@ -596,3 +596,24 @@ fn an_absent_rower_leaves_a_strap_its_connections() {
         assert!(beside < alone * 3 / 2, "seed {seed}: {beside} s not live beside it, {alone} s alone");
     }
 }
+
+/// A rower's address given for the strap by mistake, then chosen as the rower.
+#[test]
+fn a_rower_first_given_as_the_strap_is_reached_as_the_rower() {
+    let pm5 = rower(2);
+    let as_rower = Some(Want { profile: &CONCEPT2, peer: pm5.addr, priority: 1 });
+    for wait in [5, 60] {
+        let mut s = Sim::started(1, on(Power::Cable));
+        s.fake.sensor_on(pm5);
+        let mut g = on(Power::Cable);
+        g.peripherals[0] = Some(Want { profile: HR, peer: pm5.addr, priority: 0 });
+        s.goals(g);
+        s.run_for(Millis::secs(wait));
+        g.peripherals[1] = as_rower;
+        s.goals(g);
+        s.run_for(Millis::mins(2));
+        let peers = s.status().peers;
+        assert!(peers[1].is_some_and(|p| p.state == PeerState::Idle), "after {wait} s: {peers:?}");
+        assert!(peers[0].is_some_and(|p| p.state == PeerState::Incompatible), "after {wait} s: {peers:?}");
+    }
+}

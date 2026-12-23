@@ -8,7 +8,7 @@ use crate::{
 };
 
 use crate::policy::chip::{self, Chip, StartId};
-use crate::policy::goals::{Goals, MAX_PERIPHERALS};
+use crate::policy::goals::{Goals, Want, MAX_PERIPHERALS};
 use crate::policy::invariants::{self, Watched, REACHABLE_GAP};
 use crate::policy::peripheral::{self, Ctx, Peripheral, Stage};
 use crate::policy::phone::{self, PhoneLink, Security, Slot, Step, ASK_TO_PAIR_AFTER, MAX_PHONES, PHONE_LINK_BYTES};
@@ -578,7 +578,12 @@ impl<'a> Core<'a> {
             Input::Answer(value, yes) => self.phone(now, phone::Event::Answer(value, yes), &mut out),
             Input::Passkey(link, key) => self.phone(now, phone::Event::Passkey(link, key), &mut out),
             Input::RefusePairing(link) => self.phone(now, phone::Event::Refuse(link), &mut out),
-            Input::Retry(i) => self.peer_step(now, i, peripheral::Event::Retry),
+            Input::Retry(i) => {
+                let peer = self.state.peers.get(i).copied().flatten().map(|p| p.want.peer);
+                if peer.and_then(|p| self.slot_of(p)).is_none_or(|k| k == i) {
+                    self.peer_step(now, i, peripheral::Event::Retry);
+                }
+            }
             Input::RetryRadio => self.chip(now, chip::Event::Retry, &mut out),
             Input::StartFailed => self.chip(now, chip::Event::StartFailed, &mut out),
             Input::IntervalNow(p) => {
@@ -707,20 +712,37 @@ impl<'a> Core<'a> {
             self.forget_radio(now);
         }
         for i in 0..MAX_PERIPHERALS {
-            match (self.state.peers[i].as_mut(), g.peripherals[i]) {
+            let want = self.want(i);
+            match (self.state.peers[i].as_mut(), want) {
                 (Some(p), Some(w)) if p.want.peer == w.peer && core::ptr::eq(p.want.profile, w.profile) => p.want = w,
                 (Some(_), _) => self.peer_step(now, i, peripheral::Event::Unwant),
-                (None, _) => self.fill(now, i),
+                (None, _) => {}
             }
         }
+        self.fill(now);
     }
 
-    /// The slot given to the peripheral the goals want there, if any.
-    fn fill(&mut self, now: Instant, i: usize) {
-        if let Some(w) = self.goals.peripherals[i] {
-            self.state.peers[i] = Some(Peer { want: w, machine: Peripheral::default() });
-            self.tried[i] = None;
-            self.peer_step(now, i, peripheral::Event::Want);
+    /// What the goals want in slot `i`, unless another slot has the device: the watch opens one link
+    /// to a device. A slot that has stopped stays so, its device left to the others.
+    fn want(&self, i: usize) -> Option<Want> {
+        let w = self.goals.peripherals[i]?;
+        let stopped = self.state.peers[i].is_some_and(|p| p.machine.stage.stopped().is_some());
+        (stopped || self.slot_of(w.peer).is_none_or(|k| k == i)).then_some(w)
+    }
+
+    /// The slot seeking `peer`, or that has it.
+    fn slot_of(&self, peer: PeerAddr) -> Option<usize> {
+        self.state.peers.iter().position(|p| p.is_some_and(|p| p.want.peer == peer && p.machine.stage.stopped().is_none()))
+    }
+
+    /// Each free slot given to the peripheral the goals want there, if any.
+    fn fill(&mut self, now: Instant) {
+        for i in 0..MAX_PERIPHERALS {
+            if let (None, Some(w)) = (self.state.peers[i], self.want(i)) {
+                self.state.peers[i] = Some(Peer { want: w, machine: Peripheral::default() });
+                self.tried[i] = None;
+                self.peer_step(now, i, peripheral::Event::Want);
+            }
         }
     }
 
@@ -854,7 +876,7 @@ impl<'a> Core<'a> {
                 self.backoff[kind_index(OpKind::Connect)] = Backoff::default();
                 self.end_pending(|op| op.kind() == OpKind::Connect);
                 self.connected(link, peer, params);
-                if let Some(i) = self.state.peers.iter().position(|p| p.is_some_and(|p| p.want.peer == peer)) {
+                if let Some(i) = self.slot_of(peer) {
                     self.peer_step(now, i, peripheral::Event::LinkUp(link));
                 }
             }
@@ -1436,7 +1458,7 @@ impl<'a> Core<'a> {
                 self.end_pending(|op| op.kind() == OpKind::Connect);
                 self.connected(l.link, l.peer, None);
             }
-            if let Some(i) = self.state.peers.iter().position(|p| p.is_some_and(|p| p.want.peer == l.peer)) {
+            if let Some(i) = self.slot_of(l.peer) {
                 self.peer_step(now, i, peripheral::Event::LinkUp(l.link));
                 if l.encrypted == Some(true) {
                     self.peer_step(now, i, peripheral::Event::Secured(true));
@@ -1524,10 +1546,14 @@ impl<'a> Core<'a> {
         if self.gatt[i].link != p.machine.link() {
             self.gatt[i] = Gatt { link: p.machine.link(), ..Gatt::default() };
         }
-        // Off once let go, with its link down: the slot is the goals' again.
-        if p.machine.stage == Stage::Off {
+        // Off once let go, with its link down: the slot is the goals' again. Stopped, its device is.
+        let off = p.machine.stage == Stage::Off;
+        let stopped = p.machine.stage.stopped().is_some();
+        if off {
             self.state.peers[i] = None;
-            self.fill(now, i);
+        }
+        if off || stopped {
+            self.fill(now);
         }
     }
 

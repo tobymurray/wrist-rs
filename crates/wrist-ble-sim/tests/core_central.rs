@@ -678,6 +678,87 @@ fn a_sensor_newly_chosen_has_waited_longest() {
     assert_eq!(b.sought()[before..].first().map(|&(_, p)| p), Some(new), "{:?}", b.sought());
 }
 
+#[test]
+fn a_device_wanted_twice_is_sought_for_the_first_alone() {
+    let mut b = Bench::linked(Power::Cable, &HEART_RATE);
+    b.subscribed();
+    b.event(RadioEvent::Params { link: link(), result: Ok(LinkParams { interval: live().interval_max(), latency: live().latency(), timeout: live().timeout() }) });
+    assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
+    let mut g = *b.core.goals();
+    g.peripherals[1] = Some(Want { profile: &CONCEPT2, peer: strap(), priority: 1 });
+    b.feed(Input::Goals(g));
+    b.hangs_up();
+    assert_eq!(b.sought().len(), 1, "{:?}", b.sought());
+    assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
+    // Let go by the first, it is the second's.
+    g.peripherals[0] = None;
+    b.feed(Input::Goals(g));
+    b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Reason::CONN_TERMINATED_BY_LOCAL_HOST });
+    assert_eq!(b.sought().len(), 2, "{:?}", b.sought());
+}
+
+/// A device live as the rower and then chosen as the strap too stays the rower's, and the goals
+/// read back as they were set.
+#[test]
+fn a_device_wanted_twice_stays_with_the_one_that_has_it() {
+    let mut b = Bench::live(Power::Cable);
+    let hr = b.core.goals().peripherals[0];
+    let rower = Some(Want { profile: &CONCEPT2, peer: strap(), priority: 1 });
+    let held = |b: &Bench| b.core.state.peers.map(|p| p.map(|p| p.want.profile.kind));
+    let set = |b: &mut Bench, peripherals| {
+        let g = Goals { peripherals, ..*b.core.goals() };
+        b.feed(Input::Goals(g));
+    };
+    set(&mut b, [None, rower, None]);
+    b.lose();
+    b.connected();
+    b.event(RadioEvent::Params { link: link(), result: Ok(LinkParams { interval: live().interval_max(), latency: live().latency(), timeout: live().timeout() }) });
+    assert_eq!(held(&b), [None, Some(CONCEPT2.kind), None]);
+    let asked = |b: &Bench| (b.sought().len(), b.count(|op| op.kind() == OpKind::Disconnect));
+    let before = asked(&b);
+    set(&mut b, [hr, rower, None]);
+    assert_eq!(held(&b), [None, Some(CONCEPT2.kind), None]);
+    assert_eq!(asked(&b), before, "{:?}", b.ops);
+    assert_eq!(b.core.goals().peripherals.map(|w| w.is_some()), [true, true, false]);
+    set(&mut b, [hr, None, None]);
+    b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Reason::CONN_TERMINATED_BY_LOCAL_HOST });
+    assert_eq!(held(&b), [Some(HEART_RATE.kind), None, None]);
+    // Its slot's profile changed, the one that has it lets go and the first takes it.
+    set(&mut b, [None, rower, None]);
+    set(&mut b, [hr, hr, None]);
+    assert_eq!(held(&b).iter().flatten().count(), 1, "{:?}", held(&b));
+}
+
+/// One that has stopped does not keep the device from another that wants it.
+#[test]
+fn a_device_whose_slot_has_stopped_is_sought_for_another() {
+    let mut b = Bench::new(Power::Cable, &HEART_RATE);
+    let hr = b.core.goals().peripherals[0];
+    let rower = Some(Want { profile: &CONCEPT2, peer: strap(), priority: 1 });
+    b.feed(Input::Goals(Goals { peripherals: [None, rower, None], ..*b.core.goals() }));
+    b.run_to(u64::from(GIVE_UP.0) + 1_000);
+    assert_eq!(b.core.state.peers[1].unwrap().machine.stage, Stage::Stopped(StopReason::NotFound));
+    b.feed(Input::Goals(Goals { peripherals: [hr, rower, None], ..*b.core.goals() }));
+    assert!(matches!(b.stage(), Stage::Seeking { .. }), "{:?}", b.stage());
+    // It stays stopped, and is not retried beside the one that seeks the device.
+    let stopped = |b: &Bench, k: usize| b.core.state.peers[k].is_some_and(|p| p.machine.stage.stopped().is_some());
+    b.feed(Input::Retry(1));
+    assert!(stopped(&b, 1));
+    // The link is the seeker's; once that has stopped too, neither seeks again until retried.
+    b.found();
+    b.feed(Input::Goals(Goals { workout: true, ..*b.core.goals() }));
+    assert!(stopped(&b, 1));
+    b.lose();
+    b.run_to(b.now.0 + 2 * u64::from(GIVE_UP.0));
+    assert!(stopped(&b, 0) && stopped(&b, 1), "{:?}", b.core.state.peers);
+    b.feed(Input::Goals(Goals { power: Power::Battery, ..*b.core.goals() }));
+    assert!(stopped(&b, 0) && stopped(&b, 1), "{:?}", b.core.state.peers);
+    b.feed(Input::Retry(1));
+    assert!(stopped(&b, 0) && !stopped(&b, 1), "{:?}", b.core.state.peers);
+    b.snapshot(&[LinkStatus { link: link(), role: LeConnRole::Central, peer: strap(), encrypted: None }], false);
+    assert_eq!(b.core.state.peers[1].and_then(|p| p.machine.link()), Some(link()));
+}
+
 // --- The phone first (I6) ---
 
 fn phone_up(b: &mut Bench) {
