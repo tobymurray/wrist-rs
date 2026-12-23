@@ -205,7 +205,7 @@ impl Handles {
 #[must_use]
 pub fn read_config(server: &Handles, attr: ServerAttr, links: &LinkStatus, link: ConnHandle) -> Option<Command> {
     let handle = server.config(attr)?;
-    let index = links.index(link.raw())?;
+    let index = links.index(link)?;
     let offset = u16::try_from(2 * index).ok()?;
     Command::new(opcode::ACI_GATT_READ_HANDLE_VALUE, &[&handle.to_le_bytes(), &offset.to_le_bytes(), &2u16.to_le_bytes()])
 }

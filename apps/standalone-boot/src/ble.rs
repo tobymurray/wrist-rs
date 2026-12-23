@@ -69,7 +69,7 @@ use bluenrg2::opcode::{
     HCI_READ_LOCAL_VERSION,
 };
 use bluenrg2::{
-    event_code, io_capability, AddrKind, BdAddr, BootReason, Event, BleStatus,
+    event_code, io_capability, le_subevent, AddrKind, BdAddr, BootReason, Event, BleStatus,
     PairingReason, VendorEvent, ATT_HEADER_LEN,
 };
 use core::fmt::Write as _;
@@ -2502,6 +2502,9 @@ impl Link<'_> {
             Event::Vendor(e) => self.vendor(e),
             Event::LeUnknown { subevent_code, .. } => self.unknown("[ble] LE event ", event_code::LE_META, subevent_code),
             Event::Unknown { code, .. } => self.unknown("[ble] event ", code, 0),
+            Event::HardwareError { .. } => self.unknown("[ble] event ", event_code::HARDWARE_ERROR, 0),
+            Event::NumberOfCompletedPackets { .. } => self.unknown("[ble] event ", event_code::NUMBER_OF_COMPLETED_PACKETS, 0),
+            Event::LeLongTermKeyRequest { .. } => self.unknown("[ble] LE event ", event_code::LE_META, le_subevent::LONG_TERM_KEY_REQUEST),
             // The phone's is the data_length line above.
             Event::LeDataLengthChange { handle, max_tx_octets, max_rx_octets, .. } => {
                 self.uart.write_str("[ble] strap 0x");

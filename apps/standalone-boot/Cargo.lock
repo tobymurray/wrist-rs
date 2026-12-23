@@ -82,11 +82,13 @@ dependencies = [
 
 [[package]]
 name = "bluenrg2"
-version = "0.2.3"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76953c5646afc861b037b38fceab65ceee48232c82fd043e03d2eba1b42f2d12"
+checksum = "42935066e9a290be0bd2e99ab7c5d13ce2e27faf45b0d16a3fad1e165e2a402a"
 dependencies = [
  "bt-hci",
+ "embedded-io 0.7.1",
+ "embedded-io-async 0.7.0",
 ]
 
 [[package]]

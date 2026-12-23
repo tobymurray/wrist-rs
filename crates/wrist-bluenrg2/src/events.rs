@@ -169,6 +169,7 @@ impl Translator {
             },
             Event::Vendor(e) => self.vendor(e)?,
             Event::LeUnknown { subevent_code, .. } => RadioEvent::Unknown { raw_code: u16::from_be_bytes([0x3E, subevent_code]) },
+            Event::LeLongTermKeyRequest { .. } => RadioEvent::Unknown { raw_code: 0x3E05 },
             // A packet no decoder can read is one the driver drops.
             Event::Malformed(_) => RadioEvent::EventsLost(Lost::Malformed),
             // Another event, or a disconnection that failed.

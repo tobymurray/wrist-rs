@@ -257,10 +257,13 @@ fn replies_reports_and_events_the_core_has_no_use_for_are_none() {
 fn anything_else_is_unknown_by_its_code() {
     // An indication waits for a confirmation no operation sends.
     assert_eq!(one(&vendor(0x0C0E, &[0x01, 0x08, 0x12, 0x00, 0x00])), Some(RadioEvent::Unknown { raw_code: 0x0C0E }));
-    assert_eq!(one(&vendor(0x0C13, &[0x01, 0x08])), Some(RadioEvent::Unknown { raw_code: 0x0C13 }));
+    assert_eq!(one(&vendor(0x0C13, &[0x01, 0x08, 0x12, 0x00, 0x00])), Some(RadioEvent::Unknown { raw_code: 0x0C13 }));
     assert_eq!(one(&vendor(0x0C0F, &[0x01, 0x08])), Some(RadioEvent::EventsLost(Lost::Malformed)), "malformed");
     assert_eq!(one(&le(0x14, &[0x01, 0x08, 0x01])), Some(RadioEvent::Unknown { raw_code: 0x3E14 }));
     assert_eq!(one(&hci(0x1A, &[0x01])), Some(RadioEvent::Unknown { raw_code: 0x1A }));
+    assert_eq!(one(&hci(0x10, &[0x01])), Some(RadioEvent::Unknown { raw_code: 0x10 }));
+    assert_eq!(one(&hci(0x13, &[0x01, 0x01, 0x08, 0x01, 0x00])), Some(RadioEvent::Unknown { raw_code: 0x13 }));
+    assert_eq!(one(&le(0x05, &[0x01, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), Some(RadioEvent::Unknown { raw_code: 0x3E05 }));
     assert_eq!(one(&[0x04, 0x05]), Some(RadioEvent::EventsLost(Lost::Malformed)), "too short to read");
 }
 
