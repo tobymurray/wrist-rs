@@ -37,13 +37,30 @@ jobs:
           rustup toolchain install "$(jq -r .stable release/toolchain.json)" --profile minimal
           rustup default "$(jq -r .stable release/toolchain.json)"
           cargo install cargo-mutants --locked --version 27.1.0
-      - name: Mutate the lines the pull request changes
+      # The BLE crates judge each other: the simulator's tests drive the core.
+      - name: Mutate the BLE crates' changed lines
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           git diff "$BASE"...HEAD > "$RUNNER_TEMP/diff"
-          cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p bluenrg2 -p fit-encoder -p wrist-ble -p wrist-bluenrg2 -p wrist-ble-sim -p wrist-logic --test-workspace=true --timeout 300 --shard "$SHARD" --sharding round-robin -o "$RUNNER_TEMP"
+          cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p wrist-ble -p wrist-bluenrg2 -p wrist-ble-sim -p wrist-logic --test-package wrist-ble --test-package wrist-bluenrg2 --test-package wrist-ble-sim --test-package wrist-logic --timeout 300 --shard "$SHARD" --sharding round-robin -o "$RUNNER_TEMP"
+      # The workspace uses the published bluenrg2 and fit-encoder, so only their own tests can
+      # catch a mutant of either.
+      - name: Mutate bluenrg2's changed lines
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git diff "$BASE"...HEAD > "$RUNNER_TEMP/diff"
+          cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p bluenrg2 --test-package bluenrg2 --timeout 300 --shard "$SHARD" --sharding round-robin -o "$RUNNER_TEMP/bluenrg2"
+      - name: Mutate fit-encoder's changed lines
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git diff "$BASE"...HEAD > "$RUNNER_TEMP/diff"
+          cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p fit-encoder --test-package fit-encoder --timeout 300 --shard "$SHARD" --sharding round-robin -o "$RUNNER_TEMP/fit-encoder"
       # The workout log's own tests judge it: with every package's, its mutants would take the hour.
       - name: Mutate the workout log's changed lines
         env:
@@ -67,7 +84,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/outcomes"
-          for run in core:mutants.out workout:workout/mutants.out display:display/mutants.out; do
+          for run in core:mutants.out bluenrg2:bluenrg2/mutants.out fit-encoder:fit-encoder/mutants.out workout:workout/mutants.out display:display/mutants.out; do
             [ ! -f "$RUNNER_TEMP/${run#*:}/outcomes.json" ] || cp "$RUNNER_TEMP/${run#*:}/outcomes.json" "$RUNNER_TEMP/outcomes/${run%%:*}.json"
           done
       - uses: actions/upload-artifact@v7
@@ -81,6 +98,8 @@ jobs:
           name: mutants-${{ matrix.shard }}
           path: |
             ${{ runner.temp }}/mutants.out
+            ${{ runner.temp }}/bluenrg2/mutants.out
+            ${{ runner.temp }}/fit-encoder/mutants.out
             ${{ runner.temp }}/workout/mutants.out
             ${{ runner.temp }}/display/mutants.out
   # A shard may draw no mutants, or only unviable ones; a run whose every mutant is unviable
@@ -103,6 +122,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p outcomes
-          for run in core workout display; do
+          for run in core bluenrg2 fit-encoder workout display; do
             find outcomes -name "$run.json" -exec jq -s -e '(map(.total_mutants) | add) as $t | (map(.unviable) | add) as $u | $t == 0 or $u < $t' {} + > /dev/null
           done
