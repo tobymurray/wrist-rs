@@ -841,8 +841,7 @@ fn outcome(name: &str, r: &Report) -> String {
     s
 }
 
-/// Every fixture replays as it did when its records were read by hand in the replay: the codecs
-/// that replaced those readers read each record the same. `BLESS=1` writes what they replay to now.
+/// Every fixture replays to what `fixtures/replayed.txt` holds; `BLESS=1` writes it again.
 #[test]
 fn every_fixture_replays_as_it_did() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/replayed.txt");

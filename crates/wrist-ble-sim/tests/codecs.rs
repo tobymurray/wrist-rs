@@ -253,7 +253,7 @@ fn bytes_no_codec_writes_are_not_read() {
     assert_eq!(record::decode_empty(&[0]), None);
 }
 
-/// The dump's last line as the watch has always written it, which captures already hold.
+/// The dump's last line as captures already hold it.
 #[test]
 fn a_dumps_end_is_written_as_captures_hold_it() {
     let line = |end: DumpEnd| {

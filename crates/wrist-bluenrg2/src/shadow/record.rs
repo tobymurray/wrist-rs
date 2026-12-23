@@ -549,7 +549,7 @@ pub fn decode_link(bytes: &[u8]) -> Option<ConnHandle> {
     (raw <= 0x0EFF).then(|| ConnHandle::new(raw))
 }
 
-/// On (1) or off (0): the radio, a driven core, a selftest holding the chip.
+/// On (1) or off (0).
 #[must_use]
 pub fn encode_flag(on: bool) -> [u8; 1] {
     [u8::from(on)]
