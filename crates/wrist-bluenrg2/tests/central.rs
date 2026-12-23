@@ -229,32 +229,21 @@ fn a_procedure_the_peer_refuses_or_never_answers_fails() {
     assert_eq!(outcome(run(op, &[Piece::Complete(0x41)])), Err(FailureKind::Unknown));
 }
 
-/// A firmware error naming a link ends the procedure there; one naming no link stays unread.
+/// A firmware error names its link to the core, whoever holds it; one naming no link stays unread.
 #[test]
-fn a_firmware_error_on_a_link_ends_its_procedure() {
+fn a_firmware_error_breaks_the_link_it_names() {
     const FW_ERROR: u16 = 0x0006;
     let mut t = linked();
-    let mut ops = Ops::default();
-    let id = ops.answered(&Op::Discover(strap(), DiscoverWhat::Service(HR)), BleStatus::SUCCESS, u64::MAX).unwrap();
-    let feed = |t: &mut Translator, ops: &mut Ops, params: &[u8]| {
-        let e = t.event(&vendor_event(FW_ERROR, params));
-        if let Some((link, pieces)) = t.aside().gatt {
-            pieces.into_iter().flatten().for_each(|p| ops.piece(link, p));
-        }
-        e
-    };
-    // The phone's link, a type ST gives no link, and data too short for a handle.
-    for other in [[0x02, 0x02, 0x01, 0x08].as_slice(), &[0x04, 0x02, 0x02, 0x08], &[0x02, 0x01, 0x02]] {
-        let e = feed(&mut t, &mut ops, other);
-        let phone = other[2] == 0x01;
-        assert_eq!(e, (!phone).then_some(RadioEvent::Unknown { raw_code: FW_ERROR }), "{other:02x?}");
-        assert_eq!(ended(&mut ops), None, "{other:02x?}");
-    }
     for kind in [0x01, 0x02, 0x03] {
-        assert_eq!(feed(&mut t, &mut ops, &[kind, 0x02, 0x02, 0x08]), None);
+        for (raw, lo) in [(0x0801, 0x01), (0x0802, 0x02)] {
+            let e = t.event(&vendor_event(FW_ERROR, &[kind, 0x02, lo, 0x08]));
+            assert_eq!(e, Some(RadioEvent::LinkBroken { link: ConnHandle::new(raw) }), "{kind}");
+        }
     }
-    let Some(RadioEvent::Done(got, Err(f))) = ended(&mut ops) else { panic!("the discovery did not end") };
-    assert_eq!((got, f.kind, f.native), (id, FailureKind::Timeout, FW_ERROR));
+    // A type ST gives no link, and data too short for a handle.
+    for other in [[0x04, 0x02, 0x02, 0x08].as_slice(), &[0x02, 0x01, 0x02], &[0x02, 0x01, 0x02, 0x08]] {
+        assert_eq!(t.event(&vendor_event(FW_ERROR, other)), Some(RadioEvent::Unknown { raw_code: FW_ERROR }), "{other:02x?}");
+    }
 }
 
 #[test]

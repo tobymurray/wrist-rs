@@ -200,6 +200,8 @@ pub struct Core<'a> {
     /// The link of the operation asked, or of the one in flight, went before the chip answered,
     /// by its end or as a resync found it: its failure is the link's end, not a failure.
     asked_link_went: bool,
+    /// The asked operation's link broke before it was answered: it is not waited for.
+    asked_link_broke: bool,
     pending_link_went: bool,
     /// The operation in flight that holds the radio; only what [`may_pass`] goes out beside it.
     pending: Option<Pending>,
@@ -264,10 +266,12 @@ struct Held {
     update_until: Option<Instant>,
     /// The radio reported the link up, and the want is yet to be judged on it.
     unjudged: bool,
+    /// The radio reported the link broken, and it is yet to go down.
+    broken: bool,
 }
 
 impl Held {
-    const NEW: Self = Self { params: None, ask: None, asks: Asks::OPEN, busy_until: None, update_until: None, unjudged: false };
+    const NEW: Self = Self { params: None, ask: None, asks: Asks::OPEN, busy_until: None, update_until: None, unjudged: false, broken: false };
 
     /// The parameters and the ask forgotten, as lost events may have changed them; how the link
     /// takes asks stands.
@@ -428,6 +432,7 @@ impl core::fmt::Debug for Core<'_> {
             .field("target", &self.target)
             .field("asked", &self.asked)
             .field("asked_link_went", &self.asked_link_went)
+            .field("asked_link_broke", &self.asked_link_broke)
             .field("pending_link_went", &self.pending_link_went)
             .field("pending", &self.pending)
             .field("passed", &self.passed)
@@ -490,6 +495,7 @@ impl<'a> Core<'a> {
             settled_since: Instant(0),
             alarms: [false; invariants::WATCHED.len()],
             asked_link_went: false,
+            asked_link_broke: false,
             pending_link_went: false,
             asked_for: None,
             gatt: [Gatt::default(); MAX_PERIPHERALS],
@@ -781,7 +787,8 @@ impl<'a> Core<'a> {
 
     /// An answer the chip waits on takes the place of a queued request when the queue is full.
     fn enqueue(&mut self, op: Op) {
-        if self.queue.contains(&Some(op)) {
+        let broken = op.link().and_then(|l| self.held(l)).is_some_and(|h| h.broken);
+        if broken || self.queue.contains(&Some(op)) {
             return;
         }
         let free = self.queue.iter().position(Option::is_none);
@@ -858,6 +865,7 @@ impl<'a> Core<'a> {
                     }
                 }
             }
+            RadioEvent::LinkBroken { link } => self.broken(now, link),
             RadioEvent::ParamsAnswered { link, accepted } => self.answered(now, link, accepted),
             RadioEvent::ParamsUnanswered { link } => self.unanswered(now, link),
             RadioEvent::Params { link, result } => self.params(now, link, result, out),
@@ -908,6 +916,20 @@ impl<'a> Core<'a> {
             RadioEvent::EventsLost(_) => self.snapshot = true,
             RadioEvent::Unknown { .. } => self.counters.unknown_events += 1,
             RadioEvent::Mtu(..) | RadioEvent::DataLength { .. } | RadioEvent::ServerWrite { .. } | RadioEvent::ServerSubscribe { .. } | RadioEvent::Report(_) => {}
+        }
+    }
+
+    /// The link is hung up and asked nothing else; what is under way there may never end, and the
+    /// hang-up would wait for it.
+    fn broken(&mut self, now: Instant, link: ConnHandle) {
+        let ends = |op: &Op| op.link() == Some(link) && op.kind() != OpKind::Disconnect;
+        self.end_pending(ends);
+        self.unqueue(ends);
+        self.asked_link_broke |= self.asked.as_ref().is_some_and(ends);
+        if let Some(i) = self.peer_of(link) {
+            self.peer_step(now, i, peripheral::Event::Broken);
+        } else if let Some(h) = self.held_mut(link) {
+            h.broken = true;
         }
     }
 
@@ -1049,7 +1071,9 @@ impl<'a> Core<'a> {
                     *asks = asks.taken();
                 }
                 let p = Pending { id, op, deadline: now + (self.caps.op_deadline)(op.kind()) };
-                if self.pending.is_some() || beside(op.kind()) {
+                if self.asked_link_broke {
+                    // Its end, if one comes, is nothing more.
+                } else if self.pending.is_some() || beside(op.kind()) {
                     if let Some(slot) = self.passed.iter_mut().find(|s| s.is_none()) {
                         *slot = Some((p, self.asked_link_went));
                     }
@@ -1072,7 +1096,7 @@ impl<'a> Core<'a> {
                 }
                 // A hang-up refused for want of the link finds it already gone.
                 if let (Op::Disconnect(link, _), FailureKind::NotConnected) = (op, f.kind) {
-                    self.central_lost(now, link);
+                    self.event(now, RadioEvent::LinkDown { link, reason: Reason::HARDWARE_FAILURE }, out);
                     return;
                 }
                 self.snapshot |= op == Op::Scan(None);
@@ -1553,6 +1577,7 @@ impl<'a> Core<'a> {
             self.counters.submitted += 1;
             self.asked = Some(op);
             self.asked_link_went = false;
+            self.asked_link_broke = false;
             out.op = Some(op);
         }
     }
@@ -1579,6 +1604,10 @@ impl<'a> Core<'a> {
                     return Some(Op::Disconnect(link, DisconnectReason::RemoteUserTerminatedConn));
                 }
             }
+        }
+        let broken = self.phones().find(|(_, h)| h.broken).map(|(l, _)| l.link);
+        if let Some(link) = broken.filter(|_| self.ready_for(now, OpKind::Disconnect)) {
+            return Some(Op::Disconnect(link, DisconnectReason::RemoteUserTerminatedConn));
         }
         // Advertising the core has no record of is stopped first: the chip refuses a start over it
         // (HARDWARE.md).
@@ -1941,7 +1970,7 @@ impl<'a> Core<'a> {
     fn ask_phone(&mut self, now: Instant, slot: Slot) -> Option<Op> {
         let l = *self.state.phones.at(slot)?;
         let h = self.held[slot.index()];
-        if h.asks == Asks::Closed || !l.may_ask_params() || !self.ready_for(now, OpKind::UpdateParams) || h.busy_until.is_some_and(|t| now < t) {
+        if h.broken || h.asks == Asks::Closed || !l.may_ask_params() || !self.ready_for(now, OpKind::UpdateParams) || h.busy_until.is_some_and(|t| now < t) {
             return None;
         }
         if matches!(l.security, Security::Pairing { .. }) {

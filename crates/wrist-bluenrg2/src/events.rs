@@ -247,11 +247,7 @@ impl Translator {
                 return None;
             }
             e @ VendorEvent::Unknown { .. } => {
-                let Some(link) = client::broken(&e) else { return Some(RadioEvent::Unknown { raw_code: e.code() }) };
-                let mut pieces = [None; MAX_PIECES];
-                pieces[0] = Some(Piece::Broken);
-                self.aside.gatt = Some((link, pieces));
-                return None;
+                client::broken(&e).map_or(RadioEvent::Unknown { raw_code: e.code() }, |link| RadioEvent::LinkBroken { link })
             }
             VendorEvent::SlaveSecurityInitiated | VendorEvent::TxPoolAvailable { .. } | VendorEvent::ServerConfirmation { .. } => return None,
             e => RadioEvent::Unknown { raw_code: e.code() },

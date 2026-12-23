@@ -2453,6 +2453,7 @@ impl Link<'_> {
                 | RadioEvent::ChipReset(_)
                 | RadioEvent::Done(..)
                 | RadioEvent::LinkDown { .. }
+                | RadioEvent::LinkBroken { .. }
                 | RadioEvent::Params { .. }
                 | RadioEvent::ParamsAnswered { .. }
                 | RadioEvent::ParamsUnanswered { .. }
