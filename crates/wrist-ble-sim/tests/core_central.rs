@@ -1230,20 +1230,84 @@ fn the_core_wakes_when_the_phone_has_settled() {
     assert_eq!(b.when(|op| matches!(op, Op::Connect(..))), [settled.0], "{:?}", b.ops);
 }
 
-/// What else is in flight on the phone's link is no ask of its parameters, so the phone's link
-/// is not settling.
-#[test]
-fn a_security_request_on_the_phones_link_holds_no_attempt_back() {
+/// The phone linked and its security request out since 6 s, unanswered, then a strap wanted, with
+/// the goals a watch has: a second phone welcome, or not.
+fn security_unanswered(beside: bool) -> Bench {
     let mut b = Bench { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
-    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, ..Goals::OFF.phone }, ..Goals::OFF }));
+    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, beside, ..Goals::OFF.phone }, ..Goals::OFF }));
     b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
     phone_up(&mut b);
     b.run_to(6_000);
-    assert!(b.core.pending().is_some_and(|p| p.op == Op::RequestSecurity(phone_link())), "{:?}", b.ops);
+    assert!(securing(&b), "{:?}", b.ops);
     b.want(&HEART_RATE);
-    // The request holds the radio, but the plan opens the strap's link once it ends.
-    assert!(b.core.target().path.iter().any(|c| matches!(c, wrist_ble::Change::Initiate(Some(_)))), "{:?}", b.core.target().path);
-    assert!(!b.core.state.centrals.settling);
+    b
+}
+
+fn securing(b: &Bench) -> bool {
+    b.core.pending().into_iter().chain(b.core.passed()).any(|p| p.op == Op::RequestSecurity(phone_link()))
+}
+
+/// The request waits on the phone alone: a strap is sought, set up, re-timed and let go beside it.
+#[test]
+fn a_security_request_on_the_phones_link_holds_no_strap_back() {
+    for beside in [false, true] {
+        let mut b = security_unanswered(beside);
+        assert_eq!(b.when(|op| matches!(op, Op::Connect(..))), [6_000], "{:?}", b.ops);
+        assert!(!b.core.state.centrals.settling);
+        b.now = Instant(8_000);
+        b.connected();
+        b.subscribed();
+        assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
+        assert_eq!(b.when(|op| *op == Op::UpdateParams(link(), live())), [8_000], "{:?}", b.ops);
+        b.event(RadioEvent::Params { link: link(), result: Ok(LinkParams { interval: live().interval_max(), latency: live().latency(), timeout: live().timeout() }) });
+        b.now = Instant(9_000);
+        b.feed(Input::Goals(Goals { peripherals: [None; 3], ..*b.core.goals() }));
+        assert_eq!(b.when(|op| op.kind() == OpKind::Disconnect), [9_000], "{:?}", b.ops);
+        assert!(securing(&b), "{:?}", b.ops);
+        assert_eq!(b.count(|op| matches!(op, Op::UpdateParams(l, _) if *l == phone_link())), 0, "{:?}", b.ops);
+    }
+}
+
+#[test]
+fn an_attempt_beside_a_security_request_is_cancelled_at_its_windows_end() {
+    let mut b = security_unanswered(true);
+    let end = 6_000 + u64::from(attempt_window(Power::Cable).0);
+    b.run_to(end);
+    assert_eq!(b.when(|op| *op == Op::CancelConnect), [end], "{:?}", b.ops);
+    assert!(matches!(b.stage(), Stage::Backoff { .. }), "{:?}", b.stage());
+    assert!(securing(&b), "{:?}", b.ops);
+}
+
+/// Each ends by its own outcome or deadline, and the other goes on.
+#[test]
+fn a_security_request_and_an_attempt_end_apart() {
+    let connecting = |b: &Bench| b.core.passed().any(|p| p.op.kind() == OpKind::Connect);
+    let pairing = |step| RadioEvent::Pairing(PairingEvent { link: phone_link(), step });
+    for e in [RadioEvent::Encryption { link: phone_link(), on: Ok(true) }, pairing(PairingStep::Failed(None)), pairing(PairingStep::TimedOut)] {
+        let mut b = security_unanswered(true);
+        b.now = Instant(7_000);
+        b.event(e);
+        assert!(!securing(&b) && connecting(&b), "{e:?}: {:?}", b.core);
+        assert!(matches!(b.stage(), Stage::Seeking { .. }), "{e:?}: {:?}", b.stage());
+        b.connected();
+        assert!(matches!(b.stage(), Stage::Linked { .. }), "{e:?}: {:?}", b.stage());
+    }
+
+    let mut b = security_unanswered(true);
+    b.end(|op| op.kind() == OpKind::Connect, Err(failure(FailureKind::Timeout)));
+    assert!(securing(&b) && !connecting(&b), "{:?}", b.core);
+
+    let mut b = security_unanswered(true);
+    b.connected();
+    b.subscribed();
+    let due = b.when(|op| matches!(op, Op::RequestSecurity(_)))[0] + u64::from((CAPABILITIES.op_deadline)(OpKind::RequestSecurity).0) + 1_000;
+    while b.now.0 < due {
+        assert!(securing(&b), "{:?}", b.now);
+        b.reading(60);
+        b.run_to((b.now.0 + 1_000).min(due));
+    }
+    assert!(!securing(&b));
+    assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
 }
 
 // --- Found in review ---

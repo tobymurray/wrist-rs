@@ -1573,14 +1573,9 @@ impl<'a> Core<'a> {
         if self.asked.is_some() || !matches!(self.state.chip.state, Chip::Ready(_)) {
             return;
         }
-        // Past an operation on air go answers to the chip's own procedures, which it may be
-        // waiting for (a security request waits on the rebond a lost bond needs), and a security
-        // request on another link; the first queued that may.
-        let op = match self.pending {
-            Some(p) if self.passed.contains(&None) => self.take_queued(|op| may_pass(op, &p.op)),
-            Some(_) => None,
-            None => self.next_op(now),
-        };
+        // Past an operation on air goes the first queued that may: the chip may be waiting for an
+        // answer to a procedure of its own.
+        let op = self.take_queued().or_else(|| if self.pending.is_none() { self.next_op(now) } else { None });
         if let Some(op) = op {
             self.counters.submitted += 1;
             self.asked = Some(op);
@@ -1594,18 +1589,24 @@ impl<'a> Core<'a> {
         self.backoff[kind_index(kind)].ready(now)
     }
 
-    /// The first queued operation `may` admits, taken from the queue.
-    fn take_queued(&mut self, may: impl Fn(&Op) -> bool) -> Option<Op> {
-        let i = self.queue.iter().position(|q| q.as_ref().is_some_and(&may))?;
+    /// Whether `op` may go out beside what is in flight: with room to follow it if it does not hold
+    /// the radio itself, and neither a security request nor an ask for parameters while a security
+    /// request of its link is unanswered.
+    fn may_go(&self, op: &Op) -> bool {
+        let followed = self.pending.is_some() || beside(op.kind());
+        let crosses = matches!(op.kind(), OpKind::RequestSecurity | OpKind::UpdateParams) && op.link().is_some_and(|l| self.securing(l));
+        (!followed || self.passed.contains(&None)) && !crosses && self.pending.is_none_or(|p| may_pass(op, &p.op))
+    }
+
+    /// The first queued operation that may go out, taken from the queue.
+    fn take_queued(&mut self) -> Option<Op> {
+        let i = self.queue.iter().position(|q| q.as_ref().is_some_and(|op| self.may_go(op)))?;
         let op = self.queue[i].take();
         self.queue[i..].rotate_left(1);
         op
     }
 
     fn next_op(&mut self, now: Instant) -> Option<Op> {
-        if let Some(op) = self.take_queued(|_| true) {
-            return Some(op);
-        }
         for p in self.state.peers.iter().flatten() {
             if let Stage::Dropping { link, .. } = p.machine.stage {
                 if self.ready_for(now, OpKind::Disconnect) {
@@ -1643,7 +1644,7 @@ impl<'a> Core<'a> {
                 self.whitelist = Whitelist::Making;
                 return Some(Op::Bonds(BondOp::Admit));
             }
-        } else if let Some(op) = first.and_then(|c| self.op_of(&c, whose)).filter(|op| self.ready_for(now, op.kind())) {
+        } else if let Some(op) = first.and_then(|c| self.op_of(&c, whose)).filter(|op| self.may_go(op) && self.ready_for(now, op.kind())) {
             if let Op::Connect(..) = op {
                 self.asked_for = whose;
                 if let Some(k) = whose {
@@ -1660,9 +1661,6 @@ impl<'a> Core<'a> {
 
     /// The next step in setting up a peripheral's link, one ATT procedure at a time on each link.
     fn procedure(&self, now: Instant) -> Option<Op> {
-        if !self.passed.contains(&None) {
-            return None;
-        }
         for (i, p) in self.state.peers.iter().enumerate() {
             let Some(p) = p else { continue };
             let Stage::Linked { link, phase, .. } = p.machine.stage else { continue };
@@ -1689,7 +1687,7 @@ impl<'a> Core<'a> {
                     None => continue,
                 },
             };
-            if self.ready_for(now, op.kind()) {
+            if self.may_go(&op) && self.ready_for(now, op.kind()) {
                 return Some(op);
             }
         }
@@ -1703,7 +1701,7 @@ impl<'a> Core<'a> {
             Change::Initiate(Some(p)) => {
                 let k = whose?;
                 let peer = self.state.peers.get(k).copied().flatten().filter(|p| matches!(p.machine.stage, Stage::Seeking { .. }))?;
-                self.passed.contains(&None).then_some(Op::Connect(peer.want.peer, p))
+                Some(Op::Connect(peer.want.peer, p))
             }
             Change::Initiate(None) => Some(Op::CancelConnect),
             Change::Retime { slot, params } => Some(Op::UpdateParams(self.state.centrals.in_slot(slot)?.link, params)),
@@ -1965,6 +1963,11 @@ impl<'a> Core<'a> {
         self.pending.iter().chain(self.passed()).any(|p| asked(&p.op) == Some(link))
     }
 
+    /// A security request of `link` is in flight.
+    fn securing(&self, link: ConnHandle) -> bool {
+        self.passed().any(|p| p.op == Op::RequestSecurity(link))
+    }
+
     /// An ask of a phone's link is in flight, or answered and not yet applied.
     fn phone_updating(&self, now: Instant) -> bool {
         self.phones().any(|(l, h)| h.update_until.is_some_and(|t| now < t) || self.asking(l.link))
@@ -1981,10 +1984,10 @@ impl<'a> Core<'a> {
         if h.broken || h.asks == Asks::Closed || !l.may_ask_params() || !self.ready_for(now, OpKind::UpdateParams) || h.busy_until.is_some_and(|t| now < t) {
             return None;
         }
-        if matches!(l.security, Security::Pairing { .. }) {
+        let want = self.phone_want(l.link)?;
+        if matches!(l.security, Security::Pairing { .. }) || !self.may_go(&Op::UpdateParams(l.link, want)) {
             return None;
         }
-        let want = self.phone_want(l.link)?;
         let first = core::mem::take(&mut self.held[slot.index()].unjudged);
         let asks = match h.ask.filter(|a| a.want == want) {
             Some(a) if h.fits(&want) || !(a.stands == Ask::Refused || reask_at(&l, &h).is_some_and(|t| now >= t)) || a.asks >= ASKS_PER_WANT => return None,
@@ -2179,7 +2182,7 @@ fn change_of(op: &Op) -> Option<Change> {
 
 /// Operations that wait on a peer rather than the chip, so they run beside the one holding the radio.
 const fn beside(kind: OpKind) -> bool {
-    matches!(kind, OpKind::Connect | OpKind::Discover | OpKind::Read | OpKind::Write | OpKind::Subscribe)
+    matches!(kind, OpKind::Connect | OpKind::RequestSecurity | OpKind::Discover | OpKind::Read | OpKind::Write | OpKind::Subscribe)
 }
 
 /// Whether `op` may go out while `pending` is on air: an answer always; a security request only
