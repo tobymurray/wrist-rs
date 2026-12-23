@@ -91,9 +91,12 @@ fn reserved_is_every_bit_but_the_two_flags() {
 #[test]
 fn frames_know_their_count_and_length() {
     let mut sender = Sender::default();
-    let frames = sender.frames(&[0; 7], HEADER + 3).unwrap();
+    let mut frames = sender.frames(&[0; 7], HEADER + 3).unwrap();
     assert_eq!(frames.len(), 3);
-    let lens: Vec<(usize, bool)> = frames.map(|f| (f.len(), f.is_empty())).collect();
+    let first = frames.next().map(|f| (f.len(), f.is_empty()));
+    assert_eq!(frames.len(), 2);
+    let lens: Vec<(usize, bool)> =
+        first.into_iter().chain(frames.map(|f| (f.len(), f.is_empty()))).collect();
     assert_eq!(lens, [(HEADER + 3, false), (HEADER + 3, false), (HEADER + 1, false)]);
     let mut empty = sender.frames(b"", HEADER + 1).unwrap();
     let frame = empty.next().unwrap();

@@ -36,18 +36,6 @@ impl<'a> Frame<'a> {
         self.seq
     }
 
-    /// Whether the message goes on in the next frame.
-    #[must_use]
-    pub fn more(&self) -> bool {
-        self.flags & MORE != 0
-    }
-
-    /// Whether this frame goes on from the previous one.
-    #[must_use]
-    pub fn continues(&self) -> bool {
-        self.flags & CONTINUES != 0
-    }
-
     #[must_use]
     pub fn payload(&self) -> &'a [u8] {
         self.payload
