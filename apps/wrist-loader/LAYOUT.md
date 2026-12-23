@@ -32,14 +32,15 @@ swapped, is opposite the loader and active.
 | guard | 176–179 | `0x08360000` | nothing; never erased | active and state |
 | settings | 180–181 | `0x08368000` | settings, written at any time | unused |
 | workout log | 182–245 | `0x0836C000` | workouts not yet copied off the watch (`crates/wrist-workout`) | unused, then the glyph store |
-| spare | 246–255 | `0x083EC000` | nothing | the glyph store |
+| alarms | 246–247 | `0x083EC000` | the alarms, written at any time (`crates/wrist-settings`) | the glyph store |
+| spare | 248–255 | `0x083F0000` | nothing | the glyph store |
 
 Every region past state, and bank 2 past dfu, may move; nothing carries data across a move.
 
 The numbers are in
 [`crates/wrist-flash/src/layout.rs`](../../crates/wrist-flash/src/layout.rs), whose
-compile-time checks tile both banks with the regions and make dfu, the settings and the workout
-log the only bank 2 regions the firmware can erase, and whose
+compile-time checks tile both banks with the regions and make dfu, the settings, the workout
+log and the alarms the only bank 2 regions the firmware can erase, and whose
 tests hold both `memory.x` files and the tables above to them. `flash survey`
 on the console reports which pages hold anything.
 

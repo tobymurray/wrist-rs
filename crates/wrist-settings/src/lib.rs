@@ -1,10 +1,15 @@
 //! Two-page settings journal, written in bounded steps the caller yields between.
 #![no_std]
 
+pub mod alarms;
+mod journal;
+
 use wrist_flash::nor::{Flash, QUADS_PER_PAGE};
 use wrist_flash::plan::crc32;
 use wrist_logic::time::alarm::{Alarm, DAY};
 use wrist_logic::wear::WearOrientation;
+
+use crate::journal::{Journal, Writing};
 
 pub const VERSION: u32 = 2;
 pub const RECORD_QUADS: u16 = 3;
@@ -135,13 +140,7 @@ pub struct Selected {
 
 pub struct Store {
     value: Preferences,
-    selected: Option<Selected>,
-    sequence: u64,
-    // Never append to a page recovered after reset: even erased-looking data may have ECC programmed.
-    next: Option<(u16, u16)>,
-    // Flash may hold a newer record than `value`: a write did not read back, or a slot did not.
-    uncertain: bool,
-    damaged: u16,
+    journal: Journal,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,38 +153,24 @@ pub enum Error<E> {
 impl Store {
     /// The newest readable record of this version, or defaults; writes nothing.
     pub fn recover<F: Flash>(flash: &mut F) -> Self {
-        let mut s = Self {
-            value: Preferences::default(),
-            selected: None,
-            sequence: 0,
-            next: None,
-            uncertain: false,
-            damaged: 0,
-        };
+        let mut s = Self { value: Preferences::default(), journal: Journal::new() };
         for page in 0..2 {
             for slot in 0..SLOTS {
-                let Some(b) = read_record(flash, page, slot) else {
-                    s.damaged += 1;
-                    continue;
-                };
-                if b == [0xFF; BYTES] {
+                let read = read_record(flash, page, slot);
+                if read == Some([0xFF; BYTES]) {
                     continue;
                 }
-                let Some((sequence, value)) = decode(&b) else {
-                    s.damaged += 1;
-                    continue;
-                };
-                s.sequence = s.sequence.max(sequence.wrapping_add(1));
-                if s.selected.is_none_or(|old| sequence > old.sequence) {
-                    s.selected = Some(Selected { page, slot, sequence });
-                    s.value = value;
+                match read.and_then(|b| decode(&b)) {
+                    None => s.journal.unreadable(),
+                    Some((sequence, value)) => {
+                        if s.journal.found(journal::Selected { page, quad: slot * RECORD_QUADS, sequence }) {
+                            s.value = value;
+                        }
+                    }
                 }
             }
         }
-        // An unreadable record is at most `damaged` newer, or on a page the first write erases.
-        s.sequence = s.sequence.wrapping_add(u64::from(s.damaged));
-        s.uncertain = s.damaged > 0;
-
+        s.journal.recovered();
         s
     }
 
@@ -195,104 +180,44 @@ impl Store {
     }
     #[must_use]
     pub fn selected(&self) -> Option<Selected> {
-        self.selected
+        self.journal.selected().map(|s| Selected { page: s.page, slot: s.quad / RECORD_QUADS, sequence: s.sequence })
     }
     /// Slots recovery found occupied but could not use.
     #[must_use]
     pub fn damaged(&self) -> u16 {
-        self.damaged
+        self.journal.damaged()
     }
 
     /// `None` when flash is known to hold the value already.
     /// # Errors
     /// Refuses an alarm minute outside the day.
     pub fn begin<E>(&mut self, value: Preferences) -> Result<Option<Write>, Error<E>> {
-        if value == self.value && !self.uncertain {
+        if value == self.value && self.journal.settled() {
             return Ok(None);
         }
-        let bytes = encode(value, self.sequence).ok_or(Error::Invalid)?;
-        let (page, slot, erase) = match self.next.filter(|(_, slot)| *slot < SLOTS) {
-            Some((p, s)) => (p, s, false),
-            None => (self.selected.map_or(0, |s| 1 - s.page), 0, true),
-        };
-        let selected = Selected { page, slot, sequence: self.sequence };
-        let also_erase = (self.selected.is_none() && self.damaged > 0).then_some(1 - page);
-        // A failed write may still have committed: neither its sequence nor its slot is reused.
-        self.sequence = self.sequence.wrapping_add(1);
-        self.next = None;
-        self.uncertain = true;
-        Ok(Some(Write {
-            bytes,
-            value,
-            selected,
-            also_erase,
-            phase: if erase { Phase::Erase } else { Phase::Program(0) },
-        }))
+        payload(value).ok_or(Error::Invalid)?;
+        let writing = self.journal.begin(RECORD_QUADS);
+        let bytes = encode(value, writing.sequence()).ok_or(Error::Invalid)?;
+        Ok(Some(Write { bytes, value, writing }))
     }
 }
 
-enum Phase {
-    Erase,
-    Blank(u16),
-    Program(u16),
-    Verify,
-    Done,
-}
-
-/// One erase, quad-word read or program, or record readback per step.
+/// One erase, or one quad-word's read or program, per step.
 pub struct Write {
     bytes: [u8; BYTES],
     value: Preferences,
-    selected: Selected,
-    also_erase: Option<u16>,
-    phase: Phase,
+    writing: Writing,
 }
 
 impl Write {
     /// True once the whole record has read back.
     /// # Errors
     /// The flash's own error, or a page or record that did not read back as written.
-    pub fn step<F: Flash>(
-        &mut self,
-        store: &mut Store,
-        flash: &mut F,
-    ) -> Result<bool, Error<F::Error>> {
-        let s = self.selected;
-        match self.phase {
-            Phase::Erase => {
-                if let Some(page) = self.also_erase.take() {
-                    flash.erase(page).map_err(Error::Flash)?;
-                } else {
-                    flash.erase(s.page).map_err(Error::Flash)?;
-                    self.phase = Phase::Blank(0);
-                }
-            }
-            Phase::Blank(q) => {
-                if flash.read(s.page, q).ok() != Some([0xFF; 16]) {
-                    return Err(Error::Verify);
-                }
-                self.phase =
-                    if q + 1 == QUADS_PER_PAGE { Phase::Program(0) } else { Phase::Blank(q + 1) };
-            }
-            Phase::Program(q) => {
-                let data = &self.bytes.as_chunks::<16>().0[usize::from(q)];
-                flash.program(s.page, s.slot * RECORD_QUADS + q, data).map_err(Error::Flash)?;
-                self.phase =
-                    if q + 1 == RECORD_QUADS { Phase::Verify } else { Phase::Program(q + 1) };
-            }
-            Phase::Verify => {
-                if read_record(flash, s.page, s.slot) != Some(self.bytes) {
-                    return Err(Error::Verify);
-                }
-                store.value = self.value;
-                store.selected = Some(s);
-                store.next = Some((s.page, s.slot + 1));
-                store.uncertain = false;
-                self.phase = Phase::Done;
-                return Ok(true);
-            }
-            Phase::Done => return Ok(true),
+    pub fn step<F: Flash>(&mut self, store: &mut Store, flash: &mut F) -> Result<bool, Error<F::Error>> {
+        let done = self.writing.step(&mut store.journal, flash, |q| self.bytes.as_chunks().0[usize::from(q)])?;
+        if done {
+            store.value = self.value;
         }
-        Ok(false)
+        Ok(done)
     }
 }

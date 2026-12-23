@@ -96,7 +96,7 @@ const fn region<B: Bank>(pages: Pages<B>, name: &'static str) -> Region {
 }
 
 /// Every region the survey reports, in the order it reads them, as [`crate::layout`] names them.
-pub const REGIONS: [Region; 12] = [
+pub const REGIONS: [Region; 13] = [
     region(bank1::LOADER, "loader"),
     region(bank1::ACTIVE, "active"),
     region(Pages::<crate::layout::Bank1>::page(bank1::STATE), "state"),
@@ -108,6 +108,7 @@ pub const REGIONS: [Region; 12] = [
     region(bank2::GUARD, "guard"),
     region(bank2::SETTINGS, "settings"),
     region(bank2::WORKOUT_LOG, "workout log"),
+    region(bank2::ALARMS, "alarms"),
     region(bank2::SPARE, "spare"),
 ];
 
@@ -440,7 +441,7 @@ mod tests {
         assert_eq!(region_at(Area::Bank2, 179).map(|i| REGIONS[i].name), Some("guard"));
         assert_eq!(region_at(Area::Bank2, 180).map(|i| REGIONS[i].name), Some("settings"));
         assert_eq!(region_at(Area::Bank2, 182).map(|i| REGIONS[i].name), Some("workout log"));
-        assert_eq!(region_at(Area::Bank2, 246).map(|i| REGIONS[i].name), Some("spare"));
+        assert_eq!(region_at(Area::Bank2, 246).map(|i| REGIONS[i].name), Some("alarms"));
         assert_eq!(region_at(Area::System, 8), None);
     }
 
