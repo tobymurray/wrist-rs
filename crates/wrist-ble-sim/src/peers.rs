@@ -52,6 +52,8 @@ pub struct Phone {
     pub asks: Answers,
     /// Subscribes to the console once encrypted, unless its bond holds the subscription already.
     pub console: bool,
+    /// Connects from a new resolvable private address each time, `addr` its identity.
+    pub private: bool,
 }
 
 impl Phone {
@@ -65,6 +67,7 @@ impl Phone {
             confirms_after: Some(Millis::secs(4)),
             asks: Answers::Grants,
             console: true,
+            private: false,
         }
     }
 

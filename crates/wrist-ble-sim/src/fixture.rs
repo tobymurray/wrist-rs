@@ -8,7 +8,7 @@ use bluenrg2::packet::EVENT;
 use bluenrg2::vendor::GATT_ATTRIBUTE_MODIFIED;
 use wrist_ble::policy::engine::CENTRAL_ADDR;
 use wrist_ble::BdAddr;
-use wrist_bluenrg2::commands::{Carrier, CONNECT_PEER};
+use wrist_bluenrg2::commands::{resolves, Carrier, CONNECT_PEER};
 use wrist_bluenrg2::shadow::record::{Codec, DumpEnd, MirrorDropped, Record};
 use wrist_bluenrg2::shadow::record;
 
@@ -132,7 +132,11 @@ fn event(mut p: Vec<u8>, cut: bool) -> Option<Vec<u8>> {
     match p[1] {
         COMMAND_COMPLETE | COMMAND_STATUS => {
             // Complete: ncmd, opcode, status; Status: status, ncmd, opcode.
-            if p.len() < 7 || !Carrier::replies(if p[1] == COMMAND_COMPLETE { u16_at(4) } else { u16_at(5) }) {
+            if p.len() < 7 {
+                return None;
+            }
+            let opcode = if p[1] == COMMAND_COMPLETE { u16_at(4) } else { u16_at(5) };
+            if !Carrier::replies(opcode) && !resolves(opcode) {
                 return None;
             }
             p.truncate(7);

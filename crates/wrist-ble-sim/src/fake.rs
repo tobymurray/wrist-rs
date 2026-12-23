@@ -4,8 +4,9 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
+use wrist_ble::bt_hci::param::PrivacyMode;
 use wrist_ble::{
-    Activities, AdvParams, AdvReport, AttRef, BondOp, Bytes, Cccd, Change, ChipInfo, ConnHandle, ConnParams, DiscoverWhat,
+    Activities, AddrKind, AdvParams, AdvReport, AttRef, BdAddr, BondOp, Bytes, Cccd, Change, ChipInfo, ConnHandle, ConnParams, DiscoverWhat,
     Duration, Failure, FailureKind, Instant, LeConnRole, LinkParams, LinkStatus, Lost, Micros, Millis, Op, OpId, OpKind, Outcome, PairingEvent,
     PairingStep, PeerAddr, RadioEvent, ResetCause, ScanParams, SchedKind, Schedule, ServerAttr, ServiceRef, CharRef, Snapshot, Reason,
     SixDigits, MAX_LINKS,
@@ -161,6 +162,8 @@ struct SensorState {
 #[derive(Clone, Copy, Debug)]
 struct PhoneState {
     phone: Phone,
+    /// The address its last link came from.
+    on_air: PeerAddr,
     wants: bool,
     link: Option<ConnHandle>,
     /// The bond holds TX subscribed, restored on each encrypted link with no event (HARDWARE.md).
@@ -225,6 +228,13 @@ pub struct Fake {
     lose_timeouts: bool,
     /// The centrals advertising that filters takes: the bonds as they stood when it was last made.
     whitelist: Vec<PeerAddr>,
+    /// The centrals whose private addresses the chip resolves, and the privacy mode of each;
+    /// `None` while resolution is off.
+    resolving: Option<Vec<(PeerAddr, PrivacyMode)>>,
+    /// The mode [`BondOp::Resolve`] leaves its centrals in.
+    pub privacy: PrivacyMode,
+    /// The chip refuses [`BondOp::Resolve`].
+    pub resolve_refused: bool,
     pub notes: Vec<(Instant, Note)>,
 }
 
@@ -293,6 +303,9 @@ impl Fake {
             lose: 0,
             lose_timeouts: false,
             whitelist: Vec::new(),
+            resolving: None,
+            privacy: PrivacyMode::Device,
+            resolve_refused: false,
             notes: Vec::new(),
         }
     }
@@ -324,9 +337,14 @@ impl Fake {
         self.phones.iter().filter(|p| matches!(p.phone.keys, Keys::Bonded | Keys::PhoneLost)).map(|p| p.phone.addr)
     }
 
-    /// Whether advertising on air would take `addr`'s connection.
-    fn admits(&self, addr: PeerAddr) -> bool {
-        self.advertising().is_some_and(|a| !a.filters() || self.whitelist.contains(&addr))
+    /// Whether advertising on air would take `phone`'s connection: filtered, by the identity its
+    /// address is or resolves to, and never from the identity address of a central resolved in
+    /// network privacy mode (Core Vol 6 Part B §4.7).
+    fn admits(&self, phone: &Phone) -> bool {
+        let mode = self.resolving.iter().flatten().find(|(a, _)| *a == phone.addr).map(|(_, mode)| *mode);
+        let known = !phone.private || mode.is_some();
+        let taken = phone.private || mode != Some(PrivacyMode::Network);
+        self.advertising().is_some_and(|a| taken && (!a.filters() || known && self.whitelist.contains(&phone.addr)))
     }
 
     /// Connectable advertising on air.
@@ -445,7 +463,7 @@ impl Fake {
     /// A phone wanting to connect; it connects at the next advertising event.
     pub fn phone_arrives(&mut self, phone: Phone) -> usize {
         let i = self.phones.iter().position(|p| p.phone.addr == phone.addr).unwrap_or_else(|| {
-            self.phones.push(PhoneState { phone, wants: false, link: None, console: false });
+            self.phones.push(PhoneState { phone, on_air: phone.addr, wants: false, link: None, console: false });
             self.phones.len() - 1
         });
         let p = &mut self.phones[i];
@@ -642,6 +660,21 @@ impl Fake {
                     return Err(refused(&op, None, BleStatus::COMMAND_DISALLOWED));
                 }
                 self.whitelist = self.bonded().collect();
+                let id = self.accept(op);
+                self.done_after(id, ms(1), Ok(Outcome::Done));
+                Ok(id)
+            }
+            // Nor can the resolving list while the radio is in use (Core Vol 4 Part E §7.8.44).
+            Op::Bonds(BondOp::Resolve) => {
+                if self.resolve_refused {
+                    return Err(refused(&op, None, BleStatus::UNKNOWN_HCI_COMMAND));
+                }
+                let a = self.acts.get();
+                let scan_ending = self.agenda.iter().any(|Reverse((_, _, Item(what)))| matches!(what, Do::Emit(RadioEvent::ScanDone)));
+                if a.advertising.is_some() || a.scanning.is_some() || scan_ending || a.initiating.is_some() {
+                    return Err(refused(&op, None, BleStatus::COMMAND_DISALLOWED));
+                }
+                self.resolving = Some(self.bonded().map(|a| (a, self.privacy)).collect());
                 let id = self.accept(op);
                 self.done_after(id, ms(1), Ok(Outcome::Done));
                 Ok(id)
@@ -1128,7 +1161,7 @@ impl Fake {
     /// Whether phone `i` would connect to the advertising on air.
     fn would_connect(&self, i: usize) -> bool {
         let p = &self.phones[i];
-        p.wants && p.link.is_none() && self.power == Power::Ready && self.admits(p.phone.addr)
+        p.wants && p.link.is_none() && self.power == Power::Ready && self.admits(&p.phone)
     }
 
     fn try_phone(&mut self, i: usize) {
@@ -1151,11 +1184,18 @@ impl Fake {
         if Scheduler.admit(self.acts.get(), &Change::PeripheralUp).is_err() {
             return;
         }
+        let peer = if p.phone.private {
+            let [lo, hi] = self.next_handle.to_le_bytes();
+            PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([lo, hi, p.phone.addr.addr.raw()[0], 0x99, 0x99, 0x59]) }
+        } else {
+            p.phone.addr
+        };
+        self.phones[i].on_air = peer;
         let params = p.phone.connects();
         let Some(h) = self.new_link(LeConnRole::Peripheral, Peer::Phone(i), params, None) else { return };
         self.phones[i].link = Some(h);
         self.settle(Change::PeripheralUp);
-        self.emit(RadioEvent::LinkUp { link: h, role: LeConnRole::Peripheral, peer: p.phone.addr, params: Some(params) });
+        self.emit(RadioEvent::LinkUp { link: h, role: LeConnRole::Peripheral, peer, params: Some(params) });
         if let Some(((lo, hi), rx)) = p.phone.data_length() {
             self.later(lo, hi, Do::Emit(data_length(h, rx)));
         }
@@ -1426,7 +1466,7 @@ impl Fake {
 
     fn peer_addr(&self, p: Peer) -> PeerAddr {
         match p {
-            Peer::Phone(i) => self.phones[i].phone.addr,
+            Peer::Phone(i) => self.phones[i].on_air,
             Peer::Sensor(i) => self.sensors[i].sensor.addr,
         }
     }
@@ -1440,6 +1480,7 @@ impl Fake {
         self.out.clear();
         self.initiating = None;
         self.whitelist.clear();
+        self.resolving = None;
         self.scan_gen += 1;
         for p in &mut self.phones {
             p.link = None;
@@ -1567,7 +1608,8 @@ mod tests {
     #[should_panic(expected = "refused PeripheralDown")]
     fn a_peripheral_link_the_state_never_held_is_caught_as_it_goes() {
         let mut f = Fake::new(1);
-        f.phones.push(PhoneState { phone: Phone::new(Os::Linux, 1), wants: false, link: None, console: false });
+        let phone = Phone::new(Os::Linux, 1);
+        f.phones.push(PhoneState { phone, on_air: phone.addr, wants: false, link: None, console: false });
         let h = up(&mut f, LeConnRole::Peripheral, Peer::Phone(0), None);
         f.link_down(h, Reason::CONN_TIMEOUT);
     }

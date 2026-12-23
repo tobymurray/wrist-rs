@@ -1,8 +1,12 @@
 //! The core's operations as BlueNRG-2 commands.
 
-use bluenrg2::{ad, adv_filter_policy, adv_type, filter_duplicates, gap_proc, opcode, uuid_type, AddrKind};
+use bluenrg2::{ad, adv_filter_policy, adv_type, bonded_devices, filter_duplicates, gap_proc, opcode, uuid_type, AddrKind, Address};
+use wrist_ble::bt_hci::cmd::le::{LeSetAddrResolutionEnable, LeSetPrivacyMode};
+use wrist_ble::bt_hci::cmd::Cmd as _;
+use wrist_ble::bt_hci::param::PrivacyMode;
 use wrist_ble::{BluetoothUuid, BondOp, Cccd, ConnHandle, DisconnectReason, DiscoverWhat, LeConnRole, Op, OpKind, ScanDuty};
 
+use crate::bonds::Listing;
 use crate::events::Translator;
 use crate::gatt::{self, Handles};
 
@@ -39,6 +43,35 @@ const WHITELIST_ONLY: u8 = 0x03;
 /// `bluenrg1_gap_aci.h`).
 pub const ACI_GAP_CONFIGURE_WHITELIST: u16 = 0xFC92;
 
+/// Bonded centrals put in the chip's resolving list with the keys it keeps of them: how many, each
+/// one's identity address type and address, then 1 to clear the list first (ST's
+/// `bluenrg1_gap_aci.h`).
+pub const ACI_GAP_ADD_DEVICES_TO_RESOLVING_LIST: u16 = 0xFCA9;
+
+/// The commands that carry out [`BondOp::Resolve`] for `bonds`, each with its name for the console,
+/// to be sent in order while each is accepted.
+pub fn resolving(bonds: &Listing) -> impl Iterator<Item = (&'static str, Command)> + '_ {
+    let enable = |on: bool| Command::fixed(RESOLVE, [u8::from(on)]);
+    let list = Command::new(ACI_GAP_ADD_DEVICES_TO_RESOLVING_LIST, &[bonds.params(), &[1]]).map(|c| ("list", c));
+    // In network privacy mode a listed central's identity address is refused (Core Vol 6 Part B §4.7).
+    let mode = |bond: Address| {
+        let mut p = [PrivacyMode::Device as u8; 8];
+        p[0] = bond.kind.as_raw();
+        p[1..7].copy_from_slice(bond.addr.raw());
+        ("mode", Command::fixed(LeSetPrivacyMode::OPCODE.to_raw(), p))
+    };
+    // Off until the last, so that a list left half made is not used.
+    [("off", enable(false))].into_iter().chain(list).chain(bonded_devices(bonds.params()).map(mode)).chain([("on", enable(true))])
+}
+
+/// Whether `opcode` is one of [`resolving`]'s.
+#[must_use]
+pub fn resolves(opcode: u16) -> bool {
+    [RESOLVE, ACI_GAP_ADD_DEVICES_TO_RESOLVING_LIST, LeSetPrivacyMode::OPCODE.to_raw()].contains(&opcode)
+}
+
+const RESOLVE: u16 = LeSetAddrResolutionEnable::OPCODE.to_raw();
+
 /// The longest complete local name the chip's advertisement holds beside its flags and TX power (PM0257 Table 43).
 pub const MAX_NAME: usize = 31 - 3 - 3 - 2;
 
@@ -71,10 +104,11 @@ pub enum Carrier {
     Read,
     Write,
     AdmitBonds,
+    ResolveBonds,
 }
 
 impl Carrier {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Advertise,
         Self::AdvertiseToBonded,
         Self::StopAdvertising,
@@ -98,6 +132,7 @@ impl Carrier {
         Self::Read,
         Self::Write,
         Self::AdmitBonds,
+        Self::ResolveBonds,
     ];
 
     /// The command's opcode, and the procedure its first parameter names where the opcode ends
@@ -128,6 +163,7 @@ impl Carrier {
             Self::Read => (opcode::ACI_GATT_READ_CHAR_VALUE, None),
             Self::Write => (opcode::ACI_GATT_WRITE_CHAR_VALUE, None),
             Self::AdmitBonds => (ACI_GAP_CONFIGURE_WHITELIST, None),
+            Self::ResolveBonds => (RESOLVE, Some(1)),
         }
     }
 
@@ -149,7 +185,7 @@ impl Carrier {
             Self::Subscribe => OpKind::Subscribe,
             Self::Read => OpKind::Read,
             Self::Write => OpKind::Write,
-            Self::AdmitBonds => OpKind::Bonds,
+            Self::AdmitBonds | Self::ResolveBonds => OpKind::Bonds,
         }
     }
 
@@ -179,6 +215,7 @@ impl Carrier {
             Self::Read => "read",
             Self::Write => "write",
             Self::AdmitBonds => "take the bonded centrals",
+            Self::ResolveBonds => "resolve the bonded centrals",
         }
     }
 
@@ -291,6 +328,8 @@ fn carried(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnRole>
             &[&p.interval.min().as_u16().to_le_bytes(), &p.interval.max().as_u16().to_le_bytes(), &[AddrKind::RANDOM.as_raw(), WHITELIST_ONLY]],
         ),
         Op::Bonds(BondOp::Admit) => Carrier::AdmitBonds.command(&[]),
+        // The last of [`resolving`]'s.
+        Op::Bonds(BondOp::Resolve) => Carrier::ResolveBonds.command(&[]),
         Op::Advertise(Some(p)) if p.connectable() && name.len() <= MAX_NAME => {
             let name_len = u8::try_from(name.len() + 1).ok()?;
             // Interval min and max, own address type, filter policy, the name as AD data, no

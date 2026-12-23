@@ -1115,3 +1115,46 @@ fn filtered_advertising_answers_only_the_bonds_the_whitelist_was_made_from() {
     f.submit(Op::Advertise(Some(ADV_100))).unwrap();
     assert!(f.submit(admit).is_ok());
 }
+
+/// A link does not count as the radio busy.
+#[test]
+fn private_addresses_are_set_with_the_radio_idle() {
+    let resolve = Op::Bonds(wrist_ble::BondOp::Resolve);
+    for busy in [Op::Advertise(Some(ADV_100)), Op::Scan(Some(SCAN_30)), Op::Connect(Sensor::strap(1).addr, conn(40))] {
+        let mut f = ready(1);
+        f.submit(busy).unwrap();
+        assert_eq!(f.submit(resolve).map_err(|e| e.native), Err(u16::from(BleStatus::COMMAND_DISALLOWED.into_inner())), "{busy:?}");
+    }
+    // A scan stopped is still the radio's until its end.
+    let mut f = ready(1);
+    f.submit(Op::Scan(Some(SCAN_30))).unwrap();
+    f.submit(Op::Scan(None)).unwrap();
+    assert!(f.submit(resolve).is_err());
+    until(&mut f, |e| (*e == RadioEvent::ScanDone).then_some(()));
+    assert!(f.submit(resolve).is_ok());
+    let mut f = ready(1);
+    f.phone_arrives(Phone::new(Os::Android, 1));
+    f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+    run(&mut f, 20_000);
+    assert_eq!((f.phone_links().count(), f.advertising()), (1, None));
+    assert!(f.submit(resolve).is_ok());
+}
+
+/// A snapshot has the address its link came from.
+#[test]
+fn a_private_central_links_from_a_new_address_each_time() {
+    let mut f = ready(1);
+    let mut from = |phone: Phone| {
+        let i = f.phone_arrives(phone);
+        f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+        let at = until(&mut f, |e| if let RadioEvent::LinkUp { peer, .. } = e { Some(*peer) } else { None }).1;
+        assert_eq!(f.snapshot().links.iter().flatten().map(|l| l.peer).collect::<Vec<_>>(), [at]);
+        f.phone_leaves(i);
+        until(&mut f, |e| matches!(e, RadioEvent::LinkDown { .. }).then_some(()));
+        at
+    };
+    let (own, private) = (Phone::new(Os::Android, 1), Phone { private: true, ..Phone::new(Os::Android17, 2) });
+    let seen = [from(private), from(private), private.addr];
+    assert!(seen[0] != seen[1] && !seen[..2].contains(&seen[2]), "{seen:?}");
+    assert_eq!(from(own), own.addr);
+}

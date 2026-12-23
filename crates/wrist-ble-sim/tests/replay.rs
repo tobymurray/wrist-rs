@@ -221,6 +221,7 @@ fn recorded_bonds_and_pairing_decide_who_may_pair() {
         (&["B 01", &open, "B 02"], false),
         (&["B 01", &ended], true),
         (&["B 01", "w 01"], true),
+        (&["B 01", "w 02"], true),
     ] {
         let capture = cable_recording(records);
         let up: u64 = capture.lines().find(|l| l.ends_with(" e 04FF06000801080000")).and_then(|l| l.split_whitespace().nth(2)?.parse().ok()).unwrap();
@@ -236,7 +237,7 @@ fn recorded_bonds_and_pairing_decide_who_may_pair() {
     let r = replay(&capture);
     assert!(!r.core_ops.iter().any(|&(t, op)| t >= at && matches!(op, Op::Advertise(Some(a)) if a.connectable())), "{:?}", r.core_ops);
     assert_eq!(r.unreadable_records, 0);
-    for bad in ["B 0100", "w 02", "w 0100", "w 0000000000000000", "w 020000000000000000", "w 00000000000000000000"] {
+    for bad in ["B 0100", "w 03", "w 0100", "w 0000000000000000", "w 030000000000000000", "w 00000000000000000000"] {
         assert_eq!(replay(&cable_recording(&[bad])).unreadable_records, 1, "{bad}");
     }
     // A window past any clock is read, and never ends.
@@ -268,7 +269,7 @@ fn advertising_withdrawn_at_the_first_read_replays_as_it_went() {
     for (kept, driver, admits) in [
         ("B 04", format!("{whitelist}\n{sent}\n{reply}"), vec![wrist_ble::Admits::Anyone, wrist_ble::Admits::Bonded]),
         // The wearer opens pairing before the advertising the whitelist waited for is sent.
-        ("B 04", format!("{whitelist}\n5.206 [trace] 662402 w 01A2DA0C0000000000\n{sent}\n{reply}"), vec![wrist_ble::Admits::Anyone, wrist_ble::Admits::Bonded, wrist_ble::Admits::Anyone]),
+        ("B 04", format!("{whitelist}\n5.206 [trace] 662402 c 012D200101\n5.206 [trace] 662402 e 040E04012D2000\n5.206 [trace] 662402 w 01A2DA0C0000000000\n{sent}\n{reply}"), vec![wrist_ble::Admits::Anyone, wrist_ble::Admits::Bonded, wrist_ble::Admits::Anyone]),
         // The power changes before the advertising is sent, and its interval with it.
         ("B 00", format!("5.206 [trace] 662391 g 0100\n{}\n{reply}", sent.replacen("0183FC1100A000A000", "0183FC110064066406", 1)), vec![wrist_ble::Admits::Anyone; 2]),
         ("B 04", format!("{sent}\n{reply}"), vec![wrist_ble::Admits::Anyone]),
@@ -282,7 +283,8 @@ fn advertising_withdrawn_at_the_first_read_replays_as_it_went() {
     }
 }
 
-/// The driver's whitelist command is the core's `Bonds` operation, tallied on both sides.
+/// The driver's whitelist command, and the one that then resolves its centrals' private addresses,
+/// are the core's `Bonds` operations, tallied on both sides.
 #[test]
 fn the_drivers_whitelist_is_the_cores_bonds_operation() {
     // Up to the radio's restart, after which the chip takes the list again.
@@ -290,10 +292,29 @@ fn the_drivers_whitelist_is_the_cores_bonds_operation() {
     let capture = &capture[..capture.find("== radio off while connected").unwrap()];
     let advertise = capture.lines().find(|l| l.contains(" 694944 c ")).unwrap();
     let stamp = advertise.split(" c ").next().unwrap();
-    let whitelist = format!("{stamp} c 0192FC00\n{stamp} e 040E040192FC00\n{advertise}");
+    let whitelist = format!("{stamp} c 0192FC00\n{stamp} e 040E040192FC00\n{stamp} c 012D200101\n{stamp} e 040E04012D2000\n{advertise}");
     let r = replay(&capture.replacen(advertise, &whitelist, 1));
-    assert_eq!(r.tally.get("Bonds"), Some(&(1, 1)), "{}", r.render(false));
+    assert_eq!(r.tally.get("Bonds"), Some(&(2, 2)), "{}", r.render(false));
     assert!(r.driver_ops.iter().any(|&(at, op)| at == 694_944 && op == DriverOp::Other(OpKind::Bonds)));
+}
+
+/// In the capture and in a fixture cut from it.
+#[test]
+fn private_addresses_refused_at_any_command_are_refused_to_the_core() {
+    let capture = cable_recording(&["B 01"]);
+    let advertise = capture.lines().find(|l| l.contains(" 694944 c ")).unwrap();
+    let stamp = advertise.split(" c ").next().unwrap();
+    let taken = ["c 012D200100", "e 040E04012D2000", "c 01A9FC020001", "e 040E0401A9FC00", "c 014E20080001020304050601", "e 040E04014E2000", "c 012D200101", "e 040E04012D2000"];
+    let asked = |steps: &[&str]| {
+        let lines: Vec<String> = ["c 0192FC00", "e 040E040192FC00"].iter().chain(steps).map(|r| format!("{stamp} {r}")).collect();
+        let capture = capture.replacen(advertise, &format!("{}\n{advertise}\n{stamp} e 040E040183FC00", lines.join("\n")), 1);
+        [replay(&capture), replay(&wrist_ble_sim::fixture::fixture(&capture))]
+            .map(|r| r.core_ops.iter().filter(|&&(at, op)| (694_944..700_000).contains(&at) && op == Op::Bonds(wrist_ble::BondOp::Resolve)).count())
+    };
+    assert_eq!(asked(&taken), [1, 1]);
+    for (last, refused) in [(1, "e 040E04012D200C"), (3, "e 040E0401A9FC0C"), (5, "e 040E04014E200C")] {
+        assert_eq!(asked(&[&taken[..last], &[refused]].concat()), [2, 2], "{refused}");
+    }
 }
 
 /// A window recorded after a reset ends where the watch's did, on the watch's own clock, and the
