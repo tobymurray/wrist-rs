@@ -393,7 +393,8 @@ fn another_phones_link_neither_ends_nor_prolongs_a_compared_pairings_hold() {
     }
 }
 
-/// A tap while the link is still being dropped towards a stop is kept until the stop, then acted on.
+/// A tap while the link is still being dropped towards a stop shows as looking at once, and the
+/// search starts when the link is down.
 #[test]
 fn tap_to_retry_works_while_the_link_drops() {
     let goals = Goals { radio_on: true, peripherals: [Some(Want { profile: &HR, peer: strap(), priority: 0 }), None, None], ..Goals::OFF };
@@ -406,14 +407,15 @@ fn tap_to_retry_works_while_the_link_drops() {
     assert!(matches!(machine(&h).stage, Stage::Dropping { link: l, .. } if l == link), "{:?}", machine(&h));
     assert_eq!(h.ops.last(), Some(&Op::Disconnect(link, wrist_ble::DisconnectReason::RemoteUserTerminatedConn)));
     h.at(give_up + 100, Input::Retry(0));
+    assert!(matches!(status(&h.core.state, h.now).peers[0].unwrap().state, PeerState::Finding { .. }));
     h.at(give_up + 200, Input::Radio(RadioEvent::LinkDown { link, reason: Reason::CONN_TERMINATED_BY_LOCAL_HOST }));
     let m = machine(&h);
     assert!(matches!(m.stage, Stage::Seeking { .. }), "{m:?}");
-    assert_eq!(m.chosen_at, Instant(give_up + 200));
+    assert_eq!((m.chosen_at, m.attempts), (Instant(give_up + 100), 1));
     assert!(matches!(status(&h.core.state, h.now).peers[0].unwrap().state, PeerState::Finding { .. }));
     // A tap with nothing stopped is not kept for a later stop.
     h.at(give_up + 300, Input::Retry(0));
-    let stopped = Instant(give_up + 200) + GIVE_UP + Millis(10);
+    let stopped = Instant(give_up + 100) + GIVE_UP + Millis(10);
     h.at(stopped.0, Input::Tick);
     assert_eq!(machine(&h).stage, Stage::Stopped(StopReason::NotFound));
 }

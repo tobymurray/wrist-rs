@@ -177,6 +177,11 @@ impl Peripheral {
             }
             (_, Event::Unwant) => self.stage = Stage::Off,
             (Stage::Off, Event::Want) | (Stage::Stopped(_), Event::Retry) => self.fresh(now),
+            // Its link still being let go, the new search starts once that is down.
+            (Stage::Dropping { link, then: Then::Stop(_) }, Event::Retry) => {
+                self = Self::chosen(now);
+                self.drop_link(link, Then::Reconnect);
+            }
             (Stage::Stopped(StopReason::RadioBusy(_)), Event::Free) => {
                 self.heard_at = now;
                 self.slow_until = None;
@@ -321,8 +326,12 @@ impl Peripheral {
         *self = Self { stage: Stage::Live { link, since: now }, heard_at: now, ..Self::default() };
     }
 
+    fn chosen(now: Instant) -> Self {
+        Self { chosen_at: now, heard_at: now, ..Self::default() }
+    }
+
     fn fresh(&mut self, now: Instant) {
-        *self = Self { chosen_at: now, heard_at: now, ..Self::default() };
+        *self = Self::chosen(now);
         self.seek(now, 0);
     }
 
