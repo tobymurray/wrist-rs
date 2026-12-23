@@ -434,7 +434,7 @@ fn a_position_is_asked_for_with_since_or_not_at_all() {
     assert_eq!(since(b"  "), Some(0));
     assert_eq!(since(b"since 97"), Some(97));
     assert_eq!(since(b" since  18446744073709551615 "), Some(u64::MAX));
-    for bad in [&b"since"[..], b"since x", b"since -1", b"97", b"until 97"] {
+    for bad in [&b"since"[..], b"since x", b"since -1", b"97", b"until 97", b"\xff"] {
         assert_eq!(since(bad), None, "{bad:?}");
     }
 }

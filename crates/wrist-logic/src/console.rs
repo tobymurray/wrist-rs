@@ -329,7 +329,7 @@ impl<const N: usize> Log<N> {
 /// `None` for anything else.
 #[must_use]
 pub fn since(args: &[u8]) -> Option<u64> {
-    let text = core::str::from_utf8(args).unwrap_or("").trim();
+    let text = core::str::from_utf8(args).ok()?.trim();
     if text.is_empty() {
         return Some(0);
     }
