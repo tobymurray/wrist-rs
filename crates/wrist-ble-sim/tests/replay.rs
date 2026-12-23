@@ -372,7 +372,7 @@ fn host_ms(line: &str) -> Option<u64> {
     stamped(line).map(|s| s.ms)
 }
 
-fn traced(line: &str) -> Option<Trace<'_>> {
+fn traced(line: &str) -> Option<Trace> {
     trace(stamped(line)?.text)
 }
 
@@ -657,7 +657,7 @@ fn a_usb_update_answered_leaves_the_next_transfer() {
 }
 
 /// What a trace line is: `c`, `e`, `l`, `r` or `s`.
-fn kind(line: &str) -> Option<&str> {
+fn kind(line: &str) -> Option<u8> {
     traced(line).map(|t| t.kind)
 }
 
@@ -670,7 +670,7 @@ fn the_drivers_lost_read_and_snapshot_are_the_cores() {
     let r = replay(&with);
     assert_eq!(r.disagreements(), Vec::<String>::new(), "{}", r.render(false));
     assert_eq!(r.core_ops.iter().filter(|(_, op)| op.kind() == OpKind::UpdateParams).count(), 1);
-    let without: String = with.lines().filter(|l| !matches!(kind(l), Some("l" | "s"))).flat_map(|l| [l, "\n"]).collect();
+    let without: String = with.lines().filter(|l| !matches!(kind(l), Some(b'l' | b's'))).flat_map(|l| [l, "\n"]).collect();
     assert_eq!(with.lines().count(), without.lines().count() + 2);
     assert_eq!(replay(&without).disagreements().len(), 2);
 }
@@ -680,7 +680,7 @@ fn the_drivers_lost_read_and_snapshot_are_the_cores() {
 #[test]
 fn a_failed_snapshot_of_the_drivers_is_none() {
     let with = fixture("bluez-lost-read.log");
-    let taken = with.lines().find(|l| kind(l) == Some("s")).unwrap();
+    let taken = with.lines().find(|l| kind(l) == Some(b's')).unwrap();
     let failed = taken.rsplit_once(' ').unwrap().0;
     let r = replay(&with.replace(taken, failed));
     // and its retry is never answered.
@@ -692,7 +692,7 @@ fn a_failed_snapshot_of_the_drivers_is_none() {
 
 /// The chip's own report of lost events in the driver's lost read's place.
 fn chip_lost(capture: &str) -> String {
-    let lost = capture.lines().find(|l| kind(l) == Some("l")).unwrap();
+    let lost = capture.lines().find(|l| kind(l) == Some(b'l')).unwrap();
     capture.replace(lost, &format!("{} e 04FF0A02000100000000000000", lost.strip_suffix(" l").unwrap()))
 }
 
@@ -707,7 +707,7 @@ fn a_driven_cores_snapshots_are_the_drivers_however_the_loss_was_seen() {
     let driven = chip_lost(&fixture("bluez-lost-read.log"));
     let r = replay(&driven);
     assert_eq!((r.disagreements(), snapshots(&r)), (Vec::<String>::new(), 1), "{}", r.render(false));
-    let taken = driven.lines().find(|l| kind(l) == Some("s")).unwrap();
+    let taken = driven.lines().find(|l| kind(l) == Some(b's')).unwrap();
     let r = replay(&driven.replace(taken, ""));
     assert_eq!((snapshots(&r), r.unanswered_snapshots), (0, 1));
     let fresh = fixture("bluez-lost-read.log");
@@ -724,7 +724,7 @@ fn a_driven_cores_snapshots_are_the_drivers_however_the_loss_was_seen() {
 #[test]
 fn a_start_the_capture_missed_is_taken_as_driven() {
     let driven = chip_lost(&fixture("bluez-lost-read.log"));
-    let unmarked: String = driven.lines().filter(|l| kind(l) != Some("m")).flat_map(|l| [l, "\n"]).collect();
+    let unmarked: String = driven.lines().filter(|l| kind(l) != Some(b'm')).flat_map(|l| [l, "\n"]).collect();
     assert_eq!(replay(&unmarked).disagreements(), Vec::<String>::new());
     let ready = driven.lines().position(|l| l.ends_with(" b 04FF03010001")).unwrap();
     let first: Vec<&str> = driven.lines().collect();

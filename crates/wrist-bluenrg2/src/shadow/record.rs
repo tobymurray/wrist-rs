@@ -18,47 +18,6 @@ pub const NOTIFY_KEPT: usize = 10;
 /// A record's header: its length, its time in ms, its kind, and its bytes before cutting.
 const HEADER: usize = 1 + 8 + 1 + 2;
 
-/// A command to the chip, an event from it, its reset and the boot that reset asked for, whether
-/// the core drives, a lost read, a snapshot, as `ble-trace` names them.
-pub const COMMAND: u8 = b'c';
-pub const EVENT: u8 = b'e';
-pub const RESET: u8 = b'r';
-pub const BOOT: u8 = b'b';
-pub const MODE: u8 = b'm';
-pub const LOST: u8 = b'l';
-pub const SNAPSHOT: u8 = b's';
-/// The core's goals ([`encode_goals`]), its timing (power, transfer), the radio on or off, the
-/// comparison's answer ([`encode_answer`]), the driver's passkey ([`encode_passkey`]),
-/// `ble interval now` (min, max), `ble disconnect`, and a link's pairing refused ([`encode_link`]).
-pub const GOALS: u8 = b'G';
-pub const TIMING: u8 = b'g';
-pub const RADIO: u8 = b'o';
-pub const ANSWER: u8 = b'a';
-pub const PASSKEY: u8 = b'k';
-pub const INTERVAL_NOW: u8 = b'i';
-pub const DISCONNECT: u8 = b'd';
-pub const REFUSE: u8 = b'n';
-/// The core's whitelist and pairing window ([`wrist_ble::policy::engine::Core::pairing_record`]),
-/// and how many bonds the driver read the chip keeps, with no count for a read that failed.
-pub const PAIRING: u8 = b'w';
-pub const BONDS: u8 = b'B';
-/// Records the ring refused while a dump read it, and how many: the core's inputs are not
-/// whole across it.
-pub const GAP: u8 = b'x';
-/// The driver's bring-up stopped short, and the user's ask for the radio again after a fault.
-pub const START_FAILED: u8 = b'f';
-pub const RETRY: u8 = b'y';
-/// The user asked to try a stopped peripheral again: its slot.
-pub const PEER_RETRY: u8 = b'p';
-/// `ble selftest` or a probe takes the chip (1) or gives it back (0): [`crate::shadow::Shadow::testing`].
-pub const SELFTEST: u8 = b't';
-/// The core's own view of the chip, as [`super::trace::encode`] writes a snapshot, and of each
-/// slot's phone link ([`wrist_ble::policy::engine::Core::phone_record`]), each as it changes.
-pub const VIEW: u8 = b'v';
-pub const PHONES: [u8; MAX_PHONES] = *b"PQ";
-/// Each slot's wanted peripheral's link ([`wrist_ble::policy::engine::Core::central_record`]).
-pub const CENTRALS: [u8; MAX_PERIPHERALS] = *b"CDE";
-
 /// What a record's bytes are, which its kind says ([`RECORDS`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
@@ -93,38 +52,65 @@ pub enum Codec {
     Core,
 }
 
-/// Every kind of record and what its bytes are: the recorder keeps no other kind, and the replay
-/// reads each by its codec.
-pub const RECORDS: [(u8, Codec); 28] = [
-    (COMMAND, Codec::Chip),
-    (EVENT, Codec::Chip),
-    (RESET, Codec::Empty),
-    (BOOT, Codec::Chip),
-    (MODE, Codec::Flag),
-    (LOST, Codec::Empty),
-    (SNAPSHOT, Codec::Snapshot),
-    (GOALS, Codec::Goals),
-    (TIMING, Codec::Timing),
-    (RADIO, Codec::Flag),
-    (ANSWER, Codec::Answer),
-    (PASSKEY, Codec::Passkey),
-    (INTERVAL_NOW, Codec::Interval),
-    (DISCONNECT, Codec::Empty),
-    (REFUSE, Codec::Link),
-    (PAIRING, Codec::Core),
-    (BONDS, Codec::Bonds),
-    (GAP, Codec::Gap),
-    (START_FAILED, Codec::Empty),
-    (RETRY, Codec::Empty),
-    (SELFTEST, Codec::Flag),
-    (PEER_RETRY, Codec::Slot),
-    (VIEW, Codec::Snapshot),
-    (PHONES[0], Codec::Core),
-    (PHONES[1], Codec::Core),
-    (CENTRALS[0], Codec::Core),
-    (CENTRALS[1], Codec::Core),
-    (CENTRALS[2], Codec::Core),
-];
+/// Each kind of record, named once with its codec: a kind has no other way to be named.
+macro_rules! records {
+    ($($(#[$doc:meta])* $name:ident = $kind:literal => $codec:ident,)*) => {
+        $($(#[$doc])* pub const $name: u8 = $kind;)*
+
+        /// Every kind of record and what its bytes are: the recorder keeps no other kind, and the
+        /// replay reads each by its codec.
+        pub const RECORDS: [(u8, Codec); [$($kind),*].len()] = [$(($kind, Codec::$codec)),*];
+    };
+}
+
+records! {
+    /// A command to the chip, an event from it, its reset and the boot that reset asked for,
+    /// whether the core drives, a lost read, a snapshot, as `ble-trace` names them.
+    COMMAND = b'c' => Chip,
+    EVENT = b'e' => Chip,
+    RESET = b'r' => Empty,
+    BOOT = b'b' => Chip,
+    MODE = b'm' => Flag,
+    LOST = b'l' => Empty,
+    SNAPSHOT = b's' => Snapshot,
+    /// The core's goals, its timing, the radio on or off, the comparison's answer, the driver's
+    /// passkey, `ble interval now`, `ble disconnect`, and a link's pairing refused.
+    GOALS = b'G' => Goals,
+    TIMING = b'g' => Timing,
+    RADIO = b'o' => Flag,
+    ANSWER = b'a' => Answer,
+    PASSKEY = b'k' => Passkey,
+    INTERVAL_NOW = b'i' => Interval,
+    DISCONNECT = b'd' => Empty,
+    REFUSE = b'n' => Link,
+    /// The core's whitelist and pairing window ([`wrist_ble::policy::engine::Core::pairing_record`]),
+    /// and how many bonds the driver read the chip keeps.
+    PAIRING = b'w' => Core,
+    BONDS = b'B' => Bonds,
+    /// Records the ring refused while a dump read it: the core's inputs are not whole across it.
+    GAP = b'x' => Gap,
+    /// The driver's bring-up stopped short, and the user's ask for the radio again after a fault.
+    START_FAILED = b'f' => Empty,
+    RETRY = b'y' => Empty,
+    /// The user asked to try a stopped peripheral again.
+    PEER_RETRY = b'p' => Slot,
+    /// `ble selftest` or a probe takes the chip or gives it back: [`crate::shadow::Shadow::testing`].
+    SELFTEST = b't' => Flag,
+    /// The core's own view of the chip, and of each slot's phone link
+    /// ([`wrist_ble::policy::engine::Core::phone_record`]), each as it changes.
+    VIEW = b'v' => Snapshot,
+    PHONE_0 = b'P' => Core,
+    PHONE_1 = b'Q' => Core,
+    /// Each slot's wanted peripheral's link ([`wrist_ble::policy::engine::Core::central_record`]).
+    CENTRAL_0 = b'C' => Core,
+    CENTRAL_1 = b'D' => Core,
+    CENTRAL_2 = b'E' => Core,
+}
+
+/// Each phone slot's link record.
+pub const PHONES: [u8; MAX_PHONES] = [PHONE_0, PHONE_1];
+/// Each peripheral slot's link record.
+pub const CENTRALS: [u8; MAX_PERIPHERALS] = [CENTRAL_0, CENTRAL_1, CENTRAL_2];
 
 /// Every kind of record, as [`Ring::next`] reads them.
 pub const KINDS: [u8; RECORDS.len()] = {
@@ -482,16 +468,10 @@ impl Dump {
         Some(Record { mark: Mark::Dump, ..r })
     }
 
-    /// Where the next dump should start.
-    #[must_use]
-    pub fn at(&self) -> u64 {
-        self.at
-    }
-
-    /// The bytes lost to this dump.
-    #[must_use]
-    pub fn lost(&self) -> u64 {
-        self.lost
+    /// The ring let go again at `ms` ([`Ring::release`]), and the dump's last line, with `dropped`
+    /// of its lines lost on the way out.
+    pub fn end<const N: usize>(&self, ring: &mut Ring<N>, ms: u64, dropped: u32) -> DumpEnd {
+        DumpEnd { next: self.at, at_ms: ms, lost: self.lost, refused: ring.release(ms), dropped }
     }
 }
 
@@ -720,6 +700,29 @@ impl DumpEnd {
             end.dropped = n.parse().ok()?;
         }
         part.is_none().then_some(end)
+    }
+}
+
+/// How many trace lines the live mirror dropped since it last said so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MirrorDropped(pub u32);
+
+impl MirrorDropped {
+    const START: &str = "[ble] trace lines dropped ";
+
+    /// `[ble] trace lines dropped <n>`, without the line's end.
+    ///
+    /// # Errors
+    ///
+    /// Only those of `w`.
+    pub fn write<W: Write>(&self, w: &mut W) -> fmt::Result {
+        write!(w, "{}{}", Self::START, self.0)
+    }
+
+    /// The count [`Self::write`] wrote as `line`; `None` if it is not one.
+    #[must_use]
+    pub fn read(line: &str) -> Option<Self> {
+        line.trim().strip_prefix(Self::START)?.parse().ok().map(Self)
     }
 }
 

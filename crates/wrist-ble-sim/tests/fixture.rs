@@ -331,8 +331,9 @@ fn the_drivers_lost_reads_and_snapshots_are_kept() {
     }
     assert_eq!(keep("1.000 [trace] 5 m 01").as_deref(), Some("1.000 [trace] 5 m 01"));
     assert_eq!(keep("1.000 [trace] 5 m 00").as_deref(), Some("1.000 [trace] 5 m 00"));
-    assert_eq!(keep("1.000 [trace] 5 m 02"), None);
-    assert_eq!(keep("1.000 [trace] 5 m"), None);
+    // Kept as the replay reads it, as the other flags are: an unreadable one counted there too.
+    assert_eq!(keep("1.000 [trace] 5 m 02").as_deref(), Some("1.000 [trace] 5 m 02"));
+    assert_eq!(keep("1.000 [trace] 5 m").as_deref(), Some("1.000 [trace] 5 m"));
 }
 
 #[test]
@@ -360,13 +361,14 @@ fn a_trace_line_the_replay_cannot_read_is_dropped() {
 }
 
 /// A `ble dump` line has no host stamp: it is kept, stamped with the watch's own milliseconds,
-/// and so are the recorder's goal records; other unstamped text is not.
+/// and so are the recorder's goal records and the dump's last line; other unstamped text is not.
 #[test]
 fn a_dumped_line_is_stamped_with_the_watchs_time() {
     assert_eq!(keep("[trace] 5 r").as_deref(), Some("0.005 [trace] 5 r"));
     assert_eq!(keep("[trace] 12345 G 03").as_deref(), Some("12.345 [trace] 12345 G 03"));
     assert_eq!(keep("[trace] 12345 g 0100").as_deref(), Some("12.345 [trace] 12345 g 0100"));
     assert_eq!(keep("[ble] dump next 4973"), None);
+    assert_eq!(keep("[ble] dump next 4973 at 12.345").as_deref(), Some("12.345 [ble] dump next 4973 at 12.345"));
 }
 
 #[test]

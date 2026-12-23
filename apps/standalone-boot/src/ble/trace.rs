@@ -10,7 +10,9 @@ use core::sync::atomic::Ordering;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_time::Instant;
-use wrist_bluenrg2::shadow::record::{self, Dump, DumpEnd, Record, Ring};
+use wrist_bluenrg2::shadow::record::{self, Dump, Record, Ring};
+#[cfg(feature = "ble-trace")]
+use wrist_bluenrg2::shadow::record::MirrorDropped;
 
 use crate::uart::Uart;
 
@@ -30,6 +32,10 @@ pub(super) fn snapshot(s: Option<&wrist_ble::Snapshot>) {
 /// was stamped with, for the input it records to be fed at.
 pub(super) fn push(kind: u8, p: &[u8]) -> wrist_ble::Instant {
     let ms = Instant::now().as_millis();
+    // The ring keeps none, so neither does the mirror.
+    if record::codec(kind).is_none() {
+        return wrist_ble::Instant(ms);
+    }
     let keep = record::kept(kind, p);
     RECORDS.lock(|r| r.borrow_mut().push_kept(ms, kind, p, keep));
     #[cfg(feature = "ble-trace")]
@@ -38,7 +44,8 @@ pub(super) fn push(kind: u8, p: &[u8]) -> wrist_ble::Instant {
         let dropped = DROPPED.load(Ordering::Relaxed);
         if dropped > 0 {
             let mut line = Line::new();
-            let _ = write!(line, "[ble] trace lines dropped {dropped}\r\n");
+            let _ = MirrorDropped(dropped).write(&mut line);
+            line.push(b"\r\n");
             if !crate::console::usb_only(line.bytes()) {
                 DROPPED.fetch_add(1, Ordering::Relaxed);
                 return wrist_ble::Instant(ms);
@@ -75,9 +82,9 @@ pub async fn dump(args: &[u8], uart: Uart) {
         dropped += write_record(uart, &r).await;
     }
     let ms = Instant::now().as_millis();
-    let refused = RECORDS.lock(|r| r.borrow_mut().release(ms));
+    let end = RECORDS.lock(|r| dump.end(&mut r.borrow_mut(), ms, dropped));
     let mut line = Line::new();
-    let _ = DumpEnd { next: dump.at(), at_ms: ms, lost: dump.lost(), refused, dropped }.write(&mut line);
+    let _ = end.write(&mut line);
     line.push(b"\r\n");
     crate::journal::replay(uart, line.len, || uart.write_bytes(line.bytes())).await;
 }

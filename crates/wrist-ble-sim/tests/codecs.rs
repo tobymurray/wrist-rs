@@ -13,7 +13,7 @@ use wrist_ble::{
 };
 use wrist_ble_sim::capture;
 use wrist_ble_sim::replay::replay;
-use wrist_bluenrg2::shadow::record::{self, Codec, DumpEnd, Next, Ring, GOALS_MAX, KINDS, RECORDS};
+use wrist_bluenrg2::shadow::record::{self, Codec, DumpEnd, MirrorDropped, Next, Ring, GOALS_MAX, KINDS, RECORDS};
 use wrist_bluenrg2::shadow::trace;
 
 fn fixture(name: &str) -> String {
@@ -36,7 +36,7 @@ fn captured(kind: u8) -> Vec<u8> {
         .find_map(|l| {
             let text = capture::stamped(&l).map_or(l.as_str(), |s| s.text).trim().to_string();
             capture::trace(&text)
-                .filter(|t| t.kind.as_bytes() == [kind] && !t.cut)
+                .filter(|t| t.kind == kind && !t.cut)
                 .and_then(|t| t.packet)
         })
         .unwrap_or_else(|| panic!("no {} record in the fixtures", char::from(kind)))
@@ -88,23 +88,32 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// `bluez-cable.log` with one more record before its end.
-fn with_record(kind: u8, bytes: &[u8]) -> String {
-    let record = if bytes.is_empty() {
-        char::from(kind).to_string()
+/// `bluez-cable.log` with more records before its end.
+fn with_records(records: &[(u8, &[u8])]) -> String {
+    let mut lines = String::new();
+    for &(kind, bytes) in records {
+        let _ = write!(lines, "\n11.900 [trace] 669100 {}", char::from(kind));
+        if !bytes.is_empty() {
+            let _ = write!(lines, " {}", hex(bytes));
+        }
+    }
+    fixture("bluez-cable.log").replacen("\n17.234 == ", &format!("{lines}\n17.234 == "), 1)
+}
+
+/// A record of `kind`, where the replay reads it: a view only after a gap, which it stands for.
+fn read_as(kind: u8, bytes: &[u8]) -> String {
+    let gap = record::encode_gap(1);
+    if kind == record::VIEW {
+        with_records(&[(record::GAP, &gap), (kind, bytes)])
     } else {
-        format!("{} {}", char::from(kind), hex(bytes))
-    };
-    fixture("bluez-cable.log").replacen(
-        "\n17.234 == ",
-        &format!("\n11.900 [trace] 669100 {record}\n17.234 == "),
-        1,
-    )
+        with_records(&[(kind, bytes)])
+    }
 }
 
 /// Every kind the recorder keeps has a codec, or is the chip's own packet, and the replay reads a
-/// record of each as its codec writes it; the ring keeps no kind without one, which the replay
-/// could not read.
+/// record of each through its codec: what the codec writes is read, and bytes it never writes are
+/// not. The core's own records ([`Codec::Core`]) are read only as the core resumes them. The ring
+/// keeps no kind without a codec, and the replay reads none.
 #[test]
 fn every_kind_of_record_has_a_codec_the_replay_reads() {
     let mut kinds = KINDS.to_vec();
@@ -114,15 +123,19 @@ fn every_kind_of_record_has_a_codec_the_replay_reads() {
     assert!(RECORDS.iter().zip(KINDS).all(|(&(k, _), kind)| k == kind));
     for (kind, codec) in RECORDS {
         assert_eq!(record::codec(kind), Some(codec));
-        let r = replay(&with_record(kind, &written(kind, codec)));
+        let r = replay(&read_as(kind, &written(kind, codec)));
         assert_eq!(r.unreadable_records, 0, "{} ({codec:?})", char::from(kind));
+        if !matches!(codec, Codec::Chip | Codec::Core) {
+            let r = replay(&read_as(kind, &[0xFF; 3]));
+            assert_eq!(r.unreadable_records, 1, "{} ({codec:?}) read bytes it never writes", char::from(kind));
+        }
     }
     for kind in (0..=u8::MAX).filter(|k| !KINDS.contains(k) && k.is_ascii_alphabetic()) {
         assert_eq!(record::codec(kind), None);
         let mut ring = Ring::<64>::NEW;
         ring.push(1, kind, &[]);
         assert_eq!(ring.next(0), Next::End, "{}", char::from(kind));
-        assert_eq!(replay(&with_record(kind, &[])).unreadable_records, 1, "{}", char::from(kind));
+        assert_eq!(replay(&with_records(&[(kind, &[])])).unreadable_records, 1, "{}", char::from(kind));
     }
 }
 
@@ -235,6 +248,14 @@ proptest! {
         prop_assert!(DumpEnd::is(&line));
         prop_assert_eq!(DumpEnd::read(&line), Some(end));
     }
+
+    /// The mirror's count of lines it dropped reads back as the watch writes it.
+    #[test]
+    fn the_mirrors_dropped_lines_read_back_as_written(n: u32) {
+        let mut line = String::new();
+        MirrorDropped(n).write(&mut line).unwrap();
+        prop_assert_eq!(MirrorDropped::read(&line), Some(MirrorDropped(n)));
+    }
 }
 
 /// What a codec does not write is not read: a flag past 1, a slot past the last, bytes too many or
@@ -312,4 +333,25 @@ fn the_replay_reads_a_dumps_end_as_the_watch_writes_it() {
     assert_eq!((replay(&lost).dump_lost, replay(&lost).unreadable_records), (4096, 0));
     let unread = format!("{fixture}[ble] dump next 18751 at 125.119, 4096 bytes went\n");
     assert_eq!((replay(&unread).dumps, replay(&unread).unreadable_records), (1, 1));
+}
+
+/// A fixture keeps a dump's last line, stamped with its uptime when it has no host stamp, so its
+/// replay reads the dump as the capture's does; and it keeps each record by its codec.
+#[test]
+fn a_fixture_keeps_what_the_replay_reads_of_a_dump() {
+    let end = DumpEnd { next: 18751, at_ms: 125_119, lost: 4096, ..DumpEnd::default() };
+    let mut line = String::new();
+    end.write(&mut line).unwrap();
+    let capture = format!("{}{line}\n", fixture("watch-dump-cable.log"));
+    let (whole, kept) = (replay(&capture), replay(&wrist_ble_sim::fixture::fixture(&capture)));
+    assert_eq!((kept.dumps, kept.dump_lost), (whole.dumps, whole.dump_lost));
+    assert_eq!((whole.dumps, whole.dump_lost), (1, 4096));
+    assert_eq!(wrist_ble_sim::fixture::keep(&line), Some(format!("125.119 {line}")));
+    let mut dropped = String::new();
+    MirrorDropped(7).write(&mut dropped).unwrap();
+    assert_eq!(wrist_ble_sim::fixture::keep(&format!("1.000 {dropped}")), Some(format!("1.000 {dropped}")));
+    // Each flag kept as the replay reads it, whatever its byte.
+    for kind in ["m", "o", "t"] {
+        assert_eq!(wrist_ble_sim::fixture::keep(&format!("1.000 [trace] 1000 {kind} 02")), Some(format!("1.000 [trace] 1000 {kind} 02")));
+    }
 }

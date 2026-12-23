@@ -9,6 +9,7 @@ use bluenrg2::vendor::GATT_ATTRIBUTE_MODIFIED;
 use wrist_ble::policy::engine::CENTRAL_ADDR;
 use wrist_ble::{BdAddr, Instant};
 use wrist_bluenrg2::commands::{Carrier, CONNECT_PEER};
+use wrist_bluenrg2::shadow::record::{Codec, DumpEnd, MirrorDropped};
 use wrist_bluenrg2::shadow::{record, trace as snapshot};
 
 use crate::capture::{command, scrub_addresses, stamped, trace, Trace};
@@ -22,11 +23,10 @@ pub fn fixture(capture: &str) -> String {
     })
 }
 
-/// `line` as a fixture keeps it: chip resets, whether the core drives, the driver's lost reads,
-/// snapshots and operations, the chip's events less what [`event`] drops, the console commands
-/// the replay acts on, the core's view, goals and links with their sensors' addresses zeroed, the
-/// mirror's count of lines it dropped, and scenario marks and `[update]` lines with their addresses
-/// replaced.
+/// `line` as a fixture keeps it: each record the replay reads, the chip's events less what
+/// [`event`] drops and sensors' addresses zeroed, the console commands the replay acts on, a dump's
+/// last line, the mirror's count of lines it dropped, and scenario marks and `[update]` lines with
+/// their addresses replaced.
 #[must_use]
 pub fn keep(line: &str) -> Option<String> {
     // A `ble dump` line has no host stamp: the watch's own milliseconds stand in for it.
@@ -34,11 +34,11 @@ pub fn keep(line: &str) -> Option<String> {
     let (stamp, text) = if let Some(l) = stamped(line) {
         (l.stamp, l.text.trim())
     } else {
-        let t = trace(line.trim())?;
-        dumped = format!("{}.{:03}", t.ms / 1000, t.ms % 1000);
+        let ms = trace(line.trim()).map(|t| t.ms).or_else(|| DumpEnd::read(line).map(|end| end.at_ms))?;
+        dumped = format!("{}.{:03}", ms / 1000, ms % 1000);
         (dumped.as_str(), line.trim())
     };
-    if text.starts_with("[ble] trace lines dropped ") {
+    if MirrorDropped::read(text).is_some() || DumpEnd::read(text).is_some() {
         return Some(format!("{stamp} {text}"));
     }
     if text.starts_with("== ") || text.starts_with("[update] ") {
@@ -48,7 +48,10 @@ pub fn keep(line: &str) -> Option<String> {
         return command(cmd.trim()).map(|c| format!("{stamp} >> usb {c}"));
     }
     let t = trace(text)?;
-    let mut out = kept(stamp, &t)?;
+    let mut out = format!("{stamp} [trace] {} {}", t.ms, char::from(t.kind));
+    for (i, b) in kept(&t)?.iter().enumerate() {
+        let _ = write!(out, "{}{b:02X}", if i == 0 { " " } else { "" });
+    }
     if let Some(mark) = t.mark.word() {
         out.push(' ');
         out.push_str(mark);
@@ -56,35 +59,23 @@ pub fn keep(line: &str) -> Option<String> {
     Some(out)
 }
 
-/// A trace line as a fixture keeps it, unmarked.
-fn kept(stamp: &str, t: &Trace<'_>) -> Option<String> {
-    if matches!(t.kind, "s" | "C" | "D" | "E") && t.packet.is_none() {
-        return Some(format!("{stamp} [trace] {} {}", t.ms, t.kind));
-    }
-    // The driver's reset and lost read, and the recorder's timing, radio, answer, passkey,
-    // refusal, ask, hang-up, retry, selftest and phone link: no address in any.
-    let phone = record::PHONES.iter().any(|k| t.kind.as_bytes() == [*k]);
-    if phone || matches!(t.kind, "r" | "l" | "g" | "o" | "a" | "k" | "n" | "w" | "B" | "i" | "d" | "x" | "f" | "y" | "t" | "p") {
-        let mut out = format!("{stamp} [trace] {} {}", t.ms, t.kind);
-        for (i, b) in t.packet.iter().flatten().enumerate() {
-            let _ = write!(out, "{}{b:02X}", if i == 0 { " " } else { "" });
-        }
-        return Some(out);
-    }
-    let packet = t.packet.clone()?;
-    let packet = match t.kind {
-        // An initiation's peer zeroed, as the goals' is.
-        "c" => {
-            let mut packet = packet;
-            let carrier = Carrier::of(u16::from_le_bytes([*packet.get(1)?, *packet.get(2)?]), packet.get(4..).unwrap_or_default())?;
-            if carrier == Carrier::Connect {
-                packet.get_mut(4 + CONNECT_PEER.start..4 + CONNECT_PEER.end)?.fill(0);
-            }
+/// A record's bytes as a fixture keeps them, by its codec.
+fn kept(t: &Trace) -> Option<Vec<u8>> {
+    let codec = record::codec(t.kind)?;
+    match (codec, t.packet.clone()) {
+        // No address in any.
+        (Codec::Empty | Codec::Flag | Codec::Timing | Codec::Interval | Codec::Answer | Codec::Passkey | Codec::Link | Codec::Bonds | Codec::Slot | Codec::Gap, packet) => Some(packet.unwrap_or_default()),
+        // A core record of nothing, and a failed snapshot, say something with no bytes too.
+        (Codec::Core, None) => Some(Vec::new()),
+        (Codec::Snapshot, None) => (t.kind == record::SNAPSHOT).then(Vec::new),
+        (Codec::Chip | Codec::Goals, None) => None,
+        (Codec::Core, Some(mut packet)) if record::CENTRALS.contains(&t.kind) => {
+            packet.get_mut(CENTRAL_ADDR)?.fill(0);
             Some(packet)
         }
-        "e" | "b" => event(packet),
-        "s" | "v" => snapshot::decode(Instant(0), &packet).is_some().then_some(packet),
-        "G" => record::decode_goals(&packet).map(|mut g| {
+        (Codec::Core, Some(packet)) => Some(packet),
+        (Codec::Snapshot, Some(packet)) => snapshot::decode(Instant(0), &packet).is_some().then_some(packet),
+        (Codec::Goals, Some(packet)) => record::decode_goals(&packet).map(|mut g| {
             for w in g.peripherals.iter_mut().flatten() {
                 w.peer.addr = BdAddr::new([0; 6]);
             }
@@ -92,20 +83,16 @@ fn kept(stamp: &str, t: &Trace<'_>) -> Option<String> {
             let n = record::encode_goals(&g, &mut out);
             out[..n].to_vec()
         }),
-        "m" => matches!(packet[..], [0 | 1]).then_some(packet),
-        // A peripheral's link: its address zeroed, as the goals' is.
-        "C" | "D" | "E" => {
-            let mut packet = packet;
-            packet.get_mut(CENTRAL_ADDR)?.fill(0);
+        // An initiation's peer zeroed, as the goals' is.
+        (Codec::Chip, Some(mut packet)) if t.kind == record::COMMAND => {
+            let carrier = Carrier::of(u16::from_le_bytes([*packet.get(1)?, *packet.get(2)?]), packet.get(4..).unwrap_or_default())?;
+            if carrier == Carrier::Connect {
+                packet.get_mut(4 + CONNECT_PEER.start..4 + CONNECT_PEER.end)?.fill(0);
+            }
             Some(packet)
         }
-        _ => None,
-    }?;
-    let mut out = format!("{stamp} [trace] {} {} ", t.ms, t.kind);
-    for b in packet {
-        let _ = write!(out, "{b:02X}");
+        (Codec::Chip, Some(packet)) => event(packet),
     }
-    Some(out)
 }
 
 /// The chip's event `p` as a fixture keeps it: a reply to an operation cut after its status, a

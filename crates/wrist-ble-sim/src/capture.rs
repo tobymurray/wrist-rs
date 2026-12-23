@@ -102,16 +102,17 @@ impl fmt::Display for Command {
 
 /// A `[trace] <ms> <kind> [<hex> [+<more>]] [dump|checkpoint]` line of the driver's.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Trace<'a> {
+pub struct Trace {
     pub ms: u64,
-    pub kind: &'a str,
+    /// The record's kind ([`wrist_bluenrg2::shadow::record::RECORDS`]), one byte.
+    pub kind: u8,
     pub packet: Option<Vec<u8>>,
     /// The packet ran past what the trace keeps.
     pub cut: bool,
     pub mark: Mark,
 }
 
-impl Trace<'_> {
+impl Trace {
     /// A dump's line, not the live mirror's.
     #[must_use]
     pub fn dumped(&self) -> bool {
@@ -127,11 +128,11 @@ impl Trace<'_> {
 
 /// The trace line `text` is; `None` for one whose packet is not hex.
 #[must_use]
-pub fn trace(text: &str) -> Option<Trace<'_>> {
+pub fn trace(text: &str) -> Option<Trace> {
     let rest = text.strip_prefix("[trace] ")?;
     let mut f = rest.split_whitespace();
     let ms = f.next()?.parse().ok()?;
-    let kind = f.next()?;
+    let &[kind] = f.next()?.as_bytes() else { return None };
     let mark = rest.split_whitespace().next_back().map_or(Mark::Live, Mark::of);
     let packet = match f.next().filter(|h| !h.starts_with('+') && Some(*h) != mark.word()) {
         Some(h) if h.len() % 2 != 0 || !h.bytes().all(|b| b.is_ascii_hexdigit()) => return None,
