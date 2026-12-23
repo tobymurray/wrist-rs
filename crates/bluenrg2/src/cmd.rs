@@ -495,8 +495,8 @@ aci! {
         adv_interval_min: Duration,
         adv_interval_max: Duration,
         own_addr: OwnAddress,
-        /// [`NO_FILTER`](crate::adv_filter_policy::NO_FILTER): ST calls this not applicable here,
-        /// and the chip refuses a policy that filters connections.
+        /// [`NO_FILTER`](crate::adv_filter_policy::NO_FILTER): the chip refuses a policy that
+        /// filters connections.
         filter_policy: u8,
         /// The name's AD type ([`ad`](crate::ad)), then the name; or empty.
         local_name: Value<'a, 31>,
