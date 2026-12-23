@@ -684,10 +684,11 @@ class Gate:
                 short(button, f'[page] {page}')
         cargo = (ROOT / 'apps/standalone-boot/Cargo.toml').read_text()
         version = re.search(r'(?m)^version\s*=\s*"([^"]*)"', cargo)[1]
-        for button, page, seen in [('Down', 'battery', 'the charge, the voltage and input USB'),
-                                   ('Up', 'about', f'wrist-rs, {version}, {self.m["build_id"].upper()} and CRC {self.app_crc()}')]:
+        for moves, page, seen in [([('Down', 'alarms'), ('Down', 'battery')], 'battery', 'the charge, the voltage and input USB'),
+                                  ([('Up', 'about')], 'about', f'wrist-rs, {version}, {self.m["build_id"].upper()} and CRC {self.app_crc()}')]:
             mark = len(text())
-            short(button, f'[page] {page}')
+            for button, to in moves:
+                short(button, f'[page] {to}')
             self.ask(8, f'the {page} page: {seen}?')
             expect(r'\[page\] face, timed out', f'leave the {page} page alone: the face comes back within 10 s', mark=mark)
         mark = len(text())

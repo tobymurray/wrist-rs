@@ -14,6 +14,7 @@ ELF = ROOT/'apps/standalone-boot/target/thumbv8m.main-none-eabihf/release/standa
 # Statics that start at a value; one that starts empty belongs in .bss, through wrist_logic::maybe::Maybe.
 ALLOWED = {
     'standalone_boot::NAV',
+    'standalone_boot::alarm::EDITOR',
     'standalone_boot::alarm::WAKE_TEST_LATE',
     'standalone_boot::ble::ROW',
     'standalone_boot::ble::SENSOR',

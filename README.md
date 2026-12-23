@@ -23,12 +23,12 @@ Installing replaces the watch's kernel, at your own risk.
 ## What it does
 
 - Shows the time, the day and date, and the battery's charge.
-- Lights the face when you press a button. Up and Down step to the battery, Bluetooth, sensor,
-  system and about pages. Select on the face lists the sports, the one under the cursor in
+- Lights the face when you press a button. Up and Down step to the alarms, battery, Bluetooth,
+  sensor, system and about pages. Select on the face lists the sports, the one under the cursor in
   the middle; Up and Down scroll, Select opens that sport's workout page, and Back returns to
-  the face. While a workout records, Select on the face goes straight to it. The battery,
-  Bluetooth, system and about pages and the sport list return to the face within seconds. The
-  sensor and workout pages and the strap list stay up for minutes. A pairing keeps the
+  the face. While a workout records, Select on the face goes straight to it. The alarms,
+  battery, Bluetooth, system and about pages and the sport list return to the face within
+  seconds. The sensor and workout pages, the strap list and setting an alarm stay up for minutes. A pairing keeps the
   Bluetooth page up, and an active recording keeps any workout page up.
 - Can be worn on either wrist. Select on the system page changes the wear from the left wrist
   to the right, with the buttons' sides swapped, then upside down, with both sides and ends
@@ -36,8 +36,10 @@ Installing replaces the watch's kernel, at your own risk.
   says which corner to press next; Back still returns to the face. The console's `wear` does
   the same. Holding any button still resets into the bootloader whatever the wear. The setting
   survives restarts.
-- Any number of alarms, each once, daily, on weekdays or at weekends, set from the console or
-  with `tools/wrist-time.py --alarm HH:MM`. An alarm buzzes, lights the face and shows `ALARM` until any button or a minute stops it, follows
+- Any number of alarms, each once, every day, on weekdays or at weekends. Select on the alarms
+  page adds one, or lists them in the order of the day to edit, turn off or delete: Up and Down
+  change the hour, then the minute by five, or by one when held, then the days. The console and
+  `tools/wrist-time.py --alarm HH:MM` set them too. An alarm buzzes, lights the face and shows `ALARM` until any button or a minute stops it, follows
   daylight saving, says `MISSED` if the watch was down at its time, and survives restarts and
   updates.
 - Keeps time through restarts and updates; [`tools/wrist-time.py`](tools/wrist-time.py) sets it from your computer,

@@ -8,13 +8,16 @@ use embedded_graphics::primitives::Rectangle;
 use incised_text::faces;
 use inscribed_disc::{Abgr2222, Surface};
 
-use crate::l10n::Msg;
+use crate::l10n::{Msg, TimePiece};
 use crate::panel::Rotation;
 
 use wrist_ble::policy::phone::Ask;
 use wrist_ble::policy::status::{PhoneStatus, Unreachable};
+use wrist_logic::alarm_editor::{Choice, Field, Rows, Shown, View};
 use wrist_logic::gnss::State as Gnss;
 use wrist_logic::pages::{Kind, LogicalButton, Target, Withheld};
+use wrist_logic::picker::{window_start, ROWS};
+use wrist_logic::time::alarms::{Alarm, Days};
 use wrist_logic::wear::{PhysicalButton, WearOrientation};
 use wrist_logic::workout::{Refusal, RowerState};
 
@@ -856,14 +859,11 @@ pub enum PickerScan {
     Off,
 }
 
-/// Rows the picker shows at once.
-pub const PICKER_ROWS: usize = 3;
-
 /// What the picker shows: the rows around the cursor, and its scan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Picker {
     pub target: Target,
-    pub rows: [Option<PickerRow>; PICKER_ROWS],
+    pub rows: [Option<PickerRow>; ROWS],
     /// The row under the cursor, among `rows`.
     pub selected: usize,
     pub scan: PickerScan,
@@ -872,11 +872,11 @@ pub struct Picker {
 }
 
 impl Picker {
-    /// The [`PICKER_ROWS`] of `all` that keep `selected` in view, one before it where there is one.
+    /// The rows of `all` around `selected` ([`window_start`]).
     #[must_use]
     pub fn window(all: &[PickerRow], selected: usize, scan: PickerScan) -> Self {
-        let start = selected.saturating_sub(1).min(all.len().saturating_sub(PICKER_ROWS));
-        let mut rows = [None; PICKER_ROWS];
+        let start = window_start(all.len(), selected);
+        let mut rows = [None; ROWS];
         for (row, r) in rows.iter_mut().zip(all.iter().skip(start)) {
             *row = Some(*r);
         }
@@ -884,7 +884,7 @@ impl Picker {
     }
 }
 
-const PICKER_ROW: [i32; PICKER_ROWS] = [110, 136, 162];
+const PICKER_ROW: [i32; ROWS] = [110, 136, 162];
 const PICKER_HINT: i32 = 190;
 
 /// The sensors heard, under them what Select does or that the scan still looks, and over them the
@@ -937,13 +937,119 @@ pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Sho
 /// picker's lines.
 #[must_use]
 pub fn compose_sports(sport: Kind, locale: &Locale, faces: &Faces) -> (Glass, Short) {
-    const _: () = assert!(Kind::ALL.len() >= PICKER_ROWS, "a neighbour would repeat a sport");
+    const _: () = assert!(Kind::ALL.len() >= ROWS, "a neighbour would repeat a sport");
     let mut b = Builder::new();
     b.at(faces.words, TITLE, |l| locale.message(l, Msg::SportsTitle));
     for (row, baseline) in [sport.previous(), sport, sport.next()].into_iter().zip(PICKER_ROW) {
         cursor_row(&mut b, faces, baseline, row == sport, |l| locale.message(l, sport_title(row)));
     }
     b.at(faces.id, PICKER_HINT, |l| locale.message(l, Msg::PickerSelectChooses));
+    (b.glass, b.short)
+}
+
+const ALARM_TIME: i32 = 143;
+const ALARM_DAYS: i32 = 175;
+const ALARM_HINT: i32 = 205;
+
+fn days_name(days: Days) -> Msg {
+    match days {
+        Days::ONCE => Msg::AlarmsOnce,
+        Days::EVERY_DAY => Msg::AlarmsEveryDay,
+        Days::WEEKDAYS => Msg::AlarmsWeekdays,
+        Days::WEEKENDS => Msg::AlarmsWeekends,
+        _ => Msg::AlarmsChosenDays,
+    }
+}
+
+fn alarm_clock(at: u16) -> Clock {
+    let part = |n| u8::try_from(n).unwrap_or(0);
+    Clock { h: part(at / 60), m: part(at % 60), s: 0 }
+}
+
+/// An alarm's time, and its days or that it is off.
+fn push_alarm(l: &mut Line, locale: &Locale, alarm: Alarm) -> Result<(), Overflow> {
+    locale.time(l, alarm_clock(alarm.at))?;
+    l.push_verbatim(" ")?;
+    locale.message(l, if alarm.on { days_name(alarm.days) } else { Msg::AlarmsOff })
+}
+
+/// The alarms, the next to ring white and the rest grey.
+#[must_use]
+pub fn compose_alarms(rows: &Rows, locale: &Locale, faces: &Faces) -> (Glass, Short) {
+    let mut b = Builder::new();
+    b.at(faces.words, TITLE, |l| locale.message(l, Msg::AlarmsTitle));
+    if rows.rows.iter().all(Option::is_none) {
+        b.at(faces.id, PICKER_ROW[0], |l| locale.message(l, Msg::AlarmsNone));
+        b.at(faces.id, PICKER_HINT, |l| locale.message(l, Msg::AlarmsSelectAdds));
+        return (b.glass, b.short);
+    }
+    for (i, (row, baseline)) in rows.rows.iter().zip(PICKER_ROW).enumerate() {
+        let Some(Shown::Alarm(alarm)) = *row else { continue };
+        b.at(faces.id, baseline, |l| if rows.marked == Some(i) { push_alarm(l, locale, alarm) } else { l.dimmed(|l| push_alarm(l, locale, alarm)) });
+    }
+    b.at(faces.id, PICKER_HINT, |l| locale.message(l, Msg::AlarmsSelectSets));
+    (b.glass, b.short)
+}
+
+fn rings_in(minutes: u32) -> Msg {
+    match (minutes / 60, minutes % 60) {
+        (0, m) => Msg::AlarmsInMinutes { m },
+        (h, m) if h < 24 => Msg::AlarmsInHours { h, m },
+        (h, _) => Msg::AlarmsInDays { d: h / 24, h: h % 24 },
+    }
+}
+
+/// Setting the alarms: the list, an alarm's choices, or its time and days with the field Up and
+/// Down change white.
+#[must_use]
+pub fn compose_alarm_editor(view: &View, locale: &Locale, faces: &Faces) -> (Glass, Short) {
+    let mut b = Builder::new();
+    match *view {
+        View::List(rows, minutes) => {
+            b.at(faces.words, TITLE, |l| locale.message(l, Msg::AlarmsTitle));
+            for (i, (row, baseline)) in rows.rows.iter().zip(PICKER_ROW).enumerate() {
+                let Some(row) = *row else { continue };
+                cursor_row(&mut b, faces, baseline, rows.marked == Some(i), |l| match row {
+                    Shown::New => locale.message(l, Msg::AlarmsNew),
+                    Shown::Alarm(alarm) => push_alarm(l, locale, alarm),
+                });
+            }
+            b.at(faces.id, PICKER_HINT, |l| locale.message(l, minutes.map_or(Msg::PickerSelectChooses, rings_in)));
+        }
+        View::Chosen(alarm, chosen) => {
+            b.at(faces.words, TITLE, |l| locale.time(l, alarm_clock(alarm.at)));
+            for (choice, baseline) in Choice::ALL.into_iter().zip(PICKER_ROW) {
+                let msg = match choice {
+                    Choice::Turn if alarm.on => Msg::AlarmsTurnOff,
+                    Choice::Turn => Msg::AlarmsTurnOn,
+                    Choice::Edit => Msg::AlarmsEdit,
+                    Choice::Delete => Msg::AlarmsDelete,
+                };
+                cursor_row(&mut b, faces, baseline, choice == chosen, |l| locale.message(l, msg));
+            }
+            b.at(faces.id, PICKER_HINT, |l| locale.message(l, Msg::PickerSelectChooses));
+        }
+        View::Setting(draft) => {
+            b.at(faces.words, TITLE, |l| locale.message(l, if draft.of.is_some() { Msg::AlarmsEditTitle } else { Msg::AlarmsNewTitle }));
+            b.at(faces.time, ALARM_TIME, |l| {
+                locale.time.iter().try_for_each(|piece| {
+                    let set = matches!((piece, draft.field), (TimePiece::Hour, Field::Hour) | (TimePiece::Minute, Field::Minute));
+                    if set { piece.write(l, alarm_clock(draft.at)) } else { l.dimmed(|l| piece.write(l, alarm_clock(draft.at))) }
+                })
+            });
+            b.at(faces.words, ALARM_DAYS, |l| {
+                let days = days_name(draft.days);
+                if draft.field == Field::Days { locale.message(l, days) } else { l.dimmed(|l| locale.message(l, days)) }
+            });
+            b.at(faces.id, ALARM_HINT, |l| {
+                locale.message(l, match draft.field {
+                    Field::Hour => Msg::AlarmsSelectNext,
+                    Field::Minute => Msg::AlarmsHoldMinute,
+                    Field::Days => Msg::AlarmsSelectSaves,
+                })
+            });
+        }
+    }
     (b.glass, b.short)
 }
 

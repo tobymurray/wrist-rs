@@ -570,8 +570,8 @@ class GateScript(unittest.TestCase):
     """tools/gate.py's reading of the watch's output, and its drive work."""
 
     def test_page_cycle(self):
-        self.assertEqual(gate.page_cycle(['ble']), ['face', 'battery', 'bluetooth', 'sensor', 'system', 'about'])
-        self.assertEqual(gate.page_cycle([]), ['face', 'battery', 'system', 'about'])
+        self.assertEqual(gate.page_cycle(['ble']), ['face', 'alarms', 'battery', 'bluetooth', 'sensor', 'system', 'about'])
+        self.assertEqual(gate.page_cycle([]), ['face', 'alarms', 'battery', 'system', 'about'])
 
     def test_a_damaged_copy_fails_the_payload_crc(self):
         l, a = raw(LOADER), raw(APP)

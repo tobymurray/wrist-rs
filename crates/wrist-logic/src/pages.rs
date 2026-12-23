@@ -63,6 +63,7 @@ pub enum Page {
     /// The date, the time and the charge.
     #[default]
     Face,
+    Alarms,
     /// The charge, the cell's voltage and the input.
     Battery,
     /// The radio, its pairing prompt, and the switch.
@@ -80,6 +81,9 @@ pub enum Page {
     Picker(Target),
     /// Choosing a sport to record: from the face's Select, not on the way of Up and Down.
     SportPicker,
+    /// Setting the alarms ([`crate::alarm_editor`]): from the alarms page's Select, not on the way
+    /// of Up and Down.
+    AlarmEditor,
 }
 
 /// What the picker looks for.
@@ -129,9 +133,9 @@ impl Target {
 }
 
 impl Page {
-    pub const ALL: [Self; 6] = [Self::Face, Self::Battery, Self::Bluetooth, Self::Sensor, Self::System, Self::About];
+    pub const ALL: [Self; 7] = [Self::Face, Self::Alarms, Self::Battery, Self::Bluetooth, Self::Sensor, Self::System, Self::About];
     /// An image without Bluetooth's.
-    pub const WITHOUT_BLUETOOTH: [Self; 4] = [Self::Face, Self::Battery, Self::System, Self::About];
+    pub const WITHOUT_BLUETOOTH: [Self; 5] = [Self::Face, Self::Alarms, Self::Battery, Self::System, Self::About];
 
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -145,15 +149,18 @@ impl Page {
             Self::About => "about",
             Self::Picker(_) => "picker",
             Self::SportPicker => "sports",
+            Self::Alarms => "alarms",
+            Self::AlarmEditor => "alarm-editor",
         }
     }
 
     /// The page on Up and Down's way an image needs for this one: the sensor page for those that
-    /// use its strap.
+    /// use its strap, the alarms page for its editor.
     #[must_use]
     pub const fn needs(self) -> Self {
         match self {
             Self::Picker(_) | Self::SportPicker | Self::Workout => Self::Sensor,
+            Self::AlarmEditor => Self::Alarms,
             page => page,
         }
     }
@@ -170,6 +177,8 @@ impl Page {
             Self::About => 6,
             Self::Picker(_) => 7,
             Self::SportPicker => 8,
+            Self::Alarms => 9,
+            Self::AlarmEditor => 10,
         }
     }
 
@@ -279,7 +288,7 @@ impl Page {
     pub const fn wait_ms(self, pairing: Option<Ask>, recording: Option<Kind>) -> Option<u64> {
         match (self, pairing) {
             (Self::Face, _) | (Self::Bluetooth, Some(_)) => None,
-            (Self::Battery | Self::Bluetooth | Self::System | Self::About | Self::SportPicker, _) => Some(GLANCE_MS),
+            (Self::Alarms | Self::Battery | Self::Bluetooth | Self::System | Self::About | Self::SportPicker, _) => Some(GLANCE_MS),
             (page, _) if page.records() && recording.is_some() => None,
             _ => Some(WORK_MS),
         }
@@ -500,6 +509,7 @@ impl Nav {
                 };
             }
             (Page::SportPicker, LogicalButton::Up | LogicalButton::Down) => return Page::SportPicker,
+            (Page::Alarms, LogicalButton::Select) => return Page::AlarmEditor,
             _ => {}
         }
         match press.button {
@@ -767,14 +777,16 @@ mod tests {
     #[test]
     fn every_short_press_from_every_page() {
         use LogicalButton::{Back, Down, Select, Up};
-        use Page::{About, Battery, Bluetooth, Face, Sensor, SportPicker, System};
+        use Page::{About, Alarms, Battery, Bluetooth, Face, Sensor, SportPicker, System};
         for (pages, table) in [
             (
                 &Page::WITHOUT_BLUETOOTH[..],
                 &[
                     (Face, Up, About),
-                    (Face, Down, Battery),
-                    (Battery, Up, Face),
+                    (Face, Down, Alarms),
+                    (Alarms, Up, Face),
+                    (Alarms, Down, Battery),
+                    (Battery, Up, Alarms),
                     (Battery, Down, System),
                     (System, Up, Battery),
                     (System, Down, About),
@@ -786,8 +798,10 @@ mod tests {
                 &Page::ALL[..],
                 &[
                     (Face, Up, About),
-                    (Face, Down, Battery),
-                    (Battery, Up, Face),
+                    (Face, Down, Alarms),
+                    (Alarms, Up, Face),
+                    (Alarms, Down, Battery),
+                    (Battery, Up, Alarms),
                     (Battery, Down, Bluetooth),
                     (Bluetooth, Up, Battery),
                     (Bluetooth, Down, Sensor),
@@ -809,6 +823,7 @@ mod tests {
                 assert_eq!(nav.next(from, short(Back), None), Face);
                 let selected = match from {
                     Sensor => Page::Picker(Target::HeartRate),
+                    Alarms => Page::AlarmEditor,
                     Face if pages.contains(&Sensor) => SportPicker,
                     _ => from,
                 };
@@ -818,7 +833,7 @@ mod tests {
     }
 
     /// The pages off Up and Down's way.
-    const OFF_THE_WAY: [Page; 4] = [Page::Picker(Target::HeartRate), Page::Picker(Target::Rower), Page::SportPicker, Page::Workout];
+    const OFF_THE_WAY: [Page; 5] = [Page::Picker(Target::HeartRate), Page::Picker(Target::Rower), Page::SportPicker, Page::Workout, Page::AlarmEditor];
 
     fn every_page() -> impl Iterator<Item = Page> {
         Page::ALL.into_iter().chain(OFF_THE_WAY)
@@ -903,9 +918,21 @@ mod tests {
             assert!(!nav.press(short(LogicalButton::Select), 0, recording));
             assert_eq!(nav.page(), Page::Face);
         }
-        for page in OFF_THE_WAY {
+        for page in OFF_THE_WAY.into_iter().filter(|p| p.needs() == Page::Sensor) {
             assert!(!nav.show(page, 0), "{page:?}");
         }
+        assert!(nav.show(Page::AlarmEditor, 0), "the alarms need no Bluetooth");
+    }
+
+    #[test]
+    fn the_alarm_editor_opens_from_the_alarms_page_and_goes_after_minutes() {
+        let mut nav = Nav::new();
+        assert!(nav.press(short(LogicalButton::Down), 0, None));
+        assert_eq!(nav.page(), Page::Alarms);
+        assert!(!nav.press(Press { button: LogicalButton::Select, long: true }, 1_000, None));
+        assert!(nav.press(short(LogicalButton::Select), 2_000, None));
+        assert_eq!((nav.page(), nav.deadline_ms(None, None)), (Page::AlarmEditor, Some(2_000 + WORK_MS)));
+        assert_eq!(nav.to_face().page(), Page::Face, "a ring takes the glass from it");
     }
 
     #[test]
@@ -1076,7 +1103,7 @@ mod tests {
         assert_eq!((late.page(), late.deadline_ms(None, None)), (Page::SportPicker, Some(due + GLANCE_MS)));
         let mut late = nav;
         assert_eq!(late.pressed(short(Down), due, due, None, None), Pressed { left: Some(Page::Bluetooth), moved: true, action: None });
-        assert_eq!(late.page(), Page::Battery);
+        assert_eq!(late.page(), Page::Alarms);
         let mut without = Nav::new();
         assert!(without.show(Page::System, 0));
         assert_eq!(without.pressed(short(Select), GLANCE_MS, GLANCE_MS, None, None), Pressed { left: Some(Page::System), moved: true, action: None });
@@ -1319,6 +1346,7 @@ mod tests {
         // A page the wearer pressed to is theirs, whatever comes and goes on it.
         let mut nav = Nav::with(&Page::ALL);
         nav.pressed(short(LogicalButton::Down), 100, 100, None, None);
+        nav.pressed(short(LogicalButton::Down), 200, 200, None, None);
         nav.pressed(short(LogicalButton::Down), 300, 300, None, None);
         assert!(!nav.show(Page::Bluetooth, 1_000));
         nav.tick(1_000, Some(COMPARE), None);
@@ -1496,10 +1524,10 @@ mod tests {
     fn each_page_waits_as_long_as_it_is_used() {
         for pairing in [None, Some(PASSKEY), Some(COMPARE)] {
             assert_eq!(Page::Face.wait_ms(pairing, None), None);
-            for page in [Page::Battery, Page::System, Page::About, Page::SportPicker] {
+            for page in [Page::Alarms, Page::Battery, Page::System, Page::About, Page::SportPicker] {
                 assert_eq!(page.wait_ms(pairing, None), Some(GLANCE_MS), "{page:?}");
             }
-            for page in [Page::Sensor, Page::Picker(Target::HeartRate), Page::Picker(Target::Rower), Page::Workout] {
+            for page in [Page::Sensor, Page::Picker(Target::HeartRate), Page::Picker(Target::Rower), Page::Workout, Page::AlarmEditor] {
                 assert_eq!(page.wait_ms(pairing, None), Some(WORK_MS), "{page:?}");
             }
         }
@@ -1532,13 +1560,13 @@ mod tests {
     fn a_page_times_out_to_the_face_and_a_press_restarts_the_wait() {
         let mut nav = Nav::new();
         assert_eq!(nav.deadline_ms(None, None), None);
-        assert!(nav.press(short(LogicalButton::Down), 1_000, None));
+        assert!(nav.press(short(LogicalButton::Up), 1_000, None));
         assert_eq!(nav.deadline_ms(None, None), Some(1_000 + GLANCE_MS));
         assert_eq!(nav.tick(1_000 + GLANCE_MS - 1, None, None), None);
         assert!(!nav.press(short(LogicalButton::Select), 5_000, None));
         assert_eq!(nav.tick(1_000 + GLANCE_MS, None, None), None);
-        assert_eq!(nav.page(), Page::Battery);
-        assert_eq!(nav.tick(5_000 + GLANCE_MS, None, None), Some(Page::Battery));
+        assert_eq!(nav.page(), Page::About);
+        assert_eq!(nav.tick(5_000 + GLANCE_MS, None, None), Some(Page::About));
         assert_eq!(nav.page(), Page::Face);
         assert_eq!(nav.deadline_ms(None, None), None);
         assert_eq!(nav.tick(u64::MAX, None, None), None);

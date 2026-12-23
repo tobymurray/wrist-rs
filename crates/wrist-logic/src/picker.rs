@@ -7,6 +7,17 @@ pub const POOL: usize = 16;
 /// The bytes of a name kept, as printable ASCII.
 pub const NAME_BYTES: usize = 20;
 
+/// Rows a list on the glass shows at once.
+pub const ROWS: usize = 3;
+
+/// The first row shown of a list of `len`: the [`ROWS`] from it keep `marked` in view, with one
+/// before it where there is one.
+#[must_use]
+pub const fn window_start(len: usize, marked: usize) -> usize {
+    let (before, last) = (marked.saturating_sub(1), len.saturating_sub(ROWS));
+    if before < last { before } else { last }
+}
+
 /// An advertiser's name: printable ASCII, anything else as `?`, cut at [`NAME_BYTES`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Name {

@@ -21,6 +21,39 @@ face-alarm-ringing = ALARM
 # In place of the date after the alarm was found too late to ring, until a press.
 face-alarm-missed = MISSED
 
+## Alarms
+
+# The page's title and its editor's list's, in capitals like the other pages' titles.
+alarms-title = ALARMS
+# The page with no alarm set, and under it what Select does.
+alarms-none = none set
+alarms-select-adds = Select adds one
+alarms-select-sets = Select sets them
+# The list's first row, which adds an alarm.
+alarms-new = + new alarm
+# After an alarm's time in a list: the days it rings on, or that it is off.
+alarms-once = once
+alarms-every-day = every day
+alarms-weekdays = Mon-Fri
+alarms-weekends = Sat-Sun
+alarms-chosen-days = some days
+alarms-off = off
+# Under the list with an alarm under the cursor: how long until it rings.
+alarms-in-minutes = in { $m } min
+alarms-in-hours = in { $h } h { $m } min
+alarms-in-days = in { $d } d { $h } h
+# What Select on an alarm offers.
+alarms-turn-off = turn off
+alarms-turn-on = turn on
+alarms-edit = edit
+alarms-delete = delete
+# Setting an alarm's time and days: the titles, and what the buttons do.
+alarms-new-title = NEW ALARM
+alarms-edit-title = EDIT ALARM
+alarms-select-next = Select: next
+alarms-hold-minute = hold: 1 min
+alarms-select-saves = Select saves
+
 ## Battery
 
 # The page's title, in capitals like the English.
