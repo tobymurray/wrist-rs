@@ -16,6 +16,10 @@
 //! read, holds up every later command: drop the `exec` waiting for it (with one slot, those behind
 //! it too), then send bt-hci's `Reset`.
 //!
+//! With bt-hci 0.11.0, two tasks sending the same command at once can hang, and hold up every later
+//! command ([bt-hci #66](https://github.com/embassy-rs/bt-hci/issues/66)): send commands from one
+//! task, or behind a lock.
+//!
 //! The chip runs its own host, and takes the commands of ST's ACI. This transport carries ACL
 //! data both ways, but does not make the chip a plain controller for a host on the MCU.
 

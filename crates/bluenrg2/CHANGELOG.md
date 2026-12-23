@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - **Breaking:** `hal::LinkStatus::index` takes a `ConnHandle`.
 - `spi::SpiTransport`, behind the `spi` feature: the SPI exchange over `embedded-hal-async`, as a
