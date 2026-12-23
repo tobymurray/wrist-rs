@@ -13,6 +13,18 @@ use wrist_sync_proto::{
 
 const VALUE: usize = 20;
 const SENT: Result<(), Infallible> = Ok(());
+/// More frames than any test sends: a mutant that never runs out fails, not fills memory.
+const FRAMES: usize = 4096;
+
+/// Calls `transmit` until it has nothing to send.
+fn pump<E: std::fmt::Debug>(mut transmit: impl FnMut() -> Result<bool, E>) {
+    for _ in 0..FRAMES {
+        if !transmit().unwrap() {
+            return;
+        }
+    }
+    panic!("frames without end");
+}
 
 fn watch() -> Watch {
     Watch::new("0.7.0".try_into().unwrap())
@@ -38,20 +50,14 @@ fn pong(to: RequestId) -> Incoming {
 fn phone_to_watch(phone: &mut Phone, watch: &mut Watch) -> Vec<Discarded> {
     let mut discarded = Vec::new();
     let mut value = [0; VALUE];
-    while phone
-        .transmit(&mut value, |f| SENT.map(|()| watch.receive(f, |d| discarded.push(d))))
-        .unwrap()
-    {}
+    pump(|| phone.transmit(&mut value, |f| SENT.map(|()| watch.receive(f, |d| discarded.push(d)))));
     discarded
 }
 
 fn watch_to_phone(watch: &mut Watch, phone: &mut Phone) -> Vec<Discarded> {
     let mut discarded = Vec::new();
     let mut value = [0; VALUE];
-    while watch
-        .transmit(&mut value, |f| SENT.map(|()| phone.receive(f, |d| discarded.push(d))))
-        .unwrap()
-    {}
+    pump(|| watch.transmit(&mut value, |f| SENT.map(|()| phone.receive(f, |d| discarded.push(d)))));
     discarded
 }
 
@@ -77,7 +83,7 @@ fn encoded<M: micropb::MessageEncode>(message: &M) -> Vec<u8> {
 
 /// Sends `message` in frames as a peer other than this crate's would.
 fn raw(sender: &mut Sender, message: &[u8], mut take: impl FnMut(&[u8])) {
-    for frame in sender.frames(message, 244).unwrap() {
+    for frame in sender.frames(message, 244).unwrap().take(FRAMES) {
         let mut value = [0; 244];
         let n = frame.write(&mut value).unwrap();
         take(&value[..n]);
@@ -108,7 +114,7 @@ fn watch_said(watch: &mut Watch) -> Vec<FromWatch> {
         });
         SENT
     };
-    while watch.transmit(&mut value, &mut take).unwrap() {}
+    pump(|| watch.transmit(&mut value, &mut take));
     said
 }
 
@@ -173,7 +179,7 @@ fn a_request_and_its_answer_cross_once_each_whatever_is_repeated() {
     let id = phone.request(ping()).unwrap();
     let mut value = [0; VALUE];
     let mut writes = Vec::new();
-    while phone.transmit(&mut value, |f| SENT.map(|()| writes.push(f.to_vec()))).unwrap() {}
+    pump(|| phone.transmit(&mut value, |f| SENT.map(|()| writes.push(f.to_vec()))));
     for write in writes.iter().chain(&writes) {
         watch.receive(write, |d| assert!(matches!(d, Discarded::Frame(Dropped::Repeat { .. }))));
     }
@@ -181,7 +187,7 @@ fn a_request_and_its_answer_cross_once_each_whatever_is_repeated() {
     assert_eq!(watch.next_request(), None);
     watch.reply(to, Ok(Pong {})).unwrap();
     let mut notifications = Vec::new();
-    while watch.transmit(&mut value, |f| SENT.map(|()| notifications.push(f.to_vec()))).unwrap() {}
+    pump(|| watch.transmit(&mut value, |f| SENT.map(|()| notifications.push(f.to_vec()))));
     for n in notifications.iter().chain(&notifications) {
         phone.receive(n, |d| assert!(matches!(d, Discarded::Frame(Dropped::Repeat { .. }))));
     }
@@ -533,6 +539,7 @@ proptest! {
         let mut value = [0; 64];
         let (mut i, mut was_refused) = (0, false);
         loop {
+            prop_assert!(i < FRAMES);
             let room = if was_refused { value.len() } else { rooms[i % rooms.len()] };
             let refuse = refused[i % refused.len()] && !was_refused;
             let sent = phone.transmit(&mut value[..room], |f| {

@@ -25,6 +25,7 @@ fn encoded(sender: &mut Sender, message: &[u8], room: usize) -> Vec<Vec<u8>> {
     sender
         .frames(message, room)
         .unwrap()
+        .take(4096)
         .map(|frame| {
             let mut out = vec![0; frame.len()];
             assert_eq!(frame.write(&mut out), Some(frame.len()));
@@ -96,7 +97,7 @@ fn frames_know_their_count_and_length() {
     let first = frames.next().map(|f| (f.len(), f.is_empty()));
     assert_eq!(frames.len(), 2);
     let lens: Vec<(usize, bool)> =
-        first.into_iter().chain(frames.map(|f| (f.len(), f.is_empty()))).collect();
+        first.into_iter().chain(frames.map(|f| (f.len(), f.is_empty())).take(8)).collect();
     assert_eq!(lens, [(HEADER + 3, false), (HEADER + 3, false), (HEADER + 1, false)]);
     let mut empty = sender.frames(b"", HEADER + 1).unwrap();
     let frame = empty.next().unwrap();

@@ -105,14 +105,19 @@ fn the_watch_names_every_request_and_event_the_schema_has() {
     );
     let mut value = [0; 64];
     let sent = Ok::<(), std::convert::Infallible>(());
-    while phone
-        .transmit(&mut value, |f| sent.map(|()| watch.receive(f, |d| panic!("{d:?}"))))
-        .unwrap()
-    {}
-    while watch
-        .transmit(&mut value, |f| sent.map(|()| phone.receive(f, |d| panic!("{d:?}"))))
-        .unwrap()
-    {}
+    let mut sending = true;
+    for _ in 0..4096 {
+        sending = phone
+            .transmit(&mut value, |f| sent.map(|()| watch.receive(f, |d| panic!("{d:?}"))))
+            .unwrap()
+            || watch
+                .transmit(&mut value, |f| sent.map(|()| phone.receive(f, |d| panic!("{d:?}"))))
+                .unwrap();
+        if !sending {
+            break;
+        }
+    }
+    assert!(!sending);
     let Some(Incoming::Reply { body: Reply_::Body::Hello(reply), .. }) = phone.next_incoming()
     else {
         panic!()

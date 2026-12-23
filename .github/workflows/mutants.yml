@@ -80,14 +80,15 @@ jobs:
           set -euo pipefail
           git diff "$BASE"...HEAD > "$RUNNER_TEMP/diff"
           cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p wrist-display --test-package wrist-display --timeout 300 --shard "$SHARD" --sharding round-robin -o "$RUNNER_TEMP/display"
-      # The sync protocol's own tests judge it: nothing else depends on it.
+      # The sync protocol's own tests judge it: nothing else depends on it. They take under a
+      # second, so a mutant that spins is cut off soon.
       - name: Mutate the sync protocol's changed lines
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           git diff "$BASE"...HEAD > "$RUNNER_TEMP/diff"
-          cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p wrist-sync-proto --test-package wrist-sync-proto --timeout 300 --shard "$SHARD" --sharding round-robin -o "$RUNNER_TEMP/sync"
+          cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p wrist-sync-proto --test-package wrist-sync-proto --timeout 30 --shard "$SHARD" --sharding round-robin -o "$RUNNER_TEMP/sync"
       # No outcomes means the shard drew no mutants, or no Rust changed.
       - name: Gather the outcomes
         run: |
