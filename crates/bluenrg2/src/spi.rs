@@ -1,6 +1,5 @@
 //! The SPI exchange over `embedded-hal-async`, as a bt-hci [`Transport`]: bt-hci's
-//! `ExternalController` over a [`SpiTransport`] sends commands and matches each reply to its
-//! command.
+//! `ExternalController` over a [`SpiTransport`] sends commands and matches their replies.
 //!
 //! The sequence and its time limits follow ST's X-CUBE-BLE2 `hci_tl_interface.c`. The bus runs in
 //! SPI mode 1. Reset the chip through its reset pin before the first use; it then sends
@@ -10,13 +9,12 @@
 //! `EventKind::Vendor`; [`Event::from_params`](crate::Event::from_params) decodes any of them. It
 //! completes commands only while something polls its `read`.
 //!
-//! A command whose write fails, or whose `exec` is dropped, before its packet starts gets no
-//! reply, and bt-hci would wait for one before sending another. The next read then returns a
-//! Command Status for opcode 0, which `ExternalController` takes as leave to go on, unless another
-//! command is still unanswered. Once a packet starts, the chip may have it, and its reply is waited
-//! for. One that never comes, or is lost to an error or a dropped read, holds up every later
-//! command: drop the `exec` waiting for it (with one slot, those behind it too), then send bt-hci's
-//! `Reset`.
+//! After a command whose write fails, or whose `exec` is dropped, before its packet starts, the
+//! next read returns a Command Status for opcode 0, which `ExternalController` takes as leave to
+//! go on, unless another command is still unanswered. Once a packet starts, the chip may have it,
+//! and its reply is waited for. One that never comes, or is lost to an error or a dropped
+//! read, holds up every later command: drop the `exec` waiting for it (with one slot, those behind
+//! it too), then send bt-hci's `Reset`.
 //!
 //! The chip runs its own host, and takes the commands of ST's ACI. This transport carries ACL
 //! data both ways, but does not make the chip a plain controller for a host on the MCU.
@@ -48,11 +46,11 @@ use crate::{
 const READ_MAX: usize = 1024;
 /// How long the chip may take to raise IRQ for a write (ST's `TIMEOUT_DURATION`).
 const READY_WITHIN_MS: u32 = 100;
-/// How long to wait for IRQ to fall after a transfer; ST's driver goes on without it.
+/// How long to wait for IRQ to fall after a transfer, before going on without it.
 const IRQ_LOW_WITHIN_MS: u32 = 1_000;
 /// Between tries when the chip has no room or answers nothing.
 const RETRY_MS: u32 = 10;
-/// Tries at a write the chip has no room for, over ST's `TIMEOUT_DURATION`.
+/// Tries at a write the chip has no room for.
 const WRITE_TRIES: u32 = READY_WITHIN_MS / RETRY_MS;
 /// Headers in a row that are no answer before a read fails.
 const NO_ANSWER_TRIES: u32 = 3;
@@ -153,7 +151,7 @@ where
     I: Wait,
     D: DelayNs,
 {
-    /// Raises chip select. The bus is not shared: its other users would see the header.
+    /// Raises chip select.
     ///
     /// # Errors
     ///

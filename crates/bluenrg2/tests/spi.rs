@@ -49,7 +49,7 @@ struct Chip {
     replies: VecDeque<Vec<u8>>,
     /// The room answered, the last one again and again.
     room: VecDeque<u16>,
-    /// The chip raises IRQ for a write.
+    /// The chip never raises IRQ for a write.
     deaf: bool,
     /// The bus reads this byte alone.
     floating: Option<u8>,
@@ -525,7 +525,6 @@ fn a_reset_that_does_not_go_out_frees_nothing_beside_a_command() {
     assert!(address.take().is_none());
 }
 
-/// Nor does the command before it, once the `Reset` is out.
 #[test]
 fn a_command_that_fails_before_a_reset_frees_nothing_beside_it() {
     let (t, c) = transport(Chip { deaf: true, ..Chip::default() });
