@@ -471,7 +471,10 @@ impl Phone {
             return Err(Full);
         }
         let mut id = self.next_id;
-        while self.requests.iter().any(|&(w, _)| w == id) {
+        for _ in 0..QUEUE {
+            if self.requests.iter().all(|&(w, _)| w != id) {
+                break;
+            }
             id = after(id);
         }
         self.next_id = after(id);

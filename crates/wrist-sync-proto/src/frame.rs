@@ -314,10 +314,8 @@ fn is_after(seq: u16, last: u16) -> bool {
 /// The first frame in `bytes` and what follows it, or `None` if `bytes` is shorter than the frame.
 #[must_use]
 pub fn parse(bytes: &[u8]) -> Option<(Frame<'_>, &[u8])> {
-    let header = bytes.get(..HEADER)?;
-    let seq = u16::from_le_bytes([header[0], header[1]]);
-    let flags = header[2];
-    let len = usize::from(u16::from_le_bytes([header[3], header[4]]));
-    let payload = bytes.get(HEADER..HEADER + len)?;
-    Some((Frame { seq, flags, payload }, &bytes[HEADER + len..]))
+    let (&[seq_lo, seq_hi, flags, len_lo, len_hi], rest) = bytes.split_first_chunk::<HEADER>()?;
+    let (payload, after) =
+        rest.split_at_checked(usize::from(u16::from_le_bytes([len_lo, len_hi])))?;
+    Some((Frame { seq: u16::from_le_bytes([seq_lo, seq_hi]), flags, payload }, after))
 }

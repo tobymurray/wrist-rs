@@ -107,13 +107,13 @@ fn frames_know_their_count_and_length() {
 #[test]
 fn room_must_leave_a_byte_after_the_header() {
     assert_eq!(Sender::default().frames(b"x", HEADER).err(), Some(RoomTooSmall));
-    assert_eq!(Sender::default().frames(b"x", HEADER + 1).map(Iterator::count), Ok(1));
+    assert_eq!(Sender::default().frames(b"x", HEADER + 1).map(|f| f.take(8).count()), Ok(1));
 }
 
 #[test]
 fn the_next_message_numbers_on_from_the_last() {
     let mut sender = Sender::starting_at(10);
-    assert_eq!(sender.frames(&[0; 7], HEADER + 3).unwrap().count(), 3);
+    assert_eq!(sender.frames(&[0; 7], HEADER + 3).unwrap().take(8).count(), 3);
     assert_eq!(sender.frames(b"", 64).unwrap().next().unwrap().seq(), 13);
 }
 
