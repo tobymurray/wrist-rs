@@ -46,3 +46,21 @@ the current page. The first write after a restart, a full page and a retry after
 erase the other page, check it blank and write there, so the last record survives until the
 next rollover. Recovered flash is never appended to: a torn program can read as all `FF` and
 still carry ECC bits.
+
+## The alarms
+
+`alarms` keeps the list in a journal of its own, `layout::bank2::ALARMS`, that recovers and
+writes the same way. Its records follow one another, each as long as its list:
+
+| Quad-word | Bytes | Meaning |
+|---|---|---|
+| first | 4 | `WRAL` |
+| | 2 | `alarms::VERSION` |
+| | 2 | How many alarms |
+| | 8 | Sequence number |
+| four alarms each, zero past the last | 2 | Minute of the day, 0–1439, ascending |
+| | 1 | On, 0 or 1 |
+| | 1 | Days it repeats on, Monday in bit 0; 0 rings once |
+| last | 8 | `SETDONE!` |
+| | 4 | CRC-32/ISO-HDLC over the quad-words before |
+| | 4 | Complement of the CRC |

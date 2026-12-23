@@ -170,8 +170,9 @@ pub mod bank2 {
     pub const SETTINGS: Pages<Bank2> = Pages::new(180, 182);
     /// `wrist-workout`'s log.
     pub const WORKOUT_LOG: Pages<Bank2> = Pages::new(182, 246);
+    pub const ALARMS: Pages<Bank2> = Pages::new(246, 248);
     /// Never written.
-    pub const SPARE: Pages<Bank2> = Pages::new(246, 256);
+    pub const SPARE: Pages<Bank2> = Pages::new(248, 256);
 }
 
 /// Every bank 1 region, in page order.
@@ -190,13 +191,14 @@ const _: () = assert!(bank2::DFU.len() == bank1::ACTIVE.len() + 1);
 const _: () = assert!(2 + 4 * bank1::ACTIVE.len() as usize <= crate::plan::PAGE_SIZE / crate::plan::QUADWORD);
 
 /// Every bank 2 region, in page order.
-const BANK2: [Pages<Bank2>; 7] = [
+const BANK2: [Pages<Bank2>; 8] = [
     bank2::STOCK_SPILL,
     bank2::RESERVE,
     bank2::DFU,
     bank2::GUARD,
     bank2::SETTINGS,
     bank2::WORKOUT_LOG,
+    bank2::ALARMS,
     bank2::SPARE,
 ];
 
@@ -217,6 +219,7 @@ pub struct Erasable<When>(Pages<Bank2>, PhantomData<When>);
 impl Erasable<AtAnyTime> {
     pub const SETTINGS: Self = Self::at_any_time(bank2::SETTINGS);
     pub const WORKOUT_LOG: Self = Self::at_any_time(bank2::WORKOUT_LOG);
+    pub const ALARMS: Self = Self::at_any_time(bank2::ALARMS);
 
     const fn at_any_time(pages: Pages<Bank2>) -> Self {
         assert!(!mirror_endangers_boot(pages));
@@ -240,7 +243,7 @@ impl<When> Erasable<When> {
     }
 }
 
-const _: [Erasable<AtAnyTime>; 2] = [Erasable::SETTINGS, Erasable::WORKOUT_LOG];
+const _: [Erasable<AtAnyTime>; 3] = [Erasable::SETTINGS, Erasable::WORKOUT_LOG, Erasable::ALARMS];
 const _: Erasable<ByAnUpdate> = Erasable::DFU;
 
 /// Whether the regions cover the bank, each page once.
@@ -283,6 +286,7 @@ mod tests {
         let page = Pages::<Bank2>::page;
         assert!(!mirror_endangers_boot(bank2::WORKOUT_LOG));
         assert!(!mirror_endangers_boot(bank2::SETTINGS));
+        assert!(!mirror_endangers_boot(bank2::ALARMS));
         assert!(mirror_endangers_una(page(bank1::LIBRARY.end() - 1)));
         assert!(mirror_endangers_una(bank2::STOCK_SPILL));
         assert!(mirror_endangers_una(bank2::RESERVE));
