@@ -606,9 +606,10 @@ power until the minute turned, with the line high and the PMIC reading `00` mean
 
 The likely cause is that the sample on the interrupt comes too early: by the PCA9420
 datasheet's Table 39 a falling input is first invalid at `01`, `VIN` still above `VIN_UVLO`, which the
-image counts as external. So it also samples 0.25, 0.5, 1 and 2 seconds after the sample that
-clears an `IN_PWR` interrupt. **MEASURED**: all six unplugs of 7 to 9 s then parked USB before the
-replug, where one of ten had, with five samples for each interrupt.
+image counts as external. What that sample read was not recorded; the STUSB4500 may still have read
+attached, which also counts. So the image also samples 0.25, 0.5, 1 and 2 seconds after the sample
+that clears an `IN_PWR` interrupt. **MEASURED**: all six unplugs of 7 to 9 s then parked USB before
+the replug, where one of ten had, with five samples for each interrupt.
 
 ## Retained failure record
 

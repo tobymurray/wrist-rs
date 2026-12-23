@@ -163,8 +163,7 @@ impl StopInput {
 
 /// While something holds the input line low.
 pub const LINE_LOW_RETRY_MS: u64 = 1000;
-/// After a cable event: the sample on the interrupt can still read an unplugged input as present
-/// (`HARDWARE.md`, "Power-source detection").
+/// After a cable event (`HARDWARE.md`, "Power-source detection").
 pub const SETTLE_MS: [u64; 4] = [250, 500, 1000, 2000];
 
 /// When to sample the input: at boot, with each new minute, while the line is held low, and for
