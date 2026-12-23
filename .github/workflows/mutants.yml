@@ -5,6 +5,7 @@ on:
     paths:
       - crates/bluenrg2/**
       - crates/fit-encoder/**
+      - crates/gatt-values/**
       - crates/wrist-ble/**
       - crates/wrist-bluenrg2/**
       - crates/wrist-ble-sim/**
@@ -46,8 +47,7 @@ jobs:
           set -euo pipefail
           git diff "$BASE"...HEAD > "$RUNNER_TEMP/diff"
           cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p wrist-ble -p wrist-bluenrg2 -p wrist-ble-sim -p wrist-logic --test-package wrist-ble --test-package wrist-bluenrg2 --test-package wrist-ble-sim --test-package wrist-logic --timeout 300 --shard "$SHARD" --sharding round-robin -o "$RUNNER_TEMP"
-      # The workspace uses the published bluenrg2 and fit-encoder, so only their own tests can
-      # catch a mutant of either.
+      # Each published crate's own tests judge its mutants.
       - name: Mutate bluenrg2's changed lines
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -62,6 +62,13 @@ jobs:
           set -euo pipefail
           git diff "$BASE"...HEAD > "$RUNNER_TEMP/diff"
           cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p fit-encoder --test-package fit-encoder --timeout 300 --shard "$SHARD" --sharding round-robin -o "$RUNNER_TEMP/fit-encoder"
+      - name: Mutate gatt-values' changed lines
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git diff "$BASE"...HEAD > "$RUNNER_TEMP/diff"
+          cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p gatt-values --test-package gatt-values --timeout 60 --shard "$SHARD" --sharding round-robin -o "$RUNNER_TEMP/gatt-values"
       # The workout log's own tests judge it: with every package's, its mutants would take the hour.
       - name: Mutate the workout log's changed lines
         env:
@@ -94,7 +101,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/outcomes"
-          for run in core:mutants.out bluenrg2:bluenrg2/mutants.out fit-encoder:fit-encoder/mutants.out workout:workout/mutants.out display:display/mutants.out sync:sync/mutants.out; do
+          for run in core:mutants.out bluenrg2:bluenrg2/mutants.out fit-encoder:fit-encoder/mutants.out gatt-values:gatt-values/mutants.out workout:workout/mutants.out display:display/mutants.out sync:sync/mutants.out; do
             [ ! -f "$RUNNER_TEMP/${run#*:}/outcomes.json" ] || cp "$RUNNER_TEMP/${run#*:}/outcomes.json" "$RUNNER_TEMP/outcomes/${run%%:*}.json"
           done
       - uses: actions/upload-artifact@v7
@@ -110,6 +117,7 @@ jobs:
             ${{ runner.temp }}/mutants.out
             ${{ runner.temp }}/bluenrg2/mutants.out
             ${{ runner.temp }}/fit-encoder/mutants.out
+            ${{ runner.temp }}/gatt-values/mutants.out
             ${{ runner.temp }}/workout/mutants.out
             ${{ runner.temp }}/display/mutants.out
             ${{ runner.temp }}/sync/mutants.out
@@ -134,6 +142,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p outcomes
-          for run in core bluenrg2 fit-encoder workout display sync; do
+          for run in core bluenrg2 fit-encoder gatt-values workout display sync; do
             find outcomes -name "$run.json" -exec jq -s -e '[.[].outcomes[] | select(.scenario != "Baseline")] | all(.scenario.Mutant.name | endswith("with Default::default()")) or any(.summary != "Unviable")' {} + > /dev/null
           done

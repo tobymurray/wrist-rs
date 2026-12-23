@@ -94,7 +94,7 @@ change follows, and [HARDWARE.md](HARDWARE.md) what the firmware relies on about
 
 ## Crates
 
-Two crates are published on their own, for any project:
+These crates are published on their own, for any project:
 
 - [`fit-encoder`](crates/fit-encoder) ([crates.io](https://crates.io/crates/fit-encoder),
   [docs](https://docs.rs/fit-encoder)) writes FIT activity files, the format Garmin Connect,
@@ -102,9 +102,14 @@ Two crates are published on their own, for any project:
 - [`bluenrg2`](crates/bluenrg2) ([crates.io](https://crates.io/crates/bluenrg2),
   [docs](https://docs.rs/bluenrg2)) builds and decodes the packets of ST's BlueNRG-2
   Bluetooth coprocessor, the watch's radio.
+- [`gatt-values`](crates/gatt-values) ([crates.io](https://crates.io/crates/gatt-values),
+  [docs](https://docs.rs/gatt-values)) reads and writes the values of standard Bluetooth
+  characteristics, such as battery level and current time, refusing what the specifications do
+  not allow.
 
 ## License
 
-AGPL-3.0-or-later; see [LICENSE](LICENSE). [`crates/bluenrg2`](crates/bluenrg2) and
-[`crates/fit-encoder`](crates/fit-encoder) are MIT OR Apache-2.0, the vendored Embassy crates
+AGPL-3.0-or-later; see [LICENSE](LICENSE). [`crates/bluenrg2`](crates/bluenrg2),
+[`crates/fit-encoder`](crates/fit-encoder) and [`crates/gatt-values`](crates/gatt-values) are
+MIT OR Apache-2.0, the vendored Embassy crates
 keep MIT OR Apache-2.0, and the other notices are in [release/NOTICES.md](release/NOTICES.md).
