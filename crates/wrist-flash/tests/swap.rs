@@ -27,7 +27,7 @@ enum Torn {
     Stuck,
     /// Reads as whatever it holds this many times more, then is unreadable.
     Fading(usize),
-    /// The same, and then reads as zeros every other time.
+    /// Reads as whatever it holds this many times more, then as zeros every other time.
     Flickering(usize),
     /// Unreadable this many times, and then reads as whatever it holds.
     Recovering(usize),

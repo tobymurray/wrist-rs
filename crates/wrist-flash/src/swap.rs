@@ -166,9 +166,9 @@ impl<F: NorFlash> NorFlash for Outgoing<F> {
     }
 }
 
-/// Calls off a swap or a revert that has not begun if dfu's image cannot all be read, which keeps
-/// the active image, writes the state of a swap about to begin anew, and erases one the application
-/// could not read. To run before embassy-boot's `prepare_boot`.
+/// Readies the state for embassy-boot's `prepare_boot`, which is to run next: a swap or a revert not
+/// yet begun is called off, keeping the active image, if dfu's cannot all be read, any other swap
+/// not yet begun has its state rewritten, and a state the application could not read is erased.
 ///
 /// # Errors
 /// The flash's, but for an unreadable word of dfu.
