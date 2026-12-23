@@ -48,6 +48,10 @@ revision. Remove this copy once upstream has all of these, or equivalents:
 - **Erase read-back (flash v4).** `start_erase` reads `CR` back and panics unless it holds
   the page and bank asked for, before it sets `STRT`, so a lost bank select cannot erase
   the same page of the other bank.
+- **OTG_HS HCLK stays on in suspend.** Upstream gates it (`PCGCCTL.GATEHCLK`) once the bus goes
+  quiet, as it does at an unplug, but an endpoint can still be written then, and on U5 that
+  access never completes: the core hangs until the watchdog (measured). The PHY clock is still
+  stopped, which is harmless.
 - **ECC NMI.** Upstream defines `NonMaskableInt` for its flash driver's double ECC errors. The
   app has its own, for its own reads and its crash record, so the HAL has
   `flash::nmi_handled()` for it to call instead.

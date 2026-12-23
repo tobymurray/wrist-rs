@@ -59,7 +59,8 @@ impl<'d, T: Instance> Driver<'d, T> {
             tx_fifo_count: T::state().endpoint_count() as u8,
             extra_rx_fifo_words: RX_FIFO_EXTRA_SIZE_WORDS,
             phy_type,
-            hclk_gating: true,
+            // wrist-rs: an endpoint written while HCLK is gated hangs the chip; see WRIST-PATCHES.md.
+            hclk_gating: false,
             calculate_trdt_fn: calculate_trdt::<T>,
         };
 
