@@ -3,7 +3,7 @@
 use wrist_ble::{
     AddrKind, AttRef, BdAddr, BluetoothUuid, Cccd, CharRef, ConnHandle, ConnParams, DiscoverWhat, Duration, Failure, FailureKind, Instant, LeConnRole,
     LinkParams, LinkStatus, Op, ParamRange, OpId, OpKind, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, SchedKind, ServiceRef, Snapshot,
-    ScanParams, Slots, MAX_LINKS,
+    ScanParams, MAX_LINKS,
 };
 use wrist_ble::Lost;
 use wrist_ble::policy::engine::{Core, Input, CENTRAL_RECORD, CONNECT_BUDGET, CONNECT_REFILL, REFUSALS};
@@ -1363,10 +1363,10 @@ fn bare(power: Power) -> Bench {
     b
 }
 
-const SCAN: ScanGoal = ScanGoal { duration: wrist_ble::Millis::secs(5), interval: Slots::from_u16(160), window: Slots::from_u16(96) };
+const SCAN: ScanGoal = ScanGoal { duration: wrist_ble::Millis::secs(5), duty: wrist_ble::ScanDuty::new(160, 96).unwrap() };
 
 fn scan_params(g: ScanGoal) -> ScanParams {
-    ScanParams { interval: g.interval, window: g.window, active: true, duration: g.duration }
+    ScanParams { duty: g.duty, active: true, duration: g.duration }
 }
 
 impl Bench {

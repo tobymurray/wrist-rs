@@ -6,7 +6,7 @@ use std::path::Path;
 
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal, Want};
 use wrist_ble::policy::profile::HEART_RATE;
-use wrist_ble::{AddrKind, BdAddr, PeerAddr, Slots};
+use wrist_ble::{AddrKind, BdAddr, PeerAddr};
 use wrist_ble::Millis;
 use wrist_ble_sim::capture;
 use wrist_ble_sim::replay::replay;
@@ -131,7 +131,7 @@ fn a_position_inside_a_record_is_read_from_the_next() {
 #[test]
 fn goals_are_read_back_as_they_were_written() {
     static CSC: wrist_ble::policy::profile::Profile = wrist_ble::policy::profile::Profile { kind: wrist_ble::policy::profile::Kind::Csc, ..HEART_RATE };
-    let scan = ScanGoal { duration: Millis(0x0102_0304), interval: Slots::from_u16(0x0640), window: Slots::from_u16(0x0140) };
+    let scan = ScanGoal { duration: Millis(0x0102_0304), duty: wrist_ble::ScanDuty::new(0x0640, 0x0140).unwrap() };
     let peer = PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([0x4D, 0x49, 0x53, 0x52, 0x48, 0xC2]) };
     let strap = Want { profile: &HEART_RATE, peer, priority: 0 };
     let goals = [
@@ -158,6 +158,15 @@ fn goals_are_read_back_as_they_were_written() {
     for bad in [&[][..], &[0x80], &[0x40], &[0x00, 1], &one[..11], &[&one[..], &[0]].concat(), &[0x80, 1, 3, 0, 0, 1, 2, 3, 4, 5, 6, 0], &[0x80, 1, 0, 1, 0, 1, 2, 3, 4, 5, 6, 0]] {
         assert!(decode_goals(bad).is_none(), "{bad:?}");
     }
+}
+
+/// A recorded scan whose window is longer than its interval is not goals the core could be given.
+#[test]
+fn goals_with_a_scan_window_past_its_interval_are_not_read() {
+    // Scan bit, a duration of 0, then the interval and window in slots.
+    let scan = |interval: u8, window: u8| [0x40, 0, 0, 0, 0, interval, 0, window, 0];
+    assert!(decode_goals(&scan(32, 16)).is_some());
+    assert!(decode_goals(&scan(16, 32)).is_none());
 }
 
 /// A capture with its console commands written as the recorder writes the core's goals replays to

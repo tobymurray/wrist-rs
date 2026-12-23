@@ -6,7 +6,7 @@ use wrist_ble::{
     FailureKind, Op, OpKind, Outcome, ParamRange, Payload, PeerAddr, RadioEvent, ServiceRef,
 };
 use wrist_bluenrg2::client::Piece;
-use wrist_bluenrg2::commands::{central, command_for, CONNECT_SCAN};
+use wrist_bluenrg2::commands::{central, command_for};
 use wrist_bluenrg2::events::Translator;
 use wrist_bluenrg2::ops::Ops;
 use wrist_bluenrg2::INFO;
@@ -69,8 +69,7 @@ fn a_connection_names_the_peer_the_scan_and_the_link_asked() {
     let c = central(&Op::Connect(peer, params()), &Translator::new(INFO)).unwrap();
     assert_eq!(c.opcode, 0xFC9C);
     let mut want = Vec::new();
-    want.extend(CONNECT_SCAN.0.to_le_bytes());
-    want.extend(CONNECT_SCAN.1.to_le_bytes());
+    want.extend([80, 0, 40, 0]);
     want.push(0x00);
     want.extend([1, 2, 3, 4, 5, 6]);
     want.push(0x01);
@@ -365,7 +364,7 @@ fn a_connection_complete_that_failed_ends_the_attempt_and_is_no_event() {
 #[test]
 fn a_scan_is_a_general_discovery_ended_by_its_procedure() {
     let t = Translator::new(INFO);
-    let p = wrist_ble::ScanParams { interval: Duration::from_u16(160), window: Duration::from_u16(96), active: true, duration: wrist_ble::Millis::secs(5) };
+    let p = wrist_ble::ScanParams { duty: wrist_ble::ScanDuty::new(160, 96).unwrap(), active: true, duration: wrist_ble::Millis::secs(5) };
     let start = central(&Op::Scan(Some(p)), &t).unwrap();
     assert_eq!((start.opcode, start.params()), (0xFC97, &[160, 0, 96, 0, 0x01, 0x01][..]));
     let stop = central(&Op::Scan(None), &t).unwrap();

@@ -849,6 +849,33 @@ fn conn_params_rejects_2_5ms_and_8s() {
     assert_eq!(ConnParams::new(6, 6, 0, 10, 1).map(|p| p.ce_len().as_u16()), Some(1));
 }
 
+/// A scan's window fits its interval, and both are 2.5 ms to 10.24 s (Core 6.0 Vol 4 Part E
+/// §7.8.10).
+#[test]
+fn scan_duty_takes_only_a_window_its_interval_holds() {
+    use wrist_ble::ScanDuty;
+    assert!(ScanDuty::new(16, 32).is_none(), "the window past its interval");
+    assert!(ScanDuty::new(16, 17).is_none());
+    assert_eq!(ScanDuty::new(16, 16).map(|d| (d.interval().as_u16(), d.window().as_u16())), Some((16, 16)));
+    assert!(ScanDuty::new(4, 4).is_some());
+    assert!(ScanDuty::new(4, 3).is_none(), "under 2.5 ms");
+    assert!(ScanDuty::new(0x4000, 0x4000).is_some());
+    assert!(ScanDuty::new(0x4001, 4).is_none(), "over 10.24 s");
+}
+
+/// Advertising's least interval is no more than its most, and both are 20 ms to 10.24 s (Core 6.0
+/// Vol 4 Part E §7.8.5).
+#[test]
+fn adv_interval_takes_only_a_range_bluetooth_allows() {
+    use wrist_ble::AdvInterval;
+    assert!(AdvInterval::new(161, 160).is_none(), "the least above the most");
+    assert_eq!(AdvInterval::new(160, 161).map(|a| (a.min().as_u16(), a.max().as_u16())), Some((160, 161)));
+    assert!(AdvInterval::new(0x20, 0x20).is_some());
+    assert!(AdvInterval::new(0x1F, 0x20).is_none(), "under 20 ms");
+    assert!(AdvInterval::new(0x4000, 0x4000).is_some());
+    assert!(AdvInterval::new(0x20, 0x4001).is_none(), "over 10.24 s");
+}
+
 /// A lost bond the chip reported mid-pairing is still told when the pairing fails, though events
 /// were lost and a resync found the link unencrypted while its request was outstanding.
 #[test]
@@ -1148,7 +1175,7 @@ fn chip_in_fault_starts_when_the_user_asks() {
 /// What a scan replaces is left out of its fingerprint, as an advertising change's is.
 #[test]
 fn a_refused_scan_is_the_same_from_any_scan() {
-    let scan = |ms: u16| wrist_ble::ScanParams { interval: Duration::from_u16(ms), window: Duration::from_u16(ms), active: false, duration: Millis::secs(5) };
+    let scan = |ms: u16| wrist_ble::ScanParams { duty: wrist_ble::ScanDuty::new(ms, ms).unwrap(), active: false, duration: Millis::secs(5) };
     let change = Change::Scan(Some(scan(160)));
     let from = |s| fingerprint(&Activities { scanning: s, ..Activities::IDLE }, &change);
     assert_eq!(from(None), from(Some(scan(80))));
@@ -1159,7 +1186,7 @@ fn a_refused_scan_is_the_same_from_any_scan() {
 #[test]
 fn neighbouring_intervals_have_their_own_fingerprints() {
     let at = |units: u16| {
-        let p = wrist_ble::AdvParams { interval_min: Duration::from_u16(units), interval_max: Duration::from_u16(units), admits: Some(wrist_ble::Admits::Anyone) };
+        let p = wrist_ble::AdvParams { interval: wrist_ble::AdvInterval::new(units, units).unwrap(), admits: Some(wrist_ble::Admits::Anyone) };
         fingerprint(&Activities::IDLE, &Change::Advertise(Some(p)))
     };
     let all: std::collections::BTreeSet<_> = (1_584..1_600).map(|u| at(u).0).collect();
@@ -1167,9 +1194,9 @@ fn neighbouring_intervals_have_their_own_fingerprints() {
 }
 
 static BESIDE: [wrist_ble::policy::plan::Choice<wrist_ble::AdvInterval>; 2] = [
-    wrist_ble::policy::plan::Choice { params: wrist_ble::AdvInterval { min: ADV_995.interval_min, max: ADV_995.interval_max }, when: wrist_ble::policy::plan::When { power: None, beside_central: Some(false), idle: None }, cost_ua: 10 },
+    wrist_ble::policy::plan::Choice { params: ADV_995.interval, when: wrist_ble::policy::plan::When { power: None, beside_central: Some(false), idle: None }, cost_ua: 10 },
     wrist_ble::policy::plan::Choice {
-        params: wrist_ble::AdvInterval { min: Duration::from_u16(3_992), max: Duration::from_u16(3_992) },
+        params: wrist_ble::AdvInterval::new(3_992, 3_992).unwrap(),
         when: wrist_ble::policy::plan::When { power: None, beside_central: None, idle: None },
         cost_ua: 5,
     },

@@ -108,6 +108,18 @@ fn the_reply_is_known_at_its_place_in_the_stream() {
     assert!(!d.replied(), "the reply taken ends it");
 }
 
+/// The first reply ends the wait: a second for the same command, in the same read, is handed out
+/// and doesn't replace it.
+#[test]
+fn a_second_reply_to_the_command_does_not_replace_the_first() {
+    let (c, mut d) = driver(128);
+    let first = complete(OPCODE, 0x00, &[0xAB]);
+    let (got, r) = exchange(&c, &mut d, vec![[first, complete(OPCODE, 0x12, &[])].concat()]);
+    assert_eq!(got.len(), 2);
+    let r = r.unwrap();
+    assert_eq!((r.status, &r.params[..r.len]), (BleStatus::SUCCESS, &[0xAB][..]));
+}
+
 #[test]
 fn a_command_status_is_a_reply_with_no_parameters() {
     let (c, mut d) = driver(128);

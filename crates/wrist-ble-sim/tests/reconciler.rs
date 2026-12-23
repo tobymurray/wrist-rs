@@ -910,7 +910,7 @@ fn an_operation_past_its_deadline_is_ended_after_its_grace() {
 /// A snapshot puts right the record it disagrees with, and counts a disagreement on advertising.
 #[test]
 fn a_snapshot_puts_the_record_right_and_counts_it() {
-    let scan = wrist_ble::ScanParams { interval: Duration::from_u16(160), window: Duration::from_u16(160), active: false, duration: wrist_ble::Millis::secs(5) };
+    let scan = wrist_ble::ScanParams { duty: wrist_ble::ScanDuty::new(160, 160).unwrap(), active: false, duration: wrist_ble::Millis::secs(5) };
     let snapshot = |scanning| Snapshot { at: Instant(0), links: [None; MAX_LINKS], advertising: true, scanning, initiating: false, anchor: None };
     let mut b = Bench::new(battery());
     b.core.state.radio.scanning = Some(scan);

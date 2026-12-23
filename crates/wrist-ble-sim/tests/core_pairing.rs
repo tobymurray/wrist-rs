@@ -196,7 +196,7 @@ fn the_wearer_opens_pairing_for_the_window() {
 /// bond was asked nothing, so it stays slow.
 #[test]
 fn a_window_the_wearer_opened_advertises_fast() {
-    let interval = |h: &Harness| h.core.state.radio.advertising.map(|a| a.interval_min.as_u16());
+    let interval = |h: &Harness| h.core.state.radio.advertising.map(|a| a.interval.min().as_u16());
     let (slow, fast) = (Some(1636), Some(160));
     let mut h = Harness::bonded(1);
     h.run_to(1_000);

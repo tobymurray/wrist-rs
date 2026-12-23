@@ -12,6 +12,7 @@ pub mod ble {
     pub mod server;
 
     use wrist_ble::policy::{self, chip::Chip};
+    use wrist_ble::{AdvInterval, ScanDuty};
 
     use super::earliest;
     use crate::driver::Unanswered;
@@ -67,11 +68,10 @@ pub mod ble {
     }
 
     /// The radio's timing: how often it advertises, and the connection it asks a central
-    /// for. Units are the Bluetooth ones: advertising in 0.625 ms, the connection interval
-    /// in 1.25 ms, the supervision timeout in 10 ms.
+    /// for, the connection interval in 1.25 ms and the supervision timeout in 10 ms.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Timing {
-        pub advertise: u16,
+        pub advertise: AdvInterval,
         pub interval_min: u16,
         pub interval_max: u16,
         /// Connection events the watch may skip when it has nothing to send.
@@ -85,8 +85,8 @@ pub mod ble {
     #[must_use]
     pub const fn timing(power: Power) -> Timing {
         match power {
-            Power::Cable => Timing { advertise: 160, interval_min: 12, interval_max: 24, latency: 0, timeout: 500 },
-            Power::Battery => Timing { advertise: 1636, interval_min: 80, interval_max: 160, latency: 4, timeout: 600 },
+            Power::Cable => Timing { advertise: const { AdvInterval::new(160, 160).unwrap() }, interval_min: 12, interval_max: 24, latency: 0, timeout: 500 },
+            Power::Battery => Timing { advertise: const { AdvInterval::new(1636, 1636).unwrap() }, interval_min: 80, interval_max: 160, latency: 4, timeout: 600 },
         }
     }
 
@@ -394,21 +394,15 @@ pub mod ble {
         }
     }
 
-    /// A scan's duty: every `interval`, listen for `window` (both 0.625 ms units).
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct Scan {
-        pub interval: u16,
-        pub window: u16,
-    }
-
     /// A scan the wearer asked for: nine tenths of each advertising period, which paces a scan
     /// while the watch advertises (HARDWARE.md), or of battery advertising's with none.
+    ///
+    /// # Panics
+    ///
+    /// Never: nine tenths of any advertising interval is a scan window it holds.
     #[must_use]
-    pub const fn scan(advertising: Option<u16>) -> Scan {
-        let interval = match advertising {
-            Some(i) => i,
-            None => timing(Power::Battery).advertise,
-        };
-        Scan { interval, window: interval - interval / 10 }
+    pub fn scan(advertising: Option<AdvInterval>) -> ScanDuty {
+        let interval = advertising.unwrap_or(timing(Power::Battery).advertise).min().as_u16();
+        ScanDuty::new(interval, interval - interval / 10).unwrap()
     }
 }

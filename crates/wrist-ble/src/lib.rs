@@ -180,8 +180,7 @@ impl ParamRange {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AdvParams {
-    pub interval_min: Slots,
-    pub interval_max: Slots,
+    pub interval: AdvInterval,
     /// Whose connection the advertising takes; `None` for advertising that takes none.
     pub admits: Option<Admits>,
 }
@@ -199,18 +198,39 @@ impl AdvParams {
     }
 }
 
-/// How often advertising goes out, as a menu offers it; whom it admits is the planner's choice.
+/// How often advertising goes out, always an interval Core 6.0 Vol 4 Part E §7.8.5 allows; whom
+/// it admits is the planner's choice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AdvInterval {
-    pub min: Slots,
-    pub max: Slots,
+    min: u16,
+    max: u16,
 }
 
 impl AdvInterval {
+    /// In [`Slots`]; `None` for an interval the specification doesn't allow.
+    #[must_use]
+    pub const fn new(min: u16, max: u16) -> Option<Self> {
+        if 0x20 <= min && min <= max && max <= 0x4000 {
+            Some(Self { min, max })
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn min(&self) -> Slots {
+        Slots::from_u16(self.min)
+    }
+
+    #[must_use]
+    pub const fn max(&self) -> Slots {
+        Slots::from_u16(self.max)
+    }
+
     /// Advertising at this interval that takes `admits`' connections.
     #[must_use]
     pub const fn admitting(self, admits: Admits) -> AdvParams {
-        AdvParams { interval_min: self.min, interval_max: self.max, admits: Some(admits) }
+        AdvParams { interval: self, admits: Some(admits) }
     }
 }
 
@@ -223,11 +243,41 @@ pub enum Admits {
     Bonded,
 }
 
+/// A scan's duty: every `interval`, listen for `window`; always one Core 6.0 Vol 4 Part E §7.8.10
+/// allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ScanDuty {
+    interval: u16,
+    window: u16,
+}
+
+impl ScanDuty {
+    /// In [`Slots`]; `None` for a duty the specification doesn't allow, such as a window longer
+    /// than its interval.
+    #[must_use]
+    pub const fn new(interval: u16, window: u16) -> Option<Self> {
+        if 4 <= window && window <= interval && interval <= 0x4000 {
+            Some(Self { interval, window })
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn interval(&self) -> Slots {
+        Slots::from_u16(self.interval)
+    }
+
+    #[must_use]
+    pub const fn window(&self) -> Slots {
+        Slots::from_u16(self.window)
+    }
+}
+
 /// A scan; it ends with [`RadioEvent::ScanDone`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ScanParams {
-    pub interval: Slots,
-    pub window: Slots,
+    pub duty: ScanDuty,
     pub active: bool,
     pub duration: Millis,
 }

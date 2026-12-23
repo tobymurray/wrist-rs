@@ -87,10 +87,7 @@ pub struct Driver<'c, B, C, I, D, R, K> {
     translator: Translator,
     ops: Ops,
     peers: Peers,
-    /// The opcode whose reply is awaited, until `deadline`, and the reply once it came.
-    awaited: Option<u16>,
-    deadline: u64,
-    reply: Option<Reply>,
+    exchange: Exchange,
     /// The chip announced a boot nobody asked for since the last reset.
     restarted: bool,
     /// A reset's boot is still to come: what arrives before it is from before the reset.
@@ -102,6 +99,16 @@ pub struct Driver<'c, B, C, I, D, R, K> {
     len: usize,
     at: usize,
     drain: Option<Drain>,
+}
+
+/// The command whose reply is awaited, and the reply once it came.
+#[derive(Clone, Copy, Debug)]
+#[allow(clippy::large_enum_variant, reason = "one, in the driver; no heap to box the reply on")]
+enum Exchange {
+    Idle,
+    /// `opcode` was written; its reply is due by `deadline`.
+    Waiting { opcode: u16, deadline: u64 },
+    Replied(Reply),
 }
 
 /// A drain under way: the reads it made, and whether the last gave bytes, after which it yields.
@@ -130,9 +137,7 @@ where
             translator: Translator::default(),
             ops: Ops::default(),
             peers: Peers::default(),
-            awaited: None,
-            deadline: 0,
-            reply: None,
+            exchange: Exchange::Idle,
             restarted: false,
             booting: false,
             lost_early: false,
@@ -203,8 +208,7 @@ where
         self.hold();
         self.delay.delay_ms(RESET_MS).await;
         self.release();
-        self.awaited = None;
-        self.reply = None;
+        self.exchange = Exchange::Idle;
         self.restarted = false;
         self.saw(&RadioEvent::ChipReset(wrist_ble::ResetCause::Other));
         self.len = 0;
@@ -239,25 +243,24 @@ where
         }
         let mut packet = [0u8; bluenrg2::MAX_COMMAND];
         let n = bluenrg2::command(opcode, &[params], &mut packet).ok_or(Unanswered::TooLong)?;
-        self.awaited = Some(opcode);
-        self.reply = None;
+        self.exchange = Exchange::Idle;
         self.ops.sending();
         (self.wrote)(&packet[..n]);
         if !self.transport.write(&packet[..n]).await {
-            self.awaited = None;
             return Err(Unanswered::NotTaken);
         }
-        self.deadline = self.clock.now() + ticks::<K>(REPLY_WITHIN_US);
+        self.exchange = Exchange::Waiting { opcode, deadline: self.clock.now() + ticks::<K>(REPLY_WITHIN_US) };
         Ok(())
     }
 
     /// Whether the reply is still to come: until it does, the chip restarts or the time is up, each
     /// call waits for the chip and begins a drain for [`Driver::next`].
     pub async fn awaiting(&mut self) -> bool {
-        if self.reply.is_some() || self.restarted {
+        let Exchange::Waiting { deadline, .. } = self.exchange else { return false };
+        if self.restarted {
             return false;
         }
-        let left = self.deadline.saturating_sub(self.clock.now());
+        let left = deadline.saturating_sub(self.clock.now());
         if left == 0 || !self.transport.wait_pending_within(u32::try_from(micros::<K>(left)).unwrap_or(u32::MAX)).await {
             return false;
         }
@@ -268,7 +271,7 @@ where
     /// Whether the awaited reply has come: what a drain hands out from here came after it.
     #[must_use]
     pub fn replied(&self) -> bool {
-        self.reply.is_some()
+        matches!(self.exchange, Exchange::Replied(_))
     }
 
     /// The reply, which ends the exchange.
@@ -277,8 +280,10 @@ where
     ///
     /// None came in time, or the chip restarted first.
     pub fn reply(&mut self) -> Result<Reply, Unanswered> {
-        self.awaited = None;
-        self.reply.take().ok_or(Unanswered::NoReply)
+        match core::mem::replace(&mut self.exchange, Exchange::Idle) {
+            Exchange::Replied(r) => Ok(r),
+            Exchange::Idle | Exchange::Waiting { .. } => Err(Unanswered::NoReply),
+        }
     }
 
     /// Begins handing out what the chip has queued: up to [`DRAIN_READS`] reads while IRQ stays high.
@@ -361,6 +366,10 @@ where
         }
     }
 
+    fn awaits(&self, opcode: u16) -> bool {
+        matches!(self.exchange, Exchange::Waiting { opcode: o, .. } if o == opcode)
+    }
+
     /// Events lost: what the operations knew of the links is let go.
     fn lost(&mut self) -> Got {
         self.ops.saw(&RadioEvent::EventsLost(Lost::Driver));
@@ -383,13 +392,13 @@ where
             return Some(Got::Boot { len, reason });
         }
         match parsed {
-            Event::CommandComplete { cmd_opcode, status: Some(status), return_param_bytes: params, .. } if self.awaited == Some(cmd_opcode) => {
+            Event::CommandComplete { cmd_opcode, status: Some(status), return_param_bytes: params, .. } if self.awaits(cmd_opcode) => {
                 let mut reply = Reply { status, params: [0; RETURN_PARAMS_MAX], len: params.len().min(RETURN_PARAMS_MAX) };
                 reply.params[..reply.len].copy_from_slice(&params[..reply.len]);
-                self.reply = Some(reply);
+                self.exchange = Exchange::Replied(reply);
             }
-            Event::CommandStatus { cmd_opcode, status, .. } if self.awaited == Some(cmd_opcode) => {
-                self.reply = Some(Reply { status, params: [0; RETURN_PARAMS_MAX], len: 0 });
+            Event::CommandStatus { cmd_opcode, status, .. } if self.awaits(cmd_opcode) => {
+                self.exchange = Exchange::Replied(Reply { status, params: [0; RETURN_PARAMS_MAX], len: 0 });
             }
             Event::Vendor(VendorEvent::BlueInitialized { .. }) => self.restarted = true,
             _ => {}

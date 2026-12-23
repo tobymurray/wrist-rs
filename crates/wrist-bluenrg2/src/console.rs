@@ -3,11 +3,10 @@
 use bluenrg2::{AddrKind, Address, BdAddr, BootReason, LeAdvEventKind, PairingReason, PairingStatus};
 use core::fmt::{self, Write as _};
 
-use wrist_ble::{Interval, Millis, Slots};
+use wrist_ble::{Interval, Millis, ScanDuty};
 
 use crate::driver::{Unanswered, REPLY_WITHIN_US};
 use crate::interval_ns;
-use crate::wake::ble::Scan;
 
 /// What a boot reason says of the chip's last start, in a few words.
 #[must_use]
@@ -206,17 +205,14 @@ pub fn write_scan_usage(w: &mut impl fmt::Write) -> fmt::Result {
 
 /// The words after `ble scan`: its seconds and scan duty; `None` if mistyped.
 #[must_use]
-pub fn parse_scan(text: &str) -> Option<(u8, Option<Scan>)> {
+pub fn parse_scan(text: &str) -> Option<(u8, Option<ScanDuty>)> {
     let mut words = text.split_whitespace();
     let seconds = words.next().map(str::parse::<u8>);
     let ms = |w: Option<&str>| w.and_then(|w| w.parse::<u32>().ok());
+    let slots = |ms: u32| u16::try_from(u64::from(ms) * 1_000 / 625).ok();
     let duty = match (ms(words.next()), ms(words.next())) {
         (None, None) => None,
-        // The ranges HCI_LE_Set_Scan_Parameters takes.
-        (Some(i), Some(w)) if (3..=10_240).contains(&i) && (3..=i).contains(&w) => Some(Scan {
-            interval: Slots::from_millis(i).as_u16(),
-            window: Slots::from_millis(w).as_u16(),
-        }),
+        (Some(i), Some(w)) => Some(ScanDuty::new(slots(i)?, slots(w)?)?),
         _ => return None,
     };
     if words.next().is_some() {

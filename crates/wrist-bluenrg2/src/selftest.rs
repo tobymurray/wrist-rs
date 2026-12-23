@@ -6,7 +6,7 @@ use core::fmt;
 use bluenrg2::opcode::{ACI_GAP_CREATE_CONNECTION, ACI_GAP_TERMINATE_GAP_PROC, ACI_HAL_GET_FW_BUILD_NUMBER, HCI_READ_LOCAL_VERSION};
 use bluenrg2::{gap_proc, Event, VendorEvent};
 use wrist_ble::conformance::{classify, Classified};
-use wrist_ble::{Activities, AddrKind, AdvParams, Anchor, Change, ConnParams, Failure, Fault, Millis, Op, Schedule, ServerTable, Snapshot};
+use wrist_ble::{Activities, AddrKind, AdvParams, Anchor, Change, ConnParams, Failure, Fault, Millis, Op, ScanDuty, Schedule, ServerTable, Snapshot};
 
 use crate::commands::Command;
 use crate::driver::{Reply, Unanswered};
@@ -17,8 +17,7 @@ use crate::{anchor_reading, native, Scheduler, INFO};
 /// The central the refusal's initiation looks for: a static random address no device here holds.
 pub const NOBODY: [u8; 6] = [0x01, 0x00, 0x00, 0x00, 0x57, 0xC0];
 
-/// The initiation's scan interval and window (0.625 ms units).
-const INITIATION_SCAN: u16 = 0x0010;
+const INITIATION_SCAN: ScanDuty = ScanDuty::new(0x0010, 0x0010).unwrap();
 
 /// How long the initiation's end is waited for once its cancel is taken.
 pub const CANCEL_WITHIN: Millis = Millis(1_000);
@@ -41,7 +40,7 @@ impl fmt::Display for Case {
             Self::Gatt => f.write_str("gatt"),
             Self::Advertising(p) => {
                 // 0.625 ms units, in tenths of a millisecond.
-                let tenths = u32::from(p.interval_min.as_u16()) * 625 / 100;
+                let tenths = u32::from(p.interval.min().as_u16()) * 625 / 100;
                 write!(f, "advertising every {}", tenths / 10)?;
                 if tenths % 10 != 0 {
                     write!(f, ".{}", tenths % 10)?;
@@ -270,7 +269,8 @@ fn initiating() -> Activities {
 /// `ACI_GAP_CREATE_CONNECTION` to [`NOBODY`] with `p`, from the watch's static random address.
 #[must_use]
 pub fn initiation(p: &ConnParams) -> Command {
-    let [s0, s1] = INITIATION_SCAN.to_le_bytes();
+    let [s0, s1] = INITIATION_SCAN.interval().as_u16().to_le_bytes();
+    let [w0, w1] = INITIATION_SCAN.window().as_u16().to_le_bytes();
     let random = AddrKind::RANDOM.as_raw();
     let [n0, n1, n2, n3, n4, n5] = NOBODY;
     let [i0, i1] = p.interval_min().as_u16().to_le_bytes();
@@ -280,7 +280,7 @@ pub fn initiation(p: &ConnParams) -> Command {
     let [c0, c1] = p.ce_len().as_u16().to_le_bytes();
     Command::fixed(
         ACI_GAP_CREATE_CONNECTION,
-        [s0, s1, s0, s1, random, n0, n1, n2, n3, n4, n5, random, i0, i1, x0, x1, l0, l1, t0, t1, c0, c1, c0, c1],
+        [s0, s1, w0, w1, random, n0, n1, n2, n3, n4, n5, random, i0, i1, x0, x1, l0, l1, t0, t1, c0, c1, c0, c1],
     )
 }
 

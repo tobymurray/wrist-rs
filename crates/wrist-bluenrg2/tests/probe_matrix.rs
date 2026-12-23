@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use wrist_ble::{Activities, AdvParams, Change, Duration, Schedule};
+use wrist_ble::{Activities, AdvParams, Change, Schedule};
 use wrist_bluenrg2::probe::{Cell, Matrix, Order, Update, MATRIX_ADVERTISING_MS, MATRIX_LINK_MS};
 use wrist_bluenrg2::{anchor_reading, native, Scheduler};
 
@@ -80,8 +80,8 @@ fn another_links_update_is_not_the_cells() {
 }
 
 fn adv(ms: u16) -> AdvParams {
-    let units = Duration::from_u16(ms * 8 / 5);
-    AdvParams { interval_min: units, interval_max: units, admits: Some(wrist_ble::Admits::Anyone) }
+    let units = ms * 8 / 5;
+    wrist_ble::AdvInterval::new(units, units).unwrap().admitting(wrist_ble::Admits::Anyone)
 }
 
 /// The anchor period and free slot as a cell's line gives them, `n` the reading after the first

@@ -79,7 +79,7 @@ use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::Omitted;
 use wrist_ble::{
     Admits, BondOp, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Lost, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
-    ServiceDecl, SixDigits, ATT_MAX_MTU,
+    ScanDuty, ServiceDecl, SixDigits, ATT_MAX_MTU,
 };
 use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
 use wrist_ble::policy::invariants::Watched;
@@ -103,7 +103,7 @@ use wrist_logic::maybe::Maybe;
 use wrist_logic::cadence::Cadence;
 use wrist_logic::pages::KeyNotice;
 use wrist_bluenrg2::wake::ble::restart::{self, Boot};
-use wrist_bluenrg2::wake::ble::{server, Lines, Outbox, Power, Radio, Scan, Sink, Write, Writes};
+use wrist_bluenrg2::wake::ble::{server, Lines, Outbox, Power, Radio, Sink, Write, Writes};
 
 use crate::console::Target;
 use crate::uart::Uart;
@@ -184,7 +184,7 @@ enum Request {
     /// Ask for this interval range (1.25 ms units) on the current connection.
     IntervalNow(u16, u16),
     /// `ble scan`: seconds, and a duty in place of the power source's.
-    Scan(u8, Option<Scan>),
+    Scan(u8, Option<ScanDuty>),
     /// The picker opened: its scan.
     PickerScan,
     /// The picker left: its scan stopped.
@@ -2128,7 +2128,7 @@ impl Link<'_> {
                     Some(Admits::Bonded) => "[ble] advertising as UNA to bonded centrals every ",
                     None => "[ble] advertising, taking no connection, every ",
                 });
-                self.uart.write_u32(u32::from(a.interval_min.as_u16()) * 625 / 1000);
+                self.uart.write_u32(a.interval.min().as_millis());
                 self.uart.write_line(" ms");
             }
             (Op::Advertise(Some(_)), Ok(s)) => {

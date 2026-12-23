@@ -3,9 +3,9 @@
 use bluenrg2::{gap_proc, BleStatus, LeAdvEventKind, Uuid};
 use wrist_ble::policy::goals::{Goals, ScanGoal};
 use wrist_ble::policy::plan::Verdict;
-use wrist_ble::{Millis, ScanParams, Slots};
+use wrist_ble::{Millis, ScanDuty, ScanParams};
 use wrist_bluenrg2::console::{self, Seen};
-use wrist_bluenrg2::wake::ble::{scan, Scan};
+use wrist_bluenrg2::wake::ble::scan;
 
 use super::{now_ms, write_address, Link, Request, Text};
 use crate::uart::Uart;
@@ -150,7 +150,7 @@ fn ended(scan: Option<(Seen, u32)>, uart: Uart) {
 
 impl Link<'_> {
     /// `ble scan`: for `seconds`, at `duty` or the power source's, as the core's goal.
-    pub(super) fn scan_request(&mut self, seconds: u8, duty: Option<Scan>) {
+    pub(super) fn scan_request(&mut self, seconds: u8, duty: Option<ScanDuty>) {
         if !self.scanner.available {
             return self.uart.write_line("[ble] the central role is not available on this chip (see the start-up log)");
         }
@@ -159,10 +159,9 @@ impl Link<'_> {
         }
         self.scanner.began = false;
         self.scanner.for_picker = false;
-        let advertising = self.shadow.state().radio.advertising.map(|a| a.interval_min.as_u16());
-        let d = duty.unwrap_or(scan(advertising));
+        let duty = duty.unwrap_or_else(|| scan(self.shadow.state().radio.advertising.map(|a| a.interval)));
         let duration = Millis(u32::from(seconds) * 1_000);
-        self.set_scan(Some(ScanGoal { duration, interval: Slots::from_u16(d.interval), window: Slots::from_u16(d.window) }));
+        self.set_scan(Some(ScanGoal { duration, duty }));
     }
 
     fn set_scan(&mut self, scan: Option<ScanGoal>) {
@@ -197,7 +196,7 @@ impl Link<'_> {
                 // Started again after a stop the plan made, it keeps its counts.
                 self.scanner.scan.get_or_insert((Seen::default(), 0));
                 self.scanner.began = true;
-                let (interval, window) = (p.interval.as_u16(), p.window.as_u16());
+                let (interval, window) = (p.duty.interval().as_u16(), p.duty.window().as_u16());
                 self.uart.write_str("[ble] scanning for ");
                 self.uart.write_u32(p.duration.0 / 1_000);
                 self.uart.write_str(" s, listening ");

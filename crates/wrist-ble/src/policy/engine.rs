@@ -1753,7 +1753,7 @@ impl<'a> Core<'a> {
     fn scan_wanted(&self, now: Instant) -> Option<ScanParams> {
         let g = self.goals.scan?;
         let over = self.scan.over || self.scan.since.is_some_and(|t| now >= t + g.duration);
-        (!over).then_some(ScanParams { interval: g.interval, window: g.window, active: true, duration: g.duration })
+        (!over).then_some(ScanParams { duty: g.duty, active: true, duration: g.duration })
     }
 
     /// `change` made to the record of what runs, as the model admits it.

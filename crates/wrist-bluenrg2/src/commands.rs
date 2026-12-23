@@ -1,13 +1,13 @@
 //! The core's operations as BlueNRG-2 commands.
 
 use bluenrg2::{ad, adv_filter_policy, adv_type, filter_duplicates, gap_proc, opcode, uuid_type, AddrKind};
-use wrist_ble::{BluetoothUuid, BondOp, Cccd, ConnHandle, DisconnectReason, DiscoverWhat, LeConnRole, Op};
+use wrist_ble::{BluetoothUuid, BondOp, Cccd, ConnHandle, DisconnectReason, DiscoverWhat, LeConnRole, Op, ScanDuty};
 
 use crate::events::Translator;
 use crate::gatt::{self, Handles};
 
-/// The scan an initiation runs while it looks for its peer: interval and window, in 0.625 ms.
-pub const CONNECT_SCAN: (u16, u16) = (80, 40);
+/// The scan an initiation runs while it looks for its peer.
+const CONNECT_SCAN: ScanDuty = ScanDuty::new(80, 40).unwrap();
 
 /// The central's pairing request: handle, force rebond (ST's `bluenrg1_gap_aci.h`).
 pub const ACI_GAP_SEND_PAIRING_REQ: u16 = 0xFC9F;
@@ -86,7 +86,7 @@ pub fn command(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnR
     match op {
         Op::Advertise(Some(p)) if p.filters() => Command::new(
             ACI_GAP_SET_UNDIRECTED_CONNECTABLE,
-            &[&p.interval_min.as_u16().to_le_bytes(), &p.interval_max.as_u16().to_le_bytes(), &[AddrKind::RANDOM.as_raw(), WHITELIST_ONLY]],
+            &[&p.interval.min().as_u16().to_le_bytes(), &p.interval.max().as_u16().to_le_bytes(), &[AddrKind::RANDOM.as_raw(), WHITELIST_ONLY]],
         ),
         Op::Bonds(BondOp::Admit) => Command::new(ACI_GAP_CONFIGURE_WHITELIST, &[]),
         Op::Advertise(Some(p)) if p.connectable() && name.len() <= MAX_NAME => {
@@ -97,8 +97,8 @@ pub fn command(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnR
                 opcode::ACI_GAP_SET_DISCOVERABLE,
                 &[
                     &[adv_type::ADV_IND],
-                    &p.interval_min.as_u16().to_le_bytes(),
-                    &p.interval_max.as_u16().to_le_bytes(),
+                    &p.interval.min().as_u16().to_le_bytes(),
+                    &p.interval.max().as_u16().to_le_bytes(),
                     &[AddrKind::RANDOM.as_raw(), adv_filter_policy::NO_FILTER, name_len, ad::NAME_COMPLETE],
                     name,
                     &[0, 0, 0, 0, 0],
@@ -162,8 +162,8 @@ pub fn central(op: &Op, t: &Translator) -> Option<Command> {
         Op::Connect(peer, p) => Command::new(
             opcode::ACI_GAP_CREATE_CONNECTION,
             &[
-                &CONNECT_SCAN.0.to_le_bytes(),
-                &CONNECT_SCAN.1.to_le_bytes(),
+                &CONNECT_SCAN.interval().as_u16().to_le_bytes(),
+                &CONNECT_SCAN.window().as_u16().to_le_bytes(),
                 &[peer.kind.as_raw()],
                 peer.addr.raw(),
                 // Own address type (`bonds::static_random_address`).
@@ -180,7 +180,7 @@ pub fn central(op: &Op, t: &Translator) -> Option<Command> {
         // Own address type (`bonds::static_random_address`).
         Op::Scan(Some(p)) => Command::new(
             opcode::ACI_GAP_START_GENERAL_DISCOVERY_PROC,
-            &[&p.interval.as_u16().to_le_bytes(), &p.window.as_u16().to_le_bytes(), &[AddrKind::RANDOM.as_raw(), filter_duplicates::ENABLED]],
+            &[&p.duty.interval().as_u16().to_le_bytes(), &p.duty.window().as_u16().to_le_bytes(), &[AddrKind::RANDOM.as_raw(), filter_duplicates::ENABLED]],
         ),
         Op::Scan(None) => Command::new(opcode::ACI_GAP_TERMINATE_GAP_PROC, &[&[gap_proc::GENERAL_DISCOVERY]]),
         Op::RequestSecurity(l) if central(l) => Command::new(ACI_GAP_SEND_PAIRING_REQ, &[&handle(l), &[0]]),

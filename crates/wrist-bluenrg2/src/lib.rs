@@ -123,7 +123,7 @@ const SCAN_MARGIN: Ns = 3_125_000;
 /// The interval the chip advertises at (PM0257 §4.2.3).
 #[must_use]
 pub fn adv_period(p: &AdvParams) -> Ns {
-    (u64::from(p.interval_min.as_u16()) + u64::from(p.interval_max.as_u16())) * SLOT / 2 + 5 * MS
+    (u64::from(p.interval.min().as_u16()) + u64::from(p.interval.max().as_u16())) * SLOT / 2 + 5 * MS
 }
 
 #[must_use]
@@ -132,7 +132,7 @@ pub fn interval_ns(i: Interval) -> Ns {
 }
 
 fn scan_ns(p: &ScanParams) -> Ns {
-    u64::from(p.interval.as_u16()) * SLOT
+    u64::from(p.duty.interval().as_u16()) * SLOT
 }
 
 fn len_ns(s: Slots) -> Ns {
@@ -265,7 +265,7 @@ fn occupied(a: &Activities, except: Option<usize>) -> Ns {
 /// beside another time base is taken to leave none (HARDWARE.md).
 fn free_slot(a: &Activities, except: Option<usize>, period: Ns) -> Ns {
     let free = match a.scanning {
-        Some(s) if anchor(a).is_none() && a.advertising.is_none() => scan_ns(&s).saturating_sub(len_ns(s.window) + SCAN_MARGIN),
+        Some(s) if anchor(a).is_none() && a.advertising.is_none() => scan_ns(&s).saturating_sub(len_ns(s.duty.window()) + SCAN_MARGIN),
         Some(_) => 0,
         None => longest(a, except, period).min(free(period, occupied(a, except))),
     };

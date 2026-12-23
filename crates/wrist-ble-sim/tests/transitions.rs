@@ -6,12 +6,12 @@ use wrist_ble::policy::goals::{Power, MAX_PERIPHERALS};
 use wrist_ble::policy::invariants::REACHABLE_GAP;
 use wrist_ble::policy::plan::{fingerprint, Refused};
 use wrist_ble::policy::transition::{transition, Link, Path, Placed, Plan, Rules, MAX_STEPS, SEARCH_BUDGET};
-use wrist_ble::{Activities, AdvParams, Admitted, Change, ConnParams, Duration, OpKind, SchedKind, Schedule, ScanParams};
+use wrist_ble::{Activities, AdvParams, Admitted, Change, ConnParams, OpKind, SchedKind, Schedule, ScanParams};
 use wrist_bluenrg2::shadow::menu::MENU;
 use wrist_bluenrg2::{Scheduler, CAPABILITIES};
 
 fn adv(units: u16) -> AdvParams {
-    AdvParams { interval_min: Duration::from_u16(units), interval_max: Duration::from_u16(units), admits: Some(wrist_ble::Admits::Anyone) }
+    AdvParams { interval: wrist_ble::AdvInterval::new(units, units).unwrap(), admits: Some(wrist_ble::Admits::Anyone) }
 }
 
 /// 100 ms, 500 ms and 1 s.
@@ -73,7 +73,7 @@ fn advertising_is_stopped_before_it_starts_again() {
 /// A scan is stopped and started as advertising is, each after the advertising's steps.
 #[test]
 fn a_scan_is_stopped_before_it_starts_again() {
-    let scan = |ms: u16| ScanParams { interval: Duration::from_u16(ms), window: Duration::from_u16(ms / 2), active: false, duration: wrist_ble::Millis::secs(5) };
+    let scan = |ms: u16| ScanParams { duty: wrist_ble::ScanDuty::new(ms, ms / 2).unwrap(), active: false, duration: wrist_ble::Millis::secs(5) };
     let from = Placed::unlinked(Activities { scanning: Some(scan(160)), ..Activities::IDLE });
     let plan = Plan { scanning: Some(scan(320)), ..from.plan() };
     let (path, end) = transition(&from, &plan, &rules(&Refused::EMPTY, false)).unwrap();
@@ -176,7 +176,7 @@ impl Schedule for ScanAlone {
 /// An ordering that meets a refusal is backed out of step by step, and the next one tried.
 #[test]
 fn a_refused_ordering_is_backed_out_of() {
-    let scan = |w: u16| ScanParams { interval: Duration::from_u16(160), window: Duration::from_u16(w), active: false, duration: wrist_ble::Millis::secs(5) };
+    let scan = |w: u16| ScanParams { duty: wrist_ble::ScanDuty::new(160, w).unwrap(), active: false, duration: wrist_ble::Millis::secs(5) };
     let from = Placed::unlinked(Activities { advertising: Some(adv(FAST)), scanning: Some(scan(80)), ..Activities::IDLE });
     let plan = Plan { advertising: Some(adv(SLOW)), scanning: Some(scan(40)), ..from.plan() };
     let r = Rules { schedule: &ScanAlone, ..rules(&Refused::EMPTY, false) };
@@ -202,9 +202,9 @@ impl Schedule for NoScans {
 /// A transition with no ordering gives up within its budget rather than try every one.
 #[test]
 fn a_search_with_no_ordering_ends_within_its_budget() {
-    let scan = ScanParams { interval: Duration::from_u16(160), window: Duration::from_u16(80), active: false, duration: wrist_ble::Millis::secs(5) };
+    let scan = ScanParams { duty: wrist_ble::ScanDuty::new(160, 80).unwrap(), active: false, duration: wrist_ble::Millis::secs(5) };
     let from = Placed::unlinked(Activities { advertising: Some(adv(FAST)), scanning: Some(scan), ..Activities::IDLE });
-    let plan = Plan { advertising: Some(adv(SLOW)), scanning: Some(ScanParams { window: Duration::from_u16(40), ..scan }), links: [Some(live()); MAX_PERIPHERALS] };
+    let plan = Plan { advertising: Some(adv(SLOW)), scanning: Some(ScanParams { duty: wrist_ble::ScanDuty::new(160, 40).unwrap(), ..scan }), links: [Some(live()); MAX_PERIPHERALS] };
     let schedule = NoScans(AtomicU32::new(0));
     let r = Rules { schedule: &schedule, ..rules(&Refused::EMPTY, false) };
     assert_eq!(MAX_STEPS, 19);
