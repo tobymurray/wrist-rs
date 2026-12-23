@@ -1180,11 +1180,11 @@ impl Fake {
             self.later(lo, hi, Do::Emit(data_length(h, rx)));
         }
         match p.phone.keys {
-            Keys::Bonded | Keys::ChipLost => {
+            Keys::Bonded | Keys::ChipLost if p.phone.encrypts_unasked => {
                 let ((lo, hi), _) = p.phone.encryption();
                 self.later(lo, hi, Do::EncryptStart(h));
             }
-            Keys::PhoneLost | Keys::None => {}
+            Keys::Bonded | Keys::ChipLost | Keys::PhoneLost | Keys::None => {}
         }
         let lead = interval_ms(params) * u32::try_from(INSTANT_EVENTS).unwrap_or(6);
         match p.phone.os {

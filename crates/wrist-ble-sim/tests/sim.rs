@@ -5,7 +5,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use wrist_ble::{Millis, Op};
 use wrist_ble::policy::engine::Input;
 use wrist_ble::policy::goals::{Goals, Power};
-use wrist_ble::policy::phone::ASK_TO_PAIR_AFTER;
+use wrist_ble::policy::phone::{Security, ASK_TO_PAIR_AFTER};
+use wrist_ble_sim::fake::Note;
 use wrist_ble_sim::peers::{Keys, Os, Phone};
 use wrist_ble_sim::sim::{on, Sim};
 use wrist_bluenrg2::shadow::menu::MENU;
@@ -65,6 +66,24 @@ fn linked(s: &mut Sim) {
         s.run_for(Millis(10));
     }
     panic!("the phone never connected\n{}", s.report());
+}
+
+#[test]
+fn a_bonded_phone_slow_to_encrypt_is_asked_once_and_never_paired_again() {
+    let mut s = Sim::started(1, on(Power::Battery));
+    s.fake.phone_arrives(Phone { encrypts_unasked: false, ..Phone::new(Os::Linux, 1) });
+    linked(&mut s);
+    let Some(&l) = s.core.state.phones.first() else { panic!("the core has no phone link") };
+    let asks = |s: &Sim| s.fake.notes.iter().filter(|(_, n)| matches!(n, Note::Submitted { op: Op::RequestSecurity(_), .. })).count();
+    s.run_until(l.since + ASK_TO_PAIR_AFTER - Millis(1));
+    assert_eq!((asks(&s), s.core.state.phones.first().map(|l| l.security)), (0, Some(Security::Unsecured)), "{}", s.report());
+    s.run_for(Millis::secs(1));
+    assert!(matches!(s.core.state.phones.first(), Some(l) if l.security == Security::Secure), "{}", s.report());
+    s.run_for(Millis::mins(2));
+    assert_eq!(asks(&s), 1, "{}", s.report());
+    assert_eq!(s.core.state.phones.first().map(|k| k.link), Some(l.link), "{}", s.report());
+    let tally = &s.core.tally;
+    assert_eq!((tally.failures.total(), tally.pairings_ok), (0, 1), "{}", s.report());
 }
 
 /// At one instant the radio's events go in before the core's own timer, so a timer never acts on
