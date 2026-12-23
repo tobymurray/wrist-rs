@@ -10,7 +10,7 @@ use wrist_logic::maybe::Maybe;
 use wrist_logic::pages::{Page, Target};
 use wrist_logic::picker::{Choice, ChosenRow, Name, Picker, Row, Scan, POOL};
 
-use super::{now_ms, CoreStatus, Hr, Link, Request, REQUESTS};
+use super::{Hr, Link, Request, REQUESTS};
 
 const PICKER_SCAN_S: u8 = 10;
 
@@ -49,7 +49,7 @@ fn changing(f: impl FnOnce(&mut Picker<Address>)) {
 
 /// The picker open for `target`, from its page, and its scan asked for.
 pub fn open(target: Target) {
-    PICKER.lock(|p| *p.borrow_mut() = Maybe::Full((target, Picker::open(None))));
+    PICKER.lock(|p| *p.borrow_mut() = Maybe::Full((target, Picker::open())));
     if REQUESTS.try_send(Request::PickerScan).is_err() {
         ended(true);
     }
@@ -129,12 +129,6 @@ pub(super) fn heard(address: Address, rssi: i8, data: &[u8]) {
     changing(|p| p.heard(address, rssi, name, wanted));
 }
 
-/// The core's status published: whether the chosen sensor has stopped, for its page's `try again`.
-pub(super) fn shown(status: &CoreStatus) {
-    let Some(target) = target() else { return };
-    changing(|p| p.set_stopped(super::stopped(status, target.slot())));
-}
-
 pub(super) fn is_open() -> bool {
     target().is_some()
 }
@@ -175,9 +169,8 @@ fn view_of(target: Target, p: &Picker<Address>) -> View {
 }
 
 impl Link<'_> {
-    /// The picker's scan, the sensor chosen now for its target marked; a scan already running
-    /// feeds it instead.
-    pub(super) fn picker_scan(&mut self) {
+    /// The open picker kept to the sensor chosen now for its target and whether it has stopped.
+    pub(super) fn picker_follow(&self) {
         let Some(target) = target() else { return };
         let slot = target.slot();
         let chosen = self.shadow.goals().peripherals[slot].map(|w| {
@@ -186,12 +179,20 @@ impl Link<'_> {
             let name = CHOSEN.lock(|c| c.borrow()[slot].filter(|&(c, _)| c == a).map(|(_, n)| n)).unwrap_or_default();
             (a, name)
         });
+        let stopped = self.shadow.stopped(slot);
+        changing(|p| p.follow(chosen, stopped));
+    }
+
+    /// The picker's scan, the sensor chosen now for its target marked; a scan already running
+    /// feeds it instead.
+    pub(super) fn picker_scan(&mut self) {
+        let Some(target) = target() else { return };
         PICKER.lock(|p| {
             if let Some((_, p)) = p.borrow_mut().as_mut() {
-                *p = Picker::open(chosen);
+                *p = Picker::open();
             }
         });
-        shown(&self.shadow.status(now_ms()));
+        self.picker_follow();
         crate::redraw(Page::Picker(target));
         if self.shadow.goals().scan.is_none() {
             self.scan_request(PICKER_SCAN_S, None);

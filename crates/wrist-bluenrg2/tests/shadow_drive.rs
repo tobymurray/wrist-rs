@@ -544,7 +544,9 @@ fn a_retry_looks_for_a_stopped_strap_again() {
     use wrist_ble::policy::peripheral::{Stage, StopReason};
     let mut s = seeking_a_strap(400_000);
     assert_eq!(strap_stage(&s), Stage::Stopped(StopReason::NotFound));
+    assert!(s.stopped(0));
     assert!(s.retry(Instant(400_001), 0));
+    assert!(!s.stopped(0));
     assert!(matches!(strap_stage(&s), Stage::Seeking { .. }), "{:?}", strap_stage(&s));
 }
 
@@ -556,7 +558,7 @@ fn a_retry_once_the_give_up_is_due_but_not_ticked_is_taken() {
     let give_up = 200 + u64::from(GIVE_UP.0);
     let mut s = seeking_a_strap(give_up - 1_000);
     assert!(matches!(strap_stage(&s), Stage::Seeking { .. }), "{:?}", strap_stage(&s));
-    assert_eq!(strap_stage(&s).stopped(), None, "stopped as of the last step");
+    assert!(!s.stopped(0), "stopped as of the last step");
     assert!(s.retry(Instant(give_up + 5_000), 0));
     let m = s.state().peers[0].expect("wanted").machine;
     assert!(matches!(m.stage, Stage::Seeking { .. }), "{m:?}");

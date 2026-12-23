@@ -2289,6 +2289,7 @@ impl Link<'_> {
     /// person for each peripheral, when it has changed.
     fn publish(&mut self) {
         self.show();
+        self.picker_follow();
         let now = now_ms();
         let s = self.shadow.status(now);
         TALLY.lock(|t| t.set(Maybe::Full(self.shadow.core_tally())));
@@ -2835,18 +2836,11 @@ pub fn heart_rate(now_ms: u64) -> Option<u8> {
     wrist_workout::record::heart_rate(HEART_RATE_READ.lock(|c| c.get()), now_ms, fresh)
 }
 
-/// Whether the search for the sensor wanted in `slot` has stopped, as `s` has it; whether a retry
-/// acts is `Shadow::retry`'s answer.
-fn stopped(s: &CoreStatus, slot: usize) -> bool {
-    s.peers[slot].is_some_and(|p| p.state.stopped())
-}
-
 /// `s`, as it was at `now`, on the face and the Bluetooth and sensor pages, each redrawn only if
 /// what it shows has changed; a new number alone on the face waits for its next redraw unless
 /// the reading's cadence is every second.
 fn shown(s: &CoreStatus, now: wrist_ble::Instant) {
     pm5::publish(s, now.0);
-    picker::shown(s);
     let strap = s.peers.iter().flatten().find(|p| p.kind == Kind::HeartRate);
     STRAP.lock(|c| c.set(Strap::of(strap.map(|p| p.state))));
     let reading = strap.and_then(|p| match p.state {

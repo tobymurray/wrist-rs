@@ -436,8 +436,8 @@ fn a_strap_dropping_towards_a_stop_is_stopped_to_all_and_retried_once() {
     assert!(matches!(stage, Stage::Dropping { link: l, .. } if l == link), "{stage:?}");
     assert_eq!(stage.stopped(), Some(StopReason::KeptDropping));
     assert_eq!(status(&h.core.state, h.now).peers[0].unwrap().state, PeerState::Stopped(StopReason::KeptDropping));
-    let mut picker = Picker::open(Some((0u8, Name::default())));
-    picker.set_stopped(stage.stopped().is_some());
+    let mut picker = Picker::open();
+    picker.follow(Some((0u8, Name::default())), stage.stopped().is_some());
     assert!(picker.chosen_rows().contains(&ChosenRow::TryAgain));
     h.ops.clear();
     h.at(give_up + 100, Input::Retry(0));

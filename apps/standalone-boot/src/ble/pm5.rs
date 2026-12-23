@@ -37,7 +37,8 @@ fn show(next: RowerState) {
 
 pub(super) fn publish(status: &super::CoreStatus, at_ms: u64) {
     let peer = status.peers[SLOT];
-    show(RowerState::of(peer.is_some(), !wrist_display::glass::peers::radio_down(status), super::stopped(status, SLOT)).fresh(sample(at_ms).is_some()));
+    let stopped = peer.is_some_and(|p| p.state.stopped());
+    show(RowerState::of(peer.is_some(), !wrist_display::glass::peers::radio_down(status), stopped).fresh(sample(at_ms).is_some()));
 }
 
 /// Select on a stopped rower: whether its retry was asked for.
