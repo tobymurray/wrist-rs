@@ -415,6 +415,16 @@ fn a_line_dropped_for_want_of_room_is_marked_before_the_next() {
 }
 
 #[test]
+fn two_lines_fed_together_go_or_drop_each_on_its_own() {
+    let mut ring = Ring::<64>::new();
+    let mut lines = wrist_bluenrg2::wake::ble::Lines::<64>::default();
+    ring.end = 56;
+    assert_eq!(lines.feed(b"[hb] 1\r\n[hb] 2\r\n", &mut ring), 1);
+    ring.read(56);
+    assert_eq!(ring.read(64), b"[hb] 1\r\n");
+}
+
+#[test]
 fn a_line_longer_than_the_holder_cut_short_ends_before_the_next() {
     let mut ring = Ring::<64>::new();
     let mut lines = wrist_bluenrg2::wake::ble::Lines::<16>::default();
