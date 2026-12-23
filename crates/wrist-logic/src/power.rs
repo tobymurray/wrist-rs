@@ -161,6 +161,49 @@ impl StopInput {
     }
 }
 
+/// While something holds the input line low.
+pub const LINE_LOW_RETRY_MS: u64 = 1000;
+/// After a cable event: the sample on the interrupt can still read an unplugged input as present
+/// (`HARDWARE.md`, "Power-source detection").
+pub const SETTLE_MS: [u64; 4] = [250, 500, 1000, 2000];
+
+/// When to sample the input: at boot, with each new minute, while the line is held low, and for
+/// [`SETTLE_MS`] after a cable event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InputSampling {
+    last_ms: Option<u64>,
+    cable_ms: Option<u64>,
+}
+
+impl InputSampling {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { last_ms: None, cable_ms: None }
+    }
+
+    #[must_use]
+    pub fn due(&self, now_ms: u64, line_low: bool, new_minute: bool) -> bool {
+        self.last_ms.is_none() || new_minute || self.next(line_low).is_some_and(|at| now_ms >= at)
+    }
+
+    /// The next sample due before the minute turns, if the line stays as it is.
+    #[must_use]
+    pub fn next(&self, line_low: bool) -> Option<u64> {
+        let last = self.last_ms?;
+        let settle = self.cable_ms.and_then(|cable| SETTLE_MS.iter().map(|ms| cable + ms).find(|&at| at > last));
+        let retry = line_low.then_some(last + LINE_LOW_RETRY_MS);
+        settle.into_iter().chain(retry).min()
+    }
+
+    /// A sample begun at `now_ms`; `cable` when it found and cleared the PMIC's input interrupt.
+    pub fn sampled(&mut self, now_ms: u64, cable: bool) {
+        self.last_ms = Some(now_ms);
+        if cable {
+            self.cable_ms = Some(now_ms);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BatteryRun {
     start_ms: u64,

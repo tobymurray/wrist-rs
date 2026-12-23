@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::watch::{Receiver, Watch};
-use wrist_logic::power::{BatteryRun, BatteryRuns, Charge, StopInput, Tenths};
+use wrist_logic::power::{BatteryRun, BatteryRuns, Charge, InputSampling, StopInput, Tenths};
 use embassy_time::{Duration, Instant};
 
 use crate::mmio::{gpio, read32, write32, GPIO_BSRR, GPIO_IDR, PWR_CR1, PWR_CR1_ULPMEN};
@@ -21,8 +21,6 @@ const PMIC_SUB_INT0_MASK: u8 = 0x03;
 const PMIC_IN_PWR: u8 = 1 << 0;
 const DAM_DETECT: (u32, u32) = gpio(wrist_board::pins::DAM_DETECT);
 const PWR_INT_L: (u32, u32) = gpio(wrist_board::pins::PWR_INT_L);
-/// While something holds `PWR_INT_L` low.
-const RETRY: Duration = Duration::from_secs(1);
 
 static INTERRUPTS: AtomicU32 = AtomicU32::new(0);
 static SAMPLES: AtomicU32 = AtomicU32::new(0);
@@ -87,27 +85,29 @@ pub fn arm_input_interrupt(bus: &mut pmic::AsyncBus) -> Option<u8> {
     Some(mask[0])
 }
 
-/// The input, sampled at boot, on the PMIC's interrupt, and with each new minute.
+/// The input, sampled when [`InputSampling`] says.
 pub struct Sampler {
-    last: Option<Instant>,
+    when: InputSampling,
     line_was_low: bool,
 }
 
 impl Sampler {
     pub const fn new() -> Self {
-        Self { last: None, line_was_low: false }
+        Self { when: InputSampling::new(), line_was_low: false }
     }
 
     pub fn due(&self, line_low: bool, new_minute: bool) -> bool {
-        self.last.is_none() || new_minute || (line_low && Instant::now() >= self.retry_at())
+        self.when.due(Instant::now().as_millis(), line_low, new_minute)
     }
 
-    pub fn retry_at(&self) -> Instant {
-        self.last.map_or(Instant::from_ticks(0), |at| at + RETRY)
+    /// Rounded up to a tick, so the sample is due once it comes.
+    pub fn next(&self, line_low: bool) -> Option<Instant> {
+        self.when.next(line_low).map(|ms| Instant::from_ticks(0) + Duration::from_millis(ms))
     }
 
     pub async fn service(&mut self, bus: &mut pmic::AsyncBus) {
-        self.last = Some(Instant::now());
+        let began = Instant::now().as_millis();
+        let mut cable = false;
         SAMPLES.fetch_add(1, Ordering::Relaxed);
         // Fallen since the last sample left it.
         let changed = line_low() && !self.line_was_low;
@@ -116,12 +116,15 @@ impl Sampler {
             let mut flags = [0];
             let read = bus.write_read(wrist_board::i2c::PCA9420_PMIC, &[reg], &mut flags).await;
             if read.is_ok() && flags[0] != 0 {
-                if reg == PMIC_SUB_INT[0] && flags[0] & PMIC_IN_PWR != 0 {
+                let in_pwr = reg == PMIC_SUB_INT[0] && flags[0] & PMIC_IN_PWR != 0;
+                if in_pwr {
                     INTERRUPTS.fetch_add(1, Ordering::Relaxed);
                 }
-                let _ = bus.write(wrist_board::i2c::PCA9420_PMIC, &[reg, flags[0]]).await;
+                let cleared = bus.write(wrist_board::i2c::PCA9420_PMIC, &[reg, flags[0]]).await;
+                cable |= in_pwr && cleared.is_ok();
             }
         }
+        self.when.sampled(began, cable);
         let mut port = [0];
         let attached = bus
             .write_read(wrist_board::i2c::STUSB4500_USB_PD, &[PD_PORT_STATUS_1], &mut port)

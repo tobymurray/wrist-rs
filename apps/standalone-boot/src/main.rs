@@ -1276,8 +1276,8 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
             glass::stress_stepped();
             due = due.min(Instant::now() + Duration::from_millis(u64::from(ms)));
         }
-        if line_low {
-            due = due.min(power.retry_at());
+        if let Some(at) = power.next(line_low) {
+            due = due.min(at);
         }
         let input_changed = async {
             if line_low {
