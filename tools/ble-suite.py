@@ -392,9 +392,10 @@ class LogAnswer(NamedTuple):
     restarted: bool
 
 
-def read_log(lines):
-    """The last whole `log since` answer in `lines`, or None before its end."""
-    start = next((i for i in range(len(lines) - 1, -1, -1) if LOG_SINCE.match(lines[i])), None)
+def read_log(lines, since=None):
+    """The last whole `log since` answer in `lines`, from position `since` if given, or None before its end."""
+    start = next((i for i in range(len(lines) - 1, -1, -1)
+                  if (m := LOG_SINCE.match(lines[i])) and since in (None, int(m[1]))), None)
     if start is None:
         return None
     for j in range(start + 1, len(lines)):
@@ -483,7 +484,8 @@ class Air:
             print(f'-- log: {e!r}', flush=True)
             return None
         end = time.time() + timeout
-        while not (got := read_log(con.lines[start:])):
+        # The watch can answer one read twice, the second time during the next.
+        while not (got := read_log(con.lines[start:], since)):
             if time.time() >= end:
                 print('-- log: no end to the answer', flush=True)
                 return None
@@ -537,12 +539,16 @@ class Air:
             raise RuntimeError('the suite never runs `ble forget`')
         if not await self.attach():
             return None
+        # An answer an earlier read missed would be taken for this one's.
+        caught_up = await self.sync()
         mark = len(self.lines)
         self._note(f'>> air {text}')
         try:
             await wrist_ble.send(self.link.client, text)
         except Exception as e:
             print(f'-- `{text}`: {e!r}', flush=True)
+            return None
+        if not caught_up:
             return None
         pattern = re.compile(pattern)
         end = time.time() + max(timeout, 15)
