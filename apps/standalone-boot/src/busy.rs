@@ -6,7 +6,8 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use cortex_m::peripheral::{DCB, DWT};
 use embassy_executor::raw::trace::Trace;
 use embassy_executor::raw::TaskRef;
-use embassy_executor::{ExecutorId, TaskId};
+use embassy_executor::{ExecutorId, SpawnToken, Spawner};
+use embassy_stm32::executor::Executor;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 
@@ -16,21 +17,77 @@ use crate::uart::Lines;
 pub const CORE_HZ: u32 = 48_000_000;
 pub const CORE_MHZ: u32 = CORE_HZ / 1_000_000;
 const _: () = assert!(wrist_display::panel::dma::TIMER_HZ == CORE_HZ);
-const TASKS: usize = 12;
+
+macro_rules! tasks {
+    ($($(#[$cfg:meta])? $task:ident)*) => {
+        /// A [`Slot`] for each task, each for one spawn.
+        pub struct Tasks { $($(#[$cfg])? pub $task: Slot,)* }
+        const NAMES: &[&str] = &[$($(#[$cfg])? stringify!($task),)*];
+
+        impl Tasks {
+            fn new(spawner: Spawner) -> Self {
+                let mut index = 0;
+                let mut slot = || {
+                    index += 1;
+                    Slot { spawner, index: index - 1 }
+                };
+                Self { $($(#[$cfg])? $task: slot(),)* }
+            }
+        }
+    };
+}
+
+tasks! {
+    buttons
+    lag
+    heartbeat
+    revert
+    report
+    display
+    haptic
+    alarm
+    alarm_saves
+    workout
+    settings
+    gnss
+    usb
+    console
+    #[cfg(feature = "ble")]
+    ble
+}
+
+/// A task's place in the [`Book`].
+pub struct Slot {
+    spawner: Spawner,
+    index: usize,
+}
+
+impl Slot {
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn spawn<S>(self, token: SpawnToken<S>) {
+        let id = token.id().get() as u32;
+        BOOK.lock(|b| b.borrow_mut().tasks[self.index].id = id);
+        self.spawner.spawn(token);
+    }
+}
+
+/// Runs `executor`; `init` spawns its tasks through [`Tasks`].
+pub fn run(executor: &'static mut Executor, init: impl FnOnce(Tasks)) -> ! {
+    executor.run(|spawner| init(Tasks::new(spawner)))
+}
 
 #[derive(Clone, Copy)]
 struct Task {
     id: u32,
-    name: Option<&'static str>,
     polls: u32,
     cycles: u32,
     longest: u32,
 }
 
-const NONE: Task = Task { id: 0, name: None, polls: 0, cycles: 0, longest: 0 };
+const NONE: Task = Task { id: 0, polls: 0, cycles: 0, longest: 0 };
 
 struct Book {
-    tasks: [Task; TASKS],
+    tasks: [Task; NAMES.len()],
     begun: u32,
     awake_from: u32,
     awake: u32,
@@ -41,7 +98,7 @@ struct Book {
 }
 
 static BOOK: Mutex<CriticalSectionRawMutex, RefCell<Book>> = Mutex::new(RefCell::new(Book {
-    tasks: [NONE; TASKS],
+    tasks: [NONE; NAMES.len()],
     begun: 0,
     awake_from: 0,
     awake: 0,
@@ -63,19 +120,6 @@ pub fn init() {
 
 pub fn cycles() -> u32 {
     DWT::cycle_count()
-}
-
-/// Gives the task `id` belongs to its name in the report.
-#[allow(clippy::cast_possible_truncation)]
-pub fn name(id: TaskId, name: &'static str) {
-    let id = id.get() as u32;
-    BOOK.lock(|b| {
-        let mut b = b.borrow_mut();
-        if let Some(t) = b.tasks.iter_mut().find(|t| t.id == id || t.id == 0) {
-            t.id = id;
-            t.name = Some(name);
-        }
-    });
 }
 
 struct Hooks;
@@ -117,12 +161,11 @@ impl Trace for Hooks {
             let mut b = b.borrow_mut();
             let took = now.wrapping_sub(b.begun);
             let mut name = None;
-            if let Some(t) = b.tasks.iter_mut().find(|t| t.id == task || t.id == 0) {
-                t.id = task;
+            if let Some((t, n)) = b.tasks.iter_mut().zip(NAMES).find(|(t, _)| t.id == task) {
                 t.polls = t.polls.wrapping_add(1);
                 t.cycles = t.cycles.wrapping_add(took);
                 t.longest = t.longest.max(took);
-                name = t.name;
+                name = Some(*n);
             }
             if took > b.longest {
                 b.longest = took;
@@ -180,12 +223,12 @@ pub async fn write(uart: &mut Lines) {
     uart.write_line(" ms");
     uart.pace().await;
     uart.write_str("[busy] task polls/us/longest us:");
-    for (i, t) in tasks.iter().filter(|t| t.id != 0).enumerate() {
+    for (i, (t, name)) in tasks.iter().zip(NAMES).filter(|(t, _)| t.id != 0).enumerate() {
         if i % 4 == 3 {
             uart.pace().await;
         }
         uart.write_str(" ");
-        uart.write_str(t.name.unwrap_or("?"));
+        uart.write_str(name);
         uart.write_str(" ");
         uart.write_u32(t.polls);
         uart.write_str("/");
