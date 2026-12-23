@@ -553,6 +553,9 @@ version = "0.0.0"
 [[package]]
 name = "wrist-flash"
 version = "0.0.0"
+dependencies = [
+ "embedded-storage",
+]
 
 [[package]]
 name = "wrist-loader"

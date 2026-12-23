@@ -1157,6 +1157,9 @@ dependencies = [
 [[package]]
 name = "wrist-flash"
 version = "0.0.0"
+dependencies = [
+ "embedded-storage",
+]
 
 [[package]]
 name = "wrist-logic"
