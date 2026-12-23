@@ -6,11 +6,9 @@
 //! - [`CONTROL`]: the phone writes requests, with or without response.
 //! - [`EVENTS`]: the watch notifies answers and events.
 //!
-//! Each side sends protobuf messages, [`ToWatch`] and [`FromWatch`], from the schema in
-//! `proto/wrist_sync.proto`; clients in other languages generate their code from that file. A
-//! message crosses the link in [`frame`]s. The first request on a connection is [`Hello`], and the
-//! watch's [`HelloReply`] says which requests and events it has, so a client never needs a
-//! firmware version to know what it may ask.
+//! Each side sends protobuf messages, [`ToWatch`] and [`FromWatch`], in [`frame`]s; the schema,
+//! `proto/wrist_sync.proto`, is what clients in other languages generate their code from and
+//! states the rules for growing it.
 //!
 //! `vectors/` holds encoded messages and frames beside what they decode to, for checking another
 //! implementation against this one.

@@ -151,14 +151,12 @@ pub enum Received<'a> {
     Dropped(Dropped),
 }
 
-/// Why a [`Receiver`] threw something away. Each is worth a log line; none needs an answer, since
-/// the sender's request times out and is sent again.
+/// Why a [`Receiver`] threw something away: worth a log line, never an answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dropped {
     /// A frame whose `seq` is not after the last taken: a write delivered twice.
     Repeat { seq: u16 },
-    /// The write's rest is shorter than a header, or than the header's `len`. The rest of the write
-    /// is dropped with it.
+    /// The rest of the write, shorter than a header or than the header's `len`.
     Truncated,
     /// A frame with a reserved flag set.
     Flags { seq: u16 },

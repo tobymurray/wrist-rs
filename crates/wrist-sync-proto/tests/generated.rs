@@ -1,7 +1,5 @@
-//! `src/generated.rs` is `micropb-gen`'s output for `proto/wrist_sync.proto`, kept in the tree so
-//! that building the crate needs no protobuf compiler. This test generates it again and fails if
-//! the two differ; `WRIST_SYNC_PROTO_BLESS=1 cargo test -p wrist-sync-proto --test generated`
-//! writes the new output.
+//! `src/generated.rs` is committed so building needs no protobuf compiler, and must equal
+//! `micropb-gen`'s output for the schema; `WRIST_SYNC_PROTO_BLESS=1` rewrites it.
 
 use std::path::Path;
 
