@@ -330,8 +330,8 @@ static CORE_RESTARTS: AtomicU32 = AtomicU32::new(0);
 /// Signalled when [`PROVEN`] first becomes true.
 static PROVEN_NOW: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// Battery Level is to hold `percent`; `None` leaves it as it is. Each reading wakes the loop, so
-/// a write the chip refused is tried again by the next.
+/// Battery Level is to hold `percent` (`None` leaves it as it is); the loop wakes to try again
+/// whatever the chip refused.
 pub fn battery(percent: Option<u8>) {
     BATTERY.lock(|b| b.set(percent.and_then(BatteryLevel::new)));
     WAKE.signal(());
@@ -2427,7 +2427,7 @@ impl Link<'_> {
         #[warn(clippy::wildcard_enum_match_arm)]
         if let Some(e) = event {
             self.subscription.saw(self.shadow.state(), &e);
-            // The console is the phone's, and one central's at a time, the one linked longest.
+            // The console is the phone's, and one central's at a time.
             if let Some(link) = server::console_use(&e) {
                 if !self.is_phone(link) {
                     return strap_said(self.uart, link, "used the console's service, which is the phone's; ignored", None);
