@@ -134,7 +134,7 @@ impl Sim {
                 (_, Some(f)) => match self.fake.advance(f) {
                     Some((at, e)) => {
                         self.now = self.now.max(at);
-                        if matches!(e, RadioEvent::LinkUp { .. } | RadioEvent::LinkDown { .. } | RadioEvent::ChipReset(_) | RadioEvent::Ready(_) | RadioEvent::EventsLost) {
+                        if matches!(e, RadioEvent::LinkUp { .. } | RadioEvent::LinkDown { .. } | RadioEvent::ChipReset(_) | RadioEvent::Ready(_) | RadioEvent::EventsLost(_)) {
                             self.checks.disturbed(self.now);
                         }
                         match (e, self.starting.take()) {

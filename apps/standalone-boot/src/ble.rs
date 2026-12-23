@@ -78,7 +78,7 @@ use wrist_logic::debrief::Strap;
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::Omitted;
 use wrist_ble::{
-    Admits, BondOp, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
+    Admits, BondOp, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Lost, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
     ServiceDecl, SixDigits, ATT_MAX_MTU,
 };
 use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
@@ -2376,7 +2376,7 @@ impl Link<'_> {
                     self.uart.write_line("; backing off to one read per 500 ms");
                 }
             }
-            Got::Event(RadioEvent::EventsLost) => {
+            Got::Event(RadioEvent::EventsLost(_)) => {
                 self.uart.write_line("[ble] the driver lost events");
                 // A link may have ended or begun unseen: its identity no longer admits a pairing.
                 self.centrals.iter_mut().flatten().for_each(|c| c.identity = None);
@@ -2390,8 +2390,8 @@ impl Link<'_> {
     /// The driver's lost read, for the core and the trace.
     fn lost_read(&mut self) {
         trace::packet(trace::Dir::Lost, &[]);
-        self.shadow.reported(now_ms(), RadioEvent::EventsLost);
-        self.subscription.saw(self.shadow.state(), &RadioEvent::EventsLost);
+        self.shadow.reported(now_ms(), RadioEvent::EventsLost(Lost::Driver));
+        self.subscription.saw(self.shadow.state(), &RadioEvent::EventsLost(Lost::Driver));
     }
 
     /// One packet from the chip: capture a reply, act on an event.

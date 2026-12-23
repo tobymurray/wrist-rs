@@ -1,6 +1,7 @@
 //! The watch's GATT server: the console where RX and TX say it is, and each service named.
 
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
+use wrist_ble::Lost;
 use wrist_ble::{Cccd, CharDecl, ConnHandle, Instant, RadioEvent, ServerTable, ServiceDecl};
 use wrist_bluenrg2::shadow::Shadow;
 use wrist_bluenrg2::wake::ble::server::{device_information, services, Subscription, CONSOLE, RX, TX};
@@ -131,7 +132,7 @@ fn events_lost_have_the_descriptor_read_again() {
     assert_eq!(sub.due(s.state()), Some(link));
     sub.read(s.state(), link, Some(Cccd::Off));
     assert_eq!(sub.due(s.state()), None);
-    sub.saw(s.state(), &RadioEvent::EventsLost);
+    sub.saw(s.state(), &RadioEvent::EventsLost(Lost::Driver));
     assert_eq!(sub.due(s.state()), Some(link), "a write may have been among them");
     sub.read(s.state(), link, Some(Cccd::Notify));
     assert!(sub.mirror(s.state()));
@@ -176,7 +177,7 @@ fn events_lost_while_the_read_is_asked_have_it_read_again() {
     s.event(Instant(200), &connected(0x01));
     s.event(Instant(300), &encrypted(0x01));
     assert_eq!(sub.due(s.state()), Some(link));
-    sub.saw(s.state(), &RadioEvent::EventsLost);
+    sub.saw(s.state(), &RadioEvent::EventsLost(Lost::Driver));
     sub.read(s.state(), link, Some(Cccd::Off));
     assert_eq!(sub.due(s.state()), Some(link), "a write may have been among them");
 }

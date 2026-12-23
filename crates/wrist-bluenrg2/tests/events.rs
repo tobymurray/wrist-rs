@@ -4,7 +4,9 @@ use wrist_ble::{
     AddrKind, BdAddr, Cccd, CharDecl, ConnHandle, Failure, FailureKind, Interval, LeConnRole, LinkParams,
     Micros, PairingEvent, PairingStep, Payload, PeerAddr, RadioEvent, ResetCause, ServiceDecl, Reason, Timeout,
 };
+use wrist_ble::Lost;
 use wrist_bluenrg2::events::Translator;
+use wrist_bluenrg2::shadow::Unread;
 use wrist_bluenrg2::gatt::Handles;
 use wrist_bluenrg2::wake::ble::server::{device_information, services, RX, TX};
 use wrist_bluenrg2::INFO;
@@ -80,7 +82,7 @@ fn an_update_gives_the_new_parameters_or_its_refusal() {
 fn a_centrals_answer_to_the_watchs_request_is_one_event_accepted_or_not() {
     assert_eq!(one(&vendor(0x0800, &[0x01, 0x08, 0x01, 0x00])), Some(RadioEvent::ParamsAnswered { link: link(), accepted: false }));
     assert_eq!(one(&vendor(0x0800, &[0x01, 0x08, 0x00, 0x00])), Some(RadioEvent::ParamsAnswered { link: link(), accepted: true }));
-    assert_eq!(one(&vendor(0x0800, &[0x01, 0x08, 0x01])), Some(RadioEvent::EventsLost), "malformed");
+    assert_eq!(one(&vendor(0x0800, &[0x01, 0x08, 0x01])), Some(RadioEvent::EventsLost(Lost::Malformed)), "malformed");
 }
 
 /// `ACI_L2CAP_PROC_TIMEOUT_EVENT`: the chip gave up on the central's answer.
@@ -127,7 +129,7 @@ fn a_data_length_change_gives_the_octets_and_the_time_each_way() {
 fn pairing_steps_come_from_the_gap_events() {
     let step = |step| Some(RadioEvent::Pairing(PairingEvent { link: link(), step }));
     assert_eq!(one(&vendor(0x0409, &[0x01, 0x08, 0x40, 0xE2, 0x01, 0x00])), step(PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(123_456))));
-    assert_eq!(one(&vendor(0x0409, &[0x01, 0x08, 0x40])), Some(RadioEvent::EventsLost));
+    assert_eq!(one(&vendor(0x0409, &[0x01, 0x08, 0x40])), Some(RadioEvent::EventsLost(Lost::Malformed)));
     assert_eq!(one(&vendor(0x0402, &[0x01, 0x08])), step(PairingStep::PasskeyWanted));
     assert_eq!(one(&vendor(0x0401, &[0x01, 0x08, 0x00, 0x00])), step(PairingStep::Complete));
     assert_eq!(one(&vendor(0x0401, &[0x01, 0x08, 0x01, 0x00])), step(PairingStep::TimedOut));
@@ -135,7 +137,7 @@ fn pairing_steps_come_from_the_gap_events() {
     assert_eq!(one(&vendor(0x0401, &[0x01, 0x08, 0x03, 0x00])), step(PairingStep::LocalKeyMissing));
     assert_eq!(one(&vendor(0x0401, &[0x01, 0x08, 0x04, 0x00])), step(PairingStep::PeerKeyMissing));
     assert_eq!(one(&vendor(0x0401, &[0x01, 0x08, 0x05, 0x00])), step(PairingStep::Failed(None)), "encryption not supported");
-    assert_eq!(one(&vendor(0x0401, &[0x01, 0x08])), Some(RadioEvent::EventsLost));
+    assert_eq!(one(&vendor(0x0401, &[0x01, 0x08])), Some(RadioEvent::EventsLost(Lost::Malformed)));
 }
 
 #[test]
@@ -159,7 +161,7 @@ fn a_lost_bond_is_passed_on_whatever_the_links() {
 #[test]
 fn the_mtu_comes_from_the_exchange() {
     assert_eq!(one(&vendor(0x0C03, &[0x01, 0x08, 220, 0])), Some(RadioEvent::Mtu(link(), 220)));
-    assert_eq!(one(&vendor(0x0C03, &[0x01, 0x08])), Some(RadioEvent::EventsLost));
+    assert_eq!(one(&vendor(0x0C03, &[0x01, 0x08])), Some(RadioEvent::EventsLost(Lost::Malformed)));
 }
 
 #[test]
@@ -219,7 +221,7 @@ fn a_write_to_the_server_is_a_value_written_or_a_subscription() {
     assert_eq!(event(&mut t, &write(0x0015, 0, b"ping")), value(0, false, b"ping"));
     assert_eq!(event(&mut t, &write(0x0015, 0x8012, b"ng")), value(0x12, true, b"ng"));
     assert_eq!(event(&mut t, &write(0x0015, 0, &[b'x'; 244])), value(0, false, &[b'x'; 244]));
-    assert_eq!(event(&mut t, &write(0x0015, 0, &[b'x'; 245])), Some(RadioEvent::EventsLost), "a piece no payload holds");
+    assert_eq!(event(&mut t, &write(0x0015, 0, &[b'x'; 245])), Some(RadioEvent::EventsLost(Lost::TooLong)), "a piece no payload holds");
     for (data, cccd) in [(&[0x01, 0x00][..], Cccd::Notify), (&[0x02, 0x00], Cccd::Indicate), (&[0x03, 0x00], Cccd::Notify), (&[0x00, 0x00], Cccd::Off), (&[], Cccd::Off)] {
         assert_eq!(event(&mut t, &write(0x0018, 0, data)), Some(RadioEvent::ServerSubscribe { link: link(), attr: TX, cccd }), "{data:02x?}");
     }
@@ -232,7 +234,7 @@ fn a_write_to_the_server_is_a_value_written_or_a_subscription() {
 
 #[test]
 fn lost_events_are_reported() {
-    assert_eq!(one(&vendor(0x0002, &[0; 8])), Some(RadioEvent::EventsLost));
+    assert_eq!(one(&vendor(0x0002, &[0; 8])), Some(RadioEvent::EventsLost(Lost::Chip)));
 }
 
 #[test]
@@ -256,10 +258,10 @@ fn anything_else_is_unknown_by_its_code() {
     // An indication waits for a confirmation no operation sends.
     assert_eq!(one(&vendor(0x0C0E, &[0x01, 0x08, 0x12, 0x00, 0x00])), Some(RadioEvent::Unknown { raw_code: 0x0C0E }));
     assert_eq!(one(&vendor(0x0C13, &[0x01, 0x08])), Some(RadioEvent::Unknown { raw_code: 0x0C13 }));
-    assert_eq!(one(&vendor(0x0C0F, &[0x01, 0x08])), Some(RadioEvent::EventsLost), "malformed");
+    assert_eq!(one(&vendor(0x0C0F, &[0x01, 0x08])), Some(RadioEvent::EventsLost(Lost::Malformed)), "malformed");
     assert_eq!(one(&le(0x14, &[0x01, 0x08, 0x01])), Some(RadioEvent::Unknown { raw_code: 0x3E14 }));
     assert_eq!(one(&hci(0x1A, &[0x01])), Some(RadioEvent::Unknown { raw_code: 0x1A }));
-    assert_eq!(one(&[0x04, 0x05]), Some(RadioEvent::EventsLost), "too short to read");
+    assert_eq!(one(&[0x04, 0x05]), Some(RadioEvent::EventsLost(Lost::Malformed)), "too short to read");
 }
 
 #[test]
@@ -269,7 +271,7 @@ fn a_handle_above_0x0eff_is_no_link() {
         &[0x04, 0x3E, 0x13, 0x01, 0x00, 0x01, 0xF8, 0x01, 0x00, 1, 2, 3, 4, 5, 6, 24, 0, 0, 0, 0xF4, 0x01, 0x00][..],
         &[0x04, 0xFF, 0x04, 0x02, 0x04, 0xFF, 0xFF][..],
     ] {
-        assert!(matches!(one(packet), None | Some(RadioEvent::Unknown { .. } | RadioEvent::EventsLost)), "{packet:02x?}");
+        assert!(matches!(one(packet), None | Some(RadioEvent::Unknown { .. } | RadioEvent::EventsLost(Lost::Malformed))), "{packet:02x?}");
     }
 }
 
@@ -278,4 +280,17 @@ fn a_notification_is_the_peers_value() {
     let e = one(&vendor(0x0C0F, &[0x01, 0x08, 0x12, 0x00, 0x02, 0x06, 0x48]));
     let RadioEvent::Notification { link, att, data } = e.expect("an event") else { panic!("{e:?}") };
     assert_eq!((link.raw(), att, data.as_slice()), (0x0801, wrist_ble::AttRef(0x12), &[0x06, 0x48][..]));
+    let notification = |len: u8| vendor(0x0C0F, &[&[0x01, 0x08, 0x12, 0x00, len][..], &vec![b'x'; usize::from(len)]].concat());
+    assert!(matches!(one(&notification(244)), Some(RadioEvent::Notification { data, .. }) if data.as_slice() == [b'x'; 244]));
+    assert_eq!(one(&notification(245)), Some(RadioEvent::EventsLost(Lost::TooLong)), "a value no payload holds");
+}
+
+/// Of the events lost, the event alone says which was a packet the core could not read.
+#[test]
+fn only_a_malformed_packet_is_lost_unread() {
+    for (why, unread) in [(Lost::Chip, None), (Lost::Driver, None), (Lost::Malformed, Some(Unread::Malformed)), (Lost::TooLong, None)] {
+        assert_eq!(Unread::of(&RadioEvent::EventsLost(why)), unread, "{why:?}");
+    }
+    assert_eq!(Unread::of(&RadioEvent::Unknown { raw_code: 0x0C13 }), Some(Unread::Unknown(0x0C13)));
+    assert_eq!(Unread::of(&RadioEvent::ScanDone), None);
 }

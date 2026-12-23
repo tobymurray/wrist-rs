@@ -5,6 +5,7 @@ use wrist_ble::{
     LinkParams, LinkStatus, Op, ParamRange, OpId, OpKind, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, SchedKind, ServiceRef, Snapshot,
     ScanParams, Slots, MAX_LINKS,
 };
+use wrist_ble::Lost;
 use wrist_ble::policy::engine::{Core, Input, CENTRAL_RECORD, CONNECT_BUDGET, CONNECT_REFILL, REFUSALS};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal, Want};
 use wrist_ble::policy::plan::Verdict;
@@ -403,7 +404,7 @@ fn a_link_no_peripheral_wants_is_closed() {
 fn a_hang_up_refused_for_want_of_the_link_ends_it() {
     let mut b = Bench::live(Power::Battery);
     b.end(|op| matches!(op, Op::UpdateParams(..)), Ok(Outcome::Done));
-    b.feed(Input::Radio(RadioEvent::EventsLost));
+    b.feed(Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     b.refuse = Some(failure(FailureKind::NotConnected));
     b.feed(Input::Goals(Goals { peripherals: [None; 3], ..*b.core.goals() }));
     assert_eq!(b.count(|op| *op == Op::Disconnect(link(), wrist_ble::DisconnectReason::RemoteUserTerminatedConn)), 1, "{:?}", b.ops);
@@ -419,7 +420,7 @@ fn a_hang_up_refused_for_want_of_the_link_ends_it() {
 fn a_hang_up_refused_for_want_of_the_link_ends_its_procedure() {
     let mut b = Bench::linked(Power::Battery, &HEART_RATE);
     assert!(b.core.passed().any(|p| matches!(p.op, Op::Discover(l, _) if l == link())), "{:?}", b.ops);
-    b.feed(Input::Radio(RadioEvent::EventsLost));
+    b.feed(Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     b.refuse = Some(failure(FailureKind::NotConnected));
     b.feed(Input::Goals(Goals { peripherals: [None; 3], ..*b.core.goals() }));
     assert_eq!(b.count(|op| matches!(op, Op::Disconnect(..))), 1, "{:?}", b.ops);
@@ -1256,7 +1257,7 @@ fn a_central_link_a_resync_finds_is_held_and_closed() {
     use wrist_bluenrg2::snapshot::UNSEEN;
     for initiating in [false, true] {
         let mut b = Bench::new(Power::Battery, &HEART_RATE);
-        b.feed(Input::Radio(RadioEvent::EventsLost));
+        b.feed(Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
         let mismatches = b.core.counters.audit_mismatches;
         let timed_out = b.core.counters.timed_out;
         b.snapshot(&[LinkStatus { link: link(), role: LeConnRole::Central, peer: UNSEEN, encrypted: None }], initiating);
@@ -1278,7 +1279,7 @@ fn a_central_link_a_resync_finds_is_held_and_closed() {
 #[test]
 fn a_central_link_a_resync_finds_for_a_sought_address_is_its() {
     let mut b = Bench::new(Power::Battery, &HEART_RATE);
-    b.feed(Input::Radio(RadioEvent::EventsLost));
+    b.feed(Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     b.snapshot(&[LinkStatus { link: link(), role: LeConnRole::Central, peer: strap(), encrypted: None }], false);
     assert!(matches!(b.stage(), Stage::Linked { link: l, .. } if l == link()), "{:?}", b.stage());
     assert!(matches!(b.last(), Some(Op::Discover(l, _)) if l == link()), "{:?}", b.ops);
@@ -1514,7 +1515,7 @@ fn a_scan_holds_the_initiations() {
 #[test]
 fn an_encrypted_link_a_resync_finds_is_not_secured_again() {
     let mut b = Bench::new(Power::Battery, &HR_ENCRYPTED);
-    b.feed(Input::Radio(RadioEvent::EventsLost));
+    b.feed(Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     b.snapshot(&[LinkStatus { link: link(), role: LeConnRole::Central, peer: strap(), encrypted: Some(true) }], false);
     assert!(matches!(b.stage(), Stage::Linked { phase: Phase::Discovering, .. }), "{:?}", b.stage());
     assert_eq!(b.count(|op| matches!(op, Op::RequestSecurity(_))), 0, "{:?}", b.ops);
@@ -1591,7 +1592,7 @@ fn a_scan_lost_with_the_chip_or_its_events_is_not_run_again() {
     let mut b = bare(Power::Cable);
     b.scan(Some(SCAN));
     b.now = Instant(1_000);
-    b.feed(Input::Radio(RadioEvent::EventsLost));
+    b.feed(Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     b.snapshot(&[], false);
     b.run_to(4_000);
     assert_eq!(b.scans().len(), 1, "{:?}", b.ops);

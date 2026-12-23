@@ -7,7 +7,7 @@ use embedded_hal::digital::{InputPin, OutputPin};
 use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::digital::Wait;
 use embedded_hal_async::spi::SpiBus;
-use wrist_ble::{Failure, Op, OpId, RadioEvent};
+use wrist_ble::{Failure, Lost, Op, OpId, RadioEvent};
 
 use crate::events::Translator;
 use crate::gatt::Handles;
@@ -363,8 +363,8 @@ where
 
     /// Events lost: what the operations knew of the links is let go.
     fn lost(&mut self) -> Got {
-        self.ops.saw(&RadioEvent::EventsLost);
-        Got::Event(RadioEvent::EventsLost)
+        self.ops.saw(&RadioEvent::EventsLost(Lost::Driver));
+        Got::Event(RadioEvent::EventsLost(Lost::Driver))
     }
 
     /// One packet: the awaited reply kept, a reset's boot kept back, the rest translated; `None` for

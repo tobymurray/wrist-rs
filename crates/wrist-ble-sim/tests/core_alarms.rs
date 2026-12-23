@@ -4,6 +4,7 @@ mod common;
 
 use common::*;
 use wrist_ble::policy::chip::Action;
+use wrist_ble::Lost;
 use wrist_ble::policy::engine::{Core, Input, Outputs, Tell, REFUSALS};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::policy::invariants::{Invariant, Record, COMMANDS_PER_MINUTE, REACHABLE_ALARM};
@@ -329,7 +330,7 @@ fn a_resync_flapping_the_link_still_alarms() {
     let mut told = Vec::new();
     for i in 0..120 {
         let ms = 2_000 + i * 500;
-        let mut outs = b.step(ms, Input::Radio(RadioEvent::EventsLost));
+        let mut outs = b.step(ms, Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
         let mut links = [None; MAX_LINKS];
         if i % 2 == 1 {
             links[0] = Some(LinkStatus { link, role: LeConnRole::Peripheral, peer: peer(), encrypted: Some(true) });

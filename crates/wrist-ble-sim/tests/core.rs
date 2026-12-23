@@ -4,6 +4,7 @@ use wrist_ble::{
     AddrKind, BdAddr, BluetoothUuid, ConnHandle, Duration, Instant, LeConnRole, LinkParams, Millis, Op, OpId, PairingEvent, PairingStep,
     PeerAddr, RadioEvent, Reason,
 };
+use wrist_ble::Lost;
 use wrist_ble::policy::engine::{Core, Input, Outputs};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, Want};
 use wrist_ble::policy::peripheral::{Stage, StopReason, GIVE_UP};
@@ -182,7 +183,7 @@ fn a_resync_that_finds_the_link_encrypted_ends_the_comparisons_question() {
     let (asked, press) = page(&h);
     assert!(asked.iter().any(|t| t == "042517") && asked.iter().any(|t| t == "select: it matches"), "{asked:?}");
     assert_eq!(press, Some(Action::Compare(value, true)));
-    h.at(2_000, Input::Radio(RadioEvent::EventsLost));
+    h.at(2_000, Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     h.at(2_000, Input::Snapshot(Ok(snapshot_with(link, Some(true)))));
     assert_eq!(status(&h.core.state, h.now).phone, PhoneStatus::Connected);
     let (shown, press) = page(&h);
@@ -467,7 +468,7 @@ fn events_lost_while_the_chip_starts_reset_it_at_once() {
     let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
     let out = core.step(Instant(0), Input::Goals(Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, ..Goals::OFF.phone }, ..Goals::OFF }));
     assert!(matches!(out.chip, Some(wrist_ble::policy::chip::Action::Start(_))), "{out:?}");
-    let out = core.step(Instant(100), Input::Radio(RadioEvent::EventsLost));
+    let out = core.step(Instant(100), Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     assert!(matches!(out.chip, Some(wrist_ble::policy::chip::Action::Start(_))), "{out:?}");
 }
 
@@ -585,7 +586,7 @@ fn advertising_a_snapshot_finds_unrecorded_is_stopped() {
     let mut core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
     core.step(Instant(0), Input::Goals(goals));
     assert_eq!(core.step(Instant(0), started(&core)).op, None);
-    assert!(core.step(Instant(100), Input::Radio(RadioEvent::EventsLost)).snapshot);
+    assert!(core.step(Instant(100), Input::Radio(RadioEvent::EventsLost(Lost::Chip))).snapshot);
     let s = wrist_ble::Snapshot { at: Instant(100), links: [None; wrist_ble::MAX_LINKS], advertising: true, scanning: false, initiating: false, anchor: None };
     let out = core.step(Instant(100), Input::Snapshot(Ok(s)));
     assert_eq!(out.op, Some(Op::Advertise(None)), "{out:?}");
@@ -661,7 +662,7 @@ fn advertising_done_after_the_phone_connects_stays_ended() {
 #[test]
 fn advertising_done_after_a_resync_finds_the_phone_stays_ended() {
     let mut core = retiming_advertising();
-    core.step(Instant(1_001), Input::Radio(RadioEvent::EventsLost));
+    core.step(Instant(1_001), Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     core.step(Instant(1_002), Input::Snapshot(Ok(snapshot_with(ConnHandle::new(0x801), Some(false)))));
     core.step(Instant(1_003), done(3));
     assert_eq!(core.state.radio.advertising, None);
@@ -687,7 +688,7 @@ fn a_phone_link_found_by_resync_is_asked_for_its_parameters() {
     let fits = LinkParams { interval: Duration::from_u16(120), latency: 4, timeout: Duration::from_u16(600) };
     h.at(1_600, Input::Radio(RadioEvent::Params { link: old, result: Ok(fits) }));
     let new = ConnHandle::new(0x802);
-    h.at(10_000, Input::Radio(RadioEvent::EventsLost));
+    h.at(10_000, Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     h.at(10_000, Input::Snapshot(Ok(snapshot_with(new, Some(false)))));
     // A link the resync found is asked once it is encrypted, as any other.
     h.at(10_500, Input::Radio(RadioEvent::Encryption { link: new, on: Ok(true) }));
@@ -707,7 +708,7 @@ fn a_resync_finds_the_phone_link_and_its_peer() {
     let other = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
     h.at(1_000, Input::Radio(RadioEvent::LinkUp { link: old, role: LeConnRole::Peripheral, peer: other, params: Some(PHONE) }));
     let new = ConnHandle::new(0x802);
-    h.at(10_000, Input::Radio(RadioEvent::EventsLost));
+    h.at(10_000, Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     h.at(10_000, Input::Snapshot(Ok(snapshot_with(new, Some(false)))));
     let Some(&l) = h.core.state.phones.first() else { panic!("{:?}", h.core.state.phones) };
     assert_eq!((l.link, l.peer), (new, phone_addr()));
@@ -725,7 +726,7 @@ fn a_central_links_ask_ends_with_its_update() {
     h.at(1_500, Input::Radio(RadioEvent::Encryption { link, on: Ok(true) }));
     let asked = |h: &Harness| h.core.pending().is_some_and(|p| matches!(p.op, Op::UpdateParams(l, _) if l == link));
     assert!(asked(&h), "{:?}", h.ops);
-    h.at(2_000, Input::Radio(RadioEvent::EventsLost));
+    h.at(2_000, Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     let mut s = snapshot_with(link, Some(true));
     s.links[0] = s.links[0].map(|l| wrist_ble::LinkStatus { role: LeConnRole::Central, ..l });
     s.links[1] = s.links[0].map(|l| wrist_ble::LinkStatus { link: other, ..l });
@@ -749,7 +750,7 @@ fn resynced(found: ConnHandle, encrypted: Option<bool>) -> (Harness, usize) {
     let fits = LinkParams { interval: Duration::from_u16(120), latency: 4, timeout: Duration::from_u16(600) };
     h.at(1_600, Input::Radio(RadioEvent::ParamsAnswered { link: old, accepted: true }));
     h.at(1_600, Input::Radio(RadioEvent::Params { link: old, result: Ok(fits) }));
-    h.at(10_000, Input::Radio(RadioEvent::EventsLost));
+    h.at(10_000, Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     let before = h.ops.len();
     h.at(10_000, Input::Snapshot(Ok(snapshot_with(found, encrypted))));
     (h, before)
@@ -978,7 +979,7 @@ fn a_snapshot_taken_after_the_events_it_holds_agrees_with_them() {
     // The phone's link ends after the reading: no phantom link, and advertising comes back.
     let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
     phone_up(&mut h, 1_000, link);
-    assert!(h.at(10_000, Input::Radio(RadioEvent::EventsLost)).snapshot);
+    assert!(h.at(10_000, Input::Radio(RadioEvent::EventsLost(Lost::Chip))).snapshot);
     h.at(10_001, Input::Radio(RadioEvent::LinkDown { link, reason: Reason(0x13) }));
     let before = h.ops.len();
     h.at(10_002, Input::Snapshot(Ok(none)));
@@ -990,7 +991,7 @@ fn a_snapshot_taken_after_the_events_it_holds_agrees_with_them() {
     // The phone connects after the reading: its link kept, and no advertising over it.
     let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
     assert!(h.core.state.radio.advertising.is_some());
-    h.at(10_000, Input::Radio(RadioEvent::EventsLost));
+    h.at(10_000, Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     phone_up(&mut h, 10_001, link);
     let before = h.ops.len();
     h.at(10_002, Input::Snapshot(Ok(snapshot_with(link, Some(false)))));
@@ -1007,7 +1008,7 @@ fn a_failed_snapshot_is_asked_for_again() {
     use wrist_ble::policy::engine::SNAPSHOT_RETRY;
     let retry = u64::from(SNAPSHOT_RETRY.0);
     let mut h = Harness::new(Goals { radio_on: true, ..Goals::OFF });
-    assert!(h.at(10_000, Input::Radio(RadioEvent::EventsLost)).snapshot);
+    assert!(h.at(10_000, Input::Radio(RadioEvent::EventsLost(Lost::Chip))).snapshot);
     let mut at = 10_000;
     for wait in [retry, 2 * retry, 4 * retry, 8 * retry, 16 * retry, 32 * retry, 32 * retry] {
         assert!(!h.at(at, Input::Snapshot(Err(wrist_ble::Fault::Silent))).snapshot);
@@ -1019,10 +1020,10 @@ fn a_failed_snapshot_is_asked_for_again() {
     let none = wrist_ble::Snapshot { at: Instant(0), links: [None; wrist_ble::MAX_LINKS], advertising: true, scanning: false, initiating: false, anchor: None };
     // One that worked between a failure and its retry: no retry, and the next failure waits the least.
     h.at(at, Input::Snapshot(Err(wrist_ble::Fault::Silent)));
-    h.at(at + 1, Input::Radio(RadioEvent::EventsLost));
+    h.at(at + 1, Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     h.at(at + 2, Input::Snapshot(Ok(none)));
     assert!(h.next().is_none_or(|t| t.0 > at + 32 * retry), "{:?}", h.next());
-    h.at(at + 3, Input::Radio(RadioEvent::EventsLost));
+    h.at(at + 3, Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     h.at(at + 4, Input::Snapshot(Err(wrist_ble::Fault::Silent)));
     assert_eq!(h.next(), Some(Instant(at + 4 + retry)));
     // The radio off lets the retry go.
@@ -1037,7 +1038,7 @@ fn a_failed_snapshot_is_asked_for_again() {
     h.at(at + 61_000, Input::Goals(Goals { radio_on: true, ..Goals::OFF }));
     let up = started(&h.core);
     h.step(up);
-    h.at(at + 62_000, Input::Radio(RadioEvent::EventsLost));
+    h.at(at + 62_000, Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     h.at(at + 62_000, Input::Snapshot(Err(wrist_ble::Fault::Silent)));
     assert_eq!(h.next(), Some(Instant(at + 62_000 + retry)));
 }

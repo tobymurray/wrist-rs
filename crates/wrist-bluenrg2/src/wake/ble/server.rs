@@ -114,7 +114,7 @@ impl Subscription {
                     self.read = Read::Done;
                 }
             }
-            RadioEvent::EventsLost => self.read = Read::Due(0),
+            RadioEvent::EventsLost(_) => self.read = Read::Due(0),
             _ => {}
         }
     }

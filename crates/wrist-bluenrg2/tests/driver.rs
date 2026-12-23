@@ -10,6 +10,7 @@ use bluenrg2::{BleStatus, BootReason};
 use common::{driver, driver_at, event, Shared, TestDriver};
 use embassy_futures::block_on;
 use wrist_ble::{ConnHandle, ConnParams, FailureKind, Op, OpId, OpKind, Outcome, RadioEvent, ResetCause, Reason};
+use wrist_ble::Lost;
 use wrist_bluenrg2::driver::{Got, Reply, Unanswered, BOOT_WITHIN_US, DRAIN_READS, RESET_MS, REPLY_WITHIN_US};
 use wrist_bluenrg2::gatt::Handles;
 use wrist_bluenrg2::{op_deadline, L2CAP_TIMEOUT};
@@ -209,7 +210,7 @@ fn an_unreadable_run_ends_the_drain() {
     assert!(!d.backing_off());
     let got: Vec<Got> = drained(&mut d).into_iter().map(|(_, g)| g).collect();
     assert!(d.backing_off());
-    let lost = Got::Event(RadioEvent::EventsLost);
+    let lost = Got::Event(RadioEvent::EventsLost(Lost::Driver));
     assert_eq!(got, [Got::Packet { len: 7, event: Some(link_down(1)) }, lost, Got::Packet { len: 7, event: Some(link_down(2)) }, lost, Got::Unreadable { header: [0xFF; 5], first: true }], "each read's cut-short tail is lost");
     assert_eq!(drained(&mut d), [], "the drain is over");
 }
@@ -354,7 +355,7 @@ fn a_boot_cut_short_is_reported_lost() {
     block_on(d.reset());
     assert!(block_on(d.boot()));
     let got: Vec<Got> = drained(&mut d).into_iter().map(|(_, g)| g).collect();
-    assert_eq!(got, [Got::Event(RadioEvent::EventsLost)]);
+    assert_eq!(got, [Got::Event(RadioEvent::EventsLost(Lost::Driver))]);
 }
 
 #[test]
@@ -374,7 +375,7 @@ fn a_loss_of_the_drivers_own_lets_go_of_the_links_seen_down() {
     c.borrow_mut().queued.extend([down(1), vec![0x04, 0x3E, 0x05, 0x01]]);
     d.drain();
     let got: Vec<Got> = drained(&mut d).into_iter().map(|(_, g)| g).collect();
-    assert_eq!(got.last(), Some(&Got::Event(RadioEvent::EventsLost)));
+    assert_eq!(got.last(), Some(&Got::Event(RadioEvent::EventsLost(Lost::Driver))));
     let params = ConnParams::new(12, 24, 0, 500, 4).unwrap();
     assert_eq!(d.settle(&Op::UpdateParams(ConnHandle::new(0x0801), params), &Ok(reply(0x00))), Ok(OpId(0)));
     assert!(d.due().is_some(), "after a loss the link isn't known to be down: the ask waits");

@@ -4,6 +4,7 @@ mod common;
 
 use common::*;
 use wrist_ble::policy::chip::{Action, StartId};
+use wrist_ble::Lost;
 use wrist_ble::policy::engine::{Core, Input};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::policy::phone;
@@ -476,7 +477,7 @@ fn a_busy_restart_is_named() {
 fn an_operation_on_a_link_a_resync_found_gone_is_no_failure() {
     let mut core = core_with_phone();
     assert_eq!(core.step(t(10_000), Input::Tick).op, Some(Op::RequestSecurity(phone())));
-    core.step(t(10_010), Input::Radio(RadioEvent::EventsLost));
+    core.step(t(10_010), Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     let none = wrist_ble::Snapshot { at: t(10_020), links: [None; wrist_ble::MAX_LINKS], advertising: true, scanning: false, initiating: false, anchor: None };
     core.step(t(10_020), Input::Snapshot(Ok(none)));
     core.step(t(10_030), Input::Submitted(Err(Failure { kind: FailureKind::NotConnected, native: 0x02 })));
@@ -650,7 +651,7 @@ fn a_chip_reset_ends_a_phone_links_own_asks() {
     assert!(matches!(d.since(n)[..], [(Op::Advertise(Some(_)), true)]), "{:?}", d.since(n));
     d.found = Some(LinkStatus { link: phone(), role: LeConnRole::Peripheral, peer: peer(), encrypted: Some(true) });
     let n = d.asked.len();
-    d.at(110_000, Input::Radio(RadioEvent::EventsLost));
+    d.at(110_000, Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
     for s in 1..=5 {
         d.at(110_000 + s * 1_000, Input::Tick);
     }

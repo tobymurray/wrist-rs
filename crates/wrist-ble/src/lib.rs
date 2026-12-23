@@ -12,7 +12,7 @@ pub mod profiles;
 mod schedule;
 mod time;
 
-pub use event::{AdvReport, Anchor, ChipInfo, Fault, LinkStatus, PairingEvent, PairingStep, RadioEvent, Reason, ResetCause, Snapshot};
+pub use event::{AdvReport, Anchor, ChipInfo, Fault, LinkStatus, Lost, PairingEvent, PairingStep, RadioEvent, Reason, ResetCause, Snapshot};
 pub use gatt::{AttRef, CharDecl, CharRef, Permission, Props, ServerAttr, ServerTable, ServiceDecl, ServiceRef};
 pub use op::{BondOp, Cccd, Digits, DiscoverWhat, Failure, FailureKind, Op, OpKind, Outcome, Refusal, SixDigits};
 pub use schedule::{

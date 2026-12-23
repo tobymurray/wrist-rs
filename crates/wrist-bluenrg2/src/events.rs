@@ -2,7 +2,7 @@
 
 use bluenrg2::{gap_proc, BleStatus, BootReason, Event, PairingStatus, VendorEvent};
 use wrist_ble::{
-    AttRef, ChipInfo, ConnHandle, Failure, FailureKind, LeConnRole, LinkParams, LinkStatus, Micros, PairingEvent, PairingStep, ParamRange, Payload,
+    AttRef, ChipInfo, ConnHandle, Failure, FailureKind, LeConnRole, LinkParams, LinkStatus, Lost, Micros, PairingEvent, PairingStep, ParamRange, Payload,
     PeerAddr, RadioEvent, Reason, ResetCause, SixDigits, MAX_LINKS,
 };
 
@@ -170,7 +170,7 @@ impl Translator {
             Event::Vendor(e) => self.vendor(e)?,
             Event::LeUnknown { subevent_code, .. } => RadioEvent::Unknown { raw_code: u16::from_be_bytes([0x3E, subevent_code]) },
             // A packet no decoder can read is one the driver drops.
-            Event::Malformed(_) => RadioEvent::EventsLost,
+            Event::Malformed(_) => RadioEvent::EventsLost(Lost::Malformed),
             // Another event, or a disconnection that failed.
             _ => RadioEvent::Unknown { raw_code: packet.get(1).map_or(0, |&c| u16::from(c)) },
         };
@@ -196,7 +196,7 @@ impl Translator {
                     _ => ResetCause::Other,
                 })
             }
-            VendorEvent::EventsLost { .. } => RadioEvent::EventsLost,
+            VendorEvent::EventsLost { .. } => RadioEvent::EventsLost(Lost::Chip),
             VendorEvent::NumericComparison { handle, value, .. } => RadioEvent::Pairing(PairingEvent { link: handle, step: PairingStep::Numeric(SixDigits::from_low_digits(value.get())) }),
             VendorEvent::PassKeyRequest { handle, .. } => RadioEvent::Pairing(PairingEvent { link: handle, step: PairingStep::PasskeyWanted }),
             VendorEvent::PairingComplete { handle, status, reason, .. } => {
@@ -223,7 +223,7 @@ impl Translator {
                 RadioEvent::PeerParamRequest { link: handle, range }
             }
             VendorEvent::Notification { handle, attr, value, .. } => {
-                RadioEvent::Notification { link: handle, att: AttRef(attr), data: Payload::new(value).unwrap_or(Payload::EMPTY) }
+                Payload::new(value).map_or(RadioEvent::EventsLost(Lost::TooLong), |data| RadioEvent::Notification { link: handle, att: AttRef(attr), data })
             }
             VendorEvent::GapProcComplete { procedure: gap_proc::GENERAL_DISCOVERY, .. } => RadioEvent::ScanDone,
             VendorEvent::GapProcComplete { procedure, status, .. } => {

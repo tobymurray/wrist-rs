@@ -580,7 +580,7 @@ impl Link<'_> {
                 let Got::Packet { len, .. } = got else {
                     other += 1;
                     self.uart.write_line(match got {
-                        Got::Event(wrist_ble::RadioEvent::EventsLost) => "[ble] probe ll: a read lost",
+                        Got::Event(wrist_ble::RadioEvent::EventsLost(_)) => "[ble] probe ll: a read lost",
                         Got::Unreadable { .. } => "[ble] probe ll: a header unreadable",
                         _ => "[ble] probe ll: something not a packet",
                     });

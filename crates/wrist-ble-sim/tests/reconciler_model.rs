@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 
 use stateright::{Checker, Model, Property};
 use wrist_ble::policy::chip::{Action, Chip, StartId};
+use wrist_ble::Lost;
 use wrist_ble::policy::engine::{Core, Input, Outputs};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::policy::invariants::COMMANDS_PER_MINUTE;
@@ -389,7 +390,7 @@ impl Model for Reconciler {
             }
             Act::EventsLost => {
                 n.unsynced = true;
-                n.feed(Input::Radio(RadioEvent::EventsLost));
+                n.feed(Input::Radio(RadioEvent::EventsLost(Lost::Chip)));
             }
             Act::Reset => {
                 n.radio = Radio { next_id: n.radio.next_id, ..Radio::OFF };

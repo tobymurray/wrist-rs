@@ -2,7 +2,7 @@
 
 use bluenrg2::hal::LinkStatus;
 use bluenrg2::{enc_key_size, evt_mask, opcode, permission, service_type, update_type, uuid_type, value_length};
-use wrist_ble::{BluetoothUuid, Cccd, CharDecl, ConnHandle, Payload, Permission, Props, RadioEvent, ServerAttr, ServerTable, ServiceDecl, ATT_MAX_VALUE};
+use wrist_ble::{BluetoothUuid, Cccd, CharDecl, ConnHandle, Lost, Payload, Permission, Props, RadioEvent, ServerAttr, ServerTable, ServiceDecl, ATT_MAX_VALUE};
 
 use crate::commands::{Command, MAX_PARAMS};
 
@@ -189,12 +189,12 @@ impl Handles {
 
     /// What a peer's write of `data` from `offset` into the local handle `attr` means: a value
     /// written, a subscription changed, or `None` for a handle outside the server; a piece too long
-    /// for a [`Payload`] is [`RadioEvent::EventsLost`].
+    /// for a [`Payload`] is lost ([`Lost::TooLong`]).
     #[must_use]
     pub fn written(&self, link: ConnHandle, attr: u16, offset: u16, more: bool, data: &[u8]) -> Option<RadioEvent> {
         let (attr, part) = self.find(attr)?;
         Some(match part {
-            Part::Value => Payload::new(data).map_or(RadioEvent::EventsLost, |data| RadioEvent::ServerWrite { link, attr, offset, more, data }),
+            Part::Value => Payload::new(data).map_or(RadioEvent::EventsLost(Lost::TooLong), |data| RadioEvent::ServerWrite { link, attr, offset, more, data }),
             Part::Config => RadioEvent::ServerSubscribe { link, attr, cccd: cccd(data) },
         })
     }
