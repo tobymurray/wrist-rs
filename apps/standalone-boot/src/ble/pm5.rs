@@ -72,8 +72,8 @@ impl Link<'_> {
         let want = match request {
             Hr::Show => return self.show_pm5(),
             Hr::Retry => {
-                trace::packet(trace::Dir::PeerRetry, &[u8::try_from(SLOT).unwrap_or(u8::MAX)]);
-                if !self.shadow.retry(now_ms(), SLOT) {
+                let at = trace::packet(trace::Dir::PeerRetry, &[u8::try_from(SLOT).unwrap_or(u8::MAX)]);
+                if !self.shadow.retry(at, SLOT) {
                     return self.uart.write_line("[pm5] not stopped, so nothing to retry");
                 }
                 show(RowerState::Connecting);

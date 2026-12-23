@@ -972,7 +972,9 @@ fn chip<'d>(
         rst,
         Now,
     );
-    driver.tell_writes(|p| trace::packet(trace::Dir::ToChip, p));
+    driver.tell_writes(|p| {
+        trace::packet(trace::Dir::ToChip, p);
+    });
     driver
 }
 
@@ -2566,8 +2568,8 @@ impl Link<'_> {
         let want = match hr {
             Hr::Show => return self.show_hr(),
             Hr::Retry => {
-                trace::packet(trace::Dir::PeerRetry, &[u8::try_from(STRAP_SLOT).unwrap_or(u8::MAX)]);
-                if !self.shadow.retry(now_ms(), STRAP_SLOT) {
+                let at = trace::packet(trace::Dir::PeerRetry, &[u8::try_from(STRAP_SLOT).unwrap_or(u8::MAX)]);
+                if !self.shadow.retry(at, STRAP_SLOT) {
                     self.uart.write_line("[ble] hr: not stopped, so nothing to retry");
                 }
                 return;
