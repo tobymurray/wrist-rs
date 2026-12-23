@@ -20,9 +20,9 @@ use bluenrg2::bt_hci::controller::{Controller, ExternalController};
 use bluenrg2::bt_hci::event::EventKind;
 use bluenrg2::bt_hci::transport::Transport;
 use bluenrg2::bt_hci::{ControllerToHostPacket, ReadHciError};
-use bluenrg2::cmd::{AciGapSlaveSecurityReq, AciGattAddService};
+use bluenrg2::cmd::{AciGapSlaveSecurityReq, AciGattAddService, ServiceType};
 use bluenrg2::spi::{Error, SpiTransport};
-use bluenrg2::{service_type, BleStatus, BootReason, ConnHandle, Uuid, VendorEvent};
+use bluenrg2::{BleStatus, BootReason, ConnHandle, Uuid, VendorEvent};
 use embassy_futures::join::join;
 use embassy_futures::select::{select, Either};
 use embedded_hal::digital::{ErrorType as PinErrorType, OutputPin};
@@ -404,7 +404,7 @@ fn typed_commands_return_their_replies_and_sts_refusals() {
         bluenrg2::bt_hci::cmd::Error::Io(e) => panic!("{e}"),
     };
     let commands = async {
-        let add = AciGattAddService::new(Uuid::U16(0x180D), service_type::PRIMARY, 4);
+        let add = AciGattAddService::new(Uuid::U16(0x180D), ServiceType::Primary, 4);
         assert_eq!(add.exec(&controller).await.unwrap(), 0x010C);
         let refused = add.exec(&controller).await.map_err(refusal);
         assert_eq!(refused, Err(BleStatus::INVALID_OPERATION));

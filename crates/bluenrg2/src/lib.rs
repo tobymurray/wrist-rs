@@ -36,7 +36,8 @@ pub use bt_hci;
 pub use bt_hci::cmd::Opcode;
 pub use bt_hci::data::{AclBroadcastFlag, AclPacketBoundary};
 pub use bt_hci::param::{
-    AddrKind, BdAddr, ConnHandle, Duration, EncryptionEnabledLevel, LeAdvEventKind, LeConnRole,
+    AddrKind, BdAddr, ConnHandle, DisconnectReason, Duration, EncryptionEnabledLevel,
+    LeAdvEventKind, LeConnRole,
 };
 
 pub use vendor_event::{Characteristics, Descriptors, HandleRanges, Services, VendorEvent};

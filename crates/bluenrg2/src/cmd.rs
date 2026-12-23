@@ -13,8 +13,8 @@
 //! ```
 //! use bluenrg2::bt_hci::cmd::{Cmd, Error, SyncCmd};
 //! use bluenrg2::bt_hci::controller::ControllerCmdSync;
-//! use bluenrg2::cmd::{AciGattAddService, AciGattInit};
-//! use bluenrg2::{service_type, BleStatus, Uuid};
+//! use bluenrg2::cmd::{AciGattAddService, AciGattInit, ServiceType};
+//! use bluenrg2::{BleStatus, Uuid};
 //!
 //! /// The handle of a primary Heart Rate service of up to four attributes.
 //! async fn heart_rate<C>(chip: &C) -> Result<u16, BleStatus>
@@ -26,10 +26,12 @@
 //!         Error::Io(_) => BleStatus::HARDWARE_FAILURE,
 //!     };
 //!     AciGattInit::new().exec(chip).await.map_err(refused)?;
-//!     let service = AciGattAddService::new(Uuid::U16(0x180D), service_type::PRIMARY, 4);
+//!     let service = AciGattAddService::new(Uuid::U16(0x180D), ServiceType::Primary, 4);
 //!     service.exec(chip).await.map_err(refused)
 //! }
 //! ```
+
+use core::ops::BitOr;
 
 use bt_hci::cmd::{AsyncCmd, Cmd, Opcode, SyncCmd};
 use bt_hci::transport::{PacketKind, PacketToController};
@@ -37,8 +39,9 @@ use bt_hci::{FixedSizeValue, FromHciBytesError, WriteHci};
 
 use crate::hal::{AnchorPeriod, FirmwareDetails, LinkStatus};
 use crate::{
-    opcode, uuid_type, AddrKind, AuthenticationRequirement, BdAddr, BleStatus, ConnHandle,
-    Duration, Passkey, SecurityLevel, Uuid,
+    evt_mask, gap_role, opcode, permission, privacy, props, service_type, uuid_type, Address,
+    AuthenticationRequirement, BleStatus, ConnHandle, DisconnectReason, Duration, Passkey,
+    SecurityLevel, Uuid,
 };
 
 /// bt-hci's error holds the status whole, ST's codes too.
@@ -74,9 +77,31 @@ impl<'a, const MAX: usize> Value<'a, MAX> {
     }
 }
 
-/// `WriteHci` from the bytes `$bytes` gives, in order.
+/// The most bytes a parameter takes.
+trait Longest {
+    const MAX: usize;
+}
+
+macro_rules! longest {
+    ($([$($generics:tt)*] $ty:ty: $max:expr,)+) => {
+        $(impl $($generics)* Longest for $ty { const MAX: usize = $max; })+
+    };
+}
+
+longest! {
+    [] u8: 1,
+    [] u16: 2,
+    [] bool: 1,
+    [<const US: u32>] Duration<US>: 2,
+    [] ConnHandle: 2,
+    [] DisconnectReason: 1,
+}
+
+/// `WriteHci` from the bytes `$part`s give, in order, `$max` at the most.
 macro_rules! write_parts {
-    ([$($generics:tt)*] $ty:ty, |$self:ident| $($part:expr),+) => {
+    ([$($generics:tt)*] $ty:ty: $max:expr, |$self:ident| $($part:expr),+) => {
+        longest!([$($generics)*] $ty: $max,);
+
         impl $($generics)* WriteHci for $ty {
             fn size(&self) -> usize {
                 let $self = self;
@@ -101,16 +126,108 @@ macro_rules! write_parts {
     };
 }
 
+/// A bitmask of a type of its own, so that no other of ST's bytes can stand in its place.
+macro_rules! masks {
+    ($($(#[$doc:meta])* $name:ident = $module:ident { $($bit:ident),+ })+) => {$(
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        pub struct $name(u8);
+
+        impl $name {
+            $(
+                #[doc = concat!("[`", stringify!($module), "::", stringify!($bit), "`].")]
+                pub const $bit: Self = Self($module::$bit);
+            )+
+
+            #[must_use]
+            pub const fn new(bits: u8) -> Self {
+                Self(bits)
+            }
+
+            #[must_use]
+            pub const fn into_inner(self) -> u8 {
+                self.0
+            }
+
+            /// `|`, for a `const` too.
+            #[must_use]
+            pub const fn union(self, other: Self) -> Self {
+                Self(self.0 | other.0)
+            }
+        }
+
+        impl BitOr for $name {
+            type Output = Self;
+
+            fn bitor(self, other: Self) -> Self {
+                self.union(other)
+            }
+        }
+
+        write_parts!([] $name: 1, |m| &[m.0]);
+    )+};
+}
+
+masks! {
+    /// A characteristic's properties ([`props`]).
+    Properties = props {
+        BROADCAST, READ, WRITE_WITHOUT_RESPONSE, WRITE, NOTIFY, INDICATE,
+        AUTHENTICATED_SIGNED_WRITES, EXTENDED_PROPERTIES
+    }
+    /// What an attribute asks of a link ([`permission`]).
+    Permissions = permission {
+        NONE, AUTHEN_READ, AUTHOR_READ, ENCRY_READ, AUTHEN_WRITE, AUTHOR_WRITE, ENCRY_WRITE
+    }
+    /// The events an attribute raises ([`evt_mask`]).
+    EvtMask = evt_mask { NONE, ATTRIBUTE_WRITE }
+    /// The device's GAP roles ([`gap_role`]).
+    GapRoles = gap_role { PERIPHERAL, BROADCASTER, CENTRAL, OBSERVER }
+}
+
+/// A service's type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum ServiceType {
+    Primary = service_type::PRIMARY as isize,
+    Secondary = service_type::SECONDARY as isize,
+}
+
+/// `ACI_GAP_INIT`'s privacy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Privacy {
+    Disabled = privacy::DISABLED as isize,
+    Host = 0x01,
+    Controller = 0x02,
+}
+
+/// The address the chip goes by. bt-hci's `AddrKind` gives 3 another meaning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum OwnAddress {
+    Public = 0x00,
+    Random = 0x01,
+    /// Only with [`Privacy`] enabled.
+    ResolvablePrivate = 0x02,
+    /// Only with [`Privacy`] enabled.
+    NonResolvablePrivate = 0x03,
+}
+
 // The count fits: `new` holds it under `MAX`.
 #[allow(clippy::cast_possible_truncation)]
 const fn count(value: &[u8]) -> u8 {
     value.len() as u8
 }
 
-write_parts!([<const MAX: usize>] Value<'_, MAX>, |v| &[count(v.0)], v.0);
-write_parts!([] Uuid, |u| &u.typed().0[..u.typed().1]);
-write_parts!([] AuthenticationRequirement, |a| &a.params());
-write_parts!([] Passkey, |p| &p.get().to_le_bytes());
+write_parts!([<const MAX: usize>] Value<'_, MAX>: 1 + MAX, |v| &[count(v.0)], v.0);
+write_parts!([] Uuid: 17, |u| &u.typed().0[..u.typed().1]);
+write_parts!([] AuthenticationRequirement: 12, |a| &a.params());
+write_parts!([] Passkey: 4, |p| &p.get().to_le_bytes());
+write_parts!([] Address: 7, |a| &[a.kind.as_raw()], a.addr.raw());
+write_parts!([] ServiceType: 1, |t| &[*t as u8]);
+write_parts!([] Privacy: 1, |p| &[*p as u8]);
+write_parts!([] OwnAddress: 1, |a| &[*a as u8]);
 
 impl Uuid {
     /// As ST's commands take a UUID, its [`uuid_type`] first, and the length of that.
@@ -195,6 +312,7 @@ macro_rules! aci {
         impl $name {
             #[must_use]
             pub const fn new(params: $params) -> Self {
+                const { assert!(<$params as Longest>::MAX <= u8::MAX as usize) };
                 Self(params)
             }
         }
@@ -223,6 +341,8 @@ macro_rules! aci {
             #[allow(clippy::too_many_arguments)]
             #[must_use]
             pub const fn new($($field: $ty),+) -> Self {
+                // Their length is one byte.
+                const { assert!(0 $(+ <$ty as Longest>::MAX)+ <= u8::MAX as usize) };
                 Self($params { $($field),+ })
             }
         }
@@ -374,8 +494,9 @@ aci! {
         adv_type: u8,
         adv_interval_min: Duration,
         adv_interval_max: Duration,
-        own_addr_kind: AddrKind,
-        /// One of [`adv_filter_policy`](crate::adv_filter_policy).
+        own_addr: OwnAddress,
+        /// [`NO_FILTER`](crate::adv_filter_policy::NO_FILTER): ST calls this not applicable here,
+        /// and the chip refuses a policy that filters connections.
         filter_policy: u8,
         /// The name's AD type ([`ad`](crate::ad)), then the name; or empty.
         local_name: Value<'a, 31>,
@@ -405,10 +526,8 @@ aci! {
 aci! {
     /// `ACI_GAP_INIT`: adds the GAP service.
     AciGapInit = ACI_GAP_INIT AciGapInitParams {
-        /// A bitmask of [`gap_role`](crate::gap_role).
-        role: u8,
-        /// One of [`privacy`](crate::privacy).
-        privacy: u8,
+        roles: GapRoles,
+        privacy: Privacy,
         /// The device name's longest value, in bytes.
         device_name_len: u8,
     } (GapHandles)
@@ -425,8 +544,8 @@ aci! {
     /// `ACI_GAP_TERMINATE`: ends a link.
     AciGapTerminate = ACI_GAP_TERMINATE AciGapTerminateParams {
         handle: ConnHandle,
-        /// An HCI error code, such as [`BleStatus::TERMINATED_REMOTE_USER`].
-        reason: u8,
+        /// Any but `PairingWithUnitKeyNotSupported`, which ST does not list.
+        reason: DisconnectReason,
     } (status)
 }
 aci! {
@@ -443,7 +562,7 @@ aci! {
         = ACI_GAP_START_GENERAL_DISCOVERY_PROC AciGapStartGeneralDiscoveryProcParams {
         scan_interval: Duration,
         scan_window: Duration,
-        own_addr_kind: AddrKind,
+        own_addr: OwnAddress,
         filter_duplicates: bool,
     } (status)
 }
@@ -452,9 +571,8 @@ aci! {
     AciGapCreateConnection = ACI_GAP_CREATE_CONNECTION AciGapCreateConnectionParams {
         scan_interval: Duration,
         scan_window: Duration,
-        peer_addr_kind: AddrKind,
-        peer_addr: BdAddr,
-        own_addr_kind: AddrKind,
+        peer: Address,
+        own_addr: OwnAddress,
         conn_interval_min: Duration<1_250>,
         conn_interval_max: Duration<1_250>,
         /// Connection events the peripheral may skip.
@@ -494,8 +612,7 @@ aci! {
 aci! {
     /// `ACI_GAP_REMOVE_BONDED_DEVICE`: forgets one bond, by its identity address.
     AciGapRemoveBondedDevice = ACI_GAP_REMOVE_BONDED_DEVICE AciGapRemoveBondedDeviceParams {
-        peer_addr_kind: AddrKind,
-        peer_addr: BdAddr,
+        peer: Address,
     } (())
 }
 
@@ -507,8 +624,7 @@ aci! {
     /// `ACI_GATT_ADD_SERVICE`, which returns the service's handle.
     AciGattAddService = ACI_GATT_ADD_SERVICE AciGattAddServiceParams {
         uuid: Uuid,
-        /// One of [`service_type`](crate::service_type).
-        service_type: u8,
+        service_type: ServiceType,
         /// Room for the service's attributes, its declaration among them.
         max_attribute_records: u8,
     } (u16)
@@ -520,12 +636,9 @@ aci! {
         uuid: Uuid,
         /// The value's longest length, in bytes.
         value_len: u16,
-        /// A bitmask of [`props`](crate::props).
-        properties: u8,
-        /// A bitmask of [`permission`](crate::permission).
-        permissions: u8,
-        /// A bitmask of [`evt_mask`](crate::evt_mask).
-        evt_mask: u8,
+        properties: Properties,
+        permissions: Permissions,
+        evt_mask: EvtMask,
         /// Within [`enc_key_size`](crate::enc_key_size).
         enc_key_size: u8,
         /// Whether the value's length varies ([`value_length`](crate::value_length)).

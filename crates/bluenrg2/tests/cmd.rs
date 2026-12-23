@@ -6,13 +6,14 @@ use bluenrg2::bt_hci::{FromHciBytes, WriteHci};
 use bluenrg2::cmd::*;
 use bluenrg2::hal::{AnchorPeriod, FirmwareDetails, LinkStatus};
 use bluenrg2::{
-    command, opcode, AddrKind, AuthenticationRequirement, BdAddr, BleStatus, ConnHandle, Duration,
-    FixedPin, IdentityAddress, KeySizes, Opcode, Passkey, SecureConnections, SecurityLevel, Uuid,
+    command, evt_mask, gap_role, opcode, permission, props, AddrKind, Address,
+    AuthenticationRequirement, BdAddr, BleStatus, ConnHandle, DisconnectReason, Duration, FixedPin,
+    IdentityAddress, KeySizes, Opcode, Passkey, SecureConnections, SecurityLevel, Uuid,
     MAX_COMMAND,
 };
 use embassy_futures::block_on;
 
-const PEER: BdAddr = BdAddr([1, 2, 3, 4, 5, 6]);
+const PEER: Address = Address { kind: AddrKind::RANDOM, addr: BdAddr([1, 2, 3, 4, 5, 6]) };
 const UUID128: [u8; 16] = [
     0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF,
 ];
@@ -73,7 +74,7 @@ fn hal_commands() {
         &[],
     );
     sync::<_, ()>(
-        &AciHalWriteConfigData::new(0x2E, value(&PEER.0)),
+        &AciHalWriteConfigData::new(0x2E, value(&PEER.addr.0)),
         op::ACI_HAL_WRITE_CONFIG_DATA,
         &[0x2E, 6, 1, 2, 3, 4, 5, 6],
     );
@@ -93,7 +94,7 @@ fn gap_setup_and_advertising_commands() {
             0x00,
             slots(0x0102),
             slots(0x0304),
-            AddrKind::RANDOM,
+            OwnAddress::Random,
             0x03,
             value(b"\x09hi"),
             value(&[0x03, 0x0D, 0x18]),
@@ -108,7 +109,7 @@ fn gap_setup_and_advertising_commands() {
             0x02,
             slots(0),
             slots(0),
-            AddrKind::PUBLIC,
+            OwnAddress::NonResolvablePrivate,
             0x00,
             Value::EMPTY,
             Value::EMPTY,
@@ -116,7 +117,7 @@ fn gap_setup_and_advertising_commands() {
             slots(0),
         ),
         op::ACI_GAP_SET_DISCOVERABLE,
-        &[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        &[2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0],
     );
     sync::<_, ()>(&AciGapSetIoCapability::new(0x03), op::ACI_GAP_SET_IO_CAPABILITY, &[3]);
     let requirement = AuthenticationRequirement {
@@ -138,7 +139,11 @@ fn gap_setup_and_advertising_commands() {
         op::ACI_GAP_PASS_KEY_RESP,
         &[0x01, 0x08, 3, 2, 1, 0],
     );
-    sync::<_, GapHandles>(&AciGapInit::new(0x05, 0x02, 8), op::ACI_GAP_INIT, &[5, 2, 8]);
+    sync::<_, GapHandles>(
+        &AciGapInit::new(GapRoles::PERIPHERAL | GapRoles::CENTRAL, Privacy::Controller, 8),
+        op::ACI_GAP_INIT,
+        &[5, 2, 8],
+    );
 }
 
 #[test]
@@ -150,26 +155,29 @@ fn gap_link_commands() {
         op::ACI_GAP_GET_SECURITY_LEVEL,
         &[0x01, 0x08],
     );
-    status(&AciGapTerminate::new(link(), 0x13), op::ACI_GAP_TERMINATE, &[0x01, 0x08, 0x13]);
+    status(
+        &AciGapTerminate::new(link(), DisconnectReason::RemoteUserTerminatedConn),
+        op::ACI_GAP_TERMINATE,
+        &[0x01, 0x08, 0x13],
+    );
     sync::<_, ()>(&AciGapClearSecurityDb::new(), op::ACI_GAP_CLEAR_SECURITY_DB, &[]);
     sync::<_, ()>(&AciGapAllowRebond::new(link()), op::ACI_GAP_ALLOW_REBOND, &[0x01, 0x08]);
     status(
         &AciGapStartGeneralDiscoveryProc::new(
             slots(0x0102),
             slots(0x0304),
-            AddrKind::RANDOM,
+            OwnAddress::ResolvablePrivate,
             false,
         ),
         op::ACI_GAP_START_GENERAL_DISCOVERY_PROC,
-        &[2, 1, 4, 3, 1, 0],
+        &[2, 1, 4, 3, 2, 0],
     );
     status(
         &AciGapCreateConnection::new(
             slots(0x0102),
             slots(0x0304),
-            AddrKind::RANDOM,
             PEER,
-            AddrKind::PUBLIC,
+            OwnAddress::Public,
             slots(0x0506),
             slots(0x0708),
             0x090A,
@@ -203,7 +211,7 @@ fn gap_link_commands() {
         &[1, 8, 1],
     );
     sync::<_, ()>(
-        &AciGapRemoveBondedDevice::new(AddrKind::RANDOM, PEER),
+        &AciGapRemoveBondedDevice::new(PEER),
         op::ACI_GAP_REMOVE_BONDED_DEVICE,
         &[1, 1, 2, 3, 4, 5, 6],
     );
@@ -214,17 +222,26 @@ fn gatt_server_commands() {
     use opcode as op;
     sync::<_, ()>(&AciGattInit::new(), op::ACI_GATT_INIT, &[]);
     sync::<_, u16>(
-        &AciGattAddService::new(Uuid::U16(0x180D), 0x01, 4),
+        &AciGattAddService::new(Uuid::U16(0x180D), ServiceType::Primary, 4),
         op::ACI_GATT_ADD_SERVICE,
         &[1, 0x0D, 0x18, 1, 4],
     );
     sync::<_, u16>(
-        &AciGattAddService::new(Uuid::U128(UUID128), 0x02, 5),
+        &AciGattAddService::new(Uuid::U128(UUID128), ServiceType::Secondary, 5),
         op::ACI_GATT_ADD_SERVICE,
         &[&[2], &UUID128[..], &[2, 5]].concat(),
     );
     sync::<_, u16>(
-        &AciGattAddChar::new(0x0102, Uuid::U16(0x2A37), 0x0304, 0x10, 0x04, 0x01, 7, true),
+        &AciGattAddChar::new(
+            0x0102,
+            Uuid::U16(0x2A37),
+            0x0304,
+            Properties::NOTIFY,
+            Permissions::ENCRY_READ,
+            EvtMask::ATTRIBUTE_WRITE,
+            7,
+            true,
+        ),
         op::ACI_GATT_ADD_CHAR,
         &[2, 1, 1, 0x37, 0x2A, 4, 3, 0x10, 0x04, 0x01, 7, 1],
     );
@@ -352,9 +369,27 @@ fn a_refusal_keeps_sts_code() {
 
 #[test]
 fn a_command_and_its_parameters_say_the_same() {
-    let params = AciGapInitParams { role: 1, privacy: 0, device_name_len: 7 };
+    let params = AciGapInitParams {
+        roles: GapRoles::PERIPHERAL,
+        privacy: Privacy::Disabled,
+        device_name_len: 7,
+    };
     let cmd = AciGapInit::from(params);
-    assert_eq!(cmd, AciGapInit::new(1, 0, 7));
+    assert_eq!(cmd, AciGapInit::new(GapRoles::PERIPHERAL, Privacy::Disabled, 7));
     assert_eq!(*cmd.params(), params);
     assert_eq!(value::<4>(&[1, 2]).get(), [1, 2]);
+}
+
+/// Each mask's bits are its module's, alone and together, in a `const` too.
+#[test]
+fn masks_hold_sts_bits() {
+    const OPEN: Properties = Properties::READ.union(Properties::NOTIFY);
+    assert_eq!(OPEN, Properties::READ | Properties::NOTIFY);
+    assert_eq!(OPEN.into_inner(), props::READ | props::NOTIFY);
+    assert_eq!(Properties::new(0x12), OPEN);
+    // One bit in both, still set.
+    assert_eq!(OPEN | Properties::READ, OPEN);
+    assert_eq!(Permissions::AUTHEN_WRITE.into_inner(), permission::AUTHEN_WRITE);
+    assert_eq!(EvtMask::NONE.into_inner(), evt_mask::NONE);
+    assert_eq!(GapRoles::OBSERVER.into_inner(), gap_role::OBSERVER);
 }
