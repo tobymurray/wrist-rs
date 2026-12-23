@@ -95,7 +95,7 @@ pub enum PairingStep {
     Numeric(SixDigits),
     /// Answer with [`crate::Op::Passkey`].
     PasskeyWanted,
-    /// Keys exchanged, or kept ones used again: [`crate::policy::phone::Phones::pairs_anew`].
+    /// Keys exchanged, or kept ones used again: [`crate::policy::phone::Action::Paired`] tells which.
     Complete,
     /// With the peer's reason, when the chip gives one.
     Failed(Option<Reason>),

@@ -1160,15 +1160,21 @@ fn phone_link_of_unknown_security_found_unencrypted_is_asked_to_pair_in_time() {
     assert_eq!(actions(p, 34_999, phone::Event::Tick).1, NONE);
 }
 
-/// A pairing the central completes on an unsecured link has until its outcome's deadline; on a
-/// secure link a late step sets none.
+/// A pairing completes on an unencrypted link only by kept keys, whose encryption has a deadline;
+/// once encrypted, or asked about, it is new. On a link whose security is unknown it is neither.
 #[test]
-fn phone_pairing_the_central_began_waits_for_its_outcome() {
-    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Complete));
-    assert_eq!(p.deadline(), Some(t(1_000) + phone::SECURITY_REQUEST_OUTCOME));
-    let (secure, _) = actions(up(0), 500, phone::Event::Encryption(phone(), true));
-    let (p, _) = actions(secure, 1_000, phone::Event::Pairing(phone(), PairingStep::Complete));
-    assert_eq!(p.deadline(), None);
+fn phone_pairing_completed_is_new_only_past_its_encryption_or_ask() {
+    let after = |before: Option<phone::Event>| {
+        let p = before.map_or(up(0), |e| actions(up(0), 500, e).0);
+        let (p, a) = actions(p, 1_000, phone::Event::Pairing(phone(), PairingStep::Complete));
+        (p.deadline(), a)
+    };
+    let numeric = PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(1));
+    let paired = vec![Action::Paired(phone())];
+    assert_eq!(after(None), (Some(t(1_000) + phone::SECURITY_REQUEST_OUTCOME), vec![]));
+    assert_eq!(after(Some(phone::Event::Encryption(phone(), true))), (None, paired.clone()));
+    assert_eq!(after(Some(phone::Event::Pairing(phone(), numeric))), (Some(t(500) + phone::NUMERIC_DEADLINE), paired));
+    assert_eq!(after(Some(phone::Event::Resynced(phone(), None))), (None, vec![]));
 }
 
 #[test]
