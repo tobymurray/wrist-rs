@@ -127,8 +127,7 @@ fn a_listing_names_the_bonds_the_next_one_dropped() {
     assert_eq!(Listing::EMPTY.dropped(&before).count(), 0);
 }
 
-/// The listings around each pairing that took a bonded central's six bytes with the other type
-/// (HARDWARE.md, one bond per six address bytes), addresses as `ble bonds` printed them.
+/// Listings read from the watch (HARDWARE.md, one bond per six address bytes).
 #[test]
 fn a_bond_whose_bytes_a_new_one_has_was_replaced_not_dropped_for_room() {
     let read = |bonds: &[&str]| {

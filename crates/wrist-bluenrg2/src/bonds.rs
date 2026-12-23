@@ -79,12 +79,11 @@ impl Listing {
 /// A bond the chip no longer lists, and why it went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dropped {
-    /// `by` has its address bytes with the other type, and the chip keeps one bond per six bytes
-    /// (HARDWARE.md).
+    /// `by` has its address bytes with the other type (HARDWARE.md, one bond per six address bytes).
     Replaced { bond: Address, by: Address },
-    /// The store was full: an overflow leaves [`MOST`] (HARDWARE.md).
+    /// [`MOST`] or more are left, as after an overflow (HARDWARE.md, the bond store).
     ForRoom(Address),
-    /// Fewer than [`MOST`] are left, so not for room: a removal whose reply was lost, say.
+    /// Fewer than [`MOST`] are left, so not for room.
     Unexplained(Address),
 }
 
