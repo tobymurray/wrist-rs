@@ -574,8 +574,7 @@ aci! {
     AciHalGetUpdaterBufsize = ACI_HAL_GET_UPDATER_BUFSIZE (u8)
 }
 aci! {
-    /// [`opcode::ACI_HAL_UPDATER_ERASE_BLUE_FLAG`]: marks the firmware invalid. The chip then starts
-    /// only its updater, until [`AciHalUpdaterResetBlueFlag`].
+    /// [`opcode::ACI_HAL_UPDATER_ERASE_BLUE_FLAG`]: marks the firmware invalid.
     AciHalUpdaterEraseBlueFlag = ACI_HAL_UPDATER_ERASE_BLUE_FLAG (())
 }
 aci! {
@@ -825,7 +824,7 @@ aci! {
     AciGattAllowRead = ACI_GATT_ALLOW_READ(ConnHandle) (())
 }
 aci! {
-    /// `ACI_GATT_DENY_READ`: the other answer to them.
+    /// `ACI_GATT_DENY_READ`: a refusal to `GATT_READ_PERMIT_REQ` or `GATT_READ_MULTI_PERMIT_REQ`.
     AciGattDenyRead = ACI_GATT_DENY_READ AciGattDenyReadParams {
         handle: ConnHandle,
         /// The ATT error for the client: 0x08, or 0x80 to 0x9F for an application's.

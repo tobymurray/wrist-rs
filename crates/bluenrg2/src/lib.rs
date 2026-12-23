@@ -92,12 +92,12 @@ pub mod opcode {
     /// Reboots the chip into its updater: status 0, then `BLUE_INITIALIZED` with
     /// [`super::BootReason::UPDATER_BY_COMMAND`].
     pub const ACI_UPDATER_START: u16 = 0xFC20;
-    // The updater's own commands, for a chip in it. While the BLUE flag is erased the chip starts
-    // only its updater, so a firmware written in part never runs.
+    // The updater's own commands, for a chip in it.
     pub const ACI_HAL_UPDATER_REBOOT: u16 = 0xFC21;
     /// The longest block [`ACI_HAL_UPDATER_PROG_DATA_BLK`] takes, in bytes.
     pub const ACI_HAL_GET_UPDATER_BUFSIZE: u16 = 0xFC23;
-    /// Marks the firmware invalid; for before the first [`ACI_HAL_UPDATER_ERASE_SECTOR`].
+    /// Marks the firmware invalid, so that the chip starts only its updater until
+    /// [`ACI_HAL_UPDATER_RESET_BLUE_FLAG`]; for before the first [`ACI_HAL_UPDATER_ERASE_SECTOR`].
     pub const ACI_HAL_UPDATER_ERASE_BLUE_FLAG: u16 = 0xFC24;
     /// Marks the firmware valid, once it is whole.
     pub const ACI_HAL_UPDATER_RESET_BLUE_FLAG: u16 = 0xFC25;
