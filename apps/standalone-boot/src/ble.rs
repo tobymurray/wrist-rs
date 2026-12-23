@@ -361,12 +361,18 @@ impl Sink for OutSink {
     }
 }
 
-/// Empties [`OUT`] and forgets the line in hand.
+/// Empties [`OUT`] for another reader, the line in hand forgotten.
 fn clear_out() {
+    empty_out(|lines, _| lines.clear());
+}
+
+/// Empties [`OUT`]; `tell` gets the line in hand and whether [`OUT`] held output.
+fn empty_out(tell: impl FnOnce(&mut Lines<256>, bool)) {
     LINES.lock(|lines| {
+        let held = !OUT.is_empty();
         OUT.clear();
         if let Ok(mut l) = lines.try_borrow_mut() {
-            l.clear();
+            tell(&mut l, held);
         }
     });
     room_opened();
@@ -1366,8 +1372,8 @@ impl Link<'_> {
             self.finish_transfer = false;
             if let Some(session) = self.transfer.take() {
                 // What queued while the mirror waited is stale; the result line must find room.
-                self.outbox.clear();
-                clear_out();
+                let missed = self.outbox.discard();
+                empty_out(|lines, held| lines.emptied(held || missed));
                 if let Err(why) = crate::update::finish_app(self.flash, session).await {
                     self.uart.write_str("[update] error: ");
                     self.uart.write_line(why);

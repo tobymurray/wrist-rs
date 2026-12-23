@@ -499,20 +499,91 @@ fn a_line_whose_only_refused_piece_is_its_end_is_not_counted_lost() {
     assert_eq!(lines.feed(b"\r\n", &mut ring), 1);
 }
 
+/// An update's last byte is in: what was queued is stale, and its reader reads on.
+fn discard<const N: usize, const M: usize>(lines: &mut wrist_bluenrg2::wake::ble::Lines<M>, out: &mut Outbox<8>, ring: &mut Ring<N>) {
+    let missed = out.discard();
+    let held = ring.len() > 0;
+    ring.clear();
+    lines.emptied(held || missed);
+}
+
 #[test]
-fn a_line_half_sent_when_the_pipe_is_cleared_ends_before_the_next() {
+fn a_line_half_sent_when_the_pipe_is_discarded_ends_before_the_marker() {
     let mut ring = Ring::<64>::new();
     let mut lines = wrist_bluenrg2::wake::ble::Lines::<64>::default();
     let mut out = Outbox::<8>::default();
     assert_eq!(heartbeat(&mut lines, &mut ring, 97), 0);
     let mut central = notify(&mut out, &mut ring, 8, SENT);
-    // An update finishes: what was queued is stale.
-    ring.clear();
-    lines.clear();
-    out.clear();
+    discard(&mut lines, &mut out, &mut ring);
     assert_eq!(lines.feed(b"[update] ok\r\n", &mut ring), 0);
     central.extend(drain(&mut out, &mut ring));
-    assert_eq!(central, b"[hb] 97 \r\n[update] ok\r\n");
+    assert_eq!(central, [b"[hb] 97 ", LOST, b"[update] ok\r\n"].concat());
+}
+
+#[test]
+fn a_held_chunk_discarded_is_marked_and_a_whole_line_gets_no_blank_one() {
+    let mut ring = Ring::<64>::new();
+    let mut lines = wrist_bluenrg2::wake::ble::Lines::<64>::default();
+    let mut out = Outbox::<8>::default();
+    assert_eq!(lines.feed(b"[hb] 1\r\nabcdef\r\n", &mut ring), 0);
+    let mut central = notify(&mut out, &mut ring, 8, SENT);
+    // Refused for want of buffers, held, and never sent.
+    notify(&mut out, &mut ring, 8, BUFFERS);
+    assert_eq!(ring.len(), 0);
+    discard(&mut lines, &mut out, &mut ring);
+    assert_eq!(lines.feed(b"[update] ok\r\n", &mut ring), 0);
+    central.extend(drain(&mut out, &mut ring));
+    assert_eq!(central, [b"[hb] 1\r\n", &LOST[2..], b"[update] ok\r\n"].concat());
+}
+
+/// A line lost before the discard, in the pipe or on the air, is marked after it.
+#[test]
+fn a_marker_owed_when_the_pipe_is_discarded_is_still_owed() {
+    let mut ring = Ring::<64>::new();
+    let mut lines = wrist_bluenrg2::wake::ble::Lines::<64>::default();
+    let mut out = Outbox::<8>::default();
+    ring.end = 40;
+    assert_eq!(lines.feed(b"[report] a line of thirty bytes\r\n", &mut ring), 1);
+    ring.read(64);
+    discard(&mut lines, &mut out, &mut ring);
+    assert_eq!(lines.feed(b"[update] ok\r\n", &mut ring), 0);
+    assert_eq!(drain(&mut out, &mut ring), [&LOST[2..], b"[update] ok\r\n"].concat());
+
+    assert_eq!(lines.feed(b"[hb] 1\r\n", &mut ring), 0);
+    notify(&mut out, &mut ring, 8, Err(Unanswered::NoReply));
+    discard(&mut lines, &mut out, &mut ring);
+    assert_eq!(lines.feed(b"[update] ok\r\n", &mut ring), 0);
+    assert_eq!(drain(&mut out, &mut ring), [&LOST[2..], b"[update] ok\r\n"].concat());
+}
+
+#[test]
+fn a_discard_that_loses_nothing_is_not_marked() {
+    let mut ring = Ring::<64>::new();
+    let mut lines = wrist_bluenrg2::wake::ble::Lines::<64>::default();
+    let mut out = Outbox::<8>::default();
+    // The central has "[hb]", its line cleared since: only a line end is owed.
+    assert_eq!(next_with(&mut out, 4, b"[hb]"), b"[hb]");
+    assert!(!out.sent(SENT));
+    out.clear();
+    assert_eq!(lines.feed(b"a line in ", &mut ring), 0);
+    discard(&mut lines, &mut out, &mut ring);
+    assert_eq!(lines.feed(b"hand\r\n", &mut ring), 0);
+    assert_eq!(drain(&mut out, &mut ring), b"\r\na line in hand\r\n");
+}
+
+#[test]
+fn a_long_line_with_a_piece_discarded_is_dropped_to_its_end() {
+    let mut ring = Ring::<64>::new();
+    let mut lines = wrist_bluenrg2::wake::ble::Lines::<16>::default();
+    let mut out = Outbox::<8>::default();
+    assert_eq!(lines.feed(&[b'x'; 20], &mut ring), 0);
+    let mut central = notify(&mut out, &mut ring, 8, SENT);
+    central.extend(notify(&mut out, &mut ring, 8, SENT));
+    assert_eq!(ring.len(), 0);
+    discard(&mut lines, &mut out, &mut ring);
+    assert_eq!(lines.feed(b"xx\r\nnext\r\n", &mut ring), 0);
+    central.extend(drain(&mut out, &mut ring));
+    assert_eq!(central, [&[b'x'; 16][..], LOST, b"next\r\n"].concat());
 }
 
 #[test]
@@ -530,6 +601,23 @@ fn a_held_chunk_is_dropped_at_a_clear_and_a_whole_line_gets_no_blank_one() {
     assert_eq!(lines.feed(b"[update] ok\r\n", &mut ring), 0);
     central.extend(drain(&mut out, &mut ring));
     assert_eq!(central, b"[hb] 1\r\n[update] ok\r\n");
+}
+
+/// Another central, or the same one attaching again, is owed no marker for what it never read.
+#[test]
+fn a_clear_owes_no_marker() {
+    let mut ring = Ring::<64>::new();
+    let mut lines = wrist_bluenrg2::wake::ble::Lines::<64>::default();
+    let mut out = Outbox::<8>::default();
+    assert_eq!(lines.feed(b"[hb] 1\r\nabcdefghij\r\n", &mut ring), 0);
+    notify(&mut out, &mut ring, 8, Err(Unanswered::NoReply));
+    ring.end = (ring.start + 60) % 64;
+    assert_eq!(lines.feed(b"dropped\r\n", &mut ring), 1);
+    ring.clear();
+    lines.clear();
+    out.clear();
+    assert_eq!(lines.feed(b"[ble] console attached\r\n", &mut ring), 0);
+    assert_eq!(drain(&mut out, &mut ring), b"[ble] console attached\r\n");
 }
 
 /// A scan the wearer asks for listens through nine tenths of each advertising period, the

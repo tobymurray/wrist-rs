@@ -179,9 +179,22 @@ pub mod ble {
             Self { buf: [0; N], len: 0, partial: false, dropping: false, open: false, lost: false }
         }
 
-        /// Forgets the line in hand, as when the sink is emptied.
+        /// Forgets the line in hand, as when the sink is emptied for another reader.
         pub fn clear(&mut self) {
             *self = Self::new();
+        }
+
+        /// The sink was emptied while its reader reads on: a line of which a piece had gone in is
+        /// dropped to its end, and the next goes after [`LOST`] if one was, if the reader `missed`
+        /// output, or if a line was lost before.
+        pub fn emptied(&mut self, missed: bool) {
+            self.lost |= missed || self.partial;
+            if self.partial {
+                self.dropping = true;
+                self.len = 0;
+            }
+            self.partial = false;
+            self.open = false;
         }
 
         /// Takes console output; how many lines it lost for want of room.
@@ -319,6 +332,13 @@ pub mod ble {
                 self.state = Chunk::Idle;
             }
             self.owe_line_end();
+        }
+
+        /// [`Outbox::clear`] for a central that reads on; whether it may have missed output by it.
+        pub fn discard(&mut self) -> bool {
+            let missed = !matches!(self.state, Chunk::Idle) || self.owed.len() > 2;
+            self.clear();
+            missed
         }
 
         fn owe_line_end(&mut self) {
