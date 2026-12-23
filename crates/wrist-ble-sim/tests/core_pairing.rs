@@ -210,8 +210,8 @@ fn a_window_the_wearer_opened_advertises_fast() {
     assert_eq!(interval(&h), slow, "and no longer");
     h.at(until + 1_000, Input::Pairing(true));
     h.up(until + 2_000, first(), 1);
+    h.encrypted(until + 2_300, first());
     h.radio(until + 2_500, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::Complete }));
-    h.encrypted(until + 2_600, first());
     h.run_to(until + 3_000);
     assert_eq!(interval(&h), slow, "a phone's pairing closed it");
     let mut h = Harness::bonded(0);
@@ -268,12 +268,48 @@ fn a_phones_pairing_closes_pairing() {
     h.at(25_000, Input::Bonds { kept: 2 });
     assert_eq!((h.took(), h.pairing()), (vec![], Admission::Open { left: Some(Millis(165_000)) }), "a strap's bond");
     h.up(30_000, first(), 1);
+    h.encrypted(30_300, first());
     h.ops.clear();
     h.radio(30_500, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::Complete }));
     assert_eq!(h.pairing(), Admission::Locked, "the bonds unchanged");
     assert_eq!(h.took(), ["stop", "whitelist", "advertise bonded"]);
     h.run_to(600_000);
     assert_eq!(h.took(), [] as [&str; 0], "the window's end is no longer an alarm");
+}
+
+/// A bonded central encrypting with the keys it kept leaves the window open for the phone it was
+/// opened for, whose own pairing closes it.
+#[test]
+fn a_bonded_central_coming_back_leaves_pairing_open() {
+    let mut h = Harness::bonded(1);
+    h.at(10_000, Input::Pairing(true));
+    h.up(14_600, first(), 1);
+    h.radio(15_000, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::Complete }));
+    h.encrypted(15_003, first());
+    assert_eq!((h.admits(), h.pairing()), (Some(Admits::Anyone), Admission::Open { left: Some(Millis(174_997)) }));
+    h.up(20_000, second(), 2);
+    let digits = SixDigits::from_low_digits(123_456);
+    h.radio(21_000, RadioEvent::Pairing(PairingEvent { link: second(), step: PairingStep::Numeric(digits) }));
+    h.at(25_000, Input::Answer(digits, true));
+    assert_eq!(h.pairing(), Admission::Open { left: Some(Millis(165_000)) }, "answered, not completed");
+    h.encrypted(25_050, second());
+    h.radio(25_200, RadioEvent::Pairing(PairingEvent { link: second(), step: PairingStep::Complete }));
+    assert_eq!(h.pairing(), Admission::Locked);
+}
+
+/// A new pairing completing on a link a resync could not read the security of closes the window.
+#[test]
+fn a_pairing_completed_past_an_unread_resync_closes_pairing() {
+    let mut h = Harness::bonded(1);
+    h.at(10_000, Input::Pairing(true));
+    h.up(20_000, first(), 1);
+    h.encrypted(25_000, first());
+    h.radio(25_100, RadioEvent::EventsLost(Lost::Chip));
+    let mut links = [None; wrist_ble::MAX_LINKS];
+    links[0] = Some(LinkStatus { link: first(), role: LeConnRole::Peripheral, peer: peer(1), encrypted: None });
+    h.step(Input::Snapshot(Ok(Snapshot { at: h.now, links, advertising: false, scanning: false, initiating: false, anchor: None })));
+    h.radio(25_200, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::Complete }));
+    assert_eq!(h.pairing(), Admission::Locked);
 }
 
 /// The first central to bond locks a watch that had none.
@@ -428,6 +464,7 @@ fn pairing_opens_beside_a_held_link() {
     assert_eq!((h.took(), h.admits()), (vec!["stop".to_owned(), "advertise anyone".to_owned()], Some(Admits::Anyone)));
     assert!(h.line().starts_with("[ble] status phone=connected ") && h.line().ends_with(" pairing=open(180s)"), "{}", h.line());
     h.up(11_000, second(), 2);
+    h.encrypted(11_300, second());
     h.radio(11_500, RadioEvent::Pairing(PairingEvent { link: second(), step: PairingStep::Complete }));
     assert_eq!(h.pairing(), Admission::Locked);
     h.at(12_000, Input::Bonds { kept: 2 });

@@ -758,6 +758,8 @@ impl<'a> Core<'a> {
                 phone::Action::AllowRebond(l) => self.enqueue(Op::AllowRebond(l)),
                 phone::Action::TellBondLost(l) => out.tell(Tell::BondLost(l)),
                 phone::Action::TellOldKey(l) => out.tell(Tell::OldKey(l)),
+                // The wearer's window is for one phone's pairing.
+                phone::Action::Paired(_) => self.state.pairing = self.state.pairing.closed(),
             }
         }
     }
@@ -778,18 +780,13 @@ impl<'a> Core<'a> {
         }
     }
 
-    /// A step of a link's pairing; a phone's completing ends the wearer's window, which is for one.
+    /// A step of a link's pairing.
     fn pairing_step(&mut self, now: Instant, p: crate::PairingEvent, out: &mut Outputs) {
         self.secured(p.link);
         match self.peer_of(p.link) {
             Some(i) if matches!(p.step, PairingStep::Failed(_) | PairingStep::TimedOut) => self.peer_step(now, i, peripheral::Event::Secured(false)),
             Some(_) => {}
-            None => {
-                if p.step == PairingStep::Complete {
-                    self.state.pairing = self.state.pairing.closed();
-                }
-                self.phone(now, phone::Event::Pairing(p.link, p.step), out);
-            }
+            None => self.phone(now, phone::Event::Pairing(p.link, p.step), out),
         }
     }
 

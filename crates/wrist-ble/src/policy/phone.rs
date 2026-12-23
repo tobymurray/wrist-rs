@@ -58,8 +58,8 @@ pub struct Phones {
 enum Asked {
     /// The watch's security request.
     Request,
-    /// A pairing that completed, its encryption to follow.
-    Pairing,
+    /// Kept keys used again, the encryption to follow.
+    Kept,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -152,6 +152,8 @@ pub enum Action {
     TellBondLost(ConnHandle),
     /// Tell the user the phone holds a key this device has lost: the phone must forget it.
     TellOldKey(ConnHandle),
+    /// The phone paired anew, or may have: not only used keys it kept.
+    Paired(ConnHandle),
 }
 
 /// At most two actions from one step of each link.
@@ -341,7 +343,7 @@ impl PhoneLink {
                 (kind, value, Some(deadline), refuse)
             }
         };
-        let flags = [refuse, self.params == Params::Open, self.bond_lost, self.pairing_failed, self.told_bond_lost, matches!(self.asked_pair, Some((Asked::Pairing, _)))];
+        let flags = [refuse, self.params == Params::Open, self.bond_lost, self.pairing_failed, self.told_bond_lost, matches!(self.asked_pair, Some((Asked::Kept, _)))];
         let mut out = [0; PHONE_LINK_BYTES];
         let (head, times) = out.split_at_mut(16);
         let [lo, hi] = self.link.raw().to_le_bytes();
@@ -388,7 +390,7 @@ impl PhoneLink {
             security,
             params_at: at(0)?,
             ask_pair: at(1).filter(|_| !matches!(security, Security::Pairing { .. })),
-            asked_pair: at(2).map(|at| (if flag(5) { Asked::Pairing } else { Asked::Request }, at)),
+            asked_pair: at(2).map(|at| (if flag(5) { Asked::Kept } else { Asked::Request }, at)),
             params: if flag(1) { Params::Open } else { Params::Held },
             bond_lost: flag(2),
             pairing_failed: flag(3),
@@ -465,12 +467,7 @@ impl PhoneLink {
             Event::Pairing(id, step) if id == link => match step {
                 PairingStep::Numeric(value) => self.pairing(now, Step::Asking(Ask::Compare(value))),
                 PairingStep::PasskeyWanted => self.pairing(now, Step::PasskeyWanted),
-                PairingStep::Complete => {
-                    self.ask_pair = None;
-                    if self.security == Security::Unsecured {
-                        self.asked_pair = Some((Asked::Pairing, now + SECURITY_REQUEST_OUTCOME));
-                    }
-                }
+                PairingStep::Complete => self.completed(now, out),
                 PairingStep::Failed(_) | PairingStep::TimedOut => self.fail_pairing(out),
                 PairingStep::LocalKeyMissing => {
                     out.push(Action::TellOldKey(link));
@@ -561,6 +558,16 @@ impl PhoneLink {
         self.security = Security::Pairing { step, deadline: now + NUMERIC_DEADLINE };
         self.ask_pair = None;
         self.asked_pair = None;
+    }
+
+    /// Kept keys used again on a link neither encrypted nor pairing, else a new pairing
+    /// (HARDWARE.md, `GAP_PAIRING_COMPLETE`).
+    fn completed(&mut self, now: Instant, out: &mut Actions) {
+        self.ask_pair = None;
+        match self.security {
+            Security::Unsecured => self.asked_pair = Some((Asked::Kept, now + SECURITY_REQUEST_OUTCOME)),
+            Security::Pairing { .. } | Security::Secure | Security::Unknown => out.push(Action::Paired(self.link)),
+        }
     }
 
     fn secure(&mut self) {

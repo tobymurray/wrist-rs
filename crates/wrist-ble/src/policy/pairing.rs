@@ -8,7 +8,7 @@ use crate::{Admits, Instant, Millis};
 pub const PAIRING_WINDOW: Millis = Millis::secs(180);
 
 /// At rest only bonded centrals are taken. The wearer opens pairing for [`PAIRING_WINDOW`], a
-/// phone's pairing completing closes it, and a chip that keeps no bond is open, or the first
+/// phone's new pairing closes it, and a chip that keeps no bond is open, or the first
 /// central could never pair: the wearer has nothing to open on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Pairing {

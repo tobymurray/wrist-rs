@@ -497,7 +497,7 @@ fn a_new_phone_pairs_by_numeric_comparison() {
     assert!(value.is_some());
     f.submit(Op::ConfirmNumeric(link, true)).unwrap();
     let shown: Vec<_> = kinds(&run(&mut f, 12_000)).into_iter().filter(|k| *k != "done").collect();
-    assert_eq!(shown, ["paired", "encrypted", "mtu", "subscribed"]);
+    assert_eq!(shown, ["encrypted", "mtu", "paired", "subscribed"]);
 }
 
 /// Each interval the phone's link takes, with when, after it connects.
