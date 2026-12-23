@@ -35,6 +35,18 @@ pub enum Ev<'a> {
         cmd_opcode: u16,
         status: BleStatus,
     },
+    HardwareError {
+        code: u8,
+    },
+    /// (handle, packets) each.
+    NumberOfCompletedPackets {
+        completed: Vec<(ConnHandle, u16)>,
+    },
+    LeLongTermKeyRequest {
+        handle: ConnHandle,
+        random_number: [u8; 8],
+        encrypted_diversifier: u16,
+    },
     LeConnectionComplete {
         handle: ConnHandle,
         role: LeConnRole,
@@ -102,6 +114,13 @@ pub fn ev(e: Event<'_>) -> Ev<'_> {
         } => Ev::CommandComplete { num_hci_cmd_pkts, cmd_opcode, status, return_param_bytes },
         Event::CommandStatus { num_hci_cmd_pkts, cmd_opcode, status, .. } => {
             Ev::CommandStatus { num_hci_cmd_pkts, cmd_opcode, status }
+        }
+        Event::HardwareError { code, .. } => Ev::HardwareError { code },
+        Event::NumberOfCompletedPackets { completed, .. } => {
+            Ev::NumberOfCompletedPackets { completed: completed.iter().collect() }
+        }
+        Event::LeLongTermKeyRequest { handle, random_number, encrypted_diversifier, .. } => {
+            Ev::LeLongTermKeyRequest { handle, random_number, encrypted_diversifier }
         }
         Event::LeConnectionComplete { handle, role, peer, timing, .. } => {
             Ev::LeConnectionComplete { handle, role, peer, timing: timing.map(Timing::from) }
@@ -263,6 +282,26 @@ pub enum Vn<'a> {
         attr: u16,
         error: u8,
     },
+    WritePermitRequest {
+        handle: ConnHandle,
+        attr: u16,
+        data: &'a [u8],
+    },
+    ReadPermitRequest {
+        handle: ConnHandle,
+        attr: u16,
+        offset: u16,
+    },
+    ReadMultiPermitRequest {
+        handle: ConnHandle,
+        attrs: Vec<u16>,
+    },
+    PrepareWritePermitRequest {
+        handle: ConnHandle,
+        attr: u16,
+        offset: u16,
+        data: &'a [u8],
+    },
     TxPoolAvailable {
         handle: ConnHandle,
         available: u16,
@@ -342,6 +381,18 @@ pub fn vn(e: VendorEvent<'_>) -> Vn<'_> {
         V::GattProcComplete { handle, status, .. } => Vn::GattProcComplete { handle, status },
         V::GattErrorResponse { handle, request_opcode, attr, error, .. } => {
             Vn::GattErrorResponse { handle, request_opcode, attr, error }
+        }
+        V::WritePermitRequest { handle, attr, data, .. } => {
+            Vn::WritePermitRequest { handle, attr, data }
+        }
+        V::ReadPermitRequest { handle, attr, offset, .. } => {
+            Vn::ReadPermitRequest { handle, attr, offset }
+        }
+        V::ReadMultiPermitRequest { handle, attrs, .. } => {
+            Vn::ReadMultiPermitRequest { handle, attrs: attrs.iter().collect() }
+        }
+        V::PrepareWritePermitRequest { handle, attr, offset, data, .. } => {
+            Vn::PrepareWritePermitRequest { handle, attr, offset, data }
         }
         V::TxPoolAvailable { handle, available, .. } => Vn::TxPoolAvailable { handle, available },
         V::ServerConfirmation { handle, .. } => Vn::ServerConfirmation { handle },

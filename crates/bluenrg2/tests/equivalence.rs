@@ -28,7 +28,13 @@ mod reference {
             | Ev::EncryptionChange { handle, .. }
             | Ev::EncryptionKeyRefresh { handle, .. }
             | Ev::LeDataLengthChange { handle, .. }
+            | Ev::LeLongTermKeyRequest { handle, .. }
                 if handle.raw() > 0x0EFF =>
+            {
+                Ev::Malformed(&p[..packet_len(p).unwrap()])
+            }
+            Ev::NumberOfCompletedPackets { ref completed }
+                if completed.iter().any(|(handle, _)| handle.raw() > 0x0EFF) =>
             {
                 Ev::Malformed(&p[..packet_len(p).unwrap()])
             }
@@ -62,6 +68,10 @@ mod reference {
             | Vn::Notification { handle, .. }
             | Vn::GattProcComplete { handle, .. }
             | Vn::GattErrorResponse { handle, .. }
+            | Vn::WritePermitRequest { handle, .. }
+            | Vn::ReadPermitRequest { handle, .. }
+            | Vn::ReadMultiPermitRequest { handle, .. }
+            | Vn::PrepareWritePermitRequest { handle, .. }
             | Vn::TxPoolAvailable { handle, .. }
             | Vn::ServerConfirmation { handle } => Some(handle),
             _ => None,
@@ -208,6 +218,34 @@ mod reference {
                     error: *error,
                 }
             }
+            (v::GATT_WRITE_PERMIT_REQ, [lo, hi, a0, a1, n, rest @ ..]) => Vn::WritePermitRequest {
+                handle: conn(lo, hi),
+                attr: word(a0, a1),
+                data: cut(*n, rest),
+            },
+            (v::GATT_READ_PERMIT_REQ, [lo, hi, a0, a1, o0, o1, ..]) => Vn::ReadPermitRequest {
+                handle: conn(lo, hi),
+                attr: word(a0, a1),
+                offset: word(o0, o1),
+            },
+            (v::GATT_READ_MULTI_PERMIT_REQ, [lo, hi, n, rest @ ..]) => Vn::ReadMultiPermitRequest {
+                handle: conn(lo, hi),
+                attrs: rest
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .take(usize::from(*n))
+                    .map(|a| word(&a[0], &a[1]))
+                    .collect(),
+            },
+            (v::GATT_PREPARE_WRITE_PERMIT_REQ, [lo, hi, a0, a1, o0, o1, n, rest @ ..]) => {
+                Vn::PrepareWritePermitRequest {
+                    handle: conn(lo, hi),
+                    attr: word(a0, a1),
+                    offset: word(o0, o1),
+                    data: cut(*n, rest),
+                }
+            }
             (v::GATT_TX_POOL_AVAILABLE, [lo, hi, a0, a1, ..]) => {
                 Vn::TxPoolAvailable { handle: conn(lo, hi), available: word(a0, a1) }
             }
@@ -235,6 +273,10 @@ mod reference {
                 | v::GATT_NOTIFICATION
                 | v::GATT_PROC_COMPLETE
                 | v::GATT_ERROR_RESP
+                | v::GATT_WRITE_PERMIT_REQ
+                | v::GATT_READ_PERMIT_REQ
+                | v::GATT_READ_MULTI_PERMIT_REQ
+                | v::GATT_PREPARE_WRITE_PERMIT_REQ
                 | v::GATT_TX_POOL_AVAILABLE
                 | v::GATT_SERVER_CONFIRMATION,
                 _,
@@ -279,6 +321,23 @@ mod reference {
                 cmd_opcode: u16::from_le_bytes([*lo, *hi]),
                 status: BleStatus::new(*status),
             },
+            [EVENT, ev::HARDWARE_ERROR, _, code, ..] => Ev::HardwareError { code: *code },
+            [EVENT, ev::NUMBER_OF_COMPLETED_PACKETS, _, n, rest @ ..]
+                if rest.len() >= 4 * usize::from(*n) =>
+            {
+                Ev::NumberOfCompletedPackets {
+                    completed: rest
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .take(usize::from(*n))
+                        .map(|e| {
+                            let handle = ConnHandle::from_hci_bytes(e).unwrap().0;
+                            (handle, u16::from_le_bytes([e[2], e[3]]))
+                        })
+                        .collect(),
+                }
+            }
             [EVENT, ev::DISCONNECTION_COMPLETE, _, status, _, _, reason, ..] => {
                 Ev::DisconnectionComplete {
                     handle: handle_at(4),
@@ -344,6 +403,13 @@ mod reference {
                     status: BleStatus::new(*status),
                 }
             }
+            [EVENT, ev::LE_META, _, le::LONG_TERM_KEY_REQUEST, _, _, r0, r1, r2, r3, r4, r5, r6, r7, _, _, ..] => {
+                Ev::LeLongTermKeyRequest {
+                    handle: handle_at(4),
+                    random_number: [*r0, *r1, *r2, *r3, *r4, *r5, *r6, *r7],
+                    encrypted_diversifier: u16_at(14),
+                }
+            }
             [EVENT, ev::LE_META, _, le::DATA_LENGTH_CHANGE, _, _, _, _, _, _, _, _, _, _, ..] => {
                 Ev::LeDataLengthChange {
                     handle: handle_at(4),
@@ -361,6 +427,7 @@ mod reference {
                     *sub,
                     le::CONNECTION_COMPLETE
                         | le::CONNECTION_UPDATE_COMPLETE
+                        | le::LONG_TERM_KEY_REQUEST
                         | le::DATA_LENGTH_CHANGE
                         | le::ENHANCED_CONNECTION_COMPLETE
                 ) =>
@@ -399,6 +466,8 @@ mod reference {
                         | ev::ENCRYPTION_KEY_REFRESH_COMPLETE
                         | ev::COMMAND_COMPLETE
                         | ev::COMMAND_STATUS
+                        | ev::HARDWARE_ERROR
+                        | ev::NUMBER_OF_COMPLETED_PACKETS
                         | ev::LE_META
                         | ev::VENDOR
                 ) =>
@@ -530,6 +599,8 @@ fn corpus() -> Vec<Vec<u8>> {
         hci_event(0x05, &[0x0C, 0x01, 0x08, 0x00]),
         hci_event(0x08, &[0x00, 0x01, 0x08, 0x01]),
         hci_event(0x08, &[0x06, 0x01, 0x08, 0x00]),
+        hci_event(0x13, &[2, 0x01, 0x08, 0x03, 0x00, 0x02, 0x08, 0x02, 0x01]),
+        le_event(0x05, &[0x01, 0x08, 1, 2, 3, 4, 5, 6, 7, 8, 0x34, 0x12]),
         le_event(0x04, &[0x00, 0x01, 0x08]),
         le_event(0x0C, &[0x00, 0x01, 0x08]),
         vendor_event(vendor::GATT_PROC_COMPLETE, &[0x01, 0x08, 0x00]),
@@ -585,7 +656,7 @@ fn corpus() -> Vec<Vec<u8>> {
 }
 
 /// The vendor events the crate decodes, and one it doesn't.
-const VENDOR_CODES: [u16; 26] = [
+const VENDOR_CODES: [u16; 30] = [
     vendor::BLUE_INITIALIZED,
     vendor::BLUE_EVENTS_LOST,
     vendor::GAP_PAIRING_COMPLETE,
@@ -611,7 +682,11 @@ const VENDOR_CODES: [u16; 26] = [
     vendor::GATT_ERROR_RESP,
     vendor::GATT_TX_POOL_AVAILABLE,
     vendor::GATT_SERVER_CONFIRMATION,
-    0x0C13,
+    vendor::GATT_WRITE_PERMIT_REQ,
+    vendor::GATT_READ_PERMIT_REQ,
+    vendor::GATT_READ_MULTI_PERMIT_REQ,
+    vendor::GATT_PREPARE_WRITE_PERMIT_REQ,
+    0x0C1D,
 ];
 
 /// A vendor event of any code above, its handle mostly valid and its element length, format or

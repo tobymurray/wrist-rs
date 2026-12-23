@@ -8,6 +8,10 @@
 - `Event::from_params` and `VendorEvent::from_params`, the event in the parameters bt-hci's
   `EventPacket` holds.
 - `header_answered`, whether the chip gave an answer to a header or nothing drives the line.
+- Hardware Error, Number Of Completed Packets and LE Long Term Key Request decode, as do ST's
+  `GATT_WRITE_PERMIT_REQ`, `GATT_READ_PERMIT_REQ`, `GATT_READ_MULTI_PERMIT_REQ` and
+  `GATT_PREPARE_WRITE_PERMIT_REQ`; `evt_mask` holds the bits that ask for these four. They came
+  as `Unknown` or `LeUnknown` before.
 - `cmd`: ST's commands as bt-hci commands, which its `ExternalController` sends and matches to
   their replies, with their parameters and return parameters typed.
 - `BleStatus` converts from bt-hci's `Error`, which misnames ST's codes.

@@ -16,6 +16,8 @@ fn within(outer: &[u8], inner: &[u8]) {
 fn vendor(packet: &[u8], e: VendorEvent<'_>) {
     match e {
         VendorEvent::AttributeModified { data, .. }
+        | VendorEvent::WritePermitRequest { data, .. }
+        | VendorEvent::PrepareWritePermitRequest { data, .. }
         | VendorEvent::GapProcComplete { data, .. }
         | VendorEvent::L2capProcTimeout { data, .. } => within(packet, data),
         VendorEvent::ReadResponse { value, .. }
@@ -27,6 +29,7 @@ fn vendor(packet: &[u8], e: VendorEvent<'_>) {
             characteristics.iter().for_each(drop)
         }
         VendorEvent::FindInfoResponse { descriptors, .. } => descriptors.iter().for_each(drop),
+        VendorEvent::ReadMultiPermitRequest { attrs, .. } => attrs.iter().for_each(drop),
         VendorEvent::FindByTypeValueResponse { ranges, .. } => ranges.iter().for_each(drop),
         _ => {}
     }
@@ -58,6 +61,9 @@ fuzz_target!(|read: &[u8]| {
             Event::Malformed(p) => within(rest, p),
             Event::Acl { data, .. } => within(packet, data),
             Event::CommandComplete { return_param_bytes, .. } => within(packet, return_param_bytes),
+            Event::NumberOfCompletedPackets { completed, .. } => {
+                assert_eq!(completed.iter().count(), usize::from(packet[3]));
+            }
             Event::LeAdvertisingReport { data, .. } => {
                 within(packet, data);
                 advertising(data);

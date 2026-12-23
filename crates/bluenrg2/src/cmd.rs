@@ -180,7 +180,7 @@ masks! {
         NONE, AUTHEN_READ, AUTHOR_READ, ENCRY_READ, AUTHEN_WRITE, AUTHOR_WRITE, ENCRY_WRITE
     }
     /// The events an attribute raises ([`evt_mask`]).
-    EvtMask = evt_mask { NONE, ATTRIBUTE_WRITE }
+    EvtMask = evt_mask { NONE, ATTRIBUTE_WRITE, WRITE_PERMIT, READ_PERMIT }
     /// The device's GAP roles ([`gap_role`]).
     GapRoles = gap_role { PERIPHERAL, BROADCASTER, CENTRAL, OBSERVER }
 }

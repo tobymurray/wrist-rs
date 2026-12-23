@@ -391,5 +391,7 @@ fn masks_hold_sts_bits() {
     assert_eq!(OPEN | Properties::READ, OPEN);
     assert_eq!(Permissions::AUTHEN_WRITE.into_inner(), permission::AUTHEN_WRITE);
     assert_eq!(EvtMask::NONE.into_inner(), evt_mask::NONE);
+    assert_eq!(EvtMask::WRITE_PERMIT.into_inner(), evt_mask::WRITE_PERMIT);
+    assert_eq!(EvtMask::READ_PERMIT.into_inner(), evt_mask::READ_PERMIT);
     assert_eq!(GapRoles::OBSERVER.into_inner(), gap_role::OBSERVER);
 }

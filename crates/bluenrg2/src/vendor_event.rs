@@ -96,6 +96,23 @@ pub enum VendorEvent<'a> {
     /// Part F 3.4.1.1).
     #[non_exhaustive]
     GattErrorResponse { handle: ConnHandle, request_opcode: u8, attr: u16, error: u8 },
+    /// `ACI_GATT_WRITE_PERMIT_REQ`: a peer asks to write an attribute added with
+    /// [`crate::evt_mask::WRITE_PERMIT`]; the stack waits for `ACI_GATT_WRITE_RESP`.
+    #[non_exhaustive]
+    WritePermitRequest { handle: ConnHandle, attr: u16, data: &'a [u8] },
+    /// `ACI_GATT_READ_PERMIT_REQ`: a peer asks to read an attribute added with
+    /// [`crate::evt_mask::READ_PERMIT`]; the stack waits for `ACI_GATT_ALLOW_READ` or
+    /// `ACI_GATT_DENY_READ`.
+    #[non_exhaustive]
+    ReadPermitRequest { handle: ConnHandle, attr: u16, offset: u16 },
+    /// `ACI_GATT_READ_MULTI_PERMIT_REQ`: as [`Self::ReadPermitRequest`], for several attributes
+    /// at once.
+    #[non_exhaustive]
+    ReadMultiPermitRequest { handle: ConnHandle, attrs: Handles<'a> },
+    /// `ACI_GATT_PREPARE_WRITE_PERMIT_REQ`: as [`Self::WritePermitRequest`], for a piece of a long
+    /// write.
+    #[non_exhaustive]
+    PrepareWritePermitRequest { handle: ConnHandle, attr: u16, offset: u16, data: &'a [u8] },
     /// `ACI_GATT_TX_POOL_AVAILABLE`: TX buffers free again after
     /// [`BleStatus::INSUFFICIENT_RESOURCES`].
     #[non_exhaustive]
@@ -146,6 +163,10 @@ impl<'a> VendorEvent<'a> {
             Self::Notification { .. } => v::GATT_NOTIFICATION,
             Self::GattProcComplete { .. } => v::GATT_PROC_COMPLETE,
             Self::GattErrorResponse { .. } => v::GATT_ERROR_RESP,
+            Self::WritePermitRequest { .. } => v::GATT_WRITE_PERMIT_REQ,
+            Self::ReadPermitRequest { .. } => v::GATT_READ_PERMIT_REQ,
+            Self::ReadMultiPermitRequest { .. } => v::GATT_READ_MULTI_PERMIT_REQ,
+            Self::PrepareWritePermitRequest { .. } => v::GATT_PREPARE_WRITE_PERMIT_REQ,
             Self::TxPoolAvailable { .. } => v::GATT_TX_POOL_AVAILABLE,
             Self::ServerConfirmation { .. } => v::GATT_SERVER_CONFIRMATION,
             Self::Unknown { code, .. } => *code,
@@ -154,6 +175,7 @@ impl<'a> VendorEvent<'a> {
 }
 
 /// The vendor event `code` names; `None` when the parameters do not fit its layout.
+#[allow(clippy::too_many_lines)]
 fn decode(code: u16, p: &[u8]) -> Option<VendorEvent<'_>> {
     use vendor as v;
     use VendorEvent as E;
@@ -245,6 +267,22 @@ fn decode(code: u16, p: &[u8]) -> Option<VendorEvent<'_>> {
             request_opcode: byte(2)?,
             attr: u16_at(3)?,
             error: byte(5)?,
+        },
+        v::GATT_WRITE_PERMIT_REQ => {
+            E::WritePermitRequest { handle: handle()?, attr: u16_at(2)?, data: value(p, 4)? }
+        }
+        v::GATT_READ_PERMIT_REQ => {
+            E::ReadPermitRequest { handle: handle()?, attr: u16_at(2)?, offset: u16_at(4)? }
+        }
+        v::GATT_READ_MULTI_PERMIT_REQ => E::ReadMultiPermitRequest {
+            handle: handle()?,
+            attrs: Handles { count: byte(2)?, data: p.get(3..)? },
+        },
+        v::GATT_PREPARE_WRITE_PERMIT_REQ => E::PrepareWritePermitRequest {
+            handle: handle()?,
+            attr: u16_at(2)?,
+            offset: u16_at(4)?,
+            data: value(p, 6)?,
         },
         v::GATT_TX_POOL_AVAILABLE => {
             E::TxPoolAvailable { handle: handle()?, available: u16_at(2)? }
@@ -349,5 +387,21 @@ impl<'a> HandleRanges<'a> {
             .iter()
             .take(usize::from(self.count))
             .map(|e| (u16::from_le_bytes([e[0], e[1]]), u16::from_le_bytes([e[2], e[3]])))
+    }
+}
+
+/// The attribute handles in an `ACI_GATT_READ_MULTI_PERMIT_REQ`, no more than its count says or
+/// it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Handles<'a> {
+    count: u8,
+    data: &'a [u8],
+}
+
+impl<'a> Handles<'a> {
+    pub fn iter(&self) -> impl Iterator<Item = u16> + 'a {
+        let handles = self.data.as_chunks().0.iter().take(usize::from(self.count));
+        handles.map(|h| u16::from_le_bytes(*h))
     }
 }
