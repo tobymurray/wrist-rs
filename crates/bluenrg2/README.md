@@ -45,8 +45,9 @@ assert!(rest.is_empty());
 ```
 
 The `opcode` module and the value modules beside it name a subset of the ACI; `command` builds
-any opcode. Standard events decode through `bt-hci`.
-`addresses` finds device addresses written in text, to keep them out of a shared capture.
+any opcode, and `cmd` types those with replies of a fixed length as `bt-hci` commands. Standard
+events decode through `bt-hci`. `addresses` finds device addresses written in text, to keep them
+out of a shared capture.
 
 Layouts follow:
 

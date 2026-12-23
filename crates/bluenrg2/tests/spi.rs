@@ -15,13 +15,14 @@ use std::rc::Rc;
 
 use bluenrg2::bt_hci::cmd::controller_baseband::Reset;
 use bluenrg2::bt_hci::cmd::info::ReadBdAddr;
-use bluenrg2::bt_hci::cmd::SyncCmd;
+use bluenrg2::bt_hci::cmd::{AsyncCmd, SyncCmd};
 use bluenrg2::bt_hci::controller::{Controller, ExternalController};
 use bluenrg2::bt_hci::event::EventKind;
 use bluenrg2::bt_hci::transport::Transport;
 use bluenrg2::bt_hci::{ControllerToHostPacket, ReadHciError};
+use bluenrg2::cmd::{AciGapSlaveSecurityReq, AciGattAddService, ServiceType};
 use bluenrg2::spi::{Error, SpiTransport};
-use bluenrg2::{BootReason, VendorEvent};
+use bluenrg2::{BleStatus, BootReason, ConnHandle, Uuid, VendorEvent};
 use embassy_futures::join::join;
 use embassy_futures::select::{select, Either};
 use embedded_hal::digital::{ErrorType as PinErrorType, OutputPin};
@@ -380,6 +381,44 @@ fn external_controller_matches_replies_and_passes_events_on() {
     let Either::First(address) = done else { unreachable!() };
     assert_eq!(address.into_inner(), [1, 2, 3, 4, 5, 6]);
     assert_eq!(events.into_inner(), [&NOTIFIED[3..]]);
+    idle(&c);
+}
+
+#[test]
+fn typed_commands_return_their_replies_and_sts_refusals() {
+    let chip = Chip {
+        replies: [
+            &[0x04, 0x0E, 0x06, 0x01, 0x02, 0xFD, 0x00, 0x0C, 0x01][..],
+            &[0x04, 0x0E, 0x04, 0x01, 0x02, 0xFD, 0x62],
+            &[0x04, 0x0F, 0x04, 0x00, 0x01, 0x8D, 0xFC],
+            &[0x04, 0x0F, 0x04, 0x46, 0x01, 0x8D, 0xFC],
+        ]
+        .map(<[u8]>::to_vec)
+        .into(),
+        ..Chip::default()
+    };
+    let (t, c) = transport(chip);
+    let controller: ExternalController<_, 4> = ExternalController::new(t);
+    let refusal = |e| match e {
+        bluenrg2::bt_hci::cmd::Error::Hci(e) => BleStatus::from(e),
+        bluenrg2::bt_hci::cmd::Error::Io(e) => panic!("{e}"),
+    };
+    let commands = async {
+        let add = AciGattAddService::new(Uuid::U16(0x180D), ServiceType::Primary, 4);
+        assert_eq!(add.exec(&controller).await.unwrap(), 0x010C);
+        let refused = add.exec(&controller).await.map_err(refusal);
+        assert_eq!(refused, Err(BleStatus::INVALID_OPERATION));
+        let secure = AciGapSlaveSecurityReq::new(ConnHandle::new(0x0801));
+        secure.exec(&controller).await.unwrap();
+        let refused = secure.exec(&controller).await.map_err(refusal);
+        assert_eq!(refused, Err(BleStatus::NOT_ALLOWED));
+    };
+    let read = async {
+        let mut rx = [0; 259];
+        let event = controller.read(&mut rx).await;
+        panic!("{event:?}");
+    };
+    let Either::First(()) = block_on(select(commands, read));
     idle(&c);
 }
 
