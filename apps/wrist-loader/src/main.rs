@@ -19,6 +19,7 @@ use embassy_stm32::rcc::{LsConfig, LseConfig, LseMode, RtcClockSource};
 use embassy_stm32::time::Hertz;
 use embassy_sync::blocking_mutex::Mutex;
 use wrist_board::{light, Port};
+use wrist_flash::swap::{call_off_unreadable, Outgoing, StateWords};
 use wrist_flash::vectors::{MAILBOX_BDCR, MAILBOX_MAGIC, MAILBOX_TAG};
 
 extern "C" {
@@ -80,8 +81,14 @@ fn main() -> ! {
     let layout = Flash::new_blocking(p.FLASH, embassy_stm32::flash::Config::default()).into_blocking_regions();
     let bank1 = Mutex::new(RefCell::new(layout.bank1_region));
     let bank2 = Mutex::new(RefCell::new(layout.bank2_region));
-    let config = BootLoaderConfig::from_linkerfile_blocking(&bank1, &bank2, &bank1);
-    let active_offset = config.active.offset();
+    let BootLoaderConfig { active, mut dfu, state } =
+        BootLoaderConfig::from_linkerfile_blocking(&bank1, &bank2, &bank1);
+    let active_offset = active.offset();
+    let mut state = StateWords(state);
+    if call_off_unreadable(&mut dfu, &mut state).is_err() {
+        signal_and_reset()
+    }
+    let config = BootLoaderConfig { active: Outgoing(active), dfu, state };
     // 2048: a divisor of the 8 KiB page and a multiple of the 16-byte write.
     let loader = BootLoader::prepare::<_, _, _, 2048>(config);
     unsafe { loader.load(BANK1_REGION.base() + active_offset) }
@@ -133,6 +140,13 @@ fn signal_and_reset() -> ! {
     }
     cortex_m::asm::delay(4_000_000);
     SCB::sys_reset()
+}
+
+#[exception]
+unsafe fn NonMaskableInt() {
+    if !embassy_stm32::flash::nmi_handled() {
+        signal_and_reset()
+    }
 }
 
 #[exception]

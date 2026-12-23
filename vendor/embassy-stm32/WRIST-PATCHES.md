@@ -54,7 +54,7 @@ revision. Remove this copy once upstream has all of these, or equivalents:
   stopped, which is harmless.
 - **ECC NMI.** Upstream defines `NonMaskableInt` for its flash driver's double ECC errors. The
   app has its own, for its own reads and its crash record, so the HAL has
-  `flash::nmi_handled()` for it to call instead.
+  `flash::nmi_handled()` for it and the loader's to call instead.
 
 ## Merged upstream
 

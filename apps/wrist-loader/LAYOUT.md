@@ -54,7 +54,8 @@ above them, so the first boot finds no swap and nothing to revert to.
 **Update**: `tools/wrist-update.py app.bin` over the USB console. The running application
 checks the image in RAM, writes it to dfu and marks the swap; at the next reset the loader
 swaps it into active. The new application keeps itself once it runs well, and a reset
-before then reverts it.
+before then reverts it. If the image to swap or revert to has an unreadable word, the loader keeps
+the one in active.
 
 **Back to stock**: hold Select into the bootloader's USB mode and copy an official `.ota`.
 
