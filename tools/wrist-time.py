@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Set the watch's clock to this machine's local time over the USB console, or with --ble over
 Bluetooth to a bonded watch, with the zone's offset and its next two changes, so the watch follows
-daylight saving for a year; and, given --alarm, the daily alarm. It then reads the clock back and
+daylight saving for a year; and, given --alarm, one alarm. It then reads the clock back and
 says how far it is from this machine's.
 
-    tools/wrist-time.py [--port /dev/ttyACM0 | --ble [--name UNA]] [--print] [--alarm HH:MM|on|off]
+    tools/wrist-time.py [--port /dev/ttyACM0 | --ble [--name UNA]] [--print] [--alarm HH:MM [DAYS]]
 """
 import argparse
 import os
@@ -72,7 +72,7 @@ def lines(tz, now):
 def replied(text, alarm):
     """Whether the watch has answered `time set`, `time zone` and, if sent, `alarm`, in whole lines."""
     whole = text[:text.rfind('\n') + 1]
-    return whole.count('[rtc]') >= 2 and (not alarm or '[alarm]' in whole)
+    return whole.count('[rtc]') >= 2 and (not alarm or re.search(r'\[alarm\] (\d\d:\d\d|usage)', whole))
 
 
 def watch_clock(text):
@@ -104,17 +104,18 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--print', action='store_true',
                     help="print the lines it would send and exit")
-    ap.add_argument('--alarm', metavar='HH:MM|on|off',
-                    help="also set the daily alarm, in the watch's local time, or turn it on or off")
+    ap.add_argument('--alarm', nargs='+', metavar=('HH:MM', 'DAYS'),
+                    help="also set an alarm, in the watch's local time: once, or daily, weekdays or weekends")
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import wrist_port
     wrist_port.add_link_arguments(ap)
     args = ap.parse_args()
-    if args.alarm is not None and not re.fullmatch(r'([01]?\d|2[0-3]):[0-5]\d|on|off', args.alarm):
-        ap.error("--alarm takes HH:MM on the 24-hour clock, on or off")
+    alarm = ' '.join(args.alarm or ())
+    if args.alarm and not re.fullmatch(r'([01]?\d|2[0-3]):[0-5]\d( (once|daily|weekdays|weekends))?', alarm):
+        ap.error("--alarm takes HH:MM on the 24-hour clock, then once, daily, weekdays or weekends")
     if args.ble and args.port:
         ap.error("--port is the USB console; --ble does without it")
-    extra = (f"alarm {args.alarm}",) if args.alarm is not None else ()
+    extra = (f"alarm {alarm}",) if alarm else ()
     tz = local_zone()
     if args.print:
         for line in lines(tz, datetime.now(timezone.utc)) + extra:

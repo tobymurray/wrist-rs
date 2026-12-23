@@ -3,8 +3,8 @@
 /// The registers stock firmware reads or writes.
 pub const STOCK: [u32; 23] = [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23];
 
-/// The daily alarm (`alarm`).
-pub const ALARM: u32 = 4;
+/// How far the alarms are checked ([`crate::time::alarms::Checked`]).
+pub const ALARMS: u32 = 4;
 /// The zone and its next two changes, in [`crate::time::zone::Zone::encode`]'s order.
 pub const ZONE: [u32; 5] = [24, 25, 26, 27, 28];
 /// Who last set the calendar.
@@ -15,7 +15,7 @@ pub const REFERENCE: u32 = 30;
 pub const LAST_SET_AT: u32 = 31;
 
 /// Every register this image writes.
-pub const OWNED: [u32; 9] = [ALARM, ZONE[0], ZONE[1], ZONE[2], ZONE[3], ZONE[4], FLAGS, REFERENCE, LAST_SET_AT];
+pub const OWNED: [u32; 9] = [ALARMS, ZONE[0], ZONE[1], ZONE[2], ZONE[3], ZONE[4], FLAGS, REFERENCE, LAST_SET_AT];
 
 const FLAGS_TAG: u32 = 0x5700_0000;
 const TAG_MASK: u32 = 0xFF00_0000;

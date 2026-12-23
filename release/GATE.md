@@ -186,9 +186,9 @@ rest is unplugging, waiting and plugging back in.
     Then the alarm on battery, after those figures, since its ring adds wakes: `cmd "alarm
     HH:MM"` two or three minutes ahead, by the watch's clock, answers `rings in 2 min` (or
     3). Unplug and wear the watch: at that minute it buzzes and the face shows `ALARM`, and a
-    short press stops it. Plug back in: `cmd alarm` reads `HH:MM on, spent by its last
-    ring` and more `RTC interrupts this boot` than before, `cmd power` `[crash] no retained
-    failure`. `cmd "alarm off"` leaves it off.
+    short press stops it. Plug back in: `cmd alarm` reads `HH:MM off, once` and more `RTC interrupts this boot` than before, `cmd power` `[crash] no retained
+    failure`. `cmd "alarm del
+    HH:MM"` deletes it.
 
 ### Record
 

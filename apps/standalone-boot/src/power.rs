@@ -274,7 +274,7 @@ fn write_run(uart: Uart, label: &str, run: &BatteryRun) {
     uart.write_line("");
 }
 
-fn write_duration(uart: Uart, s: u64) {
+pub fn write_duration(uart: Uart, s: u64) {
     let (d, h, m) = (s / 86_400, s / 3600 % 24, s / 60 % 60);
     let part = |v: u64, unit: &str| {
         uart.write_u32(u32::try_from(v).unwrap_or(u32::MAX));

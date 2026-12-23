@@ -425,6 +425,7 @@ fn main() -> ! {
     uart.write_line("");
     uart.flush();
     settings::mount(uart);
+    alarm::mount(uart);
     workout::mount(uart, "[12b] workout log ");
     uart.flush();
 
@@ -469,6 +470,7 @@ fn main() -> ! {
         spawn(spawner, "display", display(pwr_int).unwrap());
         spawn(spawner, "haptic", haptic::serve().unwrap());
         spawn(spawner, "alarm", alarm::run().unwrap());
+        spawn(spawner, "alarm-saves", alarm::saves().unwrap());
         spawn(spawner, "workout", workout::record().unwrap());
         spawn(spawner, "settings", settings::saves().unwrap());
         spawn(spawner, "gnss", gnss::run(gnss::Pins {

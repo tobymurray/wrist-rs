@@ -149,7 +149,7 @@ def haptic_stopped(text):
 
 def alarm_set(text, at):
     """Step 11: `alarm HH:MM`'s answer rings at `at` in two or three minutes."""
-    return bool(re.search(rf'^\[alarm\] {at} on \(BKP4R 0x[0-9A-F]{{8}}\); rings in [23] min on the clock$', text, re.M))
+    return bool(re.search(rf'^\[alarm\] {at} on, once; rings in [23] min$', text, re.M))
 
 
 def rtc_interrupts(text):
@@ -161,7 +161,7 @@ def rtc_interrupts(text):
 def alarm_rang(before, after, at):
     """Step 11: the alarm at `at` rang on battery, as (passed, what) for each check."""
     count = rtc_interrupts(before), rtc_interrupts(after)
-    return [(bool(re.search(rf'^\[alarm\] {at} on, spent by its last ring ', after, re.M)), f'alarm {at} spent by its ring'),
+    return [(bool(re.search(rf'^\[alarm\] {at} off, once$', after, re.M)), f'alarm {at} turned off by its ring'),
             (None not in count and count[1] > count[0], f'RTC interrupts this boot {count[0]} before, {count[1]} after'),
             ('[crash] no retained failure' in after, 'no panic or fault retained after the ring')]
 
@@ -750,7 +750,7 @@ class Gate:
         self.save('step11-alarm.txt', before + '\n' + answer + '\n--- after the ring ---\n' + after)
         for ok, what in alarm_rang(before, after, at):
             self.check(11, ok, what)
-        self.cmd('alarm off', 3)
+        self.cmd(f'alarm del {at}', 3)
 
     def step12(self):
         ok = self.check(12, self.update(12, self.gate_test, '--no-reset'), 'gate-test written, not swapped in')

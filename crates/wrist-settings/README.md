@@ -3,9 +3,8 @@
 `wrist-settings` keeps `Preferences` in a two-page journal on any `wrist-flash::nor::Flash`.
 It owns no hardware; the firmware gives it `layout::bank2::SETTINGS`.
 
-Only configuration is stored. The alarm's spent and missed flags stay live state in the
-backup domain; at boot `Preferences::live_alarm` keeps them while they still match the saved
-alarm, so a reset does not ring it again.
+Only configuration is stored. How far the alarms have been checked stays live state in the
+backup domain, so a reset does not ring one again.
 
 ## Record format
 
@@ -20,11 +19,8 @@ Integers are little endian.
 | 16 | 1 | Radio, 0 or 1 |
 | 17 | 1 | Strap absent/public/random: 0/1/2 |
 | 18 | 6 | Strap address, least significant byte first, zero when absent |
-| 24 | 1 | Alarm present: 0/1 |
-| 25 | 1 | Alarm enabled: 0/1 |
-| 26 | 2 | Alarm minute, 0–1439; zero when absent |
-| 28 | 1 | Wear, `WearOrientation::to_u8`: 0 left wrist, 1 mirrored, 2 inverted |
-| 29 | 3 | Zero |
+| 24 | 1 | Wear, `WearOrientation::to_u8`: 0 left wrist, 1 mirrored, 2 inverted |
+| 25 | 7 | Zero |
 | 32 | 8 | `SETDONE!` |
 | 40 | 4 | CRC-32/ISO-HDLC over bytes 0–31 (`wrist_flash::plan::crc32`) |
 | 44 | 4 | Complement of the CRC |
