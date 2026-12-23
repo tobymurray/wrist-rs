@@ -1172,7 +1172,7 @@ fn phone_pairing_completed_is_new_unless_the_link_is_unsecured() {
     };
     let numeric = PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(1));
     let paired = vec![Action::Paired(phone())];
-    assert_eq!(after(None), (Some(t(1_000) + phone::SECURITY_REQUEST_OUTCOME), vec![]));
+    assert_eq!(after(None), (Some(t(1_000) + phone::SECURITY_REQUEST_OUTCOME), vec![Action::KeptKeys(phone())]));
     assert_eq!(after(Some(phone::Event::Encryption(phone(), true))), (None, paired.clone()));
     assert_eq!(after(Some(phone::Event::Pairing(phone(), numeric))), (Some(t(500) + phone::NUMERIC_DEADLINE), paired.clone()));
     assert_eq!(after(Some(phone::Event::Resynced(phone(), None))), (None, paired));

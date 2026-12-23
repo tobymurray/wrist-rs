@@ -40,6 +40,17 @@ pub struct PeerAddr {
     pub addr: BdAddr,
 }
 
+impl PeerAddr {
+    /// The bytes a bond would list the peer under: none for a private address, whose two top bits
+    /// are not `11` (Bluetooth Core, Vol 6 Part B, 1.3.2), or the zeros of a link never seen to
+    /// connect.
+    #[must_use]
+    pub fn identity(&self) -> Option<BdAddr> {
+        let private = self.kind == AddrKind::RANDOM && self.addr.raw()[5] >> 6 != 0b11;
+        (!private && self.addr != BdAddr::new([0; 6])).then_some(self.addr)
+    }
+}
+
 /// Up to `N` bytes held inline.
 #[derive(Clone, Copy)]
 pub struct Bytes<const N: usize> {

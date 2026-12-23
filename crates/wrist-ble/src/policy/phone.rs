@@ -154,6 +154,8 @@ pub enum Action {
     TellOldKey(ConnHandle),
     /// The phone paired anew, or may have: not only used keys it kept.
     Paired(ConnHandle),
+    /// The phone used keys it kept.
+    KeptKeys(ConnHandle),
 }
 
 /// At most two actions from one step of each link.
@@ -571,7 +573,10 @@ impl PhoneLink {
         self.ask_pair = None;
         self.asked_pair = None;
         match self.security {
-            Security::Unsecured => self.asked_pair = Some((Asked::Kept, now + SECURITY_REQUEST_OUTCOME)),
+            Security::Unsecured => {
+                self.asked_pair = Some((Asked::Kept, now + SECURITY_REQUEST_OUTCOME));
+                out.push(Action::KeptKeys(self.link));
+            }
             Security::Pairing { .. } | Security::Secure | Security::Unknown => out.push(Action::Paired(self.link)),
         }
     }

@@ -56,10 +56,14 @@ pub enum Input {
 /// What to tell the user or the log, beyond the status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tell {
-    /// The phone on this link has lost its bond with this device.
-    BondLost(ConnHandle),
-    /// The phone on this link holds a key this device has lost.
-    OldKey(ConnHandle),
+    /// This phone has lost its bond with this device.
+    BondLost(PeerAddr),
+    /// This phone holds a key this device has lost.
+    OldKey(PeerAddr),
+    /// This phone paired anew, or may have ([`phone::Action::Paired`]).
+    Paired(PeerAddr),
+    /// This phone came back with the keys it kept.
+    KeptKeys(PeerAddr),
     /// The chip refused what its model admitted; the configuration is not tried again for now.
     Divergence { kind: OpKind, native: u16 },
     /// A peer's request for new parameters was refused.
@@ -103,6 +107,13 @@ pub struct Outputs {
 impl Outputs {
     fn tell(&mut self, t: Tell) {
         self.try_tell(t);
+    }
+
+    /// What `t` says of the phone on `link`.
+    fn tell_of(&mut self, link: Option<&PhoneLink>, t: fn(PeerAddr) -> Tell) {
+        if let Some(l) = link {
+            self.tell(t(l.peer));
+        }
     }
 
     /// Whether `t` found a slot.
@@ -756,10 +767,14 @@ impl<'a> Core<'a> {
                 phone::Action::ConfirmNumeric(l, yes) => self.enqueue(Op::ConfirmNumeric(l, yes)),
                 phone::Action::Passkey(l, key) => self.enqueue(Op::Passkey(l, key)),
                 phone::Action::AllowRebond(l) => self.enqueue(Op::AllowRebond(l)),
-                phone::Action::TellBondLost(l) => out.tell(Tell::BondLost(l)),
-                phone::Action::TellOldKey(l) => out.tell(Tell::OldKey(l)),
+                phone::Action::TellBondLost(l) => out.tell_of(next.held(l), Tell::BondLost),
+                phone::Action::TellOldKey(l) => out.tell_of(next.held(l), Tell::OldKey),
                 // The wearer's window is for one phone's pairing.
-                phone::Action::Paired(_) => self.state.pairing = self.state.pairing.closed(),
+                phone::Action::Paired(l) => {
+                    self.state.pairing = self.state.pairing.closed();
+                    out.tell_of(next.held(l), Tell::Paired);
+                }
+                phone::Action::KeptKeys(l) => out.tell_of(next.held(l), Tell::KeptKeys),
             }
         }
     }

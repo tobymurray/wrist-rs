@@ -308,7 +308,7 @@ static DISCONNECT_FAILURES: AtomicU32 = AtomicU32::new(0);
 static UNKNOWN: AtomicU32 = AtomicU32::new(0);
 static BONDED: AtomicU8 = AtomicU8::new(0);
 static BONDED_READ: AtomicBool = AtomicBool::new(false);
-static KEY: Mutex<CriticalSectionRawMutex, Cell<KeyNotice<bluenrg2::Address>>> = Mutex::new(Cell::new(KeyNotice::None));
+static KEY: Mutex<CriticalSectionRawMutex, Cell<KeyNotice>> = Mutex::new(Cell::new(KeyNotice::None));
 /// The address written into the chip, little-endian as the chip holds it.
 static ADDRESS: [AtomicU8; 6] = [const { AtomicU8::new(0) }; 6];
 /// `ble profile`: 0 follows the power source, 1 always the cable's, 2 always the battery's.
@@ -669,7 +669,7 @@ async fn write_radio(uart: Uart) {
         KeyNotice::None => {}
         KeyNotice::OldKey(address, n) => {
             uart.write_str("; refused for an old key: ");
-            write_address(uart, address);
+            write_address(uart, bluenrg2::Address { kind: address.kind, addr: address.addr });
             uart.write_str(", ");
             uart.write_u32(n);
             uart.write_str(if n == 1 { " time" } else { " times" });
@@ -677,7 +677,7 @@ async fn write_radio(uart: Uart) {
             uart.write_bytes(DEVICE_NAME);
             uart.write_str(" on it, then pair again");
         }
-        KeyNotice::LostBond => uart.write_str("; the phone lost its key and failed to pair again; pair again from it"),
+        KeyNotice::LostBond(_) => uart.write_str("; the phone lost its key and failed to pair again; pair again from it"),
     }
     let Some(ask) = pairing() else { return uart.write_line("") };
     let (Ask::Compare(value) | Ask::Passkey(value)) = ask;
@@ -747,7 +747,7 @@ pub fn page() -> wrist_display::glass::pages::Bluetooth {
     let key = match KEY.lock(|c| c.get()) {
         KeyNotice::None => None,
         KeyNotice::OldKey(..) => Some(pages::KeyNotice::OldKey),
-        KeyNotice::LostBond => Some(pages::KeyNotice::LostBond),
+        KeyNotice::LostBond(_) => Some(pages::KeyNotice::LostBond),
     };
     let retry = matches!(phone, PhoneStatus::Fault { .. }).then(retry_clock).flatten();
     let bonded = BONDED_READ.load(Ordering::Relaxed).then(|| BONDED.load(Ordering::Relaxed));
@@ -779,7 +779,7 @@ fn page_phone() -> PhoneStatus {
 }
 
 /// `f` applied to [`KEY`]; the face and the page redrawn when the notice changes.
-fn key_notice(f: impl FnOnce(&mut KeyNotice<bluenrg2::Address>)) {
+fn key_notice(f: impl FnOnce(&mut KeyNotice)) {
     let changed = KEY.lock(|c| {
         let before = c.get();
         let mut key = before;
@@ -1798,6 +1798,7 @@ impl Link<'_> {
         BONDED.store(params[0], Ordering::Relaxed);
         BONDED_READ.store(true, Ordering::Relaxed);
         self.tell_bonds(now);
+        key_notice(|k| k.bonded(|addr| now.bond_at(addr).is_some()));
         redraw();
         for bond in listed_before.iter().flat_map(|b| b.dropped(&now)) {
             let _ = write!(Text(self.uart), "[ble] {bond}");
@@ -2450,11 +2451,6 @@ impl Link<'_> {
                 RadioEvent::LinkUp { link, role: LeConnRole::Central, .. } => return strap_said(self.uart, link, "connected", None),
                 RadioEvent::LinkUp { .. } => return,
                 RadioEvent::Pairing(PairingEvent { step: PairingStep::Numeric(_), link }) if self.is_phone(link) => return self.compare(link),
-                RadioEvent::Pairing(PairingEvent { step: PairingStep::LocalKeyMissing, link }) => {
-                    if let Some(c) = self.central(link) {
-                        key_notice(|k| k.refused(c.peer));
-                    }
-                }
                 RadioEvent::Ready(_)
                 | RadioEvent::ChipReset(_)
                 | RadioEvent::Done(..)
@@ -2750,7 +2746,6 @@ impl Link<'_> {
             VendorEvent::PairingComplete { handle, status, reason, .. } if !self.is_phone(handle) => strap_refused(self.uart, handle, status, reason),
             VendorEvent::PairingComplete { status, reason, .. } => {
                 if status.is_success() {
-                    key_notice(KeyNotice::clear);
                     self.uart.write_line("[ble] paired");
                     self.recount_bonds = true;
                 } else {
@@ -3084,10 +3079,13 @@ impl Observer for Said {
     fn tell(&mut self, _: wrist_ble::Instant, t: wrist_ble::policy::engine::Tell) {
         use wrist_ble::policy::engine::Tell;
         match t {
-            Tell::BondLost(_) => {
-                key_notice(KeyNotice::lost_bond);
+            Tell::BondLost(peer) => {
+                key_notice(|k| k.lost_bond(peer));
                 self.0.write_line("[ble] the phone lost its key for the watch and failed to pair again; pair again from the phone");
             }
+            Tell::OldKey(peer) => key_notice(|k| k.refused(peer)),
+            Tell::Paired(peer) => key_notice(|k| k.paired(peer)),
+            Tell::KeptKeys(peer) => key_notice(|k| k.returned(peer)),
             Tell::RefusedPeerRequest(link) => {
                 self.0.write_str("[ble] refused the peripheral's request for new parameters on link 0x");
                 link.raw().to_be_bytes().into_iter().for_each(|b| self.0.write_hex8(b));
@@ -3101,7 +3099,7 @@ impl Observer for Said {
                     Watched::BoundedEffort => ", too many operations in a minute, phone links' own left out",
                 });
             }
-            Tell::OldKey(_) | Tell::Divergence { .. } => {}
+            Tell::Divergence { .. } => {}
         }
     }
 }

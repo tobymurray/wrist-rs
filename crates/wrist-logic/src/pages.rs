@@ -4,7 +4,7 @@ use wrist_ble::policy::goals::Want;
 use wrist_ble::policy::phone::{Ask, Slot, MAX_PHONES, NUMERIC_BACKSTOP, NUMERIC_DEADLINE};
 use wrist_ble::policy::profile::{CONCEPT2, HEART_RATE};
 use wrist_ble::policy::status::PhoneStatus;
-use wrist_ble::{PeerAddr, SixDigits};
+use wrist_ble::{BdAddr, PeerAddr, SixDigits};
 pub use wrist_workout::record::Kind;
 
 /// A button by what it does: which of the case's buttons means it depends on how the watch is
@@ -232,16 +232,16 @@ pub const fn action(page: Page, press: Press, pairing: Option<Ask>, sport: Kind)
 
 /// The latest pairing key the watch and a central disagree about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeyNotice<A> {
+pub enum KeyNotice {
     None,
     /// A central refused for a key the watch no longer has, and how many times in a row.
-    OldKey(A, u32),
+    OldKey(PeerAddr, u32),
     /// A central that lost its key for the watch and failed to pair again.
-    LostBond,
+    LostBond(PeerAddr),
 }
 
-impl<A: Copy + PartialEq> KeyNotice<A> {
-    pub fn refused(&mut self, address: A) {
+impl KeyNotice {
+    pub fn refused(&mut self, address: PeerAddr) {
         let tries = match *self {
             Self::OldKey(a, n) if a == address => n.saturating_add(1),
             _ => 1,
@@ -249,8 +249,36 @@ impl<A: Copy + PartialEq> KeyNotice<A> {
         *self = Self::OldKey(address, tries);
     }
 
-    pub fn lost_bond(&mut self) {
-        *self = Self::LostBond;
+    pub fn lost_bond(&mut self, address: PeerAddr) {
+        *self = Self::LostBond(address);
+    }
+
+    /// The central at `by` paired anew: ends a lost bond's notice unless the two are known to
+    /// differ, and an old key's only if no bond would list its address, else [`Self::bonded`] does.
+    pub fn paired(&mut self, by: PeerAddr) {
+        let ends = match *self {
+            Self::None => false,
+            Self::OldKey(address, _) => address.identity().is_none(),
+            Self::LostBond(address) => address.identity().zip(by.identity()).is_none_or(|(lost, by)| lost == by),
+        };
+        if ends {
+            self.clear();
+        }
+    }
+
+    /// The central at `by` used keys it kept, so it had not lost them.
+    pub fn returned(&mut self, by: PeerAddr) {
+        if matches!(*self, Self::LostBond(address) if address.addr == by.addr) {
+            self.clear();
+        }
+    }
+
+    /// The chip's bonds were read: `bonded` is whether one has these address bytes, of either type
+    /// (HARDWARE.md, one bond per six address bytes).
+    pub fn bonded(&mut self, bonded: impl FnOnce(BdAddr) -> bool) {
+        if matches!(*self, Self::OldKey(address, _) if bonded(address.addr)) {
+            self.clear();
+        }
     }
 
     pub fn clear(&mut self) {
@@ -725,18 +753,23 @@ impl Nav {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wrist_ble::AddrKind;
 
     const DIGITS: SixDigits = SixDigits::from_low_digits(1);
     const COMPARE: Ask = Ask::Compare(DIGITS);
     const PASSKEY: Ask = Ask::Passkey(DIGITS);
+
+    fn central(kind: AddrKind, top: u8) -> PeerAddr {
+        PeerAddr { kind, addr: BdAddr::new([1, 2, 3, 4, 5, top]) }
+    }
 
     const fn short(button: LogicalButton) -> Press {
         Press { button, long: false }
     }
 
     #[test]
-    fn an_old_key_is_counted_per_central_until_a_pairing_or_the_radio_off() {
-        let (a, b) = ([1, 2, 3, 4, 5, 6], [6, 5, 4, 3, 2, 1]);
+    fn an_old_key_is_counted_per_central_until_the_radio_is_off() {
+        let (a, b) = (central(AddrKind::PUBLIC, 1), central(AddrKind::PUBLIC, 2));
         let mut key = KeyNotice::None;
         assert!(!key.shown());
         key.refused(a);
@@ -749,15 +782,90 @@ mod tests {
     }
 
     #[test]
-    fn the_latest_key_notice_replaces_the_one_before() {
-        let a = [1, 2, 3, 4, 5, 6];
+    fn an_old_key_is_noticed_until_its_central_is_bonded() {
+        for kind in [AddrKind::PUBLIC, AddrKind::RANDOM] {
+            let (a, b) = (central(kind, 0xC0), central(kind, 0xC1));
+            let mut key = KeyNotice::None;
+            key.refused(a);
+            key.paired(b);
+            key.bonded(|addr| addr == b.addr);
+            assert_eq!(key, KeyNotice::OldKey(a, 1), "another central paired");
+            key.bonded(|addr| addr == a.addr);
+            assert_eq!(key, KeyNotice::None);
+        }
+    }
+
+    #[test]
+    fn an_old_key_from_a_private_address_is_noticed_until_a_pairing() {
+        for top in [0x00, 0x3F, 0x40, 0x7F, 0x80, 0xBF] {
+            let mut key = KeyNotice::None;
+            key.refused(central(AddrKind::RANDOM, top));
+            key.bonded(|_| false);
+            assert!(key.shown(), "{top:#x}");
+            key.paired(central(AddrKind::PUBLIC, 1));
+            assert!(!key.shown(), "{top:#x}");
+        }
         let mut key = KeyNotice::None;
-        key.lost_bond();
+        key.refused(central(AddrKind::PUBLIC, 0x40));
+        key.paired(central(AddrKind::PUBLIC, 1));
+        assert!(key.shown(), "a public address");
+    }
+
+    #[test]
+    fn an_old_key_on_a_link_never_seen_to_connect_is_noticed_until_a_pairing() {
+        let mut key = KeyNotice::None;
+        key.refused(PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) });
+        key.bonded(|_| false);
+        assert!(key.shown());
+        key.paired(central(AddrKind::PUBLIC, 1));
+        assert!(!key.shown());
+    }
+
+    #[test]
+    fn a_lost_bond_is_noticed_until_its_central_may_have_paired() {
+        let (a, private) = (central(AddrKind::PUBLIC, 1), central(AddrKind::RANDOM, 0x40));
+        let mut key = KeyNotice::None;
+        key.lost_bond(a);
+        key.bonded(|_| true);
+        assert_eq!(key, KeyNotice::LostBond(a), "a bonded central's return reads the bonds too");
+        key.paired(central(AddrKind::PUBLIC, 2));
+        assert_eq!(key, KeyNotice::LostBond(a), "another central paired");
+        for (lost, by) in [(a, a), (a, private), (private, a)] {
+            key.lost_bond(lost);
+            key.paired(by);
+            assert_eq!(key, KeyNotice::None, "{lost:?} {by:?}");
+        }
+    }
+
+    #[test]
+    fn a_lost_bond_is_noticed_until_its_central_returns_with_its_keys() {
+        let (a, private) = (central(AddrKind::PUBLIC, 1), central(AddrKind::RANDOM, 0x40));
+        let mut key = KeyNotice::None;
+        for (lost, by) in [(a, central(AddrKind::PUBLIC, 2)), (a, private), (private, a)] {
+            key.lost_bond(lost);
+            key.returned(by);
+            assert_eq!(key, KeyNotice::LostBond(lost), "{by:?}");
+        }
+        for lost in [a, private] {
+            key.lost_bond(lost);
+            key.returned(lost);
+            assert_eq!(key, KeyNotice::None);
+        }
+        key.refused(a);
+        key.returned(a);
+        assert_eq!(key, KeyNotice::OldKey(a, 1));
+    }
+
+    #[test]
+    fn the_latest_key_notice_replaces_the_one_before() {
+        let a = central(AddrKind::PUBLIC, 1);
+        let mut key = KeyNotice::None;
+        key.lost_bond(a);
         assert!(key.shown());
         key.refused(a);
         assert_eq!(key, KeyNotice::OldKey(a, 1));
-        key.lost_bond();
-        assert_eq!(key, KeyNotice::LostBond);
+        key.lost_bond(a);
+        assert_eq!(key, KeyNotice::LostBond(a));
         key.refused(a);
         assert_eq!(key, KeyNotice::OldKey(a, 1), "counted afresh after another notice");
     }
