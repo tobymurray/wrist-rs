@@ -1,0 +1,17 @@
+[package]
+name = "gatt-values"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.81"
+license = "MIT OR Apache-2.0"
+description = "The values of standard Bluetooth GATT characteristics, typed and validated: Battery Level, Current Time and Local Time Information. no_std, no allocation, no dependencies"
+repository = "https://github.com/tobymurray/wrist-rs"
+readme = "README.md"
+keywords = ["bluetooth", "ble", "gatt", "embedded", "no-std"]
+categories = ["embedded", "encoding", "no-std", "no-std::no-alloc"]
+
+[dev-dependencies]
+proptest = { version = "1.11.0", default-features = false, features = ["std"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
