@@ -374,7 +374,7 @@ class Usb:
 LOG_SINCE = re.compile(r'^\[log\] since (\d+)')
 LOG_NEXT = re.compile(r'^\[log\] next (\d+) at (\d+\.\d{3})(?:, (\d+) bytes lost)?(?:, (\d+) lines dropped on the way)?')
 LOG_LINE = re.compile(r'^(\d+\.\d{3}) (.*)$')
-# What the watch puts in the console's stream where output over the air may be missing.
+# `LOST` in crates/wrist-bluenrg2/src/wake.rs.
 OUTPUT_LOST = '[ble] console: output lost here'
 # Times in all that a `log since` answer is asked for while lines of it are dropped on the way.
 LOG_READS = 3
@@ -403,8 +403,7 @@ def read_log(lines):
             said = [line for line in lines[start + 1:j] if LOG_LINE.match(line)]
             kept = [(float(k[1]), k[2]) for k in map(LOG_LINE.match, said)]
             restarted, next_, lost, dropped = 'restarted' in lines[start], int(m[1]), int(m[3] or 0), int(m[4] or 0)
-            # The watch's count leaves out a notification lost after it queued the lines. The output lost
-            # may be live lines alone, and then the answer still has every byte.
+            # The output lost may be live lines alone, and then the answer still has every byte.
             asked = 0 if restarted else int(LOG_SINCE.match(lines[start])[1])
             if asked + lost + sum(len(line.encode()) + 1 for line in said) < next_:
                 dropped = max(dropped, lines[start:j].count(OUTPUT_LOST))
@@ -461,8 +460,8 @@ class Air:
         await self.detach()
 
     async def read(self, since, timeout=60):
-        """The log's answer from position `since` over the link in hand, or None. The watch still has lines dropped
-        on the way, so it is asked again; the last answer may still have a hole."""
+        """The log's answer from position `since` over the link in hand, or None; asked for again
+        while it has a hole, which the last of `LOG_READS` may still have."""
         dropped = 0
         for _ in range(LOG_READS):
             if not (got := await self._read(since, timeout)):

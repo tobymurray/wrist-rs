@@ -424,7 +424,6 @@ fn two_lines_fed_together_go_or_drop_each_on_its_own() {
     assert_eq!(ring.read(64), b"[hb] 1\r\n");
 }
 
-/// `ble-suite.py --air` counts this line to find what an answer lost.
 #[test]
 fn the_suite_looks_for_the_line_a_loss_leaves() {
     let marker = core::str::from_utf8(&LOST[2..LOST.len() - 2]).unwrap();
