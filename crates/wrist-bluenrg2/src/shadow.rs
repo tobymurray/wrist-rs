@@ -15,6 +15,7 @@ use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::{Core, Counters, Input, Omitted, Tell, CENTRAL_RECORD, PAIRING_RECORD, PHONE_RECORD};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, MAX_PERIPHERALS};
 use wrist_ble::policy::phone::{Ask, Security, Slot, Step, MAX_PHONES};
+use wrist_ble::policy::status::{status, Status};
 use wrist_ble::policy::State;
 use crate::commands::Carrier;
 use crate::events::Translator;
@@ -446,6 +447,12 @@ impl<O: Observer> Shadow<O> {
     #[must_use]
     pub fn state(&self) -> &State {
         &self.core.state
+    }
+
+    /// The core's status at `at`, since [`Self::now`] stands still while nothing happens.
+    #[must_use]
+    pub fn status(&self, at: Instant) -> Status {
+        status(self.state(), self.now.max(at))
     }
 
     /// The core's operations in flight: the one holding the radio, then those that went out past it.

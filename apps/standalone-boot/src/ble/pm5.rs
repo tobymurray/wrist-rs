@@ -6,7 +6,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 
 use wrist_ble::policy::peripheral::Stage;
-use wrist_ble::policy::status::{status, PeerState};
+use wrist_ble::policy::status::PeerState;
 use wrist_logic::maybe::Maybe;
 use wrist_logic::pages::Target;
 use wrist_logic::workout::RowerState;
@@ -105,7 +105,7 @@ impl Link<'_> {
         self.uart.write_str("[pm5] ");
         write_address(self.uart, bluenrg2::Address { kind: want.peer.kind, addr: want.peer.addr });
         self.uart.write_line("");
-        if let Some(peer) = status(self.shadow.state(), self.shadow.now()).peers[SLOT] {
+        if let Some(peer) = self.shadow.status(now_ms()).peers[SLOT] {
             write_peer_line(self.uart, &peer);
         }
     }

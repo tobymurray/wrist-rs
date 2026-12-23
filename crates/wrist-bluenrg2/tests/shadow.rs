@@ -1,8 +1,9 @@
 //! The shadow, fed packets and commands as a driver would.
 
-use wrist_ble::{AddrKind, BdAddr, ConnHandle, Instant, LeConnRole, LinkStatus, Op, OpKind, PeerAddr, Snapshot, MAX_LINKS};
+use wrist_ble::{AddrKind, BdAddr, ConnHandle, Instant, LeConnRole, LinkStatus, Millis, Op, OpKind, PeerAddr, Snapshot, MAX_LINKS};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::policy::phone::{PhoneLink, Security};
+use wrist_ble::policy::status::Admission;
 use wrist_ble::policy::State;
 use wrist_bluenrg2::shadow::verdict::Disagreement;
 use wrist_bluenrg2::shadow::{trace, DriverOp, Observer, Shadow};
@@ -869,6 +870,22 @@ fn the_driver_reads_the_bonds_as_the_core_asks() {
     assert!(s.bonds_due());
     s.bonds(Instant(1_200), 0);
     assert!(!s.bonds_due());
+}
+
+/// The pairing window counts down while the core, given nothing to do, does not step.
+#[test]
+fn the_pairing_window_counts_down_on_a_quiet_radio() {
+    let left = |s: &Shadow<Log>, at| s.status(Instant(at)).pairing;
+    let open = |ms| Admission::Open { left: Some(Millis(ms)) };
+    let mut s = up();
+    s.bonds(Instant(200), 1);
+    s.pairing(Instant(1_000), true);
+    let steps = s.observer.steps;
+    assert_eq!(left(&s, 1_000), open(180_000));
+    assert_eq!(left(&s, 87_000), open(94_000));
+    assert_eq!(left(&s, 181_000), Admission::Locked);
+    assert_eq!(left(&s, 500), open(180_000), "no earlier than the core's own time");
+    assert_eq!((s.now(), s.observer.steps), (Instant(1_000), steps), "reading it steps nothing");
 }
 
 /// An initiation that fails as the driver cancels it ends the core's connection, as it ends the
