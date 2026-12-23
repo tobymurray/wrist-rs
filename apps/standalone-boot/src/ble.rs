@@ -2560,21 +2560,16 @@ impl Link<'_> {
         self.shadow.phone_slot(link).is_some()
     }
 
-    /// Whether the search for the sensor wanted in `slot` has stopped, as `Stage::stopped` has it.
-    fn stopped(&self, slot: usize) -> bool {
-        self.shadow.state().peers[slot].and_then(|p| p.machine.stage.stopped()).is_some()
-    }
-
     /// `hr`: the heart-rate strap chosen, let go, tried again, or shown.
     async fn hr(&mut self, hr: Hr) {
         let want = match hr {
             Hr::Show => return self.show_hr(),
             Hr::Retry => {
-                if !self.stopped(STRAP_SLOT) {
-                    return self.uart.write_line("[ble] hr: not stopped, so nothing to retry");
-                }
                 trace::packet(trace::Dir::PeerRetry, &[u8::try_from(STRAP_SLOT).unwrap_or(u8::MAX)]);
-                return self.shadow.retry(now_ms(), STRAP_SLOT);
+                if !self.shadow.retry(now_ms(), STRAP_SLOT) {
+                    self.uart.write_line("[ble] hr: not stopped, so nothing to retry");
+                }
+                return;
             }
             Hr::Off => None,
             Hr::Want(a) => Some(wrist_logic::pages::Target::HeartRate.want(wrist_ble::PeerAddr { kind: a.kind, addr: a.addr })),
@@ -2840,11 +2835,18 @@ pub fn heart_rate(now_ms: u64) -> Option<u8> {
     wrist_workout::record::heart_rate(HEART_RATE_READ.lock(|c| c.get()), now_ms, fresh)
 }
 
+/// Whether the search for the sensor wanted in `slot` has stopped, as `s` has it; whether a retry
+/// acts is `Shadow::retry`'s answer.
+fn stopped(s: &CoreStatus, slot: usize) -> bool {
+    s.peers[slot].is_some_and(|p| p.state.stopped())
+}
+
 /// `s`, as it was at `now`, on the face and the Bluetooth and sensor pages, each redrawn only if
 /// what it shows has changed; a new number alone on the face waits for its next redraw unless
 /// the reading's cadence is every second.
 fn shown(s: &CoreStatus, now: wrist_ble::Instant) {
     pm5::publish(s, now.0);
+    picker::shown(s);
     let strap = s.peers.iter().flatten().find(|p| p.kind == Kind::HeartRate);
     STRAP.lock(|c| c.set(Strap::of(strap.map(|p| p.state))));
     let reading = strap.and_then(|p| match p.state {

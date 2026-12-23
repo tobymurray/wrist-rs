@@ -516,9 +516,9 @@ fn the_chip_given_back_is_a_lost_read_whatever_came_before() {
 }
 
 /// `hr retry` reaches the core: a strap stopped for not being found is looked for again.
-#[test]
-fn a_retry_looks_for_a_stopped_strap_again() {
-    use wrist_ble::policy::peripheral::{Stage, StopReason};
+/// A shadow driving a strap chosen at 200 that the chip never finds, every tick owed up to `until`
+/// fed.
+fn seeking_a_strap(until: u64) -> Shadow<Log> {
     let mut s = driving();
     let strap = wrist_ble::policy::goals::Want {
         profile: &wrist_ble::policy::profile::HEART_RATE,
@@ -526,17 +526,56 @@ fn a_retry_looks_for_a_stopped_strap_again() {
         priority: 0,
     };
     s.set_goals(Instant(200), Goals { peripherals: [Some(strap), None, None], ..s.goals() });
-    for t in (1_000..=400_000).step_by(1_000) {
-        while let Some(op) = s.issue() {
+    for t in (1_000..=until).step_by(1_000) {
+        while s.issue().is_some() {
             s.submitted(Instant(t), Err(wrist_ble::Failure { kind: wrist_ble::FailureKind::NoResources, native: 0x64 }));
-            let _ = op;
         }
         s.advance(Instant(t));
     }
-    let stage = |s: &Shadow<Log>| s.state().peers[0].expect("wanted").machine.stage;
-    assert_eq!(stage(&s), Stage::Stopped(StopReason::NotFound));
-    s.retry(Instant(400_001), 0);
-    assert!(matches!(stage(&s), Stage::Seeking { .. }), "{:?}", stage(&s));
+    s
+}
+
+fn strap_stage(s: &Shadow<Log>) -> wrist_ble::policy::peripheral::Stage {
+    s.state().peers[0].expect("wanted").machine.stage
+}
+
+#[test]
+fn a_retry_looks_for_a_stopped_strap_again() {
+    use wrist_ble::policy::peripheral::{Stage, StopReason};
+    let mut s = seeking_a_strap(400_000);
+    assert_eq!(strap_stage(&s), Stage::Stopped(StopReason::NotFound));
+    assert!(s.retry(Instant(400_001), 0));
+    assert!(matches!(strap_stage(&s), Stage::Seeking { .. }), "{:?}", strap_stage(&s));
+}
+
+/// A retry whose give-up is due but not yet ticked is taken: the retry brings the core's clock to
+/// now before it answers, so the stop it was owed counts.
+#[test]
+fn a_retry_once_the_give_up_is_due_but_not_ticked_is_taken() {
+    use wrist_ble::policy::peripheral::{Stage, GIVE_UP};
+    let give_up = 200 + u64::from(GIVE_UP.0);
+    let mut s = seeking_a_strap(give_up - 1_000);
+    assert!(matches!(strap_stage(&s), Stage::Seeking { .. }), "{:?}", strap_stage(&s));
+    assert_eq!(strap_stage(&s).stopped(), None, "stopped as of the last step");
+    assert!(s.retry(Instant(give_up + 5_000), 0));
+    let m = s.state().peers[0].expect("wanted").machine;
+    assert!(matches!(m.stage, Stage::Seeking { .. }), "{m:?}");
+    assert_eq!(m.chosen_at, Instant(give_up + 5_000), "sought afresh from the retry");
+}
+
+/// A retry with nothing stopped is refused, says so, and leaves the search as it was; so is one
+/// for a slot with nothing chosen.
+#[test]
+fn a_retry_with_nothing_stopped_is_refused_and_says_so() {
+    let mut s = seeking_a_strap(60_000);
+    let machine = |s: &Shadow<Log>| {
+        let m = s.state().peers[0].expect("wanted").machine;
+        (m.stage, m.chosen_at, m.attempts)
+    };
+    let before = machine(&s);
+    assert!(!s.retry(Instant(60_500), 0));
+    assert_eq!(machine(&s), before);
+    assert!(!s.retry(Instant(60_600), 1));
 }
 
 /// Every bring-up's boot comes after the driver stopped waiting for it, so each is one nobody

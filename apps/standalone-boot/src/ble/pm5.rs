@@ -37,14 +37,12 @@ fn show(next: RowerState) {
 
 pub(super) fn publish(status: &super::CoreStatus, at_ms: u64) {
     let peer = status.peers[SLOT];
-    let stopped = peer.is_some_and(|p| p.state.stopped());
-    show(RowerState::of(peer.is_some(), !wrist_display::glass::peers::radio_down(status), stopped).fresh(sample(at_ms).is_some()));
+    show(RowerState::of(peer.is_some(), !wrist_display::glass::peers::radio_down(status), super::stopped(status, SLOT)).fresh(sample(at_ms).is_some()));
 }
 
+/// Select on a stopped rower: whether its retry was asked for.
 pub(crate) fn retry() -> bool {
-    if super::REQUESTS.try_send(super::Request::Pm5(Hr::Retry)).is_err() { return false; }
-    show(RowerState::Connecting);
-    true
+    super::REQUESTS.try_send(super::Request::Pm5(Hr::Retry)).is_ok()
 }
 
 pub(super) fn clear() {
@@ -73,12 +71,11 @@ impl Link<'_> {
         let want = match request {
             Hr::Show => return self.show_pm5(),
             Hr::Retry => {
-                if !self.stopped(SLOT) {
+                trace::packet(trace::Dir::PeerRetry, &[u8::try_from(SLOT).unwrap_or(u8::MAX)]);
+                if !self.shadow.retry(now_ms(), SLOT) {
                     return self.uart.write_line("[pm5] not stopped, so nothing to retry");
                 }
                 show(RowerState::Connecting);
-                trace::packet(trace::Dir::PeerRetry, &[u8::try_from(SLOT).unwrap_or(u8::MAX)]);
-                self.shadow.retry(now_ms(), SLOT);
                 return self.show_pm5();
             }
             Hr::Off => None,

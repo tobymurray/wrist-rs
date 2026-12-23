@@ -596,7 +596,9 @@ impl Replay {
             "f" => self.shadow.start_failed(at),
             "y" => self.shadow.retry_radio(at),
             "p" => match bytes.as_slice() {
-                &[slot] => self.shadow.retry(at, usize::from(slot)),
+                &[slot] => {
+                    let _ = self.shadow.retry(at, usize::from(slot));
+                }
                 _ => self.shadow.observer.report.unreadable_records += 1,
             },
             k if of_view(k) => self.view_record(at, dir, bytes, checkpoint),
