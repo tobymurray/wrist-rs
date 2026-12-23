@@ -140,6 +140,38 @@ fn a_chunk_refused_for_want_of_buffers_waits_for_the_pool() {
 }
 
 #[test]
+fn a_wait_for_the_pool_ends_with_its_chunk() {
+    let waiting = || {
+        let mut out = Outbox::<8>::default();
+        assert_eq!(next_with(&mut out, 4, b"pong"), b"pong");
+        assert!(!out.sent(BUFFERS));
+        assert_eq!(out.next_at(1_000, 10, 500), 1_500);
+        out
+    };
+    let mut cleared = waiting();
+    cleared.clear();
+    assert_eq!(cleared.next_at(1_000, 10, 500), 1_010);
+    let mut told = waiting();
+    told.pool_available();
+    assert_eq!(told.next_at(1_000, 10, 500), 1_010);
+    assert_eq!(Outbox::<8>::default().next_at(1_000, 10, 500), 1_010);
+}
+
+/// A drain hands out what follows the refusal before the refusal is taken.
+#[test]
+fn a_pool_free_again_before_the_refusal_is_taken_is_not_waited_for() {
+    let mut out = Outbox::<8>::default();
+    assert_eq!(next_with(&mut out, 4, b"pong"), b"pong");
+    out.pool_available();
+    assert!(!out.sent(BUFFERS));
+    assert_eq!(out.next_at(1_000, 10, 500), 1_010);
+    // It says nothing of the next refusal.
+    assert_eq!(next_with(&mut out, 4, b""), b"pong");
+    assert!(!out.sent(BUFFERS));
+    assert_eq!(out.next_at(1_000, 10, 500), 1_500);
+}
+
+#[test]
 fn a_definite_refusal_sends_the_chunk_again() {
     let refusals = [Ok(0x0C), Ok(0x41), Ok(0x46), Ok(0x47), Err(Unanswered::NotTaken), Err(Unanswered::Restarted), Err(Unanswered::TooLong)];
     for refused in refusals {

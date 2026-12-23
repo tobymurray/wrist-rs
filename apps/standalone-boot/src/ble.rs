@@ -1037,8 +1037,7 @@ struct Link<'d> {
     transfer: Option<crate::update::Session>,
     last_data: Instant,
     finish_transfer: bool,
-    /// The next console notification may go at this instant ([`CONSOLE_PACE`]).
-    console_at: Instant,
+    console_answered: Instant,
     battery: server::Battery,
     outbox: Outbox<{ server::CONSOLE_NOTIFY_LEN }>,
     scanner: scan::Scanner,
@@ -1094,7 +1093,7 @@ impl<'d> Link<'d> {
             transfer: None,
             last_data: Instant::from_ticks(0),
             finish_transfer: false,
-            console_at: Instant::from_ticks(0),
+            console_answered: Instant::from_ticks(0),
             battery: server::Battery::default(),
             outbox: Outbox::default(),
             scanner: scan::Scanner::default(),
@@ -1237,7 +1236,7 @@ impl Link<'_> {
             work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.paired.is_some() || self.check_bonds || self.centrals.iter().flatten().any(|c| c.identity == Identity::Due) || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || self.shadow.state().phones.wants_passkey().is_some() || self.storming() || self.shadow.chip_acting(),
             transfer: self.transfer(),
             console: (self.chip.server().is_some() && MIRROR.load(Ordering::Relaxed))
-                .then(|| Console { pending: !OUT.is_empty() || self.outbox.pending(), next_at: tick(self.console_at) }),
+                .then(|| Console { pending: !OUT.is_empty() || self.outbox.pending(), next_at: tick(self.console_at()) }),
             abandon_at: self.transfer.as_ref().map(|_| tick(self.last_data + TRANSFER_IDLE + one)),
         };
         // The first tick at which `now_ms` reaches it.
@@ -1637,12 +1636,17 @@ impl Link<'_> {
         }
     }
 
+    /// When the next console notification may go.
+    fn console_at(&self) -> Instant {
+        Instant::from_ticks(self.outbox.next_at(self.console_answered.as_ticks(), CONSOLE_PACE.as_ticks(), POOL_WAIT.as_ticks()))
+    }
+
     /// Console output to a subscribed central, one notification per pass.
     async fn console_tick(&mut self) {
         if self.chip.server().is_none() {
             return;
         }
-        if !MIRROR.load(Ordering::Relaxed) || self.transfer().quiet() || Instant::now() < self.console_at {
+        if !MIRROR.load(Ordering::Relaxed) || self.transfer().quiet() || Instant::now() < self.console_at() {
             return;
         }
         let Some(link) = self.console_link() else { return };
@@ -1666,7 +1670,7 @@ impl Link<'_> {
             None => Err(Unanswered::TooLong),
         };
         let lost = self.outbox.sent(answer);
-        self.console_at = Instant::now() + if self.outbox.waits_for_pool() { POOL_WAIT } else { CONSOLE_PACE };
+        self.console_answered = Instant::now();
         if lost {
             self.uart.write_line("[ble] a console notification was lost");
         }
@@ -2764,13 +2768,9 @@ impl Link<'_> {
                 self.uart.write_u32(u32::try_from(mtu).unwrap_or(0));
                 self.uart.write_line("");
             }
-            VendorEvent::TxPoolAvailable { .. } if self.outbox.waits_for_pool() => {
-                self.outbox.pool_available();
-                self.console_at = Instant::now();
-            }
+            VendorEvent::TxPoolAvailable { .. } => self.outbox.pool_available(),
             // Nothing to do here: the driver reads these, a strap's for the core, or `handle` took the core's.
-            VendorEvent::TxPoolAvailable { .. }
-            | VendorEvent::NumericComparison { .. }
+            VendorEvent::NumericComparison { .. }
             | VendorEvent::AttributeModified { .. }
             | VendorEvent::BondLost
             | VendorEvent::FindByTypeValueResponse { .. }

@@ -255,8 +255,9 @@ pub mod ble {
     #[derive(Clone, Copy)]
     enum Chunk {
         Idle,
-        /// Sent and unanswered; `cleared` once what was queued is discarded meanwhile.
-        InFlight { cleared: bool, refusals: u8 },
+        /// Sent and unanswered; `cleared` once what was queued is discarded meanwhile, `told` once
+        /// the chip says it has TX buffers.
+        InFlight { cleared: bool, refusals: u8, told: bool },
         /// `pool`: refused for want of TX buffers, and the chip has not said it has some since.
         Held { refusals: u8, pool: bool },
     }
@@ -286,24 +287,34 @@ pub mod ble {
             matches!(self.state, Chunk::Held { .. }) || !self.owed.is_empty()
         }
 
-        /// The held chunk waits for `ACI_GATT_TX_POOL_AVAILABLE` rather than a timer.
+        /// The held chunk waits for `ACI_GATT_TX_POOL_AVAILABLE`, for
+        /// [`Outbox::next_at`]'s `pool` at most.
         #[must_use]
         pub fn waits_for_pool(&self) -> bool {
             matches!(self.state, Chunk::Held { pool: true, .. })
         }
 
+        /// When the next chunk may go, the last having been answered at `answered`: `pool` later while
+        /// it waits for the pool, else `pace` later.
+        #[must_use]
+        pub fn next_at(&self, answered: u64, pace: u64, pool: u64) -> u64 {
+            answered + if self.waits_for_pool() { pool } else { pace }
+        }
+
         /// The chip has TX buffers again.
         pub fn pool_available(&mut self) {
-            if let Chunk::Held { refusals, .. } = self.state {
-                self.state = Chunk::Held { refusals, pool: false };
+            match &mut self.state {
+                Chunk::Held { pool, .. } => *pool = false,
+                Chunk::InFlight { told, .. } => *told = true,
+                Chunk::Idle => {}
             }
         }
 
         /// What was queued is gone, a held chunk with it, and what follows starts on a new
         /// line; a chunk in flight counts when it is answered.
         pub fn clear(&mut self) {
-            if let Chunk::InFlight { refusals, .. } = self.state {
-                self.state = Chunk::InFlight { cleared: true, refusals };
+            if let Chunk::InFlight { cleared, .. } = &mut self.state {
+                *cleared = true;
             } else {
                 self.state = Chunk::Idle;
             }
@@ -331,14 +342,14 @@ pub mod ble {
                 self.len = owed + read(&mut self.chunk[owed..most]);
                 0
             };
-            self.state = if self.len == 0 { Chunk::Idle } else { Chunk::InFlight { cleared: false, refusals } };
+            self.state = if self.len == 0 { Chunk::Idle } else { Chunk::InFlight { cleared: false, refusals, told: false } };
             &self.chunk[..self.len]
         }
 
         /// `answer`: the chip's status for the chunk from [`Outbox::next`], or why there was
         /// none; whether the chunk was lost.
         pub fn sent(&mut self, answer: Result<u8, Unanswered>) -> bool {
-            let Chunk::InFlight { cleared, refusals } = self.state else {
+            let Chunk::InFlight { cleared, refusals, told } = self.state else {
                 return false;
             };
             self.state = Chunk::Idle;
@@ -365,7 +376,7 @@ pub mod ble {
                 self.owe_loss();
                 return true;
             }
-            self.state = Chunk::Held { refusals, pool };
+            self.state = Chunk::Held { refusals, pool: pool && !told };
             false
         }
     }
