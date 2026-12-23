@@ -15,7 +15,8 @@ std = []
 embedded-storage = "0.3.1"
 
 [dev-dependencies]
-# The loader's and the application's versions (apps/*/Cargo.toml).
+# Not the loader's revision (apps/wrist-loader/Cargo.toml): a git dependency here breaks the
+# workspace's checks on older Rust (firmware.yml).
 embassy-boot = "0.7.0"
 
 [lints]
