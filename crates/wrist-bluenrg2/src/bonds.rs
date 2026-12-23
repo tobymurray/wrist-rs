@@ -97,6 +97,47 @@ pub fn resolvable(peer: Address) -> bool {
     peer.kind == AddrKind::RANDOM && peer.addr.raw()[5] >> 6 == 0b01
 }
 
+/// The address a central's link would pair again under, as far as it is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Identity {
+    /// Its private address is yet to be resolved.
+    Due,
+    /// Its private address has been asked about, and no bond is known for it.
+    Unresolved,
+    Known(Address),
+}
+
+impl Identity {
+    #[must_use]
+    pub fn of(peer: Address) -> Self {
+        if resolvable(peer) { Self::Due } else { Self::Known(peer) }
+    }
+
+    /// Whether to resolve the private address now, once.
+    pub fn take_due(&mut self) -> bool {
+        let due = *self == Self::Due;
+        if due {
+            *self = Self::Unresolved;
+        }
+        due
+    }
+
+    /// The private address asked about is `bond`'s.
+    pub fn resolved(&mut self, bond: Address) {
+        if *self == Self::Unresolved {
+            *self = Self::Known(bond);
+        }
+    }
+
+    #[must_use]
+    pub fn known(self) -> Option<Address> {
+        match self {
+            Self::Known(a) => Some(a),
+            Self::Due | Self::Unresolved => None,
+        }
+    }
+}
+
 /// The watch's pairing.
 pub const PAIRING: AuthenticationRequirement = AuthenticationRequirement {
     bonding: true,

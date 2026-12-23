@@ -1,7 +1,7 @@
 //! The watch's pairing and address, and the bond list read for `ble forget` and after a pairing.
 
 use bluenrg2::{AddrKind, Address, BdAddr};
-use wrist_bluenrg2::bonds::{another_bond, bond_kept, forget, resolvable, static_random_address, Dropped, Forget, Listing, MOST, PAIRING};
+use wrist_bluenrg2::bonds::{another_bond, bond_kept, forget, resolvable, static_random_address, Dropped, Forget, Identity, Listing, MOST, PAIRING};
 use wrist_bluenrg2::console::{address, parse_address};
 
 #[test]
@@ -217,6 +217,27 @@ fn a_re_pair_on_a_private_address_is_bonded_by_its_resolved_identity() {
     assert!(!bond_kept(&four, Some(4), rpa, None), "count unchanged, the private address not listed");
     assert!(bond_kept(&four, Some(4), rpa, Some(central(2))));
     assert!(!bond_kept(&four, Some(4), rpa, Some(central(5))), "an identity no longer listed");
+}
+
+#[test]
+fn a_central_is_known_by_its_address_or_by_what_its_private_one_resolves_to() {
+    let four = Listing::new(&reply(&[1, 2, 3, 4]));
+    let mut bonded = Identity::of(central(3));
+    assert!(four.room_for(bonded.known()));
+    assert!(!bonded.take_due());
+    bonded.resolved(central(2));
+    assert_eq!(bonded, Identity::Known(central(3)));
+
+    let rpa = Address { kind: AddrKind::RANDOM, addr: BdAddr::new([1, 2, 3, 4, 5, 0x4A]) };
+    let mut private = Identity::of(rpa);
+    assert_eq!(private.known(), None);
+    private.resolved(central(2));
+    assert_eq!(private, Identity::Due, "not asked yet");
+    assert!(private.take_due());
+    assert!(!private.take_due(), "asked once");
+    assert!(!four.room_for(private.known()), "until a bond's key resolves it");
+    private.resolved(central(2));
+    assert!(four.room_for(private.known()));
 }
 
 #[test]

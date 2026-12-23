@@ -228,6 +228,29 @@ fn an_unreadable_run_ends_the_drain() {
 }
 
 #[test]
+fn every_loss_is_one_to_the_caller() {
+    let too_long = event(0xFF, &[&[0x0F, 0x0C, 0x01, 0x08, 0x12, 0x00, 245][..], &[b'x'; 245]].concat());
+    let losses = [
+        (event(0xFF, &[0x02, 0x00, 0, 0, 0, 0, 0, 0, 0, 0]), Lost::Chip),
+        (event(0xFF, &[0x0F, 0x0C, 0x01, 0x08]), Lost::Malformed),
+        (too_long, Lost::TooLong),
+    ];
+    for (packet, why) in losses {
+        let (c, mut d) = driver(128);
+        c.borrow_mut().queued.extend([packet, down(1)]);
+        d.drain();
+        let got: Vec<Got> = drained(&mut d).into_iter().map(|(_, g)| g).collect();
+        assert!(matches!(got[0], Got::Packet { event: Some(RadioEvent::EventsLost(w)), .. } if w == why), "{got:?}");
+        assert_eq!(got.iter().map(Got::lost).collect::<Vec<_>>(), [true, false], "{why:?}");
+    }
+    assert!(Got::Event(RadioEvent::EventsLost(Lost::Driver)).lost());
+    assert!(!Got::Event(RadioEvent::ScanDone).lost());
+    assert!(!Got::Packet { len: 0, event: None }.lost());
+    assert!(!Got::Boot { len: 0, reason: None }.lost());
+    assert!(!Got::Unreadable { header: [0; 5], first: true }.lost());
+}
+
+#[test]
 fn a_resets_own_boot_is_kept_back_and_what_was_read_before_it_dropped() {
     let (c, mut d) = driver(128);
     c.borrow_mut().queued.push([down(1), down(2)].concat());
