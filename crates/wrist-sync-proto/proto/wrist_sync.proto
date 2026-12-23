@@ -1,0 +1,104 @@
+// The messages a phone and a wrist-rs watch exchange over the sync service.
+//
+// Rules that keep old and new peers talking:
+// - Field and oneof numbers are never reused or renumbered; a removed field is `reserved`.
+// - A peer ignores fields it does not know. A watch answers a request it does not know with
+//   `Error { code: UNSUPPORTED }`.
+// - Features are discovered from `HelloReply`, never from a firmware version.
+// - Every string and repeated field ends its comment with its bound: "At most N bytes.",
+//   "At most N items." or "At most N items of at most M bytes.". A bound never changes; a longer
+//   value is a new field. The Rust code is generated from these sentences.
+// - No message encodes to more than 512 bytes.
+// - A request that breaks a bound is answered `Error { code: MALFORMED }`; a message whose id
+//   cannot be read is answered with the `malformed` event.
+// - The first request on a connection is `Hello`; until one is answered `HelloReply`, the watch
+//   answers others `NO_HELLO`.
+// - A phone has at most 4 requests unanswered.
+
+syntax = "proto3";
+
+package wrist.sync.v1;
+
+// Phone to watch, one per message on the control characteristic.
+message ToWatch {
+  // Chosen by the phone and echoed in the reply's `to`.
+  uint32 id = 1;
+
+  oneof request {
+    Hello hello = 2;
+    Ping ping = 3;
+  }
+}
+
+// Watch to phone, one per message on the events characteristic.
+message FromWatch {
+  oneof kind {
+    Reply reply = 1;
+    Event event = 2;
+  }
+}
+
+// The answer to one request.
+message Reply {
+  // The `id` of the request.
+  uint32 to = 1;
+
+  oneof body {
+    HelloReply hello = 2;
+    Pong pong = 3;
+    Error error = 15;
+  }
+}
+
+// Something the watch says unasked.
+message Event {
+  oneof body {
+    Malformed malformed = 15;
+  }
+}
+
+// Who the client is and which protocol versions it speaks.
+message Hello {
+  // The client's name, for the watch's log, such as "Gadgetbridge". At most 64 bytes.
+  string client = 1;
+  // The client's version, for the watch's log, such as "0.89.0". At most 64 bytes.
+  string client_version = 2;
+  // The protocol versions the client speaks, inclusive.
+  uint32 protocol_min = 3;
+  uint32 protocol_max = 4;
+}
+
+message HelloReply {
+  // The protocol version chosen for this connection.
+  uint32 protocol = 1;
+  // The firmware's version, such as "0.7.0". At most 64 bytes.
+  string firmware = 2;
+  // The `ToWatch.request` field numbers this watch answers. At most 32 items.
+  repeated uint32 requests = 3;
+  // The `Event.body` field numbers this watch may send. At most 32 items.
+  repeated uint32 events = 4;
+}
+
+message Ping {}
+
+message Pong {}
+
+message Error {
+  ErrorCode code = 1;
+}
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  // The request is not one this watch answers.
+  UNSUPPORTED = 1;
+  // The request broke a rule of its message.
+  MALFORMED = 2;
+  // No protocol version both peers speak.
+  PROTOCOL = 3;
+  // A request other than `Hello` came before `Hello`.
+  NO_HELLO = 4;
+  // The watch cannot take it now; the same request may be sent again later.
+  BUSY = 5;
+}
+
+message Malformed {}

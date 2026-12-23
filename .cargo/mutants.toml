@@ -1,15 +1,15 @@
 # Cargo.toml's test profile without debug info: quicker to build and link.
 profile = "mutants"
-test_package = ["bluenrg2", "fit-encoder", "wrist-ble", "wrist-bluenrg2", "wrist-ble-sim", "wrist-logic"]
+test_package = ["bluenrg2", "fit-encoder", "wrist-ble", "wrist-bluenrg2", "wrist-ble-sim", "wrist-logic", "wrist-sync-proto"]
 # wrist-workout's and wrist-display's own tests judge their mutants (mutants.yml).
-examine_globs = ["crates/bluenrg2/**", "crates/fit-encoder/**", "crates/wrist-ble/**", "crates/wrist-bluenrg2/**", "crates/wrist-ble-sim/**", "crates/wrist-logic/src/console.rs", "crates/wrist-logic/src/cadence.rs", "crates/wrist-logic/src/gnss.rs", "crates/wrist-logic/src/buttons.rs", "crates/wrist-logic/src/workout.rs", "crates/wrist-workout/src/**", "crates/wrist-display/src/**"]
+examine_globs = ["crates/bluenrg2/**", "crates/fit-encoder/**", "crates/wrist-ble/**", "crates/wrist-bluenrg2/**", "crates/wrist-ble-sim/**", "crates/wrist-logic/src/console.rs", "crates/wrist-logic/src/cadence.rs", "crates/wrist-logic/src/gnss.rs", "crates/wrist-logic/src/buttons.rs", "crates/wrist-logic/src/workout.rs", "crates/wrist-workout/src/**", "crates/wrist-display/src/**", "crates/wrist-sync-proto/src/**"]
 # The slow stateright models are left out; the core's other tests and the simulator's judge
 # its mutants.
 additional_cargo_test_args = ["--", "--skip", "every_peripheral", "--skip", "the_phone_machine", "--skip", "the_chip_is_reset", "--skip", "the_reconciler_keeps"]
 # The replay's reading of a capture is a diagnostic: its fixtures check the core through it.
-# The display's catalogue is generated from l10n/, and fit-encoder's profile tables from
-# Garmin's profile.
-exclude_globs = ["crates/wrist-ble-sim/src/replay.rs", "crates/wrist-ble-sim/src/bin/replay.rs", "crates/wrist-display/src/l10n/generated.rs", "crates/fit-encoder/src/types/profile.rs"]
+# The display's catalogue is generated from l10n/, fit-encoder's profile tables from Garmin's
+# profile, and the sync protocol's messages from its schema.
+exclude_globs = ["crates/wrist-ble-sim/src/replay.rs", "crates/wrist-ble-sim/src/bin/replay.rs", "crates/wrist-display/src/l10n/generated.rs", "crates/fit-encoder/src/types/profile.rs", "crates/wrist-sync-proto/src/generated.rs"]
 # A put that claims to have gone without emptying the line leaves `feed` no room: it spins.
 # A FIT record or definition header's bits do not overlap, so `|` and `^` build the same
 # byte. An altitude equal to the ascent filter's extreme counts nothing whichever way it is
