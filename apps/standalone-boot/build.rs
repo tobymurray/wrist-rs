@@ -76,7 +76,8 @@ impl Variant {
         }
         // A profile that inherits release is `release` to PROFILE, and itself only in OUT_DIR.
         let out = var("OUT_DIR");
-        let profile = Path::new(&out).ancestors().nth(3).and_then(Path::file_name).unwrap_or_default().to_string_lossy();
+        let profile_dir = profile_dir(Path::new(&out));
+        let profile = profile_dir.and_then(Path::file_name).unwrap_or_default().to_string_lossy();
         if var("PROFILE") == "release" && profile != "release" {
             v.add(&format!("profile-{profile}"), &format!("profile {profile}"));
         }
@@ -122,7 +123,7 @@ impl Variant {
             v.add("rustflags", &format!("rustflags {}", flags.join(" ")));
         }
         if !recipe {
-            let target = Path::new(&out).ancestors().nth(5).map(|p| p.display().to_string()).unwrap_or_default();
+            let target = profile_dir.and_then(|p| p.ancestors().nth(2)).map_or_default(|p| p.display().to_string());
             let home = env::var("CARGO_HOME").unwrap_or_else(|_| format!("{}/.cargo", var("HOME")));
             v.add("local", &format!("paths {} {target} {home}", manifest.display()));
         }
@@ -140,6 +141,11 @@ impl Variant {
     fn suffix(&self) -> String {
         if self.shown.is_empty() { String::new() } else { format!("+{}", self.shown.join(".")) }
     }
+}
+
+/// `<target>/<triple>/<profile>`, above the `build` directory that holds `out`.
+fn profile_dir(out: &Path) -> Option<&Path> {
+    out.ancestors().find(|p| p.file_name().is_some_and(|n| n == "build"))?.parent()
 }
 
 /// `app_features` of `toolchain`, sorted: a list of strings, read without a JSON parser.

@@ -273,7 +273,7 @@ fn the_row_shows_the_symbol_and_the_reading() {
     let live = PeerState::Live { value: 72, age: Millis(500), current: true };
     for faces in FAMILIES {
         let (glass, _) = face(faces, PhoneStatus::Connected, Some(live));
-        let row = glass.lines().next().map(Placed::text).unwrap_or_default();
+        let row = glass.lines().next().map_or_default(Placed::text);
         assert!(row.ends_with(" 72") && row.chars().count() == 7, "{}: {row:?}", faces.name);
     }
 }

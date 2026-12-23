@@ -1022,7 +1022,7 @@ fn a_link_alone_in_the_second_slot_is_caught_up_there() {
     watch.event(Instant(2_000), SECOND);
     watch.event(Instant(2_300), &[0x04, 0x08, 0x04, 0x00, 0x02, 0x08, 0x01]);
     watch.event(Instant(2_600), &[0x04, 0x05, 0x04, 0x00, 0x01, 0x08, 0x13]);
-    let records = |s: &Shadow<Log>| PHONES.map(|kind| s.observer.kept.iter().rfind(|(k, _)| *k == kind).map(|(_, b)| b.clone()).unwrap_or_default());
+    let records = |s: &Shadow<Log>| PHONES.map(|kind| s.observer.kept.iter().rfind(|(k, _)| *k == kind).map_or_default(|(_, b)| b.clone()));
     let recorded = records(&watch);
     assert!(recorded[0].is_empty() && !recorded[1].is_empty());
 
