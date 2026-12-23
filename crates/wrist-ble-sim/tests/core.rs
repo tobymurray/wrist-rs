@@ -460,6 +460,7 @@ fn a_retried_strap_is_sought_at_once_as_a_chosen_one_is() {
         let stopped = 1_000 + u64::from(GIVE_UP.0);
         while h.now < Instant(stopped) {
             let next = h.next().unwrap();
+            assert!(next > h.now, "asked to wake at {next:?}, not after {:?}", h.now);
             h.at(next.0, Input::Tick);
         }
         assert_eq!(h.core.state.peers[0].unwrap().machine.stage, Stage::Stopped(StopReason::NotFound));

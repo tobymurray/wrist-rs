@@ -236,8 +236,9 @@ pub struct Core<'a> {
     asked_for: Option<usize>,
     /// Each peripheral's link as far as it has been set up.
     gatt: [Gatt; MAX_PERIPHERALS],
-    /// Connections each peripheral may still be tried with (I2).
-    connects: [Pace; MAX_PERIPHERALS],
+    /// Connections the peripherals may still be tried with (I2), and when each last was.
+    connects: Pace,
+    tried: [Option<Instant>; MAX_PERIPHERALS],
     scan: ScanRun,
     own: Own,
     whitelist: Whitelist,
@@ -382,9 +383,10 @@ struct Gatt {
     secure_asked: bool,
 }
 
-/// Connections to one peripheral: a burst of this many, then one each [`CONNECT_REFILL`] (I2).
+/// Connections to the peripherals together: a burst of this many, then one each
+/// [`CONNECT_REFILL`], so that links lost as soon as they are set up stay within I2.
 pub const CONNECT_BUDGET: u8 = 6;
-pub const CONNECT_REFILL: Millis = Millis::secs(10);
+pub const CONNECT_REFILL: Millis = Millis::secs(20);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pace {
@@ -405,8 +407,9 @@ impl Pace {
         Self { tokens, since }
     }
 
-    fn ready(self, now: Instant) -> bool {
-        self.refilled(now).tokens > 0
+    /// Whether as many as `turns` connections are left.
+    fn ready(self, now: Instant, turns: u8) -> bool {
+        self.refilled(now).tokens >= turns
     }
 
     fn take(self, now: Instant) -> Self {
@@ -414,10 +417,17 @@ impl Pace {
         Self { tokens: r.tokens.saturating_sub(1), since: r.since }
     }
 
-    /// When the next connection may be tried, if none may now.
-    fn next(self, now: Instant) -> Option<Instant> {
+    /// One taken that made no link, given back.
+    fn give_back(self, now: Instant) -> Self {
         let r = self.refilled(now);
-        (r.tokens == 0).then_some(r.since + CONNECT_REFILL)
+        Self { tokens: r.tokens.saturating_add(1), since: r.since }
+    }
+
+    /// When `turns` connections will be left, if fewer are now.
+    fn next(self, now: Instant, turns: u8) -> Option<Instant> {
+        let r = self.refilled(now);
+        let short = turns.saturating_sub(r.tokens);
+        (short > 0).then(|| r.since + Millis(CONNECT_REFILL.0 * u32::from(short)))
     }
 }
 
@@ -454,6 +464,7 @@ impl core::fmt::Debug for Core<'_> {
             .field("asked_for", &self.asked_for)
             .field("gatt", &self.gatt)
             .field("connects", &self.connects)
+            .field("tried", &self.tried)
             .field("scan", &self.scan)
             .field("own", &self.own)
             .field("whitelist", &self.whitelist)
@@ -503,7 +514,8 @@ impl<'a> Core<'a> {
             pending_link_went: false,
             asked_for: None,
             gatt: [Gatt::default(); MAX_PERIPHERALS],
-            connects: [Pace::FULL; MAX_PERIPHERALS],
+            connects: Pace::FULL,
+            tried: [None; MAX_PERIPHERALS],
             scan: ScanRun::default(),
             own: Own { asked: false, advertise: false },
             whitelist: Whitelist::Stale,
@@ -707,6 +719,7 @@ impl<'a> Core<'a> {
     fn fill(&mut self, now: Instant, i: usize) {
         if let Some(w) = self.goals.peripherals[i] {
             self.state.peers[i] = Some(Peer { want: w, machine: Peripheral::default() });
+            self.tried[i] = None;
             self.peer_step(now, i, peripheral::Event::Want);
         }
     }
@@ -1520,7 +1533,7 @@ impl<'a> Core<'a> {
 
     fn plan(&mut self, now: Instant) {
         self.state.centrals.settling = self.phone_updating(now) || self.state.phones.links().any(|l| now < l.settled_at());
-        self.state.centrals.paced = self.connects.map(|c| !c.ready(now));
+        self.state.centrals.paced = core::array::from_fn(|k| !self.connects.ready(now, self.turns(k)));
         let input = PlanInput {
             goals: &self.goals,
             state: &self.state,
@@ -1583,6 +1596,14 @@ impl<'a> Core<'a> {
             self.asked_link_broke = false;
             out.op = Some(op);
         }
+    }
+
+    /// The connections that must be left for peripheral `k` to be tried: its own, and one for each
+    /// other last tried before it, so that one that keeps failing leaves the rest their turn.
+    #[allow(clippy::cast_possible_truncation, reason = "at most MAX_PERIPHERALS")]
+    fn turns(&self, k: usize) -> u8 {
+        let earlier = self.state.peers.iter().zip(&self.tried).filter(|(p, tried)| p.is_some() && **tried < self.tried[k]);
+        1 + earlier.count() as u8
     }
 
     fn ready_for(&self, now: Instant, kind: OpKind) -> bool {
@@ -1648,7 +1669,8 @@ impl<'a> Core<'a> {
             if let Op::Connect(..) = op {
                 self.asked_for = whose;
                 if let Some(k) = whose {
-                    self.connects[k] = self.connects[k].take(now);
+                    self.connects = self.connects.take(now);
+                    self.tried[k] = Some(now);
                 }
             }
             return Some(op);
@@ -1746,6 +1768,10 @@ impl<'a> Core<'a> {
                 self.apply(Change::Initiate(None));
                 // The cancelled attempt's own end, whenever it comes, is nothing more.
                 if let Some(i) = self.state.centrals.initiating.take() {
+                    // Only one that ran its whole window: those cut short could come at any rate.
+                    if self.state.peers[i.slot].is_some_and(|p| !matches!(p.machine.stage, Stage::Seeking { .. })) {
+                        self.connects = self.connects.give_back(now);
+                    }
                     self.peer_step(now, i.slot, peripheral::Event::Withdrawn);
                 }
                 self.end_pending(|op| op.kind() == OpKind::Connect);
@@ -2059,7 +2085,7 @@ impl<'a> Core<'a> {
         } else {
             None
         };
-        let paced = self.state.peers.iter().zip(&self.connects).filter(|(p, _)| p.is_some_and(|p| seeking(&p))).filter_map(|(_, c)| c.next(now));
+        let paced = self.state.peers.iter().enumerate().filter(|(_, p)| p.is_some_and(|p| seeking(&p))).filter_map(|(k, _)| self.connects.next(now, self.turns(k)));
         let scan_end = self.scan.since.zip(self.goals.scan).map(|(t, g)| t + g.duration).filter(|&t| t > now && !self.scan.over);
         let marks = [self.state.chip.deadline(self.caps), self.state.phones.deadline(), self.state.pairing.until(now), pending, self.phone_mark(now), reask, busy, self.snapshot_retry, settle, scan_end];
         marks.into_iter().flatten().chain(peers).chain(backoff).chain(paced).min()

@@ -5,7 +5,8 @@ use wrist_ble::{Change, Instant, Millis, Op, ParamRange, ResetCause, SchedKind, 
 use wrist_ble::policy::engine::{Input, Tell};
 use wrist_ble::policy::phone::Ask;
 use wrist_ble::policy::goals::{Goals, Power, Want};
-use wrist_ble::policy::profile::{Profile, SecurityNeed, HEART_RATE};
+use wrist_ble::policy::peripheral::GIVE_UP;
+use wrist_ble::policy::profile::{Profile, SecurityNeed, CONCEPT2, HEART_RATE};
 use wrist_ble::policy::status::{PeerState, PhoneStatus};
 use wrist_ble_sim::fake::Note;
 use wrist_ble_sim::peers::{Answers, Keys, Os, Phone, Sensor};
@@ -516,6 +517,32 @@ fn straps_that_keep_hanging_up_leave_a_healthy_one_its_turn() {
     }
 }
 
+/// A strap and a rower whose links end as soon as they are set up: the bounded effort, checked at
+/// every step, holds with one failing and with both.
+#[test]
+fn sensors_that_keep_hanging_up_stay_within_the_bounded_effort() {
+    let failing = |s: Sensor| Sensor { hangs_up_after: Some(Millis(2_500)), ..s };
+    let strap = failing(Sensor::strap(1));
+    let rower = failing(rower(2));
+    let wants = [Some(Want { profile: HR, peer: strap.addr, priority: 0 }), Some(Want { profile: &CONCEPT2, peer: rower.addr, priority: 1 })];
+    for power in [Power::Cable, Power::Battery] {
+        for (phone, both, seed) in (0..24).map(|n| (n % 2 == 0, n % 4 < 2, n)) {
+            let mut s = Sim::new(seed);
+            s.fake.sensor_on(strap);
+            s.fake.sensor_on(rower);
+            if phone {
+                s.fake.phone_arrives(Phone::new(Os::Android, 1));
+            }
+            s.goals(Goals { peripherals: [wants[0], wants[1].filter(|_| both), None], ..on(power) });
+            s.run_for(GIVE_UP + Millis::mins(1));
+            for w in wants.iter().take(1 + usize::from(both)).flatten() {
+                let sought = submitted(&s, |op| matches!(op, Op::Connect(p, _) if *p == w.peer)).len();
+                assert!(sought >= 6, "{power:?} seed {seed}: {sought} for {:?}", w.peer);
+            }
+        }
+    }
+}
+
 /// The chip holds two centrals (HARDWARE.md). The second is linked beside the first, the console
 /// stays the first's until it leaves and is then the second's, and the watch advertises again
 /// only once both have gone.
@@ -542,5 +569,30 @@ fn a_second_phone_connects_while_the_first_is_up() {
         s.run_for(Millis::secs(5));
         assert!(matches!(s.status().phone, PhoneStatus::Discoverable { .. }), "seed {seed}: {}", s.line());
         assert!(s.fake.advertising().is_some(), "seed {seed}");
+    }
+}
+
+fn rower(n: u8) -> Sensor {
+    Sensor { service: CONCEPT2.service, characteristic: CONCEPT2.subscribe[0], ..Sensor::strap(n) }
+}
+
+/// A strap at the edge of range, beside a chosen rower that is switched off: the attempts at the
+/// rower link nothing, so take no connection from the strap.
+#[test]
+fn an_absent_rower_leaves_a_strap_its_connections() {
+    let not_live = |seed, wants| {
+        let mut s = Sim::new(seed);
+        s.fake.sensor_on(Sensor { hangs_up_after: Some(Millis::secs(15)), ..Sensor::strap(1) });
+        s.goals(Goals { workout: true, peripherals: wants, ..on(Power::Cable) });
+        (0..600).filter(|_| {
+            s.run_for(Millis::secs(1));
+            !live(&s)
+        }).count()
+    };
+    let strap = Some(Want { profile: HR, peer: Sensor::strap(1).addr, priority: 0 });
+    let absent = Some(Want { profile: &CONCEPT2, peer: rower(2).addr, priority: 1 });
+    for seed in 0..5 {
+        let (alone, beside) = (not_live(seed, [strap, None, None]), not_live(seed, [strap, absent, None]));
+        assert!(beside < alone * 3 / 2, "seed {seed}: {beside} s not live beside it, {alone} s alone");
     }
 }

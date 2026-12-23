@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::mem::{discriminant, Discriminant};
 
-use wrist_ble::{Instant, Millis, Op, OpKind, Reason};
+use wrist_ble::{AdvParams, Instant, Millis, Op, OpKind, Reason};
 use wrist_ble::policy::chip::Chip;
 use wrist_ble::policy::engine::Core;
 use wrist_ble::policy::invariants::{COMMANDS_PER_MINUTE, CONVERGE_AFTER, REACHABLE_GAP, REACHABLE_SHARE_PERCENT, REACHABLE_WINDOW, STATUS_WITHIN};
@@ -28,6 +28,8 @@ pub struct Checks {
     /// Since when the status has contradicted the truth, by what it claims.
     wrong_since: Option<(Instant, &'static str)>,
     disturbed: Instant,
+    /// The advertising last planned, and when a plan last changed it.
+    planned: Option<(Option<AdvParams>, Instant)>,
     /// When the latest of the phones' links on air came up, and how many there are.
     phone_up: Option<Instant>,
     phones: usize,
@@ -155,12 +157,14 @@ impl Checks {
     }
 
     /// Left alone, the radio reaches the plan, and the core knows it.
-    fn converges(&self, core: &Core<'_>, fake: &Fake, now: Instant) -> Result<(), String> {
-        let still = now.since(self.disturbed.max(core.settled_since));
+    fn converges(&mut self, core: &Core<'_>, fake: &Fake, now: Instant) -> Result<(), String> {
+        let planned = core.target().activities.advertising;
+        let replanned = self.planned.map_or(Instant(0), |(was, at)| if was == planned { at } else { now });
+        self.planned = Some((planned, replanned));
+        let still = now.since(self.disturbed.max(core.settled_since).max(replanned));
         if still < CONVERGE_AFTER || !fake.ready() || core.state.plan != PlanHealth::Ok {
             return Ok(());
         }
-        let planned = core.target().activities.advertising;
         let observed = core.state.radio.advertising;
         let truth = fake.activities().advertising;
         if planned != observed || observed != truth {
