@@ -1,0 +1,94 @@
+//! A start the chip refuses though its model admits it: the strap is still reached.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, Want};
+use wrist_ble::policy::profile::HEART_RATE;
+use wrist_ble::{Activities, Change, Millis, Op, SchedKind};
+use wrist_ble_sim::fake::Note;
+use wrist_ble_sim::peers::{Os, Phone, Sensor};
+use wrist_ble_sim::sim::{on, Sim};
+
+const BESIDE_STRAP_ON_CABLE: u16 = 792;
+const BESIDE_STRAP_ON_BATTERY: u16 = 1_592;
+
+fn advertising_units(a: &Activities) -> Option<u16> {
+    a.advertising.map(|a| a.interval.min().as_u16())
+}
+
+/// With `phone`, the strap is chosen beside a phone's settled link while a second phone is wanted.
+fn strap_chosen(seed: u64, power: Power, phone: bool, refuses: impl Fn(&Activities, &Change) -> bool + 'static) -> Sim {
+    let g = on(power);
+    let g = Goals { phone: PhoneGoal { beside: true, ..g.phone }, ..g };
+    let mut s = Sim::started(seed, g);
+    s.fake.sensor_on(Sensor::strap(1));
+    if phone {
+        s.fake.phone_arrives(Phone::new(Os::Android, 1));
+    }
+    s.run_for(Millis::secs(20));
+    assert_eq!(s.fake.phone_link().is_some(), phone, "seed {seed}: {}", s.line());
+    s.fake.diverge(Box::new(move |a, c| refuses(a, c).then_some(SchedKind::LengthFailed)));
+    s.goals(Goals { peripherals: [Some(Want { profile: &HEART_RATE, peer: Sensor::strap(1).addr, priority: 0 }), None, None], ..g });
+    s.run_for(Millis::secs(30));
+    s
+}
+
+fn asked(s: &Sim, pick: impl Fn(&Op) -> bool) -> usize {
+    s.fake.notes.iter().filter(|(_, n)| matches!(n, Note::Submitted { op, .. } if pick(op))).count()
+}
+
+fn linked_beside_advertising(s: &Sim, seed: u64) {
+    assert_eq!(s.fake.activities().centrals(), 1, "seed {seed}: the strap has no link: {}\n{}", s.line(), s.report());
+    assert!(s.fake.advertising().is_some() && s.core.counters.resets == 0, "seed {seed}: {}", s.line());
+    assert_eq!(asked(s, |op| *op == Op::CancelConnect), 0, "seed {seed}: an attempt was cancelled\n{}", s.report());
+}
+
+#[test]
+fn a_connect_refused_once_beside_advertising_is_made_beside_another_interval() {
+    for (power, units) in [(Power::Cable, BESIDE_STRAP_ON_CABLE), (Power::Battery, BESIDE_STRAP_ON_BATTERY)] {
+        for phone in [true, false] {
+            for seed in 0..20 {
+                let beside = Rc::new(RefCell::new(Vec::new()));
+                let tried = Rc::clone(&beside);
+                let s = strap_chosen(seed, power, phone, move |a, c| {
+                    let connect = matches!(c, Change::Initiate(Some(_)));
+                    if connect {
+                        tried.borrow_mut().push(advertising_units(a));
+                    }
+                    connect && tried.borrow().len() == 1
+                });
+                let beside = beside.borrow();
+                assert!(matches!(beside[..], [Some(first), Some(then)] if first == units && then != units), "seed {seed}: {beside:?}");
+                assert_eq!(s.core.counters.divergences, 1, "seed {seed}: the test's premise");
+                linked_beside_advertising(&s, seed);
+                assert_eq!(advertising_units(s.fake.activities()), Some(units), "seed {seed}: {}", s.line());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_connect_refused_beside_any_advertising_is_made_with_none() {
+    for power in [Power::Cable, Power::Battery] {
+        for seed in 0..20 {
+            let s = strap_chosen(seed, power, true, |a, c| matches!(c, Change::Initiate(Some(_))) && a.advertising.is_some());
+            linked_beside_advertising(&s, seed);
+        }
+    }
+}
+
+#[test]
+fn advertising_refused_leaves_the_strap_its_link() {
+    for (power, units) in [(Power::Cable, BESIDE_STRAP_ON_CABLE), (Power::Battery, BESIDE_STRAP_ON_BATTERY)] {
+        for (phone, all) in [(true, false), (true, true), (false, false)] {
+            for seed in 0..20 {
+                let s = strap_chosen(seed, power, phone, move |a, c| {
+                    matches!(c, Change::Advertise(Some(p)) if all || p.interval.min().as_u16() == units) && a.centrals() == 0
+                });
+                assert!(s.core.counters.divergences > 0, "seed {seed}: the test's premise");
+                linked_beside_advertising(&s, seed);
+            }
+        }
+    }
+}

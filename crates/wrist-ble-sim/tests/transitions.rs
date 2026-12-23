@@ -203,7 +203,11 @@ impl Schedule for NoScans {
 #[test]
 fn a_search_with_no_ordering_ends_within_its_budget() {
     let scan = ScanParams { duty: wrist_ble::ScanDuty::new(160, 80).unwrap(), active: false, duration: wrist_ble::Millis::secs(5) };
-    let from = Placed::unlinked(Activities { advertising: Some(adv(FAST)), scanning: Some(scan), ..Activities::IDLE });
+    let mut from = Placed::unlinked(Activities { advertising: Some(adv(FAST)), scanning: Some(scan), ..Activities::IDLE });
+    // Two links no peripheral holds: closing them gives the search more orderings than its budget.
+    for link in &mut from.activities.central[..2] {
+        *link = Some(wrist_ble::CentralSlot { interval: live().interval_max(), latency: 1, ce_len: live().ce_len(), offset: wrist_ble::Micros(0) });
+    }
     let plan = Plan { advertising: Some(adv(SLOW)), scanning: Some(ScanParams { duty: wrist_ble::ScanDuty::new(160, 40).unwrap(), ..scan }), links: [Some(live()); MAX_PERIPHERALS] };
     let schedule = NoScans(AtomicU32::new(0));
     let r = Rules { schedule: &schedule, ..rules(&Refused::EMPTY, false) };
@@ -418,6 +422,48 @@ fn an_initiation_advertising_can_start_beside_is_left_to_connect() {
     let r = Rules { schedule: &AdvertisesBesideAnInitiation, ..rules(&Refused::EMPTY, false) };
     let (path, _) = transition(&initiating_for(Some(0)), &Plan { advertising: Some(adv(SLOW)), ..linking(0) }, &r).unwrap();
     assert_eq!(steps(&path), [Change::Advertise(None), Change::Advertise(Some(adv(SLOW))), Change::Connected]);
+}
+
+#[test]
+fn a_new_attempt_waits_for_the_cancel_and_for_advertising() {
+    let plan = Plan { advertising: Some(adv(SLOW)), ..linking(0) };
+    // With the scan always refused, every ordering of the rest is tried, so the wait is the plan's
+    // own and not only the chip's refusal.
+    let schedule = Watched(std::sync::Mutex::new(Vec::new()));
+    let r = Rules { schedule: &schedule, ..rules(&Refused::EMPTY, false) };
+    let scan = ScanParams { duty: wrist_ble::ScanDuty::new(160, 80).unwrap(), active: false, duration: wrist_ble::Millis::secs(5) };
+    assert!(transition(&initiating_for(Some(1)), &Plan { scanning: Some(scan), ..plan }, &r).is_none());
+    let opened = schedule.0.into_inner().unwrap();
+    assert_ne!(opened, Vec::new());
+    assert!(opened.iter().all(|a| a.initiating.is_none() && a.advertising == Some(adv(SLOW))), "{opened:?}");
+}
+
+/// Admits everything but a scan's start, keeping what ran at each initiation asked of it.
+struct Watched(std::sync::Mutex<Vec<Activities>>);
+
+impl Schedule for Watched {
+    fn admit(&self, a: &Activities, change: &Change) -> Result<Admitted, SchedKind> {
+        match change {
+            Change::Scan(Some(_)) => return Err(SchedKind::NoSlot),
+            Change::Initiate(Some(_)) => self.0.lock().unwrap().push(*a),
+            Change::Connected => return Ok(Admitted { slot: Some(wrist_ble::CentralSlot { interval: live().interval_max(), latency: 1, ce_len: live().ce_len(), offset: wrist_ble::Micros(0) }), latency_scale: 1 }),
+            _ => {}
+        }
+        Ok(Admitted::AS_ASKED)
+    }
+}
+
+#[test]
+fn a_link_refused_beside_advertising_is_not_opened_ahead_of_it() {
+    let beside = advertising(Some(BESIDE));
+    let mut refused = Refused::EMPTY;
+    assert!(refused.insert(fingerprint(&beside.activities, &Change::Initiate(Some(connecting())))));
+    let r = rules(&refused, false);
+    for from in [advertising(None), beside] {
+        assert!(transition(&from, &linking(0), &r).is_none());
+        assert!(transition(&from, &Plan { advertising: Some(adv(SLOW)), ..linking(0) }, &r).is_some());
+        assert!(transition(&from, &Plan { advertising: None, ..linking(0) }, &r).is_some());
+    }
 }
 
 #[test]
