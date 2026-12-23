@@ -1,5 +1,6 @@
 //! The one description of Bluetooth the user sees: a pure function of the core's state and the
 //! time, rendered by every display alike.
+#![warn(clippy::wildcard_enum_match_arm)]
 
 use core::fmt::{self, Write};
 
@@ -73,7 +74,13 @@ impl PhoneStatus {
     pub const fn ask(self) -> Option<Ask> {
         match self {
             PhoneStatus::Pairing { ask, .. } => ask,
-            _ => None,
+            PhoneStatus::Off
+            | PhoneStatus::Fault { .. }
+            | PhoneStatus::Connected
+            | PhoneStatus::Securing
+            | PhoneStatus::Unsecured { .. }
+            | PhoneStatus::Discoverable { .. }
+            | PhoneStatus::Unreachable { .. } => None,
         }
     }
 }
@@ -155,7 +162,7 @@ pub fn status(state: &State, now: Instant) -> Status {
         // Nobody connects to a chip that is not up.
         pairing: match state.chip.state {
             Chip::Ready(_) if state.pairing.open(now) => Admission::Open { left: state.pairing.until(now).map(|t| t.since(now)) },
-            _ => Admission::Locked,
+            Chip::Off | Chip::Starting { .. } | Chip::Ready(_) | Chip::Fault { .. } => Admission::Locked,
         },
     }
 }
@@ -202,7 +209,7 @@ fn telling(link: &PhoneStatus) -> u8 {
         PhoneStatus::Connected => 3,
         PhoneStatus::Pairing { ask: None, .. } => 2,
         PhoneStatus::Unsecured { .. } => 1,
-        _ => 0,
+        PhoneStatus::Off | PhoneStatus::Fault { .. } | PhoneStatus::Securing | PhoneStatus::Discoverable { .. } | PhoneStatus::Unreachable { .. } => 0,
     }
 }
 
@@ -320,7 +327,7 @@ pub fn next_change(state: &State, now: Instant) -> Option<Instant> {
     let phone = match state.chip.state {
         Chip::Ready(_) if state.phones.any() => state.phones.links().filter_map(securing).min(),
         Chip::Ready(_) if !matches!(state.radio.advertising, Some(a) if a.connectable()) => after(state.silent_since + REACHABLE_GAP),
-        _ => None,
+        Chip::Off | Chip::Starting { .. } | Chip::Ready(_) | Chip::Fault { .. } => None,
     };
     let peers = state.peers.iter().flatten().any(|p| matches!(p.machine.stage, Stage::Live { .. })).then(|| now + LOG_GAP);
     [phone, peers, state.pairing.until(now)].into_iter().flatten().min()
@@ -335,12 +342,12 @@ impl Status {
             PhoneStatus::Pairing { ask, .. } => PhoneStatus::Pairing { ask, left: Millis(0) },
             PhoneStatus::Unsecured { .. } => PhoneStatus::Unsecured { since: Millis(0) },
             PhoneStatus::Unreachable { reason, .. } => PhoneStatus::Unreachable { reason, since: Millis(0) },
-            p => p,
+            p @ (PhoneStatus::Off | PhoneStatus::Fault { .. } | PhoneStatus::Connected | PhoneStatus::Securing | PhoneStatus::Discoverable { .. }) => p,
         };
         let peers = self.peers.map(|p| p.map(PeerStatus::shape));
         let pairing = match self.pairing {
             Admission::Open { left: Some(_) } => Admission::Open { left: Some(Millis(0)) },
-            p => p,
+            p @ (Admission::Locked | Admission::Open { left: None }) => p,
         };
         Self { phone: shape(self.phone), links: self.links.map(|l| l.map(shape)), peers, drift: Millis(0), pairing, ..*self }
     }
@@ -357,7 +364,7 @@ impl PeerStatus {
             PeerState::Quiet { .. } => PeerState::Quiet { value: None, age: Millis(0) },
             PeerState::Reconnecting { attempts, .. } => PeerState::Reconnecting { since: Millis(0), attempts },
             PeerState::Rechecking { left } => PeerState::Rechecking { left: left.map(|_| Millis(0)) },
-            s => s,
+            s @ (PeerState::Off | PeerState::Connecting | PeerState::Idle | PeerState::NoContact | PeerState::Stopped(_) | PeerState::Incompatible) => s,
         };
         Self { state, ..self }
     }
@@ -367,7 +374,16 @@ impl PeerStatus {
         let state = match self.state {
             PeerState::Live { value, age, .. } => PeerState::Live { value, age, current: true },
             PeerState::Unstable { value, age, .. } => PeerState::Unstable { value, age, current: true },
-            s => s,
+            s @ (PeerState::Off
+            | PeerState::Finding { .. }
+            | PeerState::Connecting
+            | PeerState::Idle
+            | PeerState::NoContact
+            | PeerState::Quiet { .. }
+            | PeerState::Reconnecting { .. }
+            | PeerState::Rechecking { .. }
+            | PeerState::Stopped(_)
+            | PeerState::Incompatible) => s,
         };
         Self { state, ..self }
     }

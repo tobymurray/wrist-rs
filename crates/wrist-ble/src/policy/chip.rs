@@ -1,4 +1,5 @@
 //! The chip's life as the core sees it: started, reset, given up on.
+#![warn(clippy::wildcard_enum_match_arm)]
 
 use crate::{Capabilities, ChipInfo, Instant, Millis, ResetCause};
 
@@ -128,7 +129,7 @@ impl ChipMachine {
         match self.state {
             Chip::Fault { retry_at, .. } => Some(retry_at),
             Chip::Starting { since } => Some(since + caps.start_within),
-            _ => None,
+            Chip::Off | Chip::Ready(_) => None,
         }
     }
 

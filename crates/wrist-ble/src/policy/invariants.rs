@@ -1,4 +1,5 @@
 //! The properties the core keeps, checked on the host and alarmed on the device.
+#![warn(clippy::wildcard_enum_match_arm)]
 
 use crate::{AdvParams, Instant, Millis};
 
@@ -15,10 +16,8 @@ pub const REACHABLE_ALARM: Millis = Millis::secs(10);
 /// I2: chip commands a minute, outside GATT traffic, transfers and each phone link's own asks.
 pub const COMMANDS_PER_MINUTE: u32 = 60;
 
-/// The invariants watched on the device, each with an alarm of its own. I3 is not: after the
-/// reconciler, the radio is away from the plan only while an operation is asked, in flight or
-/// waiting to be retried, which its deadline, the busy budget and the refused baseline end.
-pub const WATCHED: [Invariant; 2] = [Invariant::BoundedEffort, Invariant::Reachable];
+/// The invariants watched on the device, each with an alarm of its own.
+pub const WATCHED: [Watched; 2] = [Watched::BoundedEffort, Watched::Reachable];
 
 /// I2's alarm ends once the minute's operations are this far under the limit.
 pub const ALARM_HYSTERESIS: u32 = 10;
@@ -40,6 +39,22 @@ pub enum Invariant {
     NothingSilent,
     NoExecutorHolds,
     PeripheralsEnd,
+}
+
+/// An invariant the core's own record judges on the device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Watched {
+    Reachable,
+    BoundedEffort,
+}
+
+impl From<Watched> for Invariant {
+    fn from(w: Watched) -> Self {
+        match w {
+            Watched::Reachable => Self::Reachable,
+            Watched::BoundedEffort => Self::BoundedEffort,
+        }
+    }
 }
 
 /// What the core's own record says, for judging I1–I3 on the device, where there is no other.
@@ -73,11 +88,10 @@ impl Record {
     /// Whether `broken` is broken at `now`; `told`: its alarm was told and has not ended, so too
     /// many operations ends only [`ALARM_HYSTERESIS`] under the limit.
     #[must_use]
-    pub fn broken(&self, broken: Invariant, now: Instant, told: bool) -> bool {
+    pub fn broken(&self, broken: Watched, now: Instant, told: bool) -> bool {
         match broken {
-            Invariant::BoundedEffort => self.commands > COMMANDS_PER_MINUTE || (told && self.commands > COMMANDS_PER_MINUTE - ALARM_HYSTERESIS),
-            Invariant::Reachable => self.unreachable_from().is_some_and(|t| now >= t),
-            _ => false,
+            Watched::BoundedEffort => self.commands > COMMANDS_PER_MINUTE || (told && self.commands > COMMANDS_PER_MINUTE - ALARM_HYSTERESIS),
+            Watched::Reachable => self.unreachable_from().is_some_and(|t| now >= t),
         }
     }
 

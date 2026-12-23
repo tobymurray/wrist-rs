@@ -82,7 +82,7 @@ use wrist_ble::{
     ServiceDecl, SixDigits, ATT_MAX_MTU,
 };
 use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
-use wrist_ble::policy::invariants::Invariant;
+use wrist_ble::policy::invariants::Watched;
 use wrist_ble::policy::phone::{Ask, PhoneLink, Security, Slot, MAX_PHONES};
 use wrist_ble::policy::peripheral::Stage;
 use wrist_ble::policy::peripheral::fresh_for;
@@ -2395,40 +2395,60 @@ impl Link<'_> {
     }
 
     /// One packet from the chip: capture a reply, act on an event.
+    #[allow(clippy::too_many_lines, reason = "every event named")]
     fn handle(&mut self, p: &[u8], event: Option<RadioEvent>) {
         if let Some(RadioEvent::LinkDown { link, .. }) = event {
             pm5::disconnected(link);
         }
         #[cfg(feature = "ble-probe")]
         self.update_seen.saw(self.matrix_handle, p);
-        if let Some(e) = &event {
-            self.subscription.saw(self.shadow.state(), e);
-        }
-        match event {
-            Some(RadioEvent::Notification { link, data, .. }) => {
-                self.pm5_notification(link, data.as_slice());
-                return;
-            }
-            Some(RadioEvent::DataLength { link, tx, rx, tx_time, rx_time }) if self.is_phone(link) => return self.data_length((tx, tx_time), (rx, rx_time)),
-            // The console is the phone's: a strap's writes and subscriptions go no further.
-            Some(RadioEvent::ServerWrite { link, .. } | RadioEvent::ServerSubscribe { link, .. }) if !self.is_phone(link) => {
-                return strap_said(self.uart, link, "used the console's service, which is the phone's; ignored", None);
-            }
-            // And one central's at a time, the one linked longest.
-            Some(RadioEvent::ServerWrite { link, .. } | RadioEvent::ServerSubscribe { link, .. }) if self.console_link() != Some(link) => {
-                return self.uart.write_line("[ble] a second central used the console, which the first holds; ignored");
-            }
-            Some(RadioEvent::ServerWrite { attr: server::RX, offset, more, data, .. }) => return self.console_write(offset != 0 || more, data.as_slice()),
-            Some(RadioEvent::ServerSubscribe { attr: server::TX, .. }) => return self.set_mirror(),
-            Some(RadioEvent::LinkUp { link, role: LeConnRole::Central, .. }) => return strap_said(self.uart, link, "connected", None),
-            Some(RadioEvent::LinkUp { .. }) => return,
-            Some(RadioEvent::Pairing(PairingEvent { step: PairingStep::Numeric(_), link })) if self.is_phone(link) => return self.compare(link),
-            Some(RadioEvent::Pairing(PairingEvent { step: PairingStep::LocalKeyMissing, link })) => {
-                if let Some(c) = self.central(link) {
-                    key_notice(|k| k.refused(c.peer));
+        #[warn(clippy::wildcard_enum_match_arm)]
+        if let Some(e) = event {
+            self.subscription.saw(self.shadow.state(), &e);
+            match e {
+                RadioEvent::Notification { link, data, .. } => {
+                    self.pm5_notification(link, data.as_slice());
+                    return;
                 }
+                RadioEvent::DataLength { link, tx, rx, tx_time, rx_time } if self.is_phone(link) => return self.data_length((tx, tx_time), (rx, rx_time)),
+                // The console is the phone's: a strap's writes and subscriptions go no further.
+                RadioEvent::ServerWrite { link, .. } | RadioEvent::ServerSubscribe { link, .. } if !self.is_phone(link) => {
+                    return strap_said(self.uart, link, "used the console's service, which is the phone's; ignored", None);
+                }
+                // And one central's at a time, the one linked longest.
+                RadioEvent::ServerWrite { link, .. } | RadioEvent::ServerSubscribe { link, .. } if self.console_link() != Some(link) => {
+                    return self.uart.write_line("[ble] a second central used the console, which the first holds; ignored");
+                }
+                RadioEvent::ServerWrite { attr: server::RX, offset, more, data, .. } => return self.console_write(offset != 0 || more, data.as_slice()),
+                RadioEvent::ServerSubscribe { attr: server::TX, .. } => return self.set_mirror(),
+                RadioEvent::LinkUp { link, role: LeConnRole::Central, .. } => return strap_said(self.uart, link, "connected", None),
+                RadioEvent::LinkUp { .. } => return,
+                RadioEvent::Pairing(PairingEvent { step: PairingStep::Numeric(_), link }) if self.is_phone(link) => return self.compare(link),
+                RadioEvent::Pairing(PairingEvent { step: PairingStep::LocalKeyMissing, link }) => {
+                    if let Some(c) = self.central(link) {
+                        key_notice(|k| k.refused(c.peer));
+                    }
+                }
+                RadioEvent::Ready(_)
+                | RadioEvent::ChipReset(_)
+                | RadioEvent::Done(..)
+                | RadioEvent::LinkDown { .. }
+                | RadioEvent::Params { .. }
+                | RadioEvent::ParamsAnswered { .. }
+                | RadioEvent::ParamsUnanswered { .. }
+                | RadioEvent::Encryption { .. }
+                | RadioEvent::Pairing(_)
+                | RadioEvent::BondLost
+                | RadioEvent::Mtu(..)
+                | RadioEvent::DataLength { .. }
+                | RadioEvent::PeerParamRequest { .. }
+                | RadioEvent::ServerWrite { .. }
+                | RadioEvent::ServerSubscribe { .. }
+                | RadioEvent::Report(_)
+                | RadioEvent::ScanDone
+                | RadioEvent::EventsLost(_)
+                | RadioEvent::Unknown { .. } => {}
             }
-            _ => {}
         }
         match bluenrg2::parse(p) {
             // Replies are the driver's.
@@ -3032,23 +3052,28 @@ impl Observer for Said {
         trace::kept(kind, bytes);
     }
 
+    #[warn(clippy::wildcard_enum_match_arm)]
     fn tell(&mut self, _: wrist_ble::Instant, t: wrist_ble::policy::engine::Tell) {
         use wrist_ble::policy::engine::Tell;
-        if let Tell::BondLost(_) = t {
-            key_notice(KeyNotice::lost_bond);
-            return self.0.write_line("[ble] the phone lost its key for the watch and failed to pair again; pair again from the phone");
+        match t {
+            Tell::BondLost(_) => {
+                key_notice(KeyNotice::lost_bond);
+                self.0.write_line("[ble] the phone lost its key for the watch and failed to pair again; pair again from the phone");
+            }
+            Tell::RefusedPeerRequest(link) => {
+                self.0.write_str("[ble] refused the peripheral's request for new parameters on link 0x");
+                link.raw().to_be_bytes().into_iter().for_each(|b| self.0.write_hex8(b));
+                self.0.write_line("");
+            }
+            Tell::Alarm(broken) => {
+                self.0.write_str("[ble] alarm: ");
+                self.0.write_str(wrist_ble::policy::tally::invariant_name(broken.into()));
+                self.0.write_line(match broken {
+                    Watched::Reachable => ", no phone can find the watch",
+                    Watched::BoundedEffort => ", too many operations in a minute, phone links' own left out",
+                });
+            }
+            Tell::OldKey(_) | Tell::Divergence { .. } => {}
         }
-        if let Tell::RefusedPeerRequest(link) = t {
-            self.0.write_str("[ble] refused the peripheral's request for new parameters on link 0x");
-            link.raw().to_be_bytes().into_iter().for_each(|b| self.0.write_hex8(b));
-            return self.0.write_line("");
-        }
-        let Tell::Alarm(broken) = t else { return };
-        self.0.write_str("[ble] alarm: ");
-        self.0.write_str(wrist_ble::policy::tally::invariant_name(broken));
-        self.0.write_line(match broken {
-            Invariant::Reachable => ", no phone can find the watch",
-            _ => ", too many operations in a minute, phone links' own left out",
-        });
     }
 }
