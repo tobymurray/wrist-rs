@@ -74,13 +74,14 @@ fn link_status_is_eight_states_then_eight_handles_little_endian() {
 fn a_link_is_found_by_its_handle_among_the_connected() {
     // A handle left where no link is connected is not matched.
     let mut p = vec![2, 2, 1, 0, 0, 0, 0, 0];
-    for h in [0x0805u16, 0x0804, 0x0801, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF] {
+    for h in [0x0805u16, 0x0804, 0x0801, 0x0802, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF] {
         p.extend(h.to_le_bytes());
     }
     let links = LinkStatus::decode(&p).unwrap();
     assert_eq!(links.index(ConnHandle::new(0x0805)), Some(0));
     assert_eq!(links.index(ConnHandle::new(0x0804)), Some(1));
     assert_eq!(links.index(ConnHandle::new(0x0801)), None);
+    assert_eq!(links.index(ConnHandle::new(0x0802)), None);
     p[3] = link_status::CENTRAL;
     p.splice(14..16, 0x0807u16.to_le_bytes());
     assert_eq!(LinkStatus::decode(&p).unwrap().index(ConnHandle::new(0x0807)), Some(3));

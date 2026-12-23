@@ -384,7 +384,7 @@ impl CharHandle {
         self.0
     }
 
-    /// Its value's attribute handle, the one events name: the declaration's next.
+    /// Its value's attribute handle: the declaration's next.
     #[must_use]
     pub const fn value(self) -> u16 {
         self.0.wrapping_add(1)
