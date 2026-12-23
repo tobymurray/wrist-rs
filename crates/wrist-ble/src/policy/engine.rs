@@ -10,7 +10,7 @@ use crate::{
 use crate::policy::chip::{self, Chip, StartId};
 use crate::policy::goals::{Goals, MAX_PERIPHERALS};
 use crate::policy::invariants::{self, Watched, REACHABLE_GAP};
-use crate::policy::peripheral::{self, Ctx, Peripheral, Stage, StopReason, Then};
+use crate::policy::peripheral::{self, Ctx, Peripheral, Stage, StopReason};
 use crate::policy::phone::{self, PhoneLink, Security, Slot, Step, ASK_TO_PAIR_AFTER, MAX_PHONES, PHONE_LINK_BYTES};
 use crate::policy::plan::{self, fingerprint, Fingerprint, Menu, Pending, PlanHealth, PlanInput, Planner, Refused, Target, TransitionPlanner, Verdict};
 use crate::policy::transition::Path;
@@ -206,7 +206,6 @@ pub struct Core<'a> {
     console: Option<(ConnHandle, ConnParams)>,
     /// Busy refusals the chip may still give before it is restarted, and when one came back.
     busy: Bucket,
-    retry: [bool; MAX_PERIPHERALS],
     snapshot: bool,
     /// A snapshot failed: another is asked for then, and how many have failed running.
     snapshot_retry: Option<Instant>,
@@ -427,7 +426,6 @@ impl core::fmt::Debug for Core<'_> {
             .field("held", &self.held)
             .field("console", &self.console)
             .field("busy", &self.busy)
-            .field("retry", &self.retry)
             .field("snapshot", &self.snapshot)
             .field("snapshot_retry", &self.snapshot_retry)
             .field("snapshot_failures", &self.snapshot_failures)
@@ -474,7 +472,6 @@ impl<'a> Core<'a> {
             ended: None,
             console: None,
             busy: Bucket::FULL,
-            retry: [false; MAX_PERIPHERALS],
             snapshot: false,
             snapshot_retry: None,
             snapshot_failures: 0,
@@ -548,11 +545,7 @@ impl<'a> Core<'a> {
             Input::Answer(value, yes) => self.phone(now, phone::Event::Answer(value, yes), &mut out),
             Input::Passkey(link, key) => self.phone(now, phone::Event::Passkey(link, key), &mut out),
             Input::RefusePairing(link) => self.phone(now, phone::Event::Refuse(link), &mut out),
-            Input::Retry(i) => {
-                if let Some(r) = self.retry.get_mut(i) {
-                    *r = true;
-                }
-            }
+            Input::Retry(i) => self.peer_step(now, i, peripheral::Event::Retry),
             Input::RetryRadio => self.chip(now, chip::Event::Retry, &mut out),
             Input::StartFailed => self.chip(now, chip::Event::StartFailed, &mut out),
             Input::IntervalNow(p) => {
@@ -1467,7 +1460,7 @@ impl<'a> Core<'a> {
     fn peer_step(&mut self, now: Instant, i: usize, e: peripheral::Event) {
         let goals = self.goals;
         let radio = self.radio_up();
-        let Some(p) = self.state.peers[i].as_mut() else { return };
+        let Some(p) = self.state.peers.get_mut(i).and_then(Option::as_mut) else { return };
         let ctx = Ctx { profile: p.want.profile, peer: p.want.peer, power: goals.power, workout: goals.workout, radio };
         p.machine = p.machine.step(&ctx, now, e);
         if self.gatt[i].link != p.machine.link() {
@@ -1520,16 +1513,6 @@ impl<'a> Core<'a> {
                 }
                 (Verdict::Fits, Stage::Stopped(StopReason::RadioBusy(_))) => self.peer_step(now, i, peripheral::Event::Free),
                 _ => {}
-            }
-            if self.retry[i] {
-                match self.state.peers[i].map(|p| p.machine.stage) {
-                    Some(Stage::Stopped(_)) => {
-                        self.retry[i] = false;
-                        self.peer_step(now, i, peripheral::Event::Retry);
-                    }
-                    Some(Stage::Dropping { then: Then::Stop(_), .. }) => {}
-                    _ => self.retry[i] = false,
-                }
             }
         }
         let drift = self.target.activities.advertising != self.state.radio.advertising;
