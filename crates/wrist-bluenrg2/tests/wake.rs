@@ -2,7 +2,7 @@
 
 use wrist_bluenrg2::wake::ble::{due, scan, timing, Console, Power, State, Transfer};
 use wrist_bluenrg2::driver::Unanswered;
-use wrist_bluenrg2::wake::ble::{Outbox, LOST, RESENDS};
+use wrist_bluenrg2::wake::ble::{Outbox, Write, LOST, RESENDS};
 use wrist_ble::AdvInterval;
 use wrist_bluenrg2::wake::earliest;
 
@@ -512,15 +512,102 @@ fn an_asked_for_scan_listens_through_each_advertising_period() {
     assert_eq!(scan(None), scan(Some(timing(Power::Battery).advertise)));
 }
 
+struct Rx(wrist_bluenrg2::wake::ble::Writes);
+
+impl Rx {
+    fn arrived<'a>(&mut self, link: (u16, u64), may_be_tagged: bool, data: &'a [u8], at: u64) -> Write<'a> {
+        use wrist_ble::{ConnHandle, Instant};
+        // FNV-1a: any hash of the bytes stands in for the firmware's CRC.
+        let crc = data.iter().fold(0x811C_9DC5_u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+        self.0.arrived((ConnHandle::new(link.0), Instant(link.1)), crc, may_be_tagged, data, at, 30)
+    }
+
+    /// What of `data` runs.
+    fn take<'a>(&mut self, link: (u16, u64), may_be_tagged: bool, data: &'a [u8]) -> Option<&'a [u8]> {
+        match self.arrived(link, may_be_tagged, data, 0) {
+            Write::New(run) | Write::Doubled(run) | Write::Again(run) => Some(run),
+            Write::Dropped => None,
+        }
+    }
+}
+
+fn rx() -> Rx {
+    Rx(wrist_bluenrg2::wake::ble::Writes::default())
+}
+
+const LINK: (u16, u64) = (0x801, 1000);
+
 #[test]
 fn a_write_reported_twice_within_an_interval_is_doubled() {
-    use wrist_bluenrg2::wake::ble::{Write, Writes};
-    let mut w = Writes::default();
-    assert_eq!(w.arrived(7, false, 100, 30), Write::New);
-    assert_eq!(w.arrived(7, false, 102, 30), Write::Doubled);
-    assert_eq!(w.arrived(7, false, 140, 30), Write::New, "a short command sent again");
-    assert_eq!(w.arrived(7, false, 170, 30), Write::New, "at one interval a central can follow it");
-    assert_eq!(w.arrived(8, true, 171, 30), Write::New);
-    assert_eq!(w.arrived(8, true, 400, 30), Write::Again);
-    assert_eq!(w.arrived(8, true, 401, 30), Write::Doubled);
+    let mut rx = rx();
+    let (short, long) = (&[7; 20][..], &[8; 21][..]);
+    assert_eq!(rx.arrived(LINK, true, short, 100), Write::New(short));
+    assert_eq!(rx.arrived(LINK, true, short, 102), Write::Doubled(short));
+    assert_eq!(rx.arrived(LINK, true, short, 140), Write::New(short), "a short command sent again");
+    assert_eq!(rx.arrived(LINK, true, short, 170), Write::New(short), "at one interval a central can follow it");
+    assert_eq!(rx.arrived(LINK, true, long, 171), Write::New(long));
+    assert_eq!(rx.arrived(LINK, true, long, 400), Write::Again(long));
+    assert_eq!(rx.arrived(LINK, true, long, 401), Write::Doubled(long));
+}
+
+#[test]
+fn a_tagged_repeat_is_dropped_however_late_and_long() {
+    let mut rx = rx();
+    for data in [&b"\x81press up"[..], &[0x82; 40]] {
+        assert_eq!(rx.arrived(LINK, true, data, 100), Write::New(&data[1..]));
+        for at in [102, 200, 1000] {
+            assert_eq!(rx.arrived(LINK, true, data, at), Write::Dropped, "{at}");
+        }
+    }
+    assert_eq!(rx.arrived(LINK, true, b"\x80ping", 100), Write::New(b"ping"));
+    assert_eq!(rx.arrived(LINK, true, b"\x80ping", 102), Write::Doubled(b"ping"));
+}
+
+#[test]
+fn a_repeated_tagged_command_runs_once_and_without_its_tag() {
+    let mut rx = rx();
+    assert_eq!(rx.take(LINK, true, b"\x81press up\r\n"), Some(&b"press up\r\n"[..]));
+    assert_eq!(rx.take(LINK, true, b"\x81press up\r\n"), None);
+    assert_eq!(rx.take(LINK, true, b"\x81press up\r\n"), None, "however often it comes");
+    assert_eq!(rx.take(LINK, true, b"\x82press up\r\n"), Some(&b"press up\r\n"[..]), "sent again");
+    assert_eq!(rx.take(LINK, true, b"\xBFpress up\r\n"), Some(&b"press up\r\n"[..]));
+    assert_eq!(rx.take(LINK, true, b"\x81press up\r\n"), Some(&b"press up\r\n"[..]), "the sequence come round");
+    assert_eq!(rx.take(LINK, true, b"\x81press down\r\n"), Some(&b"press down\r\n"[..]), "another client's, at the same sequence");
+}
+
+#[test]
+fn an_untagged_write_is_taken_whole_every_time() {
+    let mut rx = rx();
+    for text in ["ping\r\n", "press up", "\u{e9}t\u{e9}", "\u{7f}", ""] {
+        assert_eq!(rx.take(LINK, true, text.as_bytes()), Some(text.as_bytes()));
+        assert_eq!(rx.take(LINK, true, text.as_bytes()), Some(text.as_bytes()), "{text:?}");
+    }
+}
+
+#[test]
+fn sequence_0_always_runs_and_starts_the_link_over() {
+    let mut rx = rx();
+    assert_eq!(rx.take(LINK, true, b"\x81ping"), Some(&b"ping"[..]));
+    for _ in 0..2 {
+        assert_eq!(rx.take(LINK, true, b"\x80ping"), Some(&b"ping"[..]));
+    }
+    assert_eq!(rx.take(LINK, true, b"\x81ping"), Some(&b"ping"[..]));
+}
+
+#[test]
+fn a_tag_is_forgotten_with_its_link() {
+    let mut rx = rx();
+    for link in [LINK, (0x801, 2000), (0x802, 2000)] {
+        assert_eq!(rx.take(link, true, b"\x81press up"), Some(&b"press up"[..]), "{link:?}");
+    }
+}
+
+#[test]
+fn an_image_keeps_every_byte_and_not_the_update_commands_repeat() {
+    let mut rx = rx();
+    assert_eq!(rx.take(LINK, true, b"\x81update 40 0\r\n"), Some(&b"update 40 0\r\n"[..]));
+    assert_eq!(rx.take(LINK, false, b"\x81update 40 0\r\n"), None);
+    for _ in 0..2 {
+        assert_eq!(rx.take(LINK, false, &[0x81; 20]), Some(&[0x81; 20][..]));
+    }
 }

@@ -12,6 +12,10 @@ spec.loader.exec_module(wrist_ble)
 answers = wrist_ble.pairing_answers
 
 
+def untagged(data):
+    return data[1:] if data[0] & 0xC0 == wrist_ble.wrist_port.TAG else data
+
+
 class FastAnswers(unittest.TestCase):
     """A watch that answers before the write's own response returns."""
 
@@ -24,7 +28,7 @@ class FastAnswers(unittest.TestCase):
 
             async def write_gatt_char(self, _uuid, data, response):
                 for command, answer in answers.items():
-                    if data.startswith(command.encode()):
+                    if untagged(data).startswith(command.encode()):
                         con.on_notify(None, (answer + '\n').encode())
 
         return Client()
@@ -78,6 +82,70 @@ class FastAnswers(unittest.TestCase):
                 mock.patch.object(wrist_ble, 'find', find), \
                 mock.patch.object(wrist_ble.asyncio, 'sleep', no_wait):
             self.assertTrue(asyncio.run(asyncio.wait_for(wrist_ble.wait_kept('watch', 2), 5)))
+
+
+class Tags(unittest.TestCase):
+    def watch(self, con, reads_tags, answers=True):
+        class Client:
+            sent = []
+
+            async def start_notify(self, _uuid, _callback):
+                pass
+
+            async def write_gatt_char(self, _uuid, data, response):
+                self.sent.append(data)
+                if not answers:
+                    return
+                if not reads_tags and data[0] >= 0x80:
+                    con.on_notify(None, b'[usb] unknown command: ?\r\n')
+                elif untagged(data) == b'ping\r\n':
+                    con.on_notify(None, b'[usb] pong\r\n')
+        return Client()
+
+    def attached(self, client, con):
+        return asyncio.run(asyncio.wait_for(wrist_ble.wrist_port.air_attach(client, con), 5))
+
+    def test_each_command_has_the_next_sequence_and_0_only_starts_a_link(self):
+        con = wrist_ble.Console(echo=lambda text: None)
+        client = self.watch(con, True)
+        self.assertIsNone(self.attached(client, con))
+
+        async def commands():
+            for _ in range(130):
+                await wrist_ble.send(client, 'press up')
+        asyncio.run(commands())
+        self.assertEqual(client.sent[0], b'\x80ping\r\n')
+        self.assertEqual({data[1:] for data in client.sent[1:]}, {b'press up\r\n'})
+        self.assertEqual([data[0] - 0x80 for data in client.sent[1:]], ([*range(1, 64)] * 3)[:130])
+        self.assertIsNone(self.attached(client, con))
+        self.assertEqual(client.sent[-1], b'\x80ping\r\n')
+
+    def test_a_watch_that_reads_no_tags_is_sent_none(self):
+        con = wrist_ble.Console(echo=lambda text: None)
+        client = self.watch(con, False)
+        self.assertIsNone(self.attached(client, con))
+        asyncio.run(wrist_ble.send(client, 'press up'))
+        self.assertEqual(client.sent, [b'\x80ping\r\n', b'ping\r\n', b'press up\r\n'])
+
+    def test_a_watch_that_reads_no_tags_and_misses_a_ping_is_still_sent_none(self):
+        con = wrist_ble.Console(echo=lambda text: None)
+        client = self.watch(con, False)
+        write = client.write_gatt_char
+
+        async def misses_the_second(uuid, data, response):
+            if len(client.sent) == 1:
+                client.sent.append(data)
+            else:
+                await write(uuid, data, response)
+        client.write_gatt_char = misses_the_second
+        self.assertIsNone(self.attached(client, con))
+        self.assertEqual(client.sent, [b'\x80ping\r\n', b'ping\r\n', b'ping\r\n'])
+
+    def test_a_ping_with_no_answer_is_asked_again_as_a_start(self):
+        con = wrist_ble.Console(echo=lambda text: None)
+        client = self.watch(con, True, answers=False)
+        self.assertFalse(asyncio.run(wrist_ble.wrist_port.air_ping(client, con, 2)))
+        self.assertEqual(client.sent, [b'\x80ping\r\n'] * 2)
 
 
 class Find(unittest.TestCase):

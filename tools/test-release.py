@@ -275,6 +275,8 @@ class Packaging(unittest.TestCase):
             b[12] = int(last, 16)
             h = bytes(reversed(b)).hex()
             self.assertEqual(tool_constant('wrist_port.py', name), f'{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}', name)
+        self.assertEqual(tool_constant('wrist_port.py', 'TAG'), int(rust('crates/wrist-bluenrg2/src/wake.rs', 'TAG'), 16))
+        self.assertEqual(tool_constant('wrist_port.py', 'SEQUENCES'), 0x100 - int(rust('crates/wrist-bluenrg2/src/wake.rs', 'TAG_BITS'), 16))
         default, header = (int(rust('crates/bluenrg2/src/lib.rs', n)) for n in ('ATT_DEFAULT_MTU', 'ATT_HEADER_LEN'))
         largest = int(rust('crates/wrist-ble/src/lib.rs', 'ATT_MAX_MTU'))
         self.assertEqual((tool_constant('wrist-ble.py', 'DEFAULT_MTU'), tool_constant('wrist-ble.py', 'ATT_HEADER')), (default, header))

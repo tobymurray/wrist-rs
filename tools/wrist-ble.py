@@ -30,8 +30,14 @@ pairing is not the radio's switch, and --command-file sends the watch's into a l
 (as `tools/wrist-session.py` reads it) with each step as a `== host` mark.
 
 The service is Nordic-UART-shaped: RX (we write, with response) 6E400002-..., TX (it
-notifies) 6E400003-.... An update is the console's own `update <len> <crc>` followed by the
-raw bytes in writes of the negotiated MTU minus three, each acknowledged before the next. On
+notifies) 6E400003-.... A write is one or more command lines, the last one's newline optional.
+An update is the console's own `update <len> <crc>` followed by the
+raw bytes in writes of the negotiated MTU minus three, each acknowledged before the next. The chip
+can report one write twice, so a client may put a tag before a command: one byte, 0x80 plus a
+sequence from 0 to 63, which no UTF-8 text starts with. The watch takes the tag off, and drops a write
+with a sequence of 1 to 63 that is the same, tag and all, as the one before it on the link. Sequence 0
+always runs: a client starts with it, on `ping`, since another may have used the link before it, then
+counts 1 to 63 and round to 1. An image's bytes carry no tag. On
 BlueZ, which connects at 30 ms, the tool first asks the watch for 15 ms on this connection
 (`ble interval now 12 12`). After the reset it connects again and waits for `state boot`:
 the new image keeps itself once an encrypted link is up, which is how an update without a
@@ -295,16 +301,6 @@ async def answered(attaching):
         return False
 
 
-async def pinged(client, con, tries=3):
-    """Whether `ping` is answered on a link already subscribed."""
-    for _ in range(tries):
-        since = len(con.lines)
-        await asyncio.wait_for(send(client, "ping"), 5)
-        if await con.wait_for(["pong"], 1, since):
-            return True
-    return False
-
-
 async def asked(ask, prompt):
     """`ask(prompt)` in a thread of its own, which Ctrl-C does not wait for as it waits for the executor's."""
     import threading
@@ -394,7 +390,7 @@ async def pair_by_hand(name, port, watch_answer="ask", ask=read_answer, adapter=
             if outcome == "[ble] paired" and not ok:
                 # The first write can wait out the pairing and give up; the bond is there now, and the
                 # subscription still held.
-                ok = await answered(pinged(client, con))
+                ok = await answered(wrist_port.air_ping(client, con, 3))
             if ok:
                 print("-- the console answered over the bonded link", flush=True)
         paired = ok and outcome == "[ble] paired"
