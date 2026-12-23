@@ -8,6 +8,7 @@ description = "The BlueNRG-2 as the Bluetooth core sees it: its limits, its link
 
 [dependencies]
 bluenrg2.workspace = true
+gatt-values.workspace = true
 wrist-ble.workspace = true
 embassy-futures = "0.1.2"
 embedded-hal.workspace = true

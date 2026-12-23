@@ -75,6 +75,7 @@ use bluenrg2::{
 use core::fmt::Write as _;
 use wrist_bluenrg2::console::{self, unanswered, StrapAddress};
 use wrist_logic::debrief::Strap;
+use gatt_values::battery::Level as BatteryLevel;
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::Omitted;
 use wrist_ble::{
@@ -144,7 +145,7 @@ const TX_POWER: [u8; 2] = [0x01, 0x04];
 /// `HCI_SET_EVENT_MASK` (Core Vol 4 Part E 7.3.1).
 const EVENT_MASK: [u8; 8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xBF, 0x3D];
 static DEVICE_INFORMATION: [CharDecl; 3] = server::device_information(crate::version::BUILD_ID.as_bytes());
-static SERVICES: [ServiceDecl; 2] = server::services(&DEVICE_INFORMATION);
+static SERVICES: [ServiceDecl; 3] = server::services(&DEVICE_INFORMATION);
 static SERVER: ServerTable = ServerTable { services: &SERVICES };
 /// Until an exchange raises it.
 const DEFAULT_MTU: usize = bluenrg2::ATT_DEFAULT_MTU;
@@ -252,8 +253,11 @@ static REQUESTS: Channel<CriticalSectionRawMutex, Request, 4> = Channel::new();
 /// A line from the central's RX and its length.
 type Line = ([u8; 192], usize);
 /// Raised by other tasks that leave the loop work it cannot see coming: console output for a
-/// subscribed central. The loop clears it before it reads that state.
+/// subscribed central, or a new charge for Battery Level. The loop clears it before it reads that
+/// state.
 static WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// The charge the face shows, which Battery Level holds; `None` before the gauge is read.
+static BATTERY: Mutex<CriticalSectionRawMutex, Cell<Option<BatteryLevel>>> = Mutex::new(Cell::new(None));
 /// Console output for the central, filled while [`MIRROR`] is set.
 static OUT: Pipe<CriticalSectionRawMutex, 4096> = Pipe::new();
 /// Raised as room opens in [`OUT`] or the mirror stops, for [`room`].
@@ -326,6 +330,14 @@ static CORE_RESTARTS: AtomicU32 = AtomicU32::new(0);
 
 /// Signalled when [`PROVEN`] first becomes true.
 static PROVEN_NOW: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// The face shows `percent`, which Battery Level then holds.
+pub fn battery(percent: Option<u8>) {
+    let level = percent.and_then(BatteryLevel::new);
+    if BATTERY.lock(|b| b.replace(level)) != level {
+        WAKE.signal(());
+    }
+}
 
 /// An encrypted link has been up this boot (the heartbeat keeps an update on it).
 pub fn proven() -> bool {
@@ -1032,6 +1044,8 @@ struct Link<'d> {
     finish_transfer: bool,
     /// The next console notification may go at this instant ([`CONSOLE_PACE`]).
     console_at: Instant,
+    /// The Battery Level the chip holds, since it last built the server.
+    battery: Option<BatteryLevel>,
     outbox: Outbox<{ server::CONSOLE_NOTIFY_LEN }>,
     scanner: scan::Scanner,
     seen: Seen,
@@ -1087,6 +1101,7 @@ impl<'d> Link<'d> {
             last_data: Instant::from_ticks(0),
             finish_transfer: false,
             console_at: Instant::from_ticks(0),
+            battery: None,
             outbox: Outbox::default(),
             scanner: scan::Scanner::default(),
             seen: Seen::default(),
@@ -1161,6 +1176,7 @@ impl Link<'_> {
             }
             self.shadow.timing(now_ms(), timing.0, timing.1);
             self.console_tick().await;
+            self.battery_tick().await;
             self.resync().await;
             #[cfg(feature = "ble-probe")]
             if self.storm > 0 && !self.shadow.issuing() {
@@ -1603,12 +1619,26 @@ impl Link<'_> {
             return self.fail("a step `ble probe fail starts` failed");
         }
         self.chip.serve(handles);
+        self.battery = None;
         self.uart.write_str("[ble] up: ST stack, address ");
         write_address(self.uart, bluenrg2::Address { kind: AddrKind::RANDOM, addr: BdAddr(addr) });
         self.uart.write_line(if central { ", peripheral and central" } else { ", peripheral only" });
         self.list_bonds(Listed::Asked).await;
         self.shown = None;
         self.show();
+    }
+
+    /// Battery Level to the charge the face shows; the chip notifies a subscribed central.
+    async fn battery_tick(&mut self) {
+        let Some(level) = BATTERY.lock(|b| b.get()) else { return };
+        if self.battery == Some(level) {
+            return;
+        }
+        let set = self.chip.server().and_then(|h| h.get(server::BATTERY_LEVEL));
+        let Some(c) = set.and_then(|(service, char)| gatt::set_value(service, char, &<[u8; 1]>::from(level))) else { return };
+        if self.exchange(c.opcode, c.params()).await.is_ok_and(|r| r.status.is_success()) {
+            self.battery = Some(level);
+        }
     }
 
     /// Console output to a subscribed central, one notification per pass.

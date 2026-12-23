@@ -1,5 +1,7 @@
-//! The watch's GATT server: Device Information, and the console in the Nordic UART Service's shape.
+//! The watch's GATT server: Device Information, the console in the Nordic UART Service's shape,
+//! and the battery.
 
+use gatt_values::battery;
 use wrist_ble::bt_hci::uuid::BluetoothUuid128;
 use wrist_ble::policy::phone::{PhoneLink, Security};
 use wrist_ble::policy::State;
@@ -54,16 +56,31 @@ pub const CONSOLE: ServiceDecl = ServiceDecl {
     ],
 };
 
+/// The Battery Service: the charge the face shows, read or notified.
+pub const BATTERY: ServiceDecl = ServiceDecl {
+    name: "battery",
+    uuid: BluetoothUuid::from_u16(battery::SERVICE),
+    chars: &[CharDecl {
+        uuid: BluetoothUuid::from_u16(battery::Level::UUID),
+        props: Props::READ.with(Props::NOTIFY),
+        permission: Permission::Open,
+        max_len: 1,
+        value: &[],
+    }],
+};
+
 /// The watch's services, in the order the driver adds them, with `device_information`'s
-/// characteristics.
+/// characteristics. A service added later goes last, so that the handles a central has cached
+/// for the others stay theirs.
 #[must_use]
-pub const fn services(device_information: &'static [CharDecl; 3]) -> [ServiceDecl; 2] {
-    [ServiceDecl { name: "Device Information", uuid: DEVICE_INFORMATION, chars: device_information }, CONSOLE]
+pub const fn services(device_information: &'static [CharDecl; 3]) -> [ServiceDecl; 3] {
+    [ServiceDecl { name: "Device Information", uuid: DEVICE_INFORMATION, chars: device_information }, CONSOLE, BATTERY]
 }
 
-/// RX and TX in the table [`services`] gives.
+/// RX, TX and Battery Level in the table [`services`] gives.
 pub const RX: ServerAttr = ServerAttr(3);
 pub const TX: ServerAttr = ServerAttr(4);
+pub const BATTERY_LEVEL: ServerAttr = ServerAttr(5);
 
 /// Whether the console's link is subscribed to TX: by its own write, or by its bond's, read back
 /// once the link is encrypted (HARDWARE.md). The console is one, and the phone link held longest

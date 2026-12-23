@@ -1,14 +1,15 @@
-//! The watch's GATT server: the console where RX and TX say it is, and each service named.
+//! The watch's GATT server: the console where RX and TX say it is, the battery where Battery
+//! Level says it is, and each service named.
 
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::Lost;
 use wrist_ble::{Cccd, CharDecl, ConnHandle, Instant, RadioEvent, ServerTable, ServiceDecl};
 use wrist_bluenrg2::shadow::Shadow;
-use wrist_bluenrg2::wake::ble::server::{device_information, services, Subscription, CONSOLE, RX, TX};
+use wrist_bluenrg2::wake::ble::server::{device_information, services, Subscription, BATTERY, BATTERY_LEVEL, CONSOLE, RX, TX};
 use wrist_bluenrg2::INFO;
 
 static DIS: [CharDecl; 3] = device_information(b"0123456789ab");
-static SERVICES: [ServiceDecl; 2] = services(&DIS);
+static SERVICES: [ServiceDecl; 3] = services(&DIS);
 
 #[test]
 fn rx_and_tx_are_the_consoles_characteristics_in_the_table() {
@@ -18,8 +19,16 @@ fn rx_and_tx_are_the_consoles_characteristics_in_the_table() {
 }
 
 #[test]
+fn battery_level_is_the_battery_services_characteristic_in_the_table() {
+    let table = ServerTable { services: &SERVICES };
+    assert_eq!(table.get(BATTERY_LEVEL), Some(&BATTERY.chars[0]));
+    assert_eq!(BATTERY.uuid, wrist_ble::BluetoothUuid::from_u16(0x180F));
+    assert_eq!(BATTERY.chars[0].uuid, wrist_ble::BluetoothUuid::from_u16(0x2A19));
+}
+
+#[test]
 fn each_service_has_the_name_a_failed_start_gives_it() {
-    assert_eq!(SERVICES.map(|s| s.name), ["Device Information", "console"]);
+    assert_eq!(SERVICES.map(|s| s.name), ["Device Information", "console", "battery"]);
 }
 
 const BOOTED: &[u8] = &[0x04, 0xFF, 0x03, 0x01, 0x00, 0x01];

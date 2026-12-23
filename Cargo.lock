@@ -704,6 +704,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "gatt-values"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8b01c68c7dadd00e38bf59cbfd348392100e9f468e6e482dc58ad2ff5c3f7ae"
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2312,6 +2318,7 @@ dependencies = [
  "embassy-futures",
  "embedded-hal 1.0.0",
  "embedded-hal-async",
+ "gatt-values 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "proptest",
  "wrist-ble",
 ]

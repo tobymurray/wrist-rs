@@ -1508,6 +1508,8 @@ async fn read_power(
     power::note_reading(&s);
     let gauge = s.soc_raw.map(pmic::soc_percent);
     let pct = shown.reading(gauge, power::external_input(), s.chg_status2.map(wrist_logic::power::charge_done));
+    #[cfg(feature = "ble")]
+    ble::battery(pct);
     if let (Some(p), Some(g)) = (pct, gauge) {
         if p != g {
             let mut l = uart.lines();
