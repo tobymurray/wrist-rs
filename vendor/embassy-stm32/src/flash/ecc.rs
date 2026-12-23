@@ -251,19 +251,17 @@ pub(super) fn half_word_reads<R>(f: impl FnOnce() -> R) -> R {
     res
 }
 
-/// NMI handler. A double ECC error raised by a flash read of the driver makes the read return
-/// [`Error::Ecc`]; one raised while it writes a program operation's data is cleared. Any other
-/// NMI panics.
-#[cfg(all(feature = "rt", flash_ecc_nmi))]
-#[allow(non_snake_case)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn NonMaskableInt() {
+/// wrist-rs: for the application's `NonMaskableInt`, which upstream defines here: whether the NMI
+/// was a double ECC error of a read or a program by the driver, now cleared.
+#[cfg(flash_ecc_nmi)]
+pub fn nmi_handled() -> bool {
     use core::sync::atomic::Ordering::Relaxed;
 
     if ARMED.load(Relaxed) && family::ecc_double_error() {
         family::ecc_clear();
         ECC_ERROR.store(true, Relaxed);
+        true
     } else {
-        panic!("NMI");
+        false
     }
 }

@@ -14,20 +14,22 @@ cortex-m-rt = "0.7.7"
 cortex-m = { version = "0.7.9", features = ["critical-section-single-core"] }
 embassy-stm32 = { version = "0.6.0", features = ["stm32u5a5qj", "unstable-pac"] }
 embassy-boot-stm32 = "0.8.0"
-embassy-sync = "0.8.0"
+embassy-sync = "0.9.0"
 wrist-board = { path = "../../crates/wrist-board" }
 wrist-flash = { path = "../../crates/wrist-flash" }
 
 # The application's HAL and pins (../standalone-boot/Cargo.toml).
 [patch.crates-io]
 embassy-stm32 = { path = "../../vendor/embassy-stm32" }
-embassy-sync = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
-embassy-futures = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
-embassy-hal-internal = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
-embassy-embedded-hal = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
-embassy-crypto = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
-embassy-usb-driver = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
-embassy-usb-synopsys-otg = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
+embassy-boot = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-boot-stm32 = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-sync = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-futures = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-hal-internal = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-embedded-hal = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-crypto = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-usb-driver = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-usb-synopsys-otg = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
 
 [[bin]]
 name = "wrist-loader"

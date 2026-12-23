@@ -2,9 +2,10 @@
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU8, Ordering};
 
-use embassy_sync::blocking_mutex::{raw::ThreadModeRawMutex, Mutex as BlockingMutex};
+use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_sync::signal::Signal;
+use mutex::raw_impls::single_core_thread_mode::ThreadModeRawMutex;
 use wrist_logic::maybe::Maybe;
 use wrist_logic::time::alarm::minute_of_day;
 use wrist_logic::wear::WearOrientation;

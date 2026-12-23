@@ -200,7 +200,7 @@ impl Uart {
             if TRACK_SLEEP.load(Ordering::Relaxed) {
                 TX_GUARD.lock(|g| {
                     let mut g = g.borrow_mut();
-                    if g.as_ref().is_none() { *g = Maybe::Full(embassy_stm32::rcc::WakeGuard::new(embassy_stm32::rcc::StopMode::Stop1)); }
+                    if g.as_ref().is_none() { *g = Maybe::Full(embassy_stm32::rcc::WakeGuard::new(embassy_stm32::rcc::PowerMode::Sleep)); }
                 });
             }
             unsafe { modify32(USART3_BASE + USART_CR1, USART_CR1_TCIE, USART_CR1_TXFNFIE) };

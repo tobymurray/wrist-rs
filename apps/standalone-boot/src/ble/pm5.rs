@@ -27,7 +27,7 @@ pub(crate) fn sample(now_ms: u64) -> Option<Sample> {
 /// The PM5 as the core last reported it, before the freshness of its status is weighed
 /// ([`RowerState::fresh`]).
 pub(crate) fn shown() -> RowerState {
-    SHOWN.lock(Cell::get)
+    SHOWN.lock(|c| c.get())
 }
 
 fn show(next: RowerState) {

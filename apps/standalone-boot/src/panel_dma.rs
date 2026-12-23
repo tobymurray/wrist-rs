@@ -3,7 +3,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use embassy_stm32::rcc::{StopMode, WakeGuard};
+use embassy_stm32::rcc::{PowerMode, WakeGuard};
 use embassy_time::{Duration, Instant, Timer};
 use wrist_display::panel::dma::{self, Builder, Bus, Frame, Memory};
 use wrist_display::panel::{timing, Rotation, GCK_EDGES, LINES};
@@ -336,7 +336,7 @@ pub async fn scan(fb: Option<&[u8]>, dirty: &[bool; LINES], rotation: Rotation) 
         return Err(());
     };
     LAST_LIST_CYCLES.store(cost.busy.wrapping_add(crate::busy::cycles().wrapping_sub(step)).wrapping_sub(filled), Ordering::Relaxed);
-    let sleep = WakeGuard::new(StopMode::Stop1);
+    let sleep = WakeGuard::new(PowerMode::Sleep);
     let start = unsafe { begin(&bus, &frame, d_at) };
     let mut running = Running(true);
     cost.end_step(step);

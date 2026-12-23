@@ -37,6 +37,9 @@ mod asynch;
 mod cache;
 mod common;
 mod ecc;
+// wrist-rs: see WRIST-PATCHES.md.
+#[cfg(flash_ecc_nmi)]
+pub use ecc::nmi_handled;
 #[cfg(flash_edata)]
 mod edata;
 #[cfg(eeprom)]

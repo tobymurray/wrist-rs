@@ -227,6 +227,9 @@ pub(crate) struct StopRestore {
     latency: u8,
     /// The flash latency the wake-up clock needs in range 4, if higher than `latency`.
     wake_latency: Option<u8>,
+    /// wrist-rs: the MSIS range, if above the 24 MHz that hardware lowers it to at a Stop exit
+    /// (RM0456 11.8.2, `MSISRANGE`).
+    msis_range: Option<Msirange>,
 }
 
 #[cfg(feature = "low-power")]
@@ -254,6 +257,20 @@ impl StopRestore {
             boost: vosr.boosten(),
             latency,
             wake_latency: (wake_latency > latency).then_some(wake_latency),
+            msis_range: {
+                let icscr1 = RCC.icscr1().read();
+                (icscr1.msirgsel() == Msirgsel::Icscr1 && msirange_to_hertz(icscr1.msisrange()).0 > 24_000_000)
+                    .then_some(icscr1.msisrange())
+            },
+        }
+    }
+
+    /// wrist-rs: see [`super::leave_hse_and_plls_off_after_stop`].
+    pub(super) fn leave_hse_and_plls_off(&mut self) {
+        assert!(matches!(self.sw, Sysclk::Msis | Sysclk::Hsi));
+        self.cr.set_hseon(false);
+        for n in 0..3 {
+            self.cr.set_pllon(n, false);
         }
     }
 
@@ -295,6 +312,16 @@ impl StopRestore {
         if self.boost && !PWR.vosr().read().boosten() {
             PWR.vosr().modify(|w| w.set_boosten(true));
             while !PWR.vosr().read().boostrdy() {}
+        }
+
+        // wrist-rs: before anything runs from the MSIS again. The voltage range that allows it is
+        // back, and `FLASH_ACR` holds the latency for it or a higher one.
+        if let Some(range) = self.msis_range
+            && s.msison()
+            && RCC.icscr1().read().msisrange() != range
+        {
+            RCC.icscr1().modify(|w| w.set_msisrange(range));
+            while !RCC.cr().read().msisrdy() {}
         }
 
         RCC.cr().modify(|w| {

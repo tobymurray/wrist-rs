@@ -51,7 +51,7 @@ compile_error!(
 );
 
 use core::mem;
-use core::sync::atomic::{Ordering, compiler_fence};
+use core::sync::atomic::{AtomicUsize, Ordering, compiler_fence};
 
 use cortex_m::peripheral::SCB;
 use critical_section::CriticalSection;
@@ -69,6 +69,50 @@ foreach_interrupt! {
         unsafe fn $irq() {
         }
     };
+}
+
+/// wrist-rs: a Stop entry or exit, for [`set_stop_observer`].
+#[derive(Clone, Copy)]
+pub enum StopEvent {
+    /// Stop is about to be entered.
+    Enter,
+    /// A Stop exit that `PWR.SR.STOPF` confirmed.
+    Exit {
+        /// `PWR.CR1.LPMS` at the exit.
+        lpms: u8,
+    },
+    /// The clocks are back after an `Exit`.
+    Restored,
+    /// No Stop mode is allowed, so the core waits for an interrupt in Sleep.
+    Sleep {
+        /// Peripherals holding the core out of every Stop mode.
+        stop1_holds: u32,
+        /// Peripherals holding it out of Stop 2.
+        stop2_holds: u32,
+    },
+    /// The end of a `Sleep`.
+    Woke,
+}
+
+static STOP_OBSERVER: AtomicUsize = AtomicUsize::new(0);
+
+/// wrist-rs: what the LPTIM time driver saw, for diagnosing late wakes (`WRIST-PATCHES.md`).
+#[cfg(all(feature = "_lp-time-driver", any(lptim_v2a, lptim_v2b)))]
+pub use crate::time_driver::stats as time_driver_stats;
+
+/// wrist-rs: `f` runs at each Stop entry and confirmed exit, inside the critical section
+/// around Stop, so it must be short and never block.
+pub fn set_stop_observer(f: fn(StopEvent)) {
+    STOP_OBSERVER.store(f as usize, Ordering::Relaxed);
+}
+
+pub(crate) fn notify_stop(event: StopEvent) {
+    let p = STOP_OBSERVER.load(Ordering::Relaxed);
+    if p != 0 {
+        // SAFETY: only `set_stop_observer` stores here, always a `fn(StopEvent)`.
+        let f: fn(StopEvent) = unsafe { mem::transmute::<usize, fn(StopEvent)>(p) };
+        f(event);
+    }
 }
 
 /// Select `mode` for the next deep sleep. `mode` is a Stop mode.
@@ -186,7 +230,21 @@ fn exit_stop(cs: CriticalSection) {
     #[cfg(any(stm32wb, stm32wl5x))]
     let lock = crate::hsem::get_hsem(3).blocking_lock(0);
 
+    // wrist-rs: told before the clocks are restored, so the observer can time that.
+    #[cfg(any(stm32u5, stm32u3))]
+    let stopped = crate::pac::PWR.sr().read().stopf();
+    #[cfg(any(stm32u5, stm32u3))]
+    if stopped {
+        let lpms = crate::pac::PWR.cr1().read().lpms().to_bits();
+        notify_stop(StopEvent::Exit { lpms });
+    }
+
     crate::rcc::stop_exit(cs);
+
+    #[cfg(any(stm32u5, stm32u3))]
+    if stopped {
+        notify_stop(StopEvent::Restored);
+    }
 
     #[cfg(any(stm32wb, stm32wl5x))]
     drop(lock);
@@ -323,6 +381,8 @@ fn configure_pwr(cs: CriticalSection) -> bool {
         #[cfg(not(any(stm32l0, stm32f4)))]
         trace!("low power: enter stop: {:?}", mode);
 
+        notify_stop(StopEvent::Enter);
+
         scb.set_sleepdeep();
 
         true
@@ -356,6 +416,11 @@ fn wfi_from_ram() {
 /// with the PAC directly.
 pub unsafe fn sleep(cs: CriticalSection) {
     let stop = configure_pwr(cs);
+    #[cfg(any(stm32u5, stm32u3))]
+    if !stop {
+        let (stop1_holds, stop2_holds) = crate::rcc::stop_holds(cs);
+        notify_stop(StopEvent::Sleep { stop1_holds, stop2_holds });
+    }
 
     // Only flush defmt if we are actually going into Stop. Avoids flush on every tiny WFE
     #[cfg(feature = "low-power-defmt-flush")]
@@ -389,6 +454,11 @@ pub unsafe fn sleep(cs: CriticalSection) {
         // state. The next `embassy-crypto-rng` draw reinitializes it.
         #[cfg(feature = "embassy-crypto-rng")]
         crate::rng::driver::on_stop_exit();
+    }
+
+    #[cfg(any(stm32u5, stm32u3))]
+    if !stop {
+        notify_stop(StopEvent::Woke);
     }
 
     #[cfg(stm32wba)]

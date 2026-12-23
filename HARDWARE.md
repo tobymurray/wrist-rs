@@ -541,7 +541,7 @@ no interrupt, with TIM1 to TIM4, to write the panel's bus
 | macOS asks "Allow accessory to connect?" for a new USB device | OBSERVED; until it is allowed the console does not appear. |
 | The stock kernel also exposes a CDC console on the data cable, prompt `una> ` with ANSI colour | OBSERVED by the host logger opening `/dev/cu.usbmodem2061317256412` while stock was running. Not used; noted so a stray `una>` in a log is not mistaken for this image. |
 | **The device task must never be starved for more than a few milliseconds**: a host's `SET_ADDRESS` status stage and its retries are over in tens of ms, and a reset it then sends while `embassy-usb` 0.6 is inside a control transfer is never serviced, since the control path has no bus poll beside it | **MEASURED** (the watch's own log on the dev tool): with synchronous UART output at 9600 baud (1 ms/byte; three 2.5 KiB reports in the first 10 s), `SET_ADDRESS` goes unanswered, then `GINTSTS` holds `USBRST` + `ENUMDNE` pending for hours with `DCFG.DAD` = 1, and no re-plug clears it. So UART output is interrupt-driven, the panel frame yields per line, and the console service rebuilds the link if a reset sits unserviced for 500 ms. |
-| `embassy-usb-synopsys-otg` 0.3.3 (what `embassy-stm32` 0.6.0 pins) reports a stale `USBSUSP` after a reset as a Suspend event, which parks `embassy-usb` in `wait_resume` where SETUP packets are ignored until the next reset or resume | CONFIRMED in source; the driver on `main` (0.4.0) clears `USBSUSP` when it services `USBRST`/`ENUMDNE`. Seen in the watch's log ("reset" then "suspend" at the same ms). With the executor responsive the flag is not stale, and the service task's rebuild covers the rest. |
+| `embassy-usb-synopsys-otg` 0.3.3 reports a stale `USBSUSP` after a reset as a Suspend event, which parks `embassy-usb` in `wait_resume` where SETUP packets are ignored until the next reset or resume | CONFIRMED in source; 0.4.0 and later, which the image uses, clear `USBSUSP` when it services `USBRST`/`ENUMDNE`. Seen in the watch's log ("reset" then "suspend" at the same ms). With the executor responsive the flag is not stale, and the service task's rebuild covers the rest. |
 
 ## Power and reset domain (sheets 5 and 6, PCA9420 datasheet Rev 4.2)
 
@@ -634,12 +634,12 @@ prescaler (1,024 Hz) each wait takes about 3 ms and stalls the executor for up t
 
 The buttons are EXTI lines: PD4/EXTI4 Up, PA5/EXTI5 Down, PD8/EXTI8 Back and PD15/EXTI15
 Select. On battery the image uses Stop2. With USB or an unknown input its own guard holds
-the HAL's Stop1 refcount, so the core enters no Stop mode and waits in Sleep, which keeps
+the HAL's Sleep refcount, so the core enters no Stop mode and waits in Sleep, which keeps
 the USB device answering (MEASURED: no Stop exit on USB, every wait a Sleep
-under one Stop1 hold). The HAL's blanket idle clock-enable lock, which would keep the core
+under one such hold). The HAL's blanket idle clock-enable lock, which would keep the core
 in Stop1 for good, is dropped on U5, whose peripheral registers are retained in Stop2 (ST
-AN5371, AN5652); active transfers keep their guards, and raw debug-UART output holds Stop1
-until it drains. **MEASURED**: on battery the image wakes about 40 times a minute (the 2 s
+AN5371, AN5652); active transfers keep their guards, and raw debug-UART output holds the core
+in Sleep until it drains. **MEASURED**: on battery the image wakes about 40 times a minute (the 2 s
 overflow, the watchdog's feed, then every 8 s, the minute's redraw and the face's timers; 39.2
 worn for 71 min with 17 presses), spends about 99.7 % of the time in Stop2, and restores its clocks
 in 0.12 ms an exit. A lit face wakes the core only to turn its light off: sampling the
@@ -654,8 +654,10 @@ flash phase, feeds it as it goes. **MEASURED** on USB: with no press, the button
 3.7 times a minute, against 7.5 with an 8 s feed; the wakes this saves on battery are not
 yet measured.
 
-Every Stop exit on U5 re-runs the HAL's whole clock initialisation from a saved
-configuration: HSE and the PLLs stop in any Stop mode and come back only that way.
+HSE and the PLLs stop in any Stop mode, and hardware brings MSIS back at 24 MHz when it ran
+faster (RM0456, `MSISRANGE`), so every Stop exit turns on again what ran before the entry and
+puts MSIS back at 48 MHz. The 0.12 ms above was measured when the HAL re-ran its whole clock
+initialisation instead.
 
 **MEASURED**: a write to `LPTIM4_DIER` takes effect only when `DIEROK` sets, about 70 to
 200 us later, and entering Stop 2 with a `CCIE` enable still in flight loses compare
@@ -676,7 +678,7 @@ leaves one in the last quarter of the next period to run an overflow late, up to
 
 If the backup domain does not show the LSE running at boot, the image starts it in bypass,
 the RTC, and `LSESYSEN`, then waits for `LSESYSRDY`, before the HAL copies the domain
-(`rtc::prepare`); with no ready LSE the LPTIM4 time driver and LPTIM1 run from the LSI.
+(`rtc::prepare`); with no LSE ready and routed the LPTIM4 time driver and LPTIM1 run from the LSI.
 LPTIM4 counts the LSE only with `LSESYSEN` set (RM0456 11.4.7). **MEASURED** after a PMIC
 hard reset, with an image that started the LSE and RTC but not `LSESYSEN` (0.3.1 and the
 0.4 candidate): `RCC_BDCR` `0x0800A107` after `embassy_stm32::init`, LPTIM4's counter

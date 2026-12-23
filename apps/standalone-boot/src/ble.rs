@@ -110,7 +110,7 @@ use crate::uart::Uart;
 use crate::update::FlashMutex;
 
 bind_interrupts!(struct Irqs {
-    EXTI9 => exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI9>;
+    EXTI9 => exti::InterruptHandler<peripherals::EXTI9>;
     GPDMA1_CHANNEL2 => dma::InterruptHandler<peripherals::GPDMA1_CH2>;
     GPDMA1_CHANNEL3 => dma::InterruptHandler<peripherals::GPDMA1_CH3>;
 });
@@ -581,7 +581,7 @@ pub async fn write_status(uart: Uart) {
 
 /// What went wrong and how often, as the core judged it.
 pub fn write_counts(uart: Uart) {
-    let _ = TALLY.lock(Cell::get).get().unwrap_or(Tally::NEW).write_line(&mut Text(uart), now_ms());
+    let _ = TALLY.lock(|c| c.get()).get().unwrap_or(Tally::NEW).write_line(&mut Text(uart), now_ms());
     uart.write_line("");
 }
 
@@ -598,7 +598,7 @@ async fn write_radio(uart: Uart) {
         _ => "failed to start (see the log; `ble on` retries)",
     });
     if STATE.load(Ordering::Relaxed) == STATE_CONNECTED {
-        uart.write_str(if PHONE.lock(Cell::get) == PhoneStatus::Connected { ", encrypted" } else { ", NOT encrypted" });
+        uart.write_str(if PHONE.lock(|c| c.get()) == PhoneStatus::Connected { ", encrypted" } else { ", NOT encrypted" });
         match INTERVAL.load(Ordering::Relaxed) {
             0 => uart.write_str(", interval unknown"),
             units => {
@@ -657,7 +657,7 @@ async fn write_radio(uart: Uart) {
     n(" restarts ", &CORE_RESTARTS);
     uart.pace().await;
     n(", shadow disagreements ", &SHADOW);
-    match KEY.lock(Cell::get) {
+    match KEY.lock(|c| c.get()) {
         KeyNotice::None => {}
         KeyNotice::OldKey(address, n) => {
             uart.write_str("; refused for an old key: ");
@@ -707,7 +707,7 @@ const PAIRING_OPEN: u32 = u32::MAX;
 
 /// The face's pointer to the Bluetooth page: a pairing key notice, or the radio held after a fault.
 pub fn see_page() -> bool {
-    KEY.lock(Cell::get).shown() || STATE.load(Ordering::Relaxed) == STATE_FAILED
+    KEY.lock(|c| c.get()).shown() || STATE.load(Ordering::Relaxed) == STATE_FAILED
 }
 
 /// The local time the core tries the chip again, while it is held after a fault.
@@ -736,7 +736,7 @@ fn clock_after(wait: u64) -> Option<wrist_display::l10n::Clock> {
 pub fn page() -> wrist_display::glass::pages::Bluetooth {
     use wrist_display::glass::pages::{self, Bluetooth};
     let phone = page_phone();
-    let key = match KEY.lock(Cell::get) {
+    let key = match KEY.lock(|c| c.get()) {
         KeyNotice::None => None,
         KeyNotice::OldKey(..) => Some(pages::KeyNotice::OldKey),
         KeyNotice::LostBond => Some(pages::KeyNotice::LostBond),
@@ -754,7 +754,7 @@ pub fn page() -> wrist_display::glass::pages::Bluetooth {
 /// The phone's link for the Bluetooth page: the core's status, or the radio's own state while the core is not running.
 fn page_phone() -> PhoneStatus {
     use wrist_ble::policy::status::Unreachable;
-    let core = PHONE.lock(Cell::get);
+    let core = PHONE.lock(|c| c.get());
     match Radio::from_u8(STATE.load(Ordering::Relaxed)) {
         Radio::Off => PhoneStatus::Off,
         Radio::Failed => match core {
@@ -792,8 +792,8 @@ pub fn pairing() -> Option<Ask> {
 
 /// Each phone's link's pairing, while the Bluetooth page shows the core's word for them.
 pub fn pairings() -> wrist_logic::pages::Pairings {
-    if page_phone() == PHONE.lock(Cell::get) {
-        PAIRINGS.lock(Cell::get).get().unwrap_or_default()
+    if page_phone() == PHONE.lock(|c| c.get()) {
+        PAIRINGS.lock(|c| c.get()).get().unwrap_or_default()
     } else {
         wrist_logic::pages::Pairings::NONE
     }
@@ -968,7 +968,7 @@ fn chip<'d>(
     let mut driver = Driver::new(
         Spi::new(spi, sck, mosi, miso, tx_dma, rx_dma, Irqs, config),
         Output::new(cs, Level::High, Speed::VeryHigh),
-        ExtiInput::new(irq, irq_exti, Pull::Down, Irqs),
+        ExtiInput::new_async(irq, irq_exti, Pull::Down, Irqs),
         Delay,
         &TRANSPORT,
         rst,
@@ -2817,12 +2817,12 @@ static SENSOR: Mutex<CriticalSectionRawMutex, Cell<Sensor>> = Mutex::new(Cell::n
 
 /// The face's glyph row.
 pub fn row() -> Row {
-    ROW.lock(Cell::get)
+    ROW.lock(|c| c.get())
 }
 
 /// What the sensor page shows.
 pub fn sensor() -> Sensor {
-    SENSOR.lock(Cell::get)
+    SENSOR.lock(|c| c.get())
 }
 
 /// The strap's latest heart rate, and when it came in milliseconds since boot.
@@ -2832,13 +2832,13 @@ static HEART_RATE_READ: Mutex<CriticalSectionRawMutex, Cell<Option<(u64, u16)>>>
 static STRAP: Mutex<CriticalSectionRawMutex, Cell<Strap>> = Mutex::new(Cell::new(Strap::Off));
 
 pub fn strap() -> Strap {
-    STRAP.lock(Cell::get)
+    STRAP.lock(|c| c.get())
 }
 
 /// The strap's heart rate for a workout's sample at `now_ms`, if a fresh reading came.
 pub fn heart_rate(now_ms: u64) -> Option<u8> {
     let fresh = u64::from(fresh_for(&HEART_RATE).0);
-    wrist_workout::record::heart_rate(HEART_RATE_READ.lock(Cell::get), now_ms, fresh)
+    wrist_workout::record::heart_rate(HEART_RATE_READ.lock(|c| c.get()), now_ms, fresh)
 }
 
 /// `s`, as it was at `now`, on the face and the Bluetooth and sensor pages, each redrawn only if

@@ -360,10 +360,10 @@ fn main() -> ! {
     let _ = (p.TIM1, p.TIM3, p.TIM4, p.GPDMA1_CH12, p.GPDMA1_CH13, p.GPDMA1_CH14, p.GPDMA1_CH15, p.PA6, p.PA7, p.PB0);
     uart = unsafe { Uart::init_at(busy::CORE_HZ) };
     let bdcr = unsafe { read32(RCC_BDCR) };
-    uart.write_line(match (bdcr & RCC_BDCR_LSERDY != 0, bdcr & RCC_BDCR_LSESYSRDY != 0) {
-        (true, true) => "[9] embassy-stm32 initialised: MSIS 48 MHz, time driver on LPTIM4/LSE, UART re-divided",
-        (true, false) => "[9] embassy-stm32 initialised: MSIS 48 MHz, time driver on LPTIM4/LSE WITHOUT LSESYS: NO TIMERS, UART re-divided",
-        (false, _) => "[9] embassy-stm32 initialised: MSIS 48 MHz, time driver on LPTIM4/LSI (NO LSE: timers 2.3 % slow), UART re-divided",
+    uart.write_line(if bdcr & (RCC_BDCR_LSERDY | RCC_BDCR_LSESYSRDY) == RCC_BDCR_LSERDY | RCC_BDCR_LSESYSRDY {
+        "[9] embassy-stm32 initialised: MSIS 48 MHz, time driver on LPTIM4/LSE, UART re-divided"
+    } else {
+        "[9] embassy-stm32 initialised: MSIS 48 MHz, time driver on LPTIM4/LSI (NO LSE: timers 2.3 % slow), UART re-divided"
     });
     uart.flush();
 
@@ -450,13 +450,13 @@ fn main() -> ! {
     let executor = EXECUTOR.init(Executor::new());
     executor.run(|spawner| {
         let buttons = ButtonLines {
-            sw1: ExtiInput::new(p.PD4, p.EXTI4, Pull::Up, ExtiIrqs),
-            sw3: ExtiInput::new(p.PA5, p.EXTI5, Pull::Up, ExtiIrqs),
-            sw4: ExtiInput::new(p.PD8, p.EXTI8, Pull::Up, ExtiIrqs),
-            sw2: ExtiInput::new(p.PD15, p.EXTI15, Pull::None, ExtiIrqs),
+            sw1: ExtiInput::new_async(p.PD4, p.EXTI4, Pull::Up, ExtiIrqs),
+            sw3: ExtiInput::new_async(p.PA5, p.EXTI5, Pull::Up, ExtiIrqs),
+            sw4: ExtiInput::new_async(p.PD8, p.EXTI8, Pull::Up, ExtiIrqs),
+            sw2: ExtiInput::new_async(p.PD15, p.EXTI15, Pull::None, ExtiIrqs),
         };
         // Open-drain from the PMIC and the USB-PD controller, with no pull-up on the board.
-        let pwr_int = ExtiInput::new(p.PG7, p.EXTI7, Pull::Up, ExtiIrqs);
+        let pwr_int = ExtiInput::new_async(p.PG7, p.EXTI7, Pull::Up, ExtiIrqs);
         spawn(spawner, "buttons", button_watch(buttons).unwrap());
         glass::arm_lag_probe(glass::LAG_BOOT_S);
         spawn(spawner, "lag", glass::lag_probe().unwrap());
@@ -532,8 +532,8 @@ pub(crate) fn rcc_config(usb: bool) -> rcc::Config {
     c.hsi48 = None;
     c.ls = ls_config_as_found();
     c.sys = rcc::Sysclk::Msis;
-    // As the time driver chooses LPTIM4's; every Stop exit writes these muxes again.
-    c.mux.lptim1sel = if unsafe { read32(RCC_BDCR) } & RCC_BDCR_LSERDY != 0 {
+    // LPTIM4 is the time driver's.
+    c.mux.lptim1sel = if lse_reaches_peripherals(&c.ls) {
         rcc::mux::Lptimsel::Lse
     } else {
         rcc::mux::Lptimsel::Lsi
@@ -549,6 +549,7 @@ pub(crate) fn rcc_config(usb: bool) -> rcc::Config {
         c.pll1 = Some(rcc::Pll {
             source: rcc::PllSource::Hse,
             prediv: rcc::PllPreDiv::Div1,
+            fracn: None,
             mul: rcc::PllMul::Mul10,
             divp: None,
             divq: None,
@@ -592,8 +593,15 @@ fn ls_config_as_found() -> rcc::LsConfig {
         // None the HAL can keep. It no longer resets the domain on U5, which would erase SRAM2.
         _ => return rcc::LsConfig { lsi: true, enable_backup_sram, ..rcc::LsConfig::off() },
     };
-    let lse_ready = lse.is_some() && bdcr & RCC_BDCR_LSERDY != 0;
-    rcc::LsConfig { rtc, lsi: rtc == rcc::RtcClockSource::Lsi || !lse_ready, lse, enable_backup_sram }
+    let mut ls = rcc::LsConfig { rtc, lsi: false, lse, enable_backup_sram };
+    ls.lsi = rtc == rcc::RtcClockSource::Lsi || !lse_reaches_peripherals(&ls);
+    ls
+}
+
+/// Whether the LSE runs and `LSESYSEN` routes it to LPTIM4; the time driver panics on one not routed.
+fn lse_reaches_peripherals(ls: &rcc::LsConfig) -> bool {
+    let ready = RCC_BDCR_LSERDY | RCC_BDCR_LSESYSRDY;
+    ls.lse.as_ref().is_some_and(|l| l.peripherals_clocked) && unsafe { read32(RCC_BDCR) } & ready == ready
 }
 
 /// `None`, with the reason on the UART, if the crystal or the USB supplies did
@@ -681,11 +689,11 @@ pub(crate) unsafe fn start_hse(polls: u32) -> bool {
 }
 
 bind_interrupts!(struct ExtiIrqs {
-    EXTI4 => exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI4>;
-    EXTI5 => exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI5>;
-    EXTI7 => exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI7>;
-    EXTI8 => exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI8>;
-    EXTI15 => exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI15>;
+    EXTI4 => exti::InterruptHandler<peripherals::EXTI4>;
+    EXTI5 => exti::InterruptHandler<peripherals::EXTI5>;
+    EXTI7 => exti::InterruptHandler<peripherals::EXTI7>;
+    EXTI8 => exti::InterruptHandler<peripherals::EXTI8>;
+    EXTI15 => exti::InterruptHandler<peripherals::EXTI15>;
 });
 
 struct ButtonLines {
@@ -783,7 +791,7 @@ pub fn reading_cadence() -> Cadence {
         page: NAV.lock(|n| n.get().page()),
         on_battery: power::on_battery(),
         workout: workout::recording().is_some(),
-        looked_at_ms: LOOKED.lock(Cell::get),
+        looked_at_ms: LOOKED.lock(|c| c.get()),
     };
     glass::reading_choice().cadence(&now)
 }
@@ -2140,7 +2148,7 @@ fn SysTick() {}
 
 #[exception]
 unsafe fn NonMaskableInt() {
-    if !flash::nmi_caught() {
+    if !embassy_stm32::flash::nmi_handled() && !flash::nmi_caught() {
         fault_then_reset("NonMaskableInt (NMI)", None)
     }
 }

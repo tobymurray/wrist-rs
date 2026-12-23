@@ -2,7 +2,7 @@
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use embassy_stm32::low_power::{set_stop_observer, StopEvent};
-use embassy_stm32::rcc::{StopMode, WakeGuard};
+use embassy_stm32::rcc::{PowerMode, WakeGuard};
 use embassy_sync::blocking_mutex::{raw::CriticalSectionRawMutex, Mutex};
 use embassy_time::Instant;
 use wrist_logic::maybe::Maybe;
@@ -40,7 +40,7 @@ fn policy() {
     BLOCK.lock(|b| {
         let mut b = b.borrow_mut();
         if !enabled() || INPUT.load(Ordering::Relaxed) != BATTERY {
-            if b.as_ref().is_none() { *b = Maybe::Full(WakeGuard::new(StopMode::Stop1)); }
+            if b.as_ref().is_none() { *b = Maybe::Full(WakeGuard::new(PowerMode::Sleep)); }
         } else { *b = Maybe::Empty; }
     });
 }

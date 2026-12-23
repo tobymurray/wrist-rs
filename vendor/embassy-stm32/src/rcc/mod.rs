@@ -205,6 +205,21 @@ pub(crate) fn decrement_power_mode_refcount(_cs: CriticalSection, mode: PowerMod
     unsafe { POWER_MODE_REFCOUNT[mode as usize] -= 1 };
 }
 
+/// wrist-rs: the holds keeping the chip out of every Stop mode, and those keeping it out of Stop 2.
+#[cfg(all(feature = "low-power", any(stm32u5, stm32u3)))]
+pub(crate) fn stop_holds(_cs: CriticalSection) -> (u32, u32) {
+    let held = |mode: PowerMode| unsafe { POWER_MODE_REFCOUNT[mode as usize] };
+    (held(PowerMode::Sleep), held(PowerMode::Stop0) + held(PowerMode::Stop1))
+}
+
+/// wrist-rs: whether an enabled, idle peripheral holds the chip to `mode`. U5 retains peripheral
+/// registers in Stop 2 (AN5371, AN5652), so there only one that needs Sleep does; see
+/// WRIST-PATCHES.md.
+#[cfg(feature = "low-power")]
+fn holds_when_idle(mode: PowerMode) -> bool {
+    !cfg!(stm32u5) || mode == PowerMode::Sleep
+}
+
 pub(crate) trait SealedRccPeripheral {
     fn frequency() -> Hertz;
     #[allow(dead_code)]
@@ -348,7 +363,7 @@ impl RccInfo {
         }
 
         #[cfg(feature = "low-power")]
-        if !already_enabled && !no_refcount {
+        if !already_enabled && !no_refcount && holds_when_idle(self.idle_mode) {
             increment_power_mode_refcount(cs, self.idle_mode);
         }
         #[cfg(not(feature = "low-power"))]
@@ -386,7 +401,7 @@ impl RccInfo {
         };
 
         #[cfg(feature = "low-power")]
-        if !already_disabled && !no_refcount {
+        if !already_disabled && !no_refcount && holds_when_idle(self.idle_mode) {
             decrement_power_mode_refcount(cs, self.idle_mode);
         }
         #[cfg(not(feature = "low-power"))]
@@ -673,6 +688,25 @@ pub fn reinit(config: Config, _rcc: &'_ mut crate::Peri<'_, crate::peripherals::
         // must be after rcc init
         #[cfg(feature = "_time-driver")]
         crate::time_driver::init(cs);
+    })
+}
+
+/// wrist-rs: apply `config`, which every Stop exit then restores; unlike [`reinit`] it leaves
+/// the time driver running, so `config` must not change the system clock or the time driver's.
+#[cfg(all(feature = "low-power", not(feature = "_dual-core")))]
+pub fn reconfigure(config: Config, _rcc: &'_ mut crate::Peri<'_, crate::peripherals::RCC>) {
+    critical_section::with(|cs| init_rcc(cs, config))
+}
+
+/// wrist-rs: leave the HSE and the PLLs off from the next Stop exit on. The system clock must not
+/// come from them.
+#[cfg(all(feature = "low-power", stm32u5))]
+pub fn leave_hse_and_plls_off_after_stop(_rcc: &'_ mut crate::Peri<'_, crate::peripherals::RCC>) {
+    critical_section::with(|_| unsafe {
+        if let Some(mut restore) = get_stop_restore() {
+            restore.leave_hse_and_plls_off();
+            set_stop_restore(Some(restore));
+        }
     })
 }
 

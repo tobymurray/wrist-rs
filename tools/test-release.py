@@ -156,10 +156,11 @@ class Packaging(unittest.TestCase):
             r.linked_packages(metadata, ['used'])
 
     def test_the_loader_links_the_applications_embassy(self):
-        linked = {label: {p['name']: p['id'] for p in r.linked_packages(r.cargo_metadata(workspace, features), roots)
+        linked = {label: {p['id'] for p in r.linked_packages(r.cargo_metadata(workspace, features), roots)
                           if p['name'].startswith(('embassy-', 'stm32-metapac'))}
                   for label, workspace, roots, features in r.LINKED}
-        self.assertEqual(linked['loader'], {name: linked['app'].get(name) for name in linked['loader']})
+        self.assertTrue(linked['loader'])
+        self.assertEqual(linked['loader'] - linked['app'], set())
 
     def test_the_image_ships_its_font_licences(self):
         for label, workspace, roots, features in r.LINKED:

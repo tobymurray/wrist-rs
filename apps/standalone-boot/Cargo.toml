@@ -12,15 +12,17 @@ description = "wrist-rs firmware for the UNA Watch"
 cortex-m-rt = "0.7.7"
 cortex-m = { version = "0.7.9", features = ["critical-section-single-core"] }
 # No `memory-x`: memory.x here places the image at its partition.
-embassy-stm32 = { version = "0.6.0", features = ["stm32u5a5qj", "time-driver-lptim4", "low-power", "executor-thread", "rt", "time", "exti"] }
+embassy-stm32 = { version = "0.6.0", features = ["stm32u5a5qj", "time-driver-lptim4", "low-power", "executor-thread", "rt", "time"] }
 embassy-executor = { version = "0.10.0", features = ["trace"] }
-embassy-time = { version = "0.5.1", features = ["tick-hz-32_768"] }
+embassy-time = { version = "0.5.2", features = ["tick-hz-32_768"] }
 static_cell = "2.1.1"
 critical-section = "1.2"
-embassy-usb = { version = "0.6.0", default-features = false }
+embassy-usb = { version = "0.7.0", default-features = false, features = ["device", "high-speed"] }
 log = { version = "0.4", default-features = false, optional = true }
-embassy-sync = "0.8.0"
+embassy-sync = "0.9.0"
 embassy-futures = "0.1.2"
+# embassy-sync no longer has a thread-mode mutex.
+mutex = { version = "1.0.2", default-features = false, features = ["impl-unsafe-cortex-m-single-core"] }
 embassy-boot-stm32 = "0.8.0"
 embedded-storage = "0.3.1"
 wrist-flash = { path = "../../crates/wrist-flash" }
@@ -65,18 +67,20 @@ pedantic = { level = "warn", priority = -1 }
 # Every Embassy crate on one revision, so their types match (vendor/*/WRIST-PATCHES.md).
 [patch.crates-io]
 embassy-stm32 = { path = "../../vendor/embassy-stm32" }
-embassy-executor = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
-embassy-time = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
-embassy-time-driver = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
-embassy-time-queue-utils = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
-embassy-sync = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
-embassy-futures = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
-embassy-hal-internal = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
-embassy-embedded-hal = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
-embassy-crypto = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
-embassy-usb-driver = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
-embassy-usb-synopsys-otg = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
-embassy-usb = { git = "https://github.com/embassy-rs/embassy", rev = "cf9beb7173159ce1b60dadb9be11583c20c7949a" }
+embassy-boot = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-boot-stm32 = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-executor = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-time = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-time-driver = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-time-queue-utils = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-sync = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-futures = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-hal-internal = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-embedded-hal = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-crypto = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-usb-driver = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-usb-synopsys-otg = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
+embassy-usb = { git = "https://github.com/embassy-rs/embassy", rev = "5d6862bcc2b428c63ebfbea0dd0fc40eff5cf64f" }
 
 # What draws the face is built for speed rather than size.
 [profile.release.package.wrist-display]

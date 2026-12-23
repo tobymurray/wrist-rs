@@ -462,7 +462,7 @@ pub fn write_gauge(uart: &mut Lines, s: &Snapshot) {
 
 /// The gauge's registers from the last full reading.
 pub async fn write_last_gauge(uart: &mut Lines) {
-    let Some((at, s)) = LAST_FULL.lock(Cell::get).get() else {
+    let Some((at, s)) = LAST_FULL.lock(|c| c.get()).get() else {
         return uart.write_line("[gauge] no full reading yet");
     };
     uart.write_str("[gauge] from the full reading ");
@@ -493,7 +493,7 @@ pub fn read_gauge_config_blocking(bus: &mut AsyncBus) {
 pub fn write_gauge_config(uart: &mut Lines) {
     uart.write_str("[gauge] at boot:");
     let labels = ["Status", "DesignCap", "IChgTerm", "VEmpty", "ModelCfg"];
-    for (label, raw) in labels.iter().zip(GAUGE_AT_BOOT.lock(Cell::get)) {
+    for (label, raw) in labels.iter().zip(GAUGE_AT_BOOT.lock(|c| c.get())) {
         uart.write_str(" ");
         uart.write_str(label);
         uart.write_str(" ");
@@ -508,7 +508,7 @@ pub fn write_gauge_config(uart: &mut Lines) {
     }
     uart.write_line("");
     uart.write_str("[gauge] reset or stale configuration: ");
-    uart.write_line(match GAUGE_RESTORED.lock(Cell::get) {
+    uart.write_line(match GAUGE_RESTORED.lock(|c| c.get()) {
         None => "not checked",
         Some(Ok(false)) => "none outstanding",
         Some(Ok(true)) => RESTORED,
@@ -557,7 +557,7 @@ impl wrist_logic::power::GaugeBus for Gauge<'_> {
 /// At boot, after [`read_gauge_config_blocking`]: the gauge configured again if it has been
 /// reset, or else [`wrist_logic::power::GAUGE_SETTLE`] if it needs it.
 pub fn restore_gauge_blocking(bus: &mut AsyncBus) -> Result<bool, &'static str> {
-    let outcome = match GAUGE_AT_BOOT.lock(Cell::get) {
+    let outcome = match GAUGE_AT_BOOT.lock(|c| c.get()) {
         [None, ..] => Err("Status unread"),
         [Some(status), design_cap, _, v_empty, _]
             if wrist_logic::power::gauge_reset(status)
@@ -584,7 +584,7 @@ pub async fn restore_gauge(bus: &mut AsyncBus, status: Option<u16>) {
     let Some(status) = status else { return };
     let outcome = if wrist_logic::power::gauge_reset(status) {
         wrist_logic::power::configure_gauge(&mut Gauge(bus), &GAUGE_RESTORE).await.map(|()| true)
-    } else if matches!(GAUGE_RESTORED.lock(Cell::get), Some(Err(_))) {
+    } else if matches!(GAUGE_RESTORED.lock(|c| c.get()), Some(Err(_))) {
         Ok(false)
     } else {
         return;
@@ -625,7 +625,7 @@ pub fn read_modes_blocking(bus: &mut AsyncBus) {
 
 /// Each mode's rails as read at boot, marking the one in force when `TOP_CNTL3` chooses it.
 pub fn write_rails(uart: &mut Lines, top_cntl3: Option<u8>) {
-    let Some(regs) = MODES.lock(Cell::get) else {
+    let Some(regs) = MODES.lock(|c| c.get()) else {
         return uart.write_line("  MODECFG: no answer at boot");
     };
     for (mode, r) in regs.as_chunks::<4>().0.iter().enumerate() {
