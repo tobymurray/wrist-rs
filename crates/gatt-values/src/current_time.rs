@@ -191,6 +191,8 @@ pub struct CurrentTime {
 impl CurrentTime {
     /// The characteristic's UUID.
     pub const UUID: u16 = 0x2A2B;
+    /// What a server that does not know the date serves (CTS 1.1 3.1.1).
+    pub const UNKNOWN_BYTES: [u8; 10] = [0; 10];
 }
 
 /// The day of the week is worked out from the date.
@@ -222,9 +224,17 @@ impl TryFrom<&[u8]> for CurrentTime {
     fn try_from(bytes: &[u8]) -> Result<Self, Invalid> {
         let [year_lo, year_hi, month, day, hour, minute, second, weekday, fractions256, reason] =
             exact(bytes, Invalid::Length)?;
-        let time =
-            DateTime::new(u16::from_le_bytes([year_lo, year_hi]), month, day, hour, minute, second)
-                .ok_or(Invalid::Field)?;
+        let year = u16::from_le_bytes([year_lo, year_hi]);
+        // A leap year's January stands in for what is not known, so that what is known is checked.
+        let stand_in = if year == 0 { 2000 } else { year };
+        let time = DateTime::new(stand_in, month.max(1), day.max(1), hour, minute, second)
+            .ok_or(Invalid::Field)?;
+        if weekday > Weekday::Sunday as u8 {
+            return Err(Invalid::Field);
+        }
+        if year == 0 || month == 0 || day == 0 {
+            return Err(Invalid::Unknown);
+        }
         if weekday != 0 && weekday != time.weekday() as u8 {
             return Err(Invalid::Field);
         }
@@ -348,8 +358,10 @@ impl TryFrom<&[u8]> for LocalTimeInformation {
 pub enum Invalid {
     /// Not the characteristic's length.
     Length,
-    /// A field CTS does not allow, marks unknown, or that contradicts the date.
+    /// A field out of range, a date that does not exist, or a day of the week it does not fall on.
     Field,
+    /// A date the sender does not know.
+    Unknown,
 }
 
 impl Invalid {
@@ -359,7 +371,7 @@ impl Invalid {
     pub const fn att_error(self) -> u8 {
         match self {
             Self::Length => 0x0D,
-            Self::Field => 0x80,
+            Self::Field | Self::Unknown => 0x80,
         }
     }
 }
@@ -369,6 +381,7 @@ impl fmt::Display for Invalid {
         f.write_str(match self {
             Self::Length => "not the characteristic's length",
             Self::Field => "a field CTS does not allow",
+            Self::Unknown => "the date is not known",
         })
     }
 }

@@ -35,5 +35,7 @@ let refused = CurrentTime::try_from(&[0xEA, 0x07, 2, 30, 0, 0, 0, 0, 0, 0][..]);
 assert_eq!(refused.map_err(|e| e.att_error()), Err(0x80));
 ```
 
-Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your
+Licensed under either of
+[Apache License 2.0](https://github.com/tobymurray/wrist-rs/blob/main/crates/gatt-values/LICENSE-APACHE)
+or [MIT](https://github.com/tobymurray/wrist-rs/blob/main/crates/gatt-values/LICENSE-MIT), at your
 option.

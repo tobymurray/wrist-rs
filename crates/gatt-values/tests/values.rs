@@ -29,7 +29,7 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 }
 
 /// 1 Monday to 7 Sunday; 1970-01-01 was a Thursday.
-fn weekday(year: u16, month: u8, day: u8) -> u8 {
+fn weekday_of(year: u16, month: u8, day: u8) -> u8 {
     let d = days_from_civil(year.into(), month.into(), day.into());
     u8::try_from((d + 3).rem_euclid(7) + 1).unwrap()
 }
@@ -98,7 +98,7 @@ fn every_day_from_1582_to_9999_has_its_weekday() {
         let (y, m, d) =
             (u16::try_from(y).unwrap(), u8::try_from(m).unwrap(), u8::try_from(d).unwrap());
         let time = DateTime::new(y, m, d, 0, 0, 0).unwrap();
-        assert_eq!(time.weekday() as u8, weekday(y, m, d), "{y}-{m}-{d}");
+        assert_eq!(time.weekday() as u8, weekday_of(y, m, d), "{y}-{m}-{d}");
         day += 1;
     }
 }
@@ -152,45 +152,75 @@ fn a_known_date_falls_on_its_weekday() {
     assert_eq!(DateTime::new(1900, 2, 29, 0, 0, 0), None);
 }
 
-proptest! {
-    #[test]
-    fn a_time_is_taken_only_if_it_exists(
-        year in 1582u16..=9999,
-        month in 1u8..=12,
-        day in 1u8..=28,
-        hour in 0u8..26,
-        minute in 0u8..62,
-        second in 0u8..62,
-    ) {
-        let valid = hour < 24 && minute < 60 && second < 60;
-        let time = DateTime::new(year, month, day, hour, minute, second);
-        prop_assert_eq!(time.is_some(), valid);
-        if let Some(t) = time {
-            prop_assert_eq!((t.year(), t.month(), t.day(), t.hour(), t.minute(), t.second()), (year, month, day, hour, minute, second));
+#[test]
+fn a_time_is_taken_only_if_it_exists() {
+    for hour in 0..=25 {
+        for minute in 0..=61 {
+            for second in 0..=61 {
+                let valid = hour < 24 && minute < 60 && second < 60;
+                let time = DateTime::new(2026, 12, 23, hour, minute, second);
+                assert_eq!(
+                    time.map(|t| (t.year(), t.month(), t.day(), t.hour(), t.minute(), t.second())),
+                    valid.then_some((2026, 12, 23, hour, minute, second)),
+                    "{hour}:{minute}:{second}"
+                );
+            }
         }
     }
+}
 
+#[test]
+fn a_date_not_known_is_told_from_one_out_of_range() {
+    assert_eq!(CurrentTime::try_from(&CurrentTime::UNKNOWN_BYTES[..]), Err(Invalid::Unknown));
+    for [lo, hi, month, day] in [[0, 0, 2, 29], [0xEA, 0x07, 0, 31], [0xEA, 0x07, 2, 0]] {
+        let bytes = [lo, hi, month, day, 23, 59, 59, 7, 0, 0];
+        assert_eq!(CurrentTime::try_from(&bytes[..]), Err(Invalid::Unknown), "{bytes:?}");
+    }
+    for [lo, hi, month, day, hour, minute, second, weekday] in
+        [[0, 0, 2, 30, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 8]]
+    {
+        let bytes = [lo, hi, month, day, hour, minute, second, weekday, 0, 0];
+        assert_eq!(CurrentTime::try_from(&bytes[..]), Err(Invalid::Field), "{bytes:?}");
+    }
+}
+
+proptest! {
     #[test]
-    fn current_time_is_read_back_as_written_with_its_weekday(bytes in any::<[u8; 10]>(), known in any::<bool>()) {
-        let mut bytes = bytes;
-        let [lo, hi, month, day, ..] = bytes;
-        let year = u16::from_le_bytes([lo, hi]);
-        let date_ok = (1582..=9999).contains(&year) && exists(year, month, day);
-        if date_ok && known {
-            bytes[7] = weekday(year, month, day);
-        }
-        let valid = date_ok && bytes[4] < 24 && bytes[5] < 60 && bytes[6] < 60
-            && (bytes[7] == 0 || bytes[7] == weekday(year, month, day));
-        match CurrentTime::try_from(&bytes[..]) {
-            Ok(c) => {
-                prop_assert!(valid);
-                let mut expected = bytes;
-                expected[7] = weekday(year, month, day);
-                expected[9] &= 0x0F;
-                prop_assert_eq!(<[u8; 10]>::from(c), expected);
-            }
-            Err(e) => prop_assert!(!valid && e == Invalid::Field),
-        }
+    fn current_time_is_read_back_as_written_with_its_weekday(
+        year in prop_oneof![1 => Just(0u16), 9 => 1570u16..10010],
+        month in 0u8..=13,
+        day in 0u8..=32,
+        hour in 0u8..=25,
+        minute in 0u8..=61,
+        second in 0u8..=61,
+        weekday in 0u8..=8,
+        known in any::<bool>(),
+        fractions256 in any::<u8>(),
+        reason in any::<u8>(),
+    ) {
+        let unknown = year == 0 || month == 0 || day == 0;
+        let (y, m, d) = (if year == 0 { 2000 } else { year }, month.max(1), day.max(1));
+        let in_range = (1582..=9999).contains(&y)
+            && exists(y, m, d)
+            && hour < 24
+            && minute < 60
+            && second < 60;
+        let weekday = if in_range && !unknown && known { weekday_of(year, month, day) } else { weekday };
+        let [lo, hi] = year.to_le_bytes();
+        let bytes = [lo, hi, month, day, hour, minute, second, weekday, fractions256, reason];
+        let expected = if !in_range || weekday > 7 {
+            Err(Invalid::Field)
+        } else if unknown {
+            Err(Invalid::Unknown)
+        } else if weekday == 0 || weekday == weekday_of(year, month, day) {
+            let mut expected = bytes;
+            expected[7] = weekday_of(year, month, day);
+            expected[9] &= 0x0F;
+            Ok(expected)
+        } else {
+            Err(Invalid::Field)
+        };
+        prop_assert_eq!(CurrentTime::try_from(&bytes[..]).map(<[u8; 10]>::from), expected);
     }
 
     #[test]
@@ -204,12 +234,14 @@ proptest! {
 fn a_refused_write_is_answered_as_cts_answers_it() {
     assert_eq!(Invalid::Length.att_error(), 0x0D);
     assert_eq!(Invalid::Field.att_error(), 0x80);
+    assert_eq!(Invalid::Unknown.att_error(), 0x80);
 }
 
 #[test]
 fn each_refusal_says_why() {
     assert_eq!(Invalid::Length.to_string(), "not the characteristic's length");
     assert_eq!(Invalid::Field.to_string(), "a field CTS does not allow");
+    assert_eq!(Invalid::Unknown.to_string(), "the date is not known");
     assert_eq!(battery::Invalid::Length.to_string(), "a Battery Level is one byte");
     assert_eq!(battery::Invalid::OutOfRange.to_string(), "a Battery Level is at most 100%");
 }
