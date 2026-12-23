@@ -603,8 +603,16 @@ are host-tested.
 
 So the image unmasks only `IN_PWR` at boot and pulls PG7 up itself; it samples the input at
 boot, when the line falls, once a second while something holds it low, and once a minute.
-**MEASURED**: over 79 minutes on battery, `input interrupts` rose by two, the
-unplug and the plug, and `samples` by one a minute.
+**MEASURED**, sampling only then: over 79 minutes on battery, `input interrupts` rose by two, the
+unplug and the plug, and `samples` by one a minute; but most unplugs were taken for external
+power until the minute turned, with the line high and the PMIC reading `00` meanwhile.
+
+The likely cause is that the sample on the interrupt comes too early: by the PCA9420
+datasheet's Table 39 a falling input is first invalid at `01`, `VIN` still above `VIN_UVLO`, which the
+image counts as external. What that sample read was not recorded; the STUSB4500 may still have read
+attached, which also counts. So the image also samples 0.25, 0.5, 1 and 2 seconds after the sample
+that clears an `IN_PWR` interrupt. **MEASURED**: all six unplugs of 7 to 9 s then parked USB before
+the replug, where one of ten had, with five samples for each interrupt.
 
 ## Retained failure record
 
