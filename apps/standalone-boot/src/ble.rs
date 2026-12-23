@@ -1245,7 +1245,7 @@ impl Link<'_> {
             }
             Request::Bonds => self.list_bonds(Listed::Asked).await,
             Request::Pairing(open) => self.pairing(open),
-            Request::Status => write_status_line(self.uart, &status(self.shadow.state(), self.shadow.now())),
+            Request::Status => write_status_line(self.uart, &self.shadow.status(now_ms())),
             Request::Selftest => self.selftest().await,
             Request::Forget => {
                 if self.command(ACI_GAP_CLEAR_SECURITY_DB, &[]).await.is_ok() {
@@ -1397,12 +1397,13 @@ impl Link<'_> {
 
     /// The wearer opens pairing or closes it; the reply is the core's answer, which bonds decide too.
     fn pairing(&mut self, open: bool) {
-        self.shadow.pairing(now_ms(), open);
+        let now = now_ms();
+        self.shadow.pairing(now, open);
         self.show();
         // A pairing is refused while the chip's bonds are unread (`room_for_bond`).
         let unread = self.bonds.is_none();
-        match status(self.shadow.state(), self.shadow.now()).pairing {
-            Admission::Locked if self.shadow.state().pairing.admits(self.shadow.now()).is_none() => {
+        match self.shadow.status(now).pairing {
+            Admission::Locked if self.shadow.state().pairing.admits(now).is_none() => {
                 self.uart.write_line("[ble] pairing closed: the bonds could not be read, so no central may connect");
             }
             Admission::Locked => self.uart.write_line("[ble] pairing closed: only bonded centrals may connect"),
@@ -1520,7 +1521,7 @@ impl Link<'_> {
                 Either::First(Request::Off) => break false,
                 Either::First(Request::Status) => {
                     self.shadow.advance(now_ms());
-                    write_status_line(self.uart, &status(self.shadow.state(), self.shadow.now()));
+                    write_status_line(self.uart, &self.shadow.status(now_ms()));
                     if self.shadow.retry_at().is_none() {
                         break true;
                     }
@@ -2252,8 +2253,8 @@ impl Link<'_> {
         }
         if changed {
             // What the page shows of the old link, its pairing's digits too, goes with it now.
-            let now = self.shadow.now();
-            shown(&status(self.shadow.state(), now), now);
+            let now = now_ms();
+            shown(&self.shadow.status(now), now);
         }
         if self.encrypted() && !PROVEN.swap(true, Ordering::Relaxed) {
             PROVEN_NOW.signal(());
@@ -2277,8 +2278,8 @@ impl Link<'_> {
 
     /// A status line for the core's status as the task lets the radio go, if it has changed.
     fn last_status(&mut self) {
-        let now = self.shadow.now();
-        let s = status(self.shadow.state(), now);
+        let now = now_ms();
+        let s = self.shadow.status(now);
         if self.status_log.last(now, &s) {
             write_status_line(self.uart, &s);
         }
@@ -2289,8 +2290,8 @@ impl Link<'_> {
     /// person for each peripheral, when it has changed.
     fn publish(&mut self) {
         self.show();
-        let now = self.shadow.now();
-        let s = status(self.shadow.state(), now);
+        let now = now_ms();
+        let s = self.shadow.status(now);
         TALLY.lock(|t| t.set(Maybe::Full(self.shadow.core_tally())));
         let was = page_phone().ask();
         shown(&s, now);
@@ -2602,14 +2603,14 @@ impl Link<'_> {
         self.uart.write_str("[ble] hr strap ");
         write_address(self.uart, bluenrg2::Address { kind: peer.peer.kind, addr: peer.peer.addr });
         self.uart.write_line("");
-        if let Some(p) = status(self.shadow.state(), self.shadow.now()).peers[STRAP_SLOT] {
+        if let Some(p) = self.shadow.status(now_ms()).peers[STRAP_SLOT] {
             write_peer_line(self.uart, &p);
         }
     }
 
     /// Whether the core holds a phone's link encrypted.
     fn encrypted(&self) -> bool {
-        status(self.shadow.state(), self.shadow.now()).phone == PhoneStatus::Connected
+        self.shadow.status(now_ms()).phone == PhoneStatus::Connected
     }
 
     /// The console's link is gone: the subscription and mirror, and any transfer with it.
