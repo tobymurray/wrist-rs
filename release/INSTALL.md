@@ -162,7 +162,10 @@ On Android, pair **UNA** in Bluetooth settings, then connect from a BLE app. In 
 open **Bonded**, find **UNA**, and choose **Connect with autoConnect** from the menu beside
 **Connect**. After turning Bluetooth back on, tap **Connect** again if the app stays
 disconnected. If console output stops after reconnecting, open **Nordic UART Service** and
-toggle notifications on the **TX Characteristic**.
+enable notifications on the **TX Characteristic** again. If the app already shows them as
+enabled, turn them off and back on. An update that moves the characteristic can clear its
+subscription even when the phone reconnects using the same bond.
+If the watch reports an old key, forget **UNA** in Android's Bluetooth settings and pair again.
 
 If a computer finds nothing and the watch was ever paired with UNA's phone app, force-stop the
 app and send `ble disconnect` on the console.
