@@ -1538,12 +1538,41 @@ impl wrist_ble::Radio for Fake {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fake, LeConnRole, LinkParams, Duration, Peer, PhoneState, Reason, ConnHandle};
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    use super::{Change, ConnParams, Fake, Instant, LeConnRole, LinkParams, Duration, Op, Peer, PhoneState, Reason, ConnHandle};
     use crate::peers::{Os, Phone};
 
     fn up(f: &mut Fake, role: LeConnRole, peer: Peer, slot: Option<u8>) -> ConnHandle {
         let params = LinkParams { interval: Duration::from_u16(40), latency: 0, timeout: Duration::from_u16(400) };
         f.new_link(role, peer, params, slot).unwrap()
+    }
+
+    #[test]
+    fn a_state_that_differs_from_the_air_is_caught_at_the_next_operation_or_event() {
+        type Lose = fn(&mut Fake);
+        fn initiate(f: &mut Fake) {
+            f.settle(Change::Initiate(ConnParams::new(40, 40, 0, 400, 4)));
+        }
+        let cases: [(&str, Lose); 4] = [
+            ("a central link not held", |f| _ = up(f, LeConnRole::Central, Peer::Sensor(0), None)),
+            ("a peripheral link not held", |f| _ = up(f, LeConnRole::Peripheral, Peer::Phone(0), None)),
+            ("a central link held in another slot", |f| {
+                initiate(f);
+                f.settle(Change::Connected);
+                up(f, LeConnRole::Central, Peer::Sensor(0), Some(1));
+            }),
+            ("an initiation not on air", initiate),
+        ];
+        for (case, lose) in cases {
+            for next in [|f| _ = f.submit(Op::Scan(None)), |f| _ = f.advance(Instant(5_000))] as [Lose; 2] {
+                let mut f = Fake::new(1);
+                f.start();
+                lose(&mut f);
+                let e = catch_unwind(AssertUnwindSafe(|| next(&mut f))).expect_err(case);
+                assert!(e.downcast_ref::<String>().is_some_and(|e| e.starts_with("the scheduler's state has lost the air")), "{case}");
+            }
+        }
     }
 
     #[test]
