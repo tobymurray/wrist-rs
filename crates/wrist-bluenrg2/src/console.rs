@@ -102,20 +102,13 @@ impl fmt::Display for AddressText {
     }
 }
 
-/// A bond the chip dropped, and why, as a line without its end.
-#[must_use]
-pub const fn dropped(bond: Dropped) -> DroppedText {
-    DroppedText(bond)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DroppedText(Dropped);
-
-impl fmt::Display for DroppedText {
+/// As a line without its end.
+impl fmt::Display for Dropped {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
+        match *self {
             Dropped::Replaced { bond, by } => write!(f, "the bond of {} was replaced by that of {}, the same address with the other type", address(bond), address(by)),
             Dropped::ForRoom(bond) => write!(f, "the chip dropped the bond of {}, its store full; pair it again", address(bond)),
+            Dropped::Unexplained(bond) => write!(f, "the bond of {} is gone from the chip", address(bond)),
         }
     }
 }

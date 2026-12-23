@@ -2,7 +2,7 @@
 
 use bluenrg2::{AddrKind, Address, BdAddr};
 use wrist_bluenrg2::bonds::{another_bond, bond_kept, forget, resolvable, static_random_address, Dropped, Forget, Listing, MOST, PAIRING};
-use wrist_bluenrg2::console::{address, dropped, parse_address};
+use wrist_bluenrg2::console::{address, parse_address};
 
 #[test]
 fn pairing_is_secure_connections_only_with_mitm_and_16_byte_keys() {
@@ -156,7 +156,7 @@ fn a_bond_whose_bytes_a_new_one_has_was_replaced_not_dropped_for_room() {
             "the bond of A0:AD:9F:7A:03:1C (random) was replaced by that of A0:AD:9F:7A:03:1C, the same address with the other type",
         ),
     ] {
-        let lines: Vec<_> = read(before).dropped(&read(after)).map(|b| dropped(b).to_string()).collect();
+        let lines: Vec<_> = read(before).dropped(&read(after)).map(|b| b.to_string()).collect();
         assert_eq!(lines, [said]);
     }
 }
@@ -171,7 +171,15 @@ fn an_overflow_beside_a_replacement_names_each_for_what_it_was() {
     let before = Listing::new(&reply(&[1, 2, 3, 4, 5, 6]));
     let gone: Vec<_> = before.dropped(&Listing::new(&after)).collect();
     assert_eq!(gone, [Dropped::ForRoom(central(1)), Dropped::ForRoom(central(2)), Dropped::Replaced { bond: central(4), by: twin }]);
-    assert_eq!(dropped(gone[0]).to_string(), "the chip dropped the bond of C0:B0:4D:00:00:01 (random), its store full; pair it again");
+    assert_eq!(gone[0].to_string(), "the chip dropped the bond of C0:B0:4D:00:00:01 (random), its store full; pair it again");
+}
+
+#[test]
+fn a_bond_gone_from_a_store_with_room_was_not_dropped_for_room() {
+    let gone = |before: &[u8], after: &[u8]| Listing::new(&reply(before)).dropped(&Listing::new(&reply(after))).collect::<Vec<_>>();
+    assert_eq!(gone(&[1, 2, 3, 4], &[2, 3, 4]), [Dropped::Unexplained(central(1))]);
+    assert_eq!(gone(&[1, 2, 3, 4, 5], &[2, 3, 4, 5]), [Dropped::ForRoom(central(1))]);
+    assert_eq!(gone(&[1], &[])[0].to_string(), "the bond of C0:B0:4D:00:00:01 (random) is gone from the chip");
 }
 
 #[test]

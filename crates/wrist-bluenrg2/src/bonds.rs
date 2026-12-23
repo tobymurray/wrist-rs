@@ -68,7 +68,11 @@ impl Listing {
     pub fn dropped<'a>(&'a self, after: &'a Listing) -> impl Iterator<Item = Dropped> + 'a {
         bonded_devices(self.params())
             .filter(move |&bond| !listed(after.params(), bond))
-            .map(move |bond| after.bond_at(bond.addr).map_or(Dropped::ForRoom(bond), |by| Dropped::Replaced { bond, by }))
+            .map(move |bond| match after.bond_at(bond.addr) {
+                Some(by) => Dropped::Replaced { bond, by },
+                None if after.count() >= MOST => Dropped::ForRoom(bond),
+                None => Dropped::Unexplained(bond),
+            })
     }
 }
 
@@ -78,8 +82,10 @@ pub enum Dropped {
     /// `by` has its address bytes with the other type, and the chip keeps one bond per six bytes
     /// (HARDWARE.md).
     Replaced { bond: Address, by: Address },
-    /// The store was full.
+    /// The store was full: an overflow leaves [`MOST`] (HARDWARE.md).
     ForRoom(Address),
+    /// Fewer than [`MOST`] are left, so not for room: a removal whose reply was lost, say.
+    Unexplained(Address),
 }
 
 /// `ACI_GAP_RESOLVE_PRIVATE_ADDR`: the identity address, without its type, of the bond whose key
