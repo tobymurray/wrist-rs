@@ -592,9 +592,7 @@ pub fn encode_link(link: ConnHandle) -> [u8; 2] {
 /// The link [`encode_link`] wrote; `None` if `bytes` are not one.
 #[must_use]
 pub fn decode_link(bytes: &[u8]) -> Option<ConnHandle> {
-    let raw = u16::from_le_bytes(bytes.try_into().ok()?);
-    // Core Vol 4 Part E §5.4.2: a handle is at most 0x0EFF.
-    (raw <= 0x0EFF).then(|| ConnHandle::new(raw))
+    bluenrg2::conn_handle(u16::from_le_bytes(bytes.try_into().ok()?))
 }
 
 /// On (1) or off (0).

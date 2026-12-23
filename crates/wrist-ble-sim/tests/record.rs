@@ -1199,3 +1199,61 @@ fn a_wrapped_dump_makes_the_whitelist_where_the_capture_does() {
     }
     assert!(linked);
 }
+
+/// Corrupt bytes in the records of a wrapped ring's dump do not panic the replay, in a first boot or
+/// a later one.
+#[test]
+fn a_corrupt_dump_is_still_replayed() {
+    let mut tried = std::collections::BTreeMap::new();
+    for (name, text) in fixtures() {
+        let lines: Vec<&str> = text.lines().collect();
+        let watch = replay(&text);
+        let traced: Vec<usize> = (0..lines.len()).filter(|&i| Record::read(text_of(lines[i])).is_some()).collect();
+        for part in [6, 9] {
+            let dump: Vec<String> = wrapped(&lines[..=traced[traced.len() * part / 12]], &watch.kept).iter().map(|l| text_of(l).to_string()).collect();
+            let later = dump.iter().filter_map(|l| Record::read(l)).map(|t| t.ms).max().unwrap() + 60_000;
+            for (i, line) in dump.iter().enumerate() {
+                let Some(t) = Record::read(line) else { continue };
+                let packet = t.bytes();
+                // A few of each kind, to keep the test short.
+                let tried: &mut u32 = tried.entry((t.kind, t.mark() == Mark::Checkpoint)).or_default();
+                if packet.is_empty() || *tried == 3 {
+                    continue;
+                }
+                *tried += 1;
+                for (at, run, value) in (0..packet.len()).flat_map(|at| [(at, 1, 0), (at, 1, 0xFF), (at, 8, 0xFF)]) {
+                    let mut bytes = packet.to_vec();
+                    bytes.iter_mut().skip(at).take(run).for_each(|b| *b = value);
+                    let mut corrupt = dump.clone();
+                    corrupt[i].clear();
+                    t.with_bytes(&bytes).write(&mut corrupt[i]).unwrap();
+                    for boot in ["", "[trace] 9999999999 G 03\n"] {
+                        let capture = format!("{boot}{}\n[trace] {later} g 01", corrupt.join("\n"));
+                        assert!(std::panic::catch_unwind(|| replay(&capture)).is_ok(), "{name}: {}", corrupt[i]);
+                    }
+                }
+            }
+        }
+    }
+    assert!(b"PCwvGB".iter().all(|&k| tried.get(&(k, true)).is_some_and(|&n| n > 0)), "{tried:?}");
+}
+
+/// A phone's link that came up after the record of it was taken is no record of a link.
+#[test]
+fn a_link_newer_than_its_record_is_not_read() {
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces/bluez-cable.log")).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let kept = replay(&text).kept;
+    let is_link = |l: &String| l.contains(" P 0") && l.ends_with(" checkpoint");
+    let dump = (0..lines.len()).filter(|&i| Record::read(text_of(lines[i])).is_some()).map(|cut| wrapped(&lines[..=cut], &kept)).find(|d| d.iter().any(is_link)).unwrap();
+    let i = dump.iter().position(is_link).unwrap();
+    let link = Record::read(text_of(&dump[i])).unwrap();
+    for (since, unreadable) in [(link.ms, 0), (link.ms + 1, 1)] {
+        let mut bytes = link.bytes().to_vec();
+        bytes[wrist_ble::policy::phone::PHONE_SINCE].copy_from_slice(&since.to_le_bytes());
+        let mut dump = dump.clone();
+        dump[i].clear();
+        link.with_bytes(&bytes).write(&mut dump[i]).unwrap();
+        assert_eq!(replay(&dump.join("\n")).unreadable_records, unreadable, "{since}");
+    }
+}

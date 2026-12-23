@@ -337,6 +337,18 @@ fn the_ring_says_when_its_latest_record_was() {
     assert_eq!(ring.latest(), 11);
 }
 
+/// A phone's or a sensor's link with a handle past the largest is not read.
+#[test]
+fn a_link_past_the_largest_handle_is_not_read() {
+    for (kind, at) in [(record::PHONES[0], 2), (record::CENTRALS[0], 0)] {
+        for (handle, reads) in [(0x0EFF_u16, true), (0x0F00, false)] {
+            let mut bytes = captured(kind);
+            bytes[at..at + 2].copy_from_slice(&handle.to_le_bytes());
+            assert_eq!(record::reads(kind, &bytes), reads, "{} {handle:#06X}", char::from(kind));
+        }
+    }
+}
+
 /// What a codec does not write is not read: a flag past 1, a slot past the last, bytes too many or
 /// too few.
 #[test]

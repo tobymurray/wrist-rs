@@ -333,6 +333,12 @@ impl Replay {
         if !checkpoint && self.view.is_none() && !(self.gap && kind == record::VIEW) {
             return;
         }
+        // No link is newer than its record.
+        let since = record::PHONES.contains(&kind).then(|| bytes.get(PHONE_SINCE)?.try_into().ok().map(u64::from_le_bytes)).flatten();
+        if since.is_some_and(|since| since > at.0 - self.base.unwrap_or_default()) {
+            self.shadow.observer.report.unreadable_records += 1;
+            return;
+        }
         let read = match (kind, &mut self.view) {
             (record::VIEW, view) => trace::decode(at, &bytes).map(|snapshot| {
                 let (phones, centrals, pairing) = view.take().map_or_else(Default::default, |v| (v.phones, v.centrals, v.pairing));

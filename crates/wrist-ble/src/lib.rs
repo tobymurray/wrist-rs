@@ -30,6 +30,11 @@ use core::num::NonZeroU16;
 /// The most links any driver reports; a chip's own limit is [`Capabilities::max_links`].
 pub const MAX_LINKS: usize = 8;
 
+/// `None` past the largest connection handle (Core Vol 4 Part E 5.4.2).
+fn conn_handle(raw: u16) -> Option<ConnHandle> {
+    (raw <= 0x0EFF).then(|| ConnHandle::new(raw))
+}
+
 /// An accepted operation, until its terminal [`RadioEvent::Done`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct OpId(pub u16);
