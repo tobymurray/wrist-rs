@@ -22,7 +22,7 @@ pub enum Os {
 pub enum Keys {
     Bonded,
     None,
-    /// The phone forgot the watch, the chip kept its keys: the phone asks to pair.
+    /// The phone forgot the watch, the chip kept its keys: asked to pair, it tries and fails.
     PhoneLost,
     /// The chip forgot the phone: its encryption fails with PIN or Key Missing and the link
     /// stays up unencrypted.
@@ -48,8 +48,6 @@ pub struct Phone {
     pub confirms_after: Option<Millis>,
     /// How the phone answers this device's parameter request.
     pub asks: Answers,
-    /// With `Keys::PhoneLost`: the chip reports the lost bond before the failed pairing.
-    pub bond_lost_first: bool,
     /// Subscribes to the console once encrypted, unless its bond holds the subscription already.
     pub console: bool,
 }
@@ -63,7 +61,6 @@ impl Phone {
             keys: Keys::Bonded,
             confirms_after: Some(Millis::secs(4)),
             asks: Answers::Grants,
-            bond_lost_first: true,
             console: true,
         }
     }

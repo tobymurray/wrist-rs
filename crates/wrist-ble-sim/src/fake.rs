@@ -109,8 +109,6 @@ enum Do {
     Done(OpId, Result<Outcome, Failure>),
     Deadline(OpId),
     Emit(RadioEvent),
-    /// The chip's bond-lost event, which names no link, for `link` while it is up.
-    BondLost(ConnHandle),
     PhoneConnects(usize),
     EncryptStart(ConnHandle),
     EncryptDone(ConnHandle),
@@ -953,11 +951,6 @@ impl Fake {
                     self.emit(RadioEvent::Done(id, Err(failure(FailureKind::Timeout, 0xFF))));
                 }
             }
-            Do::BondLost(l) => {
-                if self.link(l).is_some() {
-                    self.emit(RadioEvent::BondLost);
-                }
-            }
             Do::Emit(e) => {
                 let link = match e {
                     RadioEvent::DataLength { link, .. } | RadioEvent::Pairing(PairingEvent { link, .. }) => Some(link),
@@ -1191,8 +1184,7 @@ impl Fake {
                 let ((lo, hi), _) = p.phone.encryption();
                 self.later(lo, hi, Do::EncryptStart(h));
             }
-            Keys::PhoneLost => self.later(50, 100, Do::PairRequest(h)),
-            Keys::None => {}
+            Keys::PhoneLost | Keys::None => {}
         }
         let lead = interval_ms(params) * u32::try_from(INSTANT_EVENTS).unwrap_or(6);
         match p.phone.os {
@@ -1227,13 +1219,8 @@ impl Fake {
         if phone.keys == Keys::PhoneLost {
             let failed = RadioEvent::Pairing(PairingEvent { link: l, step: PairingStep::Failed(None) });
             let gap = self.rng.range(5, 2_000);
-            if phone.bond_lost_first {
-                self.emit(RadioEvent::BondLost);
-                self.after(ms(gap), Do::Emit(failed));
-            } else {
-                self.emit(failed);
-                self.after(ms(gap), Do::BondLost(l));
-            }
+            self.emit(RadioEvent::BondLost);
+            self.after(ms(gap), Do::Emit(failed));
             self.phones[i].phone.keys = Keys::None;
             self.phones[i].console = false;
             self.end_security(l);

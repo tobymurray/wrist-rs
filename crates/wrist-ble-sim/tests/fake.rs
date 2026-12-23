@@ -465,14 +465,16 @@ fn a_procedure_across_encryption_ends_the_link_with_a_mic_failure() {
 }
 
 #[test]
-fn a_phone_that_lost_its_bond_is_reported_in_either_order() {
-    for first in [true, false] {
-        let mut f = ready(5);
-        f.submit(Op::Advertise(Some(ADV_100))).unwrap();
-        f.phone_arrives(Phone { keys: Keys::PhoneLost, bond_lost_first: first, ..Phone::new(Os::Android, 2) });
-        let order: Vec<_> = kinds(&run(&mut f, 5_000)).into_iter().filter(|k| ["bond-lost", "pairing"].contains(k)).collect();
-        assert_eq!(order, if first { ["bond-lost", "pairing"] } else { ["pairing", "bond-lost"] });
-    }
+fn a_phone_that_lost_its_bond_is_reported_before_its_pairing_fails() {
+    let mut f = ready(5);
+    f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+    f.phone_arrives(Phone { keys: Keys::PhoneLost, ..Phone::new(Os::Android, 2) });
+    let (_, link) = until(&mut f, |e| if let RadioEvent::LinkUp { link, .. } = e { Some(*link) } else { None });
+    let unasked = kinds(&run(&mut f, 5_000));
+    assert!(!unasked.contains(&"bond-lost") && !unasked.contains(&"pairing"), "{unasked:?}");
+    f.submit(Op::RequestSecurity(link)).unwrap();
+    let order: Vec<_> = kinds(&run(&mut f, 10_000)).into_iter().filter(|k| ["bond-lost", "pairing"].contains(k)).collect();
+    assert_eq!(order, ["bond-lost", "pairing"]);
 }
 
 #[test]
@@ -926,20 +928,15 @@ fn a_link_refused_as_it_forms_carries_the_schedulers_code() {
 #[test]
 fn nothing_is_reported_on_a_link_after_it_is_down() {
     for seed in 0..20 {
-        for (keys, bond_lost_first) in [(Keys::Bonded, true), (Keys::PhoneLost, true), (Keys::PhoneLost, false)] {
+        for keys in [Keys::Bonded, Keys::PhoneLost] {
             let mut f = ready(seed);
             f.submit(Op::Advertise(Some(ADV_100))).unwrap();
-            let i = f.phone_arrives(Phone { keys, bond_lost_first, ..Phone::new(Os::Android, 2) });
-            let mut up = None;
-            let (_, link) = until(&mut f, |e| match e {
-                RadioEvent::LinkUp { link, .. } => {
-                    up = Some(*link);
-                    up.filter(|_| keys == Keys::Bonded)
-                }
-                RadioEvent::BondLost => up,
-                RadioEvent::Pairing(p) if p.step == PairingStep::Failed(None) => Some(p.link),
-                _ => None,
-            });
+            let i = f.phone_arrives(Phone { keys, ..Phone::new(Os::Android, 2) });
+            let (_, link) = until(&mut f, |e| if let RadioEvent::LinkUp { link, .. } = e { Some(*link) } else { None });
+            if keys == Keys::PhoneLost {
+                f.submit(Op::RequestSecurity(link)).unwrap();
+                until(&mut f, |e| (*e == RadioEvent::BondLost).then_some(()));
+            }
             f.phone_leaves(i);
             let later = f.now().0 + 5_000;
             let events = run(&mut f, later);
@@ -954,7 +951,7 @@ fn nothing_is_reported_on_a_link_after_it_is_down() {
                     _ => false,
                 })
                 .collect();
-            assert!(after.is_empty(), "seed {seed} {keys:?} {bond_lost_first}: {after:?}");
+            assert!(after.is_empty(), "seed {seed} {keys:?}: {after:?}");
         }
     }
 }

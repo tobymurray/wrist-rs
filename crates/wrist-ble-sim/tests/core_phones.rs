@@ -414,3 +414,52 @@ fn a_lost_bond_is_not_the_link_using_its_kept_keys() {
     h.radio(h.now.0 + 100, RadioEvent::BondLost);
     assert_eq!(h.ops.first(), Some(&Op::AllowRebond(second())), "{:?}", h.ops);
 }
+
+/// A strap that lost its key draws the event too (HARDWARE.md).
+#[test]
+fn a_straps_lost_bond_is_not_the_phones() {
+    let mut h = Harness::new();
+    h.radio(1_000, RadioEvent::LinkUp { link: first(), role: LeConnRole::Central, peer: peer(1), params: Some(PARAMS) });
+    h.up(2_000, second(), 2);
+    h.ops.clear();
+    h.radio(2_100, RadioEvent::BondLost);
+    h.radio(2_200, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::Failed(None) }));
+    let out = h.core.step(Instant(2_300), Input::Radio(RadioEvent::Pairing(PairingEvent { link: second(), step: PairingStep::Failed(None) })));
+    assert_eq!(out.tell, [None, None]);
+    assert!(!h.ops.iter().any(|op| matches!(op, Op::AllowRebond(_))), "{:?}", h.ops);
+}
+
+/// With no strap linked the event is a phone's, its request out or not.
+#[test]
+fn a_lost_bond_with_no_strap_linked_is_the_newest_phones() {
+    let mut h = Harness::new();
+    h.up(1_000, first(), 1);
+    h.up(2_000, second(), 2);
+    h.ops.clear();
+    h.radio(2_100, RadioEvent::BondLost);
+    assert_eq!(h.ops.first(), Some(&Op::AllowRebond(second())), "{:?}", h.ops);
+}
+
+#[test]
+fn a_lost_bond_after_a_resync_is_the_link_asked_to_pair() {
+    for found in [Some(false), None] {
+        let mut h = Harness::new();
+        h.radio(500, RadioEvent::LinkUp { link: second(), role: LeConnRole::Central, peer: peer(2), params: Some(PARAMS) });
+        h.up(1_000, first(), 1);
+        h.run_to(1_000 + u64::from(ASK_TO_PAIR_AFTER.0));
+        assert!(h.ops.contains(&Op::RequestSecurity(first())), "{:?}", h.ops);
+        let status = LinkStatus { link: first(), role: LeConnRole::Peripheral, peer: peer(1), encrypted: found };
+        let mut links = [None; wrist_ble::MAX_LINKS];
+        links[0] = Some(status);
+        links[1] = Some(LinkStatus { link: second(), role: LeConnRole::Central, peer: peer(2), encrypted: Some(false) });
+        h.radio(7_000, RadioEvent::EventsLost(Lost::Chip));
+        h.at(7_000, Input::Snapshot(Ok(Snapshot { at: Instant(0), links, advertising: false, scanning: false, initiating: false, anchor: None })));
+        h.ops.clear();
+        h.radio(8_000, RadioEvent::BondLost);
+        assert_eq!(h.ops.first(), Some(&Op::AllowRebond(first())), "{found:?}: {:?}", h.ops);
+        h.radio(9_000, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::Complete }));
+        h.ops.clear();
+        h.radio(9_100, RadioEvent::BondLost);
+        assert!(!h.ops.contains(&Op::AllowRebond(first())), "answered, {found:?}: {:?}", h.ops);
+    }
+}

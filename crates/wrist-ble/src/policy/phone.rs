@@ -265,12 +265,12 @@ impl Phones {
         self.links().min_by_key(|l| l.since)
     }
 
-    /// The link the chip's bond-lost event, which names none, is about: the one whose security
-    /// request is out, as only a central answering one draws the event (HARDWARE.md), the latest
-    /// asked of two, as a central answers within milliseconds; else the newest.
+    /// The link the chip's bond-lost event, which names none, is taken to be about: the latest
+    /// whose security request is out, else the newest unless a `strap` is linked, which draws the
+    /// event too (HARDWARE.md).
     #[must_use]
-    pub fn bond_lost(&self) -> Option<ConnHandle> {
-        self.links().max_by_key(|l| (l.asked_pair.filter(|&(asked, _)| asked == Asked::Request).map(|(_, at)| at), l.since)).map(|l| l.link)
+    pub fn bond_lost(&self, strap: bool) -> Option<ConnHandle> {
+        self.links().filter(|l| !strap || l.requested().is_some()).max_by_key(|l| (l.requested().map(|(_, at)| at), l.since)).map(|l| l.link)
     }
 
     /// What a pairing asks the user, if any does: the first link's that asks.
@@ -415,10 +415,16 @@ impl PhoneLink {
         }
     }
 
+    /// The watch's security request, while its outcome is awaited.
+    fn requested(&self) -> Option<(Asked, Instant)> {
+        self.asked_pair.filter(|&(asked, _)| asked == Asked::Request)
+    }
+
     /// Held again as new after lost events, as the same link since a handle is not reused within
-    /// a boot (HARDWARE.md).
+    /// a boot (HARDWARE.md), so a request still out may yet be answered.
     fn remade(&self, now: Instant) -> Self {
         PhoneLink {
+            asked_pair: self.requested(),
             bond_lost: self.bond_lost,
             told_bond_lost: self.told_bond_lost,
             ..PhoneLink::new(self.link, self.peer, now)
@@ -445,13 +451,12 @@ impl PhoneLink {
                     self.security = Security::Unsecured;
                 }
             }
-            // Lost events may have hidden an encryption, a re-pair or a new link on this handle.
+            // Lost events may have hidden an encryption or a re-pair.
             Event::Resynced(id, encrypted) if id == link => match encrypted {
                 Some(true) => self.secure(),
                 Some(false) => match self.security {
                     // A link is never unencrypted once encrypted, so one found so is new.
                     Security::Secure => *self = PhoneLink::new(link, self.peer, now),
-                    // Lost events may hide the outcome or a new link, so it starts again as new.
                     Security::Unknown => *self = self.remade(now),
                     Security::Unsecured if self.ask_pair.is_none() => *self = self.remade(now),
                     _ => {}
@@ -460,7 +465,7 @@ impl PhoneLink {
                 None => {
                     self.security = Security::Unknown;
                     self.ask_pair = None;
-                    self.asked_pair = None;
+                    self.asked_pair = self.requested();
                     self.params = Params::Held;
                 }
             },
@@ -485,7 +490,7 @@ impl PhoneLink {
                 self.tell_bond_lost(out);
             }
             Event::ParamsChanged(id) if id == link => self.params_at = now,
-            Event::SecurityRefused(id) if id == link && matches!(self.asked_pair, Some((Asked::Request, _))) && self.security == Security::Unsecured => {
+            Event::SecurityRefused(id) if id == link && self.requested().is_some() && self.security == Security::Unsecured => {
                 self.fail_pairing(out);
             }
             Event::Answer(value, yes) => {
@@ -564,6 +569,7 @@ impl PhoneLink {
     /// (HARDWARE.md, `GAP_PAIRING_COMPLETE`).
     fn completed(&mut self, now: Instant, out: &mut Actions) {
         self.ask_pair = None;
+        self.asked_pair = None;
         match self.security {
             Security::Unsecured => self.asked_pair = Some((Asked::Kept, now + SECURITY_REQUEST_OUTCOME)),
             Security::Pairing { .. } | Security::Secure | Security::Unknown => out.push(Action::Paired(self.link)),

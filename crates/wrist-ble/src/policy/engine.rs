@@ -855,7 +855,12 @@ impl<'a> Core<'a> {
                 }
             }
             RadioEvent::Pairing(p) => self.pairing_step(now, p, out),
-            RadioEvent::BondLost => self.state.phones.bond_lost().into_iter().for_each(|link| self.phone(now, phone::Event::BondLost(link), out)),
+            RadioEvent::BondLost => {
+                let strap = self.state.centrals.links.iter().any(Option::is_some);
+                if let Some(link) = self.state.phones.bond_lost(strap) {
+                    self.phone(now, phone::Event::BondLost(link), out);
+                }
+            }
             // A request the link already meets is accepted as it runs; any other would re-time it.
             RadioEvent::PeerParamRequest { link, range } => {
                 let retiming = self.pending.iter().map(|p| p.op).chain(self.passed.iter().flatten().map(|(p, _)| p.op)).any(|op| matches!(op, Op::UpdateParams(l, _) if l == link));
