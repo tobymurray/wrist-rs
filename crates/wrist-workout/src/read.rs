@@ -310,7 +310,7 @@ pub struct Summary {
     /// Whether it is being recorded now.
     pub recording: bool,
     /// Whether it was marked archived ([`crate::Log::mark_archived_at`]): the ring drops it
-    /// without asking.
+    /// uncounted.
     pub archived: bool,
 }
 
