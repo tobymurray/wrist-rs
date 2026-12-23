@@ -38,7 +38,7 @@ pub fn keep(line: &str) -> Option<String> {
         dumped = format!("{}.{:03}", ms / 1000, ms % 1000);
         (dumped.as_str(), line.trim())
     };
-    if MirrorDropped::read(text).is_some() || DumpEnd::read(text).is_some() {
+    if MirrorDropped::read(text).is_some() || DumpEnd::is(text) {
         return Some(format!("{stamp} {text}"));
     }
     if text.starts_with("== ") || text.starts_with("[update] ") {

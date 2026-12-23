@@ -331,7 +331,7 @@ fn the_drivers_lost_reads_and_snapshots_are_kept() {
     }
     assert_eq!(keep("1.000 [trace] 5 m 01").as_deref(), Some("1.000 [trace] 5 m 01"));
     assert_eq!(keep("1.000 [trace] 5 m 00").as_deref(), Some("1.000 [trace] 5 m 00"));
-    // Kept as the replay reads it, as the other flags are: an unreadable one counted there too.
+    // Kept whatever its byte, as the other flags are, so an unreadable one is counted there too.
     assert_eq!(keep("1.000 [trace] 5 m 02").as_deref(), Some("1.000 [trace] 5 m 02"));
     assert_eq!(keep("1.000 [trace] 5 m").as_deref(), Some("1.000 [trace] 5 m"));
 }
