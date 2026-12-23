@@ -292,7 +292,23 @@ fn a_bonded_central_coming_back_leaves_pairing_open() {
     h.radio(21_000, RadioEvent::Pairing(PairingEvent { link: second(), step: PairingStep::Numeric(digits) }));
     h.at(25_000, Input::Answer(digits, true));
     assert_eq!(h.pairing(), Admission::Open { left: Some(Millis(165_000)) }, "answered, not completed");
+    h.encrypted(25_050, second());
     h.radio(25_200, RadioEvent::Pairing(PairingEvent { link: second(), step: PairingStep::Complete }));
+    assert_eq!(h.pairing(), Admission::Locked);
+}
+
+/// A new pairing completing on a link a resync could not read the security of closes the window.
+#[test]
+fn a_pairing_completed_past_an_unread_resync_closes_pairing() {
+    let mut h = Harness::bonded(1);
+    h.at(10_000, Input::Pairing(true));
+    h.up(20_000, first(), 1);
+    h.encrypted(25_000, first());
+    h.radio(25_100, RadioEvent::EventsLost(Lost::Chip));
+    let mut links = [None; wrist_ble::MAX_LINKS];
+    links[0] = Some(LinkStatus { link: first(), role: LeConnRole::Peripheral, peer: peer(1), encrypted: None });
+    h.step(Input::Snapshot(Ok(Snapshot { at: h.now, links, advertising: false, scanning: false, initiating: false, anchor: None })));
+    h.radio(25_200, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::Complete }));
     assert_eq!(h.pairing(), Admission::Locked);
 }
 

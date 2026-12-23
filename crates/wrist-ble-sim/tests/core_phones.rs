@@ -390,10 +390,10 @@ fn a_lost_bond_is_the_link_asked_to_pair() {
     assert_eq!(h.ops.first(), Some(&Op::AllowRebond(first())), "{:?}", h.ops);
 }
 
-/// A link whose own pairing has just completed awaits its encryption, not a rebond: the event is
+/// A link using its kept keys again awaits its encryption, not a rebond: the event is
 /// about the link the watch's security request went to, though the other came up after it.
 #[test]
-fn a_lost_bond_is_not_the_link_whose_pairing_just_completed() {
+fn a_lost_bond_is_not_the_link_using_its_kept_keys() {
     let mut h = Harness::new();
     h.up(1_000, first(), 1);
     h.run_to(1_000 + u64::from(ASK_TO_PAIR_AFTER.0) + 1_000);
