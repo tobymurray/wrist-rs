@@ -11,7 +11,7 @@ keywords = ["bluetooth", "ble", "hci", "bluenrg", "embedded"]
 categories = ["embedded", "hardware-support", "no-std", "no-std::no-alloc"]
 
 [features]
-## `defmt::Format` for every type here, and for bt-hci's.
+## `defmt::Format` for every type here but `spi::SpiTransport`, and for bt-hci's.
 defmt = ["dep:defmt", "bt-hci/defmt"]
 ## `spi::SpiTransport`: the SPI exchange over `embedded-hal-async`, as a bt-hci `Transport`.
 spi = [
