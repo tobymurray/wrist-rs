@@ -259,8 +259,11 @@ struct Replay {
     base: Option<u64>,
     /// The chip's last milliseconds in this epoch.
     last_ms: Option<u64>,
-    /// An image coming over the air, from its `[update] send` line to the line that ends it.
+    /// An image coming over the air: as the watch recorded it, or from its `[update] send` line to
+    /// its result, its abandoning or its link's end.
     transfer: bool,
+    /// The capture records the watch's timing, so console lines do not set it.
+    timing_recorded: bool,
     /// A USB `update` the console took and has not answered, whose image the phone's link does not carry.
     usb_update: Option<UsbUpdate>,
     /// This epoch began with the chip already up, and the core caught up; and its dumps so far.
@@ -420,7 +423,7 @@ impl Replay {
             match command(cmd.trim()) {
                 Some(Command::Update(len, _)) => self.usb_update = Some(UsbUpdate::Asked(len)),
                 Some(Command::Radio(on)) => self.shadow.radio(now, on),
-                Some(Command::Profile(p)) => self.shadow.timing(now, if p == Profile::Battery { Power::Battery } else { Power::Cable }, self.transfer),
+                Some(Command::Profile(p)) if !self.timing_recorded => self.shadow.timing(now, if p == Profile::Battery { Power::Battery } else { Power::Cable }, self.transfer),
                 Some(Command::Disconnect) => self.shadow.operator_disconnect(now),
                 Some(Command::IntervalNow(min, max)) => {
                     self.shadow.interval_now(now, min, max);
@@ -430,11 +433,13 @@ impl Replay {
                         self.shadow.answer(now, value, yes);
                     }
                 }
-                Some(Command::Answer(_)) | None => {}
+                Some(Command::Answer(_) | Command::Profile(_)) | None => {}
             }
             self.push(Who::Line, format!(">> {cmd}"));
         } else if let Some(update) = text.strip_prefix("[update] ") {
-            self.update_line(update);
+            if !self.timing_recorded {
+                self.update_line(update);
+            }
             self.push(Who::Line, text.to_string());
         } else if MirrorDropped::is(text) {
             match MirrorDropped::read(text) {
@@ -460,16 +465,14 @@ impl Replay {
         }
     }
 
-    /// An over-the-air image is a transfer from its `send` line until any line but its progress.
+    /// An over-the-air image is a transfer from its `send` line until its result or its abandoning.
     fn update_line(&mut self, rest: &str) {
-        if rest.strip_prefix("received ").is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())) {
-            return;
-        }
+        let result = rest.starts_with("ok ") || rest.starts_with("error: ");
         let mut console_send = false;
         match self.usb_update {
             // Staging is the USB image's alone until its answer, so no line between is a transfer's.
             Some(UsbUpdate::Sending) => {
-                if rest.starts_with("ok ") || rest.starts_with("error: ") {
+                if result {
                     self.usb_update = None;
                 }
                 return;
@@ -486,7 +489,21 @@ impl Replay {
             }
             _ => {}
         }
-        let transfer = rest.starts_with("send ") && !console_send;
+        if rest.starts_with("send ") && !console_send {
+            self.transferring(true);
+        } else if result || rest == "abandoned" {
+            self.transferring(false);
+        }
+    }
+
+    fn finish(mut self) -> Report {
+        self.unanswered();
+        self.shadow.finish();
+        self.shadow.observer.report.goals = Some(self.shadow.goals());
+        self.shadow.observer.report
+    }
+
+    fn transferring(&mut self, transfer: bool) {
         if transfer != self.transfer {
             self.transfer = transfer;
             let now = self.shadow.now();
@@ -510,8 +527,13 @@ impl Replay {
         if !(checkpoint || record::FOLDED.contains(&kind) && (self.gap || kind != record::SELFTEST)) {
             self.catch_up();
         }
+        let linked = self.shadow.state().phones.any();
         if !record::reads(kind, &bytes) || self.input(at, kind, bytes, cut, checkpoint).is_none() {
             self.shadow.observer.report.unreadable_records += 1;
+        }
+        // With the last phone's link gone, no image is coming; one not yet known is not gone.
+        if linked && !self.timing_recorded && !self.shadow.state().phones.any() {
+            self.transferring(false);
         }
     }
 
@@ -648,12 +670,18 @@ fn uptime_ms(text: &str) -> Option<u64> {
     s.parse::<u64>().ok().map(|s| s * 1_000)
 }
 
+/// Whether the capture holds a record of `kind` that reads.
+fn recorded(capture: &str, kind: u8) -> bool {
+    capture.lines().filter_map(|l| record::Record::read(stamped(l).map_or(l, |s| s.text))).any(|t| t.kind == kind && record::reads(t.kind, t.bytes()))
+}
+
 /// Replays lines of `<host seconds> <console line>`, as `tools/ble-trace-capture.py` writes them.
 /// A watch reset starts the core again, and the host's clock carries the timeline across it.
 #[must_use]
 pub fn replay(capture: &str) -> Report {
-    let mut r = Replay { shadow: Shadow::new(INFO, boot_goals(), Record::default()), base: Some(0), last_ms: None, transfer: false, usb_update: None, caught_up: false, epoch_dumps: 0, answers_recorded: false, view: None, live_ms: None, told: 0, noticed: 0, gap: false };
-    r.answers_recorded = capture.lines().filter_map(|l| record::Record::read(stamped(l).map_or(l, |s| s.text))).any(|t| t.kind == record::ANSWER && record::decode_answer(t.bytes()).is_some());
+    let mut r = Replay { shadow: Shadow::new(INFO, boot_goals(), Record::default()), base: Some(0), last_ms: None, transfer: false, usb_update: None, caught_up: false, epoch_dumps: 0, answers_recorded: false, timing_recorded: false, view: None, live_ms: None, told: 0, noticed: 0, gap: false };
+    r.answers_recorded = recorded(capture, record::ANSWER);
+    r.timing_recorded = recorded(capture, record::TIMING);
     // Driven until a start's `m` says otherwise.
     r.shadow.driven(true);
     if capture.lines().any(replies) {
@@ -761,10 +789,7 @@ pub fn replay(capture: &str) -> Report {
         }
         r.line(text);
     }
-    r.unanswered();
-    r.shadow.finish();
-    r.shadow.observer.report.goals = Some(r.shadow.goals());
-    r.shadow.observer.report
+    r.finish()
 }
 
 /// Whether a trace line is the driver resetting the chip, its mode for the start that reset
