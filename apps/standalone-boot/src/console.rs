@@ -182,7 +182,7 @@ impl Handler for LinkWatcher {
 }
 
 static OUT: Pipe<CriticalSectionRawMutex, 8192> = Pipe::new();
-/// What goes into [`OUT`]; a fault handler that finds it borrowed queues nothing.
+/// What goes into [`OUT`].
 static CUT: Mutex<CriticalSectionRawMutex, RefCell<Cut>> = Mutex::new(RefCell::new(Cut::new()));
 
 struct OutSink;

@@ -98,8 +98,8 @@ fn apply_vcom() {
 }
 
 /// # Safety
-/// Takes over LPTIM1 and LPTIM3, whose kernel clocks `rcc_config` and the time driver put
-/// on the LSE, and `FRP` and `XFRP`. Call once, after the first frame (Figure 6-2).
+/// Takes over LPTIM1 and LPTIM3, whose kernel clocks `rcc_config` puts on the LSE, and `FRP`
+/// and `XFRP`. Call once, after the first frame (Figure 6-2).
 unsafe fn start_vcom() {
     let timers = RCC_APB3_LPTIM1 | RCC_APB3_LPTIM3;
     modify32(RCC_APB3ENR, 0, timers);

@@ -67,7 +67,7 @@ use wrist_logic::wear::PhysicalButton;
 use crate::mmio::{
     enable_clock, gpio, modify32, read32, write32, DBGMCU_IDCODE, FLASH_ACR, FLASH_OPTR, GPIOC_BASE, GPIO_BSRR, GPIO_IDR, GPIO_MODER, GPIO_OSPEEDR,
     GPIO_OTYPER, GPIO_PUPDR, ICACHE_CR, ICACHE_CR_EN, ICSR_PENDSTCLR, PWR_BDCR1, PWR_BDCR1_BREN, PWR_SVMCR, PWR_SVMCR_USV, PWR_SVMCR_UVMEN, PWR_SVMSR,
-    PWR_SVMSR_VDDUSBRDY, PWR_VOSR, PWR_VOSR_USBBOOSTEN, PWR_VOSR_USBBOOSTRDY, PWR_VOSR_USBPWREN, ICSR_PENDSVCLR, NVIC_ICER0, NVIC_ICPR0, NVIC_REGS,
+    PWR_SVMSR_VDDUSBRDY, PWR_VOSR, PWR_VOSR_BOOSTEN, PWR_VOSR_USBBOOSTEN, PWR_VOSR_USBBOOSTRDY, PWR_VOSR_USBPWREN, ICSR_PENDSVCLR, NVIC_ICER0, NVIC_ICPR0, NVIC_REGS,
     RCC_AHB1ENR, RCC_AHB2ENR1, RCC_AHB2ENR2, RCC_AHB3ENR, RCC_AHB3ENR_PWREN, RCC_APB1ENR1, RCC_APB1ENR2, RCC_APB2ENR,
     RCC_APB3ENR, RCC_AHB2ENR1_GPIOAEN, RCC_AHB2ENR1_GPIOBEN, RCC_AHB2ENR1_GPIOCEN,
     RCC_AHB2ENR1_GPIODEN, RCC_AHB2ENR1_GPIOFEN, RCC_BDCR, RCC_BDCR_LSEBYP, RCC_BDCR_LSEON, RCC_BDCR_LSERDY,
@@ -354,13 +354,16 @@ fn main() -> ! {
     config.rcc = rcc_config(hse_ok);
     config.enable_debug_during_sleep = false;
     config.min_stop_pause = Duration::from_micros(200);
+    // The vendor bootloader leaves it on. A Stop exit would start it again and wait for it, for
+    // ever once USB is off, whose crystal clocks it; 48 MHz does not need it (RM0456 10.5.4).
+    unsafe { modify32(PWR_VOSR, PWR_VOSR_BOOSTEN, 0) };
+    let on_lse = config.rcc.mux.lptim34sel == rcc::mux::Lptimsel::Lse;
     let p = embassy_stm32::init(config);
     journal::clock_started();
     // `panel_dma.rs` drives these through registers.
     let _ = (p.TIM1, p.TIM3, p.TIM4, p.GPDMA1_CH12, p.GPDMA1_CH13, p.GPDMA1_CH14, p.GPDMA1_CH15, p.PA6, p.PA7, p.PB0);
     uart = unsafe { Uart::init_at(busy::CORE_HZ) };
-    let bdcr = unsafe { read32(RCC_BDCR) };
-    uart.write_line(if bdcr & (RCC_BDCR_LSERDY | RCC_BDCR_LSESYSRDY) == RCC_BDCR_LSERDY | RCC_BDCR_LSESYSRDY {
+    uart.write_line(if on_lse {
         "[9] embassy-stm32 initialised: MSIS 48 MHz, time driver on LPTIM4/LSE, UART re-divided"
     } else {
         "[9] embassy-stm32 initialised: MSIS 48 MHz, time driver on LPTIM4/LSI (NO LSE: timers 2.3 % slow), UART re-divided"

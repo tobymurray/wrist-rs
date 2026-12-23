@@ -389,8 +389,7 @@ pub fn lines_dropped() -> u32 {
 }
 
 /// Console output, mirrored to a subscribed central over an encrypted link. Never blocks:
-/// a line that does not fit is dropped whole. The lock spans the room check and the write;
-/// a fault handler that interrupts it finds the lines borrowed and mirrors nothing.
+/// a line that does not fit is dropped whole. The lock spans the room check and the write.
 pub fn tee(bytes: &[u8]) {
     if !MIRROR.load(Ordering::Relaxed) {
         return;
