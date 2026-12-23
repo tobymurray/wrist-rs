@@ -9,6 +9,7 @@ use crate::{
 /// One of ST's vendor events, by its code. Each starts with its connection handle where it has
 /// one; a value longer than its event is cut to what the event holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
 pub enum VendorEvent<'a> {
     /// `ACI_BLUE_INITIALIZED`: the chip started, after a reset asked for or not.
@@ -262,7 +263,8 @@ fn value(p: &[u8], at: usize) -> Option<&[u8]> {
 
 /// The primary services in an `ACI_ATT_READ_BY_GROUP_TYPE_RESP`: elements of 6 or 20 bytes;
 /// another length yields none, an element cut short is dropped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Services<'a> {
     each: u8,
     data: &'a [u8],
@@ -285,7 +287,8 @@ impl<'a> Services<'a> {
 
 /// The characteristic declarations in an `ACI_ATT_READ_BY_TYPE_RESP`: elements of 7 or 21
 /// bytes; another length yields none, an element cut short is dropped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Characteristics<'a> {
     each: u8,
     data: &'a [u8],
@@ -309,7 +312,8 @@ impl<'a> Characteristics<'a> {
 
 /// The (handle, UUID) pairs in an `ACI_ATT_FIND_INFO_RESP`: format 1 for 16-bit UUIDs, 2 for
 /// 128-bit; another format yields none, a pair cut short is dropped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Descriptors<'a> {
     format: u8,
     data: &'a [u8],
@@ -330,7 +334,8 @@ impl<'a> Descriptors<'a> {
 
 /// The (found, group end) handle pairs in an `ACI_ATT_FIND_BY_TYPE_VALUE_RESP`, no more than
 /// its count says or it holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct HandleRanges<'a> {
     count: u8,
     data: &'a [u8],

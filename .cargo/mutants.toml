@@ -21,9 +21,10 @@ exclude_globs = ["crates/wrist-ble-sim/src/replay.rs", "crates/wrist-ble-sim/src
 # The struck rune's cut compares a squared distance with a bound that, at the rune's size, is no
 # square, so `>` and `>=` agree; a new size needs this checked again.
 # A read that never waits for a write to begin or end spins, as does one that takes nothing in or
-# gives the same packet again.
+# gives the same packet again. No host test has a defmt logger to read a `Format` back with.
 exclude_re = ["SpiTransport<B, C, I, D>::writing with \\(\\)", "Chip<B, C, I, D>::fill -> .* with Ok",
     "replace && with \\|\\| in SpiTransport<B, C, I, D>::writing", "replace \\+= with \\*= in Chip<B, C, I, D>::next",
+    "format_named", "defmt::Format for",
     "replace ble::Lines<N>::put -> bool with true", "replace \\| with \\^ in Writer<'_>::message", "replace [<>] with [<>]= in Climb::step",
     "replace \\+ with \\* in edge", "replace > with >= in layout", "in Placed::draw",
     "replace > with >= in lit_rune"]

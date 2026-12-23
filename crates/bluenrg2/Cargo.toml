@@ -11,6 +11,8 @@ keywords = ["bluetooth", "ble", "hci", "bluenrg", "embedded"]
 categories = ["embedded", "hardware-support", "no-std", "no-std::no-alloc"]
 
 [features]
+## `defmt::Format` for every type here but `spi::SpiTransport`, and for bt-hci's.
+defmt = ["dep:defmt", "bt-hci/defmt"]
 ## `spi::SpiTransport`: the SPI exchange over `embedded-hal-async`, as a bt-hci `Transport`.
 spi = [
     "dep:embassy-futures",
@@ -22,6 +24,7 @@ spi = [
 
 [dependencies]
 bt-hci = { version = "0.11.0", default-features = false }
+defmt = { version = "1.0.1", optional = true }
 embassy-futures = { version = "0.1.2", optional = true }
 # The range bt-hci takes, so both resolve to one copy.
 embassy-sync = { version = ">=0.7, <0.9", optional = true }

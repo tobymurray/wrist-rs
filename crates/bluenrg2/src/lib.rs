@@ -32,6 +32,7 @@ pub mod spi;
 mod vendor_event;
 
 pub use bt_hci;
+pub use bt_hci::cmd::Opcode;
 pub use bt_hci::data::{AclBroadcastFlag, AclPacketBoundary};
 pub use bt_hci::param::{
     AddrKind, BdAddr, ConnHandle, Duration, EncryptionEnabledLevel, LeAdvEventKind, LeConnRole,
@@ -232,6 +233,7 @@ pub mod vendor {
 
 /// Why the chip says it started: `ACI_BLUE_INITIALIZED`'s reason code (ST's `bluenrg1_events.h`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct BootReason(u8);
 
 impl BootReason {
@@ -380,6 +382,28 @@ fn debug_named(
     }
 }
 
+/// As [`debug_named`].
+#[cfg(feature = "defmt")]
+fn format_named(f: defmt::Formatter<'_>, name: Option<&str>, ty: &str, code: u8) {
+    if let Some(name) = name {
+        defmt::write!(f, "{=str}", name);
+    } else {
+        defmt::write!(f, "{=str}({=u8:#04x})", ty, code);
+    }
+}
+
+/// As its `Debug`, with bt-hci's `Format` below 0x40.
+#[cfg(feature = "defmt")]
+impl defmt::Format for BleStatus {
+    fn format(&self, f: defmt::Formatter<'_>) {
+        if self.0 < 0x40 {
+            Status::new(self.0).format(f);
+        } else {
+            format_named(f, self.st_name(), "BleStatus", self.0);
+        }
+    }
+}
+
 /// HCI's name below 0x40, ST's from it, else the code.
 impl core::fmt::Debug for BleStatus {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -495,7 +519,8 @@ pub mod le_subevent {
 }
 
 /// `ACI_GAP_SET_AUTHENTICATION_REQUIREMENT`'s parameters, in ST's order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct AuthenticationRequirement {
     pub bonding: bool,
     pub mitm: bool,
@@ -541,6 +566,7 @@ impl AuthenticationRequirement {
 
 /// Whether pairing uses LE Secure Connections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum SecureConnections {
     NotSupported = 0x00,
     Optional = 0x01,
@@ -549,6 +575,7 @@ pub enum SecureConnections {
 
 /// The encryption key sizes a pairing accepts, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct KeySizes {
     min: u8,
     max: u8,
@@ -578,6 +605,7 @@ impl KeySizes {
 
 /// Whether pairing uses a fixed passkey or asks the host for one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum FixedPin {
     /// The host is asked for a passkey (`GAP_PASS_KEY_REQ`).
     Ask,
@@ -589,6 +617,7 @@ pub type Passkey = SixDigits;
 
 /// Six decimal digits, 0 to 999999: a passkey, or the number a numeric comparison shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct SixDigits(u32);
 
 impl SixDigits {
@@ -618,6 +647,7 @@ impl SixDigits {
 /// Which of the chip's addresses identifies it to a bonded peer; [`config::STATIC_RANDOM_ADDRESS`]
 /// sets the static random one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum IdentityAddress {
     Public,
     StaticRandom,
@@ -674,6 +704,7 @@ pub fn packet_whole(p: &[u8]) -> bool {
 
 /// A device address, public or random.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Address {
     /// [`AddrKind::PUBLIC`] or [`AddrKind::RANDOM`]; a resolved identity's type is given as one of these.
     pub kind: AddrKind,
@@ -681,7 +712,8 @@ pub struct Address {
     pub addr: BdAddr,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
 pub struct ConnTiming {
     pub conn_interval: Duration<1_250>,
@@ -693,15 +725,27 @@ pub struct ConnTiming {
 /// The event in one HCI packet, by section of the Core Specification, Vol 4 Part E, whose
 /// layouts ST's `bluenrg1_events.h` follows. A connection handle above 0x0EFF makes it `Malformed`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
 pub enum Event<'a> {
     /// Command Complete (7.7.14): the opcode answered, its status, the return parameters after it;
     /// every opcode but 0x0000, which only grants credits, carries a status, else the event is `Malformed`.
     #[non_exhaustive]
-    CommandComplete { cmd_opcode: u16, status: Option<BleStatus>, return_param_bytes: &'a [u8] },
+    CommandComplete {
+        /// The commands the host may send before the next Command Complete or Command Status.
+        num_hci_cmd_pkts: u8,
+        cmd_opcode: u16,
+        status: Option<BleStatus>,
+        return_param_bytes: &'a [u8],
+    },
     /// Command Status (7.7.15): a command accepted or refused, results to follow.
     #[non_exhaustive]
-    CommandStatus { cmd_opcode: u16, status: BleStatus },
+    CommandStatus {
+        /// As [`Event::CommandComplete`]'s.
+        num_hci_cmd_pkts: u8,
+        cmd_opcode: u16,
+        status: BleStatus,
+    },
     /// LE (Enhanced) Connection Complete (7.7.65.1, 7.7.65.10) with success: the handle, the
     /// local device's role, the peer, and the timing when the packet carries it.
     #[non_exhaustive]
@@ -840,11 +884,20 @@ fn standard(code: u8, params: &[u8]) -> Option<Event<'_>> {
             } else {
                 (None, rest)
             };
-            Event::CommandComplete { cmd_opcode: e.cmd_opcode.to_raw(), status, return_param_bytes }
+            Event::CommandComplete {
+                num_hci_cmd_pkts: e.num_hci_cmd_pkts,
+                cmd_opcode: e.cmd_opcode.to_raw(),
+                status,
+                return_param_bytes,
+            }
         }
         ev::COMMAND_STATUS => {
             let e: hci::CommandStatus = first(params)?;
-            Event::CommandStatus { cmd_opcode: e.cmd_opcode.to_raw(), status: ble(e.status) }
+            Event::CommandStatus {
+                num_hci_cmd_pkts: e.num_hci_cmd_pkts,
+                cmd_opcode: e.cmd_opcode.to_raw(),
+                status: ble(e.status),
+            }
         }
         ev::DISCONNECTION_COMPLETE => {
             let e: hci::DisconnectionComplete = first(params)?;
@@ -956,6 +1009,7 @@ fn connection_complete(code: u8, params: &[u8]) -> Option<Event<'_>> {
 
 /// One advertising report: what kind, who, the advertising data and the signal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
 pub struct Report<'a> {
     pub kind: LeAdvEventKind,
@@ -1071,7 +1125,8 @@ pub fn handle_value(params: &[u8]) -> Option<&[u8]> {
 }
 
 /// `ACI_GAP_GET_SECURITY_LEVEL`'s return parameters (ST's `bluenrg1_types.h`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
 pub struct SecurityLevel {
     /// LE security mode 1 (encryption) or 2 (data signing).
@@ -1135,6 +1190,14 @@ impl core::fmt::Debug for PairingStatus {
     }
 }
 
+/// As its `Debug`.
+#[cfg(feature = "defmt")]
+impl defmt::Format for PairingStatus {
+    fn format(&self, f: defmt::Formatter<'_>) {
+        format_named(f, self.name(), "PairingStatus", self.0);
+    }
+}
+
 impl PairingStatus {
     #[must_use]
     pub const fn new(code: u8) -> Self {
@@ -1180,6 +1243,14 @@ impl core::fmt::Debug for PairingReason {
     }
 }
 
+/// As its `Debug`.
+#[cfg(feature = "defmt")]
+impl defmt::Format for PairingReason {
+    fn format(&self, f: defmt::Formatter<'_>) {
+        format_named(f, self.name(), "PairingReason", self.0);
+    }
+}
+
 impl PairingReason {
     #[must_use]
     pub const fn new(code: u8) -> Self {
@@ -1198,7 +1269,8 @@ pub const ATT_DEFAULT_MTU: usize = 23;
 pub const ATT_HEADER_LEN: usize = 3;
 
 /// A UUID as an attribute carries it: 16-bit, or 128-bit little-endian.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Uuid {
     U16(u16),
     U128([u8; 16]),
@@ -1216,7 +1288,8 @@ impl Uuid {
 }
 
 /// A primary service a discovery found: its handle range and UUID.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
 pub struct Service {
     /// The first attribute handle in the service, its declaration.
@@ -1227,7 +1300,8 @@ pub struct Service {
 }
 
 /// A characteristic declaration a discovery found: its handle, properties ([`props`]), value handle and UUID.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
 pub struct Characteristic {
     /// The declaration's attribute handle.
@@ -1260,8 +1334,13 @@ mod tests {
     /// copies too, which `#[non_exhaustive]` lets skip it.
     fn every_field(e: Event<'_>) {
         match e {
-            Event::CommandComplete { cmd_opcode: _, status: _, return_param_bytes: _ }
-            | Event::CommandStatus { cmd_opcode: _, status: _ }
+            Event::CommandComplete {
+                num_hci_cmd_pkts: _,
+                cmd_opcode: _,
+                status: _,
+                return_param_bytes: _,
+            }
+            | Event::CommandStatus { num_hci_cmd_pkts: _, cmd_opcode: _, status: _ }
             | Event::LeConnectionComplete { handle: _, role: _, peer: _, timing: _ }
             | Event::LeConnectionFailed { status: _ }
             | Event::LeConnectionUpdateComplete {

@@ -57,6 +57,7 @@ const NO_ANSWER_TRIES: u32 = 3;
 
 /// Why a [`SpiTransport`] failed; `E` is the SPI bus's error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
 pub enum Error<E> {
     Spi(E),
