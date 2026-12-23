@@ -29,13 +29,15 @@
 #![macro_use]
 
 use core::marker::PhantomData;
+use core::mem::DropGuard;
 use core::sync::atomic::AtomicBool;
 
-use embassy_hal_internal::drop::OnDrop;
 use embassy_sync::waitqueue::AtomicWaker;
 
+use crate::dma::RingBufferTableSlot;
 use crate::interrupt::typelevel::Interrupt;
 use crate::mode::{Async, Blocking, Mode};
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::time::Hertz;
 use crate::{Peri, interrupt, peripherals, rcc};
 
@@ -352,8 +354,7 @@ pub enum Clock {
 }
 
 /// ADC configuration.
-#[derive(Copy, Clone, Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[derive(Copy, Clone)]
 #[non_exhaustive]
 pub struct Config {
     /// Conversion resolution. `None` keeps the hardware default, which is the highest resolution
@@ -460,10 +461,6 @@ pub(crate) enum ConversionMode {
     /// DMA requests, sequences repeat: continuously when there is no trigger, or once per trigger
     /// event.
     Repeated(Option<(u8, Exten)>),
-    /// Conversion routed to the DFSDM (no DMA, results left unread): continuously when there is no
-    /// trigger, or once per trigger event.
-    #[cfg(dfsdm_adc)]
-    Dfsdm(Option<(u8, Exten)>),
 }
 
 // ----------------------------------------------------------------------------------------------
@@ -579,9 +576,7 @@ pub(crate) trait AdcRegs: BasicAdcRegs {
     /// Set continuous conversion mode (used by the watchdog monitor).
     fn set_continuous(self, enable: bool);
     /// Set low-frequency trigger mode.
-    #[cfg(any(
-        adc_v2_wb1, adc_v2_g0, adc_v2_u5, adc_v2_wba, adc_v3_u5, adc_v3_u3, stm32h5, stm32h7rs
-    ))]
+    #[cfg(any(adc_v2_wb1, adc_v2_g0, adc_v2_u5, adc_v2_wba, adc_v3_u5))]
     fn set_low_frequency_trigger(self, enable: bool);
 }
 
@@ -721,7 +716,7 @@ pub(crate) trait AnalogPin {
 
 impl<T: crate::gpio::SealedPin> AnalogPin for T {
     fn set_as_analog(&self) {
-        T::set_as_analog(self);
+        self.pin_number().set_as_analog();
     }
 }
 
@@ -820,7 +815,7 @@ impl<'d, T: Instance> Adc<'d, T, Async> {
         use core::sync::atomic::{Ordering, compiler_fence};
         use core::task::Poll;
 
-        let _scoped_wake_guard = <T as rcc::SealedRccPeripheral>::RCC_INFO.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let channel = channel.reborrow_adc();
 
         let r = T::regs();
@@ -834,7 +829,7 @@ impl<'d, T: Instance> Adc<'d, T, Async> {
         r.set_eoc_interrupt(true);
         r.start();
 
-        let _stop = OnDrop::new(|| {
+        let _stop = DropGuard::new((), |()| {
             r.set_eoc_interrupt(false);
             r.stop();
         });
@@ -869,9 +864,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
 
     /// Enable or disable low-frequency trigger mode, required when hardware triggers arrive at
     /// less than about 1 kHz.
-    #[cfg(any(
-        adc_v2_wb1, adc_v2_g0, adc_v2_u5, adc_v2_wba, adc_v3_u5, adc_v3_u3, stm32h5, stm32h7rs
-    ))]
+    #[cfg(any(adc_v2_wb1, adc_v2_g0, adc_v2_u5, adc_v2_wba, adc_v3_u5))]
     pub fn set_low_frequency_trigger(&mut self, enable: bool) {
         T::regs().set_low_frequency_trigger(enable);
     }
@@ -914,41 +907,6 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
         while !r.done() {}
 
         unsafe { core::ptr::read_volatile(r.data()) }
-    }
-
-    /// Start converting `channel` and route the results to the DFSDM.
-    ///
-    /// Configures the ADC's DFSDM transfer (DMNGT/DFSDMCFG) so each conversion is
-    /// written to the DFSDM parallel input (DATMPX=1); the results are left
-    /// unread. `trigger` selects the conversion source: `None` converts
-    /// continuously, `Some(t)` converts once per trigger event. Injected
-    /// conversions do not feed the DFSDM. Stop with [`Self::stop_dfsdm`].
-    #[cfg(dfsdm_adc)]
-    pub fn start_dfsdm<'a>(
-        &mut self,
-        channel: impl BorrowedChannel<'a, T>,
-        sample_time: SampleTimeOf<T>,
-        trigger: Option<RegularAdcTrigger<T>>,
-    ) {
-        let channel = channel.reborrow_adc();
-
-        let r = T::regs();
-        r.stop();
-        r.configure_sequence(
-            [((channel.channel(), channel.is_differential()), sample_time)].into_iter(),
-            false,
-        );
-        r.enable();
-        r.configure_dma(ConversionMode::Dfsdm(trigger.map(|t| (t.trigger, t.edge))));
-        r.start();
-    }
-
-    /// Stop a conversion started with [`Self::start_dfsdm`].
-    #[cfg(dfsdm_adc)]
-    pub fn stop_dfsdm(&mut self) {
-        let r = T::regs();
-        r.stop();
-        r.set_continuous(false);
     }
 
     /// Read one or multiple regular channels using DMA.
@@ -996,7 +954,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
         trigger: Option<RegularAdcTrigger<T>>,
         readings: &mut [u16],
     ) {
-        let _scoped_wake_guard = <T as rcc::SealedRccPeripheral>::RCC_INFO.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
 
         check_dma_len::<T>(sequence.len(), Some(readings.len()));
 
@@ -1027,7 +985,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
         };
 
         // Stop conversions even if the future is dropped.
-        let _stop_adc = OnDrop::new(|| r.stop());
+        let _stop_adc = DropGuard::new((), |()| r.stop());
         r.start();
 
         transfer.await;
@@ -1151,6 +1109,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
         self,
         dma: Peri<'a, D>,
         dma_buf: &'a mut [u16],
+        slot: &'a mut RingBufferTableSlot,
         irq: impl interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'a,
         sequence: impl ExactSizeIterator<Item = (BorrowedAdcChannel<'ch, T>, SampleTimeOf<T>)>,
         trigger: Option<RegularAdcTrigger<T>>,
@@ -1170,7 +1129,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
 
         core::mem::forget(self);
 
-        RingBufferedAdc::new(dma, irq, dma_buf, sequence_len)
+        RingBufferedAdc::new(dma, irq, dma_buf, slot, sequence_len)
     }
 
     fn enable_internal(&mut self, channel: InternalChannel) {

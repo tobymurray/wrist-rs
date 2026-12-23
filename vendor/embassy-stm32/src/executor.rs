@@ -19,8 +19,8 @@
 //! async fn main(spawner: Spawner) {
 //!     // initialize the platform...
 //!     let mut config = embassy_stm32::Config::default();
-//!     // the default value, but can be adjusted
-//!     config.min_stop_pause = Duration::from_millis(250);
+//!     // defaults to 0; raise if short sleeps should stay in WFI (e.g. Duration::from_micros(500))
+//!     config.min_stop_pause = Duration::from_micros(0);
 //!     // when enabled the power-consumption is much higher during stop, but debugging and RTT is working
 //!     config.enable_debug_during_sleep = false;
 //!     let p = embassy_stm32::init(config);
@@ -246,15 +246,18 @@ mod interrupt {
         ///
         /// [`SendSpawner`]: embassy_executor::SendSpawner
         pub fn start(&'static self, irq: impl InterruptNumber) -> embassy_executor::SendSpawner {
-            if critical_section::with(|cs| self.started.borrow(cs).replace(true)) {
-                panic!("InterruptExecutor::start() called multiple times on the same executor.");
-            }
-
-            unsafe {
-                (&mut *self.executor.get())
-                    .as_mut_ptr()
-                    .write(raw::Executor::new(irq.number() as *mut ()))
-            }
+            // Initialize the executor in the same critical section that sets `started`, so that
+            // `spawner()` never sees `started` before the executor is written.
+            critical_section::with(|cs| {
+                if self.started.borrow(cs).replace(true) {
+                    panic!("InterruptExecutor::start() called multiple times on the same executor.");
+                }
+                unsafe {
+                    (&mut *self.executor.get())
+                        .as_mut_ptr()
+                        .write(raw::Executor::new(irq.number() as *mut ()))
+                }
+            });
 
             let executor = unsafe { (&*self.executor.get()).assume_init_ref() };
 

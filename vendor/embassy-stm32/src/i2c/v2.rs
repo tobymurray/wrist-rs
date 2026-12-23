@@ -1,11 +1,11 @@
 use core::cmp;
 use core::future::poll_fn;
+use core::mem::DropGuard;
 use core::task::Poll;
 
 use config::{Address, OA2, OwnAddresses};
 use embassy_embedded_hal::SetConfig;
 use embassy_futures::select::{Either, select};
-use embassy_hal_internal::drop::OnDrop;
 use embedded_hal_1::i2c::Operation;
 use mode::{Master, MultiMaster};
 use stm32_metapac::i2c::regs::Isr;
@@ -14,6 +14,7 @@ use stm32_metapac::i2c::vals::{Addmode, Oamsk};
 use super::*;
 use crate::atomic::{AtomicModify, InterruptRegister};
 use crate::pac::i2c;
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::wait::try_until_timeout;
 
 /// Bytes a slave transmits when it is read but has nothing to send.
@@ -342,29 +343,29 @@ impl<'d, M: Mode, IM: MasterMode> I2c<'d, M, IM> {
     fn error_occurred(&self, isr: &i2c::regs::Isr, timeout: Timeout) -> Result<(), Error> {
         if isr.nackf() {
             trace!("NACK triggered.");
-            self.info.regs.icr().modify(|reg| reg.set_nackcf(true));
+            self.info.regs.icr().write(|reg| reg.set_nackcf(true));
             // NACK should be followed by STOP
             if let Ok(()) = self.wait_stop(timeout) {
                 trace!("Got STOP after NACK, clearing flag.");
-                self.info.regs.icr().modify(|reg| reg.set_stopcf(true));
+                self.info.regs.icr().write(|reg| reg.set_stopcf(true));
             }
             self.flush_txdr();
             return Err(Error::Nack);
         } else if isr.berr() {
             trace!("BERR triggered.");
-            self.info.regs.icr().modify(|reg| reg.set_berrcf(true));
+            self.info.regs.icr().write(|reg| reg.set_berrcf(true));
             self.flush_txdr();
             self.soft_reset();
             return Err(Error::Bus);
         } else if isr.arlo() {
             trace!("ARLO triggered.");
-            self.info.regs.icr().modify(|reg| reg.set_arlocf(true));
+            self.info.regs.icr().write(|reg| reg.set_arlocf(true));
             self.flush_txdr();
             self.soft_reset();
             return Err(Error::Arbitration);
         } else if isr.ovr() {
             trace!("OVR triggered.");
-            self.info.regs.icr().modify(|reg| reg.set_ovrcf(true));
+            self.info.regs.icr().write(|reg| reg.set_ovrcf(true));
             return Err(Error::Overrun);
         }
         Ok(())
@@ -400,21 +401,21 @@ impl<'d, M: Mode, IM: MasterMode> I2c<'d, M, IM> {
             // Check for actual errors (not NACK, which is expected in slave mode)
             if isr.berr() {
                 trace!("BERR triggered.");
-                self.info.regs.icr().modify(|reg| reg.set_berrcf(true));
+                self.info.regs.icr().write(|reg| reg.set_berrcf(true));
                 self.flush_txdr();
                 self.soft_reset();
                 return Err(Error::Bus);
             }
             if isr.arlo() {
                 trace!("ARLO triggered.");
-                self.info.regs.icr().modify(|reg| reg.set_arlocf(true));
+                self.info.regs.icr().write(|reg| reg.set_arlocf(true));
                 self.flush_txdr();
                 self.soft_reset();
                 return Err(Error::Arbitration);
             }
             if isr.ovr() {
                 trace!("OVR triggered.");
-                self.info.regs.icr().modify(|reg| reg.set_ovrcf(true));
+                self.info.regs.icr().write(|reg| reg.set_ovrcf(true));
                 self.flush_txdr();
                 return Err(Error::Overrun);
             }
@@ -426,7 +427,7 @@ impl<'d, M: Mode, IM: MasterMode> I2c<'d, M, IM> {
 
             if isr.nackf() {
                 trace!("NACK received (master terminated early)");
-                self.info.regs.icr().modify(|reg| reg.set_nackcf(true));
+                self.info.regs.icr().write(|reg| reg.set_nackcf(true));
                 return Ok(false);
             }
 
@@ -440,7 +441,7 @@ impl<'d, M: Mode, IM: MasterMode> I2c<'d, M, IM> {
             self.error_occurred(&isr, timeout)?;
             if isr.stopf() {
                 trace!("STOP triggered.");
-                self.info.regs.icr().modify(|reg| reg.set_stopcf(true));
+                self.info.regs.icr().write(|reg| reg.set_stopcf(true));
                 return Ok(());
             }
             timeout.check()?;
@@ -451,7 +452,7 @@ impl<'d, M: Mode, IM: MasterMode> I2c<'d, M, IM> {
             let isr = self.info.regs.isr().read();
             if isr.stopf() {
                 trace!("STOP triggered.");
-                self.info.regs.icr().modify(|reg| reg.set_stopcf(true));
+                self.info.regs.icr().write(|reg| reg.set_stopcf(true));
                 return Ok(());
             }
             timeout.check()?;
@@ -463,7 +464,7 @@ impl<'d, M: Mode, IM: MasterMode> I2c<'d, M, IM> {
             let isr = self.info.regs.isr().read();
             if isr.nackf() {
                 trace!("AF triggered.");
-                self.info.regs.icr().modify(|reg| reg.set_nackcf(true));
+                self.info.regs.icr().write(|reg| reg.set_nackcf(true));
                 return Ok(());
             }
             timeout.check()?;
@@ -1095,7 +1096,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
 
         result?;
         trace!("STOP triggered.");
-        self.info.regs.icr().modify(|reg| reg.set_stopcf(true));
+        self.info.regs.icr().write(|reg| reg.set_stopcf(true));
         Ok(())
     }
 
@@ -1158,7 +1159,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
             w.set_errie(true);
             w.set_rxie(true);
         };
-        // The DMA transfer is done and its OnDrop has run, so no context expects these
+        // The DMA transfer is done and its DropGuard has run, so no context expects these
         // enabled anymore. Make sure they are off on every exit.
         let _irq = self.info.regs.cr1().enable_interrupts(arm);
 
@@ -1317,7 +1318,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
         Ok(())
     }
 
-    /// What the DMA transfers' `OnDrop` does, minus the DMA enables: disarms the interrupt
+    /// What the DMA transfers' `DropGuard` does, minus the DMA enables: disarms the interrupt
     /// enables the transfer used and clears the error flags it may have left.
     fn finish_irq_transfer(regs: Regs) {
         let isr = regs.isr().read();
@@ -1383,7 +1384,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
                 .unchecked_extend_lifetime()
         };
 
-        let on_drop = OnDrop::new(|| {
+        let on_drop = DropGuard::new((), |()| {
             let regs = self.info.regs;
             let isr = regs.isr().read();
             regs.cr1().modify(|w| {
@@ -1467,7 +1468,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
 
                 let regs = self.info.regs;
                 if regs.isr().read().stopf() {
-                    regs.icr().modify(|w| w.set_stopcf(true));
+                    regs.icr().write(|w| w.set_stopcf(true));
                     return Poll::Ready(());
                 }
 
@@ -1515,7 +1516,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
                 .unchecked_extend_lifetime()
         };
 
-        let on_drop = OnDrop::new(|| {
+        let on_drop = DropGuard::new((), |()| {
             let regs = self.info.regs;
             let isr = regs.isr().read();
             regs.cr1().modify(|w| {
@@ -1573,11 +1574,10 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
         // real error instead of letting the outer timeout fire.
         self.dma_transfer_with_errors(dma_transfer, timeout).await?;
 
-        if !restart {
-            // Wait for the bus to be free. There is no interrupt for the BUSY flag,
-            // so this polls on a ticker and is bounded by `timeout`.
-            try_until_timeout(async || !self.info.regs.isr().read().busy(), timeout).await?;
-        }
+        // The DMA completes when the last byte is read from RXDR, but the peripheral
+        // still has to send NACK + STOP. Wait for STOPF so the next transfer doesn't
+        // rewrite CR2 mid-transfer (#2884), and leave no stale STOPF behind.
+        self.wait_stop_async(timeout).await?;
 
         drop(on_drop);
 
@@ -1597,7 +1597,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
         timeout: Timeout,
     ) -> Result<(), Error> {
         let regs = self.info.regs;
-        let _on_drop = OnDrop::new(|| Self::finish_irq_transfer(regs));
+        let _on_drop = DropGuard::new((), |()| Self::finish_irq_transfer(regs));
 
         // Surface any error left over from a previous transfer before initiating.
         Self::error_flags(&regs.isr().read())?;
@@ -1642,7 +1642,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
         timeout: Timeout,
     ) -> Result<(), Error> {
         let regs = self.info.regs;
-        let _on_drop = OnDrop::new(|| Self::finish_irq_transfer(regs));
+        let _on_drop = DropGuard::new((), |()| Self::finish_irq_transfer(regs));
 
         // Surface any error left over from a previous transfer before initiating.
         Self::error_flags(&regs.isr().read())?;
@@ -1667,7 +1667,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
             self.read_chunk_async(chunk, timeout).await?;
         }
 
-        // Unlike the DMA transfer, leave no STOPF set for the next user of the peripheral.
+        // Leave no STOPF set for the next user of the peripheral.
         self.wait_stop_async(timeout).await
     }
     // =========================
@@ -1675,7 +1675,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
 
     /// Write.
     pub async fn write(&mut self, address: impl Into<Address>, write: &[u8]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let address = address.into();
         let timeout = self.timeout();
         if write.is_empty() {
@@ -1691,7 +1691,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
     ///
     /// The buffers are concatenated in a single write transaction.
     pub async fn write_vectored(&mut self, address: Address, write: &[&[u8]]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let timeout = self.timeout();
 
         if write.is_empty() {
@@ -1723,7 +1723,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
 
     /// Read.
     pub async fn read(&mut self, address: impl Into<Address>, buffer: &mut [u8]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let address = address.into();
         let timeout = self.timeout();
 
@@ -1742,7 +1742,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
         write: &[u8],
         read: &mut [u8],
     ) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let address = address.into();
         let timeout = self.timeout();
 
@@ -1773,7 +1773,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
         addr: impl Into<Address>,
         operations: &mut [Operation<'_>],
     ) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
 
         let address = addr.into();
         let timeout = self.timeout();
@@ -2002,7 +2002,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
                 .unchecked_extend_lifetime()
         };
 
-        let on_drop = OnDrop::new(|| {
+        let on_drop = DropGuard::new((), |()| {
             let regs = self.info.regs;
             let isr = regs.isr().read();
             regs.cr1().modify(|w| {
@@ -2076,7 +2076,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
         timeout: Timeout,
     ) -> Result<(), Error> {
         let regs = self.info.regs;
-        let _on_drop = OnDrop::new(|| Self::finish_irq_transfer(regs));
+        let _on_drop = DropGuard::new((), |()| Self::finish_irq_transfer(regs));
 
         // Surface any error left over from a previous transfer before initiating.
         Self::error_flags(&regs.isr().read())?;
@@ -2128,13 +2128,13 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
 
 impl<'d, M: Mode> I2c<'d, M, Master> {
     /// Configure the I2C driver for slave operations, allowing for the driver to be used as a slave and a master (multimaster)
-    pub fn into_slave_multimaster(mut self, slave_addr_config: SlaveAddrConfig) -> I2c<'d, M, MultiMaster> {
+    pub fn into_slave_multimaster(self, slave_addr_config: SlaveAddrConfig) -> I2c<'d, M, MultiMaster> {
         let mut slave = I2c {
             info: self.info,
             state: self.state,
             kernel_clock: self.kernel_clock,
-            tx_dma: self.tx_dma.take(),
-            rx_dma: self.rx_dma.take(),
+            tx_dma: self.tx_dma,
+            rx_dma: self.rx_dma,
             #[cfg(feature = "time")]
             timeout: self.timeout,
             _marker: PhantomData,
@@ -2231,7 +2231,7 @@ impl<'d, M: Mode> I2c<'d, M, MultiMaster> {
 
         // clear the address flag, will stop the clock stretching.
         // this should only be done after the dma transfer has been set up.
-        info.regs.icr().modify(|reg| reg.set_addrcf(true));
+        info.regs.icr().write(|reg| reg.set_addrcf(true));
         trace!("ADDRCF cleared (ADDR interrupt enabled, clock stretching ended)");
     }
 
@@ -2389,7 +2389,7 @@ impl<'d, M: Mode> I2c<'d, M, MultiMaster> {
                 let isr = self.info.regs.isr().read();
                 if isr.nackf() {
                     trace!("NACK received at byte {} of chunk {}", index, number);
-                    self.info.regs.icr().modify(|reg| reg.set_nackcf(true));
+                    self.info.regs.icr().write(|reg| reg.set_nackcf(true));
                     self.flush_txdr();
                     self.wait_stop_or_err(timeout)?;
                     let leftover = total_len - bytes_sent;
@@ -2517,7 +2517,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
     ///
     /// The listen method is an asynchronous method but it does not require DMA to be asynchronous.
     pub async fn listen(&mut self) -> Result<SlaveCommand, Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let state = self.state;
         self.info.regs.cr1().set_bits(|reg| {
             reg.set_addrie(true);
@@ -2548,6 +2548,12 @@ impl<'d> I2c<'d, Async, MultiMaster> {
     #[cfg(feature = "low-power")]
     pub async fn listen_low_power(&mut self) -> Result<SlaveCommand, Error> {
         let state = self.state;
+        let mode = self.info.rcc.active_mode();
+        assert!(
+            mode != PowerMode::Sleep,
+            "this I2C instance can't wake the chip from Stop with its current kernel clock (use HSI)"
+        );
+        let _wake_guard = WakeGuard::new(mode);
         self.info.regs.cr1().set_bits(|reg| {
             reg.set_wupen(true);
             reg.set_addrie(true);
@@ -2558,6 +2564,15 @@ impl<'d> I2c<'d, Async, MultiMaster> {
             self.info.regs.cr1().read().wupen() || self.info.regs.isr().read().addr(),
             "this I2C instance does not support wakeup from Stop mode"
         );
+
+        // Disarm the wake-up if the future is dropped before the address match.
+        let info = self.info;
+        let _on_drop = DropGuard::new((), move |()| {
+            info.regs.cr1().modify(|w| {
+                w.set_wupen(false);
+                w.set_addrie(false);
+            });
+        });
 
         poll_fn(|cx| {
             state.waker.register(cx.waker());
@@ -2584,7 +2599,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
     ///
     /// Returns the number of bytes actually stored in `buffer`.
     pub async fn respond_to_write(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let timeout = self.timeout();
         timeout.with(self.read_dma_internal_slave(buffer, timeout)).await
     }
@@ -2596,7 +2611,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
     /// sends [`SLAVE_READ_FILLER`] and reports [`SendStatus::Done`]. See that constant for
     /// why the filler is `0xFF`.
     pub async fn respond_to_read(&mut self, write: &[u8]) -> Result<SendStatus, Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let timeout = self.timeout();
         if write.is_empty() {
             // Untransmitted filler is not something the caller can act on, so normalise
@@ -2635,7 +2650,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
                 w.set_stopie(true);
                 w.set_addrie(true);
             });
-            let on_drop = OnDrop::new(|| {
+            let on_drop = DropGuard::new((), |()| {
                 regs.cr1().modify(|w| {
                     w.set_stopie(false);
                     w.set_addrie(false);
@@ -2696,7 +2711,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
 
         let state = self.state;
 
-        let on_drop = OnDrop::new(|| {
+        let on_drop = DropGuard::new((), |()| {
             regs.cr1().modify(|w| {
                 w.set_rxdmaen(false);
                 w.set_stopie(false);
@@ -2822,7 +2837,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
                 .unchecked_extend_lifetime()
         };
 
-        let on_drop = OnDrop::new(|| {
+        let on_drop = DropGuard::new((), |()| {
             let regs = self.info.regs;
             regs.cr1().modify(|w| {
                 w.set_txdmaen(false);
@@ -2874,7 +2889,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
                 // and clear BERR here so it does not leak into the next transaction.
                 // Do NOT clear ADDR — listen() polls that flag to pick up the new address
                 // that followed the RESTART.
-                self.info.regs.icr().modify(|w| w.set_berrcf(true));
+                self.info.regs.icr().write(|w| w.set_berrcf(true));
                 let mut leftover = dma_transfer.get_remaining_transfers() as usize;
                 if !self.info.regs.isr().read().txe() {
                     leftover = leftover.saturating_add(1);
@@ -2978,7 +2993,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
     /// [`I2c::slave_read_internal`], with every wait on an interrupt.
     async fn read_irq_internal_slave(&mut self, buffer: &mut [u8], timeout: Timeout) -> Result<usize, Error> {
         let regs = self.info.regs;
-        let _on_drop = OnDrop::new(|| {
+        let _on_drop = DropGuard::new((), |()| {
             regs.cr1().modify(|w| {
                 w.set_rxie(false);
                 w.set_tcie(false);
@@ -3046,7 +3061,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
     async fn write_irq_internal_slave(&mut self, buffer: &[u8], timeout: Timeout) -> Result<SendStatus, Error> {
         let regs = self.info.regs;
         let total_len = buffer.len();
-        let _on_drop = OnDrop::new(|| {
+        let _on_drop = DropGuard::new((), |()| {
             regs.cr1().modify(|w| {
                 w.set_txie(false);
                 w.set_tcie(false);
@@ -3191,6 +3206,20 @@ impl Timings {
         // or higher
         assert!(ratio >= 4, "The I2C PCLK must be at least 4 times the bus frequency!");
 
+        // SCLDEL must cover the maximum rise time plus the minimum data setup time of
+        // the I2C-bus specification: 1250 ns in Standard-mode, 400 ns in Fast-mode and
+        // 170 ns in Fast-mode Plus (RM0440, I2C timings). It is a 4-bit field, so the
+        // prescaler must be large enough for 16 prescaled clocks to last that long.
+        // SDADEL is rounded up below, so a larger prescaler does not shorten the data
+        // hold time either.
+        let setup_ns: u64 = match frequency {
+            ..=100_000 => 1250,
+            ..=400_000 => 400,
+            ..=1_000_000 => 170,
+            _ => 0,
+        };
+        let setup_presc = (u64::from(i2cclk) * setup_ns).div_ceil(16_000_000_000) as u32;
+
         let (presc_reg, scll, sclh, sdadel, scldel) = if frequency > 100_000 {
             // Fast-mode (Fm) or Fast-mode Plus (Fm+)
             // here we pick SCLL + 1 = 2 * (SCLH + 1)
@@ -3205,11 +3234,14 @@ impl Timings {
             let sclh = ((ratio / presc) - 3) / 3;
             let scll = (2 * (sclh + 1)) - 1;
 
+            let (presc, sclh, scll) = Self::raise_presc(presc, setup_presc, sclh, scll);
+            let presc_reg = (presc - 1) as u8;
+
             let (sdadel, scldel) = if frequency > 400_000 {
                 // Fast-mode Plus (Fm+)
                 assert!(i2cclk >= 17_000_000); // See table in datsheet
 
-                let sdadel = i2cclk / 8_000_000 / presc;
+                let sdadel = (i2cclk / 8_000_000).div_ceil(presc);
                 let scldel = i2cclk / 4_000_000 / presc - 1;
 
                 (sdadel, scldel)
@@ -3217,7 +3249,7 @@ impl Timings {
                 // Fast-mode (Fm)
                 assert!(i2cclk >= 8_000_000); // See table in datsheet
 
-                let sdadel = i2cclk / 4_000_000 / presc;
+                let sdadel = (i2cclk / 4_000_000).div_ceil(presc);
                 let scldel = i2cclk / 2_000_000 / presc - 1;
 
                 (sdadel, scldel)
@@ -3243,7 +3275,10 @@ impl Timings {
             // Speed check
             assert!(sclh < 256, "The I2C PCLK is too fast for this bus frequency!");
 
-            let sdadel = i2cclk / 2_000_000 / presc;
+            let (presc, sclh, scll) = Self::raise_presc(presc, setup_presc, sclh, scll);
+            let presc_reg = (presc - 1) as u8;
+
+            let sdadel = (i2cclk / 2_000_000).div_ceil(presc);
             let scldel = i2cclk / 500_000 / presc - 1;
 
             (presc_reg, scll as u8, sclh as u8, sdadel as u8, scldel as u8)
@@ -3252,9 +3287,11 @@ impl Timings {
         // Sanity check
         assert!(presc_reg < 16);
 
-        // Keep values within reasonable limits for fast per_ck
-        let sdadel = cmp::max(sdadel, 2);
-        let scldel = cmp::max(scldel, 4);
+        // Keep values within reasonable limits for fast per_ck. SDADEL and SCLDEL
+        // are 4-bit fields, so anything above 15 would be cut to its low 4 bits
+        // when written, which can leave a data setup time below the I2C minimum.
+        let sdadel = sdadel.clamp(2, 15);
+        let scldel = scldel.clamp(4, 15);
 
         //(presc_reg, scll, sclh, sdadel, scldel)
         Self {
@@ -3264,6 +3301,16 @@ impl Timings {
             sdadel,
             scldel,
         }
+    }
+
+    /// Raises the prescaler to at least `min_presc`, capped at 16 (PRESC = 15). SCLH and
+    /// SCLL are rounded up, so SCL does not run faster than with the prescaler `presc`
+    /// they were computed for. In Fast-mode and Fast-mode Plus, SCLL + 1 can then be one
+    /// count below 2 * (SCLH + 1).
+    fn raise_presc(presc: u32, min_presc: u32, sclh: u32, scll: u32) -> (u32, u32, u32) {
+        let new_presc = cmp::max(presc, cmp::min(min_presc, 16));
+        let scale = |count: u32| ((count + 1) * presc).div_ceil(new_presc) - 1;
+        (new_presc, scale(sclh), scale(scll))
     }
 }
 
