@@ -14,6 +14,8 @@ use bluenrg2::{
 use embassy_futures::block_on;
 
 const PEER: Address = Address { kind: AddrKind::RANDOM, addr: BdAddr([1, 2, 3, 4, 5, 6]) };
+const SERVICE: ServiceHandle = ServiceHandle::new(0x0102);
+const CHAR: CharHandle = CharHandle::new(0x0304);
 const UUID128: [u8; 16] = [
     0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF,
 ];
@@ -252,19 +254,19 @@ fn gap_link_commands() {
 fn gatt_server_commands() {
     use opcode as op;
     sync::<_, ()>(&AciGattInit::new(), op::ACI_GATT_INIT, &[]);
-    sync::<_, u16>(
+    sync::<_, ServiceHandle>(
         &AciGattAddService::new(Uuid::U16(0x180D), ServiceType::Primary, 4),
         op::ACI_GATT_ADD_SERVICE,
         &[1, 0x0D, 0x18, 1, 4],
     );
-    sync::<_, u16>(
+    sync::<_, ServiceHandle>(
         &AciGattAddService::new(Uuid::U128(UUID128), ServiceType::Secondary, 5),
         op::ACI_GATT_ADD_SERVICE,
         &[&[2], &UUID128[..], &[2, 5]].concat(),
     );
-    sync::<_, u16>(
+    sync::<_, CharHandle>(
         &AciGattAddChar::new(
-            0x0102,
+            SERVICE,
             Uuid::U16(0x2A37),
             0x0304,
             Properties::NOTIFY,
@@ -277,12 +279,12 @@ fn gatt_server_commands() {
         &[2, 1, 1, 0x37, 0x2A, 4, 3, 0x10, 0x04, 0x01, 7, 1],
     );
     sync::<_, ()>(
-        &AciGattUpdateCharValue::new(0x0102, 0x0304, 5, value(&[0xAA, 0xBB])),
+        &AciGattUpdateCharValue::new(SERVICE, CHAR, 5, value(&[0xAA, 0xBB])),
         op::ACI_GATT_UPDATE_CHAR_VALUE,
         &[2, 1, 4, 3, 5, 2, 0xAA, 0xBB],
     );
     sync::<_, ()>(
-        &AciGattUpdateCharValueExt::new(link(), 0x0102, 0x0304, 1, 0x0506, 0x0708, value(&[0xAA])),
+        &AciGattUpdateCharValueExt::new(link(), SERVICE, CHAR, 1, 0x0506, 0x0708, value(&[0xAA])),
         op::ACI_GATT_UPDATE_CHAR_VALUE_EXT,
         &[1, 8, 2, 1, 4, 3, 1, 6, 5, 8, 7, 1, 0xAA],
     );
@@ -293,8 +295,8 @@ fn descriptor_commands() {
     use opcode as op;
     let descriptor = |uuid| {
         AciGattAddCharDesc::new(
-            0x0102,
-            0x0304,
+            SERVICE,
+            CHAR,
             uuid,
             8,
             value(&[0xAA, 0xBB]),
@@ -305,18 +307,18 @@ fn descriptor_commands() {
             true,
         )
     };
-    sync::<_, u16>(
+    sync::<_, DescHandle>(
         &descriptor(Uuid::U16(0x2908)),
         op::ACI_GATT_ADD_CHAR_DESC,
         &[2, 1, 4, 3, 1, 0x08, 0x29, 8, 2, 0xAA, 0xBB, 0x04, 0x03, 0x04, 7, 1],
     );
-    sync::<_, u16>(
+    sync::<_, DescHandle>(
         &descriptor(Uuid::U128(UUID128)),
         op::ACI_GATT_ADD_CHAR_DESC,
         &[&[2, 1, 4, 3, 2], &UUID128[..], &[8, 2, 0xAA, 0xBB, 0x04, 0x03, 0x04, 7, 1]].concat(),
     );
     sync::<_, ()>(
-        &AciGattSetDescValue::new(0x0102, 0x0304, 0x0506, 0x0708, value(&[0xAA])),
+        &AciGattSetDescValue::new(SERVICE, CHAR, DescHandle::new(0x0506), 0x0708, value(&[0xAA])),
         op::ACI_GATT_SET_DESC_VALUE,
         &[2, 1, 4, 3, 6, 5, 8, 7, 1, 0xAA],
     );
@@ -420,8 +422,8 @@ fn the_longest_values_fill_the_packet() {
     fills(&bytes, |v| AciHalWriteConfigData::new(0, v));
     fills(&bytes, |v| {
         AciGattAddCharDesc::new(
-            1,
-            2,
+            SERVICE,
+            CHAR,
             Uuid::U128(UUID128),
             227,
             v,
@@ -432,14 +434,14 @@ fn the_longest_values_fill_the_packet() {
             false,
         )
     });
-    fills(&bytes, |v| AciGattSetDescValue::new(1, 2, 3, 0, v));
+    fills(&bytes, |v| AciGattSetDescValue::new(SERVICE, CHAR, DescHandle::new(3), 0, v));
     fills(&bytes, |v| AciGattWriteResp::new(link(), 1, WriteAnswer::Allow, v));
     assert_eq!(Block::new(&bytes[..=Block::MAX]), None);
     let block = Block::new(&bytes[..Block::MAX]).unwrap();
     assert_eq!(block.get().len(), Block::MAX);
     assert_eq!(WriteHci::size(AciHalUpdaterProgDataBlk::new(0, block).params()), 255);
-    fills(&bytes, |v| AciGattUpdateCharValue::new(1, 2, 0, v));
-    fills(&bytes, |v| AciGattUpdateCharValueExt::new(link(), 1, 2, 1, 0, 0, v));
+    fills(&bytes, |v| AciGattUpdateCharValue::new(SERVICE, CHAR, 0, v));
+    fills(&bytes, |v| AciGattUpdateCharValueExt::new(link(), SERVICE, CHAR, 1, 0, 0, v));
     fills(&bytes, |v| AciGattWriteCharValue::new(link(), 1, v));
     fills(&bytes, |v| AciGattWriteCharDesc::new(link(), 1, v));
 }
@@ -470,8 +472,16 @@ fn replies_are_read_as_their_decoders_do() {
     assert_eq!(reply(&p[..2]), SecurityLevel::decode(&p));
     assert!(reply::<LinkStatus>(&p).is_some());
     let h: GapHandles = reply(&p[..6]).unwrap();
-    assert_eq!((h.service, h.device_name, h.appearance), (0x0201, 0x0403, 0x0605));
+    assert_eq!(
+        (h.service, h.device_name, h.appearance),
+        (ServiceHandle::new(0x0201), CharHandle::new(0x0403), CharHandle::new(0x0605))
+    );
+    assert_eq!(
+        (h.service.raw(), h.device_name.raw(), h.device_name.value()),
+        (0x0201, 0x0403, 0x0404)
+    );
     assert_eq!(reply::<GapHandles>(&p[..5]), None);
+    assert_eq!(reply::<DescHandle>(&p[..2]).unwrap().raw(), 0x0201);
 }
 
 #[test]
