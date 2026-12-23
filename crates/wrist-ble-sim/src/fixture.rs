@@ -7,8 +7,9 @@ use bluenrg2::le_subevent::{ADVERTISING_REPORT, CONNECTION_COMPLETE, ENHANCED_CO
 use bluenrg2::packet::EVENT;
 use bluenrg2::vendor::GATT_ATTRIBUTE_MODIFIED;
 use wrist_ble::policy::engine::CENTRAL_ADDR;
-use wrist_ble::{BdAddr, Instant};
-use wrist_bluenrg2::shadow::{driver_kind, record, trace as snapshot};
+use wrist_ble::{BdAddr, Instant, OpKind};
+use wrist_bluenrg2::commands::CONNECT_PEER;
+use wrist_bluenrg2::shadow::{driver_kind, record, replies_to_op, trace as snapshot};
 
 use crate::capture::{command, scrub_addresses, stamped, trace, Trace};
 
@@ -72,10 +73,15 @@ fn kept(stamp: &str, t: &Trace<'_>) -> Option<String> {
     }
     let packet = t.packet.clone()?;
     let packet = match t.kind {
-        "c" => packet
-            .get(1..3)
-            .is_some_and(|op| driver_kind(u16::from_le_bytes([op[0], op[1]])).is_some())
-            .then_some(packet),
+        // An initiation's peer zeroed, as the goals' is.
+        "c" => {
+            let mut packet = packet;
+            let kind = driver_kind(u16::from_le_bytes([*packet.get(1)?, *packet.get(2)?]), packet.get(4..).unwrap_or_default())?;
+            if kind == OpKind::Connect {
+                packet.get_mut(4 + CONNECT_PEER.start..4 + CONNECT_PEER.end)?.fill(0);
+            }
+            Some(packet)
+        }
         "e" | "b" => event(packet),
         "s" | "v" => snapshot::decode(Instant(0), &packet).is_some().then_some(packet),
         "G" => record::decode_goals(&packet).map(|mut g| {
@@ -113,7 +119,7 @@ fn event(mut p: Vec<u8>) -> Option<Vec<u8>> {
     match p[1] {
         COMMAND_COMPLETE | COMMAND_STATUS => {
             // Complete: ncmd, opcode, status; Status: status, ncmd, opcode.
-            if p.len() < 7 || driver_kind(if p[1] == COMMAND_COMPLETE { u16_at(4) } else { u16_at(5) }).is_none() {
+            if p.len() < 7 || !replies_to_op(if p[1] == COMMAND_COMPLETE { u16_at(4) } else { u16_at(5) }) {
                 return None;
             }
             p.truncate(7);

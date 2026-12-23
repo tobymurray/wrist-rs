@@ -4,8 +4,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use wrist_ble::{Admits, AdvInterval, AdvParams, BondOp, CharDecl, ConnHandle, ConnParams, DisconnectReason, LeConnRole, Op, Payload, ServerAttr, ServiceDecl, SixDigits};
-use wrist_bluenrg2::commands::{command, MAX_PARAMS};
+use wrist_ble::{AddrKind, Admits, AdvInterval, AdvParams, BdAddr, BondOp, CharDecl, ConnHandle, ConnParams, DisconnectReason, LeConnRole, Op, Payload, PeerAddr, ServerAttr, ServiceDecl, SixDigits};
+use wrist_bluenrg2::commands::{command, command_for, MAX_PARAMS};
+use wrist_bluenrg2::events::Translator;
+use wrist_bluenrg2::INFO;
 use wrist_bluenrg2::gatt::Handles;
 use wrist_bluenrg2::wake::ble::server::{device_information, services, TX};
 
@@ -24,6 +26,10 @@ fn op_of(opcode: u16, p: &[u8]) -> Option<Op> {
             assert_eq!(&p[9..9 + NAME.len()], NAME);
             Op::Advertise(Some(AdvInterval::new(u16_at(p, 1), u16_at(p, 3)).unwrap().admitting(Admits::Anyone)))
         }
+        0xFC8C => {
+            assert_eq!(p[4..], [AddrKind::RANDOM.as_raw(), 0x03], "the static random address, the whitelist");
+            Op::Advertise(Some(AdvInterval::new(u16_at(p, 0), u16_at(p, 2)).unwrap().admitting(Admits::Bonded)))
+        }
         0xFC81 => Op::Advertise(None),
         0xFD81 => Op::UpdateParams(
             link(),
@@ -37,6 +43,14 @@ fn op_of(opcode: u16, p: &[u8]) -> Option<Op> {
             assert_eq!(p[2], 0x13, "the driver only ever hangs up as the user");
             Op::Disconnect(link(), DisconnectReason::RemoteUserTerminatedConn)
         }
+        0xFC92 => Op::Bonds(BondOp::Admit),
+        // The peer's address zeroed by the fixture tool.
+        0xFC9C => {
+            assert_eq!(p[5..11], [0; 6]);
+            let peer = PeerAddr { kind: AddrKind::new(p[4]), addr: BdAddr::new([0; 6]) };
+            Op::Connect(peer, ConnParams::new(u16_at(p, 12), u16_at(p, 14), u16_at(p, 16), u16_at(p, 18), u16_at(p, 20)).unwrap())
+        }
+        0xFC9D if p == [0x40] => Op::CancelConnect,
         0xFC97 | 0xFC9D => return None,
         _ => panic!("a command the fixture tool does not keep: {opcode:04X}"),
     })
@@ -57,13 +71,13 @@ fn every_command_the_driver_sent_is_what_its_operation_encodes_to() {
             let (opcode, params) = (u16_at(&packet, 1), &packet[4..]);
             assert_eq!(usize::from(packet[3]), params.len(), "{}: {line}", path.display());
             let Some(op) = op_of(opcode, params) else { continue };
-            let c = command(&op, NAME, |_| Some(LeConnRole::Peripheral), None).unwrap_or_else(|| panic!("{}: nothing for {op:?}", path.display()));
+            let c = command_for(&op, NAME, &Translator::new(INFO)).unwrap_or_else(|| panic!("{}: nothing for {op:?}", path.display()));
             assert_eq!((c.opcode, c.params()), (opcode, params), "{}: {op:?}", path.display());
             *checked.entry(opcode).or_default() += 1;
         }
     }
     let kinds: Vec<u16> = checked.keys().copied().collect();
-    assert_eq!(kinds, [0xFC81, 0xFC83, 0xFC8D, 0xFC93, 0xFC95, 0xFCA5, 0xFD81], "{checked:?}");
+    assert_eq!(kinds, [0xFC81, 0xFC83, 0xFC8C, 0xFC8D, 0xFC92, 0xFC93, 0xFC95, 0xFC9C, 0xFC9D, 0xFCA5, 0xFD81], "{checked:?}");
 }
 
 #[test]
@@ -256,8 +270,10 @@ fn the_shadow_reads_each_compared_operations_command_as_its_kind() {
             OpKind::ConfirmNumeric => vec![Op::ConfirmNumeric(phone, true)],
             OpKind::Passkey => vec![Op::Passkey(phone, SixDigits::from_low_digits(123_456))],
             OpKind::Bonds => vec![Op::Bonds(BondOp::Admit)],
-            // A peripheral's connection and its attributes, which the shadow does not compare.
-            OpKind::Connect | OpKind::CancelConnect | OpKind::AnswerParamRequest | OpKind::Discover | OpKind::Read | OpKind::Write | OpKind::Subscribe | OpKind::Notify => vec![],
+            OpKind::Connect => vec![Op::Connect(peer, params)],
+            OpKind::CancelConnect => vec![Op::CancelConnect],
+            // A peripheral's attributes, which the shadow does not compare.
+            OpKind::AnswerParamRequest | OpKind::Discover | OpKind::Read | OpKind::Write | OpKind::Subscribe | OpKind::Notify => vec![],
         }
     };
     let kinds = [
@@ -281,6 +297,6 @@ fn the_shadow_reads_each_compared_operations_command_as_its_kind() {
     ];
     for op in kinds.into_iter().flat_map(samples) {
         let c = command_for(&op, NAME, &t).unwrap_or_else(|| panic!("nothing for {op:?}"));
-        assert_eq!(driver_kind(c.opcode), Some(op.kind()), "{op:?} as {:04X}", c.opcode);
+        assert_eq!(driver_kind(c.opcode, c.params()), Some(op.kind()), "{op:?} as {:04X}", c.opcode);
     }
 }

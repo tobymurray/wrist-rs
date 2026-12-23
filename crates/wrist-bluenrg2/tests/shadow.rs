@@ -80,9 +80,13 @@ fn asks(log: &Log) -> Vec<u64> {
 #[test]
 fn each_command_that_is_an_operation_is_read_as_one() {
     let mut s = Shadow::new(INFO, Goals::OFF, Log::default());
+    // 0xFC9D ends no procedure 0x01, so is no operation with these parameters.
     for code in [0xFC81, 0xFC83, 0xFC88, 0xFC8D, 0xFC93, 0xFC95, 0xFC97, 0xFC9D, 0xFCA5, 0xFD81, 0xFC9E, 0xFC17] {
         s.command(Instant(0), code, &[0x01, 0x08, 0x01, 0x00, 0x18, 0x00, 0x04, 0x00, 0x58, 0x02]);
     }
+    s.command(Instant(0), 0xFC9D, &[0x02]);
+    s.command(Instant(0), 0xFC9D, &[0x40]);
+    s.command(Instant(0), 0xFC9C, &[0x50, 0x00, 0x28, 0x00, 0x00, 1, 2, 3, 4, 5, 6, 0x01, 40, 0, 40, 0, 0, 0, 0x90, 0x01, 4, 0, 4, 0]);
     let read: Vec<(DriverOp, &str)> = s.observer.drivers.iter().map(|&(_, d, n)| (d, n)).collect();
     assert_eq!(
         read,
@@ -94,10 +98,12 @@ fn each_command_that_is_an_operation_is_read_as_one() {
             (DriverOp::Other(OpKind::Disconnect), "disconnect"),
             (DriverOp::Other(OpKind::AllowRebond), "allow a rebond"),
             (DriverOp::Other(OpKind::Scan), "scan"),
-            (DriverOp::Other(OpKind::Scan), "end the scan"),
             (DriverOp::Confirm(true), "answer the comparison"),
             (DriverOp::AskParams(0x0001, 0x0018, 0x0004), "ask the central for parameters"),
             (DriverOp::AskParams(0x0001, 0x0018, 0x0004), "set a peripheral's parameters"),
+            (DriverOp::Other(OpKind::Scan), "end the scan"),
+            (DriverOp::Other(OpKind::CancelConnect), "cancel the connection"),
+            (DriverOp::Other(OpKind::Connect), "connect"),
         ]
     );
 }
@@ -658,8 +664,8 @@ fn a_refusal_in_the_commands_reply_is_the_operation_refused() {
     }
 }
 
-/// The cancel of an initiation, whose opcode ends a scan, answers no operation asked with it:
-/// each one's own command and reply do.
+/// The cancel of an initiation, whose opcode also ends a scan, is the core's cancel: its reply
+/// answers that cancel and no operation asked after it, whose own command and reply do.
 #[test]
 fn a_cancel_answers_no_operation_asked_with_it() {
     use wrist_ble::policy::goals::{ScanGoal, Want};
@@ -674,7 +680,8 @@ fn a_cancel_answers_no_operation_asked_with_it() {
     // The scan's interval begins with the cancel's procedure code.
     let scanned: [(u16, &[u8]); 1] = [(0xFC97, &[0x40, 0x00, 0x30, 0x00, 0x01, 0x01])];
     let advertised: [(u16, &[u8]); 2] = [(0xFC81, &[]), (0xFC83, &[0x00, 0xA0, 0x00, 0xA0, 0x00])];
-    for (then, commands, cancel, status, refused) in [(scan, &scanned[..], 0x0C, 0x00, 0), (scan, &scanned[..], 0x00, 0x0C, 1), (goals(), &advertised[..], 0x00, 0x0C, 1)] {
+    // The cancel refused is the core's own refusal, no divergence; each later refusal is both.
+    for (then, commands, cancel, status, counted) in [(scan, &scanned[..], 0x0C, 0x00, (1, 0)), (scan, &scanned[..], 0x00, 0x0C, (1, 1)), (goals(), &advertised[..], 0x00, 0x0C, (1, 1))] {
         let mut s = up();
         s.replies();
         s.set_goals(Instant(1_000), strap);
@@ -682,7 +689,7 @@ fn a_cancel_answers_no_operation_asked_with_it() {
             s.advance(Instant(t));
         }
         s.set_goals(Instant(6_000), then);
-        assert!(s.observer.ops.iter().rev().nth(1).is_some_and(|(_, op)| *op == Op::CancelConnect), "{:?}", s.observer.ops);
+        assert_eq!(s.observer.ops.last(), Some(&(6_000, Op::CancelConnect)), "held for the driver's cancel");
         s.command(Instant(6_001), 0xFC9D, &[0x40]);
         s.event(Instant(6_002), &reply(0xFC9D, cancel));
         for (i, &(code, params)) in commands.iter().enumerate() {
@@ -690,7 +697,7 @@ fn a_cancel_answers_no_operation_asked_with_it() {
             s.command(Instant(at), code, params);
             s.event(Instant(at + 1), &reply(code, if i + 1 == commands.len() { status } else { 0 }));
         }
-        assert_eq!((s.counters().refused, s.counters().divergences), (refused, refused), "{then:?}, cancel {cancel:#x}, then {status:#x}");
+        assert_eq!((s.counters().refused, s.counters().divergences), counted, "{then:?}, cancel {cancel:#x}, then {status:#x}");
     }
 }
 
@@ -862,4 +869,59 @@ fn the_driver_reads_the_bonds_as_the_core_asks() {
     assert!(s.bonds_due());
     s.bonds(Instant(1_200), 0);
     assert!(!s.bonds_due());
+}
+
+/// An initiation that fails as the driver cancels it ends the core's connection, as it ends the
+/// driver's, though the chip refuses the cancel: alone, and after the phone's security request
+/// went out past it.
+#[test]
+fn an_initiation_that_fails_beside_its_cancel_ends() {
+    use wrist_ble::policy::goals::Want;
+    use wrist_ble::policy::profile::HEART_RATE;
+    use wrist_bluenrg2::commands::command_for;
+    use wrist_bluenrg2::events::Translator;
+    let strap = Goals { peripherals: [Some(Want { profile: &HEART_RATE, peer: PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) }, priority: 0 }), None, None], ..goals() };
+    let reply = |code: u16, status: u8| {
+        let [lo, hi] = code.to_le_bytes();
+        vec![0x04, 0x0E, 0x04, 0x01, lo, hi, status]
+    };
+    let t = Translator::new(INFO);
+    // Each operation the core asks sent and taken at once, but the cancel.
+    let drive = |s: &mut Shadow<Log>, seen: &mut usize, at: u64| {
+        while let Some(&(_, op)) = s.observer.ops.get(*seen) {
+            *seen += 1;
+            if op != Op::CancelConnect {
+                let c = command_for(&op, b"UNA", &t).expect("a command");
+                s.command(Instant(at), c.opcode, c.params());
+                s.event(Instant(at), &if matches!(c.opcode, 0xFC9C | 0xFC8D) { command_status(0x00, c.opcode) } else { reply(c.opcode, 0x00) });
+            }
+        }
+    };
+    for phone in [false, true] {
+        let mut s = up();
+        s.replies();
+        let mut seen = s.observer.ops.len();
+        s.set_goals(Instant(1_000), strap);
+        for at in (1_000..8_000).step_by(100) {
+            if phone && at == 2_000 {
+                s.event(Instant(at), &[0x04, 0x3E, 0x13, 0x01, 0x00, 0x01, 0x08, 0x01, 0x00, 0, 0, 0, 0, 0, 0, 0x24, 0x00, 0x00, 0x00, 0xF4, 0x01, 0x00]);
+            }
+            s.advance(Instant(at));
+            drive(&mut s, &mut seen, at + 1);
+            if phone && at == 7_100 {
+                // Encrypted, then the phone's pairing done.
+                s.event(Instant(7_150), &[0x04, 0x08, 0x04, 0x00, 0x01, 0x08, 0x01]);
+                drive(&mut s, &mut seen, 7_151);
+                s.event(Instant(7_200), &[0x04, 0xFF, 0x06, 0x00, 0x08, 0x01, 0x08, 0x00, 0x00]);
+            }
+        }
+        assert_eq!(s.observer.ops.iter().any(|(_, op)| op.kind() == OpKind::RequestSecurity), phone, "{:?}", s.observer.ops);
+        assert!(s.core_in_flight().any(|p| p.op.kind() == OpKind::Connect), "{:?}", s.observer.ops);
+        s.set_goals(Instant(8_000), goals());
+        s.command(Instant(8_001), 0xFC9D, &[0x40]);
+        // LE Connection Complete, 0x3E: none formed.
+        s.event(Instant(8_002), &[0x04, 0x3E, 0x13, 0x01, 0x3E, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        s.event(Instant(8_003), &reply(0xFC9D, 0x0C));
+        assert!(!s.core_in_flight().any(|p| p.op.kind() == OpKind::Connect), "phone {phone}: {:?}", s.observer.ops);
+    }
 }

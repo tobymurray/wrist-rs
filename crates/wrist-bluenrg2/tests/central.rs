@@ -75,6 +75,7 @@ fn a_connection_names_the_peer_the_scan_and_the_link_asked() {
     want.push(0x01);
     want.extend([40, 0, 40, 0, 0, 0, 0x90, 0x01, 4, 0, 4, 0]);
     assert_eq!(c.params(), want.as_slice());
+    assert_eq!(&c.params()[wrist_bluenrg2::commands::CONNECT_PEER], peer.addr.raw());
     let cancel = central(&Op::CancelConnect, &Translator::new(INFO)).unwrap();
     assert_eq!((cancel.opcode, cancel.params()), (0xFC9D, &[0x40][..]));
 }
