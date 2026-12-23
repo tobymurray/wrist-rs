@@ -12,6 +12,9 @@ use wrist_ble::{AddrKind, BdAddr, ConnHandle, Millis, PeerAddr, ScanDuty, SixDig
 /// The most of a record's bytes kept; the rest is only counted.
 pub const KEPT: usize = 40;
 
+/// The longest line [`Record::write`] or [`DumpEnd::write`] writes, with its `\r\n`.
+pub const LINE_MAX: usize = 176;
+
 /// The bytes kept of a console notification: its command's header, link and handles. The core
 /// reads no more of it, and the console's own traffic would otherwise fill the ring.
 pub const NOTIFY_KEPT: usize = 10;

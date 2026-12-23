@@ -120,13 +120,13 @@ async fn write_record(uart: Uart, r: &Record) -> u32 {
 }
 
 struct Line {
-    buf: [u8; 128],
+    buf: [u8; record::LINE_MAX],
     len: usize,
 }
 
 impl Line {
     fn new() -> Self {
-        Self { buf: [0; 128], len: 0 }
+        Self { buf: [0; record::LINE_MAX], len: 0 }
     }
 
     fn push(&mut self, bytes: &[u8]) {
