@@ -228,6 +228,13 @@ impl Phones {
         self.links().find(|l| l.link == link)
     }
 
+    /// Whether a pairing completing on `link` now is a new one. The chip says the same of a bonded
+    /// central encrypting with the keys it kept, but before the link is encrypted (HARDWARE.md).
+    #[must_use]
+    pub fn pairs_anew(&self, link: ConnHandle) -> bool {
+        self.held(link).is_some_and(|l| matches!(l.security, Security::Pairing { .. } | Security::Secure))
+    }
+
     /// The links held, in slot order.
     pub fn links(&self) -> impl Iterator<Item = &PhoneLink> {
         self.slots.iter().flatten()

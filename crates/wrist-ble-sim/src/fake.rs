@@ -97,6 +97,8 @@ struct Link {
     /// A phone's link: the console's TX subscribed.
     console: bool,
     pairing: bool,
+    /// The keys it encrypts with are from a pairing on this link.
+    new_keys: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1121,6 +1123,7 @@ impl Fake {
                     return;
                 }
                 link.pairing = false;
+                link.new_keys = true;
                 if let Some(Peer::Phone(i)) = self.link(l).map(|k| k.peer) {
                     self.phones[i].phone.keys = Keys::Bonded;
                     self.phones[i].console = false;
@@ -1253,7 +1256,7 @@ impl Fake {
             self.link_down(l, Reason::CONN_TERMINATED_DUE_TO_MIC_FAILURE);
             return;
         }
-        let peer = link.peer;
+        let (peer, new_keys) = (link.peer, link.new_keys);
         if let Peer::Phone(i) = peer {
             if self.phones[i].phone.keys == Keys::ChipLost {
                 self.end_security(l);
@@ -1265,12 +1268,17 @@ impl Fake {
             link.encrypted = true;
         }
         self.end_security(l);
-        if let Peer::Phone(i) = peer {
-            if self.phones[i].phone.keys == Keys::Bonded {
-                self.emit(RadioEvent::Pairing(PairingEvent { link: l, step: PairingStep::Complete }));
-            }
+        // With kept keys the chip says a pairing completed before it says encrypted; a new one's
+        // completes once its keys are exchanged over the encrypted link (HARDWARE.md).
+        let bonded = matches!(peer, Peer::Phone(i) if self.phones[i].phone.keys == Keys::Bonded);
+        let paired = RadioEvent::Pairing(PairingEvent { link: l, step: PairingStep::Complete });
+        if bonded && !new_keys {
+            self.emit(paired);
         }
         self.emit(RadioEvent::Encryption { link: l, on: Ok(true) });
+        if bonded && new_keys {
+            self.later(120, 280, Do::Emit(paired));
+        }
         if let Peer::Phone(i) = peer {
             let kept = self.phones[i].console;
             if let Some(link) = self.link_mut(l) {
@@ -1415,6 +1423,7 @@ impl Fake {
             subscribed: false,
             console: false,
             pairing: false,
+            new_keys: false,
         });
         Some(handle)
     }

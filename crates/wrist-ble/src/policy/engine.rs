@@ -778,14 +778,14 @@ impl<'a> Core<'a> {
         }
     }
 
-    /// A step of a link's pairing; a phone's completing ends the wearer's window, which is for one.
+    /// A step of a link's pairing; a phone's new one completing ends the wearer's window, which is for one.
     fn pairing_step(&mut self, now: Instant, p: crate::PairingEvent, out: &mut Outputs) {
         self.secured(p.link);
         match self.peer_of(p.link) {
             Some(i) if matches!(p.step, PairingStep::Failed(_) | PairingStep::TimedOut) => self.peer_step(now, i, peripheral::Event::Secured(false)),
             Some(_) => {}
             None => {
-                if p.step == PairingStep::Complete {
+                if p.step == PairingStep::Complete && self.state.phones.pairs_anew(p.link) {
                     self.state.pairing = self.state.pairing.closed();
                 }
                 self.phone(now, phone::Event::Pairing(p.link, p.step), out);
