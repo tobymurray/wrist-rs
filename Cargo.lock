@@ -72,8 +72,17 @@ dependencies = [
 [[package]]
 name = "bluenrg2"
 version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76953c5646afc861b037b38fceab65ceee48232c82fd043e03d2eba1b42f2d12"
 dependencies = [
- "bluenrg2 0.2.3",
+ "bt-hci",
+]
+
+[[package]]
+name = "bluenrg2"
+version = "0.3.0"
+dependencies = [
+ "bluenrg2 0.3.0",
  "bt-hci",
  "critical-section",
  "defmt 1.2.0",
@@ -84,15 +93,6 @@ dependencies = [
  "embedded-io",
  "embedded-io-async",
  "proptest",
-]
-
-[[package]]
-name = "bluenrg2"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76953c5646afc861b037b38fceab65ceee48232c82fd043e03d2eba1b42f2d12"
-dependencies = [
- "bt-hci",
 ]
 
 [[package]]
@@ -1964,7 +1964,7 @@ dependencies = [
 name = "wrist-ble-sim"
 version = "0.0.0"
 dependencies = [
- "bluenrg2 0.2.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "bluenrg2 0.2.3",
  "proptest",
  "stateright",
  "wrist-ble",
@@ -1977,7 +1977,7 @@ dependencies = [
 name = "wrist-bluenrg2"
 version = "0.0.0"
 dependencies = [
- "bluenrg2 0.2.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "bluenrg2 0.2.3",
  "embassy-futures",
  "embedded-hal 1.0.0",
  "embedded-hal-async",

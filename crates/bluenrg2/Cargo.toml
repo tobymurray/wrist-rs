@@ -1,10 +1,10 @@
 [package]
 name = "bluenrg2"
-version = "0.2.3"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
-description = "ST's BlueNRG-2 Bluetooth network coprocessor: HCI and ACI command packets, event decoding, and the SPI header's fields; bring your own SPI driver. no_std, no allocation"
+description = "ST's BlueNRG-2 Bluetooth network coprocessor: HCI and ACI command packets, event decoding, and the SPI header's fields; bring your own SPI driver, or use the optional bt-hci transport. no_std, no allocation"
 repository = "https://github.com/tobymurray/wrist-rs"
 readme = "README.md"
 keywords = ["bluetooth", "ble", "hci", "bluenrg", "embedded"]
