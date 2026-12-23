@@ -5,7 +5,10 @@ use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::Lost;
 use wrist_ble::{Cccd, CharDecl, ConnHandle, Instant, RadioEvent, ServerTable, ServiceDecl};
 use wrist_bluenrg2::shadow::Shadow;
-use wrist_bluenrg2::wake::ble::server::{device_information, services, Subscription, BATTERY, BATTERY_LEVEL, CONSOLE, RX, TX};
+use gatt_values::battery::Level;
+use wrist_bluenrg2::gatt::{Handles, FIRST_HANDLE};
+use wrist_bluenrg2::wake::ble::server::{device_information, services, Battery, Subscription, BATTERY, BATTERY_LEVEL, CONSOLE, RX, TX};
+use wrist_bluenrg2::wake::ble::Transfer;
 use wrist_bluenrg2::INFO;
 
 static DIS: [CharDecl; 3] = device_information(b"0123456789ab");
@@ -24,6 +27,37 @@ fn battery_level_is_the_battery_services_characteristic_in_the_table() {
     assert_eq!(table.get(BATTERY_LEVEL), Some(&BATTERY.chars[0]));
     assert_eq!(BATTERY.uuid, wrist_ble::BluetoothUuid::from_u16(0x180F));
     assert_eq!(BATTERY.chars[0].uuid, wrist_ble::BluetoothUuid::from_u16(0x2A19));
+}
+
+fn level(percent: u8) -> Level {
+    Level::new(percent).unwrap()
+}
+
+fn battery_update(b: &Battery, percent: u8, transfer: Transfer) -> Option<(u16, Vec<u8>)> {
+    let h = Handles::expected(&ServerTable { services: &SERVICES }, FIRST_HANDLE).unwrap();
+    b.update(level(percent), &h, transfer).map(|c| (c.opcode, c.params().to_vec()))
+}
+
+#[test]
+fn battery_level_is_written_until_the_chip_takes_it() {
+    let mut b = Battery::default();
+    let write = |percent| Some((0xFD06, vec![25, 0, 26, 0, 0, 1, percent]));
+    assert_eq!(battery_update(&b, 57, Transfer::None), write(57), "the chip starts empty");
+    assert_eq!(battery_update(&b, 57, Transfer::None), write(57), "a write not taken is written again");
+    b.took(level(57));
+    assert_eq!(battery_update(&b, 57, Transfer::None), None);
+    assert_eq!(battery_update(&b, 56, Transfer::None), write(56));
+    assert_eq!(battery_update(&b, 56, Transfer::Claimed), write(56));
+}
+
+#[test]
+fn battery_level_waits_while_image_bytes_arrive() {
+    assert_eq!(battery_update(&Battery::default(), 57, Transfer::Started), None);
+}
+
+#[test]
+fn battery_level_needs_the_server() {
+    assert_eq!(Battery::default().update(level(57), &Handles::default(), Transfer::None), None);
 }
 
 #[test]

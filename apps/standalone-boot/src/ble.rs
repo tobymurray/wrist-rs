@@ -330,12 +330,11 @@ static CORE_RESTARTS: AtomicU32 = AtomicU32::new(0);
 /// Signalled when [`PROVEN`] first becomes true.
 static PROVEN_NOW: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// Battery Level is to hold `percent`; `None` leaves it as it is.
+/// Battery Level is to hold `percent`; `None` leaves it as it is. Each reading wakes the loop, so
+/// a write the chip refused is tried again by the next.
 pub fn battery(percent: Option<u8>) {
-    let level = percent.and_then(BatteryLevel::new);
-    if BATTERY.lock(|b| b.replace(level)) != level {
-        WAKE.signal(());
-    }
+    BATTERY.lock(|b| b.set(percent.and_then(BatteryLevel::new)));
+    WAKE.signal(());
 }
 
 /// An encrypted link has been up this boot (the heartbeat keeps an update on it).
@@ -1043,8 +1042,7 @@ struct Link<'d> {
     finish_transfer: bool,
     /// The next console notification may go at this instant ([`CONSOLE_PACE`]).
     console_at: Instant,
-    /// What the chip's Battery Level holds; `None` for the empty value it starts with.
-    battery: Option<BatteryLevel>,
+    battery: server::Battery,
     outbox: Outbox<{ server::CONSOLE_NOTIFY_LEN }>,
     scanner: scan::Scanner,
     seen: Seen,
@@ -1100,7 +1098,7 @@ impl<'d> Link<'d> {
             last_data: Instant::from_ticks(0),
             finish_transfer: false,
             console_at: Instant::from_ticks(0),
-            battery: None,
+            battery: server::Battery::default(),
             outbox: Outbox::default(),
             scanner: scan::Scanner::default(),
             seen: Seen::default(),
@@ -1222,20 +1220,25 @@ impl Link<'_> {
         }
     }
 
+    fn transfer(&self) -> wrist_bluenrg2::wake::ble::Transfer {
+        use wrist_bluenrg2::wake::ble::Transfer;
+        match &self.transfer {
+            None => Transfer::None,
+            Some(s) if s.started() => Transfer::Started,
+            Some(_) => Transfer::Claimed,
+        }
+    }
+
     /// When the loop must next run by time (`wrist_bluenrg2::wake::ble::due`); `None` when only an
     /// event can give it work.
     fn due(&self) -> Option<Instant> {
-        use wrist_bluenrg2::wake::ble::{Console, State, Transfer};
+        use wrist_bluenrg2::wake::ble::{Console, State};
         let tick = |i: Instant| i.as_ticks();
         let one = Duration::from_ticks(1);
         let state = State {
             now: tick(Instant::now()),
             work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.recount_bonds || self.check_bonds || self.centrals.iter().flatten().any(|c| c.resolve) || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || self.shadow.state().phones.wants_passkey().is_some() || self.storming() || self.shadow.chip_acting(),
-            transfer: match &self.transfer {
-                None => Transfer::None,
-                Some(s) if s.started() => Transfer::Started,
-                Some(_) => Transfer::Claimed,
-            },
+            transfer: self.transfer(),
             console: (self.chip.server().is_some() && MIRROR.load(Ordering::Relaxed))
                 .then(|| Console { pending: !OUT.is_empty() || self.outbox.pending(), next_at: tick(self.console_at) }),
             abandon_at: self.transfer.as_ref().map(|_| tick(self.last_data + TRANSFER_IDLE + one)),
@@ -1618,7 +1621,7 @@ impl Link<'_> {
             return self.fail("a step `ble probe fail starts` failed");
         }
         self.chip.serve(handles);
-        self.battery = None;
+        self.battery = server::Battery::default();
         self.uart.write_str("[ble] up: ST stack, address ");
         write_address(self.uart, bluenrg2::Address { kind: AddrKind::RANDOM, addr: BdAddr(addr) });
         self.uart.write_line(if central { ", peripheral and central" } else { ", peripheral only" });
@@ -1630,13 +1633,10 @@ impl Link<'_> {
     /// Battery Level to the charge [`battery`] was given.
     async fn battery_tick(&mut self) {
         let Some(level) = BATTERY.lock(|b| b.get()) else { return };
-        if self.battery == Some(level) {
-            return;
-        }
-        let set = self.chip.server().and_then(|h| h.get(server::BATTERY_LEVEL));
-        let Some(c) = set.and_then(|(service, char)| gatt::set_value(service, char, &<[u8; 1]>::from(level))) else { return };
+        let transfer = self.transfer();
+        let Some(c) = self.chip.server().and_then(|h| self.battery.update(level, h, transfer)) else { return };
         if self.exchange(c.opcode, c.params()).await.is_ok_and(|r| r.status.is_success()) {
-            self.battery = Some(level);
+            self.battery.took(level);
         }
     }
 
@@ -1645,12 +1645,7 @@ impl Link<'_> {
         if self.chip.server().is_none() {
             return;
         }
-        // While image bytes arrive the mirror waits: notifications refused for want of TX
-        // buffers were followed by the chip reporting the central's writes twice.
-        if !MIRROR.load(Ordering::Relaxed)
-            || self.transfer.as_ref().is_some_and(crate::update::Session::started)
-            || Instant::now() < self.console_at
-        {
+        if !MIRROR.load(Ordering::Relaxed) || self.transfer().quiet() || Instant::now() < self.console_at {
             return;
         }
         let Some(link) = self.console_link() else { return };

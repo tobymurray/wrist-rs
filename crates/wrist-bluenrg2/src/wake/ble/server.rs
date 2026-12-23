@@ -7,6 +7,10 @@ use wrist_ble::policy::phone::{PhoneLink, Security};
 use wrist_ble::policy::State;
 use wrist_ble::{BluetoothUuid, Cccd, CharDecl, ConnHandle, Instant, Permission, Props, RadioEvent, ServerAttr, ServiceDecl};
 
+use super::Transfer;
+use crate::commands::Command;
+use crate::gatt::Handles;
+
 /// The longest Device Information string kept.
 const MAX_STRING: usize = 32;
 
@@ -80,6 +84,30 @@ pub const fn services(device_information: &'static [CharDecl; 3]) -> [ServiceDec
 pub const RX: ServerAttr = ServerAttr(3);
 pub const TX: ServerAttr = ServerAttr(4);
 pub const BATTERY_LEVEL: ServerAttr = ServerAttr(5);
+
+/// What the chip's Battery Level holds since its server was built: `None` for its empty start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Battery {
+    held: Option<battery::Level>,
+}
+
+impl Battery {
+    /// The command that brings Battery Level to `shown`; `None` when the chip holds it already or
+    /// the radio is quiet for `transfer`.
+    #[must_use]
+    pub fn update(&self, shown: battery::Level, server: &Handles, transfer: Transfer) -> Option<Command> {
+        if self.held == Some(shown) || transfer.quiet() {
+            return None;
+        }
+        let (service, char) = server.get(BATTERY_LEVEL)?;
+        crate::gatt::set_value(service, char, &<[u8; 1]>::from(shown))
+    }
+
+    /// The chip took `level`.
+    pub fn took(&mut self, level: battery::Level) {
+        self.held = Some(level);
+    }
+}
 
 /// Whether the console's link is subscribed to TX: by its own write, or by its bond's, read back
 /// once the link is encrypted (HARDWARE.md). The console is one, and the phone link held longest
