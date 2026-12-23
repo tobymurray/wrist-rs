@@ -392,7 +392,7 @@ fn format_named(f: defmt::Formatter<'_>, name: Option<&str>, ty: &str, code: u8)
     }
 }
 
-/// As its `Debug`, but for bt-hci's words for a code it does not know.
+/// As its `Debug`, with bt-hci's `Format` below 0x40.
 #[cfg(feature = "defmt")]
 impl defmt::Format for BleStatus {
     fn format(&self, f: defmt::Formatter<'_>) {
