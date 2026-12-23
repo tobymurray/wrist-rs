@@ -1004,7 +1004,40 @@ fn a_phone_out_of_range_times_its_link_out() {
     assert_eq!(down.0.since(gone), Millis(u32::from(timeout.as_u16()) * 10));
 }
 
-/// The watch's own hang-up goes out within the link's next two connection events.
+#[test]
+fn a_phone_that_leaves_before_it_connects_does_not_connect() {
+    let mut f = ready(1);
+    f.submit(Op::Advertise(Some(ADV_995))).unwrap();
+    let phone = f.phone_arrives(Phone::new(Os::Linux, 1));
+    f.phone_leaves(phone);
+    assert_eq!(kinds(&run(&mut f, 10_000)), ["done"]);
+}
+
+/// One of its two tries is still due when the watch advertises again beside the link.
+#[test]
+fn a_phone_that_heard_several_advertisings_connects_once() {
+    for seed in 0..20 {
+        let mut f = ready(seed);
+        f.submit(Op::Advertise(Some(ADV_995))).unwrap();
+        f.phone_arrives(Phone::new(Os::Linux, 1));
+        f.submit(Op::Advertise(None)).unwrap();
+        f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+        until_up(&mut f);
+        f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+        let after = run(&mut f, 10_000);
+        assert!(!kinds(&after).contains(&"connected"), "seed {seed}: {after:?}");
+    }
+}
+
+#[test]
+fn a_sensor_switched_off_before_it_connects_does_not_connect() {
+    let mut f = ready(1);
+    let strap = f.sensor_on(Sensor::strap(1));
+    f.submit(Op::Connect(Sensor::strap(1).addr, conn(40))).unwrap();
+    f.sensor_off(strap);
+    assert!(!kinds(&run(&mut f, 5_000)).contains(&"connected"));
+}
+
 #[test]
 fn a_hang_up_goes_within_two_connection_events() {
     for seed in 0..8 {
