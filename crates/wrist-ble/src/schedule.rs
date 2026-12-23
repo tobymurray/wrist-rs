@@ -35,16 +35,6 @@ impl RoleSet {
     pub const CENTRAL: Self = Self(0x04);
     pub const PERIPHERAL: Self = Self(0x08);
     pub const ALL: Self = Self(0x0F);
-
-    #[must_use]
-    pub const fn with(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    #[must_use]
-    pub const fn has(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
 }
 
 /// How the chip answers a peer's connection parameter request as the central.
