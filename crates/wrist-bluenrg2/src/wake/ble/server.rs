@@ -56,7 +56,6 @@ pub const CONSOLE: ServiceDecl = ServiceDecl {
     ],
 };
 
-/// The Battery Service: the charge the face shows, read or notified.
 pub const BATTERY: ServiceDecl = ServiceDecl {
     name: "battery",
     uuid: BluetoothUuid::from_u16(battery::SERVICE),

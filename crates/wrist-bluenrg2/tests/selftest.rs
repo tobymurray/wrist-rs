@@ -315,10 +315,16 @@ fn the_initiation_asks_for_nobody_at_the_menus_connecting_link() {
 
 #[test]
 fn the_tables_handles_are_those_measured_on_the_watch() {
-    // HARDWARE.md: Device Information 12–18, the console 19–24; the battery follows, 25–28.
+    // HARDWARE.md: Device Information 12–18, the console 19–24.
     let h = Handles::expected(&SERVER, FIRST_HANDLE).unwrap();
-    let got: Vec<(u16, u16)> = (0..6).map(|i| h.get(wrist_ble::ServerAttr(i)).unwrap()).collect();
-    assert_eq!(got, [(12, 13), (12, 15), (12, 17), (19, 20), (19, 22), (25, 26)]);
+    let got: Vec<(u16, u16)> = (0..5).map(|i| h.get(wrist_ble::ServerAttr(i)).unwrap()).collect();
+    assert_eq!(got, [(12, 13), (12, 15), (12, 17), (19, 20), (19, 22)]);
+}
+
+#[test]
+fn the_battery_follows_the_console() {
+    let h = Handles::expected(&SERVER, FIRST_HANDLE).unwrap();
+    assert_eq!(h.get(wrist_ble::ServerAttr(5)), Some((25, 26)));
     assert_eq!(h.config(wrist_ble::ServerAttr(5)), Some(28));
     assert_eq!(h.get(wrist_ble::ServerAttr(6)), None);
 }

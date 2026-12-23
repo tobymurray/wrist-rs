@@ -252,11 +252,10 @@ pub enum Hr {
 static REQUESTS: Channel<CriticalSectionRawMutex, Request, 4> = Channel::new();
 /// A line from the central's RX and its length.
 type Line = ([u8; 192], usize);
-/// Raised by other tasks that leave the loop work it cannot see coming: console output for a
-/// subscribed central, or a new charge for Battery Level. The loop clears it before it reads that
-/// state.
+/// Raised by other tasks that leave the loop work it cannot see coming; the loop clears it before
+/// it reads that state.
 static WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-/// The charge the face shows, which Battery Level holds; `None` before the gauge is read.
+/// The charge Battery Level is to hold, if known.
 static BATTERY: Mutex<CriticalSectionRawMutex, Cell<Option<BatteryLevel>>> = Mutex::new(Cell::new(None));
 /// Console output for the central, filled while [`MIRROR`] is set.
 static OUT: Pipe<CriticalSectionRawMutex, 4096> = Pipe::new();
@@ -331,7 +330,7 @@ static CORE_RESTARTS: AtomicU32 = AtomicU32::new(0);
 /// Signalled when [`PROVEN`] first becomes true.
 static PROVEN_NOW: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// The face shows `percent`, which Battery Level then holds.
+/// Battery Level is to hold `percent`; `None` leaves it as it is.
 pub fn battery(percent: Option<u8>) {
     let level = percent.and_then(BatteryLevel::new);
     if BATTERY.lock(|b| b.replace(level)) != level {
@@ -1044,7 +1043,7 @@ struct Link<'d> {
     finish_transfer: bool,
     /// The next console notification may go at this instant ([`CONSOLE_PACE`]).
     console_at: Instant,
-    /// The Battery Level the chip holds, since it last built the server.
+    /// What the chip's Battery Level holds; `None` for the empty value it starts with.
     battery: Option<BatteryLevel>,
     outbox: Outbox<{ server::CONSOLE_NOTIFY_LEN }>,
     scanner: scan::Scanner,
@@ -1628,7 +1627,7 @@ impl Link<'_> {
         self.show();
     }
 
-    /// Battery Level to the charge the face shows; the chip notifies a subscribed central.
+    /// Battery Level to the charge [`battery`] was given.
     async fn battery_tick(&mut self) {
         let Some(level) = BATTERY.lock(|b| b.get()) else { return };
         if self.battery == Some(level) {
