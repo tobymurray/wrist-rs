@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `spi::SpiTransport`, behind the `spi` feature: the SPI exchange over `embedded-hal-async`, as a
+  bt-hci `Transport`, so its `ExternalController` sends commands and matches their replies.
+  Tested against a simulated chip only.
+- `Event::from_params` and `VendorEvent::from_params`, the event in the parameters bt-hci's
+  `EventPacket` holds.
+- `header_answered`, whether the chip gave an answer to a header or nothing drives the line.
+
 ## 0.2.3
 
 - `opcode::ACI_GATT_READ_HANDLE_VALUE`, a local attribute's value, and `handle_value`, the value

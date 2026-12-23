@@ -1,4 +1,4 @@
-//! The BlueNRG-2's packets as bytes, without the SPI bus or the link's state.
+//! The BlueNRG-2's packets as bytes, without the link's state.
 //!
 //! ST's network-coprocessor firmware speaks HCI with ST's vendor commands (OGF 0x3F, the ACI) and
 //! vendor events (event code 0xFF with a 16-bit code). This crate holds the numbers from ST's
@@ -8,13 +8,13 @@
 //!
 //! # The SPI exchange
 //!
-//! The bus is yours to drive; ST's X-CUBE-BLE2 `hci_tl_interface.c` (`HCI_TL_SPI_Send`,
-//! `HCI_TL_SPI_Receive`) is the reference. With CS low, the host clocks a five-byte header out
-//! while the chip clocks its answer in ([`header_sizes`]).
+//! The bus is yours to drive, or `spi::SpiTransport`'s with the `spi` feature; ST's X-CUBE-BLE2
+//! `hci_tl_interface.c` (`HCI_TL_SPI_Send`, `HCI_TL_SPI_Receive`) is the reference. With CS low,
+//! the host clocks a five-byte header out while the chip clocks its answer in ([`header_sizes`]).
 //!
-//! - **Write**: CS low, then wait for IRQ to rise; exchange [`HEADER_WRITE`]; unless the room the
-//!   chip answers holds the whole packet, CS high and start again; clock the packet out; CS high;
-//!   wait for IRQ to fall.
+//! - **Write**: CS low, then wait for IRQ to rise; exchange [`HEADER_WRITE`]; unless the chip
+//!   answered ([`header_answered`]) and its room holds the whole packet, CS high and start again;
+//!   clock the packet out; CS high; wait for IRQ to fall.
 //! - **Read**, when IRQ is high: CS low; exchange [`HEADER_READ`]; clock in as many bytes as the
 //!   chip answers waiting; wait for IRQ to fall; CS high. Those bytes are one or more packets back
 //!   to back.
@@ -27,6 +27,8 @@ struct ReadmeDoctests;
 
 pub mod addresses;
 pub mod hal;
+#[cfg(feature = "spi")]
+pub mod spi;
 mod vendor_event;
 
 pub use bt_hci;
@@ -54,6 +56,17 @@ pub fn header_sizes(header: &[u8; 5]) -> (usize, usize) {
         usize::from(u16::from_le_bytes([header[1], header[2]])),
         usize::from(u16::from_le_bytes([header[3], header[4]])),
     )
+}
+
+/// The most the chip's own buffers hold, in bytes.
+const ROOM_MAX: usize = 1024;
+
+/// Whether the chip gave this answer to a header: a line nothing drives reads as no sizes at all,
+/// or as more room than the chip has.
+#[must_use]
+pub fn header_answered(header: &[u8; 5]) -> bool {
+    let (room, waiting) = header_sizes(header);
+    room <= ROOM_MAX && (room, waiting) != (0, 0)
 }
 
 /// HCI opcodes and a subset of the ACI; [`command`] builds any opcode.
@@ -758,6 +771,16 @@ pub enum Event<'a> {
     Malformed(&'a [u8]),
 }
 
+impl<'a> Event<'a> {
+    /// The event of an event code ([`event_code`]) and the parameters after the packet's length, as
+    /// bt-hci's `EventPacket` holds them in `kind.0` and `data`; `None` when they do not fit its
+    /// layout. [`parse`] reads a whole packet.
+    #[must_use]
+    pub fn from_params(code: u8, params: &'a [u8]) -> Option<Self> {
+        standard(code, params)
+    }
+}
+
 impl Event<'_> {
     /// For an Encryption Change or Key Refresh Complete, the link's handle and whether it is
     /// encrypted now: only on success, with encryption on.
@@ -847,10 +870,7 @@ fn standard(code: u8, params: &[u8]) -> Option<Event<'_>> {
             }
         }
         ev::LE_META => le_meta(params)?,
-        ev::VENDOR => {
-            let (code, params) = u16::from_hci_bytes(params).ok()?;
-            Event::Vendor(vendor_event::decode(code, params)?)
-        }
+        ev::VENDOR => Event::Vendor(VendorEvent::from_params(params)?),
         code => Event::Unknown { code },
     })
 }

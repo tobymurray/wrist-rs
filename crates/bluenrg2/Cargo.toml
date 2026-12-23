@@ -10,10 +10,34 @@ readme = "README.md"
 keywords = ["bluetooth", "ble", "hci", "bluenrg", "embedded"]
 categories = ["embedded", "hardware-support", "no-std", "no-std::no-alloc"]
 
+[features]
+## `spi::SpiTransport`: the SPI exchange over `embedded-hal-async`, as a bt-hci `Transport`.
+spi = [
+    "dep:embassy-futures",
+    "dep:embassy-sync",
+    "dep:embedded-hal",
+    "dep:embedded-hal-async",
+    "dep:embedded-io",
+]
+
 [dependencies]
 bt-hci = { version = "0.11.0", default-features = false }
+embassy-futures = { version = "0.1.2", optional = true }
+# The range bt-hci takes, so both resolve to one copy.
+embassy-sync = { version = ">=0.7, <0.9", optional = true }
+embedded-hal = { version = "1.0.0", optional = true }
+embedded-hal-async = { version = "1.0.0", optional = true }
+embedded-io = { version = "0.7.1", optional = true }
+
+[package.metadata.docs.rs]
+all-features = true
 
 [dev-dependencies]
+bluenrg2 = { path = ".", features = ["spi"] }
+# bt-hci's `ExternalController` needs one to link.
+critical-section = { version = "1.2.0", features = ["std"] }
+embassy-futures = "0.1.2"
+embedded-io = "0.7.1"
 proptest = { version = "1.11.0", default-features = false, features = ["std"] }
 
 [lints.clippy]
