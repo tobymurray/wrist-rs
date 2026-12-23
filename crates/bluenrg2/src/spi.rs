@@ -7,8 +7,13 @@
 //! `ACI_BLUE_INITIALIZED`.
 //!
 //! `ExternalController` hands every event but a command's reply to its reader, ST's with bt-hci's
-//! `EventKind::Vendor`; [`VendorEvent::from_params`](crate::VendorEvent::from_params) decodes
-//! those. It completes commands only while something polls its `read`.
+//! `EventKind::Vendor`; [`Event::from_params`](crate::Event::from_params) decodes any of them. It
+//! completes commands only while something polls its `read`.
+//!
+//! A command whose write fails, or whose `exec` is dropped, before its packet is all out gets no
+//! reply, and bt-hci would wait for one before sending another. The next read then returns a
+//! Command Status for opcode 0, which `ExternalController` takes as leave to go on. A reply lost to
+//! an error or to a dropped read leaves its command waiting; bt-hci's `Reset` ends that.
 //!
 //! The chip runs its own host, and takes the commands of ST's ACI. This transport carries ACL
 //! data both ways, but does not make the chip a plain controller for a host on the MCU.
@@ -19,7 +24,7 @@ use core::fmt;
 use core::future::{poll_fn, Future};
 use core::task::Poll;
 
-use bt_hci::transport::{PacketToController, PacketToHost, Transport, WithIndicator};
+use bt_hci::transport::{PacketKind, PacketToController, PacketToHost, Transport, WithIndicator};
 use bt_hci::ReadHciError;
 use embassy_futures::select::{select, Either};
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
@@ -30,12 +35,13 @@ use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::digital::Wait;
 use embedded_hal_async::spi::SpiBus;
 
-use crate::{header_sizes, packet, packet_len, HEADER_READ, HEADER_WRITE, MAX_COMMAND};
+use crate::{
+    command_status, header_answered, header_sizes, packet, packet_len, BleStatus, HEADER_READ,
+    HEADER_WRITE, MAX_COMMAND,
+};
 
 /// The most one read takes from the chip, which announces everything it has queued.
 const READ_MAX: usize = 1024;
-/// The most the chip's own buffers hold.
-const ROOM_MAX: usize = 1024;
 /// How long the chip may take to raise IRQ for a write (ST's `TIMEOUT_DURATION`).
 const READY_WITHIN_MS: u32 = 100;
 /// How long to wait for IRQ to fall after a transfer; ST's driver goes on without it.
@@ -114,7 +120,9 @@ pub struct SpiTransport<B, C, I, D> {
     chip: Mutex<NoopRawMutex, Chip<B, C, I, D>>,
     /// Writes under way or waiting for the bus.
     writes: Cell<usize>,
-    /// The read, waiting for `writes` to change.
+    /// A command did not go out, and the next read says so.
+    unsent: Cell<bool>,
+    /// The read, waiting for `writes` or `unsent` to change.
     reader: RefCell<WakerRegistration>,
 }
 
@@ -146,6 +154,7 @@ where
         Ok(Self {
             chip: Mutex::new(Chip { bus, cs, irq, delay, buf: [0; READ_MAX], at: 0, end: 0 }),
             writes: Cell::new(0),
+            unsent: Cell::new(false),
             reader: RefCell::new(WakerRegistration::new()),
         })
     }
@@ -156,10 +165,10 @@ where
         (bus, cs, irq, delay)
     }
 
-    /// Until writes are under way, or until none is.
+    /// Until writes are under way or a command did not go out, or until no write is.
     async fn writing(&self, wanted: bool) {
         poll_fn(|cx| {
-            if (self.writes.get() > 0) == wanted {
+            if (self.writes.get() > 0 || wanted && self.unsent.get()) == wanted {
                 return Poll::Ready(());
             }
             self.reader.borrow_mut().register(cx.waker());
@@ -169,22 +178,34 @@ where
     }
 }
 
-/// Counts a write, and tells the read, for as long as it lives.
+/// Counts a write, and tells the read, for as long as it lives; then says if its command did not
+/// go out.
 struct Writing<'a> {
     writes: &'a Cell<usize>,
+    unsent: &'a Cell<bool>,
+    /// A command, not all of it clocked out yet.
+    waiting: Cell<bool>,
     reader: &'a RefCell<WakerRegistration>,
 }
 
 impl<'a> Writing<'a> {
-    fn new<B, C, I, D>(t: &'a SpiTransport<B, C, I, D>) -> Self {
+    fn new<B, C, I, D>(t: &'a SpiTransport<B, C, I, D>, command: bool) -> Self {
         t.writes.set(t.writes.get() + 1);
         t.reader.borrow_mut().wake();
-        Self { writes: &t.writes, reader: &t.reader }
+        Self {
+            writes: &t.writes,
+            unsent: &t.unsent,
+            waiting: Cell::new(command),
+            reader: &t.reader,
+        }
     }
 }
 
 impl Drop for Writing<'_> {
     fn drop(&mut self) {
+        if self.waiting.get() {
+            self.unsent.set(true);
+        }
         self.writes.set(self.writes.get() - 1);
         self.reader.borrow_mut().wake();
     }
@@ -232,7 +253,12 @@ where
         bus.flush().await.map_err(Error::Spi)
     }
 
-    async fn write(&mut self, data: &mut [u8]) -> Result<(), Error<B::Error>> {
+    /// Clears `waiting` once all of `data` is out.
+    async fn write(
+        &mut self,
+        data: &mut [u8],
+        waiting: &Cell<bool>,
+    ) -> Result<(), Error<B::Error>> {
         for _ in 0..WRITE_TRIES {
             let taken = {
                 let _cs = Selected::new(&mut self.cs)?;
@@ -241,9 +267,10 @@ where
                     .ok_or(Error::NotReady)?;
                 let mut header = HEADER_WRITE;
                 Self::transfer(&mut self.bus, &mut header).await?;
-                let taken = answered(header) && header_sizes(&header).0 >= data.len();
+                let taken = header_answered(&header) && header_sizes(&header).0 >= data.len();
                 if taken {
                     Self::transfer(&mut self.bus, data).await?;
+                    waiting.set(false);
                 }
                 taken
             };
@@ -263,7 +290,11 @@ where
             let read = {
                 let _cs = Selected::new(&mut self.cs)?;
                 Self::transfer(&mut self.bus, &mut header).await?;
-                let read = if answered(header) { header_sizes(&header).1.min(READ_MAX) } else { 0 };
+                let read = if header_answered(&header) {
+                    header_sizes(&header).1.min(READ_MAX)
+                } else {
+                    0
+                };
                 if read > 0 {
                     self.buf[..read].fill(0);
                     Self::transfer(&mut self.bus, &mut self.buf[..read]).await?;
@@ -276,7 +307,7 @@ where
                 return Ok(());
             }
             self.delay.delay_ms(RETRY_MS).await;
-            if answered(header) {
+            if header_answered(&header) {
                 return Ok(());
             }
         }
@@ -299,11 +330,10 @@ where
     }
 }
 
-/// Whether a header came from the chip: a line nothing drives reads as no sizes at all, or as more
-/// room than the chip has.
-fn answered(header: [u8; 5]) -> bool {
-    let (room, waiting) = header_sizes(&header);
-    room <= ROOM_MAX && (room, waiting) != (0, 0)
+/// The packet `p`, copied into `rx`.
+fn given<'a, P: PacketToHost<'a>, E>(mut p: &[u8], rx: &'a mut [u8]) -> Result<P, Error<E>> {
+    let kind = PacketKind::read(&mut p)?;
+    Ok(P::read_hci(kind, &mut p, rx)?)
 }
 
 impl<B, C, I, D> embedded_io::ErrorType for SpiTransport<B, C, I, D>
@@ -323,11 +353,12 @@ where
     async fn read<'a, P: PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, Self::Error> {
         loop {
             self.writing(false).await;
+            if self.unsent.take() {
+                return given(&command_status(0, BleStatus::SUCCESS), rx);
+            }
             let mut chip = self.chip.lock().await;
             if let Some(p) = chip.next() {
-                let mut p = p?;
-                let kind = bt_hci::transport::PacketKind::read(&mut p)?;
-                return Ok(P::read_hci(kind, &mut p, rx)?);
+                return given(p?, rx);
             }
             if let Either::First(r) = select(chip.irq.wait_for_high(), self.writing(true)).await {
                 r.map_err(|_| Error::Pin)?;
@@ -337,12 +368,12 @@ where
     }
 
     async fn write<P: PacketToController>(&self, tx: &P) -> Result<(), Self::Error> {
+        let writing = Writing::new(self, P::KIND == PacketKind::Cmd);
         let tx = WithIndicator::new(tx);
         let mut data = [0; MAX_COMMAND];
         let size = tx.size();
         let data = data.get_mut(..size).ok_or(Error::TooLong)?;
         tx.write_hci(&mut data[..]).map_err(|_| Error::TooLong)?;
-        let _writing = Writing::new(self);
-        self.chip.lock().await.write(data).await
+        self.chip.lock().await.write(data, &writing.waiting).await
     }
 }

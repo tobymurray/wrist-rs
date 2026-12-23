@@ -8,7 +8,7 @@ allocation, and no link state. Bring your own SPI driver, or enable the `spi` fe
 
 ```rust
 use bluenrg2::{
-    command, header_sizes, opcode, packet_len, parse, service_type, uuid_type, Event, VendorEvent, HEADER_WRITE, MAX_COMMAND,
+    command, header_answered, header_sizes, opcode, packet_len, parse, service_type, uuid_type, Event, VendorEvent, HEADER_WRITE, MAX_COMMAND,
 };
 
 // ACI_GATT_ADD_SERVICE: a primary Heart Rate service (0x180D) of up to four attributes.
@@ -21,7 +21,7 @@ assert_eq!(&out[..n], &[0x01, 0x02, 0xFD, 5, 0x01, 0x0D, 0x18, 0x01, 4]);
 let mut header = HEADER_WRITE;
 header.copy_from_slice(&[0x02, 0x80, 0x00, 0x00, 0x00]);
 let (room, _) = header_sizes(&header);
-assert!(room >= n);
+assert!(header_answered(&header) && room >= n);
 
 // One read: the reply, which names the service's handle, then a notification.
 let read = [

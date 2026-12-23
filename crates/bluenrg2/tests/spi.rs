@@ -267,6 +267,25 @@ async fn vendor(t: &T) -> Result<Vec<u8>, Error<Broken>> {
     }
 }
 
+/// The next packet is the Command Status that a command did not go out.
+fn unsent(t: &T) {
+    let mut rx = [0; 259];
+    match block_on(t.read(&mut rx)).unwrap() {
+        ControllerToHostPacket::Event(e) => {
+            assert_eq!((e.kind, e.data), (EventKind::CommandStatus, &[0, 1, 0, 0][..]));
+        }
+        p => panic!("{p:?}"),
+    }
+}
+
+/// Reads until it fails.
+async fn reading(controller: &ExternalController<T, 4>) {
+    loop {
+        let mut buf = controller.alloc_buf().unwrap();
+        controller.read(&mut buf).await.unwrap();
+    }
+}
+
 fn idle(c: &Shared) {
     let c = c.borrow();
     assert!(!c.selected, "chip select left low");
@@ -382,6 +401,87 @@ fn a_chip_that_never_raises_irq_fails_the_write() {
     idle(&c);
 }
 
+const RESET_DONE: &[u8] = &[0x04, 0x0E, 0x04, 0x01, 0x03, 0x0C, 0x00];
+const ADDRESS: &[u8] = &[0x04, 0x0E, 0x0A, 0x01, 0x09, 0x10, 0x00, 1, 2, 3, 4, 5, 6];
+
+#[test]
+fn a_command_that_does_not_go_out_leaves_the_next_free() {
+    let (t, c) = transport(Chip { deaf: true, ..Chip::default() });
+    let controller: ExternalController<_, 4> = ExternalController::new(t);
+    let commands = async {
+        let e = ReadBdAddr::new().exec(&controller).await.unwrap_err();
+        assert!(matches!(e, bluenrg2::bt_hci::cmd::Error::Io(Error::NotReady)));
+        c.borrow_mut().deaf = false;
+        c.borrow_mut().replies.push_back(ADDRESS.to_vec());
+        ReadBdAddr::new().exec(&controller).await.unwrap()
+    };
+    let Either::First(address) = block_on(select(commands, reading(&controller))) else {
+        unreachable!()
+    };
+    assert_eq!(address.into_inner(), [1, 2, 3, 4, 5, 6]);
+    idle(&c);
+}
+
+/// Dropped at each await in turn, a command frees the next one at once if it did not go out, and
+/// with its reply if it did.
+#[test]
+fn a_dropped_command_leaves_the_next_free() {
+    let mut went_out = [false; 2];
+    for polls in 1..12 {
+        let (t, c) = transport(Chip::default());
+        let controller: ExternalController<_, 4> = ExternalController::new(t);
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut read = pin!(reading(&controller));
+        // The read waits on the chip, the bus its own.
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+        {
+            let reset = Reset::new();
+            let mut first = pin!(reset.exec(&controller));
+            for _ in 0..polls {
+                assert!(first.as_mut().poll(&mut cx).is_pending());
+                if polls > 1 {
+                    assert!(read.as_mut().poll(&mut cx).is_pending());
+                }
+            }
+        }
+        let sent = c.borrow().written.len();
+        went_out[sent] = true;
+        if sent == 0 {
+            c.borrow_mut().replies.push_back(ADDRESS.to_vec());
+        }
+        let next = ReadBdAddr::new();
+        let mut next = pin!(next.exec(&controller));
+        for _ in 0..200 {
+            assert!(read.as_mut().poll(&mut cx).is_pending());
+            if next.as_mut().poll(&mut cx).is_ready() {
+                assert_eq!(sent, 0, "sent before the first one's reply, after {polls} polls");
+                break;
+            }
+        }
+        if sent == 1 {
+            assert_eq!(c.borrow().written.len(), 1, "after {polls} polls");
+            c.borrow_mut().replies.push_back(ADDRESS.to_vec());
+            c.borrow_mut().reads.push_back(RESET_DONE.to_vec());
+            let Either::First(done) = block_on(select(next, read)) else { unreachable!() };
+            done.unwrap();
+        }
+        assert_eq!(c.borrow().written.len(), sent + 1, "after {polls} polls");
+    }
+    assert_eq!(went_out, [true; 2]);
+}
+
+#[test]
+fn data_that_does_not_go_out_costs_no_command() {
+    let acl = [0x02, 0x01, 0x28, 0x03, 0x00, 7, 8, 9];
+    let (t, c) = transport(reads(&[&acl]));
+    let mut rx = [0; 259];
+    let ControllerToHostPacket::Acl(p) = block_on(t.read(&mut rx)).unwrap() else { panic!() };
+    c.borrow_mut().deaf = true;
+    assert_eq!(block_on(t.write(&p)), Err(Error::NotReady));
+    c.borrow_mut().reads.push_back(BOOTED.to_vec());
+    assert_eq!(block_on(vendor(&t)).unwrap(), &BOOTED[3..]);
+}
+
 /// The next read starts afresh.
 #[test]
 fn a_line_nothing_drives_is_no_answer() {
@@ -392,6 +492,7 @@ fn a_line_nothing_drives_is_no_answer() {
         assert_eq!(block_on(t.write(&Reset::new())), Err(Error::NoRoom), "{level:#x}");
         assert_eq!(c.borrow().written.len(), 0);
         c.borrow_mut().floating = None;
+        unsent(&t);
         c.borrow_mut().reads.push_back(BOOTED.to_vec());
         assert_eq!(block_on(vendor(&t)).unwrap(), &BOOTED[3..]);
         idle(&c);
@@ -472,6 +573,9 @@ fn a_dropped_call_leaves_the_bus_free() {
             }
         }
         idle_after_drop(&c);
+        if polls > 0 && c.borrow().written.is_empty() {
+            unsent(&t);
+        }
         c.borrow_mut().reads.push_back(NOTIFIED.to_vec());
         block_on(t.write(&Reset::new())).unwrap();
         assert!((0..3).any(|_| block_on(vendor(&t)).unwrap() == NOTIFIED[3..]));

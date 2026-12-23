@@ -4,9 +4,9 @@ mod common;
 
 use bluenrg2::{
     ad_name, ad_uuid128s, ad_uuid16s, bonded_devices, command, command_status, conn_handle,
-    handle_value, header_sizes, packet_len, packet_whole, reports, vendor, AddrKind, Address,
-    BdAddr, BleStatus, ConnHandle, Duration, EncryptionEnabledLevel, LeAdvEventKind, LeConnRole,
-    PairingReason, PairingStatus, SecurityLevel,
+    handle_value, header_answered, header_sizes, packet_len, packet_whole, reports, vendor,
+    AddrKind, Address, BdAddr, BleStatus, ConnHandle, Duration, EncryptionEnabledLevel,
+    LeAdvEventKind, LeConnRole, PairingReason, PairingStatus, SecurityLevel,
 };
 use common::{parse, Ev, Timing, Vn};
 
@@ -35,6 +35,27 @@ fn header_sizes_read_both_fields() {
     // A write header answered with 265 bytes of room.
     assert_eq!(header_sizes(&[0x00, 0x09, 0x01, 0x00, 0x00]), (265, 0));
     assert_eq!(header_sizes(&[0x00, 0x09, 0x01, 0xE6, 0x00]), (265, 230));
+}
+
+#[test]
+fn a_header_is_answered_by_sizes_the_chip_can_have() {
+    for answered in [[2, 0x80, 0, 0, 0], [0, 0, 4, 0, 0], [2, 0, 0, 1, 0], [2, 0, 0, 0xFF, 0xFF]] {
+        assert!(header_answered(&answered), "{answered:?}");
+    }
+    for silent in [[0; 5], [0xFF; 5], [2, 0, 0, 0, 0], [2, 1, 4, 6, 0]] {
+        assert!(!header_answered(&silent), "{silent:?}");
+    }
+}
+
+/// A clock accuracy bt-hci refuses still leaves a link on the chip.
+#[test]
+fn an_event_reads_the_same_from_its_parameters() {
+    let packet =
+        [0x04, 0x3E, 19, 0x01, 0, 0x01, 0x08, 1, 1, 1, 2, 3, 4, 5, 6, 24, 0, 0, 0, 72, 0, 0x08];
+    let event = bluenrg2::Event::from_params(packet[1], &packet[3..]).unwrap();
+    assert!(matches!(event, bluenrg2::Event::LeConnectionComplete { timing: None, .. }));
+    assert_eq!(bluenrg2::parse(&packet), event);
+    assert_eq!(bluenrg2::Event::from_params(0x05, &[0]), None);
 }
 
 #[test]
