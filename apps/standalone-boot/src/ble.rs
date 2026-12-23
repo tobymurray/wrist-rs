@@ -84,7 +84,6 @@ use wrist_ble::{
 use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
 use wrist_ble::policy::invariants::Watched;
 use wrist_ble::policy::phone::{Ask, PhoneLink, Security, Slot, MAX_PHONES};
-use wrist_ble::policy::peripheral::Stage;
 use wrist_ble::policy::peripheral::fresh_for;
 use wrist_ble::policy::profile::{Kind, HEART_RATE};
 use wrist_ble::policy::status::{next_change, status, Admission, PeerLog, PeerState, PhoneStatus, Status as CoreStatus, StatusLog};
@@ -2561,11 +2560,9 @@ impl Link<'_> {
         self.shadow.phone_slot(link).is_some()
     }
 
-    /// The strap has stopped, the only time a retry acts.
-    /// Whether the core stopped looking for the sensor wanted in `slot`, which only a retry
-    /// undoes.
+    /// Whether the search for the sensor wanted in `slot` has stopped, as `Stage::stopped` has it.
     fn stopped(&self, slot: usize) -> bool {
-        matches!(self.shadow.state().peers[slot].map(|p| p.machine.stage), Some(Stage::Stopped(_)))
+        self.shadow.state().peers[slot].and_then(|p| p.machine.stage.stopped()).is_some()
     }
 
     /// `hr`: the heart-rate strap chosen, let go, tried again, or shown.

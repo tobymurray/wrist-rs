@@ -89,6 +89,17 @@ pub enum Stage {
     Stopped(StopReason),
 }
 
+impl Stage {
+    /// Why the search has stopped, its link perhaps still going down: the only time a retry acts.
+    #[must_use]
+    pub const fn stopped(self) -> Option<StopReason> {
+        match self {
+            Self::Stopped(r) | Self::Dropping { then: Then::Stop(r), .. } => Some(r),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Phase {
     Securing,
