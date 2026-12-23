@@ -78,6 +78,8 @@ pub fn header_answered(header: &[u8; 5]) -> bool {
 pub mod opcode {
     pub const HCI_READ_LOCAL_VERSION: u16 = 0x1001;
     pub const HCI_SET_EVENT_MASK: u16 = 0x0C01;
+    /// The scan response's data, which the ACI has no command for.
+    pub const HCI_LE_SET_SCAN_RESPONSE_DATA: u16 = 0x2009;
     pub const HCI_LE_RAND: u16 = 0x2018;
     pub const ACI_HAL_GET_FW_BUILD_NUMBER: u16 = 0xFC00;
     pub const ACI_HAL_GET_FIRMWARE_DETAILS: u16 = 0xFC01;
@@ -90,6 +92,24 @@ pub mod opcode {
     /// Reboots the chip into its updater: status 0, then `BLUE_INITIALIZED` with
     /// [`super::BootReason::UPDATER_BY_COMMAND`].
     pub const ACI_UPDATER_START: u16 = 0xFC20;
+    // The updater's own commands, for a chip in it.
+    pub const ACI_HAL_UPDATER_REBOOT: u16 = 0xFC21;
+    /// The longest block [`ACI_HAL_UPDATER_PROG_DATA_BLK`] takes, in bytes.
+    pub const ACI_HAL_GET_UPDATER_BUFSIZE: u16 = 0xFC23;
+    /// Marks the firmware invalid, so that the chip starts only its updater until
+    /// [`ACI_HAL_UPDATER_RESET_BLUE_FLAG`]; for before the first [`ACI_HAL_UPDATER_ERASE_SECTOR`].
+    pub const ACI_HAL_UPDATER_ERASE_BLUE_FLAG: u16 = 0xFC24;
+    /// Marks the firmware valid, once it is whole.
+    pub const ACI_HAL_UPDATER_RESET_BLUE_FLAG: u16 = 0xFC25;
+    /// Erases the 2 KB sector at an address.
+    pub const ACI_HAL_UPDATER_ERASE_SECTOR: u16 = 0xFC26;
+    /// Writes flash: address, length (two bytes), data.
+    pub const ACI_HAL_UPDATER_PROG_DATA_BLK: u16 = 0xFC27;
+    /// Reads the information flash, above 0x10020000: address, length (two bytes).
+    pub const ACI_HAL_UPDATER_READ_DATA_BLK: u16 = 0xFC28;
+    /// The CRC32 of 2 KB sectors: address, count (one byte).
+    pub const ACI_HAL_UPDATER_CALC_CRC: u16 = 0xFC29;
+    pub const ACI_HAL_UPDATER_HW_VERSION: u16 = 0xFC2A;
     pub const ACI_GAP_SET_NON_DISCOVERABLE: u16 = 0xFC81;
     pub const ACI_GAP_SET_DISCOVERABLE: u16 = 0xFC83;
     pub const ACI_GAP_SET_IO_CAPABILITY: u16 = 0xFC85;
@@ -97,6 +117,11 @@ pub mod opcode {
     pub const ACI_GAP_PASS_KEY_RESP: u16 = 0xFC88;
     pub const ACI_GAP_INIT: u16 = 0xFC8A;
     pub const ACI_GAP_SLAVE_SECURITY_REQ: u16 = 0xFC8D;
+    /// Sets the advertising data's structure of one type, adding it if there is none; refused past
+    /// 31 bytes in all.
+    pub const ACI_GAP_UPDATE_ADV_DATA: u16 = 0xFC8E;
+    /// Removes the structure of a type ([`super::ad`]) from the advertising data.
+    pub const ACI_GAP_DELETE_AD_TYPE: u16 = 0xFC8F;
     pub const ACI_GAP_GET_SECURITY_LEVEL: u16 = 0xFC90;
     pub const ACI_GAP_TERMINATE: u16 = 0xFC93;
     pub const ACI_GAP_CLEAR_SECURITY_DB: u16 = 0xFC94;
@@ -118,6 +143,7 @@ pub mod opcode {
     pub const ACI_GATT_INIT: u16 = 0xFD01;
     pub const ACI_GATT_ADD_SERVICE: u16 = 0xFD02;
     pub const ACI_GATT_ADD_CHAR: u16 = 0xFD04;
+    pub const ACI_GATT_ADD_CHAR_DESC: u16 = 0xFD05;
     pub const ACI_GATT_UPDATE_CHAR_VALUE: u16 = 0xFD06;
     /// [`ACI_GATT_UPDATE_CHAR_VALUE`] for one link: the connection handle to notify, service
     /// handle, characteristic handle, update type ([`super::update_type`]), the value's whole
@@ -138,6 +164,18 @@ pub mod opcode {
     pub const ACI_GATT_WRITE_CHAR_DESC: u16 = 0xFD21;
     /// An indication's confirmation.
     pub const ACI_GATT_CONFIRM_INDICATION: u16 = 0xFD25;
+    /// The answer to [`super::VendorEvent::WritePermitRequest`] or
+    /// [`super::VendorEvent::PrepareWritePermitRequest`]: handle, attribute handle, 0 to allow or
+    /// 1 to refuse, the ATT error to refuse with, then the request's length (one byte) and data.
+    pub const ACI_GATT_WRITE_RESP: u16 = 0xFD26;
+    /// An answer to [`super::VendorEvent::ReadPermitRequest`] or
+    /// [`super::VendorEvent::ReadMultiPermitRequest`], due within 30 s.
+    pub const ACI_GATT_ALLOW_READ: u16 = 0xFD27;
+    /// A descriptor's value: service, characteristic and descriptor handles, offset, length (one
+    /// byte), value.
+    pub const ACI_GATT_SET_DESC_VALUE: u16 = 0xFD29;
+    /// The other answer to a read request: handle, ATT error, 0x08 or 0x80 to 0x9F.
+    pub const ACI_GATT_DENY_READ: u16 = 0xFD2D;
     pub const ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_REQ: u16 = 0xFD81;
     /// As a central, the answer to a peripheral's request ([`super::VendorEvent::L2capUpdateRequest`]).
     pub const ACI_L2CAP_CONNECTION_PARAMETER_UPDATE_RESP: u16 = 0xFD82;
@@ -438,10 +476,19 @@ impl core::fmt::Display for BleStatus {
 
 impl core::error::Error for BleStatus {}
 
-/// `ACI_GATT_ADD_SERVICE`'s and `ACI_GATT_ADD_CHAR`'s UUID types.
+/// `ACI_GATT_ADD_SERVICE`'s, `ACI_GATT_ADD_CHAR`'s and `ACI_GATT_ADD_CHAR_DESC`'s UUID types.
 pub mod uuid_type {
     pub const U16: u8 = 0x01;
     pub const U128: u8 = 0x02;
+}
+
+/// `ACI_GATT_ADD_CHAR_DESC`'s access permissions, a bitmask (ST's `bluenrg1_gatt_server.h`).
+pub mod access {
+    pub const NONE: u8 = 0x00;
+    pub const READ: u8 = 0x01;
+    pub const WRITE: u8 = 0x02;
+    pub const WRITE_WITHOUT_RESPONSE: u8 = 0x04;
+    pub const SIGNED_WRITE: u8 = 0x08;
 }
 
 /// `ACI_GATT_ADD_SERVICE`'s service type.
@@ -450,7 +497,7 @@ pub mod service_type {
     pub const SECONDARY: u8 = 0x02;
 }
 
-/// `ACI_GATT_ADD_CHAR`'s `GATT_Evt_Mask`.
+/// `ACI_GATT_ADD_CHAR`'s and `ACI_GATT_ADD_CHAR_DESC`'s `GATT_Evt_Mask`.
 pub mod evt_mask {
     pub const NONE: u8 = 0x00;
     pub const ATTRIBUTE_WRITE: u8 = 0x01;
