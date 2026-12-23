@@ -124,7 +124,7 @@ fn a_long_chosen_name_keeps_its_mark() {
     for name in ["Polar Sense B5A3F42C", "Polar OH1 00000000", "Garmin HRM-Pro:123456"] {
         let chosen = PickerRow::Sensor { label: Label::new(name), chosen: true };
         let (glass, _) = compose_picker(&Picker::window(&[chosen], 0, PickerScan::Done), &EN_GB, FACES);
-        let row = glass.lines().nth(1).map(|l: &Placed| l.text().to_owned()).unwrap_or_default();
+        let row = glass.lines().nth(1).map_or_default(|l: &Placed| l.text().to_owned());
         assert!(row.trim_start_matches('>').trim_start().starts_with(heart()), "{name}: {row:?}");
     }
 }
@@ -135,7 +135,7 @@ fn a_cut_row_under_the_cursor_keeps_its_pointer() {
     for name in ["Polar H10 A1B2C3D4", "Polar Sense B5A3F42C", "Garmin HRM-Pro:123456"] {
         let chosen = PickerRow::Sensor { label: Label::new(name), chosen: true };
         let (glass, short) = compose_picker(&Picker::window(&[chosen, row(1)], 0, PickerScan::Done), &EN_GB, FACES);
-        let text = glass.lines().nth(1).map(|l: &Placed| l.text().to_owned()).unwrap_or_default();
+        let text = glass.lines().nth(1).map_or_default(|l: &Placed| l.text().to_owned());
         assert!(short != 0 && text.starts_with('>'), "{name}: {text:?} {short:#b}");
     }
 }

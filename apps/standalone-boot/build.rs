@@ -122,7 +122,7 @@ impl Variant {
             v.add("rustflags", &format!("rustflags {}", flags.join(" ")));
         }
         if !recipe {
-            let target = Path::new(&out).ancestors().nth(5).map(|p| p.display().to_string()).unwrap_or_default();
+            let target = Path::new(&out).ancestors().nth(5).map_or_default(|p| p.display().to_string());
             let home = env::var("CARGO_HOME").unwrap_or_else(|_| format!("{}/.cargo", var("HOME")));
             v.add("local", &format!("paths {} {target} {home}", manifest.display()));
         }

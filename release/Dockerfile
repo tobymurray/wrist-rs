@@ -43,7 +43,7 @@ RUN curl --proto '=https' --tlsv1.2 -sSfo /tmp/rustup-init \
  && echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c - \
  && chmod +x /tmp/rustup-init \
  && /tmp/rustup-init -y --no-modify-path --profile minimal \
-      --default-toolchain 1.99.1 --component clippy --target thumbv8m.main-none-eabihf \
+      --default-toolchain 1.100.1 --component clippy --target thumbv8m.main-none-eabihf \
  && rm /tmp/rustup-init \
  && rustup toolchain install nightly-2026-10-19 --profile minimal --component rust-src \
  && chmod -R a+rX /opt/rustup /opt/cargo

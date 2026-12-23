@@ -127,7 +127,7 @@ impl<A: Copy + PartialEq> Picker<A> {
             heard: [None; POOL],
             heard_n: 0,
             chosen: chosen.map(|(a, _)| a),
-            chosen_name: chosen.map(|(_, n)| n).unwrap_or_default(),
+            chosen_name: chosen.map_or_default(|(_, n)| n),
             cursor: None,
             page: None,
             stopped,
@@ -149,7 +149,7 @@ impl<A: Copy + PartialEq> Picker<A> {
             }
             return;
         }
-        let new = Heard { address, rssi, name: name.map(Name::of).unwrap_or_default(), wanted, order: self.heard_n };
+        let new = Heard { address, rssi, name: name.map_or_default(Name::of), wanted, order: self.heard_n };
         let slot = if let Some(free) = self.heard.iter().position(Option::is_none) {
             free
         } else {

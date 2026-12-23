@@ -1,5 +1,5 @@
 {
-  "stable": "1.99.1",
+  "stable": "1.100.1",
   "nightly": "nightly-2026-10-19",
   "target": "thumbv8m.main-none-eabihf",
   "app_features": ["ble"],
