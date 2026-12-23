@@ -1188,8 +1188,7 @@ fn a_wrapped_dump_makes_the_whitelist_where_the_capture_does() {
     let mut linked = false;
     for cut in (0..lines.len()).filter(|&i| Record::read(text_of(lines[i])).is_some()) {
         let dump = wrapped(&lines[..=cut], &live.kept);
-        // One that holds a bring-up is caught up after it, which redoes its advertising too.
-        if !dump.iter().any(|l| l.ends_with(" B 01 checkpoint")) || dump.iter().any(|l| l.ends_with(" r dump")) {
+        if !dump.iter().any(|l| l.ends_with(" B 01 checkpoint")) {
             continue;
         }
         linked |= dump.iter().any(|l| l.contains(" P 0") && l.ends_with(" checkpoint"));
@@ -1255,5 +1254,64 @@ fn a_link_newer_than_its_record_is_not_read() {
         dump[i].clear();
         link.with_bytes(&bytes).write(&mut dump[i]).unwrap();
         assert_eq!(replay(&dump.join("\n")).unreadable_records, unreadable, "{since}");
+    }
+}
+
+/// `bluez-cable.log` with a bond kept, which the driver read once its chip was up, and the core's
+/// own records of it.
+fn bonded() -> (String, Vec<String>) {
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces/bluez-cable.log")).unwrap();
+    let text = text.replacen("5.207 [trace] 662405 c ", "5.206 [trace] 662380 B 01\n5.207 [trace] 662405 c ", 1);
+    let kept = replay(&text).kept;
+    (text, kept)
+}
+
+/// The operations by which `r`'s core decided who may connect, from `at` on.
+fn admitting(r: &wrist_ble_sim::replay::Report, at: u64) -> Vec<(u64, wrist_ble::Op)> {
+    r.core_ops.iter().filter(|&&(t, op)| t >= at && matches!(op.kind(), wrist_ble::OpKind::Bonds | wrist_ble::OpKind::Advertise)).copied().collect()
+}
+
+/// A dump whose ring wrapped before a bring-up it holds whole asks for the advertising and the
+/// whitelist where the bring-up did, and not again for the view from before it.
+#[test]
+fn a_dump_that_holds_a_bring_up_does_not_redo_it() {
+    let (text, kept) = bonded();
+    let live = replay(&text);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut held = 0;
+    for cut in (0..lines.len()).filter(|&i| Record::read(text_of(lines[i])).is_some()) {
+        for dump in [wrapped_in::<256>(&lines[..=cut], &kept), wrapped_in::<512>(&lines[..=cut], &kept)] {
+            let Some(reset) = dump.iter().filter_map(|l| Record::read(text_of(l))).find(|t| t.kind == b'r') else { continue };
+            if reset.mark() == Mark::Checkpoint || !dump.iter().any(|l| l.contains(" v ") && l.ends_with(" checkpoint")) {
+                continue;
+            }
+            held += 1;
+            let r = replay(&format!("{}\n{}", dump.join("\n"), lines[cut + 1..].join("\n")));
+            assert_eq!(admitting(&r, reset.ms), admitting(&live, reset.ms), "cut at {}", lines[cut]);
+        }
+    }
+    assert!(held > 0);
+}
+
+/// Of what a checkpoint says stood before a bring-up, the wearer's window lasts through it, and the
+/// whitelist, which the chip forgot, is made again.
+#[test]
+fn a_checkpoint_before_a_bring_up_keeps_its_window_alone() {
+    use wrist_ble::{Admits, Op, OpKind};
+    let (text, _) = bonded();
+    let until = 660_000_u64 + 180_000;
+    let window = until.to_le_bytes().iter().fold(String::from("01"), |mut s, b| {
+        let _ = write!(s, "{b:02X}");
+        s
+    });
+    for oldest in ["[trace] 660256 r\n", "[trace] 662376 b "] {
+        let (ms, rest) = (Record::read(oldest).unwrap().ms, &text[text.find(oldest).unwrap()..]);
+        let first = |w: &str| {
+            let checkpoint = ["G 03", "v 00", "B 01", w].map(|r| format!("[trace] {ms} {r} checkpoint")).join("\n");
+            admitting(&replay(&format!("{checkpoint}\n{rest}")), 0)[0].1
+        };
+        assert_eq!(first("w 01").kind(), OpKind::Bonds, "{oldest}");
+        let anyone = first(&format!("w {window}"));
+        assert!(matches!(anyone, Op::Advertise(Some(a)) if a.admits == Some(Admits::Anyone)), "{oldest}: {anyone:?}");
     }
 }

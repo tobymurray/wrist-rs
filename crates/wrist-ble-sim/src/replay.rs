@@ -374,6 +374,14 @@ impl Replay {
         }
     }
 
+    /// The chip comes up in the records: what a view from before them said of it is over, and only
+    /// the wearer's window stands.
+    fn view_outlived(&mut self) {
+        if let Some(window) = self.view.take().and_then(|v| v.pairing) {
+            self.shadow.resume_pairing(self.shadow.now(), &window);
+        }
+    }
+
     /// Whether the watch has reset since this epoch's last trace line: its milliseconds, or the
     /// uptime a heartbeat or `uptime` reports, went backwards.
     fn reset_seen(&self, traced: Option<u64>, uptime: Option<u64>) -> bool {
@@ -540,6 +548,10 @@ impl Replay {
     /// A record of `kind` taken at `at`; `None` if its bytes are not what its codec writes.
     #[allow(clippy::too_many_lines, reason = "one arm a record")]
     fn input(&mut self, at: Instant, kind: u8, bytes: Vec<u8>, cut: bool, checkpoint: bool) -> Option<()> {
+        match kind {
+            record::RESET | record::MODE | record::BOOT => self.view_outlived(),
+            _ => {}
+        }
         match kind {
             record::RESET => {
                 self.shadow.resetting();
