@@ -374,6 +374,10 @@ class Usb:
 LOG_SINCE = re.compile(r'^\[log\] since (\d+)')
 LOG_NEXT = re.compile(r'^\[log\] next (\d+) at (\d+\.\d{3})(?:, (\d+) bytes lost)?(?:, (\d+) lines dropped on the way)?')
 LOG_LINE = re.compile(r'^(\d+\.\d{3}) (.*)$')
+# `LOST` in crates/wrist-bluenrg2/src/wake.rs.
+OUTPUT_LOST = '[ble] console: output lost here'
+# Times in all that a `log since` answer is asked for while lines of it are dropped on the way.
+LOG_READS = 3
 
 
 class LogAnswer(NamedTuple):
@@ -398,7 +402,12 @@ def read_log(lines):
             # Live lines from other tasks can land between the kept ones; they come again next read.
             said = [line for line in lines[start + 1:j] if LOG_LINE.match(line)]
             kept = [(float(k[1]), k[2]) for k in map(LOG_LINE.match, said)]
-            return LogAnswer(kept, said, int(m[1]), float(m[2]), int(m[3] or 0), int(m[4] or 0), 'restarted' in lines[start])
+            restarted, next_, lost, dropped = 'restarted' in lines[start], int(m[1]), int(m[3] or 0), int(m[4] or 0)
+            # The output lost may be live lines alone, and then the answer still has every byte.
+            asked = 0 if restarted else int(LOG_SINCE.match(lines[start])[1])
+            if asked + lost + sum(len(line.encode()) + 1 for line in said) < next_:
+                dropped = max(dropped, lines[start:j].count(OUTPUT_LOST))
+            return LogAnswer(kept, said, next_, float(m[2]), lost, dropped, restarted)
     return None
 
 
@@ -451,7 +460,19 @@ class Air:
         await self.detach()
 
     async def read(self, since, timeout=60):
-        """The log's answer from position `since` over the link in hand, or None."""
+        """The log's answer from position `since` over the link in hand, or None; asked for again
+        while it has a hole, which the last of `LOG_READS` may still have."""
+        dropped = 0
+        for _ in range(LOG_READS):
+            if not (got := await self._read(since, timeout)):
+                break
+            dropped = max(dropped, got.dropped)
+            if not got.dropped:
+                break
+        self.dropped += dropped
+        return got
+
+    async def _read(self, since, timeout):
         if not self._up():
             return None
         con = self.link.con
@@ -476,24 +497,24 @@ class Air:
     async def sync(self, timeout=60):
         # From the start of the last line read: the same boot says it again, stamp and all, then fills `at` to the end.
         since = self.at - len(self.tail.encode()) - 1 if self.tail else self.at
-        if not (got := await self.read(since, timeout)):
+        got = await self.read(since, timeout)
+        # After a hole the next read asks for the same lines.
+        if not got or got.dropped:
             return False
-        self.dropped += got.dropped
         lines, said, restarted = got.lines, got.said, got.restarted
         if not restarted:
             again = said[:1] == [self.tail]
             whole = again and self.at + sum(len(line.encode()) + 1 for line in said[1:]) == got.next
             if again:
                 lines, said = lines[1:], said[1:]
-            # Bytes lost or lines dropped can take the last line read; the uptime still never goes back.
-            if (self.tail and not whole and not got.lost and not got.dropped) or got.now < self.uptime:
+            # Bytes lost can take the last line read; the uptime still never goes back.
+            if (self.tail and not whole and not got.lost) or got.now < self.uptime:
                 self.restarts += 1
                 print('-- log: the watch restarted', flush=True)
                 self.at, self.tail, self.offset, self.uptime = 0, None, None, 0
                 return await self.sync(timeout)
-        # Lines dropped on the way may include the last: the next read asks from the end.
         same = self.tail if got.next == self.at and not restarted else None
-        self.tail = None if got.dropped else said[-1] if said else same
+        self.tail = said[-1] if said else same
         # Lost bytes before `at` were read last time.
         lost = got.lost if restarted else max(0, got.lost - (self.at - since))
         self.at, self.uptime = got.next, got.now

@@ -1022,6 +1022,112 @@ class AirAlone(unittest.TestCase):
         self.assertTrue(again.restarted)
         self.assertEqual([suite.quiet(l) for l in lines + ['[usb] pong']], [True, True, True, True, False])
 
+    def test_a_notification_lost_from_an_answer_counts_as_lines_dropped(self):
+        mark = '[ble] console: output lost here'
+        self.assertEqual(suite.read_log(['[log] since 0', '0.000 a', mark, '0.000 c', '[log] next 24 at 1.000']).dropped, 1)
+        self.assertEqual(suite.read_log(['[log] since 0', '0.000 a', '0.0', mark, '0.000 c', '[log] next 24 at 1.000, 2 lines dropped on the way']).dropped, 2)
+        # Live lines alone lost: the answer has every byte.
+        self.assertEqual(suite.read_log(['[log] since 0', '0.000 a', mark, '0.000 b', '[log] next 16 at 1.000']).dropped, 0)
+        self.assertEqual(suite.read_log(['[log] since 0', '0.000 b', mark, '[log] next 24 at 1.000, 16 bytes lost']).dropped, 0)
+        self.assertEqual(suite.read_log(['[log] since 40: past the end, so from the start (the watch restarted)', '0.000 a', mark,
+                                         '[log] next 16 at 1.000']).dropped, 1)
+
+    def test_a_notification_lost_is_not_a_restart(self):
+        watch = Watch()
+        watch.say('[boot] state boot')
+        lose = []
+
+        async def send(client, text):
+            await watch.send(client, text)
+            if lose:
+                lines = client.link.con.lines
+                first = next(i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith('[log] since')) + 1
+                lines[first:first + 1] = [lines[first][:4], '[ble] console: output lost here']
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(suite.wrist_ble, 'send', send), \
+                mock.patch('sys.stdout', io.StringIO()):
+            air, _ = self.air(watch, d)
+            asyncio.run(air.attach())
+            watch.say('[pwr] 3900 mV')
+            lose.append(True)
+            asyncio.run(air.sync())
+            self.assertEqual((air.restarts, air.dropped), (0, 1))
+
+    def losing(self, watch, lose):
+        """`watch.send`, the notification with the second log line of each answer lost while `lose` has an item to pop."""
+        async def send(client, text):
+            await watch.send(client, text)
+            lines = client.link.con.lines
+            if text.startswith('log since') and lose:
+                lose.pop()
+                start = max(i for i, l in enumerate(lines) if l.startswith('[log] since'))
+                i = [i for i in range(start, len(lines)) if suite.LOG_LINE.match(lines[i])][1]
+                lines[i:i + 1] = ['[ble] console: output lost here']
+        return send
+
+    def test_a_line_lost_from_an_answer_is_read_again(self):
+        watch, lose = Watch(), []
+        watch.say('[boot] state boot')
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(suite.wrist_ble, 'send', self.losing(watch, lose)), \
+                mock.patch('sys.stdout', io.StringIO()):
+            air, _ = self.air(watch, d)
+            asyncio.run(air.attach())
+            lose.append(1)
+            watch.say('[ble] the central lost its bond')
+            watch.say('[pwr] 3900 mV')
+            self.assertTrue(asyncio.run(air.sync()))
+            self.assertEqual([l for _, l in air.lines][-2:], ['[ble] the central lost its bond', '[pwr] 3900 mV'])
+            self.assertEqual((air.restarts, air.dropped), (0, 1))
+
+    def test_lines_lost_from_every_answer_are_left_for_the_next_read(self):
+        watch, lose = Watch(), []
+        watch.say('[boot] state boot')
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(suite.wrist_ble, 'send', self.losing(watch, lose)), \
+                mock.patch('sys.stdout', io.StringIO()):
+            air, _ = self.air(watch, d)
+            asyncio.run(air.attach())
+            lose += [1] * suite.LOG_READS
+            before, sent = list(air.lines), len(watch.sent)
+            watch.say('[ble] the central lost its bond')
+            self.assertFalse(asyncio.run(air.sync()))
+            self.assertEqual((air.lines, air.dropped, len(watch.sent) - sent), (before, 1, suite.LOG_READS))
+            self.assertTrue(asyncio.run(air.sync()))
+            self.assertEqual([l for _, l in air.lines][len(before):], ['[ble] the central lost its bond'])
+            self.assertEqual((air.restarts, air.dropped), (0, 1))
+
+    def test_a_boots_log_with_a_line_lost_is_read_again(self):
+        watch, lose = Watch(), []
+        watch.say('[boot] state boot')
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(suite.wrist_ble, 'send', self.losing(watch, lose)), \
+                mock.patch('sys.stdout', io.StringIO()):
+            air, _ = self.air(watch, d)
+            asyncio.run(air.attach())
+            lose.append(1)
+            log = asyncio.run(air.boot_log())
+            self.assertEqual((log.dropped, [text for _, text in log.lines]), (0, ['[boot] state boot', '[ble] connected', '[ble] link encrypted']))
+
+    def test_a_restart_is_seen_through_lost_output(self):
+        for before in (0, suite.LOG_READS):  # answers with a hole before the restart, then one after it
+            watch, lose = Watch(), []
+            watch.say('[boot] state boot')
+            with self.subTest(before=before), tempfile.TemporaryDirectory() as d, mock.patch.object(suite.wrist_ble, 'send', self.losing(watch, lose)), \
+                    mock.patch('sys.stdout', io.StringIO()):
+                air, _ = self.air(watch, d)
+                watch.t0 = time.time() - 5
+                asyncio.run(air.attach())
+                if before:
+                    lose += [1] * before
+                    watch.say('[pwr] 3900 mV')
+                    asyncio.run(air.sync())
+                watch.t0, watch.log = time.time() - 60, [(1.0, '[crash] the last reset')]
+                for _ in range(8):
+                    watch.say('[hb] after the reset')
+                lose.append(1)
+                asyncio.run(air.sync())
+                self.assertEqual(air.restarts, 1)
+                self.assertIn('[crash] the last reset', [l for _, l in air.lines])
+                self.assertLess(abs(air.lines[-1][0] - time.time()), 0.5)
+
     def test_the_log_resumes_where_it_ended_and_a_restart_is_seen(self):
         watch = Watch()
         watch.say('[boot] marked booted')
@@ -1148,9 +1254,7 @@ class AirAlone(unittest.TestCase):
             self.assertEqual(air.restarts, 0)
             self.assertEqual(air.dropped, 1)
             self.assertEqual([l for _, l in air.lines], ['[boot] state boot', '[ble] connected', '[ble] link encrypted', '[pwr] 3900 mV'])
-            # The last line of an answer with lines dropped may not be the log's last: the next read asks from its end.
-            asyncio.run(air.sync())
-            self.assertEqual(watch.sent[-1], f'log since {len(watch.kept())}')
+            self.assertEqual(watch.sent[-1], watch.sent[-2], 'the answer with the hole was not asked for again')
 
     def dropping(self, watch, read):
         """`watch.send`, the `read`th answer's first line dropped on the way."""

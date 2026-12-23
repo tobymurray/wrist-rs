@@ -425,6 +425,12 @@ fn two_lines_fed_together_go_or_drop_each_on_its_own() {
 }
 
 #[test]
+fn the_suite_looks_for_the_line_a_loss_leaves() {
+    let marker = core::str::from_utf8(&LOST[2..LOST.len() - 2]).unwrap();
+    assert!(include_str!("../../../tools/ble-suite.py").contains(&format!("OUTPUT_LOST = '{marker}'")));
+}
+
+#[test]
 fn a_line_longer_than_the_holder_cut_short_ends_before_the_next() {
     let mut ring = Ring::<64>::new();
     let mut lines = wrist_bluenrg2::wake::ble::Lines::<16>::default();
