@@ -1019,8 +1019,8 @@ struct Link<'d> {
     flash: &'static FlashMutex,
     /// The last console write, to spot one delivered twice.
     writes: Writes,
-    /// Deferred work raised by events, done from the main loop.
-    recount_bonds: bool,
+    /// The link of a pairing complete since the bonds were read last.
+    paired: Option<ConnHandle>,
     /// The bonds read last, to name any the chip drops at a disconnect.
     bonds: Option<Listing>,
     /// The bonds the core was told last.
@@ -1083,7 +1083,7 @@ impl<'d> Link<'d> {
             uart,
             flash,
             writes: Writes::default(),
-            recount_bonds: false,
+            paired: None,
             bonds: None,
             told: None,
             check_bonds: false,
@@ -1234,7 +1234,7 @@ impl Link<'_> {
         let one = Duration::from_ticks(1);
         let state = State {
             now: tick(Instant::now()),
-            work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.recount_bonds || self.check_bonds || self.centrals.iter().flatten().any(|c| c.identity == Identity::Due) || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || self.shadow.state().phones.wants_passkey().is_some() || self.storming() || self.shadow.chip_acting(),
+            work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.paired.is_some() || self.check_bonds || self.centrals.iter().flatten().any(|c| c.identity == Identity::Due) || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || self.shadow.state().phones.wants_passkey().is_some() || self.storming() || self.shadow.chip_acting(),
             transfer: self.transfer(),
             console: (self.chip.server().is_some() && MIRROR.load(Ordering::Relaxed))
                 .then(|| Console { pending: !OUT.is_empty() || self.outbox.pending(), next_at: tick(self.console_at) }),
@@ -1392,8 +1392,8 @@ impl Link<'_> {
         if self.shadow.bonds_due() {
             self.list_bonds(Listed::Asked).await;
         }
-        if core::mem::take(&mut self.recount_bonds) {
-            self.list_bonds(Listed::Paired).await;
+        if let Some(link) = self.paired.take() {
+            self.list_bonds(Listed::Paired(link)).await;
         }
         if core::mem::take(&mut self.check_bonds) {
             self.list_bonds(Listed::Disconnected).await;
@@ -1789,7 +1789,6 @@ impl Link<'_> {
         let params = &r.params[..r.len.min(r.params.len())];
         let now = Listing::new(params);
         let listed_before = self.bonds.replace(now);
-        let before = BONDED_READ.load(Ordering::Relaxed).then(|| BONDED.load(Ordering::Relaxed));
         BONDED.store(params[0], Ordering::Relaxed);
         BONDED_READ.store(true, Ordering::Relaxed);
         self.tell_bonds(now);
@@ -1815,8 +1814,10 @@ impl Link<'_> {
             self.uart.write_u32(u32::from(bonds::MOST));
             self.uart.write_line(" the chip keeps safely: a disconnect may drop the earliest; `ble forget <address>` some");
         }
-        if why == Listed::Paired && self.centrals.iter().flatten().any(|c| bonds::bond_kept(params, before, c.peer, c.identity.known())) {
-            self.uart.write_line("[ble] bonded");
+        if let Listed::Paired(link) = why {
+            if bonds::bond_kept(listed_before.as_ref(), &now, self.central(link).and_then(|c| c.identity.known())) {
+                self.uart.write_line("[ble] bonded");
+            }
         }
     }
 
@@ -2658,7 +2659,7 @@ impl Link<'_> {
         clear_out();
         self.outbox = Outbox::default();
         self.finish_transfer = false;
-        self.recount_bonds = false;
+        self.paired = None;
     }
 
     /// A numeric comparison on a phone's link, refused with no room for its bond.
@@ -2738,13 +2739,13 @@ impl Link<'_> {
             // pairing for the phone, refuses it; the heart rate needs no encryption, so it is kept.
             VendorEvent::PairingComplete { handle, status, .. } if !self.is_phone(handle) && status.is_success() => {
                 strap_said(self.uart, handle, "paired", None);
-                self.recount_bonds = true;
+                self.paired = Some(handle);
             }
             VendorEvent::PairingComplete { handle, status, reason, .. } if !self.is_phone(handle) => strap_refused(self.uart, handle, status, reason),
-            VendorEvent::PairingComplete { status, reason, .. } => {
+            VendorEvent::PairingComplete { handle, status, reason, .. } => {
                 if status.is_success() {
                     self.uart.write_line("[ble] paired");
-                    self.recount_bonds = true;
+                    self.paired = Some(handle);
                 } else {
                     self.uart.write_str("[ble] pairing failed: ");
                     let _ = write!(Text(self.uart), "{}", console::pairing_failed(status, reason));
@@ -2923,8 +2924,8 @@ fn write_address(uart: Uart, a: bluenrg2::Address) {
 enum Listed {
     /// Asked for, or after a bring-up or a forget.
     Asked,
-    /// After a pairing, to say whether it bonded; a disconnect may come before.
-    Paired,
+    /// After a pairing on the link, to say whether it bonded; a disconnect may come before.
+    Paired(ConnHandle),
     /// After a disconnect, at which the chip may drop bonds.
     Disconnected,
 }

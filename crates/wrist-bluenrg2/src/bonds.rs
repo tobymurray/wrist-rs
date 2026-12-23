@@ -190,10 +190,9 @@ pub fn another_bond(params: &[u8], forgotten: Address, peer: Address) -> bool {
     peer != forgotten && listed(params, peer)
 }
 
-/// Whether a pairing with `peer` provably kept a bond: the reply read after it lists `peer` or
-/// the `identity` its private address resolved to, or holds more bonds than the `before` count
-/// read ahead of it.
+/// Whether a pairing with the central known as `identity` provably kept a bond: `after`, read since,
+/// lists `identity`, or a bond that `before`, read ahead of it, does not.
 #[must_use]
-pub fn bond_kept(params: &[u8], before: Option<u8>, peer: Address, identity: Option<Address>) -> bool {
-    before.zip(params.first()).is_some_and(|(before, &now)| now > before) || listed(params, peer) || identity.is_some_and(|i| listed(params, i))
+pub fn bond_kept(before: Option<&Listing>, after: &Listing, identity: Option<Address>) -> bool {
+    before.is_some_and(|before| after.dropped(before).next().is_some()) || identity.is_some_and(|i| listed(after.params(), i))
 }
