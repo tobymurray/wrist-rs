@@ -1,8 +1,8 @@
-use gatt_values::battery::Level;
+use gatt_values::battery::{self, Level};
 use gatt_values::current_time::{
-    AdjustReason, CurrentTime, DateTime, DstOffset, LocalTimeInformation, TimeZone, Weekday,
+    AdjustReason, CurrentTime, DateTime, DstOffset, Invalid, LocalTimeInformation, TimeZone,
+    Weekday,
 };
-use gatt_values::Invalid;
 use proptest::prelude::*;
 
 /// Days since 1970-01-01 (Hinnant, "chrono-Compatible Low-Level Date Algorithms").
@@ -48,12 +48,12 @@ fn a_level_is_at_most_a_hundred_percent() {
         if byte <= 100 {
             assert_eq!(level.map(<[u8; 1]>::from), Ok([byte]));
         } else {
-            assert_eq!(level, Err(Invalid::OutOfRange));
+            assert_eq!(level, Err(battery::Invalid::OutOfRange));
         }
         assert_eq!(Level::new(byte).map(Level::percent), (byte <= 100).then_some(byte));
     }
-    assert_eq!(Level::try_from(&[][..]), Err(Invalid::Length));
-    assert_eq!(Level::try_from(&[50, 0][..]), Err(Invalid::Length));
+    assert_eq!(Level::try_from(&[][..]), Err(battery::Invalid::Length));
+    assert_eq!(Level::try_from(&[50, 0][..]), Err(battery::Invalid::Length));
 }
 
 #[test]
@@ -70,7 +70,7 @@ fn local_time_information_takes_the_values_cts_defines_and_gives_them_back() {
                     assert_eq!(l.zone.map(TimeZone::quarter_hours), (zone != -128).then_some(zone));
                     assert_eq!(l.dst.map(|d| d as u8), (dst != 255).then_some(dst));
                 }
-                Err(e) => assert!(!(zone_ok && dst_ok) && e == Invalid::OutOfRange, "{bytes:?}"),
+                Err(e) => assert!(!(zone_ok && dst_ok) && e == Invalid::Field, "{bytes:?}"),
             }
         }
     }
@@ -140,7 +140,7 @@ fn a_weekday_written_is_unknown_or_the_dates_own() {
     assert_eq!(on(0), Ok(Weekday::Friday));
     assert_eq!(on(Weekday::Friday as u8), Ok(Weekday::Friday));
     for wrong in (1..=8).filter(|&w| w != Weekday::Friday as u8) {
-        assert_eq!(on(wrong), Err(Invalid::OutOfRange));
+        assert_eq!(on(wrong), Err(Invalid::Field));
     }
 }
 
@@ -189,7 +189,7 @@ proptest! {
                 expected[9] &= 0x0F;
                 prop_assert_eq!(<[u8; 10]>::from(c), expected);
             }
-            Err(e) => prop_assert!(!valid && e == Invalid::OutOfRange),
+            Err(e) => prop_assert!(!valid && e == Invalid::Field),
         }
     }
 
@@ -201,7 +201,15 @@ proptest! {
 }
 
 #[test]
-fn each_refusal_is_answered_with_its_att_error() {
+fn a_refused_write_is_answered_as_cts_answers_it() {
     assert_eq!(Invalid::Length.att_error(), 0x0D);
-    assert_eq!(Invalid::OutOfRange.att_error(), 0xFF);
+    assert_eq!(Invalid::Field.att_error(), 0x80);
+}
+
+#[test]
+fn each_refusal_says_why() {
+    assert_eq!(Invalid::Length.to_string(), "not the characteristic's length");
+    assert_eq!(Invalid::Field.to_string(), "a field CTS does not allow");
+    assert_eq!(battery::Invalid::Length.to_string(), "a Battery Level is one byte");
+    assert_eq!(battery::Invalid::OutOfRange.to_string(), "a Battery Level is at most 100%");
 }

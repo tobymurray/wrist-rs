@@ -2,7 +2,7 @@
 
 The values of standard Bluetooth GATT characteristics as types that hold only what the
 specification allows, with their bytes both ways. A value read from bytes is checked, and a
-refusal names the ATT error a server answers a write with. `no_std`, no allocation, no
+refused write names the ATT error its service answers with. `no_std`, no allocation, no
 dependencies, and no radio: use it with any Bluetooth stack.
 
 - [Battery Service](https://www.bluetooth.com/specifications/specs/battery-service/) 1.1: Battery
@@ -11,13 +11,12 @@ dependencies, and no radio: use it with any Bluetooth stack.
   1.1: Current Time and Local Time Information.
 
 ```rust
-use gatt_values::battery::Level;
+use gatt_values::battery::{self, Level};
 use gatt_values::current_time::{AdjustReason, CurrentTime, DateTime, DstOffset, LocalTimeInformation, TimeZone, Weekday};
-use gatt_values::Invalid;
 
 let level = Level::new(87).unwrap();
 assert_eq!(<[u8; 1]>::from(level), [87]);
-assert_eq!(Level::try_from(&[101][..]), Err(Invalid::OutOfRange));
+assert_eq!(Level::try_from(&[101][..]), Err(battery::Invalid::OutOfRange));
 
 // A phone sets the time: 2026-12-23 14:05:09, a Wednesday, in UTC-5 without daylight saving.
 let written = [0xEA, 0x07, 12, 23, 14, 5, 9, 3, 0, 0x02];
@@ -31,9 +30,9 @@ let local = LocalTimeInformation::try_from(&[-20i8 as u8, 0][..]).unwrap();
 assert_eq!(local, LocalTimeInformation { zone: TimeZone::new(-20), dst: Some(DstOffset::Standard) });
 assert_eq!(local.utc_offset_minutes(), Some(-300));
 
-// February 30th does not exist: the write is answered Out of Range.
+// February 30th does not exist: the write is answered Data field ignored.
 let refused = CurrentTime::try_from(&[0xEA, 0x07, 2, 30, 0, 0, 0, 0, 0, 0][..]);
-assert_eq!(refused.map_err(Invalid::att_error), Err(0xFF));
+assert_eq!(refused.map_err(|e| e.att_error()), Err(0x80));
 ```
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your

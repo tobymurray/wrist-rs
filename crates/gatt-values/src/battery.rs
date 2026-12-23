@@ -1,6 +1,8 @@
 //! The Battery Service (BAS 1.1).
 
-use crate::{exact, Invalid};
+use core::fmt;
+
+use crate::exact;
 
 /// The Battery Service's UUID.
 pub const SERVICE: u16 = 0x180F;
@@ -44,7 +46,28 @@ impl TryFrom<&[u8]> for Level {
     type Error = Invalid;
 
     fn try_from(bytes: &[u8]) -> Result<Self, Invalid> {
-        let [percent] = exact(bytes)?;
+        let [percent] = exact(bytes, Invalid::Length)?;
         Self::new(percent).ok_or(Invalid::OutOfRange)
     }
 }
+
+/// Why bytes read are not a Battery Level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Invalid {
+    /// Not one byte.
+    Length,
+    /// Above 100%.
+    OutOfRange,
+}
+
+impl fmt::Display for Invalid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Length => "a Battery Level is one byte",
+            Self::OutOfRange => "a Battery Level is at most 100%",
+        })
+    }
+}
+
+impl core::error::Error for Invalid {}

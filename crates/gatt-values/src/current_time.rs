@@ -1,8 +1,9 @@
 //! The Current Time Service (CTS 1.1).
 
+use core::fmt;
 use core::ops::BitOr;
 
-use crate::{exact, Invalid};
+use crate::exact;
 
 /// The Current Time Service's UUID.
 pub const SERVICE: u16 = 0x1805;
@@ -176,7 +177,7 @@ impl BitOr for AdjustReason {
     }
 }
 
-/// Current Time: the local date and time, and why it last changed.
+/// Current Time: the local date and time, both known, and why it last changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CurrentTime {
     /// Local time.
@@ -220,12 +221,12 @@ impl TryFrom<&[u8]> for CurrentTime {
 
     fn try_from(bytes: &[u8]) -> Result<Self, Invalid> {
         let [year_lo, year_hi, month, day, hour, minute, second, weekday, fractions256, reason] =
-            exact(bytes)?;
+            exact(bytes, Invalid::Length)?;
         let time =
             DateTime::new(u16::from_le_bytes([year_lo, year_hi]), month, day, hour, minute, second)
-                .ok_or(Invalid::OutOfRange)?;
+                .ok_or(Invalid::Field)?;
         if weekday != 0 && weekday != time.weekday() as u8 {
-            return Err(Invalid::OutOfRange);
+            return Err(Invalid::Field);
         }
         Ok(Self { time, fractions256, reason: AdjustReason::from_bits_truncate(reason) })
     }
@@ -266,6 +267,7 @@ impl TimeZone {
 /// Daylight saving time's offset from standard time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum DstOffset {
     /// Standard time.
     Standard = 0,
@@ -322,10 +324,10 @@ impl TryFrom<&[u8]> for LocalTimeInformation {
     type Error = Invalid;
 
     fn try_from(bytes: &[u8]) -> Result<Self, Invalid> {
-        let [zone, dst] = exact(bytes)?;
+        let [zone, dst] = exact(bytes, Invalid::Length)?;
         let zone = match i8::from_le_bytes([zone]) {
             TimeZone::UNKNOWN => None,
-            q => Some(TimeZone::new(q).ok_or(Invalid::OutOfRange)?),
+            q => Some(TimeZone::new(q).ok_or(Invalid::Field)?),
         };
         let dst = match dst {
             0 => Some(DstOffset::Standard),
@@ -333,8 +335,42 @@ impl TryFrom<&[u8]> for LocalTimeInformation {
             4 => Some(DstOffset::Daylight),
             8 => Some(DstOffset::DoubleDaylight),
             DstOffset::UNKNOWN => None,
-            _ => return Err(Invalid::OutOfRange),
+            _ => return Err(Invalid::Field),
         };
         Ok(Self { zone, dst })
     }
 }
+
+/// Why bytes are not a Current Time or a Local Time Information, as the ATT error a server answers
+/// the write with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Invalid {
+    /// Not the characteristic's length.
+    Length,
+    /// A field CTS does not allow, marks unknown, or that contradicts the date.
+    Field,
+}
+
+impl Invalid {
+    /// Invalid Attribute Value Length (Core Vol 3 Part F 3.4.1.1), or Data field ignored (CTS 1.1
+    /// 1.6), since a refused field is an ignored one.
+    #[must_use]
+    pub const fn att_error(self) -> u8 {
+        match self {
+            Self::Length => 0x0D,
+            Self::Field => 0x80,
+        }
+    }
+}
+
+impl fmt::Display for Invalid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Length => "not the characteristic's length",
+            Self::Field => "a field CTS does not allow",
+        })
+    }
+}
+
+impl core::error::Error for Invalid {}

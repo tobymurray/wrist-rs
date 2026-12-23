@@ -64,6 +64,7 @@ jobs:
       - run: |
           cargo fmt -p bluenrg2 --check
           cargo fmt -p fit-encoder --check
+          cargo fmt -p gatt-values --check
           cargo fmt -p wrist-sync-proto --check
           cargo fmt -p wrist-workout --check
           cargo fmt --manifest-path crates/bluenrg2/fuzz/Cargo.toml --check
