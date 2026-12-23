@@ -170,7 +170,7 @@ fn gap_setup_and_advertising_commands() {
         &[5, 2, 8],
     );
     sync::<_, ()>(
-        &AciGapUpdateAdvData::new(value(&[3, 0x09, b'h', b'i'])),
+        &AciGapUpdateAdvData::new(AdStructure::new(0x09, b"hi").unwrap()),
         op::ACI_GAP_UPDATE_ADV_DATA,
         &[4, 3, 0x09, b'h', b'i'],
     );
@@ -298,9 +298,9 @@ fn descriptor_commands() {
             uuid,
             8,
             value(&[0xAA, 0xBB]),
-            0x04,
-            access::READ | access::WRITE,
-            evt_mask::READ_PERMIT,
+            Permissions::ENCRY_READ,
+            Access::READ | Access::WRITE,
+            EvtMask::READ_PERMIT,
             7,
             true,
         )
@@ -419,7 +419,18 @@ fn the_longest_values_fill_the_packet() {
     let bytes = [0xA5; 255];
     fills(&bytes, |v| AciHalWriteConfigData::new(0, v));
     fills(&bytes, |v| {
-        AciGattAddCharDesc::new(1, 2, Uuid::U128(UUID128), 227, v, 0, 0, 0, 7, false)
+        AciGattAddCharDesc::new(
+            1,
+            2,
+            Uuid::U128(UUID128),
+            227,
+            v,
+            Permissions::NONE,
+            Access::NONE,
+            EvtMask::NONE,
+            7,
+            false,
+        )
     });
     fills(&bytes, |v| AciGattSetDescValue::new(1, 2, 3, 0, v));
     fills(&bytes, |v| AciGattWriteResp::new(link(), 1, WriteAnswer::Allow, v));
@@ -431,6 +442,19 @@ fn the_longest_values_fill_the_packet() {
     fills(&bytes, |v| AciGattUpdateCharValueExt::new(link(), 1, 2, 1, 0, 0, v));
     fills(&bytes, |v| AciGattWriteCharValue::new(link(), 1, v));
     fills(&bytes, |v| AciGattWriteCharDesc::new(link(), 1, v));
+}
+
+/// The longest structure is all the advertising data there is.
+#[test]
+fn an_advertising_structure_counts_its_value() {
+    let bytes = [0xA5; 30];
+    assert_eq!(AdStructure::new(0x09, &bytes), None);
+    let longest = AdStructure::new(0x09, &bytes[..AdStructure::MAX]).unwrap();
+    assert_eq!((longest.ad_type(), longest.value()), (0x09, &bytes[..29]));
+    let want = [&[31, 30, 0x09], &bytes[..29]].concat();
+    written(&AciGapUpdateAdvData::new(longest), opcode::ACI_GAP_UPDATE_ADV_DATA, &want);
+    let empty = AdStructure::new(0x09, &[]).unwrap();
+    written(&AciGapUpdateAdvData::new(empty), opcode::ACI_GAP_UPDATE_ADV_DATA, &[2, 1, 0x09]);
 }
 
 /// What each reply type reads is what its `decode` does.
@@ -484,5 +508,6 @@ fn masks_hold_sts_bits() {
     assert_eq!(EvtMask::NONE.into_inner(), evt_mask::NONE);
     assert_eq!(EvtMask::WRITE_PERMIT.into_inner(), evt_mask::WRITE_PERMIT);
     assert_eq!(EvtMask::READ_PERMIT.into_inner(), evt_mask::READ_PERMIT);
+    assert_eq!(Access::SIGNED_WRITE.into_inner(), access::SIGNED_WRITE);
     assert_eq!(GapRoles::OBSERVER.into_inner(), gap_role::OBSERVER);
 }

@@ -40,8 +40,8 @@ use bt_hci::{FixedSizeValue, FromHciBytesError, WriteHci};
 
 use crate::hal::{AnchorPeriod, FirmwareDetails, LinkStatus};
 use crate::{
-    evt_mask, gap_role, opcode, permission, privacy, props, service_type, uuid_type, Address,
-    AuthenticationRequirement, BleStatus, ConnHandle, DisconnectReason, Duration, Passkey,
+    access, evt_mask, gap_role, opcode, permission, privacy, props, service_type, uuid_type,
+    Address, AuthenticationRequirement, BleStatus, ConnHandle, DisconnectReason, Duration, Passkey,
     SecurityLevel, Uuid,
 };
 
@@ -101,6 +101,39 @@ impl<'a> Block<'a> {
     #[must_use]
     pub const fn get(self) -> &'a [u8] {
         self.0
+    }
+}
+
+/// One structure of advertising data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct AdStructure<'a> {
+    ad_type: u8,
+    value: &'a [u8],
+}
+
+impl<'a> AdStructure<'a> {
+    /// The longest value the 31 bytes of advertising data hold, behind its length and type.
+    pub const MAX: usize = 29;
+
+    /// `value` as an AD type ([`ad`](crate::ad)); `None` past [`Self::MAX`] bytes.
+    #[must_use]
+    pub const fn new(ad_type: u8, value: &'a [u8]) -> Option<Self> {
+        if value.len() <= Self::MAX {
+            Some(Self { ad_type, value })
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn ad_type(self) -> u8 {
+        self.ad_type
+    }
+
+    #[must_use]
+    pub const fn value(self) -> &'a [u8] {
+        self.value
     }
 }
 
@@ -218,6 +251,8 @@ masks! {
     }
     /// The events an attribute raises ([`evt_mask`]).
     EvtMask = evt_mask { NONE, ATTRIBUTE_WRITE, WRITE_PERMIT, READ_PERMIT }
+    /// What a client may do with a descriptor ([`access`]).
+    Access = access { NONE, READ, WRITE, WRITE_WITHOUT_RESPONSE, SIGNED_WRITE }
     /// The device's GAP roles ([`gap_role`]).
     GapRoles = gap_role { PERIPHERAL, BROADCASTER, CENTRAL, OBSERVER }
 }
@@ -259,6 +294,12 @@ const fn count(value: &[u8]) -> u8 {
 
 write_parts!([<const MAX: usize>] Value<'_, MAX>: 1 + MAX, |v| &[count(v.0)], v.0);
 write_parts!([] Block<'_>: 2 + Block::MAX, |b| &[count(b.0), 0], b.0);
+// The structure's length, itself included, then the structure, its own length first.
+write_parts!([] AdStructure<'_>: 3 + AdStructure::MAX, |s| &[
+    count(s.value) + 2,
+    count(s.value) + 1,
+    s.ad_type
+], s.value);
 write_parts!([] WriteAnswer: 2, |a| &match a {
     WriteAnswer::Allow => [0x00, 0x00],
     WriteAnswer::Refuse(error) => [0x01, *error],
@@ -619,10 +660,9 @@ aci! {
     AciGapSlaveSecurityReq = ACI_GAP_SLAVE_SECURITY_REQ(ConnHandle) (status)
 }
 aci! {
-    /// [`opcode::ACI_GAP_UPDATE_ADV_DATA`], with a whole structure: length, AD type
-    /// ([`ad`](crate::ad)), value.
+    /// [`opcode::ACI_GAP_UPDATE_ADV_DATA`].
     AciGapUpdateAdvData<'a> = ACI_GAP_UPDATE_ADV_DATA AciGapUpdateAdvDataParams {
-        data: Value<'a, 31>,
+        data: AdStructure<'a>,
     } (())
 }
 aci! {
@@ -748,12 +788,9 @@ aci! {
         /// The value's longest length, in bytes.
         value_max_len: u8,
         value: Value<'a, 227>,
-        /// A bitmask of [`permission`](crate::permission).
-        permissions: u8,
-        /// A bitmask of [`access`](crate::access).
-        access: u8,
-        /// A bitmask of [`evt_mask`](crate::evt_mask).
-        evt_mask: u8,
+        permissions: Permissions,
+        access: Access,
+        evt_mask: EvtMask,
         /// Within [`enc_key_size`](crate::enc_key_size).
         enc_key_size: u8,
         /// Whether the value's length varies ([`value_length`](crate::value_length)).
