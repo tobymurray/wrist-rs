@@ -320,8 +320,7 @@ impl Peripheral {
         events >= UNSTABLE_EVENTS || thin
     }
 
-    /// Live on `link` and heard at `now`, as a record of the watch's core left it; the rest starts
-    /// again.
+    /// Live on `link` and heard at `now`; the rest starts again.
     pub fn resume(&mut self, now: Instant, link: ConnHandle) {
         *self = Self { stage: Stage::Live { link, since: now }, heard_at: now, ..Self::default() };
     }

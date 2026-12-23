@@ -420,8 +420,6 @@ fn tap_to_retry_works_while_the_link_drops() {
     assert_eq!(machine(&h).stage, Stage::Stopped(StopReason::NotFound));
 }
 
-/// A retry's step asks for what choosing the strap asks: advertising that fits beside it, then the
-/// connection.
 #[test]
 fn a_retried_strap_is_sought_at_once_as_a_chosen_one_is() {
     for power in [Power::Cable, Power::Battery] {
@@ -431,7 +429,6 @@ fn a_retried_strap_is_sought_at_once_as_a_chosen_one_is() {
         h.at(1_000, Input::Goals(Goals { peripherals: [Some(Want { profile: &HR, peer: strap(), priority: 0 }), None, None], ..alone }));
         let chosen = std::mem::take(&mut h.ops);
         assert!(matches!(chosen.last(), Some(Op::Connect(..))), "{chosen:?}");
-        // Its attempts fail until it is given up.
         let stopped = 1_000 + u64::from(GIVE_UP.0);
         while h.now < Instant(stopped) {
             let next = h.next().unwrap();
