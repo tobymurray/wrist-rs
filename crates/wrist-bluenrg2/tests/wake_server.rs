@@ -47,11 +47,11 @@ fn battery_level_is_written_until_the_chip_takes_it() {
     b.took(level(57));
     assert_eq!(battery_update(&b, 57, Transfer::None), None);
     assert_eq!(battery_update(&b, 56, Transfer::None), write(56));
-    assert_eq!(battery_update(&b, 56, Transfer::Claimed), write(56));
 }
 
 #[test]
-fn battery_level_waits_while_image_bytes_arrive() {
+fn battery_level_waits_through_an_image_transfer() {
+    assert_eq!(battery_update(&Battery::default(), 57, Transfer::Claimed), None);
     assert_eq!(battery_update(&Battery::default(), 57, Transfer::Started), None);
 }
 

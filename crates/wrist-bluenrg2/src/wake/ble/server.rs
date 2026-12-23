@@ -102,10 +102,10 @@ pub struct Battery {
 
 impl Battery {
     /// The command that brings Battery Level to `shown`; `None` when the chip holds it already or
-    /// the radio is quiet for `transfer`.
+    /// an image transfer is claimed, so that no refused notification comes near its writes.
     #[must_use]
     pub fn update(&self, shown: battery::Level, server: &Handles, transfer: Transfer) -> Option<Command> {
-        if self.held == Some(shown) || transfer.quiet() {
+        if self.held == Some(shown) || transfer != Transfer::None {
             return None;
         }
         let (service, char) = server.get(BATTERY_LEVEL)?;

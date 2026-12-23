@@ -1632,7 +1632,7 @@ impl Link<'_> {
 
     /// Battery Level to the charge [`battery`] was given.
     async fn battery_tick(&mut self) {
-        let Some(level) = BATTERY.lock(|b| b.get()).filter(|_| !self.outbox.waits_for_pool()) else { return };
+        let Some(level) = BATTERY.lock(|b| b.get()) else { return };
         let transfer = self.transfer();
         let Some(c) = self.chip.server().and_then(|h| self.battery.update(level, h, transfer)) else { return };
         if self.exchange(c.opcode, c.params()).await.is_ok_and(|r| r.status.is_success()) {
