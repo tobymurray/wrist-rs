@@ -5,8 +5,15 @@
 // - A peer ignores fields it does not know. A watch answers a request it does not know with
 //   `Error { code: UNSUPPORTED }`.
 // - Features are discovered from `HelloReply`, never from a firmware version.
-// - Every string and repeated field ends its comment with its bound, "At most N bytes." or
-//   "At most N items."; a message past one is malformed. The Rust code is generated from these.
+// - Every string and repeated field ends its comment with its bound: "At most N bytes.",
+//   "At most N items." or "At most N items of at most M bytes.". A bound never changes; a longer
+//   value is a new field. The Rust code is generated from these sentences.
+// - No message encodes to more than 512 bytes.
+// - A request that breaks a bound is answered `Error { code: MALFORMED }`; a message whose id
+//   cannot be read is answered with the `malformed` event.
+// - The first request on a connection is `Hello`; until one is answered `HelloReply`, the watch
+//   answers others `NO_HELLO`.
+// - A phone has at most 4 requests unanswered.
 
 syntax = "proto3";
 
@@ -50,7 +57,7 @@ message Event {
   }
 }
 
-// The first request on every connection.
+// Who the client is and which protocol versions it speaks.
 message Hello {
   // The client's name, for the watch's log, such as "Gadgetbridge". At most 64 bytes.
   string client = 1;
@@ -94,5 +101,4 @@ enum ErrorCode {
   BUSY = 5;
 }
 
-// A write that did not decode, so has no `id` to answer.
 message Malformed {}

@@ -775,7 +775,7 @@ pub mod wrist_ {
                     Malformed(super::Malformed),
                 }
             }
-            /// The first request on every connection.
+            /// Who the client is and which protocol versions it speaks.
             #[derive(Debug, Default, PartialEq, Clone)]
             pub struct Hello {
                 /// The client's name, for the watch's log, such as "Gadgetbridge". At most 64 bytes.
@@ -1528,7 +1528,6 @@ pub mod wrist_ {
                     size
                 }
             }
-            /// A write that did not decode, so has no `id` to answer.
             #[derive(Debug, Default, PartialEq, Clone, Copy)]
             pub struct Malformed {}
             impl Malformed {}

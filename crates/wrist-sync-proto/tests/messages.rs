@@ -95,3 +95,34 @@ fn encode_refuses_a_short_buffer() {
     assert_eq!(encode(&message, &mut out), Ok(4));
     assert_eq!(out, [0x08, 0x02, 0x1A, 0x00]);
 }
+
+#[test]
+fn the_watch_names_every_request_and_event_the_schema_has() {
+    use wrist_sync_proto::link::{Incoming, Phone, Watch};
+    let (mut phone, mut watch) = (
+        Phone::new(Hello { protocol_max: 1, ..Hello::default() }),
+        Watch::new("0.7.0".try_into().unwrap()),
+    );
+    let mut value = [0; 64];
+    let sent = Ok::<(), std::convert::Infallible>(());
+    while phone
+        .transmit(&mut value, |f| sent.map(|()| watch.receive(f, |d| panic!("{d:?}"))))
+        .unwrap()
+    {}
+    while watch
+        .transmit(&mut value, |f| sent.map(|()| phone.receive(f, |d| panic!("{d:?}"))))
+        .unwrap()
+    {}
+    let Some(Incoming::Reply { body: Reply_::Body::Hello(reply), .. }) = phone.next_incoming()
+    else {
+        panic!()
+    };
+    let pool = pool();
+    let numbers = |message: &str, oneof: &str| -> Vec<u32> {
+        let desc = pool.get_message_by_name(message).unwrap();
+        let oneof = desc.oneofs().find(|o| o.name() == oneof).unwrap();
+        oneof.fields().map(|f| f.number()).collect()
+    };
+    assert_eq!(reply.requests[..], numbers("wrist.sync.v1.ToWatch", "request"));
+    assert_eq!(reply.events[..], numbers("wrist.sync.v1.Event", "body"));
+}

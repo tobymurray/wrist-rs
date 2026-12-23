@@ -132,16 +132,12 @@ impl Cursor {
         Self { sent: 0, started: false }
     }
 
-    pub(crate) fn next<'m>(
-        &mut self,
-        sender: &mut Sender,
-        message: &'m [u8],
-        per_frame: usize,
-    ) -> Option<Frame<'m>> {
-        if self.started && self.sent == message.len() {
-            return None;
-        }
-        let end = (self.sent + per_frame).min(message.len());
+    /// Where the next frame of a `len`-byte message ends, or `None` once all of it is sent.
+    pub(crate) fn next_end(&self, len: usize, per_frame: usize) -> Option<usize> {
+        (!self.started || self.sent < len).then(|| (self.sent + per_frame).min(len))
+    }
+
+    pub(crate) fn frame<'m>(&self, sender: &Sender, message: &'m [u8], end: usize) -> Frame<'m> {
         let mut flags = 0;
         if self.started {
             flags |= CONTINUES;
@@ -149,11 +145,18 @@ impl Cursor {
         if end < message.len() {
             flags |= MORE;
         }
-        let frame = Frame { seq: sender.next, flags, payload: &message[self.sent..end] };
+        Frame { seq: sender.next, flags, payload: &message[self.sent..end] }
+    }
+
+    /// The frame ending at `end` has gone.
+    pub(crate) fn sent(&mut self, sender: &mut Sender, end: usize) {
         sender.next = sender.next.wrapping_add(1);
         self.sent = end;
         self.started = true;
-        Some(frame)
+    }
+
+    pub(crate) fn started(&self) -> bool {
+        self.started
     }
 
     fn left(&self, len: usize, per_frame: usize) -> usize {
@@ -178,7 +181,10 @@ impl<'m> Iterator for Frames<'_, 'm> {
     type Item = Frame<'m>;
 
     fn next(&mut self) -> Option<Frame<'m>> {
-        self.cursor.next(self.sender, self.message, self.per_frame)
+        let end = self.cursor.next_end(self.message.len(), self.per_frame)?;
+        let frame = self.cursor.frame(self.sender, self.message, end);
+        self.cursor.sent(self.sender, end);
+        Some(frame)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
