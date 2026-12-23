@@ -708,6 +708,20 @@ fn unwanted_drops_its_link_first() {
 }
 
 #[test]
+fn a_retry_changes_nothing_when_off_or_dropping_to_anything_but_a_stop() {
+    let c = ctx(&HR);
+    let linked = Peripheral::default().step(&c, t(0), Event::Want).step(&c, t(100), Event::LinkUp(sensor()));
+    let dropping = [(Event::Unwant, Then::Off), (Event::ProcedureFailed, Then::Reconnect), (Event::Discovered(false), Then::Rediscover)];
+    for (e, then) in dropping {
+        let p = linked.step(&c, t(200), e);
+        assert_eq!(p.stage, Stage::Dropping { link: sensor(), then });
+        assert_eq!(p.step(&c, t(300), Event::Retry), p);
+    }
+    let off = Peripheral::default();
+    assert_eq!(off.step(&c, t(300), Event::Retry), off);
+}
+
+#[test]
 fn slow_search_ends_with_the_workout() {
     let c = wrist_ble::policy::peripheral::Ctx { workout: true, ..ctx(&HR) };
     let p = Peripheral::default().step(&c, t(0), Event::Want);
