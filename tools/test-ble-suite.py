@@ -1852,10 +1852,10 @@ class Replayable(unittest.TestCase):
 
 FAKE_STRAP = textwrap.dedent('''
     import signal, sys, time
-    print('-- advertising HR-SIM (0x180D); Ctrl-C stops', flush=True)
-    if 'exit' in sys.argv:
-        sys.exit(1)
     try:
+        print('-- advertising HR-SIM (0x180D); Ctrl-C stops', flush=True)
+        if 'exit' in sys.argv:
+            sys.exit(1)
         while True:
             time.sleep(0.05)
     except KeyboardInterrupt:
