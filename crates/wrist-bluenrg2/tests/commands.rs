@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use wrist_ble::{AddrKind, Admits, AdvInterval, AdvParams, BdAddr, BondOp, CharDecl, ConnHandle, ConnParams, DisconnectReason, LeConnRole, Op, Payload, PeerAddr, ServerAttr, ServiceDecl, SixDigits};
+use wrist_ble::{AddrKind, Admits, AdvInterval, AdvParams, BdAddr, BondOp, CharDecl, ConnHandle, ConnParams, DisconnectReason, LeConnRole, Op, OpKind, Payload, PeerAddr, ServerAttr, ServiceDecl, SixDigits};
 use wrist_bluenrg2::commands::{command, command_for, MAX_PARAMS};
 use wrist_bluenrg2::events::Translator;
 use wrist_bluenrg2::INFO;
@@ -18,7 +18,7 @@ fn u16_at(p: &[u8], i: usize) -> u16 {
 }
 
 /// The operation a driver command carries out, read from its parameters; `None` for one the core
-/// does not ask for (a scan, which the console starts).
+/// does not ask for (a scan, which the console starts), and for one only a link's history decodes.
 fn op_of(opcode: u16, p: &[u8]) -> Option<Op> {
     let link = || ConnHandle::new(u16_at(p, 0));
     Some(match opcode {
@@ -52,7 +52,10 @@ fn op_of(opcode: u16, p: &[u8]) -> Option<Op> {
         }
         0xFC9D if p == [0x40] => Op::CancelConnect,
         0xFC97 | 0xFC9D => return None,
-        _ => panic!("a command the fixture tool does not keep: {opcode:04X}"),
+        _ => {
+            assert!(wrist_bluenrg2::commands::Carrier::of(opcode, p).is_some(), "a command the fixture tool does not keep: {opcode:04X}");
+            return None;
+        }
     })
 }
 
@@ -243,60 +246,124 @@ fn a_central_retimes_its_link_with_the_event_length_as_both_bounds() {
     assert_eq!((c.opcode, c.params()), (0xFC9E, &[0x01, 0x08, 12, 0, 24, 0, 2, 0, 0xF4, 0x01, 6, 0, 6, 0][..]));
 }
 
-/// The core's operation of each kind the shadow compares, as the driver sends it on a phone's link
-/// and on a peripheral's, is one the shadow reads back as that kind; a new kind is ruled on here.
+/// The kind after `k`, every kind once: a new kind is placed here before it compiles.
+fn kind_after(k: OpKind) -> Option<OpKind> {
+    Some(match k {
+        OpKind::Advertise => OpKind::Scan,
+        OpKind::Scan => OpKind::Connect,
+        OpKind::Connect => OpKind::CancelConnect,
+        OpKind::CancelConnect => OpKind::Disconnect,
+        OpKind::Disconnect => OpKind::UpdateParams,
+        OpKind::UpdateParams => OpKind::AnswerParamRequest,
+        OpKind::AnswerParamRequest => OpKind::RequestSecurity,
+        OpKind::RequestSecurity => OpKind::AllowRebond,
+        OpKind::AllowRebond => OpKind::ConfirmNumeric,
+        OpKind::ConfirmNumeric => OpKind::Passkey,
+        OpKind::Passkey => OpKind::Discover,
+        OpKind::Discover => OpKind::Read,
+        OpKind::Read => OpKind::Write,
+        OpKind::Write => OpKind::Subscribe,
+        OpKind::Subscribe => OpKind::Notify,
+        OpKind::Notify => OpKind::Bonds,
+        OpKind::Bonds => return None,
+    })
+}
+
+/// The carrier after `c`, every carrier once: a new one is placed here before it compiles.
+fn carrier_after(c: wrist_bluenrg2::commands::Carrier) -> Option<wrist_bluenrg2::commands::Carrier> {
+    use wrist_bluenrg2::commands::Carrier as C;
+    Some(match c {
+        C::Advertise => C::AdvertiseToBonded,
+        C::AdvertiseToBonded => C::StopAdvertising,
+        C::StopAdvertising => C::Scan,
+        C::Scan => C::EndScan,
+        C::EndScan => C::Connect,
+        C::Connect => C::CancelConnect,
+        C::CancelConnect => C::Disconnect,
+        C::Disconnect => C::AskParams,
+        C::AskParams => C::SetParams,
+        C::SetParams => C::AnswerParams,
+        C::AnswerParams => C::AskSecurity,
+        C::AskSecurity => C::Pair,
+        C::Pair => C::AllowRebond,
+        C::AllowRebond => C::Confirm,
+        C::Confirm => C::Passkey,
+        C::Passkey => C::DiscoverService,
+        C::DiscoverService => C::DiscoverCharacteristics,
+        C::DiscoverCharacteristics => C::DiscoverDescriptors,
+        C::DiscoverDescriptors => C::Subscribe,
+        C::Subscribe => C::Read,
+        C::Read => C::Write,
+        C::Write => C::AdmitBonds,
+        C::AdmitBonds => return None,
+    })
+}
+
+/// Each of the core's operations of every kind, on a phone's link and on a peripheral's, is built
+/// by the carrier the shadow reads it back as, of the operation's kind and read by the comparison
+/// as the core's operation is; and every carrier builds one.
 #[test]
-fn the_shadow_reads_each_compared_operations_command_as_its_kind() {
-    use wrist_ble::{AddrKind, BdAddr, LinkStatus, Millis, OpKind, PeerAddr, ScanParams};
-    use wrist_bluenrg2::commands::command_for;
-    use wrist_bluenrg2::events::Translator;
-    use wrist_bluenrg2::shadow::driver_kind;
+fn each_operation_is_built_by_the_carrier_it_is_read_back_as() {
+    use std::collections::HashSet;
+    use wrist_ble::{AttRef, BluetoothUuid, Cccd, CharRef, DiscoverWhat, Duration, LinkParams, LinkStatus, Millis, ScanParams, ServiceRef};
+    use wrist_bluenrg2::commands::Carrier;
+    use wrist_bluenrg2::shadow::verdict::Act;
+    use wrist_bluenrg2::shadow::DriverOp;
     let (phone, strap) = (ConnHandle::new(0x0801), ConnHandle::new(0x0802));
     let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
     let held = |link, role| Some(LinkStatus { link, role, peer, encrypted: None });
-    let mut t = Translator::new(wrist_bluenrg2::INFO);
+    let mut t = Translator::new(INFO);
     t.resynced(&[held(phone, LeConnRole::Peripheral), held(strap, LeConnRole::Central), None, None, None]);
+    // The strap's parameter request, identifier 7, which an answer needs.
+    let [lo, hi] = bluenrg2::vendor::L2CAP_CONNECTION_UPDATE_REQ.to_le_bytes();
+    t.event(&[0x04, 0xFF, 15, lo, hi, 0x02, 0x08, 7, 8, 0, 144, 0, 176, 0, 0, 0, 0x58, 0x02]);
     let params = ConnParams::new(12, 24, 0, 500, 4).unwrap();
     let adv = AdvParams { interval: wrist_ble::AdvInterval::new(160, 160).unwrap(), admits: Some(Admits::Anyone) };
     let scan = ScanParams { duty: wrist_ble::ScanDuty::new(80, 40).unwrap(), active: true, duration: Millis(5_000) };
+    let service = ServiceRef { start: AttRef(0x10), end: AttRef(0x20) };
+    let char = CharRef { value: AttRef(0x12), cccd: Some(AttRef(0x13)) };
+    let uuid = BluetoothUuid::from_u16(0x180D);
     let samples = |kind: OpKind| -> Vec<Op> {
         match kind {
             OpKind::Advertise => vec![Op::Advertise(Some(adv)), Op::Advertise(Some(AdvParams { admits: Some(Admits::Bonded), ..adv })), Op::Advertise(None)],
             OpKind::Scan => vec![Op::Scan(Some(scan)), Op::Scan(None)],
-            OpKind::Disconnect => [phone, strap].map(|l| Op::Disconnect(l, DisconnectReason::RemoteUserTerminatedConn)).to_vec(),
-            OpKind::UpdateParams => [phone, strap].map(|l| Op::UpdateParams(l, params)).to_vec(),
-            OpKind::RequestSecurity => [phone, strap].map(Op::RequestSecurity).to_vec(),
-            OpKind::AllowRebond => vec![Op::AllowRebond(phone)],
-            OpKind::ConfirmNumeric => vec![Op::ConfirmNumeric(phone, true)],
-            OpKind::Passkey => vec![Op::Passkey(phone, SixDigits::from_low_digits(123_456))],
-            OpKind::Bonds => vec![Op::Bonds(BondOp::Admit)],
             OpKind::Connect => vec![Op::Connect(peer, params)],
             OpKind::CancelConnect => vec![Op::CancelConnect],
-            // A peripheral's attributes, which the shadow does not compare.
-            OpKind::AnswerParamRequest | OpKind::Discover | OpKind::Read | OpKind::Write | OpKind::Subscribe | OpKind::Notify => vec![],
+            OpKind::Disconnect => [phone, strap].map(|l| Op::Disconnect(l, DisconnectReason::RemoteUserTerminatedConn)).to_vec(),
+            OpKind::UpdateParams => [phone, strap].map(|l| Op::UpdateParams(l, params)).to_vec(),
+            OpKind::AnswerParamRequest => {
+                let kept = LinkParams { interval: Duration::from_u16(160), latency: 1, timeout: Duration::from_u16(400) };
+                vec![Op::AnswerParamRequest(strap, None), Op::AnswerParamRequest(strap, Some(kept))]
+            }
+            OpKind::RequestSecurity => [phone, strap].map(Op::RequestSecurity).to_vec(),
+            OpKind::AllowRebond => vec![Op::AllowRebond(phone)],
+            OpKind::ConfirmNumeric => vec![Op::ConfirmNumeric(phone, true), Op::ConfirmNumeric(phone, false)],
+            OpKind::Passkey => vec![Op::Passkey(phone, SixDigits::from_low_digits(123_456))],
+            OpKind::Discover => [DiscoverWhat::Service(uuid), DiscoverWhat::Characteristic(service, uuid), DiscoverWhat::Cccd(service, char)].map(|w| Op::Discover(strap, w)).to_vec(),
+            OpKind::Read => vec![Op::Read(strap, char.value)],
+            OpKind::Write => vec![Op::Write(strap, char.value, Payload::new(&[1]).unwrap())],
+            OpKind::Subscribe => vec![Op::Subscribe(strap, char, Cccd::Notify)],
+            // No carrier.
+            OpKind::Notify => vec![],
+            OpKind::Bonds => vec![Op::Bonds(BondOp::Admit)],
         }
     };
-    let kinds = [
-        OpKind::Advertise,
-        OpKind::Scan,
-        OpKind::Connect,
-        OpKind::CancelConnect,
-        OpKind::Disconnect,
-        OpKind::UpdateParams,
-        OpKind::AnswerParamRequest,
-        OpKind::RequestSecurity,
-        OpKind::AllowRebond,
-        OpKind::ConfirmNumeric,
-        OpKind::Passkey,
-        OpKind::Discover,
-        OpKind::Read,
-        OpKind::Write,
-        OpKind::Subscribe,
-        OpKind::Notify,
-        OpKind::Bonds,
-    ];
-    for op in kinds.into_iter().flat_map(samples) {
+    let mut built = HashSet::new();
+    for op in std::iter::successors(Some(OpKind::Advertise), |&k| kind_after(k)).flat_map(samples) {
         let c = command_for(&op, NAME, &t).unwrap_or_else(|| panic!("nothing for {op:?}"));
-        assert_eq!(driver_kind(c.opcode, c.params()), Some(op.kind()), "{op:?} as {:04X}", c.opcode);
+        let carrier = Carrier::of(c.opcode, c.params()).unwrap_or_else(|| panic!("{op:?} as {:04X} is read as no carrier", c.opcode));
+        assert_eq!((carrier.kind(), carrier.opcode().0), (op.kind(), c.opcode), "{op:?} as {carrier:?}");
+        let read = DriverOp::of(carrier, c.params());
+        assert_eq!((read.kind(), Act::of_driver(read)), (op.kind(), Act::of_core(&op)), "{op:?} read as {read:?}");
+        assert!(Carrier::replies(c.opcode));
+        built.insert(carrier);
     }
+    assert_eq!(built, HashSet::from(Carrier::ALL), "a carrier no operation is built by");
+    let codes: HashSet<_> = Carrier::ALL.iter().map(|c| c.opcode()).collect();
+    assert_eq!(codes.len(), Carrier::ALL.len(), "two carriers one command");
+    for (code, procedure) in codes.iter().filter(|(_, p)| p.is_some()) {
+        assert!(!codes.contains(&(*code, None)), "{code:04X} read whatever the procedure {procedure:?}");
+    }
+    let listed: HashSet<_> = std::iter::successors(Some(Carrier::Advertise), |&c| carrier_after(c)).collect();
+    assert_eq!(listed, HashSet::from(Carrier::ALL), "a carrier left out of the list");
 }

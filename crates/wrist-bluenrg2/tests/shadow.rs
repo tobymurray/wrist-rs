@@ -925,3 +925,26 @@ fn an_initiation_that_fails_beside_its_cancel_ends() {
         assert!(!s.core_in_flight().any(|p| p.op.kind() == OpKind::Connect), "phone {phone}: {:?}", s.observer.ops);
     }
 }
+
+/// A procedure the driver gathers, or an answer to a peripheral's parameter request, sent between
+/// the core's held operation and the driver's command for it, leaves that operation held for its
+/// own reply.
+#[test]
+fn a_command_held_for_nothing_leaves_the_held_operation_held() {
+    let battery = Goals { power: Power::Battery, phone: PhoneGoal { link: Power::Battery, ..goals().phone }, ..goals() };
+    // A read on the strap's link, and the answer to its request (identifier 7), each with its reply.
+    let read: (u16, &[u8], Vec<u8>) = (0xFD18, &[0x02, 0x08, 0x12, 0x00], command_status(0x00, 0xFD18));
+    let answer: (u16, &[u8], Vec<u8>) = (0xFD82, &[0x02, 0x08, 144, 0, 176, 0, 0, 0, 0x58, 0x02, 0, 0, 0, 0, 7, 0x01], vec![0x04, 0x0E, 0x04, 0x01, 0x82, 0xFD, 0x00]);
+    for (code, params, reply) in [read, answer] {
+        let mut s = up();
+        s.replies();
+        s.set_goals(Instant(1_000), battery);
+        assert_eq!(s.observer.ops.last(), Some(&(1_000, Op::Advertise(None))));
+        let asked = s.observer.ops.len();
+        s.command(Instant(1_001), code, params);
+        s.event(Instant(1_001), &reply);
+        s.command(Instant(1_002), 0xFC81, &[]);
+        s.event(Instant(1_003), &[0x04, 0x0E, 0x04, 0x01, 0x81, 0xFC, 0x0C]);
+        assert_eq!(s.observer.ops.get(asked), Some(&(1_003, Op::Advertise(None))), "{code:04X}: refused, and asked again");
+    }
+}
