@@ -94,7 +94,7 @@ change follows, and [HARDWARE.md](HARDWARE.md) what the firmware relies on about
 
 ## Crates
 
-Three crates are published on their own, for any project:
+These crates are published on their own, for any project:
 
 - [`fit-encoder`](crates/fit-encoder) ([crates.io](https://crates.io/crates/fit-encoder),
   [docs](https://docs.rs/fit-encoder)) writes FIT activity files, the format Garmin Connect,

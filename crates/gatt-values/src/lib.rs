@@ -30,7 +30,6 @@ impl Invalid {
     }
 }
 
-/// `bytes` as exactly `N` bytes.
 fn exact<const N: usize>(bytes: &[u8]) -> Result<[u8; N], Invalid> {
     bytes.try_into().map_err(|_| Invalid::Length)
 }

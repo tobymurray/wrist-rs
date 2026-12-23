@@ -47,8 +47,7 @@ jobs:
           set -euo pipefail
           git diff "$BASE"...HEAD > "$RUNNER_TEMP/diff"
           cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p wrist-ble -p wrist-bluenrg2 -p wrist-ble-sim -p wrist-logic --test-package wrist-ble --test-package wrist-bluenrg2 --test-package wrist-ble-sim --test-package wrist-logic --timeout 300 --shard "$SHARD" --sharding round-robin -o "$RUNNER_TEMP"
-      # The workspace uses the published bluenrg2, fit-encoder and gatt-values, so only their own
-      # tests can catch a mutant of any of them.
+      # Each published crate's own tests judge its mutants.
       - name: Mutate bluenrg2's changed lines
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
