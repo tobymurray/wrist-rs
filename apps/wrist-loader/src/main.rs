@@ -84,7 +84,7 @@ fn main() -> ! {
     let BootLoaderConfig { active, mut dfu, state } =
         BootLoaderConfig::from_linkerfile_blocking(&bank1, &bank2, &bank1);
     let active_offset = active.offset();
-    let mut state = StateWords(state);
+    let mut state = StateWords::new(state);
     if call_off_unreadable(&mut dfu, &mut state).is_err() {
         signal_and_reset()
     }

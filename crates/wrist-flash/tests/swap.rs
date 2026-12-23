@@ -25,9 +25,16 @@ enum Torn {
     Unreadable,
     /// Unreadable, and it can no longer be programmed.
     Stuck,
+    /// Reads as whatever it holds this many times more, then is unreadable.
+    Fading(usize),
+    /// The same, and then reads as zeros every other time.
+    Flickering(usize),
+    /// Unreadable this many times, and then reads as whatever it holds.
+    Recovering(usize),
 }
 
 struct Power { ops: usize, cut_at: Option<usize>, torn: Torn }
+impl Power { fn off(&self) -> bool { self.cut_at.is_some_and(|at| self.ops >= at) } }
 #[derive(Clone)]
 struct Part { mem: Rc<RefCell<Vec<u8>>>, bad: Rc<RefCell<BTreeMap<usize, Torn>>>, power: Rc<RefCell<Power>> }
 impl Part {
@@ -40,6 +47,8 @@ impl Part {
         p.ops += 1;
         p.cut_at == Some(p.ops)
     }
+    /// Nothing works from the cut to the next boot, whatever the loader makes of the error.
+    fn off(&self) -> bool { self.power.borrow().off() }
     fn spoil(&self, at: usize, torn: Torn) {
         self.bad.borrow_mut().insert(at / QUADWORD, torn);
     }
@@ -49,8 +58,24 @@ impl ErrorType for Part { type Error = Cut; }
 impl ReadNorFlash for Part {
     const READ_SIZE: usize = 1;
     fn read(&mut self, o: u32, b: &mut [u8]) -> Result<(), Cut> {
+        if self.off() { return Err(Cut); }
         let o = o as usize;
-        if self.bad.borrow().range(o / QUADWORD..(o + b.len()).div_ceil(QUADWORD)).next().is_some() {
+        let mut lost = false;
+        for (_, torn) in self.bad.borrow_mut().range_mut(o / QUADWORD..(o + b.len()).div_ceil(QUADWORD)) {
+            match torn {
+                Torn::Fading(reads) if *reads > 0 => *reads -= 1,
+                Torn::Flickering(reads) if *reads > 0 => *reads -= 1,
+                Torn::Recovering(0) => {}
+                Torn::Recovering(reads) => { *reads -= 1; lost = true; }
+                Torn::Flickering(reads) => {
+                    *reads = 1;
+                    b.fill(0);
+                    return Ok(());
+                }
+                _ => lost = true,
+            }
+        }
+        if lost {
             b.fill(0x55);
             return Err(Cut);
         }
@@ -64,6 +89,7 @@ impl NorFlash for Part {
     const ERASE_SIZE: usize = PAGE;
     fn erase(&mut self, from: u32, to: u32) -> Result<(), Cut> {
         assert!((from as usize).is_multiple_of(PAGE) && (to as usize).is_multiple_of(PAGE));
+        if self.off() { return Err(Cut); }
         let cut = self.cut();
         let mut m = self.mem.borrow_mut();
         // A cut erase leaves the page neither old nor blank.
@@ -82,6 +108,7 @@ impl NorFlash for Part {
     }
     fn write(&mut self, o: u32, d: &[u8]) -> Result<(), Cut> {
         assert!((o as usize).is_multiple_of(QUADWORD) && d.len().is_multiple_of(QUADWORD));
+        if self.off() { return Err(Cut); }
         let cut = self.cut();
         let mut m = self.mem.borrow_mut();
         let n = if cut { d.len() / 2 / QUADWORD * QUADWORD } else { d.len() };
@@ -121,10 +148,11 @@ impl Watch {
     fn boot_torn(&self, cut_at: Option<usize>, torn: Torn) -> Result<State, ()> {
         *self.power.borrow_mut() = Power { ops: 0, cut_at, torn };
         let mut buf = [0u8; 2048];
-        let (mut dfu, mut state) = (self.dfu.clone(), StateWords(self.state.clone()));
+        let (mut dfu, mut state) = (self.dfu.clone(), StateWords::new(self.state.clone()));
         call_off_unreadable(&mut dfu, &mut state).map_err(|_| ())?;
         let mut b = BootLoader::new(BootLoaderConfig { active: Outgoing(self.active.clone()), dfu, state });
-        b.prepare_boot(&mut buf).map_err(|_| ())
+        let state = b.prepare_boot(&mut buf).map_err(|_| ())?;
+        if self.power.borrow().off() { Err(()) } else { Ok(state) }
     }
     fn holds(&self, image: &[u8]) -> bool { *self.active.mem.borrow() == image && self.active.readable() }
     /// The words the application reads, before it erases the rest.
@@ -155,6 +183,12 @@ fn a_power_cut_at_any_operation_of_a_swap_still_ends_in_the_new_image() {
         for cut in 1..=ops {
             let w = fresh(&old, &new);
             assert!(w.boot_torn(Some(cut), torn).is_err());
+            // The state is written anew first, and without it there is no update.
+            if cut <= 4 {
+                w.boot(None).unwrap();
+                assert!(w.holds(if (cut, torn) == (1, Torn::Untouched) { &new } else { &old }), "{torn:?} cut {cut}");
+                continue;
+            }
             assert_eq!(w.boot(None), Ok(State::Swap), "{torn:?} cut {cut}");
             // The last record, once begun, says the swap is done, and a second boot reverts it.
             if cut == ops && torn != Torn::Untouched {
@@ -261,6 +295,7 @@ fn an_interrupted_mark_leaves_the_running_image_and_a_readable_state() {
         for word in [1, 0] {
             let w = fresh(&old, &new);
             assert_eq!(w.boot(None), Ok(State::Swap));
+            w.state.clone().write(QUADWORD as u32, &[0; QUADWORD]).unwrap();
             w.state.spoil(word * QUADWORD, torn);
             w.boot(None).unwrap();
             assert!(w.holds(&new) && w.settled(), "{torn:?} {word}");
@@ -269,8 +304,63 @@ fn an_interrupted_mark_leaves_the_running_image_and_a_readable_state() {
 }
 
 #[test]
+fn a_state_word_that_reads_well_at_first_never_leaves_a_half_copied_image() {
+    let (old, new) = (image(0x00), image(0xA5));
+    let swapped = || { let w = fresh(&old, &new); w.boot(None).unwrap(); w };
+    // The application's last write before the loader ran: the swap's magic, or the progress it was
+    // invalidating to keep the update.
+    let marks: [(usize, &dyn Fn() -> Watch); 2] = [(0, &|| fresh(&old, &new)), (QUADWORD, &swapped)];
+    for (kind, (at, w)) in [Torn::Fading, Torn::Flickering].into_iter().flat_map(|k| marks.map(|m| (k, m))) {
+        let whole = w();
+        whole.boot(None).unwrap();
+        let ops = whole.power.borrow().ops;
+        for reads in [1, 2, 3, 4, 5, 100, 1000] {
+            for cut in (1..=ops).step_by(37).map(Some).chain([None]) {
+                let w = w();
+                w.state.spoil(at, kind(reads));
+                let _ = w.boot(cut);
+                for left in [0, 1] {
+                    if let Some(Torn::Fading(reads) | Torn::Flickering(reads)) = w.state.bad.borrow_mut().get_mut(&(at / QUADWORD)) {
+                        *reads = left;
+                    }
+                    w.boot(None).unwrap();
+                    assert!(w.holds(&old) || w.holds(&new), "word {at}, {:?}, cut {cut:?}: a half-copied image", kind(reads));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_record_that_reads_as_erased_later_does_not_repeat_its_step() {
+    let (old, new) = (image(0x00), image(0xA5));
+    for step in [1, 2, 3, 100, 101, 2 * A - 1] {
+        for (cut, reads) in [9, 13, 40].into_iter().flat_map(|c| (step + 1..step + 9).map(move |r| (c, r))) {
+            let w = fresh(&old, &new);
+            // The state's four writes, then six operations a step, its record the last.
+            assert!(w.boot_torn(Some(4 + 6 * (step + 1)), Torn::Recovering(reads)).is_err());
+            let _ = w.boot(Some(cut));
+            w.boot(None).unwrap();
+            assert!(w.holds(&old) || w.holds(&new), "step {step}, cut {cut}, {reads} reads: a half-copied image");
+        }
+    }
+}
+
+#[test]
+fn a_first_record_lost_does_not_begin_the_swap_again() {
+    let (old, new) = (image(0x00), image(0xA5));
+    for cut in (17..1500).step_by(23) {
+        let w = fresh(&old, &new);
+        assert!(w.boot(Some(cut)).is_err());
+        w.state.mem.borrow_mut()[2 * QUADWORD..3 * QUADWORD].fill(0xFF);
+        w.boot(None).unwrap();
+        assert!(w.holds(&old) || w.holds(&new), "cut {cut}: a half-copied image");
+    }
+}
+
+#[test]
 fn only_an_ecc_error_is_forgiven() {
-    assert!(StateWords(OutOfBounds).read(0, &mut [0; QUADWORD]).is_err());
+    assert!(StateWords::new(OutOfBounds).read(0, &mut [0; QUADWORD]).is_err());
     assert!(Outgoing(OutOfBounds).read(0, &mut [0; QUADWORD]).is_err());
 }
 
