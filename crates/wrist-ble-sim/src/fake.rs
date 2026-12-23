@@ -163,7 +163,6 @@ struct PhoneState {
     phone: Phone,
     wants: bool,
     link: Option<ConnHandle>,
-    gone: bool,
     /// The bond holds TX subscribed, restored on each encrypted link with no event (HARDWARE.md).
     console: bool,
 }
@@ -352,18 +351,6 @@ impl Fake {
         self.phones.get(i)?.link
     }
 
-    /// Whether `link` has encryption under way on air.
-    #[must_use]
-    pub fn encrypting(&self, link: ConnHandle) -> bool {
-        self.link(link).is_some_and(|l| l.encrypting)
-    }
-
-    /// The link's parameters, if it is up.
-    #[must_use]
-    pub fn params(&self, link: ConnHandle) -> Option<LinkParams> {
-        self.link(link).map(|l| l.params)
-    }
-
     /// The earliest time something happens by itself.
     #[must_use]
     pub fn next_at(&self) -> Option<Instant> {
@@ -458,13 +445,12 @@ impl Fake {
     /// A phone wanting to connect; it connects at the next advertising event.
     pub fn phone_arrives(&mut self, phone: Phone) -> usize {
         let i = self.phones.iter().position(|p| p.phone.addr == phone.addr).unwrap_or_else(|| {
-            self.phones.push(PhoneState { phone, wants: false, link: None, gone: false, console: false });
+            self.phones.push(PhoneState { phone, wants: false, link: None, console: false });
             self.phones.len() - 1
         });
         let p = &mut self.phones[i];
         p.phone = phone;
         p.wants = true;
-        p.gone = false;
         self.try_phone(i);
         i
     }
@@ -498,7 +484,6 @@ impl Fake {
             return;
         }
         self.phones[i].wants = false;
-        self.phones[i].gone = true;
         if let Some(l) = self.phones[i].link.and_then(|h| self.link(h)) {
             self.after(Millis(u32::from(l.params.timeout.as_u16()) * 10), Do::Lost(l.handle, Reason::CONN_TIMEOUT));
         }
@@ -1143,12 +1128,14 @@ impl Fake {
         }
     }
 
+    /// Whether phone `i` would connect to the advertising on air.
+    fn would_connect(&self, i: usize) -> bool {
+        let p = &self.phones[i];
+        p.wants && p.link.is_none() && self.power == Power::Ready && self.admits(p.phone.addr)
+    }
+
     fn try_phone(&mut self, i: usize) {
-        let p = self.phones[i];
-        if !p.wants || p.link.is_some() || p.gone || self.power != Power::Ready {
-            return;
-        }
-        if let Some(adv) = self.advertising().filter(|_| self.admits(p.phone.addr)) {
+        if let Some(adv) = self.advertising().filter(|_| self.would_connect(i)) {
             let period = u32::try_from(adv_period(&adv) / 1_000_000).unwrap_or(1_000);
             let at = self.rng.range(1, period);
             self.after(ms(at), Do::PhoneConnects(i));
@@ -1156,11 +1143,7 @@ impl Fake {
     }
 
     fn phone_connects(&mut self, i: usize) {
-        let p = self.phones[i];
-        if !p.wants || p.link.is_some() || p.gone || self.power != Power::Ready || self.advertising().is_none() {
-            return;
-        }
-        if self.admits(p.phone.addr) {
+        if self.would_connect(i) {
             self.connect(i);
         }
     }
@@ -1587,7 +1570,7 @@ mod tests {
     #[should_panic(expected = "refused PeripheralDown")]
     fn a_peripheral_link_the_state_never_held_is_caught_as_it_goes() {
         let mut f = Fake::new(1);
-        f.phones.push(PhoneState { phone: Phone::new(Os::Linux, 1), wants: false, link: None, gone: false, console: false });
+        f.phones.push(PhoneState { phone: Phone::new(Os::Linux, 1), wants: false, link: None, console: false });
         let h = up(&mut f, LeConnRole::Peripheral, Peer::Phone(0), None);
         f.link_down(h, Reason::CONN_TIMEOUT);
     }
