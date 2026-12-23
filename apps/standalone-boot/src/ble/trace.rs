@@ -114,9 +114,8 @@ fn push(kind: u8, p: &[u8]) {
 #[cfg(feature = "ble-trace")]
 static DROPPED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-/// `ble dump [since <n>]`: the records from position `n` (0, the oldest kept), at the mirror's
-/// pace, unrecorded themselves, then `[ble] dump next <n> at <uptime>`. The records are held
-/// while they go out, so the dump's own notifications cannot push them out.
+/// `ble dump [since <n>]`: the records from position `n`, held while they go out so that
+/// the dump's own notifications cannot push them out.
 pub async fn dump(args: &[u8], uart: Uart) {
     let Some(since) = wrist_logic::console::since(args) else {
         return uart.write_line("[ble] usage: ble dump [since <n>]");

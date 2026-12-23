@@ -40,11 +40,10 @@ pub async fn command(args: &[u8], uart: Uart) {
     let mut dropped = replay(uart, HEADER, || write_line(uart, log.head())).await;
     let mut piece = [0u8; 256];
     while let Some(p) = LOG.lock(|l| log.next(&l.borrow(), &mut piece)) {
-        // The USB pipe drops what does not fit, and a replay outruns it; never inside a line.
+        // The rest of a line goes at once, so that no other output lands inside it.
         if p.starts_line {
             crate::console::make_room().await;
         }
-        // The rest of a line goes at once, so that no other output lands inside it.
         dropped += replay(uart, if p.starts_line { p.len } else { 0 }, || uart.write_bytes(&piece[..p.len])).await;
         if p.ends_line {
             uart.pace().await;

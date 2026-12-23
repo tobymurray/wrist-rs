@@ -1,4 +1,4 @@
-//! A console command's output, held while it runs and let out a line at a time.
+//! The console's output: held, let out a line at a time, and logged for a later replay.
 
 use core::fmt;
 
@@ -181,7 +181,7 @@ impl Cut {
 /// The furthest [`Log::read`] looks for the end of a line it lost the start of.
 pub const SKIP_MAX: u64 = 512;
 
-/// An uptime as `seconds.millis`, its digits in 32-bit arithmetic: the watch has no 64-bit divide.
+/// An uptime as `seconds.millis`, its seconds at most `u32::MAX`.
 #[must_use]
 pub fn uptime(now_ms: u64) -> Uptime {
     let digit = |v: u32| b'0' + u8::try_from(v % 10).unwrap_or(0);
@@ -204,7 +204,6 @@ pub fn uptime(now_ms: u64) -> Uptime {
     }
 }
 
-/// What [`uptime`] writes.
 #[derive(Clone, Copy, Debug)]
 pub struct Uptime {
     text: [u8; 14],
@@ -325,8 +324,8 @@ impl<const N: usize> Log<N> {
     }
 }
 
-/// The position `log` or `ble dump` starts from: 0 for nothing after it, `n` for `since <n>`, and
-/// `None` for anything else.
+/// The position a command's `args` ask to start from: 0 for none, `n` for `since <n>`, and `None`
+/// for anything else.
 #[must_use]
 pub fn since(args: &[u8]) -> Option<u64> {
     let text = core::str::from_utf8(args).ok()?.trim();
@@ -382,8 +381,8 @@ impl Replay {
         Head { asked: self.asked, restarted: self.asked > self.end }
     }
 
-    /// The answer's last line, without its end: the position to ask from next, the uptime now, the
-    /// bytes overwritten before they were read, and the lines the caller saw `dropped`.
+    /// The answer's last line, without its end; `dropped` is how many lines the caller saw lost on
+    /// the way.
     #[must_use]
     pub fn tail(&self, now_ms: u64, dropped: u32) -> impl fmt::Display {
         Tail { next: self.end, at: uptime(now_ms), lost: self.lost, dropped }

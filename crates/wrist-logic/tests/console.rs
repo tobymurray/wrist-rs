@@ -1,6 +1,6 @@
 use wrist_logic::console::{room, since, uptime, Held, Log, Outlet, Piece, Read, Replay, HEADROOM, STALL_MS};
 
-/// Each release as the console's task makes it: pieces up to a line's end.
+/// Each line let out, taken in pieces of at most `piece` bytes.
 fn releases<const N: usize>(held: &mut Held<N>, piece: usize) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     let mut buf = vec![0u8; piece];
