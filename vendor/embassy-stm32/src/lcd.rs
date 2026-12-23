@@ -3,7 +3,7 @@ use core::marker::PhantomData;
 
 use embassy_hal_internal::{Peri, PeripheralType};
 
-use crate::gpio::{AfType, Flex, SealedPin};
+use crate::gpio::{AfType, Flex};
 use crate::peripherals;
 use crate::rcc::{self, RccPeripheral};
 use crate::time::Hertz;
@@ -231,10 +231,11 @@ impl<'d, T: Instance> Lcd<'d, T> {
     ) -> Self {
         rcc::enable_and_reset::<T>();
 
-        vlcd_pin.set_as_af(
-            vlcd_pin.af_num(),
-            AfType::output(crate::gpio::OutputType::PushPull, crate::gpio::Speed::VeryHigh),
-        );
+        set_as_af!(
+            vlcd_pin,
+            AfType::output(crate::gpio::OutputType::PushPull, crate::gpio::Speed::VeryHigh)
+        )
+        .persist();
 
         assert_eq!(
             pins.iter().filter(|pin| !pin.is_seg).count(),
@@ -244,7 +245,7 @@ impl<'d, T: Instance> Lcd<'d, T> {
 
         // Set the pins
         for pin in pins.iter_mut() {
-            pin.pin.pin.set_as_af(
+            pin.pin.set_as_af(
                 pin.af_num,
                 AfType::output(crate::gpio::OutputType::PushPull, crate::gpio::Speed::VeryHigh),
             );
@@ -293,9 +294,12 @@ impl<'d, T: Instance> Lcd<'d, T> {
             #[cfg(lcd_v2)]
             w.set_bufen(config.use_voltage_output_buffer);
             w.set_mux_seg(config.use_segment_muxing);
-            w.set_bias(config.bias as u8);
-            w.set_duty(config.duty as u8);
-            w.set_vsel(matches!(config.voltage_source, VoltageSource::External));
+            w.set_bias(crate::pac::lcd::vals::Bias::from_bits(config.bias as u8));
+            w.set_duty(crate::pac::lcd::vals::Duty::from_bits(config.duty as u8));
+            w.set_vsel(match config.voltage_source {
+                VoltageSource::External => crate::pac::lcd::vals::Vsel::External,
+                VoltageSource::Internal => crate::pac::lcd::vals::Vsel::Internal,
+            });
         });
 
         // Enable the lcd
@@ -449,8 +453,8 @@ impl<'d, T: Instance> Lcd<'d, T> {
         );
 
         T::regs().fcr().modify(|reg| {
-            reg.set_blinkf((power_divisions - 3) as u8);
-            reg.set_blink(selector as u8);
+            reg.set_blinkf(crate::pac::lcd::vals::Blinkf::from_bits((power_divisions - 3) as u8));
+            reg.set_blink(crate::pac::lcd::vals::Blink::from_bits(selector as u8));
         })
     }
 }

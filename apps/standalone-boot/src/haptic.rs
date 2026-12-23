@@ -73,7 +73,7 @@ impl Request {
 static RUNNING: Mutex<CriticalSectionRawMutex, Cell<Maybe<Request>>> = Mutex::new(Cell::new(Maybe::Empty));
 
 fn running() -> Option<Request> {
-    RUNNING.lock(Cell::get).get()
+    RUNNING.lock(|c| c.get()).get()
 }
 
 fn is_playing() -> bool {
@@ -233,7 +233,7 @@ async fn pulse(p: Pulse, up: &mut bool) -> Result<bool, Fault> {
     write(reg::GO, 1, "go").await?;
     let stopped = wait(p.on_ms).await;
     let mut ended = Ok(());
-    if RECORD.lock(Cell::get).vbat.is_none() {
+    if RECORD.lock(|c| c.get()).vbat.is_none() {
         ended = read(reg::VBAT, "VBAT").await.map(|v| record(|r| r.vbat = Some(v)));
     }
     if ended.is_ok() {
@@ -339,7 +339,7 @@ async fn play(pattern: Pattern) {
             uart.write_str(" pulses missed: ");
             uart.write_str(BUSY);
         }
-        let r = RECORD.lock(Cell::get);
+        let r = RECORD.lock(|c| c.get());
         if let Some(v) = r.vbat {
             uart.write_str(", VDD ");
             uart.write_u32(wrist_logic::haptic::vbat_mv(v));
@@ -391,7 +391,7 @@ async fn probe() {
     end();
     let mut uart = Uart::best_effort().lines();
     uart.write_str("[haptic] probe: ");
-    let r = RECORD.lock(Cell::get);
+    let r = RECORD.lock(|c| c.get());
     match r.id {
         Some(id) => {
             uart.write_str("CHIP_ID ");
@@ -487,7 +487,7 @@ pub fn command(args: &[u8], uart: Uart) {
 }
 
 fn write_summary(uart: Uart) {
-    let r = RECORD.lock(Cell::get);
+    let r = RECORD.lock(|c| c.get());
     let mut lines = uart.lines();
     lines.write_str("[haptic] played ");
     lines.write_u32(PLAYED.load(Ordering::Relaxed));

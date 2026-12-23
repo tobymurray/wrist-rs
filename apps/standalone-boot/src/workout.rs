@@ -6,10 +6,11 @@ use core::cell::{Cell, RefCell};
 
 use embassy_futures::select::{select4, Either4};
 use embassy_sync::channel::Channel;
-use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
+use mutex::raw_impls::single_core_thread_mode::ThreadModeRawMutex;
 use wrist_workout::record::{local_start, utc_of, zone_quarters, Cadence, Kind, Plan, WallClock};
 use wrist_logic::debrief::{Debrief, Second, Strap};
 use wrist_logic::power::Charge;

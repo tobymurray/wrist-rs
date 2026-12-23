@@ -182,7 +182,7 @@ impl Handler for LinkWatcher {
 }
 
 static OUT: Pipe<CriticalSectionRawMutex, 8192> = Pipe::new();
-/// What goes into [`OUT`]; a fault handler that finds it borrowed queues nothing.
+/// What goes into [`OUT`].
 static CUT: Mutex<CriticalSectionRawMutex, RefCell<Cut>> = Mutex::new(RefCell::new(Cut::new()));
 
 struct OutSink;
@@ -272,7 +272,7 @@ pub struct Pins {
 /// exit on.
 fn usb_block_off(rcc: &mut Peri<'static, peripherals::RCC>) {
     unsafe { crate::usb_power_off() };
-    embassy_stm32::rcc::reconfigure(crate::rcc_config(false), false, rcc);
+    embassy_stm32::rcc::leave_hse_and_plls_off_after_stop(rcc);
 }
 
 /// Blocks while the crystal starts, since a Stop entry would stop it again.
@@ -280,7 +280,7 @@ fn usb_block_on(rcc: &mut Peri<'static, peripherals::RCC>) -> Result<(), &'stati
     if !unsafe { crate::start_hse(crate::HSE_POLLS_48MHZ) } {
         return Err("the 16 MHz crystal did not start");
     }
-    embassy_stm32::rcc::reconfigure(crate::rcc_config(true), true, rcc);
+    embassy_stm32::rcc::reconfigure(crate::rcc_config(true), rcc);
     unsafe { crate::usb_power_ready() }
 }
 
@@ -355,7 +355,7 @@ pub async fn service(mut pins: Pins, flash: &'static FlashMutex) -> ! {
             &mut control_buf[..],
         );
         builder.handler(&mut watcher);
-        let class = CdcAcmClass::new(&mut builder, &mut state, BULK_PACKET);
+        let class = CdcAcmClass::new(&mut builder, &mut state, embassy_usb::class::cdc_acm::device::Config::new());
         let (tx, rx) = class.split();
         let mut device = builder.build();
         BUILT.store(true, Ordering::Relaxed);
@@ -459,7 +459,7 @@ async fn listen<'d>(mut rx: Receiver<'d, Usb<'d>>, flash: &'static FlashMutex) -
                     Uart::best_effort().write_line("[usb] rx overflow: a packet was lost");
                     continue;
                 }
-                Err(EndpointError::Disabled) => break,
+                Err(_) => break,
             };
             for &b in &packet[..n] {
                 match b {

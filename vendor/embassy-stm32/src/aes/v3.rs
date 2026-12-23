@@ -57,7 +57,7 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
         let sr = T::regs().sr().read();
 
         // Wake on completion flag.
-        if sr.ccf() {
+        if T::regs().isr().read().ccf() {
             T::regs().icr().write(|w| w.0 = 0xFFFF_FFFF);
             AES_WAKER.wake();
         }
@@ -74,9 +74,15 @@ pub struct Aes<'d, T: Instance, M: Mode> {
     _peripheral: Peri<'d, T>,
     _marker: PhantomData<M>,
     #[allow(dead_code)] // Reserved for future async/DMA implementation
-    dma_in: Option<ChannelAndRequest<'d>>,
+    dma_in: M::IfAsync<ChannelAndRequest<'d>>,
     #[allow(dead_code)] // Reserved for future async/DMA implementation
-    dma_out: Option<ChannelAndRequest<'d>>,
+    dma_out: M::IfAsync<ChannelAndRequest<'d>>,
+}
+
+impl<'d, T: Instance, M: Mode> Drop for Aes<'d, T, M> {
+    fn drop(&mut self) {
+        rcc::disable_no_refcount::<T>();
+    }
 }
 
 impl<'d, T: Instance> Aes<'d, T, Blocking> {
@@ -85,38 +91,23 @@ impl<'d, T: Instance> Aes<'d, T, Blocking> {
         peripheral: Peri<'d, T>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
     ) -> Self {
-        rcc::enable_and_reset::<T>();
-        let instance = Self {
-            _peripheral: peripheral,
-            _marker: PhantomData,
-            dma_in: None,
-            dma_out: None,
-        };
+        let instance = Self::new_inner(peripheral);
 
         T::Interrupt::unpend();
         unsafe { T::Interrupt::enable() };
 
         instance
     }
-}
 
-impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Aes<'d, T, Blocking> {
-    type InternalState = Peri<'d, T>;
-
-    fn resume(state: Self::InternalState) -> Self {
+    /// Like `new_blocking`, without the interrupt, which the blocking API doesn't use.
+    pub(crate) fn new_inner(peripheral: Peri<'d, T>) -> Self {
         critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
-
-        rcc::enable_and_reset::<peripherals::AES>();
         Self {
-            _peripheral: state,
+            _peripheral: peripheral,
             _marker: PhantomData,
-            dma_in: None,
-            dma_out: None,
+            dma_in: (),
+            dma_out: (),
         }
-    }
-
-    fn suspend(self) -> Self::InternalState {
-        unsafe { self._peripheral.clone_unchecked() }
     }
 }
 
@@ -131,13 +122,13 @@ impl<'d, T: Instance> Aes<'d, T, Async> {
         + interrupt::typelevel::Binding<D2::Interrupt, crate::dma::InterruptHandler<D2>>
         + 'd,
     ) -> Self {
-        rcc::enable_and_reset::<T>();
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
 
         let instance = Self {
             _peripheral: peripheral,
             _marker: PhantomData,
-            dma_in: new_dma!(dma_in, _irq),
-            dma_out: new_dma!(dma_out, _irq),
+            dma_in: new_dma_nonopt!(dma_in, _irq),
+            dma_out: new_dma_nonopt!(dma_out, _irq),
         };
 
         T::Interrupt::unpend();
@@ -148,12 +139,14 @@ impl<'d, T: Instance> Aes<'d, T, Async> {
 }
 
 impl<'d, T: Instance, M: Mode> Aes<'d, T, M> {
-    /// Starts a new cipher operation and returns the context.
+    /// Starts a new cipher operation and returns its context.
+    ///
+    /// The peripheral is only set up by the first call that has data for it.
     pub fn start<'c, C>(&mut self, cipher: &'c C, dir: Direction) -> Context<'c, C>
     where
         C: Cipher<'c> + CipherSized + IVSized,
     {
-        common::op_start(T::regs(), cipher, dir)
+        Context::new(cipher, dir)
     }
 
     /// Process authenticated additional data (AAD) for GCM/CCM modes.
@@ -185,7 +178,8 @@ impl<'d, T: Instance, M: Mode> Aes<'d, T, M> {
     where
         C: Cipher<'c>,
     {
-        common::op_payload(T::regs(), ctx, input, output, last)
+        let data = common::copy_input(input, output)?;
+        common::op_payload(T::regs(), ctx, data, last)
     }
 
     /// Finishes the cipher operation and returns the authentication tag (for GCM/CCM).
@@ -215,25 +209,8 @@ impl<'d, 'c, T: Instance, C> crate::crypto::BlockingCipherOps<'c, C> for Aes<'d,
 where
     C: Cipher<'c> + CipherSized + IVSized + 'c,
 {
-    type Context = Context<'c, C>;
-
-    fn start(&mut self, cipher: &'c C, dir: Direction) -> Result<Self::Context, Error> {
-        Ok(common::op_start(T::regs(), cipher, dir))
-    }
-
-    fn aad(&mut self, ctx: &mut Self::Context, aad: &[u8], last: bool) -> Result<(), Error>
-    where
-        C: CipherAuthenticated<16>,
-    {
-        common::op_aad::<C, 16>(T::regs(), ctx, aad, last)
-    }
-
-    fn payload(&mut self, ctx: &mut Self::Context, input: &[u8], output: &mut [u8], last: bool) -> Result<(), Error> {
-        common::op_payload(T::regs(), ctx, input, output, last)
-    }
-
-    fn finish(&mut self, ctx: Self::Context) -> Result<Option<[u8; 16]>, Error> {
-        common::op_finish(T::regs(), ctx)
+    fn run(&mut self, cipher: &'c C, dir: Direction, aad: &[u8], data: &mut [u8]) -> Result<Option<[u8; 16]>, Error> {
+        common::op_run(T::regs(), cipher, dir, aad, data)
     }
 }
 

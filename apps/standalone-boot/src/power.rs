@@ -174,7 +174,7 @@ pub fn note_reading(s: &pmic::Snapshot) {
 
 /// The battery as the gauge last read it.
 pub fn charge() -> Charge {
-    CHARGE.lock(Cell::get)
+    CHARGE.lock(|c| c.get())
 }
 
 pub async fn command(args: &[u8], uart: Uart) {

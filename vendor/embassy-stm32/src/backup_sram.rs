@@ -22,7 +22,7 @@ impl BackupMemory {
         #[cfg(stm32u5)]
         assert!(crate::pac::PWR.bdcr1().read().bren());
         #[cfg(stm32u5)]
-        crate::pac::RCC.ahb1enr().modify(|w| w.set_bkpsramen(true));
+        critical_section::with(|_| crate::pac::RCC.ahb1enr().modify(|w| w.set_bkpsramen(true)));
         #[cfg(stm32h7)]
         assert!(crate::pac::PWR.cr2().read().bren() == crate::pac::pwr::vals::Retention::Preserved);
 

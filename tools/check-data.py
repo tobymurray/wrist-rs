@@ -22,7 +22,7 @@ ALLOWED = {
     'standalone_boot::panel_dma::HALF',
     'standalone_boot::power::MASK',
     'standalone_boot::sleep::ENABLED',
-    'embassy_stm32::rcc::RCC_CONFIG',
+    'embassy_stm32::rcc::STOP_RESTORE',
     'embassy_stm32::time_driver::driver::DRIVER',
     '<embassy_stm32::_generated::peripherals::USB_OTG_HS as embassy_stm32::usb::_version::SealedInstance>::state::STATE',
 }

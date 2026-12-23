@@ -64,7 +64,7 @@ pub fn wake() {
 
 /// The status line: power, counts, and the last fix.
 pub fn write_status(uart: Uart) {
-    let fix = FIX.lock(Cell::get);
+    let fix = FIX.lock(|c| c.get());
     uart.write_str("[gps] ");
     uart.write_str(if POWERED.load(Ordering::Relaxed) { "on" } else { "off" });
     uart.write_str(", bytes ");
@@ -93,9 +93,9 @@ pub fn position() -> Option<(i32, i32)> {
 /// What the receiver has done since power-on, `None` while it is off.
 fn heard() -> Option<Heard> {
     POWERED.load(Ordering::Relaxed).then(|| Heard {
-        on_since_ms: POWERED_AT_MS.lock(Cell::get),
-        last_heard_ms: LAST_HEARD_MS.lock(Cell::get),
-        fix: FIX.lock(Cell::get),
+        on_since_ms: POWERED_AT_MS.lock(|c| c.get()),
+        last_heard_ms: LAST_HEARD_MS.lock(|c| c.get()),
+        fix: FIX.lock(|c| c.get()),
     })
 }
 
@@ -113,9 +113,9 @@ pub fn next_change(now_ms: u64) -> Option<u64> {
 pub fn take(taker: &mut Taker) -> Option<Receiver> {
     let now = Instant::now().as_millis();
     POWERED.load(Ordering::Relaxed).then(|| {
-        let fix = FIX.lock(Cell::get);
+        let fix = FIX.lock(|c| c.get());
         Receiver {
-            on_since_ms: POWERED_AT_MS.lock(Cell::get),
+            on_since_ms: POWERED_AT_MS.lock(|c| c.get()),
             taken: taker.take(&fix, now),
             sats: fix.sats,
             hdop_x10: fix.hdop_x10,

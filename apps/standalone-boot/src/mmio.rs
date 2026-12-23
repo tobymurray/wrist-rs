@@ -186,6 +186,7 @@ pub const PWR_SVMSR: u32 = PWR_BASE + 0x3C;
 pub const PWR_DBPR: u32 = PWR_BASE + 0x28;
 pub const PWR_DBPR_DBP: u32 = 1 << 0;
 pub const PWR_VOSR_USBBOOSTRDY: u32 = 1 << 13;
+pub const PWR_VOSR_BOOSTEN: u32 = 1 << 18;
 pub const PWR_VOSR_USBPWREN: u32 = 1 << 19;
 pub const PWR_VOSR_USBBOOSTEN: u32 = 1 << 20;
 pub const PWR_SVMCR_UVMEN: u32 = 1 << 24;

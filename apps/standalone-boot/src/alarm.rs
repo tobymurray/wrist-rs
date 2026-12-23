@@ -39,7 +39,7 @@ static WAKE_TEST_LATE: AtomicI32 = AtomicI32::new(i32::MIN);
 static WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 pub fn ringing() -> bool {
-    RINGING_SINCE.lock(Cell::get).is_some()
+    RINGING_SINCE.lock(|c| c.get()).is_some()
 }
 
 /// The alarm while it is on, for the face.
@@ -158,7 +158,7 @@ fn alert(uart: Uart) {
 
 /// When the ring stops by itself, while it rings.
 fn stops_at() -> Option<Instant> {
-    RINGING_SINCE.lock(Cell::get).map(|since| since + RING_FOR)
+    RINGING_SINCE.lock(|c| c.get()).map(|since| since + RING_FOR)
 }
 
 /// The ring's end once [`RING_FOR`] has passed with no press.
@@ -176,7 +176,7 @@ fn stop_if_over(uart: Uart) {
 
 /// The button task's, for a press while it rings: the ring stopped, and how long it rang.
 pub fn dismiss() -> Option<Duration> {
-    let rang = RINGING_SINCE.lock(Cell::take).map(|since| since.elapsed())?;
+    let rang = RINGING_SINCE.lock(|c| c.take()).map(|since| since.elapsed())?;
     crate::haptic::stop();
     WAKE.signal(());
     Some(rang)

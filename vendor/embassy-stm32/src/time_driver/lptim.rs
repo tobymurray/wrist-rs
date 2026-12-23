@@ -7,22 +7,24 @@ use core::cell::RefCell;
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use critical_section::CriticalSection;
-use embassy_sync::blocking_mutex::Mutex;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use critical_section::{CriticalSection, Mutex};
 use embassy_time_driver::{Driver, TICK_HZ};
 use embassy_time_queue_utils::Queue;
 #[cfg(not(time_driver_lptim4))]
 use stm32_metapac::lptim::Lptim;
 
 use super::AlarmState;
+use crate::_generated::time_driver_clock;
 use crate::interrupt::typelevel::Interrupt;
-use crate::lptim::vals;
 #[cfg(not(time_driver_lptim4))]
 use crate::lptim::SealedInstance;
+use crate::pac::lptim::vals;
 use crate::rcc;
-#[cfg(not(time_driver_lptim4))]
 use crate::rcc::SealedRccPeripheral;
+
+/// The EXTI line of the LPTIM1 event on F4 and F7.
+#[cfg(all(feature = "low-power", any(stm32f4, stm32f7)))]
+const F4_F7_EXTI_LINE: usize = 23;
 
 type T = crate::_generated::TimeDriverPeripheral;
 
@@ -43,18 +45,16 @@ fn regs_lptim() -> Regs {
     }
 }
 
-// LPTIM v2a/v2b (STM32WBA, STM32U5, STM32U3, etc.) renames the interrupt
-// enable register from IER to DIER and uses IcrAdv/DierAdv register types
-// instead of Icr/Ier. The compare register also changes from a single `cmp()`
-// to an indexed `ccr(n)`.
+// LPTIM v2a/v2b renames the interrupt enable register from IER to DIER. The compare
+// register also changes from a single `cmp()` to an indexed `ccr(n)`.
 
 /// Read the interrupt enable register value as a raw u32.
 fn ier_read(r: Regs) -> u32 {
-    #[cfg(not(any(stm32wba, stm32u5, stm32u3)))]
+    #[cfg(not(any(lptim_v2a, lptim_v2b)))]
     {
         r.ier().read().0
     }
-    #[cfg(any(stm32wba, stm32u5, stm32u3))]
+    #[cfg(any(lptim_v2a, lptim_v2b))]
     {
         r.dier().read().0
     }
@@ -62,21 +62,35 @@ fn ier_read(r: Regs) -> u32 {
 
 /// Check if the compare-capture interrupt is enabled for channel `n`.
 fn ier_ccie(r: Regs, n: usize) -> bool {
-    #[cfg(not(any(stm32wba, stm32u5, stm32u3)))]
+    #[cfg(not(any(lptim_v2a, lptim_v2b)))]
     {
         r.ier().read().ccie(n)
     }
-    #[cfg(any(stm32wba, stm32u5, stm32u3))]
+    #[cfg(any(lptim_v2a, lptim_v2b))]
     {
         r.dier().read().ccie(n)
     }
 }
 
-/// Modify the interrupt enable register.
-fn ier_set_ueie(r: Regs, val: bool) {
-    #[cfg(not(any(stm32wba, stm32u5, stm32u3)))]
+/// Whether the counter overflowed. LPTIM v1, v1a and v1b have no update event; their ARRM
+/// (autoreload match) flag is set as the counter wraps from ARR to 0.
+macro_rules! overflowed {
+    ($isr:expr) => {{
+        #[cfg(any(lptim_v1, lptim_v1a, lptim_v1b))]
+        let overflowed = $isr.arrm();
+        #[cfg(not(any(lptim_v1, lptim_v1a, lptim_v1b)))]
+        let overflowed = $isr.ue();
+        overflowed
+    }};
+}
+
+/// Enable or disable the counter overflow interrupt.
+fn ier_set_overflow_ie(r: Regs, val: bool) {
+    #[cfg(any(lptim_v1, lptim_v1a, lptim_v1b))]
+    r.ier().modify(|w| w.set_arrmie(val));
+    #[cfg(lptim_v1c)]
     r.ier().modify(|w| w.set_ueie(val));
-    #[cfg(any(stm32wba, stm32u5, stm32u3))]
+    #[cfg(any(lptim_v2a, lptim_v2b))]
     {
         let mut w = r.dier().read();
         w.set_ueie(val);
@@ -85,9 +99,9 @@ fn ier_set_ueie(r: Regs, val: bool) {
 }
 
 fn ier_set_ccie(r: Regs, n: usize, val: bool) {
-    #[cfg(not(any(stm32wba, stm32u5, stm32u3)))]
+    #[cfg(not(any(lptim_v2a, lptim_v2b)))]
     r.ier().modify(|w| w.set_ccie(n, val));
-    #[cfg(any(stm32wba, stm32u5, stm32u3))]
+    #[cfg(any(lptim_v2a, lptim_v2b))]
     {
         let mut w = r.dier().read();
         w.set_ccie(n, val);
@@ -98,7 +112,7 @@ fn ier_set_ccie(r: Regs, n: usize, val: bool) {
 /// wrist-rs: the one way DIER changes. A write is waited out to its `DIEROK`, as RM0456
 /// 58.7.7 asks before the next; one still unacknowledged at Stop 2 entry loses its compare wakeup.
 /// A write that changes nothing is skipped: changing an enable clears its flag (ES0553 2.12.3).
-#[cfg(any(stm32wba, stm32u5, stm32u3))]
+#[cfg(any(lptim_v2a, lptim_v2b))]
 fn dier_write(r: Regs, val: u32) {
     let old = ier_read(r);
     if old == val {
@@ -117,14 +131,14 @@ fn dier_write(r: Regs, val: u32) {
 }
 
 /// wrist-rs: an acknowledgement has taken at most 7 LSE cycles (215 us); this is 65.
-#[cfg(any(stm32wba, stm32u5, stm32u3))]
+#[cfg(any(lptim_v2a, lptim_v2b))]
 const ACK_TIMEOUT_US: u32 = 2_000;
 
 /// wrist-rs: `write`s, which clears `ok` first, and waits for `ok`. Unacknowledged, the write is
 /// made once more, then given up: a compare wakeup it loses is an alarm the next overflow finds
 /// overdue. When acknowledged, the cycle count it was first written at and whether `ok` was
 /// already set at the first poll.
-#[cfg(any(stm32wba, stm32u5, stm32u3))]
+#[cfg(any(lptim_v2a, lptim_v2b))]
 fn write_acknowledged(r: Regs, dier: bool, val: u32, write: impl Fn(), ok: impl Fn() -> bool) -> Option<(u32, bool)> {
     write();
     let from = stats::cycles();
@@ -146,7 +160,7 @@ fn write_acknowledged(r: Regs, dier: bool, val: u32, write: impl Fn(), ok: impl 
 }
 
 /// wrist-rs: whether `ok` sets within `ACK_TIMEOUT_US` of `from`.
-#[cfg(any(stm32wba, stm32u5, stm32u3))]
+#[cfg(any(lptim_v2a, lptim_v2b))]
 fn poll(from: u32, ok: impl Fn() -> bool) -> bool {
     // SAFETY: the clocks are set before the time driver starts, and only in critical sections.
     let hz = unsafe { crate::rcc::get_freqs() }.sys.to_hertz().map_or(160_000_000, |f| f.0);
@@ -161,7 +175,7 @@ fn poll(from: u32, ok: impl Fn() -> bool) -> bool {
 
 /// wrist-rs: what the driver saw, for diagnosing late wakes; see WRIST-PATCHES.md.
 /// The console's `power` report names each field.
-#[cfg(any(stm32wba, stm32u5, stm32u3))]
+#[cfg(any(lptim_v2a, lptim_v2b))]
 #[allow(missing_docs)]
 pub mod stats {
     use core::cell::RefCell;
@@ -437,17 +451,12 @@ pub mod stats {
 
 /// Write a raw value to the ICR (interrupt clear register).
 fn icr_write_raw(r: Regs, val: u32) {
-    #[cfg(not(any(stm32wba, stm32u5, stm32u3)))]
-    r.icr().write_value(stm32_metapac::lptim::regs::Icr(val));
-    #[cfg(all(any(stm32wba, stm32u5, stm32u3), not(time_driver_lptim4)))]
-    r.icr().write_value(stm32_metapac::lptim::regs::IcrAdv(val));
-    #[cfg(time_driver_lptim4)]
-    r.icr().write_value(stm32_metapac::lptim::regs::IcrBasic(val));
+    r.icr().write(|w| w.0 = val);
 }
 
 /// Write the compare value and wait for the write to be acknowledged.
 fn write_compare(r: Regs, val: u16) {
-    #[cfg(not(any(stm32wba, stm32u5, stm32u3)))]
+    #[cfg(not(any(lptim_v2a, lptim_v2b)))]
     {
         // On STM32WL, CMPOK remains set after a compare update. Clear the stale
         // acknowledgement so the loop waits for the current CMP write.
@@ -457,7 +466,7 @@ fn write_compare(r: Regs, val: u16) {
         r.cmp().write(|w| w.set_cmp(val));
         while !r.isr().read().cmpok(0) {}
     }
-    #[cfg(any(stm32wba, stm32u5, stm32u3))]
+    #[cfg(any(lptim_v2a, lptim_v2b))]
     {
         // wrist-rs: every write is waited out below, so a `CCR` already holding `val` needs none.
         if r.ccr(0).read().ccr() == val {
@@ -478,22 +487,27 @@ fn write_compare(r: Regs, val: u16) {
 pub(crate) struct RtcDriver {
     /// Number of 2^15 periods elapsed since boot.
     period: AtomicU32,
-    alarm: Mutex<CriticalSectionRawMutex, AlarmState>,
+    alarm: Mutex<AlarmState>,
     #[cfg(feature = "low-power")]
     is_stopped: AtomicBool,
+    /// Whether the driver prevents Stop mode because its clock does not run in Stop.
+    #[cfg(feature = "low-power")]
+    stop_blocked: AtomicBool,
     #[cfg(feature = "low-power")]
     /// The minimum pause time beyond which the executor will enter a low-power state.
-    min_stop_pause: Mutex<CriticalSectionRawMutex, Cell<embassy_time::Duration>>,
-    queue: Mutex<CriticalSectionRawMutex, RefCell<Queue>>,
+    min_stop_pause: Mutex<Cell<embassy_time::Duration>>,
+    queue: Mutex<RefCell<Queue>>,
 }
 
 embassy_time_driver::time_driver_impl!(static DRIVER: RtcDriver = RtcDriver {
     period: AtomicU32::new(0),
-    alarm: Mutex::const_new(CriticalSectionRawMutex::new(), AlarmState::new()),
+    alarm: Mutex::new(AlarmState::new()),
     #[cfg(feature = "low-power")]
     is_stopped: AtomicBool::new(false),
     #[cfg(feature = "low-power")]
-    min_stop_pause: Mutex::const_new(CriticalSectionRawMutex::new(), Cell::new(embassy_time::Duration::from_millis(0))),
+    stop_blocked: AtomicBool::new(false),
+    #[cfg(feature = "low-power")]
+    min_stop_pause: Mutex::new(Cell::new(embassy_time::Duration::from_millis(0))),
     queue: Mutex::new(RefCell::new(Queue::new())),
 });
 
@@ -506,25 +520,24 @@ impl RtcDriver {
         // we want this to increment the stop mode counter (some lp timer can't do STOP2)
         rcc::enable_and_reset_with_cs::<T>(cs);
 
-        #[cfg(not(time_driver_lptim4))]
-        let timer_freq = T::frequency();
-        // wrist-rs: LPTIM4 is put on the LSE here, or on the LSI when the LSE is not running, its
-        // 32 kHz counted as 32768 Hz; the app's RCC configuration must choose the same.
-        #[cfg(time_driver_lptim4)]
-        let timer_freq = {
-            use crate::pac::rcc::vals::Lptimsel;
-            let bdcr = crate::pac::RCC.bdcr().read();
-            assert!(bdcr.lserdy() || bdcr.lsirdy(), "LPTIM4 time driver: neither the LSE nor the LSI is running");
-            let sel = if bdcr.lserdy() { Lptimsel::Lse } else { Lptimsel::Lsi };
-            crate::pac::RCC.ccipr3().modify(|w| w.set_lptim34sel(sel));
-            crate::time::Hertz(32_768)
+        // wrist-rs: the LSI's 32 kHz is counted as 32768 Hz, 2.3 % slow, for when the LSE is not
+        // running; upstream refuses it at this tick rate.
+        let timer_freq = match T::frequency() {
+            crate::rcc::LSI_FREQ if TICK_HZ == 32_768 && time_driver_clock::is_lsi() => crate::time::Hertz(32_768),
+            freq => freq,
         };
 
         r.cnt().write(|w| w.set_cnt(0));
 
-        // let psc = timer_freq.0 / TICK_HZ as u32 - 1;
-        let psc = timer_freq.0 / TICK_HZ as u32;
-        let psc = match psc {
+        debug_assert!(TICK_HZ <= u32::MAX as u64);
+
+        let freq = timer_freq.0;
+        let div = if freq % TICK_HZ as u32 == 0 {
+            freq / TICK_HZ as u32
+        } else {
+            0
+        };
+        let psc = match div {
             128 => vals::Presc::Div128,
             64 => vals::Presc::Div64,
             32 => vals::Presc::Div32,
@@ -533,24 +546,30 @@ impl RtcDriver {
             4 => vals::Presc::Div4,
             2 => vals::Presc::Div2,
             1 => vals::Presc::Div1,
-            // TODO: we could compute the valid TICK_HZ for the valid prescalers to include in the panic message
-            _ => panic!("Invalid prescaler: {} for timer frequency: {}Hz", psc, timer_freq.0),
+            _ => panic!(
+                "time driver: the LPTIM clock ({}, {} Hz) can't be divided down to the embassy-time tick rate \
+                ({} Hz): the ratio must be 1, 2, 4, 8, 16, 32, 64 or 128. Select another clock in \
+                `config.rcc.mux` or another embassy-time `tick-hz-*` feature.",
+                time_driver_clock::name(),
+                freq,
+                TICK_HZ
+            ),
         };
 
         trace!(
-            "init: setting presc: {:?} timer_freq: {}Hz TICK_HZ: {}",
-            psc, timer_freq, TICK_HZ
+            "init: setting presc: {} timer_freq: {}Hz TICK_HZ: {}",
+            div, timer_freq, TICK_HZ
         );
         r.cfgr().modify(|w| w.set_presc(psc));
 
         // RM says timer must be enabled before setting arr or cmp
         r.cr().modify(|w| w.set_enable(true));
-        trace!("init: arr: {:?}", r.arr().read());
+        trace!("init: arr: {}", r.arr().read().arr());
         // TRM says this is updated immediately if the timer is not started so no need to check for arrok! (stm32wl5 & stm32wle)
         r.arr().write(|w| w.set_arr(u16::MAX));
 
         // Enable overflow interrupts
-        ier_set_ueie(regs_lptim(), true);
+        ier_set_overflow_ie(regs_lptim(), true);
 
         <T as crate::lptim::SealedBasicInstance>::GlobalInterrupt::unpend();
         unsafe {
@@ -595,21 +614,19 @@ impl RtcDriver {
                 }
             }
 
-            // U5/U3: the LP timer used as time driver must remain functional in
-            // STOP mode so it can wake the CPU. Two RCC bits are required:
-            //  - SRDAMR.*amen: autonomous mode enable, so the peripheral can
-            //    request its kernel clock (LSE/LSI) while in STOP.
-            //  - APB3SMENR.*smen: keep the APB bus clock available in STOP so
-            //    the NVIC interrupt reaches the CPU.
-            // Without these, the LPTIM keeps its registers but its interrupt
-            // cannot wake the core from STOP, hanging the executor.
-            #[cfg(any(stm32u5, stm32u3))]
+            // F4/F7: the LPTIM1 event is the configurable EXTI line 23 (RM0401 9.2.5, RM0410
+            // 11.8). Its pending bit is cleared in `on_interrupt`: Stop isn't entered while it's set.
+            #[cfg(any(stm32f4, stm32f7))]
+            {
+                crate::pac::EXTI.rtsr(0).modify(|w| w.set_line(F4_F7_EXTI_LINE, true));
+                crate::pac::EXTI.imr(0).modify(|w| w.set_line(F4_F7_EXTI_LINE, true));
+            }
+
+            // U5: autonomous mode, so the LPTIM can request its kernel clock (LSE/LSI) in Stop.
+            #[cfg(stm32u5)]
             {
                 #[cfg(time_driver_lptim1)]
-                {
-                    crate::pac::RCC.srdamr().modify(|w| w.set_lptim1amen(true));
-                    crate::pac::RCC.apb3smenr().modify(|w| w.set_lptim1smen(true));
-                }
+                crate::pac::RCC.srdamr().modify(|w| w.set_lptim1amen(true));
                 #[cfg(time_driver_lptim3)]
                 {
                     crate::pac::RCC.srdamr().modify(|w| w.set_lptim3amen(true));
@@ -625,17 +642,58 @@ impl RtcDriver {
     }
 
     fn init(&'static self, cs: CriticalSection) {
+        self.check_clock(cs);
         self.init_timer(cs);
         regs_lptim().cr().modify(|w| w.set_cntstrt(true));
+    }
+
+    /// Check the LPTIM kernel clock selected in `config.rcc.mux`. Panics if the driver can't run
+    /// from it. With `low-power`, prevents Stop mode if the clock stops in Stop.
+    fn check_clock(&self, _cs: CriticalSection) {
+        // A clock that isn't running makes `T::frequency()` panic in `init_timer`.
+
+        #[cfg(any(rcc_l5, rcc_u5, rcc_u3, rcc_wle, rcc_wl5, rcc_wba, rcc_u0))]
+        if time_driver_clock::is_lse() && !crate::pac::RCC.bdcr().read().lsesysen() {
+            panic!(
+                "time driver: the LPTIM is clocked from LSE, but LSE doesn't reach peripherals. \
+                Set `peripherals_clocked: true` in `config.rcc.ls.lse`."
+            );
+        }
+
+        #[cfg(feature = "low-power")]
+        {
+            #[cfg(stm32wba)]
+            let hsi_runs_in_stop = time_driver_clock::is_hsi() && crate::pac::RCC.cr().read().hsikeron();
+            #[cfg(not(stm32wba))]
+            let hsi_runs_in_stop = false;
+
+            let runs_in_stop = time_driver_clock::is_lsi() || time_driver_clock::is_lse() || hsi_runs_in_stop;
+            let blocked = self.stop_blocked.load(Ordering::Relaxed);
+            if !runs_in_stop && !blocked {
+                warn!(
+                    "time driver: the LPTIM clock ({}) stops in Stop mode, so Stop mode is disabled. \
+                    Select a clock that survives Stop for the LPTIM in `config.rcc.mux`.",
+                    time_driver_clock::name()
+                );
+                rcc::increment_power_mode_refcount(_cs, rcc::PowerMode::Sleep);
+                self.stop_blocked.store(true, Ordering::Relaxed);
+            } else if runs_in_stop && blocked {
+                rcc::decrement_power_mode_refcount(_cs, rcc::PowerMode::Sleep);
+                self.stop_blocked.store(false, Ordering::Relaxed);
+            }
+        }
     }
 
     pub(crate) fn on_interrupt(&self) {
         let r = regs_lptim();
 
+        #[cfg(all(feature = "low-power", any(stm32f4, stm32f7)))]
+        crate::pac::EXTI.pr(0).write(|w| w.set_line(F4_F7_EXTI_LINE, true));
+
         critical_section::with(|cs| {
             let sr = r.isr().read();
             let ier = ier_read(r);
-            #[cfg(any(stm32wba, stm32u5, stm32u3))]
+            #[cfg(any(lptim_v2a, lptim_v2b))]
             if sr.dierok() {
                 stats::acknowledged(ier);
             }
@@ -646,15 +704,15 @@ impl RtcDriver {
             icr_write_raw(r, sr.0);
 
             // Overflow
-            if sr.ue() {
+            if overflowed!(sr) {
                 self.next_period();
             }
 
             if sr.ccif(0) && ier_ccie(r, 0) {
-                #[cfg(any(stm32wba, stm32u5, stm32u3))]
+                #[cfg(any(lptim_v2a, lptim_v2b))]
                 {
                     let at = self.alarm.borrow(cs).timestamp.get();
-                    let context = if sr.ue() { stats::AT_OVERFLOW } else { 0 };
+                    let context = if overflowed!(sr) { stats::AT_OVERFLOW } else { 0 };
                     stats::handled(at, self.now(), r.ccr(0).read().ccr(), context);
                 }
                 self.trigger_alarm(cs);
@@ -676,7 +734,7 @@ impl RtcDriver {
 
             // Arm now if it falls in this counter cycle
             if at < t + 0x1_0000 {
-                #[cfg(any(stm32wba, stm32u5, stm32u3))]
+                #[cfg(any(lptim_v2a, lptim_v2b))]
                 let ccie_clear = !ier_ccie(r, 0);
                 // just enable it. `set_alarm` has already set the correct CCR val.
                 ier_set_ccie(r, 0, true);
@@ -685,7 +743,7 @@ impl RtcDriver {
                 // has already passed; the compare match was then missed. Fire it now.
                 // wrist-rs: so is one whose flag enabling `CCIE` cleared (ES0553 2.12.3).
                 if at <= self.now() {
-                    #[cfg(any(stm32wba, stm32u5, stm32u3))]
+                    #[cfg(any(lptim_v2a, lptim_v2b))]
                     {
                         stats::overdue_at_overflow(ccie_clear);
                         let context = stats::AT_OVERFLOW | if ccie_clear { stats::CCIE_CLEAR } else { 0 };
@@ -729,7 +787,7 @@ impl RtcDriver {
         // Enable it if it'll happen this counter cycle. Otherwise, `next_period` will enable it.
         let next_overflow = ((t >> 16) + 1) << 16;
         ier_set_ccie(r, 0, timestamp < next_overflow);
-        #[cfg(any(stm32wba, stm32u5, stm32u3))]
+        #[cfg(any(lptim_v2a, lptim_v2b))]
         stats::armed(timestamp >= next_overflow);
 
         // Reevaluate if the alarm timestamp is still in the future
@@ -765,14 +823,16 @@ impl super::LPTimeDriver for RtcDriver {
     fn pause_time(&self, cs: CriticalSection) -> Result<(), ()> {
         trace!("pause_time");
         let time_until_next_alarm = self.time_until_next_alarm(cs);
-        if time_until_next_alarm < self.min_stop_pause.borrow(cs).get() {
+        if time_until_next_alarm == embassy_time::Duration::MIN
+            || time_until_next_alarm < self.min_stop_pause.borrow(cs).get()
+        {
             trace!(
                 "time_until_next_alarm < self.min_stop_pause ({})",
                 time_until_next_alarm
             );
             Err(())
         } else {
-            #[cfg(any(stm32wba, stm32u5, stm32u3))]
+            #[cfg(any(lptim_v2a, lptim_v2b))]
             if stats::pending() && !regs_lptim().isr().read().dierok() {
                 stats::stop_with_pending();
             }
@@ -814,7 +874,7 @@ impl Driver for RtcDriver {
                 // The CS masks the interrupt but not the flag: the counter can still wrap between
                 // reading LPTIM_CNT and LPTIM_ISR, pairing 0xFFFF with a pending update event, a
                 // whole period in the future. Sample the flag on both sides and retry if it changed.
-                let pending = r.isr().read().ue();
+                let pending = overflowed!(r.isr().read());
 
                 // RM0456 says: "When the LPTIM is running, reading the LPTIM_CNT register may return
                 // unreliable values. In this case it is necessary to perform consecutive reads until
@@ -828,7 +888,7 @@ impl Driver for RtcDriver {
                     counter = again;
                 }
 
-                if r.isr().read().ue() == pending {
+                if overflowed!(r.isr().read()) == pending {
                     let period = self.period.load(Ordering::Relaxed) + pending as u32;
                     break ((period as u64) << 16) + counter as u64;
                 }
@@ -841,7 +901,7 @@ impl Driver for RtcDriver {
             let mut queue = self.queue.borrow(cs).borrow_mut();
 
             if queue.schedule_wake(at, waker) {
-                #[cfg(any(stm32wba, stm32u5, stm32u3))]
+                #[cfg(any(lptim_v2a, lptim_v2b))]
                 {
                     let alarm = self.alarm.borrow(cs).timestamp.get();
                     let ccr = regs_lptim().ccr(0).read().ccr();

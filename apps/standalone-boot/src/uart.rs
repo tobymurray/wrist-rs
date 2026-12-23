@@ -97,6 +97,9 @@ static TX: Mutex<CriticalSectionRawMutex, RefCell<Ring>> = Mutex::new(RefCell::n
 /// Queued output held from [`Uart::hold`] until [`Uart::release_line`] lets it out.
 static HOLDING: AtomicBool = AtomicBool::new(false);
 static REPLAYING: AtomicBool = AtomicBool::new(false);
+/// Set for good by [`Uart::direct`]: output goes to the UART alone. No task runs again to send
+/// what the mirrors hold, and the code interrupted may hold one of their locks.
+static REPORTING: AtomicBool = AtomicBool::new(false);
 static HELD: Mutex<CriticalSectionRawMutex, RefCell<Held<4096>>> = Mutex::new(RefCell::new(Held::new()));
 
 #[no_mangle]
@@ -200,7 +203,7 @@ impl Uart {
             if TRACK_SLEEP.load(Ordering::Relaxed) {
                 TX_GUARD.lock(|g| {
                     let mut g = g.borrow_mut();
-                    if g.as_ref().is_none() { *g = Maybe::Full(embassy_stm32::rcc::WakeGuard::new(embassy_stm32::rcc::StopMode::Stop1)); }
+                    if g.as_ref().is_none() { *g = Maybe::Full(embassy_stm32::rcc::WakeGuard::new(embassy_stm32::rcc::PowerMode::Sleep)); }
                 });
             }
             unsafe { modify32(USART3_BASE + USART_CR1, USART_CR1_TCIE, USART_CR1_TXFNFIE) };
@@ -227,6 +230,7 @@ impl Uart {
     /// A synchronous handle for fault handlers; it sends the queued backlog
     /// first.
     pub fn direct() -> Self {
+        REPORTING.store(true, Ordering::Relaxed);
         Self::retry();
         Self::drain_sync(2048);
         Self::hold(false);
@@ -265,7 +269,7 @@ impl Uart {
     fn drain_sync(budget: usize) {
         unsafe { modify32(USART3_BASE + USART_CR1, USART_CR1_TXFNFIE, 0) };
         for _ in 0..budget {
-            let Some(b) = TX.lock(|ring| ring.borrow_mut().pop()) else {
+            let Some(b) = TX.try_lock(|ring| ring.get_mut().pop()).flatten() else {
                 return;
             };
             Self::put_sync(b);
@@ -300,35 +304,32 @@ impl Uart {
         if bytes.is_empty() {
             return;
         }
+        if REPORTING.load(Ordering::Relaxed) {
+            Self::drain_sync(2048);
+            for &b in bytes {
+                Self::put_sync(b);
+            }
+            return;
+        }
         let replaying = REPLAYING.load(Ordering::Relaxed);
         if !replaying {
             crate::journal::record(bytes);
         }
         // On battery no cable hears it (`power.rs`), and draining it would
         // keep the core out of Stop2.
-        if self.0 == Mode::Queued && crate::power::on_battery() {
+        if crate::power::on_battery() {
             #[cfg(feature = "ble")]
             crate::ble::tee(bytes);
             return;
         }
         crate::console::tee(bytes);
-        if replaying && self.0 == Mode::Queued {
+        if replaying {
             return;
         }
-        match self.0 {
-            Mode::Queued => {
-                let lost = TX.lock(|ring| bytes.len() - ring.borrow_mut().push_all(bytes));
-                Self::arm();
-                if lost > 0 {
-                    DROPPED.fetch_add(u32::try_from(lost).unwrap_or(u32::MAX), Ordering::Relaxed);
-                }
-            }
-            Mode::Direct => {
-                Self::drain_sync(2048);
-                for &b in bytes {
-                    Self::put_sync(b);
-                }
-            }
+        let lost = TX.lock(|ring| bytes.len() - ring.borrow_mut().push_all(bytes));
+        Self::arm();
+        if lost > 0 {
+            DROPPED.fetch_add(u32::try_from(lost).unwrap_or(u32::MAX), Ordering::Relaxed);
         }
     }
 
@@ -425,7 +426,7 @@ impl Uart {
     pub fn release_line(self) -> bool {
         let mut piece = [0u8; 128];
         loop {
-            let (n, more) = HELD.lock(|h| h.try_borrow_mut().map_or((0, false), |mut h| h.take(&mut piece)));
+            let (n, more) = HELD.try_lock(|h| h.get_mut().take(&mut piece)).unwrap_or((0, false));
             self.emit(&piece[..n]);
             if !more || piece[..n].last() == Some(&b'\n') {
                 return more;

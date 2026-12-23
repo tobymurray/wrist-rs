@@ -26,10 +26,6 @@ pub(crate) trait LPTimeDriver {
     /// Set the minimum pause time beyond which the executor will enter a low-power state.
     fn set_min_stop_pause(&self, cs: CriticalSection, min_stop_pause: embassy_time::Duration);
 
-    /// Set the rtc but panic if it's already been set
-    #[cfg(not(feature = "_lp-time-driver"))]
-    fn set_rtc(&self, cs: CriticalSection, rtc: crate::rtc::Rtc);
-
     /// Pause the timer if ready; return err if not
     fn pause_time(&self, cs: CriticalSection) -> Result<(), ()>;
 
@@ -42,5 +38,5 @@ pub(crate) trait LPTimeDriver {
 mod driver;
 pub(crate) use driver::*;
 // wrist-rs: the LPTIM driver's counters, through `low_power::time_driver_stats`.
-#[cfg(all(feature = "_lp-time-driver", any(stm32wba, stm32u5, stm32u3)))]
+#[cfg(all(feature = "_lp-time-driver", any(lptim_v2a, lptim_v2b)))]
 pub use driver::stats;
