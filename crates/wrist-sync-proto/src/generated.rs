@@ -6,7 +6,7 @@ pub mod wrist_ {
             /// Phone to watch, one per message on the control characteristic.
             #[derive(Debug, Default, PartialEq, Clone)]
             pub struct ToWatch {
-                /// Chosen by the phone and echoed in the answer's `reply_to`. Not 0.
+                /// Chosen by the phone and echoed in the reply's `to`.
                 pub r#id: u32,
                 pub r#request: ::core::option::Option<ToWatch_::Request>,
             }
@@ -230,35 +230,198 @@ pub mod wrist_ {
             /// Watch to phone, one per message on the events characteristic.
             #[derive(Debug, Default, PartialEq, Clone)]
             pub struct FromWatch {
-                /// The `id` of the request this answers; 0 for an event the watch sends unasked.
-                pub r#reply_to: u32,
-                pub r#body: ::core::option::Option<FromWatch_::Body>,
+                pub r#kind: ::core::option::Option<FromWatch_::Kind>,
             }
-            impl FromWatch {
-                /// Return a reference to `reply_to`
-                #[inline]
-                pub fn r#reply_to(&self) -> &u32 {
-                    &self.r#reply_to
-                }
-                /// Return a mutable reference to `reply_to`
-                #[inline]
-                pub fn mut_reply_to(&mut self) -> &mut u32 {
-                    &mut self.r#reply_to
-                }
-                /// Set the value of `reply_to`
-                #[inline]
-                pub fn set_reply_to(&mut self, value: u32) -> &mut Self {
-                    self.r#reply_to = value.into();
-                    self
-                }
-                /// Builder method that sets the value of `reply_to`. Useful for initializing the message.
-                #[inline]
-                pub fn init_reply_to(mut self, value: u32) -> Self {
-                    self.r#reply_to = value.into();
-                    self
-                }
-            }
+            impl FromWatch {}
             impl ::micropb::MessageDecode for FromWatch {
+                fn decode<IMPL_MICROPB_READ: ::micropb::PbRead>(
+                    &mut self,
+                    decoder: &mut ::micropb::PbDecoder<IMPL_MICROPB_READ>,
+                    len: usize,
+                ) -> Result<(), ::micropb::DecodeError<IMPL_MICROPB_READ::Error>> {
+                    use ::micropb::{PbBytes, PbString, PbVec, PbMap, FieldDecode};
+                    let before = decoder.bytes_read();
+                    while decoder.bytes_read() - before < len {
+                        let tag = decoder.decode_tag()?;
+                        match tag.field_num() {
+                            0 => return Err(::micropb::DecodeError::ZeroField),
+                            1u32 => {
+                                if tag.wire_type() != 2u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
+                                let mut_ref = loop {
+                                    if let ::core::option::Option::Some(variant) = &mut self
+                                        .r#kind
+                                    {
+                                        if let FromWatch_::Kind::Reply(variant) = &mut *variant {
+                                            break &mut *variant;
+                                        }
+                                    }
+                                    self.r#kind = ::core::option::Option::Some(
+                                        FromWatch_::Kind::Reply(::core::default::Default::default()),
+                                    );
+                                };
+                                decoder.decode_submessage_delimited(mut_ref)?;
+                            }
+                            2u32 => {
+                                if tag.wire_type() != 2u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
+                                let mut_ref = loop {
+                                    if let ::core::option::Option::Some(variant) = &mut self
+                                        .r#kind
+                                    {
+                                        if let FromWatch_::Kind::Event(variant) = &mut *variant {
+                                            break &mut *variant;
+                                        }
+                                    }
+                                    self.r#kind = ::core::option::Option::Some(
+                                        FromWatch_::Kind::Event(::core::default::Default::default()),
+                                    );
+                                };
+                                decoder.decode_submessage_delimited(mut_ref)?;
+                            }
+                            _ => {
+                                decoder.skip_wire_value(tag.wire_type())?;
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+            }
+            impl ::micropb::MessageEncode for FromWatch {
+                const MAX_SIZE: ::core::result::Result<usize, &'static str> = 'msg: {
+                    let mut max_size = 0;
+                    match 'oneof: {
+                        let mut max_size = 0;
+                        match ::micropb::const_map!(
+                            ::micropb::const_map!(< Reply as ::micropb::MessageEncode >
+                            ::MAX_SIZE, | size |
+                            ::micropb::size::sizeof_len_record(size)), | size | size +
+                            1usize
+                        ) {
+                            ::core::result::Result::Ok(size) => {
+                                if size > max_size {
+                                    max_size = size;
+                                }
+                            }
+                            ::core::result::Result::Err(err) => {
+                                break 'oneof (::core::result::Result::<usize, _>::Err(err));
+                            }
+                        }
+                        match ::micropb::const_map!(
+                            ::micropb::const_map!(< Event as ::micropb::MessageEncode >
+                            ::MAX_SIZE, | size |
+                            ::micropb::size::sizeof_len_record(size)), | size | size +
+                            1usize
+                        ) {
+                            ::core::result::Result::Ok(size) => {
+                                if size > max_size {
+                                    max_size = size;
+                                }
+                            }
+                            ::core::result::Result::Err(err) => {
+                                break 'oneof (::core::result::Result::<usize, _>::Err(err));
+                            }
+                        }
+                        ::core::result::Result::Ok(max_size)
+                    } {
+                        ::core::result::Result::Ok(size) => {
+                            max_size += size;
+                        }
+                        ::core::result::Result::Err(err) => {
+                            break 'msg (::core::result::Result::<usize, _>::Err(err));
+                        }
+                    }
+                    ::core::result::Result::Ok(max_size)
+                };
+                fn encode<IMPL_MICROPB_WRITE: ::micropb::PbWrite>(
+                    &self,
+                    encoder: &mut ::micropb::PbEncoder<IMPL_MICROPB_WRITE>,
+                ) -> Result<(), IMPL_MICROPB_WRITE::Error> {
+                    use ::micropb::{PbMap, FieldEncode};
+                    if let Some(oneof) = &self.r#kind {
+                        match &*oneof {
+                            FromWatch_::Kind::Reply(val_ref) => {
+                                let val_ref = &*val_ref;
+                                encoder.encode_varint32(10u32)?;
+                                val_ref.encode_len_delimited(encoder)?;
+                            }
+                            FromWatch_::Kind::Event(val_ref) => {
+                                let val_ref = &*val_ref;
+                                encoder.encode_varint32(18u32)?;
+                                val_ref.encode_len_delimited(encoder)?;
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+                fn compute_size(&self) -> usize {
+                    use ::micropb::{PbMap, FieldEncode};
+                    let mut size = 0;
+                    if let Some(oneof) = &self.r#kind {
+                        match &*oneof {
+                            FromWatch_::Kind::Reply(val_ref) => {
+                                let val_ref = &*val_ref;
+                                size
+                                    += 1usize
+                                        + ::micropb::size::sizeof_len_record(
+                                            val_ref.compute_size(),
+                                        );
+                            }
+                            FromWatch_::Kind::Event(val_ref) => {
+                                let val_ref = &*val_ref;
+                                size
+                                    += 1usize
+                                        + ::micropb::size::sizeof_len_record(
+                                            val_ref.compute_size(),
+                                        );
+                            }
+                        }
+                    }
+                    size
+                }
+            }
+            /// Inner types for `FromWatch`
+            pub mod FromWatch_ {
+                #[derive(Debug, PartialEq, Clone)]
+                pub enum Kind {
+                    Reply(super::Reply),
+                    Event(super::Event),
+                }
+            }
+            /// The answer to one request.
+            #[derive(Debug, Default, PartialEq, Clone)]
+            pub struct Reply {
+                /// The `id` of the request.
+                pub r#to: u32,
+                pub r#body: ::core::option::Option<Reply_::Body>,
+            }
+            impl Reply {
+                /// Return a reference to `to`
+                #[inline]
+                pub fn r#to(&self) -> &u32 {
+                    &self.r#to
+                }
+                /// Return a mutable reference to `to`
+                #[inline]
+                pub fn mut_to(&mut self) -> &mut u32 {
+                    &mut self.r#to
+                }
+                /// Set the value of `to`
+                #[inline]
+                pub fn set_to(&mut self, value: u32) -> &mut Self {
+                    self.r#to = value.into();
+                    self
+                }
+                /// Builder method that sets the value of `to`. Useful for initializing the message.
+                #[inline]
+                pub fn init_to(mut self, value: u32) -> Self {
+                    self.r#to = value.into();
+                    self
+                }
+            }
+            impl ::micropb::MessageDecode for Reply {
                 fn decode<IMPL_MICROPB_READ: ::micropb::PbRead>(
                     &mut self,
                     decoder: &mut ::micropb::PbDecoder<IMPL_MICROPB_READ>,
@@ -274,7 +437,7 @@ pub mod wrist_ {
                                 if tag.wire_type() != 0u8 {
                                     return Err(::micropb::DecodeError::WrongWireType);
                                 }
-                                let mut_ref = &mut self.r#reply_to;
+                                let mut_ref = &mut self.r#to;
                                 {
                                     let val = decoder.decode_varint32()?;
                                     *mut_ref = val as _;
@@ -288,12 +451,12 @@ pub mod wrist_ {
                                     if let ::core::option::Option::Some(variant) = &mut self
                                         .r#body
                                     {
-                                        if let FromWatch_::Body::Hello(variant) = &mut *variant {
+                                        if let Reply_::Body::Hello(variant) = &mut *variant {
                                             break &mut *variant;
                                         }
                                     }
                                     self.r#body = ::core::option::Option::Some(
-                                        FromWatch_::Body::Hello(::core::default::Default::default()),
+                                        Reply_::Body::Hello(::core::default::Default::default()),
                                     );
                                 };
                                 decoder.decode_submessage_delimited(mut_ref)?;
@@ -306,12 +469,12 @@ pub mod wrist_ {
                                     if let ::core::option::Option::Some(variant) = &mut self
                                         .r#body
                                     {
-                                        if let FromWatch_::Body::Pong(variant) = &mut *variant {
+                                        if let Reply_::Body::Pong(variant) = &mut *variant {
                                             break &mut *variant;
                                         }
                                     }
                                     self.r#body = ::core::option::Option::Some(
-                                        FromWatch_::Body::Pong(::core::default::Default::default()),
+                                        Reply_::Body::Pong(::core::default::Default::default()),
                                     );
                                 };
                                 decoder.decode_submessage_delimited(mut_ref)?;
@@ -324,12 +487,12 @@ pub mod wrist_ {
                                     if let ::core::option::Option::Some(variant) = &mut self
                                         .r#body
                                     {
-                                        if let FromWatch_::Body::Error(variant) = &mut *variant {
+                                        if let Reply_::Body::Error(variant) = &mut *variant {
                                             break &mut *variant;
                                         }
                                     }
                                     self.r#body = ::core::option::Option::Some(
-                                        FromWatch_::Body::Error(::core::default::Default::default()),
+                                        Reply_::Body::Error(::core::default::Default::default()),
                                     );
                                 };
                                 decoder.decode_submessage_delimited(mut_ref)?;
@@ -342,7 +505,7 @@ pub mod wrist_ {
                     Ok(())
                 }
             }
-            impl ::micropb::MessageEncode for FromWatch {
+            impl ::micropb::MessageEncode for Reply {
                 const MAX_SIZE: ::core::result::Result<usize, &'static str> = 'msg: {
                     let mut max_size = 0;
                     match ::micropb::const_map!(
@@ -419,7 +582,7 @@ pub mod wrist_ {
                 ) -> Result<(), IMPL_MICROPB_WRITE::Error> {
                     use ::micropb::{PbMap, FieldEncode};
                     {
-                        let val_ref = &self.r#reply_to;
+                        let val_ref = &self.r#to;
                         if *val_ref != 0 {
                             encoder.encode_varint32(8u32)?;
                             encoder.encode_varint32(*val_ref as _)?;
@@ -427,17 +590,17 @@ pub mod wrist_ {
                     }
                     if let Some(oneof) = &self.r#body {
                         match &*oneof {
-                            FromWatch_::Body::Hello(val_ref) => {
+                            Reply_::Body::Hello(val_ref) => {
                                 let val_ref = &*val_ref;
                                 encoder.encode_varint32(18u32)?;
                                 val_ref.encode_len_delimited(encoder)?;
                             }
-                            FromWatch_::Body::Pong(val_ref) => {
+                            Reply_::Body::Pong(val_ref) => {
                                 let val_ref = &*val_ref;
                                 encoder.encode_varint32(26u32)?;
                                 val_ref.encode_len_delimited(encoder)?;
                             }
-                            FromWatch_::Body::Error(val_ref) => {
+                            Reply_::Body::Error(val_ref) => {
                                 let val_ref = &*val_ref;
                                 encoder.encode_varint32(122u32)?;
                                 val_ref.encode_len_delimited(encoder)?;
@@ -450,7 +613,7 @@ pub mod wrist_ {
                     use ::micropb::{PbMap, FieldEncode};
                     let mut size = 0;
                     {
-                        let val_ref = &self.r#reply_to;
+                        let val_ref = &self.r#to;
                         if *val_ref != 0 {
                             size
                                 += 1usize + ::micropb::size::sizeof_varint32(*val_ref as _);
@@ -458,7 +621,7 @@ pub mod wrist_ {
                     }
                     if let Some(oneof) = &self.r#body {
                         match &*oneof {
-                            FromWatch_::Body::Hello(val_ref) => {
+                            Reply_::Body::Hello(val_ref) => {
                                 let val_ref = &*val_ref;
                                 size
                                     += 1usize
@@ -466,7 +629,7 @@ pub mod wrist_ {
                                             val_ref.compute_size(),
                                         );
                             }
-                            FromWatch_::Body::Pong(val_ref) => {
+                            Reply_::Body::Pong(val_ref) => {
                                 let val_ref = &*val_ref;
                                 size
                                     += 1usize
@@ -474,7 +637,7 @@ pub mod wrist_ {
                                             val_ref.compute_size(),
                                         );
                             }
-                            FromWatch_::Body::Error(val_ref) => {
+                            Reply_::Body::Error(val_ref) => {
                                 let val_ref = &*val_ref;
                                 size
                                     += 1usize
@@ -487,8 +650,8 @@ pub mod wrist_ {
                     size
                 }
             }
-            /// Inner types for `FromWatch`
-            pub mod FromWatch_ {
+            /// Inner types for `Reply`
+            pub mod Reply_ {
                 #[derive(Debug, PartialEq, Clone)]
                 pub enum Body {
                     Hello(super::HelloReply),
@@ -496,12 +659,129 @@ pub mod wrist_ {
                     Error(super::Error),
                 }
             }
+            /// Something the watch says unasked.
+            #[derive(Debug, Default, PartialEq, Clone, Copy)]
+            pub struct Event {
+                pub r#body: ::core::option::Option<Event_::Body>,
+            }
+            impl Event {}
+            impl ::micropb::MessageDecode for Event {
+                fn decode<IMPL_MICROPB_READ: ::micropb::PbRead>(
+                    &mut self,
+                    decoder: &mut ::micropb::PbDecoder<IMPL_MICROPB_READ>,
+                    len: usize,
+                ) -> Result<(), ::micropb::DecodeError<IMPL_MICROPB_READ::Error>> {
+                    use ::micropb::{PbBytes, PbString, PbVec, PbMap, FieldDecode};
+                    let before = decoder.bytes_read();
+                    while decoder.bytes_read() - before < len {
+                        let tag = decoder.decode_tag()?;
+                        match tag.field_num() {
+                            0 => return Err(::micropb::DecodeError::ZeroField),
+                            15u32 => {
+                                if tag.wire_type() != 2u8 {
+                                    return Err(::micropb::DecodeError::WrongWireType);
+                                }
+                                let mut_ref = loop {
+                                    if let ::core::option::Option::Some(variant) = &mut self
+                                        .r#body
+                                    {
+                                        if let Event_::Body::Malformed(variant) = &mut *variant {
+                                            break &mut *variant;
+                                        }
+                                    }
+                                    self.r#body = ::core::option::Option::Some(
+                                        Event_::Body::Malformed(::core::default::Default::default()),
+                                    );
+                                };
+                                decoder.decode_submessage_delimited(mut_ref)?;
+                            }
+                            _ => {
+                                decoder.skip_wire_value(tag.wire_type())?;
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+            }
+            impl ::micropb::MessageEncode for Event {
+                const MAX_SIZE: ::core::result::Result<usize, &'static str> = 'msg: {
+                    let mut max_size = 0;
+                    match 'oneof: {
+                        let mut max_size = 0;
+                        match ::micropb::const_map!(
+                            ::micropb::const_map!(< Malformed as ::micropb::MessageEncode
+                            > ::MAX_SIZE, | size |
+                            ::micropb::size::sizeof_len_record(size)), | size | size +
+                            1usize
+                        ) {
+                            ::core::result::Result::Ok(size) => {
+                                if size > max_size {
+                                    max_size = size;
+                                }
+                            }
+                            ::core::result::Result::Err(err) => {
+                                break 'oneof (::core::result::Result::<usize, _>::Err(err));
+                            }
+                        }
+                        ::core::result::Result::Ok(max_size)
+                    } {
+                        ::core::result::Result::Ok(size) => {
+                            max_size += size;
+                        }
+                        ::core::result::Result::Err(err) => {
+                            break 'msg (::core::result::Result::<usize, _>::Err(err));
+                        }
+                    }
+                    ::core::result::Result::Ok(max_size)
+                };
+                fn encode<IMPL_MICROPB_WRITE: ::micropb::PbWrite>(
+                    &self,
+                    encoder: &mut ::micropb::PbEncoder<IMPL_MICROPB_WRITE>,
+                ) -> Result<(), IMPL_MICROPB_WRITE::Error> {
+                    use ::micropb::{PbMap, FieldEncode};
+                    if let Some(oneof) = &self.r#body {
+                        match &*oneof {
+                            Event_::Body::Malformed(val_ref) => {
+                                let val_ref = &*val_ref;
+                                encoder.encode_varint32(122u32)?;
+                                val_ref.encode_len_delimited(encoder)?;
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+                fn compute_size(&self) -> usize {
+                    use ::micropb::{PbMap, FieldEncode};
+                    let mut size = 0;
+                    if let Some(oneof) = &self.r#body {
+                        match &*oneof {
+                            Event_::Body::Malformed(val_ref) => {
+                                let val_ref = &*val_ref;
+                                size
+                                    += 1usize
+                                        + ::micropb::size::sizeof_len_record(
+                                            val_ref.compute_size(),
+                                        );
+                            }
+                        }
+                    }
+                    size
+                }
+            }
+            /// Inner types for `Event`
+            pub mod Event_ {
+                #[derive(Debug, PartialEq, Clone, Copy)]
+                pub enum Body {
+                    Malformed(super::Malformed),
+                }
+            }
             /// The first request on every connection.
             #[derive(Debug, Default, PartialEq, Clone)]
             pub struct Hello {
-                /// The client's name and version, for the watch's log, such as "Gadgetbridge" and "0.89.0".
-                pub r#client: ::heapless::String<32>,
-                pub r#client_version: ::heapless::String<32>,
+                /// The client's name, for the watch's log, such as "Gadgetbridge". At most 64 bytes.
+                pub r#client: ::heapless::String<64>,
+                /// The client's version, for the watch's log, such as "0.89.0". At most 64 bytes.
+                pub r#client_version: ::heapless::String<64>,
                 /// The protocol versions the client speaks, inclusive.
                 pub r#protocol_min: u32,
                 pub r#protocol_max: u32,
@@ -509,44 +789,44 @@ pub mod wrist_ {
             impl Hello {
                 /// Return a reference to `client`
                 #[inline]
-                pub fn r#client(&self) -> &::heapless::String<32> {
+                pub fn r#client(&self) -> &::heapless::String<64> {
                     &self.r#client
                 }
                 /// Return a mutable reference to `client`
                 #[inline]
-                pub fn mut_client(&mut self) -> &mut ::heapless::String<32> {
+                pub fn mut_client(&mut self) -> &mut ::heapless::String<64> {
                     &mut self.r#client
                 }
                 /// Set the value of `client`
                 #[inline]
                 pub fn set_client(
                     &mut self,
-                    value: ::heapless::String<32>,
+                    value: ::heapless::String<64>,
                 ) -> &mut Self {
                     self.r#client = value.into();
                     self
                 }
                 /// Builder method that sets the value of `client`. Useful for initializing the message.
                 #[inline]
-                pub fn init_client(mut self, value: ::heapless::String<32>) -> Self {
+                pub fn init_client(mut self, value: ::heapless::String<64>) -> Self {
                     self.r#client = value.into();
                     self
                 }
                 /// Return a reference to `client_version`
                 #[inline]
-                pub fn r#client_version(&self) -> &::heapless::String<32> {
+                pub fn r#client_version(&self) -> &::heapless::String<64> {
                     &self.r#client_version
                 }
                 /// Return a mutable reference to `client_version`
                 #[inline]
-                pub fn mut_client_version(&mut self) -> &mut ::heapless::String<32> {
+                pub fn mut_client_version(&mut self) -> &mut ::heapless::String<64> {
                     &mut self.r#client_version
                 }
                 /// Set the value of `client_version`
                 #[inline]
                 pub fn set_client_version(
                     &mut self,
-                    value: ::heapless::String<32>,
+                    value: ::heapless::String<64>,
                 ) -> &mut Self {
                     self.r#client_version = value.into();
                     self
@@ -555,7 +835,7 @@ pub mod wrist_ {
                 #[inline]
                 pub fn init_client_version(
                     mut self,
-                    value: ::heapless::String<32>,
+                    value: ::heapless::String<64>,
                 ) -> Self {
                     self.r#client_version = value.into();
                     self
@@ -667,7 +947,7 @@ pub mod wrist_ {
                 const MAX_SIZE: ::core::result::Result<usize, &'static str> = 'msg: {
                     let mut max_size = 0;
                     match ::micropb::const_map!(
-                        ::core::result::Result::Ok(33usize), | size | size + 1usize
+                        ::core::result::Result::Ok(65usize), | size | size + 1usize
                     ) {
                         ::core::result::Result::Ok(size) => {
                             max_size += size;
@@ -677,7 +957,7 @@ pub mod wrist_ {
                         }
                     }
                     match ::micropb::const_map!(
-                        ::core::result::Result::Ok(33usize), | size | size + 1usize
+                        ::core::result::Result::Ok(65usize), | size | size + 1usize
                     ) {
                         ::core::result::Result::Ok(size) => {
                             max_size += size;
@@ -779,31 +1059,16 @@ pub mod wrist_ {
                     size
                 }
             }
-            #[derive(Debug, Default, Clone)]
+            #[derive(Debug, Default, PartialEq, Clone)]
             pub struct HelloReply {
                 /// The protocol version chosen for this connection.
                 pub r#protocol: u32,
-                /// The firmware's version, such as "0.7.0".
-                pub r#firmware: ::heapless::String<32>,
-                /// The `ToWatch.request` field numbers this watch answers.
-                pub r#requests: ::heapless::Vec<u32, 16>,
-                /// The `FromWatch.body` field numbers this watch may send unasked.
-                pub r#events: ::heapless::Vec<u32, 16>,
-                /// *Note:* The presence of this field is tracked separately in the `_has` field. It's recommended to access this field via the accessor rather than directly.
-                pub r#limits: Limits,
-                /// Tracks presence of optional and message fields
-                pub _has: HelloReply_::_Hazzer,
-            }
-            impl ::core::cmp::PartialEq for HelloReply {
-                fn eq(&self, other: &Self) -> bool {
-                    let mut ret = true;
-                    ret &= (self.r#protocol == other.r#protocol);
-                    ret &= (self.r#firmware == other.r#firmware);
-                    ret &= (self.r#requests == other.r#requests);
-                    ret &= (self.r#events == other.r#events);
-                    ret &= (self.r#limits() == other.r#limits());
-                    ret
-                }
+                /// The firmware's version, such as "0.7.0". At most 64 bytes.
+                pub r#firmware: ::heapless::String<64>,
+                /// The `ToWatch.request` field numbers this watch answers. At most 32 items.
+                pub r#requests: ::heapless::Vec<u32, 32>,
+                /// The `Event.body` field numbers this watch may send. At most 32 items.
+                pub r#events: ::heapless::Vec<u32, 32>,
             }
             impl HelloReply {
                 /// Return a reference to `protocol`
@@ -830,66 +1095,27 @@ pub mod wrist_ {
                 }
                 /// Return a reference to `firmware`
                 #[inline]
-                pub fn r#firmware(&self) -> &::heapless::String<32> {
+                pub fn r#firmware(&self) -> &::heapless::String<64> {
                     &self.r#firmware
                 }
                 /// Return a mutable reference to `firmware`
                 #[inline]
-                pub fn mut_firmware(&mut self) -> &mut ::heapless::String<32> {
+                pub fn mut_firmware(&mut self) -> &mut ::heapless::String<64> {
                     &mut self.r#firmware
                 }
                 /// Set the value of `firmware`
                 #[inline]
                 pub fn set_firmware(
                     &mut self,
-                    value: ::heapless::String<32>,
+                    value: ::heapless::String<64>,
                 ) -> &mut Self {
                     self.r#firmware = value.into();
                     self
                 }
                 /// Builder method that sets the value of `firmware`. Useful for initializing the message.
                 #[inline]
-                pub fn init_firmware(mut self, value: ::heapless::String<32>) -> Self {
+                pub fn init_firmware(mut self, value: ::heapless::String<64>) -> Self {
                     self.r#firmware = value.into();
-                    self
-                }
-                /// Return a reference to `limits` as an `Option`
-                #[inline]
-                pub fn r#limits(&self) -> ::core::option::Option<&Limits> {
-                    self._has.r#limits().then_some(&self.r#limits)
-                }
-                /// Set the value and presence of `limits`
-                #[inline]
-                pub fn set_limits(&mut self, value: Limits) -> &mut Self {
-                    self._has.set_limits();
-                    self.r#limits = value.into();
-                    self
-                }
-                /// Return a mutable reference to `limits` as an `Option`
-                #[inline]
-                pub fn mut_limits(&mut self) -> ::core::option::Option<&mut Limits> {
-                    self._has.r#limits().then_some(&mut self.r#limits)
-                }
-                /// Clear the presence of `limits`
-                #[inline]
-                pub fn clear_limits(&mut self) -> &mut Self {
-                    self._has.clear_limits();
-                    self
-                }
-                /// Take the value of `limits` and clear its presence
-                #[inline]
-                pub fn take_limits(&mut self) -> ::core::option::Option<Limits> {
-                    let val = self
-                        ._has
-                        .r#limits()
-                        .then(|| ::core::mem::take(&mut self.r#limits));
-                    self._has.clear_limits();
-                    val
-                }
-                /// Builder method that sets the value of `limits`. Useful for initializing the message.
-                #[inline]
-                pub fn init_limits(mut self, value: Limits) -> Self {
-                    self.set_limits(value);
                     self
                 }
             }
@@ -966,16 +1192,6 @@ pub mod wrist_ {
                                     }
                                 }
                             }
-                            5u32 => {
-                                if tag.wire_type() != 2u8 {
-                                    return Err(::micropb::DecodeError::WrongWireType);
-                                }
-                                let mut_ref = &mut self.r#limits;
-                                {
-                                    decoder.decode_submessage_delimited(mut_ref)?;
-                                };
-                                self._has.set_limits();
-                            }
                             _ => {
                                 decoder.skip_wire_value(tag.wire_type())?;
                             }
@@ -998,7 +1214,7 @@ pub mod wrist_ {
                         }
                     }
                     match ::micropb::const_map!(
-                        ::core::result::Result::Ok(33usize), | size | size + 1usize
+                        ::core::result::Result::Ok(65usize), | size | size + 1usize
                     ) {
                         ::core::result::Result::Ok(size) => {
                             max_size += size;
@@ -1009,7 +1225,7 @@ pub mod wrist_ {
                     }
                     match ::micropb::const_map!(
                         ::core::result::Result::Ok(5usize), | size |
-                        ::micropb::size::sizeof_len_record(16usize * size) + 1usize
+                        ::micropb::size::sizeof_len_record(32usize * size) + 1usize
                     ) {
                         ::core::result::Result::Ok(size) => {
                             max_size += size;
@@ -1020,19 +1236,7 @@ pub mod wrist_ {
                     }
                     match ::micropb::const_map!(
                         ::core::result::Result::Ok(5usize), | size |
-                        ::micropb::size::sizeof_len_record(16usize * size) + 1usize
-                    ) {
-                        ::core::result::Result::Ok(size) => {
-                            max_size += size;
-                        }
-                        ::core::result::Result::Err(err) => {
-                            break 'msg (::core::result::Result::<usize, _>::Err(err));
-                        }
-                    }
-                    match ::micropb::const_map!(
-                        ::micropb::const_map!(< Limits as ::micropb::MessageEncode >
-                        ::MAX_SIZE, | size | ::micropb::size::sizeof_len_record(size)), |
-                        size | size + 1usize
+                        ::micropb::size::sizeof_len_record(32usize * size) + 1usize
                     ) {
                         ::core::result::Result::Ok(size) => {
                             max_size += size;
@@ -1098,12 +1302,6 @@ pub mod wrist_ {
                                 )?;
                         }
                     }
-                    {
-                        if let ::core::option::Option::Some(val_ref) = self.r#limits() {
-                            encoder.encode_varint32(42u32)?;
-                            val_ref.encode_len_delimited(encoder)?;
-                        }
-                    }
                     Ok(())
                 }
                 fn compute_size(&self) -> usize {
@@ -1140,154 +1338,6 @@ pub mod wrist_ {
                                 |val_ref| ::micropb::size::sizeof_varint32(*val_ref as _),
                             );
                             size += 1usize + ::micropb::size::sizeof_len_record(len);
-                        }
-                    }
-                    {
-                        if let ::core::option::Option::Some(val_ref) = self.r#limits() {
-                            size
-                                += 1usize
-                                    + ::micropb::size::sizeof_len_record(
-                                        val_ref.compute_size(),
-                                    );
-                        }
-                    }
-                    size
-                }
-            }
-            /// Inner types for `HelloReply`
-            pub mod HelloReply_ {
-                /// Compact bitfield for tracking presence of optional and message fields
-                #[derive(Debug, Default, PartialEq, Clone, Copy)]
-                pub struct _Hazzer([u8; 1]);
-                impl _Hazzer {
-                    /// New hazzer with all fields set to off
-                    #[inline]
-                    pub const fn _new() -> Self {
-                        Self([0; 1])
-                    }
-                    /// Query presence of `limits`
-                    #[inline]
-                    pub const fn r#limits(&self) -> bool {
-                        (self.0[0] & 1) != 0
-                    }
-                    /// Set presence of `limits`
-                    #[inline]
-                    pub const fn set_limits(&mut self) -> &mut Self {
-                        let elem = &mut self.0[0];
-                        *elem |= 1;
-                        self
-                    }
-                    /// Clear presence of `limits`
-                    #[inline]
-                    pub const fn clear_limits(&mut self) -> &mut Self {
-                        let elem = &mut self.0[0];
-                        *elem &= !1;
-                        self
-                    }
-                    /// Builder method that sets the presence of `limits`. Useful for initializing the Hazzer.
-                    #[inline]
-                    pub const fn init_limits(mut self) -> Self {
-                        self.set_limits();
-                        self
-                    }
-                }
-            }
-            #[derive(Debug, Default, PartialEq, Clone, Copy)]
-            pub struct Limits {
-                /// The longest encoded `ToWatch` the watch takes, in bytes.
-                pub r#max_message: u32,
-            }
-            impl Limits {
-                /// Return a reference to `max_message`
-                #[inline]
-                pub fn r#max_message(&self) -> &u32 {
-                    &self.r#max_message
-                }
-                /// Return a mutable reference to `max_message`
-                #[inline]
-                pub fn mut_max_message(&mut self) -> &mut u32 {
-                    &mut self.r#max_message
-                }
-                /// Set the value of `max_message`
-                #[inline]
-                pub fn set_max_message(&mut self, value: u32) -> &mut Self {
-                    self.r#max_message = value.into();
-                    self
-                }
-                /// Builder method that sets the value of `max_message`. Useful for initializing the message.
-                #[inline]
-                pub fn init_max_message(mut self, value: u32) -> Self {
-                    self.r#max_message = value.into();
-                    self
-                }
-            }
-            impl ::micropb::MessageDecode for Limits {
-                fn decode<IMPL_MICROPB_READ: ::micropb::PbRead>(
-                    &mut self,
-                    decoder: &mut ::micropb::PbDecoder<IMPL_MICROPB_READ>,
-                    len: usize,
-                ) -> Result<(), ::micropb::DecodeError<IMPL_MICROPB_READ::Error>> {
-                    use ::micropb::{PbBytes, PbString, PbVec, PbMap, FieldDecode};
-                    let before = decoder.bytes_read();
-                    while decoder.bytes_read() - before < len {
-                        let tag = decoder.decode_tag()?;
-                        match tag.field_num() {
-                            0 => return Err(::micropb::DecodeError::ZeroField),
-                            1u32 => {
-                                if tag.wire_type() != 0u8 {
-                                    return Err(::micropb::DecodeError::WrongWireType);
-                                }
-                                let mut_ref = &mut self.r#max_message;
-                                {
-                                    let val = decoder.decode_varint32()?;
-                                    *mut_ref = val as _;
-                                };
-                            }
-                            _ => {
-                                decoder.skip_wire_value(tag.wire_type())?;
-                            }
-                        }
-                    }
-                    Ok(())
-                }
-            }
-            impl ::micropb::MessageEncode for Limits {
-                const MAX_SIZE: ::core::result::Result<usize, &'static str> = 'msg: {
-                    let mut max_size = 0;
-                    match ::micropb::const_map!(
-                        ::core::result::Result::Ok(5usize), | size | size + 1usize
-                    ) {
-                        ::core::result::Result::Ok(size) => {
-                            max_size += size;
-                        }
-                        ::core::result::Result::Err(err) => {
-                            break 'msg (::core::result::Result::<usize, _>::Err(err));
-                        }
-                    }
-                    ::core::result::Result::Ok(max_size)
-                };
-                fn encode<IMPL_MICROPB_WRITE: ::micropb::PbWrite>(
-                    &self,
-                    encoder: &mut ::micropb::PbEncoder<IMPL_MICROPB_WRITE>,
-                ) -> Result<(), IMPL_MICROPB_WRITE::Error> {
-                    use ::micropb::{PbMap, FieldEncode};
-                    {
-                        let val_ref = &self.r#max_message;
-                        if *val_ref != 0 {
-                            encoder.encode_varint32(8u32)?;
-                            encoder.encode_varint32(*val_ref as _)?;
-                        }
-                    }
-                    Ok(())
-                }
-                fn compute_size(&self) -> usize {
-                    use ::micropb::{PbMap, FieldEncode};
-                    let mut size = 0;
-                    {
-                        let val_ref = &self.r#max_message;
-                        if *val_ref != 0 {
-                            size
-                                += 1usize + ::micropb::size::sizeof_varint32(*val_ref as _);
                         }
                     }
                     size
@@ -1478,6 +1528,48 @@ pub mod wrist_ {
                     size
                 }
             }
+            /// A write that did not decode, so has no `id` to answer.
+            #[derive(Debug, Default, PartialEq, Clone, Copy)]
+            pub struct Malformed {}
+            impl Malformed {}
+            impl ::micropb::MessageDecode for Malformed {
+                fn decode<IMPL_MICROPB_READ: ::micropb::PbRead>(
+                    &mut self,
+                    decoder: &mut ::micropb::PbDecoder<IMPL_MICROPB_READ>,
+                    len: usize,
+                ) -> Result<(), ::micropb::DecodeError<IMPL_MICROPB_READ::Error>> {
+                    use ::micropb::{PbBytes, PbString, PbVec, PbMap, FieldDecode};
+                    let before = decoder.bytes_read();
+                    while decoder.bytes_read() - before < len {
+                        let tag = decoder.decode_tag()?;
+                        match tag.field_num() {
+                            0 => return Err(::micropb::DecodeError::ZeroField),
+                            _ => {
+                                decoder.skip_wire_value(tag.wire_type())?;
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+            }
+            impl ::micropb::MessageEncode for Malformed {
+                const MAX_SIZE: ::core::result::Result<usize, &'static str> = 'msg: {
+                    let mut max_size = 0;
+                    ::core::result::Result::Ok(max_size)
+                };
+                fn encode<IMPL_MICROPB_WRITE: ::micropb::PbWrite>(
+                    &self,
+                    encoder: &mut ::micropb::PbEncoder<IMPL_MICROPB_WRITE>,
+                ) -> Result<(), IMPL_MICROPB_WRITE::Error> {
+                    use ::micropb::{PbMap, FieldEncode};
+                    Ok(())
+                }
+                fn compute_size(&self) -> usize {
+                    use ::micropb::{PbMap, FieldEncode};
+                    let mut size = 0;
+                    size
+                }
+            }
             #[derive(Clone, Copy, PartialEq, Eq, Hash)]
             #[repr(transparent)]
             pub struct ErrorCode(pub i32);
@@ -1487,7 +1579,7 @@ pub mod wrist_ {
                 pub const Unspecified: Self = Self(0);
                 /// The request is not one this watch answers.
                 pub const Unsupported: Self = Self(1);
-                /// The request did not decode, or broke a rule of its message.
+                /// The request broke a rule of its message.
                 pub const Malformed: Self = Self(2);
                 /// No protocol version both peers speak.
                 pub const Protocol: Self = Self(3);

@@ -5,6 +5,8 @@
 // - A peer ignores fields it does not know. A watch answers a request it does not know with
 //   `Error { code: UNSUPPORTED }`.
 // - Features are discovered from `HelloReply`, never from a firmware version.
+// - Every string and repeated field ends its comment with its bound, "At most N bytes." or
+//   "At most N items."; a message past one is malformed. The Rust code is generated from these.
 
 syntax = "proto3";
 
@@ -12,7 +14,7 @@ package wrist.sync.v1;
 
 // Phone to watch, one per message on the control characteristic.
 message ToWatch {
-  // Chosen by the phone and echoed in the answer's `reply_to`. Not 0.
+  // Chosen by the phone and echoed in the reply's `to`.
   uint32 id = 1;
 
   oneof request {
@@ -23,8 +25,16 @@ message ToWatch {
 
 // Watch to phone, one per message on the events characteristic.
 message FromWatch {
-  // The `id` of the request this answers; 0 for an event the watch sends unasked.
-  uint32 reply_to = 1;
+  oneof kind {
+    Reply reply = 1;
+    Event event = 2;
+  }
+}
+
+// The answer to one request.
+message Reply {
+  // The `id` of the request.
+  uint32 to = 1;
 
   oneof body {
     HelloReply hello = 2;
@@ -33,10 +43,18 @@ message FromWatch {
   }
 }
 
+// Something the watch says unasked.
+message Event {
+  oneof body {
+    Malformed malformed = 15;
+  }
+}
+
 // The first request on every connection.
 message Hello {
-  // The client's name and version, for the watch's log, such as "Gadgetbridge" and "0.89.0".
+  // The client's name, for the watch's log, such as "Gadgetbridge". At most 64 bytes.
   string client = 1;
+  // The client's version, for the watch's log, such as "0.89.0". At most 64 bytes.
   string client_version = 2;
   // The protocol versions the client speaks, inclusive.
   uint32 protocol_min = 3;
@@ -46,18 +64,12 @@ message Hello {
 message HelloReply {
   // The protocol version chosen for this connection.
   uint32 protocol = 1;
-  // The firmware's version, such as "0.7.0".
+  // The firmware's version, such as "0.7.0". At most 64 bytes.
   string firmware = 2;
-  // The `ToWatch.request` field numbers this watch answers.
+  // The `ToWatch.request` field numbers this watch answers. At most 32 items.
   repeated uint32 requests = 3;
-  // The `FromWatch.body` field numbers this watch may send unasked.
+  // The `Event.body` field numbers this watch may send. At most 32 items.
   repeated uint32 events = 4;
-  Limits limits = 5;
-}
-
-message Limits {
-  // The longest encoded `ToWatch` the watch takes, in bytes.
-  uint32 max_message = 1;
 }
 
 message Ping {}
@@ -72,7 +84,7 @@ enum ErrorCode {
   ERROR_CODE_UNSPECIFIED = 0;
   // The request is not one this watch answers.
   UNSUPPORTED = 1;
-  // The request did not decode, or broke a rule of its message.
+  // The request broke a rule of its message.
   MALFORMED = 2;
   // No protocol version both peers speak.
   PROTOCOL = 3;
@@ -81,3 +93,6 @@ enum ErrorCode {
   // The watch cannot take it now; the same request may be sent again later.
   BUSY = 5;
 }
+
+// A write that did not decode, so has no `id` to answer.
+message Malformed {}

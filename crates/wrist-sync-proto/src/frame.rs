@@ -22,15 +22,37 @@ pub const CONTINUES: u8 = 0x02;
 /// `flags` bits that must be 0: all but [`MORE`] and [`CONTINUES`].
 pub const RESERVED: u8 = 0xFC;
 
-/// One frame, borrowing its payload.
+/// One frame, borrowing its payload; only [`Sender::frames`] and [`parse`] make one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Frame<'a> {
-    pub seq: u16,
-    pub flags: u8,
-    pub payload: &'a [u8],
+    seq: u16,
+    flags: u8,
+    payload: &'a [u8],
 }
 
-impl Frame<'_> {
+impl<'a> Frame<'a> {
+    #[must_use]
+    pub fn seq(&self) -> u16 {
+        self.seq
+    }
+
+    /// Whether the message goes on in the next frame.
+    #[must_use]
+    pub fn more(&self) -> bool {
+        self.flags & MORE != 0
+    }
+
+    /// Whether this frame goes on from the previous one.
+    #[must_use]
+    pub fn continues(&self) -> bool {
+        self.flags & CONTINUES != 0
+    }
+
+    #[must_use]
+    pub fn payload(&self) -> &'a [u8] {
+        self.payload
+    }
+
     /// The frame's encoded length.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -44,13 +66,10 @@ impl Frame<'_> {
     }
 
     /// Writes the frame to the start of `out`, returning its length, or `None` if `out` is shorter.
-    ///
-    /// # Panics
-    ///
-    /// If the payload is longer than `u16::MAX`, which [`Sender::frames`] never makes.
     pub fn write(&self, out: &mut [u8]) -> Option<usize> {
         let out = out.get_mut(..self.len())?;
-        let len = u16::try_from(self.payload.len()).expect("a payload fits u16");
+        #[allow(clippy::cast_possible_truncation)] // both makers bound a payload by u16
+        let len = self.payload.len() as u16;
         out[..2].copy_from_slice(&self.seq.to_le_bytes());
         out[2] = self.flags;
         out[3..HEADER].copy_from_slice(&len.to_le_bytes());
@@ -76,71 +95,99 @@ impl Sender {
         Self { next: seq }
     }
 
-    /// Splits `message` into frames of at most `room` bytes each, numbering them. An empty message
-    /// is one frame.
+    /// Splits `message` into frames of at most `room` bytes each, numbering them as they are taken.
+    /// An empty message is one frame. The sender is borrowed until the last frame is taken, so two
+    /// messages' frames cannot interleave.
     ///
     /// # Errors
     ///
     /// [`RoomTooSmall`] if `room` is [`HEADER`] or less.
-    pub fn frames<'m>(
-        &mut self,
+    pub fn frames<'s, 'm>(
+        &'s mut self,
         message: &'m [u8],
         room: usize,
-    ) -> Result<Frames<'m>, RoomTooSmall> {
-        let per_frame = room
-            .checked_sub(HEADER)
-            .filter(|&n| n > 0)
-            .ok_or(RoomTooSmall)?
-            .min(usize::from(u16::MAX));
-        let count = message.len().div_ceil(per_frame).max(1);
-        let first = self.next;
-        #[allow(clippy::cast_possible_truncation)] // seq wraps by design
-        {
-            self.next = self.next.wrapping_add(count as u16);
+    ) -> Result<Frames<'s, 'm>, RoomTooSmall> {
+        let per_frame = payload_room(room)?;
+        Ok(Frames { sender: self, message, per_frame, cursor: Cursor::new() })
+    }
+}
+
+/// The most payload a frame of `room` bytes carries.
+pub(crate) fn payload_room(room: usize) -> Result<usize, RoomTooSmall> {
+    room.checked_sub(HEADER)
+        .filter(|&n| n > 0)
+        .map(|n| n.min(usize::from(u16::MAX)))
+        .ok_or(RoomTooSmall)
+}
+
+/// How far through one message's frames a sender is, kept apart from the message.
+#[derive(Clone, Debug)]
+pub(crate) struct Cursor {
+    sent: usize,
+    started: bool,
+}
+
+impl Cursor {
+    pub(crate) const fn new() -> Self {
+        Self { sent: 0, started: false }
+    }
+
+    pub(crate) fn next<'m>(
+        &mut self,
+        sender: &mut Sender,
+        message: &'m [u8],
+        per_frame: usize,
+    ) -> Option<Frame<'m>> {
+        if self.started && self.sent == message.len() {
+            return None;
         }
-        Ok(Frames { message, per_frame, seq: first, sent: 0, count })
+        let end = (self.sent + per_frame).min(message.len());
+        let mut flags = 0;
+        if self.started {
+            flags |= CONTINUES;
+        }
+        if end < message.len() {
+            flags |= MORE;
+        }
+        let frame = Frame { seq: sender.next, flags, payload: &message[self.sent..end] };
+        sender.next = sender.next.wrapping_add(1);
+        self.sent = end;
+        self.started = true;
+        Some(frame)
+    }
+
+    fn left(&self, len: usize, per_frame: usize) -> usize {
+        if self.started {
+            (len - self.sent).div_ceil(per_frame)
+        } else {
+            len.div_ceil(per_frame).max(1)
+        }
     }
 }
 
 /// The frames of one message, in order; from [`Sender::frames`].
-#[derive(Clone, Debug)]
-pub struct Frames<'m> {
+#[derive(Debug)]
+pub struct Frames<'s, 'm> {
+    sender: &'s mut Sender,
     message: &'m [u8],
     per_frame: usize,
-    seq: u16,
-    sent: usize,
-    count: usize,
+    cursor: Cursor,
 }
 
-impl<'m> Iterator for Frames<'m> {
+impl<'m> Iterator for Frames<'_, 'm> {
     type Item = Frame<'m>;
 
     fn next(&mut self) -> Option<Frame<'m>> {
-        if self.sent == self.count {
-            return None;
-        }
-        let start = self.sent * self.per_frame;
-        let end = (start + self.per_frame).min(self.message.len());
-        let mut flags = 0;
-        if self.sent > 0 {
-            flags |= CONTINUES;
-        }
-        if self.sent + 1 < self.count {
-            flags |= MORE;
-        }
-        let frame = Frame { seq: self.seq, flags, payload: &self.message[start..end] };
-        self.seq = self.seq.wrapping_add(1);
-        self.sent += 1;
-        Some(frame)
+        self.cursor.next(self.sender, self.message, self.per_frame)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let left = self.count - self.sent;
+        let left = self.cursor.left(self.message.len(), self.per_frame);
         (left, Some(left))
     }
 }
 
-impl ExactSizeIterator for Frames<'_> {}
+impl ExactSizeIterator for Frames<'_, '_> {}
 
 /// What a [`Receiver`] makes of a write.
 #[derive(Debug, PartialEq, Eq)]
@@ -177,8 +224,8 @@ enum State {
     Skipping(u16),
 }
 
-/// Takes frames on one side of a connection and gives back whole messages of up to `N` bytes.
-/// Call [`Receiver::reset`] at each new connection.
+/// Takes frames on one side of a connection and gives back whole messages of up to `N` bytes. One
+/// per connection: frames numbered by an earlier connection's sender would be taken as repeats.
 #[derive(Debug)]
 pub struct Receiver<const N: usize> {
     buf: heapless::Vec<u8, N>,
@@ -196,11 +243,6 @@ impl<const N: usize> Receiver<N> {
     #[must_use]
     pub const fn new() -> Self {
         Self { buf: heapless::Vec::new(), state: State::Idle, last: None }
-    }
-
-    /// Forgets any message in progress and the last `seq` taken.
-    pub fn reset(&mut self) {
-        *self = Self::new();
     }
 
     /// Takes one write's frames, calling `on` for each message finished and each thing dropped, in

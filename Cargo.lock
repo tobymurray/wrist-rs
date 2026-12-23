@@ -2384,6 +2384,7 @@ dependencies = [
  "proptest",
  "prost",
  "prost-reflect",
+ "prost-types",
  "protox",
  "serde_json",
 ]

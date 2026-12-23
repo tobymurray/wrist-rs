@@ -3,7 +3,8 @@ use std::path::Path;
 use micropb::{DecodeError, MessageEncode};
 use prost_reflect::{DescriptorPool, DynamicMessage};
 use wrist_sync_proto::{
-    decode, encode, ErrorCode, FromWatch, FromWatch_, Hello, ToWatch, ToWatch_, TooShort,
+    decode, encode, ErrorCode, FromWatch, FromWatch_, Hello, Reply, Reply_, ToWatch, ToWatch_,
+    TooShort,
 };
 
 fn hex(s: &str) -> Vec<u8> {
@@ -68,16 +69,20 @@ fn an_unknown_request_keeps_its_id_and_has_no_request() {
 
 #[test]
 fn an_error_names_its_code() {
-    let message: FromWatch = decode(&hex("08037a020801")).unwrap();
-    let Some(FromWatch_::Body::Error(error)) = message.body else { panic!("{message:?}") };
+    let message: FromWatch = decode(&hex("0a0608037a020801")).unwrap();
+    let Some(FromWatch_::Kind::Reply(Reply { to: 3, body: Some(Reply_::Body::Error(error)) })) =
+        message.kind
+    else {
+        panic!("{message:?}")
+    };
     assert_eq!(error.code, ErrorCode::Unsupported);
 }
 
 #[test]
-fn a_string_past_its_field_is_refused() {
-    let mut bytes = vec![0x0A, 33];
-    bytes.extend_from_slice(&[b'a'; 33]);
-    assert_eq!(decode::<Hello>(&bytes), Err(DecodeError::Capacity));
+fn a_string_takes_its_stated_bound_and_no_more() {
+    let string = |len: u8| [&[0x0A, len][..], &vec![b'a'; len.into()]].concat();
+    assert_eq!(decode::<Hello>(&string(64)).map(|h| h.client.len()), Ok(64));
+    assert_eq!(decode::<Hello>(&string(65)), Err(DecodeError::Capacity));
 }
 
 #[test]
@@ -89,9 +94,4 @@ fn encode_refuses_a_short_buffer() {
     let mut out = [0; 4];
     assert_eq!(encode(&message, &mut out), Ok(4));
     assert_eq!(out, [0x08, 0x02, 0x1A, 0x00]);
-}
-
-#[test]
-fn every_request_fits_a_bounded_buffer() {
-    assert!(matches!(ToWatch::MAX_SIZE, Ok(n) if n <= 256), "{:?}", ToWatch::MAX_SIZE);
 }

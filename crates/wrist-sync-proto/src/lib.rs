@@ -8,7 +8,8 @@
 //!
 //! Each side sends protobuf messages, [`ToWatch`] and [`FromWatch`], in [`frame`]s; the schema,
 //! `proto/wrist_sync.proto`, is what clients in other languages generate their code from and
-//! states the rules for growing it.
+//! states the rules for growing it. [`link::Watch`] and [`link::Phone`] are the two ends of a
+//! connection, built from those parts.
 //!
 //! `vectors/` holds encoded messages and frames beside what they decode to, for checking another
 //! implementation against this one.
@@ -20,8 +21,16 @@
 struct ReadmeDoctests;
 
 pub mod frame;
+pub mod link;
 
-#[allow(clippy::all, clippy::pedantic, missing_docs, nonstandard_style, unused)]
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    irrefutable_let_patterns,
+    missing_docs,
+    nonstandard_style,
+    unused
+)]
 #[rustfmt::skip]
 mod generated;
 

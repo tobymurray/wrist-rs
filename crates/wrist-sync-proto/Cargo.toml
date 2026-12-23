@@ -13,6 +13,7 @@ micropb = { version = "0.8", default-features = false, features = ["encode", "de
 [dev-dependencies]
 micropb-gen = "0.8"
 prost = "0.14"
+prost-types = "0.14"
 prost-reflect = { version = "0.16", features = ["serde"] }
 protox = "0.10"
 proptest = { version = "1.11.0", default-features = false, features = ["std"] }

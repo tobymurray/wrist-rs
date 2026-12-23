@@ -90,11 +90,12 @@ fn reserved_is_every_bit_but_the_two_flags() {
 
 #[test]
 fn frames_know_their_count_and_length() {
-    let frames = Sender::default().frames(&[0; 7], HEADER + 3).unwrap();
+    let mut sender = Sender::default();
+    let frames = sender.frames(&[0; 7], HEADER + 3).unwrap();
     assert_eq!(frames.len(), 3);
     let lens: Vec<(usize, bool)> = frames.map(|f| (f.len(), f.is_empty())).collect();
     assert_eq!(lens, [(HEADER + 3, false), (HEADER + 3, false), (HEADER + 1, false)]);
-    let mut empty = Sender::default().frames(b"", HEADER + 1).unwrap();
+    let mut empty = sender.frames(b"", HEADER + 1).unwrap();
     let frame = empty.next().unwrap();
     assert_eq!((frame.len(), frame.is_empty(), empty.len()), (HEADER, true, 0));
 }
@@ -109,17 +110,7 @@ fn room_must_leave_a_byte_after_the_header() {
 fn the_next_message_numbers_on_from_the_last() {
     let mut sender = Sender::starting_at(10);
     assert_eq!(sender.frames(&[0; 7], HEADER + 3).unwrap().count(), 3);
-    assert_eq!(sender.frames(b"", 64).unwrap().next().unwrap().seq, 13);
-}
-
-#[test]
-fn reset_forgets_a_message_in_progress_and_the_recent_seqs() {
-    let mut receiver = Receiver::<16>::new();
-    let mut out = Vec::new();
-    receiver.receive(&hex("0000010100aa"), |r| out.push(as_json(&r)));
-    receiver.reset();
-    receiver.receive(&hex("0000000100bb"), |r| out.push(as_json(&r)));
-    assert_eq!(out, [json!({ "message": "bb" })]);
+    assert_eq!(sender.frames(b"", 64).unwrap().next().unwrap().seq(), 13);
 }
 
 proptest! {

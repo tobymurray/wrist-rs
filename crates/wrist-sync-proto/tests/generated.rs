@@ -1,9 +1,46 @@
 //! `src/generated.rs` is committed so building needs no protobuf compiler, and must equal
-//! `micropb-gen`'s output for the schema; `WRIST_SYNC_PROTO_BLESS=1` rewrites it.
+//! `micropb-gen`'s output for the schema, with each field's bound taken from its comment;
+//! `WRIST_SYNC_PROTO_BLESS=1` rewrites it.
 
 use std::path::Path;
 
 use prost::Message as _;
+use prost_types::field_descriptor_proto::{Label, Type};
+use prost_types::FileDescriptorSet;
+
+/// Field 4 of `FileDescriptorProto` and field 2 of `DescriptorProto`, for source locations.
+const MESSAGE_TYPE: i32 = 4;
+const FIELD: i32 = 2;
+
+fn bound(comment: &str, unit: &str) -> Option<u32> {
+    let rest = comment.trim_end().strip_suffix(&format!(" {unit}."))?;
+    rest.rsplit_once("At most ")?.1.parse().ok()
+}
+
+/// Every string and repeated field's path and bound, from the sentence that ends its comment.
+fn bounds(fdset: &FileDescriptorSet) -> Vec<(String, micropb_gen::Config)> {
+    let file = &fdset.file[0];
+    let info = file.source_code_info.as_ref().expect("source info");
+    let comment = |m: usize, f: usize| {
+        let path = [MESSAGE_TYPE, i32::try_from(m).unwrap(), FIELD, i32::try_from(f).unwrap()];
+        info.location.iter().find(|l| l.path == path).and_then(|l| l.leading_comments.clone())
+    };
+    let mut out = Vec::new();
+    for (m, message) in file.message_type.iter().enumerate() {
+        for (f, field) in message.field.iter().enumerate() {
+            let path = format!(".{}.{}.{}", file.package(), message.name(), field.name());
+            let text = comment(m, f).unwrap_or_default();
+            if field.label() == Label::Repeated {
+                let n = bound(&text, "items").unwrap_or_else(|| panic!("{path}: no item bound"));
+                out.push((path, micropb_gen::Config::new().max_len(n)));
+            } else if matches!(field.r#type(), Type::String | Type::Bytes) {
+                let n = bound(&text, "bytes").unwrap_or_else(|| panic!("{path}: no byte bound"));
+                out.push((path, micropb_gen::Config::new().max_bytes(n)));
+            }
+        }
+    }
+    out
+}
 
 #[test]
 fn generated_code_matches_the_schema() {
@@ -18,7 +55,9 @@ fn generated_code_matches_the_schema() {
 
     let mut generator = micropb_gen::Generator::new();
     generator.use_container_heapless();
-    generator.configure(".", micropb_gen::Config::new().max_len(16).max_bytes(32));
+    for (path, config) in bounds(&fdset) {
+        generator.configure(&path, config);
+    }
     let out_path = scratch.join("generated.rs");
     generator.compile_fdset_file(&fdset_path, &out_path).expect("micropb-gen");
     let generated = format!(
