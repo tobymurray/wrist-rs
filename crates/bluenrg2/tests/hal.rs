@@ -1,6 +1,7 @@
 //! The `ACI_HAL` reads' return parameters, decoded.
 
 use bluenrg2::hal::{link_status, updater_version, AnchorPeriod, FirmwareDetails, LinkStatus};
+use bluenrg2::ConnHandle;
 
 const FIRMWARE: [u8; 14] = [2, 1, 0, 0x02, 0x34, 0x12, 2, 2, 1, 0, 0x0F, 0x00, 0x31, 0x09];
 
@@ -71,17 +72,16 @@ fn link_status_is_eight_states_then_eight_handles_little_endian() {
 
 #[test]
 fn a_link_is_found_by_its_handle_among_the_connected() {
-    // An idle place's 0xFFFF and a handle left where no link is connected are never matched.
+    // A handle left where no link is connected is not matched.
     let mut p = vec![2, 2, 1, 0, 0, 0, 0, 0];
     for h in [0x0805u16, 0x0804, 0x0801, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF] {
         p.extend(h.to_le_bytes());
     }
     let links = LinkStatus::decode(&p).unwrap();
-    assert_eq!(links.index(0x0805), Some(0));
-    assert_eq!(links.index(0x0804), Some(1));
-    assert_eq!(links.index(0x0801), None);
-    assert_eq!(links.index(0xFFFF), None);
+    assert_eq!(links.index(ConnHandle::new(0x0805)), Some(0));
+    assert_eq!(links.index(ConnHandle::new(0x0804)), Some(1));
+    assert_eq!(links.index(ConnHandle::new(0x0801)), None);
     p[3] = link_status::CENTRAL;
     p.splice(14..16, 0x0807u16.to_le_bytes());
-    assert_eq!(LinkStatus::decode(&p).unwrap().index(0x0807), Some(3));
+    assert_eq!(LinkStatus::decode(&p).unwrap().index(ConnHandle::new(0x0807)), Some(3));
 }

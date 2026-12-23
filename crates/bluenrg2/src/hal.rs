@@ -2,6 +2,8 @@
 //! `ACI_HAL_GET_FIRMWARE_DETAILS`, `ACI_HAL_GET_UPDATER_VERSION`, `ACI_HAL_GET_ANCHOR_PERIOD` and
 //! `ACI_HAL_GET_LINK_STATUS`. Layouts from ST's `bluenrg1_types.h`.
 
+use crate::ConnHandle;
+
 /// `ACI_HAL_GET_FIRMWARE_DETAILS`'s return parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -115,10 +117,10 @@ impl LinkStatus {
 
     /// Where the connection `handle` is among the links.
     #[must_use]
-    pub fn index(&self, handle: u16) -> Option<usize> {
+    pub fn index(&self, handle: ConnHandle) -> Option<usize> {
         (0..LINKS).find(|&i| {
             matches!(self.link_status[i], link_status::PERIPHERAL | link_status::CENTRAL)
-                && self.link_connection_handle[i] == handle
+                && self.link_connection_handle[i] == handle.raw()
         })
     }
 }

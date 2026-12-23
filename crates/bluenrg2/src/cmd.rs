@@ -14,11 +14,11 @@
 //! ```
 //! use bluenrg2::bt_hci::cmd::{Cmd, Error, SyncCmd};
 //! use bluenrg2::bt_hci::controller::ControllerCmdSync;
-//! use bluenrg2::cmd::{AciGattAddService, AciGattInit, ServiceType};
+//! use bluenrg2::cmd::{AciGattAddService, AciGattInit, ServiceHandle, ServiceType};
 //! use bluenrg2::{BleStatus, Uuid};
 //!
-//! /// The handle of a primary Heart Rate service of up to four attributes.
-//! async fn heart_rate<C>(chip: &C) -> Result<u16, BleStatus>
+//! /// Adds a primary Heart Rate service of up to four attributes.
+//! async fn heart_rate<C>(chip: &C) -> Result<ServiceHandle, BleStatus>
 //! where
 //!     C: ControllerCmdSync<AciGattInit> + ControllerCmdSync<AciGattAddService>,
 //! {
@@ -165,6 +165,8 @@ longest! {
     [<const US: u32>] Duration<US>: 2,
     [] ConnHandle: 2,
     [] DisconnectReason: 1,
+    [] ServiceHandle: 2,
+    [] CharHandle: 2,
 }
 
 /// `WriteHci` from the bytes `$part`s give, in order, `$max` at the most.
@@ -337,7 +339,8 @@ macro_rules! reply {
     ($ty:ty { $($field:ty),+ }) => {
         // No padding, and any bytes are a value.
         const _: () = assert!(size_of::<$ty>() == 0 $(+ size_of::<$field>())+);
-        // SAFETY: `repr(C)`, integers and arrays of integers only, and unpadded by the assertion.
+        // SAFETY: `repr(C)` or `repr(transparent)`, integers and arrays or wrappers of them only, and
+        // unpadded by the assertion.
         unsafe impl FixedSizeValue for $ty {
             fn is_valid(_: &[u8]) -> bool {
                 true
@@ -346,18 +349,62 @@ macro_rules! reply {
     };
 }
 
+/// A service of the chip's own server, by its declaration's attribute handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(transparent)]
+pub struct ServiceHandle(u16);
+
+impl ServiceHandle {
+    #[must_use]
+    pub const fn new(declaration: u16) -> Self {
+        Self(declaration)
+    }
+
+    #[must_use]
+    pub const fn raw(self) -> u16 {
+        self.0
+    }
+}
+
+/// A characteristic of the chip's own server, by its declaration's attribute handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(transparent)]
+pub struct CharHandle(u16);
+
+impl CharHandle {
+    #[must_use]
+    pub const fn new(declaration: u16) -> Self {
+        Self(declaration)
+    }
+
+    #[must_use]
+    pub const fn raw(self) -> u16 {
+        self.0
+    }
+
+    /// Its value's attribute handle, the one events name: the declaration's next.
+    #[must_use]
+    pub const fn value(self) -> u16 {
+        self.0.wrapping_add(1)
+    }
+}
+
 /// The handles `ACI_GAP_INIT` gives the GAP service it adds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(C)]
 #[non_exhaustive]
 pub struct GapHandles {
-    pub service: u16,
-    pub device_name: u16,
-    pub appearance: u16,
+    pub service: ServiceHandle,
+    pub device_name: CharHandle,
+    pub appearance: CharHandle,
 }
 
-reply!(GapHandles { u16, u16, u16 });
+reply!(ServiceHandle { u16 });
+reply!(CharHandle { u16 });
+reply!(GapHandles { ServiceHandle, CharHandle, CharHandle });
 reply!(FirmwareDetails { [u8; 3], u8, u16, [u8; 3], u8, u16, u16 });
 reply!(AnchorPeriod { u32, u32 });
 reply!(LinkStatus { [u8; 8], [u16; 8] });
@@ -753,18 +800,18 @@ aci! {
     AciGattInit = ACI_GATT_INIT (())
 }
 aci! {
-    /// `ACI_GATT_ADD_SERVICE`, which returns the service's handle.
+    /// `ACI_GATT_ADD_SERVICE`.
     AciGattAddService = ACI_GATT_ADD_SERVICE AciGattAddServiceParams {
         uuid: Uuid,
         service_type: ServiceType,
         /// Room for the service's attributes, its declaration among them.
         max_attribute_records: u8,
-    } (u16)
+    } (ServiceHandle)
 }
 aci! {
-    /// `ACI_GATT_ADD_CHAR`, which returns the declaration's handle; the value's is the next.
+    /// `ACI_GATT_ADD_CHAR`.
     AciGattAddChar = ACI_GATT_ADD_CHAR AciGattAddCharParams {
-        service: u16,
+        service: ServiceHandle,
         uuid: Uuid,
         /// The value's longest length, in bytes.
         value_len: u16,
@@ -775,14 +822,13 @@ aci! {
         enc_key_size: u8,
         /// Whether the value's length varies ([`value_length`](crate::value_length)).
         variable_length: bool,
-    } (u16)
+    } (CharHandle)
 }
 aci! {
     /// `ACI_GATT_ADD_CHAR_DESC`, which returns the descriptor's handle.
     AciGattAddCharDesc<'a> = ACI_GATT_ADD_CHAR_DESC AciGattAddCharDescParams {
-        service: u16,
-        /// The characteristic's declaration.
-        characteristic: u16,
+        service: ServiceHandle,
+        characteristic: CharHandle,
         uuid: Uuid,
         /// The value's longest length, in bytes.
         value_max_len: u8,
@@ -799,9 +845,8 @@ aci! {
 aci! {
     /// `ACI_GATT_SET_DESC_VALUE`.
     AciGattSetDescValue<'a> = ACI_GATT_SET_DESC_VALUE AciGattSetDescValueParams {
-        service: u16,
-        /// The characteristic's declaration.
-        characteristic: u16,
+        service: ServiceHandle,
+        characteristic: CharHandle,
         descriptor: u16,
         offset: u16,
         value: Value<'a, 246>,
@@ -834,9 +879,8 @@ aci! {
 aci! {
     /// `ACI_GATT_UPDATE_CHAR_VALUE`: sets a value, and sends it to every subscribed peer.
     AciGattUpdateCharValue<'a> = ACI_GATT_UPDATE_CHAR_VALUE AciGattUpdateCharValueParams {
-        service: u16,
-        /// The characteristic's declaration.
-        characteristic: u16,
+        service: ServiceHandle,
+        characteristic: CharHandle,
         offset: u8,
         value: Value<'a, 249>,
     } (())
@@ -847,9 +891,8 @@ aci! {
         = ACI_GATT_UPDATE_CHAR_VALUE_EXT AciGattUpdateCharValueExtParams {
         /// The link to notify.
         handle: ConnHandle,
-        service: u16,
-        /// The characteristic's declaration.
-        characteristic: u16,
+        service: ServiceHandle,
+        characteristic: CharHandle,
         /// One of [`update_type`](crate::update_type).
         update_type: u8,
         /// The whole value's length.
