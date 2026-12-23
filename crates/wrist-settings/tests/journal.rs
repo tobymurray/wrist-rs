@@ -1,8 +1,7 @@
 use wrist_flash::nor::fake::{FakeError, FakeFlash, Tear};
 use wrist_flash::plan::crc32;
-use wrist_logic::time::alarm::{Alarm, Found};
 use wrist_logic::wear::WearOrientation;
-use wrist_settings::{AlarmPreference, Error, Preferences, Store, Strap, RECORD_QUADS, SLOTS};
+use wrist_settings::{Error, Preferences, Store, Strap, RECORD_QUADS, SLOTS};
 
 const QUADS: usize = RECORD_QUADS as usize;
 
@@ -11,7 +10,7 @@ fn recover(f: &mut FakeFlash) -> Store {
 }
 
 fn save(s: &mut Store, f: &mut FakeFlash, p: Preferences) -> Result<(), Error<FakeError>> {
-    if let Some(mut w) = s.begin(p)? {
+    if let Some(mut w) = s.begin(p) {
         while !w.step(s, f)? {}
     }
     Ok(())
@@ -20,8 +19,7 @@ fn save(s: &mut Store, f: &mut FakeFlash, p: Preferences) -> Result<(), Error<Fa
 fn preference(n: u16) -> Preferences {
     Preferences {
         radio: n.is_multiple_of(2),
-        strap: Some(Strap { addr: [1, 2, 3, 4, 5, 6], random: true }),
-        alarm: Some(AlarmPreference { at: n % 1440, on: true }),
+        strap: Some(Strap { addr: [n.to_le_bytes()[0], n.to_le_bytes()[1], 3, 4, 5, 6], random: true }),
         wear: WearOrientation::LeftWrist,
     }
 }
@@ -173,17 +171,11 @@ fn invalid_fields_with_valid_crc_are_rejected() {
     let mut f = FakeFlash::new(2, 1);
     let mut s = recover(&mut f);
     save(&mut s, &mut f, preference(1)).unwrap();
-    for (offset, byte) in [(16, 2), (17, 3), (24, 2), (25, 2), (27, 255), (28, 3), (29, 1), (31, 1)] {
+    for (offset, byte) in [(16, 2), (17, 3), (24, 3), (25, 1), (31, 1)] {
         let mut bad = f.clone();
         rewrite(&mut bad, 0, 0, |b| b[offset] = byte);
         assert_eq!(recover(&mut bad).damaged(), 1, "byte {offset}");
     }
-    assert!(s
-        .begin::<()>(Preferences {
-            alarm: Some(AlarmPreference { at: 1440, on: true }),
-            ..preference(1)
-        })
-        .is_err());
 }
 
 #[test]
@@ -202,18 +194,6 @@ fn every_wear_survives_a_restart_and_only_a_change_writes() {
 }
 
 #[test]
-fn a_record_from_before_the_wear_reads_as_the_left_wrist() {
-    let mut f = FakeFlash::new(2, 1);
-    let mut s = recover(&mut f);
-    save(&mut s, &mut f, Preferences { wear: WearOrientation::Inverted180, ..preference(7) })
-        .unwrap();
-    rewrite(&mut f, 0, 0, |b| b[28] = 0);
-    let got = recover(&mut f);
-    assert_eq!(got.damaged(), 0);
-    assert_eq!(got.value(), preference(7));
-}
-
-#[test]
 fn the_highest_sequence_wins_and_a_failed_write_never_reuses_one() {
     let mut f = FakeFlash::new(2, 1);
     let mut s = recover(&mut f);
@@ -229,7 +209,7 @@ fn the_highest_sequence_wins_and_a_failed_write_never_reuses_one() {
     f.make_unreadable(0, 2 * RECORD_QUADS);
     let mut s = recover(&mut f);
     assert_eq!(s.value(), preference(2));
-    let mut w = s.begin::<FakeError>(preference(4)).unwrap().unwrap();
+    let mut w = s.begin(preference(4)).unwrap();
     f.fail_after(1);
     assert!(w.step(&mut s, &mut f).is_err());
     save(&mut s, &mut f, preference(4)).unwrap();
@@ -255,25 +235,11 @@ fn a_flash_error_fails_only_that_write() {
 }
 
 #[test]
-fn alarm_restores_live_state_without_a_second_ring() {
-    let p = preference(420);
-    let a = Alarm { spent: true, missed: false, ..Alarm::new(7, 0).unwrap() };
-    let restored = p.live_alarm(Some(a), Some(421)).unwrap();
-    assert_eq!(restored, a);
-    assert_eq!(restored.check(421, 0).0, Found::Nothing);
-    assert_eq!(p.live_alarm(None, Some(421)).unwrap().check(421, 0).0, Found::Nothing);
-    let fresh = p.alarm.unwrap().live(None);
-    assert_eq!(p.live_alarm(None, None), Some(fresh));
-    assert!(!fresh.spent && !fresh.missed);
-    assert_eq!(Preferences::default().live_alarm(Some(a), Some(421)), None);
-}
-
-#[test]
 fn golden_record_has_a_stable_byte_envelope() {
     let mut f = FakeFlash::new(2, 1);
     let mut s = recover(&mut f);
     save(&mut s, &mut f, Preferences { radio: true, ..Preferences::default() }).unwrap();
-    assert_eq!(f.raw(0, 0).unwrap(), b"WRST\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+    assert_eq!(f.raw(0, 0).unwrap(), b"WRST\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
     assert_eq!(
         f.raw(0, 1).unwrap(),
         b"\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
@@ -293,7 +259,7 @@ fn reset_after_commit_before_acknowledgement_recovers_the_complete_new_value() {
     let mut f = FakeFlash::new(2, 1);
     let mut s = recover(&mut f);
     save(&mut s, &mut f, preference(1)).unwrap();
-    let mut w = s.begin::<FakeError>(preference(2)).unwrap().unwrap();
+    let mut w = s.begin(preference(2)).unwrap();
     for _ in 0..RECORD_QUADS {
         assert!(!w.step(&mut s, &mut f).unwrap());
     }
@@ -335,7 +301,7 @@ fn failed_readback_never_publishes_unverified_ram_state() {
     let mut f = FakeFlash::new(2, 1);
     let mut s = recover(&mut f);
     save(&mut s, &mut f, preference(1)).unwrap();
-    let mut w = s.begin::<FakeError>(preference(2)).unwrap().unwrap();
+    let mut w = s.begin(preference(2)).unwrap();
     for _ in 0..RECORD_QUADS {
         assert!(!w.step(&mut s, &mut f).unwrap());
     }
@@ -345,7 +311,7 @@ fn failed_readback_never_publishes_unverified_ram_state() {
     assert_eq!(recover(&mut f).value(), preference(1));
 
     let mut s = recover(&mut f);
-    let mut w = s.begin::<FakeError>(preference(3)).unwrap().unwrap();
+    let mut w = s.begin(preference(3)).unwrap();
     assert!(!w.step(&mut s, &mut f).unwrap()); // Erase the other page.
     f.make_unreadable(1, 200);
     loop {
@@ -364,7 +330,7 @@ fn a_write_that_committed_but_failed_readback_is_not_assumed_lost() {
     let mut f = FakeFlash::new(2, 1);
     let mut s = recover(&mut f);
     save(&mut s, &mut f, preference(1)).unwrap();
-    let mut w = s.begin::<FakeError>(preference(2)).unwrap().unwrap();
+    let mut w = s.begin(preference(2)).unwrap();
     for _ in 0..RECORD_QUADS {
         assert!(!w.step(&mut s, &mut f).unwrap());
     }
@@ -415,7 +381,7 @@ fn a_write_over_an_unreadable_journal_outranks_the_record_it_could_not_read() {
     assert_eq!(s.selected().unwrap().sequence, 2);
     // A reset just after the next write erased page 0 leaves page 1 the only record.
     let mut s = recover(&mut f);
-    let mut w = s.begin::<FakeError>(preference(3)).unwrap().unwrap();
+    let mut w = s.begin(preference(3)).unwrap();
     assert!(!w.step(&mut s, &mut f).unwrap());
     f.raw(1, 0).unwrap()[0] ^= 1;
     let mut s = recover(&mut f);

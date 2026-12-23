@@ -44,7 +44,9 @@ class Lines(unittest.TestCase):
         self.assertFalse(wrist_time.replied('[rtc] set; running from LSE\n', ()))
         self.assertTrue(wrist_time.replied(both, ()))
         self.assertFalse(wrist_time.replied(both, ('alarm 07:30',)))
+        self.assertFalse(wrist_time.replied('[alarm] ringing\n' + both, ('alarm 07:30',)))
         self.assertTrue(wrist_time.replied(both + '[alarm] 07:30 on\n', ('alarm 07:30',)))
+        self.assertTrue(wrist_time.replied(both + '[alarm] usage: alarm [HH:MM]\n', ('alarm 07:30',)))
 
 
 class ReadBack(unittest.TestCase):

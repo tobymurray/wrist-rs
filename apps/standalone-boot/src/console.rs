@@ -575,14 +575,14 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
     match cmd.strip_suffix(b" ").unwrap_or(cmd) {
         b"help" | b"?" => {
             uart.write_line(
-                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM|on|off|test|wake-test <s>] power [gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select>|pin <tl|bl|tr|br> [long] wear [left|mirrored|inverted] modules [force view|link1] haptic [tap|restart|alarm|stop] flash survey|ecc-test|log-test gps workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
+                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM [once|daily|weekdays|weekends]|on HH:MM|off [HH:MM]|del HH:MM|test|wake-test <s>] power [gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select>|pin <tl|bl|tr|br> [long] wear [left|mirrored|inverted] modules [force view|link1] haptic [tap|restart|alarm|stop] flash survey|ecc-test|log-test gps workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
             );
             uart.pace().await;
             uart.write_line("[usb]   boot: the loader's state word; update: stream a new application (tools/wrist-update.py)");
             uart.write_line("[usb]   update revert: put back the image the last kept update replaced; reset to apply, and it keeps itself as an update does");
             uart.write_line("[usb]   time set: the calendar in local time (tools/wrist-time.py sends the host's)");
             uart.write_line("[usb]   time zone: minutes east of UTC, then up to two changes as UTC seconds since 1970 and the new offset");
-            uart.write_line("[usb]   alarm: one a day at a local HH:MM, rung on the face and the motor; on and off keep the time; test rings it now; wake-test times RTC alarm A's interrupt");
+            uart.write_line("[usb]   alarm: bare, every alarm; at a local HH:MM, rung on the face and the motor, once unless said; on and off keep it, off alone turns off every one; test rings now; wake-test times RTC alarm A's interrupt");
             uart.write_line("[usb]   report: the full report (clocks, RTC, USB registers and log), written in pieces");
             uart.write_line("[usb]   reset: software reset; hold SW2 (top-right, the power button) through it for the bootloader's USB mode");
             uart.write_line("[usb]   log since <n>: the console's output kept in RAM from position n, each line after the uptime it began at; ends with the next read's n");
@@ -637,12 +637,13 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             match crate::rtc::parse_civil(text) {
                 None => uart.write_line("[rtc] usage: time set YYYY-MM-DD HH:MM:SS (24-hour)"),
                 Some(civil) => {
+                    let before = crate::rtc::now_minute();
                     match crate::rtc::start().and_then(|src| crate::rtc::set(civil).map(|()| src)) {
                         Ok(src) => {
                             crate::rtc::note_set(crate::rtc::Source::Host, civil);
                             // A bare `time set` says nothing about the zone; `time zone` follows it.
                             crate::rtc::clear_zone();
-                            crate::alarm::clock_set(civil);
+                            crate::alarm::clock_set(before, civil);
                             uart.write_str("[rtc] set; running from ");
                             uart.write_line(src);
                         }

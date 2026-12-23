@@ -15,7 +15,7 @@ use wrist_flash::plan::{PAGE_SIZE_U32, QUADWORD};
 const QUAD_BYTES: u32 = 16;
 const _: () = assert!(QUAD_BYTES as usize == QUADWORD);
 const _: () = assert!(WORKOUT_LOG.0.pages().len() <= wrist_workout::MAX_PAGES);
-const _: () = assert!(SETTINGS.0.pages().len() == 2);
+const _: () = assert!(SETTINGS.0.pages().len() == 2 && ALARMS.0.pages().len() == 2);
 
 static REGION: Mutex<CriticalSectionRawMutex, RefCell<Option<Bank2Region<'static, Blocking>>>> =
     Mutex::new(RefCell::new(None));
@@ -51,6 +51,8 @@ pub struct Region(layout::Erasable<layout::AtAnyTime>);
 pub const SETTINGS: Region = Region(layout::Erasable::SETTINGS);
 
 pub const WORKOUT_LOG: Region = Region(layout::Erasable::WORKOUT_LOG);
+
+pub const ALARMS: Region = Region(layout::Erasable::ALARMS);
 
 impl Region {
     /// Page `page` of the region as a page of bank 2.

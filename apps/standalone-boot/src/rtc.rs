@@ -51,7 +51,7 @@ const SRC_NONE: u8 = 0;
 const SRC_LSE: u8 = 1;
 const SRC_LSI: u8 = 2;
 
-pub use wrist_logic::time::alarm::Alarm;
+use wrist_logic::time::alarms::{Checked, Minute};
 use wrist_logic::time::backup::{self, Flags, Reference};
 pub use wrist_logic::time::zone::{Change, Zone};
 pub use wrist_logic::time::{civil_of_seconds, parse_civil, seconds_of, Civil};
@@ -270,7 +270,7 @@ pub struct Snapshot {
     dr: u32,
     zone: Option<Zone>,
     last_set: Option<(Source, Civil)>,
-    alarm: u32,
+    checked: u32,
 }
 
 /// The report's lines after [`write_clocks`], in order; a change the zone lacks prints nothing.
@@ -279,11 +279,11 @@ pub enum Piece {
     Zone,
     Change(usize),
     LastSet,
-    Alarm,
+    Alarms,
     Calendar,
 }
 
-pub const PIECES: [Piece; 6] = [Piece::Zone, Piece::Change(0), Piece::Change(1), Piece::LastSet, Piece::Alarm, Piece::Calendar];
+pub const PIECES: [Piece; 6] = [Piece::Zone, Piece::Change(0), Piece::Change(1), Piece::LastSet, Piece::Alarms, Piece::Calendar];
 
 /// One of the report's [`PIECES`], as `snapshot` read it; whether it printed a line.
 pub fn write_piece(uart: Uart, snapshot: &Snapshot, piece: Piece) -> bool {
@@ -294,14 +294,14 @@ pub fn write_piece(uart: Uart, snapshot: &Snapshot, piece: Piece) -> bool {
             None => return false,
         },
         Piece::LastSet => write_last_set(uart, snapshot.last_set),
-        Piece::Alarm => write_alarm(uart, snapshot.alarm),
+        Piece::Alarms => write_alarms(uart, snapshot.checked),
         Piece::Calendar => write_calendar(uart, snapshot),
     }
     true
 }
 
 /// The backup domain's clocks and the calendar's control registers; returns the calendar read
-/// with the zone, last-set and alarm records.
+/// with the zone and last-set records and the alarms' register.
 pub fn write_clocks(uart: Uart) -> Snapshot {
     use wrist_flash::vectors::{MAILBOX_BDCR, MAILBOX_MAGIC, MAILBOX_TAG};
     if unsafe { read32(MAILBOX_MAGIC) } == MAILBOX_TAG {
@@ -346,12 +346,12 @@ pub fn write_clocks(uart: Uart) -> Snapshot {
     let ssr = unsafe { read32(RTC_SSR) };
     let tr = unsafe { read32(RTC_TR) };
     let dr = unsafe { read32(RTC_DR) };
-    let (zone, last_set, alarm) = (zone(), last_set(), alarm_word());
+    let (zone, last_set, checked) = (zone(), last_set(), checked_word());
     uart.write_reg("  RTC_ICSR  = ", icsr);
     uart.write_reg("  RTC_PRER  = ", prer);
     uart.write_reg("  RTC_CR    = ", cr);
     uart.write_reg("  TAMP_BKP0R= ", unsafe { read32(TAMP_BKP0R) });
-    Snapshot { icsr, ssr, tr, dr, zone, last_set, alarm }
+    Snapshot { icsr, ssr, tr, dr, zone, last_set, checked }
 }
 
 /// The zone line, `None` when there is no record.
@@ -388,9 +388,9 @@ fn write_last_set(uart: Uart, last_set: Option<(Source, Civil)>) {
     }
 }
 
-fn write_alarm(uart: Uart, word: u32) {
-    uart.write_str("  alarm     : ");
-    crate::alarm::write_word(uart, word);
+fn write_alarms(uart: Uart, word: u32) {
+    uart.write_str("  alarms    : ");
+    crate::alarm::write_checked(uart, word);
     uart.write_line("");
 }
 
@@ -510,24 +510,25 @@ pub fn set_zone(z: &Zone) {
     }
 }
 
-/// The alarm's register as it stands.
+/// The alarms' register as it stands.
 #[must_use]
-pub fn alarm_word() -> u32 {
-    bkp(backup::ALARM)
+pub fn checked_word() -> u32 {
+    bkp(backup::ALARMS)
 }
 
-/// The alarm with its live spent and missed flags.
+/// How far the alarms have been checked, and whether one was missed.
 #[must_use]
-pub fn alarm() -> Option<Alarm> {
-    Alarm::decode(alarm_word())
+pub fn checked() -> Option<Checked> {
+    Checked::decode(checked_word())
 }
 
-pub fn set_alarm(a: Alarm) {
-    set_bkp(backup::ALARM, a.encode());
+pub fn set_checked(c: Checked) {
+    set_bkp(backup::ALARMS, c.encode());
 }
 
-pub fn clear_alarm() {
-    set_bkp(backup::ALARM, 0);
+#[must_use]
+pub fn now_minute() -> Option<Minute> {
+    now_civil().and_then(Minute::of)
 }
 
 pub fn clear_zone() {

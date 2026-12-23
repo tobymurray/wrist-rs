@@ -36,8 +36,8 @@ Installing replaces the watch's kernel, at your own risk.
   says which corner to press next; Back still returns to the face. The console's `wear` does
   the same. Holding any button still resets into the bootloader whatever the wear. The setting
   survives restarts.
-- One daily alarm, set from the console or with `tools/wrist-time.py --alarm HH:MM`. It
-  buzzes, lights the face and shows `ALARM` until any button or a minute stops it, follows
+- Any number of alarms, each once, daily, on weekdays or at weekends, set from the console or
+  with `tools/wrist-time.py --alarm HH:MM`. An alarm buzzes, lights the face and shows `ALARM` until any button or a minute stops it, follows
   daylight saving, says `MISSED` if the watch was down at its time, and survives restarts and
   updates.
 - Keeps time through restarts and updates; [`tools/wrist-time.py`](tools/wrist-time.py) sets it from your computer,
