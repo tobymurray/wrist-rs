@@ -1,8 +1,10 @@
 //! Repainting the columns that changed leaves the frame a full render draws, whatever was there.
 
 use wrist_ble::policy::phone::Ask;
+use wrist_logic::alarm_editor::{Choice, Draft, Field, ListRow, Rows, View};
+use wrist_logic::time::alarms::{Alarm, Alarms, Days};
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, compose_sports, compose_system, render, repaint, About, Battery, Bluetooth, Clock, Date, Faces,
+    compose, compose_about, compose_alarm_editor, compose_alarms, compose_battery, compose_bluetooth, compose_sports, compose_system, render, repaint, About, Battery, Bluetooth, Clock, Date, Faces,
     Status, ATKINSON, BUILT_IN, EN_GB, POPPINS,
 };
 use wrist_display::glass::scene::Scene;
@@ -126,6 +128,20 @@ fn between_every_page_and_locale() {
             frames.push(compose_battery(&Battery::default(), l, faces).0);
             for wear in WearOrientation::ALL {
                 frames.push(compose_system(wear, l, faces).0);
+            }
+            let mut alarms = Alarms::new();
+            for h in [6, 9, 22] {
+                alarms.set(Alarm::new(h, 30, Days::WEEKDAYS).unwrap());
+            }
+            frames.push(compose_alarms(&Rows::overview(&alarms, None), l, faces).0);
+            for view in [
+                View::List(Rows::list(&alarms, ListRow::New), None),
+                View::List(Rows::list(&alarms, ListRow::At(570)), Some(75)),
+                View::Chosen(alarms.get(570).unwrap(), Choice::Edit),
+                View::Setting(Draft { of: None, at: 420, days: Days::ONCE, field: Field::Hour }),
+                View::Setting(Draft { of: None, at: 420, days: Days::ONCE, field: Field::Days }),
+            ] {
+                frames.push(compose_alarm_editor(&view, l, faces).0);
             }
             for sport in Kind::ALL {
                 frames.push(compose_sports(sport, l, faces).0);

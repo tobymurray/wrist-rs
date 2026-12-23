@@ -1081,6 +1081,16 @@ fn stop_light(uart: Uart, light_until: &mut Option<Instant>, stop_lit: &mut Opti
     }
 }
 
+/// `page` up for a press it took itself, its wait starting again.
+fn keep_up(page: Page) {
+    NAV.lock(|n| {
+        let mut nav = n.get();
+        nav.show(page, now_ms());
+        n.set(nav);
+    });
+    wake_display();
+}
+
 /// What a debounced press does: a ring stopped and nothing else, or a missed alarm seen, the light,
 /// and the pages' move; `made_ms`: when the press was made ([`Buttons::pressed_ms_ago`]);
 /// `compare_lit`: the light is a comparison's ([`compare_light`]), not the console's to turn off.
@@ -1127,14 +1137,11 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
     if let (false, wrist_logic::pages::LogicalButton::Back, picker @ Page::Picker(_)) = (press.long, press.button, up) {
         if ble::picker::back() {
             // Its wait starts again, as any other press on the picker's would.
-            NAV.lock(|n| {
-                let mut nav = n.get();
-                nav.show(picker, now_ms());
-                n.set(nav);
-            });
-            wake_display();
-            return;
+            return keep_up(picker);
         }
+    }
+    if up == Page::AlarmEditor {
+        return keep_up(if alarm::press(press, uart) { up } else { Page::Alarms });
     }
     let sport = NAV.lock(|n| n.get().workout_sport(recording));
     let next = match up.records().then(|| workout::press(uart, press, made_ms, sport)) {
@@ -1146,13 +1153,7 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
         }
     };
     if let Some(next) = next {
-        NAV.lock(|n| {
-            let mut nav = n.get();
-            nav.show(next, now_ms());
-            n.set(nav);
-        });
-        wake_display();
-        return;
+        return keep_up(next);
     }
     let (pressed, page, picked) = NAV.lock(|n| {
         let mut nav = n.get();
@@ -1165,6 +1166,9 @@ fn on_press(uart: Uart, press: Press, made_ms: u64, injected: bool, light_until:
     }
     if pressed.moved && up.records() {
         left_page(up);
+    }
+    if pressed.moved && page == Page::AlarmEditor {
+        alarm::open_editor();
     }
     if let Some(action) = pressed.action {
         act(uart, action);
@@ -1398,6 +1402,8 @@ fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: 
         (Page::Picker(_), _) => pages::compose_picker(&ble::picker::view(), locale, pages::FACES),
         #[cfg(feature = "ble")]
         (Page::SportPicker, _) => pages::compose_sports(NAV.lock(|n| n.get().sport()), locale, pages::FACES),
+        (Page::Alarms, _) => pages::compose_alarms(&alarm::overview(), locale, pages::FACES),
+        (Page::AlarmEditor, _) => pages::compose_alarm_editor(&alarm::editor(), locale, pages::FACES),
         (Page::System, _) => pages::compose_system(settings::worn(), locale, pages::FACES),
         (Page::About, _) => pages::compose_about(
             &pages::About {

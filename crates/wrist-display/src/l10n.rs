@@ -66,6 +66,18 @@ pub struct Locale {
     pub plural: fn(u32) -> Plural,
 }
 
+impl TimePiece {
+    /// # Errors
+    /// The sink's, when the piece does not fit.
+    pub fn write<S: Sink>(&self, sink: &mut S, c: Clock) -> Result<(), S::Error> {
+        match self {
+            Self::Hour => sink.two_digits(c.h),
+            Self::Minute => sink.two_digits(c.m),
+            Self::Text(s) => sink.text(s),
+        }
+    }
+}
+
 /// Where text is written, so a page's line takes it without a buffer of its own.
 pub trait Sink {
     type Error;
@@ -175,14 +187,7 @@ impl Locale {
     /// # Errors
     /// The sink's, when the time does not fit.
     pub fn time<S: Sink>(&self, sink: &mut S, c: Clock) -> Result<(), S::Error> {
-        for piece in self.time {
-            match piece {
-                TimePiece::Hour => sink.two_digits(c.h)?,
-                TimePiece::Minute => sink.two_digits(c.m)?,
-                TimePiece::Text(s) => sink.text(s)?,
-            }
-        }
-        Ok(())
+        self.time.iter().try_for_each(|piece| piece.write(sink, c))
     }
 }
 

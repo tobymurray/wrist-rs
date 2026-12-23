@@ -1,7 +1,9 @@
 //! Every value each slot can hold fits it, to the pixel, in every built-in locale and both
 //! typefaces, without touching another line, so no locale's data or translation can cut a line.
 
-use wrist_display::glass::pages::{compose, compose_about, compose_battery, compose_sports, compose_system, About, Battery, Clock, Date, Faces, Short, Status, ATKINSON, BUILT_IN, POPPINS};
+use wrist_logic::alarm_editor::{Choice, Draft, Field, ListRow, Rows, View};
+use wrist_logic::time::alarms::{Alarm, Alarms, Days};
+use wrist_display::glass::pages::{compose, compose_about, compose_alarm_editor, compose_alarms, compose_battery, compose_sports, compose_system, About, Battery, Clock, Date, Faces, Short, Status, ATKINSON, BUILT_IN, POPPINS};
 use wrist_display::glass::peers::Row;
 use wrist_display::glass::text::{Glass, Placed};
 use wrist_logic::pages::Kind;
@@ -114,6 +116,38 @@ fn every_wear_fits_the_system_page() {
         for wear in WearOrientation::ALL {
             whole(&format!("{} {} {}", faces.name, l.tag, wear.name()), compose_system(wear, l, faces));
         }
+    }
+}
+
+#[test]
+fn every_alarm_fits_its_pages() {
+    let days = Days::CHOICES.map(|(d, _)| d).into_iter().chain(Days::from_bits(1));
+    for (faces, l) in FAMILIES.iter().flat_map(|f| BUILT_IN.iter().map(move |l| (f, l))) {
+        for days in days.clone() {
+            for at in 0..1440 {
+                for on in [true, false] {
+                    let name = format!("{} {} {at} {on} {days:?}", faces.name, l.tag);
+                    let alarm = Alarm { at, on, days };
+                    let mut all = Alarms::new();
+                    // Between two others, on each line in turn.
+                    for near in [(at + 1439) % 1440, (at + 1) % 1440] {
+                        all.set(Alarm { at: near, on: true, days: Days::EVERY_DAY });
+                    }
+                    all.set(alarm);
+                    whole(&name, compose_alarms(&Rows::overview(&all, Some(at)), l, faces));
+                    whole(&name, compose_alarm_editor(&View::List(Rows::list(&all, ListRow::At(at)), Some(u32::from(at))), l, faces));
+                    whole(&name, compose_alarm_editor(&View::Chosen(alarm, Choice::Turn), l, faces));
+                    for (of, field) in [(None, Field::Hour), (Some(at), Field::Minute), (None, Field::Days)] {
+                        whole(&name, compose_alarm_editor(&View::Setting(Draft { of, at, days, field }), l, faces));
+                    }
+                }
+            }
+        }
+        // To a week and a change of zone.
+        for minutes in 0..=9 * 1440 {
+            whole(&format!("{} {} in {minutes}", faces.name, l.tag), compose_alarm_editor(&View::List(Rows::default(), Some(minutes)), l, faces));
+        }
+        whole(&format!("{} {} none", faces.name, l.tag), compose_alarms(&Rows::default(), l, faces));
     }
 }
 

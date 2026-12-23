@@ -5,8 +5,10 @@ use core::num::NonZeroU8;
 use inscribed_disc::audit::off_glass;
 use inscribed_disc::{Abgr2222, Clip, Surface};
 use wrist_ble::policy::phone::Ask;
+use wrist_logic::alarm_editor::{Choice, Draft, Field, ListRow, Rows, View};
+use wrist_logic::time::alarms::{Alarm, Alarms, Days};
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, compose_bluetooth_withheld, compose_picker, compose_restart, compose_sensor, compose_sports, compose_system, compose_workout, render, About, Battery, Bluetooth, Clock, Date, Faces, Admission, KeyNotice, WindowEnd, Label, Picker,
+    compose, compose_about, compose_alarm_editor, compose_alarms, compose_battery, compose_bluetooth, compose_bluetooth_withheld, compose_picker, compose_restart, compose_sensor, compose_sports, compose_system, compose_workout, render, About, Battery, Bluetooth, Clock, Date, Faces, Admission, KeyNotice, WindowEnd, Label, Picker,
     ChosenPage, PickerRow, PickerScan, Recording, Restart, Short, Status, Workout,
     ATKINSON, EN_GB,
     POPPINS,
@@ -20,7 +22,7 @@ use wrist_ble::Millis;
 use wrist_logic::pages::Withheld;
 use wrist_display::glass::peers::{Row, Sensor};
 use wrist_display::glass::symbols::{Mark, Shape};
-use wrist_display::glass::text::{Glass, Placed};
+use wrist_display::glass::text::{Glass, Placed, Tint};
 use wrist_display::glass::{ring, HEIGHT, MARGIN, RING_INSET, RING_STROKE, WIDTH};
 use wrist_display::panel::Rotation;
 use wrist_logic::pages::Kind as Sport;
@@ -102,6 +104,83 @@ fn every_page() -> Vec<(String, (Glass, Short))> {
     FAMILIES.iter().flat_map(|f| pages(f).into_iter().map(|(name, g)| (format!("{}/{name}", f.name), g))).collect()
 }
 
+/// 06:30 on weekdays, 09:00 at weekends, 13:20 once and off, 22:45 every day.
+fn alarms() -> Alarms {
+    let mut all = Alarms::new();
+    for (h, m, on, days) in [(6, 30, true, Days::WEEKDAYS), (9, 0, true, Days::WEEKENDS), (13, 20, false, Days::ONCE), (22, 45, true, Days::EVERY_DAY)] {
+        all.set(Alarm { on, ..Alarm::new(h, m, days).unwrap() });
+    }
+    all
+}
+
+fn alarm_pages(faces: &Faces) -> Vec<(&'static str, (Glass, Short))> {
+    let all = alarms();
+    let draft = |of, at, days, field| View::Setting(Draft { of, at, days, field });
+    let mut pages = vec![
+        ("none", compose_alarms(&Rows::default(), &EN_GB, faces)),
+        ("page", compose_alarms(&Rows::overview(&all, Some(540)), &EN_GB, faces)),
+    ];
+    for (name, view) in [
+        ("list-new", View::List(Rows::list(&all, ListRow::New), None)),
+        ("list-next", View::List(Rows::list(&all, ListRow::At(540)), Some(9 * 60 + 25))),
+        ("list-off", View::List(Rows::list(&all, ListRow::At(800)), None)),
+        ("chosen", View::Chosen(all.get(390).unwrap(), Choice::Turn)),
+        ("chosen-off", View::Chosen(all.get(800).unwrap(), Choice::Delete)),
+        ("hour", draft(None, 420, Days::ONCE, Field::Hour)),
+        ("minute", draft(None, 450, Days::ONCE, Field::Minute)),
+        ("days", draft(Some(390), 450, Days::WEEKDAYS, Field::Days)),
+    ] {
+        pages.push((name, compose_alarm_editor(&view, &EN_GB, faces)));
+    }
+    pages
+}
+
+#[test]
+fn the_alarm_pages_read_as_meant() {
+    for faces in FAMILIES {
+        let expect: [(&str, &[&str]); 10] = [
+            ("none", &["ALARMS", "none set", "Select adds one"]),
+            ("page", &["ALARMS", "06:30 Mon-Fri", "09:00 Sat-Sun", "13:20 off", "Select sets them"]),
+            ("list-new", &["ALARMS", "> + new alarm", "06:30 Mon-Fri", "09:00 Sat-Sun", "Select chooses"]),
+            ("list-next", &["ALARMS", "06:30 Mon-Fri", "> 09:00 Sat-Sun", "13:20 off", "in 9 h 25 min"]),
+            ("list-off", &["ALARMS", "09:00 Sat-Sun", "> 13:20 off", "22:45 every day", "Select chooses"]),
+            ("chosen", &["06:30", "> turn off", "edit", "delete", "Select chooses"]),
+            ("chosen-off", &["13:20", "turn on", "edit", "> delete", "Select chooses"]),
+            ("hour", &["NEW ALARM", "07:00", "once", "Select: next"]),
+            ("minute", &["NEW ALARM", "07:30", "once", "hold: 1 min"]),
+            ("days", &["EDIT ALARM", "07:30", "Mon-Fri", "Select saves"]),
+        ];
+        for ((name, (glass, short)), (expected, lines)) in alarm_pages(faces).into_iter().zip(expect) {
+            assert_eq!((name, texts(&glass).as_slice()), (expected, lines));
+            assert_eq!(short, 0, "{name}");
+        }
+    }
+}
+
+#[test]
+fn the_next_alarm_and_the_field_being_set_stand_out() {
+    let faces = FAMILIES[0];
+    let all = alarm_pages(faces);
+    for (name, lit) in [
+        ("page", vec!["ALARMS", "09:00Sat-Sun", "Selectsetsthem"]),
+        ("hour", vec!["NEWALARM", "07", "Select:next"]),
+        ("minute", vec!["NEWALARM", "30", "hold:1min"]),
+        ("days", vec!["EDITALARM", "Mon-Fri", "Selectsaves"]),
+    ] {
+        let (_, (glass, _)) = all.iter().find(|(n, _)| *n == name).unwrap();
+        let shown: Vec<String> = glass.lines().map(|l| l.glyphs().filter(|g| g.tint == Tint::Ink && g.ch != ' ').map(|g| g.ch).collect()).filter(|l: &String| !l.is_empty()).collect();
+        assert_eq!(shown, lit, "{name}");
+    }
+}
+
+#[test]
+fn the_wait_for_an_alarm_is_in_its_two_largest_units() {
+    for (minutes, words) in [(59, "in 59 min"), (60, "in 1 h 0 min"), (1439, "in 23 h 59 min"), (1440, "in 1 d 0 h"), (2 * 1440 + 3 * 60 + 5, "in 2 d 3 h")] {
+        let (glass, _) = compose_alarm_editor(&View::List(Rows::default(), Some(minutes)), &EN_GB, FAMILIES[0]);
+        assert_eq!(texts(&glass).last(), Some(&words));
+    }
+}
+
 fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
     let mut all: Vec<_> =
         cases().into_iter().map(|(name, s)| (format!("face-{name}"), compose(&s, &EN_GB, faces))).collect();
@@ -129,6 +208,9 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
     }
     for sport in Sport::ALL {
         all.push((format!("sports-{}", sport.word()), compose_sports(sport, &EN_GB, faces)));
+    }
+    for (name, page) in alarm_pages(faces) {
+        all.push((format!("alarms-{name}"), page));
     }
     for (name, r) in [("restart-in-3", Restart::In(3)), ("restart-in-max", Restart::In(u8::MAX)), ("restart-now", Restart::Now)] {
         all.push((name.to_owned(), compose_restart(r, Rotation::Upright, &EN_GB, faces)));

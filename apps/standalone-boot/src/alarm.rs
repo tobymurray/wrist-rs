@@ -12,7 +12,9 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer};
 use mutex::raw_impls::single_core_thread_mode::ThreadModeRawMutex;
+use wrist_logic::alarm_editor::{Change, Editor, ListRow, Rows, View};
 use wrist_logic::haptic::{Pattern, ALARM_FOR_MS};
+use wrist_logic::pages::Press;
 use wrist_logic::time::alarms::{parse_hhmm, Alarm, Alarms, Checked, Days, Found, Minute, DAY};
 use wrist_settings::alarms::Store;
 
@@ -28,6 +30,8 @@ static ALARMS: Mutex<ThreadModeRawMutex, RefCell<Alarms>> = Mutex::new(RefCell::
 static STORE: embassy_sync::mutex::Mutex<ThreadModeRawMutex, Store> = embassy_sync::mutex::Mutex::new(Store::new());
 /// Raised when [`ALARMS`] may differ from flash.
 static SAVE: Signal<ThreadModeRawMutex, ()> = Signal::new();
+/// Setting them on the watch, while its page is up.
+static EDITOR: Mutex<ThreadModeRawMutex, Cell<Editor>> = Mutex::new(Cell::new(Editor::List(ListRow::New)));
 /// When the ring in progress began.
 static RINGING_SINCE: Mutex<CriticalSectionRawMutex, Cell<Option<Instant>>> = Mutex::new(Cell::new(None));
 /// A ring for the task's next pass: `alarm test`'s, or one [`change`] found due.
@@ -101,6 +105,45 @@ pub fn change(f: impl FnOnce(&mut Alarms)) {
     // The task arms alarm A for them.
     WAKE.signal(());
     crate::wake_display();
+}
+
+/// The alarms page's rows.
+pub fn overview() -> Rows {
+    let next = rtc::checked().zip(rtc::now_minute());
+    ALARMS.lock(|a| {
+        let alarms = a.borrow();
+        Rows::overview(&alarms, next.and_then(|(c, now)| alarms.next_ring(c, now)).map(|(alarm, _)| alarm.at))
+    })
+}
+
+/// The alarms page's Select: the editor from its start.
+pub fn open_editor() {
+    ALARMS.lock(|a| EDITOR.lock(|e| e.set(Editor::open(&a.borrow()))));
+}
+
+/// A press on the editor's page: false when it leaves for the alarms page.
+pub fn press(press: Press, uart: Uart) -> bool {
+    let (editor, change_by) = ALARMS.lock(|a| EDITOR.lock(|e| e.get()).press(press, &a.borrow()));
+    if let Some(change_by) = change_by {
+        change(|alarms| change_by.apply(alarms));
+        match change_by {
+            Change::Set(alarm, _) => write_alarm(uart, alarm),
+            Change::Delete(_) => uart.write_line("[alarm] deleted"),
+        }
+    }
+    if let Some(editor) = editor {
+        EDITOR.lock(|e| e.set(editor));
+    }
+    editor.is_some()
+}
+
+/// What the editor's page shows.
+pub fn editor() -> View {
+    let now = rtc::checked().zip(rtc::now_minute());
+    ALARMS.lock(|a| {
+        let alarms = a.borrow();
+        EDITOR.lock(|e| e.get()).view(&alarms, |alarm| now.and_then(|(c, now)| alarms.minutes_to_ring(alarm, c, now)))
+    })
 }
 
 /// Keeps the alarms in flash as they stand when it writes.
