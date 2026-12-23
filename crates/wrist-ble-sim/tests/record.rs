@@ -1315,3 +1315,51 @@ fn a_checkpoint_before_a_bring_up_keeps_its_window_alone() {
         assert!(matches!(anyone, Op::Advertise(Some(a)) if a.admits == Some(Admits::Anyone)), "{oldest}: {anyone:?}");
     }
 }
+
+/// Bonds read while a dump held a full ring, and the whitelist the watch then made there, are
+/// carried past the gap together: the replay's core does not make the list again, whether the
+/// view went with them or not; it does where the watch had yet to.
+#[test]
+fn bonds_carried_past_a_gap_with_their_whitelist_do_not_remake_it() {
+    let (text, kept) = bonded();
+    // At rest, advertising to bonded centrals.
+    let quiet = 700_000;
+    let lines: Vec<&str> = text.lines().filter(|l| Record::read(text_of(l)).is_some_and(|t| t.ms < quiet)).collect();
+    let mut all: Vec<String> = lines.iter().map(|l| text_of(l).to_string()).chain(kept.into_iter().filter(|k| Record::read(k).unwrap().ms < quiet)).collect();
+    all.sort_by_key(|l| Record::read(l).unwrap().ms);
+    let push = |ring: &mut Ring<4096>, l: &str| {
+        let t = Record::read(l).unwrap();
+        ring.push(t.ms, t.kind, t.bytes());
+    };
+    let carried: [&[&[u8]]; 3] = [&[&[], &[1]], &[&[]], &[]];
+    for (view, whitelist) in carried.into_iter().flat_map(|w| [(false, w), (true, w)]) {
+        let made = whitelist.contains(&&[1][..]);
+        let mut ring = Ring::<4096>::NEW;
+        for l in &all {
+            push(&mut ring, l);
+        }
+        while ring.end() < 4096 {
+            ring.push(quiet, b'e', &[4, 0x0E, 4, 1, 0, 0, 0]);
+        }
+        let first = dumped(&ring, 0);
+        let next = ring.end();
+        ring.hold();
+        ring.push(700_100, b'B', &[2]);
+        if view {
+            ring.push(700_150, b'v', &[0]);
+            ring.push(700_200, b'v', &[1]);
+        }
+        for w in whitelist {
+            ring.push(700_200, b'w', w);
+        }
+        assert!(ring.release(700_300) > 0);
+        ring.push(701_000, b'e', &[4, 0x0E, 4, 1, 0, 0, 0]);
+        let second = dumped(&ring, next);
+        assert!(second.iter().any(|l| l.contains(" B 02")), "{second:?}");
+        assert_eq!(second.iter().any(|l| l.contains(" v ")), view);
+        let r = replay(&[first, second].concat().join("\n"));
+        let lists = admitting(&r, 700_000).iter().filter(|&&(_, op)| op == wrist_ble::Op::Bonds(wrist_ble::BondOp::Admit)).count();
+        // One made in catching up to the view is not compared.
+        assert_eq!((lists, r.found.is_empty()), (usize::from(!made && !view), made || view), "view {view}, whitelist {whitelist:?}: {:?} {:?}", admitting(&r, 700_000), r.found);
+    }
+}

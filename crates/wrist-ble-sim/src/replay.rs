@@ -200,6 +200,7 @@ impl Observer for Record {
         self.push(at, Who::Core, format!("{op:?}"));
         match &mut self.report.seeded {
             Some((_, ops)) if seeding => ops.push(*op),
+            None if seeding => {}
             _ => {
                 self.report.core_ops.push((at.0, *op));
                 self.report.tally.entry(format!("{:?}", op.kind())).or_default().1 += 1;
@@ -274,6 +275,9 @@ struct Replay {
     /// A dump's checkpoint of the watch's core's view, of its phone link and of each peripheral's,
     /// until a record after it.
     view: Option<View>,
+    /// Bonds a checkpoint or a gap carried, until the next record, which may be the
+    /// core's [`record::PAIRING`].
+    bonds: Option<BondsRead>,
     /// The live mirror's first and last records this boot.
     live_ms: Option<(u64, u64)>,
     /// Lines the mirror says it dropped before its next line, less a dump's lines it has not yet
@@ -285,6 +289,9 @@ struct Replay {
     /// the core stood.
     gap: bool,
 }
+
+/// What [`record::decode_bonds`] read.
+struct BondsRead(Option<u8>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum UsbUpdate {
@@ -374,6 +381,25 @@ impl Replay {
         }
     }
 
+    /// Only the core's own record, right after them, says what it made of the bonds.
+    fn bonds_before(&mut self, next: Option<&record::Record>) {
+        if next.is_some_and(|t| t.kind != record::PAIRING) {
+            self.bonds_alone();
+        }
+    }
+
+    /// The bonds carried with no word of what the core made of them: it acts on them now, or once
+    /// caught up if a view is still waiting.
+    fn bonds_alone(&mut self) {
+        let now = self.shadow.now();
+        match self.bonds.take() {
+            Some(BondsRead(kept)) if self.view.is_some() => self.shadow.resume_bonds(kept),
+            Some(BondsRead(Some(kept))) => self.shadow.bonds(now, kept),
+            Some(BondsRead(None)) => self.shadow.bonds_unread(now),
+            None => {}
+        }
+    }
+
     /// The chip comes up in the records: what a view from before them said of it is over, and only
     /// the wearer's window stands.
     fn view_outlived(&mut self) {
@@ -413,6 +439,7 @@ impl Replay {
         self.caught_up = false;
         self.epoch_dumps = 0;
         self.view = None;
+        self.bonds = None;
         self.live_ms = None;
         self.noticed = 0;
         self.gap = false;
@@ -505,6 +532,7 @@ impl Replay {
     }
 
     fn finish(mut self) -> Report {
+        self.bonds_alone();
         self.unanswered();
         self.shadow.finish();
         self.shadow.observer.report.goals = Some(self.shadow.goals());
@@ -598,6 +626,9 @@ impl Replay {
             record::PAIRING => {
                 let mut bytes = bytes;
                 since_by(record::PAIRING, &mut bytes, |until| until.saturating_add(self.base.unwrap_or_default()));
+                if let Some(BondsRead(bonds)) = self.bonds.take() {
+                    self.shadow.resume_bonds(bonds);
+                }
                 // Taken after a view still to be caught up to, which forgets the whitelist.
                 if let Some(view) = &mut self.view {
                     view.pairing = Some(bytes);
@@ -605,10 +636,12 @@ impl Replay {
                     return None;
                 }
             }
-            record::BONDS => match record::decode_bonds(&bytes)? {
-                Some(kept) => self.shadow.bonds(at, kept),
-                None => self.shadow.bonds_unread(at),
-            },
+            record::BONDS => {
+                self.bonds = Some(BondsRead(record::decode_bonds(&bytes)?));
+                if !(checkpoint || self.gap) {
+                    self.bonds_alone();
+                }
+            }
             record::SELFTEST => {
                 let on = record::decode_flag(&bytes)?;
                 // A checkpoint says where a selftest stood, which this reader may know already.
@@ -691,7 +724,7 @@ fn recorded(capture: &str, kind: u8) -> bool {
 /// A watch reset starts the core again, and the host's clock carries the timeline across it.
 #[must_use]
 pub fn replay(capture: &str) -> Report {
-    let mut r = Replay { shadow: Shadow::new(INFO, boot_goals(), Record::default()), base: Some(0), last_ms: None, transfer: false, usb_update: None, caught_up: false, epoch_dumps: 0, answers_recorded: false, timing_recorded: false, view: None, live_ms: None, told: 0, noticed: 0, gap: false };
+    let mut r = Replay { shadow: Shadow::new(INFO, boot_goals(), Record::default()), base: Some(0), last_ms: None, transfer: false, usb_update: None, caught_up: false, epoch_dumps: 0, answers_recorded: false, timing_recorded: false, view: None, bonds: None, live_ms: None, told: 0, noticed: 0, gap: false };
     r.answers_recorded = recorded(capture, record::ANSWER);
     r.timing_recorded = recorded(capture, record::TIMING);
     // Driven until a start's `m` says otherwise.
@@ -779,6 +812,7 @@ pub fn replay(capture: &str) -> Report {
             }
             _ => {}
         }
+        r.bonds_before(trace.as_ref());
         if !started {
             if let Some(ms) = traced {
                 let at = Instant(r.base.unwrap_or_default() + ms);

@@ -576,6 +576,12 @@ impl<O: Observer> Shadow<O> {
         self.feed(Input::Pairing(open));
     }
 
+    /// The bonds as a record left them ([`record::BONDS`]), for the core to act on at its next
+    /// input.
+    pub fn resume_bonds(&mut self, kept: Option<u8>) {
+        self.core.resume_bonds(kept);
+    }
+
     /// The core's whitelist and pairing window as its record of them ([`record::PAIRING`]) left
     /// them; whether it could be read.
     pub fn resume_pairing(&mut self, at: Instant, bytes: &[u8]) -> bool {

@@ -662,12 +662,11 @@ impl<'a> Core<'a> {
             }
             Input::Pairing(open) => self.state.pairing = if open { self.state.pairing.opened(now) } else { self.state.pairing.closed() },
             Input::Bonds { kept } => {
-                self.whitelist = Whitelist::Stale;
-                self.state.pairing = self.state.pairing.with_bonds(kept);
+                self.resume_bonds(Some(kept));
                 self.bonds_read = Backoff::default();
             }
             Input::BondsUnread => {
-                self.state.pairing = self.state.pairing.unreadable();
+                self.resume_bonds(None);
                 self.bonds_read.failed(now);
             }
             Input::Tick => {
@@ -1352,6 +1351,17 @@ impl<'a> Core<'a> {
         let Some(until) = self.state.pairing.ends() else { return usize::from(made) };
         out[PAIRING_UNTIL].copy_from_slice(&until.0.to_le_bytes());
         PAIRING_RECORD
+    }
+
+    /// The bonds as a record of the driver's read left them, `None` for one that failed, and the
+    /// whitelist to be made again unless [`Self::resume_pairing`] says it was.
+    pub fn resume_bonds(&mut self, kept: Option<u8>) {
+        if let Some(kept) = kept {
+            self.whitelist = Whitelist::Stale;
+            self.state.pairing = self.state.pairing.with_bonds(kept);
+        } else {
+            self.state.pairing = self.state.pairing.unreadable();
+        }
     }
 
     /// The window as [`Self::pairing_record`] wrote it, and the whitelist if it was made, which a
