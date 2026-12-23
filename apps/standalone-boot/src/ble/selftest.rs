@@ -58,7 +58,7 @@ impl Link<'_> {
         // The core restarts a chip whose start stopped short, as after its own; `recover` tells it
         // of one that restarted meanwhile.
         if matches!(outcome, Some(Outcome::Fail(_, Why::StartStopped))) && !self.chip.restarted() {
-            trace::packet(trace::Dir::StartFailed, &[]);
+            trace::push(super::record::START_FAILED, &[]);
             self.shadow.start_failed(now_ms());
         }
         if let Some(o) = outcome {

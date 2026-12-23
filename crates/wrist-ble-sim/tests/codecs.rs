@@ -1,0 +1,315 @@
+//! The flight recorder's codecs: every kind of record has one, the replay reads each record as its
+//! encoder wrote it, and a dump's last line reads back as the watch writes it.
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use proptest::prelude::*;
+use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal, Want, MAX_PERIPHERALS};
+use wrist_ble::policy::profile::{CONCEPT2, HEART_RATE};
+use wrist_ble::{
+    AddrKind, BdAddr, ConnHandle, Instant, LeConnRole, LinkStatus, Millis, PeerAddr, ScanDuty,
+    SixDigits, Snapshot, MAX_LINKS,
+};
+use wrist_ble_sim::capture;
+use wrist_ble_sim::replay::replay;
+use wrist_bluenrg2::shadow::record::{self, Codec, DumpEnd, Next, Ring, GOALS_MAX, KINDS, RECORDS};
+use wrist_bluenrg2::shadow::trace;
+
+fn fixture(name: &str) -> String {
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces").join(name),
+    )
+    .unwrap()
+}
+
+/// A record of `kind` from the fixtures, for the chip's packets, which no codec of ours writes.
+fn captured(kind: u8) -> Vec<u8> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces");
+    let mut names: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+    names.sort();
+    names
+        .iter()
+        .flat_map(|p| {
+            std::fs::read_to_string(p).unwrap().lines().map(str::to_string).collect::<Vec<_>>()
+        })
+        .find_map(|l| {
+            let text = capture::stamped(&l).map_or(l.as_str(), |s| s.text).trim().to_string();
+            capture::trace(&text)
+                .filter(|t| t.kind.as_bytes() == [kind] && !t.cut)
+                .and_then(|t| t.packet)
+        })
+        .unwrap_or_else(|| panic!("no {} record in the fixtures", char::from(kind)))
+}
+
+/// A record its codec writes, for each codec: what the watch's recorder writes for that kind.
+fn written(kind: u8, codec: Codec) -> Vec<u8> {
+    let link = ConnHandle::new(0x0801);
+    let digits = SixDigits::from_low_digits(913_004);
+    match codec {
+        Codec::Chip => captured(kind),
+        Codec::Empty | Codec::Core => Vec::new(),
+        Codec::Flag => record::encode_flag(false).to_vec(),
+        Codec::Timing => record::encode_timing(Power::Battery, false).to_vec(),
+        Codec::Interval => record::encode_interval(6, 12).to_vec(),
+        Codec::Answer => record::encode_answer(digits, true).to_vec(),
+        Codec::Passkey => record::encode_passkey(link, digits).to_vec(),
+        Codec::Link => record::encode_link(link).to_vec(),
+        Codec::Bonds => record::encode_bonds(Some(1), &mut [0]).to_vec(),
+        Codec::Slot => record::encode_slot(0).to_vec(),
+        Codec::Gap => record::encode_gap(1).to_vec(),
+        Codec::Goals => {
+            let mut out = [0; GOALS_MAX];
+            let n = record::encode_goals(&Goals { radio_on: true, ..Goals::OFF }, &mut out);
+            out[..n].to_vec()
+        }
+        Codec::Snapshot => {
+            let mut out = [0; trace::SNAPSHOT_MAX];
+            let n = trace::encode(
+                &Snapshot {
+                    at: Instant(0),
+                    links: [None; MAX_LINKS],
+                    advertising: true,
+                    scanning: false,
+                    initiating: false,
+                    anchor: None,
+                },
+                &mut out,
+            );
+            out[..n].to_vec()
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02X}");
+        s
+    })
+}
+
+/// `bluez-cable.log` with one more record before its end.
+fn with_record(kind: u8, bytes: &[u8]) -> String {
+    let record = if bytes.is_empty() {
+        char::from(kind).to_string()
+    } else {
+        format!("{} {}", char::from(kind), hex(bytes))
+    };
+    fixture("bluez-cable.log").replacen(
+        "\n17.234 == ",
+        &format!("\n11.900 [trace] 669100 {record}\n17.234 == "),
+        1,
+    )
+}
+
+/// Every kind the recorder keeps has a codec, or is the chip's own packet, and the replay reads a
+/// record of each as its codec writes it; the ring keeps no kind without one, which the replay
+/// could not read.
+#[test]
+fn every_kind_of_record_has_a_codec_the_replay_reads() {
+    let mut kinds = KINDS.to_vec();
+    kinds.sort_unstable();
+    kinds.dedup();
+    assert_eq!(kinds.len(), RECORDS.len(), "a kind in the table twice");
+    assert!(RECORDS.iter().zip(KINDS).all(|(&(k, _), kind)| k == kind));
+    for (kind, codec) in RECORDS {
+        assert_eq!(record::codec(kind), Some(codec));
+        let r = replay(&with_record(kind, &written(kind, codec)));
+        assert_eq!(r.unreadable_records, 0, "{} ({codec:?})", char::from(kind));
+    }
+    for kind in (0..=u8::MAX).filter(|k| !KINDS.contains(k) && k.is_ascii_alphabetic()) {
+        assert_eq!(record::codec(kind), None);
+        let mut ring = Ring::<64>::NEW;
+        ring.push(1, kind, &[]);
+        assert_eq!(ring.next(0), Next::End, "{}", char::from(kind));
+        assert_eq!(replay(&with_record(kind, &[])).unreadable_records, 1, "{}", char::from(kind));
+    }
+}
+
+fn digits() -> impl Strategy<Value = SixDigits> {
+    (0..1_000_000u32).prop_map(SixDigits::from_low_digits)
+}
+
+fn link() -> impl Strategy<Value = ConnHandle> {
+    (0..=0x0EFFu16).prop_map(ConnHandle::new)
+}
+
+fn power() -> impl Strategy<Value = Power> {
+    prop_oneof![Just(Power::Cable), Just(Power::Battery)]
+}
+
+fn want() -> impl Strategy<Value = Want> {
+    (prop_oneof![Just(&HEART_RATE), Just(&CONCEPT2)], any::<u8>(), any::<[u8; 6]>(), any::<u8>())
+        .prop_map(|(profile, kind, addr, priority)| Want {
+            profile,
+            peer: PeerAddr { kind: AddrKind::new(kind), addr: BdAddr::new(addr) },
+            priority,
+        })
+}
+
+fn goals() -> impl Strategy<Value = Goals> {
+    let scan = (any::<u32>(), 4..=0x4000u16, 4..=0x4000u16)
+        .prop_filter_map("a window past its interval", |(d, i, w)| {
+            Some(ScanGoal { duration: Millis(d), duty: ScanDuty::new(i, w)? })
+        });
+    (
+        any::<[bool; 4]>(),
+        power(),
+        power(),
+        proptest::option::of(scan),
+        proptest::array::uniform3(proptest::option::of(want())),
+    )
+        .prop_map(
+            |([radio_on, discoverable, beside, workout], link, power, scan, peripherals)| Goals {
+                radio_on,
+                phone: PhoneGoal { discoverable, beside, link },
+                peripherals,
+                power,
+                workout,
+                scan,
+            },
+        )
+}
+
+/// A snapshot as one reads back: its links first, each peer's address unknown, no anchor.
+fn snapshot() -> impl Strategy<Value = Snapshot> {
+    let status = (link(), any::<bool>(), proptest::option::of(any::<bool>())).prop_map(
+        |(link, peripheral, encrypted)| LinkStatus {
+            link,
+            role: if peripheral { LeConnRole::Peripheral } else { LeConnRole::Central },
+            peer: PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([0; 6]) },
+            encrypted,
+        },
+    );
+    (proptest::collection::vec(status, 0..=MAX_LINKS), any::<[bool; 3]>(), any::<u64>()).prop_map(
+        |(found, [advertising, scanning, initiating], at)| {
+            let mut links = [None; MAX_LINKS];
+            for (slot, l) in links.iter_mut().zip(found) {
+                *slot = Some(l);
+            }
+            Snapshot { at: Instant(at), links, advertising, scanning, initiating, anchor: None }
+        },
+    )
+}
+
+fn dump_end() -> impl Strategy<Value = DumpEnd> {
+    let edge64 = prop_oneof![Just(0), Just(1), Just(999), Just(1000), Just(u64::MAX), any::<u64>()];
+    let edge32 = prop_oneof![Just(0), Just(1), Just(u32::MAX), any::<u32>()];
+    (edge64.clone(), edge64.clone(), edge64, edge32.clone(), edge32).prop_map(
+        |(next, at_ms, lost, refused, dropped)| DumpEnd { next, at_ms, lost, refused, dropped },
+    )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// Each codec reads what it writes.
+    #[test]
+    fn every_record_reads_back_as_it_was_written(
+        on: bool, (power, transfer) in (power(), any::<bool>()), min: u16, max: u16, (value, yes) in (digits(), any::<bool>()),
+        (link, key) in (link(), digits()), bonds: Option<u8>, slot in 0..MAX_PERIPHERALS, refused: u32, g in goals(), s in snapshot(),
+    ) {
+        prop_assert_eq!(record::decode_flag(&record::encode_flag(on)), Some(on));
+        prop_assert_eq!(record::decode_timing(&record::encode_timing(power, transfer)), Some((power, transfer)));
+        prop_assert_eq!(record::decode_interval(&record::encode_interval(min, max)), Some((min, max)));
+        prop_assert_eq!(record::decode_answer(&record::encode_answer(value, yes)), Some((value, yes)));
+        prop_assert_eq!(record::decode_passkey(&record::encode_passkey(link, key)), Some((link, key)));
+        prop_assert_eq!(record::decode_link(&record::encode_link(link)), Some(link));
+        prop_assert_eq!(record::decode_bonds(record::encode_bonds(bonds, &mut [0])), Some(bonds));
+        prop_assert_eq!(record::decode_slot(&record::encode_slot(slot)), Some(slot));
+        prop_assert_eq!(record::decode_gap(&record::encode_gap(refused)), Some(refused));
+        prop_assert_eq!(record::decode_empty(&[]), Some(()));
+        let mut out = [0; GOALS_MAX];
+        let n = record::encode_goals(&g, &mut out);
+        prop_assert_eq!(format!("{:?}", record::decode_goals(&out[..n])), format!("{:?}", Some(g)));
+        let mut out = [0; trace::SNAPSHOT_MAX];
+        let n = trace::encode(&s, &mut out);
+        prop_assert_eq!(trace::decode(s.at, &out[..n]), Some(s));
+    }
+
+    /// A dump's last line reads back as the watch writes it, whatever it holds.
+    #[test]
+    fn a_dumps_end_reads_back_as_it_was_written(end in dump_end()) {
+        let mut line = String::new();
+        end.write(&mut line).unwrap();
+        prop_assert!(DumpEnd::is(&line));
+        prop_assert_eq!(DumpEnd::read(&line), Some(end));
+    }
+}
+
+/// What a codec does not write is not read: a flag past 1, a slot past the last, bytes too many or
+/// too few.
+#[test]
+fn bytes_no_codec_writes_are_not_read() {
+    assert_eq!(record::decode_flag(&[2]), None);
+    assert_eq!(record::decode_flag(&[]), None);
+    assert_eq!(record::decode_timing(&[0, 2]), None);
+    assert_eq!(record::decode_timing(&[2, 0]), None);
+    assert_eq!(record::decode_interval(&[1, 2, 3]), None);
+    assert_eq!(record::decode_bonds(&[1, 2]), None);
+    assert_eq!(record::decode_slot(&record::encode_slot(MAX_PERIPHERALS)), None);
+    assert_eq!(record::decode_slot(&record::encode_slot(usize::MAX)), None);
+    assert_eq!(record::decode_gap(&[1, 0, 0]), None);
+    assert_eq!(record::decode_empty(&[0]), None);
+}
+
+/// The dump's last line as the watch has always written it, which captures already hold.
+#[test]
+fn a_dumps_end_is_written_as_captures_hold_it() {
+    let line = |end: DumpEnd| {
+        let mut s = String::new();
+        end.write(&mut s).unwrap();
+        s
+    };
+    assert_eq!(
+        line(DumpEnd { next: 40, at_ms: 7, ..DumpEnd::default() }),
+        "[ble] dump next 40 at 0.007"
+    );
+    assert_eq!(
+        line(DumpEnd { next: 18751, at_ms: 125_119, lost: 4096, refused: 3, dropped: 2 }),
+        "[ble] dump next 18751 at 125.119, 4096 bytes lost, 3 records not kept while dumping, 2 lines dropped on the way"
+    );
+    assert_eq!(
+        line(DumpEnd { next: 1, at_ms: 60_000, refused: 1, ..DumpEnd::default() }),
+        "[ble] dump next 1 at 60.000, 1 records not kept while dumping"
+    );
+    for bad in [
+        "[ble] dump next 40",
+        "[ble] dump next 40 at 0.07",
+        "[ble] dump next 40 at 0.007, 3 bytes gone",
+        "[ble] dump next 40 at 0.007, 2 lines dropped on the way, 1 bytes lost",
+        "[ble] dump next x at 0.007",
+    ] {
+        assert!(DumpEnd::is(bad) && DumpEnd::read(bad).is_none(), "{bad}");
+    }
+}
+
+/// The replay reads a dump's last line as the watch writes it: when it was printed, the bytes it
+/// lost, and that its release wrote a gap; and a line it cannot read is reported.
+#[test]
+fn the_replay_reads_a_dumps_end_as_the_watch_writes_it() {
+    let line = |end: DumpEnd| {
+        let mut s = String::new();
+        end.write(&mut s).unwrap();
+        s
+    };
+    let capture = format!(
+        "1.000 [trace] 1000 G 03 dump\n1.000 {}\n2.000 >> usb ble profile battery",
+        line(DumpEnd { next: 30, at_ms: 60_000, ..DumpEnd::default() })
+    );
+    let r = replay(&capture);
+    assert_eq!((r.dumps, r.unreadable_records), (1, 0));
+    assert_eq!(
+        r.timeline.iter().find(|e| e.what.ends_with(">> ble profile battery")).unwrap().at,
+        61_000,
+        "printed at its uptime"
+    );
+    let fixture = fixture("watch-dump-cable.log");
+    let lost = format!(
+        "{fixture}{}\n",
+        line(DumpEnd { next: 18751, at_ms: 125_119, lost: 4096, refused: 0, dropped: 5 })
+    );
+    assert_eq!((replay(&lost).dump_lost, replay(&lost).unreadable_records), (4096, 0));
+    let unread = format!("{fixture}[ble] dump next 18751 at 125.119, 4096 bytes went\n");
+    assert_eq!((replay(&unread).dumps, replay(&unread).unreadable_records), (1, 1));
+}

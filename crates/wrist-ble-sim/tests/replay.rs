@@ -801,3 +801,58 @@ fn a_sought_strap_is_tallied_as_its_connects_and_cancels() {
     }
     assert_eq!(r.tally.get("Scan"), None, "{}", r.render(false));
 }
+
+/// What a fixture's replay comes to: its tally, counts, disagreements, excuses and the core's
+/// records, everything but the timeline.
+fn outcome(name: &str, r: &Report) -> String {
+    let mut s = format!("== {name}\n");
+    for (kind, (driver, core)) in &r.tally {
+        let _ = writeln!(s, "{kind} {driver} {core}");
+    }
+    let _ = writeln!(
+        s,
+        "unread {} unreadable {} cut {} resets {} lost {} unasked {} unanswered {} not-kept {} dump-lost {} dumps {} again {} mirror-dropped {}",
+        r.unread.len(),
+        r.unreadable_records,
+        r.cut_by_the_trace,
+        r.resets,
+        r.lost.len(),
+        r.unasked_snapshots,
+        r.unanswered_snapshots,
+        r.not_kept,
+        r.dump_lost,
+        r.dumps,
+        r.dumped_again,
+        r.mirror_dropped
+    );
+    let _ = writeln!(s, "seeded {:?}", r.seeded);
+    for d in r.disagreements() {
+        let _ = writeln!(s, "disagrees {d}");
+    }
+    for (at, why) in &r.excused {
+        let _ = writeln!(s, "excused {at} {why:?}");
+    }
+    for k in &r.kept {
+        let _ = writeln!(s, "{k}");
+    }
+    // A profile's parser is a function, whose address differs from build to build.
+    let goals = format!("{:?}", r.goals);
+    let _ = writeln!(s, "goals {}", goals.split("parse: ").map(|p| p.trim_start_matches(|c: char| c.is_ascii_alphanumeric())).collect::<Vec<_>>().join("parse: _"));
+    s
+}
+
+/// Every fixture replays as it did when its records were read by hand in the replay: the codecs
+/// that replaced those readers read each record the same. `BLESS=1` writes what they replay to now.
+#[test]
+fn every_fixture_replays_as_it_did() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/replayed.txt");
+    let now: String = traces().iter().map(|(name, capture)| outcome(Path::new(name).file_name().unwrap().to_str().unwrap(), &replay(capture))).collect();
+    if std::env::var_os("BLESS").is_some() {
+        std::fs::write(&path, &now).unwrap();
+    }
+    let was = std::fs::read_to_string(&path).unwrap();
+    for (now, was) in now.lines().zip(was.lines()) {
+        assert_eq!(now, was);
+    }
+    assert_eq!(now.lines().count(), was.lines().count());
+}

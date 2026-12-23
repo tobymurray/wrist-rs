@@ -10,7 +10,7 @@ use core::sync::atomic::Ordering;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_time::Instant;
-use wrist_bluenrg2::shadow::record::{self, Dump, Record, Ring};
+use wrist_bluenrg2::shadow::record::{self, Dump, DumpEnd, Record, Ring};
 
 use crate::uart::Uart;
 
@@ -19,73 +19,16 @@ const RING: usize = 32 * 1024;
 
 static RECORDS: Mutex<CriticalSectionRawMutex, RefCell<Ring<RING>>> = Mutex::new(RefCell::new(Ring::NEW));
 
-#[derive(Clone, Copy)]
-pub(super) enum Dir {
-    ToChip,
-    FromChip,
-    Reset,
-    Boot,
-    Mode,
-    Lost,
-    Snapshot,
-    Timing,
-    Radio,
-    Answer,
-    Passkey,
-    Refuse,
-    Bonds,
-    IntervalNow,
-    Disconnect,
-    StartFailed,
-    Retry,
-    Selftest,
-    PeerRetry,
-}
-
-impl Dir {
-    fn kind(self) -> u8 {
-        match self {
-            Dir::ToChip => record::COMMAND,
-            Dir::FromChip => record::EVENT,
-            Dir::Reset => record::RESET,
-            Dir::Boot => record::BOOT,
-            Dir::Mode => record::MODE,
-            Dir::Lost => record::LOST,
-            Dir::Snapshot => record::SNAPSHOT,
-            Dir::Timing => record::TIMING,
-            Dir::Radio => record::RADIO,
-            Dir::Answer => record::ANSWER,
-            Dir::Passkey => record::PASSKEY,
-            Dir::Refuse => record::REFUSE,
-            Dir::Bonds => record::BONDS,
-            Dir::IntervalNow => record::INTERVAL_NOW,
-            Dir::Disconnect => record::DISCONNECT,
-            Dir::StartFailed => record::START_FAILED,
-            Dir::Retry => record::RETRY,
-            Dir::Selftest => record::SELFTEST,
-            Dir::PeerRetry => record::PEER_RETRY,
-        }
-    }
-}
-
 /// The driver's snapshot as [`wrist_bluenrg2::shadow::trace`] carries it; empty when it failed.
 pub(super) fn snapshot(s: Option<&wrist_ble::Snapshot>) {
     let mut bytes = [0; wrist_bluenrg2::shadow::trace::SNAPSHOT_MAX];
     let len = s.map_or(0, |s| wrist_bluenrg2::shadow::trace::encode(s, &mut bytes));
-    packet(Dir::Snapshot, &bytes[..len]);
+    push(record::SNAPSHOT, &bytes[..len]);
 }
 
-/// The time the record was stamped with, for the input it records to be fed at.
-pub(super) fn packet(dir: Dir, p: &[u8]) -> wrist_ble::Instant {
-    push(dir.kind(), p)
-}
-
-/// One of the shadow's records of the core ([`wrist_bluenrg2::shadow::kept_record`]).
-pub(super) fn kept(kind: u8, p: &[u8]) {
-    push(kind, p);
-}
-
-fn push(kind: u8, p: &[u8]) -> wrist_ble::Instant {
+/// One record of `kind` ([`record::RECORDS`]), its bytes as its codec writes them; the time it
+/// was stamped with, for the input it records to be fed at.
+pub(super) fn push(kind: u8, p: &[u8]) -> wrist_ble::Instant {
     let ms = Instant::now().as_millis();
     let keep = record::kept(kind, p);
     RECORDS.lock(|r| r.borrow_mut().push_kept(ms, kind, p, keep));
@@ -133,18 +76,8 @@ pub async fn dump(args: &[u8], uart: Uart) {
     }
     let ms = Instant::now().as_millis();
     let refused = RECORDS.lock(|r| r.borrow_mut().release(ms));
-    let (at, lost) = (dump.at(), dump.lost());
     let mut line = Line::new();
-    let _ = write!(line, "[ble] dump next {at} at {}", wrist_logic::console::uptime(ms));
-    if lost > 0 {
-        let _ = write!(line, ", {lost} bytes lost");
-    }
-    if refused > 0 {
-        let _ = write!(line, ", {refused} records not kept while dumping");
-    }
-    if dropped > 0 {
-        let _ = write!(line, ", {dropped} lines dropped on the way");
-    }
+    let _ = DumpEnd { next: dump.at(), at_ms: ms, lost: dump.lost(), refused, dropped }.write(&mut line);
     line.push(b"\r\n");
     crate::journal::replay(uart, line.len, || uart.write_bytes(line.bytes())).await;
 }

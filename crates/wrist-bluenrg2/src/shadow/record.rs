@@ -59,11 +59,89 @@ pub const PHONES: [u8; MAX_PHONES] = *b"PQ";
 /// Each slot's wanted peripheral's link ([`wrist_ble::policy::engine::Core::central_record`]).
 pub const CENTRALS: [u8; MAX_PERIPHERALS] = *b"CDE";
 
-/// Every kind of record, as [`Ring::next`] reads them.
-pub const KINDS: [u8; 28] = [
-    COMMAND, EVENT, RESET, BOOT, MODE, LOST, SNAPSHOT, GOALS, TIMING, RADIO, ANSWER, PASSKEY, INTERVAL_NOW, DISCONNECT, REFUSE, PAIRING, BONDS, GAP, START_FAILED, RETRY, SELFTEST, PEER_RETRY, VIEW, PHONES[0], PHONES[1],
-    CENTRALS[0], CENTRALS[1], CENTRALS[2],
+/// What a record's bytes are, which its kind says ([`RECORDS`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    /// A packet to or from the chip, in the chip's own format.
+    Chip,
+    /// No bytes: the kind says it all.
+    Empty,
+    /// [`encode_flag`].
+    Flag,
+    /// [`encode_timing`].
+    Timing,
+    /// [`encode_interval`].
+    Interval,
+    /// [`encode_answer`].
+    Answer,
+    /// [`encode_passkey`].
+    Passkey,
+    /// [`encode_link`].
+    Link,
+    /// [`encode_bonds`].
+    Bonds,
+    /// [`encode_slot`].
+    Slot,
+    /// [`encode_gap`].
+    Gap,
+    /// [`encode_goals`].
+    Goals,
+    /// A snapshot as [`super::trace::encode`] writes it; a [`SNAPSHOT`] with none failed.
+    Snapshot,
+    /// The core's own record of a phone's link, a peripheral's or its pairing window, which only
+    /// the core reads back.
+    Core,
+}
+
+/// Every kind of record and what its bytes are: the recorder keeps no other kind, and the replay
+/// reads each by its codec.
+pub const RECORDS: [(u8, Codec); 28] = [
+    (COMMAND, Codec::Chip),
+    (EVENT, Codec::Chip),
+    (RESET, Codec::Empty),
+    (BOOT, Codec::Chip),
+    (MODE, Codec::Flag),
+    (LOST, Codec::Empty),
+    (SNAPSHOT, Codec::Snapshot),
+    (GOALS, Codec::Goals),
+    (TIMING, Codec::Timing),
+    (RADIO, Codec::Flag),
+    (ANSWER, Codec::Answer),
+    (PASSKEY, Codec::Passkey),
+    (INTERVAL_NOW, Codec::Interval),
+    (DISCONNECT, Codec::Empty),
+    (REFUSE, Codec::Link),
+    (PAIRING, Codec::Core),
+    (BONDS, Codec::Bonds),
+    (GAP, Codec::Gap),
+    (START_FAILED, Codec::Empty),
+    (RETRY, Codec::Empty),
+    (SELFTEST, Codec::Flag),
+    (PEER_RETRY, Codec::Slot),
+    (VIEW, Codec::Snapshot),
+    (PHONES[0], Codec::Core),
+    (PHONES[1], Codec::Core),
+    (CENTRALS[0], Codec::Core),
+    (CENTRALS[1], Codec::Core),
+    (CENTRALS[2], Codec::Core),
 ];
+
+/// Every kind of record, as [`Ring::next`] reads them.
+pub const KINDS: [u8; RECORDS.len()] = {
+    let mut kinds = [0; RECORDS.len()];
+    let mut i = 0;
+    while i < RECORDS.len() {
+        kinds[i] = RECORDS[i].0;
+        i += 1;
+    }
+    kinds
+};
+
+/// What the bytes of a record of `kind` are; `None` for a kind no record has.
+#[must_use]
+pub fn codec(kind: u8) -> Option<Codec> {
+    RECORDS.iter().find(|&&(k, _)| k == kind).map(|&(_, c)| c)
+}
 
 /// Where a record's line comes from, which the line's last word says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,7 +329,7 @@ impl<const N: usize> Ring<N> {
             parts |= VIEW_PARTS;
         }
         if refused > 0 {
-            self.push(ms, GAP, &refused.to_le_bytes());
+            self.push(ms, GAP, &encode_gap(refused));
             let mut left = self.latest.only(parts);
             while let Some(r) = left.pop(ms) {
                 self.push(ms, r.kind, r.bytes());
@@ -271,9 +349,13 @@ impl<const N: usize> Ring<N> {
         self.push_kept(ms, kind, bytes, KEPT);
     }
 
-    /// One record of which only the first `keep` bytes are kept.
+    /// One record of which only the first `keep` bytes are kept; none of a kind not in [`RECORDS`],
+    /// which would end every read at it.
     #[allow(clippy::cast_possible_truncation)]
     pub fn push_kept(&mut self, ms: u64, kind: u8, bytes: &[u8], keep: usize) {
+        if codec(kind).is_none() {
+            return;
+        }
         let kept = &bytes[..bytes.len().min(keep).min(KEPT)];
         self.latest.take(kind, kept);
         let len = HEADER + kept.len();
@@ -465,6 +547,180 @@ pub fn decode_link(bytes: &[u8]) -> Option<ConnHandle> {
     let raw = u16::from_le_bytes(bytes.try_into().ok()?);
     // Core Vol 4 Part E §5.4.2: a handle is at most 0x0EFF.
     (raw <= 0x0EFF).then(|| ConnHandle::new(raw))
+}
+
+/// On (1) or off (0): the radio, a driven core, a selftest holding the chip.
+#[must_use]
+pub fn encode_flag(on: bool) -> [u8; 1] {
+    [u8::from(on)]
+}
+
+/// The flag [`encode_flag`] wrote; `None` if `bytes` are not one.
+#[must_use]
+pub fn decode_flag(bytes: &[u8]) -> Option<bool> {
+    match *bytes {
+        [on @ (0 | 1)] => Some(on == 1),
+        _ => None,
+    }
+}
+
+/// The core's timing: battery (1) or cable (0), then an image coming over the air (1) or not.
+#[must_use]
+pub fn encode_timing(power: Power, transfer: bool) -> [u8; 2] {
+    [u8::from(power == Power::Battery), u8::from(transfer)]
+}
+
+/// The timing [`encode_timing`] wrote; `None` if `bytes` are not one.
+#[must_use]
+pub fn decode_timing(bytes: &[u8]) -> Option<(Power, bool)> {
+    match *bytes {
+        [power @ (0 | 1), transfer @ (0 | 1)] => Some((if power == 1 { Power::Battery } else { Power::Cable }, transfer == 1)),
+        _ => None,
+    }
+}
+
+/// `ble interval now`'s least and most interval, in 1.25 ms.
+#[must_use]
+pub fn encode_interval(min: u16, max: u16) -> [u8; 4] {
+    let ([a, b], [c, d]) = (min.to_le_bytes(), max.to_le_bytes());
+    [a, b, c, d]
+}
+
+/// The interval [`encode_interval`] wrote; `None` if `bytes` are not one.
+#[must_use]
+pub fn decode_interval(bytes: &[u8]) -> Option<(u16, u16)> {
+    match *bytes {
+        [a, b, c, d] => Some((u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]))),
+        _ => None,
+    }
+}
+
+/// How many bonds the chip keeps, in `out`, or nothing for a read that failed.
+#[must_use]
+pub fn encode_bonds(kept: Option<u8>, out: &mut [u8; 1]) -> &[u8] {
+    match kept {
+        Some(n) => {
+            out[0] = n;
+            out
+        }
+        None => &[],
+    }
+}
+
+/// The bonds [`encode_bonds`] wrote, `Some(None)` for a failed read; `None` if `bytes` are not
+/// some.
+#[must_use]
+pub fn decode_bonds(bytes: &[u8]) -> Option<Option<u8>> {
+    match *bytes {
+        [n] => Some(Some(n)),
+        [] => Some(None),
+        _ => None,
+    }
+}
+
+/// A wanted peripheral's slot.
+#[must_use]
+pub fn encode_slot(slot: usize) -> [u8; 1] {
+    [u8::try_from(slot).unwrap_or(u8::MAX)]
+}
+
+/// The slot [`encode_slot`] wrote; `None` if `bytes` are not one.
+#[must_use]
+pub fn decode_slot(bytes: &[u8]) -> Option<usize> {
+    match *bytes {
+        [slot] if usize::from(slot) < MAX_PERIPHERALS => Some(usize::from(slot)),
+        _ => None,
+    }
+}
+
+/// How many records a held ring refused.
+#[must_use]
+pub fn encode_gap(refused: u32) -> [u8; 4] {
+    refused.to_le_bytes()
+}
+
+/// The count [`encode_gap`] wrote; `None` if `bytes` are not one.
+#[must_use]
+pub fn decode_gap(bytes: &[u8]) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.try_into().ok()?))
+}
+
+/// No bytes; `None` if `bytes` are some.
+#[must_use]
+pub fn decode_empty(bytes: &[u8]) -> Option<()> {
+    bytes.is_empty().then_some(())
+}
+
+/// A dump's last line: where the next dump should start, the uptime it was written at, and the
+/// bytes it lost to the ring wrapping, the records the ring refused while it was held, and the
+/// lines dropped on the way out, each written only when there are some.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DumpEnd {
+    pub next: u64,
+    pub at_ms: u64,
+    pub lost: u64,
+    pub refused: u32,
+    pub dropped: u32,
+}
+
+impl DumpEnd {
+    const START: &str = "[ble] dump next ";
+    const LOST: &str = " bytes lost";
+    const REFUSED: &str = " records not kept while dumping";
+    const DROPPED: &str = " lines dropped on the way";
+
+    /// `[ble] dump next <n> at <s>.<ms>[, <n> bytes lost][, <n> records not kept while
+    /// dumping][, <n> lines dropped on the way]`, without the line's end.
+    ///
+    /// # Errors
+    ///
+    /// Only those of `w`.
+    pub fn write<W: Write>(&self, w: &mut W) -> fmt::Result {
+        write!(w, "{}{} at {}.{:03}", Self::START, self.next, self.at_ms / 1000, self.at_ms % 1000)?;
+        if self.lost > 0 {
+            write!(w, ", {}{}", self.lost, Self::LOST)?;
+        }
+        if self.refused > 0 {
+            write!(w, ", {}{}", self.refused, Self::REFUSED)?;
+        }
+        if self.dropped > 0 {
+            write!(w, ", {}{}", self.dropped, Self::DROPPED)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `line` is meant as a dump's last line, read or not.
+    #[must_use]
+    pub fn is(line: &str) -> bool {
+        line.trim().starts_with(Self::START)
+    }
+
+    /// The dump's end [`Self::write`] wrote as `line`; `None` if it is not one.
+    #[must_use]
+    pub fn read(line: &str) -> Option<Self> {
+        let mut parts = line.trim().strip_prefix(Self::START)?.split(", ");
+        let (next, at) = parts.next()?.split_once(" at ")?;
+        let (s, ms) = at.split_once('.')?;
+        let ms = ms.parse::<u64>().ok().filter(|_| ms.len() == 3)?;
+        let mut end = Self { next: next.parse().ok()?, at_ms: s.parse::<u64>().ok()?.checked_mul(1000)?.checked_add(ms)?, ..Self::default() };
+        // Each part at most once, in the order written.
+        let mut part = parts.next();
+        let mut take = |suffix: &str| {
+            let n = part?.strip_suffix(suffix)?;
+            part = parts.next();
+            Some(n)
+        };
+        if let Some(n) = take(Self::LOST) {
+            end.lost = n.parse().ok()?;
+        }
+        if let Some(n) = take(Self::REFUSED) {
+            end.refused = n.parse().ok()?;
+        }
+        if let Some(n) = take(Self::DROPPED) {
+            end.dropped = n.parse().ok()?;
+        }
+        part.is_none().then_some(end)
+    }
 }
 
 /// Whether records of `kind` are part of the core's view: the chip's, a phone link's or a

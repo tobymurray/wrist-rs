@@ -841,7 +841,7 @@ pub fn answer(value: SixDigits, yes: bool) {
 
 /// The time a retry of the sensor in `slot` was recorded, for the core to take it at.
 fn retried(slot: usize) -> wrist_ble::Instant {
-    trace::packet(trace::Dir::PeerRetry, &[u8::try_from(slot).unwrap_or(u8::MAX)])
+    trace::push(record::PEER_RETRY, &record::encode_slot(slot))
 }
 
 /// `hr`: the heart-rate strap chosen, let go, tried again, or shown.
@@ -1056,7 +1056,7 @@ fn chip<'d>(
         Now,
     );
     driver.tell_writes(|p| {
-        trace::packet(trace::Dir::ToChip, p);
+        trace::push(record::COMMAND, p);
     });
     driver
 }
@@ -1238,7 +1238,7 @@ impl Link<'_> {
             let timing = (shadow_power(), self.transfer.is_some());
             if self.timing != Some(timing) {
                 self.timing = Some(timing);
-                trace::packet(trace::Dir::Timing, &[u8::from(timing.0 == goals::Power::Battery), u8::from(timing.1)]);
+                trace::push(record::TIMING, &record::encode_timing(timing.0, timing.1));
             }
             self.shadow.timing(now_ms(), timing.0, timing.1);
             self.console_tick().await;
@@ -1349,9 +1349,7 @@ impl Link<'_> {
             Request::Disconnect => self.disconnect().await,
             Request::IntervalNow(min, max) => {
                 if STATE.load(Ordering::Relaxed) == STATE_CONNECTED {
-                    let [a, b] = min.to_le_bytes();
-                    let [c, d] = max.to_le_bytes();
-                    trace::packet(trace::Dir::IntervalNow, &[a, b, c, d]);
+                    trace::push(record::INTERVAL_NOW, &record::encode_interval(min, max));
                     if self.shadow.interval_now(now_ms(), min, max) == Some(Omitted::Closed) {
                         self.uart.write_line("[ble] interval now: the chip takes no more requests on this link");
                     }
@@ -1477,7 +1475,7 @@ impl Link<'_> {
 
     /// The comparison's answer, for the core and the trace; whether it was asked.
     fn answer(&mut self, value: SixDigits, yes: bool) -> bool {
-        trace::packet(trace::Dir::Answer, &record::encode_answer(value, yes));
+        trace::push(record::ANSWER, &record::encode_answer(value, yes));
         self.shadow.answer(now_ms(), value, yes)
     }
 
@@ -1508,13 +1506,13 @@ impl Link<'_> {
             return;
         }
         self.told = Some(bonds);
-        trace::packet(trace::Dir::Bonds, &[bonds.count()]);
+        trace::push(record::BONDS, record::encode_bonds(Some(bonds.count()), &mut [0]));
         self.shadow.bonds(now_ms(), bonds.count());
     }
 
     /// `link`'s pairing refused, for the core and the trace.
     fn refuse(&mut self, link: ConnHandle) {
-        trace::packet(trace::Dir::Refuse, &record::encode_link(link));
+        trace::push(record::REFUSE, &record::encode_link(link));
         self.shadow.refuse_pairing(now_ms(), link);
     }
 
@@ -1554,7 +1552,7 @@ impl Link<'_> {
     /// The radio off as the shadow's core takes it, everything it still holds judged, and a
     /// snapshot it asked for of this chip dropped.
     fn shadow_off(&mut self) {
-        trace::packet(trace::Dir::Radio, &[0]);
+        trace::push(record::RADIO, &record::encode_flag(false));
         self.shadow.radio(now_ms(), false);
         self.shadow.finish();
         let _ = self.shadow.take_snapshot();
@@ -1567,7 +1565,7 @@ impl Link<'_> {
         loop {
             let recovery = self.shadow.recover(now_ms(), self.shown.is_some(), self.chip.restarted());
             if let Recovery::Start { failed: true } | Recovery::GaveUp { failed: true } = recovery {
-                trace::packet(trace::Dir::StartFailed, &[]);
+                trace::push(record::START_FAILED, &[]);
             }
             match recovery {
                 Recovery::Up => return true,
@@ -1600,7 +1598,7 @@ impl Link<'_> {
             };
             match select(REQUESTS.receive(), timer).await {
                 Either::First(Request::On) => {
-                    trace::packet(trace::Dir::Retry, &[]);
+                    trace::push(record::RETRY, &[]);
                     self.shadow.retry_radio(now_ms());
                     return true;
                 }
@@ -1628,8 +1626,8 @@ impl Link<'_> {
         self.shown = Some(Radio::Starting);
         self.show();
         {
-            trace::packet(trace::Dir::Reset, &[]);
-            trace::packet(trace::Dir::Mode, &[1]);
+            trace::push(record::RESET, &[]);
+            trace::push(record::MODE, &record::encode_flag(true));
             self.shadow.resetting();
         }
         self.boot = None;
@@ -1900,7 +1898,7 @@ impl Link<'_> {
     /// A read of the bonds that failed, for the core, the trace (a bonds record with no count) and
     /// the console.
     fn bonds_unread(&mut self, why: &str, status: Option<u8>) {
-        trace::packet(trace::Dir::Bonds, &[]);
+        trace::push(record::BONDS, record::encode_bonds(None, &mut [0]));
         self.shadow.bonds_unread(now_ms());
         self.uart.write_str("[ble] the bonds could not be read: ");
         self.uart.write_str(why);
@@ -2051,7 +2049,7 @@ impl Link<'_> {
     }
 
     async fn terminate(&mut self, link: ConnHandle) {
-        trace::packet(trace::Dir::Disconnect, &[]);
+        trace::push(record::DISCONNECT, &[]);
         self.shadow.operator_disconnect(now_ms());
         let _ = self.submit(Op::Disconnect(link, DisconnectReason::RemoteUserTerminatedConn)).await;
     }
@@ -2070,7 +2068,7 @@ impl Link<'_> {
                 return self.refuse(link);
             }
         };
-        trace::packet(trace::Dir::Passkey, &record::encode_passkey(link, key));
+        trace::push(record::PASSKEY, &record::encode_passkey(link, key));
         if !self.shadow.passkey(now_ms(), link, key) {
             self.uart.write_line("[ble] passkey ready after its pairing ended; not given");
         }
@@ -2100,12 +2098,12 @@ impl Link<'_> {
     fn refused(&mut self, opcode: u16, params: &[u8], status: u8) -> Reply {
         let mut packet = [0u8; bluenrg2::MAX_COMMAND];
         if let Some(n) = bluenrg2::command(opcode, &[params], &mut packet) {
-            trace::packet(trace::Dir::ToChip, &packet[..n]);
+            trace::push(record::COMMAND, &packet[..n]);
         }
         self.shadow.command(now_ms(), opcode, params);
         let status = bluenrg2::BleStatus::new(status);
         let answer = bluenrg2::command_status(opcode, status);
-        trace::packet(trace::Dir::FromChip, &answer);
+        trace::push(record::EVENT, &answer);
         self.shadow.event(now_ms(), &answer);
         Reply { status, params: [0; bluenrg2::RETURN_PARAMS_MAX], len: 0 }
     }
@@ -2315,7 +2313,7 @@ impl Link<'_> {
     /// The chip lent to the selftest or a probe, or given back (`on` false): meanwhile the core is
     /// told only links, then takes a snapshot.
     fn testing(&mut self, on: bool) {
-        trace::packet(trace::Dir::Selftest, &[u8::from(on)]);
+        trace::push(record::SELFTEST, &record::encode_flag(on));
         self.shadow.testing(now_ms(), on);
     }
 
@@ -2454,11 +2452,11 @@ impl Link<'_> {
         }
         match got {
             Got::Packet { len, .. } => {
-                trace::packet(trace::Dir::FromChip, &packet[..len]);
+                trace::push(record::EVENT, &packet[..len]);
                 self.shadow.event(now_ms(), &packet[..len]);
             }
             Got::Boot { len, .. } => {
-                trace::packet(trace::Dir::Boot, &packet[..len]);
+                trace::push(record::BOOT, &packet[..len]);
                 self.shadow.boot(now_ms(), &packet[..len]);
             }
             Got::Unreadable { .. } | Got::Event(_) => {}
@@ -2489,7 +2487,7 @@ impl Link<'_> {
 
     /// The driver's lost read, for the core and the trace.
     fn lost_read(&mut self) {
-        trace::packet(trace::Dir::Lost, &[]);
+        trace::push(record::LOST, &[]);
         self.shadow.reported(now_ms(), RadioEvent::EventsLost(Lost::Driver));
         self.subscription.saw(self.shadow.state(), &RadioEvent::EventsLost(Lost::Driver));
     }
@@ -3103,7 +3101,7 @@ impl Observer for Said {
     }
 
     fn kept(&mut self, _: wrist_ble::Instant, kind: u8, bytes: &[u8]) {
-        trace::kept(kind, bytes);
+        trace::push(kind, bytes);
     }
 
     #[warn(clippy::wildcard_enum_match_arm)]
