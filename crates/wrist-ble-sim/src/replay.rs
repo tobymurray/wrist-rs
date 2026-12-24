@@ -13,11 +13,11 @@ use wrist_ble::policy::phone::{Ask, MAX_PHONES, PHONE_SINCE};
 use wrist_ble::policy::{status, State};
 use wrist_bluenrg2::shadow::verdict::{Act, Disagreement};
 use wrist_bluenrg2::commands::Carrier;
-use wrist_bluenrg2::shadow::record::{Codec, DumpEnd, MirrorDropped};
+use wrist_bluenrg2::shadow::record::{Codec, DumpEnd, Mark, MirrorDropped};
 use wrist_bluenrg2::shadow::{record, trace, DriverOp, Excuse, Observer, Shadow, Unread, LOST};
 use wrist_bluenrg2::INFO;
 
-use crate::capture::{self, command, stamped, Command, Profile};
+use crate::capture::{command, stamped, Command, Profile};
 
 /// One line of the replay's timeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -238,15 +238,10 @@ impl Observer for Record {
     }
 
     fn kept(&mut self, at: Instant, kind: u8, bytes: &[u8]) {
-        let mut line = format!("[trace] {} {}", at.0 - self.base, char::from(kind));
-        if !bytes.is_empty() {
-            line.push(' ');
-        }
         let mut bytes = bytes.to_vec();
         since_by(kind, &mut bytes, |since| since - self.base);
-        for b in &bytes {
-            let _ = write!(line, "{b:02X}");
-        }
+        let mut line = String::new();
+        let _ = record::Record::new(at.0 - self.base, kind, &bytes, record::KEPT).write(&mut line);
         self.report.kept.push(line);
     }
 
@@ -435,8 +430,11 @@ impl Replay {
         } else if let Some(update) = text.strip_prefix("[update] ") {
             self.update_line(update);
             self.push(Who::Line, text.to_string());
-        } else if let Some(MirrorDropped(n)) = MirrorDropped::read(text) {
-            self.told += i64::from(n);
+        } else if MirrorDropped::is(text) {
+            match MirrorDropped::read(text) {
+                Some(MirrorDropped(n)) => self.told += i64::from(n),
+                None => self.shadow.observer.report.unreadable_records += 1,
+            }
             self.push(Who::Line, text.to_string());
         } else if DumpEnd::is(text) {
             // The first dump of a boot the replay caught up from: its lost head is caught up from,
@@ -492,13 +490,13 @@ impl Replay {
     }
 
     fn trace(&mut self, text: &str) {
-        let Some(t) = capture::trace(text) else {
+        let Some(r) = record::Record::read(text) else {
             self.shadow.observer.report.unreadable_records += 1;
             return;
         };
-        let (ms, kind, cut, checkpoint) = (t.ms, t.kind, t.cut, t.checkpoint());
+        let (ms, kind, cut, checkpoint) = (r.ms, r.kind, r.cut(), r.mark() == Mark::Checkpoint);
         let codec = record::codec(kind);
-        let bytes = t.packet.unwrap_or_default();
+        let bytes = r.bytes().to_vec();
         if codec == Some(Codec::Empty) && record::decode_empty(&bytes).is_none() {
             self.shadow.observer.report.unreadable_records += 1;
             return;
@@ -511,7 +509,7 @@ impl Replay {
         if !(checkpoint || record::FOLDED.contains(&kind) && (self.gap || kind != record::SELFTEST)) {
             self.catch_up();
         }
-        if codec.is_none() || self.input(at, kind, bytes, cut, checkpoint).is_none() {
+        if !record::reads(kind, &bytes) || self.input(at, kind, bytes, cut, checkpoint).is_none() {
             self.shadow.observer.report.unreadable_records += 1;
         }
     }
@@ -632,7 +630,7 @@ fn since_by(kind: u8, record: &mut [u8], to: impl Fn(u64) -> u64) {
 /// only from the driver that traced them.
 fn replies(line: &str) -> bool {
     let text = stamped(line).map_or(line, |s| s.text);
-    capture::trace(text.trim()).and_then(|t| t.packet.filter(|_| t.kind == record::EVENT)).is_some_and(|p| match bluenrg2::parse(&p) {
+    record::Record::read(text).filter(|r| r.kind == record::EVENT).is_some_and(|r| match bluenrg2::parse(r.bytes()) {
         bluenrg2::Event::CommandStatus { cmd_opcode, .. } | bluenrg2::Event::CommandComplete { cmd_opcode, .. } => Carrier::replies(cmd_opcode),
         _ => false,
     })
@@ -654,7 +652,7 @@ fn uptime_ms(text: &str) -> Option<u64> {
 #[must_use]
 pub fn replay(capture: &str) -> Report {
     let mut r = Replay { shadow: Shadow::new(INFO, boot_goals(), Record::default()), base: Some(0), last_ms: None, transfer: false, usb_update: None, caught_up: false, epoch_dumps: 0, answers_recorded: false, view: None, live_ms: None, told: 0, noticed: 0, gap: false };
-    r.answers_recorded = capture.lines().filter_map(|l| capture::trace(stamped(l).map_or(l, |s| s.text).trim())).any(|t| t.kind == record::ANSWER && t.packet.as_deref().and_then(record::decode_answer).is_some());
+    r.answers_recorded = capture.lines().filter_map(|l| record::Record::read(stamped(l).map_or(l, |s| s.text))).any(|t| t.kind == record::ANSWER && record::decode_answer(t.bytes()).is_some());
     // Driven until a start's `m` says otherwise.
     r.shadow.driven(true);
     if capture.lines().any(replies) {
@@ -667,21 +665,21 @@ pub fn replay(capture: &str) -> Report {
     let mut release_seen = Vec::new();
     for line in capture.lines() {
         let (host, text) = stamped(line).map_or((None, line), |s| (i64::try_from(s.ms).ok(), s.text));
-        let trace = capture::trace(text.trim());
+        let trace = record::Record::read(text);
         // A dump typed during a live capture: the capture holds its records from before the
         // mirror's first, and the mirror carried the rest unless it dropped them.
-        if let Some(t) = trace.as_ref().filter(|t| t.dumped()) {
+        if let Some(t) = trace.as_ref().filter(|t| t.mark() != Mark::Live) {
             // What an earlier dump's release wrote, which the mirror never carries: its gap, and
             // at its time, once of each kind, what the gap left.
             let kind = t.kind;
-            let release = r.live_ms.is_some() && (kind == record::GAP || !t.checkpoint() && released.contains(&t.ms) && record::FOLDED.contains(&kind) && !release_seen.contains(&(t.ms, kind)));
+            let release = r.live_ms.is_some() && (kind == record::GAP || t.mark() != Mark::Checkpoint && released.contains(&t.ms) && record::FOLDED.contains(&kind) && !release_seen.contains(&(t.ms, kind)));
             if release {
                 release_seen.push((t.ms, kind));
             }
             let report = &mut r.shadow.observer.report;
             match r.live_ms {
                 _ if release => report.dumped_again += 1,
-                Some((first, last)) if first <= t.ms && t.ms <= last && !t.checkpoint() => {
+                Some((first, last)) if first <= t.ms && t.ms <= last && t.mark() != Mark::Checkpoint => {
                     if let Some(left) = r.noticed.checked_sub(1) {
                         r.noticed = left;
                     } else {
@@ -690,7 +688,7 @@ pub fn replay(capture: &str) -> Report {
                     }
                 }
                 Some((_, last)) if t.ms <= last => report.dumped_again += 1,
-                Some(_) if !t.checkpoint() => r.told -= 1,
+                Some(_) if t.mark() != Mark::Checkpoint => r.told -= 1,
                 _ => {}
             }
             if release || r.live_ms.is_some_and(|(_, last)| t.ms <= last) {
@@ -705,7 +703,7 @@ pub fn replay(capture: &str) -> Report {
             r.reset(by_host);
             released.clear();
         }
-        if let Some(ms) = traced.filter(|_| trace.as_ref().is_some_and(|t| !t.dumped())) {
+        if let Some(ms) = traced.filter(|_| trace.as_ref().is_some_and(|t| t.mark() == Mark::Live)) {
             // Lines dropped before the mirror's first this boot are the capture's lost head.
             let told = u32::try_from(core::mem::take(&mut r.told)).unwrap_or(0);
             if r.live_ms.is_some() {
@@ -716,13 +714,13 @@ pub fn replay(capture: &str) -> Report {
         }
         if let (Some(ms), None) = (traced, r.base) {
             // A dump of the new boot may open past its start, as a capture's first lines may.
-            started = !trace.as_ref().is_some_and(capture::Trace::dumped);
+            started = trace.as_ref().is_none_or(|t| t.mark() == Mark::Live);
             r.base = Some(by_host.saturating_sub(ms));
             r.shadow.observer.base = by_host.saturating_sub(ms);
         }
         // A dump's lines are printed long after their records; its last line says when.
         let dump_end = DumpEnd::read(text);
-        let live = traced.filter(|_| trace.as_ref().is_some_and(|t| !t.dumped())).or(dump_end.map(|end| end.at_ms));
+        let live = traced.filter(|_| trace.as_ref().is_some_and(|t| t.mark() == Mark::Live)).or(dump_end.map(|end| end.at_ms));
         // A dump that refused records wrote its gap at the time its last line says.
         if let Some(end) = dump_end {
             release_seen.clear();
@@ -749,12 +747,12 @@ pub fn replay(capture: &str) -> Report {
                 started = true;
                 // A dump from the watch's start opens with its bring-up's goals, then the reset:
                 // which it is, the first record after its goals and any checkpoint says.
-                goals_first = trace.as_ref().is_some_and(|t| t.kind == record::GOALS || t.checkpoint());
+                goals_first = trace.as_ref().is_some_and(|t| t.kind == record::GOALS || t.mark() == Mark::Checkpoint);
                 if !goals_first && !trace.as_ref().is_some_and(comes_up) {
                     r.seed();
                 }
             }
-        } else if goals_first && trace.as_ref().is_some_and(|t| t.kind != record::GOALS && !record::of_view(t.kind) && !t.checkpoint()) {
+        } else if goals_first && trace.as_ref().is_some_and(|t| t.kind != record::GOALS && !record::of_view(t.kind) && t.mark() != Mark::Checkpoint) {
             goals_first = false;
             if !trace.as_ref().is_some_and(comes_up) {
                 r.seed();
@@ -770,9 +768,9 @@ pub fn replay(capture: &str) -> Report {
 
 /// Whether a trace line is the driver resetting the chip, its mode for the start that reset
 /// begins, or the chip's ready.
-fn comes_up(t: &capture::Trace) -> bool {
+fn comes_up(t: &record::Record) -> bool {
     let started = |p: &[u8]| {
         matches!(bluenrg2::parse(p), bluenrg2::Event::Vendor(bluenrg2::VendorEvent::BlueInitialized { reason: Some(bluenrg2::BootReason::STARTED), .. }))
     };
-    matches!(t.kind, record::RESET | record::MODE) || (matches!(t.kind, record::EVENT | record::BOOT) && t.packet.as_deref().is_some_and(started))
+    matches!(t.kind, record::RESET | record::MODE) || (matches!(t.kind, record::EVENT | record::BOOT) && started(t.bytes()))
 }

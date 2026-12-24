@@ -3,6 +3,7 @@
 
 use core::fmt::{self, Write};
 
+use wrist_ble::policy::engine;
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal, Want, MAX_PERIPHERALS};
 use wrist_ble::policy::phone::MAX_PHONES;
 use wrist_ble::policy::profile::{self, Kind, Machine};
@@ -112,21 +113,35 @@ pub const PHONES: [u8; MAX_PHONES] = [PHONE_0, PHONE_1];
 /// Each peripheral slot's link record.
 pub const CENTRALS: [u8; MAX_PERIPHERALS] = [CENTRAL_0, CENTRAL_1, CENTRAL_2];
 
-/// Every kind of record, as [`Ring::next`] reads them.
-pub const KINDS: [u8; RECORDS.len()] = {
-    let mut kinds = [0; RECORDS.len()];
-    let mut i = 0;
-    while i < RECORDS.len() {
-        kinds[i] = RECORDS[i].0;
-        i += 1;
-    }
-    kinds
-};
-
 /// What the bytes of a record of `kind` are; `None` for a kind no record has.
 #[must_use]
 pub fn codec(kind: u8) -> Option<Codec> {
     RECORDS.iter().find(|&&(k, _)| k == kind).map(|&(_, c)| c)
+}
+
+/// Whether `bytes` are a record of `kind` as its codec writes it, and a record of the core's own
+/// as the core writes it, whatever it holds; a packet of the chip's is the chip's to read.
+#[must_use]
+pub fn reads(kind: u8, bytes: &[u8]) -> bool {
+    let Some(codec) = codec(kind) else { return false };
+    match codec {
+        Codec::Chip => true,
+        Codec::Empty => decode_empty(bytes).is_some(),
+        Codec::Flag => decode_flag(bytes).is_some(),
+        Codec::Timing => decode_timing(bytes).is_some(),
+        Codec::Interval => decode_interval(bytes).is_some(),
+        Codec::Answer => decode_answer(bytes).is_some(),
+        Codec::Passkey => decode_passkey(bytes).is_some(),
+        Codec::Link => decode_link(bytes).is_some(),
+        Codec::Bonds => decode_bonds(bytes).is_some(),
+        Codec::Slot => decode_slot(bytes).is_some(),
+        Codec::Gap => decode_gap(bytes).is_some(),
+        Codec::Goals => decode_goals(bytes).is_some(),
+        Codec::Snapshot => (bytes.is_empty() && kind == SNAPSHOT) || super::trace::decode(wrist_ble::Instant(0), bytes).is_some(),
+        Codec::Core if PHONES.contains(&kind) => engine::phone_record_reads(bytes),
+        Codec::Core if CENTRALS.contains(&kind) => engine::central_record_reads(bytes),
+        Codec::Core => engine::pairing_record_reads(bytes),
+    }
 }
 
 /// Where a record's line comes from, which the line's last word says.
@@ -185,6 +200,25 @@ impl Record {
         &self.bytes[..usize::from(self.kept)]
     }
 
+    #[must_use]
+    pub fn mark(&self) -> Mark {
+        self.mark
+    }
+
+    /// Whether bytes were cut from it.
+    #[must_use]
+    pub fn cut(&self) -> bool {
+        usize::from(self.total) > self.bytes().len()
+    }
+
+    /// The same record with `bytes` for its own, as many again cut from them as were from its own.
+    #[must_use]
+    pub fn with_bytes(self, bytes: &[u8]) -> Self {
+        let rest = self.total - u16::from(self.kept);
+        let total = u16::try_from(bytes.len()).unwrap_or(u16::MAX).saturating_add(rest);
+        Self { total, mark: self.mark, ..Self::new(self.ms, self.kind, bytes, KEPT) }
+    }
+
     /// `[trace] <ms> <kind> <hex>[ +<bytes not kept>][ dump| checkpoint]`, without the line's end.
     ///
     /// # Errors
@@ -206,6 +240,35 @@ impl Record {
             write!(w, " {mark}")?;
         }
         Ok(())
+    }
+
+    /// The record [`Self::write`] wrote as `line`, whatever text follows its bytes and their
+    /// count; `None` if `line` is not one.
+    #[must_use]
+    pub fn read(line: &str) -> Option<Self> {
+        let rest = line.trim().strip_prefix("[trace] ")?;
+        let mut words = rest.split_whitespace();
+        let ms = words.next()?.parse().ok()?;
+        let &[kind] = words.next()?.as_bytes() else { return None };
+        let mark = rest.split_whitespace().next_back().map_or(Mark::Live, Mark::of);
+        let mut words = words.peekable();
+        let mut bytes = [0; KEPT];
+        let mut kept = 0;
+        if let Some(hex) = words.next_if(|w| !w.starts_with('+') && Some(*w) != mark.word()) {
+            if hex.len() % 2 != 0 || hex.len() > 2 * KEPT || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            for (b, pair) in bytes.iter_mut().zip(hex.as_bytes().chunks(2)) {
+                *b = u8::from_str_radix(core::str::from_utf8(pair).ok()?, 16).ok()?;
+            }
+            kept = hex.len() / 2;
+        }
+        let cut = match words.next_if(|w| w.starts_with('+')) {
+            Some(w) => w[1..].parse::<u16>().ok()?,
+            None => 0,
+        };
+        let kept = u8::try_from(kept).ok()?;
+        Some(Self { ms, kind, total: u16::from(kept).checked_add(cut)?, bytes, kept, mark })
     }
 }
 
@@ -293,11 +356,13 @@ pub struct Ring<const N: usize> {
     latest: State,
     /// The parts of a [`State`] ([`part`]) records refused while held set.
     refused_parts: u16,
+    /// The latest record's time.
+    last: u64,
 }
 
 impl<const N: usize> Ring<N> {
     #[allow(clippy::large_stack_arrays)]
-    pub const NEW: Self = Self { buf: [0; N], start: 0, end: 0, held: false, refused: 0, checkpoint: State::NONE, latest: State::NONE, refused_parts: 0 };
+    pub const NEW: Self = Self { buf: [0; N], start: 0, end: 0, held: false, refused: 0, checkpoint: State::NONE, latest: State::NONE, refused_parts: 0, last: 0 };
 
     /// Hold the records kept, for a reader going through them.
     pub fn hold(&mut self) {
@@ -330,25 +395,28 @@ impl<const N: usize> Ring<N> {
         self.end
     }
 
-    /// One record at `ms`, dropping the oldest to make room.
-    pub fn push(&mut self, ms: u64, kind: u8, bytes: &[u8]) {
-        self.push_kept(ms, kind, bytes, KEPT);
+    /// The latest record's time, which a record after it is not stamped before: a reader takes a
+    /// time going back for the watch's reset.
+    #[must_use]
+    pub fn latest(&self) -> u64 {
+        self.last
     }
 
-    /// One record of which only the first `keep` bytes are kept; none of a kind not in [`RECORDS`],
+    /// One record at `ms`, dropping the oldest to make room, its bytes cut as [`kept`] says: the
+    /// record as kept, also when a held ring refused it; `None` for a kind not in [`RECORDS`],
     /// which would end every read at it.
     #[allow(clippy::cast_possible_truncation)]
-    pub fn push_kept(&mut self, ms: u64, kind: u8, bytes: &[u8], keep: usize) {
-        if codec(kind).is_none() {
-            return;
-        }
-        let kept = &bytes[..bytes.len().min(keep).min(KEPT)];
+    pub fn push(&mut self, ms: u64, kind: u8, bytes: &[u8]) -> Option<Record> {
+        codec(kind)?;
+        self.last = ms;
+        let record = Record::new(ms, kind, bytes, kept(kind, bytes));
+        let kept = record.bytes();
         self.latest.take(kind, kept);
         let len = HEADER + kept.len();
         if self.held && (self.refused > 0 || self.end + len as u64 - self.start > N as u64) {
             self.refused += 1;
             self.refused_parts |= part(kind);
-            return;
+            return Some(record);
         }
         // Bounded by the ring's size, so a corrupt length cannot hold the task.
         for _ in 0..N {
@@ -364,11 +432,12 @@ impl<const N: usize> Ring<N> {
         header[0] = len as u8;
         header[1..9].copy_from_slice(&ms.to_le_bytes());
         header[9] = kind;
-        header[10..12].copy_from_slice(&u16::try_from(bytes.len()).unwrap_or(u16::MAX).to_le_bytes());
+        header[10..12].copy_from_slice(&record.total.to_le_bytes());
         for &b in header.iter().chain(kept) {
             self.buf[(self.end % N as u64) as usize] = b;
             self.end += 1;
         }
+        Some(record)
     }
 
     #[allow(clippy::cast_possible_truncation)]
@@ -402,7 +471,7 @@ impl<const N: usize> Ring<N> {
         }
         let len = usize::from(self.byte(at));
         let kind = self.byte(at + 9);
-        if !(HEADER..=HEADER + KEPT).contains(&len) || !KINDS.contains(&kind) || at + len as u64 > self.end {
+        if !(HEADER..=HEADER + KEPT).contains(&len) || codec(kind).is_none() || at + len as u64 > self.end {
             return Next::End;
         }
         let mut header = [0; HEADER];
@@ -717,6 +786,12 @@ impl MirrorDropped {
     /// Only those of `w`.
     pub fn write<W: Write>(&self, w: &mut W) -> fmt::Result {
         write!(w, "{}{}", Self::START, self.0)
+    }
+
+    /// Whether `line` is meant as the mirror's count, read or not.
+    #[must_use]
+    pub fn is(line: &str) -> bool {
+        line.trim().starts_with(Self::START)
     }
 
     /// The count [`Self::write`] wrote as `line`; `None` if it is not one.

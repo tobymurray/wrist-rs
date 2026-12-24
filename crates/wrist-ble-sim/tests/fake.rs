@@ -8,7 +8,8 @@ use wrist_ble::Lost;
 use std::path::Path;
 
 use bluenrg2::{BleStatus, Event};
-use wrist_ble_sim::capture::{stamped, trace};
+use wrist_ble_sim::capture::stamped;
+use wrist_bluenrg2::shadow::record::Record;
 use wrist_ble_sim::fake::{Fake, Note, CONSOLE};
 use wrist_ble_sim::now;
 use wrist_bluenrg2::Scheduler;
@@ -110,8 +111,8 @@ fn captured_data_length(prefix: &str, units: u16) -> Vec<u64> {
         }
         let text = std::fs::read_to_string(&path).unwrap();
         let mut up = Vec::new();
-        for t in text.lines().filter_map(|l| trace(stamped(l)?.text)).filter(|t| t.kind == b'e') {
-            match bluenrg2::parse(t.packet.as_deref().unwrap_or_default()) {
+        for t in text.lines().filter_map(|l| Record::read(stamped(l)?.text)).filter(|t| t.kind == b'e') {
+            match bluenrg2::parse(t.bytes()) {
                 Event::LeConnectionComplete { handle, timing: Some(timing), .. } if timing.conn_interval.as_u16() == units => up.push((handle, t.ms)),
                 Event::LeDataLengthChange { handle, .. } => {
                     if let Some(i) = up.iter().position(|(h, _)| *h == handle) {
@@ -165,8 +166,8 @@ fn captured_phone_links(prefix: &str) -> (Vec<LinkParams>, Vec<(u16, u16)>) {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
-        for t in text.lines().filter_map(|l| trace(stamped(l)?.text)).filter(|t| t.kind == b'e') {
-            match bluenrg2::parse(t.packet.as_deref().unwrap_or_default()) {
+        for t in text.lines().filter_map(|l| Record::read(stamped(l)?.text)).filter(|t| t.kind == b'e') {
+            match bluenrg2::parse(t.bytes()) {
                 Event::LeConnectionComplete { role: LeConnRole::Peripheral, timing: Some(timing), .. } => links.push(LinkParams {
                     interval: Duration::from_u16(timing.conn_interval.as_u16()),
                     latency: timing.peripheral_latency,

@@ -7,7 +7,8 @@ use wrist_ble::{Op, OpKind};
 use wrist_ble::policy::engine::Omitted;
 use wrist_bluenrg2::shadow::{Excuse, Unread};
 use wrist_bluenrg2::shadow::DriverOp;
-use wrist_ble_sim::capture::{stamped, trace, Trace};
+use wrist_ble_sim::capture::stamped;
+use wrist_bluenrg2::shadow::record::Record;
 use wrist_ble_sim::replay::{replay, Report, Who};
 
 fn traces() -> Vec<(String, String)> {
@@ -372,8 +373,8 @@ fn host_ms(line: &str) -> Option<u64> {
     stamped(line).map(|s| s.ms)
 }
 
-fn traced(line: &str) -> Option<Trace> {
-    trace(stamped(line)?.text)
+fn traced(line: &str) -> Option<Record> {
+    Record::read(stamped(line)?.text)
 }
 
 /// (chip ms, host ms) of each trace line.

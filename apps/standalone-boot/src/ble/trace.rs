@@ -21,46 +21,51 @@ const RING: usize = 32 * 1024;
 
 static RECORDS: Mutex<CriticalSectionRawMutex, RefCell<Ring<RING>>> = Mutex::new(RefCell::new(Ring::NEW));
 
-/// The driver's snapshot as [`wrist_bluenrg2::shadow::trace`] carries it; empty when it failed.
-pub(super) fn snapshot(s: Option<&wrist_ble::Snapshot>) {
+/// The driver's snapshot at `at`, as [`wrist_bluenrg2::shadow::trace`] carries it; empty when it
+/// failed.
+pub(super) fn snapshot(at: wrist_ble::Instant, s: Option<&wrist_ble::Snapshot>) {
     let mut bytes = [0; wrist_bluenrg2::shadow::trace::SNAPSHOT_MAX];
     let len = s.map_or(0, |s| wrist_bluenrg2::shadow::trace::encode(s, &mut bytes));
-    push(record::SNAPSHOT, &bytes[..len]);
+    push(at, record::SNAPSHOT, &bytes[..len]);
 }
 
-/// One record of `kind` ([`record::RECORDS`]), its bytes as its codec writes them; the time it
-/// was stamped with, for the input it records to be fed at.
-pub(super) fn push(kind: u8, p: &[u8]) -> wrist_ble::Instant {
-    let ms = Instant::now().as_millis();
-    // The ring keeps none, so neither does the mirror.
-    if record::codec(kind).is_none() {
-        return wrist_ble::Instant(ms);
-    }
-    let keep = record::kept(kind, p);
-    RECORDS.lock(|r| r.borrow_mut().push_kept(ms, kind, p, keep));
-    #[cfg(feature = "ble-trace")]
-    {
-        // USB only: mirrored over the air, each line would make the packets that trace the next.
-        let dropped = DROPPED.load(Ordering::Relaxed);
-        if dropped > 0 {
-            let mut line = Line::new();
-            let _ = MirrorDropped(dropped).write(&mut line);
-            line.push(b"\r\n");
-            if !crate::console::usb_only(line.bytes()) {
-                DROPPED.fetch_add(1, Ordering::Relaxed);
-                return wrist_ble::Instant(ms);
-            }
-            DROPPED.fetch_sub(dropped, Ordering::Relaxed);
-        }
+/// One record of `kind` ([`record::RECORDS`]) at `at`, the time the input it records is given to
+/// the shadow at, or at the latest record's time if `at` is before it ([`Ring::latest`]); its
+/// bytes as its codec writes them.
+pub(super) fn push(at: wrist_ble::Instant, kind: u8, p: &[u8]) {
+    mirror(RECORDS.lock(|r| {
+        let mut r = r.borrow_mut();
+        let ms = at.0.max(r.latest());
+        r.push(ms, kind, p)
+    }));
+}
+
+/// The record as the ring kept it, or would have but for a dump, to the USB host as it happens.
+#[cfg(feature = "ble-trace")]
+fn mirror(record: Option<Record>) {
+    let Some(record) = record else { return };
+    // USB only: mirrored over the air, each line would make the packets that trace the next.
+    let dropped = DROPPED.load(Ordering::Relaxed);
+    if dropped > 0 {
         let mut line = Line::new();
-        let _ = Record::new(ms, kind, p, keep).write(&mut line);
+        let _ = MirrorDropped(dropped).write(&mut line);
         line.push(b"\r\n");
         if !crate::console::usb_only(line.bytes()) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            return;
         }
+        DROPPED.fetch_sub(dropped, Ordering::Relaxed);
     }
-    wrist_ble::Instant(ms)
+    let mut line = Line::new();
+    let _ = record.write(&mut line);
+    line.push(b"\r\n");
+    if !crate::console::usb_only(line.bytes()) {
+        DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
 }
+
+#[cfg(not(feature = "ble-trace"))]
+fn mirror(_: Option<Record>) {}
 
 /// Trace lines the USB host has not had since it was last told how many.
 #[cfg(feature = "ble-trace")]

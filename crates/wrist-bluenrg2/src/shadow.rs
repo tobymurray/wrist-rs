@@ -617,14 +617,15 @@ impl<O: Observer> Shadow<O> {
         self.feed(Input::RetryRadio);
     }
 
-    /// Wants `want` in `slot` from `at`. One whose search had already stopped is tried again, at the
-    /// time `retried` recorded that.
-    pub fn choose(&mut self, at: Instant, slot: usize, want: Option<Want>, retried: impl FnOnce() -> Instant) {
+    /// Wants `want` in `slot` from `at`. One whose search had already stopped is tried again at `at`,
+    /// after `retried` records that.
+    pub fn choose(&mut self, at: Instant, slot: usize, want: Option<Want>, retried: impl FnOnce(Instant)) {
         let mut goals = self.goals;
         goals.peripherals[slot] = want;
         self.set_goals(at, goals);
         if self.stopped(slot) {
-            let _ = self.retry(retried(), slot);
+            retried(at);
+            let _ = self.retry(at, slot);
         }
     }
 

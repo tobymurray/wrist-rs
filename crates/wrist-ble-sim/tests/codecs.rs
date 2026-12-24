@@ -13,7 +13,7 @@ use wrist_ble::{
 };
 use wrist_ble_sim::capture;
 use wrist_ble_sim::replay::replay;
-use wrist_bluenrg2::shadow::record::{self, Codec, DumpEnd, MirrorDropped, Next, Ring, GOALS_MAX, KINDS, RECORDS};
+use wrist_bluenrg2::shadow::record::{self, Codec, DumpEnd, Mark, MirrorDropped, Next, Record, Ring, GOALS_MAX, RECORDS};
 use wrist_bluenrg2::shadow::trace;
 
 fn fixture(name: &str) -> String {
@@ -35,9 +35,9 @@ fn captured(kind: u8) -> Vec<u8> {
         })
         .find_map(|l| {
             let text = capture::stamped(&l).map_or(l.as_str(), |s| s.text).trim().to_string();
-            capture::trace(&text)
-                .filter(|t| t.kind == kind && !t.cut)
-                .and_then(|t| t.packet)
+            record::Record::read(&text)
+                .filter(|t| t.kind == kind && !t.cut() && !t.bytes().is_empty())
+                .map(|t| t.bytes().to_vec())
         })
         .unwrap_or_else(|| panic!("no {} record in the fixtures", char::from(kind)))
 }
@@ -116,11 +116,10 @@ fn read_as(kind: u8, bytes: &[u8]) -> String {
 /// keeps no kind without a codec, and the replay reads none.
 #[test]
 fn every_kind_of_record_has_a_codec_the_replay_reads() {
-    let mut kinds = KINDS.to_vec();
+    let mut kinds: Vec<u8> = RECORDS.iter().map(|&(k, _)| k).collect();
     kinds.sort_unstable();
     kinds.dedup();
     assert_eq!(kinds.len(), RECORDS.len(), "a kind in the table twice");
-    assert!(RECORDS.iter().zip(KINDS).all(|(&(k, _), kind)| k == kind));
     for (kind, codec) in RECORDS {
         assert_eq!(record::codec(kind), Some(codec));
         let r = replay(&read_as(kind, &written(kind, codec)));
@@ -130,7 +129,7 @@ fn every_kind_of_record_has_a_codec_the_replay_reads() {
             assert_eq!(r.unreadable_records, 1, "{} ({codec:?}) read bytes it never writes", char::from(kind));
         }
     }
-    for kind in (0..=u8::MAX).filter(|k| !KINDS.contains(k) && k.is_ascii_alphabetic()) {
+    for kind in (0..=u8::MAX).filter(|&k| !RECORDS.iter().any(|&(r, _)| r == k) && k.is_ascii_alphabetic()) {
         assert_eq!(record::codec(kind), None);
         let mut ring = Ring::<64>::NEW;
         ring.push(1, kind, &[]);
@@ -254,106 +253,87 @@ proptest! {
     fn the_mirrors_dropped_lines_read_back_as_written(n: u32) {
         let mut line = String::new();
         MirrorDropped(n).write(&mut line).unwrap();
+        prop_assert!(MirrorDropped::is(&line));
         prop_assert_eq!(MirrorDropped::read(&line), Some(MirrorDropped(n)));
     }
-}
 
-/// What a codec does not write is not read: a flag past 1, a slot past the last, bytes too many or
-/// too few.
-#[test]
-fn bytes_no_codec_writes_are_not_read() {
-    assert_eq!(record::decode_flag(&[2]), None);
-    assert_eq!(record::decode_flag(&[]), None);
-    assert_eq!(record::decode_timing(&[0, 2]), None);
-    assert_eq!(record::decode_timing(&[2, 0]), None);
-    assert_eq!(record::decode_interval(&[1, 2, 3]), None);
-    assert_eq!(record::decode_bonds(&[1, 2]), None);
-    assert_eq!(record::decode_slot(&record::encode_slot(MAX_PERIPHERALS)), None);
-    assert_eq!(record::decode_slot(&record::encode_slot(usize::MAX)), None);
-    assert_eq!(record::decode_gap(&[1, 0, 0]), None);
-    assert_eq!(record::decode_empty(&[0]), None);
-}
-
-/// The dump's last line as captures already hold it.
-#[test]
-fn a_dumps_end_is_written_as_captures_hold_it() {
-    let line = |end: DumpEnd| {
-        let mut s = String::new();
-        end.write(&mut s).unwrap();
-        s
-    };
-    assert_eq!(
-        line(DumpEnd { next: 40, at_ms: 7, ..DumpEnd::default() }),
-        "[ble] dump next 40 at 0.007"
-    );
-    assert_eq!(
-        line(DumpEnd { next: 18751, at_ms: 125_119, lost: 4096, refused: 3, dropped: 2 }),
-        "[ble] dump next 18751 at 125.119, 4096 bytes lost, 3 records not kept while dumping, 2 lines dropped on the way"
-    );
-    assert_eq!(
-        line(DumpEnd { next: 1, at_ms: 60_000, refused: 1, ..DumpEnd::default() }),
-        "[ble] dump next 1 at 60.000, 1 records not kept while dumping"
-    );
-    for bad in [
-        "[ble] dump next 40",
-        "[ble] dump next 40 at 0.07",
-        "[ble] dump next 40 at 0.007, 3 bytes gone",
-        "[ble] dump next 40 at 0.007, 2 lines dropped on the way, 1 bytes lost",
-        "[ble] dump next x at 0.007",
-    ] {
-        assert!(DumpEnd::is(bad) && DumpEnd::read(bad).is_none(), "{bad}");
+    /// A record's line reads back as the watch writes it, whatever its kind, bytes, count of bytes
+    /// cut and mark; and is written again as it was.
+    #[test]
+    fn a_records_line_reads_back_as_it_was_written(
+        ms: u64, kind in prop::sample::select(RECORDS.map(|(k, _)| k).to_vec()),
+        bytes in prop::collection::vec(any::<u8>(), 0..=record::KEPT), cut in 0..=u16::MAX - 40, mark in 0..3usize,
+    ) {
+        let mut line = format!("[trace] {ms} {}", char::from(kind));
+        if !bytes.is_empty() {
+            let _ = write!(line, " {}", hex(&bytes));
+        }
+        if cut > 0 {
+            let _ = write!(line, " +{cut}");
+        }
+        if let Some(word) = [Mark::Live, Mark::Dump, Mark::Checkpoint][mark].word() {
+            let _ = write!(line, " {word}");
+        }
+        let r = Record::read(&line).unwrap();
+        prop_assert_eq!((r.ms, r.kind, r.bytes(), r.total, r.cut(), r.mark()), (ms, kind, &bytes[..], u16::try_from(bytes.len()).unwrap() + cut, cut > 0, [Mark::Live, Mark::Dump, Mark::Checkpoint][mark]));
+        let mut again = String::new();
+        r.write(&mut again).unwrap();
+        prop_assert_eq!(again, line);
     }
 }
 
-/// The replay reads a dump's last line as the watch writes it: when it was printed, the bytes it
-/// lost, and that its release wrote a gap; and a line it cannot read is reported.
+/// What a record's line is not is not read; text after its bytes and their count is no part of it.
 #[test]
-fn the_replay_reads_a_dumps_end_as_the_watch_writes_it() {
-    let line = |end: DumpEnd| {
-        let mut s = String::new();
-        end.write(&mut s).unwrap();
-        s
-    };
-    let capture = format!(
-        "1.000 [trace] 1000 G 03 dump\n1.000 {}\n2.000 >> usb ble profile battery",
-        line(DumpEnd { next: 30, at_ms: 60_000, ..DumpEnd::default() })
-    );
-    let r = replay(&capture);
-    assert_eq!((r.dumps, r.unreadable_records), (1, 0));
-    assert_eq!(
-        r.timeline.iter().find(|e| e.what.ends_with(">> ble profile battery")).unwrap().at,
-        61_000,
-        "printed at its uptime"
-    );
-    let fixture = fixture("watch-dump-cable.log");
-    let lost = format!(
-        "{fixture}{}\n",
-        line(DumpEnd { next: 18751, at_ms: 125_119, lost: 4096, refused: 0, dropped: 5 })
-    );
-    assert_eq!((replay(&lost).dump_lost, replay(&lost).unreadable_records), (4096, 0));
-    let unread = format!("{fixture}[ble] dump next 18751 at 125.119, 4096 bytes went\n");
-    assert_eq!((replay(&unread).dumps, replay(&unread).unreadable_records), (1, 1));
+fn a_line_that_is_no_record_is_not_read() {
+    for bad in ["[trace] x r", "[trace] 5 e 04050", "[trace] 5 e 0405GG", "[trace]  5", "[trace] 5", "[trace] 5 rr", "[trace] 5 e 0405 +x", "trace 5 r"] {
+        assert_eq!(Record::read(bad), None, "{bad}");
+    }
+    let long = format!("[trace] 5 e {}", "00".repeat(record::KEPT + 1));
+    assert_eq!(Record::read(&long), None);
+    let r = Record::read("[trace] 5 o 01 C2:3D:4E:5F:60:71").unwrap();
+    assert_eq!((r.bytes(), r.mark()), (&[1][..], Mark::Live));
+    let r = Record::read("  [trace] 5 e 0405 +3 dump").unwrap();
+    assert_eq!((r.bytes(), r.total, r.mark()), (&[4, 5][..], 5, Mark::Dump));
 }
 
-/// A fixture keeps a dump's last line, stamped with its uptime when it has no host stamp, so its
-/// replay reads the dump as the capture's does; and it keeps each record by its codec.
+/// A record whose bytes are replaced keeps its time, kind, mark and as many bytes cut.
 #[test]
-fn a_fixture_keeps_what_the_replay_reads_of_a_dump() {
-    let end = DumpEnd { next: 18751, at_ms: 125_119, lost: 4096, ..DumpEnd::default() };
+fn a_records_bytes_replaced_keep_the_rest() {
+    let r = Record::read("[trace] 7 e 04FF3A0F +21 dump").unwrap().with_bytes(&[4, 0x0E]);
     let mut line = String::new();
-    end.write(&mut line).unwrap();
-    let capture = format!("{}{line}\n", fixture("watch-dump-cable.log"));
-    let (whole, kept) = (replay(&capture), replay(&wrist_ble_sim::fixture::fixture(&capture)));
-    assert_eq!((kept.dumps, kept.dump_lost), (whole.dumps, whole.dump_lost));
-    assert_eq!((whole.dumps, whole.dump_lost), (1, 4096));
-    assert_eq!(wrist_ble_sim::fixture::keep(&line), Some(format!("125.119 {line}")));
-    let unread = "1.000 [ble] dump next 18751 at 125.11, 4096 bytes lost";
-    assert_eq!(wrist_ble_sim::fixture::keep(unread).as_deref(), Some(unread), "kept for the replay to count unreadable");
-    let mut dropped = String::new();
-    MirrorDropped(7).write(&mut dropped).unwrap();
-    assert_eq!(wrist_ble_sim::fixture::keep(&format!("1.000 {dropped}")), Some(format!("1.000 {dropped}")));
-    // Each flag kept as the replay reads it, whatever its byte.
-    for kind in ["m", "o", "t"] {
-        assert_eq!(wrist_ble_sim::fixture::keep(&format!("1.000 [trace] 1000 {kind} 02")), Some(format!("1.000 [trace] 1000 {kind} 02")));
-    }
+    r.write(&mut line).unwrap();
+    assert_eq!(line, "[trace] 7 e 040E +21 dump");
+    let r = Record::read("[trace] 7 e 040E0581FC0012").unwrap().with_bytes(&[4, 0x0E, 4]);
+    assert!(!r.cut());
+}
+
+/// The ring gives back each record as it kept it, cut as a console notification is; and one a
+/// held ring refused, which the live mirror still carries; and none of a kind no record has.
+#[test]
+fn the_ring_gives_back_each_record_as_kept() {
+    let mut ring = Ring::<64>::NEW;
+    let notify = [0x01, 0x2C, 0xFD, 0x20, 0x01, 0x08, 0x13, 0x00, 0x16, 0x00, 0x01, 0x14, 0x00];
+    let r = ring.push(5, record::COMMAND, &notify).unwrap();
+    assert_eq!((r.bytes(), r.total, r.mark()), (&notify[..record::NOTIFY_KEPT], 13, Mark::Live));
+    assert_eq!(ring.next(0), Next::Record(r, ring.end()));
+    ring.hold();
+    let refused = ring.push(6, record::EVENT, &[4; 40]).unwrap();
+    assert_eq!((refused.ms, refused.bytes()), (6, &[4; 40][..]));
+    assert_eq!(ring.next(ring.end()), Next::End);
+    assert_eq!(ring.push(7, b'q', &[1]), None);
+}
+
+/// The ring says when its latest record was, refused or not, and of no record of a kind it does
+/// not keep.
+#[test]
+fn the_ring_says_when_its_latest_record_was() {
+    let mut ring = Ring::<64>::NEW;
+    assert_eq!(ring.latest(), 0);
+    ring.push(10, record::EVENT, &[4]);
+    assert_eq!(ring.latest(), 10);
+    ring.push(12, b'q', &[1]);
+    assert_eq!(ring.latest(), 10);
+    ring.hold();
+    ring.push(11, record::EVENT, &[4; 40]);
+    assert_eq!(ring.latest(), 11);
 }

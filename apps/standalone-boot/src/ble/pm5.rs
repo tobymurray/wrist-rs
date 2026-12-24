@@ -72,7 +72,9 @@ pub(super) fn request(shadow: &mut Shadow<Said>, uart: Uart, request: Hr) {
     let want = match request {
         Hr::Show => return show_pm5(shadow, uart),
         Hr::Retry => {
-            if shadow.retry(retried(SLOT), SLOT) {
+            let now = now_ms();
+            retried(now, SLOT);
+            if shadow.retry(now, SLOT) {
                 show(RowerState::Connecting);
             } else {
                 uart.write_line("[pm5] nothing to retry");
@@ -87,7 +89,7 @@ pub(super) fn request(shadow: &mut Shadow<Said>, uart: Uart, request: Hr) {
     }
     show(if want.is_some() { RowerState::Connecting } else { RowerState::Unselected });
     clear();
-    shadow.choose(now_ms(), SLOT, want, || retried(SLOT));
+    shadow.choose(now_ms(), SLOT, want, |at| retried(at, SLOT));
     show_pm5(shadow, uart);
 }
 

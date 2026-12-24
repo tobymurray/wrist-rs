@@ -266,7 +266,7 @@ impl Link<'_> {
             }
             return self.uart.write_line("");
         }
-        super::trace::push(super::record::RESET, &[]);
+        super::trace::push(super::now_ms(), super::record::RESET, &[]);
         self.chip.hold();
         Timer::after_millis(u64::from(RESET_MS)).await;
         self.chip.release();
@@ -421,8 +421,9 @@ impl Link<'_> {
             return self.uart.write_line("[ble] probe drop: not connected");
         };
         let h = link.raw().to_le_bytes();
-        super::trace::push(super::record::DISCONNECT, &[]);
-        self.shadow.operator_disconnect(super::now_ms());
+        let now = super::now_ms();
+        super::trace::push(now, super::record::DISCONNECT, &[]);
+        self.shadow.operator_disconnect(now);
         let status = self.command(ACI_GAP_TERMINATE, &[h[0], h[1], reason]).await.map(|r| r.status.into_inner());
         let mut t = Text(self.uart);
         let _ = match status {
@@ -622,7 +623,7 @@ impl Link<'_> {
     /// The chip reset again through its pin, unannounced, and its boot read: the driver brings
     /// it back as from a restart of its own.
     async fn end_link_layer(&mut self) {
-        super::trace::push(super::record::RESET, &[]);
+        super::trace::push(super::now_ms(), super::record::RESET, &[]);
         self.chip.hold();
         Timer::after_millis(u64::from(RESET_MS)).await;
         self.chip.release();

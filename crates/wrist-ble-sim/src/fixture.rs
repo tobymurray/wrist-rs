@@ -7,12 +7,12 @@ use bluenrg2::le_subevent::{ADVERTISING_REPORT, CONNECTION_COMPLETE, ENHANCED_CO
 use bluenrg2::packet::EVENT;
 use bluenrg2::vendor::GATT_ATTRIBUTE_MODIFIED;
 use wrist_ble::policy::engine::CENTRAL_ADDR;
-use wrist_ble::{BdAddr, Instant};
+use wrist_ble::BdAddr;
 use wrist_bluenrg2::commands::{Carrier, CONNECT_PEER};
-use wrist_bluenrg2::shadow::record::{Codec, DumpEnd, MirrorDropped};
-use wrist_bluenrg2::shadow::{record, trace as snapshot};
+use wrist_bluenrg2::shadow::record::{Codec, DumpEnd, MirrorDropped, Record};
+use wrist_bluenrg2::shadow::record;
 
-use crate::capture::{command, scrub_addresses, stamped, trace, Trace};
+use crate::capture::{command, scrub_addresses, stamped};
 
 /// The capture's lines a fixture keeps, each as it keeps it.
 #[must_use]
@@ -34,11 +34,11 @@ pub fn keep(line: &str) -> Option<String> {
     let (stamp, text) = if let Some(l) = stamped(line) {
         (l.stamp, l.text.trim())
     } else {
-        let ms = trace(line.trim()).map(|t| t.ms).or_else(|| DumpEnd::read(line).map(|end| end.at_ms))?;
+        let ms = Record::read(line).map(|r| r.ms).or_else(|| DumpEnd::read(line).map(|end| end.at_ms))?;
         dumped = format!("{}.{:03}", ms / 1000, ms % 1000);
         (dumped.as_str(), line.trim())
     };
-    if MirrorDropped::read(text).is_some() || DumpEnd::is(text) {
+    if MirrorDropped::is(text) || DumpEnd::is(text) {
         return Some(format!("{stamp} {text}"));
     }
     if text.starts_with("== ") || text.starts_with("[update] ") {
@@ -47,35 +47,31 @@ pub fn keep(line: &str) -> Option<String> {
     if let Some(cmd) = text.strip_prefix(">> usb ") {
         return command(cmd.trim()).map(|c| format!("{stamp} >> usb {c}"));
     }
-    let t = trace(text)?;
-    let mut out = format!("{stamp} [trace] {} {}", t.ms, char::from(t.kind));
-    for (i, b) in kept(&t)?.iter().enumerate() {
-        let _ = write!(out, "{}{b:02X}", if i == 0 { " " } else { "" });
-    }
-    if let Some(mark) = t.mark.word() {
-        out.push(' ');
-        out.push_str(mark);
-    }
+    let r = Record::read(text)?;
+    let mut out = format!("{stamp} ");
+    let _ = r.with_bytes(&kept(&r)?).write(&mut out);
     Some(out)
 }
 
-/// A record's bytes as a fixture keeps them, by its codec.
-fn kept(t: &Trace) -> Option<Vec<u8>> {
-    let codec = record::codec(t.kind)?;
-    match (codec, t.packet.clone()) {
-        // No address in any.
-        (Codec::Empty | Codec::Flag | Codec::Timing | Codec::Interval | Codec::Answer | Codec::Passkey | Codec::Link | Codec::Bonds | Codec::Slot | Codec::Gap, packet) => Some(packet.unwrap_or_default()),
-        // A core record of nothing, and a failed snapshot, say something with no bytes too.
-        (Codec::Core, None) => Some(Vec::new()),
-        (Codec::Snapshot, None) => (t.kind == record::SNAPSHOT).then(Vec::new),
-        (Codec::Chip | Codec::Goals, None) => None,
-        (Codec::Core, Some(mut packet)) if record::CENTRALS.contains(&t.kind) => {
+/// A record's bytes as a fixture keeps them, by its codec. An unreadable record is kept
+/// unreadable, so that the replay counts it as it counts the capture's: as it is when it is too
+/// short to hold an address, and otherwise as [`UNREADABLE`].
+fn kept(r: &Record) -> Option<Vec<u8>> {
+    let mut packet = r.bytes().to_vec();
+    let codec = record::codec(r.kind)?;
+    if codec != Codec::Chip && !record::reads(r.kind, &packet) {
+        return Some(if packet.len() < BdAddr::new([0; 6]).raw().len() { packet } else { UNREADABLE.to_vec() });
+    }
+    match codec {
+        // No address in any of these, nor in a record of no bytes.
+        Codec::Empty | Codec::Flag | Codec::Timing | Codec::Interval | Codec::Answer | Codec::Passkey | Codec::Link | Codec::Bonds | Codec::Slot | Codec::Gap | Codec::Snapshot => Some(packet),
+        _ if packet.is_empty() => Some(packet),
+        Codec::Core if record::CENTRALS.contains(&r.kind) => {
             packet.get_mut(CENTRAL_ADDR)?.fill(0);
             Some(packet)
         }
-        (Codec::Core, Some(packet)) => Some(packet),
-        (Codec::Snapshot, Some(packet)) => snapshot::decode(Instant(0), &packet).is_some().then_some(packet),
-        (Codec::Goals, Some(packet)) => record::decode_goals(&packet).map(|mut g| {
+        Codec::Core => Some(packet),
+        Codec::Goals => record::decode_goals(&packet).map(|mut g| {
             for w in g.peripherals.iter_mut().flatten() {
                 w.peer.addr = BdAddr::new([0; 6]);
             }
@@ -83,24 +79,32 @@ fn kept(t: &Trace) -> Option<Vec<u8>> {
             let n = record::encode_goals(&g, &mut out);
             out[..n].to_vec()
         }),
-        // An initiation's peer zeroed, as the goals' is.
-        (Codec::Chip, Some(mut packet)) if t.kind == record::COMMAND => {
-            let carrier = Carrier::of(u16::from_le_bytes([*packet.get(1)?, *packet.get(2)?]), packet.get(4..).unwrap_or_default())?;
+        // An initiation's peer zeroed, as the goals' is; a command too short to name its operation
+        // holds no address, and is no record the replay reads.
+        Codec::Chip if r.kind == record::COMMAND => {
+            let (Some(&lo), Some(&hi)) = (packet.get(1), packet.get(2)) else { return Some(packet) };
+            let carrier = Carrier::of(u16::from_le_bytes([lo, hi]), packet.get(4..).unwrap_or_default())?;
             if carrier == Carrier::Connect {
                 packet.get_mut(4 + CONNECT_PEER.start..4 + CONNECT_PEER.end)?.fill(0);
             }
             Some(packet)
         }
-        (Codec::Chip, Some(packet)) => event(packet),
+        Codec::Chip => event(packet, r.cut()),
     }
 }
 
+/// Bytes no codec reads ([`record::reads`]), for an unreadable record that could hold an address.
+const UNREADABLE: [u8; 3] = [0xFF; 3];
+
 /// The chip's event `p` as a fixture keeps it: a reply to an operation cut after its status, a
-/// connection's peer and resolvable addresses zeroed; `None` for an advertising report, a console
-/// write or a reply to another command.
-fn event(mut p: Vec<u8>) -> Option<Vec<u8>> {
+/// connection's peer and resolvable addresses zeroed, an unreadable packet cut short of any
+/// address; `None` for an advertising report, a console write, a reply to another command or a
+/// packet that is not an event. A packet the trace `cut` stays as unreadable as the trace left it.
+fn event(mut p: Vec<u8>, cut: bool) -> Option<Vec<u8>> {
     if p.len() < 3 || p[0] != EVENT {
-        return None;
+        let unreadable = matches!(bluenrg2::parse(&p), bluenrg2::Event::Malformed(_));
+        p.truncate(2);
+        return unreadable.then_some(p);
     }
     let u16_at = |i: usize| u16::from_le_bytes([p[i], p[i + 1]]);
     match p[1] {
@@ -110,7 +114,9 @@ fn event(mut p: Vec<u8>) -> Option<Vec<u8>> {
                 return None;
             }
             p.truncate(7);
-            p[2] = 4;
+            if !cut {
+                p[2] = 4;
+            }
         }
         VENDOR if p.len() >= 5 && u16_at(3) == GATT_ATTRIBUTE_MODIFIED => return None,
         LE_META if p.len() >= 4 => {
