@@ -191,10 +191,10 @@ fn an_initiation_that_keeps_advertising_from_starting_is_cancelled() {
     let again = [Change::Initiate(Some(CONNECTING)), Change::Connected];
     assert_eq!(steps(&target), [&[Change::Initiate(None), Change::Advertise(Some(BESIDE))][..], &again].concat());
     assert_eq!((target.phone, target.peripherals[0]), (Verdict::Fits, Verdict::Fits));
-    // Where the attempt does not fit beside the advertising, it waits for the next plan.
+    // Where the attempt does not fit beside the advertising, the strap gives way.
     let target = plan(&s, &Slots { alone: true, ..Slots::default() });
-    assert_eq!(steps(&target), [Change::Initiate(None), Change::Advertise(Some(BESIDE))]);
-    assert_eq!((target.phone, target.peripherals[0]), (Verdict::Fits, Verdict::Fits));
+    assert_eq!(steps(&target), [Change::Initiate(None), Change::Advertise(Some(ALONE))]);
+    assert_eq!((target.phone, target.peripherals[0]), (Verdict::Fits, Verdict::Busy(Conflict::Phone)));
     // With the phone linked there is no advertising to wait for.
     let mut s = s;
     phone_up(&mut s, t(0));

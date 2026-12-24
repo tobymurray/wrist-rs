@@ -67,7 +67,8 @@ pub struct Record {
     /// The advertising the plan wants and the advertising the core's record has.
     pub planned: Option<AdvParams>,
     pub observed: Option<AdvParams>,
-    /// When connectable advertising last stopped, and when goals or power last changed.
+    /// When connectable advertising last stopped, and when goals or power last changed, moved on by
+    /// time hidden on purpose since.
     pub silent_since: Instant,
     pub settled_since: Instant,
     /// Operations asked in the minute to now, past each phone link's own.
@@ -76,8 +77,8 @@ pub struct Record {
 
 impl Record {
     /// When I1's alarm is due: the plan wants connectable advertising, the record has none,
-    /// and no phone is linked, counted from when advertising stopped or the goals last changed,
-    /// whichever came later, so time hidden on purpose is not counted.
+    /// and no phone is linked, counted from the later of [`Self::silent_since`] and
+    /// [`Self::settled_since`], so time hidden on purpose is not counted.
     #[must_use]
     pub fn unreachable_from(&self) -> Option<Instant> {
         let connectable = |a: Option<AdvParams>| a.is_some_and(|a| a.connectable());
