@@ -254,6 +254,33 @@ fn a_recorded_window_opens_the_watch_at_once() {
     assert_eq!(admits_from(&r, 697_000), Some(wrist_ble::Admits::Anyone), "{:?}", r.core_ops);
 }
 
+/// Advertising the watch's core took back once the bonds were read, so that its driver never sent
+/// it, is taken back here; advertising an older driver sent all the same still stands.
+#[test]
+fn advertising_withdrawn_at_the_first_read_replays_as_it_went() {
+    let capture = fixture("bluez-cable.log");
+    // One reply to the driver's commands marks a record that carries them.
+    let up = capture[..capture.find("11.028 == ").unwrap()].replacen("657247 c 0181FC00\n", "657247 c 0181FC00\n0.201 [trace] 657248 e 040E040181FC00\n", 1);
+    let sent = up.lines().find(|l| l.contains(" 662405 c ")).unwrap();
+    let whitelist = "5.206 [trace] 662400 c 0192FC00\n5.206 [trace] 662401 e 040E040192FC00";
+    let reply = "5.207 [trace] 662406 e 040E040183FC00";
+    for (kept, driver, admits) in [
+        ("B 04", format!("{whitelist}\n{sent}\n{reply}"), vec![wrist_ble::Admits::Anyone, wrist_ble::Admits::Bonded]),
+        // The wearer opens pairing before the advertising the whitelist waited for is sent.
+        ("B 04", format!("{whitelist}\n5.206 [trace] 662402 w 01A2DA0C0000000000\n{sent}\n{reply}"), vec![wrist_ble::Admits::Anyone, wrist_ble::Admits::Bonded, wrist_ble::Admits::Anyone]),
+        // The power changes before the advertising is sent, and its interval with it.
+        ("B 00", format!("5.206 [trace] 662391 g 0100\n{}\n{reply}", sent.replacen("0183FC1100A000A000", "0183FC110064066406", 1)), vec![wrist_ble::Admits::Anyone; 2]),
+        ("B 04", format!("{sent}\n{reply}"), vec![wrist_ble::Admits::Anyone]),
+        ("B 00", format!("{sent}\n{reply}"), vec![wrist_ble::Admits::Anyone]),
+        ("B", String::new(), vec![wrist_ble::Admits::Anyone]),
+    ] {
+        let r = replay(&format!("{}\n7.000 [trace] 664000 g 0000\n", up.replacen(sent, &format!("5.206 [trace] 662390 {kept}\n{driver}"), 1)));
+        assert_eq!(r.disagreements(), Vec::<String>::new(), "{kept}: {}", r.render(true));
+        let asked: Vec<_> = r.core_ops.iter().filter_map(|(_, op)| if let Op::Advertise(Some(a)) = op { a.admits } else { None }).collect();
+        assert_eq!(asked, admits, "{kept}: {}", r.render(true));
+    }
+}
+
 /// The driver's whitelist command is the core's `Bonds` operation, tallied on both sides.
 #[test]
 fn the_drivers_whitelist_is_the_cores_bonds_operation() {

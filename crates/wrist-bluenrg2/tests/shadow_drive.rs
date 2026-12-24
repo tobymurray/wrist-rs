@@ -3,7 +3,7 @@
 
 use bluenrg2::BleStatus;
 use wrist_ble::{
-    AddrKind, AdvParams, BdAddr, ConnHandle, Fault, Instant, LeConnRole, LinkStatus, Op, OpId, Outcome, PeerAddr, RadioEvent,
+    AddrKind, Admits, AdvParams, BdAddr, BondOp, ConnHandle, Fault, Instant, LeConnRole, LinkStatus, Op, OpId, Outcome, PeerAddr, RadioEvent,
     Slots, Snapshot, MAX_LINKS,
 };
 use wrist_ble::Lost;
@@ -78,8 +78,15 @@ fn sent(op: &Op) -> (u16, Vec<u8>) {
     (c.opcode, c.params().to_vec())
 }
 
-/// A shadow driving, its start answered by the chip's ready at 100 ms.
+/// A shadow driving, its start answered by the chip's ready at 100 ms and no bond kept.
 fn driving() -> Shadow<Log> {
+    let mut s = booted();
+    s.bonds(Instant(100), 0);
+    s
+}
+
+/// A shadow driving, its chip up at 100 ms and the bonds yet to be read.
+fn booted() -> Shadow<Log> {
     let mut s = Shadow::new(INFO, Goals::OFF, Log::default());
     assert!(s.set_mode(Mode::Drive));
     s.set_goals(Instant(0), goals());
@@ -126,6 +133,124 @@ fn the_cores_operation_waits_for_the_driver_and_its_answer() {
     s.reported(Instant(5_000), RadioEvent::Done(OpId(9), Ok(Outcome::Done)));
     assert!(s.state().radio.advertising.is_some());
     assert_eq!(s.observer.done.len(), 1);
+}
+
+/// Whom each advertising the driver sends at `at` takes, every operation carried out: what a phone
+/// nearby sees.
+fn on_air(s: &mut Shadow<Log>, at: u64) -> Vec<Option<Admits>> {
+    let mut admits = Vec::new();
+    for id in 1.. {
+        if !s.issuing() || s.bonds_due() {
+            return admits;
+        }
+        if let Op::Advertise(Some(a)) = carry_out(s, at, Ok(OpId(id))) {
+            admits.push(a.admits);
+        }
+    }
+    unreachable!()
+}
+
+/// The core asks for advertising as the chip boots, before the driver can have read the bonds: what
+/// goes on air is what the read leaves it wanting.
+#[test]
+fn advertising_asked_for_before_the_bonds_are_read_is_decided_again_after() {
+    // The whitelist goes out before advertising that filters by it.
+    for (kept, then, submitted) in [(Some(4), vec![Some(Admits::Bonded)], 2), (Some(0), vec![Some(Admits::Anyone)], 1), (None, vec![], 0)] {
+        let mut s = booted();
+        assert!(s.issuing());
+        match kept {
+            Some(n) => s.bonds(Instant(160), n),
+            None => s.bonds_unread(Instant(160)),
+        }
+        assert_eq!(on_air(&mut s, 170), then, "{kept:?}");
+        assert!(!s.issuing(), "{kept:?}");
+        let c = *s.counters();
+        assert_eq!((c.submitted, c.refused, c.failed, c.divergences), (submitted, 0, 0, 0), "{kept:?}");
+        s.advance(Instant(5_000));
+        s.finish();
+        assert_eq!(s.observer.found, [], "{kept:?}");
+    }
+}
+
+#[test]
+fn nothing_is_handed_out_until_the_bonds_are_read() {
+    let mut s = booted();
+    assert_eq!(s.issue(), None);
+    assert!(s.issuing(), "it waits");
+    s.bonds(Instant(160), 0);
+    assert!(matches!(s.issue(), Some(Op::Advertise(Some(_)))));
+}
+
+/// The wearer's window stands whether it is opened before the read or, with the bonds unreadable,
+/// after it.
+#[test]
+fn pairing_opened_around_the_first_read_takes_anyone() {
+    let mut s = booted();
+    s.pairing(Instant(120), true);
+    s.bonds(Instant(160), 4);
+    assert_eq!(on_air(&mut s, 170), [Some(Admits::Anyone)]);
+    assert!(s.state().pairing.until(Instant(170)).is_some());
+    let mut s = booted();
+    s.bonds_unread(Instant(160));
+    s.pairing(Instant(200), true);
+    assert_eq!(on_air(&mut s, 210), [Some(Admits::Anyone)]);
+}
+
+#[test]
+fn a_window_closed_before_its_advertising_is_sent_takes_no_stranger() {
+    let mut s = booted();
+    s.bonds(Instant(160), 4);
+    assert_eq!(on_air(&mut s, 170), [Some(Admits::Bonded)]);
+    s.pairing(Instant(1_000), true);
+    carry_out(&mut s, 1_000, Ok(OpId(9)));
+    assert!(s.issuing());
+    s.pairing(Instant(1_001), false);
+    assert_eq!(on_air(&mut s, 1_010), [Some(Admits::Bonded)]);
+}
+
+/// The chip's whitelist takes a forgotten central until it is made again.
+#[test]
+fn advertising_waiting_as_a_bond_goes_is_sent_after_the_whitelist() {
+    let mut s = booted();
+    s.bonds(Instant(160), 2);
+    assert_eq!(on_air(&mut s, 170), [Some(Admits::Bonded)]);
+    s.event(Instant(1_000), PHONE);
+    s.event(Instant(2_000), &[0x04, 0x05, 0x04, 0x00, 0x01, 0x08, 0x13]);
+    assert!(s.issuing());
+    s.bonds(Instant(2_001), 1);
+    assert_eq!(carry_out(&mut s, 2_010, Ok(OpId(8))), Op::Bonds(BondOp::Admit));
+    assert_eq!(on_air(&mut s, 2_020), [Some(Admits::Bonded)]);
+}
+
+#[test]
+fn an_operation_waiting_as_the_chip_goes_is_never_handed_out() {
+    const WATCHDOG: &[u8] = &[0x04, 0xFF, 0x03, 0x01, 0x00, 0x05];
+    for off in [true, false] {
+        let mut s = booted();
+        assert!(s.issuing());
+        if off {
+            s.radio(Instant(150), false);
+        } else {
+            s.event(Instant(150), WATCHDOG);
+        }
+        assert!(!s.issuing(), "off {off}");
+        if off {
+            s.radio(Instant(200), true);
+        }
+        s.resetting();
+        s.boot(Instant(300), BOOTED);
+        s.bonds_unread(Instant(360));
+        assert_eq!(on_air(&mut s, 370), [], "off {off}");
+    }
+}
+
+#[test]
+fn advertising_waiting_as_a_resync_finds_a_phone_is_not_sent() {
+    let mut s = driving();
+    s.reported(Instant(150), RadioEvent::EventsLost(Lost::Driver));
+    assert!(s.take_snapshot());
+    s.snapshotted(Instant(160), Ok(snapshot(Some(link()), false)));
+    assert_eq!(on_air(&mut s, 170), []);
 }
 
 #[test]
@@ -349,6 +474,7 @@ fn the_radio_shown_is_the_cores_record() {
     assert_eq!(Radio::of(s.state()), Radio::Starting);
     s.boot(Instant(100), BOOTED);
     assert_eq!(Radio::of(s.state()), Radio::Idle);
+    s.bonds(Instant(100), 0);
     carry_out(&mut s, 100, Ok(OpId(1)));
     assert_eq!(Radio::of(s.state()), Radio::Advertising);
     // A scan's pause: the core's own stop.
@@ -649,6 +775,7 @@ fn a_strap_chosen_with_the_radio_down_is_sought_once_it_is_back() {
         }
         assert!(matches!(s.chip_action(), Some(Action::Start(_))));
         s.boot(Instant(at + 100), BOOTED);
+        s.bonds(Instant(at + 100), 0);
         let mut asked = Vec::new();
         while let Some(op) = s.issue() {
             asked.push(op);
@@ -1173,6 +1300,7 @@ fn a_failed_initiation_in_the_stream_is_not_a_second_answer() {
     s.set_goals(Instant(0), Goals { radio_on: true, peripherals: [Some(Want { profile: &HEART_RATE, peer, priority: 0 }), None, None], ..Goals::OFF });
     assert!(matches!(s.chip_action(), Some(Action::Start(_))));
     s.boot(Instant(100), BOOTED);
+    s.bonds(Instant(100), 0);
     let mut id = 0;
     let connect = loop {
         id += 1;

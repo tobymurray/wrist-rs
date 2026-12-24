@@ -19,7 +19,7 @@ pub struct Pairing {
 /// The bonds the chip keeps, as far as the driver has read them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Bonds {
-    /// None read yet, taken to be none: a chip that keeps none is pairable from its start.
+    /// None read yet, taken to be none.
     Unread,
     /// A read failed and none has succeeded: the chip may keep a bond, so the watch takes no
     /// central unless the wearer opens pairing, and makes no whitelist, which the chip refuses
@@ -79,9 +79,10 @@ impl Pairing {
         Self { until, ..self }
     }
 
+    /// A window opened with the bonds unread is kept, for a read that finds one or fails.
     #[must_use]
     pub(crate) fn opened(self, now: Instant) -> Self {
-        let until = if self.bondless() { self.until } else { Some(now + PAIRING_WINDOW) };
+        let until = if self.bondless() && self.bonds != Bonds::Unread { self.until } else { Some(now + PAIRING_WINDOW) };
         Self { until, ..self }
     }
 

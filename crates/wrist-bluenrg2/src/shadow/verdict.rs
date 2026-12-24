@@ -134,6 +134,13 @@ impl Window {
         self.len += 1;
     }
 
+    /// This side's latest `act` is owed nothing.
+    fn excuse(&mut self, act: Act) {
+        if let Some(s) = self.seen[..self.len].iter_mut().rev().find(|s| s.act == act) {
+            s.owed = false;
+        }
+    }
+
     /// Whether this side did `act` within [`NEAR`], each such action now answered.
     fn answer(&mut self, act: Act) -> bool {
         let mut any = false;
@@ -191,6 +198,11 @@ impl Verdict {
         self.core.push(Seen { at, act, owed }, found);
     }
 
+    /// The core's latest `act` was taken back before the driver sent it: owed nothing.
+    pub fn withdrawn(&mut self, act: Act) {
+        self.core.excuse(act);
+    }
+
     /// Records before `at` were lost.
     pub fn lost(&mut self, at: u64) {
         self.lost_at = Some(at);
@@ -208,10 +220,7 @@ impl Verdict {
 
     /// The driver's latest `act` never reached the air, since the chip refused it busy: owed nothing.
     pub fn refused_busy(&mut self, act: Act) {
-        let w = &mut self.driver;
-        if let Some(s) = w.seen[..w.len].iter_mut().rev().find(|s| s.act == act) {
-            s.owed = false;
-        }
+        self.driver.excuse(act);
     }
 
     fn driver_acted(&mut self, at: u64, act: Act, owed: bool, found: &mut impl FnMut(Disagreement)) {

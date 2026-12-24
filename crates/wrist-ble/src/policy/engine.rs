@@ -87,10 +87,11 @@ pub enum Omitted {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Outputs {
     /// Submit this, and answer with [`Input::Submitted`] exactly once, before the core can ask
-    /// for another: until that answer it asks for nothing more, whatever else it is told. Once
-    /// accepted, the operation ends in a [`RadioEvent::Done`] or the event its kind ends with
-    /// ([`OpKind::ends_with_event`]); if neither comes by [`Capabilities::op_deadline`] and a
-    /// second's grace, the core ends it itself as timed out.
+    /// for another: until that answer it asks for nothing more, whatever else it is told, unless
+    /// [`Core::withdraw`] takes it back unsubmitted. Once accepted, the operation ends in a
+    /// [`RadioEvent::Done`] or the event its kind ends with ([`OpKind::ends_with_event`]); if
+    /// neither comes by [`Capabilities::op_deadline`] and a second's grace, the core ends it
+    /// itself as timed out.
     pub op: Option<Op>,
     /// Bring the chip up (answer with [`Input::Started`], naming the start) or hold it in reset.
     pub chip: Option<chip::Action>,
@@ -528,6 +529,23 @@ impl<'a> Core<'a> {
     #[must_use]
     pub fn bonds_due(&self, now: Instant) -> bool {
         !self.state.pairing.read() && matches!(self.state.chip.state, Chip::Ready(_)) && self.bonds_read.ready(now)
+    }
+
+    /// Takes back the operation last asked for if it is out of date: its chip has gone, or it is
+    /// advertising that is no longer the plan's next change, or that filters by a whitelist to be
+    /// made again: either could admit a stranger to a locked watch. Whether it did: then no answer
+    /// is due, and the next step decides again.
+    /// To be called only while the driver has yet to submit the operation.
+    pub fn withdraw(&mut self) -> bool {
+        match self.asked {
+            None => true,
+            Some(Op::Advertise(Some(a))) if self.target.path.first() != Some(Change::Advertise(Some(a))) || a.filters() && self.whitelist != Whitelist::Made => {
+                self.asked = None;
+                self.counters.submitted -= 1;
+                true
+            }
+            Some(_) => false,
+        }
     }
 
     /// What the planner last asked the radio for.
