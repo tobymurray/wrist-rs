@@ -6,4 +6,5 @@
 /dumps
 /.venv/
 /_site/
+/site/simulator/*/Cargo.lock
 __pycache__/

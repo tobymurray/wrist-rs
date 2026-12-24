@@ -23,6 +23,7 @@ class Site(unittest.TestCase):
                  release('v0.7.0', 'wrist-rs-0.7.0.zip', draft=True), release('v0.7.0-rc1', 'wrist-rs-0.7.0-rc1.zip', prerelease=True)]
         self.assertIs(site.firmware(newer + [V6, release('v0.5.0', 'wrist-rs-0.5.0.zip')]), V6)
         self.assertEqual(site.firmware(newer), {})
+        self.assertEqual(site.firmwares(newer + [V6, V6]), [V6, V6])
 
     def test_the_guide_is_the_offered_release_s(self):
         self.assertEqual(site.fill(V6)['guide'], f'{site.REPO}/blob/v0.6.0/release/INSTALL.md')
