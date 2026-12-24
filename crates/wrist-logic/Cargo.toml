@@ -4,9 +4,10 @@ version = "0.0.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The retained failure record, module EEPROM, haptic patterns, button sampling, page navigation, the workout page's presses and debrief, power figures and calendar arithmetic, host-tested"
+description = "The retained failure record, module EEPROM, haptic patterns, button sampling, page navigation, the workout page's presses and debrief, the USB drive's life, power figures and calendar arithmetic, host-tested"
 
 [dependencies]
+embassy-futures = "0.1.2"
 embedded-hal.workspace = true
 wrist-ble.workspace = true
 wrist-nmea.workspace = true
