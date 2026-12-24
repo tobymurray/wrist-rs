@@ -1467,7 +1467,7 @@ class AirAlone(unittest.TestCase):
 
         def gone():
             raise OSError('no link')
-        for watch in (Answering({'ble': gone}), Answering({'ble': ['[ble] off (chip in reset)']})):
+        for watch in (Answering({'ble': gone}), Answering({'ble': ['[ble] off (chip asleep)']})):
             s, phone = self.reconnects(watch, 3, limit=None)
             self.assertEqual((s.data, phone.links, [c['passed'] for c in s.checks]), ({'encrypt_limit_s': None}, 1, [False]))
 
