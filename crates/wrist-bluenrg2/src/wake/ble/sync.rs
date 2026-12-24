@@ -44,6 +44,8 @@ pub struct Sessions {
     by_slot: [Option<Session>; MAX_PHONES],
     /// The session the frame from [`Sessions::frame`] is from.
     handed: Option<(Slot, Tag)>,
+    /// The slot asked first for the next frame, so that neither phone holds the other off.
+    turn: usize,
     /// The chip refused the last frame for want of TX buffers, and has not said it has some since.
     pool: bool,
     out: [u8; NOTIFY_MAX_VALUE],
@@ -61,7 +63,7 @@ impl Sessions {
     pub fn new(firmware: &str) -> Self {
         let mut version = String::new();
         let _ = version.push_str(&firmware[..firmware.floor_char_boundary(version.capacity())]);
-        Self { firmware: version, by_slot: [const { None }; MAX_PHONES], handed: None, pool: false, out: [0; NOTIFY_MAX_VALUE] }
+        Self { firmware: version, by_slot: [const { None }; MAX_PHONES], handed: None, turn: 0, pool: false, out: [0; NOTIFY_MAX_VALUE] }
     }
 
     /// Ends the sessions whose links `state` no longer holds.
@@ -101,11 +103,12 @@ impl Sessions {
         Slot::ALL.into_iter().any(|slot| self.by_slot[slot.index()].as_ref().is_some_and(|s| Some(s.link) == held(state, slot) && s.subscribed && s.watch.pending()))
     }
 
-    /// The next frame to notify to a subscribed phone, at most `room` bytes for its link; the same
-    /// one until [`Sessions::sent`] says it went.
+    /// The next frame to notify to a subscribed phone, at most `room` bytes for its link; that
+    /// phone's same one until [`Sessions::sent`] says it went.
     pub fn frame(&mut self, state: &State, room: impl FnOnce(ConnHandle) -> usize) -> Option<Frame<'_>> {
         self.follow(state);
-        let slot = Slot::ALL.into_iter().find(|slot| self.by_slot[slot.index()].as_ref().is_some_and(|s| s.subscribed && s.watch.pending()))?;
+        let slot = (0..MAX_PHONES).map(|i| Slot::ALL[(self.turn + i) % MAX_PHONES]).find(|slot| self.by_slot[slot.index()].as_ref().is_some_and(|s| s.subscribed && s.watch.pending()))?;
+        self.turn = (slot.index() + 1) % MAX_PHONES;
         let s = self.by_slot[slot.index()].as_mut()?;
         let room = room(s.link.0).min(NOTIFY_MAX_VALUE);
         let len = s.watch.frame(&mut self.out[..room]).ok().flatten()?;
