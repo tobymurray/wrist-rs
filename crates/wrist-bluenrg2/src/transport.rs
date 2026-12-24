@@ -10,8 +10,6 @@ use embedded_hal_async::spi::SpiBus;
 
 /// The most one read takes; the chip announces every queued event in one count.
 pub const MAX_READ: usize = 1024;
-/// The most the chip's own buffers hold; a header naming more is unreadable.
-const MAX_ROOM: usize = 1024;
 /// The chip's ready for a write, after CS falls.
 pub const READY_WITHIN_MS: u32 = 100;
 /// IRQ's fall after a transfer.
@@ -129,8 +127,7 @@ where
             let mut header = bluenrg2::HEADER_WRITE;
             let _ = self.bus.transfer_in_place(&mut header).await;
             let (room, _) = bluenrg2::header_sizes(&header);
-            // The BlueNRG-2 sends no ready byte, only its room; ST checks the room alone.
-            let taken = (1..=MAX_ROOM).contains(&room) && room >= packet.len();
+            let taken = bluenrg2::header_answered(&header) && room >= packet.len();
             if taken {
                 let mut out = [0u8; bluenrg2::MAX_COMMAND];
                 let out = &mut out[..packet.len()];
@@ -154,7 +151,7 @@ where
         let _ = self.cs.set_low();
         let mut header = bluenrg2::HEADER_READ;
         let _ = self.bus.transfer_in_place(&mut header).await;
-        let (room, announced) = bluenrg2::header_sizes(&header);
+        let (_, announced) = bluenrg2::header_sizes(&header);
         let count = announced.min(buf.len());
         if count > 0 {
             buf[..count].fill(0);
@@ -164,7 +161,7 @@ where
             bump(&self.counts.irq_stuck_read);
         }
         let _ = self.cs.set_high();
-        if (1..=MAX_ROOM).contains(&room) {
+        if bluenrg2::header_answered(&header) {
             self.unreadable = 0;
         } else {
             self.unreadable += 1;

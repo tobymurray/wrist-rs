@@ -159,7 +159,7 @@ fn three_unreadable_headers_in_a_row_are_reported_once_and_a_good_one_ends_them(
 fn an_unreadable_header_still_hands_over_its_bytes_before_the_run_is_reached() {
     let (c, mut t) = chip(128);
     c.borrow_mut().queued.push(vec![0x04, 0x05, 0x00]);
-    c.borrow_mut().header = Some([0x02, 0x00, 0x00, 3, 0]);
+    c.borrow_mut().header = Some([0x02, 0x01, 0x04, 3, 0]);
     assert_eq!(block_on(t.read(&mut [0; 8])), Read::Bytes(3));
     assert!(!t.backing_off());
 }
