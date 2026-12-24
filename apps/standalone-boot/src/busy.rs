@@ -49,6 +49,7 @@ tasks! {
     alarm_saves
     workout
     settings
+    disk
     gnss
     usb
     console
