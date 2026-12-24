@@ -74,7 +74,7 @@ fn command_status(status: u8, opcode: u16) -> Vec<u8> {
 
 /// The command `op` goes out as, its opcode and parameters, as the driver's builder writes it.
 fn sent(op: &Op) -> (u16, Vec<u8>) {
-    let c = wrist_bluenrg2::commands::command(op, b"UNA", |_| Some(wrist_ble::LeConnRole::Peripheral), None).expect("a command");
+    let c = wrist_bluenrg2::commands::command(op, wrist_bluenrg2::commands::Name::new(b"UNA").unwrap(), |_| Some(wrist_ble::LeConnRole::Peripheral), None).expect("a command");
     (c.opcode, c.params().to_vec())
 }
 
@@ -924,7 +924,7 @@ fn the_cores_view_is_kept_as_it_changes() {
     for at in [200, 6_000u64] {
         s.advance(Instant(at));
         while let Some(op) = s.issue() {
-            let c = wrist_bluenrg2::commands::central(&op, &Translator::new(INFO)).map(Into::into).or_else(|| wrist_bluenrg2::commands::command(&op, b"UNA", |_| Some(LeConnRole::Peripheral), None)).expect("a command");
+            let c = wrist_bluenrg2::commands::central(&op, &Translator::new(INFO)).map(Into::into).or_else(|| wrist_bluenrg2::commands::command(&op, wrist_bluenrg2::commands::Name::new(b"UNA").unwrap(), |_| Some(LeConnRole::Peripheral), None)).expect("a command");
             s.command(Instant(at + u64::from(id)), c.opcode, c.params());
             s.submitted(Instant(at + u64::from(id)), Ok(OpId(id)));
             if !op.kind().ends_with_event() {
@@ -1302,7 +1302,7 @@ fn a_failed_initiation_in_the_stream_is_not_a_second_answer() {
     let connect = loop {
         id += 1;
         let op = s.issue().expect("an operation to carry out");
-        let c = wrist_bluenrg2::commands::command_for(&op, b"UNA", &wrist_bluenrg2::events::Translator::new(INFO)).expect("a command");
+        let c = wrist_bluenrg2::commands::command_for(&op, wrist_bluenrg2::commands::Name::new(b"UNA").unwrap(), &wrist_bluenrg2::events::Translator::new(INFO)).expect("a command");
         s.command(Instant(101), c.opcode, c.params());
         s.submitted(Instant(101), Ok(OpId(id)));
         if matches!(op, Op::Connect(..)) {

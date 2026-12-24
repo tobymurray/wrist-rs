@@ -83,12 +83,12 @@ fn a_connection_names_the_peer_the_scan_and_the_link_asked() {
 #[test]
 fn security_is_a_pairing_request_as_the_central_and_a_security_request_as_the_peripheral() {
     let t = linked();
-    let strap = command_for(&Op::RequestSecurity(strap()), b"UNA", &t).unwrap();
+    let strap = command_for(&Op::RequestSecurity(strap()), wrist_bluenrg2::commands::Name::new(b"UNA").unwrap(), &t).unwrap();
     assert_eq!((strap.opcode, strap.params()), (0xFC9F, &[0x02, 0x08, 0x00][..]));
-    let phone = command_for(&Op::RequestSecurity(phone()), b"UNA", &t).unwrap();
+    let phone = command_for(&Op::RequestSecurity(phone()), wrist_bluenrg2::commands::Name::new(b"UNA").unwrap(), &t).unwrap();
     assert_eq!((phone.opcode, phone.params()), (0xFC8D, &[0x01, 0x08][..]));
     // A link of a role unseen, as one a resync found, is held as the peripheral.
-    let unseen = command_for(&Op::RequestSecurity(ConnHandle::new(0x0805)), b"UNA", &t).unwrap();
+    let unseen = command_for(&Op::RequestSecurity(ConnHandle::new(0x0805)), wrist_bluenrg2::commands::Name::new(b"UNA").unwrap(), &t).unwrap();
     assert_eq!(unseen.opcode, 0xFC8D);
 }
 
