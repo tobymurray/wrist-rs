@@ -95,7 +95,7 @@ const fn time_char(uuid: u16, max_len: u16) -> CharDecl {
     }
 }
 
-/// The sync service a phone finds the watch by; it advertises this UUID.
+/// The service a phone finds the watch by and syncs over.
 pub const SYNC: ServiceDecl = ServiceDecl {
     name: "sync",
     uuid: uuid128(wrist_sync_proto::SERVICE),
