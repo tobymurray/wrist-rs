@@ -13,7 +13,7 @@ use wrist_bluenrg2::wake::ble::server::{device_information, services};
 use wrist_bluenrg2::{anchor_reading, INFO};
 
 static DIS: [CharDecl; 3] = device_information(b"selftest");
-static SERVICES: [ServiceDecl; 3] = services(&DIS);
+static SERVICES: [ServiceDecl; 4] = services(&DIS);
 static SERVER: ServerTable = ServerTable { services: &SERVICES };
 
 const RESTORE: AdvParams = AdvParams { interval: wrist_ble::AdvInterval::new(160, 160).unwrap(), admits: Some(wrist_ble::Admits::Anyone) };
@@ -326,7 +326,14 @@ fn the_battery_follows_the_console() {
     let h = Handles::expected(&SERVER, FIRST_HANDLE).unwrap();
     assert_eq!(h.get(wrist_ble::ServerAttr(5)), Some((25, 26)));
     assert_eq!(h.config(wrist_ble::ServerAttr(5)), Some(28));
-    assert_eq!(h.get(wrist_ble::ServerAttr(6)), None);
+}
+
+#[test]
+fn the_current_time_follows_the_battery() {
+    let h = Handles::expected(&SERVER, FIRST_HANDLE).unwrap();
+    assert_eq!(h.get(wrist_ble::ServerAttr(6)), Some((29, 30)));
+    assert_eq!(h.get(wrist_ble::ServerAttr(7)), Some((29, 32)));
+    assert_eq!(h.get(wrist_ble::ServerAttr(8)), None);
 }
 
 #[test]

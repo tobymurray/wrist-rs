@@ -80,7 +80,7 @@ use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::Omitted;
 use wrist_ble::{
     Admits, AdvInterval, BondOp, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Lost, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
-    ScanDuty, ServiceDecl, SixDigits, ATT_MAX_MTU,
+    ScanDuty, ServiceDecl, SixDigits, WriteAnswer, WriteAsk, ATT_MAX_MTU,
 };
 use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
 use wrist_ble::policy::invariants::Watched;
@@ -146,7 +146,7 @@ const TX_POWER: [u8; 2] = [0x01, 0x04];
 /// `HCI_SET_EVENT_MASK` (Core Vol 4 Part E 7.3.1).
 const EVENT_MASK: [u8; 8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xBF, 0x3D];
 static DEVICE_INFORMATION: [CharDecl; 3] = server::device_information(crate::version::BUILD_ID.as_bytes());
-static SERVICES: [ServiceDecl; 3] = server::services(&DEVICE_INFORMATION);
+static SERVICES: [ServiceDecl; 4] = server::services(&DEVICE_INFORMATION);
 static SERVER: ServerTable = ServerTable { services: &SERVICES };
 /// Until an exchange raises it.
 const DEFAULT_MTU: usize = bluenrg2::ATT_DEFAULT_MTU;
@@ -1115,6 +1115,8 @@ struct Link<'d> {
     finish_transfer: bool,
     console_answered: Instant,
     battery: server::Battery,
+    /// The answers owed to peers' writes the firmware was asked to check, at most one per link.
+    owed: [Option<Op>; wrist_ble::MAX_LINKS],
     outbox: Outbox<{ server::CONSOLE_NOTIFY_LEN }>,
     scanner: scan::Scanner,
     seen: Seen,
@@ -1172,6 +1174,7 @@ impl<'d> Link<'d> {
             finish_transfer: false,
             console_answered: Instant::from_ticks(0),
             battery: server::Battery::default(),
+            owed: [None; wrist_ble::MAX_LINKS],
             outbox: Outbox::default(),
             scanner: scan::Scanner::default(),
             seen: Seen::default(),
@@ -1248,6 +1251,7 @@ impl Link<'_> {
             self.shadow.timing(now, timing.0, timing.1);
             self.console_tick().await;
             self.battery_tick().await;
+            self.answer_write().await;
             self.resync().await;
             #[cfg(feature = "ble-probe")]
             if self.storm > 0 && !self.shadow.issuing() {
@@ -1311,7 +1315,7 @@ impl Link<'_> {
         let one = Duration::from_ticks(1);
         let state = State {
             now: tick(Instant::now()),
-            work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.paired.is_some() || self.check_bonds || self.centrals.iter().flatten().any(|c| c.identity == Identity::Due) || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || self.shadow.state().phones.wants_passkey().is_some() || self.storming() || self.shadow.chip_acting(),
+            work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.owed.iter().any(Option::is_some) || self.paired.is_some() || self.check_bonds || self.centrals.iter().flatten().any(|c| c.identity == Identity::Due) || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || self.shadow.state().phones.wants_passkey().is_some() || self.storming() || self.shadow.chip_acting(),
             transfer: self.transfer(),
             console: (self.chip.server().is_some() && MIRROR.load(Ordering::Relaxed))
                 .then(|| Console { pending: !OUT.is_empty() || self.outbox.pending(), next_at: tick(self.console_at()) }),
@@ -1711,6 +1715,59 @@ impl Link<'_> {
         self.in_turns = None;
         self.shown = None;
         self.show();
+    }
+
+    /// The peers' writes the firmware checked, taken or refused.
+    async fn answer_write(&mut self) {
+        while let Some(op) = self.owed.iter_mut().find_map(Option::take) {
+            let Some(c) = commands::command(&op, DEVICE_NAME, |_| None, self.chip.server()) else { continue };
+            if !self.exchange(c.opcode, c.params()).await.is_ok_and(|r| r.status.is_success()) {
+                self.uart.write_line("[ble] a write's answer was not taken; the peer will time out");
+            }
+        }
+    }
+
+    /// The clock set from a peer's Current Time or Local Time Information.
+    fn time_asked(&mut self, ask: WriteAsk) {
+        let answer = match server::time_set(ask.attr, ask.at, ask.data.as_slice()) {
+            None => WriteAnswer::Refuse(gatt_values::current_time::Invalid::Field.att_error()),
+            Some(Err(why)) => {
+                let _ = writeln!(Text(self.uart), "[ble] a time refused: {why}");
+                WriteAnswer::Refuse(why.att_error())
+            }
+            Some(Ok(server::TimeSet::Local(t))) => {
+                let t = t.time;
+                let civil = crate::rtc::Civil { year: t.year(), month: t.month(), day: t.day(), hour: t.hour(), minute: t.minute(), second: t.second() };
+                match crate::rtc::set_local(crate::rtc::Source::Phone, civil) {
+                    Ok(_) => {
+                        // The phone says when the zone changes; a change kept here could be made twice.
+                        if let Some(zone) = crate::rtc::zone().and_then(|z| crate::rtc::Zone::fixed(z.offset)) {
+                            crate::rtc::set_zone(&zone);
+                        }
+                        self.uart.write_line("[ble] the clock set by a phone");
+                        WriteAnswer::Take
+                    }
+                    Err(why) => {
+                        self.uart.write_str("[ble] the clock not set: ");
+                        self.uart.write_line(why);
+                        WriteAnswer::Refuse(gatt_values::current_time::Invalid::Field.att_error())
+                    }
+                }
+            }
+            Some(Ok(server::TimeSet::Offset(minutes))) => match crate::rtc::Zone::fixed(i32::from(minutes)) {
+                Some(zone) => {
+                    crate::rtc::set_zone(&zone);
+                    self.uart.write_line("[ble] the zone set by a phone");
+                    crate::wake_display();
+                    WriteAnswer::Take
+                }
+                None => WriteAnswer::Refuse(gatt_values::current_time::Invalid::Field.att_error()),
+            },
+        };
+        match self.owed.iter_mut().find(|o| o.is_none()) {
+            Some(slot) => *slot = Some(ask.answer(answer)),
+            None => self.uart.write_line("[ble] more writes asked than links; one goes unanswered"),
+        }
     }
 
     /// Battery Level to the charge [`battery`] was given.
@@ -2603,6 +2660,7 @@ impl Link<'_> {
                 RadioEvent::DataLength { link, tx, rx, tx_time, rx_time } if self.is_phone(link) => return self.data_length((tx, tx_time), (rx, rx_time)),
                 RadioEvent::ServerWrite { attr: server::RX, offset, more, data, .. } => return self.console_write(offset, more, data.as_slice()),
                 RadioEvent::ServerSubscribe { attr: server::TX, .. } => return self.set_mirror(),
+                RadioEvent::ServerWriteAsked(ask) => return self.time_asked(ask),
                 RadioEvent::LinkUp { link, role: LeConnRole::Central, .. } => return strap_said(self.uart, link, "connected", None),
                 RadioEvent::LinkUp { .. } => return,
                 RadioEvent::Pairing(PairingEvent { step: PairingStep::Numeric(_), link }) if self.is_phone(link) => return self.compare(link),
@@ -2621,7 +2679,6 @@ impl Link<'_> {
                 | RadioEvent::DataLength { .. }
                 | RadioEvent::PeerParamRequest { .. }
                 | RadioEvent::ServerWrite { .. }
-                | RadioEvent::ServerWriteAsked(_)
                 | RadioEvent::ServerSubscribe { .. }
                 | RadioEvent::Report(_)
                 | RadioEvent::ScanDone

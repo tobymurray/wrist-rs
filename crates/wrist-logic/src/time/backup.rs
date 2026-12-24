@@ -25,7 +25,7 @@ const SOURCE_MASK: u32 = 0b11 << SOURCE_SHIFT;
 /// Who last set the calendar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flags {
-    /// 0 for no record, 1 the host, 2 GPS.
+    /// 0 for no record, else the firmware's `rtc::Source`.
     pub source: u8,
 }
 

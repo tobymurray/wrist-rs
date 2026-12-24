@@ -433,6 +433,7 @@ fn write_calendar(uart: Uart, snapshot: &Snapshot) {
 pub enum Source {
     Host = 1,
     Gps = 2,
+    Phone = 3,
 }
 
 impl Source {
@@ -440,6 +441,7 @@ impl Source {
         match v {
             1 => Some(Self::Host),
             2 => Some(Self::Gps),
+            3 => Some(Self::Phone),
             _ => None,
         }
     }
@@ -449,8 +451,23 @@ impl Source {
         match self {
             Self::Host => "the host (time set)",
             Self::Gps => "GPS",
+            Self::Phone => "a phone (Current Time)",
         }
     }
+}
+
+/// Sets the calendar to the local time `civil` that `source` gave, telling the alarms and the
+/// display; the clock it runs from.
+///
+/// # Errors
+/// The calendar's own, as for [`set`]; nothing changes then.
+pub fn set_local(source: Source, civil: Civil) -> Result<&'static str, &'static str> {
+    let before = now_minute();
+    let src = start().and_then(|src| set(civil).map(|()| src))?;
+    note_set(source, civil);
+    crate::alarm::clock_set(before, civil);
+    crate::wake_display();
+    Ok(src)
 }
 
 fn bkp(n: u32) -> u32 {
