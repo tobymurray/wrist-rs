@@ -337,7 +337,7 @@ fn every_refusal_reads_as_the_driver_reads_the_chips_code() {
     f.sensor_on(Sensor::strap(1));
     let connect = Op::Connect(Sensor::strap(1).addr, conn(40));
     f.submit(connect).unwrap();
-    assert_eq!(f.submit(connect), Err(refused(&connect, None, BleStatus::COMMAND_DISALLOWED)));
+    assert_eq!(f.submit(connect), Err(refused(&connect, None, BleStatus::NOT_ALLOWED)));
     let (_, link) = until(&mut f, |e| match e {
         RadioEvent::LinkUp { link, .. } => Some(*link),
         _ => None,

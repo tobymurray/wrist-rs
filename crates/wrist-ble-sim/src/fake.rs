@@ -599,9 +599,6 @@ impl Fake {
                 Ok(id)
             }
             Op::Connect(peer, params) => {
-                if self.initiating.is_some() {
-                    return Err(refused(&op, None, BleStatus::COMMAND_DISALLOWED));
-                }
                 self.admit(Change::Initiate(Some(params)))?;
                 self.central_start();
                 let id = self.accept(op);
