@@ -42,6 +42,44 @@ EXAMPLES = [
 ]
 
 
+# What an adapter's app does between pages: controls set, buttons and milliseconds, and what the page
+# then says or after `~` does not, `lit` with the light on, or a control's value.
+BETWEEN_PAGES = [
+    ('current', 'the machine of a row being recorded is kept',
+     ['sport=rowing', 'rower=live', 'Select', 'hold Back', 'Select', 'Select'], '0:00:01, 72 bpm, 0 laps'),
+    ('current', 'choosing a rowing machine turns the radio on',
+     ['phone=radio off', 'sport=rowing', 'Select', 2000, 2000], '> PM5 430000001'),
+    ('current v0.6', 'a picker opened as the radio starts looks once it is up',
+     ['phone=radio starting', 'page sensor', 'Select', 1600, 1000], 'Chest strap, Arm band, looking'),
+    ('current v0.6', 'a radio that fails to start ends the look', ['phone=radio starting', 'page sensor', 'Select', 'phone=radio failed'], 'Select looks again'),
+    ('current', 'with no bond pairing is open, whatever the window', ['page bluetooth', 'hold Select', 'bonded=0'], '0 bonded'),
+    ('current', 'the pairing window outlives the radio',
+     ['page bluetooth', 'hold Select', 'phone=radio off', 'phone=none connected'], 'pair by 00:03'),
+    ('current', 'a button let go as the watch restarts counts from its next press', ['10050 Down', 3000, 'Down'], 'none set'),
+    ('current', 'one down through the restart does not', ['10050 Down', 600, '700 Down'], '00:00'),
+    ('current v0.6', 'a sensor is unheard until the radio has started', ['phone=radio off', 'phone=radio starting', 'page sensor'], 'Bluetooth off'),
+    ('current v0.6', 'a strap lost with the radio is reconnected',
+     ['phone=radio off', 'page bluetooth', 'Select', 2000, 'page sensor'], 'reconnecting'),
+    ('current v0.6', 'and then live', ['phone=radio off', 'page bluetooth', 'Select', 2000, 2000, 2000, 'page sensor'], '72'),
+    ('current v0.6', 'with the radio off no strap is offered', ['phone=radio off', 'page sensor', 'Select'], 'Bluetooth off or busy'),
+    ('current v0.6', 'a failed radio is tried again', ['phone=radio failed', 3600000, 'page bluetooth'], 'starting'),
+    ('current v0.6 v0.5', 'turning the radio off forgets the key trouble', ['key=phone kept an old key', 'phone=radio off', 'page bluetooth'], '1 bonded'),
+    ('current v0.6 v0.5', 'and so does a failure', ['key=phone kept an old key', 'phone=radio failed', 'phone=none connected', 'page bluetooth'], '1 bonded'),
+    ('current v0.6 v0.5', 'and a reset', ['key=phone kept an old key', '10050 Down', 2000, 2000, 'page bluetooth'], '1 bonded'),
+    ('current v0.6', 'a control says what will come of a strap being reconnected', ['phone=radio off', 'phone=none connected'], 'strap=looking'),
+    ('current v0.6', 'a strap not found stays so', ['strap=not found', 'phone=radio off', 'phone=none connected', 2000, 2000, 'page sensor'], 'not found'),
+    ('current v0.6', 'until a reset', ['strap=not found', '10050 Down', 2000, 2000, 2000, 2000, 'page sensor'], '72'),
+    ('current v0.6', 'a strap sought as the radio starts is sought anew', ['strap=looking', 'phone=radio starting', 2000, 'page sensor'], 'looking'),
+    ('current', 'a rowing machine lost with the radio is reconnected',
+     ['sport=rowing', 'rower=live', 'phone=radio off', 'phone=none connected'], '~PM5 connected'),
+    ('v0.6 v0.5 v0.4', 'an alarm turned off leaves the light of a press', ['alarm=1', 'Down', 'alarm=0'], 'lit'),
+    ('v0.6 v0.5 v0.4', 'and not the ring\'s', ['alarm=1', 'Down', 'alarm-state=ringing', 'alarm=0'], '~lit'),
+    ('v0.6', 'a picker refused with the radio off stays so', ['phone=radio off', 'page sensor', 'Select', 'phone=none connected', 1000], 'Bluetooth off or busy'),
+    ('v0.6', 'nothing is heard before the radio starts', ['phone=radio starting', 'page sensor', 'Select', 800], '~Arm band'),
+    ('v0.6 v0.5 v0.4', 'turning the alarm off ends its ring', ['alarm=1', 'alarm-state=ringing', 'alarm=0'], '~ALARM'),
+]
+
+
 def script(about, seed):
     """A run of presses, holds, controls and pages, by its seed."""
     r, now, local, lines = random.Random(seed), 0, None, ['tick 0']
@@ -139,6 +177,43 @@ def examples(version, module, about):
     return drawn
 
 
+def between_pages(adapter, module, about):
+    ids = [c['id'] for c in about['controls']]
+    for adapters, claim, steps, said in BETWEEN_PAGES:
+        if adapter not in adapters.split():
+            continue
+        now, lines = 0, []
+        def wait(ms):
+            nonlocal now
+            now += ms
+            lines.append(f'tick {now} {MIDNIGHT + now // 1000}')
+        wait(0)
+        for step in steps:
+            if isinstance(step, int):
+                wait(step)
+                continue
+            word, _, rest = step.partition(' ')
+            if '=' in step:
+                name, value = step.split('=')
+                c = ids.index(name)
+                names = about['controls'][c].get('names')
+                lines.append(f'set {c} {names.index(value) if names else value}')
+            elif word == 'page':
+                lines.append(f"show {about['pages'].index(rest)}")
+            else:
+                button = ['Up', 'Down', 'Back', 'Select'].index(rest or word)
+                lines.append(f'button {button} 1')
+                wait(60 if not rest else 1300 if word == 'hold' else int(word))
+                lines.append(f'button {button} 0')
+            wait(50)
+        state = split(node(module, lines=lines))[-1][1]
+        if '=' in said:
+            shown = ', '.join(f"{c['id']}={c['names'][v] if 'names' in c else v}" for c, v in zip(about['controls'], state['values']))
+        else:
+            shown = ', '.join([line.strip() for line in state['lines']] + ['lit'] * state['light'])
+        assert (said.removeprefix('~') in shown) != said.startswith('~'), f'{claim}: {said!r}, but the page says {shown!r}'
+
+
 def main():
     if sys.argv[1] == '--tree':
         versions = [sim.Version()]
@@ -146,13 +221,20 @@ def main():
         releases = sim.site.firmwares(json.loads(Path(sys.argv[1]).read_text()))
         versions = [v for v in (sim.Version(r) for r in releases) if v.has_adapter()]
     for version in versions:
+        ours = not version.tag or version.adapter != 'current'
         module = version.build()
         if not version.tree.exists():
             version.check_out()
-        version.cargo('clippy', '--quiet', '--all-targets', '--', '-D', 'warnings')
+        # The adapter in a tag cannot follow a newer Clippy.
+        if ours:
+            version.cargo('clippy', '--quiet', '--all-targets', '--', '-D', 'warnings')
         about = json.loads(node(module, 'describe'))
         seen = runs(version, module, about)
         drawn = examples(version, module, about)
+        if not version.tag:
+            subprocess.run(['cargo', 'clippy', '--quiet', '--', '-D', 'warnings'], cwd=sim.ROOT / sim.SITE / 'sim', env=version.env, check=True)
+        if ours:
+            between_pages(version.adapter, module, about)
         print(f"{version.name}: as the native build on {', '.join(sorted(seen))}; {drawn} pages as the face example draws them")
 
 
