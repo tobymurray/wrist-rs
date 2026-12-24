@@ -283,7 +283,17 @@ fn usb_block_on(rcc: &mut Peri<'static, peripherals::RCC>) -> Result<(), &'stati
         return Err("the 16 MHz crystal did not start");
     }
     embassy_stm32::rcc::reconfigure(crate::rcc_config(true), rcc);
-    unsafe { crate::usb_power_ready() }
+    usb_supplies_on(rcc)
+}
+
+/// The `OTG_HS` supplies up over a crystal and PLL1 already configured, or
+/// the block off again as [`usb_block_off`] leaves it.
+fn usb_supplies_on(rcc: &mut Peri<'static, peripherals::RCC>) -> Result<(), &'static str> {
+    let ready = unsafe { crate::usb_power_ready() };
+    if ready.is_err() {
+        usb_block_off(rcc);
+    }
+    ready
 }
 
 /// The pid.codes VID and the PID requested from it; `tools/wrist_port.py` and
@@ -329,7 +339,7 @@ pub async fn service(mut pins: Pins, flash: &'static FlashMutex) -> ! {
             if let Err(why) = usb_block_on(&mut pins.rcc) {
                 uart.write_str("[usb] not restarted: ");
                 uart.write_line(why);
-                Timer::after_secs(10).await;
+                crate::power::wait_until_on_battery(&mut changes).await;
                 continue;
             }
             up = true;
