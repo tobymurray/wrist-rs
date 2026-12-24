@@ -178,8 +178,11 @@ previous version back. The loader is updated only over USB.
 Forget the watch on that computer too. The watch keeps 4 bonds: a fifth computer's pairing
 fails until one is forgotten. If the face shows `see Bluetooth`, the Bluetooth page says why.
 `forget & pair`: a computer has a key the watch no longer has; forget the watch in its
-Bluetooth settings (`bluetoothctl remove <address>` on Linux) and pair again. `pair again`: a
-computer lost its key for the watch and its pairing failed; pair again from it. The tools say
+Bluetooth settings (`bluetoothctl remove <address>` on Linux) and pair again. While the page
+reads `bonded only`, a computer the watch has forgotten can't connect and no new notice shows:
+open pairing, forget the watch on that computer, and pair again. `pair again`: a
+computer lost its key for the watch and its pairing failed; pair again from it. Either goes once
+that computer has a secure link again, or when Bluetooth is turned off. The tools say
 what to do, in one line, when they can't reach the watch.
 
 ## A heart-rate strap

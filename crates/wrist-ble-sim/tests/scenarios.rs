@@ -38,16 +38,14 @@ fn live(s: &Sim) -> bool {
 // --- The phone's side ---
 
 #[test]
-fn bond_lost_any_order() {
-    for first in [true, false] {
-        for seed in 0..10 {
-            let mut s = Sim::started(seed, on(Power::Battery));
-            s.fake.phone_arrives(Phone { keys: Keys::PhoneLost, bond_lost_first: first, ..Phone::new(Os::Android, 1) });
-            s.run_for(Millis::mins(3));
-            let told: Vec<_> = s.tells.iter().filter(|(_, t)| matches!(t, Tell::BondLost(_))).collect();
-            assert_eq!(told.len(), 1, "seed {seed}, bond lost first: {first}");
-            assert_eq!(submitted(&s, |op| matches!(op, Op::AllowRebond(_))).len(), 1);
-        }
+fn a_lost_bond_is_told_once() {
+    for seed in 0..10 {
+        let mut s = Sim::started(seed, on(Power::Battery));
+        s.fake.phone_arrives(Phone { keys: Keys::PhoneLost, ..Phone::new(Os::Android, 1) });
+        s.run_for(Millis::mins(3));
+        let told: Vec<_> = s.tells.iter().filter(|(_, t)| matches!(t, Tell::BondLost(_))).collect();
+        assert_eq!(told.len(), 1, "seed {seed}");
+        assert_eq!(submitted(&s, |op| matches!(op, Op::AllowRebond(_))).len(), 1);
     }
 }
 

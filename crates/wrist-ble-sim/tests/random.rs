@@ -12,7 +12,7 @@ use wrist_ble_sim::sim::{on, Sim};
 
 #[derive(Clone, Copy, Debug)]
 enum Act {
-    Arrive(Os, Keys, bool),
+    Arrive(Os, Keys),
     /// A second phone connects at once beside a link that is up.
     Join(Os, Keys),
     Leave,
@@ -40,7 +40,7 @@ fn act() -> impl Strategy<Value = Act> {
     let power = prop_oneof![Just(Power::Cable), Just(Power::Battery)];
     let cause = prop_oneof![Just(ResetCause::PowerOn), Just(ResetCause::Watchdog), Just(ResetCause::Brownout), Just(ResetCause::Updater)];
     prop_oneof![
-        6 => (os.clone(), keys.clone(), any::<bool>()).prop_map(|(o, k, f)| Act::Arrive(o, k, f)),
+        6 => (os.clone(), keys.clone()).prop_map(|(o, k)| Act::Arrive(o, k)),
         3 => (os, keys).prop_map(|(o, k)| Act::Join(o, k)),
         4 => Just(Act::Leave),
         2 => Just(Act::LeaveOther),
@@ -71,8 +71,8 @@ fn run(s: &mut Sim, script: &[(u32, Act)]) {
         s.run_for(Millis(wait));
         let g = *s.core.goals();
         match a {
-            Act::Arrive(os, keys, first) => {
-                s.fake.phone_arrives(Phone { keys, bond_lost_first: first, ..Phone::new(os, 1) });
+            Act::Arrive(os, keys) => {
+                s.fake.phone_arrives(Phone { keys, ..Phone::new(os, 1) });
             }
             Act::Join(os, keys) => {
                 s.fake.phone_joins(Phone { keys, ..Phone::new(os, 2) });
@@ -152,9 +152,9 @@ fn the_invariants_hold_over_hours() {
     for seed in 0..8 {
         let mut rng = wrist_ble_sim::rng::Rng::new(seed);
         let acts = [
-            Act::Arrive(Os::Linux, Keys::Bonded, true),
-            Act::Arrive(Os::Mac, Keys::Bonded, true),
-            Act::Arrive(Os::Android, Keys::None, false),
+            Act::Arrive(Os::Linux, Keys::Bonded),
+            Act::Arrive(Os::Mac, Keys::Bonded),
+            Act::Arrive(Os::Android, Keys::None),
             Act::Join(Os::Android, Keys::Bonded),
             Act::Join(Os::Mac, Keys::None),
             Act::Leave,

@@ -165,11 +165,27 @@ fn asked_on_battery() -> Bench {
 fn a_missing_key_is_told() {
     use wrist_ble::{PairingEvent, PairingStep};
     use wrist_ble::policy::engine::Tell;
-    for (step, tell) in [(PairingStep::LocalKeyMissing, Tell::OldKey(link())), (PairingStep::PeerKeyMissing, Tell::BondLost(link()))] {
+    for (step, tell) in [(PairingStep::LocalKeyMissing, Tell::OldKey(phone())), (PairingStep::PeerKeyMissing, Tell::BondLost(phone()))] {
         let mut b = Bench::new(battery());
         b.phone_up(1_000);
         let out = b.at(1_200, Input::Radio(RadioEvent::Pairing(PairingEvent { link: link(), step })));
         assert_eq!(out.tell, [Some(tell), None], "{step:?}");
+    }
+}
+
+/// The chip completes a pairing for kept keys too, before the encryption rather than after it
+/// (HARDWARE.md, `GAP_PAIRING_COMPLETE`).
+#[test]
+fn a_new_pairing_and_kept_keys_are_told_apart() {
+    use wrist_ble::{PairingEvent, PairingStep};
+    use wrist_ble::policy::engine::Tell;
+    let encrypted = Input::Radio(RadioEvent::Encryption { link: link(), on: Ok(true) });
+    let complete = Input::Radio(RadioEvent::Pairing(PairingEvent { link: link(), step: PairingStep::Complete }));
+    for (order, told) in [([complete, encrypted], [Some(Tell::KeptKeys(phone())), None]), ([encrypted, complete], [None, Some(Tell::Paired(phone()))])] {
+        let mut b = Bench::new(battery());
+        b.phone_up(1_000);
+        let tells = [b.at(1_300, order[0]).tell, b.at(1_303, order[1]).tell];
+        assert_eq!(tells, told.map(|t| [t, None]));
     }
 }
 
