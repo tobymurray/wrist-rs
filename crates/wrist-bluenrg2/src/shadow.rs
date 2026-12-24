@@ -210,8 +210,17 @@ enum Owed {
 /// Answers owed at once, a step's nesting inside the last as each operation leads to the next.
 const OWED: usize = 32;
 
-/// Ticks given at once, so that a core that kept asking for them could not hold its caller.
-const TICKS: usize = 1024;
+/// Ticks given in a row that leave the clock where it was, so that a core that kept asking for them
+/// could not hold its caller.
+const AT_ONCE: usize = 8;
+
+/// `None` when no tick is owed by `at`, or when none is `left` of the [`AT_ONCE`] in a row that may
+/// leave the clock where it was.
+fn owed_tick(now: Instant, next: Option<Instant>, at: Instant, left: &mut usize) -> Option<Instant> {
+    let n = next.filter(|&n| n <= at)?;
+    *left = if n > now { AT_ONCE } else { left.checked_sub(1)? };
+    Some(n.max(now))
+}
 
 #[allow(clippy::struct_excessive_bools, reason = "each is its own fact of the record, not a state")]
 pub struct Shadow<O> {
@@ -465,11 +474,11 @@ impl<O: Observer> Shadow<O> {
         self.goals
     }
 
-    /// The ticks owed before `at`, then the clock at `at`, judging what can no longer agree.
+    /// The ticks owed by `at`, then the clock at `at`, judging what can no longer agree.
     pub fn advance(&mut self, at: Instant) {
-        for _ in 0..TICKS {
-            let Some(n) = self.next.filter(|&n| n <= at) else { break };
-            self.now = Instant(self.now.0.max(n.0));
+        let mut left = AT_ONCE;
+        while let Some(n) = owed_tick(self.now, self.next, at, &mut left) {
+            self.now = n;
             self.next = None;
             self.feed(Input::Tick);
         }
@@ -1091,5 +1100,59 @@ pub fn kept_record(core: &Core, goals: &Goals, i: usize, out: &mut [u8; CENTRAL_
             Some(&slot) => (record::PHONES[slot.index()], core.phone_record(slot, out.first_chunk_mut().unwrap_or(&mut [0; PHONE_RECORD]))),
             None => (record::CENTRALS[i - 2 - MAX_PHONES], core.central_record(i - 2 - MAX_PHONES, out)),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tick_times(at: u64, next: impl Fn(u64) -> Option<u64>) -> impl Iterator<Item = u64> {
+        let (mut now, mut asks, mut left) = (Instant(0), Some(Instant(0)), AT_ONCE);
+        core::iter::from_fn(move || {
+            now = owed_tick(now, asks, Instant(at), &mut left)?;
+            asks = next(now.0).map(Instant);
+            Some(now.0)
+        })
+    }
+
+    #[test]
+    fn every_tick_of_a_long_gap_is_given_at_its_time() {
+        assert!(tick_times(5_000_000, |now| Some(now + 1_000)).take(6_000).eq((0..=5_000).map(|s| s * 1_000)));
+    }
+
+    #[test]
+    fn a_core_that_keeps_asking_lets_its_caller_go() {
+        assert_eq!(tick_times(10, Some).take(100).count(), AT_ONCE);
+        assert_eq!(tick_times(10, |_| Some(0)).take(100).count(), AT_ONCE);
+    }
+
+    struct Steps(usize);
+
+    impl Observer for Steps {
+        fn stepped(&mut self, _: Instant, _: &State) {
+            self.0 += 1;
+        }
+    }
+
+    /// The core is stuck by hand: a slow spell that ended before its peripheral was last heard is
+    /// asked for at every tick and never acted on.
+    #[test]
+    fn advance_returns_from_a_core_that_keeps_asking() {
+        use wrist_ble::policy::goals::Want;
+        use wrist_ble::policy::profile::HEART_RATE;
+        let peer = PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([1; 6]) };
+        let goals = Goals { radio_on: true, workout: true, peripherals: [Some(Want { profile: &HEART_RATE, peer, priority: 0 }), None, None], ..Goals::OFF };
+        let mut s = Shadow::new(crate::INFO, goals, Steps(0));
+        s.set_goals(Instant(0), goals);
+        assert!(s.seed());
+        let strap = &mut s.core.state.peers[0].as_mut().expect("the strap").machine;
+        strap.slow_until = Some(Instant(1));
+        strap.heard_at = Instant(100);
+        s.next = Some(Instant(100));
+        s.observer.0 = 0;
+        s.advance(Instant(200));
+        assert_eq!(s.observer.0, 1 + AT_ONCE, "one at its time, then those that leave the clock where it was");
+        assert_eq!((s.now, s.next), (Instant(200), Some(Instant(1))));
     }
 }
