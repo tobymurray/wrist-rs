@@ -30,6 +30,8 @@ pub enum Error<E> {
     Length,
     /// No such record, or no longer.
     NoSuchRecord,
+    /// The area has had every number a record can have.
+    Spent,
 }
 
 impl<E> From<E> for Error<E> {
@@ -308,7 +310,9 @@ impl<C: Card> Archive<C> {
     /// Takes the record after the head as the head if its commit is there without its intent: what
     /// it let go is gone. Whether it did.
     async fn pass_a_lost_intent(&mut self) -> Result<bool, C::Error> {
-        let next = self.head.map_or(1, |h| h.seq.saturating_add(1));
+        let Some(next) = self.head.map_or(Some(1), |h| h.seq.checked_add(1)) else {
+            return Ok(false);
+        };
         let s = self.index(self.shape.slot(next).saturating_add(1)).await?;
         match s.as_ref().map(decode) {
             Some(Read::Ours { area, seq, entry: Entry::Commit { run, tail, .. } })
@@ -423,8 +427,8 @@ impl<C: Card> Archive<C> {
     ///
     /// The card's.
     pub async fn next(&mut self, seq: u32) -> Result<Option<Record>, C::Error> {
-        let Some(h) = self.head else { return Ok(None) };
-        for seq in seq.saturating_add(1).max(h.tail)..=h.seq {
+        let (Some(h), Some(after)) = (self.head, seq.checked_add(1)) else { return Ok(None) };
+        for seq in after.max(h.tail)..=h.seq {
             if let Some(r) = self.record(seq).await? {
                 return Ok(Some(r));
             }
@@ -520,7 +524,7 @@ impl<C: Card> Archive<C> {
     ///
     /// # Errors
     ///
-    /// The card's, [`Error::TooLarge`], or [`Error::ReadBack`].
+    /// The card's, [`Error::TooLarge`], [`Error::Spent`], or [`Error::ReadBack`].
     pub async fn begin<'a>(
         &'a mut self,
         unit: &'a mut Unit,
@@ -529,6 +533,9 @@ impl<C: Card> Archive<C> {
         let units = units_of(new.fit_len).saturating_add(units_of(new.raw_len));
         if units == 0 || units > self.shape.units() {
             return Err(Error::TooLarge);
+        }
+        if self.head.is_some_and(|h| h.seq == u32::MAX) {
+            return Err(Error::Spent);
         }
         let (seq, head, lost) = self.plan(units).await?;
         let s = encode(
