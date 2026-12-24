@@ -122,12 +122,12 @@ fn a_frame_the_chip_refused_goes_again_and_a_repeat_is_dropped() {
     send(&mut sync, s.state(), &mut phone, handle(1));
     let first = sync.frame(s.state(), |_| ROOM).unwrap().value.to_vec();
     assert!(!sync.sent(Ok(0x64)));
-    assert!(sync.waits_for_pool(), "out of TX buffers");
+    assert!(sync.waits_for_pool(s.state()), "out of TX buffers");
     sync.pool_available();
-    assert!(!sync.waits_for_pool());
+    assert!(!sync.waits_for_pool(s.state()));
     assert_eq!(sync.frame(s.state(), |_| ROOM).unwrap().value, first, "the same frame");
     assert!(!sync.sent(Err(Unanswered::NoReply)));
-    assert!(!sync.waits_for_pool());
+    assert!(!sync.waits_for_pool(s.state()));
     assert_eq!(sync.frame(s.state(), |_| ROOM).unwrap().value, first, "the same frame");
     // It went, but the chip's answer was lost: the phone sees it twice.
     phone.receive(&first, |d| panic!("{d:?}"));
@@ -151,6 +151,62 @@ fn nothing_is_notified_to_a_phone_not_subscribed() {
     assert_eq!(deliver(&mut sync, s.state(), &mut phone, handle(1)), 0);
     subscribe(&mut sync, s.state(), handle(1), Cccd::Notify);
     assert!(deliver(&mut sync, s.state(), &mut phone, handle(1)) > 0, "the reply waited");
+}
+
+const PACE: u64 = 50;
+const POOL: u64 = 1_000;
+
+#[test]
+fn the_next_frame_waits_by_how_the_last_was_answered() {
+    let (mut s, mut sync, mut phone) = (up(), sessions(), Phone::new(hello()));
+    connect(&mut s, 200, 1);
+    subscribe(&mut sync, s.state(), handle(1), Cccd::Notify);
+    send(&mut sync, s.state(), &mut phone, handle(1));
+    let next_at = |sync: &Sessions, s: &Shadow<()>| sync.next_at(s.state(), 300, PACE, POOL);
+    sync.frame(s.state(), |_| ROOM).unwrap();
+    assert!(sync.sent(SUCCESS));
+    assert_eq!(next_at(&sync, &s), 300, "one that went: at once");
+    sync.frame(s.state(), |_| ROOM).unwrap();
+    assert!(!sync.sent(Err(Unanswered::NoReply)));
+    assert_eq!(next_at(&sync, &s), 300 + PACE);
+    sync.frame(s.state(), |_| ROOM).unwrap();
+    assert!(!sync.sent(Ok(0x64)));
+    assert_eq!(next_at(&sync, &s), 300 + POOL);
+    sync.pool_available();
+    assert_eq!(next_at(&sync, &s), 300 + PACE);
+}
+
+#[test]
+fn buffers_freed_before_the_refusal_is_taken_end_its_wait() {
+    let (mut s, mut sync, mut phone) = (up(), sessions(), Phone::new(hello()));
+    connect(&mut s, 200, 1);
+    subscribe(&mut sync, s.state(), handle(1), Cccd::Notify);
+    send(&mut sync, s.state(), &mut phone, handle(1));
+    sync.frame(s.state(), |_| ROOM).unwrap();
+    sync.pool_available();
+    assert!(!sync.sent(Ok(0x64)));
+    assert!(!sync.waits_for_pool(s.state()));
+    assert_eq!(sync.next_at(s.state(), 300, PACE, POOL), 300 + PACE);
+    sync.frame(s.state(), |_| ROOM).unwrap();
+    assert!(!sync.sent(Ok(0x64)));
+    assert!(sync.waits_for_pool(s.state()), "told for the frame before, not this one");
+}
+
+#[test]
+fn a_refusal_wait_ends_with_its_session() {
+    let (mut s, mut sync, mut first) = (up(), sessions(), Phone::new(hello()));
+    connect(&mut s, 200, 1);
+    subscribe(&mut sync, s.state(), handle(1), Cccd::Notify);
+    send(&mut sync, s.state(), &mut first, handle(1));
+    sync.frame(s.state(), |_| ROOM).unwrap();
+    assert!(!sync.sent(Ok(0x64)));
+    disconnect(&mut s, 300, 1);
+    assert!(!sync.waits_for_pool(s.state()));
+    let mut second = Phone::new(hello());
+    connect(&mut s, 400, 2);
+    subscribe(&mut sync, s.state(), handle(2), Cccd::Notify);
+    send(&mut sync, s.state(), &mut second, handle(2));
+    assert_eq!(sync.next_at(s.state(), 300, PACE, POOL), 300, "the next phone waits for none");
 }
 
 #[test]

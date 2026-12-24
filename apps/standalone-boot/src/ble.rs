@@ -1124,8 +1124,7 @@ struct Link<'d> {
     console_answered: Instant,
     battery: server::Battery,
     sync: Sessions,
-    /// The next sync frame may go at this instant, after the chip refused one.
-    sync_at: Instant,
+    sync_answered: Instant,
     outbox: Outbox<{ server::CONSOLE_NOTIFY_LEN }>,
     scanner: scan::Scanner,
     seen: Seen,
@@ -1184,7 +1183,7 @@ impl<'d> Link<'d> {
             console_answered: Instant::from_ticks(0),
             battery: server::Battery::default(),
             sync: Sessions::new(crate::version::VERSION),
-            sync_at: Instant::from_ticks(0),
+            sync_answered: Instant::from_ticks(0),
             outbox: Outbox::default(),
             scanner: scan::Scanner::default(),
             seen: Seen::default(),
@@ -1329,7 +1328,7 @@ impl Link<'_> {
             transfer: self.transfer(),
             console: (self.chip.server().is_some() && MIRROR.load(Ordering::Relaxed))
                 .then(|| Paced { pending: !OUT.is_empty() || self.outbox.pending(), next_at: tick(self.console_at()) }),
-            sync: Paced { pending: self.sync.pending(self.shadow.state()), next_at: tick(self.sync_at) },
+            sync: Paced { pending: self.sync.pending(self.shadow.state()), next_at: tick(self.sync_at()) },
             abandon_at: self.transfer.as_ref().map(|_| tick(self.last_data + TRANSFER_IDLE + one)),
         };
         // The first tick at which `now_ms` reaches it.
@@ -1743,9 +1742,14 @@ impl Link<'_> {
         Instant::from_ticks(self.outbox.next_at(self.console_answered.as_ticks(), CONSOLE_PACE.as_ticks(), POOL_WAIT.as_ticks()))
     }
 
+    /// When the next sync frame may go.
+    fn sync_at(&self) -> Instant {
+        Instant::from_ticks(self.sync.next_at(self.shadow.state(), self.sync_answered.as_ticks(), CONSOLE_PACE.as_ticks(), POOL_WAIT.as_ticks()))
+    }
+
     /// The sync sessions' frames to their phones, while the chip takes them.
     async fn sync_tick(&mut self) {
-        if self.transfer().quiet() || Instant::now() < self.sync_at {
+        if self.transfer().quiet() || Instant::now() < self.sync_at() {
             return;
         }
         for _ in 0..SYNC_FRAMES_PER_PASS {
@@ -1759,8 +1763,8 @@ impl Link<'_> {
                 Some(c) => self.exchange(c.opcode, c.params()).await.map(|r| r.status.into_inner()),
                 None => Err(Unanswered::TooLong),
             };
+            self.sync_answered = Instant::now();
             if !self.sync.sent(answer) {
-                self.sync_at = Instant::now() + if self.sync.waits_for_pool() { POOL_WAIT } else { CONSOLE_PACE };
                 return;
             }
         }
@@ -2922,10 +2926,7 @@ impl Link<'_> {
             }
             VendorEvent::TxPoolAvailable { .. } => {
                 self.outbox.pool_available();
-                if self.sync.waits_for_pool() {
-                    self.sync.pool_available();
-                    self.sync_at = Instant::now();
-                }
+                self.sync.pool_available();
             }
             // Nothing to do here: the driver reads these, a strap's for the core, or `handle` took the core's.
             VendorEvent::NumericComparison { .. }

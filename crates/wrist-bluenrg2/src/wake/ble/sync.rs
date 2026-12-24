@@ -19,6 +19,15 @@ fn held(state: &State, slot: Slot) -> Option<Tag> {
     state.phones.at(slot).map(|l| (l.link, l.since))
 }
 
+/// A frame the chip refused, and whose: the wait it sets ends with that session.
+#[derive(Clone, Copy)]
+struct Refusal {
+    slot: Slot,
+    link: Tag,
+    /// For want of TX buffers, and the chip has not said it has some since.
+    pool: bool,
+}
+
 struct Session {
     link: Tag,
     watch: Watch,
@@ -44,10 +53,11 @@ pub struct Sessions {
     by_slot: [Option<Session>; MAX_PHONES],
     /// The session the frame from [`Sessions::frame`] is from.
     handed: Option<(Slot, Tag)>,
+    /// The chip said it has TX buffers while that frame was unanswered.
+    told: bool,
+    refused: Option<Refusal>,
     /// The slot asked first for the next frame, so that neither phone holds the other off.
     turn: usize,
-    /// The chip refused the last frame for want of TX buffers, and has not said it has some since.
-    pool: bool,
     out: [u8; NOTIFY_MAX_VALUE],
 }
 
@@ -63,7 +73,7 @@ impl Sessions {
     pub fn new(firmware: &str) -> Self {
         let mut version = String::new();
         let _ = version.push_str(&firmware[..firmware.floor_char_boundary(version.capacity())]);
-        Self { firmware: version, by_slot: [const { None }; MAX_PHONES], handed: None, turn: 0, pool: false, out: [0; NOTIFY_MAX_VALUE] }
+        Self { firmware: version, by_slot: [const { None }; MAX_PHONES], handed: None, told: false, refused: None, turn: 0, out: [0; NOTIFY_MAX_VALUE] }
     }
 
     /// Ends the sessions whose links `state` no longer holds.
@@ -113,6 +123,7 @@ impl Sessions {
         let room = room(s.link.0).min(NOTIFY_MAX_VALUE);
         let len = s.watch.frame(&mut self.out[..room]).ok().flatten()?;
         self.handed = Some((slot, s.link));
+        self.told = false;
         Some(Frame { link: s.link.0, value: &self.out[..len] })
     }
 
@@ -120,23 +131,48 @@ impl Sessions {
     /// whether it went. One that did not goes again.
     pub fn sent(&mut self, answer: Result<u8, Unanswered>) -> bool {
         let status = answer.map(bluenrg2::BleStatus::new);
-        self.pool = status == Ok(bluenrg2::BleStatus::INSUFFICIENT_RESOURCES);
+        let pool = status == Ok(bluenrg2::BleStatus::INSUFFICIENT_RESOURCES) && !self.told;
         let went = status == Ok(bluenrg2::BleStatus::SUCCESS);
-        let Some((slot, tag)) = self.handed.take() else { return went };
+        let handed = self.handed.take();
+        self.refused = handed.filter(|_| !went).map(|(slot, link)| Refusal { slot, link, pool });
+        let Some((slot, tag)) = handed else { return went };
         if let Some(s) = self.by_slot[slot.index()].as_mut().filter(|s| s.link == tag && went) {
             s.watch.sent();
         }
         went
     }
 
-    /// The frame refused last waits for `ACI_GATT_TX_POOL_AVAILABLE` rather than a timer.
+    /// The last refusal, while its session lasts.
+    fn refusal(&self, state: &State) -> Option<Refusal> {
+        self.refused.filter(|r| held(state, r.slot) == Some(r.link) && self.by_slot[r.slot.index()].as_ref().is_some_and(|s| s.link == r.link))
+    }
+
+    /// The frame refused last waits for `ACI_GATT_TX_POOL_AVAILABLE`, for
+    /// [`Sessions::next_at`]'s `pool` at most.
     #[must_use]
-    pub fn waits_for_pool(&self) -> bool {
-        self.pool
+    pub fn waits_for_pool(&self, state: &State) -> bool {
+        self.refusal(state).is_some_and(|r| r.pool)
+    }
+
+    /// When the next frame may go, the last having been answered at `answered`: at once after one
+    /// that went, `pool` later while a refused one waits for the pool, else `pace` later.
+    #[must_use]
+    pub fn next_at(&self, state: &State, answered: u64, pace: u64, pool: u64) -> u64 {
+        answered
+            + match self.refusal(state) {
+                None => 0,
+                Some(r) if r.pool => pool,
+                Some(_) => pace,
+            }
     }
 
     /// The chip has TX buffers again.
     pub fn pool_available(&mut self) {
-        self.pool = false;
+        if self.handed.is_some() {
+            self.told = true;
+        }
+        if let Some(r) = &mut self.refused {
+            r.pool = false;
+        }
     }
 }
