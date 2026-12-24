@@ -9,6 +9,10 @@ use crate::shape::{units_of, Shape, SLOT_SECTORS, SUPERBLOCKS, UNIT_BYTES, UNIT_
 /// Slots past the head looked at for a record the search missed.
 const PROBES: u32 = 8;
 
+/// Each copy of the superblock, and the other.
+const COPIES: [(u32, u32); 2] =
+    [(SUPERBLOCKS[0], SUPERBLOCKS[1]), (SUPERBLOCKS[1], SUPERBLOCKS[0])];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error<E> {
     Card(E),
@@ -54,10 +58,11 @@ pub enum Found {
 pub async fn look<C: Card>(card: &mut C, place: u32, sectors: u32) -> Result<Found, C::Error> {
     let mut blank = true;
     let mut version = None;
-    for at in SUPERBLOCKS {
-        let mut s = [Sector::ZERO];
-        card.read(at, &mut s).await?;
-        let [s] = s;
+    for (at, other) in COPIES {
+        let Some(s) = read_or_dead(card, at, &[other]).await? else {
+            blank = false;
+            continue;
+        };
         match superblock(&s, place, sectors) {
             Ok((area, _)) => return Ok(Found::Archive(area)),
             Err(_) if at == SUPERBLOCKS[0] && foreign(&s) => return Ok(Found::Other),
@@ -92,6 +97,29 @@ pub async fn blank<C: Card>(card: &mut C, sectors: u32, unit: &mut Unit) -> Resu
         embassy_futures::yield_now().await;
     }
     Ok(true)
+}
+
+/// Sector `at`, or `None` if it does not read while the card does: it failed twice, and one of
+/// `others` read between. A card that is away is an error, never a sector that holds nothing.
+async fn read_or_dead<C: Card>(
+    card: &mut C,
+    at: u32,
+    others: &[u32],
+) -> Result<Option<Sector>, C::Error> {
+    let mut s = [Sector::ZERO];
+    let Err(e) = card.read(at, &mut s).await else { return Ok(Some(s[0])) };
+    let mut answers = false;
+    for &other in others {
+        let mut o = [Sector::ZERO];
+        if card.read(other, &mut o).await.is_ok() {
+            answers = true;
+            break;
+        }
+    }
+    if !answers {
+        return Err(e);
+    }
+    Ok(card.read(at, &mut s).await.is_ok().then_some(s[0]))
 }
 
 /// Whether the area's first sector is some other owner's boot sector or partition table, though a
@@ -186,14 +214,16 @@ impl<C: Card> Archive<C> {
         let mut found = None;
         let mut spoiled = None;
         let mut version = None;
-        for at in SUPERBLOCKS {
-            let mut s = [Sector::ZERO];
-            card.read(at, &mut s).await?;
-            match (superblock(&s[0], place, sectors), found) {
+        for (at, other) in COPIES {
+            let Some(s) = read_or_dead(&mut card, at, &[other]).await? else {
+                spoiled = Some(at);
+                continue;
+            };
+            match (superblock(&s, place, sectors), found) {
                 (Ok(this), None) => found = Some(this),
                 (Ok(this), Some(first)) if this == first => {}
                 (Err(Some(v)), _) => version = Some(v),
-                (Err(None), _) if at == SUPERBLOCKS[0] && foreign(&s[0]) => {
+                (Err(None), _) if at == SUPERBLOCKS[0] && foreign(&s) => {
                     return Err(Error::Unclaimed)
                 }
                 _ => spoiled = Some(at),
@@ -205,7 +235,7 @@ impl<C: Card> Archive<C> {
         let (area, shape) = found.ok_or(Error::Unclaimed)?;
         let mut a = Self { card, place, area, shape, head: None, spoiled, dropped: 0 };
         a.head = a.find_head().await?;
-        a.pass_a_lost_intent().await?;
+        while a.pass_a_lost_intent().await? {}
         Ok(a)
     }
 
@@ -270,28 +300,30 @@ impl<C: Card> Archive<C> {
         }
     }
 
+    /// The index's sector `at`, or `None` for one that does not read: it holds nothing.
+    async fn index(&mut self, at: u32) -> Result<Option<Sector>, C::Error> {
+        read_or_dead(&mut self.card, at, &SUPERBLOCKS).await
+    }
+
     /// Takes the record after the head as the head if its commit is there without its intent: what
-    /// it let go is gone.
-    async fn pass_a_lost_intent(&mut self) -> Result<(), C::Error> {
+    /// it let go is gone. Whether it did.
+    async fn pass_a_lost_intent(&mut self) -> Result<bool, C::Error> {
         let next = self.head.map_or(1, |h| h.seq.saturating_add(1));
-        let mut s = [Sector::ZERO];
-        self.card.read(self.shape.slot(next).saturating_add(1), &mut s).await?;
-        match decode(&s[0]) {
-            Read::Ours { area, seq, entry: Entry::Commit { run, tail, .. } }
+        let s = self.index(self.shape.slot(next).saturating_add(1)).await?;
+        match s.as_ref().map(decode) {
+            Some(Read::Ours { area, seq, entry: Entry::Commit { run, tail, .. } })
                 if area == self.area && seq == next && self.possible(seq, run, tail) =>
             {
                 self.head = Some(Head { seq, run, tail });
+                Ok(true)
             }
-            _ => {}
+            _ => Ok(false),
         }
-        Ok(())
     }
 
     /// The record begun in the slot `seq` goes in, whichever it is.
     async fn begun(&mut self, seq: u32) -> Result<Option<(u32, Intent)>, C::Error> {
-        let mut s = [Sector::ZERO];
-        self.card.read(self.shape.slot(seq), &mut s).await?;
-        Ok(self.intent_in(&s[0], seq))
+        Ok(self.index(self.shape.slot(seq)).await?.and_then(|s| self.intent_in(&s, seq)))
     }
 
     async fn intent(&mut self, seq: u32) -> Result<Option<Intent>, C::Error> {
@@ -302,23 +334,31 @@ impl<C: Card> Archive<C> {
     /// it, then a lap's fewer or nothing: its end is searched for, and every slot read if one
     /// that should be in it does not read.
     async fn find_head(&mut self) -> Result<Option<Head>, C::Error> {
+        match self.search().await? {
+            Some(head) => Ok(Some(head)),
+            None => self.find_head_slowly().await,
+        }
+    }
+
+    /// The end of the run of numbers, or `None` if the slots are not as a search needs them.
+    async fn search(&mut self) -> Result<Option<Head>, C::Error> {
         let slots = self.shape.slots();
-        let Some((base, first)) = self.begun(1).await? else {
-            return self.find_head_slowly().await;
-        };
+        let Some((base, first)) = self.begun(1).await? else { return Ok(None) };
         let mut head = (base, first);
         let (mut last, mut past) = (0, slots);
         while past.saturating_sub(last) > 1 {
             let mid = last.midpoint(past);
             let seq = base.saturating_add(mid);
-            match self.intent(seq).await? {
-                Some(i) => (last, head) = (mid, (seq, i)),
+            let Some(s) = self.index(self.shape.slot(seq)).await? else { return Ok(None) };
+            match self.intent_in(&s, seq).filter(|&(found, _)| found == seq) {
+                Some((_, i)) => (last, head) = (mid, (seq, i)),
                 None => past = mid,
             }
         }
         for seq in (1..=PROBES).map(|n| head.0.saturating_add(n)) {
-            if self.intent(seq).await?.is_some() {
-                return self.find_head_slowly().await;
+            let Some(s) = self.index(self.shape.slot(seq)).await? else { return Ok(None) };
+            if self.intent_in(&s, seq).is_some_and(|(found, _)| found == seq) {
+                return Ok(None);
             }
         }
         let (seq, i) = head;
@@ -346,19 +386,31 @@ impl<C: Card> Archive<C> {
         if self.head.is_none_or(|h| !(h.tail..=h.seq).contains(&seq)) {
             return Ok(None);
         }
+        let at = self.shape.slot(seq);
         let mut slot = [Sector::ZERO; SLOT_SECTORS as usize];
-        self.card.read(self.shape.slot(seq), &mut slot).await?;
-        let [intent, commit, exported, _] = &slot;
-        let Some((_, i)) = self.intent_in(intent, seq).filter(|&(found, _)| found == seq) else {
+        let [intent, commit, exported] = if self.card.read(at, &mut slot).await.is_ok() {
+            let [intent, commit, exported, _] = slot;
+            [Some(intent), Some(commit), Some(exported)]
+        } else {
+            let mut each = [None; 3];
+            for (at, s) in (at..).zip(&mut each) {
+                *s = self.index(at).await?;
+            }
+            each
+        };
+        let Some(intent) = intent else { return Ok(None) };
+        let Some((_, i)) = self.intent_in(&intent, seq).filter(|&(found, _)| found == seq) else {
             return Ok(None);
         };
-        let ours = |s| match decode(s) {
-            Read::Ours { area, seq: n, entry } if area == self.area && n == seq => Some(entry),
+        let ours = |s: Option<Sector>| match s.as_ref().map(decode) {
+            Some(Read::Ours { area, seq: n, entry }) if area == self.area && n == seq => {
+                Some(entry)
+            }
             _ => None,
         };
         let Some(Entry::Commit { intent: of, commit, .. }) = ours(commit) else { return Ok(None) };
         let units = units_of(commit.fit_len).saturating_add(units_of(commit.raw_len));
-        if of != crc_of(intent) || units != i.run.units {
+        if of != crc_of(&intent) || units != i.run.units {
             return Ok(None);
         }
         let exported = ours(exported) == Some(Entry::Exported);

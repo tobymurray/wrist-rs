@@ -378,7 +378,7 @@ proptest! {
     /// newest, and nothing goes but the oldest.
     #[test]
     fn any_history_holds_the_newest_whole(
-        steps in prop::collection::vec((0usize..30_000, 0usize..9_000, 0u8..6, 0u32..60, 0usize..4, any::<bool>()), 1..40),
+        steps in prop::collection::vec((0usize..30_000, 0usize..9_000, 0u8..6, 0u32..60, 0usize..5, any::<bool>()), 1..40),
     ) {
         let mut a = mount(claimed());
         let mut all: Vec<Made> = Vec::new();

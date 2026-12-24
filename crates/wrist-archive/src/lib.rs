@@ -16,6 +16,9 @@
 //!
 //! A cut before the intent holds changes nothing. One after it leaves a record without a commit,
 //! which is never listed and is passed over by the next.
+//!
+//! A sector of the index that no longer reads, on a card that does, holds nothing: the record it
+//! was the intent or the commit of is not listed, and the rest are.
 #![no_std]
 #![cfg_attr(
     not(test),

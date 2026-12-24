@@ -23,8 +23,7 @@ pub enum Tear {
 }
 
 impl Tear {
-    /// Each end that still reads.
-    pub const ALL: [Self; 4] = [Self::Old, Self::New, Self::Half, Self::Noise];
+    pub const ALL: [Self; 5] = [Self::Old, Self::New, Self::Half, Self::Noise, Self::Dead];
 }
 
 /// Why the card did not do as asked.
