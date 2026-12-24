@@ -2170,6 +2170,9 @@ impl Link<'_> {
         for _ in 0..ISSUED_PER_PASS {
             let Some(op) = self.shadow.issue() else { return };
             if op == Op::Bonds(BondOp::Resolve) {
+                // As the chip has them now: events it lost may have changed them since the last listing.
+                let why = self.paired.take().map_or(Listed::Disconnected, Listed::Paired);
+                self.list_bonds(why).await;
                 let reply = self.resolve_bonds().await;
                 let taken = self.chip.settle(&op, &reply);
                 self.shadow.submitted(now_ms(), taken);
@@ -3017,7 +3020,8 @@ enum Listed {
     Asked,
     /// After a pairing on the link, to say whether it bonded; a disconnect may come before.
     Paired(ConnHandle),
-    /// After a disconnect, at which the chip may drop bonds.
+    /// After a disconnect, at which the chip may drop bonds, or before resolving their private
+    /// addresses.
     Disconnected,
 }
 

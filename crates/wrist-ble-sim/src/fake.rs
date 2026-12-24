@@ -128,6 +128,8 @@ enum Do {
     UpdateApplied(ConnHandle, LinkParams, OpId),
     UpdateFailed(ConnHandle, OpId),
     PairRequest(ConnHandle),
+    /// A new pairing completes, its bond kept.
+    Paired(ConnHandle),
     Confirm(ConnHandle),
     Lost(ConnHandle, Reason),
     SensorConnects(usize, OpId),
@@ -162,6 +164,8 @@ struct SensorState {
 #[derive(Clone, Copy, Debug)]
 struct PhoneState {
     phone: Phone,
+    /// The identity key in the chip's bond with it, if it keeps one.
+    bond: Option<u8>,
     /// The address its last link came from.
     on_air: PeerAddr,
     wants: bool,
@@ -228,9 +232,9 @@ pub struct Fake {
     lose_timeouts: bool,
     /// The centrals advertising that filters takes: the bonds as they stood when it was last made.
     whitelist: Vec<PeerAddr>,
-    /// The centrals whose private addresses the chip resolves, and the privacy mode of each;
-    /// `None` while resolution is off.
-    resolving: Option<Vec<(PeerAddr, PrivacyMode)>>,
+    /// The centrals whose private addresses the chip resolves, with the identity key and the
+    /// privacy mode of each; `None` while resolution is off.
+    resolving: Option<Vec<(PeerAddr, u8, PrivacyMode)>>,
     /// The mode [`BondOp::Resolve`] leaves its centrals in.
     pub privacy: PrivacyMode,
     /// The chip refuses [`BondOp::Resolve`].
@@ -334,16 +338,16 @@ impl Fake {
 
     /// The addresses of the centrals the chip keeps a bond with, in the order it lists them.
     pub fn bonded(&self) -> impl Iterator<Item = PeerAddr> + '_ {
-        self.phones.iter().filter(|p| matches!(p.phone.keys, Keys::Bonded | Keys::PhoneLost)).map(|p| p.phone.addr)
+        self.phones.iter().filter(|p| p.bond.is_some()).map(|p| p.phone.addr)
     }
 
     /// Whether advertising on air would take `phone`'s connection: filtered, by the identity its
     /// address is or resolves to, and never from the identity address of a central resolved in
     /// network privacy mode (Core Vol 6 Part B §4.7).
     fn admits(&self, phone: &Phone) -> bool {
-        let mode = self.resolving.iter().flatten().find(|(a, _)| *a == phone.addr).map(|(_, mode)| *mode);
-        let known = !phone.private || mode.is_some();
-        let taken = phone.private || mode != Some(PrivacyMode::Network);
+        let listed = self.resolving.iter().flatten().find(|(a, ..)| *a == phone.addr);
+        let known = !phone.private || listed.is_some_and(|&(_, irk, _)| irk == phone.irk);
+        let taken = phone.private || listed.is_none_or(|&(.., mode)| mode != PrivacyMode::Network);
         self.advertising().is_some_and(|a| taken && (!a.filters() || known && self.whitelist.contains(&phone.addr)))
     }
 
@@ -463,10 +467,15 @@ impl Fake {
     /// A phone wanting to connect; it connects at the next advertising event.
     pub fn phone_arrives(&mut self, phone: Phone) -> usize {
         let i = self.phones.iter().position(|p| p.phone.addr == phone.addr).unwrap_or_else(|| {
-            self.phones.push(PhoneState { phone, on_air: phone.addr, wants: false, link: None, console: false });
+            self.phones.push(PhoneState { phone, bond: None, on_air: phone.addr, wants: false, link: None, console: false });
             self.phones.len() - 1
         });
         let p = &mut self.phones[i];
+        p.bond = match phone.keys {
+            Keys::Bonded | Keys::PhoneLost => p.bond.or(Some(phone.irk)),
+            Keys::None => p.bond,
+            Keys::ChipLost => None,
+        };
         p.phone = phone;
         p.wants = true;
         self.try_phone(i);
@@ -674,7 +683,7 @@ impl Fake {
                 if a.advertising.is_some() || a.scanning.is_some() || scan_ending || a.initiating.is_some() {
                     return Err(refused(&op, None, BleStatus::COMMAND_DISALLOWED));
                 }
-                self.resolving = Some(self.bonded().map(|a| (a, self.privacy)).collect());
+                self.resolving = Some(self.phones.iter().filter_map(|p| Some((p.phone.addr, p.bond?, self.privacy))).collect());
                 let id = self.accept(op);
                 self.done_after(id, ms(1), Ok(Outcome::Done));
                 Ok(id)
@@ -1125,6 +1134,12 @@ impl Fake {
                 self.emit(RadioEvent::Params { link: l, result: Err(failure(FailureKind::PeerRejected, 0x3B)) });
             }
             Do::PairRequest(l) => self.pair_request(l),
+            Do::Paired(l) => {
+                if let Some(Peer::Phone(i)) = self.link(l).map(|k| k.peer) {
+                    self.phones[i].bond = Some(self.phones[i].phone.irk);
+                    self.emit(RadioEvent::Pairing(PairingEvent { link: l, step: PairingStep::Complete }));
+                }
+            }
             Do::Confirm(l) => {
                 let Some(link) = self.link_mut(l) else { return };
                 if !link.pairing {
@@ -1283,7 +1298,7 @@ impl Fake {
         }
         self.emit(RadioEvent::Encryption { link: l, on: Ok(true) });
         if bonded && new_keys {
-            self.later(120, 280, Do::Emit(paired));
+            self.later(120, 280, Do::Paired(l));
         }
         if let Peer::Phone(i) = peer {
             let kept = self.phones[i].console;
@@ -1394,7 +1409,12 @@ impl Fake {
             }
         }
         if let Peer::Phone(p) = link.peer {
-            self.phones[p].link = None;
+            let p = &mut self.phones[p];
+            p.link = None;
+            // Its pairing never completed.
+            if p.phone.keys == Keys::Bonded && p.bond != Some(p.phone.irk) {
+                p.phone.keys = Keys::None;
+            }
         }
         self.notes.push((self.now, Note::LinkDown { link: l, reason }));
         self.emit(RadioEvent::LinkDown { link: l, reason });
@@ -1609,7 +1629,7 @@ mod tests {
     fn a_peripheral_link_the_state_never_held_is_caught_as_it_goes() {
         let mut f = Fake::new(1);
         let phone = Phone::new(Os::Linux, 1);
-        f.phones.push(PhoneState { phone, on_air: phone.addr, wants: false, link: None, console: false });
+        f.phones.push(PhoneState { phone, bond: None, on_air: phone.addr, wants: false, link: None, console: false });
         let h = up(&mut f, LeConnRole::Peripheral, Peer::Phone(0), None);
         f.link_down(h, Reason::CONN_TIMEOUT);
     }

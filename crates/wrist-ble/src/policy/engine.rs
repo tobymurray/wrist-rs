@@ -881,6 +881,8 @@ impl<'a> Core<'a> {
                 // The wearer's window is for one phone's pairing.
                 phone::Action::Paired(l) => {
                     self.state.pairing = self.state.pairing.closed();
+                    // A phone bonded before may have a new identity key, its address the same.
+                    self.resolve_owed = true;
                     out.tell_of(next.held(l), Tell::Paired);
                 }
                 phone::Action::KeptKeys(l) => out.tell_of(next.held(l), Tell::KeptKeys),

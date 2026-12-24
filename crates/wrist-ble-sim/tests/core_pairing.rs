@@ -33,8 +33,9 @@ fn peer(n: u8) -> PeerAddr {
     PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([n, 9, 9, 9, 9, 0xC0]) }
 }
 
-/// Answers every operation as accepted at once, and advertising, a scan and the whitelist as done; a
-/// whitelist is refused while `refuse` is set, and its private addresses while `unresolved` is.
+/// Answers every operation as accepted at once, and advertising, a scan, the whitelist and a
+/// comparison's answer as done; a whitelist is refused while `refuse` is set, and its private
+/// addresses while `unresolved` is.
 struct Harness {
     core: Core<'static>,
     now: Instant,
@@ -80,7 +81,7 @@ impl Harness {
             let id = OpId(self.next_id);
             self.next_id += 1;
             self.step(Input::Submitted(Ok(id)));
-            if matches!(op.kind(), OpKind::Advertise | OpKind::Scan | OpKind::Bonds | OpKind::CancelConnect) {
+            if matches!(op.kind(), OpKind::Advertise | OpKind::Scan | OpKind::Bonds | OpKind::CancelConnect | OpKind::ConfirmNumeric) {
                 self.step(Input::Radio(RadioEvent::Done(id, Ok(Outcome::Done))));
             }
         }
@@ -392,6 +393,26 @@ fn private_addresses_unresolved_leave_the_whitelist_alone() {
     }
     h.run_to(600_000);
     assert_eq!(h.took(), [] as [&str; 0], "asked again with the bonds unchanged");
+}
+
+/// The new key may be for a bond listed as before, so the whitelist stands.
+#[test]
+fn a_new_pairing_has_private_addresses_resolved_again() {
+    let mut h = Harness::bonded(1);
+    h.up(1_000, first(), 1);
+    h.radio(1_300, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::Complete }));
+    h.encrypted(1_303, first());
+    assert!(!h.took().contains(&"resolve".to_owned()), "a bonded central back with its keys");
+    h.down(2_000, first());
+    h.up(10_000, first(), 1);
+    h.ops.clear();
+    let digits = SixDigits::from_low_digits(123_456);
+    h.radio(11_000, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::Numeric(digits) }));
+    h.at(15_000, Input::Answer(digits, true));
+    h.encrypted(15_050, first());
+    assert!(!h.took().contains(&"resolve".to_owned()), "the key is not yet kept");
+    h.radio(15_200, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::Complete }));
+    assert_eq!(h.took(), ["stop", "resolve", "advertise bonded"]);
 }
 
 /// The watch advertises to the whitelist between, makes a new one at once, and never restarts the

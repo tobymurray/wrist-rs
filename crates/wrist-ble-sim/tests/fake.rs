@@ -1158,3 +1158,48 @@ fn a_private_central_links_from_a_new_address_each_time() {
     assert!(seen[0] != seen[1] && !seen[..2].contains(&seen[2]), "{seen:?}");
     assert_eq!(from(own), own.addr);
 }
+
+/// The phone pairs again; one whose pairing completed comes back with its keys.
+#[test]
+fn a_pairing_cut_short_keeps_no_bond() {
+    for complete in [false, true] {
+        let mut f = ready(6);
+        // The next link asked for security: whether the phone pairs, or encrypts with its keys.
+        let secured = |f: &mut Fake| {
+            f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+            let link = until(f, |e| if let RadioEvent::LinkUp { link, .. } = e { Some(*link) } else { None }).1;
+            f.submit(Op::RequestSecurity(link)).unwrap();
+            let pairs = until(f, |e| match e {
+                RadioEvent::Pairing(wrist_ble::PairingEvent { step: PairingStep::Numeric(_), .. }) => Some(true),
+                RadioEvent::Encryption { .. } => Some(false),
+                _ => None,
+            });
+            (link, pairs.1)
+        };
+        let hang_up = |f: &mut Fake, link| {
+            f.submit(Op::Disconnect(link, wrist_ble::DisconnectReason::RemoteUserTerminatedConn)).unwrap();
+            until(f, |e| matches!(e, RadioEvent::LinkDown { .. }).then_some(()));
+        };
+        f.phone_arrives(Phone { keys: Keys::None, ..Phone::new(Os::Linux, 3) });
+        let (link, pairs) = secured(&mut f);
+        assert!(pairs);
+        f.submit(Op::ConfirmNumeric(link, true)).unwrap();
+        until(&mut f, |e| matches!(e, RadioEvent::Encryption { .. }).then_some(()));
+        assert_eq!(f.bonds(), 0, "not before the pairing completes");
+        if complete {
+            until(&mut f, |e| matches!(e, RadioEvent::Pairing(p) if p.step == PairingStep::Complete).then_some(()));
+        }
+        hang_up(&mut f, link);
+        assert_eq!(f.bonds(), u8::from(complete));
+        assert_eq!(secured(&mut f).1, !complete);
+    }
+    // A phone whose bond the chip lost still has its own keys, and fails with them each time.
+    let mut f = ready(6);
+    f.phone_arrives(Phone { keys: Keys::ChipLost, ..Phone::new(Os::Linux, 3) });
+    for _ in 0..2 {
+        f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+        let link = until(&mut f, |e| if let RadioEvent::Encryption { link, on: Err(_) } = e { Some(*link) } else { None }).1;
+        f.submit(Op::Disconnect(link, wrist_ble::DisconnectReason::RemoteUserTerminatedConn)).unwrap();
+        until(&mut f, |e| matches!(e, RadioEvent::LinkDown { .. }).then_some(()));
+    }
+}

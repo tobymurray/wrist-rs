@@ -186,6 +186,27 @@ fn a_locked_watch_takes_bonded_centrals_from_either_address() {
     }
 }
 
+/// A bonded central that forgets the watch and pairs again with a new identity key keeps its
+/// address among the bonds, and the locked watch takes it from the addresses its new key makes.
+#[test]
+fn a_locked_watch_takes_a_central_that_paired_again_with_a_new_key() {
+    for seed in 0..10 {
+        let mut s = both_away(seed, |_| {});
+        let anew = Phone { irk: 1, ..private(Os::Android17, 2) };
+        assert!(!connects(&mut s, Phone { keys: Keys::None, ..anew }), "seed {seed}: a key the chip was never given\n{}", s.report());
+        s.input(Input::Pairing(true));
+        let i = s.fake.phone_arrives(Phone { keys: Keys::None, ..anew });
+        s.run_for(Millis::secs(5));
+        let bonds: Vec<_> = s.fake.bonded().collect();
+        pair(&mut s, seed);
+        s.fake.phone_leaves(i);
+        s.run_for(Millis::secs(5));
+        assert_eq!((links(&s), s.status().pairing, s.fake.bonded().collect::<Vec<_>>()), (0, Admission::Locked, bonds), "seed {seed}: {}", s.line());
+        assert!(connects(&mut s, anew), "seed {seed}: refused from its new key's address\n{}", s.report());
+        assert!(connects(&mut s, Phone::new(Os::Android, 1)), "seed {seed}: the other central\n{}", s.report());
+    }
+}
+
 /// The chip still scans when it is first asked, just after the scan's stop.
 #[test]
 fn a_central_that_pairs_during_a_scan_is_taken_from_a_private_address() {

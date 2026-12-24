@@ -21,6 +21,8 @@ pub enum Os {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Keys {
     Bonded,
+    /// The phone has none, and pairs: a bond the chip keeps with it is replaced with no bond-lost
+    /// event, as one paired again from the phone's settings is (HARDWARE.md).
     None,
     /// The phone forgot the watch, the chip kept its keys: asked to pair, it tries and fails.
     PhoneLost,
@@ -54,6 +56,8 @@ pub struct Phone {
     pub console: bool,
     /// Connects from a new resolvable private address each time, `addr` its identity.
     pub private: bool,
+    /// The identity key its private addresses are made with, given to the chip as it pairs.
+    pub irk: u8,
 }
 
 impl Phone {
@@ -68,6 +72,7 @@ impl Phone {
             asks: Answers::Grants,
             console: true,
             private: false,
+            irk: 0,
         }
     }
 
