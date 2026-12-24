@@ -213,8 +213,10 @@ pub struct Core<'a> {
     /// Advertising may be on air that the core has no record of: an advertising operation's
     /// outcome was lost, or a snapshot found it.
     advertising_unknown: bool,
-    /// When goals or power last changed, or the chip came up.
+    /// When goals or power last changed or the chip came up, moved on by time hidden since.
     pub settled_since: Instant,
+    /// When the plan last stopped having room for a phone, or wanting one.
+    hidden_since: Instant,
     /// Which of [`invariants::WATCHED`] have their alarm told and still broken.
     alarms: [bool; invariants::WATCHED.len()],
     /// The peripheral the operation asked is for, when it opens a link.
@@ -431,6 +433,7 @@ impl core::fmt::Debug for Core<'_> {
             .field("snapshot_failures", &self.snapshot_failures)
             .field("advertising_unknown", &self.advertising_unknown)
             .field("settled_since", &self.settled_since)
+            .field("hidden_since", &self.hidden_since)
             .field("alarms", &self.alarms)
             .field("asked_for", &self.asked_for)
             .field("gatt", &self.gatt)
@@ -477,6 +480,7 @@ impl<'a> Core<'a> {
             snapshot_failures: 0,
             advertising_unknown: false,
             settled_since: Instant(0),
+            hidden_since: Instant(0),
             alarms: [false; invariants::WATCHED.len()],
             asked_link_went: false,
             pending_link_went: false,
@@ -1484,6 +1488,12 @@ impl<'a> Core<'a> {
             scan: self.scan_wanted(now),
         };
         self.target = TransitionPlanner.plan(&input);
+        match (self.state.phone_verdict == Verdict::Fits, self.target.phone == Verdict::Fits) {
+            (true, false) => self.hidden_since = now,
+            // Only the time hidden on purpose is not counted against the watch.
+            (false, true) => self.settled_since = now.min(self.settled_since.max(self.state.silent_since) + now.since(self.hidden_since)),
+            _ => {}
+        }
         self.state.phone_verdict = self.target.phone;
         self.state.plan = match self.target.phone {
             Verdict::Busy(c) => PlanHealth::Infeasible(c),

@@ -3,7 +3,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use wrist_ble::policy::engine::Tell;
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, Want};
+use wrist_ble::policy::invariants::Watched;
 use wrist_ble::policy::profile::HEART_RATE;
 use wrist_ble::{Activities, Change, Millis, Op, SchedKind};
 use wrist_ble_sim::fake::Note;
@@ -127,6 +129,34 @@ fn a_strap_is_reached_again_beside_another_whose_retime_is_refused() {
             s.fake.sensor_on(Sensor::strap(2));
             s.run_for(Millis::secs(60));
             assert_eq!(s.fake.activities().centrals(), 2, "seed {seed}: not reached again: {}\n{}", s.line(), s.report());
+        }
+    }
+}
+
+#[test]
+fn time_hidden_for_a_strap_in_a_workout_raises_no_alarm() {
+    let connect = |a: &Activities, c: &Change| matches!(c, Change::Initiate(Some(_))) && a.advertising.is_some();
+    let advertise = |a: &Activities, c: &Change| matches!(c, Change::Advertise(Some(_))) && a.centrals() > 0;
+    for (present, refuses) in [(false, connect as fn(&Activities, &Change) -> bool), (true, advertise)] {
+        for seed in 0..20 {
+            let g = Goals { workout: true, ..on(Power::Cable) };
+            let mut s = Sim::started(seed, g);
+            let strap = present.then(|| s.fake.sensor_on(Sensor::strap(1)));
+            s.fake.diverge(Box::new(move |a, c| refuses(a, c).then_some(SchedKind::LengthFailed)));
+            let g = Goals { peripherals: [Some(Want { profile: &HEART_RATE, peer: Sensor::strap(1).addr, priority: 0 }), None, None], ..g };
+            s.goals(g);
+            s.run_for(Millis::secs(14));
+            if let Some(i) = strap {
+                // A new power source has advertising start again, now beside the strap's link.
+                s.power(Power::Battery);
+                s.run_for(Millis::secs(14));
+                assert!(s.fake.advertising().is_none(), "seed {seed}: the test's premise: {}", s.line());
+                // The same goals again: the checks allow the plan its time to be reached anew.
+                s.power(Power::Battery);
+                s.fake.sensor_off(i);
+                s.run_for(Millis::secs(14));
+            }
+            assert!(!s.tells.iter().any(|(_, t)| *t == Tell::Alarm(Watched::Reachable)), "seed {seed}, present {present}: {:?} {}", s.tells, s.line());
         }
     }
 }

@@ -6,9 +6,11 @@ use common::*;
 use wrist_ble::policy::chip::Action;
 use wrist_ble::Lost;
 use wrist_ble::policy::engine::{Core, Input, Outputs, Tell, REFUSALS};
-use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
+use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, Want};
 use wrist_ble::policy::invariants::{Invariant, Record, Watched, COMMANDS_PER_MINUTE, REACHABLE_ALARM};
-use wrist_ble::{Failure, FailureKind};
+use wrist_ble::policy::plan::Verdict;
+use wrist_ble::policy::profile::HEART_RATE;
+use wrist_ble::{Activities, Admitted, Change, Failure, FailureKind, SchedKind, Schedule};
 use wrist_ble::{
     AdvParams, ConnHandle, Duration, LeConnRole, LinkParams, LinkStatus, Millis, Op, OpId, OpKind, Outcome, PairingEvent, PairingStep, RadioEvent,
     Snapshot, Reason, MAX_LINKS,
@@ -155,6 +157,60 @@ fn ordinary_work_raises_no_alarm() {
         assert_eq!(alarms(&outs), [], "{ms}");
     }
     assert_eq!(b.core.tally.alarms.total(), 0);
+}
+
+/// Refuses a connect beside advertising, so that a workout hides the watch for each attempt.
+struct Alone;
+
+impl Schedule for Alone {
+    fn admit(&self, a: &Activities, change: &Change) -> Result<Admitted, SchedKind> {
+        match change {
+            Change::Initiate(Some(_)) if a.advertising.is_some() => Err(SchedKind::LengthFailed),
+            _ => Scheduler.admit(a, change),
+        }
+    }
+}
+
+/// Advertising that fails each time it is asked for, between attempts to reach a strap that hide
+/// the watch, is told once the watch has been unreachable for the alarm's time in all, whether it
+/// advertised before the first attempt and whether the power changed during it.
+#[test]
+fn time_unreachable_adds_up_over_the_attempts_that_hide_the_watch() {
+    for (strap_at, power_at) in [(100, None), (60_000, None), (100, Some(5_000))] {
+        let mut core = Core::new(&CAPABILITIES, &Alone, &MENU);
+        let g = Goals { workout: true, ..goals(true) };
+        core.step(t(0), Input::Goals(g));
+        let start = core.state.chip.starting().expect("a start");
+        let mut out = core.step(t(0), Input::Started(start, Ok(INFO)));
+        let g = Goals { peripherals: [Some(Want { profile: &HEART_RATE, peer: peer(), priority: 0 }), None, None], ..g };
+        let (mut id, mut owed, mut hidden) = (0, 0, 0);
+        let told = (0..300_000).step_by(100).any(|ms| {
+            let mut told = alarms(&[out]) == [Watched::Reachable];
+            while let Some(op) = out.op {
+                id += 1;
+                core.step(t(ms), Input::Submitted(Ok(OpId(id))));
+                let fails = ms >= strap_at && matches!(op, Op::Advertise(Some(_)));
+                let done = if fails { Err(Failure { kind: FailureKind::Unknown, native: 0x41 }) } else { Ok(Outcome::Done) };
+                let end = if op.kind() == OpKind::Connect { Input::Tick } else { Input::Radio(RadioEvent::Done(OpId(id), done)) };
+                out = core.step(t(ms), end);
+                told |= alarms(&[out]) == [Watched::Reachable];
+            }
+            match core.state.phone_verdict {
+                _ if told || ms < strap_at => {}
+                Verdict::Fits => owed += 100,
+                _ => hidden += 100,
+            }
+            let next = match ms + 100 {
+                next if next == strap_at => Input::Goals(g),
+                next if Some(next) == power_at => Input::Goals(Goals { power: Power::Battery, ..g }),
+                _ => Input::Tick,
+            };
+            out = core.step(t(ms + 100), next);
+            told
+        });
+        assert!(told && owed == REACHABLE_ALARM.0, "{strap_at} {power_at:?}: unreachable for {owed} ms and hidden for {hidden}, told {told}");
+        assert!(hidden > REACHABLE_ALARM.0, "the test's premise: {hidden}");
+    }
 }
 
 /// The record the alarms are judged on is the core's: ready only with a feasible plan.
