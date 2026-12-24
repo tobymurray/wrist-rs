@@ -108,7 +108,7 @@ impl Sessions {
     pub fn frame(&mut self, state: &State, room: impl FnOnce(ConnHandle) -> usize) -> Option<Frame<'_>> {
         self.follow(state);
         let slot = (0..MAX_PHONES).map(|i| Slot::ALL[(self.turn + i) % MAX_PHONES]).find(|slot| self.by_slot[slot.index()].as_ref().is_some_and(|s| s.subscribed && s.watch.pending()))?;
-        self.turn = (slot.index() + 1) % MAX_PHONES;
+        self.turn = slot.index() + 1;
         let s = self.by_slot[slot.index()].as_mut()?;
         let room = room(s.link.0).min(NOTIFY_MAX_VALUE);
         let len = s.watch.frame(&mut self.out[..room]).ok().flatten()?;
