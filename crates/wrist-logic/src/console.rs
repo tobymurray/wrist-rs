@@ -183,6 +183,47 @@ impl Cut {
 /// The furthest [`Log::read`] looks for the end of a line it lost the start of.
 pub const SKIP_MAX: u64 = 512;
 
+/// The line that says the watch still runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Heartbeat {
+    pub count: u32,
+    pub uptime_s: u32,
+    pub buttons: u32,
+    pub dropped: u32,
+}
+
+impl Heartbeat {
+    /// The uptime in the heartbeat `line`, which may be cut after it.
+    #[must_use]
+    pub fn read_uptime(line: &str) -> Option<u32> {
+        line.strip_prefix("[hb]")?.split_once(" uptime ")?.1.split_once(" s")?.0.parse().ok()
+    }
+}
+
+impl fmt::Display for Heartbeat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[hb] {}  uptime {} s  buttons {}  dropped {}", self.count, self.uptime_s, self.buttons, self.dropped)
+    }
+}
+
+/// The answer to `uptime`, in seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Up(pub u32);
+
+impl Up {
+    /// The answer `line` starts with.
+    #[must_use]
+    pub fn read(line: &str) -> Option<Self> {
+        line.strip_prefix("[usb] uptime ")?.split_once(" s")?.0.parse().ok().map(Self)
+    }
+}
+
+impl fmt::Display for Up {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[usb] uptime {} s", self.0)
+    }
+}
+
 /// The console's output, each line stamped with the uptime it began at; positions count every
 /// byte ever kept.
 pub struct Log<const N: usize> {

@@ -1,4 +1,4 @@
-use wrist_logic::console::{room, since, Held, Log, Outlet, Piece, Read, Replay, HEADROOM, STALL_MS};
+use wrist_logic::console::{room, since, Heartbeat, Held, Log, Outlet, Piece, Read, Replay, Up, HEADROOM, STALL_MS};
 
 /// Each line let out, taken in pieces of at most `piece` bytes.
 fn releases<const N: usize>(held: &mut Held<N>, piece: usize) -> Vec<Vec<u8>> {
@@ -437,4 +437,22 @@ fn a_position_is_asked_for_with_since_or_not_at_all() {
     for bad in [&b"since"[..], b"since x", b"since -1", b"97", b"until 97", b"\xff"] {
         assert_eq!(since(bad), None, "{bad:?}");
     }
+}
+
+/// As captures hold them.
+#[test]
+fn a_heartbeat_and_an_uptime_read_back_as_written() {
+    let beat = Heartbeat { count: 17, uptime_s: 18, buttons: 5, dropped: 3 };
+    assert_eq!(beat.to_string(), "[hb] 17  uptime 18 s  buttons 5  dropped 3");
+    let most = Heartbeat { count: u32::MAX, uptime_s: u32::MAX, buttons: u32::MAX, dropped: u32::MAX };
+    for beat in [beat, most] {
+        assert_eq!(Heartbeat::read_uptime(&beat.to_string()), Some(beat.uptime_s));
+    }
+    for cut in ["[hb] 17  uptime 18 s  butt", "[hb] uptime 18 s  buttons 5  dropped 3"] {
+        assert_eq!(Heartbeat::read_uptime(cut), Some(18), "{cut}");
+    }
+    assert_eq!(Heartbeat::read_uptime("[hb] 17  uptime 1"), None);
+    assert_eq!(Up(18).to_string(), "[usb] uptime 18 s");
+    assert_eq!(Up::read("[usb] uptime 18 s"), Some(Up(18)));
+    assert_eq!(Up::read("[usb] uptime 18"), None);
 }

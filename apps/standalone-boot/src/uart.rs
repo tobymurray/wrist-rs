@@ -2,6 +2,7 @@
 //! drained by its interrupt, or written directly from fault handlers.
 
 use core::cell::RefCell;
+use core::fmt::Write as _;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -379,6 +380,12 @@ impl Uart {
         self.write_str(label);
         self.write_hex32(value);
         self.write_str("\n");
+    }
+
+    pub fn say(self, line: impl core::fmt::Display) {
+        let mut l = self.lines();
+        let _ = write!(l, "{line}");
+        l.write_line("");
     }
 
     /// Gathers output a line at a time.

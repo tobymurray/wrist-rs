@@ -610,6 +610,13 @@ fn every_refusal_before_send_clears_the_usb_update() {
     }
 }
 
+/// A heartbeat, or an answer to `uptime`, garbled after its uptime still shows the reset.
+#[test]
+fn a_cut_heartbeat_shows_a_reset() {
+    let resets = |beat: &str| replay(&format!("1.000 [trace] 9000 e 04FF06160C00000100\n2.000 {beat}")).resets;
+    assert_eq!(["[hb] 1  uptime 1 s  butt", "[usb] uptime 1 s [hb] 5", "[hb] 1  uptime 1"].map(resets), [1, 1, 0]);
+}
+
 /// A profile changed during a transfer keeps the transfer's timing: the replay's goal for it is
 /// the transfer, not the profile alone.
 #[test]

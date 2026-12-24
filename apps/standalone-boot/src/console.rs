@@ -15,7 +15,7 @@ use embassy_usb::driver::EndpointError;
 use embassy_usb::class::cdc_acm::device::{CdcAcmClass, Receiver, Sender, State};
 use embassy_usb::{Builder, Handler};
 use static_cell::ConstStaticCell;
-use wrist_logic::console::{Cut, Outlet, Sink};
+use wrist_logic::console::{Cut, Outlet, Sink, Up};
 
 use crate::mmio::{
     modify32, read32, PWR_SVMSR, PWR_VOSR, RCC_AHB2ENR1, RCC_AHB2ENR1_OTGEN, SYSCFG_OTGHSPHYCR, SYSCFG_OTGHSPHYTUNER2,
@@ -684,11 +684,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
         rest if rest.trim_ascii_end() == b"page" => crate::glass::write_page(uart).await,
         rest if rest.starts_with(b"page restarting") => crate::restart_preview(&rest[15..], uart).await,
         rest if rest.starts_with(b"page ") => crate::glass::command(&rest[4..], uart),
-        b"uptime" => {
-            uart.write_str("[usb] uptime ");
-            uart.write_u32(u32::try_from(Instant::now().as_secs()).unwrap_or(u32::MAX));
-            uart.write_line(" s");
-        }
+        b"uptime" => uart.say(Up(u32::try_from(Instant::now().as_secs()).unwrap_or(u32::MAX))),
         b"version" => {
             uart.write_str("[usb] standalone-boot ");
             uart.write_str(crate::version::VERSION);

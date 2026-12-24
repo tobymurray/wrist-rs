@@ -16,6 +16,7 @@ use wrist_bluenrg2::commands::Carrier;
 use wrist_bluenrg2::shadow::record::{DumpEnd, Mark, MirrorDropped};
 use wrist_bluenrg2::shadow::{record, trace, DriverOp, Excuse, Observer, Shadow, Unread, LOST};
 use wrist_bluenrg2::INFO;
+use wrist_logic::console::{Heartbeat, Up};
 
 use crate::capture::{command, stamped, Command, Profile};
 
@@ -704,15 +705,11 @@ fn replies(line: &str) -> bool {
     })
 }
 
-/// The uptime a heartbeat (`[hb] <n>  uptime <s> s ...`) or `uptime` reports, in milliseconds.
+/// The uptime a heartbeat or `uptime` reports, in milliseconds.
 fn uptime_ms(text: &str) -> Option<u64> {
     let text = text.trim();
-    if !(text.starts_with("[hb] ") || text.starts_with("[usb] uptime ")) {
-        return None;
-    }
-    let (_, rest) = text.split_once(" uptime ")?;
-    let (s, _) = rest.split_once(" s")?;
-    s.parse::<u64>().ok().map(|s| s * 1_000)
+    let s = Heartbeat::read_uptime(text).or_else(|| Up::read(text).map(|up| up.0))?;
+    Some(u64::from(s) * 1_000)
 }
 
 /// Whether the capture holds a record of `kind` that reads.
