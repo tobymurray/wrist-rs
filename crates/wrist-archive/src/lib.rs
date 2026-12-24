@@ -17,8 +17,10 @@
 //! A cut before the intent holds changes nothing. One after it leaves a record without a commit,
 //! which is never listed and is passed over by the next.
 //!
-//! A sector of the index that no longer reads, on a card that does, holds nothing: the record it
-//! was the intent or the commit of is not listed, and the rest are.
+//! A sector of the index that does not read, on a card that does, hides the record it was the
+//! intent or the commit of: the rest are listed and read. It never decides a write. While a copy
+//! of the superblock, a sector the search for the newest record reads, or one of a record that
+//! is asked after, marked or let go does not read, what would write returns the card's error.
 #![no_std]
 #![cfg_attr(
     not(test),

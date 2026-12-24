@@ -132,17 +132,30 @@ fn calls_of(card: &FakeCard, m: &Made) -> Vec<(u32, u32)> {
 }
 
 /// After a cut in appending `id`, what is held is whole, none but the oldest has gone, and the
-/// workout is there only if `may_hold`; then it is appended, and held.
-fn check_cut(torn: FakeCard, before: &[u32], id: u32, may_hold: bool, what: &str) -> FakeCard {
+/// workout is there only if `may_hold`; then it is appended, and held. `None` if a sector the cut
+/// left dead keeps the archive from saying whether it holds the workout: nothing is then written.
+fn check_cut(
+    torn: FakeCard,
+    before: &[u32],
+    id: u32,
+    may_hold: bool,
+    what: &str,
+) -> Option<FakeCard> {
     let mut a = mount(torn);
     let ids = check(&mut a);
     let kept: Vec<u32> = ids.iter().copied().filter(|&held| held != id).collect();
     assert!(before.ends_with(&kept), "{what}: {before:?} became {ids:?}");
     let new = made(id).new;
-    let there = block_on(a.holds(&new.identity, new.raw_len, new.raw_crc)).unwrap().is_some();
+    let there = match block_on(a.holds(&new.identity, new.raw_len, new.raw_crc)) {
+        Err(Fault::Unreadable(at)) => {
+            assert!(!a.into_inner().reads_at(at), "{what}");
+            return None;
+        }
+        there => there.unwrap().is_some(),
+    };
     assert_eq!(there, ids.len() > kept.len(), "{what}");
     assert!(may_hold || !there, "{what}: held before its commit was written");
-    a.into_inner()
+    Some(a.into_inner())
 }
 
 /// Every call of an append cut with each subset of its sectors landed, and with the landed ones
@@ -173,7 +186,7 @@ fn a_write_whose_sectors_land_in_any_subset_loses_only_what_the_append_let_go() 
                     let mut c = a.into_inner();
                     assert!(c.power_on());
                     let may_hold = last && landed == 1 && torn.is_none();
-                    let mut a = mount(check_cut(c, &before, id, may_hold, &what));
+                    let mut a = mount(check_cut(c, &before, id, may_hold, &what).unwrap());
                     let there = held(&mut a).iter().any(|r| r.identity.id == id);
                     assert_eq!(there, may_hold, "{what}");
                     if !there {
@@ -202,7 +215,11 @@ fn a_second_cut_while_trying_again_loses_only_the_oldest_and_the_third_try_holds
                 assert!(append(&mut a, &made(id)).is_err());
                 let mut c = a.into_inner();
                 assert!(c.power_on());
+                // Torn dead, the intent the next would take or the commit asked after.
+                let dead = |tear, cut, last| tear == Tear::Dead && (cut == 0 || cut == last);
                 let once = check_cut(c, &before, id, first == total - 1, "the first cut");
+                assert_eq!(once.is_none(), dead(tear, first, total - 1), "{first} {tear:?}");
+                let Some(once) = once else { continue };
                 if held(&mut mount(once.clone())).iter().any(|r| r.identity.id == id) {
                     continue;
                 }
@@ -218,7 +235,10 @@ fn a_second_cut_while_trying_again_loses_only_the_oldest_and_the_third_try_holds
                         assert!(append(&mut a, &made(id)).is_err(), "{what}");
                         let mut c = a.into_inner();
                         assert!(c.power_on());
-                        let mut a = mount(check_cut(c, &before, id, second == again - 1, &what));
+                        let cut = check_cut(c, &before, id, second == again - 1, &what);
+                        assert_eq!(cut.is_none(), dead(tear2, second, again - 1), "{what}");
+                        let Some(cut) = cut else { continue };
+                        let mut a = mount(cut);
                         if !held(&mut a).iter().any(|r| r.identity.id == id) {
                             append(&mut a, &made(id)).unwrap();
                         }
@@ -260,7 +280,13 @@ fn a_claim_or_a_repair_cut_twice_leaves_one_archive_or_none() {
                     a = mount(c);
                     let repaired = block_on(a.repair());
                     let mut c = a.into_inner();
-                    assert_eq!(repaired.is_err(), c.power_on(), "{what}");
+                    if tear == Tear::Dead {
+                        // The copy the claim left dead is not written by a repair.
+                        assert!(matches!(repaired, Err(Error::Card(Fault::Unreadable(_)))));
+                        assert!(!c.power_on(), "{what}");
+                    } else {
+                        assert_eq!(repaired.is_err(), c.power_on(), "{what}");
+                    }
                     check_claimed(c, new, &held_before, &what);
                 }
             }
