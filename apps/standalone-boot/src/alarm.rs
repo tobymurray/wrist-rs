@@ -387,13 +387,13 @@ fn set(alarm: Alarm, uart: Uart) {
 
 /// The alarms in the order of the day, how far they are checked, and alarm A.
 async fn write_all(uart: Uart) {
-    for at in 0..DAY {
-        if let Some(alarm) = ALARMS.lock(|a| a.borrow().get(at)) {
-            write_alarm(uart, alarm);
-            uart.pace().await;
-        }
+    let mut at = 0;
+    while let Some(alarm) = ALARMS.lock(|a| a.borrow().iter().find(|a| a.at >= at)) {
+        write_alarm(uart, alarm);
+        uart.pace().await;
+        at = alarm.at + 1;
     }
-    if ALARMS.lock(|a| a.borrow().is_empty()) {
+    if at == 0 {
         uart.write_line("[alarm] none set");
     }
     uart.write_str("[alarm] ");
