@@ -10,6 +10,7 @@ pub fn earliest<I: IntoIterator<Item = Option<u64>>>(deadlines: I) -> Option<u64
 pub mod ble {
     pub mod restart;
     pub mod server;
+    pub mod sync;
 
     use wrist_ble::policy::{self, chip::Chip};
     use wrist_ble::{AdvInterval, ConnHandle, Instant, ScanDuty};

@@ -2324,6 +2324,7 @@ dependencies = [
  "embedded-hal 1.0.0",
  "embedded-hal-async",
  "gatt-values 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "heapless",
  "proptest",
  "wrist-ble",
  "wrist-sync-proto",
