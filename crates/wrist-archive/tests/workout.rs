@@ -1,0 +1,295 @@
+//! Workouts recorded in the log, kept in the archive and read back from the drive and the copy.
+
+#![allow(clippy::cast_possible_truncation)]
+
+mod common;
+
+use core::cell::Cell;
+
+use common::claim;
+use embassy_futures::block_on;
+use fit_encoder::VecSink;
+use wrist_archive::fake::{FakeCard, Fault, Sick, Tear};
+use wrist_archive::{keep, pass, Archive, AreaId, Error, NotKept, Record, Sector, Shape, Then};
+use wrist_workout::fake::FakeFlash;
+use wrist_workout::fit::{write_fit, Creator, FitOptions};
+use wrist_workout::format::Channels;
+use wrist_workout::{raw, Log, Start, Summary};
+
+const PLACE: u32 = 409_600;
+const FIT: FitOptions<'static> = FitOptions::new(Creator::una_watch(Some(70)));
+
+fn shape() -> Shape {
+    common::shape(16, 200)
+}
+
+fn archive() -> Archive<FakeCard> {
+    let mut card = FakeCard::new(shape().sectors());
+    claim(&mut card, PLACE, shape(), AreaId([7; 16])).unwrap();
+    mount(card)
+}
+
+fn mount(card: FakeCard) -> Archive<FakeCard> {
+    block_on(Archive::mount(card, PLACE, shape().sectors())).unwrap()
+}
+
+fn log() -> Log<FakeFlash> {
+    Log::mount(FakeFlash::new(6, 1)).unwrap().0
+}
+
+fn record(log: &mut Log<FakeFlash>, seconds: u32) -> Summary {
+    let start = Start {
+        utc: 1_798_000_000,
+        sport: 62,
+        sub_sport: 0,
+        channels: Channels::HEART_RATE,
+        zone_quarters: Some(-20),
+    };
+    let id = log.start(start).unwrap();
+    for t in 0..seconds {
+        log.heart_rate(t, Some(100 + (t % 70) as u8)).unwrap();
+    }
+    log.lap(seconds).unwrap();
+    log.stop(seconds + 5).unwrap();
+    log.find(id).unwrap()
+}
+
+fn put(
+    a: &mut Archive<FakeCard>,
+    log: &mut Log<FakeFlash>,
+    s: &Summary,
+) -> Result<u32, NotKept<Fault>> {
+    block_on(keep(a, log.flash(), s, &FIT, &mut [Sector::ZERO; 8], async || {}))
+}
+
+/// The records held, all of which read.
+fn held(a: &mut Archive<FakeCard>) -> Vec<Record> {
+    let (all, unread) = common::list(a);
+    assert_eq!(unread, []);
+    all
+}
+
+fn part(a: &mut Archive<FakeCard>, r: &Record, raw: bool) -> Vec<u8> {
+    let len = if raw { r.commit.raw_len } else { r.commit.fit_len } as usize;
+    let mut out = vec![Sector::ZERO; len.div_ceil(512)];
+    block_on(a.read(r, raw, 0, &mut out)).unwrap();
+    out.iter().flat_map(|s| s.0).take(len).collect()
+}
+
+fn check(a: &mut Archive<FakeCard>, log: &mut Log<FakeFlash>, s: &Summary, r: &Record) {
+    let VecSink(fit) = write_fit(log.flash(), s.header.id, &FIT, VecSink::default()).unwrap();
+    assert!(part(a, r, false) == fit, "the file the log gives");
+    let mut copy = raw::log_of(&part(a, r, true)).unwrap();
+    let VecSink(again) = write_fit(&mut copy, s.header.id, &FIT, VecSink::default()).unwrap();
+    assert!(again == fit, "the file its quad-words give");
+    assert_eq!((r.commit.facts.duration, r.commit.facts.laps), (s.duration, s.laps));
+}
+
+#[test]
+fn a_kept_workout_is_the_logs_and_is_kept_once() {
+    let (mut a, mut log) = (archive(), log());
+    for seconds in [1, 700, 5000] {
+        let s = record(&mut log, seconds);
+        let seq = put(&mut a, &mut log, &s).unwrap();
+        assert_eq!(put(&mut a, &mut log, &s), Ok(seq), "a cut before the log was told");
+        let r = block_on(a.record(seq)).unwrap().unwrap();
+        check(&mut a, &mut log, &s, &r);
+    }
+    assert_eq!(held(&mut a).len(), 3);
+}
+
+/// An archive with one workout, the log with it, and the workout.
+fn one_kept() -> (FakeCard, FakeFlash, Summary) {
+    let (mut a, mut log) = (archive(), log());
+    let first = record(&mut log, 900);
+    put(&mut a, &mut log, &first).unwrap();
+    (a.into_inner(), log.into_inner(), first)
+}
+
+#[test]
+fn a_cut_anywhere_keeps_the_workout_once_when_it_is_kept_again() {
+    let (card, flash, first) = one_kept();
+    let mut log = Log::mount(flash).unwrap().0;
+    let s = record(&mut log, 2500);
+    for tear in Tear::ALL {
+        for cut in 0..60 {
+            let mut card = card.clone();
+            card.cut_after(cut, tear);
+            let mut a = mount(card);
+            let done = put(&mut a, &mut log, &s).is_ok();
+            let mut card = a.into_inner();
+            let was_cut = card.power_on();
+            assert!(done || was_cut);
+            let mut a = mount(card);
+            put(&mut a, &mut log, &s).unwrap_or_else(|e| panic!("{tear:?} {cut}: {e:?}"));
+            let all = held(&mut a);
+            assert_eq!(all.len(), 2, "{tear:?} {cut}");
+            check(&mut a, &mut log, &first, &all[0]);
+            check(&mut a, &mut log, &s, &all[1]);
+        }
+    }
+}
+
+/// The sector record `seq` has its commit in.
+fn commit(seq: u32) -> u32 {
+    common::intents(16, seq)[0] + 1
+}
+
+#[test]
+fn a_workout_whose_commit_was_lost_and_whose_file_has_changed_is_kept_again() {
+    let (mut card, flash, s) = one_kept();
+    let mut log = Log::mount(flash).unwrap().0;
+    card.kill(commit(1));
+    let mut a = mount(card);
+    let newer = FitOptions::new(Creator::una_watch(Some(71)));
+    let kept = block_on(keep(&mut a, log.flash(), &s, &newer, &mut [Sector::ZERO; 8], async || {}));
+    assert_eq!(kept, Ok(2));
+    assert_eq!(common::list(&mut a).1, [1]);
+    assert_eq!(put(&mut a, &mut log, &s), Ok(2), "and then only once");
+}
+
+#[test]
+fn a_workout_whose_commit_takes_at_the_second_try_is_kept_once() {
+    let (mut card, flash, s) = one_kept();
+    let mut log = Log::mount(flash).unwrap().0;
+    card.kill(commit(1));
+    card.misprint = Some(0);
+    let mut a = mount(card);
+    assert_eq!(put(&mut a, &mut log, &s), Ok(1));
+    let all = common::list(&mut a).0;
+    check(&mut a, &mut log, &s, &all[0]);
+}
+
+/// A pass over `all` as the keep task makes it: whether to make it again, and what came of each.
+fn over(
+    a: &mut Archive<FakeCard>,
+    log: &mut Log<FakeFlash>,
+    all: &[Summary],
+) -> (bool, Vec<Result<u32, NotKept<Fault>>>) {
+    let mut came = Vec::new();
+    let again = block_on(pass(
+        async |last| all.iter().find(|s| s.header.id > last).copied(),
+        async |s| {
+            let kept = put(a, log, s);
+            came.push(kept);
+            kept.map(drop)
+        },
+    ));
+    (again, came)
+}
+
+#[test]
+fn one_workout_that_is_not_kept_does_not_stop_the_others() {
+    let mut log = log();
+    let all = [700, 900, 800].map(|seconds| record(&mut log, seconds));
+    // The first unit of the data, which the first record takes.
+    let unit = common::data(16);
+
+    let mut card = archive().into_inner();
+    card.sicken(unit, 1, Sick::Errors);
+    let mut a = mount(card);
+    let failed = Err(NotKept::Failed(Fault::Unreadable(unit)));
+    assert_eq!(over(&mut a, &mut log, &all), (true, vec![failed, Ok(2), Ok(3)]));
+    assert_eq!(over(&mut a, &mut log, &all), (false, vec![Ok(4), Ok(2), Ok(3)]));
+
+    let mut card = archive().into_inner();
+    // Past the intent and its copy.
+    card.misprint = Some(2);
+    let mut a = mount(card);
+    let misread = Err(NotKept::Archive(Error::ReadBack));
+    assert_eq!(over(&mut a, &mut log, &all), (true, vec![misread, Ok(2), Ok(3)]));
+    assert_eq!(over(&mut a, &mut log, &all), (false, vec![Ok(4), Ok(2), Ok(3)]));
+
+    while log.find(all[2].header.id).is_some() {
+        record(&mut log, 1500);
+    }
+    let all = [all[0], all[2], record(&mut log, 700)];
+    let gone = Err(NotKept::Gone);
+    assert_eq!(over(&mut archive(), &mut log, &all), (false, vec![gone, gone, Ok(1)]));
+}
+
+#[test]
+fn a_card_that_is_away_ends_a_pass_to_be_made_again() {
+    let mut log = log();
+    let all = [700, 900].map(|seconds| record(&mut log, seconds));
+    let mut card = archive().into_inner();
+    card.cut_after(5, Tear::Old);
+    let mut a = mount(card);
+    let off = Err(NotKept::Archive(Error::Card(Fault::Off)));
+    assert_eq!(over(&mut a, &mut log, &all), (true, vec![off]));
+    let mut card = a.into_inner();
+    card.power_on();
+    let mut a = mount(card);
+    assert_eq!(over(&mut a, &mut log, &all), (false, vec![Ok(2), Ok(3)]));
+}
+
+#[test]
+fn an_archive_that_can_take_none_ends_a_pass_for_good() {
+    for e in [Error::Unclaimed, Error::Version(3), Error::Spent] {
+        assert_eq!(NotKept::<Fault>::from(e).then(), Then::Stop, "{e:?}");
+    }
+}
+
+#[test]
+fn a_workout_the_log_takes_meanwhile_is_not_kept() {
+    let mut refused = 0;
+    for after in (0..4000).step_by(97) {
+        let mut a = archive();
+        let mut log = log();
+        let s = record(&mut log, 3000);
+        let before = log.flash().clone();
+        while log.find(s.header.id).is_some() {
+            record(&mut log, 1500);
+        }
+        let taken = log.into_inner();
+        // The log as it was up to `after` steps, and as it is from then on.
+        let steps = Cell::new(0u32);
+        let mut flash = Turning { before, taken, steps: &steps, after };
+        let kept =
+            block_on(keep(&mut a, &mut flash, &s, &FIT, &mut [Sector::ZERO; 8], async || {
+                steps.set(steps.get() + 1);
+            }));
+        match kept {
+            Ok(seq) => {
+                let r = block_on(a.record(seq)).unwrap().unwrap();
+                let mut log = Log::mount(flash.before).unwrap().0;
+                check(&mut a, &mut log, &s, &r);
+            }
+            Err(NotKept::Archive(Error::Card(e))) => panic!("{e:?}"),
+            Err(_) => {
+                refused += 1;
+                let mut a = mount(a.into_inner());
+                assert_eq!(held(&mut a), []);
+            }
+        }
+    }
+    assert!(refused > 10, "{refused}");
+}
+
+struct Turning<'a> {
+    before: FakeFlash,
+    taken: FakeFlash,
+    steps: &'a Cell<u32>,
+    after: u32,
+}
+
+impl wrist_workout::Flash for Turning<'_> {
+    type Error = <FakeFlash as wrist_workout::Flash>::Error;
+
+    fn pages(&self) -> u16 {
+        self.before.pages()
+    }
+
+    fn read(&mut self, page: u16, quad: u16) -> Result<[u8; 16], wrist_workout::Unreadable> {
+        if self.steps.get() < self.after { &mut self.before } else { &mut self.taken }
+            .read(page, quad)
+    }
+
+    fn program(&mut self, _: u16, _: u16, _: &[u8; 16]) -> Result<(), Self::Error> {
+        unreachable!()
+    }
+
+    fn erase(&mut self, _: u16) -> Result<(), Self::Error> {
+        unreachable!()
+    }
+}

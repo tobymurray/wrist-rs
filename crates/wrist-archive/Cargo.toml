@@ -18,8 +18,10 @@ wrist-logic = { path = "../wrist-logic" }
 wrist-workout.workspace = true
 
 [dev-dependencies]
+fit-encoder = { version = "0.2.0", features = ["std"] }
 proptest.workspace = true
 wrist-archive = { path = ".", features = ["fake"] }
+wrist-workout = { path = "../wrist-workout", features = ["fake"] }
 
 [[example]]
 name = "drive_image"

@@ -48,6 +48,8 @@ ble = ["dep:bluenrg2", "dep:gatt-values", "dep:wrist-bluenrg2"]
 ble-probe = ["ble"]
 # Every packet to and from the BlueNRG-2 on the console, for replaying through the core on a host.
 ble-trace = ["ble"]
+# Writes to the eMMC: `archive claim`, and finished workouts to the archive it makes.
+emmc-write = ["wrist-disk/write"]
 
 [[bin]]
 name = "standalone-boot"

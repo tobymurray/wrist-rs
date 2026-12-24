@@ -17,6 +17,8 @@ mod flash;
 mod glass;
 mod haptic;
 mod journal;
+#[cfg(feature = "emmc-write")]
+mod keep;
 mod lcd;
 mod mmio;
 mod modules;
@@ -479,6 +481,11 @@ fn main() -> ! {
         tasks.workout.spawn(workout::record().unwrap());
         tasks.settings.spawn(settings::saves().unwrap());
         tasks.disk.spawn(disk::idle().unwrap());
+        #[cfg(feature = "emmc-write")]
+        {
+            tasks.archive.spawn(keep::run().unwrap());
+            keep::wake();
+        }
         tasks.gnss.spawn(gnss::run(gnss::Pins {
             usart: p.USART2, tx: p.PA2, rx: p.PA3, en: gnss_en, wake: gnss_wake,
             tx_dma: p.GPDMA1_CH4, rx_dma: p.GPDMA1_CH5,

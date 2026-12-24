@@ -523,15 +523,20 @@ impl<C: Card> Index<C> {
         put(&mut self.card, at, &encode(self.area, seq, &Entry::Exported)).await
     }
 
-    /// Whether `out` does not read from sector `at` of the data, on a card that answers.
-    pub async fn is_dead(&mut self, at: u32, out: &mut [Sector]) -> bool {
+    /// Whether the card answers: a sector of it reads.
+    pub async fn answers(&mut self) -> bool {
         let mut s = [Sector::ZERO];
-        for superblock in SUPERBLOCKS {
-            if self.card.read(superblock, &mut s).await.is_ok() {
-                return self.read(at, out).await.is_err();
+        for at in SUPERBLOCKS {
+            if self.card.read(at, &mut s).await.is_ok() {
+                return true;
             }
         }
         false
+    }
+
+    /// Whether `out` does not read from sector `at` of the data, on a card that answers.
+    pub async fn is_dead(&mut self, at: u32, out: &mut [Sector]) -> bool {
+        self.answers().await && self.read(at, out).await.is_err()
     }
 
     /// Reads `out` from sector `at` of the data.

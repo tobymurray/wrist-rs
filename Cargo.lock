@@ -2299,6 +2299,7 @@ name = "wrist-archive"
 version = "0.0.0"
 dependencies = [
  "embassy-futures",
+ "fit-encoder 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "proptest",
  "wrist-archive",
  "wrist-disk",
@@ -2348,6 +2349,9 @@ version = "0.0.0"
 [[package]]
 name = "wrist-disk"
 version = "0.0.0"
+dependencies = [
+ "wrist-disk",
+]
 
 [[package]]
 name = "wrist-display"
