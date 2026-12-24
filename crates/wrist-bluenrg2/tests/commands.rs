@@ -4,12 +4,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use wrist_ble::{AddrKind, Admits, AdvInterval, AdvParams, BdAddr, BondOp, CharDecl, ConnHandle, ConnParams, DisconnectReason, LeConnRole, Op, OpKind, Payload, PeerAddr, ServerAttr, ServiceDecl, SixDigits};
+use wrist_ble::{AddrKind, Admits, AdvInterval, AdvParams, BdAddr, BondOp, CharDecl, ConnHandle, ConnParams, DisconnectReason, LeConnRole, Op, OpKind, Payload, PeerAddr, ServerAttr, ServiceDecl, SixDigits, WriteAnswer, WriteAsk, WriteAt};
 use wrist_bluenrg2::commands::{command, command_for, MAX_PARAMS};
 use wrist_bluenrg2::events::Translator;
 use wrist_bluenrg2::INFO;
 use wrist_bluenrg2::gatt::Handles;
-use wrist_bluenrg2::wake::ble::server::{device_information, services, TX};
+use wrist_bluenrg2::wake::ble::server::{device_information, services, RX, TX};
 
 const NAME: &[u8] = b"UNA";
 
@@ -278,6 +278,14 @@ fn a_notification_needs_the_characteristic_in_the_server() {
 }
 
 #[test]
+fn a_write_is_answered_at_the_value_it_asked_to_write_with_its_data() {
+    let ask = WriteAsk { link: ConnHandle::new(0x0802), attr: RX, at: WriteAt::Value, data: Payload::new(b"ok").unwrap() };
+    let c = command(&ask.answer(WriteAnswer::Refuse(0x80)), NAME, |_| None, Some(&served())).unwrap();
+    assert_eq!((c.opcode, c.params()), (0xFD26, &[0x02, 0x08, 0x15, 0x00, 1, 0x80, 2, b'o', b'k'][..]));
+    assert_eq!(command(&ask.answer(WriteAnswer::Take), NAME, |_| None, None), None, "no server built");
+}
+
+#[test]
 fn a_central_retimes_its_link_with_the_event_length_as_both_bounds() {
     let link = ConnHandle::new(0x0801);
     let params = ConnParams::new(12, 24, 2, 500, 6).unwrap();
@@ -303,7 +311,8 @@ fn kind_after(k: OpKind) -> Option<OpKind> {
         OpKind::Read => OpKind::Write,
         OpKind::Write => OpKind::Subscribe,
         OpKind::Subscribe => OpKind::Notify,
-        OpKind::Notify => OpKind::Bonds,
+        OpKind::Notify => OpKind::AnswerWrite,
+        OpKind::AnswerWrite => OpKind::Bonds,
         OpKind::Bonds => return None,
     })
 }
@@ -385,7 +394,7 @@ fn each_operation_is_built_by_the_carrier_it_is_read_back_as() {
             OpKind::Write => vec![Op::Write(strap, char.value, Payload::new(&[1]).unwrap())],
             OpKind::Subscribe => vec![Op::Subscribe(strap, char, Cccd::Notify)],
             // No carrier.
-            OpKind::Notify => vec![],
+            OpKind::Notify | OpKind::AnswerWrite => vec![],
             OpKind::Bonds => vec![Op::Bonds(BondOp::Admit), Op::Bonds(BondOp::Resolve)],
         }
     };

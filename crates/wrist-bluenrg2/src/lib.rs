@@ -94,6 +94,7 @@ pub const fn op_deadline(kind: OpKind) -> Millis {
         | OpKind::ConfirmNumeric
         | OpKind::Passkey
         | OpKind::Notify
+        | OpKind::AnswerWrite
         | OpKind::Bonds => Millis::secs(1),
     }
 }

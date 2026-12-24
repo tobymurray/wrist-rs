@@ -1,6 +1,6 @@
 use crate::{
     AdvData, AttRef, Cccd, ConnHandle, CoreSpecificationVersion, Failure, Instant, LeConnRole, LinkParams, Micros, OpId, Outcome,
-    ParamRange, Payload, PeerAddr, ServerAttr, SixDigits, MAX_LINKS,
+    ParamRange, Payload, PeerAddr, ServerAttr, SixDigits, WriteAsk, MAX_LINKS,
 };
 
 /// Everything the radio reports; every chip packet becomes exactly one of these.
@@ -42,6 +42,7 @@ pub enum RadioEvent {
     /// A peer wrote `data` into a local characteristic's value from `offset`; `more` when the
     /// write's next piece follows in another event.
     ServerWrite { link: ConnHandle, attr: ServerAttr, offset: u16, more: bool, data: Payload },
+    ServerWriteAsked(WriteAsk),
     /// A peer turned notifications or indications of a local characteristic on or off.
     ServerSubscribe { link: ConnHandle, attr: ServerAttr, cccd: Cccd },
     Report(AdvReport),

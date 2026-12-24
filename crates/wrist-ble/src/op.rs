@@ -80,7 +80,40 @@ pub enum Op {
     Write(ConnHandle, AttRef, Payload),
     Subscribe(ConnHandle, CharRef, Cccd),
     Notify(ConnHandle, ServerAttr, Payload),
+    AnswerWrite(WriteAsk, WriteAnswer),
     Bonds(BondOp),
+}
+
+/// A peer's write of `data` into a [`crate::Check::Before`] characteristic's value, waiting on
+/// the firmware's answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WriteAsk {
+    pub link: ConnHandle,
+    pub attr: ServerAttr,
+    pub at: WriteAt,
+    pub data: Payload,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WriteAt {
+    /// The whole value, landing once taken.
+    Value,
+    /// A piece of a long write, landing only if the peer executes its queue.
+    Queued,
+}
+
+impl WriteAsk {
+    #[must_use]
+    pub const fn answer(self, answer: WriteAnswer) -> Op {
+        Op::AnswerWrite(self, answer)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WriteAnswer {
+    Take,
+    /// With the ATT error (Core Vol 3 Part F 3.4.1.1) a write request is answered with.
+    Refuse(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -101,6 +134,7 @@ pub enum OpKind {
     Write,
     Subscribe,
     Notify,
+    AnswerWrite,
     Bonds,
 }
 
@@ -124,6 +158,7 @@ impl Op {
             Op::Write(..) => OpKind::Write,
             Op::Subscribe(..) => OpKind::Subscribe,
             Op::Notify(..) => OpKind::Notify,
+            Op::AnswerWrite(..) => OpKind::AnswerWrite,
             Op::Bonds(_) => OpKind::Bonds,
         }
     }
@@ -143,7 +178,8 @@ impl Op {
             | Op::Read(l, _)
             | Op::Write(l, _, _)
             | Op::Subscribe(l, _, _)
-            | Op::Notify(l, _, _) => Some(l),
+            | Op::Notify(l, _, _)
+            | Op::AnswerWrite(WriteAsk { link: l, .. }, _) => Some(l),
             Op::Advertise(_) | Op::Scan(_) | Op::Connect(..) | Op::CancelConnect | Op::Bonds(_) => None,
         }
     }

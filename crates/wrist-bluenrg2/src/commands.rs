@@ -327,6 +327,9 @@ pub fn command(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnR
             let (service, declaration) = server?.get(*attr)?;
             gatt::notify(*l, service, declaration, value.as_slice())
         }
+        Op::AnswerWrite(ask, answer) => {
+            gatt::answer_write(ask.link, server?.value(ask.attr)?, ask.data.as_slice(), *answer)
+        }
         _ => carried(op, name, role).map(Command::from),
     }
 }
