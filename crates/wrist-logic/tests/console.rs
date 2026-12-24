@@ -456,3 +456,17 @@ fn a_heartbeat_and_an_uptime_read_back_as_written() {
     assert_eq!(Up::read("[usb] uptime 18 s"), Some(Up(18)));
     assert_eq!(Up::read("[usb] uptime 18"), None);
 }
+
+/// The answers `tools/test-ble-suite.py` reads.
+#[test]
+fn the_answers_the_host_tools_tests_read_are_the_watchs() {
+    let mut log = Log::<64>::new();
+    log.record(12_500, b"[usb] console up\n");
+    let restarted = answer(&mut log, 500, 64, |_| ()).0;
+    log.record(13_000, b"[ble] advertising\n");
+    log.record(13_250, b"[ble] connected\n");
+    let lost = answer(&mut log, 0, 64, |_| ()).0;
+    let replay = Replay::new(&log, 48);
+    let dropped = format!("{}\n{}", replay.head(), replay.tail(61_005, 3));
+    assert_eq!([restarted, lost, dropped, String::new()].join("\n"), include_str!("../../../tools/test-log-since.txt"));
+}

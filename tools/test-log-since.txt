@@ -1,0 +1,9 @@
+[log] since 500: past the end, so from the start (the watch restarted)
+12.500 [usb] console up
+[log] next 24 at 61.005
+[log] since 0
+13.000 [ble] advertising
+13.250 [ble] connected
+[log] next 72 at 61.005, 24 bytes lost
+[log] since 48
+[log] next 72 at 61.005, 3 lines dropped on the way

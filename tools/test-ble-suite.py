@@ -1022,6 +1022,13 @@ class AirAlone(unittest.TestCase):
         self.assertTrue(again.restarted)
         self.assertEqual([suite.quiet(l) for l in lines + ['[usb] pong']], [True, True, True, True, False])
 
+    def test_the_watchs_own_answers_are_read(self):
+        # Checked against the watch's writer by crates/wrist-logic/tests/console.rs.
+        said = Path(__file__).with_name('test-log-since.txt').read_text().splitlines()
+        self.assertEqual(suite.read_log(said, 500), ([(12.5, '[usb] console up')], said[1:2], 24, 61.005, 0, 0, True))
+        self.assertEqual(suite.read_log(said, 0), ([(13.0, '[ble] advertising'), (13.25, '[ble] connected')], said[4:6], 72, 61.005, 24, 0, False))
+        self.assertEqual(suite.read_log(said, 48), ([], [], 72, 61.005, 0, 3, False))
+
     def test_a_notification_lost_from_an_answer_counts_as_lines_dropped(self):
         mark = '[ble] console: output lost here'
         self.assertEqual(suite.read_log(['[log] since 0', '0.000 a', mark, '0.000 c', '[log] next 24 at 1.000']).dropped, 1)
