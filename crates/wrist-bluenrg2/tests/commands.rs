@@ -44,6 +44,7 @@ fn op_of(opcode: u16, p: &[u8]) -> Option<Op> {
             Op::Disconnect(link(), DisconnectReason::RemoteUserTerminatedConn)
         }
         0xFC92 => Op::Bonds(BondOp::Admit),
+        0x202D if p == [1] => Op::Bonds(BondOp::Resolve),
         // The peer's address zeroed by the fixture tool.
         0xFC9C => {
             assert_eq!(p[5..11], [0; 6]);
@@ -125,6 +126,28 @@ fn the_name_goes_on_air_after_advertising_that_carries_none() {
 fn the_whitelist_is_made_from_the_bonds_by_one_command() {
     let c = command(&Op::Bonds(BondOp::Admit), NAME, |_| None, None).unwrap();
     assert_eq!((c.opcode, c.params()), (0xFC92, &[][..]));
+}
+
+/// The last command is the one the shadow reads the operation back from.
+#[test]
+fn private_addresses_are_resolved_for_every_bond_with_its_identity_address_still_taken() {
+    use wrist_bluenrg2::bonds::Listing;
+    use wrist_bluenrg2::commands::resolving;
+    let sent = |bonds: &Listing| -> Vec<(&str, u16, Vec<u8>)> { resolving(bonds).map(|(name, c)| (name, c.opcode, c.params().to_vec())).collect() };
+    let two = Listing::new(&[2, 0, 1, 2, 3, 4, 5, 6, 1, 11, 12, 13, 14, 15, 0xC6]);
+    let on = command(&Op::Bonds(BondOp::Resolve), NAME, |_| None, None).unwrap();
+    assert_eq!(
+        sent(&two),
+        [
+            ("off", 0x202D, vec![0]),
+            ("list", 0xFCA9, vec![2, 0, 1, 2, 3, 4, 5, 6, 1, 11, 12, 13, 14, 15, 0xC6, 1]),
+            ("mode", 0x204E, vec![0, 1, 2, 3, 4, 5, 6, 1]),
+            ("mode", 0x204E, vec![1, 11, 12, 13, 14, 15, 0xC6, 1]),
+            ("on", on.opcode, on.params().to_vec()),
+        ]
+    );
+    let most = Listing::new(&[vec![0xFF], vec![0; 7 * Listing::CAPACITY]].concat());
+    assert_eq!(sent(&most).iter().filter(|(name, ..)| *name == "list").count(), 1, "the longest listing fits a command");
 }
 
 #[test]
@@ -295,7 +318,8 @@ fn carrier_after(c: wrist_bluenrg2::commands::Carrier) -> Option<wrist_bluenrg2:
         C::Subscribe => C::Read,
         C::Read => C::Write,
         C::Write => C::AdmitBonds,
-        C::AdmitBonds => return None,
+        C::AdmitBonds => C::ResolveBonds,
+        C::ResolveBonds => return None,
     })
 }
 
@@ -345,7 +369,7 @@ fn each_operation_is_built_by_the_carrier_it_is_read_back_as() {
             OpKind::Subscribe => vec![Op::Subscribe(strap, char, Cccd::Notify)],
             // No carrier.
             OpKind::Notify => vec![],
-            OpKind::Bonds => vec![Op::Bonds(BondOp::Admit)],
+            OpKind::Bonds => vec![Op::Bonds(BondOp::Admit), Op::Bonds(BondOp::Resolve)],
         }
     };
     let mut built = HashSet::new();

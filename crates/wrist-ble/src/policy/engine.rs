@@ -243,6 +243,10 @@ pub struct Core<'a> {
     scan: ScanRun,
     own: Own,
     whitelist: Whitelist,
+    /// [`BondOp::Resolve`] is to be asked once the whitelist is made.
+    resolve_owed: bool,
+    /// Its own, so that its failures hold back no whitelist and restart no chip.
+    resolve_backoff: Backoff,
 }
 
 /// The chip's list of the centrals [`Admits::Bonded`] advertising takes, against its bonds.
@@ -373,19 +377,15 @@ fn central_parts(bytes: &[u8]) -> Option<(&[u8], &[[u8; 4]])> {
     (rest.is_empty() && chars.len() <= CENTRAL_CHARS).then_some((head, chars))
 }
 
-/// A pairing record's whitelist made, and its window's end.
-fn pairing_parts(bytes: &[u8]) -> Option<(bool, Option<Instant>)> {
+/// A pairing record's whitelist, as [`Core::pairing_record`] numbers it, and its window's end.
+fn pairing_parts(bytes: &[u8]) -> Option<(u8, Option<Instant>)> {
     let until = match bytes.get(PAIRING_UNTIL).map(<[u8; 8]>::try_from) {
         Some(Ok(t)) if bytes.len() == PAIRING_RECORD => Some(Instant(u64::from_le_bytes(t))),
         None if bytes.len() <= 1 => None,
         _ => return None,
     };
-    let made = match bytes.first() {
-        None | Some(0) => false,
-        Some(1) => true,
-        Some(_) => return None,
-    };
-    Some((made, until))
+    let made = bytes.first().copied().unwrap_or(0);
+    (made <= 2).then_some((made, until))
 }
 
 /// The ask of a phone's link for one want.
@@ -510,6 +510,8 @@ impl core::fmt::Debug for Core<'_> {
             .field("scan", &self.scan)
             .field("own", &self.own)
             .field("whitelist", &self.whitelist)
+            .field("resolve_owed", &self.resolve_owed)
+            .field("resolve_backoff", &self.resolve_backoff)
             .finish_non_exhaustive()
     }
 }
@@ -561,6 +563,8 @@ impl<'a> Core<'a> {
             scan: ScanRun::default(),
             own: Own { asked: false, advertise: false },
             whitelist: Whitelist::Stale,
+            resolve_owed: false,
+            resolve_backoff: Backoff::default(),
         }
     }
 
@@ -850,6 +854,7 @@ impl<'a> Core<'a> {
         self.snapshot_failures = 0;
         self.advertising_unknown = false;
         self.whitelist = Whitelist::Stale;
+        self.resolve_backoff = Backoff::default();
         self.state.silent_since = now;
         self.refused.clear();
         self.last_refused = None;
@@ -876,6 +881,8 @@ impl<'a> Core<'a> {
                 // The wearer's window is for one phone's pairing.
                 phone::Action::Paired(l) => {
                     self.state.pairing = self.state.pairing.closed();
+                    // A phone bonded before may have a new identity key, its address the same.
+                    self.resolve_owed = true;
                     out.tell_of(next.held(l), Tell::Paired);
                 }
                 phone::Action::KeptKeys(l) => out.tell_of(next.held(l), Tell::KeptKeys),
@@ -1129,6 +1136,7 @@ impl<'a> Core<'a> {
                 }
                 if p.op == Op::Bonds(BondOp::Admit) && self.whitelist == Whitelist::Making {
                     self.whitelist = Whitelist::Made;
+                    self.resolve_owed = true;
                 }
             }
             Err(f) => {
@@ -1163,6 +1171,9 @@ impl<'a> Core<'a> {
         let asked_for = self.asked_for.take();
         match r {
             Ok(id) => {
+                if op == Op::Bonds(BondOp::Resolve) {
+                    self.resolve_backoff = Backoff::default();
+                }
                 self.last_refused = None;
                 self.backoff[kind_index(op.kind())].refused = 0;
                 if let Some(asks) = asked(&op).and_then(|l| self.asks(l)) {
@@ -1183,6 +1194,16 @@ impl<'a> Core<'a> {
             }
             Err(f) => {
                 self.counters.refused += 1;
+                // The whitelist still takes the bonded centrals from their identity addresses.
+                if op == Op::Bonds(BondOp::Resolve) {
+                    self.tally.failure(f);
+                    // A failure that may pass is asked again, as while a stopped scan is still ending.
+                    if matches!(f.kind, FailureKind::Busy | FailureKind::NotTaken | FailureKind::NoResources | FailureKind::Timeout | FailureKind::ModeExclusion) {
+                        self.resolve_owed = true;
+                        self.resolve_backoff.failed(now);
+                    }
+                    return;
+                }
                 // Refused busy, untaken or for want of buffers, a procedure is asked again after the backoff.
                 let peer_told = !self.asked_link_went && !matches!(f.kind, FailureKind::Busy | FailureKind::NotTaken | FailureKind::NoResources) && self.procedure_done(now, &op, Err(f));
                 // A stop refused for want of a scan finds it already over; refused otherwise, the
@@ -1316,11 +1337,12 @@ impl<'a> Core<'a> {
         PHONE_RECORD
     }
 
-    /// Whether the chip's whitelist is made, then when the wearer's pairing window ends or ended,
-    /// until it is closed ([`PAIRING_UNTIL`]); empty with neither.
+    /// Whether the chip's whitelist is made (1, or 2 with [`BondOp::Resolve`] yet to be asked),
+    /// then when the wearer's pairing window ends or ended, until it is closed
+    /// ([`PAIRING_UNTIL`]); empty with neither.
     pub fn pairing_record(&self, out: &mut [u8; PAIRING_RECORD]) -> usize {
         let made = self.whitelist == Whitelist::Made;
-        out[0] = u8::from(made);
+        out[0] = u8::from(made) + u8::from(made && self.resolve_owed);
         let Some(until) = self.state.pairing.ends() else { return usize::from(made) };
         out[PAIRING_UNTIL].copy_from_slice(&until.0.to_le_bytes());
         PAIRING_RECORD
@@ -1331,8 +1353,9 @@ impl<'a> Core<'a> {
     pub fn resume_pairing(&mut self, bytes: &[u8]) -> bool {
         let Some((made, until)) = pairing_parts(bytes) else { return false };
         // Only a list made is restored: one not yet made is being made, or will be, here too.
-        if made {
+        if made > 0 {
             self.whitelist = Whitelist::Made;
+            self.resolve_owed = made == 2;
         }
         self.state.pairing = self.state.pairing.resumed(until);
         true
@@ -1442,7 +1465,7 @@ impl<'a> Core<'a> {
         self.snapshot_failures = 0;
         // The whitelist's making may be among the lost events.
         self.whitelist = Whitelist::Stale;
-        self.end_pending(|op| *op == Op::Bonds(BondOp::Admit));
+        self.end_pending(|op| op.kind() == OpKind::Bonds);
         let gone = |l: ConnHandle| !s.links.iter().flatten().any(|k| k.link == l);
         let mut mismatch = false;
         // An update, or the answer to the console's ask, may be among the lost events.
@@ -1726,7 +1749,10 @@ impl<'a> Core<'a> {
         // is made.
         let filters = |a: Option<AdvParams>| a.is_some_and(|a| a.filters());
         let stale = self.whitelist != Whitelist::Made;
-        if stale && filters(self.state.radio.advertising) && self.ready_for(now, OpKind::Advertise) {
+        // Nor to the addresses it resolves while it advertises, scans or initiates (§7.8.44).
+        let r = &self.state.radio;
+        let resolve = !stale && self.resolve_owed && r.scanning.is_none() && r.initiating.is_none() && self.resolve_backoff.ready(now);
+        if (stale || resolve) && filters(self.state.radio.advertising) && self.ready_for(now, OpKind::Advertise) {
             return Some(Op::Advertise(None));
         }
         // One step of the plan at a time, the plan made again from what each leaves running.
@@ -1737,6 +1763,9 @@ impl<'a> Core<'a> {
                 self.whitelist = Whitelist::Making;
                 return Some(Op::Bonds(BondOp::Admit));
             }
+        } else if resolve && self.state.radio.advertising.is_none() && matches!(first, Some(Change::Advertise(a)) if filters(a)) {
+            self.resolve_owed = false;
+            return Some(Op::Bonds(BondOp::Resolve));
         } else if let Some(op) = first.and_then(|c| self.op_of(&c, whose)).filter(|op| self.may_go(op) && self.ready_for(now, op.kind())) {
             if let Op::Connect(..) = op {
                 self.asked_for = whose;
@@ -2146,7 +2175,7 @@ impl<'a> Core<'a> {
             p.machine.deadline(&ctx, now)
         });
         let bonds_read = (!self.state.pairing.read()).then_some(self.bonds_read);
-        let backoff = self.backoff.iter().chain(&bonds_read).filter_map(|b| b.until).filter(|&t| t > now);
+        let backoff = self.backoff.iter().chain(&bonds_read).chain([&self.resolve_backoff]).filter_map(|b| b.until).filter(|&t| t > now);
         let pending = self.pending.iter().chain(self.passed()).map(|p| p.deadline + GRACE).min();
         let reask = self.phones().filter_map(|(l, h)| reask_at(l, h)).filter(|&t| t > now).min();
         let busy = self.phones().filter_map(|(_, h)| h.busy_until).filter(|&t| t > now).min();

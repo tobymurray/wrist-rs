@@ -1,12 +1,13 @@
 //! A second central beside the first and the lock on new ones, against the fake chip, every step
 //! checked.
 
+use wrist_ble::bt_hci::param::PrivacyMode;
 use wrist_ble::policy::engine::Input;
-use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
+use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal};
 use wrist_ble::policy::pairing::PAIRING_WINDOW;
 use wrist_ble::policy::phone::Ask;
 use wrist_ble::policy::status::{Admission, PhoneStatus};
-use wrist_ble::{Admits, Millis, ResetCause};
+use wrist_ble::{Admits, Millis, ResetCause, ScanDuty};
 use wrist_ble_sim::peers::{Keys, Os, Phone};
 use wrist_ble_sim::sim::{on, Sim};
 
@@ -136,5 +137,116 @@ fn a_restart_keeps_the_lock() {
         s.fake.phone_arrives(stranger(Os::Mac, 3));
         s.run_for(Millis::secs(30));
         assert_eq!((links(&s), admits(&s)), (1, Some(Admits::Bonded)), "seed {seed}: {}", s.line());
+    }
+}
+
+fn private(os: Os, n: u8) -> Phone {
+    Phone { private: true, ..Phone::new(os, n) }
+}
+
+/// Locked, with two bonded centrals away: the first uses its identity address, the second private
+/// ones.
+fn both_away(seed: u64, set: impl Fn(&mut Sim)) -> Sim {
+    let mut s = bonded(seed);
+    set(&mut s);
+    s.input(Input::Pairing(true));
+    s.run_for(Millis::secs(5));
+    let second = s.fake.phone_arrives(Phone { keys: Keys::None, ..private(Os::Android17, 2) });
+    s.run_for(Millis::secs(5));
+    pair(&mut s, seed);
+    s.fake.phone_leaves(0);
+    s.fake.phone_leaves(second);
+    s.run_for(Millis::secs(5));
+    assert_eq!((links(&s), admits(&s), s.status().pairing), (0, Some(Admits::Bonded), Admission::Locked), "seed {seed}: {}", s.line());
+    s
+}
+
+/// Whether `phone` connects within half a minute, gone again afterwards.
+fn connects(s: &mut Sim, phone: Phone) -> bool {
+    let i = s.fake.phone_arrives(phone);
+    s.run_for(Millis::secs(30));
+    let up = links(s) == 1;
+    s.fake.phone_leaves(i);
+    s.run_for(Millis::secs(5));
+    up
+}
+
+/// Again after the chip restarts, and never one with no bond.
+#[test]
+fn a_locked_watch_takes_bonded_centrals_from_either_address() {
+    for seed in 0..10 {
+        let mut s = both_away(seed, |_| {});
+        for _ in 0..2 {
+            assert!(connects(&mut s, private(Os::Android17, 2)), "seed {seed}: refused from a private address\n{}", s.report());
+            assert!(connects(&mut s, Phone::new(Os::Android, 1)), "seed {seed}: refused from its identity address\n{}", s.report());
+            assert!(!connects(&mut s, Phone { keys: Keys::None, ..private(Os::Mac, 3) }), "seed {seed}: a stranger connected\n{}", s.report());
+            s.fake.reboot(ResetCause::Watchdog);
+            s.run_for(Millis::mins(1));
+        }
+    }
+}
+
+/// A bonded central that forgets the watch and pairs again with a new identity key keeps its
+/// address among the bonds, and the locked watch takes it from the addresses its new key makes.
+#[test]
+fn a_locked_watch_takes_a_central_that_paired_again_with_a_new_key() {
+    for seed in 0..10 {
+        let mut s = both_away(seed, |_| {});
+        let anew = Phone { irk: 1, ..private(Os::Android17, 2) };
+        assert!(!connects(&mut s, Phone { keys: Keys::None, ..anew }), "seed {seed}: a key the chip was never given\n{}", s.report());
+        s.input(Input::Pairing(true));
+        let i = s.fake.phone_arrives(Phone { keys: Keys::None, ..anew });
+        s.run_for(Millis::secs(5));
+        let bonds: Vec<_> = s.fake.bonded().collect();
+        pair(&mut s, seed);
+        s.fake.phone_leaves(i);
+        s.run_for(Millis::secs(5));
+        assert_eq!((links(&s), s.status().pairing, s.fake.bonded().collect::<Vec<_>>()), (0, Admission::Locked, bonds), "seed {seed}: {}", s.line());
+        assert!(connects(&mut s, anew), "seed {seed}: refused from its new key's address\n{}", s.report());
+        assert!(connects(&mut s, Phone::new(Os::Android, 1)), "seed {seed}: the other central\n{}", s.report());
+    }
+}
+
+/// The chip still scans when it is first asked, just after the scan's stop.
+#[test]
+fn a_central_that_pairs_during_a_scan_is_taken_from_a_private_address() {
+    for seed in 0..10 {
+        let mut s = both_away(seed, |_| {});
+        let g = *s.core.goals();
+        s.input(Input::Pairing(true));
+        let third = s.fake.phone_arrives(Phone { keys: Keys::None, ..private(Os::Linux, 3) });
+        s.run_for(Millis::secs(13));
+        let Some(Ask::Compare(value)) = s.core.state.phones.ask() else { panic!("seed {seed}: {}", s.report()) };
+        s.input(Input::Answer(value, true));
+        s.goals(Goals { scan: Some(ScanGoal { duration: Millis::secs(10), duty: ScanDuty::new(160, 96).unwrap() }), ..g });
+        s.run_for(Millis::secs(8));
+        assert!(s.fake.bonds() == 3 && s.fake.activities().scanning.is_some(), "seed {seed}: {}", s.report());
+        s.fake.phone_leaves(third);
+        s.goals(g);
+        s.run_for(Millis::secs(5));
+        assert!(connects(&mut s, private(Os::Linux, 3)), "seed {seed}: {}", s.report());
+    }
+}
+
+/// The mode a central is in once listed, unless told otherwise (Core Vol 4 Part E §7.8.38).
+#[test]
+fn network_privacy_mode_shuts_out_identity_addresses() {
+    for seed in 0..10 {
+        let mut s = both_away(seed, |s| s.fake.privacy = PrivacyMode::Network);
+        assert!(connects(&mut s, private(Os::Android17, 2)), "seed {seed}: {}", s.report());
+        assert!(!connects(&mut s, Phone::new(Os::Android, 1)), "seed {seed}: {}", s.report());
+    }
+}
+
+/// A chip that will not resolve private addresses still takes bonded centrals from their identity
+/// addresses, and is not restarted.
+#[test]
+fn a_chip_that_resolves_nothing_takes_identity_addresses() {
+    for seed in 0..10 {
+        let mut s = both_away(seed, |s| s.fake.resolve_refused = true);
+        let resets = s.core.counters.resets;
+        assert!(!connects(&mut s, private(Os::Android17, 2)), "seed {seed}: {}", s.report());
+        assert!(connects(&mut s, Phone::new(Os::Android, 1)), "seed {seed}: {}", s.report());
+        assert_eq!(s.core.counters.resets, resets, "seed {seed}");
     }
 }

@@ -1077,7 +1077,7 @@ seeded None
 goals (Goals { radio_on: true, phone: PhoneGoal { discoverable: true, beside: false, link: Cable }, peripherals: [None, None, None], scan: None, power: Cable, workout: false })
 == watch-dump-strap-sought.log
 Advertise 6 6
-Bonds 1 1
+Bonds 1 2
 CancelConnect 5 5
 Connect 6 6
 unread 0 unreadable 0 cut 0 resets 0 lost 0 unasked 0 unanswered 0 not-kept 0 dump-lost 0 dumps 0 again 0 mirror-dropped 0

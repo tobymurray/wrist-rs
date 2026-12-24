@@ -8,7 +8,7 @@ pub mod trace;
 pub mod verdict;
 
 use wrist_ble::{
-    AddrKind, BdAddr, ChipInfo, ConnHandle, ConnParams, Failure, FailureKind, Fault, Instant, LeConnRole, LinkParams, LinkStatus, Lost, Op, OpId, OpKind, Outcome, PeerAddr, RadioEvent, SixDigits,
+    AddrKind, BdAddr, BondOp, ChipInfo, ConnHandle, ConnParams, Failure, FailureKind, Fault, Instant, LeConnRole, LinkParams, LinkStatus, Lost, Op, OpId, OpKind, Outcome, PeerAddr, RadioEvent, SixDigits,
     Snapshot, MAX_LINKS,
 };
 use wrist_ble::policy::chip::Action;
@@ -17,7 +17,7 @@ use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, Want, MAX_PERIPHERALS};
 use wrist_ble::policy::phone::{Ask, Security, Slot, Step, MAX_PHONES};
 use wrist_ble::policy::status::{status, Status};
 use wrist_ble::policy::State;
-use crate::commands::Carrier;
+use crate::commands::{resolves, Carrier};
 use crate::events::Translator;
 use crate::ops::Links;
 use crate::{Scheduler, CAPABILITIES};
@@ -964,6 +964,10 @@ impl<O: Observer> Shadow<O> {
         else {
             return;
         };
+        // Refused any of its commands, the driver sends no more of them.
+        if let Some((_, op @ Op::Bonds(BondOp::Resolve), ..)) = self.held().filter(|_| resolves(cmd_opcode) && !status.is_success()) {
+            return self.release(Err(self.links.refused(&op, status)));
+        }
         let Some((kind, handle)) = self.sent.filter(|(c, _)| c.opcode().0 == cmd_opcode).map(|(c, h)| (c.kind(), h)) else {
             // Another command's reply past the held operation's, which went unrecorded: taken.
             if self.held().is_some_and(|(.., sent)| sent) {

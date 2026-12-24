@@ -188,6 +188,9 @@ pub enum BondOp {
     /// The bonds as they stand made the centrals [`crate::Admits::Bonded`] advertising takes, in
     /// place of those it took before.
     Admit,
+    /// Those centrals taken from the private addresses their keys resolve too, each still taken
+    /// from its identity address.
+    Resolve,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

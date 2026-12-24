@@ -154,8 +154,8 @@ fn on_air(s: &mut Shadow<Log>, at: u64) -> Vec<Option<Admits>> {
 /// goes on air is what the read leaves it wanting.
 #[test]
 fn advertising_asked_for_before_the_bonds_are_read_is_decided_again_after() {
-    // The whitelist goes out before advertising that filters by it.
-    for (kept, then, submitted) in [(Some(4), vec![Some(Admits::Bonded)], 2), (Some(0), vec![Some(Admits::Anyone)], 1), (None, vec![], 0)] {
+    // The whitelist and its private addresses go out before advertising that filters by it.
+    for (kept, then, submitted) in [(Some(4), vec![Some(Admits::Bonded)], 3), (Some(0), vec![Some(Admits::Anyone)], 1), (None, vec![], 0)] {
         let mut s = booted();
         assert!(s.issuing());
         match kept {

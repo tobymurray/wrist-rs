@@ -2169,6 +2169,16 @@ impl Link<'_> {
     async fn drive(&mut self) {
         for _ in 0..ISSUED_PER_PASS {
             let Some(op) = self.shadow.issue() else { return };
+            if op == Op::Bonds(BondOp::Resolve) {
+                // As the chip has them now: events it lost may have changed them since the last listing.
+                let why = self.paired.take().map_or(Listed::Disconnected, Listed::Paired);
+                self.list_bonds(why).await;
+                let reply = self.resolve_bonds().await;
+                let taken = self.chip.settle(&op, &reply);
+                self.shadow.submitted(now_ms(), taken);
+                self.packets().await;
+                continue;
+            }
             let Some(c) = commands::command_for(&op, DEVICE_NAME, self.chip.translator()) else {
                 self.shadow.submitted(now_ms(), Err(Failure { kind: FailureKind::Unknown, native: 0 }));
                 continue;
@@ -2186,6 +2196,34 @@ impl Link<'_> {
             // The rest of the drain the reply came in, and what the driver ended meanwhile.
             self.packets().await;
         }
+    }
+
+    /// [`BondOp::Resolve`]'s commands sent until one is refused, the console told each one's
+    /// status; the last reply is the operation's.
+    async fn resolve_bonds(&mut self) -> Result<Reply, Unanswered> {
+        let bonds = self.bonds.unwrap_or(Listing::EMPTY);
+        let mut last = Err(Unanswered::NotTaken);
+        for (name, c) in commands::resolving(&bonds) {
+            last = self.answered(c.opcode, c.params()).await;
+            self.uart.write_str("[ble] private addresses, ");
+            self.uart.write_str(name);
+            match &last {
+                Ok(r) => {
+                    self.uart.write_str(": status ");
+                    self.uart.write_hex8(r.status.into_inner());
+                    self.uart.write_line("");
+                }
+                Err(why) => {
+                    self.uart.write_str(": ");
+                    self.uart.write_line(unanswered(*why));
+                }
+            }
+            if !matches!(&last, Ok(r) if r.status.is_success()) {
+                self.uart.write_line("[ble] private addresses not set; bonded centrals are still taken from their identity addresses");
+                break;
+            }
+        }
+        last
     }
 
     /// Advertising that admits only bonded centrals carries no data: the name is added after it,
@@ -2982,7 +3020,8 @@ enum Listed {
     Asked,
     /// After a pairing on the link, to say whether it bonded; a disconnect may come before.
     Paired(ConnHandle),
-    /// After a disconnect, at which the chip may drop bonds.
+    /// After a disconnect, at which the chip may drop bonds, or before resolving their private
+    /// addresses.
     Disconnected,
 }
 
