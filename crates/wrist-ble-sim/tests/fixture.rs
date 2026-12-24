@@ -1,5 +1,6 @@
 //! A capture cut to a fixture.
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use bluenrg2::addresses::holds;
@@ -277,7 +278,8 @@ fn only_the_drivers_operations_are_kept() {
         Some("1.000 [trace] 5 c 0193FC03010813")
     );
     assert_eq!(keep("1.000 [trace] 5 c 01030C00"), None);
-    assert_eq!(keep("1.000 [trace] 5 c 0193"), None);
+    // Too short to name its operation, so too short to hold an address: kept, as unreadable.
+    assert_eq!(keep("1.000 [trace] 5 c 0193").as_deref(), Some("1.000 [trace] 5 c 0193"));
 }
 
 #[test]
@@ -310,8 +312,9 @@ fn a_connections_addresses_are_zeroed_and_reports_and_console_writes_dropped() {
     assert_eq!(e("04FF06010C0100AB"), None);
     assert_eq!(e("04FF06030C0108DC00").as_deref(), Some("04FF06030C0108DC00"));
     assert_eq!(e("04050400010813").as_deref(), Some("04050400010813"));
-    assert_eq!(e("02050400010813"), None);
-    assert_eq!(e("0405"), None);
+    // Not an event the chip could send, so kept unreadable and cut short of any address.
+    assert_eq!(e("02050400010813").as_deref(), Some("0205"));
+    assert_eq!(e("0405").as_deref(), Some("0405"));
     assert_eq!(e("040500").as_deref(), Some("040500"));
     assert_eq!(e("043E00").as_deref(), Some("043E00"));
 }
@@ -326,47 +329,69 @@ fn the_drivers_lost_reads_and_snapshots_are_kept() {
     ] {
         assert_eq!(keep(line).as_deref(), Some(line));
     }
+    // A snapshot that is not one holds no address either: kept, as unreadable.
     for packet in ["00010801", "0801080102", "0001080103", "00000F0100"] {
-        assert_eq!(keep(&format!("1.000 [trace] 5 s {packet}")), None, "{packet}");
+        let line = format!("1.000 [trace] 5 s {packet}");
+        assert_eq!(keep(&line), Some(line), "{packet}");
     }
     assert_eq!(keep("1.000 [trace] 5 m 01").as_deref(), Some("1.000 [trace] 5 m 01"));
     assert_eq!(keep("1.000 [trace] 5 m 00").as_deref(), Some("1.000 [trace] 5 m 00"));
-    assert_eq!(keep("1.000 [trace] 5 m 02"), None);
-    assert_eq!(keep("1.000 [trace] 5 m"), None);
+    // Kept whatever its byte, as the other flags are, so an unreadable one is counted there too.
+    assert_eq!(keep("1.000 [trace] 5 m 02").as_deref(), Some("1.000 [trace] 5 m 02"));
+    assert_eq!(keep("1.000 [trace] 5 m").as_deref(), Some("1.000 [trace] 5 m"));
 }
 
 #[test]
 fn a_cut_packet_keeps_what_the_trace_kept() {
     assert_eq!(
         keep("1.000 [trace] 5 e 04050400010813 +7").as_deref(),
-        Some("1.000 [trace] 5 e 04050400010813")
+        Some("1.000 [trace] 5 e 04050400010813 +7")
     );
     assert_eq!(keep("1.000 [trace] 5 r").as_deref(), Some("1.000 [trace] 5 r"));
 }
 
-/// A line the replay can't read is not one the fixture keeps.
+/// A trace line the replay can't read as a record stands as one it can't, with nothing of its
+/// own, so the fixture's replay counts it as the capture's does.
 #[test]
-fn a_trace_line_the_replay_cannot_read_is_dropped() {
-    for line in [
-        "1.000 [trace] x r",
-        "1.000 [trace] 5 e 04050",
-        "1.000 [trace] 5 e 0405GG",
-        "1.000 [trace] 5 q 0102",
-        "1.000 [trace]  5",
-    ] {
-        assert_eq!(keep(line), None, "{line}");
+fn a_trace_line_the_replay_cannot_read_stays_unreadable() {
+    for line in ["1.000 [trace] x r", "1.000 [trace] 5 e 04050", "1.000 [trace] 5 e 0405GG", "1.000 [trace]  5"] {
+        assert_eq!(keep(line).as_deref(), Some("1.000 [trace] ?"), "{line}");
     }
+    assert_eq!(keep("1.000 [trace] 5 q 0102").as_deref(), Some("1.000 [trace] 5 q"));
     assert_eq!(keep("1.000 [ble] connected"), None);
+    let base = read("traces/bluez-cable.log");
+    let with = |line: &str| replay(&base.replacen("\n17.234 == ", &format!("\n{line}\n17.234 == "), 1));
+    for line in ["11.900 [trace] 669100 q 01", "11.900 [trace] 669100 e 04050"] {
+        assert_eq!(with(line).unreadable_records, 1, "{line}");
+        assert_eq!(with(&keep(line).unwrap()).unreadable_records, 1, "{line}");
+    }
+}
+
+/// The mirror's count of lines it dropped, read or not, is kept with any address replaced, and the
+/// replay counts one it cannot read.
+#[test]
+fn a_garbled_count_of_dropped_lines_is_kept_and_counted() {
+    let garbled = "1.000 [ble] trace lines dropped 3[ble] phone C2:3D:4E:5F:60:71 connected";
+    assert_eq!(keep(garbled).as_deref(), Some("1.000 [ble] trace lines dropped ?"));
+    for odd in ["1.000 [ble] trace lines dropped 3[trace] 5000 e 043E130100010000C23D4E5F60712", "1.000 [ble] trace lines dropped 3C2:3D:4E:5F:60:71"] {
+        assert_eq!(keep(odd).as_deref(), Some("1.000 [ble] trace lines dropped ?"), "{odd}");
+    }
+    assert_eq!(keep("1.000 [ble] dump next 40 at 0.007[trace] 5000 e 043E130100010000C23D4E5F60712").as_deref(), Some("1.000 [ble] dump next ?"));
+    let base = read("traces/bluez-cable.log");
+    let with = |line: &str| replay(&base.replacen("\n17.234 == ", &format!("\n{line}\n17.234 == "), 1));
+    assert_eq!(with("11.900 [ble] trace lines dropped 3x").unreadable_records, 1);
+    assert_eq!(with("11.900 [ble] trace lines dropped 3").unreadable_records, 0);
 }
 
 /// A `ble dump` line has no host stamp: it is kept, stamped with the watch's own milliseconds,
-/// and so are the recorder's goal records; other unstamped text is not.
+/// and so are the recorder's goal records and the dump's last line, one unread with none; other unstamped text is not.
 #[test]
 fn a_dumped_line_is_stamped_with_the_watchs_time() {
     assert_eq!(keep("[trace] 5 r").as_deref(), Some("0.005 [trace] 5 r"));
     assert_eq!(keep("[trace] 12345 G 03").as_deref(), Some("12.345 [trace] 12345 G 03"));
     assert_eq!(keep("[trace] 12345 g 0100").as_deref(), Some("12.345 [trace] 12345 g 0100"));
-    assert_eq!(keep("[ble] dump next 4973"), None);
+    assert_eq!(keep("[ble] dump next 4973").as_deref(), Some("[ble] dump next ?"));
+    assert_eq!(keep("[ble] dump next 4973 at 12.345").as_deref(), Some("12.345 [ble] dump next 4973 at 12.345"));
 }
 
 #[test]
@@ -401,21 +426,25 @@ fn a_stamp_is_read_as_milliseconds() {
 }
 
 /// The core's view and phone link, and a dump's mark, kept as the watch wrote them; a view that
-/// is not one is not.
+/// is not one too, which holds no address either.
 #[test]
 fn a_view_phone_link_and_dump_mark_are_kept() {
-    let phone = format!("1.000 [trace] 5 P {} checkpoint", "02".repeat(38));
+    let phone = format!("1.000 [trace] 5 P {} checkpoint", "02".repeat(39));
     for line in ["1.000 [trace] 5 v 0001080101 checkpoint", &phone, "1.000 [trace] 5 c 0181FC00 dump", "1.000 [trace] 5 r dump", "1.000 [trace] 5 s dump"] {
         assert_eq!(keep(line).as_deref(), Some(line));
     }
-    assert_eq!(keep("1.000 [trace] 5 v 09"), None);
+    assert_eq!(keep("1.000 [trace] 5 v 09").as_deref(), Some("1.000 [trace] 5 v 09"));
 }
 
-/// A peripheral's empty link, its slot cleared, kept as it is; one too short for an address is not.
+/// A peripheral's empty link, its slot cleared, kept as it is; one too short for an address is too,
+/// and one that is not a link but could hold an address is kept as unreadable bytes.
 #[test]
 fn a_peripheral_links_end_is_kept() {
     assert_eq!(keep("1.000 [trace] 5 C").as_deref(), Some("1.000 [trace] 5 C"));
-    assert_eq!(keep("1.000 [trace] 5 E 0002"), None);
+    assert_eq!(keep("1.000 [trace] 5 E 0002").as_deref(), Some("1.000 [trace] 5 E 0002"));
+    assert_eq!(keep("1.000 [trace] 5 E 000201C23D4E5F6071").as_deref(), Some("1.000 [trace] 5 E FFFFFF"));
+    assert_eq!(keep("1.000 [trace] 5 E 000201C23D4E").as_deref(), Some("1.000 [trace] 5 E FFFFFF"));
+    assert_eq!(keep("1.000 [trace] 5 E 000201C23D").as_deref(), Some("1.000 [trace] 5 E 000201C23D"));
 }
 
 /// The mirror's word of lines it dropped is kept, and reported as inputs the core missed.
@@ -462,10 +491,10 @@ fn a_mirrors_dropped_lines_are_counted_once_and_only_in_the_capture() {
     let end = stamp(lines[lines.len() - 1]);
     out.extend(tail.iter().filter_map(|&i| stamped(lines[i])).map(|s| format!("{end} {} dump", s.text.trim_end())));
     out.push(format!("{end} [ble] trace lines dropped 3"));
-    out.push(format!("{end} [trace] {} e 0413050101080100", stamped(lines[tail[2]]).and_then(|s| wrist_ble_sim::capture::trace(s.text)).map_or(0, |t| t.ms + 1)));
+    out.push(format!("{end} [trace] {} e 0413050101080100", stamped(lines[tail[2]]).and_then(|s| wrist_bluenrg2::shadow::record::Record::read(s.text)).map_or(0, |t| t.ms + 1)));
     assert_eq!(replay(&out.join("\n")).mirror_dropped, replay(&capture).mirror_dropped);
     // A dump before the notice, of a line in the same millisecond as the mirror's last.
-    let ms = |l: &str| stamped(l).and_then(|s| wrist_ble_sim::capture::trace(s.text)).map(|t| t.ms);
+    let ms = |l: &str| stamped(l).and_then(|s| wrist_bluenrg2::shadow::record::Record::read(s.text)).map(|t| t.ms);
     let j = (0..live.len() - 1).find(|&j| ms(lines[live[j]]) == ms(lines[live[j + 1]])).expect("two records in one millisecond");
     let (carried, missing) = (live[j], live[j + 1]);
     let mut out: Vec<String> = lines[..=carried].iter().map(|l| (*l).to_string()).collect();
@@ -493,4 +522,97 @@ fn an_initiations_peer_is_zeroed() {
     );
     assert_eq!(keep("15.353 [trace] 15353 c 019DFC0140").as_deref(), Some("15.353 [trace] 15353 c 019DFC0140"));
     assert_eq!(keep("15.353 [trace] 15353 c 019DFC0101"), None, "no procedure the core ends");
+}
+
+/// A cut vendor event the fixture keeps still says it was cut, so its fixture replays as its
+/// capture does: the event not read, and counted as cut by the trace.
+#[test]
+fn a_cut_event_replays_from_its_fixture_as_from_its_capture() {
+    // A GATT notification declaring 58 bytes, of which the trace kept 40 of 61.
+    let mut p = vec![0x04, 0xFF, 58, 0x0F, 0x0C, 0x01, 0x08, 0x10, 0x00, 50];
+    p.resize(40, 0xAA);
+    let hex = p.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02X}");
+        s
+    });
+    let capture = format!("11.900 [trace] 669100 e {hex} +21");
+    let kept = keep(&capture).unwrap();
+    assert_eq!(kept, capture);
+    let base = read("traces/bluez-cable.log");
+    let with = |line: &str| replay(&base.replacen("\n17.234 == ", &format!("\n{line}\n17.234 == "), 1));
+    let (from_capture, from_fixture) = (with(&capture), with(&kept));
+    assert_eq!(from_capture.cut_by_the_trace, 1);
+    assert_eq!(from_fixture.cut_by_the_trace, 1);
+    assert_eq!(from_fixture.unread.len(), from_capture.unread.len());
+    assert_eq!(from_fixture.disagreements(), from_capture.disagreements());
+}
+
+/// Every kind's unreadable record is kept unreadable and with no address, so a fixture's replay
+/// counts as many unreadable records as its capture's.
+#[test]
+fn an_unreadable_record_replays_from_its_fixture_as_from_its_capture() {
+    use wrist_bluenrg2::shadow::record::{self, RECORDS};
+    let base = read("traces/bluez-cable.log");
+    let with = |line: &str| replay(&base.replacen("\n17.234 == ", &format!("\n{line}\n17.234 == "), 1));
+    // An address where each codec's bytes could hold one, in bytes no codec reads.
+    let garbage = ["FF", "FFC23D4E5F6071", "0102C23D4E5F607101", "FFFFFFFFC23D4E5F6071FFFF"];
+    for (kind, _) in RECORDS {
+        for bytes in garbage {
+            let capture = format!("11.900 [trace] 669100 {} {bytes}", char::from(kind));
+            let from_capture = with(&capture);
+            if from_capture.unreadable_records == 0 && from_capture.unread.is_empty() {
+                continue;
+            }
+            let kept = keep(&capture).unwrap_or_else(|| panic!("{capture} not kept"));
+            assert!(!holds(&kept["11.900 [trace] 669100 ".len()..]) || kind == record::EVENT, "{kept}");
+            let from_fixture = with(&kept);
+            assert_eq!(from_fixture.unreadable_records, from_capture.unreadable_records, "{capture} kept as {kept}");
+            assert_eq!(from_fixture.unread.len(), from_capture.unread.len(), "{capture} kept as {kept}");
+        }
+    }
+}
+
+/// A core record the core could not have written is counted unreadable, behind a gap or not;
+/// one it wrote is read.
+#[test]
+fn a_core_record_that_is_not_one_is_unreadable() {
+    use wrist_bluenrg2::shadow::record::{self, PHONES, CENTRALS};
+    let base = read("traces/bluez-cable.log");
+    let with = |lines: &str| replay(&base.replacen("\n17.234 == ", &format!("\n{lines}\n17.234 == "), 1));
+    let gap = "11.900 [trace] 669100 x 01000000";
+    for kind in [PHONES[0], PHONES[1], CENTRALS[0], CENTRALS[1], CENTRALS[2], record::PAIRING] {
+        let bad = format!("11.900 [trace] 669100 {} 0102", char::from(kind));
+        assert_eq!(with(&bad).unreadable_records, 1, "{bad}");
+        assert_eq!(with(&format!("{gap}\n{bad}")).unreadable_records, 1, "{bad} behind a gap");
+        let none = format!("11.900 [trace] 669100 {}", char::from(kind));
+        assert_eq!(with(&format!("{gap}\n{none}")).unreadable_records, 0, "{none}");
+    }
+    let central = "11.900 [trace] 669100 C 0108000000000000000E00130010001100";
+    let phone = format!("11.900 [trace] 669100 P {}", "00000108BA7A000000000000000000000100000089130000000000000000000018000000F40100");
+    for line in [central, &phone] {
+        assert_eq!(with(&format!("{gap}\n{line}")).unreadable_records, 0, "{line}");
+    }
+    // A phone's record cut short of what the core writes, though its link reads.
+    let short = &phone[..phone.len() - 6];
+    assert_eq!(with(&format!("{gap}\n{short}")).unreadable_records, 1, "{short}");
+}
+
+/// A dumped line with no host stamp that cannot be read stands, with no stamp, as one that cannot.
+#[test]
+fn an_unstamped_line_that_cannot_be_read_stays_unreadable() {
+    for (line, kept) in [
+        ("[trace] 669100 e 04050", "[trace] ?"),
+        ("[ble] dump next 40 at 0.07", "[ble] dump next ?"),
+        ("[ble] trace lines dropped 3x", "[ble] trace lines dropped ?"),
+    ] {
+        assert_eq!(keep(line).as_deref(), Some(kept), "{line}");
+    }
+    assert_eq!(keep("[ble] connected"), None);
+    // Its replay is the capture's even where a host stamp before it set the clock ahead.
+    let base = read("traces/watch-dump-cable.log");
+    let capture = base.replacen("2.908 [trace] 2908 r\n", "2.908 [trace] 2908 r\n1.000 [ble] dump next 18751 at 125.119\n[trace] 669100 e 04050\n", 1);
+    assert_ne!(capture, base);
+    let (whole, kept) = (replay(&capture), replay(&wrist_ble_sim::fixture::fixture(&capture)));
+    assert_eq!(kept.disagreements(), whole.disagreements());
+    assert_eq!(kept.unreadable_records, whole.unreadable_records);
 }

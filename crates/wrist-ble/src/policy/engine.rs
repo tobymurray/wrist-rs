@@ -347,6 +347,47 @@ pub const PAIRING_RECORD: usize = 9;
 /// Where in them the window's end is.
 pub const PAIRING_UNTIL: core::ops::Range<usize> = 1..9;
 
+/// Whether `bytes` are a record [`Core::phone_record`] wrote, whatever link it holds.
+#[must_use]
+pub fn phone_record_reads(bytes: &[u8]) -> bool {
+    let anyone = PeerAddr { kind: crate::AddrKind::new(0), addr: crate::BdAddr::new([0; 6]) };
+    bytes.is_empty() || (bytes.len() == PHONE_RECORD && bytes.first_chunk().is_some_and(|b| PhoneLink::decode(b, anyone).is_some()))
+}
+
+/// Whether `bytes` are a record [`Core::central_record`] wrote, whatever peer it holds.
+#[must_use]
+pub fn central_record_reads(bytes: &[u8]) -> bool {
+    bytes.is_empty() || central_parts(bytes).is_some()
+}
+
+/// Whether `bytes` are a record [`Core::pairing_record`] wrote.
+#[must_use]
+pub fn pairing_record_reads(bytes: &[u8]) -> bool {
+    pairing_parts(bytes).is_some()
+}
+
+/// A central record's head and characteristics.
+fn central_parts(bytes: &[u8]) -> Option<(&[u8], &[[u8; 4]])> {
+    let (head, chars) = bytes.split_at_checked(CENTRAL_HEAD)?;
+    let (chars, rest) = chars.as_chunks::<4>();
+    (rest.is_empty() && chars.len() <= CENTRAL_CHARS).then_some((head, chars))
+}
+
+/// A pairing record's whitelist made, and its window's end.
+fn pairing_parts(bytes: &[u8]) -> Option<(bool, Option<Instant>)> {
+    let until = match bytes.get(PAIRING_UNTIL).map(<[u8; 8]>::try_from) {
+        Some(Ok(t)) if bytes.len() == PAIRING_RECORD => Some(Instant(u64::from_le_bytes(t))),
+        None if bytes.len() <= 1 => None,
+        _ => return None,
+    };
+    let made = match bytes.first() {
+        None | Some(0) => false,
+        Some(1) => true,
+        Some(_) => return None,
+    };
+    Some((made, until))
+}
+
 /// The ask of a phone's link for one want.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PhoneAsk {
@@ -1288,16 +1329,7 @@ impl<'a> Core<'a> {
     /// The window as [`Self::pairing_record`] wrote it, and the whitelist if it was made, which a
     /// view of the chip taken since forgets; whether the record could be read.
     pub fn resume_pairing(&mut self, bytes: &[u8]) -> bool {
-        let until = match bytes.get(PAIRING_UNTIL).map(<[u8; 8]>::try_from) {
-            Some(Ok(t)) if bytes.len() == PAIRING_RECORD => Some(Instant(u64::from_le_bytes(t))),
-            None if bytes.len() <= 1 => None,
-            _ => return false,
-        };
-        let made = match bytes.first() {
-            None | Some(0) => false,
-            Some(1) => true,
-            Some(_) => return false,
-        };
+        let Some((made, until)) = pairing_parts(bytes) else { return false };
         // Only a list made is restored: one not yet made is being made, or will be, here too.
         if made {
             self.whitelist = Whitelist::Made;
@@ -1338,14 +1370,10 @@ impl<'a> Core<'a> {
     /// want that peer there; whether it was taken. A strap quiet at a wrap is dropped later here
     /// than on the watch.
     pub fn resume_central(&mut self, now: Instant, i: usize, bytes: &[u8]) -> bool {
-        let Some((head, chars)) = bytes.split_at_checked(CENTRAL_HEAD) else { return false };
+        let Some((head, chars)) = central_parts(bytes) else { return false };
         let addr = head[CENTRAL_ADDR].first_chunk().copied().unwrap_or_default();
         let peer = PeerAddr { kind: crate::AddrKind::new(head[2]), addr: crate::BdAddr::new(addr) };
         if !self.state.peers.get(i).copied().flatten().is_some_and(|p| p.want.peer == peer) {
-            return false;
-        }
-        let (chars, rest) = chars.as_chunks::<4>();
-        if !rest.is_empty() || chars.len() > CENTRAL_CHARS {
             return false;
         }
         let u16_at = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]);

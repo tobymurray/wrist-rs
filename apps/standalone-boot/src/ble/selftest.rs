@@ -58,8 +58,9 @@ impl Link<'_> {
         // The core restarts a chip whose start stopped short, as after its own; `recover` tells it
         // of one that restarted meanwhile.
         if matches!(outcome, Some(Outcome::Fail(_, Why::StartStopped))) && !self.chip.restarted() {
-            trace::packet(trace::Dir::StartFailed, &[]);
-            self.shadow.start_failed(now_ms());
+            let now = now_ms();
+            trace::push(now, super::record::START_FAILED, &[]);
+            self.shadow.start_failed(now);
         }
         if let Some(o) = outcome {
             let _ = write!(Text(self.uart), "[ble] selftest {o}");
@@ -75,7 +76,7 @@ impl Link<'_> {
         while let Some(note) = self.chip.snapshotting(&mut snap, &mut packet).await {
             match note {
                 Snapping::Got(got) => self.got(&packet, got),
-                Snapping::Sending(c) => self.shadow.command(now_ms(), c.opcode, c.params()),
+                Snapping::Sending(c) => self.shadow_command(c.opcode, c.params()),
                 Snapping::Taken(r) => taken = r,
             }
         }

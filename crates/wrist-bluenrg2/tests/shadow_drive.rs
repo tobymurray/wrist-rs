@@ -654,10 +654,7 @@ fn seeking_a_strap(until: u64) -> Shadow<Log> {
 /// Whether the choice was recorded as a retry.
 fn choose(s: &mut Shadow<Log>, at: u64, want: Option<wrist_ble::policy::goals::Want>) -> bool {
     let mut retried = false;
-    s.choose(Instant(at), 0, want, || {
-        retried = true;
-        Instant(at)
-    });
+    s.choose(Instant(at), 0, want, |_| retried = true);
     retried
 }
 

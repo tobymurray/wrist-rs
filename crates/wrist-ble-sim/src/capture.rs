@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use wrist_bluenrg2::shadow::record::Mark;
+use wrist_bluenrg2::shadow::record::Record;
 
 /// A capture's line: the host's stamp, then the console's text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,52 +100,6 @@ impl fmt::Display for Command {
     }
 }
 
-/// A `[trace] <ms> <kind> [<hex> [+<more>]] [dump|checkpoint]` line of the driver's.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Trace<'a> {
-    pub ms: u64,
-    pub kind: &'a str,
-    pub packet: Option<Vec<u8>>,
-    /// The packet ran past what the trace keeps.
-    pub cut: bool,
-    pub mark: Mark,
-}
-
-impl Trace<'_> {
-    /// A dump's line, not the live mirror's.
-    #[must_use]
-    pub fn dumped(&self) -> bool {
-        self.mark != Mark::Live
-    }
-
-    /// A dump's checkpoint: what records it lost left.
-    #[must_use]
-    pub fn checkpoint(&self) -> bool {
-        self.mark == Mark::Checkpoint
-    }
-}
-
-/// The trace line `text` is; `None` for one whose packet is not hex.
-#[must_use]
-pub fn trace(text: &str) -> Option<Trace<'_>> {
-    let rest = text.strip_prefix("[trace] ")?;
-    let mut f = rest.split_whitespace();
-    let ms = f.next()?.parse().ok()?;
-    let kind = f.next()?;
-    let mark = rest.split_whitespace().next_back().map_or(Mark::Live, Mark::of);
-    let packet = match f.next().filter(|h| !h.starts_with('+') && Some(*h) != mark.word()) {
-        Some(h) if h.len() % 2 != 0 || !h.bytes().all(|b| b.is_ascii_hexdigit()) => return None,
-        Some(h) => Some(
-            (0..h.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or_default())
-                .collect(),
-        ),
-        None => None,
-    };
-    Some(Trace { ms, kind, packet, cut: rest.contains(" +"), mark })
-}
-
 /// `text` with each address ([`bluenrg2::addresses::in_text`]) replaced.
 #[must_use]
 pub fn scrub_addresses(text: &str) -> Cow<'_, str> {
@@ -168,6 +122,6 @@ pub fn scrub_addresses(text: &str) -> Cow<'_, str> {
 pub fn first_address(capture: &str) -> Option<&str> {
     capture.lines().find(|line| {
         let text = stamped(line).map_or(*line, |s| s.text).trim();
-        trace(text).is_none() && bluenrg2::addresses::holds(text)
+        Record::read(text).is_none() && bluenrg2::addresses::holds(text)
     })
 }

@@ -7,7 +7,8 @@ use wrist_ble::{Op, OpKind};
 use wrist_ble::policy::engine::Omitted;
 use wrist_bluenrg2::shadow::{Excuse, Unread};
 use wrist_bluenrg2::shadow::DriverOp;
-use wrist_ble_sim::capture::{stamped, trace, Trace};
+use wrist_ble_sim::capture::stamped;
+use wrist_bluenrg2::shadow::record::Record;
 use wrist_ble_sim::replay::{replay, Report, Who};
 
 fn traces() -> Vec<(String, String)> {
@@ -372,8 +373,8 @@ fn host_ms(line: &str) -> Option<u64> {
     stamped(line).map(|s| s.ms)
 }
 
-fn traced(line: &str) -> Option<Trace<'_>> {
-    trace(stamped(line)?.text)
+fn traced(line: &str) -> Option<Record> {
+    Record::read(stamped(line)?.text)
 }
 
 /// (chip ms, host ms) of each trace line.
@@ -657,7 +658,7 @@ fn a_usb_update_answered_leaves_the_next_transfer() {
 }
 
 /// What a trace line is: `c`, `e`, `l`, `r` or `s`.
-fn kind(line: &str) -> Option<&str> {
+fn kind(line: &str) -> Option<u8> {
     traced(line).map(|t| t.kind)
 }
 
@@ -670,7 +671,7 @@ fn the_drivers_lost_read_and_snapshot_are_the_cores() {
     let r = replay(&with);
     assert_eq!(r.disagreements(), Vec::<String>::new(), "{}", r.render(false));
     assert_eq!(r.core_ops.iter().filter(|(_, op)| op.kind() == OpKind::UpdateParams).count(), 1);
-    let without: String = with.lines().filter(|l| !matches!(kind(l), Some("l" | "s"))).flat_map(|l| [l, "\n"]).collect();
+    let without: String = with.lines().filter(|l| !matches!(kind(l), Some(b'l' | b's'))).flat_map(|l| [l, "\n"]).collect();
     assert_eq!(with.lines().count(), without.lines().count() + 2);
     assert_eq!(replay(&without).disagreements().len(), 2);
 }
@@ -680,7 +681,7 @@ fn the_drivers_lost_read_and_snapshot_are_the_cores() {
 #[test]
 fn a_failed_snapshot_of_the_drivers_is_none() {
     let with = fixture("bluez-lost-read.log");
-    let taken = with.lines().find(|l| kind(l) == Some("s")).unwrap();
+    let taken = with.lines().find(|l| kind(l) == Some(b's')).unwrap();
     let failed = taken.rsplit_once(' ').unwrap().0;
     let r = replay(&with.replace(taken, failed));
     // and its retry is never answered.
@@ -692,7 +693,7 @@ fn a_failed_snapshot_of_the_drivers_is_none() {
 
 /// The chip's own report of lost events in the driver's lost read's place.
 fn chip_lost(capture: &str) -> String {
-    let lost = capture.lines().find(|l| kind(l) == Some("l")).unwrap();
+    let lost = capture.lines().find(|l| kind(l) == Some(b'l')).unwrap();
     capture.replace(lost, &format!("{} e 04FF0A02000100000000000000", lost.strip_suffix(" l").unwrap()))
 }
 
@@ -707,7 +708,7 @@ fn a_driven_cores_snapshots_are_the_drivers_however_the_loss_was_seen() {
     let driven = chip_lost(&fixture("bluez-lost-read.log"));
     let r = replay(&driven);
     assert_eq!((r.disagreements(), snapshots(&r)), (Vec::<String>::new(), 1), "{}", r.render(false));
-    let taken = driven.lines().find(|l| kind(l) == Some("s")).unwrap();
+    let taken = driven.lines().find(|l| kind(l) == Some(b's')).unwrap();
     let r = replay(&driven.replace(taken, ""));
     assert_eq!((snapshots(&r), r.unanswered_snapshots), (0, 1));
     let fresh = fixture("bluez-lost-read.log");
@@ -724,7 +725,7 @@ fn a_driven_cores_snapshots_are_the_drivers_however_the_loss_was_seen() {
 #[test]
 fn a_start_the_capture_missed_is_taken_as_driven() {
     let driven = chip_lost(&fixture("bluez-lost-read.log"));
-    let unmarked: String = driven.lines().filter(|l| kind(l) != Some("m")).flat_map(|l| [l, "\n"]).collect();
+    let unmarked: String = driven.lines().filter(|l| kind(l) != Some(b'm')).flat_map(|l| [l, "\n"]).collect();
     assert_eq!(replay(&unmarked).disagreements(), Vec::<String>::new());
     let ready = driven.lines().position(|l| l.ends_with(" b 04FF03010001")).unwrap();
     let first: Vec<&str> = driven.lines().collect();
@@ -800,4 +801,58 @@ fn a_sought_strap_is_tallied_as_its_connects_and_cancels() {
         assert!(driver > 0 && driver == core, "{kind}: driver {driver}, core {core}\n{}", r.render(false));
     }
     assert_eq!(r.tally.get("Scan"), None, "{}", r.render(false));
+}
+
+/// What a fixture's replay comes to: its tally, counts, disagreements, excuses and the core's
+/// records, everything but the timeline.
+fn outcome(name: &str, r: &Report) -> String {
+    let mut s = format!("== {name}\n");
+    for (kind, (driver, core)) in &r.tally {
+        let _ = writeln!(s, "{kind} {driver} {core}");
+    }
+    let _ = writeln!(
+        s,
+        "unread {} unreadable {} cut {} resets {} lost {} unasked {} unanswered {} not-kept {} dump-lost {} dumps {} again {} mirror-dropped {}",
+        r.unread.len(),
+        r.unreadable_records,
+        r.cut_by_the_trace,
+        r.resets,
+        r.lost.len(),
+        r.unasked_snapshots,
+        r.unanswered_snapshots,
+        r.not_kept,
+        r.dump_lost,
+        r.dumps,
+        r.dumped_again,
+        r.mirror_dropped
+    );
+    let _ = writeln!(s, "seeded {:?}", r.seeded);
+    for d in r.disagreements() {
+        let _ = writeln!(s, "disagrees {d}");
+    }
+    for (at, why) in &r.excused {
+        let _ = writeln!(s, "excused {at} {why:?}");
+    }
+    for k in &r.kept {
+        let _ = writeln!(s, "{k}");
+    }
+    // A profile's parser is a function, whose address differs from build to build.
+    let goals = format!("{:?}", r.goals);
+    let _ = writeln!(s, "goals {}", goals.split("parse: ").map(|p| p.trim_start_matches(|c: char| c.is_ascii_alphanumeric())).collect::<Vec<_>>().join("parse: _"));
+    s
+}
+
+/// Every fixture replays to what `fixtures/replayed.txt` holds; `BLESS=1` writes it again.
+#[test]
+fn every_fixture_replays_as_it_did() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/replayed.txt");
+    let now: String = traces().iter().map(|(name, capture)| outcome(Path::new(name).file_name().unwrap().to_str().unwrap(), &replay(capture))).collect();
+    if std::env::var_os("BLESS").is_some() {
+        std::fs::write(&path, &now).unwrap();
+    }
+    let was = std::fs::read_to_string(&path).unwrap();
+    for (now, was) in now.lines().zip(was.lines()) {
+        assert_eq!(now, was);
+    }
+    assert_eq!(now.lines().count(), was.lines().count());
 }

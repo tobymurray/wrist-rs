@@ -2,7 +2,7 @@
 //! given, kept in a RAM ring that `ble dump` reads back as `[trace]` lines the host replays; with
 //! `ble-trace`, each also goes to the USB host as it happens.
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::fmt::Write;
 #[cfg(feature = "ble-trace")]
 use core::sync::atomic::Ordering;
@@ -11,6 +11,8 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_time::Instant;
 use wrist_bluenrg2::shadow::record::{self, Dump, Record, Ring};
+#[cfg(feature = "ble-trace")]
+use wrist_bluenrg2::shadow::record::MirrorDropped;
 
 use crate::uart::Uart;
 
@@ -19,98 +21,64 @@ const RING: usize = 32 * 1024;
 
 static RECORDS: Mutex<CriticalSectionRawMutex, RefCell<Ring<RING>>> = Mutex::new(RefCell::new(Ring::NEW));
 
-#[derive(Clone, Copy)]
-pub(super) enum Dir {
-    ToChip,
-    FromChip,
-    Reset,
-    Boot,
-    Mode,
-    Lost,
-    Snapshot,
-    Timing,
-    Radio,
-    Answer,
-    Passkey,
-    Refuse,
-    Bonds,
-    IntervalNow,
-    Disconnect,
-    StartFailed,
-    Retry,
-    Selftest,
-    PeerRetry,
+/// When the next command the driver writes was given to the shadow, for its record to carry.
+static COMMAND_AT: Mutex<CriticalSectionRawMutex, Cell<Option<wrist_ble::Instant>>> = Mutex::new(Cell::new(None));
+
+/// A command given to the shadow at `at`, for its record to carry when the driver writes it.
+pub(super) fn command_at(at: wrist_ble::Instant) {
+    COMMAND_AT.lock(|c| c.set(Some(at)));
 }
 
-impl Dir {
-    fn kind(self) -> u8 {
-        match self {
-            Dir::ToChip => record::COMMAND,
-            Dir::FromChip => record::EVENT,
-            Dir::Reset => record::RESET,
-            Dir::Boot => record::BOOT,
-            Dir::Mode => record::MODE,
-            Dir::Lost => record::LOST,
-            Dir::Snapshot => record::SNAPSHOT,
-            Dir::Timing => record::TIMING,
-            Dir::Radio => record::RADIO,
-            Dir::Answer => record::ANSWER,
-            Dir::Passkey => record::PASSKEY,
-            Dir::Refuse => record::REFUSE,
-            Dir::Bonds => record::BONDS,
-            Dir::IntervalNow => record::INTERVAL_NOW,
-            Dir::Disconnect => record::DISCONNECT,
-            Dir::StartFailed => record::START_FAILED,
-            Dir::Retry => record::RETRY,
-            Dir::Selftest => record::SELFTEST,
-            Dir::PeerRetry => record::PEER_RETRY,
-        }
-    }
+/// A command the driver wrote, at the time it was given to the shadow, or now if it was not.
+pub(super) fn written(p: &[u8]) {
+    let at = COMMAND_AT.lock(|c| c.take()).unwrap_or_else(|| wrist_ble::Instant(Instant::now().as_millis()));
+    push(at, record::COMMAND, p);
 }
 
-/// The driver's snapshot as [`wrist_bluenrg2::shadow::trace`] carries it; empty when it failed.
-pub(super) fn snapshot(s: Option<&wrist_ble::Snapshot>) {
+/// The driver's snapshot at `at`, as [`wrist_bluenrg2::shadow::trace`] carries it; empty when it
+/// failed.
+pub(super) fn snapshot(at: wrist_ble::Instant, s: Option<&wrist_ble::Snapshot>) {
     let mut bytes = [0; wrist_bluenrg2::shadow::trace::SNAPSHOT_MAX];
     let len = s.map_or(0, |s| wrist_bluenrg2::shadow::trace::encode(s, &mut bytes));
-    packet(Dir::Snapshot, &bytes[..len]);
+    push(at, record::SNAPSHOT, &bytes[..len]);
 }
 
-/// The time the record was stamped with, for the input it records to be fed at.
-pub(super) fn packet(dir: Dir, p: &[u8]) -> wrist_ble::Instant {
-    push(dir.kind(), p)
+/// One record of `kind` ([`record::RECORDS`]) at `at`, the time its input is given to the shadow,
+/// but never before the latest record, since the replay reads a time going back as a reset.
+pub(super) fn push(at: wrist_ble::Instant, kind: u8, p: &[u8]) {
+    mirror(RECORDS.lock(|r| {
+        let mut r = r.borrow_mut();
+        let ms = at.0.max(r.latest());
+        r.push(ms, kind, p)
+    }));
 }
 
-/// One of the shadow's records of the core ([`wrist_bluenrg2::shadow::kept_record`]).
-pub(super) fn kept(kind: u8, p: &[u8]) {
-    push(kind, p);
-}
-
-fn push(kind: u8, p: &[u8]) -> wrist_ble::Instant {
-    let ms = Instant::now().as_millis();
-    let keep = record::kept(kind, p);
-    RECORDS.lock(|r| r.borrow_mut().push_kept(ms, kind, p, keep));
-    #[cfg(feature = "ble-trace")]
-    {
-        // USB only: mirrored over the air, each line would make the packets that trace the next.
-        let dropped = DROPPED.load(Ordering::Relaxed);
-        if dropped > 0 {
-            let mut line = Line::new();
-            let _ = write!(line, "[ble] trace lines dropped {dropped}\r\n");
-            if !crate::console::usb_only(line.bytes()) {
-                DROPPED.fetch_add(1, Ordering::Relaxed);
-                return wrist_ble::Instant(ms);
-            }
-            DROPPED.fetch_sub(dropped, Ordering::Relaxed);
-        }
+/// The record as the ring kept it, or would have but for a dump, to the USB host as it happens.
+#[cfg(feature = "ble-trace")]
+fn mirror(record: Option<Record>) {
+    let Some(record) = record else { return };
+    // USB only: mirrored over the air, each line would make the packets that trace the next.
+    let dropped = DROPPED.load(Ordering::Relaxed);
+    if dropped > 0 {
         let mut line = Line::new();
-        let _ = Record::new(ms, kind, p, keep).write(&mut line);
+        let _ = MirrorDropped(dropped).write(&mut line);
         line.push(b"\r\n");
         if !crate::console::usb_only(line.bytes()) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
+            return;
         }
+        DROPPED.fetch_sub(dropped, Ordering::Relaxed);
     }
-    wrist_ble::Instant(ms)
+    let mut line = Line::new();
+    let _ = record.write(&mut line);
+    line.push(b"\r\n");
+    if !crate::console::usb_only(line.bytes()) {
+        DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
 }
+
+#[cfg(not(feature = "ble-trace"))]
+fn mirror(_: Option<Record>) {}
 
 /// Trace lines the USB host has not had since it was last told how many.
 #[cfg(feature = "ble-trace")]
@@ -132,19 +100,9 @@ pub async fn dump(args: &[u8], uart: Uart) {
         dropped += write_record(uart, &r).await;
     }
     let ms = Instant::now().as_millis();
-    let refused = RECORDS.lock(|r| r.borrow_mut().release(ms));
-    let (at, lost) = (dump.at(), dump.lost());
+    let end = RECORDS.lock(|r| dump.end(&mut r.borrow_mut(), ms, dropped));
     let mut line = Line::new();
-    let _ = write!(line, "[ble] dump next {at} at {}", wrist_logic::console::uptime(ms));
-    if lost > 0 {
-        let _ = write!(line, ", {lost} bytes lost");
-    }
-    if refused > 0 {
-        let _ = write!(line, ", {refused} records not kept while dumping");
-    }
-    if dropped > 0 {
-        let _ = write!(line, ", {dropped} lines dropped on the way");
-    }
+    let _ = end.write(&mut line);
     line.push(b"\r\n");
     crate::journal::replay(uart, line.len, || uart.write_bytes(line.bytes())).await;
 }
