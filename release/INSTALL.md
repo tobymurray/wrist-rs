@@ -13,7 +13,14 @@ You need:
 - The stock firmware's `.ota`, for the way back (below).
 
 Back up the whole of the watch's USB drive, and export what the stock apps can: going back
-to stock is not promised to keep your data.
+to stock is not promised to keep your data. [`tools/watch-backup.py`](../tools/watch-backup.py)
+copies the drive exactly, and its `verify` reads the drive a second time to check the copy. With
+the drive connected, find it with `lsblk` (`diskutil list` on macOS), then:
+
+```sh
+sudo python3 tools/watch-backup.py backup usr /dev/sdX watch-backup
+sudo python3 tools/watch-backup.py verify watch-backup /dev/sdX
+```
 
 Download the stock `.ota` **before installing**: from UNA's
 [kernel releases](https://github.com/UNAWatch/una-kernel-public/releases), or their
@@ -207,4 +214,9 @@ advertising, so the watch can't find it until the app lets go.
 ## Back to stock, and out of any failure
 
 Install the stock `.ota` as above, from any state the watch is in. Stock starts and reports
-its version. Compare apps, settings and data with your backup.
+its version. Compare apps, settings and data with your backup. To put back the whole drive as
+`watch-backup.py` copied it, over everything now on it:
+
+```sh
+sudo python3 tools/watch-backup.py restore watch-backup /dev/sdX
+```
