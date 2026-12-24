@@ -395,8 +395,7 @@ impl<const N: usize> Ring<N> {
         self.end
     }
 
-    /// The latest record's time, which a record after it is not stamped before: a reader takes a
-    /// time going back for the watch's reset.
+    /// The latest record's time, refused or not.
     #[must_use]
     pub fn latest(&self) -> u64 {
         self.last

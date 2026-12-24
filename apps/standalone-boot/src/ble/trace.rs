@@ -29,9 +29,8 @@ pub(super) fn snapshot(at: wrist_ble::Instant, s: Option<&wrist_ble::Snapshot>) 
     push(at, record::SNAPSHOT, &bytes[..len]);
 }
 
-/// One record of `kind` ([`record::RECORDS`]) at `at`, the time the input it records is given to
-/// the shadow at, or at the latest record's time if `at` is before it ([`Ring::latest`]); its
-/// bytes as its codec writes them.
+/// One record of `kind` ([`record::RECORDS`]) at `at`, the time its input is given to the shadow,
+/// but never before the latest record, since the replay reads a time going back as a reset.
 pub(super) fn push(at: wrist_ble::Instant, kind: u8, p: &[u8]) {
     mirror(RECORDS.lock(|r| {
         let mut r = r.borrow_mut();

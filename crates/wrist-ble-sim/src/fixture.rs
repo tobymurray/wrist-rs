@@ -53,9 +53,8 @@ pub fn keep(line: &str) -> Option<String> {
     Some(out)
 }
 
-/// A record's bytes as a fixture keeps them, by its codec. An unreadable record is kept
-/// unreadable, so that the replay counts it as it counts the capture's: as it is when it is too
-/// short to hold an address, and otherwise as [`UNREADABLE`].
+/// A record's bytes as a fixture keeps them, by its codec; an unreadable one stays unreadable, as it
+/// is when too short to hold an address and otherwise as [`UNREADABLE`].
 fn kept(r: &Record) -> Option<Vec<u8>> {
     let mut packet = r.bytes().to_vec();
     let codec = record::codec(r.kind)?;
@@ -96,10 +95,10 @@ fn kept(r: &Record) -> Option<Vec<u8>> {
 /// Bytes no codec reads ([`record::reads`]), for an unreadable record that could hold an address.
 const UNREADABLE: [u8; 3] = [0xFF; 3];
 
-/// The chip's event `p` as a fixture keeps it: a reply to an operation cut after its status, a
-/// connection's peer and resolvable addresses zeroed, an unreadable packet cut short of any
-/// address; `None` for an advertising report, a console write, a reply to another command or a
-/// packet that is not an event. A packet the trace `cut` stays as unreadable as the trace left it.
+/// The chip's event `p` as a fixture keeps it: a reply to an operation cut after its status (its
+/// length left alone if the trace `cut` it), a connection's addresses zeroed, an unreadable packet
+/// cut short of any address; `None` for an advertising report, a console write, a reply to another
+/// command or a packet that is not an event.
 fn event(mut p: Vec<u8>, cut: bool) -> Option<Vec<u8>> {
     if p.len() < 3 || p[0] != EVENT {
         let unreadable = matches!(bluenrg2::parse(&p), bluenrg2::Event::Malformed(_));

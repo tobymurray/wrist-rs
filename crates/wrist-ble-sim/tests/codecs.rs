@@ -112,8 +112,7 @@ fn read_as(kind: u8, bytes: &[u8]) -> String {
 
 /// Every kind the recorder keeps has a codec, or is the chip's own packet, and the replay reads a
 /// record of each through its codec: what the codec writes is read, and bytes it never writes are
-/// not. The core's own records ([`Codec::Core`]) are read only as the core resumes them. The ring
-/// keeps no kind without a codec, and the replay reads none.
+/// not. The ring keeps no kind without a codec, and the replay reads none.
 #[test]
 fn every_kind_of_record_has_a_codec_the_replay_reads() {
     let mut kinds: Vec<u8> = RECORDS.iter().map(|&(k, _)| k).collect();

@@ -3121,7 +3121,7 @@ impl Observer for Said {
     }
 
     fn kept(&mut self, at: wrist_ble::Instant, kind: u8, bytes: &[u8]) {
-        // A tick's record may be due before the input that brought the clock to it, recorded first.
+        // A tick's record carries its due time, which may be before the input recorded first.
         trace::push(at, kind, bytes);
     }
 
