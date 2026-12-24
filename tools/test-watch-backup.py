@@ -16,6 +16,7 @@ wb = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wb)
 
 SECTORS = 1100  # nine chunks of 64 KiB, the last short
+PREAD, PWRITE = os.pread, os.pwrite
 
 
 class Cut(Exception):
@@ -230,7 +231,7 @@ class Tool(unittest.TestCase):
 
     def test_a_restore_cut_anywhere_leaves_no_volume_and_finishes_when_run_again(self):
         self.verified()
-        for n in range(1, 9):
+        for n in range(1, 12):
             for formatted in (False, True):
                 with self.subTest(n=n, formatted=formatted):
                     self.put(self.volume(SECTORS, 2))
@@ -239,6 +240,40 @@ class Tool(unittest.TestCase):
                     self.assertEqual(self.get()[:512], bytes(512))
                     if formatted:  # stock ran in between and made a volume of its own
                         self.put(self.volume(SECTORS, 3)[:65536] + self.get()[65536:])
+                    self.restore()
+                    self.assertEqual(self.get(), self.stock)
+
+    def on_drive(self, pread=PREAD, pwrite=PWRITE):
+        """Patches the reads and writes of the drive, and of no other file."""
+        drive = os.stat(self.drive)
+
+        def route(ours, real):
+            return lambda fd, *a: (ours if os.path.samestat(os.fstat(fd), drive) else real)(fd, *a)
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(wb.os, 'pread', route(pread, PREAD)))
+        stack.enter_context(mock.patch.object(wb.os, 'pwrite', route(pwrite, PWRITE)))
+        return stack
+
+    def test_a_restore_cut_inside_any_write_finishes_when_run_again(self):
+        self.verified()
+        before = self.volume(SECTORS, 2)
+        for n in range(12):
+            for part in (slice(0, 512), slice(512, None)):
+                with self.subTest(n=n, part=part):
+                    self.put(before)
+                    left = [n]
+
+                    def torn(fd, data, at):
+                        if left[0] == 0:
+                            if len(data) > 512:
+                                PWRITE(fd, data[part], at + (part.start or 0))
+                            raise Cut
+                        left[0] -= 1
+                        return PWRITE(fd, data, at)
+                    with self.on_drive(pwrite=torn), self.assertRaises(Cut):
+                        self.restore()
+                    after = self.get()
+                    self.assertTrue(after == before or after[:512] == bytes(512), 'half old')
                     self.restore()
                     self.assertEqual(self.get(), self.stock)
 

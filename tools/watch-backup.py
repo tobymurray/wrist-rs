@@ -416,7 +416,10 @@ def restore(folder, device, confirm=input, probe=probe, unmount=unmount, raw=raw
             plan = list(chunks(m['size']))
             first = pread_all(src, plan[0][2], 0)
             if digest(pread_all(dst, plan[0][2], 0)) != m['chunks'][0] or differs_past_first_chunk(dst, m):
-                pwrite_all(dst, bytes(len(first)), 0)
+                # Blank from the first write to the last, so that `header` lets a restore that was cut run again.
+                pwrite_all(dst, bytes(SECTOR), 0)
+                sync_device(dst)
+                pwrite_all(dst, bytes(len(first) - SECTOR), SECTOR)
                 sync_device(dst)
                 progress, wrote = Progress('write', m['size']), 0
                 for i, at, n in plan[1:]:
@@ -425,7 +428,9 @@ def restore(folder, device, confirm=input, probe=probe, unmount=unmount, raw=raw
                         wrote += 1
                     progress.add(n)
                 sync_device(dst)
-                pwrite_all(dst, first, 0)
+                pwrite_all(dst, first[SECTOR:], SECTOR)
+                sync_device(dst)
+                pwrite_all(dst, first[:SECTOR], 0)
                 sync_device(dst)
                 progress.add(plan[0][2])
                 print(f'  {wrote + 1} chunks written')
