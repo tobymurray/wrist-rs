@@ -18,10 +18,14 @@ def user_zip(release):
                  if a['name'].endswith('.zip') and not a['name'].endswith('-debug.zip')), None)
 
 
+def firmwares(releases):
+    """The published firmware releases, newest first: none of the crates'."""
+    return [r for r in releases if r['tag_name'].startswith('v') and not r['draft'] and not r['prerelease'] and user_zip(r)]
+
+
 def firmware(releases):
-    """The newest published firmware release, which fit-encoder's releases never hide, or {}."""
-    return next((r for r in releases if r['tag_name'].startswith('v') and not r['draft'] and not r['prerelease']
-                 and user_zip(r)), {})
+    """The newest published firmware release, or {}."""
+    return next(iter(firmwares(releases)), {})
 
 
 def fill(release):
@@ -57,6 +61,10 @@ def main():
     shutil.copy2(ROOT / 'release/images/icon.svg', out / 'favicon.svg')
     for name in ['favicon.png', 'apple-touch-icon.png']:
         shutil.copy2(ROOT / 'site' / name, out / name)
+    # Its modules come from tools/build-simulator.py.
+    (out / 'simulator').mkdir()
+    for name in ['index.html', 'watch.js']:
+        shutil.copy2(ROOT / 'site/simulator' / name, out / 'simulator' / name)
 
 
 if __name__ == '__main__':

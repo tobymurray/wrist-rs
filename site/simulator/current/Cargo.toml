@@ -1,0 +1,28 @@
+[package]
+name = "simulator"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "This tree's pages, for the simulator"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sim = { path = "../sim" }
+wrist-ble = { path = "../../../crates/wrist-ble" }
+wrist-display = { path = "../../../crates/wrist-display" }
+wrist-logic = { path = "../../../crates/wrist-logic" }
+wrist-workout = { path = "../../../crates/wrist-workout" }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+[workspace]

@@ -102,6 +102,22 @@ and locale tables; `cargo test --workspace` fails until it has been run.
 [`tools/fit-profile.py`](tools/fit-profile.py) regenerates fit-encoder's sports, sub-sports, swim
 strokes and exercise categories from Garmin's FIT profile when Garmin updates it.
 
+### The download page
+
+```sh
+rustup target add wasm32-unknown-unknown
+mkdir -p target
+gh api --paginate 'repos/tobymurray/wrist-rs/releases?per_page=100' > target/releases.json
+rm -rf _site
+python3 tools/build-site.py target/releases.json _site
+python3 tools/build-simulator.py target/releases.json _site/simulator   # or --tree _site/simulator, for this checkout
+python3 -m http.server -d _site
+```
+
+[`tools/test-simulator.py`](tools/test-simulator.py), which needs Node, checks the simulator's
+frames against native builds. `site/simulator/current` is this tree's pages; a release is built
+with the one in its tag, or else with the directory named for its series here.
+
 ## On the watch
 
 The image is a serial console on USB: `/dev/ttyACM*` on Linux, where
