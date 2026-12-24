@@ -310,18 +310,17 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::Recording`] for the activity being recorded, [`Error::NoSuchActivity`] once its
-    /// header is gone, [`Error::Unsupported`] for a header with no room for the mark (never one
-    /// this crate wrote), or the flash's: the activity is then likely still unmarked, and a
-    /// second try fails the same way, as does one after a reset that cut the mark short before
-    /// it changed a bit.
+    /// header is gone or another's is in its place, [`Error::Unsupported`] for a header with no
+    /// room for the mark (never one this crate wrote), or the flash's: the activity is then
+    /// likely still unmarked, and a second try fails the same way, as does one after a reset
+    /// that cut the mark short before it changed a bit.
     pub fn mark_archived_at(&mut self, s: &Summary) -> Result<(), Error<F::Error>> {
         let id = s.header.id;
         if self.recording() == Some(id) {
             return Err(Error::Recording);
         }
-        match read_quad(&mut self.f, s.at.page, s.at.quad) {
-            Quad::Entry(Entry::Activity(h)) if h.id == id => {}
-            _ => return Err(Error::NoSuchActivity),
+        if !read::is_there(&mut self.f, s) {
+            return Err(Error::NoSuchActivity);
         }
         let at = read::mark_slot(s.at).ok_or(Error::Unsupported)?;
         let marked = |f: &mut F| {

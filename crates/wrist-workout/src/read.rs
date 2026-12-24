@@ -651,6 +651,12 @@ fn each<F: Flash>(f: &mut F, mut found: impl FnMut(&Summary)) {
     }
 }
 
+/// Whether the activity `s` lists is still at its place, by its whole header: an erased log
+/// numbers from 1 again.
+pub(crate) fn is_there<F: Flash>(f: &mut F, s: &Summary) -> bool {
+    read_quad(f, s.at.page, s.at.quad) == Quad::Entry(Entry::Activity(s.header))
+}
+
 /// Reads one activity, a quad-word at a time.
 #[derive(Debug)]
 pub(crate) struct Follow {
