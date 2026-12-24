@@ -99,7 +99,7 @@ impl Peripherals {
         if self.workout { peripheral::SLOW_EVERY } else { WAIT }
     }
 
-    /// Past this, every peripheral has been Live or stopped, its give-up included.
+    /// Past this, every peripheral has been Live, Busy or stopped, its give-up included.
     fn horizon(&self) -> Instant {
         Instant(u64::from(GIVE_UP.0) + if self.workout { u64::from(peripheral::SLOW_FOR.0) } else { 0 } + 120_000)
     }
@@ -180,7 +180,7 @@ impl Model for Peripherals {
                 n.acts = 0;
             }
         }
-        n.ended |= matches!(n.machine.stage, Stage::Live { .. } | Stage::Stopped(_));
+        n.ended |= matches!(n.machine.stage, Stage::Live { .. } | Stage::Busy(_) | Stage::Stopped(_));
         Some(n)
     }
 
@@ -190,13 +190,13 @@ impl Model for Peripherals {
                 matches!(s.machine.stage, Stage::Live { .. }) && (m.silent || s.machine.last.is_some())
             }),
             Property::sometimes("stopped", |_, s: &PeerModel| matches!(s.machine.stage, Stage::Stopped(_))),
-            Property::always("ends: Live or Stopped by the horizon", |m: &Peripherals, s: &PeerModel| s.now < m.horizon() || s.ended),
+            Property::always("ends: Live, Busy or Stopped by the horizon", |m: &Peripherals, s: &PeerModel| s.now < m.horizon() || s.ended),
             Property::always("a current reading is fresh", |_, s: &PeerModel| match peer_state(&s.machine, &HR, s.now) {
                 PeerState::Live { age, current: true, .. } | PeerState::Unstable { age, current: true, .. } => age <= wrist_ble::policy::status::CURRENT_FOR,
                 _ => true,
             }),
             Property::always("a peripheral never heard is let go at its give-up", |m: &Peripherals, s: &PeerModel| {
-                m.workout || s.now < s.machine.heard_at + GIVE_UP + m.wait() || matches!(s.machine.stage, Stage::Stopped(_) | Stage::Off)
+                m.workout || s.now < s.machine.heard_at + GIVE_UP + m.wait() || matches!(s.machine.stage, Stage::Busy(_) | Stage::Stopped(_) | Stage::Off)
             }),
         ]
     }

@@ -96,7 +96,7 @@ fn event(step: Step, p: &Peripheral, readings: bool) -> Option<Event> {
         _ if roll < 2 => Event::Busy(Conflict::Transfer),
         _ if roll < 3 => Event::Unwant,
         Stage::Off => Event::Want,
-        Stage::Stopped(StopReason::RadioBusy(_)) if roll < 50 => Event::Free,
+        Stage::Busy(_) if roll < 50 => Event::Free,
         _ if p.stage.stopped().is_some() && roll < 10 => Event::Retry,
         Stage::Seeking { .. } if roll < 40 => Event::LinkUp(link),
         Stage::Seeking { .. } if roll < 60 => Event::ConnectFailed([FailureKind::NotEstablished, FailureKind::Timeout][usize::from(pick % 2)]),

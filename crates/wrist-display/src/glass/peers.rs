@@ -202,7 +202,7 @@ const fn words(s: PeerState) -> (Option<Msg>, Option<Msg>) {
         PeerState::Stopped(StopReason::NotFound) => (Msg::SensorNotFound, Some(Msg::SensorWearIt)),
         PeerState::Stopped(StopReason::KeptDropping) => (Msg::SensorKeptDropping, Some(Msg::SensorCheckFit)),
         PeerState::Stopped(StopReason::PairingFailed) => (Msg::SensorPairingFailed, None),
-        PeerState::Stopped(StopReason::RadioBusy(_)) => (Msg::SensorBusy, Some(Msg::SensorBusyHint)),
+        PeerState::Busy(_) => (Msg::SensorBusy, Some(Msg::SensorBusyHint)),
         PeerState::Stopped(StopReason::Incompatible) | PeerState::Incompatible => (Msg::SensorIncompatible, None),
     };
     (Some(state), hint)
@@ -290,7 +290,7 @@ mod tests {
             (PeerState::Stopped(StopReason::NotFound), Some(Struck), None, Some(Msg::SensorNotFound), Some(Msg::SensorWearIt)),
             (PeerState::Stopped(StopReason::KeptDropping), Some(Struck), None, Some(Msg::SensorKeptDropping), Some(Msg::SensorCheckFit)),
             (PeerState::Stopped(StopReason::PairingFailed), Some(Struck), None, Some(Msg::SensorPairingFailed), None),
-            (PeerState::Stopped(StopReason::RadioBusy(Conflict::Transfer)), Some(Struck), None, Some(Msg::SensorBusy), Some(Msg::SensorBusyHint)),
+            (PeerState::Busy(Conflict::Transfer), Some(Struck), None, Some(Msg::SensorBusy), Some(Msg::SensorBusyHint)),
             (PeerState::Incompatible, Some(Struck), None, Some(Msg::SensorIncompatible), None),
         ];
         for (state, mark, shown, words, hint) in rows {

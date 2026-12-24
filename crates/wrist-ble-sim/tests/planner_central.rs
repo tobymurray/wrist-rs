@@ -131,7 +131,7 @@ fn advertising_fits_beside_a_central_while_a_strap_is_chosen_and_not_once_it_has
     let cases = [
         (seeking(), BESIDE),
         (Stage::Backoff { until: t(5_000) }, BESIDE),
-        (Stage::Stopped(StopReason::RadioBusy(Conflict::Phone)), BESIDE),
+        (Stage::Busy(Conflict::Phone), BESIDE),
         (Stage::Stopped(StopReason::NotFound), ALONE),
         (Stage::Off, ALONE),
     ];

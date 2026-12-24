@@ -294,8 +294,8 @@ fn peer_stopped_while_the_radio_is_busy() {
     let c = ctx(&HR);
     let p = Peripheral::default().step(&c, t(0), Event::Want).step(&c, t(100), Event::Busy(Conflict::Transfer));
     let state = hr(p);
-    assert_eq!(peer_state(&state, t(200)), PeerState::Stopped(StopReason::RadioBusy(Conflict::Transfer)));
-    assert_eq!(peer_token(&state, t(200)), "hr:stopped(busy-transfer)");
+    assert_eq!(peer_state(&state, t(200)), PeerState::Busy(Conflict::Transfer));
+    assert_eq!(peer_token(&state, t(200)), "hr:busy(transfer)");
 }
 
 #[test]

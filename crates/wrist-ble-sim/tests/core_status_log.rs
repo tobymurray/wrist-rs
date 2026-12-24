@@ -181,15 +181,15 @@ fn each_peripheral_state_has_a_line_for_a_person() {
         (PeerState::Reconnecting { since: Millis(12_000), attempts: 2 }, "[ble] hr: lost, reconnecting (attempt 2, 12 s)"),
         (PeerState::Rechecking { left: Some(Millis(7_100)) }, "[ble] hr: its service is missing; looking again in 8 s"),
         (PeerState::Stopped(StopReason::NotFound), "[ble] hr: not found: stopped; `hr retry` looks again"),
-        (PeerState::Stopped(StopReason::RadioBusy(Conflict::Scan)), "[ble] hr: can't connect while the radio is busy (scan); it tries again after"),
+        (PeerState::Busy(Conflict::Scan), "[ble] hr: can't connect while the radio is busy (scan); it tries again after"),
     ];
     for (state, line) in cases {
         assert_eq!(human(&s(state)), line);
     }
-    let stops = [StopReason::NotFound, StopReason::KeptDropping, StopReason::PairingFailed, StopReason::Incompatible, StopReason::RadioBusy(Conflict::Phone)];
+    let stops = [StopReason::NotFound, StopReason::KeptDropping, StopReason::PairingFailed, StopReason::Incompatible];
     for r in stops {
         let line = human(&s(PeerState::Stopped(r)));
-        assert!(line.starts_with("[ble] hr: ") && line.contains("stop") || line.contains("tries again"), "{line}");
+        assert!(line.starts_with("[ble] hr: ") && line.contains("stop"), "{line}");
     }
 }
 

@@ -86,6 +86,8 @@ pub enum Stage {
     Dropping { link: ConnHandle, then: Then },
     /// Let go for lacking the service; looked at again at `until`.
     Waiting { until: Instant },
+    /// The planner could not fit it; sought again when the conflict ends.
+    Busy(Conflict),
     Stopped(StopReason),
 }
 
@@ -113,6 +115,7 @@ pub enum Then {
     Off,
     Reconnect,
     Rediscover,
+    Busy(Conflict),
     Stop(StopReason),
 }
 
@@ -124,8 +127,6 @@ pub enum StopReason {
     /// The service was absent after every rediscovery.
     Incompatible,
     PairingFailed,
-    /// The planner could not fit it; it resumes when the conflict ends.
-    RadioBusy(Conflict),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -193,15 +194,15 @@ impl Peripheral {
                 self = Self::chosen(now);
                 self.drop_link(link, Then::Reconnect);
             }
-            (Stage::Stopped(StopReason::RadioBusy(_)), Event::Free) => {
+            (Stage::Busy(_), Event::Free) => {
                 self.heard_at = now;
                 self.slow_until = None;
                 self.seek(now, 0);
             }
-            (Stage::Off | Stage::Stopped(_), _) | (_, Event::Want | Event::Retry | Event::Free) | (Stage::Dropping { .. }, Event::Busy(_)) => {}
+            (Stage::Off | Stage::Busy(_) | Stage::Stopped(_), _) | (_, Event::Want | Event::Retry | Event::Free) | (Stage::Dropping { .. }, Event::Busy(_)) => {}
             (_, Event::RadioUp) => self.radio_up(ctx, now),
-            (Stage::Linked { link, .. } | Stage::Live { link, .. }, Event::Busy(c)) => self.drop_link(link, Then::Stop(StopReason::RadioBusy(c))),
-            (_, Event::Busy(c)) => self.stage = Stage::Stopped(StopReason::RadioBusy(c)),
+            (Stage::Linked { link, .. } | Stage::Live { link, .. }, Event::Busy(c)) => self.drop_link(link, Then::Busy(c)),
+            (_, Event::Busy(c)) => self.stage = Stage::Busy(c),
             (Stage::Seeking { quick, .. }, Event::LinkUp(link)) => {
                 let phase = match ctx.profile.security {
                     SecurityNeed::None => Phase::Discovering,
@@ -426,6 +427,7 @@ impl Peripheral {
             Then::Off => self.stage = Stage::Off,
             Then::Reconnect => self.seek(now, 0),
             Then::Rediscover => self.stage = Stage::Waiting { until: now + REDISCOVER_AFTER },
+            Then::Busy(c) => self.stage = Stage::Busy(c),
             Then::Stop(r) => self.stage = Stage::Stopped(r),
         }
         // The give-up does not run during a drop: one that ends past it gives up here, before
@@ -443,7 +445,7 @@ impl Peripheral {
     /// A peripheral that may be idle by nature is not given up on while subscribed.
     fn give_up_applies(&self, p: &Profile) -> bool {
         match self.stage {
-            Stage::Off | Stage::Stopped(_) | Stage::Dropping { .. } => false,
+            Stage::Off | Stage::Busy(_) | Stage::Stopped(_) | Stage::Dropping { .. } => false,
             Stage::Live { .. } => p.silence == Silence::Fault,
             _ => true,
         }

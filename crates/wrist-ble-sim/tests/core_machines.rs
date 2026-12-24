@@ -688,10 +688,12 @@ static ENCRYPTED: wrist_ble::policy::profile::Profile =
 fn radio_busy_resumes_when_the_conflict_ends() {
     let c = ctx(&HR);
     let p = live(&c, t(0)).step(&c, t(100), Event::Busy(Conflict::Transfer));
-    assert_eq!(p.stage, Stage::Dropping { link: sensor(), then: Then::Stop(StopReason::RadioBusy(Conflict::Transfer)) });
+    assert_eq!(p.stage, Stage::Dropping { link: sensor(), then: Then::Busy(Conflict::Transfer) });
+    assert_eq!((p.stage.stopped(), p.step(&c, t(150), Event::Retry)), (None, p));
     let p = p.step(&c, t(200), Event::LinkDown(sensor(), Reason::CONN_TERMINATED_BY_LOCAL_HOST));
     let p = run(p, &c, t(200), t(20 * 60_000));
-    assert_eq!(p.stage, Stage::Stopped(StopReason::RadioBusy(Conflict::Transfer)));
+    assert_eq!(p.stage, Stage::Busy(Conflict::Transfer));
+    assert_eq!((p.stage.stopped(), p.step(&c, t(20 * 60_000), Event::Retry)), (None, p));
     let p = p.step(&c, t(20 * 60_000), Event::Free);
     assert_eq!(p.stage, Stage::Seeking { since: t(20 * 60_000), quick: 0 });
     assert_eq!(p.heard_at, t(20 * 60_000));

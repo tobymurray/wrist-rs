@@ -72,10 +72,11 @@ pub(super) fn request(shadow: &mut Shadow<Said>, uart: Uart, request: Hr) {
     let want = match request {
         Hr::Show => return show_pm5(shadow, uart),
         Hr::Retry => {
-            if !shadow.retry(retried(SLOT), SLOT) {
-                return uart.write_line("[pm5] not stopped, so nothing to retry");
+            if shadow.retry(retried(SLOT), SLOT) {
+                show(RowerState::Connecting);
+            } else {
+                uart.write_line("[pm5] nothing to retry");
             }
-            show(RowerState::Connecting);
             return show_pm5(shadow, uart);
         }
         Hr::Off => None,

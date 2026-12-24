@@ -844,7 +844,8 @@ async fn strap_request(shadow: &mut Shadow<Said>, uart: Uart, hr: Hr) {
         Hr::Show => return show_hr(shadow, uart),
         Hr::Retry => {
             if !shadow.retry(retried(STRAP_SLOT), STRAP_SLOT) {
-                uart.write_line("[ble] hr: not stopped, so nothing to retry");
+                uart.write_line("[ble] hr: nothing to retry");
+                show_hr(shadow, uart);
             }
             return;
         }
