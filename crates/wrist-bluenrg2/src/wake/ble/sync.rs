@@ -29,7 +29,7 @@ impl Session {
     fn answer(&mut self) {
         while let Some(request) = self.watch.next_request() {
             match request {
-                // Only a phone past the requests it may have unanswered fills the queue.
+                // Full only for a phone past `wrist_sync_proto::link::QUEUE` requests unanswered.
                 Request::Ping(to) => {
                     let _ = self.watch.reply(to, Ok(Pong {}));
                 }
