@@ -451,40 +451,37 @@ fn main() -> ! {
     sleep::init();
     uart::track_sleep();
     busy::init();
-    let executor = EXECUTOR.init(Executor::new());
-    executor.run(|spawner| {
+    busy::run(EXECUTOR.init(Executor::new()), |tasks| {
         let buttons = ButtonLines {
             sw1: ExtiInput::new_async(p.PD4, p.EXTI4, Pull::Up, ExtiIrqs),
             sw3: ExtiInput::new_async(p.PA5, p.EXTI5, Pull::Up, ExtiIrqs),
             sw4: ExtiInput::new_async(p.PD8, p.EXTI8, Pull::Up, ExtiIrqs),
             sw2: ExtiInput::new_async(p.PD15, p.EXTI15, Pull::None, ExtiIrqs),
         };
-        // Open-drain from the PMIC and the USB-PD controller, with no pull-up on the board.
+        // The line has no other pull-up (`HARDWARE.md`, "Power-source detection").
         let pwr_int = ExtiInput::new_async(p.PG7, p.EXTI7, Pull::Up, ExtiIrqs);
-        spawn(spawner, "buttons", button_watch(buttons).unwrap());
+        tasks.buttons.spawn(button_watch(buttons).unwrap());
         glass::arm_lag_probe(glass::LAG_BOOT_S);
-        spawn(spawner, "lag", glass::lag_probe().unwrap());
-        spawn(spawner, "heartbeat", heartbeat(flash).unwrap());
-        spawn(spawner, "revert", update::revert_task(flash).unwrap());
-        spawn(spawner, "report", report(handoff, measured_hz, watchdog).unwrap());
-        spawn(spawner, "display", display(pwr_int).unwrap());
-        spawn(spawner, "haptic", haptic::serve().unwrap());
-        spawn(spawner, "alarm", alarm::run().unwrap());
-        spawn(spawner, "alarm-saves", alarm::saves().unwrap());
-        spawn(spawner, "workout", workout::record().unwrap());
-        spawn(spawner, "settings", settings::saves().unwrap());
-        spawn(spawner, "gnss", gnss::run(gnss::Pins {
+        tasks.lag.spawn(glass::lag_probe().unwrap());
+        tasks.heartbeat.spawn(heartbeat(flash).unwrap());
+        tasks.revert.spawn(update::revert_task(flash).unwrap());
+        tasks.report.spawn(report(handoff, measured_hz, watchdog).unwrap());
+        tasks.display.spawn(display(pwr_int).unwrap());
+        tasks.haptic.spawn(haptic::serve().unwrap());
+        tasks.alarm.spawn(alarm::run().unwrap());
+        tasks.alarm_saves.spawn(alarm::saves().unwrap());
+        tasks.workout.spawn(workout::record().unwrap());
+        tasks.settings.spawn(settings::saves().unwrap());
+        tasks.gnss.spawn(gnss::run(gnss::Pins {
             usart: p.USART2, tx: p.PA2, rx: p.PA3, en: gnss_en, wake: gnss_wake,
             tx_dma: p.GPDMA1_CH4, rx_dma: p.GPDMA1_CH5,
         }).unwrap());
         if let Some(pins) = usb {
-            spawn(spawner, "usb", console::service(pins, flash).unwrap());
+            tasks.usb.spawn(console::service(pins, flash).unwrap());
         }
-        spawn(spawner, "console", console::commands(flash).unwrap());
+        tasks.console.spawn(console::commands(flash).unwrap());
         #[cfg(feature = "ble")]
-        spawn(
-            spawner,
-            "ble",
+        tasks.ble.spawn(
             ble::run(
                 ble::Pins {
                     spi: p.SPI1,
@@ -513,11 +510,6 @@ bind_interrupts!(struct I2cIrqs {
 });
 
 static EXECUTOR: StaticCell<Executor> = StaticCell::new();
-
-fn spawn<S>(spawner: embassy_executor::Spawner, name: &'static str, token: embassy_executor::SpawnToken<S>) {
-    busy::name(token.id(), name);
-    spawner.spawn(token);
-}
 
 const _: () = assert!(lcd::WIDTH as usize == wrist_display::panel::LINES && lcd::HEIGHT as usize == wrist_display::panel::PIXELS);
 static FRAMEBUFFER: ConstStaticCell<[u8; (lcd::WIDTH * lcd::HEIGHT) as usize]> =
