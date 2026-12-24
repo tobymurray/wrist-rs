@@ -2,7 +2,7 @@
 //! when it built each command by hand.
 
 use bluenrg2::{permission, props};
-use wrist_ble::{BluetoothUuid, Cccd, ConnHandle, CharDecl, Permission, Props, ServerAttr, ServiceDecl, ATT_MAX_VALUE};
+use wrist_ble::{BluetoothUuid, Cccd, ConnHandle, CharDecl, Permission, Props, ServerAttr, ServiceDecl, Write, Writes, ATT_MAX_VALUE};
 use bluenrg2::hal::LinkStatus;
 use wrist_bluenrg2::gatt::{add_char, add_service, config_read, initial, read_config, records, set_value, Handles, Part, MAX_CHARS};
 use wrist_bluenrg2::wake::ble::server::{device_information, services, BATTERY_LEVEL, CONSOLE, RX, TX};
@@ -136,25 +136,27 @@ fn a_value_fits_one_attribute_or_is_refused() {
     assert_eq!(initial(0x20, 0x24, &CONSOLE.chars[0]), None, "RX starts empty");
 }
 
-fn decl(props: Props, write: Permission) -> CharDecl {
+fn decl(props: Props, write: Option<Write>) -> CharDecl {
     CharDecl { uuid: BluetoothUuid::from_u16(0x2A00), props, write, max_len: 20, value: &[] }
+}
+
+fn write(writes: Writes, permission: Permission) -> Write {
+    Write { writes, permission }
 }
 
 #[test]
 fn a_write_asks_for_the_permission_declared_and_a_read_for_none() {
     let security = |c: &CharDecl| add_char(1, c).map(|c| (c.params()[8], c.params()[9]));
-    assert_eq!(security(&decl(Props::WRITE, Permission::Open)), Some((0x00, 0x01)));
-    assert_eq!(security(&decl(Props::WRITE_WITHOUT_RESPONSE, Permission::Encrypted)), Some((0x20, 0x01)));
-    assert_eq!(security(&decl(Props::WRITE, Permission::Authenticated)), Some((permission::AUTHEN_WRITE | permission::ENCRY_WRITE, 0x01)));
-    assert_eq!(security(&decl(Props::NOTIFY, Permission::Authenticated)), Some((0x00, 0x00)), "nothing to write");
-    assert_eq!(security(&decl(Props::READ, Permission::Open)), Some((0x00, 0x00)));
-    assert_eq!(security(&decl(Props::READ, Permission::Encrypted)), Some((0x00, 0x00)), "nothing to write");
-    assert_eq!(security(&decl(Props::READ.with(Props::WRITE), Permission::Authenticated)), Some((permission::AUTHEN_WRITE | permission::ENCRY_WRITE, 0x01)));
+    assert_eq!(security(&decl(Props::NONE, Some(write(Writes::WithResponse, Permission::Open)))), Some((0x00, 0x01)));
+    assert_eq!(security(&decl(Props::NONE, Some(write(Writes::WithoutResponse, Permission::Encrypted)))), Some((0x20, 0x01)));
+    assert_eq!(security(&decl(Props::NONE, Some(write(Writes::WithResponse, Permission::Authenticated)))), Some((permission::AUTHEN_WRITE | permission::ENCRY_WRITE, 0x01)));
+    assert_eq!(security(&decl(Props::READ.with(Props::NOTIFY), None)), Some((0x00, 0x00)));
+    assert_eq!(security(&decl(Props::READ, Some(write(Writes::Both, Permission::Authenticated)))), Some((permission::AUTHEN_WRITE | permission::ENCRY_WRITE, 0x01)));
 }
 
 #[test]
 fn a_characteristic_is_declared_no_longer_than_a_value_can_be_set() {
-    let long = |max_len| add_char(1, &CharDecl { max_len, ..decl(Props::NOTIFY, Permission::Open) });
+    let long = |max_len| add_char(1, &CharDecl { max_len, ..decl(Props::NOTIFY, None) });
     assert!(long(244).is_some());
     assert!(long(245).is_none());
     assert!(long(u16::MAX).is_none());
@@ -162,21 +164,22 @@ fn a_characteristic_is_declared_no_longer_than_a_value_can_be_set() {
 
 #[test]
 fn each_property_is_sent_as_the_chips_bit() {
-    let bits = |p| add_char(1, &decl(p, Permission::Open)).unwrap().params()[7];
-    assert_eq!(bits(Props::READ), props::READ);
-    assert_eq!(bits(Props::WRITE_WITHOUT_RESPONSE), props::WRITE_WITHOUT_RESPONSE);
-    assert_eq!(bits(Props::WRITE), props::WRITE);
-    assert_eq!(bits(Props::NOTIFY), props::NOTIFY);
-    assert_eq!(bits(Props::INDICATE), props::INDICATE);
-    assert_eq!(bits(Props::WRITE.with(Props::NOTIFY)), props::WRITE | props::NOTIFY);
+    let bits = |p, w| add_char(1, &decl(p, w)).unwrap().params()[7];
+    assert_eq!(bits(Props::READ, None), props::READ);
+    assert_eq!(bits(Props::NONE, Some(write(Writes::WithoutResponse, Permission::Open))), props::WRITE_WITHOUT_RESPONSE);
+    assert_eq!(bits(Props::NONE, Some(write(Writes::WithResponse, Permission::Open))), props::WRITE);
+    assert_eq!(bits(Props::NONE, Some(write(Writes::Both, Permission::Open))), props::WRITE | props::WRITE_WITHOUT_RESPONSE);
+    assert_eq!(bits(Props::NOTIFY, None), props::NOTIFY);
+    assert_eq!(bits(Props::INDICATE, None), props::INDICATE);
+    assert_eq!(bits(Props::NOTIFY, Some(write(Writes::WithResponse, Permission::Open))), props::WRITE | props::NOTIFY);
 }
 
 #[test]
 fn a_service_counts_its_declaration_two_records_a_characteristic_and_each_descriptor() {
     static CHARS: [CharDecl; 3] = [
-        CharDecl { uuid: BluetoothUuid::from_u16(1), props: Props::READ, write: Permission::Open, max_len: 1, value: &[] },
-        CharDecl { uuid: BluetoothUuid::from_u16(2), props: Props::NOTIFY, write: Permission::Open, max_len: 1, value: &[] },
-        CharDecl { uuid: BluetoothUuid::from_u16(3), props: Props::INDICATE, write: Permission::Open, max_len: 1, value: &[] },
+        CharDecl { uuid: BluetoothUuid::from_u16(1), props: Props::READ, write: None, max_len: 1, value: &[] },
+        CharDecl { uuid: BluetoothUuid::from_u16(2), props: Props::NOTIFY, write: None, max_len: 1, value: &[] },
+        CharDecl { uuid: BluetoothUuid::from_u16(3), props: Props::INDICATE, write: None, max_len: 1, value: &[] },
     ];
     let s = ServiceDecl { name: "test", uuid: BluetoothUuid::from_u32(0x1234_5678), chars: &CHARS };
     assert_eq!(records(&s), 1 + 2 + 3 + 3);
@@ -189,7 +192,7 @@ fn a_service_counts_its_declaration_two_records_a_characteristic_and_each_descri
 #[test]
 fn the_handles_hold_what_fits() {
     let mut h = Handles::default();
-    let c = decl(Props::NOTIFY, Permission::Open);
+    let c = decl(Props::NOTIFY, None);
     for i in 0..MAX_CHARS {
         assert!(h.push(1, 2 + 3 * u16::try_from(i).unwrap(), &c));
     }
