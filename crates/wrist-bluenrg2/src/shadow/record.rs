@@ -712,7 +712,8 @@ pub struct DumpEnd {
 }
 
 impl DumpEnd {
-    const START: &str = "[ble] dump next ";
+    /// How the line starts, read or not.
+    pub const START: &str = "[ble] dump next ";
     const LOST: &str = " bytes lost";
     const REFUSED: &str = " records not kept while dumping";
     const DROPPED: &str = " lines dropped on the way";
@@ -776,7 +777,8 @@ impl DumpEnd {
 pub struct MirrorDropped(pub u32);
 
 impl MirrorDropped {
-    const START: &str = "[ble] trace lines dropped ";
+    /// How the line starts, read or not.
+    pub const START: &str = "[ble] trace lines dropped ";
 
     /// `[ble] trace lines dropped <n>`, without the line's end.
     ///

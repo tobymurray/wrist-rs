@@ -427,7 +427,8 @@ fn a_fixture_keeps_what_the_replay_reads_of_a_dump() {
     assert_eq!((whole.dumps, whole.dump_lost), (1, 4096));
     assert_eq!(wrist_ble_sim::fixture::keep(&line), Some(format!("125.119 {line}")));
     let unread = "1.000 [ble] dump next 18751 at 125.11, 4096 bytes lost";
-    assert_eq!(wrist_ble_sim::fixture::keep(unread).as_deref(), Some(unread), "kept for the replay to count unreadable");
+    assert_eq!(wrist_ble_sim::fixture::keep(unread).as_deref(), Some("1.000 [ble] dump next ?"), "kept for the replay to count unreadable");
+    assert_eq!(replay(&format!("{}1.000 [ble] dump next ?\n", fixture("watch-dump-cable.log"))).unreadable_records, 1);
     let mut dropped = String::new();
     MirrorDropped(7).write(&mut dropped).unwrap();
     assert_eq!(wrist_ble_sim::fixture::keep(&format!("1.000 {dropped}")), Some(format!("1.000 {dropped}")));

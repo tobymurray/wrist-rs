@@ -372,7 +372,11 @@ fn a_trace_line_the_replay_cannot_read_stays_unreadable() {
 #[test]
 fn a_garbled_count_of_dropped_lines_is_kept_and_counted() {
     let garbled = "1.000 [ble] trace lines dropped 3[ble] phone C2:3D:4E:5F:60:71 connected";
-    assert_eq!(keep(garbled).as_deref(), Some("1.000 [ble] trace lines dropped 3[ble] phone <address> connected"));
+    assert_eq!(keep(garbled).as_deref(), Some("1.000 [ble] trace lines dropped ?"));
+    for odd in ["1.000 [ble] trace lines dropped 3[trace] 5000 e 043E130100010000C23D4E5F60712", "1.000 [ble] trace lines dropped 3C2:3D:4E:5F:60:71"] {
+        assert_eq!(keep(odd).as_deref(), Some("1.000 [ble] trace lines dropped ?"), "{odd}");
+    }
+    assert_eq!(keep("1.000 [ble] dump next 40 at 0.007[trace] 5000 e 043E130100010000C23D4E5F60712").as_deref(), Some("1.000 [ble] dump next ?"));
     let base = read("traces/bluez-cable.log");
     let with = |line: &str| replay(&base.replacen("\n17.234 == ", &format!("\n{line}\n17.234 == "), 1));
     assert_eq!(with("11.900 [ble] trace lines dropped 3x").unreadable_records, 1);
@@ -380,13 +384,13 @@ fn a_garbled_count_of_dropped_lines_is_kept_and_counted() {
 }
 
 /// A `ble dump` line has no host stamp: it is kept, stamped with the watch's own milliseconds,
-/// and so are the recorder's goal records and the dump's last line; other unstamped text is not.
+/// and so are the recorder's goal records and the dump's last line, one unread at no time; other unstamped text is not.
 #[test]
 fn a_dumped_line_is_stamped_with_the_watchs_time() {
     assert_eq!(keep("[trace] 5 r").as_deref(), Some("0.005 [trace] 5 r"));
     assert_eq!(keep("[trace] 12345 G 03").as_deref(), Some("12.345 [trace] 12345 G 03"));
     assert_eq!(keep("[trace] 12345 g 0100").as_deref(), Some("12.345 [trace] 12345 g 0100"));
-    assert_eq!(keep("[ble] dump next 4973"), None);
+    assert_eq!(keep("[ble] dump next 4973").as_deref(), Some("0.000 [ble] dump next ?"));
     assert_eq!(keep("[ble] dump next 4973 at 12.345").as_deref(), Some("12.345 [ble] dump next 4973 at 12.345"));
 }
 
@@ -591,4 +595,17 @@ fn a_core_record_that_is_not_one_is_unreadable() {
     // A phone's record cut short of what the core writes, though its link reads.
     let short = &phone[..phone.len() - 6];
     assert_eq!(with(&format!("{gap}\n{short}")).unreadable_records, 1, "{short}");
+}
+
+/// A dumped line with no host stamp that cannot be read stands, at no time, as one that cannot.
+#[test]
+fn an_unstamped_line_that_cannot_be_read_stays_unreadable() {
+    for (line, kept) in [
+        ("[trace] 669100 e 04050", "0.000 [trace] ?"),
+        ("[ble] dump next 40 at 0.07", "0.000 [ble] dump next ?"),
+        ("[ble] trace lines dropped 3x", "0.000 [ble] trace lines dropped ?"),
+    ] {
+        assert_eq!(keep(line).as_deref(), Some(kept), "{line}");
+    }
+    assert_eq!(keep("[ble] connected"), None);
 }

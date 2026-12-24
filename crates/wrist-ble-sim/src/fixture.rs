@@ -29,16 +29,29 @@ pub fn fixture(capture: &str) -> String {
 /// their addresses replaced.
 #[must_use]
 pub fn keep(line: &str) -> Option<String> {
-    // A `ble dump` line has no host stamp: the watch's own milliseconds stand in for it.
+    // A `ble dump` line has no host stamp: the watch's own milliseconds stand in for it, and none
+    // for one that cannot be read.
     let dumped;
     let (stamp, text) = if let Some(l) = stamped(line) {
         (l.stamp, l.text.trim())
     } else {
-        let ms = Record::read(line).map(|r| r.ms).or_else(|| DumpEnd::read(line).map(|end| end.at_ms))?;
+        let text = line.trim();
+        let ms = Record::read(text).map(|r| r.ms).or_else(|| DumpEnd::read(text).map(|end| end.at_ms));
+        if ms.is_none() && !(text.starts_with("[trace] ") || MirrorDropped::is(text) || DumpEnd::is(text)) {
+            return None;
+        }
+        let ms = ms.unwrap_or_default();
         dumped = format!("{}.{:03}", ms / 1000, ms % 1000);
-        (dumped.as_str(), line.trim())
+        (dumped.as_str(), text)
     };
-    if MirrorDropped::is(text) || DumpEnd::is(text) || text.starts_with("== ") || text.starts_with("[update] ") {
+    // One that cannot be read stands as one, with none of its own text.
+    if MirrorDropped::is(text) {
+        return Some(if MirrorDropped::read(text).is_some() { format!("{stamp} {text}") } else { format!("{stamp} {}?", MirrorDropped::START) });
+    }
+    if DumpEnd::is(text) {
+        return Some(if DumpEnd::read(text).is_some() { format!("{stamp} {text}") } else { format!("{stamp} {}?", DumpEnd::START) });
+    }
+    if text.starts_with("== ") || text.starts_with("[update] ") {
         return Some(format!("{stamp} {}", scrub_addresses(text)));
     }
     if let Some(cmd) = text.strip_prefix(">> usb ") {
