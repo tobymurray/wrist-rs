@@ -288,7 +288,7 @@ fn usb_block_on(rcc: &mut Peri<'static, peripherals::RCC>) -> Result<(), &'stati
 
 /// The `OTG_HS` supplies up over a crystal and PLL1 already configured, or
 /// the block off again as [`usb_block_off`] leaves it.
-fn usb_supplies_on(rcc: &mut Peri<'static, peripherals::RCC>) -> Result<(), &'static str> {
+pub(crate) fn usb_supplies_on(rcc: &mut Peri<'static, peripherals::RCC>) -> Result<(), &'static str> {
     let ready = unsafe { crate::usb_power_ready() };
     if ready.is_err() {
         usb_block_off(rcc);
@@ -318,9 +318,11 @@ fn device_config() -> embassy_usb::Config<'static> {
 }
 
 /// The link for the life of the image: parked on battery, and rebuilt
-/// whenever [`watch_for_wedge`] finds it stuck.
+/// whenever [`watch_for_wedge`] finds it stuck. `up` is whether boot left the
+/// USB block on; a power-up that failed is tried again when external power next
+/// returns.
 #[embassy_executor::task]
-pub async fn service(mut pins: Pins, flash: &'static FlashMutex) -> ! {
+pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -> ! {
     let ep_out = EP_OUT.take();
     let config_desc = CONFIG_DESC.take();
     let bos_desc = BOS_DESC.take();
@@ -328,7 +330,9 @@ pub async fn service(mut pins: Pins, flash: &'static FlashMutex) -> ! {
     let uart = Uart::best_effort();
     let mut generation: u32 = 0;
     let mut changes = crate::power::changes();
-    let mut up = true;
+    if !up {
+        crate::power::wait_until_on_battery(&mut changes).await;
+    }
     loop {
         if crate::power::on_battery() && up {
             usb_block_off(&mut pins.rcc);
