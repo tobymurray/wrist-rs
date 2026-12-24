@@ -150,6 +150,8 @@ pub enum Event {
     Subscribed(bool),
     /// A procedure on the link failed or timed out.
     ProcedureFailed,
+    /// [`crate::RadioEvent::LinkBroken`], of the peripheral's link.
+    Broken,
     Reading(Reading),
     Busy(Conflict),
     Free,
@@ -261,10 +263,11 @@ impl Peripheral {
                     self.missing(now, link);
                 }
             }
-            (Stage::Linked { link, .. }, Event::ProcedureFailed) => {
+            (Stage::Linked { link, .. }, Event::ProcedureFailed | Event::Broken) => {
                 self.lost_since.get_or_insert(now);
                 self.drop_link(link, Then::Reconnect);
             }
+            (Stage::Live { link, .. }, Event::Broken) => self.broke_live(ctx, now, link),
             (Stage::Live { since, .. }, Event::Reading(r)) => {
                 let previous = self.last.map_or(since, |(at, _)| at.max(since));
                 if ctx.profile.silence == Silence::Fault && now.since(previous) > ctx.profile.quiet {
@@ -397,17 +400,28 @@ impl Peripheral {
         self.seek(now, 0);
     }
 
-    fn lost_live(&mut self, ctx: &Ctx<'_>, now: Instant) {
-        // An idle sensor's held link is its sign of life, as a reading is a strap's: the give-up,
-        // stopped while the link was held, counts from its loss, unless the link keeps dropping.
+    /// An idle sensor's held link is its sign of life, as a reading is a strap's: the give-up,
+    /// stopped while the link was held, counts from its loss, unless the link keeps dropping.
+    fn held(&mut self, ctx: &Ctx<'_>, now: Instant) {
         if ctx.profile.silence == Silence::Idle && !self.unstable(ctx.profile, now, true) {
             self.heard_at = now;
             self.linked_since_heard = false;
             self.slow_until = None;
         }
+    }
+
+    fn lost_live(&mut self, ctx: &Ctx<'_>, now: Instant) {
+        self.held(ctx, now);
         self.lost(now);
         // As in `dropped`: one past its give-up is not sought again.
         self.tick(ctx, now);
+    }
+
+    fn broke_live(&mut self, ctx: &Ctx<'_>, now: Instant, link: ConnHandle) {
+        self.held(ctx, now);
+        self.trouble(now);
+        self.lost_since.get_or_insert(now);
+        self.drop_link(link, Then::Reconnect);
     }
 
     fn missing(&mut self, now: Instant, link: ConnHandle) {

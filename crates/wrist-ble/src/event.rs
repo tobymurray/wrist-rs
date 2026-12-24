@@ -16,6 +16,8 @@ pub enum RadioEvent {
     /// `params` is `None` when the chip reports the link without its timing.
     LinkUp { link: ConnHandle, role: LeConnRole, peer: PeerAddr, params: Option<LinkParams> },
     LinkDown { link: ConnHandle, reason: Reason },
+    /// The chip's stack broke off the link's exchanges and may never end what is under way on it.
+    LinkBroken { link: ConnHandle },
     /// A parameter update completed, with an error too.
     Params { link: ConnHandle, result: Result<LinkParams, Failure> },
     /// The central answered this peripheral's parameter request, which ends it; an accepted one's

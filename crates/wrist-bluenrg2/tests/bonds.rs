@@ -1,7 +1,7 @@
 //! The watch's pairing and address, and the bond list read for `ble forget` and after a pairing.
 
 use bluenrg2::{AddrKind, Address, BdAddr};
-use wrist_bluenrg2::bonds::{another_bond, bond_kept, forget, resolvable, static_random_address, Dropped, Forget, Listing, MOST, PAIRING};
+use wrist_bluenrg2::bonds::{another_bond, bond_kept, forget, resolvable, static_random_address, Dropped, Forget, Identity, Listing, MOST, PAIRING};
 use wrist_bluenrg2::console::{address, parse_address};
 
 #[test]
@@ -71,17 +71,22 @@ fn forget_takes_only_the_bond_of_the_type_given_and_names_one_of_another() {
 
 #[test]
 fn a_pairing_is_bonded_only_when_the_bond_list_shows_it() {
-    let mac = [1, 0xEB, 0xDA, 0xC9, 0xB8, 0xA7, 0xC6];
-    let phone = [0, 0x5F, 0x4E, 0x3D, 0x2C, 0x1B, 0x0A];
-    let rpa = Address { kind: AddrKind::RANDOM, addr: BdAddr::new([1, 2, 3, 4, 5, 0x4A]) };
-    let one = [&[1u8][..], &phone].concat();
-    let two = [&[2u8][..], &phone, &mac].concat();
-    assert!(!bond_kept(&one, Some(1), rpa, None), "a pairing that kept no bond");
-    assert!(bond_kept(&two, Some(1), rpa, None), "a private address bonded under its identity");
-    assert!(!bond_kept(&two, Some(2), rpa, None), "a private address encrypting again proves nothing");
-    assert!(!bond_kept(&two, None, rpa, None));
-    assert!(bond_kept(&two, Some(2), Address { kind: AddrKind::PUBLIC, addr: BdAddr::new([0x5F, 0x4E, 0x3D, 0x2C, 0x1B, 0x0A]) }, None));
-    assert!(!bond_kept(&one, Some(2), rpa, None), "one forgotten since");
+    let one = Listing::new(&reply(&[1]));
+    let two = Listing::new(&reply(&[1, 2]));
+    assert!(!bond_kept(Some(&one), &one, None), "a pairing that kept no bond");
+    assert!(bond_kept(Some(&one), &two, None), "a private address bonded under its identity");
+    assert!(!bond_kept(Some(&two), &two, None), "a private address encrypting again proves nothing");
+    assert!(!bond_kept(None, &two, None));
+    assert!(bond_kept(Some(&two), &two, Some(central(2))));
+    assert!(!bond_kept(Some(&two), &one, None), "one forgotten since");
+}
+
+/// On a private address no bond's key resolves, a twin has no identity until it is listed.
+#[test]
+fn a_bond_replaced_by_its_twin_was_kept() {
+    let mut twin = reply(&[1, 2, 3]);
+    twin[1] = 0;
+    assert!(bond_kept(Some(&Listing::new(&reply(&[1, 2, 3]))), &Listing::new(&twin), None));
 }
 
 /// A `GET_BONDED_DEVICES` reply of test centrals `C0:B0:4D:00:00:nn` (random), `nn` each of `ids`.
@@ -212,11 +217,31 @@ fn a_private_address_is_resolved_and_matched_by_its_bytes() {
 
 #[test]
 fn a_re_pair_on_a_private_address_is_bonded_by_its_resolved_identity() {
+    let four = Listing::new(&reply(&[1, 2, 3, 4]));
+    assert!(!bond_kept(Some(&four), &four, None), "nothing new, the private address resolved to no bond");
+    assert!(bond_kept(Some(&four), &four, Some(central(2))));
+    assert!(!bond_kept(Some(&four), &four, Some(central(5))), "an identity no longer listed");
+}
+
+#[test]
+fn a_central_is_known_by_its_address_or_by_what_its_private_one_resolves_to() {
+    let four = Listing::new(&reply(&[1, 2, 3, 4]));
+    let mut bonded = Identity::of(central(3));
+    assert!(four.room_for(bonded.known()));
+    assert!(!bonded.take_due());
+    bonded.resolved(central(2));
+    assert_eq!(bonded, Identity::Known(central(3)));
+
     let rpa = Address { kind: AddrKind::RANDOM, addr: BdAddr::new([1, 2, 3, 4, 5, 0x4A]) };
-    let four = reply(&[1, 2, 3, 4]);
-    assert!(!bond_kept(&four, Some(4), rpa, None), "count unchanged, the private address not listed");
-    assert!(bond_kept(&four, Some(4), rpa, Some(central(2))));
-    assert!(!bond_kept(&four, Some(4), rpa, Some(central(5))), "an identity no longer listed");
+    let mut private = Identity::of(rpa);
+    assert_eq!(private.known(), None);
+    private.resolved(central(2));
+    assert_eq!(private, Identity::Due, "not asked yet");
+    assert!(private.take_due());
+    assert!(!private.take_due(), "asked once");
+    assert!(!four.room_for(private.known()), "until a bond's key resolves it");
+    private.resolved(central(2));
+    assert!(four.room_for(private.known()));
 }
 
 #[test]

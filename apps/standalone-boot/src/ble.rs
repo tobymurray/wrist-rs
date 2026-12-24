@@ -93,7 +93,7 @@ use wrist_ble::policy::tally::Tally;
 use wrist_ble::policy::Holder;
 use wrist_bluenrg2::shadow::verdict::Disagreement;
 use wrist_bluenrg2::shadow::{record, Mode, Observer, Recovery, Shadow, Unread, LOST};
-use wrist_bluenrg2::bonds::{self, Listing};
+use wrist_bluenrg2::bonds::{self, Identity, Listing};
 use wrist_bluenrg2::{client, commands, gatt};
 use wrist_bluenrg2::driver::{self, Driver, Got, Reply, Unanswered};
 use wrist_bluenrg2::snapshot::{Snap, Snapping};
@@ -361,12 +361,18 @@ impl Sink for OutSink {
     }
 }
 
-/// Empties [`OUT`] and forgets the line in hand.
+/// Empties [`OUT`] for another reader, the line in hand forgotten.
 fn clear_out() {
+    empty_out(|lines, _| lines.clear());
+}
+
+/// Empties [`OUT`]; `tell` gets the line in hand and whether [`OUT`] held output.
+fn empty_out(tell: impl FnOnce(&mut Lines<256>, bool)) {
     LINES.lock(|lines| {
+        let held = !OUT.is_empty();
         OUT.clear();
         if let Ok(mut l) = lines.try_borrow_mut() {
-            l.clear();
+            tell(&mut l, held);
         }
     });
     room_opened();
@@ -988,8 +994,6 @@ fn chip<'d>(
     driver
 }
 
-// Each flag is one piece of work an event left for the loop.
-#[allow(clippy::struct_excessive_bools)]
 /// What the driver keeps of a central's link.
 #[derive(Clone, Copy)]
 struct Central {
@@ -998,21 +1002,18 @@ struct Central {
     peer: bluenrg2::Address,
     /// The negotiated ATT MTU; notifications carry `mtu - 3`.
     mtu: usize,
-    /// Its private address is yet to be resolved.
-    resolve: bool,
-    /// The bond whose key resolved its private address.
-    identity: Option<bluenrg2::Address>,
+    identity: Identity,
 }
 
 impl Central {
     fn new(l: &PhoneLink) -> Self {
         let peer = bluenrg2::Address { kind: l.peer.kind, addr: l.peer.addr };
-        Self { link: l.link, since: l.since, peer, mtu: DEFAULT_MTU, resolve: bonds::resolvable(peer), identity: None }
+        Self { link: l.link, since: l.since, peer, mtu: DEFAULT_MTU, identity: Identity::of(peer) }
     }
 
-    /// Nothing negotiated or resolved since it came up.
+    /// Nothing negotiated since it came up.
     fn fresh(self) -> Self {
-        Self { mtu: DEFAULT_MTU, resolve: false, identity: None, ..self }
+        Self { mtu: DEFAULT_MTU, ..self }
     }
 }
 
@@ -1024,13 +1025,13 @@ struct Link<'d> {
     flash: &'static FlashMutex,
     /// The last console write, to spot one delivered twice.
     writes: Writes,
-    /// Deferred work raised by events, done from the main loop.
-    recount_bonds: bool,
+    /// The link of a pairing complete since the bonds were read last.
+    paired: Option<ConnHandle>,
     /// The bonds read last, to name any the chip drops at a disconnect.
     bonds: Option<Listing>,
     /// The bonds the core was told last.
     told: Option<Listing>,
-    /// A disconnect since the bonds were read last.
+    /// The bonds are to be read again.
     check_bonds: bool,
     /// The core's phone links as this driver last followed them, by their slots.
     centrals: [Option<Central>; MAX_PHONES],
@@ -1042,8 +1043,7 @@ struct Link<'d> {
     transfer: Option<crate::update::Session>,
     last_data: Instant,
     finish_transfer: bool,
-    /// The next console notification may go at this instant ([`CONSOLE_PACE`]).
-    console_at: Instant,
+    console_answered: Instant,
     battery: server::Battery,
     outbox: Outbox<{ server::CONSOLE_NOTIFY_LEN }>,
     scanner: scan::Scanner,
@@ -1088,7 +1088,7 @@ impl<'d> Link<'d> {
             uart,
             flash,
             writes: Writes::default(),
-            recount_bonds: false,
+            paired: None,
             bonds: None,
             told: None,
             check_bonds: false,
@@ -1099,7 +1099,7 @@ impl<'d> Link<'d> {
             transfer: None,
             last_data: Instant::from_ticks(0),
             finish_transfer: false,
-            console_at: Instant::from_ticks(0),
+            console_answered: Instant::from_ticks(0),
             battery: server::Battery::default(),
             outbox: Outbox::default(),
             scanner: scan::Scanner::default(),
@@ -1239,10 +1239,10 @@ impl Link<'_> {
         let one = Duration::from_ticks(1);
         let state = State {
             now: tick(Instant::now()),
-            work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.recount_bonds || self.check_bonds || self.centrals.iter().flatten().any(|c| c.resolve) || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || self.shadow.state().phones.wants_passkey().is_some() || self.storming() || self.shadow.chip_acting(),
+            work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.paired.is_some() || self.check_bonds || self.centrals.iter().flatten().any(|c| c.identity == Identity::Due) || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || self.shadow.state().phones.wants_passkey().is_some() || self.storming() || self.shadow.chip_acting(),
             transfer: self.transfer(),
             console: (self.chip.server().is_some() && MIRROR.load(Ordering::Relaxed))
-                .then(|| Console { pending: !OUT.is_empty() || self.outbox.pending(), next_at: tick(self.console_at) }),
+                .then(|| Console { pending: !OUT.is_empty() || self.outbox.pending(), next_at: tick(self.console_at()) }),
             abandon_at: self.transfer.as_ref().map(|_| tick(self.last_data + TRANSFER_IDLE + one)),
         };
         // The first tick at which `now_ms` reaches it.
@@ -1372,8 +1372,8 @@ impl Link<'_> {
             self.finish_transfer = false;
             if let Some(session) = self.transfer.take() {
                 // What queued while the mirror waited is stale; the result line must find room.
-                self.outbox.clear();
-                clear_out();
+                let missed = self.outbox.discard();
+                empty_out(|lines, held| lines.emptied(held || missed));
                 if let Err(why) = crate::update::finish_app(self.flash, session).await {
                     self.uart.write_str("[update] error: ");
                     self.uart.write_line(why);
@@ -1387,7 +1387,7 @@ impl Link<'_> {
             self.uart.write_line("[update] error: no data for 5 s; transfer abandoned");
         }
         for slot in Slot::ALL {
-            if self.centrals[slot.index()].as_mut().is_some_and(|c| core::mem::take(&mut c.resolve)) {
+            if self.centrals[slot.index()].as_mut().is_some_and(|c| c.identity.take_due()) {
                 self.resolve_peer(slot).await;
             }
         }
@@ -1397,8 +1397,8 @@ impl Link<'_> {
         if self.shadow.bonds_due() {
             self.list_bonds(Listed::Asked).await;
         }
-        if core::mem::take(&mut self.recount_bonds) {
-            self.list_bonds(Listed::Paired).await;
+        if let Some(link) = self.paired.take() {
+            self.list_bonds(Listed::Paired(link)).await;
         }
         if core::mem::take(&mut self.check_bonds) {
             self.list_bonds(Listed::Disconnected).await;
@@ -1642,12 +1642,17 @@ impl Link<'_> {
         }
     }
 
+    /// When the next console notification may go.
+    fn console_at(&self) -> Instant {
+        Instant::from_ticks(self.outbox.next_at(self.console_answered.as_ticks(), CONSOLE_PACE.as_ticks(), POOL_WAIT.as_ticks()))
+    }
+
     /// Console output to a subscribed central, one notification per pass.
     async fn console_tick(&mut self) {
         if self.chip.server().is_none() {
             return;
         }
-        if !MIRROR.load(Ordering::Relaxed) || self.transfer().quiet() || Instant::now() < self.console_at {
+        if !MIRROR.load(Ordering::Relaxed) || self.transfer().quiet() || Instant::now() < self.console_at() {
             return;
         }
         let Some(link) = self.console_link() else { return };
@@ -1671,7 +1676,7 @@ impl Link<'_> {
             None => Err(Unanswered::TooLong),
         };
         let lost = self.outbox.sent(answer);
-        self.console_at = Instant::now() + if self.outbox.waits_for_pool() { POOL_WAIT } else { CONSOLE_PACE };
+        self.console_answered = Instant::now();
         if lost {
             self.uart.write_line("[ble] a console notification was lost");
         }
@@ -1794,7 +1799,6 @@ impl Link<'_> {
         let params = &r.params[..r.len.min(r.params.len())];
         let now = Listing::new(params);
         let listed_before = self.bonds.replace(now);
-        let before = BONDED_READ.load(Ordering::Relaxed).then(|| BONDED.load(Ordering::Relaxed));
         BONDED.store(params[0], Ordering::Relaxed);
         BONDED_READ.store(true, Ordering::Relaxed);
         self.tell_bonds(now);
@@ -1820,8 +1824,10 @@ impl Link<'_> {
             self.uart.write_u32(u32::from(bonds::MOST));
             self.uart.write_line(" the chip keeps safely: a disconnect may drop the earliest; `ble forget <address>` some");
         }
-        if why == Listed::Paired && self.centrals.iter().flatten().any(|c| bonds::bond_kept(params, before, c.peer, c.identity)) {
-            self.uart.write_line("[ble] bonded");
+        if let Listed::Paired(link) = why {
+            if bonds::bond_kept(listed_before.as_ref(), &now, self.central(link).and_then(|c| c.identity.known())) {
+                self.uart.write_line("[ble] bonded");
+            }
         }
     }
 
@@ -1846,8 +1852,7 @@ impl Link<'_> {
     /// Whether a pairing with the central on `link` keeps the bonds within [`bonds::MOST`]; no
     /// while they are unread.
     fn room_for_bond(&self, link: ConnHandle) -> bool {
-        let c = self.central(link);
-        self.bonds.is_some_and(|b| b.room_for(c.map(|c| c.peer)) || c.and_then(|c| c.identity).is_some_and(|i| b.room_for(Some(i))))
+        self.bonds.is_some_and(|b| b.room_for(self.central(link).and_then(|c| c.identity.known())))
     }
 
     /// Reads back the subscription the chip restored from the bond on the console's encrypted link.
@@ -1895,7 +1900,9 @@ impl Link<'_> {
         let identity = self.bonds.and_then(|b| b.bond_at(BdAddr(addr)));
         // Still the same link.
         let Some(c) = self.centrals[slot.index()].as_mut().filter(|c| (c.link, c.peer) == (link, peer)) else { return };
-        c.identity = identity;
+        if let Some(bond) = identity {
+            c.identity.resolved(bond);
+        }
         self.uart.write_str("[ble] the central's private address resolves to ");
         if let Some(bond) = identity {
             self.uart.write_str("the bond of ");
@@ -1934,7 +1941,7 @@ impl Link<'_> {
             }
             return self.uart.write_line("");
         }
-        let another = |c: &Central| [Some(c.peer), c.identity].into_iter().flatten().any(|peer| bonds::another_bond(params, addr, peer));
+        let another = |c: &Central| c.identity.known().is_some_and(|peer| bonds::another_bond(params, addr, peer));
         let end = self.centrals.map(|c| c.filter(|c| !another(c)).map(|c| c.link));
         let mut p = [0u8; 7];
         p[0] = addr.kind.as_raw();
@@ -2374,6 +2381,7 @@ impl Link<'_> {
             self.withhold_connection = false;
             self.uart.write_line("[ble] probe: a connection withheld from the core, a lost read reported");
             if let Got::Packet { len, event } = got {
+                self.check_bonds = true;
                 self.lost_read();
                 return self.handle(&packet[..len], event);
             }
@@ -2392,6 +2400,9 @@ impl Link<'_> {
         if let (Got::Packet { len, .. } | Got::Boot { len, .. }, Some(t)) = (got, self.test.as_mut()) {
             t.saw(&packet[..len]);
         }
+        // A link's end or a pairing may be among them; a link still up is the same central's, as no
+        // handle is reused within a boot (HARDWARE.md).
+        self.check_bonds |= got.lost();
         match got {
             Got::Packet { len, event } => self.handle(&packet[..len], event),
             Got::Boot { reason, .. } => self.initialized(true, reason.unwrap_or(BootReason::new(0))),
@@ -2404,9 +2415,6 @@ impl Link<'_> {
             }
             Got::Event(RadioEvent::EventsLost(_)) => {
                 self.uart.write_line("[ble] the driver lost events");
-                // A link may have ended or begun unseen: its identity no longer admits a pairing.
-                self.centrals.iter_mut().flatten().for_each(|c| c.identity = None);
-                self.check_bonds = true;
                 self.lost_read();
             }
             Got::Event(e) => self.shadow.reported(now_ms(), e),
@@ -2455,6 +2463,7 @@ impl Link<'_> {
                 | RadioEvent::ChipReset(_)
                 | RadioEvent::Done(..)
                 | RadioEvent::LinkDown { .. }
+                | RadioEvent::LinkBroken { .. }
                 | RadioEvent::Params { .. }
                 | RadioEvent::ParamsAnswered { .. }
                 | RadioEvent::ParamsUnanswered { .. }
@@ -2661,7 +2670,7 @@ impl Link<'_> {
         clear_out();
         self.outbox = Outbox::default();
         self.finish_transfer = false;
-        self.recount_bonds = false;
+        self.paired = None;
     }
 
     /// A numeric comparison on a phone's link, refused with no room for its bond.
@@ -2741,13 +2750,13 @@ impl Link<'_> {
             // pairing for the phone, refuses it; the heart rate needs no encryption, so it is kept.
             VendorEvent::PairingComplete { handle, status, .. } if !self.is_phone(handle) && status.is_success() => {
                 strap_said(self.uart, handle, "paired", None);
-                self.recount_bonds = true;
+                self.paired = Some(handle);
             }
             VendorEvent::PairingComplete { handle, status, reason, .. } if !self.is_phone(handle) => strap_refused(self.uart, handle, status, reason),
-            VendorEvent::PairingComplete { status, reason, .. } => {
+            VendorEvent::PairingComplete { handle, status, reason, .. } => {
                 if status.is_success() {
                     self.uart.write_line("[ble] paired");
-                    self.recount_bonds = true;
+                    self.paired = Some(handle);
                 } else {
                     self.uart.write_str("[ble] pairing failed: ");
                     let _ = write!(Text(self.uart), "{}", console::pairing_failed(status, reason));
@@ -2765,13 +2774,9 @@ impl Link<'_> {
                 self.uart.write_u32(u32::try_from(mtu).unwrap_or(0));
                 self.uart.write_line("");
             }
-            VendorEvent::TxPoolAvailable { .. } if self.outbox.waits_for_pool() => {
-                self.outbox.pool_available();
-                self.console_at = Instant::now();
-            }
+            VendorEvent::TxPoolAvailable { .. } => self.outbox.pool_available(),
             // Nothing to do here: the driver reads these, a strap's for the core, or `handle` took the core's.
-            VendorEvent::TxPoolAvailable { .. }
-            | VendorEvent::NumericComparison { .. }
+            VendorEvent::NumericComparison { .. }
             | VendorEvent::AttributeModified { .. }
             | VendorEvent::BondLost
             | VendorEvent::FindByTypeValueResponse { .. }
@@ -2926,8 +2931,8 @@ fn write_address(uart: Uart, a: bluenrg2::Address) {
 enum Listed {
     /// Asked for, or after a bring-up or a forget.
     Asked,
-    /// After a pairing, to say whether it bonded; a disconnect may come before.
-    Paired,
+    /// After a pairing on the link, to say whether it bonded; a disconnect may come before.
+    Paired(ConnHandle),
     /// After a disconnect, at which the chip may drop bonds.
     Disconnected,
 }

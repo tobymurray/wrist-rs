@@ -29,17 +29,12 @@ pub enum Piece {
     Complete(u8),
     /// ATT's timeout passed with no answer.
     Timeout,
-    /// The chip's stack broke off the link's exchange: no answer or end follows.
-    Broken,
 }
 
 /// `ACI_HAL_FW_ERROR`'s vendor event code (ST's `bluenrg1_events.c`).
 pub const FW_ERROR: u16 = 0x0006;
 /// The error types whose data begins with the link's handle (ST's `bluenrg1_events.c`).
 const FW_ERROR_ON_LINK: [u8; 3] = [0x01, 0x02, 0x03];
-
-/// A broken exchange ends its procedure as its deadline would, at once.
-pub const BROKEN: Failure = Failure { kind: FailureKind::Timeout, native: FW_ERROR };
 
 /// The link `e` says the chip's stack broke off, if it is an `ACI_HAL_FW_ERROR` that names one.
 #[must_use]
@@ -171,7 +166,6 @@ impl Gathered {
             (_, Piece::Error(NOT_FOUND)) => self.not_found = true,
             (_, Piece::Error(e)) => return Some(Err(Failure { kind: FailureKind::PeerRejected, native: u16::from(e) })),
             (_, Piece::Timeout) => return Some(Err(Failure { kind: FailureKind::Timeout, native: 0 })),
-            (_, Piece::Broken) => return Some(Err(BROKEN)),
             (_, Piece::Complete(0)) => return Some(Ok(self.outcome())),
             // A discovery that ends on "not found" found nothing, whatever status the chip ends it with.
             (_, Piece::Complete(_)) if self.not_found => return Some(Ok(self.outcome())),

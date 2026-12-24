@@ -104,6 +104,7 @@ fn event(step: Step, p: &Peripheral, readings: bool) -> Option<Event> {
         Stage::Linked { .. } if roll < 13 => Event::ProcedureFailed,
         Stage::Linked { .. } => [Event::Secured(roll < 90), Event::Discovered(roll < 85), Event::Subscribed(roll < 90)][usize::from(pick % 3)],
         Stage::Live { .. } if roll < 6 => Event::LinkDown(link, reason),
+        Stage::Live { .. } if roll < 8 => Event::Broken,
         Stage::Live { .. } if readings => {
             let contact = if roll < 10 { Contact::Lost } else { Contact::Detected };
             Event::Reading(Reading { value: 60 + u16::from(pick), contact })

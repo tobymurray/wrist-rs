@@ -7,7 +7,7 @@ use wrist_ble::policy::phone::{Phones, ASK_TO_PAIR_AFTER};
 use wrist_ble::policy::status::{status, PhoneStatus};
 use wrist_ble::policy::Holder;
 use wrist_ble::{
-    AddrKind, BdAddr, ConnHandle, Duration, Instant, LeConnRole, LinkParams, LinkStatus, Op, OpId, Outcome, PairingEvent, PairingStep,
+    AddrKind, BdAddr, ConnHandle, DisconnectReason, Duration, Failure, FailureKind, Instant, LeConnRole, LinkParams, LinkStatus, Op, OpId, Outcome, PairingEvent, PairingStep,
     PeerAddr, RadioEvent, Reason, SixDigits, Snapshot,
 };
 use wrist_bluenrg2::shadow::menu::MENU;
@@ -462,4 +462,82 @@ fn a_lost_bond_after_a_resync_is_the_link_asked_to_pair() {
         h.radio(9_100, RadioEvent::BondLost);
         assert!(!h.ops.contains(&Op::AllowRebond(first())), "answered, {found:?}: {:?}", h.ops);
     }
+}
+
+/// The chip breaks off one phone's link: it alone is hung up, its unanswered ask not waited for,
+/// again after a refusal, and a link that later takes its handle is left alone.
+#[test]
+fn a_phone_whose_link_breaks_is_hung_up() {
+    let mut h = Harness::both();
+    h.radio(3_000, RadioEvent::ParamsAnswered { link: first(), accepted: true });
+    assert!(h.core.pending().is_some_and(|p| matches!(p.op, Op::UpdateParams(l, _) if l == second())), "{:?}", h.ops);
+    let hung_up = |h: &Harness, link| h.ops.iter().filter(|&&op| op == Op::Disconnect(link, DisconnectReason::RemoteUserTerminatedConn)).count();
+    assert_eq!(hung_up(&h, second()), 0);
+    let out = h.core.step(h.now, Input::Radio(RadioEvent::LinkBroken { link: second() }));
+    assert_eq!(out.op, Some(Op::Disconnect(second(), DisconnectReason::RemoteUserTerminatedConn)));
+    h.step(Input::Submitted(Err(Failure { kind: FailureKind::Busy, native: 0 })));
+    assert_eq!(hung_up(&h, second()), 0, "after the backoff");
+    h.run_to(5_000);
+    assert_eq!(hung_up(&h, second()), 1);
+    // Reported again with the hang-up on its way.
+    h.radio(5_010, RadioEvent::LinkBroken { link: second() });
+    assert_eq!(hung_up(&h, second()), 1);
+    h.down(5_100, second());
+    h.up(6_000, second(), 2);
+    h.encrypted(6_200, second());
+    h.run_to(120_000);
+    assert_eq!((hung_up(&h, first()), hung_up(&h, second())), (0, 1));
+    assert_eq!(h.core.state.phones.links().count(), 2);
+}
+
+fn hang_up() -> Op {
+    Op::Disconnect(first(), DisconnectReason::RemoteUserTerminatedConn)
+}
+
+/// The break comes ahead of the chip's answer to an ask of the link: the hang-up follows the answer.
+#[test]
+fn an_ask_answered_after_its_link_broke_is_not_waited_for() {
+    let mut h = Harness::new();
+    h.up(1_000, first(), 1);
+    h.now = Instant(1_200);
+    let asked = h.core.step(h.now, Input::Radio(RadioEvent::Encryption { link: first(), on: Ok(true) })).op;
+    assert!(matches!(asked, Some(Op::UpdateParams(l, _)) if l == first()), "{asked:?}");
+    assert_eq!(h.core.step(h.now, Input::Radio(RadioEvent::LinkBroken { link: first() })).op, None);
+    assert_eq!(h.core.step(h.now, Input::Submitted(Ok(OpId(100)))).op, Some(hang_up()));
+}
+
+/// An ask while the refused hang-up backs off would hold it back until the ask's own deadline.
+#[test]
+fn a_broken_link_is_asked_nothing_but_its_hang_up() {
+    for encrypts in [true, false] {
+        let mut h = Harness::new();
+        h.up(1_000, first(), 1);
+        h.run_to(1_000 + u64::from(ASK_TO_PAIR_AFTER.0) - 10);
+        assert_eq!(h.core.step(h.now, Input::Radio(RadioEvent::LinkBroken { link: first() })).op, Some(hang_up()));
+        h.ops.clear();
+        h.step(Input::Submitted(Err(Failure { kind: FailureKind::Busy, native: 0 })));
+        if encrypts {
+            h.encrypted(h.now.0, first());
+        }
+        h.run_to(h.now.0 + 5_000);
+        assert_eq!(h.ops, [hang_up()], "encrypts: {encrypts}");
+    }
+}
+
+/// The chip refuses the hang-up for want of the link, whose end no event reported: it has gone.
+#[test]
+fn a_broken_link_the_chip_no_longer_has_is_let_go() {
+    let mut h = Harness::both();
+    for link in [first(), second()] {
+        h.radio(3_000, RadioEvent::ParamsAnswered { link, accepted: true });
+    }
+    let mut op = h.core.step(h.now, Input::Radio(RadioEvent::LinkBroken { link: first() })).op;
+    let mut asked = 0;
+    while op == Some(hang_up()) && asked < 100 {
+        asked += 1;
+        op = h.core.step(h.now, Input::Submitted(Err(Failure { kind: FailureKind::NotConnected, native: 0 }))).op;
+    }
+    assert_eq!(asked, 1);
+    assert_eq!((h.core.state.holder(first()), h.core.state.radio.peripheral), (None, 1));
+    assert_eq!(h.core.state.holder(second()), Some(Holder::Phone(peer(2))));
 }

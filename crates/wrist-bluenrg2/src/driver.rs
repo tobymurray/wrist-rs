@@ -77,6 +77,14 @@ pub enum Got {
     Event(RadioEvent),
 }
 
+impl Got {
+    /// Whether events were lost, whoever lost them.
+    #[must_use]
+    pub const fn lost(&self) -> bool {
+        matches!(self, Self::Packet { event: Some(RadioEvent::EventsLost(_)), .. } | Self::Event(RadioEvent::EventsLost(_)))
+    }
+}
+
 pub struct Driver<'c, B, C, I, D, R, K> {
     transport: Transport<'c, B, C, I, D>,
     delay: D,

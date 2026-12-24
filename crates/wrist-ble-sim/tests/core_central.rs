@@ -943,6 +943,53 @@ fn an_idle_sensor_held_past_the_slow_searchs_end_is_looked_for_again() {
     assert!(p.slow_until.is_some_and(|u| u.0 > lost + u64::from(GIVE_UP.0)), "{p:?}");
 }
 
+/// No silence would show the break, and the give-up counts from it.
+#[test]
+fn an_idle_sensor_whose_link_breaks_is_hung_up_and_looked_for_again() {
+    let mut b = Bench::live_as(Power::Battery, &IDLE);
+    b.end(|op| matches!(op, Op::UpdateParams(..)), Ok(Outcome::Done));
+    let broke = 30 * MIN;
+    b.run_to(broke);
+    b.event(RadioEvent::LinkBroken { link: link() });
+    assert_eq!(b.last(), Some(Op::Disconnect(link(), wrist_ble::DisconnectReason::RemoteUserTerminatedConn)));
+    b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Reason::CONN_TERMINATED_BY_LOCAL_HOST });
+    assert!(matches!(b.stage(), Stage::Seeking { .. }), "{:?}", b.stage());
+    b.run_to(broke + u64::from(GIVE_UP.0) / 2);
+    b.found();
+}
+
+#[test]
+fn an_idle_sensor_whose_link_keeps_breaking_stops() {
+    let mut b = Bench::live_as(Power::Battery, &IDLE);
+    while b.now.0 < 20 * MIN && !matches!(b.stage(), Stage::Stopped(_)) {
+        let t = b.now.0 + 2_000;
+        b.run_to(t);
+        if matches!(b.stage(), Stage::Live { .. }) {
+            b.event(RadioEvent::LinkBroken { link: link() });
+            b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Reason::CONN_TERMINATED_BY_LOCAL_HOST });
+        }
+        if matches!(b.stage(), Stage::Seeking { .. }) && b.open.iter().any(|(_, op)| matches!(op, Op::Connect(..))) {
+            b.connected();
+            b.subscribed();
+        }
+    }
+    assert_eq!(b.stage(), Stage::Stopped(StopReason::KeptDropping));
+}
+
+/// The discovery under way is not waited for.
+#[test]
+fn a_link_that_breaks_as_it_is_set_up_is_hung_up() {
+    let mut b = Bench::linked(Power::Battery, &HEART_RATE);
+    b.event(RadioEvent::LinkBroken { link: ConnHandle::new(0x0805) });
+    assert!(matches!(b.stage(), Stage::Linked { .. }), "another link's");
+    b.event(RadioEvent::LinkBroken { link: link() });
+    assert_eq!(b.stage(), Stage::Dropping { link: link(), then: Then::Reconnect });
+    assert_eq!(b.last(), Some(Op::Disconnect(link(), wrist_ble::DisconnectReason::RemoteUserTerminatedConn)));
+    b.end(|op| matches!(op, Op::Discover(..)), Err(failure(FailureKind::NotConnected)));
+    b.lose();
+    assert!(matches!(b.stage(), Stage::Seeking { .. }), "{:?}", b.stage());
+}
+
 /// An idle sensor whose link drops moments after each subscription is failing, not at rest: it
 /// stops as kept dropping, as a strap that never reads does.
 #[test]

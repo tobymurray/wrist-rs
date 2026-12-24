@@ -154,7 +154,10 @@ impl Model for Peripherals {
                 radio(E::LinkDown(link(), Reason::CONN_FAILED_SYNCHRONIZATION_TIMEOUT));
                 radio(E::LinkDown(link(), Reason::CONN_TIMEOUT));
             }
-            Stage::Live { .. } => radio(E::LinkDown(link(), Reason::CONN_TIMEOUT)),
+            Stage::Live { .. } => {
+                radio(E::LinkDown(link(), Reason::CONN_TIMEOUT));
+                radio(E::Broken);
+            }
             _ => {}
         }
         if !s.busy {

@@ -276,6 +276,7 @@ impl Tally {
             | RadioEvent::ChipReset(_)
             | RadioEvent::Done(..)
             | RadioEvent::LinkUp { .. }
+            | RadioEvent::LinkBroken { .. }
             | RadioEvent::Params { .. }
             | RadioEvent::ParamsAnswered { .. }
             | RadioEvent::BondLost
