@@ -1,7 +1,8 @@
 //! The BlueNRG-2 on the link1 module (Sensor 1), driven by ST's ACI: the console and
 //! application updates over the air, for a bonded central only (`ble` feature).
 //!
-//! The radio is off until `ble on`, and `ble off` holds it in reset again; the choice is kept
+//! The radio is off until `ble on`, the chip asleep out of reset (`rest`), and `ble off` turns it
+//! off again; the choice is kept
 //! in flash (`settings`), so an image that arrived over the air comes back with its radio on.
 //! When on, the task resets the chip, gives it an address,
 //! brings up ST's GATT and GAP, and advertises as `UNA`.
@@ -23,7 +24,8 @@
 //! Pins: SPI1 `SCK` PG2, `MISO` PG3, `MOSI` PB5; `CS` PA15 as a GPIO; `BLE_RST_L` PA8
 //! (active low); `BLE_BOOT_SPI_IRQ` PA9, the chip's `DIO7`, which is both the transport's
 //! "data ready / slave ready" line and the bootloader-entry pin if high at reset, so it is an
-//! input with a pull-down and never driven. SPI1, CS and IRQ exist only while the radio is on.
+//! input with a pull-down and never driven. SPI1 and CS exist only while the radio is on, or is
+//! being turned off; IRQ is watched beside them and while the chip sleeps.
 //!
 //! The SPI handshake is `wrist_bluenrg2::transport`.
 //!
@@ -280,6 +282,10 @@ const STATE_ADVERTISING: u8 = Radio::Advertising as u8;
 const STATE_CONNECTED: u8 = Radio::Connected as u8;
 const STATE_FAILED: u8 = Radio::Failed as u8;
 static STATE: AtomicU8 = AtomicU8::new(STATE_OFF);
+/// The radio is off with the chip out of reset.
+static ASLEEP: AtomicBool = AtomicBool::new(false);
+/// Boots of its own a sleeping chip is read out of before it is held in reset instead.
+const OFF_WAKES: u32 = 3;
 /// The core's record has advertising that takes bonded centrals alone, all of them or one.
 static FILTERS: AtomicBool = AtomicBool::new(false);
 /// An encrypted link was up at some point this boot: a way to send the next image.
@@ -604,6 +610,7 @@ pub fn write_counts(uart: Uart) {
 async fn write_radio(uart: Uart) {
     uart.write_str("[ble] ");
     uart.write_str(match STATE.load(Ordering::Relaxed) {
+        STATE_OFF if ASLEEP.load(Ordering::Relaxed) => "off (chip asleep)",
         STATE_OFF => "off (chip in reset)",
         STATE_STARTING => "starting",
         STATE_IDLE => "up, not advertising",
@@ -954,7 +961,6 @@ async fn off_request(shadow: &mut Shadow<Said>, uart: Uart, request: Request) ->
 #[embassy_executor::task]
 pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
     let uart = Uart::best_effort();
-    // Held in reset from here on, except while the radio is on.
     let mut rst = Output::new(pins.rst, Level::Low, Speed::Low);
     let mut changes = crate::power::changes();
     let mut on = crate::settings::preferences().radio;
@@ -968,9 +974,35 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
         shadow.set_goals(now, shadow.goals());
         shown(&shadow.status(now), now);
     }
+    // Whether the chip is to sleep, once the radio is off and until `rest` has seen to it.
+    let mut settle = crate::modules::allowed(crate::modules::Slot::Link1).then_some(true);
+    let mut wakes = 0;
     loop {
         while !on {
-            on = off_request(shadow, uart, REQUESTS.receive().await).await;
+            if let Some(sleep) = settle.take() {
+                let mut chip = chip(
+                    (pins.spi.reborrow(), pins.sck.reborrow(), pins.miso.reborrow(), pins.mosi.reborrow()),
+                    (pins.cs.reborrow(), pins.irq.reborrow(), pins.irq_exti.reborrow()),
+                    (pins.tx_dma.reborrow(), pins.rx_dma.reborrow()),
+                    &mut rst,
+                );
+                rest(&mut chip, uart, sleep).await;
+            }
+            let woke = async {
+                if ASLEEP.load(Ordering::Relaxed) {
+                    ExtiInput::new_async(pins.irq.reborrow(), pins.irq_exti.reborrow(), Pull::Down, Irqs).wait_for_high().await;
+                } else {
+                    core::future::pending::<()>().await;
+                }
+            };
+            match select(REQUESTS.receive(), woke).await {
+                Either::First(request) => on = off_request(shadow, uart, request).await,
+                Either::Second(()) => {
+                    uart.write_line("[ble] off: the chip started by itself");
+                    wakes += 1;
+                    settle = Some(wakes < OFF_WAKES);
+                }
+            }
         }
         if !crate::modules::allowed(crate::modules::Slot::Link1) {
             uart.write_line("[ble] not started: link1 holds another module (`modules force link1` allows it)");
@@ -978,6 +1010,7 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
             on = false;
             continue;
         }
+        ASLEEP.store(false, Ordering::Relaxed);
         save_radio(true).await;
         let mut link = Link::new(
             chip(
@@ -1006,19 +1039,29 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
                 continue;
             }
         }
-        // `ble off`: the chip in reset first, then SPI1, CS and IRQ dropped back to analog.
         link.shadow_off();
         link.last_status();
         link.chip.hold();
         drop(link);
+        (settle, wakes) = (Some(true), 0);
         MIRROR.store(false, Ordering::Relaxed);
         ROOM.signal(());
         set_state(STATE_OFF);
         key_notice(KeyNotice::clear);
         save_radio(false).await;
-        uart.write_line("[ble] off: chip held in reset");
         on = false;
     }
+}
+
+/// The radio off: the chip reset and left asleep out of reset if `sleep` and it comes up idle
+/// (`Driver::sleep`), else held in reset.
+async fn rest(chip: &mut Chip<'_>, uart: Uart, sleep: bool) {
+    let asleep = sleep && chip.sleep(&mut [0; transport::MAX_READ]).await;
+    if !asleep {
+        chip.hold();
+    }
+    ASLEEP.store(asleep, Ordering::Relaxed);
+    uart.write_line(if asleep { "[ble] off: chip asleep, out of reset" } else { "[ble] off: chip held in reset" });
 }
 
 async fn save_radio(on: bool) {

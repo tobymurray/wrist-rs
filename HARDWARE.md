@@ -272,6 +272,17 @@ extra pixels are simply more panel under the glass on one side, and they stay bl
 What a `ble` build ([`apps/standalone-boot/src/ble.rs`](apps/standalone-boot/src/ble.rs)) relies on, all **MEASURED** on one watch with
 the link1 module `BLUENRG2` rev 1.3, from Linux (BlueZ 5.87) unless a row says otherwise.
 
+**Radio off.** The module pulls `BLE_RST_L` to `1V8` through 10 kΩ and `BLE_BOOT_SPI_IRQ` to
+ground through 1 kΩ (UNAlink_BLUENRG2 Rev 1.4 sheet 3, `R1` and `R3`): reset held low costs
+180 µA, and an event left unread 1.8 mA. So with the radio off a `ble` build resets the chip,
+reads its `ACI_BLUE_INITIALIZED` and leaves it out of reset with IRQ low
+(`wrist_bluenrg2::driver::Driver::sleep`), watching IRQ in case it restarts; a chip that does not
+come up so is held in reset, as it is after a fault and in a build without `ble`. Out of reset
+and given no command the stack has nothing on air (PM0257 Rev 4 §3.1: nothing runs before
+`ACI_GAP_INIT`) and ST's application loop sleeps on the 32 kHz oscillator (the same section;
+DS12166 Rev 10 §3.4.1.4, and 0.9 to 2.1 µA in its supply current table). **LIKELY**: neither
+that the DTM firmware sleeps before it is initialised nor the current is measured.
+
 | Fact | Evidence |
 |---|---|
 | ST's network-coprocessor stack answers: HCI version 11, LMP 11, manufacturer `0x0030` (ST), firmware build 2353 | `ble version` after `ble on` |
@@ -713,7 +724,8 @@ At boot ([`apps/standalone-boot/src/park.rs`](apps/standalone-boot/src/park.rs),
 - **The eMMC.** The bootloader hands over with it powered and SDMMC1 clocked (about 3 mA,
   above). SDMMC1 is powered off and its clock gated, its six lines set to analog so the
   card cannot be back-powered through its I/O, and `EMMC_EN` (PD10) driven low.
-- **Every module but the display.** Held low: `BLE_RST_L` (PA8), `GNSS_EN` (PG5) and
+- **Every module but the display.** Held low: `BLE_RST_L` (PA8; a `ble` build leaves it to
+  `ble.rs`, "The Bluetooth module"), `GNSS_EN` (PG5) and
   `WAKE_HOST_TO_GNSS` (PD1), `SENSORBODY_RST_L` (PF13) and the body slot's CS (PG12),
   `ALTIMETER_EN` (PG0), `HAPTIC_RST_N` (PF2), `BUZZER_EN1/2` (PB9, PD5). Each is a
   core-board enable or a slot's active-low reset, so low is safe whatever module is fitted.
