@@ -136,20 +136,20 @@ fn a_value_fits_one_attribute_or_is_refused() {
     assert_eq!(initial(0x20, 0x24, &CONSOLE.chars[0]), None, "RX starts empty");
 }
 
-fn decl(props: Props, permission: Permission) -> CharDecl {
-    CharDecl { uuid: BluetoothUuid::from_u16(0x2A00), props, permission, max_len: 20, value: &[] }
+fn decl(props: Props, write: Permission) -> CharDecl {
+    CharDecl { uuid: BluetoothUuid::from_u16(0x2A00), props, write, max_len: 20, value: &[] }
 }
 
 #[test]
-fn a_write_asks_for_the_permission_declared_and_a_read_only_open() {
+fn a_write_asks_for_the_permission_declared_and_a_read_for_none() {
     let security = |c: &CharDecl| add_char(1, c).map(|c| (c.params()[8], c.params()[9]));
     assert_eq!(security(&decl(Props::WRITE, Permission::Open)), Some((0x00, 0x01)));
     assert_eq!(security(&decl(Props::WRITE_WITHOUT_RESPONSE, Permission::Encrypted)), Some((0x20, 0x01)));
     assert_eq!(security(&decl(Props::WRITE, Permission::Authenticated)), Some((permission::AUTHEN_WRITE | permission::ENCRY_WRITE, 0x01)));
     assert_eq!(security(&decl(Props::NOTIFY, Permission::Authenticated)), Some((0x00, 0x00)), "nothing to write");
     assert_eq!(security(&decl(Props::READ, Permission::Open)), Some((0x00, 0x00)));
-    assert_eq!(security(&decl(Props::READ, Permission::Encrypted)), None);
-    assert_eq!(security(&decl(Props::READ.with(Props::WRITE), Permission::Authenticated)), None);
+    assert_eq!(security(&decl(Props::READ, Permission::Encrypted)), Some((0x00, 0x00)), "nothing to write");
+    assert_eq!(security(&decl(Props::READ.with(Props::WRITE), Permission::Authenticated)), Some((permission::AUTHEN_WRITE | permission::ENCRY_WRITE, 0x01)));
 }
 
 #[test]
@@ -174,9 +174,9 @@ fn each_property_is_sent_as_the_chips_bit() {
 #[test]
 fn a_service_counts_its_declaration_two_records_a_characteristic_and_each_descriptor() {
     static CHARS: [CharDecl; 3] = [
-        CharDecl { uuid: BluetoothUuid::from_u16(1), props: Props::READ, permission: Permission::Open, max_len: 1, value: &[] },
-        CharDecl { uuid: BluetoothUuid::from_u16(2), props: Props::NOTIFY, permission: Permission::Open, max_len: 1, value: &[] },
-        CharDecl { uuid: BluetoothUuid::from_u16(3), props: Props::INDICATE, permission: Permission::Open, max_len: 1, value: &[] },
+        CharDecl { uuid: BluetoothUuid::from_u16(1), props: Props::READ, write: Permission::Open, max_len: 1, value: &[] },
+        CharDecl { uuid: BluetoothUuid::from_u16(2), props: Props::NOTIFY, write: Permission::Open, max_len: 1, value: &[] },
+        CharDecl { uuid: BluetoothUuid::from_u16(3), props: Props::INDICATE, write: Permission::Open, max_len: 1, value: &[] },
     ];
     let s = ServiceDecl { name: "test", uuid: BluetoothUuid::from_u32(0x1234_5678), chars: &CHARS };
     assert_eq!(records(&s), 1 + 2 + 3 + 3);

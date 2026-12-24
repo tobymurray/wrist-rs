@@ -48,17 +48,16 @@ pub fn add_service(s: &ServiceDecl) -> Option<Command> {
 }
 
 /// `ACI_GATT_ADD_CHAR` for `c` in the service at `service`, its value variable up to its length
-/// and every write reported; `None` for a readable characteristic that is not open, since no
-/// command here sets a read permission, or for a length past [`ATT_MAX_VALUE`], which [`set_value`]
-/// would refuse.
+/// and every write reported; `None` for a length past [`ATT_MAX_VALUE`], which [`set_value`] would
+/// refuse.
 #[must_use]
 pub fn add_char(service: u16, c: &CharDecl) -> Option<Command> {
     let (kind, bytes, n) = uuid(&c.uuid);
     let bytes = &bytes[..n];
-    if (c.props.has(Props::READ) && c.permission != Permission::Open) || usize::from(c.max_len) > ATT_MAX_VALUE {
+    if usize::from(c.max_len) > ATT_MAX_VALUE {
         return None;
     }
-    let security = match c.permission {
+    let security = match c.write {
         _ if !writable(c) => permission::NONE,
         Permission::Open => permission::NONE,
         Permission::Encrypted => permission::ENCRY_WRITE,

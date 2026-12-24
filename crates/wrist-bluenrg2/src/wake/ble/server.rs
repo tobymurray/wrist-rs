@@ -32,7 +32,7 @@ const fn string(uuid: u16, value: &'static [u8]) -> CharDecl {
     let len = if value.len() < MAX_STRING { value.len() } else { MAX_STRING };
     #[allow(clippy::cast_possible_truncation, reason = "at most MAX_STRING")]
     let max_len = len as u16;
-    CharDecl { uuid: BluetoothUuid::from_u16(uuid), props: Props::READ, permission: Permission::Open, max_len, value }
+    CharDecl { uuid: BluetoothUuid::from_u16(uuid), props: Props::READ, write: Permission::Open, max_len, value }
 }
 
 /// Device Information (Bluetooth SIG assigned numbers): manufacturer, model, and `firmware`.
@@ -44,7 +44,7 @@ pub const fn device_information(firmware: &'static [u8]) -> [CharDecl; 3] {
 pub const DEVICE_INFORMATION: BluetoothUuid = BluetoothUuid::from_u16(0x180A);
 
 /// The console: the central writes commands and image bytes to RX, and the watch notifies its
-/// output on TX; RX's properties and permission are measured in HARDWARE.md's Bluetooth module.
+/// output on TX; RX's properties and write permission are measured in HARDWARE.md's Bluetooth module.
 pub const CONSOLE: ServiceDecl = ServiceDecl {
     name: "console",
     uuid: nus(0x01),
@@ -52,11 +52,11 @@ pub const CONSOLE: ServiceDecl = ServiceDecl {
         CharDecl {
             uuid: nus(0x02),
             props: Props::WRITE.with(Props::WRITE_WITHOUT_RESPONSE),
-            permission: Permission::Authenticated,
+            write: Permission::Authenticated,
             max_len: CONSOLE_MAX_LEN,
             value: &[],
         },
-        CharDecl { uuid: nus(0x03), props: Props::NOTIFY, permission: Permission::Open, max_len: CONSOLE_MAX_LEN, value: &[] },
+        CharDecl { uuid: nus(0x03), props: Props::NOTIFY, write: Permission::Open, max_len: CONSOLE_MAX_LEN, value: &[] },
     ],
 };
 
@@ -66,7 +66,7 @@ pub const BATTERY: ServiceDecl = ServiceDecl {
     chars: &[CharDecl {
         uuid: BluetoothUuid::from_u16(battery::Level::UUID),
         props: Props::READ.with(Props::NOTIFY),
-        permission: Permission::Open,
+        write: Permission::Open,
         max_len: 1,
         value: &[],
     }],

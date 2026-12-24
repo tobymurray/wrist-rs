@@ -51,7 +51,7 @@ impl Props {
     }
 }
 
-/// What a peer must have done before it may read or write a characteristic.
+/// What a peer must have done before it may write a characteristic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Permission {
     Open,
@@ -64,7 +64,8 @@ pub enum Permission {
 pub struct CharDecl {
     pub uuid: BluetoothUuid,
     pub props: Props,
-    pub permission: Permission,
+    /// Who may write it; anyone may read it.
+    pub write: Permission,
     pub max_len: u16,
     /// What it holds from the start; empty for none.
     pub value: &'static [u8],
