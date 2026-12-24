@@ -355,6 +355,25 @@ class Tool(unittest.TestCase):
         self.restore()
         self.assertEqual(self.get(), self.stock)
 
+    def test_a_damaged_manifest_or_journal_is_refused(self):
+        self.backup()
+        manifest = os.path.join(self.dir, wb.MANIFEST)
+        whole = self.get(manifest)
+        for damaged in (whole[:len(whole) // 2], b'[]', b'{"region": "usr"}', b'\xff',
+                        whole.replace(b'"serial"', b'"cereal"')):
+            with self.subTest(damaged[:20]):
+                with open(manifest, 'wb') as f:
+                    f.write(damaged)
+                self.refused('manifest', self.quiet, wb.verify, self.dir, self.drive)
+                self.refused('manifest', self.restore)
+        self.dir = os.path.join(self.tmp.name, 'cut')
+        with self.cut_after(3), self.assertRaises(Cut):
+            self.backup()
+        for damaged in (b'{"region"\n', b'\xff\n'):
+            with open(os.path.join(self.dir, wb.JOURNAL), 'wb') as f:
+                f.write(damaged)
+            self.refused('damaged', self.backup)
+
     def test_a_finished_backup_is_not_overwritten(self):
         self.backup()
         self.refused('already holds', self.backup)
