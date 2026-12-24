@@ -716,6 +716,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3c8dda44ff03a2f238717214da50f65d5a53b45cd213a7370424ffdb6fae815"
 
 [[package]]
+name = "micropb"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "804b06097fe311511d3e76c73134c557ba225c10d89ff1a8d6f84af1f17260aa"
+dependencies = [
+ "heapless",
+ "num-traits",
+]
+
+[[package]]
 name = "mutex"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1145,6 +1155,7 @@ dependencies = [
  "embedded-hal-async",
  "gatt-values",
  "wrist-ble",
+ "wrist-sync-proto",
 ]
 
 [[package]]
@@ -1189,6 +1200,14 @@ version = "0.0.0"
 dependencies = [
  "wrist-flash",
  "wrist-logic",
+]
+
+[[package]]
+name = "wrist-sync-proto"
+version = "0.0.0"
+dependencies = [
+ "heapless",
+ "micropb",
 ]
 
 [[package]]

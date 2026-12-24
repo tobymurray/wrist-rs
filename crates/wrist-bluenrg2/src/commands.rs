@@ -19,7 +19,7 @@ pub const CONNECT_PEER: core::ops::Range<usize> = 5..11;
 /// The central's pairing request: handle, force rebond (ST's `bluenrg1_gap_aci.h`).
 pub const ACI_GAP_SEND_PAIRING_REQ: u16 = 0xFC9F;
 
-/// Connectable advertising with no data, so no name until [`name_on_air`] adds it: interval min
+/// Connectable advertising with no data, so no name until [`data_on_air`] adds it: interval min
 /// and max, own address type, filter policy (ST's `bluenrg1_gap_aci.h`). `ACI_GAP_SET_DISCOVERABLE` refuses a filter
 /// (HARDWARE.md).
 pub const ACI_GAP_SET_UNDIRECTED_CONNECTABLE: u16 = 0xFC8C;
@@ -36,12 +36,27 @@ const LOW_DUTY_DIRECTED: u8 = 0x04;
 /// its length, then the data (ST's `bluenrg1_gap_aci.h`).
 pub const ACI_GAP_UPDATE_ADV_DATA: u16 = 0xFC8E;
 
-/// The command that puts `name` on air as the complete local name, after advertising that
-/// carries none; `None` for a name longer than [`MAX_NAME`].
+const SERVICE_AD_LEN: u8 = 17;
+
+/// The sync service's UUID as AD data: an incomplete list, since the console's 128-bit UUID goes
+/// unlisted.
+const SERVICE_AD: [u8; SERVICE_AD_LEN as usize] = {
+    let uuid = wrist_sync_proto::SERVICE.to_le_bytes();
+    let mut ad = [ad::UUID128_INCOMPLETE; SERVICE_AD_LEN as usize];
+    let mut i = 0;
+    while i < uuid.len() {
+        ad[i + 1] = uuid[i];
+        i += 1;
+    }
+    ad
+};
+
+/// The command that puts `name`, as the complete local name, and the sync service's UUID on air,
+/// after advertising that carries neither; `None` for a name longer than [`MAX_NAME`].
 #[must_use]
-pub fn name_on_air(name: &[u8]) -> Option<Command> {
-    let ad_len = u8::try_from(name.len() + 1).ok().filter(|_| name.len() <= MAX_NAME)?;
-    Command::new(ACI_GAP_UPDATE_ADV_DATA, &[&[ad_len + 1, ad_len, ad::NAME_COMPLETE], name])
+pub fn data_on_air(name: &[u8]) -> Option<Command> {
+    let name_len = u8::try_from(name.len() + 1).ok().filter(|_| name.len() <= MAX_NAME)?;
+    Command::new(ACI_GAP_UPDATE_ADV_DATA, &[&[name_len + 1 + SERVICE_AD_LEN + 1, name_len, ad::NAME_COMPLETE], name, &[SERVICE_AD_LEN], &SERVICE_AD])
 }
 
 /// Scan and connection requests taken only from the whitelist (Core Vol 4 Part E §7.8.5).
@@ -80,8 +95,9 @@ pub fn resolves(opcode: u16) -> bool {
 
 const RESOLVE: u16 = LeSetAddrResolutionEnable::OPCODE.to_raw();
 
-/// The longest complete local name the chip's advertisement holds beside its flags and TX power (PM0257 Table 43).
-pub const MAX_NAME: usize = 31 - 3 - 3 - 2;
+/// The longest complete local name the chip's advertisement holds beside its flags, TX power
+/// (PM0257 Table 43) and the sync service's UUID.
+pub const MAX_NAME: usize = 31 - 3 - 3 - (1 + SERVICE_AD_LEN as usize) - 2;
 
 /// The longest parameters a command carries: their length is one byte (Core Vol 4 Part E §5.4.1).
 pub const MAX_PARAMS: usize = 255;
@@ -351,8 +367,8 @@ fn carried(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnRole>
         Op::Bonds(BondOp::Resolve) => Carrier::ResolveBonds.command(&[]),
         Op::Advertise(Some(p)) if p.connectable() && name.len() <= MAX_NAME => {
             let name_len = u8::try_from(name.len() + 1).ok()?;
-            // Interval min and max, own address type, filter policy, the name as AD data, no
-            // service UUIDs, no slave connection interval.
+            // Interval min and max, own address type, filter policy, the name as AD data, the
+            // sync service's UUID, no slave connection interval.
             Carrier::Advertise.command(
                 &[
                     &[adv_type::ADV_IND],
@@ -360,7 +376,9 @@ fn carried(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnRole>
                     &p.interval.max().as_u16().to_le_bytes(),
                     &[AddrKind::RANDOM.as_raw(), adv_filter_policy::NO_FILTER, name_len, ad::NAME_COMPLETE],
                     name,
-                    &[0, 0, 0, 0, 0],
+                    &[SERVICE_AD_LEN],
+                    &SERVICE_AD,
+                    &[0, 0, 0, 0],
                 ],
             )
         }

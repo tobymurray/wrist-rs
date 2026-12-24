@@ -65,6 +65,15 @@ fn op_of(opcode: u16, p: &[u8]) -> Option<Op> {
     })
 }
 
+/// `ACI_GAP_SET_DISCOVERABLE` recorded before the watch advertised the sync service, with it.
+fn advertising_the_service(opcode: u16, params: &[u8]) -> Vec<u8> {
+    let uuids = 7 + 1 + usize::from(params.get(7).copied().unwrap_or(0));
+    if opcode != 0xFC83 || params.get(uuids) != Some(&0) {
+        return params.to_vec();
+    }
+    [&params[..uuids], &SERVICE_AD, &params[uuids + 1..]].concat()
+}
+
 #[test]
 fn every_command_the_driver_sent_is_what_its_operation_encodes_to() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../wrist-ble-sim/fixtures/traces");
@@ -81,7 +90,8 @@ fn every_command_the_driver_sent_is_what_its_operation_encodes_to() {
             assert_eq!(usize::from(packet[3]), params.len(), "{}: {line}", path.display());
             let Some(op) = op_of(opcode, params) else { continue };
             let c = command_for(&op, NAME, &Translator::new(INFO)).unwrap_or_else(|| panic!("{}: nothing for {op:?}", path.display()));
-            assert_eq!((c.opcode, c.params()), (opcode, params), "{}: {op:?}", path.display());
+            let params = advertising_the_service(opcode, params);
+            assert_eq!((c.opcode, c.params()), (opcode, &params[..]), "{}: {op:?}", path.display());
             *checked.entry(opcode).or_default() += 1;
         }
     }
@@ -94,6 +104,17 @@ fn advertising_gives_its_interval_min_then_max() {
     let range = AdvParams { interval: wrist_ble::AdvInterval::new(160, 1636).unwrap(), admits: Some(Admits::Anyone) };
     let c = command(&Op::Advertise(Some(range)), NAME, |_| Some(LeConnRole::Peripheral), None).unwrap();
     assert_eq!(c.params()[..5], [0x00, 0xA0, 0x00, 0x64, 0x06]);
+}
+
+/// The name as the complete local name, then the sync service's UUID, then no connection interval.
+#[test]
+fn discoverable_advertising_carries_the_name_and_the_sync_service() {
+    let open = AdvParams { interval: wrist_ble::AdvInterval::new(160, 160).unwrap(), admits: Some(Admits::Anyone) };
+    let c = command(&Op::Advertise(Some(open)), b"UNA", |_| Some(LeConnRole::Peripheral), None).unwrap();
+    assert_eq!(c.params()[7..12], [4, 0x09, b'U', b'N', b'A']);
+    assert_eq!(c.params()[12] as usize, SERVICE_AD.len() - 1);
+    assert_eq!(c.params()[13..30], SERVICE_AD[1..]);
+    assert_eq!(c.params()[30..], [0, 0, 0, 0]);
 }
 
 /// As `ACI_GAP_SET_UNDIRECTED_CONNECTABLE` took it on the watch: the intervals, the static random
@@ -127,15 +148,20 @@ fn only_advertising_to_bonded_centrals_filters() {
     assert_eq!([None, Some(Admits::Anyone), Some(Admits::Bonded), Some(one)].map(|w| read(at(w))), [(false, false), (true, false), (true, true), (true, false)]);
 }
 
-/// As `ACI_GAP_UPDATE_ADV_DATA` took it on the watch after the filtered start: the data's length,
-/// then the name as the complete local name, which hosts then saw.
+/// The sync service's UUID as an incomplete list of 128-bit UUIDs, little-endian.
+const SERVICE_AD: [u8; 18] =
+    [0x11, 0x06, 0x94, 0x1C, 0xDE, 0x14, 0x29, 0x7E, 0xF6, 0x85, 0x18, 0x47, 0x71, 0x09, 0x01, 0x00, 0x8A, 0xE3];
+
+/// As `ACI_GAP_UPDATE_ADV_DATA` took the name on the watch after the filtered start: the data's
+/// length, then the name as the complete local name, which hosts then saw; then the sync service.
 #[test]
-fn the_name_goes_on_air_after_advertising_that_carries_none() {
-    let c = wrist_bluenrg2::commands::name_on_air(b"UNA").unwrap();
-    assert_eq!((c.opcode, c.params()), (0xFC8E, &[0x05, 0x04, 0x09, b'U', b'N', b'A'][..]));
+fn the_name_and_service_go_on_air_after_advertising_that_carries_neither() {
+    let c = wrist_bluenrg2::commands::data_on_air(b"UNA").unwrap();
+    assert_eq!((c.opcode, &c.params()[..6]), (0xFC8E, &[23, 0x04, 0x09, b'U', b'N', b'A'][..]));
+    assert_eq!(c.params()[6..], SERVICE_AD);
     let longest = [b'x'; wrist_bluenrg2::commands::MAX_NAME];
-    assert_eq!(wrist_bluenrg2::commands::name_on_air(&longest).map(|c| c.params().len()), Some(longest.len() + 3));
-    assert!(wrist_bluenrg2::commands::name_on_air(&[b'x'; wrist_bluenrg2::commands::MAX_NAME + 1]).is_none());
+    assert_eq!(wrist_bluenrg2::commands::data_on_air(&longest).map(|c| c.params()[0]), Some(25), "the 31 bytes less flags and TX power");
+    assert!(wrist_bluenrg2::commands::data_on_air(&[b'x'; wrist_bluenrg2::commands::MAX_NAME + 1]).is_none());
 }
 
 #[test]
@@ -219,15 +245,16 @@ fn what_no_command_here_carries_out_is_none() {
     let long = [b'x'; 32];
     let open = AdvParams { admits: Some(wrist_ble::Admits::Anyone), ..quiet };
     assert_eq!(command(&Op::Advertise(Some(open)), &long, |_| Some(LeConnRole::Peripheral), None), None);
-    // The advertisement holds 23 bytes of name beside the chip's flags and TX power (PM0257 Table 43).
-    let c = command(&Op::Advertise(Some(open)), &long[..23], |_| Some(LeConnRole::Peripheral), None).unwrap();
-    assert_eq!(&c.params()[9..9 + 23], &long[..23]);
-    assert_eq!(command(&Op::Advertise(Some(open)), &long[..24], |_| Some(LeConnRole::Peripheral), None), None);
+    // The advertisement holds 5 bytes of name beside the chip's flags and TX power (PM0257 Table 43)
+    // and the sync service.
+    let c = command(&Op::Advertise(Some(open)), &long[..5], |_| Some(LeConnRole::Peripheral), None).unwrap();
+    assert_eq!(&c.params()[9..9 + 5], &long[..5]);
+    assert_eq!(command(&Op::Advertise(Some(open)), &long[..6], |_| Some(LeConnRole::Peripheral), None), None);
 }
 
 
 static DIS: [CharDecl; 3] = device_information(b"c629fcd8e8e0");
-static SERVER: [ServiceDecl; 3] = services(&DIS);
+static SERVER: [ServiceDecl; 4] = services(&DIS);
 
 /// The watch's server built from 0x000C: Device Information there, the console at 0x0013 with RX
 /// declared at 0x0014 and TX at 0x0016.

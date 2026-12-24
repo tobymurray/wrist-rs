@@ -41,6 +41,7 @@ wrist-ble = { path = "crates/wrist-ble" }
 wrist-bluenrg2 = { path = "crates/wrist-bluenrg2" }
 wrist-display = { path = "crates/wrist-display" }
 wrist-nmea = { path = "crates/wrist-nmea" }
+wrist-sync-proto = { path = "crates/wrist-sync-proto" }
 wrist-workout = { path = "crates/wrist-workout" }
 
 [profile.release]

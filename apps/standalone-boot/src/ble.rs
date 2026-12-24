@@ -146,7 +146,7 @@ const TX_POWER: [u8; 2] = [0x01, 0x04];
 /// `HCI_SET_EVENT_MASK` (Core Vol 4 Part E 7.3.1).
 const EVENT_MASK: [u8; 8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xBF, 0x3D];
 static DEVICE_INFORMATION: [CharDecl; 3] = server::device_information(crate::version::BUILD_ID.as_bytes());
-static SERVICES: [ServiceDecl; 3] = server::services(&DEVICE_INFORMATION);
+static SERVICES: [ServiceDecl; 4] = server::services(&DEVICE_INFORMATION);
 static SERVER: ServerTable = ServerTable { services: &SERVICES };
 /// Until an exchange raises it.
 const DEFAULT_MTU: usize = bluenrg2::ATT_DEFAULT_MTU;
@@ -2200,7 +2200,7 @@ impl Link<'_> {
             self.issued(&op, reply.as_ref().map(|r| r.status.into_inner()).map_err(|why| unanswered(*why)), taken);
             if let (Op::Advertise(Some(a)), Ok(_)) = (op, taken) {
                 if a.filters() {
-                    self.name_on_air().await;
+                    self.data_on_air().await;
                 }
             }
             // The rest of the drain the reply came in, and what the driver ended meanwhile.
@@ -2236,15 +2236,16 @@ impl Link<'_> {
         last
     }
 
-    /// [`Admits::Bonded`] advertising starts with no data: the name is added after it, for the
-    /// hosts that look for the watch by name.
-    async fn name_on_air(&mut self) {
-        let Some(c) = commands::name_on_air(DEVICE_NAME) else { return };
+    /// Advertising that admits only bonded centrals carries no data: the name, for the hosts that
+    /// look for the watch by name, and the sync service's UUID, for those that look by service, are
+    /// added after it.
+    async fn data_on_air(&mut self) {
+        let Some(c) = commands::data_on_air(DEVICE_NAME) else { return };
         let status = self.answered(c.opcode, c.params()).await.map(|r| r.status.into_inner());
         if self.in_turns.is_some() && status == Ok(0) {
             return;
         }
-        self.uart.write_str("[ble] name on air: ");
+        self.uart.write_str("[ble] name and service on air: ");
         match status {
             Ok(0) => self.uart.write_line("ok"),
             Ok(s) => {
