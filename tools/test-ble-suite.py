@@ -1335,6 +1335,50 @@ class AirAlone(unittest.TestCase):
             self.assertEqual(phone.links, 1)
             self.assertIn('>> air uptime', (Path(d) / 'console.log').read_text())
 
+    def test_an_answer_a_failed_read_missed_is_not_the_next_asks(self):
+        count = iter(range(1, 4))
+        watch, lose = Answering({'uptime': lambda: [f'[usb] uptime {next(count)}', '[pwr] 3900 mV']}), []
+        losing = self.losing(watch, lose)
+
+        async def send(client, text):
+            await losing(client, text)
+            if watch.sent.count('uptime') == 1 and text == 'uptime':
+                lose.extend([1] * suite.LOG_READS)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(suite.wrist_ble, 'send', send), \
+                mock.patch('sys.stdout', io.StringIO()):
+            air, _ = self.air(watch, d)
+            self.assertIsNone(asyncio.run(air.ask('uptime', r'^\[usb\] uptime')))
+            lose.extend([1] * suite.LOG_READS)
+            self.assertIsNone(asyncio.run(air.ask('uptime', r'^\[usb\] uptime')))
+            self.assertEqual((lose, watch.sent.count('uptime')), ([], 2))
+            self.assertEqual(asyncio.run(air.ask('uptime', r'^\[usb\] uptime')), '[usb] uptime 3')
+
+    def test_a_log_answer_that_comes_twice_is_not_a_restart(self):
+        watch, again, coming = Answering({'uptime': ['[usb] uptime 1']}), [], []
+
+        async def send(client, text):
+            lines = client.link.con.lines
+            lines += again
+            start = len(lines)
+            await watch.send(client, text)
+            if again:
+                coming.append((lines, lines[start:]))
+                del lines[start:]
+                again.clear()
+            elif watch.sent[-2:-1] == ['uptime']:
+                again.extend(lines[start:])
+
+        async def sleep(s):
+            while coming:
+                lines, answer = coming.pop()
+                lines += answer
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(suite.wrist_ble, 'send', send), \
+                mock.patch.object(suite.asyncio, 'sleep', sleep), mock.patch('sys.stdout', io.StringIO()):
+            air, _ = self.air(watch, d)
+            for _ in range(2):
+                self.assertEqual(asyncio.run(air.ask('uptime', r'^\[usb\] uptime')), '[usb] uptime 1')
+            self.assertEqual((air.restarts, watch.sent.count('uptime')), (0, 2))
+
     def test_traffic_reads_the_log_before_its_answers_outrun_it(self):
         watch = Watch()
         with tempfile.TemporaryDirectory() as d, mock.patch.object(suite.wrist_ble, 'send', watch.send), \
@@ -1808,10 +1852,10 @@ class Replayable(unittest.TestCase):
 
 FAKE_STRAP = textwrap.dedent('''
     import signal, sys, time
-    print('-- advertising HR-SIM (0x180D); Ctrl-C stops', flush=True)
-    if 'exit' in sys.argv:
-        sys.exit(1)
     try:
+        print('-- advertising HR-SIM (0x180D); Ctrl-C stops', flush=True)
+        if 'exit' in sys.argv:
+            sys.exit(1)
         while True:
             time.sleep(0.05)
     except KeyboardInterrupt:
