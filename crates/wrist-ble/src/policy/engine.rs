@@ -10,7 +10,7 @@ use crate::{
 use crate::policy::chip::{self, Chip, StartId};
 use crate::policy::goals::{Goals, MAX_PERIPHERALS};
 use crate::policy::invariants::{self, Watched, REACHABLE_GAP};
-use crate::policy::peripheral::{self, Ctx, Peripheral, Stage, StopReason};
+use crate::policy::peripheral::{self, Ctx, Peripheral, Stage};
 use crate::policy::phone::{self, PhoneLink, Security, Slot, Step, ASK_TO_PAIR_AFTER, MAX_PHONES, PHONE_LINK_BYTES};
 use crate::policy::plan::{self, fingerprint, Fingerprint, Menu, Pending, PlanHealth, PlanInput, Planner, Refused, Target, TransitionPlanner, Verdict};
 use crate::policy::transition::Path;
@@ -1559,10 +1559,8 @@ impl<'a> Core<'a> {
         for i in 0..MAX_PERIPHERALS {
             let Some(p) = self.state.peers[i] else { continue };
             match (self.target.peripherals[i], p.machine.stage) {
-                (Verdict::Busy(c), s) if !matches!(s, Stage::Stopped(StopReason::RadioBusy(_)) | Stage::Dropping { .. }) => {
-                    self.peer_step(now, i, peripheral::Event::Busy(c));
-                }
-                (Verdict::Fits, Stage::Stopped(StopReason::RadioBusy(_))) => self.peer_step(now, i, peripheral::Event::Free),
+                (Verdict::Busy(c), _) => self.peer_step(now, i, peripheral::Event::Busy(c)),
+                (Verdict::Fits, Stage::Busy(_)) => self.peer_step(now, i, peripheral::Event::Free),
                 _ => {}
             }
         }
@@ -2051,7 +2049,7 @@ impl<'a> Core<'a> {
         let pending = self.pending.iter().chain(self.passed()).map(|p| p.deadline + GRACE).min();
         let reask = self.phones().filter_map(|(l, h)| reask_at(l, h)).filter(|&t| t > now).min();
         let busy = self.phones().filter_map(|(_, h)| h.busy_until).filter(|&t| t > now).min();
-        let seeking = |p: &Peer| matches!(p.machine.stage, Stage::Seeking { .. } | Stage::Stopped(StopReason::RadioBusy(_)));
+        let seeking = |p: &Peer| matches!(p.machine.stage, Stage::Seeking { .. } | Stage::Busy(_));
         let scan_waits = self.state.radio.scanning.is_none() && self.scan_wanted(now).is_some();
         let settle = if scan_waits || self.state.peers.iter().flatten().any(seeking) {
             self.phones().flat_map(|(l, h)| [Some(l.settled_at()), h.update_until]).flatten().filter(|&t| t > now).min()

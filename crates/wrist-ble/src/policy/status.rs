@@ -116,6 +116,8 @@ pub enum PeerState {
     Reconnecting { since: Millis, attempts: u16 },
     /// Let go for lacking the service, and looked at again once `left` is up.
     Rechecking { left: Option<Millis> },
+    /// Sought again once the radio has room.
+    Busy(Conflict),
     Stopped(StopReason),
     Incompatible,
 }
@@ -131,6 +133,7 @@ impl PeerState {
             | Self::Connecting
             | Self::Reconnecting { .. }
             | Self::Rechecking { .. }
+            | Self::Busy(_)
             | Self::Stopped(_)
             | Self::Incompatible => false,
         }
@@ -230,6 +233,7 @@ pub fn peer_state(p: &Peripheral, profile: &Profile, now: Instant) -> PeerState 
     };
     match p.stage {
         Stage::Off | Stage::Dropping { then: Then::Off, .. } => PeerState::Off,
+        Stage::Busy(c) | Stage::Dropping { then: Then::Busy(c), .. } => PeerState::Busy(c),
         Stage::Stopped(r) | Stage::Dropping { then: Then::Stop(r), .. } => stopped(r),
         Stage::Dropping { then: Then::Reconnect, .. } | Stage::Seeking { .. } | Stage::Backoff { .. } | Stage::SlowWait { .. } => {
             searching()
@@ -266,6 +270,12 @@ fn live_state(p: &Peripheral, profile: &Profile, since: Instant, now: Instant) -
 }
 
 impl Status {
+    /// Off, or held after a fault: nothing is looked for, whatever the peripherals' states say.
+    #[must_use]
+    pub const fn radio_down(&self) -> bool {
+        matches!(self.radio, RadioStatus::Off | RadioStatus::Fault(_))
+    }
+
     /// The console's machine line, `[ble] status phone=… peers=… radio=… plan=… drift=…s pairing=…`, with two
     /// phones linked each one's status, `phone=…+…`.
     ///
@@ -370,7 +380,7 @@ impl PeerStatus {
             PeerState::Quiet { .. } => PeerState::Quiet { value: None, age: Millis(0) },
             PeerState::Reconnecting { attempts, .. } => PeerState::Reconnecting { since: Millis(0), attempts },
             PeerState::Rechecking { left } => PeerState::Rechecking { left: left.map(|_| Millis(0)) },
-            s @ (PeerState::Off | PeerState::Connecting | PeerState::Idle | PeerState::NoContact | PeerState::Stopped(_) | PeerState::Incompatible) => s,
+            s @ (PeerState::Off | PeerState::Connecting | PeerState::Idle | PeerState::NoContact | PeerState::Busy(_) | PeerState::Stopped(_) | PeerState::Incompatible) => s,
         };
         Self { state, ..self }
     }
@@ -388,6 +398,7 @@ impl PeerStatus {
             | PeerState::Quiet { .. }
             | PeerState::Reconnecting { .. }
             | PeerState::Rechecking { .. }
+            | PeerState::Busy(_)
             | PeerState::Stopped(_)
             | PeerState::Incompatible) => s,
         };
@@ -420,7 +431,7 @@ impl PeerStatus {
             PeerState::Stopped(StopReason::NotFound) => write!(w, "not found: stopped; `{key} retry` looks again"),
             PeerState::Stopped(StopReason::KeptDropping) => write!(w, "kept dropping: stopped; check fit and battery, then `{key} retry`"),
             PeerState::Stopped(StopReason::PairingFailed) => write!(w, "pairing failed: stopped; `{key} retry` tries again"),
-            PeerState::Stopped(StopReason::RadioBusy(c)) => write!(w, "can't connect while the radio is busy ({}); it tries again after", conflict(c)),
+            PeerState::Busy(c) => write!(w, "can't connect while the radio is busy ({}); it tries again after", conflict(c)),
             PeerState::Stopped(StopReason::Incompatible) | PeerState::Incompatible => w.write_str("lacks the service it was chosen for: stopped"),
         }
     }
@@ -565,13 +576,13 @@ fn write_peer<W: Write>(w: &mut W, p: &PeerStatus) -> fmt::Result {
         PeerState::Reconnecting { since, .. } => write!(w, "reconnecting({}s)", since.0 / 1_000),
         PeerState::Rechecking { left: Some(left) } => write!(w, "rechecking({}s)", left.0.div_ceil(1_000)),
         PeerState::Rechecking { left: None } => w.write_str("rechecking"),
+        PeerState::Busy(c) => write!(w, "busy({})", conflict(c)),
         PeerState::Stopped(reason) => {
             let reason = match reason {
                 StopReason::NotFound => "not-found",
                 StopReason::KeptDropping => "kept-dropping",
                 StopReason::PairingFailed => "pairing-failed",
                 StopReason::Incompatible => "incompatible",
-                StopReason::RadioBusy(c) => return write!(w, "stopped(busy-{})", conflict(c)),
             };
             write!(w, "stopped({reason})")
         }

@@ -47,7 +47,7 @@ impl Row {
             let Symbol { shape, mark, .. } = peer_symbol(p)?;
             Some(Peer { shape, mark, value })
         };
-        let peers = if radio_down(core) { [None; MAX_PERIPHERALS] } else { core.peers.map(|p| p.as_ref().and_then(peer)) };
+        let peers = if core.radio_down() { [None; MAX_PERIPHERALS] } else { core.peers.map(|p| p.as_ref().and_then(peer)) };
         Self { phone: phone_link(core.phone).and_then(Link::news), peers }
     }
 
@@ -63,12 +63,6 @@ impl Row {
     pub fn is_empty(&self) -> bool {
         self.phone.is_none() && self.peers.iter().all(Option::is_none)
     }
-}
-
-/// Off, or held after a fault: nothing is looked for, whatever the peripherals' states say.
-#[must_use]
-pub const fn radio_down(core: &Core) -> bool {
-    matches!(core.radio, RadioStatus::Off | RadioStatus::Fault(_))
 }
 
 const fn shape(_: Kind) -> Shape {
@@ -208,7 +202,7 @@ const fn words(s: PeerState) -> (Option<Msg>, Option<Msg>) {
         PeerState::Stopped(StopReason::NotFound) => (Msg::SensorNotFound, Some(Msg::SensorWearIt)),
         PeerState::Stopped(StopReason::KeptDropping) => (Msg::SensorKeptDropping, Some(Msg::SensorCheckFit)),
         PeerState::Stopped(StopReason::PairingFailed) => (Msg::SensorPairingFailed, None),
-        PeerState::Stopped(StopReason::RadioBusy(_)) => (Msg::SensorBusy, Some(Msg::SensorBusyHint)),
+        PeerState::Busy(_) => (Msg::SensorBusy, Some(Msg::SensorBusyHint)),
         PeerState::Stopped(StopReason::Incompatible) | PeerState::Incompatible => (Msg::SensorIncompatible, None),
     };
     (Some(state), hint)
@@ -296,7 +290,7 @@ mod tests {
             (PeerState::Stopped(StopReason::NotFound), Some(Struck), None, Some(Msg::SensorNotFound), Some(Msg::SensorWearIt)),
             (PeerState::Stopped(StopReason::KeptDropping), Some(Struck), None, Some(Msg::SensorKeptDropping), Some(Msg::SensorCheckFit)),
             (PeerState::Stopped(StopReason::PairingFailed), Some(Struck), None, Some(Msg::SensorPairingFailed), None),
-            (PeerState::Stopped(StopReason::RadioBusy(Conflict::Transfer)), Some(Struck), None, Some(Msg::SensorBusy), Some(Msg::SensorBusyHint)),
+            (PeerState::Busy(Conflict::Transfer), Some(Struck), None, Some(Msg::SensorBusy), Some(Msg::SensorBusyHint)),
             (PeerState::Incompatible, Some(Struck), None, Some(Msg::SensorIncompatible), None),
         ];
         for (state, mark, shown, words, hint) in rows {

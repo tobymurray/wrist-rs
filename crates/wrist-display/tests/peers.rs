@@ -62,7 +62,7 @@ fn session() -> Vec<Option<PeerState>> {
         Some(PeerState::Quiet { value: Some(120), age: s(29) }),
         Some(PeerState::Reconnecting { since: s(1), attempts: 1 }),
         Some(PeerState::Rechecking { left: Some(s(9)) }),
-        Some(PeerState::Stopped(StopReason::RadioBusy(Conflict::Phone))),
+        Some(PeerState::Busy(Conflict::Phone)),
         Some(PeerState::Incompatible),
         Some(PeerState::Live { value: 61, age: Millis(100), current: true }),
         None,

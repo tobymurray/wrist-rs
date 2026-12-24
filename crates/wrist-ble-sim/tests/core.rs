@@ -1207,10 +1207,49 @@ fn a_security_request_goes_beside_another_links_operation() {
 fn a_peripheral_stopped_for_a_busy_radio_resumes_when_it_fits() {
     use wrist_ble::policy::plan::Conflict;
     let mut h = Harness::new(wanting(strap(), &HR));
-    h.core.state.peers[0].as_mut().unwrap().machine.stage = Stage::Stopped(StopReason::RadioBusy(Conflict::Transfer));
+    h.core.state.peers[0].as_mut().unwrap().machine.stage = Stage::Busy(Conflict::Transfer);
     h.at(5_000, Input::Tick);
     let m = h.core.state.peers[0].unwrap().machine;
     assert_eq!((m.stage, m.heard_at), (Stage::Seeking { since: Instant(5_000), quick: 0 }, Instant(5_000)));
+}
+
+/// No initiation beside advertising, nor advertising beside an initiation.
+struct OneAtATime;
+
+impl wrist_ble::Schedule for OneAtATime {
+    fn admit(&self, a: &wrist_ble::Activities, c: &wrist_ble::Change) -> Result<wrist_ble::Admitted, wrist_ble::SchedKind> {
+        use wrist_ble::Change;
+        match c {
+            Change::Initiate(Some(_)) if a.advertising.is_some() => Err(wrist_ble::SchedKind::NoSlot),
+            Change::Advertise(Some(_)) if a.initiating.is_some() => Err(wrist_ble::SchedKind::NoSlot),
+            _ => Scheduler.admit(a, c),
+        }
+    }
+}
+
+/// Nor is one offered: the rower shows as connecting, not failed.
+#[test]
+fn a_retry_leaves_a_peripheral_the_busy_radio_stopped_to_the_planner() {
+    use wrist_ble::policy::plan::Conflict;
+    use wrist_logic::workout::RowerState;
+    let wanted = wanting(strap(), &HR);
+    let mut h = Harness { core: Core::new(&CAPABILITIES, &OneAtATime, &MENU), now: Instant(0), ops: Vec::new(), next_id: 1 };
+    h.step(Input::Goals(wanted));
+    let up = started(&h.core);
+    h.step(up);
+    let machine = |h: &Harness| h.core.state.peers[0].unwrap().machine;
+    let busy = machine(&h);
+    assert_eq!(busy.stage, Stage::Busy(Conflict::Phone));
+    h.ops.clear();
+    h.at(5_000, Input::Retry(0));
+    assert_eq!((machine(&h), h.ops.as_slice()), (busy, [].as_slice()));
+    assert_eq!(busy.stage.stopped(), None);
+    let shown = status(&h.core.state, h.now).peers[0].unwrap().state;
+    assert_eq!(shown, PeerState::Busy(Conflict::Phone));
+    assert_eq!(RowerState::of(true, true, shown.stopped()), RowerState::Connecting);
+    h.at(6_000, Input::Goals(Goals { phone: PhoneGoal { discoverable: false, ..wanted.phone }, ..wanted }));
+    assert_eq!(machine(&h).stage, Stage::Seeking { since: Instant(6_000), quick: 0 });
+    assert!(matches!(h.ops.last(), Some(Op::Connect(..))), "{:?}", h.ops);
 }
 
 /// A strap chosen before a night with the radio off is looked for when the radio comes back,
@@ -1272,6 +1311,33 @@ fn a_chip_restart_keeps_a_workouts_slow_search_to_its_end() {
     assert!(!matches!(h.core.state.peers[0].unwrap().machine.stage, Stage::Stopped(_)));
     run_to(&mut h, end + 1_000);
     assert_eq!(h.core.state.peers[0].unwrap().machine.stage, Stage::Stopped(StopReason::NotFound));
+}
+
+/// The radio turned on in a workout's slow search starts with no workout among its goals until the
+/// chip is up; one whose workout ended while it was off never has it again.
+#[test]
+fn a_slow_search_the_radio_was_turned_off_in_starts_again_in_full() {
+    for ended in [false, true] {
+        let wanted = wanting(strap(), &HR);
+        let recording = Goals { workout: true, ..wanted };
+        let mut h = Harness::new(recording);
+        run_to(&mut h, u64::from(GIVE_UP.0) + 60_000);
+        assert!(h.core.state.peers[0].unwrap().machine.slow_until.is_some());
+        h.at(h.now.0, Input::Goals(Goals { radio_on: false, ..recording }));
+        let on = h.now.0 + 5_000;
+        h.at(on, Input::Goals(wanted));
+        let up = started(&h.core);
+        h.step(up);
+        h.at(on, Input::Tick);
+        if !ended {
+            h.at(on, Input::Goals(recording));
+        }
+        run_to(&mut h, on + u64::from(GIVE_UP.0) - 1);
+        let stage = h.core.state.peers[0].unwrap().machine.stage;
+        assert!(!matches!(stage, Stage::Stopped(_)), "ended {ended}: {stage:?}");
+        run_to(&mut h, on + u64::from(GIVE_UP.0) + 1_000);
+        assert_eq!(h.core.state.peers[0].unwrap().machine.stage.stopped().is_some(), ended);
+    }
 }
 
 /// A slow search the radio outlasted is over: no deadline is left behind it.

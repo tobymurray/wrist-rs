@@ -13,7 +13,7 @@ use wrist_ble::{
 };
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::{Core, Counters, Input, Omitted, Tell, CENTRAL_RECORD, PAIRING_RECORD, PHONE_RECORD};
-use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, MAX_PERIPHERALS};
+use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, Want, MAX_PERIPHERALS};
 use wrist_ble::policy::phone::{Ask, Security, Slot, Step, MAX_PHONES};
 use wrist_ble::policy::status::{status, Status};
 use wrist_ble::policy::State;
@@ -611,6 +611,17 @@ impl<O: Observer> Shadow<O> {
     pub fn retry_radio(&mut self, at: Instant) {
         self.advance(at);
         self.feed(Input::RetryRadio);
+    }
+
+    /// Wants `want` in `slot` from `at`. One whose search had already stopped is tried again, at the
+    /// time `retried` recorded that.
+    pub fn choose(&mut self, at: Instant, slot: usize, want: Option<Want>, retried: impl FnOnce() -> Instant) {
+        let mut goals = self.goals;
+        goals.peripherals[slot] = want;
+        self.set_goals(at, goals);
+        if self.stopped(slot) {
+            let _ = self.retry(retried(), slot);
+        }
     }
 
     /// The user asked to try the stopped peripheral in `slot` again, answered once the clock is at

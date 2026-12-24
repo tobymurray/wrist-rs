@@ -368,7 +368,7 @@ fn peer_states() -> Vec<(&'static str, PeerState)> {
         ("not-found", PeerState::Stopped(StopReason::NotFound)),
         ("kept-dropping", PeerState::Stopped(StopReason::KeptDropping)),
         ("pairing-failed", PeerState::Stopped(StopReason::PairingFailed)),
-        ("busy", PeerState::Stopped(StopReason::RadioBusy(Conflict::Transfer))),
+        ("busy", PeerState::Busy(Conflict::Transfer)),
         ("incompatible", PeerState::Incompatible),
     ]
 }

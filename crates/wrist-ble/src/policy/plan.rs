@@ -8,7 +8,7 @@ use crate::{Activities, Admits, AdvInterval, Capabilities, Change, ConnParams, I
 use crate::policy::transition::{transition, Link, Path, Placed, Plan, Rules};
 
 use crate::policy::chip::Chip;
-use crate::policy::peripheral::{Stage, StopReason};
+use crate::policy::peripheral::Stage;
 
 use crate::policy::goals::{Goals, Power, MAX_PERIPHERALS};
 use crate::policy::{Asks, State};
@@ -150,11 +150,7 @@ impl Planner for TransitionPlanner {
         let rules = Rules { schedule: i.schedule, refused: i.refused, deadline: i.caps.op_deadline, reachable: true, settling: s.centrals.settling };
         let mut links = wanted(i, &from, held);
         let mut scan = i.scan.filter(|_| s.radio.scanning.is_some() || !s.centrals.settling);
-        let mut chosen = s.peers.map(|p| p.is_some_and(|p| match p.machine.stage {
-            Stage::Off => false,
-            Stage::Stopped(r) => matches!(r, StopReason::RadioBusy(_)),
-            _ => true,
-        }));
+        let mut chosen = s.peers.map(|p| p.is_some_and(|p| !matches!(p.machine.stage, Stage::Off | Stage::Stopped(_))));
         let advertises = advertises(i).is_some();
         let conflict = if advertises && !s.phones.any() { Conflict::Phone } else { Conflict::Refused };
         let found = |target: &mut Target, links: &[Option<ConnParams>; MAX_PERIPHERALS], scan: Option<ScanParams>, chosen: [bool; MAX_PERIPHERALS], hidden: bool| {
@@ -249,7 +245,7 @@ fn wanted(input: &PlanInput<'_>, from: &Placed, held: [bool; MAX_PERIPHERALS]) -
         let Some(peer) = peer else { continue };
         let have = from.links[slot];
         out[slot] = match peer.machine.stage {
-            Stage::Seeking { .. } | Stage::Stopped(StopReason::RadioBusy(_)) => match have {
+            Stage::Seeking { .. } | Stage::Busy(_) => match have {
                 Some(link) => Some(link.params),
                 None if input.scan.is_some() || ((state.centrals.settling || state.centrals.paced[slot]) && from.initiating != Some(slot)) => None,
                 None => pick(input.menu.connecting),

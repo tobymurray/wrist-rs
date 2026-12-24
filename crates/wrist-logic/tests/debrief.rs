@@ -1,6 +1,9 @@
+use wrist_ble::policy::chip::FaultCause;
 use wrist_ble::policy::peripheral::StopReason;
-use wrist_ble::policy::status::PeerState;
-use wrist_ble::Millis;
+use wrist_ble::policy::profile::Kind;
+use wrist_ble::policy::status::{status, PeerState, PeerStatus, RadioStatus};
+use wrist_ble::policy::State;
+use wrist_ble::{Instant, Millis};
 use wrist_logic::debrief::{Debrief, Receiver, Second, Strap};
 use wrist_logic::power::Charge;
 use wrist_nmea::Taken;
@@ -114,6 +117,17 @@ fn the_strap_is_searching_connected_or_off() {
         (Some(PeerState::Quiet { value: None, age }), Strap::Connected),
     ];
     for (state, want) in cases {
-        assert_eq!(Strap::of(state), want, "{state:?}");
+        let peer = state.map(|state| PeerStatus { kind: Kind::HeartRate, unit: "bpm", state });
+        let mut status = status(&State::OFF, Instant(0));
+        status.peers[1] = peer;
+        for (radio, want) in [
+            (RadioStatus::Ok, want),
+            (RadioStatus::Starting, want),
+            (RadioStatus::Off, Strap::Off),
+            (RadioStatus::Fault(FaultCause::KeptResetting), Strap::Off),
+        ] {
+            status.radio = radio;
+            assert_eq!(Strap::of(&status), want, "{state:?}, {radio:?}");
+        }
     }
 }
