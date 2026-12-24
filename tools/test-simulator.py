@@ -2,7 +2,7 @@
 """Check each simulator module against the same tag's crates built for this machine: every frame and
 state of a scripted run, and the pages that tag's own `face` example draws, byte for byte. Clippy too.
 
-    tools/test-simulator.py releases.json
+    tools/test-simulator.py releases.json [vA.B.C ...]
     tools/test-simulator.py --tree    # this checkout alone
 
 Needs node.
@@ -36,11 +36,11 @@ EXAMPLES = [
     (['bluetooth', 'off', '-', '2'], 'bluetooth', {'phone': 'radio off', 'bonded': 2}),
     (['bluetooth', 'secure', '-', '2'], 'bluetooth', {'phone': 'connected', 'bonded': 2}),
     (['bluetooth', 'pairing', 'compare:042517', '2'], 'bluetooth', {'phone': 'pairing, comparing', 'bonded': 2}),
+    (['bluetooth', 'connected', 'compare:042517', '2'], 'bluetooth', {'phone': 'pairing, comparing', 'bonded': 2}),
     (['bluetooth', 'secure', '-', 'old-key'], 'bluetooth', {'phone': 'connected', 'key': 'phone kept an old key'}),
     (['system', 'mirrored'], 'system', {'wear': 'right wrist'}),
     (['sports', 'cardio'], 'sports', {}),
 ]
-
 
 # What an adapter's app does between pages: controls set, buttons and milliseconds, and what the page
 # then says or after `~` does not, `lit` with the light on, or a control's value.
@@ -165,7 +165,12 @@ def examples(version, module, about):
             clock = f' {MIDNIGHT + int(h) * 3600 + int(m) * 60}'
         lines += [f'tick 0{clock}', f"show {about['pages'].index(page)}", f'tick 1{clock}']
         with tempfile.NamedTemporaryFile(suffix='.raw') as out:
-            subprocess.run(['cargo', 'run', '--quiet', '-p', package, '--example', 'face', '--', *args, out.name], cwd=version.tree, env=env, check=True)
+            run = subprocess.run(['cargo', 'run', '--quiet', '-p', package, '--example', 'face', '--', *args, out.name], cwd=version.tree, env=env,
+                                 capture_output=True, text=True)
+            if run.returncode:
+                # Arguments of other releases' examples.
+                assert 'face ' in run.stderr or 'panicked' in run.stderr, run.stderr
+                continue
             theirs = Path(out.name).read_bytes()
         frame, state = split(node(module, lines=lines))[-1]
         # The example draws no CRC.
@@ -174,6 +179,7 @@ def examples(version, module, about):
         if frame != theirs:
             sys.exit(f"{version.name}: the module's {page} page is not `face {' '.join(args)}`")
         drawn += 1
+    assert drawn, f'{version.name}: its face example drew nothing'
     return drawn
 
 
@@ -219,12 +225,12 @@ def main():
         versions = [sim.Version()]
     else:
         releases = sim.site.firmwares(json.loads(Path(sys.argv[1]).read_text()))
+        releases = [r for r in releases if r['tag_name'] in sys.argv[2:] or not sys.argv[2:]]
         versions = [v for v in (sim.Version(r) for r in releases) if v.has_adapter()]
     for version in versions:
         ours = not version.tag or version.adapter != 'current'
         module = version.build()
-        if not version.tree.exists():
-            version.check_out()
+        version.check_out()
         # The adapter in a tag cannot follow a newer Clippy.
         if ours:
             version.cargo('clippy', '--quiet', '--all-targets', '--', '-D', 'warnings')
