@@ -4,7 +4,7 @@
 
 use embassy_futures::block_on;
 use proptest::prelude::*;
-use wrist_archive::fake::{FakeCard, Off, Tear};
+use wrist_archive::fake::{FakeCard, Fault, Tear};
 use wrist_archive::{
     blank, claim, look, Archive, AreaId, Card, Error, Facts, Found, Identity, New, Record, Sector,
     Shape, Unit, SECTOR,
@@ -68,7 +68,7 @@ fn made(id: u32, fit: usize, raw: usize) -> Made {
     Made { new, fit, raw }
 }
 
-fn append(a: &mut Fake, m: &Made) -> Result<u32, Error<Off>> {
+fn append(a: &mut Fake, m: &Made) -> Result<u32, Error<Fault>> {
     let mut unit: Unit = [Sector::ZERO; 8];
     block_on(async {
         let mut w = a.begin(&mut unit, m.new).await?;
@@ -223,7 +223,7 @@ fn an_append_cut_at_each_write_loses_only_what_it_let_go() {
                         c.cut_after(cut, tear);
                         c
                     });
-                    assert_eq!(append(&mut a, new), Err(Error::Card(Off)));
+                    assert_eq!(append(&mut a, new), Err(Error::Card(Fault::Off)));
                     a.into_inner()
                 };
                 assert!(torn.power_on());
@@ -361,7 +361,7 @@ fn a_mount_reads_little_of_a_large_index() {
             let before = card.reads;
             card.cut_after(0, Tear::Old);
             a = block_on(Archive::mount(card, PLACE, shape.sectors())).unwrap();
-            assert_eq!(append(&mut a, &made(id, 40, 16)), Err(Error::Card(Off)));
+            assert_eq!(append(&mut a, &made(id, 40, 16)), Err(Error::Card(Fault::Off)));
             let mut card = a.into_inner();
             assert!(card.reads - before < 60, "{} reads at {id}", card.reads - before);
             card.power_on();
