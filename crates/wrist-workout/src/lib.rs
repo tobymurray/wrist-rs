@@ -3,7 +3,7 @@
 //!
 //! The watch keeps what happened, not a file: an activity's header, one sample a second, and
 //! markers for pause, resume, lap, stop and clock steps, in quad-words ([`format::QUAD`]).
-//! [`Log`] records; [`fit::write_fit`] renders a stored activity as FIT through
+//! [`Log`] records; [`fit::write_fit_async`] renders a stored activity as FIT through
 //! [`fit_encoder`], reading the log twice so the header's length goes out first and the sink
 //! never seeks.
 //!
@@ -90,6 +90,7 @@ pub mod fit;
 pub use wrist_flash::nor as flash;
 pub mod format;
 mod log;
+pub mod raw;
 pub mod read;
 pub mod record;
 pub mod rowing;
