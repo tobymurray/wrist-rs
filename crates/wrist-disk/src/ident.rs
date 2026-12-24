@@ -46,6 +46,9 @@ pub struct ExtCsd {
     pub pre_eol: u8,
     /// `CACHE_CTRL`: whether a write may be told done before it is kept.
     pub cache_on: bool,
+    /// `WR_REL_SET`'s bit for the user area: whether a cut in a write leaves what was written
+    /// before as it was.
+    pub keeps_written: bool,
 }
 
 impl ExtCsd {
@@ -57,6 +60,7 @@ impl ExtCsd {
             life: (b[268], b[269]),
             pre_eol: b[267],
             cache_on: b[33] & 1 != 0,
+            keeps_written: b[167] & 1 != 0,
         }
     }
 
@@ -89,13 +93,22 @@ mod tests {
     fn an_ext_csd_gives_its_fields() {
         let mut b = [0; 512];
         b[33] = 1;
+        b[167] = 0x1F;
         b[192] = 8;
         b[212..216].copy_from_slice(&7_634_944u32.to_le_bytes());
         (b[267], b[268], b[269]) = (1, 2, 3);
         assert_eq!(
             ExtCsd::new(&b),
-            ExtCsd { sectors: 7_634_944, rev: 8, life: (2, 3), pre_eol: 1, cache_on: true }
+            ExtCsd {
+                sectors: 7_634_944,
+                rev: 8,
+                life: (2, 3),
+                pre_eol: 1,
+                cache_on: true,
+                keeps_written: true
+            }
         );
+        assert!(!ExtCsd::new(&[0; 512]).keeps_written);
     }
 
     #[test]
