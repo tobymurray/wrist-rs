@@ -15,6 +15,7 @@ embedded-hal.workspace = true
 embedded-hal-async.workspace = true
 
 [dev-dependencies]
+bluenrg2 = { workspace = true, features = ["spi"] }
 proptest.workspace = true
 
 [lints]

@@ -114,6 +114,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42935066e9a290be0bd2e99ab7c5d13ce2e27faf45b0d16a3fad1e165e2a402a"
 dependencies = [
  "bt-hci",
+ "embassy-futures",
+ "embassy-sync",
+ "embedded-hal 1.0.0",
+ "embedded-hal-async",
  "embedded-io",
  "embedded-io-async",
 ]
