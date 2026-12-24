@@ -120,12 +120,10 @@ pub trait Planner {
 ///
 /// When no transition reaches that, the plan gives way, in this order:
 /// 1. beside a phone's link, advertising, since the watch is reached already;
-/// 2. an initiation still waiting for its peer is cancelled, so that advertising can start, and
-///    started again beside it on the next plan;
-/// 3. links are kept at the interval they have rather than re-timed;
-/// 4. the scan, told it is busy;
-/// 5. in a workout, the phone gives way: advertising stops, shown as busy with a peripheral;
-/// 6. peripherals give way, the least important first, each told it is busy; outside a workout
+/// 2. links are kept at the interval they have rather than re-timed;
+/// 3. the scan, told it is busy;
+/// 4. in a workout, the phone gives way: advertising stops, shown as busy with a peripheral;
+/// 5. peripherals give way, the least important first, each told it is busy; outside a workout
 ///    the watch stays reachable before any peripheral is kept.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TransitionPlanner;
@@ -174,14 +172,7 @@ impl Planner for TransitionPlanner {
         if hidden && found(&mut target, &links, scan, chosen, true) {
             return target;
         }
-        // 2. An initiation still waiting for its peer.
-        if let Some(k) = from.initiating.filter(|&k| links[k].is_some()) {
-            links[k] = None;
-            if found(&mut target, &links, scan, chosen, hidden) {
-                return target;
-            }
-        }
-        // 3. Links kept at the interval they have.
+        // 2. Links kept at the interval they have.
         let kept = keep(&from, links);
         if kept != links {
             links = kept;
@@ -189,14 +180,14 @@ impl Planner for TransitionPlanner {
                 return target;
             }
         }
-        // 4. The scan.
+        // 3. The scan.
         if scan.take().is_some() {
             target.scan = Verdict::Busy(if links.iter().any(Option::is_some) { Conflict::Peripheral } else { conflict });
             if found(&mut target, &links, scan, chosen, hidden) {
                 return target;
             }
         }
-        // 5 and 6. In a workout the phone, then each peripheral, the least important first.
+        // 4 and 5. In a workout the phone, then each peripheral, the least important first.
         for _ in 0..MAX_PERIPHERALS {
             if g.workout && advertises && links.iter().any(Option::is_some) && found(&mut target, &links, scan, chosen, true) {
                 return target;

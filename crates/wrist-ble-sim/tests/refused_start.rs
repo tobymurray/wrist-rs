@@ -92,3 +92,41 @@ fn advertising_refused_leaves_the_strap_its_link() {
         }
     }
 }
+
+#[test]
+fn in_a_workout_a_connect_refused_beside_any_advertising_is_made_with_none() {
+    for power in [Power::Cable, Power::Battery] {
+        for seed in 0..20 {
+            let g = Goals { workout: true, ..on(power) };
+            let mut s = Sim::started(seed, g);
+            s.fake.sensor_on(Sensor::strap(1));
+            s.fake.diverge(Box::new(|a, c| (matches!(c, Change::Initiate(Some(_))) && a.advertising.is_some()).then_some(SchedKind::LengthFailed)));
+            s.goals(Goals { peripherals: [Some(Want { profile: &HEART_RATE, peer: Sensor::strap(1).addr, priority: 0 }), None, None], ..g });
+            s.run_for(Millis::secs(10));
+            linked_beside_advertising(&s, seed);
+        }
+    }
+}
+
+#[test]
+fn a_strap_is_reached_again_beside_another_whose_retime_is_refused() {
+    for power in [Power::Cable, Power::Battery] {
+        for seed in 0..20 {
+            let g = on(power);
+            let mut s = Sim::started(seed, g);
+            s.fake.sensor_on(Sensor::strap(1));
+            let other = s.fake.sensor_on(Sensor::strap(2));
+            s.fake.diverge(Box::new(|_, c| matches!(c, Change::Retime { .. }).then_some(SchedKind::NewIntervalFailed)));
+            let want = |n, priority| Some(Want { profile: &HEART_RATE, peer: Sensor::strap(n).addr, priority });
+            s.goals(Goals { peripherals: [want(1, 0), want(2, 1), None], ..g });
+            s.run_for(Millis::secs(20));
+            assert_eq!(s.fake.activities().centrals(), 2, "seed {seed}: the test's premise: {}", s.line());
+            s.fake.sensor_off(other);
+            s.run_for(Millis::secs(15));
+            assert_eq!(s.fake.activities().centrals(), 1, "seed {seed}: the test's premise: {}", s.line());
+            s.fake.sensor_on(Sensor::strap(2));
+            s.run_for(Millis::secs(60));
+            assert_eq!(s.fake.activities().centrals(), 2, "seed {seed}: not reached again: {}\n{}", s.line(), s.report());
+        }
+    }
+}
