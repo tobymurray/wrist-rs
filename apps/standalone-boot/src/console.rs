@@ -468,7 +468,6 @@ async fn listen<'d>(mut rx: Receiver<'d, Usb<'d>>, flash: &'static FlashMutex) -
                     b'\r' | b'\n' => {
                         if len > 0 {
                             if let Some(Transfer { target, len: size, crc }) = Transfer::read(&line[..len]) {
-                                let uart = Uart::best_effort();
                                 let outcome = match target {
                                     Target::Application => {
                                         update::receive(flash, size, crc, &mut rx).await
@@ -478,11 +477,7 @@ async fn listen<'d>(mut rx: Receiver<'d, Usb<'d>>, flash: &'static FlashMutex) -
                                     }
                                 };
                                 if let Err(why) = outcome {
-                                    uart.write_str(match target {
-                                        Target::Application => "[update] error: ",
-                                        Target::Loader => "[loader] error: ",
-                                    });
-                                    uart.write_line(why);
+                                    update::say_error(target, why);
                                 }
                                 len = 0;
                                 continue 'link;

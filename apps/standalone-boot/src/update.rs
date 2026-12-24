@@ -16,6 +16,7 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::Timer;
 use static_cell::StaticCell;
+use wrist_flash::update::{Line, Refused, Said};
 use wrist_flash::vectors::Target;
 
 use embassy_usb::class::cdc_acm::device::Receiver;
@@ -71,12 +72,10 @@ fn loader_shares_the_layout() -> bool {
     unsafe { crate::mmio::read32(MAILBOX_MAGIC) == MAILBOX_TAG }
 }
 
-const OTHER_LAYOUT: &str = "the loader is of another flash layout; install the .ota";
-
 /// Returns the state it replaces.
 pub fn mark_booted(flash: &'static FlashMutex) -> Result<&'static str, &'static str> {
     if !loader_shares_the_layout() {
-        return Err(OTHER_LAYOUT);
+        return Err(Refused::OtherLayout.as_str());
     }
     let was = state_name(flash);
     let mut aligned = AlignedBuffer([0; WRITE_SIZE]);
@@ -102,7 +101,6 @@ const LOADER_OFFSET: u32 = Target::Loader.base() - wrist_flash::plan::BANK1_BASE
 const LOADER_SIZE: usize = Target::Loader.size() as usize;
 
 pub struct Session {
-    tag: &'static str,
     target: Target,
     len: usize,
     crc: u32,
@@ -131,29 +129,26 @@ impl Drop for Session {
     }
 }
 
-pub fn begin(
-    tag: &'static str,
-    target: Target,
-    len: u32,
-    crc: u32,
-) -> Result<Session, &'static str> {
+fn say(target: Target, said: Said) {
+    Uart::best_effort().say(Line { target, said });
+}
+
+pub fn say_error(target: Target, why: &str) {
+    say(target, Said::Error(why));
+}
+
+pub fn begin(target: Target, len: u32, crc: u32) -> Result<Session, Refused> {
     if len == 0 || len > target.size() {
-        return Err("length out of range for this target");
+        return Err(Refused::Length);
     }
-    let len = len as usize;
-    if len > STAGING_SIZE {
-        return Err("longer than the staging buffer");
+    if len as usize > STAGING_SIZE {
+        return Err(Refused::LongerThanStaging);
     }
     claim_staging()?;
-    let uart = Uart::best_effort();
-    uart.write_str(tag);
-    uart.write_str(" send ");
-    uart.write_u32(u32::try_from(len).unwrap_or(u32::MAX));
-    uart.write_line(" bytes");
+    say(target, Said::Send(len));
     Ok(Session {
-        tag,
         target,
-        len,
+        len: len as usize,
         crc,
         received: 0,
         next_report: 16 * 1024,
@@ -167,11 +162,7 @@ pub fn feed(s: &mut Session, data: &[u8]) -> bool {
     staging[s.received..s.received + take].copy_from_slice(&data[..take]);
     s.received += take;
     if s.received >= s.next_report {
-        let uart = Uart::best_effort();
-        uart.write_str(s.tag);
-        uart.write_str(" received ");
-        uart.write_u32(u32::try_from(s.received).unwrap_or(u32::MAX));
-        uart.write_line("");
+        say(s.target, Said::Received(u32::try_from(s.received).unwrap_or(u32::MAX)));
         s.next_report += 16 * 1024;
     }
     s.complete()
@@ -212,9 +203,7 @@ pub async fn staging_crcs(uart: Uart, len: usize) {
 /// Takes the session, so nothing can feed it afterwards.
 #[allow(clippy::needless_pass_by_value)]
 pub fn abort(s: Session) {
-    let uart = Uart::best_effort();
-    uart.write_str(s.tag);
-    uart.write_line(" abandoned");
+    say(s.target, Said::Abandoned);
 }
 
 async fn crc32_yielding(bytes: &[u8]) -> u32 {
@@ -227,19 +216,13 @@ async fn crc32_yielding(bytes: &[u8]) -> u32 {
 }
 
 async fn verify(s: &Session) -> Result<&'static [u8], &'static str> {
-    let uart = Uart::best_effort();
     let staging = staging();
     if !s.complete() {
         return Err("transfer incomplete");
     }
     let found = crc32_yielding(&staging[..s.len]).await;
     if found != s.crc {
-        uart.write_str(s.tag);
-        uart.write_str(" crc mismatch in RAM: got ");
-        uart.write_hex32(found);
-        uart.write_str(" declared ");
-        uart.write_hex32(s.crc);
-        uart.write_line("");
+        say(s.target, Said::Mismatch { got: found, declared: s.crc });
         return Err("crc mismatch; nothing written");
     }
     if !s.target.accepts(&staging[..s.len]) {
@@ -250,17 +233,14 @@ async fn verify(s: &Session) -> Result<&'static [u8], &'static str> {
             }
         });
     }
-    uart.write_str(s.tag);
-    uart.write_str(" received and verified in RAM, crc ");
-    uart.write_hex32(found);
-    uart.write_line("; console pauses while flash is written");
+    say(s.target, Said::Verified(found));
     Ok(&staging[..s.len])
 }
 
 /// The staging buffer, kept through Stop until [`release`].
-fn claim_staging() -> Result<(), &'static str> {
+fn claim_staging() -> Result<(), Refused> {
     if STAGING_BUSY.swap(true, Ordering::Acquire) {
-        return Err("a transfer is already in progress");
+        return Err(Refused::Busy);
     }
     unsafe {
         modify32(PWR_CR2, PWR_CR2_SRAM3_1_TO_8, 0);
@@ -279,49 +259,39 @@ fn release() {
     STAGING_BUSY.store(false, Ordering::Release);
 }
 
-pub fn app_update_allowed(flash: &'static FlashMutex) -> Result<(), &'static str> {
+pub fn app_update_allowed(flash: &'static FlashMutex) -> Result<(), Refused> {
     if !loader_shares_the_layout() {
-        return Err(OTHER_LAYOUT);
+        return Err(Refused::OtherLayout);
     }
     let mut aligned = AlignedBuffer([0; WRITE_SIZE]);
     let config = FirmwareUpdaterConfig::from_linkerfile_blocking(&flash.dfu, &flash.bank1);
     let mut updater = BlockingFirmwareUpdater::new(config, &mut aligned.0);
     match updater.get_state() {
         Ok(State::Boot) => Ok(()),
-        Ok(_) => Err("this image is not marked booted yet; wait for [boot] marked, then retry"),
-        Err(_) => Err("state partition unreadable"),
+        Ok(_) => Err(Refused::NotBooted),
+        Err(_) => Err(Refused::StateUnreadable),
     }
 }
 
 pub async fn finish_app(flash: &'static FlashMutex, s: Session) -> Result<(), &'static str> {
-    let uart = Uart::best_effort();
     let image = verify(&s).await?;
     crate::console::quiet(true);
     Timer::after_millis(200).await;
     let result = write_and_mark(flash, image, s.crc);
     crate::console::quiet(false);
     result?;
-    uart.write_str("[update] ok ");
-    uart.write_u32(u32::try_from(s.len).unwrap_or(u32::MAX));
-    uart.write_str(" bytes, crc ");
-    uart.write_hex32(s.crc);
-    uart.write_line(", swap marked; reset to apply");
+    say(s.target, Said::Ok { len: u32::try_from(s.len).unwrap_or(u32::MAX), crc: s.crc });
     Ok(())
 }
 
 pub async fn finish_loader(flash: &'static FlashMutex, s: Session) -> Result<(), &'static str> {
-    let uart = Uart::best_effort();
     let image = verify(&s).await?;
     crate::console::quiet(true);
     Timer::after_millis(200).await;
     let result = write_loader(flash, image, s.crc);
     crate::console::quiet(false);
     result?;
-    uart.write_str("[loader] ok ");
-    uart.write_u32(u32::try_from(s.len).unwrap_or(u32::MAX));
-    uart.write_str(" bytes, crc ");
-    uart.write_hex32(s.crc);
-    uart.write_line(", loader pages rewritten and read back; takes effect at the next reset");
+    say(s.target, Said::Ok { len: u32::try_from(s.len).unwrap_or(u32::MAX), crc: s.crc });
     Ok(())
 }
 
@@ -346,7 +316,7 @@ pub async fn receive<'d>(
     rx: &mut Receiver<'d, Usb<'d>>,
 ) -> Result<(), &'static str> {
     app_update_allowed(flash)?;
-    let mut s = begin("[update]", Target::Application, len, crc)?;
+    let mut s = begin(Target::Application, len, crc)?;
     if let Err(why) = stage_usb(&mut s, rx).await {
         abort(s);
         return Err(why);
@@ -360,7 +330,7 @@ pub async fn receive_loader<'d>(
     crc: u32,
     rx: &mut Receiver<'d, Usb<'d>>,
 ) -> Result<(), &'static str> {
-    let mut s = begin("[loader]", Target::Loader, len, crc)?;
+    let mut s = begin(Target::Loader, len, crc)?;
     if let Err(why) = stage_usb(&mut s, rx).await {
         abort(s);
         return Err(why);

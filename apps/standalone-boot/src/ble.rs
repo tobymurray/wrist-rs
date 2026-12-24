@@ -1443,8 +1443,7 @@ impl Link<'_> {
                 let missed = self.outbox.discard();
                 empty_out(|lines, held| lines.emptied(held || missed));
                 if let Err(why) = crate::update::finish_app(self.flash, session).await {
-                    self.uart.write_str("[update] error: ");
-                    self.uart.write_line(why);
+                    crate::update::say_error(Target::Application, why);
                 }
             }
         }
@@ -1452,7 +1451,7 @@ impl Link<'_> {
             if let Some(session) = self.transfer.take() {
                 crate::update::abort(session);
             }
-            self.uart.write_line("[update] error: no data for 5 s; transfer abandoned");
+            crate::update::say_error(Target::Application, "no data for 5 s; transfer abandoned");
         }
         for slot in Slot::ALL {
             if self.centrals[slot.index()].as_mut().is_some_and(|c| c.identity.take_due()) {
@@ -1803,7 +1802,7 @@ impl Link<'_> {
         }
         match Transfer::read(&line[..n]) {
             Some(Transfer { target: Target::Application, len, crc }) => self.start_transfer(len, crc),
-            Some(Transfer { target: Target::Loader, .. }) => self.uart.write_line("[loader] error: not over the air; USB only"),
+            Some(Transfer { target: Target::Loader, .. }) => crate::update::say_error(Target::Loader, "not over the air; USB only"),
             None => {
                 if !crate::console::submit(&line[..n]) {
                     self.uart.write_line("[ble] command dropped: the queue is full");
@@ -1816,16 +1815,13 @@ impl Link<'_> {
     /// on RX feed it until complete.
     fn start_transfer(&mut self, len: u32, crc: u32) {
         let begun = crate::update::app_update_allowed(self.flash)
-            .and_then(|()| crate::update::begin("[update]", Target::Application, len, crc));
+            .and_then(|()| crate::update::begin(Target::Application, len, crc));
         match begun {
             Ok(session) => {
                 self.transfer = Some(session);
                 self.last_data = Instant::now();
             }
-            Err(why) => {
-                self.uart.write_str("[update] error: ");
-                self.uart.write_line(why);
-            }
+            Err(why) => crate::update::say_error(Target::Application, why.as_str()),
         }
     }
 

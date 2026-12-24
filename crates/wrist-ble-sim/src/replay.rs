@@ -16,6 +16,8 @@ use wrist_bluenrg2::commands::Carrier;
 use wrist_bluenrg2::shadow::record::{DumpEnd, Mark, MirrorDropped};
 use wrist_bluenrg2::shadow::{record, trace, DriverOp, Excuse, Observer, Shadow, Unread, LOST};
 use wrist_bluenrg2::INFO;
+use wrist_flash::update::{Line, Refused, Said, OK, SEND};
+use wrist_flash::vectors::Target;
 use wrist_logic::console::{Heartbeat, Up};
 
 use crate::capture::{command, stamped, Command, Profile};
@@ -301,17 +303,6 @@ enum UsbUpdate {
     Sending,
 }
 
-/// What `update::begin` and `app_update_allowed` in the firmware refuse a start with, before its
-/// `send` line.
-const REFUSED_BEFORE_SEND: &[&str] = &[
-    "length out of range for this target",
-    "a transfer is already in progress",
-    "this image is not marked booted yet; wait for [boot] marked, then retry",
-    "state partition unreadable",
-    "longer than the staging buffer",
-    "the loader is of another flash layout; install the .ota",
-];
-
 impl Replay {
     fn push(&mut self, who: Who, what: String) {
         let at = self.shadow.now();
@@ -472,9 +463,9 @@ impl Replay {
                 Some(Command::Answer(_) | Command::Profile(_)) | None => {}
             }
             self.push(Who::Line, format!(">> {cmd}"));
-        } else if let Some(update) = text.strip_prefix("[update] ") {
+        } else if let Some(Line { target: Target::Application, said }) = Line::read(text) {
             if !self.timing_recorded {
-                self.update_line(update);
+                self.update_said(said);
             }
             self.push(Who::Line, text.to_string());
         } else if MirrorDropped::is(text) {
@@ -502,33 +493,21 @@ impl Replay {
     }
 
     /// An over-the-air image is a transfer from its `send` line until its result or its abandoning.
-    fn update_line(&mut self, rest: &str) {
-        let result = rest.starts_with("ok ") || rest.starts_with("error: ");
-        let mut console_send = false;
-        match self.usb_update {
+    fn update_said(&mut self, said: Said) {
+        match (self.usb_update, said) {
             // Staging is the USB image's alone until its answer, so no line between is a transfer's.
-            Some(UsbUpdate::Sending) => {
-                if result {
+            (Some(UsbUpdate::Sending), _) => {
+                if matches!(said, Said::Ok { .. } | Said::Cut(OK) | Said::Error(_)) {
                     self.usb_update = None;
                 }
-                return;
             }
-            Some(UsbUpdate::Asked(len)) if rest.strip_prefix("send ").and_then(|r| r.strip_suffix(" bytes")) == Some(&*len.to_string()) => {
-                self.usb_update = Some(UsbUpdate::Sending);
-                console_send = true;
-            }
+            (Some(UsbUpdate::Asked(len)), Said::Send(sent)) if sent == len => self.usb_update = Some(UsbUpdate::Sending),
             // The console's refusal, which an over-the-air start refused with the same text
             // cannot be told from.
-            Some(UsbUpdate::Asked(_)) if rest.strip_prefix("error: ").is_some_and(|why| REFUSED_BEFORE_SEND.contains(&why)) => {
-                self.usb_update = None;
-                return;
-            }
+            (Some(UsbUpdate::Asked(_)), Said::Error(why)) if Refused::read(why).is_some() => self.usb_update = None,
+            (_, Said::Send(_) | Said::Cut(SEND)) => self.transferring(true),
+            (_, Said::Ok { .. } | Said::Cut(OK) | Said::Error(_) | Said::Abandoned) => self.transferring(false),
             _ => {}
-        }
-        if rest.starts_with("send ") && !console_send {
-            self.transferring(true);
-        } else if result || rest == "abandoned" {
-            self.transferring(false);
         }
     }
 
