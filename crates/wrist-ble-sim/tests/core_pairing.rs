@@ -523,6 +523,22 @@ fn a_pairing_record_read_back_restores_the_window_and_a_made_whitelist() {
     assert_eq!(pairing_record(&h), [1]);
 }
 
+/// Bonds a record left are taken with the whitelist the next record says was made of them; a read
+/// a record says failed, with none before it, closes the watch.
+#[test]
+fn bonds_read_back_wait_for_what_was_made_of_them() {
+    for (kept, took, admits) in [(Some(1), vec!["stop", "advertise bonded"], Some(Admits::Bonded)), (None, vec!["stop"], None)] {
+        let mut h = Harness::new();
+        h.refuse = true;
+        h.ops.clear();
+        h.core.resume_bonds(kept);
+        assert!(h.core.resume_pairing(&[1]));
+        h.at(100, Input::Tick);
+        assert_eq!(h.took(), took, "{kept:?}");
+        assert_eq!(h.admits(), admits, "{kept:?}");
+    }
+}
+
 /// With one phone linked and its slot free the watch advertises for a second, and with both
 /// linked for none; to bonded centrals while locked, to any while pairing is open.
 #[test]

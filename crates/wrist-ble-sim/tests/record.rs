@@ -1188,8 +1188,7 @@ fn a_wrapped_dump_makes_the_whitelist_where_the_capture_does() {
     let mut linked = false;
     for cut in (0..lines.len()).filter(|&i| Record::read(text_of(lines[i])).is_some()) {
         let dump = wrapped(&lines[..=cut], &live.kept);
-        // One that holds a bring-up is caught up after it, which redoes its advertising too.
-        if !dump.iter().any(|l| l.ends_with(" B 01 checkpoint")) || dump.iter().any(|l| l.ends_with(" r dump")) {
+        if !dump.iter().any(|l| l.ends_with(" B 01 checkpoint")) {
             continue;
         }
         linked |= dump.iter().any(|l| l.contains(" P 0") && l.ends_with(" checkpoint"));
@@ -1198,4 +1197,169 @@ fn a_wrapped_dump_makes_the_whitelist_where_the_capture_does() {
         assert_eq!(lists(&r, after), lists(&live, after), "cut at {}", lines[cut]);
     }
     assert!(linked);
+}
+
+/// Corrupt bytes in the records of a wrapped ring's dump do not panic the replay, in a first boot or
+/// a later one.
+#[test]
+fn a_corrupt_dump_is_still_replayed() {
+    let mut tried = std::collections::BTreeMap::new();
+    for (name, text) in fixtures() {
+        let lines: Vec<&str> = text.lines().collect();
+        let watch = replay(&text);
+        let traced: Vec<usize> = (0..lines.len()).filter(|&i| Record::read(text_of(lines[i])).is_some()).collect();
+        for part in [6, 9] {
+            let dump: Vec<String> = wrapped(&lines[..=traced[traced.len() * part / 12]], &watch.kept).iter().map(|l| text_of(l).to_string()).collect();
+            let later = dump.iter().filter_map(|l| Record::read(l)).map(|t| t.ms).max().unwrap() + 60_000;
+            for (i, line) in dump.iter().enumerate() {
+                let Some(t) = Record::read(line) else { continue };
+                let packet = t.bytes();
+                // A few of each kind, to keep the test short.
+                let tried: &mut u32 = tried.entry((t.kind, t.mark() == Mark::Checkpoint)).or_default();
+                if packet.is_empty() || *tried == 3 {
+                    continue;
+                }
+                *tried += 1;
+                for (at, run, value) in (0..packet.len()).flat_map(|at| [(at, 1, 0), (at, 1, 0xFF), (at, 8, 0xFF)]) {
+                    let mut bytes = packet.to_vec();
+                    bytes.iter_mut().skip(at).take(run).for_each(|b| *b = value);
+                    let mut corrupt = dump.clone();
+                    corrupt[i].clear();
+                    t.with_bytes(&bytes).write(&mut corrupt[i]).unwrap();
+                    for boot in ["", "[trace] 9999999999 G 03\n"] {
+                        let capture = format!("{boot}{}\n[trace] {later} g 01", corrupt.join("\n"));
+                        assert!(std::panic::catch_unwind(|| replay(&capture)).is_ok(), "{name}: {}", corrupt[i]);
+                    }
+                }
+            }
+        }
+    }
+    assert!(b"PCwvGB".iter().all(|&k| tried.get(&(k, true)).is_some_and(|&n| n > 0)), "{tried:?}");
+}
+
+/// A phone's link that came up after the record of it was taken is no record of a link.
+#[test]
+fn a_link_newer_than_its_record_is_not_read() {
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces/bluez-cable.log")).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let kept = replay(&text).kept;
+    let is_link = |l: &String| l.contains(" P 0") && l.ends_with(" checkpoint");
+    let dump = (0..lines.len()).filter(|&i| Record::read(text_of(lines[i])).is_some()).map(|cut| wrapped(&lines[..=cut], &kept)).find(|d| d.iter().any(is_link)).unwrap();
+    let i = dump.iter().position(is_link).unwrap();
+    let link = Record::read(text_of(&dump[i])).unwrap();
+    for (since, unreadable) in [(link.ms, 0), (link.ms + 1, 1)] {
+        let mut bytes = link.bytes().to_vec();
+        bytes[wrist_ble::policy::phone::PHONE_SINCE].copy_from_slice(&since.to_le_bytes());
+        let mut dump = dump.clone();
+        dump[i].clear();
+        link.with_bytes(&bytes).write(&mut dump[i]).unwrap();
+        assert_eq!(replay(&dump.join("\n")).unreadable_records, unreadable, "{since}");
+    }
+}
+
+/// `bluez-cable.log` with a bond kept, which the driver read once its chip was up, and the core's
+/// own records of it.
+fn bonded() -> (String, Vec<String>) {
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces/bluez-cable.log")).unwrap();
+    let text = text.replacen("5.207 [trace] 662405 c ", "5.206 [trace] 662380 B 01\n5.207 [trace] 662405 c ", 1);
+    let kept = replay(&text).kept;
+    (text, kept)
+}
+
+/// The operations by which `r`'s core decided who may connect, from `at` on.
+fn admitting(r: &wrist_ble_sim::replay::Report, at: u64) -> Vec<(u64, wrist_ble::Op)> {
+    r.core_ops.iter().filter(|&&(t, op)| t >= at && matches!(op.kind(), wrist_ble::OpKind::Bonds | wrist_ble::OpKind::Advertise)).copied().collect()
+}
+
+/// A dump whose ring wrapped before a bring-up it holds whole asks for the advertising and the
+/// whitelist where the bring-up did, and not again for the view from before it.
+#[test]
+fn a_dump_that_holds_a_bring_up_does_not_redo_it() {
+    let (text, kept) = bonded();
+    let live = replay(&text);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut held = 0;
+    for cut in (0..lines.len()).filter(|&i| Record::read(text_of(lines[i])).is_some()) {
+        for dump in [wrapped_in::<256>(&lines[..=cut], &kept), wrapped_in::<512>(&lines[..=cut], &kept)] {
+            let Some(reset) = dump.iter().filter_map(|l| Record::read(text_of(l))).find(|t| t.kind == b'r') else { continue };
+            if reset.mark() == Mark::Checkpoint || !dump.iter().any(|l| l.contains(" v ") && l.ends_with(" checkpoint")) {
+                continue;
+            }
+            held += 1;
+            let r = replay(&format!("{}\n{}", dump.join("\n"), lines[cut + 1..].join("\n")));
+            assert_eq!(admitting(&r, reset.ms), admitting(&live, reset.ms), "cut at {}", lines[cut]);
+        }
+    }
+    assert!(held > 0);
+}
+
+/// Of what a checkpoint says stood before a bring-up, the wearer's window lasts through it, and the
+/// whitelist, which the chip forgot, is made again.
+#[test]
+fn a_checkpoint_before_a_bring_up_keeps_its_window_alone() {
+    use wrist_ble::{Admits, Op, OpKind};
+    let (text, _) = bonded();
+    let until = 660_000_u64 + 180_000;
+    let window = until.to_le_bytes().iter().fold(String::from("01"), |mut s, b| {
+        let _ = write!(s, "{b:02X}");
+        s
+    });
+    for oldest in ["[trace] 660256 r\n", "[trace] 662376 b "] {
+        let (ms, rest) = (Record::read(oldest).unwrap().ms, &text[text.find(oldest).unwrap()..]);
+        let first = |w: &str| {
+            let checkpoint = ["G 03", "v 00", "B 01", w].map(|r| format!("[trace] {ms} {r} checkpoint")).join("\n");
+            admitting(&replay(&format!("{checkpoint}\n{rest}")), 0)[0].1
+        };
+        assert_eq!(first("w 01").kind(), OpKind::Bonds, "{oldest}");
+        let anyone = first(&format!("w {window}"));
+        assert!(matches!(anyone, Op::Advertise(Some(a)) if a.admits == Some(Admits::Anyone)), "{oldest}: {anyone:?}");
+    }
+}
+
+/// Bonds read while a dump held a full ring, and the whitelist the watch then made there, are
+/// carried past the gap together: the replay's core does not make the list again, whether the
+/// view went with them or not; it does where the watch had yet to.
+#[test]
+fn bonds_carried_past_a_gap_with_their_whitelist_do_not_remake_it() {
+    let (text, kept) = bonded();
+    // At rest, advertising to bonded centrals.
+    let quiet = 700_000;
+    let lines: Vec<&str> = text.lines().filter(|l| Record::read(text_of(l)).is_some_and(|t| t.ms < quiet)).collect();
+    let mut all: Vec<String> = lines.iter().map(|l| text_of(l).to_string()).chain(kept.into_iter().filter(|k| Record::read(k).unwrap().ms < quiet)).collect();
+    all.sort_by_key(|l| Record::read(l).unwrap().ms);
+    let push = |ring: &mut Ring<4096>, l: &str| {
+        let t = Record::read(l).unwrap();
+        ring.push(t.ms, t.kind, t.bytes());
+    };
+    let carried: [&[&[u8]]; 3] = [&[&[], &[1]], &[&[]], &[]];
+    for (view, whitelist) in carried.into_iter().flat_map(|w| [(false, w), (true, w)]) {
+        let made = whitelist.contains(&&[1][..]);
+        let mut ring = Ring::<4096>::NEW;
+        for l in &all {
+            push(&mut ring, l);
+        }
+        while ring.end() < 4096 {
+            ring.push(quiet, b'e', &[4, 0x0E, 4, 1, 0, 0, 0]);
+        }
+        let first = dumped(&ring, 0);
+        let next = ring.end();
+        ring.hold();
+        ring.push(700_100, b'B', &[2]);
+        if view {
+            ring.push(700_150, b'v', &[0]);
+            ring.push(700_200, b'v', &[1]);
+        }
+        for w in whitelist {
+            ring.push(700_200, b'w', w);
+        }
+        assert!(ring.release(700_300) > 0);
+        ring.push(701_000, b'e', &[4, 0x0E, 4, 1, 0, 0, 0]);
+        let second = dumped(&ring, next);
+        assert!(second.iter().any(|l| l.contains(" B 02")), "{second:?}");
+        assert_eq!(second.iter().any(|l| l.contains(" v ")), view);
+        let r = replay(&[first, second].concat().join("\n"));
+        let lists = admitting(&r, 700_000).iter().filter(|&&(_, op)| op == wrist_ble::Op::Bonds(wrist_ble::BondOp::Admit)).count();
+        // One made in catching up to the view is not compared.
+        assert_eq!((lists, r.found.is_empty()), (usize::from(!made && !view), made || view), "view {view}, whitelist {whitelist:?}: {:?} {:?}", admitting(&r, 700_000), r.found);
+    }
 }

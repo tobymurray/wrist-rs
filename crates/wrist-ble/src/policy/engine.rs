@@ -370,11 +370,17 @@ pub fn pairing_record_reads(bytes: &[u8]) -> bool {
     pairing_parts(bytes).is_some()
 }
 
-/// A central record's head and characteristics.
-fn central_parts(bytes: &[u8]) -> Option<(&[u8], &[[u8; 4]])> {
+struct CentralParts<'a> {
+    link: ConnHandle,
+    head: &'a [u8],
+    chars: &'a [[u8; 4]],
+}
+
+fn central_parts(bytes: &[u8]) -> Option<CentralParts<'_>> {
     let (head, chars) = bytes.split_at_checked(CENTRAL_HEAD)?;
     let (chars, rest) = chars.as_chunks::<4>();
-    (rest.is_empty() && chars.len() <= CENTRAL_CHARS).then_some((head, chars))
+    let link = crate::conn_handle(u16::from_le_bytes(*head.first_chunk()?))?;
+    (rest.is_empty() && chars.len() <= CENTRAL_CHARS).then_some(CentralParts { link, head, chars })
 }
 
 /// A pairing record's whitelist, as [`Core::pairing_record`] numbers it, and its window's end.
@@ -656,12 +662,11 @@ impl<'a> Core<'a> {
             }
             Input::Pairing(open) => self.state.pairing = if open { self.state.pairing.opened(now) } else { self.state.pairing.closed() },
             Input::Bonds { kept } => {
-                self.whitelist = Whitelist::Stale;
-                self.state.pairing = self.state.pairing.with_bonds(kept);
+                self.resume_bonds(Some(kept));
                 self.bonds_read = Backoff::default();
             }
             Input::BondsUnread => {
-                self.state.pairing = self.state.pairing.unreadable();
+                self.resume_bonds(None);
                 self.bonds_read.failed(now);
             }
             Input::Tick => {
@@ -1348,6 +1353,17 @@ impl<'a> Core<'a> {
         PAIRING_RECORD
     }
 
+    /// The bonds as a record of the driver's read left them, `None` for one that failed, and the
+    /// whitelist to be made again unless [`Self::resume_pairing`] says it was.
+    pub fn resume_bonds(&mut self, kept: Option<u8>) {
+        if let Some(kept) = kept {
+            self.whitelist = Whitelist::Stale;
+            self.state.pairing = self.state.pairing.with_bonds(kept);
+        } else {
+            self.state.pairing = self.state.pairing.unreadable();
+        }
+    }
+
     /// The window as [`Self::pairing_record`] wrote it, and the whitelist if it was made, which a
     /// view of the chip taken since forgets; whether the record could be read.
     pub fn resume_pairing(&mut self, bytes: &[u8]) -> bool {
@@ -1393,14 +1409,13 @@ impl<'a> Core<'a> {
     /// want that peer there; whether it was taken. A strap quiet at a wrap is dropped later here
     /// than on the watch.
     pub fn resume_central(&mut self, now: Instant, i: usize, bytes: &[u8]) -> bool {
-        let Some((head, chars)) = central_parts(bytes) else { return false };
+        let Some(CentralParts { link, head, chars }) = central_parts(bytes) else { return false };
         let addr = head[CENTRAL_ADDR].first_chunk().copied().unwrap_or_default();
         let peer = PeerAddr { kind: crate::AddrKind::new(head[2]), addr: crate::BdAddr::new(addr) };
         if !self.state.peers.get(i).copied().flatten().is_some_and(|p| p.want.peer == peer) {
             return false;
         }
         let u16_at = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
-        let link = ConnHandle::new(u16_at(head, 0));
         if self.state.centrals.link(link).is_none() {
             self.end_pending(|op| op.kind() == OpKind::Connect);
             self.connected(link, peer, None);

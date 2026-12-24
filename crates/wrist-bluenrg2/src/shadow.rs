@@ -247,7 +247,7 @@ pub struct Shadow<O> {
     /// parameters begin with.
     sent: Option<(Carrier, u16)>,
     /// The driver's latest ask for parameters.
-    asked: Option<(u16, ConnParams)>,
+    asked: Option<(ConnHandle, ConnParams)>,
     advertising: bool,
     /// The core is being told of a chip that was up before it was.
     seeding: bool,
@@ -576,6 +576,12 @@ impl<O: Observer> Shadow<O> {
         self.feed(Input::Pairing(open));
     }
 
+    /// The bonds as a record left them ([`record::BONDS`]), for the core to act on at its next
+    /// input.
+    pub fn resume_bonds(&mut self, kept: Option<u8>) {
+        self.core.resume_bonds(kept);
+    }
+
     /// The core's whitelist and pairing window as its record of them ([`record::PAIRING`]) left
     /// them; whether it could be read.
     pub fn resume_pairing(&mut self, at: Instant, bytes: &[u8]) -> bool {
@@ -816,8 +822,8 @@ impl<O: Observer> Shadow<O> {
             DriverOp::AskParams(min, max, latency) => link(min, max, latency, u16_at(8)),
             _ => None,
         };
-        self.asked = ask.map(|a| (u16_at(0), a));
-        let excuse = ask.and_then(|a| self.core.omits_ask(ConnHandle::new(u16_at(0)), &a));
+        self.asked = bluenrg2::conn_handle(u16_at(0)).zip(ask);
+        let excuse = self.asked.and_then(|(link, a)| self.core.omits_ask(link, &a));
         if let Some(act) = Act::of_driver(op) {
             let Self { verdict, observer, .. } = self;
             match excuse {
@@ -983,7 +989,7 @@ impl<O: Observer> Shadow<O> {
             return;
         }
         if let Some((link, ask)) = self.asked.filter(|_| kind == OpKind::UpdateParams) {
-            let op = Op::UpdateParams(ConnHandle::new(link), ask);
+            let op = Op::UpdateParams(link, ask);
             if self.links.refused(&op, status).kind == FailureKind::Busy {
                 if let Some(act) = Act::of_core(&op) {
                     self.verdict.refused_busy(act);

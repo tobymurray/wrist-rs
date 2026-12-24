@@ -13,7 +13,7 @@ use wrist_ble::{
 };
 use wrist_ble_sim::capture;
 use wrist_ble_sim::replay::replay;
-use wrist_bluenrg2::shadow::record::{self, Codec, DumpEnd, Mark, MirrorDropped, Next, Record, Ring, GOALS_MAX, RECORDS};
+use wrist_bluenrg2::shadow::record::{self, Codec, DumpEnd, Mark, MirrorDropped, Next, Record, Ring, GOALS_MAX, KEPT, LINE_MAX, RECORDS};
 use wrist_bluenrg2::shadow::trace;
 
 fn fixture(name: &str) -> String {
@@ -337,6 +337,18 @@ fn the_ring_says_when_its_latest_record_was() {
     assert_eq!(ring.latest(), 11);
 }
 
+/// A phone's or a sensor's link with a handle past the largest is not read.
+#[test]
+fn a_link_past_the_largest_handle_is_not_read() {
+    for (kind, at) in [(record::PHONES[0], 2), (record::CENTRALS[0], 0)] {
+        for (handle, reads) in [(0x0EFF_u16, true), (0x0F00, false)] {
+            let mut bytes = captured(kind);
+            bytes[at..at + 2].copy_from_slice(&handle.to_le_bytes());
+            assert_eq!(record::reads(kind, &bytes), reads, "{} {handle:#06X}", char::from(kind));
+        }
+    }
+}
+
 /// What a codec does not write is not read: a flag past 1, a slot past the last, bytes too many or
 /// too few.
 #[test]
@@ -382,6 +394,17 @@ fn a_dumps_end_is_written_as_captures_hold_it() {
     ] {
         assert!(DumpEnd::is(bad) && DumpEnd::read(bad).is_none(), "{bad}");
     }
+}
+
+/// [`LINE_MAX`] is the longest line a dump can write.
+#[test]
+fn the_longest_lines_of_a_dump_fit() {
+    let mut end = String::new();
+    DumpEnd { next: u64::MAX, at_ms: u64::MAX, lost: u64::MAX, refused: u32::MAX, dropped: u32::MAX }.write(&mut end).unwrap();
+    let mut line = String::new();
+    record::Record::new(u64::MAX, record::COMMAND, &vec![0xFF; 1 << 16], KEPT).write(&mut line).unwrap();
+    line.push_str(" checkpoint");
+    assert_eq!(end.len().max(line.len()) + "\r\n".len(), LINE_MAX);
 }
 
 /// The replay reads a dump's last line as the watch writes it: when it was printed, the bytes it

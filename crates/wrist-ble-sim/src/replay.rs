@@ -200,6 +200,7 @@ impl Observer for Record {
         self.push(at, Who::Core, format!("{op:?}"));
         match &mut self.report.seeded {
             Some((_, ops)) if seeding => ops.push(*op),
+            None if seeding => {}
             _ => {
                 self.report.core_ops.push((at.0, *op));
                 self.report.tally.entry(format!("{:?}", op.kind())).or_default().1 += 1;
@@ -259,8 +260,11 @@ struct Replay {
     base: Option<u64>,
     /// The chip's last milliseconds in this epoch.
     last_ms: Option<u64>,
-    /// An image coming over the air, from its `[update] send` line to the line that ends it.
+    /// An image coming over the air: as the watch recorded it, or from its `[update] send` line to
+    /// its result, its abandoning or its link's end.
     transfer: bool,
+    /// The capture records the watch's timing, so console lines do not set it.
+    timing_recorded: bool,
     /// A USB `update` the console took and has not answered, whose image the phone's link does not carry.
     usb_update: Option<UsbUpdate>,
     /// This epoch began with the chip already up, and the core caught up; and its dumps so far.
@@ -271,6 +275,9 @@ struct Replay {
     /// A dump's checkpoint of the watch's core's view, of its phone link and of each peripheral's,
     /// until a record after it.
     view: Option<View>,
+    /// Bonds a checkpoint or a gap carried, until the next record, which may be the
+    /// core's [`record::PAIRING`].
+    bonds: Option<BondsRead>,
     /// The live mirror's first and last records this boot.
     live_ms: Option<(u64, u64)>,
     /// Lines the mirror says it dropped before its next line, less a dump's lines it has not yet
@@ -282,6 +289,9 @@ struct Replay {
     /// the core stood.
     gap: bool,
 }
+
+/// What [`record::decode_bonds`] read.
+struct BondsRead(Option<u8>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum UsbUpdate {
@@ -333,6 +343,12 @@ impl Replay {
         if !checkpoint && self.view.is_none() && !(self.gap && kind == record::VIEW) {
             return;
         }
+        // No link is newer than its record.
+        let since = record::PHONES.contains(&kind).then(|| bytes.get(PHONE_SINCE)?.try_into().ok().map(u64::from_le_bytes)).flatten();
+        if since.is_some_and(|since| since > at.0 - self.base.unwrap_or_default()) {
+            self.shadow.observer.report.unreadable_records += 1;
+            return;
+        }
         let read = match (kind, &mut self.view) {
             (record::VIEW, view) => trace::decode(at, &bytes).map(|snapshot| {
                 let (phones, centrals, pairing) = view.take().map_or_else(Default::default, |v| (v.phones, v.centrals, v.pairing));
@@ -362,6 +378,33 @@ impl Replay {
                 since_by(kind, phone, |since| since + base);
             }
             self.shadow.caught_up(self.shadow.now(), view.snapshot, view.phones.iter().map(Vec::as_slice), view.centrals.iter().map(Vec::as_slice), view.pairing.as_deref());
+        }
+    }
+
+    /// Only the core's own record, right after them, says what it made of the bonds.
+    fn bonds_before(&mut self, next: Option<&record::Record>) {
+        if next.is_some_and(|t| t.kind != record::PAIRING) {
+            self.bonds_alone();
+        }
+    }
+
+    /// The bonds carried with no word of what the core made of them: it acts on them now, or once
+    /// caught up if a view is still waiting.
+    fn bonds_alone(&mut self) {
+        let now = self.shadow.now();
+        match self.bonds.take() {
+            Some(BondsRead(kept)) if self.view.is_some() => self.shadow.resume_bonds(kept),
+            Some(BondsRead(Some(kept))) => self.shadow.bonds(now, kept),
+            Some(BondsRead(None)) => self.shadow.bonds_unread(now),
+            None => {}
+        }
+    }
+
+    /// The chip comes up in the records: what a view from before them said of it is over, and only
+    /// the wearer's window stands.
+    fn view_outlived(&mut self) {
+        if let Some(window) = self.view.take().and_then(|v| v.pairing) {
+            self.shadow.resume_pairing(self.shadow.now(), &window);
         }
     }
 
@@ -396,6 +439,7 @@ impl Replay {
         self.caught_up = false;
         self.epoch_dumps = 0;
         self.view = None;
+        self.bonds = None;
         self.live_ms = None;
         self.noticed = 0;
         self.gap = false;
@@ -414,7 +458,7 @@ impl Replay {
             match command(cmd.trim()) {
                 Some(Command::Update(len, _)) => self.usb_update = Some(UsbUpdate::Asked(len)),
                 Some(Command::Radio(on)) => self.shadow.radio(now, on),
-                Some(Command::Profile(p)) => self.shadow.timing(now, if p == Profile::Battery { Power::Battery } else { Power::Cable }, self.transfer),
+                Some(Command::Profile(p)) if !self.timing_recorded => self.shadow.timing(now, if p == Profile::Battery { Power::Battery } else { Power::Cable }, self.transfer),
                 Some(Command::Disconnect) => self.shadow.operator_disconnect(now),
                 Some(Command::IntervalNow(min, max)) => {
                     self.shadow.interval_now(now, min, max);
@@ -424,11 +468,13 @@ impl Replay {
                         self.shadow.answer(now, value, yes);
                     }
                 }
-                Some(Command::Answer(_)) | None => {}
+                Some(Command::Answer(_) | Command::Profile(_)) | None => {}
             }
             self.push(Who::Line, format!(">> {cmd}"));
         } else if let Some(update) = text.strip_prefix("[update] ") {
-            self.update_line(update);
+            if !self.timing_recorded {
+                self.update_line(update);
+            }
             self.push(Who::Line, text.to_string());
         } else if MirrorDropped::is(text) {
             match MirrorDropped::read(text) {
@@ -454,16 +500,14 @@ impl Replay {
         }
     }
 
-    /// An over-the-air image is a transfer from its `send` line until any line but its progress.
+    /// An over-the-air image is a transfer from its `send` line until its result or its abandoning.
     fn update_line(&mut self, rest: &str) {
-        if rest.strip_prefix("received ").is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())) {
-            return;
-        }
+        let result = rest.starts_with("ok ") || rest.starts_with("error: ");
         let mut console_send = false;
         match self.usb_update {
             // Staging is the USB image's alone until its answer, so no line between is a transfer's.
             Some(UsbUpdate::Sending) => {
-                if rest.starts_with("ok ") || rest.starts_with("error: ") {
+                if result {
                     self.usb_update = None;
                 }
                 return;
@@ -480,7 +524,22 @@ impl Replay {
             }
             _ => {}
         }
-        let transfer = rest.starts_with("send ") && !console_send;
+        if rest.starts_with("send ") && !console_send {
+            self.transferring(true);
+        } else if result || rest == "abandoned" {
+            self.transferring(false);
+        }
+    }
+
+    fn finish(mut self) -> Report {
+        self.bonds_alone();
+        self.unanswered();
+        self.shadow.finish();
+        self.shadow.observer.report.goals = Some(self.shadow.goals());
+        self.shadow.observer.report
+    }
+
+    fn transferring(&mut self, transfer: bool) {
         if transfer != self.transfer {
             self.transfer = transfer;
             let now = self.shadow.now();
@@ -504,14 +563,23 @@ impl Replay {
         if !(checkpoint || record::FOLDED.contains(&kind) && (self.gap || kind != record::SELFTEST)) {
             self.catch_up();
         }
+        let linked = self.shadow.state().phones.any();
         if !record::reads(kind, &bytes) || self.input(at, kind, bytes, cut, checkpoint).is_none() {
             self.shadow.observer.report.unreadable_records += 1;
+        }
+        // With the last phone's link gone, no image is coming; one not yet known is not gone.
+        if linked && !self.timing_recorded && !self.shadow.state().phones.any() {
+            self.transferring(false);
         }
     }
 
     /// A record of `kind` taken at `at`; `None` if its bytes are not what its codec writes.
     #[allow(clippy::too_many_lines, reason = "one arm a record")]
     fn input(&mut self, at: Instant, kind: u8, bytes: Vec<u8>, cut: bool, checkpoint: bool) -> Option<()> {
+        match kind {
+            record::RESET | record::MODE | record::BOOT => self.view_outlived(),
+            _ => {}
+        }
         match kind {
             record::RESET => {
                 self.shadow.resetting();
@@ -558,6 +626,9 @@ impl Replay {
             record::PAIRING => {
                 let mut bytes = bytes;
                 since_by(record::PAIRING, &mut bytes, |until| until.saturating_add(self.base.unwrap_or_default()));
+                if let Some(BondsRead(bonds)) = self.bonds.take() {
+                    self.shadow.resume_bonds(bonds);
+                }
                 // Taken after a view still to be caught up to, which forgets the whitelist.
                 if let Some(view) = &mut self.view {
                     view.pairing = Some(bytes);
@@ -565,10 +636,12 @@ impl Replay {
                     return None;
                 }
             }
-            record::BONDS => match record::decode_bonds(&bytes)? {
-                Some(kept) => self.shadow.bonds(at, kept),
-                None => self.shadow.bonds_unread(at),
-            },
+            record::BONDS => {
+                self.bonds = Some(BondsRead(record::decode_bonds(&bytes)?));
+                if !(checkpoint || self.gap) {
+                    self.bonds_alone();
+                }
+            }
             record::SELFTEST => {
                 let on = record::decode_flag(&bytes)?;
                 // A checkpoint says where a selftest stood, which this reader may know already.
@@ -642,12 +715,18 @@ fn uptime_ms(text: &str) -> Option<u64> {
     s.parse::<u64>().ok().map(|s| s * 1_000)
 }
 
+/// Whether the capture holds a record of `kind` that reads.
+fn recorded(capture: &str, kind: u8) -> bool {
+    capture.lines().filter_map(|l| record::Record::read(stamped(l).map_or(l, |s| s.text))).any(|t| t.kind == kind && record::reads(t.kind, t.bytes()))
+}
+
 /// Replays lines of `<host seconds> <console line>`, as `tools/ble-trace-capture.py` writes them.
 /// A watch reset starts the core again, and the host's clock carries the timeline across it.
 #[must_use]
 pub fn replay(capture: &str) -> Report {
-    let mut r = Replay { shadow: Shadow::new(INFO, boot_goals(), Record::default()), base: Some(0), last_ms: None, transfer: false, usb_update: None, caught_up: false, epoch_dumps: 0, answers_recorded: false, view: None, live_ms: None, told: 0, noticed: 0, gap: false };
-    r.answers_recorded = capture.lines().filter_map(|l| record::Record::read(stamped(l).map_or(l, |s| s.text))).any(|t| t.kind == record::ANSWER && record::decode_answer(t.bytes()).is_some());
+    let mut r = Replay { shadow: Shadow::new(INFO, boot_goals(), Record::default()), base: Some(0), last_ms: None, transfer: false, usb_update: None, caught_up: false, epoch_dumps: 0, answers_recorded: false, timing_recorded: false, view: None, bonds: None, live_ms: None, told: 0, noticed: 0, gap: false };
+    r.answers_recorded = recorded(capture, record::ANSWER);
+    r.timing_recorded = recorded(capture, record::TIMING);
     // Driven until a start's `m` says otherwise.
     r.shadow.driven(true);
     if capture.lines().any(replies) {
@@ -733,6 +812,7 @@ pub fn replay(capture: &str) -> Report {
             }
             _ => {}
         }
+        r.bonds_before(trace.as_ref());
         if !started {
             if let Some(ms) = traced {
                 let at = Instant(r.base.unwrap_or_default() + ms);
@@ -755,10 +835,7 @@ pub fn replay(capture: &str) -> Report {
         }
         r.line(text);
     }
-    r.unanswered();
-    r.shadow.finish();
-    r.shadow.observer.report.goals = Some(r.shadow.goals());
-    r.shadow.observer.report
+    r.finish()
 }
 
 /// Whether a trace line is the driver resetting the chip, its mode for the start that reset

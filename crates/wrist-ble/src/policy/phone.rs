@@ -370,6 +370,8 @@ impl PhoneLink {
     #[must_use]
     pub fn decode(bytes: &[u8; PHONE_LINK_BYTES], peer: PeerAddr) -> Option<Self> {
         let since = Instant(u64::from_le_bytes(*bytes[4..].first_chunk()?));
+        // The link's other times are `u32` offsets from it.
+        since.0.checked_add(u64::from(u32::MAX))?;
         let word = |i: usize| bytes[i..].first_chunk().map_or(0, |b| u32::from_le_bytes(*b));
         let at = |i: usize| word(16 + 4 * i).checked_sub(1).map(|ms| Instant(since.0 + u64::from(ms)));
         let flag = |i: u8| bytes[1] & (1 << i) != 0;
@@ -386,7 +388,7 @@ impl PhoneLink {
             _ => return None,
         };
         Some(PhoneLink {
-            link: ConnHandle::new(u16::from_le_bytes([bytes[2], bytes[3]])),
+            link: crate::conn_handle(u16::from_le_bytes([bytes[2], bytes[3]]))?,
             peer,
             since,
             security,

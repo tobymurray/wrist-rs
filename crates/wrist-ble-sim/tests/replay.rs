@@ -5,6 +5,7 @@ use std::path::Path;
 
 use wrist_ble::{Op, OpKind};
 use wrist_ble::policy::engine::Omitted;
+use wrist_ble::policy::goals::Power;
 use wrist_bluenrg2::shadow::{Excuse, Unread};
 use wrist_bluenrg2::shadow::DriverOp;
 use wrist_ble_sim::capture::stamped;
@@ -516,6 +517,63 @@ fn an_update_over_the_air_is_a_transfer() {
     let without = capture.lines().filter(|l| !l.contains(" [update] ")).collect::<Vec<_>>().join("\n");
     let d = replay(&without).disagreements();
     assert!(d.len() == 3 && d[..2].iter().all(|d| d.contains("the core asked for 12-12 units")) && d[2].contains("the driver asked for 80-160 units"), "{d:?}");
+}
+
+/// The transfer lasts until the image's result, not until the line that says it is verified.
+#[test]
+fn an_update_over_the_air_lasts_until_its_result() {
+    let capture = fixture("bluez-update-on-battery.log");
+    let early = capture.replace("2625.693 [update] received and verified", "2622.500 [update] received and verified");
+    assert_ne!(early, capture);
+    assert_eq!(replay(&early).disagreements(), Vec::<String>::new());
+}
+
+/// An image's transfer ends with its link, with no console line to say so.
+#[test]
+fn a_transfer_ends_with_its_link() {
+    let capture = fixture("bluez-update-on-battery.log");
+    let sent: String = capture.lines().take_while(|l| !l.contains(" [update] received 32984")).flat_map(|l| [l, "\n"]).collect();
+    let goals = |c: &str| replay(c).goals.unwrap();
+    assert_eq!((goals(&sent).power, goals(&sent).phone.link), (Power::Battery, Power::Cable));
+    // A hang-up, and one lost, which the driver's snapshot after it shows.
+    for end in ["2534.000 [trace] 2481300 e 04050400430808\n", "2534.000 [trace] 2481300 l\n2534.000 [trace] 2481300 s 00\n"] {
+        let gone = goals(&format!("{sent}{end}"));
+        assert_eq!((gone.power, gone.phone.link), (Power::Battery, Power::Battery), "{end}");
+    }
+}
+
+/// The watch says so when it abandons an image with a phone still linked, as when the console's
+/// link goes and another phone's stays, or at `ble off`.
+#[test]
+fn an_abandoned_transfer_ends() {
+    let capture = fixture("bluez-update-on-battery.log");
+    let sent: String = capture.lines().take_while(|l| !l.contains(" [update] received 32984")).flat_map(|l| [l, "\n"]).collect();
+    for off in ["", "2534.000 >> usb ble off\n"] {
+        let goals = replay(&format!("{sent}{off}2534.010 [update] abandoned\n")).goals.unwrap();
+        assert_eq!((goals.power, goals.phone.link), (Power::Battery, Power::Battery), "{off}");
+    }
+}
+
+/// A capture that began with the phone linked, which nothing in it says, keeps the transfer.
+#[test]
+fn a_transfer_on_a_link_not_seen_come_up_is_kept() {
+    let capture = "1.000 [trace] 1000 e 04FF06160C00000100\n1.100 >> usb ble profile battery\n1.200 [update] send 5 bytes\n1.300 [trace] 1300 e 04FF06160C00000100\n";
+    let goals = replay(capture).goals.unwrap();
+    assert_eq!((goals.power, goals.phone.link), (Power::Battery, Power::Cable));
+}
+
+/// A capture that records the watch's timing is replayed with it alone, whatever its console says.
+#[test]
+fn recorded_timing_is_the_only_answer() {
+    let capture = cable_recording(&["g 0101"]);
+    let goals = |c: &str| {
+        let g = replay(c).goals.unwrap();
+        (g.power, g.phone.link)
+    };
+    assert_eq!(goals(&capture), (Power::Battery, Power::Cable));
+    for said in ["[update] ok 5 bytes, crc 0x00001234, swap marked; reset to apply", ">> usb ble profile cable"] {
+        assert_eq!(goals(&format!("{capture}\n99.000 {said}")), (Power::Battery, Power::Cable), "{said}");
+    }
 }
 
 /// A USB `update` sends its image over the cable, not the phone's link, so it is no transfer.
