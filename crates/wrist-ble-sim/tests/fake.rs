@@ -885,7 +885,7 @@ fn connect_link(f: &mut Fake, s: Sensor, units: u16) -> ConnHandle {
     until(f, |e| if let RadioEvent::LinkUp { link, .. } = e { Some(*link) } else { None }).1
 }
 
-/// A re-time holds the slot the scheduler gives it, latency and all, from when it is accepted.
+/// A re-time holds the slot the scheduler gives it from when it is accepted.
 #[test]
 fn a_retime_holds_the_schedulers_slot() {
     let mut f = ready(16);
@@ -921,9 +921,10 @@ fn a_link_refused_as_it_forms_carries_the_schedulers_code() {
     let s = Sensor::strap(2);
     f.sensor_on(s);
     let id = f.submit(Op::Connect(s.addr, conn(200))).unwrap();
-    f.submit(Op::UpdateParams(first, conn(28))).unwrap();
+    // A slot that fills the period the attempt set.
+    f.submit(Op::UpdateParams(first, ConnParams::new(40, 40, 0, 400, 76).unwrap())).unwrap();
     let (_, r) = until(&mut f, |e| if let RadioEvent::Done(i, r) = e { (*i == id).then_some(*r) } else { None });
-    assert_eq!(r.map_err(|e| (e.kind, e.native)), Err((FailureKind::Schedule(SchedKind::IntervalTooLarge), 0x85)));
+    assert_eq!(r.map_err(|e| (e.kind, e.native)), Err((FailureKind::Schedule(SchedKind::LengthFailed), 0x86)));
 }
 
 #[test]

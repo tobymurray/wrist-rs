@@ -150,23 +150,26 @@ fn micros(m: Micros) -> Ns {
     u64::from(m.0) * 1_000
 }
 
-/// The period of the central time base, while a central link holds it.
+/// The period of the chip's time base (HARDWARE.md): the one it keeps or, where that is
+/// unknown, the one advertising or a scan would have set alone.
 #[must_use]
 pub fn anchor(a: &Activities) -> Option<Ns> {
-    a.central.iter().flatten().map(|s| interval_ns(s.interval) / u64::from(s.latency.max(1))).min()
+    a.time_base().map(micros).or_else(|| a.advertising.as_ref().map(adv_period)).or_else(|| a.scanning.as_ref().map(scan_ns))
 }
 
-/// The chip's time base: a central link's, else advertising's, else a scan's own (HARDWARE.md).
-fn time_base(a: &Activities) -> Option<Ns> {
-    anchor(a).or_else(|| a.advertising.as_ref().map(adv_period)).or_else(|| a.scanning.as_ref().map(scan_ns))
+fn kept(base: Ns) -> Admitted {
+    Admitted { base: Some(us(base)), ..Admitted::AS_ASKED }
 }
 
-/// What `ACI_HAL_GET_ANCHOR_PERIOD` reads beside `a`, a scan beside another time base taken to
+fn us(ns: Ns) -> Micros {
+    Micros(u32::try_from(ns / 1_000).unwrap_or(u32::MAX))
+}
+
+/// What `ACI_HAL_GET_ANCHOR_PERIOD` reads beside `a`, a scan in another's time base taken to
 /// leave no slot free, or `None` where it reads 0 for both (HARDWARE.md, `ble probe`).
 #[must_use]
 pub fn anchor_reading(a: &Activities) -> Option<Anchor> {
-    let period = time_base(a)?;
-    let us = |ns: Ns| Micros(u32::try_from(ns / 1_000).unwrap_or(u32::MAX));
+    let period = anchor(a)?;
     Some(Anchor { period: us(period), max_free_slot: us(free_slot(a, None, period)) })
 }
 
@@ -186,24 +189,23 @@ impl Schedule for Scheduler {
                     excluded(Exclusion::NoConnectableAdvertisingWithoutPeripheralSlot)?;
                 }
                 let rest = Activities { advertising: None, ..*a };
-                let Some(base) = time_base(&rest) else {
-                    return Ok(Admitted::AS_ASKED);
+                let Some(base) = anchor(&rest) else {
+                    return Ok(kept(adv_period(&p)));
                 };
                 if !adv_period(&p).is_multiple_of(base) {
                     // Shorter is too large as well (HARDWARE.md).
                     return Err(SchedKind::IntervalTooLarge);
                 }
-                // Beside a scan alone, whatever room it leaves (HARDWARE.md).
-                if anchor(a).is_some() && free_slot(&rest, None, base) < micros(caps.adv_event_len).next_multiple_of(SLOT) {
+                if free_slot(&rest, None, base) < micros(caps.adv_event_len).next_multiple_of(SLOT) {
                     return Err(SchedKind::LengthFailed);
                 }
-                Ok(Admitted::AS_ASKED)
+                Ok(kept(base))
             }
-            Change::Scan(Some(_)) => {
+            Change::Scan(Some(p)) => {
                 if a.initiating.is_some() {
                     excluded(Exclusion::NoScanWhileInitiating)?;
                 }
-                Ok(Admitted::AS_ASKED)
+                Ok(kept(anchor(a).unwrap_or_else(|| scan_ns(&p))))
             }
             Change::Advertise(None) | Change::Scan(None) | Change::Initiate(None) | Change::Close { .. } | Change::PeripheralDown => {
                 Ok(Admitted::AS_ASKED)
@@ -269,10 +271,10 @@ fn occupied(a: &Activities, except: Option<usize>) -> Ns {
 }
 
 /// The longest slot free in each `period` beside `a` but link `except`, in whole slots; a scan
-/// beside another time base is taken to leave none (HARDWARE.md).
+/// in another's time base is taken to leave none (HARDWARE.md).
 fn free_slot(a: &Activities, except: Option<usize>, period: Ns) -> Ns {
     let free = match a.scanning {
-        Some(s) if anchor(a).is_none() && a.advertising.is_none() => scan_ns(&s).saturating_sub(len_ns(s.duty.window()) + SCAN_MARGIN),
+        Some(s) if a.centrals() == 0 && a.advertising.is_none() && (a.scan_led || a.base.is_none()) => scan_ns(&s).saturating_sub(len_ns(s.duty.window()) + SCAN_MARGIN),
         Some(_) => 0,
         None => longest(a, except, period).min(free(period, occupied(a, except))),
     };
@@ -333,20 +335,20 @@ fn place(a: &Activities, except: Option<usize>, period: Ns, want: Ns) -> Option<
 fn join(a: &Activities, p: &ConnParams, except: Option<usize>) -> Result<Admitted, SchedKind> {
     let (min, max) = (interval_ns(p.interval_min()), interval_ns(p.interval_max()));
     let others = a.central.iter().enumerate().any(|(i, s)| s.is_some() && Some(i) != except);
-    let base = if except.is_some() && !others && a.advertising.is_none() { None } else { time_base(a) };
-    let (period, interval, latency, scale) = match base.map(|b| (b, b.cmp(&min))) {
+    let base = if except.is_some() && !others && a.advertising.is_none() && a.initiating.is_none() { None } else { anchor(a) };
+    let (period, interval) = match base.map(|b| (b, b.cmp(&min))) {
         None => {
             let first = u64::midpoint(min, max) / UNIT * UNIT;
-            (first, first, 1, 1)
+            (first, first)
         }
         Some((b, Ordering::Less)) => {
             let m = (min.div_ceil(b)..=max / b).find(|m| (b * m) % UNIT == 0).ok_or(SchedKind::IntervalTooLarge)?;
-            (b, b * m, m, 1)
+            (b, b * m)
         }
         // §4.2.2's first case, the anchor in range, is k = 1.
         Some((b, _)) => {
             let k = (b.div_ceil(max).max(1)..=b / min).find(|&k| b % k == 0 && (b / k) % UNIT == 0).ok_or(SchedKind::NewIntervalFailed)?;
-            (b / k, b / k, 1, k)
+            (b / k, b / k)
         }
     };
     let want = len_ns(p.ce_len());
@@ -356,9 +358,8 @@ fn join(a: &Activities, p: &ConnParams, except: Option<usize>) -> Result<Admitte
     }
     let slot = CentralSlot {
         interval: Duration::from_u16(u16::try_from(interval / UNIT).map_err(|_| SchedKind::IntervalTooLarge)?),
-        latency: u16::try_from(latency).map_err(|_| SchedKind::IntervalTooLarge)?,
         ce_len: p.ce_len(),
         offset: Micros(u32::try_from(offset / 1_000).map_err(|_| SchedKind::LengthFailed)?),
     };
-    Ok(Admitted { slot: Some(slot), latency_scale: u16::try_from(scale).map_err(|_| SchedKind::NewIntervalFailed)? })
+    Ok(Admitted { slot: Some(slot), base: Some(us(period)) })
 }

@@ -743,8 +743,8 @@ impl Schedule for NoAdvertiseWhileInitiating {
     fn admit(&self, current: &Activities, change: &Change) -> Result<Admitted, SchedKind> {
         match change {
             Change::Advertise(Some(_)) if current.initiating.is_some() => Err(SchedKind::Excluded(Exclusion::NoAdvertiseWhileInitiating)),
-            Change::Connected => Ok(Admitted { slot: Some(SLOT), latency_scale: 1 }),
-            Change::Retime { params, .. } => Ok(Admitted { slot: Some(wrist_ble::CentralSlot { interval: params.interval_max(), ..SLOT }), latency_scale: 1 }),
+            Change::Connected => Ok(Admitted { slot: Some(SLOT), base: None }),
+            Change::Retime { params, .. } => Ok(Admitted { slot: Some(wrist_ble::CentralSlot { interval: params.interval_max(), ..SLOT }), base: None }),
             _ => Ok(Admitted::AS_ASKED),
         }
     }
@@ -758,7 +758,7 @@ impl Schedule for Careless {
     }
 }
 
-const SLOT: wrist_ble::CentralSlot = wrist_ble::CentralSlot { interval: Duration::from_u16(40), latency: 1, ce_len: Duration::from_u16(2), offset: Micros(0) };
+const SLOT: wrist_ble::CentralSlot = wrist_ble::CentralSlot { interval: Duration::from_u16(40), ce_len: Duration::from_u16(2), offset: Micros(0) };
 
 const CONNECT: ConnParams = ConnParams::new(40, 40, 0, 400, 2).unwrap();
 
@@ -792,15 +792,29 @@ fn a_ninth_link_is_refused_not_dropped() {
 }
 
 #[test]
-fn a_connection_takes_its_admitted_slot_and_rescales_the_others() {
-    let slot = wrist_ble::CentralSlot { interval: Duration::from_u16(400), latency: 1, ce_len: Duration::from_u16(2), offset: Micros(0) };
+fn a_connection_takes_its_admitted_slot() {
     let a = Activities::IDLE.with(&Change::Initiate(Some(CONNECT)), &Admitted::AS_ASKED).unwrap();
-    let a = a.with(&Change::Connected, &Admitted { slot: Some(slot), latency_scale: 1 }).unwrap();
-    assert_eq!((a.initiating, a.central[0]), (None, Some(slot)));
-    let fast = wrist_ble::CentralSlot { interval: Duration::from_u16(200), latency: 1, ce_len: Duration::from_u16(2), offset: Micros(0) };
-    let a = a.with(&Change::Connected, &Admitted { slot: Some(fast), latency_scale: 2 }).unwrap();
-    assert_eq!(a.central[..2], [Some(wrist_ble::CentralSlot { latency: 2, ..slot }), Some(fast)]);
+    let a = a.with(&Change::Connected, &Admitted { slot: Some(SLOT), base: None }).unwrap();
+    assert_eq!((a.initiating, a.central[0]), (None, Some(SLOT)));
 }
+
+/// The time base lasts from the change that set it until nothing runs in it.
+#[test]
+fn a_time_base_outlives_what_set_it() {
+    let set = |us| Admitted { base: Some(Micros(us)), ..Admitted::AS_ASKED };
+    let a = Activities::IDLE.with(&Change::Scan(Some(SCAN)), &set(50_000)).unwrap();
+    let a = a.with(&Change::Advertise(Some(ADV_995)), &Admitted::AS_ASKED).unwrap();
+    let a = a.with(&Change::Scan(None), &Admitted::AS_ASKED).unwrap();
+    assert_eq!(a.time_base(), Some(Micros(50_000)));
+    let ended = a.with(&Change::PeripheralUp, &Admitted::AS_ASKED).unwrap();
+    assert_eq!((ended.time_base(), ended.base), (None, None));
+    let cleared = Activities { advertising: None, ..a };
+    assert_eq!(cleared.time_base(), None);
+    let again = cleared.with(&Change::Advertise(Some(ADV_995)), &Admitted::AS_ASKED).unwrap();
+    assert_eq!(again.time_base(), None);
+}
+
+const SCAN: wrist_ble::ScanParams = wrist_ble::ScanParams { duty: wrist_ble::ScanDuty::new(80, 40).unwrap(), active: false, duration: Millis::secs(5) };
 
 #[test]
 fn closing_a_link_that_is_not_there_is_refused() {
@@ -1243,7 +1257,7 @@ fn the_planner_advertises_beside_a_central_with_the_options_for_it() {
     let mut live = Peripheral::default();
     live.stage = Stage::Live { link, since: t(0) };
     let mut state = with_peer(state, &wrist_ble::policy::profile::HEART_RATE, live);
-    let params = ConnParams::new(SLOT.interval.as_u16(), SLOT.interval.as_u16(), SLOT.latency, 400, SLOT.ce_len.as_u16()).unwrap();
+    let params = ConnParams::new(SLOT.interval.as_u16(), SLOT.interval.as_u16(), 1, 400, SLOT.ce_len.as_u16()).unwrap();
     state.radio.central[0] = Some(SLOT);
     state.centrals.links[0] = Some(wrist_ble::policy::CentralLink { link, peer: peer(), slot: 0, params, granted: None, asks: wrist_ble::policy::Asks::OPEN });
     let goals = wrist_ble::policy::goals::Goals { peripherals: [state.peers[0].map(|p| p.want), None, None], ..goals };

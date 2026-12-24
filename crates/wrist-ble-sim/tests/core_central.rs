@@ -2,7 +2,7 @@
 
 use wrist_ble::{
     AddrKind, AttRef, BdAddr, BluetoothUuid, Cccd, CharRef, ConnHandle, ConnParams, DiscoverWhat, Duration, Failure, FailureKind, Instant, LeConnRole,
-    LinkParams, LinkStatus, Op, ParamRange, OpId, OpKind, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, SchedKind, ServiceRef, Snapshot,
+    LinkParams, LinkStatus, Micros, Op, ParamRange, OpId, OpKind, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, SchedKind, ServiceRef, Snapshot,
     ScanParams, MAX_LINKS,
 };
 use wrist_ble::Lost;
@@ -1852,6 +1852,40 @@ fn an_encrypted_link_a_resync_finds_is_not_secured_again() {
     assert_eq!(b.count(|op| matches!(op, Op::RequestSecurity(_))), 0, "{:?}", b.ops);
 }
 
+/// The chip's period divides every link's interval, a link's the model had no room for too.
+#[test]
+fn a_link_the_model_would_refuse_shortens_the_period() {
+    let mut b = bare(Power::Battery);
+    assert_eq!(b.core.state.radio.time_base(), Some(Micros(1_027_500)));
+    b.snapshot(&[LinkStatus { link: link(), role: LeConnRole::Central, peer: strap(), encrypted: None }], false);
+    assert_eq!(b.core.state.radio.time_base(), Some(Micros(50_000)));
+    b.lose();
+    assert!(b.core.state.radio.advertising.is_some());
+    assert_eq!(b.core.state.radio.time_base(), Some(Micros(50_000)), "advertising runs on in it");
+}
+
+/// Advertising a phone's link ended leaves no period for what starts next.
+#[test]
+fn a_phones_link_ends_the_period_advertising_had() {
+    let mut b = bare(Power::Battery);
+    let peer = PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([7; 6]) };
+    b.event(RadioEvent::LinkUp { link: phone_link(), role: LeConnRole::Peripheral, peer, params: None });
+    assert_eq!(b.core.state.radio.base, None);
+}
+
+/// A scan keeps the period of the advertising it began beside, so it makes way for advertising that
+/// does not fit that period.
+#[test]
+fn a_scan_makes_way_for_advertising_it_would_have_refused() {
+    let mut b = bare(Power::Cable);
+    b.scan(Some(SCAN));
+    let before = b.ops.len();
+    b.want(&HEART_RATE);
+    let ops: Vec<Op> = b.ops[before..].iter().map(|&(_, op)| op).collect();
+    let [Op::Advertise(None), Op::Scan(None), Op::Advertise(Some(p)), Op::Scan(Some(_))] = ops[..] else { panic!("{ops:?}") };
+    assert_eq!(p.interval.min().as_u16(), 792);
+}
+
 /// A stop the chip never took leaves the scan running: no initiation follows into it.
 #[test]
 fn a_stop_not_taken_leaves_the_scan_running() {
@@ -1864,7 +1898,7 @@ fn a_stop_not_taken_leaves_the_scan_running() {
     assert!(b.core.state.radio.scanning.is_some(), "the chip still scans");
     assert!(b.when(|op| matches!(op, Op::Connect(..))).is_empty(), "{:?}", b.ops);
     b.run_to(8_000);
-    assert_eq!(b.scans().len(), 3, "the stop asked again: {:?}", b.ops);
+    assert_eq!(b.when(|op| *op == Op::Scan(None)).iter().filter(|&&t| t > 0).count(), 2, "the stop asked again: {:?}", b.ops);
     assert!(b.when(|op| matches!(op, Op::Connect(..))).iter().all(|&t| t >= 6_000), "{:?}", b.ops);
 }
 
