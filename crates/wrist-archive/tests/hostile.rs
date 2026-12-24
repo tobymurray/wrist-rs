@@ -5,7 +5,8 @@ mod common;
 use embassy_futures::block_on;
 use wrist_archive::fake::{FakeCard, Fault};
 use wrist_archive::{
-    claim, Archive, AreaId, Card, Error, Facts, File, Identity, New, Sector, Shape, Volume,
+    claim, look, Archive, AreaId, Card, Error, Facts, File, Found, Identity, New, Sector, Shape,
+    Volume,
 };
 use wrist_flash::plan::crc32;
 
@@ -135,5 +136,81 @@ fn nothing_is_begun_once_the_numbers_are_spent() {
         assert_eq!(append(&mut a, 7), Err(Error::Spent));
         assert_eq!(held(&mut a), [MAX]);
         assert_eq!(a.into_inner().card.writes, writes);
+    }
+}
+
+/// Each put where record 3 goes, in an archive of none and in one of two, as its own oldest.
+#[test]
+fn what_cannot_be_a_record_is_not_listed_and_the_next_append_is() {
+    type Case = (&'static str, fn(&mut FakeCard));
+    let cases: [Case; 9] = [
+        ("a run past the data's end", |c| record(c, AREA, 3, UNITS - 1, (1, 1), 3)),
+        ("a run that starts past any unit", |c| record(c, AREA, 3, MAX, (1, 1), 3)),
+        ("a run of no units", |c| record(c, AREA, 3, 4, (0, 0), 3)),
+        ("a tail after the record", |c| record(c, AREA, 3, 4, (1, 1), 4)),
+        ("a tail a lap before it", |c| record(c, AREA, 3 + SLOTS, 4, (1, 1), 3)),
+        ("another area's", |c| record(c, [4; 16], 3, 4, (1, 1), 3)),
+        ("a commit that is another area's", |c| {
+            let intent = common::intent(AREA, 3, (4, 2), 1);
+            put(c, slot(3), &intent);
+            put(c, slot(3) + 1, &common::commit([4; 16], 3, &intent, (4, 2), 1, (4096, 4096)));
+        }),
+        ("lengths that are not the run's", |c| {
+            let intent = common::intent(AREA, 3, (4, 2), 1);
+            put(c, slot(3), &intent);
+            put(c, slot(3) + 1, &common::commit(AREA, 3, &intent, (4, 2), 1, (MAX, MAX)));
+        }),
+        ("a commit of another intent", |c| {
+            let intent = common::intent(AREA, 3, (4, 2), 1);
+            put(c, slot(3), &intent);
+            let other = common::intent(AREA, 3, (4, 2), 2);
+            put(c, slot(3) + 1, &common::commit(AREA, 3, &other, (4, 2), 1, (4096, 4096)));
+        }),
+    ];
+    for (what, spoil) in cases {
+        for before in [vec![], vec![1, 2]] {
+            let mut a = mount(claimed());
+            for &id in &before {
+                append(&mut a, id).unwrap();
+            }
+            let mut card = a.into_inner().card;
+            spoil(&mut card);
+            let writes = card.writes;
+            let mut a = mount(card);
+            assert_eq!(held(&mut a), before, "{what}");
+            block_on(a.room()).unwrap();
+            let mut table = [File::default(); 4];
+            let volume = block_on(Volume::open(&mut a, &mut table, sport)).unwrap();
+            assert_eq!(volume.files(), before.len(), "{what}");
+            let card = a.into_inner().card;
+            assert_eq!(card.writes, writes, "{what}");
+            let mut a = mount(card);
+            append(&mut a, 9).unwrap();
+            let after = [&before[..], &[9]].concat();
+            assert_eq!(held(&mut a), after, "{what}");
+            assert_eq!(held(&mut mount(a.into_inner().card)), after, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_superblock_of_no_shape_the_area_has_is_not_an_archive() {
+    let most = (SECTORS - 2048) / 4;
+    for (place, sectors, slots) in [
+        (PLACE, SECTORS, 0),
+        (PLACE, SECTORS, 1),
+        (PLACE, SECTORS, most),
+        (PLACE, SECTORS, MAX),
+        (PLACE, SECTORS + 1, SLOTS),
+        (PLACE, MAX, SLOTS),
+        (PLACE + 1, SECTORS, SLOTS),
+    ] {
+        let mut card = FakeCard::new(SECTORS);
+        for at in [0, 1024] {
+            put(&mut card, at, &common::superblock(AREA, place, sectors, slots));
+        }
+        assert_eq!(block_on(look(&mut card, PLACE, SECTORS)), Ok(Found::Other));
+        let mounted = block_on(Archive::mount(&mut card, PLACE, SECTORS));
+        assert_eq!(mounted.err(), Some(Error::Unclaimed), "{slots} slots in {sectors} at {place}");
     }
 }
