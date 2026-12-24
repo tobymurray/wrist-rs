@@ -384,13 +384,13 @@ fn a_garbled_count_of_dropped_lines_is_kept_and_counted() {
 }
 
 /// A `ble dump` line has no host stamp: it is kept, stamped with the watch's own milliseconds,
-/// and so are the recorder's goal records and the dump's last line, one unread at no time; other unstamped text is not.
+/// and so are the recorder's goal records and the dump's last line, one unread with none; other unstamped text is not.
 #[test]
 fn a_dumped_line_is_stamped_with_the_watchs_time() {
     assert_eq!(keep("[trace] 5 r").as_deref(), Some("0.005 [trace] 5 r"));
     assert_eq!(keep("[trace] 12345 G 03").as_deref(), Some("12.345 [trace] 12345 G 03"));
     assert_eq!(keep("[trace] 12345 g 0100").as_deref(), Some("12.345 [trace] 12345 g 0100"));
-    assert_eq!(keep("[ble] dump next 4973").as_deref(), Some("0.000 [ble] dump next ?"));
+    assert_eq!(keep("[ble] dump next 4973").as_deref(), Some("[ble] dump next ?"));
     assert_eq!(keep("[ble] dump next 4973 at 12.345").as_deref(), Some("12.345 [ble] dump next 4973 at 12.345"));
 }
 
@@ -597,15 +597,22 @@ fn a_core_record_that_is_not_one_is_unreadable() {
     assert_eq!(with(&format!("{gap}\n{short}")).unreadable_records, 1, "{short}");
 }
 
-/// A dumped line with no host stamp that cannot be read stands, at no time, as one that cannot.
+/// A dumped line with no host stamp that cannot be read stands, with no stamp, as one that cannot.
 #[test]
 fn an_unstamped_line_that_cannot_be_read_stays_unreadable() {
     for (line, kept) in [
-        ("[trace] 669100 e 04050", "0.000 [trace] ?"),
-        ("[ble] dump next 40 at 0.07", "0.000 [ble] dump next ?"),
-        ("[ble] trace lines dropped 3x", "0.000 [ble] trace lines dropped ?"),
+        ("[trace] 669100 e 04050", "[trace] ?"),
+        ("[ble] dump next 40 at 0.07", "[ble] dump next ?"),
+        ("[ble] trace lines dropped 3x", "[ble] trace lines dropped ?"),
     ] {
         assert_eq!(keep(line).as_deref(), Some(kept), "{line}");
     }
     assert_eq!(keep("[ble] connected"), None);
+    // Its replay is the capture's even where a host stamp before it set the clock ahead.
+    let base = read("traces/watch-dump-cable.log");
+    let capture = base.replacen("2.908 [trace] 2908 r\n", "2.908 [trace] 2908 r\n1.000 [ble] dump next 18751 at 125.119\n[trace] 669100 e 04050\n", 1);
+    assert_ne!(capture, base);
+    let (whole, kept) = (replay(&capture), replay(&wrist_ble_sim::fixture::fixture(&capture)));
+    assert_eq!(kept.disagreements(), whole.disagreements());
+    assert_eq!(kept.unreadable_records, whole.unreadable_records);
 }

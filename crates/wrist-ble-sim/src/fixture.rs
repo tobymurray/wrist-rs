@@ -29,18 +29,26 @@ pub fn fixture(capture: &str) -> String {
 /// their addresses replaced.
 #[must_use]
 pub fn keep(line: &str) -> Option<String> {
-    // A `ble dump` line has no host stamp: the watch's own milliseconds stand in for it, and none
-    // for one that cannot be read.
+    // A `ble dump` line has no host stamp: the watch's own milliseconds stand in for it. One that
+    // cannot be read stands as one with no stamp, as the replay reads the capture's.
     let dumped;
     let (stamp, text) = if let Some(l) = stamped(line) {
         (l.stamp, l.text.trim())
     } else {
         let text = line.trim();
         let ms = Record::read(text).map(|r| r.ms).or_else(|| DumpEnd::read(text).map(|end| end.at_ms));
-        if ms.is_none() && !(text.starts_with("[trace] ") || MirrorDropped::is(text) || DumpEnd::is(text)) {
-            return None;
-        }
-        let ms = ms.unwrap_or_default();
+        let Some(ms) = ms else {
+            let start = if MirrorDropped::is(text) {
+                MirrorDropped::START
+            } else if DumpEnd::is(text) {
+                DumpEnd::START
+            } else if text.starts_with("[trace] ") {
+                "[trace] "
+            } else {
+                return None;
+            };
+            return Some(format!("{start}?"));
+        };
         dumped = format!("{}.{:03}", ms / 1000, ms % 1000);
         (dumped.as_str(), text)
     };
