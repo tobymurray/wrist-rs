@@ -132,7 +132,7 @@ pub enum StopReason {
 pub enum Event {
     Want,
     Unwant,
-    /// A tap, a workout starting, or the goal asserted again.
+    /// The wearer asked again, or chose the stopped peripheral again.
     Retry,
     /// The chip came up: the search starts again, with the whole give-up ahead of it unless a
     /// workout's slow search is under way.

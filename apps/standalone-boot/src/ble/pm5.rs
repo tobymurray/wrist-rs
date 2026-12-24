@@ -12,7 +12,7 @@ use wrist_logic::workout::RowerState;
 use wrist_ble::profiles::concept2::{Measurement, Sample, Stream};
 use wrist_ble::{ConnHandle, PeerAddr};
 
-use super::{now_ms, trace, write_address, write_peer_line, Hr, Link};
+use super::{now_ms, retried, write_address, write_peer_line, Hr, Link};
 
 /// The goals' peripheral slot the PM5 is wanted in.
 const SLOT: usize = Target::Rower.slot();
@@ -72,8 +72,7 @@ impl Link<'_> {
         let want = match request {
             Hr::Show => return self.show_pm5(),
             Hr::Retry => {
-                let at = trace::packet(trace::Dir::PeerRetry, &[u8::try_from(SLOT).unwrap_or(u8::MAX)]);
-                if !self.shadow.retry(at, SLOT) {
+                if !self.shadow.retry(retried(SLOT), SLOT) {
                     return self.uart.write_line("[pm5] not stopped, so nothing to retry");
                 }
                 show(RowerState::Connecting);
@@ -82,14 +81,12 @@ impl Link<'_> {
             Hr::Off => None,
             Hr::Want(a) => Some(Target::Rower.want(PeerAddr { kind: a.kind, addr: a.addr })),
         };
-        let mut goals = self.shadow.goals();
-        if crate::workout::recording().is_some_and(wrist_workout::record::Kind::records_rower) && goals.peripherals[SLOT].map(|w| w.peer) != want.map(|w| w.peer) {
+        if crate::workout::recording().is_some_and(wrist_workout::record::Kind::records_rower) && self.shadow.goals().peripherals[SLOT].map(|w| w.peer) != want.map(|w| w.peer) {
             return self.uart.write_line("[pm5] not changed: a row is being recorded (`workout stop` ends it)");
         }
         show(if want.is_some() { RowerState::Connecting } else { RowerState::Unselected });
         clear();
-        goals.peripherals[SLOT] = want;
-        self.shadow.set_goals(now_ms(), goals);
+        self.shadow.choose(now_ms(), SLOT, want, || retried(SLOT));
         self.show_pm5();
     }
 

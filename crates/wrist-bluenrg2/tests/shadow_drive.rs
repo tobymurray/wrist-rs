@@ -515,24 +515,42 @@ fn the_chip_given_back_is_a_lost_read_whatever_came_before() {
     assert!(s.snapshot_wanted());
 }
 
-/// `hr retry` reaches the core: a strap stopped for not being found is looked for again.
-/// A shadow driving a strap chosen at 200 that the chip never finds, every tick owed up to `until`
-/// fed.
+const STRAP_CHOSEN_AT: u64 = 200;
+
+/// A shadow whose strap, chosen at [`STRAP_CHOSEN_AT`], is [`unheard`] up to `until`.
 fn seeking_a_strap(until: u64) -> Shadow<Log> {
     let mut s = driving();
-    let strap = wrist_ble::policy::goals::Want {
+    assert!(!choose(&mut s, STRAP_CHOSEN_AT, Some(strap(6))), "chosen for the first time");
+    unheard(&mut s, 1_000, until);
+    s
+}
+
+/// Whether the choice was recorded as a retry.
+fn choose(s: &mut Shadow<Log>, at: u64, want: Option<wrist_ble::policy::goals::Want>) -> bool {
+    let mut retried = false;
+    s.choose(Instant(at), 0, want, || {
+        retried = true;
+        Instant(at)
+    });
+    retried
+}
+
+fn strap(last: u8) -> wrist_ble::policy::goals::Want {
+    wrist_ble::policy::goals::Want {
         profile: &wrist_ble::policy::profile::HEART_RATE,
-        peer: wrist_ble::PeerAddr { kind: wrist_ble::AddrKind::PUBLIC, addr: wrist_ble::BdAddr::new([1, 2, 3, 4, 5, 6]) },
+        peer: wrist_ble::PeerAddr { kind: wrist_ble::AddrKind::PUBLIC, addr: wrist_ble::BdAddr::new([1, 2, 3, 4, 5, last]) },
         priority: 0,
-    };
-    s.set_goals(Instant(200), Goals { peripherals: [Some(strap), None, None], ..s.goals() });
-    for t in (1_000..=until).step_by(1_000) {
+    }
+}
+
+/// Every operation refused, each second from `from` to `until`.
+fn unheard(s: &mut Shadow<Log>, from: u64, until: u64) {
+    for t in (from..=until).step_by(1_000) {
         while s.issue().is_some() {
             s.submitted(Instant(t), Err(wrist_ble::Failure { kind: wrist_ble::FailureKind::NoResources, native: 0x64 }));
         }
         s.advance(Instant(t));
     }
-    s
 }
 
 fn strap_stage(s: &Shadow<Log>) -> wrist_ble::policy::peripheral::Stage {
@@ -555,7 +573,7 @@ fn a_retry_looks_for_a_stopped_strap_again() {
 #[test]
 fn a_retry_once_the_give_up_is_due_but_not_ticked_is_taken() {
     use wrist_ble::policy::peripheral::{Stage, GIVE_UP};
-    let give_up = 200 + u64::from(GIVE_UP.0);
+    let give_up = STRAP_CHOSEN_AT + u64::from(GIVE_UP.0);
     let mut s = seeking_a_strap(give_up - 1_000);
     assert!(matches!(strap_stage(&s), Stage::Seeking { .. }), "{:?}", strap_stage(&s));
     assert!(strap_stage(&s).stopped().is_none(), "stopped as of the last step");
@@ -578,6 +596,26 @@ fn a_retry_with_nothing_stopped_is_refused_and_says_so() {
     assert!(!s.retry(Instant(60_500), 0));
     assert_eq!(machine(&s), before);
     assert!(!s.retry(Instant(60_600), 1));
+}
+
+/// One due to stop by the time it is chosen counts as stopped.
+#[test]
+fn a_stopped_strap_chosen_again_is_looked_for() {
+    use wrist_ble::policy::peripheral::{Stage, GIVE_UP};
+    let give_up = STRAP_CHOSEN_AT + u64::from(GIVE_UP.0);
+    let mut s = seeking_a_strap(give_up - 1_000);
+    let sought = strap_stage(&s);
+    assert!(!choose(&mut s, give_up - 500, Some(strap(6))));
+    assert_eq!(strap_stage(&s), sought, "still sought");
+    assert!(choose(&mut s, give_up + 5_000, Some(strap(6))));
+    assert_eq!(strap_stage(&s), Stage::Seeking { since: Instant(give_up + 5_000), quick: 0 });
+    unheard(&mut s, give_up + 6_000, 2 * give_up + 10_000);
+    assert!(strap_stage(&s).stopped().is_some());
+    let at = 2 * give_up + 11_000;
+    assert!(!choose(&mut s, at, Some(strap(7))));
+    assert_eq!(s.state().peers[0].map(|p| (p.want.peer, p.machine.stage)), Some((strap(7).peer, Stage::Seeking { since: Instant(at), quick: 0 })));
+    assert!(!choose(&mut s, at, None));
+    assert!(s.state().peers[0].is_none());
 }
 
 /// Every bring-up's boot comes after the driver stopped waiting for it, so each is one nobody

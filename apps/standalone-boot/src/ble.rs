@@ -833,6 +833,11 @@ pub fn answer(value: SixDigits, yes: bool) {
     let _ = REQUESTS.try_send(Request::Answer(value, yes));
 }
 
+/// The time a retry of the sensor in `slot` was recorded, for the core to take it at.
+fn retried(slot: usize) -> wrist_ble::Instant {
+    trace::packet(trace::Dir::PeerRetry, &[u8::try_from(slot).unwrap_or(u8::MAX)])
+}
+
 /// `request` while the radio is off: true when it turns the radio on.
 async fn off_request(uart: Uart, request: Request) -> bool {
     match request {
@@ -2589,8 +2594,7 @@ impl Link<'_> {
         let want = match hr {
             Hr::Show => return self.show_hr(),
             Hr::Retry => {
-                let at = trace::packet(trace::Dir::PeerRetry, &[u8::try_from(STRAP_SLOT).unwrap_or(u8::MAX)]);
-                if !self.shadow.retry(at, STRAP_SLOT) {
+                if !self.shadow.retry(retried(STRAP_SLOT), STRAP_SLOT) {
                     self.uart.write_line("[ble] hr: not stopped, so nothing to retry");
                 }
                 return;
@@ -2600,9 +2604,7 @@ impl Link<'_> {
         };
         let strap = want.and_then(|w| keep_strap(w.peer));
         crate::settings::change(|p| p.strap = strap, self.uart).await;
-        let mut goals = self.shadow.goals();
-        goals.peripherals[STRAP_SLOT] = want;
-        self.shadow.set_goals(now_ms(), goals);
+        self.shadow.choose(now_ms(), STRAP_SLOT, want, || retried(STRAP_SLOT));
         if want.is_none() {
             self.uart.write_line("[ble] hr: none chosen");
         } else {
