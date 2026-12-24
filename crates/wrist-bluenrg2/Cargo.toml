@@ -10,6 +10,7 @@ description = "The BlueNRG-2 as the Bluetooth core sees it: its limits, its link
 bluenrg2.workspace = true
 gatt-values.workspace = true
 wrist-ble.workspace = true
+wrist-sync-proto.workspace = true
 embassy-futures = "0.1.2"
 embedded-hal.workspace = true
 embedded-hal-async.workspace = true

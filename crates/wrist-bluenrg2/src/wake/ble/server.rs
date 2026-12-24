@@ -1,5 +1,5 @@
 //! The watch's GATT server: Device Information, the console in the Nordic UART Service's shape,
-//! the battery, and the current time.
+//! the battery, the current time, and the sync service.
 
 use gatt_values::current_time::{self, CurrentTime, Invalid, LocalTimeInformation};
 use gatt_values::battery;
@@ -27,6 +27,10 @@ const fn nus(last: u8) -> BluetoothUuid {
     let mut b = [0x9E, 0xCA, 0xDC, 0x24, 0x0E, 0xE5, 0xA9, 0xE0, 0x93, 0xF3, 0xA3, 0xB5, 0x00, 0x00, 0x40, 0x6E];
     b[12] = last;
     BluetoothUuid::Uuid128(BluetoothUuid128::from_le_bytes(b))
+}
+
+const fn uuid128(u: u128) -> BluetoothUuid {
+    BluetoothUuid::Uuid128(BluetoothUuid128::from_le_bytes(u.to_le_bytes()))
 }
 
 const fn string(uuid: u16, value: &'static [u8]) -> CharDecl {
@@ -91,12 +95,28 @@ const fn time_char(uuid: u16, max_len: u16) -> CharDecl {
     }
 }
 
+/// The sync service a phone finds the watch by; it advertises this UUID.
+pub const SYNC: ServiceDecl = ServiceDecl {
+    name: "sync",
+    uuid: uuid128(wrist_sync_proto::SERVICE),
+    chars: &[
+        CharDecl {
+            uuid: uuid128(wrist_sync_proto::CONTROL),
+            props: Props::NONE,
+            write: Some(Write { writes: Writes::Both, permission: Permission::Authenticated, check: Check::After }),
+            max_len: CONSOLE_MAX_LEN,
+            value: &[],
+        },
+        CharDecl { uuid: uuid128(wrist_sync_proto::EVENTS), props: Props::NOTIFY, write: None, max_len: CONSOLE_MAX_LEN, value: &[] },
+    ],
+};
+
 /// The watch's services, in the order the driver adds them, with `device_information`'s
 /// characteristics. A service added later goes last, so that the handles a central has cached
 /// for the others stay theirs.
 #[must_use]
-pub const fn services(device_information: &'static [CharDecl; 3]) -> [ServiceDecl; 4] {
-    [ServiceDecl { name: "Device Information", uuid: DEVICE_INFORMATION, chars: device_information }, CONSOLE, BATTERY, CURRENT_TIME]
+pub const fn services(device_information: &'static [CharDecl; 3]) -> [ServiceDecl; 5] {
+    [ServiceDecl { name: "Device Information", uuid: DEVICE_INFORMATION, chars: device_information }, CONSOLE, BATTERY, CURRENT_TIME, SYNC]
 }
 
 /// The characteristics in the table [`services`] gives.
@@ -105,6 +125,8 @@ pub const TX: ServerAttr = ServerAttr(4);
 pub const BATTERY_LEVEL: ServerAttr = ServerAttr(5);
 pub const CURRENT_TIME_VALUE: ServerAttr = ServerAttr(6);
 pub const LOCAL_TIME: ServerAttr = ServerAttr(7);
+pub const CONTROL: ServerAttr = ServerAttr(8);
+pub const EVENTS: ServerAttr = ServerAttr(9);
 
 /// What a peer's write to the current time asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
