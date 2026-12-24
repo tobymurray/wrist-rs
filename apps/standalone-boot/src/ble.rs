@@ -2236,9 +2236,8 @@ impl Link<'_> {
         last
     }
 
-    /// Advertising that admits only bonded centrals carries no data: the name, for the hosts that
-    /// look for the watch by name, and the sync service's UUID, for those that look by service, are
-    /// added after it.
+    /// [`Admits::Bonded`] advertising starts with no data: the name and the sync service's UUID
+    /// are added after it.
     async fn data_on_air(&mut self) {
         let Some(c) = commands::data_on_air(DEVICE_NAME) else { return };
         let status = self.answered(c.opcode, c.params()).await.map(|r| r.status.into_inner());
