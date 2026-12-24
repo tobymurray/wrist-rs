@@ -17,7 +17,7 @@ use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, Want, MAX_PERIPHERALS};
 use wrist_ble::policy::phone::{Ask, Security, Slot, Step, MAX_PHONES};
 use wrist_ble::policy::status::{status, Status};
 use wrist_ble::policy::State;
-use crate::commands::{command, resolves, Carrier};
+use crate::commands::{command, resolves, Carrier, Name};
 use crate::events::Translator;
 use crate::ops::Links;
 use crate::{Scheduler, CAPABILITIES};
@@ -802,7 +802,7 @@ impl<O: Observer> Shadow<O> {
         // The driver went on without the core's operation, or with no reply recorded to its
         // command.
         let other = |op: Op| match op {
-            Op::Advertise(Some(_)) => command(&op, &[], |_| None, None).is_none_or(|c| c.opcode != code || DriverOp::of(carrier, c.params()) != DriverOp::of(carrier, params)),
+            Op::Advertise(Some(_)) => command(&op, Name::NONE, |_| None, None).is_none_or(|c| c.opcode != code || DriverOp::of(carrier, c.params()) != DriverOp::of(carrier, params)),
             _ => op.kind() != kind,
         };
         if self.sent.is_some() && self.held().is_some_and(|(_, op, _, sent)| sent || other(op)) {

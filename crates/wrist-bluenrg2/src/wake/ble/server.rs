@@ -28,10 +28,6 @@ const fn nus(last: u8) -> BluetoothUuid {
     BluetoothUuid::Uuid128(BluetoothUuid128::from_le_bytes(b))
 }
 
-const fn uuid128(u: u128) -> BluetoothUuid {
-    BluetoothUuid::Uuid128(BluetoothUuid128::from_le_bytes(u.to_le_bytes()))
-}
-
 const fn string(uuid: u16, value: &'static [u8]) -> CharDecl {
     let len = if value.len() < MAX_STRING { value.len() } else { MAX_STRING };
     #[allow(clippy::cast_possible_truncation, reason = "at most MAX_STRING")]
@@ -79,16 +75,16 @@ pub const BATTERY: ServiceDecl = ServiceDecl {
 /// The service a phone finds the watch by and syncs over.
 pub const SYNC: ServiceDecl = ServiceDecl {
     name: "sync",
-    uuid: uuid128(wrist_sync_proto::SERVICE),
+    uuid: BluetoothUuid::from_u128(wrist_sync_proto::SERVICE),
     chars: &[
         CharDecl {
-            uuid: uuid128(wrist_sync_proto::CONTROL),
+            uuid: BluetoothUuid::from_u128(wrist_sync_proto::CONTROL),
             props: Props::WRITE.with(Props::WRITE_WITHOUT_RESPONSE),
             permission: Permission::Authenticated,
             max_len: CONSOLE_MAX_LEN,
             value: &[],
         },
-        CharDecl { uuid: uuid128(wrist_sync_proto::EVENTS), props: Props::NOTIFY, permission: Permission::Open, max_len: CONSOLE_MAX_LEN, value: &[] },
+        CharDecl { uuid: BluetoothUuid::from_u128(wrist_sync_proto::EVENTS), props: Props::NOTIFY, permission: Permission::Open, max_len: CONSOLE_MAX_LEN, value: &[] },
     ],
 };
 

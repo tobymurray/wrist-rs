@@ -5,13 +5,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use wrist_ble::{AddrKind, Admits, AdvInterval, AdvParams, BdAddr, BondOp, CharDecl, ConnHandle, ConnParams, DisconnectReason, LeConnRole, Op, OpKind, Payload, PeerAddr, ServerAttr, ServiceDecl, SixDigits};
-use wrist_bluenrg2::commands::{command, command_for, MAX_PARAMS};
+use wrist_bluenrg2::commands::{command, command_for, Name, MAX_PARAMS};
 use wrist_bluenrg2::events::Translator;
 use wrist_bluenrg2::INFO;
 use wrist_bluenrg2::gatt::Handles;
 use wrist_bluenrg2::wake::ble::server::{device_information, services, TX};
 
-const NAME: &[u8] = b"UNA";
+const NAME: Name = Name::new(b"UNA").unwrap();
 
 fn u16_at(p: &[u8], i: usize) -> u16 {
     u16::from_le_bytes([p[i], p[i + 1]])
@@ -23,7 +23,7 @@ fn op_of(opcode: u16, p: &[u8]) -> Option<Op> {
     let link = || ConnHandle::new(u16_at(p, 0));
     Some(match opcode {
         0xFC83 => {
-            assert_eq!(&p[9..9 + NAME.len()], NAME);
+            assert_eq!(&p[9..9 + NAME.as_bytes().len()], NAME.as_bytes());
             Op::Advertise(Some(AdvInterval::new(u16_at(p, 1), u16_at(p, 3)).unwrap().admitting(Admits::Anyone)))
         }
         0xFC8C => {
@@ -110,7 +110,7 @@ fn advertising_gives_its_interval_min_then_max() {
 #[test]
 fn discoverable_advertising_carries_the_name_and_the_sync_service() {
     let open = AdvParams { interval: wrist_ble::AdvInterval::new(160, 160).unwrap(), admits: Some(Admits::Anyone) };
-    let c = command(&Op::Advertise(Some(open)), b"UNA", |_| Some(LeConnRole::Peripheral), None).unwrap();
+    let c = command(&Op::Advertise(Some(open)), NAME, |_| Some(LeConnRole::Peripheral), None).unwrap();
     assert_eq!(c.params()[7..12], [4, 0x09, b'U', b'N', b'A']);
     assert_eq!(c.params()[12] as usize, SERVICE_AD.len() - 1);
     assert_eq!(c.params()[13..30], SERVICE_AD[1..]);
@@ -156,12 +156,12 @@ const SERVICE_AD: [u8; 18] =
 /// length, then the name as the complete local name, which hosts then saw; then the sync service.
 #[test]
 fn the_name_and_service_go_on_air_after_advertising_that_carries_neither() {
-    let c = wrist_bluenrg2::commands::data_on_air(b"UNA").unwrap();
+    let c = wrist_bluenrg2::commands::data_on_air(NAME);
     assert_eq!((c.opcode, &c.params()[..6]), (0xFC8E, &[23, 0x04, 0x09, b'U', b'N', b'A'][..]));
     assert_eq!(c.params()[6..], SERVICE_AD);
-    let longest = [b'x'; wrist_bluenrg2::commands::MAX_NAME];
-    assert_eq!(wrist_bluenrg2::commands::data_on_air(&longest).map(|c| c.params()[0]), Some(25), "the 31 bytes less flags and TX power");
-    assert!(wrist_bluenrg2::commands::data_on_air(&[b'x'; wrist_bluenrg2::commands::MAX_NAME + 1]).is_none());
+    let longest = Name::new(&[b'x'; wrist_bluenrg2::commands::MAX_NAME]).unwrap();
+    assert_eq!(wrist_bluenrg2::commands::data_on_air(longest).params()[0], 25, "the 31 bytes less flags and TX power");
+    assert_eq!(Name::new(&[b'x'; wrist_bluenrg2::commands::MAX_NAME + 1]), None);
 }
 
 #[test]
@@ -242,13 +242,10 @@ fn what_no_command_here_carries_out_is_none() {
     assert_eq!(command(&Op::UpdateParams(link, params), NAME, |_| None, None), None);
     assert_eq!(command(&Op::Scan(None), NAME, |_| Some(LeConnRole::Peripheral), None), None);
     assert_eq!(command(&Op::Disconnect(link, DisconnectReason::PairingWithUnitKeyNotSupported), NAME, |_| None, None), None);
-    let long = [b'x'; 32];
+    let longest = [b'x'; wrist_bluenrg2::commands::MAX_NAME];
     let open = AdvParams { admits: Some(wrist_ble::Admits::Anyone), ..quiet };
-    assert_eq!(command(&Op::Advertise(Some(open)), &long, |_| Some(LeConnRole::Peripheral), None), None);
-    let max = wrist_bluenrg2::commands::MAX_NAME;
-    let c = command(&Op::Advertise(Some(open)), &long[..max], |_| Some(LeConnRole::Peripheral), None).unwrap();
-    assert_eq!(&c.params()[9..9 + max], &long[..max]);
-    assert_eq!(command(&Op::Advertise(Some(open)), &long[..=max], |_| Some(LeConnRole::Peripheral), None), None);
+    let c = command(&Op::Advertise(Some(open)), Name::new(&longest).unwrap(), |_| Some(LeConnRole::Peripheral), None).unwrap();
+    assert_eq!(&c.params()[9..9 + longest.len()], &longest);
 }
 
 

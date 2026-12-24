@@ -908,7 +908,7 @@ fn an_initiation_that_fails_beside_its_cancel_ends() {
         while let Some(&(_, op)) = s.observer.ops.get(*seen) {
             *seen += 1;
             if op != Op::CancelConnect {
-                let c = command_for(&op, b"UNA", &t).expect("a command");
+                let c = command_for(&op, wrist_bluenrg2::commands::Name::new(b"UNA").unwrap(), &t).expect("a command");
                 s.command(Instant(at), c.opcode, c.params());
                 s.event(Instant(at), &if matches!(c.opcode, 0xFC9C | 0xFC8D) { command_status(0x00, c.opcode) } else { reply(c.opcode, 0x00) });
             }

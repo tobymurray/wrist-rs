@@ -51,12 +51,51 @@ const SERVICE_AD: [u8; SERVICE_AD_LEN as usize] = {
     ad
 };
 
-/// The command that puts `name`, as the complete local name, and the sync service's UUID on air,
-/// after advertising that carries neither; `None` for a name longer than [`MAX_NAME`].
+/// A complete local name that fits the chip's advertisement beside its flags, TX power (PM0257
+/// Table 43) and the sync service's UUID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Name<'a>(&'a [u8]);
+
+impl<'a> Name<'a> {
+    pub const NONE: Name<'static> = Name(&[]);
+
+    /// `None` for a name longer than [`MAX_NAME`].
+    #[must_use]
+    pub const fn new(name: &'a [u8]) -> Option<Self> {
+        if name.len() <= MAX_NAME { Some(Self(name)) } else { None }
+    }
+
+    #[must_use]
+    pub const fn as_bytes(self) -> &'a [u8] {
+        self.0
+    }
+
+    /// The name as the complete local name, then the sync service's UUID, as AD structures; how
+    /// many of the bytes they take.
+    #[allow(clippy::cast_possible_truncation, reason = "at most MAX_NAME")]
+    fn ad(self) -> ([u8; AD_ROOM], usize) {
+        let mut ad = [0; AD_ROOM];
+        let n = self.0.len();
+        ad[..2].copy_from_slice(&[n as u8 + 1, ad::NAME_COMPLETE]);
+        ad[2..2 + n].copy_from_slice(self.0);
+        ad[2 + n] = SERVICE_AD_LEN;
+        let end = 3 + n + SERVICE_AD.len();
+        ad[3 + n..end].copy_from_slice(&SERVICE_AD);
+        (ad, end)
+    }
+}
+
+/// The advertisement's 31 bytes less the chip's flags and TX power (PM0257 Table 43).
+const AD_ROOM: usize = 31 - 3 - 3;
+
+/// The command that puts `name` and the sync service's UUID on air, after advertising that
+/// carries neither.
 #[must_use]
-pub fn data_on_air(name: &[u8]) -> Option<Command> {
-    let name_len = u8::try_from(name.len() + 1).ok().filter(|_| name.len() <= MAX_NAME)?;
-    Command::new(ACI_GAP_UPDATE_ADV_DATA, &[&[name_len + 1 + SERVICE_AD_LEN + 1, name_len, ad::NAME_COMPLETE], name, &[SERVICE_AD_LEN], &SERVICE_AD])
+pub fn data_on_air(name: Name) -> Command {
+    let (ad, len) = name.ad();
+    #[allow(clippy::cast_possible_truncation, reason = "at most AD_ROOM")]
+    let Some(c) = Command::new(ACI_GAP_UPDATE_ADV_DATA, &[&[len as u8], &ad[..len]]) else { unreachable!() };
+    c
 }
 
 /// Scan and connection requests taken only from the whitelist (Core Vol 4 Part E §7.8.5).
@@ -95,9 +134,8 @@ pub fn resolves(opcode: u16) -> bool {
 
 const RESOLVE: u16 = LeSetAddrResolutionEnable::OPCODE.to_raw();
 
-/// The longest complete local name the chip's advertisement holds beside its flags, TX power
-/// (PM0257 Table 43) and the sync service's UUID.
-pub const MAX_NAME: usize = 31 - 3 - 3 - (1 + SERVICE_AD_LEN as usize) - 2;
+/// The longest [`Name`].
+pub const MAX_NAME: usize = AD_ROOM - (1 + SERVICE_AD_LEN as usize) - 2;
 
 /// The longest parameters a command carries: their length is one byte (Core Vol 4 Part E §5.4.1).
 pub const MAX_PARAMS: usize = 255;
@@ -334,10 +372,10 @@ impl Command {
 /// The command that carries `op` out, the watch advertising as `name` (the complete local name),
 /// holding each link in the role `role` gives it and serving `server`. `None` for an operation no
 /// command here carries out: [`central`]'s, and advertising that
-/// takes no connection; for a name longer than [`MAX_NAME`]; for a notification of a
+/// takes no connection; for a notification of a
 /// characteristic `server` lacks, or of a value longer than [`gatt::NOTIFY_MAX_VALUE`]; and for a
 /// disconnect reason ST does not list.
-pub fn command(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnRole>, server: Option<&Handles>) -> Option<Command> {
+pub fn command(op: &Op, name: Name, role: impl Fn(ConnHandle) -> Option<LeConnRole>, server: Option<&Handles>) -> Option<Command> {
     match op {
         Op::Notify(l, attr, value) => {
             let (service, declaration) = server?.get(*attr)?;
@@ -348,7 +386,7 @@ pub fn command(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnR
 }
 
 /// [`command`] for an operation a [`Carrier`] carries out.
-fn carried(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnRole>) -> Option<Carried> {
+fn carried(op: &Op, name: Name, role: impl Fn(ConnHandle) -> Option<LeConnRole>) -> Option<Carried> {
     let h = |l: &ConnHandle| l.raw().to_le_bytes();
     match op {
         Op::Advertise(Some(p)) if p.filters() => Carrier::AdvertiseToBonded.command(
@@ -365,19 +403,17 @@ fn carried(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnRole>
         Op::Bonds(BondOp::Admit) => Carrier::AdmitBonds.command(&[]),
         // The last of [`resolving`]'s.
         Op::Bonds(BondOp::Resolve) => Carrier::ResolveBonds.command(&[]),
-        Op::Advertise(Some(p)) if p.connectable() && name.len() <= MAX_NAME => {
-            let name_len = u8::try_from(name.len() + 1).ok()?;
-            // Interval min and max, own address type, filter policy, the name as AD data, the
-            // sync service's UUID, no slave connection interval.
+        Op::Advertise(Some(p)) if p.connectable() => {
+            let (ad, len) = name.ad();
+            // Interval min and max, own address type, filter policy, the name, then the service
+            // UUIDs, no slave connection interval.
             Carrier::Advertise.command(
                 &[
                     &[adv_type::ADV_IND],
                     &p.interval.min().as_u16().to_le_bytes(),
                     &p.interval.max().as_u16().to_le_bytes(),
-                    &[AddrKind::RANDOM.as_raw(), adv_filter_policy::NO_FILTER, name_len, ad::NAME_COMPLETE],
-                    name,
-                    &[SERVICE_AD_LEN],
-                    &SERVICE_AD,
+                    &[AddrKind::RANDOM.as_raw(), adv_filter_policy::NO_FILTER],
+                    &ad[..len],
                     &[0, 0, 0, 0],
                 ],
             )
@@ -419,7 +455,7 @@ fn carried(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnRole>
 /// central's operation by [`central`], any other by [`command`], a link of a role unseen, as one
 /// a resync found, held as the peripheral.
 #[must_use]
-pub fn command_for(op: &Op, name: &[u8], t: &Translator) -> Option<Command> {
+pub fn command_for(op: &Op, name: Name, t: &Translator) -> Option<Command> {
     central(op, t).map(Command::from).or_else(|| command(op, name, |l| t.role(l).or(Some(LeConnRole::Peripheral)), t.server()))
 }
 
