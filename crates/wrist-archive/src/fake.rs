@@ -83,6 +83,8 @@ pub struct FakeCard {
     pub writes: u32,
     pub reads: u32,
     pub calls: u32,
+    /// Where each of those calls wrote, and how many sectors.
+    pub log: Vec<(u32, u32)>,
 }
 
 fn noise(at: u32, salt: u32) -> [u8; SECTOR] {
@@ -112,6 +114,7 @@ impl FakeCard {
             writes: 0,
             reads: 0,
             calls: 0,
+            log: Vec::new(),
         }
     }
 
@@ -330,6 +333,7 @@ impl Card for FakeCard {
             }
         }
         self.calls += 1;
+        self.log.push((at, u32::try_from(data.len()).unwrap_or(u32::MAX)));
         (at..).zip(data).try_for_each(|(at, s)| self.write_one(at, &s.0))
     }
 }
