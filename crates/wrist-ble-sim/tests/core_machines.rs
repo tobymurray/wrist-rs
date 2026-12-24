@@ -1378,7 +1378,7 @@ fn the_backoff_starts_again_with_the_radio() {
 /// A workout's slow search ends at its deadline: the chip coming up that instant starts a fresh give-up.
 #[test]
 fn a_slow_search_ends_at_its_deadline() {
-    let c = ctx(&HR);
+    let c = per::Ctx { workout: true, ..ctx(&HR) };
     let mut p = Peripheral::default().step(&c, t(0), Event::Want).step(&c, t(0), Event::Attempting);
     p.slow_until = Some(t(90_000));
     let up = p.step(&c, t(90_000), Event::RadioUp);

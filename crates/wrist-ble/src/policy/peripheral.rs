@@ -199,7 +199,7 @@ impl Peripheral {
                 self.seek(now, 0);
             }
             (Stage::Off | Stage::Stopped(_), _) | (_, Event::Want | Event::Retry | Event::Free) | (Stage::Dropping { .. }, Event::Busy(_)) => {}
-            (_, Event::RadioUp) => self.radio_up(now),
+            (_, Event::RadioUp) => self.radio_up(ctx, now),
             (Stage::Linked { link, .. } | Stage::Live { link, .. }, Event::Busy(c)) => self.drop_link(link, Then::Stop(StopReason::RadioBusy(c))),
             (_, Event::Busy(c)) => self.stage = Stage::Stopped(StopReason::RadioBusy(c)),
             (Stage::Seeking { quick, .. }, Event::LinkUp(link)) => {
@@ -345,8 +345,8 @@ impl Peripheral {
         self.seek(now, 0);
     }
 
-    fn radio_up(&mut self, now: Instant) {
-        self.slow_until = self.slow_until.filter(|&until| until > now);
+    fn radio_up(&mut self, ctx: &Ctx<'_>, now: Instant) {
+        self.slow_until = self.slow_until.filter(|&until| ctx.workout && until > now);
         if self.slow_until.is_none() {
             self.heard_at = now;
         }

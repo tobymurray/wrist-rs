@@ -618,6 +618,49 @@ fn a_stopped_strap_chosen_again_is_looked_for() {
     assert!(s.state().peers[0].is_none());
 }
 
+#[test]
+fn a_strap_chosen_with_the_radio_down_is_sought_once_it_is_back() {
+    use wrist_ble::policy::chip::RESETS_PER_HOUR;
+    use wrist_ble::policy::peripheral::{Stage, GIVE_UP};
+    for (held, stopped) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut s = if stopped { seeking_a_strap(400_000) } else { driving() };
+        assert_eq!(s.state().peers[0].is_some_and(|p| p.machine.stage.stopped().is_some()), stopped);
+        let mut at = 401_000;
+        if held {
+            for _ in 0..=RESETS_PER_HOUR {
+                s.start_failed(Instant(at));
+                at += 1_000;
+            }
+            assert!(s.retry_at().is_some());
+        } else {
+            s.radio(Instant(at), false);
+        }
+        let _ = (s.issue(), s.chip_action());
+        assert_eq!(choose(&mut s, at + 100, Some(strap(6))), stopped);
+        assert!(matches!(strap_stage(&s), Stage::Seeking { .. }), "{:?}", strap_stage(&s));
+        // The give-up does not run with the radio down.
+        at += 2 * u64::from(GIVE_UP.0);
+        s.advance(Instant(at));
+        assert_eq!((s.issue(), s.chip_action()), (None, None), "held {held}");
+        if held {
+            s.retry_radio(Instant(at));
+        } else {
+            s.radio(Instant(at), true);
+        }
+        assert!(matches!(s.chip_action(), Some(Action::Start(_))));
+        s.boot(Instant(at + 100), BOOTED);
+        let mut asked = Vec::new();
+        while let Some(op) = s.issue() {
+            asked.push(op);
+            s.submitted(Instant(at + 200), Ok(OpId(1)));
+            if !op.kind().ends_with_event() {
+                s.reported(Instant(at + 200), RadioEvent::Done(OpId(1), Ok(Outcome::Done)));
+            }
+        }
+        assert!(matches!(asked.last(), Some(Op::Connect(..))), "held {held}, stopped {stopped}: {asked:?}");
+    }
+}
+
 /// Every bring-up's boot comes after the driver stopped waiting for it, so each is one nobody
 /// asked for: each counts once against the core's budget, whether the bring-up it stops ends
 /// short or had the chip up, and the driver gives up at the boot past the budget.

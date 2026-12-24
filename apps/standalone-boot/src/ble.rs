@@ -87,7 +87,7 @@ use wrist_ble::policy::invariants::Watched;
 use wrist_ble::policy::phone::{Ask, PhoneLink, Security, Slot, MAX_PHONES};
 use wrist_ble::policy::peripheral::fresh_for;
 use wrist_ble::policy::profile::{Kind, HEART_RATE};
-use wrist_ble::policy::status::{next_change, status, Admission, PeerLog, PeerState, PhoneStatus, Status as CoreStatus, StatusLog};
+use wrist_ble::policy::status::{next_change, Admission, PeerLog, PeerState, PhoneStatus, Status as CoreStatus, StatusLog};
 use wrist_display::glass::peers::{phone_link, Row, Sensor};
 use wrist_ble::policy::tally::Tally;
 use wrist_ble::policy::Holder;
@@ -838,11 +838,64 @@ fn retried(slot: usize) -> wrist_ble::Instant {
     trace::packet(trace::Dir::PeerRetry, &[u8::try_from(slot).unwrap_or(u8::MAX)])
 }
 
+/// `hr`: the heart-rate strap chosen, let go, tried again, or shown.
+async fn strap_request(shadow: &mut Shadow<Said>, uart: Uart, hr: Hr) {
+    let want = match hr {
+        Hr::Show => return show_hr(shadow, uart),
+        Hr::Retry => {
+            if !shadow.retry(retried(STRAP_SLOT), STRAP_SLOT) {
+                uart.write_line("[ble] hr: not stopped, so nothing to retry");
+            }
+            return;
+        }
+        Hr::Off => None,
+        Hr::Want(a) => Some(wrist_logic::pages::Target::HeartRate.want(wrist_ble::PeerAddr { kind: a.kind, addr: a.addr })),
+    };
+    let strap = want.and_then(|w| keep_strap(w.peer));
+    crate::settings::change(|p| p.strap = strap, uart).await;
+    shadow.choose(now_ms(), STRAP_SLOT, want, || retried(STRAP_SLOT));
+    if want.is_none() {
+        uart.write_line("[ble] hr: none chosen");
+    } else {
+        // The address as it was taken, with its type where a bare one could be read either way.
+        show_hr(shadow, uart);
+    }
+}
+
+fn show_hr(shadow: &Shadow<Said>, uart: Uart) {
+    let Some(peer) = shadow.goals().peripherals[STRAP_SLOT] else {
+        return uart.write_line("[ble] hr: none chosen; `hr <address>` chooses one (`ble scan` lists them)");
+    };
+    uart.write_str("[ble] hr strap ");
+    write_address(uart, bluenrg2::Address { kind: peer.peer.kind, addr: peer.peer.addr });
+    uart.write_line("");
+    write_sought(shadow, uart, STRAP_SLOT);
+}
+
+/// What the search for the sensor in `slot` is doing; nothing with the radio down.
+fn write_sought(shadow: &Shadow<Said>, uart: Uart, slot: usize) {
+    let status = shadow.status(now_ms());
+    if let Some(p) = status.peers[slot].filter(|_| !status.radio_down()) {
+        write_peer_line(uart, &p);
+    }
+}
+
+/// `hr` or `ble pm5` with the radio off or held.
+async fn sensor_request_down(shadow: &mut Shadow<Said>, uart: Uart, request: Request) {
+    match request {
+        Request::Hr(hr) => strap_request(shadow, uart, hr).await,
+        Request::Pm5(hr) => pm5::request(shadow, uart, hr),
+        _ => return,
+    }
+    let now = now_ms();
+    shown(&shadow.status(now), now);
+}
+
 /// `request` while the radio is off: true when it turns the radio on.
-async fn off_request(uart: Uart, request: Request) -> bool {
+async fn off_request(shadow: &mut Shadow<Said>, uart: Uart, request: Request) -> bool {
     match request {
         Request::On => return true,
-        Request::Status => write_status_line(uart, &status(&wrist_ble::policy::State::OFF, now_ms())),
+        Request::Status => write_status_line(uart, &shadow.status(now_ms())),
         Request::Version
         | Request::Bonds
         | Request::Pairing(_)
@@ -851,9 +904,11 @@ async fn off_request(uart: Uart, request: Request) -> bool {
         | Request::ForgetOne(..)
         | Request::Disconnect
         | Request::IntervalNow(..)
-        | Request::Scan(..)
-        | Request::Hr(_)
-        | Request::Pm5(_) => {
+        | Request::Scan(..) => {
+            uart.write_line("[ble] off; `ble on` starts it");
+        }
+        Request::Hr(_) | Request::Pm5(_) => {
+            sensor_request_down(shadow, uart, request).await;
             uart.write_line("[ble] off; `ble on` starts it");
         }
         Request::PickerScan if picker::target() == Some(wrist_logic::pages::Target::Rower) => return true,
@@ -897,9 +952,15 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
         uart.write_line("[ble] on at boot: `ble on` was the last saved choice");
     }
     let shadow = shadow(uart);
+    if !on {
+        // The core learns the strap kept only here, and the pages from its status.
+        let now = now_ms();
+        shadow.set_goals(now, shadow.goals());
+        shown(&shadow.status(now), now);
+    }
     loop {
         while !on {
-            on = off_request(uart, REQUESTS.receive().await).await;
+            on = off_request(shadow, uart, REQUESTS.receive().await).await;
         }
         if !crate::modules::allowed(crate::modules::Slot::Link1) {
             uart.write_line("[ble] not started: link1 holds another module (`modules force link1` allows it)");
@@ -1320,8 +1381,8 @@ impl Link<'_> {
             Request::ProbeSnapshot => self.probe_snapshot().await,
             #[cfg(feature = "ble-probe")]
             Request::ProbeSecurity => self.ask_to_pair().await,
-            Request::Hr(hr) => self.hr(hr).await,
-            Request::Pm5(request) => self.pm5_request(request),
+            Request::Hr(hr) => strap_request(self.shadow, self.uart, hr).await,
+            Request::Pm5(hr) => pm5::request(self.shadow, self.uart, hr),
             #[cfg(feature = "ble-probe")]
             Request::ProbeRefuse(status) => {
                 self.refuse_next = Some(status);
@@ -1540,24 +1601,23 @@ impl Link<'_> {
                 Either::First(Request::On) => {
                     trace::packet(trace::Dir::Retry, &[]);
                     self.shadow.retry_radio(now_ms());
-                    break true;
+                    return true;
                 }
-                Either::First(Request::Off) => break false,
+                Either::First(Request::Off) => return false,
                 Either::First(Request::Status) => {
                     self.shadow.advance(now_ms());
                     write_status_line(self.uart, &self.shadow.status(now_ms()));
-                    if self.shadow.retry_at().is_none() {
-                        break true;
-                    }
                 }
                 Either::First(Request::PickerScan) => picker::ended(true),
-                Either::First(_) => self.uart.write_line("[ble] the chip is held after a fault: `ble on` tries again now, `ble off` or Select turns it off"),
-                Either::Second(()) => {
-                    self.shadow.advance(now_ms());
-                    if self.shadow.retry_at().is_none() {
-                        break true;
-                    }
+                Either::First(request) => {
+                    sensor_request_down(self.shadow, self.uart, request).await;
+                    self.uart.write_line("[ble] the chip is held after a fault: `ble on` tries again now, `ble off` or Select turns it off");
                 }
+                Either::Second(()) => self.shadow.advance(now_ms()),
+            }
+            // Advancing the core may have reached the time it tries again by itself.
+            if self.shadow.retry_at().is_none() {
+                return true;
             }
         }
     }
@@ -2589,43 +2649,6 @@ impl Link<'_> {
         self.shadow.phone_slot(link).is_some()
     }
 
-    /// `hr`: the heart-rate strap chosen, let go, tried again, or shown.
-    async fn hr(&mut self, hr: Hr) {
-        let want = match hr {
-            Hr::Show => return self.show_hr(),
-            Hr::Retry => {
-                if !self.shadow.retry(retried(STRAP_SLOT), STRAP_SLOT) {
-                    self.uart.write_line("[ble] hr: not stopped, so nothing to retry");
-                }
-                return;
-            }
-            Hr::Off => None,
-            Hr::Want(a) => Some(wrist_logic::pages::Target::HeartRate.want(wrist_ble::PeerAddr { kind: a.kind, addr: a.addr })),
-        };
-        let strap = want.and_then(|w| keep_strap(w.peer));
-        crate::settings::change(|p| p.strap = strap, self.uart).await;
-        self.shadow.choose(now_ms(), STRAP_SLOT, want, || retried(STRAP_SLOT));
-        if want.is_none() {
-            self.uart.write_line("[ble] hr: none chosen");
-        } else {
-            // The address as it was taken, with its type where a bare one could be read either way.
-            self.show_hr();
-        }
-    }
-
-    /// `hr` alone: the strap chosen, its status and its reading.
-    fn show_hr(&self) {
-        let Some(peer) = self.shadow.goals().peripherals[STRAP_SLOT] else {
-            return self.uart.write_line("[ble] hr: none chosen; `hr <address>` chooses one (`ble scan` lists them)");
-        };
-        self.uart.write_str("[ble] hr strap ");
-        write_address(self.uart, bluenrg2::Address { kind: peer.peer.kind, addr: peer.peer.addr });
-        self.uart.write_line("");
-        if let Some(p) = self.shadow.status(now_ms()).peers[STRAP_SLOT] {
-            write_peer_line(self.uart, &p);
-        }
-    }
-
     /// Whether the core holds a phone's link encrypted.
     fn encrypted(&self) -> bool {
         self.shadow.status(now_ms()).phone == PhoneStatus::Connected
@@ -2871,8 +2894,8 @@ pub fn heart_rate(now_ms: u64) -> Option<u8> {
 /// the reading's cadence is every second.
 fn shown(s: &CoreStatus, now: wrist_ble::Instant) {
     pm5::publish(s, now.0);
+    STRAP.lock(|c| c.set(Strap::of(s)));
     let strap = s.peers.iter().flatten().find(|p| p.kind == Kind::HeartRate);
-    STRAP.lock(|c| c.set(Strap::of(strap.map(|p| p.state))));
     let reading = strap.and_then(|p| match p.state {
         PeerState::Live { value, age, .. } | PeerState::Unstable { value: Some(value), age, .. } => {
             Some((now.0.saturating_sub(u64::from(age.0)), value))

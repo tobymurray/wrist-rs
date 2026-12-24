@@ -266,6 +266,12 @@ fn live_state(p: &Peripheral, profile: &Profile, since: Instant, now: Instant) -
 }
 
 impl Status {
+    /// Off, or held after a fault: nothing is looked for, whatever the peripherals' states say.
+    #[must_use]
+    pub const fn radio_down(&self) -> bool {
+        matches!(self.radio, RadioStatus::Off | RadioStatus::Fault(_))
+    }
+
     /// The console's machine line, `[ble] status phone=… peers=… radio=… plan=… drift=…s pairing=…`, with two
     /// phones linked each one's status, `phone=…+…`.
     ///

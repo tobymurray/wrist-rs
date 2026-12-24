@@ -1274,6 +1274,33 @@ fn a_chip_restart_keeps_a_workouts_slow_search_to_its_end() {
     assert_eq!(h.core.state.peers[0].unwrap().machine.stage, Stage::Stopped(StopReason::NotFound));
 }
 
+/// The radio turned on in a workout's slow search starts with no workout among its goals until the
+/// chip is up; one whose workout ended while it was off never has it again.
+#[test]
+fn a_slow_search_the_radio_was_turned_off_in_starts_again_in_full() {
+    for ended in [false, true] {
+        let wanted = wanting(strap(), &HR);
+        let recording = Goals { workout: true, ..wanted };
+        let mut h = Harness::new(recording);
+        run_to(&mut h, u64::from(GIVE_UP.0) + 60_000);
+        assert!(h.core.state.peers[0].unwrap().machine.slow_until.is_some());
+        h.at(h.now.0, Input::Goals(Goals { radio_on: false, ..recording }));
+        let on = h.now.0 + 5_000;
+        h.at(on, Input::Goals(wanted));
+        let up = started(&h.core);
+        h.step(up);
+        h.at(on, Input::Tick);
+        if !ended {
+            h.at(on, Input::Goals(recording));
+        }
+        run_to(&mut h, on + u64::from(GIVE_UP.0) - 1);
+        let stage = h.core.state.peers[0].unwrap().machine.stage;
+        assert!(!matches!(stage, Stage::Stopped(_)), "ended {ended}: {stage:?}");
+        run_to(&mut h, on + u64::from(GIVE_UP.0) + 1_000);
+        assert_eq!(h.core.state.peers[0].unwrap().machine.stage.stopped().is_some(), ended);
+    }
+}
+
 /// A slow search the radio outlasted is over: no deadline is left behind it.
 #[test]
 fn a_slow_search_the_radio_outlasted_leaves_no_deadline_behind() {

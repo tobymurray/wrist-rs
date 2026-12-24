@@ -2,7 +2,8 @@
 
 use core::fmt;
 
-use wrist_ble::policy::status::PeerState;
+use wrist_ble::policy::profile::Kind;
+use wrist_ble::policy::status::{PeerState, Status};
 use wrist_nmea::Taken;
 
 use crate::power::{BatteryRun, Charge, Tenths};
@@ -10,17 +11,17 @@ use crate::power::{BatteryRun, Charge, Tenths};
 /// The heart-rate strap during one second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Strap {
-    /// None chosen, or given up on.
+    /// None looked for: none chosen, given up on, or the radio down.
     Off,
     Searching,
     Connected,
 }
 
 impl Strap {
-    /// The strap's state as the radio reports it, `None` for no strap.
     #[must_use]
-    pub const fn of(state: Option<PeerState>) -> Self {
-        match state {
+    pub fn of(status: &Status) -> Self {
+        let strap = status.peers.iter().flatten().find(|p| p.kind == Kind::HeartRate);
+        match strap.filter(|_| !status.radio_down()).map(|p| p.state) {
             Some(s) if s.connected() => Self::Connected,
             Some(
                 PeerState::Finding { .. } | PeerState::Connecting | PeerState::Reconnecting { .. },
