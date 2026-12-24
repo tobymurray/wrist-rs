@@ -3,9 +3,12 @@
 import contextlib
 import importlib.util
 import io
+import errno
 import os
+import plistlib
 import random
 import struct
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -373,6 +376,144 @@ class Tool(unittest.TestCase):
             with open(os.path.join(self.dir, wb.JOURNAL), 'wb') as f:
                 f.write(damaged)
             self.refused('damaged', self.backup)
+
+    def flip(self, path, at):
+        with open(path, 'r+b') as f:
+            f.seek(at)
+            byte = f.read(1)[0]
+            f.seek(at)
+            f.write(bytes([byte ^ 1]))
+
+    def test_a_read_that_differs_once_is_caught_by_the_second(self):
+        def flaky(at_fault):
+            left = [at_fault]
+
+            def read(fd, n, at):
+                data = PREAD(fd, n, at)
+                if n > 512:
+                    left[0] -= 1
+                return data if left[0] != -1 else bytes([data[0] ^ 1]) + data[1:]
+            return self.on_drive(pread=read)
+        with flaky(3):
+            self.backup()
+        self.quiet(wb.verify, self.dir)
+        self.refused(r'differs from the copy in 1 chunks, first \[3\]', self.quiet, wb.verify, self.dir, self.drive)
+        self.dir = os.path.join(self.tmp.name, 'second')
+        self.backup()
+        with flaky(3):
+            self.refused(r'differs from the copy in 1 chunks, first \[3\]', self.quiet, wb.verify, self.dir, self.drive)
+        self.refused('never verified', self.restore)
+        self.quiet(wb.verify, self.dir, self.drive)
+
+    def test_a_read_error_stops_a_backup_that_then_resumes(self):
+        fail = [True]
+
+        def read(fd, n, at):
+            if at == 4 * 65536 and fail[0]:
+                raise OSError(errno.EIO, 'Input/output error')
+            return PREAD(fd, n, at)
+        with self.on_drive(pread=read):
+            for _ in range(2):
+                with self.assertRaises(OSError):
+                    self.backup()
+                self.refused('no finished backup', wb.load, self.dir)
+            self.assertEqual(self.get(os.path.join(self.dir, wb.JOURNAL)).count(b'\n'), 5)
+            fail[0] = False
+            self.backup()
+        self.quiet(wb.verify, self.dir, self.drive)
+
+    def test_a_write_that_lands_elsewhere_is_reported_and_the_next_restore_mends_it(self):
+        self.verified()
+        self.put(self.volume(SECTORS, 2))
+        astray = lambda fd, d, at: PWRITE(fd, d, 65536 if at == 5 * 65536 else at)
+        with self.on_drive(pwrite=astray):
+            self.refused('NOT RESTORED: 2 chunks', self.restore)
+        self.restore()
+        self.assertEqual(self.get(), self.stock)
+
+    def test_a_drive_of_whole_chunks_or_of_one_short_chunk(self):
+        for sectors in (1024, 100):
+            with self.subTest(sectors), mock.patch.dict(wb.SECTORS, usr=sectors):
+                self.dir = os.path.join(self.tmp.name, f'size{sectors}')
+                stock = self.volume(sectors, 1)
+                self.put(stock)
+                self.found['size'] = len(stock)
+                with mock.patch.object(wb, 'write_json', side_effect=OSError(errno.ENOSPC, 'full')), \
+                        self.assertRaises(OSError):
+                    self.backup()
+                self.refused('no finished backup', wb.load, self.dir)
+                self.backup()
+                image = wb.image_path(self.dir, 'usr')
+                self.assertEqual(self.get(image), stock)
+                for at in (0, len(stock) - 1):
+                    self.flip(self.drive, at)
+                    self.refused('differs', self.quiet, wb.verify, self.dir, self.drive)
+                    self.flip(self.drive, at)
+                    self.flip(image, at)
+                    self.refused('damaged', self.quiet, wb.verify, self.dir, self.drive)
+                    self.flip(image, at)
+                self.quiet(wb.verify, self.dir, self.drive)
+                self.put(self.volume(sectors, 2))
+                self.restore()
+                self.assertEqual(self.get(), stock)
+
+    def test_a_folder_whose_files_do_not_belong_together_is_refused(self):
+        self.verified()
+        other = os.path.join(self.tmp.name, 'other')
+        self.put(self.volume(SECTORS, 2))
+        self.quiet(wb.backup, 'usr', self.drive, other)
+        self.quiet(wb.verify, other, self.drive)
+        self.unlock()
+        before = self.get()
+        manifest, image = os.path.join(self.dir, wb.MANIFEST), wb.image_path(self.dir, 'usr')
+        ours = self.get(manifest)
+
+        def refused(why):
+            self.refused(why, self.quiet, wb.verify, self.dir)
+            self.refused(why, self.restore)
+        os.replace(os.path.join(other, wb.MANIFEST), manifest)
+        refused('damaged')
+        m = wb.json.loads(ours)
+        for chunks in (m['chunks'][:-1], m['chunks'] + m['chunks'][-1:]):
+            with open(manifest, 'w') as f:
+                wb.json.dump(dict(m, chunks=chunks), f)
+            refused('manifest')
+        with open(manifest, 'w') as f:
+            wb.json.dump(dict(m, chunks=m['chunks'][:1] * 9), f)
+        refused('damaged')
+        with open(manifest, 'wb') as f:
+            f.write(ours)
+        for size in (len(self.stock) - 1, len(self.stock) + 1):
+            os.truncate(image, size)
+            refused('is not')
+        self.assertEqual(self.get(), before)
+
+    def test_macos_describes_the_usb_device_nearest_the_disk(self):
+        def disk(name):
+            return {'IORegistryEntryChildren': [
+                {'BSD Name': name, 'IORegistryEntryChildren': [{'BSD Name': name + 's1'}]}]}
+        watch = dict(disk('disk4'), idVendor=0x0483, idProduct=21156,
+                     **{'USB Product Name': 'UNA', 'USB Serial Number': 'A1'})
+        stick = dict(disk('disk5'), idVendor=0x1234, idProduct=1)
+        hub = {'idVendor': 0x05E3, 'idProduct': 2,
+               'IORegistryEntryChildren': [stick, {'IORegistryEntryChildren': [watch]}]}
+        info = {'BusProtocol': 'USB', 'Internal': False, 'DeviceBlockSize': 512, 'TotalSize': SECTORS * 512}
+        known, tree = True, plistlib.dumps([hub, watch])
+
+        def run(command, **_):
+            if command[0] == 'ioreg':
+                return subprocess.CompletedProcess(command, 0, tree)
+            whole = 's' not in command[-1][4:]
+            return subprocess.CompletedProcess(command, 0 if known else 1, plistlib.dumps(dict(info, WholeDisk=whole)))
+        with mock.patch.object(wb.subprocess, 'run', run):
+            self.assertEqual(wb.probe_macos('/dev/disk4'), self.found)
+            self.refused('not a whole disk', wb.check_identity, 'usr', wb.probe_macos('/dev/disk4s1'))
+            self.refused('vendor 4660', wb.check_identity, 'usr', wb.probe_macos('/dev/disk5'))
+            self.refused('vendor None', wb.check_identity, 'usr', wb.probe_macos('/dev/disk6'))
+            tree = b''
+            self.refused('vendor None', wb.check_identity, 'usr', wb.probe_macos('/dev/disk4'))
+            known = False
+            self.refused('does not know', wb.probe_macos, '/dev/disk4')
 
     def test_a_finished_backup_is_not_overwritten(self):
         self.backup()
