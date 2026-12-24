@@ -134,7 +134,9 @@ fn initiating_excludes_advertising_and_another_initiation() {
     let r = Scheduler.admit(&a, &Change::Advertise(Some(adv(1592))));
     assert_eq!(r, Err(SchedKind::Excluded(Exclusion::NoAdvertiseWhileInitiating)));
     assert_eq!(native(r.unwrap_err()), 0x0C);
-    assert_eq!(Scheduler.admit(&a, &Change::Initiate(Some(link(50.0, 50.0, 4)))), Err(SchedKind::Excluded(Exclusion::NoInitiateWhileInitiating)));
+    let r = Scheduler.admit(&a, &Change::Initiate(Some(link(50.0, 50.0, 4))));
+    assert_eq!(r, Err(SchedKind::Excluded(Exclusion::NoInitiateWhileInitiating)));
+    assert_eq!(native(r.unwrap_err()), 0x46);
     assert_eq!([SchedKind::NoSlot, SchedKind::NewIntervalFailed, SchedKind::IntervalTooLarge, SchedKind::LengthFailed].map(native), [0x82, 0x84, 0x85, 0x86]);
 }
 

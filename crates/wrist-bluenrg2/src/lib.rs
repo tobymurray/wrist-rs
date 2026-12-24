@@ -98,7 +98,8 @@ pub const fn op_deadline(kind: OpKind) -> Millis {
     }
 }
 
-/// The chip's own code for a scheduler refusal.
+/// The chip's own code for a scheduler refusal; with which it refuses a scan and an initiation
+/// beside each other is unread.
 #[must_use]
 pub fn native(kind: SchedKind) -> u16 {
     let status = match kind {
@@ -106,7 +107,13 @@ pub fn native(kind: SchedKind) -> u16 {
         SchedKind::NewIntervalFailed => BleStatus::NEW_INTERVAL_FAILED,
         SchedKind::IntervalTooLarge => BleStatus::INTERVAL_TOO_LARGE,
         SchedKind::LengthFailed => BleStatus::LENGTH_FAILED,
-        SchedKind::Excluded(_) => BleStatus::COMMAND_DISALLOWED,
+        SchedKind::Excluded(Exclusion::NoInitiateWhileInitiating) => BleStatus::NOT_ALLOWED,
+        SchedKind::Excluded(
+            Exclusion::NoAdvertiseWhileInitiating
+            | Exclusion::NoConnectableAdvertisingWithoutPeripheralSlot
+            | Exclusion::NoScanWhileInitiating
+            | Exclusion::NoInitiateWhileScanning,
+        ) => BleStatus::COMMAND_DISALLOWED,
     };
     u16::from(status.into_inner())
 }

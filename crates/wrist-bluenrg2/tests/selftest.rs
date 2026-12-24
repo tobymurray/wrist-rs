@@ -92,7 +92,7 @@ impl Chip {
                     reply(0, &[INFO.hci_version.into_inner(), 0, 0, INFO.lmp_version.into_inner(), m0, m1, 0, 0])
                 }
                 ACI_HAL_GET_FW_BUILD_NUMBER => reply(0, &self.build.to_le_bytes()),
-                ACI_GAP_CREATE_CONNECTION if self.initiating => reply(0x0C, &[]),
+                ACI_GAP_CREATE_CONNECTION if self.initiating => reply(0x46, &[]),
                 ACI_GAP_CREATE_CONNECTION => {
                     self.initiating = true;
                     reply(0, &[])

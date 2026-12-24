@@ -44,6 +44,8 @@ pub struct Phone {
     pub os: Os,
     pub addr: PeerAddr,
     pub keys: Keys,
+    /// A phone holding keys encrypts without the watch asking for security.
+    pub encrypts_unasked: bool,
     /// The person at the phone confirms a numeric comparison this long after it shows.
     pub confirms_after: Option<Millis>,
     /// How the phone answers this device's parameter request.
@@ -59,6 +61,7 @@ impl Phone {
             os,
             addr: PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([n, 0x10, 0x20, 0x30, 0x40, 0xC0]) },
             keys: Keys::Bonded,
+            encrypts_unasked: true,
             confirms_after: Some(Millis::secs(4)),
             asks: Answers::Grants,
             console: true,
