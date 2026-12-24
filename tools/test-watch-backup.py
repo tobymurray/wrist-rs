@@ -213,6 +213,26 @@ class Tool(unittest.TestCase):
         self.backup()
         self.assertEqual(self.get(wb.image_path(self.dir, 'usr')), self.stock)
 
+    def test_a_journal_a_crash_left_empty_starts_the_backup_again(self):
+        with self.cut_after(5), self.assertRaises(Cut):
+            self.backup()
+        open(os.path.join(self.dir, wb.JOURNAL), 'w').close()
+        self.backup()
+        self.assertEqual(self.get(wb.image_path(self.dir, 'usr')), self.stock)
+
+    def test_a_resume_has_its_journal_on_disk_before_it_reads_on(self):
+        with self.cut_after(5), self.assertRaises(Cut):
+            self.backup()
+        seen = []
+
+        def read(fd, n, at):
+            if at == 5 * 65536:
+                seen.append(self.get(os.path.join(self.dir, wb.JOURNAL)).count(b'\n'))
+            return PREAD(fd, n, at)
+        with self.on_drive(pread=read):
+            self.backup()
+        self.assertEqual(seen, [6])
+
     def test_a_resume_on_another_watch_is_refused(self):
         with self.cut_after(3), self.assertRaises(Cut):
             self.backup()

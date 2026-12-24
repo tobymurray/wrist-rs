@@ -264,12 +264,15 @@ def image_path(folder, region):
 
 
 def journal(path, identity):
-    """The chunk digests a cut backup finished, or none; a torn last line is dropped."""
+    """The chunk digests a cut backup finished, or none if a crash left no whole line; a torn last
+    line is dropped."""
     if not os.path.exists(path):
         return []
     with open(path) as f:
         lines = f.read().split('\n')[:-1]
-    if not lines or json.loads(lines[0]) != identity:
+    if not lines:
+        return []
+    if json.loads(lines[0]) != identity:
         raise Refused(f'{path} is of another drive or region; use another folder')
     return lines[1:]
 
@@ -308,6 +311,7 @@ def backup(region, device, folder, probe=probe, unmount=unmount, raw=raw):
             done = done[:keep]
             with open(partial, 'w') as log:
                 log.write('\n'.join([json.dumps(identity)] + done) + '\n')
+                log.flush()
                 progress = Progress('read', size - keep * CHUNK if keep * CHUNK < size else 0)
                 for i, at, n in chunks(size):
                     if i < keep:
