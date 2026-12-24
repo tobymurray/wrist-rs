@@ -10,7 +10,7 @@ use embassy_sync::watch::{Receiver, Watch};
 use wrist_logic::power::{BatteryRun, BatteryRuns, Charge, InputSampling, StopInput, Tenths};
 use embassy_time::{Duration, Instant};
 
-use crate::mmio::{gpio, read32, write32, GPIO_BSRR, GPIO_IDR, PWR_CR1, PWR_CR1_ULPMEN};
+use crate::mmio::{gpio, read32, write32, GPIO_BSRR, GPIO_IDR, GPIO_MODER, PWR_CR1, PWR_SVMCR};
 use crate::{pmic, uart::Uart};
 
 const PD_PORT_STATUS_1: u8 = 0x0E;
@@ -21,6 +21,12 @@ const PMIC_SUB_INT0_MASK: u8 = 0x03;
 const PMIC_IN_PWR: u8 = 1 << 0;
 const DAM_DETECT: (u32, u32) = gpio(wrist_board::pins::DAM_DETECT);
 const PWR_INT_L: (u32, u32) = gpio(wrist_board::pins::PWR_INT_L);
+/// Reported by `power`: the radio's `MOSI`, the debug UART's `TX` and the body module's `MISO`.
+const PINS: [(&str, wrist_board::Pin); 3] = [
+    (" PB5", wrist_board::pins::SENSOR1_MOSI),
+    (", PC4", wrist_board::pins::DEBUG_TX),
+    (", PG10", wrist_board::pins::SENSORBODY_MISO),
+];
 
 static INTERRUPTS: AtomicU32 = AtomicU32::new(0);
 static SAMPLES: AtomicU32 = AtomicU32::new(0);
@@ -240,10 +246,23 @@ pub async fn command(args: &[u8], uart: Uart) {
         }
         uart.pace().await;
     }
-    let cr1 = unsafe { read32(PWR_CR1) };
     uart.write_str("[power] PWR_CR1 ");
-    uart.write_hex32(cr1);
-    uart.write_line(if cr1 & PWR_CR1_ULPMEN != 0 { ": ULPMEN set" } else { ": ULPMEN clear" });
+    uart.write_hex32(unsafe { read32(PWR_CR1) });
+    uart.write_str(" PWR_SVMCR ");
+    uart.write_hex32(unsafe { read32(PWR_SVMCR) });
+    uart.write_line("");
+    uart.write_str("[power] pins:");
+    for (name, pin) in PINS {
+        let (base, n) = gpio(pin);
+        uart.write_str(name);
+        let mode = unsafe { read32(base + GPIO_MODER) } >> (n * 2) & 0b11;
+        uart.write_str([" input", " output", " alternate", " analog"][mode as usize]);
+        // An analog pin reads low whatever is on it.
+        if mode != 0b11 {
+            uart.write_str(if unsafe { read32(base + GPIO_IDR) } & (1 << n) == 0 { " low" } else { " high" });
+        }
+    }
+    uart.write_line("");
     uart.pace().await;
     pmic::write_gauge_config(&mut uart.lines());
     uart.pace().await;
