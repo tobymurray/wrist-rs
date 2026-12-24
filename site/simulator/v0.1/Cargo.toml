@@ -1,0 +1,26 @@
+[package]
+name = "simulator"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "The 0.1 releases' face, for the simulator"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sim = { path = "../sim" }
+wrist-glass = { path = "../../../crates/wrist-glass" }
+wrist-time = { path = "../../../crates/wrist-time" }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+[workspace]
