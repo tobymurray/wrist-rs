@@ -61,7 +61,6 @@ impl Sync {
         s
     }
 
-    /// The link of the session.
     #[must_use]
     pub fn link(&self) -> Option<ConnHandle> {
         self.session.as_ref().map(|s| s.link)
@@ -73,7 +72,7 @@ impl Sync {
         while let Some(request) = s.watch.next_request() {
             match request {
                 Request::Ping(to) => {
-                    // A full queue gives the answer back; the phone asks again after its timeout.
+                    // A full queue gives the answer back unsent; see `Phone::give_up`.
                     let _ = s.watch.reply(to, Ok(Pong {}));
                 }
             }
@@ -81,7 +80,7 @@ impl Sync {
     }
 
     /// The next frame, at most `room` bytes, to notify to a subscribed phone; the same one until
-    /// [`Sync::sent`] says it went. A repeat is safe: the phone drops a frame it already has.
+    /// [`Sync::sent`] says it went.
     pub fn frame(&mut self, room: usize) -> Option<Frame<'_>> {
         let s = self.session.as_mut().filter(|s| s.subscribed)?;
         if s.held.is_none() {
