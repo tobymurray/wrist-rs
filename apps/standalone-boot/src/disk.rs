@@ -462,7 +462,7 @@ async fn report(uart: Uart) -> Result<(), Error> {
     let mut out = uart.lines();
     let _ = write!(
         out,
-        "[disk] {} by {:02X}, {} sectors, EXT_CSD {}, life codes {}/{}, spares {}, cache {}, ready in {} ms",
+        "[disk] {} by {:02X}, {} sectors, EXT_CSD {}, life codes {}/{}, spares {}, cache {}, a cut write {} what was written before, ready in {} ms",
         cid.name(),
         cid.manufacturer,
         ext.sectors,
@@ -471,6 +471,7 @@ async fn report(uart: Uart) -> Result<(), Error> {
         ext.life.1,
         ext.spares(),
         if ext.cache_on { "on" } else { "off" },
+        if ext.keeps_written { "keeps" } else { "may spoil" },
         start.elapsed().as_millis()
     );
     out.write_line("");
