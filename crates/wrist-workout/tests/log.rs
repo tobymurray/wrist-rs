@@ -2238,6 +2238,23 @@ fn a_summary_whose_place_holds_another_header_marks_nothing() {
     assert!(list(&mut log).iter().all(|s| !s.archived));
 }
 
+/// An erased log numbers from 1 again, and its first workout takes the first's place.
+#[test]
+fn a_summary_from_before_the_log_was_erased_marks_no_workout_numbered_alike() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    workout(&mut log, 100);
+    let stale = list(&mut log)[0];
+    let mut log = mount(FakeFlash::new(2, 1));
+    log.start(Start { utc: START.utc + 3600, ..START }).unwrap();
+    log.stop(0).unwrap();
+    let now = list(&mut log)[0];
+    assert_eq!((now.header.id, now.at), (stale.header.id, stale.at));
+    assert_eq!(log.mark_archived_at(&stale), Err(Error::NoSuchActivity));
+    assert!(!list(&mut log)[0].archived && log.counts_hold());
+    log.mark_archived_at(&now).unwrap();
+    assert!(list(&mut log)[0].archived);
+}
+
 /// `old`'s pages at the top of a log of `pages`, as far as they fit, as a new flash map lays a
 /// log of another size over them: below, blank pages and anything else at all.
 fn laid_over(old: &mut FakeFlash, pages: u16, seed: u64) -> FakeFlash {
