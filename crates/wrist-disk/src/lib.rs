@@ -11,6 +11,9 @@
     )
 )]
 
+pub mod area;
+pub mod command;
+pub mod ident;
 mod sector;
 
 pub use sector::{Sector, SECTOR};
