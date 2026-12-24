@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use heapless::{Deque, String, Vec};
 use micropb::{DecodeError, MessageEncode, PbDecoder, WIRE_TYPE_LEN, WIRE_TYPE_VARINT};
 
-use crate::frame::{payload_room, Cursor, Dropped, Received, Receiver, Sender};
+use crate::frame::{payload_room, Cursor, Dropped, Received, Receiver, RoomTooSmall, Sender};
 use crate::{
     decode, encode, Error, ErrorCode, Event, Event_, FromWatch, FromWatch_, Hello, HelloReply,
     Malformed, Pong, Reply, Reply_, ToWatch, ToWatch_, PROTOCOL,
@@ -64,7 +64,7 @@ enum Kind {
 /// Why `transmit` sent nothing.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TransmitError<E> {
-    /// `out` leaves no byte after a frame header, or is shorter than a refused frame.
+    /// `out` leaves no byte after a frame header, or is shorter than the frame handed out.
     RoomTooSmall,
     /// What `send` returned. The same frame goes next time.
     Refused(E),
@@ -76,8 +76,8 @@ struct Outbox<const N: usize> {
     sender: Sender,
     queue: Deque<(Vec<u8, N>, Kind), OUTBOX>,
     cursor: Cursor,
-    /// Where a refused frame of the first message ends.
-    refused: Option<usize>,
+    /// Where the frame handed out of the first message, not yet known sent, ends.
+    handed: Option<usize>,
 }
 
 impl<const N: usize> Outbox<N> {
@@ -86,7 +86,7 @@ impl<const N: usize> Outbox<N> {
             sender: Sender::starting_at(0),
             queue: Deque::new(),
             cursor: Cursor::new(),
-            refused: None,
+            handed: None,
         }
     }
 
@@ -109,7 +109,7 @@ impl<const N: usize> Outbox<N> {
 
     /// Takes back a request no frame of which has been handed to `send`.
     fn withdraw(&mut self, id: u32) -> bool {
-        let started = self.cursor.started() || self.refused.is_some();
+        let started = self.cursor.started() || self.handed.is_some();
         if started && self.queue.front().is_some_and(|(m, _)| self::id(m) == Some(id)) {
             return false;
         }
@@ -118,30 +118,39 @@ impl<const N: usize> Outbox<N> {
         self.queue.len() < len
     }
 
+    fn frame(&mut self, out: &mut [u8]) -> Result<Option<usize>, RoomTooSmall> {
+        let Some((message, _)) = self.queue.front() else { return Ok(None) };
+        let end = if let Some(end) = self.handed {
+            end
+        } else {
+            let room = payload_room(out.len())?;
+            let Some(end) = self.cursor.next_end(message.len(), room) else { unreachable!() };
+            end
+        };
+        let len = self.cursor.frame(&self.sender, message, end).write(out).ok_or(RoomTooSmall)?;
+        self.handed = Some(end);
+        Ok(Some(len))
+    }
+
+    fn sent(&mut self) {
+        let Some(end) = self.handed.take() else { return };
+        self.cursor.sent(&mut self.sender, end);
+        if self.queue.front().is_some_and(|(m, _)| m.len() == end) {
+            self.queue.pop_front();
+            self.cursor = Cursor::new();
+        }
+    }
+
     fn transmit<E>(
         &mut self,
         out: &mut [u8],
         send: impl FnOnce(&[u8]) -> Result<(), E>,
     ) -> Result<bool, TransmitError<E>> {
-        let Some((message, _)) = self.queue.front() else { return Ok(false) };
-        let end = if let Some(end) = self.refused {
-            end
-        } else {
-            let room = payload_room(out.len()).map_err(|_| TransmitError::RoomTooSmall)?;
-            let Some(end) = self.cursor.next_end(message.len(), room) else { unreachable!() };
-            end
+        let Some(len) = self.frame(out).map_err(|RoomTooSmall| TransmitError::RoomTooSmall)? else {
+            return Ok(false);
         };
-        let frame = self.cursor.frame(&self.sender, message, end);
-        let len = frame.write(out).ok_or(TransmitError::RoomTooSmall)?;
-        let last = end == message.len();
-        self.refused = Some(end);
         send(&out[..len]).map_err(TransmitError::Refused)?;
-        self.refused = None;
-        self.cursor.sent(&mut self.sender, end);
-        if last {
-            self.queue.pop_front();
-            self.cursor = Cursor::new();
-        }
+        self.sent();
         Ok(true)
     }
 }
@@ -354,6 +363,29 @@ impl Watch {
         send: impl FnOnce(&[u8]) -> Result<(), E>,
     ) -> Result<bool, TransmitError<E>> {
         self.outbox.transmit(out, send)
+    }
+
+    /// Writes the next frame into `out`, sized to what one notification carries, for a transport
+    /// that learns later whether it went; its length, `None` with nothing to send. The same frame
+    /// comes again until [`Watch::sent`].
+    ///
+    /// # Errors
+    ///
+    /// [`RoomTooSmall`] if `out` leaves no byte after a frame header, or is shorter than the frame
+    /// handed out.
+    pub fn frame(&mut self, out: &mut [u8]) -> Result<Option<usize>, RoomTooSmall> {
+        self.outbox.frame(out)
+    }
+
+    /// The frame [`Watch::frame`] wrote went.
+    pub fn sent(&mut self) {
+        self.outbox.sent();
+    }
+
+    /// Whether a frame waits to be sent.
+    #[must_use]
+    pub fn pending(&self) -> bool {
+        !self.outbox.queue.is_empty()
     }
 }
 
