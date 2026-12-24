@@ -17,7 +17,7 @@ use wrist_bluenrg2::transport::MAX_READ;
 use wrist_bluenrg2::wake::ble::server::{device_information, services, RX, TX};
 
 static DIS: [CharDecl; 3] = device_information(b"c629fcd8e8e0");
-static SERVICES: [ServiceDecl; 2] = services(&DIS);
+static SERVICES: [ServiceDecl; 3] = services(&DIS);
 static SERVER: ServerTable = ServerTable { services: &SERVICES };
 
 const ADDRESS: [u8; 6] = [0x11, 0x22, 0x33, 0x44, 0x55, 0xC6];
@@ -125,7 +125,7 @@ fn a_start_sends_the_bring_up_ble_rs_sent_and_builds_the_server() {
     assert_eq!(w[..bring_up.len()], bring_up);
     let server: Vec<u16> = w[bring_up.len()..].iter().map(|&(op, _)| op).collect();
     let (add, char, value) = (opcode::ACI_GATT_ADD_SERVICE, opcode::ACI_GATT_ADD_CHAR, opcode::ACI_GATT_UPDATE_CHAR_VALUE);
-    assert_eq!(server, [add, char, value, char, value, char, value, add, char, char], "the server as ble.rs built it");
+    assert_eq!(server, [add, char, value, char, value, char, value, add, char, char, add, char], "the server as ble.rs built it, then the battery");
     assert_eq!((handles.get(RX), handles.get(TX)), (Some((0x0016, 0x0017)), Some((0x0016, 0x001A))));
 }
 

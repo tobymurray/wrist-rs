@@ -137,11 +137,12 @@ jobs:
         with:
           pattern: mutants-outcomes-*
           path: outcomes
-      # A type without `Default` makes that mutant unviable, and it can be the only one.
+      # A type without `Default` makes that mutant unviable, alone or in an array, and it can be the
+      # only one.
       - name: Not every mutant unviable
         run: |
           set -euo pipefail
           mkdir -p outcomes
           for run in core bluenrg2 fit-encoder gatt-values workout display sync; do
-            find outcomes -name "$run.json" -exec jq -s -e '[.[].outcomes[] | select(.scenario != "Baseline")] | all(.scenario.Mutant.name | endswith("with Default::default()")) or any(.summary != "Unviable")' {} + > /dev/null
+            find outcomes -name "$run.json" -exec jq -s -e '[.[].outcomes[] | select(.scenario != "Baseline")] | all(.scenario.Mutant.name | test("with \\[?Default::default\\(\\)(; [0-9]+\\])?$")) or any(.summary != "Unviable")' {} + > /dev/null
           done

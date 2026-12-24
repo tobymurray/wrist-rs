@@ -78,8 +78,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42935066e9a290be0bd2e99ab7c5d13ce2e27faf45b0d16a3fad1e165e2a402a"
 dependencies = [
  "bt-hci",
- "embedded-io 0.7.1",
- "embedded-io-async 0.7.0",
+ "embedded-io",
+ "embedded-io-async",
 ]
 
 [[package]]
@@ -584,6 +584,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1944426bf7d03f1d14f708785e4b33efd750b36d48a157b836b3efc15ede8e1d"
 
 [[package]]
+name = "gatt-values"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8b01c68c7dadd00e38bf59cbfd348392100e9f468e6e482dc58ad2ff5c3f7ae"
+
+[[package]]
 name = "generator"
 version = "0.8.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -913,6 +919,7 @@ dependencies = [
  "embassy-time",
  "embassy-usb",
  "embedded-storage",
+ "gatt-values",
  "log",
  "mutex",
  "static_cell",
@@ -1136,6 +1143,7 @@ dependencies = [
  "embassy-futures",
  "embedded-hal 1.0.0",
  "embedded-hal-async",
+ "gatt-values",
  "wrist-ble",
 ]
 

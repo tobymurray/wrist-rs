@@ -188,7 +188,7 @@ fn what_no_command_here_carries_out_is_none() {
 
 
 static DIS: [CharDecl; 3] = device_information(b"c629fcd8e8e0");
-static SERVER: [ServiceDecl; 2] = services(&DIS);
+static SERVER: [ServiceDecl; 3] = services(&DIS);
 
 /// The watch's server built from 0x000C: Device Information there, the console at 0x0013 with RX
 /// declared at 0x0014 and TX at 0x0016.

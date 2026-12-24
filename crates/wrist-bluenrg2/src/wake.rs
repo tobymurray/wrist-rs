@@ -23,9 +23,16 @@ pub mod ble {
         None,
         /// `update <len> <crc>` taken, no image byte in yet.
         Claimed,
-        /// Image bytes arriving: the mirror stays quiet (the chip doubled writes after
-        /// refused notifications).
+        /// Image bytes arriving: the chip doubled writes after refused notifications.
         Started,
+    }
+
+    impl Transfer {
+        /// Nothing is notified ([`Transfer::Started`]).
+        #[must_use]
+        pub fn quiet(self) -> bool {
+            self == Self::Started
+        }
     }
 
     /// The console mirror to a subscribed central.
@@ -55,8 +62,7 @@ pub mod ble {
     #[must_use]
     pub fn due(s: &State) -> Option<u64> {
         let now = s.now;
-        let quiet = s.transfer == Transfer::Started;
-        let console = s.console.and_then(|c| (c.pending && !quiet).then_some(c.next_at.max(now)));
+        let console = s.console.and_then(|c| (c.pending && !s.transfer.quiet()).then_some(c.next_at.max(now)));
         earliest([s.work.then_some(now), console, s.abandon_at])
     }
 

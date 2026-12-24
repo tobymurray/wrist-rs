@@ -27,6 +27,7 @@ embassy-boot-stm32 = "0.8.0"
 embedded-storage = "0.3.1"
 wrist-flash = { path = "../../crates/wrist-flash" }
 bluenrg2 = { version = "0.3.0", optional = true }
+gatt-values = { version = "0.1.0", optional = true }
 wrist-ble = { path = "../../crates/wrist-ble" }
 wrist-bluenrg2 = { path = "../../crates/wrist-bluenrg2", optional = true }
 wrist-board = { path = "../../crates/wrist-board" }
@@ -39,8 +40,8 @@ wrist-nmea = { path = "../../crates/wrist-nmea" }
 [features]
 # embassy-usb's own log of the link, printed by `usblog`.
 usb-log = ["dep:log", "embassy-usb/log"]
-# The console and application updates over Bluetooth, for a bonded central (ble.rs).
-ble = ["dep:bluenrg2", "dep:wrist-bluenrg2"]
+# Bluetooth (ble.rs).
+ble = ["dep:bluenrg2", "dep:gatt-values", "dep:wrist-bluenrg2"]
 # `ble probe`: the BlueNRG-2's firmware, updater and anchor period on the console.
 ble-probe = ["ble"]
 # Every packet to and from the BlueNRG-2 on the console, for replaying through the core on a host.

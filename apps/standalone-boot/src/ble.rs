@@ -75,6 +75,7 @@ use bluenrg2::{
 use core::fmt::Write as _;
 use wrist_bluenrg2::console::{self, unanswered, StrapAddress};
 use wrist_logic::debrief::Strap;
+use gatt_values::battery::Level as BatteryLevel;
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::Omitted;
 use wrist_ble::{
@@ -144,7 +145,7 @@ const TX_POWER: [u8; 2] = [0x01, 0x04];
 /// `HCI_SET_EVENT_MASK` (Core Vol 4 Part E 7.3.1).
 const EVENT_MASK: [u8; 8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xBF, 0x3D];
 static DEVICE_INFORMATION: [CharDecl; 3] = server::device_information(crate::version::BUILD_ID.as_bytes());
-static SERVICES: [ServiceDecl; 2] = server::services(&DEVICE_INFORMATION);
+static SERVICES: [ServiceDecl; 3] = server::services(&DEVICE_INFORMATION);
 static SERVER: ServerTable = ServerTable { services: &SERVICES };
 /// Until an exchange raises it.
 const DEFAULT_MTU: usize = bluenrg2::ATT_DEFAULT_MTU;
@@ -251,9 +252,11 @@ pub enum Hr {
 static REQUESTS: Channel<CriticalSectionRawMutex, Request, 4> = Channel::new();
 /// A line from the central's RX and its length.
 type Line = ([u8; 192], usize);
-/// Raised by other tasks that leave the loop work it cannot see coming: console output for a
-/// subscribed central. The loop clears it before it reads that state.
+/// Raised by other tasks that leave the loop work it cannot see coming; the loop clears it before
+/// it reads that state.
 static WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// The charge Battery Level is to hold, if known.
+static BATTERY: Mutex<CriticalSectionRawMutex, Cell<Option<BatteryLevel>>> = Mutex::new(Cell::new(None));
 /// Console output for the central, filled while [`MIRROR`] is set.
 static OUT: Pipe<CriticalSectionRawMutex, 4096> = Pipe::new();
 /// Raised as room opens in [`OUT`] or the mirror stops, for [`room`].
@@ -326,6 +329,13 @@ static CORE_RESTARTS: AtomicU32 = AtomicU32::new(0);
 
 /// Signalled when [`PROVEN`] first becomes true.
 static PROVEN_NOW: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// Battery Level is to hold `percent` (`None` leaves it as it is); the loop wakes to try again
+/// whatever the chip refused.
+pub fn battery(percent: Option<u8>) {
+    BATTERY.lock(|b| b.set(percent.and_then(BatteryLevel::new)));
+    WAKE.signal(());
+}
 
 /// An encrypted link has been up this boot (the heartbeat keeps an update on it).
 pub fn proven() -> bool {
@@ -1032,6 +1042,7 @@ struct Link<'d> {
     finish_transfer: bool,
     /// The next console notification may go at this instant ([`CONSOLE_PACE`]).
     console_at: Instant,
+    battery: server::Battery,
     outbox: Outbox<{ server::CONSOLE_NOTIFY_LEN }>,
     scanner: scan::Scanner,
     seen: Seen,
@@ -1087,6 +1098,7 @@ impl<'d> Link<'d> {
             last_data: Instant::from_ticks(0),
             finish_transfer: false,
             console_at: Instant::from_ticks(0),
+            battery: server::Battery::default(),
             outbox: Outbox::default(),
             scanner: scan::Scanner::default(),
             seen: Seen::default(),
@@ -1161,6 +1173,7 @@ impl Link<'_> {
             }
             self.shadow.timing(now_ms(), timing.0, timing.1);
             self.console_tick().await;
+            self.battery_tick().await;
             self.resync().await;
             #[cfg(feature = "ble-probe")]
             if self.storm > 0 && !self.shadow.issuing() {
@@ -1207,20 +1220,25 @@ impl Link<'_> {
         }
     }
 
+    fn transfer(&self) -> wrist_bluenrg2::wake::ble::Transfer {
+        use wrist_bluenrg2::wake::ble::Transfer;
+        match &self.transfer {
+            None => Transfer::None,
+            Some(s) if s.started() => Transfer::Started,
+            Some(_) => Transfer::Claimed,
+        }
+    }
+
     /// When the loop must next run by time (`wrist_bluenrg2::wake::ble::due`); `None` when only an
     /// event can give it work.
     fn due(&self) -> Option<Instant> {
-        use wrist_bluenrg2::wake::ble::{Console, State, Transfer};
+        use wrist_bluenrg2::wake::ble::{Console, State};
         let tick = |i: Instant| i.as_ticks();
         let one = Duration::from_ticks(1);
         let state = State {
             now: tick(Instant::now()),
             work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.recount_bonds || self.check_bonds || self.centrals.iter().flatten().any(|c| c.resolve) || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || self.shadow.state().phones.wants_passkey().is_some() || self.storming() || self.shadow.chip_acting(),
-            transfer: match &self.transfer {
-                None => Transfer::None,
-                Some(s) if s.started() => Transfer::Started,
-                Some(_) => Transfer::Claimed,
-            },
+            transfer: self.transfer(),
             console: (self.chip.server().is_some() && MIRROR.load(Ordering::Relaxed))
                 .then(|| Console { pending: !OUT.is_empty() || self.outbox.pending(), next_at: tick(self.console_at) }),
             abandon_at: self.transfer.as_ref().map(|_| tick(self.last_data + TRANSFER_IDLE + one)),
@@ -1603,6 +1621,7 @@ impl Link<'_> {
             return self.fail("a step `ble probe fail starts` failed");
         }
         self.chip.serve(handles);
+        self.battery = server::Battery::default();
         self.uart.write_str("[ble] up: ST stack, address ");
         write_address(self.uart, bluenrg2::Address { kind: AddrKind::RANDOM, addr: BdAddr(addr) });
         self.uart.write_line(if central { ", peripheral and central" } else { ", peripheral only" });
@@ -1611,17 +1630,22 @@ impl Link<'_> {
         self.show();
     }
 
+    /// Battery Level to the charge [`battery`] was given.
+    async fn battery_tick(&mut self) {
+        let Some(level) = BATTERY.lock(|b| b.get()) else { return };
+        let transfer = self.transfer();
+        let Some(c) = self.chip.server().and_then(|h| self.battery.update(level, h, transfer)) else { return };
+        if self.exchange(c.opcode, c.params()).await.is_ok_and(|r| r.status.is_success()) {
+            self.battery.took(level);
+        }
+    }
+
     /// Console output to a subscribed central, one notification per pass.
     async fn console_tick(&mut self) {
         if self.chip.server().is_none() {
             return;
         }
-        // While image bytes arrive the mirror waits: notifications refused for want of TX
-        // buffers were followed by the chip reporting the central's writes twice.
-        if !MIRROR.load(Ordering::Relaxed)
-            || self.transfer.as_ref().is_some_and(crate::update::Session::started)
-            || Instant::now() < self.console_at
-        {
+        if !MIRROR.load(Ordering::Relaxed) || self.transfer().quiet() || Instant::now() < self.console_at {
             return;
         }
         let Some(link) = self.console_link() else { return };
@@ -2403,20 +2427,21 @@ impl Link<'_> {
         #[warn(clippy::wildcard_enum_match_arm)]
         if let Some(e) = event {
             self.subscription.saw(self.shadow.state(), &e);
+            // The console is the phone's, and one central's at a time.
+            if let Some(link) = server::console_use(&e) {
+                if !self.is_phone(link) {
+                    return strap_said(self.uart, link, "used the console's service, which is the phone's; ignored", None);
+                }
+                if self.console_link() != Some(link) {
+                    return self.uart.write_line("[ble] a second central used the console, which the first holds; ignored");
+                }
+            }
             match e {
                 RadioEvent::Notification { link, data, .. } => {
                     self.pm5_notification(link, data.as_slice());
                     return;
                 }
                 RadioEvent::DataLength { link, tx, rx, tx_time, rx_time } if self.is_phone(link) => return self.data_length((tx, tx_time), (rx, rx_time)),
-                // The console is the phone's: a strap's writes and subscriptions go no further.
-                RadioEvent::ServerWrite { link, .. } | RadioEvent::ServerSubscribe { link, .. } if !self.is_phone(link) => {
-                    return strap_said(self.uart, link, "used the console's service, which is the phone's; ignored", None);
-                }
-                // And one central's at a time, the one linked longest.
-                RadioEvent::ServerWrite { link, .. } | RadioEvent::ServerSubscribe { link, .. } if self.console_link() != Some(link) => {
-                    return self.uart.write_line("[ble] a second central used the console, which the first holds; ignored");
-                }
                 RadioEvent::ServerWrite { attr: server::RX, offset, more, data, .. } => return self.console_write(offset != 0 || more, data.as_slice()),
                 RadioEvent::ServerSubscribe { attr: server::TX, .. } => return self.set_mirror(),
                 RadioEvent::LinkUp { link, role: LeConnRole::Central, .. } => return strap_said(self.uart, link, "connected", None),
