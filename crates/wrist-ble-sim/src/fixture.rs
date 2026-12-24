@@ -11,6 +11,8 @@ use wrist_ble::{BdAddr, Uptime};
 use wrist_bluenrg2::commands::{resolves, Carrier, CONNECT_PEER};
 use wrist_bluenrg2::shadow::record::{Codec, DumpEnd, MirrorDropped, Record};
 use wrist_bluenrg2::shadow::record;
+use wrist_flash::update::{Line, Refused, Said};
+use wrist_flash::vectors::Target;
 
 use crate::capture::{command, scrub_addresses, stamped};
 
@@ -25,8 +27,8 @@ pub fn fixture(capture: &str) -> String {
 
 /// `line` as a fixture keeps it: each record the replay reads, the chip's events less what
 /// [`event`] drops and sensors' addresses zeroed, the console commands the replay acts on, a dump's
-/// last line, the mirror's count of lines it dropped, and scenario marks and `[update]` lines with
-/// their addresses replaced.
+/// last line, the mirror's count of lines it dropped, an update's lines, less an error's words when
+/// it is no refusal, and scenario marks with their addresses replaced.
 #[must_use]
 pub fn keep(line: &str) -> Option<String> {
     // A `ble dump` line has no host stamp: the watch's own milliseconds stand in for it. One that
@@ -59,7 +61,13 @@ pub fn keep(line: &str) -> Option<String> {
     if DumpEnd::is(text) {
         return Some(if DumpEnd::read(text).is_some() { format!("{stamp} {text}") } else { format!("{stamp} {}?", DumpEnd::START) });
     }
-    if text.starts_with("== ") || text.starts_with("[update] ") {
+    if let Some(mut line @ Line { target: Target::Application, said }) = Line::read(text) {
+        if matches!(said, Said::Error(why) if Refused::read(why).is_none()) {
+            line.said = Said::Error("?");
+        }
+        return Some(format!("{stamp} {line}"));
+    }
+    if text.starts_with("== ") {
         return Some(format!("{stamp} {}", scrub_addresses(text)));
     }
     if let Some(cmd) = text.strip_prefix(">> usb ") {

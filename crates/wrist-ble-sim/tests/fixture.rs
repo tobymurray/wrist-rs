@@ -251,6 +251,21 @@ fn a_transfers_bounds_are_kept() {
     assert_eq!(keep("1.000 >> usb update now"), None);
 }
 
+/// Half an address, which [`scrub_addresses`] does not see, goes with the words around it.
+#[test]
+fn an_updates_line_is_kept_only_as_read() {
+    for (line, kept) in [
+        ("[update] received 164C23D4E5F607", "[update] ?"),
+        ("[update] ok 345624 bytes, crc 0xC23D4E5F607", "[update] ok ?"),
+        ("[update] error: transfer inC23D4E5F607", "[update] error: ?"),
+        ("[update] error: a transfer is already in progress", "[update] error: a transfer is already in progress"),
+        ("[update] abandoned", "[update] abandoned"),
+    ] {
+        assert_eq!(keep(&format!("1.000 {line}")), Some(format!("1.000 {kept}")));
+    }
+    assert_eq!(keep("1.000 [loader] send 40000 bytes"), None);
+}
+
 #[test]
 fn only_an_update_the_console_takes_is_kept() {
     for refused in [
