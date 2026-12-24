@@ -308,6 +308,46 @@ fn a_reset_that_never_boots_ends_its_window() {
     assert_eq!(got, [Got::Packet { len: 6, event: Some(RadioEvent::ChipReset(ResetCause::PowerOn)) }], "a late boot is a restart");
 }
 
+/// The reset pin's last level.
+fn released(c: &Shared) -> bool {
+    c.borrow().resets.last().is_some_and(|&(_, high)| high)
+}
+
+#[test]
+fn the_radio_off_leaves_the_chip_out_of_reset_with_its_boot_read() {
+    let (c, mut d) = driver(128);
+    c.borrow_mut().queued.push(down(1));
+    c.borrow_mut().boot = Some([boot(0x01), down(2)].concat());
+    assert!(block_on(d.sleep(&mut [0; MAX_READ])));
+    let pin: Vec<bool> = c.borrow().resets.iter().map(|&(_, high)| high).collect();
+    assert_eq!(pin, [false, true], "through a reset, then left out of it");
+    assert_eq!(c.borrow().queued, Vec::<Vec<u8>>::new(), "nothing is left to hold IRQ high");
+    assert!(!c.borrow().cs_low);
+    assert!(!d.restarted());
+}
+
+/// Sets up the scripted chip for one case.
+type Script = fn(&mut common::Chip);
+
+#[test]
+fn a_chip_that_does_not_come_up_idle_is_held_in_reset() {
+    let silent = |_: &mut common::Chip| {};
+    let updater = |c: &mut common::Chip| c.boot = Some(boot(0x04));
+    let no_boot = |c: &mut common::Chip| c.boot = Some(down(1));
+    let stuck = |c: &mut common::Chip| {
+        c.boot = Some(boot(0x01));
+        c.stuck = true;
+    };
+    let cases: [(&str, Script); 4] =
+        [("silent", silent), ("in its updater", updater), ("no boot among what it sent", no_boot), ("IRQ left high", stuck)];
+    for (name, script) in cases {
+        let (c, mut d) = driver(128);
+        script(&mut c.borrow_mut());
+        assert!(!block_on(d.sleep(&mut [0; MAX_READ])), "{name}");
+        assert!(!released(&c), "{name}");
+    }
+}
+
 #[test]
 fn a_reset_forgets_the_command_it_cut_off() {
     let (c, mut d) = driver(128);
