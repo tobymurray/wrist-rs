@@ -1,27 +1,52 @@
-//! The sync service's end on the watch: one [`Watch`] per phone connection, its frames carried
-//! as notifications of events.
+//! The sync service's end on the watch: one [`Watch`] per phone link, its frames carried as
+//! notifications of events.
 
 use heapless::String;
-use wrist_ble::{Cccd, ConnHandle, RadioEvent};
-use wrist_sync_proto::link::{Discarded, Request, TransmitError, Watch};
+use wrist_ble::policy::phone::{Slot, MAX_PHONES};
+use wrist_ble::policy::State;
+use wrist_ble::{Cccd, ConnHandle, Instant, RadioEvent};
+use wrist_sync_proto::link::{Discarded, Request, Watch};
 use wrist_sync_proto::Pong;
 
 use super::server::{CONTROL, EVENTS};
+use crate::driver::Unanswered;
 use crate::gatt::NOTIFY_MAX_VALUE;
 
-struct Session {
-    link: ConnHandle,
-    watch: Watch,
-    subscribed: bool,
-    /// The frame handed out and not yet known sent, its length in `out`.
-    held: Option<usize>,
-    out: [u8; NOTIFY_MAX_VALUE],
+/// A phone link and when it came up, as a restarted chip gives its handles again.
+type Tag = (ConnHandle, Instant);
+
+fn held(state: &State, slot: Slot) -> Option<Tag> {
+    state.phones.at(slot).map(|l| (l.link, l.since))
 }
 
-/// The phone's sync session, if it has used the service on this connection.
-#[derive(Default)]
-pub struct Sync {
-    session: Option<Session>,
+struct Session {
+    link: Tag,
+    watch: Watch,
+    subscribed: bool,
+}
+
+impl Session {
+    fn answer(&mut self) {
+        while let Some(request) = self.watch.next_request() {
+            match request {
+                // Only a phone past the requests it may have unanswered fills the queue.
+                Request::Ping(to) => {
+                    let _ = self.watch.reply(to, Ok(Pong {}));
+                }
+            }
+        }
+    }
+}
+
+/// The sync sessions of the phone links that have used the service since they came up.
+pub struct Sessions {
+    firmware: String<64>,
+    by_slot: [Option<Session>; MAX_PHONES],
+    /// The session the frame from [`Sessions::frame`] is from.
+    handed: Option<(Slot, Tag)>,
+    /// The chip refused the last frame for want of TX buffers, and has not said it has some since.
+    pool: bool,
+    out: [u8; NOTIFY_MAX_VALUE],
 }
 
 /// A frame for the chip to notify on `link`.
@@ -30,86 +55,85 @@ pub struct Frame<'a> {
     pub value: &'a [u8],
 }
 
-impl Sync {
-    /// Takes `event`; `phone` says whether its link is the phone's, `firmware` is what a new
-    /// session reports, and `discarded` hears what the session threw away.
-    pub fn saw(&mut self, event: &RadioEvent, phone: bool, firmware: &str, mut discarded: impl FnMut(&Discarded)) {
-        match *event {
-            RadioEvent::LinkDown { link, .. } if self.on(link) => self.session = None,
-            RadioEvent::ServerWrite { link, attr: CONTROL, offset: 0, more: false, ref data } if phone => {
-                self.session(link, firmware).watch.receive(data.as_slice(), |d| discarded(&d));
-            }
-            RadioEvent::ServerSubscribe { link, attr: EVENTS, cccd } if phone => {
-                self.session(link, firmware).subscribed = cccd == Cccd::Notify;
-            }
-            _ => {}
-        }
-    }
-
-    fn on(&self, link: ConnHandle) -> bool {
-        self.session.as_ref().is_some_and(|s| s.link == link)
-    }
-
-    /// The session on `link`, a new one if the last was on another.
-    fn session(&mut self, link: ConnHandle, firmware: &str) -> &mut Session {
-        if !self.on(link) {
-            let mut version = String::new();
-            let _ = version.push_str(&firmware[..firmware.len().min(version.capacity())]);
-            self.session = Some(Session { link, watch: Watch::new(version), subscribed: false, held: None, out: [0; NOTIFY_MAX_VALUE] });
-        }
-        let Some(s) = self.session.as_mut() else { unreachable!() };
-        s
-    }
-
+impl Sessions {
+    /// Sessions that report `firmware`, cut to what a Hello reply holds.
     #[must_use]
-    pub fn link(&self) -> Option<ConnHandle> {
-        self.session.as_ref().map(|s| s.link)
+    pub fn new(firmware: &str) -> Self {
+        let mut version = String::new();
+        let _ = version.push_str(&firmware[..firmware.floor_char_boundary(version.capacity())]);
+        Self { firmware: version, by_slot: [const { None }; MAX_PHONES], handed: None, pool: false, out: [0; NOTIFY_MAX_VALUE] }
     }
 
-    /// Answers the requests the session holds.
-    pub fn answer(&mut self) {
-        let Some(s) = self.session.as_mut() else { return };
-        while let Some(request) = s.watch.next_request() {
-            match request {
-                Request::Ping(to) => {
-                    // A full queue gives the answer back unsent; see `Phone::give_up`.
-                    let _ = s.watch.reply(to, Ok(Pong {}));
-                }
+    /// Ends the sessions whose links `state` no longer holds.
+    fn follow(&mut self, state: &State) {
+        for slot in Slot::ALL {
+            let s = &mut self.by_slot[slot.index()];
+            if s.as_ref().is_some_and(|s| Some(s.link) != held(state, slot)) {
+                *s = None;
             }
         }
     }
 
-    /// The next frame, at most `room` bytes, to notify to a subscribed phone; the same one until
-    /// [`Sync::sent`] says it went.
-    pub fn frame(&mut self, room: usize) -> Option<Frame<'_>> {
-        let s = self.session.as_mut().filter(|s| s.subscribed)?;
-        if s.held.is_none() {
-            let room = room.min(NOTIFY_MAX_VALUE);
-            let mut len = 0;
-            // Refused here, the frame stays the session's until `sent` hands it over.
-            match s.watch.transmit(&mut s.out[..room], |f| {
-                len = f.len();
-                Err(())
-            }) {
-                Err(TransmitError::Refused(())) => s.held = Some(len),
-                Ok(_) | Err(TransmitError::RoomTooSmall) => return None,
+    /// `event`, after `state` took it: a write of control or of events' descriptor on a phone
+    /// link; `discarded` hears what a session threw away.
+    pub fn saw(&mut self, state: &State, event: &RadioEvent, mut discarded: impl FnMut(&Discarded)) {
+        self.follow(state);
+        let (link, used) = match *event {
+            RadioEvent::ServerWrite { link, attr: CONTROL, offset: 0, more: false, ref data } => (link, Ok(data.as_slice())),
+            RadioEvent::ServerSubscribe { link, attr: EVENTS, cccd } => (link, Err(cccd == Cccd::Notify)),
+            _ => return,
+        };
+        let Some((slot, tag)) = state.phones.slot(link).and_then(|slot| Some((slot, held(state, slot)?))) else { return };
+        let firmware = &self.firmware;
+        let s = self.by_slot[slot.index()].get_or_insert_with(|| Session { link: tag, watch: Watch::new(firmware.clone()), subscribed: false });
+        match used {
+            Ok(write) => {
+                s.watch.receive(write, |d| discarded(&d));
+                s.answer();
             }
+            Err(on) => s.subscribed = on,
         }
-        let len = s.held?;
-        Some(Frame { link: s.link, value: &s.out[..len] })
     }
 
-    /// Whether a frame from [`Sync::frame`] waits to go again.
+    /// Whether a subscribed phone has a frame waiting.
     #[must_use]
-    pub fn held(&self) -> bool {
-        self.session.as_ref().is_some_and(|s| s.held.is_some())
+    pub fn pending(&self, state: &State) -> bool {
+        Slot::ALL.into_iter().any(|slot| self.by_slot[slot.index()].as_ref().is_some_and(|s| Some(s.link) == held(state, slot) && s.subscribed && s.watch.pending()))
     }
 
-    /// The chip took the frame from [`Sync::frame`] (`went`), or it goes again.
-    pub fn sent(&mut self, went: bool) {
-        let Some(s) = self.session.as_mut() else { return };
-        let Some(len) = s.held.filter(|_| went) else { return };
-        s.held = None;
-        let _ = s.watch.transmit(&mut s.out[..len], |_| Ok::<(), ()>(()));
+    /// The next frame to notify to a subscribed phone, at most `room` bytes for its link; the same
+    /// one until [`Sessions::sent`] says it went.
+    pub fn frame(&mut self, state: &State, room: impl FnOnce(ConnHandle) -> usize) -> Option<Frame<'_>> {
+        self.follow(state);
+        let slot = Slot::ALL.into_iter().find(|slot| self.by_slot[slot.index()].as_ref().is_some_and(|s| s.subscribed && s.watch.pending()))?;
+        let s = self.by_slot[slot.index()].as_mut()?;
+        let room = room(s.link.0).min(NOTIFY_MAX_VALUE);
+        let len = s.watch.frame(&mut self.out[..room]).ok().flatten()?;
+        self.handed = Some((slot, s.link));
+        Some(Frame { link: s.link.0, value: &self.out[..len] })
+    }
+
+    /// `answer`: the chip's status for the frame from [`Sessions::frame`], or why there was none;
+    /// whether it went. One that did not goes again.
+    pub fn sent(&mut self, answer: Result<u8, Unanswered>) -> bool {
+        let status = answer.map(bluenrg2::BleStatus::new);
+        self.pool = status == Ok(bluenrg2::BleStatus::INSUFFICIENT_RESOURCES);
+        let went = status == Ok(bluenrg2::BleStatus::SUCCESS);
+        let Some((slot, tag)) = self.handed.take() else { return went };
+        if let Some(s) = self.by_slot[slot.index()].as_mut().filter(|s| s.link == tag && went) {
+            s.watch.sent();
+        }
+        went
+    }
+
+    /// The frame refused last waits for `ACI_GATT_TX_POOL_AVAILABLE` rather than a timer.
+    #[must_use]
+    pub fn waits_for_pool(&self) -> bool {
+        self.pool
+    }
+
+    /// The chip has TX buffers again.
+    pub fn pool_available(&mut self) {
+        self.pool = false;
     }
 }
