@@ -46,10 +46,12 @@ enum Ev {
 
 fn events(f: &mut FakeFlash, s: &Summary) -> Vec<Ev> {
     let mut out = Vec::new();
-    let r = read::events(f, s.at, |e| -> Result<(), Infallible> {
+    let r = read::events(f, s, |e| -> Result<(), Infallible> {
         out.push(match e {
             Event::Start(h) => Ev::Start(h),
-            Event::Sample { elapsed, frame } => Ev::Sample(elapsed, frame[0]),
+            Event::Sample { elapsed, sample } => {
+                Ev::Sample(elapsed, sample.heart_rate.unwrap_or(NO_READING))
+            }
             Event::Pause(t) => Ev::Pause(t),
             Event::Resume(t) => Ev::Resume(t),
             Event::Lap(t) => Ev::Lap(t),
@@ -67,6 +69,11 @@ fn list(log: &mut Log<FakeFlash>) -> Vec<Summary> {
     let mut all = Vec::new();
     log.activities(|s| all.push(*s));
     all
+}
+
+/// A strap's 0 reads as no reading.
+fn told(bpm: Option<u8>) -> u8 {
+    bpm.filter(|&b| b != 0).unwrap_or(NO_READING)
 }
 
 fn hr(t: u32) -> Option<u8> {
@@ -93,7 +100,7 @@ fn try_workout(log: &mut Log<FakeFlash>, seconds: u32) -> Result<Vec<Ev>, Error<
     let run = |log: &mut Log<FakeFlash>, t: &mut u32, n: u32, issued: &mut Vec<Ev>| {
         for _ in 0..n {
             log.heart_rate(*t, hr(*t))?;
-            issued.push(Ev::Sample(*t, hr(*t).unwrap_or(NO_READING)));
+            issued.push(Ev::Sample(*t, told(hr(*t))));
             *t += 1;
         }
         Ok(())
@@ -260,7 +267,7 @@ fn a_damaged_quad_word_is_skipped_and_counted() {
 fn record(log: &mut Log<FakeFlash>, seconds: Range<u32>, issued: &mut Vec<Ev>) {
     for t in seconds {
         log.heart_rate(t, hr(t)).unwrap();
-        issued.push(Ev::Sample(t, hr(t).unwrap_or(NO_READING)));
+        issued.push(Ev::Sample(t, told(hr(t))));
     }
 }
 
@@ -644,7 +651,7 @@ fn run(acts: &[Act], pages: u16, seed: u64) {
                     let bpm = hr(m.t);
                     r = log.heart_rate(m.t, bpm);
                     if maybe(&r) {
-                        m.issued.push(Ev::Sample(m.t, bpm.unwrap_or(NO_READING)));
+                        m.issued.push(Ev::Sample(m.t, told(bpm)));
                         m.t += 1;
                     }
                     if r.is_err() {
@@ -1325,7 +1332,7 @@ fn a_place_held_across_a_reset_reads_nothing_retired() {
     f.power_cycle();
     let mut log = mount(f);
     assert_eq!(log.find(1), None);
-    let walked = read::events(log.flash(), held.at, |_| -> Result<(), Infallible> { Ok(()) });
+    let walked = read::events(log.flash(), &held, |_| -> Result<(), Infallible> { Ok(()) });
     assert_eq!(walked, Ok(None));
 }
 
@@ -1348,7 +1355,7 @@ fn a_mark_is_programmed_once_and_kept() {
     assert_eq!(after[1], before[1]);
     let at = after[0].at;
     assert_eq!(
-        read::events(log.flash(), at, |_| -> Result<(), Infallible> { Ok(()) }),
+        read::events(log.flash(), &after[0], |_| -> Result<(), Infallible> { Ok(()) }),
         Ok(Some(after[0]))
     );
     assert_eq!(
@@ -1938,6 +1945,21 @@ fn every_entry_but_the_stop_is_refused_once_the_recording_fills_the_log() {
     assert_eq!(log.pause(t), Err(Error::Full));
     assert_eq!(log.buffered(), held);
     log.stop(t).unwrap();
+}
+
+/// A strap's 0 is stored as it came, apart from no reading.
+#[test]
+fn a_strap_s_zero_is_stored_apart_from_no_reading() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    log.start(START).unwrap();
+    for t in 0..PER_QUAD {
+        log.heart_rate(t, [None, Some(0), Some(100)][t as usize % 3]).unwrap();
+    }
+    let q = *log.flash().raw(0, 3).unwrap();
+    let Quad::Entry(Entry::FullSamples { bytes, .. }) = Quad::decode(&q, 2) else {
+        panic!("{q:?}")
+    };
+    assert_eq!(bytes[..3], [NO_READING, 0, 100]);
 }
 
 /// A quad-word of samples the flash failed to program stays held, a quad-word's worth, and goes

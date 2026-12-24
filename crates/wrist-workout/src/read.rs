@@ -6,7 +6,7 @@ use core::ops::ControlFlow;
 use crate::flash::Flash;
 use crate::format::{
     Entry, Header, Marker, Quad, FIRST_ENTRY, HEADER_COPY_QUAD, HEADER_QUAD, LAST_ENTRY, QUAD,
-    QUADS_PER_PAGE, RETIRE_LAST,
+    QUADS_PER_PAGE, RETIRE_LAST, SAMPLE_BYTES,
 };
 use crate::record::Recent;
 use crate::sample::Sample;
@@ -327,11 +327,11 @@ impl Summary {
 /// One thing that happened in an activity, with its time in seconds since the start. Times
 /// never go back, and the start is at 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Event<'a> {
+pub enum Event {
     /// It started.
     Start(Header),
-    /// One second's sample: a frame of the header's channels.
-    Sample { elapsed: u32, frame: &'a [u8] },
+    /// One second's sample.
+    Sample { elapsed: u32, sample: Sample },
     /// The timer paused.
     Pause(u32),
     /// The timer resumed.
@@ -342,6 +342,19 @@ pub enum Event<'a> {
     ClockStep { elapsed: u32, delta: i32 },
     /// It ended.
     End { elapsed: u32, ending: Ending },
+}
+
+/// The most events one quad-word gives: a resume and a second to each byte of its samples.
+pub(crate) const EVENTS_MAX: usize = SAMPLE_BYTES + 1;
+
+/// What an item is to the activity being decoded.
+enum Taken {
+    /// Its quad-word there: an entry, or damage.
+    Own(Loc),
+    /// Its mark, or a page of its.
+    Nothing,
+    /// It ends the activity, with the quad-word there if that is the activity's.
+    Ends(Option<Loc>),
 }
 
 /// Follows one activity's entries.
@@ -363,6 +376,7 @@ struct Decoder {
     quads: u32,
     damaged: u32,
     archived: bool,
+    ending: Ending,
 }
 
 /// Where the archived mark of the activity whose header is at `at` goes: the next quad-word.
@@ -391,7 +405,39 @@ impl Decoder {
             quads: 2,
             damaged: 0,
             archived: false,
+            ending: Ending::Open,
         }
+    }
+
+    /// Takes the item after those taken: whether it is this activity's, and whether it ends it.
+    fn take<E>(
+        &mut self,
+        item: Item,
+        emit: &mut impl FnMut(Event) -> Result<(), E>,
+    ) -> Result<Taken, E> {
+        Ok(match item {
+            Item::Page { continuing } if continuing == Some(self.header.id) => Taken::Nothing,
+            Item::Page { .. } | Item::Gap | Item::Entry(_, Entry::Activity(_)) => {
+                self.ending = Ending::Cut;
+                Taken::Ends(None)
+            }
+            Item::Bad(at) | Item::Entry(at, _) if self.is_mark(at) => {
+                self.archived = true;
+                Taken::Nothing
+            }
+            Item::Bad(at) => {
+                self.quads = self.quads.saturating_add(1);
+                self.damaged = self.damaged.saturating_add(1);
+                Taken::Own(at)
+            }
+            Item::Entry(at, e) => match self.feed(&e, emit)? {
+                Some(ending) => {
+                    self.ending = ending;
+                    Taken::Ends(Some(at))
+                }
+                None => Taken::Own(at),
+            },
+        })
     }
 
     /// Whether the quad-word at `loc` is this activity's archived mark: anything there but
@@ -421,7 +467,7 @@ impl Decoder {
     fn feed<E>(
         &mut self,
         entry: &Entry,
-        emit: &mut impl FnMut(Event<'_>) -> Result<(), E>,
+        emit: &mut impl FnMut(Event) -> Result<(), E>,
     ) -> Result<Option<Ending>, E> {
         self.quads = self.quads.saturating_add(1);
         match *entry {
@@ -474,7 +520,7 @@ impl Decoder {
         elapsed: u32,
         count: u8,
         bytes: &[u8],
-        emit: &mut impl FnMut(Event<'_>) -> Result<(), E>,
+        emit: &mut impl FnMut(Event) -> Result<(), E>,
     ) -> Result<(), E> {
         if elapsed < self.cursor {
             self.damaged = self.damaged.saturating_add(1);
@@ -502,37 +548,33 @@ impl Decoder {
             let elapsed = self.cursor;
             self.cursor = self.cursor.saturating_add(1);
             self.samples = self.samples.saturating_add(1);
-            if let Some(hr) = Sample::decode(self.header.channels, frame).and_then(|s| s.heart_rate)
-            {
+            let Some(sample) = Sample::decode(self.header.channels, frame) else { continue };
+            if let Some(hr) = sample.heart_rate {
                 self.readings = self.readings.saturating_add(1);
                 self.hr_sum = self.hr_sum.saturating_add(u64::from(hr));
                 self.hr_max = self.hr_max.max(hr);
             }
-            emit(Event::Sample { elapsed, frame })?;
+            emit(Event::Sample { elapsed, sample })?;
         }
         Ok(())
     }
 
-    fn bad(&mut self) {
-        self.quads = self.quads.saturating_add(1);
-        self.damaged = self.damaged.saturating_add(1);
+    /// The flash its entries take, in bytes.
+    fn bytes(&self) -> u32 {
+        self.quads.saturating_mul(16)
     }
 
-    fn end<E>(
-        mut self,
-        ending: Ending,
-        emit: &mut impl FnMut(Event<'_>) -> Result<(), E>,
-    ) -> Result<Summary, E> {
+    /// What was taken amounts to.
+    fn summary(mut self) -> Summary {
         let t = self.cursor;
         self.run_to(t);
-        emit(Event::End { elapsed: t, ending })?;
         let n = u64::from(self.readings);
         let heart_rate = self
             .hr_sum
             .saturating_add(n / 2)
             .checked_div(n)
             .map(|avg| (u8::try_from(avg).unwrap_or(u8::MAX), self.hr_max));
-        Ok(Summary {
+        Summary {
             header: self.header,
             at: self.at,
             duration: t,
@@ -541,12 +583,12 @@ impl Decoder {
             heart_rate,
             laps: self.laps,
             clock_steps: self.clock,
-            bytes: self.quads.saturating_mul(16),
+            bytes: self.bytes(),
             damaged: self.damaged,
-            ending,
+            ending: self.ending,
             recording: false,
             archived: self.archived,
-        })
+        }
     }
 }
 
@@ -559,44 +601,20 @@ pub(crate) struct Lister {
 impl Lister {
     /// Takes the next item; returns the activity it ends, if any.
     pub(crate) fn take(&mut self, item: Item) -> Option<Summary> {
-        let mut none = |_: Event<'_>| -> Result<(), core::convert::Infallible> { Ok(()) };
-        let ended = match (&mut self.open, item) {
-            (_, Item::Entry(at, Entry::Activity(h))) => {
-                let cut = self.open.take().map(|d| (d, Ending::Cut));
-                self.open = Some(Decoder::new(h, at));
-                cut
-            }
-            (Some(d), Item::Page { continuing }) if continuing != Some(d.header.id) => {
-                self.open.take().map(|d| (d, Ending::Cut))
-            }
-            (Some(_), Item::Gap) => self.open.take().map(|d| (d, Ending::Cut)),
-            (Some(d), Item::Bad(at) | Item::Entry(at, _)) if d.is_mark(at) => {
-                d.archived = true;
-                None
-            }
-            (Some(d), Item::Bad(_)) => {
-                d.bad();
-                None
-            }
-            (Some(d), Item::Entry(_, e)) => match d.feed(&e, &mut none) {
-                Ok(Some(ending)) => self.open.take().map(|d| (d, ending)),
-                _ => None,
-            },
-            _ => None,
-        };
-        ended.map(|(d, ending)| {
-            let Ok(s) = d.end(ending, &mut none);
-            s
-        })
+        let ended = self.open.as_mut().is_some_and(|d| {
+            let Ok(taken) = d.take(item, &mut |_| Ok::<(), core::convert::Infallible>(()));
+            matches!(taken, Taken::Ends(_))
+        });
+        let summary = if ended { self.finish() } else { None };
+        if let Item::Entry(at, Entry::Activity(h)) = item {
+            self.open = Some(Decoder::new(h, at));
+        }
+        summary
     }
 
     /// The activity still open when the items ran out.
     pub(crate) fn finish(&mut self) -> Option<Summary> {
-        let mut none = |_: Event<'_>| -> Result<(), core::convert::Infallible> { Ok(()) };
-        self.open.take().map(|d| {
-            let Ok(s) = d.end(Ending::Open, &mut none);
-            s
-        })
+        self.open.take().map(Decoder::summary)
     }
 }
 
@@ -610,7 +628,13 @@ pub fn list<F: Flash>(f: &mut F, found: impl FnMut(&Summary)) {
 /// The activity numbered `id`, if the log holds it, reading every page in one go.
 #[cfg(any(test, feature = "std"))]
 pub fn find<F: Flash>(f: &mut F, id: u32) -> Option<Summary> {
-    find_in(f, id)
+    let mut hit = None;
+    each(f, |s| {
+        if s.header.id == id {
+            hit = Some(*s);
+        }
+    });
+    hit
 }
 
 fn each<F: Flash>(f: &mut F, mut found: impl FnMut(&Summary)) {
@@ -627,69 +651,89 @@ fn each<F: Flash>(f: &mut F, mut found: impl FnMut(&Summary)) {
     }
 }
 
-pub(crate) fn find_in<F: Flash>(f: &mut F, id: u32) -> Option<Summary> {
-    let mut hit = None;
-    each(f, |s| {
-        if s.header.id == id {
-            hit = Some(*s);
-        }
-    });
-    hit
+/// Reads one activity, a quad-word at a time.
+#[derive(Debug)]
+pub(crate) struct Follow {
+    walker: Walker,
+    /// `None` until its header is read.
+    decoder: Option<Decoder>,
+    listed: Summary,
 }
 
-/// Hands `emit` every event of the activity whose header is at `at` ([`Summary::at`]),
-/// ending with [`Event::End`], and returns its summary; `None` if no header is there.
+/// What one step of a [`Follow`] came to.
+pub(crate) enum Followed {
+    /// The quad-word there is the activity's: its header, or an entry or damage after it.
+    Own(Loc),
+    /// Nothing of the activity's: its mark, a page's header or erased flash.
+    Nothing,
+    /// The activity ended, with the quad-word there if one ended it.
+    Ended(Option<Loc>),
+    /// The activity is not there, or a page of it went before it was read.
+    Gone,
+}
+
+impl Follow {
+    /// The activity `s` lists. Reads the page headers.
+    pub(crate) fn new<F: Flash>(f: &mut F, s: &Summary) -> Self {
+        let walker = Walker::new(Ring::read(f), Some(s.at), None);
+        Self { walker, decoder: None, listed: *s }
+    }
+
+    /// Reads a quad-word, handing `emit` what it holds. Not to be called once ended.
+    pub(crate) fn step<F: Flash, E>(
+        &mut self,
+        f: &mut F,
+        emit: &mut impl FnMut(Event) -> Result<(), E>,
+    ) -> Result<Followed, E> {
+        let step = self.walker.step(f);
+        let Some(d) = &mut self.decoder else {
+            return Ok(match step {
+                Step::Nothing => Followed::Nothing,
+                Step::Item(Item::Entry(at, Entry::Activity(h))) if h == self.listed.header => {
+                    self.decoder = Some(Decoder::new(h, at));
+                    emit(Event::Start(h))?;
+                    Followed::Own(at)
+                }
+                Step::Item(_) | Step::Done => Followed::Gone,
+            });
+        };
+        let last = match step {
+            Step::Nothing => return Ok(Followed::Nothing),
+            Step::Done => None,
+            Step::Item(item) => match d.take(item, emit)? {
+                Taken::Own(at) => return Ok(Followed::Own(at)),
+                Taken::Nothing => return Ok(Followed::Nothing),
+                Taken::Ends(at) => at,
+            },
+        };
+        // A page taken before it was read leaves fewer.
+        if d.bytes() != self.listed.bytes {
+            return Ok(Followed::Gone);
+        }
+        emit(Event::End { elapsed: d.cursor, ending: d.ending })?;
+        Ok(Followed::Ended(last))
+    }
+}
+
+/// Hands `emit` every event of the activity `s` lists, ending with [`Event::End`], in one go, and
+/// returns its summary; `None` if it is not there.
 ///
 /// # Errors
 ///
 /// The first error `emit` returns, which stops the walk.
+#[cfg(any(test, feature = "std"))]
 pub fn events<F: Flash, E>(
     f: &mut F,
-    at: Loc,
-    mut emit: impl FnMut(Event<'_>) -> Result<(), E>,
+    s: &Summary,
+    mut emit: impl FnMut(Event) -> Result<(), E>,
 ) -> Result<Option<Summary>, E> {
-    let ring = Ring::read(f);
-    let mut decoder: Option<Decoder> = None;
-    let mut ending = Ending::Open;
-    let mut failed = Ok(());
-    walk_ring(f, &ring, Some(at), |item| {
-        let step = match (&mut decoder, item) {
-            (None, Item::Entry(_, Entry::Activity(h))) => {
-                decoder = Some(Decoder::new(h, at));
-                emit(Event::Start(h)).map(|()| None)
-            }
-            (None, _) => Ok(Some(Ending::Open)),
-            (Some(_), Item::Entry(_, Entry::Activity(_)) | Item::Gap) => Ok(Some(Ending::Cut)),
-            (Some(d), Item::Page { continuing }) if continuing != Some(d.header.id) => {
-                Ok(Some(Ending::Cut))
-            }
-            (Some(_), Item::Page { .. }) => Ok(None),
-            (Some(d), Item::Bad(at) | Item::Entry(at, _)) if d.is_mark(at) => {
-                d.archived = true;
-                Ok(None)
-            }
-            (Some(d), Item::Bad(_)) => {
-                d.bad();
-                Ok(None)
-            }
-            (Some(d), Item::Entry(_, e)) => d.feed(&e, &mut emit),
-        };
-        match step {
-            Ok(None) => ControlFlow::Continue(()),
-            Ok(Some(e)) => {
-                ending = e;
-                ControlFlow::Break(())
-            }
-            Err(e) => {
-                failed = Err(e);
-                ControlFlow::Break(())
-            }
+    let mut follow = Follow::new(f, s);
+    loop {
+        match follow.step(f, &mut emit)? {
+            Followed::Own(_) | Followed::Nothing => {}
+            Followed::Ended(_) => return Ok(follow.decoder.map(Decoder::summary)),
+            Followed::Gone => return Ok(None),
         }
-    });
-    failed?;
-    match decoder {
-        Some(d) => d.end(ending, &mut emit).map(Some),
-        None => Ok(None),
     }
 }
 

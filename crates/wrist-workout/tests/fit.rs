@@ -5,12 +5,12 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
-use fit_encoder::{Sink, DURATION_SECONDS_MAX, FIT_EPOCH_UNIX, LAPS_MAX};
+use fit_encoder::{Sink, WriteError, DURATION_SECONDS_MAX, FIT_EPOCH_UNIX, LAPS_MAX};
 use fitparser::{FitDataRecord, Value};
 use proptest::prelude::*;
 use rustyfit::profile::{mesgdef, typedef};
 use wrist_workout::fake::FakeFlash;
-use wrist_workout::fit::{fit_size, write_fit, Anchor, Creator, FitOptions, RenderError};
+use wrist_workout::fit::{write_fit, Anchor, Creator, FitOptions, RenderError};
 use wrist_workout::record::{Kind, Plan};
 use wrist_workout::{Channels, Error, Flash, Log, Start, Summary};
 
@@ -49,11 +49,20 @@ impl Sink for VecSink {
 }
 
 fn render(log: &mut Log<FakeFlash>, id: u32, o: &FitOptions<'_>) -> Vec<u8> {
-    let size = fit_size(log.flash(), id, o).unwrap();
     let sink = write_fit(log.flash(), id, o, VecSink::default()).unwrap();
-    assert_eq!(sink.announced, Some(size));
-    assert_eq!(sink.bytes.len(), size as usize, "the sized length is the file's");
+    assert_eq!(sink.announced, Some(sink.bytes.len() as u32), "the length told is the file's");
     sink.bytes
+}
+
+/// Why activity `id` does not render, before the sink is told a length.
+fn refused(log: &mut Log<FakeFlash>, id: u32, o: &FitOptions<'_>) -> RenderError {
+    let mut sink = VecSink::default();
+    let r = write_fit(log.flash(), id, o, &mut sink).map(|_| ());
+    assert_eq!((sink.announced, sink.bytes.len()), (None, 0));
+    match r {
+        Err(WriteError::Source(e)) => e,
+        r => panic!("{r:?}"),
+    }
 }
 
 /// What the test recorded, to hold the file to.
@@ -283,10 +292,10 @@ fn a_workout_closed_after_a_reset_renders() {
 fn refusals() {
     let mut log = Log::mount(FakeFlash::new(2, 1)).unwrap().0;
     let o = FitOptions::new(CREATOR);
-    assert_eq!(fit_size(log.flash(), 1, &o), Err(RenderError::NotFound));
+    assert_eq!(refused(&mut log, 1, &o), RenderError::NotFound);
     let id = log.start(Start { utc: 0, ..start(None) }).unwrap();
     log.stop(0).unwrap();
-    assert_eq!(fit_size(log.flash(), id, &o), Err(RenderError::NoDate), "the clock was unset");
+    assert_eq!(refused(&mut log, id, &o), RenderError::NoDate, "the clock was unset");
     assert_eq!(RenderError::NoDate.to_string(), "the activity's times are not dates");
     let fit = RenderError::Fit(fit_encoder::Error::TooLarge);
     assert_eq!(fit.to_string(), fit_encoder::Error::TooLarge.to_string());
@@ -411,5 +420,5 @@ fn unknown_channels_are_not_rendered() {
     let s = log.find(1).unwrap();
     assert!(!s.readable());
     assert_eq!(s.duration, 4, "its seconds still count");
-    assert_eq!(fit_size(log.flash(), 1, &FitOptions::new(CREATOR)), Err(RenderError::Unreadable));
+    assert_eq!(refused(&mut log, 1, &FitOptions::new(CREATOR)), RenderError::Unreadable);
 }
