@@ -115,6 +115,17 @@ impl<'a> Volume<'a> {
         let capacity = u32::try_from(table.len()).unwrap_or(u32::MAX);
         let files = table.get_mut(..n).unwrap_or_default();
         files.sort_unstable_by_key(|f| f.start);
+        // Only a card made on purpose holds files that share units: the first has them.
+        let (mut n, mut end) = (0usize, 0);
+        for i in 0..files.len() {
+            let Some(f) = files.get(i).copied().filter(|f| f.start >= end) else { continue };
+            end = f.start.saturating_add(f.units());
+            if let Some(kept) = files.get_mut(n) {
+                *kept = f;
+                n = n.saturating_add(1);
+            }
+        }
+        let files = files.get(..n).unwrap_or_default();
         let folder_for = |files: u32| {
             files
                 .saturating_add(1)

@@ -2,12 +2,14 @@
 
 #![allow(clippy::cast_possible_truncation)]
 
+mod common;
+
 use std::collections::BTreeMap;
 
 use embassy_futures::block_on;
 use wrist_archive::fake::FakeCard;
 use wrist_archive::{
-    claim, Archive, AreaId, Facts, File, Identity, New, Sector, Shape, Volume, SECTOR,
+    claim, Archive, AreaId, Card, Facts, File, Identity, New, Sector, Shape, Volume, SECTOR,
 };
 use wrist_flash::plan::crc32;
 
@@ -238,4 +240,29 @@ fn a_table_of_no_files_is_an_empty_folder() {
     assert_eq!(volume.files(), 0);
     let mut r = Reader { volume, archive };
     assert_eq!(r.files(), (BTreeMap::new(), 2));
+}
+
+/// Only a card made on purpose holds records whose runs share units.
+#[test]
+fn records_that_share_units_do_not_share_clusters() {
+    const AREA: [u8; 16] = [5; 16];
+    let archive = archive(100, 8, &[]);
+    let sectors = archive.shape().sectors();
+    let mut card = archive.into_inner();
+    for (seq, run) in [(1, (0, 2)), (2, (1, 5)), (3, (3, 4))] {
+        let intent = common::intent(AREA, seq, run, 1);
+        let lens = ((run.1 - 1) * 4096, 4096);
+        let commit = common::commit(AREA, seq, &intent, run, 1, lens);
+        block_on(card.write(2048 + 4 * seq, &[intent, commit])).unwrap();
+    }
+    let mut archive = block_on(Archive::mount(card, PLACE, sectors)).unwrap();
+    let mut table = [File::default(); 8];
+    let volume = block_on(Volume::open(&mut archive, &mut table, sport)).unwrap();
+    let end = volume.sectors();
+    let mut r = Reader { volume, archive };
+    let (files, _) = r.files();
+    assert_eq!(files.len(), 2);
+    for at in (0..end).step_by(64) {
+        r.sectors(at, 64.min(end - at) as usize);
+    }
 }
