@@ -31,6 +31,8 @@ pairing is not the radio's switch, and --command-file sends the watch's into a l
 
 The service is Nordic-UART-shaped: RX (we write, with response) 6E400002-..., TX (it
 notifies) 6E400003-.... A write is one or more command lines, the last one's newline optional.
+At the default ATT MTU the chip took a write of 150 bytes and refused one of 232 (HARDWARE.md): BlueZ
+and macOS ask for a larger MTU by themselves, an Android app must.
 An update is the console's own `update <len> <crc>` followed by the
 raw bytes in writes of the negotiated MTU minus three, each acknowledged before the next. The chip
 can report one write twice, so a client may put a tag before a command: one byte, 0x80 plus a
