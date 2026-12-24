@@ -457,7 +457,7 @@ impl Replay {
         } else if let Some(cmd) = text.strip_prefix(">> usb ") {
             // Sent stripped by `wrist_port.write_command`.
             match command(cmd.trim()) {
-                Some(Command::Update(len, _)) => self.usb_update = Some(UsbUpdate::Asked(len)),
+                Some(Command::Update(t)) => self.usb_update = Some(UsbUpdate::Asked(t.len)),
                 Some(Command::Radio(on)) => self.shadow.radio(now, on),
                 Some(Command::Profile(p)) if !self.timing_recorded => self.shadow.timing(now, if p == Profile::Battery { Power::Battery } else { Power::Cable }, self.transfer),
                 Some(Command::Disconnect) => self.shadow.operator_disconnect(now),

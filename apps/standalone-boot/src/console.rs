@@ -15,6 +15,8 @@ use embassy_usb::driver::EndpointError;
 use embassy_usb::class::cdc_acm::device::{CdcAcmClass, Receiver, Sender, State};
 use embassy_usb::{Builder, Handler};
 use static_cell::ConstStaticCell;
+use wrist_flash::update::Transfer;
+use wrist_flash::vectors::Target;
 use wrist_logic::console::{Cut, Outlet, Sink, Up};
 
 use crate::mmio::{
@@ -465,7 +467,7 @@ async fn listen<'d>(mut rx: Receiver<'d, Usb<'d>>, flash: &'static FlashMutex) -
                 match b {
                     b'\r' | b'\n' => {
                         if len > 0 {
-                            if let Some((target, size, crc)) = parse_transfer(&line[..len]) {
+                            if let Some(Transfer { target, len: size, crc }) = Transfer::read(&line[..len]) {
                                 let uart = Uart::best_effort();
                                 let outcome = match target {
                                     Target::Application => {
@@ -548,24 +550,6 @@ pub async fn commands(flash: &'static FlashMutex) -> ! {
             _ => {}
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Target {
-    Application,
-    Loader,
-}
-
-pub fn parse_transfer(cmd: &[u8]) -> Option<(Target, usize, u32)> {
-    let (target, rest) = match cmd.strip_prefix(b"update ") {
-        Some(rest) => (Target::Application, rest),
-        None => (Target::Loader, cmd.strip_prefix(b"loader ")?),
-    };
-    let text = core::str::from_utf8(rest).ok()?;
-    let mut parts = text.split_whitespace();
-    let len: usize = parts.next()?.parse().ok()?;
-    let crc = u32::from_str_radix(parts.next()?, 16).ok()?;
-    Some((target, len, crc))
 }
 
 #[allow(clippy::too_many_lines)]

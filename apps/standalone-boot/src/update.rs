@@ -134,12 +134,13 @@ impl Drop for Session {
 pub fn begin(
     tag: &'static str,
     target: Target,
-    len: usize,
+    len: u32,
     crc: u32,
 ) -> Result<Session, &'static str> {
-    if len == 0 || len > target.size() as usize {
+    if len == 0 || len > target.size() {
         return Err("length out of range for this target");
     }
+    let len = len as usize;
     if len > STAGING_SIZE {
         return Err("longer than the staging buffer");
     }
@@ -340,7 +341,7 @@ async fn stage_usb<'d>(s: &mut Session, rx: &mut Receiver<'d, Usb<'d>>) -> Resul
 
 pub async fn receive<'d>(
     flash: &'static FlashMutex,
-    len: usize,
+    len: u32,
     crc: u32,
     rx: &mut Receiver<'d, Usb<'d>>,
 ) -> Result<(), &'static str> {
@@ -355,7 +356,7 @@ pub async fn receive<'d>(
 
 pub async fn receive_loader<'d>(
     flash: &'static FlashMutex,
-    len: usize,
+    len: u32,
     crc: u32,
     rx: &mut Receiver<'d, Usb<'d>>,
 ) -> Result<(), &'static str> {

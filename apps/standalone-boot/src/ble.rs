@@ -99,13 +99,14 @@ use wrist_bluenrg2::driver::{self, Driver, Got, Reply, Unanswered};
 use wrist_bluenrg2::snapshot::{Snap, Snapping};
 use wrist_bluenrg2::start::{Setup, Start, Starting, Step};
 use wrist_bluenrg2::transport::{self, Counts};
+use wrist_flash::update::Transfer;
+use wrist_flash::vectors::Target;
 use wrist_logic::maybe::Maybe;
 use wrist_logic::cadence::Cadence;
 use wrist_logic::pages::KeyNotice;
 use wrist_bluenrg2::wake::ble::restart::{self, Boot};
 use wrist_bluenrg2::wake::ble::{server, Lines, Outbox, Power, Radio, Sink, Write, Writes};
 
-use crate::console::Target;
 use crate::uart::Uart;
 use crate::update::FlashMutex;
 
@@ -1800,9 +1801,9 @@ impl Link<'_> {
         if n == 0 {
             return;
         }
-        match crate::console::parse_transfer(&line[..n]) {
-            Some((Target::Application, len, crc)) => self.start_transfer(len, crc),
-            Some((Target::Loader, ..)) => self.uart.write_line("[loader] error: not over the air; USB only"),
+        match Transfer::read(&line[..n]) {
+            Some(Transfer { target: Target::Application, len, crc }) => self.start_transfer(len, crc),
+            Some(Transfer { target: Target::Loader, .. }) => self.uart.write_line("[loader] error: not over the air; USB only"),
             None => {
                 if !crate::console::submit(&line[..n]) {
                     self.uart.write_line("[ble] command dropped: the queue is full");
@@ -1813,9 +1814,9 @@ impl Link<'_> {
 
     /// `update <len> <crc>` from the central: claim the staging buffer; the bytes that follow
     /// on RX feed it until complete.
-    fn start_transfer(&mut self, len: usize, crc: u32) {
+    fn start_transfer(&mut self, len: u32, crc: u32) {
         let begun = crate::update::app_update_allowed(self.flash)
-            .and_then(|()| crate::update::begin("[update]", wrist_flash::vectors::Target::Application, len, crc));
+            .and_then(|()| crate::update::begin("[update]", Target::Application, len, crc));
         match begun {
             Ok(session) => {
                 self.transfer = Some(session);

@@ -5,6 +5,8 @@ use std::path::Path;
 
 use bluenrg2::addresses::holds;
 use wrist_ble_sim::capture::{command, first_address, scrub_addresses, stamped, Command, Profile};
+use wrist_flash::update::Transfer;
+use wrist_flash::vectors::Target;
 use wrist_ble::policy::goals::{Goals, Want};
 use wrist_ble::policy::profile::{self, Kind};
 use wrist_ble::{AddrKind, BdAddr, PeerAddr};
@@ -222,7 +224,7 @@ fn every_command_kept_reads_back_as_itself() {
     }
     assert_eq!(command("ble profile"), None);
     assert_eq!(command("ble on now"), None);
-    assert_eq!(command("update 5 1234"), Some(Command::Update(5, 0x1234)));
+    assert_eq!(command("update 5 1234"), Some(Command::Update(Transfer { target: Target::Application, len: 5, crc: 0x1234 })));
 }
 
 #[test]
@@ -249,7 +251,6 @@ fn a_transfers_bounds_are_kept() {
     assert_eq!(keep("1.000 >> usb update now"), None);
 }
 
-/// As `parse_transfer` in the firmware's console.
 #[test]
 fn only_an_update_the_console_takes_is_kept() {
     for refused in [

@@ -2307,6 +2307,7 @@ dependencies = [
  "wrist-ble",
  "wrist-bluenrg2",
  "wrist-display",
+ "wrist-flash",
  "wrist-logic",
 ]
 
