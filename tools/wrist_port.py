@@ -66,6 +66,9 @@ RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
 # The fastest interval asked for, in the 1.25 ms units of `ble interval now`.
 FAST_INTERVAL = 12
+# A command's tag (wrist-ble.py has the form): the top two bits set as here, and a sequence below them.
+TAG = 0x80
+SEQUENCES = 64
 
 
 class AirConsole:
@@ -100,22 +103,40 @@ class AirConsole:
 
 
 async def air_send(client, text):
-    await client.write_gatt_char(RX, (text + "\r\n").encode(), response=True)
+    """One command, tagged if `air_ping` left `client` a sequence for it."""
+    data = (text + "\r\n").encode()
+    sequence = getattr(client, "next_sequence", None)
+    if sequence is not None:
+        client.next_sequence = sequence % (SEQUENCES - 1) + 1
+        data = bytes([TAG | sequence]) + data
+    await client.write_gatt_char(RX, data, response=True)
+
+
+async def air_ping(client, con, tries):
+    """Whether `ping` is answered on a link already subscribed, whose sequence it starts over, or whose
+    tags it ends if the watch takes one for part of the command."""
+    import asyncio
+    client.next_sequence = 0
+    for _ in range(tries):
+        since = len(con.lines)
+        await asyncio.wait_for(air_send(client, "ping"), 5)
+        line = await con.wait_for(["pong", "unknown command: ?"], 1, since)
+        if line and "pong" in line:
+            return True
+        if line:
+            client.next_sequence = None
+        elif client.next_sequence is not None:
+            client.next_sequence = 0
+    return False
 
 
 async def air_attach(client, con):
     """Subscribe to TX and ping: None once the watch answers, else why not."""
-    import asyncio
     await client.start_notify(TX, con.on_notify)
-    for _ in range(10):
-        since = len(con.lines)
-        try:
-            await asyncio.wait_for(air_send(client, "ping"), 5)
-        except Exception as e:
-            return f"a write was not answered ({e!r})"
-        if await con.wait_for(["pong"], 1, since):
-            return None
-    return "no answer"
+    try:
+        return None if await air_ping(client, con, 10) else "no answer"
+    except Exception as e:
+        return f"a write was not answered ({e!r})"
 
 
 async def air_hasten(client, con):

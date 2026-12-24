@@ -2445,7 +2445,7 @@ impl Link<'_> {
                     return;
                 }
                 RadioEvent::DataLength { link, tx, rx, tx_time, rx_time } if self.is_phone(link) => return self.data_length((tx, tx_time), (rx, rx_time)),
-                RadioEvent::ServerWrite { attr: server::RX, offset, more, data, .. } => return self.console_write(offset != 0 || more, data.as_slice()),
+                RadioEvent::ServerWrite { attr: server::RX, offset, more, data, .. } => return self.console_write(offset, more, data.as_slice()),
                 RadioEvent::ServerSubscribe { attr: server::TX, .. } => return self.set_mirror(),
                 RadioEvent::LinkUp { link, role: LeConnRole::Central, .. } => return strap_said(self.uart, link, "connected", None),
                 RadioEvent::LinkUp { .. } => return,
@@ -2709,23 +2709,29 @@ impl Link<'_> {
     }
 
     /// A central wrote the console's RX: bytes for the parser or a transfer.
-    fn console_write(&mut self, piece: bool, data: &[u8]) {
-        if !self.console_secure() {
+    fn console_write(&mut self, offset: u16, more: bool, data: &[u8]) {
+        let Some(link) = self.shadow.state().phones.first().map(|l| (l.link, l.since)).filter(|_| self.console_secure()) else {
             UNSECURED.fetch_add(1, Ordering::Relaxed);
             return self.uart.write_line("[ble] a console write over an unencrypted link: dropped");
-        }
-        if piece {
+        };
+        if offset != 0 || more {
             FRAGMENTS.fetch_add(1, Ordering::Relaxed);
         }
         let crc = wrist_flash::plan::crc32(data);
-        let write = self.writes.arrived(crc, data.len() > DEFAULT_VALUE_LEN, Instant::now().as_ticks(), DOUBLED_WITHIN.as_ticks());
-        if write != Write::New {
-            REPEATS.fetch_add(1, Ordering::Relaxed);
-            self.uart.write_str(if write == Write::Doubled { "[ble] console write repeated within 7.5 ms, events " } else { "[ble] console write repeated, events " });
-            self.uart.write_u32(TRANSPORT.reads.load(Ordering::Relaxed));
-            self.uart.write_line("");
+        let (said, run) = match self.writes.arrived(link, crc, offset == 0 && self.transfer.is_none(), data, Instant::now().as_ticks(), DOUBLED_WITHIN.as_ticks()) {
+            Write::New(run) => return self.console_bytes(run),
+            Write::Doubled(run) => (" within 7.5 ms, events ", Some(run)),
+            Write::Again(run) => (", events ", Some(run)),
+            Write::Dropped => (", dropped, events ", None),
+        };
+        REPEATS.fetch_add(1, Ordering::Relaxed);
+        self.uart.write_str("[ble] console write repeated");
+        self.uart.write_str(said);
+        self.uart.write_u32(TRANSPORT.reads.load(Ordering::Relaxed));
+        self.uart.write_line("");
+        if let Some(run) = run {
+            self.console_bytes(run);
         }
-        self.console_bytes(data);
     }
 
     fn vendor(&mut self, e: VendorEvent) {

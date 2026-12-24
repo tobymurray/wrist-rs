@@ -12,7 +12,7 @@ pub mod ble {
     pub mod server;
 
     use wrist_ble::policy::{self, chip::Chip};
-    use wrist_ble::{AdvInterval, ScanDuty};
+    use wrist_ble::{AdvInterval, ConnHandle, Instant, ScanDuty};
 
     use super::earliest;
     use crate::driver::Unanswered;
@@ -370,29 +370,53 @@ pub mod ble {
         }
     }
 
-    /// A write to the console's RX beside the one before it.
+    /// A write to the console's RX beside the one before it, with what of it to run.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Write {
-        New,
+    pub enum Write<'a> {
+        New(&'a [u8]),
         /// The same bytes within `within` of [`Writes::arrived`].
-        Doubled,
+        Doubled(&'a [u8]),
         /// The same bytes later, in a write longer than a default-MTU one.
-        Again,
+        Again(&'a [u8]),
+        /// The tagged command before it, repeated.
+        Dropped,
     }
 
-    /// The console's last write, as a CRC and when it came.
+    /// The top two bits of a tag, the byte a client may put before a command so that a repeat of
+    /// the write is dropped (`tools/wrist-ble.py` has the form).
+    pub const TAG: u8 = 0x80;
+    const TAG_BITS: u8 = 0xC0;
+
+    /// The console's last write, which the next is judged against.
     #[derive(Clone, Copy, Debug, Default)]
-    pub struct Writes {
-        last: Option<(u32, u64)>,
+    pub struct Writes(Option<Last>);
+
+    #[derive(Clone, Copy, Debug)]
+    struct Last {
+        crc: u32,
+        at: u64,
+        /// Its link, if it was a command tagged with a sequence other than 0.
+        tagged: Option<(ConnHandle, Instant)>,
     }
 
     impl Writes {
-        pub fn arrived(&mut self, crc: u32, long: bool, at: u64, within: u64) -> Write {
-            let last = self.last.replace((crc, at));
-            match last {
-                Some((c, then)) if c == crc && at.saturating_sub(then) < within => Write::Doubled,
-                Some((c, _)) if c == crc && long => Write::Again,
-                _ => Write::New,
+        /// `data`, whose CRC is `crc`, written at `at` on `link`, a handle and when it came up; a
+        /// tag is taken off only where it `may_be_tagged`.
+        pub fn arrived<'a>(&mut self, link: (ConnHandle, Instant), crc: u32, may_be_tagged: bool, data: &'a [u8], at: u64, within: u64) -> Write<'a> {
+            let same = self.0.filter(|l| l.crc == crc);
+            // Whatever `may_be_tagged` says: `update`'s own repeat comes once its transfer is open.
+            if same.is_some_and(|l| l.tagged == Some(link)) {
+                return Write::Dropped;
+            }
+            let (run, tagged) = match data {
+                [tag, rest @ ..] if may_be_tagged && tag & TAG_BITS == TAG => (rest, (*tag != TAG).then_some(link)),
+                _ => (data, None),
+            };
+            self.0 = Some(Last { crc, at, tagged });
+            match same {
+                Some(l) if at.saturating_sub(l.at) < within => Write::Doubled(run),
+                Some(_) if data.len() > bluenrg2::ATT_DEFAULT_MTU - bluenrg2::ATT_HEADER_LEN => Write::Again(run),
+                _ => Write::New(run),
             }
         }
     }
