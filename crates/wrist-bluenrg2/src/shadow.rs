@@ -341,8 +341,12 @@ impl<O: Observer> Shadow<O> {
     }
 
     /// The operation the core asked for, for the driver to carry out and answer with
-    /// [`Self::submitted`]; the core asks for no other until then.
+    /// [`Self::submitted`]; the core asks for no other until then. None while the bonds are due a
+    /// read ([`Self::bonds_due`]), which may change it.
     pub fn issue(&mut self) -> Option<Op> {
+        if self.bonds_due() {
+            return None;
+        }
         let (op, judged) = self.issue.take()?;
         self.handed = Act::of_core(&op).filter(|_| judged);
         Some(op)
@@ -484,7 +488,7 @@ impl<O: Observer> Shadow<O> {
         }
         self.now = Instant(self.now.0.max(at.0));
         if self.held().is_some_and(|(_, _, asked, _)| self.now.0 > asked.0 + crate::shadow::verdict::NEAR) {
-            self.release(Ok(()));
+            self.pass_over();
         }
         let Self { verdict, observer, .. } = self;
         verdict.advance(self.now.0, &mut |d| observer.disagreed(d));
@@ -773,9 +777,13 @@ impl<O: Observer> Shadow<O> {
         // A command no operation waits on answers none that does.
         self.sent = answered_by_reply(kind).then_some((carrier, u16_at(0)));
         // The driver went on without the core's operation, or with no reply recorded to its
-        // command: taken as sent.
-        if self.sent.is_some() && self.held().is_some_and(|(_, op, _, sent)| sent || op.kind() != kind) {
-            self.release(Ok(()));
+        // command.
+        let other = |op: Op| match op {
+            Op::Advertise(Some(a)) => (carrier == Carrier::AdvertiseToBonded, DriverOp::of(carrier, params)) != (a.filters(), DriverOp::Advertise(a.interval.min().as_u16(), a.interval.max().as_u16())),
+            _ => op.kind() != kind,
+        };
+        if self.sent.is_some() && self.held().is_some_and(|(_, op, _, sent)| sent || other(op)) {
+            self.pass_over();
         }
         let handle = u16_at(0);
         if let Some(held) = self.held.as_mut().filter(|(_, op, ..)| O::RECORD && op.kind() == kind && op.link().is_none_or(|l| l.raw() == handle)) {
@@ -913,6 +921,21 @@ impl<O: Observer> Shadow<O> {
         self.held.filter(|_| O::RECORD)
     }
 
+    /// The driver of a record went on without the core's held operation: withdrawn if out of date,
+    /// as a driven core's is, else taken as sent.
+    fn pass_over(&mut self) {
+        match self.held {
+            Some((_, op, _, false)) if self.core.withdraw() => {
+                self.held = None;
+                if let Some(act) = Act::of_core(&op) {
+                    self.verdict.withdrawn(act);
+                }
+                self.feed(Input::Tick);
+            }
+            _ => self.release(Ok(())),
+        }
+    }
+
     /// The core's held operation answered: accepted, then done unless an event still to come ends
     /// it, or refused.
     fn release(&mut self, r: Result<(), Failure>) {
@@ -970,9 +993,20 @@ impl<O: Observer> Shadow<O> {
         }
     }
 
+    /// `input` to the core, which decides again if that leaves the operation waiting for
+    /// [`Self::issue`] out of date.
+    fn feed(&mut self, input: Input) {
+        self.steps(input);
+        if self.issue.is_some() && self.core.withdraw() {
+            self.issue = None;
+            self.steps(Input::Tick);
+        }
+        self.keep();
+    }
+
     /// One step of the core, then each answer it is owed, depth first, as if each were fed
     /// where it was owed.
-    fn feed(&mut self, input: Input) {
+    fn steps(&mut self, input: Input) {
         let mut owed = [Owed::Stepped; OWED];
         let mut len = self.step(input, &mut owed, 0);
         while let Some(top) = len.checked_sub(1) {
@@ -996,6 +1030,10 @@ impl<O: Observer> Shadow<O> {
             };
             len = self.step(input, &mut owed, len);
         }
+    }
+
+    /// Each of the core's records that has changed, told to the observer.
+    fn keep(&mut self) {
         for (i, (kept, len)) in self.kept.iter_mut().enumerate() {
             let mut bytes = [0; CENTRAL_RECORD];
             let (kind, n) = kept_record(&self.core, &self.goals, i, &mut bytes);
