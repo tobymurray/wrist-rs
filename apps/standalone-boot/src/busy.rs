@@ -80,7 +80,7 @@ pub fn run(executor: &'static mut Executor, init: impl FnOnce(Tasks)) -> ! {
 struct Task {
     id: u32,
     polls: u32,
-    cycles: u32,
+    cycles: u64,
     longest: u32,
 }
 
@@ -90,7 +90,7 @@ struct Book {
     tasks: [Task; NAMES.len()],
     begun: u32,
     awake_from: u32,
-    awake: u32,
+    awake: u64,
     wakes: u32,
     longest: u32,
     longest_task: Option<&'static str>,
@@ -145,7 +145,7 @@ impl Trace for Hooks {
         let now = cycles();
         BOOK.lock(|b| {
             let mut b = b.borrow_mut();
-            b.awake = b.awake.wrapping_add(now.wrapping_sub(b.awake_from));
+            b.awake = b.awake.wrapping_add(now.wrapping_sub(b.awake_from).into());
         });
     }
 
@@ -163,7 +163,7 @@ impl Trace for Hooks {
             let mut name = None;
             if let Some((t, n)) = b.tasks.iter_mut().zip(NAMES).find(|(t, _)| t.id == task) {
                 t.polls = t.polls.wrapping_add(1);
-                t.cycles = t.cycles.wrapping_add(took);
+                t.cycles = t.cycles.wrapping_add(took.into());
                 t.longest = t.longest.max(took);
                 name = Some(*n);
             }
@@ -190,8 +190,8 @@ impl Trace for Hooks {
     fn task_deadline_set(_task: TaskRef, _deadline: u64) {}
 }
 
-fn us(cycles: u32) -> u32 {
-    cycles / CORE_MHZ
+fn us(cycles: impl Into<u64>) -> u32 {
+    u32::try_from(cycles.into() / u64::from(CORE_MHZ)).unwrap_or(u32::MAX)
 }
 
 /// The figures since the last call, then zeroed.
