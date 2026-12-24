@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::mem::{discriminant, Discriminant};
 
-use wrist_ble::{AdvParams, Instant, Millis, Op, OpKind, Reason};
+use wrist_ble::{AdvParams, ConnHandle, Instant, Millis, Op, OpKind, Reason};
 use wrist_ble::policy::chip::Chip;
 use wrist_ble::policy::engine::Core;
 use wrist_ble::policy::invariants::{COMMANDS_PER_MINUTE, CONVERGE_AFTER, REACHABLE_GAP, REACHABLE_SHARE_PERCENT, REACHABLE_WINDOW, STATUS_WITHIN};
@@ -30,9 +30,8 @@ pub struct Checks {
     disturbed: Instant,
     /// The advertising last planned, and when a plan last changed it.
     planned: Option<(Option<AdvParams>, Instant)>,
-    /// When the latest of the phones' links on air came up, and how many there are.
-    phone_up: Option<Instant>,
-    phones: usize,
+    /// The phones' links on air, and when each came up.
+    phones: Vec<(ConnHandle, Instant)>,
     /// The state as the last step left it, and when.
     before: Option<(State, Instant)>,
 }
@@ -93,7 +92,7 @@ impl Checks {
                         }
                     }
                     let central = matches!(op, Op::Connect(..) | Op::Scan(Some(_)));
-                    if central && self.phone_up.is_some_and(|up| at.since(up) < SETTLE) {
+                    if central && self.phones.iter().any(|&(_, up)| at.since(up) < SETTLE) {
                         return Err(format!("phone first: {op:?} within the settle window"));
                     }
                 }
@@ -101,6 +100,7 @@ impl Checks {
                 Note::CentralInUpdate(l) => return Err(format!("phone first: a central start during the update on {l:?}")),
                 Note::LinkDown { reason, .. } if reason == Reason::CONN_TERMINATED_DUE_TO_MIC_FAILURE => return Err("security order: MIC failure".into()),
                 Note::LinkDown { reason, .. } if reason == Reason::INSTANT_PASSED => return Err("phone first: instant passed".into()),
+                Note::LinkDown { link, .. } => self.phones.retain(|&(l, _)| l != link),
                 _ => {}
             }
         }
@@ -111,13 +111,8 @@ impl Checks {
         if self.commands.len() > COMMANDS_PER_MINUTE as usize {
             return Err(format!("bounded effort: {} commands in a minute", self.commands.len()));
         }
-        let phones = fake.phone_links().count();
-        if phones > self.phones {
-            self.phone_up = Some(now);
-        } else if phones == 0 {
-            self.phone_up = None;
-        }
-        self.phones = phones;
+        let up = |l| self.phones.iter().find(|&&(held, _)| held == l).map_or(now, |&(_, up)| up);
+        self.phones = fake.phone_links().map(|(l, _)| (l, up(l))).collect();
         if let Some(p) = core.pending().into_iter().chain(core.passed()).find(|p| now > p.deadline + Millis(1_000)) {
             return Err(format!("nothing silent: {:?} past its deadline", p.op));
         }
