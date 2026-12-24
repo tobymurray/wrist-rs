@@ -144,9 +144,23 @@ async fn list(uart: Uart) -> Result<(), Error> {
         };
         last = r.seq;
         let (id, commit) = (r.identity, r.commit);
-        let _ = write!(out, "[archive] {}: workout {}, {}, ", r.seq, id.id, sport(id.sport, id.sub_sport));
-        rtc::write_civil(uart, rtc::civil_of_seconds(local_start(id.start_utc, id.zone_quarters)));
-        let _ = write!(out, ", {} s, {} bytes of FIT, {} of log", commit.facts.duration, commit.fit_len, commit.raw_len);
+        let c = rtc::civil_of_seconds(local_start(id.start_utc, id.zone_quarters));
+        let _ = write!(
+            out,
+            "[archive] {}: workout {}, {}, {:04}-{:02}-{:02} {:02}:{:02}:{:02}, {} s, {} bytes of FIT, {} of log",
+            r.seq,
+            id.id,
+            sport(id.sport, id.sub_sport),
+            c.year,
+            c.month,
+            c.day,
+            c.hour,
+            c.minute,
+            c.second,
+            commit.facts.duration,
+            commit.fit_len,
+            commit.raw_len
+        );
         out.write_line("");
     }
     if last == 0 {
