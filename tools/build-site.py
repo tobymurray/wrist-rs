@@ -61,6 +61,10 @@ def main():
     shutil.copy2(ROOT / 'release/images/icon.svg', out / 'favicon.svg')
     for name in ['favicon.png', 'apple-touch-icon.png']:
         shutil.copy2(ROOT / 'site' / name, out / name)
+    # Its modules come from tools/build-simulator.py.
+    (out / 'simulator').mkdir()
+    for name in ['index.html', 'watch.js']:
+        shutil.copy2(ROOT / 'site/simulator' / name, out / 'simulator' / name)
 
 
 if __name__ == '__main__':
