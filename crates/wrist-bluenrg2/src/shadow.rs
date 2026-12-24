@@ -618,8 +618,7 @@ impl<O: Observer> Shadow<O> {
 
     /// Whether the search for the peripheral in `slot` has stopped as of the last step, so a retry
     /// would act.
-    #[must_use]
-    pub fn stopped(&self, slot: usize) -> bool {
+    fn stopped(&self, slot: usize) -> bool {
         self.state().peers.get(slot).copied().flatten().is_some_and(|p| p.machine.stage.stopped().is_some())
     }
 

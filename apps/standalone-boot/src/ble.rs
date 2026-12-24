@@ -2291,9 +2291,9 @@ impl Link<'_> {
     /// person for each peripheral, when it has changed.
     fn publish(&mut self) {
         self.show();
-        self.picker_follow();
         let now = now_ms();
         let s = self.shadow.status(now);
+        self.picker_follow(&s);
         TALLY.lock(|t| t.set(Maybe::Full(self.shadow.core_tally())));
         let was = page_phone().ask();
         shown(&s, now);

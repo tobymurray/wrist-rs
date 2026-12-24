@@ -169,8 +169,9 @@ fn view_of(target: Target, p: &Picker<Address>) -> View {
 }
 
 impl Link<'_> {
-    /// The open picker kept to the sensor chosen now for its target and whether it has stopped.
-    pub(super) fn picker_follow(&self) {
+    /// The open picker kept to the sensor chosen now for its target and whether `status` says it
+    /// has stopped.
+    pub(super) fn picker_follow(&self, status: &super::CoreStatus) {
         let Some(target) = target() else { return };
         let slot = target.slot();
         let chosen = self.shadow.goals().peripherals[slot].map(|w| {
@@ -179,7 +180,7 @@ impl Link<'_> {
             let name = CHOSEN.lock(|c| c.borrow()[slot].filter(|&(c, _)| c == a).map(|(_, n)| n)).unwrap_or_default();
             (a, name)
         });
-        let stopped = self.shadow.stopped(slot);
+        let stopped = status.peers[slot].is_some_and(|p| p.state.stopped());
         changing(|p| p.follow(chosen, stopped));
     }
 
@@ -192,7 +193,7 @@ impl Link<'_> {
                 *p = Picker::open();
             }
         });
-        self.picker_follow();
+        self.picker_follow(&self.shadow.status(super::now_ms()));
         crate::redraw(Page::Picker(target));
         if self.shadow.goals().scan.is_none() {
             self.scan_request(PICKER_SCAN_S, None);
