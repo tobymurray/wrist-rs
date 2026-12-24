@@ -197,6 +197,37 @@ fn any_number_of_alarms_stay_in_the_order_of_the_day() {
 }
 
 #[test]
+fn the_alarms_are_those_at_each_minute_in_turn() {
+    let mut seed = 0x2545_F491_u32;
+    let mut random = move |below: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed % below
+    };
+    let now = minute(at("2026-10-25 01:10:00"));
+    for count in (0..200).map(|i| [0, 1, 2, 3, 30, 1440, 4000][i % 7]) {
+        let mut alarms = Alarms::new();
+        // Checked to the end of an hour now repeated, so that the alarms set in it are marked.
+        let kept = Some(Checked { to: minute(at("2026-10-25 01:59:00")), missed: false });
+        let _ = alarms.change(kept, now, 0, |alarms| {
+            for _ in 0..count {
+                let at = u16::try_from(random(u32::from(DAY))).unwrap();
+                let days = Days::from_bits(u8::try_from(random(128)).unwrap()).unwrap();
+                if random(5) == 0 { alarms.remove(at); } else { alarms.set(Alarm { at, on: random(2) == 0, days }); }
+            }
+        });
+        let plain: Vec<Alarm> = (0..DAY).filter_map(|at| alarms.get(at)).collect();
+        assert!(alarms.iter().eq(plain.iter().copied()), "{plain:?}");
+        assert_eq!((alarms.len(), alarms.is_empty()), (plain.len(), plain.is_empty()));
+    }
+    let mut ends = Alarms::new();
+    ends.set(once(0, 0));
+    ends.set(once(23, 59));
+    assert!(ends.iter().map(|a| a.at).eq([0, DAY - 1]));
+}
+
+#[test]
 fn a_daily_alarm_rings_once_in_its_minute_however_often_it_is_checked() {
     let w = Watch::set(&[daily(7, 0)], None, "2026-11-02 06:58:00").run(600, 1).run(2 * 86_400, 20);
     assert_eq!(w.times(), ["02 07:00", "03 07:00", "04 07:00"]);

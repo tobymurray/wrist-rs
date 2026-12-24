@@ -230,7 +230,12 @@ impl Alarms {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = Alarm> + '_ {
-        (0..DAY).zip(&self.slots).filter_map(|(at, &w)| unpack(at, w))
+        let mut slots = self.slots.iter();
+        // Searches the bare words: built for size, an `Option<Alarm>` for each empty minute is far slower.
+        core::iter::from_fn(move || {
+            let &w = slots.find(|&&w| w & PRESENT != 0)?;
+            unpack(DAY - 1 - u16::try_from(slots.len()).ok()?, w)
+        })
     }
 
     #[must_use]
