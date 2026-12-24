@@ -328,17 +328,20 @@ impl Charge {
 pub const RUNS_KEPT: usize = 3;
 
 /// The stretch on battery in progress, from the cable coming out or a mark, and the last few
-/// finished, newest first.
+/// finished, newest first. The first reading after the cable comes out is left out: the gauge's
+/// average still holds the change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BatteryRuns {
     /// Empty off battery.
     now: Maybe<BatteryRun>,
     finished: [BatteryRun; RUNS_KEPT],
     kept: usize,
+    /// No reading since the cable came out.
+    settling: bool,
 }
 
 impl BatteryRuns {
-    pub const NEW: Self = Self { now: Maybe::Empty, finished: [BatteryRun::new(0); RUNS_KEPT], kept: 0 };
+    pub const NEW: Self = Self { now: Maybe::Empty, finished: [BatteryRun::new(0); RUNS_KEPT], kept: 0, settling: false };
 
     /// The input is battery, or not, from `now_ms`.
     pub fn input(&mut self, on_battery: bool, now_ms: u64) {
@@ -348,6 +351,7 @@ impl BatteryRuns {
             }
         } else if self.now.as_ref().is_none() {
             self.now = Maybe::Full(BatteryRun::new(now_ms));
+            self.settling = true;
         }
     }
 
@@ -372,6 +376,9 @@ impl BatteryRuns {
 
     /// A gauge reading, for the stretch in progress.
     pub fn reading(&mut self, now_ms: u64, avg_ua: Option<i32>, soc_x10: Option<u16>, tte_s: Option<u32>, hib: Option<bool>) {
+        if core::mem::take(&mut self.settling) {
+            return;
+        }
         if let Some(run) = self.now.as_mut() {
             run.reading(now_ms, avg_ua, soc_x10, tte_s, hib);
         }
