@@ -55,6 +55,7 @@ mod index;
 mod sector;
 mod shape;
 mod volume;
+mod workout;
 
 pub use archive::{
     blank, claim, look, Appending, Archive, Error, Found, Holds, Listed, New, Record, Room,
@@ -63,3 +64,4 @@ pub use card::{Card, Sector, Unit, SECTOR};
 pub use sector::{AreaId, Commit, Facts, Identity};
 pub use shape::{Shape, SLOT_SECTORS, UNIT_BYTES, UNIT_SECTORS};
 pub use volume::{File, Volume, LABEL};
+pub use workout::{keep, pass, NotKept, Then};

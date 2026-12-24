@@ -61,6 +61,8 @@ pub enum Error {
     DataStuck,
     NoClock,
     Range,
+    /// This build does not write.
+    #[cfg(not(feature = "emmc-write"))]
     ReadOnly,
 }
 
@@ -176,7 +178,7 @@ impl Transfer {
         r.idmabaser().write(|w| w.set_idmabase(at));
         r.idmactrlr().write(|w| w.set_idmaen(true));
         r.dctrl().write(|w| {
-            w.set_dtdir(true);
+            w.set_dtdir(!what.writes());
             w.set_dtmode(Dtmode::Block);
             w.set_dblocksize(9);
         });
@@ -236,7 +238,11 @@ async fn transfer(what: &mut Move<'_>) -> Result<(), Error> {
     // SAFETY: `what` borrows its RAM across this call, and dropping `moving` ends the DMA.
     let moving = unsafe { Transfer::new(what) };
     ask(what.command())?;
-    moving.done().await
+    moving.done().await?;
+    if what.writes() {
+        wait_ready(1000).await?;
+    }
+    Ok(())
 }
 
 pub struct Pins {
@@ -414,6 +420,18 @@ pub async fn read(run: Run, at: u32, out: &mut [Sector]) -> Result<(), Error> {
             // Once more from power-up, in case the clocks were changed under it.
             card.go(&mut read).await?;
         }
+    }
+    Ok(())
+}
+
+/// Writes the archive's sectors from its own sector `at`, done once the card has them for good:
+/// nothing can turn its cache on.
+#[cfg(feature = "emmc-write")]
+pub async fn write(at: u32, data: &[Sector]) -> Result<(), Error> {
+    let mut card = card().await?;
+    for (part, at) in data.chunks(AT_ONCE).zip((at..).step_by(AT_ONCE)) {
+        let mut write = Move::write(at, part).ok_or(Error::Range)?;
+        card.go(&mut write).await?;
     }
     Ok(())
 }

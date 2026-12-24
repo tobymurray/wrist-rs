@@ -3,6 +3,8 @@
 //! locks.
 
 use crate::area::Run;
+#[cfg(feature = "write")]
+use crate::area::ARCHIVE;
 use crate::sector::Sector;
 
 /// What a command is answered with.
@@ -86,20 +88,37 @@ impl Command {
 pub struct Move<'a> {
     command: Command,
     sectors: u16,
-    ram: &'a mut [Sector],
+    ram: Ram<'a>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Ram<'a> {
+    To(&'a mut [Sector]),
+    #[cfg(feature = "write")]
+    From(&'a [Sector]),
 }
 
 impl<'a> Move<'a> {
     /// `SEND_EXT_CSD`.
     pub fn ext_csd(out: &'a mut [Sector; 1]) -> Self {
-        Self { command: Command::moving(8, 0), sectors: 1, ram: out }
+        Self { command: Command::moving(8, 0), sectors: 1, ram: Ram::To(out) }
     }
 
     /// Reads `run` from its own sector `at`, or `None` if `out` is empty or past the run's end.
     pub fn read(run: Run, at: u32, out: &'a mut [Sector]) -> Option<Self> {
         let (first, sectors) = run.place(at, out.len())?;
         let index = if sectors == 1 { 17 } else { 18 };
-        Some(Self { command: Command::moving(index, first), sectors, ram: out })
+        Some(Self { command: Command::moving(index, first), sectors, ram: Ram::To(out) })
+    }
+
+    /// Writes the archive's run from its own sector `at`, or `None` if `data` is empty or past the
+    /// run's end: no write names another run.
+    #[cfg(feature = "write")]
+    #[must_use]
+    pub fn write(at: u32, data: &'a [Sector]) -> Option<Self> {
+        let (first, sectors) = ARCHIVE.place(at, data.len())?;
+        let index = if sectors == 1 { 24 } else { 25 };
+        Some(Self { command: Command::moving(index, first), sectors, ram: Ram::From(data) })
     }
 
     /// `SET_BLOCK_COUNT`, to be sent before [`Self::command`] of more than one.
@@ -120,14 +139,28 @@ impl<'a> Move<'a> {
 
     /// Where in RAM they go, [`Self::bytes`] long.
     pub fn ram(&mut self) -> *const Sector {
-        self.ram.as_mut_ptr().cast_const()
+        match &mut self.ram {
+            Ram::To(out) => out.as_mut_ptr().cast_const(),
+            #[cfg(feature = "write")]
+            Ram::From(data) => data.as_ptr(),
+        }
+    }
+
+    /// Whether they go to the card.
+    #[must_use]
+    pub const fn writes(&self) -> bool {
+        match self.ram {
+            Ram::To(_) => false,
+            #[cfg(feature = "write")]
+            Ram::From(_) => true,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::area::{RUNS, UPD, USR};
+    use crate::area::{RUNS, SYS, UPD, USR};
 
     #[test]
     fn only_what_is_used_can_be_sent() {
@@ -135,6 +168,8 @@ mod tests {
         let [mut one, _] = two.map(|s| [s]);
         let ext_csd = Move::ext_csd(&mut one).command();
         let read = Move::read(USR, 0, &mut one).unwrap().command();
+        let write = Move::write(0, &one).unwrap().command();
+        let writes = Move::write(0, &two).unwrap().command();
         let reads = Move::read(USR, 0, &mut two).unwrap();
         let sent = [
             Command::RESET,
@@ -148,12 +183,14 @@ mod tests {
             read,
             reads.count().unwrap(),
             reads.command(),
+            write,
+            writes,
         ];
         let indices = sent.map(Command::index);
-        assert_eq!(indices, [0, 1, 2, 3, 7, 12, 13, 8, 17, 23, 18]);
+        assert_eq!(indices, [0, 1, 2, 3, 7, 12, 13, 8, 17, 23, 18, 24, 25]);
         for c in sent {
             assert_eq!(c.stops(), c.index() == 12);
-            assert_eq!(c.moves(), [8, 17, 18].contains(&c.index()));
+            assert_eq!(c.moves(), [8, 17, 18, 24, 25].contains(&c.index()));
         }
     }
 
@@ -175,5 +212,28 @@ mod tests {
         }
         assert_eq!(Move::read(UPD, 0, &mut []), None);
         assert_eq!(Move::read(UPD, u32::MAX, &mut out), None);
+    }
+
+    #[test]
+    fn a_write_stays_in_the_archives_run() {
+        let data = [Sector::ZERO; 32];
+        for at in [0, 1, ARCHIVE.sectors - 32, ARCHIVE.sectors - 8, ARCHIVE.sectors - 1] {
+            for n in 1..=data.len() {
+                let Some(mut write) = Move::write(at, &data[..n]) else {
+                    assert!(at as usize + n > ARCHIVE.sectors as usize);
+                    continue;
+                };
+                let first = write.command().argument();
+                let end = first + write.count().map_or(1, Command::argument);
+                assert_eq!((first, end), (ARCHIVE.first + at, first + u32::try_from(n).unwrap()));
+                assert!(first >= SYS.end() && end <= USR.first);
+                assert_eq!((write.bytes() as usize, write.ram()), (n * 512, data.as_ptr()));
+                assert!(write.writes());
+            }
+        }
+        for at in [ARCHIVE.sectors, ARCHIVE.first, USR.first, u32::MAX - 1, u32::MAX] {
+            assert_eq!(Move::write(at, &data[..1]), None, "{at}");
+        }
+        assert_eq!(Move::write(0, &[]), None);
     }
 }

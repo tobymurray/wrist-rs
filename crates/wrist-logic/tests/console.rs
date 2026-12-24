@@ -1,4 +1,4 @@
-use wrist_logic::console::{room, since, Heartbeat, Held, Log, Outlet, Piece, Read, Replay, Up, HEADROOM, STALL_MS};
+use wrist_logic::console::{after, room, since, Heartbeat, Held, Log, Outlet, Piece, Read, Replay, Up, HEADROOM, STALL_MS};
 
 /// Each line let out, taken in pieces of at most `piece` bytes.
 fn releases<const N: usize>(held: &mut Held<N>, piece: usize) -> Vec<Vec<u8>> {
@@ -469,4 +469,14 @@ fn the_answers_the_host_tools_tests_read_are_the_watchs() {
     let replay = Replay::new(&log, 48);
     let dropped = format!("{}\n{}", replay.head(), replay.tail(61_005, 3));
     assert_eq!([restarted, lost, dropped, String::new()].join("\n"), include_str!("../../../tools/test-log-since.txt"));
+}
+
+#[test]
+fn a_word_run_into_another_is_not_that_word() {
+    let claim = |command: &'static [u8]| after(command, b"claim");
+    assert_eq!(claim(b"claim"), Some(&b""[..]));
+    assert_eq!(claim(b"claim discard"), Some(&b"discard"[..]));
+    assert_eq!(claim(b"claim  discard "), Some(&b"discard"[..]));
+    assert_eq!(claim(b"claimdiscard"), None);
+    assert_eq!(claim(b"list"), None);
 }

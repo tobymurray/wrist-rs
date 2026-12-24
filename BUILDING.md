@@ -151,6 +151,10 @@ a read-only USB drive, to be backed up, and `drive on` the FIT files of wrist-rs
 once there is one; `drive off`, an eject, a pulled cable or no computer using it for a while ends
 either.
 
+A build with `--features emmc-write` has `archive claim`, which makes the archive on the eMMC, in
+the `GUI` run ([HARDWARE.md](HARDWARE.md), "eMMC regions under stock"). It goes ahead only if all of
+that run is blank, or if told `discard`. Each finished workout then goes there from the log.
+
 Indoor rowing, chosen from the sport list, records from a Concept2 PM5. Choose Connect on the
 PM5 and disconnect other apps from it first. With no PM5 chosen its workout page shows
 `Select: connect`:

@@ -1,10 +1,13 @@
 //! The archive of finished workouts on the eMMC ([`wrist_archive`]).
 
 use core::fmt::Write as _;
+#[cfg(not(feature = "emmc-write"))]
 use core::future::{ready, Future};
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::{MappedMutexGuard, Mutex, MutexGuard};
+#[cfg(feature = "emmc-write")]
+use wrist_archive::{AreaId, Shape};
 use wrist_archive::{look, Archive, Card, Found, Listed};
 use wrist_disk::area::ARCHIVE as RUN;
 use wrist_disk::Sector;
@@ -27,6 +30,12 @@ impl Card for Area {
         disk::read(RUN, at, out).await
     }
 
+    #[cfg(feature = "emmc-write")]
+    async fn write(&mut self, at: u32, data: &[Sector]) -> Result<(), disk::Error> {
+        disk::write(at, data).await
+    }
+
+    #[cfg(not(feature = "emmc-write"))]
     fn write(&mut self, _: u32, _: &[Sector]) -> impl Future<Output = Result<(), disk::Error>> {
         ready(Err(disk::Error::ReadOnly))
     }
@@ -49,6 +58,14 @@ pub async fn hold() -> Result<Held, Error> {
     }))
 }
 
+/// Makes the run an empty archive, whatever it held: one mounted from it before is let go.
+#[cfg(feature = "emmc-write")]
+pub async fn claim(shape: Shape, area: AreaId) -> Result<(), Error> {
+    let mut held = ARCHIVE.lock().await;
+    *held = Maybe::Empty;
+    wrist_archive::claim(&mut Area, RUN.first, shape, area, &mut [Sector::ZERO; 8]).await
+}
+
 pub async fn command(args: &[u8], uart: Uart) {
     if drive::shown() == drive::Shown::Archive {
         return uart.write_line("[archive] its drive is up (`drive off`)");
@@ -56,6 +73,12 @@ pub async fn command(args: &[u8], uart: Uart) {
     let done = match args.trim_ascii() {
         b"" => status(uart).await,
         b"list" => list(uart).await,
+        #[cfg(feature = "emmc-write")]
+        args => match wrist_logic::console::after(args, b"claim") {
+            Some(word) => return crate::keep::command(word, uart).await,
+            None => return write_usage(uart),
+        },
+        #[cfg(not(feature = "emmc-write"))]
         _ => return write_usage(uart),
     };
     if let Err(e) = done {
@@ -64,7 +87,7 @@ pub async fn command(args: &[u8], uart: Uart) {
 }
 
 pub fn write_usage(uart: Uart) {
-    uart.write_line("[archive] usage: archive [list]");
+    uart.write_line(if cfg!(feature = "emmc-write") { "[archive] usage: archive [list|claim]" } else { "[archive] usage: archive [list]" });
 }
 
 pub fn write_error(uart: Uart, e: Error) {

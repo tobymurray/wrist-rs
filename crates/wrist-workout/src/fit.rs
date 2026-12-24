@@ -1,10 +1,8 @@
 //! A stored activity as a FIT file, built while it is sent: the log is read twice, once to size
 //! the file for its header and once to write it, so the sink never seeks.
 
-use fit_encoder::{
-    AsyncSink, AsyncWriter, Device, Manufacturer, Options, Record, Sport, SubSport, Timestamp,
-    WriteError,
-};
+pub use fit_encoder::{AsyncSink, WriteError};
+use fit_encoder::{AsyncWriter, Device, Manufacturer, Options, Record, Sport, SubSport, Timestamp};
 
 use crate::flash::Flash;
 use crate::read::{Event, Follow, Followed, Summary, EVENTS_MAX};
