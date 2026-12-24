@@ -244,3 +244,26 @@ fn a_frame_from_a_session_since_ended_is_not_counted_against_the_next() {
     deliver(&mut sync, s.state(), &mut phone, handle(1));
     assert!(greeted(&mut phone), "the new session's first frame was not skipped");
 }
+
+/// A refusal that is not for want of TX buffers, and that never ends.
+#[test]
+fn a_phone_refused_on_and_on_leaves_the_other_served() {
+    let (mut s, mut sync) = (up(), sessions());
+    let (mut first, mut second) = (Phone::new(hello()), Phone::new(hello()));
+    connect(&mut s, 200, 1);
+    connect(&mut s, 300, 2);
+    subscribe(&mut sync, s.state(), handle(1), Cccd::Notify);
+    subscribe(&mut sync, s.state(), handle(2), Cccd::Notify);
+    send(&mut sync, s.state(), &mut first, handle(1));
+    send(&mut sync, s.state(), &mut second, handle(2));
+    for _ in 0..64 {
+        let Some(f) = sync.frame(s.state(), |_| ROOM) else { break };
+        if f.link == handle(1) {
+            assert!(!sync.sent(Ok(0x46)));
+        } else {
+            second.receive(f.value, |d| panic!("{d:?}"));
+            assert!(sync.sent(SUCCESS));
+        }
+    }
+    assert!(greeted(&mut second));
+}
