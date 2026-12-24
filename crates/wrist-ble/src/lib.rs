@@ -18,7 +18,7 @@ pub use op::{BondOp, Cccd, Digits, DiscoverWhat, Failure, FailureKind, Op, OpKin
 pub use schedule::{
     Activities, Admitted, Capabilities, CentralSlot, Change, Exclusion, GattLimits, ParamAnswer, RoleSet, SchedKind, Schedule,
 };
-pub use time::{Instant, Micros, Millis};
+pub use time::{Instant, Micros, Millis, Uptime};
 
 pub use bt_hci;
 pub use bt_hci::param::{AddrKind, BdAddr, ConnHandle, CoreSpecificationVersion, DisconnectReason, Duration, LeConnRole};

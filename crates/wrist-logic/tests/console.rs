@@ -1,4 +1,4 @@
-use wrist_logic::console::{room, since, uptime, Held, Log, Outlet, Piece, Read, Replay, HEADROOM, STALL_MS};
+use wrist_logic::console::{room, since, Held, Log, Outlet, Piece, Read, Replay, HEADROOM, STALL_MS};
 
 /// Each line let out, taken in pieces of at most `piece` bytes.
 fn releases<const N: usize>(held: &mut Held<N>, piece: usize) -> Vec<Vec<u8>> {
@@ -437,11 +437,4 @@ fn a_position_is_asked_for_with_since_or_not_at_all() {
     for bad in [&b"since"[..], b"since x", b"since -1", b"97", b"until 97", b"\xff"] {
         assert_eq!(since(bad), None, "{bad:?}");
     }
-}
-
-#[test]
-fn an_uptime_reads_as_seconds_and_three_digits() {
-    let text = |ms| uptime(ms).to_string();
-    assert_eq!([0, 7, 1_050, 61_005].map(text), ["0.000", "0.007", "1.050", "61.005"]);
-    assert_eq!(text(u64::from(u32::MAX) * 1000 + 999), "4294967295.999");
 }

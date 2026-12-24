@@ -7,7 +7,7 @@ use bluenrg2::le_subevent::{ADVERTISING_REPORT, CONNECTION_COMPLETE, ENHANCED_CO
 use bluenrg2::packet::EVENT;
 use bluenrg2::vendor::GATT_ATTRIBUTE_MODIFIED;
 use wrist_ble::policy::engine::CENTRAL_ADDR;
-use wrist_ble::BdAddr;
+use wrist_ble::{BdAddr, Uptime};
 use wrist_bluenrg2::commands::{resolves, Carrier, CONNECT_PEER};
 use wrist_bluenrg2::shadow::record::{Codec, DumpEnd, MirrorDropped, Record};
 use wrist_bluenrg2::shadow::record;
@@ -49,7 +49,7 @@ pub fn keep(line: &str) -> Option<String> {
             };
             return Some(format!("{start}?"));
         };
-        dumped = format!("{}.{:03}", ms / 1000, ms % 1000);
+        dumped = Uptime(ms).to_string();
         (dumped.as_str(), text)
     };
     // One that cannot be read stands as one, with none of its own text.

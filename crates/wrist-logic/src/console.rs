@@ -1,6 +1,8 @@
 //! The console's output: held, let out a line at a time, and logged for a later replay.
 
-use core::fmt;
+use core::fmt::{self, Write as _};
+
+use wrist_ble::Uptime;
 
 /// Room a line let out into a slow sink leaves for output that cannot wait.
 pub const HEADROOM: usize = 2048;
@@ -181,47 +183,6 @@ impl Cut {
 /// The furthest [`Log::read`] looks for the end of a line it lost the start of.
 pub const SKIP_MAX: u64 = 512;
 
-/// An uptime as `seconds.millis`, its seconds at most `u32::MAX`.
-#[must_use]
-pub fn uptime(now_ms: u64) -> Uptime {
-    let digit = |v: u32| b'0' + u8::try_from(v % 10).unwrap_or(0);
-    let (mut s, mut ms) = (u32::try_from(now_ms / 1000).unwrap_or(u32::MAX), u32::try_from(now_ms % 1000).unwrap_or(0));
-    let mut text = [b'.'; 14];
-    let mut i = text.len();
-    for _ in 0..3 {
-        i -= 1;
-        text[i] = digit(ms);
-        ms /= 10;
-    }
-    i -= 1;
-    loop {
-        i -= 1;
-        text[i] = digit(s);
-        s /= 10;
-        if s == 0 {
-            return Uptime { text, from: i };
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Uptime {
-    text: [u8; 14],
-    from: usize,
-}
-
-impl Uptime {
-    fn bytes(&self) -> &[u8] {
-        &self.text[self.from..]
-    }
-}
-
-impl fmt::Display for Uptime {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(core::str::from_utf8(self.bytes()).unwrap_or("?"))
-    }
-}
-
 /// The console's output, each line stamped with the uptime it began at; positions count every
 /// byte ever kept.
 pub struct Log<const N: usize> {
@@ -229,6 +190,16 @@ pub struct Log<const N: usize> {
     end: u64,
     line_end: u64,
     mid_line: bool,
+}
+
+/// Writes into a [`Log`] with no stamp of its own.
+struct Stamp<'a, const N: usize>(&'a mut Log<N>);
+
+impl<const N: usize> fmt::Write for Stamp<'_, N> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.0.push_all(s.as_bytes());
+        Ok(())
+    }
 }
 
 /// What [`Log::read`] copied: `len` bytes from position `from`.
@@ -283,8 +254,7 @@ impl<const N: usize> Log<N> {
         for run in bytes.split_inclusive(|&b| b == b'\n') {
             for part in run.split(|&b| b == b'\r').filter(|p| !p.is_empty()) {
                 if !self.mid_line {
-                    self.push_all(uptime(now_ms).bytes());
-                    self.push_all(b" ");
+                    let _ = write!(Stamp(self), "{} ", Uptime(now_ms));
                 }
                 self.push_all(part);
                 self.mid_line = part.last() != Some(&b'\n');
@@ -385,7 +355,7 @@ impl Replay {
     /// the way.
     #[must_use]
     pub fn tail(&self, now_ms: u64, dropped: u32) -> impl fmt::Display {
-        Tail { next: self.end, at: uptime(now_ms), lost: self.lost, dropped }
+        Tail { next: self.end, at: Uptime(now_ms), lost: self.lost, dropped }
     }
 }
 
