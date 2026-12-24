@@ -193,7 +193,7 @@ impl Schedule for NoScans {
         self.0.fetch_add(1, Ordering::Relaxed);
         match change {
             Change::Scan(Some(_)) => Err(SchedKind::NoSlot),
-            Change::Connected | Change::Retime { .. } => Ok(Admitted { slot: Some(wrist_ble::CentralSlot { interval: live().interval_max(), latency: 1, ce_len: live().ce_len(), offset: wrist_ble::Micros(0) }), latency_scale: 1 }),
+            Change::Connected | Change::Retime { .. } => Ok(Admitted { slot: Some(wrist_ble::CentralSlot { interval: live().interval_max(), ce_len: live().ce_len(), offset: wrist_ble::Micros(0) }), base: None }),
             _ => Ok(Admitted::AS_ASKED),
         }
     }
@@ -206,7 +206,7 @@ fn a_search_with_no_ordering_ends_within_its_budget() {
     let mut from = Placed::unlinked(Activities { advertising: Some(adv(FAST)), scanning: Some(scan), ..Activities::IDLE });
     // Two links no peripheral holds: closing them gives the search more orderings than its budget.
     for link in &mut from.activities.central[..2] {
-        *link = Some(wrist_ble::CentralSlot { interval: live().interval_max(), latency: 1, ce_len: live().ce_len(), offset: wrist_ble::Micros(0) });
+        *link = Some(wrist_ble::CentralSlot { interval: live().interval_max(), ce_len: live().ce_len(), offset: wrist_ble::Micros(0) });
     }
     let plan = Plan { advertising: Some(adv(SLOW)), scanning: Some(ScanParams { duty: wrist_ble::ScanDuty::new(160, 40).unwrap(), ..scan }), links: [Some(live()); MAX_PERIPHERALS] };
     let schedule = NoScans(AtomicU32::new(0));
@@ -446,7 +446,7 @@ impl Schedule for Watched {
         match change {
             Change::Scan(Some(_)) => return Err(SchedKind::NoSlot),
             Change::Initiate(Some(_)) => self.0.lock().unwrap().push(*a),
-            Change::Connected => return Ok(Admitted { slot: Some(wrist_ble::CentralSlot { interval: live().interval_max(), latency: 1, ce_len: live().ce_len(), offset: wrist_ble::Micros(0) }), latency_scale: 1 }),
+            Change::Connected => return Ok(Admitted { slot: Some(wrist_ble::CentralSlot { interval: live().interval_max(), ce_len: live().ce_len(), offset: wrist_ble::Micros(0) }), base: None }),
             _ => {}
         }
         Ok(Admitted::AS_ASKED)

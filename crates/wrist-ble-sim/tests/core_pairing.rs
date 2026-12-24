@@ -444,9 +444,13 @@ fn private_addresses_that_may_yet_be_taken_are_asked_again() {
 #[test]
 fn private_addresses_wait_for_a_scan_to_end() {
     let mut h = Harness::bonded(1);
-    let scan = |s| Goals { radio_on: true, scan: s, phone: PhoneGoal { beside: true, ..Goals::OFF.phone }, ..Goals::OFF };
-    h.at(1_000, Input::Goals(scan(Some(SCAN))));
-    assert!(h.core.state.radio.scanning.is_some(), "{:?}", h.took());
+    let goals = |discoverable, scan| Goals { radio_on: true, scan, phone: PhoneGoal { beside: true, discoverable, ..Goals::OFF.phone }, ..Goals::OFF };
+    let scan = |s| goals(true, s);
+    // A scan that starts first keeps its room for the advertising made again beside it.
+    h.at(1_000, Input::Goals(goals(false, None)));
+    h.at(1_100, Input::Goals(goals(false, Some(SCAN))));
+    h.at(1_200, Input::Goals(scan(Some(SCAN))));
+    assert!(h.core.state.radio.scanning.is_some() && h.core.state.radio.advertising.is_some(), "{:?}", h.took());
     h.ops.clear();
     h.at(2_000, Input::Bonds { kept: 2 });
     assert_eq!(h.took(), ["stop", "whitelist", "advertise bonded"]);

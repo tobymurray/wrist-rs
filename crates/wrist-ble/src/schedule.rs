@@ -90,16 +90,18 @@ pub struct Activities {
     pub scanning: Option<ScanParams>,
     pub initiating: Option<ConnParams>,
     pub central: [Option<CentralSlot>; MAX_LINKS],
-    /// Links where this device is the peripheral, which run outside the central time base.
+    /// Links where this device is the peripheral, which run outside the time base.
     pub peripheral: u8,
+    /// The time base's period, as the chip last set it; read by [`Self::time_base`].
+    pub base: Option<Micros>,
+    /// The scan running set that period, rather than joining one already kept.
+    pub scan_led: bool,
 }
 
 /// A central link's place in the time base.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CentralSlot {
     pub interval: Interval,
-    /// The link has an event once in this many periods of the time base.
-    pub latency: u16,
     pub ce_len: Slots,
     /// Where the slot starts in each period.
     pub offset: Micros,
@@ -124,13 +126,12 @@ pub enum Change {
 pub struct Admitted {
     /// For `Initiate`, `Connected` and `Retime`: the slot the link takes.
     pub slot: Option<CentralSlot>,
-    /// The other central links' latency is multiplied by this when a shorter interval divides
-    /// the anchor period (PM0257 §4.2.2); 1 otherwise.
-    pub latency_scale: u16,
+    /// The time base's period from here on, if the change sets it.
+    pub base: Option<Micros>,
 }
 
 impl Admitted {
-    pub const AS_ASKED: Self = Self { slot: None, latency_scale: 1 };
+    pub const AS_ASKED: Self = Self { slot: None, base: None };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -146,11 +147,20 @@ pub enum SchedKind {
 }
 
 impl Activities {
-    pub const IDLE: Self = Self { advertising: None, scanning: None, initiating: None, central: [None; MAX_LINKS], peripheral: 0 };
+    pub const IDLE: Self = Self { advertising: None, scanning: None, initiating: None, central: [None; MAX_LINKS], peripheral: 0, base: None, scan_led: false };
 
     #[must_use]
     pub fn centrals(&self) -> usize {
         self.central.iter().flatten().count()
+    }
+
+    /// The time base's period, which outlives the activity that set it for as long as any runs in
+    /// it, and is never longer than a central link's interval.
+    #[must_use]
+    pub fn time_base(&self) -> Option<Micros> {
+        let links = self.central.iter().flatten().map(|s| Micros(u32::from(s.interval.as_u16()) * 1_250));
+        let kept = self.base.filter(|_| self.advertising.is_some() || self.scanning.is_some() || self.initiating.is_some() || self.centrals() > 0);
+        links.chain(kept).min()
     }
 
     /// The activities after `change`, as the chip set them when it admitted it.
@@ -161,22 +171,18 @@ impl Activities {
     /// one that is not there.
     pub fn with(&self, change: &Change, admitted: &Admitted) -> Result<Self, SchedKind> {
         let mut next = *self;
-        let scale = |next: &mut Self, except: Option<usize>| {
-            for (i, slot) in next.central.iter_mut().enumerate() {
-                if let Some(s) = slot.as_mut().filter(|_| Some(i) != except) {
-                    s.latency = s.latency.saturating_mul(admitted.latency_scale);
-                }
-            }
-        };
+        next.base = admitted.base.or(self.time_base());
         match *change {
             Change::Advertise(p) => next.advertising = p,
-            Change::Scan(p) => next.scanning = p,
+            Change::Scan(p) => {
+                next.scanning = p;
+                next.scan_led = p.is_some() && self.time_base().is_none();
+            }
             Change::Initiate(p) => next.initiating = p,
             Change::Connected => {
                 let slot = admitted.slot.ok_or(SchedKind::NoSlot)?;
                 let free = next.central.iter().position(Option::is_none).ok_or(SchedKind::NoSlot)?;
                 next.initiating = None;
-                scale(&mut next, None);
                 next.central[free] = Some(slot);
             }
             Change::Retime { slot, .. } => {
@@ -185,7 +191,6 @@ impl Activities {
                 if next.central.get(i).copied().flatten().is_none() {
                     return Err(SchedKind::NoSlot);
                 }
-                scale(&mut next, Some(i));
                 next.central[i] = Some(granted);
             }
             Change::Close { slot } => {
@@ -199,6 +204,7 @@ impl Activities {
             }
             Change::PeripheralDown => next.peripheral = next.peripheral.checked_sub(1).ok_or(SchedKind::NoSlot)?,
         }
+        next.base = next.time_base();
         Ok(next)
     }
 

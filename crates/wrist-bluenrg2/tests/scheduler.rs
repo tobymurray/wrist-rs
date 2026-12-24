@@ -30,16 +30,14 @@ fn pm0257_figure_14_at_fixed_lengths() {
     assert_eq!(anchor(&a), Some(200 * MS));
     let a = connect(&a, link(250.0, 500.0, 80)).unwrap();
     let second = a.central[1].unwrap();
-    assert_eq!((interval_ms(second), second.latency), (400.0, 2));
+    assert_eq!(interval_ms(second), 400.0);
     let a = connect(&a, link(50.0, 150.0, 40)).unwrap();
     assert_eq!(anchor(&a), Some(100 * MS));
-    let latencies: Vec<u16> = a.central.iter().flatten().map(|s| s.latency).collect();
-    assert_eq!(latencies, [2, 4, 1]);
     assert_eq!(interval_ms(a.central[2].unwrap()), 100.0);
     let offsets: Vec<u32> = a.central.iter().flatten().map(|s| s.offset.0).collect();
     assert_eq!(offsets, [0, 21_500, 73_000]);
     // Slots of 20 and 50 ms with their guards leave 25.5 ms at offset 73: 26 ms does not fit.
-    let b = connect(&Activities { central: [a.central[0], a.central[1], None, None, None, None, None, None], ..Activities::IDLE }, link(50.0, 150.0, 42));
+    let b = connect(&Activities { central: [a.central[0], a.central[1], None, None, None, None, None, None], ..a }, link(50.0, 150.0, 42));
     assert_eq!(b, Err(SchedKind::LengthFailed));
 }
 
@@ -147,11 +145,9 @@ fn a_sized_link_leaves_advertising_room() {
 }
 
 #[test]
-fn a_short_link_beside_a_long_one_rescales_it_by_hundreds() {
+fn a_short_link_beside_a_long_one_shortens_the_time_base() {
     let slow = connect(&Activities::IDLE, link(4000.0, 4000.0, 2)).unwrap();
-    let r = Scheduler.admit(&slow, &Change::Initiate(Some(link(10.0, 10.0, 2))));
-    assert_eq!(r.map(|a| a.latency_scale), Ok(400));
-    assert_eq!(connect(&slow, link(10.0, 10.0, 2)).unwrap().central[0].map(|s| s.latency), Some(400));
+    assert_eq!(anchor(&connect(&slow, link(10.0, 10.0, 2)).unwrap()), Some(10 * MS));
 }
 
 #[test]
@@ -182,7 +178,7 @@ fn scan(units: u16) -> ScanParams {
 #[test]
 fn a_scan_runs_beside_a_link_but_never_beside_an_initiation() {
     let a = connect(&Activities::IDLE, link(500.0, 500.0, 4)).unwrap();
-    assert_eq!(a.central[0].map(|s| (interval_ms(s), s.latency)), Some((500.0, 1)));
+    assert_eq!(a.central[0].map(interval_ms), Some(500.0));
     let a = a.walk(&Scheduler, &[Change::Scan(Some(scan(16)))]).unwrap();
     assert_eq!(Scheduler.admit(&a, &Change::Initiate(Some(link(50.0, 50.0, 4)))), Err(SchedKind::Excluded(Exclusion::NoInitiateWhileScanning)));
     let initiating = Activities { initiating: Some(link(50.0, 50.0, 4)), ..Activities::IDLE };
@@ -215,12 +211,63 @@ fn a_phone_connecting_ends_advertising() {
     assert!(connect(&a, link(50.0, 50.0, 4)).is_ok());
 }
 
-/// PM0257 §4.2.3: advertising whose period is a multiple of the scan's runs beside it, as the watch
-/// does (HARDWARE.md, a scan beside advertising every 995 ms heard one window per period).
+/// Each change to the radio and what the chip made of it: its status, and the period it then read
+/// (HARDWARE.md).
 #[test]
-fn advertising_a_multiple_of_a_scan_runs_beside_it() {
-    let a = Activities { scanning: Some(scan(160)), ..Activities::IDLE };
-    assert_eq!(Scheduler.admit(&a, &Change::Advertise(Some(adv(1592)))), Ok(Admitted::AS_ASKED));
+fn the_time_base_is_kept_until_nothing_runs() {
+    let on = |i| Change::Advertise(Some(adv(i)));
+    let listen = |i, w| Change::Scan(Some(duty(i, w)));
+    let (stop, end, ok) = (Change::Advertise(None), Change::Scan(None), 0);
+    let slow = Change::Retime { slot: 0, params: link(500.0, 500.0, 4) };
+    let link = link(50.0, 50.0, 4);
+    let (try_link, up, close) = (Change::Initiate(Some(link)), Change::Connected, Change::Close { slot: 0 });
+    let cancel = Change::Initiate(None);
+    let cells: [&[(Change, u16, u32)]; 17] = [
+        &[(on(160), ok, 105_000), (listen(160, 144), ok, 105_000), (stop, ok, 105_000), (on(792), 0x85, 105_000), (end, ok, 0)],
+        &[(on(160), ok, 105_000), (listen(160, 144), ok, 105_000), (stop, ok, 105_000), (on(1636), 0x85, 105_000), (end, ok, 0)],
+        &[(on(1636), ok, 1_027_500), (listen(1636, 1473), ok, 1_027_500), (stop, ok, 1_027_500), (on(1592), 0x85, 1_027_500), (end, ok, 0)],
+        &[(on(160), ok, 105_000), (listen(160, 144), ok, 105_000), (stop, ok, 105_000), (on(160), 0x86, 105_000), (end, ok, 0)],
+        &[(on(160), ok, 105_000), (listen(80, 40), ok, 105_000), (stop, ok, 105_000), (on(152), 0x85, 105_000), (end, ok, 0)],
+        &[(listen(80, 40), ok, 50_000), (on(152), ok, 50_000), (end, ok, 50_000), (stop, ok, 0), (on(160), ok, 105_000)],
+        &[(listen(80, 40), ok, 50_000), (on(152), ok, 50_000), (stop, ok, 50_000), (end, ok, 0)],
+        &[(listen(80, 40), ok, 50_000), (on(152), ok, 50_000), (end, ok, 50_000), (listen(320, 160), ok, 50_000), (end, ok, 50_000), (stop, ok, 0)],
+        &[(listen(160, 144), ok, 100_000), (on(792), 0x86, 100_000), (end, ok, 0)],
+        &[(listen(160, 144), ok, 100_000), (on(160), 0x85, 100_000), (end, ok, 0)],
+        &[(on(792), ok, 500_000), (try_link, ok, 50_000), (up, ok, 50_000), (close, ok, 50_000), (stop, ok, 0)],
+        &[(try_link, ok, 50_000), (up, ok, 50_000), (on(792), ok, 50_000), (close, ok, 50_000), (stop, ok, 0), (on(1592), ok, 1_000_000)],
+        &[(try_link, ok, 50_000), (up, ok, 50_000), (listen(792, 713), ok, 50_000), (close, ok, 50_000), (on(1592), 0x86, 50_000), (end, ok, 0)],
+        &[(on(792), ok, 500_000), (try_link, ok, 50_000), (cancel, ok, 50_000), (stop, ok, 0)],
+        &[(try_link, ok, 50_000), (cancel, ok, 0)],
+        &[(on(792), ok, 500_000), (try_link, ok, 50_000), (cancel, ok, 50_000), (listen(80, 40), ok, 50_000), (stop, ok, 50_000), (on(152), 0x86, 50_000), (end, ok, 0)],
+        &[(try_link, ok, 50_000), (up, ok, 50_000), (slow, ok, 500_000), (close, ok, 0)],
+    ];
+    for (n, cell) in cells.iter().enumerate() {
+        let mut a = Activities::IDLE;
+        for (i, (change, status, period)) in cell.iter().enumerate() {
+            let taken = a.walk(&Scheduler, &[*change]);
+            assert_eq!(taken.map_or_else(|(_, kind)| native(kind), |_| ok), *status, "cell {n} step {i}");
+            a = taken.unwrap_or(a);
+            assert_eq!(anchor_reading(&a).map_or(0, |r| r.period.0), *period, "cell {n} step {i}");
+        }
+    }
+}
+
+/// A connection attempt sets the period as it starts and leaves it to whatever still runs
+/// (HARDWARE.md).
+#[test]
+fn an_attempt_without_a_link_leaves_the_period_it_set() {
+    let tried = [Change::Advertise(Some(adv(792))), Change::Initiate(Some(link(30.0, 200.0, 4))), Change::Initiate(None)];
+    let a = Activities::IDLE.walk(&Scheduler, &tried).unwrap();
+    assert_eq!(anchor(&a), Some(125 * MS));
+    assert_eq!(connect(&a, link(50.0, 50.0, 4)), Err(SchedKind::NewIntervalFailed));
+    assert_eq!(anchor(&a.walk(&Scheduler, &[Change::Advertise(None)]).unwrap()), None);
+}
+
+#[test]
+fn a_lone_link_retimed_during_an_attempt_keeps_the_period_it_set() {
+    let a = connect(&Activities::IDLE, link(500.0, 500.0, 4)).unwrap();
+    let a = a.walk(&Scheduler, &[Change::Initiate(Some(link(50.0, 50.0, 4))), Change::Retime { slot: 0, params: link(250.0, 250.0, 4) }]).unwrap();
+    assert_eq!(anchor(&a), Some(50 * MS));
 }
 
 /// As measured on the watch (HARDWARE.md).
@@ -244,15 +291,15 @@ fn advertising_off_a_links_anchor_is_too_large_shorter_or_longer() {
         (48, Err(SchedKind::IntervalTooLarge)),
         (32, Err(SchedKind::IntervalTooLarge)),
         (160, Err(SchedKind::IntervalTooLarge)),
-        (152, Ok(Admitted::AS_ASKED)),
-        (792, Ok(Admitted::AS_ASKED)),
+        (152, Ok(())),
+        (792, Ok(())),
     ] {
-        assert_eq!(Scheduler.admit(&a, &Change::Advertise(Some(adv(units)))), want, "{units}");
+        assert_eq!(Scheduler.admit(&a, &Change::Advertise(Some(adv(units)))).map(|_| ()), want, "{units}");
     }
 }
 
-/// Closing one link leaves the time base as it was (PM0257 §4.3: only closing every link resets
-/// it), so the period stays the one the closed link set.
+/// Closing one link leaves the time base as it was (PM0257 §4.3), so the period stays the
+/// one the closed link set.
 #[test]
 fn closing_one_link_keeps_the_anchor_it_set() {
     let mut a = Activities::IDLE;
@@ -300,12 +347,12 @@ fn a_period_off_the_interval_grid_is_never_a_links_interval() {
     let a = Activities { advertising: Some(adv(161)), ..Activities::IDLE };
     // Which code the chip gives for a range holding the period is unmeasured.
     assert!(connect(&a, link(100.0, 110.0, 4)).is_err());
-    // §4.2.2: a multiple of it can be, with that many periods' latency.
+    // §4.2.2: a multiple of it can be.
     let b = connect(&a, link(200.0, 250.0, 4)).unwrap().central[0].unwrap();
-    assert_eq!((interval_ms(b), b.latency), (211.25, 2));
+    assert_eq!(interval_ms(b), 211.25);
     // A submultiple must be on the grid too: 1027.5 ms / 4 = 256.875 ms is not.
     let at_1022 = Activities { advertising: Some(adv(1636)), ..Activities::IDLE };
-    assert_eq!(connect(&at_1022, link(250.0, 260.0, 4)), Err(SchedKind::NewIntervalFailed));
+    assert_eq!(Scheduler.admit(&at_1022, &Change::Initiate(Some(link(250.0, 260.0, 4)))), Err(SchedKind::NewIntervalFailed));
 }
 
 fn duty(interval: u16, window: u16) -> ScanParams {
@@ -316,7 +363,7 @@ fn reading(period_us: u32, free_us: u32) -> Anchor {
     Anchor { period: Micros(period_us), max_free_slot: Micros(free_us) }
 }
 
-/// The time base is a central link's, else advertising's, else a scan's (HARDWARE.md).
+/// A scan alone sets the period to its own interval (HARDWARE.md).
 #[test]
 fn a_scan_alone_reads_its_own_interval() {
     let alone = |s| anchor_reading(&Activities { scanning: Some(s), ..Activities::IDLE });
@@ -371,7 +418,7 @@ fn a_scan_beside_a_central_link_takes_its_room() {
 #[test]
 fn advertising_retimed_alone_takes_any_interval() {
     let cable = Activities { advertising: Some(adv(160)), ..Activities::IDLE };
-    assert_eq!(Scheduler.admit(&cable, &Change::Advertise(Some(adv(1636)))), Ok(Admitted::AS_ASKED));
+    assert!(Scheduler.admit(&cable, &Change::Advertise(Some(adv(1636)))).is_ok());
 }
 
 /// The free slot read, the room advertising is admitted to and the room a link joins are one
@@ -398,7 +445,7 @@ fn connectable_advertising_requires_a_peripheral_slot() {
     let broadcast = Change::Advertise(Some(AdvParams { admits: None, ..adv(160) }));
     for peripheral in [0, 1] {
         let activity = Activities { peripheral, ..Activities::IDLE };
-        assert_eq!(Scheduler.admit(&activity, &connectable), Ok(Admitted::AS_ASKED));
+        assert!(Scheduler.admit(&activity, &connectable).is_ok());
         assert_eq!(Scheduler.admit(&activity, &Change::PeripheralUp), Ok(Admitted::AS_ASKED));
     }
     let limit = Activities { peripheral: 2, ..Activities::IDLE };
@@ -408,7 +455,7 @@ fn connectable_advertising_requires_a_peripheral_slot() {
     }
     for activity in [limit, full] {
         assert_eq!(Scheduler.admit(&activity, &connectable), Err(limited));
-        assert_eq!(Scheduler.admit(&activity, &broadcast), Ok(Admitted::AS_ASKED));
+        assert!(Scheduler.admit(&activity, &broadcast).is_ok());
         assert_eq!(Scheduler.admit(&activity, &Change::PeripheralUp), Err(SchedKind::NoSlot));
     }
     assert_eq!(native(limited), 0x0C);

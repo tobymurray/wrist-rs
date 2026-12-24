@@ -56,16 +56,16 @@ impl Schedule for Slots {
             Change::Initiate(Some(_)) if self.alone && a.advertising.is_some() => Err(SchedKind::LengthFailed),
             Change::Connected => {
                 let p = a.initiating.ok_or(SchedKind::NoSlot)?;
-                Ok(Admitted { slot: Some(slot(p)), latency_scale: 1 })
+                Ok(Admitted { slot: Some(slot(p)), base: None })
             }
-            Change::Retime { params, .. } => Ok(Admitted { slot: Some(slot(params)), latency_scale: 1 }),
+            Change::Retime { params, .. } => Ok(Admitted { slot: Some(slot(params)), base: None }),
             _ => Ok(Admitted::AS_ASKED),
         }
     }
 }
 
 fn slot(p: ConnParams) -> CentralSlot {
-    CentralSlot { interval: p.interval_max(), latency: p.latency(), ce_len: p.ce_len(), offset: Micros(0) }
+    CentralSlot { interval: p.interval_max(), ce_len: p.ce_len(), offset: Micros(0) }
 }
 
 fn second() -> PeerAddr {

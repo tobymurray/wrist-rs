@@ -932,9 +932,9 @@ impl<'a> Core<'a> {
                     self.end_pending(|op| op.kind() == OpKind::Advertise);
                     self.held[slot.index()] = Held { params, unjudged: true, ..Held::NEW };
                     self.own = Own::default();
-                    self.state.radio.peripheral = self.state.radio.peripheral.saturating_add(1);
+                    self.apply(Change::PeripheralUp);
                 }
-                self.state.radio.advertising = None;
+                self.apply(Change::Advertise(None));
                 self.advertising_unknown = false;
             }
             RadioEvent::LinkUp { link, peer, params, .. } => {
@@ -958,7 +958,7 @@ impl<'a> Core<'a> {
                 if let Some(slot) = self.state.phones.slot(link) {
                     self.ended = Some((link, slot));
                     self.phone(now, phone::Event::LinkDown(link), out);
-                    self.state.radio.peripheral = self.state.radio.peripheral.saturating_sub(1);
+                    self.apply(Change::PeripheralDown);
                     self.state.silent_since = now;
                     self.held[slot.index()] = Held::NEW;
                     self.own = Own { advertise: true, ..Own::default() };
@@ -1012,7 +1012,7 @@ impl<'a> Core<'a> {
             // The end of a scan this core stopped is nothing more.
             RadioEvent::ScanDone => {
                 if !core::mem::take(&mut self.scan.stop_owed) {
-                    self.state.radio.scanning = None;
+                    self.apply(Change::Scan(None));
                     self.scan.over |= self.scan.since.is_some();
                 }
             }
@@ -1160,7 +1160,7 @@ impl<'a> Core<'a> {
 
     fn set_advertising(&mut self, now: Instant, a: Option<crate::AdvParams>) {
         let was = self.state.radio.advertising.is_some_and(|a| a.connectable());
-        self.state.radio.advertising = a;
+        self.apply(Change::Advertise(a));
         if was && !a.is_some_and(|a| a.connectable()) {
             self.state.silent_since = now;
         }
@@ -1210,7 +1210,7 @@ impl<'a> Core<'a> {
                 // chip is asked whether it scans.
                 if op == Op::Scan(None) && f.kind == FailureKind::ModeExclusion {
                     self.scan.stop_owed = false;
-                    self.state.radio.scanning = None;
+                    self.apply(Change::Scan(None));
                     return;
                 }
                 // A hang-up refused for want of the link finds it already gone.
@@ -1510,7 +1510,7 @@ impl<'a> Core<'a> {
             self.enqueue(Op::Scan(None));
         }
         if !s.scanning {
-            self.state.radio.scanning = None;
+            self.apply(Change::Scan(None));
             self.scan.over |= self.scan.since.is_some();
             self.scan.stop_owed = false;
         }
@@ -1543,7 +1543,7 @@ impl<'a> Core<'a> {
         if !s.initiating && self.state.radio.initiating.is_some() {
             mismatch = true;
             self.end_pending(|op| op.kind() == OpKind::Connect);
-            self.state.radio.initiating = None;
+            self.apply(Change::Initiate(None));
             self.state.centrals.initiating = None;
         }
         self.counters.audit_mismatches += u32::from(mismatch);
@@ -1933,7 +1933,7 @@ impl<'a> Core<'a> {
         let asked = self.state.radio.initiating;
         self.state.centrals.initiating = None;
         let Some(slot) = self.state.radio.central.iter().position(Option::is_none) else {
-            self.state.radio.initiating = None;
+            self.apply(Change::Initiate(None));
             return;
         };
         let params = asked
@@ -1945,10 +1945,10 @@ impl<'a> Core<'a> {
         let admitted = self.schedule.admit(&self.state.radio, &Change::Connected).ok().filter(|a| a.slot.is_some()).unwrap_or_else(|| {
             // The model gave it no slot; the chip did: kept as it was granted.
             let interval = granted.map_or(params.interval_max(), |g| g.interval);
-            Admitted { slot: Some(CentralSlot { interval, latency: params.latency(), ce_len: params.ce_len(), offset: Micros(0) }), latency_scale: 1 }
+            Admitted { slot: Some(CentralSlot { interval, ce_len: params.ce_len(), offset: Micros(0) }), base: None }
         });
         let Ok(next) = self.state.radio.with(&Change::Connected, &admitted) else {
-            self.state.radio.initiating = None;
+            self.apply(Change::Initiate(None));
             return;
         };
         self.state.radio = next;
@@ -1964,7 +1964,7 @@ impl<'a> Core<'a> {
         let Some(params) = self.menu.connecting.first().map(|c| c.params) else { return };
         let Some(free) = self.state.radio.central.iter().position(Option::is_none) else { return };
         let Ok(slot) = u8::try_from(free) else { return };
-        self.state.radio.central[free] = Some(CentralSlot { interval: params.interval_max(), latency: params.latency(), ce_len: params.ce_len(), offset: Micros(0) });
+        self.state.radio.central[free] = Some(CentralSlot { interval: params.interval_max(), ce_len: params.ce_len(), offset: Micros(0) });
         if let Some(entry) = self.state.centrals.links.iter_mut().find(|c| c.is_none()) {
             *entry = Some(CentralLink { link, peer, slot, params, granted: None, asks: Asks::OPEN });
         }
@@ -1983,7 +1983,7 @@ impl<'a> Core<'a> {
     /// The initiation in flight ended without a link: false if the core had cancelled it.
     fn initiation_ended(&mut self, now: Instant, kind: Option<FailureKind>) -> bool {
         let Some(i) = self.state.centrals.initiating.take() else { return false };
-        self.state.radio.initiating = None;
+        self.apply(Change::Initiate(None));
         if let (Some(kind), Some(p)) = (kind, self.state.peers.get(i.slot).copied().flatten()) {
             // The machine takes a failure only while it seeks.
             if p.want.peer == i.peer {

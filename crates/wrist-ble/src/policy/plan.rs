@@ -318,7 +318,8 @@ pub struct Pending {
 pub struct Fingerprint(pub u64);
 
 /// What a change replaces is left out, so that one refused setting is not tried again from each
-/// setting it would have replaced.
+/// setting it would have replaced; so is the time base, which a refusal may show to be other than
+/// recorded.
 #[must_use]
 pub fn fingerprint(current: &Activities, change: &Change) -> Fingerprint {
     let mut base = *current;
@@ -327,6 +328,7 @@ pub fn fingerprint(current: &Activities, change: &Change) -> Fingerprint {
         Change::Scan(_) => base.scanning = None,
         _ => {}
     }
+    base.base = None;
     let mut h = Fnv(Fnv::OFFSET);
     base.hash(&mut h);
     change.hash(&mut h);
