@@ -850,7 +850,7 @@ impl Fake {
         match what {
             DiscoverWhat::Service(uuid) => Outcome::Service(has.filter(|s| s.sensor.service == uuid).map(|_| ServiceRef { start: AttRef(0x10), end: AttRef(0x1F) })),
             DiscoverWhat::Characteristic(_, uuid) => {
-                Outcome::Characteristic(has.filter(|s| s.sensor.characteristic == uuid).map(|_| CharRef { value: AttRef(0x12), cccd: Some(AttRef(0x13)) }))
+                Outcome::Characteristic(has.filter(|s| s.sensor.characteristic == uuid).map(|_| CharRef { value: AttRef(0x12), cccd: None }))
             }
             DiscoverWhat::Cccd(_, c) => Outcome::Characteristic(has.filter(|_| c.value == AttRef(0x12)).map(|_| CharRef { value: c.value, cccd: Some(AttRef(0x13)) })),
         }

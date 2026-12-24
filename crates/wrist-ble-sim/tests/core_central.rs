@@ -11,7 +11,7 @@ use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal, Want};
 use wrist_ble::policy::plan::Verdict;
 use wrist_ble::policy::peripheral::{attempt_window, Phase, Stage, StopReason, Then, GIVE_UP};
 use wrist_ble::policy::phone::{PhoneLink, MAX_PHONES, SETTLE};
-use wrist_ble::policy::profile::{Profile, SecurityNeed, Silence, HEART_RATE};
+use wrist_ble::policy::profile::{Profile, SecurityNeed, Silence, CONCEPT2, HEART_RATE};
 use wrist_bluenrg2::shadow::menu::{interval_now_ask, MENU};
 use wrist_bluenrg2::{Scheduler, CAPABILITIES, INFO};
 
@@ -539,6 +539,226 @@ fn a_strap_that_hangs_up_at_once_is_connected_at_a_bounded_rate() {
     assert!((usize::from(CONNECT_BUDGET) + refills - 1..=usize::from(CONNECT_BUDGET) + refills).contains(&connects), "{connects}: {:?}", b.when(|op| matches!(op, Op::Connect(..))));
 }
 
+fn rower() -> PeerAddr {
+    PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([2, 0x61, 0x62, 0x63, 0x64, 0xC5]) }
+}
+
+impl Bench {
+    /// A second sensor wanted beside the strap.
+    fn want_rower(&mut self) {
+        let mut g = *self.core.goals();
+        g.peripherals[1] = Some(Want { profile: &CONCEPT2, peer: rower(), priority: 1 });
+        self.feed(Input::Goals(g));
+    }
+
+    /// The attempt open, if one is, made a link that ends at once.
+    fn hangs_up(&mut self) {
+        let Some((_, Op::Connect(peer, _))) = self.open.iter().find(|(_, op)| op.kind() == OpKind::Connect).copied() else { return };
+        let link = ConnHandle::new(0x0803);
+        self.event(RadioEvent::LinkUp { link, role: LeConnRole::Central, peer, params: None });
+        self.event(RadioEvent::LinkDown { link, reason: wrist_ble::Reason::REMOTE_USER_TERMINATED_CONN });
+        self.open.retain(|(_, op)| op.link() != Some(link));
+    }
+
+    fn sought(&self) -> Vec<(u64, PeerAddr)> {
+        self.ops.iter().filter_map(|&(at, op)| if let Op::Connect(peer, _) = op { Some((at, peer)) } else { None }).collect()
+    }
+}
+
+/// The pace is the peripherals' together, each refill going to the one that has waited longest.
+#[test]
+fn two_that_hang_up_at_once_take_turns_at_one_pace() {
+    let mut b = Bench::new(Power::Cable, &HEART_RATE);
+    b.want_rower();
+    for at in (0..60_000).step_by(100) {
+        b.run_to(at);
+        b.hangs_up();
+    }
+    let sought = b.sought();
+    let refills = usize::try_from(60_000 / CONNECT_REFILL.0).unwrap();
+    assert!((usize::from(CONNECT_BUDGET) + refills - 1..=usize::from(CONNECT_BUDGET) + refills).contains(&sought.len()), "{sought:?}");
+    let refilled = &sought[usize::from(CONNECT_BUDGET)..];
+    assert!(refilled.windows(2).all(|w| w[0].1 != w[1].1), "{refilled:?}");
+}
+
+/// An attempt cut short takes a connection though it linked nothing, whether another sensor is
+/// chosen or the power source changes.
+#[test]
+fn attempts_cut_short_keep_the_pace() {
+    for chosen in [false, true] {
+        let mut b = Bench::new(Power::Cable, &HEART_RATE);
+        for n in 0..60_u16 {
+            let odd = n % 2 == 1;
+            let peer = if chosen && odd { rower() } else { strap() };
+            let power = if !chosen && odd { Power::Battery } else { Power::Cable };
+            b.feed(Input::Goals(Goals { power, peripherals: [Some(Want { profile: &HEART_RATE, peer, priority: 0 }), None, None], ..*b.core.goals() }));
+            b.run_to(u64::from(n) * 1_000);
+        }
+        let refills = usize::try_from(60_000 / CONNECT_REFILL.0).unwrap();
+        assert!(b.sought().len() <= usize::from(CONNECT_BUDGET) + refills, "{chosen}: {:?}", b.sought());
+    }
+}
+
+/// While the live one was tried before it, the failing one waits for a second connection.
+#[test]
+fn a_sensor_that_keeps_failing_leaves_the_last_connection() {
+    let set_up = |b: &mut Bench| {
+        b.connected();
+        b.subscribed();
+        b.event(RadioEvent::Params { link: link(), result: Ok(LinkParams { interval: live().interval_max(), latency: live().latency(), timeout: live().timeout() }) });
+    };
+    let mut b = Bench::new(Power::Cable, &HEART_RATE);
+    b.want_rower();
+    b.run_to(100);
+    set_up(&mut b);
+    for at in [200, 300, 400, 500, 600] {
+        b.run_to(at);
+        b.hangs_up();
+    }
+    b.lose();
+    let refill = u64::from(CONNECT_REFILL.0);
+    assert_eq!(b.sought(), [(0, strap()), (100, rower()), (200, rower()), (300, rower()), (400, rower()), (600, strap())]);
+    set_up(&mut b);
+    for at in (1_000..=3 * refill).step_by(1_000) {
+        b.run_to(at);
+        b.reading(60);
+        b.hangs_up();
+    }
+    assert_eq!(b.sought()[6..], [(refill, rower()), (3 * refill, rower())]);
+}
+
+/// One that has stopped keeps its turn, so a retry finds a connection left by the one that failed on.
+#[test]
+fn a_stopped_sensor_is_sought_as_soon_as_it_is_retried() {
+    let mut b = Bench::new(Power::Cable, &HEART_RATE);
+    b.want_rower();
+    b.run_to(100);
+    b.hangs_up();
+    let stopped = |b: &Bench| b.core.state.peers[1].is_some_and(|p| p.machine.stage.stopped().is_some());
+    while !stopped(&b) {
+        assert!(b.now.0 < 2 * u64::from(GIVE_UP.0));
+        // The strap found and heard from, the rower never.
+        if b.open.iter().any(|(_, op)| matches!(op, Op::Connect(p, _) if *p == strap())) {
+            b.connected();
+            b.subscribed();
+        }
+        if matches!(b.stage(), Stage::Live { .. }) {
+            b.reading(60);
+        }
+        b.run_to(b.now.0 + 500);
+    }
+    b.lose();
+    for _ in 0..100 {
+        b.hangs_up();
+        b.run_to(b.now.0 + 50);
+    }
+    let at = b.now.0;
+    b.feed(Input::Retry(1));
+    assert_eq!(b.sought().last(), Some(&(at, rower())), "{:?}", b.sought());
+}
+
+/// A sensor newly chosen takes the next connection, though the one it replaces was tried last.
+#[test]
+fn a_sensor_newly_chosen_has_waited_longest() {
+    let mut b = Bench::new(Power::Cable, &HEART_RATE);
+    b.want_rower();
+    for at in (0..5_000).step_by(100) {
+        b.run_to(at);
+        b.hangs_up();
+    }
+    let (_, last) = *b.sought().last().unwrap();
+    let slot = usize::from(last == rower());
+    b.run_to(6_000);
+    let before = b.sought().len();
+    let new = PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([3, 0x71, 0x72, 0x73, 0x74, 0xC5]) };
+    let mut g = *b.core.goals();
+    g.peripherals[slot] = g.peripherals[slot].map(|w| Want { peer: new, ..w });
+    b.feed(Input::Goals(g));
+    b.run_to(u64::from(CONNECT_REFILL.0) + 1_000);
+    assert_eq!(b.sought()[before..].first().map(|&(_, p)| p), Some(new), "{:?}", b.sought());
+}
+
+#[test]
+fn a_device_wanted_twice_is_sought_for_the_first_alone() {
+    let mut b = Bench::linked(Power::Cable, &HEART_RATE);
+    b.subscribed();
+    b.event(RadioEvent::Params { link: link(), result: Ok(LinkParams { interval: live().interval_max(), latency: live().latency(), timeout: live().timeout() }) });
+    assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
+    let mut g = *b.core.goals();
+    g.peripherals[1] = Some(Want { profile: &CONCEPT2, peer: strap(), priority: 1 });
+    b.feed(Input::Goals(g));
+    b.hangs_up();
+    assert_eq!(b.sought().len(), 1, "{:?}", b.sought());
+    assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
+    // Let go by the first, it is the second's.
+    g.peripherals[0] = None;
+    b.feed(Input::Goals(g));
+    b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Reason::CONN_TERMINATED_BY_LOCAL_HOST });
+    assert_eq!(b.sought().len(), 2, "{:?}", b.sought());
+}
+
+/// A device live as the rower and then chosen as the strap too stays the rower's, and the goals
+/// read back as they were set.
+#[test]
+fn a_device_wanted_twice_stays_with_the_one_that_has_it() {
+    let mut b = Bench::live(Power::Cable);
+    let hr = b.core.goals().peripherals[0];
+    let rower = Some(Want { profile: &CONCEPT2, peer: strap(), priority: 1 });
+    let held = |b: &Bench| b.core.state.peers.map(|p| p.map(|p| p.want.profile.kind));
+    let set = |b: &mut Bench, peripherals| {
+        let g = Goals { peripherals, ..*b.core.goals() };
+        b.feed(Input::Goals(g));
+    };
+    set(&mut b, [None, rower, None]);
+    b.lose();
+    b.connected();
+    b.event(RadioEvent::Params { link: link(), result: Ok(LinkParams { interval: live().interval_max(), latency: live().latency(), timeout: live().timeout() }) });
+    assert_eq!(held(&b), [None, Some(CONCEPT2.kind), None]);
+    let asked = |b: &Bench| (b.sought().len(), b.count(|op| op.kind() == OpKind::Disconnect));
+    let before = asked(&b);
+    set(&mut b, [hr, rower, None]);
+    assert_eq!(held(&b), [None, Some(CONCEPT2.kind), None]);
+    assert_eq!(asked(&b), before, "{:?}", b.ops);
+    assert_eq!(b.core.goals().peripherals.map(|w| w.is_some()), [true, true, false]);
+    set(&mut b, [hr, None, None]);
+    b.event(RadioEvent::LinkDown { link: link(), reason: wrist_ble::Reason::CONN_TERMINATED_BY_LOCAL_HOST });
+    assert_eq!(held(&b), [Some(HEART_RATE.kind), None, None]);
+    // Its slot's profile changed, the one that has it lets go and the first takes it.
+    set(&mut b, [None, rower, None]);
+    set(&mut b, [hr, hr, None]);
+    assert_eq!(held(&b).iter().flatten().count(), 1, "{:?}", held(&b));
+}
+
+/// One that has stopped does not keep the device from another that wants it.
+#[test]
+fn a_device_whose_slot_has_stopped_is_sought_for_another() {
+    let mut b = Bench::new(Power::Cable, &HEART_RATE);
+    let hr = b.core.goals().peripherals[0];
+    let rower = Some(Want { profile: &CONCEPT2, peer: strap(), priority: 1 });
+    b.feed(Input::Goals(Goals { peripherals: [None, rower, None], ..*b.core.goals() }));
+    b.run_to(u64::from(GIVE_UP.0) + 1_000);
+    assert_eq!(b.core.state.peers[1].unwrap().machine.stage, Stage::Stopped(StopReason::NotFound));
+    b.feed(Input::Goals(Goals { peripherals: [hr, rower, None], ..*b.core.goals() }));
+    assert!(matches!(b.stage(), Stage::Seeking { .. }), "{:?}", b.stage());
+    // It stays stopped, and is not retried beside the one that seeks the device.
+    let stopped = |b: &Bench, k: usize| b.core.state.peers[k].is_some_and(|p| p.machine.stage.stopped().is_some());
+    b.feed(Input::Retry(1));
+    assert!(stopped(&b, 1));
+    // The link is the seeker's; once that has stopped too, neither seeks again until retried.
+    b.found();
+    b.feed(Input::Goals(Goals { workout: true, ..*b.core.goals() }));
+    assert!(stopped(&b, 1));
+    b.lose();
+    b.run_to(b.now.0 + 2 * u64::from(GIVE_UP.0));
+    assert!(stopped(&b, 0) && stopped(&b, 1), "{:?}", b.core.state.peers);
+    b.feed(Input::Goals(Goals { power: Power::Battery, ..*b.core.goals() }));
+    assert!(stopped(&b, 0) && stopped(&b, 1), "{:?}", b.core.state.peers);
+    b.feed(Input::Retry(1));
+    assert!(stopped(&b, 0) && !stopped(&b, 1), "{:?}", b.core.state.peers);
+    b.snapshot(&[LinkStatus { link: link(), role: LeConnRole::Central, peer: strap(), encrypted: None }], false);
+    assert_eq!(b.core.state.peers[1].and_then(|p| p.machine.link()), Some(link()));
+}
+
 // --- The phone first (I6) ---
 
 fn phone_up(b: &mut Bench) {
@@ -793,8 +1013,8 @@ fn the_cores_wake_follows_the_settle_and_the_pace() {
 #[test]
 fn on_battery_a_connection_waits_for_the_pace_and_the_core_wakes_for_it() {
     let mut b = Bench::new(Power::Battery, &HEART_RATE);
-    // Spend the burst a second apart with links that end at once; the attempt window (20 s) is
-    // longer than a refill, which counts from the burst's first connection.
+    // Spend the burst a second apart with links that end at once; a refill counts from the burst's
+    // first connection.
     let first = b.now.0;
     for _ in 0..CONNECT_BUDGET {
         b.connected();
@@ -1230,20 +1450,84 @@ fn the_core_wakes_when_the_phone_has_settled() {
     assert_eq!(b.when(|op| matches!(op, Op::Connect(..))), [settled.0], "{:?}", b.ops);
 }
 
-/// What else is in flight on the phone's link is no ask of its parameters, so the phone's link
-/// is not settling.
-#[test]
-fn a_security_request_on_the_phones_link_holds_no_attempt_back() {
+/// The phone linked and its security request out since 6 s, unanswered, then a strap wanted, with
+/// the goals a watch has: a second phone welcome, or not.
+fn security_unanswered(beside: bool) -> Bench {
     let mut b = Bench { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), open: Vec::new(), ids: 1, refuse: None, next: None };
-    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, ..Goals::OFF.phone }, ..Goals::OFF }));
+    b.feed(Input::Goals(Goals { radio_on: true, power: Power::Cable, phone: PhoneGoal { link: Power::Cable, beside, ..Goals::OFF.phone }, ..Goals::OFF }));
     b.feed(Input::Started(b.core.state.chip.starting().expect("a start"), Ok(INFO)));
     phone_up(&mut b);
     b.run_to(6_000);
-    assert!(b.core.pending().is_some_and(|p| p.op == Op::RequestSecurity(phone_link())), "{:?}", b.ops);
+    assert!(securing(&b), "{:?}", b.ops);
     b.want(&HEART_RATE);
-    // The request holds the radio, but the plan opens the strap's link once it ends.
-    assert!(b.core.target().path.iter().any(|c| matches!(c, wrist_ble::Change::Initiate(Some(_)))), "{:?}", b.core.target().path);
-    assert!(!b.core.state.centrals.settling);
+    b
+}
+
+fn securing(b: &Bench) -> bool {
+    b.core.pending().into_iter().chain(b.core.passed()).any(|p| p.op == Op::RequestSecurity(phone_link()))
+}
+
+/// The request waits on the phone alone: a strap is sought, set up, re-timed and let go beside it.
+#[test]
+fn a_security_request_on_the_phones_link_holds_no_strap_back() {
+    for beside in [false, true] {
+        let mut b = security_unanswered(beside);
+        assert_eq!(b.when(|op| matches!(op, Op::Connect(..))), [6_000], "{:?}", b.ops);
+        assert!(!b.core.state.centrals.settling);
+        b.now = Instant(8_000);
+        b.connected();
+        b.subscribed();
+        assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
+        assert_eq!(b.when(|op| *op == Op::UpdateParams(link(), live())), [8_000], "{:?}", b.ops);
+        b.event(RadioEvent::Params { link: link(), result: Ok(LinkParams { interval: live().interval_max(), latency: live().latency(), timeout: live().timeout() }) });
+        b.now = Instant(9_000);
+        b.feed(Input::Goals(Goals { peripherals: [None; 3], ..*b.core.goals() }));
+        assert_eq!(b.when(|op| op.kind() == OpKind::Disconnect), [9_000], "{:?}", b.ops);
+        assert!(securing(&b), "{:?}", b.ops);
+        assert_eq!(b.count(|op| matches!(op, Op::UpdateParams(l, _) if *l == phone_link())), 0, "{:?}", b.ops);
+    }
+}
+
+#[test]
+fn an_attempt_beside_a_security_request_is_cancelled_at_its_windows_end() {
+    let mut b = security_unanswered(true);
+    let end = 6_000 + u64::from(attempt_window(Power::Cable).0);
+    b.run_to(end);
+    assert_eq!(b.when(|op| *op == Op::CancelConnect), [end], "{:?}", b.ops);
+    assert!(matches!(b.stage(), Stage::Backoff { .. }), "{:?}", b.stage());
+    assert!(securing(&b), "{:?}", b.ops);
+}
+
+/// Each ends by its own outcome or deadline, and the other goes on.
+#[test]
+fn a_security_request_and_an_attempt_end_apart() {
+    let connecting = |b: &Bench| b.core.passed().any(|p| p.op.kind() == OpKind::Connect);
+    let pairing = |step| RadioEvent::Pairing(PairingEvent { link: phone_link(), step });
+    for e in [RadioEvent::Encryption { link: phone_link(), on: Ok(true) }, pairing(PairingStep::Failed(None)), pairing(PairingStep::TimedOut)] {
+        let mut b = security_unanswered(true);
+        b.now = Instant(7_000);
+        b.event(e);
+        assert!(!securing(&b) && connecting(&b), "{e:?}: {:?}", b.core);
+        assert!(matches!(b.stage(), Stage::Seeking { .. }), "{e:?}: {:?}", b.stage());
+        b.connected();
+        assert!(matches!(b.stage(), Stage::Linked { .. }), "{e:?}: {:?}", b.stage());
+    }
+
+    let mut b = security_unanswered(true);
+    b.end(|op| op.kind() == OpKind::Connect, Err(failure(FailureKind::Timeout)));
+    assert!(securing(&b) && !connecting(&b), "{:?}", b.core);
+
+    let mut b = security_unanswered(true);
+    b.connected();
+    b.subscribed();
+    let due = b.when(|op| matches!(op, Op::RequestSecurity(_)))[0] + u64::from((CAPABILITIES.op_deadline)(OpKind::RequestSecurity).0) + 1_000;
+    while b.now.0 < due {
+        assert!(securing(&b), "{:?}", b.now);
+        b.reading(60);
+        b.run_to((b.now.0 + 1_000).min(due));
+    }
+    assert!(!securing(&b));
+    assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
 }
 
 // --- Found in review ---

@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::mem::{discriminant, Discriminant};
 
-use wrist_ble::{Instant, Millis, Op, OpKind, Reason};
+use wrist_ble::{AdvParams, ConnHandle, Instant, Millis, Op, OpKind, Reason};
 use wrist_ble::policy::chip::Chip;
 use wrist_ble::policy::engine::Core;
 use wrist_ble::policy::invariants::{COMMANDS_PER_MINUTE, CONVERGE_AFTER, REACHABLE_GAP, REACHABLE_SHARE_PERCENT, REACHABLE_WINDOW, STATUS_WITHIN};
@@ -28,9 +28,10 @@ pub struct Checks {
     /// Since when the status has contradicted the truth, by what it claims.
     wrong_since: Option<(Instant, &'static str)>,
     disturbed: Instant,
-    /// When the latest of the phones' links on air came up, and how many there are.
-    phone_up: Option<Instant>,
-    phones: usize,
+    /// The advertising last planned, and when a plan last changed it.
+    planned: Option<(Option<AdvParams>, Instant)>,
+    /// The phones' links on air, and when each came up.
+    phones: Vec<(ConnHandle, Instant)>,
     /// The state as the last step left it, and when.
     before: Option<(State, Instant)>,
 }
@@ -91,7 +92,7 @@ impl Checks {
                         }
                     }
                     let central = matches!(op, Op::Connect(..) | Op::Scan(Some(_)));
-                    if central && self.phone_up.is_some_and(|up| at.since(up) < SETTLE) {
+                    if central && self.phones.iter().any(|&(_, up)| at.since(up) < SETTLE) {
                         return Err(format!("phone first: {op:?} within the settle window"));
                     }
                 }
@@ -99,6 +100,7 @@ impl Checks {
                 Note::CentralInUpdate(l) => return Err(format!("phone first: a central start during the update on {l:?}")),
                 Note::LinkDown { reason, .. } if reason == Reason::CONN_TERMINATED_DUE_TO_MIC_FAILURE => return Err("security order: MIC failure".into()),
                 Note::LinkDown { reason, .. } if reason == Reason::INSTANT_PASSED => return Err("phone first: instant passed".into()),
+                Note::LinkDown { link, .. } => self.phones.retain(|&(l, _)| l != link),
                 _ => {}
             }
         }
@@ -109,13 +111,8 @@ impl Checks {
         if self.commands.len() > COMMANDS_PER_MINUTE as usize {
             return Err(format!("bounded effort: {} commands in a minute", self.commands.len()));
         }
-        let phones = fake.phone_links().count();
-        if phones > self.phones {
-            self.phone_up = Some(now);
-        } else if phones == 0 {
-            self.phone_up = None;
-        }
-        self.phones = phones;
+        let up = |l| self.phones.iter().find(|&&(held, _)| held == l).map_or(now, |&(_, up)| up);
+        self.phones = fake.phone_links().map(|(l, _)| (l, up(l))).collect();
         if let Some(p) = core.pending().into_iter().chain(core.passed()).find(|p| now > p.deadline + Millis(1_000)) {
             return Err(format!("nothing silent: {:?} past its deadline", p.op));
         }
@@ -155,12 +152,14 @@ impl Checks {
     }
 
     /// Left alone, the radio reaches the plan, and the core knows it.
-    fn converges(&self, core: &Core<'_>, fake: &Fake, now: Instant) -> Result<(), String> {
-        let still = now.since(self.disturbed.max(core.settled_since));
+    fn converges(&mut self, core: &Core<'_>, fake: &Fake, now: Instant) -> Result<(), String> {
+        let planned = core.target().activities.advertising;
+        let replanned = self.planned.map_or(Instant(0), |(was, at)| if was == planned { at } else { now });
+        self.planned = Some((planned, replanned));
+        let still = now.since(self.disturbed.max(core.settled_since).max(replanned));
         if still < CONVERGE_AFTER || !fake.ready() || core.state.plan != PlanHealth::Ok {
             return Ok(());
         }
-        let planned = core.target().activities.advertising;
         let observed = core.state.radio.advertising;
         let truth = fake.activities().advertising;
         if planned != observed || observed != truth {

@@ -237,6 +237,35 @@ fn a_central_start_may_not_come_before_the_phone_has_settled() {
     assert!(e.starts_with("phone first: Scan"), "{e}");
 }
 
+/// A second phone comes and goes beside the first, whose link came up `held` before the second's in
+/// the checks' view, and the watch starts a scan as the second's ends.
+fn scan_after_a_second_phone(held: Millis) -> Result<(), String> {
+    let mut s = phone_up();
+    let mut c = Checks::default();
+    let up = s.now;
+    c.after(&s.core, &s.fake, up)?;
+    let second = s.fake.phone_joins(Phone::new(Os::Android, 2));
+    s.run_for(Millis::secs(1));
+    assert_eq!(s.fake.phone_links().count(), 2);
+    c.after(&s.core, &s.fake, up + held)?;
+    s.fake.phone_leaves(second);
+    s.run_for(Millis(100));
+    assert_eq!(s.fake.phone_links().count(), 1);
+    s.fake.notes.push((up + held + MS, Note::Submitted { op: scan(), accepted: true }));
+    c.after(&s.core, &s.fake, up + held + MS)
+}
+
+#[test]
+fn a_phone_that_left_has_no_settling_left_to_wait_for() {
+    scan_after_a_second_phone(SETTLE).unwrap();
+}
+
+#[test]
+fn a_phone_that_stays_settles_whoever_leaves() {
+    let e = scan_after_a_second_phone(Millis(SETTLE.0 - 2)).unwrap_err();
+    assert!(e.starts_with("phone first: Scan"), "{e}");
+}
+
 /// Checks at `t`, once every note so far is a minute old, after `n` commands at `t`.
 fn commands(n: u32) -> Result<(), String> {
     let mut b = Bench::new();

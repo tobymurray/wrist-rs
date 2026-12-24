@@ -17,6 +17,11 @@ fn link() -> ConnHandle {
     ConnHandle::new(0x801)
 }
 
+/// A second phone's link.
+fn other() -> ConnHandle {
+    ConnHandle::new(0x802)
+}
+
 /// What `BlueZ` opens a link with: 30 ms, no latency.
 const OPENED: LinkParams = LinkParams { interval: Duration::from_u16(24), latency: 0, timeout: Duration::from_u16(500) };
 /// The battery ask, as a phone that takes it reports it.
@@ -408,7 +413,7 @@ fn the_centrals_answer_ends_nothing_but_the_ask() {
     assert_eq!(out.op, Some(Op::RequestSecurity(link())));
     b.accept();
     b.at(6_200, Input::Radio(RadioEvent::ParamsAnswered { link: link(), accepted: false }));
-    assert!(b.core.pending().is_some(), "the security request still on air");
+    assert!(securing(&b), "the security request still on air");
 }
 
 /// A failed update counts once; an update of another link is not the phone's.
@@ -556,11 +561,10 @@ fn a_phone_that_answers_the_ask_with_its_own_is_not_asked_again() {
     assert_eq!(asks(&b.run_to(120_000)), 0);
 }
 
-/// An answer to the chip's own procedure goes out past an operation on air: the rebond a lost
-/// bond needs passes the security request waiting on it, and nothing asks for parameters before
-/// the link is encrypted.
+/// The rebond a lost bond needs goes out beside the security request waiting on it, and nothing
+/// asks for parameters before the link is encrypted.
 #[test]
-fn an_answer_passes_a_pending_security_request() {
+fn a_rebond_goes_out_beside_a_security_request() {
     let mut b = Bench::new(battery());
     b.phone_up(1_000);
     assert_eq!(b.at(2_600, Input::Tick).op, None);
@@ -569,7 +573,8 @@ fn an_answer_passes_a_pending_security_request() {
     b.accept();
     let out = b.at(6_100, Input::Radio(RadioEvent::BondLost));
     assert_eq!(out.op, Some(Op::AllowRebond(link())), "{out:?}");
-    b.accept();
+    let id = b.accept();
+    assert_eq!(b.at(6_101, Input::Radio(RadioEvent::Done(id, Ok(Outcome::Done)))).op, None);
     let out = b.at(6_400, Input::Radio(RadioEvent::Encryption { link: link(), on: Ok(true) }));
     assert!(matches!(out.op, Some(Op::UpdateParams(l, _)) if l == link()), "{out:?}");
 }
@@ -834,6 +839,10 @@ fn pending(b: &Bench) -> Option<Op> {
     b.core.pending().map(|p| p.op)
 }
 
+fn securing(b: &Bench) -> bool {
+    b.core.passed().any(|p| p.op == Op::RequestSecurity(link()))
+}
+
 /// A central's link ends a connection on air, and nothing else.
 #[test]
 fn a_central_link_ends_only_a_connection() {
@@ -858,9 +867,9 @@ fn security_events_end_the_security_request_alone() {
         b.phone_up(1_000);
         assert_eq!(b.at(6_000, Input::Tick).op, Some(Op::RequestSecurity(link())));
         b.accept();
-        assert_eq!(pending(&b), Some(Op::RequestSecurity(link())));
+        assert!(securing(&b));
         b.at(6_500, Input::Radio(end));
-        assert_eq!(pending(&b), None, "{end:?}");
+        assert!(!securing(&b), "{end:?}");
     }
 }
 
@@ -1043,20 +1052,28 @@ fn no_wake_is_named_for_an_ask_that_cannot_go() {
     assert_eq!(tick(&mut b, at + 2_001).next, None);
 }
 
-/// A security request on air with a rebond's answer gone out past it.
+/// One phone's parameter ask on air, and a rebond's answer gone out past it to another that
+/// answered the watch's security request by pairing.
 fn answer_passed() -> (Bench, OpId) {
-    let mut b = Bench::new(battery());
-    b.phone_up(1_000);
-    assert_eq!(b.at(6_000, Input::Tick).op, Some(Op::RequestSecurity(link())));
+    let mut b = asked_on_battery();
     b.accept();
-    let out = b.at(6_100, Input::Radio(RadioEvent::BondLost));
-    assert_eq!(out.op, Some(Op::AllowRebond(link())), "{out:?}");
+    b.at(1_300, Input::Radio(RadioEvent::LinkUp { link: other(), role: LeConnRole::Peripheral, peer: PeerAddr { kind: AddrKind::PUBLIC, ..phone() }, params: Some(OPENED) }));
+    let out = b.at(6_300, Input::Tick);
+    assert_eq!(out.op, Some(Op::RequestSecurity(other())), "{out:?}");
+    b.accept();
+    let out = b.at(6_350, Input::Radio(RadioEvent::BondLost));
+    assert_eq!(out.op, Some(Op::AllowRebond(other())), "{out:?}");
     let id = b.accept();
-    assert_eq!(b.core.passed().map(|p| p.op).collect::<Vec<_>>(), [Op::AllowRebond(link())]);
-    assert_eq!(b.core.pending().map(|p| p.op), Some(Op::RequestSecurity(link())));
+    assert_eq!(b.core.passed().map(|p| p.op).collect::<Vec<_>>(), [Op::RequestSecurity(other()), Op::AllowRebond(other())]);
+    assert!(matches!(pending(&b), Some(Op::UpdateParams(..))), "{:?}", pending(&b));
     let kept = format!("{:?}", b.core);
-    assert!(kept.contains("passed: [Some((Pending") && kept.contains("RequestSecurity"), "{kept}");
+    assert!(kept.contains("passed: [Some((Pending") && kept.contains("AllowRebond"), "{kept}");
     (b, id)
+}
+
+/// How many rebonds the core follows beside the operation on air.
+fn rebonds(b: &Bench) -> usize {
+    b.core.passed().filter(|p| p.op == Op::AllowRebond(other())).count()
 }
 
 /// Answers go out past the operation on air only while there is room to follow them; the rest
@@ -1066,17 +1083,39 @@ fn answers_past_an_operation_wait_for_room_to_follow_them() {
     let (mut b, _) = answer_passed();
     let mut ids = Vec::new();
     for h in 2..20u16 {
-        let out = b.at(6_200, Input::Radio(RadioEvent::PeerParamRequest { link: ConnHandle::new(h), range: wrist_ble::ParamRange { interval_min: Duration::from_u16(6), interval_max: Duration::from_u16(6), latency: 0, timeout: Duration::from_u16(500) } }));
+        let out = b.at(6_400, Input::Radio(RadioEvent::PeerParamRequest { link: ConnHandle::new(h), range: wrist_ble::ParamRange { interval_min: Duration::from_u16(6), interval_max: Duration::from_u16(6), latency: 0, timeout: Duration::from_u16(500) } }));
         if out.op.is_none() {
             break;
         }
         ids.push(b.accept());
     }
-    let room = ids.len() + 1;
+    let room = ids.len() + 2;
     assert_eq!(b.core.passed().count(), room);
-    assert_eq!(b.at(6_300, Input::Tick).op, None, "no room");
-    let out = b.at(6_400, Input::Radio(RadioEvent::Done(ids[0], Ok(Outcome::Done))));
+    assert_eq!(b.at(6_500, Input::Tick).op, None, "no room");
+    let out = b.at(6_600, Input::Radio(RadioEvent::Done(ids[0], Ok(Outcome::Done))));
     assert!(matches!(out.op, Some(Op::AnswerParamRequest(..))), "{out:?}");
+}
+
+/// Room is wanted even with nothing holding the radio.
+#[test]
+fn a_security_request_waits_for_room_to_follow_it() {
+    let other = other();
+    let mut b = asked_on_battery();
+    let ask = b.accept();
+    b.at(2_000, Input::Radio(RadioEvent::LinkUp { link: other, role: LeConnRole::Peripheral, peer: PeerAddr { kind: AddrKind::PUBLIC, ..phone() }, params: Some(OPENED) }));
+    let range = wrist_ble::ParamRange { interval_min: Duration::from_u16(6), interval_max: Duration::from_u16(6), latency: 0, timeout: Duration::from_u16(500) };
+    let mut ids = Vec::new();
+    while b.at(6_900, Input::Radio(RadioEvent::PeerParamRequest { link: ConnHandle::new(0x10), range })).op.is_some() {
+        ids.push(b.accept());
+        assert!(ids.len() < 20, "room without end");
+    }
+    let answered = b.at(6_950, Input::Radio(RadioEvent::Done(ids.remove(0), Ok(Outcome::Done))));
+    assert!(matches!(answered.op, Some(Op::AnswerParamRequest(..))), "{answered:?}");
+    b.accept();
+    b.at(7_000, Input::Tick);
+    assert_eq!(b.at(7_100, Input::Radio(RadioEvent::Done(ask, Ok(Outcome::Done)))).op, None, "no room");
+    let out = b.at(7_200, Input::Radio(RadioEvent::Done(ids[0], Ok(Outcome::Done))));
+    assert_eq!(out.op, Some(Op::RequestSecurity(other)), "{out:?}");
 }
 
 /// An answer that passed the operation on air is followed to its outcome: its failure counts.
@@ -1084,36 +1123,36 @@ fn answers_past_an_operation_wait_for_room_to_follow_them() {
 fn an_answer_that_passed_is_followed_to_its_outcome() {
     let (mut b, id) = answer_passed();
     let failed = b.core.counters.failed;
-    b.at(6_200, Input::Radio(RadioEvent::Done(id, Err(Failure { kind: FailureKind::Spent, native: 0x5A }))));
+    b.at(6_400, Input::Radio(RadioEvent::Done(id, Err(Failure { kind: FailureKind::Spent, native: 0x5A }))));
     assert_eq!(b.core.counters.failed, failed + 1);
-    assert_eq!(b.core.passed().count(), 0);
-    assert_eq!(b.core.pending().map(|p| p.op), Some(Op::RequestSecurity(link())), "the request on air is not its outcome's");
+    assert_eq!(rebonds(&b), 0);
+    assert!(matches!(pending(&b), Some(Op::UpdateParams(..))), "the ask on air is not its outcome's");
     let (mut b, id) = answer_passed();
-    b.at(6_200, Input::Radio(RadioEvent::Done(id, Ok(Outcome::Done))));
-    assert_eq!((b.core.counters.failed, b.core.passed().count()), (failed, 0));
+    b.at(6_400, Input::Radio(RadioEvent::Done(id, Ok(Outcome::Done))));
+    assert_eq!((b.core.counters.failed, rebonds(&b)), (failed, 0));
 }
 
 /// One that never ends is ended at its deadline and a second's grace, which the core wakes for.
 #[test]
 fn an_answer_that_passed_and_never_ends_times_out() {
     let (mut b, _) = answer_passed();
-    let due = Instant(6_100) + (CAPABILITIES.op_deadline)(wrist_ble::OpKind::AllowRebond) + wrist_ble::Millis(1_000);
+    let due = Instant(6_350) + (CAPABILITIES.op_deadline)(wrist_ble::OpKind::AllowRebond) + wrist_ble::Millis(1_000);
     let next = b.core.step(b.now, Input::Tick).next.expect("a wake");
     assert!(next <= due, "{next:?} after {due:?}");
     b.at(due.0 - 1, Input::Tick);
-    assert_eq!((b.core.passed().count(), b.core.counters.timed_out), (1, 0));
+    assert_eq!((rebonds(&b), b.core.counters.timed_out), (1, 0));
     b.at(due.0, Input::Tick);
-    assert_eq!((b.core.passed().count(), b.core.counters.timed_out), (0, 1));
+    assert_eq!((rebonds(&b), b.core.counters.timed_out), (0, 1));
 }
 
 /// Its link going ends it, as the link's end and not a failure.
 #[test]
 fn an_answer_that_passed_ends_with_its_link() {
     let (mut b, id) = answer_passed();
-    b.at(6_200, Input::Radio(RadioEvent::LinkDown { link: link(), reason: Reason::CONN_TIMEOUT }));
-    assert_eq!(b.core.passed().count(), 0);
+    b.at(6_400, Input::Radio(RadioEvent::LinkDown { link: other(), reason: Reason::CONN_TIMEOUT }));
+    assert_eq!(rebonds(&b), 0);
     let failed = b.core.counters.failed;
-    b.at(6_300, Input::Radio(RadioEvent::Done(id, Err(Failure { kind: FailureKind::NotConnected, native: 0x02 }))));
+    b.at(6_500, Input::Radio(RadioEvent::Done(id, Err(Failure { kind: FailureKind::NotConnected, native: 0x02 }))));
     assert_eq!(b.core.counters.failed, failed, "ended already");
 }
 
@@ -1319,8 +1358,8 @@ fn a_hang_up_never_answered_times_out_past_the_longest_supervision_timeout() {
     assert_eq!(b.core.counters.timed_out, 1);
 }
 
-/// A security request asked again while the first waits beside another link's operation goes out
-/// beside it, so the one outcome answers both.
+/// A security request asked again while the first waits beside another link's operation waits for
+/// it, and the one outcome answers both.
 #[test]
 fn a_security_request_asked_again_is_answered_by_the_first_ones_outcome() {
     use wrist_ble::{LinkStatus, PairingEvent, PairingStep};
@@ -1336,7 +1375,7 @@ fn a_security_request_asked_again_is_answered_by_the_first_ones_outcome() {
     assert_eq!(b.at(6_000, Input::Tick).op, Some(Op::RequestSecurity(link())));
     b.accept();
     b.at(7_000, Input::Snapshot(Ok(Snapshot { at: Instant(7_000), links, advertising: false, scanning: false, initiating: false, anchor: None })));
-    assert_eq!(b.run_to(12_900), [Op::RequestSecurity(link())]);
+    assert_eq!(b.run_to(12_900), []);
     let mut after = Vec::new();
     for (ms, input) in [
         (13_000, Input::Radio(RadioEvent::Pairing(PairingEvent { link: link(), step: PairingStep::Complete }))),
@@ -1352,8 +1391,8 @@ fn a_security_request_asked_again_is_answered_by_the_first_ones_outcome() {
     assert!(!after.contains(&Op::RequestSecurity(link())), "a security request after the pairing completed: {after:?}");
 }
 
-/// A security request asked again while the first holds the radio waits in the queue, and the
-/// first one's outcome, either first, answers it too.
+/// A security request asked again while the first is in flight waits in the queue, and the
+/// first one's outcome, pairing or encryption first, answers it too.
 #[test]
 fn a_security_request_queued_behind_its_own_is_answered_by_that_ones_outcome() {
     use wrist_ble::{LinkStatus, PairingEvent, PairingStep};

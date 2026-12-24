@@ -7,10 +7,10 @@ use core::mem::discriminant;
 use common::*;
 use proptest::prelude::*;
 use wrist_ble::{FailureKind, Instant, Millis, PairingStep, Reason};
-use wrist_ble::policy::peripheral::{fresh_for, Ctx, Event, Peripheral, Stage, StopReason, GIVE_UP};
+use wrist_ble::policy::peripheral::{fresh_for, Ctx, Event, Peripheral, Stage, StopReason, GIVE_UP, UNSTABLE_WINDOW};
 use wrist_ble::policy::phone::{self, PhoneLink, Security};
 use wrist_ble::policy::plan::Conflict;
-use wrist_ble::policy::profile::{Contact, Profile, Reading};
+use wrist_ble::policy::profile::{Contact, Profile, Reading, Silence, CONCEPT2, HEART_RATE};
 use wrist_ble::policy::status::{peer_state, status, PeerState, PhoneStatus, HIDE_AFTER};
 
 const SAMPLE: Millis = Millis(100);
@@ -114,12 +114,15 @@ fn event(step: Step, p: &Peripheral, readings: bool) -> Option<Event> {
     })
 }
 
-/// Drives a peripheral that links but never delivers a reading through `trace`.
-fn never_delivers(trace: &[Step]) -> Result<(), TestCaseError> {
-    let c = ctx(&HR);
+/// Drives a peripheral that links but never delivers a reading through `trace`, the bound of an
+/// idle sensor counted from its last steady link's loss.
+fn never_delivers(profile: &'static Profile, trace: &[Step]) -> Result<(), TestCaseError> {
+    let c = ctx(profile);
+    let idle = profile.silence == Silence::Idle;
     let mut p = Peripheral::default().step(&c, t(0), Event::Want);
     let mut now = t(0);
-    let limit = t(0) + GIVE_UP + Millis::secs(26);
+    let mut from = t(0);
+    let mut lost: Option<Instant> = None;
     for &step in trace {
         if matches!(p.stage, Stage::Stopped(_)) {
             break;
@@ -130,8 +133,20 @@ fn never_delivers(trace: &[Step]) -> Result<(), TestCaseError> {
         let delivered = match event(step, &p, false) {
             Some(Event::Busy(_) | Event::Unwant | Event::Retry | Event::Want) | None => false,
             Some(e) => {
+                let was = p.stage;
                 p = p.step(&c, now, e);
-                true
+                match (was, e) {
+                    (Stage::Linked { .. }, Event::LinkDown(_, Reason::CONN_FAILED_SYNCHRONIZATION_TIMEOUT)) => {}
+                    (Stage::Linked { .. } | Stage::Live { .. }, Event::LinkDown(..)) | (Stage::Live { .. }, Event::Broken) => {
+                        let steady = lost.replace(now).is_none_or(|l| now.since(l) >= UNSTABLE_WINDOW);
+                        if idle && steady && matches!(was, Stage::Live { .. }) {
+                            from = now;
+                        }
+                    }
+                    _ => {}
+                }
+                // An idle sensor's link broken off past the limit is still to be hung up.
+                !(idle && matches!((was, e), (Stage::Live { .. }, Event::Broken)))
             }
         };
         // A drop ends when the chip says so, which a step the trace discards puts off: past the
@@ -139,11 +154,30 @@ fn never_delivers(trace: &[Step]) -> Result<(), TestCaseError> {
         let reached = match p.stage {
             Stage::Stopped(_) => true,
             Stage::Dropping { .. } => !delivered,
+            Stage::Live { .. } => idle,
             _ => false,
         };
-        prop_assert!(reached || now <= limit, "{p:?} at {now:?}");
+        prop_assert!(reached || now <= from + GIVE_UP + Millis::secs(26), "{}: {p:?} at {now:?}", profile.kind.key());
     }
     Ok(())
+}
+
+/// An idle sensor's link that breaks past the give-up, having broken before: hung up, and not
+/// sought again.
+#[test]
+fn an_unsteady_link_that_breaks_past_the_give_up_is_not_sought_again() {
+    let c = ctx(&CONCEPT2);
+    let mut p = Peripheral::default().step(&c, t(0), Event::Want);
+    let up = |p: Peripheral, ms| [Event::LinkUp(sensor()), Event::Secured(true), Event::Discovered(true), Event::Subscribed(true)].into_iter().fold(p, |p, e| p.step(&c, t(ms), e));
+    for ms in [100_000, 250_000] {
+        p = up(p, ms - 1_000).step(&c, t(ms), Event::Broken).step(&c, t(ms + 100), Event::LinkDown(sensor(), Reason::CONN_TERMINATED_BY_LOCAL_HOST));
+    }
+    p = up(p, 390_000);
+    assert!(matches!(p.stage, Stage::Live { .. }), "{p:?}");
+    p = p.step(&c, t(420_000), Event::Broken);
+    assert!(matches!(p.stage, Stage::Dropping { .. }), "{p:?}");
+    p = p.step(&c, t(420_100), Event::LinkDown(sensor(), Reason::CONN_TERMINATED_BY_LOCAL_HOST));
+    assert!(matches!(p.stage, Stage::Stopped(_)), "{p:?}");
 }
 
 /// A link set up and failed just before the give-up, whose drop the chip ends only after a
@@ -160,7 +194,7 @@ fn a_drop_that_ends_past_the_give_up_is_not_sought_again() {
         step(2_000, 50, 0),
         step(1_000, 50, 0),
     ]);
-    never_delivers(&trace).unwrap();
+    never_delivers(&HEART_RATE, &trace).unwrap();
 }
 
 proptest! {
@@ -186,7 +220,8 @@ proptest! {
 
     #[test]
     fn a_peripheral_that_never_delivers_stops_in_bounded_time(trace in steps(2_000)) {
-        never_delivers(&trace)?;
+        never_delivers(&HEART_RATE, &trace)?;
+        never_delivers(&CONCEPT2, &trace)?;
     }
 
     #[test]
