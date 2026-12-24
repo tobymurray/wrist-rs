@@ -982,7 +982,9 @@ fn chip<'d>(
         rst,
         Now,
     );
-    driver.tell_writes(|p| trace::packet(trace::Dir::ToChip, p));
+    driver.tell_writes(|p| {
+        trace::packet(trace::Dir::ToChip, p);
+    });
     driver
 }
 
@@ -2315,6 +2317,7 @@ impl Link<'_> {
         self.show();
         let now = now_ms();
         let s = self.shadow.status(now);
+        self.picker_follow(&s);
         TALLY.lock(|t| t.set(Maybe::Full(self.shadow.core_tally())));
         let was = page_phone().ask();
         shown(&s, now);
@@ -2585,21 +2588,16 @@ impl Link<'_> {
         self.shadow.phone_slot(link).is_some()
     }
 
-    /// Whether the search for the sensor wanted in `slot` has stopped, as `Stage::stopped` has it.
-    fn stopped(&self, slot: usize) -> bool {
-        self.shadow.state().peers[slot].and_then(|p| p.machine.stage.stopped()).is_some()
-    }
-
     /// `hr`: the heart-rate strap chosen, let go, tried again, or shown.
     async fn hr(&mut self, hr: Hr) {
         let want = match hr {
             Hr::Show => return self.show_hr(),
             Hr::Retry => {
-                if !self.stopped(STRAP_SLOT) {
-                    return self.uart.write_line("[ble] hr: not stopped, so nothing to retry");
+                let at = trace::packet(trace::Dir::PeerRetry, &[u8::try_from(STRAP_SLOT).unwrap_or(u8::MAX)]);
+                if !self.shadow.retry(at, STRAP_SLOT) {
+                    self.uart.write_line("[ble] hr: not stopped, so nothing to retry");
                 }
-                trace::packet(trace::Dir::PeerRetry, &[u8::try_from(STRAP_SLOT).unwrap_or(u8::MAX)]);
-                return self.shadow.retry(now_ms(), STRAP_SLOT);
+                return;
             }
             Hr::Off => None,
             Hr::Want(a) => Some(wrist_logic::pages::Target::HeartRate.want(wrist_ble::PeerAddr { kind: a.kind, addr: a.addr })),

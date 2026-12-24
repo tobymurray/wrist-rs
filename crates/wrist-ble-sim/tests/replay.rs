@@ -313,6 +313,18 @@ fn a_record_the_replay_cannot_read_is_not_the_chips() {
     }
 }
 
+/// A traced retry the core refuses is nothing to the replay.
+#[test]
+fn a_refused_retry_replays_as_nothing() {
+    let without = replay(&fixture("bluez-cable.log"));
+    for slot in ["00", "01", "02"] {
+        let capture = fixture("bluez-cable.log").replacen("\n17.234 == ", &format!("\n11.900 [trace] 669100 p {slot}\n17.234 == "), 1);
+        let r = replay(&capture);
+        assert_eq!((r.unreadable_records, r.disagreements()), (0, Vec::<String>::new()), "{slot}\n{}", r.render(false));
+        assert_eq!(r.core_ops, without.core_ops, "{slot}");
+    }
+}
+
 /// `first`, then `then` as if the watch had reset `gap_ms` after it: `then`'s host times carry
 /// on from `first`'s, and its chip's milliseconds are its own.
 fn after_a_reset(first: &str, between: &[&str], then: &str, gap_ms: u64) -> String {

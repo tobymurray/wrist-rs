@@ -604,10 +604,22 @@ impl<O: Observer> Shadow<O> {
         self.feed(Input::RetryRadio);
     }
 
-    /// The user asked to try the stopped peripheral in `slot` again.
-    pub fn retry(&mut self, at: Instant, slot: usize) {
+    /// The user asked to try the stopped peripheral in `slot` again, answered once the clock is at
+    /// `at`: whether the core took it.
+    #[must_use]
+    pub fn retry(&mut self, at: Instant, slot: usize) -> bool {
         self.advance(at);
-        self.feed(Input::Retry(slot));
+        let stopped = self.stopped(slot);
+        if stopped {
+            self.feed(Input::Retry(slot));
+        }
+        stopped
+    }
+
+    /// Whether the search for the peripheral in `slot` has stopped as of the last step, so a retry
+    /// would act.
+    fn stopped(&self, slot: usize) -> bool {
+        self.state().peers.get(slot).copied().flatten().is_some_and(|p| p.machine.stage.stopped().is_some())
     }
 
     /// What the planner last asked the radio for.

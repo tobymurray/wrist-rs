@@ -49,7 +49,7 @@ fn changing(f: impl FnOnce(&mut Picker<Address>)) {
 
 /// The picker open for `target`, from its page, and its scan asked for.
 pub fn open(target: Target) {
-    PICKER.lock(|p| *p.borrow_mut() = Maybe::Full((target, Picker::open(None, false))));
+    PICKER.lock(|p| *p.borrow_mut() = Maybe::Full((target, Picker::open())));
     if REQUESTS.try_send(Request::PickerScan).is_err() {
         ended(true);
     }
@@ -169,9 +169,9 @@ fn view_of(target: Target, p: &Picker<Address>) -> View {
 }
 
 impl Link<'_> {
-    /// The picker's scan, the sensor chosen now for its target marked; a scan already running
-    /// feeds it instead.
-    pub(super) fn picker_scan(&mut self) {
+    /// The open picker kept to the sensor chosen now for its target and whether `status` says it
+    /// has stopped.
+    pub(super) fn picker_follow(&self, status: &super::CoreStatus) {
         let Some(target) = target() else { return };
         let slot = target.slot();
         let chosen = self.shadow.goals().peripherals[slot].map(|w| {
@@ -180,12 +180,20 @@ impl Link<'_> {
             let name = CHOSEN.lock(|c| c.borrow()[slot].filter(|&(c, _)| c == a).map(|(_, n)| n)).unwrap_or_default();
             (a, name)
         });
-        let stopped = self.stopped(slot);
+        let stopped = status.peers[slot].is_some_and(|p| p.state.stopped());
+        changing(|p| p.follow(chosen, stopped));
+    }
+
+    /// The picker's scan, the sensor chosen now for its target marked; a scan already running
+    /// feeds it instead.
+    pub(super) fn picker_scan(&mut self) {
+        let Some(target) = target() else { return };
         PICKER.lock(|p| {
             if let Some((_, p)) = p.borrow_mut().as_mut() {
-                *p = Picker::open(chosen, stopped);
+                *p = Picker::open();
             }
         });
+        self.picker_follow(&self.shadow.status(super::now_ms()));
         crate::redraw(Page::Picker(target));
         if self.shadow.goals().scan.is_none() {
             self.scan_request(PICKER_SCAN_S, None);

@@ -75,8 +75,9 @@ pub(super) fn snapshot(s: Option<&wrist_ble::Snapshot>) {
     packet(Dir::Snapshot, &bytes[..len]);
 }
 
-pub(super) fn packet(dir: Dir, p: &[u8]) {
-    push(dir.kind(), p);
+/// The time the record was stamped with, for the input it records to be fed at.
+pub(super) fn packet(dir: Dir, p: &[u8]) -> wrist_ble::Instant {
+    push(dir.kind(), p)
 }
 
 /// One of the shadow's records of the core ([`wrist_bluenrg2::shadow::kept_record`]).
@@ -84,7 +85,7 @@ pub(super) fn kept(kind: u8, p: &[u8]) {
     push(kind, p);
 }
 
-fn push(kind: u8, p: &[u8]) {
+fn push(kind: u8, p: &[u8]) -> wrist_ble::Instant {
     let ms = Instant::now().as_millis();
     let keep = record::kept(kind, p);
     RECORDS.lock(|r| r.borrow_mut().push_kept(ms, kind, p, keep));
@@ -97,7 +98,7 @@ fn push(kind: u8, p: &[u8]) {
             let _ = write!(line, "[ble] trace lines dropped {dropped}\r\n");
             if !crate::console::usb_only(line.bytes()) {
                 DROPPED.fetch_add(1, Ordering::Relaxed);
-                return;
+                return wrist_ble::Instant(ms);
             }
             DROPPED.fetch_sub(dropped, Ordering::Relaxed);
         }
@@ -108,6 +109,7 @@ fn push(kind: u8, p: &[u8]) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
         }
     }
+    wrist_ble::Instant(ms)
 }
 
 /// Trace lines the USB host has not had since it was last told how many.
