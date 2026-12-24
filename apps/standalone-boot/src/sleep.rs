@@ -92,6 +92,9 @@ pub async fn command(text: &str, uart: Uart) {
     uart.write_str(" stop_ms="); uart.write_u32(ticks_ms(&STOP_TICKS));
     uart.pace().await;
     uart.write_str(" restore_ms="); uart.write_u32(ticks_ms(&RESTORE_TICKS));
+    let exits = u64::from(STOP1.load(Ordering::Relaxed)) + u64::from(STOP2.load(Ordering::Relaxed));
+    let restore_us = (u64::from(RESTORE_TICKS.load(Ordering::Relaxed)) * 1_000_000 / embassy_time::TICK_HZ).checked_div(exits);
+    uart.write_str(" restore_us_per_wake="); uart.write_u32(restore_us.map_or(0, |us| u32::try_from(us).unwrap_or(u32::MAX)));
     uart.write_str(" sleeps="); uart.write_u32(SLEEPS.load(Ordering::Relaxed));
     uart.write_str(" sleep_ms="); uart.write_u32(ticks_ms(&SLEEP_TICKS));
     let holds = HOLDS.load(Ordering::Relaxed);
