@@ -103,7 +103,7 @@ impl<'a> Volume<'a> {
             if r.commit.fit_len == 0 {
                 continue;
             }
-            if n >= table.len() {
+            if n >= table.len() && n > 0 {
                 table.rotate_left(1);
                 n = n.saturating_sub(1);
             }

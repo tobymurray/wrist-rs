@@ -230,3 +230,12 @@ fn reads_of_any_length_agree() {
     assert!(block_on(r.volume.read(&mut r.archive, end - 1, &mut [Sector::ZERO; 2])).is_err());
     assert!(block_on(r.volume.read(&mut r.archive, u32::MAX, &mut [Sector::ZERO])).is_err());
 }
+
+#[test]
+fn a_table_of_no_files_is_an_empty_folder() {
+    let mut archive = archive(100, 4, &[5000, 9000]);
+    let volume = block_on(Volume::open(&mut archive, &mut [], sport)).unwrap();
+    assert_eq!(volume.files(), 0);
+    let mut r = Reader { volume, archive };
+    assert_eq!(r.files(), (BTreeMap::new(), 2));
+}
