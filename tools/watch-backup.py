@@ -251,10 +251,15 @@ def load(folder):
     try:
         with open(os.path.join(folder, MANIFEST)) as f:
             m = json.load(f)
+        size = SECTORS[m['region']] * SECTOR
+        good = (m['size'] == size and m['chunk'] == CHUNK and len(m['chunks']) == len(list(chunks(size)))
+                and all(key in m for key in ('taken', 'second_read'))
+                and all(key in m['drive'] for key in ('vendor', 'product', 'serial')))
     except FileNotFoundError:
         raise Refused(f'{folder} holds no finished backup')
-    size = SECTORS.get(m.get('region'), 0) * SECTOR
-    if not size or m['size'] != size or m['chunk'] != CHUNK or len(m['chunks']) != len(list(chunks(size))):
+    except (ValueError, LookupError, TypeError):
+        good = False
+    if not good:
         raise Refused(f'{folder}: its manifest is not one of this tool\'s')
     return m
 
@@ -268,11 +273,15 @@ def journal(path, identity):
     line is dropped."""
     if not os.path.exists(path):
         return []
-    with open(path) as f:
-        lines = f.read().split('\n')[:-1]
-    if not lines:
-        return []
-    if json.loads(lines[0]) != identity:
+    try:
+        with open(path) as f:
+            lines = f.read().split('\n')[:-1]
+        if not lines:
+            return []
+        was = json.loads(lines[0])
+    except ValueError:
+        raise Refused(f'{path} is damaged; use another folder')
+    if was != identity:
         raise Refused(f'{path} is of another drive or region; use another folder')
     return lines[1:]
 
