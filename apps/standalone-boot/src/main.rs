@@ -417,7 +417,7 @@ fn main() -> ! {
     modules::read_at_boot(modules::Slot::Link2, &mut sensor_bus, uart);
     uart.flush();
 
-    let usb = usb_console(uart, hse_ok, p.USB_OTG_HS, p.PA12, p.PA11, p.RCC);
+    let (usb, usb_up) = usb_console(uart, hse_ok, p.USB_OTG_HS, p.PA12, p.PA11, p.RCC);
     let flash = update::init(p.FLASH);
     uart.write_str("[12] flash shared; loader state ");
     uart.write_str(update::state_name(flash));
@@ -477,9 +477,7 @@ fn main() -> ! {
             usart: p.USART2, tx: p.PA2, rx: p.PA3, en: gnss_en, wake: gnss_wake,
             tx_dma: p.GPDMA1_CH4, rx_dma: p.GPDMA1_CH5,
         }).unwrap());
-        if let Some(pins) = usb {
-            tasks.usb.spawn(console::service(pins, flash).unwrap());
-        }
+        tasks.usb.spawn(console::service(usb, usb_up, flash).unwrap());
         tasks.console.spawn(console::commands(flash).unwrap());
         #[cfg(feature = "ble")]
         tasks.ble.spawn(
@@ -602,37 +600,33 @@ fn lse_reaches_peripherals(ls: &rcc::LsConfig) -> bool {
     ls.lse.as_ref().is_some_and(|l| l.peripherals_clocked) && unsafe { read32(RCC_BDCR) } & ready == ready
 }
 
-/// `None`, with the reason on the UART, if the crystal or the USB supplies did
-/// not come up.
+/// Whether the USB block is up, with the reason on the UART if not;
+/// [`console::service`] tries again when external power next returns.
 fn usb_console(
     uart: Uart,
     hse_ok: bool,
     otg: Peri<'static, peripherals::USB_OTG_HS>,
     dp: Peri<'static, peripherals::PA12>,
     dm: Peri<'static, peripherals::PA11>,
-    rcc: Peri<'static, peripherals::RCC>,
-) -> Option<console::Pins> {
+    mut rcc: Peri<'static, peripherals::RCC>,
+) -> (console::Pins, bool) {
     usblog::install();
     let power = if hse_ok {
-        unsafe { usb_power_ready() }
+        console::usb_supplies_on(&mut rcc)
     } else {
         Err("no crystal, no USB")
     };
-    let parts = match power {
-        Ok(()) => {
-            uart.write_line(
-                "[11] USB supplies up (VDDUSBRDY, USBBOOSTRDY); CDC console service on OTG_HS (PA11/PA12)",
-            );
-            Some(console::Pins { otg, dp, dm, rcc })
-        }
+    match power {
+        Ok(()) => uart.write_line(
+            "[11] USB supplies up (VDDUSBRDY, USBBOOSTRDY); CDC console service on OTG_HS (PA11/PA12)",
+        ),
         Err(why) => {
-            uart.write_str("[11] USB skipped: ");
+            uart.write_str("[11] USB off: ");
             uart.write_line(why);
-            None
         }
-    };
+    }
     uart.flush();
-    parts
+    (console::Pins { otg, dp, dm, rcc }, power.is_ok())
 }
 
 /// The `OTG_HS` supplies up within bounded waits (RM0456 10.7.12); the error
