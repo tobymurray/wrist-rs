@@ -53,6 +53,9 @@ pub struct File {
 }
 
 impl File {
+    /// A place in a table.
+    pub const EMPTY: Self = Self { seq: 0, start: 0, len: 0, local: 0, sport: 0, sub_sport: 0 };
+
     fn of(r: &Record) -> Self {
         Self {
             seq: r.seq,
