@@ -43,4 +43,4 @@ changes and `actionlint` when a workflow does.
 | `vendor/` | Embassy's STM32 HAL, with our patches |
 | `tools/` | Host tools, and the release recipe with its tests |
 | `release/` | The release zip's documents, and the gate before a release |
-| `site/` | The download page |
+| `site/` | The download page, and the simulator: each release's pages in the browser |

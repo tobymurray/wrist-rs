@@ -1,0 +1,49 @@
+name: Simulator
+on:
+  pull_request:
+    paths:
+      - crates/**
+      - apps/standalone-boot/Cargo.lock
+      - rust-toolchain.toml
+      - site/simulator/**
+      - tools/*simulator*
+      - tools/build-site.py
+      - .github/workflows/simulator.yml
+  push:
+    branches: [main]
+    paths:
+      - crates/**
+      - apps/standalone-boot/Cargo.lock
+      - rust-toolchain.toml
+      - site/simulator/**
+      - tools/*simulator*
+      - tools/build-site.py
+      - .github/workflows/simulator.yml
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        of: [--tree, releases.json]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install "$(jq -r .stable release/toolchain.json)" --profile minimal \
+            --component clippy --target wasm32-unknown-unknown
+      - name: List the releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh api --paginate "repos/$GH_REPO/releases?per_page=100" > releases.json
+      - run: python3 tools/test-simulator.py ${{ matrix.of }}
