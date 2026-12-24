@@ -38,18 +38,20 @@ pub fn keep(line: &str) -> Option<String> {
         dumped = format!("{}.{:03}", ms / 1000, ms % 1000);
         (dumped.as_str(), line.trim())
     };
-    if MirrorDropped::is(text) || DumpEnd::is(text) {
-        return Some(format!("{stamp} {text}"));
-    }
-    if text.starts_with("== ") || text.starts_with("[update] ") {
+    if MirrorDropped::is(text) || DumpEnd::is(text) || text.starts_with("== ") || text.starts_with("[update] ") {
         return Some(format!("{stamp} {}", scrub_addresses(text)));
     }
     if let Some(cmd) = text.strip_prefix(">> usb ") {
         return command(cmd.trim()).map(|c| format!("{stamp} >> usb {c}"));
     }
-    let r = Record::read(text)?;
+    if !text.starts_with("[trace] ") {
+        return None;
+    }
+    // A line the replay cannot read as a record stands for one it counts unreadable.
+    let Some(r) = Record::read(text) else { return Some(format!("{stamp} [trace] ?")) };
+    let bytes = if record::codec(r.kind).is_some() { kept(&r)? } else { Vec::new() };
     let mut out = format!("{stamp} ");
-    let _ = r.with_bytes(&kept(&r)?).write(&mut out);
+    let _ = r.with_bytes(&bytes).write(&mut out);
     Some(out)
 }
 

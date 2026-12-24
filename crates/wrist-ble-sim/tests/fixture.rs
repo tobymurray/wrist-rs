@@ -350,19 +350,33 @@ fn a_cut_packet_keeps_what_the_trace_kept() {
     assert_eq!(keep("1.000 [trace] 5 r").as_deref(), Some("1.000 [trace] 5 r"));
 }
 
-/// A line the replay can't read is not one the fixture keeps.
+/// A trace line the replay can't read as a record stands as one it can't, with nothing of its
+/// own, so the fixture's replay counts it as the capture's does.
 #[test]
-fn a_trace_line_the_replay_cannot_read_is_dropped() {
-    for line in [
-        "1.000 [trace] x r",
-        "1.000 [trace] 5 e 04050",
-        "1.000 [trace] 5 e 0405GG",
-        "1.000 [trace] 5 q 0102",
-        "1.000 [trace]  5",
-    ] {
-        assert_eq!(keep(line), None, "{line}");
+fn a_trace_line_the_replay_cannot_read_stays_unreadable() {
+    for line in ["1.000 [trace] x r", "1.000 [trace] 5 e 04050", "1.000 [trace] 5 e 0405GG", "1.000 [trace]  5"] {
+        assert_eq!(keep(line).as_deref(), Some("1.000 [trace] ?"), "{line}");
     }
+    assert_eq!(keep("1.000 [trace] 5 q 0102").as_deref(), Some("1.000 [trace] 5 q"));
     assert_eq!(keep("1.000 [ble] connected"), None);
+    let base = read("traces/bluez-cable.log");
+    let with = |line: &str| replay(&base.replacen("\n17.234 == ", &format!("\n{line}\n17.234 == "), 1));
+    for line in ["11.900 [trace] 669100 q 01", "11.900 [trace] 669100 e 04050"] {
+        assert_eq!(with(line).unreadable_records, 1, "{line}");
+        assert_eq!(with(&keep(line).unwrap()).unreadable_records, 1, "{line}");
+    }
+}
+
+/// The mirror's count of lines it dropped, read or not, is kept with any address replaced, and the
+/// replay counts one it cannot read.
+#[test]
+fn a_garbled_count_of_dropped_lines_is_kept_and_counted() {
+    let garbled = "1.000 [ble] trace lines dropped 3[ble] phone C2:3D:4E:5F:60:71 connected";
+    assert_eq!(keep(garbled).as_deref(), Some("1.000 [ble] trace lines dropped 3[ble] phone <address> connected"));
+    let base = read("traces/bluez-cable.log");
+    let with = |line: &str| replay(&base.replacen("\n17.234 == ", &format!("\n{line}\n17.234 == "), 1));
+    assert_eq!(with("11.900 [ble] trace lines dropped 3x").unreadable_records, 1);
+    assert_eq!(with("11.900 [ble] trace lines dropped 3").unreadable_records, 0);
 }
 
 /// A `ble dump` line has no host stamp: it is kept, stamped with the watch's own milliseconds,
@@ -411,7 +425,7 @@ fn a_stamp_is_read_as_milliseconds() {
 /// is not one too, which holds no address either.
 #[test]
 fn a_view_phone_link_and_dump_mark_are_kept() {
-    let phone = format!("1.000 [trace] 5 P {} checkpoint", "02".repeat(38));
+    let phone = format!("1.000 [trace] 5 P {} checkpoint", "02".repeat(39));
     for line in ["1.000 [trace] 5 v 0001080101 checkpoint", &phone, "1.000 [trace] 5 c 0181FC00 dump", "1.000 [trace] 5 r dump", "1.000 [trace] 5 s dump"] {
         assert_eq!(keep(line).as_deref(), Some(line));
     }
@@ -425,6 +439,8 @@ fn a_peripheral_links_end_is_kept() {
     assert_eq!(keep("1.000 [trace] 5 C").as_deref(), Some("1.000 [trace] 5 C"));
     assert_eq!(keep("1.000 [trace] 5 E 0002").as_deref(), Some("1.000 [trace] 5 E 0002"));
     assert_eq!(keep("1.000 [trace] 5 E 000201C23D4E5F6071").as_deref(), Some("1.000 [trace] 5 E FFFFFF"));
+    assert_eq!(keep("1.000 [trace] 5 E 000201C23D4E").as_deref(), Some("1.000 [trace] 5 E FFFFFF"));
+    assert_eq!(keep("1.000 [trace] 5 E 000201C23D").as_deref(), Some("1.000 [trace] 5 E 000201C23D"));
 }
 
 /// The mirror's word of lines it dropped is kept, and reported as inputs the core missed.
@@ -572,4 +588,7 @@ fn a_core_record_that_is_not_one_is_unreadable() {
     for line in [central, &phone] {
         assert_eq!(with(&format!("{gap}\n{line}")).unreadable_records, 0, "{line}");
     }
+    // A phone's record cut short of what the core writes, though its link reads.
+    let short = &phone[..phone.len() - 6];
+    assert_eq!(with(&format!("{gap}\n{short}")).unreadable_records, 1, "{short}");
 }

@@ -76,7 +76,7 @@ impl Link<'_> {
         while let Some(note) = self.chip.snapshotting(&mut snap, &mut packet).await {
             match note {
                 Snapping::Got(got) => self.got(&packet, got),
-                Snapping::Sending(c) => self.shadow.command(now_ms(), c.opcode, c.params()),
+                Snapping::Sending(c) => self.shadow_command(c.opcode, c.params()),
                 Snapping::Taken(r) => taken = r,
             }
         }

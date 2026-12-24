@@ -351,7 +351,7 @@ pub const PAIRING_UNTIL: core::ops::Range<usize> = 1..9;
 #[must_use]
 pub fn phone_record_reads(bytes: &[u8]) -> bool {
     let anyone = PeerAddr { kind: crate::AddrKind::new(0), addr: crate::BdAddr::new([0; 6]) };
-    bytes.is_empty() || bytes.first_chunk().is_some_and(|b| PhoneLink::decode(b, anyone).is_some())
+    bytes.is_empty() || (bytes.len() == PHONE_RECORD && bytes.first_chunk().is_some_and(|b| PhoneLink::decode(b, anyone).is_some()))
 }
 
 /// Whether `bytes` are a record [`Core::central_record`] wrote, whatever peer it holds.

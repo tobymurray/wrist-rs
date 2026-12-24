@@ -2,7 +2,7 @@
 //! given, kept in a RAM ring that `ble dump` reads back as `[trace]` lines the host replays; with
 //! `ble-trace`, each also goes to the USB host as it happens.
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::fmt::Write;
 #[cfg(feature = "ble-trace")]
 use core::sync::atomic::Ordering;
@@ -20,6 +20,20 @@ use crate::uart::Uart;
 const RING: usize = 32 * 1024;
 
 static RECORDS: Mutex<CriticalSectionRawMutex, RefCell<Ring<RING>>> = Mutex::new(RefCell::new(Ring::NEW));
+
+/// When the next command the driver writes was given to the shadow, for its record to carry.
+static COMMAND_AT: Mutex<CriticalSectionRawMutex, Cell<Option<wrist_ble::Instant>>> = Mutex::new(Cell::new(None));
+
+/// A command given to the shadow at `at`, for its record to carry when the driver writes it.
+pub(super) fn command_at(at: wrist_ble::Instant) {
+    COMMAND_AT.lock(|c| c.set(Some(at)));
+}
+
+/// A command the driver wrote, at the time it was given to the shadow, or now if it was not.
+pub(super) fn written(p: &[u8]) {
+    let at = COMMAND_AT.lock(|c| c.take()).unwrap_or_else(|| wrist_ble::Instant(Instant::now().as_millis()));
+    push(at, record::COMMAND, p);
+}
 
 /// The driver's snapshot at `at`, as [`wrist_bluenrg2::shadow::trace`] carries it; empty when it
 /// failed.

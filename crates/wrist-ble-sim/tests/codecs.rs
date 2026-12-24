@@ -336,3 +336,103 @@ fn the_ring_says_when_its_latest_record_was() {
     ring.push(11, record::EVENT, &[4; 40]);
     assert_eq!(ring.latest(), 11);
 }
+
+/// What a codec does not write is not read: a flag past 1, a slot past the last, bytes too many or
+/// too few.
+#[test]
+fn bytes_no_codec_writes_are_not_read() {
+    assert_eq!(record::decode_flag(&[2]), None);
+    assert_eq!(record::decode_flag(&[]), None);
+    assert_eq!(record::decode_timing(&[0, 2]), None);
+    assert_eq!(record::decode_timing(&[2, 0]), None);
+    assert_eq!(record::decode_interval(&[1, 2, 3]), None);
+    assert_eq!(record::decode_bonds(&[1, 2]), None);
+    assert_eq!(record::decode_slot(&record::encode_slot(MAX_PERIPHERALS)), None);
+    assert_eq!(record::decode_slot(&record::encode_slot(usize::MAX)), None);
+    assert_eq!(record::decode_gap(&[1, 0, 0]), None);
+    assert_eq!(record::decode_empty(&[0]), None);
+}
+
+/// The dump's last line as captures already hold it.
+#[test]
+fn a_dumps_end_is_written_as_captures_hold_it() {
+    let line = |end: DumpEnd| {
+        let mut s = String::new();
+        end.write(&mut s).unwrap();
+        s
+    };
+    assert_eq!(
+        line(DumpEnd { next: 40, at_ms: 7, ..DumpEnd::default() }),
+        "[ble] dump next 40 at 0.007"
+    );
+    assert_eq!(
+        line(DumpEnd { next: 18751, at_ms: 125_119, lost: 4096, refused: 3, dropped: 2 }),
+        "[ble] dump next 18751 at 125.119, 4096 bytes lost, 3 records not kept while dumping, 2 lines dropped on the way"
+    );
+    assert_eq!(
+        line(DumpEnd { next: 1, at_ms: 60_000, refused: 1, ..DumpEnd::default() }),
+        "[ble] dump next 1 at 60.000, 1 records not kept while dumping"
+    );
+    for bad in [
+        "[ble] dump next 40",
+        "[ble] dump next 40 at 0.07",
+        "[ble] dump next 40 at 0.007, 3 bytes gone",
+        "[ble] dump next 40 at 0.007, 2 lines dropped on the way, 1 bytes lost",
+        "[ble] dump next x at 0.007",
+    ] {
+        assert!(DumpEnd::is(bad) && DumpEnd::read(bad).is_none(), "{bad}");
+    }
+}
+
+/// The replay reads a dump's last line as the watch writes it: when it was printed, the bytes it
+/// lost, and that its release wrote a gap; and a line it cannot read is reported.
+#[test]
+fn the_replay_reads_a_dumps_end_as_the_watch_writes_it() {
+    let line = |end: DumpEnd| {
+        let mut s = String::new();
+        end.write(&mut s).unwrap();
+        s
+    };
+    let capture = format!(
+        "1.000 [trace] 1000 G 03 dump\n1.000 {}\n2.000 >> usb ble profile battery",
+        line(DumpEnd { next: 30, at_ms: 60_000, ..DumpEnd::default() })
+    );
+    let r = replay(&capture);
+    assert_eq!((r.dumps, r.unreadable_records), (1, 0));
+    assert_eq!(
+        r.timeline.iter().find(|e| e.what.ends_with(">> ble profile battery")).unwrap().at,
+        61_000,
+        "printed at its uptime"
+    );
+    let fixture = fixture("watch-dump-cable.log");
+    let lost = format!(
+        "{fixture}{}\n",
+        line(DumpEnd { next: 18751, at_ms: 125_119, lost: 4096, refused: 0, dropped: 5 })
+    );
+    assert_eq!((replay(&lost).dump_lost, replay(&lost).unreadable_records), (4096, 0));
+    let unread = format!("{fixture}[ble] dump next 18751 at 125.119, 4096 bytes went\n");
+    assert_eq!((replay(&unread).dumps, replay(&unread).unreadable_records), (1, 1));
+}
+
+/// A fixture keeps a dump's last line, stamped with its uptime when it has no host stamp, so its
+/// replay reads the dump as the capture's does; and it keeps each record by its codec.
+#[test]
+fn a_fixture_keeps_what_the_replay_reads_of_a_dump() {
+    let end = DumpEnd { next: 18751, at_ms: 125_119, lost: 4096, ..DumpEnd::default() };
+    let mut line = String::new();
+    end.write(&mut line).unwrap();
+    let capture = format!("{}{line}\n", fixture("watch-dump-cable.log"));
+    let (whole, kept) = (replay(&capture), replay(&wrist_ble_sim::fixture::fixture(&capture)));
+    assert_eq!((kept.dumps, kept.dump_lost), (whole.dumps, whole.dump_lost));
+    assert_eq!((whole.dumps, whole.dump_lost), (1, 4096));
+    assert_eq!(wrist_ble_sim::fixture::keep(&line), Some(format!("125.119 {line}")));
+    let unread = "1.000 [ble] dump next 18751 at 125.11, 4096 bytes lost";
+    assert_eq!(wrist_ble_sim::fixture::keep(unread).as_deref(), Some(unread), "kept for the replay to count unreadable");
+    let mut dropped = String::new();
+    MirrorDropped(7).write(&mut dropped).unwrap();
+    assert_eq!(wrist_ble_sim::fixture::keep(&format!("1.000 {dropped}")), Some(format!("1.000 {dropped}")));
+    // Each flag kept as the replay reads it, whatever its byte.
+    for kind in ["m", "o", "t"] {
+        assert_eq!(wrist_ble_sim::fixture::keep(&format!("1.000 [trace] 1000 {kind} 02")), Some(format!("1.000 [trace] 1000 {kind} 02")));
+    }
+}

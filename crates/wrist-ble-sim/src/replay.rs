@@ -13,7 +13,7 @@ use wrist_ble::policy::phone::{Ask, MAX_PHONES, PHONE_SINCE};
 use wrist_ble::policy::{status, State};
 use wrist_bluenrg2::shadow::verdict::{Act, Disagreement};
 use wrist_bluenrg2::commands::Carrier;
-use wrist_bluenrg2::shadow::record::{Codec, DumpEnd, Mark, MirrorDropped};
+use wrist_bluenrg2::shadow::record::{DumpEnd, Mark, MirrorDropped};
 use wrist_bluenrg2::shadow::{record, trace, DriverOp, Excuse, Observer, Shadow, Unread, LOST};
 use wrist_bluenrg2::INFO;
 
@@ -495,12 +495,7 @@ impl Replay {
             return;
         };
         let (ms, kind, cut, checkpoint) = (r.ms, r.kind, r.cut(), r.mark() == Mark::Checkpoint);
-        let codec = record::codec(kind);
         let bytes = r.bytes().to_vec();
-        if codec == Some(Codec::Empty) && record::decode_empty(&bytes).is_none() {
-            self.shadow.observer.report.unreadable_records += 1;
-            return;
-        }
         self.last_ms = Some(ms);
         let at = Instant(self.base.unwrap_or_default() + ms);
         self.shadow.advance(at);

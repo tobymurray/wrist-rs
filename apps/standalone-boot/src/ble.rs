@@ -1057,9 +1057,7 @@ fn chip<'d>(
         rst,
         Now,
     );
-    driver.tell_writes(|p| {
-        trace::push(now_ms(), record::COMMAND, p);
-    });
+    driver.tell_writes(trace::written);
     driver
 }
 
@@ -1660,7 +1658,7 @@ impl Link<'_> {
             let Some(note) = self.chip.starting(&mut start, &mut packet).await else { return };
             match note {
                 Starting::Got(got) => self.got(&packet, got),
-                Starting::Sending(c) => self.shadow.command(now_ms(), c.opcode, c.params()),
+                Starting::Sending(c) => self.shadow_command(c.opcode, c.params()),
                 Starting::Silent => self.uart.write_line("[ble] no sign of life after reset (no module, or not ST's firmware)"),
                 Starting::Booted => {
                     if self.boot == Some(Boot::InUpdater) {
@@ -2098,7 +2096,7 @@ impl Link<'_> {
         if self.chip.restarted() {
             return Err(Unanswered::Restarted);
         }
-        self.shadow.command(now_ms(), opcode, params);
+        self.shadow_command(opcode, params);
         self.chip.send(opcode, params).await?;
         while self.chip.awaiting().await {
             self.packets().await;
@@ -2148,7 +2146,7 @@ impl Link<'_> {
         while let Some(note) = self.chip.snapshotting(&mut snap, &mut packet).await {
             match note {
                 Snapping::Got(got) => self.got(&packet, got),
-                Snapping::Sending(c) => self.shadow.command(now_ms(), c.opcode, c.params()),
+                Snapping::Sending(c) => self.shadow_command(c.opcode, c.params()),
                 Snapping::Taken(r) => {
                     match &r {
                         Ok(s) => {
@@ -2219,7 +2217,7 @@ impl Link<'_> {
                 return Ok(self.refused(opcode, params, status));
             }
         }
-        self.shadow.command(now_ms(), opcode, params);
+        self.shadow_command(opcode, params);
         self.chip.send(opcode, params).await?;
         let mut packet = [0u8; transport::MAX_READ];
         while self.chip.awaiting().await {
@@ -2324,6 +2322,13 @@ impl Link<'_> {
             }
             _ => true,
         }
+    }
+
+    /// A command the driver is about to write, given to the shadow at the time its record carries.
+    fn shadow_command(&mut self, opcode: u16, params: &[u8]) {
+        let now = now_ms();
+        trace::command_at(now);
+        self.shadow.command(now, opcode, params);
     }
 
     /// The chip lent to the selftest or a probe, or given back (`on` false): meanwhile the core is
