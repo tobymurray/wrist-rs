@@ -1,7 +1,6 @@
 //! The console's output kept in RAM for a central that was away (`log since <n>`).
 
 use core::cell::RefCell;
-use core::fmt::Write as _;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -37,7 +36,7 @@ pub async fn command(args: &[u8], uart: Uart) {
         return uart.write_line("[log] usage: log [since <n>]");
     };
     let mut log = LOG.lock(|l| Replay::new(&l.borrow(), asked));
-    let mut dropped = replay(uart, HEADER, || write_line(uart, log.head())).await;
+    let mut dropped = replay(uart, HEADER, || uart.say(log.head())).await;
     let mut piece = [0u8; 256];
     while let Some(p) = LOG.lock(|l| log.next(&l.borrow(), &mut piece)) {
         // The rest of a line goes at once, so that no other output lands inside it.
@@ -50,13 +49,7 @@ pub async fn command(args: &[u8], uart: Uart) {
         }
     }
     let now = Instant::now().as_millis();
-    replay(uart, HEADER, || write_line(uart, log.tail(now, dropped))).await;
-}
-
-fn write_line(uart: Uart, text: impl core::fmt::Display) {
-    let mut l = uart.lines();
-    let _ = write!(l, "{text}");
-    l.write_line("");
+    replay(uart, HEADER, || uart.say(log.tail(now, dropped))).await;
 }
 
 /// Room asked of the mirror for the replay's own lines.

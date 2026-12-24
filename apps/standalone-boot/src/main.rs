@@ -60,6 +60,7 @@ use wrist_display::panel::Rotation;
 use wrist_flash::vectors::{HANDOFF_POP, SRAM_END, SRAM_START};
 use wrist_board::{light, pins};
 use wrist_logic::cadence::Cadence;
+use wrist_logic::console::Heartbeat;
 use wrist_logic::buttons::{Buttons, Sampled, SAMPLE_MS};
 use wrist_logic::pages::{Action, Nav, Page, Press};
 use wrist_logic::wear::PhysicalButton;
@@ -1598,15 +1599,12 @@ async fn heartbeat(flash: &'static update::FlashMutex) -> ! {
                 update::KEPT.store(true, core::sync::atomic::Ordering::Release);
             }
         }
-        uart.write_str("[hb] ");
-        uart.write_u32(n);
-        uart.write_str("  uptime ");
-        uart.write_u32(u32::try_from(Instant::now().as_secs()).unwrap_or(u32::MAX));
-        uart.write_str(" s  buttons ");
-        uart.write_u32(buttons_down());
-        uart.write_str("  dropped ");
-        uart.write_u32(Uart::dropped());
-        uart.write_line("");
+        uart.say(Heartbeat {
+            count: n,
+            uptime_s: u32::try_from(Instant::now().as_secs()).unwrap_or(u32::MAX),
+            buttons: buttons_down(),
+            dropped: Uart::dropped(),
+        });
         Timer::after_millis(1000).await;
     }
 }

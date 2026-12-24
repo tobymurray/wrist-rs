@@ -99,13 +99,14 @@ use wrist_bluenrg2::driver::{self, Driver, Got, Reply, Unanswered};
 use wrist_bluenrg2::snapshot::{Snap, Snapping};
 use wrist_bluenrg2::start::{Setup, Start, Starting, Step};
 use wrist_bluenrg2::transport::{self, Counts};
+use wrist_flash::update::Transfer;
+use wrist_flash::vectors::Target;
 use wrist_logic::maybe::Maybe;
 use wrist_logic::cadence::Cadence;
 use wrist_logic::pages::KeyNotice;
 use wrist_bluenrg2::wake::ble::restart::{self, Boot};
 use wrist_bluenrg2::wake::ble::{server, Lines, Outbox, Power, Radio, Sink, Write, Writes};
 
-use crate::console::Target;
 use crate::uart::Uart;
 use crate::update::FlashMutex;
 
@@ -1442,8 +1443,7 @@ impl Link<'_> {
                 let missed = self.outbox.discard();
                 empty_out(|lines, held| lines.emptied(held || missed));
                 if let Err(why) = crate::update::finish_app(self.flash, session).await {
-                    self.uart.write_str("[update] error: ");
-                    self.uart.write_line(why);
+                    crate::update::say_error(Target::Application, why);
                 }
             }
         }
@@ -1451,7 +1451,7 @@ impl Link<'_> {
             if let Some(session) = self.transfer.take() {
                 crate::update::abort(session);
             }
-            self.uart.write_line("[update] error: no data for 5 s; transfer abandoned");
+            crate::update::say_error(Target::Application, "no data for 5 s; transfer abandoned");
         }
         for slot in Slot::ALL {
             if self.centrals[slot.index()].as_mut().is_some_and(|c| c.identity.take_due()) {
@@ -1800,9 +1800,9 @@ impl Link<'_> {
         if n == 0 {
             return;
         }
-        match crate::console::parse_transfer(&line[..n]) {
-            Some((Target::Application, len, crc)) => self.start_transfer(len, crc),
-            Some((Target::Loader, ..)) => self.uart.write_line("[loader] error: not over the air; USB only"),
+        match Transfer::read(&line[..n]) {
+            Some(Transfer { target: Target::Application, len, crc }) => self.start_transfer(len, crc),
+            Some(Transfer { target: Target::Loader, .. }) => crate::update::say_error(Target::Loader, "not over the air; USB only"),
             None => {
                 if !crate::console::submit(&line[..n]) {
                     self.uart.write_line("[ble] command dropped: the queue is full");
@@ -1813,18 +1813,15 @@ impl Link<'_> {
 
     /// `update <len> <crc>` from the central: claim the staging buffer; the bytes that follow
     /// on RX feed it until complete.
-    fn start_transfer(&mut self, len: usize, crc: u32) {
+    fn start_transfer(&mut self, len: u32, crc: u32) {
         let begun = crate::update::app_update_allowed(self.flash)
-            .and_then(|()| crate::update::begin("[update]", wrist_flash::vectors::Target::Application, len, crc));
+            .and_then(|()| crate::update::begin(Target::Application, len, crc));
         match begun {
             Ok(session) => {
                 self.transfer = Some(session);
                 self.last_data = Instant::now();
             }
-            Err(why) => {
-                self.uart.write_str("[update] error: ");
-                self.uart.write_line(why);
-            }
+            Err(why) => crate::update::say_error(Target::Application, why.as_str()),
         }
     }
 

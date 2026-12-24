@@ -1,3 +1,4 @@
+use core::fmt;
 use core::ops::{Add, Sub};
 
 /// Milliseconds since boot on the core's monotonic clock.
@@ -51,5 +52,25 @@ impl Add for Millis {
 
     fn add(self, d: Millis) -> Millis {
         Millis(self.0.saturating_add(d.0))
+    }
+}
+
+/// Milliseconds since boot as the console writes them: `seconds.millis`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Uptime(pub u64);
+
+impl Uptime {
+    /// The uptime `text` is; `None` if it is not one.
+    #[must_use]
+    pub fn read(text: &str) -> Option<Self> {
+        let digits = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
+        let (s, ms) = text.split_once('.').filter(|(s, ms)| digits(s) && digits(ms) && ms.len() == 3)?;
+        s.parse::<u64>().ok()?.checked_mul(1000)?.checked_add(ms.parse().ok()?).map(Self)
+    }
+}
+
+impl fmt::Display for Uptime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{:03}", self.0 / 1000, self.0 % 1000)
     }
 }

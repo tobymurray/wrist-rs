@@ -11,6 +11,8 @@ use wrist_bluenrg2::shadow::DriverOp;
 use wrist_ble_sim::capture::stamped;
 use wrist_bluenrg2::shadow::record::Record;
 use wrist_ble_sim::replay::{replay, Report, Who};
+use wrist_flash::update::{Line, Refused, Said};
+use wrist_flash::vectors::Target;
 
 fn traces() -> Vec<(String, String)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces");
@@ -601,13 +603,44 @@ fn a_refused_usb_update_does_not_hide_a_later_transfer() {
 #[test]
 fn every_refusal_before_send_clears_the_usb_update() {
     let capture = fixture("bluez-update-on-battery.log");
-    for why in ["longer than the staging buffer", "the loader is of another flash layout; install the .ota"] {
+    for why in Refused::ALL {
         let mut lines: Vec<&str> = capture.lines().collect();
         lines.insert(1, "2500.000 >> usb update 345624 FE7A7220");
-        let refusal = format!("2500.050 [update] error: {why}");
+        let refusal = format!("2500.050 {}", Line { target: Target::Application, said: Said::Error(why.as_str()) });
         lines.insert(2, &refusal);
-        assert_eq!(replay(&lines.join("\n")).disagreements(), Vec::<String>::new(), "{why}");
+        assert_eq!(replay(&lines.join("\n")).disagreements(), Vec::<String>::new(), "{why:?}");
     }
+}
+
+/// A line cut short, or run into another, still starts or ends a transfer, the console's own too.
+#[test]
+fn an_updates_line_counts_when_cut() {
+    let capture = fixture("bluez-update-on-battery.log");
+    let after_usb = |ok: &str| capture.replacen('\n', &format!("\n2500.000 >> usb update 345624 FE7A7220\n2500.010 [update] send 345624 bytes\n2500.020 [update] {ok}\n"), 1);
+    for (what, cut) in [
+        ("send", capture.replace("send 345624 bytes", "send 3456")),
+        ("ok", capture.replace("ok 345624 bytes", "ok 3456")),
+        ("usb ok", after_usb("ok 345624 bytes, crc 0xFE7A7220, swap marked; reset to apply")),
+        ("usb ok, cut", after_usb("ok 3456")),
+    ] {
+        assert_ne!(cut, capture, "{what}");
+        assert_eq!(replay(&cut).disagreements(), Vec::<String>::new(), "{what}");
+    }
+}
+
+/// The loader's image comes over USB alone.
+#[test]
+fn a_line_of_the_loaders_ends_no_transfer() {
+    let capture = fixture("bluez-update-on-battery.log").replacen("[update] received", "[loader] ok", 1);
+    assert!(capture.contains(" [loader] ok "));
+    assert_eq!(replay(&capture).disagreements(), Vec::<String>::new());
+}
+
+/// A heartbeat, or an answer to `uptime`, garbled after its uptime still shows the reset.
+#[test]
+fn a_cut_heartbeat_shows_a_reset() {
+    let resets = |beat: &str| replay(&format!("1.000 [trace] 9000 e 04FF06160C00000100\n2.000 {beat}")).resets;
+    assert_eq!(["[hb] 1  uptime 1 s  butt", "[usb] uptime 1 s [hb] 5", "[hb] 1  uptime 1"].map(resets), [1, 1, 0]);
 }
 
 /// A profile changed during a transfer keeps the transfer's timing: the replay's goal for it is

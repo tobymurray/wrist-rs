@@ -15,7 +15,9 @@ use embassy_usb::driver::EndpointError;
 use embassy_usb::class::cdc_acm::device::{CdcAcmClass, Receiver, Sender, State};
 use embassy_usb::{Builder, Handler};
 use static_cell::ConstStaticCell;
-use wrist_logic::console::{Cut, Outlet, Sink};
+use wrist_flash::update::Transfer;
+use wrist_flash::vectors::Target;
+use wrist_logic::console::{Cut, Outlet, Sink, Up};
 
 use crate::mmio::{
     modify32, read32, PWR_SVMSR, PWR_VOSR, RCC_AHB2ENR1, RCC_AHB2ENR1_OTGEN, SYSCFG_OTGHSPHYCR, SYSCFG_OTGHSPHYTUNER2,
@@ -465,8 +467,7 @@ async fn listen<'d>(mut rx: Receiver<'d, Usb<'d>>, flash: &'static FlashMutex) -
                 match b {
                     b'\r' | b'\n' => {
                         if len > 0 {
-                            if let Some((target, size, crc)) = parse_transfer(&line[..len]) {
-                                let uart = Uart::best_effort();
+                            if let Some(Transfer { target, len: size, crc }) = Transfer::read(&line[..len]) {
                                 let outcome = match target {
                                     Target::Application => {
                                         update::receive(flash, size, crc, &mut rx).await
@@ -476,11 +477,7 @@ async fn listen<'d>(mut rx: Receiver<'d, Usb<'d>>, flash: &'static FlashMutex) -
                                     }
                                 };
                                 if let Err(why) = outcome {
-                                    uart.write_str(match target {
-                                        Target::Application => "[update] error: ",
-                                        Target::Loader => "[loader] error: ",
-                                    });
-                                    uart.write_line(why);
+                                    update::say_error(target, why);
                                 }
                                 len = 0;
                                 continue 'link;
@@ -548,24 +545,6 @@ pub async fn commands(flash: &'static FlashMutex) -> ! {
             _ => {}
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Target {
-    Application,
-    Loader,
-}
-
-pub fn parse_transfer(cmd: &[u8]) -> Option<(Target, usize, u32)> {
-    let (target, rest) = match cmd.strip_prefix(b"update ") {
-        Some(rest) => (Target::Application, rest),
-        None => (Target::Loader, cmd.strip_prefix(b"loader ")?),
-    };
-    let text = core::str::from_utf8(rest).ok()?;
-    let mut parts = text.split_whitespace();
-    let len: usize = parts.next()?.parse().ok()?;
-    let crc = u32::from_str_radix(parts.next()?, 16).ok()?;
-    Some((target, len, crc))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -684,11 +663,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
         rest if rest.trim_ascii_end() == b"page" => crate::glass::write_page(uart).await,
         rest if rest.starts_with(b"page restarting") => crate::restart_preview(&rest[15..], uart).await,
         rest if rest.starts_with(b"page ") => crate::glass::command(&rest[4..], uart),
-        b"uptime" => {
-            uart.write_str("[usb] uptime ");
-            uart.write_u32(u32::try_from(Instant::now().as_secs()).unwrap_or(u32::MAX));
-            uart.write_line(" s");
-        }
+        b"uptime" => uart.say(Up(u32::try_from(Instant::now().as_secs()).unwrap_or(u32::MAX))),
         b"version" => {
             uart.write_str("[usb] standalone-boot ");
             uart.write_str(crate::version::VERSION);

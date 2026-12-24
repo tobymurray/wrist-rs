@@ -7,7 +7,7 @@ use wrist_ble::policy::engine;
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal, Want, MAX_PERIPHERALS};
 use wrist_ble::policy::phone::MAX_PHONES;
 use wrist_ble::policy::profile::{self, Kind, Machine};
-use wrist_ble::{AddrKind, BdAddr, ConnHandle, Millis, PeerAddr, ScanDuty, SixDigits};
+use wrist_ble::{AddrKind, BdAddr, ConnHandle, Millis, PeerAddr, ScanDuty, SixDigits, Uptime};
 
 /// The most of a record's bytes kept; the rest is only counted.
 pub const KEPT: usize = 40;
@@ -726,7 +726,7 @@ impl DumpEnd {
     ///
     /// Only those of `w`.
     pub fn write<W: Write>(&self, w: &mut W) -> fmt::Result {
-        write!(w, "{}{} at {}.{:03}", Self::START, self.next, self.at_ms / 1000, self.at_ms % 1000)?;
+        write!(w, "{}{} at {}", Self::START, self.next, Uptime(self.at_ms))?;
         if self.lost > 0 {
             write!(w, ", {}{}", self.lost, Self::LOST)?;
         }
@@ -750,9 +750,7 @@ impl DumpEnd {
     pub fn read(line: &str) -> Option<Self> {
         let mut parts = line.trim().strip_prefix(Self::START)?.split(", ");
         let (next, at) = parts.next()?.split_once(" at ")?;
-        let (s, ms) = at.split_once('.')?;
-        let ms = ms.parse::<u64>().ok().filter(|_| ms.len() == 3)?;
-        let mut end = Self { next: next.parse().ok()?, at_ms: s.parse::<u64>().ok()?.checked_mul(1000)?.checked_add(ms)?, ..Self::default() };
+        let mut end = Self { next: next.parse().ok()?, at_ms: Uptime::read(at)?.0, ..Self::default() };
         // Each part at most once, in the order written.
         let mut part = parts.next();
         let mut take = |suffix: &str| {

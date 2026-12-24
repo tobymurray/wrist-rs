@@ -4,6 +4,8 @@ use std::borrow::Cow;
 use std::fmt;
 
 use wrist_bluenrg2::shadow::record::Record;
+use wrist_flash::update::Transfer;
+use wrist_flash::vectors::Target;
 
 /// A capture's line: the host's stamp, then the console's text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,8 +54,7 @@ pub enum Command {
     Disconnect,
     Profile(Profile),
     IntervalNow(u16, u16),
-    /// A USB image's length and CRC.
-    Update(u32, u32),
+    Update(Transfer),
 }
 
 /// The command `cmd` is, as the firmware's console takes it: one trailing space dropped.
@@ -76,10 +77,7 @@ pub fn command(cmd: &str) -> Option<Command> {
                 };
                 return wrist_bluenrg2::shadow::menu::interval_now_ask(min, max).map(|_| Command::IntervalNow(min, max));
             }
-            // `parse_transfer` in the console.
-            let mut parts = cmd.strip_prefix("update ")?.split_whitespace();
-            let len = parts.next()?.parse::<u32>().ok()?;
-            Command::Update(len, u32::from_str_radix(parts.next()?, 16).ok()?)
+            Command::Update(Transfer::read(cmd.as_bytes()).filter(|t| t.target == Target::Application)?)
         }
     })
 }
@@ -95,7 +93,7 @@ impl fmt::Display for Command {
             Self::Profile(Profile::Cable) => write!(f, "ble profile cable"),
             Self::Profile(Profile::Battery) => write!(f, "ble profile battery"),
             Self::IntervalNow(min, max) => write!(f, "ble interval now {min} {max}"),
-            Self::Update(len, crc) => write!(f, "update {len} {crc:X}"),
+            Self::Update(transfer) => write!(f, "{transfer}"),
         }
     }
 }

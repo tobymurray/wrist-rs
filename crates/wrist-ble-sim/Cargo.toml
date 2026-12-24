@@ -10,12 +10,13 @@ description = "A fake BlueNRG-2 and the peers around it, on virtual time, for te
 bluenrg2.workspace = true
 wrist-bluenrg2.workspace = true
 wrist-ble.workspace = true
+wrist-flash = { path = "../wrist-flash" }
+wrist-logic = { path = "../wrist-logic" }
 
 [dev-dependencies]
 proptest.workspace = true
 stateright = "0.31.0"
 wrist-display.workspace = true
-wrist-logic = { path = "../wrist-logic" }
 
 [lints]
 workspace = true
