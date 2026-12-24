@@ -176,12 +176,19 @@ fn a_claim_cut_at_each_write_can_be_finished() {
                 match block_on(Archive::mount(card.clone(), PLACE, shape().sectors())) {
                     Ok(mut a) => {
                         assert!(a.area() == new || (cut == 0 && a.area() == AREA));
-                        let one_differs = block_on(a.repair()).unwrap();
-                        assert!(one_differs || tear == Tear::Old || tear == Tear::New);
-                        let area = a.area();
-                        let mut card = a.into_inner();
-                        card.spoil(0);
-                        assert_eq!(mount(card).area(), area, "the other copy serves");
+                        if tear == Tear::Dead {
+                            // A copy that does not read is written by a claim, not a repair.
+                            let at = [0, 1024][cut as usize];
+                            let repaired = block_on(a.repair());
+                            assert_eq!(repaired, Err(Error::Card(Fault::Unreadable(at))));
+                        } else {
+                            let one_differs = block_on(a.repair()).unwrap();
+                            assert!(one_differs || tear == Tear::Old || tear == Tear::New);
+                            let area = a.area();
+                            let mut card = a.into_inner();
+                            card.spoil(0);
+                            assert_eq!(mount(card).area(), area, "the other copy serves");
+                        }
                     }
                     Err(e) => assert_eq!((e, cut), (Error::Unclaimed, 0)),
                 }
@@ -236,8 +243,19 @@ fn an_append_cut_at_each_write_loses_only_what_it_let_go() {
                         || after.ends_with(&[&kept[..], &[new.new.identity.id]].concat()),
                     "cut {cut} {tear:?}: {before:?} became {ids:?}"
                 );
-                let there =
-                    block_on(a.holds(&new.new.identity, new.new.raw_len, new.new.raw_crc)).unwrap();
+                let there = block_on(a.holds(&new.new.identity, new.new.raw_len, new.new.raw_crc));
+                if tear == Tear::Dead && (cut == 0 || cut == total - 1) {
+                    // The intent the next would take, or the commit of the one asked after, does
+                    // not read: what is held is listed, and nothing is written on a guess.
+                    assert!(matches!(there, Err(Fault::Unreadable(_))), "cut {cut}: {there:?}");
+                    if cut == 0 {
+                        let refused = append(&mut a, new);
+                        assert!(matches!(refused, Err(Error::Card(Fault::Unreadable(_)))));
+                    }
+                    assert_eq!(check(&mut mount(a.into_inner()), &all), ids);
+                    continue;
+                }
+                let there = there.unwrap();
                 assert_eq!(there.is_some(), ids.len() > kept.len());
                 assert_eq!(there.is_some(), cut == total - 1 && tear == Tear::New);
                 if there.is_none() {
@@ -401,6 +419,17 @@ proptest! {
             let result = append(&mut a, &m);
             let mut card = a.into_inner();
             let cut = card.power_on();
+            if let Err(Error::Card(Fault::Unreadable(_))) = result {
+                // A cut left a sector dead that the append must read: nothing is written.
+                prop_assert!(!cut);
+                let after = check(&mut mount(card), &all);
+                if spoil {
+                    prop_assert!(after.iter().all(|id| before.contains(id)));
+                } else {
+                    prop_assert_eq!(after, before);
+                }
+                break;
+            }
             prop_assert_eq!(result.is_ok(), !cut);
             a = if remount || cut { mount(card) } else { mount_through(card) };
             let after = check(&mut a, &all);
