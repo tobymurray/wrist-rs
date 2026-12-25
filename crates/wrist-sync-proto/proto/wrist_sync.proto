@@ -27,6 +27,9 @@ message ToWatch {
   oneof request {
     Hello hello = 2;
     Ping ping = 3;
+    ListFiles list_files = 4;
+    ReadFile read_file = 5;
+    AckFile ack_file = 6;
   }
 }
 
@@ -46,6 +49,9 @@ message Reply {
   oneof body {
     HelloReply hello = 2;
     Pong pong = 3;
+    FileList files = 4;
+    FileChunk chunk = 5;
+    FileAcked acked = 6;
     Error error = 15;
   }
 }
@@ -83,6 +89,59 @@ message Ping {}
 
 message Pong {}
 
+// The files on the watch, oldest first, a page at a time.
+message ListFiles {
+  // Only files whose `id` is greater; 0 for the first page.
+  uint32 after = 1;
+}
+
+message FileList {
+  // At most 12 items.
+  repeated FileInfo files = 1;
+  // Files follow the last of these: ask again with its `id` as `after`.
+  bool more = 2;
+}
+
+message FileInfo {
+  // Never given to another file on this watch.
+  uint32 id = 1;
+  FileKind kind = 2;
+  // When it began: seconds since 1970-01-01 UTC.
+  uint32 start = 3;
+  // Its length in bytes.
+  uint32 size = 4;
+  // The CRC-32 (ISO-HDLC, as zlib's) of all its bytes.
+  fixed32 crc32 = 5;
+  // A phone has acknowledged it.
+  bool synced = 6;
+}
+
+enum FileKind {
+  FILE_KIND_UNSPECIFIED = 0;
+  // A workout, as a FIT activity file.
+  ACTIVITY = 1;
+}
+
+// The bytes of a file from `offset` on.
+message ReadFile {
+  uint32 id = 1;
+  // Past the file's end is `MALFORMED`.
+  uint32 offset = 2;
+}
+
+message FileChunk {
+  // As many bytes as there are from the offset, up to the bound; none at the file's end. At most
+  // 448 bytes.
+  bytes data = 1;
+}
+
+// The phone has all of a file and has checked its CRC; the watch may drop it when it needs room.
+message AckFile {
+  uint32 id = 1;
+}
+
+message FileAcked {}
+
 message Error {
   ErrorCode code = 1;
 }
@@ -99,6 +158,8 @@ enum ErrorCode {
   NO_HELLO = 4;
   // The watch cannot take it now; the same request may be sent again later.
   BUSY = 5;
+  // No file has that id: it was never made, or the watch has dropped it.
+  NOT_FOUND = 6;
 }
 
 message Malformed {}
