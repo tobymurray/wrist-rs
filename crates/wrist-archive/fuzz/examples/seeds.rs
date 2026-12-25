@@ -35,7 +35,7 @@ fn main() {
         let (card, _) = built(&mut In(&head), &mut In(&body));
         let g = Geometry { slots: 7, units: 20 };
         let mut area = head.to_vec();
-        for at in SUPERBLOCKS.into_iter().chain(INDEX..INDEX + 4 * g.slots) {
+        for at in SUPERBLOCKS.into_iter().chain(INDEX..INDEX + 5 * g.slots) {
             area.push(0);
             area.extend(card.get(at));
         }

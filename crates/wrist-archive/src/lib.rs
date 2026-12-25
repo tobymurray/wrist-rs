@@ -6,21 +6,25 @@
 //! |---|---|
 //! | `SUPERBLOCKS` | the superblock, twice: whose area this is, and its shape |
 //! | `INDEX` on | the index: [`Shape::slots`] slots of [`SLOT_SECTORS`] sectors |
+//! | then | a copy of each slot's intent, a sector each |
 //! | then | the data: [`Shape::units`] units of [`UNIT_SECTORS`] sectors |
 //!
 //! A record is a slot and a run of whole units, both rings, the oldest records going as either
-//! comes round. Each sector of a slot is written once a lap: the intent, before the data it lets
-//! go is overwritten; the commit, once the data has been read back; and the exported mark. Every
-//! sector says whose it is, its record's number and what it is, under a CRC-32, so whatever else
-//! is on the card, a torn sector or a lap ago's is not taken for a record.
+//! comes round. Each sector of a slot is written once a lap: the intent and then its copy, before
+//! the data it lets go is overwritten; the commit, once the data has been read back; and the
+//! exported mark. Every sector says whose it is, its record's number and what it is, under a
+//! CRC-32, so whatever else is on the card, a torn sector or a lap ago's is not taken for a record.
 //!
-//! A cut before the intent holds changes nothing. One after it leaves a record without a commit,
-//! which is never listed and is passed over by the next.
+//! A cut before the intent is there changes nothing. One after it leaves a record without a
+//! commit, which is never listed and is passed over by the next.
 //!
-//! A sector of the index that does not read, on a card that does, hides the record it was the
-//! intent or the commit of: the rest are listed and read. It never decides a write. While a copy
-//! of the superblock, a sector the search for the newest record reads, or one of a record that
-//! is asked after, marked or let go does not read, what would write returns the card's error.
+//! No one sector that does not read decides a write or stops one. An intent is read from its copy;
+//! a record whose commit does not read is listed as [`Listed::Unread`], and goes in its turn. With
+//! both copies of an intent gone, its slot's commit says what it can; only with that gone too is what
+//! would write [`Error::Unread`], until one of the three reads.
+//!
+//! A claim blanks the sectors after the first, where another owner's file system would write: while
+//! the first does not read, they say whether the area is still the archive's.
 #![no_std]
 #![cfg_attr(
     not(test),
@@ -46,11 +50,14 @@ mod card;
     reason = "only tests use it"
 )]
 pub mod fake;
+mod index;
 mod sector;
 mod shape;
 mod volume;
 
-pub use archive::{blank, claim, look, Appending, Archive, Error, Found, New, Record, Room};
+pub use archive::{
+    blank, claim, look, Appending, Archive, Error, Found, Holds, Listed, New, Record, Room,
+};
 pub use card::{Card, Sector, Unit, SECTOR};
 pub use sector::{AreaId, Commit, Facts, Identity};
 pub use shape::{Shape, SLOT_SECTORS, UNIT_BYTES, UNIT_SECTORS};

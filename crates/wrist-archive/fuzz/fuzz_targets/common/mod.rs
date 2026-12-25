@@ -12,8 +12,8 @@ use std::rc::Rc;
 
 use embassy_futures::block_on;
 use wrist_archive::{
-    claim, look, Archive, AreaId, Card, Error, Facts, File, Found, Identity, New, Record, Sector,
-    Shape, Volume, SECTOR,
+    claim, look, Archive, AreaId, Card, Error, Facts, File, Found, Holds, Identity, Listed, New,
+    Record, Sector, Shape, Volume, SECTOR,
 };
 use wrist_flash::plan::crc32;
 
@@ -51,7 +51,7 @@ pub struct Geometry {
 
 impl Geometry {
     pub fn data(self) -> u32 {
-        (INDEX + 4 * self.slots).next_multiple_of(8)
+        (INDEX + 5 * self.slots).next_multiple_of(8)
     }
 
     pub fn sectors(self) -> u32 {
@@ -238,7 +238,12 @@ fn sport(_: u8, _: u8) -> &'static str {
 }
 
 fn data_of(shape: Shape) -> u32 {
-    (INDEX + 4 * shape.slots()).next_multiple_of(8)
+    (INDEX + 5 * shape.slots()).next_multiple_of(8)
+}
+
+/// Where record `seq` has the two copies of its intent.
+pub fn intents(slots: u32, seq: u32) -> [u32; 2] {
+    [INDEX + 4 * (seq % slots), INDEX + 4 * slots + seq % slots]
 }
 
 /// The most sectors one call that is not a listing or a read of data may read.
@@ -263,27 +268,42 @@ pub fn reading(card: &Guard, table: usize) -> Option<(Archive<Guard>, Vec<Record
     assert!(data + 8 * units <= sectors);
     let index = INDEX..data;
 
-    let mut list: Vec<Record> = Vec::new();
-    while let Some(r) =
-        card.run(some, index.clone(), a.next(list.last().map_or(0, |r| r.seq))).unwrap()
-    {
-        assert!(list.last().is_none_or(|l| r.seq > l.seq), "record {} is listed twice", r.seq);
-        list.push(r);
-        assert!(list.len() <= slots as usize, "more records than slots");
+    let (mut list, mut unread): (Vec<Record>, Vec<u32>) = (Vec::new(), Vec::new());
+    let mut last = 0;
+    while let Some(listed) = card.run(some, index.clone(), a.next(last)).unwrap() {
+        let seq = match listed {
+            Listed::Record(r) => {
+                list.push(r);
+                r.seq
+            }
+            Listed::Unread(seq) => {
+                assert_eq!(card.run(some, index.clone(), a.record(seq)), Err(Error::Unread));
+                unread.push(seq);
+                seq
+            }
+        };
+        assert!(seq > last, "record {seq} is listed twice");
+        last = seq;
+        assert!(list.len() + unread.len() <= slots as usize, "more records than slots");
     }
     for seq in [0, 1, u32::MAX - 1, u32::MAX] {
-        if let Some(r) = card.run(some, index.clone(), a.record(seq)).unwrap() {
-            assert!(list.contains(&r), "record {seq} is held and not listed");
+        match card.run(some, index.clone(), a.record(seq)) {
+            Ok(Some(r)) => assert!(list.contains(&r), "record {seq} is held and not listed"),
+            Ok(None) => {}
+            Err(e) => assert!(e == Error::Unread && unread.contains(&seq), "{e:?}"),
         }
     }
     let room = card.run(some, index.clone(), a.room()).unwrap();
     assert!(room.units <= units && room.records <= slots);
     for r in &list {
         assert_eq!(card.run(some, index.clone(), a.record(r.seq)).unwrap(), Some(*r));
-        let held = card
-            .run(some, index.clone(), a.holds(&r.identity, r.commit.raw_len, r.commit.raw_crc))
-            .unwrap();
-        assert!(held.is_some_and(|h| h.seq >= r.seq), "record {} is not held", r.seq);
+        let raw = (r.commit.raw_len, r.commit.raw_crc);
+        match card.run(some, index.clone(), a.holds(&r.identity, raw.0, raw.1)) {
+            Ok(Holds::Record(h)) => assert!(h.seq >= r.seq),
+            // There may be a newer record.
+            Err(Error::Unread) => {}
+            other => panic!("record {} is not held: {other:?}", r.seq),
+        }
         for (raw, len) in [(false, r.commit.fit_len), (true, r.commit.raw_len)] {
             let n = len.div_ceil(4096) * 8;
             let mut out = vec![Sector::ZERO; n as usize];
@@ -452,24 +472,40 @@ fn append(
     new: New,
     bytes: &[u8],
 ) -> Result<u32, Error<Infallible>> {
-    let data = data_of(a.shape());
-    let (index, all) = (INDEX..data, INDEX..card.sectors());
+    let (slots, data) = (a.shape().slots(), data_of(a.shape()));
+    let (index, all) = (INDEX..data, 0..card.sectors());
     let mut unit = [Sector::ZERO; 8];
     card.written();
-    let mut w = card.run(some(card), index.clone(), a.begin(&mut unit, new))?;
-    assert!(card.written().iter().all(|at| index.contains(at) && at % 4 == 0));
+    let mut w = card.run(card.sectors(), 0..card.sectors(), a.begin(&mut unit, new))?;
+    let begun = card.written();
     for piece in bytes.chunks(300) {
         card.run(0, data..card.sectors(), w.write(piece))?;
     }
     let seq = card.run(card.sectors(), all, w.finish())?;
-    let slot = INDEX + 4 * (seq % a.shape().slots());
-    assert!(card.written().iter().all(|&at| at >= data || at == slot + 1));
+    // Its own intent, and what a spoiled copy of the one before or of the superblock is made.
+    let may = [SUPERBLOCKS, intents(slots, seq), intents(slots, seq - 1)].concat();
+    assert!(begun.iter().all(|at| may.contains(at)), "{begun:?}");
+    assert!(card.written().iter().all(|&at| at >= data || at == intents(slots, seq)[0] + 1));
     let held = card.run(some(card), index, a.record(seq)).unwrap();
     assert!(
         held.is_some_and(|r| r.identity == new.identity),
         "record {seq} was kept and is not held"
     );
     Ok(seq)
+}
+
+/// Confirms record `seq` as `new`: only its commit may be written.
+fn confirm(card: &Guard, a: &mut Archive<Guard>, seq: u32, new: New, bytes: &[u8]) {
+    let commit = intents(a.shape().slots(), seq)[0] + 1;
+    let mut unit = [Sector::ZERO; 8];
+    card.written();
+    let done = card.run(u32::MAX, 0..card.sectors(), async {
+        let mut w = a.confirm(&mut unit, seq, new).await?;
+        w.write(bytes).await?;
+        w.finish().await
+    });
+    assert!(done.is_err() || done == Ok(seq));
+    assert!(card.written().iter().all(|&at| done.is_ok() && at == commit));
 }
 
 fn len(how: u8, v: u32) -> u32 {
@@ -512,7 +548,13 @@ pub fn writing(
                     2 => bytes.push(0),
                     _ => {}
                 }
-                if append(card, &mut a, new, &bytes).is_err() {
+                if op & 0x80 != 0 {
+                    let seq = list.get(usize::from(op >> 2 & 31)).map_or(v, |r| r.seq);
+                    if let Some(r) = list.iter().find(|r| r.seq == seq) {
+                        new.identity = r.identity;
+                    }
+                    confirm(card, &mut a, seq, new, &bytes);
+                } else if append(card, &mut a, new, &bytes).is_err() {
                     match card.run(
                         some(card),
                         0..sectors,
@@ -533,8 +575,12 @@ pub fn writing(
                 assert!(card.written().iter().all(|&at| done.is_ok() && at == slot + 2));
             }
             _ => {
-                let _ = card.run(1, 0..INDEX, a.repair());
-                assert!(card.written().iter().all(|at| SUPERBLOCKS.contains(at)));
+                let _ = card.run(some(card), 0..index.end, a.repair());
+                let slots = a.shape().slots();
+                assert!(card.written().iter().all(|at| {
+                    SUPERBLOCKS.contains(at)
+                        || (0..slots).any(|slot| intents(slots, slot).contains(at))
+                }));
             }
         }
     }
@@ -567,7 +613,8 @@ pub fn built(head: &mut In<'_>, body: &mut In<'_>) -> (Guard, usize) {
     let g = Geometry { slots: 2 + u32::from(head.u8()) % 39, units: 1 + u32::from(head.u8()) % 24 };
     let table = usize::from(head.u8() % 12);
     let card = Guard::new(g.sectors());
-    block_on(claim(&mut card.clone(), PLACE, g.shape(), AreaId(AREA))).unwrap();
+    let mut unit = [Sector::ZERO; 8];
+    block_on(claim(&mut card.clone(), PLACE, g.shape(), AreaId(AREA), &mut unit)).unwrap();
     let mut a = block_on(Archive::mount(card.clone(), PLACE, g.sectors())).unwrap();
     let mut top = 0;
     for id in 1..=u32::from(body.u8() % 64) {
@@ -591,12 +638,21 @@ pub fn built(head: &mut In<'_>, body: &mut In<'_>) -> (Guard, usize) {
         let slot_at = |seq: u32| INDEX + 4 * if odd & 1 == 0 { seq % g.slots } else { slot };
         let within = |natural: u32| if odd & 2 == 0 { natural } else { u32::from(at >> 6) };
         let area = if odd >> 2 & 7 == 7 { [4; 16] } else { AREA };
-        let version = if odd >> 5 & 3 == 3 { 2 } else { 1 };
+        let version = if odd >> 5 & 3 == 3 { 1 } else { 2 };
+        // The copy of what goes in a slot's first sector, unless one alone is asked for.
+        let copy = |at: u32| {
+            let slot = (at - INDEX) / 4;
+            (at < INDEX + 4 * g.slots && at.is_multiple_of(4) && odd & 0x20 == 0)
+                .then_some(INDEX + 4 * g.slots + slot)
+        };
         let put = |at: u32, mut s: [u8; SECTOR]| {
             if odd >> 7 != 0 && kind & 0x80 != 0 {
                 s[SECTOR - 1] ^= 1;
             }
             card.set(at, s);
+            if let Some(copy) = at.checked_sub(INDEX).and_then(|_| copy(at)) {
+                card.set(copy, s);
+            }
             s
         };
         match kind % 8 {

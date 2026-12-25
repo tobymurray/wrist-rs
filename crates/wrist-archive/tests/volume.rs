@@ -6,11 +6,10 @@ mod common;
 
 use std::collections::BTreeMap;
 
+use common::claim;
 use embassy_futures::block_on;
 use wrist_archive::fake::FakeCard;
-use wrist_archive::{
-    claim, Archive, AreaId, Card, Facts, File, Identity, New, Sector, Shape, Volume, SECTOR,
-};
+use wrist_archive::{Archive, AreaId, Card, Facts, File, Identity, New, Sector, Volume, SECTOR};
 use wrist_flash::plan::crc32;
 
 const PLACE: u32 = 409_600;
@@ -29,9 +28,9 @@ fn sport(sport: u8, _: u8) -> &'static str {
 
 /// An archive of `lens` in turn, in an area of `units`.
 fn archive(units: u32, slots: u32, lens: &[usize]) -> Archive<FakeCard> {
-    let shape = Shape::new(2048 + 4 * slots.next_multiple_of(2) + 8 * units, slots).unwrap();
+    let shape = common::shape(slots, units);
     let mut card = FakeCard::new(shape.sectors());
-    block_on(claim(&mut card, PLACE, shape, AreaId([5; 16]))).unwrap();
+    claim(&mut card, PLACE, shape, AreaId([5; 16])).unwrap();
     let mut a = block_on(Archive::mount(card, PLACE, shape.sectors())).unwrap();
     for (id, &len) in (1..).zip(lens) {
         let (fit, raw) = (file(id, len), [id.to_le_bytes()[0]; 32]);
@@ -188,10 +187,7 @@ fn an_empty_archive_is_an_empty_folder() {
 fn a_wrapped_archive_shows_the_newest_the_table_holds() {
     let lens: Vec<usize> = (0..130).map(|n| 1 + n * 977 % 30_000).collect();
     let mut archive = archive(260, 60, &lens);
-    let mut held = Vec::new();
-    while let Some(r) = block_on(archive.next(held.last().copied().unwrap_or(0))).unwrap() {
-        held.push(r.seq);
-    }
+    let held: Vec<u32> = common::list(&mut archive).0.iter().map(|r| r.seq).collect();
     assert!(held.len() > 33 && held[0] > 1);
     for capacity in [200, held.len(), 33, 32, 31, 7, 1] {
         let mut table = vec![File::default(); capacity];
