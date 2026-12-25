@@ -732,13 +732,13 @@ fn any_request_may_be_refused_with_a_code() {
 }
 
 #[test]
-fn a_request_from_an_earlier_connection_is_refused_to_no_one() {
+fn a_request_from_an_earlier_connection_is_refused_as_stale() {
     let (mut phone, mut old, _) = connected_serving(FILES);
     phone.request(ping()).unwrap();
     assert_eq!(phone_to_watch(&mut phone, &mut old), []);
     let request = old.next_request().unwrap();
     let (_, mut new, _) = connected_serving(FILES);
-    assert_eq!(new.refuse(request, ErrorCode::Busy), Ok(()));
+    assert_eq!(new.refuse(request, ErrorCode::Busy), Err(Unsent::Stale));
     assert!(!new.pending());
 }
 
@@ -750,6 +750,6 @@ fn a_refusal_comes_back_when_the_queue_is_full() {
         let _ = write_raw(&mut watch, &mut sender, &encoded(&ping));
     }
     let request = watch.next_request().unwrap();
-    let Err(back) = watch.refuse(request, ErrorCode::Busy) else { panic!("queued") };
+    let Err(Unsent::Full(back)) = watch.refuse(request, ErrorCode::Busy) else { panic!("queued") };
     assert!(matches!(back, Request::Ping(_)));
 }
