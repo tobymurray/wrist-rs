@@ -267,23 +267,14 @@ pub enum Request {
     AckFile(ReplyTo<FileAcked>, AckFile),
 }
 
-impl Request {
-    /// The [`Watch`] that took it, and the number the phone gave it.
-    fn number(&self) -> (u32, u32) {
-        match self {
-            Self::Ping(to) => (to.watch, to.id),
-            Self::ListFiles(to, _) => (to.watch, to.id),
-            Self::ReadFile(to, _) => (to.watch, to.id),
-            Self::AckFile(to, _) => (to.watch, to.id),
-        }
-    }
-}
+/// What [`Watch::reply`] was given.
+type Answering<T> = (ReplyTo<T>, Result<T, ErrorCode>);
 
-/// An answer [`Watch::reply`] did not queue.
+/// Why [`Watch::reply`] or [`Watch::refuse`] queued nothing.
 #[derive(Debug, PartialEq)]
 pub enum Unsent<T> {
-    /// The queue to send is full; the answer comes back to send later.
-    Full(ReplyTo<T>, Result<T, ErrorCode>),
+    /// The queue to send is full; what was given comes back to send later.
+    Full(T),
     /// The request came on an earlier connection, whose phone is gone.
     Stale,
 }
@@ -366,17 +357,17 @@ impl Watch {
     ///
     /// # Errors
     ///
-    /// [`Unsent`], with the answer to send later if the queue was full.
+    /// [`Unsent`].
     pub fn reply<T: Answer>(
         &mut self,
         to: ReplyTo<T>,
         answer: Result<T, ErrorCode>,
-    ) -> Result<(), Unsent<T>> {
+    ) -> Result<(), Unsent<Answering<T>>> {
         if to.watch != self.id {
             return Err(Unsent::Stale);
         }
         if !self.outbox.has_room(Kind::Other) {
-            return Err(Unsent::Full(to, answer));
+            return Err(Unsent::Full((to, answer)));
         }
         let body = match answer {
             Ok(answer) => answer.body(),
@@ -386,21 +377,33 @@ impl Watch {
         Ok(())
     }
 
-    /// Answers `request` with `code`, whatever it asked for. A request from an earlier connection
-    /// is dropped, its phone being gone.
+    /// Answers `request` with `code`, whatever it asked for.
     ///
     /// # Errors
     ///
-    /// The request back, if the queue to send is full.
-    pub fn refuse(&mut self, request: Request, code: ErrorCode) -> Result<(), Request> {
-        let (watch, id) = request.number();
-        if watch != self.id {
-            return Ok(());
+    /// [`Unsent`].
+    pub fn refuse(&mut self, request: Request, code: ErrorCode) -> Result<(), Unsent<Request>> {
+        fn back<T>(
+            unsent: Unsent<Answering<T>>,
+            request: impl FnOnce(ReplyTo<T>) -> Request,
+        ) -> Unsent<Request> {
+            match unsent {
+                Unsent::Full((to, _)) => Unsent::Full(request(to)),
+                Unsent::Stale => Unsent::Stale,
+            }
         }
-        if !self.outbox.push(&error(id, code), Kind::Other) {
-            return Err(request);
+        match request {
+            Request::Ping(to) => self.reply(to, Err(code)).map_err(|u| back(u, Request::Ping)),
+            Request::ListFiles(to, r) => {
+                self.reply(to, Err(code)).map_err(|u| back(u, |to| Request::ListFiles(to, r)))
+            }
+            Request::ReadFile(to, r) => {
+                self.reply(to, Err(code)).map_err(|u| back(u, |to| Request::ReadFile(to, r)))
+            }
+            Request::AckFile(to, r) => {
+                self.reply(to, Err(code)).map_err(|u| back(u, |to| Request::AckFile(to, r)))
+            }
         }
-        Ok(())
     }
 
     /// Queues something the watch says unasked.
