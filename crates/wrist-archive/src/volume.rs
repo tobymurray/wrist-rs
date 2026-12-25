@@ -6,7 +6,7 @@ use core::fmt::Write as _;
 
 use wrist_flash::plan::crc32;
 use wrist_logic::time::civil_of_seconds;
-use wrist_workout::record::local_start;
+use wrist_workout::record::{local_start, Kind};
 
 use crate::archive::{Archive, Error, Listed, Record};
 use crate::card::{Card, Sector};
@@ -84,8 +84,6 @@ pub struct Volume<'a> {
     folder_used: u32,
     clusters: u32,
     table: u32,
-    /// A sport's name, lower case.
-    sport: fn(u8, u8) -> &'static str,
 }
 
 impl<'a> Volume<'a> {
@@ -98,7 +96,6 @@ impl<'a> Volume<'a> {
     pub async fn open<C: Card>(
         archive: &mut Archive<C>,
         table: &'a mut [File],
-        sport: fn(u8, u8) -> &'static str,
     ) -> Result<Self, Error<C::Error>> {
         let mut n = 0usize;
         let mut last = 0;
@@ -153,7 +150,6 @@ impl<'a> Volume<'a> {
             clusters,
             table: clusters.saturating_add(ROOT).div_ceil(PER_SECTOR),
             files,
-            sport,
         })
     }
 
@@ -380,7 +376,7 @@ impl<'a> Volume<'a> {
         let _ = write!(short, "A{:07X}FIT", f.seq & 0x0FFF_FFFF);
         let short = short.bytes;
         let check = short.iter().fold(0u8, |sum, &b| sum.rotate_right(1).wrapping_add(b));
-        let name = name(f, (self.sport)(f.sport, f.sub_sport));
+        let name = name(f, Kind::name_of(f.sport, f.sub_sport));
         let used = name.len.div_ceil(PIECE);
         // The last piece comes first.
         let piece =

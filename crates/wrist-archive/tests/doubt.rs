@@ -844,7 +844,7 @@ fn a_sector_dead_for_good_hides_only_the_record_it_finished() {
         assert_eq!(list(&mut a).1, Vec::from_iter(hidden), "{what}");
         block_on(a.room()).unwrap();
         let mut table = [File::default(); 8];
-        let volume = block_on(Volume::open(&mut a, &mut table, |_, _| "row")).unwrap();
+        let volume = block_on(Volume::open(&mut a, &mut table)).unwrap();
         assert_eq!(volume.files(), listed.len(), "{what}");
         let mut out = [Sector::ZERO];
         for sector in 0..volume.sectors() {

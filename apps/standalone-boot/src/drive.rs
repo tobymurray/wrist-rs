@@ -155,7 +155,7 @@ async fn serve<'d>(what: Shown, class: Option<&mut MscClass<'d, Usb<'d>>>, memor
 
 async fn files(table: &mut [File; FILES]) -> Result<Files<'_>, archive::Error> {
     let mut archive = archive::hold().await?;
-    let volume = Volume::open(&mut archive, table, archive::sport).await?;
+    let volume = Volume::open(&mut archive, table).await?;
     Ok(Files { archive, volume })
 }
 

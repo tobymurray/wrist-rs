@@ -9,7 +9,7 @@ use wrist_archive::{look, Archive, Card, Found, Listed};
 use wrist_disk::area::ARCHIVE as RUN;
 use wrist_disk::Sector;
 use wrist_logic::maybe::Maybe;
-use wrist_workout::record::{local_start, Kind, Plan};
+use wrist_workout::record::{local_start, Kind};
 
 use crate::uart::Uart;
 use crate::{disk, drive, rtc};
@@ -47,17 +47,6 @@ pub async fn hold() -> Result<Held, Error> {
         Maybe::Full(archive) => archive,
         Maybe::Empty => unreachable!("mounted above"),
     }))
-}
-
-/// A record's sport, for its file's name.
-pub fn sport(sport: u8, sub_sport: u8) -> &'static str {
-    Kind::ALL
-        .into_iter()
-        .find(|kind| {
-            let start = Plan::from(*kind).start(0, None);
-            (start.sport, start.sub_sport) == (sport, sub_sport)
-        })
-        .map_or("workout", Kind::word)
 }
 
 pub async fn command(args: &[u8], uart: Uart) {
@@ -157,7 +146,7 @@ async fn list(uart: Uart) -> Result<(), Error> {
             "[archive] {}: workout {}, {}, {:04}-{:02}-{:02} {:02}:{:02}:{:02}, {} s, {} bytes of FIT, {} of log",
             r.seq,
             id.id,
-            sport(id.sport, id.sub_sport),
+            Kind::name_of(id.sport, id.sub_sport),
             c.year,
             c.month,
             c.day,
