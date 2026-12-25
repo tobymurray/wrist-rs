@@ -122,7 +122,8 @@ def unmount(device):
 
 
 def raw(device):
-    return device.replace('/dev/disk', '/dev/rdisk') if sys.platform == 'darwin' else device
+    # diskutil takes `disk4` for /dev/disk4 even where a file has that name.
+    return '/dev/r' + os.path.basename(device) if sys.platform == 'darwin' else device
 
 
 def open_drive(path, flags):
@@ -180,18 +181,16 @@ def flush(fd):
         fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
 
 
-def header(fd, sectors):
-    """`exfat` for an MBR whose first partition is exFAT, `blank` for a zeroed first sector, else `other`."""
+def holds_exfat(fd, sectors):
+    """Whether the first partition of an MBR is exFAT."""
     mbr = pread_all(fd, SECTOR, 0)
-    if not any(mbr):
-        return 'blank'
     if mbr[510:] != b'\x55\xaa' or mbr[446 + 4] != 0x07:
-        return 'other'
+        return False
     first, count = struct.unpack_from('<II', mbr, 446 + 8)
     if first == 0 or count == 0 or first + count > sectors:
-        return 'other'
+        return False
     boot = pread_all(fd, SECTOR, first * SECTOR)
-    return 'exfat' if boot[3:11] == b'EXFAT   ' and boot[510:] == b'\x55\xaa' else 'other'
+    return boot[3:11] == b'EXFAT   ' and boot[510:] == b'\x55\xaa'
 
 
 def chunks(size):
@@ -287,8 +286,6 @@ def journal(path, identity):
 
 
 def backup(region, device, folder, probe=probe, unmount=unmount, raw=raw):
-    os.makedirs(folder, exist_ok=True)
-    hand_over(folder)
     if os.path.exists(os.path.join(folder, MANIFEST)):
         raise Refused(f'{folder} already holds a backup; verify it, or use another folder')
     found = probe(device)
@@ -303,8 +300,12 @@ def backup(region, device, folder, probe=probe, unmount=unmount, raw=raw):
         raise Refused(f'{image} exists without its journal; use another folder')
     src = open_drive(raw(device), os.O_RDONLY)
     try:
-        if header(src, SECTORS[region]) != 'exfat':
+        if not holds_exfat(src, SECTORS[region]):
             raise Refused("the drive's header is not the layout UNA's firmware makes")
+        # Only now that no volume of the drive is mounted, or the folder could be made on it.
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
+            hand_over(folder)
         if not os.path.exists(partial):
             with open(partial, 'w') as f:
                 f.write(json.dumps(identity) + '\n')
@@ -312,6 +313,8 @@ def backup(region, device, folder, probe=probe, unmount=unmount, raw=raw):
         dst = os.open(image, os.O_RDWR | os.O_CREAT, 0o600)
         hand_over(image)
         try:
+            if hasattr(fcntl, 'F_NOCACHE'):  # so that `check_copy` reads what the disk holds
+                fcntl.fcntl(dst, fcntl.F_NOCACHE, 1)
             keep = 0
             for (i, at, n), want in zip(chunks(size), done):
                 if at + n > os.fstat(dst).st_size or digest(pread_all(dst, n, at)) != want:
@@ -345,7 +348,7 @@ def backup(region, device, folder, probe=probe, unmount=unmount, raw=raw):
         'taken': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'second_read': None, 'chunks': done,
     })
     os.remove(partial)
-    print(f'copied to {image}. Now verify it against the drive.')
+    print(f'copied to {image}. Now verify it against the drive, before you unplug the watch.')
 
 
 def compare(fd, m, what):
@@ -364,11 +367,21 @@ def check_copy(folder, m):
         raise Refused(f'{image} is not {m["size"]} bytes')
     fd = os.open(image, os.O_RDONLY)
     try:
+        if sys.platform == 'linux':  # read what the disk holds, not what the host cached
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
         bad = compare(fd, m, 'copy')
     finally:
         os.close(fd)
     if bad:
         raise Refused(f'{image} is damaged: chunks {bad[:10]} of {len(bad)}')
+
+
+def copied(fd, m, i, at, n):
+    """One chunk of the copy, refused if it changed since `check_copy`."""
+    data = pread_all(fd, n, at)
+    if digest(data) != m['chunks'][i]:
+        raise Refused(f'NOT RESTORED: the copy no longer matches its digests at chunk {i}. Restore from a good copy.')
+    return data
 
 
 def stock_serial(drive):
@@ -409,7 +422,10 @@ def verify(folder, device=None, probe=probe, unmount=unmount, raw=raw):
     finally:
         os.close(fd)
     if bad:
-        raise Refused(f'the drive differs from the copy in {len(bad)} chunks, first {bad[:10]}')
+        hint = ''
+        if m['region'] == 'usr' and not m['second_read']:
+            hint = ". UNA's firmware writes to it when unplugged: if it was, back up again into another folder"
+        raise Refused(f'the drive differs from the copy in {len(bad)} chunks, first {bad[:10]}{hint}')
     print('a second read of the drive matches the copy')
     if not m['second_read']:
         m['second_read'] = time.strftime('%Y-%m-%dT%H:%M:%S%z')
@@ -436,8 +452,6 @@ def restore(folder, device, confirm=input, probe=probe, unmount=unmount, raw=raw
         # One descriptor throughout: macOS mounts, and may write, once a written disk is closed.
         dst = open_drive(raw(device), os.O_RDWR)
         try:
-            if header(dst, SECTORS['usr']) == 'other':
-                raise Refused("the drive holds neither UNA's volume nor a cleared one")
             print(f"This overwrites every file on {device} ({found['name']}, serial {found['serial']})\n"
                   f"with the backup taken {m['taken']}.")
             if confirm('Type RESTORE to go on: ') != 'RESTORE':
@@ -447,16 +461,16 @@ def restore(folder, device, confirm=input, probe=probe, unmount=unmount, raw=raw
             stale = compare(dst, m, 'compare')
             if stale:
                 plan = list(chunks(m['size']))
-                first = pread_all(src, plan[0][2], 0)
+                first = copied(src, m, *plan[0])
                 rest = [plan[i] for i in stale if i]
-                # Blank from the first write to the last, so that `header` lets a restore that was cut run again.
+                # Blank from the first write to the last, so that nothing mounts a half-written volume.
                 pwrite_all(dst, bytes(SECTOR), 0)
                 sync_device(dst)
                 pwrite_all(dst, bytes(len(first) - SECTOR), SECTOR)
                 sync_device(dst)
                 progress = Progress('write', len(first) + sum(n for _, _, n in rest))
-                for _, at, n in rest:
-                    pwrite_all(dst, pread_all(src, n, at), at)
+                for i, at, n in rest:
+                    pwrite_all(dst, copied(src, m, i, at, n), at)
                     progress.add(n)
                 sync_device(dst)
                 pwrite_all(dst, first[SECTOR:], SECTOR)
@@ -475,7 +489,9 @@ def restore(folder, device, confirm=input, probe=probe, unmount=unmount, raw=raw
             os.close(dst)
     finally:
         os.close(src)
-    print('restored: every byte read back matches the backup. Eject the drive before unplugging.')
+    print("restored: every byte read back matches the backup. Eject the drive, then hold Select until the watch\n"
+          "resets, before unplugging it: UNA's firmware may still write what it remembers of the old files.\n"
+          'If its boot menu appears, choose Continue.')
 
 
 def sync_device(fd):

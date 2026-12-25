@@ -153,7 +153,7 @@ class Tool(unittest.TestCase):
 
     def test_only_macos_has_a_raw_twin_of_a_disk(self):
         for platform, path, raw in (('linux', '/dev/disk/by-id/usb-UNA', '/dev/disk/by-id/usb-UNA'),
-                                    ('darwin', '/dev/disk4', '/dev/rdisk4')):
+                                    ('darwin', '/dev/disk4', '/dev/rdisk4'), ('darwin', 'disk4', '/dev/rdisk4')):
             with mock.patch.object(wb.sys, 'platform', platform):
                 self.assertEqual(wb.raw(path), raw)
 
@@ -183,7 +183,7 @@ class Tool(unittest.TestCase):
         self.refused('not USB', wb.check_identity, 'usr', wb.probe_linux('/dev/sda', names))
         self.refused('not a disk', wb.probe_linux, '/dev/sdz', names)
 
-    def test_a_foreign_header_is_refused(self):
+    def test_a_foreign_header_is_not_backed_up_but_is_restored_over(self):
         self.verified()
         for name, at in [('mbr', 510), ('type', 450), ('exfat', 63 * 512 + 3)]:
             with self.subTest(name):
@@ -191,8 +191,10 @@ class Tool(unittest.TestCase):
                 v[at] ^= 0xFF
                 self.put(v)
                 self.refused('header', self.quiet, wb.backup, 'usr', self.drive, os.path.join(self.tmp.name, name))
-                self.refused('neither', self.restore)
+                self.assertFalse(os.path.exists(os.path.join(self.tmp.name, name)))
                 self.assertEqual(self.get(), bytes(v))
+                self.restore()
+                self.assertEqual(self.get(), self.stock)
 
     def test_short_reads_and_writes_are_continued(self):
         pread, pwrite = os.pread, os.pwrite
@@ -275,7 +277,7 @@ class Tool(unittest.TestCase):
         v[70_000] ^= 1
         self.put(v)
         self.backup()
-        self.refused('differs', self.quiet, wb.verify, self.dir, self.drive)
+        self.refused('differs.*another folder', self.quiet, wb.verify, self.dir, self.drive)
         self.refused('never verified', self.restore)
 
     def test_a_restore_cut_anywhere_leaves_no_volume_and_finishes_when_run_again(self):
@@ -447,6 +449,72 @@ class Tool(unittest.TestCase):
             fail[0] = False
             self.backup()
         self.quiet(wb.verify, self.dir, self.drive)
+
+    def test_a_backup_makes_its_folder_once_the_drive_is_unmounted(self):
+        seen = []
+        self.quiet(wb.backup, 'usr', self.drive, self.dir, unmount=lambda d: seen.append(os.path.exists(self.dir)))
+        self.assertEqual(seen, [False])
+
+    def test_only_a_folder_it_made_is_handed_to_the_user(self):
+        given, self.dir = [], os.path.join(self.dir, 'nested')
+        with mock.patch.object(wb, 'hand_over', given.append):
+            self.backup()
+            self.assertIn(self.dir, given)
+            given.clear()
+            self.dir = os.path.join(self.tmp.name, 'theirs')
+            os.mkdir(self.dir)
+            self.backup()
+        self.assertNotIn(self.dir, given)
+
+    def test_a_copy_that_changes_after_its_check_is_not_written(self):
+        for chunk in (0, 5):
+            with self.subTest(chunk):
+                self.dir = os.path.join(self.tmp.name, f'changes{chunk}')
+                self.put(self.stock)
+                self.verified()
+                self.unlock()
+                before = self.volume(SECTORS, 2)
+                self.put(before)
+
+                def confirm(_):
+                    self.flip(wb.image_path(self.dir, 'usr'), chunk * 65536 + 600)
+                    return 'RESTORE'
+                self.refused(f'NOT RESTORED: the copy no longer matches its digests at chunk {chunk}', self.quiet,
+                             wb.restore, self.dir, self.drive, confirm=confirm)
+                after, at = self.get(), chunk * 65536
+                self.assertEqual(after[at:at + 65536], before[at:at + 65536])
+                self.assertEqual(after[:512], before[:512] if chunk == 0 else bytes(512))
+
+    def test_linux_checks_the_copy_on_disk_and_not_in_its_cache(self):
+        self.backup()
+        image, seen = os.stat(wb.image_path(self.dir, 'usr')).st_ino, []
+
+        def note(what, result=None):
+            return lambda fd, *a: seen.append((what, os.fstat(fd).st_ino == image, a[:3])) or result
+        read = lambda fd, n, at: note('read')(fd) or PREAD(fd, n, at)
+        with mock.patch.object(wb.sys, 'platform', 'linux'), \
+                mock.patch.object(wb.os, 'POSIX_FADV_DONTNEED', 4, create=True), \
+                mock.patch.object(wb.os, 'posix_fadvise', note('drop'), create=True), \
+                mock.patch.object(wb.os, 'pread', read):
+            self.quiet(wb.verify, self.dir)
+        self.assertEqual(seen[:2], [('drop', True, (0, 0, 4)), ('read', True, ())])
+        self.assertEqual([what for what, _, _ in seen].count('drop'), 1)
+
+    def test_macos_writes_the_copy_past_its_cache(self):
+        seen = []
+
+        def control(fd, *a):
+            if a == (48, 1):
+                seen.append(os.path.samestat(os.fstat(fd), os.stat(wb.image_path(self.dir, 'usr'))))
+
+        def write(fd, data, at):
+            seen.append('write')
+            return PWRITE(fd, data, at)
+        with mock.patch.object(wb.fcntl, 'F_NOCACHE', 48, create=True), \
+                mock.patch.object(wb.fcntl, 'fcntl', control), mock.patch.object(wb.os, 'pwrite', write):
+            self.backup()
+        self.assertEqual(seen[:2], [True, 'write'])
+        self.assertNotIn(False, seen)
 
     def test_a_write_that_lands_elsewhere_is_reported_and_the_next_restore_mends_it(self):
         self.verified()
