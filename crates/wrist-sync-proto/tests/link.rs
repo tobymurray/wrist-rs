@@ -650,10 +650,7 @@ fn a_file_is_listed_read_and_acknowledged() {
     watch
         .reply(
             to,
-            Ok(FileList {
-                files: heapless::Vec::from_slice(std::slice::from_ref(&info)).unwrap(),
-                more: false,
-            }),
+            Ok(FileList { files: heapless::Vec::from_slice(std::slice::from_ref(&info)).unwrap() }),
         )
         .unwrap();
     let Some(Request::ReadFile(to, ReadFile { id: 7, offset: 1 })) = watch.next_request() else {
@@ -668,7 +665,7 @@ fn a_file_is_listed_read_and_acknowledged() {
     else {
         panic!()
     };
-    assert_eq!((to, &files.files[..], files.more), (list, &[info][..], false));
+    assert_eq!((to, &files.files[..]), (list, &[info][..]));
     assert_eq!(
         phone.next_incoming(),
         Some(Incoming::Reply {
@@ -703,7 +700,7 @@ fn a_full_chunk_and_a_full_list_fit_a_message() {
         crc32: u32::MAX,
         synced: true,
     };
-    let files = FileList { files: core::iter::repeat_n(most, 12).collect(), more: true };
+    let files = FileList { files: core::iter::repeat_n(most, 12).collect() };
     let Some(Request::ListFiles(to, _)) = watch.next_request() else { panic!() };
     watch.reply(to, Ok(files.clone())).unwrap();
     assert_eq!(watch_to_phone(&mut watch, &mut phone), []);

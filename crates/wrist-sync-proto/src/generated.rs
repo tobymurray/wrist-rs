@@ -1713,7 +1713,7 @@ pub mod wrist_ {
                     size
                 }
             }
-            /// The files on the watch, oldest first, a page at a time.
+            /// The files on the watch in order of `id`, a page at a time; a page with none is the last.
             #[derive(Debug, Default, PartialEq, Clone, Copy)]
             pub struct ListFiles {
                 /// Only files whose `id` is greater; 0 for the first page.
@@ -1819,33 +1819,8 @@ pub mod wrist_ {
             pub struct FileList {
                 /// At most 12 items.
                 pub r#files: ::heapless::Vec<FileInfo, 12>,
-                /// Files follow the last of these: ask again with its `id` as `after`.
-                pub r#more: bool,
             }
-            impl FileList {
-                /// Return a reference to `more`
-                #[inline]
-                pub fn r#more(&self) -> &bool {
-                    &self.r#more
-                }
-                /// Return a mutable reference to `more`
-                #[inline]
-                pub fn mut_more(&mut self) -> &mut bool {
-                    &mut self.r#more
-                }
-                /// Set the value of `more`
-                #[inline]
-                pub fn set_more(&mut self, value: bool) -> &mut Self {
-                    self.r#more = value.into();
-                    self
-                }
-                /// Builder method that sets the value of `more`. Useful for initializing the message.
-                #[inline]
-                pub fn init_more(mut self, value: bool) -> Self {
-                    self.r#more = value.into();
-                    self
-                }
-            }
+            impl FileList {}
             impl ::micropb::MessageDecode for FileList {
                 fn decode<IMPL_MICROPB_READ: ::micropb::PbRead>(
                     &mut self,
@@ -1874,16 +1849,6 @@ pub mod wrist_ {
                                     return Err(::micropb::DecodeError::Capacity);
                                 }
                             }
-                            2u32 => {
-                                if tag.wire_type() != 0u8 {
-                                    return Err(::micropb::DecodeError::WrongWireType);
-                                }
-                                let mut_ref = &mut self.r#more;
-                                {
-                                    let val = decoder.decode_bool()?;
-                                    *mut_ref = val as _;
-                                };
-                            }
                             _ => {
                                 decoder.skip_wire_value(tag.wire_type())?;
                             }
@@ -1907,16 +1872,6 @@ pub mod wrist_ {
                             break 'msg (::core::result::Result::<usize, _>::Err(err));
                         }
                     }
-                    match ::micropb::const_map!(
-                        ::core::result::Result::Ok(1usize), | size | size + 1usize
-                    ) {
-                        ::core::result::Result::Ok(size) => {
-                            max_size += size;
-                        }
-                        ::core::result::Result::Err(err) => {
-                            break 'msg (::core::result::Result::<usize, _>::Err(err));
-                        }
-                    }
                     ::core::result::Result::Ok(max_size)
                 };
                 fn encode<IMPL_MICROPB_WRITE: ::micropb::PbWrite>(
@@ -1928,13 +1883,6 @@ pub mod wrist_ {
                         for (i, val_ref) in self.r#files.iter().enumerate() {
                             encoder.encode_varint32(10u32)?;
                             val_ref.encode_len_delimited(encoder)?;
-                        }
-                    }
-                    {
-                        let val_ref = &self.r#more;
-                        if *val_ref {
-                            encoder.encode_varint32(16u32)?;
-                            encoder.encode_bool(*val_ref)?;
                         }
                     }
                     Ok(())
@@ -1951,18 +1899,12 @@ pub mod wrist_ {
                                     );
                         }
                     }
-                    {
-                        let val_ref = &self.r#more;
-                        if *val_ref {
-                            size += 1usize + 1;
-                        }
-                    }
                     size
                 }
             }
             #[derive(Debug, Default, PartialEq, Clone, Copy)]
             pub struct FileInfo {
-                /// Never given to another file on this watch.
+                /// Greater than that of every file made before it on this watch.
                 pub r#id: u32,
                 pub r#kind: FileKind,
                 /// When it began: seconds since 1970-01-01 UTC.
