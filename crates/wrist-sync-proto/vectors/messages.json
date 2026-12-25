@@ -52,8 +52,8 @@
     {
       "name": "file list",
       "type": "wrist.sync.v1.FromWatch",
-      "json": { "reply": { "to": 3, "files": { "files": [{ "id": 7, "kind": "ACTIVITY", "start": 1766000000, "size": 43083, "crc32": 3735928559 }], "more": true } } },
-      "hex": "0a1b080322170a130807100118808b8cca0620cbd0022defbeadde1001"
+      "json": { "reply": { "to": 3, "files": { "files": [{ "id": 7, "kind": "ACTIVITY", "start": 1766000000, "size": 43083, "crc32": 3735928559 }] } } },
+      "hex": "0a19080322150a130807100118808b8cca0620cbd0022defbeadde"
     },
     {
       "name": "list files after",
