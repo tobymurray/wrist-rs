@@ -217,16 +217,11 @@ pub(crate) fn encode(area: AreaId, seq: u32, entry: &Entry) -> Sector {
 pub(crate) fn decode(s: &Sector) -> Read {
     if crc_of(s) == crc32(s.0.get(..CRC_AT).unwrap_or_default()) {
         fields(s).unwrap_or(Read::Other)
-    } else if is_blank(s) {
+    } else if s.is_blank() {
         Read::Other
     } else {
         Read::Spoiled
     }
-}
-
-/// Whether `s` is all zeros or all ones, as a card that was never written, or was erased, reads.
-pub(crate) fn is_blank(s: &Sector) -> bool {
-    *s == Sector::ZERO || *s == Sector([0xFF; SECTOR])
 }
 
 fn fields(s: &Sector) -> Option<Read> {

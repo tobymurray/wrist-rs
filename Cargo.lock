@@ -2301,6 +2301,7 @@ dependencies = [
  "embassy-futures",
  "proptest",
  "wrist-archive",
+ "wrist-disk",
  "wrist-flash",
  "wrist-logic",
  "wrist-workout",
@@ -2342,6 +2343,10 @@ dependencies = [
 
 [[package]]
 name = "wrist-board"
+version = "0.0.0"
+
+[[package]]
+name = "wrist-disk"
 version = "0.0.0"
 
 [[package]]
