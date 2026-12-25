@@ -9,6 +9,7 @@ members = [
     "crates/wrist-ble-sim",
     "crates/wrist-bluenrg2",
     "crates/wrist-board",
+    "crates/wrist-disk",
     "crates/wrist-display",
     "crates/wrist-fit",
     "crates/wrist-flash",

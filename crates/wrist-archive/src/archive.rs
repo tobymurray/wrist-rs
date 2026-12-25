@@ -2,7 +2,7 @@ use wrist_flash::plan::crc32_continue;
 
 use crate::card::{Card, Sector, Unit, SECTOR};
 use crate::index::{self, Begun, Index, Says, Slot};
-use crate::sector::{is_blank, AreaId, Commit, Committed, Facts, Identity, Intent, Run};
+use crate::sector::{AreaId, Commit, Committed, Facts, Identity, Intent, Run};
 use crate::shape::{units_of, Shape, UNIT_BYTES, UNIT_SECTORS};
 
 /// Slots past the head looked at for a record the search missed.
@@ -75,7 +75,7 @@ pub async fn blank<C: Card>(card: &mut C, sectors: u32, unit: &mut Unit) -> Resu
             return Ok(false);
         };
         card.read(at, part).await?;
-        if !part.iter().all(is_blank) {
+        if !part.iter().all(Sector::is_blank) {
             return Ok(false);
         }
         at = at.saturating_add(UNIT_SECTORS);
