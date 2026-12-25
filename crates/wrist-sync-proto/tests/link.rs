@@ -700,7 +700,7 @@ fn a_full_chunk_and_a_full_list_fit_a_message() {
         crc32: u32::MAX,
         synced: true,
     };
-    let files = FileList { files: core::iter::repeat_n(most, 12).collect() };
+    let files = FileList { files: core::iter::repeat_n(most, 8).collect() };
     let Some(Request::ListFiles(to, _)) = watch.next_request() else { panic!() };
     watch.reply(to, Ok(files.clone())).unwrap();
     assert_eq!(watch_to_phone(&mut watch, &mut phone), []);

@@ -1817,8 +1817,8 @@ pub mod wrist_ {
             }
             #[derive(Debug, Default, PartialEq, Clone)]
             pub struct FileList {
-                /// At most 12 items.
-                pub r#files: ::heapless::Vec<FileInfo, 12>,
+                /// At most 8 items.
+                pub r#files: ::heapless::Vec<FileInfo, 8>,
             }
             impl FileList {}
             impl ::micropb::MessageDecode for FileList {
@@ -1863,7 +1863,7 @@ pub mod wrist_ {
                     match ::micropb::const_map!(
                         ::micropb::const_map!(< FileInfo as ::micropb::MessageEncode >
                         ::MAX_SIZE, | size | ::micropb::size::sizeof_len_record(size)), |
-                        size | (size + 1usize) * 12usize
+                        size | (size + 1usize) * 8usize
                     ) {
                         ::core::result::Result::Ok(size) => {
                             max_size += size;
@@ -1902,9 +1902,10 @@ pub mod wrist_ {
                     size
                 }
             }
+            /// A finished file: its bytes, size and CRC never change.
             #[derive(Debug, Default, PartialEq, Clone, Copy)]
             pub struct FileInfo {
-                /// Greater than that of every file made before it on this watch.
+                /// Never 0, and greater than that of every file made before it on this watch.
                 pub r#id: u32,
                 pub r#kind: FileKind,
                 /// When it began: seconds since 1970-01-01 UTC.
@@ -2452,8 +2453,8 @@ pub mod wrist_ {
             }
             #[derive(Debug, Default, PartialEq, Clone)]
             pub struct FileChunk {
-                /// As many bytes as there are from the offset, up to the bound; none at the file's end. At most
-                /// 448 bytes.
+                /// At least one byte, but none at the file's end; the next offset is this one plus their count.
+                /// At most 448 bytes.
                 pub r#data: ::heapless::Vec<u8, 448>,
             }
             impl FileChunk {
