@@ -15,7 +15,7 @@ use wrist_workout::raw::CopyError;
 use wrist_workout::sample::{Rower, Sample};
 use wrist_workout::{raw, Flash, Log, Start, Summary, Unreadable};
 
-const FIT: FitOptions<'static> = FitOptions::new(Creator::una_watch(60));
+const FIT: FitOptions<'static> = FitOptions::new(Creator::una_watch(Some(60)));
 
 fn start(channels: Channels) -> Start {
     Start { utc: 1_790_000_000, sport: 4, sub_sport: 14, channels, zone_quarters: Some(4) }

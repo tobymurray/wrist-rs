@@ -10,7 +10,7 @@ use fitparser::{FitDataRecord, Value};
 use proptest::prelude::*;
 use rustyfit::profile::{mesgdef, typedef};
 use wrist_workout::fake::FakeFlash;
-use wrist_workout::fit::{write_fit, Anchor, Creator, FitOptions, RenderError};
+use wrist_workout::fit::{software_version, write_fit, Anchor, Creator, FitOptions, RenderError};
 use wrist_workout::record::{Kind, Plan};
 use wrist_workout::{Channels, Error, Flash, Log, Start, Summary};
 
@@ -18,7 +18,7 @@ const START_UTC: u32 = 1_764_590_400;
 const PRODUCT: u16 = 1;
 
 const CREATOR: Creator<'static> =
-    Creator { serial_number: Some(0x5EED_0001), ..Creator::una_watch(12) };
+    Creator { serial_number: Some(0x5EED_0001), ..Creator::una_watch(Some(12)) };
 
 fn start(zone: Option<i8>) -> Start {
     Start {
@@ -441,4 +441,33 @@ fn unknown_channels_are_not_rendered() {
     assert!(!s.readable());
     assert_eq!(s.duration, 4, "its seconds still count");
     assert_eq!(refused(&mut log, 1, &FitOptions::new(CREATOR)), RenderError::Unreadable);
+}
+
+#[test]
+fn a_version_hundredths_cannot_hold_is_not_taken_for_another() {
+    for (semver, version) in [
+        ("0.6.0", Some(60)),
+        ("0.6.9", Some(69)),
+        ("1.2.3", Some(123)),
+        ("655.3.5", Some(65_535)),
+        ("0.6.10", None),
+        ("0.10.0", None),
+        ("655.3.6", None),
+        ("1.0", None),
+        ("1.0.0.1", None),
+        ("1.0.0-rc1", None),
+        ("", None),
+    ] {
+        assert_eq!(software_version(semver), version, "{semver}");
+    }
+}
+
+#[test]
+fn a_file_without_a_version_decodes() {
+    let mut log = Log::mount(FakeFlash::new(4, 1)).unwrap().0;
+    let id = log.start(start(None)).unwrap();
+    log.stop(5).unwrap();
+    let options = FitOptions::new(Creator::una_watch(None));
+    let recs = fitparser::from_bytes(&render(&mut log, id, &options)).unwrap();
+    assert!(!of_kind(&recs, "device_info")[0].contains_key("software_version"));
 }
