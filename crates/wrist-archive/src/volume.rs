@@ -84,7 +84,7 @@ pub struct Volume<'a> {
     folder_used: u32,
     clusters: u32,
     table: u32,
-    /// A sport's name: lower case, at most ten letters.
+    /// A sport's name, lower case.
     sport: fn(u8, u8) -> &'static str,
 }
 
@@ -380,19 +380,7 @@ impl<'a> Volume<'a> {
         let _ = write!(short, "A{:07X}FIT", f.seq & 0x0FFF_FFFF);
         let short = short.bytes;
         let check = short.iter().fold(0u8, |sum, &b| sum.rotate_right(1).wrapping_add(b));
-        let mut name = Text::<{ PIECE * NAME_ENTRIES }>::default();
-        let c = civil_of_seconds(f.local);
-        let _ = write!(
-            name,
-            "{:04}-{:02}-{:02}-{:02}{:02}-{}-{}.fit",
-            c.year,
-            c.month,
-            c.day,
-            c.hour,
-            c.minute,
-            (self.sport)(f.sport, f.sub_sport),
-            f.seq
-        );
+        let name = name(f, (self.sport)(f.sport, f.sub_sport));
         let used = name.len.div_ceil(PIECE);
         // The last piece comes first.
         let piece =
@@ -400,6 +388,20 @@ impl<'a> Volume<'a> {
         let units = self.first_unit().saturating_add(f.start);
         [piece(3), piece(2), piece(1), entry(short, READ_ONLY, f.local, units, f.len)]
     }
+}
+
+type Name = Text<{ PIECE * NAME_ENTRIES }>;
+
+/// Its name: no sport takes the room of the number and the extension.
+fn name(f: &File, sport: &str) -> Name {
+    let mut name = Name::default();
+    let c = civil_of_seconds(f.local);
+    let _ = write!(
+        name,
+        "{:04}-{:02}-{:02}-{:02}{:02}-{sport:.10}-{}.fit",
+        c.year, c.month, c.day, c.hour, c.minute, f.seq
+    );
+    name
 }
 
 enum Place {
@@ -453,7 +455,7 @@ fn entry(name: [u8; 11], attributes: u8, local: i64, cluster: u32, len: u32) -> 
 }
 
 /// The `n`th entry of `name`, from 1.
-fn long(name: &Text<{ PIECE * NAME_ENTRIES }>, n: usize, last: bool, check: u8) -> [u8; ENTRY] {
+fn long(name: &Name, n: usize, last: bool, check: u8) -> [u8; ENTRY] {
     // Where an entry has its characters, two bytes each.
     const AT: [usize; PIECE] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
     let mut e = [0; ENTRY];
@@ -494,5 +496,22 @@ impl<const N: usize> core::fmt::Write for Text<N> {
         self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?.copy_from_slice(s.as_bytes());
         self.len = end;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_sport_leaves_a_file_its_number_and_extension() {
+        let f = File { seq: 12_345_678, local: 1_798_039_865, ..File::EMPTY };
+        for (sport, named) in [
+            ("row", "2026-12-23-1531-row-12345678.fit"),
+            ("cross-country-skiing", "2026-12-23-1531-cross-coun-12345678.fit"),
+        ] {
+            let name = name(&f, sport);
+            assert_eq!(core::str::from_utf8(&name.bytes[..name.len]), Ok(named));
+        }
     }
 }
