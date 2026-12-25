@@ -304,6 +304,17 @@ class ByHand(unittest.TestCase):
         self.assertEqual(port.sent[:3], ['ble', 'ble pairing open', 'ble no'])
         self.assertIn('ble pairing close', port.sent, 'a failed pairing leaves pairing open')
 
+    def test_a_bonded_central_coming_back_first_is_not_the_outcome(self):
+        port = Port({'ble': ['[ble] advertising as UNA, timing cable'], 'ble no': ['[ble] pairing failed: status 02']})
+
+        async def attach(_client, _con, pairing):
+            port.say('[ble] paired')
+            port.say("[ble] pairing: the central shows a number; if it is 999999, `ble yes` on the USB console")
+            while 'ble no' not in port.sent:
+                await asyncio.sleep(0.01)
+            return False
+        self.assertIn('-- [ble] pairing failed', self.pair(port, attach, reply='n')[2])
+
     def test_pairing_opened_is_closed_on_every_way_out_short_of_a_pairing(self):
         async def bonded(_client, _con, pairing):
             return True

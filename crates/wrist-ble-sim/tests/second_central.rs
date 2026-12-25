@@ -3,12 +3,13 @@
 
 use wrist_ble::bt_hci::param::PrivacyMode;
 use wrist_ble::policy::engine::Input;
-use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal};
+use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal, Want};
 use wrist_ble::policy::pairing::PAIRING_WINDOW;
 use wrist_ble::policy::phone::Ask;
+use wrist_ble::policy::profile::HEART_RATE;
 use wrist_ble::policy::status::{Admission, PhoneStatus};
 use wrist_ble::{Admits, Millis, ResetCause, ScanDuty};
-use wrist_ble_sim::peers::{Keys, Os, Phone};
+use wrist_ble_sim::peers::{Keys, Os, Phone, Sensor};
 use wrist_ble_sim::sim::{on, Sim};
 
 /// Up on the cable, a second phone wanted beside the first.
@@ -49,7 +50,8 @@ fn bonded(seed: u64) -> Sim {
 }
 
 /// Locked, as a watch with a bond rests, a central with none cannot connect to it; the wearer's
-/// window lets one in, its pairing closes the window, and it comes back afterwards as a bonded one.
+/// window lets the linked one go and a new one in, whose pairing closes the window, and both are
+/// then linked as bonded ones.
 #[test]
 fn advertising_resumes_with_one_phone_up_and_stops_at_two() {
     for seed in 0..10 {
@@ -59,10 +61,12 @@ fn advertising_resumes_with_one_phone_up_and_stops_at_two() {
         let second = s.fake.phone_arrives(stranger(Os::Linux, 2));
         s.run_for(Millis::secs(30));
         assert_eq!(links(&s), 1, "seed {seed}: a central with no bond connected to a locked watch\n{}", s.report());
+        s.fake.phone_leaves(second);
         s.input(Input::Pairing(true));
-        s.run_for(Millis::secs(5));
-        assert_eq!((links(&s), admits(&s)), (2, None), "seed {seed}: the second is linked, and nothing advertises for a third\n{}", s.report());
-        pair(&mut s, seed);
+        s.run_for(Millis::secs(1));
+        s.fake.phone_arrives(stranger(Os::Linux, 2));
+        pair_racing(&mut s, seed);
+        s.run_for(Millis::secs(30));
         assert_eq!(s.status().links, [Some(PhoneStatus::Connected); 2], "seed {seed}: {}", s.line());
         assert_eq!(s.status().pairing, Admission::Locked, "seed {seed}: its bond closed the window");
         s.fake.phone_leaves(second);
@@ -75,6 +79,40 @@ fn advertising_resumes_with_one_phone_up_and_stops_at_two() {
         s.fake.phone_leaves(second);
         s.run_for(Millis::secs(5));
         assert_eq!((links(&s), admits(&s)), (0, Some(Admits::Bonded)), "seed {seed}: {}", s.line());
+    }
+}
+
+/// The new phone pairs before the window closes, though the bonded one comes back each time it is
+/// let go.
+fn pair_racing(s: &mut Sim, seed: u64) {
+    for _ in 0..PAIRING_WINDOW.0 / 1_000 {
+        s.run_for(Millis::secs(1));
+        if let Some(Ask::Compare(value)) = s.core.state.phones.ask() {
+            assert_eq!((links(s), admits(s)), (1, None), "seed {seed}: {}", s.line());
+            s.input(Input::Answer(value, true));
+            return s.run_for(Millis::secs(10));
+        }
+    }
+    panic!("seed {seed}: kept out for the whole window\n{}", s.report());
+}
+
+/// A strap's link is not a phone's: the window leaves it.
+#[test]
+fn a_window_keeps_the_strap() {
+    for seed in 0..10 {
+        let mut s = bonded(seed);
+        let strap = Sensor::strap(7);
+        s.fake.sensor_on(strap);
+        let want = Want { profile: &HEART_RATE, peer: strap.addr, priority: 0 };
+        s.goals(Goals { peripherals: [Some(want), None, None], ..*s.core.goals() });
+        s.run_for(Millis::mins(1));
+        let central = |s: &Sim| s.core.state.centrals.links.iter().flatten().map(|l| l.link).collect::<Vec<_>>();
+        let held = central(&s);
+        assert_eq!(held.len(), 1, "seed {seed}: {}", s.line());
+        s.fake.phone_arrives(stranger(Os::Linux, 2));
+        s.input(Input::Pairing(true));
+        pair_racing(&mut s, seed);
+        assert_eq!((central(&s), s.status().pairing), (held, Admission::Locked), "seed {seed}: {}", s.line());
     }
 }
 

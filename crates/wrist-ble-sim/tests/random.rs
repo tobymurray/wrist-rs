@@ -115,6 +115,7 @@ fn restart_under_a_link(seed: u64, script: &[(u32, Act)], cause: ResetCause) {
     let calm: Vec<(u32, Act)> = script.iter().copied().filter(|(_, a)| !matches!(a, Act::Reset | Act::Reboot(_) | Act::Radio(_) | Act::Diverge(_))).collect();
     run(&mut s, &calm);
     s.goals(on(Power::Battery));
+    s.input(Input::Pairing(false));
     s.fake.phone_leaves(0);
     s.run_for(Millis::secs(10));
     s.fake.phone_arrives(Phone::new(Os::Android, 2));

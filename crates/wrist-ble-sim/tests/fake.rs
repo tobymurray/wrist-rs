@@ -479,6 +479,20 @@ fn a_phone_that_lost_its_bond_is_reported_before_its_pairing_fails() {
 }
 
 #[test]
+fn a_new_phone_is_refused_only_beside_an_encrypted_one() {
+    for (first, refused) in [(Phone::new(Os::Linux, 1), true), (Phone { encrypts_unasked: false, ..Phone::new(Os::Linux, 1) }, false)] {
+        let mut f = ready(5);
+        f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+        f.phone_arrives(first);
+        run(&mut f, 10_000);
+        let new = f.phone_joins(Phone { keys: Keys::None, ..Phone::new(Os::Mac, 2) });
+        f.submit(Op::RequestSecurity(f.link_of(new).unwrap())).unwrap();
+        let (_, step) = until(&mut f, |e| if let RadioEvent::Pairing(p) = e { Some(p.step) } else { None });
+        assert_eq!(step == PairingStep::Failed(Some(Reason(0x08))), refused, "{step:?}");
+    }
+}
+
+#[test]
 fn a_phone_whose_bond_the_chip_lost_stays_up_unencrypted() {
     let mut f = ready(5);
     f.submit(Op::Advertise(Some(ADV_100))).unwrap();

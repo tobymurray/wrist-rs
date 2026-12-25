@@ -9,6 +9,7 @@ use crate::policy::transition::{transition, Link, Path, Placed, Plan, Rules};
 
 use crate::policy::chip::Chip;
 use crate::policy::peripheral::Stage;
+use crate::policy::phone::PhoneLink;
 
 use crate::policy::goals::{Goals, Power, MAX_PERIPHERALS};
 use crate::policy::{Asks, State};
@@ -113,7 +114,8 @@ pub trait Planner {
 /// Plans each wanted peripheral's central link from its machine's stage, and the phones'
 /// advertising as the first menu option a [`transition`] reaches beside them, for whoever
 /// [`crate::policy::pairing::Pairing::admits`] says: with no phone linked, and beside one's link
-/// while the goals want a second and the chip has room for its link.
+/// while the goals want a second, the chip has room for its link and no pairing is under way or
+/// waited for.
 ///
 /// A scan wanted runs beside them, in place of any initiation, and does not start while the
 /// phone's link settles.
@@ -211,8 +213,9 @@ impl Planner for TransitionPlanner {
 
 /// Whom advertising for a phone takes, if the goals want it and pairing takes anyone.
 fn advertises(i: &PlanInput<'_>) -> Option<Admits> {
-    let g = i.goals.phone;
-    i.state.pairing.admits(i.now).filter(|_| g.discoverable && (g.beside || !i.state.phones.any()))
+    let (g, s) = (i.goals.phone, i.state);
+    let beside = g.beside && !s.pairing.one_phone(i.now) && !s.phones.links().any(PhoneLink::is_pairing);
+    s.pairing.admits(i.now).filter(|_| g.discoverable && (beside || !s.phones.any()))
 }
 
 /// What runs, with each peripheral's link and initiation placed, and whether the peer refused to
