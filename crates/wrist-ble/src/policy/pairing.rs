@@ -61,6 +61,15 @@ impl Pairing {
         }
     }
 
+    /// The bonds a read last found, if one has.
+    #[must_use]
+    pub(crate) fn kept(&self) -> Option<u8> {
+        match self.bonds {
+            Bonds::Kept(n) | Bonds::Stale(n) => Some(n),
+            Bonds::Unread | Bonds::Unreadable => None,
+        }
+    }
+
     /// Whether a read of the bonds has succeeded since the chip started, and none failed after it.
     #[must_use]
     pub fn read(&self) -> bool {

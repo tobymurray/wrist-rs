@@ -212,6 +212,12 @@ impl AdvParams {
     pub const fn filters(&self) -> bool {
         matches!(self.admits, Some(Admits::Bonded))
     }
+
+    /// Whether only bonded centrals may connect, all of them or one.
+    #[must_use]
+    pub const fn bonded_only(&self) -> bool {
+        matches!(self.admits, Some(Admits::Bonded | Admits::One(_)))
+    }
 }
 
 /// How often advertising goes out, always an interval Core 6.0 Vol 4 Part E §7.8.5 allows; whom
@@ -257,6 +263,8 @@ pub enum Admits {
     Anyone,
     /// Only a bonded central's, which knows this device already: the chip answers no other.
     Bonded,
+    /// Only this central's: directed advertising, which carries no name and draws no scan requests.
+    One(PeerAddr),
 }
 
 /// A scan's duty: every `interval`, listen for `window`; always one Core 6.0 Vol 4 Part E §7.8.10
