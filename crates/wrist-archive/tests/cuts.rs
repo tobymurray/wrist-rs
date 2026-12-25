@@ -4,10 +4,13 @@
 
 #![allow(clippy::cast_possible_truncation)]
 
+mod common;
+
+use common::{claim, keep, list};
 use embassy_futures::block_on;
 use wrist_archive::fake::{FakeCard, Fault, Tear};
 use wrist_archive::{
-    claim, Archive, AreaId, Error, Facts, Identity, New, Record, Sector, Shape, Unit, SECTOR,
+    Archive, AreaId, Error, Facts, Holds, Identity, New, Record, Sector, Shape, SECTOR,
 };
 use wrist_flash::plan::crc32;
 
@@ -16,19 +19,17 @@ const AREA: AreaId = AreaId([3; 16]);
 const SLOTS: u32 = 8;
 const UNITS: u32 = 21;
 const INDEX: u32 = 2048;
-const DATA: u32 = INDEX + 4 * SLOTS;
+const DATA: u32 = INDEX + 5 * SLOTS;
 
 fn shape() -> Shape {
-    let s = Shape::new(DATA + 8 * UNITS, SLOTS).unwrap();
-    assert_eq!(s.units(), UNITS);
-    s
+    common::shape(SLOTS, UNITS)
 }
 
 type Fake = Archive<FakeCard>;
 
 fn claimed() -> FakeCard {
     let mut card = FakeCard::new(shape().sectors());
-    block_on(claim(&mut card, PLACE, shape(), AREA)).unwrap();
+    claim(&mut card, PLACE, shape(), AREA).unwrap();
     card
 }
 
@@ -74,22 +75,18 @@ fn made(id: u32) -> Made {
     Made { new, fit, raw }
 }
 
+impl Made {
+    fn bytes(&self) -> Vec<u8> {
+        [&self.fit[..], &self.raw[..]].concat()
+    }
+}
+
 fn append(a: &mut Fake, m: &Made) -> Result<u32, Error<Fault>> {
-    let mut unit: Unit = [Sector::ZERO; 8];
-    block_on(async {
-        let mut w = a.begin(&mut unit, m.new).await?;
-        w.write(&m.fit).await?;
-        w.write(&m.raw).await?;
-        w.finish().await
-    })
+    common::append(a, m.new, &m.bytes())
 }
 
 fn held(a: &mut Fake) -> Vec<Record> {
-    let mut all = Vec::new();
-    while let Some(r) = block_on(a.next(all.last().map_or(0, |r: &Record| r.seq))).unwrap() {
-        all.push(r);
-    }
-    all
+    list(a).0
 }
 
 fn part(a: &mut Fake, r: &Record, raw: bool) -> Vec<u8> {
@@ -132,30 +129,25 @@ fn calls_of(card: &FakeCard, m: &Made) -> Vec<(u32, u32)> {
 }
 
 /// After a cut in appending `id`, what is held is whole, none but the oldest has gone, and the
-/// workout is there only if `may_hold`; then it is appended, and held. `None` if a sector the cut
-/// left dead keeps the archive from saying whether it holds the workout: nothing is then written.
-fn check_cut(
-    torn: FakeCard,
-    before: &[u32],
-    id: u32,
-    may_hold: bool,
-    what: &str,
-) -> Option<FakeCard> {
-    let mut a = mount(torn);
-    let ids = check(&mut a);
+/// workout is there only if `may_hold`. If its commit does not say, the workout is confirmed where it
+/// is; whether it is there.
+fn check_cut(a: &mut Fake, before: &[u32], id: u32, may_hold: bool, what: &str) -> bool {
+    let ids = check(a);
     let kept: Vec<u32> = ids.iter().copied().filter(|&held| held != id).collect();
     assert!(before.ends_with(&kept), "{what}: {before:?} became {ids:?}");
     let new = made(id).new;
-    let there = match block_on(a.holds(&new.identity, new.raw_len, new.raw_crc)) {
-        Err(Fault::Unreadable(at)) => {
-            assert!(!a.into_inner().reads_at(at), "{what}");
-            return None;
+    let there = match block_on(a.holds(&new.identity, new.raw_len, new.raw_crc)).unwrap() {
+        Holds::Record(_) => true,
+        Holds::Unread(_) => {
+            assert!(may_hold, "{what}: finished before its commit was written");
+            assert_eq!(list(a).1.len(), 1, "{what}");
+            false
         }
-        there => there.unwrap().is_some(),
+        Holds::No => false,
     };
     assert_eq!(there, ids.len() > kept.len(), "{what}");
     assert!(may_hold || !there, "{what}: held before its commit was written");
-    Some(a.into_inner())
+    there
 }
 
 /// Every call of an append cut with each subset of its sectors landed, and with the landed ones
@@ -186,12 +178,9 @@ fn a_write_whose_sectors_land_in_any_subset_loses_only_what_the_append_let_go() 
                     let mut c = a.into_inner();
                     assert!(c.power_on());
                     let may_hold = last && landed == 1 && torn.is_none();
-                    let mut a = mount(check_cut(c, &before, id, may_hold, &what).unwrap());
-                    let there = held(&mut a).iter().any(|r| r.identity.id == id);
-                    assert_eq!(there, may_hold, "{what}");
-                    if !there {
-                        append(&mut a, &made(id)).unwrap();
-                    }
+                    let mut a = mount(c);
+                    assert_eq!(check_cut(&mut a, &before, id, last, &what), may_hold, "{what}");
+                    keep(&mut a, made(id).new, &made(id).bytes()).unwrap();
                     let mut a = mount(a.into_inner());
                     assert_eq!(check(&mut a).last(), Some(&id), "{what}");
                 }
@@ -215,15 +204,18 @@ fn a_second_cut_while_trying_again_loses_only_the_oldest_and_the_third_try_holds
                 assert!(append(&mut a, &made(id)).is_err());
                 let mut c = a.into_inner();
                 assert!(c.power_on());
-                // Torn dead, the intent the next would take or the commit asked after.
-                let dead = |tear, cut, last| tear == Tear::Dead && (cut == 0 || cut == last);
-                let once = check_cut(c, &before, id, first == total - 1, "the first cut");
-                assert_eq!(once.is_none(), dead(tear, first, total - 1), "{first} {tear:?}");
-                let Some(once) = once else { continue };
-                if held(&mut mount(once.clone())).iter().any(|r| r.identity.id == id) {
+                let mut a = mount(c);
+                if check_cut(&mut a, &before, id, first == total - 1, "the first cut") {
                     continue;
                 }
-                let again: u32 = calls_of(&once, &made(id)).iter().map(|c| c.1).sum();
+                // What the first left, and the workout confirmed there rather than begun again.
+                let once = a.into_inner();
+                let m = made(id);
+                let again = {
+                    let mut a = mount(once.clone());
+                    keep(&mut a, m.new, &m.bytes()).unwrap();
+                    a.into_inner().writes - once.writes
+                };
                 for second in 0..again {
                     for tear2 in Tear::ALL {
                         let what = format!(
@@ -232,16 +224,13 @@ fn a_second_cut_while_trying_again_loses_only_the_oldest_and_the_third_try_holds
                         let mut c = once.clone();
                         c.cut_after(second, tear2);
                         let mut a = mount(c);
-                        assert!(append(&mut a, &made(id)).is_err(), "{what}");
+                        assert!(keep(&mut a, m.new, &m.bytes()).is_err(), "{what}");
                         let mut c = a.into_inner();
                         assert!(c.power_on());
-                        let cut = check_cut(c, &before, id, second == again - 1, &what);
-                        assert_eq!(cut.is_none(), dead(tear2, second, again - 1), "{what}");
-                        let Some(cut) = cut else { continue };
-                        let mut a = mount(cut);
-                        if !held(&mut a).iter().any(|r| r.identity.id == id) {
-                            append(&mut a, &made(id)).unwrap();
-                        }
+                        let mut a = mount(c);
+                        let last = first == total - 1 || second == again - 1;
+                        check_cut(&mut a, &before, id, last, &what);
+                        keep(&mut a, m.new, &m.bytes()).unwrap();
                         let mut a = mount(a.into_inner());
                         let ids = check(&mut a);
                         assert_eq!(ids.last(), Some(&id), "{what}");
@@ -259,36 +248,35 @@ fn a_second_cut_while_trying_again_loses_only_the_oldest_and_the_third_try_holds
 fn a_claim_or_a_repair_cut_twice_leaves_one_archive_or_none() {
     let (old, held_before) = archive_of(3);
     let new = AreaId([9; 16]);
-    for cut in 0..2 {
+    let writes_of = |card: &FakeCard| {
+        let mut c = card.clone();
+        claim(&mut c, PLACE, shape(), new).unwrap();
+        c.writes - card.writes
+    };
+    for cut in 0..writes_of(&old) {
         for tear in Tear::ALL {
             let mut once = old.clone();
             once.cut_after(cut, tear);
-            assert!(block_on(claim(&mut once, PLACE, shape(), new)).is_err());
+            assert!(claim(&mut once, PLACE, shape(), new).is_err());
             assert!(once.power_on());
-            for cut2 in 0..2 {
-                for tear2 in Tear::ALL {
+            for tear2 in Tear::ALL {
+                for cut2 in 0..writes_of(&once) {
                     let what = format!("{cut} {tear:?}, then {cut2} {tear2:?}");
                     let mut twice = once.clone();
                     twice.cut_after(cut2, tear2);
-                    assert!(block_on(claim(&mut twice, PLACE, shape(), new)).is_err());
+                    assert!(claim(&mut twice, PLACE, shape(), new).is_err());
                     assert!(twice.power_on());
                     check_claimed(twice, new, &held_before, &what);
-
-                    let Ok(mut a) = try_mount(once.clone()) else { continue };
-                    let mut c = a.into_inner();
-                    c.cut_after(0, tear2);
-                    a = mount(c);
-                    let repaired = block_on(a.repair());
-                    let mut c = a.into_inner();
-                    if tear == Tear::Dead {
-                        // The copy the claim left dead is not written by a repair.
-                        assert!(matches!(repaired, Err(Error::Card(Fault::Unreadable(_)))));
-                        assert!(!c.power_on(), "{what}");
-                    } else {
-                        assert_eq!(repaired.is_err(), c.power_on(), "{what}");
-                    }
-                    check_claimed(c, new, &held_before, &what);
                 }
+                let what = format!("{cut} {tear:?}, then a repair cut {tear2:?}");
+                let Ok(a) = try_mount(once.clone()) else { continue };
+                let mut c = a.into_inner();
+                c.cut_after(0, tear2);
+                let mut a = mount(c);
+                let repaired = block_on(a.repair());
+                let mut c = a.into_inner();
+                assert_eq!(repaired.is_err(), c.power_on(), "{what}");
+                check_claimed(c, new, &held_before, &what);
             }
         }
     }
@@ -301,15 +289,14 @@ fn check_claimed(mut card: FakeCard, new: AreaId, held_before: &[u32], what: &st
             assert_eq!(a.area(), new, "{what}");
             assert_eq!(held(&mut a), [], "{what}");
         }
-        // With neither copy reading it is the card's error, until the claim is made again.
-        Err(Error::Card(Fault::Unreadable(_))) => {
-            assert!(!card.reads_at(0) && !card.reads_at(1024), "{what}");
+        Err(Error::Unread) => {
+            assert!(!card.reads_at(0) || !card.reads_at(1024), "{what}");
         }
         Err(e) => assert_eq!(e, Error::Unclaimed, "{what}"),
     }
-    block_on(claim(&mut card, PLACE, shape(), new)).unwrap();
+    claim(&mut card, PLACE, shape(), new).unwrap();
     let mut a = mount(card);
-    assert_eq!((a.area(), held(&mut a)), (new, vec![]), "{what}");
+    assert_eq!((a.area(), list(&mut a)), (new, (vec![], vec![])), "{what}");
     assert!(!block_on(a.repair()).unwrap(), "{what}");
 }
 
@@ -335,12 +322,11 @@ fn places(n: u32) -> Vec<(u32, std::ops::Range<u32>, std::ops::Range<u32>)> {
 }
 
 /// A cut that spoils the written sectors' neighbours, in groups as a card's pages may be. A record
-/// is missing only if its slot is in a group written to. One reads wrong only if its data is, or if
-/// a newer record's slot is: the archive then knows only an older record as its newest, and lists
-/// again what the newer ones let go and wrote over.
+/// is missing only if its slot is in a group written to, reads wrong only if its data is, and none
+/// let go comes back: an intent's two copies are never in one group.
 #[test]
 fn a_cut_that_spoils_neighbours_harms_only_the_records_in_the_groups_written() {
-    let mut harmed = [0u32; 3];
+    let mut harmed = [0u32; 2];
     for appended in [5, 6, 9, 10, 17] {
         let (card, before) = archive_of(appended);
         let id = appended + 1;
@@ -374,20 +360,11 @@ fn a_cut_that_spoils_neighbours_harms_only_the_records_in_the_groups_written() {
                     for r in &after {
                         let is_whole = whole(&mut a, r);
                         let id = r.identity.id;
-                        let stale = (id + 1..=appended + 1).any(&slot_near);
-                        assert!(
-                            is_whole || data_near(id) || stale,
-                            "{what}: {} reads wrong",
-                            r.seq
-                        );
-                        harmed[1] += u32::from(!is_whole && data_near(id));
-                        harmed[2] += u32::from(!is_whole && !data_near(id));
+                        assert!(is_whole || data_near(id), "{what}: {} reads wrong", r.seq);
+                        harmed[1] += u32::from(!is_whole);
                     }
                     let ids: Vec<u32> = after.iter().map(|r| r.identity.id).collect();
-                    // One let go comes back only if a newer record's slot was in a group written.
-                    for back in ids.iter().filter(|id| !before.contains(id)) {
-                        assert!((back + 1..=appended + 1).any(&slot_near), "{what}: {ids:?}");
-                    }
+                    assert!(ids.iter().all(|id| before.contains(id)), "{what}: {ids:?}");
                     let far = |ids: &[u32]| -> Vec<u32> {
                         ids.iter()
                             .copied()

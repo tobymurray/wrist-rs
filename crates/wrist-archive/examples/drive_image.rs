@@ -13,7 +13,8 @@ fn main() {
     let (out, dir) = (args.next().expect("OUT"), args.next().expect("DIR"));
     let shape = Shape::new(204_800, 4096).unwrap();
     let mut card = FakeCard::new(shape.sectors());
-    block_on(claim(&mut card, 409_600, shape, AreaId([1; 16]))).unwrap();
+    let mut unit = [Sector::ZERO; 8];
+    block_on(claim(&mut card, 409_600, shape, AreaId([1; 16]), &mut unit)).unwrap();
     let mut archive = block_on(Archive::mount(card, 409_600, shape.sectors())).unwrap();
     let mut paths: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
     paths.sort();
@@ -31,7 +32,6 @@ fn main() {
         let fit_len = u32::try_from(fit.len()).unwrap();
         let new =
             New { identity, facts: Facts::default(), fit_len, raw_len: 16, raw_crc: crc32(&raw) };
-        let mut unit = [Sector::ZERO; 8];
         block_on(async {
             let mut w = archive.begin(&mut unit, new).await?;
             w.write(&fit).await?;

@@ -7,7 +7,7 @@ use crate::card::{Sector, SECTOR};
 use crate::shape::Shape;
 
 const MAGIC: [u8; 4] = *b"WRAR";
-pub(crate) const VERSION: u8 = 1;
+pub(crate) const VERSION: u8 = 2;
 const CRC_AT: usize = SECTOR - 4;
 
 /// An area's own number, new with each claim, so that nothing an earlier one left is taken for
@@ -73,6 +73,15 @@ pub(crate) struct Intent {
     pub identity: Identity,
 }
 
+/// With the CRC of the intent it completes, and that one's run and tail, should the card lose it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Committed {
+    pub intent: u32,
+    pub run: Run,
+    pub tail: u32,
+    pub commit: Commit,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Entry {
     Superblock {
@@ -82,14 +91,7 @@ pub(crate) enum Entry {
         slots: u32,
     },
     Intent(Intent),
-    /// With the CRC of the intent it completes, and that one's run and tail, should the card lose
-    /// it.
-    Commit {
-        intent: u32,
-        run: Run,
-        tail: u32,
-        commit: Commit,
-    },
+    Commit(Committed),
     Exported,
 }
 
@@ -98,7 +100,7 @@ impl Entry {
         match self {
             Self::Superblock { .. } => 1,
             Self::Intent(_) => 2,
-            Self::Commit { .. } => 3,
+            Self::Commit(_) => 3,
             Self::Exported => 4,
         }
     }
@@ -114,7 +116,10 @@ pub(crate) enum Read {
     },
     /// Whole, and another version's.
     Version(u8),
+    /// Blank, or whole and none of this crate's.
     Other,
+    /// Neither: its CRC does not hold.
+    Spoiled,
 }
 
 struct Put<'a> {
@@ -182,7 +187,7 @@ pub(crate) fn encode(area: AreaId, seq: u32, entry: &Entry) -> Sector {
             p.bytes(&[i.identity.sport, i.identity.sub_sport]);
             p.bytes(&i.identity.zone_quarters.unwrap_or(i8::MIN).to_le_bytes());
         }
-        Entry::Commit { intent, run, tail, commit: c } => {
+        Entry::Commit(Committed { intent, run, tail, commit: c }) => {
             for v in [
                 *intent,
                 run.start,
@@ -210,10 +215,18 @@ pub(crate) fn encode(area: AreaId, seq: u32, entry: &Entry) -> Sector {
 }
 
 pub(crate) fn decode(s: &Sector) -> Read {
-    if crc_of(s) != crc32(s.0.get(..CRC_AT).unwrap_or_default()) {
-        return Read::Other;
+    if crc_of(s) == crc32(s.0.get(..CRC_AT).unwrap_or_default()) {
+        fields(s).unwrap_or(Read::Other)
+    } else if is_blank(s) {
+        Read::Other
+    } else {
+        Read::Spoiled
     }
-    fields(s).unwrap_or(Read::Other)
+}
+
+/// Whether `s` is all zeros or all ones, as a card that was never written, or was erased, reads.
+pub(crate) fn is_blank(s: &Sector) -> bool {
+    *s == Sector::ZERO || *s == Sector([0xFF; SECTOR])
 }
 
 fn fields(s: &Sector) -> Option<Read> {
@@ -246,7 +259,7 @@ fn fields(s: &Sector) -> Option<Read> {
             let (fit_len, fit_crc, raw_len, raw_crc) = (g.u32()?, g.u32()?, g.u32()?, g.u32()?);
             let (duration, laps) = (g.u32()?, g.u32()?);
             let heart_rate = (g.u8()? != 0).then_some((g.u8()?, g.u8()?));
-            Entry::Commit {
+            Entry::Commit(Committed {
                 intent,
                 run,
                 tail,
@@ -257,7 +270,7 @@ fn fields(s: &Sector) -> Option<Read> {
                     raw_crc,
                     facts: Facts { duration, laps, heart_rate },
                 },
-            }
+            })
         }
         4 => Entry::Exported,
         _ => return None,
@@ -313,13 +326,18 @@ mod tests {
                 tail: 13,
                 identity: Identity { zone_quarters: None, ..identity },
             }),
-            Entry::Commit { intent: 14, run: Run { start: 1, units: 2 }, tail: 8, commit },
-            Entry::Commit {
+            Entry::Commit(Committed {
+                intent: 14,
+                run: Run { start: 1, units: 2 },
+                tail: 8,
+                commit,
+            }),
+            Entry::Commit(Committed {
                 intent: 14,
                 run: Run { start: 1, units: 2 },
                 tail: 8,
                 commit: Commit { facts: Facts { heart_rate: None, ..commit.facts }, ..commit },
-            },
+            }),
             Entry::Exported,
         ]
     }
@@ -338,7 +356,7 @@ mod tests {
             for bit in 0..SECTOR * 8 {
                 let mut bad = good;
                 bad.0[bit / 8] ^= 1 << (bit % 8);
-                assert_eq!(decode(&bad), Read::Other, "bit {bit}");
+                assert_eq!(decode(&bad), Read::Spoiled, "bit {bit}");
             }
         }
     }
@@ -348,10 +366,10 @@ mod tests {
         assert_eq!(decode(&Sector::ZERO), Read::Other);
         assert_eq!(decode(&Sector([0xFF; SECTOR])), Read::Other);
         let mut newer = encode(AREA, 0, &entries()[0]);
-        newer.0[5] = 2;
+        newer.0[5] = VERSION + 1;
         let crc = crc32(&newer.0[..CRC_AT]);
         newer.0[CRC_AT..].copy_from_slice(&crc.to_le_bytes());
-        assert_eq!(superblock(&newer, 409_600, 204_800), Err(Some(2)));
+        assert_eq!(superblock(&newer, 409_600, 204_800), Err(Some(VERSION + 1)));
     }
 
     #[test]

@@ -2,11 +2,11 @@
 
 mod common;
 
+use common::{claim, list};
 use embassy_futures::block_on;
 use wrist_archive::fake::{FakeCard, Fault};
 use wrist_archive::{
-    claim, look, Archive, AreaId, Card, Error, Facts, File, Found, Identity, New, Sector, Shape,
-    Volume,
+    look, Archive, AreaId, Card, Error, Facts, File, Found, Identity, New, Sector, Shape, Volume,
 };
 use wrist_flash::plan::crc32;
 
@@ -14,7 +14,7 @@ const PLACE: u32 = 409_600;
 const AREA: [u8; 16] = [3; 16];
 const SLOTS: u32 = 8;
 const UNITS: u32 = 21;
-const SECTORS: u32 = 2048 + 4 * SLOTS + 8 * UNITS;
+const SECTORS: u32 = 2048 + 5 * SLOTS + 8 * UNITS;
 const MAX: u32 = u32::MAX;
 
 /// A card that fails once more is read from it than anything here needs.
@@ -39,7 +39,7 @@ impl Card for Counted {
 
 fn claimed() -> FakeCard {
     let mut card = FakeCard::new(SECTORS);
-    block_on(claim(&mut card, PLACE, Shape::new(SECTORS, SLOTS).unwrap(), AreaId(AREA))).unwrap();
+    claim(&mut card, PLACE, Shape::new(SECTORS, SLOTS).unwrap(), AreaId(AREA)).unwrap();
     card
 }
 
@@ -55,6 +55,13 @@ fn slot(seq: u32) -> u32 {
     2048 + 4 * (seq % SLOTS)
 }
 
+/// Both copies of record `seq`'s intent.
+fn begun(card: &mut FakeCard, seq: u32, intent: &Sector) {
+    for at in common::intents(SLOTS, seq) {
+        put(card, at, intent);
+    }
+}
+
 /// Record `seq` as the archive would have committed it, of a file of `fit` units and as many
 /// quad-words as fill `raw`.
 fn record(
@@ -67,7 +74,7 @@ fn record(
 ) {
     let run = (start, fit + raw);
     let intent = common::intent(area, seq, run, tail);
-    put(card, slot(seq), &intent);
+    begun(card, seq, &intent);
     put(
         card,
         slot(seq) + 1,
@@ -91,24 +98,14 @@ fn new(id: u32) -> (New, Vec<u8>) {
 
 fn append<C: Card>(a: &mut Archive<C>, id: u32) -> Result<u32, Error<C::Error>> {
     let (new, bytes) = new(id);
-    let mut unit = [Sector::ZERO; 8];
-    block_on(async {
-        let mut w = a.begin(&mut unit, new).await?;
-        w.write(&bytes).await?;
-        w.finish().await
-    })
+    common::append(a, new, &bytes)
 }
 
 /// The activities held, in turn.
 fn held<C: Card<Error = Fault>>(a: &mut Archive<C>) -> Vec<u32> {
-    let mut all = Vec::new();
-    let mut last = 0;
-    while let Some(r) = block_on(a.next(last)).unwrap() {
-        assert!(r.seq > last, "record {} is listed twice", r.seq);
-        last = r.seq;
-        all.push(r.identity.id);
-    }
-    all
+    let (all, unread) = list(a);
+    assert_eq!(unread, []);
+    all.iter().map(|r| r.identity.id).collect()
 }
 
 fn sport(_: u8, _: u8) -> &'static str {
@@ -152,17 +149,17 @@ fn what_cannot_be_a_record_is_not_listed_and_the_next_append_is() {
         ("another area's", |c| record(c, [4; 16], 3, 4, (1, 1), 3)),
         ("a commit that is another area's", |c| {
             let intent = common::intent(AREA, 3, (4, 2), 1);
-            put(c, slot(3), &intent);
+            begun(c, 3, &intent);
             put(c, slot(3) + 1, &common::commit([4; 16], 3, &intent, (4, 2), 1, (4096, 4096)));
         }),
         ("lengths that are not the run's", |c| {
             let intent = common::intent(AREA, 3, (4, 2), 1);
-            put(c, slot(3), &intent);
+            begun(c, 3, &intent);
             put(c, slot(3) + 1, &common::commit(AREA, 3, &intent, (4, 2), 1, (MAX, MAX)));
         }),
         ("a commit of another intent", |c| {
             let intent = common::intent(AREA, 3, (4, 2), 1);
-            put(c, slot(3), &intent);
+            begun(c, 3, &intent);
             let other = common::intent(AREA, 3, (4, 2), 2);
             put(c, slot(3) + 1, &common::commit(AREA, 3, &other, (4, 2), 1, (4096, 4096)));
         }),

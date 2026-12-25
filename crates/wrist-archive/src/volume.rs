@@ -8,7 +8,7 @@ use wrist_flash::plan::crc32;
 use wrist_logic::time::civil_of_seconds;
 use wrist_workout::record::local_start;
 
-use crate::archive::{Archive, Error, Record};
+use crate::archive::{Archive, Error, Listed, Record};
 use crate::card::{Card, Sector};
 use crate::shape::{units_of, UNIT_SECTORS};
 
@@ -86,7 +86,8 @@ pub struct Volume<'a> {
 }
 
 impl<'a> Volume<'a> {
-    /// The volume of `archive`'s files, the newest that `table` holds.
+    /// The volume of `archive`'s files, the newest that `table` holds, but for records that do not
+    /// read.
     ///
     /// # Errors
     ///
@@ -95,10 +96,17 @@ impl<'a> Volume<'a> {
         archive: &mut Archive<C>,
         table: &'a mut [File],
         sport: fn(u8, u8) -> &'static str,
-    ) -> Result<Self, C::Error> {
+    ) -> Result<Self, Error<C::Error>> {
         let mut n = 0usize;
         let mut last = 0;
-        while let Some(r) = archive.next(last).await? {
+        while let Some(listed) = archive.next(last).await? {
+            let r = match listed {
+                Listed::Record(r) => r,
+                Listed::Unread(seq) => {
+                    last = seq;
+                    continue;
+                }
+            };
             last = r.seq;
             if r.commit.fit_len == 0 {
                 continue;
@@ -133,7 +141,7 @@ impl<'a> Volume<'a> {
                 .div_ceil(ENTRIES.saturating_mul(UNIT_SECTORS))
         };
         let folder = folder_for(capacity);
-        let units = archive.shape.units();
+        let units = archive.shape().units();
         let clusters = units.saturating_add(folder).saturating_add(1).max(FEWEST);
         Ok(Self {
             serial: crc32(&archive.area().0),
@@ -201,7 +209,7 @@ impl<'a> Volume<'a> {
                 core::mem::take(&mut rest).split_at_mut_checked(take).ok_or(Error::Length)?;
             match here {
                 Place::Card(sector) => {
-                    archive.card.read(sector.saturating_add(archive.shape.unit(0)), now).await?;
+                    archive.index.read(sector, now).await?;
                 }
                 Place::Zero => now.fill(Sector::ZERO),
                 Place::Made => {
