@@ -163,8 +163,7 @@ A row records, each second, the distance since its start, speed, strokes a minut
 stroke's power and heart rate, from the strap or else the PM5. A measurement that did not
 arrive stays missing, and a PM5 at rest reads zero speed, rate and power. The time is the
 watch's, from Select to the stop, rests included; this does not download the PM5's own
-workouts. A row takes more room a second in the same log as the other workouts, so less fits,
-and it stops when the log is full rather than drop one not archived.
+workouts. A row takes more room a second in the same log as the other workouts, so less fits.
 `tools/wrist-fit.py` names its file `...-rowing-ID.fit`; `--dump-out FILE` also saves the raw
 log.
 

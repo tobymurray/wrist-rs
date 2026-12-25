@@ -3,7 +3,7 @@
 use crate::l10n::{DatePiece, Locale, Piece, Plural, TimePiece};
 
 /// How many messages there are.
-pub const MESSAGES: usize = 153;
+pub const MESSAGES: usize = 150;
 
 /// Every message, in `l10n/en.ftl`'s order, with its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,10 +295,6 @@ pub enum Msg {
     WorkoutVolleyballTitle,
     /// `INDOOR ROWING`
     WorkoutRowingTitle,
-    /// `Little room`
-    WorkoutRowingRoomLow,
-    /// `stops when full`
-    WorkoutRowingStopsWhenFull,
     /// `connect rower`
     WorkoutConnectRower,
     /// `PM5 connected`
@@ -337,9 +333,6 @@ pub enum Msg {
     WorkoutSetClock,
     /// `log failed`
     WorkoutLogFailed,
-    // In its place after a start was refused because it would drop a workout not yet uploaded.
-    /// `upload first`
-    WorkoutUploadFirst,
     // During a workout: the laps marked so far.
     /// `{$n} laps`
     WorkoutLaps { n: u32 },
@@ -516,48 +509,45 @@ impl Msg {
             Self::WorkoutSquashTitle => (108, [0, 0, 0]),
             Self::WorkoutVolleyballTitle => (109, [0, 0, 0]),
             Self::WorkoutRowingTitle => (110, [0, 0, 0]),
-            Self::WorkoutRowingRoomLow => (111, [0, 0, 0]),
-            Self::WorkoutRowingStopsWhenFull => (112, [0, 0, 0]),
-            Self::WorkoutConnectRower => (113, [0, 0, 0]),
-            Self::WorkoutRowerConnected => (114, [0, 0, 0]),
-            Self::WorkoutRowerConnecting => (115, [0, 0, 0]),
-            Self::WorkoutRowerWait => (116, [0, 0, 0]),
-            Self::WorkoutRowerBack => (117, [0, 0, 0]),
-            Self::WorkoutRowerFailed => (118, [0, 0, 0]),
-            Self::WorkoutRowerRetry => (119, [0, 0, 0]),
-            Self::WorkoutBpm { bpm: a0 } => (120, [a0, 0, 0]),
-            Self::WorkoutNoHeartRate => (121, [0, 0, 0]),
-            Self::WorkoutRoom { h: a0, m: a1 } => (122, [a0, a1, 0]),
-            Self::WorkoutSelectStarts => (123, [0, 0, 0]),
-            Self::WorkoutGpsOff => (124, [0, 0, 0]),
-            Self::WorkoutGpsOn => (125, [0, 0, 0]),
-            Self::WorkoutSelectConnects => (126, [0, 0, 0]),
-            Self::WorkoutSetClock => (127, [0, 0, 0]),
-            Self::WorkoutLogFailed => (128, [0, 0, 0]),
-            Self::WorkoutUploadFirst => (129, [0, 0, 0]),
-            Self::WorkoutLaps { n: a0 } => (130, [a0, 0, 0]),
-            Self::WorkoutHoldToStop => (131, [0, 0, 0]),
-            Self::WorkoutGpsStarting => (132, [0, 0, 0]),
-            Self::WorkoutGpsSearching { m: a0, s: a1 } => (133, [a0, a1, 0]),
-            Self::WorkoutGpsSearchingHours { h: a0, m: a1, s: a2 } => (134, [a0, a1, a2]),
-            Self::WorkoutGpsFix { sats: a0 } => (135, [a0, 0, 0]),
-            Self::WorkoutGpsFixUncounted => (136, [0, 0, 0]),
-            Self::WorkoutGpsLost { m: a0, s: a1 } => (137, [a0, a1, 0]),
-            Self::WorkoutGpsLostHours { h: a0, m: a1, s: a2 } => (138, [a0, a1, a2]),
-            Self::WorkoutGpsNotAnswering => (139, [0, 0, 0]),
-            Self::WorkoutStop => (140, [0, 0, 0]),
-            Self::WorkoutSelectStops => (141, [0, 0, 0]),
-            Self::WorkoutBackKeepsGoing => (142, [0, 0, 0]),
-            Self::WorkoutRoomFor { n: a0 } => (143, [a0, 0, 0]),
-            Self::WorkoutRoomNone => (144, [0, 0, 0]),
-            Self::WorkoutOldestLost => (145, [0, 0, 0]),
-            Self::WorkoutOldestNotUploadedLost => (146, [0, 0, 0]),
-            Self::WorkoutSelectStartsAnyway => (147, [0, 0, 0]),
-            Self::RestartingIn => (148, [0, 0, 0]),
-            Self::RestartingLetGo => (149, [0, 0, 0]),
-            Self::Restarting => (150, [0, 0, 0]),
-            Self::RestartingKeepHolding => (151, [0, 0, 0]),
-            Self::RestartingKeepHoldingTurned => (152, [0, 0, 0]),
+            Self::WorkoutConnectRower => (111, [0, 0, 0]),
+            Self::WorkoutRowerConnected => (112, [0, 0, 0]),
+            Self::WorkoutRowerConnecting => (113, [0, 0, 0]),
+            Self::WorkoutRowerWait => (114, [0, 0, 0]),
+            Self::WorkoutRowerBack => (115, [0, 0, 0]),
+            Self::WorkoutRowerFailed => (116, [0, 0, 0]),
+            Self::WorkoutRowerRetry => (117, [0, 0, 0]),
+            Self::WorkoutBpm { bpm: a0 } => (118, [a0, 0, 0]),
+            Self::WorkoutNoHeartRate => (119, [0, 0, 0]),
+            Self::WorkoutRoom { h: a0, m: a1 } => (120, [a0, a1, 0]),
+            Self::WorkoutSelectStarts => (121, [0, 0, 0]),
+            Self::WorkoutGpsOff => (122, [0, 0, 0]),
+            Self::WorkoutGpsOn => (123, [0, 0, 0]),
+            Self::WorkoutSelectConnects => (124, [0, 0, 0]),
+            Self::WorkoutSetClock => (125, [0, 0, 0]),
+            Self::WorkoutLogFailed => (126, [0, 0, 0]),
+            Self::WorkoutLaps { n: a0 } => (127, [a0, 0, 0]),
+            Self::WorkoutHoldToStop => (128, [0, 0, 0]),
+            Self::WorkoutGpsStarting => (129, [0, 0, 0]),
+            Self::WorkoutGpsSearching { m: a0, s: a1 } => (130, [a0, a1, 0]),
+            Self::WorkoutGpsSearchingHours { h: a0, m: a1, s: a2 } => (131, [a0, a1, a2]),
+            Self::WorkoutGpsFix { sats: a0 } => (132, [a0, 0, 0]),
+            Self::WorkoutGpsFixUncounted => (133, [0, 0, 0]),
+            Self::WorkoutGpsLost { m: a0, s: a1 } => (134, [a0, a1, 0]),
+            Self::WorkoutGpsLostHours { h: a0, m: a1, s: a2 } => (135, [a0, a1, a2]),
+            Self::WorkoutGpsNotAnswering => (136, [0, 0, 0]),
+            Self::WorkoutStop => (137, [0, 0, 0]),
+            Self::WorkoutSelectStops => (138, [0, 0, 0]),
+            Self::WorkoutBackKeepsGoing => (139, [0, 0, 0]),
+            Self::WorkoutRoomFor { n: a0 } => (140, [a0, 0, 0]),
+            Self::WorkoutRoomNone => (141, [0, 0, 0]),
+            Self::WorkoutOldestLost => (142, [0, 0, 0]),
+            Self::WorkoutOldestNotUploadedLost => (143, [0, 0, 0]),
+            Self::WorkoutSelectStartsAnyway => (144, [0, 0, 0]),
+            Self::RestartingIn => (145, [0, 0, 0]),
+            Self::RestartingLetGo => (146, [0, 0, 0]),
+            Self::Restarting => (147, [0, 0, 0]),
+            Self::RestartingKeepHolding => (148, [0, 0, 0]),
+            Self::RestartingKeepHoldingTurned => (149, [0, 0, 0]),
         }
     }
 }
@@ -796,10 +786,6 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("VOLLEYBALL")],
         // workout-rowing-title
         &[Piece::Text("INDOOR ROWING")],
-        // workout-rowing-room-low
-        &[Piece::Text("Little room")],
-        // workout-rowing-stops-when-full
-        &[Piece::Text("stops when full")],
         // workout-connect-rower
         &[Piece::Text("connect rower")],
         // workout-rower-connected
@@ -832,8 +818,6 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("set the clock")],
         // workout-log-failed
         &[Piece::Text("log failed")],
-        // workout-upload-first
-        &[Piece::Text("upload first")],
         // workout-laps
         &[Piece::Select { arg: 0, cases: &[(Plural::One, &[Piece::Arg(0), Piece::Text(" lap")])], other: &[Piece::Arg(0), Piece::Text(" laps")] }],
         // workout-hold-to-stop
