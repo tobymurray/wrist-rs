@@ -262,65 +262,75 @@ impl Flash for Shared<'_> {
     }
 }
 
-/// What `read` makes of a workout on two pages when another is recorded over the first of them at
-/// its `at`th pause, and whether it got that far.
-fn taken_at<T>(at: u32, read: impl Fn(&mut Shared<'_>, &Summary, &dyn Fn()) -> T) -> (T, bool) {
+/// What `read` makes of a two-page row when the ring takes its first page at its `at`th pause and
+/// a workout still being recorded fills it, and how often it paused.
+fn replaced_at<T>(at: u32, read: impl Fn(&mut Shared<'_>, &Summary, &dyn Fn()) -> T) -> (T, u32) {
     let flash = RefCell::new(FakeFlash::new(3, 1));
-    let mut log = Log::mount(Shared(&flash)).unwrap().0;
-    let mut workout = |seconds| {
-        let id = log.start(start(Channels::HEART_RATE)).unwrap();
+    let log = RefCell::new(Log::mount(Shared(&flash)).unwrap().0);
+    let begin = |channels, seconds| {
+        let mut log = log.borrow_mut();
+        let id = log.start(start(channels)).unwrap();
         for t in 0..seconds {
-            log.heart_rate(t, Some(100)).unwrap();
+            let rower = Rower { distance_cm: Some(t * 420), ..Rower::default() };
+            let heart_rate = Some(150 - (t / 22 % 50) as u8);
+            log.record(t, Sample { heart_rate, rower, position: None }).unwrap();
         }
-        log.stop(seconds).unwrap();
         id
     };
-    let id = workout(9000);
+    let hr = Channels::HEART_RATE;
+    let id = begin(hr.and(Channels::ROWER), 900);
+    log.borrow_mut().stop(900).unwrap();
     let s = wrist_workout::read::find(&mut Shared(&flash), id).unwrap();
-    workout(5400);
-    let (workout, pauses) = (RefCell::new(workout), Cell::new(0));
+    // To the end of the third page.
+    begin(hr, 600 * 11);
+    log.borrow_mut().stop(600 * 11).unwrap();
+    let pauses = Cell::new(0);
     let got = read(&mut Shared(&flash), &s, &|| {
         pauses.set(pauses.get() + 1);
         if pauses.get() == at {
-            workout.borrow_mut()(6000);
+            begin(hr, 500 * 11);
         }
     });
-    (got, at != 0 && pauses.get() >= at)
+    (got, pauses.get())
 }
 
-/// Holds `read` to the whole or `gone`, its workout taken at every `step`th pause.
+/// Holds `read` to `gone` for a workout replaced at every `step`th pause before the last, and to
+/// the whole for one replaced at the last.
 fn whole_or_gone<T: PartialEq>(
     step: usize,
     gone: &T,
     read: impl Fn(&mut Shared<'_>, &Summary, &dyn Fn()) -> T,
 ) {
-    let (whole, _) = taken_at(0, &read);
-    assert!(whole != *gone);
-    let (mut wholes, mut gones) = (0, 0);
-    for at in (1..).step_by(step) {
-        let (got, taken) = taken_at(at, &read);
-        if !taken {
-            break;
-        }
-        wholes += u32::from(got == whole);
-        gones += u32::from(got == *gone);
-        assert_eq!(wholes + gones, at / step as u32 + 1, "neither, taken at pause {at}");
+    let (whole, pauses) = replaced_at(0, &read);
+    assert!(whole != *gone && pauses > 0);
+    assert!(replaced_at(pauses, &read).0 == whole);
+    for at in (1..pauses).step_by(step) {
+        assert!(replaced_at(at, &read).0 == *gone, "at pause {at}");
     }
-    assert!(wholes > 0 && gones > 0, "{wholes} whole, {gones} gone");
 }
 
 #[test]
-fn a_copy_whose_page_the_ring_takes_is_whole_or_says_so() {
+fn a_copy_of_a_workout_replaced_is_whole_or_says_so() {
     whole_or_gone(7, &Err(CopyError::Gone), |f, s, pace| copied_with(f, s, async || pace()));
 }
 
 #[test]
-fn a_digest_whose_page_the_ring_takes_is_the_whole_s_or_none() {
+fn a_digest_of_a_workout_replaced_is_the_whole_s_or_none() {
     whole_or_gone(7, &None, |f, s, pace| block_on(raw::digest(f, s, async || pace())));
 }
 
 #[test]
-fn a_file_whose_page_the_ring_takes_is_whole_or_an_error() {
+fn a_file_of_a_workout_replaced_is_whole_or_an_error() {
     let gone = Err(WriteError::Source(RenderError::NotFound));
     whole_or_gone(97, &gone, |f, s, pace| written(f, s, async || pace()).map(|w| w.bytes));
+}
+
+/// Its header is still there: only the count says that the rest is not.
+#[test]
+fn an_activity_with_a_page_erased_is_not_there() {
+    let mut log = log(4);
+    let s = record(&mut log, Channels::HEART_RATE, 9000);
+    let mut f = log.into_inner();
+    f.erase(s.at.page + 1).unwrap();
+    assert_eq!(block_on(raw::digest(&mut f, &s, async || {})), None);
 }
