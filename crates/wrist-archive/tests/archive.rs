@@ -336,6 +336,44 @@ fn exported_records_go_without_being_counted() {
     assert_eq!(check(&mut a, &all), [3, 4, 5, 6, 7, 8, 9]);
 }
 
+/// At each fill of the area, with records marked exported up to each: a record of all the room
+/// there is lets none go that was not exported, and one a unit larger does.
+#[test]
+fn a_record_of_all_the_room_there_is_costs_none_and_a_larger_one_does() {
+    let mut wrapped = 0;
+    for appended in 1..=12u32 {
+        for exported in 0..appended {
+            let mut a = mount(claimed());
+            for id in 1..=appended {
+                append(&mut a, &made(id, 4096 * (1 + id as usize * 5 % 7), 0)).unwrap();
+            }
+            for id in 1..=exported {
+                assert!(matches!(block_on(a.mark_exported(id)), Ok(()) | Err(Error::NoSuchRecord)));
+            }
+            let (room, dropped) = (block_on(a.room()).unwrap(), a.dropped());
+            let card = a.into_inner();
+            let lost_with = |units: u32| {
+                let mut a = mount(card.clone());
+                append(&mut a, &made(99, 4096 * units as usize, 0)).unwrap();
+                a.dropped()
+            };
+            let what = format!("{exported} of {appended} exported, {room:?}, {dropped} dropped");
+            if room.records == 0 {
+                assert!(lost_with(1) > 0, "{what}");
+                continue;
+            }
+            if room.units > 0 {
+                assert_eq!(lost_with(room.units), 0, "{what}");
+            }
+            if room.units < UNITS {
+                assert!(lost_with(room.units + 1) > 0, "{what}");
+                wrapped += 1;
+            }
+        }
+    }
+    assert!(wrapped > 20);
+}
+
 /// The index full before the data is.
 #[test]
 fn many_short_records_go_a_slot_at_a_time() {

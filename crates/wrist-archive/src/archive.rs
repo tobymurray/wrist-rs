@@ -224,6 +224,7 @@ struct Head {
 /// What can be archived before a record not exported is let go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Room {
+    /// The most that one record can have.
     pub units: u32,
     pub records: u32,
 }
@@ -546,7 +547,12 @@ impl<C: Card> Archive<C> {
         for seq in h.tail..=h.seq {
             if let Some(r) = self.record(seq).await?.filter(|r| !r.exported) {
                 let records = slots.saturating_sub(h.seq.saturating_sub(seq)).saturating_sub(1);
-                return Ok(Room { units: self.ahead(&h, r.run.start), records });
+                // A run does not wrap: past the end of the data it starts at the first unit.
+                let units = match r.run.start.checked_sub(h.run.end()) {
+                    Some(between) => between,
+                    None => units.saturating_sub(h.run.end()).max(r.run.start),
+                };
+                return Ok(Room { units, records });
             }
         }
         Ok(Room { units, records: slots })
