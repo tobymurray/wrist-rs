@@ -108,10 +108,6 @@ fn held<C: Card<Error = Fault>>(a: &mut Archive<C>) -> Vec<u32> {
     all.iter().map(|r| r.identity.id).collect()
 }
 
-fn sport(_: u8, _: u8) -> &'static str {
-    "row"
-}
-
 #[test]
 fn a_record_numbered_at_the_limit_is_listed_once() {
     let mut card = claimed();
@@ -119,7 +115,7 @@ fn a_record_numbered_at_the_limit_is_listed_once() {
     let mut a = mount(card);
     assert_eq!(held(&mut a), [MAX]);
     let mut table = [File::default(); 4];
-    let volume = block_on(Volume::open(&mut a, &mut table, sport)).unwrap();
+    let volume = block_on(Volume::open(&mut a, &mut table)).unwrap();
     assert_eq!(volume.files(), 1);
 }
 
@@ -177,7 +173,7 @@ fn what_cannot_be_a_record_is_not_listed_and_the_next_append_is() {
             assert_eq!(held(&mut a), before, "{what}");
             block_on(a.room()).unwrap();
             let mut table = [File::default(); 4];
-            let volume = block_on(Volume::open(&mut a, &mut table, sport)).unwrap();
+            let volume = block_on(Volume::open(&mut a, &mut table)).unwrap();
             assert_eq!(volume.files(), before.len(), "{what}");
             let card = a.into_inner().card;
             assert_eq!(card.writes, writes, "{what}");

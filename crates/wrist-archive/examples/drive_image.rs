@@ -25,8 +25,8 @@ fn main() {
             id,
             start_utc: 1_798_000_000 + id * 3600,
             zone_quarters: Some(-20),
-            sport: 0,
-            sub_sport: 0,
+            sport: 10,
+            sub_sport: 26,
             channels: 1,
         };
         let fit_len = u32::try_from(fit.len()).unwrap();
@@ -42,7 +42,7 @@ fn main() {
         println!("{id} {}", path.display());
     }
     let mut table = vec![File::default(); 1024];
-    let volume = block_on(Volume::open(&mut archive, &mut table, |_, _| "cardio")).unwrap();
+    let volume = block_on(Volume::open(&mut archive, &mut table)).unwrap();
     let mut image = std::fs::File::create(out).unwrap();
     image.set_len(u64::from(volume.sectors()) * 512).unwrap();
     let mut buf = vec![Sector::ZERO; 2048];

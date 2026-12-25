@@ -86,6 +86,16 @@ impl Kind {
         self.profile().word
     }
 
+    /// The word for a stored sport in a file's name, `workout` for one the watch does not record.
+    #[must_use]
+    pub fn name_of(sport: u8, sub_sport: u8) -> &'static str {
+        let is = |kind: &Self| {
+            let p = kind.profile();
+            (p.sport.get(), p.sub_sport.get()) == (sport, sub_sport)
+        };
+        Self::ALL.into_iter().find(is).map_or("workout", Self::word)
+    }
+
     /// Whether this kind records a rower ([`Channels::ROWER`]).
     #[must_use]
     pub const fn records_rower(self) -> bool {
@@ -421,6 +431,7 @@ mod tests {
             (Kind::Volleyball, "volleyball", 75, 0, Channels::HEART_RATE),
             (Kind::Rowing, "rowing", 15, 14, Channels::HEART_RATE.and(Channels::ROWER)),
         ] {
+            assert_eq!(Kind::name_of(sport, sub_sport), word);
             assert_eq!(Kind::from_word(word.as_bytes()), Some(kind));
             let start = Plan::from(kind).start(7, Some(-20));
             assert_eq!(
