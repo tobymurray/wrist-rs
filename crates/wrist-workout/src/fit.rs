@@ -84,7 +84,7 @@ impl<'a> FitOptions<'a> {
 /// Why an activity was not rendered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderError {
-    /// No such activity is there, or a page of it went before it was read.
+    /// No such activity is there, or it no longer is.
     NotFound,
     /// Its channels are not ones this crate reads.
     Unreadable,
@@ -264,7 +264,7 @@ fn record(
 /// Writes the activity `s` lists to `sink` as a FIT file, header first and CRC last, reading the
 /// log twice and never seeking. The sink is told the length first ([`AsyncSink::begin`]). Awaits
 /// `pace` after each message: other tasks run meanwhile, and one of them may record. The file is
-/// then still the whole one, or an error once the ring took a page not yet read.
+/// then still the whole one, or an error once the ring took a page of it.
 ///
 /// Render a stopped activity, one not [`Summary::recording`]: its file is then the same
 /// every time, so it can be marked archived ([`crate::Log::mark_archived_at`]) once it has been

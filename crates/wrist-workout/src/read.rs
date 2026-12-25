@@ -674,7 +674,7 @@ pub(crate) enum Followed {
     Nothing,
     /// The activity ended, with the quad-word there if one ended it.
     Ended(Option<Loc>),
-    /// The activity is not there, or a page of it went before it was read.
+    /// The activity is not there, or no longer is.
     Gone,
 }
 
@@ -692,10 +692,14 @@ impl Follow {
         emit: &mut impl FnMut(Event) -> Result<(), E>,
     ) -> Result<Followed, E> {
         let step = self.walker.step(f);
+        // The ring takes its first page before the rest: with its header there, so are they.
+        if !is_there(f, &self.listed) {
+            return Ok(Followed::Gone);
+        }
         let Some(d) = &mut self.decoder else {
             return Ok(match step {
                 Step::Nothing => Followed::Nothing,
-                Step::Item(Item::Entry(at, Entry::Activity(h))) if h == self.listed.header => {
+                Step::Item(Item::Entry(at, Entry::Activity(h))) => {
                     self.decoder = Some(Decoder::new(h, at));
                     emit(Event::Start(h))?;
                     Followed::Own(at)
@@ -712,7 +716,7 @@ impl Follow {
                 Taken::Ends(at) => at,
             },
         };
-        // A page taken before it was read leaves fewer.
+        // A page erased or damaged since it was listed leaves fewer.
         if d.bytes() != self.listed.bytes {
             return Ok(Followed::Gone);
         }

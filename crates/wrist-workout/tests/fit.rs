@@ -288,6 +288,26 @@ fn a_workout_closed_after_a_reset_renders() {
     assert!((secs(session["total_timer_time"]) - 100.0).abs() < 1e-6);
 }
 
+/// The samples after a lost resume stand for it: a quad-word that tells of the most there is.
+#[test]
+fn a_full_quad_word_after_a_lost_resume_renders_whole() {
+    let mut log = Log::mount(FakeFlash::new(2, 1)).unwrap().0;
+    let id = log.start(start(None)).unwrap();
+    for t in 0..11 {
+        log.heart_rate(t, Some(120)).unwrap();
+    }
+    log.pause(11).unwrap();
+    log.resume(11).unwrap();
+    for t in 11..22 {
+        log.heart_rate(t, Some(120)).unwrap();
+    }
+    log.stop(22).unwrap();
+    let at = log.find(id).unwrap().at;
+    log.flash().make_unreadable(at.page, at.quad + 4);
+    let bytes = render(&mut log, id, &FitOptions::new(CREATOR));
+    assert_eq!(of_kind(&fitparser::from_bytes(&bytes).unwrap(), "record").len(), 22);
+}
+
 #[test]
 fn refusals() {
     let mut log = Log::mount(FakeFlash::new(2, 1)).unwrap().0;

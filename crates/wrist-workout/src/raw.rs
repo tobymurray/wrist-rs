@@ -9,7 +9,7 @@ use crate::read::{Follow, Followed, Loc, Summary};
 /// Why a [`copy`] stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyError<E> {
-    /// The activity is not there, or a page of it went before it was read.
+    /// The activity is not there, or no longer is.
     Gone,
     /// `each`'s.
     Sink(E),
