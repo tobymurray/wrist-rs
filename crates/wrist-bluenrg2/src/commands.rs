@@ -4,7 +4,7 @@ use bluenrg2::{ad, adv_filter_policy, adv_type, bonded_devices, filter_duplicate
 use wrist_ble::bt_hci::cmd::le::{LeSetAddrResolutionEnable, LeSetPrivacyMode};
 use wrist_ble::bt_hci::cmd::Cmd as _;
 use wrist_ble::bt_hci::param::PrivacyMode;
-use wrist_ble::{BluetoothUuid, BondOp, Cccd, ConnHandle, DisconnectReason, DiscoverWhat, LeConnRole, Op, OpKind, ScanDuty};
+use wrist_ble::{Admits, AdvParams, BluetoothUuid, BondOp, Cccd, ConnHandle, DisconnectReason, DiscoverWhat, LeConnRole, Op, OpKind, ScanDuty};
 
 use crate::bonds::Listing;
 use crate::events::Translator;
@@ -23,6 +23,14 @@ pub const ACI_GAP_SEND_PAIRING_REQ: u16 = 0xFC9F;
 /// and max, own address type, filter policy (ST's `bluenrg1_gap_aci.h`). `ACI_GAP_SET_DISCOVERABLE` refuses a filter
 /// (HARDWARE.md).
 pub const ACI_GAP_SET_UNDIRECTED_CONNECTABLE: u16 = 0xFC8C;
+
+/// Connectable advertising directed to one central, with no data: own address type, advertising
+/// type, the central's address type and address, interval min and max (ST's
+/// `bluenrg1_gap_aci.h`). Beside a link to that central it ends the link (HARDWARE.md).
+pub const ACI_GAP_SET_DIRECT_CONNECTABLE: u16 = 0xFC84;
+
+/// Directed advertising at the interval asked, with no end of its own (Core Vol 4 Part E §7.8.5).
+const LOW_DUTY_DIRECTED: u8 = 0x04;
 
 /// Advertising data added to what the chip advertises, or put in place of the same AD type's:
 /// its length, then the data (ST's `bluenrg1_gap_aci.h`).
@@ -83,6 +91,7 @@ pub const MAX_PARAMS: usize = 255;
 pub enum Carrier {
     Advertise,
     AdvertiseToBonded,
+    AdvertiseToOne,
     StopAdvertising,
     Scan,
     EndScan,
@@ -108,9 +117,10 @@ pub enum Carrier {
 }
 
 impl Carrier {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Advertise,
         Self::AdvertiseToBonded,
+        Self::AdvertiseToOne,
         Self::StopAdvertising,
         Self::Scan,
         Self::EndScan,
@@ -142,6 +152,7 @@ impl Carrier {
         match self {
             Self::Advertise => (opcode::ACI_GAP_SET_DISCOVERABLE, None),
             Self::AdvertiseToBonded => (ACI_GAP_SET_UNDIRECTED_CONNECTABLE, None),
+            Self::AdvertiseToOne => (ACI_GAP_SET_DIRECT_CONNECTABLE, None),
             Self::StopAdvertising => (opcode::ACI_GAP_SET_NON_DISCOVERABLE, None),
             Self::Scan => (opcode::ACI_GAP_START_GENERAL_DISCOVERY_PROC, None),
             Self::EndScan => (opcode::ACI_GAP_TERMINATE_GAP_PROC, Some(gap_proc::GENERAL_DISCOVERY)),
@@ -170,7 +181,7 @@ impl Carrier {
     #[must_use]
     pub const fn kind(self) -> OpKind {
         match self {
-            Self::Advertise | Self::AdvertiseToBonded | Self::StopAdvertising => OpKind::Advertise,
+            Self::Advertise | Self::AdvertiseToBonded | Self::AdvertiseToOne | Self::StopAdvertising => OpKind::Advertise,
             Self::Scan | Self::EndScan => OpKind::Scan,
             Self::Connect => OpKind::Connect,
             Self::CancelConnect => OpKind::CancelConnect,
@@ -193,7 +204,7 @@ impl Carrier {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Advertise | Self::AdvertiseToBonded => "advertise",
+            Self::Advertise | Self::AdvertiseToBonded | Self::AdvertiseToOne => "advertise",
             Self::StopAdvertising => "stop advertising",
             Self::Scan => "scan",
             Self::EndScan => "end the scan",
@@ -326,6 +337,14 @@ fn carried(op: &Op, name: &[u8], role: impl Fn(ConnHandle) -> Option<LeConnRole>
     match op {
         Op::Advertise(Some(p)) if p.filters() => Carrier::AdvertiseToBonded.command(
             &[&p.interval.min().as_u16().to_le_bytes(), &p.interval.max().as_u16().to_le_bytes(), &[AddrKind::RANDOM.as_raw(), WHITELIST_ONLY]],
+        ),
+        Op::Advertise(Some(AdvParams { interval, admits: Some(Admits::One(to)) })) => Carrier::AdvertiseToOne.command(
+            &[
+                &[AddrKind::RANDOM.as_raw(), LOW_DUTY_DIRECTED, to.kind.as_raw()],
+                to.addr.raw(),
+                &interval.min().as_u16().to_le_bytes(),
+                &interval.max().as_u16().to_le_bytes(),
+            ],
         ),
         Op::Bonds(BondOp::Admit) => Carrier::AdmitBonds.command(&[]),
         // The last of [`resolving`]'s.

@@ -3,7 +3,7 @@
 
 use core::hash::{Hash, Hasher};
 
-use crate::{Activities, Admits, AdvInterval, Capabilities, Change, ConnParams, Instant, Op, OpId, ScanParams, Schedule};
+use crate::{Activities, Admits, AdvInterval, Capabilities, Change, ConnParams, Instant, Op, OpId, PeerAddr, ScanParams, Schedule};
 
 use crate::policy::transition::{transition, Link, Path, Placed, Plan, Rules};
 
@@ -104,6 +104,9 @@ pub struct PlanInput<'a> {
     pub now: Instant,
     /// The scan the goals want run now.
     pub scan: Option<ScanParams>,
+    /// The phone whose turn it is, which advertising takes in place of every bonded central; `None`
+    /// unless [`crate::policy::engine::Core::takes_turns`].
+    pub alone: Option<PeerAddr>,
 }
 
 /// A pure function from goals and what is running to the target.
@@ -113,9 +116,9 @@ pub trait Planner {
 
 /// Plans each wanted peripheral's central link from its machine's stage, and the phones'
 /// advertising as the first menu option a [`transition`] reaches beside them, for whoever
-/// [`crate::policy::pairing::Pairing::admits`] says: with no phone linked, and beside one's link
-/// while the goals want a second, the chip has room for its link and no pairing is under way or
-/// waited for.
+/// [`crate::policy::pairing::Pairing::admits`] says, or [`PlanInput::alone`] of them: with no
+/// phone linked, and beside one's link while the goals want a second, the chip has room for its
+/// link and no pairing is under way or waited for.
 ///
 /// A scan wanted runs beside them, in place of any initiation, and does not start while the
 /// phone's link settles.
@@ -290,7 +293,8 @@ fn attempt(
     // The wearer waits on a window they opened, so it advertises as on the cable, battery or not.
     let power = if s.pairing.until(i.now).is_some() { Power::Cable } else { g.power };
     let rules = Rules { reachable: !phone, ..*rules };
-    i.menu.advertising.iter().filter(|c| c.when.matches(power, beside_central, false)).find_map(|c| transition(from, &to(Some(c.params.admitting(admits))), &rules)).map(|f| (f, Verdict::Fits))
+    let reach = |admits| i.menu.advertising.iter().filter(|c| c.when.matches(power, beside_central, false)).find_map(|c| transition(from, &to(Some(c.params.admitting(admits))), &rules));
+    i.alone.and_then(|p| reach(Admits::One(p))).or_else(|| reach(admits)).map(|f| (f, Verdict::Fits))
 }
 
 /// `links` with each link that runs kept at the interval it has.

@@ -17,7 +17,7 @@ use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, Want, MAX_PERIPHERALS};
 use wrist_ble::policy::phone::{Ask, Security, Slot, Step, MAX_PHONES};
 use wrist_ble::policy::status::{status, Status};
 use wrist_ble::policy::State;
-use crate::commands::{resolves, Carrier};
+use crate::commands::{command, resolves, Carrier};
 use crate::events::Translator;
 use crate::ops::Links;
 use crate::{Scheduler, CAPABILITIES};
@@ -48,6 +48,8 @@ impl DriverOp {
             // Interval min and max (0.625 ms), after the advertising type where the command has one.
             Carrier::Advertise => Self::Advertise(u16_at(1), u16_at(3)),
             Carrier::AdvertiseToBonded => Self::Advertise(u16_at(0), u16_at(2)),
+            // After the types and the address.
+            Carrier::AdvertiseToOne => Self::Advertise(u16_at(9), u16_at(11)),
             Carrier::StopAdvertising => Self::StopAdvertising,
             // Handle, then interval min and max (1.25 ms), latency.
             Carrier::AskParams | Carrier::SetParams => Self::AskParams(u16_at(2), u16_at(4), u16_at(6)),
@@ -266,6 +268,8 @@ pub struct Shadow<O> {
     /// The snapshots the core asks for are the driver's: a record showed the driver driving
     /// ([`Self::driven`]) or one of its lost reads ([`Self::lost_read`]).
     driver_snapshots: bool,
+    /// Kept across a restart of the core ([`Self::directs`]).
+    directs: bool,
     /// The driver's selftest has the chip ([`Self::testing`]).
     testing: bool,
     /// The selftest reset the chip, and its boot is the selftest's own.
@@ -277,7 +281,7 @@ pub struct Shadow<O> {
 }
 
 /// The records the shadow keeps as they change: the goals, the view, each phone slot's link, each
-/// peripheral slot's link, and the whitelist and pairing window.
+/// peripheral slot's link, and [`Core::pairing_record`]'s.
 const KEPT_KINDS: usize = MAX_PHONES + MAX_PERIPHERALS + 3;
 
 impl<O: Observer> Shadow<O> {
@@ -308,6 +312,7 @@ impl<O: Observer> Shadow<O> {
             chip_action: None,
             snapshot_wanted: false,
             driver_snapshots: false,
+            directs: true,
             testing: false,
             boot_owed: false,
             kept: [([0; record::KEPT], 0); KEPT_KINDS],
@@ -408,6 +413,12 @@ impl<O: Observer> Shadow<O> {
         self.replied = true;
     }
 
+    /// See [`Core::directs`].
+    pub fn directs(&mut self, on: bool) {
+        self.directs = on;
+        self.core.directs(on);
+    }
+
     /// Whether the driver of a record drove the core from its last start, so that the snapshots
     /// the core asks for are the driver's, taken as [`Self::snapshot_wanted`] and given by
     /// [`Self::snapshotted`].
@@ -466,6 +477,12 @@ impl<O: Observer> Shadow<O> {
     #[must_use]
     pub fn status(&self, at: Instant) -> Status {
         status(self.state(), self.now.max(at))
+    }
+
+    /// Whether advertising takes turns at `at` ([`Core::takes_turns`]).
+    #[must_use]
+    pub fn takes_turns(&self, at: Instant) -> bool {
+        self.core.takes_turns(self.now.max(at))
     }
 
     /// The core's operations in flight: the one holding the radio, then those that went out past it.
@@ -582,8 +599,7 @@ impl<O: Observer> Shadow<O> {
         self.core.resume_bonds(kept);
     }
 
-    /// The core's whitelist and pairing window as its record of them ([`record::PAIRING`]) left
-    /// them; whether it could be read.
+    /// The core's pairing record ([`record::PAIRING`]) taken back; whether it could be read.
     pub fn resume_pairing(&mut self, at: Instant, bytes: &[u8]) -> bool {
         self.advance(at);
         let read = self.core.resume_pairing(bytes);
@@ -689,9 +705,8 @@ impl<O: Observer> Shadow<O> {
 
     /// A dump that lost records before `at` opens with the watch's core's `view` of the chip, its
     /// record of each phone slot's link ([`Core::phone_record`]), in slot order, of each
-    /// peripheral's ([`Core::central_record`]) and of its whitelist and pairing window
-    /// ([`Core::pairing_record`]) if the dump holds one: the core is caught up to them, its
-    /// operations then not compared.
+    /// peripheral's ([`Core::central_record`]) and of its pairing ([`Core::pairing_record`])
+    /// if the dump holds one: the core is caught up to them, its operations then not compared.
     pub fn caught_up<'b>(&mut self, at: Instant, view: Snapshot, phones: impl IntoIterator<Item = &'b [u8]>, centrals: impl IntoIterator<Item = &'b [u8]>, pairing: Option<&[u8]>) {
         self.advance(at);
         self.verdict.lost(at.0);
@@ -727,6 +742,7 @@ impl<O: Observer> Shadow<O> {
     pub fn restart(&mut self, at: Instant) {
         self.jump(at);
         self.core = Core::new(&CAPABILITIES, &Scheduler, &MENU);
+        self.core.directs(self.directs);
         self.translator = Translator::new(self.info);
         self.phones = [None; MAX_LINKS];
         self.asked_update = None;
@@ -786,7 +802,7 @@ impl<O: Observer> Shadow<O> {
         // The driver went on without the core's operation, or with no reply recorded to its
         // command.
         let other = |op: Op| match op {
-            Op::Advertise(Some(a)) => (carrier == Carrier::AdvertiseToBonded, DriverOp::of(carrier, params)) != (a.filters(), DriverOp::Advertise(a.interval.min().as_u16(), a.interval.max().as_u16())),
+            Op::Advertise(Some(_)) => command(&op, &[], |_| None, None).is_none_or(|c| c.opcode != code || DriverOp::of(carrier, c.params()) != DriverOp::of(carrier, params)),
             _ => op.kind() != kind,
         };
         if self.sent.is_some() && self.held().is_some_and(|(_, op, _, sent)| sent || other(op)) {

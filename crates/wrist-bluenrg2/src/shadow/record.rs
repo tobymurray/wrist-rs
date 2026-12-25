@@ -51,7 +51,7 @@ pub enum Codec {
     Goals,
     /// A snapshot as [`super::trace::encode`] writes it; a [`SNAPSHOT`] with none failed.
     Snapshot,
-    /// The core's own record of a phone's link, a peripheral's or its pairing window, which only
+    /// The core's own record of a phone's link, of a peripheral's or of its pairing, which only
     /// the core reads back.
     Core,
 }
@@ -87,7 +87,7 @@ records! {
     INTERVAL_NOW = b'i' => Interval,
     DISCONNECT = b'd' => Empty,
     REFUSE = b'n' => Link,
-    /// The core's whitelist and pairing window ([`wrist_ble::policy::engine::Core::pairing_record`]),
+    /// The core's pairing record ([`wrist_ble::policy::engine::Core::pairing_record`]),
     /// and how many bonds the driver read the chip keeps.
     PAIRING = b'w' => Core,
     BONDS = b'B' => Bonds,

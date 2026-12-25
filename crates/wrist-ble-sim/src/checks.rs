@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::mem::{discriminant, Discriminant};
 
-use wrist_ble::{AdvParams, ConnHandle, Instant, Millis, Op, OpKind, Reason};
+use wrist_ble::{Admits, AdvParams, ConnHandle, Instant, Millis, Op, OpKind, Reason};
 use wrist_ble::policy::chip::Chip;
 use wrist_ble::policy::engine::Core;
 use wrist_ble::policy::invariants::{COMMANDS_PER_MINUTE, CONVERGE_AFTER, REACHABLE_GAP, REACHABLE_SHARE_PERCENT, REACHABLE_WINDOW, STATUS_WITHIN};
@@ -90,6 +90,10 @@ impl Checks {
                         } else {
                             self.commands.push_back(at);
                         }
+                    }
+                    let directed = matches!(op, Op::Advertise(Some(AdvParams { admits: Some(Admits::One(_)), .. })));
+                    if directed && fake.phone_links().next().is_some() {
+                        return Err(format!("{op:?} beside a phone's link, which it may end"));
                     }
                     let central = matches!(op, Op::Connect(..) | Op::Scan(Some(_)));
                     if central && self.phones.iter().any(|&(_, up)| at.since(up) < SETTLE) {

@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use wrist_ble::{Fault, Instant, Op, RadioEvent, Snapshot};
 use wrist_ble::policy::chip::Action;
-use wrist_ble::policy::engine::{Tell, PAIRING_UNTIL};
+use wrist_ble::policy::engine::{pairing_times, Tell};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, MAX_PERIPHERALS};
 use wrist_ble::policy::phone::{Ask, MAX_PHONES, PHONE_SINCE};
 use wrist_ble::policy::{status, State};
@@ -393,7 +393,7 @@ impl Replay {
     }
 
     /// The chip comes up in the records: what a view from before them said of it is over, and only
-    /// the wearer's window stands.
+    /// the wearer's window and the phone waited for stand.
     fn view_outlived(&mut self) {
         if let Some(window) = self.view.take().and_then(|v| v.pairing) {
             self.shadow.resume_pairing(self.shadow.now(), &window);
@@ -656,7 +656,7 @@ impl Replay {
 }
 
 /// What a checkpoint says the watch's core held: its view of the chip, its records of each
-/// phone's link and of each peripheral's, and of its whitelist and pairing window if it holds one.
+/// phone's link and of each peripheral's, and its pairing record if it holds one.
 struct View {
     snapshot: Snapshot,
     phones: [Vec<u8>; MAX_PHONES],
@@ -664,13 +664,15 @@ struct View {
     pairing: Option<Vec<u8>>,
 }
 
-/// A phone's link record's `since`, which its other times count from, or the pairing window's
-/// end, on the watch's clock, moved by `to` to the replay's clock or back.
+/// A phone's link record's `since`, which its other times count from, or a pairing record's times,
+/// on the watch's clock, moved by `to` to the replay's clock or back.
 fn since_by(kind: u8, record: &mut [u8], to: impl Fn(u64) -> u64) {
-    let at = if kind == record::PAIRING { Some(PAIRING_UNTIL) } else { record::PHONES.contains(&kind).then_some(PHONE_SINCE) };
-    if let Some(time) = at.and_then(|at| record.get_mut(at)) {
-        let at = to(u64::from_le_bytes(<[u8; 8]>::try_from(&*time).unwrap_or_default()));
-        time.copy_from_slice(&at.to_le_bytes());
+    let pairing = (kind == record::PAIRING).then(|| pairing_times(record.len())).into_iter().flatten();
+    for at in pairing.chain(record::PHONES.contains(&kind).then_some(PHONE_SINCE)) {
+        if let Some(time) = record.get_mut(at) {
+            let at = to(u64::from_le_bytes(<[u8; 8]>::try_from(&*time).unwrap_or_default()));
+            time.copy_from_slice(&at.to_le_bytes());
+        }
     }
 }
 
@@ -703,6 +705,8 @@ pub fn replay(capture: &str) -> Report {
     let mut r = Replay { shadow: Shadow::new(INFO, boot_goals(), Record::default()), base: Some(0), last_ms: None, transfer: false, usb_update: None, caught_up: false, epoch_dumps: 0, answers_recorded: false, timing_recorded: false, view: None, bonds: None, live_ms: None, told: 0, noticed: 0, gap: false };
     r.answers_recorded = recorded(capture, record::ANSWER);
     r.timing_recorded = recorded(capture, record::TIMING);
+    // The watch records the phone it waits for, which older firmware never did.
+    r.shadow.directs(false);
     // Driven until a start's `m` says otherwise.
     r.shadow.driven(true);
     if capture.lines().any(replies) {

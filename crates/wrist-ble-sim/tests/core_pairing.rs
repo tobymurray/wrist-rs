@@ -1,7 +1,7 @@
 //! Who may connect and pair: the lock on new centrals, the wearer's window, and the whitelist
 //! kept to the bonds, `Core::step` driven input by input.
 
-use wrist_ble::policy::engine::{Core, Input};
+use wrist_ble::policy::engine::{pairing_times, Core, Input, TO_ALL, TO_ONE};
 use wrist_ble::Lost;
 use wrist_ble::policy::goals::{Goals, PhoneGoal, ScanGoal, Want};
 use wrist_ble::policy::profile::HEART_RATE;
@@ -9,7 +9,7 @@ use wrist_ble::policy::pairing::PAIRING_WINDOW;
 use wrist_ble::policy::phone::Ask;
 use wrist_ble::policy::status::{status, Admission, PhoneStatus};
 use wrist_ble::{
-    AddrKind, Admits, BdAddr, BondOp, ConnHandle, Duration, Failure, FailureKind, Instant, LeConnRole, LinkParams, LinkStatus, Millis, Op, OpId,
+    AddrKind, Admits, AdvParams, BdAddr, BondOp, ConnHandle, Duration, Failure, FailureKind, Instant, LeConnRole, LinkParams, LinkStatus, Millis, Op, OpId,
     OpKind, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, Reason, ResetCause, SixDigits, Snapshot,
 };
 use wrist_bluenrg2::shadow::menu::MENU;
@@ -43,12 +43,14 @@ struct Harness {
     next_id: u16,
     refuse: bool,
     unresolved: Option<FailureKind>,
+    /// How directed advertising is refused, if it is.
+    undirected: Option<FailureKind>,
 }
 
 impl Harness {
     /// The chip up, a second phone wanted beside the first, the bonds yet unread.
     fn new() -> Self {
-        let mut h = Self { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), next_id: 1, refuse: false, unresolved: None };
+        let mut h = Self { core: Core::new(&CAPABILITIES, &Scheduler, &MENU), now: Instant(0), ops: Vec::new(), next_id: 1, refuse: false, unresolved: None, undirected: None };
         h.step(Input::Goals(Goals { radio_on: true, phone: PhoneGoal { beside: true, ..Goals::OFF.phone }, ..Goals::OFF }));
         h.start();
         h
@@ -74,7 +76,12 @@ impl Harness {
         }
         if let Some(op) = out.op {
             self.ops.push(op);
-            let refused = if op == ADMIT { self.refuse.then_some(FailureKind::Unknown) } else { self.unresolved.filter(|_| op == RESOLVE) };
+            let refused = match op {
+                ADMIT => self.refuse.then_some(FailureKind::Unknown),
+                RESOLVE => self.unresolved,
+                Op::Advertise(Some(AdvParams { admits: Some(Admits::One(_)), .. })) => self.undirected,
+                _ => None,
+            };
             if let Some(kind) = refused {
                 return self.step(Input::Submitted(Err(Failure { kind, native: 0x0C })));
             }
@@ -106,6 +113,14 @@ impl Harness {
 
     fn up(&mut self, ms: u64, link: ConnHandle, n: u8) {
         self.radio(ms, RadioEvent::LinkUp { link, role: LeConnRole::Peripheral, peer: peer(n), params: Some(PARAMS) });
+    }
+
+    /// Phone 7, bonded and at its public address, links and encrypts.
+    fn known_up(&mut self, ms: u64) {
+        let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([7, 9, 9, 9, 9, 0x40]) };
+        self.radio(ms, RadioEvent::LinkUp { link: first(), role: LeConnRole::Peripheral, peer, params: Some(PARAMS) });
+        self.encrypted(ms + 200, first());
+        self.ops.clear();
     }
 
     fn encrypted(&mut self, ms: u64, link: ConnHandle) {
@@ -144,6 +159,7 @@ impl Harness {
         std::mem::take(&mut self.ops)
             .into_iter()
             .map(|op| match op {
+                Op::Advertise(Some(AdvParams { admits: Some(Admits::One(to)), .. })) => format!("advertise to {}", to.addr.raw()[0]),
                 Op::Advertise(Some(a)) => format!("advertise {:?}", a.admits.expect("connectable")).to_lowercase(),
                 Op::Advertise(None) => "stop".into(),
                 ADMIT => "whitelist".into(),
@@ -610,6 +626,37 @@ fn the_pairing_record_holds_the_whitelist_and_the_window() {
     assert_eq!(pairing_record(&h), made_until(0, 10_000 + u64::from(PAIRING_WINDOW.0)));
 }
 
+/// A core that reads the phone waited for back takes the same turns, with a window's end or none.
+#[test]
+fn the_pairing_record_holds_the_phone_waited_for() {
+    assert!(pairing_times(1).next().is_none() && pairing_times(9).eq(std::iter::once(1..9)), "none waited for");
+    for window in [false, true] {
+        let mut h = left_by(AddrKind::PUBLIC, 7);
+        if window {
+            h.at(3_000, Input::Pairing(true));
+            h.run_to(3_000 + u64::from(PAIRING_WINDOW.0) + 1);
+        }
+        let record = pairing_record(&h);
+        assert_eq!(record.len(), if window { 24 } else { 16 });
+        let times: Vec<_> = pairing_times(record.len()).map(|at| u64::from_le_bytes(record[at].try_into().unwrap())).collect();
+        let until = 3_000 + u64::from(PAIRING_WINDOW.0);
+        assert_eq!(times, if window { vec![until, LEFT] } else { vec![LEFT] });
+        let mut other = Harness::bonded(2);
+        assert!(other.core.resume_pairing(&record));
+        assert_eq!(pairing_record(&other), record);
+        for cut in 2..record.len() {
+            assert_eq!(other.core.resume_pairing(&record[..cut]), cut == 9 || cut == 16, "{cut} bytes");
+        }
+        assert!(other.core.resume_pairing(&record));
+        other.at(190_000, Input::Tick);
+        for ms in (200_000..260_000).step_by(1_000) {
+            h.run_to(ms);
+            other.run_to(ms);
+            assert_eq!(other.admits(), h.admits(), "{ms}");
+        }
+    }
+}
+
 /// A core that read the record back, as a dump's catch-up does, has the window it held and a
 /// whitelist made; one not made is made as it would be. A record it cannot read changes nothing.
 #[test]
@@ -673,8 +720,157 @@ fn advertising_resumes_with_one_phone_up_and_stops_at_two() {
         h.down(61_000, second());
         assert_eq!((h.took(), h.admits()), (vec![word.to_owned()], Some(admits)), "{bonds} bonded: a slot is free again");
         h.down(62_000, first());
-        assert_eq!((h.took(), h.admits()), (vec![], Some(admits)), "{bonds} bonded: and goes on as the last leaves");
+        let last = if bonds == 0 { vec![] } else { vec!["stop", "advertise to 1"] };
+        assert_eq!(h.took(), last, "{bonds} bonded: and goes on as the last leaves");
     }
+}
+
+/// A harness whose bonded phone `n`, on `kind`, linked, encrypted and left at 2 s.
+fn left_by(kind: AddrKind, n: u8) -> Harness {
+    let mut h = Harness::bonded(2);
+    let peer = PeerAddr { kind, addr: BdAddr::new([n, 9, 9, 9, 9, if kind == AddrKind::PUBLIC { 0x40 } else { 0xC0 }]) };
+    h.radio(1_000, RadioEvent::LinkUp { link: first(), role: LeConnRole::Peripheral, peer, params: Some(PARAMS) });
+    h.encrypted(1_200, first());
+    h.ops.clear();
+    h.down(2_000, first());
+    h
+}
+
+const LEFT: u64 = 2_000;
+const TURN: u64 = TO_ONE.0 as u64;
+const ROUND: u64 = TURN + TO_ALL.0 as u64;
+
+/// Locked, the watch advertises to the phone that left and to every bonded central in turns, for
+/// as long as none links.
+#[test]
+fn a_phone_that_left_is_advertised_to_in_turns() {
+    for kind in [AddrKind::PUBLIC, AddrKind::RANDOM] {
+        let mut h = left_by(kind, 7);
+        assert_eq!(h.took(), ["stop", "advertise to 7"]);
+        for round in [0, 1, 2_000] {
+            let from = LEFT + round * ROUND;
+            h.run_to(from + TURN - 1);
+            assert!(matches!(h.admits(), Some(Admits::One(_))), "round {round}");
+            h.ops.clear();
+            h.run_to(from + TURN);
+            assert_eq!(h.took(), ["stop", "advertise bonded"], "round {round}");
+            assert!(h.core.takes_turns(h.now), "round {round}");
+            h.run_to(from + ROUND - 1);
+            assert_eq!((h.took(), h.admits()), (vec![], Some(Admits::Bonded)), "round {round}");
+            h.run_to(from + ROUND);
+            assert_eq!(h.took(), ["stop", "advertise to 7"], "round {round}");
+        }
+    }
+}
+
+/// Directed advertising ends the link of the phone it names, so none runs beside a link.
+#[test]
+fn nothing_is_directed_beside_a_link() {
+    let mut h = left_by(AddrKind::PUBLIC, 7);
+    h.ops.clear();
+    h.up(3_000, second(), 8);
+    h.encrypted(3_200, second());
+    h.run_to(LEFT + 3 * ROUND);
+    assert_eq!((h.took(), h.admits()), (vec!["advertise bonded".to_owned()], Some(Admits::Bonded)));
+}
+
+/// A phone that never encrypted, one on a private address, which it may not come back from, and
+/// one whose bond may have gone are waited for as any bonded central is.
+#[test]
+fn only_a_bonded_phone_at_its_identity_address_is_directed_to() {
+    let leave = |h: &mut Harness| {
+        h.ops.clear();
+        h.down(5_000, first());
+        h.run_to(5_000 + 2 * ROUND);
+        assert!(!h.took().iter().any(|op| op.starts_with("advertise to")));
+        assert_eq!(h.admits(), Some(Admits::Bonded));
+    };
+    let mut h = Harness::bonded(2);
+    h.up(1_000, first(), 7);
+    leave(&mut h);
+
+    let mut h = Harness::bonded(2);
+    let private = PeerAddr { kind: AddrKind::RANDOM, addr: BdAddr::new([7, 9, 9, 9, 9, 0x59]) };
+    h.radio(1_000, RadioEvent::LinkUp { link: first(), role: LeConnRole::Peripheral, peer: private, params: Some(PARAMS) });
+    h.encrypted(1_200, first());
+    leave(&mut h);
+
+    let mut h = Harness::bonded(2);
+    h.up(1_000, first(), 7);
+    h.encrypted(1_200, first());
+    h.at(4_000, Input::Bonds { kept: 1 });
+    leave(&mut h);
+}
+
+/// A phone gone after its pairing encrypted the link and before it completed left no bond.
+#[test]
+fn a_phone_gone_before_its_pairing_completes_is_not_waited_for() {
+    let mut h = Harness::bonded(2);
+    h.at(1_000, Input::Pairing(true));
+    assert!(!h.core.state.radio.advertising.unwrap().bonded_only());
+    h.up(2_000, first(), 8);
+    h.compared(2_200, first());
+    h.encrypted(2_300, first());
+    h.at(2_310, Input::Pairing(false));
+    h.down(2_320, first());
+    h.run_to(2_320 + 2 * ROUND);
+    assert!(!h.took().contains(&"advertise to 8".to_owned()));
+    assert_eq!(h.admits(), Some(Admits::Bonded));
+}
+
+/// A bond forgotten while its phone is advertised to takes that phone's turns away at once; the
+/// bonds read again unchanged do not.
+#[test]
+fn a_forgotten_phone_loses_its_turn() {
+    let mut h = left_by(AddrKind::PUBLIC, 7);
+    h.at(3_000, Input::Bonds { kept: 2 });
+    assert!(matches!(h.admits(), Some(Admits::One(_))));
+    h.ops.clear();
+    h.at(4_000, Input::Bonds { kept: 1 });
+    assert_eq!(h.took(), ["stop", "whitelist", "resolve", "advertise bonded"]);
+    assert!(!h.core.takes_turns(h.now));
+    h.run_to(4_000 + 2 * ROUND);
+    assert_eq!((h.took(), h.admits()), (vec![], Some(Admits::Bonded)));
+}
+
+/// A new phone's bond may have taken the place of the one waited for.
+#[test]
+fn a_new_pairing_ends_the_wait_for_the_phone_before() {
+    let mut h = left_by(AddrKind::PUBLIC, 7);
+    h.at(3_000, Input::Pairing(true));
+    assert_eq!(h.admits(), Some(Admits::Anyone), "the wearer's window takes no turns");
+    h.up(4_000, second(), 8);
+    h.compared(4_200, second());
+    h.encrypted(4_300, second());
+    h.radio(4_500, RadioEvent::Pairing(PairingEvent { link: second(), step: PairingStep::Complete }));
+    h.ops.clear();
+    h.radio(5_000, RadioEvent::ChipReset(ResetCause::Watchdog));
+    h.start();
+    h.at(6_000, Input::Bonds { kept: 2 });
+    h.run_to(6_000 + 2 * ROUND);
+    assert!(!h.took().contains(&"advertise to 7".to_owned()));
+}
+
+/// A scan ends the turns, their wakes too, until it is over.
+#[test]
+fn a_scan_ends_the_turns_while_it_runs() {
+    let mut h = left_by(AddrKind::PUBLIC, 7);
+    let scan = ScanGoal { duration: Millis::secs(60), ..SCAN };
+    h.at(3_000, Input::Goals(Goals { radio_on: true, scan: Some(scan), ..Goals::OFF }));
+    let next = h.core.step(h.now, Input::Tick).next;
+    assert_eq!((h.core.takes_turns(h.now), h.admits(), next), (false, Some(Admits::Bonded), Some(Instant(63_000))));
+}
+
+/// A wanted peripheral's attempts share the radio with undirected advertising alone.
+#[test]
+fn a_wanted_peripheral_ends_the_turns() {
+    let mut h = left_by(AddrKind::PUBLIC, 7);
+    let mut goals = Goals { radio_on: true, phone: PhoneGoal { beside: true, ..Goals::OFF.phone }, ..Goals::OFF };
+    goals.peripherals[0] = Some(Want { peer: peer(9), profile: &HEART_RATE, priority: 0 });
+    h.at(3_000, Input::Goals(goals));
+    assert!(!h.core.takes_turns(h.now));
+    h.run_to(3_000 + 2 * ROUND);
+    assert!(!h.took()[2..].iter().any(|op| op.starts_with("advertise to")));
 }
 
 /// The chip refuses a new pairing beside a held link, so the window lets that go first; closed, a
@@ -869,4 +1065,106 @@ fn the_bonds_are_due_once_the_chip_is_up() {
     let id = core.state.chip.starting().unwrap();
     let _ = core.step(Instant(0), Input::Started(id, Ok(INFO)));
     assert!(core.bonds_due(Instant(0)));
+}
+
+/// The chip that refuses directed advertising advertises to every bonded central, within a
+/// second, for as long as it takes: no more silence, and no restart.
+#[test]
+fn a_chip_that_refuses_directed_advertising_takes_no_turns() {
+    use FailureKind::{Busy, ModeExclusion, NotTaken, Timeout, Unknown};
+    for kind in [Busy, ModeExclusion, NotTaken, Timeout, Unknown] {
+        let mut h = Harness::bonded(2);
+        h.undirected = Some(kind);
+        h.known_up(1_000);
+        h.down(LEFT, first());
+        h.run_to(LEFT + 1_000);
+        let tried = h.took().iter().filter(|op| *op == "advertise to 7").count();
+        assert_eq!((tried, h.admits(), h.core.takes_turns(h.now)), (1, Some(Admits::Bonded), false), "{kind:?}");
+        h.run_to(LEFT + 20 * ROUND);
+        assert_eq!((h.took(), h.core.counters.resets), (vec![], 0), "{kind:?}");
+    }
+}
+
+/// The turns go on past the 49 days that milliseconds in 32 bits hold.
+#[test]
+fn the_turns_go_on_for_months() {
+    let mut h = left_by(AddrKind::PUBLIC, 7);
+    let from = LEFT + 1_000_000 * ROUND;
+    h.at(from, Input::Tick);
+    for (at, one) in [(0, true), (TURN - 1, true), (TURN, false), (ROUND - 1, false), (ROUND, true)] {
+        h.run_to(from + at);
+        assert_eq!(matches!(h.admits(), Some(Admits::One(_))), one, "{at}");
+    }
+}
+
+/// The phone's own link may be among the events lost, and directed advertising would end it.
+#[test]
+fn lost_events_end_the_turns() {
+    let mut h = left_by(AddrKind::PUBLIC, 7);
+    h.run_to(LEFT + ROUND - 100);
+    h.ops.clear();
+    h.radio(LEFT + ROUND - 50, RadioEvent::EventsLost(Lost::Driver));
+    h.run_to(LEFT + 3 * ROUND);
+    assert_eq!((h.took(), h.admits()), (vec![], Some(Admits::Bonded)));
+}
+
+/// The bond of the phone waited for, or of one linked, may be the one gone that the read would show.
+#[test]
+fn a_failed_read_of_the_bonds_ends_the_turns() {
+    let mut h = left_by(AddrKind::PUBLIC, 7);
+    h.ops.clear();
+    h.at(4_000, Input::BondsUnread);
+    assert_eq!((h.took(), h.admits()), (vec!["stop".to_owned(), "advertise bonded".into()], Some(Admits::Bonded)));
+
+    let mut h = Harness::bonded(2);
+    h.known_up(1_000);
+    h.at(1_500, Input::BondsUnread);
+    h.down(LEFT, first());
+    h.run_to(LEFT + 2 * ROUND);
+    assert!(!h.took().contains(&"advertise to 7".to_owned()));
+}
+
+/// The chip refuses the stop at a turn's end once the phone has connected, and says so of the
+/// phone after: the core waits for that rather than restart the chip under the link.
+#[test]
+fn a_phone_that_connects_as_its_turn_ends_keeps_its_link() {
+    let mut h = left_by(AddrKind::PUBLIC, 7);
+    h.now = Instant(LEFT + TURN);
+    assert_eq!(h.core.step(h.now, Input::Tick).op, Some(Op::Advertise(None)));
+    let out = h.core.step(h.now, Input::Submitted(Err(Failure { kind: FailureKind::ModeExclusion, native: 0x46 })));
+    assert_eq!((out.op, out.chip), (None, None));
+    h.ops.clear();
+    h.known_up(LEFT + TURN + 5);
+    h.run_to(LEFT + TURN + 5_000);
+    assert_eq!((h.core.state.phones.any(), h.core.counters.resets), (true, 0));
+    h.down(LEFT + 2 * ROUND, first());
+    assert!(h.took().contains(&"advertise to 7".to_owned()));
+}
+
+/// So too when what ends its turn early is events lost, or a read of the bonds that failed.
+#[test]
+fn a_phone_that_connects_as_its_turn_is_cut_short_keeps_its_link() {
+    for cut in [Input::Radio(RadioEvent::EventsLost(Lost::Driver)), Input::BondsUnread] {
+        let mut h = left_by(AddrKind::PUBLIC, 7);
+        h.now = Instant(LEFT + 3_000);
+        assert_eq!(h.core.step(h.now, cut).op, Some(Op::Advertise(None)), "{cut:?}");
+        let out = h.core.step(h.now, Input::Submitted(Err(Failure { kind: FailureKind::ModeExclusion, native: 0x46 })));
+        assert_eq!((out.op, out.chip), (None, None), "{cut:?}");
+    }
+}
+
+/// While resolving the bonded centrals' addresses is still owed, every one of them is advertised to.
+#[test]
+fn the_turns_wait_for_private_addresses_to_be_resolved() {
+    let mut h = Harness::bonded(2);
+    h.known_up(1_000);
+    h.unresolved = Some(FailureKind::Busy);
+    h.at(1_500, Input::Bonds { kept: 2 });
+    h.down(LEFT, first());
+    h.run_to(LEFT + ROUND);
+    assert!(!h.took().contains(&"advertise to 7".to_owned()));
+    assert_eq!((h.admits(), h.core.takes_turns(h.now)), (Some(Admits::Bonded), false));
+    h.unresolved = None;
+    h.run_to(LEFT + 6 * ROUND);
+    assert!(h.took().contains(&"advertise to 7".to_owned()) && h.core.takes_turns(h.now));
 }

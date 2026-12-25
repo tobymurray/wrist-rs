@@ -1369,3 +1369,162 @@ fn bonds_carried_past_a_gap_with_their_whitelist_do_not_remake_it() {
         assert_eq!((lists, r.found.is_empty()), (usize::from(!made && !view), made || view), "view {view}, whitelist {whitelist:?}: {:?} {:?}", admitting(&r, 700_000), r.found);
     }
 }
+
+type Lines = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+struct Keeps(Lines);
+
+fn keep(lines: &Lines, at: u64, kind: u8, bytes: &[u8]) {
+    let mut line = String::new();
+    Record::new(at, kind, bytes, KEPT).write(&mut line).unwrap();
+    lines.borrow_mut().push(line);
+}
+
+impl wrist_bluenrg2::shadow::Observer for Keeps {
+    fn kept(&mut self, at: wrist_ble::Instant, kind: u8, bytes: &[u8]) {
+        keep(&self.0, at.0, kind, bytes);
+    }
+}
+
+/// A watch whose core drives a chip that takes every command at once, and what its recorder writes.
+struct Watch {
+    shadow: wrist_bluenrg2::shadow::Shadow<Keeps>,
+    lines: Lines,
+    bonds: wrist_bluenrg2::bonds::Listing,
+    ids: u16,
+}
+
+impl Watch {
+    /// Up from 1 s with two bonds read, a second phone taken `beside` the first.
+    fn up(beside: bool) -> Self {
+        use wrist_bluenrg2::shadow::{Mode, Shadow};
+        let goals = Goals { radio_on: true, phone: PhoneGoal { beside, ..Goals::OFF.phone }, ..Goals::OFF };
+        let lines = Lines::default();
+        let mut shadow = Shadow::new(wrist_bluenrg2::INFO, Goals::OFF, Keeps(lines.clone()));
+        assert!(shadow.set_mode(Mode::Drive));
+        let bonds = wrist_bluenrg2::bonds::Listing::new(&[2, 0, 7, 9, 9, 9, 9, 0x40, 0, 8, 9, 9, 9, 9, 0x40]);
+        let mut w = Self { shadow, lines, bonds, ids: 0 };
+        let at = wrist_ble::Instant(1_000);
+        w.shadow.set_goals(at, goals);
+        assert!(w.shadow.chip_action().is_some());
+        keep(&w.lines, 1_000, b'r', &[]);
+        w.shadow.resetting();
+        keep(&w.lines, 1_000, b'm', &[1]);
+        let boot = [0x04, 0xFF, 0x03, 0x01, 0x00, 0x01];
+        keep(&w.lines, 1_100, b'b', &boot);
+        w.shadow.boot(wrist_ble::Instant(1_100), &boot);
+        keep(&w.lines, 1_100, b'B', &[2]);
+        w.shadow.bonds(wrist_ble::Instant(1_100), 2);
+        w.drive(1_100);
+        w
+    }
+
+    fn event(&mut self, at: u64, packet: &[u8]) {
+        keep(&self.lines, at, b'e', packet);
+        self.shadow.event(wrist_ble::Instant(at), packet);
+    }
+
+    fn command(&mut self, at: u64, c: &wrist_bluenrg2::commands::Command) {
+        let mut packet = [0; bluenrg2::MAX_COMMAND];
+        let n = bluenrg2::command(c.opcode, &[c.params()], &mut packet).unwrap();
+        keep(&self.lines, at, b'c', &packet[..n]);
+        self.shadow.command(wrist_ble::Instant(at), c.opcode, c.params());
+        let [lo, hi] = c.opcode.to_le_bytes();
+        self.event(at, &[0x04, 0x0E, 0x04, 0x01, lo, hi, 0x00]);
+    }
+
+    fn drive(&mut self, at: u64) {
+        use wrist_ble::{BondOp, LeConnRole, Op, OpId, Outcome, RadioEvent};
+        use wrist_bluenrg2::commands::{command, name_on_air, resolving};
+        while let Some(op) = self.shadow.issue() {
+            if op == Op::Bonds(BondOp::Resolve) {
+                let bonds = self.bonds;
+                resolving(&bonds).for_each(|(_, c)| self.command(at, &c));
+            } else {
+                self.command(at, &command(&op, b"UNA", |_| Some(LeConnRole::Peripheral), None).unwrap());
+            }
+            self.ids += 1;
+            let id = OpId(self.ids);
+            self.shadow.submitted(wrist_ble::Instant(at), Ok(id));
+            if !op.kind().ends_with_event() {
+                self.shadow.reported(wrist_ble::Instant(at), RadioEvent::Done(id, Ok(Outcome::Done)));
+            }
+            if matches!(op, Op::Advertise(Some(a)) if a.filters()) {
+                self.command(at, &name_on_air(b"UNA").unwrap());
+            }
+        }
+    }
+
+    fn run_to(&mut self, ms: u64) {
+        while let Some(at) = self.shadow.next().filter(|t| t.0 <= ms) {
+            self.shadow.advance(at);
+            self.drive(at.0);
+        }
+    }
+
+    /// Phone `n` links from `ms`, on a private address if `private`, encrypts, and leaves 20 s on.
+    fn visit(&mut self, ms: u64, link: u8, n: u8, private: bool) {
+        self.run_to(ms);
+        let (kind, top) = if private { (1, 0x59) } else { (0, 0x40) };
+        self.event(ms, &[0x04, 0x3E, 0x13, 0x01, 0x00, link, 0x08, 0x01, kind, n, 9, 9, 9, 9, top, 0x64, 0x00, 0x04, 0x00, 0x58, 0x02, 0x01]);
+        self.drive(ms);
+        self.run_to(ms + 200);
+        self.event(ms + 200, &[0x04, 0x08, 0x04, 0x00, link, 0x08, 0x01]);
+        self.drive(ms + 200);
+        self.run_to(ms + 20_000);
+        self.event(ms + 20_000, &[0x04, 0x05, 0x04, 0x00, link, 0x08, 0x13]);
+        self.drive(ms + 20_000);
+    }
+}
+
+/// A watch that advertises in turns replays as it went, whole and from a ring that wrapped at any
+/// record, a phone whose address the dump lacks linked there or not.
+#[test]
+fn a_dump_of_advertising_in_turns_replays_as_the_watch_did() {
+    for beside in [false, true] {
+        let mut w = Watch::up(beside);
+        assert!(!w.shadow.takes_turns(wrist_ble::Instant(5_000)));
+        w.visit(5_000, 1, 7, false);
+        assert!(w.shadow.takes_turns(wrist_ble::Instant(25_000)));
+        w.visit(61_000, 2, 8, false);
+        w.visit(120_000, 3, 9, true);
+        w.visit(170_000, 4, 7, false);
+        w.run_to(230_000);
+        let lines = w.lines.borrow().clone();
+        assert!(lines.iter().filter(|l| l.contains(" c 0184FC")).count() > 5);
+        let whole = replay(&lines.join("\n"));
+        assert_eq!(whole.disagreements(), [""; 0], "{}", whole.render(true));
+        let directed = |op: &wrist_ble::Op| matches!(op, wrist_ble::Op::Advertise(Some(a)) if matches!(a.admits, Some(wrist_ble::Admits::One(_))));
+        assert_eq!(whole.core_ops.iter().filter(|(_, op)| directed(op)).count(), lines.iter().filter(|l| l.contains(" c 0184FC")).count());
+        let mut linked = 0;
+        for cut in 0..lines.len() {
+            let mut ring = Ring::<256>::NEW;
+            for l in &lines[..=cut] {
+                let t = Record::read(l).unwrap();
+                ring.push(t.ms, t.kind, t.bytes());
+            }
+            let dump = dumped(&ring, 0);
+            if !dump.iter().any(|l| l.contains(" v ") && l.ends_with(" checkpoint")) {
+                continue;
+            }
+            linked += u32::from(dump.iter().any(|l| l.contains(" P 0") && l.ends_with(" checkpoint")));
+            let r = replay(&[&dump[..], &lines[cut + 1..]].concat().join("\n"));
+            assert_eq!(r.disagreements(), [""; 0], "beside {beside}, cut at {}\n{}", lines[cut], r.render(true));
+            let after = Record::read(&lines[cut]).unwrap().ms;
+            assert_eq!(admitting(&r, after + 1), admitting(&whole, after + 1), "beside {beside}, cut at {}", lines[cut]);
+        }
+        assert!(linked > 0);
+    }
+}
+
+/// Firmware from before advertising took turns replays as it went: its phone leaves, bonded and at
+/// its identity address, and is not waited for.
+#[test]
+fn a_dump_from_before_the_turns_takes_none() {
+    let (text, _) = bonded();
+    let text = text.replacen("662380 B 01\n", "662380 B 01\n5.206 [trace] 662390 w 01\n", 1);
+    let known = text.replace("0108010000000000000018", "0108010007090909094018");
+    assert_ne!(known, text);
+    let (was, now) = (replay(&text), replay(&known));
+    assert_eq!((now.disagreements(), admitting(&now, 0)), (was.disagreements(), admitting(&was, 0)));
+}

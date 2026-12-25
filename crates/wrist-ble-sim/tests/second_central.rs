@@ -22,6 +22,11 @@ fn admits(s: &Sim) -> Option<Admits> {
     s.fake.advertising().and_then(|a| a.admits)
 }
 
+/// Whether advertising takes bonded centrals alone, all of them or in turn the one that left last.
+fn bonded_only(s: &Sim) -> bool {
+    s.fake.advertising().is_some_and(|a| a.bonded_only())
+}
+
 fn links(s: &Sim) -> usize {
     s.fake.phone_links().count()
 }
@@ -78,7 +83,7 @@ fn advertising_resumes_with_one_phone_up_and_stops_at_two() {
         s.fake.phone_leaves(0);
         s.fake.phone_leaves(second);
         s.run_for(Millis::secs(5));
-        assert_eq!((links(&s), admits(&s)), (0, Some(Admits::Bonded)), "seed {seed}: {}", s.line());
+        assert_eq!((links(&s), bonded_only(&s)), (0, true), "seed {seed}: {}", s.line());
     }
 }
 
@@ -127,7 +132,7 @@ fn the_window_closes_itself() {
         s.run_for(Millis::secs(5));
         assert_eq!(admits(&s), Some(Admits::Anyone), "seed {seed}: {}", s.line());
         s.run_for(PAIRING_WINDOW);
-        assert_eq!((admits(&s), s.status().pairing), (Some(Admits::Bonded), Admission::Locked), "seed {seed}: {}", s.line());
+        assert_eq!((bonded_only(&s), s.status().pairing), (true, Admission::Locked), "seed {seed}: {}", s.line());
         s.fake.phone_arrives(stranger(Os::Mac, 3));
         s.run_for(Millis::secs(30));
         assert_eq!(links(&s), 0, "seed {seed}: {}", s.line());
@@ -195,7 +200,7 @@ fn both_away(seed: u64, set: impl Fn(&mut Sim)) -> Sim {
     s.fake.phone_leaves(0);
     s.fake.phone_leaves(second);
     s.run_for(Millis::secs(5));
-    assert_eq!((links(&s), admits(&s), s.status().pairing), (0, Some(Admits::Bonded), Admission::Locked), "seed {seed}: {}", s.line());
+    assert_eq!((links(&s), bonded_only(&s), s.status().pairing), (0, true, Admission::Locked), "seed {seed}: {}", s.line());
     s
 }
 

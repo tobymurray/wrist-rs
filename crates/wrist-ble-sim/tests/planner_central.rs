@@ -92,7 +92,7 @@ fn goals_for(state: &State) -> Goals {
 }
 
 fn plan_with(state: &State, goals: &Goals, schedule: &Slots, refused: &Refused) -> Target {
-    TransitionPlanner.plan(&PlanInput { goals, state, caps: CAPS, schedule, menu: &MENU, refused, now: t(0), scan: None })
+    TransitionPlanner.plan(&PlanInput { goals, state, caps: CAPS, schedule, menu: &MENU, refused, now: t(0), scan: None, alone: None })
 }
 
 fn plan(state: &State, schedule: &Slots) -> Target {
@@ -273,7 +273,7 @@ fn with_nothing_admitted_the_phone_is_refused_and_the_plan_gives_up_in_bounded_r
         }
     }
     let (s, g) = two_straps([0, 1]);
-    let t = TransitionPlanner.plan(&PlanInput { goals: &Goals { workout: true, ..g }, state: &s, caps: CAPS, schedule: &Nothing, menu: &MENU, refused: &Refused::EMPTY, now: t(0), scan: None });
+    let t = TransitionPlanner.plan(&PlanInput { goals: &Goals { workout: true, ..g }, state: &s, caps: CAPS, schedule: &Nothing, menu: &MENU, refused: &Refused::EMPTY, alone: None, now: t(0), scan: None });
     assert_eq!(t.phone, Verdict::Busy(Conflict::Refused));
     assert_eq!(t.peripherals, [Verdict::Busy(Conflict::Phone), Verdict::Busy(Conflict::Phone), Verdict::NotWanted]);
     assert_eq!(t.activities.advertising, None);
@@ -303,7 +303,7 @@ fn a_chosen_strap_with_no_link_gives_way_too() {
         }
     }
     let s = with_strap(Stage::Backoff { until: t(5_000) });
-    let t = TransitionPlanner.plan(&PlanInput { goals: &goals_for(&s), state: &s, caps: CAPS, schedule: &NotBeside, menu: &MENU, refused: &Refused::EMPTY, now: t(0), scan: None });
+    let t = TransitionPlanner.plan(&PlanInput { goals: &goals_for(&s), state: &s, caps: CAPS, schedule: &NotBeside, menu: &MENU, refused: &Refused::EMPTY, alone: None, now: t(0), scan: None });
     assert_eq!((t.phone, t.peripherals[0], t.activities.advertising), (Verdict::Fits, Verdict::Busy(Conflict::Phone), Some(ALONE)));
 }
 
@@ -319,7 +319,7 @@ fn an_initiation_cancelled_to_no_avail_still_gives_way() {
         }
     }
     let s = initiating(with_strap(seeking()), peer());
-    let t = TransitionPlanner.plan(&PlanInput { goals: &goals_for(&s), state: &s, caps: CAPS, schedule: &NoAdvertising, menu: &MENU, refused: &Refused::EMPTY, now: t(0), scan: None });
+    let t = TransitionPlanner.plan(&PlanInput { goals: &goals_for(&s), state: &s, caps: CAPS, schedule: &NoAdvertising, menu: &MENU, refused: &Refused::EMPTY, alone: None, now: t(0), scan: None });
     assert_eq!((t.phone, t.peripherals[0]), (Verdict::Busy(Conflict::Refused), Verdict::Busy(Conflict::Phone)));
 }
 
@@ -338,7 +338,7 @@ fn beside_a_phones_link_advertising_may_stop_to_change() {
     let odd = AdvParams { interval: wrist_ble::AdvInterval::new(800, 800).unwrap(), ..ALONE };
     let plan = |s: &State| {
         let g = Goals { radio_on: true, phone: PhoneGoal { beside: true, ..Goals::OFF.phone }, ..Goals::OFF };
-        TransitionPlanner.plan(&PlanInput { goals: &g, state: s, caps: &caps, schedule: &Slots::default(), menu: &MENU, refused: &Refused::EMPTY, now: t(0), scan: None })
+        TransitionPlanner.plan(&PlanInput { goals: &g, state: s, caps: &caps, schedule: &Slots::default(), menu: &MENU, refused: &Refused::EMPTY, alone: None, now: t(0), scan: None })
     };
     let mut s = ready(t(0));
     s.radio.advertising = Some(odd);

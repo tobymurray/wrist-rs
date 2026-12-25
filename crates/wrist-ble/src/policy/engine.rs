@@ -242,11 +242,39 @@ pub struct Core<'a> {
     tried: [Option<Instant>; MAX_PERIPHERALS],
     scan: ScanRun,
     own: Own,
+    /// The phone directed advertising waits for.
+    returning: Option<Returning>,
+    /// Whether it waits for one ([`Self::directs`]).
+    directs: bool,
     whitelist: Whitelist,
     /// [`BondOp::Resolve`] is to be asked once the whitelist is made.
     resolve_owed: bool,
     /// Its own, so that its failures hold back no whitelist and restart no chip.
     resolve_backoff: Backoff,
+}
+
+/// Locked advertising is directed to the phone whose link ended last for this long, then for
+/// [`TO_ALL`] takes any bonded central, in turns: a phone's connection is lost now and then to
+/// another device's scan requests, which directed advertising draws none of (HARDWARE.md).
+pub const TO_ONE: Millis = Millis::secs(10);
+pub const TO_ALL: Millis = Millis::secs(5);
+
+/// A bonded phone whose link ended, last seen at the address its bond is listed under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Returning {
+    peer: PeerAddr,
+    since: Instant,
+}
+
+impl Returning {
+    /// Whether it is the phone's turn at `now`, and when the turn ends.
+    fn turn(&self, now: Instant) -> (bool, Instant) {
+        let (one, all) = (u64::from(TO_ONE.0), u64::from(TO_ALL.0));
+        // Not [`Instant::since`], which stands still after 49 days.
+        let into = now.0.saturating_sub(self.since.0) % (one + all);
+        let its = into < one;
+        (its, Instant(now.0 - into + if its { one } else { one + all }))
+    }
 }
 
 /// The chip's list of the centrals [`Admits::Bonded`] advertising takes, against its bonds.
@@ -276,10 +304,12 @@ struct Held {
     unjudged: bool,
     /// The radio reported the link broken, and it is yet to go down.
     broken: bool,
+    /// A bond was forgotten while the link was up, and may have been its phone's.
+    forgotten: bool,
 }
 
 impl Held {
-    const NEW: Self = Self { params: None, ask: None, asks: Asks::OPEN, busy_until: None, update_until: None, unjudged: false, broken: false };
+    const NEW: Self = Self { params: None, ask: None, asks: Asks::OPEN, busy_until: None, update_until: None, unjudged: false, broken: false, forgotten: false };
 
     /// The parameters and the ask forgotten, as lost events may have changed them; how the link
     /// takes asks stands.
@@ -347,9 +377,11 @@ const CENTRAL_CHARS: usize = 2;
 pub const CENTRAL_RECORD: usize = 48;
 
 /// The bytes [`Core::pairing_record`] writes at most.
-pub const PAIRING_RECORD: usize = 9;
-/// Where in them the window's end is.
-pub const PAIRING_UNTIL: core::ops::Range<usize> = 1..9;
+pub const PAIRING_RECORD: usize = 1 + 8 + RETURNING_BYTES;
+/// Where in them the window's end is, if there is one.
+const PAIRING_UNTIL: core::ops::Range<usize> = 1..9;
+/// The phone waited for: its address kind and address, and when its link ended.
+const RETURNING_BYTES: usize = 1 + 6 + 8;
 
 /// Whether `bytes` are a record [`Core::phone_record`] wrote, whatever link it holds.
 #[must_use]
@@ -362,6 +394,13 @@ pub fn phone_record_reads(bytes: &[u8]) -> bool {
 #[must_use]
 pub fn central_record_reads(bytes: &[u8]) -> bool {
     bytes.is_empty() || central_parts(bytes).is_some()
+}
+
+/// Where the times are in a record of `len` bytes [`Core::pairing_record`] wrote.
+pub fn pairing_times(len: usize) -> impl Iterator<Item = core::ops::Range<usize>> {
+    let returning = len > PAIRING_UNTIL.end;
+    let window = len == PAIRING_UNTIL.end || len == PAIRING_RECORD;
+    [window.then_some(PAIRING_UNTIL), returning.then(|| len - 8..len)].into_iter().flatten()
 }
 
 /// Whether `bytes` are a record [`Core::pairing_record`] wrote.
@@ -383,15 +422,24 @@ fn central_parts(bytes: &[u8]) -> Option<CentralParts<'_>> {
     (rest.is_empty() && chars.len() <= CENTRAL_CHARS).then_some(CentralParts { link, head, chars })
 }
 
-/// A pairing record's whitelist, as [`Core::pairing_record`] numbers it, and its window's end.
-fn pairing_parts(bytes: &[u8]) -> Option<(u8, Option<Instant>)> {
-    let until = match bytes.get(PAIRING_UNTIL).map(<[u8; 8]>::try_from) {
-        Some(Ok(t)) if bytes.len() == PAIRING_RECORD => Some(Instant(u64::from_le_bytes(t))),
-        None if bytes.len() <= 1 => None,
-        _ => return None,
+/// A pairing record's whitelist, as [`Core::pairing_record`] numbers it, its window's end, and the
+/// phone waited for.
+fn pairing_parts(bytes: &[u8]) -> Option<(u8, Option<Instant>, Option<Returning>)> {
+    let (&made, rest) = bytes.split_first().unwrap_or((&0, &[]));
+    let at = |t: &[u8]| t.try_into().ok().map(|t| Instant(u64::from_le_bytes(t)));
+    let (until, returning) = match rest.len() {
+        0 | RETURNING_BYTES => (None, rest),
+        _ => {
+            let (until, returning) = rest.split_at_checked(8)?;
+            (Some(at(until)?), returning)
+        }
     };
-    let made = bytes.first().copied().unwrap_or(0);
-    (made <= 2).then_some((made, until))
+    let returning = match returning.split_first_chunk::<7>() {
+        Some((&[kind, ref addr @ ..], since)) => Some(Returning { peer: PeerAddr { kind: crate::AddrKind::new(kind), addr: crate::BdAddr::new(*addr) }, since: at(since)? }),
+        None if returning.is_empty() => None,
+        None => return None,
+    };
+    (made <= 2).then_some((made, until, returning))
 }
 
 /// The ask of a phone's link for one want.
@@ -515,6 +563,7 @@ impl core::fmt::Debug for Core<'_> {
             .field("tried", &self.tried)
             .field("scan", &self.scan)
             .field("own", &self.own)
+            .field("returning", &self.returning)
             .field("whitelist", &self.whitelist)
             .field("resolve_owed", &self.resolve_owed)
             .field("resolve_backoff", &self.resolve_backoff)
@@ -568,6 +617,8 @@ impl<'a> Core<'a> {
             tried: [None; MAX_PERIPHERALS],
             scan: ScanRun::default(),
             own: Own { asked: false, advertise: false },
+            returning: None,
+            directs: true,
             whitelist: Whitelist::Stale,
             resolve_owed: false,
             resolve_backoff: Backoff::default(),
@@ -833,6 +884,35 @@ impl<'a> Core<'a> {
         }
     }
 
+    /// The link at `slot` ends: its phone, if bonded, is the one waited for, or none is if its
+    /// address is private, since it may come back from another.
+    fn left(&mut self, now: Instant, slot: phone::Slot) {
+        let bonded = |l: &&PhoneLink| self.directs && l.bonded() && !self.held[slot.index()].forgotten;
+        if let Some(l) = self.state.phones.at(slot).filter(bonded) {
+            self.returning = l.peer.identity().map(|_| Returning { peer: l.peer, since: now });
+        }
+    }
+
+    /// The phone advertising takes turns for: locked, with the bonds in place and nothing else on
+    /// the radio.
+    fn awaited(&self, now: Instant) -> Option<Returning> {
+        let settled = self.whitelist == Whitelist::Made && !self.resolve_owed;
+        let locked = self.goals.phone.discoverable && self.state.pairing.admits(now) == Some(crate::Admits::Bonded);
+        let alone = !self.state.phones.any() && self.state.peers.iter().all(Option::is_none) && self.scan_wanted(now).is_none();
+        self.returning.filter(|_| self.radio_up() && settled && locked && alone)
+    }
+
+    /// Whether a phone that leaves is waited for; if not, only one [`Self::resume_pairing`] names is.
+    pub fn directs(&mut self, on: bool) {
+        self.directs = on;
+    }
+
+    /// Whether advertising goes to the phone that left last and to every bonded central in turns.
+    #[must_use]
+    pub fn takes_turns(&self, now: Instant) -> bool {
+        self.awaited(now).is_some()
+    }
+
     /// The chip reset by itself, ending each phone's link as a hang-up would.
     fn chip_reset(&mut self, now: Instant, cause: ResetCause, out: &mut Outputs) {
         self.own.advertise |= self.state.phones.any();
@@ -843,7 +923,8 @@ impl<'a> Core<'a> {
     /// Every link, operation and refusal goes with the chip.
     fn forget_radio(&mut self, now: Instant) {
         let phones = self.state.phones;
-        for l in phones.links() {
+        for (slot, l) in phones.slots() {
+            self.left(now, slot);
             self.state.phones = self.state.phones.step(now, phone::Event::LinkDown(l.link)).0;
         }
         for i in 0..MAX_PERIPHERALS {
@@ -886,6 +967,8 @@ impl<'a> Core<'a> {
                 // The wearer's window is for one phone's pairing.
                 phone::Action::Paired(l) => {
                     self.state.pairing = self.state.pairing.closed();
+                    // Its bond may have taken another's place.
+                    self.returning = None;
                     // A phone bonded before may have a new identity key, its address the same.
                     self.resolve_owed = true;
                     out.tell_of(next.held(l), Tell::Paired);
@@ -962,6 +1045,7 @@ impl<'a> Core<'a> {
                 }
                 if let Some(slot) = self.state.phones.slot(link) {
                     self.ended = Some((link, slot));
+                    self.left(now, slot);
                     self.phone(now, phone::Event::LinkDown(link), out);
                     self.apply(Change::PeripheralDown);
                     self.state.silent_since = now;
@@ -1023,7 +1107,8 @@ impl<'a> Core<'a> {
             }
             // A starting chip's first event is its ready one, so it cannot have come up configured.
             RadioEvent::EventsLost(_) if matches!(self.state.chip.state, Chip::Starting { .. }) => self.chip(now, chip::Event::StartFailed, out),
-            RadioEvent::EventsLost(_) => self.snapshot = true,
+            // A phone's link, which directed advertising would end, may be among them.
+            RadioEvent::EventsLost(_) => (self.returning, self.snapshot) = (None, true),
             RadioEvent::Unknown { .. } => self.counters.unknown_events += 1,
             RadioEvent::Mtu(..) | RadioEvent::DataLength { .. } | RadioEvent::ServerWrite { .. } | RadioEvent::ServerSubscribe { .. } | RadioEvent::Report(_) => {}
         }
@@ -1199,6 +1284,10 @@ impl<'a> Core<'a> {
             }
             Err(f) => {
                 self.counters.refused += 1;
+                // Every bonded central is advertised to instead, until a phone leaves again.
+                if matches!(op, Op::Advertise(Some(AdvParams { admits: Some(crate::Admits::One(_)), .. }))) {
+                    self.returning = None;
+                }
                 // The whitelist still takes the bonded centrals from their identity addresses.
                 if op == Op::Bonds(BondOp::Resolve) {
                     self.tally.failure(f);
@@ -1233,6 +1322,11 @@ impl<'a> Core<'a> {
                 self.advertising_unknown |= f.kind == FailureKind::Timeout && op.kind() == OpKind::Advertise;
                 let change = change_of(&op).or_else(|| self.retime_of(&op));
                 if let (FailureKind::Schedule(_) | FailureKind::ModeExclusion, Some(change)) = (f.kind, change) {
+                    // The phone's connection may have ended its turn or every central's, the event yet to come.
+                    let directed = self.state.radio.advertising.is_some_and(|a| matches!(a.admits, Some(crate::Admits::One(_))));
+                    if op == Op::Advertise(None) && (directed || self.takes_turns(now)) {
+                        self.back_off(now, OpKind::Advertise);
+                    }
                     self.tally.failure(f);
                     self.counters.divergences += 1;
                     out.tell(Tell::Divergence { kind: op.kind(), native: f.native });
@@ -1344,18 +1438,34 @@ impl<'a> Core<'a> {
 
     /// Whether the chip's whitelist is made (1, or 2 with [`BondOp::Resolve`] yet to be asked),
     /// then when the wearer's pairing window ends or ended, until it is closed
-    /// ([`PAIRING_UNTIL`]); empty with neither.
+    /// (`PAIRING_UNTIL`), then the phone waited for; empty with none of them.
     pub fn pairing_record(&self, out: &mut [u8; PAIRING_RECORD]) -> usize {
         let made = self.whitelist == Whitelist::Made;
         out[0] = u8::from(made) + u8::from(made && self.resolve_owed);
-        let Some(until) = self.state.pairing.ends() else { return usize::from(made) };
-        out[PAIRING_UNTIL].copy_from_slice(&until.0.to_le_bytes());
-        PAIRING_RECORD
+        let mut n = usize::from(made);
+        if let Some(until) = self.state.pairing.ends() {
+            out[PAIRING_UNTIL].copy_from_slice(&until.0.to_le_bytes());
+            n = PAIRING_UNTIL.end;
+        }
+        if let Some(r) = self.returning {
+            n = n.max(1);
+            let (peer, since) = out[n..n + RETURNING_BYTES].split_at_mut(7);
+            peer[0] = r.peer.kind.as_raw();
+            peer[1..].copy_from_slice(r.peer.addr.raw());
+            since.copy_from_slice(&r.since.0.to_le_bytes());
+            n += RETURNING_BYTES;
+        }
+        n
     }
 
     /// The bonds as a record of the driver's read left them, `None` for one that failed, and the
     /// whitelist to be made again unless [`Self::resume_pairing`] says it was.
     pub fn resume_bonds(&mut self, kept: Option<u8>) {
+        // One not read may be gone too.
+        if kept.zip(self.state.pairing.kept()).is_none_or(|(kept, had)| kept < had) {
+            self.returning = None;
+            self.held.iter_mut().for_each(|h| h.forgotten = true);
+        }
         if let Some(kept) = kept {
             self.whitelist = Whitelist::Stale;
             self.state.pairing = self.state.pairing.with_bonds(kept);
@@ -1364,16 +1474,18 @@ impl<'a> Core<'a> {
         }
     }
 
-    /// The window as [`Self::pairing_record`] wrote it, and the whitelist if it was made, which a
-    /// view of the chip taken since forgets; whether the record could be read.
+    /// The window and the phone waited for as [`Self::pairing_record`] wrote them, and the
+    /// whitelist if it was made, which a view of the chip taken since forgets; whether the
+    /// record could be read.
     pub fn resume_pairing(&mut self, bytes: &[u8]) -> bool {
-        let Some((made, until)) = pairing_parts(bytes) else { return false };
+        let Some((made, until, returning)) = pairing_parts(bytes) else { return false };
         // Only a list made is restored: one not yet made is being made, or will be, here too.
         if made > 0 {
             self.whitelist = Whitelist::Made;
             self.resolve_owed = made == 2;
         }
         self.state.pairing = self.state.pairing.resumed(until);
+        self.returning = returning;
         true
     }
 
@@ -1490,6 +1602,7 @@ impl<'a> Core<'a> {
         let peripheral = |l: ConnHandle| s.links.iter().flatten().any(|k| k.link == l && k.role == LeConnRole::Peripheral);
         for (slot, l) in phones.slots().filter(|(_, l)| !peripheral(l.link)) {
             mismatch = true;
+            self.left(now, slot);
             self.held[slot.index()] = Held::NEW;
             self.state.phones = self.state.phones.step(now, phone::Event::LinkDown(l.link)).0;
             self.state.silent_since = now;
@@ -1653,6 +1766,7 @@ impl<'a> Core<'a> {
             refused: &self.refused,
             now,
             scan: self.scan_wanted(now),
+            alone: self.awaited(now).filter(|r| r.turn(now).0).map(|r| r.peer),
         };
         self.target = TransitionPlanner.plan(&input);
         match (self.state.phone_verdict == Verdict::Fits, self.target.phone == Verdict::Fits) {
@@ -2218,7 +2332,8 @@ impl<'a> Core<'a> {
         };
         let paced = self.state.peers.iter().enumerate().filter(|(_, p)| p.is_some_and(|p| seeking(&p))).filter_map(|(k, _)| self.connects.next(now, self.turns(k)));
         let scan_end = self.scan.since.zip(self.goals.scan).map(|(t, g)| t + g.duration).filter(|&t| t > now && !self.scan.over);
-        let marks = [self.state.chip.deadline(self.caps), self.state.phones.deadline(), self.state.pairing.until(now), pending, self.phone_mark(now), reask, busy, let_go, self.snapshot_retry, settle, scan_end];
+        let turn = self.awaited(now).map(|r| r.turn(now).1);
+        let marks = [self.state.chip.deadline(self.caps), self.state.phones.deadline(), self.state.pairing.until(now), pending, self.phone_mark(now), reask, busy, let_go, self.snapshot_retry, settle, scan_end, turn];
         marks.into_iter().flatten().chain(peers).chain(backoff).chain(paced).min()
     }
 

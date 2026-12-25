@@ -6,7 +6,7 @@ use std::collections::{BinaryHeap, VecDeque};
 
 use wrist_ble::bt_hci::param::PrivacyMode;
 use wrist_ble::{
-    Activities, AddrKind, AdvParams, AdvReport, AttRef, BdAddr, BondOp, Bytes, Cccd, Change, ChipInfo, ConnHandle, ConnParams, DiscoverWhat,
+    Activities, AddrKind, Admits, AdvParams, AdvReport, AttRef, BdAddr, BondOp, Bytes, Cccd, Change, ChipInfo, ConnHandle, ConnParams, DiscoverWhat,
     Duration, Failure, FailureKind, Instant, LeConnRole, LinkParams, LinkStatus, Lost, Micros, Millis, Op, OpId, OpKind, Outcome, PairingEvent,
     PairingStep, PeerAddr, RadioEvent, ResetCause, ScanParams, SchedKind, Schedule, ServerAttr, ServiceRef, CharRef, Snapshot, Reason,
     SixDigits, MAX_LINKS,
@@ -345,13 +345,18 @@ impl Fake {
     }
 
     /// Whether advertising on air would take `phone`'s connection: filtered, by the identity its
-    /// address is or resolves to, and never from the identity address of a central resolved in
-    /// network privacy mode (Core Vol 6 Part B §4.7).
+    /// address is or resolves to; directed, from the address it names; and never
+    /// from the identity address of a central resolved in network privacy mode (Core Vol 6 Part B
+    /// §4.7).
     fn admits(&self, phone: &Phone) -> bool {
         let listed = self.resolving.iter().flatten().find(|(a, ..)| *a == phone.addr);
         let known = !phone.private || listed.is_some_and(|&(_, irk, _)| irk == phone.irk);
         let taken = phone.private || listed.is_none_or(|&(.., mode)| mode != PrivacyMode::Network);
-        self.advertising().is_some_and(|a| taken && (!a.filters() || known && self.whitelist.contains(&phone.addr)))
+        self.advertising().and_then(|a| a.admits).is_some_and(|a| match a {
+            Admits::Anyone => taken,
+            Admits::Bonded => taken && known && self.whitelist.contains(&phone.addr),
+            Admits::One(to) => taken && !phone.private && phone.addr == to,
+        })
     }
 
     /// Connectable advertising on air.
@@ -607,6 +612,13 @@ impl Fake {
                 }
                 self.admit(Change::Advertise(p))?;
                 let id = self.accept(op);
+                // Directed at a central already linked, it ends that link (HARDWARE.md).
+                if let Some(Admits::One(to)) = p.and_then(|p| p.admits) {
+                    let linked = self.links.iter().flatten().find(|l| matches!(l.peer, Peer::Phone(i) if self.phones[i].on_air == to)).map(|l| l.handle);
+                    if let Some(l) = linked {
+                        self.after(ms(1), Do::Lost(l, Reason::CONN_TIMEOUT));
+                    }
+                }
                 self.set_adv(p);
                 self.done_after(id, ms(1), Ok(Outcome::Done));
                 Ok(id)

@@ -30,6 +30,11 @@ fn op_of(opcode: u16, p: &[u8]) -> Option<Op> {
             assert_eq!(p[4..], [AddrKind::RANDOM.as_raw(), 0x03], "the static random address, the whitelist");
             Op::Advertise(Some(AdvInterval::new(u16_at(p, 0), u16_at(p, 2)).unwrap().admitting(Admits::Bonded)))
         }
+        0xFC84 => {
+            assert_eq!(p[..2], [AddrKind::RANDOM.as_raw(), 0x04], "the static random address, low duty cycle");
+            let to = PeerAddr { kind: AddrKind::new(p[2]), addr: BdAddr::new(p[3..9].try_into().unwrap()) };
+            Op::Advertise(Some(AdvInterval::new(u16_at(p, 9), u16_at(p, 11)).unwrap().admitting(Admits::One(to))))
+        }
         0xFC81 => Op::Advertise(None),
         0xFD81 => Op::UpdateParams(
             link(),
@@ -102,13 +107,24 @@ fn advertising_to_bonded_centrals_filters_by_the_whitelist() {
     assert_eq!((anyone.opcode, anyone.params()[5..7].to_vec()), (0xFC83, vec![0x01, 0x00]), "discoverable, unfiltered");
 }
 
+/// `ACI_GAP_SET_DIRECT_CONNECTABLE`: the static random address, low duty cycle, the central's
+/// address, then the intervals.
+#[test]
+fn advertising_to_one_central_is_directed_to_its_address() {
+    let to = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) };
+    let one = wrist_ble::AdvInterval::new(160, 1636).unwrap().admitting(Admits::One(to));
+    let c = command(&Op::Advertise(Some(one)), NAME, |_| Some(LeConnRole::Peripheral), None).unwrap();
+    assert_eq!((c.opcode, c.params()), (0xFC84, &[0x01, 0x04, 0x00, 1, 2, 3, 4, 5, 6, 0xA0, 0x00, 0x64, 0x06][..]));
+}
+
 /// Whom advertising admits says both whether it takes a connection and whether the whitelist
 /// decides who: only advertising to bonded centrals filters.
 #[test]
 fn only_advertising_to_bonded_centrals_filters() {
     let at = |admits| AdvParams { interval: wrist_ble::AdvInterval::new(160, 160).unwrap(), admits };
     let read = |a: AdvParams| (a.connectable(), a.filters());
-    assert_eq!([None, Some(Admits::Anyone), Some(Admits::Bonded)].map(|w| read(at(w))), [(false, false), (true, false), (true, true)]);
+    let one = Admits::One(PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1, 2, 3, 4, 5, 6]) });
+    assert_eq!([None, Some(Admits::Anyone), Some(Admits::Bonded), Some(one)].map(|w| read(at(w))), [(false, false), (true, false), (true, true), (true, false)]);
 }
 
 /// As `ACI_GAP_UPDATE_ADV_DATA` took it on the watch after the filtered start: the data's length,
@@ -297,7 +313,8 @@ fn carrier_after(c: wrist_bluenrg2::commands::Carrier) -> Option<wrist_bluenrg2:
     use wrist_bluenrg2::commands::Carrier as C;
     Some(match c {
         C::Advertise => C::AdvertiseToBonded,
-        C::AdvertiseToBonded => C::StopAdvertising,
+        C::AdvertiseToBonded => C::AdvertiseToOne,
+        C::AdvertiseToOne => C::StopAdvertising,
         C::StopAdvertising => C::Scan,
         C::Scan => C::EndScan,
         C::EndScan => C::Connect,
@@ -349,7 +366,7 @@ fn each_operation_is_built_by_the_carrier_it_is_read_back_as() {
     let uuid = BluetoothUuid::from_u16(0x180D);
     let samples = |kind: OpKind| -> Vec<Op> {
         match kind {
-            OpKind::Advertise => vec![Op::Advertise(Some(adv)), Op::Advertise(Some(AdvParams { admits: Some(Admits::Bonded), ..adv })), Op::Advertise(None)],
+            OpKind::Advertise => vec![Op::Advertise(Some(adv)), Op::Advertise(Some(AdvParams { admits: Some(Admits::Bonded), ..adv })), Op::Advertise(Some(AdvParams { admits: Some(Admits::One(peer)), ..adv })), Op::Advertise(None)],
             OpKind::Scan => vec![Op::Scan(Some(scan)), Op::Scan(None)],
             OpKind::Connect => vec![Op::Connect(peer, params)],
             OpKind::CancelConnect => vec![Op::CancelConnect],

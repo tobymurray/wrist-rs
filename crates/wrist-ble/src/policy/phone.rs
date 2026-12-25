@@ -439,6 +439,12 @@ impl PhoneLink {
         self.asked_pair.filter(|&(asked, _)| asked == Asked::Request)
     }
 
+    /// Whether the chip keeps a bond for the phone: a link is encrypted before its pairing completes.
+    #[must_use]
+    pub fn bonded(&self) -> bool {
+        self.security == Security::Secure && self.completing().is_none()
+    }
+
     fn completing(&self) -> Option<(Asked, Instant)> {
         self.asked_pair.filter(|&(asked, _)| asked == Asked::Completion)
     }

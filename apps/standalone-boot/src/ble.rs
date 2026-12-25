@@ -79,7 +79,7 @@ use gatt_values::battery::Level as BatteryLevel;
 use wrist_ble::policy::chip::Action;
 use wrist_ble::policy::engine::Omitted;
 use wrist_ble::{
-    Admits, BondOp, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Lost, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
+    Admits, AdvInterval, BondOp, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Lost, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
     ScanDuty, ServiceDecl, SixDigits, ATT_MAX_MTU,
 };
 use wrist_ble::policy::goals::{self, Goals, PhoneGoal};
@@ -280,7 +280,7 @@ const STATE_ADVERTISING: u8 = Radio::Advertising as u8;
 const STATE_CONNECTED: u8 = Radio::Connected as u8;
 const STATE_FAILED: u8 = Radio::Failed as u8;
 static STATE: AtomicU8 = AtomicU8::new(STATE_OFF);
-/// The core's record has advertising that filters by the whitelist.
+/// The core's record has advertising that takes bonded centrals alone, all of them or one.
 static FILTERS: AtomicBool = AtomicBool::new(false);
 /// An encrypted link was up at some point this boot: a way to send the next image.
 static PROVEN: AtomicBool = AtomicBool::new(false);
@@ -1105,6 +1105,8 @@ struct Link<'d> {
     centrals: [Option<Central>; MAX_PHONES],
     line: Line,
     subscription: server::Subscription,
+    /// The interval of the advertising in turns ([`Shadow::takes_turns`]) the console was told of.
+    in_turns: Option<AdvInterval>,
     /// The console's link as this driver last followed it: the phone link held longest.
     console: Option<ConnHandle>,
     /// An image arriving through RX, and when its last bytes came.
@@ -1163,6 +1165,7 @@ impl<'d> Link<'d> {
             centrals: [None; MAX_PHONES],
             line: ([0; 192], 0),
             subscription: server::Subscription::default(),
+            in_turns: None,
             console: None,
             transfer: None,
             last_data: Instant::from_ticks(0),
@@ -1705,6 +1708,7 @@ impl Link<'_> {
         write_address(self.uart, bluenrg2::Address { kind: AddrKind::RANDOM, addr: BdAddr(addr) });
         self.uart.write_line(if central { ", peripheral and central" } else { ", peripheral only" });
         self.list_bonds(Listed::Asked).await;
+        self.in_turns = None;
         self.shown = None;
         self.show();
     }
@@ -2232,11 +2236,14 @@ impl Link<'_> {
         last
     }
 
-    /// Advertising that admits only bonded centrals carries no data: the name is added after it,
-    /// for the hosts that look for the watch by name.
+    /// [`Admits::Bonded`] advertising starts with no data: the name is added after it, for the
+    /// hosts that look for the watch by name.
     async fn name_on_air(&mut self) {
         let Some(c) = commands::name_on_air(DEVICE_NAME) else { return };
         let status = self.answered(c.opcode, c.params()).await.map(|r| r.status.into_inner());
+        if self.in_turns.is_some() && status == Ok(0) {
+            return;
+        }
         self.uart.write_str("[ble] name on air: ");
         match status {
             Ok(0) => self.uart.write_line("ok"),
@@ -2277,9 +2284,15 @@ impl Link<'_> {
     fn issued(&mut self, op: &Op, status: Result<u8, &'static str>, taken: Result<wrist_ble::OpId, Failure>) {
         match (*op, status) {
             (Op::Advertise(Some(a)), Ok(0)) => {
+                let turns = self.shadow.takes_turns(now_ms()).then_some(a.interval);
+                if turns.is_some() && self.in_turns == turns {
+                    return;
+                }
+                self.in_turns = turns;
                 self.uart.write_str(match a.admits {
+                    _ if turns.is_some() => "[ble] advertising as UNA in turns, to the central that left and to bonded centrals, every ",
                     Some(Admits::Anyone) => "[ble] advertising as UNA every ",
-                    Some(Admits::Bonded) => "[ble] advertising as UNA to bonded centrals every ",
+                    Some(Admits::Bonded | Admits::One(_)) => "[ble] advertising as UNA to bonded centrals every ",
                     None => "[ble] advertising, taking no connection, every ",
                 });
                 self.uart.write_u32(a.interval.min().as_millis());
@@ -2404,6 +2417,7 @@ impl Link<'_> {
                 if held.is_some() {
                     // No request here: one crossing the central's own encryption start ended a
                     // bonded macOS central's link (HARDWARE.md).
+                    self.in_turns = None;
                     self.uart.write_line("[ble] connected");
                 }
             }
@@ -2423,7 +2437,7 @@ impl Link<'_> {
             PROVEN_NOW.signal(());
         }
         self.set_mirror();
-        FILTERS.store(self.shadow.state().radio.advertising.is_some_and(|a| a.filters()), Ordering::Relaxed);
+        FILTERS.store(self.shadow.state().radio.advertising.is_some_and(|a| a.bonded_only()), Ordering::Relaxed);
         set_state(self.shown.unwrap_or_else(|| Radio::of(self.shadow.state())) as u8);
         let params = console.and_then(|l| self.shadow.phone_params(l));
         INTERVAL.store(params.map_or(0, |p| p.interval.as_u16()), Ordering::Relaxed);
