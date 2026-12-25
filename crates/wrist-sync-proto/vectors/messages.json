@@ -36,6 +36,60 @@
       "type": "wrist.sync.v1.FromWatch",
       "json": { "event": { "malformed": {} } },
       "hex": "12027a00"
+    },
+    {
+      "name": "hello reply serving files",
+      "type": "wrist.sync.v1.FromWatch",
+      "json": { "reply": { "to": 1, "hello": { "protocol": 1, "firmware": "0.7.0", "requests": [2, 3, 4, 5, 6] } } },
+      "hex": "0a140801121008011205302e372e301a050203040506"
+    },
+    {
+      "name": "list files",
+      "type": "wrist.sync.v1.ToWatch",
+      "json": { "id": 3, "listFiles": {} },
+      "hex": "08032200"
+    },
+    {
+      "name": "file list",
+      "type": "wrist.sync.v1.FromWatch",
+      "json": { "reply": { "to": 3, "files": { "files": [{ "id": 7, "kind": "ACTIVITY", "start": 1766000000, "size": 43083, "crc32": 3735928559 }], "more": true } } },
+      "hex": "0a1b080322170a130807100118808b8cca0620cbd0022defbeadde1001"
+    },
+    {
+      "name": "list files after",
+      "type": "wrist.sync.v1.ToWatch",
+      "json": { "id": 4, "listFiles": { "after": 7 } },
+      "hex": "080422020807"
+    },
+    {
+      "name": "read file",
+      "type": "wrist.sync.v1.ToWatch",
+      "json": { "id": 5, "readFile": { "id": 7, "offset": 448 } },
+      "hex": "08052a05080710c003"
+    },
+    {
+      "name": "file chunk",
+      "type": "wrist.sync.v1.FromWatch",
+      "json": { "reply": { "to": 5, "chunk": { "data": "DhDZBw==" } } },
+      "hex": "0a0a08052a060a040e10d907"
+    },
+    {
+      "name": "not found",
+      "type": "wrist.sync.v1.FromWatch",
+      "json": { "reply": { "to": 5, "error": { "code": "NOT_FOUND" } } },
+      "hex": "0a0608057a020806"
+    },
+    {
+      "name": "ack file",
+      "type": "wrist.sync.v1.ToWatch",
+      "json": { "id": 6, "ackFile": { "id": 7 } },
+      "hex": "080632020807"
+    },
+    {
+      "name": "file acked",
+      "type": "wrist.sync.v1.FromWatch",
+      "json": { "reply": { "to": 6, "acked": {} } },
+      "hex": "0a0408063200"
     }
   ]
 }

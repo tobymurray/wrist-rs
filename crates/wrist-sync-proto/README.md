@@ -5,12 +5,12 @@ with it: protobuf messages from one schema, [`proto/wrist_sync.proto`](proto/wri
 and the frames that carry them over a BLE GATT service. `no_std`, no allocation.
 
 ```rust
-use wrist_sync_proto::link::{Incoming, Phone, Request, Watch};
+use wrist_sync_proto::link::{Incoming, Phone, Request, Serves, Watch};
 use wrist_sync_proto::{Hello, Ping, Pong, Reply_, ToWatch_, PROTOCOL};
 
 // One of each per connection; a value is at most 20 bytes, as at the default ATT MTU.
 let mut phone = Phone::new(Hello { protocol_min: PROTOCOL, protocol_max: PROTOCOL, ..Hello::default() });
-let mut watch = Watch::new("0.7.0".try_into().unwrap());
+let mut watch = Watch::new("0.7.0".try_into().unwrap(), Serves::default());
 let mut value = [0; 20];
 
 let id = phone.request(ToWatch_::Request::Ping(Ping {})).unwrap();

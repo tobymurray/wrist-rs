@@ -3,12 +3,13 @@ use std::convert::Infallible;
 
 use wrist_sync_proto::frame::{Dropped, Received, Receiver, Sender, HEADER};
 use wrist_sync_proto::link::{
-    Discarded, Full, Incoming, Phone, Request, RequestId, TransmitError, Unsent, Watch,
+    Discarded, Full, Incoming, Phone, Request, RequestId, Serves, TransmitError, Unsent, Watch,
     MAX_MESSAGE, QUEUE,
 };
 use wrist_sync_proto::{
-    decode, encode, Error, ErrorCode, Event, Event_, FromWatch, FromWatch_, Hello, Malformed, Ping,
-    Pong, Reply, Reply_, ToWatch, ToWatch_,
+    decode, encode, AckFile, Error, ErrorCode, Event, Event_, FileAcked, FileChunk, FileInfo,
+    FileKind, FileList, FromWatch, FromWatch_, Hello, HelloReply, ListFiles, Malformed, Ping, Pong,
+    ReadFile, Reply, Reply_, ToWatch, ToWatch_,
 };
 
 const VALUE: usize = 20;
@@ -27,7 +28,7 @@ fn pump<E: std::fmt::Debug>(mut transmit: impl FnMut() -> Result<bool, E>) {
 }
 
 fn watch() -> Watch {
-    Watch::new("0.7.0".try_into().unwrap())
+    Watch::new("0.7.0".try_into().unwrap(), Serves::default())
 }
 
 fn hello() -> Hello {
@@ -395,7 +396,7 @@ fn an_answer_the_phone_cannot_read_still_ends_its_request() {
     let (mut phone, _) = connected();
     let (unknown, past) = (phone.request(ping()).unwrap(), phone.request(ping()).unwrap());
     let mut sender = Sender::starting_at(1000);
-    let unknown_body = [0x0A, 0x04, 0x08, u8::try_from(unknown.get()).unwrap(), 0x22, 0x00];
+    let unknown_body = [0x0A, 0x04, 0x08, u8::try_from(unknown.get()).unwrap(), 0x3A, 0x00];
     assert_eq!(notify_raw(&mut phone, &mut sender, &unknown_body), []);
     let mut past_bound =
         vec![0x0A, 71, 0x08, u8::try_from(past.get()).unwrap(), 0x12, 67, 0x12, 65];
@@ -587,4 +588,171 @@ fn a_frame_handed_out_comes_again_until_it_is_sent() {
     assert_eq!(phone.next_incoming(), Some(pong(ping)));
     watch.sent();
     assert_eq!(watch.frame(&mut out), Ok(None), "nothing was handed out");
+}
+
+const FILES: Serves = Serves { files: true };
+
+/// A connected pair whose watch serves what `serves` names, and the watch's `HelloReply`.
+fn connected_serving(serves: Serves) -> (Phone, Watch, HelloReply) {
+    let (mut phone, mut watch) =
+        (Phone::new(hello()), Watch::new("0.7.0".try_into().unwrap(), serves));
+    assert_eq!(phone_to_watch(&mut phone, &mut watch), []);
+    assert_eq!(watch_to_phone(&mut watch, &mut phone), []);
+    let Some(Incoming::Reply { to: Phone::HELLO, body: Reply_::Body::Hello(reply) }) =
+        phone.next_incoming()
+    else {
+        panic!()
+    };
+    (phone, watch, reply)
+}
+
+#[test]
+fn a_watch_names_and_hands_on_file_requests_only_if_it_serves_them() {
+    let (mut phone, mut watch, reply) = connected_serving(Serves::default());
+    assert_eq!(reply.requests[..], [2, 3]);
+    let ids = [
+        ToWatch_::Request::ListFiles(ListFiles { after: 0 }),
+        ToWatch_::Request::ReadFile(ReadFile { id: 7, offset: 0 }),
+        ToWatch_::Request::AckFile(AckFile { id: 7 }),
+    ]
+    .map(|r| phone.request(r).unwrap());
+    assert_eq!(phone_to_watch(&mut phone, &mut watch), []);
+    assert_eq!(watch.next_request(), None, "answered without the firmware");
+    assert_eq!(watch_to_phone(&mut watch, &mut phone), []);
+    let unsupported = Reply_::Body::Error(Error { code: ErrorCode::Unsupported });
+    for to in ids {
+        assert_eq!(phone.next_incoming(), Some(Incoming::Reply { to, body: unsupported.clone() }));
+    }
+
+    let (_, _, reply) = connected_serving(FILES);
+    assert_eq!(reply.requests[..], [2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn a_file_is_listed_read_and_acknowledged() {
+    let (mut phone, mut watch, _) = connected_serving(FILES);
+    let info = FileInfo {
+        id: 7,
+        kind: FileKind::Activity,
+        start: 1_766_000_000,
+        size: 3,
+        crc32: 0x3524_41C2,
+        synced: false,
+    };
+    let list = phone.request(ToWatch_::Request::ListFiles(ListFiles { after: 0 })).unwrap();
+    let read = phone.request(ToWatch_::Request::ReadFile(ReadFile { id: 7, offset: 1 })).unwrap();
+    let ack = phone.request(ToWatch_::Request::AckFile(AckFile { id: 7 })).unwrap();
+    assert_eq!(phone_to_watch(&mut phone, &mut watch), []);
+
+    let Some(Request::ListFiles(to, ListFiles { after: 0 })) = watch.next_request() else {
+        panic!()
+    };
+    watch
+        .reply(
+            to,
+            Ok(FileList {
+                files: heapless::Vec::from_slice(std::slice::from_ref(&info)).unwrap(),
+                more: false,
+            }),
+        )
+        .unwrap();
+    let Some(Request::ReadFile(to, ReadFile { id: 7, offset: 1 })) = watch.next_request() else {
+        panic!()
+    };
+    watch.reply(to, Ok(FileChunk { data: heapless::Vec::from_slice(b"bc").unwrap() })).unwrap();
+    let Some(Request::AckFile(to, AckFile { id: 7 })) = watch.next_request() else { panic!() };
+    watch.reply(to, Ok(FileAcked {})).unwrap();
+    assert_eq!(watch_to_phone(&mut watch, &mut phone), []);
+
+    let Some(Incoming::Reply { to, body: Reply_::Body::Files(files) }) = phone.next_incoming()
+    else {
+        panic!()
+    };
+    assert_eq!((to, &files.files[..], files.more), (list, &[info][..], false));
+    assert_eq!(
+        phone.next_incoming(),
+        Some(Incoming::Reply {
+            to: read,
+            body: Reply_::Body::Chunk(FileChunk {
+                data: heapless::Vec::from_slice(b"bc").unwrap()
+            })
+        })
+    );
+    assert_eq!(
+        phone.next_incoming(),
+        Some(Incoming::Reply { to: ack, body: Reply_::Body::Acked(FileAcked {}) })
+    );
+}
+
+#[test]
+fn a_full_chunk_and_a_full_list_fit_a_message() {
+    let (mut phone, mut watch, _) = connected_serving(FILES);
+    let read = phone
+        .request(ToWatch_::Request::ReadFile(ReadFile { id: u32::MAX, offset: u32::MAX }))
+        .unwrap();
+    let list = phone.request(ToWatch_::Request::ListFiles(ListFiles { after: u32::MAX })).unwrap();
+    assert_eq!(phone_to_watch(&mut phone, &mut watch), []);
+    let chunk = FileChunk { data: heapless::Vec::from_slice(&[0xA5; 448]).unwrap() };
+    let Some(Request::ReadFile(to, _)) = watch.next_request() else { panic!() };
+    watch.reply(to, Ok(chunk.clone())).unwrap();
+    let most = FileInfo {
+        id: u32::MAX,
+        kind: FileKind::Activity,
+        start: u32::MAX,
+        size: u32::MAX,
+        crc32: u32::MAX,
+        synced: true,
+    };
+    let files = FileList { files: core::iter::repeat_n(most, 12).collect(), more: true };
+    let Some(Request::ListFiles(to, _)) = watch.next_request() else { panic!() };
+    watch.reply(to, Ok(files.clone())).unwrap();
+    assert_eq!(watch_to_phone(&mut watch, &mut phone), []);
+    assert_eq!(
+        phone.next_incoming(),
+        Some(Incoming::Reply { to: read, body: Reply_::Body::Chunk(chunk) })
+    );
+    assert_eq!(
+        phone.next_incoming(),
+        Some(Incoming::Reply { to: list, body: Reply_::Body::Files(files) })
+    );
+}
+
+#[test]
+fn any_request_may_be_refused_with_a_code() {
+    let (mut phone, mut watch, _) = connected_serving(FILES);
+    let read = phone.request(ToWatch_::Request::ReadFile(ReadFile { id: 9, offset: 0 })).unwrap();
+    let ping = phone.request(ping()).unwrap();
+    assert_eq!(phone_to_watch(&mut phone, &mut watch), []);
+    let request = watch.next_request().unwrap();
+    assert!(matches!(request, Request::ReadFile(..)));
+    watch.refuse(request, ErrorCode::NotFound).unwrap();
+    let request = watch.next_request().unwrap();
+    watch.refuse(request, ErrorCode::Busy).unwrap();
+    assert_eq!(watch_to_phone(&mut watch, &mut phone), []);
+    let refused = |to, code| Incoming::Reply { to, body: Reply_::Body::Error(Error { code }) };
+    assert_eq!(phone.next_incoming(), Some(refused(read, ErrorCode::NotFound)));
+    assert_eq!(phone.next_incoming(), Some(refused(ping, ErrorCode::Busy)));
+}
+
+#[test]
+fn a_request_from_an_earlier_connection_is_refused_to_no_one() {
+    let (mut phone, mut old, _) = connected_serving(FILES);
+    phone.request(ping()).unwrap();
+    assert_eq!(phone_to_watch(&mut phone, &mut old), []);
+    let request = old.next_request().unwrap();
+    let (_, mut new, _) = connected_serving(FILES);
+    assert_eq!(new.refuse(request, ErrorCode::Busy), Ok(()));
+    assert!(!new.pending());
+}
+
+#[test]
+fn a_refusal_comes_back_when_the_queue_is_full() {
+    let (mut watch, mut sender) = greeted();
+    for id in 1..=40 {
+        let ping = ToWatch { id, request: Some(ping()) };
+        let _ = write_raw(&mut watch, &mut sender, &encoded(&ping));
+    }
+    let request = watch.next_request().unwrap();
+    let Err(back) = watch.refuse(request, ErrorCode::Busy) else { panic!("queued") };
+    assert!(matches!(back, Request::Ping(_)));
 }
