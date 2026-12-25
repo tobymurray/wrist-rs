@@ -121,15 +121,41 @@ class Tool(unittest.TestCase):
 
     def test_a_backup_through_wrist_rs_restores_under_stock_only(self):
         stock = dict(self.found)
-        self.found.update(vendor=0x1209, product=0xD1A1, serial='UID')
+        self.found.update(vendor=0x1209, product=0xD1A1, serial='0102030405060708090A0B0C')
+        stock['serial'] = '100E0C0A0807'
         self.verified()
         before = self.volume(SECTORS, 2)
         self.put(before)
         self.refused('read-only', self.restore)
         self.assertEqual(self.get(), before)
+        for serial in ('100E0C0A0808', '0102030405060708090A0B0C', None):
+            self.found = dict(stock, serial=serial)
+            self.refused('another drive', self.restore)
+        self.assertEqual(self.get(), before)
         self.found = stock
         self.restore()
         self.assertEqual(self.get(), self.stock)
+
+    def test_a_drive_with_no_serial_is_backed_up_only_as_upd(self):
+        self.found['serial'] = None
+        self.refused('no USB serial', self.backup)
+        self.put(self.volume(SECTORS // 2, 4))
+        self.found['size'] = SECTORS // 2 * 512
+        self.backup('upd')
+        self.quiet(wb.verify, self.dir, self.drive)
+
+    def test_a_recovery_copy_without_a_serial_is_still_verified(self):
+        self.put(self.volume(SECTORS // 2, 4))
+        self.found.update(size=SECTORS // 2 * 512, serial=None)
+        self.backup('upd')
+        self.found['serial'] = 'A1'
+        self.quiet(wb.verify, self.dir, self.drive)
+
+    def test_only_macos_has_a_raw_twin_of_a_disk(self):
+        for platform, path, raw in (('linux', '/dev/disk/by-id/usb-UNA', '/dev/disk/by-id/usb-UNA'),
+                                    ('darwin', '/dev/disk4', '/dev/rdisk4')):
+            with mock.patch.object(wb.sys, 'platform', platform):
+                self.assertEqual(wb.raw(path), raw)
 
     def test_linux_describes_a_usb_drive(self):
         usb = os.path.join(self.tmp.name, 'devices', 'usb1', '1-2')
@@ -489,13 +515,14 @@ class Tool(unittest.TestCase):
         self.assertEqual(self.get(), before)
 
     def test_macos_describes_the_usb_device_nearest_the_disk(self):
-        def disk(name):
-            return {'IORegistryEntryChildren': [
-                {'BSD Name': name, 'IORegistryEntryChildren': [{'BSD Name': name + 's1'}]}]}
-        watch = dict(disk('disk4'), idVendor=0x0483, idProduct=21156,
-                     **{'USB Product Name': 'UNA', 'USB Serial Number': 'A1'})
-        stick = dict(disk('disk5'), idVendor=0x1234, idProduct=1)
-        hub = {'idVendor': 0x05E3, 'idProduct': 2,
+        def device(name, vendor, product, **more):
+            disk = {'BSD Name': name, 'IORegistryEntryChildren': [{'BSD Name': name + 's1'}]}
+            interface = {'idVendor': vendor, 'idProduct': product, 'IORegistryEntryChildren': [disk]}
+            return dict(more, idVendor=vendor, idProduct=product, bNumConfigurations=1,
+                        IORegistryEntryChildren=[interface])
+        watch = device('disk4', 0x0483, 21156, **{'USB Product Name': 'UNA', 'USB Serial Number': 'A1'})
+        stick = device('disk5', 0x1234, 1)
+        hub = {'idVendor': 0x05E3, 'idProduct': 2, 'bNumConfigurations': 1,
                'IORegistryEntryChildren': [stick, {'IORegistryEntryChildren': [watch]}]}
         info = {'BusProtocol': 'USB', 'Internal': False, 'DeviceBlockSize': 512, 'TotalSize': SECTORS * 512}
         known, tree = True, plistlib.dumps([hub, watch])

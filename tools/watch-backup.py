@@ -39,7 +39,7 @@ class Refused(Exception):
 
 def _find_usb(node, bsd, usb=None):
     """The USB device above the disk named `bsd` in ioreg's tree."""
-    if 'idVendor' in node and 'idProduct' in node:
+    if 'idVendor' in node and 'bNumConfigurations' in node:
         usb = node
     if node.get('BSD Name') == bsd:
         return usb
@@ -122,7 +122,7 @@ def unmount(device):
 
 
 def raw(device):
-    return device.replace('/dev/disk', '/dev/rdisk')
+    return device.replace('/dev/disk', '/dev/rdisk') if sys.platform == 'darwin' else device
 
 
 def open_drive(path, flags):
@@ -293,6 +293,8 @@ def backup(region, device, folder, probe=probe, unmount=unmount, raw=raw):
         raise Refused(f'{folder} already holds a backup; verify it, or use another folder')
     found = probe(device)
     check_identity(region, found)
+    if region == 'usr' and not found['serial']:
+        raise Refused('the drive shows no USB serial, so a restore could not tell whose it is')
     unmount(device)
     size, image, partial = found['size'], image_path(folder, region), os.path.join(folder, JOURNAL)
     identity = {'region': region, 'drive': found}
@@ -369,11 +371,27 @@ def check_copy(folder, m):
         raise Refused(f'{image} is damaged: chunks {bad[:10]} of {len(bad)}')
 
 
+def stock_serial(drive):
+    """The serial UNA's firmware shows for this watch, or None. Both firmwares make theirs from the
+    chip's 96-bit ID: wrist-rs shows its bytes, UNA's the sum of two words and half of the third."""
+    if drive['vendor'] != WRIST_RS_VENDOR:
+        return drive['serial']
+    try:
+        a, b, c = struct.unpack('<III', bytes.fromhex(drive['serial']))
+    except (TypeError, ValueError, struct.error):
+        return None
+    return f'{(a + c) & 0xFFFFFFFF:08X}{b >> 16:04X}'
+
+
 def same_drive(m, found):
-    """Refuses a drive whose USB serial differs under the same vendor and product; other firmware names it otherwise."""
+    """Refuses another watch's drive, whichever firmware shows it."""
     check_identity(m['region'], found)
     was = m['drive']
-    if (found['vendor'], found['product']) == (was['vendor'], was['product']) and found['serial'] != was['serial']:
+    if found['vendor'] == was['vendor']:
+        now, then = found['serial'], was['serial']
+    else:
+        now, then = stock_serial(found), stock_serial(was)
+    if now != then if now and then else m['region'] == 'usr':
         raise Refused(f"another drive: its USB serial is {found['serial']}, the backup's {was['serial']}")
 
 
@@ -426,27 +444,27 @@ def restore(folder, device, confirm=input, probe=probe, unmount=unmount, raw=raw
                 raise Refused('not confirmed; nothing written')
             if probe(device) != found:
                 raise Refused('the drive changed while waiting; nothing written')
-            plan = list(chunks(m['size']))
-            first = pread_all(src, plan[0][2], 0)
-            if digest(pread_all(dst, plan[0][2], 0)) != m['chunks'][0] or differs_past_first_chunk(dst, m):
+            stale = compare(dst, m, 'compare')
+            if stale:
+                plan = list(chunks(m['size']))
+                first = pread_all(src, plan[0][2], 0)
+                rest = [plan[i] for i in stale if i]
                 # Blank from the first write to the last, so that `header` lets a restore that was cut run again.
                 pwrite_all(dst, bytes(SECTOR), 0)
                 sync_device(dst)
                 pwrite_all(dst, bytes(len(first) - SECTOR), SECTOR)
                 sync_device(dst)
-                progress, wrote = Progress('write', m['size']), 0
-                for i, at, n in plan[1:]:
-                    if digest(pread_all(dst, n, at)) != m['chunks'][i]:
-                        pwrite_all(dst, pread_all(src, n, at), at)
-                        wrote += 1
+                progress = Progress('write', len(first) + sum(n for _, _, n in rest))
+                for _, at, n in rest:
+                    pwrite_all(dst, pread_all(src, n, at), at)
                     progress.add(n)
                 sync_device(dst)
                 pwrite_all(dst, first[SECTOR:], SECTOR)
                 sync_device(dst)
                 pwrite_all(dst, first[:SECTOR], 0)
                 sync_device(dst)
-                progress.add(plan[0][2])
-                print(f'  {wrote + 1} chunks written')
+                progress.add(len(first))
+                print(f'  {len(rest) + 1} chunks written')
             else:
                 print('  the drive already matches')
             forget(dst)
@@ -458,10 +476,6 @@ def restore(folder, device, confirm=input, probe=probe, unmount=unmount, raw=raw
     finally:
         os.close(src)
     print('restored: every byte read back matches the backup. Eject the drive before unplugging.')
-
-
-def differs_past_first_chunk(fd, m):
-    return any(digest(pread_all(fd, n, at)) != m['chunks'][i] for i, at, n in chunks(m['size']) if i)
 
 
 def sync_device(fd):
