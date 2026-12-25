@@ -67,6 +67,13 @@ impl Pairing {
         matches!(self.bonds, Bonds::Kept(_))
     }
 
+    /// Whether the wearer's window is open for a new phone, whose pairing the chip refuses beside
+    /// another's encrypted link (HARDWARE.md): with the bonds unreadable, it is for a bonded one.
+    #[must_use]
+    pub(crate) fn one_phone(&self, now: Instant) -> bool {
+        self.until(now).is_some() && self.bonds != Bonds::Unreadable
+    }
+
     /// When the wearer's window ends or ended, until it is closed.
     #[must_use]
     pub(crate) const fn ends(&self) -> Option<Instant> {

@@ -876,7 +876,8 @@ fn a_wrapped_dump_replays_as_the_watch_did_wherever_it_is_cut() {
 
 /// A dump that wrapped past the bonds read at bring-up replays locked, as the watch was, and a
 /// window it wrapped past ends where the watch's did, not a whole window after the dump's oldest
-/// record.
+/// record. With the window open the core hangs up on the bonded phone, which the watch, locked,
+/// did not.
 #[test]
 fn a_wrapped_dump_past_the_bonds_replays_locked() {
     let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/traces/bluez-cable.log")).unwrap();
@@ -899,7 +900,12 @@ fn a_wrapped_dump_past_the_bonds_replays_locked() {
             wrist_ble::Op::Advertise(Some(a)) if at >= hang_up => Some(a.admits),
             _ => None,
         });
-        assert_eq!((next, r.found), (Some(Some(admits)), vec![]), "{ours:?}");
+        assert_eq!(next, Some(Some(admits)), "{ours:?}");
+        if admits == wrist_ble::Admits::Anyone {
+            assert!(r.found.iter().any(|d| d.core && d.to_string().contains("disconnected")), "{:?}", r.found);
+        } else {
+            assert_eq!(r.found, vec![]);
+        }
         let windows: Vec<&String> = r.kept.iter().filter(|k| k.split_once(" w ").is_some_and(|(_, w)| w.len() > 2)).collect();
         assert_eq!(windows.len(), ours.len() - 1, "{windows:?}");
         assert!(windows.iter().all(|k| k.ends_with(&window[window.len() - 16..])), "{windows:?}");

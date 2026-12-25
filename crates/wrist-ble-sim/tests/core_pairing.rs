@@ -112,6 +112,13 @@ impl Harness {
         self.radio(ms, RadioEvent::Encryption { link, on: Ok(true) });
     }
 
+    /// The phone's digits compared, and answered yes.
+    fn compared(&mut self, ms: u64, link: ConnHandle) {
+        let digits = SixDigits::from_low_digits(123_456);
+        self.radio(ms, RadioEvent::Pairing(PairingEvent { link, step: PairingStep::Numeric(digits) }));
+        self.step(Input::Answer(digits, true));
+    }
+
     fn down(&mut self, ms: u64, link: ConnHandle) {
         self.radio(ms, RadioEvent::LinkDown { link, reason: Reason::REMOTE_USER_TERMINATED_CONN });
     }
@@ -274,17 +281,18 @@ fn a_phones_pairing_closes_pairing() {
     h.at(25_000, Input::Bonds { kept: 2 });
     assert_eq!((h.took(), h.pairing()), (vec![], Admission::Open { left: Some(Millis(165_000)) }), "a strap's bond");
     h.up(30_000, first(), 1);
+    h.compared(30_200, first());
     h.encrypted(30_300, first());
     h.ops.clear();
     h.radio(30_500, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::Complete }));
     assert_eq!(h.pairing(), Admission::Locked, "the bonds unchanged");
-    assert_eq!(h.took(), ["stop", "whitelist", "resolve", "advertise bonded"]);
+    assert_eq!(h.took(), ["whitelist", "resolve", "advertise bonded"]);
     h.run_to(600_000);
     assert_eq!(h.took(), [] as [&str; 0], "the window's end is no longer an alarm");
 }
 
-/// A bonded central encrypting with the keys it kept leaves the window open for the phone it was
-/// opened for, whose own pairing closes it.
+/// A bonded central encrypting with the keys it kept is let go once it has settled, and leaves
+/// the window open for the phone it was opened for, whose own pairing closes it.
 #[test]
 fn a_bonded_central_coming_back_leaves_pairing_open() {
     let mut h = Harness::bonded(1);
@@ -292,15 +300,122 @@ fn a_bonded_central_coming_back_leaves_pairing_open() {
     h.up(14_600, first(), 1);
     h.radio(15_000, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::Complete }));
     h.encrypted(15_003, first());
-    assert_eq!((h.admits(), h.pairing()), (Some(Admits::Anyone), Admission::Open { left: Some(Millis(174_997)) }));
+    h.ops.clear();
+    h.run_to(17_599);
+    assert_eq!((h.took(), h.admits()), (vec![], None), "settling, with no advertising beside it");
+    h.run_to(17_600);
+    assert_eq!((h.took(), h.pairing()), (vec!["Disconnect".to_owned()], Admission::Open { left: Some(Millis(172_400)) }));
+    h.down(17_650, first());
+    assert_eq!((h.took(), h.admits()), (vec!["advertise anyone".to_owned()], Some(Admits::Anyone)));
     h.up(20_000, second(), 2);
     let digits = SixDigits::from_low_digits(123_456);
     h.radio(21_000, RadioEvent::Pairing(PairingEvent { link: second(), step: PairingStep::Numeric(digits) }));
     h.at(25_000, Input::Answer(digits, true));
     assert_eq!(h.pairing(), Admission::Open { left: Some(Millis(165_000)) }, "answered, not completed");
     h.encrypted(25_050, second());
-    h.radio(25_200, RadioEvent::Pairing(PairingEvent { link: second(), step: PairingStep::Complete }));
+    h.run_to(26_400);
+    assert!(!h.took().contains(&"Disconnect".to_owned()), "encrypted, its pairing yet to complete");
+    h.radio(26_450, RadioEvent::Pairing(PairingEvent { link: second(), step: PairingStep::Complete }));
     assert_eq!(h.pairing(), Admission::Locked);
+    h.run_to(60_000);
+    assert_eq!((h.took(), h.admits()), (vec!["resolve".to_owned(), "advertise bonded".into()], Some(Admits::Bonded)));
+}
+
+#[test]
+fn opening_pairing_lets_every_linked_phone_go() {
+    let mut h = Harness::bonded(2);
+    h.up(1_000, first(), 1);
+    h.encrypted(1_200, first());
+    h.up(2_000, second(), 2);
+    h.encrypted(2_200, second());
+    h.ops.clear();
+    h.at(10_000, Input::Pairing(true));
+    h.down(10_050, first());
+    h.down(10_100, second());
+    assert_eq!(h.took(), ["Disconnect", "Disconnect", "advertise anyone"]);
+}
+
+/// A link whose pairing failed, or whose security a resync could not read, would keep the new
+/// phone out for the whole window.
+#[test]
+fn opening_pairing_lets_a_link_with_no_pairing_ahead_go() {
+    for known in [true, false] {
+        let mut h = Harness::bonded(1);
+        h.up(1_000, first(), 1);
+        if known {
+            h.radio(1_500, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::Failed(None) }));
+        } else {
+            let mut links = [None; wrist_ble::MAX_LINKS];
+            links[0] = Some(LinkStatus { link: first(), role: LeConnRole::Peripheral, peer: peer(1), encrypted: None });
+            h.at(1_500, Input::Snapshot(Ok(Snapshot { at: h.now, links, advertising: false, scanning: false, initiating: false, anchor: None })));
+        }
+        h.ops.clear();
+        h.at(10_000, Input::Pairing(true));
+        h.down(10_050, first());
+        assert_eq!(h.took().first().map(String::as_str), Some("Disconnect"), "known: {known}");
+        assert_eq!(h.admits(), Some(Admits::Anyone), "known: {known}");
+    }
+}
+
+/// A phone that never answers the ask of its link is let go all the same.
+#[test]
+fn an_unanswered_ask_does_not_hold_a_phone_in_the_window() {
+    let mut h = Harness::bonded(1);
+    let params = Some(LinkParams { latency: 0, ..PARAMS });
+    h.radio(1_000, RadioEvent::LinkUp { link: first(), role: LeConnRole::Peripheral, peer: peer(1), params });
+    h.encrypted(1_200, first());
+    assert!(h.core.pending().is_some_and(|p| p.op.kind() == OpKind::UpdateParams));
+    h.ops.clear();
+    h.at(10_000, Input::Pairing(true));
+    assert_eq!(h.took(), ["Disconnect"]);
+}
+
+/// A hang-up the chip refused is not tried again once the window it was for is closed.
+#[test]
+fn a_window_closed_before_its_hang_up_keeps_the_phone() {
+    let mut h = Harness::bonded(1);
+    h.up(1_000, first(), 1);
+    h.encrypted(1_200, first());
+    h.now = Instant(10_000);
+    let asked = h.core.step(h.now, Input::Pairing(true)).op;
+    assert!(matches!(asked, Some(Op::Disconnect(..))), "{asked:?}");
+    h.ops.clear();
+    h.step(Input::Submitted(Err(Failure { kind: FailureKind::Busy, native: 0 })));
+    h.at(10_100, Input::Pairing(false));
+    h.run_to(20_000);
+    assert!(!h.took().contains(&"Disconnect".to_owned()));
+}
+
+/// The completion of a new phone's pairing lost, the window closes once it is taken as lost, and the
+/// phone keeps its link.
+#[test]
+fn a_pairing_whose_completion_is_lost_closes_pairing() {
+    let mut h = Harness::bonded(1);
+    h.at(10_000, Input::Pairing(true));
+    h.up(11_000, second(), 2);
+    h.compared(12_000, second());
+    h.encrypted(12_100, second());
+    h.ops.clear();
+    h.run_to(60_000);
+    assert_eq!(h.pairing(), Admission::Locked);
+    assert!(!h.took().contains(&"Disconnect".to_owned()));
+}
+
+/// The window's end leaves a pairing under way alone: nothing advertises beside it until it completes.
+#[test]
+fn a_pairing_outlasting_the_window_goes_on() {
+    let mut h = Harness::bonded(1);
+    h.at(10_000, Input::Pairing(true));
+    h.up(180_000, second(), 2);
+    h.compared(185_000, second());
+    h.ops.clear();
+    h.run_to(191_000);
+    assert_eq!((h.took(), h.admits(), h.pairing()), (vec![], None, Admission::Locked));
+    h.encrypted(191_100, second());
+    h.run_to(192_000);
+    assert_eq!((h.took(), h.admits()), (vec![], None));
+    h.radio(192_100, RadioEvent::Pairing(PairingEvent { link: second(), step: PairingStep::Complete }));
+    assert_eq!(h.admits(), Some(Admits::Bonded));
 }
 
 /// A new pairing completing on a link a resync could not read the security of closes the window.
@@ -412,7 +527,7 @@ fn a_new_pairing_has_private_addresses_resolved_again() {
     h.encrypted(15_050, first());
     assert!(!h.took().contains(&"resolve".to_owned()), "the key is not yet kept");
     h.radio(15_200, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::Complete }));
-    assert_eq!(h.took(), ["stop", "resolve", "advertise bonded"]);
+    assert_eq!(h.took(), ["resolve", "advertise bonded"]);
 }
 
 /// The watch advertises to the whitelist between, makes a new one at once, and never restarts the
@@ -540,7 +655,7 @@ fn bonds_read_back_wait_for_what_was_made_of_them() {
 }
 
 /// With one phone linked and its slot free the watch advertises for a second, and with both
-/// linked for none; to bonded centrals while locked, to any while pairing is open.
+/// linked for none; to bonded centrals while locked, to any while no bond is kept.
 #[test]
 fn advertising_resumes_with_one_phone_up_and_stops_at_two() {
     for (bonds, admits, word) in [(0, Admits::Anyone, "advertise anyone"), (1, Admits::Bonded, "advertise bonded")] {
@@ -562,23 +677,27 @@ fn advertising_resumes_with_one_phone_up_and_stops_at_two() {
     }
 }
 
-/// The window opens and closes beside a held link as it does alone.
+/// The chip refuses a new pairing beside a held link, so the window lets that go first; closed, a
+/// second central is advertised for again.
 #[test]
-fn pairing_opens_beside_a_held_link() {
+fn opening_pairing_lets_a_held_link_go() {
     let mut h = Harness::bonded(1);
     h.up(1_000, first(), 1);
     h.encrypted(1_200, first());
     h.ops.clear();
     h.at(10_000, Input::Pairing(true));
-    assert_eq!((h.took(), h.admits()), (vec!["stop".to_owned(), "advertise anyone".to_owned()], Some(Admits::Anyone)));
+    assert_eq!(h.took(), ["Disconnect"]);
     assert!(h.line().starts_with("[ble] status phone=connected ") && h.line().ends_with(" pairing=open(180s)"), "{}", h.line());
+    h.down(10_050, first());
+    assert_eq!((h.took(), h.admits()), (vec!["stop".to_owned(), "advertise anyone".to_owned()], Some(Admits::Anyone)));
     h.up(11_000, second(), 2);
+    h.compared(11_200, second());
     h.encrypted(11_300, second());
     h.radio(11_500, RadioEvent::Pairing(PairingEvent { link: second(), step: PairingStep::Complete }));
     assert_eq!(h.pairing(), Admission::Locked);
+    h.ops.clear();
     h.at(12_000, Input::Bonds { kept: 2 });
-    h.down(13_000, second());
-    assert_eq!(h.took(), ["whitelist", "resolve", "advertise bonded"], "the new bond is in the list before it filters");
+    assert_eq!(h.took(), ["stop", "whitelist", "resolve", "advertise bonded"], "the new bond is in the list before it filters");
 }
 
 /// A goal for one phone at a time advertises beside no link.
@@ -613,7 +732,8 @@ fn a_linked_central_pairs_while_closed_the_wearer_asked() {
         h
     };
     for case in ["closed", "opened", "unbonded"] {
-        assert_eq!(asks(&mut harness(case)), (vec![], Some(Ask::Compare(digits))), "{case}");
+        let stops = if case == "opened" { vec![] } else { vec![Op::Advertise(None)] };
+        assert_eq!(asks(&mut harness(case)), (stops, Some(Ask::Compare(digits))), "{case}");
         let mut h = harness(case);
         h.up(20_000, first(), 1);
         h.radio(20_500, RadioEvent::Pairing(PairingEvent { link: first(), step: PairingStep::PasskeyWanted }));
@@ -632,7 +752,7 @@ fn a_resync_leaves_the_window_open() {
     links[0] = Some(link);
     h.step(Input::Snapshot(Ok(Snapshot { at: h.now, links, advertising: false, scanning: false, initiating: false, anchor: None })));
     assert_eq!(h.pairing(), Admission::Open { left: Some(Millis(170_000)) });
-    assert_eq!(h.admits(), Some(Admits::Anyone), "advertised again beside the link found");
+    assert_eq!(h.admits(), None, "not beside the link found");
 }
 
 /// A failed read of the bonds closes the watch, which may keep one: nothing takes a connection,
@@ -675,6 +795,21 @@ fn the_wearer_opens_pairing_while_the_bonds_are_unreadable() {
     assert_eq!((h.took(), h.admits(), h.pairing()), (vec!["advertise anyone".to_owned()], Some(Admits::Anyone), Admission::Open { left: Some(PAIRING_WINDOW) }));
     h.at(20_000, Input::Pairing(false));
     assert_eq!((h.took(), h.admits(), h.pairing()), (vec!["stop".to_owned()], None, Admission::Locked));
+}
+
+/// No new phone can pair until the bonds are read, so the window lets a bonded one stay until then.
+#[test]
+fn a_window_with_the_bonds_unreadable_keeps_a_bonded_central() {
+    let mut h = Harness::new();
+    h.at(100, Input::BondsUnread);
+    h.at(10_000, Input::Pairing(true));
+    h.up(11_000, first(), 1);
+    h.encrypted(11_200, first());
+    h.ops.clear();
+    h.run_to(20_000);
+    assert!(!h.took().contains(&"Disconnect".to_owned()));
+    h.at(20_000, Input::Bonds { kept: 1 });
+    assert!(h.took().contains(&"Disconnect".to_owned()));
 }
 
 /// A read that fails after one succeeded leaves the count standing, and is asked again after the

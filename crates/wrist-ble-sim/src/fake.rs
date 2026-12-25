@@ -34,6 +34,9 @@ const ESTABLISH_EVENTS: u64 = 6;
 /// Connection events from an update's request to its instant.
 const INSTANT_EVENTS: u64 = 6;
 
+/// SMP's Unspecified Reason (Core Vol 3 Part H §3.5.5).
+const UNSPECIFIED_REASON: Reason = Reason(0x08);
+
 /// From reset to ready, in ms (HARDWARE.md, the Bluetooth module).
 const BOOT: (u32, u32) = (200, 600);
 
@@ -1259,6 +1262,12 @@ impl Fake {
             self.phones[i].phone.keys = Keys::None;
             self.phones[i].console = false;
             self.end_security(l);
+            return;
+        }
+        // Refused beside another phone's encrypted link (HARDWARE.md).
+        if self.phone_links().any(|(_, encrypted)| encrypted) {
+            self.end_security(l);
+            self.emit(RadioEvent::Pairing(PairingEvent { link: l, step: PairingStep::Failed(Some(UNSPECIFIED_REASON)) }));
             return;
         }
         if let Some(link) = self.link_mut(l) {

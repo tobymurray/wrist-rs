@@ -18,7 +18,8 @@ pub const NUMERIC_DEADLINE: Millis = SMP_TIMEOUT;
 /// refused and counted failed.
 pub const NUMERIC_BACKSTOP: Millis = Millis::secs(30);
 
-/// A pairing with no outcome this long after its comparison was answered or timed out has failed.
+/// A pairing with no outcome this long after its comparison was answered or timed out has failed,
+/// and one that encrypted the link has lost its completion.
 pub const PAIRING_OUTCOME: Millis = SMP_TIMEOUT;
 
 /// A security request with no outcome this long after it has failed: past the chip's own report of
@@ -60,6 +61,8 @@ enum Asked {
     Request,
     /// Kept keys used again, the encryption to follow.
     Kept,
+    /// The pairing that encrypted the link, its completion to follow.
+    Completion,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -298,7 +301,7 @@ const PHONE_DIGITS: core::ops::Range<usize> = 12..16;
 const PHONE_ASK_PAIR: core::ops::Range<usize> = 20..24;
 
 impl PhoneLink {
-    fn deadline(&self) -> Option<Instant> {
+    pub(crate) fn deadline(&self) -> Option<Instant> {
         let numeric = match self.security {
             Security::Pairing { deadline, .. } => Some(deadline),
             _ => None,
@@ -316,6 +319,12 @@ impl PhoneLink {
     #[must_use]
     pub fn settled_at(&self) -> Instant {
         self.params_at + SETTLE
+    }
+
+    /// Whether a pairing is under way on the link: until it completes, after encrypting it.
+    #[must_use]
+    pub fn is_pairing(&self) -> bool {
+        matches!(self.security, Security::Pairing { .. }) || self.completing().is_some()
     }
 
     /// What the link's pairing asks the user, if anything.
@@ -345,7 +354,8 @@ impl PhoneLink {
                 (kind, value, Some(deadline), refuse)
             }
         };
-        let flags = [refuse, self.params == Params::Open, self.bond_lost, self.pairing_failed, self.told_bond_lost, matches!(self.asked_pair, Some((Asked::Kept, _)))];
+        let asked = |a| self.asked_pair.is_some_and(|(asked, _)| asked == a);
+        let flags = [refuse, self.params == Params::Open, self.bond_lost, self.pairing_failed, self.told_bond_lost, asked(Asked::Kept), asked(Asked::Completion)];
         let mut out = [0; PHONE_LINK_BYTES];
         let (head, times) = out.split_at_mut(16);
         let [lo, hi] = self.link.raw().to_le_bytes();
@@ -387,6 +397,11 @@ impl PhoneLink {
             6 => pairing(Step::Awaiting { refuse: flag(0) })?,
             _ => return None,
         };
+        let asked = match (flag(5), flag(6)) {
+            (_, true) => Asked::Completion,
+            (true, false) => Asked::Kept,
+            (false, false) => Asked::Request,
+        };
         Some(PhoneLink {
             link: crate::conn_handle(u16::from_le_bytes([bytes[2], bytes[3]]))?,
             peer,
@@ -394,7 +409,7 @@ impl PhoneLink {
             security,
             params_at: at(0)?,
             ask_pair: at(1).filter(|_| !matches!(security, Security::Pairing { .. })),
-            asked_pair: at(2).map(|at| (if flag(5) { Asked::Kept } else { Asked::Request }, at)),
+            asked_pair: at(2).map(|at| (asked, at)),
             params: if flag(1) { Params::Open } else { Params::Held },
             bond_lost: flag(2),
             pairing_failed: flag(3),
@@ -424,6 +439,10 @@ impl PhoneLink {
         self.asked_pair.filter(|&(asked, _)| asked == Asked::Request)
     }
 
+    fn completing(&self) -> Option<(Asked, Instant)> {
+        self.asked_pair.filter(|&(asked, _)| asked == Asked::Completion)
+    }
+
     /// Held again as new after lost events, as the same link since a handle is not reused within
     /// a boot (HARDWARE.md), so a request still out may yet be answered.
     fn remade(&self, now: Instant) -> Self {
@@ -441,7 +460,7 @@ impl PhoneLink {
         match event {
             Event::Encryption(id, on) if id == link => {
                 if on {
-                    self.secure();
+                    self.secure(now);
                 } else {
                     match self.security {
                         Security::Unknown => {
@@ -457,7 +476,7 @@ impl PhoneLink {
             }
             // Lost events may have hidden an encryption or a re-pair.
             Event::Resynced(id, encrypted) if id == link => match encrypted {
-                Some(true) => self.secure(),
+                Some(true) => self.secure(now),
                 Some(false) => match self.security {
                     // A link is never unencrypted once encrypted, so one found so is new.
                     Security::Secure => *self = PhoneLink::new(link, self.peer, now),
@@ -469,7 +488,7 @@ impl PhoneLink {
                 None => {
                     self.security = Security::Unknown;
                     self.ask_pair = None;
-                    self.asked_pair = self.requested();
+                    self.asked_pair = self.requested().or(self.completing());
                     self.params = Params::Held;
                 }
             },
@@ -520,10 +539,12 @@ impl PhoneLink {
                         self.fail_pairing(out);
                     }
                 }
-                if self.asked_pair.is_some_and(|(_, at)| now >= at) {
+                if let Some((asked, _)) = self.asked_pair.filter(|&(_, at)| now >= at) {
                     self.asked_pair = None;
                     if self.security == Security::Unsecured {
                         self.fail_pairing(out);
+                    } else if asked == Asked::Completion {
+                        out.push(Action::Paired(link));
                     }
                 }
                 if self.ask_pair.is_some_and(|at| now >= at) {
@@ -583,10 +604,13 @@ impl PhoneLink {
         }
     }
 
-    fn secure(&mut self) {
+    fn secure(&mut self, now: Instant) {
+        self.asked_pair = match self.security {
+            Security::Pairing { .. } => Some((Asked::Completion, now + PAIRING_OUTCOME)),
+            _ => self.completing(),
+        };
         self.security = Security::Secure;
         self.ask_pair = None;
-        self.asked_pair = None;
         self.params = Params::Open;
     }
 

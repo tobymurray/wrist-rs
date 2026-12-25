@@ -1484,6 +1484,10 @@ impl Link<'_> {
 
     /// The wearer opens pairing or closes it; the reply is the core's answer, which bonds decide too.
     fn pairing(&mut self, open: bool) {
+        // Opening lets the connected phones go, the one sending an update among them.
+        if open && self.transfer.is_some() {
+            return self.uart.write_line("[ble] pairing not opened: an update is arriving over the air");
+        }
         let now = now_ms();
         self.shadow.pairing(now, open);
         self.show();
@@ -1794,11 +1798,16 @@ impl Link<'_> {
         self.run_line();
     }
 
-    /// A transfer starts here; any other command goes to the console's task.
+    /// A transfer starts here and opening pairing is refused; any other command goes to the
+    /// console's task.
     fn run_line(&mut self) {
         let (line, n) = core::mem::replace(&mut self.line, ([0; 192], 0));
         if n == 0 {
             return;
+        }
+        // Opening pairing lets this line's own link go, and pairing needs the watch in hand.
+        if line[..n].trim_ascii() == b"ble pairing open" {
+            return self.uart.write_line("[ble] pairing not opened: not over the air; hold Select on the Bluetooth page, or use USB");
         }
         match Transfer::read(&line[..n]) {
             Some(Transfer { target: Target::Application, len, crc }) => self.start_transfer(len, crc),

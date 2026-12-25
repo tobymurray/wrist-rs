@@ -1693,6 +1693,13 @@ impl<'a> Core<'a> {
             (true, since) => since,
             (false, _) => None,
         };
+        // An ask the phone never answers would hold its hang-up back for the chip's timeout.
+        let phones = self.state.phones;
+        for l in phones.links() {
+            if self.let_go_at(now, l).is_some_and(|t| t <= now) {
+                self.end_pending(|op| asked(op) == Some(l.link));
+            }
+        }
         if self.asked.is_some() || !matches!(self.state.chip.state, Chip::Ready(_)) {
             return;
         }
@@ -1737,6 +1744,13 @@ impl<'a> Core<'a> {
         op
     }
 
+    /// When a phone the wearer's window is not open for, with nothing awaited of its security, is
+    /// hung up on: a settle after it connected, so that one coming back at once does not make a
+    /// tight loop.
+    fn let_go_at(&self, now: Instant, l: &PhoneLink) -> Option<Instant> {
+        (self.state.pairing.one_phone(now) && l.deadline().is_none()).then_some(l.since + phone::SETTLE)
+    }
+
     fn next_op(&mut self, now: Instant) -> Option<Op> {
         for p in self.state.peers.iter().flatten() {
             if let Stage::Dropping { link, .. } = p.machine.stage {
@@ -1745,8 +1759,8 @@ impl<'a> Core<'a> {
                 }
             }
         }
-        let broken = self.phones().find(|(_, h)| h.broken).map(|(l, _)| l.link);
-        if let Some(link) = broken.filter(|_| self.ready_for(now, OpKind::Disconnect)) {
+        let over = self.phones().find(|(l, h)| h.broken || self.let_go_at(now, l).is_some_and(|t| t <= now)).map(|(l, _)| l.link);
+        if let Some(link) = over.filter(|_| self.ready_for(now, OpKind::Disconnect)) {
             return Some(Op::Disconnect(link, DisconnectReason::RemoteUserTerminatedConn));
         }
         // Advertising the core has no record of is stopped first: the chip refuses a start over it
@@ -2194,6 +2208,7 @@ impl<'a> Core<'a> {
         let pending = self.pending.iter().chain(self.passed()).map(|p| p.deadline + GRACE).min();
         let reask = self.phones().filter_map(|(l, h)| reask_at(l, h)).filter(|&t| t > now).min();
         let busy = self.phones().filter_map(|(_, h)| h.busy_until).filter(|&t| t > now).min();
+        let let_go = self.phones().filter_map(|(l, _)| self.let_go_at(now, l)).filter(|&t| t > now).min();
         let seeking = |p: &Peer| matches!(p.machine.stage, Stage::Seeking { .. } | Stage::Busy(_));
         let scan_waits = self.state.radio.scanning.is_none() && self.scan_wanted(now).is_some();
         let settle = if scan_waits || self.state.peers.iter().flatten().any(seeking) {
@@ -2203,7 +2218,7 @@ impl<'a> Core<'a> {
         };
         let paced = self.state.peers.iter().enumerate().filter(|(_, p)| p.is_some_and(|p| seeking(&p))).filter_map(|(k, _)| self.connects.next(now, self.turns(k)));
         let scan_end = self.scan.since.zip(self.goals.scan).map(|(t, g)| t + g.duration).filter(|&t| t > now && !self.scan.over);
-        let marks = [self.state.chip.deadline(self.caps), self.state.phones.deadline(), self.state.pairing.until(now), pending, self.phone_mark(now), reask, busy, self.snapshot_retry, settle, scan_end];
+        let marks = [self.state.chip.deadline(self.caps), self.state.phones.deadline(), self.state.pairing.until(now), pending, self.phone_mark(now), reask, busy, let_go, self.snapshot_retry, settle, scan_end];
         marks.into_iter().flatten().chain(peers).chain(backoff).chain(paced).min()
     }
 

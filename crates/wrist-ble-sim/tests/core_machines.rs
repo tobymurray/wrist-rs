@@ -248,6 +248,33 @@ fn phone_comparison_outlasts_a_resync_that_cannot_tell() {
     assert_eq!(actions(p, 5_000, phone::Event::Answer(wrist_ble::SixDigits::from_low_digits(42), true)).1, [Action::ConfirmNumeric(phone(), true)]);
 }
 
+/// A pairing that encrypted its link is under way until it completes, whatever a resync finds, or
+/// until its completion is taken as lost.
+#[test]
+fn phone_pairing_outlasts_its_encryption() {
+    let pairing = |p: &Phones| p.first().is_some_and(PhoneLink::is_pairing);
+    let (p, _) = actions(up(0), 1_000, phone::Event::Pairing(phone(), PairingStep::Numeric(wrist_ble::SixDigits::from_low_digits(42))));
+    let (p, _) = actions(p, 2_000, phone::Event::Encryption(phone(), true));
+    for found in [Some(true), None] {
+        let (p, _) = actions(p, 2_100, phone::Event::Resynced(phone(), found));
+        assert!(pairing(&p), "{found:?}");
+        assert!(!pairing(&actions(p, 2_200, phone::Event::Pairing(phone(), PairingStep::Complete)).0), "{found:?}");
+        let lost = t(2_000) + phone::PAIRING_OUTCOME;
+        assert_eq!(p.deadline(), Some(lost), "{found:?}");
+        let (p, a) = actions(p, lost.0, phone::Event::Tick);
+        assert_eq!((pairing(&p), a), (false, vec![Action::Paired(phone())]), "{found:?}");
+    }
+}
+
+#[test]
+fn a_security_request_lapsing_on_a_link_of_unknown_security_is_no_pairing() {
+    let asked = u64::from(phone::ASK_TO_PAIR_AFTER.0);
+    let (p, a) = actions(up(0), asked, phone::Event::Tick);
+    assert_eq!(a, [Action::RequestSecurity(phone())]);
+    let (p, _) = actions(p, 10_000, phone::Event::Resynced(phone(), None));
+    assert_eq!(actions(p, asked + u64::from(phone::SECURITY_REQUEST_OUTCOME.0), phone::Event::Tick).1, NONE);
+}
+
 #[test]
 fn phone_link_found_unencrypted_after_encryption_starts_afresh() {
     let (p, _) = actions(up(0), 100, phone::Event::BondLost(phone()));
@@ -1462,6 +1489,6 @@ fn a_phone_link_reads_back_from_its_record() {
             }
         }
     }
-    assert_eq!((flags, kinds, times), (0x3F, 0x7F, [true; 4]));
+    assert_eq!((flags, kinds, times), (0x7F, 0x7F, [true; 4]));
     assert_eq!(PhoneLink::decode(&[7; 32], peer()), None);
 }

@@ -377,6 +377,8 @@ async def pair_by_hand(name, port, watch_answer="ask", ask=read_answer, adapter=
                 print("-- already bonded: the console answered" if ok else "-- the watch never showed a number",
                       flush=True)
                 return 0 if ok else 1
+            # A bonded central that came back first reads as paired too.
+            since = usb.lines.index(found, since)
             print(f"\n   The watch's number is {number}. Click Connect (or Pair) on the host's dialog if it shows "
                   f"{number}; cancel it if not.\n", flush=True)
             answer = watch_answer
