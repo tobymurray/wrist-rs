@@ -97,6 +97,43 @@ def soak_gauge(out):
     return f'gauge: {m[1] if m else "no reading"}'
 
 
+BOTH_LINKED_S = 60
+PHONE_JOINS_WITHIN_S = 60
+STATUS_EVERY_S = 1
+READINGS_APART_S = 15
+
+
+def links(text):
+    """Each `ble status` line in `text`, as how many centrals have a secure link and whether
+    the heart-rate strap is live."""
+    return [(m[1].split('+').count('connected'), 'hr:live(' in m[2])
+            for m in re.finditer(r'^\[ble\] status phone=(\S+) peers=(.*?) radio=', text, re.M)]
+
+
+def both_linked_for(seen):
+    """The longest stretch, in seconds, that `seen`, (when, centrals, strap live) in order, has two centrals linked,
+    with no READINGS_APART_S without a reading."""
+    longest, since, last = 0, None, None
+    for at, centrals, _ in seen:
+        if last is not None and at - last > READINGS_APART_S:
+            since = None
+        last = at
+        since = None if centrals < 2 else at if since is None else since
+        longest = max(longest, 0 if since is None else at - since)
+    return longest
+
+
+def clean_counts(text):
+    """(ok, what) for each count of `ble`'s that is none on a radio with nothing wrong."""
+    return [(bool(re.search(rf'^\[ble\] counts: (?:.*; )?{name} none(?:;|$)', text, re.M)), f'`ble` counts no {name}')
+            for name in ('failures', 'chip restarts', 'alarms')]
+
+
+def only_hang_ups(text):
+    """Whether every central's link that `ble` counts ended with the central hanging up, reason 13."""
+    return bool(re.search(r'^\[ble\] counts: (?:.*; )?phone hang-ups 13 x\d+(?:;|$)', text, re.M))
+
+
 SLOTS = ('view', 'link1', 'link2')
 
 
@@ -897,11 +934,79 @@ class Gate:
         self.version_is(21, self.m['build_id'])
 
     def step22(self):
-        self.do(22, 'on the Bluetooth page, press Select')
-        self.ask(22, 'the page reads off?')
-        self.check(22, '[ble] off (chip asleep)' in self.ble_state('off (chip asleep)'), 'the radio is off')
+        self.radio_on(22)
+        self.do(22, 'wear a heart-rate strap, chosen on the sensor page, with a phone paired with the watch '
+                    'at hand and disconnected in its app, and any other paired device\'s Bluetooth off')
+        # So the counts at the end are this step's.
+        self.cmd('reset', 2)
+        self.booted()
+        said, seen, stop = [], [], threading.Event()
+
+        def sample():
+            while not stop.wait(STATUS_EVERY_S):
+                text = self.cmd('ble status', 3, until=' pairing=')
+                said.append(text)
+                seen.extend((time.monotonic(), *line) for line in links(text))
+
+        def comes(want, mark, timeout=30):
+            """Whether a sample from `mark` on has `want`, within `timeout` s."""
+            end = time.monotonic() + timeout
+            while not (found := any(want(*s[1:]) for s in seen[mark:])) and time.monotonic() < end:
+                time.sleep(STATUS_EVERY_S / 2)
+            return found
+
+        sampler = threading.Thread(target=sample, daemon=True)
+        sampler.start()
+        try:
+            self.check(22, comes(lambda _, live: live, 0, 120), 'the strap is live after a restart')
+            self.check(22, comes(lambda centrals, _: centrals == 0, len(seen)), 'no phone or computer linked yet')
+            start = len(seen)
+            input('\n>>> step 22: Enter links this computer; connect the phone from its app once asked. ')
+            said_here = []
+            hold = PHONE_JOINS_WITHIN_S + BOTH_LINKED_S + 30
+            holder = threading.Thread(target=lambda: said_here.append(self.ble('ping', '--listen', hold, timeout=300)))
+            holder.start()
+            if self.check(22, comes(lambda centrals, _: centrals >= 1, start, 60), 'this computer linked'):
+                self.log(f'\n>>> step 22: now connect the phone from its app, within {PHONE_JOINS_WITHIN_S} s')
+            holder.join()
+            both = both_linked_for(seen[start:])
+            self.check(22, any('pong' in out for _, out in said_here), 'ping over the air: pong')
+            self.check(22, both >= BOTH_LINKED_S, f'this computer and the phone linked at once for {both:.0f} s, at least {BOTH_LINKED_S}')
+            mark = len(seen)
+            self.check(22, comes(lambda centrals, _: centrals == 1, mark), 'this computer left, the phone still linked')
+            for what in ('left', 'left again'):
+                mark = len(seen)
+                self.do(22, 'disconnect the phone in its app')
+                self.check(22, comes(lambda centrals, _: centrals == 0, mark), f'the phone {what}')
+                if what == 'left':
+                    mark = len(seen)
+                    self.do(22, 'connect the phone from its app again')
+                    self.check(22, comes(lambda centrals, _: centrals == 1, mark), 'the phone came back')
+            mark = len(seen)
+            rc, out = self.ble('ping', '--listen', 15)
+            self.check(22, 'pong' in out and comes(lambda centrals, _: centrals == 1, mark, 0), 'this computer came back')
+            mark = len(seen)
+            self.check(22, comes(lambda centrals, _: centrals == 0, mark), 'both gone')
+        finally:
+            stop.set()
+            sampler.join()
+            self.save('step22-status.txt', '\n'.join(said))
+        held = seen[start:]
+        self.check(22, bool(held) and all(live for *_, live in held), f'the strap live throughout, in {len(held)} readings')
+        bonded = '[ble] advertising as UNA to bonded centrals'
+        text = self.ble_state(bonded)
+        self.save('step22-ble.txt', text)
+        self.check(22, bonded in text, 'advertising again, to bonded centrals')
+        for ok, what in clean_counts(text):
+            self.check(22, ok, what)
+        self.check(22, only_hang_ups(text), 'every link ended by the phone or the computer, reason 13')
+
+    def step23(self):
+        self.do(23, 'on the Bluetooth page, press Select')
+        self.ask(23, 'the page reads off?')
+        self.check(23, '[ble] off (chip asleep)' in self.ble_state('off (chip asleep)'), 'the radio is off')
         rc, out = self.ble('ping', timeout=60)
-        self.check(22, rc != 0 and 'not found' in out, 'ping over the air: not found')
+        self.check(23, rc != 0 and 'not found' in out, 'ping over the air: not found')
 
     def summary(self):
         failed = [r for r in self.results if r[1] == 'FAIL']
@@ -925,7 +1030,7 @@ def steps(spec):
     return chosen
 
 
-BLE_STEPS = {20, 21, 22}
+BLE_STEPS = {20, 21, 22, 23}
 
 
 def missing_ble(chosen):
@@ -946,7 +1051,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('candidate', type=Path, help="the directory holding the candidate's zips and SHA256SUMS")
     ap.add_argument('--ota', type=Path, help='the stock .ota, for section D')
-    ap.add_argument('--steps', default='4-22', help='which steps, as 4-8,11; 1 to 3 always run')
+    ap.add_argument('--steps', default='4-23', help='which steps, as 4-8,11; 1 to 3 always run')
     ap.add_argument('--round-trip', action='store_true', help='run section D even when it carries over')
     ap.add_argument('--port')
     ap.add_argument('--out', type=Path)
