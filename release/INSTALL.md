@@ -49,7 +49,7 @@ settings and recordings with it.
    again.
 
 The 16-second hold, which resets the watch's power, clears its clock and zone; the
-3-second way from wrist-rs keeps them. **Factory Reset** is not this: it returns the watch
+shorter hold from wrist-rs keeps them. **Factory Reset** is not this: it returns the watch
 to its original firmware, losing every release since. Do not use it for recovery.
 
 ## Stock to wrist-rs
@@ -101,6 +101,11 @@ it, then waits for **`state boot`**. A failure before the restart leaves the cur
 version. After it, the new version is kept once it has run a while with the computer
 connected; a restart before then brings the previous one back. Check `boot` and `version`
 before trying again, rather than restarting a new version repeatedly.
+
+A version that lays the watch's flash out differently can't be sent this way, and the watch
+refuses it: install its `.ota` instead ([Installing an `.ota`](#installing-an-ota)). 0.7.0 is one,
+from any earlier version. 0.6.0 and earlier restart after about 3 seconds of the hold, with no
+countdown.
 
 To go back to the version the last update replaced, once the new one is kept:
 `.venv/bin/python tools/wrist-update.py --revert`, or `tools/wrist-ble.py --revert` over
@@ -199,10 +204,9 @@ On the console, `ble scan` lists the devices around the watch, and `hr <address>
 one as it lists it. `hr` shows the strap's state and reading, `hr retry` looks for it again
 after it has stopped, and `hr off` forgets it.
 
-The watch keeps the strap across resets and updates, and forgets it when its power is reset
-(Select held 16 s, or a flat battery): choose it again then. It stops looking after about 5
-minutes without finding the strap or hearing from it. A strap that a phone app holds stops
-advertising, so the watch can't find it until the app lets go.
+The watch keeps the strap across resets, updates and a flat battery; installing an `.ota` forgets
+it. It stops looking after about 5 minutes without finding the strap or hearing from it. A strap
+that a phone app holds stops advertising, so the watch can't find it until the app lets go.
 
 ## Back to stock, and out of any failure
 
