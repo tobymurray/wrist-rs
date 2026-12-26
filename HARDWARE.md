@@ -276,12 +276,14 @@ the link1 module `BLUENRG2` rev 1.3, from Linux (BlueZ 5.87) unless a row says o
 ground through 1 kΩ (UNAlink_BLUENRG2 Rev 1.4 sheet 3, `R1` and `R3`): reset held low costs
 180 µA, and an event left unread 1.8 mA. So with the radio off a `ble` build resets the chip,
 reads its `ACI_BLUE_INITIALIZED` and leaves it out of reset with IRQ low
-(`wrist_bluenrg2::driver::Driver::sleep`), watching IRQ in case it restarts; a chip that does not
+(`wrist_bluenrg2::driver::Driver::sleep`) and CS held high by the module's 10 kΩ to `1V8` (`R5`),
+watching IRQ in case it restarts; a chip that does not
 come up so is held in reset, as it is after a fault and in a build without `ble`. Out of reset
-and given no command the stack has nothing on air (PM0257 Rev 4 §3.1: nothing runs before
-`ACI_GAP_INIT`) and ST's application loop sleeps on the 32 kHz oscillator (the same section;
-DS12166 Rev 10 §3.4.1.4, and 0.9 to 2.1 µA in its supply current table). **LIKELY**: neither
-that the DTM firmware sleeps before it is initialised nor the current is measured.
+and given no command the stack has nothing on air (in PM0257 Rev 4 §3.1's order every radio
+procedure follows `ACI_GAP_INIT`) and ST's application loop sleeps on the 32 kHz oscillator (the
+same section; DS12166 Rev 10 §3.4.1.4, and 2.1 µA in its supply current table for the ring
+oscillator: the module has no 32 kHz crystal). **LIKELY**: neither that the DTM firmware sleeps
+before it is initialised nor the current is measured.
 
 | Fact | Evidence |
 |---|---|
