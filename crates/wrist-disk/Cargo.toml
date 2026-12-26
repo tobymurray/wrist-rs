@@ -6,5 +6,12 @@ license.workspace = true
 publish.workspace = true
 description = "The watch's eMMC: its sectors, whose they are, the commands it is sent and what it says of itself. no_std"
 
+[features]
+# `Move::write`, which writes the archive's run and nothing else.
+write = []
+
+[dev-dependencies]
+wrist-disk = { path = ".", features = ["write"] }
+
 [lints]
 workspace = true

@@ -38,10 +38,14 @@ fn cardio_and_rowing_share_one_log_and_export_after_remount() {
     assert_eq!(ids, [1, 2, 3]);
     let (mut log, _) = Log::mount(log.into_inner()).unwrap();
     for (id, expected) in ids.into_iter().zip(["training", "rowing", "training"]) {
-        let bytes =
-            write_fit(log.flash(), id, &FitOptions::new(Creator::una_watch(60)), Bytes::default())
-                .unwrap()
-                .0;
+        let bytes = write_fit(
+            log.flash(),
+            id,
+            &FitOptions::new(Creator::una_watch(Some(60))),
+            Bytes::default(),
+        )
+        .unwrap()
+        .0;
         let messages = fitparser::from_bytes(&bytes).unwrap();
         let session =
             messages.iter().find(|m| m.kind() == fitparser::profile::MesgNum::Session).unwrap();
@@ -137,10 +141,14 @@ fn a_rowing_activity_survives_remount_and_exports_as_indoor_rowing() {
     log.record(2, row(None, idle)).unwrap();
     log.stop(3).unwrap();
     let (mut log, _) = Log::mount(log.into_inner()).unwrap();
-    let output =
-        write_fit(log.flash(), id, &FitOptions::new(Creator::una_watch(60)), Bytes::default())
-            .unwrap()
-            .0;
+    let output = write_fit(
+        log.flash(),
+        id,
+        &FitOptions::new(Creator::una_watch(Some(60))),
+        Bytes::default(),
+    )
+    .unwrap()
+    .0;
     let messages = fitparser::from_bytes(&output).unwrap();
     let record_type = fitparser::profile::MesgNum::Record;
     let records: Vec<_> = messages.iter().filter(|m| m.kind() == record_type).collect();

@@ -53,7 +53,7 @@ fn gps_survives_remount_and_exports_positions_and_hr_with_gaps() {
         let data = write_fit(
             log.flash(),
             activity,
-            &FitOptions::new(Creator::una_watch(60)),
+            &FitOptions::new(Creator::una_watch(Some(60))),
             Bytes::default(),
         )
         .unwrap()
@@ -130,10 +130,14 @@ fn a_route_exports_its_distance_into_records_and_the_summary() {
         .unwrap();
     }
     log.stop(5).unwrap();
-    let data =
-        write_fit(log.flash(), id, &FitOptions::new(Creator::una_watch(60)), Bytes::default())
-            .unwrap()
-            .0;
+    let data = write_fit(
+        log.flash(),
+        id,
+        &FitOptions::new(Creator::una_watch(Some(60))),
+        Bytes::default(),
+    )
+    .unwrap()
+    .0;
     let messages = fitparser::from_bytes(&data).unwrap();
     let metres = |kind, name: &str| -> Vec<f64> {
         messages

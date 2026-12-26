@@ -1,0 +1,140 @@
+//! Claims the archive's run, and moves each finished workout there from the log.
+
+use core::fmt::Write as _;
+
+use embassy_futures::yield_now;
+use embassy_stm32::uid;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
+use embassy_time::{Instant, Timer};
+use wrist_archive::{blank, keep, look, pass, AreaId, Found, NotKept, Shape, Then, Unit};
+use wrist_disk::area::ARCHIVE as RUN;
+use wrist_disk::Sector;
+use wrist_flash::plan::crc32;
+use wrist_workout::fit::{software_version, Creator, FitOptions};
+use wrist_workout::Summary;
+
+use crate::archive::{self, Area, Error};
+use crate::bank2::WORKOUT_LOG;
+use crate::uart::Uart;
+use crate::{disk, drive, rtc, workout};
+
+static WOKEN: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+pub fn wake() {
+    WOKEN.signal(());
+}
+
+/// Tries at a card that fails, and seconds between them.
+const TRIES: u32 = 3;
+const AGAIN_S: u64 = 10;
+
+/// Archives each finished workout the log holds that is not yet, the oldest first.
+#[embassy_executor::task]
+pub async fn run() -> ! {
+    let uart = Uart::best_effort();
+    let mut unit = [Sector::ZERO; 8];
+    loop {
+        WOKEN.wait().await;
+        for tried in 1..=TRIES {
+            if !all(&mut unit, uart).await {
+                break;
+            }
+            if tried < TRIES {
+                Timer::after_secs(AGAIN_S).await;
+            }
+        }
+    }
+}
+
+/// One pass over the log; whether to make it again.
+async fn all(unit: &mut Unit, uart: Uart) -> bool {
+    let mended = match archive::hold().await {
+        Ok(mut archive) => archive.repair().await.map(drop),
+        Err(Error::Unclaimed) => return false,
+        Err(e) => {
+            archive::write_error(uart, e);
+            return may_pass(e);
+        }
+    };
+    // What could not be mended stops no workout.
+    if let Err(e) = mended {
+        archive::write_error(uart, e);
+    }
+    let again = pass(workout::next_unarchived, async |s| {
+        let started = Instant::now();
+        let kept = put(s, unit).await;
+        let mut out = uart.lines();
+        let _ = write!(out, "[archive] workout {} ", s.header.id);
+        let _ = match kept {
+            Ok(seq) => {
+                let told = if workout::mark_archived(s) { "" } else { ", but the log was not told" };
+                write!(out, "kept as {seq} in {} ms{told}", started.elapsed().as_millis())
+            }
+            Err(e) => write!(out, "not kept: {e:?}"),
+        };
+        out.write_line("");
+        kept.map(drop)
+    })
+    .await;
+    again || mended.is_err_and(may_pass)
+}
+
+/// Whether what failed with `e` may do better later.
+fn may_pass(e: Error) -> bool {
+    NotKept::from(e).then() != Then::Stop
+}
+
+async fn put(s: &Summary, unit: &mut Unit) -> Result<u32, NotKept<disk::Error>> {
+    let mut archive = archive::hold().await?;
+    let options = FitOptions::new(Creator::una_watch(software_version(env!("CARGO_PKG_VERSION"))));
+    keep(&mut *archive, &mut { WORKOUT_LOG }, s, &options, unit, yield_now).await
+}
+
+/// Lets a claim take the place of what is not blank.
+const DISCARD: &[u8] = b"discard";
+
+/// `archive claim`: makes the archive's run an empty archive.
+pub async fn command(word: &[u8], uart: Uart) {
+    if let Err(e) = try_claim(word, uart).await {
+        archive::write_error(uart, e);
+    }
+}
+
+async fn try_claim(word: &[u8], uart: Uart) -> Result<(), Error> {
+    if !word.is_empty() && word != DISCARD {
+        archive::write_usage(uart);
+        return Ok(());
+    }
+    if drive::shown() != drive::Shown::Nothing {
+        uart.write_line("[archive] not claimed: the drive is up (`drive off`)");
+        return Ok(());
+    }
+    if let Found::Archive(_) = look(&mut Area, RUN.first, RUN.sectors).await.map_err(Error::Card)? {
+        uart.write_line("[archive] not claimed: it is an archive already");
+        return Ok(());
+    }
+    if word != DISCARD {
+        uart.write_line("[archive] checking that its place is blank, under a minute");
+        if !blank(&mut Area, RUN.sectors, &mut [Sector::ZERO; 8]).await.map_err(Error::Card)? {
+            uart.write_line("[archive] not claimed: something is there; `archive claim discard` puts the archive in its place");
+            return Ok(());
+        }
+    }
+    archive::claim(Shape::new(RUN.sectors, SLOTS).ok_or(Error::TooLarge)?, area_id()).await?;
+    uart.write_line("[archive] claimed");
+    wake();
+    Ok(())
+}
+
+const SLOTS: u32 = 4096;
+
+/// Unlike any other claim's: this watch, by its clock and its uptime.
+fn area_id() -> AreaId {
+    let clock = rtc::now_civil().map_or(0, rtc::seconds_of);
+    let mut id = [0; 16];
+    id[..4].copy_from_slice(&crc32(uid::uid()).to_le_bytes());
+    id[4..8].copy_from_slice(&crc32(&clock.to_le_bytes()).to_le_bytes());
+    id[8..].copy_from_slice(&Instant::now().as_ticks().to_le_bytes());
+    AreaId(id)
+}

@@ -50,6 +50,8 @@ tasks! {
     workout
     settings
     disk
+    #[cfg(feature = "emmc-write")]
+    archive
     gnss
     usb
     console

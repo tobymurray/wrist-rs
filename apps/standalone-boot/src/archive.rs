@@ -1,15 +1,18 @@
 //! The archive of finished workouts on the eMMC ([`wrist_archive`]).
 
 use core::fmt::Write as _;
+#[cfg(not(feature = "emmc-write"))]
 use core::future::{ready, Future};
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::{MappedMutexGuard, Mutex, MutexGuard};
+#[cfg(feature = "emmc-write")]
+use wrist_archive::{AreaId, Shape};
 use wrist_archive::{look, Archive, Card, Found, Listed};
 use wrist_disk::area::ARCHIVE as RUN;
 use wrist_disk::Sector;
 use wrist_logic::maybe::Maybe;
-use wrist_workout::record::{local_start, Kind, Plan};
+use wrist_workout::record::{local_start, Kind};
 
 use crate::uart::Uart;
 use crate::{disk, drive, rtc};
@@ -27,6 +30,12 @@ impl Card for Area {
         disk::read(RUN, at, out).await
     }
 
+    #[cfg(feature = "emmc-write")]
+    async fn write(&mut self, at: u32, data: &[Sector]) -> Result<(), disk::Error> {
+        disk::write(at, data).await
+    }
+
+    #[cfg(not(feature = "emmc-write"))]
     fn write(&mut self, _: u32, _: &[Sector]) -> impl Future<Output = Result<(), disk::Error>> {
         ready(Err(disk::Error::ReadOnly))
     }
@@ -49,24 +58,29 @@ pub async fn hold() -> Result<Held, Error> {
     }))
 }
 
-/// A record's sport, for its file's name.
-pub fn sport(sport: u8, sub_sport: u8) -> &'static str {
-    Kind::ALL
-        .into_iter()
-        .find(|kind| {
-            let start = Plan::from(*kind).start(0, None);
-            (start.sport, start.sub_sport) == (sport, sub_sport)
-        })
-        .map_or("workout", Kind::word)
+/// Makes the run an empty archive, whatever it held: one mounted from it before is let go.
+#[cfg(feature = "emmc-write")]
+pub async fn claim(shape: Shape, area: AreaId) -> Result<(), Error> {
+    let mut held = ARCHIVE.lock().await;
+    *held = Maybe::Empty;
+    wrist_archive::claim(&mut Area, RUN.first, shape, area, &mut [Sector::ZERO; 8]).await
 }
 
 pub async fn command(args: &[u8], uart: Uart) {
-    if drive::shown() == drive::Shown::Archive {
-        return uart.write_line("[archive] its drive is up (`drive off`)");
+    if drive::wanted() == drive::Shown::Archive {
+        return uart.write_line("[archive] it is the drive's (`drive off`)");
     }
     let done = match args.trim_ascii() {
         b"" => status(uart).await,
         b"list" => list(uart).await,
+        #[cfg(feature = "emmc-write")]
+        b"give up" => give_up(uart).await,
+        #[cfg(feature = "emmc-write")]
+        args => match wrist_logic::console::after(args, b"claim") {
+            Some(word) => return crate::keep::command(word, uart).await,
+            None => return write_usage(uart),
+        },
+        #[cfg(not(feature = "emmc-write"))]
         _ => return write_usage(uart),
     };
     if let Err(e) = done {
@@ -74,8 +88,19 @@ pub async fn command(args: &[u8], uart: Uart) {
     }
 }
 
+/// Lets go of what does not read and holds up the workouts after it.
+#[cfg(feature = "emmc-write")]
+async fn give_up(uart: Uart) -> Result<(), Error> {
+    let gone = hold().await?.give_up_unread().await?;
+    let mut out = uart.lines();
+    let _ = write!(out, "[archive] {gone} given up");
+    out.write_line("");
+    crate::keep::wake();
+    Ok(())
+}
+
 pub fn write_usage(uart: Uart) {
-    uart.write_line("[archive] usage: archive [list]");
+    uart.write_line(if cfg!(feature = "emmc-write") { "[archive] usage: archive [list|claim|give up]" } else { "[archive] usage: archive [list]" });
 }
 
 pub fn write_error(uart: Uart, e: Error) {
@@ -83,6 +108,10 @@ pub fn write_error(uart: Uart, e: Error) {
     let _ = match e {
         Error::Unclaimed => write!(out, "[archive] none yet"),
         Error::Version(v) => write!(out, "[archive] none: {}", words(&Found::Version(v))),
+        #[cfg(feature = "emmc-write")]
+        Error::Unread => {
+            write!(out, "[archive] stopped at a record that does not read: `archive give up` loses it and goes on")
+        }
         e => write!(out, "[archive] failed: {e:?}"),
     };
     out.write_line("");
@@ -157,7 +186,7 @@ async fn list(uart: Uart) -> Result<(), Error> {
             "[archive] {}: workout {}, {}, {:04}-{:02}-{:02} {:02}:{:02}:{:02}, {} s, {} bytes of FIT, {} of log",
             r.seq,
             id.id,
-            sport(id.sport, id.sub_sport),
+            Kind::name_of(id.sport, id.sub_sport),
             c.year,
             c.month,
             c.day,

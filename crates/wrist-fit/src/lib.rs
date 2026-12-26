@@ -4,7 +4,7 @@
 use fit_encoder::VecSink;
 use wrist_logic::time::civil_of_seconds;
 use wrist_workout::dump::{Parsed, Tally};
-use wrist_workout::fit::{write_fit, Creator, FitOptions};
+use wrist_workout::fit::{self, write_fit, Creator, FitOptions};
 use wrist_workout::format::{QUAD, QUADS_PER_PAGE};
 use wrist_workout::record::{local_start, Kind};
 use wrist_workout::{Flash, Summary, Unreadable, MAX_PAGES};
@@ -95,26 +95,17 @@ pub fn render(dump: &mut Dump, id: u32, software_version: u16) -> Result<(Vec<u8
         return Err(format!("activity {id} is being recorded: stop it first"));
     }
     let summary = wrist_workout::read::find(dump, id).ok_or_else(|| format!("no activity {id} in the log"))?;
-    let o = FitOptions::new(Creator::una_watch(software_version));
+    let o = FitOptions::new(Creator::una_watch(Some(software_version)));
     let VecSink(bytes) = write_fit(dump, id, &o, VecSink::default()).map_err(|e| format!("activity {id} did not render: {e:?}"))?;
     Ok((bytes, summary))
 }
 
-/// The version in `reported`, the watch's `standalone-boot 0.6.0+local ...`, in FIT's
-/// hundredths: 0.6.0 is 60. None for one with a minor or patch above 9, which hundredths cannot
-/// tell apart from another.
+/// The version in `reported`, the watch's `standalone-boot 0.6.0+local ...`, in FIT's hundredths
+/// ([`fit::software_version`]).
 #[must_use]
 pub fn software_version(reported: &str) -> Option<u16> {
     let (_, rest) = reported.split_once("standalone-boot ")?;
-    let semver = rest.split(|c: char| c != '.' && !c.is_ascii_digit()).next()?;
-    let mut parts = semver.split('.').map(|p| p.parse::<u16>().ok());
-    let (Some(Some(major)), Some(Some(minor)), Some(Some(patch)), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
-        return None;
-    };
-    if minor > 9 || patch > 9 {
-        return None;
-    }
-    major.checked_mul(100)?.checked_add(minor * 10 + patch)
+    fit::software_version(rest.split(|c: char| c != '.' && !c.is_ascii_digit()).next()?)
 }
 
 /// `2026-12-10-1720-cardio-4.fit`: the activity's local start, its sport and its number.
