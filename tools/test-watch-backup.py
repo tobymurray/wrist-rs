@@ -585,12 +585,15 @@ class Tool(unittest.TestCase):
     def test_macos_describes_the_usb_device_nearest_the_disk(self):
         def device(name, vendor, product, **more):
             disk = {'BSD Name': name, 'IORegistryEntryChildren': [{'BSD Name': name + 's1'}]}
-            interface = {'idVendor': vendor, 'idProduct': product, 'IORegistryEntryChildren': [disk]}
-            return dict(more, idVendor=vendor, idProduct=product, bNumConfigurations=1,
+            driver = {'IOObjectClass': 'IOUSBMassStorageInterfaceNub', 'idVendor': vendor, 'idProduct': product,
+                      'bNumConfigurations': 1, 'IORegistryEntryChildren': [disk]}
+            interface = {'IOObjectClass': 'IOUSBHostInterface', 'idVendor': vendor, 'idProduct': product,
+                         'IORegistryEntryChildren': [driver]}
+            return dict(more, IOObjectClass='IOUSBHostDevice', idVendor=vendor, idProduct=product,
                         IORegistryEntryChildren=[interface])
         watch = device('disk4', 0x0483, 21156, **{'USB Product Name': 'UNA', 'USB Serial Number': 'A1'})
         stick = device('disk5', 0x1234, 1)
-        hub = {'idVendor': 0x05E3, 'idProduct': 2, 'bNumConfigurations': 1,
+        hub = {'IOObjectClass': 'IOUSBHostDevice', 'idVendor': 0x05E3, 'idProduct': 2,
                'IORegistryEntryChildren': [stick, {'IORegistryEntryChildren': [watch]}]}
         info = {'BusProtocol': 'USB', 'Internal': False, 'DeviceBlockSize': 512, 'TotalSize': SECTORS * 512}
         known, tree = True, plistlib.dumps([hub, watch])

@@ -39,7 +39,8 @@ class Refused(Exception):
 
 def _find_usb(node, bsd, usb=None):
     """The USB device above the disk named `bsd` in ioreg's tree."""
-    if 'idVendor' in node and 'bNumConfigurations' in node:
+    # Drivers below the device repeat its descriptor's keys, but not its serial.
+    if node.get('IOObjectClass') == 'IOUSBHostDevice':
         usb = node
     if node.get('BSD Name') == bsd:
         return usb
