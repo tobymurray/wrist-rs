@@ -8,7 +8,7 @@ use wrist_ble::policy::phone::Ask;
 use wrist_logic::alarm_editor::{Choice, Draft, Field, ListRow, Rows, View};
 use wrist_logic::time::alarms::{Alarm, Alarms, Days};
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_alarm_editor, compose_alarms, compose_battery, compose_bluetooth, compose_bluetooth_withheld, compose_picker, compose_restart, compose_sensor, compose_sports, compose_system, compose_workout, render, About, Battery, Bluetooth, Clock, Date, Faces, Admission, KeyNotice, WindowEnd, Label, Picker,
+    compose, compose_about, compose_alarm_editor, compose_alarms, compose_bluetooth, compose_bluetooth_withheld, compose_picker, compose_restart, compose_sensor, compose_sports, compose_system, compose_workout, render, About, Bluetooth, Clock, Date, Faces, Admission, KeyNotice, WindowEnd, Label, Picker,
     ChosenPage, PickerRow, PickerScan, Recording, Restart, Short, Status, Workout,
     ATKINSON, EN_GB,
     POPPINS,
@@ -184,14 +184,6 @@ fn the_wait_for_an_alarm_is_in_its_two_largest_units() {
 fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
     let mut all: Vec<_> =
         cases().into_iter().map(|(name, s)| (format!("face-{name}"), compose(&s, &EN_GB, faces))).collect();
-    let batteries = [
-        ("max", Battery { soc_pct: Some(u8::MAX), cell_mv: Some(65_535), external: Some(false) }),
-        ("min", Battery { soc_pct: Some(0), cell_mv: Some(0), external: Some(true) }),
-        ("none", Battery::default()),
-    ];
-    for (name, b) in batteries {
-        all.push((format!("battery-{name}"), compose_battery(&b, &EN_GB, faces)));
-    }
     let abouts = [
         ("release", About { version: "0.1.0", build: "5784ec72019b", crc: Some(0xFDEE_7BC0) }),
         ("dirty", About { version: "0.1.0", build: "5784ec72019b-dirty", crc: Some(0xFDEE_7BC0) }),
@@ -528,12 +520,6 @@ fn the_face_reads_right() {
 #[test]
 fn the_pages_read_right() {
     for faces in FAMILIES {
-        let battery = Battery { soc_pct: Some(87), cell_mv: Some(4012), external: Some(false) };
-        let (glass, _) = compose_battery(&battery, &EN_GB, faces);
-        assert_eq!(texts(&glass), ["BATTERY", "87 %", "4012 mV", "input cell"]);
-        assert_eq!(glass.lines().nth(1).unwrap().font.face.px, faces.charge.face.px);
-        let (glass, _) = compose_battery(&Battery::default(), &EN_GB, faces);
-        assert_eq!(texts(&glass), ["BATTERY", "‒‒ %", "‒‒‒‒ mV", "input ?"]);
         let (glass, _) = compose_about(&About { version: "0.1.0", build: "5784ec72019b", crc: None }, &EN_GB, faces);
         assert_eq!(texts(&glass), ["ABOUT", "wrist-rs", "0.1.0", "5784EC72019B"]);
         assert_eq!(glass.lines().nth(3).unwrap().font.face.px, faces.id.face.px);

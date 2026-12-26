@@ -3,7 +3,7 @@
 use crate::l10n::{DatePiece, Locale, Piece, Plural, TimePiece};
 
 /// How many messages there are.
-pub const MESSAGES: usize = 150;
+pub const MESSAGES: usize = 165;
 
 /// Every message, in `l10n/en.ftl`'s order, with its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,22 +82,6 @@ pub enum Msg {
     AlarmsHoldMinute,
     /// `Select saves`
     AlarmsSelectSaves,
-    // The page's title, in capitals like the English.
-    /// `BATTERY`
-    BatteryTitle,
-    // The cell's voltage in millivolts.
-    /// `{$mv} mV`
-    BatteryCellMv { mv: u32 },
-    // Before the first reading, its four digits as figure dashes.
-    /// `‒‒‒‒ mV`
-    BatteryCellUnset,
-    // What is charging the watch, or that nothing is.
-    /// `input USB`
-    BatteryInputUsb,
-    /// `input cell`
-    BatteryInputCell,
-    /// `input ?`
-    BatteryInputUnknown,
     // The page's title, in capitals like the other pages'.
     /// `SYSTEM`
     SystemTitle,
@@ -390,6 +374,56 @@ pub enum Msg {
     RestartingKeepHolding,
     /// `for USB mode, hold bottom-left`
     RestartingKeepHoldingTurned,
+    // What each thing the watch knows is called.
+    /// `battery`
+    RecordBattery,
+    /// `heart rate`
+    RecordHeartRate,
+    /// `next alarm`
+    RecordNextAlarm,
+    /// `Bluetooth`
+    RecordBluetooth,
+    /// `satellites`
+    RecordSatellites,
+    // Under a charge's figure, and under a heart rate's.
+    /// `% charged`
+    RecordPercent,
+    /// `bpm`
+    RecordBpm,
+    // The same in a line, the figure with it.
+    /// `{$n} %`
+    RecordInPercent { n: u32 },
+    /// `{$n} bpm`
+    RecordInBpm { n: u32 },
+    /// `on`
+    RecordOn,
+    /// `off`
+    RecordOff,
+    // How old a value is once it is no longer current: seconds, minutes or hours.
+    /// `{$n} s old`
+    RecordSecondsOld { n: u32 },
+    /// `{$n} min old`
+    RecordMinutesOld { n: u32 },
+    /// `{$n} h old`
+    RecordHoursOld { n: u32 },
+    // In place of a value: none known, or one being looked for.
+    /// `no reading`
+    RecordNone,
+    /// `none set`
+    RecordNoAlarm,
+    /// `waiting`
+    RecordWaiting,
+    // A charge running low.
+    /// `low`
+    RecordLow,
+    // What the watch runs on, under its charge.
+    /// `on USB`
+    BatteryOnUsb,
+    /// `on battery`
+    BatteryOnCell,
+    // The cell's voltage in millivolts.
+    /// `{$mv} mV`
+    BatteryCellMv { mv: u32 },
 }
 
 impl Msg {
@@ -428,126 +462,141 @@ impl Msg {
             Self::AlarmsSelectNext => (27, [0, 0, 0]),
             Self::AlarmsHoldMinute => (28, [0, 0, 0]),
             Self::AlarmsSelectSaves => (29, [0, 0, 0]),
-            Self::BatteryTitle => (30, [0, 0, 0]),
-            Self::BatteryCellMv { mv: a0 } => (31, [a0, 0, 0]),
-            Self::BatteryCellUnset => (32, [0, 0, 0]),
-            Self::BatteryInputUsb => (33, [0, 0, 0]),
-            Self::BatteryInputCell => (34, [0, 0, 0]),
-            Self::BatteryInputUnknown => (35, [0, 0, 0]),
-            Self::SystemTitle => (36, [0, 0, 0]),
-            Self::SystemWearLeft => (37, [0, 0, 0]),
-            Self::SystemWearRight => (38, [0, 0, 0]),
-            Self::SystemWearInverted => (39, [0, 0, 0]),
-            Self::SystemChangeTopLeft => (40, [0, 0, 0]),
-            Self::SystemChangeTopRight => (41, [0, 0, 0]),
-            Self::SystemChangeBottomLeft => (42, [0, 0, 0]),
-            Self::SystemChangeBottomRight => (43, [0, 0, 0]),
-            Self::AboutTitle => (44, [0, 0, 0]),
-            Self::AboutProduct => (45, [0, 0, 0]),
-            Self::BluetoothTitle => (46, [0, 0, 0]),
-            Self::BluetoothOff => (47, [0, 0, 0]),
-            Self::BluetoothStarting => (48, [0, 0, 0]),
-            Self::BluetoothOn => (49, [0, 0, 0]),
-            Self::BluetoothDiscoverable => (50, [0, 0, 0]),
-            Self::BluetoothConnecting => (51, [0, 0, 0]),
-            Self::BluetoothPairing => (52, [0, 0, 0]),
-            Self::BluetoothSecure => (53, [0, 0, 0]),
-            Self::BluetoothFailed => (54, [0, 0, 0]),
-            Self::BluetoothBondedOnly => (55, [0, 0, 0]),
-            Self::BluetoothBonded { n: a0 } => (56, [a0, 0, 0]),
-            Self::BluetoothPairBy => (57, [0, 0, 0]),
-            Self::BluetoothPairingOpen => (58, [0, 0, 0]),
-            Self::BluetoothSelectMatches => (59, [0, 0, 0]),
-            Self::BluetoothBackNoMatch => (60, [0, 0, 0]),
-            Self::BluetoothPairingOver => (61, [0, 0, 0]),
-            Self::BluetoothTypePasskey => (62, [0, 0, 0]),
-            Self::BluetoothOldKey => (63, [0, 0, 0]),
-            Self::BluetoothLostBond => (64, [0, 0, 0]),
-            Self::BluetoothSeePage => (65, [0, 0, 0]),
-            Self::BluetoothRetry => (66, [0, 0, 0]),
-            Self::FaceReading { value: a0 } => (67, [a0, 0, 0]),
-            Self::SensorTitleHeartRate => (68, [0, 0, 0]),
-            Self::SensorTitle => (69, [0, 0, 0]),
-            Self::SensorUnitBpm => (70, [0, 0, 0]),
-            Self::SensorAge { s: a0 } => (71, [a0, 0, 0]),
-            Self::SensorNone => (72, [0, 0, 0]),
-            Self::SensorSelectChooses => (73, [0, 0, 0]),
-            Self::SensorSelectChanges => (74, [0, 0, 0]),
-            Self::SensorRadioOff => (75, [0, 0, 0]),
-            Self::SensorRadioHeld => (76, [0, 0, 0]),
-            Self::SensorFinding => (77, [0, 0, 0]),
-            Self::SensorFindingSlow => (78, [0, 0, 0]),
-            Self::SensorWearIt => (79, [0, 0, 0]),
-            Self::SensorConnecting => (80, [0, 0, 0]),
-            Self::SensorUnstable => (81, [0, 0, 0]),
-            Self::SensorCheckFit => (82, [0, 0, 0]),
-            Self::SensorIdle => (83, [0, 0, 0]),
-            Self::SensorQuiet => (84, [0, 0, 0]),
-            Self::SensorNoContact => (85, [0, 0, 0]),
-            Self::SensorReconnecting => (86, [0, 0, 0]),
-            Self::SensorAttempt { n: a0 } => (87, [a0, 0, 0]),
-            Self::SensorServiceMissing => (88, [0, 0, 0]),
-            Self::SensorLookingAgain => (89, [0, 0, 0]),
-            Self::SensorNotFound => (90, [0, 0, 0]),
-            Self::SensorKeptDropping => (91, [0, 0, 0]),
-            Self::SensorPairingFailed => (92, [0, 0, 0]),
-            Self::SensorIncompatible => (93, [0, 0, 0]),
-            Self::SensorBusy => (94, [0, 0, 0]),
-            Self::SensorBusyHint => (95, [0, 0, 0]),
-            Self::PickerTitle => (96, [0, 0, 0]),
-            Self::PickerRowerTitle => (97, [0, 0, 0]),
-            Self::PickerLooking => (98, [0, 0, 0]),
-            Self::PickerNoneFound => (99, [0, 0, 0]),
-            Self::PickerLookAgain => (100, [0, 0, 0]),
-            Self::PickerRefused => (101, [0, 0, 0]),
-            Self::PickerTryAgain => (102, [0, 0, 0]),
-            Self::PickerForget => (103, [0, 0, 0]),
-            Self::PickerBackToList => (104, [0, 0, 0]),
-            Self::PickerSelectChooses => (105, [0, 0, 0]),
-            Self::SportsTitle => (106, [0, 0, 0]),
-            Self::WorkoutTitle => (107, [0, 0, 0]),
-            Self::WorkoutSquashTitle => (108, [0, 0, 0]),
-            Self::WorkoutVolleyballTitle => (109, [0, 0, 0]),
-            Self::WorkoutRowingTitle => (110, [0, 0, 0]),
-            Self::WorkoutConnectRower => (111, [0, 0, 0]),
-            Self::WorkoutRowerConnected => (112, [0, 0, 0]),
-            Self::WorkoutRowerConnecting => (113, [0, 0, 0]),
-            Self::WorkoutRowerWait => (114, [0, 0, 0]),
-            Self::WorkoutRowerBack => (115, [0, 0, 0]),
-            Self::WorkoutRowerFailed => (116, [0, 0, 0]),
-            Self::WorkoutRowerRetry => (117, [0, 0, 0]),
-            Self::WorkoutBpm { bpm: a0 } => (118, [a0, 0, 0]),
-            Self::WorkoutNoHeartRate => (119, [0, 0, 0]),
-            Self::WorkoutRoom { h: a0, m: a1 } => (120, [a0, a1, 0]),
-            Self::WorkoutSelectStarts => (121, [0, 0, 0]),
-            Self::WorkoutGpsOff => (122, [0, 0, 0]),
-            Self::WorkoutGpsOn => (123, [0, 0, 0]),
-            Self::WorkoutSelectConnects => (124, [0, 0, 0]),
-            Self::WorkoutSetClock => (125, [0, 0, 0]),
-            Self::WorkoutLogFailed => (126, [0, 0, 0]),
-            Self::WorkoutLaps { n: a0 } => (127, [a0, 0, 0]),
-            Self::WorkoutHoldToStop => (128, [0, 0, 0]),
-            Self::WorkoutGpsStarting => (129, [0, 0, 0]),
-            Self::WorkoutGpsSearching { m: a0, s: a1 } => (130, [a0, a1, 0]),
-            Self::WorkoutGpsSearchingHours { h: a0, m: a1, s: a2 } => (131, [a0, a1, a2]),
-            Self::WorkoutGpsFix { sats: a0 } => (132, [a0, 0, 0]),
-            Self::WorkoutGpsFixUncounted => (133, [0, 0, 0]),
-            Self::WorkoutGpsLost { m: a0, s: a1 } => (134, [a0, a1, 0]),
-            Self::WorkoutGpsLostHours { h: a0, m: a1, s: a2 } => (135, [a0, a1, a2]),
-            Self::WorkoutGpsNotAnswering => (136, [0, 0, 0]),
-            Self::WorkoutStop => (137, [0, 0, 0]),
-            Self::WorkoutSelectStops => (138, [0, 0, 0]),
-            Self::WorkoutBackKeepsGoing => (139, [0, 0, 0]),
-            Self::WorkoutRoomFor { n: a0 } => (140, [a0, 0, 0]),
-            Self::WorkoutRoomNone => (141, [0, 0, 0]),
-            Self::WorkoutOldestLost => (142, [0, 0, 0]),
-            Self::WorkoutOldestNotUploadedLost => (143, [0, 0, 0]),
-            Self::WorkoutSelectStartsAnyway => (144, [0, 0, 0]),
-            Self::RestartingIn => (145, [0, 0, 0]),
-            Self::RestartingLetGo => (146, [0, 0, 0]),
-            Self::Restarting => (147, [0, 0, 0]),
-            Self::RestartingKeepHolding => (148, [0, 0, 0]),
-            Self::RestartingKeepHoldingTurned => (149, [0, 0, 0]),
+            Self::SystemTitle => (30, [0, 0, 0]),
+            Self::SystemWearLeft => (31, [0, 0, 0]),
+            Self::SystemWearRight => (32, [0, 0, 0]),
+            Self::SystemWearInverted => (33, [0, 0, 0]),
+            Self::SystemChangeTopLeft => (34, [0, 0, 0]),
+            Self::SystemChangeTopRight => (35, [0, 0, 0]),
+            Self::SystemChangeBottomLeft => (36, [0, 0, 0]),
+            Self::SystemChangeBottomRight => (37, [0, 0, 0]),
+            Self::AboutTitle => (38, [0, 0, 0]),
+            Self::AboutProduct => (39, [0, 0, 0]),
+            Self::BluetoothTitle => (40, [0, 0, 0]),
+            Self::BluetoothOff => (41, [0, 0, 0]),
+            Self::BluetoothStarting => (42, [0, 0, 0]),
+            Self::BluetoothOn => (43, [0, 0, 0]),
+            Self::BluetoothDiscoverable => (44, [0, 0, 0]),
+            Self::BluetoothConnecting => (45, [0, 0, 0]),
+            Self::BluetoothPairing => (46, [0, 0, 0]),
+            Self::BluetoothSecure => (47, [0, 0, 0]),
+            Self::BluetoothFailed => (48, [0, 0, 0]),
+            Self::BluetoothBondedOnly => (49, [0, 0, 0]),
+            Self::BluetoothBonded { n: a0 } => (50, [a0, 0, 0]),
+            Self::BluetoothPairBy => (51, [0, 0, 0]),
+            Self::BluetoothPairingOpen => (52, [0, 0, 0]),
+            Self::BluetoothSelectMatches => (53, [0, 0, 0]),
+            Self::BluetoothBackNoMatch => (54, [0, 0, 0]),
+            Self::BluetoothPairingOver => (55, [0, 0, 0]),
+            Self::BluetoothTypePasskey => (56, [0, 0, 0]),
+            Self::BluetoothOldKey => (57, [0, 0, 0]),
+            Self::BluetoothLostBond => (58, [0, 0, 0]),
+            Self::BluetoothSeePage => (59, [0, 0, 0]),
+            Self::BluetoothRetry => (60, [0, 0, 0]),
+            Self::FaceReading { value: a0 } => (61, [a0, 0, 0]),
+            Self::SensorTitleHeartRate => (62, [0, 0, 0]),
+            Self::SensorTitle => (63, [0, 0, 0]),
+            Self::SensorUnitBpm => (64, [0, 0, 0]),
+            Self::SensorAge { s: a0 } => (65, [a0, 0, 0]),
+            Self::SensorNone => (66, [0, 0, 0]),
+            Self::SensorSelectChooses => (67, [0, 0, 0]),
+            Self::SensorSelectChanges => (68, [0, 0, 0]),
+            Self::SensorRadioOff => (69, [0, 0, 0]),
+            Self::SensorRadioHeld => (70, [0, 0, 0]),
+            Self::SensorFinding => (71, [0, 0, 0]),
+            Self::SensorFindingSlow => (72, [0, 0, 0]),
+            Self::SensorWearIt => (73, [0, 0, 0]),
+            Self::SensorConnecting => (74, [0, 0, 0]),
+            Self::SensorUnstable => (75, [0, 0, 0]),
+            Self::SensorCheckFit => (76, [0, 0, 0]),
+            Self::SensorIdle => (77, [0, 0, 0]),
+            Self::SensorQuiet => (78, [0, 0, 0]),
+            Self::SensorNoContact => (79, [0, 0, 0]),
+            Self::SensorReconnecting => (80, [0, 0, 0]),
+            Self::SensorAttempt { n: a0 } => (81, [a0, 0, 0]),
+            Self::SensorServiceMissing => (82, [0, 0, 0]),
+            Self::SensorLookingAgain => (83, [0, 0, 0]),
+            Self::SensorNotFound => (84, [0, 0, 0]),
+            Self::SensorKeptDropping => (85, [0, 0, 0]),
+            Self::SensorPairingFailed => (86, [0, 0, 0]),
+            Self::SensorIncompatible => (87, [0, 0, 0]),
+            Self::SensorBusy => (88, [0, 0, 0]),
+            Self::SensorBusyHint => (89, [0, 0, 0]),
+            Self::PickerTitle => (90, [0, 0, 0]),
+            Self::PickerRowerTitle => (91, [0, 0, 0]),
+            Self::PickerLooking => (92, [0, 0, 0]),
+            Self::PickerNoneFound => (93, [0, 0, 0]),
+            Self::PickerLookAgain => (94, [0, 0, 0]),
+            Self::PickerRefused => (95, [0, 0, 0]),
+            Self::PickerTryAgain => (96, [0, 0, 0]),
+            Self::PickerForget => (97, [0, 0, 0]),
+            Self::PickerBackToList => (98, [0, 0, 0]),
+            Self::PickerSelectChooses => (99, [0, 0, 0]),
+            Self::SportsTitle => (100, [0, 0, 0]),
+            Self::WorkoutTitle => (101, [0, 0, 0]),
+            Self::WorkoutSquashTitle => (102, [0, 0, 0]),
+            Self::WorkoutVolleyballTitle => (103, [0, 0, 0]),
+            Self::WorkoutRowingTitle => (104, [0, 0, 0]),
+            Self::WorkoutConnectRower => (105, [0, 0, 0]),
+            Self::WorkoutRowerConnected => (106, [0, 0, 0]),
+            Self::WorkoutRowerConnecting => (107, [0, 0, 0]),
+            Self::WorkoutRowerWait => (108, [0, 0, 0]),
+            Self::WorkoutRowerBack => (109, [0, 0, 0]),
+            Self::WorkoutRowerFailed => (110, [0, 0, 0]),
+            Self::WorkoutRowerRetry => (111, [0, 0, 0]),
+            Self::WorkoutBpm { bpm: a0 } => (112, [a0, 0, 0]),
+            Self::WorkoutNoHeartRate => (113, [0, 0, 0]),
+            Self::WorkoutRoom { h: a0, m: a1 } => (114, [a0, a1, 0]),
+            Self::WorkoutSelectStarts => (115, [0, 0, 0]),
+            Self::WorkoutGpsOff => (116, [0, 0, 0]),
+            Self::WorkoutGpsOn => (117, [0, 0, 0]),
+            Self::WorkoutSelectConnects => (118, [0, 0, 0]),
+            Self::WorkoutSetClock => (119, [0, 0, 0]),
+            Self::WorkoutLogFailed => (120, [0, 0, 0]),
+            Self::WorkoutLaps { n: a0 } => (121, [a0, 0, 0]),
+            Self::WorkoutHoldToStop => (122, [0, 0, 0]),
+            Self::WorkoutGpsStarting => (123, [0, 0, 0]),
+            Self::WorkoutGpsSearching { m: a0, s: a1 } => (124, [a0, a1, 0]),
+            Self::WorkoutGpsSearchingHours { h: a0, m: a1, s: a2 } => (125, [a0, a1, a2]),
+            Self::WorkoutGpsFix { sats: a0 } => (126, [a0, 0, 0]),
+            Self::WorkoutGpsFixUncounted => (127, [0, 0, 0]),
+            Self::WorkoutGpsLost { m: a0, s: a1 } => (128, [a0, a1, 0]),
+            Self::WorkoutGpsLostHours { h: a0, m: a1, s: a2 } => (129, [a0, a1, a2]),
+            Self::WorkoutGpsNotAnswering => (130, [0, 0, 0]),
+            Self::WorkoutStop => (131, [0, 0, 0]),
+            Self::WorkoutSelectStops => (132, [0, 0, 0]),
+            Self::WorkoutBackKeepsGoing => (133, [0, 0, 0]),
+            Self::WorkoutRoomFor { n: a0 } => (134, [a0, 0, 0]),
+            Self::WorkoutRoomNone => (135, [0, 0, 0]),
+            Self::WorkoutOldestLost => (136, [0, 0, 0]),
+            Self::WorkoutOldestNotUploadedLost => (137, [0, 0, 0]),
+            Self::WorkoutSelectStartsAnyway => (138, [0, 0, 0]),
+            Self::RestartingIn => (139, [0, 0, 0]),
+            Self::RestartingLetGo => (140, [0, 0, 0]),
+            Self::Restarting => (141, [0, 0, 0]),
+            Self::RestartingKeepHolding => (142, [0, 0, 0]),
+            Self::RestartingKeepHoldingTurned => (143, [0, 0, 0]),
+            Self::RecordBattery => (144, [0, 0, 0]),
+            Self::RecordHeartRate => (145, [0, 0, 0]),
+            Self::RecordNextAlarm => (146, [0, 0, 0]),
+            Self::RecordBluetooth => (147, [0, 0, 0]),
+            Self::RecordSatellites => (148, [0, 0, 0]),
+            Self::RecordPercent => (149, [0, 0, 0]),
+            Self::RecordBpm => (150, [0, 0, 0]),
+            Self::RecordInPercent { n: a0 } => (151, [a0, 0, 0]),
+            Self::RecordInBpm { n: a0 } => (152, [a0, 0, 0]),
+            Self::RecordOn => (153, [0, 0, 0]),
+            Self::RecordOff => (154, [0, 0, 0]),
+            Self::RecordSecondsOld { n: a0 } => (155, [a0, 0, 0]),
+            Self::RecordMinutesOld { n: a0 } => (156, [a0, 0, 0]),
+            Self::RecordHoursOld { n: a0 } => (157, [a0, 0, 0]),
+            Self::RecordNone => (158, [0, 0, 0]),
+            Self::RecordNoAlarm => (159, [0, 0, 0]),
+            Self::RecordWaiting => (160, [0, 0, 0]),
+            Self::RecordLow => (161, [0, 0, 0]),
+            Self::BatteryOnUsb => (162, [0, 0, 0]),
+            Self::BatteryOnCell => (163, [0, 0, 0]),
+            Self::BatteryCellMv { mv: a0 } => (164, [a0, 0, 0]),
         }
     }
 }
@@ -624,18 +673,6 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("hold: 1 min")],
         // alarms-select-saves
         &[Piece::Text("Select saves")],
-        // battery-title
-        &[Piece::Text("BATTERY")],
-        // battery-cell-mv
-        &[Piece::Arg(0), Piece::Text(" mV")],
-        // battery-cell-unset
-        &[Piece::Text("‒‒‒‒ mV")],
-        // battery-input-usb
-        &[Piece::Text("input USB")],
-        // battery-input-cell
-        &[Piece::Text("input cell")],
-        // battery-input-unknown
-        &[Piece::Text("input ?")],
         // system-title
         &[Piece::Text("SYSTEM")],
         // system-wear-left
@@ -864,6 +901,48 @@ pub static EN_GB: Locale = Locale {
         &[Piece::Text("for USB mode, hold top-right")],
         // restarting-keep-holding-turned
         &[Piece::Text("for USB mode, hold bottom-left")],
+        // record-battery
+        &[Piece::Text("battery")],
+        // record-heart-rate
+        &[Piece::Text("heart rate")],
+        // record-next-alarm
+        &[Piece::Text("next alarm")],
+        // record-bluetooth
+        &[Piece::Text("Bluetooth")],
+        // record-satellites
+        &[Piece::Text("satellites")],
+        // record-percent
+        &[Piece::Text("% charged")],
+        // record-bpm
+        &[Piece::Text("bpm")],
+        // record-in-percent
+        &[Piece::Arg(0), Piece::Text(" %")],
+        // record-in-bpm
+        &[Piece::Arg(0), Piece::Text(" bpm")],
+        // record-on
+        &[Piece::Text("on")],
+        // record-off
+        &[Piece::Text("off")],
+        // record-seconds-old
+        &[Piece::Arg(0), Piece::Text(" s old")],
+        // record-minutes-old
+        &[Piece::Arg(0), Piece::Text(" min old")],
+        // record-hours-old
+        &[Piece::Arg(0), Piece::Text(" h old")],
+        // record-none
+        &[Piece::Text("no reading")],
+        // record-no-alarm
+        &[Piece::Text("none set")],
+        // record-waiting
+        &[Piece::Text("waiting")],
+        // record-low
+        &[Piece::Text("low")],
+        // battery-on-usb
+        &[Piece::Text("on USB")],
+        // battery-on-cell
+        &[Piece::Text("on battery")],
+        // battery-cell-mv
+        &[Piece::Arg(0), Piece::Text(" mV")],
     ],
     weekdays: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
     months: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec"],

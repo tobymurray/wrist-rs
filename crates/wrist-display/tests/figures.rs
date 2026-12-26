@@ -1,10 +1,10 @@
-//! A line that changes in place keeps every character that did not where it was: for every value
+//! A line centred on the panel keeps every character that did not change where it was: for every value
 //! each such line can show, in every built-in locale and both typefaces, a character at the same
 //! place in a string of the same length is drawn in the same columns.
 
 use std::collections::HashMap;
 
-use wrist_display::glass::pages::{compose, compose_battery, Battery, Clock, Faces, Locale, Status, ATKINSON, BUILT_IN, POPPINS};
+use wrist_display::glass::pages::{compose, Clock, Faces, Locale, Status, ATKINSON, BUILT_IN, POPPINS};
 use wrist_display::glass::text::Glass;
 
 const FAMILIES: [&Faces; 2] = [&POPPINS, &ATKINSON];
@@ -48,14 +48,5 @@ fn the_charge_keeps_its_place() {
     each(|what, faces, l| {
         let pcts = || (0..=u8::MAX).map(Some).chain([None]);
         stays_put(what, 2, pcts().map(|p| face(l, faces, None, p)));
-        stays_put(what, 1, pcts().map(|p| compose_battery(&Battery { soc_pct: p, ..Battery::default() }, l, faces).0));
-    });
-}
-
-#[test]
-fn the_cell_voltage_keeps_its_place() {
-    each(|what, faces, l| {
-        let mvs = (0..=9999).map(Some).chain([None]);
-        stays_put(what, 2, mvs.map(|mv| compose_battery(&Battery { cell_mv: mv, ..Battery::default() }, l, faces).0));
     });
 }

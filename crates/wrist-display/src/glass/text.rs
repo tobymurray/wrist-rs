@@ -1,5 +1,5 @@
 //! Lines of text, placed where the disc can show them; a number that changes in place is set in
-//! figures of one width, so what did not change stays put.
+//! figures of one width, so in a line centred by its advance what did not change stays put.
 
 use core::ops::Range;
 
@@ -8,6 +8,7 @@ use incised_text::{chars, Face, Style};
 use inscribed_disc::geometry::lit_start;
 use inscribed_disc::{Abgr2222, Surface};
 
+use crate::glass::scheme::Paint;
 use crate::glass::symbols::SYMBOLS;
 use crate::glass::{HEIGHT, MARGIN, WIDTH};
 
@@ -27,6 +28,7 @@ pub struct Overflow;
 /// A digit's width, by Unicode's definition.
 const FIGURE_DASH: char = '\u{2012}';
 const MINUS: char = '\u{2212}';
+const ELLIPSIS: char = '\u{2026}';
 
 /// Text, cut only between characters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -334,8 +336,22 @@ pub struct Glyph {
     pub tint: Tint,
 }
 
-/// Each character of `line` in `font`, its advance centred on the panel.
-fn layout<'a>(font: &'a Font, line: &'a Line) -> impl Iterator<Item = Glyph> + 'a {
+/// Where a line sits across the panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Across {
+    /// Its advance centred on the panel.
+    #[default]
+    Panel,
+    /// Its ink starting at a column.
+    From(i32),
+    /// Its ink ending before a column, so lines share an edge whatever their last character.
+    To(i32),
+    /// Its ink centred on a column.
+    Middle(i32),
+}
+
+/// Each character of `line` in `font`, placed `across`.
+fn layout<'a>(font: &'a Font, line: &'a Line, across: Across) -> impl Iterator<Item = Glyph> + 'a {
     let cell = font.figure_width();
     let cells = move || {
         line.chars().map(move |(ch, figure)| {
@@ -343,7 +359,23 @@ fn layout<'a>(font: &'a Font, line: &'a Line) -> impl Iterator<Item = Glyph> + '
             (ch, figure, m, if figure { cell } else { m.advance })
         })
     };
-    let mut pen = CENTRE - cells().map(|(.., a)| a).sum::<i32>() / 2;
+    let inked = || {
+        let mut pen = 0;
+        cells()
+            .filter_map(move |(_, figure, m, advance)| {
+                let x = if figure { pen + (advance - m.advance) / 2 } else { pen };
+                pen += advance;
+                (m.ink_right > m.ink_left).then_some((x + m.ink_left, x + m.ink_right))
+            })
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+            .unwrap_or_default()
+    };
+    let mut pen = match across {
+        Across::Panel => CENTRE - cells().map(|(.., a)| a).sum::<i32>() / 2,
+        Across::From(x) => x - inked().0,
+        Across::To(x) => x - inked().1,
+        Across::Middle(x) => x - i32::midpoint(inked().0, inked().1),
+    };
     cells().zip(line.tints()).map(move |((ch, figure, m, advance), tint)| {
         let x = if figure { pen + (advance - m.advance) / 2 } else { pen };
         let ink = if m.ink_right > m.ink_left { (x + m.ink_left, x + m.ink_right) } else { (x, x) };
@@ -353,8 +385,21 @@ fn layout<'a>(font: &'a Font, line: &'a Line) -> impl Iterator<Item = Glyph> + '
     })
 }
 
+/// How wide `line`'s ink is in `font`.
+pub(crate) fn ink_width(font: &Font, line: &Line) -> i32 {
+    let ink = layout(font, line, Across::From(0)).map(|g| g.ink.0..g.ink.1).filter(|r| !r.is_empty());
+    ink.map(|r| r.end).max().unwrap_or(0)
+}
+
+/// `line`'s ink is inside `room`, and at least `margin` from the round edge.
+pub(crate) fn within(font: &Font, baseline: i32, across: Across, line: &Line, (room, margin): (&Range<i32>, i32)) -> bool {
+    let rows = ink_rows(font, line);
+    let lit = (W - narrowest_chord(baseline + rows.start..baseline + rows.end)) / 2 + margin;
+    layout(font, line, across).all(|g| g.ink.0 == g.ink.1 || (g.ink.0 >= room.start.max(lit) && g.ink.1 <= room.end.min(W - lit)))
+}
+
 /// The rows `line`'s ink takes in `font`, from the baseline.
-fn ink_rows(font: &Font, line: &Line) -> Range<i32> {
+pub(crate) fn ink_rows(font: &Font, line: &Line) -> Range<i32> {
     line.chars()
         .map(|(c, figure)| font.measure(c, figure))
         .filter(|m| m.ink_right > m.ink_left)
@@ -442,27 +487,33 @@ impl Cells {
     }
 }
 
-pub const MAX_LINES: usize = 8;
+pub const MAX_LINES: usize = 14;
+/// The most characters of a glass's lines together, which is what laying one out takes memory for.
+pub const MAX_GLYPHS: usize = 256;
 
 /// The ink of a dim character, whatever the line's.
 pub const DIM: Abgr2222 = Abgr2222::GREY;
 
-/// A line as drawn: its font, its baseline, and its advance centred on the panel.
+/// A line as drawn.
 #[derive(Clone, Copy)]
 pub struct Placed {
     pub font: Font,
     pub baseline: i32,
+    pub across: Across,
+    /// Its ink and what is under it; `None` for the pages' own ink on black.
+    pub paint: Option<Paint>,
     line: Line,
 }
 
 impl PartialEq for Placed {
     fn eq(&self, other: &Self) -> bool {
-        self.font.same(&other.font) && self.baseline == other.baseline && self.line == other.line
+        self.font.same(&other.font) && self.baseline == other.baseline && self.across == other.across && self.paint == other.paint && self.line == other.line
     }
 }
 
 impl Eq for Placed {}
 
+#[allow(clippy::missing_fields_in_debug)]
 impl core::fmt::Debug for Placed {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Placed")
@@ -488,19 +539,43 @@ impl Placed {
 
     /// Each character where it is drawn.
     pub fn glyphs(&self) -> impl Iterator<Item = Glyph> + '_ {
-        layout(&self.font, &self.line)
+        layout(&self.font, &self.line, self.across)
     }
 
-    /// Draws the characters whose ink meets `columns`, each in its [`Tint`] on `ink`.
+    /// Draws the characters whose ink meets `columns`, each in its [`Tint`] on its paint's ink,
+    /// or on `ink` over black without one.
     fn draw<D: DrawTarget<Color = Abgr2222>>(&self, target: &mut D, columns: &Range<i32>, ink: Abgr2222) {
         for g in self.glyphs().filter(|g| g.ink.0 < columns.end && g.ink.1 > columns.start) {
             let (face, c) = self.font.source(g.ch, g.figure);
             let mut buf = [0u8; 4];
-            let style = Style::left(g.tint.on(ink), Abgr2222::BLACK);
+            let (ink, ground) = self.paint.map_or((ink, Abgr2222::BLACK), |p| (p.ink, p.ground));
+            let style = Style::left(g.tint.on(ink), ground);
             let _ = face.draw(target, c.encode_utf8(&mut buf), g.x, self.baseline, style);
         }
     }
 }
+
+/// What is under everything else.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ground {
+    /// Black inside the blue ring.
+    #[default]
+    Ringed,
+    /// One colour to the round edge.
+    Plain(Abgr2222),
+}
+
+/// A band of one colour, cut to the round edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fill {
+    pub columns: (i32, i32),
+    pub rows: (i32, i32),
+    pub colour: Abgr2222,
+}
+
+pub const MAX_FILLS: usize = 12;
+
+pub type Fills = [Option<Fill>; MAX_FILLS];
 
 /// Equal values draw the same pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -508,6 +583,8 @@ pub struct Glass {
     lines: [Option<Placed>; MAX_LINES],
     n: usize,
     switch: Option<crate::glass::switch::Switch>,
+    ground: Ground,
+    fills: Fills,
 }
 
 impl Default for Glass {
@@ -519,7 +596,63 @@ impl Default for Glass {
 impl Glass {
     #[must_use]
     pub const fn new() -> Self {
-        Self { lines: [None; MAX_LINES], n: 0, switch: None }
+        Self { lines: [None; MAX_LINES], n: 0, switch: None, ground: Ground::Ringed, fills: [None; MAX_FILLS] }
+    }
+
+    /// Nothing on `colour`.
+    #[must_use]
+    pub const fn plain(colour: Abgr2222) -> Self {
+        Self { ground: Ground::Plain(colour), ..Self::new() }
+    }
+
+    #[must_use]
+    pub const fn ground(&self) -> Ground {
+        self.ground
+    }
+
+    /// In the order they are drawn, the later over the earlier and the text over them all.
+    #[must_use]
+    pub const fn fills(&self) -> &Fills {
+        &self.fills
+    }
+
+    /// `fill` over those before it.
+    ///
+    /// # Errors
+    /// [`Overflow`] past [`MAX_FILLS`], when it is dropped.
+    pub fn fill(&mut self, fill: Fill) -> Result<(), Overflow> {
+        *self.fills.iter_mut().find(|f| f.is_none()).ok_or(Overflow)? = Some(fill);
+        Ok(())
+    }
+
+    /// `line` in `font` on `baseline`, placed `across` in `paint`, less the characters at its end
+    /// that would leave the columns `room` or come within `margin` of the round edge; one cut
+    /// ends in an ellipsis.
+    ///
+    /// # Errors
+    /// [`Overflow`] when a character was dropped.
+    pub fn place(&mut self, font: Font, baseline: i32, (across, paint): (Across, Paint), line: &Line, (room, margin): (Range<i32>, i32)) -> Result<(), Overflow> {
+        let fits = |line: &Line| within(&font, baseline, across, line, (&room, margin));
+        let (mut kept, mut line, mut cut) = (*line, *line, Ok(()));
+        while !fits(&line) {
+            cut = Err(Overflow);
+            kept.pop();
+            while kept.as_str().ends_with(' ') {
+                kept.pop();
+            }
+            line = kept;
+            if kept.as_str().is_empty() {
+                break;
+            }
+            let _ = line.push_verbatim(if font.face.glyph(ELLIPSIS).is_some() { "\u{2026}" } else { "..." });
+        }
+        if self.held() + line.as_str().len() > MAX_GLYPHS {
+            return Err(Overflow);
+        }
+        let slot = self.lines.get_mut(self.n).ok_or(Overflow)?;
+        *slot = Some(Placed { font, baseline, across, paint: Some(paint), line });
+        self.n += 1;
+        cut
     }
 
     /// A switch drawn under the lines.
@@ -533,7 +666,7 @@ impl Glass {
     }
 
     /// Centres `line` in `font` on `baseline`, less the characters at its end that would not
-    /// [`fit`](fits); a line past [`MAX_LINES`] is dropped.
+    /// [`fit`](fits); a line past [`MAX_LINES`] or [`MAX_GLYPHS`] is dropped.
     ///
     /// # Errors
     /// [`Overflow`] when a character was dropped.
@@ -546,11 +679,19 @@ impl Glass {
             cells.pop(&font);
             cut = Err(Overflow);
         }
+        if self.held() + line.as_str().len() > MAX_GLYPHS {
+            return Err(Overflow);
+        }
         if let Some(slot) = self.lines.get_mut(self.n) {
-            *slot = Some(Placed { font, baseline, line });
+            *slot = Some(Placed { font, baseline, across: Across::Panel, paint: None, line });
             self.n += 1;
         }
         cut
+    }
+
+    /// At least the characters of its lines.
+    fn held(&self) -> usize {
+        self.lines().map(|l| l.text().len()).sum()
     }
 
     pub fn lines(&self) -> impl Iterator<Item = &Placed> + '_ {
@@ -568,9 +709,9 @@ impl Glass {
     }
 
     /// The columns where this glass can differ from `before` over the same background: the ink of
-    /// the characters that changed or moved in a line that kept its font and baseline, the ink of
-    /// both versions of any other line, and every column without `before` or with a different
-    /// switch.
+    /// the characters that changed or moved in a line that kept its font, baseline and paint, the ink of
+    /// both versions of any other line, the fills that differ, and every column without `before` or
+    /// with a different switch or ground.
     #[must_use]
     pub fn changed_columns(&self, before: Option<&Self>) -> [bool; WIDTH as usize] {
         let before = before.filter(|b| b.switch == self.switch);
@@ -613,7 +754,7 @@ mod tests {
     extern crate std;
     use inscribed_disc::geometry::band_chord;
 
-    use super::{fits, ink_rows, layout, narrowest_chord, Font, Line, Metrics, Tint, H, MARGIN, SYMBOLS, W};
+    use super::{fits, ink_rows, Across, layout, narrowest_chord, Font, Line, Metrics, Tint, H, MARGIN, SYMBOLS, W};
     use crate::glass::pages::{ATKINSON, POPPINS};
     use crate::glass::symbols::{symbol, Mark, Shape};
 
@@ -663,7 +804,7 @@ mod tests {
 
     /// `fits` as it was, from a full layout every time.
     fn laid_out_fits(font: &Font, baseline: i32, line: &Line) -> bool {
-        let Some((l, r)) = layout(font, line).map(|g| g.ink).filter(|i| i.1 > i.0).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) else {
+        let Some((l, r)) = layout(font, line, Across::Panel).map(|g| g.ink).filter(|i| i.1 > i.0).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) else {
             return true;
         };
         let rows = ink_rows(font, line);

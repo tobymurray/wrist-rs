@@ -60,6 +60,7 @@ use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use wrist_display::glass::pages;
 use wrist_display::glass::scene::Scene;
+use wrist_display::glass::sheet::{Look, Side};
 use wrist_display::glass::text::Glass;
 use wrist_display::panel::Rotation;
 use wrist_flash::vectors::{HANDOFF_POP, SRAM_END, SRAM_START};
@@ -67,6 +68,7 @@ use wrist_board::{light, pins};
 use wrist_logic::cadence::Cadence;
 use wrist_logic::console::Heartbeat;
 use wrist_logic::buttons::{Buttons, Sampled, SAMPLE_MS};
+use wrist_logic::power::ChargeNow;
 use wrist_logic::pages::{Action, Nav, Page, Press};
 use wrist_logic::wear::PhysicalButton;
 
@@ -1196,9 +1198,8 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
     let scenes = SCENES.take();
     let mut n: u32 = 0;
     let mut next_reading = Instant::now();
-    let mut soc_pct = None;
+    let mut charge = ChargeNow::default();
     let mut shown = wrist_logic::power::ShownCharge::new();
-    let mut cell_mv = None;
     let mut last_minute = None;
     let mut shown_page = Page::Face;
     // `None` forces the next frame.
@@ -1238,7 +1239,7 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
             next_reading = Instant::now() + READING;
             n = n.wrapping_add(1);
             if let Some(bus) = pmic::BUS.lock().await.as_mut() {
-                (soc_pct, cell_mv) = read_power(uart, bus, n, &mut shown).await;
+                charge = read_power(uart, bus, n, &mut shown).await;
             }
         }
         let restart = restart_screen();
@@ -1250,7 +1251,7 @@ async fn display(mut pwr_int: ExtiInput<'static, Async>) -> ! {
         }
         if let Some(panel) = panel.as_mut() {
             let t0 = Instant::now();
-            let (composed, short) = compose_page(page, soc_pct, cell_mv, workout_view, restart, rotation);
+            let (composed, short) = compose_page(page, charge, workout_view, restart, rotation);
             glass::note_max(&glass::MAX_COMPOSE_US, elapsed_us(t0));
             embassy_futures::yield_now().await;
             show(panel, fb, scenes, uart, &mut drawn, (&composed, short), rotation).await;
@@ -1363,7 +1364,7 @@ fn workout_view() -> WorkoutView {
 }
 
 /// The page, or the reset's screen or the console's stress screen in its place.
-fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: Option<WorkoutView>, restart: Option<pages::Restart>, rotation: Rotation) -> (Glass, pages::Short) {
+fn compose_page(page: Page, charge: ChargeNow, workout: Option<WorkoutView>, restart: Option<pages::Restart>, rotation: Rotation) -> (Glass, pages::Short) {
     if let Some(r) = restart {
         return pages::compose_restart(r, rotation, &pages::EN_GB, pages::FACES);
     }
@@ -1377,15 +1378,9 @@ fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: 
             let workout = pages::Workout { bpm: workout::heart_rate(now_ms(), sport).map(u16::from), ..pages::Workout::of(&ble::sensor(), recording) };
             pages::compose_workout(&workout.titled(sport).with_rower(rower), locale, pages::FACES)
         }
-        (Page::Battery, _) => pages::compose_battery(
-            &pages::Battery {
-                soc_pct,
-                cell_mv,
-                external: power::external_input(),
-            },
-            locale,
-            pages::FACES,
-        ),
+        (Page::Battery, _) => {
+            pages::compose_battery(charge, power::external_input(), None, Look::new(Side::worn(settings::worn()), locale))
+        }
         #[cfg(feature = "ble")]
         (Page::Bluetooth, _) => match NAV.lock(|n| n.get().withheld(now_ms())) {
             Some(why) => pages::compose_bluetooth_withheld(&ble::page(), why, locale, pages::FACES),
@@ -1409,7 +1404,7 @@ fn compose_page(page: Page, soc_pct: Option<u8>, cell_mv: Option<u32>, workout: 
             locale,
             pages::FACES,
         ),
-        _ => pages::compose(&glass::status(soc_pct), locale, pages::FACES),
+        _ => pages::compose(&glass::status(charge.pct), locale, pages::FACES),
     }
 }
 
@@ -1487,13 +1482,13 @@ fn minute_now() -> u32 {
     )
 }
 
-/// The charge shown, in percent, and the cell's voltage.
+/// The charge shown.
 async fn read_power(
     uart: Uart,
     bus: &mut pmic::AsyncBus,
     n: u32,
     shown: &mut wrist_logic::power::ShownCharge,
-) -> (Option<u8>, Option<u32>) {
+) -> ChargeNow {
     let s = pmic::snapshot(bus, n.is_multiple_of(6)).await;
     pmic::restore_gauge(bus, s.gauge_status).await;
     if s.full && !s.gauge_status.is_some_and(wrist_logic::power::gauge_reset) {
@@ -1510,10 +1505,10 @@ async fn read_power(
     pmic::write_summary(&mut uart.lines(), &s);
     power::note_reading(&s);
     let gauge = s.soc_raw.map(pmic::soc_percent);
-    let pct = shown.reading(gauge, power::external_input(), s.chg_status2.map(wrist_logic::power::charge_done));
+    let charge = shown.reading(Instant::now().as_millis(), gauge, power::external_input(), s.chg_status2.map(wrist_logic::power::charge_done));
     #[cfg(feature = "ble")]
-    ble::battery(pct);
-    if let (Some(p), Some(g)) = (pct, gauge) {
+    ble::battery(charge.pct);
+    if let (Some(p), Some(g)) = (charge.pct, gauge) {
         if p != g {
             let mut l = uart.lines();
             l.write_str("[pwr] shown ");
@@ -1523,7 +1518,7 @@ async fn read_power(
             l.write_line(" %");
         }
     }
-    (pct, s.vcell_raw.map(pmic::vcell_mv))
+    charge
 }
 
 static DISPLAY_WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();

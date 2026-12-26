@@ -89,24 +89,47 @@ pub const fn charge_done(chg_status_2: u8) -> bool {
 /// On battery or an unknown input the charge shown only falls; on external power it follows the
 /// gauge but reads 100 % only once the charger is done.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ShownCharge(Option<u8>);
+pub struct ShownCharge {
+    pct: Option<u8>,
+    answered_ms: u64,
+}
+
+/// The charge as shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChargeNow {
+    /// In whole percent; `None` before the gauge's first answer.
+    pub pct: Option<u8>,
+    /// How long the gauge has not answered, once that is long enough to doubt the charge.
+    pub unanswered_s: Option<u32>,
+}
+
+impl ChargeNow {
+    /// `pct`, as the gauge gives it now.
+    #[must_use]
+    pub const fn of(pct: u8) -> Self {
+        Self { pct: Some(pct), unanswered_s: None }
+    }
+}
 
 impl ShownCharge {
     #[must_use]
     pub const fn new() -> Self {
-        Self(None)
+        Self { pct: None, answered_ms: 0 }
     }
 
-    /// `gauge` in whole percent; `None` keeps the last shown.
-    pub fn reading(&mut self, gauge: Option<u8>, external: Option<bool>, done: Option<bool>) -> Option<u8> {
+    /// `gauge` in whole percent; `None` keeps the last shown, in doubt after [`UNANSWERED_MS`].
+    pub fn reading(&mut self, now_ms: u64, gauge: Option<u8>, external: Option<bool>, done: Option<bool>) -> ChargeNow {
         if let Some(g) = gauge {
-            self.0 = Some(match (external, done) {
+            self.pct = Some(match (external, done) {
                 (Some(true), Some(true)) => 100,
                 (Some(true), _) => g.min(99),
-                _ => self.0.map_or(g, |shown| shown.min(g)),
+                _ => self.pct.map_or(g, |shown| shown.min(g)),
             });
+            self.answered_ms = now_ms;
         }
-        self.0
+        let since = now_ms.saturating_sub(self.answered_ms);
+        let unanswered_s = (since >= UNANSWERED_MS).then(|| u32::try_from(since / 1_000).unwrap_or(u32::MAX));
+        ChargeNow { pct: self.pct, unanswered_s }
     }
 }
 

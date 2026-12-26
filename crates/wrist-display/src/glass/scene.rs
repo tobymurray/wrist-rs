@@ -8,7 +8,8 @@ use embedded_graphics::primitives::Rectangle;
 use incised_text::{Face, Ink, Node, Style};
 use inscribed_disc::{Abgr2222, Surface};
 
-use crate::glass::text::{Glass, Tint, LINE_BYTES, MAX_LINES};
+use crate::glass::scheme::Paint;
+use crate::glass::text::{Fill, Fills, Glass, Ground, Tint, MAX_FILLS, MAX_GLYPHS, MAX_LINES};
 use crate::glass::{HEIGHT, WIDTH};
 
 #[allow(clippy::cast_possible_wrap)]
@@ -50,8 +51,6 @@ impl Rows {
     }
 }
 
-pub const MAX_GLYPHS: usize = MAX_LINES * LINE_BYTES;
-
 /// A [`crate::glass::text::Glyph`] in less room; equal exactly when the glyphs are.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Key {
@@ -86,15 +85,22 @@ struct LineAt {
     face: &'static Face,
     figures: &'static Face,
     baseline: i32,
+    /// Not an `Option`: that would make an empty scene something other than zeros.
+    paint: Paint,
     /// Its glyphs' indices, `start..end`.
     glyphs: (u16, u16),
 }
+
+/// What a line is in that says nothing of it.
+const PLAIN: Paint = Paint { ink: Abgr2222::WHITE, ground: Abgr2222::BLACK };
 
 #[derive(Clone)]
 pub struct Scene {
     glyphs: [Drawn; MAX_GLYPHS],
     n: usize,
     lines: [Option<LineAt>; MAX_LINES],
+    ground: Ground,
+    fills: Fills,
 }
 
 impl Default for Scene {
@@ -110,14 +116,14 @@ fn short(v: i32) -> i16 {
 impl Scene {
     #[must_use]
     pub const fn new() -> Self {
-        Self { glyphs: [NOTHING; MAX_GLYPHS], n: 0, lines: [None; MAX_LINES] }
+        Self { glyphs: [NOTHING; MAX_GLYPHS], n: 0, lines: [None; MAX_LINES], ground: Ground::Ringed, fills: [None; MAX_FILLS] }
     }
 
     /// Every line of `glass`.
     #[must_use]
     pub fn of(glass: &Glass) -> Self {
         let mut scene = Self::new();
-        for i in 0..glass.len() {
+        for i in 0..glass.len().max(1) {
             scene.lay(glass, i);
         }
         scene
@@ -128,6 +134,8 @@ impl Scene {
         if i == 0 {
             self.n = 0;
             self.lines = [None; MAX_LINES];
+            self.ground = glass.ground();
+            self.fills = *glass.fills();
         }
         let (Some(placed), Some(slot)) = (glass.lines().nth(i), self.lines.get_mut(i)) else {
             return;
@@ -145,6 +153,7 @@ impl Scene {
             face: placed.font.face,
             figures: placed.font.figures,
             baseline: placed.baseline,
+            paint: placed.paint.unwrap_or(PLAIN),
             glyphs: (as_u16(start), as_u16(self.n)),
         });
     }
@@ -171,13 +180,36 @@ impl Scene {
         }
     }
 
+    /// The fills that differ from `before`'s, each with the columns it covers that the other does not
+    /// cover the same.
+    fn moved<'a>(&'a self, before: &'a Self) -> impl Iterator<Item = (Fill, Range<i32>)> + 'a {
+        self.fills.iter().zip(&before.fills).filter(|(a, b)| a != b).flat_map(|(a, b)| {
+            let grew = match (a, b) {
+                // Only longer or shorter, as a level is.
+                (Some(a), Some(b)) if a.rows == b.rows && a.colour == b.colour => match (a.columns.0 == b.columns.0, a.columns.1 == b.columns.1) {
+                    (true, _) => Some((*a, a.columns.1.min(b.columns.1)..a.columns.1.max(b.columns.1))),
+                    (_, true) => Some((*a, a.columns.0.min(b.columns.0)..a.columns.0.max(b.columns.0))),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let whole = |f: &Option<Fill>| f.filter(|_| grew.is_none()).map(|f| (f, f.columns.0..f.columns.1));
+            [grew.clone(), whole(a), whole(b)].into_iter().flatten()
+        })
+    }
+
     /// [`Glass::changed_columns`] between the glasses these scenes lay out.
     #[must_use]
     pub fn changed_columns(&self, before: Option<&Self>) -> [bool; WIDTH as usize] {
-        let Some(before) = before else {
+        let Some(before) = before.filter(|b| b.ground == self.ground) else {
             return [true; WIDTH as usize];
         };
         let mut changed = [false; WIDTH as usize];
+        for x in self.moved(before).flat_map(|(_, columns)| columns).filter_map(|x| usize::try_from(x).ok()) {
+            if let Some(c) = changed.get_mut(x) {
+                *c = true;
+            }
+        }
         let mut mark = |d: &Drawn| {
             for x in (d.key.ink.0..d.key.ink.1).filter_map(|x| usize::try_from(x).ok()) {
                 if let Some(c) = changed.get_mut(x) {
@@ -188,7 +220,7 @@ impl Scene {
         for (a, b) in before.lines.iter().zip(&self.lines) {
             match (a, b) {
                 (Some(a), Some(b))
-                    if core::ptr::eq(a.face, b.face) && core::ptr::eq(a.figures, b.figures) && a.baseline == b.baseline =>
+                    if core::ptr::eq(a.face, b.face) && core::ptr::eq(a.figures, b.figures) && a.baseline == b.baseline && a.paint == b.paint =>
                 {
                     let (mut old, mut new) = (before.line(a), self.line(b));
                     loop {
@@ -212,33 +244,45 @@ impl Scene {
         changed
     }
 
-    /// `columns` of `fb` as the glass draws there in `ink` over `background`, put back only on
-    /// the rows a character of this scene or of `before`, the one `fb` holds, covers.
+    /// `columns` of `fb` as the glass draws there, `background` drawing a [`Ground::Ringed`] one;
+    /// put back only on the rows covered by a character of this scene or of `before`, the one `fb`
+    /// holds, or by a fill that differs between them, and on every row without a `before` of the
+    /// same ground.
     pub fn repaint(
         &self,
         fb: &mut [u8],
         mut background: impl FnMut(&mut [u8], Range<i32>, Range<i32>),
         before: Option<&Self>,
         columns: Range<i32>,
-        ink: Abgr2222,
     ) {
         let columns = columns.start.max(0)..columns.end.min(W);
         if columns.is_empty() {
             return;
         }
         let mut rows = Rows::default();
-        match before {
+        match before.filter(|b| b.ground == self.ground) {
             Some(before) => {
+                for (fill, _) in self.moved(before) {
+                    rows.mark(fill.rows.0..fill.rows.1);
+                }
                 before.cover(&columns, &mut rows);
                 self.cover(&columns, &mut rows);
             }
             None => rows.mark(0..H),
         }
         for run in rows.runs() {
-            background(fb, run, columns.clone());
+            match self.ground {
+                Ground::Ringed => background(fb, run.clone(), columns.clone()),
+                Ground::Plain(colour) => crate::glass::blit::fill(fb, run.clone(), columns.clone(), colour.0),
+            }
+            for f in self.fills.iter().flatten() {
+                let within = |a: &Range<i32>, b: (i32, i32)| a.start.max(b.0)..a.end.min(b.1);
+                crate::glass::blit::fill(fb, within(&run, f.rows), within(&columns, f.columns), f.colour.0);
+            }
         }
-        let ramps = Tint::ALL.map(|tint| [1, 2, 3].map(|level| tint.on(ink).shade(Abgr2222::BLACK, level).0));
         for at in self.lines.iter().flatten() {
+            let Paint { ink, ground } = at.paint;
+            let ramps = Tint::ALL.map(|tint| [1, 2, 3].map(|level| tint.on(ink).shade(ground, level).0));
             for d in self.line(at) {
                 let (left, right) = (i32::from(d.key.ink.0), i32::from(d.key.ink.1));
                 if left >= columns.end || right <= columns.start {
@@ -253,7 +297,7 @@ impl Scene {
                     let width = u32::try_from(columns.end - columns.start).unwrap_or(0);
                     let band = Rectangle::new(Point::new(columns.start, 0), Size::new(width, HEIGHT));
                     let mut buf = [0u8; 4];
-                    let style = Style::left(d.key.tint.on(ink), Abgr2222::BLACK);
+                    let style = Style::left(d.key.tint.on(ink), ground);
                     let _ = face.draw(&mut surface.clipped(&band), d.c.encode_utf8(&mut buf), x, at.baseline, style);
                 }
             }

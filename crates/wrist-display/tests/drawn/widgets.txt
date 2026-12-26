@@ -1,0 +1,550 @@
+Left battery 100 Some(true) Some((2, 3)): eb24f9cf884613f0
+Left battery 37 Some(false) Some((2, 3)): c193f65989b9666b
+Left battery 5 None None: 3046e94b5110e9d0
+Left battery in coral on Abgr2222(192): 85a02bf07180c2c4
+Left battery in coral on Abgr2222(255): 1635900ef49d4fb4
+Left battery in distinct on Abgr2222(192): 9ffd8a26d38b89a2
+Left battery in distinct on Abgr2222(255): 5b3161e88643530a
+Left card Alarm Fresh(At(1208)) Normal: 98e8e21da6f8153d
+Left card Alarm Fresh(At(1208)) Notice: 7ea68f0acb2cd18f
+Left card Alarm Gone Normal: 0d951bacf355e2d3
+Left card Alarm Gone Notice: 0d951bacf355e2d3
+Left card Alarm Stale(At(1208), 61) Normal: 62408d095a312223
+Left card Alarm Stale(At(1208), 61) Notice: 62408d095a312223
+Left card Alarm Waiting Normal: ec738ac4de916ebb
+Left card Alarm Waiting Notice: ec738ac4de916ebb
+Left card Battery Fresh(Number(100)) Normal: 7bb6393af4a4e556
+Left card Battery Fresh(Number(100)) Notice: 2f9fb87f248c647b
+Left card Battery Fresh(Number(37)) Normal: a6b31ecf0e45e270
+Left card Battery Fresh(Number(37)) Notice: db538b010863cc89
+Left card Battery Gone Normal: 254596579738b24c
+Left card Battery Gone Notice: 254596579738b24c
+Left card Battery Stale(Number(100), 61) Normal: e0d60c601643e49b
+Left card Battery Stale(Number(100), 61) Notice: e0d60c601643e49b
+Left card Battery Stale(Number(37), 61) Normal: a6c63e3c23881031
+Left card Battery Stale(Number(37), 61) Notice: a6c63e3c23881031
+Left card Battery Waiting Normal: 9eead39720cb7d6d
+Left card Battery Waiting Notice: 9eead39720cb7d6d
+Left card HeartRate Fresh(Number(148)) Normal: 5146d2c47969cdca
+Left card HeartRate Fresh(Number(148)) Notice: b5e615a660f663c7
+Left card HeartRate Fresh(Number(72)) Normal: cbc26fd0c93c3f2f
+Left card HeartRate Fresh(Number(72)) Notice: f6f9efc3a9f0deb6
+Left card HeartRate Gone Normal: 4d885bdc129be9da
+Left card HeartRate Gone Notice: 4d885bdc129be9da
+Left card HeartRate Stale(Number(148), 61) Normal: 81c79d3ecb42da97
+Left card HeartRate Stale(Number(148), 61) Notice: 81c79d3ecb42da97
+Left card HeartRate Stale(Number(72), 61) Normal: 6bae82cf7876eb3a
+Left card HeartRate Stale(Number(72), 61) Notice: 6bae82cf7876eb3a
+Left card HeartRate Waiting Normal: 546aeae16b6b4c9f
+Left card HeartRate Waiting Notice: 546aeae16b6b4c9f
+Left card Number Fresh(Number(9999)) Normal: 6c78a23cf7331f9c
+Left card Number Fresh(Number(9999)) Notice: d619aca7e0be7a2e
+Left card Number Gone Normal: 719825f0e6c41dc3
+Left card Number Gone Notice: 719825f0e6c41dc3
+Left card Number Stale(Number(9999), 61) Normal: e2eadc20815c9272
+Left card Number Stale(Number(9999), 61) Notice: e2eadc20815c9272
+Left card Number Waiting Normal: 22bd2dd5c483a9da
+Left card Number Waiting Notice: 22bd2dd5c483a9da
+Left card Switch Fresh(On(false)) Normal: c5c6541721dcda30
+Left card Switch Fresh(On(false)) Notice: 8d3e2cd31bd55d92
+Left card Switch Fresh(On(true)) Normal: 591d14103296a028
+Left card Switch Fresh(On(true)) Notice: cc742526d407d692
+Left card Switch Gone Normal: de71d34b638629cd
+Left card Switch Gone Notice: de71d34b638629cd
+Left card Switch Stale(On(false), 61) Normal: ba87cd28eecbe2e6
+Left card Switch Stale(On(false), 61) Notice: ba87cd28eecbe2e6
+Left card Switch Stale(On(true), 61) Normal: f9bdc57ca6fe5be6
+Left card Switch Stale(On(true), 61) Notice: f9bdc57ca6fe5be6
+Left card Switch Waiting Normal: b721249c5f1899a8
+Left card Switch Waiting Notice: b721249c5f1899a8
+Left card with a detail Alarm Fresh(At(1208)) Normal: 2d0471edac86acbe
+Left card with a detail Alarm Fresh(At(1208)) Notice: 27a979aee42b123c
+Left card with a detail Alarm Gone Normal: cfd0332d69583427
+Left card with a detail Alarm Gone Notice: cfd0332d69583427
+Left card with a detail Alarm Stale(At(1208), 61) Normal: 0c7b9cb0f00c441f
+Left card with a detail Alarm Stale(At(1208), 61) Notice: 0c7b9cb0f00c441f
+Left card with a detail Alarm Waiting Normal: 8f9a3b806f2a0ab7
+Left card with a detail Alarm Waiting Notice: 8f9a3b806f2a0ab7
+Left card with a detail Battery Fresh(Number(100)) Normal: 7d4703eeb5e80d15
+Left card with a detail Battery Fresh(Number(100)) Notice: 6ae629f9d33fa31f
+Left card with a detail Battery Fresh(Number(37)) Normal: 647233766d9ce233
+Left card with a detail Battery Fresh(Number(37)) Notice: 3e0f03b1eef4cdf5
+Left card with a detail Battery Gone Normal: 0f87f5b6d8a44788
+Left card with a detail Battery Gone Notice: 0f87f5b6d8a44788
+Left card with a detail Battery Stale(Number(100), 61) Normal: 2f591e4c98d0d927
+Left card with a detail Battery Stale(Number(100), 61) Notice: 2f591e4c98d0d927
+Left card with a detail Battery Stale(Number(37), 61) Normal: 5feed7ef0dfda945
+Left card with a detail Battery Stale(Number(37), 61) Notice: 5feed7ef0dfda945
+Left card with a detail Battery Waiting Normal: 29f28a51e5e0aed9
+Left card with a detail Battery Waiting Notice: 29f28a51e5e0aed9
+Left card with a detail HeartRate Fresh(Number(148)) Normal: 04df43dd03bebdc2
+Left card with a detail HeartRate Fresh(Number(148)) Notice: e77470cab283f1ec
+Left card with a detail HeartRate Fresh(Number(72)) Normal: 072b00a3bff1a6b7
+Left card with a detail HeartRate Fresh(Number(72)) Notice: 154b8767ccb28d6d
+Left card with a detail HeartRate Gone Normal: 63f5165a75721fbe
+Left card with a detail HeartRate Gone Notice: 63f5165a75721fbe
+Left card with a detail HeartRate Stale(Number(148), 61) Normal: 14f91fe1e7e242b3
+Left card with a detail HeartRate Stale(Number(148), 61) Notice: 14f91fe1e7e242b3
+Left card with a detail HeartRate Stale(Number(72), 61) Normal: f934bf355643fa66
+Left card with a detail HeartRate Stale(Number(72), 61) Notice: f934bf355643fa66
+Left card with a detail HeartRate Waiting Normal: 4c3d0f51b3c5c86b
+Left card with a detail HeartRate Waiting Notice: 4c3d0f51b3c5c86b
+Left card with a detail Number Fresh(Number(9999)) Normal: 720dff7f01d4b24f
+Left card with a detail Number Fresh(Number(9999)) Notice: dee1ef7e96922d65
+Left card with a detail Number Gone Normal: 787adbd3abf41ae7
+Left card with a detail Number Gone Notice: 787adbd3abf41ae7
+Left card with a detail Number Stale(Number(9999), 61) Normal: b7d4f428f383904e
+Left card with a detail Number Stale(Number(9999), 61) Notice: b7d4f428f383904e
+Left card with a detail Number Waiting Normal: 0fedcf207efc8a46
+Left card with a detail Number Waiting Notice: 0fedcf207efc8a46
+Left card with a detail Switch Fresh(On(false)) Normal: ed15ad23481a99af
+Left card with a detail Switch Fresh(On(false)) Notice: 3b954bfca22e84ad
+Left card with a detail Switch Fresh(On(true)) Normal: ab82aa3ae6dfa20f
+Left card with a detail Switch Fresh(On(true)) Notice: 01fb24b1ce58fb8d
+Left card with a detail Switch Gone Normal: 842f6b8a8031b799
+Left card with a detail Switch Gone Notice: 842f6b8a8031b799
+Left card with a detail Switch Stale(On(false), 61) Normal: 0baae9415041e462
+Left card with a detail Switch Stale(On(false), 61) Notice: 0baae9415041e462
+Left card with a detail Switch Stale(On(true), 61) Normal: a7138bcd5fba1a02
+Left card with a detail Switch Stale(On(true), 61) Notice: a7138bcd5fba1a02
+Left card with a detail Switch Waiting Normal: 58b2816a4af47874
+Left card with a detail Switch Waiting Notice: 58b2816a4af47874
+Left lines Alarm Fresh(At(1208)) Normal: e2f572382fcc60d5
+Left lines Alarm Fresh(At(1208)) Notice: e2f572382fcc60d5
+Left lines Alarm Gone Normal: c6a5a2edd9285ff9
+Left lines Alarm Gone Notice: c6a5a2edd9285ff9
+Left lines Alarm Stale(At(1208), 61) Normal: 0fde0cfe141278ad
+Left lines Alarm Stale(At(1208), 61) Notice: 0fde0cfe141278ad
+Left lines Alarm Waiting Normal: 7257e3d53292c2e9
+Left lines Alarm Waiting Notice: 7257e3d53292c2e9
+Left lines Battery Fresh(Number(100)) Normal: 607c5bfa7dde5377
+Left lines Battery Fresh(Number(100)) Notice: 607c5bfa7dde5377
+Left lines Battery Fresh(Number(37)) Normal: 9963cb1a56d30382
+Left lines Battery Fresh(Number(37)) Notice: 9963cb1a56d30382
+Left lines Battery Gone Normal: a214a3336c722957
+Left lines Battery Gone Notice: a214a3336c722957
+Left lines Battery Stale(Number(100), 61) Normal: 15b0fb2a49976ecb
+Left lines Battery Stale(Number(100), 61) Notice: 15b0fb2a49976ecb
+Left lines Battery Stale(Number(37), 61) Normal: bbb7eb9bf24ad8f4
+Left lines Battery Stale(Number(37), 61) Notice: bbb7eb9bf24ad8f4
+Left lines Battery Waiting Normal: a901c4678cd92006
+Left lines Battery Waiting Notice: a901c4678cd92006
+Left lines HeartRate Fresh(Number(148)) Normal: fa061040a2f4dd4d
+Left lines HeartRate Fresh(Number(148)) Notice: fa061040a2f4dd4d
+Left lines HeartRate Fresh(Number(72)) Normal: b9c794b3fd6dfb3b
+Left lines HeartRate Fresh(Number(72)) Notice: b9c794b3fd6dfb3b
+Left lines HeartRate Gone Normal: 501683dc81acf8ff
+Left lines HeartRate Gone Notice: 501683dc81acf8ff
+Left lines HeartRate Stale(Number(148), 61) Normal: 12d5f42b8ab40208
+Left lines HeartRate Stale(Number(148), 61) Notice: 12d5f42b8ab40208
+Left lines HeartRate Stale(Number(72), 61) Normal: 3116285f1e38de30
+Left lines HeartRate Stale(Number(72), 61) Notice: 3116285f1e38de30
+Left lines HeartRate Waiting Normal: 3c747522564489c2
+Left lines HeartRate Waiting Notice: 3c747522564489c2
+Left lines Number Fresh(Number(9999)) Normal: 1d4fa951fc3348a2
+Left lines Number Fresh(Number(9999)) Notice: 1d4fa951fc3348a2
+Left lines Number Gone Normal: bfdf9628b04a16ff
+Left lines Number Gone Notice: bfdf9628b04a16ff
+Left lines Number Stale(Number(9999), 61) Normal: 33dee6a9d03f2266
+Left lines Number Stale(Number(9999), 61) Notice: 33dee6a9d03f2266
+Left lines Number Waiting Normal: fb3af1a998624ab2
+Left lines Number Waiting Notice: fb3af1a998624ab2
+Left lines Switch Fresh(On(false)) Normal: c204dd87db1fd24a
+Left lines Switch Fresh(On(false)) Notice: c204dd87db1fd24a
+Left lines Switch Fresh(On(true)) Normal: 4bc4c3f3dcb74a43
+Left lines Switch Fresh(On(true)) Notice: 4bc4c3f3dcb74a43
+Left lines Switch Gone Normal: 2531bc1afdece2a9
+Left lines Switch Gone Notice: 2531bc1afdece2a9
+Left lines Switch Stale(On(false), 61) Normal: 38c73fdda3a2be0a
+Left lines Switch Stale(On(false), 61) Notice: 38c73fdda3a2be0a
+Left lines Switch Stale(On(true), 61) Normal: ec1a11da7d21f48b
+Left lines Switch Stale(On(true), 61) Notice: ec1a11da7d21f48b
+Left lines Switch Waiting Normal: 742edad4da899ae0
+Left lines Switch Waiting Notice: 742edad4da899ae0
+Left marks Alarm Fresh(At(1208)) Normal: 0fddd7cb37a3ccc6
+Left marks Alarm Fresh(At(1208)) Notice: 0fddd7cb37a3ccc6
+Left marks Alarm Gone Normal: bb877105dbfee421
+Left marks Alarm Gone Notice: bb877105dbfee421
+Left marks Alarm Stale(At(1208), 61) Normal: 843b231a0afba4a0
+Left marks Alarm Stale(At(1208), 61) Notice: 843b231a0afba4a0
+Left marks Alarm Waiting Normal: bb877105dbfee421
+Left marks Alarm Waiting Notice: bb877105dbfee421
+Left marks Battery Fresh(Number(100)) Normal: ca230f3702c9f169
+Left marks Battery Fresh(Number(100)) Notice: ca230f3702c9f169
+Left marks Battery Fresh(Number(37)) Normal: 20b0d477066e01ad
+Left marks Battery Fresh(Number(37)) Notice: 20b0d477066e01ad
+Left marks Battery Gone Normal: 8c1c1da79df1d07d
+Left marks Battery Gone Notice: 8c1c1da79df1d07d
+Left marks Battery Stale(Number(100), 61) Normal: 202bc5eeed0062f5
+Left marks Battery Stale(Number(100), 61) Notice: 202bc5eeed0062f5
+Left marks Battery Stale(Number(37), 61) Normal: 7107e2c0dbfa39d1
+Left marks Battery Stale(Number(37), 61) Notice: 7107e2c0dbfa39d1
+Left marks Battery Waiting Normal: 8c1c1da79df1d07d
+Left marks Battery Waiting Notice: 8c1c1da79df1d07d
+Left marks HeartRate Fresh(Number(148)) Normal: e0d9d0246b5406f5
+Left marks HeartRate Fresh(Number(148)) Notice: e0d9d0246b5406f5
+Left marks HeartRate Fresh(Number(72)) Normal: 098e798f0ba16e3d
+Left marks HeartRate Fresh(Number(72)) Notice: 098e798f0ba16e3d
+Left marks HeartRate Gone Normal: 5395f6cdbd26240d
+Left marks HeartRate Gone Notice: 5395f6cdbd26240d
+Left marks HeartRate Stale(Number(148), 61) Normal: c039d7200abd9899
+Left marks HeartRate Stale(Number(148), 61) Notice: c039d7200abd9899
+Left marks HeartRate Stale(Number(72), 61) Normal: 801c7c03fdafd381
+Left marks HeartRate Stale(Number(72), 61) Notice: 801c7c03fdafd381
+Left marks HeartRate Waiting Normal: 5395f6cdbd26240d
+Left marks HeartRate Waiting Notice: 5395f6cdbd26240d
+Left marks Number Fresh(Number(9999)) Normal: 83e8fa05567b8ed9
+Left marks Number Fresh(Number(9999)) Notice: 83e8fa05567b8ed9
+Left marks Number Gone Normal: 31be4cc86bf13ce9
+Left marks Number Gone Notice: 31be4cc86bf13ce9
+Left marks Number Stale(Number(9999), 61) Normal: 77e91622c27174b5
+Left marks Number Stale(Number(9999), 61) Notice: 77e91622c27174b5
+Left marks Number Waiting Normal: 31be4cc86bf13ce9
+Left marks Number Waiting Notice: 31be4cc86bf13ce9
+Left marks Switch Fresh(On(false)) Normal: b4b660ff3d684cc9
+Left marks Switch Fresh(On(false)) Notice: b4b660ff3d684cc9
+Left marks Switch Fresh(On(true)) Normal: 0038d66cd90efd81
+Left marks Switch Fresh(On(true)) Notice: 0038d66cd90efd81
+Left marks Switch Gone Normal: 31be4cc86bf13ce9
+Left marks Switch Gone Notice: 31be4cc86bf13ce9
+Left marks Switch Stale(On(false), 61) Normal: 29e2a263f5818d81
+Left marks Switch Stale(On(false), 61) Notice: 29e2a263f5818d81
+Left marks Switch Stale(On(true), 61) Normal: 3e3aa4fcd5ff30ad
+Left marks Switch Stale(On(true), 61) Notice: 3e3aa4fcd5ff30ad
+Left marks Switch Waiting Normal: 31be4cc86bf13ce9
+Left marks Switch Waiting Notice: 31be4cc86bf13ce9
+Left page Alarm Fresh(At(1208)) Normal: 46922eb32c7d6c83
+Left page Alarm Fresh(At(1208)) Notice: 80526306fb7a7c39
+Left page Alarm Gone Normal: 842159dc8acbbbe6
+Left page Alarm Gone Notice: 842159dc8acbbbe6
+Left page Alarm Stale(At(1208), 61) Normal: 89b55f8ba967d42e
+Left page Alarm Stale(At(1208), 61) Notice: 89b55f8ba967d42e
+Left page Alarm Waiting Normal: 131f93b7c6689546
+Left page Alarm Waiting Notice: 131f93b7c6689546
+Left page Battery Fresh(Number(100)) Normal: b1cc5a79de4d7381
+Left page Battery Fresh(Number(100)) Notice: 82bd301abded0ecb
+Left page Battery Fresh(Number(37)) Normal: a947c03b80738f32
+Left page Battery Fresh(Number(37)) Notice: f998b1ff06578980
+Left page Battery Gone Normal: d869de22ee373067
+Left page Battery Gone Notice: d869de22ee373067
+Left page Battery Stale(Number(100), 61) Normal: 6f61a64c3764474c
+Left page Battery Stale(Number(100), 61) Notice: 6f61a64c3764474c
+Left page Battery Stale(Number(37), 61) Normal: a60c1a6f3a849d0b
+Left page Battery Stale(Number(37), 61) Notice: a60c1a6f3a849d0b
+Left page Battery Waiting Normal: c4eac2cedbfad41e
+Left page Battery Waiting Notice: c4eac2cedbfad41e
+Left page HeartRate Fresh(Number(148)) Normal: abec597acc423e6f
+Left page HeartRate Fresh(Number(148)) Notice: a58145051381add5
+Left page HeartRate Fresh(Number(72)) Normal: fb0eb94468dfff17
+Left page HeartRate Fresh(Number(72)) Notice: c2db94ccf0fa179d
+Left page HeartRate Gone Normal: 64d5df33f29ee7a9
+Left page HeartRate Gone Notice: 64d5df33f29ee7a9
+Left page HeartRate Stale(Number(148), 61) Normal: 40df5c892c1e6822
+Left page HeartRate Stale(Number(148), 61) Notice: 40df5c892c1e6822
+Left page HeartRate Stale(Number(72), 61) Normal: 9eea27a7953f947a
+Left page HeartRate Stale(Number(72), 61) Notice: 9eea27a7953f947a
+Left page HeartRate Waiting Normal: 2a4d1471863de374
+Left page HeartRate Waiting Notice: 2a4d1471863de374
+Left page Number Fresh(Number(9999)) Normal: e7316241e06bf3d6
+Left page Number Fresh(Number(9999)) Notice: b57920cd9e88ac78
+Left page Number Gone Normal: f7c1f6583c867ea8
+Left page Number Gone Notice: f7c1f6583c867ea8
+Left page Number Stale(Number(9999), 61) Normal: 597d3dd79d032deb
+Left page Number Stale(Number(9999), 61) Notice: 597d3dd79d032deb
+Left page Number Waiting Normal: 9435ed3a44bc8e01
+Left page Number Waiting Notice: 9435ed3a44bc8e01
+Left page Switch Fresh(On(false)) Normal: 6c097e343f3a2ed6
+Left page Switch Fresh(On(false)) Notice: e09d0ee038d1bb23
+Left page Switch Fresh(On(true)) Normal: 5bbdf8d599ea69d6
+Left page Switch Fresh(On(true)) Notice: d05189819381f623
+Left page Switch Gone Normal: 37fcda703a3ce710
+Left page Switch Gone Notice: 37fcda703a3ce710
+Left page Switch Stale(On(false), 61) Normal: 47e232923de61bdc
+Left page Switch Stale(On(false), 61) Notice: 47e232923de61bdc
+Left page Switch Stale(On(true), 61) Normal: 3796ad33989656dc
+Left page Switch Stale(On(true), 61) Notice: 3796ad33989656dc
+Left page Switch Waiting Normal: 43746f3a69c8cab9
+Left page Switch Waiting Notice: 43746f3a69c8cab9
+Left strip Accept: 2760c8bfd130c3f5
+Left strip Battery: e347696d5e896e15
+Left strip Bell: 7e19836c1aea1085
+Left strip Go: 0d2b14ef1235d345
+Left strip Heart: 4fe53d319ef0bc35
+Left strip Lap: ecb7edd044f52185
+Left strip Menu: 7e1cf2e6cfc87755
+Left strip Open: 1cdc68a8619a42d5
+Right battery 100 Some(true) Some((2, 3)): ff9718fc7af9205a
+Right battery 37 Some(false) Some((2, 3)): efb46dcadfbaefb7
+Right battery 5 None None: 8a84e09b2c902cca
+Right battery in coral on Abgr2222(192): 26b69b3c03f7292e
+Right battery in coral on Abgr2222(255): 83a2bc6d77a0a4d2
+Right battery in distinct on Abgr2222(192): 5ae45d6b949c9e74
+Right battery in distinct on Abgr2222(255): bfde6135c2642668
+Right card Alarm Fresh(At(1208)) Normal: 9b402cb843de0731
+Right card Alarm Fresh(At(1208)) Notice: fab5cf08f8821cff
+Right card Alarm Gone Normal: 18820ddb1d26af03
+Right card Alarm Gone Notice: 18820ddb1d26af03
+Right card Alarm Stale(At(1208), 61) Normal: 04dd5e4ee7e61c23
+Right card Alarm Stale(At(1208), 61) Notice: 04dd5e4ee7e61c23
+Right card Alarm Waiting Normal: 3dde72f4b02345f3
+Right card Alarm Waiting Notice: 3dde72f4b02345f3
+Right card Battery Fresh(Number(100)) Normal: 40bd9992cc695ff4
+Right card Battery Fresh(Number(100)) Notice: e06806d3f02f4d07
+Right card Battery Fresh(Number(37)) Normal: 722818d613045822
+Right card Battery Fresh(Number(37)) Notice: e3f0bc0569841ac1
+Right card Battery Gone Normal: e3c61734ccecc2fc
+Right card Battery Gone Notice: e3c61734ccecc2fc
+Right card Battery Stale(Number(100), 61) Normal: 41241f3523924047
+Right card Battery Stale(Number(100), 61) Notice: 41241f3523924047
+Right card Battery Stale(Number(37), 61) Normal: c3222eacc8d8c181
+Right card Battery Stale(Number(37), 61) Notice: c3222eacc8d8c181
+Right card Battery Waiting Normal: ad9f7a59c948c635
+Right card Battery Waiting Notice: ad9f7a59c948c635
+Right card HeartRate Fresh(Number(148)) Normal: 6038bbf9c1ad5582
+Right card HeartRate Fresh(Number(148)) Notice: 30249a5673f29053
+Right card HeartRate Fresh(Number(72)) Normal: acdcd4ab98f9549f
+Right card HeartRate Fresh(Number(72)) Notice: 34f215f7bf96cfe2
+Right card HeartRate Gone Normal: 3b12d642ad455322
+Right card HeartRate Gone Notice: 3b12d642ad455322
+Right card HeartRate Stale(Number(148), 61) Normal: 13e1836d4f0431f7
+Right card HeartRate Stale(Number(148), 61) Notice: 13e1836d4f0431f7
+Right card HeartRate Stale(Number(72), 61) Normal: 5f2e87d6b98c7e72
+Right card HeartRate Stale(Number(72), 61) Notice: 5f2e87d6b98c7e72
+Right card HeartRate Waiting Normal: f90ba7fbfbdac067
+Right card HeartRate Waiting Notice: f90ba7fbfbdac067
+Right card Number Fresh(Number(9999)) Normal: b76872f239b4d2ee
+Right card Number Fresh(Number(9999)) Notice: c5e699d2ac3554cc
+Right card Number Gone Normal: 68543bd7878733a9
+Right card Number Gone Notice: 68543bd7878733a9
+Right card Number Stale(Number(9999), 61) Normal: 27f4e280a91e49f4
+Right card Number Stale(Number(9999), 61) Notice: 27f4e280a91e49f4
+Right card Number Waiting Normal: f7e3e31859ecd514
+Right card Number Waiting Notice: f7e3e31859ecd514
+Right card Switch Fresh(On(false)) Normal: 109d4b2fb8a28b96
+Right card Switch Fresh(On(false)) Notice: 824a274c7321e75c
+Right card Switch Fresh(On(true)) Normal: 4382c55cdf4f087a
+Right card Switch Fresh(On(true)) Notice: 343472a6983582a0
+Right card Switch Gone Normal: cacad04e0ee1fea7
+Right card Switch Gone Notice: cacad04e0ee1fea7
+Right card Switch Stale(On(false), 61) Normal: c3585a645dd12094
+Right card Switch Stale(On(false), 61) Notice: c3585a645dd12094
+Right card Switch Stale(On(true), 61) Normal: a5b041bc74b493d8
+Right card Switch Stale(On(true), 61) Notice: a5b041bc74b493d8
+Right card Switch Waiting Normal: c5235f6b7e018c9e
+Right card Switch Waiting Notice: c5235f6b7e018c9e
+Right card with a detail Alarm Fresh(At(1208)) Normal: 9157ff780f917e78
+Right card with a detail Alarm Fresh(At(1208)) Notice: 5d073f5b2fcb968c
+Right card with a detail Alarm Gone Normal: bfa83c609fd6a4f7
+Right card with a detail Alarm Gone Notice: bfa83c609fd6a4f7
+Right card with a detail Alarm Stale(At(1208), 61) Normal: ab2ce8c3e75d1d1f
+Right card with a detail Alarm Stale(At(1208), 61) Notice: ab2ce8c3e75d1d1f
+Right card with a detail Alarm Waiting Normal: e6fe79fa3bbcf64f
+Right card with a detail Alarm Waiting Notice: e6fe79fa3bbcf64f
+Right card with a detail Battery Fresh(Number(100)) Normal: 307201536f37e725
+Right card with a detail Battery Fresh(Number(100)) Notice: a291e3f325ce945b
+Right card with a detail Battery Fresh(Number(37)) Normal: d28ac7a282d50e77
+Right card with a detail Battery Fresh(Number(37)) Notice: c46c959d64bec97d
+Right card with a detail Battery Gone Normal: aaae261ac479b8b0
+Right card with a detail Battery Gone Notice: aaae261ac479b8b0
+Right card with a detail Battery Stale(Number(100), 61) Normal: 8ce952549accc4ab
+Right card with a detail Battery Stale(Number(100), 61) Notice: 8ce952549accc4ab
+Right card with a detail Battery Stale(Number(37), 61) Normal: e863037633267ae5
+Right card with a detail Battery Stale(Number(37), 61) Notice: e863037633267ae5
+Right card with a detail Battery Waiting Normal: 4d59d414a5561ad9
+Right card with a detail Battery Waiting Notice: 4d59d414a5561ad9
+Right card with a detail HeartRate Fresh(Number(148)) Normal: a78b011e313f1910
+Right card with a detail HeartRate Fresh(Number(148)) Notice: 8528da0203fd0f9c
+Right card with a detail HeartRate Fresh(Number(72)) Normal: a95c1734ad72923d
+Right card with a detail HeartRate Fresh(Number(72)) Notice: e77a2a433b54ba35
+Right card with a detail HeartRate Gone Normal: 3de686a6b05fcc8e
+Right card with a detail HeartRate Gone Notice: 3de686a6b05fcc8e
+Right card with a detail HeartRate Stale(Number(148), 61) Normal: 20353055c4deb093
+Right card with a detail HeartRate Stale(Number(148), 61) Notice: 20353055c4deb093
+Right card with a detail HeartRate Stale(Number(72), 61) Normal: fb89ab153fb5b58e
+Right card with a detail HeartRate Stale(Number(72), 61) Notice: fb89ab153fb5b58e
+Right card with a detail HeartRate Waiting Normal: b5bea257efd0c94b
+Right card with a detail HeartRate Waiting Notice: b5bea257efd0c94b
+Right card with a detail Number Fresh(Number(9999)) Normal: ed80c55a407609ab
+Right card with a detail Number Fresh(Number(9999)) Notice: 5f4c45d429ca8e2b
+Right card with a detail Number Gone Normal: a89aabaae2828045
+Right card with a detail Number Gone Notice: a89aabaae2828045
+Right card with a detail Number Stale(Number(9999), 61) Normal: aa163fa9ee12ce70
+Right card with a detail Number Stale(Number(9999), 61) Notice: aa163fa9ee12ce70
+Right card with a detail Number Waiting Normal: 2f4ac9919e7f5918
+Right card with a detail Number Waiting Notice: 2f4ac9919e7f5918
+Right card with a detail Switch Fresh(On(false)) Normal: b912f111ab97dfef
+Right card with a detail Switch Fresh(On(false)) Notice: e0d4063d6936691f
+Right card with a detail Switch Fresh(On(true)) Normal: f9b7b02fbde71ae3
+Right card with a detail Switch Fresh(On(true)) Notice: 1d480afc31f72d03
+Right card with a detail Switch Gone Normal: c4603af611cd7ae3
+Right card with a detail Switch Gone Notice: c4603af611cd7ae3
+Right card with a detail Switch Stale(On(false), 61) Normal: 85f869782af1f850
+Right card with a detail Switch Stale(On(false), 61) Notice: 85f869782af1f850
+Right card with a detail Switch Stale(On(true), 61) Normal: 39bb9286272b581c
+Right card with a detail Switch Stale(On(true), 61) Notice: 39bb9286272b581c
+Right card with a detail Switch Waiting Normal: c82fe6e893974c22
+Right card with a detail Switch Waiting Notice: c82fe6e893974c22
+Right lines Alarm Fresh(At(1208)) Normal: c39efed4d2fd8b09
+Right lines Alarm Fresh(At(1208)) Notice: c39efed4d2fd8b09
+Right lines Alarm Gone Normal: 76bca1f437add139
+Right lines Alarm Gone Notice: 76bca1f437add139
+Right lines Alarm Stale(At(1208), 61) Normal: 23c80f3e77d32481
+Right lines Alarm Stale(At(1208), 61) Notice: 23c80f3e77d32481
+Right lines Alarm Waiting Normal: 390cc1fff15a0de1
+Right lines Alarm Waiting Notice: 390cc1fff15a0de1
+Right lines Battery Fresh(Number(100)) Normal: 31cbde7eef72e2d1
+Right lines Battery Fresh(Number(100)) Notice: 31cbde7eef72e2d1
+Right lines Battery Fresh(Number(37)) Normal: 758a24a284f914b6
+Right lines Battery Fresh(Number(37)) Notice: 758a24a284f914b6
+Right lines Battery Gone Normal: 7b3ef1728ce12373
+Right lines Battery Gone Notice: 7b3ef1728ce12373
+Right lines Battery Stale(Number(100), 61) Normal: d10d37e94ed1fc23
+Right lines Battery Stale(Number(100), 61) Notice: d10d37e94ed1fc23
+Right lines Battery Stale(Number(37), 61) Normal: 746f19746f2225a0
+Right lines Battery Stale(Number(37), 61) Notice: 746f19746f2225a0
+Right lines Battery Waiting Normal: fc82f627e041ab22
+Right lines Battery Waiting Notice: fc82f627e041ab22
+Right lines HeartRate Fresh(Number(148)) Normal: f7d7247cbc48d2d1
+Right lines HeartRate Fresh(Number(148)) Notice: f7d7247cbc48d2d1
+Right lines HeartRate Fresh(Number(72)) Normal: 555ab8c6557daef5
+Right lines HeartRate Fresh(Number(72)) Notice: 555ab8c6557daef5
+Right lines HeartRate Gone Normal: a5d99ce5069ce1f5
+Right lines HeartRate Gone Notice: a5d99ce5069ce1f5
+Right lines HeartRate Stale(Number(148), 61) Normal: ad7e184caea38ae6
+Right lines HeartRate Stale(Number(148), 61) Notice: ad7e184caea38ae6
+Right lines HeartRate Stale(Number(72), 61) Normal: 1fe40adf71d6a362
+Right lines HeartRate Stale(Number(72), 61) Notice: 1fe40adf71d6a362
+Right lines HeartRate Waiting Normal: 4ac19d97f3244f88
+Right lines HeartRate Waiting Notice: 4ac19d97f3244f88
+Right lines Number Fresh(Number(9999)) Normal: fc03bd3af180ae98
+Right lines Number Fresh(Number(9999)) Notice: fc03bd3af180ae98
+Right lines Number Gone Normal: be9b06a7850df90d
+Right lines Number Gone Notice: be9b06a7850df90d
+Right lines Number Stale(Number(9999), 61) Normal: 52f309a96437933c
+Right lines Number Stale(Number(9999), 61) Notice: 52f309a96437933c
+Right lines Number Waiting Normal: f3957c2cacd3e890
+Right lines Number Waiting Notice: f3957c2cacd3e890
+Right lines Switch Fresh(On(false)) Normal: d721a9cf016c3820
+Right lines Switch Fresh(On(false)) Notice: d721a9cf016c3820
+Right lines Switch Fresh(On(true)) Normal: 774473990df43687
+Right lines Switch Fresh(On(true)) Notice: 774473990df43687
+Right lines Switch Gone Normal: bd053d13edb9c73f
+Right lines Switch Gone Notice: bd053d13edb9c73f
+Right lines Switch Stale(On(false), 61) Normal: bdf9bc9229427dc8
+Right lines Switch Stale(On(false), 61) Notice: bdf9bc9229427dc8
+Right lines Switch Stale(On(true), 61) Normal: 9f81f46509a43e6f
+Right lines Switch Stale(On(true), 61) Notice: 9f81f46509a43e6f
+Right lines Switch Waiting Normal: 3174b2b60509ac92
+Right lines Switch Waiting Notice: 3174b2b60509ac92
+Right marks Alarm Fresh(At(1208)) Normal: 91e596b8d3b9420a
+Right marks Alarm Fresh(At(1208)) Notice: 91e596b8d3b9420a
+Right marks Alarm Gone Normal: b622114cd77a64ad
+Right marks Alarm Gone Notice: b622114cd77a64ad
+Right marks Alarm Stale(At(1208), 61) Normal: 512aa1ed0491ab00
+Right marks Alarm Stale(At(1208), 61) Notice: 512aa1ed0491ab00
+Right marks Alarm Waiting Normal: b622114cd77a64ad
+Right marks Alarm Waiting Notice: b622114cd77a64ad
+Right marks Battery Fresh(Number(100)) Normal: 66c8db4f26d6d151
+Right marks Battery Fresh(Number(100)) Notice: 66c8db4f26d6d151
+Right marks Battery Fresh(Number(37)) Normal: 4bf06d6a694d0c49
+Right marks Battery Fresh(Number(37)) Notice: 4bf06d6a694d0c49
+Right marks Battery Gone Normal: a15709f80fd4f3fd
+Right marks Battery Gone Notice: a15709f80fd4f3fd
+Right marks Battery Stale(Number(100), 61) Normal: 30b6b7c6d2fdbea9
+Right marks Battery Stale(Number(100), 61) Notice: 30b6b7c6d2fdbea9
+Right marks Battery Stale(Number(37), 61) Normal: b4a814e00b46fed9
+Right marks Battery Stale(Number(37), 61) Notice: b4a814e00b46fed9
+Right marks Battery Waiting Normal: a15709f80fd4f3fd
+Right marks Battery Waiting Notice: a15709f80fd4f3fd
+Right marks HeartRate Fresh(Number(148)) Normal: 96a03cf128a32bc9
+Right marks HeartRate Fresh(Number(148)) Notice: 96a03cf128a32bc9
+Right marks HeartRate Fresh(Number(72)) Normal: 97d01be72c8f0aa5
+Right marks HeartRate Fresh(Number(72)) Notice: 97d01be72c8f0aa5
+Right marks HeartRate Gone Normal: c06cfc30d908e205
+Right marks HeartRate Gone Notice: c06cfc30d908e205
+Right marks HeartRate Stale(Number(148), 61) Normal: b26bca416c822ad9
+Right marks HeartRate Stale(Number(148), 61) Notice: b26bca416c822ad9
+Right marks HeartRate Stale(Number(72), 61) Normal: 480f60df465a033d
+Right marks HeartRate Stale(Number(72), 61) Notice: 480f60df465a033d
+Right marks HeartRate Waiting Normal: c06cfc30d908e205
+Right marks HeartRate Waiting Notice: c06cfc30d908e205
+Right marks Number Fresh(Number(9999)) Normal: 78ab9e9a999dd749
+Right marks Number Fresh(Number(9999)) Notice: 78ab9e9a999dd749
+Right marks Number Gone Normal: 8c75f36c462ec939
+Right marks Number Gone Notice: 8c75f36c462ec939
+Right marks Number Stale(Number(9999), 61) Normal: a8dc4b7968766a29
+Right marks Number Stale(Number(9999), 61) Notice: a8dc4b7968766a29
+Right marks Number Waiting Normal: 8c75f36c462ec939
+Right marks Number Waiting Notice: 8c75f36c462ec939
+Right marks Switch Fresh(On(false)) Normal: d951200fb28893b9
+Right marks Switch Fresh(On(false)) Notice: d951200fb28893b9
+Right marks Switch Fresh(On(true)) Normal: 407416d11d81ac2d
+Right marks Switch Fresh(On(true)) Notice: 407416d11d81ac2d
+Right marks Switch Gone Normal: 8c75f36c462ec939
+Right marks Switch Gone Notice: 8c75f36c462ec939
+Right marks Switch Stale(On(false), 61) Normal: 899aad3379b8529d
+Right marks Switch Stale(On(false), 61) Notice: 899aad3379b8529d
+Right marks Switch Stale(On(true), 61) Normal: ee4fea0a9a7b9c3d
+Right marks Switch Stale(On(true), 61) Notice: ee4fea0a9a7b9c3d
+Right marks Switch Waiting Normal: 8c75f36c462ec939
+Right marks Switch Waiting Notice: 8c75f36c462ec939
+Right page Alarm Fresh(At(1208)) Normal: 4589fc4dd4204177
+Right page Alarm Fresh(At(1208)) Notice: c1b57e987d8088e7
+Right page Alarm Gone Normal: 1caca5bc35507ef4
+Right page Alarm Gone Notice: 1caca5bc35507ef4
+Right page Alarm Stale(At(1208), 61) Normal: f5e5e453cadc0e10
+Right page Alarm Stale(At(1208), 61) Notice: f5e5e453cadc0e10
+Right page Alarm Waiting Normal: 6701b2a50e855f24
+Right page Alarm Waiting Notice: 6701b2a50e855f24
+Right page Battery Fresh(Number(100)) Normal: a025da05ff0a7811
+Right page Battery Fresh(Number(100)) Notice: 9eeabcb37d42189d
+Right page Battery Fresh(Number(37)) Normal: 4a99c0db486677a6
+Right page Battery Fresh(Number(37)) Notice: 2ff6d101ed764e06
+Right page Battery Gone Normal: e106a0002559cef9
+Right page Battery Gone Notice: e106a0002559cef9
+Right page Battery Stale(Number(100), 61) Normal: 332657de6edd443a
+Right page Battery Stale(Number(100), 61) Notice: 332657de6edd443a
+Right page Battery Stale(Number(37), 61) Normal: 810dc0fd8e518745
+Right page Battery Stale(Number(37), 61) Notice: 810dc0fd8e518745
+Right page Battery Waiting Normal: 3677dbf2a4670efc
+Right page Battery Waiting Notice: 3677dbf2a4670efc
+Right page HeartRate Fresh(Number(148)) Normal: fb35eaa7555c48f7
+Right page HeartRate Fresh(Number(148)) Notice: afcc42b372a69a67
+Right page HeartRate Fresh(Number(72)) Normal: 77405453dd72a1e7
+Right page HeartRate Fresh(Number(72)) Notice: 3c66aedea7159017
+Right page HeartRate Gone Normal: cecb483bd57d2563
+Right page HeartRate Gone Notice: cecb483bd57d2563
+Right page HeartRate Stale(Number(148), 61) Normal: 4f52c2c7b6eaff90
+Right page HeartRate Stale(Number(148), 61) Notice: 4f52c2c7b6eaff90
+Right page HeartRate Stale(Number(72), 61) Normal: 4ef85e614198b5a0
+Right page HeartRate Stale(Number(72), 61) Notice: 4ef85e614198b5a0
+Right page HeartRate Waiting Normal: 6d2bfa4dcb49cc92
+Right page HeartRate Waiting Notice: 6d2bfa4dcb49cc92
+Right page Number Fresh(Number(9999)) Normal: a21395ab52df58a8
+Right page Number Fresh(Number(9999)) Notice: 3b6fcdd6be2dc26c
+Right page Number Gone Normal: 0e42c77de36561b4
+Right page Number Gone Notice: 0e42c77de36561b4
+Right page Number Stale(Number(9999), 61) Normal: 44586b01d1ab246f
+Right page Number Stale(Number(9999), 61) Notice: 44586b01d1ab246f
+Right page Number Waiting Normal: 525225357ebe3125
+Right page Number Waiting Notice: 525225357ebe3125
+Right page Switch Fresh(On(false)) Normal: 2a5e35b95743084c
+Right page Switch Fresh(On(false)) Notice: e45c5b3fb0225a99
+Right page Switch Fresh(On(true)) Normal: b58dd4061465bf1c
+Right page Switch Fresh(On(true)) Notice: dd1dd1bb887a0d49
+Right page Switch Gone Normal: e5e7994f4736d138
+Right page Switch Gone Notice: e5e7994f4736d138
+Right page Switch Stale(On(false), 61) Normal: 650ae41ff9387682
+Right page Switch Stale(On(false), 61) Notice: 650ae41ff9387682
+Right page Switch Stale(On(true), 61) Normal: dfcc291bc2d33e52
+Right page Switch Stale(On(true), 61) Notice: dfcc291bc2d33e52
+Right page Switch Waiting Normal: 149baf20731676e1
+Right page Switch Waiting Notice: 149baf20731676e1
+Right strip Accept: 2b90744a06612315
+Right strip Battery: 41b49eed5db97655
+Right strip Bell: 8875d9a652f79a45
+Right strip Go: 80e6ea46d7f968a5
+Right strip Heart: b1814726ff899d55
+Right strip Lap: 62657176c3fab635
+Right strip Menu: dabdd6a04d6d7755
+Right strip Open: b44ca5bf22d845d5

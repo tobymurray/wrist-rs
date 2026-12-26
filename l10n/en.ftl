@@ -54,19 +54,6 @@ alarms-select-next = Select: next
 alarms-hold-minute = hold: 1 min
 alarms-select-saves = Select saves
 
-## Battery
-
-# The page's title, in capitals like the English.
-battery-title = BATTERY
-# The cell's voltage in millivolts.
-battery-cell-mv = { $mv } mV
-# Before the first reading, its four digits as figure dashes.
-battery-cell-unset = ‒‒‒‒ mV
-# What is charging the watch, or that nothing is.
-battery-input-usb = input USB
-battery-input-cell = input cell
-battery-input-unknown = input ?
-
 ## System
 
 # The page's title, in capitals like the other pages'.
@@ -292,3 +279,33 @@ restarting-let-go = let go to cancel
 restarting = Restarting
 restarting-keep-holding = for USB mode, hold top-right
 restarting-keep-holding-turned = for USB mode, hold bottom-left
+
+# What each thing the watch knows is called.
+record-battery = battery
+record-heart-rate = heart rate
+record-next-alarm = next alarm
+record-bluetooth = Bluetooth
+record-satellites = satellites
+# Under a charge's figure, and under a heart rate's.
+record-percent = % charged
+record-bpm = bpm
+# The same in a line, the figure with it.
+record-in-percent = { $n } %
+record-in-bpm = { $n } bpm
+record-on = on
+record-off = off
+# How old a value is once it is no longer current: seconds, minutes or hours.
+record-seconds-old = { $n } s old
+record-minutes-old = { $n } min old
+record-hours-old = { $n } h old
+# In place of a value: none known, or one being looked for.
+record-none = no reading
+record-no-alarm = none set
+record-waiting = waiting
+# A charge running low.
+record-low = low
+# What the watch runs on, under its charge.
+battery-on-usb = on USB
+battery-on-cell = on battery
+# The cell's voltage in millivolts.
+battery-cell-mv = { $mv } mV

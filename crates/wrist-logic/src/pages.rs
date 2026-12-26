@@ -64,7 +64,7 @@ pub enum Page {
     #[default]
     Face,
     Alarms,
-    /// The charge, the cell's voltage and the input.
+    /// The charge and what the watch runs on.
     Battery,
     /// The radio, its pairing prompt, and the switch.
     Bluetooth,

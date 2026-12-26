@@ -17,6 +17,8 @@ use wrist_logic::alarm_editor::{Choice, Field, Rows, Shown, View};
 use wrist_logic::gnss::State as Gnss;
 use wrist_logic::pages::{Kind, LogicalButton, Target, Withheld};
 use wrist_logic::picker::{window_start, ROWS};
+use wrist_logic::power::ChargeNow;
+use wrist_logic::record::Record;
 use wrist_logic::time::alarms::{Alarm, Days};
 use wrist_logic::wear::{PhysicalButton, WearOrientation};
 use wrist_logic::workout::{Refusal, RowerState};
@@ -25,9 +27,11 @@ use crate::glass::peers::{phone_link, Reading, Row, Sensor};
 use crate::glass::symbols::{symbol, Mark, Shape, Symbol, RECORDING};
 
 use crate::glass::scene::Scene;
+use crate::glass::scheme::Place;
+use crate::glass::sheet::{Look, Sheet};
 use crate::glass::switch::Switch;
-use crate::glass::text::{fits, Font, Glass, Line, Overflow, Tint};
-use crate::glass::{ring, HEIGHT, RING_COLOR, RING_RUNS, WIDTH};
+use crate::glass::text::{fits, Font, Glass, Ground, Line, Overflow, Tint};
+use crate::glass::{blit, ring, widgets, HEIGHT, RING_COLOR, RING_RUNS, WIDTH};
 
 #[allow(clippy::cast_possible_wrap)]
 const W: i32 = WIDTH as i32;
@@ -87,7 +91,8 @@ pub const ATKINSON: Faces = Faces {
 
 pub const FACES: &Faces = &ATKINSON;
 
-/// Bit `i` set when line `i` of a [`compose`] was cut; 0 when none was.
+/// Bit `i` set when line `i` of a [`compose`] was cut, the last bit for the eighth or any after; 0
+/// when none was.
 pub type Short = u8;
 
 struct Builder {
@@ -184,13 +189,15 @@ pub fn compose(status: &Status, locale: &Locale, faces: &Faces) -> (Glass, Short
     (b.glass, b.short)
 }
 
-/// What the battery page shows; `None` for a reading not yet made.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Battery {
-    pub soc_pct: Option<u8>,
-    pub cell_mv: Option<u32>,
-    /// True on USB or another external input, false on the cell.
-    pub external: Option<bool>,
+/// The battery's glance: `at` its place among the glances, `external` true on USB or another
+/// external input.
+#[must_use]
+pub fn compose_battery(charge: ChargeNow, external: Option<bool>, at: Option<(usize, usize)>, look: Look) -> (Glass, Short) {
+    let mut sheet = Sheet::new(look);
+    sheet.strip(Place::Glances, None, at, None);
+    let runs_on = external.map(|usb| if usb { Msg::BatteryOnUsb } else { Msg::BatteryOnCell });
+    widgets::card(&mut sheet, &Record::battery(charge), runs_on);
+    sheet.done()
 }
 
 /// What the about page shows: the image's version, build ID and CRC.
@@ -204,9 +211,6 @@ pub struct About<'a> {
 }
 
 const TITLE: i32 = 79;
-const BATT_PCT: i32 = 123;
-const BATT_MV: i32 = 157;
-const BATT_INPUT: i32 = 185;
 const ABOUT_NAME: i32 = 109;
 const ABOUT_VERSION: i32 = 137;
 const ABOUT_BUILD: i32 = 160;
@@ -214,29 +218,6 @@ const ABOUT_SUFFIX: i32 = 180;
 const ABOUT_CRC: i32 = 202;
 /// A firmware hash's hex digits.
 pub const ID_CHARS: usize = 12;
-
-/// The charge, the cell's voltage and the input.
-#[must_use]
-pub fn compose_battery(battery: &Battery, locale: &Locale, faces: &Faces) -> (Glass, Short) {
-    let mut b = Builder::new();
-    b.at(faces.words, TITLE, |l| locale.message(l, Msg::BatteryTitle));
-    b.at(faces.charge, BATT_PCT, |l| push_percent(l, locale, battery.soc_pct));
-    b.at(faces.words, BATT_MV, |l| match battery.cell_mv {
-        Some(mv) => locale.message(l, Msg::BatteryCellMv { mv }),
-        None => locale.message(l, Msg::BatteryCellUnset),
-    });
-    b.at(faces.words, BATT_INPUT, |l| {
-        locale.message(
-            l,
-            match battery.external {
-                Some(true) => Msg::BatteryInputUsb,
-                Some(false) => Msg::BatteryInputCell,
-                None => Msg::BatteryInputUnknown,
-            },
-        )
-    });
-    (b.glass, b.short)
-}
 
 /// The version, and the build ID in upper case; a suffix after the ID's first twelve characters
 /// goes on a line of its own, and the CRC on the next.
@@ -958,14 +939,9 @@ fn days_name(days: Days) -> Msg {
     }
 }
 
-fn alarm_clock(at: u16) -> Clock {
-    let part = |n| u8::try_from(n).unwrap_or(0);
-    Clock { h: part(at / 60), m: part(at % 60), s: 0 }
-}
-
 /// An alarm's time, and its days or that it is off.
 fn push_alarm(l: &mut Line, locale: &Locale, alarm: Alarm) -> Result<(), Overflow> {
-    locale.time(l, alarm_clock(alarm.at))?;
+    locale.time(l, Clock::at(alarm.at))?;
     l.push_verbatim(" ")?;
     locale.message(l, if alarm.on { days_name(alarm.days) } else { Msg::AlarmsOff })
 }
@@ -1014,7 +990,7 @@ pub fn compose_alarm_editor(view: &View, locale: &Locale, faces: &Faces) -> (Gla
             b.at(faces.id, PICKER_HINT, |l| locale.message(l, minutes.map_or(Msg::PickerSelectChooses, rings_in)));
         }
         View::Chosen(alarm, chosen) => {
-            b.at(faces.words, TITLE, |l| locale.time(l, alarm_clock(alarm.at)));
+            b.at(faces.words, TITLE, |l| locale.time(l, Clock::at(alarm.at)));
             for (choice, baseline) in Choice::ALL.into_iter().zip(PICKER_ROW) {
                 let msg = match choice {
                     Choice::Turn if alarm.on => Msg::AlarmsTurnOff,
@@ -1031,7 +1007,7 @@ pub fn compose_alarm_editor(view: &View, locale: &Locale, faces: &Faces) -> (Gla
             b.at(faces.time, ALARM_TIME, |l| {
                 locale.time.iter().try_for_each(|piece| {
                     let set = matches!((piece, draft.field), (TimePiece::Hour, Field::Hour) | (TimePiece::Minute, Field::Minute));
-                    if set { piece.write(l, alarm_clock(draft.at)) } else { l.dimmed(|l| piece.write(l, alarm_clock(draft.at))) }
+                    if set { piece.write(l, Clock::at(draft.at)) } else { l.dimmed(|l| piece.write(l, Clock::at(draft.at))) }
                 })
             });
             b.at(faces.words, ALARM_DAYS, |l| {
@@ -1091,6 +1067,12 @@ fn push_upper(line: &mut Line, s: &str) -> Result<(), Overflow> {
 pub fn render(fb: &mut [u8], glass: &Glass) -> bool {
     if !backdrop(fb, glass.switch()) {
         return false;
+    }
+    if let Ground::Plain(colour) = glass.ground() {
+        blit::fill(fb, 0..H, 0..W, colour.0);
+    }
+    for f in glass.fills().iter().flatten() {
+        blit::fill(fb, f.rows.0..f.rows.1, f.columns.0..f.columns.1, f.colour.0);
     }
     (0..glass.len()).all(|i| draw_line(fb, glass, i))
 }
@@ -1160,12 +1142,12 @@ pub fn draw_line(fb: &mut [u8], glass: &Glass, i: usize) -> bool {
     true
 }
 
-/// [`Scene::repaint`] in white over [`backdrop`]; false for a buffer of the wrong size.
+/// [`Scene::repaint`] over [`backdrop`]; false for a buffer of the wrong size.
 pub fn repaint(fb: &mut [u8], scene: &Scene, before: Option<&Scene>, columns: Range<i32>, switch: Option<Switch>) -> bool {
     if fb.len() != (WIDTH * HEIGHT) as usize {
         return false;
     }
-    scene.repaint(fb, |fb, rows, columns| backdrop_in(fb, switch, rows, columns), before, columns, Abgr2222::WHITE);
+    scene.repaint(fb, |fb, rows, columns| backdrop_in(fb, switch, rows, columns), before, columns);
     true
 }
 

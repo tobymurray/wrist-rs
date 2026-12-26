@@ -1,17 +1,20 @@
 //! Repainting the columns that changed leaves the frame a full render draws, whatever was there.
 
 use wrist_ble::policy::phone::Ask;
+use wrist_logic::power::ChargeNow;
 use wrist_logic::alarm_editor::{Choice, Draft, Field, ListRow, Rows, View};
 use wrist_logic::time::alarms::{Alarm, Alarms, Days};
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_alarm_editor, compose_alarms, compose_battery, compose_bluetooth, compose_sports, compose_system, render, repaint, About, Battery, Bluetooth, Clock, Date, Faces,
+    compose, compose_about, compose_alarm_editor, compose_alarms, compose_battery, compose_bluetooth, compose_sports, compose_system, render, repaint, About, Bluetooth, Clock, Date, Faces,
     Status, ATKINSON, BUILT_IN, EN_GB, POPPINS,
 };
 use wrist_display::glass::scene::Scene;
+use wrist_display::glass::scheme::{Paint, CORAL};
+use wrist_display::glass::sheet::{Look, Side, SMALL, TITLE};
 use wrist_logic::pages::Kind;
 use wrist_logic::wear::WearOrientation;
 use wrist_display::glass::stress::{compose_stress, Stress};
-use wrist_display::glass::text::{strips, Glass, Line};
+use wrist_display::glass::text::{strips, Across, Fill, Glass, Line, MAX_GLYPHS};
 use wrist_display::glass::{HEIGHT, WIDTH};
 
 const W: usize = WIDTH as usize;
@@ -111,9 +114,6 @@ fn every_charge_up_and_down() {
         let down = (0..=u8::MAX).rev().map(|p| face(faces, 9, 41, 27, Some(p)));
         let frames: Vec<_> = up.chain([face(faces, 9, 41, 27, None)]).chain(down).collect();
         walk(faces.name, &frames);
-        let battery = |mv| compose_battery(&Battery { soc_pct: Some(87), cell_mv: mv, external: Some(false) }, &EN_GB, faces).0;
-        let frames: Vec<_> = (2900..4500).step_by(7).map(Some).chain([None, Some(65_535), Some(0)]).map(battery).collect();
-        walk(faces.name, &frames);
     }
 }
 
@@ -124,8 +124,8 @@ fn between_every_page_and_locale() {
         for l in BUILT_IN {
             frames.push(compose(&Status::default(), l, faces).0);
             frames.push(compose(&Status { clock: Some(Clock { h: 23, m: 59, s: 0 }), date: Some(Date { year: 2026, month: 9, day: 30 }), soc_pct: Some(100), ..Status::default() }, l, faces).0);
-            frames.push(compose_battery(&Battery { soc_pct: Some(5), cell_mv: Some(3412), external: Some(true) }, l, faces).0);
-            frames.push(compose_battery(&Battery::default(), l, faces).0);
+            frames.push(compose_battery(ChargeNow::of(5), Some(true), Some((2, 3)), Look::new(Side::Right, l)).0);
+            frames.push(compose_battery(ChargeNow::default(), None, None, Look::new(Side::Left, l)).0);
             for wear in WearOrientation::ALL {
                 frames.push(compose_system(wear, l, faces).0);
             }
@@ -230,5 +230,81 @@ fn the_bluetooth_page_through_every_state_and_back() {
         frames.push(bt(PhoneStatus::Off, 4));
         frames.push(face(faces, 9, 41, 27, Some(87)));
         walk(faces.name, &frames);
+    }
+}
+
+/// The same words lower, or in another ink, are repainted, and so is the ground under fills that
+/// are the same on both; a fill that only grew or shrank is repainted only where it did.
+#[test]
+fn what_differs_by_one_thing_is_repainted() {
+    const COLUMNS: (i32, i32) = (60, 160);
+    let glass = |paint: Paint, baseline, columns, words| {
+        let mut g = Glass::plain(paint.ground);
+        g.fill(Fill { columns, rows: (100, 120), colour: CORAL.glances.ground }).unwrap();
+        let mut line = Line::new();
+        line.push_verbatim(words).unwrap();
+        g.place(SMALL, baseline, (Across::Middle(120), paint), &line, (0..240, 5)).unwrap();
+        g
+    };
+    let base = CORAL.base;
+    let first = glass(base, 80, COLUMNS, "same");
+    let inked = Paint { ink: CORAL.glances.ground, ..base };
+    for other in [glass(base, 90, COLUMNS, "same"), glass(inked, 80, COLUMNS, "same"), glass(base.reversed(), 80, COLUMNS, "same"), glass(base, 80, COLUMNS, "other")] {
+        walk("one thing", &[first, other, first]);
+    }
+    for columns in [(60, 150), (70, 160)] {
+        let shorter = glass(base, 80, columns, "same");
+        walk("a level", &[first, shorter, first]);
+        assert_eq!(shorter.changed_columns(Some(&first)).iter().filter(|c| **c).count(), 10, "{columns:?}");
+    }
+}
+
+#[test]
+fn a_glass_is_another_if_any_one_thing_of_a_line_is() {
+    let of = |font, baseline, across, paint, words| {
+        let (mut g, mut line) = (Glass::plain(CORAL.base.ground), Line::new());
+        line.push_verbatim(words).unwrap();
+        g.place(font, baseline, (across, paint), &line, (0..240, 5)).unwrap();
+        g
+    };
+    let (middle, base) = (Across::Middle(120), CORAL.base);
+    let one = of(SMALL, 120, middle, base, "one");
+    assert_eq!(one, of(SMALL, 120, middle, base, "one"));
+    for other in [
+        of(TITLE, 120, middle, base, "one"),
+        of(SMALL, 121, middle, base, "one"),
+        of(SMALL, 120, Across::Middle(121), base, "one"),
+        of(SMALL, 120, middle, base.reversed(), "one"),
+        of(SMALL, 120, middle, base, "two"),
+    ] {
+        assert_ne!(one, other);
+    }
+}
+
+#[test]
+fn a_glass_holds_so_many_characters_and_no_more() {
+    let line = |n| {
+        let mut line = Line::new();
+        line.push_verbatim(&"i".repeat(n)).unwrap();
+        line
+    };
+    let place = |g: &mut Glass, n| g.place(SMALL, 120, (Across::Middle(120), CORAL.base), &line(n), (0..240, 5)).is_ok();
+    let put = |g: &mut Glass, n| g.put(SMALL, 120, &line(n)).is_ok();
+    for add in [&place as &dyn Fn(&mut Glass, usize) -> bool, &put] {
+        let mut g = Glass::new();
+        for _ in 0..12 {
+            assert!(add(&mut g, 20));
+        }
+        assert!(!add(&mut g, MAX_GLYPHS - 240 + 1) && g.len() == 12);
+        assert!(add(&mut g, MAX_GLYPHS - 240));
+        assert!(!add(&mut g, 1) && g.len() == 13);
+    }
+}
+
+#[test]
+fn the_stress_of_pages_goes_round_the_face_the_battery_and_about() {
+    for (step, says) in [(0, "12:34"), (1, "bat"), (2, "0.2.0"), (3, "12:34")] {
+        let (glass, _) = compose_stress(Stress::Pages, step, &ATKINSON);
+        assert!(glass.lines().any(|l| l.text().contains(says)), "{step}: {glass:?}");
     }
 }

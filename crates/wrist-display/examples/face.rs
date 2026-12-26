@@ -4,7 +4,7 @@
 //!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 07:00 face.raw
 //!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 recording face.raw
 //!     cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 recording gps:fix:8 face.raw
-//!     cargo run -p wrist-display --example face -- battery 100 4405 usb battery.raw
+//!     cargo run -p wrist-display --example face -- battery 100 usb battery.raw
 //!     cargo run -p wrist-display --example face -- system mirrored system.raw
 //!     cargo run -p wrist-display --example face -- about 0.1.0 5784ec72019b about.raw
 //!     cargo run -p wrist-display --example face -- bluetooth pairing compare:042517 2 bt.raw
@@ -31,7 +31,7 @@
 
 use wrist_ble::policy::phone::Ask;
 use wrist_display::glass::pages::{
-    compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_sports, compose_system, compose_workout, render, About, Battery, Bluetooth, Clock, Date, KeyNotice, Admission, WindowEnd,
+    compose, compose_about, compose_battery, compose_bluetooth, compose_restart, compose_sports, compose_system, compose_workout, render, About, Bluetooth, Clock, Date, KeyNotice, Admission, WindowEnd,
     Recording, Restart, Status, Workout, EN_GB, FACES,
 };
 use wrist_display::glass::peers::Sensor;
@@ -43,8 +43,10 @@ use wrist_display::glass::stress::{compose_stress, Stress};
 use wrist_display::glass::{HEIGHT, WIDTH};
 use wrist_logic::gnss::State as Gnss;
 use wrist_logic::pages::Kind;
+use wrist_logic::power::ChargeNow;
 use wrist_logic::wear::WearOrientation;
 use wrist_logic::workout::Refusal;
+use wrist_display::glass::sheet::{Look, Side};
 
 fn arg(s: &str) -> Option<&str> {
     (s != "-").then_some(s)
@@ -110,7 +112,7 @@ fn workout(form: &[String]) -> Workout {
 
 fn usage() -> ! {
     eprintln!("usage: face HH:MM YYYY-MM-DD PERCENT [ALARM-HH:MM|see-bluetooth] [recording [gps:STATE]] OUT.raw");
-    eprintln!("       face battery PERCENT MV usb|cell OUT.raw");
+    eprintln!("       face battery PERCENT usb|cell [left] OUT.raw");
     eprintln!("       face system left|mirrored|inverted OUT.raw");
     eprintln!("       face about VERSION BUILD OUT.raw   ('-' for unset)");
     eprintln!("       face workout ready none|off|BPM ROOM-S|- full|clock|log|- [gps:on|gps:off] OUT.raw");
@@ -183,15 +185,11 @@ fn main() {
             step.parse().expect("a step"),
             FACES,
         ),
-        [page, soc, mv, input, _] if page == "battery" => compose_battery(
-            &Battery {
-                soc_pct: arg(soc).map(|s| s.parse().expect("a percentage")),
-                cell_mv: arg(mv).map(|s| s.parse().expect("millivolts")),
-                external: arg(input).map(|s| s == "usb"),
-            },
-            &EN_GB,
-            FACES,
-        ),
+        [page, soc, input, look @ .., _] if page == "battery" => {
+            let soc_pct = arg(soc).map(|s| s.parse().expect("a percentage"));
+            let side = if look.iter().any(|l| l == "left") { Side::Left } else { Side::Right };
+            compose_battery(ChargeNow { pct: soc_pct, unanswered_s: None }, arg(input).map(|s| s == "usb"), None, Look::new(side, &EN_GB))
+        }
         [page, form @ .., _] if page == "workout" => compose_workout(&workout(form), &EN_GB, FACES),
         [page, when, _] if page == "restart" => {
             let (r, rotation) = match when.as_str() {
