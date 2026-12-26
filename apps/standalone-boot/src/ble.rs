@@ -240,8 +240,8 @@ enum Request {
 /// What `hr` asks of the heart-rate strap.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Hr {
-    /// The strap at this address, in place of any other.
-    Want(bluenrg2::Address),
+    /// The strap at this address, in place of any other, and its name; empty if not known.
+    Want(bluenrg2::Address, wrist_logic::picker::Name),
     Off,
     /// A strap stopped, looked for again.
     Retry,
@@ -571,7 +571,7 @@ fn sensor_command(args: &[u8], uart: Uart, command: &str) -> Option<Hr> {
         b"off" => Hr::Off,
         b"retry" => Hr::Retry,
         rest => match core::str::from_utf8(rest).map_err(|_| StrapAddress::Unreadable).and_then(wrist_bluenrg2::console::parse_strap) {
-            Ok(addr) => Hr::Want(addr),
+            Ok(addr) => Hr::Want(addr, wrist_logic::picker::Name::default()),
             Err(why) => {
                 let (before, after) = match why {
                     StrapAddress::EitherType => ("[ble] ", ": that address can be public or random: add (random) as `ble scan` prints it, or (public)"),
@@ -856,7 +856,10 @@ async fn strap_request(shadow: &mut Shadow<Said>, uart: Uart, hr: Hr) {
             return;
         }
         Hr::Off => None,
-        Hr::Want(a) => Some(wrist_logic::pages::Target::HeartRate.want(wrist_ble::PeerAddr { kind: a.kind, addr: a.addr })),
+        Hr::Want(a, name) => {
+            picker::chose(STRAP_SLOT, a, name);
+            Some(wrist_logic::pages::Target::HeartRate.want(wrist_ble::PeerAddr { kind: a.kind, addr: a.addr }))
+        }
     };
     let strap = want.and_then(|w| keep_strap(w.peer));
     crate::settings::change(|p| p.strap = strap, uart).await;

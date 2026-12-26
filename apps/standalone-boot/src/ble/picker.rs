@@ -21,8 +21,8 @@ const BARE_ADDRESS: usize = "0A:1B:2C:3D:4E:5F".len();
 type Open = Maybe<(Target, Picker<Address>)>;
 static PICKER: Mutex<CriticalSectionRawMutex, RefCell<Open>> = Mutex::new(RefCell::new(Maybe::Empty));
 
-/// Each target's sensor last chosen here and its name, by [`Target::slot`], so the picker can name it
-/// while linked and silent.
+/// Each target's sensor last chosen by name, in use or not, by [`Target::slot`], so the picker can
+/// name it while linked and silent.
 type Chosen = [Option<(Address, Name)>; 2];
 static CHOSEN: Mutex<CriticalSectionRawMutex, RefCell<Chosen>> = Mutex::new(RefCell::new([None; 2]));
 
@@ -66,14 +66,10 @@ pub fn pick() -> Option<Page> {
     let hr = match choice {
         Some(Choice::Sensor(a)) => {
             let name = rows.iter().flatten().find_map(|&Row::Sensor { address, name, .. }| (address == a).then_some(name));
-            CHOSEN.lock(|c| c.borrow_mut()[target.slot()] = Some((a, name.unwrap_or_default())));
-            Hr::Want(a)
+            Hr::Want(a, name.unwrap_or_default())
         }
         Some(Choice::TryAgain) => Hr::Retry,
-        Some(Choice::Forget) => {
-            CHOSEN.lock(|c| c.borrow_mut()[target.slot()] = None);
-            Hr::Off
-        }
+        Some(Choice::Forget) => Hr::Off,
         Some(Choice::ChosenPage) => {
             crate::redraw(Page::Picker(target));
             return None;
@@ -95,6 +91,13 @@ pub fn pick() -> Option<Page> {
     }
     close();
     Some(target.page())
+}
+
+/// The sensor at `address` was taken for `slot`: its name kept, if it came with one.
+pub(super) fn chose(slot: usize, address: Address, name: Name) {
+    if !name.is_empty() {
+        CHOSEN.lock(|c| c.borrow_mut()[slot] = Some((address, name)));
+    }
 }
 
 /// Back on the picker: true when it only left the chosen sensor's page for the list.
@@ -176,7 +179,6 @@ impl Link<'_> {
         let slot = target.slot();
         let chosen = self.shadow.goals().peripherals[slot].map(|w| {
             let a = Address { kind: w.peer.kind, addr: w.peer.addr };
-            // The name it was chosen by here; none if `hr` on the console chose it.
             let name = CHOSEN.lock(|c| c.borrow()[slot].filter(|&(c, _)| c == a).map(|(_, n)| n)).unwrap_or_default();
             (a, name)
         });
