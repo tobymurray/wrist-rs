@@ -461,6 +461,33 @@ fn connectable_advertising_requires_a_peripheral_slot() {
     assert_eq!(native(limited), 0x0C);
 }
 
+/// HARDWARE.md: six and seven links beside advertising every 100 ms, and eight.
+#[test]
+fn advertising_holds_the_last_links_place_against_a_link_out_but_not_one_in() {
+    let out = Change::Initiate(Some(link(105.0, 105.0, 4)));
+    let connectable = Change::Advertise(Some(adv(160)));
+    let mut six = Activities { peripheral: 1, ..Activities::IDLE };
+    for _ in 0..5 {
+        six = connect(&six, link(105.0, 105.0, 4)).unwrap();
+    }
+    let seven = connect(&six, link(105.0, 105.0, 4)).unwrap();
+    let eight = connect(&seven, link(105.0, 105.0, 4)).unwrap();
+
+    let beside = connect(&six.walk(&Scheduler, &[connectable]).unwrap(), link(105.0, 105.0, 4)).unwrap();
+    assert!(beside.advertising.is_some(), "the seventh forms and advertising runs on");
+
+    let held = SchedKind::Excluded(Exclusion::NoInitiateInAdvertisingsPlace);
+    for full in [beside, seven.walk(&Scheduler, &[connectable]).unwrap()] {
+        assert_eq!(Scheduler.admit(&full, &out), Err(held));
+        assert_eq!(Scheduler.admit(&full, &Change::PeripheralUp), Ok(Admitted::AS_ASKED));
+    }
+    assert_eq!(native(held), 0x41);
+    assert!(Scheduler.admit(&seven, &out).is_ok());
+
+    assert_eq!(Scheduler.admit(&eight, &out), Err(SchedKind::NoSlot));
+    assert_eq!(Scheduler.admit(&eight, &connectable), Err(SchedKind::Excluded(Exclusion::NoConnectableAdvertisingWithoutPeripheralSlot)));
+}
+
 #[test]
 fn the_first_wide_range_uses_the_advertising_anchor_when_one_exists() {
     let params = link(30.0, 200.0, 4);

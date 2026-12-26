@@ -323,6 +323,25 @@ fn a_phones_applied_update_frees_the_link_for_a_central_start() {
     assert!(!f.notes.iter().any(|(_, n)| matches!(n, Note::CentralInUpdate(_))), "{:?}", f.notes);
 }
 
+/// Connectable advertising holds the eighth link's place (HARDWARE.md).
+#[test]
+fn a_link_out_beside_advertising_at_seven_links_is_refused_as_the_driver_reads_the_chip() {
+    let mut f = ready(1);
+    let connect = |n| Op::Connect(Sensor::strap(n).addr, conn(84));
+    for n in 1..=8 {
+        f.sensor_on(Sensor::strap(n));
+    }
+    for n in 1..=7 {
+        f.submit(connect(n)).unwrap();
+        until(&mut f, |e| matches!(e, RadioEvent::LinkUp { .. }).then_some(()));
+    }
+    f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+    assert_eq!(f.submit(connect(8)), Err(wrist_bluenrg2::ops::refused(&connect(8), None, BleStatus::FAILED)));
+    assert!(f.advertising().is_some());
+    f.submit(Op::Advertise(None)).unwrap();
+    f.submit(connect(8)).unwrap();
+}
+
 /// Each refusal the fake makes is the one the driver makes of the chip's code, so the core reads
 /// the fake as it reads the chip.
 #[test]

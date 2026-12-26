@@ -60,6 +60,8 @@ pub enum Exclusion {
     NoScanWhileInitiating,
     NoInitiateWhileScanning,
     NoInitiateWhileInitiating,
+    /// Connectable advertising holds the last link's place against a link out.
+    NoInitiateInAdvertisingsPlace,
 }
 
 /// A pure model of the chip's scheduler, shared by the planner, the fake chip and the probe

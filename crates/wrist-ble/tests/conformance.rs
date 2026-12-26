@@ -37,7 +37,7 @@ fn a_scheduler_refusal_is_reported_as_its_own_kind_and_an_exclusion_as_the_modes
         assert_eq!(classify(Err(k), Err(failure(FailureKind::Schedule(k)))), Classified::Predicted(k));
         assert!(!classify(Err(k), Err(failure(FailureKind::ModeExclusion))).agrees());
     }
-    for e in [Exclusion::NoAdvertiseWhileInitiating, Exclusion::NoScanWhileInitiating, Exclusion::NoInitiateWhileInitiating] {
+    for e in [Exclusion::NoAdvertiseWhileInitiating, Exclusion::NoScanWhileInitiating, Exclusion::NoInitiateWhileInitiating, Exclusion::NoInitiateInAdvertisingsPlace] {
         assert_eq!(failure_kind(SchedKind::Excluded(e)), FailureKind::ModeExclusion);
     }
 }
