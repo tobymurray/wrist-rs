@@ -74,6 +74,7 @@ use bluenrg2::{
 };
 use core::fmt::Write as _;
 use wrist_bluenrg2::console::{self, unanswered, StrapAddress};
+use wrist_bluenrg2::wake::ble::sync::Sessions;
 use wrist_logic::debrief::Strap;
 use gatt_values::battery::Level as BatteryLevel;
 use wrist_ble::policy::chip::Action;
@@ -151,6 +152,11 @@ static SERVER: ServerTable = ServerTable { services: &SERVICES };
 const DEFAULT_MTU: usize = bluenrg2::ATT_DEFAULT_MTU;
 /// The value a default-MTU write or notification carries.
 const DEFAULT_VALUE_LEN: usize = DEFAULT_MTU - ATT_HEADER_LEN;
+
+/// The value one notification carries over a link of `mtu`, the default if unknown.
+fn notify_room(mtu: Option<usize>) -> usize {
+    mtu.unwrap_or(DEFAULT_MTU).saturating_sub(ATT_HEADER_LEN).clamp(DEFAULT_VALUE_LEN, server::CONSOLE_NOTIFY_LEN)
+}
 /// The most bytes of an unread vendor event's parameters the console shows.
 const UNREAD_SHOWN: usize = 32;
 /// Console notifications at most this often.
@@ -160,6 +166,9 @@ const CONSOLE_PACE: Duration = Duration::from_millis(10);
 const DOUBLED_WITHIN: Duration = Duration::from_micros(7500);
 /// The longest a chunk refused for want of TX buffers waits for the chip to say it has some.
 const POOL_WAIT: Duration = Duration::from_secs(1);
+
+/// Sync frames notified in one pass of the loop, so that a long answer leaves room for the rest.
+const SYNC_FRAMES_PER_PASS: usize = 16;
 /// The core's operations carried out in one pass of the loop, at most.
 const ISSUED_PER_PASS: usize = 4;
 
@@ -1114,6 +1123,8 @@ struct Link<'d> {
     finish_transfer: bool,
     console_answered: Instant,
     battery: server::Battery,
+    sync: Sessions,
+    sync_answered: Instant,
     outbox: Outbox<{ server::CONSOLE_NOTIFY_LEN }>,
     scanner: scan::Scanner,
     seen: Seen,
@@ -1171,6 +1182,8 @@ impl<'d> Link<'d> {
             finish_transfer: false,
             console_answered: Instant::from_ticks(0),
             battery: server::Battery::default(),
+            sync: Sessions::new(crate::version::VERSION),
+            sync_answered: Instant::from_ticks(0),
             outbox: Outbox::default(),
             scanner: scan::Scanner::default(),
             seen: Seen::default(),
@@ -1247,6 +1260,7 @@ impl Link<'_> {
             self.shadow.timing(now, timing.0, timing.1);
             self.console_tick().await;
             self.battery_tick().await;
+            self.sync_tick().await;
             self.resync().await;
             #[cfg(feature = "ble-probe")]
             if self.storm > 0 && !self.shadow.issuing() {
@@ -1305,7 +1319,7 @@ impl Link<'_> {
     /// When the loop must next run by time (`wrist_bluenrg2::wake::ble::due`); `None` when only an
     /// event can give it work.
     fn due(&self) -> Option<Instant> {
-        use wrist_bluenrg2::wake::ble::{Console, State};
+        use wrist_bluenrg2::wake::ble::{Paced, State};
         let tick = |i: Instant| i.as_ticks();
         let one = Duration::from_ticks(1);
         let state = State {
@@ -1313,7 +1327,8 @@ impl Link<'_> {
             work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.paired.is_some() || self.check_bonds || self.centrals.iter().flatten().any(|c| c.identity == Identity::Due) || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || self.shadow.state().phones.wants_passkey().is_some() || self.storming() || self.shadow.chip_acting(),
             transfer: self.transfer(),
             console: (self.chip.server().is_some() && MIRROR.load(Ordering::Relaxed))
-                .then(|| Console { pending: !OUT.is_empty() || self.outbox.pending(), next_at: tick(self.console_at()) }),
+                .then(|| Paced { pending: !OUT.is_empty() || self.outbox.pending(), next_at: tick(self.console_at()) }),
+            sync: Paced { pending: self.sync.pending(self.shadow.state()), next_at: tick(self.sync_at()) },
             abandon_at: self.transfer.as_ref().map(|_| tick(self.last_data + TRANSFER_IDLE + one)),
         };
         // The first tick at which `now_ms` reaches it.
@@ -1727,6 +1742,34 @@ impl Link<'_> {
         Instant::from_ticks(self.outbox.next_at(self.console_answered.as_ticks(), CONSOLE_PACE.as_ticks(), POOL_WAIT.as_ticks()))
     }
 
+    /// When the next sync frame may go.
+    fn sync_at(&self) -> Instant {
+        Instant::from_ticks(self.sync.next_at(self.shadow.state(), self.sync_answered.as_ticks(), CONSOLE_PACE.as_ticks(), POOL_WAIT.as_ticks()))
+    }
+
+    /// The sync sessions' frames to their phones, while the chip takes them.
+    async fn sync_tick(&mut self) {
+        if self.transfer().quiet() || Instant::now() < self.sync_at() {
+            return;
+        }
+        for _ in 0..SYNC_FRAMES_PER_PASS {
+            let centrals = &self.centrals;
+            let room = |link| notify_room(centrals.iter().flatten().find(|c| c.link == link).map(|c| c.mtu));
+            let Some(f) = self.sync.frame(self.shadow.state(), room) else { return };
+            let notify = Payload::new(f.value)
+                .map(|value| Op::Notify(f.link, server::EVENTS, value))
+                .and_then(|op| commands::command(&op, DEVICE_NAME, |_| None, self.chip.server()));
+            let answer = match notify {
+                Some(c) => self.exchange(c.opcode, c.params()).await.map(|r| r.status.into_inner()),
+                None => Err(Unanswered::TooLong),
+            };
+            self.sync_answered = Instant::now();
+            if !self.sync.sent(answer) {
+                return;
+            }
+        }
+    }
+
     /// Console output to a subscribed central, one notification per pass.
     async fn console_tick(&mut self) {
         if self.chip.server().is_none() {
@@ -1736,8 +1779,7 @@ impl Link<'_> {
             return;
         }
         let Some(link) = self.console_link() else { return };
-        let mtu = self.central(link).map_or(DEFAULT_MTU, |c| c.mtu);
-        let most = (mtu.saturating_sub(ATT_HEADER_LEN)).clamp(DEFAULT_VALUE_LEN, server::CONSOLE_NOTIFY_LEN);
+        let most = notify_room(self.central(link).map(|c| c.mtu));
         let chunk = self.outbox.next(most, |buf| {
             let n = OUT.try_read(buf).unwrap_or(0);
             if n > 0 {
@@ -2585,6 +2627,8 @@ impl Link<'_> {
         #[warn(clippy::wildcard_enum_match_arm)]
         if let Some(e) = event {
             self.subscription.saw(self.shadow.state(), &e);
+            let uart = self.uart;
+            self.sync.saw(self.shadow.state(), &e, |_| uart.write_line("[ble] sync: a frame or message thrown away"));
             // The console is the phone's, and one central's at a time.
             if let Some(link) = server::console_use(&e) {
                 if !self.is_phone(link) {
@@ -2880,7 +2924,10 @@ impl Link<'_> {
                 self.uart.write_u32(u32::try_from(mtu).unwrap_or(0));
                 self.uart.write_line("");
             }
-            VendorEvent::TxPoolAvailable { .. } => self.outbox.pool_available(),
+            VendorEvent::TxPoolAvailable { .. } => {
+                self.outbox.pool_available();
+                self.sync.pool_available();
+            }
             // Nothing to do here: the driver reads these, a strap's for the core, or `handle` took the core's.
             VendorEvent::NumericComparison { .. }
             | VendorEvent::AttributeModified { .. }

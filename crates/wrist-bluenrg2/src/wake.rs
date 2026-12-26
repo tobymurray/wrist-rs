@@ -10,6 +10,7 @@ pub fn earliest<I: IntoIterator<Item = Option<u64>>>(deadlines: I) -> Option<u64
 pub mod ble {
     pub mod restart;
     pub mod server;
+    pub mod sync;
 
     use wrist_ble::policy::{self, chip::Chip};
     use wrist_ble::{AdvInterval, ConnHandle, Instant, ScanDuty};
@@ -35,9 +36,9 @@ pub mod ble {
         }
     }
 
-    /// The console mirror to a subscribed central.
+    /// Notifications to a subscribed central: the console mirror's, or sync's.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct Console {
+    pub struct Paced {
         /// Output is waiting in the pipe.
         pub pending: bool,
         /// The next notification may go at this tick (they are paced).
@@ -52,7 +53,8 @@ pub mod ble {
         pub work: bool,
         pub transfer: Transfer,
         /// `None` with no central subscribed to the console over an encrypted link.
-        pub console: Option<Console>,
+        pub console: Option<Paced>,
+        pub sync: Paced,
         /// A transfer that has gone quiet is abandoned at this tick.
         pub abandon_at: Option<u64>,
     }
@@ -62,8 +64,8 @@ pub mod ble {
     #[must_use]
     pub fn due(s: &State) -> Option<u64> {
         let now = s.now;
-        let console = s.console.and_then(|c| (c.pending && !s.transfer.quiet()).then_some(c.next_at.max(now)));
-        earliest([s.work.then_some(now), console, s.abandon_at])
+        let paced = |p: Paced| (p.pending && !s.transfer.quiet()).then_some(p.next_at.max(now));
+        earliest([s.work.then_some(now), s.console.and_then(paced), paced(s.sync), s.abandon_at])
     }
 
     /// Where the watch's power comes from, as the radio sees it.
