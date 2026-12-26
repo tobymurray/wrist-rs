@@ -221,3 +221,31 @@ fn no_archive_has_no_files_and_a_card_that_fails_is_busy() {
         assert_eq!(block_on(p.ack(&archive, AckFile { id: 1 })).map(drop), Err(code));
     }
 }
+
+#[test]
+fn another_phone_is_busy_while_the_first_keeps_its_workout() {
+    let mut a = archive();
+    let (first, second) = (workout(&mut a, 1, 1000), workout(&mut a, 2, 700));
+    let (mut p, mut q) = (Phone::new(), Phone::new());
+    read(&mut p, &mut a, first, 0).unwrap();
+    assert_eq!(read(&mut q, &mut a, second, 0), Err(ErrorCode::Busy));
+    assert_eq!(ack(&mut q, &mut a, second), Err(ErrorCode::Busy));
+    assert_eq!(read(&mut q, &mut a, first + 99, 0), Err(ErrorCode::NotFound));
+    assert!(p.keeps() && !q.keeps());
+    assert_eq!(read(&mut p, &mut a, first, 448).unwrap().data[..], bytes(1, 1000)[448..896]);
+    p.let_go();
+    assert_eq!(read(&mut q, &mut a, second, 0).unwrap().data[..], bytes(2, 700)[..448]);
+}
+
+#[test]
+fn a_workout_is_kept_through_a_read_that_fails() {
+    let mut a = archive();
+    let seq = workout(&mut a, 1, 1000);
+    let mut p = Phone::new();
+    read(&mut p, &mut a, seq, 0).unwrap();
+    let mut card = a.into_inner();
+    card.kill(common::data(SLOTS) + 1);
+    let mut a = remount(card);
+    assert_eq!(read(&mut p, &mut a, seq, 512), Err(ErrorCode::Busy));
+    assert!(p.keeps());
+}
