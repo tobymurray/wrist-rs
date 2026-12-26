@@ -12,6 +12,8 @@ use wrist_ble::policy::plan::Verdict;
 use wrist_ble::policy::peripheral::{attempt_window, Phase, Stage, StopReason, Then, GIVE_UP};
 use wrist_ble::policy::phone::{PhoneLink, MAX_PHONES, SETTLE};
 use wrist_ble::policy::profile::{Profile, SecurityNeed, Silence, CONCEPT2, HEART_RATE};
+use bluenrg2::BleStatus;
+use wrist_bluenrg2::ops::refused;
 use wrist_bluenrg2::shadow::menu::{interval_now_ask, MENU};
 use wrist_bluenrg2::{Scheduler, CAPABILITIES, INFO};
 
@@ -434,6 +436,30 @@ fn an_initiation_the_chip_refuses_is_a_divergence() {
     b.refuse = Some(Failure { kind: FailureKind::Schedule(SchedKind::NoSlot), native: 0x86 });
     b.run_to(10_000);
     assert_eq!(b.core.counters.divergences, 1, "{:?}", b.core.counters);
+}
+
+/// The chip's general failure says nothing of the radio's state, so no setting is given up for it.
+#[test]
+fn an_initiation_refused_with_a_general_failure_is_asked_again_as_it_was() {
+    for power in [Power::Battery, Power::Cable] {
+        let mut b = Bench::new(power, &HEART_RATE);
+        let connect = b.last();
+        let advertising = b.core.state.radio.advertising;
+        assert!(advertising.is_some());
+        b.end(|op| matches!(op, Op::Connect(..)), Err(failure(FailureKind::Timeout)));
+        for _ in 0..3 {
+            let asked = b.ops.len();
+            b.refuse = Some(refused(&Op::Connect(strap(), connecting()), None, BleStatus::FAILED));
+            while b.refuse.is_some() {
+                assert!(b.now.0 < 60_000, "{power:?}: not asked again: {:?}", b.ops);
+                b.run_to(b.now.0 + 500);
+            }
+            assert_eq!(b.ops[asked..].iter().map(|&(_, op)| Some(op)).collect::<Vec<_>>(), [connect], "{power:?}");
+        }
+        b.run_to(b.now.0 + 10_000);
+        assert_eq!((b.last(), b.core.state.radio.advertising), (connect, advertising), "{power:?}: {:?}", b.ops);
+        assert_eq!((b.core.counters.divergences, b.core.counters.resets), (0, 0), "{power:?}");
+    }
 }
 
 #[test]

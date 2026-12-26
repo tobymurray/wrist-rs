@@ -12,7 +12,6 @@ use wrist_ble::{
     SixDigits, MAX_LINKS,
 };
 use bluenrg2::BleStatus;
-use wrist_ble::conformance::failure_kind;
 use wrist_bluenrg2::driver::Unanswered;
 use wrist_bluenrg2::ops::{refusal, refused, unanswered};
 use wrist_bluenrg2::{L2CAP_TIMEOUT, adv_period, anchor_reading, interval_ns, native, Scheduler, CAPABILITIES, INFO};
@@ -284,7 +283,7 @@ fn failure(kind: FailureKind, native: u16) -> Failure {
 
 /// The scheduler's refusal as the driver reports it.
 fn scheduled(kind: SchedKind) -> Failure {
-    failure(failure_kind(kind), native(kind))
+    refusal(BleStatus::new(u8::try_from(native(kind)).expect("a status is one byte")))
 }
 
 impl Fake {
