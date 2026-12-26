@@ -239,9 +239,9 @@ where
         up
     }
 
-    /// The radio off at the least cost: the chip reset, its boot read, and left out of reset with
-    /// nothing running and IRQ low. Whether it was; if not it is held in reset, which costs the
-    /// pin's pull-up instead of an IRQ left high (HARDWARE.md, the Bluetooth module).
+    /// Resets the chip and reads its boot, leaving it out of reset with nothing running and IRQ
+    /// low, or held in reset and `false` if it did not come up so (HARDWARE.md, the Bluetooth
+    /// module).
     pub async fn sleep(&mut self, out: &mut [u8; MAX_READ]) -> bool {
         self.reset().await;
         let mut stack = false;

@@ -326,9 +326,6 @@ fn the_radio_off_leaves_the_chip_out_of_reset_with_its_boot_read() {
     assert!(!d.restarted());
 }
 
-/// Sets up the scripted chip for one case.
-type Script = fn(&mut common::Chip);
-
 #[test]
 fn a_chip_that_does_not_come_up_idle_is_held_in_reset() {
     let silent = |_: &mut common::Chip| {};
@@ -339,7 +336,7 @@ fn a_chip_that_does_not_come_up_idle_is_held_in_reset() {
         c.stuck = true;
     };
     let restarted = |c: &mut common::Chip| c.boot = Some([boot(0x01), boot(0x01)].concat());
-    let cases: [(&str, Script); 5] =
+    let cases: [(&str, fn(&mut common::Chip)); 5] =
         [("silent", silent), ("in its updater", updater), ("no boot among what it sent", no_boot), ("IRQ left high", stuck), ("restarted as its boot was read", restarted)];
     for (name, script) in cases {
         let (c, mut d) = driver(128);
