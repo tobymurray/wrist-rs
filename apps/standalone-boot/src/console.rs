@@ -554,7 +554,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
     match cmd.strip_suffix(b" ").unwrap_or(cmd) {
         b"help" | b"?" => {
             uart.write_line(
-                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM [once|daily|weekdays|weekends]|on HH:MM|off [HH:MM]|del HH:MM|test|wake-test <s>] power [gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select>|pin <tl|bl|tr|br> [long] wear [left|mirrored|inverted] modules [force view|link1] haptic [tap|restart|alarm|stop] flash survey|ecc-test|log-test gps workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
+                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM [once|daily|weekdays|weekends]|on HH:MM|off [HH:MM]|del HH:MM|test|wake-test <s>] power [gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select>|pin <tl|bl|tr|br> [long] wear [left|mirrored|inverted] modules [force view|link1] disk haptic [tap|restart|alarm|stop] flash survey|ecc-test|log-test gps workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
             );
             uart.pace().await;
             uart.write_line("[usb]   boot: the loader's state word; update: stream a new application (tools/wrist-update.py)");
@@ -585,6 +585,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             uart.pace().await;
             #[cfg(feature = "ble")]
             uart.write_line("[usb]   ble [on|off|version|yes|no|bonds|status|selftest|forget [address]|disconnect|profile auto|cable|battery|interval now <min> <max>]: the radio; off until `ble on`, which persists; `ble yes` confirms a pairing");
+            uart.write_line("[usb]   disk: the eMMC, what each run of it starts with, and how fast it reads");
             uart.write_line("[usb]   haptic [tap|restart|alarm|stop]: the vibration motor; bare, what the driver reads back");
             #[cfg(feature = "ble")]
             uart.write_line("[usb]   ble scan [s [interval window]]: lists advertisers for s seconds (10 by default), listening for window ms in every interval ms");
@@ -603,6 +604,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
         rest if rest.starts_with(b"ble ") => crate::ble::command(&rest[4..], uart),
         #[cfg(feature = "ble")]
         rest if rest == b"hr" || rest.starts_with(b"hr ") => crate::ble::hr(&rest[2..], uart),
+        rest if rest == b"disk" || rest.starts_with(b"disk ") => crate::disk::command(&rest[4..], uart).await,
         rest if rest == b"haptic" || rest.starts_with(b"haptic ") => crate::haptic::command(&rest[6..], uart),
         b"usblog" => crate::ask_report(crate::Report::UsbLog, uart),
         rest if rest == b"log" || rest.starts_with(b"log ") => crate::journal::command(&rest[3..], uart).await,

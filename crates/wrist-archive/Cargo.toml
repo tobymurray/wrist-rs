@@ -12,6 +12,7 @@ std = []
 
 [dependencies]
 embassy-futures = "0.1.2"
+wrist-disk = { path = "../wrist-disk" }
 wrist-flash = { path = "../wrist-flash" }
 wrist-logic = { path = "../wrist-logic" }
 wrist-workout.workspace = true
