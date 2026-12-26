@@ -43,8 +43,8 @@ line adds the source hash it came from, `(<firmware hash>+no-ble.local)`.
 `WRIST_RELEASE_BUILD_ID` is for the recipe's features only: build.rs refuses it on any
 other build, and the recipe and the gate pass `app_features` as `--features`.
 build.rs's target and opt-level are copies, which
-[`tools/test-release.py`](../tools/test-release.py) checks against `.cargo/config.toml` and
-`[profile.release]`.
+[`tools/test-release.py`](../tools/test-release.py) checks against the app's
+`.cargo/config.toml` and `[profile.release]`.
 
 `local` stays in the hash because a build's paths change its bytes. Panic messages hold the
 source paths, and Cargo hashes each path crate outside the image's workspace, everything

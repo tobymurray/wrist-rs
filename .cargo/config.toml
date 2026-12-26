@@ -1,0 +1,4 @@
+# Only what no firmware build reads: the build ID does not hash this file, and Cargo merges it
+# into the apps' configuration.
+[profile.test]
+opt-level = 1

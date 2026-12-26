@@ -9,8 +9,9 @@
 #
 # Left out, because none of it reaches a binary: gate.json and the other release/ docs,
 # site/, the workflows (firmware.yml's kernel revision is toolchain.json's, which the recipe
-# enforces), the host tools and their tests, and the packaging half of
-# tools/release-build.py. This list itself is left out too: what it selects is hashed.
+# enforces), the host tools and their tests, the root .cargo/config.toml (test-release.py
+# holds it to the test profile), and the packaging half of tools/release-build.py. This list
+# itself is left out too: what it selects is hashed.
 
 # The image: its source, build script, linker script, target and lock file.
 apps/standalone-boot

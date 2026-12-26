@@ -427,6 +427,11 @@ class BuildId(unittest.TestCase):
         self.assertEqual(r.firmware_build.app_features(), sorted(r.CONFIG['app_features']))
         self.assertEqual(r.firmware_build.feature_args('wrist-loader'), [])
 
+    def test_the_root_cargo_config_sets_only_the_test_profile(self):
+        """Cargo merges it into the apps' configuration, and the build ID does not cover it."""
+        self.assertRegex((r.ROOT/'.cargo/config.toml').read_text(),
+                         r'\A(#.*\n)*\[profile\.test\]\n([\w-]+ = .*\n)*\Z')
+
 
 class BuildImage(unittest.TestCase):
     """CI and a local build run the recipe the same way, in the image toolchain.json pins."""
