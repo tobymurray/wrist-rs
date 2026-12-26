@@ -348,9 +348,9 @@ fn a_file_request_is_the_firmwares_to_answer_and_what_came_after_it_waits() {
     send(&mut sync, s.state(), &mut phone, handle(1));
     assert!(!sync.pending(s.state()), "the ping waits behind the list");
 
-    let Some((ticket, FileRequest::List(to, ListFiles { after: 0 }))) = sync.take(s.state()) else { panic!() };
+    let Some(FileRequest::List(ticket, ListFiles { after: 0 })) = sync.take(s.state()) else { panic!() };
     assert!(sync.take(s.state()).is_none(), "taken once");
-    sync.reply(s.state(), ticket, to, Ok(FileList::default()));
+    sync.reply(s.state(), ticket.answer(Ok(FileList::default())));
     deliver(&mut sync, s.state(), &mut phone, handle(1));
     assert_eq!(
         incoming(&mut phone),
@@ -365,17 +365,17 @@ fn a_reply_for_a_session_since_ended_goes_to_no_one() {
     let mut first = greeted_on(&s, &mut sync, 1);
     first.request(ToWatch_::Request::ListFiles(ListFiles { after: 0 })).unwrap();
     send(&mut sync, s.state(), &mut first, handle(1));
-    let Some((ticket, FileRequest::List(to, _))) = sync.take(s.state()) else { panic!() };
+    let Some(FileRequest::List(ticket, _)) = sync.take(s.state()) else { panic!() };
     disconnect(&mut s, 300, 1);
     connect(&mut s, 400, 1);
 
     let mut second = greeted_on(&s, &mut sync, 1);
     let list = second.request(ToWatch_::Request::ListFiles(ListFiles { after: 7 })).unwrap();
     send(&mut sync, s.state(), &mut second, handle(1));
-    sync.reply(s.state(), ticket, to, Err(ErrorCode::Busy));
+    sync.reply(s.state(), ticket.answer(Err(ErrorCode::Busy)));
     assert!(!sync.pending(s.state()));
-    let Some((ticket, FileRequest::List(to, ListFiles { after: 7 }))) = sync.take(s.state()) else { panic!() };
-    sync.reply(s.state(), ticket, to, Ok(FileList::default()));
+    let Some(FileRequest::List(ticket, ListFiles { after: 7 })) = sync.take(s.state()) else { panic!() };
+    sync.reply(s.state(), ticket.answer(Ok(FileList::default())));
     deliver(&mut sync, s.state(), &mut second, handle(1));
     assert_eq!(incoming(&mut second), [Incoming::Reply { to: list, body: Reply_::Body::Files(FileList::default()) }]);
 }
@@ -394,9 +394,9 @@ fn the_phones_requests_are_taken_in_turn() {
     ask(&mut sync, 1);
     let mut taken = Vec::new();
     for round in 0..5 {
-        let Some((ticket, FileRequest::List(to, ListFiles { after }))) = sync.take(s.state()) else { panic!() };
+        let Some(FileRequest::List(ticket, ListFiles { after })) = sync.take(s.state()) else { panic!() };
         taken.push(after);
-        sync.reply(s.state(), ticket, to, Ok(FileList::default()));
+        sync.reply(s.state(), ticket.answer(Ok(FileList::default())));
         if round == 0 {
             ask(&mut sync, 0);
         }

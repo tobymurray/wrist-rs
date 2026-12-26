@@ -44,7 +44,7 @@ wrist-nmea = { path = "../../crates/wrist-nmea" }
 # embassy-usb's own log of the link, printed by `usblog`.
 usb-log = ["dep:log", "embassy-usb/log"]
 # Bluetooth (ble.rs).
-ble = ["dep:bluenrg2", "dep:gatt-values", "dep:wrist-bluenrg2", "dep:wrist-sync-proto"]
+ble = ["dep:bluenrg2", "dep:gatt-values", "dep:wrist-bluenrg2", "dep:wrist-sync-proto", "wrist-archive/sync"]
 # `ble probe`: the BlueNRG-2's firmware, updater and anchor period on the console.
 ble-probe = ["ble"]
 # Every packet to and from the BlueNRG-2 on the console, for replaying through the core on a host.
