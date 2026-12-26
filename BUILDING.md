@@ -38,7 +38,7 @@ in flash; it goes into `target/…/probe`.
 The console's `version` prints the image's version, build ID and CRC:
 
 ```text
-[usb] standalone-boot 0.6.0+local build 4f1e9a07c3d2 crc 6D81FE53
+[usb] standalone-boot VERSION+local build 4f1e9a07c3d2 crc 6D81FE53
 ```
 
 The ID is 12 hex digits hashing the tracked files that go into the binaries, listed in
