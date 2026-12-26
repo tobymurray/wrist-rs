@@ -15,8 +15,9 @@ cargo-fuzz = true
 [dependencies]
 embassy-futures = "0.1.2"
 libfuzzer-sys = "0.4"
-wrist-archive = { path = ".." }
+wrist-archive = { path = "..", features = ["fake"] }
 wrist-flash = { path = "../../wrist-flash" }
+wrist-workout = { path = "../../wrist-workout" }
 
 [[bin]]
 name = "area"
