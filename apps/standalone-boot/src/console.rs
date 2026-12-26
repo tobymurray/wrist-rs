@@ -277,18 +277,14 @@ fn usb_block_off(rcc: &mut Peri<'static, peripherals::RCC>) {
     embassy_stm32::rcc::leave_hse_and_plls_off_after_stop(rcc);
 }
 
-/// Blocks while the crystal starts, since a Stop entry would stop it again.
-fn usb_block_on(rcc: &mut Peri<'static, peripherals::RCC>) -> Result<(), &'static str> {
-    if !unsafe { crate::start_hse(crate::HSE_POLLS_48MHZ) } {
+/// The crystal, PLL1 and the `OTG_HS` supplies up, or the block off again as
+/// [`usb_block_off`] leaves it. Blocks while the crystal starts, since a Stop
+/// entry would stop it again.
+pub(crate) fn usb_block_on(rcc: &mut Peri<'static, peripherals::RCC>) -> Result<(), &'static str> {
+    if !unsafe { crate::start_hse(crate::HSE_POLLS) } {
         return Err("the 16 MHz crystal did not start");
     }
     embassy_stm32::rcc::reconfigure(crate::rcc_config(true), rcc);
-    usb_supplies_on(rcc)
-}
-
-/// The `OTG_HS` supplies up over a crystal and PLL1 already configured, or
-/// the block off again as [`usb_block_off`] leaves it.
-pub(crate) fn usb_supplies_on(rcc: &mut Peri<'static, peripherals::RCC>) -> Result<(), &'static str> {
     let ready = unsafe { crate::usb_power_ready() };
     if ready.is_err() {
         usb_block_off(rcc);

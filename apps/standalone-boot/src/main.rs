@@ -338,21 +338,13 @@ fn main() -> ! {
     uart.write_line("    hold any button ~10 s to reset into the bootloader");
     uart.flush();
 
-    let hse_ok = unsafe { start_hse(HSE_POLLS_4MHZ) };
-    uart.write_str("[8] HSE 16 MHz crystal ");
-    uart.write_line(if hse_ok {
-        "ready"
-    } else {
-        "DID NOT START; no USB this boot"
-    });
-    uart.flush();
     if !backup_domain_as_measured(unsafe { read32(RCC_BDCR) }) {
         uart.write_str("[8b] LSE not running as measured; LSE in bypass and the RTC started: ");
         uart.write_line(rtc::prepare(measured_hz / 1000).unwrap_or_else(|why| why));
         uart.flush();
     }
     let mut config = embassy_stm32::Config::default();
-    config.rcc = rcc_config(hse_ok);
+    config.rcc = rcc_config(false);
     config.enable_debug_during_sleep = false;
     config.min_stop_pause = Duration::from_micros(200);
     // The vendor bootloader leaves it on. A Stop exit would start it again and wait for it, for
@@ -417,7 +409,7 @@ fn main() -> ! {
     modules::read_at_boot(modules::Slot::Link2, &mut sensor_bus, uart);
     uart.flush();
 
-    let (usb, usb_up) = usb_console(uart, hse_ok, p.USB_OTG_HS, p.PA12, p.PA11, p.RCC);
+    let (usb, usb_up) = usb_console(uart, p.USB_OTG_HS, p.PA12, p.PA11, p.RCC);
     let flash = update::init(p.FLASH);
     uart.write_str("[12] flash shared; loader state ");
     uart.write_str(update::state_name(flash));
@@ -604,18 +596,13 @@ fn lse_reaches_peripherals(ls: &rcc::LsConfig) -> bool {
 /// [`console::service`] tries again when external power next returns.
 fn usb_console(
     uart: Uart,
-    hse_ok: bool,
     otg: Peri<'static, peripherals::USB_OTG_HS>,
     dp: Peri<'static, peripherals::PA12>,
     dm: Peri<'static, peripherals::PA11>,
     mut rcc: Peri<'static, peripherals::RCC>,
 ) -> (console::Pins, bool) {
     usblog::install();
-    let power = if hse_ok {
-        console::usb_supplies_on(&mut rcc)
-    } else {
-        Err("no crystal, no USB")
-    };
+    let power = console::usb_block_on(&mut rcc);
     match power {
         Ok(()) => uart.write_line(
             "[11] USB supplies up (VDDUSBRDY, USBBOOSTRDY); CDC console service on OTG_HS (PA11/PA12)",
@@ -663,9 +650,8 @@ pub(crate) unsafe fn usb_power_off() {
     modify32(PWR_SVMCR, PWR_SVMCR_USV | PWR_SVMCR_UVMEN, 0);
 }
 
-/// [`start_hse`]'s 20 ms, in polls at each core clock.
-pub(crate) const HSE_POLLS_4MHZ: u32 = 20_000;
-pub(crate) const HSE_POLLS_48MHZ: u32 = HSE_POLLS_4MHZ * (busy::CORE_HZ / PCLK1_HZ);
+/// [`start_hse`]'s 20 ms in polls at the core clock `rcc_config` sets: 20 000 at 4 MHz.
+pub(crate) const HSE_POLLS: u32 = 20_000 * (busy::CORE_HZ / PCLK1_HZ);
 
 /// False, with `HSEON` cleared again, if `HSERDY` did not set within `polls`
 /// (RM0456 11.8.1).
