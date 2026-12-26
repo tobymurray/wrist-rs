@@ -25,7 +25,7 @@ use crate::uart::Uart;
 /// The lines held low.
 pub struct Pins {
     pub emmc_en: Peri<'static, peripherals::PD10>,
-    /// With the `ble` feature, `ble.rs` holds it instead.
+    /// With the `ble` feature, `ble.rs` drives it instead.
     #[cfg(not(feature = "ble"))]
     pub ble_rst: Peri<'static, peripherals::PA8>,
     pub body_rst: Peri<'static, peripherals::PF13>,

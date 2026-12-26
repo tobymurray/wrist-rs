@@ -14,6 +14,27 @@ pub const RETRY_PROVEN: Millis = Millis::mins(5);
 
 const HOUR: Millis = Millis::mins(60);
 
+/// The resets of the last hour: [`RESETS_PER_HOUR`] fit, whoever counts them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ResetBudget([Option<Instant>; RESETS_PER_HOUR]);
+
+impl ResetBudget {
+    pub const WHOLE: Self = Self([None; RESETS_PER_HOUR]);
+
+    /// Spent, and whole again an hour after `at`.
+    #[must_use]
+    pub const fn spent(at: Instant) -> Self {
+        Self([Some(at); RESETS_PER_HOUR])
+    }
+
+    /// One more reset at `now`: whether the hour had room for it.
+    pub fn spend(&mut self, now: Instant) -> bool {
+        let recent = |at: &Option<Instant>| at.is_some_and(|t| now.since(t) < HOUR);
+        let slot = self.0.iter_mut().find(|at| !recent(at));
+        slot.map(|s| *s = Some(now)).is_some()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Chip {
     /// Held in reset: the radio is off.
@@ -70,13 +91,13 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ChipMachine {
     pub state: Chip,
-    resets: [Option<Instant>; RESETS_PER_HOUR],
+    resets: ResetBudget,
     /// The latest start asked for.
     start: StartId,
 }
 
 impl ChipMachine {
-    pub const OFF: Self = Self { state: Chip::Off, resets: [None; RESETS_PER_HOUR], start: StartId(0) };
+    pub const OFF: Self = Self { state: Chip::Off, resets: ResetBudget::WHOLE, start: StartId(0) };
 
     /// The start in flight, which an answer must name to count.
     #[must_use]
@@ -94,17 +115,17 @@ impl ChipMachine {
             // The radio on, or the user asking again after a fault: a fresh start with the whole
             // hour's budget.
             (Chip::Off, Event::RadioOn) | (Chip::Fault { .. }, Event::Retry) => {
-                self.resets = [None; RESETS_PER_HOUR];
+                self.resets = ResetBudget::WHOLE;
                 Some(self.begin(now))
             }
             // The user's ask, in the instant the fault's own retry started the chip: the start
             // stands, with the whole budget.
             (Chip::Starting { .. }, Event::Retry) => {
-                self.resets = [None; RESETS_PER_HOUR];
+                self.resets = ResetBudget::WHOLE;
                 None
             }
             (Chip::Fault { retry_at, .. }, Event::Tick) if now >= retry_at => {
-                self.resets = [Some(now + RETRY_PROVEN - HOUR); RESETS_PER_HOUR];
+                self.resets = ResetBudget::spent(now + RETRY_PROVEN - HOUR);
                 Some(self.begin(now))
             }
             (Chip::Starting { .. }, Event::Ready(info)) => {
@@ -134,9 +155,7 @@ impl ChipMachine {
     }
 
     fn escalate(&mut self, now: Instant, cause: FaultCause) -> Action {
-        let recent = |at: &Option<Instant>| at.is_some_and(|t| now.since(t) < HOUR);
-        if let Some(slot) = self.resets.iter_mut().find(|at| !recent(at)) {
-            *slot = Some(now);
+        if self.resets.spend(now) {
             self.begin(now)
         } else {
             self.state = Chip::Fault { cause, retry_at: now + FAULT_RETRY };

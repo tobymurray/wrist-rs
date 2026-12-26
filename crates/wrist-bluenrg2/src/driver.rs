@@ -15,6 +15,7 @@ use crate::op_deadline;
 use crate::ops::{self, Ops};
 use crate::snapshot::Peers;
 use crate::transport::{packets, Counts, Read, Transport, MAX_READ};
+use crate::wake::ble::restart::{self, Boot};
 
 /// A command is answered within this, or not at all.
 pub const REPLY_WITHIN_US: u64 = 1_000_000;
@@ -236,6 +237,24 @@ where
             self.booting = false;
         }
         up
+    }
+
+    /// Resets the chip and reads its boot, leaving it out of reset with nothing running and IRQ
+    /// low, or held in reset and `false` if it did not come up so (HARDWARE.md, the Bluetooth
+    /// module).
+    pub async fn sleep(&mut self, out: &mut [u8; MAX_READ]) -> bool {
+        self.reset().await;
+        let mut stack = false;
+        if self.boot().await {
+            while let Some(got) = self.next(out).await {
+                stack |= matches!(got, Got::Boot { reason: Some(r), .. } if restart::boot(true, r) == Boot::Up);
+            }
+        }
+        let asleep = stack && !self.restarted && !self.transport.pending();
+        if !asleep {
+            self.hold();
+        }
+        asleep
     }
 
     /// Sends `opcode` with `params` and awaits its reply: [`Driver::awaiting`], then

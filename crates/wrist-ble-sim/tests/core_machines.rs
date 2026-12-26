@@ -1492,3 +1492,18 @@ fn a_phone_link_reads_back_from_its_record() {
     assert_eq!((flags, kinds, times), (0x7F, 0x7F, [true; 4]));
     assert_eq!(PhoneLink::decode(&[7; 32], peer()), None);
 }
+
+#[test]
+fn a_reset_budget_holds_an_hours_resets_and_no_more() {
+    let hour = Millis::mins(60);
+    let mut b = chip::ResetBudget::WHOLE;
+    let start = Instant(5_000);
+    for i in 0..u32::try_from(chip::RESETS_PER_HOUR).unwrap() {
+        assert!(b.spend(start + Millis(i)), "reset {i} fits");
+    }
+    assert!(!b.spend(start + Millis(10)), "one more in the hour does not");
+    assert!(b.spend(start + hour), "an hour on there is room again");
+    let mut spent = chip::ResetBudget::spent(start);
+    assert!(!spent.spend(start + Millis(1)));
+    assert!(spent.spend(start + hour));
+}
