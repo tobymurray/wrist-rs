@@ -67,7 +67,8 @@ pub async fn list<S: Shared>(archive: &S, r: ListFiles) -> Result<FileList, Erro
 }
 
 /// The workout a phone reads, kept from being let go until another is read, it is acknowledged
-/// or [`Phone::let_go`].
+/// or [`Phone::let_go`]. One phone at a time keeps one: another phone's read is
+/// [`ErrorCode::Busy`] meanwhile.
 #[derive(Debug, Default)]
 pub struct Phone {
     reading: Option<(Pin, Record)>,
@@ -125,10 +126,7 @@ impl Phone {
             Ok(mut a) => a.read_at(&record, r.offset, &mut chunk.data).await,
             Err(e) => Err(e),
         };
-        let n = read.map_err(|e| {
-            self.reading = None;
-            code(&e)
-        })?;
+        let n = read.map_err(|e| code(&e))?;
         chunk.data.truncate(n);
         Ok(chunk)
     }
@@ -144,9 +142,9 @@ impl Phone {
         r: AckFile,
     ) -> Result<FileAcked, ErrorCode> {
         let record = self.hold(archive, r.id).await?;
-        self.reading = None;
         let mut a = archive.hold().await.map_err(|e| code(&e))?;
         a.mark_exported(&record).await.map_err(|e| code(&e))?;
+        self.reading = None;
         Ok(FileAcked {})
     }
 }
