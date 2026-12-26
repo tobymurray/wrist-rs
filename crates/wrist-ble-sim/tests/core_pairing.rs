@@ -763,9 +763,9 @@ fn a_phone_that_left_is_advertised_to_in_turns() {
     }
 }
 
-/// Directed advertising ends the link of the phone it names, so none runs beside a link.
+/// Directed advertising ends the link of the phone it names, so none runs beside a phone's.
 #[test]
-fn nothing_is_directed_beside_a_link() {
+fn nothing_is_directed_beside_a_phones_link() {
     let mut h = left_by(AddrKind::PUBLIC, 7);
     h.ops.clear();
     h.up(3_000, second(), 8);
@@ -861,9 +861,9 @@ fn a_scan_ends_the_turns_while_it_runs() {
     assert_eq!((h.core.takes_turns(h.now), h.admits(), next), (false, Some(Admits::Bonded), Some(Instant(63_000))));
 }
 
-/// A wanted peripheral's attempts share the radio with undirected advertising alone.
+/// A peripheral's attempts share the radio with undirected advertising alone.
 #[test]
-fn a_wanted_peripheral_ends_the_turns() {
+fn a_sought_peripheral_ends_the_turns() {
     let mut h = left_by(AddrKind::PUBLIC, 7);
     let mut goals = Goals { radio_on: true, phone: PhoneGoal { beside: true, ..Goals::OFF.phone }, ..Goals::OFF };
     goals.peripherals[0] = Some(Want { peer: peer(9), profile: &HEART_RATE, priority: 0 });

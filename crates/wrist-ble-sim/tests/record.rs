@@ -1386,24 +1386,33 @@ impl wrist_bluenrg2::shadow::Observer for Keeps {
     }
 }
 
+/// Answered with a Command Status, as they end with an event: connect, update a link, discover a
+/// service, characteristics and descriptors, and write a descriptor.
+const ANSWERED_BY_STATUS: [u16; 6] = [0xFC9C, 0xFC9E, 0xFD13, 0xFD15, 0xFD17, 0xFD21];
+
 /// A watch whose core drives a chip that takes every command at once, and what its recorder writes.
 struct Watch {
     shadow: wrist_bluenrg2::shadow::Shadow<Keeps>,
     lines: Lines,
     bonds: wrist_bluenrg2::bonds::Listing,
     ids: u16,
+    translator: wrist_bluenrg2::events::Translator,
 }
 
 impl Watch {
     /// Up from 1 s with two bonds read, a second phone taken `beside` the first.
     fn up(beside: bool) -> Self {
+        Self::wanting(Goals { radio_on: true, phone: PhoneGoal { beside, ..Goals::OFF.phone }, ..Goals::OFF })
+    }
+
+    /// Up from 1 s with two bonds read.
+    fn wanting(goals: Goals) -> Self {
         use wrist_bluenrg2::shadow::{Mode, Shadow};
-        let goals = Goals { radio_on: true, phone: PhoneGoal { beside, ..Goals::OFF.phone }, ..Goals::OFF };
         let lines = Lines::default();
         let mut shadow = Shadow::new(wrist_bluenrg2::INFO, Goals::OFF, Keeps(lines.clone()));
         assert!(shadow.set_mode(Mode::Drive));
         let bonds = wrist_bluenrg2::bonds::Listing::new(&[2, 0, 7, 9, 9, 9, 9, 0x40, 0, 8, 9, 9, 9, 9, 0x40]);
-        let mut w = Self { shadow, lines, bonds, ids: 0 };
+        let mut w = Self { shadow, lines, bonds, ids: 0, translator: wrist_bluenrg2::events::Translator::new(wrist_bluenrg2::INFO) };
         let at = wrist_ble::Instant(1_000);
         w.shadow.set_goals(at, goals);
         assert!(w.shadow.chip_action().is_some());
@@ -1421,6 +1430,7 @@ impl Watch {
 
     fn event(&mut self, at: u64, packet: &[u8]) {
         keep(&self.lines, at, b'e', packet);
+        let _ = self.translator.event(packet);
         self.shadow.event(wrist_ble::Instant(at), packet);
     }
 
@@ -1430,23 +1440,24 @@ impl Watch {
         keep(&self.lines, at, b'c', &packet[..n]);
         self.shadow.command(wrist_ble::Instant(at), c.opcode, c.params());
         let [lo, hi] = c.opcode.to_le_bytes();
-        self.event(at, &[0x04, 0x0E, 0x04, 0x01, lo, hi, 0x00]);
+        let answer = if ANSWERED_BY_STATUS.contains(&c.opcode) { [0x04, 0x0F, 0x04, 0x00, 0x01, lo, hi] } else { [0x04, 0x0E, 0x04, 0x01, lo, hi, 0x00] };
+        self.event(at, &answer);
     }
 
     fn drive(&mut self, at: u64) {
-        use wrist_ble::{BondOp, LeConnRole, Op, OpId, Outcome, RadioEvent};
-        use wrist_bluenrg2::commands::{command, name_on_air, resolving};
+        use wrist_ble::{BondOp, Op, OpId, OpKind, Outcome, RadioEvent};
+        use wrist_bluenrg2::commands::{command_for, name_on_air, resolving};
         while let Some(op) = self.shadow.issue() {
             if op == Op::Bonds(BondOp::Resolve) {
                 let bonds = self.bonds;
                 resolving(&bonds).for_each(|(_, c)| self.command(at, &c));
             } else {
-                self.command(at, &command(&op, b"UNA", |_| Some(LeConnRole::Peripheral), None).unwrap());
+                self.command(at, &command_for(&op, b"UNA", &self.translator).unwrap());
             }
             self.ids += 1;
             let id = OpId(self.ids);
             self.shadow.submitted(wrist_ble::Instant(at), Ok(id));
-            if !op.kind().ends_with_event() {
+            if !op.kind().ends_with_event() && !matches!(op.kind(), OpKind::Discover | OpKind::Subscribe) {
                 self.shadow.reported(wrist_ble::Instant(at), RadioEvent::Done(id, Ok(Outcome::Done)));
             }
             if matches!(op, Op::Advertise(Some(a)) if a.filters()) {
@@ -1455,11 +1466,52 @@ impl Watch {
         }
     }
 
+    /// Runs to `ms`, the strap, if one is linked, sending readings.
+    fn worn_to(&mut self, ms: u64) {
+        let live = self.shadow.state().peers[0].is_some_and(|p| p.machine.link().is_some());
+        let mut at = self.shadow.now().0;
+        while live && at + 10_000 < ms {
+            at += 10_000;
+            self.run_to(at);
+            self.event(at, &[0x04, 0xFF, 0x09, 0x0F, 0x0C, 0x01, 0x08, 0x10, 0x00, 0x02, 0x00, 0x42]);
+            self.drive(at);
+        }
+        self.run_to(ms);
+    }
+
     fn run_to(&mut self, ms: u64) {
         while let Some(at) = self.shadow.next().filter(|t| t.0 <= ms) {
             self.shadow.advance(at);
             self.drive(at.0);
         }
+    }
+
+    /// The strap wanted links from `ms`, is set up as an H10 was, and is re-timed.
+    fn strap_live(&mut self, ms: u64) {
+        use wrist_ble::{AttRef, CharRef, OpId, Outcome, RadioEvent, ServiceRef};
+        let found = |cccd| Some(Outcome::Characteristic(Some(CharRef { value: AttRef(0x10), cccd })));
+        let setup = [
+            ("043E1301000108000005090909094028000000900100", None),
+            ("04FF09050C0108010E001300", None),
+            ("04FF08110C01080614000A", Some(Outcome::Service(Some(ServiceRef { start: AttRef(0x0E), end: AttRef(0x13) })))),
+            ("04FF14060C0108070E0F00101000372A1200021300382A", None),
+            ("04FF08110C01080813000A", found(None)),
+            ("04FF12040C0108010C11000229120003281300382A", None),
+            ("04FF05100C010800", found(Some(AttRef(0x11)))),
+            ("04FF05100C010800", Some(Outcome::Done)),
+            ("043E0A03000108900100005802", None),
+        ];
+        for ((packet, ends), at) in setup.into_iter().zip(ms..) {
+            let bytes: Vec<u8> = (0..packet.len()).step_by(2).map(|i| u8::from_str_radix(&packet[i..i + 2], 16).unwrap()).collect();
+            self.run_to(at);
+            self.event(at, &bytes);
+            if let Some(outcome) = ends {
+                self.shadow.reported(wrist_ble::Instant(at), RadioEvent::Done(OpId(self.ids), Ok(outcome)));
+            }
+            self.drive(at);
+        }
+        let stage = self.shadow.state().peers[0].unwrap().machine.stage;
+        assert!(matches!(stage, wrist_ble::policy::peripheral::Stage::Live { .. }), "{stage:?}");
     }
 
     /// Phone `n` links from `ms`, on a private address if `private`, encrypts, and leaves 20 s on.
@@ -1471,7 +1523,7 @@ impl Watch {
         self.run_to(ms + 200);
         self.event(ms + 200, &[0x04, 0x08, 0x04, 0x00, link, 0x08, 0x01]);
         self.drive(ms + 200);
-        self.run_to(ms + 20_000);
+        self.worn_to(ms + 20_000);
         self.event(ms + 20_000, &[0x04, 0x05, 0x04, 0x00, link, 0x08, 0x13]);
         self.drive(ms + 20_000);
     }
@@ -1527,4 +1579,70 @@ fn a_dump_from_before_the_turns_takes_none() {
     assert_ne!(known, text);
     let (was, now) = (replay(&text), replay(&known));
     assert_eq!((now.disagreements(), admitting(&now, 0)), (was.disagreements(), admitting(&was, 0)));
+}
+
+fn beside_a_strap() -> Watch {
+    let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([5, 9, 9, 9, 9, 0x40]) };
+    Watch::wanting(Goals { radio_on: true, peripherals: [Some(Want { profile: &HEART_RATE, peer, priority: 0 }), None, None], ..Goals::OFF })
+}
+
+fn directions(lines: &[String]) -> usize {
+    lines.iter().filter(|l| l.contains(" c 0184FC")).count()
+}
+
+/// The dump of a ring that wrapped at `lines[cut]`, then the lines after it; `None` if any of the
+/// strap's setup or its search is left in it, which a replay does not follow.
+fn wrapped_past_setup(lines: &[String], cut: usize) -> Option<Vec<String>> {
+    let mut ring = Ring::<512>::NEW;
+    for l in &lines[..=cut] {
+        let t = Record::read(l).unwrap();
+        ring.push(t.ms, t.kind, t.bytes());
+    }
+    let dump = [dumped(&ring, 0), lines[cut + 1..].to_vec()].concat();
+    let past = dump[0].ends_with(" checkpoint") && !dump.iter().any(|l| l.contains(" c 0113FD") || l.contains(" c 019EFC") || l.contains(" C 00") && !l.ends_with(" checkpoint"));
+    past.then_some(dump)
+}
+
+/// Wherever a ring wraps past the strap's setup, its dump replays as the watch went.
+fn replays_wherever_it_wraps(lines: &[String]) {
+    let mut replayed = 0;
+    for cut in 0..lines.len() {
+        let Some(dump) = wrapped_past_setup(lines, cut) else { continue };
+        let r = replay(&dump.join("\n"));
+        assert_eq!(r.disagreements(), [""; 0], "cut at {}\n{}", lines[cut], r.render(true));
+        replayed = replayed.max(directions(&dump));
+    }
+    assert!(replayed > 2);
+}
+
+#[test]
+fn a_dump_of_turns_beside_a_strap_replays_as_the_watch_did() {
+    let mut w = beside_a_strap();
+    w.strap_live(3_000);
+    w.worn_to(60_000);
+    w.visit(65_000, 2, 7, false);
+    w.worn_to(132_000);
+    assert!(w.shadow.takes_turns(wrist_ble::Instant(132_000)));
+    let taken = directions(&w.lines.borrow());
+    w.event(132_000, &[0x04, 0x05, 0x04, 0x00, 0x01, 0x08, 0x08]);
+    w.drive(132_000);
+    w.run_to(140_000);
+    let lines = w.lines.borrow().clone();
+    assert_eq!((taken, directions(&lines)), (4, 4), "none while it is sought");
+    replays_wherever_it_wraps(&lines);
+}
+
+/// A strap never found, sought until the search stops.
+#[test]
+fn a_dump_of_turns_with_the_search_stopped_replays_as_the_watch_did() {
+    use wrist_ble::policy::peripheral::{Stage, StopReason};
+    let mut w = beside_a_strap();
+    w.run_to(400_000);
+    assert_eq!(w.shadow.state().peers[0].unwrap().machine.stage, Stage::Stopped(StopReason::NotFound));
+    w.visit(400_000, 2, 7, false);
+    w.run_to(470_000);
+    let lines = w.lines.borrow().clone();
+    let stopped = lines.iter().rposition(|l| l.contains(" C 0")).unwrap();
+    assert_eq!(directions(&lines[stopped..]), 4);
+    replays_wherever_it_wraps(&lines);
 }
