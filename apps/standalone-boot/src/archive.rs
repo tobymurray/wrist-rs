@@ -195,6 +195,7 @@ async fn list(uart: Uart) -> Result<(), Error> {
             }
         };
         out.write_line("");
+        out.pace().await;
     }
     if last == 0 {
         uart.write_line("[archive] empty");
