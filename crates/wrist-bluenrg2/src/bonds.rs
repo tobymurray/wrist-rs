@@ -36,11 +36,11 @@ impl Listing {
         self.bytes[0]
     }
 
-    /// Whether a pairing with `peer` keeps the bonds at [`MOST`] or fewer: fewer are listed, or
-    /// `peer` is one of them, whose pairing again replaces its bond (HARDWARE.md).
+    /// Whether a pairing with `peer` keeps the bonds at [`MOST`] or fewer; it replaces a bond with
+    /// `peer`'s address bytes, of either type (HARDWARE.md, one bond per six address bytes).
     #[must_use]
     pub fn room_for(&self, peer: Option<Address>) -> bool {
-        self.count() < MOST || peer.is_some_and(|peer| listed(self.params(), peer))
+        self.count() < MOST || peer.is_some_and(|peer| self.bond_at(peer.addr).is_some())
     }
 
     /// This listing less `bond`, as the next read should list it once `bond` is forgotten.

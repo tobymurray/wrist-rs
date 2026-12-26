@@ -201,8 +201,8 @@ fn a_phone_that_never_answers_the_ask_its_timeout_lost() {
     assert_eq!(s.status().phone, PhoneStatus::Connected);
 }
 
-/// A refusal the model did not predict is tried once in that configuration, and the next option
-/// takes its place.
+/// A configuration refused though the model admits it is tried again ever more rarely, and the
+/// next option takes its place.
 #[test]
 fn unpredicted_refusal_is_quarantined() {
     let mut s = Sim::new(5);
@@ -211,9 +211,10 @@ fn unpredicted_refusal_is_quarantined() {
     s.run_for(Millis::mins(10));
     assert_eq!(s.fake.advertising().map(|a| a.interval.min().as_u16()), Some(1592));
     assert!(s.line().contains("phone=discoverable(995ms)"), "{}", s.line());
-    assert_eq!(s.core.counters.divergences, 1);
+    // At the start, then 1, 3 and 7 minutes on, each time stopping the option in its place.
+    assert_eq!(s.core.counters.divergences, 4);
     assert!(s.tells.iter().any(|(_, t)| *t == Tell::Divergence { kind: wrist_ble::OpKind::Advertise, native: 0x86 }));
-    assert_eq!(submitted(&s, |op| matches!(op, Op::Advertise(_))).len(), 2);
+    assert_eq!(submitted(&s, |op| matches!(op, Op::Advertise(_))).len(), 2 + 3 * 3);
 }
 
 #[test]
@@ -336,6 +337,23 @@ fn hangup_loop_gives_up() {
     assert_eq!(strap_state(&s), PeerState::Stopped(wrist_ble::policy::peripheral::StopReason::KeptDropping));
 }
 
+/// Beside a phone that left, a strap that drops once live stays within the commands of a minute.
+#[test]
+fn a_strap_that_keeps_dropping_leaves_no_room_for_turns() {
+    for (power, hangs_up_after) in [Power::Cable, Power::Battery].into_iter().flat_map(|p| [3, 6, 10].map(|s| (p, Millis::secs(s)))) {
+        let mut s = Sim::started(1, on(power));
+        s.fake.phone_arrives(Phone::new(Os::Linux, 1));
+        s.run_for(Millis::secs(20));
+        s.fake.phone_leaves(0);
+        s.run_for(Millis::secs(90));
+        assert!(s.core.takes_turns(s.now));
+        s.fake.sensor_on(Sensor { hangs_up_after: Some(hangs_up_after), ..Sensor::strap(1) });
+        s.goals(with_strap(power, HR));
+        s.run_for(Millis::mins(5));
+        assert!(s.core.counters.resets == 0, "{:?}", s.core.counters);
+    }
+}
+
 #[test]
 fn service_appears_late() {
     let mut s = Sim::new(15);
@@ -443,8 +461,9 @@ fn fresh_link_length_failed() {
     assert!(live(&s), "{}", s.line());
     s.fake.phone_leaves(0);
     s.run_for(Millis::mins(5));
-    // Each option beside a central link is refused once, then the strap gives way.
-    let beside = MENU.advertising.iter().filter(|c| c.when.matches(Power::Cable, true, false)).count();
+    // Directed advertising is refused once, then each option beside a central link, then the
+    // strap gives way.
+    let beside = 1 + MENU.advertising.iter().filter(|c| c.when.matches(Power::Cable, true, false)).count();
     assert!(s.core.counters.divergences <= u32::try_from(beside).unwrap(), "{:?}", s.core.counters);
     assert!(s.fake.advertising().is_some() || matches!(strap_state(&s), PeerState::Stopped(_)), "{}", s.line());
 }
@@ -490,7 +509,7 @@ fn retime_refused_keeps_the_strap() {
     s.fake.diverge(Box::new(|_, c| matches!(c, Change::Retime { .. }).then_some(SchedKind::NewIntervalFailed)));
     s.fake.sensor_on(Sensor::strap(1));
     s.goals(with_strap(Power::Battery, HR));
-    s.run_for(Millis::mins(2));
+    s.run_for(Millis::secs(45));
     assert!(live(&s), "{}", s.line());
     // Refused beside advertising, then once more with advertising stopped, then kept as it is.
     assert_eq!(s.core.counters.divergences, 2, "{:?}\n{}", s.core.counters, s.report());

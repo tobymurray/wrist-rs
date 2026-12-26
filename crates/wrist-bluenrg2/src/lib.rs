@@ -56,6 +56,7 @@ pub const CAPABILITIES: Capabilities = Capabilities {
         Exclusion::NoInitiateWhileInitiating,
         Exclusion::NoScanWhileInitiating,
         Exclusion::NoInitiateWhileScanning,
+        Exclusion::NoInitiateInAdvertisingsPlace,
     ],
     encryption_quiet: Millis(1_500),
     // Up within 3 s of reset (HARDWARE.md, the Bluetooth module), then configured.
@@ -108,6 +109,7 @@ pub fn native(kind: SchedKind) -> u16 {
         SchedKind::IntervalTooLarge => BleStatus::INTERVAL_TOO_LARGE,
         SchedKind::LengthFailed => BleStatus::LENGTH_FAILED,
         SchedKind::Excluded(Exclusion::NoInitiateWhileInitiating) => BleStatus::NOT_ALLOWED,
+        SchedKind::Excluded(Exclusion::NoInitiateInAdvertisingsPlace) => BleStatus::FAILED,
         SchedKind::Excluded(
             Exclusion::NoAdvertiseWhileInitiating
             | Exclusion::NoConnectableAdvertisingWithoutPeripheralSlot
@@ -219,6 +221,11 @@ impl Schedule for Scheduler {
                 }
                 if !room_for_link(a, LeConnRole::Central) {
                     return Err(SchedKind::NoSlot);
+                }
+                // Advertising's place is the one a link in would take.
+                let one_in = Activities { peripheral: a.peripheral.saturating_add(1), ..*a };
+                if a.advertising.is_some_and(|p| p.connectable()) && !room_for_link(&one_in, LeConnRole::Central) {
+                    excluded(Exclusion::NoInitiateInAdvertisingsPlace)?;
                 }
                 join(a, &p, None)
             }

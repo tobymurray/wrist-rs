@@ -142,6 +142,47 @@ pub const fn gpio(pin: Pin) -> (u32, u32) {
     (gpio_base(pin.port), pin.number as u32)
 }
 
+/// A pin's mode, and how it reads where the mode lets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinState {
+    Input { high: bool },
+    Output { high: bool },
+    Alternate { high: bool },
+    /// Reads low whatever is on it.
+    Analog,
+}
+
+pub fn pin_state(pin: Pin) -> PinState {
+    let (base, n) = gpio(pin);
+    let high = unsafe { read32(base + GPIO_IDR) } & (1 << n) != 0;
+    match unsafe { read32(base + GPIO_MODER) } >> (n * 2) & 0b11 {
+        0b00 => PinState::Input { high },
+        0b01 => PinState::Output { high },
+        0b10 => PinState::Alternate { high },
+        _ => PinState::Analog,
+    }
+}
+
+/// `PB5 output high`.
+pub struct Named(pub Pin);
+
+impl core::fmt::Display for Named {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let (mode, high) = match pin_state(self.0) {
+            PinState::Input { high } => ("input", Some(high)),
+            PinState::Output { high } => ("output", Some(high)),
+            PinState::Alternate { high } => ("alternate", Some(high)),
+            PinState::Analog => ("analog", None),
+        };
+        write!(f, "P{:?}{} {mode}", self.0.port, self.0.number)?;
+        match high {
+            Some(true) => f.write_str(" high"),
+            Some(false) => f.write_str(" low"),
+            None => Ok(()),
+        }
+    }
+}
+
 pub const GPIO_MODER: u32 = 0x00;
 pub const GPIO_OTYPER: u32 = 0x04;
 pub const GPIO_OSPEEDR: u32 = 0x08;
@@ -179,7 +220,6 @@ pub const LPTIM_CCMR1_CC1P_INVERTED: u32 = 0b01 << 2;
 pub const PWR_BASE: u32 = 0x4602_0800;
 
 pub const PWR_CR1: u32 = PWR_BASE;
-pub const PWR_CR1_ULPMEN: u32 = 1 << 7;
 pub const PWR_VOSR: u32 = PWR_BASE + 0x0C;
 pub const PWR_SVMCR: u32 = PWR_BASE + 0x10;
 pub const PWR_SVMSR: u32 = PWR_BASE + 0x3C;

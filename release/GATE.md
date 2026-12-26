@@ -39,7 +39,9 @@ sections in the order below: A, C, D when it runs, E, then B.
 
 ### A. Update from the build on the watch
 
-The watch runs an earlier wrist-rs.
+The watch runs an earlier wrist-rs with this flash layout
+([LAYOUT.md](../apps/wrist-loader/LAYOUT.md)). 0.6.0 and earlier have another, and refuse the
+candidate's `app.bin`: install its `.ota` first, as in step 15.
 
 4. First `cmd "power sleep"`: note a `[crash]` line other than `no retained failure`, whose
    `build` names the image that wrote it, then `cmd "power sleep clear-crash"`. Then the refusals: `.venv/bin/python tools/wrist-update.py --loader app.bin` and
@@ -129,7 +131,7 @@ when INSTALL.md's "Installing an `.ota`" changes. Otherwise the round trip of
 `ble` below is `.venv/bin/python tools/wrist-ble.py`, with `tools/requirements-ble.txt`
 installed, on a computer with Bluetooth on.
 
-19. `cmd ble` reads `off (chip in reset)`, as the radio was left. From the face, Down to the
+19. `cmd ble` reads `off (chip asleep)`, as the radio was left. From the face, Down to the
     Bluetooth page, then Select: the page reads `discoverable` (`bonded only` on a watch that
     keeps a bond), or `connecting` or `secure link` when a bonded computer nearby reconnects at
     once (BlueZ does), and `cmd ble` `advertising as UNA` (`advertising as UNA to bonded
@@ -156,7 +158,19 @@ installed, on a computer with Bluetooth on.
     tools/ble-suite.py --air --scenarios console,soak --soak-minutes 30 --gap 120` ends
     `PASSED`. Record its `gauge:` line, the mean of the gauge's AvgCurrent and the drop in
     charge and RepCap. Plug back in: `cmd "boot;version"`, `state boot` and the build.
-22. On the Bluetooth page, Select: it reads `off`, `cmd ble` `off (chip in reset)`, and `ble
+22. Two centrals and a strap: a heart-rate strap worn and chosen on the sensor page, and this
+    computer and a phone both bonded, the phone disconnected in its app and any other bonded
+    device's Bluetooth off. `cmd reset`, so that the
+    counts start again; once the strap is found, `cmd "ble status"` shows `peers=hr:live(…)`. Ask it
+    every few seconds to the end of the step: the strap reads `hr:live` throughout. `ble ping
+    --listen 150` answers `pong`, the computer first because the console answers the central connected
+    longest. While it holds the link, connect the phone from its app
+    ([INSTALL.md](INSTALL.md#bluetooth)): `phone=connected+connected` for a minute. The computer
+    leaves as the command ends, `phone=connected`. Disconnect the phone, connect it again and
+    disconnect it, then `ble ping` brings the computer back: `pong`. With both gone, `cmd ble` reads
+    `advertising as UNA to bonded centrals`, and its counts `failures none`, `chip restarts none`,
+    `alarms none` and `phone hang-ups` with no reason but `13`.
+23. On the Bluetooth page, Select: it reads `off`, `cmd ble` `off (chip asleep)`, and `ble
     ping` says no watch is found. The radio stays off for section B.
 
 ### B. On battery, last
@@ -192,10 +206,10 @@ rest is unplugging, waiting and plugging back in.
 
 ### Record
 
-23. Write each install into the validation records, with its output; failures too.
-24. On `main`, add anything learned to HARDWARE.md.
-25. In [`gate.json`](gate.json): the install numbers, `image_crc32` as step 1 noted it, and
-    `round_trip_validated` true only if steps 4 to 12 and 19 to 22 passed, and 13 to 18 when
+24. Write each install into the validation records, with its output; failures too.
+25. On `main`, add anything learned to HARDWARE.md.
+26. In [`gate.json`](gate.json): the install numbers, `image_crc32` as step 1 noted it, and
+    `round_trip_validated` true only if steps 4 to 12 and 19 to 23 passed, and 13 to 18 when
     they ran.
     After a round trip: `round_trip_release` as this version and `round_trip_fingerprint` as
     step 1 noted it.

@@ -323,6 +323,24 @@ fn a_phones_applied_update_frees_the_link_for_a_central_start() {
     assert!(!f.notes.iter().any(|(_, n)| matches!(n, Note::CentralInUpdate(_))), "{:?}", f.notes);
 }
 
+#[test]
+fn a_link_out_beside_advertising_at_seven_links_is_refused_as_the_driver_reads_the_chip() {
+    let mut f = ready(1);
+    let connect = |n| Op::Connect(Sensor::strap(n).addr, conn(84));
+    for n in 1..=8 {
+        f.sensor_on(Sensor::strap(n));
+    }
+    for n in 1..=7 {
+        f.submit(connect(n)).unwrap();
+        until(&mut f, |e| matches!(e, RadioEvent::LinkUp { .. }).then_some(()));
+    }
+    f.submit(Op::Advertise(Some(ADV_100))).unwrap();
+    assert_eq!(f.submit(connect(8)), Err(wrist_bluenrg2::ops::refused(&connect(8), None, BleStatus::FAILED)));
+    assert!(f.advertising().is_some());
+    f.submit(Op::Advertise(None)).unwrap();
+    f.submit(connect(8)).unwrap();
+}
+
 /// Each refusal the fake makes is the one the driver makes of the chip's code, so the core reads
 /// the fake as it reads the chip.
 #[test]
@@ -333,7 +351,7 @@ fn every_refusal_reads_as_the_driver_reads_the_chips_code() {
     assert_eq!(off.submit(Op::Advertise(Some(ADV_100))), Err(unanswered(Unanswered::NotTaken)), "a chip not up takes nothing");
 
     let mut f = ready(1);
-    assert_eq!(f.submit(Op::CancelConnect), Err(refused(&Op::CancelConnect, None, BleStatus::COMMAND_DISALLOWED)));
+    assert_eq!(f.submit(Op::CancelConnect), Err(refused(&Op::CancelConnect, None, BleStatus::NOT_ALLOWED)));
     assert_eq!(f.submit(Op::Advertise(None)), Err(refused(&Op::Advertise(None), None, BleStatus::NOT_ALLOWED)));
     f.sensor_on(Sensor::strap(1));
     let connect = Op::Connect(Sensor::strap(1).addr, conn(40));
@@ -1216,5 +1234,20 @@ fn a_pairing_cut_short_keeps_no_bond() {
         let link = until(&mut f, |e| if let RadioEvent::Encryption { link, on: Err(_) } = e { Some(*link) } else { None }).1;
         f.submit(Op::Disconnect(link, wrist_ble::DisconnectReason::RemoteUserTerminatedConn)).unwrap();
         until(&mut f, |e| matches!(e, RadioEvent::LinkDown { .. }).then_some(()));
+    }
+}
+
+/// A link out whose answer is lost is refused as unanswered, and the chip goes on initiating past
+/// the deadline that ends one the driver knows of.
+#[test]
+fn an_initiation_whose_answer_is_lost_runs_on_unheard() {
+    let connect = Op::Connect(Sensor::strap(1).addr, conn(40));
+    for lost in [false, true] {
+        let mut f = ready(1);
+        f.lose_answers(usize::from(lost));
+        assert_eq!(f.submit(connect).is_err(), lost);
+        let events = run(&mut f, 60_000);
+        assert_eq!(f.activities().initiating.is_some(), lost);
+        assert_eq!(events.is_empty(), lost, "{events:?}");
     }
 }

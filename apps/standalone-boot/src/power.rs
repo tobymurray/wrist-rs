@@ -10,7 +10,7 @@ use embassy_sync::watch::{Receiver, Watch};
 use wrist_logic::power::{BatteryRun, BatteryRuns, Charge, InputSampling, StopInput, Tenths};
 use embassy_time::{Duration, Instant};
 
-use crate::mmio::{gpio, read32, write32, GPIO_BSRR, GPIO_IDR, PWR_CR1, PWR_CR1_ULPMEN};
+use crate::mmio::{gpio, read32, write32, Named, GPIO_BSRR, GPIO_IDR, PWR_CR1, PWR_SVMCR};
 use crate::{pmic, uart::Uart};
 
 const PD_PORT_STATUS_1: u8 = 0x0E;
@@ -21,6 +21,8 @@ const PMIC_SUB_INT0_MASK: u8 = 0x03;
 const PMIC_IN_PWR: u8 = 1 << 0;
 const DAM_DETECT: (u32, u32) = gpio(wrist_board::pins::DAM_DETECT);
 const PWR_INT_L: (u32, u32) = gpio(wrist_board::pins::PWR_INT_L);
+const PINS: [wrist_board::Pin; 3] =
+    [wrist_board::pins::SENSOR1_MOSI, wrist_board::pins::DEBUG_TX, wrist_board::pins::SENSORBODY_MISO];
 
 static INTERRUPTS: AtomicU32 = AtomicU32::new(0);
 static SAMPLES: AtomicU32 = AtomicU32::new(0);
@@ -161,18 +163,18 @@ pub fn note_reading(s: &pmic::Snapshot) {
     let now = Instant::now().as_millis();
     let avg_ua = s.avg_current_raw.map(pmic::current_ua);
     let soc_x10 = s.soc_raw.map(|raw| u16::try_from(pmic::soc_tenths(raw)).unwrap_or(1000));
-    RUNS.lock(|r| {
+    let counts = RUNS.lock(|r| {
         r.borrow_mut().reading(
             now,
             avg_ua,
             soc_x10,
             s.tte_raw.and_then(wrist_logic::power::tte_seconds),
             s.status2.map(wrist_logic::power::hibernating),
-        );
+        )
     });
     let charge = Charge { soc_x10, mv: s.vcell_raw.map(pmic::vcell_mv) };
     CHARGE.lock(|c| c.set(charge));
-    crate::workout::reading(avg_ua, charge, on_battery());
+    crate::workout::reading(avg_ua, charge, counts);
 }
 
 /// The battery as the gauge last read it.
@@ -240,10 +242,16 @@ pub async fn command(args: &[u8], uart: Uart) {
         }
         uart.pace().await;
     }
-    let cr1 = unsafe { read32(PWR_CR1) };
     uart.write_str("[power] PWR_CR1 ");
-    uart.write_hex32(cr1);
-    uart.write_line(if cr1 & PWR_CR1_ULPMEN != 0 { ": ULPMEN set" } else { ": ULPMEN clear" });
+    uart.write_hex32(unsafe { read32(PWR_CR1) });
+    uart.write_str(" PWR_SVMCR ");
+    uart.write_hex32(unsafe { read32(PWR_SVMCR) });
+    uart.write_line("");
+    uart.write_str("[power] pins:");
+    for (i, pin) in PINS.into_iter().enumerate() {
+        let _ = write!(uart.lines(), "{} {}", if i == 0 { "" } else { "," }, Named(pin));
+    }
+    uart.write_line("");
     uart.pace().await;
     pmic::write_gauge_config(&mut uart.lines());
     uart.pace().await;

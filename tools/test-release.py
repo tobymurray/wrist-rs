@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from unittest import mock
 import zlib
@@ -646,7 +647,7 @@ class GateScript(unittest.TestCase):
 
     def test_steps(self):
         self.assertEqual(gate.steps('4-6,11'), {4, 5, 6, 11})
-        self.assertEqual(gate.run_order(gate.steps('1-22')), [4, 5, 6, 7, 8, 12, *range(13, 23), 9, 10, 11])
+        self.assertEqual(gate.run_order(gate.steps('1-23')), [4, 5, 6, 7, 8, 12, *range(13, 24), 9, 10, 11])
         self.assertEqual(gate.run_order(gate.steps('9-11')), [9, 10, 11])
 
     def test_modules(self):
@@ -850,12 +851,92 @@ class GateScript(unittest.TestCase):
         for soak in [(1, '\nPASSED; see out'), (-9, '\nPASSED; see out'), (0, '\nFAILED; see out'), (0, '')]:
             self.assertIn(('check', False, '30 min soak off the cable, over the air alone: PASSED'), self.step21(soak)[0], soak)
 
+    STATUS = '[ble] status phone={} peers={} radio=ok plan=ok drift=0s pairing=locked'
+
+    def test_links_counts_the_secure_centrals_and_reads_the_strap(self):
+        for phone, peers, want in [('connected+connected', 'hr:live(72bpm,0.4s)', (2, True)),
+                                   ('connected+securing', 'hr:live(72bpm,0.4s) pm5:off', (1, True)),
+                                   ('discoverable(995ms)', 'hr:reconnecting(3s)', (0, False)), ('connected', '-', (1, False))]:
+            self.assertEqual(gate.links(self.STATUS.format(phone, peers)), [want], (phone, peers))
+        self.assertEqual(gate.links('[ble] advertising as UNA, timing cable'), [])
+
+    def test_both_linked_for_is_the_longest_unbroken_stretch(self):
+        self.assertEqual(gate.both_linked_for([(t, c, True) for t, c in enumerate([1, 2, 2, 1, 2, 2, 2, 2, 0])]), 3)
+        self.assertEqual(gate.both_linked_for([]), 0)
+        self.assertEqual(gate.both_linked_for([(0, 2, True), (5, 2, True), (90, 2, True), (97, 2, True)]), 7, 'a console that was away')
+
+    def test_clean_counts(self):
+        line = ('[ble] counts: failures none; phone hang-ups 13 x4; pairings failed none; '
+                'chip restarts none; alarms none; operations in a minute at most 9')
+        self.assertTrue(all(ok for ok, _ in gate.clean_counts(line)))
+        for was, now, what in [('failures none', 'failures busy/46 x1', 'failures'), ('restarts none', 'restarts deadline x1', 'chip restarts'),
+                               ('alarms none', 'alarms reachable x1', 'alarms')]:
+            self.assertEqual([w for ok, w in gate.clean_counts(line.replace(was, now)) if not ok], [f'`ble` counts no {what}'])
+        self.assertFalse(any(ok for ok, _ in gate.clean_counts('')))
+        self.assertTrue(gate.only_hang_ups(line))
+        for now in ['13 x4 08 x1', '08 x1', 'none']:
+            self.assertFalse(gate.only_hang_ups(line.replace('13 x4', now)), now)
+
+    def step22(self, phone_joins=True, drop_strap=False, linked=()):
+        """The failed checks of step 22, the phone joining this computer or not, the strap, with
+        `drop_strap`, lost while the phone is away, and `linked` already there at the start."""
+        g = gate.Gate(argparse.Namespace())
+        linked, strap, failed = list(linked), ['hr:live(72bpm,0.4s)'], []
+
+        def do(step, what):
+            if what.startswith('connect the phone'):
+                linked.append('phone')
+                strap[0] = 'hr:live(72bpm,0.4s)'
+            elif what.startswith('disconnect the phone') and 'phone' in linked:
+                linked.remove('phone')
+                strap[0] = 'hr:reconnecting(1s)' if drop_strap else strap[0]
+
+        def ble(*args, **k):
+            linked.append('computer')
+            first = linked[0] == 'computer'
+            time.sleep(0.6)
+            linked.remove('computer')
+            return (0, 'pong') if first else (1, '-- no answer over the air')
+
+        def log(text):
+            if 'now connect the phone' in text and phone_joins:
+                linked.append('phone')
+
+        def cmd(text, *a, **k):
+            if text == 'ble status':
+                return self.STATUS.format('+'.join(['connected'] * len(linked)) or 'discoverable(100ms)', strap[0])
+            return ('[ble] advertising as UNA to bonded centrals, timing cable\n'
+                    '[ble] counts: failures none; phone hang-ups 13 x4; chip restarts none; alarms none; operations')
+
+        g.do, g.ble, g.cmd, g.log = do, ble, cmd, log
+        g.radio_on = g.booted = g.save = lambda *a: None
+        g.check = lambda step, ok, what: ok or failed.append(what)
+        with mock.patch.object(gate, 'STATUS_EVERY_S', 0.01), mock.patch.object(gate, 'BOTH_LINKED_S', 0.2), mock.patch('builtins.input'):
+            g.step22()
+        return failed
+
+    def test_step_22_wants_both_centrals_for_the_whole_time_and_the_strap_throughout(self):
+        self.assertEqual(self.step22(), [])
+        [lost] = self.step22(drop_strap=True)
+        self.assertIn('the strap live throughout', lost)
+
+    def test_step_22_fails_when_the_phone_never_joins(self):
+        real = time.monotonic
+        with mock.patch('time.monotonic', lambda: real() * 100):
+            failed = self.step22(phone_joins=False)
+        self.assertTrue(any('linked at once for 0 s' in f for f in failed), failed)
+
+    def test_step_22_fails_with_a_central_already_linked(self):
+        real = time.monotonic
+        with mock.patch('time.monotonic', lambda: real() * 100):
+            self.assertIn('no phone or computer linked yet', self.step22(linked=['phone']))
+
     def test_radio_on_asks_for_the_radio_only_when_it_is_off(self):
         g = gate.Gate(argparse.Namespace())
         asked = []
         g.do = lambda step, what: asked.append(what)
         g.check = lambda step, ok, what: ok
-        g.cmd = lambda *a, **k: '[ble] off (chip in reset), timing cable'
+        g.cmd = lambda *a, **k: '[ble] off (chip asleep), timing cable'
         g.ble_state = lambda want: '[ble] advertising as UNA, timing cable'
         self.assertTrue(g.radio_on(21))
         self.assertEqual(len(asked), 1)
@@ -863,8 +944,8 @@ class GateScript(unittest.TestCase):
         g.cmd = lambda *a, **k: '[ble] connected, encrypted, interval 15.00 ms'
         self.assertTrue(g.radio_on(21))
         self.assertEqual(asked, [])
-        g.ble_state = lambda want: '[ble] off (chip in reset)'
-        g.cmd = lambda *a, **k: '[ble] off (chip in reset)'
+        g.ble_state = lambda want: '[ble] off (chip asleep)'
+        g.cmd = lambda *a, **k: '[ble] off (chip asleep)'
         self.assertFalse(g.radio_on(21))
 
     def test_a_failed_update_is_no_install(self):

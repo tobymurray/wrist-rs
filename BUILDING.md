@@ -38,7 +38,7 @@ in flash; it goes into `target/…/probe`.
 The console's `version` prints the image's version, build ID and CRC:
 
 ```text
-[usb] standalone-boot 0.6.0+local build 4f1e9a07c3d2 crc 6D81FE53
+[usb] standalone-boot VERSION+local build 4f1e9a07c3d2 crc 6D81FE53
 ```
 
 The ID is 12 hex digits hashing the tracked files that go into the binaries, listed in
@@ -191,8 +191,8 @@ cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 host.raw
 
 ## Bluetooth
 
-A `--features ble` image keeps the radio in reset until `ble on` on the console; `ble off`
-puts it back. That choice, the chosen strap and the alarms are kept in flash
+A `--features ble` image keeps the radio off until `ble on` on the console; `ble off`
+turns it off again. That choice, the chosen strap and the alarms are kept in flash
 ([wrist-settings](crates/wrist-settings/README.md)); a power reset clears the clock and the
 zone. The console answers over the air only to a
 bonded computer, over an encrypted link, and takes application updates but never the

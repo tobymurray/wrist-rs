@@ -6,7 +6,7 @@ use wrist_ble::policy::goals::{Power, MAX_PERIPHERALS};
 use wrist_ble::policy::invariants::REACHABLE_GAP;
 use wrist_ble::policy::plan::{fingerprint, Refused};
 use wrist_ble::policy::transition::{transition, Link, Path, Placed, Plan, Rules, MAX_STEPS, SEARCH_BUDGET};
-use wrist_ble::{Activities, AdvParams, Admitted, Change, ConnParams, OpKind, SchedKind, Schedule, ScanParams};
+use wrist_ble::{Activities, AdvParams, Admitted, Change, ConnParams, Instant, OpKind, SchedKind, Schedule, ScanParams};
 use wrist_bluenrg2::shadow::menu::MENU;
 use wrist_bluenrg2::{Scheduler, CAPABILITIES};
 
@@ -28,7 +28,7 @@ fn live() -> ConnParams {
 }
 
 fn rules(refused: &Refused, reachable: bool) -> Rules<'_> {
-    Rules { schedule: &Scheduler, refused, deadline: CAPABILITIES.op_deadline, reachable, settling: false }
+    Rules { schedule: &Scheduler, refused, now: Instant(0), deadline: CAPABILITIES.op_deadline, reachable, settling: false }
 }
 
 fn advertising(units: Option<u16>) -> Placed {
@@ -124,11 +124,11 @@ fn a_gap_longer_than_the_allowance_is_no_transition() {
 #[test]
 fn a_refused_start_is_not_taken_again_but_a_stop_is() {
     let mut refused = Refused::EMPTY;
-    assert!(refused.insert(fingerprint(&Activities::IDLE, &Change::Advertise(Some(adv(SLOW))))));
+    assert!(refused.insert(fingerprint(&Activities::IDLE, &Change::Advertise(Some(adv(SLOW)))), Instant(0)));
     assert!(transition(&advertising(Some(FAST)), &to(Some(SLOW)), &rules(&refused, true)).is_none());
     assert!(transition(&advertising(None), &to(Some(SLOW)), &rules(&refused, true)).is_none());
     assert!(transition(&advertising(None), &to(Some(FAST)), &rules(&refused, true)).is_some());
-    assert!(refused.insert(fingerprint(&Activities::IDLE, &Change::Advertise(None))));
+    assert!(refused.insert(fingerprint(&Activities::IDLE, &Change::Advertise(None)), Instant(0)));
     assert_eq!(steps(&transition(&advertising(Some(FAST)), &to(None), &rules(&refused, true)).unwrap().0), [Change::Advertise(None)]);
 }
 
@@ -285,7 +285,7 @@ impl Situation {
 }
 
 fn rules_into(to: Situation) -> Rules<'static> {
-    Rules { schedule: &Scheduler, refused: &Refused::EMPTY, deadline: CAPABILITIES.op_deadline, reachable: !to.linked(), settling: to.phone == PhoneAt::Settling }
+    Rules { schedule: &Scheduler, refused: &Refused::EMPTY, now: Instant(0), deadline: CAPABILITIES.op_deadline, reachable: !to.linked(), settling: to.phone == PhoneAt::Settling }
 }
 
 /// The time without connectable advertising a path spends, judged apart from the search.
@@ -457,7 +457,7 @@ impl Schedule for Watched {
 fn a_link_refused_beside_advertising_is_not_opened_ahead_of_it() {
     let beside = advertising(Some(BESIDE));
     let mut refused = Refused::EMPTY;
-    assert!(refused.insert(fingerprint(&beside.activities, &Change::Initiate(Some(connecting())))));
+    assert!(refused.insert(fingerprint(&beside.activities, &Change::Initiate(Some(connecting()))), Instant(0)));
     let r = rules(&refused, false);
     for from in [advertising(None), beside] {
         assert!(transition(&from, &linking(0), &r).is_none());

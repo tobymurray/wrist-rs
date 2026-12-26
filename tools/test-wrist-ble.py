@@ -568,7 +568,7 @@ class PairOnBlueZ(unittest.TestCase):
                 elif command == 'ble on':
                     self.on = True
                 if command != 'ble':
-                    self.answers['ble'] = ['[ble] connected, timing cable' if self.on else '[ble] off (chip in reset)']
+                    self.answers['ble'] = ['[ble] connected, timing cable' if self.on else '[ble] off (chip asleep)']
                 super().write(data)
         port = Watch({'ble': ["[ble] connected; COMPARE with the central's number, then `ble yes` or `ble no`: 042517"]})
         real = wrist_ble.switch_check
@@ -607,7 +607,7 @@ class PairOnBlueZ(unittest.TestCase):
         self.assertNotIn('the radio is off', out)
 
     def test_a_watch_that_says_nothing_has_not_switched_off_and_is_switched_back_on(self):
-        pressed, on, off = '[button] injected short press Select', '[ble] connected, timing cable', '[ble] off (chip in reset)'
+        pressed, on, off = '[button] injected short press Select', '[ble] connected, timing cable', '[ble] off (chip asleep)'
         for replies, verdict in (([pressed, on, pressed, off], True), ([pressed, on, pressed, ''], False),
                                  ([pressed, on, '', off], False), (['', on, pressed, off], False),
                                  ([pressed, '', pressed, off], False)):

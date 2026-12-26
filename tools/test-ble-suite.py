@@ -1467,7 +1467,7 @@ class AirAlone(unittest.TestCase):
 
         def gone():
             raise OSError('no link')
-        for watch in (Answering({'ble': gone}), Answering({'ble': ['[ble] off (chip in reset)']})):
+        for watch in (Answering({'ble': gone}), Answering({'ble': ['[ble] off (chip asleep)']})):
             s, phone = self.reconnects(watch, 3, limit=None)
             self.assertEqual((s.data, phone.links, [c['passed'] for c in s.checks]), ({'encrypt_limit_s': None}, 1, [False]))
 
@@ -1518,7 +1518,7 @@ class AirAlone(unittest.TestCase):
             before_power(watch)
             return ['[power] input battery',
                     '[power] on battery now: 31 min, mean -826 uA over 31 readings, charge 80.0 % to 79.5 %',
-                    '[power] no stretch on battery finished since boot', '[power] PWR_CR1 00000000: ULPMEN clear']
+                    '[power] no stretch on battery finished since boot', '[power] PWR_CR1 0x00000000 PWR_SVMCR 0x75000000']
         watch = Answering({'ble': [status, '[ble] counts: failures none; chip restarts none'],
                            'uptime': lambda: [f'[usb] uptime {next(ups)} s'], 'power': power}, reasons)
         with tempfile.TemporaryDirectory() as d, mock.patch.object(suite.wrist_ble, 'send', watch.send):
