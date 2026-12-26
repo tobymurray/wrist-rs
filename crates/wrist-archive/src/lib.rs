@@ -52,6 +52,7 @@ mod card;
 )]
 pub mod fake;
 mod index;
+mod lock;
 mod sector;
 mod shape;
 mod volume;
@@ -61,6 +62,7 @@ pub use archive::{
     blank, claim, look, Appending, Archive, Error, Found, Holds, Listed, New, Record, Room,
 };
 pub use card::{Card, Sector, Unit, SECTOR};
+pub use lock::{Lock, Locked};
 pub use sector::{AreaId, Commit, Facts, Identity};
 pub use shape::{Shape, SLOT_SECTORS, UNIT_BYTES, UNIT_SECTORS};
 pub use volume::{File, Volume, LABEL};
