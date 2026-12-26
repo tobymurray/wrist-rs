@@ -3,7 +3,7 @@
 use bluenrg2::{gap_proc, BleStatus, BootReason, Event, PairingStatus, VendorEvent};
 use wrist_ble::{
     AttRef, ChipInfo, ConnHandle, Failure, FailureKind, LeConnRole, LinkParams, LinkStatus, Lost, Micros, PairingEvent, PairingStep, ParamRange, Payload,
-    PeerAddr, RadioEvent, Reason, ResetCause, SixDigits, MAX_LINKS,
+    PeerAddr, RadioEvent, Reason, ResetCause, SixDigits, WriteAt, MAX_LINKS,
 };
 
 use crate::client::{self, Piece, MAX_PIECES};
@@ -213,6 +213,8 @@ impl Translator {
             VendorEvent::BondLost => RadioEvent::BondLost,
             VendorEvent::ExchangeMtuResponse { handle, server_mtu, .. } => RadioEvent::Mtu(handle, server_mtu),
             VendorEvent::AttributeModified { handle, attr, offset, more, data, .. } => self.server.as_ref()?.written(handle, attr, offset, more, data)?,
+            VendorEvent::WritePermitRequest { handle, attr, data, .. } => self.server.as_ref()?.asked(handle, attr, WriteAt::Value, data)?,
+            VendorEvent::PrepareWritePermitRequest { handle, attr, data, .. } => self.server.as_ref()?.asked(handle, attr, WriteAt::Queued, data)?,
             VendorEvent::L2capUpdateResponse { handle, accepted, .. } => RadioEvent::ParamsAnswered { link: handle, accepted },
             VendorEvent::L2capProcTimeout { handle, .. } => RadioEvent::ParamsUnanswered { link: handle },
             VendorEvent::L2capUpdateRequest { handle, identifier, interval_min, interval_max, latency, timeout, .. } => {

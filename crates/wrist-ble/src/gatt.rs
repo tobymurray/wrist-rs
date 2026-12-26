@@ -72,10 +72,20 @@ pub enum Permission {
     Authenticated,
 }
 
+/// When the firmware hears of a peer's write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Check {
+    /// Once the value holds it ([`crate::RadioEvent::ServerWrite`]).
+    After,
+    /// Before: the firmware takes or refuses it ([`crate::RadioEvent::ServerWriteAsked`]).
+    Before,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Write {
     pub writes: Writes,
     pub permission: Permission,
+    pub check: Check,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

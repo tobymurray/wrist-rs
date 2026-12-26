@@ -170,7 +170,7 @@ impl Backoff {
 /// asks, before it is asked nothing more.
 pub const REFUSALS: u8 = 6;
 
-const KINDS: usize = 17;
+const KINDS: usize = OpKind::Bonds as usize + 1;
 
 fn kind_index(k: OpKind) -> usize {
     k as usize
@@ -1110,7 +1110,7 @@ impl<'a> Core<'a> {
             // A phone's link, which directed advertising would end, may be among them.
             RadioEvent::EventsLost(_) => (self.returning, self.snapshot) = (None, true),
             RadioEvent::Unknown { .. } => self.counters.unknown_events += 1,
-            RadioEvent::Mtu(..) | RadioEvent::DataLength { .. } | RadioEvent::ServerWrite { .. } | RadioEvent::ServerSubscribe { .. } | RadioEvent::Report(_) => {}
+            RadioEvent::Mtu(..) | RadioEvent::DataLength { .. } | RadioEvent::ServerWrite { .. } | RadioEvent::ServerWriteAsked(_) | RadioEvent::ServerSubscribe { .. } | RadioEvent::Report(_) => {}
         }
     }
 
@@ -2050,6 +2050,7 @@ impl<'a> Core<'a> {
             | Op::ConfirmNumeric(..)
             | Op::Passkey(..)
             | Op::Notify(..)
+            | Op::AnswerWrite(..)
             | Op::Bonds(_) => {}
         }
     }
@@ -2180,6 +2181,7 @@ impl<'a> Core<'a> {
                 | Op::ConfirmNumeric(..)
                 | Op::Passkey(..)
                 | Op::Notify(..)
+                | Op::AnswerWrite(..)
                 | Op::Bonds(_),
                 _,
             ) => None,
@@ -2425,6 +2427,7 @@ fn asked(op: &Op) -> Option<ConnHandle> {
         | Op::Write(..)
         | Op::Subscribe(..)
         | Op::Notify(..)
+        | Op::AnswerWrite(..)
         | Op::Bonds(_) => None,
     }
 }
@@ -2448,6 +2451,7 @@ fn change_of(op: &Op) -> Option<Change> {
         | Op::Write(..)
         | Op::Subscribe(..)
         | Op::Notify(..)
+        | Op::AnswerWrite(..)
         | Op::Bonds(_) => None,
     }
 }

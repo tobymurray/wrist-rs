@@ -2621,6 +2621,7 @@ impl Link<'_> {
                 | RadioEvent::DataLength { .. }
                 | RadioEvent::PeerParamRequest { .. }
                 | RadioEvent::ServerWrite { .. }
+                | RadioEvent::ServerWriteAsked(_)
                 | RadioEvent::ServerSubscribe { .. }
                 | RadioEvent::Report(_)
                 | RadioEvent::ScanDone

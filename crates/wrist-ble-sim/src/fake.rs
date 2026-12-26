@@ -703,7 +703,7 @@ impl Fake {
                 self.done_after(id, ms(1), Ok(Outcome::Done));
                 Ok(id)
             }
-            Op::AllowRebond(_) | Op::Passkey(..) | Op::Bonds(_) | Op::Notify(..) => {
+            Op::AllowRebond(_) | Op::Passkey(..) | Op::Bonds(_) | Op::Notify(..) | Op::AnswerWrite(..) => {
                 let id = self.accept(op);
                 if let Op::Notify(l, ..) = op {
                     if self.link(l).is_some_and(|l| l.console) {

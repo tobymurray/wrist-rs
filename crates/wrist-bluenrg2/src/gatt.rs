@@ -2,7 +2,7 @@
 
 use bluenrg2::hal::LinkStatus;
 use bluenrg2::{enc_key_size, evt_mask, opcode, permission, service_type, update_type, uuid_type, value_length};
-use wrist_ble::{BluetoothUuid, Cccd, CharDecl, ConnHandle, Lost, Payload, Permission, Props, RadioEvent, ServerAttr, ServerTable, ServiceDecl, ATT_MAX_VALUE};
+use wrist_ble::{BluetoothUuid, Cccd, CharDecl, Check, ConnHandle, Lost, Payload, Permission, Props, RadioEvent, ServerAttr, ServerTable, ServiceDecl, WriteAnswer, WriteAsk, WriteAt, ATT_MAX_VALUE};
 
 use crate::commands::{Command, MAX_PARAMS};
 
@@ -61,7 +61,11 @@ pub fn add_char(service: u16, c: &CharDecl) -> Option<Command> {
                 Permission::Encrypted => permission::ENCRY_WRITE,
                 Permission::Authenticated => AUTHENTICATED_WRITE,
             };
-            (security, evt_mask::ATTRIBUTE_WRITE)
+            let events = match w.check {
+                Check::After => evt_mask::ATTRIBUTE_WRITE,
+                Check::Before => evt_mask::WRITE_PERMIT,
+            };
+            (security, events)
         }
     };
     Command::new(
@@ -99,6 +103,18 @@ pub fn notify(link: ConnHandle, service: u16, char: u16, value: &[u8]) -> Option
         opcode::ACI_GATT_UPDATE_CHAR_VALUE_EXT,
         &[&link.raw().to_le_bytes(), &service.to_le_bytes(), &char.to_le_bytes(), &[update_type::NOTIFICATION], &u16::from(len).to_le_bytes(), &[0, 0, len], value],
     )
+}
+
+/// `ACI_GATT_WRITE_RESP`: `link`'s write of `data` into the value at handle `value` taken or
+/// refused; `None` for data longer than [`ATT_MAX_VALUE`].
+#[must_use]
+pub fn answer_write(link: ConnHandle, value: u16, data: &[u8], answer: WriteAnswer) -> Option<Command> {
+    let len = u8::try_from(data.len()).ok().filter(|&l| usize::from(l) <= ATT_MAX_VALUE)?;
+    let answer = match answer {
+        WriteAnswer::Take => [0, 0],
+        WriteAnswer::Refuse(error) => [1, error],
+    };
+    Command::new(opcode::ACI_GATT_WRITE_RESP, &[&link.raw().to_le_bytes(), &value.to_le_bytes(), &answer, &[len], data])
 }
 
 /// [`set_value`] with what `c` holds from the start, cut to its length; `None` for none.
@@ -166,6 +182,12 @@ impl Handles {
         self.chars[..self.len].get(usize::from(attr.0)).map(|&(s, d, _)| (s, d))
     }
 
+    /// The handle of `attr`'s value.
+    #[must_use]
+    pub fn value(&self, attr: ServerAttr) -> Option<u16> {
+        self.get(attr)?.1.checked_add(1)
+    }
+
     /// The handle of `attr`'s configuration descriptor; `None` for one without.
     #[must_use]
     pub fn config(&self, attr: ServerAttr) -> Option<u16> {
@@ -196,6 +218,16 @@ impl Handles {
             Part::Value => Payload::new(data).map_or(RadioEvent::EventsLost(Lost::TooLong), |data| RadioEvent::ServerWrite { link, attr, offset, more, data }),
             Part::Config => RadioEvent::ServerSubscribe { link, attr, cccd: cccd(data) },
         })
+    }
+
+    /// A peer's request to write `data` at `at` into the local handle `attr`; `None` for a handle
+    /// that is no characteristic's value here.
+    #[must_use]
+    pub fn asked(&self, link: ConnHandle, attr: u16, at: WriteAt, data: &[u8]) -> Option<RadioEvent> {
+        match self.find(attr)? {
+            (attr, Part::Value) => Some(Payload::new(data).map_or(RadioEvent::EventsLost(Lost::TooLong), |data| RadioEvent::ServerWriteAsked(WriteAsk { link, attr, at, data }))),
+            (_, Part::Config) => None,
+        }
     }
 }
 
