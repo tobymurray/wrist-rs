@@ -68,14 +68,14 @@ pub async fn list<S: Shared>(archive: &S, r: ListFiles) -> Result<FileList, Erro
 
 /// Workouts kept at once: more than one phone may be reading, and a phone may leave a workout
 /// part read.
-pub const KEPT: usize = 4;
+const KEPT: usize = 4;
 
-/// The workouts phones read, each kept from being let go until it is acknowledged, it is
-/// [`Phone::let_go_before`] its last read, or room is needed for another.
+/// The workouts phones read, each kept from being let go until it is acknowledged or it is
+/// [`Phone::let_go_before`] its last read; with no room for another, that one is
+/// [`ErrorCode::Busy`].
 #[derive(Debug, Default)]
 pub struct Phone {
     pin: Option<Pin>,
-    /// Each with when it was last read.
     kept: [Option<(Record, u64)>; KEPT],
 }
 
@@ -101,7 +101,6 @@ impl Phone {
         self.repin();
     }
 
-    /// The pin as low as the workouts kept need, and no lower.
     fn repin(&mut self) {
         match (self.kept.iter().flatten().map(|(r, _)| r.seq).min(), &mut self.pin) {
             (Some(low), Some(pin)) => pin.raise(low),
@@ -124,26 +123,16 @@ impl Phone {
         let mut a = archive.hold().await.map_err(|e| code(&e))?;
         let found = a.record(id).await.map_err(|e| code(&e))?;
         let (record, _) = found.and_then(workout).ok_or(ErrorCode::NotFound)?;
-        if self.kept.iter().all(Option::is_some) {
-            let last = self.kept.iter_mut().min_by_key(|k| k.map(|(_, at)| at));
-            if let Some(k) = last {
-                *k = None;
-            }
-            self.repin();
-        }
+        let Some(free) = self.kept.iter().position(Option::is_none) else {
+            return Err(ErrorCode::Busy);
+        };
         let low = self.kept.iter().flatten().map(|(r, _)| r.seq).min();
         if low.is_none_or(|low| id < low) {
             self.pin = None;
-            match a.pin(Reader::Phone, id) {
-                Ok(pin) => self.pin = Some(pin),
-                Err(e) => {
-                    self.kept = [None; KEPT];
-                    return Err(code(&e));
-                }
-            }
+            self.pin = Some(a.pin(Reader::Phone, id).map_err(|e| code(&e))?);
         }
-        if let Some(free) = self.kept.iter_mut().find(|k| k.is_none()) {
-            *free = Some((record, now));
+        if let Some(k) = self.kept.get_mut(free) {
+            *k = Some((record, now));
         }
         Ok(record)
     }
