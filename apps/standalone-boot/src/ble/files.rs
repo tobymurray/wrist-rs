@@ -11,8 +11,7 @@ use wrist_sync_proto::{AckFile, ErrorCode, FileAcked, FileChunk, FileInfo, FileK
 
 use crate::archive::{self, Watch};
 
-/// How long a phone that stopped reading holds its file in the archive: one held on a full ring
-/// stops archiving.
+/// How long a phone that stopped reading holds its file in the archive.
 const PIN_FOR: Duration = Duration::from_secs(20);
 
 /// A file request taken from a sync session.
