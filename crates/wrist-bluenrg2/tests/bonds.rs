@@ -115,7 +115,8 @@ fn a_pairing_that_would_make_a_fifth_bond_is_refused() {
     assert!(!four.room_for(None));
     // One of the four pairing again replaces its own bond.
     assert!(four.room_for(Some(central(3))));
-    assert!(!four.room_for(Some(Address { kind: AddrKind::PUBLIC, ..central(3) })), "the same bytes, another type");
+    assert!(four.room_for(Some(Address { kind: AddrKind::PUBLIC, ..central(3) })), "the same bytes, another type");
+    assert!(!four.room_for(Some(Address { kind: AddrKind::PUBLIC, ..central(5) })));
     let six = Listing::new(&reply(&[1, 2, 3, 4, 5, 6]));
     assert!(!six.room_for(Some(central(7))));
     assert!(six.room_for(Some(central(6))));
