@@ -38,6 +38,12 @@ fn untag(word: u32, tag: u32) -> Option<i32> {
 }
 
 impl Zone {
+    /// `minutes` east of UTC with no change known; `None` for an offset no zone has.
+    #[must_use]
+    pub fn fixed(minutes: i32) -> Option<Self> {
+        in_zone_range(minutes).then_some(Self { offset: minutes, next: [None, None] })
+    }
+
     /// In [`crate::time::backup::ZONE`]'s order.
     #[must_use]
     pub fn encode(&self) -> [u32; 5] {

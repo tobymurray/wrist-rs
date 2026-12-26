@@ -616,13 +616,10 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             match crate::rtc::parse_civil(text) {
                 None => uart.write_line("[rtc] usage: time set YYYY-MM-DD HH:MM:SS (24-hour)"),
                 Some(civil) => {
-                    let before = crate::rtc::now_minute();
-                    match crate::rtc::start().and_then(|src| crate::rtc::set(civil).map(|()| src)) {
+                    match crate::rtc::set_local(crate::rtc::Source::Host, civil) {
                         Ok(src) => {
-                            crate::rtc::note_set(crate::rtc::Source::Host, civil);
                             // A bare `time set` says nothing about the zone; `time zone` follows it.
                             crate::rtc::clear_zone();
-                            crate::alarm::clock_set(before, civil);
                             uart.write_str("[rtc] set; running from ");
                             uart.write_line(src);
                         }

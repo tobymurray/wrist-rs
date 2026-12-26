@@ -3,16 +3,17 @@
 
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
 use wrist_ble::Lost;
-use wrist_ble::{Cccd, CharDecl, ConnHandle, Instant, RadioEvent, ServerTable, ServiceDecl};
+use wrist_ble::{Cccd, CharDecl, ConnHandle, Instant, RadioEvent, ServerTable, ServiceDecl, WriteAt};
 use wrist_bluenrg2::shadow::Shadow;
 use gatt_values::battery::Level;
 use wrist_bluenrg2::gatt::{Handles, FIRST_HANDLE};
-use wrist_bluenrg2::wake::ble::server::{device_information, services, console_use, Battery, Subscription, BATTERY, BATTERY_LEVEL, CONSOLE, RX, TX};
+use gatt_values::current_time::{CurrentTime, DateTime, Invalid};
+use wrist_bluenrg2::wake::ble::server::{device_information, services, console_use, time_set, Battery, Subscription, TimeSet, BATTERY, BATTERY_LEVEL, CONSOLE, CURRENT_TIME_VALUE, LOCAL_TIME, RX, TX};
 use wrist_bluenrg2::wake::ble::Transfer;
 use wrist_bluenrg2::INFO;
 
 static DIS: [CharDecl; 3] = device_information(b"0123456789ab");
-static SERVICES: [ServiceDecl; 3] = services(&DIS);
+static SERVICES: [ServiceDecl; 4] = services(&DIS);
 
 #[test]
 fn rx_and_tx_are_the_consoles_characteristics_in_the_table() {
@@ -73,7 +74,7 @@ fn the_console_is_used_by_writing_rx_or_subscribing_to_tx_and_not_by_the_battery
 
 #[test]
 fn each_service_has_the_name_a_failed_start_gives_it() {
-    assert_eq!(SERVICES.map(|s| s.name), ["Device Information", "console", "battery"]);
+    assert_eq!(SERVICES.map(|s| s.name), ["Device Information", "console", "battery", "current time"]);
 }
 
 const BOOTED: &[u8] = &[0x04, 0xFF, 0x03, 0x01, 0x00, 0x01];
@@ -257,4 +258,26 @@ fn the_console_is_the_central_linked_longest_and_the_next_ones_when_it_leaves() 
     assert_eq!(sub.due(s.state()), Some(second));
     sub.read(s.state(), second, Some(Cccd::Notify));
     assert!(sub.mirror(s.state()));
+}
+
+#[test]
+fn a_time_written_whole_is_asked_of_the_clock_and_anything_else_refused() {
+    // 2026-12-24 01:02:03, a Thursday, set by hand.
+    let bytes = [0xEA, 0x07, 12, 24, 1, 2, 3, 4, 0, 0x01];
+    let Some(Ok(TimeSet::Local(CurrentTime { time, .. }))) = time_set(CURRENT_TIME_VALUE, WriteAt::Value, &bytes) else { panic!() };
+    assert_eq!(time, DateTime::new(2026, 12, 24, 1, 2, 3).unwrap());
+    assert_eq!(time_set(CURRENT_TIME_VALUE, WriteAt::Value, &bytes[..9]), Some(Err(Invalid::Length)));
+    assert_eq!(time_set(CURRENT_TIME_VALUE, WriteAt::Queued, &bytes), Some(Err(Invalid::Length)), "a piece of a long write");
+    assert_eq!(time_set(CURRENT_TIME_VALUE, WriteAt::Value, &[0xEA, 0x07, 2, 30, 1, 2, 3, 0, 0, 0]), Some(Err(Invalid::Field)));
+    assert_eq!(time_set(RX, WriteAt::Value, &bytes), None);
+}
+
+#[test]
+fn a_zone_written_is_its_offset_with_daylight_saving_if_both_are_known() {
+    assert_eq!(time_set(LOCAL_TIME, WriteAt::Value, &[0xEC, 4]), Some(Ok(TimeSet::Offset(-240))), "UTC-5:00 and an hour of daylight saving");
+    assert_eq!(time_set(LOCAL_TIME, WriteAt::Value, &[22, 0]), Some(Ok(TimeSet::Offset(330))));
+    assert_eq!(time_set(LOCAL_TIME, WriteAt::Value, &[0x80, 0]), Some(Err(Invalid::Unknown)));
+    assert_eq!(time_set(LOCAL_TIME, WriteAt::Value, &[0, 0xFF]), Some(Err(Invalid::Unknown)));
+    assert_eq!(time_set(LOCAL_TIME, WriteAt::Value, &[56, 4]), Some(Ok(TimeSet::Offset(900))), "UTC+15:00, which no zone is");
+    assert_eq!(time_set(LOCAL_TIME, WriteAt::Value, &[56, 0]), Some(Ok(TimeSet::Offset(840))));
 }

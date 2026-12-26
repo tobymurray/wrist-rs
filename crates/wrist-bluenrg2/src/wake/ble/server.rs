@@ -1,11 +1,12 @@
 //! The watch's GATT server: Device Information, the console in the Nordic UART Service's shape,
-//! and the battery.
+//! the battery, and the current time.
 
+use gatt_values::current_time::{self, CurrentTime, Invalid, LocalTimeInformation};
 use gatt_values::battery;
 use wrist_ble::bt_hci::uuid::BluetoothUuid128;
 use wrist_ble::policy::phone::{PhoneLink, Security};
 use wrist_ble::policy::State;
-use wrist_ble::{BluetoothUuid, Cccd, CharDecl, Check, ConnHandle, Instant, Permission, Props, RadioEvent, ServerAttr, ServiceDecl, Write, Writes};
+use wrist_ble::{BluetoothUuid, Cccd, CharDecl, Check, ConnHandle, Instant, Permission, Props, RadioEvent, ServerAttr, ServiceDecl, Write, WriteAt, Writes};
 
 use super::Transfer;
 use crate::commands::Command;
@@ -72,18 +73,59 @@ pub const BATTERY: ServiceDecl = ServiceDecl {
     }],
 };
 
+/// A peer sets the clock; neither value is readable, since one read back would be as old as its
+/// last write.
+pub const CURRENT_TIME: ServiceDecl = ServiceDecl {
+    name: "current time",
+    uuid: BluetoothUuid::from_u16(current_time::SERVICE),
+    chars: &[time_char(CurrentTime::UUID, 10), time_char(LocalTimeInformation::UUID, 2)],
+};
+
+const fn time_char(uuid: u16, max_len: u16) -> CharDecl {
+    CharDecl {
+        uuid: BluetoothUuid::from_u16(uuid),
+        props: Props::NONE,
+        write: Some(Write { writes: Writes::WithResponse, permission: Permission::Authenticated, check: Check::Before }),
+        max_len,
+        value: &[],
+    }
+}
+
 /// The watch's services, in the order the driver adds them, with `device_information`'s
 /// characteristics. A service added later goes last, so that the handles a central has cached
 /// for the others stay theirs.
 #[must_use]
-pub const fn services(device_information: &'static [CharDecl; 3]) -> [ServiceDecl; 3] {
-    [ServiceDecl { name: "Device Information", uuid: DEVICE_INFORMATION, chars: device_information }, CONSOLE, BATTERY]
+pub const fn services(device_information: &'static [CharDecl; 3]) -> [ServiceDecl; 4] {
+    [ServiceDecl { name: "Device Information", uuid: DEVICE_INFORMATION, chars: device_information }, CONSOLE, BATTERY, CURRENT_TIME]
 }
 
-/// RX, TX and Battery Level in the table [`services`] gives.
+/// The characteristics in the table [`services`] gives.
 pub const RX: ServerAttr = ServerAttr(3);
 pub const TX: ServerAttr = ServerAttr(4);
 pub const BATTERY_LEVEL: ServerAttr = ServerAttr(5);
+pub const CURRENT_TIME_VALUE: ServerAttr = ServerAttr(6);
+pub const LOCAL_TIME: ServerAttr = ServerAttr(7);
+
+/// What a peer's write to the current time asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeSet {
+    /// The local date and time.
+    Local(CurrentTime),
+    /// Local time's offset from UTC, in minutes east.
+    Offset(i16),
+}
+
+/// What `data` written at `at` into `attr` asks of the clock; `None` for a characteristic that is
+/// not the time's.
+#[must_use]
+pub fn time_set(attr: ServerAttr, at: WriteAt, data: &[u8]) -> Option<Result<TimeSet, Invalid>> {
+    let whole = if at == WriteAt::Value { data } else { &[] };
+    match attr {
+        CURRENT_TIME_VALUE => Some(CurrentTime::try_from(whole).map(TimeSet::Local)),
+        LOCAL_TIME => Some(LocalTimeInformation::try_from(whole).and_then(|l| l.utc_offset_minutes().map(TimeSet::Offset).ok_or(Invalid::Unknown))),
+        _ => None,
+    }
+}
 
 /// The link that wrote to RX or subscribed to TX in `event`.
 #[must_use]

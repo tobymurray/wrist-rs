@@ -5,10 +5,10 @@ use bluenrg2::{evt_mask, permission, props};
 use wrist_ble::{BluetoothUuid, Cccd, CharDecl, Check, ConnHandle, Permission, Props, ServerAttr, ServiceDecl, Write, WriteAnswer, Writes, ATT_MAX_VALUE};
 use bluenrg2::hal::LinkStatus;
 use wrist_bluenrg2::gatt::{add_char, add_service, answer_write, config_read, initial, read_config, records, set_value, Handles, Part, MAX_CHARS};
-use wrist_bluenrg2::wake::ble::server::{device_information, services, BATTERY_LEVEL, CONSOLE, RX, TX};
+use wrist_bluenrg2::wake::ble::server::{device_information, services, BATTERY_LEVEL, CONSOLE, CURRENT_TIME_VALUE, LOCAL_TIME, RX, TX};
 
 static DIS: [CharDecl; 3] = device_information(b"0123456789abcdef0123456789abcdef-dirty");
-static SERVER: [ServiceDecl; 3] = services(&DIS);
+static SERVER: [ServiceDecl; 4] = services(&DIS);
 
 const NUS: [u8; 16] = [0x9E, 0xCA, 0xDC, 0x24, 0x0E, 0xE5, 0xA9, 0xE0, 0x93, 0xF3, 0xA3, 0xB5, 0x00, 0x00, 0x40, 0x6E];
 
@@ -67,6 +67,11 @@ fn the_server_is_built_with_the_bytes_ble_rs_sent() {
     // Battery Level: read and notify, open, none reported, one byte at most.
     want.push((0xFD02, vec![0x01, 0x0F, 0x18, 0x01, 4]));
     want.push((0xFD04, vec![0x30, 0x00, 0x01, 0x19, 0x2A, 1, 0, 0x12, 0x00, 0x00, 7, 0x01]));
+    // Current Time and Local Time Information: write, authenticated and encrypted, each asked of
+    // the firmware first.
+    want.push((0xFD02, vec![0x01, 0x05, 0x18, 0x01, 5]));
+    want.push((0xFD04, vec![0x40, 0x00, 0x01, 0x2B, 0x2A, 10, 0, 0x08, 0x28, 0x02, 7, 0x01]));
+    want.push((0xFD04, vec![0x40, 0x00, 0x01, 0x0F, 0x2A, 2, 0, 0x08, 0x28, 0x02, 7, 0x01]));
     assert_eq!(got, want);
 }
 
@@ -84,7 +89,10 @@ fn the_console_is_found_by_its_handles() {
     assert_eq!(h.find(0x12), Some((ServerAttr(0), Part::Value)));
     assert_eq!(h.get(BATTERY_LEVEL), Some((0x30, 0x31)));
     assert_eq!(h.find(0x33), Some((BATTERY_LEVEL, Part::Config)));
-    assert_eq!(h.get(ServerAttr(6)), None);
+    assert_eq!(h.get(CURRENT_TIME_VALUE), Some((0x40, 0x41)));
+    assert_eq!(h.get(LOCAL_TIME), Some((0x40, 0x44)));
+    assert_eq!(h.config(LOCAL_TIME), None);
+    assert_eq!(h.get(ServerAttr(8)), None);
 }
 
 #[test]
@@ -93,7 +101,7 @@ fn txs_configuration_descriptor_is_read_back_from_the_chip() {
     assert_eq!(h.config(TX), Some(0x26));
     assert_eq!(h.config(RX), None, "RX has no configuration descriptor");
     assert_eq!(h.config(BATTERY_LEVEL), Some(0x33));
-    assert_eq!(h.config(ServerAttr(6)), None);
+    assert_eq!(h.config(ServerAttr(8)), None);
     let (phone, other) = (ConnHandle::new(0x0804), ConnHandle::new(0x0805));
     let c = read_config(&h, TX, &links(&[(other, 0x02), (phone, 0x02)]), phone).unwrap();
     assert_eq!((c.opcode, c.params()), (0xFD2A, &[0x26, 0x00, 0x02, 0x00, 0x02, 0x00][..]), "the second link's two bytes");
