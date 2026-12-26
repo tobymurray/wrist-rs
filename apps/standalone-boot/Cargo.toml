@@ -35,6 +35,7 @@ wrist-display = { path = "../../crates/wrist-display" }
 wrist-logic = { path = "../../crates/wrist-logic" }
 wrist-settings = { path = "../../crates/wrist-settings" }
 wrist-workout = { path = "../../crates/wrist-workout" }
+wrist-archive = { path = "../../crates/wrist-archive" }
 wrist-disk = { path = "../../crates/wrist-disk" }
 wrist-nmea = { path = "../../crates/wrist-nmea" }
 

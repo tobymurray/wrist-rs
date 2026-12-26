@@ -4,6 +4,7 @@
 #![no_main]
 
 mod alarm;
+mod archive;
 mod bank2;
 #[cfg(feature = "ble")]
 mod ble;
@@ -11,6 +12,7 @@ mod busy;
 mod console;
 mod crash;
 mod disk;
+mod drive;
 mod flash;
 mod glass;
 mod haptic;

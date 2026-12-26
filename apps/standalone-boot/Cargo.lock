@@ -923,6 +923,7 @@ dependencies = [
  "log",
  "mutex",
  "static_cell",
+ "wrist-archive",
  "wrist-ble",
  "wrist-bluenrg2",
  "wrist-board",
@@ -1130,6 +1131,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrist-archive"
+version = "0.0.0"
+dependencies = [
+ "embassy-futures",
+ "wrist-disk",
+ "wrist-flash",
+ "wrist-logic",
+ "wrist-workout",
+]
+
+[[package]]
 name = "wrist-ble"
 version = "0.0.0"
 dependencies = [
@@ -1178,6 +1190,7 @@ dependencies = [
 name = "wrist-logic"
 version = "0.0.0"
 dependencies = [
+ "embassy-futures",
  "embedded-hal 1.0.0",
  "wrist-ble",
  "wrist-nmea",
