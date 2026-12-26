@@ -207,6 +207,9 @@ picker-forget = forget it
 picker-back-to-list = Back: the list
 # Under the list, and the sport picker's: what Select does.
 picker-select-chooses = Select chooses
+# In that line's place, or "Back: the list"'s, once Select asked for another rower or to forget
+# this one while a row is being recorded.
+picker-held = not during a row
 
 ## Choosing a sport, from the face's Select
 

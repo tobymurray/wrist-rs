@@ -260,7 +260,7 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
         ("chosen-page-forget", Picker { page: Some(page(true, 1)), ..Picker::window(&[chosen], 0, PickerScan::Done) }),
         ("chosen-page-sought", Picker { page: Some(page(false, 0)), ..Picker::window(&[chosen], 0, PickerScan::Done) }),
     ]);
-    for (name, p) in pickers {
+    for (name, p) in pickers.chain(held_pickers()) {
         all.push((format!("picker-{name}"), compose_picker(&p, &EN_GB, faces)));
     }
     let asked = [Ask::Compare(wrist_ble::SixDigits::from_low_digits(888_888)), Ask::Passkey(wrist_ble::SixDigits::from_low_digits(0))].map(|a| PhoneStatus::Pairing { ask: Some(a), left: Millis(9_000) });
@@ -279,6 +279,20 @@ fn pages(faces: &Faces) -> Vec<(String, (Glass, Short))> {
         }
     }
     all
+}
+
+/// The rower's picker with a change refused, on the list and on the chosen rower's page.
+fn held_pickers() -> [(&'static str, Picker); 2] {
+    let pm5 = |label, chosen| PickerRow::Sensor { label: Label::new(label), chosen };
+    let rows = [pm5("PM5 431337826 Row", true), pm5("PM5 430112233 Row", false)];
+    let page = ChosenPage { label: Label::new("PM5 431337826 Row"), try_again: true, selected: 1 };
+    let held = |selected, page| Picker {
+        target: wrist_logic::pages::Target::Rower,
+        page,
+        held: true,
+        ..Picker::window(&rows, selected, PickerScan::Done)
+    };
+    [("rower-held", held(1, None)), ("rower-held-forget", held(0, Some(page)))]
 }
 
 /// The longest recording the pages are drawn for.

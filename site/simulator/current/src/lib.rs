@@ -531,13 +531,17 @@ impl Simulator {
         picker.follow(chosen, state == Strap::NotFound);
     }
 
+    /// `target`'s sensor cannot be changed now.
+    fn held(&self, target: Target) -> bool {
+        target == Target::Rower && self.recording().is_some_and(Sport::records_rower)
+    }
+
     fn pick(&mut self) {
-        let Some((target, picker, _)) = &mut self.picker else { return };
-        let target = *target;
-        let kept = target == Target::Rower && self.session.is_some_and(|s| s.sport.records_rower());
-        match picker.pick() {
+        let Some(target) = self.picker.as_ref().map(|&(target, ..)| target) else { return };
+        let held = self.held(target);
+        let Some((_, picker, _)) = &mut self.picker else { return };
+        match picker.pick_unless_held(held) {
             None | Some(Choice::ChosenPage) => return,
-            Some(Choice::Sensor(_) | Choice::Forget) if kept => {}
             Some(Choice::LookAgain) => return self.open_picker(target),
             Some(Choice::Sensor(i)) => {
                 self.chosen[target.slot()] = Some(i);
@@ -975,7 +979,7 @@ impl Simulator {
             Scan::Refused => PickerScan::Refused,
             Scan::Off => PickerScan::Off,
         };
-        pages::Picker { target: *target, page, ..pages::Picker::window(&rows, picker.selected(), scan) }
+        pages::Picker { target: *target, page, held: picker.refused() && self.held(*target), ..pages::Picker::window(&rows, picker.selected(), scan) }
     }
 }
 
