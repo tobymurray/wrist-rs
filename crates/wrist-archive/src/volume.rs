@@ -1,16 +1,20 @@
-//! The archive's FIT files as a read-only FAT32 volume. Nothing of the volume is on the card: its
-//! boot sector, table and directories are made as they are read, and a file's clusters are the
-//! units its record's run holds.
+//! The archive's files as a read-only FAT32 volume: a workout's FIT, or a capture's bytes. Nothing
+//! of the volume is on the card: its boot sector, table and directories are made as they are read,
+//! and a file's clusters are the units its record's run holds, but for a capture's marks.
 
 use core::fmt::Write as _;
 
+use embassy_futures::yield_now;
 use wrist_flash::plan::crc32;
 use wrist_logic::time::civil_of_seconds;
 use wrist_workout::record::{local_start, Kind};
 
-use crate::archive::{Archive, Error, Listed, Record};
+use crate::archive::{Archive, Error, Record, What};
 use crate::card::{Card, Sector};
-use crate::shape::{units_of, UNIT_SECTORS};
+use crate::sector::AreaId;
+use crate::shape::{is_marks, stream_units, units_of, UNIT_SECTORS};
+use crate::shared::{ErrorOf, Shared};
+use crate::turns::{Pin, Reader};
 
 /// The volume's name.
 pub const LABEL: &str = "WRIST-RS";
@@ -48,37 +52,49 @@ pub struct File {
     len: u32,
     /// Its start by the clock where it was, as Unix seconds.
     local: i64,
-    sport: u8,
-    sub_sport: u8,
+    /// Its sport and sub-sport, or `None` for a capture.
+    sport: Option<(u8, u8)>,
 }
 
 impl File {
     /// A place in a table.
-    pub const EMPTY: Self = Self { seq: 0, start: 0, len: 0, local: 0, sport: 0, sub_sport: 0 };
+    pub const EMPTY: Self = Self { seq: 0, start: 0, len: 0, local: 0, sport: None };
 
     fn of(r: &Record) -> Self {
-        Self {
-            seq: r.seq,
-            start: r.run.start,
-            len: r.commit.fit_len,
-            local: local_start(r.identity.start_utc, r.identity.zone_quarters),
-            sport: r.identity.sport,
-            sub_sport: r.identity.sub_sport,
+        let (start_utc, zone, sport) = match r.what {
+            What::Workout { header: h, .. } => {
+                (h.start_utc, h.zone_quarters, Some((h.sport, h.sub_sport)))
+            }
+            What::Capture { capture: c, .. } => (c.start_utc, c.zone_quarters, None),
+        };
+        let local = local_start(start_utc, zone);
+        Self { seq: r.seq, start: r.run.start, len: r.len, local, sport }
+    }
+
+    /// The units from its start to its end, a capture's marks among them.
+    fn units(&self) -> u32 {
+        let units = units_of(self.len);
+        if self.sport.is_none() {
+            stream_units(units)
+        } else {
+            units
         }
     }
 
-    fn units(&self) -> u32 {
-        units_of(self.len)
+    /// Whether `unit` of the data, among its own, holds marks and none of its bytes.
+    fn passes(&self, unit: u32) -> bool {
+        self.sport.is_none() && is_marks(unit.saturating_sub(self.start))
     }
 }
 
-/// The volume over the newest records its table holds, as the archive stood when it was opened: a
-/// file whose record is let go since does not read.
+/// The volume over the newest records its table holds, as the archive stood when it was opened. They
+/// are kept from being let go for as long as it is there.
 #[derive(Debug)]
 pub struct Volume<'a> {
     /// By where they start.
     files: &'a [File],
-    serial: u32,
+    _pin: Option<Pin>,
+    area: AreaId,
     /// Clusters the folder can take, and those it does.
     folder: u32,
     folder_used: u32,
@@ -88,40 +104,47 @@ pub struct Volume<'a> {
 
 impl<'a> Volume<'a> {
     /// The volume of `archive`'s files, the newest that `table` holds, but for records that do not
-    /// read.
+    /// read. The archive is held for one record at a time.
     ///
     /// # Errors
     ///
-    /// The card's.
-    pub async fn open<C: Card>(
-        archive: &mut Archive<C>,
-        table: &'a mut [File],
-    ) -> Result<Self, Error<C::Error>> {
-        let mut n = 0usize;
-        let mut last = 0;
-        while let Some(listed) = archive.next(last).await? {
-            let r = match listed {
-                Listed::Record(r) => r,
-                Listed::Unread(seq) => {
-                    last = seq;
-                    continue;
-                }
+    /// The card's, or [`Error::InUse`] while there is another.
+    pub async fn open<S: Shared>(archive: &S, table: &'a mut [File]) -> Result<Self, ErrorOf<S>> {
+        let (area, units, numbers, mut pin) = {
+            let mut a = archive.hold().await?;
+            let numbers = a.numbers();
+            let pin = match &numbers {
+                Some(all) => Some(a.pin(Reader::Drive, *all.start())?),
+                None => None,
             };
-            last = r.seq;
-            if r.commit.fit_len == 0 {
-                continue;
+            (a.area(), a.shape().units(), numbers, pin)
+        };
+        let (mut n, mut oldest) = (0usize, None);
+        for seq in numbers.into_iter().flatten().rev() {
+            if n >= table.len() {
+                break;
             }
-            if n >= table.len() && n > 0 {
-                table.rotate_left(1);
-                n = n.saturating_sub(1);
+            let record = archive.hold().await?.record(seq).await;
+            match record {
+                Ok(Some(r)) if r.len > 0 => {
+                    if let Some(f) = table.get_mut(n) {
+                        *f = File::of(&r);
+                        (n, oldest) = (n.saturating_add(1), Some(seq));
+                    }
+                }
+                Ok(_) | Err(Error::Unread) => {}
+                Err(e) => return Err(e),
             }
-            if let Some(f) = table.get_mut(n) {
-                *f = File::of(&r);
-                n = n.saturating_add(1);
-            }
+            yield_now().await;
+        }
+        match (&mut pin, oldest) {
+            (Some(pin), Some(oldest)) => pin.raise(oldest),
+            _ => pin = None,
         }
         let capacity = u32::try_from(table.len()).unwrap_or(u32::MAX);
         let files = table.get_mut(..n).unwrap_or_default();
+        // Oldest first.
+        files.reverse();
         sort_by_start(files, |f| f.start);
         // Only a card made on purpose holds files that share units: the first has them.
         let (mut n, mut end) = (0usize, 0);
@@ -141,10 +164,10 @@ impl<'a> Volume<'a> {
                 .div_ceil(ENTRIES.saturating_mul(UNIT_SECTORS))
         };
         let folder = folder_for(capacity);
-        let units = archive.shape().units();
         let clusters = units.saturating_add(folder).saturating_add(1).max(FEWEST);
         Ok(Self {
-            serial: crc32(&archive.area().0),
+            _pin: pin,
+            area,
             folder,
             folder_used: folder_for(u32::try_from(n).unwrap_or(u32::MAX)),
             clusters,
@@ -207,8 +230,8 @@ impl<'a> Volume<'a> {
             let (now, later) =
                 core::mem::take(&mut rest).split_at_mut_checked(take).ok_or(Error::Length)?;
             match here {
-                Place::Card(seq, sector) => {
-                    if !archive.span().contains(&seq) {
+                Place::Card(f, sector) => {
+                    if archive.area() != self.area || !archive.is_kept(f.seq, f.start) {
                         return Err(Error::NoSuchRecord);
                     }
                     archive.index.read(sector, now).await?;
@@ -239,7 +262,7 @@ impl<'a> Volume<'a> {
         match self.file_from(unit) {
             Some(f) if f.start <= unit => {
                 let of_unit = unit.saturating_mul(UNIT_SECTORS).saturating_add(sector);
-                (Place::Card(f.seq, of_unit), until(f.start.saturating_add(f.units())))
+                (Place::Card(*f, of_unit), until(f.start.saturating_add(f.units())))
             }
             Some(f) => (Place::Zero, until(f.start)),
             None => (Place::Zero, u32::MAX),
@@ -287,7 +310,7 @@ impl<'a> Volume<'a> {
         set(out, 48, &1u16.to_le_bytes());
         set(out, 50, &6u16.to_le_bytes());
         set(out, 64, &[0x80, 0, 0x29]);
-        set(out, 67, &self.serial.to_le_bytes());
+        set(out, 67, &crc32(&self.area.0).to_le_bytes());
         set(out, 71, &LABEL_BYTES);
         set(out, 82, b"FAT32   ");
         set(out, 510, &[0x55, 0xAA]);
@@ -297,7 +320,7 @@ impl<'a> Volume<'a> {
         let used = self
             .files
             .iter()
-            .fold(self.folder_used.saturating_add(1), |n, f| n.saturating_add(f.units()));
+            .fold(self.folder_used.saturating_add(1), |n, f| n.saturating_add(units_of(f.len)));
         set(out, 0, b"RRaA");
         set(out, 484, b"rrAa");
         set(out, 488, &self.clusters.saturating_sub(used).to_le_bytes());
@@ -325,7 +348,9 @@ impl<'a> Volume<'a> {
         if let Some(unit) = cluster.checked_sub(self.first_unit()) {
             return match self.file_at(unit) {
                 None => 0,
+                Some(f) if f.passes(unit) => 0,
                 Some(f) if unit.saturating_add(1) == f.start.saturating_add(f.units()) => END,
+                Some(f) if f.passes(unit.saturating_add(1)) => next.saturating_add(1),
                 Some(_) => next,
             };
         }
@@ -373,15 +398,21 @@ impl<'a> Volume<'a> {
 
     fn entries(&self, f: &File) -> [[u8; ENTRY]; PER_FILE as usize] {
         let mut short = Text::<11>::default();
-        let _ = write!(short, "A{:07X}FIT", f.seq & 0x0FFF_FFFF);
+        let kind = if f.sport.is_some() { "FIT" } else { "BIN" };
+        let _ = write!(short, "A{:07X}{kind}", f.seq & 0x0FFF_FFFF);
         let short = short.bytes;
         let check = short.iter().fold(0u8, |sum, &b| sum.rotate_right(1).wrapping_add(b));
-        let name = name(f, Kind::name_of(f.sport, f.sub_sport));
+        let name = match f.sport {
+            Some((of, sub)) => name(f, Kind::name_of(of, sub), "fit"),
+            None => name(f, "capture", "bin"),
+        };
         let used = name.len.div_ceil(PIECE);
         // The last piece comes first.
         let piece =
             |n: usize| if n > 0 && n <= used { long(&name, n, n == used, check) } else { gone() };
-        let units = self.first_unit().saturating_add(f.start);
+        // A capture's first unit is marks.
+        let first = f.start.saturating_add(u32::from(f.sport.is_none()));
+        let units = self.first_unit().saturating_add(first);
         [piece(3), piece(2), piece(1), entry(short, READ_ONLY, f.local, units, f.len)]
     }
 }
@@ -401,21 +432,21 @@ fn sort_by_start<T>(files: &mut [T], mut start: impl FnMut(&T) -> u32) {
 
 type Name = Text<{ PIECE * NAME_ENTRIES }>;
 
-/// Its name: no sport takes the room of the number and the extension.
-fn name(f: &File, sport: &str) -> Name {
+/// Its name: no word for what it is takes the room of the number and the extension.
+fn name(f: &File, what: &str, extension: &str) -> Name {
     let mut name = Name::default();
     let c = civil_of_seconds(f.local);
     let _ = write!(
         name,
-        "{:04}-{:02}-{:02}-{:02}{:02}-{sport:.10}-{}.fit",
+        "{:04}-{:02}-{:02}-{:02}{:02}-{what:.10}-{}.{extension}",
         c.year, c.month, c.day, c.hour, c.minute, f.seq
     );
     name
 }
 
 enum Place {
-    /// A file's: this record's, and this sector of the archive's data.
-    Card(u32, u32),
+    /// This file's, and this sector of the archive's data.
+    Card(File, u32),
     /// In no file.
     Zero,
     Made,
@@ -537,7 +568,7 @@ mod tests {
             ("row", "2026-12-23-1531-row-12345678.fit"),
             ("cross-country-skiing", "2026-12-23-1531-cross-coun-12345678.fit"),
         ] {
-            let name = name(&f, sport);
+            let name = name(&f, sport, "fit");
             assert_eq!(core::str::from_utf8(&name.bytes[..name.len]), Ok(named));
         }
     }

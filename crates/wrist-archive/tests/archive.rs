@@ -4,15 +4,17 @@
 
 mod common;
 
-use common::{claim, keep, list};
+use common::{claim, keep, list, Workout as _};
 use embassy_futures::block_on;
 use proptest::prelude::*;
 use wrist_archive::fake::{FakeCard, Fault, Tear};
 use wrist_archive::{
-    blank, look, Archive, AreaId, Card, Error, Facts, Found, Holds, Identity, New, Record, Sector,
+    blank, look, Archive, AreaId, Card, Error, Facts, Found, Holds, New, Raw, Record, Sector,
     Shape, SECTOR,
 };
 use wrist_flash::plan::crc32;
+use wrist_workout::format::Channels;
+use wrist_workout::Header;
 
 const PLACE: u32 = 409_600;
 const AREA: AreaId = AreaId([3; 16]);
@@ -32,7 +34,7 @@ fn claimed() -> FakeCard {
 }
 
 fn mount(card: FakeCard) -> Fake {
-    block_on(Archive::mount(card, PLACE, shape().sectors())).unwrap()
+    common::mount(card, PLACE, shape().sectors()).unwrap()
 }
 
 /// An activity's FIT file and quad-words, all its own.
@@ -50,21 +52,20 @@ fn made(id: u32, fit: usize, raw: usize) -> Made {
             .collect::<Vec<u8>>()
     };
     let (fit, raw) = (bytes(fit, 0), bytes(raw, 0x55));
-    let identity = Identity {
+    let header = Header {
         id,
         start_utc: 1_790_000_000 + id,
         zone_quarters: Some(-20),
         sport: 10,
         sub_sport: 26,
-        channels: 1,
+        channels: Channels::from_bits(1),
     };
     let facts = Facts { duration: id * 3, laps: 1, heart_rate: Some((100, 150)) };
     let new = New {
-        identity,
+        header,
         facts,
         fit_len: fit.len() as u32,
-        raw_len: raw.len() as u32,
-        raw_crc: crc32(&raw),
+        raw: Raw { len: raw.len() as u32, crc: crc32(&raw) },
     };
     Made { new, fit, raw }
 }
@@ -80,11 +81,11 @@ fn append(a: &mut Fake, m: &Made) -> Result<u32, Error<Fault>> {
 }
 
 fn holds(a: &mut Fake, new: &New) -> Holds {
-    block_on(a.holds(&new.identity, new.raw_len, new.raw_crc)).unwrap()
+    common::holds(a, new.header, new.raw).unwrap()
 }
 
 fn bytes(a: &mut Fake, r: &Record, raw: bool) -> Vec<u8> {
-    let len = if raw { r.commit.raw_len } else { r.commit.fit_len } as usize;
+    let len = if raw { r.raw().len } else { r.len } as usize;
     let mut out = vec![Sector::ZERO; len.div_ceil(SECTOR)];
     block_on(a.read(r, raw, 0, &mut out)).unwrap();
     let mut bytes: Vec<u8> = out.iter().flat_map(|s| s.0).collect();
@@ -103,14 +104,14 @@ fn check(a: &mut Fake, made: &[Made]) -> Vec<u32> {
     for r in &all {
         let m = made
             .iter()
-            .find(|m| m.new.identity == r.identity)
+            .find(|m| m.new.header == r.header())
             .expect("an activity that was archived");
-        assert_eq!(r.commit.facts, m.new.facts);
+        assert_eq!(r.facts(), m.new.facts);
         assert!(bytes(a, r, false) == m.fit, "record {} keeps its file", r.seq);
         assert!(bytes(a, r, true) == m.raw, "record {} keeps its quad-words", r.seq);
     }
     assert!(all.windows(2).all(|w| w[0].seq < w[1].seq));
-    all.iter().map(|r| r.identity.id).collect()
+    all.iter().map(|r| r.header().id).collect()
 }
 
 #[test]
@@ -126,8 +127,14 @@ fn what_is_archived_reads_back_after_a_mount() {
     assert_eq!(check(&mut a, &all), [4, 5, 9]);
     let Holds::Record(found) = holds(&mut a, &all[1].new) else { panic!("held") };
     assert_eq!((found.seq, found.exported), (2, false));
-    assert_eq!(holds(&mut a, &New { raw_crc: 1, ..all[1].new }), Holds::No);
-    assert_eq!(holds(&mut a, &New { raw_len: 4080, ..all[1].new }), Holds::No);
+    assert_eq!(
+        holds(&mut a, &New { raw: Raw { crc: 1, ..all[1].new.raw }, ..all[1].new }),
+        Holds::No
+    );
+    assert_eq!(
+        holds(&mut a, &New { raw: Raw { len: 4080, ..all[1].new.raw }, ..all[1].new }),
+        Holds::No
+    );
     assert_eq!(holds(&mut a, &made(6, 1, 16).new), Holds::No);
 }
 
@@ -136,10 +143,7 @@ fn an_area_is_an_archive_only_once_claimed() {
     let sectors = shape().sectors();
     let mut card = FakeCard::new(sectors);
     assert_eq!(block_on(look(&mut card, PLACE, sectors)), Ok(Found::Other));
-    assert_eq!(
-        block_on(Archive::mount(card.clone(), PLACE, sectors)).unwrap_err(),
-        Error::Unclaimed
-    );
+    assert_eq!((common::mount(card.clone(), PLACE, sectors)).unwrap_err(), Error::Unclaimed);
     assert_eq!(card.writes, 0);
     claim(&mut card, PLACE, shape(), AREA).unwrap();
     let blank = Sector::ZERO.0;
@@ -211,7 +215,7 @@ fn a_claim_cut_at_each_write_can_be_finished() {
                 assert!(claim(&mut card, PLACE, shape(), new).is_err(), "{what}");
                 assert!(card.power_on());
                 let found = block_on(look(&mut card, PLACE, sectors)).unwrap();
-                match block_on(Archive::mount(card.clone(), PLACE, sectors)) {
+                match common::mount(card.clone(), PLACE, sectors) {
                     Ok(mut a) => {
                         assert_eq!(found, Found::Archive(a.area()), "{what}");
                         if a.area() == new {
@@ -254,7 +258,7 @@ fn copies_of_two_versions_are_no_archive_and_can_be_claimed() {
         block_on(card.write(at, &[s])).unwrap();
         let sectors = shape().sectors();
         assert_eq!(block_on(look(&mut card, PLACE, sectors)), Ok(Found::Version(9)));
-        let mounted = block_on(Archive::mount(&mut card, PLACE, sectors)).map(|_| ());
+        let mounted = common::mount(&mut card, PLACE, sectors).map(|_| ());
         assert_eq!(mounted, Err(Error::Version(9)));
         claim(&mut card, PLACE, shape(), AREA).unwrap();
         mount(card);
@@ -299,10 +303,9 @@ fn an_append_cut_at_each_write_loses_only_what_it_let_go() {
                 let mut a = mount(torn);
                 let ids = check(&mut a, &all);
                 let kept: Vec<u32> =
-                    ids.iter().copied().filter(|&id| id != new.new.identity.id).collect();
+                    ids.iter().copied().filter(|&id| id != new.new.header.id).collect();
                 assert!(
-                    kept == before
-                        || after.ends_with(&[&kept[..], &[new.new.identity.id]].concat()),
+                    kept == before || after.ends_with(&[&kept[..], &[new.new.header.id]].concat()),
                     "cut {cut} {tear:?}: {before:?} became {ids:?}"
                 );
                 let there = holds(&mut a, &new.new);
@@ -324,9 +327,9 @@ fn an_append_cut_at_each_write_loses_only_what_it_let_go() {
                 if let Holds::Unread(begun) = there {
                     assert_eq!(seq, begun);
                 }
-                assert_eq!(check(&mut a, &all).last(), Some(&new.new.identity.id));
+                assert_eq!(check(&mut a, &all).last(), Some(&new.new.header.id));
                 let mut a = mount(a.into_inner());
-                assert_eq!(check(&mut a, &all).last(), Some(&new.new.identity.id));
+                assert_eq!(check(&mut a, &all).last(), Some(&new.new.header.id));
             }
         }
     }
@@ -360,21 +363,25 @@ fn a_record_is_what_it_was_begun_as() {
     let mut unit = [Sector::ZERO; 8];
     let mut write = |new: New, bytes: &[u8]| {
         block_on(async {
-            let mut w = a.begin(&mut unit, new).await?;
-            w.write(bytes).await?;
-            w.finish().await
+            let turn = a.turns().workout().await;
+            let mut d = a.draft(turn, &mut unit, new).await?;
+            a.write(&mut d, bytes).await?;
+            common::finish(&mut a, d, &[]).await
         })
     };
     let all = [&m.fit[..], &m.raw[..]].concat();
     assert_eq!(write(m.new, &all[..all.len() - 1]), Err(Error::Length));
     assert_eq!(write(m.new, &[&all[..], &[0]].concat()), Err(Error::Length));
     assert_eq!(
-        write(New { raw_crc: 1, ..m.new }, &all),
+        write(New { raw: Raw { crc: 1, ..m.new.raw }, ..m.new }, &all),
         Err(Error::Changed),
         "the log's page was taken"
     );
     assert_eq!(write(New { fit_len: UNITS * 4096, ..m.new }, &all), Err(Error::TooLarge));
-    assert_eq!(write(New { fit_len: 0, raw_len: 0, ..m.new }, &[]), Err(Error::TooLarge));
+    assert_eq!(
+        write(New { fit_len: 0, raw: Raw { len: 0, crc: 0 }, ..m.new }, &[]),
+        Err(Error::TooLarge)
+    );
     assert_eq!(write(m.new, &all), Ok(4), "each attempt took a number");
     assert_eq!(check(&mut a, &[m]), [1]);
 }
@@ -383,22 +390,22 @@ fn a_record_is_what_it_was_begun_as() {
 fn exported_records_go_without_being_counted() {
     let mut a = mount(claimed());
     let all: Vec<Made> = (1..=9).map(|id| made(id, 8000, 100)).collect();
-    assert_eq!(block_on(a.room()).unwrap().units, UNITS);
+    assert_eq!(common::room(&mut a).unwrap().units, UNITS);
     for m in &all[..7] {
         append(&mut a, m).unwrap();
     }
-    assert_eq!(block_on(a.room()).unwrap().units, 0);
-    block_on(a.mark_exported(1)).unwrap();
-    block_on(a.mark_exported(1)).unwrap();
+    assert_eq!(common::room(&mut a).unwrap().units, 0);
+    common::export(&mut a, 1).unwrap();
+    common::export(&mut a, 1).unwrap();
     assert!(held(&mut a)[0].exported);
-    let room = block_on(a.room()).unwrap();
+    let room = common::room(&mut a).unwrap();
     assert_eq!((room.units, room.records), (3, 2));
     append(&mut a, &all[7]).unwrap();
     assert_eq!(a.dropped(), 0);
     append(&mut a, &all[8]).unwrap();
     assert_eq!(a.dropped(), 1, "the second had not been exported");
-    assert_eq!(block_on(a.mark_exported(1)), Err(Error::NoSuchRecord));
-    assert_eq!(block_on(a.mark_exported(99)), Err(Error::NoSuchRecord));
+    assert_eq!(common::export(&mut a, 1), Err(Error::NoSuchRecord));
+    assert_eq!(common::export(&mut a, 99), Err(Error::NoSuchRecord));
     assert_eq!(check(&mut a, &all), [3, 4, 5, 6, 7, 8, 9]);
 }
 
@@ -414,9 +421,9 @@ fn a_record_of_all_the_room_there_is_costs_none_and_a_larger_one_does() {
                 append(&mut a, &made(id, 4096 * (1 + id as usize * 5 % 7), 0)).unwrap();
             }
             for id in 1..=exported {
-                assert!(matches!(block_on(a.mark_exported(id)), Ok(()) | Err(Error::NoSuchRecord)));
+                assert!(matches!(common::export(&mut a, id), Ok(()) | Err(Error::NoSuchRecord)));
             }
-            let (room, dropped) = (block_on(a.room()).unwrap(), a.dropped());
+            let (room, dropped) = (common::room(&mut a).unwrap(), a.dropped());
             let card = a.into_inner();
             let lost_with = |units: u32| {
                 let mut a = mount(card.clone());
@@ -475,19 +482,19 @@ fn a_mount_reads_little_of_a_large_index() {
     let shape = common::shape(4096, 9000);
     let mut card = FakeCard::new(shape.sectors());
     claim(&mut card, PLACE, shape, AREA).unwrap();
-    let mut a = block_on(Archive::mount(card, PLACE, shape.sectors())).unwrap();
+    let mut a = common::mount(card, PLACE, shape.sectors()).unwrap();
     for id in 1..=5000 {
         append(&mut a, &made(id, 40, 16)).unwrap();
         if [1, 2, 700, 4095, 4096, 4097, 5000].contains(&id) {
             let mut card = a.into_inner();
             let before = card.reads;
             card.cut_after(0, Tear::Old);
-            a = block_on(Archive::mount(card, PLACE, shape.sectors())).unwrap();
+            a = common::mount(card, PLACE, shape.sectors()).unwrap();
             assert_eq!(append(&mut a, &made(id, 40, 16)), Err(Error::Card(Fault::Off)));
             let mut card = a.into_inner();
             assert!(card.reads - before < 80, "{} reads at {id}", card.reads - before);
             card.power_on();
-            a = block_on(Archive::mount(card, PLACE, shape.sectors())).unwrap();
+            a = common::mount(card, PLACE, shape.sectors()).unwrap();
         }
     }
     assert_eq!(held(&mut a).len(), 4096);
@@ -520,7 +527,7 @@ proptest! {
             let m = made(n as u32 + 1, fit + 1, raw / 16 * 16 + 16);
             let before = check(&mut a, &all);
             // A cut in a slot two of whose sectors were spoiled before leaves nothing that reads.
-            let gone = block_on(a.give_up_unread()).unwrap() as usize;
+            let gone = common::give_up(&mut a).unwrap() as usize;
             all.push(m.clone());
             // One sector lost of the index costs at most the record whose commit it was.
             let spoiled = (what == 1).then_some(2048 + at % (5 * SLOTS));
@@ -550,7 +557,7 @@ proptest! {
             prop_assert_eq!(result.is_ok(), !cut);
             a = if remount || cut { mount(card) } else { mount_through(card) };
             let after = check(&mut a, &all);
-            let old: Vec<u32> = after.iter().copied().filter(|&id| id != m.new.identity.id).collect();
+            let old: Vec<u32> = after.iter().copied().filter(|&id| id != m.new.header.id).collect();
             // The last write may have been made before the power went.
             prop_assert!(old.len() < after.len() || result.is_err());
             let commit = spoiled.is_some_and(|at| at < 2048 + 4 * SLOTS && at % 4 == 1);
@@ -582,7 +589,7 @@ fn an_area_someone_else_formatted_is_not_an_archive() {
     table.0[510..].copy_from_slice(&[0x55, 0xAA]);
     block_on(card.write(0, &[table])).unwrap();
     assert_eq!(block_on(look(&mut card, PLACE, shape().sectors())).unwrap(), Found::Other);
-    let mounted = block_on(Archive::mount(&mut card, PLACE, shape().sectors())).map(|_| ());
+    let mounted = common::mount(&mut card, PLACE, shape().sectors()).map(|_| ());
     assert_eq!(mounted, Err(Error::Unclaimed));
     assert_eq!(card.sector(0), table.0);
 }

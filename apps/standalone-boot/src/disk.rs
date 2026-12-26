@@ -5,6 +5,7 @@ use core::future::poll_fn;
 use core::sync::atomic::{fence, Ordering};
 use core::task::Poll;
 
+use embassy_futures::poll_once;
 use embassy_futures::select::{select, Either};
 use embassy_stm32::gpio::{AfType, Flex, Level, Output, OutputType, Pull, Speed};
 use embassy_stm32::interrupt::typelevel::{Binding, Handler, Interrupt as _, SDMMC1 as Irq};
@@ -13,11 +14,10 @@ use embassy_stm32::pac::sdmmc::vals::{Dtmode, Pwrctrl, Waitresp as Resp};
 use embassy_stm32::rcc::{self, PowerMode, WakeGuard};
 use embassy_stm32::{bind_interrupts, pac, peripherals, Peri};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::mutex::{MappedMutexGuard, Mutex, MutexGuard};
 use embassy_sync::signal::Signal;
 use embassy_sync::waitqueue::AtomicWaker;
 use embassy_time::{Duration, Instant, Timer};
-use wrist_archive::{look, Found};
+use wrist_archive::{look, Found, Lock, Locked};
 use wrist_disk::area::{describe, Run, ARCHIVE, RUNS, USR};
 use wrist_disk::command::{Answer, Command, Move};
 use wrist_disk::ident::{Cid, ExtCsd};
@@ -273,14 +273,14 @@ struct Emmc {
     off_at: Instant,
 }
 
-static EMMC: Mutex<CriticalSectionRawMutex, Maybe<Emmc>> = Mutex::new(Maybe::Empty);
+static EMMC: Lock<Maybe<Emmc>> = Lock::new(Maybe::Empty);
 static USED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 /// Takes the card's lines, leaving it off.
 pub fn init(pins: Pins) {
     bind(Irqs);
     let Pins { sdmmc, ck, cmd, d0, d1, d2, d3, en } = pins;
-    if let Ok(mut emmc) = EMMC.try_lock() {
+    if let Poll::Ready(mut emmc) = poll_once(EMMC.lock()) {
         let mut card = Emmc {
             _block: sdmmc,
             en: Output::new(en, Level::Low, Speed::Low),
@@ -400,12 +400,12 @@ impl Emmc {
     }
 }
 
-async fn card() -> Result<MappedMutexGuard<'static, CriticalSectionRawMutex, Emmc>, Error> {
+async fn card() -> Result<Locked<'static, Emmc>, Error> {
     let emmc = EMMC.lock().await;
     if emmc.as_ref().is_none() {
         return Err(Error::NotReady);
     }
-    Ok(MutexGuard::map(emmc, |emmc| match emmc {
+    Ok(emmc.map(|emmc| match emmc {
         Maybe::Full(emmc) => emmc,
         Maybe::Empty => unreachable!("checked above"),
     }))

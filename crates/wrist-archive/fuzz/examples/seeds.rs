@@ -21,6 +21,9 @@ fn main() {
         head[19] = 3;
         let mut body = vec![appends];
         body.extend((0..appends).map(|i| i.wrapping_mul(37)));
+        // One in three of what follows is a recording, of several chunks.
+        body.extend([255, 200, 0x34, 255, 90, 0x7D].repeat(usize::from(appends) / 3));
+        body[0] += appends / 3 * 2;
         body.push(0);
         for target in ["entries", "volume"] {
             fs::write(format!("corpus/{target}/seed-{n}"), [&head[..], &body].concat()).unwrap();

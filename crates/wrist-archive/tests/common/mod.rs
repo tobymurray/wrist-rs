@@ -4,10 +4,13 @@
 #![allow(dead_code)]
 
 use embassy_futures::block_on;
+use wrist_archive::fake::Alone;
 use wrist_archive::{
-    Archive, AreaId, Card, Error, Holds, Listed, New, Record, Sector, Shape, SECTOR,
+    Archive, AreaId, Card, Draft, Error, Facts, File, Holds, Listed, New, Raw, Record, Room,
+    Search, Sector, Shape, Turns, Volume, What, SECTOR,
 };
 use wrist_flash::plan::crc32;
+use wrist_workout::Header;
 
 const NO_UNIT: [Sector; 8] = [Sector::ZERO; 8];
 
@@ -37,15 +40,74 @@ pub fn intents(slots: u32, seq: u32) -> [u32; 2] {
     [2048 + 4 * (seq % slots), 2048 + 4 * slots + seq % slots]
 }
 
-/// Begins a record and writes it whole, in pieces that fall across sectors and the parts' ends.
+thread_local! {
+    static TURNS: &'static Turns = wrist_archive::fake::turns();
+}
+
+/// This test's, for every archive it mounts: they outlive a mount as they do on the watch.
+pub fn turns() -> &'static Turns {
+    TURNS.with(|t| *t)
+}
+
+pub fn mount<C: Card>(card: C, place: u32, sectors: u32) -> Result<Archive<C>, Error<C::Error>> {
+    block_on(Archive::mount(card, place, sectors, turns()))
+}
+
+/// What a workout's record says of it.
+pub trait Workout {
+    fn header(&self) -> Header;
+    fn facts(&self) -> Facts;
+    fn raw(&self) -> Raw;
+}
+
+impl Workout for Record {
+    fn header(&self) -> Header {
+        let What::Workout { header, .. } = self.what else { panic!("{self:?} is no workout") };
+        header
+    }
+
+    fn facts(&self) -> Facts {
+        let What::Workout { facts, .. } = self.what else { panic!("{self:?} is no workout") };
+        facts
+    }
+
+    fn raw(&self) -> Raw {
+        let What::Workout { raw, .. } = self.what else { panic!("{self:?} is no workout") };
+        raw
+    }
+}
+
+/// Gives a draft its bytes, in pieces that fall across sectors and the parts' ends, and commits it.
+pub async fn finish<C: Card>(
+    a: &mut Archive<C>,
+    mut d: Draft<'_>,
+    bytes: &[u8],
+) -> Result<u32, Error<C::Error>> {
+    for piece in bytes.chunks(300) {
+        a.write(&mut d, piece).await?;
+    }
+    while !a.verify(&mut d).await? {}
+    a.commit(d).await
+}
+
+/// Begins a record and writes it whole.
 pub fn append<C: Card>(a: &mut Archive<C>, new: New, bytes: &[u8]) -> Result<u32, Error<C::Error>> {
+    append_with(a, new, bytes, || {})
+}
+
+/// As [`append`], with something done once it has begun.
+pub fn append_with<C: Card>(
+    a: &mut Archive<C>,
+    new: New,
+    bytes: &[u8],
+    begun: impl FnOnce(),
+) -> Result<u32, Error<C::Error>> {
     let mut unit = NO_UNIT;
     block_on(async {
-        let mut w = a.begin(&mut unit, new).await?;
-        for piece in bytes.chunks(300) {
-            w.write(piece).await?;
-        }
-        w.finish().await
+        let turn = a.turns().workout().await;
+        let d = a.draft(turn, &mut unit, new).await?;
+        begun();
+        finish(a, d, bytes).await
     })
 }
 
@@ -58,17 +120,28 @@ pub fn confirm<C: Card>(
 ) -> Result<u32, Error<C::Error>> {
     let mut unit = NO_UNIT;
     block_on(async {
-        let mut w = a.confirm(&mut unit, seq, new).await?;
-        for piece in bytes.chunks(300) {
-            w.write(piece).await?;
-        }
-        w.finish().await
+        let turn = a.turns().workout().await;
+        let d = a.confirm(turn, &mut unit, seq, new).await?;
+        finish(a, d, bytes).await
     })
+}
+
+pub fn holds<C: Card>(
+    a: &mut Archive<C>,
+    header: Header,
+    raw: Raw,
+) -> Result<Holds, Error<C::Error>> {
+    let mut search = Search::new(header, raw);
+    loop {
+        if let Some(held) = block_on(a.holds_step(&mut search))? {
+            return Ok(held);
+        }
+    }
 }
 
 /// Keeps a workout as the watch does: once, whatever a cut left of it.
 pub fn keep<C: Card>(a: &mut Archive<C>, new: New, bytes: &[u8]) -> Result<u32, Error<C::Error>> {
-    match block_on(a.holds(&new.identity, new.raw_len, new.raw_crc))? {
+    match holds(a, new.header, new.raw)? {
         Holds::Record(r) => Ok(r.seq),
         Holds::Unread(seq) => match confirm(a, seq, new, bytes) {
             Err(Error::Differs) => append(a, new, bytes),
@@ -78,11 +151,37 @@ pub fn keep<C: Card>(a: &mut Archive<C>, new: New, bytes: &[u8]) -> Result<u32, 
     }
 }
 
+pub fn next<C: Card>(a: &mut Archive<C>, seq: u32) -> Result<Option<Listed>, Error<C::Error>> {
+    block_on(wrist_archive::next(&Alone::new(a), seq))
+}
+
+pub fn room<C: Card>(a: &mut Archive<C>) -> Result<Room, Error<C::Error>> {
+    block_on(wrist_archive::room(&Alone::new(a)))
+}
+
+pub fn volume<'a, C: Card>(
+    a: &mut Archive<C>,
+    table: &'a mut [File],
+) -> Result<Volume<'a>, Error<C::Error>> {
+    block_on(Volume::open(&Alone::new(a), table))
+}
+
+pub fn give_up<C: Card>(a: &mut Archive<C>) -> Result<u32, Error<C::Error>> {
+    let turn = block_on(a.turns().workout());
+    block_on(a.give_up_unread(turn))
+}
+
+/// Marks record `seq`, as it is, copied off.
+pub fn export<C: Card>(a: &mut Archive<C>, seq: u32) -> Result<(), Error<C::Error>> {
+    let r = block_on(a.record(seq))?.ok_or(Error::NoSuchRecord)?;
+    block_on(a.mark_exported(&r))
+}
+
 /// The records listed, in turn, and those that do not read.
 pub fn list<C: Card<Error = E>, E: std::fmt::Debug>(a: &mut Archive<C>) -> (Vec<Record>, Vec<u32>) {
     let (mut all, mut unread) = (Vec::new(), Vec::new());
     let mut last = 0;
-    while let Some(listed) = block_on(a.next(last)).unwrap() {
+    while let Some(listed) = next(a, last).unwrap() {
         let seq = match listed {
             Listed::Record(r) => {
                 all.push(r);

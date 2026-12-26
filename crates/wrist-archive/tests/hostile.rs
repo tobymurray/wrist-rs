@@ -2,13 +2,15 @@
 
 mod common;
 
-use common::{claim, list};
+use common::{claim, list, Workout as _};
 use embassy_futures::block_on;
 use wrist_archive::fake::{FakeCard, Fault};
 use wrist_archive::{
-    look, Archive, AreaId, Card, Error, Facts, File, Found, Identity, New, Sector, Shape, Volume,
+    look, Archive, AreaId, Card, Error, Facts, File, Found, New, Raw, Sector, Shape, SECTOR,
 };
 use wrist_flash::plan::crc32;
+use wrist_workout::format::Channels;
+use wrist_workout::Header;
 
 const PLACE: u32 = 409_600;
 const AREA: [u8; 16] = [3; 16];
@@ -44,7 +46,7 @@ fn claimed() -> FakeCard {
 }
 
 fn mount(card: FakeCard) -> Archive<Counted> {
-    block_on(Archive::mount(Counted { card, left: 10_000 }, PLACE, SECTORS)).unwrap()
+    common::mount(Counted { card, left: 10_000 }, PLACE, SECTORS).unwrap()
 }
 
 fn put(card: &mut FakeCard, at: u32, s: &Sector) {
@@ -84,16 +86,16 @@ fn record(
 
 fn new(id: u32) -> (New, Vec<u8>) {
     let bytes = vec![id.to_le_bytes()[0] | 1; 5000 + 32];
-    let identity = Identity {
+    let header = Header {
         id,
         start_utc: 1_798_057_805,
         zone_quarters: None,
         sport: 15,
         sub_sport: 14,
-        channels: 1,
+        channels: Channels::from_bits(1),
     };
-    let raw_crc = crc32(&bytes[5000..]);
-    (New { identity, facts: Facts::default(), fit_len: 5000, raw_len: 32, raw_crc }, bytes)
+    let raw = Raw { len: 32, crc: crc32(&bytes[5000..]) };
+    (New { header, facts: Facts::default(), fit_len: 5000, raw }, bytes)
 }
 
 fn append<C: Card>(a: &mut Archive<C>, id: u32) -> Result<u32, Error<C::Error>> {
@@ -105,7 +107,7 @@ fn append<C: Card>(a: &mut Archive<C>, id: u32) -> Result<u32, Error<C::Error>> 
 fn held<C: Card<Error = Fault>>(a: &mut Archive<C>) -> Vec<u32> {
     let (all, unread) = list(a);
     assert_eq!(unread, []);
-    all.iter().map(|r| r.identity.id).collect()
+    all.iter().map(|r| r.header().id).collect()
 }
 
 #[test]
@@ -115,7 +117,7 @@ fn a_record_numbered_at_the_limit_is_listed_once() {
     let mut a = mount(card);
     assert_eq!(held(&mut a), [MAX]);
     let mut table = [File::default(); 4];
-    let volume = block_on(Volume::open(&mut a, &mut table)).unwrap();
+    let volume = common::volume(&mut a, &mut table).unwrap();
     assert_eq!(volume.files(), 1);
 }
 
@@ -171,9 +173,9 @@ fn what_cannot_be_a_record_is_not_listed_and_the_next_append_is() {
             let writes = card.writes;
             let mut a = mount(card);
             assert_eq!(held(&mut a), before, "{what}");
-            block_on(a.room()).unwrap();
+            common::room(&mut a).unwrap();
             let mut table = [File::default(); 4];
-            let volume = block_on(Volume::open(&mut a, &mut table)).unwrap();
+            let volume = common::volume(&mut a, &mut table).unwrap();
             assert_eq!(volume.files(), before.len(), "{what}");
             let card = a.into_inner().card;
             assert_eq!(card.writes, writes, "{what}");
@@ -203,7 +205,7 @@ fn a_superblock_of_no_shape_the_area_has_is_not_an_archive() {
             put(&mut card, at, &common::superblock(AREA, place, sectors, slots));
         }
         assert_eq!(block_on(look(&mut card, PLACE, SECTORS)), Ok(Found::Other));
-        let mounted = block_on(Archive::mount(&mut card, PLACE, SECTORS));
+        let mounted = common::mount(&mut card, PLACE, SECTORS);
         assert_eq!(mounted.err(), Some(Error::Unclaimed), "{slots} slots in {sectors} at {place}");
     }
 }
@@ -248,4 +250,27 @@ fn runs_that_share_units_are_not_all_read() {
     append(&mut a, 1).unwrap();
     let read = a.into_inner().card.reads - before;
     assert!(read < 3 * 8 * UNITS, "{read}");
+}
+
+/// Record 1 was never finished and says it has all the data. The next to come, which does not read,
+/// wrote over the first two: the second is gone all the same.
+#[test]
+fn an_unfinished_record_of_all_the_data_hides_nothing_written_over() {
+    let mut a = common::mount(claimed(), PLACE, SECTORS).unwrap();
+    for id in 1..SLOTS {
+        append(&mut a, id).unwrap();
+    }
+    let mut card = a.into_inner();
+    begun(&mut card, 1, &common::intent(AREA, 1, (0, UNITS), 1));
+    put(&mut card, slot(1) + 1, &Sector::ZERO);
+    // The next one, over the first two.
+    for at in common::intents(SLOTS, SLOTS).into_iter().chain([slot(SLOTS) + 1]) {
+        card.kill(at);
+    }
+    for at in 0..8 * 6 {
+        put(&mut card, common::data(SLOTS) + at, &Sector([9; SECTOR]));
+    }
+    let (all, unread) = list(&mut mount(card));
+    assert_eq!(all.iter().map(|r| r.seq).collect::<Vec<_>>(), [3, 4, 5, 6, 7]);
+    assert_eq!(unread, [SLOTS]);
 }

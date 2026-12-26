@@ -2299,7 +2299,9 @@ name = "wrist-archive"
 version = "0.0.0"
 dependencies = [
  "chrono",
+ "critical-section",
  "embassy-futures",
+ "embassy-sync",
  "fit-encoder 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "fitparser",
  "proptest",

@@ -74,6 +74,36 @@ impl Shape {
     }
 }
 
+/// Chunks of a stream that follow a unit of their marks, a sector each.
+const EXTENT: u32 = UNIT_SECTORS;
+/// With the unit of marks before them.
+const MARKED: u32 = EXTENT + 1;
+
+/// Where a stream has chunk `n`: its unit, from the run's start.
+pub(crate) fn chunk_unit(n: u32) -> u32 {
+    n.saturating_add(n.wrapping_div(EXTENT)).saturating_add(1)
+}
+
+/// Where a stream has what says chunk `n` is held: a unit from the run's start, and its sector.
+pub(crate) fn chunk_mark(n: u32) -> (u32, u32) {
+    (n.wrapping_div(EXTENT).saturating_mul(MARKED), n.wrapping_rem(EXTENT))
+}
+
+/// Whether a stream's unit, from the run's start, holds no chunk.
+pub(crate) fn is_marks(unit: u32) -> bool {
+    unit.wrapping_rem(MARKED) == 0
+}
+
+/// The units a stream of `chunks` takes.
+pub(crate) fn stream_units(chunks: u32) -> u32 {
+    chunks.checked_sub(1).map_or(0, |last| chunk_unit(last).saturating_add(1))
+}
+
+/// The most chunks `units` hold.
+pub(crate) fn chunks_in(units: u32) -> u32 {
+    units.saturating_sub(units.div_ceil(MARKED))
+}
+
 /// The units `bytes` take.
 pub(crate) fn units_of(bytes: u32) -> u32 {
     bytes.div_ceil(UNIT_BYTES)
@@ -99,6 +129,25 @@ mod tests {
             assert!(s.unit(s.units()) <= sectors && sectors - s.unit(s.units()) < UNIT_SECTORS);
         }
         assert_eq!(Shape::new(204_800, 4096).unwrap().units(), 22_784);
+    }
+
+    #[test]
+    fn a_streams_chunks_and_marks_fill_its_run() {
+        let mut next = 0;
+        for n in 0..100 {
+            let (marks, sector) = chunk_mark(n);
+            if sector == 0 {
+                assert_eq!(marks, next);
+                assert!(is_marks(next));
+                next += 1;
+            }
+            assert_eq!(chunk_unit(n), next);
+            assert!(!is_marks(next));
+            next += 1;
+            assert_eq!(stream_units(n + 1), next);
+            assert_eq!(chunks_in(next), n + 1);
+        }
+        assert_eq!((stream_units(0), chunks_in(0), chunks_in(1), chunks_in(10)), (0, 0, 0, 8));
     }
 
     #[test]
