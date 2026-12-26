@@ -327,21 +327,25 @@ impl Charge {
 /// Stretches on battery kept by [`BatteryRuns`] once finished.
 pub const RUNS_KEPT: usize = 3;
 
+/// A reading counts toward a stretch from this long after the cable comes out: until then the
+/// watch is still leaving USB and the gauge's average still holds what flowed before.
+pub const STRETCH_SETTLE_MS: u64 = 60_000;
+
 /// The stretch on battery in progress, from the cable coming out or a mark, and the last few
-/// finished, newest first. The first reading after the cable comes out is left out: the gauge's
-/// average still holds the change.
+/// finished, newest first. Readings within [`STRETCH_SETTLE_MS`] of the cable coming out are left
+/// out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BatteryRuns {
     /// Empty off battery.
     now: Maybe<BatteryRun>,
     finished: [BatteryRun; RUNS_KEPT],
     kept: usize,
-    /// No reading since the cable came out.
-    settling: bool,
+    /// Readings count from here.
+    settled_ms: u64,
 }
 
 impl BatteryRuns {
-    pub const NEW: Self = Self { now: Maybe::Empty, finished: [BatteryRun::new(0); RUNS_KEPT], kept: 0, settling: false };
+    pub const NEW: Self = Self { now: Maybe::Empty, finished: [BatteryRun::new(0); RUNS_KEPT], kept: 0, settled_ms: 0 };
 
     /// The input is battery, or not, from `now_ms`.
     pub fn input(&mut self, on_battery: bool, now_ms: u64) {
@@ -351,7 +355,7 @@ impl BatteryRuns {
             }
         } else if self.now.as_ref().is_none() {
             self.now = Maybe::Full(BatteryRun::new(now_ms));
-            self.settling = true;
+            self.settled_ms = now_ms + STRETCH_SETTLE_MS;
         }
     }
 
@@ -374,14 +378,12 @@ impl BatteryRuns {
         self.kept = (self.kept + 1).min(RUNS_KEPT);
     }
 
-    /// A gauge reading, for the stretch in progress.
-    pub fn reading(&mut self, now_ms: u64, avg_ua: Option<i32>, soc_x10: Option<u16>, tte_s: Option<u32>, hib: Option<bool>) {
-        if core::mem::take(&mut self.settling) {
-            return;
-        }
-        if let Some(run) = self.now.as_mut() {
-            run.reading(now_ms, avg_ua, soc_x10, tte_s, hib);
-        }
+    /// A gauge reading, for the stretch in progress; whether it counts as one on battery.
+    pub fn reading(&mut self, now_ms: u64, avg_ua: Option<i32>, soc_x10: Option<u16>, tte_s: Option<u32>, hib: Option<bool>) -> bool {
+        let settled = now_ms >= self.settled_ms;
+        let Some(run) = self.now.as_mut().filter(|_| settled) else { return false };
+        run.reading(now_ms, avg_ua, soc_x10, tte_s, hib);
+        true
     }
 
     /// The stretch in progress, brought up to `now_ms`.
