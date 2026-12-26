@@ -115,7 +115,7 @@ fn a_workout_started_past_the_settling_leaves_out_the_first_current_its_stretch_
     let mut d = Debrief::new(BatteryRun::new(0), Charge::UNKNOWN);
     read(&mut runs, &mut d, STRETCH_SETTLE_MS, -50_000);
     let start = STRETCH_SETTLE_MS + 60_000;
-    assert!(runs.mark(start, Some(Stretch::Workout)));
+    assert!(runs.mark(start, Some(Stretch::Workout)).is_ok());
     d = Debrief::new(runs.run_from(start), Charge::UNKNOWN);
     read(&mut runs, &mut d, start, -50_000);
     read(&mut runs, &mut d, start + 60_000, -10_000);
@@ -127,7 +127,7 @@ fn a_workout_started_past_the_settling_leaves_out_the_first_current_its_stretch_
 fn a_workout_started_before_the_settling_counts_the_first_settled_current() {
     let mut runs = BatteryRuns::NEW;
     runs.input(true, 0);
-    assert!(runs.mark(10_000, Some(Stretch::Workout)));
+    assert!(runs.mark(10_000, Some(Stretch::Workout)).is_ok());
     let mut d = Debrief::new(runs.run_from(10_000), Charge::UNKNOWN);
     read(&mut runs, &mut d, 30_000, -90_000);
     read(&mut runs, &mut d, STRETCH_SETTLE_MS, -4_000);

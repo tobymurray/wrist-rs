@@ -11,8 +11,8 @@ use embassy_sync::signal::Signal;
 use embassy_sync::watch::{Receiver, Watch};
 use wrist_logic::maybe::Maybe;
 use wrist_logic::power::{
-    BatteryRun, BatteryRuns, Cancel, Charge, InputSampling, Profile, ProfileAct, ProfileState, Recorded, StopInput,
-    Stretch, Tenths, PROFILE_MINUTES,
+    BatteryRun, BatteryRuns, Cancel, Charge, InputSampling, OffBattery, Profile, ProfileAct, ProfileState, Recorded, Span,
+    StopInput, Stretch, PROFILE_MINUTES,
 };
 use embassy_time::{Duration, Instant, Timer};
 
@@ -174,7 +174,8 @@ impl Sampler {
             // `HARDWARE.md`, "What the image turns off".
             let bsrr = if code == BATTERY { 1 << (DAM_DETECT.1 + 16) } else { 1 << DAM_DETECT.1 };
             unsafe { write32(DAM_DETECT.0 + GPIO_BSRR, bsrr) };
-            RUNS.lock(|r| r.borrow_mut().input(code == BATTERY, Instant::now().as_millis()));
+            let ended = RUNS.lock(|r| r.borrow_mut().input(code == BATTERY, Instant::now().as_millis()));
+            write_ended(Uart::best_effort(), ended);
             CHANGES.sender().send(code);
         }
     }
@@ -224,8 +225,10 @@ pub async fn command(args: &[u8], uart: Uart) {
         return pmic::write_last_gauge(&mut uart.lines()).await;
     }
     if text == "mark" {
-        let marked = RUNS.lock(|r| r.borrow_mut().mark(Instant::now().as_millis(), None));
-        return uart.write_line(if marked { "[power] a new stretch on battery from now" } else { "[power] not on battery" });
+        if mark(uart, None).is_err() {
+            uart.write_line("[power] not on battery");
+        }
+        return;
     }
     if let Some(rest) = text.strip_prefix("profile") {
         return profile_command(rest.trim(), uart);
@@ -304,47 +307,34 @@ pub async fn command(args: &[u8], uart: Uart) {
 }
 
 fn write_run(uart: Uart, label: &str, run: &BatteryRun) {
-    let s = run.seconds();
-    uart.write_str(label);
-    write_duration(uart, s);
-    if let Some(stretch) = run.label() {
+    let mut lines = uart.lines();
+    let _ = write!(lines, "{label}{}", run.summary());
+    lines.write_line("");
+}
+
+/// Ends the stretch on battery in progress and starts one for `label`, both into the log.
+fn mark(uart: Uart, label: Option<Stretch>) -> Result<(), OffBattery> {
+    let ended = RUNS.lock(|r| r.borrow_mut().mark(Instant::now().as_millis(), label))?;
+    write_ended(uart, ended);
+    uart.write_str("[power] a new stretch on battery from now");
+    if let Some(stretch) = label {
         uart.write_str(" (");
         uart.write_str(stretch.word());
         uart.write_str(")");
     }
-    uart.write_str(", mean ");
-    let _ = write!(uart.lines(), "{}", run.mean());
-    if let (Some(a), Some(b)) = (run.first_soc_x10, run.last_soc_x10) {
-        let _ = write!(uart.lines(), ", charge {} % to {} %", Tenths(a.into()), Tenths(b.into()));
-    }
-    uart.write_str(", the gauge's time to empty ");
-    match run.last_tte_s {
-        Some(t) => write_duration(uart, u64::from(t)),
-        None => uart.write_str("unknown"),
-    }
-    uart.write_str(", the gauge hibernating at ");
-    uart.write_u32(run.hibernating);
-    uart.write_str(" of ");
-    uart.write_u32(run.hib_known);
-    uart.write_str(" readings");
     uart.write_line("");
+    Ok(())
+}
+
+/// The stretch a mark or the cable just finished, into the log.
+fn write_ended(uart: Uart, ended: Option<BatteryRun>) {
+    if let Some(run) = ended {
+        write_run(uart, "[power] stretch on battery ended: ", &run);
+    }
 }
 
 pub fn write_duration(uart: Uart, s: u64) {
-    let (d, h, m) = (s / 86_400, s / 3600 % 24, s / 60 % 60);
-    let part = |v: u64, unit: &str| {
-        uart.write_u32(u32::try_from(v).unwrap_or(u32::MAX));
-        uart.write_str(unit);
-    };
-    if d > 0 {
-        part(d, " d ");
-        part(h, " h");
-    } else if h > 0 {
-        part(h, " h ");
-        part(m, " min");
-    } else {
-        part(m, " min");
-    }
+    let _ = write!(uart.lines(), "{}", Span(s));
 }
 
 /// `power profile [minutes|stop]`.
@@ -437,16 +427,8 @@ fn write_profile(uart: Uart, p: &Profile, now: Option<u64>) {
 async fn profile_act(uart: Uart, act: ProfileAct) {
     match act {
         ProfileAct::Mark(label) => {
-            let marked = RUNS.lock(|r| r.borrow_mut().mark(Instant::now().as_millis(), label));
-            if marked {
-                uart.write_str("[power] a new stretch on battery from now");
-                if let Some(stretch) = label {
-                    uart.write_str(" (");
-                    uart.write_str(stretch.word());
-                    uart.write_str(")");
-                }
-                uart.write_line("");
-            }
+            // Off battery the cable's change already finished the stretch and logged it.
+            let _ = mark(uart, label);
         }
         ProfileAct::Face => {
             crate::to_face();

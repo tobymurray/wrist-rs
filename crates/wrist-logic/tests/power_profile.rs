@@ -150,7 +150,7 @@ fn a_whole_profile_and_a_spare_are_kept_labelled() {
     for id in 1..=4 {
         for act in p.step(now + 1_000, BATTERY, recording).iter() {
             match *act {
-                ProfileAct::Mark(label) => assert!(runs.mark(now + 1_000, label)),
+                ProfileAct::Mark(label) => assert!(runs.mark(now + 1_000, label).is_ok()),
                 ProfileAct::Start { gps } => {
                     recording = Some(Recorded { id, route: gps });
                     p.started(Some(id));
@@ -187,7 +187,7 @@ fn the_shortest_profile_keeps_a_labelled_stretch_read_once_a_minute() {
         assert!(steps < 1_000, "the profile never finished");
         for act in p.step(now, BATTERY, recording).iter() {
             match *act {
-                ProfileAct::Mark(label) => assert!(runs.mark(now, label)),
+                ProfileAct::Mark(label) => assert!(runs.mark(now, label).is_ok()),
                 ProfileAct::Start { gps } => {
                     id += 1;
                     recording = Some(rec(id, gps));

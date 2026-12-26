@@ -324,6 +324,51 @@ impl BatteryRun {
     pub const fn mean(&self) -> impl fmt::Display + '_ {
         Mean(self)
     }
+
+    /// Its length, label, mean current, charge, time to empty and hibernation, in one line.
+    #[must_use]
+    pub const fn summary(&self) -> impl fmt::Display + '_ {
+        Summary(self)
+    }
+}
+
+struct Summary<'a>(&'a BatteryRun);
+
+impl fmt::Display for Summary<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let run = self.0;
+        write!(f, "{}", Span(run.seconds()))?;
+        if let Some(stretch) = run.label() {
+            write!(f, " ({})", stretch.word())?;
+        }
+        write!(f, ", mean {}", run.mean())?;
+        if let (Some(a), Some(b)) = (run.first_soc_x10, run.last_soc_x10) {
+            write!(f, ", charge {} % to {} %", Tenths(a.into()), Tenths(b.into()))?;
+        }
+        f.write_str(", the gauge's time to empty ")?;
+        match run.last_tte_s {
+            Some(t) => write!(f, "{}", Span(t.into()))?,
+            None => f.write_str("unknown")?,
+        }
+        write!(f, ", the gauge hibernating at {} of {} readings", run.hibernating, run.hib_known)
+    }
+}
+
+/// Seconds in their two largest units, down to minutes: `2 d 3 h`, `1 h 5 min`, `7 min`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span(pub u64);
+
+impl fmt::Display for Span {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (days, hours, minutes) = (self.0 / 86_400, self.0 / 3600 % 24, self.0 / 60 % 60);
+        if days > 0 {
+            write!(f, "{days} d {hours} h")
+        } else if hours > 0 {
+            write!(f, "{hours} h {minutes} min")
+        } else {
+            write!(f, "{minutes} min")
+        }
+    }
 }
 
 struct Mean<'a>(&'a BatteryRun);
@@ -384,27 +429,31 @@ pub struct BatteryRuns {
 impl BatteryRuns {
     pub const NEW: Self = Self { now: Maybe::Empty, finished: [BatteryRun::new(0); RUNS_KEPT], kept: 0, settled_ms: 0 };
 
-    /// The input is battery, or not, from `now_ms`.
-    pub fn input(&mut self, on_battery: bool, now_ms: u64) {
+    /// The input is battery, or not, from `now_ms`: the stretch this finished, if it kept one.
+    pub fn input(&mut self, on_battery: bool, now_ms: u64) -> Option<BatteryRun> {
         if !on_battery {
-            if let Some(run) = self.now.take() {
-                self.finish(run, now_ms);
-            }
-        } else if self.now.as_ref().is_none() {
+            return self.now.take().and_then(|run| self.finish(run, now_ms));
+        }
+        if self.now.as_ref().is_none() {
             self.now = Maybe::Full(BatteryRun::new(now_ms));
             self.settled_ms = now_ms + STRETCH_SETTLE_MS;
         }
+        None
     }
 
-    /// Ends the stretch in progress at `now_ms` and starts another, for `label`; false off
-    /// battery.
-    pub fn mark(&mut self, now_ms: u64, label: Option<Stretch>) -> bool {
+    /// Ends the stretch in progress at `now_ms` and starts another, for `label`: the stretch
+    /// this finished, if it kept one.
+    ///
+    /// # Errors
+    ///
+    /// [`OffBattery`] when no stretch is in progress.
+    pub fn mark(&mut self, now_ms: u64, label: Option<Stretch>) -> Result<Option<BatteryRun>, OffBattery> {
         let mut next = self.run_from(now_ms);
-        let Some(run) = self.now.take() else { return false };
-        self.finish(run, now_ms);
+        let Some(run) = self.now.take() else { return Err(OffBattery) };
+        let finished = self.finish(run, now_ms);
         next.label = label.map_or(Maybe::Empty, Maybe::Full);
         self.now = Maybe::Full(next);
-        true
+        Ok(finished)
     }
 
     /// A run starting at `now_ms`, its first current left out when that falls within a stretch
@@ -416,15 +465,16 @@ impl BatteryRuns {
         run
     }
 
-    fn finish(&mut self, mut run: BatteryRun, now_ms: u64) {
+    fn finish(&mut self, mut run: BatteryRun, now_ms: u64) -> Option<BatteryRun> {
         // A stretch without a reading would push out one that has readings.
         if run.samples() == 0 {
-            return;
+            return None;
         }
         run.end(now_ms);
         self.finished.copy_within(..RUNS_KEPT - 1, 1);
         self.finished[0] = run;
         self.kept = (self.kept + 1).min(RUNS_KEPT);
+        Some(run)
     }
 
     /// A gauge reading, for the stretch in progress; when that stretch settled, if the reading
@@ -451,6 +501,10 @@ impl BatteryRuns {
         &self.finished[..self.kept]
     }
 }
+
+/// [`BatteryRuns::mark`] off battery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OffBattery;
 
 /// What a profile runs a stretch on battery for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
