@@ -78,7 +78,7 @@ use core::fmt::Write as _;
 use wrist_bluenrg2::console::{self, unanswered, StrapAddress};
 use wrist_logic::debrief::Strap;
 use gatt_values::battery::Level as BatteryLevel;
-use wrist_ble::policy::chip::Action;
+use wrist_ble::policy::chip::{Action, ResetBudget};
 use wrist_ble::policy::engine::Omitted;
 use wrist_ble::{
     Admits, AdvInterval, BondOp, CharDecl, ConnHandle, DisconnectReason, Failure, FailureKind, LeConnRole, Lost, Micros, Op, PairingEvent, PairingStep, Payload, RadioEvent, ServerTable,
@@ -284,8 +284,6 @@ const STATE_FAILED: u8 = Radio::Failed as u8;
 static STATE: AtomicU8 = AtomicU8::new(STATE_OFF);
 /// The radio is off with the chip out of reset.
 static ASLEEP: AtomicBool = AtomicBool::new(false);
-/// Boots of its own a sleeping chip is read out of before it is held in reset instead.
-const OFF_WAKES: u32 = 3;
 /// The core's record has advertising that takes bonded centrals alone, all of them or one.
 static FILTERS: AtomicBool = AtomicBool::new(false);
 /// An encrypted link was up at some point this boot: a way to send the next image.
@@ -976,7 +974,8 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
     }
     // Whether the chip is to sleep, once the radio is off and until `rest` has seen to it.
     let mut settle = crate::modules::allowed(crate::modules::Slot::Link1).then_some(true);
-    let mut wakes = 0;
+    // A sleeping chip that starts by itself is put back to sleep while the hour has room.
+    let mut wakes = ResetBudget::WHOLE;
     loop {
         while !on {
             if let Some(sleep) = settle.take() {
@@ -999,8 +998,7 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
                 Either::First(request) => on = off_request(shadow, uart, request).await,
                 Either::Second(()) => {
                     uart.write_line("[ble] off: the chip started by itself");
-                    wakes += 1;
-                    settle = Some(wakes < OFF_WAKES);
+                    settle = Some(wakes.spend(now_ms()));
                 }
             }
         }
@@ -1043,7 +1041,7 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
         link.last_status();
         link.chip.hold();
         drop(link);
-        (settle, wakes) = (Some(true), 0);
+        (settle, wakes) = (Some(true), ResetBudget::WHOLE);
         MIRROR.store(false, Ordering::Relaxed);
         ROOM.signal(());
         set_state(STATE_OFF);
