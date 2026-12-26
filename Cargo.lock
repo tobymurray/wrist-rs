@@ -2309,6 +2309,7 @@ dependencies = [
  "wrist-disk",
  "wrist-flash",
  "wrist-logic",
+ "wrist-sync-proto",
  "wrist-workout",
 ]
 
