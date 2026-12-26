@@ -129,7 +129,14 @@ impl Phone {
         let low = self.kept.iter().flatten().map(|(r, _)| r.seq).min();
         if low.is_none_or(|low| id < low) {
             self.pin = None;
-            self.pin = Some(a.pin(Reader::Phone, id).map_err(|e| code(&e))?);
+            match a.pin(Reader::Phone, id) {
+                Ok(pin) => self.pin = Some(pin),
+                Err(e) => {
+                    // None is kept without the pin.
+                    self.kept = [None; KEPT];
+                    return Err(code(&e));
+                }
+            }
         }
         if let Some(k) = self.kept.get_mut(free) {
             *k = Some((record, now));
