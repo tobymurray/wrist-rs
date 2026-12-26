@@ -27,10 +27,6 @@ fn notifies(c: &CharDecl) -> bool {
     c.props.has(Props::NOTIFY) || c.props.has(Props::INDICATE)
 }
 
-fn writable(c: &CharDecl) -> bool {
-    c.props.has(Props::WRITE) || c.props.has(Props::WRITE_WITHOUT_RESPONSE)
-}
-
 /// The attribute records a service takes: its declaration, two per characteristic and a
 /// configuration descriptor for each that notifies or indicates.
 #[must_use]
@@ -48,23 +44,26 @@ pub fn add_service(s: &ServiceDecl) -> Option<Command> {
 }
 
 /// `ACI_GATT_ADD_CHAR` for `c` in the service at `service`, its value variable up to its length
-/// and every write reported; `None` for a readable characteristic that is not open, since no
-/// command here sets a read permission, or for a length past [`ATT_MAX_VALUE`], which [`set_value`]
-/// would refuse.
+/// and every write reported; `None` for a length past [`ATT_MAX_VALUE`], which [`set_value`] would
+/// refuse.
 #[must_use]
 pub fn add_char(service: u16, c: &CharDecl) -> Option<Command> {
     let (kind, bytes, n) = uuid(&c.uuid);
     let bytes = &bytes[..n];
-    if (c.props.has(Props::READ) && c.permission != Permission::Open) || usize::from(c.max_len) > ATT_MAX_VALUE {
+    if usize::from(c.max_len) > ATT_MAX_VALUE {
         return None;
     }
-    let security = match c.permission {
-        _ if !writable(c) => permission::NONE,
-        Permission::Open => permission::NONE,
-        Permission::Encrypted => permission::ENCRY_WRITE,
-        Permission::Authenticated => AUTHENTICATED_WRITE,
+    let (security, events) = match c.write {
+        None => (permission::NONE, evt_mask::NONE),
+        Some(w) => {
+            let security = match w.permission {
+                Permission::Open => permission::NONE,
+                Permission::Encrypted => permission::ENCRY_WRITE,
+                Permission::Authenticated => AUTHENTICATED_WRITE,
+            };
+            (security, evt_mask::ATTRIBUTE_WRITE)
+        }
     };
-    let events = if writable(c) { evt_mask::ATTRIBUTE_WRITE } else { evt_mask::NONE };
     Command::new(
         opcode::ACI_GATT_ADD_CHAR,
         &[
@@ -72,7 +71,7 @@ pub fn add_char(service: u16, c: &CharDecl) -> Option<Command> {
             &[kind],
             bytes,
             &c.max_len.to_le_bytes(),
-            &[c.props.bits(), security, events, enc_key_size::MIN, value_length::VARIABLE],
+            &[c.properties(), security, events, enc_key_size::MIN, value_length::VARIABLE],
         ],
     )
 }
