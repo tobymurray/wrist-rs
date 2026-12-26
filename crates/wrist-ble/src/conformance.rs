@@ -27,7 +27,7 @@ impl Classified {
     }
 }
 
-/// How a driver reports a refusal of this kind.
+/// How a driver reports a refusal of this kind, unless its chip gives only a general failure for it.
 #[must_use]
 pub const fn failure_kind(k: SchedKind) -> FailureKind {
     match k {

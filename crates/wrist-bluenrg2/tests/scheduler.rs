@@ -461,7 +461,7 @@ fn connectable_advertising_requires_a_peripheral_slot() {
     assert_eq!(native(limited), 0x0C);
 }
 
-/// HARDWARE.md: six and seven links beside advertising every 100 ms, and eight.
+/// The link limit's readings are in HARDWARE.md.
 #[test]
 fn advertising_holds_the_last_links_place_against_a_link_out_but_not_one_in() {
     let out = Change::Initiate(Some(link(105.0, 105.0, 4)));

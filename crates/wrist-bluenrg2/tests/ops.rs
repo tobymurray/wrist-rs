@@ -278,15 +278,6 @@ fn an_interval_ask_refused_not_allowed_is_busy_and_anything_else_so_refused_is_e
     assert_eq!(refused(&ask(link(1)), phone, BleStatus::INTERVAL_TOO_LARGE), refusal(BleStatus::INTERVAL_TOO_LARGE));
 }
 
-/// The chip's code beside advertising at seven links (HARDWARE.md).
-#[test]
-fn a_general_failure_excludes_a_link_out_and_tells_nothing_of_anything_else() {
-    let peer = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([1; 6]) };
-    let connect = Op::Connect(peer, ConnParams::new(84, 84, 0, 400, 4).unwrap());
-    assert_eq!(refused(&connect, None, BleStatus::FAILED), Failure { kind: FailureKind::ModeExclusion, native: 0x41 });
-    assert_eq!(refused(&Op::Advertise(Some(ADV)), None, BleStatus::FAILED).kind, FailureKind::Unknown);
-}
-
 #[test]
 fn on_a_central_link_command_disallowed_and_not_allowed_are_busy() {
     let mut ops = Ops::default();

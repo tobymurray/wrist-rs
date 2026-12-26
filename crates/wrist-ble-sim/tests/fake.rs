@@ -323,7 +323,6 @@ fn a_phones_applied_update_frees_the_link_for_a_central_start() {
     assert!(!f.notes.iter().any(|(_, n)| matches!(n, Note::CentralInUpdate(_))), "{:?}", f.notes);
 }
 
-/// Connectable advertising holds the eighth link's place (HARDWARE.md).
 #[test]
 fn a_link_out_beside_advertising_at_seven_links_is_refused_as_the_driver_reads_the_chip() {
     let mut f = ready(1);
