@@ -70,14 +70,6 @@ enum Reply {
     Ack(ReplyTo<FileAcked>, Result<FileAcked, ErrorCode>),
 }
 
-impl<T> Ticket<T> {
-    /// The phone's place, which is another phone's once its link has gone.
-    #[must_use]
-    pub fn slot(&self) -> Slot {
-        self.slot
-    }
-}
-
 macro_rules! answers {
     ($($t:ty => $v:ident),*) => {$(
         impl Ticket<$t> {

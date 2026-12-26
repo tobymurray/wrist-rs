@@ -66,45 +66,89 @@ pub async fn list<S: Shared>(archive: &S, r: ListFiles) -> Result<FileList, Erro
     Ok(page)
 }
 
-/// The workout a phone reads, kept from being let go until another is read, it is acknowledged
-/// or [`Phone::let_go`]. One phone at a time keeps one: another phone's read is
-/// [`ErrorCode::Busy`] meanwhile.
+/// Workouts kept at once: more than one phone may be reading, and a phone may leave a workout
+/// part read.
+pub const KEPT: usize = 4;
+
+/// The workouts phones read, each kept from being let go until it is acknowledged, it is
+/// [`Phone::let_go_before`] its last read, or room is needed for another.
 #[derive(Debug, Default)]
 pub struct Phone {
-    reading: Option<(Pin, Record)>,
+    pin: Option<Pin>,
+    /// Each with when it was last read.
+    kept: [Option<(Record, u64)>; KEPT],
 }
 
 impl Phone {
     #[must_use]
     pub const fn new() -> Self {
-        Self { reading: None }
+        Self { pin: None, kept: [None; KEPT] }
     }
 
-    /// Whether a workout is kept for the phone.
+    /// When the workout read longest ago was last read, if any is kept.
     #[must_use]
-    pub fn keeps(&self) -> bool {
-        self.reading.is_some()
+    pub fn oldest(&self) -> Option<u64> {
+        self.kept.iter().flatten().map(|&(_, at)| at).min()
     }
 
-    pub fn let_go(&mut self) {
-        self.reading = None;
+    /// Lets go the workouts last read before `at`.
+    pub fn let_go_before(&mut self, at: u64) {
+        for k in &mut self.kept {
+            if k.is_some_and(|(_, last)| last < at) {
+                *k = None;
+            }
+        }
+        self.repin();
     }
 
-    /// Workout `id`, kept from here on.
-    async fn hold<S: Shared>(&mut self, archive: &S, id: u32) -> Result<Record, ErrorCode> {
-        if let Some((_, r)) = self.reading.as_ref().filter(|(_, r)| r.seq == id) {
+    /// The pin as low as the workouts kept need, and no lower.
+    fn repin(&mut self) {
+        match (self.kept.iter().flatten().map(|(r, _)| r.seq).min(), &mut self.pin) {
+            (Some(low), Some(pin)) => pin.raise(low),
+            (Some(_), None) => {}
+            (None, _) => self.pin = None,
+        }
+    }
+
+    /// Workout `id`, kept from here on and read at `now`.
+    async fn hold<S: Shared>(
+        &mut self,
+        archive: &S,
+        id: u32,
+        now: u64,
+    ) -> Result<Record, ErrorCode> {
+        if let Some((r, at)) = self.kept.iter_mut().flatten().find(|(r, _)| r.seq == id) {
+            *at = now;
             return Ok(*r);
         }
-        self.reading = None;
         let mut a = archive.hold().await.map_err(|e| code(&e))?;
         let found = a.record(id).await.map_err(|e| code(&e))?;
         let (record, _) = found.and_then(workout).ok_or(ErrorCode::NotFound)?;
-        let pin = a.pin(Reader::Phone, id).map_err(|e| code(&e))?;
-        self.reading = Some((pin, record));
+        if self.kept.iter().all(Option::is_some) {
+            let last = self.kept.iter_mut().min_by_key(|k| k.map(|(_, at)| at));
+            if let Some(k) = last {
+                *k = None;
+            }
+            self.repin();
+        }
+        let low = self.kept.iter().flatten().map(|(r, _)| r.seq).min();
+        if low.is_none_or(|low| id < low) {
+            self.pin = None;
+            match a.pin(Reader::Phone, id) {
+                Ok(pin) => self.pin = Some(pin),
+                Err(e) => {
+                    self.kept = [None; KEPT];
+                    return Err(code(&e));
+                }
+            }
+        }
+        if let Some(free) = self.kept.iter_mut().find(|k| k.is_none()) {
+            *free = Some((record, now));
+        }
         Ok(record)
     }
 
-    /// The bytes of workout `r.id` from `r.offset`, as many as a chunk holds.
+    /// The bytes of workout `r.id` from `r.offset`, as many as a chunk holds, read at `now`.
     ///
     /// # Errors
     ///
@@ -114,8 +158,9 @@ impl Phone {
         &mut self,
         archive: &S,
         r: ReadFile,
+        now: u64,
     ) -> Result<FileChunk, ErrorCode> {
-        let record = self.hold(archive, r.id).await?;
+        let record = self.hold(archive, r.id, now).await?;
         if r.offset > record.len {
             return Err(ErrorCode::Malformed);
         }
@@ -131,7 +176,7 @@ impl Phone {
         Ok(chunk)
     }
 
-    /// Marks workout `r.id` copied off, and lets it go.
+    /// Marks workout `r.id` copied off, and lets it go; one that fails is kept as a read at `now`.
     ///
     /// # Errors
     ///
@@ -140,11 +185,17 @@ impl Phone {
         &mut self,
         archive: &S,
         r: AckFile,
+        now: u64,
     ) -> Result<FileAcked, ErrorCode> {
-        let record = self.hold(archive, r.id).await?;
+        let record = self.hold(archive, r.id, now).await?;
         let mut a = archive.hold().await.map_err(|e| code(&e))?;
         a.mark_exported(&record).await.map_err(|e| code(&e))?;
-        self.reading = None;
+        for k in &mut self.kept {
+            if k.is_some_and(|(r, _)| r.seq == record.seq) {
+                *k = None;
+            }
+        }
+        self.repin();
         Ok(FileAcked {})
     }
 }

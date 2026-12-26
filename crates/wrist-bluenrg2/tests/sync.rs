@@ -1,5 +1,4 @@
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power};
-use wrist_ble::policy::phone::Slot;
 use wrist_ble::policy::State;
 use wrist_ble::{Cccd, ConnHandle, Instant, Payload, RadioEvent};
 use wrist_bluenrg2::driver::Unanswered;
@@ -351,7 +350,6 @@ fn a_file_request_is_the_firmwares_to_answer_and_what_came_after_it_waits() {
 
     assert!(sync.asking(s.state()));
     let Some(FileRequest::List(ticket, ListFiles { after: 0 })) = sync.take(s.state()) else { panic!() };
-    assert_eq!(ticket.slot(), Slot::ALL[0]);
     assert!(!sync.asking(s.state()));
     assert!(sync.take(s.state()).is_none(), "taken once");
     sync.reply(s.state(), ticket.answer(Ok(FileList::default())));
@@ -399,7 +397,6 @@ fn the_phones_requests_are_taken_in_turn() {
     let mut taken = Vec::new();
     for round in 0..5 {
         let Some(FileRequest::List(ticket, ListFiles { after })) = sync.take(s.state()) else { panic!() };
-        assert_eq!(ticket.slot(), Slot::ALL[usize::try_from(after).unwrap()]);
         taken.push(after);
         sync.reply(s.state(), ticket.answer(Ok(FileList::default())));
         if round == 0 {

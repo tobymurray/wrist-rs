@@ -81,11 +81,21 @@ fn ids(a: &mut Fake, after: u32) -> Vec<u32> {
 }
 
 fn read(p: &mut Phone, a: &mut Fake, id: u32, offset: u32) -> Result<FileChunk, ErrorCode> {
-    block_on(p.read(&Alone::new(a), ReadFile { id, offset }))
+    read_at(p, a, id, offset, 0)
+}
+
+fn read_at(
+    p: &mut Phone,
+    a: &mut Fake,
+    id: u32,
+    offset: u32,
+    now: u64,
+) -> Result<FileChunk, ErrorCode> {
+    block_on(p.read(&Alone::new(a), ReadFile { id, offset }, now))
 }
 
 fn ack(p: &mut Phone, a: &mut Fake, id: u32) -> Result<(), ErrorCode> {
-    block_on(p.ack(&Alone::new(a), AckFile { id })).map(drop)
+    block_on(p.ack(&Alone::new(a), AckFile { id }, 0)).map(drop)
 }
 
 /// An archive whose every hold fails with `error`.
@@ -145,7 +155,7 @@ fn a_workout_reads_in_chunks_to_an_empty_one() {
     let mut copy = Vec::new();
     loop {
         let chunk = read(&mut p, &mut a, seq, copy.len() as u32).unwrap();
-        assert!(p.keeps());
+        assert_eq!(p.oldest(), Some(0));
         if chunk.data.is_empty() {
             break;
         }
@@ -153,8 +163,8 @@ fn a_workout_reads_in_chunks_to_an_empty_one() {
     }
     assert_eq!(copy, bytes(1, 1000));
     assert_eq!(read(&mut p, &mut a, seq, 1001), Err(ErrorCode::Malformed));
-    p.let_go();
-    assert!(!p.keeps());
+    p.let_go_before(1);
+    assert_eq!(p.oldest(), None);
 }
 
 #[test]
@@ -174,7 +184,7 @@ fn an_acknowledged_workout_is_synced_and_let_go() {
     let mut p = Phone::new();
     read(&mut p, &mut a, seq, 0).unwrap();
     assert_eq!(ack(&mut p, &mut a, seq), Ok(()));
-    assert!(!p.keeps());
+    assert_eq!(p.oldest(), None);
     assert!(page(&mut a, 0)[0].synced);
     assert_eq!(ack(&mut p, &mut a, seq), Ok(()));
 }
@@ -187,7 +197,7 @@ fn a_capture_or_a_file_never_made_is_not_found() {
     for id in [0, recording, recording + 1] {
         assert_eq!(read(&mut p, &mut a, id, 0), Err(ErrorCode::NotFound), "{id}");
         assert_eq!(ack(&mut p, &mut a, id), Err(ErrorCode::NotFound), "{id}");
-        assert!(!p.keeps());
+        assert_eq!(p.oldest(), None);
     }
 }
 
@@ -217,24 +227,93 @@ fn no_archive_has_no_files_and_a_card_that_fails_is_busy() {
             if code == ErrorCode::Busy { Err(code) } else { Ok(0) }
         );
         let mut p = Phone::new();
-        assert_eq!(block_on(p.read(&archive, ReadFile { id: 1, offset: 0 })), Err(code));
-        assert_eq!(block_on(p.ack(&archive, AckFile { id: 1 })).map(drop), Err(code));
+        assert_eq!(block_on(p.read(&archive, ReadFile { id: 1, offset: 0 }, 0)), Err(code));
+        assert_eq!(block_on(p.ack(&archive, AckFile { id: 1 }, 0)).map(drop), Err(code));
+    }
+}
+
+fn try_workout(a: &mut Fake, id: u32) -> Result<u32, Error<Fault>> {
+    let raw = [1; 16];
+    let new = New {
+        header: Header {
+            id,
+            start_utc: START,
+            zone_quarters: None,
+            sport: 10,
+            sub_sport: 0,
+            channels: Channels::from_bits(0),
+        },
+        facts: Facts::default(),
+        fit_len: 5000,
+        raw: Raw { len: 16, crc: crc32(&raw) },
+    };
+    common::append(a, new, &[&bytes(id, 5000)[..], &raw].concat())
+}
+
+/// Workouts until one would let go a workout kept; the first id not archived.
+fn fill(a: &mut Fake, mut id: u32) -> u32 {
+    loop {
+        match try_workout(a, id) {
+            Ok(_) if id < 100 => id += 1,
+            Err(Error::Pinned) => return id,
+            other => panic!("{other:?}"),
+        }
     }
 }
 
 #[test]
-fn another_phone_is_busy_while_the_first_keeps_its_workout() {
+fn a_workout_is_kept_while_another_is_read() {
     let mut a = archive();
-    let (first, second) = (workout(&mut a, 1, 1000), workout(&mut a, 2, 700));
-    let (mut p, mut q) = (Phone::new(), Phone::new());
-    read(&mut p, &mut a, first, 0).unwrap();
-    assert_eq!(read(&mut q, &mut a, second, 0), Err(ErrorCode::Busy));
-    assert_eq!(ack(&mut q, &mut a, second), Err(ErrorCode::Busy));
-    assert_eq!(read(&mut q, &mut a, first + 99, 0), Err(ErrorCode::NotFound));
-    assert!(p.keeps() && !q.keeps());
-    assert_eq!(read(&mut p, &mut a, first, 448).unwrap().data[..], bytes(1, 1000)[448..896]);
-    p.let_go();
-    assert_eq!(read(&mut q, &mut a, second, 0).unwrap().data[..], bytes(2, 700)[..448]);
+    let (x, y) = (workout(&mut a, 1, 5000), workout(&mut a, 2, 700));
+    let mut p = Phone::new();
+    read_at(&mut p, &mut a, x, 0, 10).unwrap();
+    read_at(&mut p, &mut a, y, 0, 20).unwrap();
+    assert_eq!(read_at(&mut p, &mut a, 99, 0, 30), Err(ErrorCode::NotFound));
+    let next = fill(&mut a, 3);
+    assert_eq!(read_at(&mut p, &mut a, x, 448, 10).unwrap().data[..], bytes(1, 5000)[448..896]);
+    assert_eq!(p.oldest(), Some(10));
+
+    p.let_go_before(11);
+    assert_eq!(p.oldest(), Some(20));
+    assert!(try_workout(&mut a, next).is_ok(), "x let go");
+    assert_eq!(read_at(&mut p, &mut a, x, 896, 40), Err(ErrorCode::NotFound));
+    assert_eq!(read_at(&mut p, &mut a, y, 448, 40).unwrap().data[..], bytes(2, 700)[448..]);
+}
+
+#[test]
+fn an_acknowledged_workout_no_longer_holds_up_the_archive() {
+    let mut a = archive();
+    let x = workout(&mut a, 1, 1000);
+    let mut p = Phone::new();
+    read(&mut p, &mut a, x, 0).unwrap();
+    let next = fill(&mut a, 2);
+    ack(&mut p, &mut a, x).unwrap();
+    assert!(try_workout(&mut a, next).is_ok());
+}
+
+#[test]
+fn the_workout_read_longest_ago_makes_room_for_another() {
+    let mut a = archive();
+    let ids: Vec<u32> = (1..=5).map(|id| workout(&mut a, id, 5000)).collect();
+    let mut p = Phone::new();
+    for (now, &id) in ids.iter().enumerate() {
+        read_at(&mut p, &mut a, id, 0, now as u64).unwrap();
+    }
+    assert_eq!(p.oldest(), Some(1));
+    fill(&mut a, 6);
+    assert_eq!(read_at(&mut p, &mut a, ids[0], 0, 9), Err(ErrorCode::NotFound));
+    assert_eq!(read_at(&mut p, &mut a, ids[1], 0, 9).unwrap().data[..], bytes(2, 5000)[..448]);
+}
+
+#[test]
+fn a_failed_acknowledgement_keeps_the_workout() {
+    let mut a = archive();
+    let x = workout(&mut a, 1, 1000);
+    let mut p = Phone::new();
+    read(&mut p, &mut a, x, 0).unwrap();
+    let failing = Failing(Error::Card(Fault::Failed));
+    assert_eq!(block_on(p.ack(&failing, AckFile { id: x }, 5)).map(drop), Err(ErrorCode::Busy));
+    assert_eq!(p.oldest(), Some(5));
 }
 
 #[test]
@@ -247,5 +326,5 @@ fn a_workout_is_kept_through_a_read_that_fails() {
     card.kill(common::data(SLOTS) + 1);
     let mut a = remount(card);
     assert_eq!(read(&mut p, &mut a, seq, 512), Err(ErrorCode::Busy));
-    assert!(p.keeps());
+    assert_eq!(p.oldest(), Some(0));
 }
