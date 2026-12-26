@@ -18,6 +18,7 @@ use wrist_logic::drive::{Link, Shows};
 use crate::archive::{self, Held};
 use crate::console::{host_active, Usb};
 use crate::disk;
+use crate::power::on_battery;
 use crate::uart::Uart;
 
 static SHOWS: Shows = Shows::nothing();
@@ -35,11 +36,6 @@ pub fn link() -> Link<'static> {
 
 pub fn asked() -> Option<Shown> {
     ASKED.try_take()
-}
-
-/// Resolves once something is asked for.
-pub async fn ask() -> Shown {
-    ASKED.wait().await
 }
 
 /// The files the drive has at most, the newest.
@@ -125,9 +121,22 @@ async fn left_alone() {
     }
 }
 
+/// Runs `link` with the drive `what`, until it is to be built again; what with.
+pub async fn run<'d>(
+    link: &mut Link<'_>,
+    what: Shown,
+    class: Option<&mut MscClass<'d, Usb<'d>>>,
+    memory: &mut Memory,
+) -> Shown {
+    let next = link.run(ASKED.wait(), serve(what, class, memory)).await;
+    // An eject's status is only queued by now, and goes to no host once the link ends.
+    Timer::after_millis(100).await;
+    next
+}
+
 /// Serves `what` until the host ejects it or leaves it, or for ever if that is nothing. What it holds
 /// goes as this is dropped, which is how most drives end.
-pub async fn serve<'d>(what: Shown, class: Option<&mut MscClass<'d, Usb<'d>>>, memory: &mut Memory) {
+async fn serve<'d>(what: Shown, class: Option<&mut MscClass<'d, Usb<'d>>>, memory: &mut Memory) {
     let uart = Uart::best_effort();
     let Some(class) = class else { return pending().await };
     let mut medium = match what {
@@ -178,7 +187,11 @@ pub async fn command(args: &[u8], uart: Uart) {
     if already(what) {
         return uart.write_line("[drive] already");
     }
-    uart.write_line("[drive] the USB link starts again with it changed");
+    uart.write_line(if on_battery() {
+        "[drive] no cable: this is for the next one"
+    } else {
+        "[drive] the USB link starts again with it changed"
+    });
     uart.pace().await;
     ASKED.signal(what);
 }
