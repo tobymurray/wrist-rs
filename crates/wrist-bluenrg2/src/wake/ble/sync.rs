@@ -70,6 +70,14 @@ enum Reply {
     Ack(ReplyTo<FileAcked>, Result<FileAcked, ErrorCode>),
 }
 
+impl<T> Ticket<T> {
+    /// The phone's place, which is another phone's once its link has gone.
+    #[must_use]
+    pub fn slot(&self) -> Slot {
+        self.slot
+    }
+}
+
 macro_rules! answers {
     ($($t:ty => $v:ident),*) => {$(
         impl Ticket<$t> {
@@ -199,6 +207,12 @@ impl Sessions {
         };
         s.asked = Asked::None;
         s.answer(slot);
+    }
+
+    /// Whether a phone has a file request for [`Sessions::take`].
+    #[must_use]
+    pub fn asking(&self, state: &State) -> bool {
+        Slot::ALL.into_iter().any(|slot| self.by_slot[slot.index()].as_ref().is_some_and(|s| Some(s.link) == held(state, slot) && matches!(s.asked, Asked::Waiting(_))))
     }
 
     /// Whether a subscribed phone has a frame waiting.
