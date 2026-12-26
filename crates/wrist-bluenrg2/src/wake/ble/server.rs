@@ -1,5 +1,5 @@
 //! The watch's GATT server: Device Information, the console in the Nordic UART Service's shape,
-//! and the battery.
+//! the battery, and the sync service.
 
 use gatt_values::battery;
 use wrist_ble::bt_hci::uuid::BluetoothUuid128;
@@ -72,18 +72,36 @@ pub const BATTERY: ServiceDecl = ServiceDecl {
     }],
 };
 
+/// The service a phone finds the watch by and syncs over.
+pub const SYNC: ServiceDecl = ServiceDecl {
+    name: "sync",
+    uuid: BluetoothUuid::from_u128(wrist_sync_proto::SERVICE),
+    chars: &[
+        CharDecl {
+            uuid: BluetoothUuid::from_u128(wrist_sync_proto::CONTROL),
+            props: Props::WRITE.with(Props::WRITE_WITHOUT_RESPONSE),
+            permission: Permission::Authenticated,
+            max_len: CONSOLE_MAX_LEN,
+            value: &[],
+        },
+        CharDecl { uuid: BluetoothUuid::from_u128(wrist_sync_proto::EVENTS), props: Props::NOTIFY, permission: Permission::Open, max_len: CONSOLE_MAX_LEN, value: &[] },
+    ],
+};
+
 /// The watch's services, in the order the driver adds them, with `device_information`'s
 /// characteristics. A service added later goes last, so that the handles a central has cached
 /// for the others stay theirs.
 #[must_use]
-pub const fn services(device_information: &'static [CharDecl; 3]) -> [ServiceDecl; 3] {
-    [ServiceDecl { name: "Device Information", uuid: DEVICE_INFORMATION, chars: device_information }, CONSOLE, BATTERY]
+pub const fn services(device_information: &'static [CharDecl; 3]) -> [ServiceDecl; 4] {
+    [ServiceDecl { name: "Device Information", uuid: DEVICE_INFORMATION, chars: device_information }, CONSOLE, BATTERY, SYNC]
 }
 
-/// RX, TX and Battery Level in the table [`services`] gives.
+/// RX, TX, Battery Level, control and events in the table [`services`] gives.
 pub const RX: ServerAttr = ServerAttr(3);
 pub const TX: ServerAttr = ServerAttr(4);
 pub const BATTERY_LEVEL: ServerAttr = ServerAttr(5);
+pub const CONTROL: ServerAttr = ServerAttr(6);
+pub const EVENTS: ServerAttr = ServerAttr(7);
 
 /// The link that wrote to RX or subscribed to TX in `event`.
 #[must_use]

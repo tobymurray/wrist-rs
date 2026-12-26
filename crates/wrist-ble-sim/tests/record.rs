@@ -1435,13 +1435,14 @@ impl Watch {
 
     fn drive(&mut self, at: u64) {
         use wrist_ble::{BondOp, LeConnRole, Op, OpId, Outcome, RadioEvent};
-        use wrist_bluenrg2::commands::{command, name_on_air, resolving};
+        use wrist_bluenrg2::commands::{command, data_on_air, resolving, Name};
+        const NAME: Name = Name::new(b"UNA").unwrap();
         while let Some(op) = self.shadow.issue() {
             if op == Op::Bonds(BondOp::Resolve) {
                 let bonds = self.bonds;
                 resolving(&bonds).for_each(|(_, c)| self.command(at, &c));
             } else {
-                self.command(at, &command(&op, b"UNA", |_| Some(LeConnRole::Peripheral), None).unwrap());
+                self.command(at, &command(&op, NAME, |_| Some(LeConnRole::Peripheral), None).unwrap());
             }
             self.ids += 1;
             let id = OpId(self.ids);
@@ -1450,7 +1451,7 @@ impl Watch {
                 self.shadow.reported(wrist_ble::Instant(at), RadioEvent::Done(id, Ok(Outcome::Done)));
             }
             if matches!(op, Op::Advertise(Some(a)) if a.filters()) {
-                self.command(at, &name_on_air(b"UNA").unwrap());
+                self.command(at, &data_on_air(NAME));
             }
         }
     }

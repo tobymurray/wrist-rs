@@ -135,10 +135,9 @@ const STRAP_SLOT: usize = wrist_logic::pages::Target::HeartRate.slot();
 /// A transfer with no bytes for this long is abandoned, as over USB.
 const TRANSFER_IDLE: Duration = Duration::from_secs(5);
 
-const DEVICE_NAME: &[u8] = b"UNA";
-// Advertising carries the name only up to `commands::MAX_NAME` (PM0257 Table 43), and the GATT
-// device name only up to what `ACI_GAP_INIT` gave it room for.
-const _: () = assert!(DEVICE_NAME.len() <= commands::MAX_NAME && DEVICE_NAME.len() <= GAP_NAME_LEN as usize);
+const DEVICE_NAME: commands::Name = commands::Name::new(b"UNA").unwrap();
+// The GATT device name holds only what `ACI_GAP_INIT` gave it room for.
+const _: () = assert!(DEVICE_NAME.as_bytes().len() <= GAP_NAME_LEN as usize);
 /// `ACI_GAP_INIT`'s `device_name_char_len`.
 const GAP_NAME_LEN: u8 = 7;
 /// `ACI_HAL_SET_TX_POWER_LEVEL`'s `En_High_Power` and `PA_Level`.
@@ -146,7 +145,7 @@ const TX_POWER: [u8; 2] = [0x01, 0x04];
 /// `HCI_SET_EVENT_MASK` (Core Vol 4 Part E 7.3.1).
 const EVENT_MASK: [u8; 8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xBF, 0x3D];
 static DEVICE_INFORMATION: [CharDecl; 3] = server::device_information(crate::version::BUILD_ID.as_bytes());
-static SERVICES: [ServiceDecl; 3] = server::services(&DEVICE_INFORMATION);
+static SERVICES: [ServiceDecl; 4] = server::services(&DEVICE_INFORMATION);
 static SERVER: ServerTable = ServerTable { services: &SERVICES };
 /// Until an exchange raises it.
 const DEFAULT_MTU: usize = bluenrg2::ATT_DEFAULT_MTU;
@@ -681,7 +680,7 @@ async fn write_radio(uart: Uart) {
             uart.write_u32(n);
             uart.write_str(if n == 1 { " time" } else { " times" });
             uart.write_str("; forget ");
-            uart.write_bytes(DEVICE_NAME);
+            uart.write_bytes(DEVICE_NAME.as_bytes());
             uart.write_str(" on it, then pair again");
         }
         KeyNotice::LostBond(_) => uart.write_str("; the phone lost its key and failed to pair again; pair again from it"),
@@ -1652,7 +1651,7 @@ impl Link<'_> {
             address: addr,
             tx_power: TX_POWER,
             event_mask: EVENT_MASK,
-            name: DEVICE_NAME,
+            name: DEVICE_NAME.as_bytes(),
             name_room: GAP_NAME_LEN,
             // The console shows the number; `ble yes` answers.
             io_capability: io_capability::DISPLAY_YES_NO,
@@ -2200,7 +2199,7 @@ impl Link<'_> {
             self.issued(&op, reply.as_ref().map(|r| r.status.into_inner()).map_err(|why| unanswered(*why)), taken);
             if let (Op::Advertise(Some(a)), Ok(_)) = (op, taken) {
                 if a.filters() {
-                    self.name_on_air().await;
+                    self.data_on_air().await;
                 }
             }
             // The rest of the drain the reply came in, and what the driver ended meanwhile.
@@ -2236,15 +2235,15 @@ impl Link<'_> {
         last
     }
 
-    /// [`Admits::Bonded`] advertising starts with no data: the name is added after it, for the
-    /// hosts that look for the watch by name.
-    async fn name_on_air(&mut self) {
-        let Some(c) = commands::name_on_air(DEVICE_NAME) else { return };
+    /// [`Admits::Bonded`] advertising starts with no data: the name and the sync service's UUID
+    /// are added after it.
+    async fn data_on_air(&mut self) {
+        let c = commands::data_on_air(DEVICE_NAME);
         let status = self.answered(c.opcode, c.params()).await.map(|r| r.status.into_inner());
         if self.in_turns.is_some() && status == Ok(0) {
             return;
         }
-        self.uart.write_str("[ble] name on air: ");
+        self.uart.write_str("[ble] name and service on air: ");
         match status {
             Ok(0) => self.uart.write_line("ok"),
             Ok(s) => {
