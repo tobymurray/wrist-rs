@@ -702,12 +702,20 @@ struct ButtonLines {
 }
 
 impl ButtonLines {
-    async fn any_press(&mut self) {
+    /// Until a button differs from `down`, a sample of [`buttons_down`]; at once if one already does.
+    async fn changed(&mut self, down: u32) {
+        async fn differs(line: &mut ExtiInput<'static, Async>, button: PhysicalButton, down: u32) {
+            if down & (1 << button.index()) == 0 {
+                line.wait_for_low().await;
+            } else {
+                line.wait_for_high().await;
+            }
+        }
         select4(
-            self.sw1.wait_for_falling_edge(),
-            self.sw3.wait_for_falling_edge(),
-            self.sw4.wait_for_falling_edge(),
-            self.sw2.wait_for_falling_edge(),
+            differs(&mut self.sw1, PhysicalButton::TopLeft, down),
+            differs(&mut self.sw3, PhysicalButton::BottomLeft, down),
+            differs(&mut self.sw4, PhysicalButton::BottomRight, down),
+            differs(&mut self.sw2, PhysicalButton::TopRight, down),
         )
         .await;
     }
@@ -1006,7 +1014,7 @@ async fn button_watch(mut lines: ButtonLines) -> ! {
         } else {
             let feed = Instant::now() + FEED;
             let until = light_until.map_or(feed, |off| off.min(feed));
-            match select4(lines.any_press(), Timer::at(until), PRESS_IN.ready_to_receive(), LIGHT_WAKE.wait()).await {
+            match select4(lines.changed(down), Timer::at(until), PRESS_IN.ready_to_receive(), LIGHT_WAKE.wait()).await {
                 Either4::First(()) => {
                     PRESS_EDGES.fetch_add(1, Ordering::Relaxed);
                 }
