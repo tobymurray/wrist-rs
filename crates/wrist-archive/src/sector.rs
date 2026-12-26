@@ -2,6 +2,8 @@
 //! version, the area's id, the record's number, the kind's own fields, and a CRC-32 at the end.
 
 use wrist_flash::plan::crc32;
+use wrist_workout::format::Channels;
+use wrist_workout::Header;
 
 use crate::card::{Sector, SECTOR};
 use crate::shape::Shape;
@@ -15,21 +17,19 @@ const CRC_AT: usize = SECTOR - 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AreaId(pub [u8; 16]);
 
-/// The activity a record holds, as the watch's log names it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Identity {
-    /// Its number in the log.
-    pub id: u32,
-    /// Its start, Unix seconds.
+/// One part of a recording: bytes of the recorder's own, as they came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capture {
+    /// The recorder's number for the recording.
+    pub recording: u32,
+    /// This part's place in it, from 0.
+    pub part: u16,
+    /// The recorder's word for what the bytes are.
+    pub kind: u8,
+    /// The part's start, Unix seconds.
     pub start_utc: u32,
     /// The local zone at the start in quarter hours, if known.
     pub zone_quarters: Option<i8>,
-    /// FIT's `sport`.
-    pub sport: u8,
-    /// FIT's `sub_sport`.
-    pub sub_sport: u8,
-    /// What its samples hold, as the log's header has it.
-    pub channels: u16,
 }
 
 /// What a list says of an activity without reading its data.
@@ -42,13 +42,19 @@ pub struct Facts {
     pub heart_rate: Option<(u8, u8)>,
 }
 
-/// A record's data: the FIT file from its first unit, then the log's own quad-words from the next.
+/// The log's own quad-words of a workout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Commit {
+pub struct Raw {
+    pub len: u32,
+    pub crc: u32,
+}
+
+/// A workout's data: the FIT file from its first unit, then the log's own quad-words from the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Commit {
     pub fit_len: u32,
     pub fit_crc: u32,
-    pub raw_len: u32,
-    pub raw_crc: u32,
+    pub raw: Raw,
     pub facts: Facts,
 }
 
@@ -70,7 +76,36 @@ pub(crate) struct Intent {
     pub run: Run,
     /// The oldest record left once this one's run is taken.
     pub tail: u32,
-    pub identity: Identity,
+    pub of: Of,
+}
+
+/// What a record was begun as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Of {
+    Workout(Header),
+    /// Its run has no units yet.
+    Capture(Capture),
+}
+
+/// How a record was finished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Finish {
+    Workout(Commit),
+    Capture { len: u32, crc: u32, duration: u32 },
+}
+
+/// One unit's worth of a capture, once the card holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Chunk {
+    /// The CRC of the capture's intent: a number may have been begun before.
+    pub intent: u32,
+    pub n: u32,
+    /// Its bytes: a unit's, but for the last.
+    pub len: u32,
+    /// The whole unit's CRC.
+    pub crc: u32,
+    /// The CRC of the capture's bytes to its end.
+    pub so_far: u32,
 }
 
 /// With the CRC of the intent it completes, and that one's run and tail, should the card lose it.
@@ -79,7 +114,7 @@ pub(crate) struct Committed {
     pub intent: u32,
     pub run: Run,
     pub tail: u32,
-    pub commit: Commit,
+    pub finish: Finish,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,16 +127,23 @@ pub(crate) enum Entry {
     },
     Intent(Intent),
     Commit(Committed),
-    Exported,
+    /// With the length that was copied: more of a cut capture may read later.
+    Exported {
+        len: u32,
+    },
+    Chunk(Chunk),
 }
 
 impl Entry {
     const fn kind(&self) -> u8 {
         match self {
             Self::Superblock { .. } => 1,
-            Self::Intent(_) => 2,
-            Self::Commit(_) => 3,
-            Self::Exported => 4,
+            Self::Intent(Intent { of: Of::Workout(_), .. }) => 2,
+            Self::Commit(Committed { finish: Finish::Workout(_), .. }) => 3,
+            Self::Exported { .. } => 4,
+            Self::Intent(Intent { of: Of::Capture(_), .. }) => 5,
+            Self::Chunk(_) => 6,
+            Self::Commit(Committed { finish: Finish::Capture { .. }, .. }) => 7,
         }
     }
 }
@@ -139,6 +181,10 @@ impl Put<'_> {
     fn u32(&mut self, v: u32) {
         self.bytes(&v.to_le_bytes());
     }
+
+    fn zone(&mut self, quarters: Option<i8>) {
+        self.bytes(&quarters.unwrap_or(i8::MIN).to_le_bytes());
+    }
 }
 
 struct Get<'a> {
@@ -156,8 +202,20 @@ impl Get<'_> {
         self.bytes::<1>().map(|[b]| b)
     }
 
+    fn u16(&mut self) -> Option<u16> {
+        self.bytes().map(u16::from_le_bytes)
+    }
+
     fn u32(&mut self) -> Option<u32> {
         self.bytes().map(u32::from_le_bytes)
+    }
+
+    fn i8(&mut self) -> Option<i8> {
+        self.bytes().map(i8::from_le_bytes)
+    }
+
+    fn run(&mut self) -> Option<Run> {
+        Some(Run { start: self.u32()?, units: self.u32()? })
     }
 }
 
@@ -179,33 +237,52 @@ pub(crate) fn encode(area: AreaId, seq: u32, entry: &Entry) -> Sector {
                 p.u32(*v);
             }
         }
-        Entry::Intent(i) => {
-            for v in [i.run.start, i.run.units, i.tail, i.identity.id, i.identity.start_utc] {
+        Entry::Intent(Intent { run, tail, of }) => {
+            for v in [run.start, run.units, *tail] {
                 p.u32(v);
             }
-            p.bytes(&i.identity.channels.to_le_bytes());
-            p.bytes(&[i.identity.sport, i.identity.sub_sport]);
-            p.bytes(&i.identity.zone_quarters.unwrap_or(i8::MIN).to_le_bytes());
+            match of {
+                Of::Workout(h) => {
+                    p.u32(h.id);
+                    p.u32(h.start_utc);
+                    p.bytes(&h.channels.bits().to_le_bytes());
+                    p.bytes(&[h.sport, h.sub_sport]);
+                    p.zone(h.zone_quarters);
+                }
+                Of::Capture(c) => {
+                    p.u32(c.recording);
+                    p.u32(c.start_utc);
+                    p.bytes(&c.part.to_le_bytes());
+                    p.bytes(&[c.kind]);
+                    p.zone(c.zone_quarters);
+                }
+            }
         }
-        Entry::Commit(Committed { intent, run, tail, commit: c }) => {
-            for v in [
-                *intent,
-                run.start,
-                run.units,
-                *tail,
-                c.fit_len,
-                c.fit_crc,
-                c.raw_len,
-                c.raw_crc,
-                c.facts.duration,
-                c.facts.laps,
-            ] {
+        Entry::Commit(Committed { intent, run, tail, finish }) => {
+            for v in [*intent, run.start, run.units, *tail] {
                 p.u32(v);
             }
-            let (average, most) = c.facts.heart_rate.unwrap_or((0, 0));
-            p.bytes(&[u8::from(c.facts.heart_rate.is_some()), average, most]);
+            match finish {
+                Finish::Workout(Commit { fit_len, fit_crc, raw, facts }) => {
+                    for v in [*fit_len, *fit_crc, raw.len, raw.crc, facts.duration, facts.laps] {
+                        p.u32(v);
+                    }
+                    let (average, most) = facts.heart_rate.unwrap_or((0, 0));
+                    p.bytes(&[u8::from(facts.heart_rate.is_some()), average, most]);
+                }
+                Finish::Capture { len, crc, duration } => {
+                    for v in [len, crc, duration] {
+                        p.u32(*v);
+                    }
+                }
+            }
         }
-        Entry::Exported => {}
+        Entry::Exported { len } => p.u32(*len),
+        Entry::Chunk(c) => {
+            for v in [c.intent, c.n, c.len, c.crc, c.so_far] {
+                p.u32(v);
+            }
+        }
     }
     let crc = crc32(s.0.get(..CRC_AT).unwrap_or_default());
     if let Some(end) = s.0.last_chunk_mut() {
@@ -236,38 +313,55 @@ fn fields(s: &Sector) -> Option<Read> {
     let (area, seq) = (AreaId(g.bytes()?), g.u32()?);
     let entry = match kind {
         1 => Entry::Superblock { place: g.u32()?, sectors: g.u32()?, slots: g.u32()? },
-        2 => {
-            let run = Run { start: g.u32()?, units: g.u32()? };
-            let (tail, id, start_utc) = (g.u32()?, g.u32()?, g.u32()?);
-            let channels = u16::from_le_bytes(g.bytes()?);
-            let (sport, sub_sport) = (g.u8()?, g.u8()?);
-            let zone_quarters = Some(i8::from_le_bytes(g.bytes()?)).filter(|&z| z != i8::MIN);
-            Entry::Intent(Intent {
-                run,
-                tail,
-                identity: Identity { id, start_utc, zone_quarters, sport, sub_sport, channels },
-            })
+        2 | 5 => {
+            let (run, tail) = (g.run()?, g.u32()?);
+            let (id, start_utc) = (g.u32()?, g.u32()?);
+            let of = if kind == 2 {
+                Of::Workout(Header {
+                    id,
+                    start_utc,
+                    channels: Channels::from_bits(g.u16()?),
+                    sport: g.u8()?,
+                    sub_sport: g.u8()?,
+                    zone_quarters: Some(g.i8()?).filter(|&z| z != i8::MIN),
+                })
+            } else {
+                Of::Capture(Capture {
+                    recording: id,
+                    start_utc,
+                    part: g.u16()?,
+                    kind: g.u8()?,
+                    zone_quarters: Some(g.i8()?).filter(|&z| z != i8::MIN),
+                })
+            };
+            Entry::Intent(Intent { run, tail, of })
         }
-        3 => {
-            let (intent, run, tail) =
-                (g.u32()?, Run { start: g.u32()?, units: g.u32()? }, g.u32()?);
-            let (fit_len, fit_crc, raw_len, raw_crc) = (g.u32()?, g.u32()?, g.u32()?, g.u32()?);
-            let (duration, laps) = (g.u32()?, g.u32()?);
-            let heart_rate = (g.u8()? != 0).then_some((g.u8()?, g.u8()?));
-            Entry::Commit(Committed {
-                intent,
-                run,
-                tail,
-                commit: Commit {
-                    fit_len,
-                    fit_crc,
-                    raw_len,
-                    raw_crc,
-                    facts: Facts { duration, laps, heart_rate },
-                },
-            })
+        3 | 7 => {
+            let (intent, run, tail) = (g.u32()?, g.run()?, g.u32()?);
+            let finish = if kind == 3 {
+                Finish::Workout(Commit {
+                    fit_len: g.u32()?,
+                    fit_crc: g.u32()?,
+                    raw: Raw { len: g.u32()?, crc: g.u32()? },
+                    facts: Facts {
+                        duration: g.u32()?,
+                        laps: g.u32()?,
+                        heart_rate: (g.u8()? != 0).then_some((g.u8()?, g.u8()?)),
+                    },
+                })
+            } else {
+                Finish::Capture { len: g.u32()?, crc: g.u32()?, duration: g.u32()? }
+            };
+            Entry::Commit(Committed { intent, run, tail, finish })
         }
-        4 => Entry::Exported,
+        4 => Entry::Exported { len: g.u32()? },
+        6 => Entry::Chunk(Chunk {
+            intent: g.u32()?,
+            n: g.u32()?,
+            len: g.u32()?,
+            crc: g.u32()?,
+            so_far: g.u32()?,
+        }),
         _ => return None,
     };
     Some(Read::Ours { area, seq, entry })
@@ -297,43 +391,44 @@ mod tests {
 
     const AREA: AreaId = AreaId(*b"0123456789abcdef");
 
-    fn entries() -> [Entry; 6] {
-        let identity = Identity {
+    fn entries() -> [Entry; 9] {
+        let header = Header {
             id: 7,
             start_utc: 1_790_000_000,
             zone_quarters: Some(-20),
             sport: 10,
             sub_sport: 26,
-            channels: 5,
+            channels: Channels::from_bits(0x8005),
         };
         let commit = Commit {
             fit_len: 1,
             fit_crc: 2,
-            raw_len: 3,
-            raw_crc: 4,
+            raw: Raw { len: 3, crc: 4 },
             facts: Facts { duration: 5, laps: 6, heart_rate: Some((120, 180)) },
         };
+        let capture = Capture {
+            recording: 7,
+            part: 700,
+            kind: 3,
+            start_utc: 1_790_000_000,
+            zone_quarters: Some(22),
+        };
+        let run = Run { start: 11, units: 12 };
+        let intent = |of| Entry::Intent(Intent { run, tail: 13, of });
+        let finished = |finish| Entry::Commit(Committed { intent: 14, run, tail: 8, finish });
         [
             Entry::Superblock { place: 409_600, sectors: 204_800, slots: 4096 },
-            Entry::Intent(Intent { run: Run { start: 11, units: 12 }, tail: 13, identity }),
-            Entry::Intent(Intent {
-                run: Run { start: 11, units: 12 },
-                tail: 13,
-                identity: Identity { zone_quarters: None, ..identity },
-            }),
-            Entry::Commit(Committed {
-                intent: 14,
-                run: Run { start: 1, units: 2 },
-                tail: 8,
-                commit,
-            }),
-            Entry::Commit(Committed {
-                intent: 14,
-                run: Run { start: 1, units: 2 },
-                tail: 8,
-                commit: Commit { facts: Facts { heart_rate: None, ..commit.facts }, ..commit },
-            }),
-            Entry::Exported,
+            intent(Of::Workout(header)),
+            intent(Of::Workout(Header { zone_quarters: None, ..header })),
+            intent(Of::Capture(capture)),
+            finished(Finish::Workout(commit)),
+            finished(Finish::Workout(Commit {
+                facts: Facts { heart_rate: None, ..commit.facts },
+                ..commit
+            })),
+            finished(Finish::Capture { len: 15, crc: 16, duration: 17 }),
+            Entry::Exported { len: 18 },
+            Entry::Chunk(Chunk { intent: 14, n: 1, len: 2, crc: 3, so_far: 4 }),
         ]
     }
 

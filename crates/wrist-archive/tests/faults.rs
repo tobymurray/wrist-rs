@@ -8,19 +8,19 @@ mod common;
 use std::cell::{RefCell, RefMut};
 use std::rc::Rc;
 
-use common::claim;
+use common::{claim, Workout as _};
 use embassy_futures::block_on;
 use fit_encoder::VecSink;
-use wrist_archive::fake::{FakeCard, Fault, Sick, Tear};
+use wrist_archive::fake::{Alone, FakeCard, Fault, Sick, Tear};
 use wrist_archive::{
-    keep, Archive, AreaId, Card, Error, Facts, File, Holds, Identity, New, NotKept, Record, Sector,
-    Shape, Volume, SECTOR,
+    keep, Archive, AreaId, Card, Error, Facts, File, Holds, New, NotKept, Raw, Record, Sector,
+    Shape, SECTOR,
 };
 use wrist_flash::plan::crc32;
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::Channels;
-use wrist_workout::{Log, Start, Summary};
+use wrist_workout::{Header, Log, Start, Summary};
 
 const PLACE: u32 = 409_600;
 const AREA: AreaId = AreaId([3; 16]);
@@ -112,7 +112,7 @@ fn claimed() -> FakeCard {
 fn try_mount(rig: &Rig) -> Result<Fake, Error<Fault>> {
     rig.forget_calls();
     let sectors = rig.0.borrow().sectors;
-    block_on(Archive::mount(rig.clone(), PLACE, sectors))
+    common::mount(rig.clone(), PLACE, sectors)
 }
 
 fn mount(rig: &Rig) -> Fake {
@@ -134,21 +134,20 @@ fn made(id: u32, fit: usize, raw: usize) -> Made {
             .collect::<Vec<u8>>()
     };
     let (fit, raw) = (bytes(fit, 0), bytes(raw, 0x55));
-    let identity = Identity {
+    let header = Header {
         id,
         start_utc: 1_790_000_000 + id,
         zone_quarters: Some(-20),
         sport: 10,
         sub_sport: 26,
-        channels: 1,
+        channels: Channels::from_bits(1),
     };
     let facts = Facts { duration: id * 3, laps: 1, heart_rate: Some((100, 150)) };
     let new = New {
-        identity,
+        header,
         facts,
         fit_len: fit.len() as u32,
-        raw_len: raw.len() as u32,
-        raw_crc: crc32(&raw),
+        raw: Raw { len: raw.len() as u32, crc: crc32(&raw) },
     };
     Made { new, fit, raw }
 }
@@ -183,7 +182,7 @@ fn holding(all: &[Made], n: usize) -> FakeCard {
 }
 
 fn try_bytes(a: &mut Fake, r: &Record, raw: bool) -> Result<Vec<u8>, Error<Fault>> {
-    let len = if raw { r.commit.raw_len } else { r.commit.fit_len } as usize;
+    let len = if raw { r.raw().len } else { r.len } as usize;
     let mut out = vec![Sector::ZERO; len.div_ceil(SECTOR)];
     block_on(a.read(r, raw, 0, &mut out))?;
     let mut bytes: Vec<u8> = out.iter().flat_map(|s| s.0).collect();
@@ -198,18 +197,18 @@ fn check(a: &mut Fake, made: &[Made]) -> Vec<u32> {
     for r in &all {
         let m = made
             .iter()
-            .find(|m| m.new.identity == r.identity)
+            .find(|m| m.new.header == r.header())
             .expect("an activity that was archived");
-        assert_eq!(r.commit.facts, m.new.facts);
+        assert_eq!(r.facts(), m.new.facts);
         assert!(try_bytes(a, r, false).unwrap() == m.fit, "record {} keeps its file", r.seq);
         assert!(try_bytes(a, r, true).unwrap() == m.raw, "record {} keeps its quad-words", r.seq);
     }
     assert!(all.windows(2).all(|w| w[0].seq < w[1].seq));
-    all.iter().map(|r| r.identity.id).collect()
+    all.iter().map(|r| r.header().id).collect()
 }
 
 fn holds(a: &mut Fake, m: &Made) -> bool {
-    let held = block_on(a.holds(&m.new.identity, m.new.raw_len, m.new.raw_crc)).unwrap();
+    let held = common::holds(a, m.new.header, m.new.raw).unwrap();
     assert!(!matches!(held, Holds::Unread(_)));
     held != Holds::No
 }
@@ -229,7 +228,7 @@ fn a_dead_data_sector_fails_its_own_records_reads_and_no_others() {
     let mut a = mount(&rig);
     assert_eq!(held(&mut a), records);
     for r in &records {
-        let m = &all[r.identity.id as usize - 1];
+        let m = &all[r.header().id as usize - 1];
         match try_bytes(&mut a, r, false) {
             Ok(fit) => assert!(r.seq != 3 && fit == m.fit),
             Err(e) => assert_eq!((r.seq, e), (3, Error::Card(Fault::Unreadable(dead)))),
@@ -241,7 +240,7 @@ fn a_dead_data_sector_fails_its_own_records_reads_and_no_others() {
     assert_eq!(first[0].0[..], all[2].fit[..SECTOR]);
 
     let mut table = [File::default(); 8];
-    let volume = block_on(Volume::open(&mut a, &mut table)).unwrap();
+    let volume = common::volume(&mut a, &mut table).unwrap();
     assert_eq!(volume.files(), 5);
     let (mut failed, mut out) = (Vec::new(), [Sector::ZERO]);
     for at in 0..volume.sectors() {
@@ -250,6 +249,7 @@ fn a_dead_data_sector_fails_its_own_records_reads_and_no_others() {
         }
     }
     assert_eq!(failed.len(), 1, "{failed:?}");
+    drop(volume);
 
     for m in &all[5..] {
         append(&mut a, m).unwrap();
@@ -266,12 +266,12 @@ fn a_mark_or_a_repair_torn_dead_hides_nothing_and_is_made_again() {
     let rig = Rig::new(holding(&all, 5));
     rig.card().cut_after(0, Tear::Dead);
     let mut a = mount(&rig);
-    assert_eq!(block_on(a.mark_exported(2)), Err(Error::Card(Fault::Off)));
+    assert_eq!(common::export(&mut a, 2), Err(Error::Card(Fault::Off)));
     assert!(rig.card().power_on());
     let mut a = mount(&rig);
     assert_eq!(check(&mut a, &all), [1, 2, 3, 4, 5]);
     assert!(held(&mut a).iter().all(|r| !r.exported));
-    block_on(a.mark_exported(2)).unwrap();
+    common::export(&mut a, 2).unwrap();
     assert!(block_on(a.record(2)).unwrap().unwrap().exported);
 
     rig.card().spoil(1024);
@@ -430,7 +430,7 @@ fn a_read_that_fails_or_misreads_in_an_append_costs_nothing_more() {
     for n in [1, 5, 9, 17] {
         let all = activities(n as u32 + 1);
         let card = holding(&all, n);
-        let (new, id) = (&all[n], all[n].new.identity.id);
+        let (new, id) = (&all[n], all[n].new.header.id);
         let rig = Rig::new(card.clone());
         let mut a = mount(&rig);
         let before = check(&mut a, &all);
@@ -491,7 +491,7 @@ fn workout(log: &mut Log<FakeFlash>, seconds: u32) -> (Summary, Vec<u8>) {
 type Harm = Box<dyn Fn(&Rig)>;
 
 fn put(a: &mut Fake, log: &mut Log<FakeFlash>, s: &Summary) -> Result<u32, NotKept<Fault>> {
-    block_on(keep(a, log.flash(), s, &FIT, &mut [Sector::ZERO; 8], async || {}))
+    block_on(keep(&Alone::new(a), log.flash(), s, &FIT, &mut [Sector::ZERO; 8], async || {}))
 }
 
 /// A workout being kept as the card goes away for a while, or fails a write it has made: each

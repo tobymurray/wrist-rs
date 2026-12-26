@@ -4,7 +4,7 @@ version = "0.0.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Finished workouts on the watch's eMMC: records that survive a power cut at any write, and the read-only FAT32 drive a computer sees them as. no_std, no allocation"
+description = "Finished workouts and recordings on the watch's eMMC: records that survive a power cut at any write, and the read-only FAT32 drive a computer sees them as. no_std, no allocation"
 
 [features]
 fake = ["std"]

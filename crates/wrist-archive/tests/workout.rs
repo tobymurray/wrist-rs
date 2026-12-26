@@ -6,10 +6,10 @@ mod common;
 
 use core::cell::Cell;
 
-use common::claim;
+use common::{claim, Workout as _};
 use embassy_futures::block_on;
 use fit_encoder::VecSink;
-use wrist_archive::fake::{FakeCard, Fault, Sick, Tear};
+use wrist_archive::fake::{Alone, FakeCard, Fault, Sick, Tear};
 use wrist_archive::{keep, pass, Archive, AreaId, Error, NotKept, Record, Sector, Shape, Then};
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
@@ -30,7 +30,7 @@ fn archive() -> Archive<FakeCard> {
 }
 
 fn mount(card: FakeCard) -> Archive<FakeCard> {
-    block_on(Archive::mount(card, PLACE, shape().sectors())).unwrap()
+    common::mount(card, PLACE, shape().sectors()).unwrap()
 }
 
 fn log() -> Log<FakeFlash> {
@@ -59,7 +59,7 @@ fn put(
     log: &mut Log<FakeFlash>,
     s: &Summary,
 ) -> Result<u32, NotKept<Fault>> {
-    block_on(keep(a, log.flash(), s, &FIT, &mut [Sector::ZERO; 8], async || {}))
+    block_on(keep(&Alone::new(a), log.flash(), s, &FIT, &mut [Sector::ZERO; 8], async || {}))
 }
 
 /// The records held, all of which read.
@@ -70,7 +70,7 @@ fn held(a: &mut Archive<FakeCard>) -> Vec<Record> {
 }
 
 fn part(a: &mut Archive<FakeCard>, r: &Record, raw: bool) -> Vec<u8> {
-    let len = if raw { r.commit.raw_len } else { r.commit.fit_len } as usize;
+    let len = if raw { r.raw().len } else { r.len } as usize;
     let mut out = vec![Sector::ZERO; len.div_ceil(512)];
     block_on(a.read(r, raw, 0, &mut out)).unwrap();
     out.iter().flat_map(|s| s.0).take(len).collect()
@@ -82,7 +82,7 @@ fn check(a: &mut Archive<FakeCard>, log: &mut Log<FakeFlash>, s: &Summary, r: &R
     let mut copy = raw::log_of(&part(a, r, true)).unwrap();
     let VecSink(again) = write_fit(&mut copy, s.header.id, &FIT, VecSink::default()).unwrap();
     assert!(again == fit, "the file its quad-words give");
-    assert_eq!((r.commit.facts.duration, r.commit.facts.laps), (s.duration, s.laps));
+    assert_eq!((r.facts().duration, r.facts().laps), (s.duration, s.laps));
 }
 
 #[test]
@@ -142,7 +142,14 @@ fn a_workout_whose_commit_was_lost_and_whose_file_has_changed_is_kept_again() {
     card.kill(commit(1));
     let mut a = mount(card);
     let newer = FitOptions::new(Creator::una_watch(Some(71)));
-    let kept = block_on(keep(&mut a, log.flash(), &s, &newer, &mut [Sector::ZERO; 8], async || {}));
+    let kept = block_on(keep(
+        &Alone::new(&mut a),
+        log.flash(),
+        &s,
+        &newer,
+        &mut [Sector::ZERO; 8],
+        async || {},
+    ));
     assert_eq!(kept, Ok(2));
     assert_eq!(common::list(&mut a).1, [1]);
     assert_eq!(put(&mut a, &mut log, &s), Ok(2), "and then only once");
@@ -245,10 +252,16 @@ fn a_workout_the_log_takes_meanwhile_is_not_kept() {
         // The log as it was up to `after` steps, and as it is from then on.
         let steps = Cell::new(0u32);
         let mut flash = Turning { before, taken, steps: &steps, after };
-        let kept =
-            block_on(keep(&mut a, &mut flash, &s, &FIT, &mut [Sector::ZERO; 8], async || {
+        let kept = block_on(keep(
+            &Alone::new(&mut a),
+            &mut flash,
+            &s,
+            &FIT,
+            &mut [Sector::ZERO; 8],
+            async || {
                 steps.set(steps.get() + 1);
-            }));
+            },
+        ));
         match kept {
             Ok(seq) => {
                 let r = block_on(a.record(seq)).unwrap().unwrap();

@@ -8,14 +8,16 @@ mod common;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use common::{claim, intents, list};
+use common::{claim, intents, list, Workout as _};
 use embassy_futures::block_on;
 use wrist_archive::fake::{FakeCard, Fault, Sick, Tear};
 use wrist_archive::{
-    look, Archive, AreaId, Card, Error, Facts, File, Found, Holds, Identity, Listed, New, Sector,
-    Shape, Volume, SECTOR,
+    look, Archive, AreaId, Card, Error, Facts, File, Found, Holds, Listed, New, Raw, Sector, Shape,
+    SECTOR,
 };
 use wrist_flash::plan::crc32;
+use wrist_workout::format::Channels;
+use wrist_workout::Header;
 
 const PLACE: u32 = 409_600;
 const AREA: AreaId = AreaId([3; 16]);
@@ -90,20 +92,19 @@ fn made(id: u32) -> Made {
             .collect::<Vec<u8>>()
     };
     let (fit, raw) = (bytes(5000, 0), bytes(160, 0x55));
-    let identity = Identity {
+    let header = Header {
         id,
         start_utc: 1_790_000_000 + id,
         zone_quarters: None,
         sport: 10,
         sub_sport: 26,
-        channels: 1,
+        channels: Channels::from_bits(1),
     };
     let new = New {
-        identity,
+        header,
         facts: Facts { duration: id * 3, laps: 1, heart_rate: None },
         fit_len: fit.len() as u32,
-        raw_len: raw.len() as u32,
-        raw_crc: crc32(&raw),
+        raw: Raw { len: raw.len() as u32, crc: crc32(&raw) },
     };
     Made { new, fit, raw }
 }
@@ -121,7 +122,7 @@ fn append<C: Card>(a: &mut Archive<C>, id: u32) -> Result<u32, Error<C::Error>> 
 
 fn holds<C: Card>(a: &mut Archive<C>, id: u32) -> Result<Holds, Error<C::Error>> {
     let new = made(id).new;
-    block_on(a.holds(&new.identity, new.raw_len, new.raw_crc))
+    common::holds(a, new.header, new.raw)
 }
 
 fn keep<C: Card>(a: &mut Archive<C>, id: u32) -> Result<u32, Error<C::Error>> {
@@ -133,22 +134,22 @@ fn keep<C: Card>(a: &mut Archive<C>, id: u32) -> Result<u32, Error<C::Error>> {
 fn ids<C: Card<Error = Fault>>(a: &mut Archive<C>) -> Vec<u32> {
     let all = list(a).0;
     for r in &all {
-        let m = made(r.identity.id);
+        let m = made(r.header().id);
         for (raw, bytes) in [(false, &m.fit), (true, &m.raw)] {
             let mut out = vec![Sector::ZERO; bytes.len().div_ceil(SECTOR)];
             block_on(a.read(r, raw, 0, &mut out)).unwrap();
             let read: Vec<u8> = out.iter().flat_map(|s| s.0).take(bytes.len()).collect();
-            assert!(read == *bytes, "record {} is workout {}'s", r.seq, r.identity.id);
+            assert!(read == *bytes, "record {} is workout {}'s", r.seq, r.header().id);
         }
     }
-    all.iter().map(|r| r.identity.id).collect()
+    all.iter().map(|r| r.header().id).collect()
 }
 
 /// A card holding workouts 1 to `n`.
 fn card_of(n: u32) -> FakeCard {
     let mut card = FakeCard::new(shape().sectors());
     claim(&mut card, PLACE, shape(), AREA).unwrap();
-    let mut a = block_on(Archive::mount(card, PLACE, shape().sectors())).unwrap();
+    let mut a = common::mount(card, PLACE, shape().sectors()).unwrap();
     for id in 1..=n {
         append(&mut a, id).unwrap();
     }
@@ -156,7 +157,7 @@ fn card_of(n: u32) -> FakeCard {
 }
 
 fn mount(card: FakeCard, reads: &Rc<RefCell<Reads>>) -> Result<Fake, Error<Fault>> {
-    block_on(Archive::mount(Marginal { card, reads: reads.clone() }, PLACE, shape().sectors()))
+    common::mount(Marginal { card, reads: reads.clone() }, PLACE, shape().sectors())
 }
 
 fn slot(seq: u32) -> u32 {
@@ -285,7 +286,7 @@ fn a_next_record_of_which_nothing_reads_refuses_and_loses_nothing() {
             assert_eq!(ids(&mut a), held);
             assert_eq!(keep(&mut a, n + 1), Err(Error::Unread));
             assert_eq!(block_on(a.repair()), Err(Error::Unread));
-            assert_eq!(block_on(a.mark_exported(n)), Err(Error::Unread));
+            assert_eq!(common::export(&mut a, n), Err(Error::Unread));
             a = mount(a.into_inner().card, &reads).unwrap();
         }
         assert_eq!(a.into_inner().card.writes, writes);
@@ -361,8 +362,8 @@ fn a_workout_is_held_by_its_identity() {
         }
         let mut a = mount(card, &reads).unwrap();
         let mut new = made(2).new;
-        new.identity.start_utc += 1;
-        let held = block_on(a.holds(&new.identity, new.raw_len, new.raw_crc));
+        new.header.start_utc += 1;
+        let held = common::holds(&mut a, new.header, new.raw);
         assert!(matches!(held, Ok(Holds::No)), "{held:?}");
     }
 }
@@ -370,8 +371,8 @@ fn a_workout_is_held_by_its_identity() {
 /// A mark a lap old is not the new record's.
 #[test]
 fn an_exported_mark_goes_with_its_record() {
-    let mut a = block_on(Archive::mount(card_of(1), PLACE, shape().sectors())).unwrap();
-    block_on(a.mark_exported(1)).unwrap();
+    let mut a = common::mount(card_of(1), PLACE, shape().sectors()).unwrap();
+    common::export(&mut a, 1).unwrap();
     for id in 2..=SLOTS + 1 {
         append(&mut a, id).unwrap();
     }
@@ -384,9 +385,9 @@ fn a_record_may_fill_the_area() {
     for (units, ok) in [(UNITS, true), (UNITS + 1, false)] {
         let bytes = vec![7; 4096 * units as usize];
         let mut new = made(1).new;
-        (new.fit_len, new.raw_len) = (4096 * (units - 1), 4096);
-        new.raw_crc = crc32(&bytes[..4096]);
-        let mut a = block_on(Archive::mount(card_of(3), PLACE, shape().sectors())).unwrap();
+        new.fit_len = 4096 * (units - 1);
+        new.raw = Raw { len: 4096, crc: crc32(&bytes[..4096]) };
+        let mut a = common::mount(card_of(3), PLACE, shape().sectors()).unwrap();
         let done = common::append(&mut a, new, &bytes);
         assert_eq!(done, if ok { Ok(4) } else { Err(Error::TooLarge) });
         assert_eq!(list(&mut a).0.len(), if ok { 1 } else { 3 });
@@ -400,7 +401,7 @@ fn a_superblock_that_disagrees_with_the_first_is_rewritten() {
     let mut card = card_of(2);
     let other = common::superblock([4; 16], PLACE, shape().sectors(), SLOTS);
     block_on(card.write(1024, &[other])).unwrap();
-    let mut a = block_on(Archive::mount(card, PLACE, shape().sectors())).unwrap();
+    let mut a = common::mount(card, PLACE, shape().sectors()).unwrap();
     assert_eq!(a.area(), AREA);
     assert_eq!(block_on(a.repair()), Ok(true));
     let card = a.into_inner();
@@ -419,8 +420,8 @@ fn what_a_long_cut_append_wrote_over_is_let_go_by_a_short_one() {
             let bytes = vec![0xA5; 4096 * units as usize];
             let (fit, raw) = bytes.split_at(4096 * (units as usize - 1));
             let mut new = made(n + 1).new;
-            (new.fit_len, new.raw_len) = (fit.len() as u32, 4096);
-            new.raw_crc = crc32(raw);
+            new.fit_len = fit.len() as u32;
+            new.raw = Raw { len: 4096, crc: crc32(raw) };
             for data in 0..=units {
                 let mut card = whole.clone();
                 card.cut_in_call(2 + data, vec![(0, Tear::Old)]);
@@ -460,7 +461,7 @@ fn a_held_intent_lost_twice_stops_nothing() {
             let what = format!("{n} appended, {seq}'s dead");
             let mut a = mount(card_of(n), &reads).unwrap();
             if seq % 2 == 0 {
-                block_on(a.mark_exported(seq)).unwrap();
+                common::export(&mut a, seq).unwrap();
             }
             let whole = holds(&mut a, seq);
             assert!(matches!(whole, Ok(Holds::Record(r)) if r.exported == (seq % 2 == 0)));
@@ -472,11 +473,11 @@ fn a_held_intent_lost_twice_stops_nothing() {
             assert_eq!(list(&mut a).1, [seq], "{what}");
             assert_eq!(holds(&mut a, seq), whole, "{what}");
             let mut new = made(seq).new;
-            new.identity.id += 100;
-            let other = block_on(a.holds(&new.identity, new.raw_len, new.raw_crc));
+            new.header.id += 100;
+            let other = common::holds(&mut a, new.header, new.raw);
             assert_eq!(other, Ok(Holds::No), "{what}");
             new = made(seq).new;
-            let other = block_on(a.holds(&new.identity, new.raw_len, !new.raw_crc));
+            let other = common::holds(&mut a, new.header, Raw { crc: !new.raw.crc, ..new.raw });
             assert_eq!(other, Ok(Holds::No), "{what}");
             for id in n + 1..=n + 10 {
                 assert_eq!(keep(&mut a, id), Ok(id), "{what}, {id}");
@@ -503,8 +504,7 @@ fn a_retry_that_fails_too_never_stops_the_archive() {
                     card.fail_call(first, vec![(0, tear)]);
                     let faults = Rc::new(RefCell::new(card));
                     let mut a =
-                        block_on(Archive::mount(Lent(faults.clone()), PLACE, shape().sectors()))
-                            .unwrap();
+                        common::mount(Lent(faults.clone()), PLACE, shape().sectors()).unwrap();
                     let before = ids(&mut a);
                     if append(&mut a, n + 1).is_ok() {
                         assert_eq!(first, 0, "{what}");
@@ -586,7 +586,7 @@ fn an_area_whose_superblock_does_not_read_is_not_said_to_be_free() {
         block_on(card.write(blank, &[Sector::ZERO])).unwrap();
         card.kill(dead);
         assert_eq!(block_on(look(&mut card, PLACE, shape().sectors())), Ok(Found::Unread));
-        let mounted = block_on(Archive::mount(&mut card, PLACE, shape().sectors())).map(|_| ());
+        let mounted = common::mount(&mut card, PLACE, shape().sectors()).map(|_| ());
         assert_eq!(mounted, Err(Error::Unread));
         claim(&mut card, PLACE, shape(), AREA).unwrap();
     }
@@ -621,15 +621,15 @@ fn a_record_that_does_not_read_is_not_said_to_be_gone() {
     for bad in [vec![slot(5) + 1], intents(SLOTS, 5).to_vec()] {
         reads.borrow_mut().bad = bad;
         assert_eq!(block_on(a.record(5)), Err(Error::Unread));
-        assert_eq!(block_on(a.next(4)), Ok(Some(Listed::Unread(5))));
-        assert_eq!(block_on(a.mark_exported(5)), Err(Error::Unread));
+        assert_eq!(common::next(&mut a, 4), Ok(Some(Listed::Unread(5))));
+        assert_eq!(common::export(&mut a, 5), Err(Error::Unread));
         assert_eq!(list(&mut a).1, [5]);
         reads.borrow_mut().bad.clear();
         assert_eq!(block_on(a.record(5)), Ok(Some(whole)));
-        assert_eq!(block_on(a.next(4)), Ok(Some(Listed::Record(whole))));
+        assert_eq!(common::next(&mut a, 4), Ok(Some(Listed::Record(whole))));
     }
     // A mark that does not read is none: its file is offered again, and not let go unasked.
-    block_on(a.mark_exported(5)).unwrap();
+    common::export(&mut a, 5).unwrap();
     reads.borrow_mut().bad = vec![slot(5) + 2];
     assert_eq!(block_on(a.record(5)), Ok(Some(whole)));
 }
@@ -638,7 +638,7 @@ fn a_record_that_does_not_read_is_not_said_to_be_gone() {
 /// kept twice, those after it are kept, and its own commit is written again as it was.
 #[test]
 fn a_commit_torn_by_a_cut_is_written_again_and_holds_up_nothing() {
-    let mut whole = block_on(Archive::mount(card_of(3), PLACE, shape().sectors())).unwrap();
+    let mut whole = common::mount(card_of(3), PLACE, shape().sectors()).unwrap();
     append(&mut whole, 4).unwrap();
     let whole = whole.into_inner();
     let calls = whole.calls - card_of(3).calls;
@@ -717,13 +717,14 @@ fn a_record_whose_data_does_not_read_either_is_kept_again() {
     let mut card = card_of(3);
     card.kill(slot(3) + 1);
     let card = Rc::new(RefCell::new(card));
-    let mut a = block_on(Archive::mount(Lent(card.clone()), PLACE, shape().sectors())).unwrap();
+    let mut a = common::mount(Lent(card.clone()), PLACE, shape().sectors()).unwrap();
     let mut unit = [Sector::ZERO; 8];
     let refused = block_on(async {
-        let mut w = a.confirm(&mut unit, 3, m.new).await?;
-        w.write(&m.bytes()).await?;
+        let turn = a.turns().workout().await;
+        let mut d = a.confirm(turn, &mut unit, 3, m.new).await?;
+        a.write(&mut d, &m.bytes()).await?;
         card.borrow_mut().vanish(4);
-        w.finish().await
+        common::finish(&mut a, d, &[]).await
     });
     assert_eq!(refused, Err(Error::Card(Fault::Failed)));
 }
@@ -783,7 +784,7 @@ fn another_owners_first_sector_is_not_written_for_failing_to_read_for_a_while() 
     reads.borrow_mut().bad.clear();
     assert_eq!(block_on(a.repair()), Err(Error::Unclaimed));
     assert_eq!(append(&mut a, 2), Err(Error::Unclaimed));
-    assert_eq!(block_on(a.mark_exported(1)), Err(Error::Unclaimed));
+    assert_eq!(common::export(&mut a, 1), Err(Error::Unclaimed));
     assert_eq!(holds(&mut a, 1), Err(Error::Unclaimed));
     let card = a.into_inner().card;
     assert_eq!((card.sector(0), card.writes), (boot.0, writes));
@@ -818,7 +819,7 @@ fn an_area_taken_while_mounted_with_its_first_sector_unread_is_not_written() {
     let card = Rc::new(RefCell::new(card_of(1)));
     let lent = Lent(card.clone());
     card.borrow_mut().kill(0);
-    let mut a = block_on(Archive::mount(lent, PLACE, shape().sectors())).unwrap();
+    let mut a = common::mount(lent, PLACE, shape().sectors()).unwrap();
     block_on(card.borrow_mut().write(6, &[Sector([0x11; SECTOR])])).unwrap();
     let writes = card.borrow().writes;
     assert_eq!(append(&mut a, 2), Err(Error::Unclaimed));
@@ -842,16 +843,16 @@ fn a_sector_dead_for_good_hides_only_the_record_it_finished() {
         let listed: Vec<u32> = (1..=7).filter(|&id| Some(id) != hidden).collect();
         assert_eq!(ids(&mut a), listed, "{what}");
         assert_eq!(list(&mut a).1, Vec::from_iter(hidden), "{what}");
-        block_on(a.room()).unwrap();
+        common::room(&mut a).unwrap();
         let mut table = [File::default(); 8];
-        let volume = block_on(Volume::open(&mut a, &mut table)).unwrap();
+        let volume = common::volume(&mut a, &mut table).unwrap();
         assert_eq!(volume.files(), listed.len(), "{what}");
         let mut out = [Sector::ZERO];
         for sector in 0..volume.sectors() {
             block_on(volume.read(&mut a, sector, &mut out)).unwrap();
         }
         for id in 1..=7 {
-            let marked = block_on(a.mark_exported(id));
+            let marked = common::export(&mut a, id);
             assert_eq!(marked, if hidden == Some(id) { Err(Error::Unread) } else { Ok(()) });
         }
         // The first sector may be another owner's while it does not read; the rest are written.
@@ -895,7 +896,7 @@ fn a_fault_that_clears_is_followed_by_an_append_that_loses_nothing() {
         let kept = loop {
             passes += 1;
             assert!(passes < 40, "never kept");
-            let mut a = match block_on(Archive::mount(&mut card, PLACE, shape().sectors())) {
+            let mut a = match common::mount(&mut card, PLACE, shape().sectors()) {
                 Ok(a) => a,
                 Err(e) => {
                     assert!(matches!(e, Error::Card(_)), "{e:?}");
@@ -911,8 +912,7 @@ fn a_fault_that_clears_is_followed_by_an_append_that_loses_nothing() {
         for at in (0..DATA).chain([1024]) {
             card.sicken(at, 0, Sick::Errors);
         }
-        let listed =
-            ids(&mut block_on(Archive::mount(&mut card, PLACE, shape().sectors())).unwrap());
+        let listed = ids(&mut common::mount(&mut card, PLACE, shape().sectors()).unwrap());
         assert_eq!((kept, listed), (8, after.clone()));
     }
 }
@@ -944,7 +944,7 @@ fn a_sector_that_never_holds_a_write_stops_nothing() {
                         a = mount(a.into_inner().card, &reads).unwrap();
                     }
                     let held = list(&mut a).0;
-                    assert_eq!(held.last().map(|r| r.identity.id), Some(id), "{what}");
+                    assert_eq!(held.last().map(|r| r.header().id), Some(id), "{what}");
                 }
                 *reads.borrow_mut() = Reads::default();
                 let mut a = mount(a.into_inner().card, &reads).unwrap();
@@ -1032,9 +1032,8 @@ fn an_old_copy_in_the_first_slot_does_not_hide_a_lap() {
     let reads = Rc::<RefCell<Reads>>::default();
     let mut card = FakeCard::new(shape.sectors());
     claim(&mut card, PLACE, shape, AREA).unwrap();
-    let mount = |card| {
-        block_on(Archive::mount(Marginal { card, reads: reads.clone() }, PLACE, shape.sectors()))
-    };
+    let mount =
+        |card| common::mount(Marginal { card, reads: reads.clone() }, PLACE, shape.sectors());
     let mut a = mount(card).unwrap();
     for id in 1..=MANY {
         append(&mut a, id).unwrap();
@@ -1060,15 +1059,17 @@ fn a_record_whose_last_write_failed_can_be_finished() {
     let reads = Rc::<RefCell<Reads>>::default();
     let mut a = mount(card_of(1), &reads).unwrap();
     let (mut new, bytes) = (made(2).new, vec![7; 2 * 4096]);
-    (new.fit_len, new.raw_len, new.raw_crc) = (4096, 4096, crc32(&bytes[4096..]));
+    new.fit_len = 4096;
+    new.raw = Raw { len: 4096, crc: crc32(&bytes[4096..]) };
     let mut unit = [Sector::ZERO; 8];
     let kept = block_on(async {
-        let mut w = a.begin(&mut unit, new).await?;
-        w.write(&bytes[..8000]).await?;
+        let turn = a.turns().workout().await;
+        let mut d = a.draft(turn, &mut unit, new).await?;
+        a.write(&mut d, &bytes[..8000]).await?;
         reads.borrow_mut().stuck = (DATA..shape().sectors()).collect();
-        assert_eq!(w.write(&bytes[8000..]).await, Err(Error::Card(Fault::Failed)));
+        assert_eq!(a.write(&mut d, &bytes[8000..]).await, Err(Error::Card(Fault::Failed)));
         reads.borrow_mut().stuck.clear();
-        w.finish().await
+        common::finish(&mut a, d, &[]).await
     });
     assert_eq!(kept, Ok(2));
     let r = list(&mut a).0[1];
@@ -1098,7 +1099,7 @@ fn a_superblock_that_stops_saying_so_is_unread_to_a_mounted_archive_too() {
     let mut card = card_of(1);
     card.kill(1024);
     let card = Rc::new(RefCell::new(card));
-    let mut a = block_on(Archive::mount(Lent(card.clone()), PLACE, shape().sectors())).unwrap();
+    let mut a = common::mount(Lent(card.clone()), PLACE, shape().sectors()).unwrap();
     card.borrow_mut().spoil(0);
     assert_eq!(mount(card.borrow().clone(), &reads).unwrap_err(), Error::Unread);
     let writes = card.borrow().writes;
@@ -1107,7 +1108,7 @@ fn a_superblock_that_stops_saying_so_is_unread_to_a_mounted_archive_too() {
     for at in [slot(1), slot(1) + 1, intents(SLOTS, 1)[1]] {
         card.borrow_mut().kill(at);
     }
-    assert_eq!(block_on(a.give_up_unread()), Err(Error::Unread));
+    assert_eq!(common::give_up(&mut a), Err(Error::Unread));
     assert_eq!(card.borrow().writes, writes);
 }
 
@@ -1191,7 +1192,7 @@ fn what_does_not_read_can_be_given_up() {
             }
             let mut a = mount(card, &reads).unwrap();
             assert_eq!(keep(&mut a, n + 1), Err(Error::Unread), "{what}");
-            let gone = block_on(a.give_up_unread()).unwrap();
+            let gone = common::give_up(&mut a).unwrap();
             assert!(gone > 0, "{what}");
             assert_eq!(list(&mut a).1, [], "{what}");
             for again in [false, true] {
@@ -1201,7 +1202,7 @@ fn what_does_not_read_can_be_given_up() {
                 let id = n + 1 + u32::from(again);
                 assert!(keep(&mut a, id).unwrap() > n, "{what}");
             }
-            assert_eq!(block_on(a.give_up_unread()), Ok(0), "{what}");
+            assert_eq!(common::give_up(&mut a), Ok(0), "{what}");
             let now = ids(&mut a);
             let old: Vec<u32> =
                 before.into_iter().filter(|id| !lost.contains(id) && now.contains(id)).collect();
@@ -1382,11 +1383,11 @@ fn a_number_given_up_is_not_used_though_a_cut_came() {
         }
         card.cut_in_call(call, vec![(0, tear)]);
         let mut a = mount(card, &reads).unwrap();
-        block_on(a.give_up_unread()).unwrap_err();
+        common::give_up(&mut a).unwrap_err();
         let mut card = a.into_inner().card;
         assert!(card.power_on());
         let mut a = mount(card, &reads).unwrap();
-        block_on(a.give_up_unread()).unwrap();
+        common::give_up(&mut a).unwrap();
         assert!(keep(&mut a, 4).unwrap() > 4, "{call} {tear:?}");
     }
 }
@@ -1453,7 +1454,7 @@ fn what_reads_again_is_not_given_up() {
     let mut a = mount(card_of(4), &reads).unwrap();
     assert_eq!(list(&mut a).1, [4]);
     reads.borrow_mut().bad.clear();
-    assert_eq!(block_on(a.give_up_unread()), Ok(0));
+    assert_eq!(common::give_up(&mut a), Ok(0));
     assert_eq!(ids(&mut a), [1, 2, 3, 4]);
 }
 

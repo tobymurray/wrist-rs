@@ -17,8 +17,8 @@ use chrono::{DateTime, Local, NaiveDate, TimeZone};
 use embassy_futures::block_on;
 use fat::Reader;
 use fitparser::{FitDataRecord, Value};
-use wrist_archive::fake::FakeCard;
-use wrist_archive::{keep, Archive, AreaId, File, Sector, Volume};
+use wrist_archive::fake::{Alone, FakeCard};
+use wrist_archive::{keep, Archive, AreaId, File, Sector};
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{Creator, FitOptions};
 use wrist_workout::record::{Kind, Plan};
@@ -96,7 +96,7 @@ impl Bench {
         let mut card = FakeCard::new(shape.sectors());
         common::claim(&mut card, PLACE, shape, AreaId([7; 16])).unwrap();
         Self {
-            archive: block_on(Archive::mount(card, PLACE, shape.sectors())).unwrap(),
+            archive: common::mount(card, PLACE, shape.sectors()).unwrap(),
             log: Some(Log::mount(FakeFlash::new(16, 1)).unwrap().0),
             options: FitOptions { compressed_timestamps, ..FitOptions::new(CREATOR) },
         }
@@ -119,9 +119,15 @@ impl Bench {
         let s = log.find(id).unwrap();
         assert!(!s.recording);
         let unit = &mut [Sector::ZERO; 8];
-        let seq =
-            block_on(keep(&mut self.archive, log.flash(), &s, &self.options, unit, async || {}))
-                .unwrap();
+        let seq = block_on(keep(
+            &Alone::new(&mut self.archive),
+            log.flash(),
+            &s,
+            &self.options,
+            unit,
+            async || {},
+        ))
+        .unwrap();
         self.log = Some(log);
         seq
     }
@@ -129,7 +135,7 @@ impl Bench {
     /// The drive's files by name.
     fn drive(mut self) -> BTreeMap<String, Vec<u8>> {
         let mut table = [File::default(); 64];
-        let volume = block_on(Volume::open(&mut self.archive, &mut table)).unwrap();
+        let volume = common::volume(&mut self.archive, &mut table).unwrap();
         Reader { volume, archive: self.archive }.files().0
     }
 }

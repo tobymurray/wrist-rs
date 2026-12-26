@@ -15,7 +15,7 @@ use wrist_disk::{Sector, SECTOR};
 pub use wrist_logic::drive::Shown;
 use wrist_logic::drive::{Link, Shows};
 
-use crate::archive::{self, Held};
+use crate::archive::{self, Watch};
 use crate::console::{host_active, Usb};
 use crate::disk;
 use crate::power::on_battery;
@@ -67,14 +67,9 @@ pub fn config() -> Config {
     Config::new().vendor_id("wrist-rs").product_id("UNA Watch").serial_number(uid::uid_hex())
 }
 
-/// The archive, held so that nothing is added while the host may remember what it read.
-struct Files<'a> {
-    archive: Held,
-    volume: Volume<'a>,
-}
-
 enum Medium<'a> {
-    Files(Files<'a>),
+    /// What it lists stays as the host may remember it.
+    Files(Volume<'a>),
     Usr,
 }
 
@@ -88,7 +83,7 @@ impl AsyncBlockDevice for Medium<'_> {
 
     fn block_count(&self) -> u32 {
         match self {
-            Self::Files(f) => f.volume.sectors(),
+            Self::Files(volume) => volume.sectors(),
             Self::Usr => USR.sectors,
         }
     }
@@ -96,7 +91,10 @@ impl AsyncBlockDevice for Medium<'_> {
     async fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), ()> {
         let sectors = Sector::of_bytes(buf).ok_or(())?;
         match self {
-            Self::Files(f) => f.volume.read(&mut f.archive, lba, sectors).await.map_err(|_| ()),
+            Self::Files(volume) => {
+                let mut archive = archive::hold().await.map_err(|_| ())?;
+                volume.read(&mut archive, lba, sectors).await.map_err(|_| ())
+            }
             Self::Usr => disk::read(USR, lba, sectors).await.map_err(|_| ()),
         }
     }
@@ -147,8 +145,8 @@ async fn serve<'d>(what: Shown, class: Option<&mut MscClass<'d, Usb<'d>>>, memor
     let mut medium = match what {
         Shown::Nothing => return pending().await,
         Shown::Usr => Medium::Usr,
-        Shown::Archive => match files(memory.table).await {
-            Ok(files) => Medium::Files(files),
+        Shown::Archive => match Volume::open(&Watch, memory.table).await {
+            Ok(volume) => Medium::Files(volume),
             Err(e) => return archive::write_error(uart, e),
         },
     };
@@ -158,24 +156,17 @@ async fn serve<'d>(what: Shown, class: Option<&mut MscClass<'d, Usb<'d>>>, memor
     }
 }
 
-async fn files(table: &mut [File; FILES]) -> Result<Files<'_>, archive::Error> {
-    let mut archive = archive::hold().await?;
-    let volume = Volume::open(&mut archive, table).await?;
-    Ok(Files { archive, volume })
-}
-
 fn already(what: Shown) -> bool {
     what == wanted()
 }
 
 pub async fn command(args: &[u8], uart: Uart) {
     let what = match args.trim_ascii() {
-        // The drive has the archive for itself.
         b"on" if already(Shown::Archive) => return uart.write_line("[drive] already"),
         b"" => {
             return uart.write_line(match shown() {
                 Shown::Nothing => "[drive] off",
-                Shown::Archive => "[drive] the archive's FIT files",
+                Shown::Archive => "[drive] the archive's files",
                 Shown::Usr => "[drive] USR as it stands",
             })
         }
