@@ -5,22 +5,20 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
-use fit_encoder::{Sink, DURATION_SECONDS_MAX, FIT_EPOCH_UNIX, LAPS_MAX};
+use fit_encoder::{Sink, WriteError, DURATION_SECONDS_MAX, FIT_EPOCH_UNIX, LAPS_MAX};
 use fitparser::{FitDataRecord, Value};
 use proptest::prelude::*;
 use rustyfit::profile::{mesgdef, typedef};
 use wrist_workout::fake::FakeFlash;
-use wrist_workout::fit::{fit_size, write_fit, Anchor, Creator, FitOptions, RenderError};
+use wrist_workout::fit::{software_version, write_fit, Anchor, Creator, FitOptions, RenderError};
 use wrist_workout::record::{Kind, Plan};
-use wrist_workout::{Channels, DropUnarchived, Error, Flash, Log, Start, Summary};
-
-const ALLOW: DropUnarchived = DropUnarchived::Allow;
+use wrist_workout::{Channels, Error, Flash, Log, Start, Summary};
 
 const START_UTC: u32 = 1_764_590_400;
 const PRODUCT: u16 = 1;
 
 const CREATOR: Creator<'static> =
-    Creator { serial_number: Some(0x5EED_0001), ..Creator::una_watch(12) };
+    Creator { serial_number: Some(0x5EED_0001), ..Creator::una_watch(Some(12)) };
 
 fn start(zone: Option<i8>) -> Start {
     Start {
@@ -51,11 +49,20 @@ impl Sink for VecSink {
 }
 
 fn render(log: &mut Log<FakeFlash>, id: u32, o: &FitOptions<'_>) -> Vec<u8> {
-    let size = fit_size(log.flash(), id, o).unwrap();
     let sink = write_fit(log.flash(), id, o, VecSink::default()).unwrap();
-    assert_eq!(sink.announced, Some(size));
-    assert_eq!(sink.bytes.len(), size as usize, "the sized length is the file's");
+    assert_eq!(sink.announced, Some(sink.bytes.len() as u32), "the length told is the file's");
     sink.bytes
+}
+
+/// Why activity `id` does not render, before the sink is told a length.
+fn refused(log: &mut Log<FakeFlash>, id: u32, o: &FitOptions<'_>) -> RenderError {
+    let mut sink = VecSink::default();
+    let r = write_fit(log.flash(), id, o, &mut sink).map(|_| ());
+    assert_eq!((sink.announced, sink.bytes.len()), (None, 0));
+    match r {
+        Err(WriteError::Source(e)) => e,
+        r => panic!("{r:?}"),
+    }
 }
 
 /// What the test recorded, to hold the file to.
@@ -124,7 +131,7 @@ fn of_kind<'a>(recs: &'a [FitDataRecord], kind: &str) -> Vec<BTreeMap<String, &'
 
 #[test]
 fn a_volleyball_recording_has_a_volleyball_fit_session() {
-    let (mut log, _) = Log::mount(FakeFlash::new(4, 7), ALLOW).unwrap();
+    let (mut log, _) = Log::mount(FakeFlash::new(4, 7)).unwrap();
     let id = log.start(Plan::from(Kind::Volleyball).start(START_UTC, None)).unwrap();
     log.heart_rate(0, Some(125)).unwrap();
     log.stop(1).unwrap();
@@ -241,7 +248,7 @@ fn check(bytes: &[u8], w: &Want, s: &Summary, anchor: i64) {
 
 #[test]
 fn a_stored_workout_renders_and_reads_back() {
-    let mut log = Log::mount(FakeFlash::new(4, 1), ALLOW).unwrap().0;
+    let mut log = Log::mount(FakeFlash::new(4, 1)).unwrap().0;
     let (id, w) = record(&mut log, Some(-20));
     let s = log.find(id).unwrap();
     for compressed in [false, true] {
@@ -261,14 +268,14 @@ fn a_stored_workout_renders_and_reads_back() {
 
 #[test]
 fn a_workout_closed_after_a_reset_renders() {
-    let mut log = Log::mount(FakeFlash::new(2, 1), ALLOW).unwrap().0;
+    let mut log = Log::mount(FakeFlash::new(2, 1)).unwrap().0;
     let id = log.start(start(None)).unwrap();
     for t in 0..100 {
         log.heart_rate(t, Some(120)).unwrap();
     }
     log.pause(100).unwrap();
     // A reset: the log is dropped and mounted again.
-    let mut log = Log::mount(log.into_inner(), ALLOW).unwrap().0;
+    let mut log = Log::mount(log.into_inner()).unwrap().0;
     let s = log.find(id).unwrap();
     assert_eq!(
         (s.ending, s.duration, s.timer),
@@ -281,14 +288,34 @@ fn a_workout_closed_after_a_reset_renders() {
     assert!((secs(session["total_timer_time"]) - 100.0).abs() < 1e-6);
 }
 
+/// The samples after a lost resume stand for it: a quad-word that tells of the most there is.
+#[test]
+fn a_full_quad_word_after_a_lost_resume_renders_whole() {
+    let mut log = Log::mount(FakeFlash::new(2, 1)).unwrap().0;
+    let id = log.start(start(None)).unwrap();
+    for t in 0..11 {
+        log.heart_rate(t, Some(120)).unwrap();
+    }
+    log.pause(11).unwrap();
+    log.resume(11).unwrap();
+    for t in 11..22 {
+        log.heart_rate(t, Some(120)).unwrap();
+    }
+    log.stop(22).unwrap();
+    let at = log.find(id).unwrap().at;
+    log.flash().make_unreadable(at.page, at.quad + 4);
+    let bytes = render(&mut log, id, &FitOptions::new(CREATOR));
+    assert_eq!(of_kind(&fitparser::from_bytes(&bytes).unwrap(), "record").len(), 22);
+}
+
 #[test]
 fn refusals() {
-    let mut log = Log::mount(FakeFlash::new(2, 1), ALLOW).unwrap().0;
+    let mut log = Log::mount(FakeFlash::new(2, 1)).unwrap().0;
     let o = FitOptions::new(CREATOR);
-    assert_eq!(fit_size(log.flash(), 1, &o), Err(RenderError::NotFound));
+    assert_eq!(refused(&mut log, 1, &o), RenderError::NotFound);
     let id = log.start(Start { utc: 0, ..start(None) }).unwrap();
     log.stop(0).unwrap();
-    assert_eq!(fit_size(log.flash(), id, &o), Err(RenderError::NoDate), "the clock was unset");
+    assert_eq!(refused(&mut log, id, &o), RenderError::NoDate, "the clock was unset");
     assert_eq!(RenderError::NoDate.to_string(), "the activity's times are not dates");
     let fit = RenderError::Fit(fit_encoder::Error::TooLarge);
     assert_eq!(fit.to_string(), fit_encoder::Error::TooLarge.to_string());
@@ -297,7 +324,7 @@ fn refusals() {
 
 #[test]
 fn laps_stop_where_one_session_can_hold_them() {
-    let mut log = Log::mount(FakeFlash::new(10, 1), ALLOW).unwrap().0;
+    let mut log = Log::mount(FakeFlash::new(10, 1)).unwrap().0;
     let id = log.start(start(None)).unwrap();
     let last = u32::from(LAPS_MAX - 1);
     for t in 1..=last {
@@ -316,7 +343,7 @@ fn laps_stop_where_one_session_can_hold_them() {
 
 #[test]
 fn times_stop_where_fit_durations_do() {
-    let mut log = Log::mount(FakeFlash::new(2, 1), ALLOW).unwrap().0;
+    let mut log = Log::mount(FakeFlash::new(2, 1)).unwrap().0;
     let o = FitOptions::new(CREATOR);
     let id = log.start(start(None)).unwrap();
     log.heart_rate(0, Some(90)).unwrap();
@@ -350,7 +377,7 @@ proptest! {
     fn any_workout_renders(
         steps in prop::collection::vec((0u8..6, 0u16..400, any::<u8>()), 1..40),
     ) {
-        let mut log = Log::mount(FakeFlash::new(3, 1), ALLOW).unwrap().0;
+        let mut log = Log::mount(FakeFlash::new(3, 1)).unwrap().0;
         let id = log.start(start(Some(4))).unwrap();
         let (mut t, mut running, mut records) = (0u32, true, Vec::new());
         for (op, n, bpm) in steps {
@@ -409,9 +436,39 @@ fn unknown_channels_are_not_rendered() {
     *f.raw(0, 1).unwrap() = Entry::Activity(header).encode();
     // Quad-word 2 is the mark's.
     *f.raw(0, 3).unwrap() = Entry::Samples { elapsed: 0, count: 4, bytes: [1; 10] }.encode();
-    let mut log = Log::mount(f, ALLOW).unwrap().0;
+    let mut log = Log::mount(f).unwrap().0;
     let s = log.find(1).unwrap();
     assert!(!s.readable());
     assert_eq!(s.duration, 4, "its seconds still count");
-    assert_eq!(fit_size(log.flash(), 1, &FitOptions::new(CREATOR)), Err(RenderError::Unreadable));
+    assert_eq!(refused(&mut log, 1, &FitOptions::new(CREATOR)), RenderError::Unreadable);
+}
+
+#[test]
+fn a_version_hundredths_cannot_hold_is_not_taken_for_another() {
+    for (semver, version) in [
+        ("0.6.0", Some(60)),
+        ("0.6.9", Some(69)),
+        ("1.2.3", Some(123)),
+        ("0.9.0", Some(90)),
+        ("655.3.5", Some(65_535)),
+        ("0.6.10", None),
+        ("0.10.0", None),
+        ("655.3.6", None),
+        ("1.0", None),
+        ("1.0.0.1", None),
+        ("1.0.0-rc1", None),
+        ("", None),
+    ] {
+        assert_eq!(software_version(semver), version, "{semver}");
+    }
+}
+
+#[test]
+fn a_file_without_a_version_decodes() {
+    let mut log = Log::mount(FakeFlash::new(4, 1)).unwrap().0;
+    let id = log.start(start(None)).unwrap();
+    log.stop(5).unwrap();
+    let options = FitOptions::new(Creator::una_watch(None));
+    let recs = fitparser::from_bytes(&render(&mut log, id, &options)).unwrap();
+    assert!(!of_kind(&recs, "device_info")[0].contains_key("software_version"));
 }

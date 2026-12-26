@@ -15,8 +15,7 @@ use wrist_workout::format::{
 use wrist_workout::read::{self, Event};
 use wrist_workout::record::{Kind, Plan, Recent, RECENT};
 use wrist_workout::{
-    Channels, DropUnarchived, Ending, Error, Flash, Header, Log, Scanned, Start, Summary,
-    MAX_PAGES, NO_READING,
+    Channels, Ending, Error, Flash, Header, Log, Scanned, Start, Summary, MAX_PAGES, NO_READING,
 };
 
 /// Seconds of heart rate a quad-word holds.
@@ -24,9 +23,6 @@ const PER_QUAD: u32 = match Channels::HEART_RATE.frames_per_quad() {
     Some(n) => n as u32,
     None => 0,
 };
-
-const ALLOW: DropUnarchived = DropUnarchived::Allow;
-const REFUSE: DropUnarchived = DropUnarchived::Refuse;
 
 const START: Start = Start {
     utc: 1_764_590_400,
@@ -50,10 +46,12 @@ enum Ev {
 
 fn events(f: &mut FakeFlash, s: &Summary) -> Vec<Ev> {
     let mut out = Vec::new();
-    let r = read::events(f, s.at, |e| -> Result<(), Infallible> {
+    let r = read::events(f, s, |e| -> Result<(), Infallible> {
         out.push(match e {
             Event::Start(h) => Ev::Start(h),
-            Event::Sample { elapsed, frame } => Ev::Sample(elapsed, frame[0]),
+            Event::Sample { elapsed, sample } => {
+                Ev::Sample(elapsed, sample.heart_rate.unwrap_or(NO_READING))
+            }
             Event::Pause(t) => Ev::Pause(t),
             Event::Resume(t) => Ev::Resume(t),
             Event::Lap(t) => Ev::Lap(t),
@@ -73,6 +71,11 @@ fn list(log: &mut Log<FakeFlash>) -> Vec<Summary> {
     all
 }
 
+/// A strap's 0 reads as no reading.
+fn told(bpm: Option<u8>) -> u8 {
+    bpm.filter(|&b| b != 0).unwrap_or(NO_READING)
+}
+
 fn hr(t: u32) -> Option<u8> {
     match t % 17 {
         0 => None,
@@ -82,7 +85,7 @@ fn hr(t: u32) -> Option<u8> {
 }
 
 fn mount(f: FakeFlash) -> Log<FakeFlash> {
-    Log::mount(f, ALLOW).unwrap().0
+    Log::mount(f).unwrap().0
 }
 
 /// Starts, runs, laps, pauses, resumes, steps the clock and stops; returns what it issued.
@@ -97,7 +100,7 @@ fn try_workout(log: &mut Log<FakeFlash>, seconds: u32) -> Result<Vec<Ev>, Error<
     let run = |log: &mut Log<FakeFlash>, t: &mut u32, n: u32, issued: &mut Vec<Ev>| {
         for _ in 0..n {
             log.heart_rate(*t, hr(*t))?;
-            issued.push(Ev::Sample(*t, hr(*t).unwrap_or(NO_READING)));
+            issued.push(Ev::Sample(*t, told(hr(*t))));
             *t += 1;
         }
         Ok(())
@@ -211,7 +214,7 @@ fn a_reset_mid_program_is_closed_at_the_last_durable_sample() {
             assert_eq!(failed, Error::Flash(FakeError::Reset));
             let mut f = log.into_inner();
             f.power_cycle();
-            let (mut log, recovery) = Log::mount(f, ALLOW).unwrap();
+            let (mut log, recovery) = Log::mount(f).unwrap();
             assert_eq!(recovery.last.unwrap().ending, Ending::Open);
             assert!(recovery.close.is_some());
             let s = list(&mut log)[0];
@@ -227,7 +230,7 @@ fn a_reset_mid_program_is_closed_at_the_last_durable_sample() {
             }
             assert_eq!(*got.last().unwrap(), Ev::End(samples, Ending::ClosedAfterReset));
             // Mounting again finds nothing more to do.
-            let (_, again) = Log::mount(log.into_inner(), ALLOW).unwrap();
+            let (_, again) = Log::mount(log.into_inner()).unwrap();
             assert_eq!(again.close, None);
             assert_eq!(again.last.unwrap().ending, Ending::ClosedAfterReset);
         }
@@ -264,7 +267,7 @@ fn a_damaged_quad_word_is_skipped_and_counted() {
 fn record(log: &mut Log<FakeFlash>, seconds: Range<u32>, issued: &mut Vec<Ev>) {
     for t in seconds {
         log.heart_rate(t, hr(t)).unwrap();
-        issued.push(Ev::Sample(t, hr(t).unwrap_or(NO_READING)));
+        issued.push(Ev::Sample(t, told(hr(t))));
     }
 }
 
@@ -357,7 +360,7 @@ fn foreign_and_stale_pages_are_never_read_and_are_erased_before_use() {
         zone_quarters: None,
     });
     *f.raw(2, 1).unwrap() = header.encode();
-    let (mut log, recovery) = Log::mount(f, ALLOW).unwrap();
+    let (mut log, recovery) = Log::mount(f).unwrap();
     assert_eq!(recovery.last, None);
     assert_eq!(list(&mut log), []);
     let issued = workout(&mut log, PER_QUAD * u32::from(ENTRIES_PER_PAGE) * 2);
@@ -411,8 +414,8 @@ fn the_ring_drops_the_oldest_activities_and_never_the_one_recording() {
 
 #[test]
 fn one_page_is_refused() {
-    assert_eq!(Log::mount(FakeFlash::new(1, 1), ALLOW).err(), Some(Error::TooFewPages));
-    assert_eq!(Log::mount(FakeFlash::new(0, 1), ALLOW).err(), Some(Error::TooFewPages));
+    assert_eq!(Log::mount(FakeFlash::new(1, 1)).err(), Some(Error::TooFewPages));
+    assert_eq!(Log::mount(FakeFlash::new(0, 1)).err(), Some(Error::TooFewPages));
 }
 
 #[test]
@@ -446,13 +449,6 @@ fn a_reset_at_every_operation_of_a_long_recording() {
             assert_eq!((last.ending, last.samples), (Ending::Stopped, 53));
         }
     }
-}
-
-/// Whether recovery could not close `s`: it fills the ring, or the head is full and the
-/// next page holds an activity not archived, which the policy keeps.
-fn unclosable(log: &mut Log<FakeFlash>, s: &Summary, pages: u16) -> bool {
-    fills_the_ring(s, pages)
-        || (log.drop_unarchived() == REFUSE && read::recover(log.flash()).close.is_none())
 }
 
 /// Whether an activity takes every page, leaving recovery no page for its close: it then
@@ -585,7 +581,7 @@ fn check_recovered(
         );
         return;
     };
-    assert!(s.ending != Ending::Open || unclosable(log, s, pages), "recovery closed it");
+    assert!(s.ending != Ending::Open || fills_the_ring(s, pages), "recovery closed it");
     let got = events(log.flash(), s);
     let (body, end) = got.split_at(got.len() - 1);
     assert!(model.issued.starts_with(body), "{body:?}\nis not a prefix of\n{:?}", model.issued);
@@ -600,12 +596,10 @@ fn check_recovered(
     }
 }
 
-/// What the ring may drop: under [`REFUSE`] no activity not archived, under [`ALLOW`] only
-/// those it counts; and a mark, once programmed, stays.
+/// What the ring may drop: of activities not archived, only those it counts; and a mark, once
+/// programmed, stays.
+#[derive(Default)]
 struct Kept {
-    policy: DropUnarchived,
-    /// Activities started and never marked, nor tried.
-    unarchived: BTreeSet<u32>,
     /// Activities whose mark was programmed.
     marked: BTreeSet<u32>,
     /// The activities not archived at the last look, and the drops counted then, since mount.
@@ -619,10 +613,7 @@ impl Kept {
         for s in all.iter().filter(|s| self.marked.contains(&s.header.id)) {
             assert!(s.archived, "{} lost its mark", s.header.id);
         }
-        if self.policy == REFUSE {
-            let lost: Vec<_> = self.unarchived.difference(&listed).collect();
-            assert!(lost.is_empty(), "dropped unarchived {lost:?}");
-        } else if let Some((before, dropped)) = &self.seen {
+        if let Some((before, dropped)) = &self.seen {
             let gone = before.difference(&listed).count() as u32;
             assert!(log.dropped_unarchived() - dropped >= gone, "dropped {gone} uncounted");
         }
@@ -632,12 +623,11 @@ impl Kept {
 }
 
 #[allow(clippy::too_many_lines, reason = "one model's step per act")]
-fn run(acts: &[Act], pages: u16, seed: u64, policy: DropUnarchived) {
-    let mut log = Log::mount(FakeFlash::new(pages, seed), policy).unwrap().0;
+fn run(acts: &[Act], pages: u16, seed: u64) {
+    let mut log = Log::mount(FakeFlash::new(pages, seed)).unwrap().0;
     let mut model: Option<Model> = None;
     let mut exact = true;
-    let mut kept =
-        Kept { policy, unarchived: BTreeSet::new(), marked: BTreeSet::new(), seen: None };
+    let mut kept = Kept::default();
     for &a in acts {
         // An event goes in the model once the log took it, or once a flash error left it
         // possibly recorded.
@@ -645,7 +635,6 @@ fn run(acts: &[Act], pages: u16, seed: u64, policy: DropUnarchived) {
         let result = match (a, model.as_mut()) {
             (Act::Start, None) => match log.start(START) {
                 Ok(id) => {
-                    kept.unarchived.insert(id);
                     model = Some(Model {
                         issued: vec![Ev::Start(header(id))],
                         t: 0,
@@ -662,7 +651,7 @@ fn run(acts: &[Act], pages: u16, seed: u64, policy: DropUnarchived) {
                     let bpm = hr(m.t);
                     r = log.heart_rate(m.t, bpm);
                     if maybe(&r) {
-                        m.issued.push(Ev::Sample(m.t, bpm.unwrap_or(NO_READING)));
+                        m.issued.push(Ev::Sample(m.t, told(bpm)));
                         m.t += 1;
                     }
                     if r.is_err() {
@@ -726,7 +715,6 @@ fn run(acts: &[Act], pages: u16, seed: u64, policy: DropUnarchived) {
                 match ids.get(usize::from(k) % ids.len().max(1)) {
                     Some(&id) => {
                         // Marked or not if the program fails.
-                        kept.unarchived.remove(&id);
                         if let Some((seen, _)) = kept.seen.as_mut() {
                             seen.remove(&id);
                         }
@@ -767,10 +755,7 @@ fn run(acts: &[Act], pages: u16, seed: u64, policy: DropUnarchived) {
         };
         match result {
             Ok(()) | Err(Error::Flash(FakeError::Reset)) => {}
-            // A start refused: the page it needs holds an activity not archived.
-            Err(Error::Unarchived) if model.is_none() => assert_eq!(policy, REFUSE),
-            Err(e @ (Error::Full | Error::Unarchived)) => {
-                assert!(e == Error::Full || policy == REFUSE, "{e:?}");
+            Err(Error::Full) => {
                 // Stop: it always fits, with the samples held in RAM, unless a tear is waiting.
                 let m = model.as_mut().unwrap();
                 let r = log.stop(m.t);
@@ -795,7 +780,7 @@ fn run(acts: &[Act], pages: u16, seed: u64, policy: DropUnarchived) {
             loop {
                 f.power_cycle();
                 // A tear armed further on can land in recovery's own program.
-                log = Log::mount(f, policy).unwrap().0;
+                log = Log::mount(f).unwrap().0;
                 if !log.flash().is_reset() {
                     break;
                 }
@@ -812,7 +797,7 @@ fn run(acts: &[Act], pages: u16, seed: u64, policy: DropUnarchived) {
     let durable = log.durable();
     let mut f = log.into_inner();
     f.power_cycle();
-    let mut log = Log::mount(f, policy).unwrap().0;
+    let mut log = Log::mount(f).unwrap().0;
     if let Some(m) = model.take() {
         check_recovered(&mut log, pages, &m, durable, exact);
     }
@@ -823,7 +808,7 @@ fn run(acts: &[Act], pages: u16, seed: u64, policy: DropUnarchived) {
     assert_eq!(sliced(&mut log, 1 + (seed % 37) as u16), all, "a scan in slices");
     assert!(all.windows(2).all(|w| w[0].header.id < w[1].header.id));
     for s in &all {
-        assert!(s.ending != Ending::Open || unclosable(&mut log, s, pages));
+        assert!(s.ending != Ending::Open || fills_the_ring(s, pages));
         let got = events(log.flash(), s);
         assert!(got.windows(2).all(|w| time(w[0]) <= time(w[1])));
     }
@@ -840,19 +825,17 @@ proptest! {
         acts in prop::collection::vec(act(), 1..60),
         pages in 2u16..5,
         seed in any::<u64>(),
-        refuse in any::<bool>(),
     ) {
-        run(&acts, pages, seed, if refuse { REFUSE } else { ALLOW });
+        run(&acts, pages, seed);
     }
 
     #[test]
-    fn the_ring_keeps_what_is_not_archived(
+    fn the_ring_counts_what_it_drops_not_archived(
         acts in prop::collection::vec(long_act(), 1..30),
         pages in 2u16..4,
         seed in any::<u64>(),
-        refuse in any::<bool>(),
     ) {
-        run(&acts, pages, seed, if refuse { REFUSE } else { ALLOW });
+        run(&acts, pages, seed);
     }
 }
 
@@ -1040,14 +1023,14 @@ fn mount_reports_where_it_closed() {
     assert_eq!((close.0.page, close.0.quad), (0, last), "past the last programmed, and one more");
     let closed = marker(Marker::Closed, u32::from(last - 4) * PER_QUAD);
     assert_eq!(Quad::decode(&close.1, roomy.pages()), Quad::Entry(closed));
-    let (_, before) = Log::mount(f.clone(), ALLOW).unwrap();
+    let (_, before) = Log::mount(f.clone()).unwrap();
     let mut pure = f.clone();
     assert_eq!(read::recover(&mut pure).close, None, "no room in the head");
     assert_eq!(before.close.map(|(at, _)| (at.page, at.quad)), Some((1, 1)));
-    let (mut log, again) = Log::mount(f, ALLOW).unwrap();
+    let (mut log, again) = Log::mount(f).unwrap();
     assert_eq!(again.close.map(|(at, _)| at.page), Some(1));
     assert_eq!(list(&mut log)[0].ending, Ending::ClosedAfterReset);
-    let (_, third) = Log::mount(log.into_inner(), ALLOW).unwrap();
+    let (_, third) = Log::mount(log.into_inner()).unwrap();
     assert_eq!(third.close, None, "closed already");
 }
 
@@ -1082,7 +1065,7 @@ fn the_room_left_follows_the_newest_workouts_sizes() {
     }
     let mut f = log.into_inner();
     f.power_cycle();
-    let (mut log, recovery) = Log::mount(f, ALLOW).unwrap();
+    let (mut log, recovery) = Log::mount(f).unwrap();
     assert!(recovery.close.is_some());
     let left = log.room_left(Kind::Cardio.into());
     assert_eq!(left, Some(listed_room(&mut log)), "the closed one counted with its close");
@@ -1111,8 +1094,8 @@ fn the_room_left_forgets_the_workouts_the_log_drops() {
     assert_eq!(again.room_left(Kind::Cardio.into()), left);
 }
 
-/// After hour-long cardio workouts, a row that keeps them fits only as many hours as its start
-/// counted.
+/// After hour-long cardio workouts, a row goes on for as many hours as its start counted before it
+/// drops one of them.
 #[test]
 fn the_room_left_counts_a_row_in_its_own_seconds() {
     let mut log = mount(FakeFlash::new(8, 1));
@@ -1121,16 +1104,11 @@ fn the_room_left_counts_a_row_in_its_own_seconds() {
     }
     let rowing = Plan::from(Kind::Rowing);
     let left = log.room_left(rowing).unwrap();
-    log.set_drop_unarchived(REFUSE).unwrap();
     log.start(rowing.start(START.utc, None)).unwrap();
     let mut rowed = 0;
-    while log
-        .record(
-            rowed,
-            wrist_workout::sample::Sample { heart_rate: Some(130), ..Default::default() },
-        )
-        .is_ok()
-    {
+    while log.dropped_unarchived() == 0 {
+        let sample = wrist_workout::sample::Sample { heart_rate: Some(130), ..Default::default() };
+        log.record(rowed, sample).unwrap();
         rowed += 1;
     }
     assert!(
@@ -1148,7 +1126,7 @@ fn a_page_holds_502_entries() {
 fn it_works_through_a_reference() {
     let mut f = FakeFlash::new(2, 1);
     f.fill(1, 0);
-    let (mut log, _) = Log::mount(&mut f, ALLOW).unwrap();
+    let (mut log, _) = Log::mount(&mut f).unwrap();
     let id = log.start(START).unwrap();
     assert_eq!(log.recording(), Some(id));
     for t in 0..13 * 600 {
@@ -1354,7 +1332,7 @@ fn a_place_held_across_a_reset_reads_nothing_retired() {
     f.power_cycle();
     let mut log = mount(f);
     assert_eq!(log.find(1), None);
-    let walked = read::events(log.flash(), held.at, |_| -> Result<(), Infallible> { Ok(()) });
+    let walked = read::events(log.flash(), &held, |_| -> Result<(), Infallible> { Ok(()) });
     assert_eq!(walked, Ok(None));
 }
 
@@ -1377,7 +1355,7 @@ fn a_mark_is_programmed_once_and_kept() {
     assert_eq!(after[1], before[1]);
     let at = after[0].at;
     assert_eq!(
-        read::events(log.flash(), at, |_| -> Result<(), Infallible> { Ok(()) }),
+        read::events(log.flash(), &after[0], |_| -> Result<(), Infallible> { Ok(()) }),
         Ok(Some(after[0]))
     );
     assert_eq!(
@@ -1428,14 +1406,17 @@ fn a_torn_mark_reads_marked_or_not_and_spoils_nothing() {
     assert!(marked > 100 && unmarked >= 200, "{marked} marked, {unmarked} not");
 }
 
-/// Two activities of a page and a half and half a page on three pages, then a third: under
-/// `policy`, what happens when the third reaches the first's page.
-fn third_reaches_first(policy: DropUnarchived) -> (Log<FakeFlash>, Error<FakeError>, u32) {
+/// Two activities of a page and a half and half a page on three pages, then a third that records
+/// until the log is full, the first two marked archived first if `archived`.
+fn a_third_fills_the_log(archived: bool) -> Log<FakeFlash> {
     let page = PER_QUAD * u32::from(ENTRIES_PER_PAGE);
-    let mut log = Log::mount(FakeFlash::new(3, 1), policy).unwrap().0;
+    let mut log = mount(FakeFlash::new(3, 1));
     workout(&mut log, page * 3 / 2);
     workout(&mut log, page / 2);
-    let room = log.headroom();
+    if archived {
+        log.mark_archived(1).unwrap();
+        log.mark_archived(2).unwrap();
+    }
     log.start(START).unwrap();
     let mut t = 0;
     let err = loop {
@@ -1445,46 +1426,26 @@ fn third_reaches_first(policy: DropUnarchived) -> (Log<FakeFlash>, Error<FakeErr
         t += 1;
         assert!(t < 30_000, "never refused");
     };
-    log.stop(t).unwrap();
-    (log, err, room)
-}
-
-#[test]
-fn refuse_keeps_what_is_not_archived_and_the_stop_fits() {
-    let (mut log, err, room) = third_reaches_first(REFUSE);
-    assert_eq!(err, Error::Unarchived);
-    let all = list(&mut log);
-    assert_eq!(all.iter().map(|s| s.header.id).collect::<Vec<_>>(), [1, 2, 3]);
-    let third = all[2];
-    assert_eq!(third.ending, Ending::Stopped);
-    // Its entries but the stop, its header and its mark's place: all the room but the stop's
-    // two quad-words.
-    assert_eq!(third.bytes / 16, room, "{third:?}");
-    assert_eq!(log.dropped_unarchived(), 0);
-    assert_eq!(log.headroom(), 0);
-    assert_eq!(log.start(START), Err(Error::Unarchived), "the head is full");
-    // Archived, the first goes without asking.
-    log.mark_archived(1).unwrap();
-    assert!(log.headroom() > 0);
-    workout(&mut log, 30);
-    let ids: Vec<u32> = list(&mut log).iter().map(|s| s.header.id).collect();
-    assert_eq!(ids, [2, 3, 4]);
-    assert_eq!(log.dropped_unarchived(), 0);
-}
-
-#[test]
-fn allow_drops_what_is_not_archived_and_counts_it() {
-    let (mut log, err, _) = third_reaches_first(ALLOW);
     assert_eq!(err, Error::Full, "it took the first's page and the second's");
-    let all = list(&mut log);
-    assert_eq!(all.iter().map(|s| s.header.id).collect::<Vec<_>>(), [3]);
-    assert_eq!(log.dropped_unarchived(), 2);
+    log.stop(t).unwrap();
+    assert_eq!(list(&mut log).iter().map(|s| s.header.id).collect::<Vec<_>>(), [3]);
+    log
+}
+
+#[test]
+fn a_recording_goes_on_over_what_is_not_archived_and_counts_it() {
+    assert_eq!(a_third_fills_the_log(false).dropped_unarchived(), 2);
+}
+
+#[test]
+fn what_is_archived_is_dropped_uncounted() {
+    assert_eq!(a_third_fills_the_log(true).dropped_unarchived(), 0);
 }
 
 #[test]
 fn headroom_counts_to_the_first_page_not_archived() {
     let page = u32::from(ENTRIES_PER_PAGE);
-    let mut log = Log::mount(FakeFlash::new(3, 1), REFUSE).unwrap().0;
+    let mut log = mount(FakeFlash::new(3, 1));
     assert_eq!(log.headroom(), 3 * page, "an empty log");
     workout(&mut log, 13 * 100);
     // The head's room and the two pages after it: nothing to drop yet.
@@ -1497,14 +1458,11 @@ fn headroom_counts_to_the_first_page_not_archived() {
     log.mark_archived(2).unwrap();
     // Stopped: the room runs to the end of page 2, short of the head's own page.
     assert_eq!(log.headroom(), 3 * page - used - 3);
-    // With the policy allowing, the count is the same: it is where drops would begin.
-    log.set_drop_unarchived(ALLOW).unwrap();
-    assert_eq!(log.headroom(), 3 * page - used - 3);
 }
 
 /// With two quad-words left in the head a start fits there; with one, or none, it goes on the
-/// next page. The room is what the recording then gets, the old head's page included once
-/// nothing there is kept.
+/// next page. The room is what a recording then takes before the log drops one not archived, or
+/// reaches the recording's own start: the old head's page included once nothing there is kept.
 #[test]
 fn headroom_is_what_a_recording_gets_when_the_head_is_full() {
     let entries = u32::from(ENTRIES_PER_PAGE);
@@ -1512,8 +1470,8 @@ fn headroom_is_what_a_recording_gets_when_the_head_is_full() {
     // pages and a partial quad-word.
     let one = |free: u32| PER_QUAD * (entries - 3 - free);
     let two = |free: u32| PER_QUAD * (2 * entries - 4 - free) + 1;
-    for (seconds, archived) in [(one(2), false), (one(1), false), (one(0), true), (two(4), false)] {
-        let mut log = Log::mount(FakeFlash::new(2, 1), REFUSE).unwrap().0;
+    let full = |seconds: u32, archived: bool| {
+        let mut log = mount(FakeFlash::new(2, 1));
         log.start(START).unwrap();
         for t in 0..seconds {
             log.heart_rate(t, Some(120)).unwrap();
@@ -1522,25 +1480,43 @@ fn headroom_is_what_a_recording_gets_when_the_head_is_full() {
         if archived {
             log.mark_archived(1).unwrap();
         }
+        log
+    };
+    for (seconds, archived) in [(one(2), false), (one(1), false), (one(0), true), (two(4), false)] {
+        let mut log = full(seconds, archived);
         let room = log.headroom();
         let id = log.start(START).unwrap();
-        let mut t = 0;
-        while log.heart_rate(t, Some(130)).is_ok() {
-            t += 1;
+        // The header and its mark's place, full quad-words, a partial one and the stop.
+        let fits = PER_QUAD * (room - 4) + 1;
+        for t in 0..fits {
+            log.heart_rate(t, Some(130)).unwrap();
         }
-        log.stop(t).unwrap();
+        log.stop(fits).unwrap();
         assert_eq!(log.find(id).unwrap().bytes / 16, room, "{seconds} s");
-    }
-    // Two or three left, and the next page kept: no start fits.
-    for seconds in [two(3), two(2)] {
-        let mut log = Log::mount(FakeFlash::new(2, 1), REFUSE).unwrap().0;
+        assert_eq!(log.dropped_unarchived(), 0, "{seconds} s");
+
+        let mut log = full(seconds, archived);
         log.start(START).unwrap();
-        for t in 0..seconds {
-            log.heart_rate(t, Some(120)).unwrap();
+        let more = (0..fits + PER_QUAD).try_for_each(|t| log.heart_rate(t, Some(130)));
+        let stopped = log.stop(fits + PER_QUAD);
+        assert!(
+            more == Err(Error::Full) || (stopped == Ok(()) && log.dropped_unarchived() == 1),
+            "{seconds} s"
+        );
+    }
+    // Two or three left: a start fits there, and the recording goes on over the first.
+    for free in [2, 3] {
+        let mut log = full(two(free), false);
+        assert_eq!(log.headroom(), free);
+        let id = log.start(START).unwrap();
+        assert_eq!((list(&mut log).len(), log.dropped_unarchived()), (2, 0), "{free} left");
+        for t in 0..PER_QUAD * 2 {
+            log.heart_rate(t, Some(130)).unwrap();
         }
-        log.stop(seconds).unwrap();
-        assert_eq!(log.headroom(), 0, "{seconds} s");
-        assert_eq!(log.start(START), Err(Error::Unarchived));
+        log.stop(PER_QUAD * 2).unwrap();
+        let all = list(&mut log);
+        assert_eq!((all.len(), all[0].header.id, all[0].samples), (1, id, PER_QUAD * 2));
+        assert_eq!(log.dropped_unarchived(), 1, "{free} left");
     }
 }
 
@@ -1549,7 +1525,7 @@ fn headroom_is_what_a_recording_gets_when_the_head_is_full() {
 #[test]
 fn headroom_is_one_more_than_a_recording_ending_on_a_marker_gets() {
     for pages in [2, 3] {
-        let mut log = Log::mount(FakeFlash::new(pages, 1), REFUSE).unwrap().0;
+        let mut log = mount(FakeFlash::new(pages, 1));
         workout(&mut log, 100);
         let room = log.headroom();
         let id = log.start(START).unwrap();
@@ -1563,45 +1539,27 @@ fn headroom_is_one_more_than_a_recording_ending_on_a_marker_gets() {
     }
 }
 
+/// Recovery's close needs the next page, which holds an activity not archived: it takes the page
+/// and counts it.
 #[test]
-fn the_policy_tightens_only_between_activities() {
-    let mut log = Log::mount(FakeFlash::new(2, 1), ALLOW).unwrap().0;
-    log.start(START).unwrap();
-    assert_eq!(log.set_drop_unarchived(REFUSE), Err(Error::Recording));
-    assert_eq!(log.drop_unarchived(), ALLOW);
-    log.stop(0).unwrap();
-    log.set_drop_unarchived(REFUSE).unwrap();
-    log.start(START).unwrap();
-    log.set_drop_unarchived(ALLOW).unwrap();
-    assert_eq!(log.drop_unarchived(), ALLOW);
-    log.set_drop_unarchived(ALLOW).unwrap();
-}
-
-/// Recovery's close needs the next page, which holds an activity not archived: refused, the
-/// activity reads as ending at its last sample; allowed, it takes the page and counts it.
-#[test]
-fn recovery_keeps_the_policy() {
+fn recovery_closes_over_what_is_not_archived() {
     let page = PER_QUAD * u32::from(ENTRIES_PER_PAGE);
-    let mut log = Log::mount(FakeFlash::new(3, 1), REFUSE).unwrap().0;
+    let mut log = mount(FakeFlash::new(3, 1));
     workout(&mut log, page);
     log.start(START).unwrap();
     let mut t = 0;
-    while log.heart_rate(t, Some(77)).is_ok() {
+    // Leaves the stop's two quad-words.
+    while log.headroom() > 2 {
+        log.heart_rate(t, Some(77)).unwrap();
         t += 1;
-        assert!(t < 3 * page, "never refused");
     }
     // The head fills to its last quad-word, as the stop's own flush would, then a reset.
-    log.flush().ok();
     let mut f = log.into_inner();
     let last = ENTRIES_PER_PAGE;
     let head = (0..3).find(|&p| f.raw(p, last).is_some_and(|q| *q == [0xFF; QUAD])).unwrap();
     f.mark_programmed(head, last);
     *f.raw(head, last).unwrap() = [0; QUAD];
-    let (mut log, rec) = Log::mount(f.clone(), REFUSE).unwrap();
-    assert_eq!(rec.close, None);
-    assert_eq!(list(&mut log).last().unwrap().ending, Ending::Open);
-    assert_eq!(list(&mut log).len(), 2);
-    let (mut log, rec) = Log::mount(f, ALLOW).unwrap();
+    let (mut log, rec) = Log::mount(f).unwrap();
     assert!(rec.close.is_some());
     assert_eq!(log.dropped_unarchived(), 1);
     let all = list(&mut log);
@@ -1619,7 +1577,7 @@ fn recovery_passes_a_torn_first_entry_after_the_mark_place() {
     f.mark_programmed(0, 3);
     let close = read::recover(&mut f.clone()).close.unwrap();
     assert_eq!((close.0.page, close.0.quad), (0, 4));
-    let (mut log, rec) = Log::mount(f, ALLOW).unwrap();
+    let (mut log, rec) = Log::mount(f).unwrap();
     assert_eq!(rec.close.map(|(at, _)| at.quad), Some(4));
     assert_eq!(log.flash().reprograms(), 0);
     assert_eq!(list(&mut log)[0].ending, Ending::ClosedAfterReset);
@@ -1628,22 +1586,24 @@ fn recovery_passes_a_torn_first_entry_after_the_mark_place() {
 /// A page header's second copy, in its last quad-word.
 const HEADER_COPY: u16 = QUADS_PER_PAGE - 1;
 
-/// Records activities of `seconds` until the ring refuses one, stopping that one where it got
-/// to.
-fn record_until_refused(log: &mut Log<FakeFlash>, seconds: u32) {
+/// Records activities of `seconds` until the next page the log takes would drop one not archived.
+fn fill(log: &mut Log<FakeFlash>, seconds: u32) {
     for _ in 0..100 {
-        if log.start(START).is_err() {
+        if log.headroom() < 4 {
             return;
         }
+        log.start(START).unwrap();
         for t in 0..seconds {
-            if log.heart_rate(t, Some(100)).is_err() {
+            // The stop's two quad-words, with samples held for the first.
+            if log.headroom() <= 2 && log.buffered() > 0 {
                 log.stop(t).unwrap();
                 return;
             }
+            log.heart_rate(t, Some(100)).unwrap();
         }
         log.stop(seconds).unwrap();
     }
-    panic!("never refused");
+    panic!("never full");
 }
 
 /// An ECC error in either copy of any page's header, with three pages of activities kept and
@@ -1651,8 +1611,8 @@ fn record_until_refused(log: &mut Log<FakeFlash>, seconds: u32) {
 /// and takes new numbers.
 #[test]
 fn an_unreadable_page_header_loses_nothing() {
-    let mut log = Log::mount(FakeFlash::new(3, 7), REFUSE).unwrap().0;
-    record_until_refused(&mut log, 1500);
+    let mut log = mount(FakeFlash::new(3, 7));
+    fill(&mut log, 1500);
     let first = list(&mut log);
     let oldest = first[0].at.page;
     for s in first.iter().filter(|s| s.at.page == oldest) {
@@ -1664,10 +1624,10 @@ fn an_unreadable_page_header_loses_nothing() {
         for quad in [0, HEADER_COPY] {
             let mut f = f.clone();
             f.make_unreadable(page, quad);
-            let (mut log, recovery) = Log::mount(f, REFUSE).unwrap();
+            let (mut log, recovery) = Log::mount(f).unwrap();
             assert_eq!(list(&mut log), before, "page {page} quad {quad}");
             assert_eq!(recovery.next_id, before.last().unwrap().header.id + 1);
-            record_until_refused(&mut log, 1500);
+            fill(&mut log, 1500);
             let after = list(&mut log);
             let kept = |s: &&Summary| !s.archived;
             for s in before.iter().filter(kept) {
@@ -1684,7 +1644,7 @@ fn an_unreadable_page_header_loses_nothing() {
 #[test]
 fn an_open_activity_is_closed_past_an_unreadable_page_header() {
     let page = PER_QUAD * u32::from(ENTRIES_PER_PAGE);
-    let mut log = Log::mount(FakeFlash::new(3, 1), REFUSE).unwrap().0;
+    let mut log = Log::mount(FakeFlash::new(3, 1)).unwrap().0;
     workout(&mut log, 30);
     let id = log.start(START).unwrap();
     for t in 0..page + 100 {
@@ -1693,7 +1653,7 @@ fn an_open_activity_is_closed_past_an_unreadable_page_header() {
     let durable = log.durable().unwrap();
     let mut f = log.into_inner();
     f.make_unreadable(1, 0);
-    let (mut log, recovery) = Log::mount(f, REFUSE).unwrap();
+    let (mut log, recovery) = Log::mount(f).unwrap();
     assert_eq!(recovery.close.map(|(at, _)| at.page), Some(1));
     let s = log.find(id).unwrap();
     assert_eq!(
@@ -1750,21 +1710,24 @@ fn a_spoiled_retire_mark_and_a_torn_erase_bring_nothing_back() {
     }
 }
 
-/// An ECC error in one of the head's free quad-words: the oldest page is still read, and under
-/// Refuse what follows drops nothing not archived.
+/// An ECC error in one of the head's free quad-words: the oldest page is still read, and what a
+/// start drops with it is counted.
 #[test]
 fn an_unreadable_retire_quad_hides_nothing() {
-    let mut log = Log::mount(FakeFlash::new(3, 7), REFUSE).unwrap().0;
-    record_until_refused(&mut log, 1500);
+    let mut log = mount(FakeFlash::new(3, 7));
+    fill(&mut log, 1500);
     let before = list(&mut log);
     let head = before.last().unwrap().at.page;
+    let oldest = before.iter().filter(|s| s.at.page == before[0].at.page).count();
     let f = log.into_inner();
     for quad in free_quads(&f, head) {
         let mut f = f.clone();
         f.make_unreadable(head, quad);
-        let mut log = Log::mount(f, REFUSE).unwrap().0;
+        let mut log = Log::mount(f).unwrap().0;
         assert_eq!(list(&mut log), before, "quad {quad}");
-        assert_eq!(log.start(START), Err(Error::Unarchived));
+        log.start(START).unwrap();
+        assert_eq!(log.dropped_unarchived() as usize, oldest, "quad {quad}");
+        assert_eq!(list(&mut log)[..before.len() - oldest], before[oldest..], "quad {quad}");
     }
 }
 
@@ -1962,28 +1925,41 @@ fn a_damaged_resume_loses_only_its_own_seconds() {
     assert_eq!((s.timer, s.damaged), (30 + 25, 1));
 }
 
-/// Under Refuse, once the page the ring needs next holds an activity not archived, every entry
-/// but the stop fails with Unarchived and keeps what RAM holds.
+/// Once the page the ring needs next holds the recording's own start, every entry but the stop
+/// fails with Full and keeps what RAM holds.
 #[test]
-fn every_entry_but_the_stop_is_refused_by_a_page_not_archived() {
-    let page = PER_QUAD * u32::from(ENTRIES_PER_PAGE);
-    let mut log = Log::mount(FakeFlash::new(3, 1), REFUSE).unwrap().0;
-    workout(&mut log, page * 3 / 2);
-    workout(&mut log, page / 2);
+fn every_entry_but_the_stop_is_refused_once_the_recording_fills_the_log() {
+    let mut log = mount(FakeFlash::new(3, 1));
+    workout(&mut log, 100);
     log.start(START).unwrap();
     let mut t = 0;
     while log.heart_rate(t, Some(130)).is_ok() {
         t += 1;
     }
-    assert_eq!(log.heart_rate(t, Some(130)), Err(Error::Unarchived));
+    assert_eq!(log.heart_rate(t, Some(130)), Err(Error::Full));
     let held = log.buffered();
     assert!(held > 0);
-    assert_eq!(log.flush(), Err(Error::Unarchived));
-    assert_eq!(log.lap(t), Err(Error::Unarchived));
-    assert_eq!(log.clock_step(t, 60), Err(Error::Unarchived));
-    assert_eq!(log.pause(t), Err(Error::Unarchived));
+    assert_eq!(log.flush(), Err(Error::Full));
+    assert_eq!(log.lap(t), Err(Error::Full));
+    assert_eq!(log.clock_step(t, 60), Err(Error::Full));
+    assert_eq!(log.pause(t), Err(Error::Full));
     assert_eq!(log.buffered(), held);
     log.stop(t).unwrap();
+}
+
+/// A strap's 0 is stored as it came, apart from no reading.
+#[test]
+fn a_strap_s_zero_is_stored_apart_from_no_reading() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    log.start(START).unwrap();
+    for t in 0..PER_QUAD {
+        log.heart_rate(t, [None, Some(0), Some(100)][t as usize % 3]).unwrap();
+    }
+    let q = *log.flash().raw(0, 3).unwrap();
+    let Quad::Entry(Entry::FullSamples { bytes, .. }) = Quad::decode(&q, 2) else {
+        panic!("{q:?}")
+    };
+    assert_eq!(bytes[..3], [NO_READING, 0, 100]);
 }
 
 /// A quad-word of samples the flash failed to program stays held, a quad-word's worth, and goes
@@ -2028,11 +2004,11 @@ fn a_full_quad_word_of_unknown_channels_counts_no_seconds() {
 /// next number is the one the failed start would have taken.
 #[test]
 fn a_start_after_a_failed_page_change_takes_the_page_once() {
-    for policy in [ALLOW, REFUSE] {
+    for archived in [false, true] {
         // The two retire marks, the erase, the page header.
         for failing in [3, 4] {
-            let mut log = Log::mount(two_pages_full(1).into_inner(), policy).unwrap().0;
-            if policy == REFUSE {
+            let mut log = mount(two_pages_full(1).into_inner());
+            if archived {
                 for id in 1..=3 {
                     log.mark_archived(id).unwrap();
                 }
@@ -2041,9 +2017,9 @@ fn a_start_after_a_failed_page_change_takes_the_page_once() {
             assert_eq!(log.start(START), Err(Error::Flash(FakeError::Failed)));
             assert_eq!(log.start(START), Ok(4));
             let ids: Vec<u32> = list(&mut log).iter().map(|s| s.header.id).collect();
-            assert_eq!(ids, [4], "{policy:?} failing {failing}");
-            let dropped = if policy == ALLOW { 3 } else { 0 };
-            assert_eq!(log.dropped_unarchived(), dropped, "{policy:?} failing {failing}");
+            assert_eq!(ids, [4], "archived {archived}, failing {failing}");
+            let dropped = if archived { 0 } else { 3 };
+            assert_eq!(log.dropped_unarchived(), dropped, "archived {archived}, failing {failing}");
             assert_eq!(retire_marks(log.flash(), 1).len(), 2);
             assert_eq!(log.flash().reprograms(), 0);
         }
@@ -2235,11 +2211,8 @@ fn a_page_change_reads_no_page_and_the_room_reads_no_flash() {
 
 #[test]
 fn a_log_of_up_to_max_pages_mounts() {
-    assert!(Log::mount(FakeFlash::new(MAX_PAGES, 1), ALLOW).is_ok());
-    assert_eq!(
-        Log::mount(FakeFlash::new(MAX_PAGES + 1, 1), ALLOW).err(),
-        Some(Error::TooManyPages)
-    );
+    assert!(Log::mount(FakeFlash::new(MAX_PAGES, 1)).is_ok());
+    assert_eq!(Log::mount(FakeFlash::new(MAX_PAGES + 1, 1)).err(), Some(Error::TooManyPages));
 }
 
 #[test]
@@ -2263,6 +2236,23 @@ fn a_summary_whose_place_holds_another_header_marks_nothing() {
     let stale = Summary { at: all[1].at, ..all[0] };
     assert_eq!(log.mark_archived_at(&stale), Err(Error::NoSuchActivity));
     assert!(list(&mut log).iter().all(|s| !s.archived));
+}
+
+/// An erased log numbers from 1 again, and its first workout takes the first's place.
+#[test]
+fn a_summary_from_before_the_log_was_erased_marks_no_workout_numbered_alike() {
+    let mut log = mount(FakeFlash::new(2, 1));
+    workout(&mut log, 100);
+    let stale = list(&mut log)[0];
+    let mut log = mount(FakeFlash::new(2, 1));
+    log.start(Start { utc: START.utc + 3600, ..START }).unwrap();
+    log.stop(0).unwrap();
+    let now = list(&mut log)[0];
+    assert_eq!((now.header.id, now.at), (stale.header.id, stale.at));
+    assert_eq!(log.mark_archived_at(&stale), Err(Error::NoSuchActivity));
+    assert!(!list(&mut log)[0].archived && log.counts_hold());
+    log.mark_archived_at(&now).unwrap();
+    assert!(list(&mut log)[0].archived);
 }
 
 /// `old`'s pages at the top of a log of `pages`, as far as they fit, as a new flash map lays a
@@ -2316,7 +2306,7 @@ fn a_log_of_another_size_lists_nothing_and_is_taken_in_turn() {
             assert_ne!(list(&mut old).len(), 0);
             let mut old = old.into_inner();
 
-            let (mut log, recovery) = Log::mount(laid_over(&mut old, PAGES, seed), REFUSE).unwrap();
+            let (mut log, recovery) = Log::mount(laid_over(&mut old, PAGES, seed)).unwrap();
             assert!(log.counts_hold());
             assert_eq!(recovery.last, None, "{size}, {seed}");
             assert!(list(&mut log).is_empty(), "{size}, {seed}");

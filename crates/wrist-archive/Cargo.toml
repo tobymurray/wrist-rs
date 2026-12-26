@@ -1,0 +1,38 @@
+[package]
+name = "wrist-archive"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Finished workouts and recordings on the watch's eMMC: records that survive a power cut at any write, and the read-only FAT32 drive a computer sees them as. no_std, no allocation"
+
+[features]
+fake = ["std"]
+std = ["dep:critical-section", "critical-section/std"]
+# The workouts as the sync service's files (`phone`).
+sync = ["dep:wrist-sync-proto"]
+
+[dependencies]
+critical-section = { version = "1.2.0", optional = true }
+embassy-futures = "0.1.2"
+embassy-sync = ">=0.8, <0.10"
+wrist-disk = { path = "../wrist-disk" }
+wrist-flash = { path = "../wrist-flash" }
+wrist-logic = { path = "../wrist-logic" }
+wrist-sync-proto = { workspace = true, optional = true }
+wrist-workout.workspace = true
+
+[dev-dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+fit-encoder = { version = "0.2.0", features = ["std"] }
+fitparser = "0.12.0"
+proptest.workspace = true
+wrist-archive = { path = ".", features = ["fake", "sync"] }
+wrist-workout = { path = "../wrist-workout", features = ["fake"] }
+
+[[example]]
+name = "drive_image"
+required-features = ["fake"]
+
+[lints]
+workspace = true

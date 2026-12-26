@@ -49,11 +49,16 @@ tasks! {
     alarm_saves
     workout
     settings
+    disk
+    #[cfg(feature = "emmc-write")]
+    archive
     gnss
     usb
     console
     #[cfg(feature = "ble")]
     ble
+    #[cfg(feature = "ble")]
+    phone_files
 }
 
 /// A task's place in the [`Book`].

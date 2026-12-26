@@ -12,7 +12,7 @@ description = "wrist-rs firmware for the UNA Watch"
 cortex-m-rt = "0.7.7"
 cortex-m = { version = "0.7.9", features = ["critical-section-single-core"] }
 # No `memory-x`: memory.x here places the image at its partition.
-embassy-stm32 = { version = "0.6.0", features = ["stm32u5a5qj", "time-driver-lptim4", "low-power", "executor-thread", "rt", "time"] }
+embassy-stm32 = { version = "0.6.0", features = ["stm32u5a5qj", "time-driver-lptim4", "low-power", "executor-thread", "rt", "time", "unstable-pac"] }
 embassy-executor = { version = "0.10.0", features = ["trace"] }
 embassy-time = { version = "0.5.2", features = ["tick-hz-32_768"] }
 static_cell = "2.1.1"
@@ -30,22 +30,27 @@ bluenrg2 = { version = "0.3.0", optional = true }
 gatt-values = { version = "0.1.0", optional = true }
 wrist-ble = { path = "../../crates/wrist-ble" }
 wrist-bluenrg2 = { path = "../../crates/wrist-bluenrg2", optional = true }
+wrist-sync-proto = { path = "../../crates/wrist-sync-proto", optional = true }
 wrist-board = { path = "../../crates/wrist-board" }
 wrist-display = { path = "../../crates/wrist-display" }
 wrist-logic = { path = "../../crates/wrist-logic" }
 wrist-settings = { path = "../../crates/wrist-settings" }
 wrist-workout = { path = "../../crates/wrist-workout" }
+wrist-archive = { path = "../../crates/wrist-archive" }
+wrist-disk = { path = "../../crates/wrist-disk" }
 wrist-nmea = { path = "../../crates/wrist-nmea" }
 
 [features]
 # embassy-usb's own log of the link, printed by `usblog`.
 usb-log = ["dep:log", "embassy-usb/log"]
 # Bluetooth (ble.rs).
-ble = ["dep:bluenrg2", "dep:gatt-values", "dep:wrist-bluenrg2"]
+ble = ["dep:bluenrg2", "dep:gatt-values", "dep:wrist-bluenrg2", "dep:wrist-sync-proto", "wrist-archive/sync"]
 # `ble probe`: the BlueNRG-2's firmware, updater and anchor period on the console.
 ble-probe = ["ble"]
 # Every packet to and from the BlueNRG-2 on the console, for replaying through the core on a host.
 ble-trace = ["ble"]
+# Writes to the eMMC: `archive claim`, and finished workouts to the archive it makes.
+emmc-write = ["wrist-disk/write"]
 
 [[bin]]
 name = "standalone-boot"

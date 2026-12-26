@@ -18,7 +18,7 @@ use wrist_nmea::Taker;
 use wrist_ble::profiles::concept2::Sample as RowingSample;
 use wrist_workout::rowing::Distance;
 use wrist_workout::sample::{Rower, Sample};
-use wrist_workout::{DropUnarchived, Ending, Error, Log, Scanned, Summary};
+use wrist_workout::{Ending, Error, Log, Scanned, Summary};
 
 use wrist_display::glass::pages::Recording;
 use wrist_logic::maybe::Maybe;
@@ -90,6 +90,8 @@ pub fn recording_route() -> bool {
 /// A recording started or ended, for the recorder and the receiver.
 fn changed() {
     CHANGED.signal(());
+    #[cfg(feature = "emmc-write")]
+    crate::keep::wake();
     crate::gnss::wake();
 }
 
@@ -111,7 +113,7 @@ fn now_ms() -> u64 {
 /// found.
 pub fn mount(uart: Uart, label: &str) {
     let started = Instant::now();
-    let mounted = Log::mount(WORKOUT_LOG, DropUnarchived::Allow);
+    let mounted = Log::mount(WORKOUT_LOG);
     let took = started.elapsed().as_micros();
     uart.write_str(label);
     match mounted {
@@ -346,7 +348,9 @@ pub fn heart_rate(now_ms: u64, kind: Kind) -> Option<u8> {
 #[embassy_executor::task]
 pub async fn record() -> ! {
     let uart = Uart::best_effort();
+    let mut told = 0;
     loop {
+        told = tell_dropped(uart, told);
         let due = with(|w| w.session.as_ref().map(|s| s.cadence.deadline_ms())).flatten();
         let tick = async {
             match due {
@@ -364,6 +368,17 @@ pub async fn record() -> ! {
         embassy_futures::yield_now().await;
         follow_clock(uart);
     }
+}
+
+/// Says when the log has dropped more not archived than the `told` said of; how many now.
+fn tell_dropped(uart: Uart, told: u32) -> u32 {
+    let dropped = with(|w| w.log.dropped_unarchived()).unwrap_or(0);
+    if dropped > told {
+        uart.write_str("[workout] log full: dropped the oldest ");
+        uart.write_u32(dropped - told);
+        uart.write_line(", not archived");
+    }
+    dropped
 }
 
 /// Records the second that has ended, if one has and it is not recorded yet.
@@ -394,7 +409,7 @@ fn sample(uart: Uart) {
             }
             // A marker placed at the second the tick had not reached yet.
             Err(Error::TimeWentBack) => {}
-            Err(e @ (Error::Full | Error::Unarchived | Error::Unsupported)) => end(w, uart, e, now),
+            Err(e @ (Error::Full | Error::Unsupported)) => end(w, uart, e, now),
             Err(e) => {
                 write_error(uart, "[workout] a sample", e);
                 uart.write_line("");
@@ -421,7 +436,7 @@ fn follow_clock(uart: Uart) {
                 write_i64(uart, i64::from(delta));
                 uart.write_line(" s");
             }
-            Err(e @ (Error::Full | Error::Unarchived | Error::Unsupported)) => end(w, uart, e, now),
+            Err(e @ (Error::Full | Error::Unsupported)) => end(w, uart, e, now),
             Err(e) => {
                 write_error(uart, "[workout] a clock step", e);
                 uart.write_line("");
@@ -589,7 +604,6 @@ async fn try_start(uart: Uart, plan: Plan) -> Option<Refusal> {
         return refused(uart, mounted, clock.is_some(), rower);
     };
     let started = with(|w| {
-        w.log.set_drop_unarchived(plan.kind().drop_unarchived())?;
         let id = w.log.start(plan.start(start_utc, zone.and_then(zone_quarters)))?;
         let clock = WallClock::new(utc, now);
         w.session = Some(Session {
@@ -614,7 +628,7 @@ async fn try_start(uart: Uart, plan: Plan) -> Option<Refusal> {
         Some(Err(e)) => {
             write_error(uart, "[workout] not started", e);
             uart.write_line("");
-            Some(if matches!(e, Error::Unarchived) { Refusal::Unarchived } else { Refusal::Log })
+            Some(Refusal::Log)
         }
         Some(Ok(id)) => {
             changed();
@@ -648,8 +662,7 @@ fn refused(uart: Uart, mounted: bool, clock_set: bool, rower: Option<RowerState>
         Some(Refusal::Rower(RowerState::RadioOff)) => uart.write_line("[workout] not started: Bluetooth is off (`ble on`)"),
         Some(Refusal::Rower(RowerState::Connecting | RowerState::Connected)) => uart.write_line("[workout] not started: the PM5 has sent no fresh status yet"),
         Some(Refusal::Rower(RowerState::Failed)) => uart.write_line("[workout] not started: the PM5 stopped answering (`ble pm5 retry`)"),
-        // The log, not `refusal`, refuses for an activity not archived.
-        Some(Refusal::Log | Refusal::Unarchived) | None => not_mounted(uart),
+        Some(Refusal::Log) | None => not_mounted(uart),
     }
     why
 }
@@ -737,6 +750,25 @@ async fn each_activity<T>(acc: &mut T, begin: impl Fn(&mut T), found: impl Fn(&m
             }
         }
     }
+}
+
+/// The oldest finished workout after `last` that the log holds and has not been told is archived.
+#[cfg(feature = "emmc-write")]
+pub async fn next_unarchived(last: u32) -> Option<Summary> {
+    let mut next = None;
+    each_activity(&mut next, |n| *n = None, |n, s| {
+        if n.is_none() && s.header.id > last && !s.archived && !s.recording {
+            *n = Some(*s);
+        }
+    })
+    .await;
+    next
+}
+
+/// Tells the log the workout `s` lists is archived; whether it holds that.
+#[cfg(feature = "emmc-write")]
+pub fn mark_archived(s: &Summary) -> bool {
+    with(|w| w.log.mark_archived_at(s)).is_some_and(|marked| marked.is_ok())
 }
 
 async fn mark(uart: Uart, id: u32) {
@@ -910,7 +942,6 @@ fn write_error(uart: Uart, what: &str, e: Error<Fault>) {
         Error::TooFewPages => uart.write_str("too few pages"),
         Error::TooManyPages => uart.write_str("too many pages"),
         Error::Full => uart.write_str("the activity fills the log"),
-        Error::Unarchived => uart.write_str("activities not yet archived fill the log"),
         Error::NoSuchActivity => uart.write_str("no such activity"),
         Error::NotRecording => uart.write_str("not recording"),
         Error::Recording => uart.write_str("it is being recorded"),

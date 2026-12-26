@@ -39,6 +39,7 @@
 //! driver carries them out; a policy command sent otherwise is a `[ble] shadow:` line, counted on
 //! the `ble` line.
 
+pub(crate) mod files;
 pub(crate) mod picker;
 #[cfg(feature = "ble-probe")]
 mod probe;
@@ -75,6 +76,7 @@ use bluenrg2::{
 use core::fmt::Write as _;
 use wrist_bluenrg2::console::{self, unanswered, StrapAddress};
 use wrist_bluenrg2::wake::ble::sync::Sessions;
+use wrist_sync_proto::link::Serves;
 use wrist_logic::debrief::Strap;
 use gatt_values::battery::Level as BatteryLevel;
 use wrist_ble::policy::chip::Action;
@@ -338,6 +340,10 @@ static CORE_RESTARTS: AtomicU32 = AtomicU32::new(0);
 
 /// Signalled when [`PROVEN`] first becomes true.
 static PROVEN_NOW: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+fn wake() {
+    WAKE.signal(());
+}
 
 /// Battery Level is to hold `percent` (`None` leaves it as it is); the loop wakes to try again
 /// whatever the chip refused.
@@ -1182,7 +1188,7 @@ impl<'d> Link<'d> {
             finish_transfer: false,
             console_answered: Instant::from_ticks(0),
             battery: server::Battery::default(),
-            sync: Sessions::new(crate::version::VERSION),
+            sync: Sessions::new(crate::version::VERSION, Serves { files: true }),
             sync_answered: Instant::from_ticks(0),
             outbox: Outbox::default(),
             scanner: scan::Scanner::default(),
@@ -1260,6 +1266,7 @@ impl Link<'_> {
             self.shadow.timing(now, timing.0, timing.1);
             self.console_tick().await;
             self.battery_tick().await;
+            self.files_tick();
             self.sync_tick().await;
             self.resync().await;
             #[cfg(feature = "ble-probe")]
@@ -1324,7 +1331,7 @@ impl Link<'_> {
         let one = Duration::from_ticks(1);
         let state = State {
             now: tick(Instant::now()),
-            work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.paired.is_some() || self.check_bonds || self.centrals.iter().flatten().any(|c| c.identity == Identity::Due) || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || self.shadow.state().phones.wants_passkey().is_some() || self.storming() || self.shadow.chip_acting(),
+            work: self.shadow.issuing() || self.shadow.snapshot_wanted() || self.finish_transfer || self.paired.is_some() || self.check_bonds || self.centrals.iter().flatten().any(|c| c.identity == Identity::Due) || { let mut s = self.subscription; s.due(self.shadow.state()).is_some() } || self.shadow.state().phones.wants_passkey().is_some() || self.storming() || self.shadow.chip_acting() || (self.sync.asking(self.shadow.state()) && !files::ASKED.is_full()),
             transfer: self.transfer(),
             console: (self.chip.server().is_some() && MIRROR.load(Ordering::Relaxed))
                 .then(|| Paced { pending: !OUT.is_empty() || self.outbox.pending(), next_at: tick(self.console_at()) }),
@@ -1745,6 +1752,17 @@ impl Link<'_> {
     /// When the next sync frame may go.
     fn sync_at(&self) -> Instant {
         Instant::from_ticks(self.sync.next_at(self.shadow.state(), self.sync_answered.as_ticks(), CONSOLE_PACE.as_ticks(), POOL_WAIT.as_ticks()))
+    }
+
+    /// File requests handed to [`files::serve`] and its answers handed back, each as there is room.
+    fn files_tick(&mut self) {
+        while let Ok(answered) = files::ANSWERED.try_receive() {
+            self.sync.reply(self.shadow.state(), answered);
+        }
+        while !files::ASKED.is_full() {
+            let Some(asked) = self.sync.take(self.shadow.state()) else { break };
+            let _ = files::ASKED.try_send(asked);
+        }
     }
 
     /// The sync sessions' frames to their phones, while the chip takes them.

@@ -38,10 +38,6 @@ pub enum Error<E> {
     TooManyPages,
     /// No room: the activity fills every page. Stop it; the stop always fits.
     Full,
-    /// No room without dropping an activity not yet archived, which the log was told to
-    /// refuse ([`DropUnarchived::Refuse`]). Mark the oldest archived, or stop: the stop always
-    /// fits.
-    Unarchived,
     /// No activity has that number.
     NoSuchActivity,
     /// No activity is being recorded.
@@ -61,21 +57,6 @@ pub enum Error<E> {
     /// entry after [`DURATION_SECONDS_MAX`], or a lap past `LAPS_MAX - 1`, since the stop
     /// writes the last: what the FIT file could not hold.
     Unsupported,
-}
-
-/// What the ring does when the page it must take next holds an activity not yet archived:
-/// one neither copied off the watch nor given up ([`Log::mark_archived_at`]). The ring takes its
-/// pages in turn, so it drops the oldest activities whether marked or not; marked ones go
-/// without asking, and this decides the rest.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DropUnarchived {
-    /// Keep them: the entry that would need the page fails with [`Error::Unarchived`], and an
-    /// activity being recorded must stop, keeping what it has. The default, since the
-    /// activities kept are whole and the one cut short is the one the wearer is watching.
-    #[default]
-    Refuse,
-    /// Drop them, counting each in [`Log::dropped_unarchived`].
-    Allow,
 }
 
 /// How an activity starts.
@@ -151,7 +132,6 @@ pub struct Log<F: Flash> {
     pos: u16,
     next_id: u32,
     rec: Option<Recording>,
-    policy: DropUnarchived,
     dropped: u32,
     /// Activities not archived with their header on each page, as a walk of the page counts
     /// them: kept as the log writes, so that taking a page and [`Log::headroom`] read none.
@@ -187,15 +167,15 @@ pub enum Scanned {
 impl<F: Flash> Log<F> {
     /// Opens the log at boot: writes each page header's copy a reset kept out, reads the ring and
     /// closes an activity a reset left open, at its last sample, taking the next page for it if
-    /// the head is full and `policy` lets it take that page (not the activity's start). Returns
-    /// what recovery found, with the close where it was programmed, if it was.
+    /// the head is full, unless that page holds the activity's start. Returns what recovery found,
+    /// with the close where it was programmed, if it was.
     ///
     /// # Errors
     ///
     /// [`Error::TooFewPages`] for a region of fewer than two pages, [`Error::TooManyPages`]
     /// for one of more than [`MAX_PAGES`]. A failed close is not an error: the activity still
     /// reads as ending at its last sample.
-    pub fn mount(mut f: F, policy: DropUnarchived) -> Result<(Self, Recovery), Error<F::Error>> {
+    pub fn mount(mut f: F) -> Result<(Self, Recovery), Error<F::Error>> {
         let n = f.pages();
         if n < 2 {
             return Err(Error::TooFewPages);
@@ -223,7 +203,6 @@ impl<F: Flash> Log<F> {
             pos,
             next_id: recovery.next_id,
             rec: None,
-            policy,
             dropped: 0,
             unarchived,
             taken: 0,
@@ -263,40 +242,18 @@ impl<F: Flash> Log<F> {
         }
     }
 
-    /// What the ring does with activities not yet archived.
-    #[must_use]
-    pub fn drop_unarchived(&self) -> DropUnarchived {
-        self.policy
-    }
-
-    /// Sets what the ring does with activities not yet archived: a console override, say.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Recording`] to refuse while recording under [`DropUnarchived::Allow`]: the room
-    /// kept for the stop was judged allowing.
-    pub fn set_drop_unarchived(&mut self, policy: DropUnarchived) -> Result<(), Error<F::Error>> {
-        if self.rec.is_some() && policy == DropUnarchived::Refuse && self.policy != policy {
-            return Err(Error::Recording);
-        }
-        self.policy = policy;
-        Ok(())
-    }
-
-    /// Activities not archived that the ring dropped since [`Log::mount`], under
-    /// [`DropUnarchived::Allow`]: the warning to give.
+    /// Activities not archived that the ring dropped since [`Log::mount`]: the warning to give.
     #[must_use]
     pub fn dropped_unarchived(&self) -> u32 {
         self.dropped
     }
 
     /// Entries the log can take before the ring reaches the start of the activity being
-    /// recorded or a page holding an activity not archived: before [`Error::Full`], or
-    /// [`Error::Unarchived`] (under [`DropUnarchived::Allow`], before one is dropped). A start
-    /// takes two (the header and its mark's place) and two are kept for the stop: the samples
-    /// still held in RAM, and the stop itself. Each of the rest is a quad-word of samples. A
-    /// recording stopped with no samples held, after a marker, leaves one of the stop's two
-    /// unused, so it takes one fewer. It reads no flash.
+    /// recorded or a page holding an activity not archived: before [`Error::Full`], or before one
+    /// is dropped. A start takes two (the header and its mark's place) and two are kept for the
+    /// stop: the samples still held in RAM, and the stop itself. Each of the rest is a quad-word
+    /// of samples. A recording stopped with no samples held, after a marker, leaves one of the
+    /// stop's two unused, so it takes one fewer. It reads no flash.
     pub fn headroom(&mut self) -> u32 {
         let entries = u32::from(ENTRIES_PER_PAGE);
         let Some((head, _)) = self.head else {
@@ -304,14 +261,9 @@ impl<F: Flash> Log<F> {
         };
         let mut room = u32::from(LAST_ENTRY.saturating_add(1).saturating_sub(self.pos));
         let mut pages = self.n.saturating_sub(1);
-        if self.rec.is_none() {
-            if room < 2 {
-                // A start that does not fit goes on the next page, and may take the head's in turn.
-                (room, pages) = (0, self.n);
-            } else if room < 4 && self.blocked().is_some() {
-                // A start leaves its stop's room unless the next page can be taken.
-                return 0;
-            }
+        if self.rec.is_none() && room < 2 {
+            // A start that does not fit goes on the next page, and may take the head's in turn.
+            (room, pages) = (0, self.n);
         }
         let mut page = head;
         for _ in 1..=pages {
@@ -350,7 +302,7 @@ impl<F: Flash> Log<F> {
     }
 
     /// Marks archived the activity `s` lists, once it has been copied off the watch or the
-    /// wearer has given it up: the ring may then drop it without asking. Reads only its header
+    /// wearer has given it up: the ring may then drop it uncounted. Reads only its header
     /// and its mark's place, so `s` may come from a [`Scan`], the activity since dropped.
     /// Programs one quad-word, once; marking a marked activity does nothing. A reset during it
     /// leaves the activity marked or not, and otherwise as it was.
@@ -358,18 +310,17 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::Recording`] for the activity being recorded, [`Error::NoSuchActivity`] once its
-    /// header is gone, [`Error::Unsupported`] for a header with no room for the mark (never one
-    /// this crate wrote), or the flash's: the activity is then likely still unmarked, and a
-    /// second try fails the same way, as does one after a reset that cut the mark short before
-    /// it changed a bit. Such an activity is dropped only under [`DropUnarchived::Allow`].
+    /// header is gone or another's is in its place, [`Error::Unsupported`] for a header with no
+    /// room for the mark (never one this crate wrote), or the flash's: the activity is then
+    /// likely still unmarked, and a second try fails the same way, as does one after a reset
+    /// that cut the mark short before it changed a bit.
     pub fn mark_archived_at(&mut self, s: &Summary) -> Result<(), Error<F::Error>> {
         let id = s.header.id;
         if self.recording() == Some(id) {
             return Err(Error::Recording);
         }
-        match read_quad(&mut self.f, s.at.page, s.at.quad) {
-            Quad::Entry(Entry::Activity(h)) if h.id == id => {}
-            _ => return Err(Error::NoSuchActivity),
+        if !read::is_there(&mut self.f, s) {
+            return Err(Error::NoSuchActivity);
         }
         let at = read::mark_slot(s.at).ok_or(Error::Unsupported)?;
         let marked = |f: &mut F| {
@@ -489,7 +440,7 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::Recording`] if one is being recorded, [`Error::Unsupported`] for channels this
-    /// crate cannot record or a sport FIT cannot hold, [`Error::Unarchived`], or the flash's.
+    /// crate cannot record or a sport FIT cannot hold, or the flash's.
     pub fn start(&mut self, start: Start) -> Result<u32, Error<F::Error>> {
         if self.rec.is_some() {
             return Err(Error::Recording);
@@ -565,7 +516,7 @@ impl<F: Flash> Log<F> {
     /// [`Error::NotRecording`], [`Error::Paused`], [`Error::Frame`] for a frame of the wrong
     /// length, [`Error::TimeWentBack`] for a second already recorded, [`Error::Unsupported`]
     /// from [`crate::format::SAMPLE_TIME_LIMIT`] on, [`Error::Full`] once the activity fills
-    /// the log or [`Error::Unarchived`] (stop it; the sample was not recorded), or the flash's.
+    /// the log (stop it; the sample was not recorded), or the flash's.
     pub fn sample(&mut self, elapsed: u32, frame: &[u8]) -> Result<(), Error<F::Error>> {
         let r = self.rec.ok_or(Error::NotRecording)?;
         if !r.running {
@@ -597,8 +548,7 @@ impl<F: Flash> Log<F> {
         if r.frames >= r.per_quad {
             if let Err(e) = self.flush() {
                 // Not recorded after all. After a flash error it may have been.
-                let full = matches!(e, Error::Full | Error::Unarchived);
-                if let (true, Some(r)) = (full, self.rec.as_mut()) {
+                if let (Error::Full, Some(r)) = (&e, self.rec.as_mut()) {
                     r.frames = r.frames.saturating_sub(1);
                     r.cursor = elapsed;
                 }
@@ -613,7 +563,7 @@ impl<F: Flash> Log<F> {
     ///
     /// # Errors
     ///
-    /// [`Error::Full`], [`Error::Unarchived`], or the flash's.
+    /// [`Error::Full`], or the flash's.
     pub fn flush(&mut self) -> Result<(), Error<F::Error>> {
         self.flush_with(true)
     }
@@ -666,7 +616,7 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::NotRecording`], [`Error::Paused`], [`Error::TimeWentBack`],
-    /// [`Error::Unsupported`], [`Error::Full`], [`Error::Unarchived`], or the flash's.
+    /// [`Error::Unsupported`], [`Error::Full`], or the flash's.
     pub fn pause(&mut self, elapsed: u32) -> Result<(), Error<F::Error>> {
         if !self.rec.ok_or(Error::NotRecording)?.running {
             return Err(Error::Paused);
@@ -683,7 +633,7 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::NotRecording`], [`Error::Running`], [`Error::TimeWentBack`],
-    /// [`Error::Unsupported`], [`Error::Full`], [`Error::Unarchived`], or the flash's.
+    /// [`Error::Unsupported`], [`Error::Full`], or the flash's.
     pub fn resume(&mut self, elapsed: u32) -> Result<(), Error<F::Error>> {
         if self.rec.ok_or(Error::NotRecording)?.running {
             return Err(Error::Running);
@@ -700,7 +650,7 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::NotRecording`], [`Error::TimeWentBack`], [`Error::Unsupported`],
-    /// [`Error::Full`], [`Error::Unarchived`], or the flash's.
+    /// [`Error::Full`], or the flash's.
     pub fn lap(&mut self, elapsed: u32) -> Result<(), Error<F::Error>> {
         if self.rec.ok_or(Error::NotRecording)?.laps >= LAPS_MAX.saturating_sub(1) {
             return Err(Error::Unsupported);
@@ -719,7 +669,7 @@ impl<F: Flash> Log<F> {
     /// # Errors
     ///
     /// [`Error::NotRecording`], [`Error::TimeWentBack`], [`Error::Unsupported`],
-    /// [`Error::Full`], [`Error::Unarchived`], or the flash's.
+    /// [`Error::Full`], or the flash's.
     pub fn clock_step(&mut self, elapsed: u32, delta: i32) -> Result<(), Error<F::Error>> {
         self.timed(Entry::Clock { elapsed, delta }, elapsed, true)
     }
@@ -750,7 +700,7 @@ impl<F: Flash> Log<F> {
         match (flushed, placed) {
             (_, Ok(())) => Ok(()),
             // Out of room only because the flash failed.
-            (Err(Error::Flash(e)), Err(Error::Full | Error::Unarchived)) => Err(Error::Flash(e)),
+            (Err(Error::Flash(e)), Err(Error::Full)) => Err(Error::Flash(e)),
             (_, Err(e)) => Err(e),
         }
     }
@@ -762,21 +712,14 @@ impl<F: Flash> Log<F> {
         }
     }
 
-    /// Why the page after the head cannot be taken: it holds the recording's start, or an
-    /// activity not archived that the policy keeps. Reads that page.
-    fn blocked(&mut self) -> Option<Error<F::Error>> {
-        let next = self.head.map_or(0, |(p, _)| next_page(p, self.n));
-        if self.rec.is_some_and(|r| r.first_page == next) {
-            return Some(Error::Full);
-        }
-        let keep = self.policy == DropUnarchived::Refuse && self.unarchived_next() > 0;
-        keep.then_some(Error::Unarchived)
+    /// The page after the head.
+    fn next(&self) -> u16 {
+        self.head.map_or(0, |(p, _)| next_page(p, self.n))
     }
 
-    /// Activities not archived that taking the page after the head would drop.
-    fn unarchived_next(&self) -> u32 {
-        let next = self.head.map_or(0, |(p, _)| next_page(p, self.n));
-        u32::from(self.unarchived_on(next))
+    /// Whether the next page cannot be taken: it holds the recording's start.
+    fn full(&self) -> bool {
+        self.rec.is_some_and(|r| r.first_page == self.next())
     }
 
     /// Programs `entry` in the next free quad-word, then leaves `span` quad-words from there
@@ -787,21 +730,22 @@ impl<F: Flash> Log<F> {
         let mut failures = 0u8;
         let mut failed = None;
         // Out of room after a failed program: the flash's error says more.
-        let full = |failed: Option<F::Error>, e| failed.map_or(e, Error::Flash);
+        let full = |failed: Option<F::Error>| failed.map_or(Error::Full, Error::Flash);
         let last = span.saturating_sub(1);
         loop {
             if self.head.is_none() || self.pos.saturating_add(last) > LAST_ENTRY {
                 match self.advance() {
-                    Err(e @ (Error::Full | Error::Unarchived)) => return Err(full(failed, e)),
+                    Err(Error::Full) => return Err(full(failed)),
                     r => r?,
                 }
             }
-            let Some((page, _)) = self.head else { return Err(full(failed, Error::Full)) };
+            let Some((page, _)) = self.head else { return Err(full(failed)) };
             // What reserve leaves: a partial quad-word of samples and the stop.
-            if reserve && self.pos.saturating_add(last).saturating_add(2) > LAST_ENTRY {
-                if let Some(e) = self.blocked() {
-                    return Err(full(failed, e));
-                }
+            if reserve
+                && self.pos.saturating_add(last).saturating_add(2) > LAST_ENTRY
+                && self.full()
+            {
+                return Err(full(failed));
             }
             let quad = self.pos;
             self.pos = quad.saturating_add(1);
@@ -827,14 +771,11 @@ impl<F: Flash> Log<F> {
     /// Takes the page after the head: retires and erases it, dropping every activity with
     /// entries there, and writes its header.
     fn advance(&mut self) -> Result<(), Error<F::Error>> {
-        let next = self.head.map_or(0, |(p, _)| next_page(p, self.n));
-        if self.rec.is_some_and(|r| r.first_page == next) {
+        if self.full() {
             return Err(Error::Full);
         }
-        let dropping = self.unarchived_next();
-        if dropping > 0 && self.policy == DropUnarchived::Refuse {
-            return Err(Error::Unarchived);
-        }
+        let next = self.next();
+        let dropping = u32::from(self.unarchived_on(next));
         let seq = self.head.map_or(1, |(_, s)| s.saturating_add(1));
         self.taken = self.taken.wrapping_add(1);
         let mut marks = 0;

@@ -5,7 +5,7 @@ use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::Channels;
 use wrist_workout::record::{Kind, Plan};
 use wrist_workout::sample::Sample;
-use wrist_workout::{DropUnarchived, Log};
+use wrist_workout::Log;
 
 #[derive(Default)]
 struct Bytes(Vec<u8>);
@@ -22,7 +22,7 @@ impl Sink for Bytes {
 
 #[test]
 fn gps_survives_remount_and_exports_positions_and_hr_with_gaps() {
-    let (mut log, _) = Log::mount(FakeFlash::new(4, 1), DropUnarchived::Refuse).unwrap();
+    let (mut log, _) = Log::mount(FakeFlash::new(4, 1)).unwrap();
     let old = log.start(Plan::from(Kind::Cardio).start(1_764_590_400, Some(-20))).unwrap();
     log.heart_rate(0, Some(120)).unwrap();
     log.stop(1).unwrap();
@@ -48,12 +48,12 @@ fn gps_survives_remount_and_exports_positions_and_hr_with_gaps() {
         log.record(u32::try_from(second).unwrap(), *sample).unwrap();
     }
     log.stop(4).unwrap();
-    let (mut log, _) = Log::mount(log.into_inner(), DropUnarchived::Refuse).unwrap();
+    let (mut log, _) = Log::mount(log.into_inner()).unwrap();
     for activity in [old, id] {
         let data = write_fit(
             log.flash(),
             activity,
-            &FitOptions::new(Creator::una_watch(60)),
+            &FitOptions::new(Creator::una_watch(Some(60))),
             Bytes::default(),
         )
         .unwrap()
@@ -118,7 +118,7 @@ fn a_frame_is_its_channels_widths_and_unknown_channels_hold_none() {
 /// any gap and the summary carries the total.
 #[test]
 fn a_route_exports_its_distance_into_records_and_the_summary() {
-    let (mut log, _) = Log::mount(FakeFlash::new(4, 1), DropUnarchived::Refuse).unwrap();
+    let (mut log, _) = Log::mount(FakeFlash::new(4, 1)).unwrap();
     let id = log.start(Plan::new(Kind::Cardio, true).start(1_764_590_500, None)).unwrap();
     let at = |lat: i32, lon: i32| Some((450_000_000 + lat * 10_000, -750_000_000 + lon * 10_000));
     for (second, position) in [at(0, 0), at(1, 0), None, at(1, 2), at(0, 3)].into_iter().enumerate()
@@ -130,10 +130,14 @@ fn a_route_exports_its_distance_into_records_and_the_summary() {
         .unwrap();
     }
     log.stop(5).unwrap();
-    let data =
-        write_fit(log.flash(), id, &FitOptions::new(Creator::una_watch(60)), Bytes::default())
-            .unwrap()
-            .0;
+    let data = write_fit(
+        log.flash(),
+        id,
+        &FitOptions::new(Creator::una_watch(Some(60))),
+        Bytes::default(),
+    )
+    .unwrap()
+    .0;
     let messages = fitparser::from_bytes(&data).unwrap();
     let metres = |kind, name: &str| -> Vec<f64> {
         messages

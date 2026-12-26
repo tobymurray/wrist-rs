@@ -933,14 +933,17 @@ dependencies = [
  "log",
  "mutex",
  "static_cell",
+ "wrist-archive",
  "wrist-ble",
  "wrist-bluenrg2",
  "wrist-board",
+ "wrist-disk",
  "wrist-display",
  "wrist-flash",
  "wrist-logic",
  "wrist-nmea",
  "wrist-settings",
+ "wrist-sync-proto",
  "wrist-workout",
 ]
 
@@ -1139,6 +1142,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrist-archive"
+version = "0.0.0"
+dependencies = [
+ "embassy-futures",
+ "embassy-sync 0.9.0",
+ "wrist-disk",
+ "wrist-flash",
+ "wrist-logic",
+ "wrist-sync-proto",
+ "wrist-workout",
+]
+
+[[package]]
 name = "wrist-ble"
 version = "0.0.0"
 dependencies = [
@@ -1164,6 +1180,10 @@ name = "wrist-board"
 version = "0.0.0"
 
 [[package]]
+name = "wrist-disk"
+version = "0.0.0"
+
+[[package]]
 name = "wrist-display"
 version = "0.0.0"
 dependencies = [
@@ -1185,6 +1205,7 @@ dependencies = [
 name = "wrist-logic"
 version = "0.0.0"
 dependencies = [
+ "embassy-futures",
  "embedded-hal 1.0.0",
  "wrist-ble",
  "wrist-nmea",
