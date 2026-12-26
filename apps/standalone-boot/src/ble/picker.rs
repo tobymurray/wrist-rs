@@ -60,9 +60,15 @@ pub fn step(by: i8) {
     changing(|p| p.step(isize::from(by)));
 }
 
+/// `target`'s sensor cannot be changed now.
+fn held(target: Target) -> bool {
+    target == Target::Rower && super::pm5::held()
+}
+
 /// Select on the picker: the target's page to leave for, once a row was taken.
 pub fn pick() -> Option<Page> {
-    let (target, choice, rows) = with(|target, p| (target, p.pick(), p.rows()))?;
+    let held = held(target()?);
+    let (target, choice, rows) = with(|target, p| (target, p.pick_unless_held(held), p.rows()))?;
     let hr = match choice {
         Some(Choice::Sensor(a)) => {
             let name = rows.iter().flatten().find_map(|&Row::Sensor { address, name, .. }| (address == a).then_some(name));
@@ -138,7 +144,9 @@ pub(super) fn is_open() -> bool {
 
 /// What the picker page shows; looking, before the BLE task has the picker's scan.
 pub fn view() -> View {
-    with(|target, p| view_of(target, p)).unwrap_or(View::window(&[], 0, PickerScan::Looking))
+    let view = with(|target, p| view_of(target, p)).unwrap_or(View::window(&[], 0, PickerScan::Looking));
+    // The row may have ended since the refusal.
+    View { held: view.held && held(view.target), ..view }
 }
 
 fn view_of(target: Target, p: &Picker<Address>) -> View {
@@ -168,7 +176,7 @@ fn view_of(target: Target, p: &Picker<Address>) -> View {
         try_again: p.chosen_rows().contains(&ChosenRow::TryAgain),
         selected: p.chosen_rows().iter().position(|&r| r == at).unwrap_or(0),
     });
-    View { target, page, ..View::window(&rows[..n], p.selected(), scan) }
+    View { target, page, held: p.refused(), ..View::window(&rows[..n], p.selected(), scan) }
 }
 
 impl Link<'_> {

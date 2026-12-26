@@ -67,6 +67,11 @@ pub(super) fn disconnected(link: ConnHandle) {
     });
 }
 
+/// A row being recorded keeps the PM5 chosen.
+pub(super) fn held() -> bool {
+    crate::workout::recording().is_some_and(wrist_workout::record::Kind::records_rower)
+}
+
 /// `ble pm5`: the PM5 chosen, let go, tried again, or shown.
 pub(super) fn request(shadow: &mut Shadow<Said>, uart: Uart, request: Hr) {
     let want = match request {
@@ -84,7 +89,7 @@ pub(super) fn request(shadow: &mut Shadow<Said>, uart: Uart, request: Hr) {
         Hr::Off => None,
         Hr::Want(a, _) => Some(Target::Rower.want(PeerAddr { kind: a.kind, addr: a.addr })),
     };
-    if crate::workout::recording().is_some_and(wrist_workout::record::Kind::records_rower) && shadow.goals().peripherals[SLOT].map(|w| w.peer) != want.map(|w| w.peer) {
+    if held() && shadow.goals().peripherals[SLOT].map(|w| w.peer) != want.map(|w| w.peer) {
         return uart.write_line("[pm5] not changed: a row is being recorded (`workout stop` ends it)");
     }
     if let Hr::Want(a, name) = request {

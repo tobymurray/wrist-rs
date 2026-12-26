@@ -45,8 +45,11 @@ EXAMPLES = [
 # What an adapter's app does between pages: controls set, buttons and milliseconds, and what the page
 # then says or after `~` does not, `lit` with the light on, or a control's value.
 BETWEEN_PAGES = [
-    ('current', 'the machine of a row being recorded is kept',
-     ['sport=rowing', 'rower=live', 'Select', 'hold Back', 'Select', 'Select'], '0:00:01, 72 bpm, 0 laps'),
+    ('current', 'the machine of a row being recorded is kept, and the picker says so',
+     ['sport=rowing', 'rower=live', 'Select', 'hold Back', 'Select', 'Select'], '> forget it, not during a row'),
+    ('current', 'until the next press', ['sport=rowing', 'rower=live', 'Select', 'hold Back', 'Select', 'Select', 'Up'], 'Back: the list'),
+    ('current', 'and Back returns to the row', ['sport=rowing', 'rower=live', 'Select', 'hold Back', 'Select', 'Select', 'Back', 'Back'],
+     '0:00:01, 72 bpm, 0 laps'),
     ('current', 'choosing a rowing machine turns the radio on',
      ['phone=radio off', 'sport=rowing', 'Select', 2000, 2000], '> PM5 430000001'),
     ('current v0.6', 'a picker opened as the radio starts looks once it is up',
