@@ -4,10 +4,10 @@ use wrist_ble::{Cccd, ConnHandle, Instant, Payload, RadioEvent};
 use wrist_bluenrg2::driver::Unanswered;
 use wrist_bluenrg2::shadow::Shadow;
 use wrist_bluenrg2::wake::ble::server::{CONTROL, EVENTS};
-use wrist_bluenrg2::wake::ble::sync::Sessions;
+use wrist_bluenrg2::wake::ble::sync::{FileRequest, Sessions};
 use wrist_bluenrg2::INFO;
-use wrist_sync_proto::link::{Incoming, Phone};
-use wrist_sync_proto::{Hello, Ping, Reply_, ToWatch_, PROTOCOL};
+use wrist_sync_proto::link::{Incoming, Phone, Serves};
+use wrist_sync_proto::{ErrorCode, FileList, Hello, ListFiles, Ping, Reply_, ToWatch_, PROTOCOL};
 
 const ROOM: usize = 20;
 const SUCCESS: Result<u8, Unanswered> = Ok(0x00);
@@ -40,7 +40,7 @@ fn hello() -> Hello {
 }
 
 fn sessions() -> Sessions {
-    Sessions::new("0.7.0+probe")
+    Sessions::new("0.7.0+probe", Serves::default())
 }
 
 fn subscribe(sync: &mut Sessions, state: &State, link: ConnHandle, cccd: Cccd) {
@@ -105,7 +105,7 @@ fn a_phone_is_greeted_with_the_firmware_then_ponged() {
 #[test]
 fn a_firmware_too_long_is_cut_on_a_character() {
     let (mut s, mut phone) = (up(), Phone::new(hello()));
-    let mut sync = Sessions::new(&format!("{}é", "x".repeat(63)));
+    let mut sync = Sessions::new(&format!("{}é", "x".repeat(63)), Serves::default());
     connect(&mut s, 200, 1);
     subscribe(&mut sync, s.state(), handle(1), Cccd::Notify);
     send(&mut sync, s.state(), &mut phone, handle(1));
@@ -322,4 +322,85 @@ fn a_phone_refused_on_and_on_leaves_the_other_served() {
         }
     }
     assert!(greeted(&mut second));
+}
+
+fn serving() -> Sessions {
+    Sessions::new("0.7.0+probe", Serves { files: true })
+}
+
+/// A phone on `n`, subscribed and greeted.
+fn greeted_on(s: &Shadow<()>, sync: &mut Sessions, n: u8) -> Phone {
+    let mut phone = Phone::new(hello());
+    subscribe(sync, s.state(), handle(n), Cccd::Notify);
+    send(sync, s.state(), &mut phone, handle(n));
+    deliver(sync, s.state(), &mut phone, handle(n));
+    assert!(greeted(&mut phone));
+    phone
+}
+
+#[test]
+fn a_file_request_is_the_firmwares_to_answer_and_what_came_after_it_waits() {
+    let (mut s, mut sync) = (up(), serving());
+    connect(&mut s, 200, 1);
+    let mut phone = greeted_on(&s, &mut sync, 1);
+    let list = phone.request(ToWatch_::Request::ListFiles(ListFiles { after: 0 })).unwrap();
+    let ping = phone.request(ToWatch_::Request::Ping(Ping {})).unwrap();
+    send(&mut sync, s.state(), &mut phone, handle(1));
+    assert!(!sync.pending(s.state()), "the ping waits behind the list");
+
+    let Some((ticket, FileRequest::List(to, ListFiles { after: 0 }))) = sync.take(s.state()) else { panic!() };
+    assert!(sync.take(s.state()).is_none(), "taken once");
+    sync.reply(s.state(), ticket, to, Ok(FileList::default()));
+    deliver(&mut sync, s.state(), &mut phone, handle(1));
+    assert_eq!(
+        incoming(&mut phone),
+        [Incoming::Reply { to: list, body: Reply_::Body::Files(FileList::default()) }, Incoming::Reply { to: ping, body: Reply_::Body::Pong(wrist_sync_proto::Pong {}) }]
+    );
+}
+
+#[test]
+fn a_reply_for_a_session_since_ended_goes_to_no_one() {
+    let (mut s, mut sync) = (up(), serving());
+    connect(&mut s, 200, 1);
+    let mut first = greeted_on(&s, &mut sync, 1);
+    first.request(ToWatch_::Request::ListFiles(ListFiles { after: 0 })).unwrap();
+    send(&mut sync, s.state(), &mut first, handle(1));
+    let Some((ticket, FileRequest::List(to, _))) = sync.take(s.state()) else { panic!() };
+    disconnect(&mut s, 300, 1);
+    connect(&mut s, 400, 1);
+
+    let mut second = greeted_on(&s, &mut sync, 1);
+    let list = second.request(ToWatch_::Request::ListFiles(ListFiles { after: 7 })).unwrap();
+    send(&mut sync, s.state(), &mut second, handle(1));
+    sync.reply(s.state(), ticket, to, Err(ErrorCode::Busy));
+    assert!(!sync.pending(s.state()));
+    let Some((ticket, FileRequest::List(to, ListFiles { after: 7 }))) = sync.take(s.state()) else { panic!() };
+    sync.reply(s.state(), ticket, to, Ok(FileList::default()));
+    deliver(&mut sync, s.state(), &mut second, handle(1));
+    assert_eq!(incoming(&mut second), [Incoming::Reply { to: list, body: Reply_::Body::Files(FileList::default()) }]);
+}
+
+#[test]
+fn the_phones_requests_are_taken_in_turn() {
+    let (mut s, mut sync) = (up(), serving());
+    connect(&mut s, 200, 1);
+    connect(&mut s, 210, 2);
+    let mut phones = [greeted_on(&s, &mut sync, 1), greeted_on(&s, &mut sync, 2)];
+    let mut ask = |sync: &mut Sessions, i: usize| {
+        let after = u32::try_from(i).unwrap();
+        phones[i].request(ToWatch_::Request::ListFiles(ListFiles { after })).unwrap();
+        send(sync, s.state(), &mut phones[i], handle(u8::try_from(i).unwrap() + 1));
+    };
+    ask(&mut sync, 1);
+    let mut taken = Vec::new();
+    for round in 0..5 {
+        let Some((ticket, FileRequest::List(to, ListFiles { after }))) = sync.take(s.state()) else { panic!() };
+        taken.push(after);
+        sync.reply(s.state(), ticket, to, Ok(FileList::default()));
+        if round == 0 {
+            ask(&mut sync, 0);
+        }
+        ask(&mut sync, usize::try_from(after).unwrap());
+    }
+    assert_eq!(taken, [1, 0, 1, 0, 1]);
 }
