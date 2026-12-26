@@ -10,7 +10,7 @@ use crate::{
 use crate::policy::chip::{self, Chip, StartId};
 use crate::policy::goals::{Goals, Want, MAX_PERIPHERALS};
 use crate::policy::invariants::{self, Watched, REACHABLE_GAP};
-use crate::policy::peripheral::{self, Ctx, Peripheral, Stage};
+use crate::policy::peripheral::{self, Ctx, Peripheral, Stage, StopReason};
 use crate::policy::phone::{self, PhoneLink, Security, Slot, Step, ASK_TO_PAIR_AFTER, MAX_PHONES, PHONE_LINK_BYTES};
 use crate::policy::plan::{self, fingerprint, Fingerprint, Menu, Pending, PlanHealth, PlanInput, Planner, Refused, Target, TransitionPlanner, Verdict};
 use crate::policy::transition::Path;
@@ -393,7 +393,13 @@ pub fn phone_record_reads(bytes: &[u8]) -> bool {
 /// Whether `bytes` are a record [`Core::central_record`] wrote, whatever peer it holds.
 #[must_use]
 pub fn central_record_reads(bytes: &[u8]) -> bool {
-    bytes.is_empty() || central_parts(bytes).is_some()
+    bytes.is_empty() || stop_reason(bytes).is_some() || central_parts(bytes).is_some()
+}
+
+/// The record [`Core::central_record`] writes of a peripheral whose search has stopped.
+fn stop_reason(bytes: &[u8]) -> Option<StopReason> {
+    let &[code] = bytes else { return None };
+    [StopReason::NotFound, StopReason::KeptDropping, StopReason::Incompatible, StopReason::PairingFailed].into_iter().find(|&r| r as u8 == code)
 }
 
 /// Where the times are in a record of `len` bytes [`Core::pairing_record`] wrote.
@@ -893,13 +899,19 @@ impl<'a> Core<'a> {
         }
     }
 
-    /// The phone advertising takes turns for: locked, with the bonds in place and nothing else on
-    /// the radio.
+    /// The phone advertising takes turns for, `None` while it takes none. None run beside a link
+    /// until the connections spent on it are back: one that keeps dropping leaves I2 no room for them.
     fn awaited(&self, now: Instant) -> Option<Returning> {
         let settled = self.whitelist == Whitelist::Made && !self.resolve_owed;
         let locked = self.goals.phone.discoverable && self.state.pairing.admits(now) == Some(crate::Admits::Bonded);
-        let alone = !self.state.phones.any() && self.state.peers.iter().all(Option::is_none) && self.scan_wanted(now).is_none();
-        self.returning.filter(|_| self.radio_up() && settled && locked && alone)
+        let spared = |p: &Peer| match p.machine.stage {
+            Stage::Stopped(_) => true,
+            // A workout's readings can't be had again; a connection the phone loses, it tries again.
+            Stage::Live { .. } => !self.goals.workout && self.connects.ready(now, CONNECT_BUDGET),
+            Stage::Off | Stage::Seeking { .. } | Stage::Backoff { .. } | Stage::SlowWait { .. } | Stage::Linked { .. } | Stage::Dropping { .. } | Stage::Waiting { .. } | Stage::Busy(_) => false,
+        };
+        let clear = !self.state.phones.any() && self.scan_wanted(now).is_none() && self.state.peers.iter().flatten().all(spared);
+        self.returning.filter(|_| self.radio_up() && settled && locked && clear)
     }
 
     /// Whether a phone that leaves is waited for; if not, only one [`Self::resume_pairing`] names is.
@@ -1490,12 +1502,16 @@ impl<'a> Core<'a> {
     }
 
     /// Peripheral `i`'s link while it is live: the link, the peer's address kind and address, the
-    /// service, and each characteristic's value and configuration (0 for none); empty otherwise,
-    /// as it is with more characteristics than fit. Its last reading is left out, so that readings
-    /// do not change it.
+    /// service, and each characteristic's value and configuration (0 for none); why its search
+    /// stopped, if it has; empty otherwise, as it is with more characteristics than fit. Its last
+    /// reading is left out, so that readings do not change it.
     #[inline(never)]
     pub fn central_record(&self, i: usize, out: &mut [u8; CENTRAL_RECORD]) -> usize {
         let Some((Some(p), g)) = self.state.peers.get(i).zip(self.gatt.get(i)) else { return 0 };
+        if let Stage::Stopped(why) = p.machine.stage {
+            out[0] = why as u8;
+            return 1;
+        }
         let (Stage::Live { link, .. }, Some(service)) = (p.machine.stage, g.service) else { return 0 };
         let (chars, more) = g.chars.split_at(CENTRAL_CHARS);
         if more.iter().any(Option::is_some) {
@@ -1519,8 +1535,12 @@ impl<'a> Core<'a> {
     /// Peripheral `i`'s link as [`Self::central_record`] wrote it, taken as a link the core never
     /// heard come up, live and heard at `now`, at the live timing it asks for, where the goals
     /// want that peer there; whether it was taken. A strap quiet at a wrap is dropped later here
-    /// than on the watch.
+    /// than on the watch. One whose search had stopped is left so.
     pub fn resume_central(&mut self, now: Instant, i: usize, bytes: &[u8]) -> bool {
+        if let Some((why, p)) = stop_reason(bytes).zip(self.state.peers.get_mut(i).and_then(Option::as_mut)) {
+            p.machine.stage = Stage::Stopped(why);
+            return true;
+        }
         let Some(CentralParts { link, head, chars }) = central_parts(bytes) else { return false };
         let addr = head[CENTRAL_ADDR].first_chunk().copied().unwrap_or_default();
         let peer = PeerAddr { kind: crate::AddrKind::new(head[2]), addr: crate::BdAddr::new(addr) };
@@ -1549,6 +1569,8 @@ impl<'a> Core<'a> {
         if let Some(p) = self.state.peers[i].as_mut() {
             p.machine.resume(now, link);
         }
+        // Connected among the lost records, and taken to be long since.
+        self.connects = Pace::FULL;
         true
     }
 
@@ -2333,7 +2355,8 @@ impl<'a> Core<'a> {
         let paced = self.state.peers.iter().enumerate().filter(|(_, p)| p.is_some_and(|p| seeking(&p))).filter_map(|(k, _)| self.connects.next(now, self.turns(k)));
         let scan_end = self.scan.since.zip(self.goals.scan).map(|(t, g)| t + g.duration).filter(|&t| t > now && !self.scan.over);
         let turn = self.awaited(now).map(|r| r.turn(now).1);
-        let marks = [self.state.chip.deadline(self.caps), self.state.phones.deadline(), self.state.pairing.until(now), pending, self.phone_mark(now), reask, busy, let_go, self.snapshot_retry, settle, scan_end, turn];
+        let repaid = self.connects.next(now, CONNECT_BUDGET);
+        let marks = [self.state.chip.deadline(self.caps), self.state.phones.deadline(), self.state.pairing.until(now), pending, self.phone_mark(now), reask, busy, let_go, self.snapshot_retry, settle, scan_end, turn, repaid];
         marks.into_iter().flatten().chain(peers).chain(backoff).chain(paced).min()
     }
 

@@ -97,7 +97,10 @@ fn kept(r: &Record) -> Option<Vec<u8>> {
         Codec::Empty | Codec::Flag | Codec::Timing | Codec::Interval | Codec::Answer | Codec::Passkey | Codec::Link | Codec::Bonds | Codec::Slot | Codec::Gap | Codec::Snapshot => Some(packet),
         _ if packet.is_empty() => Some(packet),
         Codec::Core if record::CENTRALS.contains(&r.kind) => {
-            packet.get_mut(CENTRAL_ADDR)?.fill(0);
+            // None in the record of a search that stopped.
+            if let Some(addr) = packet.get_mut(CENTRAL_ADDR) {
+                addr.fill(0);
+            }
             Some(packet)
         }
         Codec::Core => Some(packet),

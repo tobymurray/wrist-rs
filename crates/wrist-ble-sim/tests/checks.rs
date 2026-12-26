@@ -1,17 +1,18 @@
 //! Each check fails when the truth is broken behind the core's back.
 
-use wrist_ble::{AdvParams, ConnParams, Instant, Millis, Op, OpId, ScanParams, Reason};
+use wrist_ble::{Admits, AdvParams, ConnParams, Instant, Millis, Op, OpId, ScanParams, Reason};
 use wrist_ble::policy::chip::Chip;
 use wrist_ble::policy::engine::{Core, Input};
-use wrist_ble::policy::goals::Power;
+use wrist_ble::policy::goals::{Goals, Power, Want};
 use wrist_ble::policy::invariants::{COMMANDS_PER_MINUTE, CONVERGE_AFTER, REACHABLE_GAP, REACHABLE_SHARE_PERCENT, REACHABLE_WINDOW, STATUS_WITHIN};
 use wrist_ble::policy::phone::{self, Security, SETTLE};
+use wrist_ble::policy::profile::HEART_RATE;
 use wrist_ble::policy::State;
 use wrist_ble_sim::checks::Checks;
 use wrist_ble_sim::fake::{Fake, Note};
 use wrist_bluenrg2::INFO;
 use wrist_bluenrg2::shadow::menu::MENU;
-use wrist_ble_sim::peers::{Os, Phone};
+use wrist_ble_sim::peers::{Os, Phone, Sensor};
 use wrist_ble_sim::sim::{on, Sim};
 use wrist_bluenrg2::{Scheduler, CAPABILITIES};
 
@@ -264,6 +265,42 @@ fn a_phone_that_left_has_no_settling_left_to_wait_for() {
 fn a_phone_that_stays_settles_whoever_leaves() {
     let e = scan_after_a_second_phone(Millis(SETTLE.0 - 2)).unwrap_err();
     assert!(e.starts_with("phone first: Scan"), "{e}");
+}
+
+fn directed() -> Op {
+    Op::Advertise(Some(AdvParams { interval: wrist_ble::AdvInterval::new(160, 160).unwrap(), admits: Some(Admits::One(Sensor::strap(1).addr)) }))
+}
+
+/// Directed advertising, taken or refused, checked against `s`.
+fn directed_beside(s: &mut Sim, accepted: bool) -> Result<(), String> {
+    s.fake.notes.push((s.now, Note::Submitted { op: directed(), accepted }));
+    Checks::default().after(&s.core, &s.fake, s.now)
+}
+
+#[test]
+fn directed_advertising_may_not_start_while_a_peripheral_waits_to_be_sought_again() {
+    let mut s = Sim::started(1, on(Power::Battery));
+    s.goals(Goals { peripherals: [Some(Want { profile: &HEART_RATE, peer: Sensor::strap(1).addr, priority: 0 }), None, None], ..on(Power::Battery) });
+    let between = (0..6_000).any(|_| {
+        s.run_for(Millis(10));
+        s.core.state.peers[0].is_some() && s.fake.activities().initiating.is_none()
+    });
+    assert!(between);
+    directed_beside(&mut s, false).unwrap();
+    let e = directed_beside(&mut s, true).unwrap_err();
+    assert!(e.contains("beside a peripheral"), "{e}");
+}
+
+/// The chip still connecting to a peripheral the core holds no more.
+#[test]
+fn directed_advertising_may_not_start_beside_a_connection_attempt() {
+    let mut s = Sim::started(1, on(Power::Battery));
+    directed_beside(&mut s, true).unwrap();
+    s.fake.submit(Op::Advertise(None)).unwrap();
+    s.fake.submit(Op::Connect(Sensor::strap(1).addr, ConnParams::new(40, 40, 0, 400, 4).unwrap())).unwrap();
+    assert!(s.core.state.peers.iter().all(Option::is_none));
+    let e = directed_beside(&mut s, true).unwrap_err();
+    assert!(e.contains("beside a peripheral"), "{e}");
 }
 
 /// Checks at `t`, once every note so far is a minute old, after `n` commands at `t`.

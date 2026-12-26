@@ -7,10 +7,11 @@ use wrist_ble::{Admits, AdvParams, ConnHandle, Instant, Millis, Op, OpKind, Reas
 use wrist_ble::policy::chip::Chip;
 use wrist_ble::policy::engine::Core;
 use wrist_ble::policy::invariants::{COMMANDS_PER_MINUTE, CONVERGE_AFTER, REACHABLE_GAP, REACHABLE_SHARE_PERCENT, REACHABLE_WINDOW, STATUS_WITHIN};
+use wrist_ble::policy::peripheral::Stage;
 use wrist_ble::policy::phone::SETTLE;
 use wrist_ble::policy::plan::PlanHealth;
 use wrist_ble::policy::status::{status, PhoneStatus};
-use wrist_ble::policy::State;
+use wrist_ble::policy::{Peer, State};
 
 use crate::fake::{Fake, Note};
 
@@ -83,7 +84,7 @@ impl Checks {
         self.before = Some((core.state, now));
         for &(at, note) in &fake.notes[self.notes..] {
             match note {
-                Note::Submitted { op, .. } => {
+                Note::Submitted { op, accepted } => {
                     if !matches!(op.kind(), OpKind::Notify | OpKind::Read | OpKind::Write) {
                         if self.own == Some(op) {
                             self.own = None;
@@ -94,6 +95,15 @@ impl Checks {
                     let directed = matches!(op, Op::Advertise(Some(AdvParams { admits: Some(Admits::One(_)), .. })));
                     if directed && fake.phone_links().next().is_some() {
                         return Err(format!("{op:?} beside a phone's link, which it may end"));
+                    }
+                    let spared = |p: &Peer| match p.machine.stage {
+                        Stage::Stopped(_) => true,
+                        Stage::Live { .. } => !core.goals().workout,
+                        _ => false,
+                    };
+                    // The state is as the answer left it: a refusal may restart the chip.
+                    if directed && accepted && (fake.activities().initiating.is_some() || !core.state.peers.iter().flatten().all(spared)) {
+                        return Err(format!("{op:?} beside a peripheral that is sought, set up or let go, or recorded from"));
                     }
                     let central = matches!(op, Op::Connect(..) | Op::Scan(Some(_)));
                     if central && self.phones.iter().any(|&(_, up)| at.since(up) < SETTLE) {

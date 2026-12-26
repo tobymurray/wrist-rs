@@ -2,12 +2,14 @@
 //! checked.
 
 use proptest::prelude::*;
-use wrist_ble::{Change, Millis, ResetCause, SchedKind};
+use wrist_ble::{Admits, Change, Millis, Op, ResetCause, SchedKind};
 use wrist_ble::policy::chip::{Chip, FaultCause};
 use wrist_ble::policy::engine::Input;
-use wrist_ble::policy::goals::{Goals, Power};
+use wrist_ble::policy::goals::{Goals, Power, Want};
 use wrist_ble::policy::phone::Ask;
-use wrist_ble_sim::peers::{Keys, Os, Phone};
+use wrist_ble::policy::profile::HEART_RATE;
+use wrist_ble_sim::fake::Note;
+use wrist_ble_sim::peers::{Keys, Os, Phone, Sensor};
 use wrist_ble_sim::sim::{on, Sim};
 
 #[derive(Clone, Copy, Debug)]
@@ -178,4 +180,109 @@ fn the_invariants_hold_over_hours() {
 #[test]
 fn a_reboot_under_a_start_is_started_again_at_once() {
     play(73_839_474_304_694_654, &[(0, Act::Reset), (0, Act::Reboot(ResetCause::Watchdog))]);
+}
+
+/// What befalls a locked watch with a strap: `On` and `Off` are the strap worn and taken off.
+#[derive(Clone, Copy, Debug)]
+enum Worn {
+    On,
+    Off,
+    Want(bool),
+    Workout(bool),
+    Retry,
+    Radio(Act),
+}
+
+fn worn() -> impl Strategy<Value = Worn> {
+    prop_oneof![
+        2 => Just(Worn::On),
+        2 => Just(Worn::Off),
+        1 => any::<bool>().prop_map(Worn::Want),
+        2 => any::<bool>().prop_map(Worn::Workout),
+        1 => Just(Worn::Retry),
+        // [`run`] counts only its own unknown events, and the core can't put first a phone whose
+        // link is among the events lost.
+        6 => act().prop_filter_map("not here", |a| (!matches!(a, Act::Unknown | Act::LoseEvents(_))).then_some(Worn::Radio(a))),
+    ]
+}
+
+/// The directed starts taken with the strap's link live, and with its search stopped.
+fn play_worn(seed: u64, script: &[(u32, Worn)]) -> [usize; 2] {
+    use wrist_ble::policy::peripheral::Stage;
+    let strap = Sensor { hangs_up_after: seed.is_multiple_of(4).then_some(Millis::secs(70)), ..Sensor::strap(3) };
+    let want = Want { profile: &HEART_RATE, peer: strap.addr, priority: 0 };
+    let mut s = Sim::started(seed, on(Power::Battery));
+    let mut worn = None;
+    let mut notes = 0;
+    let mut taken = [0; 2];
+    for &(wait, a) in script.iter().chain([(120_000, Worn::Off)].iter()) {
+        for _ in 0..wait / 1_000 {
+            s.run_for(Millis(1_000));
+            let stage = s.core.state.peers[0].map(|p| p.machine.stage);
+            for (_, n) in &s.fake.notes[notes..] {
+                let Note::Submitted { op: Op::Advertise(Some(a)), .. } = n else { continue };
+                if let (Some(Admits::One(_)), Some(stage)) = (a.admits, stage) {
+                    taken[0] += usize::from(matches!(stage, Stage::Live { .. }));
+                    taken[1] += usize::from(matches!(stage, Stage::Stopped(_)));
+                }
+            }
+            notes = s.fake.notes.len();
+        }
+        s.run_for(Millis(wait % 1_000));
+        let g = *s.core.goals();
+        match a {
+            Worn::On => worn = worn.or_else(|| Some(s.fake.sensor_on(strap))),
+            Worn::Off => {
+                if let Some(i) = worn.take() {
+                    s.fake.sensor_off(i);
+                }
+            }
+            Worn::Want(yes) => s.goals(Goals { peripherals: [yes.then_some(want), None, None], ..g }),
+            Worn::Workout(yes) => s.goals(Goals { workout: yes, ..g }),
+            Worn::Retry => s.input(Input::Retry(0)),
+            Worn::Radio(a) => run(&mut s, &[(0, a)]),
+        }
+    }
+    taken
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 128, failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn the_invariants_hold_beside_a_strap(seed in any::<u64>(), script in prop::collection::vec((0..60_000u32, worn()), 1..40)) {
+        let start = [(0, Worn::Want(true)), (0, Worn::On)];
+        play_worn(seed, &[&start[..], &script].concat());
+    }
+}
+
+#[test]
+fn the_invariants_hold_beside_a_strap_for_hours() {
+    let mut taken = [0; 2];
+    for seed in 0..8 {
+        let mut rng = wrist_ble_sim::rng::Rng::new(seed);
+        let acts = [
+            Worn::On,
+            Worn::On,
+            Worn::Off,
+            Worn::Want(true),
+            Worn::Workout(false),
+            Worn::Workout(false),
+            Worn::Workout(true),
+            Worn::Retry,
+            Worn::Radio(Act::Arrive(Os::Linux, Keys::Bonded)),
+            Worn::Radio(Act::Arrive(Os::Mac, Keys::Bonded)),
+            Worn::Radio(Act::Leave),
+            Worn::Radio(Act::Leave),
+            Worn::Radio(Act::Power(Power::Cable)),
+            Worn::Radio(Act::Power(Power::Battery)),
+            Worn::Radio(Act::Reset),
+        ];
+        let last = u32::try_from(acts.len() - 1).unwrap_or(0);
+        let start = [(0, Worn::Want(true)), (0, Worn::On)];
+        let script: Vec<(u32, Worn)> = (0..300).map(|_| (rng.range(0, 240_000), acts[rng.range(0, last) as usize])).collect();
+        let [live, stopped] = play_worn(seed, &[&start[..], &script].concat());
+        taken = [taken[0] + live, taken[1] + stopped];
+    }
+    assert!(taken.iter().all(|&n| n > 100), "{taken:?}");
 }

@@ -1,12 +1,12 @@
 //! The core as the central: a chosen strap's link opened, set up and kept, each step scripted.
 
 use wrist_ble::{
-    AddrKind, AttRef, BdAddr, BluetoothUuid, Cccd, CharRef, ConnHandle, ConnParams, DiscoverWhat, Duration, Failure, FailureKind, Instant, LeConnRole,
+    AddrKind, Admits, AdvParams, AttRef, BdAddr, BluetoothUuid, Cccd, CharRef, ConnHandle, ConnParams, DiscoverWhat, Duration, Failure, FailureKind, Instant, LeConnRole,
     LinkParams, LinkStatus, Micros, Op, ParamRange, OpId, OpKind, Outcome, PairingEvent, PairingStep, PeerAddr, RadioEvent, SchedKind, ServiceRef, Snapshot,
     ScanParams, MAX_LINKS,
 };
 use wrist_ble::Lost;
-use wrist_ble::policy::engine::{Core, Input, CENTRAL_RECORD, CONNECT_BUDGET, CONNECT_REFILL, REFUSALS};
+use wrist_ble::policy::engine::{Core, Input, CENTRAL_RECORD, CONNECT_BUDGET, CONNECT_REFILL, REFUSALS, TO_ALL, TO_ONE};
 use wrist_ble::policy::goals::{Goals, PhoneGoal, Power, ScanGoal, Want};
 use wrist_ble::policy::plan::Verdict;
 use wrist_ble::policy::peripheral::{attempt_window, Phase, Stage, StopReason, Then, GIVE_UP};
@@ -84,7 +84,7 @@ impl Bench {
         self.ids += 1;
         self.open.push((id, op));
         self.feed(Input::Submitted(Ok(id)));
-        if matches!(op, Op::Advertise(_) | Op::CancelConnect | Op::AnswerParamRequest(..) | Op::Scan(_)) {
+        if matches!(op, Op::Advertise(_) | Op::CancelConnect | Op::AnswerParamRequest(..) | Op::Scan(_) | Op::Bonds(_)) {
             self.end(|o| *o == op, Ok(Outcome::Done));
         }
     }
@@ -973,14 +973,35 @@ fn a_strap_is_kept_as_its_slots_kind() {
     assert_eq!(wrist_bluenrg2::shadow::kept_record(&watch.core, watch.core.goals(), 3 + MAX_PHONES, &mut out), (wrist_bluenrg2::shadow::record::CENTRALS[1], 0));
 }
 
-/// A peripheral not live has an empty record, which resumes nothing.
+/// A peripheral being set up has an empty record, which resumes nothing.
 #[test]
-fn a_strap_not_live_has_no_record_to_resume() {
+fn a_strap_being_set_up_has_no_record_to_resume() {
     let b = Bench::linked(Power::Battery, &HEART_RATE);
     let mut record = [0; CENTRAL_RECORD];
     assert_eq!(b.core.central_record(0, &mut record), 0);
     let mut b = Bench::new(Power::Battery, &HEART_RATE);
     assert!(!b.core.resume_central(b.now, 0, &[]));
+}
+
+/// A stopped search's record leaves a core that is seeking the peripheral stopped too, and for the
+/// same reason.
+#[test]
+fn a_stopped_search_resumed_from_its_record_stays_stopped() {
+    for why in [StopReason::NotFound, StopReason::KeptDropping, StopReason::Incompatible, StopReason::PairingFailed] {
+        let mut b = Bench::new(Power::Battery, &HEART_RATE);
+        b.core.state.peers[0].as_mut().unwrap().machine.stage = Stage::Stopped(why);
+        let mut record = [0; CENTRAL_RECORD];
+        let n = b.core.central_record(0, &mut record);
+        let mut b = Bench::new(Power::Battery, &HEART_RATE);
+        assert!(!b.core.resume_central(b.now, 0, &[4]));
+        assert!(!b.core.resume_central(b.now, 1, &record[..n]));
+        assert!(b.core.resume_central(b.now, 0, &record[..n]));
+        assert_eq!(b.stage(), Stage::Stopped(why));
+        b.snapshot(&[], false);
+        let before = b.ops.len();
+        b.run_to(120_000);
+        assert_eq!((b.stage(), b.ops[before..].iter().filter(|(_, op)| matches!(op, Op::Connect(..))).count()), (Stage::Stopped(why), 0));
+    }
 }
 
 #[test]
@@ -1971,4 +1992,183 @@ fn a_scan_lost_with_the_chip_or_its_events_is_not_run_again() {
     b.feed(Input::Started(id, Ok(INFO)));
     b.run_to(4_000);
     assert_eq!(b.scans().len(), 1, "{:?}", b.ops);
+}
+
+// --- Advertising in turns beside a chosen peripheral ---
+
+const ROUND: u64 = TO_ONE.0 as u64 + TO_ALL.0 as u64;
+const REPAID: u64 = CONNECT_REFILL.0 as u64;
+
+fn directed(op: &Op) -> bool {
+    matches!(op, Op::Advertise(Some(AdvParams { admits: Some(Admits::One(_)), .. })))
+}
+
+impl Bench {
+    /// Live, re-timed, and its connection repaid.
+    fn repaid(power: Power) -> Self {
+        let mut b = Self::live(power);
+        b.end(|op| matches!(op, Op::UpdateParams(..)), Ok(Outcome::Done));
+        b.read_to(REPAID);
+        b
+    }
+
+    fn workout(&mut self, on: bool) {
+        self.feed(Input::Goals(Goals { workout: on, ..*self.core.goals() }));
+    }
+
+    /// A bonded phone links, encrypts and leaves; when it left.
+    fn phone_visits(&mut self) -> u64 {
+        let phone = PeerAddr { kind: AddrKind::PUBLIC, addr: BdAddr::new([7, 9, 9, 9, 9, 0x40]) };
+        self.feed(Input::Bonds { kept: 1 });
+        self.event(RadioEvent::LinkUp { link: phone_link(), role: LeConnRole::Peripheral, peer: phone, params: None });
+        self.event(RadioEvent::Encryption { link: phone_link(), on: Ok(true) });
+        self.run_to(self.now.0 + 5_000);
+        self.ops.clear();
+        self.open.clear();
+        self.event(RadioEvent::LinkDown { link: phone_link(), reason: wrist_ble::Reason::REMOTE_USER_TERMINATED_CONN });
+        self.now.0
+    }
+
+    /// Runs to `ms`, the strap sending readings while it is live.
+    fn read_to(&mut self, ms: u64) {
+        while self.now.0 < ms {
+            self.run_to(ms.min(self.now.0 + 1_000));
+            if let Stage::Live { .. } = self.stage() {
+                self.reading(60);
+            }
+        }
+    }
+}
+
+/// From `left` on, the turns start on time at an interval of `slots`, and nothing else is asked.
+fn takes_turns(b: &mut Bench, left: u64, slots: u16) {
+    b.read_to(left + 3 * ROUND - 1);
+    let started: Vec<(u64, bool)> = b.ops.iter().filter_map(|(at, op)| match op {
+        Op::Advertise(Some(a)) => {
+            assert_eq!((a.interval.min().as_u16(), a.bonded_only()), (slots, true));
+            Some((at - left, directed(op)))
+        }
+        _ => None,
+    }).collect();
+    let one = u64::from(TO_ONE.0);
+    assert_eq!(started, [(0, true), (one, false), (ROUND, true), (ROUND + one, false), (2 * ROUND, true), (2 * ROUND + one, false)]);
+    assert_eq!(b.count(|op| !matches!(op, Op::Advertise(_))), 0, "{:?}", b.ops);
+    assert_eq!((b.core.counters.refused, b.core.counters.divergences), (0, 0));
+}
+
+#[test]
+fn a_stopped_peripheral_leaves_the_turns_as_with_none_chosen() {
+    for (power, slots) in [(Power::Cable, MENU.advertising[0]), (Power::Battery, MENU.advertising[2])].map(|(p, c)| (p, c.params.min().as_u16())) {
+        for workout in [false, true] {
+            let mut b = Bench::new(power, &HEART_RATE);
+            while !matches!(b.stage(), Stage::Stopped(_)) {
+                assert!(b.now.0 < 2 * u64::from(GIVE_UP.0), "{:?}", b.stage());
+                b.run_to(b.now.0 + 1_000);
+            }
+            b.workout(workout);
+            let left = b.phone_visits();
+            takes_turns(&mut b, left, slots);
+        }
+    }
+}
+
+#[test]
+fn a_live_peripheral_keeps_its_link_through_the_turns() {
+    for (power, slots) in [(Power::Cable, 792), (Power::Battery, 1_592)] {
+        let mut b = Bench::repaid(power);
+        let left = b.phone_visits();
+        takes_turns(&mut b, left, slots);
+        assert!(matches!(b.stage(), Stage::Live { .. }), "{:?}", b.stage());
+    }
+}
+
+/// A link that keeps dropping is not worked beside: the turns wait for its connection to be repaid.
+#[test]
+fn a_link_just_made_waits_for_the_turns() {
+    let mut b = Bench::repaid(Power::Battery);
+    let left = b.phone_visits();
+    b.read_to(left + ROUND + 4_000);
+    b.ops.clear();
+    b.lose();
+    let repaid = b.now.0 + REPAID;
+    b.found_quietly();
+    b.subscribed();
+    b.end(|op| matches!(op, Op::UpdateParams(..)), Ok(Outcome::Done));
+    b.read_to(repaid - 1);
+    assert_eq!((b.count(directed), b.core.takes_turns(b.now), b.next), (0, false, Some(Instant(repaid))), "{:?}", b.ops);
+    b.read_to(repaid + ROUND);
+    assert!(b.core.takes_turns(b.now) && b.count(directed) > 0, "{:?}", b.ops);
+}
+
+/// Each turn starts advertising anew, which a workout's readings are spared.
+#[test]
+fn a_workout_takes_no_turns_beside_a_live_peripheral() {
+    let mut b = Bench::repaid(Power::Battery);
+    b.workout(true);
+    let left = b.phone_visits();
+    b.read_to(left + 3 * ROUND);
+    assert_eq!(b.count(directed), 0, "{:?}", b.ops);
+    b.workout(false);
+    b.read_to(left + 4 * ROUND);
+    assert!(b.count(directed) > 0);
+    b.workout(true);
+    assert!(!b.core.state.radio.advertising.is_some_and(|a| matches!(a.admits, Some(Admits::One(_)))));
+}
+
+/// The step that ends the phone's turn seeks the peripheral too.
+#[test]
+fn a_link_lost_in_a_turn_ends_the_turns_until_it_is_live() {
+    for power in [Power::Cable, Power::Battery] {
+        let mut b = Bench::repaid(power);
+        let left = b.phone_visits();
+        b.read_to(left + ROUND + 4_000);
+        assert!(b.core.takes_turns(b.now) && b.last().is_some_and(|op| directed(&op)));
+        b.ops.clear();
+        b.lose();
+        let now = b.now.0;
+        let at = |i: usize| b.ops.get(i).copied();
+        assert_eq!(at(0), Some((now, Op::Advertise(None))));
+        assert!(matches!(at(1), Some((t, Op::Advertise(Some(a)))) if t == now && a.filters()), "{:?}", b.ops);
+        assert!(matches!(at(2), Some((t, Op::Connect(p, _))) if t == now && p == strap()), "{:?}", b.ops);
+        b.run_to(now + 3 * ROUND);
+        b.found_quietly();
+        assert_eq!(b.count(directed), 0, "{:?}", b.ops);
+        b.subscribed();
+        b.read_to(b.now.0 + 6 * REPAID);
+        assert!(b.count(directed) > 0, "{:?}", b.ops);
+    }
+}
+
+impl Bench {
+    /// Links at the next attempt to connect, and is left with nothing set up for a while.
+    fn found_quietly(&mut self) {
+        while !self.open.iter().any(|(_, op)| matches!(op, Op::Connect(..))) {
+            self.run_to(self.now.0 + 500);
+        }
+        self.connected();
+        let up = self.now.0;
+        self.run_to(up + 5_000);
+        assert!(matches!(self.stage(), Stage::Linked { .. }), "{:?}", self.stage());
+    }
+}
+
+#[test]
+fn directed_advertising_refused_beside_a_live_peripheral_leaves_its_link() {
+    for kind in [FailureKind::Busy, FailureKind::ModeExclusion, FailureKind::Schedule(SchedKind::LengthFailed), FailureKind::Unknown] {
+        let mut b = Bench::repaid(Power::Battery);
+        let left = b.phone_visits();
+        b.read_to(left + ROUND - 1);
+        b.now = Instant(left + ROUND);
+        let id = OpId(u16::MAX);
+        assert_eq!(b.core.step(b.now, Input::Tick).op, Some(Op::Advertise(None)));
+        b.core.step(b.now, Input::Submitted(Ok(id)));
+        assert!(b.core.step(b.now, Input::Radio(RadioEvent::Done(id, Ok(Outcome::Done)))).op.is_some_and(|op| directed(&op)));
+        b.ops.clear();
+        b.feed(Input::Submitted(Err(failure(kind))));
+        b.read_to(left + 4 * ROUND);
+        assert_eq!(b.count(directed), 0, "{kind:?}: {:?}", b.ops);
+        assert!(b.core.state.radio.advertising.is_some_and(|a| a.filters()), "{kind:?}");
+        assert!(matches!(b.stage(), Stage::Live { .. }), "{kind:?}: {:?}", b.stage());
+        assert_eq!((b.count(|op| !matches!(op, Op::Advertise(_))), b.core.counters.resets), (0, 0), "{kind:?}: {:?}", b.ops);
+    }
 }
