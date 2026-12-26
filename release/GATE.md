@@ -96,7 +96,7 @@ candidate's `app.bin`: install its `.ota` first, as in step 15.
 
 12. `.venv/bin/python tools/wrist-update.py gate-test.bin --no-reset`, then unplug. Hold
     Back until the watch restarts: the loader swaps `gate-test` in, and it starts on battery
-    with no computer to keep it. Once the face is back, Up shows about with `GATE-TEST`;
+    with no computer to keep it: sent over the cable, it leaves the radio off, as saved. Once the face is back, Up shows about with `GATE-TEST`;
     wait 30 s, then hold Back until it restarts again: the loader puts the previous image
     back. Plug in. `cmd version` shows `build_id`, not `gate-test`, and `boot` shows `state
     boot`.

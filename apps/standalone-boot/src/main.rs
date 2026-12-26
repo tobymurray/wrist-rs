@@ -1605,6 +1605,8 @@ async fn heartbeat(flash: &'static update::FlashMutex) -> ! {
                     }
                 }
                 update::KEPT.store(true, core::sync::atomic::Ordering::Release);
+                #[cfg(feature = "ble")]
+                ble::kept();
             }
         }
         uart.say(Heartbeat {

@@ -3,7 +3,8 @@
 //!
 //! The radio is off until `ble on`, the chip asleep out of reset (`rest`), and `ble off` turns it
 //! off again; the choice is kept
-//! in flash (`settings`), so an image that arrived over the air comes back with its radio on.
+//! in flash (`settings`). An image that arrived over the air comes back with its radio on even so,
+//! until it is kept and no central is linked (`wrist_logic::radio`).
 //! When on, the task resets the chip, gives it an address,
 //! brings up ST's GATT and GAP, and advertises as `UNA`.
 //!
@@ -106,6 +107,7 @@ use wrist_flash::vectors::Target;
 use wrist_logic::maybe::Maybe;
 use wrist_logic::cadence::Cadence;
 use wrist_logic::pages::KeyNotice;
+use wrist_logic::radio::{Switch, Way};
 use wrist_bluenrg2::wake::ble::restart::{self, Boot};
 use wrist_bluenrg2::wake::ble::{server, Lines, Outbox, Power, Radio, Sink, Write, Writes};
 
@@ -352,6 +354,11 @@ pub async fn proven_changed() {
     if !proven() {
         PROVEN_NOW.wait().await;
     }
+}
+
+/// The image is kept: a radio lent to the update may be due back.
+pub fn kept() {
+    WAKE.signal(());
 }
 
 struct OutSink;
@@ -964,12 +971,14 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
     let uart = Uart::best_effort();
     let mut rst = Output::new(pins.rst, Level::Low, Speed::Low);
     let mut changes = crate::power::changes();
-    let mut on = crate::settings::preferences().radio;
-    if on {
-        uart.write_line("[ble] on at boot: `ble on` was the last saved choice");
+    let mut switch = Switch::at_boot(crate::settings::preferences().radio, crate::update::unkept(flash));
+    match switch {
+        Switch::Off => {}
+        Switch::On => uart.write_line("[ble] on at boot: `ble on` was the last saved choice"),
+        Switch::Lent => uart.write_line("[ble] on at boot for the update that came over the air, until it is kept; the saved choice is off"),
     }
     let shadow = shadow(uart);
-    if !on {
+    if !switch.on() {
         // The core learns the strap kept only here, and the pages from its status.
         let now = now_ms();
         shadow.set_goals(now, shadow.goals());
@@ -980,7 +989,7 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
     // A sleeping chip that starts by itself is put back to sleep while the hour has room.
     let mut wakes = ResetBudget::WHOLE;
     loop {
-        while !on {
+        while !switch.on() {
             if let Some(sleep) = settle.take() {
                 let mut chip = chip(
                     (pins.spi.reborrow(), pins.sck.reborrow(), pins.miso.reborrow(), pins.mosi.reborrow()),
@@ -998,7 +1007,7 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
                 }
             };
             match select(REQUESTS.receive(), woke).await {
-                Either::First(request) => on = off_request(shadow, uart, request).await,
+                Either::First(request) => switch = Switch::chosen(off_request(shadow, uart, request).await),
                 Either::Second(()) => {
                     uart.write_line("[ble] off: the chip started by itself");
                     settle = Some(wakes.spend(now_ms()));
@@ -1008,11 +1017,13 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
         if !crate::modules::allowed(crate::modules::Slot::Link1) {
             uart.write_line("[ble] not started: link1 holds another module (`modules force link1` allows it)");
             picker::ended(true);
-            on = false;
+            switch = Switch::Off;
             continue;
         }
         ASLEEP.store(false, Ordering::Relaxed);
-        save_radio(true).await;
+        if switch == Switch::On {
+            save_radio(true).await;
+        }
         let mut link = Link::new(
             chip(
                 (pins.spi.reborrow(), pins.sck.reborrow(), pins.miso.reborrow(), pins.mosi.reborrow()),
@@ -1023,6 +1034,7 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
             uart,
             flash,
             &mut *shadow,
+            &mut switch,
         );
         // The core gave up on the chip: held in reset until it tries again, or is asked to.
         let served = link.start().await && link.serve(&mut changes).await;
@@ -1049,8 +1061,12 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
         ROOM.signal(());
         set_state(STATE_OFF);
         key_notice(KeyNotice::clear);
-        save_radio(false).await;
-        on = false;
+        if switch == Switch::Lent {
+            uart.write_line("[ble] off: the update is kept, and the saved choice is off");
+        } else {
+            save_radio(false).await;
+        }
+        switch = Switch::Off;
     }
 }
 
@@ -1169,6 +1185,7 @@ struct Link<'d> {
     /// The core's timing as the recorder last kept it.
     timing: Option<(goals::Power, bool)>,
     shadow: &'d mut Shadow<Said>,
+    switch: &'d mut Switch,
     /// `ble selftest` under way: it has the chip.
     test: Option<wrist_bluenrg2::selftest::Selftest<'static>>,
     /// `ble probe refuse`: the core's next command answered with this status, unsent.
@@ -1194,7 +1211,7 @@ struct Link<'d> {
 }
 
 impl<'d> Link<'d> {
-    fn new(chip: Chip<'d>, uart: Uart, flash: &'static FlashMutex, shadow: &'d mut Shadow<Said>) -> Self {
+    fn new(chip: Chip<'d>, uart: Uart, flash: &'static FlashMutex, shadow: &'d mut Shadow<Said>, switch: &'d mut Switch) -> Self {
         Self {
             chip,
             uart,
@@ -1222,6 +1239,7 @@ impl<'d> Link<'d> {
             status_log: StatusLog::NEW,
             timing: None,
             shadow,
+            switch,
             test: None,
             #[cfg(feature = "ble-probe")]
             refuse_next: None,
@@ -1260,9 +1278,9 @@ impl Seen {
 }
 
 impl Link<'_> {
-    /// Until `ble off` (true), or a restart the chip was not brought back from (false). Each pass
-    /// does what is due, then sleeps until the chip's IRQ, a request, [`WAKE`], a power change or
-    /// the earliest deadline.
+    /// Until `ble off` or a lent radio is due back (true), or a restart the chip was not brought
+    /// back from (false). Each pass does what is due, then sleeps until the chip's IRQ, a request,
+    /// [`WAKE`], a power change or the earliest deadline.
     async fn serve(&mut self, changes: &mut crate::power::Changes) -> bool {
         loop {
             if self.chip.restarted() && !self.recover().await {
@@ -1299,6 +1317,12 @@ impl Link<'_> {
             self.drive().await;
             self.scan_check();
             self.publish();
+            let state = self.shadow.state();
+            let in_use = state.phones.any() || state.pairing.until(self.shadow.now()).is_some();
+            if self.switch.due_back(crate::update::KEPT.load(Ordering::Acquire), in_use) {
+                self.let_go().await;
+                return true;
+            }
             let due = self.due();
             let timer = async {
                 match due {
@@ -1316,11 +1340,8 @@ impl Link<'_> {
             };
             match select4(REQUESTS.receive(), self.chip.wait_pending(), timer, select(WAKE.wait(), power_changed)).await {
                 Either4::First(Request::Off) => {
-                    pm5::off();
-                    if let Some(session) = self.transfer.take() {
-                        crate::update::abort(session);
-                    }
-                    let _ = self.submit(Op::Advertise(None)).await;
+                    *self.switch = Switch::chosen(false);
+                    self.let_go().await;
                     return true;
                 }
                 Either4::First(req) => self.request(req).await,
@@ -1333,6 +1354,23 @@ impl Link<'_> {
                 }
                 Either4::Third(()) | Either4::Fourth(_) => {}
             }
+        }
+    }
+
+    /// What the radio carries, ended before it goes off.
+    async fn let_go(&mut self) {
+        pm5::off();
+        if let Some(session) = self.transfer.take() {
+            crate::update::abort(session);
+        }
+        let _ = self.submit(Op::Advertise(None)).await;
+    }
+
+    /// The radio on by choice, where it may have been lent.
+    async fn choose_on(&mut self) {
+        if *self.switch == Switch::Lent {
+            *self.switch = Switch::chosen(true);
+            save_radio(true).await;
         }
     }
 
@@ -1368,7 +1406,10 @@ impl Link<'_> {
 
     async fn request(&mut self, req: Request) {
         match req {
-            Request::On => self.uart.write_line("[ble] already on"),
+            Request::On => {
+                self.choose_on().await;
+                self.uart.write_line("[ble] already on");
+            }
             Request::Off => {}
             Request::Version => self.version().await,
             Request::Answer(value, yes) => {
@@ -1406,7 +1447,13 @@ impl Link<'_> {
                 }
             }
             Request::Scan(seconds, duty) => self.scan_request(seconds, duty),
-            Request::PickerScan => self.picker_scan(),
+            Request::PickerScan => {
+                // As with the radio off, the rower's picker turns it on.
+                if picker::target() == Some(wrist_logic::pages::Target::Rower) {
+                    self.choose_on().await;
+                }
+                self.picker_scan();
+            }
             Request::PickerClosed => self.picker_closed(),
             #[cfg(feature = "ble-probe")]
             Request::Probe => self.probe().await,
@@ -1487,7 +1534,7 @@ impl Link<'_> {
                 // What queued while the mirror waited is stale; the result line must find room.
                 let missed = self.outbox.discard();
                 empty_out(|lines, held| lines.emptied(held || missed));
-                if let Err(why) = crate::update::finish_app(self.flash, session).await {
+                if let Err(why) = crate::update::finish_app(self.flash, session, Way::Air).await {
                     crate::update::say_error(Target::Application, why);
                 }
             }
@@ -1657,9 +1704,13 @@ impl Link<'_> {
                     let now = now_ms();
                     trace::push(now, record::RETRY, &[]);
                     self.shadow.retry_radio(now);
+                    self.choose_on().await;
                     return true;
                 }
-                Either::First(Request::Off) => return false,
+                Either::First(Request::Off) => {
+                    *self.switch = Switch::chosen(false);
+                    return false;
+                }
                 Either::First(Request::Status) => {
                     self.shadow.advance(now_ms());
                     write_status_line(self.uart, &self.shadow.status(now_ms()));
@@ -1844,8 +1895,8 @@ impl Link<'_> {
         self.run_line();
     }
 
-    /// A transfer starts here and opening pairing is refused; any other command goes to the
-    /// console's task.
+    /// A transfer or a revert starts here and opening pairing is refused; any other command goes
+    /// to the console's task.
     fn run_line(&mut self) {
         let (line, n) = core::mem::replace(&mut self.line, ([0; 192], 0));
         if n == 0 {
@@ -1854,6 +1905,9 @@ impl Link<'_> {
         // Opening pairing lets this line's own link go, and pairing needs the watch in hand.
         if line[..n].trim_ascii() == b"ble pairing open" {
             return self.uart.write_line("[ble] pairing not opened: not over the air; hold Select on the Bluetooth page, or use USB");
+        }
+        if line[..n].trim_ascii() == b"update revert" {
+            return crate::update::REVERT.signal(Way::Air);
         }
         match Transfer::read(&line[..n]) {
             Some(Transfer { target: Target::Application, len, crc }) => self.start_transfer(len, crc),

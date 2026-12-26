@@ -52,6 +52,7 @@ const SRC_LSE: u8 = 1;
 const SRC_LSI: u8 = 2;
 
 use wrist_logic::time::alarms::{Checked, Minute};
+use wrist_logic::radio::Way;
 use wrist_logic::time::backup::{self, Flags, Reference};
 pub use wrist_logic::time::zone::{Change, Zone};
 pub use wrist_logic::time::{civil_of_seconds, parse_civil, seconds_of, Civil};
@@ -468,7 +469,24 @@ fn set_bkp(n: u32, v: u32) {
 
 pub fn note_set(source: Source, local: Civil) {
     set_bkp(backup::LAST_SET_AT, u32::try_from(seconds_of(local)).unwrap_or(0));
-    set_bkp(backup::FLAGS, Flags { source: source as u8 }.encode());
+    set_bkp(backup::FLAGS, Flags { source: source as u8, ..flags() }.encode());
+}
+
+fn flags() -> Flags {
+    Flags::decode(bkp(backup::FLAGS)).unwrap_or_default()
+}
+
+/// Which way an update about to be marked came, for the image it starts.
+pub fn note_way(way: Way) {
+    set_bkp(backup::FLAGS, Flags { over_air: way == Way::Air, ..flags() }.encode());
+}
+
+/// Which way the update this image started from came, once: the note is cleared.
+#[cfg(feature = "ble")]
+pub fn take_way() -> Way {
+    let way = if flags().over_air { Way::Air } else { Way::Cable };
+    note_way(Way::Cable);
+    way
 }
 
 /// Who last set the calendar, and to what.

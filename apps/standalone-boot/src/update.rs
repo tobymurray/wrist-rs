@@ -18,6 +18,7 @@ use embassy_time::Timer;
 use static_cell::StaticCell;
 use wrist_flash::update::{Line, Refused, Said};
 use wrist_flash::vectors::Target;
+use wrist_logic::radio::Way;
 
 use embassy_usb::class::cdc_acm::device::Receiver;
 
@@ -64,6 +65,13 @@ pub fn just_updated(flash: &'static FlashMutex) -> bool {
     let config = FirmwareUpdaterConfig::from_linkerfile_blocking(&flash.dfu, &flash.bank1);
     let mut state = BlockingFirmwareState::from_config(config, &mut aligned.0);
     matches!(state.get_state(), Ok(State::Swap))
+}
+
+/// How the update this image is came, while it is not kept; asked once a boot.
+#[cfg(feature = "ble")]
+pub fn unkept(flash: &'static FlashMutex) -> Option<Way> {
+    let way = crate::rtc::take_way();
+    just_updated(flash).then_some(way)
 }
 
 /// Whether the loader that started this image keeps dfu and state where this image does.
@@ -273,11 +281,11 @@ pub fn app_update_allowed(flash: &'static FlashMutex) -> Result<(), Refused> {
     }
 }
 
-pub async fn finish_app(flash: &'static FlashMutex, s: Session) -> Result<(), &'static str> {
+pub async fn finish_app(flash: &'static FlashMutex, s: Session, way: Way) -> Result<(), &'static str> {
     let image = verify(&s).await?;
     crate::console::quiet(true);
     Timer::after_millis(200).await;
-    let result = write_and_mark(flash, image, s.crc);
+    let result = write_and_mark(flash, image, s.crc, way);
     crate::console::quiet(false);
     result?;
     say(s.target, Said::Ok { len: u32::try_from(s.len).unwrap_or(u32::MAX), crc: s.crc });
@@ -321,7 +329,7 @@ pub async fn receive<'d>(
         abort(s);
         return Err(why);
     }
-    finish_app(flash, s).await
+    finish_app(flash, s, Way::Cable).await
 }
 
 pub async fn receive_loader<'d>(
@@ -381,7 +389,7 @@ fn write_loader(flash: &'static FlashMutex, image: &[u8], crc: u32) -> Result<()
     })
 }
 
-fn write_and_mark(flash: &'static FlashMutex, image: &[u8], crc: u32) -> Result<(), &'static str> {
+fn write_and_mark(flash: &'static FlashMutex, image: &[u8], crc: u32, way: Way) -> Result<(), &'static str> {
     const CHUNK: usize = 2048;
     let mut aligned = AlignedBuffer([0; WRITE_SIZE]);
     let config = FirmwareUpdaterConfig::from_linkerfile_blocking(&flash.dfu, &flash.bank1);
@@ -414,19 +422,21 @@ fn write_and_mark(flash: &'static FlashMutex, image: &[u8], crc: u32) -> Result<
     if !hasher != crc {
         return Err("flash read-back does not match; nothing marked");
     }
+    crate::rtc::note_way(way);
     updater
         .mark_updated()
         .map_err(|_| "could not mark the swap")
 }
 
-pub static REVERT: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// Asked for, and which way.
+pub static REVERT: Signal<CriticalSectionRawMutex, Way> = Signal::new();
 
 /// Puts back the image the last kept update replaced, as an update of its own.
 #[embassy_executor::task]
 pub async fn revert_task(flash: &'static FlashMutex) -> ! {
     loop {
-        REVERT.wait().await;
-        if let Err(why) = revert(flash).await {
+        let way = REVERT.wait().await;
+        if let Err(why) = revert(flash, way).await {
             let uart = Uart::best_effort();
             uart.write_str("[update] revert: ");
             uart.write_line(why);
@@ -437,18 +447,18 @@ pub async fn revert_task(flash: &'static FlashMutex) -> ! {
 /// Set after this image's mark as booted, which would undo a revert marked before it.
 pub static KEPT: AtomicBool = AtomicBool::new(false);
 
-async fn revert(flash: &'static FlashMutex) -> Result<(), &'static str> {
+async fn revert(flash: &'static FlashMutex, way: Way) -> Result<(), &'static str> {
     if !KEPT.load(Ordering::Acquire) {
         return Err("wait for [boot] marked booted, about 15 s after a start, then retry");
     }
     app_update_allowed(flash)?;
     claim_staging()?;
-    let result = revert_staged(flash).await;
+    let result = revert_staged(flash, way).await;
     release();
     result
 }
 
-async fn revert_staged(flash: &'static FlashMutex) -> Result<(), &'static str> {
+async fn revert_staged(flash: &'static FlashMutex, way: Way) -> Result<(), &'static str> {
     use wrist_flash::layout::{bank2, Bank2};
     use wrist_flash::plan::PAGE_SIZE;
     use wrist_flash::previous::{at_running_len, image_in, replaced, used_after, Refusal};
@@ -493,7 +503,7 @@ async fn revert_staged(flash: &'static FlashMutex) -> Result<(), &'static str> {
     uart.write_line("; console pauses while flash is written");
     crate::console::quiet(true);
     Timer::after_millis(200).await;
-    let result = write_and_mark(flash, image, crc);
+    let result = write_and_mark(flash, image, crc, way);
     crate::console::quiet(false);
     result?;
     uart.write_str("[update] revert ok ");

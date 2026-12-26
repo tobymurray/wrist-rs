@@ -14,10 +14,11 @@ fn every_register_written_is_one_stock_never_touches() {
 
 #[test]
 fn flags_read_only_a_tagged_word() {
-    for f in [Flags::default(), Flags { source: 1 }, Flags { source: 2 }] {
+    for f in [0, 1, 2].into_iter().flat_map(|source| [false, true].map(|over_air| Flags { source, over_air })) {
         assert_eq!(Flags::decode(f.encode()), Some(f));
     }
-    assert_eq!(Flags::decode(Flags { source: 1 }.encode() ^ 1 << 28), None);
+    assert_eq!(Flags::decode(Flags { source: 1, over_air: true }.encode() ^ 1 << 28), None);
+    assert_eq!(Flags::decode(0x5700_0010), Some(Flags { source: 1, over_air: false }));
     assert_eq!(Flags::decode(0), None);
     assert_eq!(Flags::decode(0x424C_0001), None);
 }
