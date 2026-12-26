@@ -1754,7 +1754,6 @@ impl Link<'_> {
         Instant::from_ticks(self.sync.next_at(self.shadow.state(), self.sync_answered.as_ticks(), CONSOLE_PACE.as_ticks(), POOL_WAIT.as_ticks()))
     }
 
-    /// The sync sessions' frames to their phones, while the chip takes them.
     /// File requests handed to [`files::serve`] and its answers handed back, each as there is room.
     fn files_tick(&mut self) {
         while let Ok((ticket, answer)) = files::ANSWERED.try_receive() {
@@ -1771,6 +1770,7 @@ impl Link<'_> {
         }
     }
 
+    /// The sync sessions' frames to their phones, while the chip takes them.
     async fn sync_tick(&mut self) {
         if self.transfer().quiet() || Instant::now() < self.sync_at() {
             return;
