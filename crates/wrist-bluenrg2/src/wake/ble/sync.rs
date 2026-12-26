@@ -5,8 +5,8 @@ use heapless::String;
 use wrist_ble::policy::phone::{Slot, MAX_PHONES};
 use wrist_ble::policy::State;
 use wrist_ble::{Cccd, ConnHandle, Instant, RadioEvent};
-use wrist_sync_proto::link::{Discarded, Request, Serves, Watch};
-use wrist_sync_proto::{ErrorCode, Pong};
+use wrist_sync_proto::link::{Answer, Discarded, ReplyTo, Request, Serves, Watch};
+use wrist_sync_proto::{AckFile, ErrorCode, FileAcked, FileChunk, FileList, ListFiles, Pong, ReadFile};
 
 use super::server::{CONTROL, EVENTS};
 use crate::driver::Unanswered;
@@ -29,36 +29,65 @@ enum Last {
     Refused { slot: Slot, link: Tag, pool: bool },
 }
 
+/// A request for the firmware to answer through [`Sessions::reply`].
+#[derive(Debug, PartialEq)]
+#[must_use = "a request not answered leaves the phone waiting"]
+pub enum FileRequest {
+    List(ReplyTo<FileList>, ListFiles),
+    Read(ReplyTo<FileChunk>, ReadFile),
+    Ack(ReplyTo<FileAcked>, AckFile),
+}
+
+/// A file request's way through the firmware.
+enum Asked {
+    None,
+    Waiting(FileRequest),
+    Taken,
+}
+
 struct Session {
     link: Tag,
     watch: Watch,
     subscribed: bool,
+    /// One at a time, the rest left in `watch`'s queue in order.
+    asked: Asked,
 }
 
 impl Session {
     fn answer(&mut self) {
-        while let Some(request) = self.watch.next_request() {
+        while matches!(self.asked, Asked::None) {
+            let Some(request) = self.watch.next_request() else { return };
             match request {
                 // Full only for a phone past `wrist_sync_proto::link::QUEUE` requests unanswered.
                 Request::Ping(to) => {
                     let _ = self.watch.reply(to, Ok(Pong {}));
                 }
-                // None comes: the session serves no files.
-                other => {
-                    let _ = self.watch.refuse(other, ErrorCode::Unsupported);
-                }
+                Request::ListFiles(to, r) => self.asked = Asked::Waiting(FileRequest::List(to, r)),
+                Request::ReadFile(to, r) => self.asked = Asked::Waiting(FileRequest::Read(to, r)),
+                Request::AckFile(to, r) => self.asked = Asked::Waiting(FileRequest::Ack(to, r)),
             }
         }
     }
 }
 
+/// Whose a request from [`Sessions::take`] is, for [`Sessions::reply`].
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "a request not answered leaves the phone waiting"]
+pub struct Ticket {
+    slot: Slot,
+    link: Tag,
+}
+
 /// The sync sessions of the phone links that have used the service since they came up.
 pub struct Sessions {
     firmware: String<64>,
+    serves: Serves,
     by_slot: [Option<Session>; MAX_PHONES],
     last: Last,
     /// The slot asked first for the next frame, so that neither phone holds the other off.
     turn: usize,
+    /// As `turn`, for [`Sessions::take`].
+    asks_turn: usize,
     out: [u8; NOTIFY_MAX_VALUE],
 }
 
@@ -69,12 +98,13 @@ pub struct Frame<'a> {
 }
 
 impl Sessions {
-    /// Sessions that report `firmware`, cut to what a Hello reply holds.
+    /// Sessions that report `firmware`, cut to what a Hello reply holds, and serve what `serves`
+    /// says through [`Sessions::take`].
     #[must_use]
-    pub fn new(firmware: &str) -> Self {
+    pub fn new(firmware: &str, serves: Serves) -> Self {
         let mut version = String::new();
         let _ = version.push_str(&firmware[..firmware.floor_char_boundary(version.capacity())]);
-        Self { firmware: version, by_slot: [const { None }; MAX_PHONES], last: Last::Idle, turn: 0, out: [0; NOTIFY_MAX_VALUE] }
+        Self { firmware: version, serves, by_slot: [const { None }; MAX_PHONES], last: Last::Idle, turn: 0, asks_turn: 0, out: [0; NOTIFY_MAX_VALUE] }
     }
 
     /// Ends the sessions whose links `state` no longer holds.
@@ -97,8 +127,8 @@ impl Sessions {
             _ => return,
         };
         let Some((slot, tag)) = state.phones.slot(link).and_then(|slot| Some((slot, held(state, slot)?))) else { return };
-        let firmware = &self.firmware;
-        let s = self.by_slot[slot.index()].get_or_insert_with(|| Session { link: tag, watch: Watch::new(firmware.clone(), Serves::default()), subscribed: false });
+        let (firmware, serves) = (&self.firmware, self.serves);
+        let s = self.by_slot[slot.index()].get_or_insert_with(|| Session { link: tag, watch: Watch::new(firmware.clone(), serves), subscribed: false, asked: Asked::None });
         match used {
             Ok(write) => {
                 s.watch.receive(write, |d| discarded(&d));
@@ -106,6 +136,28 @@ impl Sessions {
             }
             Err(on) => s.subscribed = on,
         }
+    }
+
+    /// The oldest file request of a phone with none being answered, until [`Sessions::reply`]
+    /// answers it.
+    pub fn take(&mut self, state: &State) -> Option<(Ticket, FileRequest)> {
+        self.follow(state);
+        let slot = (0..MAX_PHONES).map(|i| Slot::ALL[(self.asks_turn + i) % MAX_PHONES]).find(|slot| self.by_slot[slot.index()].as_ref().is_some_and(|s| matches!(s.asked, Asked::Waiting(_))))?;
+        self.asks_turn = slot.index() + 1;
+        let s = self.by_slot[slot.index()].as_mut()?;
+        let Asked::Waiting(request) = core::mem::replace(&mut s.asked, Asked::Taken) else { return None };
+        Some((Ticket { slot, link: s.link }, request))
+    }
+
+    /// Answers the request [`Sessions::take`] gave with `ticket`; nothing if its session has ended.
+    #[allow(clippy::needless_pass_by_value, reason = "taken, so that each answers once")]
+    pub fn reply<T: Answer>(&mut self, state: &State, ticket: Ticket, to: ReplyTo<T>, answer: Result<T, ErrorCode>) {
+        self.follow(state);
+        let Some(s) = self.by_slot[ticket.slot.index()].as_mut().filter(|s| s.link == ticket.link) else { return };
+        // Full only for a phone past `wrist_sync_proto::link::QUEUE` requests unanswered.
+        let _ = s.watch.reply(to, answer);
+        s.asked = Asked::None;
+        s.answer();
     }
 
     /// Whether a subscribed phone has a frame waiting.
