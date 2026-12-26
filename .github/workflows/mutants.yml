@@ -73,16 +73,14 @@ jobs:
       - name: Mutate the workout log's changed lines
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-          CARGO_PROFILE_MUTANTS_OPT_LEVEL: 1
         run: |
           set -euo pipefail
           git diff "$BASE"...HEAD > "$RUNNER_TEMP/diff"
           cargo mutants --cargo-arg=--locked --in-diff "$RUNNER_TEMP/diff" -p wrist-workout --test-package wrist-workout --timeout 300 --shard "$SHARD" --sharding round-robin -o "$RUNNER_TEMP/workout"
-      # The display's own tests judge it, built as the workout log's are.
+      # The display's own tests judge it.
       - name: Mutate the display's changed lines
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-          CARGO_PROFILE_MUTANTS_OPT_LEVEL: 1
         run: |
           set -euo pipefail
           git diff "$BASE"...HEAD > "$RUNNER_TEMP/diff"

@@ -360,15 +360,16 @@ def main():
         if not a.skip_checks:
             execute('cargo', 'clippy', '--locked', '--release', *firmware_build.feature_args(app), '--', '-D', 'warnings',
                     cwd=ROOT/'apps'/app, env=app_env)
+            if app == 'standalone-boot':
+                # The image with no features and with all of them stays clean too, whatever the
+                # release pins; the release ID is not theirs.
+                lint_env = {k: v for k, v in app_env.items() if k != 'WRIST_RELEASE_BUILD_ID'}
+                for features in [[], ['--all-features']]:
+                    execute('cargo', 'clippy', '--locked', '--release', *features, '--', '-D', 'warnings',
+                            cwd=ROOT/'apps'/app, env=lint_env)
         validate_elf(elf, *(layout()[0] if bin_name == 'loader' else layout()[1]))
         copy(elf, debug / (bin_name + '.elf'))
         copy(map_path, debug / (bin_name + '.map'))
-    if not a.skip_checks:
-        # The image with no features and with all of them stays clean too, whatever the release
-        # pins; the release ID is not theirs.
-        for features in [[], ['--all-features']]:
-            execute('cargo', 'clippy', '--locked', '--release', *features, '--', '-D', 'warnings',
-                    cwd=ROOT/'apps'/'standalone-boot', env={k: v for k, v in env.items() if k != 'WRIST_RELEASE_BUILD_ID'})
     image = debug / 'image.bin'
     firmware_build.combine(execute, env, user / 'loader.bin', user / 'app.bin', image)
     crc = validate_image((user/'loader.bin').read_bytes(), (user/'app.bin').read_bytes(), image.read_bytes())

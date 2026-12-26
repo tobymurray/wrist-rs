@@ -22,9 +22,6 @@ jobs:
     if: github.ref_type != 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      # Not in Cargo.toml, which the build ID hashes.
-      CARGO_PROFILE_TEST_OPT_LEVEL: 1
     steps:
       - uses: actions/checkout@v7
         with:
@@ -155,25 +152,21 @@ jobs:
           sparse-checkout: una-bootloader/Software/Keys
           persist-credentials: false
           path: kernel
-      # One cache: the three target directories and Cargo's downloads (CARGO_HOME without bin/
-      # or the unpacked sources). Only main saves it, once for each set of inputs, so a pull
-      # request reads main's and never pushes it out of the repository's 10 GB. A tag builds
-      # cold: nothing from an earlier build reaches a release.
-      - name: Restore the build cache
+      # CARGO_HOME without bin/ or the unpacked sources. Only main saves it, once for each set of
+      # lock files, so a pull request reads main's. A tag builds cold: nothing from an earlier
+      # build reaches a release.
+      - name: Restore Cargo's downloads
         id: cache
         if: github.ref_type != 'tag'
         uses: actions/cache/restore@v6
         with:
           path: |
-            source/target
-            source/apps/standalone-boot/target
-            source/apps/wrist-loader/target
             cargo-home/registry/index
             cargo-home/registry/cache
             cargo-home/git/db
-          key: firmware-v2-${{ runner.os }}-${{ hashFiles('source/Cargo.lock', 'source/apps/standalone-boot/Cargo.lock', 'source/apps/wrist-loader/Cargo.lock', 'source/release/Dockerfile', 'source/release/toolchain.json') }}
+          key: firmware-v3-${{ runner.os }}-${{ hashFiles('source/Cargo.lock', 'source/apps/standalone-boot/Cargo.lock', 'source/apps/wrist-loader/Cargo.lock') }}
           restore-keys: |
-            firmware-v2-${{ runner.os }}-
+            firmware-v3-${{ runner.os }}-
       - name: Build, lint, test and package in the pinned build image
         env:
           REF_TYPE: ${{ github.ref_type }}
@@ -188,18 +181,11 @@ jobs:
           if [ "$EVENT" = pull_request ]; then extra=(--skip-checks); fi
           python3 source/tools/release-docker.py --kernel "$PWD/kernel" --out "$RUNNER_TEMP/firmware" --version "$version" \
             --cargo-home "$PWD/cargo-home" "${extra[@]}"
-      # Incremental state is redone for every change, so it is not kept.
-      - name: Trim the build cache
-        if: steps.cache.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: rm -rf source/target/debug/incremental
-      - name: Save the build cache
+      - name: Save Cargo's downloads
         if: steps.cache.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v6
         with:
           path: |
-            source/target
-            source/apps/standalone-boot/target
-            source/apps/wrist-loader/target
             cargo-home/registry/index
             cargo-home/registry/cache
             cargo-home/git/db
