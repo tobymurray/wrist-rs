@@ -21,7 +21,7 @@ static WRITER: Mutex<ThreadModeRawMutex, ()> = Mutex::new(());
 pub fn mount(uart: Uart) {
     crate::flash::invalidate_icache();
     let mut flash = SETTINGS;
-    let store = Store::recover(&mut flash);
+    let store = Store::recover(&mut flash, Preferences { radio: crate::rtc::radio_noted(), ..Preferences::default() });
     uart.write_str("[settings] ");
     match store.selected() {
         Some(s) => {
@@ -37,20 +37,30 @@ pub fn mount(uart: Uart) {
     uart.write_str("; damaged slots ");
     uart.write_u32(u32::from(store.damaged()));
     uart.write_line("");
+    crate::rtc::note_radio(store.value().radio);
     apply(store.value().wear);
     STORE.lock(|s| s.replace(Maybe::Full(store)));
 }
 
+/// The radio as noted, which is newer than its record where a save failed.
 #[must_use]
 pub fn preferences() -> Preferences {
-    STORE.lock(|s| s.borrow().as_ref().map(Store::value)).unwrap_or_default()
+    let saved = STORE.lock(|s| s.borrow().as_ref().map(Store::value)).unwrap_or_default();
+    Preferences { radio: crate::rtc::radio_noted(), ..saved }
 }
 
-/// Reports a failure; the value changes only once its record reads back.
+/// Writes what recovery did not read, once the image is kept: a new format's first record erases
+/// the ones the image before it reads.
+pub async fn settle(uart: Uart) {
+    change(|_| {}, uart).await;
+}
+
+/// Reports a failure; all but the radio change only once the record reads back.
 pub async fn change(f: impl FnOnce(&mut Preferences), uart: Uart) {
     let _writer = WRITER.lock().await;
     let mut value = preferences();
     f(&mut value);
+    crate::rtc::note_radio(value.radio);
     let Some(mut write) = STORE.lock(|s| s.borrow_mut().as_mut().and_then(|s| s.begin(value))) else { return };
     let mut flash = SETTINGS;
     let mut longest_us = 0;

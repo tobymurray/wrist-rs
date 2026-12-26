@@ -107,9 +107,9 @@ pub enum Error<E> {
 }
 
 impl Store {
-    /// The newest readable record of this version, or defaults; writes nothing.
-    pub fn recover<F: Flash>(flash: &mut F) -> Self {
-        let mut s = Self { value: Preferences::default(), journal: Journal::new() };
+    /// The newest readable record of this version, or `otherwise`; writes nothing.
+    pub fn recover<F: Flash>(flash: &mut F, otherwise: Preferences) -> Self {
+        let mut s = Self { value: otherwise, journal: Journal::new() };
         for page in 0..2 {
             for slot in 0..SLOTS {
                 let read = read_record(flash, page, slot);
@@ -144,9 +144,10 @@ impl Store {
         self.journal.damaged()
     }
 
-    /// `None` when flash is known to hold the value already.
+    /// `None` when flash is known to hold the value already, or nothing where it is the default.
     pub fn begin(&mut self, value: Preferences) -> Option<Write> {
-        if value == self.value && self.journal.settled() {
+        let held = self.journal.selected().is_some() || value == Preferences::default();
+        if value == self.value && held && self.journal.settled() {
             return None;
         }
         let writing = self.journal.begin(RECORD_QUADS);

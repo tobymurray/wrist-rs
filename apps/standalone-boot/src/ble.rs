@@ -2,8 +2,8 @@
 //! application updates over the air, for a bonded central only (`ble` feature).
 //!
 //! The radio is off until `ble on`, the chip asleep out of reset (`rest`), and `ble off` turns it
-//! off again; the choice is kept
-//! in flash (`settings`), so an image that arrived over the air comes back with its radio on.
+//! off again; the choice is kept in flash (`settings`) and noted for an image that cannot read
+//! that (`rtc::note_radio`), so one that arrived over the air comes back with its radio on.
 //! When on, the task resets the chip, gives it an address,
 //! brings up ST's GATT and GAP, and advertises as `UNA`.
 //!
@@ -1012,7 +1012,10 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
             continue;
         }
         ASLEEP.store(false, Ordering::Relaxed);
-        save_radio(true).await;
+        // Before that, a save could erase what the image before this one reads.
+        if crate::update::KEPT.load(Ordering::Acquire) || !crate::settings::preferences().radio {
+            save_radio(true).await;
+        }
         let mut link = Link::new(
             chip(
                 (pins.spi.reborrow(), pins.sck.reborrow(), pins.miso.reborrow(), pins.mosi.reborrow()),

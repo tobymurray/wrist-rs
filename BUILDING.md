@@ -194,7 +194,8 @@ cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 host.raw
 A `--features ble` image keeps the radio off until `ble on` on the console; `ble off`
 turns it off again. That choice, the chosen strap and the alarms are kept in flash
 ([wrist-settings](crates/wrist-settings/README.md)); a power reset clears the clock and the
-zone. The console answers over the air only to a
+zone. The radio's choice is also noted in a backup register, so it holds through an update that
+changes the settings' format, unless a power reset comes first. The console answers over the air only to a
 bonded computer, over an encrypted link, and takes application updates but never the
 loader. On battery the radio advertises about once a second, or as on the cable while
 pairing is open, and keeps an idle link slow; `ble profile battery|cable|auto` forces one

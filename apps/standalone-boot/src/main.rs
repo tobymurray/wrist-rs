@@ -1598,6 +1598,7 @@ async fn heartbeat(flash: &'static update::FlashMutex) -> ! {
                         uart.write_str("[boot] marked booted; state was ");
                         uart.write_str(was);
                         uart.write_line(via);
+                        settings::settle(uart).await;
                     }
                     Err(why) => {
                         uart.write_str("[boot] could not mark booted: ");

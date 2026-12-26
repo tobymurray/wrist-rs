@@ -468,7 +468,21 @@ fn set_bkp(n: u32, v: u32) {
 
 pub fn note_set(source: Source, local: Civil) {
     set_bkp(backup::LAST_SET_AT, u32::try_from(seconds_of(local)).unwrap_or(0));
-    set_bkp(backup::FLAGS, Flags { source: source as u8 }.encode());
+    set_bkp(backup::FLAGS, Flags { source: source as u8, ..flags() }.encode());
+}
+
+fn flags() -> Flags {
+    Flags::decode(bkp(backup::FLAGS)).unwrap_or_default()
+}
+
+/// The radio's choice, for an image that cannot read this one's settings.
+pub fn note_radio(on: bool) {
+    set_bkp(backup::FLAGS, Flags { radio: on, ..flags() }.encode());
+}
+
+#[must_use]
+pub fn radio_noted() -> bool {
+    flags().radio
 }
 
 /// Who last set the calendar, and to what.
