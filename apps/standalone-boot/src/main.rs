@@ -338,21 +338,13 @@ fn main() -> ! {
     uart.write_line("    hold any button ~10 s to reset into the bootloader");
     uart.flush();
 
-    let hse_ok = unsafe { start_hse(HSE_POLLS_4MHZ) };
-    uart.write_str("[8] HSE 16 MHz crystal ");
-    uart.write_line(if hse_ok {
-        "ready"
-    } else {
-        "DID NOT START; no USB this boot"
-    });
-    uart.flush();
     if !backup_domain_as_measured(unsafe { read32(RCC_BDCR) }) {
         uart.write_str("[8b] LSE not running as measured; LSE in bypass and the RTC started: ");
         uart.write_line(rtc::prepare(measured_hz / 1000).unwrap_or_else(|why| why));
         uart.flush();
     }
     let mut config = embassy_stm32::Config::default();
-    config.rcc = rcc_config(hse_ok);
+    config.rcc = rcc_config(false);
     config.enable_debug_during_sleep = false;
     config.min_stop_pause = Duration::from_micros(200);
     // The vendor bootloader leaves it on. A Stop exit would start it again and wait for it, for
@@ -417,7 +409,7 @@ fn main() -> ! {
     modules::read_at_boot(modules::Slot::Link2, &mut sensor_bus, uart);
     uart.flush();
 
-    let usb = usb_console(uart, hse_ok, p.USB_OTG_HS, p.PA12, p.PA11, p.RCC);
+    let (usb, usb_up) = usb_console(uart, p.USB_OTG_HS, p.PA12, p.PA11, p.RCC);
     let flash = update::init(p.FLASH);
     uart.write_str("[12] flash shared; loader state ");
     uart.write_str(update::state_name(flash));
@@ -477,9 +469,7 @@ fn main() -> ! {
             usart: p.USART2, tx: p.PA2, rx: p.PA3, en: gnss_en, wake: gnss_wake,
             tx_dma: p.GPDMA1_CH4, rx_dma: p.GPDMA1_CH5,
         }).unwrap());
-        if let Some(pins) = usb {
-            tasks.usb.spawn(console::service(pins, flash).unwrap());
-        }
+        tasks.usb.spawn(console::service(usb, usb_up, flash).unwrap());
         tasks.console.spawn(console::commands(flash).unwrap());
         #[cfg(feature = "ble")]
         tasks.ble.spawn(
@@ -602,37 +592,27 @@ fn lse_reaches_peripherals(ls: &rcc::LsConfig) -> bool {
     ls.lse.as_ref().is_some_and(|l| l.peripherals_clocked) && unsafe { read32(RCC_BDCR) } & ready == ready
 }
 
-/// `None`, with the reason on the UART, if the crystal or the USB supplies did
-/// not come up.
+/// Whether the USB block is up, with the reason on the UART if not.
 fn usb_console(
     uart: Uart,
-    hse_ok: bool,
     otg: Peri<'static, peripherals::USB_OTG_HS>,
     dp: Peri<'static, peripherals::PA12>,
     dm: Peri<'static, peripherals::PA11>,
-    rcc: Peri<'static, peripherals::RCC>,
-) -> Option<console::Pins> {
+    mut rcc: Peri<'static, peripherals::RCC>,
+) -> (console::Pins, bool) {
     usblog::install();
-    let power = if hse_ok {
-        unsafe { usb_power_ready() }
-    } else {
-        Err("no crystal, no USB")
-    };
-    let parts = match power {
-        Ok(()) => {
-            uart.write_line(
-                "[11] USB supplies up (VDDUSBRDY, USBBOOSTRDY); CDC console service on OTG_HS (PA11/PA12)",
-            );
-            Some(console::Pins { otg, dp, dm, rcc })
-        }
+    let power = console::usb_block_on(&mut rcc);
+    match power {
+        Ok(()) => uart.write_line(
+            "[11] USB supplies up (VDDUSBRDY, USBBOOSTRDY); CDC console service on OTG_HS (PA11/PA12)",
+        ),
         Err(why) => {
-            uart.write_str("[11] USB skipped: ");
+            uart.write_str("[11] USB off: ");
             uart.write_line(why);
-            None
         }
-    };
+    }
     uart.flush();
-    parts
+    (console::Pins { otg, dp, dm, rcc }, power.is_ok())
 }
 
 /// The `OTG_HS` supplies up within bounded waits (RM0456 10.7.12); the error
@@ -669,9 +649,8 @@ pub(crate) unsafe fn usb_power_off() {
     modify32(PWR_SVMCR, PWR_SVMCR_USV | PWR_SVMCR_UVMEN, 0);
 }
 
-/// [`start_hse`]'s 20 ms, in polls at each core clock.
-pub(crate) const HSE_POLLS_4MHZ: u32 = 20_000;
-pub(crate) const HSE_POLLS_48MHZ: u32 = HSE_POLLS_4MHZ * (busy::CORE_HZ / PCLK1_HZ);
+/// [`start_hse`]'s 20 ms in polls at the core clock `rcc_config` sets: 20 000 at 4 MHz.
+pub(crate) const HSE_POLLS: u32 = 20_000 * (busy::CORE_HZ / PCLK1_HZ);
 
 /// False, with `HSEON` cleared again, if `HSERDY` did not set within `polls`
 /// (RM0456 11.8.1).

@@ -63,7 +63,15 @@ pub fn changes() -> Changes {
 }
 
 pub async fn wait_while_on_battery(changes: &mut Changes) {
-    while on_battery() {
+    wait_until(changes, false).await;
+}
+
+pub async fn wait_until_on_battery(changes: &mut Changes) {
+    wait_until(changes, true).await;
+}
+
+async fn wait_until(changes: &mut Changes, battery: bool) {
+    while on_battery() != battery {
         match changes {
             Some(rx) => {
                 rx.changed().await;
