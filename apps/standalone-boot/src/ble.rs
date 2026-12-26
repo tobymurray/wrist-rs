@@ -1756,13 +1756,8 @@ impl Link<'_> {
 
     /// File requests handed to [`files::serve`] and its answers handed back, each as there is room.
     fn files_tick(&mut self) {
-        while let Ok((ticket, answer)) = files::ANSWERED.try_receive() {
-            let state = self.shadow.state();
-            match answer {
-                files::Answer::Files(to, r) => self.sync.reply(state, ticket, to, r),
-                files::Answer::Chunk(to, r) => self.sync.reply(state, ticket, to, r),
-                files::Answer::Acked(to, r) => self.sync.reply(state, ticket, to, r),
-            }
+        while let Ok(answered) = files::ANSWERED.try_receive() {
+            self.sync.reply(self.shadow.state(), answered);
         }
         while !files::ASKED.is_full() {
             let Some(asked) = self.sync.take(self.shadow.state()) else { break };

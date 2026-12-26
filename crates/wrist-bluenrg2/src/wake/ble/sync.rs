@@ -5,7 +5,7 @@ use heapless::String;
 use wrist_ble::policy::phone::{Slot, MAX_PHONES};
 use wrist_ble::policy::State;
 use wrist_ble::{Cccd, ConnHandle, Instant, RadioEvent};
-use wrist_sync_proto::link::{Answer, Discarded, ReplyTo, Request, Serves, Watch};
+use wrist_sync_proto::link::{Discarded, ReplyTo, Request, Serves, Watch};
 use wrist_sync_proto::{AckFile, ErrorCode, FileAcked, FileChunk, FileList, ListFiles, Pong, ReadFile};
 
 use super::server::{CONTROL, EVENTS};
@@ -19,6 +19,14 @@ fn held(state: &State, slot: Slot) -> Option<Tag> {
     state.phones.at(slot).map(|l| (l.link, l.since))
 }
 
+/// The first slot from `turn` on that `is`, and `turn` moved past it, so that neither phone holds
+/// the other off.
+fn in_turn(turn: &mut usize, is: impl Fn(Slot) -> bool) -> Option<Slot> {
+    let slot = (0..MAX_PHONES).map(|i| Slot::ALL[(*turn + i) % MAX_PHONES]).find(|&slot| is(slot))?;
+    *turn = slot.index() + 1;
+    Some(slot)
+}
+
 /// The last frame from [`Sessions::frame`], and whose.
 #[derive(Clone, Copy)]
 enum Last {
@@ -29,14 +37,50 @@ enum Last {
     Refused { slot: Slot, link: Tag, pool: bool },
 }
 
-/// A request for the firmware to answer through [`Sessions::reply`].
+/// A request for the firmware to answer through its ticket.
 #[derive(Debug, PartialEq)]
 #[must_use = "a request not answered leaves the phone waiting"]
 pub enum FileRequest {
-    List(ReplyTo<FileList>, ListFiles),
-    Read(ReplyTo<FileChunk>, ReadFile),
-    Ack(ReplyTo<FileAcked>, AckFile),
+    List(Ticket<FileList>, ListFiles),
+    Read(Ticket<FileChunk>, ReadFile),
+    Ack(Ticket<FileAcked>, AckFile),
 }
+
+/// Where the answer to a request from [`Sessions::take`] goes.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "a request not answered leaves the phone waiting"]
+pub struct Ticket<T> {
+    slot: Slot,
+    link: Tag,
+    to: ReplyTo<T>,
+}
+
+/// An answer for [`Sessions::reply`].
+#[must_use = "a request not answered leaves the phone waiting"]
+pub struct Answered {
+    slot: Slot,
+    link: Tag,
+    reply: Reply,
+}
+
+#[allow(clippy::large_enum_variant, reason = "one at a time")]
+enum Reply {
+    List(ReplyTo<FileList>, Result<FileList, ErrorCode>),
+    Read(ReplyTo<FileChunk>, Result<FileChunk, ErrorCode>),
+    Ack(ReplyTo<FileAcked>, Result<FileAcked, ErrorCode>),
+}
+
+macro_rules! answers {
+    ($($t:ty => $v:ident),*) => {$(
+        impl Ticket<$t> {
+            pub fn answer(self, answer: Result<$t, ErrorCode>) -> Answered {
+                Answered { slot: self.slot, link: self.link, reply: Reply::$v(self.to, answer) }
+            }
+        }
+    )*};
+}
+
+answers!(FileList => List, FileChunk => Read, FileAcked => Ack);
 
 /// A file request's way through the firmware.
 enum Asked {
@@ -54,7 +98,9 @@ struct Session {
 }
 
 impl Session {
-    fn answer(&mut self) {
+    /// Answers what it can of what the phone asked on `slot`.
+    fn answer(&mut self, slot: Slot) {
+        let link = self.link;
         while matches!(self.asked, Asked::None) {
             let Some(request) = self.watch.next_request() else { return };
             match request {
@@ -62,20 +108,12 @@ impl Session {
                 Request::Ping(to) => {
                     let _ = self.watch.reply(to, Ok(Pong {}));
                 }
-                Request::ListFiles(to, r) => self.asked = Asked::Waiting(FileRequest::List(to, r)),
-                Request::ReadFile(to, r) => self.asked = Asked::Waiting(FileRequest::Read(to, r)),
-                Request::AckFile(to, r) => self.asked = Asked::Waiting(FileRequest::Ack(to, r)),
+                Request::ListFiles(to, r) => self.asked = Asked::Waiting(FileRequest::List(Ticket { slot, link, to }, r)),
+                Request::ReadFile(to, r) => self.asked = Asked::Waiting(FileRequest::Read(Ticket { slot, link, to }, r)),
+                Request::AckFile(to, r) => self.asked = Asked::Waiting(FileRequest::Ack(Ticket { slot, link, to }, r)),
             }
         }
     }
-}
-
-/// Whose a request from [`Sessions::take`] is, for [`Sessions::reply`].
-#[derive(Debug, PartialEq, Eq)]
-#[must_use = "a request not answered leaves the phone waiting"]
-pub struct Ticket {
-    slot: Slot,
-    link: Tag,
 }
 
 /// The sync sessions of the phone links that have used the service since they came up.
@@ -84,9 +122,8 @@ pub struct Sessions {
     serves: Serves,
     by_slot: [Option<Session>; MAX_PHONES],
     last: Last,
-    /// The slot asked first for the next frame, so that neither phone holds the other off.
+    /// Where [`in_turn`] starts for the next frame, and for [`Sessions::take`].
     turn: usize,
-    /// As `turn`, for [`Sessions::take`].
     asks_turn: usize,
     out: [u8; NOTIFY_MAX_VALUE],
 }
@@ -132,7 +169,7 @@ impl Sessions {
         match used {
             Ok(write) => {
                 s.watch.receive(write, |d| discarded(&d));
-                s.answer();
+                s.answer(slot);
             }
             Err(on) => s.subscribed = on,
         }
@@ -140,24 +177,28 @@ impl Sessions {
 
     /// The oldest file request of a phone with none being answered, until [`Sessions::reply`]
     /// answers it.
-    pub fn take(&mut self, state: &State) -> Option<(Ticket, FileRequest)> {
+    pub fn take(&mut self, state: &State) -> Option<FileRequest> {
         self.follow(state);
-        let slot = (0..MAX_PHONES).map(|i| Slot::ALL[(self.asks_turn + i) % MAX_PHONES]).find(|slot| self.by_slot[slot.index()].as_ref().is_some_and(|s| matches!(s.asked, Asked::Waiting(_))))?;
-        self.asks_turn = slot.index() + 1;
+        let by_slot = &self.by_slot;
+        let slot = in_turn(&mut self.asks_turn, |slot| by_slot[slot.index()].as_ref().is_some_and(|s| matches!(s.asked, Asked::Waiting(_))))?;
         let s = self.by_slot[slot.index()].as_mut()?;
         let Asked::Waiting(request) = core::mem::replace(&mut s.asked, Asked::Taken) else { return None };
-        Some((Ticket { slot, link: s.link }, request))
+        Some(request)
     }
 
-    /// Answers the request [`Sessions::take`] gave with `ticket`; nothing if its session has ended.
-    #[allow(clippy::needless_pass_by_value, reason = "taken, so that each answers once")]
-    pub fn reply<T: Answer>(&mut self, state: &State, ticket: Ticket, to: ReplyTo<T>, answer: Result<T, ErrorCode>) {
+    /// Sends `answered` to the phone that asked; nothing if its session has ended.
+    pub fn reply(&mut self, state: &State, answered: Answered) {
         self.follow(state);
-        let Some(s) = self.by_slot[ticket.slot.index()].as_mut().filter(|s| s.link == ticket.link) else { return };
+        let Answered { slot, link, reply } = answered;
+        let Some(s) = self.by_slot[slot.index()].as_mut().filter(|s| s.link == link) else { return };
         // Full only for a phone past `wrist_sync_proto::link::QUEUE` requests unanswered.
-        let _ = s.watch.reply(to, answer);
+        let _ = match reply {
+            Reply::List(to, answer) => s.watch.reply(to, answer).map_err(drop),
+            Reply::Read(to, answer) => s.watch.reply(to, answer).map_err(drop),
+            Reply::Ack(to, answer) => s.watch.reply(to, answer).map_err(drop),
+        };
         s.asked = Asked::None;
-        s.answer();
+        s.answer(slot);
     }
 
     /// Whether a subscribed phone has a frame waiting.
@@ -170,8 +211,8 @@ impl Sessions {
     /// phone's same one until [`Sessions::sent`] says it went.
     pub fn frame(&mut self, state: &State, room: impl FnOnce(ConnHandle) -> usize) -> Option<Frame<'_>> {
         self.follow(state);
-        let slot = (0..MAX_PHONES).map(|i| Slot::ALL[(self.turn + i) % MAX_PHONES]).find(|slot| self.by_slot[slot.index()].as_ref().is_some_and(|s| s.subscribed && s.watch.pending()))?;
-        self.turn = slot.index() + 1;
+        let by_slot = &self.by_slot;
+        let slot = in_turn(&mut self.turn, |slot| by_slot[slot.index()].as_ref().is_some_and(|s| s.subscribed && s.watch.pending()))?;
         let s = self.by_slot[slot.index()].as_mut()?;
         let room = room(s.link.0).min(NOTIFY_MAX_VALUE);
         let len = s.watch.frame(&mut self.out[..room]).ok().flatten()?;
