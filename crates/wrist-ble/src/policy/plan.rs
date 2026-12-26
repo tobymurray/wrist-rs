@@ -3,7 +3,7 @@
 
 use core::hash::{Hash, Hasher};
 
-use crate::{Activities, Admits, AdvInterval, Capabilities, Change, ConnParams, Instant, Op, OpId, PeerAddr, ScanParams, Schedule};
+use crate::{Activities, Admits, AdvInterval, Capabilities, Change, ConnParams, Instant, Millis, Op, OpId, PeerAddr, ScanParams, Schedule};
 
 use crate::policy::transition::{transition, Link, Path, Placed, Plan, Rules};
 
@@ -152,7 +152,7 @@ impl Planner for TransitionPlanner {
             return target;
         }
         let (from, held) = placed(s);
-        let rules = Rules { schedule: i.schedule, refused: i.refused, deadline: i.caps.op_deadline, reachable: true, settling: s.centrals.settling };
+        let rules = Rules { schedule: i.schedule, refused: i.refused, now: i.now, deadline: i.caps.op_deadline, reachable: true, settling: s.centrals.settling };
         let mut links = wanted(i, &from, held);
         let mut scan = i.scan.filter(|_| s.radio.scanning.is_some() || !s.centrals.settling);
         let mut chosen = s.peers.map(|p| p.is_some_and(|p| !matches!(p.machine.stage, Stage::Off | Stage::Stopped(_))));
@@ -362,34 +362,56 @@ impl Hasher for Fnv {
     }
 }
 
-/// Refused configurations the planner may not choose again until they are forgotten.
+/// Refused configurations kept at once.
 pub const REFUSED_CAPACITY: usize = 32;
+
+/// A refused configuration is not chosen again for this long, doubled each time it is refused
+/// again up to [`REFUSED_AT_MOST`]: a refusal may be of what the chip was doing just then.
+pub const REFUSED_FOR: Millis = Millis::mins(1);
+pub const REFUSED_AT_MOST: Millis = Millis(REFUSED_FOR.0 << 6);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Refusal {
+    of: Fingerprint,
+    until: Instant,
+    wait: Millis,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Refused {
-    set: [Option<Fingerprint>; REFUSED_CAPACITY],
+    set: [Option<Refusal>; REFUSED_CAPACITY],
 }
 
 impl Refused {
     pub const EMPTY: Self = Self { set: [None; REFUSED_CAPACITY] };
 
-    /// False when full: the caller escalates rather than forget a refusal.
-    pub fn insert(&mut self, f: Fingerprint) -> bool {
-        if self.contains(f) {
-            return true;
-        }
-        match self.set.iter_mut().find(|s| s.is_none()) {
-            Some(slot) => {
-                *slot = Some(f);
-                true
-            }
-            None => false,
+    /// False when full of refusals that still stand: the caller escalates rather than forget one.
+    pub fn insert(&mut self, f: Fingerprint, now: Instant) -> bool {
+        let before = self.set.iter().flatten().find(|r| r.of == f).map(|r| r.wait);
+        self.remove(f);
+        let wait = before.map_or(REFUSED_FOR, |w| Millis((w.0 * 2).min(REFUSED_AT_MOST.0)));
+        let free = self.set.iter().position(Option::is_none).or_else(|| self.set.iter().position(|r| r.is_some_and(|r| r.until <= now)));
+        let Some(i) = free else { return false };
+        self.set[i] = Some(Refusal { of: f, until: now + wait, wait });
+        true
+    }
+
+    /// The chip took `f`.
+    pub fn remove(&mut self, f: Fingerprint) {
+        for r in &mut self.set {
+            r.take_if(|r| r.of == f);
         }
     }
 
     #[must_use]
-    pub fn contains(&self, f: Fingerprint) -> bool {
-        self.set.contains(&Some(f))
+    pub fn contains(&self, f: Fingerprint, now: Instant) -> bool {
+        self.set.iter().flatten().any(|r| r.of == f && now < r.until)
+    }
+
+    /// When the next refusal stops standing.
+    #[must_use]
+    pub fn next(&self, now: Instant) -> Option<Instant> {
+        self.set.iter().flatten().map(|r| r.until).filter(|&t| t > now).min()
     }
 
     pub fn clear(&mut self) {

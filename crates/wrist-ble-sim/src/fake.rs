@@ -232,6 +232,8 @@ pub struct Fake {
     /// Events dropped from here on until this many have gone.
     lose: usize,
     lose_timeouts: bool,
+    /// Commands taken from here on whose answer the driver never reads.
+    lose_answers: usize,
     /// The centrals advertising that filters takes: the bonds as they stood when it was last made.
     whitelist: Vec<PeerAddr>,
     /// The centrals whose private addresses the chip resolves, with the identity key and the
@@ -308,6 +310,7 @@ impl Fake {
             divergences: Vec::new(),
             lose: 0,
             lose_timeouts: false,
+            lose_answers: 0,
             whitelist: Vec::new(),
             resolving: None,
             privacy: PrivacyMode::Device,
@@ -462,6 +465,11 @@ impl Fake {
         self.lose_timeouts = true;
     }
 
+    /// The answers to the next `n` commands the chip takes are lost.
+    pub fn lose_answers(&mut self, n: usize) {
+        self.lose_answers = n;
+    }
+
     /// A packet the driver does not know.
     pub fn unknown(&mut self, raw_code: u16) {
         self.emit(RadioEvent::Unknown { raw_code });
@@ -573,7 +581,14 @@ impl Fake {
         let r = self.take(op);
         self.audit();
         self.notes.push((self.now, Note::Submitted { op, accepted: r.is_ok() }));
-        r
+        match r {
+            Ok(id) if self.lose_answers > 0 => {
+                self.lose_answers -= 1;
+                self.ops.retain(|p| p.id != id);
+                Err(unanswered(Unanswered::NoReply))
+            }
+            r => r,
+        }
     }
 
     #[must_use]
@@ -649,7 +664,8 @@ impl Fake {
                 Ok(id)
             }
             Op::CancelConnect => {
-                let Some((cid, ..)) = self.initiating.take() else { return Err(refused(&op, None, BleStatus::COMMAND_DISALLOWED)) };
+                // With nothing initiating it is refused (HARDWARE.md).
+                let Some((cid, ..)) = self.initiating.take() else { return Err(refused(&op, None, BleStatus::NOT_ALLOWED)) };
                 self.settle(Change::Initiate(None));
                 let id = self.accept(op);
                 self.done_after(cid, ms(1), Err(refusal(BleStatus::UNKNOWN_CONNECTION_ID)));
@@ -981,11 +997,11 @@ impl Fake {
                 }
             }
             Do::Deadline(id) => {
-                if self.initiating.is_some_and(|(cid, ..)| cid == id) {
-                    self.initiating = None;
-                    self.settle(Change::Initiate(None));
-                }
+                // One the driver never heard was taken runs on.
                 if self.end(id).is_some() {
+                    if self.initiating.take_if(|(cid, ..)| *cid == id).is_some() {
+                        self.settle(Change::Initiate(None));
+                    }
                     self.emit(RadioEvent::Done(id, Err(failure(FailureKind::Timeout, 0xFF))));
                 }
             }
