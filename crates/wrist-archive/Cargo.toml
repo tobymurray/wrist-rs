@@ -8,10 +8,12 @@ description = "Finished workouts on the watch's eMMC: records that survive a pow
 
 [features]
 fake = ["std"]
-std = []
+std = ["dep:critical-section", "critical-section/std"]
 
 [dependencies]
+critical-section = { version = "1.2.0", optional = true }
 embassy-futures = "0.1.2"
+embassy-sync = ">=0.8, <0.10"
 wrist-disk = { path = "../wrist-disk" }
 wrist-flash = { path = "../wrist-flash" }
 wrist-logic = { path = "../wrist-logic" }
