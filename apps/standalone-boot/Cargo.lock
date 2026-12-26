@@ -943,6 +943,7 @@ dependencies = [
  "wrist-logic",
  "wrist-nmea",
  "wrist-settings",
+ "wrist-sync-proto",
  "wrist-workout",
 ]
 
