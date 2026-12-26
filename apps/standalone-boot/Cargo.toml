@@ -12,7 +12,7 @@ description = "wrist-rs firmware for the UNA Watch"
 cortex-m-rt = "0.7.7"
 cortex-m = { version = "0.7.9", features = ["critical-section-single-core"] }
 # No `memory-x`: memory.x here places the image at its partition.
-embassy-stm32 = { version = "0.6.0", features = ["stm32u5a5qj", "time-driver-lptim4", "low-power", "executor-thread", "rt", "time"] }
+embassy-stm32 = { version = "0.6.0", features = ["stm32u5a5qj", "time-driver-lptim4", "low-power", "executor-thread", "rt", "time", "unstable-pac"] }
 embassy-executor = { version = "0.10.0", features = ["trace"] }
 embassy-time = { version = "0.5.2", features = ["tick-hz-32_768"] }
 static_cell = "2.1.1"
@@ -35,6 +35,8 @@ wrist-display = { path = "../../crates/wrist-display" }
 wrist-logic = { path = "../../crates/wrist-logic" }
 wrist-settings = { path = "../../crates/wrist-settings" }
 wrist-workout = { path = "../../crates/wrist-workout" }
+wrist-archive = { path = "../../crates/wrist-archive" }
+wrist-disk = { path = "../../crates/wrist-disk" }
 wrist-nmea = { path = "../../crates/wrist-nmea" }
 
 [features]
@@ -46,6 +48,8 @@ ble = ["dep:bluenrg2", "dep:gatt-values", "dep:wrist-bluenrg2"]
 ble-probe = ["ble"]
 # Every packet to and from the BlueNRG-2 on the console, for replaying through the core on a host.
 ble-trace = ["ble"]
+# Writes to the eMMC: `archive claim`, and finished workouts to the archive it makes.
+emmc-write = ["wrist-disk/write"]
 
 [[bin]]
 name = "standalone-boot"

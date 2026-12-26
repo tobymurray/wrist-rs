@@ -2295,6 +2295,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
+name = "wrist-archive"
+version = "0.0.0"
+dependencies = [
+ "chrono",
+ "critical-section",
+ "embassy-futures",
+ "embassy-sync",
+ "fit-encoder 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "fitparser",
+ "proptest",
+ "wrist-archive",
+ "wrist-disk",
+ "wrist-flash",
+ "wrist-logic",
+ "wrist-workout",
+]
+
+[[package]]
 name = "wrist-ble"
 version = "0.0.0"
 dependencies = [
@@ -2333,6 +2351,13 @@ dependencies = [
 [[package]]
 name = "wrist-board"
 version = "0.0.0"
+
+[[package]]
+name = "wrist-disk"
+version = "0.0.0"
+dependencies = [
+ "wrist-disk",
+]
 
 [[package]]
 name = "wrist-display"
@@ -2378,6 +2403,7 @@ dependencies = [
 name = "wrist-logic"
 version = "0.0.0"
 dependencies = [
+ "embassy-futures",
  "embedded-hal 1.0.0",
  "proptest",
  "wrist-ble",
@@ -2416,6 +2442,7 @@ dependencies = [
 name = "wrist-workout"
 version = "0.0.0"
 dependencies = [
+ "embassy-futures",
  "fit-encoder 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "fitparser",
  "libm",

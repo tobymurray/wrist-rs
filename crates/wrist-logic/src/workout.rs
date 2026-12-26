@@ -50,8 +50,6 @@ pub enum Refusal {
     Clock,
     /// The log is not mounted, or failed the start.
     Log,
-    /// The start would drop an activity not yet archived, which this kind keeps.
-    Unarchived,
 }
 
 /// The PM5 connection, independent of whether an activity is recording.
@@ -137,8 +135,6 @@ pub enum Tried {
     Refused,
     /// The log failed it.
     LogFailed,
-    /// The log would have dropped an activity not yet archived.
-    Unarchived,
 }
 
 /// The stop's confirmation.
@@ -204,10 +200,6 @@ impl Page {
                 Some(r) => Some(r),
                 None => Some(Refusal::Log),
             },
-            Self::Ready { tried: Tried::Unarchived, .. } => match now {
-                Some(r) => Some(r),
-                None => Some(Refusal::Unarchived),
-            },
             Self::Ready { tried: Tried::No, .. } | Self::Running { .. } => None,
         }
     }
@@ -216,7 +208,6 @@ impl Page {
     pub fn tried(&mut self, recording: Option<u32>, why: Option<Refusal>) {
         *self = match (self.following(recording), why) {
             (Self::Ready { .. }, Some(Refusal::Log)) => Self::Ready { tried: Tried::LogFailed, warned: None },
-            (Self::Ready { .. }, Some(Refusal::Unarchived)) => Self::Ready { tried: Tried::Unarchived, warned: None },
             (Self::Ready { .. }, Some(Refusal::Clock | Refusal::Rower(_))) => {
                 Self::Ready { tried: Tried::Refused, warned: None }
             }
@@ -435,17 +426,6 @@ mod tests {
             assert_eq!(refusal(true, true, rower), start_check(Some(0), true, rower).err());
         }
         assert_eq!(start_check(Some(9), true, None), Ok(9), "a kind without a rower needs none");
-    }
-
-    /// A start the log refused for an activity not yet archived stays shown as that until the
-    /// page's refusal changes.
-    #[test]
-    fn a_start_refused_for_an_unarchived_activity_says_so() {
-        let mut p = Page::new();
-        p.tried(None, Some(Refusal::Unarchived));
-        assert_eq!(p.shown(None), Some(Refusal::Unarchived));
-        assert_eq!(p.shown(Some(Refusal::Clock)), Some(Refusal::Clock));
-        assert_eq!(p.following(Some(1)).following(None).shown(None), None);
     }
 
     #[test]

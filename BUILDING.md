@@ -146,6 +146,16 @@ and marks it archived once the file is whole. A full log drops its oldest workou
 not; once only a few more fit before one not archived goes, Select on the workout page warns
 first, and `workout list` says how many fit and how many it dropped.
 
+`disk` names the eMMC and what is on it. `drive usr` shows the host the stock firmware's files as
+a read-only USB drive, to be backed up, and `drive on` the FIT files of wrist-rs's own archive,
+once there is one; `drive off`, an eject, a pulled cable or no computer using it for a while ends
+either.
+
+A build with `--features emmc-write` has `archive claim`, which makes the archive on the eMMC, in
+the `GUI` run ([HARDWARE.md](HARDWARE.md), "eMMC regions under stock"). It goes ahead only if all of
+that run is blank, or if told `discard`. Each finished workout then goes there from the log. If a record
+that no longer reads stops that, `archive give up` loses the record and goes on.
+
 Indoor rowing, chosen from the sport list, records from a Concept2 PM5. Choose Connect on the
 PM5 and disconnect other apps from it first. With no PM5 chosen its workout page shows
 `Select: connect`:
@@ -163,8 +173,7 @@ A row records, each second, the distance since its start, speed, strokes a minut
 stroke's power and heart rate, from the strap or else the PM5. A measurement that did not
 arrive stays missing, and a PM5 at rest reads zero speed, rate and power. The time is the
 watch's, from Select to the stop, rests included; this does not download the PM5's own
-workouts. A row takes more room a second in the same log as the other workouts, so less fits,
-and it stops when the log is full rather than drop one not archived.
+workouts. A row takes more room a second in the same log as the other workouts, so less fits.
 `tools/wrist-fit.py` names its file `...-rowing-ID.fit`; `--dump-out FILE` also saves the raw
 log.
 

@@ -4,16 +4,21 @@
 #![no_main]
 
 mod alarm;
+mod archive;
 mod bank2;
 #[cfg(feature = "ble")]
 mod ble;
 mod busy;
 mod console;
 mod crash;
+mod disk;
+mod drive;
 mod flash;
 mod glass;
 mod haptic;
 mod journal;
+#[cfg(feature = "emmc-write")]
+mod keep;
 mod lcd;
 mod mmio;
 mod modules;
@@ -431,7 +436,6 @@ fn main() -> ! {
     uart.flush();
 
     let parked = park::Pins {
-        emmc_en: p.PD10,
         #[cfg(not(feature = "ble"))]
         ble_rst: p.PA8,
         body_rst: p.PF13,
@@ -446,6 +450,9 @@ fn main() -> ! {
     let sensors = modules::allowed(modules::Slot::Link2).then_some(&mut sensor_bus);
     park::park(parked, sensors, uart);
     drop(sensor_bus);
+    disk::init(disk::Pins {
+        sdmmc: p.SDMMC1, ck: p.PC12, cmd: p.PD2, d0: p.PC8, d1: p.PC9, d2: p.PC10, d3: p.PC11, en: p.PD10,
+    });
     uart.flush();
     pmic::share(bus);
 
@@ -473,6 +480,12 @@ fn main() -> ! {
         tasks.alarm_saves.spawn(alarm::saves().unwrap());
         tasks.workout.spawn(workout::record().unwrap());
         tasks.settings.spawn(settings::saves().unwrap());
+        tasks.disk.spawn(disk::idle().unwrap());
+        #[cfg(feature = "emmc-write")]
+        {
+            tasks.archive.spawn(keep::run().unwrap());
+            keep::wake();
+        }
         tasks.gnss.spawn(gnss::run(gnss::Pins {
             usart: p.USART2, tx: p.PA2, rx: p.PA3, en: gnss_en, wake: gnss_wake,
             tx_dma: p.GPDMA1_CH4, rx_dma: p.GPDMA1_CH5,
@@ -537,6 +550,8 @@ pub(crate) fn rcc_config(usb: bool) -> rcc::Config {
         rcc::mux::Lptimsel::Lsi
     };
     c.mux.lptim34sel = c.mux.lptim1sel;
+    // SDMMC1's, with MSIK on only while the eMMC is (`disk.rs`).
+    c.mux.iclksel = rcc::mux::Iclksel::Msik;
     if usb {
         c.hse = Some(rcc::Hse {
             freq: Hertz::mhz(16),

@@ -3,7 +3,7 @@
 //!
 //! The watch keeps what happened, not a file: an activity's header, one sample a second, and
 //! markers for pause, resume, lap, stop and clock steps, in quad-words ([`format::QUAD`]).
-//! [`Log`] records; [`fit::write_fit`] renders a stored activity as FIT through
+//! [`Log`] records; [`fit::write_fit_async`] renders a stored activity as FIT through
 //! [`fit_encoder`], reading the log twice so the header's length goes out first and the sink
 //! never seeks.
 //!
@@ -55,12 +55,9 @@
 //! taking it drops every activity with entries there, never the one being recorded, which
 //! instead stops with [`Error::Full`] once it fills every page (a stop always fits).
 //!
-//! The ring is a buffer: activities are meant to be archived elsewhere and marked. Marked
-//! ones are dropped without asking. One not marked is kept under [`DropUnarchived::Refuse`]:
-//! the entry that would drop it fails with [`Error::Unarchived`], so a recording stops (its
-//! stop still fits) or does not start. Under [`DropUnarchived::Allow`] it is dropped and
-//! counted ([`Log::dropped_unarchived`]). [`Log::headroom`] says how far a recording can go
-//! before either, to warn before a start.
+//! The ring is a buffer: activities are meant to be archived elsewhere and marked. One not marked
+//! is dropped all the same, and counted ([`Log::dropped_unarchived`]). [`Log::headroom`] says how
+//! far a recording can go before that, to warn before a start.
 //!
 //! # A reset
 //!
@@ -93,6 +90,7 @@ pub mod fit;
 pub use wrist_flash::nor as flash;
 pub mod format;
 mod log;
+pub mod raw;
 pub mod read;
 pub mod record;
 pub mod rowing;
@@ -100,5 +98,5 @@ pub mod sample;
 
 pub use flash::{Flash, Unreadable};
 pub use format::{Channels, Header, NO_READING};
-pub use log::{DropUnarchived, Durable, Error, Log, Scan, Scanned, Start, MAX_PAGES};
+pub use log::{Durable, Error, Log, Scan, Scanned, Start, MAX_PAGES};
 pub use read::{Ending, Event, Loc, Recovery, Summary};

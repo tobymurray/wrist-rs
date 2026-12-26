@@ -1,0 +1,393 @@
+//! A card in RAM that fails as cards may: a power cut that tears what is being written and what
+//! lies beside it, sectors that stop reading, writes that fail, a card that is away for a while,
+//! and a cache that forgets what it said was done.
+
+use core::cell::{RefCell, RefMut};
+use core::ops::DerefMut;
+use std::boxed::Box;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::vec::Vec;
+
+use crate::archive::Archive;
+use crate::card::{Card, Sector, SECTOR};
+use crate::shared::{ErrorOf, Shared};
+use crate::turns::Turns;
+
+/// What a sector holds after a write to it, or beside it, ended badly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tear {
+    /// What it held.
+    Old,
+    /// All of what was written.
+    New,
+    /// The first half of what was written, then what it held.
+    Half,
+    /// Neither.
+    Noise,
+    /// Nothing that reads, until it is written again.
+    Dead,
+}
+
+impl Tear {
+    pub const ALL: [Self; 5] = [Self::Old, Self::New, Self::Half, Self::Noise, Self::Dead];
+}
+
+/// Why the card did not do as asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The power is off.
+    Off,
+    /// This sector does not read.
+    Unreadable(u32),
+    /// The card did not answer, or gave the write up.
+    Failed,
+}
+
+/// How a sector misreads for a while.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sick {
+    /// With an error.
+    Errors,
+    /// As other bytes, and no error.
+    Lies,
+}
+
+#[derive(Clone, Debug)]
+enum When {
+    /// In the sector write after this many: those before it of the same call are whole.
+    Sector(u32, Tear),
+    /// In the call after this many, whose sectors and neighbours end as told, by their place
+    /// from its first.
+    Call(u32, Vec<(i64, Tear)>),
+}
+
+#[derive(Clone, Debug)]
+struct Cut {
+    when: When,
+    /// Whether the power goes, or only the write fails.
+    off: bool,
+}
+
+/// Each sector holds noise until written, as a card that was someone else's does.
+#[derive(Clone, Debug)]
+pub struct FakeCard {
+    sectors: u32,
+    held: BTreeMap<u32, [u8; SECTOR]>,
+    dead: BTreeSet<u32>,
+    sick: BTreeMap<u32, (u32, Sick)>,
+    cut: Option<Cut>,
+    off: bool,
+    /// Calls it does nothing asked of it in, and reads of a sector before the first.
+    away: u32,
+    until_away: Option<(u32, u32)>,
+    /// Sector writes reported done that a cut may yet lose, the oldest first: where, what was
+    /// there, and what was written.
+    cached: VecDeque<(u32, [u8; SECTOR], [u8; SECTOR])>,
+    /// How many sector writes the card holds back at most.
+    pub cache: usize,
+    /// Writes a sector other than as told, once, after this many.
+    pub misprint: Option<u32>,
+    /// Sectors written and read since the start, and calls to write that were not cut short.
+    pub writes: u32,
+    pub reads: u32,
+    pub calls: u32,
+    /// Where each of those calls wrote, and how many sectors.
+    pub log: Vec<(u32, u32)>,
+}
+
+fn noise(at: u32, salt: u32) -> [u8; SECTOR] {
+    let mut x = (u64::from(at) << 32 | u64::from(salt)) ^ 0x9E37_79B9_7F4A_7C15;
+    core::array::from_fn(|_| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x.to_le_bytes()[3]
+    })
+}
+
+impl FakeCard {
+    #[must_use]
+    pub fn new(sectors: u32) -> Self {
+        Self {
+            sectors,
+            held: BTreeMap::new(),
+            dead: BTreeSet::new(),
+            sick: BTreeMap::new(),
+            cut: None,
+            off: false,
+            away: 0,
+            until_away: None,
+            cached: VecDeque::new(),
+            cache: 0,
+            misprint: None,
+            writes: 0,
+            reads: 0,
+            calls: 0,
+            log: Vec::new(),
+        }
+    }
+
+    /// Cuts the power in the sector write after the next `writes`, which `tear` says the end of.
+    pub fn cut_after(&mut self, writes: u32, tear: Tear) {
+        self.cut = Some(Cut { when: When::Sector(writes, tear), off: true });
+    }
+
+    /// Cuts the power in the call to write after the next `calls`. `ends` says what becomes of
+    /// sectors by their place from the call's first, before it or past its last too: those of
+    /// the call not named stay as they were.
+    pub fn cut_in_call(&mut self, calls: u32, ends: Vec<(i64, Tear)>) {
+        self.cut = Some(Cut { when: When::Call(calls, ends), off: true });
+    }
+
+    /// As [`Self::cut_in_call`], but the power stays and only that write fails.
+    pub fn fail_call(&mut self, calls: u32, ends: Vec<(i64, Tear)>) {
+        self.cut = Some(Cut { when: When::Call(calls, ends), off: false });
+    }
+
+    /// Cuts the power now.
+    pub fn cut_now(&mut self) {
+        self.off = true;
+    }
+
+    /// The power back, with all the cache held; whether a cut had come.
+    pub fn power_on(&mut self) -> bool {
+        self.power_on_losing(|_, _| false)
+    }
+
+    /// The power back. `lost` says of each write the cache held, by its number from the oldest
+    /// and its sector, whether the cut lost it.
+    pub fn power_on_losing(&mut self, mut lost: impl FnMut(usize, u32) -> bool) -> bool {
+        self.cut = None;
+        self.away = 0;
+        let cached = core::mem::take(&mut self.cached);
+        if !core::mem::take(&mut self.off) {
+            return false;
+        }
+        let mut settled = BTreeMap::new();
+        for (n, (at, old, new)) in cached.into_iter().enumerate() {
+            let now = settled.entry(at).or_insert(old);
+            if !lost(n, at) {
+                *now = new;
+            }
+        }
+        self.held.extend(settled);
+        true
+    }
+
+    /// Spoils sector `at`.
+    pub fn spoil(&mut self, at: u32) {
+        self.end(at, &[0; SECTOR], Tear::Noise);
+    }
+
+    /// Sector `at` no longer reads, until it is written again.
+    pub fn kill(&mut self, at: u32) {
+        self.end(at, &[0; SECTOR], Tear::Dead);
+    }
+
+    /// Sector `at` misreads the next `times` it is read.
+    pub fn sicken(&mut self, at: u32, times: u32, how: Sick) {
+        self.sick.insert(at, (times, how));
+    }
+
+    /// The card does nothing asked of it in the next `calls` to read or write.
+    pub fn vanish(&mut self, calls: u32) {
+        (self.away, self.until_away) = (calls, None);
+    }
+
+    /// As [`Self::vanish`], from the first call after `reads` more sectors are read.
+    pub fn vanish_after(&mut self, reads: u32, calls: u32) {
+        self.until_away = Some((self.reads.saturating_add(reads), calls));
+    }
+
+    fn is_away(&mut self) -> bool {
+        if let Some((_, calls)) = self.until_away.take_if(|(reads, _)| self.reads >= *reads) {
+            self.away = calls;
+        }
+        let away = self.away > 0;
+        self.away = self.away.saturating_sub(1);
+        away
+    }
+
+    /// What sector `at` holds.
+    ///
+    /// # Panics
+    ///
+    /// For one outside the area.
+    #[must_use]
+    pub fn sector(&self, at: u32) -> [u8; SECTOR] {
+        assert!(at < self.sectors, "sector {at} is outside the area");
+        self.held.get(&at).copied().unwrap_or_else(|| noise(at, 0))
+    }
+
+    /// Whether sector `at` reads.
+    #[must_use]
+    pub fn reads_at(&self, at: u32) -> bool {
+        !self.dead.contains(&at)
+    }
+
+    /// Leaves sector `at` as `tear` says a write of `new` ended.
+    fn end(&mut self, at: u32, new: &[u8; SECTOR], tear: Tear) {
+        let mut torn = self.sector(at);
+        match tear {
+            Tear::Old => return,
+            Tear::New => torn = *new,
+            Tear::Half => torn[..SECTOR / 2].copy_from_slice(&new[..SECTOR / 2]),
+            Tear::Noise | Tear::Dead => torn = noise(at, 99),
+        }
+        self.held.insert(at, torn);
+        if tear == Tear::Dead {
+            self.dead.insert(at);
+        } else {
+            self.dead.remove(&at);
+        }
+    }
+
+    fn fail(&mut self, off: bool) -> Fault {
+        self.cut = None;
+        self.off = off;
+        if off {
+            Fault::Off
+        } else {
+            Fault::Failed
+        }
+    }
+
+    fn write_one(&mut self, at: u32, new: &[u8; SECTOR]) -> Result<(), Fault> {
+        let old = self.sector(at);
+        if let Some(Cut { when: When::Sector(left, tear), off }) = &mut self.cut {
+            if *left == 0 {
+                let (tear, off) = (*tear, *off);
+                self.end(at, new, tear);
+                return Err(self.fail(off));
+            }
+            *left -= 1;
+        }
+        self.writes += 1;
+        let mut new = *new;
+        if let Some(left) = &mut self.misprint {
+            if *left == 0 {
+                new[100] ^= 1;
+                self.misprint = None;
+            } else {
+                *left -= 1;
+            }
+        }
+        self.held.insert(at, new);
+        self.dead.remove(&at);
+        if self.cache > 0 {
+            self.cached.push_back((at, old, new));
+            while self.cached.len() > self.cache {
+                self.cached.pop_front();
+            }
+        }
+        Ok(())
+    }
+}
+
+#[allow(clippy::unused_async_trait_impl, reason = "it never waits")]
+impl Card for FakeCard {
+    type Error = Fault;
+
+    async fn read(&mut self, at: u32, out: &mut [Sector]) -> Result<(), Fault> {
+        let mut fault = if self.off {
+            Some(Fault::Off)
+        } else if self.is_away() {
+            Some(Fault::Failed)
+        } else {
+            None
+        };
+        for (at, s) in (at..).zip(out.iter_mut()) {
+            self.reads += 1;
+            s.0 = self.sector(at);
+            if fault.is_some() {
+                continue;
+            }
+            let sick = match self.sick.get_mut(&at) {
+                Some((times, how)) if *times > 0 => {
+                    *times -= 1;
+                    Some(*how)
+                }
+                _ => None,
+            };
+            if sick == Some(Sick::Lies) {
+                s.0 = noise(at, 1000 + self.reads);
+            }
+            if sick == Some(Sick::Errors) || self.dead.contains(&at) {
+                fault = Some(Fault::Unreadable(at));
+            }
+        }
+        let Some(fault) = fault else { return Ok(()) };
+        // Nothing of a read that failed is to be used.
+        for (at, s) in (at..).zip(out) {
+            s.0 = noise(at, 2000 + self.reads);
+        }
+        Err(fault)
+    }
+
+    async fn write(&mut self, at: u32, data: &[Sector]) -> Result<(), Fault> {
+        if self.off {
+            return Err(Fault::Off);
+        }
+        if self.is_away() {
+            return Err(Fault::Failed);
+        }
+        if let Some(Cut { when: When::Call(left, _), .. }) = &mut self.cut {
+            if let Some(fewer) = left.checked_sub(1) {
+                *left = fewer;
+            } else if let Some(Cut { when: When::Call(_, ends), off }) = self.cut.take() {
+                for (place, tear) in ends {
+                    let Some(to) = i64::from(at)
+                        .checked_add(place)
+                        .and_then(|to| u32::try_from(to).ok())
+                        .filter(|&to| to < self.sectors)
+                    else {
+                        continue;
+                    };
+                    match usize::try_from(place).ok().and_then(|n| data.get(n)) {
+                        Some(new) => self.end(to, &new.0, tear),
+                        // A neighbour has nothing new to hold.
+                        None if tear == Tear::New => {}
+                        None => self.end(to, &noise(to, 98), tear),
+                    }
+                }
+                return Err(self.fail(off));
+            }
+        }
+        self.calls += 1;
+        self.log.push((at, u32::try_from(data.len()).unwrap_or(u32::MAX)));
+        (at..).zip(data).try_for_each(|(at, s)| self.write_one(at, &s.0))
+    }
+}
+
+/// Turns for the life of the process, as [`Archive::mount`] takes them.
+#[must_use]
+pub fn turns() -> &'static Turns {
+    Box::leak(Box::default())
+}
+
+/// An archive no other task uses.
+#[derive(Debug)]
+pub struct Alone<'a, C: Card> {
+    archive: RefCell<&'a mut Archive<C>>,
+    turns: &'static Turns,
+}
+
+impl<'a, C: Card> Alone<'a, C> {
+    pub fn new(archive: &'a mut Archive<C>) -> Self {
+        let turns = archive.turns();
+        Self { archive: RefCell::new(archive), turns }
+    }
+}
+
+impl<C: Card> Shared for Alone<'_, C> {
+    type Card = C;
+
+    #[allow(clippy::unused_async_trait_impl, reason = "nothing to wait for")]
+    async fn hold(&self) -> Result<impl DerefMut<Target = Archive<C>>, ErrorOf<Self>> {
+        Ok(RefMut::map(self.archive.borrow_mut(), |a| &mut **a))
+    }
+
+    fn turns(&self) -> &'static Turns {
+        self.turns
+    }
+}

@@ -49,6 +49,9 @@ tasks! {
     alarm_saves
     workout
     settings
+    disk
+    #[cfg(feature = "emmc-write")]
+    archive
     gnss
     usb
     console

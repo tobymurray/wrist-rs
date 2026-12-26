@@ -3,7 +3,7 @@
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, Ordering};
-use embassy_futures::select::{select4, Either4};
+use embassy_futures::select::{select3, select4, Either3, Either4};
 use embassy_stm32::usb::{self, Driver};
 use embassy_stm32::{bind_interrupts, peripherals, Peri};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -13,6 +13,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use embassy_usb::driver::EndpointError;
 use embassy_usb::class::cdc_acm::device::{CdcAcmClass, Receiver, Sender, State};
+use embassy_usb::class::msc::device as msc;
 use embassy_usb::{Builder, Handler};
 use static_cell::ConstStaticCell;
 use wrist_flash::update::Transfer;
@@ -24,7 +25,7 @@ use crate::mmio::{
 };
 use crate::uart::Uart;
 use crate::update::{self, FlashMutex};
-use crate::{usblog, watchdog};
+use crate::{drive, usblog, watchdog};
 
 const OTG_HS_BASE: u32 = 0x4204_0000;
 const OTG_GOTGCTL: u32 = OTG_HS_BASE;
@@ -256,8 +257,8 @@ pub async fn write_whole(line: &[u8]) -> bool {
     false
 }
 
-/// One packet for each OUT endpoint: control's and the bulk endpoint's.
-const EP_OUT_LEN: usize = (CONTROL_PACKET + BULK_PACKET) as usize;
+/// One packet for each OUT endpoint: control's, the console's and the drive's.
+const EP_OUT_LEN: usize = (CONTROL_PACKET + 2 * BULK_PACKET) as usize;
 static EP_OUT: ConstStaticCell<[u8; EP_OUT_LEN]> = ConstStaticCell::new([0; EP_OUT_LEN]);
 static CONFIG_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; 256]);
 static BOS_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; 256]);
@@ -315,6 +316,8 @@ pub async fn service(mut pins: Pins, flash: &'static FlashMutex) -> ! {
     let config_desc = CONFIG_DESC.take();
     let bos_desc = BOS_DESC.take();
     let control_buf = CONTROL_BUF.take();
+    let mut memory = drive::Memory::take();
+    let mut drive = drive::link();
     let uart = Uart::best_effort();
     let mut generation: u32 = 0;
     let mut changes = crate::power::changes();
@@ -322,6 +325,7 @@ pub async fn service(mut pins: Pins, flash: &'static FlashMutex) -> ! {
     loop {
         if crate::power::on_battery() && up {
             usb_block_off(&mut pins.rcc);
+            drive.unplugged();
             up = false;
         }
         crate::power::wait_while_on_battery(&mut changes).await;
@@ -346,6 +350,7 @@ pub async fn service(mut pins: Pins, flash: &'static FlashMutex) -> ! {
             driver_config,
         );
         let mut state = State::new();
+        let mut drive_state = msc::State::new();
         let mut watcher = LinkWatcher::default();
         REENUMERATED.store(false, Ordering::Relaxed);
         let mut builder = Builder::new(
@@ -359,13 +364,33 @@ pub async fn service(mut pins: Pins, flash: &'static FlashMutex) -> ! {
         builder.handler(&mut watcher);
         let class = CdcAcmClass::new(&mut builder, &mut state, embassy_usb::class::cdc_acm::device::Config::new());
         let (tx, rx) = class.split();
+        let shown = drive.next(drive::asked());
+        let mut msc = (shown != drive::Shown::Nothing)
+            .then(|| msc::MscClass::new(&mut builder, &mut drive_state, drive::config()));
         let mut device = builder.build();
         BUILT.store(true, Ordering::Relaxed);
 
         let (why, detail) =
-            match select4(device.run(), pump(tx), listen(rx, flash), watch_for_wedge()).await {
+            match select4(
+                device.run(),
+                pump(tx),
+                listen(rx, flash),
+                select3(
+                    watch_for_wedge(),
+                    unplugged(),
+                    drive::run(&mut drive, shown, msc.as_mut(), &mut memory),
+                ),
+            )
+            .await
+            {
                 Either4::First(never) | Either4::Second(never) | Either4::Third(never) => never,
-                Either4::Fourth(found) => found,
+                Either4::Fourth(Either3::First(found)) => found,
+                Either4::Fourth(Either3::Second(())) => {
+                    // Here too: the cable may be back before the block is off.
+                    drive.unplugged();
+                    ("battery: USB parked", 0)
+                }
+                Either4::Fourth(Either3::Third(shown)) => ("drive", shown as u32),
             };
 
         // Soft-disconnect first, so the host sees the device leave.
@@ -389,13 +414,18 @@ pub async fn service(mut pins: Pins, flash: &'static FlashMutex) -> ! {
     }
 }
 
+async fn unplugged() {
+    while !crate::power::on_battery() {
+        Timer::after_millis(u64::from(WEDGE_POLL_MS)).await;
+    }
+}
+
 /// Resolves with the reason the link needs rebuilding, and a number for the
 /// log.
 async fn watch_for_wedge() -> (&'static str, u32) {
     let mut pending_ms: u32 = 0;
     loop {
         Timer::after_millis(u64::from(WEDGE_POLL_MS)).await;
-        if crate::power::external_input() == Some(false) { return ("battery: USB parked", 0); }
         if REENUMERATED.load(Ordering::Relaxed) {
             return (
                 "host reset a configured link; endpoints may hold abandoned transfers",
@@ -554,7 +584,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
     match cmd.strip_suffix(b" ").unwrap_or(cmd) {
         b"help" | b"?" => {
             uart.write_line(
-                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM [once|daily|weekdays|weekends]|on HH:MM|off [HH:MM]|del HH:MM|test|wake-test <s>] power [gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select>|pin <tl|bl|tr|br> [long] wear [left|mirrored|inverted] modules [force view|link1] haptic [tap|restart|alarm|stop] flash survey|ecc-test|log-test gps workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
+                "[usb] commands: help ping uptime version boot reset report usblog log [since <n>] time [set YYYY-MM-DD HH:MM:SS|zone <min> [<utc s> <min>]...] alarm [HH:MM [once|daily|weekdays|weekends]|on HH:MM|off [HH:MM]|del HH:MM|test|wake-test <s>] power [gauge|sleep on|off|status|clear-crash] page [lag [s]|vcom [auto|low|high]|light on|off|dump|restarting [s]|stress [...]] press <up|down|back|select>|pin <tl|bl|tr|br> [long] wear [left|mirrored|inverted] modules [force view|link1] disk archive drive haptic [tap|restart|alarm|stop] flash survey|ecc-test|log-test gps workout staging <len>|<off> <n> update <len> <crc32>|revert loader <len> <crc32>",
             );
             uart.pace().await;
             uart.write_line("[usb]   boot: the loader's state word; update: stream a new application (tools/wrist-update.py)");
@@ -578,13 +608,18 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
             uart.write_line("[usb]   flash ecc-test: reads ST's 1-bit and 2-bit ECC test words; the NMI must catch the second");
             uart.write_line("[usb]   flash log-test: erases each workout log page, programs and reads back a quad-word, and erases it again, emptying the log; not while a workout is recorded");
             crate::workout::write_usage(uart);
-            uart.write_line("[usb]   workout: one sample a second into flash; start without a kind records cardio, start rowing needs a PM5 (`ble pm5`) and stops rather than drop an activity not archived; bare workout shows the current recording or how much recording time is left");
+            uart.write_line("[usb]   workout: one sample a second into flash; start without a kind records cardio, start rowing needs a PM5 (`ble pm5`); bare workout shows the current recording or how much recording time is left");
             #[cfg(feature = "ble")]
             uart.write_line("[usb]   ble pm5 [<address> (random)|<address> (public)|off|retry]: connect a Concept2 PM5; bare, its status. Choose Connect on the PM5 first. Its address is not saved across resets");
             uart.write_line("[usb]   workout list: the stored activities, about how many more fit before the log drops its oldest not archived, and any it dropped; mark <id>: archived, so dropping it loses nothing; dump: the log's quad-words, which tools/wrist-fit.py saves an activity from");
             uart.pace().await;
             #[cfg(feature = "ble")]
             uart.write_line("[usb]   ble [on|off|version|yes|no|bonds|status|selftest|forget [address]|disconnect|profile auto|cable|battery|interval now <min> <max>]: the radio; off until `ble on`, which persists; `ble yes` confirms a pairing");
+            uart.write_line("[usb]   disk: the eMMC, what each run of it starts with, and how fast it reads");
+            uart.write_line("[usb]   archive: the workouts kept on the eMMC");
+            crate::archive::write_usage(uart);
+            uart.write_line("[usb]   drive: on shows the host the archive's FIT files as a USB drive, usr the eMMC's USR run as it stands; both read-only, until off or ejected");
+            drive::write_usage(uart);
             uart.write_line("[usb]   haptic [tap|restart|alarm|stop]: the vibration motor; bare, what the driver reads back");
             #[cfg(feature = "ble")]
             uart.write_line("[usb]   ble scan [s [interval window]]: lists advertisers for s seconds (10 by default), listening for window ms in every interval ms");
@@ -603,6 +638,9 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
         rest if rest.starts_with(b"ble ") => crate::ble::command(&rest[4..], uart),
         #[cfg(feature = "ble")]
         rest if rest == b"hr" || rest.starts_with(b"hr ") => crate::ble::hr(&rest[2..], uart),
+        rest if rest == b"disk" || rest.starts_with(b"disk ") => crate::disk::command(&rest[4..], uart).await,
+        rest if rest == b"archive" || rest.starts_with(b"archive ") => crate::archive::command(&rest[7..], uart).await,
+        rest if rest == b"drive" || rest.starts_with(b"drive ") => drive::command(&rest[5..], uart).await,
         rest if rest == b"haptic" || rest.starts_with(b"haptic ") => crate::haptic::command(&rest[6..], uart),
         b"usblog" => crate::ask_report(crate::Report::UsbLog, uart),
         rest if rest == b"log" || rest.starts_with(b"log ") => crate::journal::command(&rest[3..], uart).await,

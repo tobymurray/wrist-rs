@@ -14,6 +14,13 @@ pub const fn room(free: usize, capacity: usize, len: usize) -> bool {
     free >= len + HEADROOM || free == capacity
 }
 
+/// What follows `word` in a command: `None` if the command only begins with the word's letters.
+#[must_use]
+pub fn after<'a>(command: &'a [u8], word: &[u8]) -> Option<&'a [u8]> {
+    let rest = command.strip_prefix(word)?;
+    (rest.is_empty() || rest.starts_with(b" ")).then(|| rest.trim_ascii())
+}
+
 /// How long a packet may sit offered and untaken before the host counts as no longer reading.
 pub const STALL_MS: u64 = 1000;
 
