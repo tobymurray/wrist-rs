@@ -98,10 +98,10 @@ fn encode_refuses_a_short_buffer() {
 
 #[test]
 fn the_watch_names_every_request_and_event_the_schema_has() {
-    use wrist_sync_proto::link::{Incoming, Phone, Watch};
+    use wrist_sync_proto::link::{Incoming, Phone, Serves, Watch};
     let (mut phone, mut watch) = (
         Phone::new(Hello { protocol_max: 1, ..Hello::default() }),
-        Watch::new("0.7.0".try_into().unwrap()),
+        Watch::new("0.7.0".try_into().unwrap(), Serves { files: true }),
     );
     let mut value = [0; 64];
     let sent = Ok::<(), std::convert::Infallible>(());
