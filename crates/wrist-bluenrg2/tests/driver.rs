@@ -338,8 +338,9 @@ fn a_chip_that_does_not_come_up_idle_is_held_in_reset() {
         c.boot = Some(boot(0x01));
         c.stuck = true;
     };
-    let cases: [(&str, Script); 4] =
-        [("silent", silent), ("in its updater", updater), ("no boot among what it sent", no_boot), ("IRQ left high", stuck)];
+    let restarted = |c: &mut common::Chip| c.boot = Some([boot(0x01), boot(0x01)].concat());
+    let cases: [(&str, Script); 5] =
+        [("silent", silent), ("in its updater", updater), ("no boot among what it sent", no_boot), ("IRQ left high", stuck), ("restarted as its boot was read", restarted)];
     for (name, script) in cases {
         let (c, mut d) = driver(128);
         script(&mut c.borrow_mut());

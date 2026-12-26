@@ -249,7 +249,7 @@ where
                 stack |= matches!(got, Got::Boot { reason: Some(r), .. } if !r.is_updater());
             }
         }
-        let asleep = stack && !self.transport.pending();
+        let asleep = stack && !self.restarted && !self.transport.pending();
         if !asleep {
             self.hold();
         }

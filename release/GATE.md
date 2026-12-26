@@ -129,7 +129,7 @@ when INSTALL.md's "Installing an `.ota`" changes. Otherwise the round trip of
 `ble` below is `.venv/bin/python tools/wrist-ble.py`, with `tools/requirements-ble.txt`
 installed, on a computer with Bluetooth on.
 
-19. `cmd ble` reads `off (chip in reset)`, as the radio was left. From the face, Down to the
+19. `cmd ble` reads `off (chip asleep)`, as the radio was left. From the face, Down to the
     Bluetooth page, then Select: the page reads `discoverable` (`bonded only` on a watch that
     keeps a bond), or `connecting` or `secure link` when a bonded computer nearby reconnects at
     once (BlueZ does), and `cmd ble` `advertising as UNA` (`advertising as UNA to bonded
@@ -156,7 +156,7 @@ installed, on a computer with Bluetooth on.
     tools/ble-suite.py --air --scenarios console,soak --soak-minutes 30 --gap 120` ends
     `PASSED`. Record its `gauge:` line, the mean of the gauge's AvgCurrent and the drop in
     charge and RepCap. Plug back in: `cmd "boot;version"`, `state boot` and the build.
-22. On the Bluetooth page, Select: it reads `off`, `cmd ble` `off (chip in reset)`, and `ble
+22. On the Bluetooth page, Select: it reads `off`, `cmd ble` `off (chip asleep)`, and `ble
     ping` says no watch is found. The radio stays off for section B.
 
 ### B. On battery, last
