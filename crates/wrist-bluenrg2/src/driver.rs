@@ -15,6 +15,7 @@ use crate::op_deadline;
 use crate::ops::{self, Ops};
 use crate::snapshot::Peers;
 use crate::transport::{packets, Counts, Read, Transport, MAX_READ};
+use crate::wake::ble::restart::{self, Boot};
 
 /// A command is answered within this, or not at all.
 pub const REPLY_WITHIN_US: u64 = 1_000_000;
@@ -246,7 +247,7 @@ where
         let mut stack = false;
         if self.boot().await {
             while let Some(got) = self.next(out).await {
-                stack |= matches!(got, Got::Boot { reason: Some(r), .. } if !r.is_updater());
+                stack |= matches!(got, Got::Boot { reason: Some(r), .. } if restart::boot(true, r) == Boot::Up);
             }
         }
         let asleep = stack && !self.restarted && !self.transport.pending();
