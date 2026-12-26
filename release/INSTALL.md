@@ -127,9 +127,7 @@ decodes it if this release wrote it: `.venv/bin/python tools/wrist-crash.py mani
 
 The radio is off until you turn it on. Press Down from the face until the page reads
 **BLUETOOTH**, then Select: it reads `discoverable` while it waits for a computer. Select
-again turns it off, and the choice survives restarts and updates. After an update sent over
-Bluetooth the radio comes up even if it was left off, until the new version is kept and the
-computer disconnects; turning it on or off meanwhile is your choice again.
+again turns it off, and the choice survives restarts and updates.
 
 Once a computer has paired, the page reads `bonded only`: the watch answers the computers it
 has paired with and no others, and more than one can be connected at once. To pair another, hold

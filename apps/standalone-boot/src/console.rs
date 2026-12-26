@@ -652,7 +652,7 @@ async fn command(cmd: &[u8], flash: &'static FlashMutex) {
         b"gps" => crate::gnss::write_status(uart),
         rest if rest == b"workout" || rest.starts_with(b"workout ") => crate::workout::command(&rest[7..], uart).await,
         rest if rest.starts_with(b"staging ") => crate::update::staging_command(&rest[8..], uart),
-        b"update revert" => update::REVERT.signal(wrist_logic::radio::Way::Cable),
+        b"update revert" => update::REVERT.signal(()),
         b"boot" => {
             uart.write_str("[boot] state ");
             uart.write_line(update::state_name(flash));

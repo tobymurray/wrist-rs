@@ -15,7 +15,6 @@ pub mod maybe;
 pub mod pages;
 pub mod picker;
 pub mod power;
-pub mod radio;
 pub mod time;
 pub mod wear;
 pub mod workout;

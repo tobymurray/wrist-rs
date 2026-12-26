@@ -192,11 +192,10 @@ cargo run -p wrist-display --example face -- 09:11 2026-10-23 100 host.raw
 ## Bluetooth
 
 A `--features ble` image keeps the radio off until `ble on` on the console; `ble off`
-turns it off again. After an update or a revert sent over the air it comes up by itself, whatever was
-saved, until the update is kept and no central is connected; `ble on` or `ble off` meanwhile
-wins, and is saved. That choice, the chosen strap and the alarms are kept in flash
+turns it off again. That choice, the chosen strap and the alarms are kept in flash
 ([wrist-settings](crates/wrist-settings/README.md)); a power reset clears the clock and the
-zone. The console answers over the air only to a
+zone. The radio's choice is also noted in a backup register, so it holds through an update that
+changes the settings' format, unless a power reset comes first. The console answers over the air only to a
 bonded computer, over an encrypted link, and takes application updates but never the
 loader. On battery the radio advertises about once a second, or as on the cable while
 pairing is open, and keeps an idle link slow; `ble profile battery|cable|auto` forces one
@@ -219,10 +218,7 @@ boundary, then reads the clock back. A console tool gets either link from
 [`tools/wrist_port.py`](tools/wrist_port.py)'s `open_link`.
 
 An update that arrived over the air is kept once USB is configured or an encrypted
-Bluetooth link is up. Until then the radio advertises as it does whenever it is on, with no time
-limit; if nothing connects, the next restart brings the previous version back, with the radio as
-last saved. A power reset (Select held about 16 s) before the new image first starts loses how it
-came, and the radio then follows the saved choice. BlueZ keeps a bonded watch's services: after a build that changes
+Bluetooth link is up. BlueZ keeps a bonded watch's services: after a build that changes
 them, `bluetoothctl remove <address>` and pair again.
 
 The watch can also scan for any Bluetooth LE device: `ble scan [s]` lists advertisers by

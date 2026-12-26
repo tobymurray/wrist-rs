@@ -27,15 +27,17 @@ Integers are little endian.
 
 The last quad-word is programmed last, then the whole record is read back. A record is used
 only when its envelope, CRC and every field are canonical. Another version is not a record:
-change `VERSION` with the format, and a watch with the old one starts from defaults. A field
+change `VERSION` with the format, and a watch with the old one starts from what the
+caller gives. A field
 that reads as its default when zero, as the wear does, extends the format without a new
 version: older records read the same, and older firmware refuses a record that sets it.
 
 ## Recovery and writes
 
 Recovery reads both pages, writes nothing, and takes the record with the highest sequence,
-or defaults when there is none. Every write takes a new sequence, numbered past any slot
-recovery could not read; when it could read none, the first write erases both pages.
+or the caller's value when there is none. Every write takes a new sequence, numbered past any slot
+recovery could not read; when it could read none, the first write erases both pages, and with
+them what an image with another format reads.
 
 A value flash is known to hold writes nothing. Within one boot a changed value is appended to
 the current page. The first write after a restart, a full page and a retry after a failed write

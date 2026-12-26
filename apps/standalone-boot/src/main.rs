@@ -1598,6 +1598,7 @@ async fn heartbeat(flash: &'static update::FlashMutex) -> ! {
                         uart.write_str("[boot] marked booted; state was ");
                         uart.write_str(was);
                         uart.write_line(via);
+                        settings::settle(uart).await;
                     }
                     Err(why) => {
                         uart.write_str("[boot] could not mark booted: ");
@@ -1605,8 +1606,6 @@ async fn heartbeat(flash: &'static update::FlashMutex) -> ! {
                     }
                 }
                 update::KEPT.store(true, core::sync::atomic::Ordering::Release);
-                #[cfg(feature = "ble")]
-                ble::kept();
             }
         }
         uart.say(Heartbeat {

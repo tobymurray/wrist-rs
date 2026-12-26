@@ -6,7 +6,7 @@ use wrist_settings::{Error, Preferences, Store, Strap, RECORD_QUADS, SLOTS};
 const QUADS: usize = RECORD_QUADS as usize;
 
 fn recover(f: &mut FakeFlash) -> Store {
-    Store::recover(f)
+    Store::recover(f, Preferences::default())
 }
 
 fn save(s: &mut Store, f: &mut FakeFlash, p: Preferences) -> Result<(), Error<FakeError>> {
@@ -389,4 +389,27 @@ fn a_write_over_an_unreadable_journal_outranks_the_record_it_could_not_read() {
     f.raw(1, 0).unwrap()[0] ^= 1;
     save(&mut s, &mut f, preference(4)).unwrap();
     assert_eq!(recover(&mut f).value(), preference(4));
+}
+
+#[test]
+fn a_radio_noted_on_outlives_a_new_format_and_is_written_only_when_asked() {
+    let noted = Preferences { radio: true, ..Preferences::default() };
+    let mut old = FakeFlash::new(2, 1);
+    save(&mut recover(&mut old), &mut old, preference(1)).unwrap();
+    rewrite(&mut old, 0, 0, |b| b[4..8].copy_from_slice(&u32::MAX.to_le_bytes()));
+    for mut f in [old, FakeFlash::new(2, 1)] {
+        let ops = f.ops();
+        let mut s = Store::recover(&mut f, noted);
+        assert_eq!((s.value(), f.ops()), (noted, ops));
+        save(&mut s, &mut f, noted).unwrap();
+        assert_eq!(recover(&mut f).value(), noted);
+    }
+}
+
+#[test]
+fn a_record_this_version_reads_wins_over_the_note() {
+    let mut f = FakeFlash::new(2, 1);
+    save(&mut recover(&mut f), &mut f, preference(1)).unwrap();
+    let noted = Preferences { radio: true, ..Preferences::default() };
+    assert_eq!(Store::recover(&mut f, noted).value(), preference(1));
 }
