@@ -211,3 +211,45 @@ fn a_superblock_of_no_shape_the_area_has_is_not_an_archive() {
         assert_eq!(mounted.err(), Some(Error::Unclaimed), "{slots} slots in {sectors} at {place}");
     }
 }
+
+/// A record that says the oldest left is number 0, which none has, is none, though what would be in
+/// that one's slot does not read.
+#[test]
+fn a_record_that_leaves_number_0_is_none() {
+    let mut card = claimed();
+    begun(&mut card, 2, &common::intent(AREA, 2, (0, 2), 0));
+    for at in [slot(0), slot(0) + 1, common::intents(SLOTS, 0)[1]] {
+        card.spoil(at);
+    }
+    let mut a = mount(card);
+    assert_eq!(block_on(a.record(0)), Ok(None));
+    assert_eq!(append(&mut a, 1), Ok(1));
+}
+
+/// A record of no units, whole otherwise, is none.
+#[test]
+fn a_record_of_no_units_is_none() {
+    let mut card = claimed();
+    record(&mut card, AREA, 1, 0, (0, 0), 1);
+    let mut a = mount(card);
+    assert_eq!(held(&mut a), []);
+    assert_eq!(append(&mut a, 1), Ok(1));
+}
+
+/// Records that each say they have all the data, none whole, and a next one of which neither intent
+/// reads: what is read to tell which it wrote over is no more than the data once.
+#[test]
+fn runs_that_share_units_are_not_all_read() {
+    let mut card = claimed();
+    for seq in 1..SLOTS {
+        record(&mut card, AREA, seq, 0, (UNITS - 1, 1), 1);
+    }
+    for at in common::intents(SLOTS, SLOTS) {
+        card.spoil(at);
+    }
+    let before = card.reads;
+    let mut a = mount(card);
+    append(&mut a, 1).unwrap();
+    let read = a.into_inner().card.reads - before;
+    assert!(read < 3 * 8 * UNITS, "{read}");
+}

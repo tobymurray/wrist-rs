@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 use common::claim;
 use embassy_futures::block_on;
 use wrist_archive::fake::FakeCard;
-use wrist_archive::{Archive, AreaId, Card, Facts, File, Identity, New, Sector, Volume, SECTOR};
+use wrist_archive::{
+    Archive, AreaId, Card, Error, Facts, File, Identity, New, Sector, Volume, SECTOR,
+};
 use wrist_flash::plan::crc32;
 
 const PLACE: u32 = 409_600;
@@ -26,6 +28,34 @@ fn sport(sport: u8, _: u8) -> &'static str {
     }
 }
 
+/// Activity `id`, a file of `len`.
+fn append(a: &mut Archive<FakeCard>, id: u32, len: usize) {
+    let (fit, raw) = (file(id, len), [id.to_le_bytes()[0]; 32]);
+    let identity = Identity {
+        id,
+        start_utc: 1_798_057_805 + id * 60,
+        zone_quarters: Some(-20),
+        sport: (id % 2) as u8,
+        sub_sport: 0,
+        channels: 1,
+    };
+    let new = New {
+        identity,
+        facts: Facts::default(),
+        fit_len: len as u32,
+        raw_len: 32,
+        raw_crc: crc32(&raw),
+    };
+    let mut unit = [Sector::ZERO; 8];
+    block_on(async {
+        let mut w = a.begin(&mut unit, new).await?;
+        w.write(&fit).await?;
+        w.write(&raw).await?;
+        w.finish().await
+    })
+    .unwrap();
+}
+
 /// An archive of `lens` in turn, in an area of `units`.
 fn archive(units: u32, slots: u32, lens: &[usize]) -> Archive<FakeCard> {
     let shape = common::shape(slots, units);
@@ -33,30 +63,7 @@ fn archive(units: u32, slots: u32, lens: &[usize]) -> Archive<FakeCard> {
     claim(&mut card, PLACE, shape, AreaId([5; 16])).unwrap();
     let mut a = block_on(Archive::mount(card, PLACE, shape.sectors())).unwrap();
     for (id, &len) in (1..).zip(lens) {
-        let (fit, raw) = (file(id, len), [id.to_le_bytes()[0]; 32]);
-        let identity = Identity {
-            id,
-            start_utc: 1_798_057_805 + id * 60,
-            zone_quarters: Some(-20),
-            sport: (id % 2) as u8,
-            sub_sport: 0,
-            channels: 1,
-        };
-        let new = New {
-            identity,
-            facts: Facts::default(),
-            fit_len: len as u32,
-            raw_len: 32,
-            raw_crc: crc32(&raw),
-        };
-        let mut unit = [Sector::ZERO; 8];
-        block_on(async {
-            let mut w = a.begin(&mut unit, new).await?;
-            w.write(&fit).await?;
-            w.write(&raw).await?;
-            w.finish().await
-        })
-        .unwrap();
+        append(&mut a, id, len);
     }
     a
 }
@@ -261,4 +268,25 @@ fn records_that_share_units_do_not_share_clusters() {
     for at in (0..end).step_by(64) {
         r.sectors(at, 64.min(end - at) as usize);
     }
+}
+
+/// A record let go and written over since it was listed, or since the drive was opened, does not
+/// read: not as the bytes of the one now there.
+#[test]
+fn a_record_let_go_since_does_not_read() {
+    let mut a = archive(6, 4, &[5000, 5000]);
+    let mut table = [File::default(); 4];
+    let volume = block_on(Volume::open(&mut a, &mut table, sport)).unwrap();
+    let r = block_on(a.record(1)).unwrap().unwrap();
+    let mut out = [Sector::ZERO];
+    let at = (0..volume.sectors())
+        .find(|&at| {
+            block_on(volume.read(&mut a, at, &mut out)).unwrap();
+            out[0].0 == file(1, 5000)[..512]
+        })
+        .unwrap();
+    append(&mut a, 3, 5000);
+    assert_eq!(block_on(a.record(1)), Ok(None));
+    assert_eq!(block_on(a.read(&r, false, 0, &mut out)), Err(Error::NoSuchRecord));
+    assert_eq!(block_on(volume.read(&mut a, at, &mut out)), Err(Error::NoSuchRecord));
 }

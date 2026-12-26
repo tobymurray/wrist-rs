@@ -251,14 +251,20 @@ fn some(card: &Guard) -> u32 {
     8 * ((card.sectors() - INDEX) / 4) + 64
 }
 
+/// The same for a call that may first tell what a record never finished wrote over.
+fn more(card: &Guard) -> u32 {
+    some(card) + card.sectors()
+}
+
 /// Looks, mounts, lists and reads everything, the drive too with a table of `table` files: the
 /// archive and its records, if there is one. Nothing may be written.
 pub fn reading(card: &Guard, table: usize) -> Option<(Archive<Guard>, Vec<Record>)> {
     let sectors = card.sectors();
-    let some = some(card);
+    let (some, more) = (some(card), more(card));
     card.written();
-    let found = card.run(2, 0..INDEX, look(&mut card.clone(), PLACE, sectors)).unwrap();
-    let Ok(mut a) = card.run(some, 0..sectors, Archive::mount(card.clone(), PLACE, sectors)) else {
+    // Both copies of the superblock, and what is beside the first.
+    let found = card.run(2 + 63, 0..INDEX, look(&mut card.clone(), PLACE, sectors)).unwrap();
+    let Ok(mut a) = card.run(more, 0..sectors, Archive::mount(card.clone(), PLACE, sectors)) else {
         assert!(card.written().is_empty(), "a mount wrote");
         return None;
     };
@@ -284,7 +290,8 @@ pub fn reading(card: &Guard, table: usize) -> Option<(Archive<Guard>, Vec<Record
         };
         assert!(seq > last, "record {seq} is listed twice");
         last = seq;
-        assert!(list.len() + unread.len() <= slots as usize, "more records than slots");
+        // The next number's too, if nothing reads in the slot it shares with the oldest.
+        assert!(list.len() + unread.len() <= slots as usize + 1, "more records than slots");
     }
     for seq in [0, 1, u32::MAX - 1, u32::MAX] {
         match card.run(some, index.clone(), a.record(seq)) {
@@ -298,7 +305,7 @@ pub fn reading(card: &Guard, table: usize) -> Option<(Archive<Guard>, Vec<Record
     for r in &list {
         assert_eq!(card.run(some, index.clone(), a.record(r.seq)).unwrap(), Some(*r));
         let raw = (r.commit.raw_len, r.commit.raw_crc);
-        match card.run(some, index.clone(), a.holds(&r.identity, raw.0, raw.1)) {
+        match card.run(more, 0..sectors, a.holds(&r.identity, raw.0, raw.1)) {
             Ok(Holds::Record(h)) => assert!(h.seq >= r.seq),
             // There may be a newer record.
             Err(Error::Unread) => {}
@@ -476,7 +483,7 @@ fn append(
     let (index, all) = (INDEX..data, 0..card.sectors());
     let mut unit = [Sector::ZERO; 8];
     card.written();
-    let mut w = card.run(card.sectors(), 0..card.sectors(), a.begin(&mut unit, new))?;
+    let mut w = card.run(more(card), 0..card.sectors(), a.begin(&mut unit, new))?;
     let begun = card.written();
     for piece in bytes.chunks(300) {
         card.run(0, data..card.sectors(), w.write(piece))?;
@@ -528,7 +535,6 @@ pub fn writing(
     let sectors = card.sectors();
     for _ in 0..3 {
         let (op, x, y, z, v) = (head.u8(), head.u8(), head.u8(), head.u8(), head.u32());
-        let index = INDEX..data_of(a.shape());
         card.written();
         match op % 4 {
             0 => {}
@@ -556,7 +562,7 @@ pub fn writing(
                     confirm(card, &mut a, seq, new, &bytes);
                 } else if append(card, &mut a, new, &bytes).is_err() {
                     match card.run(
-                        some(card),
+                        more(card),
                         0..sectors,
                         Archive::mount(card.clone(), PLACE, sectors),
                     ) {
@@ -571,15 +577,23 @@ pub fn writing(
                     None => v,
                 };
                 let slot = INDEX + 4 * (seq % a.shape().slots());
-                let done = card.run(some(card), index, a.mark_exported(seq));
+                let done = card.run(more(card), 0..sectors, a.mark_exported(seq));
                 assert!(card.written().iter().all(|&at| done.is_ok() && at == slot + 2));
             }
             _ => {
-                let _ = card.run(some(card), 0..index.end, a.repair());
+                let give_up = op & 0x80 != 0;
+                if give_up {
+                    let _ = card.run(2 * more(card), 0..sectors, a.give_up_unread());
+                } else {
+                    let _ = card.run(more(card), 0..sectors, a.repair());
+                }
                 let slots = a.shape().slots();
-                assert!(card.written().iter().all(|at| {
-                    SUPERBLOCKS.contains(at)
-                        || (0..slots).any(|slot| intents(slots, slot).contains(at))
+                assert!(card.written().iter().all(|&at| {
+                    SUPERBLOCKS.contains(&at)
+                        || (0..slots).any(|slot| {
+                            let [first, copy] = intents(slots, slot);
+                            [first, copy].contains(&at) || (give_up && at == first + 1)
+                        })
                 }));
             }
         }

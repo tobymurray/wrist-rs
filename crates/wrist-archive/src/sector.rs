@@ -16,7 +16,7 @@ const CRC_AT: usize = SECTOR - 4;
 pub struct AreaId(pub [u8; 16]);
 
 /// The activity a record holds, as the watch's log names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Identity {
     /// Its number in the log.
     pub id: u32,

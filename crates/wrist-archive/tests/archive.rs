@@ -344,9 +344,12 @@ fn a_misprint_is_never_committed() {
         let mut card = a.into_inner();
         card.misprint = Some(at);
         let mut a = mount(card);
-        assert_eq!(append(&mut a, &m), Err(Error::ReadBack), "write {at}");
+        // The first copy of its intent aside, for which the second serves.
+        let kept = if at == 0 { Ok(2) } else { Err(Error::ReadBack) };
+        assert_eq!(append(&mut a, &m), kept, "write {at}");
         let mut a = mount(a.into_inner());
-        assert_eq!(check(&mut a, &[made(1, 50, 16)]), [1]);
+        let held: &[u32] = if at == 0 { &[1, 2] } else { &[1] };
+        assert_eq!(check(&mut a, &[made(1, 50, 16), made(2, 5000, 5000)]), held);
     }
 }
 
@@ -482,7 +485,7 @@ fn a_mount_reads_little_of_a_large_index() {
             a = block_on(Archive::mount(card, PLACE, shape.sectors())).unwrap();
             assert_eq!(append(&mut a, &made(id, 40, 16)), Err(Error::Card(Fault::Off)));
             let mut card = a.into_inner();
-            assert!(card.reads - before < 60, "{} reads at {id}", card.reads - before);
+            assert!(card.reads - before < 80, "{} reads at {id}", card.reads - before);
             card.power_on();
             a = block_on(Archive::mount(card, PLACE, shape.sectors())).unwrap();
         }
@@ -516,6 +519,8 @@ proptest! {
         for (n, (fit, raw, what, at, tear, remount)) in steps.into_iter().enumerate() {
             let m = made(n as u32 + 1, fit + 1, raw / 16 * 16 + 16);
             let before = check(&mut a, &all);
+            // A cut in a slot two of whose sectors were spoiled before leaves nothing that reads.
+            let gone = block_on(a.give_up_unread()).unwrap() as usize;
             all.push(m.clone());
             // One sector lost of the index costs at most the record whose commit it was.
             let spoiled = (what == 1).then_some(2048 + at % (5 * SLOTS));
@@ -552,7 +557,7 @@ proptest! {
             prop_assert!(old.iter().all(|id| before.contains(id)));
             let oldest = old.first().copied().unwrap_or(u32::MAX);
             let missing = before.iter().filter(|&&id| id > oldest && !old.contains(&id)).count();
-            prop_assert!(missing <= usize::from(commit), "{:?} then {:?}", before, after);
+            prop_assert!(missing <= gone + usize::from(commit), "{:?} then {:?}", before, after);
         }
     }
 }
