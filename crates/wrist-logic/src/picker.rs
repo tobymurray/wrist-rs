@@ -127,6 +127,8 @@ pub struct Picker<A> {
     page: Option<ChosenRow>,
     /// The chosen sensor has stopped.
     stopped: bool,
+    /// The last Select would have changed the sensor while it was held.
+    refused: bool,
     pub scan: Scan,
 }
 
@@ -142,6 +144,7 @@ impl<A: Copy + PartialEq> Picker<A> {
             cursor: None,
             page: None,
             stopped: false,
+            refused: false,
             scan: Scan::Looking,
         }
     }
@@ -260,6 +263,7 @@ impl<A: Copy + PartialEq> Picker<A> {
 
     /// Back from the chosen sensor's page to the list: whether it was open.
     pub fn back(&mut self) -> bool {
+        self.refused = false;
         self.page.take().is_some()
     }
 
@@ -272,6 +276,7 @@ impl<A: Copy + PartialEq> Picker<A> {
 
     /// The cursor `by` rows on, held at either end.
     pub fn step(&mut self, by: isize) {
+        self.refused = false;
         if let Some(row) = self.page {
             let rows = self.chosen_rows();
             let at = rows.iter().position(|&r| r == row).unwrap_or(0);
@@ -308,6 +313,19 @@ impl<A: Copy + PartialEq> Picker<A> {
             None if self.scan == Scan::Looking => None,
             None => Some(Choice::LookAgain),
         }
+    }
+
+    /// [`Self::pick`], refusing to choose or forget a sensor while the one chosen is `held`.
+    pub fn pick_unless_held(&mut self, held: bool) -> Option<Choice<A>> {
+        let choice = self.pick();
+        self.refused = held && matches!(choice, Some(Choice::Sensor(_) | Choice::Forget));
+        choice.filter(|_| !self.refused)
+    }
+
+    /// The last press was a Select refused by [`Self::pick_unless_held`].
+    #[must_use]
+    pub const fn refused(&self) -> bool {
+        self.refused
     }
 
     fn cursor_address(&self) -> Option<A> {
@@ -479,6 +497,41 @@ mod tests {
         assert!(!p.back());
         p.step(1);
         assert_eq!(p.pick(), Some(Choice::Sensor(1)));
+    }
+
+    /// A held sensor can be tried again but neither replaced nor forgotten, and the refusal is
+    /// told only until the next press.
+    #[test]
+    fn a_held_sensor_refuses_a_change_until_the_next_press() {
+        let mut p = chosen(9, Name::of(b"mine"), true);
+        p.heard(1, -40, None, true);
+        p.step(1);
+        assert_eq!((p.pick_unless_held(true), p.refused()), (None, true));
+        // Neither the scan nor the core's status is a press.
+        p.heard(2, -50, None, true);
+        p.ended(false);
+        p.follow(Some((9, Name::of(b"mine"))), true);
+        assert_eq!((p.refused(), p.selected()), (true, 1));
+        p.step(-1);
+        assert!(!p.refused());
+        assert_eq!((p.pick_unless_held(true), p.refused()), (Some(Choice::ChosenPage), false));
+        assert_eq!((p.pick_unless_held(true), p.refused()), (Some(Choice::TryAgain), false));
+        p.step(1);
+        assert_eq!((p.pick_unless_held(true), p.refused()), (None, true));
+        assert_eq!(p.chosen_page(), Some(ChosenRow::Forget));
+        assert!(p.back() && !p.refused());
+        p.step(1);
+        assert_eq!((p.pick_unless_held(true), p.refused()), (None, true));
+        // Let go, the same Select is taken.
+        assert_eq!((p.pick_unless_held(false), p.refused()), (Some(Choice::Sensor(1)), false));
+    }
+
+    #[test]
+    fn a_held_sensor_still_lets_the_scan_run_again() {
+        let mut p = Picker::<u8>::open();
+        assert_eq!((p.pick_unless_held(true), p.refused()), (None, false));
+        p.ended(false);
+        assert_eq!((p.pick_unless_held(true), p.refused()), (Some(Choice::LookAgain), false));
     }
 
     #[test]

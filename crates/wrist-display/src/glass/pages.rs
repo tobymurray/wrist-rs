@@ -882,6 +882,8 @@ pub struct Picker {
     pub scan: PickerScan,
     /// Over the list while the chosen sensor's page is open.
     pub page: Option<ChosenPage>,
+    /// In the hint's place: Select was refused, as a row being recorded keeps its rower.
+    pub held: bool,
 }
 
 impl Picker {
@@ -893,7 +895,7 @@ impl Picker {
         for (row, r) in rows.iter_mut().zip(all.iter().skip(start)) {
             *row = Some(*r);
         }
-        Self { target: Target::HeartRate, rows, selected: selected.saturating_sub(start), scan, page: None }
+        Self { target: Target::HeartRate, rows, selected: selected.saturating_sub(start), scan, page: None, held: false }
     }
 }
 
@@ -917,7 +919,7 @@ pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Sho
             };
             cursor_row(&mut b, faces, *baseline, i == page.selected, |l| locale.message(l, msg));
         }
-        b.at(faces.id, PICKER_HINT, |l| locale.message(l, Msg::PickerBackToList));
+        b.at(faces.id, PICKER_HINT, |l| locale.message(l, if p.held { Msg::PickerHeld } else { Msg::PickerBackToList }));
         return (b.glass, b.short);
     }
     b.at(faces.words, TITLE, |l| locale.message(l, match p.target { Target::HeartRate => Msg::PickerTitle, Target::Rower => Msg::PickerRowerTitle }));
@@ -938,6 +940,7 @@ pub fn compose_picker(p: &Picker, locale: &Locale, faces: &Faces) -> (Glass, Sho
         cursor_row(&mut b, faces, baseline, i == p.selected, |l| if chosen && p.target == Target::HeartRate { chosen_label(l, label) } else { l.push_verbatim(label.as_str()) });
     }
     let hint = match p.scan {
+        _ if p.held => Msg::PickerHeld,
         PickerScan::Looking => Msg::PickerLooking,
         PickerScan::Done | PickerScan::Refused => Msg::PickerSelectChooses,
         PickerScan::Off => Msg::PickerLookAgain,
