@@ -1051,8 +1051,6 @@ pub async fn run(mut pins: Pins, flash: &'static FlashMutex) -> ! {
     }
 }
 
-/// The radio off: the chip reset and left asleep out of reset if `sleep` and it comes up idle
-/// (`Driver::sleep`), else held in reset.
 async fn rest(chip: &mut Chip<'_>, uart: Uart, sleep: bool) {
     let asleep = sleep && chip.sleep(&mut [0; transport::MAX_READ]).await;
     if !asleep {
