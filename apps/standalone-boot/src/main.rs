@@ -592,8 +592,7 @@ fn lse_reaches_peripherals(ls: &rcc::LsConfig) -> bool {
     ls.lse.as_ref().is_some_and(|l| l.peripherals_clocked) && unsafe { read32(RCC_BDCR) } & ready == ready
 }
 
-/// Whether the USB block is up, with the reason on the UART if not;
-/// [`console::service`] tries again when external power next returns.
+/// Whether the USB block is up, with the reason on the UART if not.
 fn usb_console(
     uart: Uart,
     otg: Peri<'static, peripherals::USB_OTG_HS>,

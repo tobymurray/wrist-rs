@@ -313,10 +313,9 @@ fn device_config() -> embassy_usb::Config<'static> {
     config
 }
 
-/// The link for the life of the image: parked on battery, and rebuilt
-/// whenever [`watch_for_wedge`] finds it stuck. `up` is whether boot left the
-/// USB block on; a power-up that failed is tried again when external power next
-/// returns.
+/// The link for the life of the image: parked on battery, rebuilt whenever
+/// [`watch_for_wedge`] finds it stuck, and powered up when external power next
+/// returns if the USB block is not `up`.
 #[embassy_executor::task]
 pub async fn service(mut pins: Pins, mut up: bool, flash: &'static FlashMutex) -> ! {
     let ep_out = EP_OUT.take();
