@@ -10,9 +10,11 @@ use std::collections::BTreeMap;
 use common::claim;
 use embassy_futures::block_on;
 use fat::{le, Reader};
-use wrist_archive::fake::FakeCard;
-use wrist_archive::{Archive, AreaId, Card, Error, Facts, File, Identity, New, Sector, Volume};
+use wrist_archive::fake::{FakeCard, Fault};
+use wrist_archive::{Archive, AreaId, Card, Error, Facts, File, New, Raw, Sector};
 use wrist_flash::plan::crc32;
+use wrist_workout::format::Channels;
+use wrist_workout::Header;
 
 const PLACE: u32 = 409_600;
 
@@ -21,31 +23,23 @@ fn file(id: u32, len: usize) -> Vec<u8> {
 }
 
 /// Activity `id`, a file of `len`.
-fn append(a: &mut Archive<FakeCard>, id: u32, len: usize) {
+fn append(a: &mut Archive<FakeCard>, id: u32, len: usize) -> Result<u32, Error<Fault>> {
     let (fit, raw) = (file(id, len), [id.to_le_bytes()[0]; 32]);
-    let identity = Identity {
+    let header = Header {
         id,
         start_utc: 1_798_057_805 + id * 60,
         zone_quarters: Some(-20),
         sport: if id % 2 == 1 { 75 } else { 15 },
         sub_sport: if id % 2 == 1 { 0 } else { 14 },
-        channels: 1,
+        channels: Channels::from_bits(1),
     };
     let new = New {
-        identity,
+        header,
         facts: Facts::default(),
         fit_len: len as u32,
-        raw_len: 32,
-        raw_crc: crc32(&raw),
+        raw: Raw { len: 32, crc: crc32(&raw) },
     };
-    let mut unit = [Sector::ZERO; 8];
-    block_on(async {
-        let mut w = a.begin(&mut unit, new).await?;
-        w.write(&fit).await?;
-        w.write(&raw).await?;
-        w.finish().await
-    })
-    .unwrap();
+    common::append(a, new, &[&fit[..], &raw[..]].concat())
 }
 
 /// An archive of `lens` in turn, in an area of `units`.
@@ -53,9 +47,9 @@ fn archive(units: u32, slots: u32, lens: &[usize]) -> Archive<FakeCard> {
     let shape = common::shape(slots, units);
     let mut card = FakeCard::new(shape.sectors());
     claim(&mut card, PLACE, shape, AreaId([5; 16])).unwrap();
-    let mut a = block_on(Archive::mount(card, PLACE, shape.sectors())).unwrap();
+    let mut a = common::mount(card, PLACE, shape.sectors()).unwrap();
     for (id, &len) in (1..).zip(lens) {
-        append(&mut a, id, len);
+        append(&mut a, id, len).unwrap();
     }
     a
 }
@@ -66,7 +60,7 @@ fn every_file_reads_back_under_its_name() {
     let archive = archive(70_000, 16, &lens);
     let mut table = [File::default(); 40];
     let mut archive = archive;
-    let volume = block_on(Volume::open(&mut archive, &mut table)).unwrap();
+    let volume = common::volume(&mut archive, &mut table).unwrap();
     let mut r = Reader { volume, archive };
     let (files, _) = r.files();
     let want: BTreeMap<String, Vec<u8>> = [
@@ -86,7 +80,7 @@ fn every_file_reads_back_under_its_name() {
 fn an_empty_archive_is_an_empty_folder() {
     let mut archive = archive(100, 4, &[]);
     let mut table = [File::default(); 5];
-    let volume = block_on(Volume::open(&mut archive, &mut table)).unwrap();
+    let volume = common::volume(&mut archive, &mut table).unwrap();
     assert_eq!(volume.files(), 0);
     let mut r = Reader { volume, archive };
     assert_eq!(r.files(), (BTreeMap::new(), 2));
@@ -102,7 +96,7 @@ fn a_wrapped_archive_shows_the_newest_the_table_holds() {
     assert!(held.len() > 33 && held[0] > 1);
     for capacity in [200, held.len(), 33, 32, 31, 7, 1] {
         let mut table = vec![File::default(); capacity];
-        let volume = block_on(Volume::open(&mut archive, &mut table)).unwrap();
+        let volume = common::volume(&mut archive, &mut table).unwrap();
         let mut r = Reader { volume, archive };
         let (files, _) = r.files();
         archive = r.archive;
@@ -122,7 +116,7 @@ fn a_wrapped_archive_shows_the_newest_the_table_holds() {
 fn reads_of_any_length_agree() {
     let mut archive = archive(300, 8, &[9000, 5, 100_000]);
     let mut table = [File::default(); 8];
-    let volume = block_on(Volume::open(&mut archive, &mut table)).unwrap();
+    let volume = common::volume(&mut archive, &mut table).unwrap();
     let end = volume.sectors();
     let mut r = Reader { volume, archive };
     let boot = r.sectors(0, 1);
@@ -143,7 +137,7 @@ fn reads_of_any_length_agree() {
 #[test]
 fn a_table_of_no_files_is_an_empty_folder() {
     let mut archive = archive(100, 4, &[5000, 9000]);
-    let volume = block_on(Volume::open(&mut archive, &mut [])).unwrap();
+    let volume = common::volume(&mut archive, &mut []).unwrap();
     assert_eq!(volume.files(), 0);
     let mut r = Reader { volume, archive };
     assert_eq!(r.files(), (BTreeMap::new(), 2));
@@ -162,9 +156,9 @@ fn records_that_share_units_do_not_share_clusters() {
         let commit = common::commit(AREA, seq, &intent, run, 1, lens);
         block_on(card.write(2048 + 4 * seq, &[intent, commit])).unwrap();
     }
-    let mut archive = block_on(Archive::mount(card, PLACE, sectors)).unwrap();
+    let mut archive = common::mount(card, PLACE, sectors).unwrap();
     let mut table = [File::default(); 8];
-    let volume = block_on(Volume::open(&mut archive, &mut table)).unwrap();
+    let volume = common::volume(&mut archive, &mut table).unwrap();
     let end = volume.sectors();
     let mut r = Reader { volume, archive };
     let (files, _) = r.files();
@@ -174,14 +168,14 @@ fn records_that_share_units_do_not_share_clusters() {
     }
 }
 
-/// A record let go and written over since it was listed, or since the drive was opened, does not
-/// read: not as the bytes of the one now there.
+/// A record let go and written over since it was listed does not read, not as the bytes of the one
+/// now there; nor does the drive over an archive another took the place of.
 #[test]
 fn a_record_let_go_since_does_not_read() {
     let mut a = archive(6, 4, &[5000, 5000]);
     let mut table = [File::default(); 4];
-    let volume = block_on(Volume::open(&mut a, &mut table)).unwrap();
     let r = block_on(a.record(1)).unwrap().unwrap();
+    let volume = common::volume(&mut a, &mut table).unwrap();
     let mut out = [Sector::ZERO];
     let at = (0..volume.sectors())
         .find(|&at| {
@@ -189,8 +183,20 @@ fn a_record_let_go_since_does_not_read() {
             out[0].0 == file(1, 5000)[..512]
         })
         .unwrap();
-    append(&mut a, 3, 5000);
+    assert_eq!(append(&mut a, 3, 5000), Err(Error::Pinned));
+    assert_eq!(block_on(volume.read(&mut a, at, &mut out)), Ok(()));
+    let shape = a.shape();
+    let mut card = a.into_inner();
+    let kept = card.clone();
+    claim(&mut card, PLACE, shape, AreaId([6; 16])).unwrap();
+    let mut a = common::mount(card, PLACE, shape.sectors()).unwrap();
+    append(&mut a, 1, 5000).unwrap();
+    assert_eq!(block_on(volume.read(&mut a, at, &mut out)), Err(Error::NoSuchRecord));
+    drop(volume);
+    let mut a = common::mount(kept, PLACE, shape.sectors()).unwrap();
+    append(&mut a, 3, 5000).unwrap();
     assert_eq!(block_on(a.record(1)), Ok(None));
     assert_eq!(block_on(a.read(&r, false, 0, &mut out)), Err(Error::NoSuchRecord));
-    assert_eq!(block_on(volume.read(&mut a, at, &mut out)), Err(Error::NoSuchRecord));
+    append(&mut a, 4, 5000).unwrap();
+    assert_eq!(block_on(a.read(&r, false, 0, &mut out)), Err(Error::NoSuchRecord));
 }

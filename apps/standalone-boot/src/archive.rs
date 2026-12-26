@@ -1,14 +1,13 @@
-//! The archive of finished workouts on the eMMC ([`wrist_archive`]).
+//! The archive of finished workouts and recordings on the eMMC ([`wrist_archive`]).
 
 use core::fmt::Write as _;
 #[cfg(not(feature = "emmc-write"))]
 use core::future::{ready, Future};
+use core::ops::DerefMut;
 
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::mutex::{MappedMutexGuard, Mutex, MutexGuard};
 #[cfg(feature = "emmc-write")]
 use wrist_archive::{AreaId, Shape};
-use wrist_archive::{look, Archive, Card, Found, Listed};
+use wrist_archive::{look, next, room, Archive, Card, End, Found, Listed, Lock, Locked, Record, Shared, Turns, What};
 use wrist_disk::area::ARCHIVE as RUN;
 use wrist_disk::Sector;
 use wrist_logic::maybe::Maybe;
@@ -41,21 +40,38 @@ impl Card for Area {
     }
 }
 
-/// Held by whatever reads or writes the archive, for as long as it must not change under it.
-static ARCHIVE: Mutex<CriticalSectionRawMutex, Maybe<Archive<Area>>> = Mutex::new(Maybe::Empty);
+pub static TURNS: Turns = Turns::new();
 
-pub type Held = MappedMutexGuard<'static, CriticalSectionRawMutex, Archive<Area>>;
+/// Held for one piece of work at a time.
+static ARCHIVE: Lock<Maybe<Archive<Area>>> = Lock::new(Maybe::Empty);
+
+pub type Held = Locked<'static, Archive<Area>>;
 
 /// The archive, mounted if it is not yet.
 pub async fn hold() -> Result<Held, Error> {
     let mut held = ARCHIVE.lock().await;
     if held.as_ref().is_none() {
-        *held = Maybe::Full(Archive::mount(Area, RUN.first, RUN.sectors).await?);
+        *held = Maybe::Full(Archive::mount(Area, RUN.first, RUN.sectors, &TURNS).await?);
     }
-    Ok(MutexGuard::map(held, |held| match held {
+    Ok(held.map(|held| match held {
         Maybe::Full(archive) => archive,
         Maybe::Empty => unreachable!("mounted above"),
     }))
+}
+
+/// The archive, for what takes many pieces of work.
+pub struct Watch;
+
+impl Shared for Watch {
+    type Card = Area;
+
+    async fn hold(&self) -> Result<impl DerefMut<Target = Archive<Area>>, Error> {
+        hold().await
+    }
+
+    fn turns(&self) -> &'static Turns {
+        &TURNS
+    }
 }
 
 /// Makes the run an empty archive, whatever it held: one mounted from it before is let go.
@@ -91,7 +107,8 @@ pub async fn command(args: &[u8], uart: Uart) {
 /// Lets go of what does not read and holds up the workouts after it.
 #[cfg(feature = "emmc-write")]
 async fn give_up(uart: Uart) -> Result<(), Error> {
-    let gone = hold().await?.give_up_unread().await?;
+    let turn = TURNS.workout().await;
+    let gone = hold().await?.give_up_unread(turn).await?;
     let mut out = uart.lines();
     let _ = write!(out, "[archive] {gone} given up");
     out.write_line("");
@@ -129,9 +146,8 @@ pub fn words(found: &Found) -> &'static str {
 }
 
 async fn status(uart: Uart) -> Result<(), Error> {
-    // Held before anything else is awaited, or a drive could take it for as long as it is up.
-    let mut a = match hold().await {
-        Ok(a) => a,
+    match hold().await {
+        Ok(_) => {}
         Err(Error::Card(e)) => return Err(Error::Card(e)),
         Err(e) => {
             let found = look(&mut Area, RUN.first, RUN.sectors).await.map_err(Error::Card)?;
@@ -143,19 +159,19 @@ async fn status(uart: Uart) -> Result<(), Error> {
             out.write_line("");
             return Ok(());
         }
-    };
+    }
     let (mut last, mut count, mut unread) = (0, 0u32, 0u32);
-    while let Some(listed) = a.next(last).await? {
+    while let Some(listed) = next(&Watch, last).await? {
         match listed {
             Listed::Record(r) => (last, count) = (r.seq, count + 1),
             Listed::Unread(seq) => (last, unread) = (seq, unread + 1),
         }
     }
-    let room = a.room().await?;
+    let room = room(&Watch).await?;
     let mut out = uart.lines();
     let _ = write!(
         out,
-        "[archive] {count} workouts and {unread} that do not read, the newest {last}; {} MiB or {} more before one not copied off goes",
+        "[archive] {count} records and {unread} that do not read, the newest {last}; {} MiB or {} more before one not copied off goes",
         room.units / 256,
         room.records
     );
@@ -164,43 +180,47 @@ async fn status(uart: Uart) -> Result<(), Error> {
 }
 
 async fn list(uart: Uart) -> Result<(), Error> {
-    let mut a = hold().await?;
     let mut last = 0;
-    while let Some(listed) = a.next(last).await? {
+    while let Some(listed) = next(&Watch, last).await? {
         crate::console::make_room().await;
         let mut out = uart.lines();
-        let r = match listed {
-            Listed::Record(r) => r,
+        last = match listed {
+            Listed::Record(r) => {
+                let _ = describe(&mut out, &r);
+                r.seq
+            }
             Listed::Unread(seq) => {
-                last = seq;
                 let _ = write!(out, "[archive] {seq}: does not read");
-                out.write_line("");
-                continue;
+                seq
             }
         };
-        last = r.seq;
-        let (id, commit) = (r.identity, r.commit);
-        let c = rtc::civil_of_seconds(local_start(id.start_utc, id.zone_quarters));
-        let _ = write!(
-            out,
-            "[archive] {}: workout {}, {}, {:04}-{:02}-{:02} {:02}:{:02}:{:02}, {} s, {} bytes of FIT, {} of log",
-            r.seq,
-            id.id,
-            Kind::name_of(id.sport, id.sub_sport),
-            c.year,
-            c.month,
-            c.day,
-            c.hour,
-            c.minute,
-            c.second,
-            commit.facts.duration,
-            commit.fit_len,
-            commit.raw_len
-        );
         out.write_line("");
     }
     if last == 0 {
         uart.write_line("[archive] empty");
     }
     Ok(())
+}
+
+fn describe(out: &mut impl core::fmt::Write, r: &Record) -> core::fmt::Result {
+    write!(out, "[archive] {}: ", r.seq)?;
+    let (start_utc, zone) = match r.what {
+        What::Workout { header: h, .. } => {
+            write!(out, "workout {}, {}", h.id, Kind::name_of(h.sport, h.sub_sport))?;
+            (h.start_utc, h.zone_quarters)
+        }
+        What::Capture { capture: c, .. } => {
+            write!(out, "capture {} part {}, of kind {}", c.recording, c.part, c.kind)?;
+            (c.start_utc, c.zone_quarters)
+        }
+    };
+    let c = rtc::civil_of_seconds(local_start(start_utc, zone));
+    write!(out, ", {:04}-{:02}-{:02} {:02}:{:02}:{:02}, ", c.year, c.month, c.day, c.hour, c.minute, c.second)?;
+    match r.what {
+        What::Workout { facts, raw, .. } => {
+            write!(out, "{} s, {} bytes of FIT, {} of log", facts.duration, r.len, raw.len)
+        }
+        What::Capture { end: End::Closed { duration }, .. } => write!(out, "{duration} s, {} bytes", r.len),
+        What::Capture { end: End::Cut, .. } => write!(out, "cut, {} bytes", r.len),
+    }
 }

@@ -2,10 +2,16 @@
 //! lies beside it, sectors that stop reading, writes that fail, a card that is away for a while,
 //! and a cache that forgets what it said was done.
 
+use core::cell::{RefCell, RefMut};
+use core::ops::DerefMut;
+use std::boxed::Box;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::vec::Vec;
 
+use crate::archive::Archive;
 use crate::card::{Card, Sector, SECTOR};
+use crate::shared::{ErrorOf, Shared};
+use crate::turns::Turns;
 
 /// What a sector holds after a write to it, or beside it, ended badly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +77,9 @@ pub struct FakeCard {
     sick: BTreeMap<u32, (u32, Sick)>,
     cut: Option<Cut>,
     off: bool,
+    /// Calls it does nothing asked of it in, and reads of a sector before the first.
     away: u32,
+    until_away: Option<(u32, u32)>,
     /// Sector writes reported done that a cut may yet lose, the oldest first: where, what was
     /// there, and what was written.
     cached: VecDeque<(u32, [u8; SECTOR], [u8; SECTOR])>,
@@ -108,6 +116,7 @@ impl FakeCard {
             cut: None,
             off: false,
             away: 0,
+            until_away: None,
             cached: VecDeque::new(),
             cache: 0,
             misprint: None,
@@ -182,7 +191,21 @@ impl FakeCard {
 
     /// The card does nothing asked of it in the next `calls` to read or write.
     pub fn vanish(&mut self, calls: u32) {
-        self.away = calls;
+        (self.away, self.until_away) = (calls, None);
+    }
+
+    /// As [`Self::vanish`], from the first call after `reads` more sectors are read.
+    pub fn vanish_after(&mut self, reads: u32, calls: u32) {
+        self.until_away = Some((self.reads.saturating_add(reads), calls));
+    }
+
+    fn is_away(&mut self) -> bool {
+        if let Some((_, calls)) = self.until_away.take_if(|(reads, _)| self.reads >= *reads) {
+            self.away = calls;
+        }
+        let away = self.away > 0;
+        self.away = self.away.saturating_sub(1);
+        away
     }
 
     /// What sector `at` holds.
@@ -268,8 +291,7 @@ impl Card for FakeCard {
     async fn read(&mut self, at: u32, out: &mut [Sector]) -> Result<(), Fault> {
         let mut fault = if self.off {
             Some(Fault::Off)
-        } else if self.away > 0 {
-            self.away -= 1;
+        } else if self.is_away() {
             Some(Fault::Failed)
         } else {
             None
@@ -306,8 +328,7 @@ impl Card for FakeCard {
         if self.off {
             return Err(Fault::Off);
         }
-        if self.away > 0 {
-            self.away -= 1;
+        if self.is_away() {
             return Err(Fault::Failed);
         }
         if let Some(Cut { when: When::Call(left, _), .. }) = &mut self.cut {
@@ -335,5 +356,38 @@ impl Card for FakeCard {
         self.calls += 1;
         self.log.push((at, u32::try_from(data.len()).unwrap_or(u32::MAX)));
         (at..).zip(data).try_for_each(|(at, s)| self.write_one(at, &s.0))
+    }
+}
+
+/// Turns for the life of the process, as [`Archive::mount`] takes them.
+#[must_use]
+pub fn turns() -> &'static Turns {
+    Box::leak(Box::default())
+}
+
+/// An archive no other task uses.
+#[derive(Debug)]
+pub struct Alone<'a, C: Card> {
+    archive: RefCell<&'a mut Archive<C>>,
+    turns: &'static Turns,
+}
+
+impl<'a, C: Card> Alone<'a, C> {
+    pub fn new(archive: &'a mut Archive<C>) -> Self {
+        let turns = archive.turns();
+        Self { archive: RefCell::new(archive), turns }
+    }
+}
+
+impl<C: Card> Shared for Alone<'_, C> {
+    type Card = C;
+
+    #[allow(clippy::unused_async_trait_impl, reason = "nothing to wait for")]
+    async fn hold(&self) -> Result<impl DerefMut<Target = Archive<C>>, ErrorOf<Self>> {
+        Ok(RefMut::map(self.archive.borrow_mut(), |a| &mut **a))
+    }
+
+    fn turns(&self) -> &'static Turns {
+        self.turns
     }
 }

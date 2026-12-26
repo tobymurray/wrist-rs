@@ -2,6 +2,7 @@
 
 use core::fmt::Write as _;
 
+use embassy_futures::select::select;
 use embassy_futures::yield_now;
 use embassy_stm32::uid;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -14,7 +15,7 @@ use wrist_flash::plan::crc32;
 use wrist_workout::fit::{software_version, Creator, FitOptions};
 use wrist_workout::Summary;
 
-use crate::archive::{self, Area, Error};
+use crate::archive::{self, Area, Error, Watch, TURNS};
 use crate::bank2::WORKOUT_LOG;
 use crate::uart::Uart;
 use crate::{disk, drive, rtc, workout};
@@ -34,8 +35,9 @@ const AGAIN_S: u64 = 10;
 pub async fn run() -> ! {
     let uart = Uart::best_effort();
     let mut unit = [Sector::ZERO; 8];
+    let mut seen = 0;
     loop {
-        WOKEN.wait().await;
+        select(WOKEN.wait(), TURNS.unpinned(&mut seen)).await;
         for tried in 1..=TRIES {
             if !all(&mut unit, uart).await {
                 break;
@@ -86,9 +88,8 @@ fn may_pass(e: Error) -> bool {
 }
 
 async fn put(s: &Summary, unit: &mut Unit) -> Result<u32, NotKept<disk::Error>> {
-    let mut archive = archive::hold().await?;
     let options = FitOptions::new(Creator::una_watch(software_version(env!("CARGO_PKG_VERSION"))));
-    keep(&mut *archive, &mut { WORKOUT_LOG }, s, &options, unit, yield_now).await
+    keep(&Watch, &mut { WORKOUT_LOG }, s, &options, unit, yield_now).await
 }
 
 /// Lets a claim take the place of what is not blank.

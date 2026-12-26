@@ -1,4 +1,5 @@
-//! Finished workouts on the watch's eMMC, and the drive a computer sees them as.
+//! Finished workouts, and recordings as they are made, on the watch's eMMC, and the drive a
+//! computer sees them as.
 //!
 //! The area is a run of 512-byte sectors that is the archive's alone:
 //!
@@ -17,6 +18,13 @@
 //!
 //! A cut before the intent is there changes nothing. One after it leaves a record without a
 //! commit, which is never listed and is passed over by the next.
+//!
+//! A recording's bytes come before their number is known: a [`Growing`] part's run is taken as they
+//! come, and one that a cut kept from being closed is read as far as its marks say, and never
+//! written to again.
+//!
+//! Many use the archive, a piece of work at a time ([`Shared`]). Who writes a record has the turn to
+//! ([`Turns`]), and who reads one over many pieces has it pinned.
 //!
 //! No one sector that does not read decides a write or stops one. An intent is read from its copy; a
 //! record whose commit does not read is listed as [`Listed::Unread`], and goes in its turn. With both
@@ -55,15 +63,20 @@ mod index;
 mod lock;
 mod sector;
 mod shape;
+mod shared;
+mod turns;
 mod volume;
 mod workout;
 
 pub use archive::{
-    blank, claim, look, Appending, Archive, Error, Found, Holds, Listed, New, Record, Room,
+    blank, claim, look, Archive, Draft, End, Error, Found, Growing, Holds, New, Record, Room,
+    Search, What,
 };
 pub use card::{Card, Sector, Unit, SECTOR};
 pub use lock::{Lock, Locked};
-pub use sector::{AreaId, Commit, Facts, Identity};
+pub use sector::{AreaId, Capture, Facts, Raw};
 pub use shape::{Shape, SLOT_SECTORS, UNIT_BYTES, UNIT_SECTORS};
+pub use shared::{next, room, ErrorOf, Listed, Shared};
+pub use turns::{Pin, Reader, Turn, Turns};
 pub use volume::{File, Volume, LABEL};
 pub use workout::{keep, pass, NotKept, Then};
