@@ -153,7 +153,8 @@ either.
 
 A build with `--features emmc-write` has `archive claim`, which makes the archive on the eMMC, in
 the `GUI` run ([HARDWARE.md](HARDWARE.md), "eMMC regions under stock"). It goes ahead only if all of
-that run is blank, or if told `discard`. Each finished workout then goes there from the log.
+that run is blank, or if told `discard`. Each finished workout then goes there from the log. If a record
+that no longer reads stops that, `archive give up` loses the record and goes on.
 
 Indoor rowing, chosen from the sport list, records from a Concept2 PM5. Choose Connect on the
 PM5 and disconnect other apps from it first. With no PM5 chosen its workout page shows

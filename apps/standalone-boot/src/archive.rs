@@ -67,12 +67,14 @@ pub async fn claim(shape: Shape, area: AreaId) -> Result<(), Error> {
 }
 
 pub async fn command(args: &[u8], uart: Uart) {
-    if drive::shown() == drive::Shown::Archive {
-        return uart.write_line("[archive] its drive is up (`drive off`)");
+    if drive::wanted() == drive::Shown::Archive {
+        return uart.write_line("[archive] it is the drive's (`drive off`)");
     }
     let done = match args.trim_ascii() {
         b"" => status(uart).await,
         b"list" => list(uart).await,
+        #[cfg(feature = "emmc-write")]
+        b"give up" => give_up(uart).await,
         #[cfg(feature = "emmc-write")]
         args => match wrist_logic::console::after(args, b"claim") {
             Some(word) => return crate::keep::command(word, uart).await,
@@ -86,8 +88,19 @@ pub async fn command(args: &[u8], uart: Uart) {
     }
 }
 
+/// Lets go of what does not read and holds up the workouts after it.
+#[cfg(feature = "emmc-write")]
+async fn give_up(uart: Uart) -> Result<(), Error> {
+    let gone = hold().await?.give_up_unread().await?;
+    let mut out = uart.lines();
+    let _ = write!(out, "[archive] {gone} given up");
+    out.write_line("");
+    crate::keep::wake();
+    Ok(())
+}
+
 pub fn write_usage(uart: Uart) {
-    uart.write_line(if cfg!(feature = "emmc-write") { "[archive] usage: archive [list|claim]" } else { "[archive] usage: archive [list]" });
+    uart.write_line(if cfg!(feature = "emmc-write") { "[archive] usage: archive [list|claim|give up]" } else { "[archive] usage: archive [list]" });
 }
 
 pub fn write_error(uart: Uart, e: Error) {
@@ -95,6 +108,10 @@ pub fn write_error(uart: Uart, e: Error) {
     let _ = match e {
         Error::Unclaimed => write!(out, "[archive] none yet"),
         Error::Version(v) => write!(out, "[archive] none: {}", words(&Found::Version(v))),
+        #[cfg(feature = "emmc-write")]
+        Error::Unread => {
+            write!(out, "[archive] stopped at a record that does not read: `archive give up` loses it and goes on")
+        }
         e => write!(out, "[archive] failed: {e:?}"),
     };
     out.write_line("");

@@ -449,6 +449,7 @@ fn a_version_hundredths_cannot_hold_is_not_taken_for_another() {
         ("0.6.0", Some(60)),
         ("0.6.9", Some(69)),
         ("1.2.3", Some(123)),
+        ("0.9.0", Some(90)),
         ("655.3.5", Some(65_535)),
         ("0.6.10", None),
         ("0.10.0", None),

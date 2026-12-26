@@ -29,6 +29,11 @@ pub fn shown() -> Shown {
     SHOWS.get()
 }
 
+/// What was asked for and the link has not taken up, or else what is shown.
+pub fn wanted() -> Shown {
+    ASKED.try_take().inspect(|&what| ASKED.signal(what)).unwrap_or_else(shown)
+}
+
 /// For whoever builds the link.
 pub fn link() -> Link<'static> {
     Link::new(&SHOWS)
@@ -160,7 +165,7 @@ async fn files(table: &mut [File; FILES]) -> Result<Files<'_>, archive::Error> {
 }
 
 fn already(what: Shown) -> bool {
-    what == shown() && !ASKED.signaled()
+    what == wanted()
 }
 
 pub async fn command(args: &[u8], uart: Uart) {

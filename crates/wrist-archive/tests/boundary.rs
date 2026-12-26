@@ -283,6 +283,8 @@ struct Watch {
     /// The archive as the firmware holds it: mounted when first held.
     mounted: Option<Archive<Hooked>>,
     card: Hooked,
+    /// What the last pass could not mend.
+    unmended: Option<Error<Fault>>,
 }
 
 /// `workout::next_unarchived`: a scan in slices, the other tasks running between them.
@@ -335,7 +337,7 @@ impl Watch {
         let (f, t, s, c) = (flash.clone(), tick.clone(), step.clone(), calls.clone());
         let card =
             Hooked { card: Rc::new(RefCell::new(card)), flash: f, tick: t, step: s, calls: c };
-        Self { flash, rec, step, meanwhile, tick, calls, mounted: None, card }
+        Self { flash, rec, step, meanwhile, tick, calls, mounted: None, card, unmended: None }
     }
 
     fn rec(&self) -> std::cell::RefMut<'_, Recorder> {
@@ -392,7 +394,7 @@ impl Watch {
 
     /// `keep::all`: one pass over the log, or the error of a card that was away or lost its power.
     fn pass(&mut self) -> Result<Vec<Put>, Error<Fault>> {
-        block_on(self.hold()?.repair())?;
+        let mended = block_on(self.hold()?.repair());
         let (rec, tick, flash) = (self.rec.clone(), self.tick.clone(), self.flash.clone());
         let mut puts = Vec::new();
         let again = block_on(pass(
@@ -412,13 +414,12 @@ impl Watch {
                 kept.map(drop)
             },
         ));
-        match puts.last() {
-            Some(Put { kept: Err(NotKept::Archive(e @ Error::Card(_))), .. }) => {
-                assert!(again, "it is tried again");
-                Err(*e)
-            }
-            _ => Ok(puts),
+        if let Some(Put { kept: Err(NotKept::Archive(e @ Error::Card(_))), .. }) = puts.last() {
+            assert!(again, "it is tried again");
+            return Err(*e);
         }
+        self.unmended = mended.err();
+        Ok(puts)
     }
 
     /// Passes with no other task and no cut, as many as the keep task tries after a wake.
@@ -427,6 +428,7 @@ impl Watch {
         self.rec().stop();
         for _ in 0..3 {
             self.pass().unwrap();
+            assert_eq!(self.unmended, None);
         }
     }
 
@@ -531,6 +533,17 @@ fn a_pass_keeps_each_finished_workout_once_oldest_first_and_marks_it() {
     for (s, seq) in listed.iter().zip(1..) {
         assert_eq!(w.put(s), Ok(seq), "marked, it is the workout the archive holds still");
     }
+    assert_eq!(w.check(), 3);
+}
+
+#[test]
+fn a_superblock_that_is_not_mended_stops_no_workout() {
+    let mut w = three();
+    w.card().spoil(1024);
+    w.card().misprint = Some(0);
+    let puts = w.pass().unwrap();
+    assert_eq!(w.unmended, Some(Error::ReadBack));
+    assert!(puts.len() == 3 && puts.iter().all(|p| p.kept.is_ok() && p.told));
     assert_eq!(w.check(), 3);
 }
 

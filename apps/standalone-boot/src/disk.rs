@@ -431,7 +431,10 @@ pub async fn write(at: u32, data: &[Sector]) -> Result<(), Error> {
     let mut card = card().await?;
     for (part, at) in data.chunks(AT_ONCE).zip((at..).step_by(AT_ONCE)) {
         let mut write = Move::write(at, part).ok_or(Error::Range)?;
-        card.go(&mut write).await?;
+        if card.go(&mut write).await.is_err() {
+            // As in `read`.
+            card.go(&mut write).await?;
+        }
     }
     Ok(())
 }
