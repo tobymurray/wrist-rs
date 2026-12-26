@@ -7,7 +7,8 @@
 use crate::archive::{Error, Found};
 use crate::card::{Card, Sector, Unit};
 use crate::sector::{
-    crc_of, decode, encode, is_blank, superblock, AreaId, Committed, Entry, Intent, Read, Run,
+    crc_of, decode, encode, is_blank, superblock, AreaId, Committed, Entry, Identity, Intent, Read,
+    Run,
 };
 use crate::shape::{units_of, Shape, INDEX, SUPERBLOCKS, UNIT_SECTORS};
 
@@ -53,6 +54,16 @@ async fn put<C: Card>(card: &mut C, at: u32, s: &Sector) -> Result<(), Error<C::
     }
 }
 
+/// Writes `s` and reads it back: false if the sector does not read even then.
+async fn put_or_dead<C: Card>(card: &mut C, at: u32, s: &Sector) -> Result<bool, Error<C::Error>> {
+    let Err(e) = put(card, at, s).await else { return Ok(true) };
+    match read_or_dead(card, at, &SUPERBLOCKS).await? {
+        None => Ok(false),
+        Some(now) if now == *s => Ok(true),
+        Some(_) => Err(e),
+    }
+}
+
 /// What the superblock's copies say of an area.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Survey {
@@ -66,7 +77,8 @@ pub(crate) struct Survey {
 }
 
 /// What the area at `place`, `sectors` long, holds: an archive only if no copy of the superblock is
-/// of another version and its first sector is not another owner's.
+/// of another version and its first sector is not another owner's. If that one does not say, it is
+/// another owner's when anything is beside it.
 pub(crate) async fn survey<C: Card>(
     card: &mut C,
     place: u32,
@@ -91,6 +103,9 @@ pub(crate) async fn survey<C: Card>(
     }
     Ok(match (version, ours) {
         (Some(v), _) => Survey { found: Found::Version(v), ..none },
+        (None, Some(_)) if spoiled.or(unread) == Some(SUPERBLOCKS[0]) && !alone(card).await? => {
+            none
+        }
         (None, Some((area, shape))) => {
             Survey { found: Found::Archive(area), shape: Some(shape), spoiled, unread }
         }
@@ -98,6 +113,16 @@ pub(crate) async fn survey<C: Card>(
         (None, None) if blank => Survey { found: Found::Blank, ..none },
         (None, None) => none,
     })
+}
+
+/// Whether all that reads beside the area's first sector is blank, as a claim leaves it.
+async fn alone<C: Card>(card: &mut C) -> Result<bool, C::Error> {
+    for at in BESIDE {
+        if read_or_dead(card, at, &SUPERBLOCKS).await?.is_some_and(|s| !is_blank(&s)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether the area's first sector is some other owner's boot sector or partition table, though a
@@ -114,9 +139,13 @@ pub(crate) async fn claim<C: Card>(
     area: AreaId,
     unit: &mut Unit,
 ) -> Result<(), Error<C::Error>> {
-    // The first copy last: until it goes, another owner's boot sector there says whose this is.
+    // The first copy last: until it goes, another owner's boot sector there says whose this is. Both
+    // must take a write before the rest goes: what one kept could be believed again later.
     for at in [SUPERBLOCKS[1], SUPERBLOCKS[0]] {
-        wipe(card, at, at.saturating_add(1), unit).await?;
+        let mut held = [Sector::ZERO];
+        if card.read(at, &mut held).await.is_err() || !held.iter().all(is_blank) {
+            put(card, at, &Sector::ZERO).await?;
+        }
     }
     wipe(card, BESIDE.start, BESIDE.end, unit).await?;
     wipe(card, INDEX, shape.unit(0), unit).await?;
@@ -127,7 +156,8 @@ pub(crate) async fn claim<C: Card>(
     Ok(())
 }
 
-/// Blanks what is not blank from sector `at` to `end`.
+/// Blanks what is not blank from sector `at` to `end`. A sector that does not read even so says
+/// nothing, and is left.
 async fn wipe<C: Card>(
     card: &mut C,
     mut at: u32,
@@ -140,10 +170,12 @@ async fn wipe<C: Card>(
             usize::try_from(n).ok().and_then(|n| unit.get_mut(..n)).ok_or(Error::TooLarge)?;
         if card.read(at, part).await.is_err() || !part.iter().all(is_blank) {
             part.fill(Sector::ZERO);
-            card.write(at, part).await?;
-            card.read(at, part).await?;
-            if !part.iter().all(is_blank) {
-                return Err(Error::ReadBack);
+            // Whether that failed, what is there now says.
+            let _ = card.write(at, part).await;
+            if card.read(at, part).await.is_err() || !part.iter().all(is_blank) {
+                for at in at..at.saturating_add(n) {
+                    put_or_dead(card, at, &Sector::ZERO).await?;
+                }
             }
         }
         at = at.saturating_add(n);
@@ -171,6 +203,8 @@ pub(crate) enum Says<T> {
     Not,
     Unread,
 }
+
+type SlotSays = (Says<Begun>, Says<(u32, Committed)>, bool);
 
 /// What the index holds of a record.
 #[derive(Clone, Copy, Debug)]
@@ -210,22 +244,17 @@ impl<C: Card> Index<C> {
     }
 
     /// Before a write: whether the area is this archive's still, if a copy of the superblock did
-    /// not read. One that does not read again stops nothing, unless it is the first and another
-    /// owner wrote beside it.
+    /// not read. One that does not read again stops nothing, unless the other does not say either.
     pub async fn recheck(&mut self) -> Result<(), Error<C::Error>> {
         if self.unread.is_none() {
             return Ok(());
         }
         let now = survey(&mut self.card, self.place, self.shape.sectors()).await?;
+        if now.found == Found::Unread {
+            return Err(Error::Unread);
+        }
         if (now.found, now.shape) != (Found::Archive(self.area), Some(self.shape)) {
             return Err(Error::Unclaimed);
-        }
-        if now.unread == Some(SUPERBLOCKS[0]) {
-            for at in BESIDE {
-                if self.sector(at).await?.is_some_and(|s| !is_blank(&s)) {
-                    return Err(Error::Unclaimed);
-                }
-            }
         }
         (self.spoiled, self.unread) = (now.spoiled, now.unread);
         Ok(())
@@ -243,7 +272,7 @@ impl<C: Card> Index<C> {
 
     /// Whether record `seq` can have had `run` and left `tail` the oldest.
     fn possible(&self, seq: u32, run: Run, tail: u32) -> bool {
-        seq > 0
+        tail > 0
             && run.units > 0
             && run.start.checked_add(run.units).is_some_and(|end| end <= self.shape.units())
             && seq.checked_sub(tail).is_some_and(|n| n < self.shape.slots())
@@ -278,25 +307,20 @@ impl<C: Card> Index<C> {
         })
     }
 
-    /// The newest record begun in the slot `seq` goes in, by the slot's `first` sector and, unless
-    /// that is `seq`'s, its copy.
+    /// The newest record begun in the slot `seq` goes in, by what the slot's `first` sector says and
+    /// its copy.
     async fn begun_by(
         &mut self,
-        first: Option<&Sector>,
+        first: Says<Begun>,
         seq: u32,
     ) -> Result<Option<Begun>, Error<C::Error>> {
-        let first = self.intent_in(first, seq);
-        if let Says::Is(b) = first {
-            if b.seq == seq {
-                return Ok(Some(b));
-            }
-        }
         let copy = self.sector(self.shape.copy(seq)).await?;
         match (first, self.intent_in(copy.as_ref(), seq)) {
-            (Says::Is(a), Says::Is(b)) => Ok(Some(if b.seq > a.seq { b } else { a })),
+            // One number tried twice: the copy is the later, as it is written alone when the first
+            // sector takes no write.
+            (Says::Is(a), Says::Is(b)) => Ok(Some(if b.seq < a.seq { a } else { b })),
             (Says::Is(a), _) | (_, Says::Is(a)) => Ok(Some(a)),
             (Says::Unread, Says::Unread) => Err(Error::Unread),
-            // The copy that says otherwise was not written, and nothing is before both are.
             _ => Ok(None),
         }
     }
@@ -308,7 +332,8 @@ impl<C: Card> Index<C> {
     /// The card's, or [`Error::Unread`] if neither copy says.
     pub async fn begun(&mut self, seq: u32) -> Result<Option<Begun>, Error<C::Error>> {
         let first = self.sector(self.shape.slot(seq)).await?;
-        self.begun_by(first.as_ref(), seq).await
+        let first = self.intent_in(first.as_ref(), seq);
+        self.begun_by(first, seq).await
     }
 
     /// Record `seq`'s intent, if it was begun and its slot not taken since.
@@ -317,16 +342,59 @@ impl<C: Card> Index<C> {
     ///
     /// Those of [`Self::begun`].
     pub async fn intent(&mut self, seq: u32) -> Result<Option<Begun>, Error<C::Error>> {
-        Ok(self.begun(seq).await?.filter(|b| b.seq == seq))
+        let begun = self.begun(seq).await?.filter(|b| b.seq == seq);
+        if begun.is_none() && matches!(self.commit(seq).await?, Says::Is(_)) {
+            // It was finished: the copy that says otherwise took no write.
+            return Err(Error::Unread);
+        }
+        Ok(begun)
+    }
+
+    /// Whether sector `at` says nothing, on a card that answers.
+    pub async fn is_spoiled(&mut self, at: u32) -> Result<bool, C::Error> {
+        let s = self.sector(at).await?;
+        Ok(matches!(self.says(s.as_ref(), |_, _| Some(())), Says::Unread))
     }
 
     /// Record `seq`'s commit, whatever its intent says.
     pub async fn commit(&mut self, seq: u32) -> Result<Says<Committed>, C::Error> {
         let s = self.sector(self.shape.slot(seq).saturating_add(1)).await?;
         Ok(self.says(s.as_ref(), |n, entry| match entry {
-            Entry::Commit(c) if n == seq && self.possible(seq, c.run, c.tail) => Some(c),
+            Entry::Commit(c)
+                if n == seq
+                    && self.possible(seq, c.run, c.tail)
+                    && units_of(c.commit.fit_len).saturating_add(units_of(c.commit.raw_len))
+                        == c.run.units =>
+            {
+                Some(c)
+            }
             _ => None,
         }))
+    }
+
+    /// Record `seq`'s commit and whether it is exported, if it is of `identity`, whatever its intent
+    /// says: the commit holds that one's CRC.
+    pub async fn finished_as(
+        &mut self,
+        seq: u32,
+        identity: Identity,
+    ) -> Result<Says<(Committed, bool)>, C::Error> {
+        let c = match self.commit(seq).await? {
+            Says::Is(c) => c,
+            Says::Not => return Ok(Says::Not),
+            Says::Unread => return Ok(Says::Unread),
+        };
+        let intent = Intent { run: c.run, tail: c.tail, identity };
+        if crc_of(&encode(self.area, seq, &Entry::Intent(intent))) != c.intent {
+            return Ok(Says::Not);
+        }
+        let mark = self.sector(self.shape.slot(seq).saturating_add(2)).await?;
+        Ok(Says::Is((c, self.is_exported(mark.as_ref(), seq))))
+    }
+
+    fn is_exported(&self, mark: Option<&Sector>, seq: u32) -> bool {
+        let says = self.says(mark, |n, e| (n == seq && e == Entry::Exported).then_some(()));
+        matches!(says, Says::Is(()))
     }
 
     /// Where record `seq` starts, by its intent or else its commit; `None` for one that holds
@@ -347,75 +415,98 @@ impl<C: Card> Index<C> {
         }
     }
 
+    /// What the slot `seq` goes in says: the intent, the commit and the number it is of, and whether
+    /// it is marked exported as `seq`.
+    async fn slot_says(&mut self, seq: u32) -> Result<SlotSays, C::Error> {
+        let at = self.shape.slot(seq);
+        // The slot's fourth sector holds nothing.
+        let mut slot = [Sector::ZERO; 3];
+        let mut read = [true; 3];
+        if self.card.read(at, &mut slot).await.is_err() {
+            for ((at, s), read) in (at..).zip(&mut slot).zip(&mut read) {
+                match self.sector(at).await? {
+                    Some(now) => *s = now,
+                    None => *read = false,
+                }
+            }
+        }
+        let [first, commit, exported] = &slot;
+        let [first_read, commit_read, exported_read] = read;
+        let commit = self.says(commit_read.then_some(commit), |n, entry| match entry {
+            Entry::Commit(c) => Some((n, c)),
+            _ => None,
+        });
+        let first = self.intent_in(first_read.then_some(first), seq);
+        Ok((first, commit, self.is_exported(exported_read.then_some(exported), seq)))
+    }
+
     /// What is held of record `seq`, if it was begun and its slot not taken since.
     ///
     /// # Errors
     ///
     /// Those of [`Self::begun`].
     pub async fn slot(&mut self, seq: u32) -> Result<Option<Slot>, Error<C::Error>> {
-        let at = self.shape.slot(seq);
-        // The slot's fourth sector holds nothing.
-        let mut slot = [Sector::ZERO; 3];
-        let [first, commit, exported] = if self.card.read(at, &mut slot).await.is_ok() {
-            slot.map(Some)
-        } else {
-            let mut each = [None; 3];
-            for (at, s) in (at..).zip(&mut each) {
-                *s = self.sector(at).await?;
-            }
-            each
+        let (first, commit, exported) = self.slot_says(seq).await?;
+        let begun = match (first, commit) {
+            (Says::Is(b), Says::Is((_, c))) if b.crc == c.intent => Ok(Some(b)),
+            _ => self.begun_by(first, seq).await,
         };
-        let begun = match self.begun_by(first.as_ref(), seq).await {
+        let begun = match begun {
             // Without a commit it holds nothing, whatever its intent said.
             Err(Error::Unread) if matches!(self.commit(seq).await?, Says::Not) => None,
             other => other?.filter(|b| b.seq == seq),
         };
-        let Some(begun) = begun else { return Ok(None) };
-        let commit = self.says(commit.as_ref(), |n, entry| match entry {
-            Entry::Commit(c)
+        let Some(begun) = begun else {
+            // As in `intent`.
+            let finished = matches!(self.commit(seq).await?, Says::Is(_));
+            return if finished { Err(Error::Unread) } else { Ok(None) };
+        };
+        let commit = match commit {
+            Says::Is((n, c))
                 if (n, c.intent) == (seq, begun.crc)
                     && units_of(c.commit.fit_len).saturating_add(units_of(c.commit.raw_len))
                         == begun.intent.run.units =>
             {
-                Some(c)
+                Says::Is(c)
             }
-            _ => None,
-        });
-        let exported =
-            self.says(exported.as_ref(), |n, e| (n == seq && e == Entry::Exported).then_some(()));
-        Ok(Some(Slot { begun, commit, exported: matches!(exported, Says::Is(())) }))
+            Says::Unread => Says::Unread,
+            _ => Says::Not,
+        };
+        Ok(Some(Slot { begun, commit, exported }))
     }
 
     /// Writes record `seq`'s intent; the CRC its commit is to hold. What the record lets go may be
-    /// written over once [`Self::copy`] returns too.
+    /// written over once this and [`Self::copy`] hold, or that alone if this failed.
     pub async fn begin(&mut self, seq: u32, intent: Intent) -> Result<u32, Error<C::Error>> {
         let s = encode(self.area, seq, &Entry::Intent(intent));
         put(&mut self.card, self.shape.slot(seq), &s).await?;
         Ok(crc_of(&s))
     }
 
-    /// Writes the copy of the intent [`Self::begin`] wrote.
-    pub async fn copy(&mut self, seq: u32, intent: Intent) -> Result<(), Error<C::Error>> {
+    /// Writes the copy of the intent [`Self::begin`] was given; the same CRC.
+    pub async fn copy(&mut self, seq: u32, intent: Intent) -> Result<u32, Error<C::Error>> {
         let s = encode(self.area, seq, &Entry::Intent(intent));
-        put(&mut self.card, self.shape.copy(seq), &s).await
+        put(&mut self.card, self.shape.copy(seq), &s).await?;
+        Ok(crc_of(&s))
+    }
+
+    /// Blanks record `seq`'s commit: it holds nothing.
+    pub async fn blank_commit(&mut self, seq: u32) -> Result<(), Error<C::Error>> {
+        put(&mut self.card, self.shape.slot(seq).saturating_add(1), &Sector::ZERO).await
     }
 
     /// Makes both copies of record `seq`'s intent the one that says so, as a cut may have left only
     /// one; whether it wrote.
     pub async fn mend(&mut self, seq: u32) -> Result<bool, Error<C::Error>> {
-        let places = [self.shape.slot(seq), self.shape.copy(seq)];
-        let mut copies = [None; 2];
-        for (at, s) in places.into_iter().zip(&mut copies) {
-            *s = self.sector(at).await?;
-        }
-        let good = copies
-            .into_iter()
-            .find(|s| matches!(self.intent_in(s.as_ref(), seq), Says::Is(b) if b.seq == seq))
-            .flatten();
-        let Some(good) = good else { return Ok(false) };
+        let begun = match self.begun(seq).await {
+            Err(Error::Unread) => None,
+            other => other?.filter(|b| b.seq == seq),
+        };
+        let Some(begun) = begun else { return Ok(false) };
+        let good = encode(self.area, seq, &Entry::Intent(begun.intent));
         let mut wrote = false;
-        for (at, s) in places.into_iter().zip(copies) {
-            if s != Some(good) {
+        for at in [self.shape.slot(seq), self.shape.copy(seq)] {
+            if self.sector(at).await? != Some(good) {
                 put(&mut self.card, at, &good).await?;
                 wrote = true;
             }
@@ -433,12 +524,12 @@ impl<C: Card> Index<C> {
         put(&mut self.card, at, &encode(self.area, seq, &Entry::Exported)).await
     }
 
-    /// Whether unit `unit` of the data does not read, on a card that answers.
-    pub async fn is_dead(&mut self, unit: u32, out: &mut Unit) -> bool {
+    /// Whether `out` does not read from sector `at` of the data, on a card that answers.
+    pub async fn is_dead(&mut self, at: u32, out: &mut [Sector]) -> bool {
         let mut s = [Sector::ZERO];
-        for at in SUPERBLOCKS {
-            if self.card.read(at, &mut s).await.is_ok() {
-                return self.card.read(self.shape.unit(unit), out).await.is_err();
+        for superblock in SUPERBLOCKS {
+            if self.card.read(superblock, &mut s).await.is_ok() {
+                return self.read(at, out).await.is_err();
             }
         }
         false

@@ -33,6 +33,8 @@ fn shape() -> Shape {
 struct Reads {
     /// A read that touches one of these fails.
     bad: Vec<u32>,
+    /// A write that touches one of these fails, and leaves what was there.
+    stuck: Vec<u32>,
     /// Every other read fails, wherever it is.
     alternate: bool,
     count: u32,
@@ -64,6 +66,10 @@ impl Card for Marginal {
     }
 
     async fn write(&mut self, at: u32, data: &[Sector]) -> Result<(), Fault> {
+        let range = at..at + data.len() as u32;
+        if self.reads.borrow().stuck.iter().any(|stuck| range.contains(stuck)) {
+            return Err(Fault::Failed);
+        }
         self.card.write(at, data).await
     }
 }
@@ -175,8 +181,9 @@ fn a_sector_that_fails_for_a_while_loses_and_refuses_nothing() {
         for at in index() {
             let what = format!("{n} appended, {at} unreadable");
             let (first, copy) = (intents(SLOTS, n + 1)[0], intents(SLOTS, n + 1)[1]);
-            // These are written and read back: with them failing still, the append must fail.
-            let written = [first, first + 1, copy].contains(&at);
+            // These are written and read back: with them failing still, the append must fail. The
+            // intent's first copy need not be.
+            let written = [first + 1, copy].contains(&at);
             reads.borrow_mut().bad = vec![at];
             let mut a = mount(card.clone(), &reads).unwrap();
             if written {
@@ -188,7 +195,7 @@ fn a_sector_that_fails_for_a_while_loses_and_refuses_nothing() {
             reads.borrow_mut().bad.clear();
             // An append refused at its commit left its record's place taken.
             let listed = ids(&mut mount(a.into_inner().card, &reads).unwrap());
-            if [first, copy].contains(&at) || !written {
+            if copy == at || !written {
                 assert!(after.ends_with(&listed) && listed.last() == after.last(), "{what}");
             }
             assert!(written || listed == after, "{what}");
@@ -311,6 +318,12 @@ fn a_cut_append_whose_intent_then_dies_stops_nothing_and_leaves_only_whole_recor
                     card.kill(at);
                 }
                 let mut a = mount(card, &reads).unwrap();
+                // What is listed before anything is written is whole, if its data reads.
+                if tear != Tear::Dead {
+                    let mut listed = ids(&mut a);
+                    listed.retain(|&id| id <= n);
+                    assert!(before.ends_with(&listed), "{what}");
+                }
                 if kept {
                     assert_eq!(ids(&mut a).contains(&(n + 1)), dead.len() == 1, "{what}");
                     continue;
@@ -437,21 +450,34 @@ fn what_a_long_cut_append_wrote_over_is_let_go_by_a_short_one() {
     assert!(went > 50 && stayed > 50, "{went} {stayed}");
 }
 
-/// Both copies of a held record's intent dead: its commit says where it is and that it is another
-/// workout, so those after it are kept, it goes in its turn, and it is not kept again itself.
+/// Both copies of a held record's intent dead: its commit says where it is and which workout it is,
+/// so those after it are kept, it goes in its turn, and it is not kept again itself.
 #[test]
 fn a_held_intent_lost_twice_stops_nothing() {
     let reads = Rc::<RefCell<Reads>>::default();
     for n in [3u32, 7, 12] {
         for seq in n.saturating_sub(5).max(1)..=n {
             let what = format!("{n} appended, {seq}'s dead");
-            let mut card = card_of(n);
+            let mut a = mount(card_of(n), &reads).unwrap();
+            if seq % 2 == 0 {
+                block_on(a.mark_exported(seq)).unwrap();
+            }
+            let whole = holds(&mut a, seq);
+            assert!(matches!(whole, Ok(Holds::Record(r)) if r.exported == (seq % 2 == 0)));
+            let mut card = a.into_inner().card;
             for at in intents(SLOTS, seq) {
                 card.kill(at);
             }
             let mut a = mount(card, &reads).unwrap();
             assert_eq!(list(&mut a).1, [seq], "{what}");
-            assert_eq!(holds(&mut a, seq), Err(Error::Unread), "{what}");
+            assert_eq!(holds(&mut a, seq), whole, "{what}");
+            let mut new = made(seq).new;
+            new.identity.id += 100;
+            let other = block_on(a.holds(&new.identity, new.raw_len, new.raw_crc));
+            assert_eq!(other, Ok(Holds::No), "{what}");
+            new = made(seq).new;
+            let other = block_on(a.holds(&new.identity, new.raw_len, !new.raw_crc));
+            assert_eq!(other, Ok(Holds::No), "{what}");
             for id in n + 1..=n + 10 {
                 assert_eq!(keep(&mut a, id), Ok(id), "{what}, {id}");
                 assert_eq!(ids(&mut a).last(), Some(&id), "{what}");
@@ -480,7 +506,10 @@ fn a_retry_that_fails_too_never_stops_the_archive() {
                         block_on(Archive::mount(Lent(faults.clone()), PLACE, shape().sectors()))
                             .unwrap();
                     let before = ids(&mut a);
-                    assert!(append(&mut a, n + 1).is_err(), "{what}");
+                    if append(&mut a, n + 1).is_ok() {
+                        assert_eq!(first, 0, "{what}");
+                        continue;
+                    }
                     let ends = vec![(0, tear2)];
                     if off {
                         faults.borrow_mut().cut_in_call(second, ends);
@@ -715,9 +744,15 @@ fn a_failed_write_is_tried_again_with_or_without_a_mount() {
                 let mut card = card_of(n);
                 card.fail_call(call, vec![(0, tear)]);
                 let mut a = mount(card, &reads).unwrap();
-                assert_eq!(append(&mut a, n + 1), Err(Error::Card(Fault::Failed)), "{what}");
-                let now = ids(&mut a);
-                assert!(before.ends_with(&now), "{what}: {now:?}");
+                if call == 0 && !matches!(tear, Tear::Old | Tear::New) {
+                    // The intent's other copy serves.
+                    assert_eq!(append(&mut a, n + 1), Ok(n + 1), "{what}");
+                } else {
+                    let failed = append(&mut a, n + 1);
+                    assert_eq!(failed, Err(Error::Card(Fault::Failed)), "{what}");
+                    let now = ids(&mut a);
+                    assert!(before.ends_with(&now), "{what}: {now:?}");
+                }
                 if again {
                     a = mount(a.into_inner().card, &reads).unwrap();
                 }
@@ -764,11 +799,31 @@ fn another_owners_area_is_not_written_while_its_first_sector_does_not_read() {
         card.kill(0);
         let writes = card.writes;
         let reads = Rc::<RefCell<Reads>>::default();
-        let mut a = mount(card, &reads).unwrap();
-        assert_eq!(append(&mut a, 2), Err(Error::Unclaimed));
-        assert_eq!(block_on(a.repair()), Err(Error::Unclaimed));
-        assert_eq!(a.into_inner().card.writes, writes);
+        assert_eq!(block_on(look(&mut card, PLACE, shape().sectors())), Ok(Found::Other));
+        assert_eq!(mount(card.clone(), &reads).unwrap_err(), Error::Unclaimed);
+        assert_eq!(card.writes, writes);
+        // Written by the other owner without a boot sector's mark, it reads.
+        block_on(card.write(0, &[Sector([0x22; SECTOR])])).unwrap();
+        assert_eq!(block_on(look(&mut card, PLACE, shape().sectors())), Ok(Found::Other));
+        claim(&mut card, PLACE, shape(), AREA).unwrap();
     }
+}
+
+/// The first sector fails for a while from a mount on, and the other owner wrote beside it since:
+/// the archive that was mounted writes nothing.
+#[test]
+fn an_area_taken_while_mounted_with_its_first_sector_unread_is_not_written() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    reads.borrow_mut().bad = vec![0];
+    let card = Rc::new(RefCell::new(card_of(1)));
+    let lent = Lent(card.clone());
+    card.borrow_mut().kill(0);
+    let mut a = block_on(Archive::mount(lent, PLACE, shape().sectors())).unwrap();
+    block_on(card.borrow_mut().write(6, &[Sector([0x11; SECTOR])])).unwrap();
+    let writes = card.borrow().writes;
+    assert_eq!(append(&mut a, 2), Err(Error::Unclaimed));
+    assert_eq!(block_on(a.repair()), Err(Error::Unclaimed));
+    assert_eq!(card.borrow().writes, writes);
 }
 
 /// One sector dead for good, a copy of the superblock or any sector of the index: all but the
@@ -860,4 +915,562 @@ fn a_fault_that_clears_is_followed_by_an_append_that_loses_nothing() {
             ids(&mut block_on(Archive::mount(&mut card, PLACE, shape().sectors())).unwrap());
         assert_eq!((kept, listed), (8, after.clone()));
     }
+}
+
+/// Any one sector, the data's too, that does not read even once it is written, for two laps, or takes
+/// no write either and then reads as it was, or takes none and reads: each workout is kept, though
+/// perhaps not where it was tried first, and what is held is whole. A slot's first sector that goes on
+/// reading as another record's is left out: an append there is refused.
+#[test]
+fn a_sector_that_never_holds_a_write_stops_nothing() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    for at in [0, 1024].into_iter().chain(INDEX..shape().sectors()) {
+        let first = (0..SLOTS).any(|seq| slot(seq) == at);
+        for (bad, stuck) in [(true, false), (true, true), (false, true)] {
+            for again in [false, true] {
+                if !bad && first {
+                    continue;
+                }
+                *reads.borrow_mut() = Reads::default();
+                let mut a = mount(card_of(5), &reads).unwrap();
+                reads.borrow_mut().bad = if bad { vec![at] } else { vec![] };
+                reads.borrow_mut().stuck = if stuck { vec![at] } else { vec![] };
+                let last = 6 + 2 * SLOTS;
+                for id in 6..=last {
+                    let what = format!("{at} {bad} {stuck}, workout {id}, mounted again: {again}");
+                    let tries = (0..4).take_while(|_| keep(&mut a, id).is_err()).count();
+                    assert!(tries < 4, "{what}");
+                    if again {
+                        a = mount(a.into_inner().card, &reads).unwrap();
+                    }
+                    let held = list(&mut a).0;
+                    assert_eq!(held.last().map(|r| r.identity.id), Some(id), "{what}");
+                }
+                *reads.borrow_mut() = Reads::default();
+                let mut a = mount(a.into_inner().card, &reads).unwrap();
+                assert_eq!(ids(&mut a).last(), Some(&last), "{at} {bad} {stuck}");
+                let newest = list(&mut a).0.last().unwrap().seq;
+                assert_eq!(keep(&mut a, last + 1), Ok(newest + 1), "{at} {bad} {stuck}");
+                assert!(ids(&mut a).ends_with(&[last, last + 1]), "{at} {bad} {stuck}");
+            }
+        }
+    }
+}
+
+/// A finished record the first copy of whose intent took no write, and reads again as a lap ago's or
+/// blank, and whose other copy does not read: it is not said to be gone, and nothing goes for it.
+#[test]
+fn a_finished_record_beside_an_old_intent_is_not_said_to_be_gone() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    for n in [1, 7, 11] {
+        let [first, copy] = intents(SLOTS, n);
+        let mut a = mount(card_of(n - 1), &reads).unwrap();
+        *reads.borrow_mut() = Reads { bad: vec![first], stuck: vec![first], ..Reads::default() };
+        assert_eq!(append(&mut a, n), Ok(n));
+        *reads.borrow_mut() = Reads { bad: vec![copy], ..Reads::default() };
+        let mut a = mount(a.into_inner().card, &reads).unwrap();
+        assert_eq!(block_on(a.record(n)), Err(Error::Unread), "{n}");
+        assert_eq!(list(&mut a).1, [n], "{n}");
+        assert!(matches!(holds(&mut a, n), Ok(Holds::Record(r)) if r.seq == n), "{n}");
+        assert_eq!(append(&mut a, n + 1), Ok(n + 1), "{n}");
+        reads.borrow_mut().bad.clear();
+        assert!(ids(&mut a).ends_with(&[n, n + 1]), "{n}");
+    }
+}
+
+/// An intent whose write was reported to have failed, and another workout's then given the same
+/// number, which that sector does not take: it is refused, not kept where no list finds it.
+#[test]
+fn a_number_tried_twice_is_not_taken_beside_the_first_ones_intent() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let mut card = card_of(3);
+    card.fail_call(0, vec![(0, Tear::New)]);
+    let mut a = mount(card, &reads).unwrap();
+    assert_eq!(append(&mut a, 100), Err(Error::Card(Fault::Failed)));
+    reads.borrow_mut().stuck = vec![slot(4)];
+    assert_eq!(append(&mut a, 4), Err(Error::Card(Fault::Failed)));
+    reads.borrow_mut().stuck.clear();
+    assert_eq!(append(&mut a, 4), Ok(4));
+    assert_eq!(ids(&mut a), [1, 2, 3, 4]);
+}
+
+/// Any one sector a claim writes that does not read even then: but for the superblock's two the area
+/// is claimed and keeps workouts, and is the same archive once the sector reads as it was. For those
+/// the claim fails, and what was held is there when the sector reads again.
+#[test]
+fn a_claim_needs_no_sector_but_the_superblocks() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let area = AreaId([4; 16]);
+    for at in (1..64).chain(INDEX..DATA) {
+        *reads.borrow_mut() = Reads { bad: vec![at], stuck: vec![at], ..Reads::default() };
+        let mut card = Marginal { card: card_of(3), reads: reads.clone() };
+        claim(&mut card, PLACE, shape(), area).unwrap();
+        let mut a = mount(card.card, &reads).unwrap();
+        assert_eq!((a.area(), list(&mut a)), (area, (vec![], vec![])), "{at}");
+        assert!((0..3).any(|_| keep(&mut a, 1).is_ok()), "{at}");
+        *reads.borrow_mut() = Reads::default();
+        let mut a = mount(a.into_inner().card, &reads).unwrap();
+        assert_eq!((a.area(), ids(&mut a)), (area, vec![1]), "{at}");
+    }
+    for at in [0, 1024] {
+        for bad in [vec![at], vec![]] {
+            *reads.borrow_mut() = Reads { bad, stuck: vec![at], ..Reads::default() };
+            let mut card = Marginal { card: card_of(3), reads: reads.clone() };
+            claim(&mut card, PLACE, shape(), area).unwrap_err();
+            *reads.borrow_mut() = Reads::default();
+            assert_eq!(ids(&mut mount(card.card, &reads).unwrap()), [1, 2, 3], "{at}");
+        }
+    }
+}
+
+/// The slot the first record goes in has a copy a lap old of its intent, and later the other does not
+/// read: that lap is not taken for the newest.
+#[test]
+fn an_old_copy_in_the_first_slot_does_not_hide_a_lap() {
+    const MANY: u32 = 16;
+    let shape = common::shape(MANY, 80);
+    let reads = Rc::<RefCell<Reads>>::default();
+    let mut card = FakeCard::new(shape.sectors());
+    claim(&mut card, PLACE, shape, AREA).unwrap();
+    let mount = |card| {
+        block_on(Archive::mount(Marginal { card, reads: reads.clone() }, PLACE, shape.sectors()))
+    };
+    let mut a = mount(card).unwrap();
+    for id in 1..=MANY {
+        append(&mut a, id).unwrap();
+    }
+    let [first, copy] = intents(MANY, MANY + 1);
+    reads.borrow_mut().stuck = vec![copy];
+    assert!(append(&mut a, MANY + 1).is_err());
+    append(&mut a, MANY + 2).unwrap();
+    reads.borrow_mut().stuck.clear();
+    for id in MANY + 3..=MANY + 10 {
+        append(&mut a, id).unwrap();
+    }
+    let before = ids(&mut a);
+    reads.borrow_mut().bad = vec![first];
+    let mut a = mount(a.into_inner().card).unwrap();
+    assert_eq!(ids(&mut a), before);
+    assert_eq!(append(&mut a, MANY + 11), Ok(MANY + 11));
+}
+
+/// The write of the last unit of a record's data fails: finishing it then writes it again.
+#[test]
+fn a_record_whose_last_write_failed_can_be_finished() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let mut a = mount(card_of(1), &reads).unwrap();
+    let (mut new, bytes) = (made(2).new, vec![7; 2 * 4096]);
+    (new.fit_len, new.raw_len, new.raw_crc) = (4096, 4096, crc32(&bytes[4096..]));
+    let mut unit = [Sector::ZERO; 8];
+    let kept = block_on(async {
+        let mut w = a.begin(&mut unit, new).await?;
+        w.write(&bytes[..8000]).await?;
+        reads.borrow_mut().stuck = (DATA..shape().sectors()).collect();
+        assert_eq!(w.write(&bytes[8000..]).await, Err(Error::Card(Fault::Failed)));
+        reads.borrow_mut().stuck.clear();
+        w.finish().await
+    });
+    assert_eq!(kept, Ok(2));
+    let r = list(&mut a).0[1];
+    let mut out = [Sector::ZERO; 8];
+    block_on(a.read(&r, true, 0, &mut out)).unwrap();
+    assert!(out.iter().all(|s| s.0 == [7; SECTOR]));
+}
+
+/// A commit that did not read, and does again before its workout is confirmed, is not written: a
+/// cut could spoil it.
+#[test]
+fn a_commit_that_reads_again_is_not_written_over() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let mut a = mount(card_of(3), &reads).unwrap();
+    reads.borrow_mut().bad = vec![slot(3) + 1];
+    assert_eq!(holds(&mut a, 3), Ok(Holds::Unread(3)));
+    reads.borrow_mut().bad.clear();
+    let (m, writes) = (made(3), card_of(3).writes);
+    assert_eq!(common::confirm(&mut a, 3, m.new, &m.bytes()), Ok(3));
+    assert_eq!(a.into_inner().card.writes, writes);
+}
+
+/// A mounted archive says what a mount would of an area no copy of whose superblock says anything.
+#[test]
+fn a_superblock_that_stops_saying_so_is_unread_to_a_mounted_archive_too() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let mut card = card_of(1);
+    card.kill(1024);
+    let card = Rc::new(RefCell::new(card));
+    let mut a = block_on(Archive::mount(Lent(card.clone()), PLACE, shape().sectors())).unwrap();
+    card.borrow_mut().spoil(0);
+    assert_eq!(mount(card.borrow().clone(), &reads).unwrap_err(), Error::Unread);
+    let writes = card.borrow().writes;
+    assert_eq!(append(&mut a, 2), Err(Error::Unread));
+    // It may be another owner's by now.
+    for at in [slot(1), slot(1) + 1, intents(SLOTS, 1)[1]] {
+        card.borrow_mut().kill(at);
+    }
+    assert_eq!(block_on(a.give_up_unread()), Err(Error::Unread));
+    assert_eq!(card.borrow().writes, writes);
+}
+
+/// A copy of the newest intent that takes no write does not keep the superblock from being made
+/// whole.
+#[test]
+fn a_repair_makes_whole_what_it_can() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let mut card = card_of(1);
+    card.spoil(1024);
+    card.spoil(intents(SLOTS, 1)[1]);
+    reads.borrow_mut().stuck = vec![intents(SLOTS, 1)[1]];
+    let mut a = mount(card, &reads).unwrap();
+    assert_eq!(block_on(a.repair()), Err(Error::Card(Fault::Failed)));
+    let card = a.into_inner().card;
+    assert_eq!(card.sector(0), card.sector(1024));
+}
+
+/// None of the newest record's three sectors reads: it is listed as one that does not, not said to
+/// be gone.
+#[test]
+fn a_newest_record_of_which_nothing_reads_is_not_said_to_be_gone() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    for n in [1, 7, 12] {
+        reads.borrow_mut().bad.clear();
+        let card = card_of(n);
+        let [first, copy] = intents(SLOTS, n);
+        reads.borrow_mut().bad = vec![first, first + 1, copy];
+        let mut a = mount(card, &reads).unwrap();
+        assert_eq!(block_on(a.record(n)), Err(Error::Unread), "{n}");
+        assert_eq!(block_on(a.record(n + 1)), Ok(None), "{n}");
+        assert_eq!(list(&mut a).1, [n], "{n}");
+        reads.borrow_mut().bad.clear();
+        assert_eq!(ids(&mut a).last(), Some(&n), "{n}");
+    }
+}
+
+/// The newest record's three sectors failing for any few reads each from a mount on: it is not
+/// written over, nor its number given to another.
+#[test]
+fn a_newest_record_that_reads_again_during_a_mount_is_not_lost() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let whole = card_of(7);
+    let [first, copy] = intents(SLOTS, 7);
+    for times in 0..9 * 9 * 9 {
+        let mut card = whole.clone();
+        card.sicken(first, times % 9, Sick::Errors);
+        card.sicken(first + 1, times / 9 % 9, Sick::Errors);
+        card.sicken(copy, times / 81, Sick::Errors);
+        let mut a = mount(card, &reads).unwrap();
+        let mut tries = 0;
+        while let Err(e) = keep(&mut a, 8) {
+            tries += 1;
+            assert!(e == Error::Unread && tries < 40, "{times}: {e:?}");
+        }
+        let mut card = a.into_inner().card;
+        for at in [first, first + 1, copy] {
+            card.sicken(at, 0, Sick::Errors);
+        }
+        assert!(ids(&mut mount(card, &reads).unwrap()).ends_with(&[7, 8]), "{times}");
+    }
+}
+
+/// Records of which nothing reads, the next one's place among them, stop what would write until
+/// they are given up: then all else that is held stays, and no number is used twice.
+#[test]
+fn what_does_not_read_can_be_given_up() {
+    for n in [1, 5, 7, 12] {
+        for lost in
+            [vec![n], vec![n + 1], vec![n, n + 1], vec![n.max(5) - 4], vec![n.max(5) - 4, n]]
+        {
+            let what = format!("{n} appended, {lost:?} dead");
+            let reads = Rc::<RefCell<Reads>>::default();
+            let mut card = card_of(n);
+            let before = ids(&mut mount(card.clone(), &reads).unwrap());
+            for at in lost.iter().flat_map(|&seq| {
+                let [first, copy] = intents(SLOTS, seq);
+                [first, first + 1, copy]
+            }) {
+                card.kill(at);
+            }
+            let mut a = mount(card, &reads).unwrap();
+            assert_eq!(keep(&mut a, n + 1), Err(Error::Unread), "{what}");
+            let gone = block_on(a.give_up_unread()).unwrap();
+            assert!(gone > 0, "{what}");
+            assert_eq!(list(&mut a).1, [], "{what}");
+            for again in [false, true] {
+                if again {
+                    a = mount(a.into_inner().card, &reads).unwrap();
+                }
+                let id = n + 1 + u32::from(again);
+                assert!(keep(&mut a, id).unwrap() > n, "{what}");
+            }
+            assert_eq!(block_on(a.give_up_unread()), Ok(0), "{what}");
+            let now = ids(&mut a);
+            let old: Vec<u32> =
+                before.into_iter().filter(|id| !lost.contains(id) && now.contains(id)).collect();
+            assert!(now.ends_with(&[n + 1, n + 2]) && now.starts_with(&old), "{what}: {now:?}");
+            assert_eq!(now.len(), old.len() + 2, "{what}");
+        }
+    }
+}
+
+/// An append cut in its data, both copies of its intent then dead, and a sector of the oldest record's
+/// data too: whether that was written over does not read, and it stops nothing.
+#[test]
+fn data_that_does_not_read_stops_no_append_after_a_cut_one() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let mut card = card_of(3);
+    for at in [&intents(SLOTS, 4)[..], &[DATA + 3]].concat() {
+        card.kill(at);
+    }
+    let mut a = mount(card, &reads).unwrap();
+    assert_eq!(append(&mut a, 4), Ok(4));
+    assert_eq!(list(&mut a).0.len(), 4);
+}
+
+/// Both copies of the intent of a record that was never finished dead, with newer ones held: it held
+/// nothing, and is not listed.
+#[test]
+fn a_record_never_finished_is_not_listed_with_its_intent_dead() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let mut card = card_of(3);
+    card.cut_in_call(3, vec![]);
+    let mut a = mount(card, &reads).unwrap();
+    assert!(append(&mut a, 4).is_err());
+    let mut card = a.into_inner().card;
+    card.power_on();
+    let mut a = mount(card, &reads).unwrap();
+    append(&mut a, 5).unwrap();
+    let mut card = a.into_inner().card;
+    for at in intents(SLOTS, 4) {
+        card.kill(at);
+    }
+    let mut a = mount(card, &reads).unwrap();
+    assert_eq!((ids(&mut a), list(&mut a).1), (vec![1, 2, 3, 5], vec![]));
+    assert_eq!(block_on(a.record(4)), Ok(None));
+}
+
+/// A sector of the oldest record's data fails one read, as a mount asks whether a cut append wrote
+/// over it: the mount fails, and the next does not list what was written over.
+#[test]
+fn data_that_fails_one_read_is_asked_again_and_not_held_whole() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let mut card = card_of(7);
+    card.cut_in_call(4, vec![]);
+    let mut a = mount(card, &reads).unwrap();
+    assert!(append(&mut a, 8).is_err());
+    let mut card = a.into_inner().card;
+    card.power_on();
+    for at in intents(SLOTS, 8) {
+        card.kill(at);
+    }
+    let whole = ids(&mut mount(card.clone(), &reads).unwrap());
+    assert_eq!(whole, [2, 3, 4, 5, 6, 7]);
+    card.sicken(DATA, 1, Sick::Errors);
+    let failed = mount(card.clone(), &reads).unwrap_err();
+    assert_eq!(failed, Error::Card(Fault::Unreadable(DATA)));
+}
+
+/// A next record whose intent does not read at the mount, never finished by its commit; that then
+/// does not read either: nothing is written on what it said before.
+#[test]
+fn a_commit_that_stops_reading_after_the_mount_stops_a_write() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let card = card_of(3);
+    let [first, copy] = intents(SLOTS, 4);
+    reads.borrow_mut().bad = vec![first, copy];
+    let mut a = mount(card, &reads).unwrap();
+    assert_eq!(list(&mut a).1, []);
+    reads.borrow_mut().bad.push(first + 1);
+    assert_eq!(append(&mut a, 4), Err(Error::Unread));
+    assert_eq!(list(&mut a).1, [4]);
+}
+
+/// A confirmed record's commit takes the second write, or the power goes at it: it is not said to
+/// differ.
+#[test]
+fn a_commit_that_takes_a_second_write_is_confirmed() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let m = made(3);
+    let mut card = card_of(3);
+    card.kill(slot(3) + 1);
+    for off in [false, true] {
+        let mut card = card.clone();
+        if off {
+            card.cut_in_call(0, vec![(0, Tear::Dead)]);
+        } else {
+            card.fail_call(0, vec![(0, Tear::Dead)]);
+        }
+        let mut a = mount(card, &reads).unwrap();
+        let done = common::confirm(&mut a, 3, m.new, &m.bytes());
+        assert_eq!(done, if off { Err(Error::Card(Fault::Off)) } else { Ok(3) });
+    }
+}
+
+/// The newest record has only the second copy of its intent, the first being its slot's of a lap
+/// ago, and nothing reads of the one before it: it is the newest still.
+#[test]
+fn a_newest_record_with_one_copy_is_found_past_one_that_does_not_read() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let mut a = mount(card_of(10), &reads).unwrap();
+    let first = intents(SLOTS, 11)[0];
+    *reads.borrow_mut() = Reads { bad: vec![first], stuck: vec![first], ..Reads::default() };
+    append(&mut a, 11).unwrap();
+    *reads.borrow_mut() = Reads::default();
+    let mut card = a.into_inner().card;
+    let [first, copy] = intents(SLOTS, 10);
+    for at in [first, first + 1, copy] {
+        card.kill(at);
+    }
+    let mut a = mount(card, &reads).unwrap();
+    assert_eq!((ids(&mut a).last(), list(&mut a).1), (Some(&11), vec![10]));
+}
+
+/// The first sector and one beside it dead: the rest beside is blank, so it is the archive's.
+#[test]
+fn a_dead_sector_beside_a_dead_first_one_says_nothing() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let mut card = card_of(1);
+    card.kill(0);
+    card.kill(5);
+    assert_eq!(ids(&mut mount(card, &reads).unwrap()), [1]);
+}
+
+/// A sector of the index that takes no write and holds a record's: the area is not claimed.
+#[test]
+fn a_claim_that_leaves_a_sector_of_the_old_index_fails() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    for at in [INDEX, INDEX + 1, INDEX + 4] {
+        reads.borrow_mut().stuck = vec![at];
+        let mut card = Marginal { card: card_of(8), reads: reads.clone() };
+        claim(&mut card, PLACE, shape(), AREA).unwrap_err();
+    }
+}
+
+/// One that takes no write and is blank, among others that are not: it is.
+#[test]
+fn a_blank_sector_that_takes_no_write_stops_no_claim() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    for at in [INDEX + 2, INDEX + 3] {
+        reads.borrow_mut().stuck = vec![at];
+        let mut card = Marginal { card: card_of(8), reads: reads.clone() };
+        assert_eq!(claim(&mut card, PLACE, shape(), AREA), Ok(()), "{at}");
+    }
+}
+
+/// The first copy of an intent failed its write and the second served: a repair writes the first.
+#[test]
+fn a_copy_of_the_intent_that_failed_is_mended_after() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let mut card = card_of(3);
+    card.fail_call(0, vec![(0, Tear::Noise)]);
+    let mut a = mount(card, &reads).unwrap();
+    assert_eq!(append(&mut a, 4), Ok(4));
+    assert_eq!(block_on(a.repair()), Ok(true));
+    assert_eq!(block_on(a.repair()), Ok(false));
+    let card = a.into_inner().card;
+    let [first, copy] = intents(SLOTS, 4);
+    assert_eq!(card.sector(first), card.sector(copy));
+}
+
+/// Giving up the newest place cut at any write: its number is not given to a workout after.
+#[test]
+fn a_number_given_up_is_not_used_though_a_cut_came() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    for (call, tear) in (0..3).flat_map(|call| Tear::ALL.map(|tear| (call, tear))) {
+        let mut card = card_of(3);
+        let [first, copy] = intents(SLOTS, 4);
+        for at in [first, first + 1, copy] {
+            card.kill(at);
+        }
+        card.cut_in_call(call, vec![(0, tear)]);
+        let mut a = mount(card, &reads).unwrap();
+        block_on(a.give_up_unread()).unwrap_err();
+        let mut card = a.into_inner().card;
+        assert!(card.power_on());
+        let mut a = mount(card, &reads).unwrap();
+        block_on(a.give_up_unread()).unwrap();
+        assert!(keep(&mut a, 4).unwrap() > 4, "{call} {tear:?}");
+    }
+}
+
+/// A commit of the same number under another intent is not the record's: confirming writes its own.
+#[test]
+fn a_commit_of_another_intent_is_written_over() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let mut card = card_of(3);
+    let other = common::commit(AREA.0, 3, &Sector([9; SECTOR]), (6, 3), 1, (5000, 160));
+    block_on(card.write(slot(3) + 1, &[other])).unwrap();
+    let mut a = mount(card, &reads).unwrap();
+    let m = made(3);
+    assert_eq!(common::confirm(&mut a, 3, m.new, &m.bytes()), Ok(3));
+    assert_eq!(ids(&mut a), [1, 2, 3]);
+}
+
+/// A number tried for one workout, then for another when its first sector neither reads nor takes a
+/// write; that sector then reads as the first try left it. The second is held, or if it was cut, what
+/// it let go is not listed.
+#[test]
+fn a_number_tried_twice_is_the_second_workouts() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    for n in [3, 7, 10] {
+        let first = slot(n + 1);
+        for cut in [false, true] {
+            let mut card = card_of(n);
+            card.cut_in_call(0, vec![(0, Tear::New)]);
+            let mut a = mount(card, &reads).unwrap();
+            assert!(append(&mut a, 100).is_err());
+            let mut card = a.into_inner().card;
+            card.power_on();
+            *reads.borrow_mut() =
+                Reads { bad: vec![first], stuck: vec![first], ..Reads::default() };
+            let mut a = mount(card, &reads).unwrap();
+            let m = made(n + 1);
+            let mut new = m.new;
+            if cut {
+                new.fit_len += 1;
+                assert_eq!(common::append(&mut a, new, &m.bytes()), Err(Error::Length));
+            } else {
+                assert_eq!(append(&mut a, n + 1), Ok(n + 1));
+            }
+            *reads.borrow_mut() = Reads::default();
+            for repair in [false, true] {
+                if repair {
+                    assert_eq!(block_on(a.repair()), Ok(true));
+                }
+                let held = ids(&mut a);
+                assert_eq!(held.last(), Some(&(if cut { n } else { n + 1 })), "{n} {repair}");
+                a = mount(a.into_inner().card, &reads).unwrap();
+                assert_eq!(ids(&mut a), held, "{n} {repair}");
+            }
+        }
+    }
+}
+
+/// The newest record did not read at the mount and does when it would be given up: it is held.
+#[test]
+fn what_reads_again_is_not_given_up() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let [first, copy] = intents(SLOTS, 4);
+    reads.borrow_mut().bad = vec![first, first + 1, copy];
+    let mut a = mount(card_of(4), &reads).unwrap();
+    assert_eq!(list(&mut a).1, [4]);
+    reads.borrow_mut().bad.clear();
+    assert_eq!(block_on(a.give_up_unread()), Ok(0));
+    assert_eq!(ids(&mut a), [1, 2, 3, 4]);
+}
+
+/// A commit whose lengths are not its run's, of a record neither intent of which reads: it is no
+/// record, as its bytes would be read past the area.
+#[test]
+fn a_commit_of_more_than_its_run_is_none() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let mut card = card_of(3);
+    let mut commit = Sector(card.sector(slot(3) + 1));
+    commit.0[42..46].copy_from_slice(&0xFFFF_0000u32.to_le_bytes());
+    let crc = crc32(&commit.0[..SECTOR - 4]);
+    commit.0[SECTOR - 4..].copy_from_slice(&crc.to_le_bytes());
+    block_on(card.write(slot(3) + 1, &[commit])).unwrap();
+    for at in intents(SLOTS, 3) {
+        card.kill(at);
+    }
+    let mut a = mount(card, &reads).unwrap();
+    assert!(!matches!(holds(&mut a, 3), Ok(Holds::Record(_))));
 }

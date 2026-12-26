@@ -69,8 +69,8 @@ impl File {
     }
 }
 
-/// The volume over the newest records its table holds, as the archive stood when it was opened:
-/// nothing may be archived while it is read.
+/// The volume over the newest records its table holds, as the archive stood when it was opened: a
+/// file whose record is let go since does not read.
 #[derive(Debug)]
 pub struct Volume<'a> {
     /// By where they start.
@@ -189,7 +189,7 @@ impl<'a> Volume<'a> {
     ///
     /// # Errors
     ///
-    /// The card's, or [`Error::Length`] past the volume's end.
+    /// The card's, [`Error::Length`] past the volume's end, or [`Error::NoSuchRecord`].
     pub async fn read<C: Card>(
         &self,
         archive: &mut Archive<C>,
@@ -208,7 +208,10 @@ impl<'a> Volume<'a> {
             let (now, later) =
                 core::mem::take(&mut rest).split_at_mut_checked(take).ok_or(Error::Length)?;
             match here {
-                Place::Card(sector) => {
+                Place::Card(seq, sector) => {
+                    if !archive.span().contains(&seq) {
+                        return Err(Error::NoSuchRecord);
+                    }
                     archive.index.read(sector, now).await?;
                 }
                 Place::Zero => now.fill(Sector::ZERO),
@@ -237,7 +240,7 @@ impl<'a> Volume<'a> {
         match self.file_from(unit) {
             Some(f) if f.start <= unit => {
                 let of_unit = unit.saturating_mul(UNIT_SECTORS).saturating_add(sector);
-                (Place::Card(of_unit), until(f.start.saturating_add(f.units())))
+                (Place::Card(f.seq, of_unit), until(f.start.saturating_add(f.units())))
             }
             Some(f) => (Place::Zero, until(f.start)),
             None => (Place::Zero, u32::MAX),
@@ -397,8 +400,8 @@ impl<'a> Volume<'a> {
 }
 
 enum Place {
-    /// A file's: this sector of the archive's data.
-    Card(u32),
+    /// A file's: this record's, and this sector of the archive's data.
+    Card(u32, u32),
     /// In no file.
     Zero,
     Made,
