@@ -11,9 +11,11 @@ candidate's round-trip fingerprint is not gate.json's, or with --round-trip.
 The battery stretch, section B (steps 9 to 11), runs last, after sections C, D and E.
 """
 import argparse
+import contextlib
 from datetime import datetime, timedelta
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -303,11 +305,105 @@ def unmounted():
         return []
 
 
+class Tee:
+    """`stream`, with a copy of what it is sent in `log`."""
+
+    def __init__(self, stream, log):
+        self.stream, self.log = stream, log
+
+    def write(self, text):
+        self.log.write(text)
+        self.log.flush()
+        return self.stream.write(text)
+
+    def flush(self):
+        self.stream.flush()
+
+
+class Dropped(Exception):
+    """The console's port has gone since the group of presses began."""
+
+
+class Listener:
+    """The console `open_port` opens, read in the background, and opened again when its port goes."""
+
+    def __init__(self, open_port):
+        self.open_port = open_port
+        self.port = None
+        self.drops = self.begun_at = 0
+        self.buf, self.lock = [], threading.Lock()
+        self.live, self.stop = threading.Event(), threading.Event()
+        self.thread = threading.Thread(target=self.read, daemon=True)
+        self.thread.start()
+
+    def read(self):
+        while self.opened():
+            try:
+                with contextlib.closing(self.port):
+                    while not self.stop.is_set():
+                        self.add(self.port.read(4096).decode('utf-8', 'replace'))
+            except Exception as e:
+                self.live.clear()
+                self.drops += 1
+                self.add(f'\n[gate.py] {time.strftime("%H:%M:%S")} the console closed: {e}\n')
+
+    def opened(self):
+        """Whether the port was opened, tried until it is or `close` is called."""
+        while not self.stop.is_set():
+            try:
+                self.port = self.open_port()
+                self.live.set()
+                return True
+            # pyserial's search can raise a TypeError for a device that goes during it.
+            except Exception:
+                self.stop.wait(0.5)
+        return False
+
+    def add(self, text):
+        with self.lock:
+            self.buf.append(text)
+
+    def text(self):
+        with self.lock:
+            return ''.join(self.buf)
+
+    def begin(self, timeout):
+        """Whether the port is open within `timeout` s; `unbroken` counts from here."""
+        self.begun_at = self.drops
+        return self.live.wait(timeout)
+
+    def unbroken(self):
+        if self.drops > self.begun_at:
+            raise Dropped
+
+    def send(self, command):
+        try:
+            wrist_port.write_command(self.port, command)
+        except (OSError, TermiosError):
+            raise Dropped from None
+
+    def wait(self, pattern, timeout, mark):
+        """Whether `pattern` comes after `mark`; Dropped if the port went instead."""
+        end = time.time() + timeout
+        while not re.search(pattern, self.text()[mark:]):
+            self.unbroken()
+            if time.time() >= end:
+                return False
+            time.sleep(0.2)
+        return True
+
+    def close(self):
+        self.stop.set()
+        self.thread.join()
+
+
 class Gate:
     def __init__(self, a):
         self.a = a
         self.results = []
         self.installs = []
+        self.notes = []
+        self.logf = io.StringIO()
         self.before = ''
         # Whether this run's step 13 reset the watch's power, which clears the zone.
         self.power_reset = False
@@ -317,11 +413,17 @@ class Gate:
         self.out = out
         out.mkdir(parents=True, exist_ok=False)
         self.logf = (out / 'gate.log').open('a')
+        sys.stdout, sys.stderr = Tee(sys.stdout, self.logf), Tee(sys.stderr, self.logf)
+        self.log(f'everything shown here is also in {out.resolve() / "gate.log"}')
 
     def log(self, text):
         print(text, flush=True)
-        self.logf.write(text + '\n')
+
+    def prompt(self, text):
+        answer = input(text)
+        self.logf.write(f'{answer} [{time.strftime("%H:%M:%S")}]\n')
         self.logf.flush()
+        return answer
 
     def save(self, name, text):
         (self.out / name).write_text(text)
@@ -332,14 +434,16 @@ class Gate:
         self.log(f'  [{"PASS" if ok else "FAIL"}] step {step}: {what}')
         return ok
 
-    def ask(self, step, question):
+    def ask(self, step, question, unbroken=lambda: None):
+        """The owner's answer, recorded unless `unbroken` raises once it is given."""
         while True:
-            answer = input(f'\n>>> step {step}: {question} [y/n] ').strip().lower()
+            answer = self.prompt(f'\n>>> step {step}: {question} [y/n] ').strip().lower()
             if answer in ('y', 'n'):
+                unbroken()
                 return self.check(step, answer == 'y', question + ' (seen)')
 
     def do(self, step, action):
-        input(f'\n>>> step {step}: {action}\n    Enter when done. ')
+        self.prompt(f'\n>>> step {step}: {action}\n    Enter when done. ')
         self.log(f'  step {step}: {action} -- done')
 
     def installed(self, step, what, ok):
@@ -426,6 +530,18 @@ class Gate:
         timer.cancel()
         return p.returncode, '\n'.join(lines)
 
+    def shown(self, *argv, **kw):
+        """Run `argv`, showing what it says; whether it succeeded."""
+        p = subprocess.Popen(list(map(str, argv)), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kw)
+        for line in p.stdout:
+            print('    ' + line.rstrip('\n'), flush=True)
+        return p.wait() == 0
+
+    def run(self, *argv, **kw):
+        """`shown`, ending the gate on a failure."""
+        if not self.shown(*argv, **kw):
+            sys.exit(f'{argv[0]} failed')
+
     # -- drives --
     def drive(self, step, want, what, timeout=180):
         """The mounted drive `want` picks, waited for until it takes a write; None asks to mount
@@ -446,26 +562,26 @@ class Gate:
                     hinted.add(dev)
                     if watch:
                         self.log(f'  {dev} ({label}) attached but not mounted: udisksctl mount -b {dev}')
-                        if subprocess.run(['udisksctl', 'mount', '-b', dev]).returncode == 0:
+                        if self.shown('udisksctl', 'mount', '-b', dev):
                             continue
                     print(f'  {dev} ({label}) is attached but not mounted: udisksctl mount -b {dev}', flush=True)
             if waited and waited % 30 == 0:
                 print(f'  still waiting for {what}: {timeout - waited} s left', flush=True)
             time.sleep(1)
-        given = input(f'\n>>> step {step}: no drive found; its mount path, or Enter to stop: ').strip()
+        given = self.prompt(f'\n>>> step {step}: no drive found; its mount path, or Enter to stop: ').strip()
         return Path(given) if given else None
 
     def eject(self, step, path):
         self.log(f'  syncing and ejecting {path}')
         subprocess.run(['sync'])
         if sys.platform == 'darwin':
-            ok = subprocess.run(['diskutil', 'eject', str(path)]).returncode == 0
+            ok = self.shown('diskutil', 'eject', path)
         else:
             dev = subprocess.run(['findmnt', '-no', 'SOURCE', str(path)], capture_output=True, text=True).stdout.strip()
-            ok = bool(dev) and subprocess.run(['udisksctl', 'unmount', '-b', dev]).returncode == 0
+            ok = bool(dev) and self.shown('udisksctl', 'unmount', '-b', dev)
             if ok:
                 print(f'  powering off {dev}; udisksctl may wait here for your password', flush=True)
-            ok = ok and subprocess.run(['udisksctl', 'power-off', '-b', dev]).returncode == 0
+            ok = ok and self.shown('udisksctl', 'power-off', '-b', dev)
             if ok:
                 print(f'  {dev} ejected', flush=True)
         if not ok:
@@ -518,12 +634,11 @@ class Gate:
         if not self.check(3, here == manifest['build_id'], f'this checkout builds {manifest["build_id"]} (it builds {here})'):
             sys.exit('check out the candidate\'s commit first')
         app = ROOT / 'apps/standalone-boot'
-        subprocess.run(['cargo', 'build', '--release', *firmware_build.feature_args('standalone-boot')], cwd=app, check=True,
-                       env=dict(os.environ, WRIST_RELEASE_BUILD_ID='gate-test'))
+        self.run('cargo', 'build', '--release', *firmware_build.feature_args('standalone-boot'), cwd=app,
+                 env=dict(os.environ, WRIST_RELEASE_BUILD_ID='gate-test'))
         objcopy = next(filter(None, map(shutil.which, ['llvm-objcopy', 'arm-none-eabi-objcopy', 'rust-objcopy'])))
         self.gate_test = self.out / 'gate-test.bin'
-        subprocess.run([objcopy, '-O', 'binary', str(app / 'target/thumbv8m.main-none-eabihf/release/standalone-boot'),
-                        str(self.gate_test)], check=True)
+        self.run(objcopy, '-O', 'binary', app / 'target/thumbv8m.main-none-eabihf/release/standalone-boot', self.gate_test)
         self.check(3, self.gate_test.stat().st_size > 0, 'gate-test.bin built')
 
     def update(self, step, image, *flags):
@@ -658,7 +773,7 @@ class Gate:
         self.save('step7-haptic-probe.txt', text)
         for ok, what in haptic_probe(text):
             self.check(7, ok, what)
-        input('\n>>> step 7: wear the watch; Enter starts `haptic alarm`, stopped a few seconds later. ')
+        self.prompt('\n>>> step 7: wear the watch; Enter starts `haptic alarm`, stopped a few seconds later. ')
         text = self.cmd('haptic alarm', 4)
         text += '\n' + self.cmd('haptic stop', 3, until='[haptic] alarm ', then=0.5)
         self.save('step7-haptic-alarm.txt', text)
@@ -669,77 +784,102 @@ class Gate:
 
     def step8(self):
         import serial
-        s = wrist_port.settle(serial.Serial(self.wait_port(30), 115200, timeout=0.2))
-        buf, lock, stop = [], threading.Lock(), threading.Event()
 
-        def reader():
-            while not stop.is_set():
-                try:
-                    data = s.read(4096)
-                except Exception:
-                    return
-                if data:
-                    with lock:
-                        buf.append(data.decode('utf-8', 'replace'))
-        threading.Thread(target=reader, daemon=True).start()
-
-        def text():
-            with lock:
-                return ''.join(buf)
+        def open_port():
+            if not (port := wrist_port.find(self.a.port)):
+                raise OSError('no console')
+            return wrist_port.settle(serial.Serial(port, 115200, timeout=0.2))
+        began = time.time()
+        console = Listener(open_port)
 
         def expect(pattern, what, timeout=20, mark=None):
-            mark = len(text()) if mark is None else mark
-            input(f'\n>>> step 8: {what}\n    Enter, then do it. ')
-            end = time.time() + timeout
-            while time.time() < end:
-                if re.search(pattern, text()[mark:]):
-                    return self.check(8, True, what)
-                time.sleep(0.2)
-            return self.check(8, False, what)
+            mark = len(console.text()) if mark is None else mark
+            self.prompt(f'\n>>> step 8: {what}\n    Enter, then do it. ')
+            return self.check(8, console.wait(pattern, timeout, mark), what)
 
         def short(button, then):
             return expect(press(button, then), f'a short press of {button}: {then}')
 
-        short('Back', 'face lit for 3 s')
-        short('Select', 'face lit for 3 s')
-        # Inside Select's 3 s light, its timer would take the console's light off.
-        time.sleep(3.5)
-        s.write(b'page light on\r\n')
-        time.sleep(0.5)
-        short('Back', "the console's light off")
-        short('Back', 'face lit for 3 s')
-        # Each press restarts the pages' 10 s, so the moves go first, with no question between.
-        # Down round to the face again, Up back two pages, then Back to the face.
+        def whole(part):
+            """`part`, from its start again if the console's port goes during it."""
+            while True:
+                if not console.begin(30):
+                    self.do(8, 'no console: check the cable and that the watch is running')
+                    if not console.begin(30):
+                        self.check(8, False, 'the console came back')
+                        raise Dropped
+                try:
+                    return part()
+                except Dropped:
+                    self.do(8, 'the console\'s port went away: check the cable, then press Back until the watch shows '
+                               'the face; these presses start again')
+
+        def lights():
+            # An interrupted go can leave it on.
+            console.send('page light off')
+            short('Back', 'face lit for 3 s')
+            short('Select', 'face lit for 3 s')
+            # Inside Select's 3 s light, its timer would take the console's light off.
+            time.sleep(3.5)
+            console.send('page light on')
+            time.sleep(0.5)
+            short('Back', "the console's light off")
+            short('Back', 'face lit for 3 s')
+
         cycle = page_cycle(self.m.get('toolchain', {}).get('app_features', []))
-        moves = ([('Down', page) for page in cycle[1:] + cycle[:1]]
-                 + [('Up', page) for page in cycle[:0:-1][:2]] + [('Back', 'face')])
-        for button, page in moves:
-            short(button, f'[page] {page}')
-        if 'sensor' in cycle:
-            # The sport picker is off the cycle: Select opens it from the face, Back leaves it.
-            for button, page in [('Select', 'sports'), ('Back', 'face')]:
+
+        def pages():
+            # Each press restarts the pages' 10 s, so the moves go first, with no question between.
+            # Down round to the face again, Up back two pages, then Back to the face.
+            moves = ([('Down', page) for page in cycle[1:] + cycle[:1]]
+                     + [('Up', page) for page in cycle[:0:-1][:2]] + [('Back', 'face')])
+            if 'sensor' in cycle:
+                # The sport picker is off the cycle: Select opens it from the face, Back leaves it.
+                moves += [('Select', 'sports'), ('Back', 'face')]
+            for button, page in moves:
                 short(button, f'[page] {page}')
-        cargo = (ROOT / 'apps/standalone-boot/Cargo.toml').read_text()
-        version = re.search(r'(?m)^version\s*=\s*"([^"]*)"', cargo)[1]
-        for moves, page, seen in [([('Down', 'alarms'), ('Down', 'battery')], 'battery', 'the charge, the voltage and input USB'),
-                                  ([('Up', 'about')], 'about', f'wrist-rs, {version}, {self.m["build_id"].upper()} and CRC {self.app_crc()}')]:
-            mark = len(text())
+
+        def left_alone(moves, page, seen):
+            mark = len(console.text())
             for button, to in moves:
                 short(button, f'[page] {to}')
-            self.ask(8, f'the {page} page: {seen}?')
+            self.ask(8, f'the {page} page: {seen}?', console.unbroken)
             expect(r'\[page\] face, timed out', f'leave the {page} page alone: the face comes back within 10 s', mark=mark)
-        mark = len(text())
-        input('\n>>> step 8: wear the watch; Enter rings the alarm (`alarm test`). ')
-        wrist_port.write_command(s, 'alarm test')
-        time.sleep(1)
-        self.check(8, '[alarm] ringing' in text()[mark:], '`alarm test` rings')
-        self.ask(8, 'the face lit and showing ALARM, and the motor buzzing?')
-        expect(r'\[alarm\] dismissed by short press Down after \d+ s; face lit for 3 s, page unchanged'
-               r'[\s\S]*?\[haptic\] alarm stopped after \d+ ms', 'a short press of Down: the ring and the motor stop')
-        self.do(8, 'hold Back until the watch restarts, then let go')
-        stop.set()
-        s.close()
-        self.save('step8-buttons.txt', text())
+
+        def alarm():
+            self.prompt('\n>>> step 8: wear the watch; Enter rings the alarm (`alarm test`). ')
+            mark = len(console.text())
+            console.send('alarm test')
+            self.check(8, console.wait(r'\[alarm\] ringing', 2, mark), '`alarm test` rings')
+            self.ask(8, 'the face lit and showing ALARM, and the motor buzzing?', console.unbroken)
+            expect(r'\[alarm\] dismissed by short press Down after \d+ s; face lit for 3 s, page unchanged'
+                   r'[\s\S]*?\[haptic\] alarm stopped after \d+ ms', 'a short press of Down: the ring and the motor stop')
+
+        def started():
+            """When the watch started, by its next heartbeat, or None."""
+            beat, mark = r'(?m)^\[hb\] \d+  uptime (\d+) s', len(console.text())
+            if console.wait(beat, 10, mark):
+                return time.time() - int(re.search(beat, console.text()[mark:])[1])
+
+        cargo = (ROOT / 'apps/standalone-boot/Cargo.toml').read_text()
+        version = re.search(r'(?m)^version\s*=\s*"([^"]*)"', cargo)[1]
+        try:
+            whole(lights)
+            whole(pages)
+            whole(lambda: left_alone([('Down', 'alarms'), ('Down', 'battery')], 'battery', 'the charge, the voltage and input USB'))
+            whole(lambda: left_alone([('Up', 'about')], 'about',
+                                     f'wrist-rs, {version}, {self.m["build_id"].upper()} and CRC {self.app_crc()}'))
+            whole(alarm)
+            start = whole(started)
+            self.check(8, start is not None and start < began, 'the watch did not restart during the presses')
+            if console.drops:
+                self.notes.append(f'step 8: the console\'s port went away {console.drops} time(s); the times are in step8-buttons.txt')
+            self.do(8, 'hold Back until the watch restarts, then let go')
+        except Dropped:
+            return
+        finally:
+            console.close()
+            self.save('step8-buttons.txt', console.text())
         self.booted()
         report = self.cmd('report', 6)
         flags = handoff_reset_flags(report)
@@ -754,7 +894,7 @@ class Gate:
         self.ask(9, 'the face kept time, and a short press lit it?')
 
     def step10(self):
-        input('\n>>> step 10: plug the cable back in, then Enter at once. ')
+        self.prompt('\n>>> step 10: plug the cable back in, then Enter at once. ')
         t0 = time.time()
         port = self.wait_port(60)
         self.check(10, port is not None, f'the console back within a minute ({time.time() - t0:.0f} s)')
@@ -842,7 +982,7 @@ class Gate:
         self.do(14, FROM_STOCK)
         self.install_ota(14, bad, name=self.candidate_ota().name)
         self.ask(14, 'the bootloader refused the file, and installed nothing?')
-        note = input('\n>>> step 14: what did the bootloader show (Enter for nothing)? ').strip()
+        note = self.prompt('\n>>> step 14: what did the bootloader show (Enter for nothing)? ').strip()
         self.log(f'  step 14: the bootloader showed: {note or "nothing noted"}')
 
     def step15(self):
@@ -911,6 +1051,8 @@ class Gate:
         self.check(20, bonds is not None and int(bonds[1]) >= 1, 'ble bonds lists at least one')
 
     def step21(self):
+        self.do(21, 'turn Bluetooth off on every phone, and every other computer, paired with the watch: '
+                    'one that keeps connecting fails this step')
         self.radio_on(21)
         rc, out = self.ble('boot;version')
         self.save('step21-version.txt', out)
@@ -936,7 +1078,7 @@ class Gate:
     def step22(self):
         self.radio_on(22)
         self.do(22, 'wear a heart-rate strap, chosen on the sensor page, with a phone paired with the watch '
-                    'at hand and disconnected in its app, and any other paired device\'s Bluetooth off')
+                    'at hand, its Bluetooth on again and disconnected in its app, and any other paired device\'s Bluetooth off')
         # So the counts at the end are this step's.
         self.cmd('reset', 2)
         self.booted()
@@ -961,7 +1103,7 @@ class Gate:
             self.check(22, comes(lambda _, live: live, 0, 120), 'the strap is live after a restart')
             self.check(22, comes(lambda centrals, _: centrals == 0, len(seen)), 'no phone or computer linked yet')
             start = len(seen)
-            input('\n>>> step 22: Enter links this computer; connect the phone from its app once asked. ')
+            self.prompt('\n>>> step 22: Enter links this computer; connect the phone from its app once asked. ')
             said_here = []
             hold = PHONE_JOINS_WITHIN_S + BOTH_LINKED_S + 30
             holder = threading.Thread(target=lambda: said_here.append(self.ble('ping', '--listen', hold, timeout=300)))
@@ -1018,6 +1160,8 @@ class Gate:
         lines += [f'| {s} | {r} | {w} |' for s, r, w in self.results]
         lines += ['', 'Numbered installs to record:', '']
         lines += [f'- step {s}: {w}' for s, w in self.installs]
+        if self.notes:
+            lines += ['', 'To note:', '', *(f'- {note}' for note in self.notes)]
         self.save('summary.md', '\n'.join(lines) + '\n')
         return not failed
 
@@ -1064,7 +1208,7 @@ def main():
     if not g.round_trip:
         chosen -= set(range(13, 19))
     for n in run_order(chosen):
-        g.log(f'\n== step {n} ==')
+        g.log(f'\n== step {n} == {time.strftime("%H:%M:%S")}')
         getattr(g, f'step{n}')()
     ok = g.summary()
     print(f'\n{"all checks passed" if ok else "some checks FAILED"}; see {g.out / "summary.md"}')
