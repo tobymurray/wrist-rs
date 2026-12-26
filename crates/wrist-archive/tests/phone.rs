@@ -41,7 +41,7 @@ fn bytes(id: u32, len: usize) -> Vec<u8> {
     (0..len as u32).map(|i| (i.wrapping_mul(id * 2 + 1) ^ (i >> 8)).to_le_bytes()[0]).collect()
 }
 
-fn workout(a: &mut Fake, id: u32, len: usize) -> u32 {
+fn try_workout(a: &mut Fake, id: u32, len: usize) -> Result<u32, Error<Fault>> {
     let header = Header {
         id,
         start_utc: START + id,
@@ -57,7 +57,11 @@ fn workout(a: &mut Fake, id: u32, len: usize) -> u32 {
         fit_len: len as u32,
         raw: Raw { len: 16, crc: crc32(&raw) },
     };
-    common::append(a, new, &[&bytes(id, len)[..], &raw].concat()).unwrap()
+    common::append(a, new, &[&bytes(id, len)[..], &raw].concat())
+}
+
+fn workout(a: &mut Fake, id: u32, len: usize) -> u32 {
+    try_workout(a, id, len).unwrap()
 }
 
 fn capture(a: &mut Fake, id: u32) -> u32 {
@@ -232,28 +236,9 @@ fn no_archive_has_no_files_and_a_card_that_fails_is_busy() {
     }
 }
 
-fn try_workout(a: &mut Fake, id: u32) -> Result<u32, Error<Fault>> {
-    let raw = [1; 16];
-    let new = New {
-        header: Header {
-            id,
-            start_utc: START,
-            zone_quarters: None,
-            sport: 10,
-            sub_sport: 0,
-            channels: Channels::from_bits(0),
-        },
-        facts: Facts::default(),
-        fit_len: 5000,
-        raw: Raw { len: 16, crc: crc32(&raw) },
-    };
-    common::append(a, new, &[&bytes(id, 5000)[..], &raw].concat())
-}
-
-/// Workouts until one would let go a workout kept; the first id not archived.
-fn fill(a: &mut Fake, mut id: u32) -> u32 {
+fn fill_to_pinned(a: &mut Fake, mut id: u32) -> u32 {
     loop {
-        match try_workout(a, id) {
+        match try_workout(a, id, 5000) {
             Ok(_) if id < 100 => id += 1,
             Err(Error::Pinned) => return id,
             other => panic!("{other:?}"),
@@ -266,16 +251,16 @@ fn a_workout_is_kept_while_another_is_read() {
     let mut a = archive();
     let (x, y) = (workout(&mut a, 1, 5000), workout(&mut a, 2, 700));
     let mut p = Phone::new();
-    read_at(&mut p, &mut a, x, 0, 10).unwrap();
     read_at(&mut p, &mut a, y, 0, 20).unwrap();
+    read_at(&mut p, &mut a, x, 0, 10).unwrap();
     assert_eq!(read_at(&mut p, &mut a, 99, 0, 30), Err(ErrorCode::NotFound));
-    let next = fill(&mut a, 3);
+    let next = fill_to_pinned(&mut a, 3);
     assert_eq!(read_at(&mut p, &mut a, x, 448, 10).unwrap().data[..], bytes(1, 5000)[448..896]);
     assert_eq!(p.oldest(), Some(10));
 
     p.let_go_before(11);
     assert_eq!(p.oldest(), Some(20));
-    assert!(try_workout(&mut a, next).is_ok(), "x let go");
+    assert!(try_workout(&mut a, next, 5000).is_ok(), "x let go");
     assert_eq!(read_at(&mut p, &mut a, x, 896, 40), Err(ErrorCode::NotFound));
     assert_eq!(read_at(&mut p, &mut a, y, 448, 40).unwrap().data[..], bytes(2, 700)[448..]);
 }
@@ -286,23 +271,23 @@ fn an_acknowledged_workout_no_longer_holds_up_the_archive() {
     let x = workout(&mut a, 1, 1000);
     let mut p = Phone::new();
     read(&mut p, &mut a, x, 0).unwrap();
-    let next = fill(&mut a, 2);
+    let next = fill_to_pinned(&mut a, 2);
     ack(&mut p, &mut a, x).unwrap();
-    assert!(try_workout(&mut a, next).is_ok());
+    assert!(try_workout(&mut a, next, 5000).is_ok());
 }
 
 #[test]
-fn the_workout_read_longest_ago_makes_room_for_another() {
+fn no_more_are_kept_until_one_is_let_go() {
     let mut a = archive();
-    let ids: Vec<u32> = (1..=5).map(|id| workout(&mut a, id, 5000)).collect();
+    let ids: Vec<u32> = (1..=5).map(|id| workout(&mut a, id, 100)).collect();
     let mut p = Phone::new();
-    for (now, &id) in ids.iter().enumerate() {
+    for (now, &id) in ids[..4].iter().enumerate() {
         read_at(&mut p, &mut a, id, 0, now as u64).unwrap();
     }
-    assert_eq!(p.oldest(), Some(1));
-    fill(&mut a, 6);
-    assert_eq!(read_at(&mut p, &mut a, ids[0], 0, 9), Err(ErrorCode::NotFound));
-    assert_eq!(read_at(&mut p, &mut a, ids[1], 0, 9).unwrap().data[..], bytes(2, 5000)[..448]);
+    assert_eq!(read_at(&mut p, &mut a, ids[4], 0, 9), Err(ErrorCode::Busy));
+    assert_eq!(read_at(&mut p, &mut a, ids[0], 0, 9).unwrap().data[..], bytes(1, 100)[..]);
+    p.let_go_before(2);
+    assert_eq!(read_at(&mut p, &mut a, ids[4], 0, 9).unwrap().data[..], bytes(5, 100)[..]);
 }
 
 #[test]

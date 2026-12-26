@@ -20,7 +20,6 @@ pub static ASKED: Channel<CriticalSectionRawMutex, FileRequest, 1> = Channel::ne
 /// Its answer, for the session.
 pub static ANSWERED: Channel<CriticalSectionRawMutex, Answered, 1> = Channel::new();
 
-/// Lets go what has been kept too long, once something has.
 async fn expire(phone: &mut Phone) {
     let Some(oldest) = phone.oldest() else { return core::future::pending().await };
     Timer::at(Instant::from_ticks(oldest) + KEEP_FOR).await;
