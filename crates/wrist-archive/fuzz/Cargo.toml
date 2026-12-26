@@ -1,0 +1,40 @@
+[package]
+name = "wrist-archive-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not a member of the repository's workspace: `cargo fuzz run area` from crates/wrist-archive,
+# after `cargo run --example seeds` here for a corpus to start from.
+[workspace]
+
+[dependencies]
+embassy-futures = "0.1.2"
+libfuzzer-sys = "0.4"
+wrist-archive = { path = ".." }
+wrist-flash = { path = "../../wrist-flash" }
+
+[[bin]]
+name = "area"
+path = "fuzz_targets/area.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "entries"
+path = "fuzz_targets/entries.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "volume"
+path = "fuzz_targets/volume.rs"
+test = false
+doc = false
+bench = false
