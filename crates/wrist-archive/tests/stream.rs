@@ -12,8 +12,8 @@ use fat::Reader;
 use proptest::prelude::*;
 use wrist_archive::fake::{FakeCard, Fault, Sick, Tear};
 use wrist_archive::{
-    Archive, AreaId, Capture, End, Error, Facts, File, Growing, New, Raw, Reader as Who, Record,
-    Sector, Shape, Unit, What, SECTOR,
+    Archive, AreaId, Capture, Card as _, End, Error, Facts, File, Growing, New, Raw, Reader as Who,
+    Record, Sector, Shape, Unit, What, SECTOR,
 };
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
@@ -184,6 +184,217 @@ fn a_part_of_any_length_is_what_it_was_given() {
             assert_eq!(block_on(a.read(&r, true, 0, &mut out[..1])), Err(Error::Length));
         }
     }
+}
+
+/// As above for a part cut between two chunks, and for one whose commit does not read: of the small
+/// records after it, only those are gone that the next chunk was written to, or that come before.
+#[test]
+fn what_a_part_may_have_reached_is_there_if_it_is_whole() {
+    let cases = (9..=16usize).flat_map(|chunks| [1, 2].map(|size| (chunks, size)));
+    for ((chunks, size), sectors) in cases.flat_map(|c| (0..=8).map(move |n| (c, n))) {
+        let what = format!("{chunks} chunks, then records of {size}, {sectors} sectors written");
+        let (end, next) = (chunks + chunks.div_ceil(8), chunks + chunks / 8 + 1);
+        let starts = [end, end + size, end + 2 * size, end + 3 * size];
+        let mut a = mount(claimed());
+        for units in [end, size, size, size, UNITS as usize - starts[3]] {
+            let id = a.numbers().map_or(1, |all| all.end() + 1);
+            workout(&mut a, id, (units - 1) * UNIT).unwrap();
+        }
+        let mut units = EMPTY;
+        let mut g = open(&mut a, &mut units, 9).unwrap();
+        give(&mut a, &mut g, &bytes(9, chunks * UNIT), 700).unwrap();
+        block_on(a.close(&mut g, 1)).unwrap();
+        assert_eq!(ids(&check(&mut a)), [2, 3, 4, 5, 9], "{what}");
+        let mut card = a.into_inner();
+        card.kill(common::intents(SLOTS, 6)[0] + 1);
+        let torn = [Sector([9; SECTOR]); 8];
+        block_on(card.write(DATA + 8 * next as u32, &torn[..sectors])).unwrap();
+        let there = (2..).zip(starts).filter(|(_, at)| sectors == 0 || *at > next);
+        let want: Vec<u32> = there.map(|(id, _)| id).chain([9]).collect();
+        let mut a = mount(card);
+        assert_eq!(ids(&check(&mut a)), want, "{what}");
+        workout(&mut a, 10, UNIT).unwrap();
+        let now = check(&mut a);
+        assert_eq!(check(&mut mount(a.into_inner())), now, "{what}");
+    }
+}
+
+/// A part let records go for a chunk it never wrote, and the next began after them. Neither copy of
+/// the next's intent reads: it is found all the same, and what it wrote over stays gone.
+#[test]
+fn a_cut_part_past_a_chunk_never_written_keeps_its_number() {
+    // One whole record, or a whole one after one never finished.
+    for one in [true, false] {
+        let mut a = mount(claimed());
+        workout(&mut a, 1, 8 * UNIT).unwrap();
+        if one {
+            workout(&mut a, 2, UNIT).unwrap();
+        } else {
+            unfinished(&mut a, 2);
+            workout(&mut a, 3, 0).unwrap();
+        }
+        workout(&mut a, 4, 15 * UNIT).unwrap();
+        workout(&mut a, 5, 3 * UNIT).unwrap();
+        let mut units = EMPTY;
+        let mut g = open(&mut a, &mut units, 8).unwrap();
+        give(&mut a, &mut g, &bytes(8, 8 * UNIT), UNIT).unwrap();
+        block_on(a.grow(&mut g, &[])).unwrap();
+        let mut card = a.into_inner();
+        card.fail_call(0, vec![(0, Tear::Old)]);
+        let mut a = mount(card);
+        assert!(give(&mut a, &mut g, &[8; UNIT + 1], UNIT).is_err());
+        drop(g);
+        let mut units = EMPTY;
+        let mut g = open(&mut a, &mut units, 9).unwrap();
+        give(&mut a, &mut g, &bytes(9, 5 * UNIT + 1), UNIT).unwrap();
+        let seq = g.seq();
+        drop(g);
+        let all = check(&mut a);
+        let mut card = a.into_inner();
+        for at in common::intents(SLOTS, seq) {
+            card.sicken(at, u32::MAX, Sick::Errors);
+        }
+        let mut a = mount(card);
+        let (now, unread) = check_some(&mut a);
+        assert_eq!((&now[..], &unread[..]), (&all[..all.len() - 1], &[seq][..]), "{one}");
+        assert_eq!(workout(&mut a, 10, 100), Err(Error::Unread), "{one}");
+    }
+}
+
+/// Past a cut part's marks are a whole record, then one that `then` makes another of.
+fn past_the_marks(then: impl FnOnce(&mut Fake)) -> Fake {
+    let mut a = mount(claimed());
+    workout(&mut a, 1, 8 * UNIT).unwrap();
+    workout(&mut a, 2, 0).unwrap();
+    then(&mut a);
+    workout(&mut a, 4, (UNITS as usize - 12) * UNIT).unwrap();
+    let mut units = EMPTY;
+    let mut g = open(&mut a, &mut units, 9).unwrap();
+    give(&mut a, &mut g, &bytes(9, 8 * UNIT), UNIT).unwrap();
+    block_on(a.grow(&mut g, &[])).unwrap();
+    a
+}
+
+/// Begins a workout and leaves it.
+fn unfinished(a: &mut Fake, id: u32) {
+    let turn = block_on(a.turns().workout());
+    drop(block_on(a.draft(turn, &mut [Sector::ZERO; 8], new(id, 0).0)).unwrap());
+}
+
+/// Whether its data reads or not.
+#[test]
+fn what_a_reader_keeps_past_a_cut_part_stays() {
+    let whole = |a: &mut Fake| assert_eq!(workout(a, 3, 0), Ok(3));
+    let mut a = past_the_marks(whole);
+    let pin = a.pin(Who::Phone, 3).unwrap();
+    assert_eq!(ids(&check(&mut mount(a.into_inner()))), [2, 3, 4, 9]);
+    drop(pin);
+    let mut a = past_the_marks(whole);
+    let _pin = a.pin(Who::Phone, 2).unwrap();
+    let mut card = a.into_inner();
+    card.kill(DATA + 8 * 9);
+    let mut a = mount(card);
+    assert_eq!(a.numbers(), Some(2..=5));
+    assert_eq!(workout(&mut a, 10, 100), Err(Error::Pinned));
+}
+
+/// A cut caught a chunk written over a record and not marked, past one that only its mark would be
+/// over. Whatever of the record does not read at the mount, it is not listed once it does.
+#[test]
+fn what_a_chunk_not_marked_is_over_is_not_listed_again() {
+    let mut a = mount(claimed());
+    workout(&mut a, 1, 8 * UNIT).unwrap();
+    workout(&mut a, 2, 0).unwrap();
+    workout(&mut a, 3, 0).unwrap();
+    workout(&mut a, 4, (UNITS as usize - 12) * UNIT).unwrap();
+    let mut units = EMPTY;
+    let mut g = open(&mut a, &mut units, 9).unwrap();
+    give(&mut a, &mut g, &bytes(9, 9 * UNIT), UNIT).unwrap();
+    let mut card = a.into_inner();
+    card.cut_in_call(1, vec![]);
+    let mut a = mount(card);
+    assert!(block_on(a.grow(&mut g, &[])).is_err());
+    drop(g);
+    let mut card = a.into_inner();
+    card.power_on();
+    for at in [common::intents(SLOTS, 3)[0] + 1, DATA + 8 * 10] {
+        for times in 0..20 {
+            let mut card = card.clone();
+            card.sicken(at, times, Sick::Errors);
+            // A read that fails may fail the mount.
+            let Ok(mut a) = try_mount(card) else { continue };
+            assert_eq!(ids(&check(&mut a)), [4, 9], "{at} {times}");
+        }
+    }
+}
+
+/// Neither copy of the intent of a record never finished reads, and a part's mark is where it may
+/// have begun: it is not taken for one of the part's.
+#[test]
+fn a_record_never_finished_after_a_part_keeps_no_number() {
+    let mut a = mount(claimed());
+    stream(&mut a, 1, UNIT).unwrap();
+    unfinished(&mut a, 2);
+    let mut card = a.into_inner();
+    for at in common::intents(SLOTS, 2) {
+        card.kill(at);
+    }
+    let mut a = mount(card);
+    assert_eq!(workout(&mut a, 3, 100), Ok(2));
+    assert_eq!(ids(&check(&mut a)), [1, 3]);
+}
+
+/// The two newest do not read, and a reader keeps the last: neither is given up.
+#[test]
+fn the_second_newest_is_not_given_up_while_the_newest_is_pinned() {
+    let mut a = mount(claimed());
+    for id in 1..=3 {
+        workout(&mut a, id, 100).unwrap();
+    }
+    let all = check(&mut a);
+    let _pin = a.pin(Who::Phone, 3).unwrap();
+    let sicken = |a: Fake, times| {
+        let mut card = a.into_inner();
+        for [first, copy] in [2, 3].map(|seq| common::intents(SLOTS, seq)) {
+            for at in [first, first + 1, copy] {
+                card.sicken(at, times, Sick::Errors);
+            }
+        }
+        mount(card)
+    };
+    let mut a = sicken(a, u32::MAX);
+    assert_eq!(common::give_up(&mut a), Err(Error::Pinned));
+    assert_eq!(check(&mut sicken(a, 0)), all);
+}
+
+/// A cut left units that do not read where a part's next marks go: no record past them is let go,
+/// though one of them does not read.
+#[test]
+fn marks_that_do_not_read_take_no_record_after_them() {
+    let mut a = mount(claimed());
+    workout(&mut a, 1, 7 * UNIT).unwrap();
+    let mut card = a.into_inner();
+    card.cut_in_call(3, (0..8).map(|n| (n, Tear::Dead)).collect());
+    let mut a = mount(card);
+    assert!(workout(&mut a, 2, 7 * UNIT).is_err());
+    let mut card = a.into_inner();
+    card.power_on();
+    let mut a = mount(card);
+    for id in 3..=6 {
+        workout(&mut a, id, 2 * UNIT).unwrap();
+    }
+    let mut units = EMPTY;
+    let mut g = open(&mut a, &mut units, 9).unwrap();
+    give(&mut a, &mut g, &bytes(9, 8 * UNIT), UNIT).unwrap();
+    block_on(a.grow(&mut g, &[])).unwrap();
+    drop(g);
+    let all = check(&mut a);
+    assert_eq!(ids(&all), [3, 4, 5, 6, 9]);
+    let mut card = a.into_inner();
+    assert_eq!(check(&mut mount(card.clone())), all);
+    let at = DATA + 8 * 19;
+    card.sicken(at, u32::MAX, Sick::Errors);
+    assert_eq!(mount(card).numbers(), Some(3..=7));
 }
 
 /// Six workouts, of which a part of [`LEN`] lets some go one by one as it grows.
@@ -365,6 +576,165 @@ fn a_failed_write_is_made_again() {
         calls += 1;
     }
     assert!(calls > 24, "every write failed once: {calls}");
+}
+
+/// A close that failed though the card took it: the part it closed takes no more, or what it took
+/// after would be written over.
+#[test]
+fn a_part_takes_nothing_after_a_close_that_failed() {
+    for tear in Tear::ALL {
+        let mut a = mount(claimed());
+        let mut units = EMPTY;
+        let mut g = open(&mut a, &mut units, 1).unwrap();
+        give(&mut a, &mut g, &bytes(1, UNIT), UNIT).unwrap();
+        block_on(a.grow(&mut g, &[])).unwrap();
+        let mut card = a.into_inner();
+        card.fail_call(0, vec![(0, tear)]);
+        let mut a = mount(card);
+        assert_eq!(block_on(a.close(&mut g, 1)), Err(Error::Card(Fault::Failed)));
+        assert_eq!(block_on(a.grow(&mut g, &[1; 9])), Ok(0), "{tear:?}");
+        assert_eq!(block_on(a.close(&mut g, 1)), Ok(1), "{tear:?}");
+        assert_eq!(check(&mut a)[0].len as usize, UNIT);
+    }
+}
+
+/// A part whose commit was never written, neither copy of whose intent reads: its number is not
+/// given to another, nor its bytes written over, while its marks say it is there.
+#[test]
+fn a_cut_part_without_an_intent_keeps_its_number() {
+    // Alone, after a workout, after a part that may have been a chunk longer, and round the end.
+    for (before, chunks) in [(0, 0), (1, 0), (2, 6), (2, 8), (3, 0), (4, 0)] {
+        for pinned in [false, true] {
+            let what = format!("{before} {chunks} {pinned}");
+            let mut a = mount(claimed());
+            match before {
+                1 => drop(workout(&mut a, 1, 100).unwrap()),
+                2 => {
+                    let mut units = EMPTY;
+                    let mut g = open(&mut a, &mut units, 1).unwrap();
+                    give(&mut a, &mut g, &bytes(1, chunks * UNIT), UNIT).unwrap();
+                    block_on(a.grow(&mut g, &[])).unwrap();
+                }
+                3 => drop(workout(&mut a, 1, 25 * UNIT).unwrap()),
+                4 => {
+                    workout(&mut a, 1, 13 * UNIT).unwrap();
+                    workout(&mut a, 2, 11 * UNIT).unwrap();
+                }
+                _ => {}
+            }
+            let mut units = EMPTY;
+            let mut g = open(&mut a, &mut units, 9).unwrap();
+            give(&mut a, &mut g, &bytes(9, 5 * UNIT + 1), UNIT).unwrap();
+            let seq = g.seq();
+            drop(g);
+            let all = check(&mut a);
+            let pin = pinned.then(|| a.pin(Who::Phone, seq).unwrap());
+            let mut card = a.into_inner();
+            for at in common::intents(SLOTS, seq) {
+                card.sicken(at, u32::MAX, Sick::Errors);
+            }
+            let mut a = mount(card);
+            assert_eq!(check_some(&mut a).1, [seq], "{what}");
+            assert_eq!(workout(&mut a, 10, 100), Err(Error::Unread), "{what}");
+            let mut card = a.into_inner();
+            for at in common::intents(SLOTS, seq) {
+                card.sicken(at, 0, Sick::Errors);
+            }
+            let mut a = mount(card.clone());
+            assert_eq!(check(&mut a), all, "{what}");
+            for at in common::intents(SLOTS, seq) {
+                card.kill(at);
+            }
+            let mut a = mount(card);
+            if let Some(pin) = pin {
+                assert_eq!(common::give_up(&mut a), Err(Error::Pinned), "{what}");
+                drop(pin);
+            }
+            assert_eq!(common::give_up(&mut a), Ok(1), "{what}");
+            assert_eq!(check(&mut a), all[..all.len() - 1], "{what}");
+            assert_eq!(workout(&mut a, 10, 100), Ok(seq + 1), "{what}");
+        }
+    }
+}
+
+/// A slot's first sector that failed a write and did not read has the record of a lap before when it
+/// reads again: the copy says which is there.
+#[test]
+fn a_part_begun_by_its_copy_is_not_hidden_by_the_lap_before() {
+    let mut a = mount(claimed());
+    for id in 1..=SLOTS {
+        workout(&mut a, id, 100).unwrap();
+    }
+    let mut card = a.into_inner();
+    let [first, _] = common::intents(SLOTS, SLOTS + 1);
+    card.sicken(first, u32::MAX, Sick::Errors);
+    card.fail_call(0, vec![(0, Tear::Old)]);
+    let mut a = mount(card);
+    let mut units = EMPTY;
+    let mut g = open(&mut a, &mut units, 9).unwrap();
+    give(&mut a, &mut g, &bytes(9, 5 * UNIT + 1), UNIT).unwrap();
+    drop(g);
+    let mut card = a.into_inner();
+    card.sicken(first, 0, Sick::Errors);
+    let all = check(&mut mount(card));
+    assert_eq!(all.last().map(|r| (r.seq, r.len as usize)), Some((SLOTS + 1, 5 * UNIT)));
+}
+
+/// The oldest record does not read at a mount, and a part has written over it: once it reads it is
+/// let go like any other, and what was not reached stays.
+#[test]
+fn a_record_written_over_goes_when_it_reads_again() {
+    let mut a = mount(claimed());
+    workout(&mut a, 1, 17 * UNIT).unwrap();
+    let part = |a: &mut Fake, id, chunks: usize| {
+        let mut units = EMPTY;
+        let mut g = open(a, &mut units, id).unwrap();
+        give(a, &mut g, &bytes(id, chunks * UNIT + 1), UNIT).unwrap();
+        g.seq()
+    };
+    assert_eq!((part(&mut a, 2, 11), part(&mut a, 3, 20)), (2, 3));
+    let mut card = a.into_inner();
+    for at in common::intents(SLOTS, 2) {
+        card.sicken(at, u32::MAX, Sick::Errors);
+    }
+    let mut card = mount(card).into_inner();
+    let mut a = {
+        for at in common::intents(SLOTS, 2) {
+            card.sicken(at, 6, Sick::Errors);
+        }
+        mount(card)
+    };
+    workout(&mut a, 4, 100).unwrap();
+    let now = check(&mut a);
+    assert_eq!(ids(&now), [3, 4]);
+    assert_eq!(check(&mut mount(a.into_inner())), now);
+}
+
+/// The newest record does not read while a reader keeps it: it is not given up, nor is an older one
+/// that had its slot.
+#[test]
+fn the_newest_is_not_given_up_while_it_is_pinned() {
+    for before in [0, SLOTS] {
+        let mut a = mount(claimed());
+        for id in 1..=before {
+            workout(&mut a, id, 100).unwrap();
+        }
+        let seq = workout(&mut a, 9, 100).unwrap();
+        let all = check(&mut a);
+        let pin = a.pin(Who::Phone, seq).unwrap();
+        let [first, copy] = common::intents(SLOTS, seq);
+        let sicken = |a: Fake, times| {
+            let mut card = a.into_inner();
+            for at in [first, first + 1, copy] {
+                card.sicken(at, times, Sick::Errors);
+            }
+            mount(card)
+        };
+        let mut a = sicken(a, u32::MAX);
+        assert_eq!(common::give_up(&mut a), Err(Error::Pinned));
+        assert_eq!(check(&mut sicken(a, 0)), all);
+        drop(pin);
+    }
 }
 
 /// Its mark was held and its bytes were not: a card may lose a write and keep a later one.

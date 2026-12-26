@@ -33,6 +33,8 @@ type NotKeptIn<S> = NotKept<<<S as Shared>::Card as Card>::Error>;
 pub enum Then {
     /// Goes on: trying this one again would end the same.
     Next,
+    /// Goes on, and is to be made again once a pin is let go.
+    NextThenUnpinned,
     /// Goes on, and is to be made again.
     NextThenAgain,
     /// Ends, and is to be made again: the card is away.
@@ -53,10 +55,9 @@ impl<E> NotKept<E> {
                 | Error::TooLarge
                 | Error::NoSuchRecord
                 | Error::Differs
-                // Until a pin is let go, which is told of.
-                | Error::Pinned
                 | Error::InUse,
             ) => Then::Next,
+            Self::Archive(Error::Pinned) => Then::NextThenUnpinned,
             Self::Failed(_) | Self::Archive(Error::ReadBack | Error::Unread | Error::Lost) => {
                 Then::NextThenAgain
             }
@@ -66,21 +67,34 @@ impl<E> NotKept<E> {
     }
 }
 
+/// When a pass over the log is to be made again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Again {
+    /// Later.
+    pub later: bool,
+    /// Once a pin is let go ([`Turns::unpinned`](crate::Turns::unpinned)).
+    pub unpinned: bool,
+}
+
 /// Goes once over the workouts `next` gives, each the oldest after the number it is told, and has
-/// `put` keep each; whether to go over them again later. One that is not kept does not end it while
+/// `put` keep each; when to go over them again. One that is not kept does not end it while
 /// another may be.
 pub async fn pass<E>(
     mut next: impl AsyncFnMut(u32) -> Option<Summary>,
     mut put: impl AsyncFnMut(&Summary) -> Result<(), NotKept<E>>,
-) -> bool {
-    let (mut last, mut again) = (0, false);
+) -> Again {
+    let (mut last, mut again) = (0, Again::default());
     while let Some(s) = next(last).await {
         last = s.header.id;
         let Err(e) = put(&s).await else { continue };
         match e.then() {
             Then::Next => {}
-            Then::NextThenAgain => again = true,
-            Then::StopThenAgain => return true,
+            Then::NextThenUnpinned => again.unpinned = true,
+            Then::NextThenAgain => again.later = true,
+            Then::StopThenAgain => {
+                again.later = true;
+                break;
+            }
             Then::Stop => break,
         }
     }

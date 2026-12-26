@@ -6,7 +6,7 @@ use common::{claim, list, Workout as _};
 use embassy_futures::block_on;
 use wrist_archive::fake::{FakeCard, Fault};
 use wrist_archive::{
-    look, Archive, AreaId, Card, Error, Facts, File, Found, New, Raw, Sector, Shape,
+    look, Archive, AreaId, Card, Error, Facts, File, Found, New, Raw, Sector, Shape, SECTOR,
 };
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
@@ -250,4 +250,27 @@ fn runs_that_share_units_are_not_all_read() {
     append(&mut a, 1).unwrap();
     let read = a.into_inner().card.reads - before;
     assert!(read < 3 * 8 * UNITS, "{read}");
+}
+
+/// Record 1 was never finished and says it has all the data. The next to come, which does not read,
+/// wrote over the first two: the second is gone all the same.
+#[test]
+fn an_unfinished_record_of_all_the_data_hides_nothing_written_over() {
+    let mut a = common::mount(claimed(), PLACE, SECTORS).unwrap();
+    for id in 1..SLOTS {
+        append(&mut a, id).unwrap();
+    }
+    let mut card = a.into_inner();
+    begun(&mut card, 1, &common::intent(AREA, 1, (0, UNITS), 1));
+    put(&mut card, slot(1) + 1, &Sector::ZERO);
+    // The next one, over the first two.
+    for at in common::intents(SLOTS, SLOTS).into_iter().chain([slot(SLOTS) + 1]) {
+        card.kill(at);
+    }
+    for at in 0..8 * 6 {
+        put(&mut card, common::data(SLOTS) + at, &Sector([9; SECTOR]));
+    }
+    let (all, unread) = list(&mut mount(card));
+    assert_eq!(all.iter().map(|r| r.seq).collect::<Vec<_>>(), [3, 4, 5, 6, 7]);
+    assert_eq!(unread, [SLOTS]);
 }

@@ -507,7 +507,8 @@ impl<C: Card> Index<C> {
     pub async fn slot(&mut self, seq: u32) -> Result<Option<Slot>, Error<C::Error>> {
         let (first, commit, exported) = self.slot_says(seq).await?;
         let begun = match (first, commit) {
-            (Says::Is(b), Says::Is((_, c))) if b.crc == c.intent => Ok(Some(b)),
+            // Of a lap before, they do not tell of the copy, which may be of this one.
+            (Says::Is(b), Says::Is((n, c))) if n == seq && b.crc == c.intent => Ok(Some(b)),
             _ => self.begun_by(first, seq).await,
         };
         let begun = match begun {
@@ -608,6 +609,23 @@ impl<C: Card> Index<C> {
             }
             Some(_) => Mark::Empty,
         })
+    }
+
+    /// The first of `starts` where a capture, record `seq`, has marked its first chunk, whatever its
+    /// intent says.
+    pub async fn marked(
+        &mut self,
+        seq: u32,
+        starts: impl Iterator<Item = u32>,
+    ) -> Result<Option<u32>, C::Error> {
+        let units = self.shape.units();
+        for start in starts.filter(|&start| start < units) {
+            let s = self.sector(self.mark_at(start, 0)).await?;
+            if matches!(self.says(s.as_ref(), |n, _| (n == seq).then_some(())), Says::Is(())) {
+                return Ok(Some(start));
+            }
+        }
+        Ok(None)
     }
 
     /// The mark of the first chunk of the capture `b` began.

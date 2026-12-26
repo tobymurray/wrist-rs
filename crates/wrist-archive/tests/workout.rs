@@ -10,7 +10,9 @@ use common::{claim, Workout as _};
 use embassy_futures::block_on;
 use fit_encoder::VecSink;
 use wrist_archive::fake::{Alone, FakeCard, Fault, Sick, Tear};
-use wrist_archive::{keep, pass, Archive, AreaId, Error, NotKept, Record, Sector, Shape, Then};
+use wrist_archive::{
+    keep, pass, Again, Archive, AreaId, Error, NotKept, Record, Sector, Shape, Then,
+};
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::Channels;
@@ -182,7 +184,7 @@ fn over(
             kept.map(drop)
         },
     ));
-    (again, came)
+    (again.later, came)
 }
 
 #[test]
@@ -228,6 +230,31 @@ fn a_card_that_is_away_ends_a_pass_to_be_made_again() {
     card.power_on();
     let mut a = mount(card);
     assert_eq!(over(&mut a, &mut log, &all), (false, vec![Ok(2), Ok(3)]));
+}
+
+/// Only what a pin is in the way of is to be tried again when one is let go.
+#[test]
+fn a_pass_tells_what_waits_for_a_pin() {
+    let mut log = log();
+    let all = [700, 900].map(|seconds| record(&mut log, seconds));
+    for (e, later, unpinned) in [
+        (Error::Pinned, false, true),
+        (Error::ReadBack, true, false),
+        (Error::Differs, false, false),
+        (Error::Card(Fault::Failed), true, false),
+    ] {
+        let again = block_on(pass(
+            async |last| all.iter().find(|s| s.header.id > last).copied(),
+            async |_| Err(NotKept::Archive(e)),
+        ));
+        assert_eq!(again, Again { later, unpinned }, "{e:?}");
+    }
+    let mut errors = [Error::Pinned, Error::Card(Fault::Failed)].into_iter();
+    let again = block_on(pass(
+        async |last| all.iter().find(|s| s.header.id > last).copied(),
+        async |_| Err(NotKept::Archive(errors.next().unwrap())),
+    ));
+    assert_eq!(again, Again { later: true, unpinned: true });
 }
 
 #[test]

@@ -1264,9 +1264,10 @@ fn data_that_fails_one_read_is_asked_again_and_not_held_whole() {
     }
     let whole = ids(&mut mount(card.clone(), &reads).unwrap());
     assert_eq!(whole, [2, 3, 4, 5, 6, 7]);
-    card.sicken(DATA, 1, Sick::Errors);
+    // Its first sector is read before, for a capture's mark.
+    card.sicken(DATA + 1, 1, Sick::Errors);
     let failed = mount(card.clone(), &reads).unwrap_err();
-    assert_eq!(failed, Error::Card(Fault::Unreadable(DATA)));
+    assert_eq!(failed, Error::Card(Fault::Unreadable(DATA + 1)));
 }
 
 /// A next record whose intent does not read at the mount, never finished by its commit; that then

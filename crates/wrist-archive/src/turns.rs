@@ -9,7 +9,7 @@ use core::task::{Context, Poll};
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
-use embassy_sync::waitqueue::MultiWakerRegistration;
+use embassy_sync::waitqueue::{MultiWakerRegistration, WakerRegistration};
 
 /// Who reads records that must stay meanwhile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +30,8 @@ struct State {
     /// How often a pin was let go or raised.
     released: u32,
     wakers: MultiWakerRegistration<8>,
+    /// Whoever has the turn, to be told that a workout waits.
+    holder: WakerRegistration,
 }
 
 impl State {
@@ -65,6 +67,7 @@ impl Turns {
             phone: None,
             released: 0,
             wakers: MultiWakerRegistration::new(),
+            holder: WakerRegistration::new(),
         })))
     }
 
@@ -137,7 +140,10 @@ struct Waits(&'static Turns);
 
 impl Waits {
     fn new(turns: &'static Turns) -> Self {
-        turns.with(|s| s.waiting = s.waiting.saturating_add(1));
+        turns.with(|s| {
+            s.waiting = s.waiting.saturating_add(1);
+            s.holder.wake();
+        });
         Self(turns)
     }
 }
@@ -160,6 +166,20 @@ impl Turn {
     #[must_use]
     pub fn asked_for(&self) -> bool {
         self.0.with(|s| s.waiting > 0)
+    }
+
+    /// Resolves once a workout waits for it.
+    pub(crate) async fn asked(&self) {
+        poll_fn(|cx| {
+            self.0.with(|s| {
+                if s.waiting > 0 {
+                    return Poll::Ready(());
+                }
+                s.holder.register(cx.waker());
+                Poll::Pending
+            })
+        })
+        .await;
     }
 
     pub(crate) fn writes(&self, seq: u32) {

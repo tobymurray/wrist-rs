@@ -461,14 +461,27 @@ impl<C: Card> Archive<C> {
                     head = Some(Head { seq: next, run, tail });
                 }
                 _ if !unread => return Ok((head, Newer::No)),
-                Says::Not => return Ok((head, Newer::Unfinished)),
+                Says::Not => {
+                    // A capture's marks may hold some of it. A cut part before it may have ended a
+                    // chunk sooner or later than its marks tell.
+                    let end = head.map_or(0, |h| h.run.end());
+                    let near = end.saturating_sub(2)..=end.saturating_add(2);
+                    let Some(start) = self.index.marked(next, near.chain([0])).await? else {
+                        return Ok((head, Newer::Unfinished));
+                    };
+                    if let Some(h) = &mut head {
+                        h.run.units = h.run.units.max(start.saturating_sub(h.run.start));
+                    }
+                    return Ok((head, Newer::Unread));
+                }
                 Says::Unread => return Ok((head, Newer::Unread)),
             }
         }
     }
 
     /// The head that record `b` makes. A capture not known to be closed has taken what its marks
-    /// say, and the chunk after them, which a cut may have caught.
+    /// say, and the chunk after them, which a cut may have caught, but for records there still
+    /// whole.
     async fn head_of(&mut self, b: &Begun) -> Result<Head, Error<C::Error>> {
         let mut h = Head::of(b);
         if matches!(b.intent.of, Of::Workout(_)) {
@@ -479,25 +492,51 @@ impl<C: Card> Archive<C> {
                 return Ok(Head { run: c.run, tail: c.tail, ..h });
             }
         }
-        let used = self.index.marks(b).await?.used;
+        let marks = self.index.marks(b).await?;
         let left = self.index.shape.units().saturating_sub(h.run.start);
-        h.run.units = stream_units(used.saturating_add(1)).min(left);
+        h.run.units = stream_units(marks.used.saturating_add(1)).min(left);
+        let chunks = marks.last.map_or(0, |c| c.n.saturating_add(1));
+        let marked = h.run.start.saturating_add(stream_units(chunks));
+        // Where the next chunk goes, which is written before its mark.
+        let next = h.run.start.saturating_add(chunk_unit(chunks));
         let pin = self.turns.pinned();
+        // Where the first record past the marks starts that is whole: the part ends before it.
+        let mut whole = None;
         // In the order they are in, one that does not read is let go if one after it is.
         for seq in h.tail..h.seq {
-            match self.index.start(seq).await {
-                Ok(Some(start)) if !h.is_over(seq, start) => break,
-                // Kept by a reader, it was not reached.
-                Ok(Some(start)) if pin.is_some_and(|pin| seq >= pin) => {
-                    h.run.units = start.saturating_sub(h.run.start);
-                    break;
-                }
-                Ok(Some(_)) => h.tail = seq.saturating_add(1),
-                Ok(None) | Err(Error::Unread) => {}
+            let start = match self.index.start(seq).await {
+                Ok(Some(start)) => start,
+                Ok(None) | Err(Error::Unread) => continue,
                 Err(e) => return Err(e),
+            };
+            if !h.is_over(seq, start) {
+                break;
+            }
+            let holding = match pin {
+                // Kept by a reader, it was not reached.
+                Some(pin) if seq >= pin => Holding::Same,
+                _ if start < marked => Holding::Other,
+                _ => self.holding(seq).await?,
+            };
+            match holding {
+                Holding::Same => whole = whole.or(Some(start)),
+                Holding::Unread if whole.is_some() && start > next => {}
+                _ => h.tail = seq.saturating_add(1),
             }
         }
+        if let Some(start) = whole {
+            h.run.units = start.saturating_sub(h.run.start);
+        }
         Ok(h)
+    }
+
+    /// As [`Self::is_whole`], for record `seq`, of which there may be nothing to read.
+    async fn holding(&mut self, seq: u32) -> Result<Holding, Error<C::Error>> {
+        match self.index.slot(seq).await {
+            Ok(Some(slot)) => Ok(self.is_whole(&slot).await?.unwrap_or(Holding::Unread)),
+            Ok(None) | Err(Error::Unread) => Ok(Holding::Unread),
+            Err(e) => Err(e),
+        }
     }
 
     /// The newest record begun. The slots from the first record's on hold a run of numbers up to
@@ -577,7 +616,11 @@ impl<C: Card> Archive<C> {
         if !self.numbers().is_some_and(|all| all.contains(&seq)) || self.turns.live() == Some(seq) {
             return Ok(None);
         }
-        let Some(slot) = self.index.slot(seq).await? else { return Ok(None) };
+        let Some(slot) = self.index.slot(seq).await? else {
+            // One past the head is there, by its marks.
+            let newer = self.head.is_none_or(|h| seq > h.seq);
+            return if newer { Err(Error::Unread) } else { Ok(None) };
+        };
         let Intent { run, of, .. } = slot.begun.intent;
         if !self.is_kept(seq, run.start) {
             return Ok(None);
@@ -748,7 +791,8 @@ impl<C: Card> Archive<C> {
         while tail <= h.seq {
             if tail >= oldest {
                 let there = self.index.start(tail).await?;
-                if there.is_some_and(|start| self.ahead(&h, start) >= reach) {
+                let ahead = |start| !h.is_over(tail, start) && self.ahead(&h, start) >= reach;
+                if there.is_some_and(ahead) {
                     break;
                 }
             }
@@ -818,6 +862,10 @@ impl<C: Card> Archive<C> {
         self.index.recheck().await?;
         if self.newer != Newer::No {
             self.find_newest().await?;
+        }
+        // First, for one of the others may have had the newer's slot.
+        if self.newer == Newer::Unread && self.turns.pinned().is_some() {
+            return Err(Error::Pinned);
         }
         let mut gone = 0u32;
         let begun = self.head.map(|h| h.tail..=h.seq);
@@ -1081,6 +1129,7 @@ impl<C: Card> Archive<C> {
             chunks: 0,
             len: 0,
             filled: 0,
+            closing: false,
             so_far: u32::MAX,
         })
     }
@@ -1088,7 +1137,8 @@ impl<C: Card> Archive<C> {
     /// Takes the next of the capture's bytes; how many it took, a unit's at most. None of some
     /// means its run has come to the end of the area: it is to be closed, and gone on with in its
     /// next part. After an error, or dropped before it returns, it took none, and what could not be
-    /// written is tried again by the next call.
+    /// written is tried again by the next call: after [`Error::Pinned`], once
+    /// [`Turns::unpinned`] resolves. What it took is on the card only as far as [`Growing::kept`].
     ///
     /// # Errors
     ///
@@ -1102,9 +1152,8 @@ impl<C: Card> Archive<C> {
         if g.filled == UNIT_BYTES as usize {
             self.mark(g).await?;
         }
-        // After a short chunk only the close is left.
-        let closing = g.len < g.chunks.saturating_mul(UNIT_BYTES);
-        if closing || g.run().end() > self.index.shape.units() {
+        // After a commit that may be on the card only the close is left.
+        if g.closing || g.run().end() > self.index.shape.units() {
             return Ok(0);
         }
         if g.filled == 0 {
@@ -1116,7 +1165,8 @@ impl<C: Card> Archive<C> {
     }
 
     /// Ends the capture, `duration` seconds after it began, and gives the turn back; its number.
-    /// After an error it may be tried again, or dropped: what was marked is kept.
+    /// After an error it may be tried again, or dropped: what was marked is kept. It takes no more
+    /// bytes once its commit was tried.
     ///
     /// # Errors
     ///
@@ -1134,6 +1184,7 @@ impl<C: Card> Archive<C> {
         let Some(h) = self.head.filter(|_| g.chunks > 0) else { return Err(Error::Length) };
         let finish = Finish::Capture { len: g.len, crc: !g.so_far, duration };
         let commit = Committed { intent: g.intent, run, tail: h.tail, finish };
+        g.closing = true;
         self.index.finish(g.seq, commit).await?;
         self.head = Some(Head { run, ..h });
         g.turn = None;
@@ -1443,6 +1494,8 @@ pub struct Growing<'a> {
     len: u32,
     /// Bytes in the unit.
     filled: usize,
+    /// Its commit may have been written.
+    closing: bool,
     so_far: u32,
 }
 
@@ -1453,7 +1506,9 @@ impl Growing<'_> {
         self.seq
     }
 
-    /// The bytes a cut leaves, the last chunk of them only while its mark reads.
+    /// How many of the bytes it was given are kept if it is dropped or cut, the last chunk of them
+    /// only while its mark reads. Those after them are to be given to the next part. After an error a
+    /// chunk more may be kept: [`Archive::record`] tells, once it is dropped.
     #[must_use]
     pub fn kept(&self) -> u32 {
         self.len
@@ -1463,6 +1518,15 @@ impl Growing<'_> {
     #[must_use]
     pub fn asked_for(&self) -> bool {
         self.turn.as_ref().is_some_and(Turn::asked_for)
+    }
+
+    /// Resolves once a workout waits for this part to be closed, for whoever waits for more bytes to
+    /// give it.
+    pub async fn asked(&self) {
+        match &self.turn {
+            Some(turn) => turn.asked().await,
+            None => core::future::pending().await,
+        }
     }
 
     /// Its run with one chunk more.

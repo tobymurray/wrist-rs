@@ -8,7 +8,7 @@ use embassy_stm32::uid;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
-use wrist_archive::{blank, keep, look, pass, AreaId, Found, NotKept, Shape, Then, Unit};
+use wrist_archive::{blank, keep, look, pass, Again, AreaId, Found, NotKept, Shape, Then, Unit};
 use wrist_disk::area::ARCHIVE as RUN;
 use wrist_disk::Sector;
 use wrist_flash::plan::crc32;
@@ -35,11 +35,18 @@ const AGAIN_S: u64 = 10;
 pub async fn run() -> ! {
     let uart = Uart::best_effort();
     let mut unit = [Sector::ZERO; 8];
-    let mut seen = 0;
+    let (mut seen, mut pinned) = (0, false);
     loop {
-        select(WOKEN.wait(), TURNS.unpinned(&mut seen)).await;
+        if pinned {
+            select(WOKEN.wait(), TURNS.unpinned(&mut seen)).await;
+        } else {
+            WOKEN.wait().await;
+        }
+        pinned = false;
         for tried in 1..=TRIES {
-            if !all(&mut unit, uart).await {
+            let again = all(&mut unit, uart).await;
+            pinned |= again.unpinned;
+            if !again.later {
                 break;
             }
             if tried < TRIES {
@@ -49,14 +56,14 @@ pub async fn run() -> ! {
     }
 }
 
-/// One pass over the log; whether to make it again.
-async fn all(unit: &mut Unit, uart: Uart) -> bool {
+/// One pass over the log; when to make it again.
+async fn all(unit: &mut Unit, uart: Uart) -> Again {
     let mended = match archive::hold().await {
         Ok(mut archive) => archive.repair().await.map(drop),
-        Err(Error::Unclaimed) => return false,
+        Err(Error::Unclaimed) => return Again::default(),
         Err(e) => {
             archive::write_error(uart, e);
-            return may_pass(e);
+            return Again { later: may_pass(e), ..Again::default() };
         }
     };
     // What could not be mended stops no workout.
@@ -79,7 +86,7 @@ async fn all(unit: &mut Unit, uart: Uart) -> bool {
         kept.map(drop)
     })
     .await;
-    again || mended.is_err_and(may_pass)
+    Again { later: again.later || mended.is_err_and(may_pass), ..again }
 }
 
 /// Whether what failed with `e` may do better later.
