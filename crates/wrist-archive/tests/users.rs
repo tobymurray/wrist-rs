@@ -17,7 +17,7 @@ use embassy_futures::select::{select, Either};
 use embassy_futures::{block_on, yield_now};
 use fit_encoder::VecSink;
 use tasks::{drop_after, run, slow, Slow, Task, Watch};
-use wrist_archive::fake::Fault;
+use wrist_archive::fake::{Fault, Tear};
 use wrist_archive::{
     keep, next, room, Archive, Capture, End, Error, File, Listed, Lock, NotKept, Reader, Record,
     Sector, Shared, Then, Unit, Volume, What,
@@ -57,14 +57,14 @@ impl Buffer {
         self.most.set(self.most.get().max(self.bytes.borrow().len()));
     }
 
-    /// Some of the bytes, once there are any; none at the end.
-    async fn some(&self, out: &mut [u8]) -> usize {
-        while self.bytes.borrow().is_empty() && !self.ended.get() {
+    /// Some of the bytes after the first `from`, once there are any; none at the end.
+    async fn some(&self, from: usize, out: &mut [u8]) -> usize {
+        while self.bytes.borrow().len() <= from && !self.ended.get() {
             yield_now().await;
         }
         let bytes = self.bytes.borrow();
-        let n = out.len().min(bytes.len());
-        for (to, &b) in out.iter_mut().zip(bytes.iter()) {
+        let n = out.len().min(bytes.len().saturating_sub(from));
+        for (to, &b) in out.iter_mut().zip(bytes.iter().skip(from)) {
             *to = b;
         }
         n
@@ -77,20 +77,18 @@ impl Buffer {
 }
 
 /// How a raw recorder uses the archive: parts one after another, each closed when a workout asks
-/// for the turn or its run is at the end of the area, the bytes waiting in its own buffer from one
-/// to the next.
+/// for the turn or its run is at the end of the area. Bytes leave its buffer once a part is known to
+/// keep them. A pin is waited for; after `tries` other errors it goes on in a new part.
 async fn record<S: Shared>(
     archive: &S,
     buffer: &Buffer,
+    tries: u32,
 ) -> Result<Vec<u32>, wrist_archive::ErrorOf<S>> {
     let mut units = [EMPTY; 2];
     let mut parts = Vec::new();
-    let mut piece = [0; 512];
-    loop {
-        // There is something to give before there is a part to give it to.
-        if buffer.some(&mut piece).await == 0 {
-            return Ok(parts);
-        }
+    let (mut seen, mut failed) = (0, 0);
+    // There is something to give before there is a part to give it to.
+    while buffer.some(0, &mut [0]).await > 0 {
         let turn = archive.turns().stream().await;
         let capture = Capture {
             recording: 1,
@@ -99,20 +97,68 @@ async fn record<S: Shared>(
             start_utc: 1_798_057_805,
             zone_quarters: None,
         };
-        let mut part = archive.hold().await?.open(turn, &mut units, capture).await?;
-        while !part.asked_for() || part.kept() == 0 {
-            let n = buffer.some(&mut piece).await;
-            if n == 0 {
-                break;
+        let opened = archive.hold().await?.open(turn, &mut units, capture).await;
+        let mut part = match opened {
+            Ok(part) => part,
+            Err(Error::Pinned) => {
+                archive.turns().unpinned(&mut seen).await;
+                continue;
             }
-            let took = archive.hold().await?.grow(&mut part, &piece[..n]).await?;
-            if took == 0 {
-                break;
+            Err(e) if failed >= 9 => return Err(e),
+            Err(_) => {
+                failed += 1;
+                continue;
             }
-            buffer.given(took);
-        }
-        parts.push(archive.hold().await?.close(&mut part, parts.len() as u32).await?);
+        };
+        let seq = part.seq();
+        // Bytes the part took, and those of them no longer in the buffer.
+        let (mut took, mut gone, mut full) = (0, 0, false);
+        let mut errors = 0;
+        let kept = loop {
+            let mut piece = [0; 512];
+            let n = if full || (part.asked_for() && took > 0) {
+                0
+            } else {
+                match select(buffer.some(took - gone, &mut piece), part.asked()).await {
+                    Either::First(n) => n,
+                    Either::Second(()) => 0,
+                }
+            };
+            let done = if n > 0 {
+                let grown = archive.hold().await?.grow(&mut part, &piece[..n]).await;
+                grown.map(|n| (took, full) = (took + n, n == 0))
+            } else {
+                archive.hold().await?.close(&mut part, parts.len() as u32).await.map(drop)
+            };
+            let now = part.kept() as usize;
+            buffer.given(now - gone);
+            gone = now;
+            match done {
+                Ok(()) if n == 0 => break now,
+                Ok(()) => {}
+                Err(Error::Pinned) => archive.turns().unpinned(&mut seen).await,
+                Err(_) => {
+                    errors += 1;
+                    if errors == tries {
+                        drop(part);
+                        // What failed may be on the card all the same.
+                        let there = loop {
+                            match archive.hold().await?.record(seq).await {
+                                Ok(there) => break there,
+                                Err(Error::Unread) => break None,
+                                Err(e) if failed >= 9 => return Err(e),
+                                Err(_) => failed += 1,
+                            }
+                        };
+                        break there.map_or(gone, |r| gone.max(r.len as usize));
+                    }
+                }
+            }
+        };
+        buffer.given(kept - gone);
+        parts.push(seq);
     }
+    Ok(parts)
 }
 
 /// How phone sync uses it: each record after `last` told, pinned, copied in the phone's pieces and
@@ -262,15 +308,8 @@ fn all_go_on_beside_each_other_and_each_gets_what_is_its() {
             kept.replace(now);
         }));
         tasks.push(Box::pin(async {
-            // Where a pin is in its way, it lets the part go, as far as it is, and takes up again.
-            let mut seen = 0;
-            loop {
-                match record(&archive, &buffer).await {
-                    Ok(now) => break *parts.borrow_mut() = now,
-                    Err(Error::Pinned) => archive.turns().unpinned(&mut seen).await,
-                    Err(e) => panic!("{e:?}"),
-                }
-            }
+            let now = Box::pin(record(&archive, &buffer, 3)).await.unwrap();
+            parts.replace(now);
         }));
         tasks.push(Box::pin(async {
             while buffer.taken.get() < LEN {
@@ -325,16 +364,75 @@ fn all_go_on_beside_each_other_and_each_gets_what_is_its() {
         assert!(copied.get() > 0 && driven.get() > 0, "{units} {seed}");
         let mut a = archive.again(PLACE, shape);
         let held = contents(&mut a);
-        assert_ne!(held.len(), 0);
+        check_recording(&held, LEN);
         if units == 400 {
             assert_eq!(held.len(), kept.borrow().len() + parts.borrow().len());
-            check_recording(&held, LEN);
             for (s, seq) in all.iter().zip(kept.borrow().iter()) {
                 let VecSink(fit) =
                     write_fit(&mut log.clone(), s.header.id, &FIT, VecSink::default()).unwrap();
                 assert!(held.iter().any(|(r, bytes)| r.seq == *seq && *bytes == fit));
             }
         }
+    }
+}
+
+/// Any one write fails, however it ends: the parts have the whole recording, and none of it twice,
+/// whether the write is tried again or a new part is begun at once.
+#[test]
+fn a_recording_is_whole_whichever_write_fails() {
+    let shape = common::shape(16, 60);
+    for (tries, tear) in [1, 3].into_iter().flat_map(|tries| Tear::ALL.map(|tear| (tries, tear))) {
+        for calls in 0.. {
+            let card = slow(shape, PLACE);
+            card.card.borrow_mut().fail_call(calls, vec![(0, tear)]);
+            let before = card.card.borrow().calls;
+            let archive = Watch::mount(&card, PLACE, shape);
+            let buffer = Buffer::default();
+            buffer.push(12 * 4096 + 100);
+            buffer.ended.set(true);
+            block_on(record(&archive, &buffer, tries)).unwrap();
+            let what = format!("{calls} {tear:?}, {tries} tries");
+            let mut a = archive.again(PLACE, shape);
+            let (all, unread) = common::list(&mut a);
+            assert!(unread.is_empty() || (tear, tries) == (Tear::Dead, 1), "{what}");
+            let mut there = Vec::new();
+            for r in &all {
+                let mut out = vec![0; r.len as usize];
+                block_on(a.read_at(r, 0, &mut out)).unwrap();
+                there.extend(out);
+            }
+            assert!(there == recorded(0, 12 * 4096 + 100), "{} there, {what}", there.len());
+            if card.card.borrow().calls - before <= calls {
+                break;
+            }
+        }
+    }
+}
+
+/// A recorder that has no more to give, and is not at its end, does not keep a workout waiting.
+#[test]
+fn a_quiet_recorder_closes_its_part_for_a_workout() {
+    let (mut log, all) = workouts(1, 60);
+    let shape = common::shape(16, 60);
+    for len in [1, 1000, 4096, 10_000] {
+        let archive = Watch::mount(&slow(shape, PLACE), PLACE, shape);
+        let buffer = Buffer::default();
+        buffer.push(len);
+        run(
+            vec![
+                Box::pin(async {
+                    for _ in 0..500 {
+                        yield_now().await;
+                    }
+                    let mut unit = EMPTY;
+                    let kept = keep(&archive, log.flash(), &all[0], &FIT, &mut unit, yield_now);
+                    assert_eq!(kept.await, Ok(2), "{len}");
+                }),
+                Box::pin(async { record(&archive, &buffer, 3).await.map(drop).unwrap() }),
+            ],
+            1,
+            0,
+        );
     }
 }
 
@@ -360,7 +458,7 @@ fn a_workout_goes_before_the_next_part_however_often_the_recorder_asks() {
                         keep(&archive, log.flash(), &all[0], &FIT, &mut { EMPTY }, yield_now).await;
                     kept.set(seq.unwrap());
                 }),
-                Box::pin(async { record(&archive, &buffer).await.map(drop).unwrap() }),
+                Box::pin(async { record(&archive, &buffer, 3).await.map(drop).unwrap() }),
                 Box::pin(async {
                     loop {
                         buffer.push(1000);
@@ -483,7 +581,7 @@ fn a_phone_that_stops_reading_pins_nothing_past_its_limit() {
     let buffer = Buffer::default();
     buffer.push(30 * 4096);
     buffer.ended.set(true);
-    block_on(record(&archive, &buffer)).unwrap();
+    block_on(record(&archive, &buffer, 3)).unwrap();
     for limit in 1..200 {
         let (copies, unread) = block_on(sync(&archive, 0, || after(limit))).unwrap();
         assert_eq!((copies.len(), unread.len()), (0, 0));
@@ -503,7 +601,7 @@ fn a_phone_is_told_gone_from_unread() {
     let buffer = Buffer::default();
     buffer.push(30 * 4096);
     buffer.ended.set(true);
-    block_on(record(&archive, &buffer)).unwrap();
+    block_on(record(&archive, &buffer, 3)).unwrap();
     card.card.borrow_mut().kill(common::data(16) + 8 * 4 + 1);
     let Some(Listed::Record(r)) = block_on(next(&archive, 0)).unwrap() else { panic!() };
     let mut a = archive.again(PLACE, shape);
@@ -516,7 +614,7 @@ fn a_phone_is_told_gone_from_unread() {
     let again = Buffer::default();
     again.push(50 * 4096);
     again.ended.set(true);
-    block_on(record(&archive, &again)).unwrap();
+    block_on(record(&archive, &again, 3)).unwrap();
     let mut a = block_on(archive.hold()).unwrap();
     assert_eq!(block_on(a.read_at(&r, 0, &mut out)), Err(Error::NoSuchRecord));
     assert_eq!(block_on(a.record(r.seq)), Ok(None));
@@ -550,7 +648,7 @@ fn whoever_is_dropped_at_any_wait_leaves_the_rest_to_go_on() {
                     let buffer = Buffer::default();
                     buffer.push(12 * 4096 + 9);
                     buffer.ended.set(true);
-                    drop_after(polls, record(&archive, &buffer)).map(|r| r.unwrap()).is_some()
+                    drop_after(polls, record(&archive, &buffer, 3)).map(|r| r.unwrap()).is_some()
                 }
                 2 => drop_after(polls, sync(&archive, 0, no_limit)).map(|r| r.unwrap()).is_some(),
                 _ => {
@@ -573,7 +671,7 @@ fn whoever_is_dropped_at_any_wait_leaves_the_rest_to_go_on() {
             let buffer = Buffer::default();
             buffer.push(9 * 4096 + 9);
             buffer.ended.set(true);
-            let parts = block_on(record(&archive, &buffer)).unwrap();
+            let parts = block_on(record(&archive, &buffer, 3)).unwrap();
             let kept =
                 block_on(keep(&archive, log.flash(), &all[1], &FIT, &mut { EMPTY }, yield_now));
             let kept = kept.unwrap();
@@ -777,6 +875,38 @@ fn turns_go_to_workouts_first_and_none_is_lost() {
     }
 }
 
+/// Whoever has the turn and waits for something else is told once of a workout that waits.
+#[test]
+fn who_has_the_turn_is_told_of_a_workout() {
+    let shape = common::shape(16, 60);
+    let archive = Watch::mount(&slow(shape, PLACE), PLACE, shape);
+    let polls = Cell::new(0);
+    let turn = block_on(archive.turns().stream());
+    let capture = Capture { recording: 1, part: 0, kind: KIND, start_utc: 0, zone_quarters: None };
+    let mut units = [EMPTY; 2];
+    let part =
+        block_on(async { archive.hold().await.unwrap().open(turn, &mut units, capture).await });
+    let part = Cell::new(Some(part.unwrap()));
+    run(
+        vec![
+            Box::pin(async {
+                let part = part.take().unwrap();
+                counted(&polls, part.asked()).await;
+                assert_eq!(polls.get(), 2);
+                assert!(drop_after(1, part.asked()).is_some());
+            }),
+            Box::pin(async {
+                for _ in 0..100 {
+                    yield_now().await;
+                }
+                drop(archive.turns().workout().await);
+            }),
+        ],
+        2,
+        0,
+    );
+}
+
 /// A turn is asked for with the archive not held: to hold it while waiting would stop who has the
 /// turn from ever giving it back. Every user here does so; the drafts and parts take the turn as
 /// an argument, so it cannot be waited for inside one.
@@ -802,7 +932,7 @@ fn who_waits_for_a_turn_does_not_hold_the_archive() {
 
 #[test]
 fn what_a_pin_was_in_the_way_of_is_tried_again() {
-    assert_eq!(NotKept::<Fault>::from(Error::Pinned).then(), Then::Next);
+    assert_eq!(NotKept::<Fault>::from(Error::Pinned).then(), Then::NextThenUnpinned);
     assert_eq!(NotKept::<Fault>::from(Error::InUse).then(), Then::Next);
     assert_eq!(NotKept::<Fault>::from(Error::Lost).then(), Then::NextThenAgain);
     let turns = common::turns();

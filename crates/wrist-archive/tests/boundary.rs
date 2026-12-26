@@ -409,7 +409,7 @@ impl Watch {
             },
         ));
         if let Some(Put { kept: Err(NotKept::Archive(e @ Error::Card(_))), .. }) = puts.last() {
-            assert!(again, "it is tried again");
+            assert!(again.later, "it is tried again");
             return Err(*e);
         }
         self.unmended = mended.err();

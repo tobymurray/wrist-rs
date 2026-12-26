@@ -28,9 +28,9 @@
 //!
 //! No one sector that does not read decides a write or stops one. An intent is read from its copy; a
 //! record whose commit does not read is listed as [`Listed::Unread`], and goes in its turn. With both
-//! copies of an intent gone, its slot's commit says what it can; only with that gone too is what
-//! would write [`Error::Unread`], until one of the three reads or [`Archive::give_up_unread`] gives
-//! it up.
+//! copies of an intent gone, its slot's commit says what it can; only with that gone too, or if a
+//! capture's marks say more, is what would write [`Error::Unread`], until one of them reads or
+//! [`Archive::give_up_unread`] gives it up.
 //!
 //! A claim blanks the sectors after the first, where another owner's file system would write: while
 //! the first does not say, they tell whether the area is still the archive's.
@@ -79,4 +79,4 @@ pub use shape::{Shape, SLOT_SECTORS, UNIT_BYTES, UNIT_SECTORS};
 pub use shared::{next, room, ErrorOf, Listed, Shared};
 pub use turns::{Pin, Reader, Turn, Turns};
 pub use volume::{File, Volume, LABEL};
-pub use workout::{keep, pass, NotKept, Then};
+pub use workout::{keep, pass, Again, NotKept, Then};
