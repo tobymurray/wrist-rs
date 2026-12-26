@@ -1,4 +1,4 @@
-use wrist_logic::power::{gauge_unsettled, hibernating, tte_seconds, BatteryRun, BatteryRuns, RUNS_KEPT};
+use wrist_logic::power::{gauge_unsettled, hibernating, tte_seconds, BatteryRun, BatteryRuns, RUNS_KEPT, STRETCH_SETTLE_MS};
 
 #[test]
 fn a_run_averages_the_readings_it_had() {
@@ -69,6 +69,7 @@ fn a_mark_ends_the_stretch_on_battery_and_starts_another() {
     assert_eq!((runs.current(1_000), runs.finished()), (None, &[][..]));
     runs.reading(1_000, Some(-5), None, None, None);
     runs.input(true, 10_000);
+    runs.reading(10_000, Some(-9_000), Some(995), None, None);
     runs.reading(70_000, Some(-100), Some(990), None, None);
     assert!(runs.mark(100_000));
     runs.reading(160_000, Some(-300), Some(980), None, None);
@@ -87,12 +88,12 @@ fn only_the_newest_finished_stretches_are_kept() {
     let mut runs = BatteryRuns::NEW;
     runs.input(true, 0);
     for at in 1..=5u64 {
-        runs.reading(at * 1_000 - 1, Some(-1), None, None, None);
-        runs.mark(at * 1_000);
+        runs.reading(at * 100_000 - 1, Some(-1), None, None, None);
+        runs.mark(at * 100_000);
     }
     let ends: Vec<u64> = runs.finished().iter().map(BatteryRun::last_ms).collect();
     assert_eq!(ends.len(), RUNS_KEPT);
-    assert_eq!(ends, [5_000, 4_000, 3_000]);
+    assert_eq!(ends, [500_000, 400_000, 300_000]);
 }
 
 #[test]
@@ -106,4 +107,36 @@ fn a_stretch_without_a_reading_takes_no_slot() {
     runs.input(false, 95_000);
     let ends: Vec<u64> = runs.finished().iter().map(BatteryRun::last_ms).collect();
     assert_eq!(ends, [70_000]);
+}
+
+#[test]
+fn readings_in_the_minute_after_the_cable_comes_out_are_left_out() {
+    let mut runs = BatteryRuns::NEW;
+    runs.input(true, 10_000);
+    assert!(runs.mark(12_000), "a mark does not stand in for the wait");
+    assert!(!runs.reading(15_000, Some(-12_000), Some(995), Some(60), Some(true)));
+    assert!(!runs.reading(10_000 + STRETCH_SETTLE_MS - 1, Some(-2_000), Some(995), None, None), "nor does a reading");
+    let now = runs.current(60_000).unwrap();
+    assert_eq!((now.mean_ua(), now.first_soc_x10, now.last_tte_s, now.hib_known), (None, None, None, 0));
+    assert!(runs.reading(75_000, Some(-700), Some(990), None, None));
+    runs.reading(135_000, Some(-900), Some(989), None, None);
+    let now = runs.current(135_000).unwrap();
+    assert_eq!((now.seconds(), now.mean_ua(), now.samples(), now.first_soc_x10), (123, Some(-800), 2, Some(990)));
+    runs.input(true, 140_000);
+    runs.reading(141_000, Some(-600), None, None, None);
+    assert_eq!(runs.current(141_000).unwrap().samples(), 3, "only a change to battery starts it again");
+    runs.input(false, 200_000);
+    assert!(!runs.reading(205_000, Some(90_000), None, None, None), "none counts off battery");
+    runs.input(true, 210_000);
+    runs.reading(215_000, Some(-15_000), None, None, None);
+    runs.reading(275_000, Some(-500), None, None, None);
+    assert_eq!(runs.current(275_000).unwrap().mean_ua(), Some(-500));
+}
+
+#[test]
+fn the_first_reading_counts_when_it_is_a_minute_after_the_cable() {
+    let mut runs = BatteryRuns::NEW;
+    runs.input(true, 1_000);
+    assert!(runs.reading(1_000 + STRETCH_SETTLE_MS, Some(-700), Some(990), None, None));
+    assert_eq!(runs.current(61_000).unwrap().mean_ua(), Some(-700));
 }
