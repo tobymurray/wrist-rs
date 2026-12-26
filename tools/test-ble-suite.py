@@ -1518,7 +1518,7 @@ class AirAlone(unittest.TestCase):
             before_power(watch)
             return ['[power] input battery',
                     '[power] on battery now: 31 min, mean -826 uA over 31 readings, charge 80.0 % to 79.5 %',
-                    '[power] no stretch on battery finished since boot', '[power] PWR_CR1 00000000: ULPMEN clear']
+                    '[power] no stretch on battery finished since boot', '[power] PWR_CR1 0x00000000 PWR_SVMCR 0x75000000']
         watch = Answering({'ble': [status, '[ble] counts: failures none; chip restarts none'],
                            'uptime': lambda: [f'[usb] uptime {next(ups)} s'], 'power': power}, reasons)
         with tempfile.TemporaryDirectory() as d, mock.patch.object(suite.wrist_ble, 'send', watch.send):

@@ -15,7 +15,7 @@ pub use wrist_logic::haptic::Pattern;
 use wrist_logic::maybe::Maybe;
 use wrist_logic::haptic::{reg, Ending, Pulse, Status, BRING_UP};
 
-use crate::mmio::{gpio, read32, write32, GPIOF_BASE, GPIO_BSRR, GPIO_IDR, GPIO_MODER};
+use crate::mmio::{gpio, pin_state, write32, PinState, GPIOF_BASE, GPIO_BSRR};
 use crate::pmic::AsyncBus;
 use crate::uart::{Lines, Uart};
 
@@ -24,9 +24,11 @@ const _: () = assert!(gpio(wrist_board::pins::HAPTIC_RST_N).0 == GPIOF_BASE);
 
 /// PF2 as the pin reads, and whether it is still an output.
 fn rst_state() -> (bool, bool) {
-    let high = unsafe { read32(GPIOF_BASE + GPIO_IDR) } & (1 << RST_PIN) != 0;
-    let output = unsafe { read32(GPIOF_BASE + GPIO_MODER) } >> (RST_PIN * 2) & 0b11 == 0b01;
-    (high, output)
+    match pin_state(wrist_board::pins::HAPTIC_RST_N) {
+        PinState::Output { high } => (high, true),
+        PinState::Input { high } | PinState::Alternate { high } => (high, false),
+        PinState::Analog => (false, false),
+    }
 }
 
 pub fn write_pin(uart: Uart) {
