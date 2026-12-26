@@ -18,8 +18,9 @@ that writes flash is a numbered install in the validation records, failures incl
 
 [`tools/gate.py`](../tools/gate.py), run from a checkout at the candidate's commit, walks
 this checklist: it does the console and drive work, checks what it can read, asks for each
-press, hold and unplug, and keeps every step's output under one directory. It runs the
-sections in the order below: A, C, D when it runs, E, then B.
+press, hold and unplug, and keeps every step's output under one directory. Its `gate.log`,
+named as it starts, holds all it shows: `tail -f` it to follow the run elsewhere. It runs
+the sections in the order below: A, C, D when it runs, E, then B.
 
 ### Prepare
 
@@ -151,18 +152,20 @@ installed, on a computer with Bluetooth on.
     dialog left a few seconds; the page reads `pairing` with no switch until the dialog is
     accepted, then `pairing over`, and a Select then leaves `cmd ble` reading `connected` or
     `advertising`.
-21. `ble "boot;version"` answers `state boot` and the build. `.venv/bin/python
-    tools/wrist-time.py --ble` prints `[rtc] set` and reads the clock back within 0.25 s.
+21. Turn Bluetooth off on every phone, and every other computer, paired with the watch: one that
+    keeps connecting takes the console from this computer. `ble "boot;version"` answers
+    `state boot` and the build. `.venv/bin/python tools/wrist-time.py --ble` prints
+    `[rtc] set` and reads the clock back within 0.25 s.
     Unplug, then `ble --update app.bin`: it ends `kept: state boot`. Still unplugged, the
     soak over the air alone, where the watch sleeps as it does on battery: `.venv/bin/python
     tools/ble-suite.py --air --scenarios console,soak --soak-minutes 30 --gap 120` ends
     `PASSED`. Record its `gauge:` line, the mean of the gauge's AvgCurrent and the drop in
     charge and RepCap. Plug back in: `cmd "boot;version"`, `state boot` and the build.
 22. Two centrals and a strap: a heart-rate strap worn and chosen on the sensor page, and this
-    computer and a phone both bonded, the phone disconnected in its app and any other bonded
-    device's Bluetooth off. `cmd reset`, so that the
-    counts start again; once the strap is found, `cmd "ble status"` shows `peers=hr:live(…)`. Ask it
-    every few seconds to the end of the step: the strap reads `hr:live` throughout. `ble ping
+    computer and a phone both bonded, the phone's Bluetooth on again and disconnected in its
+    app, and any other bonded device's Bluetooth off. `cmd reset`, so that the counts start
+    again; once the strap is found, `cmd "ble status"` shows `peers=hr:live(…)`. Ask it every
+    few seconds to the end of the step: the strap reads `hr:live` throughout. `ble ping
     --listen 150` answers `pong`, the computer first because the console answers the central connected
     longest. While it holds the link, connect the phone from its app
     ([INSTALL.md](INSTALL.md#bluetooth)): `phone=connected+connected` for a minute. The computer

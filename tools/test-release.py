@@ -842,6 +842,130 @@ class GateScript(unittest.TestCase):
         self.assertIn('    gauge: 30 readings over 0.5 h, mean AvgCurrent -900 uA', logged)
         self.assertEqual(gate.soak_gauge('no such line'), 'gauge: no reading')
 
+    def test_the_log_holds_prompts_answers_tools_and_tracebacks(self):
+        with tempfile.TemporaryDirectory() as d:
+            script = (f'import sys; sys.path.insert(0, {str(Path(gate.__file__).parent)!r}); import argparse, gate\n'
+                      f'from pathlib import Path\ng = gate.Gate(argparse.Namespace()); g.start(Path({d!r})/"out")\n'
+                      'g.do(4, "pull the cable")\ng.run(sys.executable, "-c", "print(\'from a tool\')")\nraise ValueError("a fault")\n')
+            p = subprocess.run([sys.executable, '-c', script], input='y\n', capture_output=True, text=True)
+            log = (Path(d)/'out/gate.log').read_text()
+            for text in ['>>> step 4: pull the cable', 'pull the cable -- done', 'from a tool', 'Traceback', 'ValueError: a fault']:
+                self.assertIn(text, log)
+                self.assertIn(text, p.stdout + p.stderr)
+            self.assertRegex(log, r'Enter when done\. y \[\d\d:\d\d:\d\d\]\n')
+            self.assertIn(str(Path(d).resolve()/'out/gate.log'), p.stdout)
+
+    def step8(self, drop_at=None, restarts=False, returns=True):
+        """Step 8 against a watch that steps through its pages and answers each press; its port goes at the
+        `drop_at`th prompt, 0 as it opens, for five minutes, and `returns` or not."""
+        away, sleep, real = [0], time.sleep, time.time
+        now = lambda: real() + away[0]
+        cycle = gate.page_cycle(['ble'])
+        watch = {'prompts': 0, 'opens': 0, 'boot': now() - 100, 'out': [], 'gone': False, 'light': False, 'page': 'face'}
+
+        class Port:
+            def read(self, _):
+                if watch['gone']:
+                    raise OSError('device not configured')
+                out, watch['out'] = watch['out'], []
+                sleep(0.002)
+                return ''.join([f'[hb] 1  uptime {int(now() - watch["boot"])} s  buttons 0\n', *out]).encode()
+
+            def close(self):
+                watch['gone'] = watch['gone'] and not returns
+
+        def drop():
+            boot = now()
+            away[0] += 300
+            if restarts:
+                watch.update(boot=boot, light=False)
+            # The sensor page alone stays up that long.
+            if restarts or watch['page'] != 'sensor':
+                watch['page'] = 'face'
+            watch['gone'] = True
+            sleep(0.02)
+
+        def opened(*_, **__):
+            if watch['gone']:
+                raise OSError('no such device')
+            watch['opens'] += 1
+            if drop_at == 0 and watch['opens'] == 1:
+                drop()
+            return Port()
+
+        def answer(prompt):
+            watch['prompts'] += 1
+            self.assertLess(watch['prompts'], 100)
+            if watch['prompts'] == drop_at:
+                drop()
+                return 'n'
+            if 'Back until' in prompt:
+                watch['page'] = 'face'
+            elif m := re.search(r'a short press of (\w+): ', prompt):
+                if 'the ring' in prompt:
+                    then = ('[alarm] dismissed by short press Down after 2 s; face lit for 3 s, page unchanged\n'
+                            '[haptic] alarm stopped after 900 ms')
+                else:
+                    then = "the console's light off" if watch['light'] else 'face lit for 3 s'
+                    at = cycle.index(watch['page']) if watch['page'] in cycle else 0
+                    watch['page'] = {'Down': cycle[(at + 1) % len(cycle)], 'Up': cycle[at - 1], 'Back': 'face',
+                                     'Select': 'sports'}[m[1]]
+                watch['light'] = False
+                watch['out'].append(f'[button] short press {m[1]}: 60 ms\n{then}\n[page] {watch["page"]}\n')
+            elif 'page alone' in prompt:
+                watch['page'] = 'face'
+                watch['out'].append('[page] face, timed out\n')
+            return 'y'
+
+        def command(_, text):
+            if text.startswith('page light'):
+                watch['light'] = text == 'page light on'
+            elif text == 'alarm test':
+                watch['out'].append('[alarm] ringing\n')
+
+        def nap(s):
+            away[0] += s
+            sleep(0.002)
+
+        g = gate.Gate(argparse.Namespace(port='port'))
+        g.log, g.app_crc, g.booted = lambda text: None, lambda: '0' * 8, lambda: ''
+        g.m = {'build_id': 'abc', 'toolchain': {'app_features': ['ble']}}
+        g.cmd = lambda *a, **k: '-- RCC at handoff --\nRCC_CSR     = 0x14004400\n-- RCC now --\n'
+        with (tempfile.TemporaryDirectory() as d, mock.patch.dict(sys.modules, serial=mock.Mock(Serial=opened)),
+              mock.patch.object(gate.wrist_port, 'settle', lambda s: s),
+              mock.patch.object(gate.wrist_port, 'write_command', command),
+              mock.patch.object(gate.Listener, 'begin', lambda c, _, begin=gate.Listener.begin: begin(c, 1)),
+              mock.patch('builtins.input', answer), mock.patch.object(gate.time, 'time', now),
+              mock.patch.object(gate.time, 'sleep', nap)):
+            g.out = Path(d)
+            g.step8()
+        return [what for _, result, what in g.results if result == 'FAIL'], g.notes, watch['prompts']
+
+    def test_step_8_outlives_a_dropped_port_and_names_a_restart(self):
+        failed, notes, prompts = self.step8()
+        self.assertEqual((failed, notes), ([], []))
+        # The last two, the hold of Back and the face after it, follow the presses.
+        for at in range(prompts - 1):
+            with self.subTest(prompt=at):
+                failed, notes, _ = self.step8(drop_at=at)
+                self.assertEqual(failed, [])
+                self.assertIn('went away 1 time', notes[0])
+                self.assertEqual(self.step8(drop_at=at, restarts=True)[0], ['the watch did not restart during the presses'])
+
+    def test_step_8_fails_when_the_console_stays_away(self):
+        self.assertEqual(self.step8(drop_at=8, returns=False)[0], ['the console came back'])
+
+    def test_the_listener_outlives_any_error_while_the_port_comes_and_goes(self):
+        # pyserial's list_ports raises TypeError for a device that goes while it is read.
+        gone = mock.Mock(read=mock.Mock(side_effect=OSError), close=mock.Mock(side_effect=OSError))
+        back = mock.Mock(read=lambda _: time.sleep(0.01) or b'back')
+        console = gate.Listener(mock.Mock(side_effect=[TypeError, gone, back]))
+        end = time.time() + 5
+        while 'back' not in console.text() and time.time() < end:
+            time.sleep(0.01)
+        console.close()
+        self.assertIn('back', console.text())
+
     def test_step_21_runs_the_soak_gate_md_gives_and_takes_its_exit_code(self):
         ran = next(o for o in self.step21()[0] if o[0] == 'ble-suite.py')
         flags = ['--air', '--scenarios', 'console,soak', '--soak-minutes', '30', '--gap', '120']
