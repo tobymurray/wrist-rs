@@ -100,14 +100,21 @@ pub fn words(found: &Found) -> &'static str {
 }
 
 async fn status(uart: Uart) -> Result<(), Error> {
-    let found = look(&mut Area, RUN.first, RUN.sectors).await.map_err(Error::Card)?;
-    if !matches!(found, Found::Archive(_)) {
-        let mut out = uart.lines();
-        let _ = write!(out, "[archive] none; its place holds: {}", words(&found));
-        out.write_line("");
-        return Ok(());
-    }
-    let mut a = hold().await?;
+    // Held before anything else is awaited, or a drive could take it for as long as it is up.
+    let mut a = match hold().await {
+        Ok(a) => a,
+        Err(Error::Card(e)) => return Err(Error::Card(e)),
+        Err(e) => {
+            let found = look(&mut Area, RUN.first, RUN.sectors).await.map_err(Error::Card)?;
+            if matches!(found, Found::Archive(_)) {
+                return Err(e);
+            }
+            let mut out = uart.lines();
+            let _ = write!(out, "[archive] none; its place holds: {}", words(&found));
+            out.write_line("");
+            return Ok(());
+        }
+    };
     let (mut last, mut count, mut unread) = (0, 0u32, 0u32);
     while let Some(listed) = a.next(last).await? {
         match listed {

@@ -125,7 +125,7 @@ impl<'a> Volume<'a> {
         }
         let capacity = u32::try_from(table.len()).unwrap_or(u32::MAX);
         let files = table.get_mut(..n).unwrap_or_default();
-        files.sort_unstable_by_key(|f| f.start);
+        sort_by_start(files, |f| f.start);
         // Only a card made on purpose holds files that share units: the first has them.
         let (mut n, mut end) = (0usize, 0);
         for i in 0..files.len() {
@@ -390,6 +390,19 @@ impl<'a> Volume<'a> {
     }
 }
 
+/// Sorts what is in the order it was written, which comes round to the area's start at most once:
+/// turned to begin there it is in order already, and is sorted in far fewer looks.
+fn sort_by_start<T>(files: &mut [T], mut start: impl FnMut(&T) -> u32) {
+    let mut last = 0;
+    let first = files.iter().position(|f| {
+        let before = last;
+        last = start(f);
+        last < before
+    });
+    files.rotate_left(first.unwrap_or(0));
+    files.sort_unstable_by_key(start);
+}
+
 type Name = Text<{ PIECE * NAME_ENTRIES }>;
 
 /// Its name: no sport takes the room of the number and the extension.
@@ -502,6 +515,24 @@ impl<const N: usize> core::fmt::Write for Text<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_that_came_round_are_sorted_in_a_few_passes() {
+        for wrap in [0, 1, 700, 1023] {
+            let mut starts: [u32; 1024] =
+                core::array::from_fn(|i| (u32::try_from(i).unwrap() + wrap) % 1024);
+            let mut looked = 0;
+            sort_by_start(&mut starts, |&s| {
+                looked += 1;
+                s
+            });
+            assert!(starts.is_sorted());
+            assert!(looked <= 4 * 1024, "{looked}");
+        }
+        let mut any = [5, 3, 9, 1, 7];
+        sort_by_start(&mut any, |&s| s);
+        assert_eq!(any, [1, 3, 5, 7, 9]);
+    }
 
     #[test]
     fn a_long_sport_leaves_a_file_its_number_and_extension() {

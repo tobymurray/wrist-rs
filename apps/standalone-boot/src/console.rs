@@ -378,7 +378,7 @@ pub async fn service(mut pins: Pins, flash: &'static FlashMutex) -> ! {
                 select3(
                     watch_for_wedge(),
                     unplugged(),
-                    drive.run(drive::ask(), drive::serve(shown, msc.as_mut(), &mut memory)),
+                    drive::run(&mut drive, shown, msc.as_mut(), &mut memory),
                 ),
             )
             .await
