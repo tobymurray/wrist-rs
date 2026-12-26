@@ -57,6 +57,8 @@ tasks! {
     console
     #[cfg(feature = "ble")]
     ble
+    #[cfg(feature = "ble")]
+    phone_files
 }
 
 /// A task's place in the [`Book`].

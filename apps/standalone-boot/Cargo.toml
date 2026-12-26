@@ -30,6 +30,7 @@ bluenrg2 = { version = "0.3.0", optional = true }
 gatt-values = { version = "0.1.0", optional = true }
 wrist-ble = { path = "../../crates/wrist-ble" }
 wrist-bluenrg2 = { path = "../../crates/wrist-bluenrg2", optional = true }
+wrist-sync-proto = { path = "../../crates/wrist-sync-proto", optional = true }
 wrist-board = { path = "../../crates/wrist-board" }
 wrist-display = { path = "../../crates/wrist-display" }
 wrist-logic = { path = "../../crates/wrist-logic" }
@@ -43,7 +44,7 @@ wrist-nmea = { path = "../../crates/wrist-nmea" }
 # embassy-usb's own log of the link, printed by `usblog`.
 usb-log = ["dep:log", "embassy-usb/log"]
 # Bluetooth (ble.rs).
-ble = ["dep:bluenrg2", "dep:gatt-values", "dep:wrist-bluenrg2"]
+ble = ["dep:bluenrg2", "dep:gatt-values", "dep:wrist-bluenrg2", "dep:wrist-sync-proto"]
 # `ble probe`: the BlueNRG-2's firmware, updater and anchor period on the console.
 ble-probe = ["ble"]
 # Every packet to and from the BlueNRG-2 on the console, for replaying through the core on a host.

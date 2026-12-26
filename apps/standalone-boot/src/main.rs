@@ -495,6 +495,8 @@ fn main() -> ! {
         }
         tasks.console.spawn(console::commands(flash).unwrap());
         #[cfg(feature = "ble")]
+        tasks.phone_files.spawn(ble::files::serve().unwrap());
+        #[cfg(feature = "ble")]
         tasks.ble.spawn(
             ble::run(
                 ble::Pins {

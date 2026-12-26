@@ -39,6 +39,7 @@
 //! driver carries them out; a policy command sent otherwise is a `[ble] shadow:` line, counted on
 //! the `ble` line.
 
+pub(crate) mod files;
 pub(crate) mod picker;
 #[cfg(feature = "ble-probe")]
 mod probe;
@@ -75,6 +76,7 @@ use bluenrg2::{
 use core::fmt::Write as _;
 use wrist_bluenrg2::console::{self, unanswered, StrapAddress};
 use wrist_bluenrg2::wake::ble::sync::Sessions;
+use wrist_sync_proto::link::Serves;
 use wrist_logic::debrief::Strap;
 use gatt_values::battery::Level as BatteryLevel;
 use wrist_ble::policy::chip::Action;
@@ -338,6 +340,10 @@ static CORE_RESTARTS: AtomicU32 = AtomicU32::new(0);
 
 /// Signalled when [`PROVEN`] first becomes true.
 static PROVEN_NOW: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+fn wake() {
+    WAKE.signal(());
+}
 
 /// Battery Level is to hold `percent` (`None` leaves it as it is); the loop wakes to try again
 /// whatever the chip refused.
@@ -1182,7 +1188,7 @@ impl<'d> Link<'d> {
             finish_transfer: false,
             console_answered: Instant::from_ticks(0),
             battery: server::Battery::default(),
-            sync: Sessions::new(crate::version::VERSION),
+            sync: Sessions::new(crate::version::VERSION, Serves { files: true }),
             sync_answered: Instant::from_ticks(0),
             outbox: Outbox::default(),
             scanner: scan::Scanner::default(),
@@ -1260,6 +1266,7 @@ impl Link<'_> {
             self.shadow.timing(now, timing.0, timing.1);
             self.console_tick().await;
             self.battery_tick().await;
+            self.files_tick();
             self.sync_tick().await;
             self.resync().await;
             #[cfg(feature = "ble-probe")]
@@ -1748,6 +1755,22 @@ impl Link<'_> {
     }
 
     /// The sync sessions' frames to their phones, while the chip takes them.
+    /// File requests handed to [`files::serve`] and its answers handed back, each as there is room.
+    fn files_tick(&mut self) {
+        while let Ok((ticket, answer)) = files::ANSWERED.try_receive() {
+            let state = self.shadow.state();
+            match answer {
+                files::Answer::Files(to, r) => self.sync.reply(state, ticket, to, r),
+                files::Answer::Chunk(to, r) => self.sync.reply(state, ticket, to, r),
+                files::Answer::Acked(to, r) => self.sync.reply(state, ticket, to, r),
+            }
+        }
+        while !files::ASKED.is_full() {
+            let Some(asked) = self.sync.take(self.shadow.state()) else { break };
+            let _ = files::ASKED.try_send(asked);
+        }
+    }
+
     async fn sync_tick(&mut self) {
         if self.transfer().quiet() || Instant::now() < self.sync_at() {
             return;
