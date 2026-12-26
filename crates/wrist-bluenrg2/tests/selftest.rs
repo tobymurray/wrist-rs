@@ -106,7 +106,7 @@ impl Chip {
                     self.packets.push(DIRECT_DONE);
                     reply(0, &[])
                 }
-                ACI_GAP_TERMINATE_GAP_PROC => reply(0x0C, &[]),
+                ACI_GAP_TERMINATE_GAP_PROC => reply(0x46, &[]),
                 other => panic!("an unexpected command {other:04X}"),
             })),
             Step::Op(op) => {

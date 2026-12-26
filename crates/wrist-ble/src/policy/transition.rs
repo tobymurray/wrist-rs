@@ -1,7 +1,7 @@
 //! A change of plan as single operations, in an order the driver's [`Schedule`] admits at every
 //! step and that keeps the watch reachable.
 
-use crate::{Activities, AdvParams, Change, ConnParams, Millis, OpKind, ScanParams, Schedule, MAX_LINKS};
+use crate::{Activities, AdvParams, Change, ConnParams, Instant, Millis, OpKind, ScanParams, Schedule, MAX_LINKS};
 
 use crate::policy::goals::MAX_PERIPHERALS;
 use crate::policy::invariants::REACHABLE_GAP;
@@ -109,8 +109,9 @@ impl Path {
 #[derive(Clone, Copy)]
 pub struct Rules<'a> {
     pub schedule: &'a dyn Schedule,
-    /// Starts the chip refused: none is taken again from the state it was refused in.
+    /// Starts the chip refused: none is taken from the state it was refused in while that stands.
     pub refused: &'a Refused,
+    pub now: Instant,
     /// The latest each step's operation ends, which a gap in advertising lasts through.
     pub deadline: fn(OpKind) -> Millis,
     /// No phone link: the transition may leave the watch without connectable advertising for at
@@ -263,7 +264,7 @@ impl Search<'_, '_> {
         let r = self.rules;
         let change = step.change;
         let admitted = r.schedule.admit(&at.activities, &change).ok()?;
-        if !stops(&change) && r.refused.contains(fingerprint(&at.activities, &change)) {
+        if !stops(&change) && r.refused.contains(fingerprint(&at.activities, &change), r.now) {
             return None;
         }
         let activities = at.activities.with(&change, &admitted).ok()?;

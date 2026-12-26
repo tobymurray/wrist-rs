@@ -1281,6 +1281,9 @@ impl<'a> Core<'a> {
                 if let Some(asks) = asked(&op).and_then(|l| self.asks(l)) {
                     *asks = asks.taken();
                 }
+                if let Some(change) = change_of(&op).or_else(|| self.retime_of(&op)) {
+                    self.refused.remove(fingerprint(&self.state.radio, &change));
+                }
                 let p = Pending { id, op, deadline: now + (self.caps.op_deadline)(op.kind()) };
                 if self.asked_link_broke {
                     // Its end, if one comes, is nothing more.
@@ -1332,21 +1335,17 @@ impl<'a> Core<'a> {
                     return;
                 }
                 self.advertising_unknown |= f.kind == FailureKind::Timeout && op.kind() == OpKind::Advertise;
+                // The chip may be initiating with the core none the wiser, and would refuse every
+                // other link out beside it (HARDWARE.md): ended, or found not to be.
+                if op.kind() == OpKind::Connect && matches!(f.kind, FailureKind::Timeout | FailureKind::ModeExclusion) {
+                    self.enqueue(Op::CancelConnect);
+                }
+                if op == Op::CancelConnect && f.kind == FailureKind::ModeExclusion && self.state.radio.initiating.is_none() {
+                    return;
+                }
                 let change = change_of(&op).or_else(|| self.retime_of(&op));
                 if let (FailureKind::Schedule(_) | FailureKind::ModeExclusion, Some(change)) = (f.kind, change) {
-                    // The phone's connection may have ended its turn or every central's, the event yet to come.
-                    let directed = self.state.radio.advertising.is_some_and(|a| matches!(a.admits, Some(crate::Admits::One(_))));
-                    if op == Op::Advertise(None) && (directed || self.takes_turns(now)) {
-                        self.back_off(now, OpKind::Advertise);
-                    }
-                    self.tally.failure(f);
-                    self.counters.divergences += 1;
-                    out.tell(Tell::Divergence { kind: op.kind(), native: f.native });
-                    // Refused twice running: the plan cannot avoid it.
-                    let key = fingerprint(&self.state.radio, &change);
-                    if self.last_refused.replace(key) == Some(key) || !self.refused.insert(key) {
-                        self.chip(now, chip::Event::BaselineRefused, out);
-                    }
+                    self.excluded(now, &op, &change, f, out);
                 } else {
                     if matches!(f.kind, FailureKind::Busy | FailureKind::NotTaken) {
                         self.busy = self.busy.take(now);
@@ -1375,6 +1374,25 @@ impl<'a> Core<'a> {
                     }
                 }
             }
+        }
+    }
+
+    /// `op`, which makes `change`, refused for what the radio runs: not planned again while that
+    /// refusal stands.
+    fn excluded(&mut self, now: Instant, op: &Op, change: &Change, f: Failure, out: &mut Outputs) {
+        // The phone's connection may have ended its turn or every central's, the event yet to come.
+        let directed = self.state.radio.advertising.is_some_and(|a| matches!(a.admits, Some(crate::Admits::One(_))));
+        if *op == Op::Advertise(None) && (directed || self.takes_turns(now)) {
+            self.back_off(now, OpKind::Advertise);
+        }
+        self.tally.failure(f);
+        self.counters.divergences += 1;
+        out.tell(Tell::Divergence { kind: op.kind(), native: f.native });
+        // Refused twice running while the first stands: the plan cannot avoid it.
+        let key = fingerprint(&self.state.radio, change);
+        let again = self.last_refused.replace(key) == Some(key) && self.refused.contains(key, now);
+        if again || !self.refused.insert(key, now) {
+            self.chip(now, chip::Event::BaselineRefused, out);
         }
     }
 
@@ -2356,7 +2374,7 @@ impl<'a> Core<'a> {
         let scan_end = self.scan.since.zip(self.goals.scan).map(|(t, g)| t + g.duration).filter(|&t| t > now && !self.scan.over);
         let turn = self.awaited(now).map(|r| r.turn(now).1);
         let repaid = self.connects.next(now, CONNECT_BUDGET);
-        let marks = [self.state.chip.deadline(self.caps), self.state.phones.deadline(), self.state.pairing.until(now), pending, self.phone_mark(now), reask, busy, let_go, self.snapshot_retry, settle, scan_end, turn, repaid];
+        let marks = [self.state.chip.deadline(self.caps), self.state.phones.deadline(), self.state.pairing.until(now), pending, self.phone_mark(now), reask, busy, let_go, self.snapshot_retry, settle, scan_end, turn, repaid, self.refused.next(now)];
         marks.into_iter().flatten().chain(peers).chain(backoff).chain(paced).min()
     }
 

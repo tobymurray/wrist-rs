@@ -163,7 +163,7 @@ fn a_retime_the_chip_refused_is_given_up_for_the_interval_the_link_has() {
     let mut s = linked(with_strap(Stage::Live { link: ConnHandle::new(0x0802), since: t(0) }), CONNECTING);
     s.radio.advertising = Some(BESIDE);
     let mut refused = Refused::EMPTY;
-    assert!(refused.insert(fingerprint(&s.radio, &Change::Retime { slot: 0, params: LIVE })));
+    assert!(refused.insert(fingerprint(&s.radio, &Change::Retime { slot: 0, params: LIVE }), t(0)));
     let t = plan_with(&s, &goals_for(&s), &Slots::default(), &refused);
     assert_eq!(steps(&t), []);
     assert_eq!((t.phone, t.peripherals[0]), (Verdict::Fits, Verdict::Fits));

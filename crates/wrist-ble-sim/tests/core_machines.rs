@@ -6,7 +6,7 @@ use wrist_ble::policy::chip::{self, Chip, ChipMachine, FaultCause, StartId};
 use wrist_ble::policy::goals::Power;
 use wrist_ble::policy::peripheral::{self as per, Event, Peripheral, Stage, StopReason, Then, GIVE_UP};
 use wrist_ble::policy::phone::{self, Action, Ask, Phones, PhoneLink, Security, Step};
-use wrist_ble::policy::plan::{fingerprint, Conflict, Refused, REFUSED_CAPACITY};
+use wrist_ble::policy::plan::{fingerprint, Conflict, Refused, REFUSED_CAPACITY, REFUSED_FOR};
 use wrist_ble::policy::status::PeerState;
 
 const NONE: Vec<Action> = Vec::new();
@@ -855,21 +855,32 @@ fn closing_a_link_that_is_not_there_is_refused() {
 }
 
 #[test]
-fn a_refused_configuration_is_remembered_until_cleared() {
+fn a_refused_configuration_is_remembered_longer_each_time_until_taken_or_cleared() {
     let start = Activities::IDLE;
     let a = fingerprint(&start, &Change::Advertise(Some(ADV_995)));
     let b = fingerprint(&start, &Change::Advertise(None));
     assert_ne!(a, b);
     let mut r = Refused::EMPTY;
-    assert!(r.insert(a));
-    assert!(r.contains(a) && !r.contains(b));
-    for i in 1..REFUSED_CAPACITY {
-        assert!(r.insert(wrist_ble::policy::plan::Fingerprint(i as u64)));
+    let mut now = t(0);
+    let mut waits = Vec::new();
+    for _ in 0..8 {
+        assert!(r.insert(a, now));
+        let until = r.next(now).expect("it stands");
+        assert!(r.contains(a, until - Millis(1)) && !r.contains(a, until) && !r.contains(b, now));
+        waits.push(until.since(now).0 / REFUSED_FOR.0);
+        now = until;
     }
-    assert!(r.insert(a));
-    assert!(!r.insert(b));
+    assert_eq!(waits, [1, 2, 4, 8, 16, 32, 64, 64]);
+    r.remove(a);
+    for i in 0..REFUSED_CAPACITY {
+        assert!(r.insert(wrist_ble::policy::plan::Fingerprint(i as u64), now));
+    }
+    assert!(!r.insert(a, now), "every refusal kept still stands");
+    let later = r.next(now).expect("they stand");
+    assert!(r.insert(a, later), "in the place of one that no longer does");
+    assert_eq!(r.next(later), Some(later + REFUSED_FOR), "taken since, it starts again");
     r.clear();
-    assert!(!r.contains(a));
+    assert!(!r.contains(a, later));
 }
 
 #[test]
