@@ -850,7 +850,7 @@ class Gate:
         return self.check(step, bool(re.search(r'^\[ble\] (advertising|connected)', text, re.M)), 'the radio is on')
 
     def step19(self):
-        self.check(19, '[ble] off (chip in reset)' in self.cmd('ble', 2), 'the radio is off, as it was left')
+        self.check(19, '[ble] off (chip asleep)' in self.cmd('ble', 2), 'the radio is off, as it was left')
         self.do(19, 'from the face, press Down to the Bluetooth page, then Select')
         # A bonded computer nearby, such as this one, may connect at once.
         self.ask(19, 'the page reads discoverable, or connecting or secure link if a bonded computer connected?')
@@ -899,7 +899,7 @@ class Gate:
     def step22(self):
         self.do(22, 'on the Bluetooth page, press Select')
         self.ask(22, 'the page reads off?')
-        self.check(22, '[ble] off (chip in reset)' in self.ble_state('off (chip in reset)'), 'the radio is off')
+        self.check(22, '[ble] off (chip asleep)' in self.ble_state('off (chip asleep)'), 'the radio is off')
         rc, out = self.ble('ping', timeout=60)
         self.check(22, rc != 0 and 'not found' in out, 'ping over the air: not found')
 

@@ -855,7 +855,7 @@ class GateScript(unittest.TestCase):
         asked = []
         g.do = lambda step, what: asked.append(what)
         g.check = lambda step, ok, what: ok
-        g.cmd = lambda *a, **k: '[ble] off (chip in reset), timing cable'
+        g.cmd = lambda *a, **k: '[ble] off (chip asleep), timing cable'
         g.ble_state = lambda want: '[ble] advertising as UNA, timing cable'
         self.assertTrue(g.radio_on(21))
         self.assertEqual(len(asked), 1)
@@ -863,8 +863,8 @@ class GateScript(unittest.TestCase):
         g.cmd = lambda *a, **k: '[ble] connected, encrypted, interval 15.00 ms'
         self.assertTrue(g.radio_on(21))
         self.assertEqual(asked, [])
-        g.ble_state = lambda want: '[ble] off (chip in reset)'
-        g.cmd = lambda *a, **k: '[ble] off (chip in reset)'
+        g.ble_state = lambda want: '[ble] off (chip asleep)'
+        g.cmd = lambda *a, **k: '[ble] off (chip asleep)'
         self.assertFalse(g.radio_on(21))
 
     def test_a_failed_update_is_no_install(self):
