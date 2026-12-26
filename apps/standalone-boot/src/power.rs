@@ -21,7 +21,6 @@ const PMIC_SUB_INT0_MASK: u8 = 0x03;
 const PMIC_IN_PWR: u8 = 1 << 0;
 const DAM_DETECT: (u32, u32) = gpio(wrist_board::pins::DAM_DETECT);
 const PWR_INT_L: (u32, u32) = gpio(wrist_board::pins::PWR_INT_L);
-/// Reported by `power`: the radio's `MOSI`, the debug UART's `TX` and the body module's `MISO`.
 const PINS: [wrist_board::Pin; 3] =
     [wrist_board::pins::SENSOR1_MOSI, wrist_board::pins::DEBUG_TX, wrist_board::pins::SENSORBODY_MISO];
 
