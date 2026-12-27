@@ -1,0 +1,495 @@
+//! The archive's FIT files as a read-only FAT32 volume. Nothing of the volume is on the card: its
+//! boot sector, table and directories are made as they are read, and a file's clusters are the
+//! units its record's run holds.
+
+use core::fmt::Write as _;
+
+use wrist_flash::plan::crc32;
+use wrist_logic::time::civil_of_seconds;
+use wrist_workout::record::local_start;
+
+use crate::archive::{Archive, Error, Listed, Record};
+use crate::card::{Card, Sector};
+use crate::shape::{units_of, UNIT_SECTORS};
+
+/// The volume's name.
+pub const LABEL: &str = "WRIST-RS";
+const LABEL_BYTES: [u8; 11] = *b"WRIST-RS   ";
+const FOLDER: [u8; 11] = *b"ACTIVITY   ";
+
+const RESERVED: u32 = 32;
+/// Table entries in a sector.
+const PER_SECTOR: u32 = 128;
+/// The fewest clusters that make a FAT32, a margin over the format's 65,525.
+const FEWEST: u32 = 65_600;
+const ROOT: u32 = 2;
+const FIRST_FOLDER: u32 = 3;
+const END: u32 = 0x0FFF_FFFF;
+/// A directory's entries in a sector.
+const ENTRY: usize = 32;
+const ENTRIES: u32 = 16;
+/// Entries each file has: a name's, then the file's own.
+const PER_FILE: u32 = 4;
+const NAME_ENTRIES: usize = 3;
+/// Characters of a name in one entry.
+const PIECE: usize = 13;
+const READ_ONLY: u8 = 0x01;
+const VOLUME: u8 = 0x08;
+const DIRECTORY: u8 = 0x10;
+const LONG_NAME: u8 = 0x0F;
+const DELETED: u8 = 0xE5;
+
+/// One of the volume's files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct File {
+    seq: u32,
+    /// The unit it starts at.
+    start: u32,
+    len: u32,
+    /// Its start by the clock where it was, as Unix seconds.
+    local: i64,
+    sport: u8,
+    sub_sport: u8,
+}
+
+impl File {
+    fn of(r: &Record) -> Self {
+        Self {
+            seq: r.seq,
+            start: r.run.start,
+            len: r.commit.fit_len,
+            local: local_start(r.identity.start_utc, r.identity.zone_quarters),
+            sport: r.identity.sport,
+            sub_sport: r.identity.sub_sport,
+        }
+    }
+
+    fn units(&self) -> u32 {
+        units_of(self.len)
+    }
+}
+
+/// The volume over the newest records its table holds, as the archive stood when it was opened: a
+/// file whose record is let go since does not read.
+#[derive(Debug)]
+pub struct Volume<'a> {
+    /// By where they start.
+    files: &'a [File],
+    serial: u32,
+    /// Clusters the folder can take, and those it does.
+    folder: u32,
+    folder_used: u32,
+    clusters: u32,
+    table: u32,
+    /// A sport's name: lower case, at most ten letters.
+    sport: fn(u8, u8) -> &'static str,
+}
+
+impl<'a> Volume<'a> {
+    /// The volume of `archive`'s files, the newest that `table` holds, but for records that do not
+    /// read.
+    ///
+    /// # Errors
+    ///
+    /// The card's.
+    pub async fn open<C: Card>(
+        archive: &mut Archive<C>,
+        table: &'a mut [File],
+        sport: fn(u8, u8) -> &'static str,
+    ) -> Result<Self, Error<C::Error>> {
+        let mut n = 0usize;
+        let mut last = 0;
+        while let Some(listed) = archive.next(last).await? {
+            let r = match listed {
+                Listed::Record(r) => r,
+                Listed::Unread(seq) => {
+                    last = seq;
+                    continue;
+                }
+            };
+            last = r.seq;
+            if r.commit.fit_len == 0 {
+                continue;
+            }
+            if n >= table.len() && n > 0 {
+                table.rotate_left(1);
+                n = n.saturating_sub(1);
+            }
+            if let Some(f) = table.get_mut(n) {
+                *f = File::of(&r);
+                n = n.saturating_add(1);
+            }
+        }
+        let capacity = u32::try_from(table.len()).unwrap_or(u32::MAX);
+        let files = table.get_mut(..n).unwrap_or_default();
+        files.sort_unstable_by_key(|f| f.start);
+        // Only a card made on purpose holds files that share units: the first has them.
+        let (mut n, mut end) = (0usize, 0);
+        for i in 0..files.len() {
+            let Some(f) = files.get(i).copied().filter(|f| f.start >= end) else { continue };
+            end = f.start.saturating_add(f.units());
+            if let Some(kept) = files.get_mut(n) {
+                *kept = f;
+                n = n.saturating_add(1);
+            }
+        }
+        let files = files.get(..n).unwrap_or_default();
+        let folder_for = |files: u32| {
+            files
+                .saturating_add(1)
+                .saturating_mul(PER_FILE)
+                .div_ceil(ENTRIES.saturating_mul(UNIT_SECTORS))
+        };
+        let folder = folder_for(capacity);
+        let units = archive.shape().units();
+        let clusters = units.saturating_add(folder).saturating_add(1).max(FEWEST);
+        Ok(Self {
+            serial: crc32(&archive.area().0),
+            folder,
+            folder_used: folder_for(u32::try_from(n).unwrap_or(u32::MAX)),
+            clusters,
+            table: clusters.saturating_add(ROOT).div_ceil(PER_SECTOR),
+            files,
+            sport,
+        })
+    }
+
+    /// Its length in sectors.
+    #[must_use]
+    pub fn sectors(&self) -> u32 {
+        self.data().saturating_add(self.clusters.saturating_mul(UNIT_SECTORS))
+    }
+
+    /// How many files it has.
+    #[must_use]
+    pub fn files(&self) -> usize {
+        self.files.len()
+    }
+
+    /// The sector the first cluster starts at.
+    fn data(&self) -> u32 {
+        self.table.saturating_mul(2).saturating_add(RESERVED)
+    }
+
+    /// The cluster unit 0 is.
+    fn first_unit(&self) -> u32 {
+        self.folder.saturating_add(FIRST_FOLDER)
+    }
+
+    /// The file whose run holds `unit`, or else the first after it.
+    fn file_from(&self, unit: u32) -> Option<&File> {
+        self.files.get(self.files.partition_point(|f| f.start.saturating_add(f.units()) <= unit))
+    }
+
+    fn file_at(&self, unit: u32) -> Option<&File> {
+        self.file_from(unit).filter(|f| f.start <= unit)
+    }
+
+    /// Reads `out` from the volume's sector `at`.
+    ///
+    /// # Errors
+    ///
+    /// The card's, [`Error::Length`] past the volume's end, or [`Error::NoSuchRecord`].
+    pub async fn read<C: Card>(
+        &self,
+        archive: &mut Archive<C>,
+        at: u32,
+        out: &mut [Sector],
+    ) -> Result<(), Error<C::Error>> {
+        let n = u32::try_from(out.len()).map_err(|_| Error::Length)?;
+        if at.checked_add(n).is_none_or(|end| end > self.sectors()) {
+            return Err(Error::Length);
+        }
+        let mut at = at;
+        let mut rest = out;
+        while !rest.is_empty() {
+            let (here, take) = self.place(at);
+            let take = usize::try_from(take).unwrap_or(usize::MAX).clamp(1, rest.len());
+            let (now, later) =
+                core::mem::take(&mut rest).split_at_mut_checked(take).ok_or(Error::Length)?;
+            match here {
+                Place::Card(seq, sector) => {
+                    if !archive.span().contains(&seq) {
+                        return Err(Error::NoSuchRecord);
+                    }
+                    archive.index.read(sector, now).await?;
+                }
+                Place::Zero => now.fill(Sector::ZERO),
+                Place::Made => {
+                    for (at, s) in (at..).zip(now.iter_mut()) {
+                        *s = Sector::ZERO;
+                        self.make(at, s);
+                        embassy_futures::yield_now().await;
+                    }
+                }
+            }
+            at = at.saturating_add(u32::try_from(take).unwrap_or(u32::MAX));
+            rest = later;
+        }
+        Ok(())
+    }
+
+    /// What sector `at` is, and how many from there are the same.
+    fn place(&self, at: u32) -> (Place, u32) {
+        let units_at =
+            self.data().saturating_add(self.folder.saturating_add(1).saturating_mul(UNIT_SECTORS));
+        let Some(in_units) = at.checked_sub(units_at) else { return (Place::Made, 1) };
+        let (unit, sector) =
+            (in_units.wrapping_div(UNIT_SECTORS), in_units.wrapping_rem(UNIT_SECTORS));
+        let until = |unit: u32| unit.saturating_mul(UNIT_SECTORS).saturating_sub(in_units);
+        match self.file_from(unit) {
+            Some(f) if f.start <= unit => {
+                let of_unit = unit.saturating_mul(UNIT_SECTORS).saturating_add(sector);
+                (Place::Card(f.seq, of_unit), until(f.start.saturating_add(f.units())))
+            }
+            Some(f) => (Place::Zero, until(f.start)),
+            None => (Place::Zero, u32::MAX),
+        }
+    }
+
+    fn make(&self, at: u32, out: &mut Sector) {
+        if let Some(in_data) = at.checked_sub(self.data()) {
+            let (cluster, sector) =
+                (in_data.wrapping_div(UNIT_SECTORS), in_data.wrapping_rem(UNIT_SECTORS));
+            match cluster.checked_sub(1) {
+                None if sector == 0 => Self::root(out),
+                None => {}
+                Some(c) => self.listing(c.saturating_mul(UNIT_SECTORS).saturating_add(sector), out),
+            }
+            return;
+        }
+        if let Some(in_tables) = at.checked_sub(RESERVED) {
+            self.links(in_tables.checked_rem(self.table).unwrap_or(0), out);
+            return;
+        }
+        match at {
+            0 | 6 => self.boot(out),
+            1 | 7 => self.info(out),
+            // The boot code's third sector: only its signature.
+            2 | 8 => set(out, 510, &[0x55, 0xAA]),
+            _ => {}
+        }
+    }
+
+    fn boot(&self, out: &mut Sector) {
+        set(out, 0, &[0xEB, 0x58, 0x90]);
+        set(out, 3, b"WRIST-RS");
+        set(out, 11, &512u16.to_le_bytes());
+        set(out, 13, &[UNIT_SECTORS.to_le_bytes()[0]]);
+        set(out, 14, &[RESERVED.to_le_bytes()[0], 0]);
+        // Two tables, and the media byte of a disk that is not removable from its drive.
+        set(out, 16, &[2]);
+        set(out, 21, &[0xF8]);
+        set(out, 24, &63u16.to_le_bytes());
+        set(out, 26, &255u16.to_le_bytes());
+        set(out, 32, &self.sectors().to_le_bytes());
+        set(out, 36, &self.table.to_le_bytes());
+        set(out, 44, &ROOT.to_le_bytes());
+        set(out, 48, &1u16.to_le_bytes());
+        set(out, 50, &6u16.to_le_bytes());
+        set(out, 64, &[0x80, 0, 0x29]);
+        set(out, 67, &self.serial.to_le_bytes());
+        set(out, 71, &LABEL_BYTES);
+        set(out, 82, b"FAT32   ");
+        set(out, 510, &[0x55, 0xAA]);
+    }
+
+    fn info(&self, out: &mut Sector) {
+        let used = self
+            .files
+            .iter()
+            .fold(self.folder_used.saturating_add(1), |n, f| n.saturating_add(f.units()));
+        set(out, 0, b"RRaA");
+        set(out, 484, b"rrAa");
+        set(out, 488, &self.clusters.saturating_sub(used).to_le_bytes());
+        set(out, 492, &u32::MAX.to_le_bytes());
+        set(out, 510, &[0x55, 0xAA]);
+    }
+
+    /// A sector of the table.
+    fn links(&self, sector: u32, out: &mut Sector) {
+        let first = sector.saturating_mul(PER_SECTOR);
+        let (words, _) = out.0.as_chunks_mut::<4>();
+        if first >= self.first_unit() {
+            let unit = first.saturating_sub(self.first_unit());
+            if self.file_from(unit).is_none_or(|f| f.start.saturating_sub(unit) >= PER_SECTOR) {
+                return;
+            }
+        }
+        for (cluster, word) in (first..).zip(words) {
+            *word = self.link(cluster).to_le_bytes();
+        }
+    }
+
+    fn link(&self, cluster: u32) -> u32 {
+        let next = cluster.saturating_add(1);
+        if let Some(unit) = cluster.checked_sub(self.first_unit()) {
+            return match self.file_at(unit) {
+                None => 0,
+                Some(f) if unit.saturating_add(1) == f.start.saturating_add(f.units()) => END,
+                Some(_) => next,
+            };
+        }
+        match cluster {
+            0 => 0x0FFF_FFF8,
+            1 | ROOT => END,
+            c => match c.saturating_sub(FIRST_FOLDER).saturating_add(1) {
+                n if n < self.folder_used => next,
+                n if n == self.folder_used => END,
+                _ => 0,
+            },
+        }
+    }
+
+    fn root(out: &mut Sector) {
+        let (entries, _) = out.0.as_chunks_mut::<ENTRY>();
+        let [label, folder, ..] = entries else { return };
+        *label = entry(LABEL_BYTES, VOLUME, 0, 0, 0);
+        *folder = entry(FOLDER, DIRECTORY, 0, FIRST_FOLDER, 0);
+    }
+
+    /// A sector of the folder: itself and its parent, then each file.
+    fn listing(&self, sector: u32, out: &mut Sector) {
+        let (entries, _) = out.0.as_chunks_mut::<ENTRY>();
+        let (files, _) = entries.as_chunks_mut::<{ PER_FILE as usize }>();
+        let first = sector.saturating_mul(ENTRIES.wrapping_div(PER_FILE));
+        for (n, entries) in (first..).zip(files) {
+            match n.checked_sub(1) {
+                None => {
+                    *entries = [
+                        entry(*b".          ", DIRECTORY, 0, FIRST_FOLDER, 0),
+                        entry(*b"..         ", DIRECTORY, 0, 0, 0),
+                        gone(),
+                        gone(),
+                    ];
+                }
+                Some(n) => {
+                    if let Some(f) = usize::try_from(n).ok().and_then(|n| self.files.get(n)) {
+                        *entries = self.entries(f);
+                    }
+                }
+            }
+        }
+    }
+
+    fn entries(&self, f: &File) -> [[u8; ENTRY]; PER_FILE as usize] {
+        let mut short = Text::<11>::default();
+        let _ = write!(short, "A{:07X}FIT", f.seq & 0x0FFF_FFFF);
+        let short = short.bytes;
+        let check = short.iter().fold(0u8, |sum, &b| sum.rotate_right(1).wrapping_add(b));
+        let mut name = Text::<{ PIECE * NAME_ENTRIES }>::default();
+        let c = civil_of_seconds(f.local);
+        let _ = write!(
+            name,
+            "{:04}-{:02}-{:02}-{:02}{:02}-{}-{}.fit",
+            c.year,
+            c.month,
+            c.day,
+            c.hour,
+            c.minute,
+            (self.sport)(f.sport, f.sub_sport),
+            f.seq
+        );
+        let used = name.len.div_ceil(PIECE);
+        // The last piece comes first.
+        let piece =
+            |n: usize| if n > 0 && n <= used { long(&name, n, n == used, check) } else { gone() };
+        let units = self.first_unit().saturating_add(f.start);
+        [piece(3), piece(2), piece(1), entry(short, READ_ONLY, f.local, units, f.len)]
+    }
+}
+
+enum Place {
+    /// A file's: this record's, and this sector of the archive's data.
+    Card(u32, u32),
+    /// In no file.
+    Zero,
+    Made,
+}
+
+fn set(out: &mut Sector, at: usize, bytes: &[u8]) {
+    if let Some(to) = out.0.get_mut(at..at.saturating_add(bytes.len())) {
+        to.copy_from_slice(bytes);
+    }
+}
+
+fn gone() -> [u8; ENTRY] {
+    let mut e = [0; ENTRY];
+    if let Some(b) = e.first_mut() {
+        *b = DELETED;
+    }
+    e
+}
+
+/// A directory entry, changed at `local`, or with no date for 0.
+fn entry(name: [u8; 11], attributes: u8, local: i64, cluster: u32, len: u32) -> [u8; ENTRY] {
+    let c = civil_of_seconds(local);
+    let two = |hi: u16, mid: u8, mid_at: u32, lo: u8, hi_at: u32| {
+        (hi.wrapping_shl(hi_at) | u16::from(mid).wrapping_shl(mid_at) | u16::from(lo)).to_le_bytes()
+    };
+    let [t0, t1] = two(u16::from(c.hour), c.minute, 5, c.second.wrapping_div(2), 11);
+    let [d0, d1] = match c.year.checked_sub(1980) {
+        Some(year @ 0..=127) => two(year, c.month, 5, c.day, 9),
+        _ => [0; 2],
+    };
+    let [c0, c1, c2, c3] = cluster.to_le_bytes();
+    let mut e = [0; ENTRY];
+    let fields = [
+        &name[..],
+        &[attributes, 0, 0],
+        &[t0, t1, d0, d1, d0, d1],
+        &[c2, c3],
+        &[t0, t1, d0, d1],
+        &[c0, c1],
+        &len.to_le_bytes(),
+    ];
+    for (to, from) in e.iter_mut().zip(fields.into_iter().flatten()) {
+        *to = *from;
+    }
+    e
+}
+
+/// The `n`th entry of `name`, from 1.
+fn long(name: &Text<{ PIECE * NAME_ENTRIES }>, n: usize, last: bool, check: u8) -> [u8; ENTRY] {
+    // Where an entry has its characters, two bytes each.
+    const AT: [usize; PIECE] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+    let mut e = [0; ENTRY];
+    let order = u8::try_from(n).unwrap_or(0) | if last { 0x40 } else { 0 };
+    for (at, b) in [(0, order), (11, LONG_NAME), (13, check)] {
+        if let Some(to) = e.get_mut(at) {
+            *to = b;
+        }
+    }
+    let from = n.saturating_sub(1).saturating_mul(PIECE);
+    for (i, at) in (from..).zip(AT) {
+        let c: [u8; 2] = match i.cmp(&name.len) {
+            core::cmp::Ordering::Less => [name.bytes.get(i).copied().unwrap_or(b'_'), 0],
+            core::cmp::Ordering::Equal => [0, 0],
+            core::cmp::Ordering::Greater => [0xFF, 0xFF],
+        };
+        if let Some(to) = e.get_mut(at..at.saturating_add(2)) {
+            to.copy_from_slice(&c);
+        }
+    }
+    e
+}
+
+struct Text<const N: usize> {
+    bytes: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> Default for Text<N> {
+    fn default() -> Self {
+        Self { bytes: [b' '; N], len: 0 }
+    }
+}
+
+impl<const N: usize> core::fmt::Write for Text<N> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let end = self.len.saturating_add(s.len());
+        self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?.copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}

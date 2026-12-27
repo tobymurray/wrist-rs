@@ -1,0 +1,28 @@
+[package]
+name = "wrist-archive"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Finished workouts on the watch's eMMC: records that survive a power cut at any write, and the read-only FAT32 drive a computer sees them as. no_std, no allocation"
+
+[features]
+fake = ["std"]
+std = []
+
+[dependencies]
+embassy-futures = "0.1.2"
+wrist-flash = { path = "../wrist-flash" }
+wrist-logic = { path = "../wrist-logic" }
+wrist-workout.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+wrist-archive = { path = ".", features = ["fake"] }
+
+[[example]]
+name = "drive_image"
+required-features = ["fake"]
+
+[lints]
+workspace = true

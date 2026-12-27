@@ -4,6 +4,7 @@ members = [
     "crates/bluenrg2",
     "crates/fit-encoder",
     "crates/gatt-values",
+    "crates/wrist-archive",
     "crates/wrist-ble",
     "crates/wrist-ble-sim",
     "crates/wrist-bluenrg2",
