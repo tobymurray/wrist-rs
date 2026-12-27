@@ -46,7 +46,7 @@ fn log() -> Log<FakeFlash> {
 fn a_dump_renders_byte_for_byte_as_the_watch_would() {
     let mut log = log();
     let text = dump(log.flash(), Some(2));
-    let o = FitOptions::new(Creator::una_watch(60));
+    let o = FitOptions::new(Creator::una_watch(Some(60)));
     let VecSink(want) = write_fit(log.flash(), 1, &o, VecSink::default()).unwrap();
     let mut parsed = wrist_fit::parse(&text).unwrap();
     let (got, summary) = wrist_fit::render(&mut parsed, 1, 60).unwrap();

@@ -90,6 +90,8 @@ pub fn recording_route() -> bool {
 /// A recording started or ended, for the recorder and the receiver.
 fn changed() {
     CHANGED.signal(());
+    #[cfg(feature = "emmc-write")]
+    crate::keep::wake();
     crate::gnss::wake();
 }
 
@@ -748,6 +750,25 @@ async fn each_activity<T>(acc: &mut T, begin: impl Fn(&mut T), found: impl Fn(&m
             }
         }
     }
+}
+
+/// The oldest finished workout after `last` that the log holds and has not been told is archived.
+#[cfg(feature = "emmc-write")]
+pub async fn next_unarchived(last: u32) -> Option<Summary> {
+    let mut next = None;
+    each_activity(&mut next, |n| *n = None, |n, s| {
+        if n.is_none() && s.header.id > last && !s.archived && !s.recording {
+            *n = Some(*s);
+        }
+    })
+    .await;
+    next
+}
+
+/// Tells the log the workout `s` lists is archived; whether it holds that.
+#[cfg(feature = "emmc-write")]
+pub fn mark_archived(s: &Summary) -> bool {
+    with(|w| w.log.mark_archived_at(s)).is_some_and(|marked| marked.is_ok())
 }
 
 async fn mark(uart: Uart, id: u32) {

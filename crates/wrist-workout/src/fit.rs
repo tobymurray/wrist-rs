@@ -1,10 +1,8 @@
 //! A stored activity as a FIT file, built while it is sent: the log is read twice, once to size
 //! the file for its header and once to write it, so the sink never seeks.
 
-use fit_encoder::{
-    AsyncSink, AsyncWriter, Device, Manufacturer, Options, Record, Sport, SubSport, Timestamp,
-    WriteError,
-};
+pub use fit_encoder::{AsyncSink, WriteError};
+use fit_encoder::{AsyncWriter, Device, Manufacturer, Options, Record, Sport, SubSport, Timestamp};
 
 use crate::flash::Flash;
 use crate::read::{Event, Follow, Followed, Summary, EVENTS_MAX};
@@ -38,18 +36,30 @@ pub struct Creator<'a> {
 }
 
 impl Creator<'static> {
-    /// The UNA Watch running wrist-rs `software_version` (in hundredths: 123 is 1.23), with
-    /// no serial number, named as UNA's own SDK names it.
+    /// The UNA Watch running wrist-rs `software_version` ([`software_version`]), with no serial
+    /// number, named as UNA's own SDK names it.
     #[must_use]
-    pub const fn una_watch(software_version: u16) -> Self {
+    pub const fn una_watch(software_version: Option<u16>) -> Self {
         Self {
             manufacturer: UNA_WATCH_MANUFACTURER,
             product: UNA_WATCH_PRODUCT,
             serial_number: None,
-            software_version: Some(software_version),
+            software_version,
             product_name: UNA_WATCH_NAME,
         }
     }
+}
+
+/// The version `semver` in FIT's hundredths: 0.6.0 is 60. `None` for one with a minor or patch above
+/// 9, which hundredths cannot tell apart from another.
+#[must_use]
+pub fn software_version(semver: &str) -> Option<u16> {
+    let mut parts = semver.split('.').map(|p| p.parse::<u16>().ok());
+    let (major, minor, patch) = (parts.next()??, parts.next()??, parts.next()??);
+    if parts.next().is_some() || minor > 9 || patch > 9 {
+        return None;
+    }
+    major.checked_mul(100)?.checked_add(minor.checked_mul(10)?.checked_add(patch)?)
 }
 
 /// Which wall clock places the activity when the clock was stepped during it.

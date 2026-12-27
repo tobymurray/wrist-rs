@@ -233,10 +233,6 @@ pub fn le(b: &[u8]) -> u32 {
     b.iter().rev().fold(0, |v, &b| v << 8 | u32::from(b))
 }
 
-fn sport(_: u8, _: u8) -> &'static str {
-    "row"
-}
-
 fn data_of(shape: Shape) -> u32 {
     (INDEX + 5 * shape.slots()).next_multiple_of(8)
 }
@@ -321,8 +317,7 @@ pub fn reading(card: &Guard, table: usize) -> Option<(Archive<Guard>, Vec<Record
     }
 
     let mut files = vec![File::default(); table];
-    let volume =
-        card.run((slots + 2) * some, index, Volume::open(&mut a, &mut files, sport)).unwrap();
+    let volume = card.run((slots + 2) * some, index, Volume::open(&mut a, &mut files)).unwrap();
     walk(card, &mut a, &volume, &list);
     assert!(card.written().is_empty(), "reading wrote");
     Some((a, list))
