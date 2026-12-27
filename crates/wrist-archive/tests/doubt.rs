@@ -1226,6 +1226,60 @@ fn data_that_does_not_read_stops_no_append_after_a_cut_one() {
     assert_eq!(list(&mut a).0.len(), 4);
 }
 
+/// An append cut at any sector of the data it writes over the oldest record, which does not read
+/// after, and both copies of its intent then dead: the old record's file is not read whole with the
+/// other's bytes in it, and the next append lets it go.
+#[test]
+fn a_file_written_over_does_not_read_as_whole() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let (whole, old) = (card_of(7), made(1));
+    for written in 0..UNITS / 7 * 8 {
+        let mut card = whole.clone();
+        card.cut_after(2 + written, Tear::Dead);
+        let mut a = mount(card, &reads).unwrap();
+        assert!(append(&mut a, 8).is_err());
+        let mut card = a.into_inner().card;
+        card.power_on();
+        assert!(!card.reads_at(DATA + written));
+        for at in intents(SLOTS, 8) {
+            card.kill(at);
+        }
+        let mut a = mount(card, &reads).unwrap();
+        if let Some(r) = block_on(a.record(1)).unwrap() {
+            let mut file = vec![0; old.fit.len()];
+            let read = block_on(a.read_at(&r, 0, &mut file));
+            assert_eq!(read, Err(Error::Unread), "{written} sectors written");
+        }
+        assert_eq!(append(&mut a, 8), Ok(8));
+        let mut a = mount(a.into_inner().card, &reads).unwrap();
+        assert_eq!(ids(&mut a), [2, 3, 4, 5, 6, 7, 8]);
+    }
+}
+
+/// An append cut before its data, both copies of its intent then dead, and a sector of the oldest
+/// record past its file: that is still held, and its file reads.
+#[test]
+fn a_file_before_a_sector_that_does_not_read_is_kept() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let old = made(1);
+    for dead in (old.fit.len().div_ceil(SECTOR) as u32)..UNITS / 7 * 8 {
+        let mut card = card_of(7);
+        card.cut_in_call(2, vec![]);
+        let mut a = mount(card, &reads).unwrap();
+        assert!(append(&mut a, 8).is_err());
+        let mut card = a.into_inner().card;
+        card.power_on();
+        for at in [&intents(SLOTS, 8)[..], &[DATA + dead]].concat() {
+            card.kill(at);
+        }
+        let mut a = mount(card, &reads).unwrap();
+        let r = block_on(a.record(1)).unwrap().unwrap();
+        let mut file = vec![0; old.fit.len()];
+        assert_eq!(block_on(a.read_at(&r, 0, &mut file)), Ok(file.len()));
+        assert!(file == old.fit, "sector {dead} dead");
+    }
+}
+
 /// Both copies of the intent of a record that was never finished dead, with newer ones held: it held
 /// nothing, and is not listed.
 #[test]

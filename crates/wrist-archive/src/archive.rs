@@ -401,33 +401,24 @@ impl<C: Card> Archive<C> {
             }
         };
         let new = New { header, facts: c.facts, fit_len: c.fit_len, raw: c.raw };
-        let mut out = [Sector::ZERO];
-        let holding = match self.sum(run, &new, &mut out).await {
-            Ok(sum) if sum.crcs() == (c.fit_crc, c.raw.crc) => Holding::Same,
-            Ok(_) => Holding::Other,
-            Err((at, _)) if self.index.is_dead(at, &mut out).await => Holding::Unread,
-            Err((_, e)) => return Err(e.into()),
-        };
-        Ok(Some(holding))
-    }
-
-    /// The sum of what `run` holds of `new`, read through `out`, whose length divides a unit's, or
-    /// the sector it stopped at.
-    async fn sum(
-        &mut self,
-        run: Run,
-        new: &New,
-        out: &mut [Sector],
-    ) -> Result<Sum, (u32, C::Error)> {
-        let mut sum = Sum::new(new);
         let sectors = |units: u32| units.saturating_mul(UNIT_SECTORS);
-        for at in (sectors(run.start)..sectors(run.end())).step_by(out.len()) {
-            self.index.read(at, out).await.map_err(|e| (at, e))?;
-            for s in out.iter() {
+        let mut sum = Sum::new(&new);
+        let mut out = [Sector::ZERO];
+        for at in sectors(run.start)..sectors(run.end()) {
+            if let Err(e) = self.index.read(at, &mut out).await {
+                if !self.index.is_dead(at, &mut out).await {
+                    return Err(e.into());
+                }
+                // Its file, all read by then and wrong, would be copied off with no error.
+                let over = sum.fit_left == 0 && sum.crcs().0 != c.fit_crc;
+                return Ok(Some(if over { Holding::Other } else { Holding::Unread }));
+            }
+            for s in &out {
                 sum.add(&s.0);
             }
         }
-        Ok(sum)
+        let same = sum.crcs() == (c.fit_crc, c.raw.crc);
+        Ok(Some(if same { Holding::Same } else { Holding::Other }))
     }
 
     /// The newest record begun, and whether there may be a newer one. Numbers have no gaps, so only
