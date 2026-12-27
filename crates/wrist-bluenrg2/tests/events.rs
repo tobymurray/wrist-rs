@@ -4,7 +4,7 @@ use wrist_ble::{
     AddrKind, BdAddr, Cccd, CharDecl, ConnHandle, Failure, FailureKind, Interval, LeConnRole, LinkParams,
     Micros, PairingEvent, PairingStep, Payload, PeerAddr, RadioEvent, ResetCause, ServiceDecl, Reason, Timeout,
 };
-use wrist_ble::Lost;
+use wrist_ble::{Lost, WriteAsk, WriteAt};
 use wrist_bluenrg2::events::Translator;
 use wrist_bluenrg2::shadow::Unread;
 use wrist_bluenrg2::gatt::Handles;
@@ -233,6 +233,22 @@ fn a_write_to_the_server_is_a_value_written_or_a_subscription() {
 }
 
 #[test]
+fn a_request_to_write_is_asked_of_the_firmware_with_its_data() {
+    let mut t = Translator::new(INFO);
+    let ask = |attr: u16, data: &[u8]| vendor(0x0C13, &[&[0x01, 0x08][..], &attr.to_le_bytes(), &[u8::try_from(data.len()).unwrap()], data].concat());
+    assert_eq!(event(&mut t, &ask(0x0015, b"ping")), None, "nothing served yet");
+    t.serve(served());
+    let asked = |at, data: &[u8]| Some(RadioEvent::ServerWriteAsked(WriteAsk { link: link(), attr: RX, at, data: Payload::new(data).unwrap() }));
+    assert_eq!(event(&mut t, &ask(0x0015, b"ping")), asked(WriteAt::Value, b"ping"));
+    let prepared = vendor(0x0C18, &[0x01, 0x08, 0x15, 0x00, 0x12, 0x00, 2, b'n', b'g']);
+    assert_eq!(event(&mut t, &prepared), asked(WriteAt::Queued, b"ng"));
+    let first = vendor(0x0C18, &[0x01, 0x08, 0x15, 0x00, 0x00, 0x00, 2, b'p', b'i']);
+    assert_eq!(event(&mut t, &first), asked(WriteAt::Queued, b"pi"), "a long write's first piece is no whole value");
+    assert_eq!(event(&mut t, &ask(0x0018, &[0x01, 0x00])), None, "a configuration descriptor");
+    assert_eq!(event(&mut t, &ask(0x0009, b"x")), None, "a handle outside the server");
+}
+
+#[test]
 fn lost_events_are_reported() {
     assert_eq!(one(&vendor(0x0002, &[0; 8])), Some(RadioEvent::EventsLost(Lost::Chip)));
 }
@@ -257,7 +273,6 @@ fn replies_reports_and_events_the_core_has_no_use_for_are_none() {
 fn anything_else_is_unknown_by_its_code() {
     // An indication waits for a confirmation no operation sends.
     assert_eq!(one(&vendor(0x0C0E, &[0x01, 0x08, 0x12, 0x00, 0x00])), Some(RadioEvent::Unknown { raw_code: 0x0C0E }));
-    assert_eq!(one(&vendor(0x0C13, &[0x01, 0x08, 0x12, 0x00, 0x00])), Some(RadioEvent::Unknown { raw_code: 0x0C13 }));
     assert_eq!(one(&vendor(0x0C0F, &[0x01, 0x08])), Some(RadioEvent::EventsLost(Lost::Malformed)), "malformed");
     assert_eq!(one(&le(0x14, &[0x01, 0x08, 0x01])), Some(RadioEvent::Unknown { raw_code: 0x3E14 }));
     assert_eq!(one(&hci(0x1A, &[0x01])), Some(RadioEvent::Unknown { raw_code: 0x1A }));

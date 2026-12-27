@@ -5,7 +5,7 @@ use gatt_values::battery;
 use wrist_ble::bt_hci::uuid::BluetoothUuid128;
 use wrist_ble::policy::phone::{PhoneLink, Security};
 use wrist_ble::policy::State;
-use wrist_ble::{BluetoothUuid, Cccd, CharDecl, ConnHandle, Instant, Permission, Props, RadioEvent, ServerAttr, ServiceDecl, Write, Writes};
+use wrist_ble::{BluetoothUuid, Cccd, CharDecl, Check, ConnHandle, Instant, Permission, Props, RadioEvent, ServerAttr, ServiceDecl, Write, Writes};
 
 use super::Transfer;
 use crate::commands::Command;
@@ -52,7 +52,7 @@ pub const CONSOLE: ServiceDecl = ServiceDecl {
         CharDecl {
             uuid: nus(0x02),
             props: Props::NONE,
-            write: Some(Write { writes: Writes::Both, permission: Permission::Authenticated }),
+            write: Some(Write { writes: Writes::Both, permission: Permission::Authenticated, check: Check::After }),
             max_len: CONSOLE_MAX_LEN,
             value: &[],
         },

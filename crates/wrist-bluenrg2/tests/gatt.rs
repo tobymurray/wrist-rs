@@ -1,10 +1,10 @@
 //! A declared GATT server as the chip's commands; the watch's own server in the bytes ble.rs sent
 //! when it built each command by hand.
 
-use bluenrg2::{permission, props};
-use wrist_ble::{BluetoothUuid, Cccd, ConnHandle, CharDecl, Permission, Props, ServerAttr, ServiceDecl, Write, Writes, ATT_MAX_VALUE};
+use bluenrg2::{evt_mask, permission, props};
+use wrist_ble::{BluetoothUuid, Cccd, CharDecl, Check, ConnHandle, Permission, Props, ServerAttr, ServiceDecl, Write, WriteAnswer, Writes, ATT_MAX_VALUE};
 use bluenrg2::hal::LinkStatus;
-use wrist_bluenrg2::gatt::{add_char, add_service, config_read, initial, read_config, records, set_value, Handles, Part, MAX_CHARS};
+use wrist_bluenrg2::gatt::{add_char, add_service, answer_write, config_read, initial, read_config, records, set_value, Handles, Part, MAX_CHARS};
 use wrist_bluenrg2::wake::ble::server::{device_information, services, BATTERY_LEVEL, CONSOLE, RX, TX};
 
 static DIS: [CharDecl; 3] = device_information(b"0123456789abcdef0123456789abcdef-dirty");
@@ -80,6 +80,7 @@ fn the_console_is_found_by_its_handles() {
     assert_eq!(h.find(0x26), Some((TX, Part::Config)));
     assert_eq!(h.find(0x23), None, "RX has no configuration descriptor");
     assert_eq!(h.find(0x21), None, "a declaration is neither");
+    assert_eq!((h.value(RX), h.value(TX)), (Some(0x22), Some(0x25)));
     assert_eq!(h.find(0x12), Some((ServerAttr(0), Part::Value)));
     assert_eq!(h.get(BATTERY_LEVEL), Some((0x30, 0x31)));
     assert_eq!(h.find(0x33), Some((BATTERY_LEVEL, Part::Config)));
@@ -141,7 +142,24 @@ fn decl(props: Props, write: Option<Write>) -> CharDecl {
 }
 
 fn write(writes: Writes, permission: Permission) -> Write {
-    Write { writes, permission }
+    Write { writes, permission, check: Check::After }
+}
+
+#[test]
+fn a_write_checked_before_it_lands_asks_the_firmware_and_one_after_tells_it() {
+    let events = |check| add_char(1, &decl(Props::NONE, Some(Write { check, ..write(Writes::WithResponse, Permission::Open) }))).unwrap().params()[9];
+    assert_eq!(events(Check::After), evt_mask::ATTRIBUTE_WRITE);
+    assert_eq!(events(Check::Before), evt_mask::WRITE_PERMIT);
+}
+
+#[test]
+fn a_write_is_taken_or_refused_with_the_data_it_asked_to_write() {
+    let link = ConnHandle::new(0x0801);
+    let c = answer_write(link, 0x41, &[1, 2, 3], WriteAnswer::Take).unwrap();
+    assert_eq!((c.opcode, c.params()), (0xFD26, &[0x01, 0x08, 0x41, 0x00, 0, 0, 3, 1, 2, 3][..]));
+    let c = answer_write(link, 0x41, &[], WriteAnswer::Refuse(0x80)).unwrap();
+    assert_eq!(c.params(), [0x01, 0x08, 0x41, 0x00, 1, 0x80, 0]);
+    assert!(answer_write(link, 0x41, &[0; ATT_MAX_VALUE + 1], WriteAnswer::Take).is_none());
 }
 
 #[test]

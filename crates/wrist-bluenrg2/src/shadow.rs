@@ -86,7 +86,7 @@ const fn answered_by_reply(kind: OpKind) -> bool {
         | OpKind::ConfirmNumeric
         | OpKind::Passkey
         | OpKind::Bonds => true,
-        OpKind::Discover | OpKind::Read | OpKind::Write | OpKind::Subscribe | OpKind::AnswerParamRequest | OpKind::Notify => false,
+        OpKind::Discover | OpKind::Read | OpKind::Write | OpKind::Subscribe | OpKind::AnswerParamRequest | OpKind::Notify | OpKind::AnswerWrite => false,
     }
 }
 

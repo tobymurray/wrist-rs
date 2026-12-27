@@ -150,8 +150,8 @@ fn a_malformed_packet_is_an_event_the_core_could_not_read() {
 /// One line for each, as the watch says each.
 #[test]
 fn each_event_the_core_could_not_read_is_a_disagreement_of_its_own() {
-    let d = replay(&cable_with(&["04FF07130C0108120000", "04FF07130C0108120000"])).disagreements();
-    assert_eq!(d.iter().filter(|d| d.ends_with("an event the core could not read, code 0x0C13")).count(), 2, "{d:?}");
+    let d = replay(&cable_with(&["04FF070E0C0108120000", "04FF070E0C0108120000"])).disagreements();
+    assert_eq!(d.iter().filter(|d| d.ends_with("an event the core could not read, code 0x0C0E")).count(), 2, "{d:?}");
     let r = Report { lost: vec![5, 9], ..Report::default() };
     assert_eq!(r.disagreements(), ["5: an answer owed to the core found no room", "9: an answer owed to the core found no room"]);
 }
