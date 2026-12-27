@@ -18,6 +18,7 @@ exclude_globs = ["crates/wrist-ble-sim/src/replay.rs", "crates/wrist-ble-sim/src
 # where it has already met the art's outside; elsewhere it looks further, and the distance test
 # drops the rest. A glyph with no ink keeps an empty range either way, which at most widens a
 # repaint. Drawing more of a line than the columns asked repaints pixels already drawn there.
+# The smaller of two that are the same is either, so an icon's bounds come out the same.
 # The struck rune's cut compares a squared distance with a bound that, at the rune's size, is no
 # square, so `>` and `>=` agree; a new size needs this checked again.
 # A read that never waits for a write to begin or end spins, as does one that takes nothing in or
@@ -28,5 +29,5 @@ exclude_re = ["SpiTransport<B, C, I, D>::writing with \\(\\)", "Chip<B, C, I, D>
     "replace && with \\|\\| in SpiTransport<B, C, I, D>::writing", "replace \\+= with \\*= in Chip<B, C, I, D>::next",
     "format_named", "defmt::Format for", "crates/bluenrg2/.*Vec::leak",
     "replace ble::Lines<N>::put -> bool with true", "replace \\| with \\^ in Writer<'_>::message", "replace \\| with \\^ in CharDecl::properties", "replace [<>] with [<>]= in Climb::step",
-    "replace \\+ with \\* in edge", "replace > with >= in layout", "in Placed::draw",
+    "replace \\+ with \\* in edge", "icons.rs.* replace [<>] with [<>]= in bounds", "replace > with >= in layout", "in Placed::draw",
     "replace > with >= in lit_rune", "replace <= with > in owed_tick", "replace owed_tick -> .* with Some"]

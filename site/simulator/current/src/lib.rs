@@ -13,15 +13,17 @@ use wrist_ble::policy::profile::{CONCEPT2, HEART_RATE};
 use wrist_ble::policy::status::{Admission as Admits, PeerState, PeerStatus, PhoneStatus, RadioStatus, Status as Core, Unreachable, HIDE_AFTER};
 use wrist_ble::{Instant, Millis, SixDigits};
 use wrist_display::glass::pages::{
-    self, About, Admission, Battery, Bluetooth, ChosenPage, Clock, Date, KeyNotice, Label, PickerRow, PickerScan, Recording, Restart, WindowEnd, EN_GB, FACES,
+    self, About, Admission, Bluetooth, ChosenPage, Clock, Date, KeyNotice, Label, PickerRow, PickerScan, Recording, Restart, WindowEnd, EN_GB, FACES,
 };
 use wrist_display::glass::peers::{Row, Sensor};
 use wrist_display::glass::text::Glass;
 use wrist_display::panel::Rotation;
+use wrist_display::glass::sheet::{Look, Side};
 use wrist_logic::alarm_editor::{Editor, Rows};
 use wrist_logic::buttons::{self, Buttons, Sampled};
 use wrist_logic::gnss::State as Gnss;
 use wrist_logic::haptic::ALARM_FOR_MS;
+use wrist_logic::power::ChargeNow;
 use wrist_logic::pages::{held, Action, Kind as Sport, LogicalButton, Nav, Page, Pairings, Press, Target};
 use wrist_logic::picker::{Choice, ChosenRow, Name, Picker, Row as Heard, Scan};
 use wrist_logic::time::alarms::{Alarm, Alarms, Checked, Days, Found, Minute, DAY};
@@ -48,19 +50,18 @@ const NEARLY_FULL_WORKOUTS: u32 = 3;
 
 const CHARGE: usize = 0;
 const USB: usize = 1;
-const CELL: usize = 2;
-const WEAR: usize = 3;
-const ALARMS: usize = 4;
-const ALARM_STATE: usize = 5;
-const PHONE: usize = 6;
-const BONDED: usize = 7;
-const NOTICE: usize = 8;
-const STRAP: usize = 9;
-const RATE: usize = 10;
-const SPORT: usize = 11;
-const GPS: usize = 12;
-const ROWER: usize = 13;
-const LOG: usize = 14;
+const WEAR: usize = 2;
+const ALARMS: usize = 3;
+const ALARM_STATE: usize = 4;
+const PHONE: usize = 5;
+const BONDED: usize = 6;
+const NOTICE: usize = 7;
+const STRAP: usize = 8;
+const RATE: usize = 9;
+const SPORT: usize = 10;
+const GPS: usize = 11;
+const ROWER: usize = 12;
+const LOG: usize = 13;
 
 const SHOWN: [Page; 10] = [
     Page::Face,
@@ -163,7 +164,6 @@ pub struct Simulator {
     note: &'static str,
     charge: u8,
     usb: bool,
-    cell_mv: u32,
     alarms: Alarms,
     checked: Option<Checked>,
     editor: Editor,
@@ -195,7 +195,6 @@ impl sim::Watch for Simulator {
     const CONTROLS: &'static [Control] = &[
         Control::new("charge", "Power", "Charge", Kind::Range { min: 0, max: 100, unit: "%" }),
         Control::new("usb", "Power", "On USB", Kind::Toggle),
-        Control::new("cell", "Power", "Cell", Kind::Range { min: 3_300, max: 4_450, unit: "mV" }),
         Control::new("wear", "Worn", "Worn", Kind::Choice(&["left wrist", "right wrist", "upside down"])),
         Control::new("alarms", "Alarms", "Alarms", Kind::Choice(&["none", "one", "several", "as set on the watch"])),
         Control::new("alarm-state", "Alarms", "Now", Kind::Choice(&["quiet", "ringing", "missed"])),
@@ -246,7 +245,6 @@ impl sim::Watch for Simulator {
             note: "",
             charge: 82,
             usb: false,
-            cell_mv: 4_020,
             alarms: Alarms::new(),
             checked: None,
             editor: Editor::open(&Alarms::new()),
@@ -311,7 +309,6 @@ impl sim::Watch for Simulator {
         match control {
             CHARGE => self.charge = u8::try_from(value).unwrap_or(0),
             USB => self.usb = value != 0,
-            CELL => self.cell_mv = u32::from(word),
             WEAR => self.wear = WearOrientation::ALL[index],
             ALARMS => {
                 if let Some(&set) = ALARM_SETS.get(index) {
@@ -400,7 +397,6 @@ impl sim::Watch for Simulator {
             values: vec![
                 self.charge.into(),
                 self.usb.into(),
-                self.cell_mv.cast_signed(),
                 self.wear.to_u8().into(),
                 index(Some(ALARM_SETS.iter().position(|set| set.iter().copied().eq(self.alarms.iter())).unwrap_or(ALARM_SETS.len()))),
                 if self.ringing_since.is_some() { 1 } else { i32::from(self.missed()) * 2 },
@@ -902,7 +898,7 @@ impl Simulator {
                 let rings_in = |alarm| next.and_then(|(checked, now)| self.alarms.minutes_to_ring(alarm, checked, now));
                 pages::compose_alarm_editor(&self.editor.view(&self.alarms, rings_in), locale, faces)
             }
-            Page::Battery => pages::compose_battery(&Battery { soc_pct: Some(self.charge), cell_mv: Some(self.cell_mv), external: Some(self.usb) }, locale, faces),
+            Page::Battery => pages::compose_battery(ChargeNow::of(self.charge), Some(self.usb), None, Look::new(Side::worn(self.wear), locale)),
             Page::Bluetooth => match self.nav.withheld(self.now) {
                 Some(why) => pages::compose_bluetooth_withheld(&self.bluetooth(core.phone), why, locale, faces),
                 None => pages::compose_bluetooth(&self.bluetooth(core.phone), locale, faces),

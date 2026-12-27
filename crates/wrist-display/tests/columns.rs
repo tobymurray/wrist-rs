@@ -1,5 +1,7 @@
-use wrist_display::glass::pages::{compose, compose_about, compose_battery, render, About, Battery, Clock, Date, Faces, Status, ATKINSON, EN_GB, POPPINS};
+use wrist_logic::power::ChargeNow;
+use wrist_display::glass::pages::{compose, compose_about, compose_battery, render, About, Clock, Date, Faces, Status, ATKINSON, EN_GB, POPPINS};
 use wrist_display::glass::stress::{compose_stress, Stress};
+use wrist_display::glass::sheet::{Look, Side};
 use wrist_display::glass::text::{Glass, Line};
 use wrist_display::glass::{HEIGHT, WIDTH};
 
@@ -51,8 +53,8 @@ fn a_partial_redraw_is_the_full_redraw() {
         frames.extend((0..=u8::MAX).map(|pct| glass(faces, 23, 59, 30, Some(pct))));
         frames.push(glass(faces, 23, 59, 30, None));
         frames.push(compose(&Status::default(), &EN_GB, faces).0);
-        frames.push(compose_battery(&Battery { soc_pct: Some(87), cell_mv: Some(4012), external: Some(false) }, &EN_GB, faces).0);
-        frames.push(compose_battery(&Battery { soc_pct: Some(100), cell_mv: Some(4405), external: Some(true) }, &EN_GB, faces).0);
+        frames.push(compose_battery(ChargeNow::of(87), Some(false), Some((2, 3)), Look::new(Side::Right, &EN_GB)).0);
+        frames.push(compose_battery(ChargeNow::of(100), Some(true), Some((2, 3)), Look::new(Side::Left, &EN_GB)).0);
         frames.push(compose_about(&About { version: "0.2.0", build: "5784ec72019b-dirty", crc: None }, &EN_GB, faces).0);
         frames.push(compose_about(&About { version: "0.2.0", build: "5784ec72019b", crc: None }, &EN_GB, faces).0);
         frames.push(glass(faces, 9, 41, 30, Some(55)));
@@ -93,11 +95,6 @@ fn a_reading_marks_only_the_digits_that_turned() {
             if a.lines().nth(2).unwrap().text().len() == b.lines().nth(2).unwrap().text().len() {
                 assert_eq!(marked_columns(Some(&a), &b), turned_columns(&a, &b, 2), "{}: {pct} %", faces.name);
             }
-        }
-        let battery = |mv| compose_battery(&Battery { soc_pct: Some(87), cell_mv: Some(mv), external: Some(false) }, &EN_GB, faces).0;
-        for mv in 3000..4500 {
-            let (a, b) = (battery(mv), battery(mv + 1));
-            assert_eq!(marked_columns(Some(&a), &b), turned_columns(&a, &b, 2), "{}: {mv} mV", faces.name);
         }
     }
 }

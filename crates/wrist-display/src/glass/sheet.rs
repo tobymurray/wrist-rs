@@ -1,0 +1,266 @@
+//! The layout a [`Sheet`]'s screens share: one strip, one text edge, a few sizes of type and one gap, so
+//! that nothing jumps from one screen to the next.
+//!
+//! Select and Back sit beside the strip: at its head what Select does, at its foot what Back does
+//! where that is special. Worn with them on the left the strip and the text's edge mirror.
+
+use core::ops::Range;
+
+use wrist_logic::pages::LogicalButton;
+use wrist_logic::wear::{PhysicalButton, WearOrientation};
+
+use crate::glass::icons::{self, Icon};
+use crate::glass::pages::{Short, ATKINSON};
+use crate::glass::scheme::{self, Paint, Place, Scheme};
+use crate::glass::text::{ink_width, ink_rows, within, Across, Fill, Font, Glass, Line, Overflow};
+use crate::glass::{faces, HEIGHT, WIDTH};
+use crate::l10n::{Locale, Sink};
+
+#[allow(clippy::cast_possible_wrap)]
+const W: i32 = WIDTH as i32;
+#[allow(clippy::cast_possible_wrap)]
+const H: i32 = HEIGHT as i32;
+
+/// The strip's width, from the round edge.
+pub const STRIP: i32 = 52;
+/// From the strip to the text's edge.
+pub const EDGE: i32 = 14;
+/// From the strip's inner side to the middle of all it holds: the glass narrows at its head and
+/// foot, so its own middle would be off to one side there.
+pub const AXIS: i32 = 20;
+/// The least from the round edge to any ink.
+pub const MARGIN: i32 = 5;
+/// The same on the strip, which is narrow.
+const STRIP_MARGIN: i32 = 3;
+/// Between a figure, its caption and what follows.
+pub const GAP: i32 = 14;
+/// The middle of what the strip says of Select, and of Back.
+pub const SELECT_ROW: i32 = 72;
+pub const BACK_ROW: i32 = H - SELECT_ROW;
+/// A level's thickness.
+pub const BAR: i32 = 12;
+
+/// One or two digits that are the whole of a screen.
+pub const HUGE: Font = Font::new(&faces::ATKINSON_EXTRABOLD_104_FIGURES);
+/// The same with three digits, or with more beside them.
+pub const LARGE: Font = Font::new(&faces::ATKINSON_EXTRABOLD_76_FIGURES);
+/// A time.
+pub const CLOCK: Font = Font::new(&faces::ATKINSON_EXTRABOLD_54_CLOCK);
+/// Words, and the least for anything read while moving.
+pub const TITLE: Font = ATKINSON.words;
+/// The least for anything.
+pub const SMALL: Font = ATKINSON.id;
+
+/// The side Select and Back are on, as the wearer sees the watch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Side {
+    #[default]
+    Right,
+    Left,
+}
+
+impl Side {
+    #[must_use]
+    pub fn worn(worn: WearOrientation) -> Self {
+        match worn.drawn_for(LogicalButton::Select) {
+            PhysicalButton::TopLeft | PhysicalButton::BottomLeft => Self::Left,
+            PhysicalButton::TopRight | PhysicalButton::BottomRight => Self::Right,
+        }
+    }
+}
+
+/// How a screen looks, whatever it shows.
+#[derive(Clone, Copy)]
+pub struct Look<'a> {
+    pub scheme: &'a Scheme,
+    pub side: Side,
+    pub locale: &'a Locale,
+}
+
+impl<'a> Look<'a> {
+    /// The default, with Select and Back on `side`.
+    #[must_use]
+    pub const fn new(side: Side, locale: &'a Locale) -> Self {
+        Self { scheme: &scheme::CORAL, side, locale }
+    }
+}
+
+/// A screen being laid out.
+pub struct Sheet<'a> {
+    pub look: Look<'a>,
+    glass: Glass,
+    short: Short,
+    n: u8,
+}
+
+impl<'a> Sheet<'a> {
+    #[must_use]
+    pub const fn new(look: Look<'a>) -> Self {
+        Self { look, glass: Glass::plain(look.scheme.base.ground), short: 0, n: 0 }
+    }
+
+    /// What was laid out, and which of its lines were cut.
+    #[must_use]
+    pub const fn done(self) -> (Glass, Short) {
+        (self.glass, self.short)
+    }
+
+    #[must_use]
+    pub const fn base(&self) -> Paint {
+        self.look.scheme.base
+    }
+
+    /// The columns beside the strip.
+    #[must_use]
+    pub const fn free(&self) -> Range<i32> {
+        match self.look.side {
+            Side::Right => 0..W - STRIP,
+            Side::Left => STRIP..W,
+        }
+    }
+
+    /// The columns from the text's edge to a little inside the panel's other side.
+    #[must_use]
+    pub const fn measure(&self) -> Range<i32> {
+        match self.look.side {
+            Side::Right => 2 * EDGE - MARGIN..W - STRIP - EDGE,
+            Side::Left => STRIP + EDGE..W - 2 * EDGE + MARGIN,
+        }
+    }
+
+    /// The edge text lines up on.
+    #[must_use]
+    pub const fn edge(&self) -> Across {
+        match self.look.side {
+            Side::Right => Across::To(W - STRIP - EDGE),
+            Side::Left => Across::From(STRIP + EDGE),
+        }
+    }
+
+    /// The middle of all that is on the strip.
+    #[must_use]
+    pub const fn axis(&self) -> i32 {
+        match self.look.side {
+            Side::Right => W - STRIP + AXIS,
+            Side::Left => STRIP - AXIS,
+        }
+    }
+
+    /// Where text at `across` may be: the strip for what is on its axis, else beside it; and how far
+    /// from the round edge.
+    fn room(&self, across: Across) -> (Range<i32>, i32) {
+        let free = self.free();
+        match across {
+            Across::Middle(x) if !free.contains(&x) => (if free.start == 0 { free.end + STRIP_MARGIN - 1..W } else { 0..free.start + 1 - STRIP_MARGIN }, STRIP_MARGIN),
+            _ => (free, MARGIN),
+        }
+    }
+
+    /// The text `f` pushes fits whole on `baseline`.
+    pub fn fits(&self, font: Font, baseline: i32, across: Across, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) -> bool {
+        let mut line = Line::new();
+        f(&mut line).is_ok() && {
+            let (room, margin) = self.room(across);
+            within(&font, baseline, across, &line, (&room, margin))
+        }
+    }
+
+    /// The middle for text `wide` on the strip: its axis, or as far past it as keeps wide text off the
+    /// strip's edge.
+    #[must_use]
+    pub fn beside_axis(&self, wide: i32) -> i32 {
+        let past = (wide.midpoint(1) + STRIP_MARGIN - 1 - AXIS).max(0);
+        if self.look.side == Side::Right { self.axis() + past } else { self.axis() - past }
+    }
+
+    pub fn band(&mut self, columns: Range<i32>, rows: Range<i32>, paint: Paint) {
+        let _ = self.glass.fill(Fill { columns: (columns.start, columns.end), rows: (rows.start, rows.end), colour: paint.ground });
+    }
+
+    /// The line `f` pushes, on `baseline`.
+    pub fn line(&mut self, font: Font, baseline: i32, (across, paint): (Across, Paint), f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
+        let mut line = Line::new();
+        let pushed = f(&mut line);
+        let placed = self.glass.place(font, baseline, (across, paint), &line, self.room(across));
+        if pushed.and(placed).is_err() {
+            self.short |= 1 << self.n.min(7);
+        }
+        self.n += 1;
+    }
+
+    /// [`Sheet::line`] with its ink's middle on row `middle`.
+    pub fn centred(&mut self, font: Font, middle: i32, how: (Across, Paint), f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
+        let mut line = Line::new();
+        let pushed = f(&mut line);
+        let rows = ink_rows(&font, &line);
+        self.line(font, middle - i32::midpoint(rows.start, rows.end), how, |l| {
+            *l = line;
+            pushed
+        });
+    }
+
+    pub fn icon(&mut self, icon: Icon, (x, y): (i32, i32), paint: Paint) {
+        self.centred(icons::FONT, y, (Across::Middle(x), paint), |l| l.push_verbatim(icon.char().encode_utf8(&mut [0; 4])));
+    }
+
+    /// `icon`, then the line `f` pushes a little after it, the two on the text's edge.
+    pub fn marked(&mut self, icon: Icon, font: Font, baseline: i32, paint: Paint, f: impl FnOnce(&mut Line) -> Result<(), Overflow>) {
+        const APART: i32 = 8;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+        const ICON: i32 = icons::SIZE as i32;
+        let mut line = Line::new();
+        let pushed = f(&mut line);
+        let rows = ink_rows(&font, &line);
+        let (icon_x, across) = match self.edge() {
+            Across::From(x) => (x + ICON / 2, Across::From(x + ICON + APART)),
+            across @ Across::To(x) => (x - ink_width(&font, &line) - APART - ICON / 2, across),
+            across => (0, across),
+        };
+        self.icon(icon, (icon_x, baseline + i32::midpoint(rows.start, rows.end)), paint);
+        self.line(font, baseline, (across, paint), |l| {
+            *l = line;
+            pushed
+        });
+    }
+
+    /// The strip in `place`'s colour: what Select does, the screen's place among how many, and what
+    /// Back does.
+    pub fn strip(&mut self, place: Place, select: Option<Icon>, at: Option<(usize, usize)>, back: Option<Icon>) {
+        const RULE: i32 = 24;
+        let paint = self.look.scheme.place(place);
+        let columns = match self.look.side {
+            Side::Right => W - STRIP..W,
+            Side::Left => 0..STRIP,
+        };
+        self.band(columns, 0..H, paint);
+        let x = self.axis();
+        if let Some(icon) = select {
+            self.icon(icon, (x, SELECT_ROW), paint);
+        }
+        if let Some(icon) = back {
+            self.icon(icon, (x, BACK_ROW), paint);
+        }
+        let Some((at, of)) = at.filter(|&(_, of)| of > 1) else { return };
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let on_axis = (Across::Middle(x), paint);
+        self.centred(TITLE, H / 2 - 16, on_axis, |l| l.number(count(at).saturating_add(1)));
+        self.band(x - RULE / 2..x + RULE / 2, H / 2 - 1..H / 2 + 1, paint.reversed());
+        self.centred(SMALL, H / 2 + 14, on_axis, |l| l.number(count(of)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::l10n::EN_GB;
+
+    /// Beside the strip and on it, a page worn on the left has the room of one worn on the right.
+    #[test]
+    fn the_room_for_text_mirrors() {
+        let [right, left] = [Side::Right, Side::Left].map(|side| Sheet::new(Look::new(side, &EN_GB)));
+        for (r, l) in [(right.edge(), left.edge()), (Across::Middle(right.axis()), Across::Middle(left.axis()))] {
+            let ((r, margin), (l, same)) = (right.room(r), left.room(l));
+            assert_eq!((W - l.end..W - l.start, same), (r, margin));
+        }
+    }
+}

@@ -133,6 +133,15 @@ pub struct Clock {
     pub s: u8,
 }
 
+impl Clock {
+    /// `minutes` since midnight.
+    #[must_use]
+    pub fn at(minutes: u16) -> Self {
+        let part = |n: u16| u8::try_from(n).unwrap_or(0);
+        Self { h: part(minutes / 60), m: part(minutes % 60), s: 0 }
+    }
+}
+
 impl Locale {
     /// # Errors
     /// The sink's, when the message does not fit.
@@ -290,7 +299,7 @@ mod tests {
     #[test]
     fn a_message_draws_its_arguments() {
         let mut t = Text::default();
-        EN_GB.message(&mut t, Msg::BatteryCellMv { mv: 4405 }).unwrap();
-        assert_eq!(t.0, "4405 mV");
+        EN_GB.message(&mut t, Msg::WorkoutBpm { bpm: 144 }).unwrap();
+        assert_eq!(t.0, "144 bpm");
     }
 }

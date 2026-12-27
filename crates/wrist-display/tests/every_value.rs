@@ -3,7 +3,7 @@
 
 use wrist_logic::alarm_editor::{Choice, Draft, Field, ListRow, Rows, View};
 use wrist_logic::time::alarms::{Alarm, Alarms, Days};
-use wrist_display::glass::pages::{compose, compose_about, compose_alarm_editor, compose_alarms, compose_battery, compose_sports, compose_system, About, Battery, Clock, Date, Faces, Short, Status, ATKINSON, BUILT_IN, POPPINS};
+use wrist_display::glass::pages::{compose, compose_about, compose_alarm_editor, compose_alarms, compose_sports, compose_system, About, Clock, Date, Faces, Short, Status, ATKINSON, BUILT_IN, POPPINS};
 use wrist_display::glass::peers::Row;
 use wrist_display::glass::text::{Glass, Placed};
 use wrist_logic::pages::Kind;
@@ -84,26 +84,6 @@ fn every_alarm_fits_the_face_below_the_widest_lines() {
                     };
                     let name = format!("{} {} alarm {h}:{m} ringing {ringing} missed {missed}", faces.name, l.tag);
                     whole(&name, compose(&status, l, faces));
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn every_reading_fits_the_battery_page() {
-    for (faces, l) in FAMILIES.iter().flat_map(|f| BUILT_IN.iter().map(move |l| (f, l))) {
-        for pct in 0..=u8::MAX {
-            let b = Battery { soc_pct: Some(pct), cell_mv: None, external: None };
-            whole(&format!("{} {} {pct} %", faces.name, l.tag), compose_battery(&b, l, faces));
-        }
-        for mv in 0..=u32::from(u16::MAX) {
-            for external in [Some(true), Some(false), None] {
-                let b = Battery { soc_pct: None, cell_mv: Some(mv), external };
-                let (glass, short) = compose_battery(&b, l, faces);
-                assert_eq!(short, 0, "{} {} {mv} mV", faces.name, l.tag);
-                if mv.is_multiple_of(1111) {
-                    whole(&format!("{} {} {mv} mV", faces.name, l.tag), (glass, short));
                 }
             }
         }

@@ -2,13 +2,20 @@
 
 mod blit;
 pub mod dump;
+#[rustfmt::skip]
+#[allow(clippy::doc_markdown)]
+pub mod faces;
+pub mod icons;
 pub mod pages;
 pub mod peers;
 pub mod scene;
+pub mod scheme;
+pub mod sheet;
 pub mod stress;
 pub mod switch;
 pub mod symbols;
 pub mod text;
+pub mod widgets;
 
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Circle, PrimitiveStyle};

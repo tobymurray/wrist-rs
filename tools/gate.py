@@ -866,7 +866,7 @@ class Gate:
         try:
             whole(lights)
             whole(pages)
-            whole(lambda: left_alone([('Down', 'alarms'), ('Down', 'battery')], 'battery', 'the charge, the voltage and input USB'))
+            whole(lambda: left_alone([('Down', 'alarms'), ('Down', 'battery')], 'battery', 'the charge, its level and on USB'))
             whole(lambda: left_alone([('Up', 'about')], 'about',
                                      f'wrist-rs, {version}, {self.m["build_id"].upper()} and CRC {self.app_crc()}'))
             whole(alarm)

@@ -5,6 +5,7 @@ use core::ops::Range;
 
 use incised_text::{Face, Node};
 use inscribed_disc::geometry::is_lit;
+use inscribed_disc::Abgr2222;
 
 use crate::glass::{HEIGHT, WIDTH};
 
@@ -28,6 +29,23 @@ static LIT: [u8; HEIGHT as usize] = {
     }
     lit
 };
+
+/// `colour` on the glass within `rows` and `columns`, and black past its round edge; `fb` is
+/// `WIDTH * HEIGHT` bytes.
+#[allow(clippy::cast_sign_loss)]
+pub fn fill(fb: &mut [u8], rows: Range<i32>, columns: Range<i32>, colour: u8) {
+    let (x0, x1) = (columns.start.clamp(0, W), columns.end.clamp(0, W));
+    for y in rows.start.clamp(0, H)..rows.end.clamp(0, H) {
+        let lit = i32::from(LIT[y as usize]);
+        let (from, to) = (x0.max(lit), x1.min(W - lit));
+        let Some(row) = fb.get_mut((y * W) as usize..((y + 1) * W) as usize) else { return };
+        for (columns, colour) in [(x0..x1, Abgr2222::BLACK.0), (from..to, colour)] {
+            if let Some(columns) = row.get_mut(columns.start as usize..columns.end as usize) {
+                columns.fill(colour);
+            }
+        }
+    }
+}
 
 /// Draws `node` of `face` with its ink's top-left at (`x0`, `y0`), only in `columns`, coverage
 /// levels 1 to 3 as `ramp`; `fb` is `WIDTH * HEIGHT` bytes.
