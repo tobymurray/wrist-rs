@@ -12,8 +12,8 @@ use fat::Reader;
 use proptest::prelude::*;
 use wrist_archive::fake::{FakeCard, Fault, Sick, Tear};
 use wrist_archive::{
-    Archive, AreaId, Capture, End, Error, Facts, File, Growing, New, Raw, Reader as Who, Record,
-    Sector, Shape, Unit, What, SECTOR,
+    Archive, AreaId, Capture, Card as _, End, Error, Facts, File, Growing, New, Raw, Reader as Who,
+    Record, Sector, Shape, Unit, What, SECTOR,
 };
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
@@ -344,6 +344,27 @@ fn a_record_never_finished_after_a_part_keeps_no_number() {
     assert_eq!(ids(&check(&mut a)), [1, 3]);
 }
 
+/// A part's first chunk is written over the second record before its marks go over the first, of one
+/// unit, and neither copy of its intent reads: the first being whole does not end the look.
+#[test]
+fn a_first_chunk_is_over_what_a_whole_unit_does_not_vouch_for() {
+    let mut a = mount(claimed());
+    let small = New { raw: Raw { len: 0, crc: 0 }, ..new(1, 100).0 };
+    common::append(&mut a, small, &bytes(1, 100)).unwrap();
+    workout(&mut a, 2, 2 * UNIT).unwrap();
+    workout(&mut a, 3, 26 * UNIT).unwrap();
+    let mut card = a.into_inner();
+    card.cut_in_call(3, vec![]);
+    let mut a = mount(card);
+    assert!(stream(&mut a, 4, 2 * UNIT).is_err());
+    let mut card = a.into_inner();
+    card.power_on();
+    for at in common::intents(SLOTS, 4) {
+        card.kill(at);
+    }
+    assert_eq!(ids(&check(&mut mount(card))), [3]);
+}
+
 /// The two newest do not read, and a reader keeps the last: neither is given up.
 #[test]
 fn the_second_newest_is_not_given_up_while_the_newest_is_pinned() {
@@ -434,6 +455,38 @@ fn a_record_where_marks_go_does_not_vouch_for_the_next() {
             }
         }
     }
+}
+
+/// A close whose mark is on the card though its write failed, and the part goes on instead: its last
+/// chunk is written again with more in it, over nothing but itself.
+#[test]
+fn a_last_chunk_may_be_written_again_with_more_in_it() {
+    let mut a = mount(claimed());
+    let mut units = EMPTY;
+    let mut g = open(&mut a, &mut units, 1).unwrap();
+    let all = bytes(1, UNIT);
+    give(&mut a, &mut g, &all[..100], UNIT).unwrap();
+    let mut card = a.into_inner();
+    card.fail_call(1, vec![(0, Tear::New)]);
+    let mut a = mount(card);
+    assert_eq!(block_on(a.close(&mut g, 1)), Err(Error::Card(Fault::Failed)));
+    give(&mut a, &mut g, &all[100..], UNIT).unwrap();
+    block_on(a.grow(&mut g, &[])).unwrap();
+    drop(g);
+    assert_eq!(check(&mut a).last().map(|r| r.len as usize), Some(UNIT));
+}
+
+/// A write over a recording that leaves its first mark as it was is over it all the same.
+#[test]
+#[should_panic(expected = "record 1 is listed, and the archive wrote over it")]
+fn a_recording_written_over_past_its_first_mark_is_not_to_be_listed() {
+    let mut a = mount(claimed());
+    stream(&mut a, 1, 2 * UNIT).unwrap();
+    let mut card = a.into_inner();
+    let mut over = [Sector([0x55; SECTOR]); 8];
+    over[0] = Sector(card.sector(DATA));
+    block_on(card.write(DATA, &over)).unwrap();
+    list(&mut mount(card));
 }
 
 /// Six workouts, of which a part of [`LEN`] lets some go one by one as it grows.
@@ -1398,5 +1451,41 @@ proptest! {
                 _ => {}
             }
         }
+    }
+}
+
+/// The units of a workout to write: one, as many as end where a part's marks go, or any.
+fn units() -> impl Strategy<Value = usize> {
+    prop_oneof![Just(1), Just(9), 1usize..12]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2000))]
+
+    /// A recording over workouts, cut in any write, and a sector dead that was among the last
+    /// written before it: no workout is listed that the recording wrote over.
+    #[test]
+    fn a_cut_and_a_dead_sector_list_nothing_written_over(
+        workouts in prop::collection::vec(units(), 1..9),
+        chunks in 1usize..20,
+        cut in 0u32..160,
+        tear in prop_oneof![Just(Tear::Dead), prop::sample::select(&Tear::ALL[..])],
+        (back, sector) in (0usize..3, 0u32..8),
+    ) {
+        let mut a = mount(claimed());
+        for (id, units) in (1..).zip(&workouts) {
+            let new = New { raw: Raw { len: 0, crc: 0 }, ..new(id, units * UNIT).0 };
+            common::append(&mut a, new, &bytes(id, units * UNIT)).unwrap();
+        }
+        let mut card = a.into_inner();
+        card.cut_after(cut, tear);
+        a = mount(card);
+        // Cut or not, the card has noted what it wrote over.
+        let _ = stream(&mut a, 99, chunks * UNIT);
+        let mut card = a.into_inner();
+        card.power_on();
+        let (at, sectors) = card.log[card.log.len() - 1 - back];
+        card.kill(at + sector % sectors);
+        list(&mut mount(card));
     }
 }
