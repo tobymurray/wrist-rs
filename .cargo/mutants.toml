@@ -11,9 +11,9 @@ additional_cargo_test_args = ["--", "--skip", "every_peripheral", "--skip", "the
 # profile, and the sync protocol's messages from its schema.
 exclude_globs = ["crates/wrist-ble-sim/src/replay.rs", "crates/wrist-ble-sim/src/bin/replay.rs", "crates/wrist-display/src/l10n/generated.rs", "crates/fit-encoder/src/types/profile.rs", "crates/wrist-sync-proto/src/generated.rs"]
 # A put that claims to have gone without emptying the line leaves `feed` no room: it spins.
-# A FIT record or definition header's bits do not overlap, so `|` and `^` build the same
-# byte. An altitude equal to the ascent filter's extreme counts nothing whichever way it is
-# compared.
+# A FIT record or definition header's bits do not overlap, nor do a characteristic's writes and
+# its other properties, so `|` and `^` build the same byte. An altitude equal to the ascent
+# filter's extreme counts nothing whichever way it is compared.
 # The symbols' edge loop with `*` for `+` ends early only in the first two rows or columns,
 # where it has already met the art's outside; elsewhere it looks further, and the distance test
 # drops the rest. A glyph with no ink keeps an empty range either way, which at most widens a
@@ -27,6 +27,6 @@ exclude_globs = ["crates/wrist-ble-sim/src/replay.rs", "crates/wrist-ble-sim/src
 exclude_re = ["SpiTransport<B, C, I, D>::writing with \\(\\)", "Chip<B, C, I, D>::fill -> .* with Ok",
     "replace && with \\|\\| in SpiTransport<B, C, I, D>::writing", "replace \\+= with \\*= in Chip<B, C, I, D>::next",
     "format_named", "defmt::Format for", "crates/bluenrg2/.*Vec::leak",
-    "replace ble::Lines<N>::put -> bool with true", "replace \\| with \\^ in Writer<'_>::message", "replace [<>] with [<>]= in Climb::step",
+    "replace ble::Lines<N>::put -> bool with true", "replace \\| with \\^ in Writer<'_>::message", "replace \\| with \\^ in CharDecl::properties", "replace [<>] with [<>]= in Climb::step",
     "replace \\+ with \\* in edge", "replace > with >= in layout", "in Placed::draw",
     "replace > with >= in lit_rune", "replace <= with > in owed_tick", "replace owed_tick -> .* with Some"]

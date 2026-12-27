@@ -13,7 +13,7 @@ mod schedule;
 mod time;
 
 pub use event::{AdvReport, Anchor, ChipInfo, Fault, LinkStatus, Lost, PairingEvent, PairingStep, RadioEvent, Reason, ResetCause, Snapshot};
-pub use gatt::{AttRef, CharDecl, CharRef, Permission, Props, ServerAttr, ServerTable, ServiceDecl, ServiceRef};
+pub use gatt::{AttRef, CharDecl, CharRef, Permission, Props, ServerAttr, ServerTable, ServiceDecl, ServiceRef, Write, Writes};
 pub use op::{BondOp, Cccd, Digits, DiscoverWhat, Failure, FailureKind, Op, OpKind, Outcome, Refusal, SixDigits};
 pub use schedule::{
     Activities, Admitted, Capabilities, CentralSlot, Change, Exclusion, GattLimits, ParamAnswer, RoleSet, SchedKind, Schedule,

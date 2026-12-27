@@ -23,22 +23,17 @@ pub struct CharRef {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ServerAttr(pub u8);
 
-/// Characteristic properties (Core Vol 3 Part G §3.3.1.1).
+/// Characteristic properties (Core Vol 3 Part G §3.3.1.1) other than the writes, which [`Write`]
+/// declares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Props(u8);
 
 impl Props {
+    pub const NONE: Self = Self(0);
+    /// Anyone may read it.
     pub const READ: Self = Self(0x02);
-    pub const WRITE_WITHOUT_RESPONSE: Self = Self(0x04);
-    pub const WRITE: Self = Self(0x08);
     pub const NOTIFY: Self = Self(0x10);
     pub const INDICATE: Self = Self(0x20);
-
-    /// As a declaration carries them.
-    #[must_use]
-    pub const fn bits(self) -> u8 {
-        self.0
-    }
 
     #[must_use]
     pub const fn with(self, other: Self) -> Self {
@@ -51,7 +46,24 @@ impl Props {
     }
 }
 
-/// What a peer must have done before it may read or write a characteristic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Writes {
+    WithResponse,
+    WithoutResponse,
+    Both,
+}
+
+impl Writes {
+    const fn bits(self) -> u8 {
+        match self {
+            Self::WithResponse => 0x08,
+            Self::WithoutResponse => 0x04,
+            Self::Both => 0x0C,
+        }
+    }
+}
+
+/// What a peer must have done before it may write a characteristic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Permission {
     Open,
@@ -60,14 +72,32 @@ pub enum Permission {
     Authenticated,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Write {
+    pub writes: Writes,
+    pub permission: Permission,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CharDecl {
     pub uuid: BluetoothUuid,
     pub props: Props,
-    pub permission: Permission,
+    /// `None` for one no peer may write.
+    pub write: Option<Write>,
     pub max_len: u16,
     /// What it holds from the start; empty for none.
     pub value: &'static [u8],
+}
+
+impl CharDecl {
+    /// Its properties as its declaration carries them.
+    #[must_use]
+    pub const fn properties(&self) -> u8 {
+        match self.write {
+            Some(w) => self.props.0 | w.writes.bits(),
+            None => self.props.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
