@@ -1446,13 +1446,14 @@ impl Watch {
 
     fn drive(&mut self, at: u64) {
         use wrist_ble::{BondOp, Op, OpId, OpKind, Outcome, RadioEvent};
-        use wrist_bluenrg2::commands::{command_for, name_on_air, resolving};
+        use wrist_bluenrg2::commands::{command_for, data_on_air, resolving, Name};
+        const NAME: Name = Name::new(b"UNA").unwrap();
         while let Some(op) = self.shadow.issue() {
             if op == Op::Bonds(BondOp::Resolve) {
                 let bonds = self.bonds;
                 resolving(&bonds).for_each(|(_, c)| self.command(at, &c));
             } else {
-                self.command(at, &command_for(&op, b"UNA", &self.translator).unwrap());
+                self.command(at, &command_for(&op, NAME, &self.translator).unwrap());
             }
             self.ids += 1;
             let id = OpId(self.ids);
@@ -1461,7 +1462,7 @@ impl Watch {
                 self.shadow.reported(wrist_ble::Instant(at), RadioEvent::Done(id, Ok(Outcome::Done)));
             }
             if matches!(op, Op::Advertise(Some(a)) if a.filters()) {
-                self.command(at, &name_on_air(b"UNA").unwrap());
+                self.command(at, &data_on_air(NAME));
             }
         }
     }

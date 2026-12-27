@@ -1,5 +1,5 @@
 //! The watch's GATT server: Device Information, the console in the Nordic UART Service's shape,
-//! the battery, and the current time.
+//! the battery, the current time, and the sync service.
 
 use gatt_values::current_time::{self, CurrentTime, Invalid, LocalTimeInformation};
 use gatt_values::battery;
@@ -91,12 +91,28 @@ const fn time_char(uuid: u16, max_len: u16) -> CharDecl {
     }
 }
 
+/// The service a phone finds the watch by and syncs over.
+pub const SYNC: ServiceDecl = ServiceDecl {
+    name: "sync",
+    uuid: BluetoothUuid::from_u128(wrist_sync_proto::SERVICE),
+    chars: &[
+        CharDecl {
+            uuid: BluetoothUuid::from_u128(wrist_sync_proto::CONTROL),
+            props: Props::NONE,
+            write: Some(Write { writes: Writes::Both, permission: Permission::Authenticated, check: Check::After }),
+            max_len: CONSOLE_MAX_LEN,
+            value: &[],
+        },
+        CharDecl { uuid: BluetoothUuid::from_u128(wrist_sync_proto::EVENTS), props: Props::NOTIFY, write: None, max_len: CONSOLE_MAX_LEN, value: &[] },
+    ],
+};
+
 /// The watch's services, in the order the driver adds them, with `device_information`'s
 /// characteristics. A service added later goes last, so that the handles a central has cached
 /// for the others stay theirs.
 #[must_use]
-pub const fn services(device_information: &'static [CharDecl; 3]) -> [ServiceDecl; 4] {
-    [ServiceDecl { name: "Device Information", uuid: DEVICE_INFORMATION, chars: device_information }, CONSOLE, BATTERY, CURRENT_TIME]
+pub const fn services(device_information: &'static [CharDecl; 3]) -> [ServiceDecl; 5] {
+    [ServiceDecl { name: "Device Information", uuid: DEVICE_INFORMATION, chars: device_information }, CONSOLE, BATTERY, CURRENT_TIME, SYNC]
 }
 
 /// The characteristics in the table [`services`] gives.
@@ -105,6 +121,8 @@ pub const TX: ServerAttr = ServerAttr(4);
 pub const BATTERY_LEVEL: ServerAttr = ServerAttr(5);
 pub const CURRENT_TIME_VALUE: ServerAttr = ServerAttr(6);
 pub const LOCAL_TIME: ServerAttr = ServerAttr(7);
+pub const CONTROL: ServerAttr = ServerAttr(8);
+pub const EVENTS: ServerAttr = ServerAttr(9);
 
 /// What a peer's write to the current time asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

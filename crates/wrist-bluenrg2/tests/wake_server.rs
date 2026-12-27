@@ -13,7 +13,7 @@ use wrist_bluenrg2::wake::ble::Transfer;
 use wrist_bluenrg2::INFO;
 
 static DIS: [CharDecl; 3] = device_information(b"0123456789ab");
-static SERVICES: [ServiceDecl; 4] = services(&DIS);
+static SERVICES: [ServiceDecl; 5] = services(&DIS);
 
 #[test]
 fn rx_and_tx_are_the_consoles_characteristics_in_the_table() {
@@ -74,7 +74,7 @@ fn the_console_is_used_by_writing_rx_or_subscribing_to_tx_and_not_by_the_battery
 
 #[test]
 fn each_service_has_the_name_a_failed_start_gives_it() {
-    assert_eq!(SERVICES.map(|s| s.name), ["Device Information", "console", "battery", "current time"]);
+    assert_eq!(SERVICES.map(|s| s.name), ["Device Information", "console", "battery", "current time", "sync"]);
 }
 
 const BOOTED: &[u8] = &[0x04, 0xFF, 0x03, 0x01, 0x00, 0x01];
