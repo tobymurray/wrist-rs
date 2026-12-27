@@ -5,7 +5,7 @@ use wrist_workout::record::Kind;
 use wrist_workout::record::Plan;
 use wrist_workout::rowing::Distance;
 use wrist_workout::sample::{Rower, Sample};
-use wrist_workout::{Channels, DropUnarchived, Log};
+use wrist_workout::{Channels, Log};
 
 /// What indoor rowing records each second.
 fn rowing() -> Channels {
@@ -18,7 +18,7 @@ fn row(heart_rate: Option<u8>, rower: Rower) -> Sample {
 
 #[test]
 fn cardio_and_rowing_share_one_log_and_export_after_remount() {
-    let (mut log, _) = Log::mount(FakeFlash::new(4, 1), DropUnarchived::Refuse).unwrap();
+    let (mut log, _) = Log::mount(FakeFlash::new(4, 1)).unwrap();
     let mut previous_room = log.headroom();
     let kinds = [Kind::Cardio, Kind::Rowing, Kind::Cardio];
     let mut ids = Vec::new();
@@ -36,7 +36,7 @@ fn cardio_and_rowing_share_one_log_and_export_after_remount() {
         ids.push(id);
     }
     assert_eq!(ids, [1, 2, 3]);
-    let (mut log, _) = Log::mount(log.into_inner(), DropUnarchived::Refuse).unwrap();
+    let (mut log, _) = Log::mount(log.into_inner()).unwrap();
     for (id, expected) in ids.into_iter().zip(["training", "rowing", "training"]) {
         let bytes =
             write_fit(log.flash(), id, &FitOptions::new(Creator::una_watch(60)), Bytes::default())
@@ -122,7 +122,7 @@ impl Sink for Bytes {
 
 #[test]
 fn a_rowing_activity_survives_remount_and_exports_as_indoor_rowing() {
-    let (mut log, _) = Log::mount(FakeFlash::new(4, 1), DropUnarchived::Refuse).unwrap();
+    let (mut log, _) = Log::mount(FakeFlash::new(4, 1)).unwrap();
     let id = log.start(Plan::from(Kind::Rowing).start(1_764_590_400, Some(-20))).unwrap();
     let moving = Rower {
         distance_cm: Some(11780),
@@ -136,7 +136,7 @@ fn a_rowing_activity_survives_remount_and_exports_as_indoor_rowing() {
     let idle = Rower { speed_mm_s: Some(0), watts: Some(0), strokes_min: Some(0), ..moving };
     log.record(2, row(None, idle)).unwrap();
     log.stop(3).unwrap();
-    let (mut log, _) = Log::mount(log.into_inner(), DropUnarchived::Refuse).unwrap();
+    let (mut log, _) = Log::mount(log.into_inner()).unwrap();
     let output =
         write_fit(log.flash(), id, &FitOptions::new(Creator::una_watch(60)), Bytes::default())
             .unwrap()

@@ -663,7 +663,6 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
     let mut line = Line::new();
     let font = if locale.message(&mut line, title).is_ok() && fits(&faces.words, TITLE, &line) { faces.words } else { faces.id };
     b.at(font, TITLE, |l| locale.message(l, title));
-    let keeps_unarchived = w.title.keeps_unarchived();
     // While recording the symbol alone says what the strap is doing, as on the face.
     let heart = |state: Option<Msg>| {
         move |l: &mut Line| match (w.bpm, state, rower) {
@@ -700,19 +699,17 @@ pub fn compose_workout(w: &Workout, locale: &Locale, faces: &Faces) -> (Glass, S
                         Refusal::Clock => Msg::WorkoutSetClock,
                         Refusal::Rower(state) => rower_hint(state),
                         Refusal::Log => Msg::WorkoutLogFailed,
-                        Refusal::Unarchived => Msg::WorkoutUploadFirst,
                     })
                 }),
             });
         }
         Recording::Warning { left } => {
             b.at(faces.words, WORKOUT_STOP, |l| match left {
-                0 if keeps_unarchived => locale.message(l, Msg::WorkoutRowingRoomLow),
                 0 => locale.message(l, Msg::WorkoutRoomNone),
                 n => locale.message(l, Msg::WorkoutRoomFor { n }),
             });
             b.wrapped(faces.id, WORKOUT_ANSWER, |l| {
-                l.tinted(Tint::Amber, |l| locale.message(l, if keeps_unarchived { Msg::WorkoutRowingStopsWhenFull } else if left == 0 { Msg::WorkoutOldestNotUploadedLost } else { Msg::WorkoutOldestLost }))
+                l.tinted(Tint::Amber, |l| locale.message(l, if left == 0 { Msg::WorkoutOldestNotUploadedLost } else { Msg::WorkoutOldestLost }))
             });
             b.at(faces.id, WORKOUT_HOLD, |l| locale.message(l, Msg::WorkoutSelectStartsAnyway));
         }

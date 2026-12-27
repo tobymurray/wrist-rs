@@ -12,9 +12,7 @@ use rustyfit::profile::{mesgdef, typedef};
 use wrist_workout::fake::FakeFlash;
 use wrist_workout::fit::{fit_size, write_fit, Anchor, Creator, FitOptions, RenderError};
 use wrist_workout::record::{Kind, Plan};
-use wrist_workout::{Channels, DropUnarchived, Error, Flash, Log, Start, Summary};
-
-const ALLOW: DropUnarchived = DropUnarchived::Allow;
+use wrist_workout::{Channels, Error, Flash, Log, Start, Summary};
 
 const START_UTC: u32 = 1_764_590_400;
 const PRODUCT: u16 = 1;
@@ -124,7 +122,7 @@ fn of_kind<'a>(recs: &'a [FitDataRecord], kind: &str) -> Vec<BTreeMap<String, &'
 
 #[test]
 fn a_volleyball_recording_has_a_volleyball_fit_session() {
-    let (mut log, _) = Log::mount(FakeFlash::new(4, 7), ALLOW).unwrap();
+    let (mut log, _) = Log::mount(FakeFlash::new(4, 7)).unwrap();
     let id = log.start(Plan::from(Kind::Volleyball).start(START_UTC, None)).unwrap();
     log.heart_rate(0, Some(125)).unwrap();
     log.stop(1).unwrap();
@@ -241,7 +239,7 @@ fn check(bytes: &[u8], w: &Want, s: &Summary, anchor: i64) {
 
 #[test]
 fn a_stored_workout_renders_and_reads_back() {
-    let mut log = Log::mount(FakeFlash::new(4, 1), ALLOW).unwrap().0;
+    let mut log = Log::mount(FakeFlash::new(4, 1)).unwrap().0;
     let (id, w) = record(&mut log, Some(-20));
     let s = log.find(id).unwrap();
     for compressed in [false, true] {
@@ -261,14 +259,14 @@ fn a_stored_workout_renders_and_reads_back() {
 
 #[test]
 fn a_workout_closed_after_a_reset_renders() {
-    let mut log = Log::mount(FakeFlash::new(2, 1), ALLOW).unwrap().0;
+    let mut log = Log::mount(FakeFlash::new(2, 1)).unwrap().0;
     let id = log.start(start(None)).unwrap();
     for t in 0..100 {
         log.heart_rate(t, Some(120)).unwrap();
     }
     log.pause(100).unwrap();
     // A reset: the log is dropped and mounted again.
-    let mut log = Log::mount(log.into_inner(), ALLOW).unwrap().0;
+    let mut log = Log::mount(log.into_inner()).unwrap().0;
     let s = log.find(id).unwrap();
     assert_eq!(
         (s.ending, s.duration, s.timer),
@@ -283,7 +281,7 @@ fn a_workout_closed_after_a_reset_renders() {
 
 #[test]
 fn refusals() {
-    let mut log = Log::mount(FakeFlash::new(2, 1), ALLOW).unwrap().0;
+    let mut log = Log::mount(FakeFlash::new(2, 1)).unwrap().0;
     let o = FitOptions::new(CREATOR);
     assert_eq!(fit_size(log.flash(), 1, &o), Err(RenderError::NotFound));
     let id = log.start(Start { utc: 0, ..start(None) }).unwrap();
@@ -297,7 +295,7 @@ fn refusals() {
 
 #[test]
 fn laps_stop_where_one_session_can_hold_them() {
-    let mut log = Log::mount(FakeFlash::new(10, 1), ALLOW).unwrap().0;
+    let mut log = Log::mount(FakeFlash::new(10, 1)).unwrap().0;
     let id = log.start(start(None)).unwrap();
     let last = u32::from(LAPS_MAX - 1);
     for t in 1..=last {
@@ -316,7 +314,7 @@ fn laps_stop_where_one_session_can_hold_them() {
 
 #[test]
 fn times_stop_where_fit_durations_do() {
-    let mut log = Log::mount(FakeFlash::new(2, 1), ALLOW).unwrap().0;
+    let mut log = Log::mount(FakeFlash::new(2, 1)).unwrap().0;
     let o = FitOptions::new(CREATOR);
     let id = log.start(start(None)).unwrap();
     log.heart_rate(0, Some(90)).unwrap();
@@ -350,7 +348,7 @@ proptest! {
     fn any_workout_renders(
         steps in prop::collection::vec((0u8..6, 0u16..400, any::<u8>()), 1..40),
     ) {
-        let mut log = Log::mount(FakeFlash::new(3, 1), ALLOW).unwrap().0;
+        let mut log = Log::mount(FakeFlash::new(3, 1)).unwrap().0;
         let id = log.start(start(Some(4))).unwrap();
         let (mut t, mut running, mut records) = (0u32, true, Vec::new());
         for (op, n, bpm) in steps {
@@ -409,7 +407,7 @@ fn unknown_channels_are_not_rendered() {
     *f.raw(0, 1).unwrap() = Entry::Activity(header).encode();
     // Quad-word 2 is the mark's.
     *f.raw(0, 3).unwrap() = Entry::Samples { elapsed: 0, count: 4, bytes: [1; 10] }.encode();
-    let mut log = Log::mount(f, ALLOW).unwrap().0;
+    let mut log = Log::mount(f).unwrap().0;
     let s = log.find(1).unwrap();
     assert!(!s.readable());
     assert_eq!(s.duration, 4, "its seconds still count");
