@@ -17,12 +17,14 @@ use embassy_sync::mutex::{MappedMutexGuard, Mutex, MutexGuard};
 use embassy_sync::signal::Signal;
 use embassy_sync::waitqueue::AtomicWaker;
 use embassy_time::{Duration, Instant, Timer};
-use wrist_disk::area::{describe, Run, RUNS, USR};
+use wrist_archive::{look, Found};
+use wrist_disk::area::{describe, Run, ARCHIVE, RUNS, USR};
 use wrist_disk::command::{Answer, Command, Move};
 use wrist_disk::ident::{Cid, ExtCsd};
 use wrist_disk::Sector;
 use wrist_logic::maybe::Maybe;
 
+use crate::archive::{self, Area};
 use crate::uart::Uart;
 
 /// MSIK, the kernel clock through ICLK (`main::rcc_config`): under the 26 MHz of a card whose
@@ -59,6 +61,7 @@ pub enum Error {
     DataStuck,
     NoClock,
     Range,
+    ReadOnly,
 }
 
 static WAKER: AtomicWaker = AtomicWaker::new();
@@ -478,8 +481,16 @@ async fn report(uart: Uart) -> Result<(), Error> {
     let mut buf = [Sector::ZERO; 8];
     for run in RUNS {
         read(run, 0, &mut buf[..1]).await?;
+        let holds = if run == ARCHIVE {
+            match look(&mut Area, run.first, run.sectors).await? {
+                Found::Other => describe(&buf[0]),
+                found => archive::words(&found),
+            }
+        } else {
+            describe(&buf[0])
+        };
         let mut out = uart.lines();
-        let _ = write!(out, "[disk]   {} from {} for {}: {}", run.name, run.first, run.sectors, describe(&buf[0]));
+        let _ = write!(out, "[disk]   {} from {} for {}: {}", run.name, run.first, run.sectors, holds);
         out.write_line("");
     }
     let start = Instant::now();

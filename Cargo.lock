@@ -2393,6 +2393,7 @@ dependencies = [
 name = "wrist-logic"
 version = "0.0.0"
 dependencies = [
+ "embassy-futures",
  "embedded-hal 1.0.0",
  "proptest",
  "wrist-ble",
