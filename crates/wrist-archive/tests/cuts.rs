@@ -6,13 +6,15 @@
 
 mod common;
 
-use common::{claim, keep, list};
+use common::{claim, keep, list, Workout as _};
 use embassy_futures::block_on;
 use wrist_archive::fake::{FakeCard, Fault, Tear};
 use wrist_archive::{
-    Archive, AreaId, Error, Facts, Holds, Identity, New, Record, Sector, Shape, SECTOR,
+    Archive, AreaId, Error, Facts, Holds, New, Raw, Record, Sector, Shape, SECTOR,
 };
 use wrist_flash::plan::crc32;
+use wrist_workout::format::Channels;
+use wrist_workout::Header;
 
 const PLACE: u32 = 409_600;
 const AREA: AreaId = AreaId([3; 16]);
@@ -34,7 +36,7 @@ fn claimed() -> FakeCard {
 }
 
 fn try_mount(card: FakeCard) -> Result<Fake, Error<Fault>> {
-    block_on(Archive::mount(card, PLACE, shape().sectors()))
+    common::mount(card, PLACE, shape().sectors())
 }
 
 fn mount(card: FakeCard) -> Fake {
@@ -57,20 +59,19 @@ fn made(id: u32) -> Made {
             .collect::<Vec<u8>>()
     };
     let (fit, raw) = (bytes(fit, 0), bytes(raw, 0x55));
-    let identity = Identity {
+    let header = Header {
         id,
         start_utc: 1_790_000_000 + id,
         zone_quarters: None,
         sport: 10,
         sub_sport: 26,
-        channels: 1,
+        channels: Channels::from_bits(1),
     };
     let new = New {
-        identity,
+        header,
         facts: Facts { duration: id * 3, laps: 1, heart_rate: None },
         fit_len: fit.len() as u32,
-        raw_len: raw.len() as u32,
-        raw_crc: crc32(&raw),
+        raw: Raw { len: raw.len() as u32, crc: crc32(&raw) },
     };
     Made { new, fit, raw }
 }
@@ -90,25 +91,25 @@ fn held(a: &mut Fake) -> Vec<Record> {
 }
 
 fn part(a: &mut Fake, r: &Record, raw: bool) -> Vec<u8> {
-    let len = if raw { r.commit.raw_len } else { r.commit.fit_len } as usize;
+    let len = if raw { r.raw().len } else { r.len } as usize;
     let mut out = vec![Sector::ZERO; len.div_ceil(SECTOR)];
     block_on(a.read(r, raw, 0, &mut out)).unwrap();
     out.iter().flat_map(|s| s.0).take(len).collect()
 }
 
 fn whole(a: &mut Fake, r: &Record) -> bool {
-    let m = made(r.identity.id);
-    r.identity == m.new.identity && part(a, r, false) == m.fit && part(a, r, true) == m.raw
+    let m = made(r.header().id);
+    r.header() == m.new.header && part(a, r, false) == m.fit && part(a, r, true) == m.raw
 }
 
 /// The activities held, each whole and in order.
 fn check(a: &mut Fake) -> Vec<u32> {
     let all = held(a);
     for r in &all {
-        assert!(whole(a, r), "record {} is workout {}'s", r.seq, r.identity.id);
+        assert!(whole(a, r), "record {} is workout {}'s", r.seq, r.header().id);
     }
     assert!(all.windows(2).all(|w| w[0].seq < w[1].seq));
-    all.iter().map(|r| r.identity.id).collect()
+    all.iter().map(|r| r.header().id).collect()
 }
 
 /// An archive of workouts 1 to `n`, and the workouts it then holds.
@@ -136,7 +137,7 @@ fn check_cut(a: &mut Fake, before: &[u32], id: u32, may_hold: bool, what: &str) 
     let kept: Vec<u32> = ids.iter().copied().filter(|&held| held != id).collect();
     assert!(before.ends_with(&kept), "{what}: {before:?} became {ids:?}");
     let new = made(id).new;
-    let there = match block_on(a.holds(&new.identity, new.raw_len, new.raw_crc)).unwrap() {
+    let there = match common::holds(a, new.header, new.raw).unwrap() {
         Holds::Record(_) => true,
         Holds::Unread(_) => {
             assert!(may_hold, "{what}: finished before its commit was written");
@@ -312,7 +313,7 @@ fn places(n: u32) -> Vec<(u32, std::ops::Range<u32>, std::ops::Range<u32>)> {
     (1..=n)
         .map(|id| {
             let m = made(id);
-            let units = m.new.fit_len.div_ceil(4096) + m.new.raw_len.div_ceil(4096);
+            let units = m.new.fit_len.div_ceil(4096) + m.new.raw.len.div_ceil(4096);
             let start = if end + units <= UNITS { end } else { 0 };
             end = start + units;
             let slot = INDEX + id % SLOTS * 4;
@@ -359,11 +360,11 @@ fn a_cut_that_spoils_neighbours_harms_only_the_records_in_the_groups_written() {
                     let after = held(&mut a);
                     for r in &after {
                         let is_whole = whole(&mut a, r);
-                        let id = r.identity.id;
+                        let id = r.header().id;
                         assert!(is_whole || data_near(id), "{what}: {} reads wrong", r.seq);
                         harmed[1] += u32::from(!is_whole);
                     }
-                    let ids: Vec<u32> = after.iter().map(|r| r.identity.id).collect();
+                    let ids: Vec<u32> = after.iter().map(|r| r.header().id).collect();
                     assert!(ids.iter().all(|id| before.contains(id)), "{what}: {ids:?}");
                     let far = |ids: &[u32]| -> Vec<u32> {
                         ids.iter()
@@ -380,7 +381,7 @@ fn a_cut_that_spoils_neighbours_harms_only_the_records_in_the_groups_written() {
                         before.iter().filter(|&&b| b > oldest && !ids.contains(&b)).count() as u32;
                     append(&mut a, &made(id)).unwrap();
                     let mut a = mount(a.into_inner());
-                    assert_eq!(held(&mut a).last().map(|r| r.identity.id), Some(id), "{what}");
+                    assert_eq!(held(&mut a).last().map(|r| r.header().id), Some(id), "{what}");
                 }
             }
         }
@@ -427,10 +428,10 @@ fn a_cache_that_forgets_harms_only_records_begun_or_let_go_while_it_held_them() 
             let listed = held(&mut a);
             for r in &listed {
                 let is_whole = whole(&mut a, r);
-                assert!(is_whole || in_doubt(r.identity.id), "{what}: {} reads wrong", r.seq);
+                assert!(is_whole || in_doubt(r.header().id), "{what}: {} reads wrong", r.seq);
                 harmed[1] += u32::from(!is_whole);
             }
-            let ids: Vec<u32> = listed.iter().map(|r| r.identity.id).collect();
+            let ids: Vec<u32> = listed.iter().map(|r| r.header().id).collect();
             for id in before.iter().filter(|&&id| !in_doubt(id)) {
                 assert!(ids.contains(id), "{what}: {id} went from {before:?}, leaving {ids:?}");
             }
@@ -438,7 +439,7 @@ fn a_cache_that_forgets_harms_only_records_begun_or_let_go_while_it_held_them() 
             let next = appended + 3;
             append(&mut a, &made(next)).unwrap();
             let mut a = mount(a.into_inner());
-            assert_eq!(held(&mut a).last().map(|r| r.identity.id), Some(next), "{what}");
+            assert_eq!(held(&mut a).last().map(|r| r.header().id), Some(next), "{what}");
         }
     }
     assert!(harmed[0] > 0 && harmed[1] > 0, "the cache loses records: {harmed:?}");

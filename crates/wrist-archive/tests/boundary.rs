@@ -9,13 +9,11 @@ mod common;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
-use common::claim;
+use common::{claim, Workout as _};
 use embassy_futures::block_on;
 use fit_encoder::VecSink;
-use wrist_archive::fake::{FakeCard, Fault, Tear};
-use wrist_archive::{
-    keep, pass, Archive, AreaId, Card, Error, Identity, NotKept, Record, Sector, Shape,
-};
+use wrist_archive::fake::{Alone, FakeCard, Fault, Tear};
+use wrist_archive::{keep, pass, Archive, AreaId, Card, Error, NotKept, Record, Sector, Shape};
 use wrist_workout::fake::{FakeFlash, Tear as FlashTear};
 use wrist_workout::fit::{write_fit, Creator, FitOptions};
 use wrist_workout::format::{Channels, Entry, Quad};
@@ -127,17 +125,6 @@ fn quads_of(flash: &mut Shared, s: &Summary) -> Option<Vec<u8>> {
         },
     ));
     there.is_ok().then_some(quads)
-}
-
-fn identity(h: &Header) -> Identity {
-    Identity {
-        id: h.id,
-        start_utc: h.start_utc,
-        zone_quarters: h.zone_quarters,
-        sport: h.sport,
-        sub_sport: h.sub_sport,
-        channels: h.channels.bits(),
-    }
 }
 
 /// The recorder task and its log.
@@ -365,7 +352,7 @@ impl Watch {
 
     fn hold(&mut self) -> Result<&mut Archive<Hooked>, Error<Fault>> {
         if self.mounted.is_none() {
-            let mounted = block_on(Archive::mount(self.card.clone(), PLACE, shape().sectors()))?;
+            let mounted = (common::mount(self.card.clone(), PLACE, shape().sectors()))?;
             self.mounted = Some(mounted);
         }
         Ok(self.mounted.as_mut().unwrap())
@@ -389,7 +376,14 @@ impl Watch {
         // The archive may be another task's for now.
         tick();
         let archive = self.hold()?;
-        block_on(keep(archive, &mut flash, s, &FIT, &mut [Sector::ZERO; 8], async || tick()))
+        block_on(keep(
+            &Alone::new(archive),
+            &mut flash,
+            s,
+            &FIT,
+            &mut [Sector::ZERO; 8],
+            async || tick(),
+        ))
     }
 
     /// `keep::all`: one pass over the log, or the error of a card that was away or lost its power.
@@ -415,7 +409,7 @@ impl Watch {
             },
         ));
         if let Some(Put { kept: Err(NotKept::Archive(e @ Error::Card(_))), .. }) = puts.last() {
-            assert!(again, "it is tried again");
+            assert!(again.later, "it is tried again");
             return Err(*e);
         }
         self.unmended = mended.err();
@@ -440,7 +434,7 @@ impl Watch {
         // One whose commit a cut spoiled does not read until its workout is kept again.
         for r in common::list(a).0 {
             let mut part = |raw: bool| {
-                let len = if raw { r.commit.raw_len } else { r.commit.fit_len } as usize;
+                let len = if raw { r.raw().len } else { r.len } as usize;
                 let mut out = vec![Sector::ZERO; len.div_ceil(512)];
                 block_on(a.read(&r, raw, 0, &mut out)).unwrap();
                 out.iter().flat_map(|s| s.0).take(len).collect::<Vec<u8>>()
@@ -466,15 +460,15 @@ impl Watch {
         let mut flash = self.flash.clone();
         let mut rec = self.rec();
         for (r, fit, quads) in &records {
-            let of = rec.truth.iter().find(|t| identity(&t.header) == r.identity);
+            let of = rec.truth.iter().find(|t| t.header == r.header());
             let of = of.unwrap_or_else(|| panic!("record {} is of no workout", r.seq));
-            assert!(fit == of.fit(), "record {} is not workout {}'s file", r.seq, r.identity.id);
-            assert!(*quads == of.quads, "record {} is not workout {}'s log", r.seq, r.identity.id);
+            assert!(fit == of.fit(), "record {} is not workout {}'s file", r.seq, r.header().id);
+            assert!(*quads == of.quads, "record {} is not workout {}'s log", r.seq, r.header().id);
         }
-        let mut starts: Vec<u32> = records.iter().map(|(r, ..)| r.identity.start_utc).collect();
+        let mut starts: Vec<u32> = records.iter().map(|(r, ..)| r.header().start_utc).collect();
         starts.dedup();
         assert_eq!(starts.len(), records.len(), "a workout is in the archive twice");
-        let held = |h: &Header| records.iter().any(|(r, ..)| r.identity == identity(h));
+        let held = |h: &Header| records.iter().any(|(r, ..)| r.header() == *h);
         for s in &listed {
             let of = rec.truth.iter().find(|t| t.header == s.header);
             let given_up = of.is_some_and(|t| t.given_up);
@@ -1030,7 +1024,7 @@ fn a_workout_with_a_number_the_archive_has_seen_is_kept_as_its_own() {
     let rec = w.rec();
     assert_eq!(records.len(), 3);
     for ((r, fit, quads), of) in records.iter().zip(&rec.truth) {
-        assert_eq!(r.identity, identity(&of.header));
+        assert_eq!(r.header(), of.header);
         assert!(*quads == of.quads && fit == of.fit(), "record {}", r.seq);
     }
     assert_eq!(rec.truth[1].header, rec.truth[2].header);
