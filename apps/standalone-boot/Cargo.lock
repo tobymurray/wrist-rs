@@ -926,6 +926,7 @@ dependencies = [
  "wrist-ble",
  "wrist-bluenrg2",
  "wrist-board",
+ "wrist-disk",
  "wrist-display",
  "wrist-flash",
  "wrist-logic",
@@ -1149,6 +1150,10 @@ dependencies = [
 
 [[package]]
 name = "wrist-board"
+version = "0.0.0"
+
+[[package]]
+name = "wrist-disk"
 version = "0.0.0"
 
 [[package]]

@@ -7,8 +7,7 @@
 use crate::archive::{Error, Found};
 use crate::card::{Card, Sector, Unit};
 use crate::sector::{
-    crc_of, decode, encode, is_blank, superblock, AreaId, Committed, Entry, Identity, Intent, Read,
-    Run,
+    crc_of, decode, encode, superblock, AreaId, Committed, Entry, Identity, Intent, Read, Run,
 };
 use crate::shape::{units_of, Shape, INDEX, SUPERBLOCKS, UNIT_SECTORS};
 
@@ -99,7 +98,7 @@ pub(crate) async fn survey<C: Card>(
             (Err(None), _) if at == SUPERBLOCKS[0] && foreign(&s) => return Ok(none),
             _ => spoiled = Some(at),
         }
-        blank &= is_blank(&s);
+        blank &= s.is_blank();
     }
     Ok(match (version, ours) {
         (Some(v), _) => Survey { found: Found::Version(v), ..none },
@@ -118,7 +117,7 @@ pub(crate) async fn survey<C: Card>(
 /// Whether all that reads beside the area's first sector is blank, as a claim leaves it.
 async fn alone<C: Card>(card: &mut C) -> Result<bool, C::Error> {
     for at in BESIDE {
-        if read_or_dead(card, at, &SUPERBLOCKS).await?.is_some_and(|s| !is_blank(&s)) {
+        if read_or_dead(card, at, &SUPERBLOCKS).await?.is_some_and(|s| !s.is_blank()) {
             return Ok(false);
         }
     }
@@ -143,7 +142,7 @@ pub(crate) async fn claim<C: Card>(
     // must take a write before the rest goes: what one kept could be believed again later.
     for at in [SUPERBLOCKS[1], SUPERBLOCKS[0]] {
         let mut held = [Sector::ZERO];
-        if card.read(at, &mut held).await.is_err() || !held.iter().all(is_blank) {
+        if card.read(at, &mut held).await.is_err() || !held.iter().all(Sector::is_blank) {
             put(card, at, &Sector::ZERO).await?;
         }
     }
@@ -168,11 +167,11 @@ async fn wipe<C: Card>(
         let n = end.saturating_sub(at).min(UNIT_SECTORS);
         let part =
             usize::try_from(n).ok().and_then(|n| unit.get_mut(..n)).ok_or(Error::TooLarge)?;
-        if card.read(at, part).await.is_err() || !part.iter().all(is_blank) {
+        if card.read(at, part).await.is_err() || !part.iter().all(Sector::is_blank) {
             part.fill(Sector::ZERO);
             // Whether that failed, what is there now says.
             let _ = card.write(at, part).await;
-            if card.read(at, part).await.is_err() || !part.iter().all(is_blank) {
+            if card.read(at, part).await.is_err() || !part.iter().all(Sector::is_blank) {
                 for at in at..at.saturating_add(n) {
                     put_or_dead(card, at, &Sector::ZERO).await?;
                 }
