@@ -128,3 +128,11 @@ fn offsets_of_zero_and_west_of_utc() {
     assert!(wake(&mut zone, &mut local));
     assert_eq!(civil_of_seconds(local), parse_civil("2027-03-28 02:00:00").unwrap());
 }
+
+#[test]
+fn a_fixed_zone_is_any_offset_a_zone_can_have_with_no_change() {
+    assert_eq!(Zone::fixed(-14 * 60), Some(Zone { offset: -14 * 60, next: [None, None] }));
+    assert_eq!(Zone::fixed(14 * 60).map(|z| z.offset), Some(14 * 60));
+    assert_eq!(Zone::fixed(14 * 60 + 1), None);
+    assert_eq!(Zone::fixed(-14 * 60 - 1), None);
+}

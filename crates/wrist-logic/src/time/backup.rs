@@ -26,7 +26,7 @@ const RADIO: u32 = 1 << 6;
 /// What [`FLAGS`] holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flags {
-    /// 0 for no record, 1 the host, 2 GPS.
+    /// 0 for no record, else the firmware's `rtc::Source`.
     pub source: u8,
     /// The Bluetooth radio was last chosen on.
     pub radio: bool,
