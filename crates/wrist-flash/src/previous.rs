@@ -2,6 +2,7 @@
 
 use crate::layout::bank2;
 use crate::plan::PAGE_SIZE;
+use crate::staging::Staged;
 use crate::vectors::Target;
 
 pub const DFU_BASE: u32 = bank2::DFU.base();
@@ -57,31 +58,28 @@ pub fn used_after(used: usize, at: usize, piece: &[u8]) -> usize {
 ///
 /// # Errors
 /// [`Refusal::NotReplaced`] when it does not start with an application's vector table.
-pub fn image_in(slot: &[u8], used: usize) -> Result<&[u8], Refusal> {
-    let image = &slot[..used];
-    if !Target::Application.accepts(image) {
-        return Err(Refusal::NotReplaced);
-    }
-    Ok(image)
-}
-
-/// The slot cut to the running image's length: the same build's bytes if it is one, whatever
-/// follows them.
-#[must_use]
-pub fn at_running_len(slot: &[u8], running: usize) -> &[u8] {
-    slot.get(..running).unwrap_or_default()
+pub fn image_in(slot: Staged, used: usize) -> Result<Staged, Refusal> {
+    slot.first(used).filter(|image| Target::Application.accepts(image.head())).ok_or(Refusal::NotReplaced)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::staging::HEAD;
     use crate::vectors::SP_MAX;
 
     fn previous_image<'a>(dfu: &'a [u8], active: &[u8]) -> Result<&'a [u8], Refusal> {
         replaced(&dfu[..PAGE_SIZE], active)?;
         let slot = &dfu[PAGE_SIZE..];
         let used = slot.chunks(4096).enumerate().fold(0, |used, (i, piece)| used_after(used, i * 4096, piece));
-        image_in(slot, used)
+        let (head, tail) = slot.split_at(HEAD);
+        assert_eq!(image_in(Staged::new(head, tail), used)?.len(), used);
+        Ok(&slot[..used])
+    }
+
+    fn running_len(slot: &[u8], running: usize) -> Vec<u8> {
+        let (head, tail) = slot.split_at(HEAD);
+        Staged::new(head, tail).first(running).unwrap().pieces(PAGE_SIZE).collect::<Vec<_>>().concat()
     }
 
     /// A model of `BootLoader::swap` and `revert`.
@@ -231,9 +229,9 @@ mod tests {
         s.write_update(&a);
         s.swap();
         assert!(s.previous().unwrap().len() > a.len());
-        assert_eq!(at_running_len(&s.dfu[PAGE_SIZE..], a.len()), &a[..]);
+        assert_eq!(running_len(&s.dfu[PAGE_SIZE..], a.len()), a);
         let other = image(300_000, 2);
-        assert_ne!(at_running_len(&s.dfu[PAGE_SIZE..], other.len()), &other[..]);
+        assert_ne!(running_len(&s.dfu[PAGE_SIZE..], other.len()), other);
     }
 
     #[test]
@@ -245,7 +243,7 @@ mod tests {
         s.write_update(&b);
         s.swap();
         assert_eq!(s.previous().unwrap().len(), 300_000);
-        assert_eq!(at_running_len(&s.dfu[PAGE_SIZE..], a.len()), &a[..]);
+        assert_eq!(running_len(&s.dfu[PAGE_SIZE..], a.len()), a);
     }
 
     #[test]

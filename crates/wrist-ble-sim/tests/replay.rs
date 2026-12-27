@@ -669,11 +669,13 @@ fn an_update_the_console_rejects_does_not_hide_a_later_transfer() {
 #[test]
 fn a_usb_update_refused_during_a_transfer_leaves_it() {
     let capture = fixture("bluez-update-on-battery.log");
-    let mut lines: Vec<&str> = capture.lines().collect();
-    let at = lines.iter().position(|l| l.contains(" [update] received 16492")).unwrap();
-    lines.insert(at + 1, "2530.000 >> usb update 5 1234");
-    lines.insert(at + 2, "2530.050 [update] error: a transfer is already in progress");
-    assert_eq!(replay(&lines.join("\n")).disagreements(), Vec::<String>::new());
+    for refused in ["2530.050 [update] error: the staging buffer is in use", "2530.050 [update] error: a transfer is already in progress"] {
+        let mut lines: Vec<&str> = capture.lines().collect();
+        let at = lines.iter().position(|l| l.contains(" [update] received 16492")).unwrap();
+        lines.insert(at + 1, "2530.000 >> usb update 5 1234");
+        lines.insert(at + 2, refused);
+        assert_eq!(replay(&lines.join("\n")).disagreements(), Vec::<String>::new(), "{refused}");
+    }
 }
 
 /// On the console's cable, `ble profile auto` is cable timing.
@@ -700,7 +702,7 @@ fn progress_before_a_usb_refusal_leaves_the_transfer() {
     let capture = fixture("bluez-update-on-battery.log");
     let mut lines: Vec<&str> = capture.lines().collect();
     let at = lines.iter().position(|l| l.contains(" [update] received 16492")).unwrap();
-    for (i, line) in ["2529.600 >> usb update 5 1234", "2529.601 [update] received 16493", "2529.602 [update] error: a transfer is already in progress"].into_iter().enumerate() {
+    for (i, line) in ["2529.600 >> usb update 5 1234", "2529.601 [update] received 16493", "2529.602 [update] error: the staging buffer is in use"].into_iter().enumerate() {
         lines.insert(at + 1 + i, line);
     }
     assert_eq!(replay(&lines.join("\n")).disagreements(), Vec::<String>::new());

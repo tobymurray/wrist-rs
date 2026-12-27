@@ -258,6 +258,7 @@ fn an_updates_line_is_kept_only_as_read() {
         ("[update] received 164C23D4E5F607", "[update] ?"),
         ("[update] ok 345624 bytes, crc 0xC23D4E5F607", "[update] ok ?"),
         ("[update] error: transfer inC23D4E5F607", "[update] error: ?"),
+        ("[update] error: the staging buffer is in use", "[update] error: the staging buffer is in use"),
         ("[update] error: a transfer is already in progress", "[update] error: a transfer is already in progress"),
         ("[update] abandoned", "[update] abandoned"),
     ] {

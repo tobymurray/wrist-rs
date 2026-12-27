@@ -7,14 +7,15 @@ use embassy_stm32::i2c::{I2c, Master};
 use embassy_stm32::mode::Blocking;
 use embassy_stm32::{peripherals, Peri};
 use wrist_board::{pins as net, Pin as Net};
+use wrist_flash::sram::StopBits;
 
 use crate::mmio::{
     enable_clock, gpio_base, modify32, read32, write32, GPIO_MODER, GPIO_PUPDR, PWR_BDCR1, PWR_CR2,
-    PWR_CR2_DC1RAM, PWR_CR2_DMA2DRAM, PWR_CR2_PKARAM, PWR_CR2_SRAM2, PWR_CR2_SRAM3_1_TO_8, PWR_CR2_SRAM4,
-    PWR_CR3, PWR_CR3_REGSEL, PWR_CR4, PWR_CR4_SRAM3_9_TO_13, PWR_CR4_SRAM5_1_TO_12, PWR_SVMSR,
+    PWR_CR2_DC1RAM, PWR_CR2_DMA2DRAM, PWR_CR2_PKARAM, PWR_CR2_SRAM2, PWR_CR2_SRAM4,
+    PWR_CR3, PWR_CR3_REGSEL, PWR_CR4, PWR_CR4_SRAM5_1_TO_12, PWR_SVMSR,
     PWR_SVMSR_REGS, RCC_AHB1ENR, RCC_AHB1ENR_BKPSRAMEN, RCC_AHB2ENR1, RCC_AHB2ENR1_GPIOAEN,
     RCC_AHB2ENR1_GPIOBEN, RCC_AHB2ENR1_GPIOCEN, RCC_AHB2ENR1_GPIODEN, RCC_AHB2ENR1_GPIOFEN,
-    RCC_AHB2ENR1_GPIOGEN, RCC_AHB2ENR1_SDMMC1EN, SDMMC1_BASE, SDMMC_POWER, SRAM1_BASE, SRAM_PAGE,
+    RCC_AHB2ENR1_GPIOGEN, RCC_AHB2ENR1_SDMMC1EN, SDMMC1_BASE, SDMMC_POWER,
 };
 
 extern "C" {
@@ -116,7 +117,7 @@ pub fn write_report(uart: Uart) {
     uart.write_line(" unused lines analog; RTC alarm A off until the alarm's task arms it");
     crate::haptic::write_pin(uart);
     uart.write_line(if on_smps() {
-        "     off in Stop: SRAM1 above .bss, SRAM2, SRAM3 outside an update, SRAM4, SRAM5 below its top 64 KB, DCACHE1/DMA2D/PKA RAM"
+        "     off in Stop: SRAM1 above .bss and SRAM3 outside an update, SRAM2, SRAM4, SRAM5 below its top 64 KB, DCACHE1/DMA2D/PKA RAM"
     } else {
         "     SMPS NOT selected: every SRAM kept on in Stop (ES0553 2.2.10)"
     });
@@ -150,20 +151,18 @@ unsafe fn select_smps() -> bool {
 /// # Safety
 /// Nothing may live in the pages it powers down.
 unsafe fn sram_off() {
-    let used = (core::ptr::addr_of!(__euninit) as u32 - SRAM1_BASE).div_ceil(SRAM_PAGE);
-    let sram1 = 0xFFF & !((1u32 << used) - 1);
+    let off = StopBits::sram1_from(core::ptr::addr_of!(__euninit) as u32).and(StopBits::SRAM3);
     modify32(
         PWR_CR2,
         0,
-        (sram1 & 0b111)
+        off.cr2
             | PWR_CR2_SRAM2
-            | PWR_CR2_SRAM3_1_TO_8
             | PWR_CR2_SRAM4
             | PWR_CR2_DC1RAM
             | PWR_CR2_DMA2DRAM
             | PWR_CR2_PKARAM,
     );
-    modify32(PWR_CR4, 0, (sram1 >> 3) | PWR_CR4_SRAM3_9_TO_13 | PWR_CR4_SRAM5_1_TO_12);
+    modify32(PWR_CR4, 0, off.cr4 | PWR_CR4_SRAM5_1_TO_12);
 }
 
 /// True if SDMMC1 was clocked, the only case in which its registers are written.

@@ -16,15 +16,15 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::Timer;
 use static_cell::StaticCell;
+use wrist_flash::sram::{StopBits, SRAM3};
+use wrist_flash::staging::{self, Staged, Staging};
 use wrist_flash::update::{Line, Refused, Said};
 use wrist_flash::vectors::Target;
 
 use embassy_usb::class::cdc_acm::device::Receiver;
 
 use crate::console::Usb;
-use crate::mmio::{
-    modify32, PWR_CR2, PWR_CR2_SRAM3_1_TO_8, PWR_CR4, PWR_CR4_SRAM3_9_TO_13,
-};
+use crate::mmio::{modify32, PWR_CR2, PWR_CR4};
 use crate::uart::Uart;
 use crate::watchdog;
 
@@ -84,16 +84,55 @@ pub fn mark_booted(flash: &'static FlashMutex) -> Result<&'static str, &'static 
     state.mark_booted().map(|()| was).map_err(|_| "state partition write failed")
 }
 
-/// The whole image arrives here before flash is touched, so receiving and flashing never overlap:
-/// SRAM3, outside the linker's RAM and kept through Stop only for a transfer. An image longer
-/// than this is refused, though the slot would hold it.
-const STAGING: usize = 0x200D_0000;
-const STAGING_SIZE: usize = 832 * 1024;
-const _: () = assert!(STAGING + STAGING_SIZE <= crate::panel_dma::D_AT as usize);
-static STAGING_BUSY: AtomicBool = AtomicBool::new(false);
+extern "C" {
+    /// `memory.x`'s STAGING, which its RAM ends at.
+    static mut __staging_tail: u8;
+}
 
-fn staging() -> &'static [u8] {
-    unsafe { core::slice::from_raw_parts(STAGING as *const u8, STAGING_SIZE) }
+static STAGING_BUSY: AtomicBool = AtomicBool::new(false);
+const _: () = assert!(SRAM3.end <= crate::panel_dma::D_AT);
+
+/// The one way to the staging buffer, where a whole image arrives in RAM before flash is touched, so
+/// receiving and flashing never overlap: SRAM3, then [`__staging_tail`]. Both are outside the
+/// linker's RAM and kept through Stop only while this lives.
+struct Claim {
+    staging: Staging<'static>,
+}
+
+impl Claim {
+    fn take() -> Result<Self, Refused> {
+        if STAGING_BUSY.swap(true, Ordering::Acquire) {
+            return Err(Refused::Busy);
+        }
+        let off = Self::stop_bits();
+        let staging = unsafe {
+            modify32(PWR_CR2, off.cr2, 0);
+            modify32(PWR_CR4, off.cr4, 0);
+            Staging::new(
+                core::slice::from_raw_parts_mut(SRAM3.start as *mut u8, staging::HEAD),
+                core::slice::from_raw_parts_mut(core::ptr::addr_of_mut!(__staging_tail), staging::TAIL),
+            )
+        };
+        Ok(Self { staging })
+    }
+
+    fn stop_bits() -> StopBits {
+        StopBits::sram1_from(core::ptr::addr_of!(__staging_tail) as u32).and(StopBits::SRAM3)
+    }
+}
+
+/// Also when the link is rebuilt under a transfer and the session goes with it.
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if crate::park::on_smps() {
+            let off = Self::stop_bits();
+            unsafe {
+                modify32(PWR_CR2, 0, off.cr2);
+                modify32(PWR_CR4, 0, off.cr4);
+            }
+        }
+        STAGING_BUSY.store(false, Ordering::Release);
+    }
 }
 
 /// The loader's region, from bank 1's base.
@@ -101,6 +140,7 @@ const LOADER_OFFSET: u32 = Target::Loader.base() - wrist_flash::plan::BANK1_BASE
 const LOADER_SIZE: usize = Target::Loader.size() as usize;
 
 pub struct Session {
+    claim: Claim,
     target: Target,
     len: usize,
     crc: u32,
@@ -122,13 +162,6 @@ impl Session {
     }
 }
 
-/// Also when the link is rebuilt under a transfer and the session goes with it.
-impl Drop for Session {
-    fn drop(&mut self) {
-        release();
-    }
-}
-
 fn say(target: Target, said: Said) {
     Uart::best_effort().say(Line { target, said });
 }
@@ -141,12 +174,10 @@ pub fn begin(target: Target, len: u32, crc: u32) -> Result<Session, Refused> {
     if len == 0 || len > target.size() {
         return Err(Refused::Length);
     }
-    if len as usize > STAGING_SIZE {
-        return Err(Refused::LongerThanStaging);
-    }
-    claim_staging()?;
+    let claim = Claim::take()?;
     say(target, Said::Send(len));
     Ok(Session {
+        claim,
         target,
         len: len as usize,
         crc,
@@ -157,9 +188,8 @@ pub fn begin(target: Target, len: u32, crc: u32) -> Result<Session, Refused> {
 
 /// True once every byte is in.
 pub fn feed(s: &mut Session, data: &[u8]) -> bool {
-    let staging = unsafe { core::slice::from_raw_parts_mut(STAGING as *mut u8, STAGING_SIZE) };
     let take = data.len().min(s.len - s.received);
-    staging[s.received..s.received + take].copy_from_slice(&data[..take]);
+    s.claim.staging.put(s.received, &data[..take]);
     s.received += take;
     if s.received >= s.next_report {
         say(s.target, Said::Received(u32::try_from(s.received).unwrap_or(u32::MAX)));
@@ -169,16 +199,17 @@ pub fn feed(s: &mut Session, data: &[u8]) -> bool {
 }
 
 pub fn staging_command(args: &[u8], uart: Uart) {
-    let staging = staging();
     let text = core::str::from_utf8(args).unwrap_or("");
     let mut words = text.split_whitespace().map(|w| w.parse::<usize>().ok());
     match (words.next().flatten(), words.next().flatten()) {
-        (Some(len), None) => crate::ask_report(crate::Report::Staging(len.min(STAGING_SIZE)), uart),
+        (Some(len), None) => crate::ask_report(crate::Report::Staging(len.min(staging::SIZE)), uart),
         (Some(off), Some(n)) => {
-            let off = off.min(STAGING_SIZE);
-            let end = (off + n.min(64)).min(STAGING_SIZE);
             uart.write_str("[staging] ");
-            for &b in &staging[off..end] {
+            let claim = match Claim::take() {
+                Ok(claim) => claim,
+                Err(why) => return uart.write_line(why.as_str()),
+            };
+            for b in claim.staging.staged().bytes(off, n.min(64)) {
                 uart.write_hex8(b);
             }
             uart.write_line("");
@@ -189,7 +220,15 @@ pub fn staging_command(args: &[u8], uart: Uart) {
 
 /// A 4 KiB block's CRC a line.
 pub async fn staging_crcs(uart: Uart, len: usize) {
-    for (i, block) in staging()[..len.min(STAGING_SIZE)].chunks(4096).enumerate() {
+    let claim = match Claim::take() {
+        Ok(claim) => claim,
+        Err(why) => {
+            uart.write_str("[staging] ");
+            return uart.write_line(why.as_str());
+        }
+    };
+    let Some(staged) = claim.staging.staged().first(len) else { return };
+    for (i, block) in staged.pieces(4096).enumerate() {
         let crc = wrist_flash::plan::crc32(block);
         uart.write_str("[staging] block ");
         uart.write_u32(u32::try_from(i).unwrap_or(0));
@@ -206,26 +245,25 @@ pub fn abort(s: Session) {
     say(s.target, Said::Abandoned);
 }
 
-async fn crc32_yielding(bytes: &[u8]) -> u32 {
+async fn crc32_yielding(bytes: Staged<'_>) -> u32 {
     let mut crc = 0xFFFF_FFFF;
-    for piece in bytes.chunks(4096) {
+    for piece in bytes.pieces(4096) {
         crc = wrist_flash::plan::crc32_continue(crc, piece);
         embassy_futures::yield_now().await;
     }
     !crc
 }
 
-async fn verify(s: &Session) -> Result<&'static [u8], &'static str> {
-    let staging = staging();
-    if !s.complete() {
+async fn verify(s: &Session) -> Result<Staged<'_>, &'static str> {
+    let Some(image) = s.claim.staging.staged().first(s.len).filter(|_| s.complete()) else {
         return Err("transfer incomplete");
-    }
-    let found = crc32_yielding(&staging[..s.len]).await;
+    };
+    let found = crc32_yielding(image).await;
     if found != s.crc {
         say(s.target, Said::Mismatch { got: found, declared: s.crc });
         return Err("crc mismatch; nothing written");
     }
-    if !s.target.accepts(&staging[..s.len]) {
+    if !s.target.accepts(image.head()) {
         return Err(match s.target {
             Target::Loader => "not a loader image: vector table rejected; nothing written",
             Target::Application => {
@@ -234,29 +272,7 @@ async fn verify(s: &Session) -> Result<&'static [u8], &'static str> {
         });
     }
     say(s.target, Said::Verified(found));
-    Ok(&staging[..s.len])
-}
-
-/// The staging buffer, kept through Stop until [`release`].
-fn claim_staging() -> Result<(), Refused> {
-    if STAGING_BUSY.swap(true, Ordering::Acquire) {
-        return Err(Refused::Busy);
-    }
-    unsafe {
-        modify32(PWR_CR2, PWR_CR2_SRAM3_1_TO_8, 0);
-        modify32(PWR_CR4, PWR_CR4_SRAM3_9_TO_13, 0);
-    }
-    Ok(())
-}
-
-fn release() {
-    if crate::park::on_smps() {
-        unsafe {
-            modify32(PWR_CR2, 0, PWR_CR2_SRAM3_1_TO_8);
-            modify32(PWR_CR4, 0, PWR_CR4_SRAM3_9_TO_13);
-        }
-    }
-    STAGING_BUSY.store(false, Ordering::Release);
+    Ok(image)
 }
 
 pub fn app_update_allowed(flash: &'static FlashMutex) -> Result<(), Refused> {
@@ -338,7 +354,7 @@ pub async fn receive_loader<'d>(
     finish_loader(flash, s).await
 }
 
-fn write_loader(flash: &'static FlashMutex, image: &[u8], crc: u32) -> Result<(), &'static str> {
+fn write_loader(flash: &'static FlashMutex, image: Staged, crc: u32) -> Result<(), &'static str> {
     const CHUNK: usize = 2048;
     let mut chunk = [0u8; CHUNK];
     let end = LOADER_OFFSET + u32::try_from(LOADER_SIZE).unwrap_or(0);
@@ -349,7 +365,7 @@ fn write_loader(flash: &'static FlashMutex, image: &[u8], crc: u32) -> Result<()
             .blocking_erase(LOADER_OFFSET, end)
             .map_err(|_| "loader erase failed")?;
         let mut offset = LOADER_OFFSET;
-        for piece in image.chunks(CHUNK) {
+        for piece in image.pieces(CHUNK) {
             watchdog::refresh();
             let padded = piece.len().div_ceil(WRITE_SIZE) * WRITE_SIZE;
             chunk[..piece.len()].copy_from_slice(piece);
@@ -381,7 +397,7 @@ fn write_loader(flash: &'static FlashMutex, image: &[u8], crc: u32) -> Result<()
     })
 }
 
-fn write_and_mark(flash: &'static FlashMutex, image: &[u8], crc: u32) -> Result<(), &'static str> {
+fn write_and_mark(flash: &'static FlashMutex, image: Staged, crc: u32) -> Result<(), &'static str> {
     const CHUNK: usize = 2048;
     let mut aligned = AlignedBuffer([0; WRITE_SIZE]);
     let config = FirmwareUpdaterConfig::from_linkerfile_blocking(&flash.dfu, &flash.bank1);
@@ -390,7 +406,7 @@ fn write_and_mark(flash: &'static FlashMutex, image: &[u8], crc: u32) -> Result<
     updater.prepare_update().map_err(|_| "DFU erase failed")?;
     let mut offset = 0usize;
     let mut chunk = [0u8; CHUNK];
-    for piece in image.chunks(CHUNK) {
+    for piece in image.pieces(CHUNK) {
         watchdog::refresh();
         let padded = piece.len().div_ceil(WRITE_SIZE) * WRITE_SIZE;
         chunk[..piece.len()].copy_from_slice(piece);
@@ -442,46 +458,38 @@ async fn revert(flash: &'static FlashMutex) -> Result<(), &'static str> {
         return Err("wait for [boot] marked booted, about 15 s after a start, then retry");
     }
     app_update_allowed(flash)?;
-    claim_staging()?;
-    let result = revert_staged(flash).await;
-    release();
-    result
+    revert_staged(flash, Claim::take()?).await
 }
 
-async fn revert_staged(flash: &'static FlashMutex) -> Result<(), &'static str> {
+async fn revert_staged(flash: &'static FlashMutex, mut claim: Claim) -> Result<(), &'static str> {
     use wrist_flash::layout::{bank2, Bank2};
     use wrist_flash::plan::PAGE_SIZE;
-    use wrist_flash::previous::{at_running_len, image_in, replaced, used_after, Refusal};
+    use wrist_flash::previous::{image_in, replaced, used_after, Refusal};
     let refuse = Refusal::as_str;
-    let staging = unsafe { core::slice::from_raw_parts_mut(STAGING as *mut u8, STAGING_SIZE) };
+    let staging = &mut claim.staging;
     let dfu = bank2::DFU;
     let (first, pages) = (dfu.start(), dfu.len());
-    // What of the slot past its first page the staging buffer holds.
-    let held = (pages - 1).min(u16::try_from(STAGING_SIZE / PAGE_SIZE).unwrap_or(0));
+    // The slot past its first page is what an image can fill, and all of it is staged.
+    const { assert!(staging::SIZE == bank2::DFU.size() as usize - PAGE_SIZE) };
     // Flash, read while nothing writes it: the write below comes from the copy in RAM.
-    crate::flash::copy_page::<Bank2>(first, &mut staging[..PAGE_SIZE]).map_err(refuse)?;
+    crate::flash::copy_page::<Bank2>(first, staging.page(0)).map_err(refuse)?;
     let active = unsafe { core::slice::from_raw_parts(Target::Application.base() as *const u8, PAGE_SIZE) };
-    replaced(&staging[..PAGE_SIZE], active).map_err(refuse)?;
+    replaced(staging.page(0), active).map_err(refuse)?;
     let mut used = 0;
-    for n in 1..=held {
-        let at = usize::from(n - 1) * PAGE_SIZE;
-        let piece = &mut staging[at..at + PAGE_SIZE];
+    for n in 1..pages {
+        let nth = usize::from(n - 1);
+        let piece = staging.page(nth);
         crate::flash::copy_page::<Bank2>(first + n, piece).map_err(refuse)?;
-        used = used_after(used, at, piece);
+        used = used_after(used, nth * PAGE_SIZE, piece);
         embassy_futures::yield_now().await;
     }
-    for n in held + 1..pages {
-        match crate::flash::bank2_page_blank(first + n).await {
-            (true, false) => {}
-            (_, true) => return Err(refuse(Refusal::Unreadable)),
-            (false, false) => return Err("the image this one replaced is longer than the staging buffer"),
-        }
-    }
-    let slot = &staging[..usize::from(held) * PAGE_SIZE];
+    let slot = claim.staging.staged();
     let image = image_in(slot, used).map_err(refuse)?;
-    let same = at_running_len(slot, crate::version::image().len());
-    if crate::version::crc() == Some(crc32_yielding(same).await) {
-        return Err("the other slot holds this same image; nothing written");
+    // The same build's bytes if it is one, whatever follows them.
+    if let Some(same) = slot.first(crate::version::image().len()) {
+        if crate::version::crc() == Some(crc32_yielding(same).await) {
+            return Err("the other slot holds this same image; nothing written");
+        }
     }
     let len = image.len();
     let crc = crc32_yielding(image).await;
