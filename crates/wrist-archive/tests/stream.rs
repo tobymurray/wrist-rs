@@ -12,8 +12,8 @@ use fat::Reader;
 use proptest::prelude::*;
 use wrist_archive::fake::{FakeCard, Fault, Sick, Tear};
 use wrist_archive::{
-    Archive, AreaId, Capture, Card as _, End, Error, Facts, File, Growing, New, Raw, Reader as Who,
-    Record, Sector, Shape, Unit, What, SECTOR,
+    Archive, AreaId, Capture, End, Error, Facts, File, Growing, New, Raw, Reader as Who, Record,
+    Sector, Shape, Unit, What, SECTOR,
 };
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
@@ -208,7 +208,7 @@ fn what_a_part_may_have_reached_is_there_if_it_is_whole() {
         let mut card = a.into_inner();
         card.kill(common::intents(SLOTS, 6)[0] + 1);
         let torn = [Sector([9; SECTOR]); 8];
-        block_on(card.write(DATA + 8 * next as u32, &torn[..sectors])).unwrap();
+        card.plant(DATA + 8 * next as u32, &torn[..sectors]).unwrap();
         let there = (2..).zip(starts).filter(|(_, at)| sectors == 0 || *at > next);
         let want: Vec<u32> = there.map(|(id, _)| id).chain([9]).collect();
         let mut a = mount(card);

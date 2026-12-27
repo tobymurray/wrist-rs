@@ -11,7 +11,7 @@ use common::claim;
 use embassy_futures::block_on;
 use fat::{le, Reader};
 use wrist_archive::fake::{FakeCard, Fault};
-use wrist_archive::{Archive, AreaId, Card, Error, Facts, File, New, Raw, Sector};
+use wrist_archive::{Archive, AreaId, Error, Facts, File, New, Raw, Sector};
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
 use wrist_workout::Header;
@@ -154,7 +154,7 @@ fn records_that_share_units_do_not_share_clusters() {
         let intent = common::intent(AREA, seq, run, 1);
         let lens = ((run.1 - 1) * 4096, 4096);
         let commit = common::commit(AREA, seq, &intent, run, 1, lens);
-        block_on(card.write(2048 + 4 * seq, &[intent, commit])).unwrap();
+        card.plant(2048 + 4 * seq, &[intent, commit]).unwrap();
     }
     let mut archive = common::mount(card, PLACE, sectors).unwrap();
     let mut table = [File::default(); 8];

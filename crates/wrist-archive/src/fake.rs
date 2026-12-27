@@ -6,10 +6,15 @@ use core::cell::{RefCell, RefMut};
 use core::ops::DerefMut;
 use std::boxed::Box;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::format;
+use std::rc::Rc;
+use std::string::String;
 use std::vec::Vec;
 
 use crate::archive::Archive;
 use crate::card::{Card, Sector, SECTOR};
+use crate::sector::{crc_of, decode, AreaId, Committed, Entry, Finish, Intent, Of, Read};
+use crate::shape::{chunk_mark, chunk_unit, Shape, UNIT_SECTORS};
 use crate::shared::{ErrorOf, Shared};
 use crate::turns::Turns;
 
@@ -93,6 +98,57 @@ pub struct FakeCard {
     pub calls: u32,
     /// Where each of those calls wrote, and how many sectors.
     pub log: Vec<(u32, u32)>,
+    truth: Rc<Truth>,
+}
+
+/// What the card knows of the records written to it, whatever the archive goes on to say: whose
+/// each data sector became when a commit or a capture's mark landed, and which of those records
+/// the archive has since written over.
+#[derive(Clone, Debug, Default)]
+struct Truth {
+    /// The card is the area: its sectors are counted from the area's first.
+    area: Option<(AreaId, Shape)>,
+    /// From a record's first sector of a run to one past its last, and its number.
+    owned: BTreeMap<u32, (u32, u32)>,
+    /// Those of them written over: the number, and where that run started.
+    over: BTreeSet<(u32, u32)>,
+    broken: Vec<String>,
+    /// A cache took back writes it had reported done.
+    blind: bool,
+}
+
+std::thread_local! {
+    /// Of the card this thread used last.
+    static SEEN: RefCell<Option<Rc<Truth>>> = const { RefCell::new(None) };
+}
+
+/// Whether record `seq`, on the card this thread used last, still holds what was committed: the
+/// archive is not to list one it has written over.
+///
+/// # Errors
+///
+/// What was written over it.
+pub fn sound(seq: u32) -> Result<(), String> {
+    SEEN.with(|seen| match seen.borrow().as_deref() {
+        Some(t) if !t.blind && t.over.range((seq, 0)..=(seq, u32::MAX)).next().is_some() => {
+            Err(format!("record {seq} is listed, and the archive wrote over it"))
+        }
+        _ => Ok(()),
+    })
+}
+
+/// The commits the archive replaced, on the card this thread used last, that it had no right to.
+#[must_use]
+pub fn broken() -> Vec<String> {
+    SEEN.with(|seen| seen.borrow().as_deref().map_or_default(|t| t.broken.clone()))
+}
+
+fn same_record(a: &Committed, b: &Committed) -> bool {
+    let data = |f: &Finish| match *f {
+        Finish::Workout(c) => (c.fit_len, c.fit_crc, c.raw.len, c.raw.crc),
+        Finish::Capture { len, crc, .. } => (len, crc, 0, 0),
+    };
+    a.run == b.run && data(&a.finish) == data(&b.finish)
 }
 
 fn noise(at: u32, salt: u32) -> [u8; SECTOR] {
@@ -124,7 +180,173 @@ impl FakeCard {
             reads: 0,
             calls: 0,
             log: Vec::new(),
+            truth: Rc::default(),
         }
+    }
+
+    /// Writes as something other than the archive does: another owner, or damage made on purpose.
+    ///
+    /// # Errors
+    ///
+    /// As a write's.
+    pub fn plant(&mut self, at: u32, data: &[Sector]) -> Result<(), Fault> {
+        self.ready()?;
+        let done = self.land(at, data);
+        self.show();
+        done
+    }
+
+    fn show(&self) {
+        SEEN.with(|seen| *seen.borrow_mut() = Some(Rc::clone(&self.truth)));
+    }
+
+    fn ours(&self, at: u32) -> Option<(u32, Entry)> {
+        let (area, _) = self.truth.area?;
+        match decode(&Sector(self.sector(at))) {
+            Read::Ours { area: a, seq, entry } if a == area && self.reads_at(at) => {
+                Some((seq, entry))
+            }
+            _ => None,
+        }
+    }
+
+    /// The intent of record `seq` whose CRC is `crc`.
+    fn begun(&self, shape: Shape, seq: u32, crc: u32) -> Option<Intent> {
+        let copies = [shape.slot(seq), shape.copy(seq)].into_iter().filter(|&i| i < self.sectors);
+        copies.filter(|&i| crc_of(&Sector(self.sector(i))) == crc).find_map(|i| {
+            match self.ours(i) {
+                Some((n, Entry::Intent(intent))) if n == seq => Some(intent),
+                _ => None,
+            }
+        })
+    }
+
+    /// What the archive is about to write over, before any of it lands.
+    fn before(&mut self, at: u32, data: &[Sector]) {
+        let Some((area, shape)) = self.truth.area else { return };
+        for (x, new) in (at..).zip(data) {
+            if x >= self.sectors || new.0 == self.sector(x) {
+                continue;
+            }
+            let Some((seq, Entry::Commit(old))) = self.ours(x) else { continue };
+            // A number may have been begun twice: a commit of the try that lost is no record's.
+            if x != shape.slot(seq) + 1 || self.begun(shape, seq, old.intent).is_none() {
+                continue;
+            }
+            let fine = match decode(new) {
+                Read::Ours { area: a, seq: n, entry: Entry::Commit(c) } if a == area => {
+                    if n == seq {
+                        same_record(&old, &c)
+                    } else {
+                        n > seq && shape.slot(n) == shape.slot(seq)
+                    }
+                }
+                Read::Other => true,
+                _ => false,
+            };
+            if !fine {
+                Rc::make_mut(&mut self.truth).broken.push(format!(
+                    "the commit of record {seq} at {x} was replaced by {:?}",
+                    decode(new)
+                ));
+            }
+        }
+    }
+
+    /// The records whose sectors a write changed, however it ended.
+    fn written_over(&mut self, at: u32, was: &[[u8; SECTOR]]) {
+        for (x, was) in (at..).zip(was) {
+            if *was == self.sector(x) && self.reads_at(x) {
+                continue;
+            }
+            let owner = self.truth.owned.range(..=x).next_back().filter(|(_, (end, _))| x < *end);
+            if let Some((&start, &(_, seq))) = owner {
+                let t = Rc::make_mut(&mut self.truth);
+                t.owned.remove(&start);
+                t.over.insert((seq, start));
+            }
+        }
+    }
+
+    /// What the sectors a write changed say, now that it has ended as it did.
+    fn after(&mut self, at: u32, was: &[[u8; SECTOR]]) {
+        for (x, was) in (at..).zip(was) {
+            if *was == self.sector(x) || !self.reads_at(x) {
+                continue;
+            }
+            let Read::Ours { area, seq, entry } = decode(&Sector(self.sector(x))) else { continue };
+            if let Entry::Superblock { sectors, slots, .. } = entry {
+                if self.truth.area.is_none_or(|(a, ..)| a != area) {
+                    let Some(shape) = Shape::new(sectors, slots) else { continue };
+                    let blind = self.truth.blind;
+                    *Rc::make_mut(&mut self.truth) =
+                        Truth { area: Some((area, shape)), blind, ..Truth::default() };
+                }
+                continue;
+            }
+            let Some((a, shape)) = self.truth.area else { continue };
+            if a != area {
+                continue;
+            }
+            match entry {
+                Entry::Commit(c) => {
+                    let first = shape.unit(c.run.start);
+                    let end = first.saturating_add(c.run.units.saturating_mul(UNIT_SECTORS));
+                    if end <= self.sectors {
+                        self.own(seq, true, first, end);
+                    }
+                }
+                Entry::Chunk(chunk) => {
+                    let Some(Intent { run, of: Of::Capture(_), .. }) =
+                        self.begun(shape, seq, chunk.intent)
+                    else {
+                        continue;
+                    };
+                    let (marks, sector) = chunk_mark(chunk.n);
+                    let unit = |n: u32| shape.unit(run.start.saturating_add(n));
+                    let first = unit(chunk_unit(chunk.n));
+                    if x != unit(marks).saturating_add(sector)
+                        || first.saturating_add(UNIT_SECTORS) > self.sectors
+                    {
+                        continue;
+                    }
+                    self.own(seq, false, first, first + UNIT_SECTORS);
+                    self.own(seq, false, x, x + 1);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Sectors `first` to `end` are record `seq`'s: `whole` if that is all of it.
+    fn own(&mut self, seq: u32, whole: bool, first: u32, end: u32) {
+        let t = Rc::make_mut(&mut self.truth);
+        if whole {
+            t.owned.retain(|_, (_, n)| *n != seq);
+            t.over.retain(|(n, _)| *n != seq);
+        }
+        // A chunk of its own written again, with more in it, is no less its own.
+        t.over.remove(&(seq, first));
+        let stale: Vec<u32> = t
+            .owned
+            .range(..end)
+            .filter(|(_, (e, _))| *e > first)
+            .map(|(start, _)| *start)
+            .collect();
+        for start in stale {
+            t.owned.remove(&start);
+        }
+        t.owned.insert(first, (end, seq));
+    }
+
+    fn ready(&mut self) -> Result<(), Fault> {
+        if self.off {
+            return Err(Fault::Off);
+        }
+        if self.is_away() {
+            return Err(Fault::Failed);
+        }
+        Ok(())
     }
 
     /// Cuts the power in the sector write after the next `writes`, which `tear` says the end of.
@@ -166,7 +388,9 @@ impl FakeCard {
         let mut settled = BTreeMap::new();
         for (n, (at, old, new)) in cached.into_iter().enumerate() {
             let now = settled.entry(at).or_insert(old);
-            if !lost(n, at) {
+            if lost(n, at) {
+                Rc::make_mut(&mut self.truth).blind = true;
+            } else {
                 *now = new;
             }
         }
@@ -252,6 +476,34 @@ impl FakeCard {
         }
     }
 
+    fn land(&mut self, at: u32, data: &[Sector]) -> Result<(), Fault> {
+        if let Some(Cut { when: When::Call(left, _), .. }) = &mut self.cut {
+            if let Some(fewer) = left.checked_sub(1) {
+                *left = fewer;
+            } else if let Some(Cut { when: When::Call(_, ends), off }) = self.cut.take() {
+                for (place, tear) in ends {
+                    let Some(to) = i64::from(at)
+                        .checked_add(place)
+                        .and_then(|to| u32::try_from(to).ok())
+                        .filter(|&to| to < self.sectors)
+                    else {
+                        continue;
+                    };
+                    match usize::try_from(place).ok().and_then(|n| data.get(n)) {
+                        Some(new) => self.end(to, &new.0, tear),
+                        // A neighbour has nothing new to hold.
+                        None if tear == Tear::New => {}
+                        None => self.end(to, &noise(to, 98), tear),
+                    }
+                }
+                return Err(self.fail(off));
+            }
+        }
+        self.calls += 1;
+        self.log.push((at, u32::try_from(data.len()).unwrap_or(u32::MAX)));
+        (at..).zip(data).try_for_each(|(at, s)| self.write_one(at, &s.0))
+    }
+
     fn write_one(&mut self, at: u32, new: &[u8; SECTOR]) -> Result<(), Fault> {
         let old = self.sector(at);
         if let Some(Cut { when: When::Sector(left, tear), off }) = &mut self.cut {
@@ -289,6 +541,7 @@ impl Card for FakeCard {
     type Error = Fault;
 
     async fn read(&mut self, at: u32, out: &mut [Sector]) -> Result<(), Fault> {
+        self.show();
         let mut fault = if self.off {
             Some(Fault::Off)
         } else if self.is_away() {
@@ -325,37 +578,15 @@ impl Card for FakeCard {
     }
 
     async fn write(&mut self, at: u32, data: &[Sector]) -> Result<(), Fault> {
-        if self.off {
-            return Err(Fault::Off);
-        }
-        if self.is_away() {
-            return Err(Fault::Failed);
-        }
-        if let Some(Cut { when: When::Call(left, _), .. }) = &mut self.cut {
-            if let Some(fewer) = left.checked_sub(1) {
-                *left = fewer;
-            } else if let Some(Cut { when: When::Call(_, ends), off }) = self.cut.take() {
-                for (place, tear) in ends {
-                    let Some(to) = i64::from(at)
-                        .checked_add(place)
-                        .and_then(|to| u32::try_from(to).ok())
-                        .filter(|&to| to < self.sectors)
-                    else {
-                        continue;
-                    };
-                    match usize::try_from(place).ok().and_then(|n| data.get(n)) {
-                        Some(new) => self.end(to, &new.0, tear),
-                        // A neighbour has nothing new to hold.
-                        None if tear == Tear::New => {}
-                        None => self.end(to, &noise(to, 98), tear),
-                    }
-                }
-                return Err(self.fail(off));
-            }
-        }
-        self.calls += 1;
-        self.log.push((at, u32::try_from(data.len()).unwrap_or(u32::MAX)));
-        (at..).zip(data).try_for_each(|(at, s)| self.write_one(at, &s.0))
+        self.ready()?;
+        let places = (at..self.sectors).zip(data);
+        let was: Vec<[u8; SECTOR]> = places.map(|(x, _)| self.sector(x)).collect();
+        self.before(at, data);
+        let done = self.land(at, data);
+        self.written_over(at, &was);
+        self.after(at, &was);
+        self.show();
+        done
     }
 }
 

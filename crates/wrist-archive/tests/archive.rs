@@ -9,8 +9,8 @@ use embassy_futures::block_on;
 use proptest::prelude::*;
 use wrist_archive::fake::{FakeCard, Fault, Tear};
 use wrist_archive::{
-    blank, look, Archive, AreaId, Card, Error, Facts, Found, Holds, New, Raw, Record, Sector,
-    Shape, SECTOR,
+    blank, look, Archive, AreaId, Error, Facts, Found, Holds, New, Raw, Record, Sector, Shape,
+    SECTOR,
 };
 use wrist_flash::plan::crc32;
 use wrist_workout::format::Channels;
@@ -152,7 +152,7 @@ fn an_area_is_an_archive_only_once_claimed() {
     assert_eq!(block_on(look(&mut card, PLACE, sectors)), Ok(Found::Archive(AREA)));
     // Over blanks only the superblock is written.
     for at in [0, 1024] {
-        block_on(card.write(at, &[Sector::ZERO])).unwrap();
+        card.plant(at, &[Sector::ZERO]).unwrap();
     }
     assert_eq!(block_on(look(&mut card, PLACE, sectors)), Ok(Found::Blank));
     let writes = card.writes;
@@ -192,11 +192,11 @@ fn a_claim_cut_at_each_write_can_be_finished() {
         s.0[5] = 1;
         let crc = crc32(&s.0[..SECTOR - 4]);
         s.0[SECTOR - 4..].copy_from_slice(&crc.to_le_bytes());
-        block_on(earlier.write(at, &[s])).unwrap();
+        earlier.plant(at, &[s]).unwrap();
     }
     let mut boot = Sector([0x11; SECTOR]);
     boot.0[510..].copy_from_slice(&[0x55, 0xAA]);
-    block_on(foreign.write(0, &[boot])).unwrap();
+    foreign.plant(0, &[boot]).unwrap();
     let new = AreaId([9; 16]);
     let sectors = shape().sectors();
     for (what, card) in [
@@ -255,7 +255,7 @@ fn copies_of_two_versions_are_no_archive_and_can_be_claimed() {
         s.0[5] = 9;
         let crc = crc32(&s.0[..SECTOR - 4]);
         s.0[SECTOR - 4..].copy_from_slice(&crc.to_le_bytes());
-        block_on(card.write(at, &[s])).unwrap();
+        card.plant(at, &[s]).unwrap();
         let sectors = shape().sectors();
         assert_eq!(block_on(look(&mut card, PLACE, sectors)), Ok(Found::Version(9)));
         let mounted = common::mount(&mut card, PLACE, sectors).map(|_| ());
@@ -587,7 +587,7 @@ fn an_area_someone_else_formatted_is_not_an_archive() {
     let mut table = Sector::ZERO;
     table.0[450] = 7;
     table.0[510..].copy_from_slice(&[0x55, 0xAA]);
-    block_on(card.write(0, &[table])).unwrap();
+    card.plant(0, &[table]).unwrap();
     assert_eq!(block_on(look(&mut card, PLACE, shape().sectors())).unwrap(), Found::Other);
     let mounted = common::mount(&mut card, PLACE, shape().sectors()).map(|_| ());
     assert_eq!(mounted, Err(Error::Unclaimed));
@@ -601,12 +601,12 @@ fn an_area_is_blank_only_if_every_sector_is() {
         let mut card = FakeCard::new(sectors);
         for at in 0..sectors {
             let s = if at % 2 == 0 { Sector::ZERO } else { Sector([0xFF; SECTOR]) };
-            block_on(card.write(at, &[s])).unwrap();
+            card.plant(at, &[s]).unwrap();
         }
         if let Some(at) = other {
             let mut s = Sector::ZERO;
             s.0[SECTOR - 1] = 1;
-            block_on(card.write(at, &[s])).unwrap();
+            card.plant(at, &[s]).unwrap();
         }
         block_on(blank(&mut card, sectors, &mut [Sector::ZERO; 8])).unwrap()
     };
