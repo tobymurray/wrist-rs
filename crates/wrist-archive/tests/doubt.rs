@@ -1476,3 +1476,92 @@ fn a_commit_of_more_than_its_run_is_none() {
     let mut a = mount(card, &reads).unwrap();
     assert!(!matches!(holds(&mut a, 3), Ok(Holds::Record(_))));
 }
+
+/// Workout `id` in one unit.
+fn small(id: u32) -> (New, Vec<u8>) {
+    let m = made(id);
+    let fit = m.fit[..700].to_vec();
+    (New { fit_len: 700, raw: Raw { len: 0, crc: 0 }, ..m.new }, fit)
+}
+
+/// Where the oldest record starts does not read, for a while: an append that would reach it waits.
+#[test]
+fn a_record_whose_place_does_not_read_is_not_let_go() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let mut a = mount(card_of(7), &reads).unwrap();
+    let [first, copy] = intents(SLOTS, 1);
+    reads.borrow_mut().bad = vec![first, first + 1, copy];
+    assert_eq!(append(&mut a, 8), Err(Error::Unread));
+    reads.borrow_mut().bad.clear();
+    assert_eq!(ids(&mut a), [1, 2, 3, 4, 5, 6, 7]);
+}
+
+/// Neither copy of the next intent reads, so what it may have written over is looked for: a record
+/// whose slot does not read for a while is not taken for that.
+#[test]
+fn a_record_that_does_not_read_is_not_taken_for_written_over() {
+    let reads = Rc::<RefCell<Reads>>::default();
+    let mut card = card_of(7);
+    for at in intents(SLOTS, 8) {
+        card.kill(at);
+    }
+    let [first, copy] = intents(SLOTS, 1);
+    reads.borrow_mut().bad = vec![first, first + 1, copy];
+    let mut a = mount(card, &reads).unwrap();
+    reads.borrow_mut().bad.clear();
+    assert_eq!(ids(&mut a), [1, 2, 3, 4, 5, 6, 7]);
+}
+
+/// Nothing in the newest record's slot reads, and the record a lap before is held as far as the
+/// others say: giving up, cut anywhere and tried again, does not give the newest's number to another.
+#[test]
+fn a_number_given_up_in_a_slot_of_two_is_not_used_again() {
+    for cut in 0..5 {
+        for tear in Tear::ALL {
+            let mut a = common::mount(card_of(0), PLACE, shape().sectors()).unwrap();
+            for id in 1..=SLOTS + 1 {
+                let (new, fit) = small(id);
+                assert_eq!(common::append(&mut a, new, &fit), Ok(id));
+            }
+            let mut card = a.into_inner();
+            let [first, copy] = intents(SLOTS, SLOTS + 1);
+            for at in [first, first + 1, copy] {
+                card.kill(at);
+            }
+            card.cut_after(cut, tear);
+            let mut a = common::mount(card, PLACE, shape().sectors()).unwrap();
+            let _ = common::give_up(&mut a);
+            let mut card = a.into_inner();
+            card.power_on();
+            let mut a = common::mount(card, PLACE, shape().sectors()).unwrap();
+            common::give_up(&mut a).unwrap();
+            let (new, fit) = small(20);
+            let seq = common::append(&mut a, new, &fit).unwrap();
+            assert!(seq > SLOTS + 1, "cut {cut}, {tear:?}: {seq}");
+        }
+    }
+}
+
+/// The last number there is, on a full index, holds its record, and there is none after it.
+#[test]
+fn the_last_number_holds_a_record() {
+    let mut card = card_of(0);
+    let first = u32::MAX - SLOTS;
+    for (unit, seq) in (0..).zip(first..u32::MAX) {
+        let [slot, copy] = intents(SLOTS, seq);
+        let intent = common::intent(AREA.0, seq, (unit, 1), first);
+        let commit = common::commit(AREA.0, seq, &intent, (unit, 1), first, (700, 0));
+        for (at, s) in [(slot, intent), (copy, intent), (slot + 1, commit)] {
+            card.plant(at, &[s]).unwrap();
+        }
+    }
+    let mut a = common::mount(card, PLACE, shape().sectors()).unwrap();
+    let (new, fit) = small(1);
+    assert_eq!(common::append(&mut a, new, &fit), Ok(u32::MAX));
+    for _ in 0..2 {
+        let held: Vec<u32> = list(&mut a).0.iter().map(|r| r.seq).collect();
+        assert_eq!(held, (first + 1..=u32::MAX).collect::<Vec<_>>());
+        assert_eq!(common::append(&mut a, new, &fit), Err(Error::Spent));
+        a = common::mount(a.into_inner(), PLACE, shape().sectors()).unwrap();
+    }
+}

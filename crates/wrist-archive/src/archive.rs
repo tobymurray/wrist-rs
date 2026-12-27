@@ -789,7 +789,7 @@ impl<C: Card> Archive<C> {
         let fits = start.checked_add(units).is_some_and(|end| end <= all);
         let run = Run { start: if fits { start } else { 0 }, units };
         let reach = if fits { units } else { all.saturating_sub(start).saturating_add(units) };
-        let oldest = seq.saturating_add(1).saturating_sub(self.index.shape.slots());
+        let oldest = seq.saturating_sub(self.index.shape.slots().saturating_sub(1));
         let (mut tail, mut lost) = (h.tail, 0u32);
         while tail <= h.seq {
             if tail >= oldest {
@@ -872,6 +872,11 @@ impl<C: Card> Archive<C> {
         }
         let mut gone = 0u32;
         let begun = self.head.map(|h| h.tail..=h.seq);
+        // One a lap before the newer has its slot: a commit blanked there would say the newer never
+        // was, before its number is taken. It goes when that is.
+        let newer =
+            self.head.filter(|_| self.newer == Newer::Unread).map(|h| h.seq.saturating_add(1));
+        let shared = newer.and_then(|seq| seq.checked_sub(self.index.shape.slots()));
         for seq in begun.into_iter().flatten() {
             match self.index.start(seq).await {
                 Ok(_) => {}
@@ -879,7 +884,9 @@ impl<C: Card> Archive<C> {
                     return Err(Error::Pinned);
                 }
                 Err(Error::Unread) => {
-                    self.index.blank_commit(seq).await?;
+                    if Some(seq) != shared {
+                        self.index.blank_commit(seq).await?;
+                    }
                     gone = gone.saturating_add(1);
                 }
                 Err(e) => return Err(e),
