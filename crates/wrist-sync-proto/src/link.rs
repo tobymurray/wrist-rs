@@ -11,8 +11,9 @@ use micropb::{DecodeError, MessageEncode, PbDecoder, WIRE_TYPE_LEN, WIRE_TYPE_VA
 
 use crate::frame::{payload_room, Cursor, Dropped, Received, Receiver, RoomTooSmall, Sender};
 use crate::{
-    decode, encode, Error, ErrorCode, Event, Event_, FromWatch, FromWatch_, Hello, HelloReply,
-    Malformed, Pong, Reply, Reply_, ToWatch, ToWatch_, PROTOCOL,
+    decode, encode, AckFile, Error, ErrorCode, Event, Event_, FileAcked, FileChunk, FileList,
+    FromWatch, FromWatch_, Hello, HelloReply, ListFiles, Malformed, Pong, ReadFile, Reply, Reply_,
+    ToWatch, ToWatch_, PROTOCOL,
 };
 
 /// The most bytes any message encodes to, by the schema's rule; each end takes messages this long.
@@ -28,8 +29,10 @@ const _: () = assert!(MAX_TO_WATCH <= MAX_MESSAGE && MAX_FROM_WATCH <= MAX_MESSA
 /// whose last frame was delivered and reported refused.
 const OUTBOX: usize = 2 * QUEUE + 1;
 
-/// The `ToWatch.request` and `Event.body` field numbers a [`Watch`] handles.
-const REQUEST_FIELDS: [u32; 2] = [2, 3];
+/// The `ToWatch.request` field numbers a [`Watch`] always handles, those [`Serves::files`] adds,
+/// and the `Event.body` field numbers it sends.
+const SESSION_FIELDS: [u32; 2] = [2, 3];
+const FILE_FIELDS: [u32; 3] = [4, 5, 6];
 const EVENT_FIELDS: [u32; 1] = [15];
 
 const fn max_size(size: Result<usize, &str>) -> usize {
@@ -228,18 +231,50 @@ impl Answer for Pong {
     }
 }
 
+impl Answer for FileList {
+    fn body(self) -> Reply_::Body {
+        Reply_::Body::Files(self)
+    }
+}
+
+impl Answer for FileChunk {
+    fn body(self) -> Reply_::Body {
+        Reply_::Body::Chunk(self)
+    }
+}
+
+impl Answer for FileAcked {
+    fn body(self) -> Reply_::Body {
+        Reply_::Body::Acked(self)
+    }
+}
+
+/// The requests past `Hello` and `Ping` a firmware answers; a [`Watch`] answers the rest
+/// `UNSUPPORTED` itself, and its `HelloReply` names only these.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Serves {
+    /// `ListFiles`, `ReadFile` and `AckFile`.
+    pub files: bool,
+}
+
 /// A request for the firmware to answer.
 #[derive(Debug, PartialEq)]
 #[must_use = "a request not answered leaves the phone waiting"]
 pub enum Request {
     Ping(ReplyTo<Pong>),
+    ListFiles(ReplyTo<FileList>, ListFiles),
+    ReadFile(ReplyTo<FileChunk>, ReadFile),
+    AckFile(ReplyTo<FileAcked>, AckFile),
 }
 
-/// An answer [`Watch::reply`] did not queue.
+/// What [`Watch::reply`] was given.
+type Answering<T> = (ReplyTo<T>, Result<T, ErrorCode>);
+
+/// Why [`Watch::reply`] or [`Watch::refuse`] queued nothing.
 #[derive(Debug, PartialEq)]
 pub enum Unsent<T> {
-    /// The queue to send is full; the answer comes back to send later.
-    Full(ReplyTo<T>, Result<T, ErrorCode>),
+    /// The queue to send is full; what was given comes back to send later.
+    Full(T),
     /// The request came on an earlier connection, whose phone is gone.
     Stale,
 }
@@ -249,6 +284,7 @@ pub enum Unsent<T> {
 pub struct Watch {
     id: u32,
     firmware: String<64>,
+    serves: Serves,
     greeted: bool,
     receiver: Receiver<MAX_MESSAGE>,
     outbox: Outbox<MAX_FROM_WATCH>,
@@ -256,12 +292,14 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// The end of a new connection, for firmware whose version is `firmware`.
+    /// The end of a new connection, for firmware whose version is `firmware` and that answers
+    /// what `serves` names.
     #[must_use]
-    pub fn new(firmware: String<64>) -> Self {
+    pub fn new(firmware: String<64>, serves: Serves) -> Self {
         Self {
             id: WATCHES.fetch_add(1, Ordering::Relaxed),
             firmware,
+            serves,
             greeted: false,
             receiver: Receiver::new(),
             outbox: Outbox::new(),
@@ -271,7 +309,7 @@ impl Watch {
 
     /// Takes one write to the control characteristic.
     pub fn receive(&mut self, write: &[u8], mut discarded: impl FnMut(Discarded)) {
-        let Self { id: watch, firmware, greeted, receiver, outbox, requests } = self;
+        let Self { id: watch, firmware, serves, greeted, receiver, outbox, requests } = self;
         receiver.receive(write, |received| {
             let answer = match received {
                 Received::Dropped(d @ Dropped::TooLong { .. }) => {
@@ -285,27 +323,28 @@ impl Watch {
                         id(bytes).map_or_else(malformed, |id| error(id, ErrorCode::Malformed))
                     }
                     Ok(ToWatch { id, request: Some(ToWatch_::Request::Hello(hello)) }) => {
-                        let answer = greet(&hello, firmware);
+                        let answer = greet(&hello, firmware, *serves);
                         *greeted |= !matches!(answer, Reply_::Body::Error(_));
                         reply(id, answer)
                     }
                     Ok(ToWatch { id, .. }) if !*greeted => error(id, ErrorCode::NoHello),
-                    Ok(ToWatch { id, request: None }) => error(id, ErrorCode::Unsupported),
-                    Ok(ToWatch { id, request: Some(ToWatch_::Request::Ping(_)) }) => {
-                        if requests.push_back(Request::Ping(ReplyTo::new(*watch, id))).is_ok() {
+                    Ok(ToWatch { id, request }) => {
+                        let Some(request) = request.and_then(|r| taken(*watch, id, &r, *serves))
+                        else {
+                            return queue(
+                                outbox,
+                                &error(id, ErrorCode::Unsupported),
+                                &mut discarded,
+                            );
+                        };
+                        if requests.push_back(request).is_ok() {
                             return;
                         }
                         error(id, ErrorCode::Busy)
                     }
                 },
             };
-            let kind = match answer.kind {
-                Some(FromWatch_::Kind::Event(_)) => Kind::Event,
-                _ => Kind::Other,
-            };
-            if !outbox.push(&answer, kind) {
-                discarded(Discarded::Overflow);
-            }
+            queue(outbox, &answer, &mut discarded);
         });
     }
 
@@ -318,17 +357,17 @@ impl Watch {
     ///
     /// # Errors
     ///
-    /// [`Unsent`], with the answer to send later if the queue was full.
+    /// [`Unsent`].
     pub fn reply<T: Answer>(
         &mut self,
         to: ReplyTo<T>,
         answer: Result<T, ErrorCode>,
-    ) -> Result<(), Unsent<T>> {
+    ) -> Result<(), Unsent<Answering<T>>> {
         if to.watch != self.id {
             return Err(Unsent::Stale);
         }
         if !self.outbox.has_room(Kind::Other) {
-            return Err(Unsent::Full(to, answer));
+            return Err(Unsent::Full((to, answer)));
         }
         let body = match answer {
             Ok(answer) => answer.body(),
@@ -336,6 +375,35 @@ impl Watch {
         };
         self.outbox.push(&reply(to.id, body), Kind::Other);
         Ok(())
+    }
+
+    /// Answers `request` with `code`, whatever it asked for.
+    ///
+    /// # Errors
+    ///
+    /// [`Unsent`].
+    pub fn refuse(&mut self, request: Request, code: ErrorCode) -> Result<(), Unsent<Request>> {
+        fn back<T>(
+            unsent: Unsent<Answering<T>>,
+            request: impl FnOnce(ReplyTo<T>) -> Request,
+        ) -> Unsent<Request> {
+            match unsent {
+                Unsent::Full((to, _)) => Unsent::Full(request(to)),
+                Unsent::Stale => Unsent::Stale,
+            }
+        }
+        match request {
+            Request::Ping(to) => self.reply(to, Err(code)).map_err(|u| back(u, Request::Ping)),
+            Request::ListFiles(to, r) => {
+                self.reply(to, Err(code)).map_err(|u| back(u, |to| Request::ListFiles(to, r)))
+            }
+            Request::ReadFile(to, r) => {
+                self.reply(to, Err(code)).map_err(|u| back(u, |to| Request::ReadFile(to, r)))
+            }
+            Request::AckFile(to, r) => {
+                self.reply(to, Err(code)).map_err(|u| back(u, |to| Request::AckFile(to, r)))
+            }
+        }
     }
 
     /// Queues something the watch says unasked.
@@ -395,14 +463,44 @@ impl<T> ReplyTo<T> {
     }
 }
 
-fn greet(hello: &Hello, firmware: &String<64>) -> Reply_::Body {
+/// A request the firmware answers, ready for it; `None` for `Hello` and for one it does not serve.
+fn taken(watch: u32, id: u32, request: &ToWatch_::Request, serves: Serves) -> Option<Request> {
+    use ToWatch_::Request as R;
+    Some(match *request {
+        R::Ping(_) => Request::Ping(ReplyTo::new(watch, id)),
+        R::ListFiles(r) if serves.files => Request::ListFiles(ReplyTo::new(watch, id), r),
+        R::ReadFile(r) if serves.files => Request::ReadFile(ReplyTo::new(watch, id), r),
+        R::AckFile(r) if serves.files => Request::AckFile(ReplyTo::new(watch, id), r),
+        R::Hello(_) | R::ListFiles(_) | R::ReadFile(_) | R::AckFile(_) => return None,
+    })
+}
+
+fn queue(
+    outbox: &mut Outbox<MAX_FROM_WATCH>,
+    answer: &FromWatch,
+    discarded: &mut impl FnMut(Discarded),
+) {
+    let kind = match answer.kind {
+        Some(FromWatch_::Kind::Event(_)) => Kind::Event,
+        _ => Kind::Other,
+    };
+    if !outbox.push(answer, kind) {
+        discarded(Discarded::Overflow);
+    }
+}
+
+fn greet(hello: &Hello, firmware: &String<64>, serves: Serves) -> Reply_::Body {
     if !(hello.protocol_min..=hello.protocol_max).contains(&PROTOCOL) {
         return Reply_::Body::Error(Error { code: ErrorCode::Protocol });
+    }
+    let mut requests = Vec::from_slice(&SESSION_FIELDS).unwrap_or_default();
+    if serves.files {
+        let Ok(()) = requests.extend_from_slice(&FILE_FIELDS) else { unreachable!() };
     }
     Reply_::Body::Hello(HelloReply {
         protocol: PROTOCOL,
         firmware: firmware.clone(),
-        requests: Vec::from_slice(&REQUEST_FIELDS).unwrap_or_default(),
+        requests,
         events: Vec::from_slice(&EVENT_FIELDS).unwrap_or_default(),
     })
 }
@@ -615,7 +713,7 @@ fn after(id: u32) -> u32 {
 ///
 /// ```compile_fail
 /// # use wrist_sync_proto::link::{Request, Watch};
-/// # let mut watch = Watch::new(Default::default());
+/// # let mut watch = Watch::new(Default::default(), Default::default());
 /// let Some(Request::Ping(to)) = watch.next_request() else { return };
 /// watch.reply(to, Ok(wrist_sync_proto::HelloReply::default()));
 /// ```
@@ -625,7 +723,7 @@ fn after(id: u32) -> u32 {
 /// ```compile_fail
 /// # use wrist_sync_proto::link::{Request, Watch};
 /// # use wrist_sync_proto::Pong;
-/// # let mut watch = Watch::new(Default::default());
+/// # let mut watch = Watch::new(Default::default(), Default::default());
 /// let Some(Request::Ping(to)) = watch.next_request() else { return };
 /// watch.reply(to, Ok(Pong {}));
 /// watch.reply(to, Ok(Pong {}));
@@ -636,7 +734,7 @@ fn after(id: u32) -> u32 {
 /// ```compile_fail
 /// # use wrist_sync_proto::link::{Phone, Watch};
 /// # use wrist_sync_proto::{Ping, Pong, ToWatch_};
-/// # let mut watch = Watch::new(Default::default());
+/// # let mut watch = Watch::new(Default::default(), Default::default());
 /// # let mut phone = Phone::new(Default::default());
 /// let id = phone.request(ToWatch_::Request::Ping(Ping {})).unwrap();
 /// watch.reply(id, Ok(Pong {}));

@@ -5,8 +5,8 @@ use heapless::String;
 use wrist_ble::policy::phone::{Slot, MAX_PHONES};
 use wrist_ble::policy::State;
 use wrist_ble::{Cccd, ConnHandle, Instant, RadioEvent};
-use wrist_sync_proto::link::{Discarded, Request, Watch};
-use wrist_sync_proto::Pong;
+use wrist_sync_proto::link::{Discarded, Request, Serves, Watch};
+use wrist_sync_proto::{ErrorCode, Pong};
 
 use super::server::{CONTROL, EVENTS};
 use crate::driver::Unanswered;
@@ -42,6 +42,10 @@ impl Session {
                 // Full only for a phone past `wrist_sync_proto::link::QUEUE` requests unanswered.
                 Request::Ping(to) => {
                     let _ = self.watch.reply(to, Ok(Pong {}));
+                }
+                // None comes: the session serves no files.
+                other => {
+                    let _ = self.watch.refuse(other, ErrorCode::Unsupported);
                 }
             }
         }
@@ -94,7 +98,7 @@ impl Sessions {
         };
         let Some((slot, tag)) = state.phones.slot(link).and_then(|slot| Some((slot, held(state, slot)?))) else { return };
         let firmware = &self.firmware;
-        let s = self.by_slot[slot.index()].get_or_insert_with(|| Session { link: tag, watch: Watch::new(firmware.clone()), subscribed: false });
+        let s = self.by_slot[slot.index()].get_or_insert_with(|| Session { link: tag, watch: Watch::new(firmware.clone(), Serves::default()), subscribed: false });
         match used {
             Ok(write) => {
                 s.watch.receive(write, |d| discarded(&d));
