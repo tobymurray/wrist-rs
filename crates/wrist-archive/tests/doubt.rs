@@ -400,7 +400,7 @@ fn a_record_may_fill_the_area() {
 fn a_superblock_that_disagrees_with_the_first_is_rewritten() {
     let mut card = card_of(2);
     let other = common::superblock([4; 16], PLACE, shape().sectors(), SLOTS);
-    block_on(card.write(1024, &[other])).unwrap();
+    card.plant(1024, &[other]).unwrap();
     let mut a = common::mount(card, PLACE, shape().sectors()).unwrap();
     assert_eq!(a.area(), AREA);
     assert_eq!(block_on(a.repair()), Ok(true));
@@ -583,7 +583,7 @@ fn an_append_makes_up_for_a_superblock_a_cut_left_alone() {
 fn an_area_whose_superblock_does_not_read_is_not_said_to_be_free() {
     for (blank, dead) in [(0, 1024), (1024, 0)] {
         let mut card = card_of(2);
-        block_on(card.write(blank, &[Sector::ZERO])).unwrap();
+        card.plant(blank, &[Sector::ZERO]).unwrap();
         card.kill(dead);
         assert_eq!(block_on(look(&mut card, PLACE, shape().sectors())), Ok(Found::Unread));
         let mounted = common::mount(&mut card, PLACE, shape().sectors()).map(|_| ());
@@ -773,7 +773,7 @@ fn another_owners_first_sector_is_not_written_for_failing_to_read_for_a_while() 
     let mut card = card_of(1);
     let mut boot = Sector([0x11; SECTOR]);
     boot.0[510..].copy_from_slice(&[0x55, 0xAA]);
-    block_on(card.write(0, &[boot])).unwrap();
+    card.plant(0, &[boot]).unwrap();
     let writes = card.writes;
     let reads = Rc::<RefCell<Reads>>::default();
     assert_eq!(mount(card.clone(), &reads).unwrap_err(), Error::Unclaimed);
@@ -796,7 +796,7 @@ fn another_owners_first_sector_is_not_written_for_failing_to_read_for_a_while() 
 fn another_owners_area_is_not_written_while_its_first_sector_does_not_read() {
     for beside in [1, 6, 63] {
         let mut card = card_of(1);
-        block_on(card.write(beside, &[Sector([0x11; SECTOR])])).unwrap();
+        card.plant(beside, &[Sector([0x11; SECTOR])]).unwrap();
         card.kill(0);
         let writes = card.writes;
         let reads = Rc::<RefCell<Reads>>::default();
@@ -804,7 +804,7 @@ fn another_owners_area_is_not_written_while_its_first_sector_does_not_read() {
         assert_eq!(mount(card.clone(), &reads).unwrap_err(), Error::Unclaimed);
         assert_eq!(card.writes, writes);
         // Written by the other owner without a boot sector's mark, it reads.
-        block_on(card.write(0, &[Sector([0x22; SECTOR])])).unwrap();
+        card.plant(0, &[Sector([0x22; SECTOR])]).unwrap();
         assert_eq!(block_on(look(&mut card, PLACE, shape().sectors())), Ok(Found::Other));
         claim(&mut card, PLACE, shape(), AREA).unwrap();
     }
@@ -820,7 +820,7 @@ fn an_area_taken_while_mounted_with_its_first_sector_unread_is_not_written() {
     let lent = Lent(card.clone());
     card.borrow_mut().kill(0);
     let mut a = common::mount(lent, PLACE, shape().sectors()).unwrap();
-    block_on(card.borrow_mut().write(6, &[Sector([0x11; SECTOR])])).unwrap();
+    card.borrow_mut().plant(6, &[Sector([0x11; SECTOR])]).unwrap();
     let writes = card.borrow().writes;
     assert_eq!(append(&mut a, 2), Err(Error::Unclaimed));
     assert_eq!(block_on(a.repair()), Err(Error::Unclaimed));
@@ -1399,7 +1399,7 @@ fn a_commit_of_another_intent_is_written_over() {
     let reads = Rc::<RefCell<Reads>>::default();
     let mut card = card_of(3);
     let other = common::commit(AREA.0, 3, &Sector([9; SECTOR]), (6, 3), 1, (5000, 160));
-    block_on(card.write(slot(3) + 1, &[other])).unwrap();
+    card.plant(slot(3) + 1, &[other]).unwrap();
     let mut a = mount(card, &reads).unwrap();
     let m = made(3);
     assert_eq!(common::confirm(&mut a, 3, m.new, &m.bytes()), Ok(3));
@@ -1469,7 +1469,7 @@ fn a_commit_of_more_than_its_run_is_none() {
     commit.0[42..46].copy_from_slice(&0xFFFF_0000u32.to_le_bytes());
     let crc = crc32(&commit.0[..SECTOR - 4]);
     commit.0[SECTOR - 4..].copy_from_slice(&crc.to_le_bytes());
-    block_on(card.write(slot(3) + 1, &[commit])).unwrap();
+    card.plant(slot(3) + 1, &[commit]).unwrap();
     for at in intents(SLOTS, 3) {
         card.kill(at);
     }

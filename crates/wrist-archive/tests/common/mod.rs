@@ -152,7 +152,15 @@ pub fn keep<C: Card>(a: &mut Archive<C>, new: New, bytes: &[u8]) -> Result<u32, 
 }
 
 pub fn next<C: Card>(a: &mut Archive<C>, seq: u32) -> Result<Option<Listed>, Error<C::Error>> {
-    block_on(wrist_archive::next(&Alone::new(a), seq))
+    let listed = block_on(wrist_archive::next(&Alone::new(a), seq))?;
+    if let Some(Listed::Record(r)) = listed {
+        if let Err(why) = wrist_archive::fake::sound(r.seq) {
+            panic!("{why}");
+        }
+    }
+    let broken = wrist_archive::fake::broken();
+    assert!(broken.is_empty(), "{broken:?}");
+    Ok(listed)
 }
 
 pub fn room<C: Card>(a: &mut Archive<C>) -> Result<Room, Error<C::Error>> {
