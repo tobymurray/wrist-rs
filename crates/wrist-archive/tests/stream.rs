@@ -397,6 +397,45 @@ fn marks_that_do_not_read_take_no_record_after_them() {
     assert_eq!(mount(card).numbers(), Some(3..=7));
 }
 
+/// A record of one unit lies whole where a part's next marks go, and the chunk after them is written
+/// first: a cut there, and the mark before it dead, does not leave the record under the chunk listed.
+#[test]
+fn a_record_where_marks_go_does_not_vouch_for_the_next() {
+    let shape = common::shape(SLOTS, 40);
+    let mount = |card| common::mount(card, PLACE, shape.sectors()).unwrap();
+    let mut card = FakeCard::new(shape.sectors());
+    claim(&mut card, PLACE, shape, AreaId([3; 16])).unwrap();
+    let mut a = mount(card);
+    workout(&mut a, 1, 17 * UNIT).unwrap();
+    let small = New { raw: Raw { len: 0, crc: 0 }, ..new(2, 100).0 };
+    common::append(&mut a, small, &bytes(2, 100)).unwrap();
+    workout(&mut a, 3, 3 * UNIT).unwrap();
+    workout(&mut a, 4, 16 * UNIT).unwrap();
+    let full = a.into_inner();
+    let torn = [(0, Tear::New), (1, Tear::New), (2, Tear::New), (3, Tear::Dead)];
+    for calls in 0.. {
+        let mut card = full.clone();
+        card.cut_in_call(calls, torn.to_vec());
+        let mut a = mount(card);
+        let gave = stream(&mut a, 5, 17 * UNIT);
+        let mut card = a.into_inner();
+        if !card.power_on() {
+            assert_eq!(gave, Ok(5));
+            break;
+        }
+        card.kill(DATA + 8 * 9 + 7);
+        let mut a = mount(card);
+        for r in list(&mut a).0 {
+            let was = bytes(id(&r), r.len as usize);
+            for (n, was) in was.chunks(SECTOR).enumerate() {
+                let mut got = vec![0; was.len()];
+                let read = block_on(a.read_at(&r, (n * SECTOR) as u32, &mut got));
+                assert!(read.is_err() || got == was, "cut {calls}: sector {n} of {}", id(&r));
+            }
+        }
+    }
+}
+
 /// Six workouts, of which a part of [`LEN`] lets some go one by one as it grows.
 fn filled() -> FakeCard {
     let mut a = mount(claimed());
@@ -1276,8 +1315,8 @@ fn step() -> impl Strategy<Value = Step> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(400))]
 
-    /// Records of any size and kind, cut anywhere, with one sector dying after: what was kept
-    /// stays until it is the oldest and nothing pins it.
+    /// Records of any size and kind, cut anywhere: what was kept stays until it is the oldest and
+    /// nothing pins it.
     #[test]
     fn any_history_holds_the_newest_whole(
         steps in prop::collection::vec(

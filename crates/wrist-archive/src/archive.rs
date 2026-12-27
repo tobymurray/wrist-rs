@@ -9,7 +9,7 @@ use crate::index::{self, Begun, Holding, Index, Mark, Says, Slot};
 use crate::sector::{
     AreaId, Capture, Chunk, Commit, Committed, Facts, Finish, Intent, Of, Raw, Run,
 };
-use crate::shape::{chunk_unit, stream_units, units_of, Shape, UNIT_BYTES, UNIT_SECTORS};
+use crate::shape::{chunk_unit, is_marks, stream_units, units_of, Shape, UNIT_BYTES, UNIT_SECTORS};
 use crate::turns::{Pin, Reader, Turn, Turns};
 
 /// Slots past the head looked at for a record the search missed.
@@ -497,8 +497,6 @@ impl<C: Card> Archive<C> {
         h.run.units = stream_units(marks.used.saturating_add(1)).min(left);
         let chunks = marks.last.map_or(0, |c| c.n.saturating_add(1));
         let marked = h.run.start.saturating_add(stream_units(chunks));
-        // Where the next chunk goes, which is written before its mark.
-        let next = h.run.start.saturating_add(chunk_unit(chunks));
         let pin = self.turns.pinned();
         // Where the first record past the marks starts that is whole: the part ends before it.
         let mut whole = None;
@@ -520,7 +518,12 @@ impl<C: Card> Archive<C> {
             };
             match holding {
                 Holding::Same => whole = whole.or(Some(start)),
-                Holding::Unread if whole.is_some() && start > next => {}
+                // A chunk is written before its marks' unit is, so may lie just past one still whole.
+                Holding::Unread
+                    if whole.is_some_and(|w| {
+                        let marks = is_marks(w.saturating_sub(h.run.start));
+                        start > w.saturating_add(u32::from(marks))
+                    }) => {}
                 _ => h.tail = seq.saturating_add(1),
             }
         }
