@@ -401,33 +401,24 @@ impl<C: Card> Archive<C> {
             }
         };
         let new = New { header, facts: c.facts, fit_len: c.fit_len, raw: c.raw };
-        let mut out = [Sector::ZERO];
-        let holding = match self.sum(run, &new, &mut out).await {
-            Ok(sum) if sum.crcs() == (c.fit_crc, c.raw.crc) => Holding::Same,
-            Ok(_) => Holding::Other,
-            Err((at, _)) if self.index.is_dead(at, &mut out).await => Holding::Unread,
-            Err((_, e)) => return Err(e.into()),
-        };
-        Ok(Some(holding))
-    }
-
-    /// The sum of what `run` holds of `new`, read through `out`, whose length divides a unit's, or
-    /// the sector it stopped at.
-    async fn sum(
-        &mut self,
-        run: Run,
-        new: &New,
-        out: &mut [Sector],
-    ) -> Result<Sum, (u32, C::Error)> {
-        let mut sum = Sum::new(new);
         let sectors = |units: u32| units.saturating_mul(UNIT_SECTORS);
-        for at in (sectors(run.start)..sectors(run.end())).step_by(out.len()) {
-            self.index.read(at, out).await.map_err(|e| (at, e))?;
-            for s in out.iter() {
+        let mut sum = Sum::new(&new);
+        let mut out = [Sector::ZERO];
+        for at in sectors(run.start)..sectors(run.end()) {
+            if let Err(e) = self.index.read(at, &mut out).await {
+                if !self.index.is_dead(at, &mut out).await {
+                    return Err(e.into());
+                }
+                // Its file, all read by then and wrong, would be copied off with no error.
+                let over = sum.fit_left == 0 && sum.crcs().0 != c.fit_crc;
+                return Ok(Some(if over { Holding::Other } else { Holding::Unread }));
+            }
+            for s in &out {
                 sum.add(&s.0);
             }
         }
-        Ok(sum)
+        let same = sum.crcs() == (c.fit_crc, c.raw.crc);
+        Ok(Some(if same { Holding::Same } else { Holding::Other }))
     }
 
     /// The newest record begun, and whether there may be a newer one. Numbers have no gaps, so only
@@ -629,6 +620,8 @@ impl<C: Card> Archive<C> {
             return Ok(None);
         }
         let (run, len, crc, what) = match (of, slot.commit) {
+            // Given up, and cut before its commit was blanked.
+            (Of::Workout(NOTHING), Says::Unread) => return Ok(None),
             (Of::Workout(_), Says::Unread) => return Err(Error::Unread),
             (Of::Workout(header), Says::Is(Committed { finish: Finish::Workout(c), .. })) => {
                 let Commit { fit_len, fit_crc, raw, facts } = c;
@@ -789,7 +782,7 @@ impl<C: Card> Archive<C> {
         let fits = start.checked_add(units).is_some_and(|end| end <= all);
         let run = Run { start: if fits { start } else { 0 }, units };
         let reach = if fits { units } else { all.saturating_sub(start).saturating_add(units) };
-        let oldest = seq.saturating_add(1).saturating_sub(self.index.shape.slots());
+        let oldest = seq.saturating_sub(self.index.shape.slots().saturating_sub(1));
         let (mut tail, mut lost) = (h.tail, 0u32);
         while tail <= h.seq {
             if tail >= oldest {
@@ -872,6 +865,11 @@ impl<C: Card> Archive<C> {
         }
         let mut gone = 0u32;
         let begun = self.head.map(|h| h.tail..=h.seq);
+        // One a lap before the newer has its slot: a commit blanked there would say the newer never
+        // was, before its number is taken. It goes when that is.
+        let newer =
+            self.head.filter(|_| self.newer == Newer::Unread).map(|h| h.seq.saturating_add(1));
+        let shared = newer.and_then(|seq| seq.checked_sub(self.index.shape.slots()));
         for seq in begun.into_iter().flatten() {
             match self.index.start(seq).await {
                 Ok(_) => {}
@@ -879,7 +877,9 @@ impl<C: Card> Archive<C> {
                     return Err(Error::Pinned);
                 }
                 Err(Error::Unread) => {
-                    self.index.blank_commit(seq).await?;
+                    if Some(seq) != shared {
+                        self.index.blank_commit(seq).await?;
+                    }
                     gone = gone.saturating_add(1);
                 }
                 Err(e) => return Err(e),
