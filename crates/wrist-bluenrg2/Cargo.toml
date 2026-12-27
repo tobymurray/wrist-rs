@@ -11,6 +11,7 @@ bluenrg2.workspace = true
 gatt-values.workspace = true
 wrist-ble.workspace = true
 wrist-sync-proto.workspace = true
+heapless = { version = "0.9", default-features = false }
 embassy-futures = "0.1.2"
 embedded-hal.workspace = true
 embedded-hal-async.workspace = true

@@ -1,6 +1,6 @@
 //! The BLE loop's deadlines: idle costs no wake, and everything it does by time has one.
 
-use wrist_bluenrg2::wake::ble::{due, scan, timing, Console, Power, State, Transfer};
+use wrist_bluenrg2::wake::ble::{due, scan, timing, Paced, Power, State, Transfer};
 use wrist_bluenrg2::driver::Unanswered;
 use wrist_bluenrg2::wake::ble::{Outbox, Write, LOST, RESENDS};
 use wrist_ble::AdvInterval;
@@ -14,6 +14,7 @@ fn idle() -> State {
         work: false,
         transfer: Transfer::None,
         console: None,
+        sync: Paced { pending: false, next_at: 0 },
         abandon_at: None,
     }
 }
@@ -29,7 +30,7 @@ fn earliest_ignores_the_missing() {
 fn idle_and_advertising_waits_for_events_only() {
     assert_eq!(due(&idle()), None);
     // No console subscriber, or nothing to send: still nothing.
-    let s = State { console: Some(Console { pending: false, next_at: 0 }), ..idle() };
+    let s = State { console: Some(Paced { pending: false, next_at: 0 }), ..idle() };
     assert_eq!(due(&s), None);
 }
 
@@ -41,9 +42,9 @@ fn work_left_by_an_event_runs_on_the_next_pass() {
 
 #[test]
 fn console_output_is_paced_and_quiet_during_a_transfer() {
-    let c = Console { pending: true, next_at: 1_010 };
+    let c = Paced { pending: true, next_at: 1_010 };
     assert_eq!(due(&State { console: Some(c), ..idle() }), Some(1_010));
-    let late = Console { pending: true, next_at: 500 };
+    let late = Paced { pending: true, next_at: 500 };
     assert_eq!(due(&State { console: Some(late), ..idle() }), Some(NOW), "never in the past");
     let s = State { console: Some(c), transfer: Transfer::Started, ..idle() };
     assert_eq!(due(&s), None, "the mirror waits while image bytes arrive");
@@ -52,8 +53,17 @@ fn console_output_is_paced_and_quiet_during_a_transfer() {
 }
 
 #[test]
+fn sync_frames_are_paced_and_quiet_during_a_transfer() {
+    let p = Paced { pending: true, next_at: 1_010 };
+    assert_eq!(due(&State { sync: p, ..idle() }), Some(1_010));
+    assert_eq!(due(&State { sync: Paced { next_at: 500, ..p }, ..idle() }), Some(NOW), "never in the past");
+    assert_eq!(due(&State { sync: p, transfer: Transfer::Started, ..idle() }), None);
+    assert_eq!(due(&State { sync: p, console: Some(Paced { pending: true, next_at: 1_020 }), ..idle() }), Some(1_010));
+}
+
+#[test]
 fn the_earliest_wins() {
-    let s = State { abandon_at: Some(61_000), console: Some(Console { pending: true, next_at: 1_010 }), ..idle() };
+    let s = State { abandon_at: Some(61_000), console: Some(Paced { pending: true, next_at: 1_010 }), ..idle() };
     assert_eq!(due(&s), Some(1_010));
 }
 

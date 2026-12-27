@@ -560,3 +560,31 @@ proptest! {
         prop_assert_eq!(watch_said(&mut watch).len(), 1);
     }
 }
+
+/// A transport that learns later whether a frame went: the same frame until it did, then the next.
+#[test]
+fn a_frame_handed_out_comes_again_until_it_is_sent() {
+    let (mut phone, mut watch) = connected();
+    assert!(!watch.pending());
+    assert_eq!(watch.frame(&mut [0; VALUE]), Ok(None));
+    let ping = phone.request(ping()).unwrap();
+    phone_to_watch(&mut phone, &mut watch);
+    let Some(Request::Ping(to)) = watch.next_request() else { panic!() };
+    watch.reply(to, Ok(Pong {})).unwrap();
+    assert!(watch.pending());
+    let mut out = [0; VALUE];
+    let len = watch.frame(&mut out).unwrap().unwrap();
+    let first = out[..len].to_vec();
+    let mut again = [0; VALUE];
+    assert_eq!(watch.frame(&mut again).unwrap(), Some(len));
+    assert_eq!(again[..len], first[..], "not yet sent");
+    assert_eq!(watch.frame(&mut [0; HEADER]), Err(wrist_sync_proto::frame::RoomTooSmall));
+    while let Some(len) = watch.frame(&mut out).unwrap() {
+        phone.receive(&out[..len], |d| panic!("{d:?}"));
+        watch.sent();
+    }
+    assert!(!watch.pending());
+    assert_eq!(phone.next_incoming(), Some(pong(ping)));
+    watch.sent();
+    assert_eq!(watch.frame(&mut out), Ok(None), "nothing was handed out");
+}
